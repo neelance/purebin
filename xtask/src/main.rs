@@ -14,6 +14,7 @@
 //! `target/purebin-files/<name>/` by `run`, `trace` and `test`.
 
 mod kernel_stream;
+mod qmp;
 mod symbols;
 
 use kernel_stream::Event;
@@ -74,7 +75,7 @@ fn build(name: &str, release: bool, trace: bool) -> Result<PathBuf, String> {
 static ACCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// QEMU command: first UART on stdout (program output), second UART on stderr
-/// (kernel log, program stderr, exported files, and the exit marker).
+/// (kernel log, program stderr, file announcements, and the exit marker).
 fn qemu(kernel: &Path) -> Command {
     let mut cmd = Command::new("qemu-system-aarch64");
     if ACCEL.load(std::sync::atomic::Ordering::Relaxed) {
@@ -96,36 +97,153 @@ fn run(name: &str, release: bool, trace: bool) -> ExitCode {
         Err(e) => return fail(&e),
     };
     let symbols = symbols::Symbols::for_program(&root().join("programs").join(name));
-    let mut child = match qemu(&kernel).stderr(Stdio::piped()).spawn() {
-        Ok(c) => c,
-        Err(e) => return fail(&format!("could not start QEMU: {e}")),
-    };
-    // Forward the kernel log, adding function names to program addresses;
-    // save exported files; pick out the exit code.
-    let err = BufReader::new(child.stderr.take().unwrap());
-    let mut exit_code = None;
-    let mut exports = BTreeMap::new();
-    kernel_stream::read(err, |event| match event {
-        Event::Line(text) => match &symbols {
-            Some(s) => eprintln!("{}", s.annotate(&text)),
-            None => eprintln!("{text}"),
-        },
-        Event::File { path, data } => {
-            exports.insert(path, data);
-        }
-        Event::Exit(code) => exit_code = Some(code),
+    // Forward the kernel log, adding function names to program addresses.
+    let boot = boot(&kernel, false, None, |text| match &symbols {
+        Some(s) => eprintln!("{}", s.annotate(&text)),
+        None => eprintln!("{text}"),
     });
-    for line in save_exports(name, &exports) {
+    let boot = match boot {
+        Ok(b) => b,
+        Err(e) => return fail(&e),
+    };
+    if let Some(e) = &boot.export_error {
+        eprintln!("[xtask] {e}");
+    }
+    for line in save_exports(name, &boot.exports) {
         eprintln!("[xtask] {line}");
     }
-    let status = match child.wait() {
-        Ok(s) => s,
-        Err(e) => return fail(&e.to_string()),
-    };
-    match exit_code {
+    match boot.exit_code {
         Some(code) => ExitCode::from(code as u8),
-        None => fail(&format!("QEMU ended without an exit code from the kernel ({status})")),
+        None => fail(&format!("QEMU ended without an exit code from the kernel ({:?})", boot.status)),
     }
+}
+
+/// What happened when a kernel ran in QEMU.
+struct Boot {
+    /// From the kernel's exit marker.
+    exit_code: Option<i32>,
+    exports: Exports,
+    /// Why exported files couldn't be copied out, if they couldn't.
+    export_error: Option<String>,
+    /// QEMU's stdout, when captured.
+    stdout: Vec<u8>,
+    /// QEMU's exit status; `None` if it was killed on timeout.
+    status: Option<std::process::ExitStatus>,
+}
+
+/// A directory under the system temp dir, removed on drop.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Result<TempDir, String> {
+        static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("purebin-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        Ok(TempDir(dir))
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Boots `kernel` in QEMU and waits for it to end. Kernel log lines go to
+/// `on_line`; stdout is captured if `capture`, else inherited. QEMU is killed
+/// after `timeout`.
+///
+/// Exported files: the kernel announces where each one is in guest memory,
+/// writes its exit marker and waits. We then copy the bytes out over QMP
+/// (`pmemsave`) and quit QEMU (see `purebin::console::FILE_MARKER`).
+fn boot(kernel: &Path, capture: bool, timeout: Option<Duration>, mut on_line: impl FnMut(String)) -> Result<Boot, String> {
+    let tmp = TempDir::new()?;
+    let socket = tmp.0.join("qmp.sock");
+    let mut cmd = qemu(kernel);
+    cmd.arg("-qmp").arg(format!("unix:{},server=on,wait=off", socket.display()));
+    cmd.stderr(Stdio::piped());
+    if capture {
+        cmd.stdin(Stdio::null()).stdout(Stdio::piped());
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("could not start QEMU: {e}"))?;
+
+    // Drain stdout on a thread so QEMU never blocks on a full pipe.
+    let out_thread = child.stdout.take().map(|mut out| {
+        std::thread::spawn(move || {
+            let mut b = Vec::new();
+            let _ = out.read_to_end(&mut b);
+            b
+        })
+    });
+
+    // A watchdog thread kills QEMU on timeout.
+    let pid = child.id();
+    let kill = move || {
+        let _ = Command::new("kill").arg(pid.to_string()).status();
+    };
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let watchdog = timeout.map(|t| {
+        std::thread::spawn(move || {
+            let timed_out = matches!(done_rx.recv_timeout(t), Err(std::sync::mpsc::RecvTimeoutError::Timeout));
+            if timed_out {
+                kill();
+            }
+            timed_out
+        })
+    });
+
+    let mut announced = Vec::new();
+    let mut exit_code = None;
+    let mut exports = Exports::new();
+    let mut export_error = None;
+    kernel_stream::read(BufReader::new(child.stderr.take().unwrap()), |event| match event {
+        Event::Line(text) => on_line(text),
+        Event::File { path, region } => announced.push((path, region)),
+        Event::Exit(code) => {
+            exit_code = Some(code);
+            // The kernel waits for us if it announced files.
+            if !announced.is_empty() {
+                match fetch_exports(&socket, &tmp.0, &announced) {
+                    Ok(e) => exports = e,
+                    Err(e) => {
+                        export_error = Some(format!("could not copy exported files: {e}"));
+                        kill();
+                    }
+                }
+            }
+        }
+    });
+    let status = child.wait().map_err(|e| e.to_string())?;
+    let _ = done_tx.send(());
+    let timed_out = watchdog.is_some_and(|w| w.join().unwrap_or(false));
+    Ok(Boot {
+        exit_code,
+        exports,
+        export_error,
+        stdout: out_thread.map(|t| t.join().unwrap_or_default()).unwrap_or_default(),
+        status: (!timed_out).then_some(status),
+    })
+}
+
+/// Copies announced files out of guest memory, then quits QEMU.
+fn fetch_exports(socket: &Path, tmp: &Path, announced: &[(String, Option<kernel_stream::Region>)]) -> Result<Exports, String> {
+    let mut qmp = qmp::Qmp::connect(socket)?;
+    let mut exports = Exports::new();
+    for (i, (path, region)) in announced.iter().enumerate() {
+        let data = match region {
+            None => None,
+            Some(r) if r.len == 0 => Some(Vec::new()),
+            Some(r) => {
+                let file = tmp.join(format!("export-{i}"));
+                qmp.pmemsave(r.addr, r.len, &file)?;
+                Some(std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?)
+            }
+        };
+        exports.insert(path.clone(), data);
+    }
+    qmp.quit();
+    Ok(exports)
 }
 
 /// Exported files by guest path; `None` if the file didn't exist at exit.
@@ -250,49 +368,15 @@ fn test_one(name: &str, release: bool) -> Result<(), String> {
     };
 
     let kernel = build(name, release, false)?;
-    let mut child = qemu(&kernel)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("could not start QEMU: {e}"))?;
-
-    // Drain pipes on threads so QEMU never blocks on a full pipe.
-    let mut out_pipe = child.stdout.take().unwrap();
-    let mut err_pipe = child.stderr.take().unwrap();
-    let out_t = std::thread::spawn(move || { let mut b = Vec::new(); let _ = out_pipe.read_to_end(&mut b); b });
-    let err_t = std::thread::spawn(move || { let mut b = Vec::new(); let _ = err_pipe.read_to_end(&mut b); b });
-
-    // Wait for QEMU without polling; a watchdog thread kills it on timeout.
-    let pid = child.id();
-    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
-    let watchdog = std::thread::spawn(move || {
-        if done_rx.recv_timeout(TEST_TIMEOUT).is_err() {
-            let _ = Command::new("kill").arg(pid.to_string()).status();
-            return true; // timed out
-        }
-        false
-    });
-    let exit = child.wait().map_err(|e| e.to_string())?;
-    let _ = done_tx.send(());
-    let status = if watchdog.join().unwrap_or(false) { None } else { Some(exit) };
-    // The UART adds \r before \n for terminals; compare without it.
-    let stdout = String::from_utf8_lossy(&out_t.join().unwrap()).replace("\r\n", "\n");
-    let raw_stderr = err_t.join().unwrap();
     let symbols = symbols::Symbols::for_program(&dir);
     let mut stderr = String::new();
-    let mut exit_code = None;
-    let mut exports = Exports::new();
-    kernel_stream::read(raw_stderr.as_slice(), |event| match event {
-        Event::Line(text) => {
-            stderr += &symbols.as_ref().map_or(text.clone(), |s| s.annotate(&text));
-            stderr += "\n";
-        }
-        Event::File { path, data } => {
-            exports.insert(path, data);
-        }
-        Event::Exit(code) => exit_code = Some(code),
-    });
+    let boot = boot(&kernel, true, Some(TEST_TIMEOUT), |text| {
+        stderr += &symbols.as_ref().map_or(text.clone(), |s| s.annotate(&text));
+        stderr += "\n";
+    })?;
+    // The UART adds \r before \n for terminals; compare without it.
+    let stdout = String::from_utf8_lossy(&boot.stdout).replace("\r\n", "\n");
+    let (status, exit_code, exports) = (boot.status, boot.exit_code, boot.exports);
     save_exports(name, &exports);
 
     let mut problems = Vec::new();
@@ -310,6 +394,7 @@ fn test_one(name: &str, release: bool) -> Result<(), String> {
             String::from_utf8_lossy(&expected)
         ));
     }
+    problems.extend(boot.export_error);
     problems.extend(check_exports(name, &exports));
     if problems.is_empty() {
         Ok(())

@@ -1,4 +1,4 @@
-//! Parses the kernel's stderr stream (the second UART): log lines, exported
+//! Parses the kernel's stderr stream (the second UART): log lines, announced
 //! files, and the exit marker. See `purebin/src/console.rs` for the format.
 
 use std::io::BufRead;
@@ -11,10 +11,18 @@ const FILE_MARKER: &[u8] = b"\x1bpurebin-file=";
 pub enum Event {
     /// A log line (kernel log or program stderr), without the newline.
     Line(String),
-    /// A file exported with `k.export`; `None` if it didn't exist at exit.
-    File { path: String, data: Option<Vec<u8>> },
+    /// A file exported with `k.export`: where its contents are in guest
+    /// physical memory, or `None` if it didn't exist at exit.
+    File { path: String, region: Option<Region> },
     /// The kernel's exit code.
     Exit(i32),
+}
+
+/// Bytes in guest physical memory.
+#[derive(Clone, Copy)]
+pub struct Region {
+    pub addr: u64,
+    pub len: u64,
 }
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -49,19 +57,14 @@ pub fn read(mut r: impl BufRead, mut on: impl FnMut(Event)) {
             }
             continue;
         }
-        // File header: "<len> <path>", then exactly <len> raw bytes.
-        let Some((len, path)) = rest.split_once(' ') else { continue };
-        let path = path.to_string();
-        match len.parse::<i64>() {
-            Ok(-1) => on(Event::File { path, data: None }),
-            Ok(n) if n >= 0 => {
-                let mut data = vec![0; n as usize];
-                if r.read_exact(&mut data).is_err() {
-                    return;
-                }
-                on(Event::File { path, data: Some(data) });
-            }
-            _ => {}
-        }
+        // File announcement: "<len> <addr> <path>"; len -1 if missing.
+        let mut parts = rest.splitn(3, ' ');
+        let (Some(len), Some(addr), Some(path)) = (parts.next(), parts.next(), parts.next()) else { continue };
+        let region = match (len.parse::<i64>(), u64::from_str_radix(addr.trim_start_matches("0x"), 16)) {
+            (Ok(-1), _) => None,
+            (Ok(len), Ok(addr)) if len >= 0 => Some(Region { addr, len: len as u64 }),
+            _ => continue,
+        };
+        on(Event::File { path: path.to_string(), region });
     }
 }

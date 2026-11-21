@@ -104,8 +104,11 @@ fn setup(k: &mut Kernel) {
   (expected output from macOS running the same C program) and
   `programs/sqlite3-rw` (SQLite creating a database with a rollback journal;
   expected output from the Mac's sqlite3).
-- `k.export(path)`: the kernel sends files to the host at exit; `xtask test`
-  compares them with `programs/<name>/expected_files/`.
+- `k.export(path)`: at exit the kernel announces where each file is in
+  memory and xtask copies it out over QMP (`pmemsave`); `xtask test`
+  compares them with `programs/<name>/expected_files/`. (A first version
+  sent the bytes over the UART: 8 MiB took 7 s emulated, 22 s with HVF;
+  now 100 MiB takes ~0.5 s.)
 - Hardware acceleration (`--accel`, macOS HVF). Semihosting was replaced by
   a second UART so the same kernel runs in both modes. Measurements and
   trade-offs: `docs/HW_ACCEL.md`.

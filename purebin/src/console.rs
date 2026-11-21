@@ -4,31 +4,48 @@
 //! hardware acceleration (where Arm semihosting is not available).
 //!
 //! To exit, the kernel writes [`EXIT_MARKER`] followed by the code and a
-//! newline, then powers off with PSCI `SYSTEM_OFF`. xtask turns the marker
-//! into its own exit code and doesn't show the line.
+//! newline, then powers off with PSCI `SYSTEM_OFF` (see [`FILE_MARKER`] for
+//! the exception). xtask turns the marker into its own exit code and doesn't
+//! show the line.
 
 use core::arch::asm;
 use core::fmt::{self, Write};
+use core::sync::atomic::{AtomicBool, Ordering};
 
+use crate::mmu;
 use crate::uart::KERNEL;
 
 /// Starts the exit line: `ESC "purebin-exit=" code "\n"`. The escape byte
 /// keeps program stderr output from forging it by accident.
 pub const EXIT_MARKER: &str = "\x1bpurebin-exit=";
 
-/// Starts a file sent to the host: `ESC "purebin-file=" len " " path "\n"`,
-/// followed by exactly `len` raw bytes. `len` is `-1` if the file doesn't exist.
+/// Announces a file for the host to copy out of guest memory:
+/// `ESC "purebin-file=" len " " addr " " path "\n"`, with `addr` the
+/// physical address of the contents in hex. `len` is `-1` (and `addr` 0) if
+/// the file doesn't exist. Contents are always contiguous in physical memory
+/// (the kernel image or one `mmu::alloc_contiguous` block, identity-mapped).
+///
+/// After the exit marker, a kernel that announced files doesn't power off:
+/// it waits, and xtask copies the bytes with QEMU's `pmemsave` (over QMP),
+/// then quits QEMU. That is far faster than sending bytes over the UART.
 pub const FILE_MARKER: &str = "\x1bpurebin-file=";
 
-/// Sends a file's contents to the host (see [`FILE_MARKER`]).
+/// Set once a file was announced: the host will end emulation itself.
+static FILES_ANNOUNCED: AtomicBool = AtomicBool::new(false);
+
+/// Announces a file to the host (see [`FILE_MARKER`]).
 pub fn export_file(path: &str, data: Option<&[u8]>) {
+    FILES_ANNOUNCED.store(true, Ordering::Relaxed);
     match data {
         Some(d) => {
-            let _ = write!(Stderr, "{FILE_MARKER}{} {path}\n", d.len());
-            write_stderr(d);
+            let addr = d.as_ptr() as usize;
+            // The host reads physical memory directly: make sure the bytes
+            // are there, not just in this CPU's data cache.
+            mmu::clean_dcache(addr, addr + d.len());
+            let _ = write!(Stderr, "{FILE_MARKER}{} {addr:#x} {path}\n", d.len());
         }
         None => {
-            let _ = write!(Stderr, "{FILE_MARKER}-1 {path}\n");
+            let _ = write!(Stderr, "{FILE_MARKER}-1 0 {path}\n");
         }
     }
 }
@@ -38,10 +55,16 @@ pub fn write_stderr(bytes: &[u8]) {
     KERNEL.write_bytes(bytes);
 }
 
-/// Ends emulation: reports `code` to xtask, then powers off.
+/// Ends emulation: reports `code` to xtask, then powers off (or, if files
+/// were announced, waits for xtask to copy them and quit QEMU).
 pub fn exit(code: u32) -> ! {
     let _ = write!(Stderr, "{EXIT_MARKER}{code}\n");
     KERNEL.flush();
+    if FILES_ANNOUNCED.load(Ordering::Relaxed) {
+        loop {
+            unsafe { asm!("wfi", options(nomem, nostack)) };
+        }
+    }
     // PSCI SYSTEM_OFF; QEMU virt's PSCI conduit is HVC (no EL2/EL3 firmware).
     unsafe { asm!("hvc #0", in("x0") 0x8400_0008u64, options(nomem, nostack)) };
     loop {

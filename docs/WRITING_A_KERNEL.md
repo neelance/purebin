@@ -67,8 +67,11 @@ exports them. Add one line per file to `setup`:
 k.export("/out/report.txt");
 ```
 
-At exit the kernel sends each exported file to the host (as it is then;
-"didn't exist" if the program never created it or deleted it).
+At exit the kernel tells the host where each exported file is in memory (as
+it is then; "didn't exist" if the program never created it or deleted it),
+and xtask copies the bytes straight out of guest RAM through QEMU's control
+socket (QMP `pmemsave`). That is fast: a 100 MiB file takes about half a
+second, emulated or with `--accel`.
 
 - `cargo xtask run`/`trace`/`test` save them under
   `target/purebin-files/<name>/` (e.g. `target/purebin-files/files/out/report.txt`).
@@ -76,9 +79,8 @@ At exit the kernel sends each exported file to the host (as it is then;
   with the export at the same path (`expected_files/out/report.txt` ↔
   `/out/report.txt`), byte for byte, and fails on a difference, a missing
   `k.export`, or a file the program didn't create.
-- Speed: files go through the kernel UART, about 1 MB/s emulated and
-  0.4 MB/s with `--accel`. Fine for reports and small databases; avoid
-  exporting files of many MB (the test timeout is 10 s).
+- A kernel with exports doesn't power off by itself: it waits for xtask to
+  copy the files and quit QEMU. Run it through `cargo xtask`, not plain QEMU.
 
 ### The syscall summary
 

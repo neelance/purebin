@@ -41,6 +41,9 @@ root builds just `xtask`.
   The kernel exits by writing an exit marker line there and powering off
   (PSCI); xtask turns the marker into its exit code. No semihosting, so the
   same kernel runs emulated and with `--accel`.
+- Exported files (`k.export`): the kernel announces their addresses on the
+  second UART, then waits after the exit marker; xtask copies them out of
+  guest RAM over a QMP socket (`pmemsave`) and quits QEMU.
 - `purebin::exit(code)` → QEMU exit code. Kernel panic 101, unimplemented
   syscall 102, program crash 128 + signal.
 

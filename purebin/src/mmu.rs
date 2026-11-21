@@ -261,6 +261,20 @@ fn sync() {
     unsafe { asm!("dsb ishst", "isb", options(nostack)) };
 }
 
+/// Writes `start..end` from the data cache back to RAM, so that an observer
+/// reading physical memory directly (the host, via QEMU) sees it.
+pub fn clean_dcache(start: usize, end: usize) {
+    let ctr: u64;
+    unsafe { asm!("mrs {}, ctr_el0", out(reg) ctr, options(nomem, nostack)) };
+    let line = 4usize << ((ctr >> 16) & 0xf);
+    let mut a = align_down(start, line);
+    while a < end {
+        unsafe { asm!("dc cvac, {}", in(reg) a, options(nostack)) };
+        a += line;
+    }
+    unsafe { asm!("dsb sy", options(nostack)) };
+}
+
 /// Makes freshly written code in `start..end` visible to instruction fetch.
 pub fn sync_icache(start: usize, end: usize) {
     let ctr: u64;
