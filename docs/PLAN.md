@@ -97,8 +97,8 @@ fn setup(k: &mut Kernel) {
 
 - [x] Bare-metal boot on QEMU virt (EL1, PL011 UART)
 - [x] M0
-- [x] M1 (host-side symbolization of crash PCs not done yet; the guide points to llvm-objdump)
-- [ ] M2
+- [x] M1
+- [x] M2 (zig's musl uses Zig's malloc: mmap only, no brk; brk tested directly)
 - [ ] M3
 - [ ] M4
 - [ ] M5

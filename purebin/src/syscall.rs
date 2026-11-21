@@ -27,6 +27,7 @@ impl Errno {
     pub const EACCES: Errno = Errno(13);
     pub const EFAULT: Errno = Errno(14);
     pub const EEXIST: Errno = Errno(17);
+    pub const ENODEV: Errno = Errno(19);
     pub const ENOTDIR: Errno = Errno(20);
     pub const EISDIR: Errno = Errno(21);
     pub const EINVAL: Errno = Errno(22);
@@ -130,7 +131,7 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
             klog!("unimplemented syscall {}, returning -ENOSYS (pc {pc:#x})", call.as_ref().unwrap().as_str());
             Err(Errno::ENOSYS)
         }
-        None => stop(nr, call.as_ref().unwrap(), pc),
+        None => stop(nr, call.as_ref().unwrap(), pc, frame.x[30]),
     };
 
     if TRACE {
@@ -145,8 +146,9 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
     };
 }
 
-fn stop(nr: usize, call: &Line, pc: u64) -> ! {
-    klog!("STOP: unimplemented syscall {} at pc {pc:#x}", call.as_str());
+fn stop(nr: usize, call: &Line, pc: u64, lr: u64) -> ! {
+    klog!("STOP: unimplemented syscall {}", call.as_str());
+    klog!("  at pc {pc:#x}, lr(x30) {lr:#x}");
     match crate::sys::find(nr) {
         Some(path) => klog!("  ready-made handler: k.syscalls(&[{path}])"),
         None => match nr::name(nr) {
@@ -218,7 +220,7 @@ fn preview(line: &mut Line, ptr: u64) {
 fn errno_name(e: Errno) -> &'static str {
     match e.0 {
         1 => "EPERM", 2 => "ENOENT", 4 => "EINTR", 5 => "EIO", 9 => "EBADF", 11 => "EAGAIN",
-        12 => "ENOMEM", 13 => "EACCES", 14 => "EFAULT", 17 => "EEXIST", 20 => "ENOTDIR",
+        12 => "ENOMEM", 13 => "EACCES", 14 => "EFAULT", 17 => "EEXIST", 19 => "ENODEV", 20 => "ENOTDIR",
         21 => "EISDIR", 22 => "EINVAL", 24 => "EMFILE", 25 => "ENOTTY", 29 => "ESPIPE",
         34 => "ERANGE", 38 => "ENOSYS",
         _ => "?",

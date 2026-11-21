@@ -7,7 +7,9 @@
 //! A program lives in `programs/<name>/`. `test` compares the UART output with
 //! `expected.txt` and the exit code with `expected_exit` (default 0).
 
-use std::io::Read;
+mod symbols;
+
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
@@ -74,9 +76,23 @@ fn run(name: &str, release: bool, trace: bool) -> ExitCode {
         Ok(k) => k,
         Err(e) => return fail(&e),
     };
-    match qemu(&kernel).status() {
+    let symbols = symbols::Symbols::for_program(&root().join("programs").join(name));
+    let mut child = match qemu(&kernel).stderr(Stdio::piped()).spawn() {
+        Ok(c) => c,
+        Err(e) => return fail(&format!("could not start QEMU: {e}")),
+    };
+    // Forward the kernel log, adding function names to program addresses.
+    let err = BufReader::new(child.stderr.take().unwrap());
+    for line in err.split(b'\n').map_while(Result::ok) {
+        let line = String::from_utf8_lossy(&line);
+        match &symbols {
+            Some(s) => eprintln!("{}", s.annotate(&line)),
+            None => eprintln!("{line}"),
+        }
+    }
+    match child.wait() {
         Ok(s) => ExitCode::from(s.code().unwrap_or(1) as u8),
-        Err(e) => fail(&format!("could not start QEMU: {e}")),
+        Err(e) => fail(&e.to_string()),
     }
 }
 
@@ -144,7 +160,10 @@ fn test_one(name: &str, release: bool) -> Result<(), String> {
     };
     // The UART adds \r before \n for terminals; compare without it.
     let stdout = String::from_utf8_lossy(&out_t.join().unwrap()).replace("\r\n", "\n");
-    let stderr = String::from_utf8_lossy(&err_t.join().unwrap()).into_owned();
+    let mut stderr = String::from_utf8_lossy(&err_t.join().unwrap()).into_owned();
+    if let Some(s) = symbols::Symbols::for_program(&dir) {
+        stderr = stderr.lines().map(|l| s.annotate(l) + "\n").collect();
+    }
 
     let mut problems = Vec::new();
     match status {

@@ -16,11 +16,12 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
 
 ## Commands
 
-rustup is keg-only from Homebrew: prefix with `export PATH=/opt/homebrew/opt/rustup/bin:$PATH` if `cargo` is missing.
+Tools (Homebrew): rustup, qemu, zig (builds C test programs). rustup is keg-only: prefix with `export PATH=/opt/homebrew/opt/rustup/bin:$PATH` if `cargo` is missing.
 
 - `cargo xtask new <program> <binary>` — scaffold a program kernel
 - `cargo xtask run <program>` — build and boot in QEMU (exit code = kernel's exit code)
 - `cargo xtask trace <program>` — same, logging every syscall
+  (`run`, `trace` and `test` add `<function+off>` to `pc`/`lr` addresses in kernel reports)
 - `cargo xtask test [program...]` — build, boot, compare stdout/exit code with expectations
 
 Program crates build only for `aarch64-unknown-none-softfloat`; plain `cargo build` at the

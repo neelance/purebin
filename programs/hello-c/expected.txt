@@ -1,0 +1,7 @@
+Hello from C (musl)!
+argv[0] = hello
+argv[1] = one
+argv[2] = two words
+GREETING = hi there
+heap checksum = 908208
+brk grew by 100000 bytes, last byte 'x'

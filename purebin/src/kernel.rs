@@ -28,7 +28,7 @@ impl Kernel {
             syscalls: [None; nr::MAX + 1],
             permissive: false,
             stack_size: 1 << 20,
-            process: ProcessInfo { load_bias: 0, entry: 0, image_end: 0, stack_bottom: 0 },
+            process: ProcessInfo { load_bias: 0, entry: 0, image_end: 0, stack_bottom: 0, brk: 0, mmap_next: 0 },
         }
     }
 

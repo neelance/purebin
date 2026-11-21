@@ -49,6 +49,10 @@ pub struct ProcessInfo {
     pub image_end: usize,
     /// Lowest mapped stack address.
     pub stack_bottom: usize,
+    /// Current program break (starts at `image_end`).
+    pub brk: usize,
+    /// Next address for an anonymous `mmap` without `MAP_FIXED`.
+    pub mmap_next: usize,
 }
 
 fn u16_at(b: &[u8], off: usize) -> u16 {
@@ -126,7 +130,14 @@ pub(crate) fn start(elf: &[u8], argv: &[&str], envp: &[&str], stack_size: usize)
     let stack_bottom = STACK_TOP - align_up(stack_size, PAGE_SIZE);
     mmu::map_user_range(stack_bottom, STACK_TOP);
 
-    let info = ProcessInfo { load_bias: bias, entry, image_end, stack_bottom };
+    let info = ProcessInfo {
+        load_bias: bias,
+        entry,
+        image_end,
+        stack_bottom,
+        brk: image_end,
+        mmap_next: crate::sys::mem::MMAP_BASE,
+    };
     crate::kernel::get().process = info;
 
     let mut stack = StackWriter { sp: STACK_TOP };

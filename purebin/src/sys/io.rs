@@ -47,3 +47,7 @@ fn writev(ctx: &mut Ctx, [fd, iov, iovcnt, ..]: [u64; 6]) -> SysResult {
     }
     Ok(total)
 }
+
+/// `ioctl(fd, request, arg)`. Shortcut: nothing is a terminal, so every request
+/// fails with `ENOTTY`. libc then treats stdout as a pipe (full buffering).
+pub const IOCTL_NOT_A_TTY: Syscall = Syscall { nr: nr::IOCTL, handler: |_, _| Err(Errno::ENOTTY) };
