@@ -84,6 +84,7 @@ fn setup(k: &mut Kernel) {
 | `LSEEK`, `CLOSE` | `sys::io::lseek`, `sys::io::close` | |
 | `OPENAT` | `sys::fs::openat` | files from `k.file`; write/create → `EROFS`; no directories |
 | `FSTAT`, `NEWFSTATAT` | `sys::fs::fstat`, `sys::fs::newfstatat` | files are mode 0444, timestamps = boot |
+| `FCNTL` | `sys::io::fcntl_cloexec` | `F_GETFD`/`F_SETFD` only (no `exec`, so close-on-exec is moot) |
 | `IOCTL` | `sys::io::ioctl_not_a_tty` | every ioctl fails with `ENOTTY` |
 | `BRK` | `sys::mem::brk` | grows up to 64 MiB past the image |
 | `MMAP` | `sys::mem::mmap_anonymous` | anonymous only; file mappings fail with `ENODEV` |
@@ -110,7 +111,9 @@ Typical sets (see `programs/*/src/main.rs`):
 - **Rust std (musl):** `SET_TID_ADDRESS`, `PPOLL`, `RT_SIGACTION`,
   `RT_SIGPROCMASK`, `SIGALTSTACK`, `BRK`, `MMAP`, `MUNMAP`, `MPROTECT`,
   `WRITE`, `EXIT_GROUP`; `GETRANDOM` for HashMap, `CLOCK_GETTIME` for
-  `Instant`, `GETTID` if it panics.
+  `Instant`, `GETTID` if it panics. Reading files adds `OPENAT`, `FCNTL`
+  (musl's `open` sets `FD_CLOEXEC`), `FSTAT` (`fs::read` size hint),
+  `NEWFSTATAT` (`fs::metadata`), `READ`, `CLOSE`.
 
 If a handler would be useful to other programs, add it as a `pub fn` in
 `purebin/src/sys/` and to the `ALL` list in `sys/mod.rs` (so stop reports

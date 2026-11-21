@@ -1,0 +1,3 @@
+d678d49cd60db6adf2e01bc9ad9091970a37919674b09d2bc193420eaccfd3d8  /data/hello.txt  (77 bytes)
+6b4e3f3d1dee15db72c519f5962bad253dfc7d4183d7e30e656259ce1eeab007  /data/blob.bin  (100000 bytes)
+error: /data/missing.bin: No such file or directory (os error 2)

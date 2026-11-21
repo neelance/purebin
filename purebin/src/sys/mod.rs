@@ -38,6 +38,7 @@ pub const ALL: &[(usize, &str, Handler)] = &[
     (nr::OPENAT, "sys::fs::openat", fs::openat),
     (nr::FSTAT, "sys::fs::fstat", fs::fstat),
     (nr::NEWFSTATAT, "sys::fs::newfstatat", fs::newfstatat),
+    (nr::FCNTL, "sys::io::fcntl_cloexec", io::fcntl_cloexec),
     (nr::IOCTL, "sys::io::ioctl_not_a_tty", io::ioctl_not_a_tty),
     (nr::PPOLL, "sys::io::ppoll_none_ready", io::ppoll_none_ready),
     (nr::BRK, "sys::mem::brk", mem::brk),

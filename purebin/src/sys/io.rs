@@ -92,6 +92,23 @@ pub fn close(ctx: &mut Ctx, [fd, ..]: [u64; 6]) -> SysResult {
     Ok(0)
 }
 
+/// `fcntl(fd, cmd, arg)` for the descriptor-flag commands only: `F_GETFD`
+/// returns `FD_CLOEXEC`, `F_SETFD` succeeds and does nothing (there is no
+/// `exec`, so close-on-exec never matters). musl's `open` calls
+/// `fcntl(fd, F_SETFD, FD_CLOEXEC)` after every `O_CLOEXEC` open (Rust std
+/// always uses it). Other commands fail with `EINVAL`; bad fds with `EBADF`.
+pub fn fcntl_cloexec(ctx: &mut Ctx, [fd, cmd, ..]: [u64; 6]) -> SysResult {
+    const F_GETFD: u64 = 1;
+    const F_SETFD: u64 = 2;
+    const FD_CLOEXEC: u64 = 1;
+    ctx.fs().get(fd)?;
+    match cmd {
+        F_GETFD => Ok(FD_CLOEXEC),
+        F_SETFD => Ok(0),
+        _ => Err(Errno::EINVAL),
+    }
+}
+
 /// `ioctl(fd, request, arg)`. Shortcut: nothing is a terminal, so every request
 /// fails with `ENOTTY`. libc then treats stdout as a pipe (full buffering).
 pub fn ioctl_not_a_tty(_ctx: &mut Ctx, _args: [u64; 6]) -> SysResult {
