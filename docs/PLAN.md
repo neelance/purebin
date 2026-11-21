@@ -95,6 +95,14 @@ fn setup(k: &mut Kernel) {
 - **M5 — test the workflow.** Give a fresh agent only the guide and a new
   binary; fix whatever it trips over.
 
+## Beyond the plan
+
+- Typed handler arguments (`handler!`, `UserPtr<T>`, `FdNum`) and a syscall
+  summary at exit, both borrowed from Fuchsia's Starnix.
+- Hardware acceleration (`--accel`, macOS HVF). Semihosting was replaced by
+  a second UART so the same kernel runs in both modes. Measurements and
+  trade-offs: `docs/HW_ACCEL.md`.
+
 ## Status
 
 - [x] Bare-metal boot on QEMU virt (EL1, PL011 UART)

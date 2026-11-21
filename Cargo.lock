@@ -3,6 +3,20 @@
 version = 4
 
 [[package]]
+name = "bench"
+version = "0.1.0"
+dependencies = [
+ "purebin",
+]
+
+[[package]]
+name = "bench-lua"
+version = "0.1.0"
+dependencies = [
+ "purebin",
+]
+
+[[package]]
 name = "hashfiles"
 version = "0.1.0"
 dependencies = [

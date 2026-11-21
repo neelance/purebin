@@ -47,6 +47,7 @@ pub const ALL: &[(usize, &str, Handler)] = &[
     (nr::PPOLL, "sys::io::ppoll_none_ready", io::ppoll_none_ready),
     (nr::BRK, "sys::mem::brk", mem::brk),
     (nr::MMAP, "sys::mem::mmap_anonymous", mem::mmap_anonymous),
+    (nr::MREMAP, "sys::mem::mremap_copy", mem::mremap_copy),
     (nr::MUNMAP, "sys::ignore", ignore),
     (nr::MPROTECT, "sys::ignore", ignore),
     (nr::MADVISE, "sys::ignore", ignore),

@@ -74,3 +74,37 @@ handler! {
         Ok(addr as u64)
     }
 }
+
+handler! {
+    /// `mremap(old, old_len, new_len, flags, new_addr)`: shrinking keeps the
+    /// address; growing with `MREMAP_MAYMOVE` maps a fresh region and copies
+    /// the old contents there (realloc of a large block does this). Shortcut:
+    /// the old region stays mapped (memory is never freed). Growing without
+    /// `MAYMOVE` fails with `ENOMEM`, which libc handles; `MREMAP_FIXED` is
+    /// UNSUPPORTED.
+    pub fn mremap_copy(ctx, old: usize, old_len: usize, new_len: usize, flags: u32) -> SysResult {
+        const MREMAP_MAYMOVE: u32 = 1;
+        const MREMAP_FIXED: u32 = 2;
+        if flags & MREMAP_FIXED != 0 {
+            return Err(ctx.unsupported(Errno::EINVAL, format_args!("MREMAP_FIXED")));
+        }
+        if old % PAGE_SIZE != 0 || new_len == 0 {
+            return Err(Errno::EINVAL);
+        }
+        if align_up(new_len, PAGE_SIZE) <= align_up(old_len, PAGE_SIZE) {
+            return Ok(old as u64);
+        }
+        if flags & MREMAP_MAYMOVE == 0 {
+            return Err(Errno::ENOMEM);
+        }
+        let len = align_up(new_len, PAGE_SIZE);
+        reserve(len)?;
+        let p = ctx.process();
+        let new = p.mmap_next;
+        p.mmap_next += len;
+        mmu::map_user_range(new, new + len);
+        let from = UserPtr::<u8>::new(old as u64).bytes(ctx, old_len)?;
+        UserPtr::<u8>::new(new as u64).bytes_mut(ctx, old_len)?.copy_from_slice(from);
+        Ok(new as u64)
+    }
+}

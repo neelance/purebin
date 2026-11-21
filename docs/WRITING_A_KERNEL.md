@@ -146,6 +146,7 @@ purebin::handler! {
 | `IOCTL` | `sys::io::ioctl_not_a_tty` | every ioctl fails with `ENOTTY` |
 | `BRK` | `sys::mem::brk` | grows up to 64 MiB past the image |
 | `MMAP` | `sys::mem::mmap_anonymous` | anonymous only; file mappings fail with `ENODEV` |
+| `MREMAP` | `sys::mem::mremap_copy` | grow = new region + copy (old one kept); shrink = same address |
 | `MUNMAP`, `MPROTECT`, `MADVISE`, ... | `sys::ignore` | does nothing, returns 0 |
 | `EXIT`, `EXIT_GROUP` | `sys::process::exit` | ends the kernel with the status |
 | `SET_TID_ADDRESS` | `sys::process::set_tid_address` | returns tid 1 |

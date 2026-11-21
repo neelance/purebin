@@ -1,0 +1,17 @@
+# bench-lua
+
+The Lua 5.4.7 interpreter (same binary as `programs/lua`) running
+`files/bench.lua`: recursive calls, table sort, string building and
+matching, timed with `os.clock`. Used in `docs/HW_ACCEL.md`.
+
+No `expected.txt`: the output is timings, so this isn't part of `xtask test`.
+
+## Shortcuts taken
+
+- Same as `programs/lua`, plus `mremap` (`sys::mem::mremap_copy`): Lua's
+  large tables grow via realloc, which musl does with `mremap`. Growing
+  copies into a new region; the old one is never freed.
+
+## Where the binary comes from
+
+`bin/lua` is a copy of `programs/lua/bin/lua` (see `programs/lua/user/build.sh`).

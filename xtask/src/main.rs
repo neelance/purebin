@@ -15,7 +15,7 @@ mod symbols;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const TARGET: &str = "aarch64-unknown-none-softfloat";
 const TEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -185,18 +185,19 @@ fn test_one(name: &str, release: bool) -> Result<(), String> {
     let out_t = std::thread::spawn(move || { let mut b = Vec::new(); let _ = out_pipe.read_to_end(&mut b); b });
     let err_t = std::thread::spawn(move || { let mut b = Vec::new(); let _ = err_pipe.read_to_end(&mut b); b });
 
-    let start = Instant::now();
-    let status = loop {
-        if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
-            break Some(s);
+    // Wait for QEMU without polling; a watchdog thread kills it on timeout.
+    let pid = child.id();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let watchdog = std::thread::spawn(move || {
+        if done_rx.recv_timeout(TEST_TIMEOUT).is_err() {
+            let _ = Command::new("kill").arg(pid.to_string()).status();
+            return true; // timed out
         }
-        if start.elapsed() > TEST_TIMEOUT {
-            let _ = child.kill();
-            let _ = child.wait();
-            break None;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
+        false
+    });
+    let exit = child.wait().map_err(|e| e.to_string())?;
+    let _ = done_tx.send(());
+    let status = if watchdog.join().unwrap_or(false) { None } else { Some(exit) };
     // The UART adds \r before \n for terminals; compare without it.
     let stdout = String::from_utf8_lossy(&out_t.join().unwrap()).replace("\r\n", "\n");
     let raw_stderr = String::from_utf8_lossy(&err_t.join().unwrap()).into_owned();

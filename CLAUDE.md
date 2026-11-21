@@ -28,6 +28,7 @@ aarch64-unknown-linux-musl (Rust test programs). rustup is keg-only: prefix with
   (`run`, `trace` and `test` add `<function+off>` to `pc`/`lr` addresses in kernel reports)
 - `cargo xtask test [program...]` — build, boot, compare stdout/exit code with expectations
 - `--accel` (run/trace/test): use the Mac's hypervisor (HVF) instead of CPU emulation
+  (see `docs/HW_ACCEL.md`). `programs/bench*` have no expected.txt: benchmarks, not tests.
 
 Program crates build only for `aarch64-unknown-none-softfloat`; plain `cargo build` at the
 root builds just `xtask`.
