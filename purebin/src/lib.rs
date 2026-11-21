@@ -19,6 +19,7 @@
 
 #![no_std]
 
+pub mod args;
 pub mod arch;
 mod boot;
 pub mod fs;
@@ -33,13 +34,21 @@ pub mod trap;
 pub mod uart;
 
 pub use kernel::Kernel;
+pub use args::{FdNum, UserPtr};
 pub use syscall::{Ctx, Errno, Handler, SysResult};
 
 /// Exit code used when the kernel itself panics or faults.
 pub const KERNEL_PANIC_EXIT_CODE: u32 = 101;
 
-/// Stops the machine; QEMU exits with `code`.
+/// Stops the machine; QEMU exits with `code`. Prints the syscall summary first.
 pub fn exit(code: u32) -> ! {
+    use core::sync::atomic::{AtomicBool, Ordering};
+    static EXITING: AtomicBool = AtomicBool::new(false);
+    // Guard against a panic while printing the summary.
+    if !EXITING.load(Ordering::Relaxed) {
+        EXITING.store(true, Ordering::Relaxed);
+        syscall::print_summary();
+    }
     semihosting::exit(code)
 }
 

@@ -58,6 +58,25 @@ cargo xtask test <name>
 `cargo xtask trace <name>` logs every syscall with its result. Use it to
 see what the program does before and after a problem.
 
+### The syscall summary
+
+Every run ends with a summary on stderr: each syscall the program made, how
+often, and which handler answered it, i.e. which shortcuts the result
+depends on.
+
+```
+[kernel] syscall summary: 192 calls of 19 kinds, 0 UNSUPPORTED
+[kernel]   fcntl                  43  sys::io::fcntl
+[kernel]   munmap                 24  sys::ignore
+[kernel]   ...
+[kernel]   registered but never called: lseek write readv
+```
+
+Use it to write NOTES.md (every handler listed is a behavior the program
+relies on) and to spot handlers you registered but this run doesn't need.
+"Never called" doesn't mean "never needed": error paths or other inputs may
+use them.
+
 ## The setup function
 
 ```rust
@@ -71,7 +90,15 @@ fn setup(k: &mut Kernel) {
     k.syscall(nr::WRITE, sys::io::write);                    // ready-made
     k.syscall(nr::EXIT_GROUP, sys::process::exit);
     k.syscall(nr::MUNMAP, sys::ignore);                      // shortcut: returns 0
-    k.syscall(nr::IOCTL, |_ctx, _args| Err(Errno::ENOTTY));  // custom
+    k.syscall(nr::IOCTL, |_ctx, _args| Err(Errno::ENOTTY));  // custom closure
+    k.syscall(nr::UMASK, my_umask);                          // custom fn (below)
+}
+
+purebin::handler! {
+    /// `umask(mask)`: shortcut, files are read-only so the mask never matters.
+    fn my_umask(_ctx, _mask: u32) -> SysResult {
+        Ok(0o022)
+    }
 }
 ```
 
@@ -79,8 +106,18 @@ fn setup(k: &mut Kernel) {
 - One line per syscall. To replace a ready-made handler, change the function
   on its line; a later `k.syscall` for the same number also replaces it.
 - Ready-made handlers live in `purebin/src/sys/`; each documents its shortcuts.
-- Custom handler: `fn(&mut Ctx, [u64; 6]) -> SysResult`. The array is x0..x5.
-  Return `Ok(value)` or `Err(Errno::...)`; the program sees `-errno`. Named
+- Custom handlers, three forms:
+  - **`handler!` (preferred):** declare typed arguments, taken from x0, x1, ...
+    in order; trailing ones you don't need can be left out. Types: `u64`,
+    `usize`, `i64`, `u32`, `i32`, `FdNum` (a file descriptor; `.raw()` for
+    `ctx.fs()`), `UserPtr<T>` (a checked pointer: `.read(ctx)`,
+    `.write(ctx, v)`, `.add(n)`, `.is_null()`; for `UserPtr<u8>` also
+    `.bytes(ctx, len)`, `.bytes_mut(ctx, len)`, `.cstr(ctx, max)`). See
+    `purebin/src/args.rs`, and `purebin/src/sys/` for many examples.
+  - A plain `fn(ctx: &mut Ctx, args: [u64; 6]) -> SysResult` (args = x0..x5).
+  - A closure `|ctx, args| ...` for one-liners. It must not capture variables
+    (compile error).
+- Return `Ok(value)` or `Err(Errno::...)`; the program sees `-errno`. Named
   constants (`Errno::ENOENT`, `EBADF`, `EINVAL`, `ERANGE`, `ENOSYS`, ...) are
   in `purebin/src/syscall.rs`; for any other, use `Errno(n)` with the Linux number.
 - Return values follow the *raw* syscall, not the libc wrapper (e.g. raw
@@ -142,7 +179,8 @@ Typical sets (see `programs/*/src/main.rs`):
 
 If a handler would be useful to other programs, add it to the library:
 
-1. a documented `pub fn` in `purebin/src/sys/` (say what shortcut it takes),
+1. a documented `pub fn` in `purebin/src/sys/`, written with `handler!` like
+   the existing ones (say what shortcut it takes),
 2. an entry in the `ALL` list in `sys/mod.rs`, so stop reports suggest it,
 3. a row in the table above (and a line in the typical sets, if it belongs to one),
 4. for cases it deliberately doesn't handle (a kernel limitation, not a

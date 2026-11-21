@@ -1,0 +1,180 @@
+//! Typed syscall arguments.
+//!
+//! A raw handler gets the six argument registers as `[u64; 6]`. The
+//! [`handler!`](crate::handler) macro lets a handler declare what they mean
+//! instead, so it documents itself and can't mix up a pointer and a length:
+//!
+//! ```ignore
+//! purebin::handler! {
+//!     /// `write(fd, buf, count)`
+//!     pub fn write(ctx, fd: FdNum, buf: UserPtr<u8>, count: usize) -> SysResult {
+//!         let bytes = buf.bytes(ctx, count)?;
+//!         Ok(ctx.fs().write(fd.raw(), bytes)? as u64)
+//!     }
+//! }
+//! ```
+//!
+//! Arguments are taken from x0, x1, ... in order. The result is an ordinary
+//! `fn(&mut Ctx, [u64; 6]) -> SysResult`, registered with `k.syscall` as usual.
+
+use core::marker::PhantomData;
+
+use crate::syscall::{Ctx, Errno};
+
+/// Converts one argument register into a typed value.
+pub trait FromArg {
+    fn from_arg(raw: u64) -> Self;
+}
+
+impl FromArg for u64 {
+    fn from_arg(raw: u64) -> Self {
+        raw
+    }
+}
+
+impl FromArg for usize {
+    fn from_arg(raw: u64) -> Self {
+        raw as usize
+    }
+}
+
+impl FromArg for i64 {
+    fn from_arg(raw: u64) -> Self {
+        raw as i64
+    }
+}
+
+/// The low 32 bits, like a C `unsigned int` argument.
+impl FromArg for u32 {
+    fn from_arg(raw: u64) -> Self {
+        raw as u32
+    }
+}
+
+/// The low 32 bits, like a C `int` argument.
+impl FromArg for i32 {
+    fn from_arg(raw: u64) -> Self {
+        raw as i32
+    }
+}
+
+/// A file descriptor argument (a C `int`). `AT_FDCWD` (-100) and other
+/// negative values are kept as they are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FdNum(pub i32);
+
+impl FdNum {
+    /// "The current directory" for the `*at` syscalls.
+    pub const AT_FDCWD: FdNum = FdNum(-100);
+
+    /// The value to pass to [`FileSystem`](crate::fs::FileSystem) methods.
+    /// Negative descriptors become huge numbers there, which are `EBADF`.
+    pub fn raw(self) -> u64 {
+        self.0 as i64 as u64
+    }
+}
+
+impl FromArg for FdNum {
+    fn from_arg(raw: u64) -> Self {
+        FdNum(raw as i32)
+    }
+}
+
+/// A pointer into program memory to a `T` (or to the first of several).
+/// All access is checked: unmapped memory gives `EFAULT`.
+pub struct UserPtr<T> {
+    addr: u64,
+    _type: PhantomData<fn() -> T>,
+}
+
+impl<T> Clone for UserPtr<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<T> Copy for UserPtr<T> {}
+
+impl<T> core::fmt::Debug for UserPtr<T> {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        write!(f, "UserPtr({:#x})", self.addr)
+    }
+}
+
+impl<T> FromArg for UserPtr<T> {
+    fn from_arg(raw: u64) -> Self {
+        UserPtr::new(raw)
+    }
+}
+
+impl<T> UserPtr<T> {
+    pub fn new(addr: u64) -> Self {
+        UserPtr { addr, _type: PhantomData }
+    }
+
+    pub fn addr(self) -> u64 {
+        self.addr
+    }
+
+    /// True for NULL, which many syscalls use for "not given".
+    pub fn is_null(self) -> bool {
+        self.addr == 0
+    }
+
+    /// The pointer `n` elements further on.
+    pub fn add(self, n: usize) -> Self {
+        UserPtr::new(self.addr.wrapping_add((n * core::mem::size_of::<T>()) as u64))
+    }
+}
+
+impl<T: Copy> UserPtr<T> {
+    /// Reads the value (e.g. a `#[repr(C)]` struct).
+    pub fn read(self, ctx: &Ctx) -> Result<T, Errno> {
+        ctx.read_user(self.addr)
+    }
+
+    /// Writes the value.
+    pub fn write(self, ctx: &mut Ctx, value: T) -> Result<(), Errno> {
+        ctx.write_user(self.addr, value)
+    }
+}
+
+impl UserPtr<u8> {
+    /// The `len` bytes starting here.
+    pub fn bytes(self, ctx: &Ctx, len: usize) -> Result<&'static [u8], Errno> {
+        ctx.user_bytes(self.addr, len as u64)
+    }
+
+    /// The `len` bytes starting here, writable.
+    pub fn bytes_mut(self, ctx: &mut Ctx, len: usize) -> Result<&'static mut [u8], Errno> {
+        ctx.user_bytes_mut(self.addr, len as u64)
+    }
+
+    /// A NUL-terminated string (without the NUL), at most `max` bytes.
+    pub fn cstr(self, ctx: &Ctx, max: usize) -> Result<&'static [u8], Errno> {
+        ctx.user_cstr(self.addr, max)
+    }
+}
+
+/// Defines a syscall handler with typed arguments; see the [module docs](self).
+///
+/// The first parameter is the name for the context (`ctx`, or `_ctx` if
+/// unused); the rest are `name: Type` with `Type: FromArg`, taken from x0,
+/// x1, ... in order. Arguments after the last one listed are ignored.
+#[macro_export]
+macro_rules! handler {
+    (
+        $(#[$meta:meta])*
+        $vis:vis fn $name:ident($ctx:ident $(, $arg:ident : $ty:ty)* $(,)?) -> SysResult $body:block
+    ) => {
+        $(#[$meta])*
+        #[allow(unused_assignments, unused_mut)]
+        $vis fn $name($ctx: &mut $crate::Ctx, _raw: [u64; 6]) -> $crate::SysResult {
+            let mut _index = 0usize;
+            $(
+                let $arg: $ty = $crate::args::FromArg::from_arg(_raw[_index]);
+                _index += 1;
+            )*
+            $body
+        }
+    };
+}

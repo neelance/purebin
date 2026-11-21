@@ -5,7 +5,7 @@ use core::cell::UnsafeCell;
 use crate::fs::FileSystem;
 use crate::nr;
 use crate::process::ProcessInfo;
-use crate::syscall::Handler;
+use crate::syscall::{Ctx, Handler, SysResult};
 
 /// Configuration of a program kernel, filled in by the program crate's setup
 /// function (see [`entry!`](crate::entry)).
@@ -13,7 +13,10 @@ pub struct Kernel {
     pub(crate) program: Option<&'static [u8]>,
     pub(crate) argv: &'static [&'static str],
     pub(crate) envp: &'static [&'static str],
-    pub(crate) syscalls: [Option<Handler>; nr::MAX + 1],
+    pub(crate) syscalls: [Option<Registered>; nr::MAX + 1],
+    /// Calls handled per syscall number, and how many of them were UNSUPPORTED.
+    pub(crate) calls: [u32; nr::MAX + 1],
+    pub(crate) unsupported: [u32; nr::MAX + 1],
     pub(crate) permissive: bool,
     pub(crate) stack_size: usize,
     /// Facts about the loaded program (valid once it runs).
@@ -29,6 +32,8 @@ impl Kernel {
             argv: &[],
             envp: &[],
             syscalls: [None; nr::MAX + 1],
+            calls: [0; nr::MAX + 1],
+            unsupported: [0; nr::MAX + 1],
             permissive: false,
             stack_size: 1 << 20,
             process: ProcessInfo { load_bias: 0, entry: 0, image_end: 0, stack_bottom: 0, brk: 0, mmap_next: 0 },
@@ -64,11 +69,16 @@ impl Kernel {
 
     /// Installs the handler for syscall number `nr` (see [`nr`](crate::nr)),
     /// replacing any earlier one. Use a ready-made handler from
-    /// [`sys`](crate::sys) (e.g. `sys::io::write`), your own `fn`, or a
-    /// non-capturing closure.
-    pub fn syscall(&mut self, nr: usize, handler: Handler) -> &mut Self {
+    /// [`sys`](crate::sys) (e.g. `sys::io::write`), your own `fn` (plain or
+    /// defined with [`handler!`](crate::handler)), or a non-capturing closure.
+    /// The handler's name is recorded for the syscall summary at exit.
+    pub fn syscall<F>(&mut self, nr: usize, handler: F) -> &mut Self
+    where
+        F: Fn(&mut Ctx, [u64; 6]) -> SysResult + Copy + 'static,
+    {
         assert!(nr <= nr::MAX, "syscall number {nr} out of range");
-        self.syscalls[nr] = Some(handler);
+        let _ = handler;
+        self.syscalls[nr] = Some(Registered { handler: trampoline::<F>, name: handler_name::<F>() });
         self
     }
 
@@ -83,6 +93,29 @@ impl Kernel {
         self.stack_size = bytes;
         self
     }
+}
+
+/// A registered handler and its name (e.g. `sys::io::write`).
+#[derive(Clone, Copy)]
+pub(crate) struct Registered {
+    pub(crate) handler: Handler,
+    pub(crate) name: &'static str,
+}
+
+/// Calls the handler `F` without storing it: fn items and non-capturing
+/// closures are zero-sized, so one can be conjured from nothing. This lets
+/// `k.syscall` accept any such handler while recording its type name.
+fn trampoline<F: Fn(&mut Ctx, [u64; 6]) -> SysResult>(ctx: &mut Ctx, args: [u64; 6]) -> SysResult {
+    const { assert!(core::mem::size_of::<F>() == 0, "syscall handlers must not capture variables") };
+    // SAFETY: `F` is zero-sized (checked above), so it has no bytes to initialize.
+    let f: F = unsafe { core::mem::zeroed() };
+    f(ctx, args)
+}
+
+/// `purebin::sys::io::write` → `sys::io::write`; closures keep their path.
+fn handler_name<F>() -> &'static str {
+    let name = core::any::type_name::<F>();
+    name.strip_prefix("purebin::").unwrap_or(name)
 }
 
 struct Global(UnsafeCell<Kernel>);

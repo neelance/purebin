@@ -65,6 +65,9 @@ impl Ctx<'_> {
         let args = [self.frame.x[0], self.frame.x[1], self.frame.x[2], self.frame.x[3], self.frame.x[4], self.frame.x[5]];
         klog!("UNSUPPORTED: {} at pc {:#x}, lr(x30) {:#x}", describe(self.nr, &args).as_str(), self.frame.pc - 4, self.frame.x[30]);
         klog!("  {what}; returning -{} ({}). Write a custom handler if the program needs this.", err.0, errno_name(err));
+        if let Some(n) = kernel::get().unsupported.get_mut(self.nr) {
+            *n += 1;
+        }
         err
     }
 
@@ -136,7 +139,10 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
     let args = [frame.x[0], frame.x[1], frame.x[2], frame.x[3], frame.x[4], frame.x[5]];
     let pc = frame.pc - 4; // ELR points after the SVC
     let k = kernel::get();
-    let handler = k.syscalls.get(nr).copied().flatten();
+    let handler = k.syscalls.get(nr).copied().flatten().map(|r| r.handler);
+    if handler.is_some() {
+        k.calls[nr] += 1;
+    }
 
     let call = if TRACE || handler.is_none() { Some(describe(nr, &args)) } else { None };
 
@@ -159,6 +165,39 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
         Ok(v) => v,
         Err(e) => (-(e.0 as i64)) as u64,
     };
+}
+
+/// Prints which syscalls the program made, how often, and which handler (and
+/// so which shortcut) answered them. Called once when the kernel exits.
+pub(crate) fn print_summary() {
+    let k = kernel::get();
+    let total: u32 = k.calls.iter().sum();
+    if total == 0 && k.syscalls.iter().all(|s| s.is_none()) {
+        return; // no program ran
+    }
+    let kinds = k.calls.iter().filter(|&&n| n > 0).count();
+    let unsupported: u32 = k.unsupported.iter().sum();
+    klog!("syscall summary: {total} calls of {kinds} kinds, {unsupported} UNSUPPORTED");
+    for nr in 0..=nr::MAX {
+        let (Some(reg), calls) = (k.syscalls[nr], k.calls[nr]) else { continue };
+        if calls == 0 {
+            continue;
+        }
+        let name = nr::name(nr).unwrap_or("?");
+        match k.unsupported[nr] {
+            0 => klog!("  {name:<18} {calls:>6}  {}", reg.name),
+            u => klog!("  {name:<18} {calls:>6}  {}  ({u} UNSUPPORTED)", reg.name),
+        }
+    }
+    let mut unused = Line::new();
+    for nr in 0..=nr::MAX {
+        if k.syscalls[nr].is_some() && k.calls[nr] == 0 {
+            let _ = write!(unused, " {}", nr::name(nr).unwrap_or("?"));
+        }
+    }
+    if !unused.as_str().is_empty() {
+        klog!("  registered but never called:{}", unused.as_str());
+    }
 }
 
 fn stop(nr: usize, call: &Line, pc: u64, lr: u64) -> ! {

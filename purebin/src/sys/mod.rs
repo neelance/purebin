@@ -16,13 +16,15 @@ pub mod random;
 pub mod signal;
 pub mod time;
 
-use crate::nr;
-use crate::syscall::{Ctx, Handler, SysResult};
+use crate::syscall::Handler;
+use crate::{handler, nr};
 
-/// Does nothing and returns 0. For syscalls whose effect the program doesn't
-/// depend on (e.g. `munmap` when memory is never reused, `madvise`).
-pub fn ignore(_ctx: &mut Ctx, _args: [u64; 6]) -> SysResult {
-    Ok(0)
+handler! {
+    /// Does nothing and returns 0. For syscalls whose effect the program
+    /// doesn't depend on (e.g. `munmap` when memory is never reused, `madvise`).
+    pub fn ignore(_ctx) -> SysResult {
+        Ok(0)
+    }
 }
 
 /// Every ready-made handler: syscall number, path, function. Stop reports use

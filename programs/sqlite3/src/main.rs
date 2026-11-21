@@ -19,7 +19,7 @@ fn setup(k: &mut Kernel) {
     k.syscall(nr::RT_SIGACTION, sys::signal::rt_sigaction_ignore);
     k.syscall(nr::RT_SIGPROCMASK, sys::signal::rt_sigprocmask_ignore);
 
-    // Identity and time (SQLite seeds randomness from pid and time).
+    // Identity and time.
     k.syscall(nr::GETPID, sys::process::getpid);
     k.syscall(nr::GETUID, sys::process::getuid_root);
     k.syscall(nr::GETEUID, sys::process::getuid_root);

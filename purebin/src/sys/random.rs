@@ -1,7 +1,8 @@
 //! Randomness. Shortcut: deterministic. The same program produces the same
 //! "random" bytes on every run, so test output (e.g. HashMap order) is stable.
 
-use crate::syscall::{Ctx, SysResult};
+use crate::args::UserPtr;
+use crate::handler;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 static STATE: AtomicU64 = AtomicU64::new(0x9e37_79b9_7f4a_7c15);
@@ -16,12 +17,14 @@ fn next() -> u64 {
     x.wrapping_mul(0x2545_f491_4f6c_dd1d)
 }
 
-/// `getrandom(buf, len, flags)`: fills `buf` with pseudo-random bytes.
-pub fn getrandom_deterministic(ctx: &mut Ctx, [buf, len, ..]: [u64; 6]) -> SysResult {
-    let out = ctx.user_bytes_mut(buf, len)?;
-    for chunk in out.chunks_mut(8) {
-        let r = next().to_le_bytes();
-        chunk.copy_from_slice(&r[..chunk.len()]);
+handler! {
+    /// `getrandom(buf, len, flags)`: fills `buf` with pseudo-random bytes.
+    pub fn getrandom_deterministic(ctx, buf: UserPtr<u8>, len: usize) -> SysResult {
+        let out = buf.bytes_mut(ctx, len)?;
+        for chunk in out.chunks_mut(8) {
+            let r = next().to_le_bytes();
+            chunk.copy_from_slice(&r[..chunk.len()]);
+        }
+        Ok(len as u64)
     }
-    Ok(len)
 }

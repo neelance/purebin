@@ -3,42 +3,45 @@
 //! Shortcuts: files are read-only, there are no directories, relative paths
 //! resolve against `/`, and every file has the same timestamps (boot time).
 
+use crate::args::{FdNum, UserPtr};
 use crate::fs::Fd;
-use crate::syscall::{Ctx, Errno, SysResult};
+use crate::handler;
+use crate::syscall::{Ctx, Errno};
 use crate::sys::time::BOOT_EPOCH;
 
-const AT_FDCWD: i32 = -100;
-const AT_EMPTY_PATH: u64 = 0x1000;
-const O_ACCMODE: u64 = 3;
-const O_CREAT: u64 = 0o100;
-const O_DIRECTORY: u64 = 0o40000; // AArch64 value
+const AT_EMPTY_PATH: u32 = 0x1000;
+const O_ACCMODE: u32 = 3;
+const O_CREAT: u32 = 0o100;
+const O_DIRECTORY: u32 = 0o40000; // AArch64 value
 const PATH_MAX: usize = 4096;
 
 /// Resolves `dirfd` + `path` to a file index. Only absolute paths and paths
 /// relative to the current directory (`/`) are supported.
-fn lookup(ctx: &mut Ctx, dirfd: u64, path: u64) -> Result<usize, Errno> {
-    let path = ctx.user_cstr(path, PATH_MAX)?;
+fn lookup(ctx: &mut Ctx, dirfd: FdNum, path: UserPtr<u8>) -> Result<usize, Errno> {
+    let path = path.cstr(ctx, PATH_MAX)?;
     if path.is_empty() {
         return Err(Errno::ENOENT);
     }
-    if !path.starts_with(b"/") && dirfd as i32 != AT_FDCWD {
+    if !path.starts_with(b"/") && dirfd != FdNum::AT_FDCWD {
         return Err(ctx.unsupported(Errno::ENOTDIR, format_args!("paths relative to a directory fd")));
     }
     ctx.fs().lookup(path).ok_or(Errno::ENOENT)
 }
 
-/// `openat(dirfd, path, flags, mode)`: opens an in-memory file for reading.
-/// Opening for writing or creating fails with `EROFS`.
-pub fn openat(ctx: &mut Ctx, [dirfd, path, flags, ..]: [u64; 6]) -> SysResult {
-    let found = lookup(ctx, dirfd, path);
-    if flags & O_ACCMODE != 0 || (flags & O_CREAT != 0 && found.is_err()) {
-        return Err(ctx.unsupported(Errno::EROFS, format_args!("files are read-only (flags {flags:#o})")));
+handler! {
+    /// `openat(dirfd, path, flags, mode)`: opens an in-memory file for reading.
+    /// Opening for writing or creating fails with `EROFS`.
+    pub fn openat(ctx, dirfd: FdNum, path: UserPtr<u8>, flags: u32) -> SysResult {
+        let found = lookup(ctx, dirfd, path);
+        if flags & O_ACCMODE != 0 || (flags & O_CREAT != 0 && found.is_err()) {
+            return Err(ctx.unsupported(Errno::EROFS, format_args!("files are read-only (flags {flags:#o})")));
+        }
+        let file = found?;
+        if flags & O_DIRECTORY != 0 {
+            return Err(ctx.unsupported(Errno::ENOTDIR, format_args!("there are no directories")));
+        }
+        ctx.fs().alloc(Fd::File { file, pos: 0 })
     }
-    let file = found?;
-    if flags & O_DIRECTORY != 0 {
-        return Err(ctx.unsupported(Errno::ENOTDIR, format_args!("there are no directories")));
-    }
-    ctx.fs().alloc(Fd::File { file, pos: 0 })
 }
 
 /// Linux `struct stat` on AArch64 (asm-generic layout).
@@ -102,48 +105,56 @@ fn stat_fd(ctx: &mut Ctx, fd: u64) -> Result<Stat, Errno> {
     })
 }
 
-/// `fstat(fd, statbuf)`
-pub fn fstat(ctx: &mut Ctx, [fd, buf, ..]: [u64; 6]) -> SysResult {
-    let st = stat_fd(ctx, fd)?;
-    ctx.write_user(buf, st)?;
-    Ok(0)
-}
-
-/// `newfstatat(dirfd, path, statbuf, flags)`, including `AT_EMPTY_PATH`
-/// (stat of `dirfd` itself).
-pub fn newfstatat(ctx: &mut Ctx, [dirfd, path, buf, flags, ..]: [u64; 6]) -> SysResult {
-    let st = if flags & AT_EMPTY_PATH != 0 && ctx.user_cstr(path, PATH_MAX)?.is_empty() {
-        stat_fd(ctx, dirfd)?
-    } else {
-        let file = lookup(ctx, dirfd, path)?;
-        stat_file(file, ctx.fs().file(file).data.len())
-    };
-    ctx.write_user(buf, st)?;
-    Ok(0)
-}
-
-/// `getcwd(buf, size)`: the current directory is always `/`. Returns the
-/// length including the NUL, like the raw Linux syscall.
-pub fn getcwd(ctx: &mut Ctx, [buf, size, ..]: [u64; 6]) -> SysResult {
-    if size < 2 {
-        return Err(Errno::ERANGE);
-    }
-    ctx.write_user(buf, *b"/\0")?;
-    Ok(2)
-}
-
-/// `faccessat(dirfd, path, mode)` and `faccessat2(dirfd, path, mode, flags)`:
-/// existing files are readable (`F_OK`, `R_OK` → 0); writing is `EROFS` and
-/// executing `EACCES` (files are mode 0444); missing files are `ENOENT`.
-pub fn faccessat(ctx: &mut Ctx, [dirfd, path, mode, ..]: [u64; 6]) -> SysResult {
-    const X_OK: u64 = 1;
-    const W_OK: u64 = 2;
-    lookup(ctx, dirfd, path)?;
-    if mode & W_OK != 0 {
-        Err(Errno::EROFS)
-    } else if mode & X_OK != 0 {
-        Err(Errno::EACCES)
-    } else {
+handler! {
+    /// `fstat(fd, statbuf)`
+    pub fn fstat(ctx, fd: FdNum, buf: UserPtr<Stat>) -> SysResult {
+        let st = stat_fd(ctx, fd.raw())?;
+        buf.write(ctx, st)?;
         Ok(0)
+    }
+}
+
+handler! {
+    /// `newfstatat(dirfd, path, statbuf, flags)`, including `AT_EMPTY_PATH`
+    /// (stat of `dirfd` itself).
+    pub fn newfstatat(ctx, dirfd: FdNum, path: UserPtr<u8>, buf: UserPtr<Stat>, flags: u32) -> SysResult {
+        let st = if flags & AT_EMPTY_PATH != 0 && path.cstr(ctx, PATH_MAX)?.is_empty() {
+            stat_fd(ctx, dirfd.raw())?
+        } else {
+            let file = lookup(ctx, dirfd, path)?;
+            stat_file(file, ctx.fs().file(file).data.len())
+        };
+        buf.write(ctx, st)?;
+        Ok(0)
+    }
+}
+
+handler! {
+    /// `getcwd(buf, size)`: the current directory is always `/`. Returns the
+    /// length including the NUL, like the raw Linux syscall.
+    pub fn getcwd(ctx, buf: UserPtr<[u8; 2]>, size: usize) -> SysResult {
+        if size < 2 {
+            return Err(Errno::ERANGE);
+        }
+        buf.write(ctx, *b"/\0")?;
+        Ok(2)
+    }
+}
+
+handler! {
+    /// `faccessat(dirfd, path, mode)` and `faccessat2(dirfd, path, mode, flags)`:
+    /// existing files are readable (`F_OK`, `R_OK` → 0); writing is `EROFS` and
+    /// executing `EACCES` (files are mode 0444); missing files are `ENOENT`.
+    pub fn faccessat(ctx, dirfd: FdNum, path: UserPtr<u8>, mode: u32) -> SysResult {
+        const X_OK: u32 = 1;
+        const W_OK: u32 = 2;
+        lookup(ctx, dirfd, path)?;
+        if mode & W_OK != 0 {
+            Err(Errno::EROFS)
+        } else if mode & X_OK != 0 {
+            Err(Errno::EACCES)
+        } else {
+            Ok(0)
+        }
     }
 }
