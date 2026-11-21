@@ -11,6 +11,9 @@
 pub mod io;
 pub mod mem;
 pub mod process;
+pub mod random;
+pub mod signal;
+pub mod time;
 
 use crate::nr;
 use crate::syscall::{Ctx, Handler, SysResult};
@@ -27,6 +30,7 @@ pub const ALL: &[(usize, &str, Handler)] = &[
     (nr::WRITE, "sys::io::write", io::write),
     (nr::WRITEV, "sys::io::writev", io::writev),
     (nr::IOCTL, "sys::io::ioctl_not_a_tty", io::ioctl_not_a_tty),
+    (nr::PPOLL, "sys::io::ppoll_none_ready", io::ppoll_none_ready),
     (nr::BRK, "sys::mem::brk", mem::brk),
     (nr::MMAP, "sys::mem::mmap_anonymous", mem::mmap_anonymous),
     (nr::MUNMAP, "sys::ignore", ignore),
@@ -34,8 +38,15 @@ pub const ALL: &[(usize, &str, Handler)] = &[
     (nr::MADVISE, "sys::ignore", ignore),
     (nr::EXIT, "sys::process::exit", process::exit),
     (nr::EXIT_GROUP, "sys::process::exit", process::exit),
+    (nr::GETPID, "sys::process::getpid", process::getpid),
+    (nr::GETTID, "sys::process::getpid", process::getpid),
     (nr::SET_TID_ADDRESS, "sys::process::set_tid_address", process::set_tid_address),
     (nr::SCHED_GETAFFINITY, "sys::process::sched_getaffinity_one_cpu", process::sched_getaffinity_one_cpu),
+    (nr::RT_SIGACTION, "sys::signal::rt_sigaction_ignore", signal::rt_sigaction_ignore),
+    (nr::RT_SIGPROCMASK, "sys::signal::rt_sigprocmask_ignore", signal::rt_sigprocmask_ignore),
+    (nr::SIGALTSTACK, "sys::signal::sigaltstack_ignore", signal::sigaltstack_ignore),
+    (nr::CLOCK_GETTIME, "sys::time::clock_gettime", time::clock_gettime),
+    (nr::GETRANDOM, "sys::random::getrandom_deterministic", random::getrandom_deterministic),
 ];
 
 /// Path of the ready-made handler for syscall `nr`, if there is one.

@@ -51,7 +51,7 @@ impl Symbols {
                 let len = elf.get(name_off..)?.iter().position(|&b| b == 0)?;
                 let name = String::from_utf8_lossy(&elf[name_off..name_off + len]).into_owned();
                 if !name.is_empty() && !name.starts_with('$') {
-                    funcs.push((value + bias, u64_at(s + 16)?, name));
+                    funcs.push((value + bias, u64_at(s + 16)?, demangle(&name)));
                 }
             }
         }
@@ -87,4 +87,52 @@ impl Symbols {
         out.push_str(rest);
         out
     }
+}
+
+/// Best-effort Rust demangling (v0 `_R...` and legacy `_ZN...E`) to a readable
+/// path like `std::sys::pal::unix::stack_overflow::imp::make_handler`.
+/// Generic arguments are flattened into the path; other names pass through.
+pub fn demangle(name: &str) -> String {
+    let (body, v0) = if let Some(b) = name.strip_prefix("_R") {
+        (b, true)
+    } else if let Some(b) = name.strip_prefix("_ZN") {
+        (b.strip_suffix('E').unwrap_or(b), false)
+    } else {
+        return name.to_string();
+    };
+    let bytes = body.as_bytes();
+    let mut parts: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i];
+        let disambiguator = c == b's' && i > 0 && matches!(bytes[i - 1], b'C' | b'N' | b't' | b'v');
+        if v0 && (disambiguator || c == b'B') {
+            // Disambiguator `s<base62>_` or back-reference `B<base62>_`: skip it.
+            while i < bytes.len() && bytes[i] != b'_' {
+                i += 1;
+            }
+            i += 1;
+        } else if c.is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            let n: usize = body[start..i].parse().unwrap_or(0);
+            if v0 && i < bytes.len() && bytes[i] == b'_' {
+                i += 1; // separator before identifiers starting with a digit or '_'
+            }
+            if n == 0 || i + n > bytes.len() {
+                break;
+            }
+            parts.push(&body[i..i + n]);
+            i += n;
+        } else {
+            i += 1;
+        }
+    }
+    // Legacy names end with a hash segment `h0123456789abcdef`.
+    if !v0 && parts.last().is_some_and(|p| p.len() == 17 && p.starts_with('h')) {
+        parts.pop();
+    }
+    if parts.is_empty() { name.to_string() } else { parts.join("::") }
 }

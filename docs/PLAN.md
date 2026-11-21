@@ -100,6 +100,6 @@ fn setup(k: &mut Kernel) {
 - [x] M0
 - [x] M1
 - [x] M2 (zig's musl uses Zig's malloc: mmap only, no brk; brk tested directly)
-- [ ] M3
+- [x] M3
 - [ ] M4
 - [ ] M5

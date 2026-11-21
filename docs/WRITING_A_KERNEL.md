@@ -23,7 +23,7 @@ A stop looks like this:
 - `name#number(args)` shows only the syscall's real arguments; arguments that
   point at text in program memory are shown in quotes.
 - `xtask` adds `<function+offset>` to addresses using the binary's symbol
-  table. `lr` is usually the caller of the libc wrapper: it tells you *why*
+  table (Rust names are demangled). `lr` is usually the caller of the libc wrapper: it tells you *why*
   the program makes this call. Keep symbols in binaries (strip debug info only).
 
 When the output is right, record it and run the test:
@@ -77,10 +77,21 @@ fn setup(k: &mut Kernel) {
 | `MUNMAP`, `MPROTECT`, `MADVISE`, ... | `sys::ignore` | does nothing, returns 0 |
 | `EXIT`, `EXIT_GROUP` | `sys::process::exit` | ends the kernel with the status |
 | `SET_TID_ADDRESS` | `sys::process::set_tid_address` | returns tid 1 |
+| `GETPID`, `GETTID` | `sys::process::getpid` | returns 1 |
 | `SCHED_GETAFFINITY` | `sys::process::sched_getaffinity_one_cpu` | one CPU |
+| `PPOLL` | `sys::io::ppoll_none_ready` | every fd valid, none ready, never blocks |
+| `RT_SIGACTION`, `RT_SIGPROCMASK`, `SIGALTSTACK` | `sys::signal::*_ignore` | signals are never delivered |
+| `CLOCK_GETTIME` | `sys::time::clock_gettime` | wall clock starts at 2026-01-01 at boot |
+| `GETRANDOM` | `sys::random::getrandom_deterministic` | same bytes every run |
 
-A typical static musl C program needs `SET_TID_ADDRESS`, `IOCTL`, `WRITEV`
-and `EXIT_GROUP`, plus `BRK`/`MMAP`/`MUNMAP` if it allocates.
+Typical sets (see `programs/*/src/main.rs`):
+
+- **Static musl C:** `SET_TID_ADDRESS`, `IOCTL`, `WRITEV`, `EXIT_GROUP`, plus
+  `BRK`/`MMAP`/`MUNMAP` if it allocates.
+- **Rust std (musl):** `SET_TID_ADDRESS`, `PPOLL`, `RT_SIGACTION`,
+  `RT_SIGPROCMASK`, `SIGALTSTACK`, `BRK`, `MMAP`, `MUNMAP`, `MPROTECT`,
+  `WRITE`, `EXIT_GROUP`; `GETRANDOM` for HashMap, `CLOCK_GETTIME` for
+  `Instant`, `GETTID` if it panics.
 
 If a handler would be useful to other programs, add it as a `pub fn` in
 `purebin/src/sys/` and to the `ALL` list in `sys/mod.rs` (so stop reports
@@ -91,6 +102,9 @@ suggest it).
 - C: `zig cc -target aarch64-linux-musl -static -O2 -o out prog.c`, then
   `llvm-objcopy --strip-debug out` (see `programs/hello-c/user/build.sh`).
   Note: zig's musl uses Zig's allocator for malloc (mmap only, asks for CPU count).
+- Rust: a standalone Cargo project in `user/` with its own `[workspace]`,
+  `target = "aarch64-unknown-linux-musl"` and `linker = "rust-lld"` in
+  `user/.cargo/config.toml` (see `programs/hello-rust/user/`).
 - Assembly: see `programs/hello-asm/user/build.sh`.
 - Keep the source and build script in `programs/<name>/user/`.
 

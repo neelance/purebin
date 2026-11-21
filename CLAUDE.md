@@ -16,7 +16,9 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
 
 ## Commands
 
-Tools (Homebrew): rustup, qemu, zig (builds C test programs). rustup is keg-only: prefix with `export PATH=/opt/homebrew/opt/rustup/bin:$PATH` if `cargo` is missing.
+Tools (Homebrew): rustup, qemu, zig (builds C test programs). Rust targets
+(from rust-toolchain.toml): aarch64-unknown-none-softfloat (kernels),
+aarch64-unknown-linux-musl (Rust test programs). rustup is keg-only: prefix with `export PATH=/opt/homebrew/opt/rustup/bin:$PATH` if `cargo` is missing.
 
 - `cargo xtask new <program> <binary>` — scaffold a program kernel
 - `cargo xtask run <program>` — build and boot in QEMU (exit code = kernel's exit code)

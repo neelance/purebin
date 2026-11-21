@@ -169,18 +169,24 @@ fn describe(nr: usize, args: &[u64; 6]) -> Line {
         } else {
             let _ = write!(line, "{a:#x}");
         }
-        preview(&mut line, a);
+        // For write-like calls only `count` bytes of the buffer are meaningful.
+        let max = match nr {
+            nr::WRITE | nr::PWRITE64 if i == 1 => args[2] as usize,
+            _ => usize::MAX,
+        };
+        preview(&mut line, a, max);
     }
     let _ = write!(line, ")");
     line
 }
 
-/// If `ptr` points at readable text in program memory, appends it in quotes.
-fn preview(line: &mut Line, ptr: u64) {
+/// If `ptr` points at readable text in program memory, appends up to `limit`
+/// bytes of it in quotes.
+fn preview(line: &mut Line, ptr: u64, limit: usize) {
     const MAX: usize = 40;
     let mut buf = [0u8; MAX];
     let mut n = 0;
-    while n < MAX {
+    while n < MAX.min(limit) {
         let a = ptr as usize + n;
         if (n == 0 || a % mmu::PAGE_SIZE == 0) && !mmu::is_user_mapped(a) {
             break;
@@ -204,7 +210,7 @@ fn preview(line: &mut Line, ptr: u64) {
             _ => write!(line, "{}", b as char),
         };
     }
-    let _ = write!(line, "{}\"", if n == MAX { "..." } else { "" });
+    let _ = write!(line, "{}\"", if n == MAX && limit > MAX { "..." } else { "" });
 }
 
 fn errno_name(e: Errno) -> &'static str {

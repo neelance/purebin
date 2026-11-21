@@ -28,3 +28,8 @@ pub fn sched_getaffinity_one_cpu(ctx: &mut Ctx, [_pid, len, mask, ..]: [u64; 6])
     ctx.write_user::<u64>(mask, 1)?;
     Ok(8)
 }
+
+/// `getpid()`, `gettid()`: always [`PID`].
+pub fn getpid(_ctx: &mut Ctx, _args: [u64; 6]) -> SysResult {
+    Ok(PID)
+}

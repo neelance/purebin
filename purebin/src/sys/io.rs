@@ -48,3 +48,17 @@ pub fn writev(ctx: &mut Ctx, [fd, iov, iovcnt, ..]: [u64; 6]) -> SysResult {
 pub fn ioctl_not_a_tty(_ctx: &mut Ctx, _args: [u64; 6]) -> SysResult {
     Err(Errno::ENOTTY)
 }
+
+/// `ppoll(fds, nfds, timeout, sigmask, sigsetsize)`: reports every fd as valid
+/// but not ready, and returns 0 (as for an expired timeout). Rust's runtime
+/// uses this at startup to check that fds 0-2 are open. Shortcut: never blocks.
+pub fn ppoll_none_ready(ctx: &mut Ctx, [fds, nfds, ..]: [u64; 6]) -> SysResult {
+    if nfds > 1024 {
+        return Err(Errno::EINVAL);
+    }
+    // struct pollfd { int fd; short events; short revents; }
+    for i in 0..nfds {
+        ctx.write_user::<i16>(fds + i * 8 + 6, 0)?;
+    }
+    Ok(0)
+}

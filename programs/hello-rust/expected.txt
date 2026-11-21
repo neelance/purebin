@@ -1,0 +1,8 @@
+Hello from Rust std!
+args = ["hello", "one", "two words"]
+GREETING = Some("hi there")
+repeated letters = [('e', 3), ('h', 2), ('o', 4), ('r', 2), ('t', 2), ('u', 2)]
+sum = 124999750000
+panic caught: true
+float = 1.414
+clock ok: true
