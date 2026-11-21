@@ -49,9 +49,25 @@ pub type Handler = fn(&mut Ctx, [u64; 6]) -> SysResult;
 pub struct Ctx<'a> {
     /// The program's registers at the syscall. x0 is overwritten with the result.
     pub frame: &'a mut TrapFrame,
+    /// The syscall number being handled.
+    pub nr: usize,
 }
 
 impl Ctx<'_> {
+    /// For a case the handler deliberately doesn't support (a kernel
+    /// limitation, not a program mistake): logs an `UNSUPPORTED` line with the
+    /// call site and returns `err` for the handler to return. Without this, the
+    /// program would only see an error code and might report something
+    /// unrelated (e.g. SQLite's "disk I/O error").
+    ///
+    /// `ctx.unsupported(Errno::EINVAL, format_args!("command {cmd}"))`
+    pub fn unsupported(&self, err: Errno, what: fmt::Arguments) -> Errno {
+        let args = [self.frame.x[0], self.frame.x[1], self.frame.x[2], self.frame.x[3], self.frame.x[4], self.frame.x[5]];
+        klog!("UNSUPPORTED: {} at pc {:#x}, lr(x30) {:#x}", describe(self.nr, &args).as_str(), self.frame.pc - 4, self.frame.x[30]);
+        klog!("  {what}; returning -{} ({}). Write a custom handler if the program needs this.", err.0, errno_name(err));
+        err
+    }
+
     /// The program's memory at `ptr..ptr+len`, or `EFAULT` if any of it is unmapped.
     ///
     /// The slice is valid until the program runs again; don't keep it longer.
@@ -125,7 +141,7 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
     let call = if TRACE || handler.is_none() { Some(describe(nr, &args)) } else { None };
 
     let result = match handler {
-        Some(h) => h(&mut Ctx { frame: &mut *frame }, args),
+        Some(h) => h(&mut Ctx { frame: &mut *frame, nr }, args),
         None if k.permissive => {
             klog!("unimplemented syscall {}, returning -ENOSYS (pc {pc:#x})", call.as_ref().unwrap().as_str());
             Err(Errno::ENOSYS)
@@ -178,9 +194,34 @@ fn describe(nr: usize, args: &[u64; 6]) -> Line {
         if let Some(limit) = text_arg(nr, i, args) {
             preview(&mut line, a, limit);
         }
+        if let Some(name) = constant_name(nr, i, a) {
+            let _ = write!(line, "={name}");
+        }
     }
     let _ = write!(line, ")");
     line
+}
+
+/// Symbolic name for command-like arguments (fcntl commands, common ioctl
+/// requests), so reports read `0x6=F_SETLK` instead of a bare number.
+fn constant_name(nr: usize, i: usize, value: u64) -> Option<&'static str> {
+    match (nr, i) {
+        (nr::FCNTL, 1) => Some(match value {
+            0 => "F_DUPFD", 1 => "F_GETFD", 2 => "F_SETFD", 3 => "F_GETFL", 4 => "F_SETFL",
+            5 => "F_GETLK", 6 => "F_SETLK", 7 => "F_SETLKW", 8 => "F_SETOWN", 9 => "F_GETOWN",
+            36 => "F_OFD_GETLK", 37 => "F_OFD_SETLK", 38 => "F_OFD_SETLKW",
+            1024 => "F_SETLEASE", 1025 => "F_GETLEASE", 1030 => "F_DUPFD_CLOEXEC",
+            1031 => "F_SETPIPE_SZ", 1032 => "F_GETPIPE_SZ",
+            _ => return None,
+        }),
+        (nr::IOCTL, 1) => Some(match value {
+            0x5401 => "TCGETS", 0x5402 => "TCSETS", 0x5403 => "TCSETSW", 0x540f => "TIOCGPGRP",
+            0x5410 => "TIOCSPGRP", 0x5413 => "TIOCGWINSZ", 0x5414 => "TIOCSWINSZ",
+            0x541b => "FIONREAD", 0x5421 => "FIONBIO", 0x5451 => "FIOCLEX",
+            _ => return None,
+        }),
+        _ => None,
+    }
 }
 
 /// If argument `i` of syscall `nr` is text (a path, a string, or the buffer of

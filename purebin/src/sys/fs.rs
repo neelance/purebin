@@ -22,7 +22,7 @@ fn lookup(ctx: &mut Ctx, dirfd: u64, path: u64) -> Result<usize, Errno> {
         return Err(Errno::ENOENT);
     }
     if !path.starts_with(b"/") && dirfd as i32 != AT_FDCWD {
-        return Err(Errno::ENOTDIR);
+        return Err(ctx.unsupported(Errno::ENOTDIR, format_args!("paths relative to a directory fd")));
     }
     ctx.fs().lookup(path).ok_or(Errno::ENOENT)
 }
@@ -32,11 +32,11 @@ fn lookup(ctx: &mut Ctx, dirfd: u64, path: u64) -> Result<usize, Errno> {
 pub fn openat(ctx: &mut Ctx, [dirfd, path, flags, ..]: [u64; 6]) -> SysResult {
     let found = lookup(ctx, dirfd, path);
     if flags & O_ACCMODE != 0 || (flags & O_CREAT != 0 && found.is_err()) {
-        return Err(Errno::EROFS);
+        return Err(ctx.unsupported(Errno::EROFS, format_args!("files are read-only (flags {flags:#o})")));
     }
     let file = found?;
     if flags & O_DIRECTORY != 0 {
-        return Err(Errno::ENOTDIR);
+        return Err(ctx.unsupported(Errno::ENOTDIR, format_args!("there are no directories")));
     }
     ctx.fs().alloc(Fd::File { file, pos: 0 })
 }
@@ -130,4 +130,20 @@ pub fn getcwd(ctx: &mut Ctx, [buf, size, ..]: [u64; 6]) -> SysResult {
     }
     ctx.write_user(buf, *b"/\0")?;
     Ok(2)
+}
+
+/// `faccessat(dirfd, path, mode)` and `faccessat2(dirfd, path, mode, flags)`:
+/// existing files are readable (`F_OK`, `R_OK` → 0); writing is `EROFS` and
+/// executing `EACCES` (files are mode 0444); missing files are `ENOENT`.
+pub fn faccessat(ctx: &mut Ctx, [dirfd, path, mode, ..]: [u64; 6]) -> SysResult {
+    const X_OK: u64 = 1;
+    const W_OK: u64 = 2;
+    lookup(ctx, dirfd, path)?;
+    if mode & W_OK != 0 {
+        Err(Errno::EROFS)
+    } else if mode & X_OK != 0 {
+        Err(Errno::EACCES)
+    } else {
+        Ok(0)
+    }
 }

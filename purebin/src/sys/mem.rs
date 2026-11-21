@@ -44,9 +44,9 @@ pub fn brk(ctx: &mut Ctx, [addr, ..]: [u64; 6]) -> SysResult {
 }
 
 /// `mmap(addr, len, prot, flags, fd, offset)` for anonymous memory only.
-pub fn mmap_anonymous(ctx: &mut Ctx, [addr, len, _prot, flags, _fd, _off]: [u64; 6]) -> SysResult {
+pub fn mmap_anonymous(ctx: &mut Ctx, [addr, len, _prot, flags, fd, _off]: [u64; 6]) -> SysResult {
     if flags & MAP_ANONYMOUS == 0 {
-        return Err(Errno::ENODEV);
+        return Err(ctx.unsupported(Errno::ENODEV, format_args!("file mappings (fd {fd}) are not supported")));
     }
     if len == 0 {
         return Err(Errno::EINVAL);

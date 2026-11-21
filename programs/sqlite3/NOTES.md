@@ -5,11 +5,11 @@ Kernel for `bin/sqlite3` (SQLite 3.54.1 shell), run as
 
 ## Shortcuts taken
 
-- `fcntl` `F_SETLK`/`F_SETLKW` (6/7) return 0 without locking. Safe: single
-  process, single thread, and the database is opened read-only.
-- `faccessat` returns 0 if the path is an embedded file, else `ENOENT`; the
-  mode argument is ignored. Safe: the shell only checks that `/data/app.db`
-  exists.
+- `fcntl` locks (`F_SETLK`/`F_SETLKW`) are always granted (`sys::io::fcntl`).
+  Safe: single process, single thread, and the database is opened read-only.
+- `faccessat` (`sys::fs::faccessat`): embedded files exist and are readable,
+  anything else is `ENOENT`. Safe: SQLite only checks for the database and
+  its (absent) journal files.
 - `/data` is not a directory in the fs (`newfstatat("/data")` → `ENOENT`);
   SQLite's path canonicalisation tolerates it and only needs the file.
 - `MUNMAP` is ignored (memory never freed; 128 MiB is plenty for a 20 KiB db).
@@ -23,3 +23,8 @@ Kernel for `bin/sqlite3` (SQLite 3.54.1 shell), run as
 `user/build.sh`: downloads the SQLite 3.54.1 amalgamation (SHA3-256 checked)
 and builds with zig, `-DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION`.
 `files/app.db` and `files/queries.sql` are the database and stdin.
+
+## History
+
+The kernel originally had custom `fcntl` (locks) and `faccessat` handlers;
+both became library handlers after this program's M5 run.

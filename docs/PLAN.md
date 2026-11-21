@@ -102,4 +102,9 @@ fn setup(k: &mut Kernel) {
 - [x] M2 (zig's musl uses Zig's malloc: mmap only, no brk; brk tested directly)
 - [x] M3
 - [x] M4 (Lua 5.4.7 running a script over an embedded data file)
-- [ ] M5 — in progress: sysinfo (7 runs) and hashfiles (4 runs) agents passed from the guide alone; their friction is fixed. Next: sqlite3.
+- [x] M5 — three fresh agents built kernels from the guide alone: sysinfo
+  (C, 7 runs), hashfiles (Rust std + files, 4 runs), sqlite3 (SQLite shell on
+  a read-only database, 10 runs, on Sonnet). Each friction log is in
+  `programs/<name>/FRICTION.md`; all findings are fixed. Biggest lesson: a
+  handler that returns an error for a case it doesn't support fails silently
+  (SQLite said "disk I/O error"), so such refusals now log `UNSUPPORTED`.

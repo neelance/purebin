@@ -12,6 +12,9 @@ cargo xtask run <name>                  # stops at the first missing syscall
 # add the handler it suggests to programs/<name>/src/main.rs, run again, repeat
 ```
 
+Tip: start `setup` from the closest existing program's `src/main.rs` (C,
+Rust, file reading, SQLite...) instead of from empty; it saves several runs.
+
 A stop looks like this:
 
 ```
@@ -30,6 +33,19 @@ A stop looks like this:
   libc buffers it: lines the program printed but hadn't flushed yet are lost
   when the kernel stops. That doesn't mean your handlers are wrong. Use
   `cargo xtask trace <name>` to see the actual `write` calls.
+
+### When the program prints an error instead of stopping
+
+A handler that *exists* can still return an error, and the program may
+report it in its own words (SQLite: "disk I/O error", a C tool: "Invalid
+argument"). Two things to check:
+
+1. `[kernel] UNSUPPORTED: ...` lines on stderr. Ready-made handlers print one
+   when the program asks for something they deliberately don't do (e.g. an
+   unknown `fcntl` command, opening a file for writing). The line shows the
+   call and the call site; write a custom handler for that case.
+2. Otherwise run `cargo xtask trace <name>` and look for negative results
+   (`= -22 (EINVAL)`) just before the error appears.
 
 When the output is right, record it and run the test:
 
@@ -51,7 +67,7 @@ fn setup(k: &mut Kernel) {
     k.program(include_bytes!("../bin/hello"), &["hello"]); // ELF and argv
     k.env(&["HOME=/"]);                                     // optional
     k.file("/data/in.txt", include_bytes!("../files/in.txt")); // optional
-    k.stdin(b"input line\n");                              // optional
+    k.stdin(include_bytes!("../files/input.txt"));          // optional (or b"...")
     k.syscall(nr::WRITE, sys::io::write);                    // ready-made
     k.syscall(nr::EXIT_GROUP, sys::process::exit);
     k.syscall(nr::MUNMAP, sys::ignore);                      // shortcut: returns 0
@@ -88,7 +104,8 @@ fn setup(k: &mut Kernel) {
 | `LSEEK`, `CLOSE` | `sys::io::lseek`, `sys::io::close` | |
 | `OPENAT` | `sys::fs::openat` | files from `k.file`; write/create → `EROFS`; no directories |
 | `FSTAT`, `NEWFSTATAT` | `sys::fs::fstat`, `sys::fs::newfstatat` | files are mode 0444, timestamps = boot |
-| `FCNTL` | `sys::io::fcntl_cloexec` | `F_GETFD`/`F_SETFD` only (no `exec`, so close-on-exec is moot) |
+| `FCNTL` | `sys::io::fcntl` | single process: close-on-exec moot, locks always granted; other commands UNSUPPORTED |
+| `FACCESSAT`, `FACCESSAT2` | `sys::fs::faccessat` | embedded files readable; write → `EROFS`, exec → `EACCES` |
 | `IOCTL` | `sys::io::ioctl_not_a_tty` | every ioctl fails with `ENOTTY` |
 | `BRK` | `sys::mem::brk` | grows up to 64 MiB past the image |
 | `MMAP` | `sys::mem::mmap_anonymous` | anonymous only; file mappings fail with `ENODEV` |
@@ -110,6 +127,10 @@ Typical sets (see `programs/*/src/main.rs`):
 - **Static musl C:** `SET_TID_ADDRESS`, `IOCTL`, `WRITEV`, `EXIT_GROUP`, plus
   `BRK`/`MMAP`/`MUNMAP` if it allocates.
 - **Reading files (musl stdio):** `OPENAT`, `READ`, `READV`, `LSEEK`, `CLOSE`.
+- **SQLite-style database (read-only file):** C set plus `OPENAT`,
+  `FACCESSAT`, `FSTAT`, `NEWFSTATAT`, `FCNTL` (locks), `PREAD64`, `READ`,
+  `READV`, `LSEEK`, `CLOSE`, `GETPID`, `GETUID`, `GETEUID`, `CLOCK_GETTIME`,
+  `RT_SIGACTION`, `RT_SIGPROCMASK` (see `programs/sqlite3`).
 - **System identity:** `UNAME`, `GETCWD`, `GETPID`, `GETUID`/`GETGID`;
   `localtime` also needs `OPENAT` (see Time below).
 - **Rust std (musl):** `SET_TID_ADDRESS`, `PPOLL`, `RT_SIGACTION`,
@@ -123,7 +144,10 @@ If a handler would be useful to other programs, add it to the library:
 
 1. a documented `pub fn` in `purebin/src/sys/` (say what shortcut it takes),
 2. an entry in the `ALL` list in `sys/mod.rs`, so stop reports suggest it,
-3. a row in the table above (and a line in the typical sets, if it belongs to one).
+3. a row in the table above (and a line in the typical sets, if it belongs to one),
+4. for cases it deliberately doesn't handle (a kernel limitation, not a
+   program mistake): `return Err(ctx.unsupported(Errno::EINVAL, format_args!("...")))`,
+   so the refusal shows up as an `UNSUPPORTED` line instead of a silent error.
 
 ## Getting a binary
 

@@ -31,7 +31,7 @@ fn setup(k: &mut Kernel) {
 
     // Files.
     k.syscall(nr::OPENAT, sys::fs::openat);
-    k.syscall(nr::FCNTL, sys::io::fcntl_cloexec);
+    k.syscall(nr::FCNTL, sys::io::fcntl);
     k.syscall(nr::FSTAT, sys::fs::fstat);
     k.syscall(nr::NEWFSTATAT, sys::fs::newfstatat);
     k.syscall(nr::READ, sys::io::read);
