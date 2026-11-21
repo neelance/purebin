@@ -1,0 +1,14 @@
+10
+AR|3|2336000
+BL|2|3930000
+CQ|3|2811000
+DV|2|2120000
+Kesh Lume|Asia
+Oshenga|Africa
+Port Aldric|Europe
+San Ivelo|South America
+1.120
+1,4,9,16,25,36,49,64
+Feyhold
+Lintaro
+Oshenga

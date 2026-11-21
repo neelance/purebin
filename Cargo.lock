@@ -49,6 +49,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sqlite3"
+version = "0.1.0"
+dependencies = [
+ "purebin",
+]
+
+[[package]]
 name = "sysinfo"
 version = "0.1.0"
 dependencies = [
