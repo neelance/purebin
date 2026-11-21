@@ -33,3 +33,22 @@ pub fn sched_getaffinity_one_cpu(ctx: &mut Ctx, [_pid, len, mask, ..]: [u64; 6])
 pub fn getpid(_ctx: &mut Ctx, _args: [u64; 6]) -> SysResult {
     Ok(PID)
 }
+
+/// `getuid()`, `geteuid()`, `getgid()`, `getegid()`: always 0. Shortcut: the
+/// program runs as root.
+pub fn getuid_root(_ctx: &mut Ctx, _args: [u64; 6]) -> SysResult {
+    Ok(0)
+}
+
+/// `uname(buf)`: `Linux purebin 6.1.0-purebin #1 aarch64`, domain `(none)`.
+/// Shortcut: fixed strings; `release` is plausible for glibc/musl version checks.
+pub fn uname(ctx: &mut Ctx, [buf, ..]: [u64; 6]) -> SysResult {
+    // struct utsname: six char[65] fields.
+    const FIELDS: [&[u8]; 6] = [b"Linux", b"purebin", b"6.1.0-purebin", b"#1", b"aarch64", b"(none)"];
+    let out = ctx.user_bytes_mut(buf, 6 * 65)?;
+    out.fill(0);
+    for (i, f) in FIELDS.iter().enumerate() {
+        out[i * 65..i * 65 + f.len()].copy_from_slice(f);
+    }
+    Ok(0)
+}

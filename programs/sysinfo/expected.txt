@@ -1,0 +1,7 @@
+sysname:  Linux
+nodename: purebin
+release:  6.1.0-purebin
+machine:  aarch64
+cwd:      /
+date:     2026-01-01 00:00 UTC
+pid: 1, uid: 0, gid: 0

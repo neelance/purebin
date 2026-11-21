@@ -42,5 +42,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "sysinfo"
+version = "0.1.0"
+dependencies = [
+ "purebin",
+]
+
+[[package]]
 name = "xtask"
 version = "0.1.0"

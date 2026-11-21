@@ -84,6 +84,9 @@ fn setup(k: &mut Kernel) {
 | `EXIT`, `EXIT_GROUP` | `sys::process::exit` | ends the kernel with the status |
 | `SET_TID_ADDRESS` | `sys::process::set_tid_address` | returns tid 1 |
 | `GETPID`, `GETTID` | `sys::process::getpid` | returns 1 |
+| `GETUID`, `GETEUID`, `GETGID`, `GETEGID` | `sys::process::getuid_root` | returns 0 (root) |
+| `UNAME` | `sys::process::uname` | `Linux purebin 6.1.0-purebin #1 aarch64` |
+| `GETCWD` | `sys::fs::getcwd` | always `/` |
 | `SCHED_GETAFFINITY` | `sys::process::sched_getaffinity_one_cpu` | one CPU |
 | `PPOLL` | `sys::io::ppoll_none_ready` | every fd valid, none ready, never blocks |
 | `RT_SIGACTION`, `RT_SIGPROCMASK`, `SIGALTSTACK` | `sys::signal::*_ignore` | signals are never delivered |

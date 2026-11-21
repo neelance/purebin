@@ -121,3 +121,13 @@ pub fn newfstatat(ctx: &mut Ctx, [dirfd, path, buf, flags, ..]: [u64; 6]) -> Sys
     ctx.write_user(buf, st)?;
     Ok(0)
 }
+
+/// `getcwd(buf, size)`: the current directory is always `/`. Returns the
+/// length including the NUL, like the raw Linux syscall.
+pub fn getcwd(ctx: &mut Ctx, [buf, size, ..]: [u64; 6]) -> SysResult {
+    if size < 2 {
+        return Err(Errno::ERANGE);
+    }
+    ctx.write_user(buf, *b"/\0")?;
+    Ok(2)
+}
