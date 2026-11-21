@@ -14,7 +14,7 @@
 //!
 //! Output channels:
 //! - The program's fd 1 and [`println!`] go to the PL011 UART (QEMU stdout).
-//! - The program's fd 2 and [`klog!`] go to the host's stderr via semihosting.
+//! - The program's fd 2 and [`klog!`] go to the second UART (QEMU stderr); see [`console`].
 //! - [`exit`] ends QEMU with the given exit code.
 
 #![no_std]
@@ -22,12 +22,12 @@
 pub mod args;
 pub mod arch;
 mod boot;
+pub mod console;
 pub mod fs;
 mod kernel;
 pub mod mmu;
 pub mod nr;
 pub mod process;
-pub mod semihosting;
 pub mod sys;
 pub mod syscall;
 pub mod trap;
@@ -49,7 +49,7 @@ pub fn exit(code: u32) -> ! {
         EXITING.store(true, Ordering::Relaxed);
         syscall::print_summary();
     }
-    semihosting::exit(code)
+    console::exit(code)
 }
 
 /// Declares the program kernel's setup function, `fn setup(k: &mut Kernel)`.

@@ -27,6 +27,7 @@ aarch64-unknown-linux-musl (Rust test programs). rustup is keg-only: prefix with
 - `cargo xtask trace <program>` — same, logging every syscall
   (`run`, `trace` and `test` add `<function+off>` to `pc`/`lr` addresses in kernel reports)
 - `cargo xtask test [program...]` — build, boot, compare stdout/exit code with expectations
+- `--accel` (run/trace/test): use the Mac's hypervisor (HVF) instead of CPU emulation
 
 Program crates build only for `aarch64-unknown-none-softfloat`; plain `cargo build` at the
 root builds just `xtask`.
@@ -34,7 +35,10 @@ root builds just `xtask`.
 ## Channels
 
 - Program fd 1 and `println!` → UART → QEMU stdout (what tests compare).
-- Program fd 2 and `klog!` → semihosting → QEMU stderr.
+- Program fd 2 and `klog!` → second UART → QEMU stderr (`purebin/src/console.rs`).
+  The kernel exits by writing an exit marker line there and powering off
+  (PSCI); xtask turns the marker into its exit code. No semihosting, so the
+  same kernel runs emulated and with `--accel`.
 - `purebin::exit(code)` → QEMU exit code. Kernel panic 101, unimplemented
   syscall 102, program crash 128 + signal.
 

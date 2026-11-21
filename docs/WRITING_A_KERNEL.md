@@ -253,3 +253,6 @@ sp and all registers. To see the instructions:
 
 - Program fd 1 → QEMU stdout (what `test` compares).
 - Program fd 2 and `[kernel]` lines → QEMU stderr.
+- Add `--accel` to `run`, `trace` or `test` to use the Mac's hypervisor
+  instead of CPU emulation (much faster for compute-heavy programs; same
+  results).

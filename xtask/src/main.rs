@@ -2,6 +2,9 @@
 //!   cargo xtask new <program> <linux-binary>  scaffold programs/<program>/
 //!   cargo xtask run <program> [--release]     build and boot interactively
 //!   cargo xtask trace <program> [--release]   same, logging every syscall
+//!
+//! `--accel` runs QEMU with the host's hypervisor (macOS: HVF) instead of
+//! emulating the CPU; works with run, trace and test.
 //!   cargo xtask test [program...]             build, boot, compare with expected output
 //!
 //! A program lives in `programs/<name>/`. `test` compares the UART output with
@@ -20,6 +23,7 @@ const TEST_TIMEOUT: Duration = Duration::from_secs(10);
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let release = args.iter().any(|a| a == "--release");
+    ACCEL.store(args.iter().any(|a| a == "--accel"), std::sync::atomic::Ordering::Relaxed);
     let rest: Vec<&str> = args.iter().map(String::as_str).filter(|a| !a.starts_with("--")).collect();
     match rest.as_slice() {
         ["new", name, binary] => new(name, Path::new(binary)),
@@ -29,9 +33,9 @@ fn main() -> ExitCode {
         _ => {
             eprintln!(
                 "usage: cargo xtask new <program> <linux-binary>\n       \
-                 cargo xtask run <program> [--release]\n       \
-                 cargo xtask trace <program> [--release]\n       \
-                 cargo xtask test [program...] [--release]"
+                 cargo xtask run <program> [--release] [--accel]\n       \
+                 cargo xtask trace <program> [--release] [--accel]\n       \
+                 cargo xtask test [program...] [--release] [--accel]"
             );
             ExitCode::from(2)
         }
@@ -60,12 +64,21 @@ fn build(name: &str, release: bool, trace: bool) -> Result<PathBuf, String> {
     Ok(root().join("target").join(TARGET).join(profile).join(name))
 }
 
-/// QEMU command: UART on stdout, semihosting (kernel log, exit code) on stderr.
+/// QEMU command: first UART on stdout (program output), second UART on stderr
+/// (kernel log, program stderr, and the exit marker).
+/// Set by `--accel`: use the host hypervisor instead of CPU emulation.
+static ACCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn qemu(kernel: &Path) -> Command {
     let mut cmd = Command::new("qemu-system-aarch64");
-    cmd.args(["-machine", "virt", "-cpu", "cortex-a72", "-m", "128M"])
+    if ACCEL.load(std::sync::atomic::Ordering::Relaxed) {
+        cmd.args(["-accel", "hvf", "-cpu", "host"]);
+    } else {
+        cmd.args(["-cpu", "cortex-a72"]);
+    }
+    cmd.args(["-machine", "virt", "-m", "128M"])
         .args(["-display", "none", "-monitor", "none", "-serial", "stdio"])
-        .args(["-semihosting-config", "enable=on,target=native"])
+        .args(["-serial", "file:/dev/stderr"])
         .arg("-kernel")
         .arg(kernel);
     cmd
@@ -81,18 +94,44 @@ fn run(name: &str, release: bool, trace: bool) -> ExitCode {
         Ok(c) => c,
         Err(e) => return fail(&format!("could not start QEMU: {e}")),
     };
-    // Forward the kernel log, adding function names to program addresses.
+    // Forward the kernel log, adding function names to program addresses,
+    // and pick out the exit marker.
     let err = BufReader::new(child.stderr.take().unwrap());
+    let mut exit_code = None;
     for line in err.split(b'\n').map_while(Result::ok) {
         let line = String::from_utf8_lossy(&line);
-        match &symbols {
-            Some(s) => eprintln!("{}", s.annotate(&line)),
-            None => eprintln!("{line}"),
+        let (text, code) = split_exit_marker(&line);
+        exit_code = exit_code.or(code);
+        if let Some(text) = text {
+            match &symbols {
+                Some(s) => eprintln!("{}", s.annotate(text)),
+                None => eprintln!("{text}"),
+            }
         }
     }
-    match child.wait() {
-        Ok(s) => ExitCode::from(s.code().unwrap_or(1) as u8),
-        Err(e) => fail(&e.to_string()),
+    let status = match child.wait() {
+        Ok(s) => s,
+        Err(e) => return fail(&e.to_string()),
+    };
+    match exit_code {
+        Some(code) => ExitCode::from(code as u8),
+        None => fail(&format!("QEMU ended without an exit code from the kernel ({status})")),
+    }
+}
+
+/// Must match `purebin::console::EXIT_MARKER`.
+const EXIT_MARKER: &str = "\x1bpurebin-exit=";
+
+/// Splits a kernel stderr line into the text to show (if any) and the exit
+/// code it reports (if it carries the exit marker).
+fn split_exit_marker(line: &str) -> (Option<&str>, Option<i32>) {
+    match line.find(EXIT_MARKER) {
+        None => (Some(line), None),
+        Some(at) => {
+            let code = line[at + EXIT_MARKER.len()..].trim().parse().ok();
+            let before = &line[..at];
+            (if before.is_empty() { None } else { Some(before) }, code)
+        }
     }
 }
 
@@ -160,16 +199,25 @@ fn test_one(name: &str, release: bool) -> Result<(), String> {
     };
     // The UART adds \r before \n for terminals; compare without it.
     let stdout = String::from_utf8_lossy(&out_t.join().unwrap()).replace("\r\n", "\n");
-    let mut stderr = String::from_utf8_lossy(&err_t.join().unwrap()).into_owned();
-    if let Some(s) = symbols::Symbols::for_program(&dir) {
-        stderr = stderr.lines().map(|l| s.annotate(l) + "\n").collect();
+    let raw_stderr = String::from_utf8_lossy(&err_t.join().unwrap()).into_owned();
+    let symbols = symbols::Symbols::for_program(&dir);
+    let mut stderr = String::new();
+    let mut exit_code = None;
+    for line in raw_stderr.lines() {
+        let (text, code) = split_exit_marker(line);
+        exit_code = exit_code.or(code);
+        if let Some(text) = text {
+            stderr += &symbols.as_ref().map_or(text.to_string(), |s| s.annotate(text));
+            stderr += "\n";
+        }
     }
 
     let mut problems = Vec::new();
-    match status {
-        None => problems.push(format!("timed out after {}s", TEST_TIMEOUT.as_secs())),
-        Some(s) if s.code() != Some(expected_exit) => {
-            problems.push(format!("exit code {:?}, expected {expected_exit}", s.code()))
+    match (status, exit_code) {
+        (None, _) => problems.push(format!("timed out after {}s", TEST_TIMEOUT.as_secs())),
+        (Some(s), None) => problems.push(format!("QEMU ended without an exit code from the kernel ({s})")),
+        (Some(_), Some(code)) if code != expected_exit => {
+            problems.push(format!("exit code {code}, expected {expected_exit}"))
         }
         _ => {}
     }

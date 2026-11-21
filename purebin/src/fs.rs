@@ -107,7 +107,7 @@ impl FileSystem {
     pub fn write(&mut self, fd: u64, bytes: &[u8]) -> Result<usize, Errno> {
         match self.get(fd)? {
             Fd::Stdout => crate::uart::write_bytes(bytes),
-            Fd::Stderr => crate::semihosting::write_stderr(bytes),
+            Fd::Stderr => crate::console::write_stderr(bytes),
             Fd::Stdin { .. } | Fd::File { .. } => return Err(Errno::EBADF),
         }
         Ok(bytes.len())

@@ -31,7 +31,7 @@ be a tight loop:
 
 ```
 purebin/                  workspace
-  purebin/                the library (no_std): boot, uart, semihosting,
+  purebin/                the library (no_std): boot, uart, console,
                           exceptions, mmu, elf loader, user stack + auxv,
                           syscall dispatch, fd table, in-memory files,
                           ready-made syscall handlers
@@ -72,7 +72,8 @@ fn setup(k: &mut Kernel) {
   decoded into words (e.g. "data abort, write, translation fault at 0x…"),
   with the PC symbolized on the host.
 - **Separate channels:** program output → UART (QEMU stdout); kernel logs →
-  semihosting stderr; program exit code → QEMU exit code. Tests are a plain
+  a second UART (QEMU stderr); program exit code → xtask's exit code (via an
+  exit marker on that UART; semihosting was replaced so `--accel` works). Tests are a plain
   comparison.
 - **Trace mode:** logs every syscall like `strace` (macOS can't run Linux
   binaries, so this is the only way to watch them).
