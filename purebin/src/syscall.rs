@@ -175,15 +175,29 @@ fn describe(nr: usize, args: &[u64; 6]) -> Line {
         } else {
             let _ = write!(line, "{a:#x}");
         }
-        // For write-like calls only `count` bytes of the buffer are meaningful.
-        let max = match nr {
-            nr::WRITE | nr::PWRITE64 if i == 1 => args[2] as usize,
-            _ => usize::MAX,
-        };
-        preview(&mut line, a, max);
+        if let Some(limit) = text_arg(nr, i, args) {
+            preview(&mut line, a, limit);
+        }
     }
     let _ = write!(line, ")");
     line
+}
+
+/// If argument `i` of syscall `nr` is text (a path, a string, or the buffer of
+/// a write), how many bytes of it to show. Other pointers aren't previewed:
+/// arbitrary memory can look like text.
+fn text_arg(nr: usize, i: usize, args: &[u64; 6]) -> Option<usize> {
+    let path = match nr {
+        nr::OPENAT | nr::OPENAT2 | nr::NEWFSTATAT | nr::STATX | nr::FACCESSAT | nr::FACCESSAT2
+        | nr::READLINKAT | nr::UNLINKAT | nr::MKDIRAT | nr::MKNODAT | nr::FCHMODAT
+        | nr::FCHOWNAT | nr::UTIMENSAT | nr::EXECVEAT => i == 1,
+        nr::RENAMEAT | nr::RENAMEAT2 | nr::LINKAT => i == 1 || i == 3,
+        nr::SYMLINKAT => i == 0 || i == 2,
+        nr::CHDIR | nr::CHROOT | nr::EXECVE | nr::TRUNCATE | nr::STATFS => i == 0,
+        nr::WRITE | nr::PWRITE64 if i == 1 => return Some(args[2] as usize),
+        _ => false,
+    };
+    path.then_some(usize::MAX)
 }
 
 /// If `ptr` points at readable text in program memory, appends up to `limit`

@@ -20,8 +20,8 @@ A stop looks like this:
 [kernel]   ready-made handler: k.syscall(nr::MMAP, sys::mem::mmap_anonymous);
 ```
 
-- `name#number(args)` shows only the syscall's real arguments; arguments that
-  point at text in program memory are shown in quotes.
+- `name#number(args)` shows only the syscall's real arguments. Paths and
+  `write` buffers are shown in quotes; other pointers are shown as addresses.
 - `xtask` adds `<function+offset>` to addresses using the binary's symbol
   table (Rust names are demangled). `lr` is usually the caller of the libc
   wrapper: it tells you *why* the program makes this call. Keep symbols in
@@ -72,6 +72,10 @@ fn setup(k: &mut Kernel) {
 - `Ctx` reads and writes program memory safely: `user_bytes`, `user_bytes_mut`,
   `user_cstr`, `read_user::<T>`, `write_user`. All return `EFAULT` for
   unmapped addresses.
+- `ctx.fs()` is the file system and fd table: `get(fd)` (the open
+  descriptor, or `EBADF`, so `ctx.fs().get(fd)?;` validates an fd),
+  `read`, `write`, `close`, `alloc`, `lookup(path)`. `ctx.process()` has the
+  load address, program break and mmap cursor.
 - `k.permissive()` makes every missing syscall return `-ENOSYS` (logged)
   instead of stopping. Useful to see how far a program gets; don't ship it.
 
@@ -115,9 +119,11 @@ Typical sets (see `programs/*/src/main.rs`):
   (musl's `open` sets `FD_CLOEXEC`), `FSTAT` (`fs::read` size hint),
   `NEWFSTATAT` (`fs::metadata`), `READ`, `CLOSE`.
 
-If a handler would be useful to other programs, add it as a `pub fn` in
-`purebin/src/sys/` and to the `ALL` list in `sys/mod.rs` (so stop reports
-suggest it).
+If a handler would be useful to other programs, add it to the library:
+
+1. a documented `pub fn` in `purebin/src/sys/` (say what shortcut it takes),
+2. an entry in the `ALL` list in `sys/mod.rs`, so stop reports suggest it,
+3. a row in the table above (and a line in the typical sets, if it belongs to one).
 
 ## Getting a binary
 
