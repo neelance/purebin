@@ -19,6 +19,7 @@ pub struct Kernel {
     pub(crate) unsupported: [u32; nr::MAX + 1],
     pub(crate) permissive: bool,
     pub(crate) stack_size: usize,
+    pub(crate) exports: [Option<&'static str>; MAX_EXPORTS],
     /// Facts about the loaded program (valid once it runs).
     pub process: ProcessInfo,
     /// Files and open file descriptors.
@@ -36,6 +37,7 @@ impl Kernel {
             unsupported: [0; nr::MAX + 1],
             permissive: false,
             stack_size: 1 << 20,
+            exports: [None; MAX_EXPORTS],
             process: ProcessInfo { load_bias: 0, entry: 0, image_end: 0, stack_bottom: 0, brk: 0, mmap_next: 0 },
             fs: FileSystem::new(),
         }
@@ -89,6 +91,16 @@ impl Kernel {
         self
     }
 
+    /// Sends the file at `path` (as it is when the kernel exits) to the host.
+    /// `cargo xtask run` saves it under `target/purebin-files/<program>/`;
+    /// `cargo xtask test` compares it with `programs/<program>/expected_files/<path>`.
+    pub fn export(&mut self, path: &'static str) -> &mut Self {
+        assert!(path.starts_with('/'), "export path must be absolute: {path}");
+        let slot = self.exports.iter().position(|e| e.is_none()).expect("too many exports (max 16)");
+        self.exports[slot] = Some(path);
+        self
+    }
+
     /// Size of the program's stack, mapped up front. Default: 1 MiB.
     pub fn stack_size(&mut self, bytes: usize) -> &mut Self {
         self.stack_size = bytes;
@@ -118,6 +130,9 @@ fn handler_name<F>() -> &'static str {
     let name = core::any::type_name::<F>();
     name.strip_prefix("purebin::").unwrap_or(name)
 }
+
+/// How many files `k.export` can send to the host.
+pub const MAX_EXPORTS: usize = 16;
 
 struct Global(UnsafeCell<Kernel>);
 // Single core, and the kernel never runs concurrently with itself.

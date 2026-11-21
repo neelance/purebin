@@ -13,7 +13,8 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
 - `programs/<name>/` — one kernel crate per program (scaffold with `xtask new`):
   `src/main.rs`, `bin/` (the Linux binary), `expected.txt`, optional
   `expected_exit`, `NOTES.md` (shortcuts taken), optional `user/` (binary source),
-  optional `files/` (data files embedded with `k.file`).
+  optional `files/` (data files embedded with `k.file`), optional
+  `expected_files/` (files the program must have written, checked via `k.export`).
 - `xtask/` — host tool.
 
 ## Commands

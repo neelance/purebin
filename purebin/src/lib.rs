@@ -44,10 +44,15 @@ pub const KERNEL_PANIC_EXIT_CODE: u32 = 101;
 pub fn exit(code: u32) -> ! {
     use core::sync::atomic::{AtomicBool, Ordering};
     static EXITING: AtomicBool = AtomicBool::new(false);
-    // Guard against a panic while printing the summary.
+    // Guard against a panic while printing the summary or exporting files.
     if !EXITING.load(Ordering::Relaxed) {
         EXITING.store(true, Ordering::Relaxed);
         syscall::print_summary();
+        let k = kernel::get();
+        for path in k.exports.iter().flatten() {
+            let data = k.fs.lookup(path.as_bytes()).ok().map(|i| k.fs.file(i).data());
+            console::export_file(path, data);
+        }
     }
     console::exit(code)
 }

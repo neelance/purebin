@@ -58,6 +58,28 @@ cargo xtask test <name>
 `cargo xtask trace <name>` logs every syscall with its result. Use it to
 see what the program does before and after a problem.
 
+### Checking files the program writes
+
+Files live in the guest's RAM, so the host can't see them, unless the kernel
+exports them. Add one line per file to `setup`:
+
+```rust
+k.export("/out/report.txt");
+```
+
+At exit the kernel sends each exported file to the host (as it is then;
+"didn't exist" if the program never created it or deleted it).
+
+- `cargo xtask run`/`trace`/`test` save them under
+  `target/purebin-files/<name>/` (e.g. `target/purebin-files/files/out/report.txt`).
+- `cargo xtask test` compares every file in `programs/<name>/expected_files/`
+  with the export at the same path (`expected_files/out/report.txt` ↔
+  `/out/report.txt`), byte for byte, and fails on a difference, a missing
+  `k.export`, or a file the program didn't create.
+- Speed: files go through the kernel UART, about 1 MB/s emulated and
+  0.4 MB/s with `--accel`. Fine for reports and small databases; avoid
+  exporting files of many MB (the test timeout is 10 s).
+
 ### The syscall summary
 
 Every run ends with a summary on stderr: each syscall the program made, how

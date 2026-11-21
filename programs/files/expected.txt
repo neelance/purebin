@@ -22,3 +22,5 @@
   data/in.txt = "ORIGINAL contents|" (18 bytes)
 11. cleanup
   tmp_big.bin: -2, tmp_log.txt: -2
+12. leave a report file
+  out/report.txt: 95 bytes

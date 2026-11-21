@@ -16,6 +16,23 @@ use crate::uart::KERNEL;
 /// keeps program stderr output from forging it by accident.
 pub const EXIT_MARKER: &str = "\x1bpurebin-exit=";
 
+/// Starts a file sent to the host: `ESC "purebin-file=" len " " path "\n"`,
+/// followed by exactly `len` raw bytes. `len` is `-1` if the file doesn't exist.
+pub const FILE_MARKER: &str = "\x1bpurebin-file=";
+
+/// Sends a file's contents to the host (see [`FILE_MARKER`]).
+pub fn export_file(path: &str, data: Option<&[u8]>) {
+    match data {
+        Some(d) => {
+            let _ = write!(Stderr, "{FILE_MARKER}{} {path}\n", d.len());
+            write_stderr(d);
+        }
+        None => {
+            let _ = write!(Stderr, "{FILE_MARKER}-1 {path}\n");
+        }
+    }
+}
+
 /// Writes raw bytes to the host's stderr.
 pub fn write_stderr(bytes: &[u8]) {
     KERNEL.write_bytes(bytes);

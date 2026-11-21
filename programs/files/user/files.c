@@ -1,7 +1,8 @@
 // Exercises writable files: create, append, O_EXCL, holes, truncate, large
 // writes, rename, unlink-while-open, stdio, editing an existing file.
 // argv[1] is the base directory ("/" in the kernel; a temp dir on a host),
-// and <base>/data/in.txt must exist with the line "original contents".
+// <base>/data/in.txt must exist with the line "original contents", and
+// <base>/out/ must exist on a host (the kernel has no directories).
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -114,5 +115,12 @@ int main(int argc, char **argv) {
     unlink(at("tmp_big.bin"));
     unlink(at("tmp_log.txt"));
     printf("  tmp_big.bin: %ld, tmp_log.txt: %ld\n", size_of("tmp_big.bin"), size_of("tmp_log.txt"));
+
+    printf("12. leave a report file\n");
+    f = fopen(at("out/report.txt"), "w");
+    fprintf(f, "files test report\n");
+    for (int i = 1; i <= 5; i++) fprintf(f, "%d squared is %d\n", i, i * i);
+    fclose(f);
+    printf("  out/report.txt: %ld bytes\n", size_of("out/report.txt"));
     return 0;
 }

@@ -2,17 +2,23 @@
 //!   cargo xtask new <program> <linux-binary>  scaffold programs/<program>/
 //!   cargo xtask run <program> [--release]     build and boot interactively
 //!   cargo xtask trace <program> [--release]   same, logging every syscall
+//!   cargo xtask test [program...]             build, boot, compare with expectations
 //!
 //! `--accel` runs QEMU with the host's hypervisor (macOS: HVF) instead of
 //! emulating the CPU; works with run, trace and test.
-//!   cargo xtask test [program...]             build, boot, compare with expected output
 //!
 //! A program lives in `programs/<name>/`. `test` compares the UART output with
-//! `expected.txt` and the exit code with `expected_exit` (default 0).
+//! `expected.txt`, the exit code with `expected_exit` (default 0), and each
+//! file under `expected_files/` with the file the kernel exported at that
+//! path (`k.export`). Exported files are saved under
+//! `target/purebin-files/<name>/` by `run`, `trace` and `test`.
 
+mod kernel_stream;
 mod symbols;
 
-use std::io::{BufRead, BufReader, Read};
+use kernel_stream::Event;
+use std::collections::BTreeMap;
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
@@ -64,11 +70,11 @@ fn build(name: &str, release: bool, trace: bool) -> Result<PathBuf, String> {
     Ok(root().join("target").join(TARGET).join(profile).join(name))
 }
 
-/// QEMU command: first UART on stdout (program output), second UART on stderr
-/// (kernel log, program stderr, and the exit marker).
 /// Set by `--accel`: use the host hypervisor instead of CPU emulation.
 static ACCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// QEMU command: first UART on stdout (program output), second UART on stderr
+/// (kernel log, program stderr, exported files, and the exit marker).
 fn qemu(kernel: &Path) -> Command {
     let mut cmd = Command::new("qemu-system-aarch64");
     if ACCEL.load(std::sync::atomic::Ordering::Relaxed) {
@@ -94,20 +100,23 @@ fn run(name: &str, release: bool, trace: bool) -> ExitCode {
         Ok(c) => c,
         Err(e) => return fail(&format!("could not start QEMU: {e}")),
     };
-    // Forward the kernel log, adding function names to program addresses,
-    // and pick out the exit marker.
+    // Forward the kernel log, adding function names to program addresses;
+    // save exported files; pick out the exit code.
     let err = BufReader::new(child.stderr.take().unwrap());
     let mut exit_code = None;
-    for line in err.split(b'\n').map_while(Result::ok) {
-        let line = String::from_utf8_lossy(&line);
-        let (text, code) = split_exit_marker(&line);
-        exit_code = exit_code.or(code);
-        if let Some(text) = text {
-            match &symbols {
-                Some(s) => eprintln!("{}", s.annotate(text)),
-                None => eprintln!("{text}"),
-            }
+    let mut exports = BTreeMap::new();
+    kernel_stream::read(err, |event| match event {
+        Event::Line(text) => match &symbols {
+            Some(s) => eprintln!("{}", s.annotate(&text)),
+            None => eprintln!("{text}"),
+        },
+        Event::File { path, data } => {
+            exports.insert(path, data);
         }
+        Event::Exit(code) => exit_code = Some(code),
+    });
+    for line in save_exports(name, &exports) {
+        eprintln!("[xtask] {line}");
     }
     let status = match child.wait() {
         Ok(s) => s,
@@ -119,20 +128,89 @@ fn run(name: &str, release: bool, trace: bool) -> ExitCode {
     }
 }
 
-/// Must match `purebin::console::EXIT_MARKER`.
-const EXIT_MARKER: &str = "\x1bpurebin-exit=";
+/// Exported files by guest path; `None` if the file didn't exist at exit.
+type Exports = BTreeMap<String, Option<Vec<u8>>>;
 
-/// Splits a kernel stderr line into the text to show (if any) and the exit
-/// code it reports (if it carries the exit marker).
-fn split_exit_marker(line: &str) -> (Option<&str>, Option<i32>) {
-    match line.find(EXIT_MARKER) {
-        None => (Some(line), None),
-        Some(at) => {
-            let code = line[at + EXIT_MARKER.len()..].trim().parse().ok();
-            let before = &line[..at];
-            (if before.is_empty() { None } else { Some(before) }, code)
+/// Where `run`/`test` save the files a program exported.
+fn exports_dir(name: &str) -> PathBuf {
+    root().join("target").join("purebin-files").join(name)
+}
+
+/// Saves exported files under `target/purebin-files/<name>/` (replacing the
+/// previous run's) and returns one line per file describing what happened.
+fn save_exports(name: &str, exports: &Exports) -> Vec<String> {
+    let dir = exports_dir(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut lines = Vec::new();
+    for (path, data) in exports {
+        let Some(data) = data else {
+            lines.push(format!("exported {path}: the file didn't exist when the program ended"));
+            continue;
+        };
+        let dest = dir.join(path.trim_start_matches('/'));
+        let saved = dest.parent().map(std::fs::create_dir_all).unwrap_or(Ok(())).and_then(|_| std::fs::write(&dest, data));
+        match saved {
+            Ok(()) => lines.push(format!("exported {path} ({} bytes) -> {}", data.len(), relative(&dest))),
+            Err(e) => lines.push(format!("exported {path}: could not save: {e}")),
         }
     }
+    lines
+}
+
+fn relative(path: &Path) -> String {
+    path.strip_prefix(root()).unwrap_or(path).display().to_string()
+}
+
+/// Every file under `dir`, as paths relative to it.
+fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![PathBuf::new()];
+    while let Some(rel) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(dir.join(&rel)) else { continue };
+        for e in entries.flatten() {
+            let r = rel.join(e.file_name());
+            if e.path().is_dir() { stack.push(r) } else { out.push(r) }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Compares `programs/<name>/expected_files/**` with the exported files.
+fn check_exports(name: &str, exports: &Exports) -> Vec<String> {
+    let expected_dir = root().join("programs").join(name).join("expected_files");
+    let mut problems = Vec::new();
+    for rel in files_under(&expected_dir) {
+        let guest = format!("/{}", rel.display());
+        let expected = std::fs::read(expected_dir.join(&rel)).unwrap_or_default();
+        match exports.get(&guest) {
+            None => problems.push(format!(
+                "{guest}: expected_files has it but the kernel doesn't export it; add k.export(\"{guest}\")"
+            )),
+            Some(None) => problems.push(format!("{guest}: the program didn't create it (or deleted it)")),
+            Some(Some(actual)) if actual != &expected => {
+                problems.push(describe_difference(&guest, &expected, actual, &exports_dir(name)))
+            }
+            Some(Some(_)) => {}
+        }
+    }
+    problems
+}
+
+fn describe_difference(guest: &str, expected: &[u8], actual: &[u8], saved_in: &Path) -> String {
+    let first = expected.iter().zip(actual).position(|(a, b)| a != b).unwrap_or(expected.len().min(actual.len()));
+    let mut msg = format!(
+        "{guest} differs: {} bytes, expected {}; first difference at byte {first}; actual saved in {}",
+        actual.len(),
+        expected.len(),
+        relative(&saved_in.join(guest.trim_start_matches('/')))
+    );
+    if let (Ok(e), Ok(a)) = (std::str::from_utf8(expected), std::str::from_utf8(actual))
+        && e.len() + a.len() < 4000
+    {
+        msg += &format!("\n--- expected\n{e}\n--- actual\n{a}");
+    }
+    msg
 }
 
 fn test(names: &[&str], release: bool) -> ExitCode {
@@ -200,18 +278,22 @@ fn test_one(name: &str, release: bool) -> Result<(), String> {
     let status = if watchdog.join().unwrap_or(false) { None } else { Some(exit) };
     // The UART adds \r before \n for terminals; compare without it.
     let stdout = String::from_utf8_lossy(&out_t.join().unwrap()).replace("\r\n", "\n");
-    let raw_stderr = String::from_utf8_lossy(&err_t.join().unwrap()).into_owned();
+    let raw_stderr = err_t.join().unwrap();
     let symbols = symbols::Symbols::for_program(&dir);
     let mut stderr = String::new();
     let mut exit_code = None;
-    for line in raw_stderr.lines() {
-        let (text, code) = split_exit_marker(line);
-        exit_code = exit_code.or(code);
-        if let Some(text) = text {
-            stderr += &symbols.as_ref().map_or(text.to_string(), |s| s.annotate(text));
+    let mut exports = Exports::new();
+    kernel_stream::read(raw_stderr.as_slice(), |event| match event {
+        Event::Line(text) => {
+            stderr += &symbols.as_ref().map_or(text.clone(), |s| s.annotate(&text));
             stderr += "\n";
         }
-    }
+        Event::File { path, data } => {
+            exports.insert(path, data);
+        }
+        Event::Exit(code) => exit_code = Some(code),
+    });
+    save_exports(name, &exports);
 
     let mut problems = Vec::new();
     match (status, exit_code) {
@@ -228,6 +310,7 @@ fn test_one(name: &str, release: bool) -> Result<(), String> {
             String::from_utf8_lossy(&expected)
         ));
     }
+    problems.extend(check_exports(name, &exports));
     if problems.is_empty() {
         Ok(())
     } else {
@@ -299,6 +382,7 @@ fn new(name: &str, binary: &Path) -> ExitCode {
     println!("  programs/{name}/expected_exit  exit code, if not 0");
     println!("  programs/{name}/user/          the binary's source and build script");
     println!("  programs/{name}/files/         data files the program reads (k.file)");
+    println!("  programs/{name}/expected_files/ files the program must write (k.export)");
     println!("guide: docs/WRITING_A_KERNEL.md");
     ExitCode::SUCCESS
 }
