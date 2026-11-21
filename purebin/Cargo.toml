@@ -1,0 +1,8 @@
+[package]
+name = "purebin"
+version = "0.1.0"
+edition = "2024"
+# Lets program crates find linker.ld via DEP_PUREBIN_LINKER_SCRIPT.
+links = "purebin"
+
+[dependencies]

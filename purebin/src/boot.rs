@@ -1,0 +1,49 @@
+//! Entry point. QEMU jumps to `_start` at EL1.
+
+use core::arch::global_asm;
+
+global_asm!(
+    r#"
+.section .text.boot, "ax"
+.global _start
+_start:
+    // Park every core except core 0.
+    mrs     x1, mpidr_el1
+    and     x1, x1, #0xff
+    cbnz    x1, 9f
+
+    // Set up the stack.
+    ldr     x1, =__stack_top
+    mov     sp, x1
+
+    // Zero .bss.
+    ldr     x1, =__bss_start
+    ldr     x2, =__bss_end
+1:  cmp     x1, x2
+    b.hs    2f
+    str     xzr, [x1], #8
+    b       1b
+
+    // Allow FP/SIMD at EL1 (the compiler may emit NEON instructions).
+2:  mrs     x1, cpacr_el1
+    orr     x1, x1, #(3 << 20)
+    msr     cpacr_el1, x1
+    isb
+
+    bl      __purebin_kmain
+
+9:  wfe
+    b       9b
+"#
+);
+
+unsafe extern "C" {
+    /// Defined by the program crate via `purebin::entry!`.
+    fn __purebin_main();
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn __purebin_kmain() -> ! {
+    unsafe { __purebin_main() };
+    crate::exit(0)
+}

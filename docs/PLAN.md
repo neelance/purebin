@@ -1,0 +1,102 @@
+# purebin plan
+
+## Goal
+
+Run a single, specific Linux binary on a tiny custom kernel. Not a general
+Linux clone: **purebin** is a Rust library with the pieces such a kernel needs,
+and each program gets its own small kernel crate that implements only the
+system calls that program makes, with whatever shortcuts are safe for it.
+
+The real target user is an AI agent. Writing a kernel for a new program should
+be a tight loop:
+
+1. Scaffold the program crate with one command.
+2. Run it.
+3. The kernel stops at the first unimplemented system call and prints a precise report.
+4. Implement or fake that call (reuse a library handler, or write a few lines).
+5. Repeat until the output matches the expected output.
+
+## Decisions
+
+| Topic | Decision |
+|---|---|
+| Architecture | AArch64 on QEMU `virt` (native speed on Apple Silicon) |
+| Binaries | Static only. Built ourselves: `zig cc -target aarch64-linux-musl` for C, Rust's `aarch64-unknown-linux-musl` for Rust. Prebuilt static binaries later. |
+| Per-program kernels | Library of ready-made handlers; each program crate picks them and overrides with custom code where useful |
+| Dynamic linking | Deferred |
+
+## Layout
+
+```
+purebin/                  workspace
+  purebin/                the library (no_std): boot, uart, semihosting,
+                          exceptions, mmu, elf loader, user stack + auxv,
+                          syscall dispatch, fd table, in-memory files,
+                          ready-made syscall handlers
+  programs/<name>/        one kernel crate per program: main.rs, the binary,
+                          expected.txt, NOTES.md (shortcuts taken)
+  xtask/                  host tool: new / run / trace / test
+  docs/WRITING_A_KERNEL.md   the guide an AI reads first
+  CLAUDE.md
+```
+
+Target shape of a program kernel:
+
+```rust
+#[purebin::main]
+fn setup(k: &mut Kernel) {
+    k.program(include_bytes!("../bin/hello"), &["hello"]);
+    k.file("/data.txt", include_bytes!("../data.txt"));
+    k.syscalls(&[io::WRITE, io::WRITEV, proc::EXIT_GROUP, mem::BRK]);
+    // Shortcut: this program only asks for the terminal size.
+    k.syscall(nr::IOCTL, |_ctx, _args| Ok(0));
+}
+```
+
+## Shortcuts taken everywhere
+
+- One process, one thread, one address space. No `fork`, no scheduler.
+- Memory mapped up front from the ELF segments; no demand paging.
+  `brk` and anonymous `mmap` use a bump allocator.
+- Files are byte arrays compiled into the kernel, read-only by default.
+- Signals accepted and ignored. Time from the hardware counter.
+- Strict by default: unknown syscall halts with a report. Permissive mode
+  returns `-ENOSYS` and logs instead.
+
+## AI-friendliness features
+
+- **Readable stop reports:** syscall name, decoded arguments, PC. Crashes
+  decoded into words (e.g. "data abort, write, translation fault at 0x…"),
+  with the PC symbolized on the host.
+- **Separate channels:** program output → UART (QEMU stdout); kernel logs →
+  semihosting stderr; program exit code → QEMU exit code. Tests are a plain
+  comparison.
+- **Trace mode:** logs every syscall like `strace` (macOS can't run Linux
+  binaries, so this is the only way to watch them).
+- **`xtask new <name> <binary>`** scaffolds a program crate.
+- **NOTES.md per program** records the shortcuts taken.
+
+## Milestones
+
+- **M0 — restructure.** Workspace with library + a smoke-test program,
+  semihosting logging and exit codes, `xtask run` / `xtask test`.
+- **M1 — hand-written assembly binary** (`write` + `exit`). ELF loader,
+  page tables, drop to EL0, SVC trap and syscall dispatch. Strict-mode stop
+  reports, trace mode, `xtask new`.
+- **M2 — static C hello world (musl).** Initial stack with argv/envp/auxv,
+  `set_tid_address`, `writev`, `ioctl`, `brk`/`mmap`.
+- **M3 — Rust `std` hello world.** `mmap`, `sigaltstack`, `rt_sigaction`,
+  `getrandom`, etc.
+- **M4 — a program that reads a file** (e.g. `wc`, or Lua running a script).
+- **M5 — test the workflow.** Give a fresh agent only the guide and a new
+  binary; fix whatever it trips over.
+
+## Status
+
+- [x] Bare-metal boot on QEMU virt (EL1, PL011 UART)
+- [x] M0
+- [ ] M1
+- [ ] M2
+- [ ] M3
+- [ ] M4
+- [ ] M5

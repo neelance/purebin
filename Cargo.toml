@@ -1,0 +1,11 @@
+[workspace]
+resolver = "3"
+members = ["purebin", "programs/*", "xtask"]
+# Program crates only build for aarch64-unknown-none; go through `cargo xtask`.
+default-members = ["xtask"]
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
