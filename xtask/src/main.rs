@@ -243,9 +243,14 @@ fn new(name: &str, binary: &Path) -> ExitCode {
     if let Err(e) = result {
         return fail(&e.to_string());
     }
-    println!("created programs/{name}/");
+    println!("created programs/{name}/ with src/main.rs, bin/{bin_name}, NOTES.md");
     println!("next: cargo xtask run {name}   (stops at the first unimplemented syscall)");
-    println!("then: add programs/{name}/expected.txt (and expected_exit if not 0) for `cargo xtask test`");
+    println!("also add, as needed:");
+    println!("  programs/{name}/expected.txt   exact stdout, for `cargo xtask test`");
+    println!("  programs/{name}/expected_exit  exit code, if not 0");
+    println!("  programs/{name}/user/          the binary's source and build script");
+    println!("  programs/{name}/files/         data files the program reads (k.file)");
+    println!("guide: docs/WRITING_A_KERNEL.md");
     ExitCode::SUCCESS
 }
 

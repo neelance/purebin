@@ -102,4 +102,4 @@ fn setup(k: &mut Kernel) {
 - [x] M2 (zig's musl uses Zig's malloc: mmap only, no brk; brk tested directly)
 - [x] M3
 - [x] M4 (Lua 5.4.7 running a script over an embedded data file)
-- [ ] M5
+- [ ] M5 — in progress: sysinfo agent passed from the guide alone (7 runs); its friction fixed in the guide. Next: Rust hashfiles, then sqlite3.

@@ -23,8 +23,13 @@ A stop looks like this:
 - `name#number(args)` shows only the syscall's real arguments; arguments that
   point at text in program memory are shown in quotes.
 - `xtask` adds `<function+offset>` to addresses using the binary's symbol
-  table (Rust names are demangled). `lr` is usually the caller of the libc wrapper: it tells you *why*
-  the program makes this call. Keep symbols in binaries (strip debug info only).
+  table (Rust names are demangled). `lr` is usually the caller of the libc
+  wrapper: it tells you *why* the program makes this call. Keep symbols in
+  binaries (strip debug info only).
+- **Output may be missing at a stop.** stdout is never a terminal here, so
+  libc buffers it: lines the program printed but hadn't flushed yet are lost
+  when the kernel stops. That doesn't mean your handlers are wrong. Use
+  `cargo xtask trace <name>` to see the actual `write` calls.
 
 When the output is right, record it and run the test:
 
@@ -59,7 +64,11 @@ fn setup(k: &mut Kernel) {
   on its line; a later `k.syscall` for the same number also replaces it.
 - Ready-made handlers live in `purebin/src/sys/`; each documents its shortcuts.
 - Custom handler: `fn(&mut Ctx, [u64; 6]) -> SysResult`. The array is x0..x5.
-  Return `Ok(value)` or `Err(Errno::...)`; the program sees `-errno`.
+  Return `Ok(value)` or `Err(Errno::...)`; the program sees `-errno`. Named
+  constants (`Errno::ENOENT`, `EBADF`, `EINVAL`, `ERANGE`, `ENOSYS`, ...) are
+  in `purebin/src/syscall.rs`; for any other, use `Errno(n)` with the Linux number.
+- Return values follow the *raw* syscall, not the libc wrapper (e.g. raw
+  `getcwd` returns the length including the NUL, not a pointer).
 - `Ctx` reads and writes program memory safely: `user_bytes`, `user_bytes_mut`,
   `user_cstr`, `read_user::<T>`, `write_user`. All return `EFAULT` for
   unmapped addresses.
@@ -68,8 +77,6 @@ fn setup(k: &mut Kernel) {
 
 ## Ready-made handlers
 
-| Handler | Shortcut |
-|---|---|
 | Syscall(s) | Handler | Shortcut |
 |---|---|---|
 | `WRITE`, `WRITEV` | `sys::io::write`, `sys::io::writev` | fd 1 → stdout, fd 2 → stderr; files are read-only |
@@ -98,6 +105,8 @@ Typical sets (see `programs/*/src/main.rs`):
 - **Static musl C:** `SET_TID_ADDRESS`, `IOCTL`, `WRITEV`, `EXIT_GROUP`, plus
   `BRK`/`MMAP`/`MUNMAP` if it allocates.
 - **Reading files (musl stdio):** `OPENAT`, `READ`, `READV`, `LSEEK`, `CLOSE`.
+- **System identity:** `UNAME`, `GETCWD`, `GETPID`, `GETUID`/`GETGID`;
+  `localtime` also needs `OPENAT` (see Time below).
 - **Rust std (musl):** `SET_TID_ADDRESS`, `PPOLL`, `RT_SIGACTION`,
   `RT_SIGPROCMASK`, `SIGALTSTACK`, `BRK`, `MMAP`, `MUNMAP`, `MPROTECT`,
   `WRITE`, `EXIT_GROUP`; `GETRANDOM` for HashMap, `CLOCK_GETTIME` for
@@ -162,6 +171,11 @@ sp and all registers. To see the instructions:
   absolute; the program's relative paths resolve against `/`). `k.stdin(data)`
   is what fd 0 reads. Handlers can use `ctx.fs()` (see `purebin/src/fs.rs`)
   for custom behavior, e.g. a fake `/proc` file.
+- Time: the wall clock is 2026-01-01 00:00:00 UTC plus uptime
+  (`sys::time::clock_gettime`), so a program that prints the date or time to
+  the minute gives the same output every run. There is no time zone: musl
+  reads `TZ`, then opens `/etc/localtime`; with neither (`openat` → `ENOENT`),
+  local time is UTC. Set `k.env(&["TZ=..."])` if the program needs another zone.
 - Single core, single thread, no interrupts. 128 MiB RAM, never freed.
 
 ## Output channels
