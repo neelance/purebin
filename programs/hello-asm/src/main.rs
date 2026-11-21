@@ -10,7 +10,6 @@ purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     k.program(include_bytes!("../bin/hello"), &["hello"]);
-    // `cargo xtask run hello-asm` stops at the first syscall without a handler
-    // and suggests one. Add handlers here.
-    k.syscalls(&[sys::io::WRITE, sys::process::EXIT_GROUP]);
+    k.syscall(nr::WRITE, sys::io::write);
+    k.syscall(nr::EXIT_GROUP, sys::process::exit);
 }

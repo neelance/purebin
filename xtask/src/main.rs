@@ -222,8 +222,8 @@ fn new(name: &str, binary: &Path) -> ExitCode {
              fn setup(k: &mut Kernel) {{\n    \
              k.program(include_bytes!(\"../bin/{bin_name}\"), &[\"{bin_name}\"]);\n    \
              // `cargo xtask run {name}` stops at the first syscall without a handler\n    \
-             // and suggests one. Add handlers here.\n    \
-             k.syscalls(&[]);\n}}\n"
+             // and suggests one. Register handlers here, one per line:\n    \
+             // k.syscall(nr::WRITE, sys::io::write);\n}}\n"
         )),
         ("NOTES.md", format!(
             "# {name}\n\nKernel for `bin/{bin_name}`.\n\n\

@@ -4,7 +4,7 @@ use core::cell::UnsafeCell;
 
 use crate::nr;
 use crate::process::ProcessInfo;
-use crate::syscall::{Handler, Syscall};
+use crate::syscall::Handler;
 
 /// Configuration of a program kernel, filled in by the program crate's setup
 /// function (see [`entry!`](crate::entry)).
@@ -45,16 +45,10 @@ impl Kernel {
         self
     }
 
-    /// Installs ready-made handlers, e.g. `&[sys::io::WRITE, sys::process::EXIT_GROUP]`.
-    pub fn syscalls(&mut self, list: &[Syscall]) -> &mut Self {
-        for s in list {
-            self.syscall(s.nr, s.handler);
-        }
-        self
-    }
-
-    /// Installs a custom handler for syscall number `nr` (see [`nr`](crate::nr)),
-    /// replacing any earlier one. A non-capturing closure works.
+    /// Installs the handler for syscall number `nr` (see [`nr`](crate::nr)),
+    /// replacing any earlier one. Use a ready-made handler from
+    /// [`sys`](crate::sys) (e.g. `sys::io::write`), your own `fn`, or a
+    /// non-capturing closure.
     pub fn syscall(&mut self, nr: usize, handler: Handler) -> &mut Self {
         assert!(nr <= nr::MAX, "syscall number {nr} out of range");
         self.syscalls[nr] = Some(handler);

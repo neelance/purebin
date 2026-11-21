@@ -44,13 +44,6 @@ pub type SysResult = Result<u64, Errno>;
 /// A syscall handler: gets the context and the six argument registers x0..x5.
 pub type Handler = fn(&mut Ctx, [u64; 6]) -> SysResult;
 
-/// A ready-made handler bound to its syscall number (see [`sys`](crate::sys)).
-#[derive(Clone, Copy)]
-pub struct Syscall {
-    pub nr: usize,
-    pub handler: Handler,
-}
-
 /// What a handler can see and touch.
 pub struct Ctx<'a> {
     /// The program's registers at the syscall. x0 is overwritten with the result.
@@ -149,15 +142,12 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
 fn stop(nr: usize, call: &Line, pc: u64, lr: u64) -> ! {
     klog!("STOP: unimplemented syscall {}", call.as_str());
     klog!("  at pc {pc:#x}, lr(x30) {lr:#x}");
-    match crate::sys::find(nr) {
-        Some(path) => klog!("  ready-made handler: k.syscalls(&[{path}])"),
-        None => match nr::name(nr) {
-            Some(name) => klog!(
-                "  no ready-made handler; add one: k.syscall(nr::{}, |ctx, args| ...)",
-                Upper(name)
-            ),
-            None => klog!("  unknown syscall number {nr}; add one: k.syscall({nr}, |ctx, args| ...)"),
-        },
+    match (nr::name(nr), crate::sys::find(nr)) {
+        (Some(name), Some(path)) => klog!("  ready-made handler: k.syscall(nr::{}, {path});", Upper(name)),
+        (Some(name), None) => {
+            klog!("  no ready-made handler; write one: k.syscall(nr::{}, |ctx, args| ...);", Upper(name))
+        }
+        (None, _) => klog!("  unknown syscall number {nr}; write a handler: k.syscall({nr}, |ctx, args| ...);"),
     }
     klog!("  or call k.permissive() to return -ENOSYS for every unimplemented syscall");
     crate::exit(EXIT_UNIMPLEMENTED)

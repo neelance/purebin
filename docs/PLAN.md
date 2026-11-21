@@ -49,9 +49,10 @@ Target shape of a program kernel:
 fn setup(k: &mut Kernel) {
     k.program(include_bytes!("../bin/hello"), &["hello"]);
     k.file("/data.txt", include_bytes!("../data.txt"));
-    k.syscalls(&[io::WRITE, io::WRITEV, proc::EXIT_GROUP, mem::BRK]);
+    k.syscall(nr::WRITE, sys::io::write);           // ready-made
+    k.syscall(nr::MUNMAP, sys::ignore);             // shortcut, visible here
     // Shortcut: this program only asks for the terminal size.
-    k.syscall(nr::IOCTL, |_ctx, _args| Ok(0));
+    k.syscall(nr::IOCTL, |_ctx, _args| Ok(0));      // custom
 }
 ```
 

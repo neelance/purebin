@@ -1,15 +1,14 @@
 //! Memory: program break and anonymous mappings.
 //!
 //! Shortcuts:
-//! - Memory is mapped eagerly and never freed: `munmap` does nothing and a
-//!   shrinking `brk` keeps its pages. Fine for programs that don't churn
-//!   through more than the 128 MiB of RAM.
-//! - All pages are read/write/execute, so `mprotect` does nothing.
+//! - Memory is mapped eagerly and never freed: a shrinking `brk` keeps its
+//!   pages, and `munmap` can be [`sys::ignore`](crate::sys::ignore)d. Fine for
+//!   programs that don't churn through more than the 128 MiB of RAM.
+//! - All pages are read/write/execute, so `mprotect` can be ignored too.
 //! - No file mappings (yet): `mmap` with a file descriptor fails with `ENODEV`.
 
 use crate::mmu::{self, PAGE_SIZE, align_up};
-use crate::nr;
-use crate::syscall::{Ctx, Errno, SysResult, Syscall};
+use crate::syscall::{Ctx, Errno, SysResult};
 
 /// How far the program break may grow past the end of the image.
 pub const BRK_MAX: usize = 64 << 20;
@@ -26,9 +25,7 @@ fn reserve(len: usize) -> Result<(), Errno> {
 }
 
 /// `brk(addr)`: returns the new break, or the current one if `addr` is 0 or not allowed.
-pub const BRK: Syscall = Syscall { nr: nr::BRK, handler: brk };
-
-fn brk(ctx: &mut Ctx, [addr, ..]: [u64; 6]) -> SysResult {
+pub fn brk(ctx: &mut Ctx, [addr, ..]: [u64; 6]) -> SysResult {
     let p = ctx.process();
     let (start, current) = (p.image_end, p.brk);
     let addr = addr as usize;
@@ -47,9 +44,7 @@ fn brk(ctx: &mut Ctx, [addr, ..]: [u64; 6]) -> SysResult {
 }
 
 /// `mmap(addr, len, prot, flags, fd, offset)` for anonymous memory only.
-pub const MMAP: Syscall = Syscall { nr: nr::MMAP, handler: mmap };
-
-fn mmap(ctx: &mut Ctx, [addr, len, _prot, flags, _fd, _off]: [u64; 6]) -> SysResult {
+pub fn mmap_anonymous(ctx: &mut Ctx, [addr, len, _prot, flags, _fd, _off]: [u64; 6]) -> SysResult {
     if flags & MAP_ANONYMOUS == 0 {
         return Err(Errno::ENODEV);
     }
@@ -74,12 +69,3 @@ fn mmap(ctx: &mut Ctx, [addr, len, _prot, flags, _fd, _off]: [u64; 6]) -> SysRes
     mmu::map_user_range(addr, addr + len);
     Ok(addr as u64)
 }
-
-/// `munmap(addr, len)`. Shortcut: does nothing (memory is never freed).
-pub const MUNMAP: Syscall = Syscall { nr: nr::MUNMAP, handler: |_, _| Ok(0) };
-
-/// `mprotect(addr, len, prot)`. Shortcut: does nothing (all pages are RWX).
-pub const MPROTECT: Syscall = Syscall { nr: nr::MPROTECT, handler: |_, _| Ok(0) };
-
-/// `madvise(addr, len, advice)`. Shortcut: advice is ignored.
-pub const MADVISE: Syscall = Syscall { nr: nr::MADVISE, handler: |_, _| Ok(0) };

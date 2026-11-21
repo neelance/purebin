@@ -17,7 +17,7 @@ A stop looks like this:
 ```
 [kernel] STOP: unimplemented syscall mmap#222(0x0, 0x1f000, 0x3, 0x22, -1, 0x0)
 [kernel]   at pc 0x1016bc0 <mmap+0xa0>, lr(x30) 0x1016550 <heap.PageAllocator.map+0xbc>
-[kernel]   ready-made handler: k.syscalls(&[sys::mem::MMAP])
+[kernel]   ready-made handler: k.syscall(nr::MMAP, sys::mem::mmap_anonymous);
 ```
 
 - `name#number(args)` shows only the syscall's real arguments; arguments that
@@ -45,12 +45,16 @@ purebin::entry!(setup);
 fn setup(k: &mut Kernel) {
     k.program(include_bytes!("../bin/hello"), &["hello"]); // ELF and argv
     k.env(&["HOME=/"]);                                     // optional
-    k.syscalls(&[sys::io::WRITE, sys::process::EXIT_GROUP]); // ready-made
+    k.syscall(nr::WRITE, sys::io::write);                    // ready-made
+    k.syscall(nr::EXIT_GROUP, sys::process::exit);
+    k.syscall(nr::MUNMAP, sys::ignore);                      // shortcut: returns 0
     k.syscall(nr::IOCTL, |_ctx, _args| Err(Errno::ENOTTY));  // custom
 }
 ```
 
 - `nr::*` has every AArch64 syscall number.
+- One line per syscall. To replace a ready-made handler, change the function
+  on its line; a later `k.syscall` for the same number also replaces it.
 - Ready-made handlers live in `purebin/src/sys/`; each documents its shortcuts.
 - Custom handler: `fn(&mut Ctx, [u64; 6]) -> SysResult`. The array is x0..x5.
   Return `Ok(value)` or `Err(Errno::...)`; the program sees `-errno`.
@@ -64,20 +68,23 @@ fn setup(k: &mut Kernel) {
 
 | Handler | Shortcut |
 |---|---|
-| `sys::io::WRITE`, `WRITEV` | fd 1 → stdout, fd 2 → stderr, other fds `EBADF` |
-| `sys::io::IOCTL_NOT_A_TTY` | every ioctl fails with `ENOTTY` |
-| `sys::mem::BRK` | grows up to 64 MiB past the image |
-| `sys::mem::MMAP` | anonymous only; file mappings fail with `ENODEV` |
-| `sys::mem::MUNMAP`, `MPROTECT`, `MADVISE` | do nothing |
-| `sys::process::EXIT`, `EXIT_GROUP` | end the kernel with the status |
-| `sys::process::SET_TID_ADDRESS` | returns tid 1 |
-| `sys::process::SCHED_GETAFFINITY` | one CPU |
+| Syscall(s) | Handler | Shortcut |
+|---|---|---|
+| `WRITE`, `WRITEV` | `sys::io::write`, `sys::io::writev` | fd 1 → stdout, fd 2 → stderr, other fds `EBADF` |
+| `IOCTL` | `sys::io::ioctl_not_a_tty` | every ioctl fails with `ENOTTY` |
+| `BRK` | `sys::mem::brk` | grows up to 64 MiB past the image |
+| `MMAP` | `sys::mem::mmap_anonymous` | anonymous only; file mappings fail with `ENODEV` |
+| `MUNMAP`, `MPROTECT`, `MADVISE`, ... | `sys::ignore` | does nothing, returns 0 |
+| `EXIT`, `EXIT_GROUP` | `sys::process::exit` | ends the kernel with the status |
+| `SET_TID_ADDRESS` | `sys::process::set_tid_address` | returns tid 1 |
+| `SCHED_GETAFFINITY` | `sys::process::sched_getaffinity_one_cpu` | one CPU |
 
-Typical static musl C program: `SET_TID_ADDRESS, IOCTL_NOT_A_TTY, WRITEV,
-EXIT_GROUP`, plus `BRK`/`MMAP`/`MUNMAP` if it allocates.
+A typical static musl C program needs `SET_TID_ADDRESS`, `IOCTL`, `WRITEV`
+and `EXIT_GROUP`, plus `BRK`/`MMAP`/`MUNMAP` if it allocates.
 
-If a handler would be useful to other programs, add it to `purebin/src/sys/`
-and to the `ALL` list in `sys/mod.rs` (so stop reports suggest it).
+If a handler would be useful to other programs, add it as a `pub fn` in
+`purebin/src/sys/` and to the `ALL` list in `sys/mod.rs` (so stop reports
+suggest it).
 
 ## Getting a binary
 

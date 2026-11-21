@@ -1,32 +1,44 @@
-//! Ready-made syscall handlers. Pick what the program needs:
-//! `k.syscalls(&[sys::io::WRITE, sys::process::EXIT_GROUP])`.
+//! Ready-made syscall handlers: plain functions you register one by one.
 //!
-//! Each handler documents its shortcuts. When a shortcut doesn't fit your
-//! program, write your own handler with `k.syscall(nr::..., |ctx, args| ...)`.
+//! ```ignore
+//! k.syscall(nr::WRITE, sys::io::write);
+//! k.syscall(nr::MUNMAP, sys::ignore); // shortcut visible at the call site
+//! ```
+//!
+//! Each handler documents its shortcuts. When one doesn't fit your program,
+//! replace the function on that line with your own (a `fn` or a closure).
 
 pub mod io;
 pub mod mem;
 pub mod process;
 
-use crate::syscall::Syscall;
+use crate::nr;
+use crate::syscall::{Ctx, Handler, SysResult};
 
-/// Every ready-made handler with its path, so stop reports can suggest one.
-pub const ALL: &[(&str, Syscall)] = &[
-    ("sys::io::WRITE", io::WRITE),
-    ("sys::io::WRITEV", io::WRITEV),
-    ("sys::io::IOCTL_NOT_A_TTY", io::IOCTL_NOT_A_TTY),
-    ("sys::mem::BRK", mem::BRK),
-    ("sys::mem::MMAP", mem::MMAP),
-    ("sys::mem::MUNMAP", mem::MUNMAP),
-    ("sys::mem::MPROTECT", mem::MPROTECT),
-    ("sys::mem::MADVISE", mem::MADVISE),
-    ("sys::process::EXIT", process::EXIT),
-    ("sys::process::EXIT_GROUP", process::EXIT_GROUP),
-    ("sys::process::SET_TID_ADDRESS", process::SET_TID_ADDRESS),
-    ("sys::process::SCHED_GETAFFINITY", process::SCHED_GETAFFINITY),
+/// Does nothing and returns 0. For syscalls whose effect the program doesn't
+/// depend on (e.g. `munmap` when memory is never reused, `madvise`).
+pub fn ignore(_ctx: &mut Ctx, _args: [u64; 6]) -> SysResult {
+    Ok(0)
+}
+
+/// Every ready-made handler: syscall number, path, function. Stop reports use
+/// this to suggest a handler. Add new handlers here.
+pub const ALL: &[(usize, &str, Handler)] = &[
+    (nr::WRITE, "sys::io::write", io::write),
+    (nr::WRITEV, "sys::io::writev", io::writev),
+    (nr::IOCTL, "sys::io::ioctl_not_a_tty", io::ioctl_not_a_tty),
+    (nr::BRK, "sys::mem::brk", mem::brk),
+    (nr::MMAP, "sys::mem::mmap_anonymous", mem::mmap_anonymous),
+    (nr::MUNMAP, "sys::ignore", ignore),
+    (nr::MPROTECT, "sys::ignore", ignore),
+    (nr::MADVISE, "sys::ignore", ignore),
+    (nr::EXIT, "sys::process::exit", process::exit),
+    (nr::EXIT_GROUP, "sys::process::exit", process::exit),
+    (nr::SET_TID_ADDRESS, "sys::process::set_tid_address", process::set_tid_address),
+    (nr::SCHED_GETAFFINITY, "sys::process::sched_getaffinity_one_cpu", process::sched_getaffinity_one_cpu),
 ];
 
 /// Path of the ready-made handler for syscall `nr`, if there is one.
 pub fn find(nr: usize) -> Option<&'static str> {
-    ALL.iter().find(|(_, s)| s.nr == nr).map(|(path, _)| *path)
+    ALL.iter().find(|(n, _, _)| *n == nr).map(|(_, path, _)| *path)
 }

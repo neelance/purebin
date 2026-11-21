@@ -7,7 +7,8 @@
 //!
 //! fn setup(k: &mut Kernel) {
 //!     k.program(include_bytes!("../bin/hello"), &["hello"]);
-//!     k.syscalls(&[sys::io::WRITE, sys::process::EXIT_GROUP]);
+//!     k.syscall(nr::WRITE, sys::io::write);
+//!     k.syscall(nr::EXIT_GROUP, sys::process::exit);
 //! }
 //! ```
 //!
@@ -31,7 +32,7 @@ pub mod trap;
 pub mod uart;
 
 pub use kernel::Kernel;
-pub use syscall::{Ctx, Errno, SysResult, Syscall};
+pub use syscall::{Ctx, Errno, Handler, SysResult};
 
 /// Exit code used when the kernel itself panics or faults.
 pub const KERNEL_PANIC_EXIT_CODE: u32 = 101;
