@@ -1,6 +1,8 @@
 //! Host-side tool. Usage:
-//!   cargo xtask run <program> [--release]   build and boot interactively
-//!   cargo xtask test [program...]           build, boot, compare with expected output
+//!   cargo xtask new <program> <linux-binary>  scaffold programs/<program>/
+//!   cargo xtask run <program> [--release]     build and boot interactively
+//!   cargo xtask trace <program> [--release]   same, logging every syscall
+//!   cargo xtask test [program...]             build, boot, compare with expected output
 //!
 //! A program lives in `programs/<name>/`. `test` compares the UART output with
 //! `expected.txt` and the exit code with `expected_exit` (default 0).
@@ -10,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
-const TARGET: &str = "aarch64-unknown-none";
+const TARGET: &str = "aarch64-unknown-none-softfloat";
 const TEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn main() -> ExitCode {
@@ -18,10 +20,17 @@ fn main() -> ExitCode {
     let release = args.iter().any(|a| a == "--release");
     let rest: Vec<&str> = args.iter().map(String::as_str).filter(|a| !a.starts_with("--")).collect();
     match rest.as_slice() {
-        ["run", name] => run(name, release),
+        ["new", name, binary] => new(name, Path::new(binary)),
+        ["run", name] => run(name, release, false),
+        ["trace", name] => run(name, release, true),
         ["test", names @ ..] => test(names, release),
         _ => {
-            eprintln!("usage: cargo xtask run <program> [--release]\n       cargo xtask test [program...] [--release]");
+            eprintln!(
+                "usage: cargo xtask new <program> <linux-binary>\n       \
+                 cargo xtask run <program> [--release]\n       \
+                 cargo xtask trace <program> [--release]\n       \
+                 cargo xtask test [program...] [--release]"
+            );
             ExitCode::from(2)
         }
     }
@@ -32,11 +41,14 @@ fn root() -> PathBuf {
 }
 
 /// Builds a program kernel and returns the path to its ELF.
-fn build(name: &str, release: bool) -> Result<PathBuf, String> {
+fn build(name: &str, release: bool, trace: bool) -> Result<PathBuf, String> {
     let mut cmd = Command::new(std::env::var("CARGO").unwrap_or("cargo".into()));
     cmd.current_dir(root()).args(["build", "--quiet", "--package", name, "--target", TARGET]);
     if release {
         cmd.arg("--release");
+    }
+    if trace {
+        cmd.args(["--features", "purebin/trace"]);
     }
     let ok = cmd.status().map_err(|e| e.to_string())?.success();
     if !ok {
@@ -57,8 +69,8 @@ fn qemu(kernel: &Path) -> Command {
     cmd
 }
 
-fn run(name: &str, release: bool) -> ExitCode {
-    let kernel = match build(name, release) {
+fn run(name: &str, release: bool, trace: bool) -> ExitCode {
+    let kernel = match build(name, release, trace) {
         Ok(k) => k,
         Err(e) => return fail(&e),
     };
@@ -104,7 +116,7 @@ fn test_one(name: &str, release: bool) -> Result<(), String> {
         Err(_) => 0,
     };
 
-    let kernel = build(name, release)?;
+    let kernel = build(name, release, false)?;
     let mut child = qemu(&kernel)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -154,6 +166,93 @@ fn test_one(name: &str, release: bool) -> Result<(), String> {
         problems.push(format!("--- stderr (kernel log)\n{stderr}"));
         Err(problems.join("\n"))
     }
+}
+
+fn new(name: &str, binary: &Path) -> ExitCode {
+    let valid = !name.is_empty()
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && name.starts_with(|c: char| c.is_ascii_lowercase());
+    if !valid {
+        return fail("program name must be lowercase letters, digits and dashes, starting with a letter");
+    }
+    let dir = root().join("programs").join(name);
+    if dir.exists() {
+        return fail(&format!("{} already exists", dir.display()));
+    }
+    let elf = match std::fs::read(binary) {
+        Ok(b) => b,
+        Err(e) => return fail(&format!("{}: {e}", binary.display())),
+    };
+    if let Err(e) = check_elf(&elf) {
+        return fail(&format!("{}: {e}", binary.display()));
+    }
+    let bin_name = binary.file_name().unwrap().to_string_lossy().into_owned();
+
+    let files: [(&str, String); 4] = [
+        ("Cargo.toml", format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+             [dependencies]\npurebin = {{ path = \"../../purebin\" }}\n"
+        )),
+        ("build.rs", "fn main() {\n    let script = std::env::var(\"DEP_PUREBIN_LINKER_SCRIPT\").unwrap();\n    \
+             println!(\"cargo:rustc-link-arg=-T{script}\");\n}\n".into()),
+        ("src/main.rs", format!(
+            "//! Kernel for `{bin_name}`. See NOTES.md for the shortcuts taken.\n\n\
+             #![no_std]\n#![no_main]\n\n\
+             #[allow(unused_imports)]\nuse purebin::{{Ctx, Errno, Kernel, SysResult, nr, sys}};\n\n\
+             purebin::entry!(setup);\n\n\
+             fn setup(k: &mut Kernel) {{\n    \
+             k.program(include_bytes!(\"../bin/{bin_name}\"), &[\"{bin_name}\"]);\n    \
+             // `cargo xtask run {name}` stops at the first syscall without a handler\n    \
+             // and suggests one. Add handlers here.\n    \
+             k.syscalls(&[]);\n}}\n"
+        )),
+        ("NOTES.md", format!(
+            "# {name}\n\nKernel for `bin/{bin_name}`.\n\n\
+             ## Shortcuts taken\n\n- (none yet)\n\n\
+             ## Where the binary comes from\n\n- (how it was built, or where it was downloaded)\n"
+        )),
+    ];
+    let result = (|| -> std::io::Result<()> {
+        std::fs::create_dir_all(dir.join("src"))?;
+        std::fs::create_dir_all(dir.join("bin"))?;
+        for (path, content) in &files {
+            std::fs::write(dir.join(path), content)?;
+        }
+        std::fs::write(dir.join("bin").join(&bin_name), &elf)?;
+        Ok(())
+    })();
+    if let Err(e) = result {
+        return fail(&e.to_string());
+    }
+    println!("created programs/{name}/");
+    println!("next: cargo xtask run {name}   (stops at the first unimplemented syscall)");
+    println!("then: add programs/{name}/expected.txt (and expected_exit if not 0) for `cargo xtask test`");
+    ExitCode::SUCCESS
+}
+
+/// Checks that `elf` is a static AArch64 Linux executable.
+fn check_elf(elf: &[u8]) -> Result<(), String> {
+    if elf.len() < 64 || &elf[..4] != b"\x7fELF" {
+        return Err("not an ELF file".into());
+    }
+    if elf[4] != 2 || elf[5] != 1 {
+        return Err("not a 64-bit little-endian ELF".into());
+    }
+    let u16_at = |o: usize| u16::from_le_bytes([elf[o], elf[o + 1]]);
+    if u16_at(18) != 183 {
+        return Err(format!("not AArch64 (e_machine {})", u16_at(18)));
+    }
+    if !matches!(u16_at(16), 2 | 3) {
+        return Err("not an executable (ET_EXEC or static-pie ET_DYN)".into());
+    }
+    let phoff = u64::from_le_bytes(elf[32..40].try_into().unwrap()) as usize;
+    for i in 0..u16_at(56) as usize {
+        let o = phoff + i * 56;
+        if elf.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap())) == Some(3) {
+            return Err("dynamically linked (has PT_INTERP); only static binaries are supported".into());
+        }
+    }
+    Ok(())
 }
 
 fn indent(s: &str) -> String {

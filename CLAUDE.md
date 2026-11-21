@@ -2,26 +2,41 @@
 
 Tiny per-program kernels (Rust, AArch64, QEMU `virt`) that each run one static
 Linux binary. See `docs/PLAN.md` for the goal, decisions and milestone status.
+To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
 
 ## Layout
 
-- `purebin/` — the `no_std` library (boot, UART, semihosting, ...). Linker script lives here.
-- `programs/<name>/` — one kernel crate per program. Needs `build.rs` (passes
-  the linker script), `expected.txt`, optional `expected_exit`.
+- `purebin/` — the `no_std` library: boot, mmu (page tables), trap (vectors,
+  fault reports), process (ELF loader, initial stack), syscall (dispatch,
+  stop reports, trace), sys/ (ready-made handlers), nr (syscall numbers).
+- `programs/<name>/` — one kernel crate per program (scaffold with `xtask new`):
+  `src/main.rs`, `bin/` (the Linux binary), `expected.txt`, optional
+  `expected_exit`, `NOTES.md` (shortcuts taken), optional `user/` (binary source).
 - `xtask/` — host tool.
 
 ## Commands
 
 rustup is keg-only from Homebrew: prefix with `export PATH=/opt/homebrew/opt/rustup/bin:$PATH` if `cargo` is missing.
 
+- `cargo xtask new <program> <binary>` — scaffold a program kernel
 - `cargo xtask run <program>` — build and boot in QEMU (exit code = kernel's exit code)
+- `cargo xtask trace <program>` — same, logging every syscall
 - `cargo xtask test [program...]` — build, boot, compare stdout/exit code with expectations
 
-Program crates build only for `aarch64-unknown-none`; plain `cargo build` at the
+Program crates build only for `aarch64-unknown-none-softfloat`; plain `cargo build` at the
 root builds just `xtask`.
 
 ## Channels
 
-- `println!` → UART → QEMU stdout: the program's output (what tests compare).
-- `klog!` → semihosting → QEMU stderr: kernel diagnostics.
-- `purebin::exit(code)` → QEMU exit code. Kernel panic exits with 101.
+- Program fd 1 and `println!` → UART → QEMU stdout (what tests compare).
+- Program fd 2 and `klog!` → semihosting → QEMU stderr.
+- `purebin::exit(code)` → QEMU exit code. Kernel panic 101, unimplemented
+  syscall 102, program crash 128 + signal.
+
+## Gotchas
+
+- The kernel builds for the soft-float target so it never touches FP/SIMD
+  registers; that's why traps don't save them. Keep it that way.
+- Single address space: the kernel reads user memory through user VAs, but
+  always validate with `Ctx::user_bytes` etc. first.
+- `nr.rs` is generated from musl's and strace's syscall tables; don't hand-edit numbers.

@@ -45,3 +45,10 @@ macro_rules! println {
     () => { $crate::print!("\n") };
     ($($arg:tt)*) => { $crate::print!("{}\n", format_args!($($arg)*)) };
 }
+
+/// Writes raw bytes (no newline translation): the program's own output.
+pub fn write_bytes(bytes: &[u8]) {
+    for &b in bytes {
+        Uart.putc(b);
+    }
+}

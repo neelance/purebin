@@ -1,0 +1,234 @@
+//! Syscall dispatch, the handler API, stop reports and tracing.
+
+use core::fmt::{self, Write};
+
+use crate::trap::{Line, TrapFrame};
+use crate::{kernel, klog, mmu, nr};
+
+/// Build with the `trace` feature (`cargo xtask trace`) to log every syscall.
+pub const TRACE: bool = cfg!(feature = "trace");
+
+/// Exit code when the program makes a syscall nobody implemented (strict mode).
+pub const EXIT_UNIMPLEMENTED: u32 = 102;
+
+/// A Linux error number; handlers return `Err(Errno::...)` and the program sees `-errno`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Errno(pub u32);
+
+#[allow(missing_docs)]
+impl Errno {
+    pub const EPERM: Errno = Errno(1);
+    pub const ENOENT: Errno = Errno(2);
+    pub const EINTR: Errno = Errno(4);
+    pub const EIO: Errno = Errno(5);
+    pub const EBADF: Errno = Errno(9);
+    pub const EAGAIN: Errno = Errno(11);
+    pub const ENOMEM: Errno = Errno(12);
+    pub const EACCES: Errno = Errno(13);
+    pub const EFAULT: Errno = Errno(14);
+    pub const EEXIST: Errno = Errno(17);
+    pub const ENOTDIR: Errno = Errno(20);
+    pub const EISDIR: Errno = Errno(21);
+    pub const EINVAL: Errno = Errno(22);
+    pub const EMFILE: Errno = Errno(24);
+    pub const ENOTTY: Errno = Errno(25);
+    pub const ESPIPE: Errno = Errno(29);
+    pub const ERANGE: Errno = Errno(34);
+    pub const ENOSYS: Errno = Errno(38);
+}
+
+/// What a handler returns: `Ok(value)` goes to x0 as is, `Err(e)` as `-e`.
+pub type SysResult = Result<u64, Errno>;
+
+/// A syscall handler: gets the context and the six argument registers x0..x5.
+pub type Handler = fn(&mut Ctx, [u64; 6]) -> SysResult;
+
+/// A ready-made handler bound to its syscall number (see [`sys`](crate::sys)).
+#[derive(Clone, Copy)]
+pub struct Syscall {
+    pub nr: usize,
+    pub handler: Handler,
+}
+
+/// What a handler can see and touch.
+pub struct Ctx<'a> {
+    /// The program's registers at the syscall. x0 is overwritten with the result.
+    pub frame: &'a mut TrapFrame,
+}
+
+impl Ctx<'_> {
+    /// The program's memory at `ptr..ptr+len`, or `EFAULT` if any of it is unmapped.
+    ///
+    /// The slice is valid until the program runs again; don't keep it longer.
+    pub fn user_bytes(&self, ptr: u64, len: u64) -> Result<&'static [u8], Errno> {
+        if len == 0 {
+            return Ok(&[]);
+        }
+        if !mmu::is_user_range_mapped(ptr as usize, len as usize) {
+            return Err(Errno::EFAULT);
+        }
+        Ok(unsafe { core::slice::from_raw_parts(ptr as *const u8, len as usize) })
+    }
+
+    /// Mutable version of [`user_bytes`](Self::user_bytes).
+    pub fn user_bytes_mut(&mut self, ptr: u64, len: u64) -> Result<&'static mut [u8], Errno> {
+        if len == 0 {
+            return Ok(&mut []);
+        }
+        if !mmu::is_user_range_mapped(ptr as usize, len as usize) {
+            return Err(Errno::EFAULT);
+        }
+        Ok(unsafe { core::slice::from_raw_parts_mut(ptr as *mut u8, len as usize) })
+    }
+
+    /// A NUL-terminated string from the program (without the NUL), at most `max` bytes.
+    pub fn user_cstr(&self, ptr: u64, max: usize) -> Result<&'static [u8], Errno> {
+        let mut len = 0;
+        loop {
+            if len >= max {
+                return Err(Errno::ERANGE);
+            }
+            let byte = self.user_bytes(ptr + len as u64, 1)?[0];
+            if byte == 0 {
+                return self.user_bytes(ptr, len as u64);
+            }
+            len += 1;
+        }
+    }
+
+    /// Reads a plain value (e.g. a `#[repr(C)]` struct) from program memory.
+    pub fn read_user<T: Copy>(&self, ptr: u64) -> Result<T, Errno> {
+        let b = self.user_bytes(ptr, core::mem::size_of::<T>() as u64)?;
+        Ok(unsafe { (b.as_ptr() as *const T).read_unaligned() })
+    }
+
+    /// Writes a plain value into program memory.
+    pub fn write_user<T: Copy>(&mut self, ptr: u64, value: T) -> Result<(), Errno> {
+        let b = self.user_bytes_mut(ptr, core::mem::size_of::<T>() as u64)?;
+        unsafe { (b.as_mut_ptr() as *mut T).write_unaligned(value) };
+        Ok(())
+    }
+
+    /// Facts about the loaded program.
+    pub fn process(&mut self) -> &mut crate::process::ProcessInfo {
+        &mut kernel::get().process
+    }
+}
+
+pub(crate) fn dispatch(frame: &mut TrapFrame) {
+    let nr = frame.x[8] as usize;
+    let args = [frame.x[0], frame.x[1], frame.x[2], frame.x[3], frame.x[4], frame.x[5]];
+    let pc = frame.pc - 4; // ELR points after the SVC
+    let k = kernel::get();
+    let handler = k.syscalls.get(nr).copied().flatten();
+
+    let call = if TRACE || handler.is_none() { Some(describe(nr, &args)) } else { None };
+
+    let result = match handler {
+        Some(h) => h(&mut Ctx { frame: &mut *frame }, args),
+        None if k.permissive => {
+            klog!("unimplemented syscall {}, returning -ENOSYS (pc {pc:#x})", call.as_ref().unwrap().as_str());
+            Err(Errno::ENOSYS)
+        }
+        None => stop(nr, call.as_ref().unwrap(), pc),
+    };
+
+    if TRACE {
+        match result {
+            Ok(v) => klog!("{} = {v:#x}", call.as_ref().unwrap().as_str()),
+            Err(e) => klog!("{} = -{} ({})", call.as_ref().unwrap().as_str(), e.0, errno_name(e)),
+        }
+    }
+    frame.x[0] = match result {
+        Ok(v) => v,
+        Err(e) => (-(e.0 as i64)) as u64,
+    };
+}
+
+fn stop(nr: usize, call: &Line, pc: u64) -> ! {
+    klog!("STOP: unimplemented syscall {} at pc {pc:#x}", call.as_str());
+    match crate::sys::find(nr) {
+        Some(path) => klog!("  ready-made handler: k.syscalls(&[{path}])"),
+        None => match nr::name(nr) {
+            Some(name) => klog!(
+                "  no ready-made handler; add one: k.syscall(nr::{}, |ctx, args| ...)",
+                Upper(name)
+            ),
+            None => klog!("  unknown syscall number {nr}; add one: k.syscall({nr}, |ctx, args| ...)"),
+        },
+    }
+    klog!("  or call k.permissive() to return -ENOSYS for every unimplemented syscall");
+    crate::exit(EXIT_UNIMPLEMENTED)
+}
+
+/// Formats `name(arg, arg, ...)`, showing strings that arguments point to.
+fn describe(nr: usize, args: &[u64; 6]) -> Line {
+    let mut line = Line::new();
+    let name = nr::name(nr).unwrap_or("?");
+    let count = nr::arg_count(nr).unwrap_or(6);
+    let _ = write!(line, "{name}#{nr}(");
+    for (i, &a) in args.iter().take(count).enumerate() {
+        if i > 0 {
+            let _ = write!(line, ", ");
+        }
+        // Small negative numbers (e.g. AT_FDCWD) read better in decimal.
+        if (a as i64) < 0 && (a as i64) > -4096 {
+            let _ = write!(line, "{}", a as i64);
+        } else {
+            let _ = write!(line, "{a:#x}");
+        }
+        preview(&mut line, a);
+    }
+    let _ = write!(line, ")");
+    line
+}
+
+/// If `ptr` points at readable text in program memory, appends it in quotes.
+fn preview(line: &mut Line, ptr: u64) {
+    const MAX: usize = 40;
+    let mut buf = [0u8; MAX];
+    let mut n = 0;
+    while n < MAX {
+        let a = ptr as usize + n;
+        if (n == 0 || a % mmu::PAGE_SIZE == 0) && !mmu::is_user_mapped(a) {
+            break;
+        }
+        let b = unsafe { *(a as *const u8) };
+        if b == 0 || !(b.is_ascii_graphic() || b == b' ' || b == b'\n' || b == b'\t') {
+            break;
+        }
+        buf[n] = b;
+        n += 1;
+    }
+    if n < 2 {
+        return;
+    }
+    let _ = write!(line, " \"");
+    for &b in &buf[..n] {
+        let _ = match b {
+            b'\n' => write!(line, "\\n"),
+            b'\t' => write!(line, "\\t"),
+            b'"' => write!(line, "\\\""),
+            _ => write!(line, "{}", b as char),
+        };
+    }
+    let _ = write!(line, "{}\"", if n == MAX { "..." } else { "" });
+}
+
+fn errno_name(e: Errno) -> &'static str {
+    match e.0 {
+        1 => "EPERM", 2 => "ENOENT", 4 => "EINTR", 5 => "EIO", 9 => "EBADF", 11 => "EAGAIN",
+        12 => "ENOMEM", 13 => "EACCES", 14 => "EFAULT", 17 => "EEXIST", 20 => "ENOTDIR",
+        21 => "EISDIR", 22 => "EINVAL", 24 => "EMFILE", 25 => "ENOTTY", 29 => "ESPIPE",
+        34 => "ERANGE", 38 => "ENOSYS",
+        _ => "?",
+    }
+}
+
+struct Upper<'a>(&'a str);
+
+impl fmt::Display for Upper<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        self.0.chars().try_for_each(|c| f.write_char(c.to_ascii_uppercase()))
+    }
+}

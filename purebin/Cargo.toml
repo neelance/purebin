@@ -6,3 +6,7 @@ edition = "2024"
 links = "purebin"
 
 [dependencies]
+
+[features]
+# Log every syscall with its arguments and result (`cargo xtask trace`).
+trace = []

@@ -1,18 +1,39 @@
 //! purebin: building blocks for tiny single-program kernels on QEMU `virt` (AArch64).
 //!
+//! A program crate configures a [`Kernel`] in its setup function:
+//!
+//! ```ignore
+//! purebin::entry!(setup);
+//!
+//! fn setup(k: &mut Kernel) {
+//!     k.program(include_bytes!("../bin/hello"), &["hello"]);
+//!     k.syscalls(&[sys::io::WRITE, sys::process::EXIT_GROUP]);
+//! }
+//! ```
+//!
 //! Output channels:
-//! - [`print!`]/[`println!`] write to the PL011 UART: the *program's* output (QEMU stdout).
-//! - [`klog!`] writes to stderr via semihosting: *kernel* diagnostics.
+//! - The program's fd 1 and [`println!`] go to the PL011 UART (QEMU stdout).
+//! - The program's fd 2 and [`klog!`] go to the host's stderr via semihosting.
 //! - [`exit`] ends QEMU with the given exit code.
 
 #![no_std]
 
 pub mod arch;
 mod boot;
+mod kernel;
+pub mod mmu;
+pub mod nr;
+pub mod process;
 pub mod semihosting;
+pub mod sys;
+pub mod syscall;
+pub mod trap;
 pub mod uart;
 
-/// Exit code used when the kernel itself panics.
+pub use kernel::Kernel;
+pub use syscall::{Ctx, Errno, SysResult, Syscall};
+
+/// Exit code used when the kernel itself panics or faults.
 pub const KERNEL_PANIC_EXIT_CODE: u32 = 101;
 
 /// Stops the machine; QEMU exits with `code`.
@@ -20,15 +41,16 @@ pub fn exit(code: u32) -> ! {
     semihosting::exit(code)
 }
 
-/// Declares the program kernel's entry function, called after boot:
-/// `purebin::entry!(main);` with `fn main()`. Returning exits with code 0.
+/// Declares the program kernel's setup function, `fn setup(k: &mut Kernel)`.
+/// It runs after boot; then the configured program starts. Without a
+/// program, the kernel exits with code 0 after setup returns.
 #[macro_export]
 macro_rules! entry {
-    ($main:path) => {
+    ($setup:path) => {
         #[unsafe(no_mangle)]
-        extern "C" fn __purebin_main() {
-            let main: fn() = $main;
-            main()
+        fn __purebin_setup(k: &mut $crate::Kernel) {
+            let setup: fn(&mut $crate::Kernel) = $setup;
+            setup(k)
         }
     };
 }

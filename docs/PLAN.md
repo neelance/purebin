@@ -24,6 +24,8 @@ be a tight loop:
 | Binaries | Static only. Built ourselves: `zig cc -target aarch64-linux-musl` for C, Rust's `aarch64-unknown-linux-musl` for Rust. Prebuilt static binaries later. |
 | Per-program kernels | Library of ready-made handlers; each program crate picks them and overrides with custom code where useful |
 | Dynamic linking | Deferred |
+| Kernel target | `aarch64-unknown-none-softfloat`: the kernel never touches FP/SIMD, so traps needn't save those registers |
+| Address space | One TTBR0 table for kernel identity map and program; 39-bit VA, 4 KiB pages, user pages RWX |
 
 ## Layout
 
@@ -95,7 +97,7 @@ fn setup(k: &mut Kernel) {
 
 - [x] Bare-metal boot on QEMU virt (EL1, PL011 UART)
 - [x] M0
-- [ ] M1
+- [x] M1 (host-side symbolization of crash PCs not done yet; the guide points to llvm-objdump)
 - [ ] M2
 - [ ] M3
 - [ ] M4

@@ -1,0 +1,261 @@
+//! Exception vectors, trap frames, entering user mode, and fault reports.
+
+use core::arch::{asm, global_asm};
+use core::fmt;
+
+use crate::{exit, klog};
+
+/// Exit codes for faults in the program, mirroring a shell's 128 + signal.
+pub const EXIT_SIGILL: u32 = 128 + 4;
+pub const EXIT_SIGTRAP: u32 = 128 + 5;
+pub const EXIT_SIGBUS: u32 = 128 + 7;
+pub const EXIT_SIGSEGV: u32 = 128 + 11;
+
+/// Registers saved on every exception. Layout is shared with the assembly below.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct TrapFrame {
+    /// x0..x30
+    pub x: [u64; 31],
+    /// The program's stack pointer (SP_EL0).
+    pub sp: u64,
+    /// Where execution resumes (ELR_EL1).
+    pub pc: u64,
+    /// Saved processor state (SPSR_EL1).
+    pub pstate: u64,
+}
+
+const FRAME_SIZE: usize = core::mem::size_of::<TrapFrame>();
+const _: () = assert!(FRAME_SIZE == 272);
+
+global_asm!(
+    r#"
+.section .text.vectors, "ax"
+.balign 0x800
+.global __purebin_vectors
+__purebin_vectors:
+.irp kind, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
+.balign 0x80
+    sub     sp, sp, #272
+    stp     x0, x1, [sp, #0]
+    mov     x0, #\kind
+    b       __purebin_trap_entry
+.endr
+
+__purebin_trap_entry:
+    stp     x2, x3, [sp, #16]
+    stp     x4, x5, [sp, #32]
+    stp     x6, x7, [sp, #48]
+    stp     x8, x9, [sp, #64]
+    stp     x10, x11, [sp, #80]
+    stp     x12, x13, [sp, #96]
+    stp     x14, x15, [sp, #112]
+    stp     x16, x17, [sp, #128]
+    stp     x18, x19, [sp, #144]
+    stp     x20, x21, [sp, #160]
+    stp     x22, x23, [sp, #176]
+    stp     x24, x25, [sp, #192]
+    stp     x26, x27, [sp, #208]
+    stp     x28, x29, [sp, #224]
+    str     x30, [sp, #240]
+    mrs     x10, sp_el0
+    mrs     x11, elr_el1
+    mrs     x12, spsr_el1
+    str     x10, [sp, #248]
+    str     x11, [sp, #256]
+    str     x12, [sp, #264]
+    mov     x1, sp
+    bl      __purebin_trap
+
+// Expects sp to point at a TrapFrame; restores it and returns from the exception.
+.global __purebin_restore
+__purebin_restore:
+    ldr     x10, [sp, #248]
+    ldr     x11, [sp, #256]
+    ldr     x12, [sp, #264]
+    msr     sp_el0, x10
+    msr     elr_el1, x11
+    msr     spsr_el1, x12
+    ldp     x2, x3, [sp, #16]
+    ldp     x4, x5, [sp, #32]
+    ldp     x6, x7, [sp, #48]
+    ldp     x8, x9, [sp, #64]
+    ldp     x10, x11, [sp, #80]
+    ldp     x12, x13, [sp, #96]
+    ldp     x14, x15, [sp, #112]
+    ldp     x16, x17, [sp, #128]
+    ldp     x18, x19, [sp, #144]
+    ldp     x20, x21, [sp, #160]
+    ldp     x22, x23, [sp, #176]
+    ldp     x24, x25, [sp, #192]
+    ldp     x26, x27, [sp, #208]
+    ldp     x28, x29, [sp, #224]
+    ldr     x30, [sp, #240]
+    ldp     x0, x1, [sp, #0]
+    add     sp, sp, #272
+    eret
+"#
+);
+
+/// Kernel stack used while the program runs (every trap starts here).
+#[repr(C, align(16))]
+struct TrapStack([u8; 64 * 1024]);
+static mut TRAP_STACK: TrapStack = TrapStack([0; 64 * 1024]);
+
+/// Installs the exception vectors.
+pub fn init() {
+    unsafe extern "C" {
+        static __purebin_vectors: u8;
+    }
+    unsafe { asm!("msr vbar_el1, {}", "isb", in(reg) &raw const __purebin_vectors, options(nostack)) };
+}
+
+/// Starts executing the program with the given registers. Never returns:
+/// from here on the kernel only runs inside traps.
+pub fn enter_user(frame: TrapFrame) -> ! {
+    unsafe {
+        let top = (&raw mut TRAP_STACK as usize) + core::mem::size_of::<TrapStack>();
+        let slot = (top - FRAME_SIZE) as *mut TrapFrame;
+        slot.write(frame);
+        asm!("mov sp, {}", "b __purebin_restore", in(reg) slot, options(noreturn));
+    }
+}
+
+const KIND_NAMES: [&str; 16] = [
+    "sync (EL1, SP0)", "IRQ (EL1, SP0)", "FIQ (EL1, SP0)", "SError (EL1, SP0)",
+    "sync (kernel)", "IRQ (kernel)", "FIQ (kernel)", "SError (kernel)",
+    "sync (program)", "IRQ (program)", "FIQ (program)", "SError (program)",
+    "sync (AArch32)", "IRQ (AArch32)", "FIQ (AArch32)", "SError (AArch32)",
+];
+
+const EC_SVC64: u64 = 0x15;
+
+#[unsafe(no_mangle)]
+extern "C" fn __purebin_trap(kind: u64, frame: &mut TrapFrame) {
+    let esr: u64;
+    let far: u64;
+    unsafe {
+        asm!("mrs {}, esr_el1", out(reg) esr, options(nomem, nostack));
+        asm!("mrs {}, far_el1", out(reg) far, options(nomem, nostack));
+    }
+    match kind {
+        8 if (esr >> 26) & 0x3f == EC_SVC64 => crate::syscall::dispatch(frame),
+        8 => {
+            let code = report_fault("program crashed", esr, far, frame);
+            exit(code)
+        }
+        4 => {
+            report_fault("KERNEL FAULT", esr, far, frame);
+            exit(crate::KERNEL_PANIC_EXIT_CODE)
+        }
+        _ => {
+            klog!("unexpected exception: {} (esr {esr:#x})", KIND_NAMES[kind as usize & 15]);
+            exit(crate::KERNEL_PANIC_EXIT_CODE)
+        }
+    }
+}
+
+/// Logs a decoded fault and returns the exit code a shell would show.
+fn report_fault(what: &str, esr: u64, far: u64, f: &TrapFrame) -> u32 {
+    let ec = (esr >> 26) & 0x3f;
+    let iss = esr & 0x1ff_ffff;
+    klog!("{what}: {}", Esr(esr));
+    let is_abort = matches!(ec, 0x20 | 0x21 | 0x24 | 0x25);
+    if is_abort {
+        klog!("  fault address {far:#x}");
+    }
+    klog!("  pc {:#x}  sp {:#x}  lr(x30) {:#x}", f.pc, f.sp, f.x[30]);
+    for row in 0..8 {
+        let r = row * 4;
+        let regs = &f.x[r..(r + 4).min(31)];
+        let mut line = Line::new();
+        for (i, v) in regs.iter().enumerate() {
+            let sep = if i == 0 { "" } else { "  " };
+            let _ = fmt::Write::write_fmt(&mut line, format_args!("{sep}x{:<2} {:#018x}", r + i, v));
+        }
+        klog!("  {}", line.as_str());
+    }
+    match ec {
+        0x00 | 0x0e | 0x18 => EXIT_SIGILL,
+        0x22 | 0x26 => EXIT_SIGBUS,
+        0x24 | 0x25 if iss & 0x3f == 0x21 => EXIT_SIGBUS,
+        0x3c => EXIT_SIGTRAP,
+        _ => EXIT_SIGSEGV,
+    }
+}
+
+/// Human-readable ESR_EL1 decoding.
+pub struct Esr(pub u64);
+
+impl fmt::Display for Esr {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let ec = (self.0 >> 26) & 0x3f;
+        let iss = self.0 & 0x1ff_ffff;
+        let name = match ec {
+            0x00 => "undefined instruction",
+            0x01 => "WFI/WFE trapped",
+            0x07 => "FP/SIMD access trapped",
+            0x0e => "illegal execution state",
+            0x15 => "syscall (SVC)",
+            0x18 => "system register access trapped (MRS/MSR)",
+            0x20 | 0x21 => "instruction abort",
+            0x22 => "PC alignment fault",
+            0x24 | 0x25 => "data abort",
+            0x26 => "SP alignment fault",
+            0x2c => "floating-point exception",
+            0x30..=0x35 => "debug exception",
+            0x3c => "BRK instruction",
+            _ => "unrecognized exception",
+        };
+        write!(f, "{name}")?;
+        if matches!(ec, 0x24 | 0x25) {
+            let write = iss & (1 << 6) != 0;
+            write!(f, " ({})", if write { "write" } else { "read" })?;
+        }
+        if matches!(ec, 0x20 | 0x21 | 0x24 | 0x25) {
+            let fsc = iss & 0x3f;
+            let level = fsc & 3;
+            match fsc >> 2 {
+                0b0000 => write!(f, ", address size fault at level {level}")?,
+                0b0001 => write!(f, ", translation fault at level {level} (address not mapped)")?,
+                0b0010 => write!(f, ", access flag fault at level {level}")?,
+                0b0011 => write!(f, ", permission fault at level {level}")?,
+                _ if fsc == 0x21 => write!(f, ", alignment fault")?,
+                _ if fsc == 0x10 => write!(f, ", synchronous external abort")?,
+                _ => write!(f, ", fault status {fsc:#x}")?,
+            }
+        }
+        if ec == 0x18 {
+            // ISS: Op0 [21:20], Op2 [19:17], Op1 [16:14], CRn [13:10], Rt [9:5], CRm [4:1], dir [0]
+            let (op0, op2, op1) = ((iss >> 20) & 3, (iss >> 17) & 7, (iss >> 14) & 7);
+            let (crn, crm, rt) = ((iss >> 10) & 0xf, (iss >> 1) & 0xf, (iss >> 5) & 0x1f);
+            let dir = if iss & 1 != 0 { "mrs (read)" } else { "msr (write)" };
+            write!(f, ": {dir} S{op0}_{op1}_C{crn}_C{crm}_{op2} via x{rt}")?;
+        }
+        write!(f, " [esr {:#x}]", self.0)
+    }
+}
+
+/// Fixed-size line buffer for formatting without an allocator.
+pub(crate) struct Line {
+    buf: [u8; 512],
+    len: usize,
+}
+
+impl Line {
+    pub(crate) const fn new() -> Self {
+        Line { buf: [0; 512], len: 0 }
+    }
+    pub(crate) fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.buf[..self.len]).unwrap_or("<invalid utf-8>")
+    }
+}
+
+impl fmt::Write for Line {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let n = s.len().min(self.buf.len() - self.len);
+        self.buf[self.len..self.len + n].copy_from_slice(&s.as_bytes()[..n]);
+        self.len += n;
+        Ok(())
+    }
+}

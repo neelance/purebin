@@ -37,13 +37,19 @@ _start:
 "#
 );
 
-unsafe extern "C" {
+unsafe extern "Rust" {
     /// Defined by the program crate via `purebin::entry!`.
-    fn __purebin_main();
+    fn __purebin_setup(k: &mut crate::Kernel);
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn __purebin_kmain() -> ! {
-    unsafe { __purebin_main() };
-    crate::exit(0)
+    crate::trap::init();
+    crate::mmu::init();
+    let k = crate::kernel::get();
+    unsafe { __purebin_setup(k) };
+    match k.program {
+        Some(elf) => crate::process::start(elf, k.argv, k.envp, k.stack_size),
+        None => crate::exit(0),
+    }
 }

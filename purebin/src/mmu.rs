@@ -1,0 +1,240 @@
+//! Physical frame allocator and stage-1 page tables (4 KiB granule, 39-bit VA).
+//!
+//! There is a single address space: the kernel's identity map and the
+//! program's pages share TTBR0. The kernel can therefore read and write user
+//! memory directly through user virtual addresses.
+//!
+//! | Virtual range               | Contents                                 |
+//! |-----------------------------|------------------------------------------|
+//! | `0x0800_0000..0x0A20_0000`  | devices (GIC, UART, ...), kernel only    |
+//! | `0x4000_0000..0x8000_0000`  | RAM identity map (1 GiB), kernel only    |
+//! | anything else below 2^39    | free for the program (EL0 pages)         |
+
+use core::arch::asm;
+use core::ops::Range;
+use core::ptr;
+use core::sync::atomic::{AtomicUsize, Ordering};
+
+pub const PAGE_SIZE: usize = 4096;
+/// QEMU virt places RAM here.
+pub const RAM_START: usize = 0x4000_0000;
+/// Must match `-m` in xtask's QEMU command line.
+pub const RAM_SIZE: usize = 128 << 20;
+/// Kernel identity-mapped RAM (one L1 block).
+pub const KERNEL_REGION: Range<usize> = 0x4000_0000..0x8000_0000;
+/// Device MMIO, mapped with 2 MiB blocks.
+pub const DEVICE_REGION: Range<usize> = 0x0800_0000..0x0A20_0000;
+/// Exclusive upper bound of virtual addresses (T0SZ = 25).
+pub const VA_LIMIT: usize = 1 << 39;
+
+// Descriptor bits.
+const VALID: u64 = 1 << 0;
+const TABLE_OR_PAGE: u64 = 1 << 1;
+const ATTR_NORMAL: u64 = 0 << 2; // MAIR index 0
+const ATTR_DEVICE: u64 = 1 << 2; // MAIR index 1
+const AP_EL0: u64 = 1 << 6;
+const SH_INNER: u64 = 3 << 8;
+const AF: u64 = 1 << 10;
+const PXN: u64 = 1 << 53;
+const UXN: u64 = 1 << 54;
+const ADDR_MASK: u64 = 0x0000_ffff_ffff_f000;
+
+const USER_PAGE: u64 = VALID | TABLE_OR_PAGE | ATTR_NORMAL | AP_EL0 | SH_INNER | AF | PXN;
+
+static NEXT_FRAME: AtomicUsize = AtomicUsize::new(0);
+static L1_TABLE: AtomicUsize = AtomicUsize::new(0);
+
+unsafe extern "C" {
+    static __kernel_end: u8;
+}
+
+pub const fn align_down(x: usize, a: usize) -> usize {
+    x & !(a - 1)
+}
+
+pub const fn align_up(x: usize, a: usize) -> usize {
+    (x + a - 1) & !(a - 1)
+}
+
+/// Returns a zeroed 4 KiB physical frame (identity-mapped, so also its kernel VA).
+/// Frames are never freed.
+pub fn alloc_frame() -> usize {
+    // Only plain loads/stores here: exclusive-access atomics are not allowed
+    // before the MMU (and thus normal memory) is on.
+    let mut frame = NEXT_FRAME.load(Ordering::Relaxed);
+    if frame == 0 {
+        frame = align_up(&raw const __kernel_end as usize, PAGE_SIZE);
+    }
+    if frame + PAGE_SIZE > RAM_START + RAM_SIZE {
+        panic!("out of physical memory ({} MiB RAM)", RAM_SIZE >> 20);
+    }
+    NEXT_FRAME.store(frame + PAGE_SIZE, Ordering::Relaxed);
+    unsafe { ptr::write_bytes(frame as *mut u8, 0, PAGE_SIZE) };
+    frame
+}
+
+/// Bytes of physical memory still available.
+pub fn free_memory() -> usize {
+    let next = NEXT_FRAME.load(Ordering::Relaxed);
+    RAM_START + RAM_SIZE - next
+}
+
+fn table(addr: usize) -> &'static mut [u64; 512] {
+    unsafe { &mut *(addr as *mut [u64; 512]) }
+}
+
+fn index(va: usize, level: u32) -> usize {
+    (va >> (12 + 9 * (3 - level))) & 511
+}
+
+/// Builds the kernel's page tables and turns on the MMU and caches.
+pub fn init() {
+    let l1 = alloc_frame();
+    L1_TABLE.store(l1, Ordering::Relaxed);
+
+    table(l1)[index(KERNEL_REGION.start, 1)] =
+        KERNEL_REGION.start as u64 | VALID | ATTR_NORMAL | SH_INNER | AF | UXN;
+
+    for pa in DEVICE_REGION.step_by(2 << 20) {
+        let l2 = next_table(l1, index(pa, 1));
+        table(l2)[index(pa, 2)] = pa as u64 | VALID | ATTR_DEVICE | AF | UXN | PXN;
+    }
+
+    let mair: u64 = 0xff | (0x00 << 8); // 0: normal write-back, 1: device nGnRnE
+    let tcr: u64 = 25            // T0SZ: 39-bit VA
+        | (1 << 8)               // IRGN0: write-back
+        | (1 << 10)              // ORGN0: write-back
+        | (3 << 12)              // SH0: inner shareable
+        | (1 << 23)              // EPD1: no TTBR1 walks
+        | (2 << 30)              // TG1: 4 KiB (must be valid even if unused)
+        | (2 << 32); // IPS: 40-bit PA
+    let sctlr: u64 = 0x30d0_0800 // RES1 bits
+        | (1 << 0)               // M: MMU on
+        | (1 << 2)               // C: data cache
+        | (1 << 3)               // SA: SP alignment check EL1
+        | (1 << 4)               // SA0: SP alignment check EL0
+        | (1 << 12)              // I: instruction cache
+        | (1 << 14)              // DZE: EL0 may use DC ZVA
+        | (1 << 15)              // UCT: EL0 may read CTR_EL0
+        | (1 << 16)              // nTWI: EL0 WFI does not trap
+        | (1 << 18)              // nTWE: EL0 WFE does not trap
+        | (1 << 26); // UCI: EL0 cache maintenance
+    unsafe {
+        asm!(
+            "msr mair_el1, {mair}",
+            "msr tcr_el1, {tcr}",
+            "msr ttbr0_el1, {ttbr}",
+            "isb",
+            "tlbi vmalle1",
+            "dsb ish",
+            "isb",
+            "msr sctlr_el1, {sctlr}",
+            "isb",
+            // Let EL0 read the counters (CNTVCT/CNTPCT).
+            "mov {tmp}, #3",
+            "msr cntkctl_el1, {tmp}",
+            mair = in(reg) mair,
+            tcr = in(reg) tcr,
+            ttbr = in(reg) l1,
+            sctlr = in(reg) sctlr,
+            tmp = out(reg) _,
+            options(nostack),
+        );
+    }
+}
+
+/// Returns the next-level table under `parent[idx]`, creating it if needed.
+fn next_table(parent: usize, idx: usize) -> usize {
+    let entry = table(parent)[idx];
+    if entry & VALID == 0 {
+        let t = alloc_frame();
+        table(parent)[idx] = t as u64 | VALID | TABLE_OR_PAGE;
+        t
+    } else {
+        assert!(entry & TABLE_OR_PAGE != 0, "address range is covered by a kernel block mapping");
+        (entry & ADDR_MASK) as usize
+    }
+}
+
+fn is_user_va(va: usize) -> bool {
+    va < VA_LIMIT && !KERNEL_REGION.contains(&va) && !DEVICE_REGION.contains(&va)
+}
+
+/// Maps a zeroed page at user address `va` (rounded down to a page) with
+/// read/write/execute access for the program. Does nothing if already mapped.
+///
+/// Shortcut: all user pages are RWX; ELF segment permissions are ignored.
+pub fn map_user_page(va: usize) {
+    let va = align_down(va, PAGE_SIZE);
+    assert!(is_user_va(va), "cannot map user page at {va:#x}: reserved for the kernel or out of range");
+    let l1 = L1_TABLE.load(Ordering::Relaxed);
+    let l2 = next_table(l1, index(va, 1));
+    let l3 = next_table(l2, index(va, 2));
+    let entry = &mut table(l3)[index(va, 3)];
+    if *entry & VALID == 0 {
+        *entry = alloc_frame() as u64 | USER_PAGE;
+    }
+}
+
+/// Maps every page overlapping `start..end`.
+pub fn map_user_range(start: usize, end: usize) {
+    let mut va = align_down(start, PAGE_SIZE);
+    while va < end {
+        map_user_page(va);
+        va += PAGE_SIZE;
+    }
+    sync();
+}
+
+/// True if the page containing `va` is mapped for the program.
+pub fn is_user_mapped(va: usize) -> bool {
+    if !is_user_va(va) {
+        return false;
+    }
+    let mut t = L1_TABLE.load(Ordering::Relaxed);
+    for level in 1..=3 {
+        let entry = table(t)[index(va, level)];
+        if entry & VALID == 0 || entry & TABLE_OR_PAGE == 0 {
+            return false;
+        }
+        if level == 3 {
+            return entry & AP_EL0 != 0;
+        }
+        t = (entry & ADDR_MASK) as usize;
+    }
+    false
+}
+
+/// True if every byte of `va..va+len` is mapped for the program.
+pub fn is_user_range_mapped(va: usize, len: usize) -> bool {
+    let Some(end) = va.checked_add(len) else { return false };
+    if len == 0 {
+        return true;
+    }
+    let mut page = align_down(va, PAGE_SIZE);
+    while page < end {
+        if !is_user_mapped(page) {
+            return false;
+        }
+        page += PAGE_SIZE;
+    }
+    true
+}
+
+/// Makes page-table writes visible to the table walker.
+fn sync() {
+    unsafe { asm!("dsb ishst", "isb", options(nostack)) };
+}
+
+/// Makes freshly written code in `start..end` visible to instruction fetch.
+pub fn sync_icache(start: usize, end: usize) {
+    let ctr: u64;
+    unsafe { asm!("mrs {}, ctr_el0", out(reg) ctr, options(nomem, nostack)) };
+    let line = 4usize << ((ctr >> 16) & 0xf);
+    let mut a = align_down(start, line);
+    while a < end {
+        unsafe { asm!("dc cvau, {}", in(reg) a, options(nostack)) };
+        a += line;
+    }
+    unsafe { asm!("dsb ish", "ic iallu", "dsb ish", "isb", options(nostack)) };
+}

@@ -24,5 +24,9 @@ SECTIONS
     . += 0x10000;
     __stack_top = .;
 
+    /* Physical frames for page tables and the program are allocated from here. */
+    . = ALIGN(4096);
+    __kernel_end = .;
+
     /DISCARD/ : { *(.comment) *(.eh_frame*) }
 }
