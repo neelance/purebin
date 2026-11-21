@@ -101,5 +101,5 @@ fn setup(k: &mut Kernel) {
 - [x] M1
 - [x] M2 (zig's musl uses Zig's malloc: mmap only, no brk; brk tested directly)
 - [x] M3
-- [ ] M4
+- [x] M4 (Lua 5.4.7 running a script over an embedded data file)
 - [ ] M5

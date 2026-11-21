@@ -1,26 +1,8 @@
-//! Output to stdout and stderr.
-//!
-//! Shortcut: there are no files yet. fd 1 goes to the UART (QEMU stdout),
-//! fd 2 to the host's stderr; any other fd is `EBADF`.
+//! Reading and writing file descriptors (see [`fs`](crate::fs) for what they
+//! refer to): stdin, stdout, stderr and read-only in-memory files.
 
+use crate::fs::{Fd, copy_at};
 use crate::syscall::{Ctx, Errno, SysResult};
-
-/// Writes program output for `fd`.
-pub fn write_fd(fd: u64, bytes: &[u8]) -> Result<(), Errno> {
-    match fd {
-        1 => crate::uart::write_bytes(bytes),
-        2 => crate::semihosting::write_stderr(bytes),
-        _ => return Err(Errno::EBADF),
-    }
-    Ok(())
-}
-
-/// `write(fd, buf, count)`
-pub fn write(ctx: &mut Ctx, [fd, buf, count, ..]: [u64; 6]) -> SysResult {
-    let bytes = ctx.user_bytes(buf, count)?;
-    write_fd(fd, bytes)?;
-    Ok(count)
-}
 
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -29,18 +11,85 @@ struct IoVec {
     len: u64,
 }
 
+const IOV_MAX: u64 = 1024;
+
+/// `write(fd, buf, count)`: fd 1 → stdout, fd 2 → stderr; files are read-only.
+pub fn write(ctx: &mut Ctx, [fd, buf, count, ..]: [u64; 6]) -> SysResult {
+    let bytes = ctx.user_bytes(buf, count)?;
+    Ok(ctx.fs().write(fd, bytes)? as u64)
+}
+
 /// `writev(fd, iov, iovcnt)`
 pub fn writev(ctx: &mut Ctx, [fd, iov, iovcnt, ..]: [u64; 6]) -> SysResult {
-    if iovcnt > 1024 {
+    if iovcnt > IOV_MAX {
         return Err(Errno::EINVAL);
     }
     let mut total = 0;
     for i in 0..iovcnt {
         let v: IoVec = ctx.read_user(iov + i * 16)?;
-        write_fd(fd, ctx.user_bytes(v.base, v.len)?)?;
-        total += v.len;
+        let bytes = ctx.user_bytes(v.base, v.len)?;
+        total += ctx.fs().write(fd, bytes)? as u64;
     }
     Ok(total)
+}
+
+/// `read(fd, buf, count)`: from stdin (`k.stdin`) or an open file.
+pub fn read(ctx: &mut Ctx, [fd, buf, count, ..]: [u64; 6]) -> SysResult {
+    let out = ctx.user_bytes_mut(buf, count)?;
+    Ok(ctx.fs().read(fd, out)? as u64)
+}
+
+/// `readv(fd, iov, iovcnt)`: fills buffers in order until the data runs out.
+pub fn readv(ctx: &mut Ctx, [fd, iov, iovcnt, ..]: [u64; 6]) -> SysResult {
+    if iovcnt > IOV_MAX {
+        return Err(Errno::EINVAL);
+    }
+    let mut total = 0;
+    for i in 0..iovcnt {
+        let v: IoVec = ctx.read_user(iov + i * 16)?;
+        let out = ctx.user_bytes_mut(v.base, v.len)?;
+        let n = ctx.fs().read(fd, out)?;
+        total += n as u64;
+        if n < out.len() {
+            break;
+        }
+    }
+    Ok(total)
+}
+
+/// `pread64(fd, buf, count, offset)`: reads a file at `offset` without moving
+/// the file offset.
+pub fn pread64(ctx: &mut Ctx, [fd, buf, count, offset, ..]: [u64; 6]) -> SysResult {
+    if !matches!(ctx.fs().get(fd)?, Fd::File { .. }) {
+        return Err(Errno::ESPIPE);
+    }
+    let data = ctx.fs().contents(fd)?;
+    let out = ctx.user_bytes_mut(buf, count)?;
+    Ok(copy_at(data, offset as usize, out) as u64)
+}
+
+/// `lseek(fd, offset, whence)` on stdin or a file; stdout/stderr are `ESPIPE`.
+pub fn lseek(ctx: &mut Ctx, [fd, offset, whence, ..]: [u64; 6]) -> SysResult {
+    let len = ctx.fs().contents(fd).map(|d| d.len()).map_err(|_| Errno::ESPIPE)?;
+    let pos = match ctx.fs().get(fd)? {
+        Fd::Stdin { pos } | Fd::File { pos, .. } => pos,
+        Fd::Stdout | Fd::Stderr => return Err(Errno::ESPIPE),
+    };
+    let base = match whence {
+        0 => 0,           // SEEK_SET
+        1 => *pos as i64, // SEEK_CUR
+        2 => len as i64,  // SEEK_END
+        _ => return Err(Errno::EINVAL),
+    };
+    let new = base.checked_add(offset as i64).filter(|&p| p >= 0).ok_or(Errno::EINVAL)?;
+    *pos = new as usize;
+    Ok(new as u64)
+}
+
+/// `close(fd)`
+pub fn close(ctx: &mut Ctx, [fd, ..]: [u64; 6]) -> SysResult {
+    ctx.fs().close(fd)?;
+    Ok(0)
 }
 
 /// `ioctl(fd, request, arg)`. Shortcut: nothing is a terminal, so every request

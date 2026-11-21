@@ -21,6 +21,7 @@
 
 pub mod arch;
 mod boot;
+pub mod fs;
 mod kernel;
 pub mod mmu;
 pub mod nr;

@@ -2,6 +2,7 @@
 
 use core::cell::UnsafeCell;
 
+use crate::fs::FileSystem;
 use crate::nr;
 use crate::process::ProcessInfo;
 use crate::syscall::Handler;
@@ -17,6 +18,8 @@ pub struct Kernel {
     pub(crate) stack_size: usize,
     /// Facts about the loaded program (valid once it runs).
     pub process: ProcessInfo,
+    /// Files and open file descriptors.
+    pub fs: FileSystem,
 }
 
 impl Kernel {
@@ -29,6 +32,7 @@ impl Kernel {
             permissive: false,
             stack_size: 1 << 20,
             process: ProcessInfo { load_bias: 0, entry: 0, image_end: 0, stack_bottom: 0, brk: 0, mmap_next: 0 },
+            fs: FileSystem::new(),
         }
     }
 
@@ -42,6 +46,19 @@ impl Kernel {
     /// Environment variables, as `"KEY=value"` strings. Default: none.
     pub fn env(&mut self, envp: &'static [&'static str]) -> &mut Self {
         self.envp = envp;
+        self
+    }
+
+    /// Adds a read-only file the program can open at `path` (absolute, e.g.
+    /// `"/data/words.txt"`). Relative paths in the program resolve against `/`.
+    pub fn file(&mut self, path: &'static str, data: &'static [u8]) -> &mut Self {
+        self.fs.add_file(path, data);
+        self
+    }
+
+    /// What the program reads from fd 0. Default: empty (immediate end of file).
+    pub fn stdin(&mut self, data: &'static [u8]) -> &mut Self {
+        self.fs.set_stdin(data);
         self
     }
 

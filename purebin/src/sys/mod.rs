@@ -8,6 +8,7 @@
 //! Each handler documents its shortcuts. When one doesn't fit your program,
 //! replace the function on that line with your own (a `fn` or a closure).
 
+pub mod fs;
 pub mod io;
 pub mod mem;
 pub mod process;
@@ -29,6 +30,14 @@ pub fn ignore(_ctx: &mut Ctx, _args: [u64; 6]) -> SysResult {
 pub const ALL: &[(usize, &str, Handler)] = &[
     (nr::WRITE, "sys::io::write", io::write),
     (nr::WRITEV, "sys::io::writev", io::writev),
+    (nr::READ, "sys::io::read", io::read),
+    (nr::READV, "sys::io::readv", io::readv),
+    (nr::PREAD64, "sys::io::pread64", io::pread64),
+    (nr::LSEEK, "sys::io::lseek", io::lseek),
+    (nr::CLOSE, "sys::io::close", io::close),
+    (nr::OPENAT, "sys::fs::openat", fs::openat),
+    (nr::FSTAT, "sys::fs::fstat", fs::fstat),
+    (nr::NEWFSTATAT, "sys::fs::newfstatat", fs::newfstatat),
     (nr::IOCTL, "sys::io::ioctl_not_a_tty", io::ioctl_not_a_tty),
     (nr::PPOLL, "sys::io::ppoll_none_ready", io::ppoll_none_ready),
     (nr::BRK, "sys::mem::brk", mem::brk),

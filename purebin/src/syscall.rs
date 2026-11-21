@@ -34,6 +34,7 @@ impl Errno {
     pub const EMFILE: Errno = Errno(24);
     pub const ENOTTY: Errno = Errno(25);
     pub const ESPIPE: Errno = Errno(29);
+    pub const EROFS: Errno = Errno(30);
     pub const ERANGE: Errno = Errno(34);
     pub const ENOSYS: Errno = Errno(38);
 }
@@ -106,6 +107,11 @@ impl Ctx<'_> {
     /// Facts about the loaded program.
     pub fn process(&mut self) -> &mut crate::process::ProcessInfo {
         &mut kernel::get().process
+    }
+
+    /// Files and the file descriptor table.
+    pub fn fs(&mut self) -> &mut crate::fs::FileSystem {
+        &mut kernel::get().fs
     }
 }
 
@@ -217,7 +223,7 @@ fn errno_name(e: Errno) -> &'static str {
     match e.0 {
         1 => "EPERM", 2 => "ENOENT", 4 => "EINTR", 5 => "EIO", 9 => "EBADF", 11 => "EAGAIN",
         12 => "ENOMEM", 13 => "EACCES", 14 => "EFAULT", 17 => "EEXIST", 19 => "ENODEV", 20 => "ENOTDIR",
-        21 => "EISDIR", 22 => "EINVAL", 24 => "EMFILE", 25 => "ENOTTY", 29 => "ESPIPE",
+        21 => "EISDIR", 22 => "EINVAL", 24 => "EMFILE", 25 => "ENOTTY", 29 => "ESPIPE", 30 => "EROFS",
         34 => "ERANGE", 38 => "ENOSYS",
         _ => "?",
     }

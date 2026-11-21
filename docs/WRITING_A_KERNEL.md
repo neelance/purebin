@@ -45,6 +45,8 @@ purebin::entry!(setup);
 fn setup(k: &mut Kernel) {
     k.program(include_bytes!("../bin/hello"), &["hello"]); // ELF and argv
     k.env(&["HOME=/"]);                                     // optional
+    k.file("/data/in.txt", include_bytes!("../files/in.txt")); // optional
+    k.stdin(b"input line\n");                              // optional
     k.syscall(nr::WRITE, sys::io::write);                    // ready-made
     k.syscall(nr::EXIT_GROUP, sys::process::exit);
     k.syscall(nr::MUNMAP, sys::ignore);                      // shortcut: returns 0
@@ -70,7 +72,11 @@ fn setup(k: &mut Kernel) {
 |---|---|
 | Syscall(s) | Handler | Shortcut |
 |---|---|---|
-| `WRITE`, `WRITEV` | `sys::io::write`, `sys::io::writev` | fd 1 → stdout, fd 2 → stderr, other fds `EBADF` |
+| `WRITE`, `WRITEV` | `sys::io::write`, `sys::io::writev` | fd 1 → stdout, fd 2 → stderr; files are read-only |
+| `READ`, `READV`, `PREAD64` | `sys::io::read`, `readv`, `pread64` | stdin (`k.stdin`) and files |
+| `LSEEK`, `CLOSE` | `sys::io::lseek`, `sys::io::close` | |
+| `OPENAT` | `sys::fs::openat` | files from `k.file`; write/create → `EROFS`; no directories |
+| `FSTAT`, `NEWFSTATAT` | `sys::fs::fstat`, `sys::fs::newfstatat` | files are mode 0444, timestamps = boot |
 | `IOCTL` | `sys::io::ioctl_not_a_tty` | every ioctl fails with `ENOTTY` |
 | `BRK` | `sys::mem::brk` | grows up to 64 MiB past the image |
 | `MMAP` | `sys::mem::mmap_anonymous` | anonymous only; file mappings fail with `ENODEV` |
@@ -88,6 +94,7 @@ Typical sets (see `programs/*/src/main.rs`):
 
 - **Static musl C:** `SET_TID_ADDRESS`, `IOCTL`, `WRITEV`, `EXIT_GROUP`, plus
   `BRK`/`MMAP`/`MUNMAP` if it allocates.
+- **Reading files (musl stdio):** `OPENAT`, `READ`, `READV`, `LSEEK`, `CLOSE`.
 - **Rust std (musl):** `SET_TID_ADDRESS`, `PPOLL`, `RT_SIGACTION`,
   `RT_SIGPROCMASK`, `SIGALTSTACK`, `BRK`, `MMAP`, `MUNMAP`, `MPROTECT`,
   `WRITE`, `EXIT_GROUP`; `GETRANDOM` for HashMap, `CLOCK_GETTIME` for
@@ -106,7 +113,10 @@ suggest it).
   `target = "aarch64-unknown-linux-musl"` and `linker = "rust-lld"` in
   `user/.cargo/config.toml` (see `programs/hello-rust/user/`).
 - Assembly: see `programs/hello-asm/user/build.sh`.
-- Keep the source and build script in `programs/<name>/user/`.
+- Existing C projects: see `programs/lua/user/build.sh` (download with a
+  pinned SHA-256, build with zig).
+- Keep the source and build script in `programs/<name>/user/`; data files
+  the program reads go in `programs/<name>/files/`.
 
 ## Choosing a shortcut
 
@@ -145,6 +155,10 @@ sp and all registers. To see the instructions:
   fixed, so runs are reproducible.
 - `ctx.process()` has the load bias, entry, end of the image (the initial
   program break) and the stack bottom.
+- Files: `k.file(path, data)` adds read-only in-memory files (paths are
+  absolute; the program's relative paths resolve against `/`). `k.stdin(data)`
+  is what fd 0 reads. Handlers can use `ctx.fs()` (see `purebin/src/fs.rs`)
+  for custom behavior, e.g. a fake `/proc` file.
 - Single core, single thread, no interrupts. 128 MiB RAM, never freed.
 
 ## Output channels
