@@ -17,6 +17,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "files"
+version = "0.1.0"
+dependencies = [
+ "purebin",
+]
+
+[[package]]
 name = "hashfiles"
 version = "0.1.0"
 dependencies = [
@@ -64,6 +71,13 @@ dependencies = [
 
 [[package]]
 name = "sqlite3"
+version = "0.1.0"
+dependencies = [
+ "purebin",
+]
+
+[[package]]
+name = "sqlite3-rw"
 version = "0.1.0"
 dependencies = [
  "purebin",

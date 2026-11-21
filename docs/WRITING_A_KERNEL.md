@@ -42,7 +42,7 @@ argument"). Two things to check:
 
 1. `[kernel] UNSUPPORTED: ...` lines on stderr. Ready-made handlers print one
    when the program asks for something they deliberately don't do (e.g. an
-   unknown `fcntl` command, opening a file for writing). The line shows the
+   unknown `fcntl` command, opening a directory). The line shows the
    call and the call site; write a custom handler for that case.
 2. Otherwise run `cargo xtask trace <name>` and look for negative results
    (`= -22 (EINVAL)`) just before the error appears.
@@ -95,7 +95,7 @@ fn setup(k: &mut Kernel) {
 }
 
 purebin::handler! {
-    /// `umask(mask)`: shortcut, files are read-only so the mask never matters.
+    /// `umask(mask)`: shortcut, every file is 0644 so the mask never matters.
     fn my_umask(_ctx, _mask: u32) -> SysResult {
         Ok(0o022)
     }
@@ -136,13 +136,17 @@ purebin::handler! {
 
 | Syscall(s) | Handler | Shortcut |
 |---|---|---|
-| `WRITE`, `WRITEV` | `sys::io::write`, `sys::io::writev` | fd 1 → stdout, fd 2 → stderr; files are read-only |
+| `WRITE`, `WRITEV`, `PWRITE64` | `sys::io::write`, `writev`, `pwrite64` | fd 1 → stdout, fd 2 → stderr, or a file opened for writing |
 | `READ`, `READV`, `PREAD64` | `sys::io::read`, `readv`, `pread64` | stdin (`k.stdin`) and files |
 | `LSEEK`, `CLOSE` | `sys::io::lseek`, `sys::io::close` | |
-| `OPENAT` | `sys::fs::openat` | files from `k.file`; write/create → `EROFS`; no directories |
-| `FSTAT`, `NEWFSTATAT` | `sys::fs::fstat`, `sys::fs::newfstatat` | files are mode 0444, timestamps = boot |
+| `OPENAT` | `sys::fs::openat` | read/write, `O_CREAT`/`O_EXCL`/`O_TRUNC`/`O_APPEND`; no directories |
+| `FSTAT`, `NEWFSTATAT` | `sys::fs::fstat`, `sys::fs::newfstatat` | files are mode 0644, owned by root |
+| `FTRUNCATE`, `TRUNCATE` | `sys::fs::ftruncate`, `sys::fs::truncate` | |
+| `UNLINKAT`, `RENAMEAT`, `RENAMEAT2` | `sys::fs::unlinkat`, `sys::fs::renameat` | unlinked files live on while open; removing directories UNSUPPORTED |
+| `FSYNC`, `FDATASYNC` | `sys::fs::fsync` | nothing to flush (files are in RAM) |
+| `FCHOWN`, `FCHMOD` / `FCHOWNAT`, `FCHMODAT` | `sys::fs::fchown_fchmod_ignore` / `fchownat_fchmodat_ignore` | do nothing (all files root's, 0644) |
 | `FCNTL` | `sys::io::fcntl` | single process: close-on-exec moot, locks always granted; other commands UNSUPPORTED |
-| `FACCESSAT`, `FACCESSAT2` | `sys::fs::faccessat` | embedded files readable; write → `EROFS`, exec → `EACCES` |
+| `FACCESSAT`, `FACCESSAT2` | `sys::fs::faccessat` | existing files readable and writable; exec → `EACCES` |
 | `IOCTL` | `sys::io::ioctl_not_a_tty` | every ioctl fails with `ENOTTY` |
 | `BRK` | `sys::mem::brk` | grows up to 64 MiB past the image |
 | `MMAP` | `sys::mem::mmap_anonymous` | anonymous only; file mappings fail with `ENODEV` |
@@ -165,10 +169,16 @@ Typical sets (see `programs/*/src/main.rs`):
 - **Static musl C:** `SET_TID_ADDRESS`, `IOCTL`, `WRITEV`, `EXIT_GROUP`, plus
   `BRK`/`MMAP`/`MUNMAP` if it allocates.
 - **Reading files (musl stdio):** `OPENAT`, `READ`, `READV`, `LSEEK`, `CLOSE`.
+- **Writing files (musl):** `OPENAT`, `WRITE`, `READ`, `LSEEK`, `CLOSE`,
+  plus what the program does to them: `PWRITE64`/`PREAD64`, `FTRUNCATE`,
+  `NEWFSTATAT`, `RENAMEAT`, `UNLINKAT`; stdio's `fopen("a")` adds `FCNTL`
+  (see `programs/files`).
 - **SQLite-style database (read-only file):** C set plus `OPENAT`,
   `FACCESSAT`, `FSTAT`, `NEWFSTATAT`, `FCNTL` (locks), `PREAD64`, `READ`,
   `READV`, `LSEEK`, `CLOSE`, `GETPID`, `GETUID`, `GETEUID`, `CLOCK_GETTIME`,
-  `RT_SIGACTION`, `RT_SIGPROCMASK` (see `programs/sqlite3`).
+  `RT_SIGACTION`, `RT_SIGPROCMASK` (see `programs/sqlite3`). Writing a
+  database adds `PWRITE64`, `FSYNC`, `UNLINKAT` (the journal), `FCHOWN` and
+  `MREMAP` (see `programs/sqlite3-rw`).
 - **System identity:** `UNAME`, `GETCWD`, `GETPID`, `GETUID`/`GETGID`;
   `localtime` also needs `OPENAT` (see Time below).
 - **Rust std (musl):** `SET_TID_ADDRESS`, `PPOLL`, `RT_SIGACTION`,
@@ -239,10 +249,17 @@ sp and all registers. To see the instructions:
   fixed, so runs are reproducible.
 - `ctx.process()` has the load bias, entry, end of the image (the initial
   program break) and the stack bottom.
-- Files: `k.file(path, data)` adds read-only in-memory files (paths are
-  absolute; the program's relative paths resolve against `/`). `k.stdin(data)`
-  is what fd 0 reads. Handlers can use `ctx.fs()` (see `purebin/src/fs.rs`)
-  for custom behavior, e.g. a fake `/proc` file.
+- Files live in kernel RAM. `k.file(path, data)` adds one with initial
+  contents (copied to RAM on its first write); programs can create, write,
+  truncate, rename and unlink files. There are no directories: any path can
+  be created (`/tmp/x` without a `/tmp`), and relative paths resolve against
+  `/`. Shortcuts: memory is never freed, every file is 0644 and root's, and
+  all files together share the 128 MiB of RAM (running out gives `ENOSPC`
+  with an UNSUPPORTED line). `k.stdin(data)` is what fd 0 reads. Handlers
+  can use `ctx.fs()` (see `purebin/src/fs.rs`) for custom behavior, e.g. a
+  fake `/proc` file.
+- Written files are not visible on the host; check them from the program's
+  own output (e.g. print them back, or `PRAGMA integrity_check`).
 - Time: the wall clock is 2026-01-01 00:00:00 UTC plus uptime
   (`sys::time::clock_gettime`), so a program that prints the date or time to
   the minute gives the same output every run. There is no time zone: musl

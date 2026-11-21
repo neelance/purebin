@@ -33,9 +33,11 @@ impl Errno {
     pub const EINVAL: Errno = Errno(22);
     pub const EMFILE: Errno = Errno(24);
     pub const ENOTTY: Errno = Errno(25);
+    pub const ENOSPC: Errno = Errno(28);
     pub const ESPIPE: Errno = Errno(29);
     pub const EROFS: Errno = Errno(30);
     pub const ERANGE: Errno = Errno(34);
+    pub const ENAMETOOLONG: Errno = Errno(36);
     pub const ENOSYS: Errno = Errno(38);
 }
 
@@ -317,8 +319,8 @@ fn errno_name(e: Errno) -> &'static str {
     match e.0 {
         1 => "EPERM", 2 => "ENOENT", 4 => "EINTR", 5 => "EIO", 9 => "EBADF", 11 => "EAGAIN",
         12 => "ENOMEM", 13 => "EACCES", 14 => "EFAULT", 17 => "EEXIST", 19 => "ENODEV", 20 => "ENOTDIR",
-        21 => "EISDIR", 22 => "EINVAL", 24 => "EMFILE", 25 => "ENOTTY", 29 => "ESPIPE", 30 => "EROFS",
-        34 => "ERANGE", 38 => "ENOSYS",
+        21 => "EISDIR", 22 => "EINVAL", 24 => "EMFILE", 25 => "ENOTTY", 28 => "ENOSPC", 29 => "ESPIPE", 30 => "EROFS",
+        34 => "ERANGE", 36 => "ENAMETOOLONG", 38 => "ENOSYS",
         _ => "?",
     }
 }

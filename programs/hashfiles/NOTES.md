@@ -6,7 +6,7 @@ exits with 1 because the last one doesn't exist.
 
 ## Shortcuts taken
 
-- **Files:** `/data/hello.txt` and `/data/blob.bin` are read-only in-memory
+- **Files:** `/data/hello.txt` and `/data/blob.bin` are in-memory
   files (`k.file`); `/data/missing.bin` is simply not registered, so
   `openat` returns `ENOENT` and std prints "No such file or directory (os error 2)".
 - **`fcntl`:** `sys::io::fcntl` — musl's `open` calls
@@ -15,7 +15,7 @@ exits with 1 because the last one doesn't exist.
   `fcntl` command.
 - **`fstat` / `newfstatat`:** ready-made; only `st_size` matters here
   (`fs::read` uses it as a capacity hint, `fs::metadata().len()` is printed).
-  Mode 0444 and boot-time timestamps are never looked at.
+  Mode and timestamps are never looked at.
 - **Memory:** `munmap` and `mprotect` do nothing (memory is never freed or
   protected). The program maps well under 1 MiB in total (largest: ~200 KiB
   for the SHA-256 message copy of `blob.bin`), so never reusing it is fine.

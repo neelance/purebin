@@ -1,0 +1,40 @@
+//! Kernel for `files`. See NOTES.md for the shortcuts taken.
+
+#![no_std]
+#![no_main]
+
+#[allow(unused_imports)]
+use purebin::{Ctx, Errno, Kernel, SysResult, nr, sys};
+
+purebin::entry!(setup);
+
+fn setup(k: &mut Kernel) {
+    k.program(include_bytes!("../bin/files"), &["files", "/"]);
+    k.file("/data/in.txt", include_bytes!("../files/in.txt"));
+
+    // Startup (musl + Zig's malloc).
+    k.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
+    k.syscall(nr::SCHED_GETAFFINITY, sys::process::sched_getaffinity_one_cpu);
+    k.syscall(nr::MMAP, sys::mem::mmap_anonymous);
+    // Shortcut: memory is never freed.
+    k.syscall(nr::MUNMAP, sys::ignore);
+
+    // Files: everything the program does to them.
+    k.syscall(nr::OPENAT, sys::fs::openat);
+    k.syscall(nr::READ, sys::io::read);
+    k.syscall(nr::WRITE, sys::io::write);
+    k.syscall(nr::PREAD64, sys::io::pread64);
+    k.syscall(nr::PWRITE64, sys::io::pwrite64);
+    k.syscall(nr::LSEEK, sys::io::lseek);
+    k.syscall(nr::FTRUNCATE, sys::fs::ftruncate);
+    k.syscall(nr::NEWFSTATAT, sys::fs::newfstatat);
+    k.syscall(nr::RENAMEAT, sys::fs::renameat);
+    k.syscall(nr::UNLINKAT, sys::fs::unlinkat);
+    k.syscall(nr::FCNTL, sys::io::fcntl);
+    k.syscall(nr::CLOSE, sys::io::close);
+
+    // Output.
+    k.syscall(nr::IOCTL, sys::io::ioctl_not_a_tty);
+    k.syscall(nr::WRITEV, sys::io::writev);
+    k.syscall(nr::EXIT_GROUP, sys::process::exit);
+}

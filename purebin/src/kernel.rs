@@ -54,7 +54,8 @@ impl Kernel {
         self
     }
 
-    /// Adds a read-only file the program can open at `path` (absolute, e.g.
+    /// Adds a file with initial contents `data` (copied to RAM on its first
+    /// write) that the program can open at `path` (absolute, e.g.
     /// `"/data/words.txt"`). Relative paths in the program resolve against `/`.
     pub fn file(&mut self, path: &'static str, data: &'static [u8]) -> &mut Self {
         self.fs.add_file(path, data);

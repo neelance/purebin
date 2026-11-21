@@ -99,6 +99,11 @@ fn setup(k: &mut Kernel) {
 
 - Typed handler arguments (`handler!`, `UserPtr<T>`, `FdNum`) and a syscall
   summary at exit, both borrowed from Fuchsia's Starnix.
+- Writable in-memory files: create, write, truncate, rename, unlink;
+  embedded files are copied on first write. Tested by `programs/files`
+  (expected output from macOS running the same C program) and
+  `programs/sqlite3-rw` (SQLite creating a database with a rollback journal;
+  expected output from the Mac's sqlite3).
 - Hardware acceleration (`--accel`, macOS HVF). Semihosting was replaced by
   a second UART so the same kernel runs in both modes. Measurements and
   trade-offs: `docs/HW_ACCEL.md`.

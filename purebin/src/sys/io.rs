@@ -1,8 +1,9 @@
 //! Reading and writing file descriptors (see [`fs`](crate::fs) for what they
-//! refer to): stdin, stdout, stderr and read-only in-memory files.
+//! refer to): stdin, stdout, stderr and in-memory files.
 
 use crate::args::{FdNum, UserPtr};
-use crate::fs::{Fd, copy_at};
+use crate::fs::Fd;
+use crate::sys::fs::fs_error;
 use crate::handler;
 use crate::syscall::Errno;
 
@@ -17,10 +18,11 @@ pub struct IoVec {
 const IOV_MAX: usize = 1024;
 
 handler! {
-    /// `write(fd, buf, count)`: fd 1 → stdout, fd 2 → stderr; files are read-only.
+    /// `write(fd, buf, count)`: fd 1 → stdout, fd 2 → stderr, or a file
+    /// opened for writing.
     pub fn write(ctx, fd: FdNum, buf: UserPtr<u8>, count: usize) -> SysResult {
         let bytes = buf.bytes(ctx, count)?;
-        Ok(ctx.fs().write(fd.raw(), bytes)? as u64)
+        Ok(ctx.fs().write(fd.raw(), bytes).map_err(|e| fs_error(ctx, e))? as u64)
     }
 }
 
@@ -34,7 +36,7 @@ handler! {
         for i in 0..iovcnt {
             let v = iov.add(i).read(ctx)?;
             let bytes = UserPtr::<u8>::new(v.base).bytes(ctx, v.len as usize)?;
-            total += ctx.fs().write(fd.raw(), bytes)? as u64;
+            total += ctx.fs().write(fd.raw(), bytes).map_err(|e| fs_error(ctx, e))? as u64;
         }
         Ok(total)
     }
@@ -72,19 +74,24 @@ handler! {
     /// `pread64(fd, buf, count, offset)`: reads a file at `offset` without
     /// moving the file offset.
     pub fn pread64(ctx, fd: FdNum, buf: UserPtr<u8>, count: usize, offset: usize) -> SysResult {
-        if !matches!(ctx.fs().get(fd.raw())?, Fd::File { .. }) {
-            return Err(Errno::ESPIPE);
-        }
-        let data = ctx.fs().contents(fd.raw())?;
         let out = buf.bytes_mut(ctx, count)?;
-        Ok(copy_at(data, offset, out) as u64)
+        Ok(ctx.fs().pread(fd.raw(), out, offset)? as u64)
+    }
+}
+
+handler! {
+    /// `pwrite64(fd, buf, count, offset)`: writes a file at `offset` without
+    /// moving the file offset.
+    pub fn pwrite64(ctx, fd: FdNum, buf: UserPtr<u8>, count: usize, offset: usize) -> SysResult {
+        let bytes = buf.bytes(ctx, count)?;
+        Ok(ctx.fs().pwrite(fd.raw(), bytes, offset).map_err(|e| fs_error(ctx, e))? as u64)
     }
 }
 
 handler! {
     /// `lseek(fd, offset, whence)` on stdin or a file; stdout/stderr are `ESPIPE`.
     pub fn lseek(ctx, fd: FdNum, offset: i64, whence: u32) -> SysResult {
-        let len = ctx.fs().contents(fd.raw()).map(|d| d.len()).map_err(|_| Errno::ESPIPE)?;
+        let len = ctx.fs().size(fd.raw())?;
         let pos = match ctx.fs().get(fd.raw())? {
             Fd::Stdin { pos } | Fd::File { pos, .. } => pos,
             Fd::Stdout | Fd::Stderr => return Err(Errno::ESPIPE),
@@ -114,8 +121,9 @@ handler! {
     /// - `F_GETFD`/`F_SETFD`: close-on-exec reads back as set; setting does
     ///   nothing (there is no `exec`). musl's `open` sets it after every
     ///   `O_CLOEXEC` open, which Rust std always uses.
-    /// - `F_GETFL`: `O_RDONLY` for stdin and files, `O_WRONLY` for
-    ///   stdout/stderr; `F_SETFL` does nothing (nothing blocks anyway).
+    /// - `F_GETFL`: the access mode the descriptor was opened with (stdin is
+    ///   `O_RDONLY`, stdout/stderr `O_WRONLY`); `F_SETFL` does nothing
+    ///   (nothing blocks anyway, and `O_APPEND` can't be changed).
     /// - Locks (`F_SETLK`, `F_SETLKW`, OFD locks): always granted; `F_GETLK`
     ///   reports the region unlocked. Shortcut: no other process can hold a lock.
     ///
@@ -137,7 +145,15 @@ handler! {
         match cmd {
             F_GETFD => Ok(FD_CLOEXEC),
             F_SETFD | F_SETFL | F_SETLK | F_SETLKW | F_OFD_SETLK | F_OFD_SETLKW => Ok(0),
-            F_GETFL => Ok(if matches!(kind, Fd::Stdout | Fd::Stderr) { 1 } else { 0 }),
+            F_GETFL => Ok(match kind {
+                Fd::Stdin { .. } => 0,
+                Fd::Stdout | Fd::Stderr => 1,
+                Fd::File { access, .. } => {
+                    const O_APPEND: u64 = 0o2000;
+                    let mode = match (access.read, access.write) { (true, false) => 0, (false, true) => 1, _ => 2 };
+                    mode | if access.append { O_APPEND } else { 0 }
+                }
+            }),
             F_GETLK | F_OFD_GETLK => {
                 // struct flock starts with `short l_type`; `arg` points at it.
                 UserPtr::<i16>::new(arg).write(ctx, F_UNLCK)?;

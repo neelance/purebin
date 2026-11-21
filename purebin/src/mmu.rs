@@ -73,6 +73,41 @@ pub fn alloc_frame() -> usize {
     frame
 }
 
+/// Physical memory always left for page tables and program pages when
+/// handing out bulk memory with [`alloc_contiguous`].
+const BULK_HEADROOM: usize = 1 << 20;
+
+/// Returns `bytes` (rounded up to pages) of zeroed, physically contiguous
+/// memory, or `None` if that would leave less than 1 MiB free. Never freed.
+pub fn alloc_contiguous(bytes: usize) -> Option<usize> {
+    let size = align_up(bytes.max(1), PAGE_SIZE);
+    if size.saturating_add(BULK_HEADROOM) > free_memory() {
+        return None;
+    }
+    let start = alloc_frame(); // also initializes the allocator on first use
+    // Frames come from a bump allocator, so the next ones follow directly.
+    let rest = start + PAGE_SIZE;
+    NEXT_FRAME.store(start + size, Ordering::Relaxed);
+    unsafe { ptr::write_bytes(rest as *mut u8, 0, size - PAGE_SIZE) };
+    Some(start)
+}
+
+/// Grows a block from [`alloc_contiguous`] in place to `new_size` bytes, if
+/// it is still the most recent allocation and enough memory is left. The
+/// added bytes are zeroed. Returns false (and changes nothing) otherwise.
+pub fn extend_contiguous(addr: usize, old_size: usize, new_size: usize) -> bool {
+    let (old, new) = (align_up(old_size, PAGE_SIZE), align_up(new_size, PAGE_SIZE));
+    if addr + old != NEXT_FRAME.load(Ordering::Relaxed) || new < old {
+        return false;
+    }
+    if (new - old).saturating_add(BULK_HEADROOM) > free_memory() {
+        return false;
+    }
+    NEXT_FRAME.store(addr + new, Ordering::Relaxed);
+    unsafe { ptr::write_bytes((addr + old) as *mut u8, 0, new - old) };
+    true
+}
+
 /// Bytes of physical memory still available.
 pub fn free_memory() -> usize {
     let next = NEXT_FRAME.load(Ordering::Relaxed);

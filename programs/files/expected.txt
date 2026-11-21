@@ -1,0 +1,24 @@
+1. create and write
+  tmp_a.txt = "hello|" (6 bytes)
+2. append
+  tmp_a.txt = "hello|world|" (12 bytes)
+3. O_EXCL on an existing file
+  open: File exists
+4. pwrite past the end leaves zeros
+  size 21, read 21, zeros 8, last 'X'
+5. ftruncate shrinks
+  tmp_a.txt = "hello" (5 bytes)
+6. 1 MiB file in 4 KiB writes
+  size 1048576, end 1048576, checksum 3916857554159796224
+7. rename
+  tmp_a.txt: No such file or directory
+  tmp_b.txt = "hello" (5 bytes)
+8. unlink while open
+  read after unlink: 5 bytes
+  tmp_b.txt: No such file or directory
+9. stdio
+  tmp_log.txt = "line 1 of 3|line 2 of 3|line 3 of 3|appended|" (45 bytes)
+10. edit an existing file in place
+  data/in.txt = "ORIGINAL contents|" (18 bytes)
+11. cleanup
+  tmp_big.bin: -2, tmp_log.txt: -2

@@ -6,7 +6,8 @@ seeks, reads the whole file, reads a line from stdin and opens a missing file.
 
 ## Shortcuts taken
 
-- Files are the two embedded ones, read-only; there are no directories.
+- Files are the two embedded ones (the script only reads them); there are no
+  directories.
 - `munmap` does nothing; memory is never freed.
 - Signals are ignored (lua.c only installs a SIGINT handler).
 - `clock_gettime` starts at 2026-01-01; Lua only uses it to seed `math.random`,
