@@ -19,7 +19,7 @@ fn setup(k: &mut Kernel) {
     k.syscall(nr::EXIT_GROUP, sys::process::exit);
 
     // pthread_create: thread stack with a guard page, signals blocked around clone.
-    k.syscall(nr::MMAP, sys::mem::mmap_anonymous);
+    k.syscall(nr::MMAP, sys::mem::mmap);
     // Shortcut: guard pages are not enforced (all pages are RWX).
     k.syscall(nr::MPROTECT, sys::ignore);
     // Shortcut: memory is never freed (stacks of joined threads).

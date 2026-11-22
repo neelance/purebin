@@ -25,7 +25,7 @@ fn setup(k: &mut Kernel) {
 
     // Memory.
     k.syscall(nr::BRK, sys::mem::brk);
-    k.syscall(nr::MMAP, sys::mem::mmap_anonymous);
+    k.syscall(nr::MMAP, sys::mem::mmap);
     k.syscall(nr::MUNMAP, sys::ignore);
     k.syscall(nr::MPROTECT, sys::ignore);
 

@@ -20,7 +20,7 @@ fn setup(k: &mut Kernel) {
     k.syscall(nr::CLOCK_GETTIME, sys::time::clock_gettime);
 
     // Memory. Shortcut: never freed; Lua needs well under 1 MiB here.
-    k.syscall(nr::MMAP, sys::mem::mmap_anonymous);
+    k.syscall(nr::MMAP, sys::mem::mmap);
     k.syscall(nr::MUNMAP, sys::ignore);
 
     // Files: the script, the data file, stdin.

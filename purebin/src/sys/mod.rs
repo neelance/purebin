@@ -82,7 +82,7 @@ pub const ALL: &[Ready] = &[
     r(nr::GETCWD, "sys::fs::getcwd", fs::getcwd, "always /"),
     // Memory (demand-zero, never freed).
     r(nr::BRK, "sys::mem::brk", mem::brk, "grows up to 64 MiB past the image; shrinking zeroes the released pages"),
-    r(nr::MMAP, "sys::mem::mmap_anonymous", mem::mmap_anonymous, "anonymous only (files → ENODEV); address hints ignored; MAP_FIXED_NOREPLACE → EEXIST if in use"),
+    r(nr::MMAP, "sys::mem::mmap", mem::mmap, "demand-zero; files are copied in (private); address hints ignored; MAP_FIXED_NOREPLACE → EEXIST if in use"),
     r(nr::MREMAP, "sys::mem::mremap_copy", mem::mremap_copy, "grow = new region + copy (old one kept); shrink = same address"),
     r(nr::MUNMAP, "sys::ignore", ignore, "does nothing: memory is never freed or reused"),
     r(nr::MPROTECT, "sys::ignore", ignore, "does nothing: all pages stay read/write/execute"),
@@ -102,6 +102,8 @@ pub const ALL: &[Ready] = &[
     r(nr::SCHED_GETAFFINITY, "sys::process::sched_getaffinity_one_cpu", process::sched_getaffinity_one_cpu, "one CPU"),
     r(nr::CLONE, "sys::thread::clone", thread::clone, "threads only (CLONE_VM | CLONE_THREAD), no fork; cooperative, one CPU"),
     r(nr::FUTEX, "sys::thread::futex", thread::futex, "WAIT, WAIT_BITSET, WAKE, WAKE_BITSET, REQUEUE, CMP_REQUEUE; others UNSUPPORTED"),
+    r(nr::SET_ROBUST_LIST, "sys::thread::set_robust_list", thread::set_robust_list, "checks the length; the list is never walked (no robust mutexes held at thread exit)"),
+    r(nr::RSEQ, "sys::thread::rseq_unavailable", thread::rseq_unavailable, "ENOSYS: no restartable sequences (glibc works without)"),
     r(nr::NANOSLEEP, "sys::thread::nanosleep", thread::nanosleep, "blocks the thread; others run meanwhile"),
     r(nr::SCHED_YIELD, "sys::thread::sched_yield", thread::sched_yield, "switches to the next runnable thread"),
     r(nr::TGKILL, "sys::thread::tgkill_drop_sigurg", thread::tgkill_drop_sigurg, "drops SIGURG (Go's preemption request); other signals UNSUPPORTED"),

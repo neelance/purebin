@@ -1,0 +1,8 @@
+Hello from C (glibc, dynamically linked)!
+argv[0] = ./hello-glibc
+argv[1] = one
+argv[2] = two words
+GREETING = hi there
+heap checksum = 908208
+sqrt(2) = 1.414214, pow(2, 10) = 1024
+printf is in /lib64/libc.so.6

@@ -27,7 +27,7 @@ fn setup(k: &mut Kernel) {
 
     // Memory. Shortcut: never freed; the database is 20 KiB.
     k.syscall(nr::BRK, sys::mem::brk);
-    k.syscall(nr::MMAP, sys::mem::mmap_anonymous);
+    k.syscall(nr::MMAP, sys::mem::mmap);
     k.syscall(nr::MUNMAP, sys::ignore);
 
     // The database file and stdin. Shortcut: fcntl locks are always granted

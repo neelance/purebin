@@ -1,0 +1,46 @@
+//! Kernel for `hello-glibc`: a dynamically linked C program. The kernel
+//! loads glibc's dynamic loader (named in the program's `PT_INTERP`), which
+//! loads the shared libraries from the in-memory files. See NOTES.md.
+
+#![no_std]
+#![no_main]
+
+#[allow(unused_imports)]
+use purebin::{Ctx, Errno, Kernel, SysResult, nr, sys};
+
+purebin::entry!(setup);
+
+fn setup(k: &mut Kernel) {
+    k.program(include_bytes!("../bin/hello-glibc"), &["./hello-glibc", "one", "two words"]);
+    k.env(&["GREETING=hi there"]);
+
+    // glibc's dynamic loader and the libraries the program needs, where
+    // Fedora keeps them (the loader's default search path is /lib64).
+    k.file("/lib/ld-linux-aarch64.so.1", include_bytes!("../bin/lib/ld-linux-aarch64.so.1"));
+    k.file("/lib64/libc.so.6", include_bytes!("../bin/lib/libc.so.6"));
+    k.file("/lib64/libm.so.6", include_bytes!("../bin/lib/libm.so.6"));
+    k.file("/lib64/libdl.so.2", include_bytes!("../bin/lib/libdl.so.2"));
+
+    // The dynamic loader: open, read and map each library.
+    k.syscall(nr::BRK, sys::mem::brk);
+    k.syscall(nr::MMAP, sys::mem::mmap);
+    k.syscall(nr::OPENAT, sys::fs::openat);
+    k.syscall(nr::READ, sys::io::read);
+    k.syscall(nr::FSTAT, sys::fs::fstat);
+    k.syscall(nr::CLOSE, sys::io::close);
+    k.syscall(nr::FACCESSAT, sys::fs::faccessat);
+    // Shortcut: all pages stay read/write/execute.
+    k.syscall(nr::MPROTECT, sys::ignore);
+    // Shortcut: memory is never freed.
+    k.syscall(nr::MUNMAP, sys::ignore);
+
+    // glibc's startup.
+    k.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
+    k.syscall(nr::SET_ROBUST_LIST, sys::thread::set_robust_list);
+    k.syscall(nr::RSEQ, sys::thread::rseq_unavailable);
+    k.syscall(nr::PRLIMIT64, sys::process::prlimit64);
+    k.syscall(nr::GETRANDOM, sys::random::getrandom_deterministic);
+
+    k.syscall(nr::WRITE, sys::io::write);
+    k.syscall(nr::EXIT_GROUP, sys::process::exit);
+}

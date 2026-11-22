@@ -451,10 +451,29 @@ fn new(name: &str, binary: &Path) -> ExitCode {
         Ok(b) => b,
         Err(e) => return fail(&format!("{}: {e}", binary.display())),
     };
-    if let Err(e) = check_elf(&elf) {
-        return fail(&format!("{}: {e}", binary.display()));
-    }
+    let dynamic = match check_elf(&elf) {
+        Ok(d) => d,
+        Err(e) => return fail(&format!("{}: {e}", binary.display())),
+    };
     let bin_name = binary.file_name().unwrap().to_string_lossy().into_owned();
+    // A dynamically linked program needs its dynamic loader and libraries as
+    // files. They come from a Linux system, so the lines start commented out.
+    let dynamic_lines = match &dynamic {
+        None => String::new(),
+        Some(d) => {
+            let mut out = String::from(
+                "    // Dynamically linked: copy the dynamic loader and the libraries below\n    \
+                 // (and the ones they need) from an arm64 Linux system into bin/lib/,\n    \
+                 // at the paths that system has them (see docs/WRITING_A_KERNEL.md).\n",
+            );
+            let file_name = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
+            out += &format!("    // k.file(\"{}\", include_bytes!(\"../bin/lib/{}\"));\n", d.interp, file_name(&d.interp));
+            for lib in &d.needed {
+                out += &format!("    // k.file(\"/lib64/{lib}\", include_bytes!(\"../bin/lib/{lib}\"));\n");
+            }
+            out
+        }
+    };
 
     let files: [(&str, String); 4] = [
         ("Cargo.toml", format!(
@@ -469,7 +488,8 @@ fn new(name: &str, binary: &Path) -> ExitCode {
              #[allow(unused_imports)]\nuse purebin::{{Ctx, Errno, Kernel, SysResult, nr, sys}};\n\n\
              purebin::entry!(setup);\n\n\
              fn setup(k: &mut Kernel) {{\n    \
-             k.program(include_bytes!(\"../bin/{bin_name}\"), &[\"{bin_name}\"]);\n    \
+             k.program(include_bytes!(\"../bin/{bin_name}\"), &[\"{bin_name}\"]);\n\
+             {dynamic_lines}    \
              // `cargo xtask run {name}` stops at the first syscall without a handler\n    \
              // and suggests one. Register handlers here, one per line:\n    \
              // k.syscall(nr::WRITE, sys::io::write);\n}}\n"
@@ -504,8 +524,15 @@ fn new(name: &str, binary: &Path) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Checks that `elf` is a static AArch64 Linux executable.
-fn check_elf(elf: &[u8]) -> Result<(), String> {
+/// What a dynamically linked program needs: its `PT_INTERP` and `DT_NEEDED`.
+struct Dynamic {
+    interp: String,
+    needed: Vec<String>,
+}
+
+/// Checks that `elf` is an AArch64 Linux executable; for a dynamically
+/// linked one, returns what it needs.
+fn check_elf(elf: &[u8]) -> Result<Option<Dynamic>, String> {
     if elf.len() < 64 || &elf[..4] != b"\x7fELF" {
         return Err("not an ELF file".into());
     }
@@ -513,20 +540,40 @@ fn check_elf(elf: &[u8]) -> Result<(), String> {
         return Err("not a 64-bit little-endian ELF".into());
     }
     let u16_at = |o: usize| u16::from_le_bytes([elf[o], elf[o + 1]]);
+    let u32_at = |o: usize| elf.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+    let u64_at = |o: usize| elf.get(o..o + 8).map(|b| u64::from_le_bytes(b.try_into().unwrap()) as usize);
     if u16_at(18) != 183 {
         return Err(format!("not AArch64 (e_machine {})", u16_at(18)));
     }
     if !matches!(u16_at(16), 2 | 3) {
-        return Err("not an executable (ET_EXEC or static-pie ET_DYN)".into());
+        return Err("not an executable (ET_EXEC or ET_DYN)".into());
     }
-    let phoff = u64::from_le_bytes(elf[32..40].try_into().unwrap()) as usize;
-    for i in 0..u16_at(56) as usize {
-        let o = phoff + i * 56;
-        if elf.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap())) == Some(3) {
-            return Err("dynamically linked (has PT_INTERP); only static binaries are supported".into());
+    let cstr = |o: usize| {
+        let s = elf.get(o..).unwrap_or(&[]);
+        String::from_utf8_lossy(&s[..s.iter().position(|&b| b == 0).unwrap_or(s.len())]).into_owned()
+    };
+    let phoff = u64_at(32).unwrap_or(0);
+    let phdrs: Vec<usize> = (0..u16_at(56) as usize).map(|i| phoff + i * 56).collect();
+    let Some(interp) = phdrs.iter().find(|&&o| u32_at(o) == Some(3)) else { return Ok(None) };
+    let interp = cstr(u64_at(interp + 8).unwrap_or(0));
+    // DT_NEEDED entries are offsets into the string table at DT_STRTAB, a
+    // virtual address; PT_LOAD segments map it back to a file offset.
+    let to_offset = |va: usize| {
+        phdrs.iter().filter(|&&o| u32_at(o) == Some(1)).find_map(|&o| {
+            let (off, vaddr, filesz) = (u64_at(o + 8)?, u64_at(o + 16)?, u64_at(o + 32)?);
+            (vaddr <= va && va < vaddr + filesz).then(|| va - vaddr + off)
+        })
+    };
+    let mut needed = Vec::new();
+    if let Some(&dynamic) = phdrs.iter().find(|&&o| u32_at(o) == Some(2)) {
+        let (off, size) = (u64_at(dynamic + 8).unwrap_or(0), u64_at(dynamic + 32).unwrap_or(0));
+        let entries: Vec<(usize, usize)> =
+            (off..off + size).step_by(16).map_while(|e| Some((u64_at(e)?, u64_at(e + 8)?))).collect();
+        if let Some(strtab) = entries.iter().find(|e| e.0 == 5).and_then(|e| to_offset(e.1)) {
+            needed = entries.iter().filter(|e| e.0 == 1).map(|e| cstr(strtab + e.1)).collect();
         }
     }
-    Ok(())
+    Ok(Some(Dynamic { interp, needed }))
 }
 
 fn indent(s: &str) -> String {

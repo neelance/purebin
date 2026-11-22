@@ -10,10 +10,14 @@
 //!   [`sys::ignore`](crate::sys::ignore)d. Fine for
 //!   programs that don't churn through more than the 128 MiB of RAM.
 //! - All pages are read/write/execute, so `mprotect` can be ignored too.
-//! - No file mappings (yet): `mmap` with a file descriptor fails with `ENODEV`.
+//! - File mappings are copies: `mmap` of a file copies its bytes into fresh
+//!   memory (what a private mapping looks like until someone writes the
+//!   file). Enough for the dynamic loader mapping shared libraries; shared
+//!   writable mappings are UNSUPPORTED.
 
 use crate::mmu::{self, PAGE_SIZE, align_up};
 use crate::args::{FdNum, UserPtr};
+use crate::fs::Fd;
 use crate::handler;
 use crate::syscall::Errno;
 
@@ -77,7 +81,9 @@ handler! {
 }
 
 handler! {
-    /// `mmap(addr, len, prot, flags, fd, offset)` for anonymous memory only.
+    /// `mmap(addr, len, prot, flags, fd, offset)`: anonymous memory, or a
+    /// copy of a file's bytes.
+    ///
     /// Pages are demand-zero: mapped when first touched, so reserving a large
     /// range (Go reserves hundreds of MiB with `PROT_NONE`) costs no RAM.
     /// Mappings that aren't `PROT_NONE` fail with `ENOMEM` if they are larger
@@ -85,18 +91,44 @@ handler! {
     /// `MAP_FIXED_NOREPLACE` fails with `EEXIST` instead. Mappings stay
     /// [`STACK_GAP`] below the stack. Shortcuts: the address hint is ignored
     /// without `MAP_FIXED`; `PROT_NONE` pages are accessible like any other.
-    pub fn mmap_anonymous(ctx, addr: usize, len: usize, prot: u32, flags: u32, fd: FdNum) -> SysResult {
-        if flags & MAP_ANONYMOUS == 0 {
-            return Err(ctx.unsupported(Errno::ENODEV, format_args!("file mappings (fd {}) are not supported", fd.0)));
-        }
+    ///
+    /// A file mapping copies the file's bytes from `offset` into the new
+    /// memory (the rest of the last page stays zero, as on Linux), so later
+    /// writes to the file don't show up in the mapping, nor the other way
+    /// round. That is exactly a private mapping (`MAP_PRIVATE`); `MAP_SHARED`
+    /// is accepted read-only and UNSUPPORTED with `PROT_WRITE`.
+    pub fn mmap(ctx, addr: usize, len: usize, prot: u32, flags: u32, fd: FdNum, offset: u64) -> SysResult {
+        const MAP_SHARED: u32 = 0x01;
+        const PROT_WRITE: u32 = 0x2;
         if len == 0 {
             return Err(Errno::EINVAL);
         }
+        // The file's bytes to copy in, and its index, if this is a file mapping.
+        let file_bytes: Option<(&'static [u8], usize)> = if flags & MAP_ANONYMOUS != 0 {
+            None
+        } else {
+            let file = match *ctx.fs().get(fd.raw())? {
+                Fd::File { access, .. } if !access.read => return Err(Errno::EACCES),
+                Fd::File { file, .. } => file,
+                _ => return Err(Errno::ENODEV),
+            };
+            if ctx.fs().file(file).is_dir() {
+                return Err(Errno::ENODEV);
+            }
+            if offset as usize % PAGE_SIZE != 0 {
+                return Err(Errno::EINVAL);
+            }
+            if flags & MAP_SHARED != 0 && prot & PROT_WRITE != 0 {
+                return Err(ctx.unsupported(Errno::ENODEV, format_args!("shared writable file mapping (fd {})", fd.0)));
+            }
+            let data = ctx.fs().file(file).data();
+            Some((data.get(offset as usize..).unwrap_or(&[]), file))
+        };
         let len = len.checked_add(PAGE_SIZE - 1).ok_or(Errno::ENOMEM)? & !(PAGE_SIZE - 1);
         if prot != 0 {
             reserve(len)?;
         }
-        if flags & (MAP_FIXED | MAP_FIXED_NOREPLACE) != 0 {
+        let addr = if flags & (MAP_FIXED | MAP_FIXED_NOREPLACE) != 0 {
             let end = addr.checked_add(len).ok_or(Errno::ENOMEM)?;
             if addr % PAGE_SIZE != 0 {
                 return Err(Errno::EINVAL);
@@ -117,9 +149,22 @@ handler! {
                 }
                 page += PAGE_SIZE;
             }
-            return Ok(addr as u64);
+            addr
+        } else {
+            alloc_range(ctx, len)?
+        };
+        if let Some((data, file)) = file_bytes {
+            const PROT_EXEC: u32 = 0x4;
+            let n = data.len().min(len);
+            UserPtr::<u8>::new(addr as u64).bytes_mut(ctx, n)?.copy_from_slice(&data[..n]);
+            // The mapping may hold code (shared libraries).
+            mmu::sync_icache(addr, addr + n);
+            if prot & PROT_EXEC != 0 {
+                let path = ctx.fs().file(file).path();
+                crate::process::add_module(path, addr - offset as usize, addr, addr + len);
+            }
         }
-        Ok(alloc_range(ctx, len)? as u64)
+        Ok(addr as u64)
     }
 }
 

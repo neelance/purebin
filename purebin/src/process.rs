@@ -6,6 +6,9 @@ use crate::trap::{self, TrapFrame};
 
 /// Load address for position-independent (static-pie) executables.
 pub const PIE_BASE: usize = 0x10_0000_0000;
+/// Load address for the dynamic loader of a dynamically linked program
+/// (between the program and the anonymous mappings at `MMAP_BASE`).
+pub const INTERP_BASE: usize = 0x18_0000_0000;
 /// Top of the program's stack (exclusive).
 pub const STACK_TOP: usize = 0x7f_ffff_f000;
 
@@ -73,21 +76,29 @@ struct Phdr {
     memsz: usize,
 }
 
-/// Loads `elf` into user memory, builds the stack, and jumps to the entry point.
-pub(crate) fn start(elf: &[u8], argv: &[&str], envp: &[&str], stack_size: usize) -> ! {
-    assert!(elf.len() >= 64 && &elf[0..4] == b"\x7fELF", "program is not an ELF file");
-    assert!(elf[4] == 2 && elf[5] == 1, "program is not a 64-bit little-endian ELF");
-    assert!(u16_at(elf, 18) == 183, "program is not an AArch64 ELF (e_machine {})", u16_at(elf, 18));
-    let bias = match u16_at(elf, 16) {
-        2 => 0,          // ET_EXEC
-        3 => PIE_BASE,   // ET_DYN (static-pie)
-        t => panic!("unsupported ELF type {t} (need an executable)"),
-    };
-    let entry = u64_at(elf, 24) + bias;
+/// What [`load`] put in memory.
+struct Loaded {
+    /// Entry point (with bias).
+    entry: usize,
+    /// End of the highest segment, page-aligned.
+    end: usize,
+    /// Address of the program headers, and their count.
+    phdr: usize,
+    phnum: usize,
+    /// The `PT_INTERP` path (the dynamic loader), without its NUL.
+    interp: Option<&'static [u8]>,
+}
+
+/// Copies `elf`'s `PT_LOAD` segments into user memory, `bias` added to their
+/// addresses. `what` names the file in panic messages.
+fn load(elf: &'static [u8], bias: usize, what: &str) -> Loaded {
+    assert!(elf.len() >= 64 && &elf[0..4] == b"\x7fELF", "{what} is not an ELF file");
+    assert!(elf[4] == 2 && elf[5] == 1, "{what} is not a 64-bit little-endian ELF");
+    assert!(u16_at(elf, 18) == 183, "{what} is not an AArch64 ELF (e_machine {})", u16_at(elf, 18));
     let phoff = u64_at(elf, 32);
     let phentsize = u16_at(elf, 54) as usize;
     let phnum = u16_at(elf, 56) as usize;
-    assert!(phentsize == 56 && phoff + phnum * phentsize <= elf.len(), "bad program header table");
+    assert!(phentsize == 56 && phoff + phnum * phentsize <= elf.len(), "{what}: bad program header table");
 
     let phdr = |i: usize| {
         let o = phoff + i * phentsize;
@@ -100,23 +111,28 @@ pub(crate) fn start(elf: &[u8], argv: &[&str], envp: &[&str], stack_size: usize)
         }
     };
 
-    let mut image_end = 0;
+    let mut end = 0;
     let mut phdr_addr = None;
+    let mut interp = None;
     for i in 0..phnum {
         let p = phdr(i);
         match p.kind {
-            PT_INTERP => panic!("program is dynamically linked (has PT_INTERP); only static binaries are supported"),
+            PT_INTERP => {
+                assert!(p.offset + p.filesz <= elf.len() && p.filesz > 0, "{what}: bad PT_INTERP");
+                let path = &elf[p.offset..p.offset + p.filesz];
+                interp = Some(path.strip_suffix(&[0]).unwrap_or(path));
+            }
             PT_PHDR => phdr_addr = Some(p.vaddr + bias),
             PT_LOAD => {
-                assert!(p.offset + p.filesz <= elf.len() && p.filesz <= p.memsz, "bad PT_LOAD segment {i}");
+                assert!(p.offset + p.filesz <= elf.len() && p.filesz <= p.memsz, "{what}: bad PT_LOAD segment {i}");
                 let start = p.vaddr + bias;
-                let end = start + p.memsz;
-                mmu::map_user_range(start, end);
+                let seg_end = start + p.memsz;
+                mmu::map_user_range(start, seg_end);
                 unsafe {
                     core::ptr::copy_nonoverlapping(elf[p.offset..].as_ptr(), start as *mut u8, p.filesz);
                 }
                 mmu::sync_icache(start, start + p.filesz);
-                image_end = image_end.max(align_up(end, PAGE_SIZE));
+                end = end.max(align_up(seg_end, PAGE_SIZE));
                 // The program headers usually live inside the first segment.
                 if phdr_addr.is_none() && p.offset <= phoff && phoff < p.offset + p.filesz {
                     phdr_addr = Some(start + (phoff - p.offset));
@@ -125,7 +141,45 @@ pub(crate) fn start(elf: &[u8], argv: &[&str], envp: &[&str], stack_size: usize)
             _ => {}
         }
     }
-    let phdr_addr = phdr_addr.expect("program headers are not inside any loaded segment");
+    let phdr = phdr_addr.unwrap_or_else(|| panic!("{what}: program headers are not inside any loaded segment"));
+    Loaded { entry: u64_at(elf, 24) + bias, end, phdr, phnum, interp }
+}
+
+/// Loads `elf` into user memory, builds the stack, and jumps to the entry
+/// point. A dynamically linked program names its dynamic loader in
+/// `PT_INTERP`; that file must be in the file system (`k.file`), and the
+/// kernel loads it too and starts there, as Linux does.
+pub(crate) fn start(elf: &'static [u8], argv: &[&str], envp: &[&str], stack_size: usize) -> ! {
+    let bias = match elf.get(16..18).map(|b| u16::from_le_bytes([b[0], b[1]])) {
+        Some(2) => 0,        // ET_EXEC
+        Some(3) => PIE_BASE, // ET_DYN (position-independent)
+        Some(t) => panic!("unsupported ELF type {t} (need an executable)"),
+        None => panic!("program is not an ELF file"),
+    };
+    let program = load(elf, bias, "program");
+    let entry = program.entry;
+    let image_end = program.end;
+
+    // The dynamic loader, if any: the program starts in it, and it finds the
+    // program through AT_PHDR/AT_ENTRY and itself through AT_BASE.
+    let (start_pc, interp_base) = match program.interp {
+        None => (entry, 0),
+        Some(path) => {
+            let fs = &crate::kernel::get().fs;
+            let name = core::str::from_utf8(path).unwrap_or("?");
+            let Ok(idx) = fs.lookup(path) else {
+                panic!("program is dynamically linked: add its dynamic loader with k.file(\"{name}\", ...) (and the shared libraries it needs)");
+            };
+            let ld = fs.file(idx).data();
+            assert!(ld.len() >= 18 && u16_at(ld, 16) == 3, "dynamic loader {name} is not a shared object (ET_DYN)");
+            let loaded = load(ld, INTERP_BASE, name);
+            add_module(path, INTERP_BASE, INTERP_BASE, loaded.end);
+            (loaded.entry, INTERP_BASE)
+        }
+    };
+    let phdr_addr = program.phdr;
+    let phnum = program.phnum;
+    let phentsize = 56;
 
     // Demand-zero: pages get RAM when first touched, so a large stack is free.
     let stack_bottom = STACK_TOP - align_up(stack_size, PAGE_SIZE);
@@ -162,7 +216,7 @@ pub(crate) fn start(elf: &[u8], argv: &[&str], envp: &[&str], stack_size: usize)
         (AT_PHENT, phentsize as u64),
         (AT_PHNUM, phnum as u64),
         (AT_PAGESZ, PAGE_SIZE as u64),
-        (AT_BASE, 0),
+        (AT_BASE, interp_base as u64),
         (AT_FLAGS, 0),
         (AT_ENTRY, entry as u64),
         (AT_UID, 0),
@@ -206,7 +260,65 @@ pub(crate) fn start(elf: &[u8], argv: &[&str], envp: &[&str], stack_size: usize)
     }
 
     // Linux enters with all registers zero (x0 = 0 means "no rtld fini").
-    trap::enter_user(TrapFrame { sp: sp as u64, pc: entry as u64, ..TrapFrame::default() })
+    trap::enter_user(TrapFrame { sp: sp as u64, pc: start_pc as u64, ..TrapFrame::default() })
+}
+
+/// Code loaded from files other than the program: the dynamic loader and
+/// executable file mappings (shared libraries). Reports name these instead
+/// of a bare address, e.g. `pc 0x2000123456 (libc.so.6+0x23456)`.
+struct Module {
+    /// Address of file offset 0, and the end of the code mapped so far.
+    base: usize,
+    end: usize,
+    name: [u8; 48],
+    name_len: usize,
+}
+
+const MAX_MODULES: usize = 32;
+static mut MODULES: [Option<Module>; MAX_MODULES] = [const { None }; MAX_MODULES];
+
+#[allow(static_mut_refs)]
+fn modules() -> &'static mut [Option<Module>; MAX_MODULES] {
+    // Single core; only the kernel touches it.
+    unsafe { &mut MODULES }
+}
+
+/// Records that `start..end` holds code from file `path` (its last
+/// component is kept), with file offset 0 at `base`. Mappings of the same
+/// file at the same base are merged.
+pub(crate) fn add_module(path: &[u8], base: usize, start: usize, end: usize) {
+    let name = path.rsplit(|&b| b == b'/').next().unwrap_or(path);
+    let n = name.len().min(48);
+    let table = modules();
+    for m in table.iter_mut().flatten() {
+        if m.base == base && &m.name[..m.name_len] == &name[..n] {
+            m.end = m.end.max(end);
+            return;
+        }
+    }
+    if let Some(slot) = table.iter_mut().find(|m| m.is_none()) {
+        let mut buf = [0; 48];
+        buf[..n].copy_from_slice(&name[..n]);
+        *slot = Some(Module { base, end: end.max(start), name: buf, name_len: n });
+    }
+}
+
+/// An address for a report: `0x2000123456`, followed by
+/// ` (libc.so.6+0x23456)` if it is in a module (see [`add_module`]).
+/// `cargo xtask` adds the function name from that file's symbols.
+pub struct Addr(pub u64);
+
+impl core::fmt::Display for Addr {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        write!(f, "{:#x}", self.0)?;
+        let a = self.0 as usize;
+        let found = modules().iter().flatten().filter(|m| m.base <= a && a < m.end).max_by_key(|m| m.base);
+        if let Some(m) = found {
+            let name = core::str::from_utf8(&m.name[..m.name_len]).unwrap_or("?");
+            write!(f, " ({name}+{:#x})", a - m.base)?;
+        }
+        Ok(())
+    }
 }
 
 /// Pushes data downwards from the top of the user stack.

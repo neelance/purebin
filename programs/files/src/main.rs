@@ -18,7 +18,7 @@ fn setup(k: &mut Kernel) {
     // Startup (musl + Zig's malloc).
     k.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
     k.syscall(nr::SCHED_GETAFFINITY, sys::process::sched_getaffinity_one_cpu);
-    k.syscall(nr::MMAP, sys::mem::mmap_anonymous);
+    k.syscall(nr::MMAP, sys::mem::mmap);
     // Shortcut: memory is never freed.
     k.syscall(nr::MUNMAP, sys::ignore);
 

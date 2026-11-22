@@ -114,10 +114,6 @@ Reference paths are relative to the upstream repositories:
 - **`clock_nanosleep`**, including `TIMER_ABSTIME`, which fits our
   absolute-deadline model directly. musl uses it for clocks other than
   relative `CLOCK_REALTIME`. Size: S.
-- **`set_robust_list`**: glibc calls it at startup. Both projects only store
-  the head after checking `len == 24`; walking the list at thread exit
-  matters only when a thread dies holding a robust mutex. A ready-made
-  handler that checks the length and ignores the call. Size: S.
 - **`ctx.block_until_ready(key, deadline)`**: a named shorthand for
   `OnWake::Restart`, now that restarts keep their deadline. It would be the
   one documented way to write a blocking read or poll. Size: S.

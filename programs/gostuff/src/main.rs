@@ -20,7 +20,7 @@ fn setup(k: &mut Kernel) {
     k.syscall(nr::PRLIMIT64, sys::process::prlimit64);
 
     // Memory: Go reserves ~600 MiB of address space; mmap is demand-zero.
-    k.syscall(nr::MMAP, sys::mem::mmap_anonymous);
+    k.syscall(nr::MMAP, sys::mem::mmap);
     // Shortcut: memory is never freed. Go unmaps after failed address hints.
     k.syscall(nr::MUNMAP, sys::ignore);
     // Shortcut: madvise hints (huge pages, MADV_DONTNEED) change nothing Go relies on.

@@ -198,3 +198,22 @@ handler! {
         Err(ctx.unsupported(Errno::ENOSYS, format_args!("signal {sig}: signals are never delivered")))
     }
 }
+
+handler! {
+    /// `set_robust_list(head, len)`: checks `len` (`EINVAL` unless 24, as on
+    /// Linux) and forgets the list. glibc registers one per thread at start.
+    /// Shortcut: the list would only be walked when a thread exits holding a
+    /// robust mutex (`PTHREAD_MUTEX_ROBUST`), to let the next locker know.
+    pub fn set_robust_list(_ctx, _head: u64, len: usize) -> SysResult {
+        if len != 24 { Err(Errno::EINVAL) } else { Ok(0) }
+    }
+}
+
+handler! {
+    /// `rseq(...)`: restartable sequences are not available (`ENOSYS`, as on a
+    /// kernel before 4.18). glibc registers one per thread and works without;
+    /// `sched_getcpu` then makes a syscall instead.
+    pub fn rseq_unavailable(_ctx) -> SysResult {
+        Err(Errno::ENOSYS)
+    }
+}

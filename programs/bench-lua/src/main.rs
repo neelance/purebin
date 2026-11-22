@@ -15,7 +15,7 @@ fn setup(k: &mut Kernel) {
     k.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
     k.syscall(nr::SCHED_GETAFFINITY, sys::process::sched_getaffinity_one_cpu);
     k.syscall(nr::CLOCK_GETTIME, sys::time::clock_gettime);
-    k.syscall(nr::MMAP, sys::mem::mmap_anonymous);
+    k.syscall(nr::MMAP, sys::mem::mmap);
     k.syscall(nr::MUNMAP, sys::ignore);
     k.syscall(nr::MREMAP, sys::mem::mremap_copy);
     k.syscall(nr::OPENAT, sys::fs::openat);

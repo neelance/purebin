@@ -387,7 +387,7 @@ fn deadlock() -> ! {
     for s in t.slots.iter().filter(|s| s.state == State::Blocked) {
         let w = s.wait.unwrap();
         let name = crate::nr::name(w.nr).unwrap_or("?");
-        klog!("  thread {}: {name} waiting on {:#x}, at pc {:#x}, lr(x30) {:#x}", s.tid, w.key, s.frame.pc - 4, s.frame.x[30]);
+        klog!("  thread {}: {name} waiting on {:#x}, at pc {}, lr(x30) {}", s.tid, w.key, crate::process::Addr(s.frame.pc - 4), crate::process::Addr(s.frame.x[30]));
     }
     crate::exit(EXIT_DEADLOCK)
 }

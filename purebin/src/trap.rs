@@ -3,6 +3,7 @@
 use core::arch::{asm, global_asm};
 use core::fmt;
 
+use crate::process::Addr;
 use crate::{exit, klog};
 
 /// Exit codes for faults in the program, mirroring a shell's 128 + signal.
@@ -172,7 +173,7 @@ fn report_fault(what: &str, esr: u64, far: u64, f: &TrapFrame) -> u32 {
     if is_abort {
         klog!("  fault address {far:#x}");
     }
-    klog!("  pc {:#x}  sp {:#x}  lr(x30) {:#x}", f.pc, f.sp, f.x[30]);
+    klog!("  pc {}  sp {:#x}  lr(x30) {}", Addr(f.pc), f.sp, Addr(f.x[30]));
     for row in 0..8 {
         let r = row * 4;
         let regs = &f.x[r..(r + 4).min(31)];

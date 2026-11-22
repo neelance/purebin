@@ -21,7 +21,7 @@ fn setup(k: &mut Kernel) {
 
     // Memory (musl's malloc uses brk and mmap).
     k.syscall(nr::BRK, sys::mem::brk);
-    k.syscall(nr::MMAP, sys::mem::mmap_anonymous);
+    k.syscall(nr::MMAP, sys::mem::mmap);
     // Shortcut: memory is never freed; the program needs ~5 MiB.
     k.syscall(nr::MUNMAP, sys::ignore);
     // Shortcut: guard pages are not enforced (all pages are RWX).

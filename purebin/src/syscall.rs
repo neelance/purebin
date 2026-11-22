@@ -2,6 +2,7 @@
 
 use core::fmt::{self, Write};
 
+use crate::process::Addr;
 use crate::trap::{Line, TrapFrame};
 use crate::{kernel, klog, mmu, nr};
 
@@ -68,7 +69,7 @@ impl Ctx<'_> {
     /// `ctx.unsupported(Errno::EINVAL, format_args!("command {cmd}"))`
     pub fn unsupported(&self, err: Errno, what: fmt::Arguments) -> Errno {
         let args = [self.frame.x[0], self.frame.x[1], self.frame.x[2], self.frame.x[3], self.frame.x[4], self.frame.x[5]];
-        klog!("UNSUPPORTED: {} at pc {:#x}, lr(x30) {:#x}", describe(self.nr, &args).as_str(), self.frame.pc - 4, self.frame.x[30]);
+        klog!("UNSUPPORTED: {} at pc {}, lr(x30) {}", describe(self.nr, &args).as_str(), Addr(self.frame.pc - 4), Addr(self.frame.x[30]));
         klog!("  {what}; returning -{} ({}). Write a custom handler if the program needs this.", err.0, errno_name(err));
         if let Some(n) = kernel::get().unsupported.get_mut(self.nr) {
             *n += 1;
@@ -181,7 +182,7 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
     let result = match handler {
         Some(h) => h(&mut Ctx { frame: &mut *frame, nr }, args),
         None if k.permissive => {
-            klog!("unimplemented syscall {}, returning -ENOSYS (pc {pc:#x})", call.as_ref().unwrap().as_str());
+            klog!("unimplemented syscall {}, returning -ENOSYS (pc {})", call.as_ref().unwrap().as_str(), Addr(pc));
             Err(Errno::ENOSYS)
         }
         None => stop(nr, call.as_ref().unwrap(), pc, frame.x[30]),
@@ -277,7 +278,7 @@ pub(crate) fn print_summary() {
 
 fn stop(nr: usize, call: &Line, pc: u64, lr: u64) -> ! {
     klog!("STOP: unimplemented syscall {}", call.as_str());
-    klog!("  at pc {pc:#x}, lr(x30) {lr:#x}");
+    klog!("  at pc {}, lr(x30) {}", Addr(pc), Addr(lr));
     match (nr::name(nr), crate::sys::find(nr)) {
         (Some(name), Some(ready)) => {
             klog!("  ready-made handler: k.syscall(nr::{}, {});", Upper(name), ready.path);

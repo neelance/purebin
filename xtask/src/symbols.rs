@@ -1,41 +1,136 @@
 //! Maps program addresses in kernel reports (`pc 0x...`) to function names,
-//! using the Linux binary's ELF symbol table.
+//! using the Linux binary's ELF symbol table (and shared libraries').
 
-use std::path::Path;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 /// Must match `purebin::process::PIE_BASE`.
 const PIE_BASE: u64 = 0x10_0000_0000;
 
-pub struct Symbols {
+/// The functions of one ELF file.
+struct Table {
     /// (start, size, name), sorted by start.
     funcs: Vec<(u64, u64, String)>,
+    /// Where its `PT_LOAD` segments are; addresses outside aren't in this file.
+    range: (u64, u64),
+}
+
+pub struct Symbols {
+    program: Table,
+    /// `programs/<name>/`, searched for shared libraries by file name.
+    dir: PathBuf,
+    /// Shared libraries' tables, by file name (`None`: not found).
+    libs: RefCell<HashMap<String, Option<Table>>>,
 }
 
 impl Symbols {
     /// Symbols of the binary in `programs/<name>/bin/` (the first file there).
+    /// Addresses the kernel reports as `(libc.so.6+0x1234)` are looked up in
+    /// the file of that name anywhere under `programs/<name>/`.
     pub fn for_program(program_dir: &Path) -> Option<Symbols> {
-        let mut files: Vec<_> = std::fs::read_dir(program_dir.join("bin")).ok()?.filter_map(|e| e.ok()).collect();
+        let mut files: Vec<_> = std::fs::read_dir(program_dir.join("bin"))
+            .ok()?
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+            .collect();
         files.sort_by_key(|e| e.file_name());
-        Symbols::parse(&std::fs::read(files.first()?.path()).ok()?)
+        let elf = std::fs::read(files.first()?.path()).ok()?;
+        let bias = if elf.get(16..18) == Some(&[3, 0]) { PIE_BASE } else { 0 };
+        Some(Symbols { program: Table::parse(&elf, bias)?, dir: program_dir.to_path_buf(), libs: RefCell::new(HashMap::new()) })
     }
 
-    pub fn parse(elf: &[u8]) -> Option<Symbols> {
+    /// `name+0xoff` for an address inside a known function of the program.
+    pub fn lookup(&self, addr: u64) -> Option<String> {
+        self.program.lookup(addr)
+    }
+
+    /// `name+0xoff` for offset `off` in the shared library `file`.
+    fn lookup_lib(&self, file: &str, off: u64) -> Option<String> {
+        let mut libs = self.libs.borrow_mut();
+        let table = libs.entry(file.to_string()).or_insert_with(|| {
+            let path = find_file(&self.dir, file)?;
+            Table::parse(&std::fs::read(path).ok()?, 0)
+        });
+        table.as_ref()?.lookup(off)
+    }
+
+    /// Appends `<function+off>` after every `pc 0x...` and `lr(x30) 0x...` in a
+    /// log line: from the program's symbols, or, when the kernel added
+    /// `(libfoo.so+0x...)`, from that library's.
+    pub fn annotate(&self, line: &str) -> String {
+        let mut out = String::with_capacity(line.len() + 32);
+        let mut rest = line;
+        while let Some(pos) = ["pc 0x", "lr(x30) 0x"].iter().filter_map(|m| rest.find(m).map(|p| (p, m.len()))).min() {
+            let (at, mlen) = pos;
+            let hex_start = at + mlen;
+            let hex_len = rest[hex_start..].find(|c: char| !c.is_ascii_hexdigit()).unwrap_or(rest.len() - hex_start);
+            let mut end = hex_start + hex_len;
+            let mut sym = u64::from_str_radix(&rest[hex_start..end], 16).ok().and_then(|a| self.lookup(a));
+            // ` (file+0xoff)` from the kernel's module table.
+            if let Some(module) = rest[end..].strip_prefix(" (").and_then(|m| Some(&m[..m.find(')')?])) {
+                if let Some((file, off)) = module.rsplit_once("+0x") {
+                    sym = u64::from_str_radix(off, 16).ok().and_then(|o| self.lookup_lib(file, o));
+                    end += 2 + module.len() + 1;
+                }
+            }
+            out.push_str(&rest[..end]);
+            if let Some(sym) = sym {
+                out.push_str(&format!(" <{sym}>"));
+            }
+            rest = &rest[end..];
+        }
+        out.push_str(rest);
+        out
+    }
+}
+
+/// The first file named `name` under `dir` (depth-first, skipping `target`).
+fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
+    let mut entries: Vec<_> = std::fs::read_dir(dir).ok()?.filter_map(|e| e.ok()).collect();
+    entries.sort_by_key(|e| e.file_name());
+    for e in &entries {
+        if e.file_name() == name && e.file_type().is_ok_and(|t| t.is_file()) {
+            return Some(e.path());
+        }
+    }
+    entries
+        .iter()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()) && e.file_name() != "target")
+        .find_map(|e| find_file(&e.path(), name))
+}
+
+impl Table {
+    /// Function symbols from `.symtab`, or `.dynsym` if the file is stripped
+    /// (shared libraries keep their exported functions there).
+    fn parse(elf: &[u8], bias: u64) -> Option<Table> {
         let u16_at = |o: usize| Some(u16::from_le_bytes(elf.get(o..o + 2)?.try_into().ok()?));
         let u32_at = |o: usize| Some(u32::from_le_bytes(elf.get(o..o + 4)?.try_into().ok()?));
         let u64_at = |o: usize| Some(u64::from_le_bytes(elf.get(o..o + 8)?.try_into().ok()?));
         if elf.get(..4)? != b"\x7fELF" {
             return None;
         }
-        let bias = if u16_at(16)? == 3 { PIE_BASE } else { 0 };
         let shoff = u64_at(40)? as usize;
         let shnum = u16_at(60)? as usize;
         let section = |i: usize| shoff + i * 64;
 
+        let (phoff, phnum) = (u64_at(32)? as usize, u16_at(56)? as usize);
+        let mut range = (u64::MAX, 0);
+        for i in 0..phnum {
+            let ph = phoff + i * 56;
+            if u32_at(ph)? == 1 {
+                let (vaddr, memsz) = (u64_at(ph + 16)?, u64_at(ph + 40)?);
+                range = (range.0.min(vaddr + bias), range.1.max(vaddr + bias + memsz));
+            }
+        }
+
+        let has_symtab = (0..shnum).any(|i| u32_at(section(i) + 4) == Some(2));
+        let wanted = if has_symtab { 2 } else { 11 }; // SHT_SYMTAB, SHT_DYNSYM
         let mut funcs = Vec::new();
         for i in 0..shnum {
             let sh = section(i);
-            if u32_at(sh + 4)? != 2 {
-                continue; // not SHT_SYMTAB
+            if u32_at(sh + 4)? != wanted {
+                continue;
             }
             let (off, size) = (u64_at(sh + 24)? as usize, u64_at(sh + 32)? as usize);
             let strtab = u64_at(section(u32_at(sh + 40)? as usize) + 24)? as usize;
@@ -56,36 +151,20 @@ impl Symbols {
             }
         }
         funcs.sort();
-        Some(Symbols { funcs })
+        Some(Table { funcs, range })
     }
 
     /// `name+0xoff` for an address inside a known function.
-    pub fn lookup(&self, addr: u64) -> Option<String> {
+    fn lookup(&self, addr: u64) -> Option<String> {
+        if addr < self.range.0 || addr >= self.range.1 {
+            return None;
+        }
         let i = self.funcs.partition_point(|f| f.0 <= addr).checked_sub(1)?;
         let (start, size, name) = &self.funcs[i];
         if *size != 0 && addr >= start + size {
             return None;
         }
         Some(if addr == *start { name.clone() } else { format!("{name}+{:#x}", addr - start) })
-    }
-
-    /// Appends `<function+off>` after every `pc 0x...` and `lr(x30) 0x...` in a log line.
-    pub fn annotate(&self, line: &str) -> String {
-        let mut out = String::with_capacity(line.len() + 32);
-        let mut rest = line;
-        while let Some(pos) = ["pc 0x", "lr(x30) 0x"].iter().filter_map(|m| rest.find(m).map(|p| (p, m.len()))).min() {
-            let (at, mlen) = pos;
-            let hex_start = at + mlen;
-            let hex_len = rest[hex_start..].find(|c: char| !c.is_ascii_hexdigit()).unwrap_or(rest.len() - hex_start);
-            let end = hex_start + hex_len;
-            out.push_str(&rest[..end]);
-            if let Some(sym) = u64::from_str_radix(&rest[hex_start..end], 16).ok().and_then(|a| self.lookup(a)) {
-                out.push_str(&format!(" <{sym}>"));
-            }
-            rest = &rest[end..];
-        }
-        out.push_str(rest);
-        out
     }
 }
 

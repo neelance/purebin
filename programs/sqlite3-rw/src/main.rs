@@ -25,7 +25,7 @@ fn setup(k: &mut Kernel) {
     k.syscall(nr::CLOCK_GETTIME, sys::time::clock_gettime);
 
     // Memory. Shortcut: never freed; SQLite needs a few MiB here.
-    k.syscall(nr::MMAP, sys::mem::mmap_anonymous);
+    k.syscall(nr::MMAP, sys::mem::mmap);
     k.syscall(nr::MREMAP, sys::mem::mremap_copy);
     k.syscall(nr::MUNMAP, sys::ignore);
 

@@ -41,7 +41,7 @@ fn setup(k: &mut Kernel) {
     k.syscall(nr::PRLIMIT64, sys::process::prlimit64);
     // Memory: demand-zero mmap. Shortcut: memory is never freed (Go unmaps
     // after failed address hints; madvise only returns memory to the OS).
-    k.syscall(nr::MMAP, sys::mem::mmap_anonymous);
+    k.syscall(nr::MMAP, sys::mem::mmap);
     k.syscall(nr::MUNMAP, sys::ignore);
     k.syscall(nr::MADVISE, sys::ignore);
     // Signals: Go installs handlers for every signal; none is ever delivered.

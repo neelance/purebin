@@ -21,9 +21,9 @@ be a tight loop:
 | Topic | Decision |
 |---|---|
 | Architecture | AArch64 on QEMU `virt` (native speed on Apple Silicon) |
-| Binaries | Static only. Built ourselves: `zig cc -target aarch64-linux-musl` for C, Rust's `aarch64-unknown-linux-musl` for Rust. Prebuilt static binaries later. |
+| Binaries | Static or dynamically linked (the dynamic loader and libraries are files). Built ourselves: `zig cc -target aarch64-linux-musl` for C, Rust's `aarch64-unknown-linux-musl` for Rust. Prebuilt static binaries later. |
 | Per-program kernels | Library of ready-made handlers; each program crate picks them and overrides with custom code where useful |
-| Dynamic linking | Deferred |
+| Dynamic linking | The kernel loads `PT_INTERP`; the loader maps libraries from in-memory files (copies) |
 | Kernel target | `aarch64-unknown-none-softfloat`: the kernel never touches FP/SIMD, so traps needn't save those registers |
 | Address space | One TTBR0 table for kernel identity map and program; 39-bit VA, 4 KiB pages, user pages RWX |
 | Configuration | None: no config files, no command-line options for kernels (see below) |
@@ -188,3 +188,10 @@ fn setup(k: &mut Kernel) {
   limitation esbuild reported as "Could not resolve" showed 0 UNSUPPORTED);
   `xtask test` ends a failure with a one-line summary of what failed; guide
   notes on Go builds and large binaries.
+- Dynamic linking (towards `npm install` with the official Node.js build,
+  which links against glibc): the kernel loads the program's dynamic
+  loader from the in-memory files and starts there; `mmap` of a file
+  copies its bytes in. `programs/hello-glibc` (glibc's loader, libc, libm
+  and libdl from Fedora; expected output from Linux). Reports name the
+  library for an address (`(libc.so.6+0x9f770)`) and xtask symbolizes it;
+  `xtask new` lists the loader and needed libraries.

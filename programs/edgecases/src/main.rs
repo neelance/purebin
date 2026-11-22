@@ -19,7 +19,7 @@ fn setup(k: &mut Kernel) {
     k.syscall(nr::EXIT_GROUP, sys::process::exit);
 
     // Threads: pthread_create/join, mutex, condition variable, usleep.
-    k.syscall(nr::MMAP, sys::mem::mmap_anonymous);
+    k.syscall(nr::MMAP, sys::mem::mmap);
     // Shortcut: guard pages are not enforced (all pages are RWX).
     k.syscall(nr::MPROTECT, sys::ignore);
     // Shortcut: memory is never freed (stacks of joined threads).

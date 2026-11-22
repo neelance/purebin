@@ -66,6 +66,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hello-glibc"
+version = "0.1.0"
+dependencies = [
+ "purebin",
+]
+
+[[package]]
 name = "hello-rust"
 version = "0.1.0"
 dependencies = [

@@ -1,7 +1,7 @@
 # Writing a kernel for a program
 
-You have a static AArch64 Linux binary and want it to run on its own tiny
-kernel. You don't implement Linux; you implement exactly the syscalls this
+You have an AArch64 Linux binary (static, or dynamically linked with its
+libraries) and want it to run on its own tiny kernel. You don't implement Linux; you implement exactly the syscalls this
 binary makes, with whatever shortcuts are safe for it.
 
 ## The loop
@@ -20,7 +20,7 @@ A stop looks like this:
 ```
 [kernel] STOP: unimplemented syscall mmap#222(0x0, 0x1f000, 0x3, 0x22, -1, 0x0)
 [kernel]   at pc 0x1016bc0 <mmap+0xa0>, lr(x30) 0x1016550 <heap.PageAllocator.map+0xbc>
-[kernel]   ready-made handler: k.syscall(nr::MMAP, sys::mem::mmap_anonymous);
+[kernel]   ready-made handler: k.syscall(nr::MMAP, sys::mem::mmap);
 ```
 
 - `name#number(args)` shows only the syscall's real arguments. Paths and
@@ -193,6 +193,11 @@ Typical sets (see `programs/*/src/main.rs`):
 
 - **Static musl C:** `SET_TID_ADDRESS`, `IOCTL`, `WRITEV`, `EXIT_GROUP`, plus
   `BRK`/`MMAP`/`MUNMAP` if it allocates.
+- **Dynamically linked glibc C:** the dynamic loader needs `BRK`, `MMAP`,
+  `OPENAT`, `READ`, `FSTAT`, `CLOSE`, `FACCESSAT` (`/etc/ld.so.preload`),
+  `MPROTECT` and `MUNMAP` (both `sys::ignore`); glibc's startup adds
+  `SET_TID_ADDRESS`, `SET_ROBUST_LIST`, `RSEQ`, `PRLIMIT64`, `GETRANDOM`
+  (malloc); then `WRITE`, `EXIT_GROUP` (see `programs/hello-glibc`).
 - **Reading files (musl stdio):** `OPENAT`, `READ`, `READV`, `LSEEK`, `CLOSE`.
 - **Writing files (musl):** `OPENAT`, `WRITE`, `READ`, `LSEEK`, `CLOSE`,
   plus what the program does to them: `PWRITE64`/`PREAD64`, `FTRUNCATE`,
@@ -264,6 +269,8 @@ If a handler would be useful to other programs, add it to the library:
 - Go: `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags=-w`
   (see `programs/esbuild/user/build.sh`).
   `-ldflags=-w` drops the DWARF debug info but keeps the symbols.
+- Dynamically linked binaries work too, with their libraries: see the next
+  section.
 - Binaries are committed with the program (`include_bytes!`). Strip debug
   info but keep symbols: crash reports and stop reports use them. Large is
   fine: esbuild is 11 MiB, and the kernel image and RAM use grow by about
@@ -303,10 +310,48 @@ sp and all registers. To see the instructions:
 `llvm-objdump -d --start-address=<pc> bin/<file>` (llvm-objdump ships in
 `$(rustc --print sysroot)/lib/rustlib/<host>/bin/`).
 
+## Dynamically linked programs
+
+A binary with a `PT_INTERP` (`file` says "dynamically linked, interpreter
+/lib/ld-linux-aarch64.so.1") runs like on Linux: the kernel loads the
+program and the dynamic loader it names, and starts in the loader, which
+opens and maps the shared libraries itself (`openat`, `read`, `mmap` of the
+file). So the loader and every library are just files, added with `k.file`
+at the paths a real system has them:
+
+```rust
+k.file("/lib/ld-linux-aarch64.so.1", include_bytes!("../bin/lib/ld-linux-aarch64.so.1"));
+k.file("/lib64/libc.so.6", include_bytes!("../bin/lib/libc.so.6"));
+```
+
+- `xtask new` writes these lines (commented out) for the loader and the
+  program's direct dependencies (`DT_NEEDED`). Libraries can need more
+  libraries (`libstdc++.so.6` needs `libm.so.6` and `libgcc_s.so.1`): when
+  one is missing, the loader looks for it with `newfstatat`/`openat` on
+  the library directories, and prints "error while loading shared
+  libraries: ...: cannot open shared object file" to stderr (exit 127).
+- Copy the loader and libraries from one arm64 Linux system, all from the
+  same glibc: `podman machine ssh 'cat /lib64/libc.so.6' > bin/lib/libc.so.6`
+  (Fedora; the loader looks in `/lib64` without an `/etc/ld.so.cache`.
+  Debian uses `/lib/aarch64-linux-gnu`.) A binary built against an older
+  glibc runs with a newer one: `zig cc -target aarch64-linux-gnu.2.28`
+  builds one (see `programs/hello-glibc/user/build.sh`).
+- Reports name the file for addresses in the loader or a library:
+  `pc 0x200017f770 (libc.so.6+0x9f770) <__ptmalloc_init+0x48>`. xtask
+  finds the function in the file of that name under `programs/<name>/`,
+  from its dynamic symbols if it has no others.
+- Library mappings are copies of the file's bytes (`sys::mem::mmap`), so
+  each library costs its size in RAM again; the embedded file is not
+  shared. `/etc/ld.so.cache` and `/etc/ld.so.preload` show up as missing
+  system files in the summary; the loader works without them.
+
 ## What the kernel provides
 
-- The ELF's `PT_LOAD` segments mapped and copied in (static or static-pie;
-  static-pie loads at `0x10_0000_0000`). Shortcut: all pages are RWX.
+- The ELF's `PT_LOAD` segments mapped and copied in (position-independent
+  executables load at `0x10_0000_0000`). For a dynamically linked program
+  also its dynamic loader (`PT_INTERP`, from the file system), at
+  `0x18_0000_0000`; see "Dynamically linked programs". Shortcut: all pages
+  are RWX.
 - An 8 MiB stack at the top of the 39-bit address space (`k.stack_size(..)`),
   with argc/argv/envp/auxv as Linux lays them out. Shortcut: `AT_RANDOM` is
   fixed, so runs are reproducible.

@@ -1,14 +1,15 @@
 # purebin
 
-Tiny per-program kernels (Rust, AArch64, QEMU `virt`) that each run one static
-Linux binary. See `docs/PLAN.md` for the goal, decisions and milestone status, and
+Tiny per-program kernels (Rust, AArch64, QEMU `virt`) that each run one Linux
+binary (static, or dynamically linked with its libraries as files). See
+`docs/PLAN.md` for the goal, decisions and milestone status, and
 `docs/IDEAS.md` for improvements deferred until a program needs them.
 To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
 
 ## Layout
 
 - `purebin/` — the `no_std` library: boot, mmu (page tables), trap (vectors,
-  fault reports), process (ELF loader, initial stack), syscall (dispatch,
+  fault reports), process (ELF loader, dynamic loader, initial stack, code modules for reports), syscall (dispatch,
   stop reports, trace, exit summary), args (typed arguments, `handler!`),
   fs (writable in-memory files and directories, fd table), thread (threads on the one CPU: switching,
   block/wake, deadlock report), sys/ (ready-made handlers), nr (syscall numbers).
