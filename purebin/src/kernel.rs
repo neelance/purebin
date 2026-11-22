@@ -206,6 +206,38 @@ impl Program {
 }
 
 impl Program {
+    /// Starts the program again from the beginning, as a new process with
+    /// the same syscall table: its threads end, subsystems let go of what
+    /// it held (its descriptors close), its address space and memory are
+    /// freed, and the binary is loaded into a fresh address space with a new
+    /// main thread (same pid). Files in file systems it wrote to stay.
+    /// Callable from a handler, also one of this program's own (the calling
+    /// thread then doesn't continue).
+    pub fn restart(&self) {
+        let s = self.state();
+        let index = s.index;
+        let me: &'static Program = get().programs[index].expect("not one of this kernel's programs");
+        let caller = try_current_program().map(|p| p.state().index);
+        crate::thread::end_program(index);
+        for sub in subsystems() {
+            sub.program_exited(me);
+        }
+        crate::mmu::free_space(s.space);
+        s.space = crate::mmu::new_space();
+        s.exited = None;
+        s.modules = crate::process::Modules::new();
+        switch_program(index);
+        let frame = crate::process::load_program(me);
+        crate::thread::spawn_main(frame, index, s.pid);
+        for sub in subsystems() {
+            sub.program_started(me);
+        }
+        // Back to the caller's address space, if it was another program.
+        if let Some(c) = caller.filter(|&c| c != index && get().programs[c].is_some_and(|p| p.state().exited.is_none())) {
+            switch_program(c);
+        }
+    }
+
     /// The program's name: argv[0] without its directory.
     pub fn name(&self) -> &'static str {
         let a0 = self.state().argv.first().copied().unwrap_or("?");
@@ -330,6 +362,8 @@ pub trait Subsystem {
     fn at_exit(&self) {}
     /// A program exited: let go of what it held (e.g. close its descriptors).
     fn program_exited(&self, _program: &'static Program) {}
+    /// A program was restarted ([`Program::restart`]): set it up again.
+    fn program_started(&self, _program: &'static Program) {}
 }
 
 /// How many subsystem instances can register.

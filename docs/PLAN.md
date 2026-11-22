@@ -258,3 +258,8 @@ fn setup(k: &mut Kernel) {
   `files.export_tree`, `FileSystem::children`, ready-made `umask` and
   `getrusage`. The goal set at the start of M8 is reached, offline and
   without install scripts.
+- Toward the dev-server scenario (programs restarted when what they read
+  changes): memory can be freed (free lists of frames and runs; address
+  spaces torn down; `Ram` buffers freed), and `Program::restart()`
+  restarts a program in the kernel. `programs/restart` runs Lua 20 times
+  with flat memory.

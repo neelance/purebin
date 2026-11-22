@@ -207,7 +207,7 @@ pub(crate) fn start_all() -> ! {
 /// program names its dynamic loader in `PT_INTERP`; a subsystem must
 /// provide that file (`sys::fs::Files` does), and the kernel loads it too
 /// and starts there, as Linux does.
-fn load_program(p: &'static crate::Program) -> TrapFrame {
+pub(crate) fn load_program(p: &'static crate::Program) -> TrapFrame {
     let st = p.state();
     let (elf, argv, envp, stack_size) = (st.elf.expect("program without an ELF"), st.argv, st.envp, st.stack_size);
     let bias = match elf.get(16..18).map(|b| u16::from_le_bytes([b[0], b[1]])) {

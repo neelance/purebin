@@ -13,8 +13,10 @@
 //! descriptor's offset is then the position in its listing
 //! ([`read_dir`](Table::read_dir)).
 //!
-//! Shortcuts: memory is never freed (a growing file leaves its old buffer
-//! behind, and an unlinked file's data stays allocated); every file is mode
+//! File contents are freed when a file is gone (unlinked and closed) and
+//! when a growing file moves to a bigger buffer.
+//!
+//! Shortcuts: every file is mode
 //! 0644, every directory 0755, all owned by root; directories can't be
 //! renamed.
 
@@ -282,8 +284,19 @@ impl Table {
         let f = self.file_mut(idx);
         f.linked = false;
         if f.open == 0 {
-            self.files[idx] = None;
+            self.drop_entry(idx);
         }
+    }
+
+    /// Frees entry `idx` and its RAM buffer (an unlinked file nobody has
+    /// open any more).
+    fn drop_entry(&mut self, idx: usize) {
+        if let Some(File { data: Data::Ram { addr, cap, .. }, .. }) = self.files[idx]
+            && cap > 0
+        {
+            mmu::free_contiguous(addr, cap);
+        }
+        self.files[idx] = None;
     }
 
     /// Counts an open file referring to file `idx` (see [`close_ref`](Self::close_ref)).
@@ -297,7 +310,7 @@ impl Table {
         let f = self.file_mut(idx);
         f.open -= 1;
         if !f.linked && f.open == 0 {
-            self.files[idx] = None;
+            self.drop_entry(idx);
         }
     }
 
@@ -424,11 +437,16 @@ impl Table {
                 }
             }
         }
-        // Otherwise copy to a new buffer; the old one is never freed.
+        // Otherwise copy to a new buffer and free the old one.
         for t in targets {
             if let Some(addr) = mmu::alloc_contiguous(t) {
                 let keep = old.len().min(len);
                 unsafe { core::ptr::copy_nonoverlapping(old.as_ptr(), addr as *mut u8, keep) };
+                if let Data::Ram { addr: old_addr, cap, .. } = data
+                    && cap > 0
+                {
+                    mmu::free_contiguous(old_addr, cap);
+                }
                 return Ok((addr, keep, mmu::align_up(t, mmu::PAGE_SIZE)));
             }
         }

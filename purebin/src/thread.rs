@@ -163,6 +163,14 @@ pub fn count() -> usize {
     threads().slots.iter().filter(|s| s.state != State::Free).count()
 }
 
+/// A free slot for a new thread, but never the running thread's: if it
+/// just ended during this syscall (its program restarted), the scheduler
+/// still has to switch away from it, and must not mistake a new thread in
+/// the same slot for it.
+fn free_slot(t: &Threads) -> Option<usize> {
+    (0..MAX_THREADS).find(|&i| t.slots[i].state == State::Free && i != t.current)
+}
+
 /// A new thread (or process) id.
 pub fn new_tid() -> u64 {
     let t = threads();
@@ -176,7 +184,7 @@ pub fn new_tid() -> u64 {
 /// yields or exits.
 pub(crate) fn spawn_main(frame: TrapFrame, program: usize, tid: u64) {
     let t = threads();
-    let slot = t.slots.iter().position(|s| s.state == State::Free).expect("too many threads (MAX_THREADS)");
+    let slot = free_slot(t).expect("too many threads (MAX_THREADS)");
     t.multi = true;
     let s = &mut t.slots[slot];
     *s = EMPTY;
@@ -194,7 +202,7 @@ pub(crate) fn spawn_main(frame: TrapFrame, program: usize, tid: u64) {
 pub fn spawn(frame: TrapFrame, tls: Option<u64>, clear_child_tid: u64) -> Option<u64> {
     let tid = new_tid();
     let t = threads();
-    let slot = t.slots.iter().position(|s| s.state == State::Free)?;
+    let slot = free_slot(t)?;
     t.multi = true;
     let program = t.slots[t.current].program;
     let s = &mut t.slots[slot];

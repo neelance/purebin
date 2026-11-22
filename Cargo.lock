@@ -147,6 +147,13 @@ name = "purebin"
 version = "0.1.0"
 
 [[package]]
+name = "restart"
+version = "0.1.0"
+dependencies = [
+ "purebin",
+]
+
+[[package]]
 name = "smoke"
 version = "0.1.0"
 dependencies = [

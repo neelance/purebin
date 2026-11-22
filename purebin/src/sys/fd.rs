@@ -116,6 +116,8 @@ struct Entry {
 /// of file). Give each program its own `Fds`.
 pub struct Fds {
     table: RefCell<Vec<Option<Entry>>>,
+    /// What fd 0 reads ([`stdin`](Fds::stdin)), restored on a restart.
+    stdin_data: Cell<&'static [u8]>,
     /// The owning program's index + 1 (0: not used yet).
     owner: Cell<usize>,
 }
@@ -127,7 +129,7 @@ impl Fds {
     pub fn new() -> &'static Fds {
         let stdio: [Rc<dyn OpenFile>; 3] = [Rc::new(Stdin::new(&[])), Rc::new(Stdout), Rc::new(Stderr)];
         let table = stdio.into_iter().map(|file| Some(Entry { file, cloexec: false })).collect();
-        let fds = Box::leak(Box::new(Fds { table: RefCell::new(table), owner: Cell::new(0) }));
+        let fds = Box::leak(Box::new(Fds { table: RefCell::new(table), stdin_data: Cell::new(&[]), owner: Cell::new(0) }));
         crate::kernel::register_subsystem(fds);
         fds
     }
@@ -154,6 +156,7 @@ impl Fds {
 
     /// What the program reads from fd 0. Default: nothing (end of file).
     pub fn stdin(&self, data: &'static [u8]) -> &Self {
+        self.stdin_data.set(data);
         self.table.borrow_mut()[0] = Some(Entry { file: Rc::new(Stdin::new(data)), cloexec: false });
         self
     }
@@ -217,6 +220,16 @@ impl crate::kernel::Subsystem for Fds {
         if self.owner.get() == program.state().index + 1 {
             let old = core::mem::take(&mut *self.table.borrow_mut());
             drop(old); // outside the borrow: dropping a file may run code
+        }
+    }
+
+    /// Its program restarts: stdin (from the start), stdout and stderr
+    /// again. Files wired with [`set`](Fds::set) (pipes) are not restored:
+    /// they were closed when the program ended (so readers saw end of file).
+    fn program_started(&self, program: &'static crate::Program) {
+        if self.owner.get() == program.state().index + 1 {
+            let stdio: [Rc<dyn OpenFile>; 3] = [Rc::new(Stdin::new(self.stdin_data.get())), Rc::new(Stdout), Rc::new(Stderr)];
+            *self.table.borrow_mut() = stdio.into_iter().map(|file| Some(Entry { file, cloexec: false })).collect();
         }
     }
 }

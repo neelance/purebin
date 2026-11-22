@@ -243,6 +243,11 @@ wc.syscall(nr::READ, wc_fds.read());
   `wc` under `programs/<name>/` (a link to another program's binary
   works; see `programs/pipeline`).
 - A fault in any program still ends the whole kernel.
+- `p.restart()` (from a handler, e.g. a custom `exit_group`) starts a
+  program again as a fresh process with the same syscall table: its
+  threads end, its descriptors close (stdin, stdout and stderr come back;
+  pipes don't), its address space and memory are freed. Files it wrote
+  stay (see `programs/restart`).
 
 ## Subsystems
 
@@ -610,8 +615,10 @@ Enough to change the library itself, e.g. to add a kernel feature:
   ends the kernel. Kernel faults and panics exit with 101.
 - **Memory:** an address space (TTBR0 table) per program, each also holding
   the kernel's identity map of RAM; a thread switch to another program
-  switches TTBR0 (`mmu::switch_space`, no ASIDs: the TLB is flushed). Physical frames come from a bump allocator
-  and are never freed (`mmu.rs`). The kernel reads program memory directly
+  switches TTBR0 (`mmu::switch_space`, no ASIDs: the TLB is flushed). Physical frames come from a bump pointer
+  plus free lists of single frames and contiguous runs (`mmu.rs`): freed
+  when a program restarts (`mmu::free_space`) and when a `Ram` file's
+  buffer is dropped or replaced. The kernel reads program memory directly
   through user addresses after checking them (`Ctx::user_bytes`, which also
   faults in demand-zero pages).
 - **Descriptors:** `sys/fd.rs`: `Fds` is a table of `Rc<dyn OpenFile>`

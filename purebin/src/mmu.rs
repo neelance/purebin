@@ -67,21 +67,50 @@ pub const fn align_up(x: usize, a: usize) -> usize {
     (x + a - 1) & !(a - 1)
 }
 
-/// Returns a zeroed 4 KiB physical frame (identity-mapped, so also its kernel VA).
-/// Frames are never freed.
+/// Freed frames, linked through their first word, and freed runs of
+/// several contiguous frames, linked through their first two words (next,
+/// size). Single core, and only the kernel touches them.
+static FREE_FRAMES: AtomicUsize = AtomicUsize::new(0);
+static FREE_FRAME_COUNT: AtomicUsize = AtomicUsize::new(0);
+static FREE_RUNS: AtomicUsize = AtomicUsize::new(0);
+static FREE_RUN_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+/// Returns a zeroed 4 KiB physical frame (identity-mapped, so also its
+/// kernel VA): a freed one if there is one, else the next never-used one.
 pub fn alloc_frame() -> usize {
-    // Only plain loads/stores here: exclusive-access atomics are not allowed
-    // before the MMU (and thus normal memory) is on.
-    let mut frame = NEXT_FRAME.load(Ordering::Relaxed);
-    if frame == 0 {
-        frame = align_up(&raw const __kernel_end as usize, PAGE_SIZE);
-    }
-    if frame + PAGE_SIZE > RAM_START + RAM_SIZE {
-        panic!("out of physical memory ({} MiB RAM)", RAM_SIZE >> 20);
-    }
-    NEXT_FRAME.store(frame + PAGE_SIZE, Ordering::Relaxed);
+    let free = FREE_FRAMES.load(Ordering::Relaxed);
+    let frame = if free != 0 {
+        FREE_FRAMES.store(unsafe { *(free as *const usize) }, Ordering::Relaxed);
+        FREE_FRAME_COUNT.store(FREE_FRAME_COUNT.load(Ordering::Relaxed) - 1, Ordering::Relaxed);
+        free
+    } else {
+        bump(PAGE_SIZE).unwrap_or_else(|| panic!("out of physical memory ({} MiB RAM)", RAM_SIZE >> 20))
+    };
     unsafe { ptr::write_bytes(frame as *mut u8, 0, PAGE_SIZE) };
     frame
+}
+
+/// The next `size` bytes of never-used RAM, if there are that many.
+fn bump(size: usize) -> Option<usize> {
+    // Only plain loads/stores here: exclusive-access atomics are not allowed
+    // before the MMU (and thus normal memory) is on.
+    let mut next = NEXT_FRAME.load(Ordering::Relaxed);
+    if next == 0 {
+        next = align_up(&raw const __kernel_end as usize, PAGE_SIZE);
+    }
+    if next + size > RAM_START + RAM_SIZE {
+        return None;
+    }
+    NEXT_FRAME.store(next + size, Ordering::Relaxed);
+    Some(next)
+}
+
+/// Gives a frame from [`alloc_frame`] back.
+pub fn free_frame(frame: usize) {
+    debug_assert!(frame % PAGE_SIZE == 0 && (RAM_START..RAM_START + RAM_SIZE).contains(&frame));
+    unsafe { *(frame as *mut usize) = FREE_FRAMES.load(Ordering::Relaxed) };
+    FREE_FRAMES.store(frame, Ordering::Relaxed);
+    FREE_FRAME_COUNT.store(FREE_FRAME_COUNT.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
 }
 
 /// Physical memory always left for page tables and program pages when
@@ -89,18 +118,51 @@ pub fn alloc_frame() -> usize {
 const BULK_HEADROOM: usize = 1 << 20;
 
 /// Returns `bytes` (rounded up to pages) of zeroed, physically contiguous
-/// memory, or `None` if that would leave less than 1 MiB free. Never freed.
+/// memory, or `None` if that would leave less than 1 MiB free. A freed run
+/// that is big enough is reused (first fit; the rest stays free).
 pub fn alloc_contiguous(bytes: usize) -> Option<usize> {
     let size = align_up(bytes.max(1), PAGE_SIZE);
     if size.saturating_add(BULK_HEADROOM) > free_memory() {
         return None;
     }
-    let start = alloc_frame(); // also initializes the allocator on first use
-    // Frames come from a bump allocator, so the next ones follow directly.
-    let rest = start + PAGE_SIZE;
-    NEXT_FRAME.store(start + size, Ordering::Relaxed);
-    unsafe { ptr::write_bytes(rest as *mut u8, 0, size - PAGE_SIZE) };
-    Some(start)
+    let addr = take_run(size).or_else(|| bump(size))?;
+    unsafe { ptr::write_bytes(addr as *mut u8, 0, size) };
+    Some(addr)
+}
+
+/// A freed run of at least `size` bytes, split if bigger.
+fn take_run(size: usize) -> Option<usize> {
+    let mut link: *mut usize = FREE_RUNS.as_ptr();
+    unsafe {
+        while *link != 0 {
+            let run = *link;
+            let run_size = *((run + 8) as *const usize);
+            if run_size >= size {
+                *link = *(run as *const usize); // unlink
+                FREE_RUN_BYTES.store(FREE_RUN_BYTES.load(Ordering::Relaxed) - run_size, Ordering::Relaxed);
+                if run_size > size {
+                    free_contiguous(run + size, run_size - size);
+                }
+                return Some(run);
+            }
+            link = run as *mut usize;
+        }
+    }
+    None
+}
+
+/// Gives a block from [`alloc_contiguous`] back (`bytes` as allocated).
+pub fn free_contiguous(addr: usize, bytes: usize) {
+    let size = align_up(bytes.max(1), PAGE_SIZE);
+    if size == PAGE_SIZE {
+        return free_frame(addr);
+    }
+    unsafe {
+        *(addr as *mut usize) = FREE_RUNS.load(Ordering::Relaxed);
+        *((addr + 8) as *mut usize) = size;
+    }
+    FREE_RUNS.store(addr, Ordering::Relaxed);
+    FREE_RUN_BYTES.store(FREE_RUN_BYTES.load(Ordering::Relaxed) + size, Ordering::Relaxed);
 }
 
 /// Grows a block from [`alloc_contiguous`] in place to `new_size` bytes, if
@@ -119,10 +181,11 @@ pub fn extend_contiguous(addr: usize, old_size: usize, new_size: usize) -> bool 
     true
 }
 
-/// Bytes of physical memory still available.
+/// Bytes of physical memory still available: never used, plus freed.
 pub fn free_memory() -> usize {
     let next = NEXT_FRAME.load(Ordering::Relaxed);
-    RAM_START + RAM_SIZE - next
+    let never_used = RAM_START + RAM_SIZE - if next == 0 { align_up(&raw const __kernel_end as usize, PAGE_SIZE) } else { next };
+    never_used + FREE_FRAME_COUNT.load(Ordering::Relaxed) * PAGE_SIZE + FREE_RUN_BYTES.load(Ordering::Relaxed)
 }
 
 fn table(addr: usize) -> &'static mut [u64; 512] {
@@ -226,6 +289,63 @@ pub fn new_space() -> usize {
     }
     spaces()[idx].l1 = l1;
     idx
+}
+
+/// Frees address space `idx` (from [`new_space`]): its page tables, the
+/// program pages they map, and its demand-zero regions. Shared pages (data
+/// embedded in the kernel image) and the kernel's own mappings stay. If it
+/// is the current space, the CPU first switches to the kernel-only table.
+pub fn free_space(idx: usize) {
+    let l1 = spaces()[idx].l1;
+    assert!(l1 != 0, "address space {idx} is not in use");
+    if L1_TABLE.load(Ordering::Relaxed) == l1 {
+        switch_to_table(TEMPLATE.load(Ordering::Relaxed));
+    }
+    for i in 0..512 {
+        let e1 = table(l1)[i];
+        if e1 & VALID == 0 || e1 & TABLE_OR_PAGE == 0 {
+            continue; // nothing, or the kernel's RAM block
+        }
+        let l2 = (e1 & ADDR_MASK) as usize;
+        for j in 0..512 {
+            let e2 = table(l2)[j];
+            if e2 & VALID == 0 || e2 & TABLE_OR_PAGE == 0 {
+                continue; // nothing, or a device block
+            }
+            let l3 = (e2 & ADDR_MASK) as usize;
+            for k in 0..512 {
+                let e3 = table(l3)[k];
+                if e3 & VALID != 0 && e3 & SHARED == 0 {
+                    free_frame((e3 & ADDR_MASK) as usize);
+                }
+            }
+            free_frame(l3);
+        }
+        free_frame(l2); // this space's own copy, also for the first GiB
+    }
+    free_frame(l1);
+    let s = &mut spaces()[idx];
+    s.l1 = 0;
+    s.lazy.len = 0;
+}
+
+/// Loads `l1` into TTBR0 (for [`free_space`]: the kernel-only table).
+fn switch_to_table(l1: usize) {
+    L1_TABLE.store(l1, Ordering::Relaxed);
+    unsafe {
+        asm!(
+            "dsb ishst",
+            "msr ttbr0_el1, {}",
+            "isb",
+            "tlbi vmalle1",
+            "dsb ish",
+            "ic iallu",
+            "dsb ish",
+            "isb",
+            in(reg) l1,
+            options(nostack),
+        );
+    }
 }
 
 /// Makes address space `idx` (from [`new_space`]) the current one: the
