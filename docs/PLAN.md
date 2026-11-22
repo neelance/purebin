@@ -236,4 +236,6 @@ fn setup(k: &mut Kernel) {
   handlers (`gettimeofday`, `clock_getres`, `capget_none`, `sysinfo`,
   `sys::unavailable` for `io_uring_setup`, `prctl` as `sys::ignore`). The
   binary isn't committed: `programs/node/user/fetch.sh` downloads it.
-  Next towards `npm install`: npm's files (`fs::Tar`), symlinks, the JIT.
+  Next towards `npm install`: npm's files (`fs::Tar`), symlinks. V8's JIT
+  works too, with `--single-threaded`: its background compiler threads
+  starve without preemption (measured; `programs/node/NOTES.md`).

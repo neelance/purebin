@@ -1,7 +1,8 @@
 # node
 
 Kernel for the official Node.js build (v26.13.1 LTS, `linux-arm64`,
-dynamically linked against glibc): `node --jitless -e "console.log(...)"`.
+dynamically linked against glibc): `node --single-threaded -e
+"console.log(...)"`, with V8's JIT.
 The first step towards `npm install` (see `docs/PLAN.md`).
 
 `expected.txt` is the output of the same binary on a real Linux kernel
@@ -20,13 +21,35 @@ podman machine ssh 'd=$(mktemp -d) && cd $d && cat > node && chmod +x node && LD
   70 copied on write; ~6 MiB of RAM beyond the kernel image.
 - The program break stops below the device region at 128 MiB (the image
   ends at 113 MB); glibc's malloc then uses mmap.
-- Threads: V8's platform workers and libuv's pool (glibc `clone3`).
+- Threads: libuv's pool (glibc `clone3`); with `--single-threaded`, V8 has
+  no workers of its own.
 - libuv's event loop: epoll, an eventfd, `pipe2` pipes (non-blocking).
+
+## The JIT, and why `--single-threaded`
+
+V8's JIT works here unchanged: all pages are read/write/execute (so its
+`mprotect` dance needs nothing), and EL0 may do the cache maintenance it
+issues for new code. But by default V8 compiles optimized code on
+background threads while the main thread keeps interpreting. Threads here
+switch only at syscalls (no preemption), so a main thread that computes
+without syscalls never lets the compiler thread run, and the optimized
+code never arrives. Measured with an integer loop (10^8 iterations):
+
+| | Linux (9 CPUs) | purebin `--accel` |
+|---|---|---|
+| `--jitless` | 0.89 s | 1.84 s (incl. ~0.6 s boot) |
+| JIT, default | 0.04 s | 1.86 s: no faster, compiler starved |
+| JIT, `--single-threaded` | | 1.04 s |
+
+`--single-threaded` (a V8 flag Node accepts) makes V8 compile and collect
+garbage on the main thread; outputs match Linux with and without it. The
+real fix is timer preemption (`docs/IDEAS.md`). An allocation-heavy script
+(300,000 objects through `JSON.stringify`) used 177 MiB of RAM with the
+never-freeing `munmap`: V8 reuses its own pages enough at this size.
 
 ## Shortcuts taken
 
-- `--jitless`: V8 only interprets. (With the JIT it would map and
-  rewrite code at run time; not tried yet.)
+- `--single-threaded` (see above).
 - `io_uring_setup` fails with `ENOSYS` (`sys::unavailable`): libuv falls
   back to epoll and its thread pool.
 - `capget`: no capabilities, and real = effective ids, so Node trusts its

@@ -1,5 +1,5 @@
 //! Kernel for `node`: the official Node.js build (dynamically linked, glibc)
-//! running `node --jitless -e ...`. See NOTES.md.
+//! running `node --single-threaded -e ...` (with V8's JIT). See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -31,7 +31,11 @@ purebin::handler! {
 fn setup(k: &mut Kernel) {
     let p = k.program(
         purebin::include_aligned!("../bin/node"),
-        &["node", "--jitless", "-e", "console.log(\"Hello from Node\", process.version, 6 * 7)"],
+        // --single-threaded: V8 compiles and collects garbage on the main
+        // thread. Its background threads would only run when the main
+        // thread makes a syscall (no preemption), so optimized code would
+        // arrive too late to matter (see NOTES.md).
+        &["node", "--single-threaded", "-e", "console.log(\"Hello from Node\", process.version, 6 * 7)"],
     );
 
     // Files: glibc's dynamic loader and the libraries Node needs, where

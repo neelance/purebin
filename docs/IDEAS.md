@@ -77,7 +77,10 @@ Reference paths are relative to the upstream repositories:
 
 - **Timer preemption.** With no timer interrupt, a thread that spins in
   user space waiting for another thread hangs the program, and the
-  deadlock report doesn't catch it. Needs the generic timer IRQ, a switch
+  deadlock report doesn't catch it. Also, background threads only run when
+  the running thread makes a syscall: V8 compiles optimized code on worker
+  threads, which a computing main thread starves, so Node's JIT gave no
+  speedup until `--single-threaded` (`programs/node/NOTES.md`). Needs the generic timer IRQ, a switch
   from the IRQ path (today only after a syscall), and care with the
   kernel-never-blocks rule. Size: L.
 - **Signal delivery**, at least synchronous faults (Go turns a nil pointer
@@ -130,10 +133,10 @@ Reference paths are relative to the upstream repositories:
 
 ## Node and npm
 
-- **Node with the JIT** (without `--jitless`): V8 maps memory, writes code
-  into it and flips it executable (`mprotect`); all pages are RWX here, so
-  that may just work, but V8 also reserves large regions and frees code
-  pages often (needs a real `munmap`, see the region table above).
+- **Node's JIT with V8's background threads** (without
+  `--single-threaded`): needs timer preemption (above). The JIT itself
+  works; a real `munmap` wasn't needed at the sizes tried (177 MiB for
+  300,000 objects).
 - **Symbolic links** (`symlinkat`, `readlinkat`, `lstat`): npm creates
   `node_modules/.bin` links; today `programs/node` fakes only
   `/proc/self/exe`.
