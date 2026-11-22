@@ -23,6 +23,8 @@ podman machine ssh 'd=$(mktemp -d) && cd $d && cat > ./hello-glibc && chmod +x .
 - `rseq` fails with `ENOSYS`, and `set_robust_list` only checks its length
   (one thread, no robust mutexes).
 - `getrandom` is deterministic (glibc's malloc seeds its tcache with it).
+- The libraries are in a `ReadOnly` file system: served in place from the
+  kernel image (the loader's `mmap` copies what it maps).
 - No `/etc/ld.so.cache`: the loader then searches its default directory,
   `/lib64`, which is where the libraries are.
 

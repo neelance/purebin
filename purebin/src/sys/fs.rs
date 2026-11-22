@@ -18,7 +18,8 @@
 //! files the program looked for but didn't find (listed in the summary). A
 //! file system implements [`FileSystem`]: lookup, stat, open (into an
 //! [`OpenFile`] for the descriptor table) and, if writable, create, remove
-//! and rename. [`Ram`] is the writable one.
+//! and rename. [`Ram`] is writable; [`ReadOnly`] serves embedded files
+//! without copying them.
 //!
 //! Shortcuts: relative paths resolve against `/`, paths relative to a
 //! directory fd are UNSUPPORTED; a mount point's directory is created in
@@ -26,8 +27,10 @@
 //! don't show what is mounted below.
 
 mod ram;
+mod read_only;
 
 pub use ram::{File, Ram, RamFile, Table};
+pub use read_only::ReadOnly;
 
 use alloc::boxed::Box;
 use alloc::rc::Rc;
@@ -103,6 +106,28 @@ pub trait FileSystem {
     fn take_limit(&self) -> Option<&'static str> {
         None
     }
+    /// True if nothing in it can be written (`access(W_OK)` says `EROFS`).
+    fn read_only(&self) -> bool {
+        false
+    }
+}
+
+/// Writes one `linux_dirent64` record (inode, offset of the next record,
+/// type, name) at `out[at..]`, padded to 8 bytes. Returns where the next
+/// record goes, or `None` if this one doesn't fit.
+pub fn put_dirent(out: &mut [u8], at: usize, ino: u64, next: u64, dir: bool, name: &[u8]) -> Option<usize> {
+    const DT_DIR: u8 = 4;
+    const DT_REG: u8 = 8;
+    // ino, off, reclen, type, name, NUL; padded to 8 bytes.
+    let reclen = (8 + 8 + 2 + 1 + name.len() + 1).next_multiple_of(8);
+    let rec = out.get_mut(at..at + reclen)?;
+    rec.fill(0);
+    rec[0..8].copy_from_slice(&ino.to_le_bytes());
+    rec[8..16].copy_from_slice(&next.to_le_bytes());
+    rec[16..18].copy_from_slice(&(reclen as u16).to_le_bytes());
+    rec[18] = if dir { DT_DIR } else { DT_REG };
+    rec[19..19 + name.len()].copy_from_slice(name);
+    Some(at + reclen)
 }
 
 /// A new `st_dev` for a file system instance.
@@ -411,11 +436,19 @@ pub mod handlers {
     handler! {
         /// `faccessat(dirfd, path, mode)` and `faccessat2(dirfd, path, mode,
         /// flags)`: existing files are readable and writable (the program
-        /// runs as root); executing is `EACCES`; missing files are `ENOENT`.
+        /// runs as root), except on a read-only file system (`W_OK`:
+        /// `EROFS`); executing is `EACCES`; missing files are `ENOENT`.
         pub fn faccessat(this: &Files, ctx, dirfd: FdNum, path: UserPtr<u8>, mode: u32) -> SysResult {
             const X_OK: u32 = 1;
-            this.lookup(path_arg(ctx, dirfd, path)?)?;
-            if mode & X_OK != 0 { Err(Errno::EACCES) } else { Ok(0) }
+            const W_OK: u32 = 2;
+            let (fs, _) = this.lookup(path_arg(ctx, dirfd, path)?)?;
+            if mode & X_OK != 0 {
+                Err(Errno::EACCES)
+            } else if mode & W_OK != 0 && fs.read_only() {
+                Err(Errno::EROFS)
+            } else {
+                Ok(0)
+            }
         }
     }
 

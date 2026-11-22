@@ -624,8 +624,6 @@ impl OpenFile for RamFile {
 
     /// Records start with `.` and `..`, then entries in creation order.
     fn getdents(&self, _ctx: &mut Ctx, out: &mut [u8]) -> Result<usize, Errno> {
-        const DT_DIR: u8 = 4;
-        const DT_REG: u8 = 8;
         let fs = self.table();
         let dir = self.file;
         if !fs.file(dir).is_dir() {
@@ -639,19 +637,9 @@ impl OpenFile for RamFile {
                 1 => b"..",
                 _ => f.name(),
             };
-            // ino, off, reclen, type, name, NUL; padded to 8 bytes.
-            let reclen = (8 + 8 + 2 + 1 + name.len() + 1).next_multiple_of(8);
-            if n + reclen > out.len() {
-                break;
-            }
-            let rec = &mut out[n..n + reclen];
-            rec.fill(0);
-            rec[0..8].copy_from_slice(&(entry as u64 + 10).to_le_bytes()); // as stat's ino
-            rec[8..16].copy_from_slice(&(next as u64).to_le_bytes());
-            rec[16..18].copy_from_slice(&(reclen as u16).to_le_bytes());
-            rec[18] = if f.is_dir() { DT_DIR } else { DT_REG };
-            rec[19..19 + name.len()].copy_from_slice(name);
-            n += reclen;
+            // The inode number as stat reports it.
+            let Some(end) = super::put_dirent(out, n, entry as u64 + 10, next as u64, f.is_dir(), name) else { break };
+            n = end;
             pos = next;
         }
         if n == 0 && fs.read_dir(dir, pos).is_some() {

@@ -16,7 +16,7 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
   heap (kernel `alloc`), kernel (`Kernel`, the `Subsystem` hooks), thread (threads on the one CPU: switching,
   block/wake, deadlock report), sys/ (ready-made handlers: plain ones, and
   subsystems with bound handlers: `fd` descriptors, `fs` mounts and paths
-  (`fs/ram.rs`: the in-memory file system),
+  (`fs/ram.rs`: writable files in RAM; `fs/read_only.rs`: embedded files in place),
   `poll` eventfd/epoll; `console` for fd 1/2 without a table), nr (syscall numbers).
 - `programs/<name>/` — one kernel crate per program (scaffold with `xtask new`):
   `src/main.rs`, `bin/` (the Linux binary), `expected.txt`, optional

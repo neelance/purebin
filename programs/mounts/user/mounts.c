@@ -1,5 +1,6 @@
 // mounts: path behavior across a mount point. The kernel mounts a second
-// file system at /mnt; on Linux, a tmpfs is mounted at ./mnt. Each line
+// file system at /mnt and a read-only one at /ro; on Linux, a tmpfs is
+// mounted at ./mnt, and another, filled first, is remounted read-only at ./ro. Each line
 // prints what happened, so expected.txt comes from Linux. See ../NOTES.md.
 #define _GNU_SOURCE
 #include <dirent.h>
@@ -19,6 +20,7 @@ static const char *res(int r) {
     case ENOTDIR: return "ENOTDIR";
     case EISDIR: return "EISDIR";
     case EEXIST: return "EEXIST";
+    case EROFS: return "EROFS";
     default: return "other";
     }
 }
@@ -71,6 +73,25 @@ int main(void) {
     printf("open mnt/b.txt/: %s\n", res(open("mnt/b.txt/", O_RDONLY)));
     printf("unlink on the mount: %s, then stat: %s\n", res(unlink("mnt/b.txt")), res(stat("mnt/b.txt", &mnt)));
     rmdir("mnt/sub");
+
+    /* A read-only file system at ro: data.txt and sub/x.txt. */
+    get("ro/data.txt", buf, sizeof buf);
+    printf("read-only file: \"%s\"\n", buf);
+    get("ro/sub/x.txt", buf, sizeof buf);
+    printf("read-only file in a subdirectory: \"%s\"\n", buf);
+    printf("ro lists data.txt: %s, sub: %s\n", listed("ro", "data.txt") ? "yes" : "no", listed("ro", "sub") ? "yes" : "no");
+    int fd = open("ro/data.txt", O_RDONLY);
+    char c[5] = {0};
+    printf("pread at 5: %s \"%.*s\", lseek to end: %ld\n", res(pread(fd, c, 4, 5)), 4, c, (long)lseek(fd, 0, SEEK_END));
+    close(fd);
+    printf("open for writing: %s\n", res(open("ro/data.txt", O_RDWR)));
+    printf("create a file: %s\n", res(open("ro/new.txt", O_WRONLY | O_CREAT, 0644)));
+    printf("mkdir: %s, unlink: %s, rmdir: %s\n", res(mkdir("ro/d", 0755)), res(unlink("ro/data.txt")), res(rmdir("ro/sub")));
+    printf("rename within: %s, to the root: %s\n", res(rename("ro/data.txt", "ro/y.txt")), res(rename("ro/data.txt", "y.txt")));
+    printf("truncate: %s\n", res(truncate("ro/data.txt", 0)));
+    printf("access R_OK: %s, W_OK: %s\n", res(access("ro/data.txt", R_OK)), res(access("ro/data.txt", W_OK)));
+    printf("missing file: %s, file as directory: %s\n", res(open("ro/none", O_RDONLY)), res(open("ro/data.txt/x", O_RDONLY)));
+
     unlink("top.txt");
     return 0;
 }

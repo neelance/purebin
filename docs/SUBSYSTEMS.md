@@ -318,7 +318,12 @@ Each step is useful on its own and keeps all programs passing.
    `root.file`/`files.export`; the core's hooks are the `Subsystem` trait.
    `hello-asm`'s `KERNEL` static went from 62 KB to 28 KB. Mounts are
    checked against Linux (a tmpfs at `./mnt`) in `programs/mounts`.
-5. **`fs::ReadOnly`** (and later `fs::Tar` for npm's ~2,000 files).
+5. **Done:** `sys::fs::ReadOnly` (`sys/fs/read_only.rs`): embedded files
+   served in place, a `BTreeMap` from path to node, every change `EROFS`,
+   `access(W_OK)` `EROFS` (`FileSystem::read_only`). Checked against a
+   read-only tmpfs in `programs/mounts`; `hello-glibc`'s root is one.
+   Paths are absolute within the file system, as for `Ram`. Still to come
+   for npm: `fs::Tar` (a whole tree from one archive).
 6. **Harness handles:** `k.program(...)` returns `p`; `p.syscall(...)`.
    Still one program.
 7. **Address spaces and a second program**, wired with a pipe: the first
@@ -328,8 +333,6 @@ Each step is useful on its own and keeps all programs passing.
 
 ## Open questions
 
-- Do `ReadOnly::file` paths stay absolute, or relative to the mount point
-  (more honest when mounted at `/lib64`, odd at `/`)?
 - Are stdin, stdout and stderr present by default in a new `Fds`, or does
   each program wire them (`p.fd(1, sys::console::stdout())`)? Explicit is
   clearer for composition; a default is shorter for one program.

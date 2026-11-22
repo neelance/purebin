@@ -200,7 +200,7 @@ instance's methods return the handlers. Dependencies are passed explicitly.
 | Instance | Created with | Handlers | Uses |
 |---|---|---|---|
 | file descriptors | `let fds = sys::fd::Fds::new();` | `fds.read()`, `write`, `readv`, `writev`, `pread64`, `pwrite64`, `lseek`, `close`, `dup`, `dup3`, `fcntl`, `fstat`, `ftruncate`, `getdents64`, `fsync`, `mmap` (files too) | — |
-| files by path | `let files = sys::fs::Files::new(fds, root);` (`root`: e.g. `sys::fs::Ram::new()`) | `files.openat()`, `newfstatat`, `faccessat`, `mkdirat`, `unlinkat`, `renameat`, `truncate`, `fchownat_fchmodat_ignore` | `fds` |
+| files by path | `let files = sys::fs::Files::new(fds, root);` (`root`: `sys::fs::Ram::new()` or `ReadOnly::new()`) | `files.openat()`, `newfstatat`, `faccessat`, `mkdirat`, `unlinkat`, `renameat`, `truncate`, `fchownat_fchmodat_ignore` | `fds` |
 | eventfd, epoll | `let poll = sys::poll::Poll::new(fds);` | `poll.eventfd2()`, `epoll_create1`, `epoll_ctl`, `epoll_pwait` | `fds` |
 
 - A kernel only contains the subsystems it creates (the linker drops the
@@ -367,7 +367,7 @@ file). So the loader and every library are just files in the file system,
 at the paths a real system has them:
 
 ```rust
-let root = sys::fs::Ram::new();
+let root = sys::fs::ReadOnly::new(); // or Ram, if the program writes files
 root.file("/lib/ld-linux-aarch64.so.1", include_bytes!("../bin/lib/ld-linux-aarch64.so.1"));
 root.file("/lib64/libc.so.6", include_bytes!("../bin/lib/libc.so.6"));
 let fds = sys::fd::Fds::new();
@@ -418,7 +418,10 @@ let files = sys::fs::Files::new(fds, root); // also how the kernel finds the loa
   resolve against it. Listings are in creation order (Linux: hash order)
   and start with `.` and `..`. More file systems can be mounted:
   `files.mount("/mnt", sys::fs::Ram::new())` (renames across mounts are
-  `EXDEV`, as on Linux; see `programs/mounts`). Shortcuts: memory is never
+  `EXDEV`, as on Linux; see `programs/mounts`). `sys::fs::ReadOnly` serves
+  embedded files in place (no copy into RAM); every change is `EROFS`,
+  files are 0444 and directories 0555. Use it for data the program only
+  reads, as root or mounted (e.g. a library directory). Shortcuts: memory is never
   freed, every file is 0644 and every directory 0755, all root's,
   directories can't be renamed (UNSUPPORTED), and file contents share the
   128 MiB of RAM (running out gives `ENOSPC` with an UNSUPPORTED line).

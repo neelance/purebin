@@ -2,24 +2,28 @@
 
 Kernel for `bin/mounts`: a static C program (musl, `zig cc`) that checks
 path behavior across a mount point. The kernel mounts a second `Ram` file
-system at `/mnt` (`files.mount`). It tests the library's `sys::fs::Files`,
+system at `/mnt` and a `ReadOnly` one at `/ro` (`files.mount`). It tests the library's `sys::fs::Files`,
 not a real application.
 
 Each line prints what happened, so `expected.txt` is the output of the
 same binary on a real Linux kernel (7.1, arm64, a Podman VM) with a tmpfs
-mounted at `./mnt`, identical over two runs (it runs as root there, as the
-program does here):
+mounted at `./mnt`, and another at `./ro` that is filled with the same
+files and then remounted read-only; identical over two runs (it runs as
+root there, as the program does here):
 
 ```bash
 podman machine start   # if it isn't running; `podman machine stop` afterwards
-podman machine ssh 'd=$(mktemp -d) && cd $d && mkdir mnt && sudo mount -t tmpfs none mnt && cat > ./mounts && chmod +x ./mounts && sudo ./mounts; cd / && sudo umount $d/mnt && sudo rm -rf $d' < bin/mounts
+podman machine ssh 'd=$(mktemp -d) && cd $d && mkdir mnt ro && sudo mount -t tmpfs none mnt && sudo mount -t tmpfs none ro && sudo mkdir ro/sub && printf "read-only data" | sudo tee ro/data.txt >/dev/null && printf x | sudo tee ro/sub/x.txt >/dev/null && sudo mount -o remount,ro ro && cat > ./mounts && chmod +x ./mounts && sudo ./mounts; cd / && sudo umount $d/mnt $d/ro && sudo rm -rf $d' < bin/mounts
 ```
 
 What it covers: reading and writing a file on the mount, `..` out of the
 mount, the mount point as a directory with its own `st_dev`, the root's
 listing showing the mount point, `rename` across the mount in both
 directions (`EXDEV`) and within it, `rmdir` of the mount point (`EBUSY`),
-`mkdir`, trailing-slash errors and `unlink` on the mount.
+`mkdir`, trailing-slash errors and `unlink` on the mount; on the read-only
+file system: reading, listing, `pread`, `lseek`, and `EROFS` for opening
+for writing, creating, `mkdir`, `unlink`, `rmdir`, `rename` within it
+(`EXDEV` out of it), `truncate` and `access(W_OK)`.
 
 ## Shortcuts taken
 

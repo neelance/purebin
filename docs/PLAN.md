@@ -211,3 +211,5 @@ fn setup(k: &mut Kernel) {
   `Kernel` has none any more (`root.file`/`files.export` replace
   `k.file`/`k.export`); `programs/mounts` checks mount behavior against
   Linux.
+  Step 5 done: `sys::fs::ReadOnly` serves embedded files in place and
+  refuses changes with `EROFS` (checked against a read-only tmpfs).

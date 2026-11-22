@@ -13,3 +13,14 @@ mkdir on the mount: ok, again: EEXIST
 create mnt/sub/: EISDIR
 open mnt/b.txt/: ENOTDIR
 unlink on the mount: ok, then stat: ENOENT
+read-only file: "read-only data"
+read-only file in a subdirectory: "x"
+ro lists data.txt: yes, sub: yes
+pread at 5: ok "only", lseek to end: 14
+open for writing: EROFS
+create a file: EROFS
+mkdir: EROFS, unlink: EROFS, rmdir: EROFS
+rename within: EROFS, to the root: EXDEV
+truncate: EROFS
+access R_OK: ok, W_OK: EROFS
+missing file: ENOENT, file as directory: ENOTDIR

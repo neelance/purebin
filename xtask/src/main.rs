@@ -494,7 +494,7 @@ fn new(name: &str, binary: &Path) -> ExitCode {
                  // at the paths that system has them (see docs/WRITING_A_KERNEL.md).\n",
             );
             let file_name = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
-            out += "    // let root = sys::fs::Ram::new();\n";
+            out += "    // let root = sys::fs::ReadOnly::new();\n";
             out += &format!("    // root.file(\"{}\", include_bytes!(\"../bin/lib/{}\"));\n", d.interp, file_name(&d.interp));
             for lib in &d.needed {
                 out += &format!("    // root.file(\"/lib64/{lib}\", include_bytes!(\"../bin/lib/{lib}\"));\n");

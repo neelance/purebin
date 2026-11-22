@@ -13,11 +13,16 @@ purebin::entry!(setup);
 fn setup(k: &mut Kernel) {
     k.program(include_bytes!("../bin/mounts"), &["mounts"]);
 
-    // Two file systems: the root, and another one mounted at /mnt.
+    // Three file systems: the root, another writable one at /mnt, and a
+    // read-only one at /ro.
     let root = sys::fs::Ram::new();
     let fds = sys::fd::Fds::new();
     let files = sys::fs::Files::new(fds, root);
     files.mount("/mnt", sys::fs::Ram::new());
+    let ro = sys::fs::ReadOnly::new();
+    ro.file("/data.txt", b"read-only data");
+    ro.file("/sub/x.txt", b"x");
+    files.mount("/ro", ro);
 
     // Static musl C.
     k.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
@@ -30,6 +35,8 @@ fn setup(k: &mut Kernel) {
     k.syscall(nr::RENAMEAT, files.renameat());
     k.syscall(nr::MKDIRAT, files.mkdirat());
     k.syscall(nr::UNLINKAT, files.unlinkat());
+    k.syscall(nr::FACCESSAT, files.faccessat());
+    k.syscall(nr::TRUNCATE, files.truncate());
 
     // Descriptors.
     k.syscall(nr::READ, fds.read());
@@ -37,6 +44,8 @@ fn setup(k: &mut Kernel) {
     k.syscall(nr::WRITEV, fds.writev());
     k.syscall(nr::CLOSE, fds.close());
     k.syscall(nr::GETDENTS64, fds.getdents64());
+    k.syscall(nr::PREAD64, fds.pread64());
+    k.syscall(nr::LSEEK, fds.lseek());
     k.syscall(nr::MUNMAP, sys::ignore);
     k.syscall(nr::MMAP, fds.mmap());
     k.syscall(nr::SCHED_GETAFFINITY, sys::process::sched_getaffinity_one_cpu);
