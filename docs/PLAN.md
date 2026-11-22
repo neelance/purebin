@@ -228,3 +228,12 @@ fn setup(k: &mut Kernel) {
   embedded binary or library (`include_aligned!`) are mapped in place,
   shared and copy-on-write, by the ELF loader and by `fds.mmap()`.
   esbuild: 2,537 pages (10 MB) shared, 16 copied on write.
+- [x] M8 — Node.js: the official v26.13.1 build (150 MB, glibc) runs
+  `node --jitless -e ...` (`programs/node`), matching Linux, in about a
+  second emulated. It took: 1 GiB of RAM and shared copy-on-write pages
+  (29,429 shared, 70 copied), a program break that stops below the device
+  region, `pipe2` and non-blocking pipes for libuv, and new ready-made
+  handlers (`gettimeofday`, `clock_getres`, `capget_none`, `sysinfo`,
+  `sys::unavailable` for `io_uring_setup`, `prctl` as `sys::ignore`). The
+  binary isn't committed: `programs/node/user/fetch.sh` downloads it.
+  Next towards `npm install`: npm's files (`fs::Tar`), symlinks, the JIT.

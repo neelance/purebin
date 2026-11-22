@@ -24,6 +24,8 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
   `expected_exit`, `NOTES.md` (shortcuts taken), optional `user/` (binary source),
   optional `files/` (data files embedded with `root.file`), optional
   `expected_files/` (files the program must have written, checked via `files.export`),
+  optional `user/fetch.sh` (downloads binaries too big to commit, e.g. Node;
+  `xtask test` skips the program while they're missing),
   optional `expected_absent` (symbol prefixes the kernel must not link, e.g.
   `programs/hello-asm`: unused subsystems must be dropped by the linker).
 - `xtask/` — host tool.

@@ -53,12 +53,13 @@ fn reserve(len: usize) -> Result<(), Errno> {
 
 handler! {
     /// `brk(addr)`: returns the new break, or the current one if `addr` is 0
-    /// or not allowed. The break may grow up to [`BRK_MAX`] past the image;
+    /// or not allowed. The break may grow up to [`BRK_MAX`] past the image
+    /// (less if the kernel's regions come first: `ProcessInfo::brk_end`);
     /// that whole range is demand-zero memory from the start.
     pub fn brk(ctx, addr: usize) -> SysResult {
         let p = ctx.process();
-        let (start, current) = (p.image_end, p.brk);
-        if addr < start || addr > start + BRK_MAX {
+        let (start, current, end) = (p.image_end, p.brk, p.brk_end);
+        if addr < start || addr > end {
             return Ok(current as u64);
         }
         if addr < current {

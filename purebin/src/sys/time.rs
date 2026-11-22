@@ -36,3 +36,35 @@ handler! {
         Ok(0)
     }
 }
+
+handler! {
+    /// `gettimeofday(tv, tz)`: the wall clock (as `CLOCK_REALTIME`) in
+    /// seconds and microseconds. The time zone, if asked for, is UTC.
+    pub fn gettimeofday(ctx, tv: UserPtr<Timespec>, tz: UserPtr<[i32; 2]>) -> SysResult {
+        let ns = BOOT_EPOCH * 1_000_000_000 + uptime_ns();
+        if !tv.is_null() {
+            tv.write(ctx, [ns / 1_000_000_000, ns % 1_000_000_000 / 1000])?;
+        }
+        if !tz.is_null() {
+            tz.write(ctx, [0, 0])?;
+        }
+        Ok(0)
+    }
+}
+
+handler! {
+    /// `clock_getres(clockid, res)`: one tick of the hardware counter that
+    /// every clock here reads (the coarse clocks included), rounded up to
+    /// whole nanoseconds.
+    pub fn clock_getres(ctx, clock: i32, res: UserPtr<Timespec>) -> SysResult {
+        if !(0..=7).contains(&clock) {
+            return Err(Errno::EINVAL);
+        }
+        if !res.is_null() {
+            let freq: u64;
+            unsafe { asm!("mrs {}, cntfrq_el0", out(reg) freq, options(nomem, nostack)) };
+            res.write(ctx, [0, 1_000_000_000u64.div_ceil(freq)])?;
+        }
+        Ok(0)
+    }
+}

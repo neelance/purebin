@@ -118,7 +118,7 @@ impl ProgramState {
             }
             addr_of_mut!((*s).permissive).write(false);
             addr_of_mut!((*s).stack_size).write(8 << 20);
-            addr_of_mut!((*s).process).write(ProcessInfo { load_bias: 0, entry: 0, image_end: 0, stack_bottom: 0, brk: 0, mmap_next: 0 });
+            addr_of_mut!((*s).process).write(ProcessInfo { load_bias: 0, entry: 0, image_end: 0, stack_bottom: 0, brk_end: 0, brk: 0, mmap_next: 0 });
             addr_of_mut!((*s).index).write(0);
             addr_of_mut!((*s).pid).write(0);
             addr_of_mut!((*s).space).write(0);
@@ -139,7 +139,7 @@ impl ProgramState {
             failed_errnos: [0; nr::MAX + 1],
             permissive: false,
             stack_size: 8 << 20,
-            process: ProcessInfo { load_bias: 0, entry: 0, image_end: 0, stack_bottom: 0, brk: 0, mmap_next: 0 },
+            process: ProcessInfo { load_bias: 0, entry: 0, image_end: 0, stack_bottom: 0, brk_end: 0, brk: 0, mmap_next: 0 },
             index: 0,
             pid: 0,
             space: 0,

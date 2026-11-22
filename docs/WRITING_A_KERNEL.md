@@ -290,6 +290,13 @@ Typical sets (see `programs/*/src/main.rs`):
   `FUTEX`, `EXIT` (→ `sys::thread::exit_thread`), `GETTID`,
   `RT_SIGACTION`, `RT_SIGPROCMASK`, and `MPROTECT`/`MADVISE` (stack guard
   pages; both `sys::ignore`) (see `programs/cpp-threads`).
+- **Node.js (glibc, `--jitless`):** the glibc threads set plus clocks
+  (`CLOCK_GETTIME`, `CLOCK_GETRES`, `GETTIMEOFDAY`), identity (`CAPGET` →
+  `sys::process::capget_none`, `GET[E]UID`/`GET[E]GID`, `GETPID`,
+  `READLINKAT` for `/proc/self/exe`, `GETCWD`, `UNAME`, `SYSINFO`), libuv's
+  event loop (`EPOLL_*`, `EVENTFD2`, `PIPE2` → `pipes.pipe2()`,
+  `IO_URING_SETUP` → `sys::unavailable`), `PRCTL` (`sys::ignore`), `FCNTL`,
+  `IOCTL`, `WRITE` (see `programs/node`).
 - **Reading files (musl stdio):** `OPENAT`, `READ`, `READV`, `LSEEK`, `CLOSE`.
 - **Writing files (musl):** `OPENAT`, `WRITE`, `READ`, `LSEEK`, `CLOSE`,
   plus what the program does to them: `PWRITE64`/`PREAD64`, `FTRUNCATE`,
@@ -372,6 +379,10 @@ If a handler would be useful to other programs, add it to the library:
   the pages the program writes. Use `include_aligned!` for shared
   libraries in a `ReadOnly` file system too: `mmap` maps them in place.
   (With plain `include_bytes!`, everything is copied, which also works.)
+- A binary too big to commit (Node: 150 MB) is downloaded instead:
+  `programs/<name>/user/fetch.sh` with pinned SHA-256s, and the file is in
+  `.gitignore`. `xtask test` skips a program whose embedded files are
+  missing and names the fetch script (see `programs/node`).
 - Keep the source and build script in `programs/<name>/user/`; data files
   the program reads go in `programs/<name>/files/`.
 - Don't stage anything in a new directory under `programs/` before

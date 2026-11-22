@@ -16,17 +16,24 @@
 //! read end when there is data or no writer, the write end when there is
 //! room or no reader.
 //!
+//! A program can make pipes itself with `pipe2` (`pipes.pipe2()`, from a
+//! [`Pipes`] bound to its descriptor table). With `O_NONBLOCK` (from
+//! `pipe2` or `fcntl(F_SETFL)`), a read of an empty pipe and a write to a
+//! full one fail with `EAGAIN` instead of blocking.
+//!
 //! Shortcuts: a blocking write that only partly fits returns a short count
 //! (Linux would block until it all fit; libc's stdio retries the rest
-//! anyway); `SIGPIPE` isn't delivered (writes just fail with `EPIPE`);
-//! `O_NONBLOCK` is ignored (reads and writes block).
+//! anyway); `SIGPIPE` isn't delivered (writes just fail with `EPIPE`).
 
+use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use core::cell::{Cell, RefCell};
 
-use crate::sys::fd::{EPOLLIN, EPOLLOUT, OpenFile, Stat, ready_key};
-use crate::syscall::{Ctx, Errno};
+use crate::args::UserPtr;
+use crate::handler;
+use crate::sys::fd::{EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, OpenFile, Stat, ready_key};
+use crate::syscall::{Ctx, Errno, HandlerFn};
 use crate::thread::OnWake;
 
 /// How many bytes a pipe holds before writers block (Linux's default).
@@ -58,14 +65,66 @@ impl Pipe {
 /// A new pipe: its read end and its write end. Put them in descriptor
 /// tables with [`Fds::set`](crate::sys::fd::Fds::set) (or `install`).
 pub fn new() -> (Rc<dyn OpenFile>, Rc<dyn OpenFile>) {
+    let (r, w) = ends(false);
+    (r, w)
+}
+
+fn ends(nonblock: bool) -> (Rc<ReadEnd>, Rc<WriteEnd>) {
     let mut stat = crate::sys::fd::anon_stat();
     stat.mode = S_IFIFO | 0o600;
     let pipe = Rc::new(Pipe { buf: RefCell::new(VecDeque::new()), readers: Cell::new(1), writers: Cell::new(1), stat });
-    (Rc::new(ReadEnd(pipe.clone())), Rc::new(WriteEnd(pipe)))
+    (Rc::new(ReadEnd(pipe.clone(), Cell::new(nonblock))), Rc::new(WriteEnd(pipe, Cell::new(nonblock))))
 }
 
-struct ReadEnd(Rc<Pipe>);
-struct WriteEnd(Rc<Pipe>);
+/// The `pipe2` syscall, putting new pipes into a program's descriptor table.
+pub struct Pipes {
+    fds: &'static Fds,
+}
+
+impl Pipes {
+    /// Lives for the rest of the run.
+    pub fn new(fds: &'static Fds) -> &'static Pipes {
+        Box::leak(Box::new(Pipes { fds }))
+    }
+
+    /// The bound `pipe2` handler (see [`handlers::pipe2`]).
+    pub fn pipe2(&'static self) -> impl HandlerFn {
+        move |ctx, args| handlers::pipe2(self, ctx, args)
+    }
+}
+
+/// The handlers behind [`Pipes`]' methods.
+pub mod handlers {
+    use super::*;
+
+    handler! {
+        /// `pipe2(fds, flags)`: a new pipe; its read end's descriptor goes to
+        /// `fds[0]`, the write end's to `fds[1]`. Flags: `O_CLOEXEC`,
+        /// `O_NONBLOCK`; others (`O_DIRECT`) are UNSUPPORTED.
+        pub fn pipe2(this: &Pipes, ctx, out: UserPtr<[i32; 2]>, flags: u32) -> SysResult {
+            if flags & !(O_CLOEXEC | O_NONBLOCK) != 0 {
+                return Err(ctx.unsupported(Errno::EINVAL, format_args!("pipe2 flags {flags:#o}")));
+            }
+            let (r, w) = ends(flags & O_NONBLOCK != 0);
+            let cloexec = flags & O_CLOEXEC != 0;
+            let rfd = this.fds.install(r, cloexec)?;
+            let wfd = match this.fds.install(w, cloexec) {
+                Ok(fd) => fd,
+                Err(e) => {
+                    let _ = this.fds.remove(rfd);
+                    return Err(e);
+                }
+            };
+            out.write(ctx, [rfd as i32, wfd as i32])?;
+            Ok(0)
+        }
+    }
+}
+
+/// The read end; the flag is `O_NONBLOCK`.
+struct ReadEnd(Rc<Pipe>, Cell<bool>);
+/// The write end; the flag is `O_NONBLOCK`.
+struct WriteEnd(Rc<Pipe>, Cell<bool>);
 
 impl Drop for ReadEnd {
     fn drop(&mut self) {
@@ -89,6 +148,9 @@ impl OpenFile for ReadEnd {
             if p.writers.get() == 0 || out.is_empty() {
                 return Ok(0); // end of file
             }
+            if self.1.get() {
+                return Err(Errno::EAGAIN);
+            }
             drop(buf);
             ctx.block(p.key(), None, OnWake::Restart);
             return Ok(0);
@@ -107,7 +169,11 @@ impl OpenFile for ReadEnd {
     }
 
     fn status_flags(&self) -> u32 {
-        0 // O_RDONLY
+        if self.1.get() { O_NONBLOCK } else { 0 } // O_RDONLY
+    }
+
+    fn set_status_flags(&self, flags: u32) {
+        self.1.set(flags & O_NONBLOCK != 0);
     }
 
     fn readiness(&self) -> Option<u32> {
@@ -125,6 +191,9 @@ impl OpenFile for WriteEnd {
         let mut buf = p.buf.borrow_mut();
         let room = CAPACITY - buf.len();
         if room == 0 && !data.is_empty() {
+            if self.1.get() {
+                return Err(Errno::EAGAIN);
+            }
             drop(buf);
             ctx.block(p.key(), None, OnWake::Restart);
             return Ok(0);
@@ -141,7 +210,11 @@ impl OpenFile for WriteEnd {
     }
 
     fn status_flags(&self) -> u32 {
-        1 // O_WRONLY
+        1 | if self.1.get() { O_NONBLOCK } else { 0 } // O_WRONLY
+    }
+
+    fn set_status_flags(&self, flags: u32) {
+        self.1.set(flags & O_NONBLOCK != 0);
     }
 
     fn readiness(&self) -> Option<u32> {

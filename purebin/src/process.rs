@@ -52,6 +52,10 @@ pub struct ProcessInfo {
     pub image_end: usize,
     /// Lowest mapped stack address.
     pub stack_bottom: usize,
+    /// How far the program break may grow (exclusive): `image_end` plus
+    /// [`BRK_MAX`](crate::sys::mem::BRK_MAX), or less if the kernel's
+    /// device or RAM region comes first.
+    pub brk_end: usize,
     /// Current program break (starts at `image_end`).
     pub brk: usize,
     /// Next address for an anonymous `mmap` without `MAP_FIXED`.
@@ -246,13 +250,22 @@ fn load_program(p: &'static crate::Program) -> TrapFrame {
     let stack_bottom = STACK_TOP - align_up(stack_size, PAGE_SIZE);
     assert!(mmu::reserve_lazy(stack_bottom, STACK_TOP), "stack doesn't fit in the address space");
     // The program break's whole range, likewise (`brk` only moves a marker).
-    assert!(mmu::reserve_lazy(image_end, image_end + crate::sys::mem::BRK_MAX), "brk range doesn't fit in the address space");
+    // It stops short of the kernel's regions (a big image ends close to the
+    // device region at 128 MiB); malloc then uses mmap.
+    let mut brk_end = image_end + crate::sys::mem::BRK_MAX;
+    for r in [mmu::DEVICE_REGION, mmu::KERNEL_REGION] {
+        if image_end <= r.start && brk_end > r.start {
+            brk_end = r.start;
+        }
+    }
+    assert!(image_end == brk_end || mmu::reserve_lazy(image_end, brk_end), "brk range doesn't fit in the address space");
 
     let info = ProcessInfo {
         load_bias: bias,
         entry,
         image_end,
         stack_bottom,
+        brk_end,
         brk: image_end,
         mmap_next: crate::sys::mem::MMAP_BASE,
     };

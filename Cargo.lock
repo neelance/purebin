@@ -108,6 +108,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "node"
+version = "0.1.0"
+dependencies = [
+ "purebin",
+]
+
+[[package]]
 name = "pipeline"
 version = "0.1.0"
 dependencies = [

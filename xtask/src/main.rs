@@ -114,6 +114,9 @@ fn traced_syscall(line: &str) -> Option<&str> {
 }
 
 fn run(name: &str, release: bool, trace: bool, only: Option<Vec<String>>) -> ExitCode {
+    if let Some(why) = missing_inputs(name) {
+        return fail(&format!("{name}: {why}"));
+    }
     let kernel = match build(name, release, trace) {
         Ok(k) => k,
         Err(e) => return fail(&e),
@@ -375,8 +378,13 @@ fn test(names: &[&str], release: bool) -> ExitCode {
         names.iter().map(|s| s.to_string()).collect()
     };
 
-    let mut failed = 0;
+    let (mut failed, mut skipped) = (0, 0);
     for name in &names {
+        if let Some(why) = missing_inputs(name) {
+            skipped += 1;
+            println!("SKIP {name}: {why}");
+            continue;
+        }
         match test_one(name, release) {
             Ok(()) => println!("PASS {name}"),
             Err(e) => {
@@ -385,8 +393,38 @@ fn test(names: &[&str], release: bool) -> ExitCode {
             }
         }
     }
-    println!("{} passed, {failed} failed", names.len() - failed);
+    let passed = names.len() - failed - skipped;
+    if skipped > 0 {
+        println!("{passed} passed, {failed} failed, {skipped} skipped");
+    } else {
+        println!("{passed} passed, {failed} failed");
+    }
     if failed == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+/// Files the kernel embeds (`include_bytes!`/`include_aligned!` in
+/// `src/main.rs`) that aren't there, e.g. a big binary that isn't committed
+/// and comes from `user/fetch.sh`: a reason to skip the test, with a hint.
+fn missing_inputs(name: &str) -> Option<String> {
+    let dir = root().join("programs").join(name);
+    let src = std::fs::read_to_string(dir.join("src/main.rs")).ok()?;
+    let mut missing = Vec::new();
+    for marker in ["include_bytes!(\"", "include_aligned!(\""] {
+        for (i, _) in src.match_indices(marker) {
+            let rest = &src[i + marker.len()..];
+            let Some(end) = rest.find('"') else { continue };
+            let path = &rest[..end];
+            if !dir.join("src").join(path).exists() {
+                missing.push(path.trim_start_matches("../").to_string());
+            }
+        }
+    }
+    if missing.is_empty() {
+        return None;
+    }
+    let fetch = dir.join("user/fetch.sh");
+    let hint = if fetch.exists() { format!(" (run programs/{name}/user/fetch.sh)") } else { String::new() };
+    Some(format!("missing {}{hint}", missing.join(", ")))
 }
 
 fn test_one(name: &str, release: bool) -> Result<(), String> {

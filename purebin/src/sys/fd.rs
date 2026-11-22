@@ -75,8 +75,10 @@ pub trait OpenFile: core::any::Any {
     fn stat(&self) -> Stat;
     /// The access mode ([`O_ACCMODE`]) plus `O_APPEND`/`O_NONBLOCK`, for `F_GETFL`.
     fn status_flags(&self) -> u32;
-    /// `F_SETFL` with or without `O_APPEND`. Default: ignored.
-    fn set_append(&self, _append: bool) {}
+    /// `F_SETFL`: the new status flags (`O_APPEND`, `O_NONBLOCK`; the access
+    /// mode and creation flags are already masked out). Each kind of file
+    /// keeps the ones it supports. Default: ignored.
+    fn set_status_flags(&self, _flags: u32) {}
     fn truncate(&self, _ctx: &mut Ctx, _len: usize) -> Result<(), Errno> {
         Err(Errno::EINVAL)
     }
@@ -457,9 +459,10 @@ pub mod handlers {
         /// - `F_GETFD`/`F_SETFD`: the close-on-exec flag (kept, but there is
         ///   no `exec`).
         /// - `F_GETFL`: the access mode plus `O_APPEND`/`O_NONBLOCK`.
-        /// - `F_SETFL`: turns `O_APPEND` on or off for files; `O_NONBLOCK` is
-        ///   accepted and ignored (nothing here blocks on I/O). As on Linux,
-        ///   the access mode and creation flags in `arg` are ignored.
+        /// - `F_SETFL`: turns `O_APPEND` on or off for files and `O_NONBLOCK`
+        ///   for pipes (elsewhere it is accepted and changes nothing: files
+        ///   never block). As on Linux, the access mode and creation flags in
+        ///   `arg` are ignored.
         ///   `O_ASYNC` and `O_DIRECT` are UNSUPPORTED.
         /// - Locks (`F_SETLK`, `F_SETLKW`, OFD locks): always granted;
         ///   `F_GETLK` reports the region unlocked. Shortcut: no other process
@@ -503,7 +506,7 @@ pub mod handlers {
                     if arg & (O_ASYNC | O_DIRECT) != 0 {
                         return Err(ctx.unsupported(Errno::EINVAL, format_args!("F_SETFL flags {:#o}", arg & (O_ASYNC | O_DIRECT))));
                     }
-                    e.file.set_append(arg & O_APPEND as u64 != 0);
+                    e.file.set_status_flags(arg as u32 & (O_APPEND | O_NONBLOCK));
                     Ok(0)
                 }
                 F_GETFL => Ok(e.file.status_flags() as u64),

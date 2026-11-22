@@ -109,3 +109,54 @@ handler! {
         Ok(0)
     }
 }
+
+handler! {
+    /// `capget(header, data)`: the program has no capabilities (all three
+    /// sets empty), like an ordinary user's process; Node then trusts its
+    /// environment variables. `data` (two 12-byte entries for the 64-bit
+    /// header versions) may be NULL to just probe the header.
+    pub fn capget_none(ctx, _header: UserPtr<[u32; 2]>, data: UserPtr<[u32; 6]>) -> SysResult {
+        if !data.is_null() {
+            data.write(ctx, [0; 6])?;
+        }
+        Ok(0)
+    }
+}
+
+/// `struct sysinfo` on 64-bit Linux (112 bytes).
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub struct SysInfo {
+    pub uptime: i64,
+    pub loads: [u64; 3],
+    pub totalram: u64,
+    pub freeram: u64,
+    pub sharedram: u64,
+    pub bufferram: u64,
+    pub totalswap: u64,
+    pub freeswap: u64,
+    pub procs: u16,
+    pub pad: [u16; 3],
+    pub totalhigh: u64,
+    pub freehigh: u64,
+    pub mem_unit: u32,
+    pub reserved: [u32; 1],
+}
+const _: () = assert!(core::mem::size_of::<SysInfo>() == 112);
+
+handler! {
+    /// `sysinfo(info)`: uptime since boot, the kernel's RAM (total and free,
+    /// in bytes), no swap, load 0, and the number of threads as `procs`.
+    pub fn sysinfo(ctx, info: UserPtr<SysInfo>) -> SysResult {
+        let s = SysInfo {
+            uptime: (crate::sys::time::uptime_ns() / 1_000_000_000) as i64,
+            totalram: crate::mmu::RAM_SIZE as u64,
+            freeram: crate::mmu::free_memory() as u64,
+            procs: crate::thread::count() as u16,
+            mem_unit: 1,
+            ..SysInfo::default()
+        };
+        info.write(ctx, s)?;
+        Ok(0)
+    }
+}

@@ -36,6 +36,17 @@ handler! {
     }
 }
 
+handler! {
+    /// Fails with `ENOSYS`, as a Linux kernel without the feature would
+    /// (built without it, or too old). For syscalls programs probe and work
+    /// without, e.g. `io_uring_setup` (libuv then uses epoll and threads).
+    /// Unlike an unregistered syscall, this doesn't stop the kernel, and the
+    /// registration documents the choice.
+    pub fn unavailable(_ctx) -> SysResult {
+        Err(crate::Errno::ENOSYS)
+    }
+}
+
 /// A ready-made handler: which syscall it answers, its path (what to write
 /// in `p.syscall`), and its shortcut in one line.
 ///
@@ -76,6 +87,7 @@ macro_rules! b {
 const FDS: &str = "let fds = sys::fd::Fds::new();";
 const FILES: &str = "let files = sys::fs::Files::new(fds, root);  // root: sys::fs::Ram::new()";
 const POLL: &str = "let poll = sys::poll::Poll::new(fds);";
+const PIPES: &str = "let pipes = sys::pipe::Pipes::new(fds);";
 
 /// Every ready-made handler, with its shortcut. This is the list to read when
 /// planning a kernel; stop reports suggest from it. Add new handlers here.
@@ -126,6 +138,8 @@ pub const ALL: &[Ready] = &[
     r!(nr::MUNMAP, ignore, "does nothing: memory is never freed or reused"),
     r!(nr::MPROTECT, ignore, "does nothing: all pages stay read/write/execute"),
     r!(nr::MADVISE, ignore, "does nothing"),
+    r!(nr::IO_URING_SETUP, unavailable, "ENOSYS: no io_uring (libuv falls back to epoll and its thread pool)"),
+    r!(nr::PRCTL, ignore, "does nothing: thread names (PR_SET_NAME), mapping names (PR_SET_VMA), ... aren't kept"),
     // Process and threads.
     r!(nr::EXIT, thread::exit_thread, "ends the calling thread; the last one ends the program"),
     r!(nr::EXIT_GROUP, process::exit, "ends the program; the kernel exits once all programs have (with the last one's status)"),
@@ -137,6 +151,8 @@ pub const ALL: &[Ready] = &[
     r!(nr::GETEGID, process::getuid_root, "returns 0 (root)"),
     r!(nr::UNAME, process::uname, "Linux purebin 6.1.0-purebin #1 aarch64"),
     r!(nr::PRLIMIT64, process::prlimit64, "unlimited except RLIMIT_NOFILE (fd table size) and RLIMIT_STACK; setting does nothing"),
+    r!(nr::CAPGET, process::capget_none, "no capabilities (all sets empty), like an ordinary user's process"),
+    r!(nr::SYSINFO, process::sysinfo, "the kernel's RAM (1 GiB total, actual free), uptime, no swap, load 0"),
     r!(nr::SET_TID_ADDRESS, process::set_tid_address, "returns the thread id; the address is cleared and woken at thread exit"),
     r!(nr::SCHED_GETAFFINITY, process::sched_getaffinity_one_cpu, "one CPU"),
     r!(nr::CLONE, thread::clone, "threads only (CLONE_VM | CLONE_THREAD), no fork; cooperative, one CPU"),
@@ -149,6 +165,7 @@ pub const ALL: &[Ready] = &[
     r!(nr::TGKILL, thread::tgkill_drop_sigurg, "drops SIGURG (Go's preemption request); other signals UNSUPPORTED"),
     r!(nr::TKILL, thread::tgkill_drop_sigurg, "drops SIGURG (Go's preemption request); other signals UNSUPPORTED"),
     // Waiting for events.
+    b!(nr::PIPE2, pipes.pipe2(), pipe::Pipes, PIPES, "O_CLOEXEC, O_NONBLOCK; 64 KiB; a partial blocking write returns a short count"),
     b!(nr::EVENTFD2, poll.eventfd2(), poll::Poll, POLL, "non-blocking eventfds only; EFD_SEMAPHORE UNSUPPORTED"),
     b!(nr::EPOLL_CREATE1, poll.epoll_create1(), poll::Poll, POLL, ""),
     b!(nr::EPOLL_CTL, poll.epoll_ctl(), poll::Poll, POLL, "regular files → EPERM (as Linux); EPOLLET/EPOLLONESHOT act level-triggered"),
@@ -158,6 +175,8 @@ pub const ALL: &[Ready] = &[
     r!(nr::RT_SIGPROCMASK, signal::rt_sigprocmask_ignore, "accepted; signals are never delivered"),
     r!(nr::SIGALTSTACK, signal::sigaltstack_ignore, "accepted; signals are never delivered"),
     r!(nr::CLOCK_GETTIME, time::clock_gettime, "wall clock starts at 2026-01-01 at boot"),
+    r!(nr::GETTIMEOFDAY, time::gettimeofday, "wall clock as CLOCK_REALTIME (starts at 2026-01-01 at boot); time zone UTC"),
+    r!(nr::CLOCK_GETRES, time::clock_getres, "one hardware counter tick, for every clock"),
     r!(nr::GETRANDOM, random::getrandom_deterministic, "same bytes every run"),
 ];
 

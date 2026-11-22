@@ -618,8 +618,8 @@ impl OpenFile for RamFile {
         mode | if a.append { O_APPEND } else { 0 }
     }
 
-    fn set_append(&self, append: bool) {
-        self.access.set(Access { append, ..self.access.get() });
+    fn set_status_flags(&self, flags: u32) {
+        self.access.set(Access { append: flags & O_APPEND != 0, ..self.access.get() });
     }
 
     fn truncate(&self, ctx: &mut Ctx, len: usize) -> Result<(), Errno> {

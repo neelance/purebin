@@ -203,10 +203,17 @@ impl Table {
 /// path like `std::sys::pal::unix::stack_overflow::imp::make_handler`.
 /// Generic arguments are flattened into the path; other names pass through.
 pub fn demangle(name: &str) -> String {
+    // Legacy Rust names are `_ZN...17h<16 hex digits>E`; other `_ZN` names
+    // are C++ (Itanium mangling), which this doesn't decode: shown as is.
+    fn rust_legacy(b: &str) -> Option<&str> {
+        let b = b.strip_suffix('E')?;
+        let hash = b.get(b.len().checked_sub(19)?..)?;
+        (hash.starts_with("17h") && hash[3..].bytes().all(|c| c.is_ascii_hexdigit())).then_some(b)
+    }
     let (body, v0) = if let Some(b) = name.strip_prefix("_R") {
         (b, true)
-    } else if let Some(b) = name.strip_prefix("_ZN") {
-        (b.strip_suffix('E').unwrap_or(b), false)
+    } else if let Some(b) = name.strip_prefix("_ZN").and_then(rust_legacy) {
+        (b, false)
     } else {
         return name.to_string();
     };
@@ -231,7 +238,7 @@ pub fn demangle(name: &str) -> String {
             if v0 && i < bytes.len() && bytes[i] == b'_' {
                 i += 1; // separator before identifiers starting with a digit or '_'
             }
-            if n == 0 || i + n > bytes.len() {
+            if n == 0 || i.checked_add(n).is_none_or(|end| end > bytes.len()) {
                 break;
             }
             parts.push(&body[i..i + n]);
