@@ -94,7 +94,7 @@ handler! {
             return Err(Errno::EINVAL);
         }
         if !old.is_null() {
-            let n = crate::fs::MAX_FDS as u64;
+            let n = crate::sys::fd::MAX_FDS as u64;
             let stack = (crate::process::STACK_TOP - ctx.process().stack_bottom) as u64;
             let limit = match resource {
                 RLIMIT_NOFILE => [n, n],

@@ -2,6 +2,7 @@
 # it registers only `write` and `exit_group`, so no other subsystem may be
 # linked in. See docs/SUBSYSTEMS.md. Once the file system and the fd table
 # leave `Kernel`, `purebin::fs::` joins this list.
+purebin::sys::fd::
 purebin::sys::fs::
 purebin::sys::poll::
 purebin::sys::mem::

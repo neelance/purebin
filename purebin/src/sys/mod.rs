@@ -1,15 +1,21 @@
 //! Ready-made syscall handlers: plain functions you register one by one.
 //!
 //! ```ignore
-//! k.syscall(nr::WRITE, sys::io::write);
+//! k.syscall(nr::WRITE, sys::console::write);
 //! k.syscall(nr::MUNMAP, sys::ignore); // shortcut visible at the call site
 //! ```
+//!
+//! Handlers that need state belong to a subsystem instance and are bound to
+//! it: `let fds = sys::fd::Fds::new();` then `k.syscall(nr::READ, fds.read())`
+//! (see [`fd`], [`fs`], [`poll`]). A kernel only contains the subsystems it
+//! creates.
 //!
 //! Each handler documents its shortcuts. When one doesn't fit your program,
 //! replace the function on that line with your own (a `fn` or a closure).
 
+pub mod console;
+pub mod fd;
 pub mod fs;
-pub mod io;
 pub mod mem;
 pub mod poll;
 pub mod process;
@@ -36,7 +42,11 @@ handler! {
 /// handler (and what it uses) into every kernel, whether registered or not.
 pub struct Ready {
     pub nr: usize,
+    /// What to write in `k.syscall`, e.g. `sys::console::write` or `fds.read()`.
     pub path: &'static str,
+    /// For a bound handler, the line that creates its subsystem instance
+    /// (e.g. `let fds = sys::fd::Fds::new();`); empty otherwise.
+    pub needs: &'static str,
     /// What it does and which shortcut it takes; printed in stop reports and
     /// the syscall summary. Details are in the handler's doc comment.
     pub note: &'static str,
@@ -48,49 +58,69 @@ pub struct Ready {
 macro_rules! r {
     ($nr:expr, $($path:ident)::+, $note:expr) => {{
         const _: Handler = $($path)::+;
-        Ready { nr: $nr, path: concat!("sys", $("::", stringify!($path)),+), note: $note }
+        Ready { nr: $nr, path: concat!("sys", $("::", stringify!($path)),+), needs: "", note: $note }
     }};
 }
+
+/// `b!(nr::READ, fds.read(), fd::Fds, FDS, "note")`: an entry for a handler
+/// bound to a subsystem instance; `FDS` is the line that creates it. The
+/// compiler checks the method exists.
+macro_rules! b {
+    ($nr:expr, $var:ident . $method:ident (), $($ty:ident)::+, $needs:expr, $note:expr) => {{
+        const _: () = { let _ = $($ty)::+::$method; };
+        Ready { nr: $nr, path: concat!(stringify!($var), ".", stringify!($method), "()"), needs: $needs, note: $note }
+    }};
+}
+
+const FDS: &str = "let fds = sys::fd::Fds::new();";
+const FILES: &str = "let files = sys::fs::Files::new(fds);";
+const POLL: &str = "let poll = sys::poll::Poll::new(fds);";
 
 /// Every ready-made handler, with its shortcut. This is the list to read when
 /// planning a kernel; stop reports suggest from it. Add new handlers here.
 #[rustfmt::skip]
 pub const ALL: &[Ready] = &[
-    // Reading and writing.
-    r!(nr::WRITE, io::write, "fd 1 → stdout, fd 2 → stderr, or a file opened for writing"),
-    r!(nr::WRITEV, io::writev, "like write; a bad later buffer gives a short count"),
-    r!(nr::READ, io::read, "stdin (k.stdin, empty by default) and files"),
-    r!(nr::READV, io::readv, "like read; a bad later buffer gives a short count"),
-    r!(nr::PREAD64, io::pread64, "files at an offset"),
-    r!(nr::PWRITE64, io::pwrite64, "files at an offset; on an O_APPEND fd appends (as Linux)"),
-    r!(nr::LSEEK, io::lseek, "stdin and files; stdout/stderr ESPIPE"),
-    r!(nr::CLOSE, io::close, ""),
-    r!(nr::FCNTL, io::fcntl, "close-on-exec reads as set, locks always granted, F_SETFL toggles O_APPEND; F_DUPFD etc. UNSUPPORTED"),
-    r!(nr::IOCTL, io::ioctl_not_a_tty, "every ioctl fails with ENOTTY (nothing is a terminal)"),
-    r!(nr::PPOLL, io::ppoll_none_ready, "every fd valid, none ready, never blocks"),
+    // The console without a descriptor table (programs that only print).
+    r!(nr::WRITE, console::write, "fd 1 → stdout, fd 2 → stderr, others EBADF; no fd table"),
+    r!(nr::WRITEV, console::writev, "fd 1 → stdout, fd 2 → stderr, others EBADF; no fd table"),
+    r!(nr::IOCTL, console::ioctl_not_a_tty, "every ioctl fails with ENOTTY (nothing is a terminal)"),
+    r!(nr::PPOLL, console::ppoll_none_ready, "every fd valid, none ready, never blocks"),
+    // File descriptors (stdin, stdout, stderr, files, eventfds, ...).
+    b!(nr::WRITE, fds.write(), fd::Fds, FDS, "stdout, stderr, files opened for writing, eventfds"),
+    b!(nr::WRITEV, fds.writev(), fd::Fds, FDS, "like write; a bad later buffer gives a short count"),
+    b!(nr::READ, fds.read(), fd::Fds, FDS, "stdin (fds.stdin, empty by default), files, eventfds"),
+    b!(nr::READV, fds.readv(), fd::Fds, FDS, "like read; a bad later buffer gives a short count"),
+    b!(nr::PREAD64, fds.pread64(), fd::Fds, FDS, "files at an offset"),
+    b!(nr::PWRITE64, fds.pwrite64(), fd::Fds, FDS, "files at an offset; on an O_APPEND fd appends (as Linux)"),
+    b!(nr::LSEEK, fds.lseek(), fd::Fds, FDS, "stdin and files; others ESPIPE"),
+    b!(nr::CLOSE, fds.close(), fd::Fds, FDS, ""),
+    b!(nr::DUP, fds.dup(), fd::Fds, FDS, "shares the open file and its offset"),
+    b!(nr::DUP3, fds.dup3(), fd::Fds, FDS, "dup2 on AArch64; closes the target silently"),
+    b!(nr::FCNTL, fds.fcntl(), fd::Fds, FDS, "F_DUPFD, close-on-exec kept, locks always granted, F_SETFL toggles O_APPEND"),
+    b!(nr::FSTAT, fds.fstat(), fd::Fds, FDS, "files 0644, directories 0755, owned by root; stdio a tty"),
+    b!(nr::FTRUNCATE, fds.ftruncate(), fd::Fds, FDS, ""),
+    b!(nr::GETDENTS64, fds.getdents64(), fd::Fds, FDS, "lists ., .. and entries in creation order"),
+    b!(nr::FSYNC, fds.fsync(), fd::Fds, FDS, "nothing to flush (files are in RAM)"),
+    b!(nr::FDATASYNC, fds.fsync(), fd::Fds, FDS, "nothing to flush (files are in RAM)"),
+    b!(nr::FCHOWN, fds.fchown_fchmod_ignore(), fd::Fds, FDS, "does nothing (all files root's, 0644)"),
+    b!(nr::FCHMOD, fds.fchown_fchmod_ignore(), fd::Fds, FDS, "does nothing (all files root's, 0644)"),
+    b!(nr::MMAP, fds.mmap(), fd::Fds, FDS, "anonymous memory and files (copied in, private); address hints ignored"),
     // Files by path (in-memory files and directories).
-    r!(nr::OPENAT, fs::openat, "read/write, O_CREAT/O_EXCL/O_TRUNC/O_APPEND; directories read-only; O_CREAT makes missing parent dirs"),
-    r!(nr::FSTAT, fs::fstat, "files 0644, directories 0755, owned by root"),
-    r!(nr::NEWFSTATAT, fs::newfstatat, "files 0644, directories 0755, owned by root; AT_EMPTY_PATH works"),
-    r!(nr::FTRUNCATE, fs::ftruncate, ""),
-    r!(nr::TRUNCATE, fs::truncate, ""),
-    r!(nr::UNLINKAT, fs::unlinkat, "unlinked files live on while open; AT_REMOVEDIR removes empty directories"),
-    r!(nr::MKDIRAT, fs::mkdirat, "makes missing parent dirs too (Linux: ENOENT); mode ignored (0755)"),
-    r!(nr::GETDENTS64, fs::getdents64, "lists ., .. and entries in creation order"),
-    r!(nr::RENAMEAT, fs::renameat, "replaces the target; directories UNSUPPORTED"),
-    r!(nr::RENAMEAT2, fs::renameat, "replaces the target; RENAME_NOREPLACE honored, RENAME_EXCHANGE and directories UNSUPPORTED"),
-    r!(nr::FSYNC, fs::fsync, "nothing to flush (files are in RAM)"),
-    r!(nr::FDATASYNC, fs::fsync, "nothing to flush (files are in RAM)"),
-    r!(nr::FCHOWN, fs::fchown_fchmod_ignore, "does nothing (all files root's, 0644)"),
-    r!(nr::FCHMOD, fs::fchown_fchmod_ignore, "does nothing (all files root's, 0644)"),
-    r!(nr::FCHOWNAT, fs::fchownat_fchmodat_ignore, "does nothing (all files root's, 0644)"),
-    r!(nr::FCHMODAT, fs::fchownat_fchmodat_ignore, "does nothing (all files root's, 0644)"),
-    r!(nr::FACCESSAT, fs::faccessat, "existing files readable and writable; exec → EACCES"),
-    r!(nr::FACCESSAT2, fs::faccessat, "existing files readable and writable; exec → EACCES"),
+    b!(nr::OPENAT, files.openat(), fs::Files, FILES, "read/write, O_CREAT/O_EXCL/O_TRUNC/O_APPEND; directories read-only; O_CREAT makes missing parent dirs"),
+    b!(nr::NEWFSTATAT, files.newfstatat(), fs::Files, FILES, "files 0644, directories 0755, owned by root; AT_EMPTY_PATH works"),
+    b!(nr::TRUNCATE, files.truncate(), fs::Files, FILES, ""),
+    b!(nr::UNLINKAT, files.unlinkat(), fs::Files, FILES, "unlinked files live on while open; AT_REMOVEDIR removes empty directories"),
+    b!(nr::MKDIRAT, files.mkdirat(), fs::Files, FILES, "makes missing parent dirs too (Linux: ENOENT); mode ignored (0755)"),
+    b!(nr::RENAMEAT, files.renameat(), fs::Files, FILES, "replaces the target; directories UNSUPPORTED"),
+    b!(nr::RENAMEAT2, files.renameat(), fs::Files, FILES, "replaces the target; RENAME_NOREPLACE honored, RENAME_EXCHANGE and directories UNSUPPORTED"),
+    b!(nr::FCHOWNAT, files.fchownat_fchmodat_ignore(), fs::Files, FILES, "does nothing (all files root's, 0644)"),
+    b!(nr::FCHMODAT, files.fchownat_fchmodat_ignore(), fs::Files, FILES, "does nothing (all files root's, 0644)"),
+    b!(nr::FACCESSAT, files.faccessat(), fs::Files, FILES, "existing files readable and writable; exec → EACCES"),
+    b!(nr::FACCESSAT2, files.faccessat(), fs::Files, FILES, "existing files readable and writable; exec → EACCES"),
     r!(nr::GETCWD, fs::getcwd, "always /"),
     // Memory (demand-zero, never freed).
     r!(nr::BRK, mem::brk, "grows up to 64 MiB past the image; shrinking zeroes the released pages"),
-    r!(nr::MMAP, mem::mmap, "demand-zero; files are copied in (private); address hints ignored; MAP_FIXED_NOREPLACE → EEXIST if in use"),
+    r!(nr::MMAP, mem::mmap, "anonymous only (files: fds.mmap()); address hints ignored; MAP_FIXED_NOREPLACE → EEXIST if in use"),
     r!(nr::MREMAP, mem::mremap_copy, "grow = new region + copy (old one kept); shrink = same address"),
     r!(nr::MUNMAP, ignore, "does nothing: memory is never freed or reused"),
     r!(nr::MPROTECT, ignore, "does nothing: all pages stay read/write/execute"),
@@ -117,10 +147,10 @@ pub const ALL: &[Ready] = &[
     r!(nr::TGKILL, thread::tgkill_drop_sigurg, "drops SIGURG (Go's preemption request); other signals UNSUPPORTED"),
     r!(nr::TKILL, thread::tgkill_drop_sigurg, "drops SIGURG (Go's preemption request); other signals UNSUPPORTED"),
     // Waiting for events.
-    r!(nr::EVENTFD2, poll::eventfd2, "non-blocking eventfds only; EFD_SEMAPHORE UNSUPPORTED"),
-    r!(nr::EPOLL_CREATE1, poll::epoll_create1, "at most 8 instances"),
-    r!(nr::EPOLL_CTL, poll::epoll_ctl, "regular files → EPERM (as Linux); EPOLLET/EPOLLONESHOT act level-triggered"),
-    r!(nr::EPOLL_PWAIT, poll::epoll_pwait, "sleeps until an eventfd write or the timeout"),
+    b!(nr::EVENTFD2, poll.eventfd2(), poll::Poll, POLL, "non-blocking eventfds only; EFD_SEMAPHORE UNSUPPORTED"),
+    b!(nr::EPOLL_CREATE1, poll.epoll_create1(), poll::Poll, POLL, ""),
+    b!(nr::EPOLL_CTL, poll.epoll_ctl(), poll::Poll, POLL, "regular files → EPERM (as Linux); EPOLLET/EPOLLONESHOT act level-triggered"),
+    b!(nr::EPOLL_PWAIT, poll.epoll_pwait(), poll::Poll, POLL, "sleeps until an eventfd write or the timeout"),
     // Signals, time, randomness.
     r!(nr::RT_SIGACTION, signal::rt_sigaction_ignore, "accepted; signals are never delivered"),
     r!(nr::RT_SIGPROCMASK, signal::rt_sigprocmask_ignore, "accepted; signals are never delivered"),
@@ -129,9 +159,10 @@ pub const ALL: &[Ready] = &[
     r!(nr::GETRANDOM, random::getrandom_deterministic, "same bytes every run"),
 ];
 
-/// The ready-made handler for syscall `nr`, if there is one.
-pub fn find(nr: usize) -> Option<&'static Ready> {
-    ALL.iter().find(|r| r.nr == nr)
+/// The ready-made handlers for syscall `nr` (several when a subsystem
+/// offers its own, e.g. `sys::console::write` and `fds.write()`).
+pub fn find(nr: usize) -> impl Iterator<Item = &'static Ready> {
+    ALL.iter().filter(move |r| r.nr == nr)
 }
 
 /// The shortcut note for ready-made handler `path` registered for syscall

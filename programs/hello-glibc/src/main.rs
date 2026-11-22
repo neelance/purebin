@@ -12,6 +12,10 @@ purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     k.program(include_bytes!("../bin/hello-glibc"), &["./hello-glibc", "one", "two words"]);
+
+    // File descriptors (stdin, stdout, stderr, open files) and files by path.
+    let fds = sys::fd::Fds::new();
+    let files = sys::fs::Files::new(fds);
     k.env(&["GREETING=hi there"]);
 
     // glibc's dynamic loader and the libraries the program needs, where
@@ -23,12 +27,12 @@ fn setup(k: &mut Kernel) {
 
     // The dynamic loader: open, read and map each library.
     k.syscall(nr::BRK, sys::mem::brk);
-    k.syscall(nr::MMAP, sys::mem::mmap);
-    k.syscall(nr::OPENAT, sys::fs::openat);
-    k.syscall(nr::READ, sys::io::read);
-    k.syscall(nr::FSTAT, sys::fs::fstat);
-    k.syscall(nr::CLOSE, sys::io::close);
-    k.syscall(nr::FACCESSAT, sys::fs::faccessat);
+    k.syscall(nr::MMAP, fds.mmap()); // anonymous memory and file mappings
+    k.syscall(nr::OPENAT, files.openat());
+    k.syscall(nr::READ, fds.read());
+    k.syscall(nr::FSTAT, fds.fstat());
+    k.syscall(nr::CLOSE, fds.close());
+    k.syscall(nr::FACCESSAT, files.faccessat());
     // Shortcut: all pages stay read/write/execute.
     k.syscall(nr::MPROTECT, sys::ignore);
     // Shortcut: memory is never freed.
@@ -41,6 +45,6 @@ fn setup(k: &mut Kernel) {
     k.syscall(nr::PRLIMIT64, sys::process::prlimit64);
     k.syscall(nr::GETRANDOM, sys::random::getrandom_deterministic);
 
-    k.syscall(nr::WRITE, sys::io::write);
+    k.syscall(nr::WRITE, fds.write());
     k.syscall(nr::EXIT_GROUP, sys::process::exit);
 }

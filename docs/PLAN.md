@@ -74,7 +74,7 @@ Target shape of a program kernel:
 fn setup(k: &mut Kernel) {
     k.program(include_bytes!("../bin/hello"), &["hello"]);
     k.file("/data.txt", include_bytes!("../data.txt"));
-    k.syscall(nr::WRITE, sys::io::write);           // ready-made
+    k.syscall(nr::WRITE, sys::console::write);      // ready-made
     k.syscall(nr::MUNMAP, sys::ignore);             // shortcut, visible here
     // Shortcut: this program only asks for the terminal size.
     k.syscall(nr::IOCTL, |_ctx, _args| Ok(0));      // custom
@@ -203,3 +203,6 @@ fn setup(k: &mut Kernel) {
   and `expected_absent` lets `xtask test` check that a kernel doesn't link
   what it doesn't use (`programs/hello-asm`).
   Step 2 done: a kernel heap (`heap.rs`, tested by `programs/heap`).
+  Step 3 done: file descriptors are a subsystem (`sys::fd::Fds`, with
+  `dup`), files by path and eventfd/epoll are bound to it (`sys::fs::Files`,
+  `sys::poll::Poll`), and programs that only print use `sys::console`.

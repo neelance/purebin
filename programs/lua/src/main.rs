@@ -10,9 +10,13 @@ purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     k.program(include_bytes!("../bin/lua"), &["lua", "/main.lua", "/data/words.txt"]);
+
+    // File descriptors (stdin, stdout, stderr, open files) and files by path.
+    let fds = sys::fd::Fds::new();
+    let files = sys::fs::Files::new(fds);
     k.file("/main.lua", include_bytes!("../files/main.lua"));
     k.file("/data/words.txt", include_bytes!("../files/words.txt"));
-    k.stdin(b"hello from stdin\n");
+    fds.stdin(b"hello from stdin\n");
 
     // Startup (musl + Zig's malloc) and Lua's random seed (time of day).
     k.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
@@ -24,18 +28,18 @@ fn setup(k: &mut Kernel) {
     k.syscall(nr::MUNMAP, sys::ignore);
 
     // Files: the script, the data file, stdin.
-    k.syscall(nr::OPENAT, sys::fs::openat);
-    k.syscall(nr::READ, sys::io::read);
-    k.syscall(nr::READV, sys::io::readv);
-    k.syscall(nr::LSEEK, sys::io::lseek);
-    k.syscall(nr::CLOSE, sys::io::close);
+    k.syscall(nr::OPENAT, files.openat());
+    k.syscall(nr::READ, fds.read());
+    k.syscall(nr::READV, fds.readv());
+    k.syscall(nr::LSEEK, fds.lseek());
+    k.syscall(nr::CLOSE, fds.close());
 
     // lua.c installs a SIGINT handler while the script runs.
     k.syscall(nr::RT_SIGACTION, sys::signal::rt_sigaction_ignore);
     k.syscall(nr::RT_SIGPROCMASK, sys::signal::rt_sigprocmask_ignore);
 
     // Output.
-    k.syscall(nr::IOCTL, sys::io::ioctl_not_a_tty);
-    k.syscall(nr::WRITEV, sys::io::writev);
+    k.syscall(nr::IOCTL, sys::console::ioctl_not_a_tty);
+    k.syscall(nr::WRITEV, fds.writev());
     k.syscall(nr::EXIT_GROUP, sys::process::exit);
 }

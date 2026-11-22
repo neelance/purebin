@@ -10,6 +10,10 @@ purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     k.program(include_bytes!("../bin/files"), &["files", "/"]);
+
+    // File descriptors (stdin, stdout, stderr, open files) and files by path.
+    let fds = sys::fd::Fds::new();
+    let files = sys::fs::Files::new(fds);
     k.file("/data/in.txt", include_bytes!("../files/in.txt"));
     // Compared with expected_files/ by `cargo xtask test`.
     k.export("/data/in.txt");
@@ -23,21 +27,21 @@ fn setup(k: &mut Kernel) {
     k.syscall(nr::MUNMAP, sys::ignore);
 
     // Files: everything the program does to them.
-    k.syscall(nr::OPENAT, sys::fs::openat);
-    k.syscall(nr::READ, sys::io::read);
-    k.syscall(nr::WRITE, sys::io::write);
-    k.syscall(nr::PREAD64, sys::io::pread64);
-    k.syscall(nr::PWRITE64, sys::io::pwrite64);
-    k.syscall(nr::LSEEK, sys::io::lseek);
-    k.syscall(nr::FTRUNCATE, sys::fs::ftruncate);
-    k.syscall(nr::NEWFSTATAT, sys::fs::newfstatat);
-    k.syscall(nr::RENAMEAT, sys::fs::renameat);
-    k.syscall(nr::UNLINKAT, sys::fs::unlinkat);
-    k.syscall(nr::FCNTL, sys::io::fcntl);
-    k.syscall(nr::CLOSE, sys::io::close);
+    k.syscall(nr::OPENAT, files.openat());
+    k.syscall(nr::READ, fds.read());
+    k.syscall(nr::WRITE, fds.write());
+    k.syscall(nr::PREAD64, fds.pread64());
+    k.syscall(nr::PWRITE64, fds.pwrite64());
+    k.syscall(nr::LSEEK, fds.lseek());
+    k.syscall(nr::FTRUNCATE, fds.ftruncate());
+    k.syscall(nr::NEWFSTATAT, files.newfstatat());
+    k.syscall(nr::RENAMEAT, files.renameat());
+    k.syscall(nr::UNLINKAT, files.unlinkat());
+    k.syscall(nr::FCNTL, fds.fcntl());
+    k.syscall(nr::CLOSE, fds.close());
 
     // Output.
-    k.syscall(nr::IOCTL, sys::io::ioctl_not_a_tty);
-    k.syscall(nr::WRITEV, sys::io::writev);
+    k.syscall(nr::IOCTL, sys::console::ioctl_not_a_tty);
+    k.syscall(nr::WRITEV, fds.writev());
     k.syscall(nr::EXIT_GROUP, sys::process::exit);
 }

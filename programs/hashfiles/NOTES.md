@@ -9,9 +9,9 @@ exits with 1 because the last one doesn't exist.
 - **Files:** `/data/hello.txt` and `/data/blob.bin` are in-memory
   files (`k.file`); `/data/missing.bin` is simply not registered, so
   `openat` returns `ENOENT` and std prints "No such file or directory (os error 2)".
-- **`fcntl`:** `sys::io::fcntl` — musl's `open` calls
-  `fcntl(fd, F_SETFD, FD_CLOEXEC)` after the `O_CLOEXEC` open std does. It
-  succeeds and does nothing (there is no `exec`). This binary uses no other
+- **`fcntl`:** `fds.fcntl()` — musl's `open` calls
+  `fcntl(fd, F_SETFD, FD_CLOEXEC)` after the `O_CLOEXEC` open std does. The
+  flag is kept but has no effect (there is no `exec`). This binary uses no other
   `fcntl` command.
 - **`fstat` / `newfstatat`:** ready-made; only `st_size` matters here
   (`fs::read` uses it as a capacity hint, `fs::metadata().len()` is printed).

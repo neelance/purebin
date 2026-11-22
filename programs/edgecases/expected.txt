@@ -35,3 +35,18 @@ unlink a dir: EISDIR
 rmdir a file: ENOTDIR
 rmdir d/sub: ok, rmdir d: ok
 stat removed dir: ENOENT
+dup shares the offset: yes
+dup is the lowest free fd: yes
+F_GETFD after dup: 0
+read through the dup after closing the original: "abc"
+dup3 to itself: EINVAL
+dup3 with bad flags: EINVAL
+dup3 from a bad fd: EBADF
+dup3 to 100 with O_CLOEXEC: 100, F_GETFD 1
+dup3 onto an open fd: dup.txt "abcXY", other.txt ""
+dup2 to itself: ok
+F_DUPFD from 50: 50, F_GETFD 0
+F_DUPFD_CLOEXEC from 50: 51, F_GETFD 1
+F_GETFD after open with and without O_CLOEXEC: 1 0
+close: ok, again: EBADF
+written through dup(1)

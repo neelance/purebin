@@ -8,14 +8,19 @@
 //! purebin::handler! {
 //!     /// `write(fd, buf, count)`
 //!     pub fn write(ctx, fd: FdNum, buf: UserPtr<u8>, count: usize) -> SysResult {
-//!         let bytes = buf.bytes(ctx, count)?;
-//!         Ok(ctx.fs().write(fd.raw(), bytes)? as u64)
+//!         if fd.0 != 1 { return Err(Errno::EBADF); }
+//!         purebin::uart::write_bytes(buf.bytes(ctx, count)?);
+//!         Ok(count as u64)
 //!     }
 //! }
 //! ```
 //!
 //! Arguments are taken from x0, x1, ... in order. The result is an ordinary
 //! `fn(&mut Ctx, [u64; 6]) -> SysResult`, registered with `k.syscall` as usual.
+//!
+//! A subsystem's handler takes its instance first, `fn read(this: &Fds, ctx,
+//! fd: FdNum, ...)`; the subsystem binds it to itself with a method that
+//! returns a closure: `fds.read()` is `move |ctx, args| read(fds, ctx, args)`.
 
 use core::marker::PhantomData;
 
@@ -67,8 +72,8 @@ impl FdNum {
     /// "The current directory" for the `*at` syscalls.
     pub const AT_FDCWD: FdNum = FdNum(-100);
 
-    /// The value to pass to [`FileSystem`](crate::fs::FileSystem) methods.
-    /// Negative descriptors become huge numbers there, which are `EBADF`.
+    /// As a table index. Negative descriptors become huge numbers, which
+    /// are `EBADF`.
     pub fn raw(self) -> u64 {
         self.0 as i64 as u64
     }
@@ -163,6 +168,21 @@ impl UserPtr<u8> {
 /// x1, ... in order. Arguments after the last one listed are ignored.
 #[macro_export]
 macro_rules! handler {
+    (
+        $(#[$meta:meta])*
+        $vis:vis fn $name:ident($this:ident : &$sty:ty, $ctx:ident $(, $arg:ident : $ty:ty)* $(,)?) -> SysResult $body:block
+    ) => {
+        $(#[$meta])*
+        #[allow(unused_assignments, unused_mut)]
+        $vis fn $name($this: &$sty, $ctx: &mut $crate::Ctx, _raw: [u64; 6]) -> $crate::SysResult {
+            let mut _index = 0usize;
+            $(
+                let $arg: $ty = $crate::args::FromArg::from_arg(_raw[_index]);
+                _index += 1;
+            )*
+            $body
+        }
+    };
     (
         $(#[$meta:meta])*
         $vis:vis fn $name:ident($ctx:ident $(, $arg:ident : $ty:ty)* $(,)?) -> SysResult $body:block

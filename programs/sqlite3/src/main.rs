@@ -10,8 +10,12 @@ purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     k.program(include_bytes!("../bin/sqlite3"), &["sqlite3", "-readonly", "/data/app.db"]);
+
+    // File descriptors (stdin, stdout, stderr, open files) and files by path.
+    let fds = sys::fd::Fds::new();
+    let files = sys::fs::Files::new(fds);
     k.file("/data/app.db", include_bytes!("../files/app.db"));
-    k.stdin(include_bytes!("../files/queries.sql"));
+    fds.stdin(include_bytes!("../files/queries.sql"));
 
     // Startup: musl, Zig's malloc (CPU count), the shell's signal handlers.
     k.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
@@ -32,20 +36,20 @@ fn setup(k: &mut Kernel) {
 
     // The database file and stdin. Shortcut: fcntl locks are always granted
     // (single process, read-only database).
-    k.syscall(nr::OPENAT, sys::fs::openat);
-    k.syscall(nr::FACCESSAT, sys::fs::faccessat);
-    k.syscall(nr::FSTAT, sys::fs::fstat);
-    k.syscall(nr::NEWFSTATAT, sys::fs::newfstatat);
-    k.syscall(nr::FCNTL, sys::io::fcntl);
-    k.syscall(nr::READ, sys::io::read);
-    k.syscall(nr::READV, sys::io::readv);
-    k.syscall(nr::PREAD64, sys::io::pread64);
-    k.syscall(nr::LSEEK, sys::io::lseek);
-    k.syscall(nr::CLOSE, sys::io::close);
+    k.syscall(nr::OPENAT, files.openat());
+    k.syscall(nr::FACCESSAT, files.faccessat());
+    k.syscall(nr::FSTAT, fds.fstat());
+    k.syscall(nr::NEWFSTATAT, files.newfstatat());
+    k.syscall(nr::FCNTL, fds.fcntl());
+    k.syscall(nr::READ, fds.read());
+    k.syscall(nr::READV, fds.readv());
+    k.syscall(nr::PREAD64, fds.pread64());
+    k.syscall(nr::LSEEK, fds.lseek());
+    k.syscall(nr::CLOSE, fds.close());
 
     // Output.
-    k.syscall(nr::IOCTL, sys::io::ioctl_not_a_tty);
-    k.syscall(nr::WRITE, sys::io::write);
-    k.syscall(nr::WRITEV, sys::io::writev);
+    k.syscall(nr::IOCTL, sys::console::ioctl_not_a_tty);
+    k.syscall(nr::WRITE, fds.write());
+    k.syscall(nr::WRITEV, fds.writev());
     k.syscall(nr::EXIT_GROUP, sys::process::exit);
 }

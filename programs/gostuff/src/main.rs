@@ -12,11 +12,17 @@ purebin::entry!(setup);
 fn setup(k: &mut Kernel) {
     k.program(include_bytes!("../bin/gostuff"), &["gostuff"]);
 
+    // File descriptors (stdin, stdout, stderr, open files), files by path,
+    // and eventfd/epoll.
+    let fds = sys::fd::Fds::new();
+    let files = sys::fs::Files::new(fds);
+    let poll = sys::poll::Poll::new(fds);
+
     // Go runtime startup: CPU count (GOMAXPROCS = 1), huge-page size and
     // cgroup limits (both ENOENT), std fd check, rlimit for os.
     k.syscall(nr::SCHED_GETAFFINITY, sys::process::sched_getaffinity_one_cpu);
-    k.syscall(nr::OPENAT, sys::fs::openat);
-    k.syscall(nr::FCNTL, sys::io::fcntl);
+    k.syscall(nr::OPENAT, files.openat());
+    k.syscall(nr::FCNTL, fds.fcntl());
     k.syscall(nr::PRLIMIT64, sys::process::prlimit64);
 
     // Memory: Go reserves ~600 MiB of address space; mmap is demand-zero.
@@ -46,13 +52,13 @@ fn setup(k: &mut Kernel) {
     k.syscall(nr::EXIT, sys::thread::exit_thread);
 
     // Timers: Go's network poller sleeps in epoll_pwait until the next timer.
-    k.syscall(nr::EPOLL_CREATE1, sys::poll::epoll_create1);
-    k.syscall(nr::EVENTFD2, sys::poll::eventfd2);
-    k.syscall(nr::EPOLL_CTL, sys::poll::epoll_ctl);
-    k.syscall(nr::EPOLL_PWAIT, sys::poll::epoll_pwait);
-    k.syscall(nr::READ, sys::io::read); // drains the eventfd
-    k.syscall(nr::CLOSE, sys::io::close);
+    k.syscall(nr::EPOLL_CREATE1, poll.epoll_create1());
+    k.syscall(nr::EVENTFD2, poll.eventfd2());
+    k.syscall(nr::EPOLL_CTL, poll.epoll_ctl());
+    k.syscall(nr::EPOLL_PWAIT, poll.epoll_pwait());
+    k.syscall(nr::READ, fds.read()); // drains the eventfd
+    k.syscall(nr::CLOSE, fds.close());
 
-    k.syscall(nr::WRITE, sys::io::write);
+    k.syscall(nr::WRITE, fds.write());
     k.syscall(nr::EXIT_GROUP, sys::process::exit);
 }

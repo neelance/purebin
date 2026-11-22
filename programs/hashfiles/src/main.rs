@@ -13,12 +13,16 @@ fn setup(k: &mut Kernel) {
         include_bytes!("../bin/hashfiles"),
         &["hashfiles", "/data/hello.txt", "/data/blob.bin", "/data/missing.bin"],
     );
+
+    // File descriptors (stdin, stdout, stderr, open files) and files by path.
+    let fds = sys::fd::Fds::new();
+    let files = sys::fs::Files::new(fds);
     k.file("/data/hello.txt", include_bytes!("../files/hello.txt"));
     k.file("/data/blob.bin", include_bytes!("../files/blob.bin"));
 
     // Rust std startup (musl).
     k.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
-    k.syscall(nr::PPOLL, sys::io::ppoll_none_ready);
+    k.syscall(nr::PPOLL, sys::console::ppoll_none_ready);
     k.syscall(nr::RT_SIGACTION, sys::signal::rt_sigaction_ignore);
     k.syscall(nr::RT_SIGPROCMASK, sys::signal::rt_sigprocmask_ignore);
     k.syscall(nr::SIGALTSTACK, sys::signal::sigaltstack_ignore);
@@ -30,14 +34,14 @@ fn setup(k: &mut Kernel) {
     k.syscall(nr::MPROTECT, sys::ignore);
 
     // Files.
-    k.syscall(nr::OPENAT, sys::fs::openat);
-    k.syscall(nr::FCNTL, sys::io::fcntl);
-    k.syscall(nr::FSTAT, sys::fs::fstat);
-    k.syscall(nr::NEWFSTATAT, sys::fs::newfstatat);
-    k.syscall(nr::READ, sys::io::read);
-    k.syscall(nr::CLOSE, sys::io::close);
+    k.syscall(nr::OPENAT, files.openat());
+    k.syscall(nr::FCNTL, fds.fcntl());
+    k.syscall(nr::FSTAT, fds.fstat());
+    k.syscall(nr::NEWFSTATAT, files.newfstatat());
+    k.syscall(nr::READ, fds.read());
+    k.syscall(nr::CLOSE, fds.close());
 
     // Output.
-    k.syscall(nr::WRITE, sys::io::write);
+    k.syscall(nr::WRITE, fds.write());
     k.syscall(nr::EXIT_GROUP, sys::process::exit);
 }

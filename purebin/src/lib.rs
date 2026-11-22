@@ -39,7 +39,7 @@ pub mod uart;
 
 pub use kernel::Kernel;
 pub use args::{FdNum, UserPtr};
-pub use syscall::{Ctx, Errno, Handler, SysResult};
+pub use syscall::{Ctx, Errno, Handler, HandlerFn, SysResult};
 
 /// Exit code used when the kernel itself panics or faults.
 pub const KERNEL_PANIC_EXIT_CODE: u32 = 101;

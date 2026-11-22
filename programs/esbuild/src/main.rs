@@ -24,6 +24,12 @@ fn setup(k: &mut Kernel) {
         ],
     );
 
+    // File descriptors (stdin, stdout, stderr, open files), files by path,
+    // and eventfd/epoll.
+    let fds = sys::fd::Fds::new();
+    let files = sys::fs::Files::new(fds);
+    let poll = sys::poll::Poll::new(fds);
+
     // The project to bundle, at the same paths under `/`.
     k.file("/src/main.ts", include_bytes!("../files/src/main.ts"));
     k.file("/src/components/index.ts", include_bytes!("../files/src/components/index.ts"));
@@ -37,7 +43,7 @@ fn setup(k: &mut Kernel) {
     // Go runtime startup: CPU count (GOMAXPROCS = 1), std fd checks
     // (F_GETFL), rlimit for os.
     k.syscall(nr::SCHED_GETAFFINITY, sys::process::sched_getaffinity_one_cpu);
-    k.syscall(nr::FCNTL, sys::io::fcntl);
+    k.syscall(nr::FCNTL, fds.fcntl());
     k.syscall(nr::PRLIMIT64, sys::process::prlimit64);
     // Memory: demand-zero mmap. Shortcut: memory is never freed (Go unmaps
     // after failed address hints; madvise only returns memory to the OS).
@@ -62,25 +68,25 @@ fn setup(k: &mut Kernel) {
     k.syscall(nr::TGKILL, sys::thread::tgkill_drop_sigurg);
     k.syscall(nr::GETPID, sys::process::getpid);
     k.syscall(nr::EXIT, sys::thread::exit_thread);
-    k.syscall(nr::EPOLL_CREATE1, sys::poll::epoll_create1);
-    k.syscall(nr::EVENTFD2, sys::poll::eventfd2);
-    k.syscall(nr::EPOLL_CTL, sys::poll::epoll_ctl);
-    k.syscall(nr::EPOLL_PWAIT, sys::poll::epoll_pwait);
+    k.syscall(nr::EPOLL_CREATE1, poll.epoll_create1());
+    k.syscall(nr::EVENTFD2, poll.eventfd2());
+    k.syscall(nr::EPOLL_CTL, poll.epoll_ctl());
+    k.syscall(nr::EPOLL_PWAIT, poll.epoll_pwait());
 
     // Files and directories. esbuild resolves imports by listing directories
     // (os.Open + getdents64) and lstat-ing entries, reads files with
     // os.ReadFile, and writes out/ with os.MkdirAll + os.WriteFile.
-    k.syscall(nr::OPENAT, sys::fs::openat);
-    k.syscall(nr::READ, sys::io::read);
-    k.syscall(nr::WRITE, sys::io::write);
-    k.syscall(nr::CLOSE, sys::io::close);
-    k.syscall(nr::FSTAT, sys::fs::fstat);
-    k.syscall(nr::NEWFSTATAT, sys::fs::newfstatat);
+    k.syscall(nr::OPENAT, files.openat());
+    k.syscall(nr::READ, fds.read());
+    k.syscall(nr::WRITE, fds.write());
+    k.syscall(nr::CLOSE, fds.close());
+    k.syscall(nr::FSTAT, fds.fstat());
+    k.syscall(nr::NEWFSTATAT, files.newfstatat());
     k.syscall(nr::GETCWD, sys::fs::getcwd); // "/": relative paths start there
-    k.syscall(nr::GETDENTS64, sys::fs::getdents64);
-    k.syscall(nr::MKDIRAT, sys::fs::mkdirat);
+    k.syscall(nr::GETDENTS64, fds.getdents64());
+    k.syscall(nr::MKDIRAT, files.mkdirat());
 
     // esbuild checks whether stdin/stderr are terminals (colors, stdin input).
-    k.syscall(nr::IOCTL, sys::io::ioctl_not_a_tty);
+    k.syscall(nr::IOCTL, sys::console::ioctl_not_a_tty);
     k.syscall(nr::EXIT_GROUP, sys::process::exit);
 }

@@ -27,7 +27,11 @@ then grow, `writev`/`readv` with a bad second buffer, negative
 `pwrite` on an `O_APPEND` fd, trailing slashes, over-long paths and names,
 `st_nlink` after unlink; directories: `mkdir`, `stat`, `EISDIR`/`ENOTDIR`
 cases, listing and `rewinddir`, `getdents64` with a too-small buffer,
-`rmdir` of a non-empty directory and of a file, `unlink` of a directory.
+`rmdir` of a non-empty directory and of a file, `unlink` of a directory;
+descriptors: `dup` sharing the offset and outliving the original,
+`dup3` errors and onto an open fd, `dup2` to itself, `F_DUPFD`/
+`F_DUPFD_CLOEXEC`, `F_GETFD` after opens with and without `O_CLOEXEC`,
+closing twice, writing through `dup(1)`.
 (Listings are printed sorted: Linux lists in hash order, purebin in
 creation order. Parent directories that purebin creates on demand, where
 Linux says `ENOENT`, are deliberately not tested.)

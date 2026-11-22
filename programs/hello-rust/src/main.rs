@@ -14,7 +14,7 @@ fn setup(k: &mut Kernel) {
 
     // Startup: musl TLS, Rust's stdio check, SIGPIPE, stack-overflow handler.
     k.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
-    k.syscall(nr::PPOLL, sys::io::ppoll_none_ready);
+    k.syscall(nr::PPOLL, sys::console::ppoll_none_ready);
     k.syscall(nr::RT_SIGACTION, sys::signal::rt_sigaction_ignore);
     k.syscall(nr::RT_SIGPROCMASK, sys::signal::rt_sigprocmask_ignore);
     k.syscall(nr::SIGALTSTACK, sys::signal::sigaltstack_ignore);
@@ -28,7 +28,7 @@ fn setup(k: &mut Kernel) {
     k.syscall(nr::MPROTECT, sys::ignore);
 
     // Program features: output, HashMap seed, Instant, panic message.
-    k.syscall(nr::WRITE, sys::io::write);
+    k.syscall(nr::WRITE, sys::console::write);
     k.syscall(nr::GETRANDOM, sys::random::getrandom_deterministic);
     k.syscall(nr::CLOCK_GETTIME, sys::time::clock_gettime);
     k.syscall(nr::GETTID, sys::process::getpid);

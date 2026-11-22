@@ -10,14 +10,12 @@
 //!   [`sys::ignore`](crate::sys::ignore)d. Fine for
 //!   programs that don't churn through more than the 128 MiB of RAM.
 //! - All pages are read/write/execute, so `mprotect` can be ignored too.
-//! - File mappings are copies: `mmap` of a file copies its bytes into fresh
-//!   memory (what a private mapping looks like until someone writes the
-//!   file). Enough for the dynamic loader mapping shared libraries; shared
-//!   writable mappings are UNSUPPORTED.
+//! - [`mmap`] is anonymous memory only; mapping a file needs a descriptor
+//!   table: `fds.mmap()` ([`sys::fd`](crate::sys::fd)), which copies the
+//!   file's bytes into memory from [`map_anonymous`].
 
 use crate::mmu::{self, PAGE_SIZE, align_up};
 use crate::args::{FdNum, UserPtr};
-use crate::fs::Fd;
 use crate::handler;
 use crate::syscall::Errno;
 
@@ -27,7 +25,7 @@ pub const BRK_MAX: usize = 64 << 20;
 pub const MMAP_BASE: usize = 0x20_0000_0000;
 
 const MAP_FIXED: u32 = 0x10;
-const MAP_ANONYMOUS: u32 = 0x20;
+pub const MAP_ANONYMOUS: u32 = 0x20;
 const MAP_FIXED_NOREPLACE: u32 = 0x10_0000;
 
 /// Address space kept free below the stack: anonymous mappings never come
@@ -80,10 +78,47 @@ handler! {
     }
 }
 
+/// Places a new anonymous mapping of `len` bytes, as `mmap` does: at `addr`
+/// with `MAP_FIXED` (replacing what was there, zeroed) or
+/// `MAP_FIXED_NOREPLACE` (`EEXIST` if anything is there), otherwise where
+/// [`alloc_range`] puts it. Demand-zero. `ENOMEM` unless it fits in free RAM
+/// (`PROT_NONE` mappings are free). Returns the address.
+pub fn map_anonymous(ctx: &mut crate::Ctx, addr: usize, len: usize, prot: u32, flags: u32) -> Result<usize, Errno> {
+    if len == 0 {
+        return Err(Errno::EINVAL);
+    }
+    let len = len.checked_add(PAGE_SIZE - 1).ok_or(Errno::ENOMEM)? & !(PAGE_SIZE - 1);
+    if prot != 0 {
+        reserve(len)?;
+    }
+    if flags & (MAP_FIXED | MAP_FIXED_NOREPLACE) == 0 {
+        return alloc_range(ctx, len);
+    }
+    let end = addr.checked_add(len).ok_or(Errno::ENOMEM)?;
+    if addr % PAGE_SIZE != 0 {
+        return Err(Errno::EINVAL);
+    }
+    // MAP_FIXED_NOREPLACE: fail instead of replacing what's there.
+    if flags & MAP_FIXED == 0 && (addr..end).step_by(PAGE_SIZE).any(|a| mmu::is_lazy(a) || mmu::is_user_mapped(a)) {
+        return Err(Errno::EEXIST);
+    }
+    if !mmu::reserve_lazy(addr, end) {
+        return Err(Errno::ENOMEM);
+    }
+    // The range may have held data before; a new mapping starts zeroed.
+    // Pages not touched yet are zero anyway.
+    let mut page = addr;
+    while page < end {
+        if mmu::is_user_mapped(page) {
+            UserPtr::<u8>::new(page as u64).bytes_mut(ctx, PAGE_SIZE)?.fill(0);
+        }
+        page += PAGE_SIZE;
+    }
+    Ok(addr)
+}
+
 handler! {
-    /// `mmap(addr, len, prot, flags, fd, offset)`: anonymous memory, or a
-    /// copy of a file's bytes.
-    ///
+    /// `mmap(addr, len, prot, flags, fd, offset)` for anonymous memory.
     /// Pages are demand-zero: mapped when first touched, so reserving a large
     /// range (Go reserves hundreds of MiB with `PROT_NONE`) costs no RAM.
     /// Mappings that aren't `PROT_NONE` fail with `ENOMEM` if they are larger
@@ -91,80 +126,12 @@ handler! {
     /// `MAP_FIXED_NOREPLACE` fails with `EEXIST` instead. Mappings stay
     /// [`STACK_GAP`] below the stack. Shortcuts: the address hint is ignored
     /// without `MAP_FIXED`; `PROT_NONE` pages are accessible like any other.
-    ///
-    /// A file mapping copies the file's bytes from `offset` into the new
-    /// memory (the rest of the last page stays zero, as on Linux), so later
-    /// writes to the file don't show up in the mapping, nor the other way
-    /// round. That is exactly a private mapping (`MAP_PRIVATE`); `MAP_SHARED`
-    /// is accepted read-only and UNSUPPORTED with `PROT_WRITE`.
-    pub fn mmap(ctx, addr: usize, len: usize, prot: u32, flags: u32, fd: FdNum, offset: u64) -> SysResult {
-        const MAP_SHARED: u32 = 0x01;
-        const PROT_WRITE: u32 = 0x2;
-        if len == 0 {
-            return Err(Errno::EINVAL);
+    /// A file mapping is UNSUPPORTED (`ENODEV`): that needs `fds.mmap()`.
+    pub fn mmap(ctx, addr: usize, len: usize, prot: u32, flags: u32, fd: FdNum) -> SysResult {
+        if flags & MAP_ANONYMOUS == 0 {
+            return Err(ctx.unsupported(Errno::ENODEV, format_args!("file mapping (fd {}): register fds.mmap() instead", fd.0)));
         }
-        // The file's bytes to copy in, and its index, if this is a file mapping.
-        let file_bytes: Option<(&'static [u8], usize)> = if flags & MAP_ANONYMOUS != 0 {
-            None
-        } else {
-            let file = match *ctx.fs().get(fd.raw())? {
-                Fd::File { access, .. } if !access.read => return Err(Errno::EACCES),
-                Fd::File { file, .. } => file,
-                _ => return Err(Errno::ENODEV),
-            };
-            if ctx.fs().file(file).is_dir() {
-                return Err(Errno::ENODEV);
-            }
-            if offset as usize % PAGE_SIZE != 0 {
-                return Err(Errno::EINVAL);
-            }
-            if flags & MAP_SHARED != 0 && prot & PROT_WRITE != 0 {
-                return Err(ctx.unsupported(Errno::ENODEV, format_args!("shared writable file mapping (fd {})", fd.0)));
-            }
-            let data = ctx.fs().file(file).data();
-            Some((data.get(offset as usize..).unwrap_or(&[]), file))
-        };
-        let len = len.checked_add(PAGE_SIZE - 1).ok_or(Errno::ENOMEM)? & !(PAGE_SIZE - 1);
-        if prot != 0 {
-            reserve(len)?;
-        }
-        let addr = if flags & (MAP_FIXED | MAP_FIXED_NOREPLACE) != 0 {
-            let end = addr.checked_add(len).ok_or(Errno::ENOMEM)?;
-            if addr % PAGE_SIZE != 0 {
-                return Err(Errno::EINVAL);
-            }
-            // MAP_FIXED_NOREPLACE: fail instead of replacing what's there.
-            if flags & MAP_FIXED == 0 && (addr..end).step_by(PAGE_SIZE).any(|a| mmu::is_lazy(a) || mmu::is_user_mapped(a)) {
-                return Err(Errno::EEXIST);
-            }
-            if !mmu::reserve_lazy(addr, end) {
-                return Err(Errno::ENOMEM);
-            }
-            // The range may have held data before; a new mapping starts zeroed.
-            // Pages not touched yet are zero anyway.
-            let mut page = addr;
-            while page < end {
-                if mmu::is_user_mapped(page) {
-                    UserPtr::<u8>::new(page as u64).bytes_mut(ctx, PAGE_SIZE)?.fill(0);
-                }
-                page += PAGE_SIZE;
-            }
-            addr
-        } else {
-            alloc_range(ctx, len)?
-        };
-        if let Some((data, file)) = file_bytes {
-            const PROT_EXEC: u32 = 0x4;
-            let n = data.len().min(len);
-            UserPtr::<u8>::new(addr as u64).bytes_mut(ctx, n)?.copy_from_slice(&data[..n]);
-            // The mapping may hold code (shared libraries).
-            mmu::sync_icache(addr, addr + n);
-            if prot & PROT_EXEC != 0 {
-                let path = ctx.fs().file(file).path();
-                crate::process::add_module(path, addr - offset as usize, addr, addr + len);
-            }
-        }
-        Ok(addr as u64)
+        Ok(map_anonymous(ctx, addr, len, prot, flags)? as u64)
     }
 }
 

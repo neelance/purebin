@@ -5,7 +5,7 @@ use core::cell::UnsafeCell;
 use crate::fs::FileSystem;
 use crate::nr;
 use crate::process::ProcessInfo;
-use crate::syscall::{Ctx, Handler, SysResult};
+use crate::syscall::{Ctx, HandlerFn, SysResult};
 
 /// Configuration of a program kernel, filled in by the program crate's setup
 /// function (see [`entry!`](crate::entry)).
@@ -70,24 +70,27 @@ impl Kernel {
         self
     }
 
-    /// What the program reads from fd 0. Default: empty (immediate end of file).
-    pub fn stdin(&mut self, data: &'static [u8]) -> &mut Self {
-        self.fs.set_stdin(data);
-        self
-    }
-
     /// Installs the handler for syscall number `nr` (see [`nr`](crate::nr)),
     /// replacing any earlier one. Use a ready-made handler from
-    /// [`sys`](crate::sys) (e.g. `sys::io::write`), your own `fn` (plain or
-    /// defined with [`handler!`](crate::handler)), or a non-capturing closure.
-    /// The handler's name is recorded for the syscall summary at exit.
-    pub fn syscall<F>(&mut self, nr: usize, handler: F) -> &mut Self
-    where
-        F: Fn(&mut Ctx, [u64; 6]) -> SysResult + Copy + 'static,
-    {
+    /// [`sys`](crate::sys): a plain one (e.g. `sys::console::write`) or one
+    /// bound to a subsystem instance (e.g. `fds.read()`, see
+    /// [`sys::fd`](crate::sys::fd)); your own `fn` (plain or defined with
+    /// [`handler!`](crate::handler)), or a closure. A closure may capture up
+    /// to 16 bytes of `Copy` data, such as a `&'static` subsystem instance:
+    /// `move |ctx, args| my_read(fds, ctx, args)`. The handler's name is
+    /// recorded for the syscall summary at exit.
+    pub fn syscall<F: HandlerFn>(&mut self, nr: usize, handler: F) -> &mut Self {
         assert!(nr <= nr::MAX, "syscall number {nr} out of range");
-        let _ = handler;
-        self.syscalls[nr] = Some(Registered { handler: trampoline::<F>, name: handler_name::<F>() });
+        const {
+            assert!(
+                core::mem::size_of::<F>() <= HANDLER_DATA && core::mem::align_of::<F>() <= 8,
+                "a syscall handler may capture at most 16 bytes (e.g. two &'static references)"
+            )
+        };
+        let mut data = [0usize; HANDLER_DATA / 8];
+        // SAFETY: `F` fits (checked above), and `trampoline::<F>` reads it back as `F`.
+        unsafe { core::ptr::write(data.as_mut_ptr() as *mut F, handler) };
+        self.syscalls[nr] = Some(Registered { call: trampoline::<F>, data, name: handler_name::<F>() });
         self
     }
 
@@ -115,24 +118,29 @@ impl Kernel {
     }
 }
 
-/// A registered handler and its name (e.g. `sys::io::write`).
+/// Bytes a registered handler may capture.
+const HANDLER_DATA: usize = 16;
+
+/// A registered handler: its captured bytes, the function that turns them
+/// back into the handler and calls it, and its name (e.g.
+/// `sys::console::write`, `fds.read()`).
 #[derive(Clone, Copy)]
 pub(crate) struct Registered {
-    pub(crate) handler: Handler,
+    pub(crate) call: fn(&[usize; HANDLER_DATA / 8], &mut Ctx, [u64; 6]) -> SysResult,
+    pub(crate) data: [usize; HANDLER_DATA / 8],
     pub(crate) name: &'static str,
 }
 
-/// Calls the handler `F` without storing it: fn items and non-capturing
-/// closures are zero-sized, so one can be conjured from nothing. This lets
-/// `k.syscall` accept any such handler while recording its type name.
-fn trampoline<F: Fn(&mut Ctx, [u64; 6]) -> SysResult>(ctx: &mut Ctx, args: [u64; 6]) -> SysResult {
-    const { assert!(core::mem::size_of::<F>() == 0, "syscall handlers must not capture variables") };
-    // SAFETY: `F` is zero-sized (checked above), so it has no bytes to initialize.
-    let f: F = unsafe { core::mem::zeroed() };
+/// Calls the handler `F` stored in `data` by [`Kernel::syscall`].
+fn trampoline<F: HandlerFn>(data: &[usize; HANDLER_DATA / 8], ctx: &mut Ctx, args: [u64; 6]) -> SysResult {
+    // SAFETY: `data` holds an `F` (written in `Kernel::syscall`); `F: Copy`,
+    // so reading it out leaves nothing to drop.
+    let f: F = unsafe { core::ptr::read(data.as_ptr() as *const F) };
     f(ctx, args)
 }
 
-/// `purebin::sys::io::write` → `sys::io::write`; closures keep their path.
+/// `purebin::sys::console::write` → `sys::console::write`; closures keep
+/// their path (shown as written: see `syscall::display_name`).
 fn handler_name<F>() -> &'static str {
     let name = core::any::type_name::<F>();
     name.strip_prefix("purebin::").unwrap_or(name)

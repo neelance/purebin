@@ -78,8 +78,12 @@ p.syscall(nr::OPENAT, files.openat());
   linker drops it.
 - Instances can be unit-tested on the host (`cargo test`), without the
   kernel's globals.
-- Instances are `Rc` handles with `RefCell` inside (one core, handlers
-  never wait, so no locks).
+- Instances live for the whole run: `new()` returns a `&'static`
+  reference (`Box::leak`), with `RefCell`/`Cell` inside (one core,
+  handlers never wait, so no locks). A bound handler is a `Copy` closure
+  capturing that reference, `move |ctx, args| handlers::read(self, ctx,
+  args)`; `k.syscall` stores closures of up to 16 bytes inline, so
+  registering needs no heap and closures keep their type inference.
 
 Rejected alternative: each subsystem module as a singleton (state in a
 module static, handlers as plain functions). Simpler for one program, but
@@ -127,8 +131,9 @@ pub trait FileSystem {                     // what a mount point holds
 - An unlinked file stays alive while open because its open file holds an
   `Rc` to it: the `Ram` file system's own business.
 - Shared notions, kept explicit: implementations get `ctx` to block
-  (`ctx.block(key, ...)`); epoll holds `Weak` references to the open files
-  it watches and asks each for `readiness()`; `mmap` reads through
+  (`ctx.block(key, ...)`); epoll asks each watched open file for
+  `readiness()` (it watches descriptor numbers for now; Linux watches the
+  open file, which `Weak` references would model); `mmap` reads through
   `read_at`; `Files` gives each mount a device number and file systems
   number their own nodes, so (`st_dev`, `st_ino`) pairs are unique;
   implementations report limits with `ctx.unsupported(...)`.
@@ -264,14 +269,15 @@ bypasses the fd table, so a program that `dup2`s over stdout needs
 
 ## Costs and consequences
 
-- **A heap.** `Rc`, `Weak`, boxed handlers and growable tables need
+- **A heap.** `Rc` open files, instances and growable tables need
   `alloc` (done: `heap.rs`, with reuse of freed blocks, since open files
   and buffers come and go).
-- **Handlers may carry state.** Today `k.syscall` requires zero-sized
-  handlers: it stores a function pointer and recreates the handler from
-  nothing, which is also how it records names like `sys::io::write`.
-  Bound handlers are stored boxed, with the name passed along from the
-  method (`Fds::read`). Plain `fn`s and closures keep working.
+- **Handlers may carry state** (done): `k.syscall` stores up to 16 bytes
+  of a `Copy` closure inline instead of requiring zero-sized handlers. The
+  summary shows a bound handler's closure type
+  (`sys::fd::Fds::read::{{closure}}`) as `fds.read()`. An earlier attempt
+  with a separate `Bound` type and `impl IntoHandler` broke closure type
+  inference in every kernel.
 - **`sys::ALL` keeps strings only** (`nr`, path, note, and which
   subsystem a handler needs), so it no longer links every handler into
   every kernel. Stop reports still suggest handlers from it; a suggestion
@@ -295,12 +301,18 @@ Each step is useful on its own and keeps all programs passing.
 2. **Done:** heap allocator (`purebin/src/heap.rs`): size classes 16 B
    to 2 KiB with free lists, larger blocks as pages, freed memory reused.
    Tested by `programs/heap`; `hello-asm` checks it isn't linked.
-3. **`sys::fd`**: `Fds`, `OpenFile`, stdio, eventfd and epoll as open
-   files, bound handlers. `dup`/`dup2`/`dup3` fall out. `sys::console`
-   for programs without fds.
-4. **`sys::fs`**: `Files` with mounts and path resolution; today's file
+3. **Done:** `sys::fd` (`Fds`, `OpenFile`, stdio, `dup`/`dup3`/`F_DUPFD`,
+   close-on-exec kept per descriptor), eventfd and epoll as open files
+   bound to `sys::poll::Poll`, and `sys::console` for programs that only
+   print (hello-asm, hello-c, hello-rust, bench, threads, sysinfo use no
+   table). So programs change only once, `sys::fs::Files` came in this
+   step too, still over the old file table (`k.file`): the path syscalls
+   are already bound to it. `k.stdin` became `fds.stdin`. `dup` behavior
+   is checked against Linux in `programs/edgecases`.
+4. **`sys::fs`**: mounts and path resolution inside `Files`; today's file
    table becomes `fs::Ram`; core hooks for `PT_INTERP`, exports and the
-   summary. `FileSystem` out of `Kernel`.
+   summary. `FileSystem` out of `Kernel` (then `purebin::fs` joins
+   `hello-asm`'s `expected_absent`).
 5. **`fs::ReadOnly`** (and later `fs::Tar` for npm's ~2,000 files).
 6. **Harness handles:** `k.program(...)` returns `p`; `p.syscall(...)`.
    Still one program.

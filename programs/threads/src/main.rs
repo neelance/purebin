@@ -14,8 +14,8 @@ fn setup(k: &mut Kernel) {
 
     // Static musl C.
     k.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
-    k.syscall(nr::IOCTL, sys::io::ioctl_not_a_tty);
-    k.syscall(nr::WRITEV, sys::io::writev);
+    k.syscall(nr::IOCTL, sys::console::ioctl_not_a_tty);
+    k.syscall(nr::WRITEV, sys::console::writev);
     k.syscall(nr::EXIT_GROUP, sys::process::exit);
 
     // pthread_create: thread stack with a guard page, signals blocked around clone.

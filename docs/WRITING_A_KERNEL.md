@@ -105,8 +105,8 @@ depends on.
 
 ```
 [kernel] syscall summary: 192 calls of 19 kinds, 22 failed, 0 UNSUPPORTED
-[kernel]   fcntl                  43  sys::io::fcntl (close-on-exec reads as set, ...)
-[kernel]   newfstatat             38  sys::fs::newfstatat (files 0644, ...)  [20 failed: ENOENT]
+[kernel]   fcntl                  43  fds.fcntl() (F_DUPFD, close-on-exec kept, ...)
+[kernel]   newfstatat             38  files.newfstatat() (files 0644, ...)  [20 failed: ENOENT]
 [kernel]   munmap                 24  sys::ignore (does nothing: memory is never freed or reused)
 [kernel]   ...
 [kernel]   registered but never called: lseek write readv
@@ -131,12 +131,19 @@ fn setup(k: &mut Kernel) {
     k.program(include_bytes!("../bin/hello"), &["hello"]); // ELF and argv
     k.env(&["HOME=/"]);                                     // optional
     k.file("/data/in.txt", include_bytes!("../files/in.txt")); // optional
-    k.stdin(include_bytes!("../files/input.txt"));          // optional (or b"...")
-    k.syscall(nr::WRITE, sys::io::write);                    // ready-made
-    k.syscall(nr::EXIT_GROUP, sys::process::exit);
-    k.syscall(nr::MUNMAP, sys::ignore);                      // shortcut: returns 0
-    k.syscall(nr::IOCTL, |_ctx, _args| Err(Errno::ENOTTY));  // custom closure
-    k.syscall(nr::UMASK, my_umask);                          // custom fn (below)
+
+    // Subsystems, only if the program needs them (see "Subsystems" below).
+    let fds = sys::fd::Fds::new();                          // stdin, stdout, stderr
+    fds.stdin(include_bytes!("../files/input.txt"));        // optional (or b"...")
+    let files = sys::fs::Files::new(fds);                   // files by path
+
+    k.syscall(nr::OPENAT, files.openat());                  // ready-made, bound
+    k.syscall(nr::READ, fds.read());
+    k.syscall(nr::WRITE, fds.write());
+    k.syscall(nr::EXIT_GROUP, sys::process::exit);          // ready-made, plain
+    k.syscall(nr::MUNMAP, sys::ignore);                     // shortcut: returns 0
+    k.syscall(nr::IOCTL, |_ctx, _args| Err(Errno::ENOTTY)); // custom closure
+    k.syscall(nr::UMASK, my_umask);                         // custom fn (below)
 }
 
 purebin::handler! {
@@ -155,13 +162,14 @@ purebin::handler! {
   - **`handler!` (preferred):** declare typed arguments, taken from x0, x1, ...
     in order; trailing ones you don't need can be left out. Types: `u64`,
     `usize`, `i64`, `u32`, `i32`, `FdNum` (a file descriptor; `.raw()` for
-    `ctx.fs()`), `UserPtr<T>` (a checked pointer: `.read(ctx)`,
+    `fds.get(...)`), `UserPtr<T>` (a checked pointer: `.read(ctx)`,
     `.write(ctx, v)`, `.add(n)`, `.is_null()`; for `UserPtr<u8>` also
     `.bytes(ctx, len)`, `.bytes_mut(ctx, len)`, `.cstr(ctx, max)`). See
     `purebin/src/args.rs`, and `purebin/src/sys/` for many examples.
   - A plain `fn(ctx: &mut Ctx, args: [u64; 6]) -> SysResult` (args = x0..x5).
-  - A closure `|ctx, args| ...` for one-liners. It must not capture variables
-    (compile error).
+  - A closure `|ctx, args| ...` for one-liners. It may capture up to 16
+    bytes of `Copy` data, typically a subsystem instance:
+    `move |ctx, args| my_read(fds, ctx, args)` (more is a compile error).
 - Return `Ok(value)` or `Err(Errno::...)`; the program sees `-errno`. Named
   constants (`Errno::ENOENT`, `EBADF`, `EINVAL`, `ERANGE`, `ENOSYS`, ...) are
   in `purebin/src/syscall.rs`; for any other, use `Errno(n)` with the Linux number.
@@ -170,24 +178,53 @@ purebin::handler! {
 - `Ctx` reads and writes program memory safely: `user_bytes`, `user_bytes_mut`,
   `user_cstr`, `read_user::<T>`, `write_user`. All return `EFAULT` for
   unmapped addresses.
-- `ctx.fs()` is the file system and fd table: `get(fd)` (the open
-  descriptor, or `EBADF`, so `ctx.fs().get(fd)?;` validates an fd),
-  `read`, `write`, `close`, `alloc`, `lookup(path)`. `ctx.process()` has the
-  load address, program break and mmap cursor.
+- A custom handler that needs descriptors captures `fds` and uses its
+  methods: `fds.get(fd)?` (the open file, or `EBADF`, so it also validates
+  an fd), `fds.install(file, cloexec)`, `fds.remove(fd)`. Your own kind of
+  descriptor (a fake device, a generated `/proc` file) is a type that
+  implements `sys::fd::OpenFile` (every method has a Linux-like default).
+  `ctx.fs()` is the in-memory file table (`lookup(path)`, `file(idx)`).
+  `ctx.process()` has the load address, program break and mmap cursor.
 - `k.permissive()` makes every missing syscall return `-ENOSYS` (logged)
   instead of stopping. Useful to see how far a program gets; don't ship it.
+
+## Subsystems
+
+Handlers that need state (open files, file names, epoll instances) belong
+to a *subsystem instance*, created in `setup`, and are bound to it: the
+instance's methods return the handlers. Dependencies are passed explicitly.
+
+| Instance | Created with | Handlers | Uses |
+|---|---|---|---|
+| file descriptors | `let fds = sys::fd::Fds::new();` | `fds.read()`, `write`, `readv`, `writev`, `pread64`, `pwrite64`, `lseek`, `close`, `dup`, `dup3`, `fcntl`, `fstat`, `ftruncate`, `getdents64`, `fsync`, `mmap` (files too) | — |
+| files by path | `let files = sys::fs::Files::new(fds);` | `files.openat()`, `newfstatat`, `faccessat`, `mkdirat`, `unlinkat`, `renameat`, `truncate`, `fchownat_fchmodat_ignore` | `fds` |
+| eventfd, epoll | `let poll = sys::poll::Poll::new(fds);` | `poll.eventfd2()`, `epoll_create1`, `epoll_ctl`, `epoll_pwait` | `fds` |
+
+- A kernel only contains the subsystems it creates (the linker drops the
+  rest). A program that only prints needs none: `sys::console::write` and
+  `writev` know fds 1 and 2 by number. Use `fds.write()` instead once the
+  program opens files, reads stdin, or redirects fd 1 (`dup2`).
+- `fds` starts with stdin (empty unless `fds.stdin(data)`), stdout and
+  stderr at 0, 1, 2. Several descriptors can share one open file (after
+  `dup`), and with it the offset, as on Linux.
+- The ready-made list and stop reports show bound handlers as `fds.read()`
+  etc., with the line that creates the instance ("needs: ..."), so name the
+  instances `fds`, `files` and `poll`. Design: `docs/SUBSYSTEMS.md`.
 
 ## Ready-made handlers
 
 The list of ready-made handlers, each with its shortcut in one line, is
 `ALL` in [`purebin/src/sys/mod.rs`](../purebin/src/sys/mod.rs). Read it when
-planning a kernel; it's grouped by topic (reading and writing, files by path,
-memory, process and threads, waiting for events, signals and time). The same
-note appears in stop reports, under the suggested handler:
+planning a kernel; it's grouped by topic (the console, file descriptors,
+files by path, memory, process and threads, waiting for events, signals and
+time). The same note appears in stop reports, under each suggested handler:
 
 ```
-[kernel]   ready-made handler: k.syscall(nr::IOCTL, sys::io::ioctl_not_a_tty);
-[kernel]     (every ioctl fails with ENOTTY (nothing is a terminal))
+[kernel]   ready-made handler: k.syscall(nr::WRITE, sys::console::write);
+[kernel]     (fd 1 → stdout, fd 2 → stderr, others EBADF; no fd table)
+[kernel]   or k.syscall(nr::WRITE, fds.write());
+[kernel]     (stdout, stderr, files opened for writing, eventfds)
+[kernel]     needs: let fds = sys::fd::Fds::new();
 ```
 
 and next to each handler in the syscall summary. Details are in each
@@ -376,9 +413,9 @@ k.file("/lib64/libc.so.6", include_bytes!("../bin/lib/libc.so.6"));
   freed, every file is 0644 and every directory 0755, all root's,
   directories can't be renamed (UNSUPPORTED), and files and directories
   together share the 128-entry table and 128 MiB of RAM (running out gives
-  `ENOSPC` with an UNSUPPORTED line). `k.stdin(data)` is what fd 0 reads. Handlers
-  can use `ctx.fs()` (see `purebin/src/fs.rs`) for custom behavior, e.g. a
-  fake `/proc` file.
+  `ENOSPC` with an UNSUPPORTED line). `fds.stdin(data)` is what fd 0 reads.
+  For custom behavior (e.g. a fake `/proc` file), write an `OpenFile` and
+  a custom `openat` that installs it (see "The setup function").
 - Files the program writes stay in guest RAM; `k.export(path)` copies one
   to the host at exit (see "Checking files the program writes").
 - Time: the wall clock is 2026-01-01 00:00:00 UTC plus uptime
@@ -465,16 +502,21 @@ Enough to change the library itself, e.g. to add a kernel feature:
   and are never freed (`mmu.rs`). The kernel reads program memory directly
   through user addresses after checking them (`Ctx::user_bytes`, which also
   faults in demand-zero pages).
+- **Descriptors:** `sys/fd.rs`: `Fds` is a table of `Rc<dyn OpenFile>`
+  (plus close-on-exec); stdio is there, eventfd/epoll in `sys/poll.rs`,
+  in-memory files in `sys/fs.rs` (`RamFile`). Subsystem instances live
+  for the whole run (`Box::leak`); bound handlers are closures capturing
+  them, stored inline by `k.syscall` (at most 16 bytes, no heap).
 - **Files:** `fs.rs` has one table of entries (files and directories, each
-  with its normalized path, no leading `/`; slot 0 is `/`) and the fd table.
-  There is no tree: a directory's entries are the table slots whose path's
-  parent is the directory's path, and `lookup` compares whole paths. An
-  open directory is an ordinary `Fd::File` whose `pos` is the listing
-  position (`FileSystem::read_dir`). `sys/fs.rs` turns syscalls into these
-  calls.
+  with its normalized path, no leading `/`; slot 0 is `/`). There is no
+  tree: a directory's entries are the table slots whose path's parent is
+  the directory's path, and `lookup` compares whole paths. An open file is
+  a `RamFile` (entry index, offset, access); for a directory the offset is
+  the listing position (`FileSystem::read_dir`). `sys/fs.rs` turns path
+  syscalls into these calls.
 - **State:** the `Kernel` built by `setup` (handlers, files, process info)
-  plus a few module statics (thread table, epoll table, demand-zero
-  regions). Single core and no interrupts, so nothing runs concurrently.
+  plus the subsystem instances it creates and a few module statics (thread
+  table, demand-zero regions). Single core and no interrupts, so nothing runs concurrently.
 - **Kernel heap:** library and handler code may use `alloc` (`Box`, `Rc`,
   `Vec`, `String`; `extern crate alloc;`). `heap.rs`: size classes from 16
   bytes to 2 KiB with free lists, larger blocks as pages, reused after

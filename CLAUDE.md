@@ -13,8 +13,10 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
 - `purebin/` — the `no_std` library: boot, mmu (page tables), trap (vectors,
   fault reports), process (ELF loader, dynamic loader, initial stack, code modules for reports), syscall (dispatch,
   stop reports, trace, exit summary), args (typed arguments, `handler!`),
-  heap (kernel `alloc`), fs (writable in-memory files and directories, fd table), thread (threads on the one CPU: switching,
-  block/wake, deadlock report), sys/ (ready-made handlers), nr (syscall numbers).
+  heap (kernel `alloc`), fs (the in-memory file table), thread (threads on the one CPU: switching,
+  block/wake, deadlock report), sys/ (ready-made handlers: plain ones, and
+  subsystems with bound handlers: `fd` descriptors, `fs` files by path,
+  `poll` eventfd/epoll; `console` for fd 1/2 without a table), nr (syscall numbers).
 - `programs/<name>/` — one kernel crate per program (scaffold with `xtask new`):
   `src/main.rs`, `bin/` (the Linux binary), `expected.txt`, optional
   `expected_exit`, `NOTES.md` (shortcuts taken), optional `user/` (binary source),
@@ -45,6 +47,7 @@ root builds just `xtask`.
 
 - Program fd 1 and `println!` → UART → QEMU stdout (what tests compare).
 - Program fd 2 and `klog!` → second UART → QEMU stderr (`purebin/src/console.rs`).
+  (Through `sys::console::write`, or `sys::fd`'s `Stdout`/`Stderr` open files.)
   The kernel exits by writing an exit marker line there and powering off
   (PSCI); xtask turns the marker into its exit code. No semihosting, so the
   same kernel runs emulated and with `--accel`.

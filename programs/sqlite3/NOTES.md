@@ -5,7 +5,7 @@ Kernel for `bin/sqlite3` (SQLite 3.54.1 shell), run as
 
 ## Shortcuts taken
 
-- `fcntl` locks (`F_SETLK`/`F_SETLKW`) are always granted (`sys::io::fcntl`).
+- `fcntl` locks (`F_SETLK`/`F_SETLKW`) are always granted (`fds.fcntl()`).
   Safe: single process, single thread, and the database is opened read-only.
 - `faccessat` (`sys::fs::faccessat`): embedded files exist and are readable,
   anything else is `ENOENT`. Safe: SQLite only checks for the database and

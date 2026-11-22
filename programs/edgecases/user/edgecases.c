@@ -284,6 +284,47 @@ static void dir_checks(void) {
     printf("stat removed dir: %s\n", res(stat("d", &st)));
 }
 
+/* --- descriptors: dup, dup3, F_DUPFD, close-on-exec --- */
+static void fd_checks(void) {
+    char buf[16] = {0}, s[16], t[16];
+    int a = open("dup.txt", O_RDWR | O_CREAT | O_TRUNC, 0644);
+    int b = dup(a);
+    write(a, "abc", 3);
+    printf("dup shares the offset: %s\n", lseek(b, 0, SEEK_CUR) == 3 ? "yes" : "no");
+    printf("dup is the lowest free fd: %s\n", b == a + 1 ? "yes" : "no");
+    printf("F_GETFD after dup: %d\n", fcntl(b, F_GETFD));
+    close(a);
+    lseek(b, 0, SEEK_SET);
+    ssize_t n = read(b, buf, sizeof buf - 1);
+    printf("read through the dup after closing the original: \"%.*s\"\n", (int)(n < 0 ? 0 : n), buf);
+
+    printf("dup3 to itself: %s\n", res(dup3(b, b, 0)));
+    printf("dup3 with bad flags: %s\n", res(dup3(b, 100, O_APPEND)));
+    printf("dup3 from a bad fd: %s\n", res(dup3(-1, 100, 0)));
+    int c = dup3(b, 100, O_CLOEXEC);
+    printf("dup3 to 100 with O_CLOEXEC: %d, F_GETFD %d\n", c, fcntl(100, F_GETFD));
+    int other = open("other.txt", O_RDWR | O_CREAT | O_TRUNC, 0644);
+    dup3(b, other, 0); /* closes other.txt silently */
+    write(other, "XY", 2);
+    slurp("dup.txt", s, sizeof s);
+    slurp("other.txt", t, sizeof t);
+    printf("dup3 onto an open fd: dup.txt \"%s\", other.txt \"%s\"\n", s, t);
+    printf("dup2 to itself: %s\n", dup2(b, b) == b ? "ok" : err(errno));
+    int d = fcntl(b, F_DUPFD, 50);
+    printf("F_DUPFD from 50: %d, F_GETFD %d\n", d, fcntl(d, F_GETFD));
+    int e = fcntl(b, F_DUPFD_CLOEXEC, 50);
+    printf("F_DUPFD_CLOEXEC from 50: %d, F_GETFD %d\n", e, fcntl(e, F_GETFD));
+    int g = open("dup.txt", O_RDONLY | O_CLOEXEC);
+    int h = open("dup.txt", O_RDONLY);
+    printf("F_GETFD after open with and without O_CLOEXEC: %d %d\n", fcntl(g, F_GETFD), fcntl(h, F_GETFD));
+    printf("close: %s, again: %s\n", res(close(c)), res(close(c)));
+    fflush(stdout);
+    int out = dup(1);
+    write(out, "written through dup(1)\n", 23);
+    close(out);
+    close(b); close(other); close(d); close(e); close(g); close(h);
+}
+
 int main(void) {
     cond_broadcast();
     futex_bitset();
@@ -292,5 +333,6 @@ int main(void) {
     io_checks();
     path_checks();
     dir_checks();
+    fd_checks();
     return 0;
 }

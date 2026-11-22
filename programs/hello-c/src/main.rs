@@ -12,8 +12,8 @@ fn setup(k: &mut Kernel) {
     k.program(include_bytes!("../bin/hello"), &["hello", "one", "two words"]);
     k.env(&["GREETING=hi there"]);
     k.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
-    k.syscall(nr::IOCTL, sys::io::ioctl_not_a_tty);
-    k.syscall(nr::WRITEV, sys::io::writev);
+    k.syscall(nr::IOCTL, sys::console::ioctl_not_a_tty);
+    k.syscall(nr::WRITEV, sys::console::writev);
     // Zig's malloc asks for the CPU count.
     k.syscall(nr::SCHED_GETAFFINITY, sys::process::sched_getaffinity_one_cpu);
     k.syscall(nr::MMAP, sys::mem::mmap);

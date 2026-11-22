@@ -1,4 +1,6 @@
-//! In-memory files and the file descriptor table.
+//! In-memory files: the table behind [`sys::fs`](crate::sys::fs). File
+//! descriptors are [`sys::fd`](crate::sys::fd)'s; an open file there refers
+//! to an entry here by index (counted with `open_ref`/`close_ref`).
 //!
 //! Files live in kernel RAM. `k.file(path, data)` adds one whose initial
 //! contents are compiled into the kernel; it is copied into RAM on its first
@@ -12,8 +14,6 @@
 //! a `mkdir /tmp`. A directory opens like a file (read-only); the
 //! descriptor's offset is then the position in its listing
 //! ([`read_dir`](FileSystem::read_dir)). Relative paths are relative to `/`.
-//! fd 0 reads from `k.stdin(data)` (empty by default), fd 1 and 2 write to
-//! stdout and stderr.
 //!
 //! Shortcuts: memory is never freed (a growing file leaves its old buffer
 //! behind, and an unlinked file's data stays allocated); every file is mode
@@ -24,7 +24,6 @@ use crate::mmu;
 use crate::syscall::Errno;
 
 pub const MAX_FILES: usize = 128;
-pub const MAX_FDS: usize = 64;
 /// Longest path, after normalization, without the leading `/`.
 pub const MAX_PATH: usize = 255;
 
@@ -193,35 +192,8 @@ impl Access {
     pub const READ: Access = Access { read: true, write: false, append: false };
 }
 
-/// What an open file descriptor refers to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Fd {
-    /// Reads from the kernel's stdin bytes.
-    Stdin { pos: usize },
-    /// Writes to the UART (QEMU stdout).
-    Stdout,
-    /// Writes to the host's stderr.
-    Stderr,
-    /// An open file or directory (index into the file table), its offset
-    /// (for a directory: the position in its listing) and access mode.
-    File { file: usize, pos: usize, access: Access },
-    /// An `eventfd` counter (see [`sys::poll`](crate::sys::poll)).
-    EventFd { count: u64 },
-    /// An epoll instance: index into the table in [`sys::poll`](crate::sys::poll).
-    Epoll { id: usize },
-}
-
-/// Wait key for "some descriptor may have become ready": epoll waiters block
-/// on it, and writes to an eventfd wake it (see [`thread::wake`](crate::thread::wake)).
-pub fn ready_key() -> u64 {
-    static READY: u8 = 0;
-    &raw const READY as u64
-}
-
 pub struct FileSystem {
     files: [Option<File>; MAX_FILES],
-    fds: [Option<Fd>; MAX_FDS],
-    stdin: &'static [u8],
     /// Set when an operation failed because of a kernel limit rather than
     /// something the program did; see [`take_limit`](Self::take_limit).
     limit: Option<&'static str>,
@@ -234,10 +206,6 @@ fn now() -> u64 {
 
 impl FileSystem {
     pub(crate) const fn new() -> Self {
-        let mut fds = [None; MAX_FDS];
-        fds[0] = Some(Fd::Stdin { pos: 0 });
-        fds[1] = Some(Fd::Stdout);
-        fds[2] = Some(Fd::Stderr);
         let mut files = [None; MAX_FILES];
         // The root directory, `/` (empty normalized path).
         files[0] = Some(File {
@@ -248,7 +216,7 @@ impl FileSystem {
             dir: true,
             mtime: crate::sys::time::BOOT_EPOCH,
         });
-        FileSystem { files, fds, stdin: &[], limit: None }
+        FileSystem { files, limit: None }
     }
 
     pub(crate) fn add_file(&mut self, path: &'static str, data: &'static [u8]) {
@@ -257,10 +225,6 @@ impl FileSystem {
         let f = self.file_mut(idx);
         f.data = Data::Embedded(data);
         f.mtime = crate::sys::time::BOOT_EPOCH;
-    }
-
-    pub(crate) fn set_stdin(&mut self, data: &'static [u8]) {
-        self.stdin = data;
     }
 
     /// Why the last failed operation failed, if it was a kernel limit (file
@@ -390,140 +354,37 @@ impl FileSystem {
         }
     }
 
-    /// The file with index `idx` (from [`lookup`](Self::lookup) or an `Fd::File`).
+    /// Counts an open file referring to file `idx` (see [`close_ref`](Self::close_ref)).
+    pub fn open_ref(&mut self, idx: usize) {
+        self.file_mut(idx).open += 1;
+    }
+
+    /// Ends an open file's reference to file `idx`; an unlinked file is
+    /// gone once the last one ends.
+    pub fn close_ref(&mut self, idx: usize) {
+        let f = self.file_mut(idx);
+        f.open -= 1;
+        if !f.linked && f.open == 0 {
+            self.files[idx] = None;
+        }
+    }
+
+    /// Reads file `idx` from `pos` into `buf`; `EISDIR` for a directory.
+    pub fn read_at(&self, idx: usize, pos: usize, buf: &mut [u8]) -> Result<usize, Errno> {
+        let f = self.file(idx);
+        if f.dir {
+            return Err(Errno::EISDIR);
+        }
+        Ok(copy_at(f.data(), pos, buf))
+    }
+
+    /// The file with index `idx` (from [`lookup`](Self::lookup)).
     pub fn file(&self, idx: usize) -> &File {
         self.files[idx].as_ref().expect("bad file index")
     }
 
     fn file_mut(&mut self, idx: usize) -> &mut File {
         self.files[idx].as_mut().expect("bad file index")
-    }
-
-    /// Opens file `idx` at the lowest free descriptor number, like Linux.
-    pub fn open(&mut self, idx: usize, access: Access) -> Result<u64, Errno> {
-        let fd = self.alloc(Fd::File { file: idx, pos: 0, access })?;
-        Ok(fd)
-    }
-
-    /// Installs `fd` at the lowest free descriptor number.
-    pub fn alloc(&mut self, fd: Fd) -> Result<u64, Errno> {
-        let n = self.fds.iter().position(|f| f.is_none()).ok_or(Errno::EMFILE)?;
-        if let Fd::File { file, .. } = fd {
-            self.file_mut(file).open += 1;
-        }
-        self.fds[n] = Some(fd);
-        Ok(n as u64)
-    }
-
-    /// The open descriptor `fd`, or `EBADF`.
-    pub fn get(&mut self, fd: u64) -> Result<&mut Fd, Errno> {
-        self.fds.get_mut(fd as usize).and_then(|f| f.as_mut()).ok_or(Errno::EBADF)
-    }
-
-    pub fn close(&mut self, fd: u64) -> Result<(), Errno> {
-        let old = *self.get(fd)?;
-        self.fds[fd as usize] = None;
-        if let Fd::File { file, .. } = old {
-            let f = self.file_mut(file);
-            f.open -= 1;
-            if !f.linked && f.open == 0 {
-                self.files[file] = None;
-            }
-        }
-        Ok(())
-    }
-
-    /// Reads from the current offset and advances it.
-    pub fn read(&mut self, fd: u64, buf: &mut [u8]) -> Result<usize, Errno> {
-        let stdin = self.stdin;
-        let fd_entry = *self.get(fd)?;
-        match fd_entry {
-            Fd::Stdin { pos } => {
-                let n = copy_at(stdin, pos, buf);
-                *self.get(fd)? = Fd::Stdin { pos: pos + n };
-                Ok(n)
-            }
-            Fd::File { file, .. } if self.file(file).dir => Err(Errno::EISDIR),
-            Fd::File { file, pos, access } if access.read => {
-                let n = copy_at(self.file(file).data(), pos, buf);
-                *self.get(fd)? = Fd::File { file, pos: pos + n, access };
-                Ok(n)
-            }
-            // Shortcut: always non-blocking (`EFD_NONBLOCK` is required at creation).
-            Fd::EventFd { count } => {
-                if buf.len() < 8 {
-                    return Err(Errno::EINVAL);
-                }
-                if count == 0 {
-                    return Err(Errno::EAGAIN);
-                }
-                buf[..8].copy_from_slice(&count.to_le_bytes());
-                *self.get(fd)? = Fd::EventFd { count: 0 };
-                Ok(8)
-            }
-            _ => Err(Errno::EBADF),
-        }
-    }
-
-    /// Writes at the current offset (or the end, for `O_APPEND`) and advances it.
-    pub fn write(&mut self, fd: u64, bytes: &[u8]) -> Result<usize, Errno> {
-        match *self.get(fd)? {
-            Fd::Stdout => crate::uart::write_bytes(bytes),
-            Fd::Stderr => crate::console::write_stderr(bytes),
-            Fd::File { file, pos, access } if access.write => {
-                let at = if access.append { self.file(file).len() } else { pos };
-                self.write_at(file, at, bytes)?;
-                *self.get(fd)? = Fd::File { file, pos: at + bytes.len(), access };
-            }
-            Fd::EventFd { count } => {
-                let add = u64::from_le_bytes(bytes.get(..8).ok_or(Errno::EINVAL)?.try_into().unwrap());
-                if add == u64::MAX {
-                    return Err(Errno::EINVAL);
-                }
-                // Shortcut: a counter that would overflow saturates instead of blocking.
-                *self.get(fd)? = Fd::EventFd { count: count.saturating_add(add).min(u64::MAX - 1) };
-                crate::thread::wake(ready_key(), usize::MAX);
-                return Ok(8);
-            }
-            _ => return Err(Errno::EBADF),
-        }
-        Ok(bytes.len())
-    }
-
-    /// Reads at `offset` without moving the descriptor's offset.
-    pub fn pread(&mut self, fd: u64, buf: &mut [u8], offset: usize) -> Result<usize, Errno> {
-        let fd_entry = *self.get(fd)?;
-        match fd_entry {
-            Fd::File { file, .. } if self.file(file).dir => Err(Errno::EISDIR),
-            Fd::File { file, access, .. } if access.read => Ok(copy_at(self.file(file).data(), offset, buf)),
-            Fd::File { .. } => Err(Errno::EBADF),
-            _ => Err(Errno::ESPIPE),
-        }
-    }
-
-    /// Writes at `offset` without moving the descriptor's offset.
-    pub fn pwrite(&mut self, fd: u64, bytes: &[u8], offset: usize) -> Result<usize, Errno> {
-        match *self.get(fd)? {
-            Fd::File { file, access, .. } if access.write => {
-                // Linux appends even with an offset on an O_APPEND descriptor.
-                let at = if access.append { self.file(file).len() } else { offset };
-                self.write_at(file, at, bytes)?;
-                Ok(bytes.len())
-            }
-            Fd::File { .. } => Err(Errno::EBADF),
-            _ => Err(Errno::ESPIPE),
-        }
-    }
-
-    /// Size of what a readable or seekable descriptor refers to; `ESPIPE`
-    /// for stdout/stderr.
-    pub fn size(&mut self, fd: u64) -> Result<usize, Errno> {
-        let stdin = self.stdin.len();
-        match *self.get(fd)? {
-            Fd::Stdin { .. } => Ok(stdin),
-            Fd::File { file, .. } => Ok(self.file(file).len()),
-            _ => Err(Errno::ESPIPE),
-        }
     }
 
     /// Sets the length of file `idx`: shrinking drops the end, growing adds
@@ -582,7 +443,7 @@ impl FileSystem {
 
     /// Writes `bytes` at `offset` in file `idx`, growing it (with zeros in
     /// any gap) as needed.
-    fn write_at(&mut self, idx: usize, offset: usize, bytes: &[u8]) -> Result<(), Errno> {
+    pub fn write_at(&mut self, idx: usize, offset: usize, bytes: &[u8]) -> Result<(), Errno> {
         if bytes.is_empty() {
             return Ok(()); // a zero-length write never extends the file
         }

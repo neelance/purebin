@@ -10,7 +10,11 @@ purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     k.program(include_bytes!("../bin/sqlite3"), &["sqlite3", "/data/new.db"]);
-    k.stdin(include_bytes!("../files/script.sql"));
+
+    // File descriptors (stdin, stdout, stderr, open files) and files by path.
+    let fds = sys::fd::Fds::new();
+    let files = sys::fs::Files::new(fds);
+    fds.stdin(include_bytes!("../files/script.sql"));
 
     // Startup: musl, Zig's malloc (CPU count), the shell's signal handlers.
     k.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
@@ -32,21 +36,21 @@ fn setup(k: &mut Kernel) {
     // The database and its rollback journal. Shortcuts: fcntl locks are
     // always granted (single process); fchown does nothing (all files are
     // root's); fsync does nothing (files are in RAM).
-    k.syscall(nr::OPENAT, sys::fs::openat);
-    k.syscall(nr::FACCESSAT, sys::fs::faccessat);
-    k.syscall(nr::FSTAT, sys::fs::fstat);
-    k.syscall(nr::NEWFSTATAT, sys::fs::newfstatat);
-    k.syscall(nr::FCNTL, sys::io::fcntl);
-    k.syscall(nr::FCHOWN, sys::fs::fchown_fchmod_ignore);
-    k.syscall(nr::READ, sys::io::read);
-    k.syscall(nr::PREAD64, sys::io::pread64);
-    k.syscall(nr::PWRITE64, sys::io::pwrite64);
-    k.syscall(nr::FSYNC, sys::fs::fsync);
-    k.syscall(nr::UNLINKAT, sys::fs::unlinkat);
-    k.syscall(nr::CLOSE, sys::io::close);
+    k.syscall(nr::OPENAT, files.openat());
+    k.syscall(nr::FACCESSAT, files.faccessat());
+    k.syscall(nr::FSTAT, fds.fstat());
+    k.syscall(nr::NEWFSTATAT, files.newfstatat());
+    k.syscall(nr::FCNTL, fds.fcntl());
+    k.syscall(nr::FCHOWN, fds.fchown_fchmod_ignore());
+    k.syscall(nr::READ, fds.read());
+    k.syscall(nr::PREAD64, fds.pread64());
+    k.syscall(nr::PWRITE64, fds.pwrite64());
+    k.syscall(nr::FSYNC, fds.fsync());
+    k.syscall(nr::UNLINKAT, files.unlinkat());
+    k.syscall(nr::CLOSE, fds.close());
 
     // Output.
-    k.syscall(nr::IOCTL, sys::io::ioctl_not_a_tty);
-    k.syscall(nr::WRITEV, sys::io::writev);
+    k.syscall(nr::IOCTL, sys::console::ioctl_not_a_tty);
+    k.syscall(nr::WRITEV, fds.writev());
     k.syscall(nr::EXIT_GROUP, sys::process::exit);
 }
