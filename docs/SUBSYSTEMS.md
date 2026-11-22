@@ -349,8 +349,10 @@ Each step is useful on its own and keeps all programs passing.
    namespace families until `fork` needs them), wiring is
    `fds.set(1, w)` rather than `p.fd(1, w)`, the exit code is the last
    program's (no `k.exit_with` yet), and there is no `pipe2` syscall yet.
-8. **`fork`/`exec`** with registered executables (npm's install scripts
-   run `/bin/sh`).
+8. **On hold (2026-11-22):** `fork`/`exec` with registered executables
+   (npm's install scripts run `/bin/sh`). Not needed for an offline
+   `npm install` without scripts; back on the list when a program starts
+   other programs at run time.
 
 ## Open questions
 
