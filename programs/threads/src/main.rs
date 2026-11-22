@@ -10,7 +10,7 @@ use purebin::{Ctx, Errno, Kernel, SysResult, nr, sys};
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.program(include_bytes!("../bin/threads"), &["threads"]);
+    let p = k.program(purebin::include_aligned!("../bin/threads"), &["threads"]);
 
     // Static musl C.
     p.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);

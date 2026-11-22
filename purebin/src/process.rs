@@ -91,6 +91,40 @@ struct Loaded {
     interp: Option<&'static [u8]>,
 }
 
+/// Maps one `PT_LOAD` segment: file bytes `offset..offset+filesz` at
+/// `start`, zeros up to `end`. If the ELF is page-aligned in the kernel
+/// image (`purebin::include_aligned!`), every page that lies entirely in
+/// the file's bytes is mapped to the embedded bytes themselves, shared and
+/// copy-on-write (as Linux maps a file's pages); only pages with `.bss` in
+/// them, or past the file's end, get RAM of their own and a copy.
+fn map_segment(elf: &'static [u8], start: usize, offset: usize, filesz: usize, end: usize) {
+    // ELF lays segments out so that offset and address agree modulo the
+    // page size: page `p` of the segment holds file bytes from `file_page`.
+    let shareable = elf.as_ptr() as usize % PAGE_SIZE == 0 && offset % PAGE_SIZE == start % PAGE_SIZE;
+    let file_end = start + filesz;
+    let mut page = align_down(start, PAGE_SIZE);
+    while page < end {
+        // Offset of `page` in the file (wraps only if not shareable).
+        let file_page = (offset + page).wrapping_sub(start);
+        let whole = page + PAGE_SIZE <= file_end && file_page.wrapping_add(PAGE_SIZE) <= elf.len();
+        if shareable && whole && !mmu::is_user_mapped(page) {
+            mmu::map_user_shared(page, elf.as_ptr() as usize + file_page);
+        } else {
+            mmu::map_user_page(page);
+            mmu::sync();
+            mmu::make_writable(page, PAGE_SIZE);
+            let (from, to) = (page.max(start), (page + PAGE_SIZE).min(file_end));
+            if from < to {
+                let src = &elf[offset + (from - start)..offset + (to - start)];
+                unsafe { core::ptr::copy_nonoverlapping(src.as_ptr(), from as *mut u8, src.len()) };
+            }
+        }
+        page += PAGE_SIZE;
+    }
+    mmu::sync();
+    mmu::sync_icache(start, file_end);
+}
+
 /// Copies `elf`'s `PT_LOAD` segments into user memory, `bias` added to their
 /// addresses. `what` names the file in panic messages.
 fn load(elf: &'static [u8], bias: usize, what: &str) -> Loaded {
@@ -130,11 +164,7 @@ fn load(elf: &'static [u8], bias: usize, what: &str) -> Loaded {
                 assert!(p.offset + p.filesz <= elf.len() && p.filesz <= p.memsz, "{what}: bad PT_LOAD segment {i}");
                 let start = p.vaddr + bias;
                 let seg_end = start + p.memsz;
-                mmu::map_user_range(start, seg_end);
-                unsafe {
-                    core::ptr::copy_nonoverlapping(elf[p.offset..].as_ptr(), start as *mut u8, p.filesz);
-                }
-                mmu::sync_icache(start, start + p.filesz);
+                map_segment(elf, start, p.offset, p.filesz, seg_end);
                 end = end.max(align_up(seg_end, PAGE_SIZE));
                 lowest = lowest.min(start);
                 // The program headers usually live inside the first segment.
@@ -285,8 +315,9 @@ fn load_program(p: &'static crate::Program) -> TrapFrame {
 
     if crate::syscall::TRACE {
         klog!(
-            "{}loaded program: entry {entry:#x}, image end {image_end:#x}, stack {stack_bottom:#x}..{STACK_TOP:#x}, {} KiB RAM free",
+            "{}loaded program: entry {entry:#x}, image end {image_end:#x}, stack {stack_bottom:#x}..{STACK_TOP:#x}, {} pages shared, {} KiB RAM free",
             crate::kernel::Label,
+            mmu::SHARED_PAGES.load(core::sync::atomic::Ordering::Relaxed),
             mmu::free_memory() >> 10
         );
     }

@@ -9,7 +9,7 @@ use purebin::{Ctx, Errno, Kernel, SysResult, nr, sys};
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.program(include_bytes!("../bin/sysinfo"), &["sysinfo"]);
+    let p = k.program(purebin::include_aligned!("../bin/sysinfo"), &["sysinfo"]);
     p.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
     p.syscall(nr::IOCTL, sys::console::ioctl_not_a_tty);
     p.syscall(nr::WRITEV, sys::console::writev);

@@ -98,12 +98,14 @@ impl Ctx<'_> {
         Ok(unsafe { core::slice::from_raw_parts(ptr as *const u8, len as usize) })
     }
 
-    /// Mutable version of [`user_bytes`](Self::user_bytes).
+    /// Mutable version of [`user_bytes`](Self::user_bytes). Shared pages
+    /// in the range get their private copy first (copy-on-write).
     pub fn user_bytes_mut(&mut self, ptr: u64, len: u64) -> Result<&'static mut [u8], Errno> {
         if len == 0 {
             return Ok(&mut []);
         }
         mmu::fault_in_range(ptr as usize, len as usize);
+        mmu::make_writable(ptr as usize, len as usize);
         if !mmu::is_user_range_mapped(ptr as usize, len as usize) {
             return Err(Errno::EFAULT);
         }
@@ -259,6 +261,12 @@ pub(crate) fn display_name(name: &str) -> Line {
 pub(crate) fn print_summary() {
     for program in kernel::programs() {
         print_program_summary(program);
+    }
+    if kernel::programs().next().is_some() {
+        use core::sync::atomic::Ordering::Relaxed;
+        let used = (mmu::RAM_SIZE - mmu::free_memory()) >> 20;
+        let (shared, copied) = (mmu::SHARED_PAGES.load(Relaxed), mmu::COPIED_PAGES.load(Relaxed));
+        klog!("  memory: {used} MiB of {} MiB RAM used (kernel image included); {shared} pages shared with embedded binaries, {copied} of them copied on write", mmu::RAM_SIZE >> 20);
     }
     for s in kernel::subsystems() {
         s.summary();

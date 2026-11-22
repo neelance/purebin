@@ -9,7 +9,7 @@ use purebin::{Ctx, Errno, Kernel, SysResult, nr, sys};
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.program(include_bytes!("../bin/hello"), &["hello", "one", "two words"]);
+    let p = k.program(purebin::include_aligned!("../bin/hello"), &["hello", "one", "two words"]);
     p.env(&["GREETING=hi there"]);
 
     // Startup: musl TLS, Rust's stdio check, SIGPIPE, stack-overflow handler.

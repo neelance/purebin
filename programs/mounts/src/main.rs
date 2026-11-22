@@ -11,7 +11,7 @@ use purebin::{Ctx, Errno, Kernel, SysResult, nr, sys};
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.program(include_bytes!("../bin/mounts"), &["mounts"]);
+    let p = k.program(purebin::include_aligned!("../bin/mounts"), &["mounts"]);
 
     // Three file systems: the root, another writable one at /mnt, and a
     // read-only one at /ro.

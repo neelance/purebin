@@ -8,7 +8,7 @@
 //! - Memory is never freed: a shrinking `brk` keeps its pages (zeroed, as
 //!   Linux would give fresh ones when it grows again), and `munmap` can be
 //!   [`sys::ignore`](crate::sys::ignore)d. Fine for
-//!   programs that don't churn through more than the 128 MiB of RAM.
+//!   programs that don't churn through more than the 1 GiB of RAM.
 //! - All pages are read/write/execute, so `mprotect` can be ignored too.
 //! - [`mmap`] is anonymous memory only; mapping a file needs a descriptor
 //!   table: `fds.mmap()` ([`sys::fd`](crate::sys::fd)), which copies the
@@ -106,10 +106,13 @@ pub fn map_anonymous(ctx: &mut crate::Ctx, addr: usize, len: usize, prot: u32, f
         return Err(Errno::ENOMEM);
     }
     // The range may have held data before; a new mapping starts zeroed.
-    // Pages not touched yet are zero anyway.
+    // Pages not touched yet are zero anyway; a shared page gets a fresh
+    // zeroed one (zeroing it in place would copy it first).
     let mut page = addr;
     while page < end {
-        if mmu::is_user_mapped(page) {
+        if mmu::is_shared(page) {
+            mmu::replace_with_zero_page(page);
+        } else if mmu::is_user_mapped(page) {
             UserPtr::<u8>::new(page as u64).bytes_mut(ctx, PAGE_SIZE)?.fill(0);
         }
         page += PAGE_SIZE;

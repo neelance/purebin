@@ -12,7 +12,7 @@ purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     let p = k.program(
-        include_bytes!("../bin/esbuild"),
+        purebin::include_aligned!("../bin/esbuild"),
         &[
             "esbuild",
             "src/main.ts",

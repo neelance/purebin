@@ -20,8 +20,9 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 pub const PAGE_SIZE: usize = 4096;
 /// QEMU virt places RAM here.
 pub const RAM_START: usize = 0x4000_0000;
-/// Must match `-m` in xtask's QEMU command line.
-pub const RAM_SIZE: usize = 128 << 20;
+/// Must match `-m` in xtask's QEMU command line. 1 GiB: all of the kernel's
+/// identity-mapped block (`KERNEL_REGION`).
+pub const RAM_SIZE: usize = 1 << 30;
 /// Kernel identity-mapped RAM (one L1 block).
 pub const KERNEL_REGION: Range<usize> = 0x4000_0000..0x8000_0000;
 /// Device MMIO, mapped with 2 MiB blocks.
@@ -37,7 +38,12 @@ const ATTR_DEVICE: u64 = 1 << 2; // MAIR index 1
 const AP_EL0: u64 = 1 << 6;
 const SH_INNER: u64 = 3 << 8;
 const AF: u64 = 1 << 10;
+/// AP[2]: read-only (at EL0 and EL1).
+const AP_RO: u64 = 1 << 7;
 const PXN: u64 = 1 << 53;
+/// Software bit (ignored by the MMU): this read-only page shares a frame
+/// with embedded data; the first write copies it ([`make_writable`]).
+const SHARED: u64 = 1 << 55;
 const UXN: u64 = 1 << 54;
 const ADDR_MASK: u64 = 0x0000_ffff_ffff_f000;
 
@@ -282,6 +288,93 @@ pub fn map_user_page(va: usize) {
     }
 }
 
+/// Maps user page `va` (page-aligned) to the physical frame `pa`, shared
+/// and read-only: the frame holds data embedded in the kernel image (a
+/// program's code, a library) that must never change. The first write to
+/// the page, by the program or the kernel, gives it a private copy
+/// ([`make_writable`]). Replaces whatever `va` mapped before. Callers must
+/// [`sync`] afterwards, as with [`map_user_page`] (`map_user_range` does).
+pub fn map_user_shared(va: usize, pa: usize) {
+    assert!(va % PAGE_SIZE == 0 && pa % PAGE_SIZE == 0 && is_user_va(va), "bad shared mapping {va:#x} -> {pa:#x}");
+    set_pte(va, pa as u64 | USER_PAGE | AP_RO | SHARED);
+    SHARED_PAGES.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Pages mapped shared so far, and how many of them were copied on write
+/// (for the summary).
+pub static SHARED_PAGES: AtomicUsize = AtomicUsize::new(0);
+pub static COPIED_PAGES: AtomicUsize = AtomicUsize::new(0);
+
+/// Writes the level-3 entry for `va`, invalidating the TLB entry if
+/// something was mapped there before.
+fn set_pte(va: usize, entry: u64) {
+    let l1 = L1_TABLE.load(Ordering::Relaxed);
+    let l2 = next_table(l1, index(va, 1));
+    let l3 = next_table(l2, index(va, 2));
+    let slot = &mut table(l3)[index(va, 3)];
+    let old = *slot;
+    *slot = entry;
+    if old & VALID != 0 {
+        unsafe { asm!("dsb ishst", "tlbi vaae1, {}", "dsb ish", "isb", in(reg) (va >> 12) as u64, options(nostack)) };
+    }
+}
+
+/// The level-3 entry for `va`, if its tables exist.
+fn pte(va: usize) -> Option<u64> {
+    if !is_user_va(va) {
+        return None;
+    }
+    let mut t = L1_TABLE.load(Ordering::Relaxed);
+    for level in 1..=3 {
+        let entry = table(t)[index(va, level)];
+        if entry & VALID == 0 || entry & TABLE_OR_PAGE == 0 {
+            return None;
+        }
+        if level == 3 {
+            return Some(entry);
+        }
+        t = (entry & ADDR_MASK) as usize;
+    }
+    None
+}
+
+/// True if the page holding `va` is a shared (copy-on-write) page.
+pub fn is_shared(va: usize) -> bool {
+    pte(va).is_some_and(|e| e & SHARED != 0)
+}
+
+/// Gives every shared page in `va..va+len` a private, writable copy
+/// (copy-on-write), so the kernel can write there. Other pages are left
+/// alone.
+pub fn make_writable(va: usize, len: usize) {
+    let Some(end) = va.checked_add(len) else { return };
+    let mut page = align_down(va, PAGE_SIZE);
+    while page < end {
+        copy_on_write(page);
+        page += PAGE_SIZE;
+    }
+}
+
+/// If `va`'s page is shared, replaces it with a private copy and returns
+/// true (a faulting write can be retried).
+pub fn copy_on_write(va: usize) -> bool {
+    let page = align_down(va, PAGE_SIZE);
+    let Some(entry) = pte(page).filter(|e| e & SHARED != 0) else { return false };
+    let frame = alloc_frame();
+    let old = (entry & ADDR_MASK) as usize;
+    unsafe { ptr::copy_nonoverlapping(old as *const u8, frame as *mut u8, PAGE_SIZE) };
+    set_pte(page, frame as u64 | USER_PAGE);
+    COPIED_PAGES.fetch_add(1, Ordering::Relaxed);
+    true
+}
+
+/// Replaces `va`'s page with a fresh zeroed one (a new anonymous mapping
+/// over a shared page: zeroing it in place would copy it first).
+pub fn replace_with_zero_page(va: usize) {
+    let page = align_down(va, PAGE_SIZE);
+    set_pte(page, alloc_frame() as u64 | USER_PAGE);
+}
+
 /// Maps every page overlapping `start..end`.
 pub fn map_user_range(start: usize, end: usize) {
     let mut va = align_down(start, PAGE_SIZE);
@@ -405,7 +498,7 @@ pub fn is_user_range_mapped(va: usize, len: usize) -> bool {
 }
 
 /// Makes page-table writes visible to the table walker.
-fn sync() {
+pub fn sync() {
     unsafe { asm!("dsb ishst", "isb", options(nostack)) };
 }
 

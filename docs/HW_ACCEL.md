@@ -89,4 +89,4 @@ real hardware (`cargo xtask test --accel`), since it catches anything that
 only works because emulation is more forgiving.
 
 Not measured: KVM on Linux arm64, `-icount`, and programs that need more
-than the fixed 128 MiB of RAM.
+than the fixed 1 GiB of RAM (128 MiB when this was measured).

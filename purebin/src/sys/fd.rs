@@ -94,6 +94,12 @@ pub trait OpenFile: core::any::Any {
     fn path(&self) -> Option<Vec<u8>> {
         None
     }
+    /// Its contents, if they are bytes that never change (embedded in the
+    /// kernel image): `mmap` then maps page-aligned ones directly instead
+    /// of copying them (copy-on-write).
+    fn fixed_contents(&self) -> Option<&'static [u8]> {
+        None
+    }
 }
 
 #[derive(Clone)]
@@ -544,10 +550,23 @@ pub mod handlers {
                 return Err(ctx.unsupported(Errno::ENODEV, format_args!("shared writable file mapping (fd {})", fd.0)));
             }
             let at = map_anonymous(ctx, addr, len, prot, flags)?;
-            // Copy only what the file has: pages past its end stay untouched.
+            // Only what the file has: pages past its end stay untouched.
             let n = (st.size as usize).saturating_sub(offset as usize).min(len);
-            let dst = UserPtr::<u8>::new(at as u64).bytes_mut(ctx, n)?;
-            f.read_at(dst, offset as usize)?;
+            // Whole pages of embedded, page-aligned contents are mapped in
+            // place (copy-on-write); the rest is copied.
+            let mut copied_from = 0;
+            if let Some(data) = f.fixed_contents().filter(|d| d.as_ptr() as usize % crate::mmu::PAGE_SIZE == 0) {
+                let whole = n / crate::mmu::PAGE_SIZE * crate::mmu::PAGE_SIZE;
+                for p in (0..whole).step_by(crate::mmu::PAGE_SIZE) {
+                    crate::mmu::map_user_shared(at + p, data.as_ptr() as usize + offset as usize + p);
+                }
+                crate::mmu::sync();
+                copied_from = whole;
+            }
+            if copied_from < n {
+                let dst = UserPtr::<u8>::new((at + copied_from) as u64).bytes_mut(ctx, n - copied_from)?;
+                f.read_at(dst, offset as usize + copied_from)?;
+            }
             crate::mmu::sync_icache(at, at + n);
             if prot & PROT_EXEC != 0
                 && let Some(path) = f.path()

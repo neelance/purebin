@@ -129,7 +129,7 @@ provide one with `root.file` if the program needs its contents.
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.program(include_bytes!("../bin/hello"), &["hello"]); // ELF, argv
+    let p = k.program(purebin::include_aligned!("../bin/hello"), &["hello"]); // ELF, argv
     p.env(&["HOME=/"]);                                     // optional
 
     // Subsystems, only if the program needs them (see "Subsystems" below).
@@ -204,12 +204,12 @@ They share only what their handlers share. For example, a pipe:
 
 ```rust
 let (r, w) = sys::pipe::new();
-let lua = k.program(include_bytes!("../bin/lua"), &["lua", "/gen.lua"]);
+let lua = k.program(purebin::include_aligned!("../bin/lua"), &["lua", "/gen.lua"]);
 let lua_fds = sys::fd::Fds::new();
 lua_fds.set(1, w);                       // lua's stdout writes the pipe
 lua.syscall(nr::WRITEV, lua_fds.writev());
 // ...
-let wc = k.program(include_bytes!("../bin/wc"), &["wc"]);
+let wc = k.program(purebin::include_aligned!("../bin/wc"), &["wc"]);
 let wc_fds = sys::fd::Fds::new();
 wc_fds.set(0, r);                        // wc's stdin reads it
 wc.syscall(nr::READ, wc_fds.read());
@@ -364,10 +364,14 @@ If a handler would be useful to other programs, add it to the library:
   `-ldflags=-w` drops the DWARF debug info but keeps the symbols.
 - Dynamically linked binaries work too, with their libraries: see the next
   section.
-- Binaries are committed with the program (`include_bytes!`). Strip debug
+- Binaries are committed with the program and embedded with
+  `purebin::include_aligned!` (`include_bytes!`, page-aligned). Strip debug
   info but keep symbols: crash reports and stop reports use them. Large is
-  fine: esbuild is 11 MiB, and the kernel image and RAM use grow by about
-  that much.
+  fine (esbuild is 11 MiB): their pages are mapped in place, shared and
+  copy-on-write, so a binary takes RAM once (in the kernel image), plus
+  the pages the program writes. Use `include_aligned!` for shared
+  libraries in a `ReadOnly` file system too: `mmap` maps them in place.
+  (With plain `include_bytes!`, everything is copied, which also works.)
 - Keep the source and build script in `programs/<name>/user/`; data files
   the program reads go in `programs/<name>/files/`.
 - Don't stage anything in a new directory under `programs/` before
@@ -414,8 +418,8 @@ at the paths a real system has them:
 
 ```rust
 let root = sys::fs::ReadOnly::new(); // or Ram, if the program writes files
-root.file("/lib/ld-linux-aarch64.so.1", include_bytes!("../bin/lib/ld-linux-aarch64.so.1"));
-root.file("/lib64/libc.so.6", include_bytes!("../bin/lib/libc.so.6"));
+root.file("/lib/ld-linux-aarch64.so.1", purebin::include_aligned!("../bin/lib/ld-linux-aarch64.so.1"));
+root.file("/lib64/libc.so.6", purebin::include_aligned!("../bin/lib/libc.so.6"));
 let fds = sys::fd::Fds::new();
 let files = sys::fs::Files::new(fds, root); // also how the kernel finds the loader
 ```
@@ -470,7 +474,7 @@ let files = sys::fs::Files::new(fds, root); // also how the kernel finds the loa
   reads, as root or mounted (e.g. a library directory). Shortcuts: memory is never
   freed, every file is 0644 and every directory 0755, all root's,
   directories can't be renamed (UNSUPPORTED), and file contents share the
-  128 MiB of RAM (running out gives `ENOSPC` with an UNSUPPORTED line).
+  RAM (running out gives `ENOSPC` with an UNSUPPORTED line).
   `fds.stdin(data)` is what fd 0 reads.
   For custom behavior (e.g. a fake `/proc` file), write an `OpenFile` and
   a custom `openat` that installs it (see "The setup function").
@@ -481,14 +485,22 @@ let files = sys::fs::Files::new(fds, root); // also how the kernel finds the loa
   the minute gives the same output every run. There is no time zone: musl
   reads `TZ`, then opens `/etc/localtime`; with neither (`openat` → `ENOENT`),
   local time is UTC. Set `p.env(&["TZ=..."])` if the program needs another zone.
-- All program memory except the loaded image is demand-zero: the stack, the
+- The loaded image: pages of a page-aligned binary (`include_aligned!`)
+  that hold only file bytes are mapped to the embedded bytes, read-only
+  and marked shared; the first write to one (by the program or by a
+  handler through `Ctx::user_bytes_mut`) gives it a private copy. The
+  same for `fds.mmap()` of embedded files (`ReadOnly`, or `Ram` files not
+  written yet). The summary's `memory:` line counts shared pages and
+  copies.
+- All other program memory is demand-zero: the stack, the
   program break (its whole 64 MiB range) and anonymous `mmap` only reserve
   address space, and a page gets RAM when first touched (by the program, or
   by a handler through `Ctx::user_bytes`). Go reserves ~600 MiB of address
   space at startup; this makes that free. Running out of RAM shows up as a
   kernel panic at the touching access ("out of physical memory"), not as
   `ENOMEM` from `brk`; an `mmap` larger than the free RAM still gets `ENOMEM`.
-- Single core, no interrupts. 128 MiB RAM, never freed. Threads: see below.
+- Single core, no interrupts. 1 GiB RAM (the kernel image included), never
+  freed. Threads: see below.
 
 ## Threads
 

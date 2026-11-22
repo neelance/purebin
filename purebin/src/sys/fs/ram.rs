@@ -69,6 +69,14 @@ impl File {
         self.data().len()
     }
 
+    /// The contents if they are still the embedded bytes (never written).
+    pub fn embedded(&self) -> Option<&'static [u8]> {
+        match self.data {
+            Data::Embedded(d) => Some(d),
+            Data::Ram { .. } => None,
+        }
+    }
+
     /// False once unlinked (the file lives on while descriptors are open).
     pub fn is_linked(&self) -> bool {
         self.linked
@@ -407,7 +415,7 @@ impl Table {
                 return Ok((addr, keep, mmu::align_up(t, mmu::PAGE_SIZE)));
             }
         }
-        Err(self.hit_limit("out of RAM for file contents (128 MiB in total)"))
+        Err(self.hit_limit("out of RAM for file contents"))
     }
 }
 
@@ -647,6 +655,12 @@ impl OpenFile for RamFile {
         }
         self.pos.set(pos);
         Ok(n)
+    }
+
+    /// Embedded contents not written yet: a later write copies the file to
+    /// RAM, leaving these bytes (and a mapping of them) unchanged.
+    fn fixed_contents(&self) -> Option<&'static [u8]> {
+        self.fs.table.borrow().file(self.file).embedded()
     }
 
     fn path(&self) -> Option<Vec<u8>> {

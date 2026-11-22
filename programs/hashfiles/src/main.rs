@@ -10,7 +10,7 @@ purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     let p = k.program(
-        include_bytes!("../bin/hashfiles"),
+        purebin::include_aligned!("../bin/hashfiles"),
         &["hashfiles", "/data/hello.txt", "/data/blob.bin", "/data/missing.bin"],
     );
 

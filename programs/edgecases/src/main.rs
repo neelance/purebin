@@ -11,7 +11,7 @@ use purebin::{Ctx, Errno, Kernel, SysResult, nr, sys};
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.program(include_bytes!("../bin/edgecases"), &["edgecases"]);
+    let p = k.program(purebin::include_aligned!("../bin/edgecases"), &["edgecases"]);
 
     // Files (a writable file system in RAM at /), file descriptors (stdin,
     // stdout, stderr, open files), the path syscalls over them, and

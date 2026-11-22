@@ -143,6 +143,8 @@ extern "C" fn __purebin_trap(kind: u64, frame: &mut TrapFrame) {
         8 if (esr >> 26) & 0x3f == EC_SVC64 => crate::syscall::dispatch(frame),
         // First touch of a demand-zero page (anonymous mmap): map it and retry.
         8 if is_translation_fault(esr) && crate::mmu::fault_in(far as usize) => {}
+        // First write to a shared page (embedded code or data): copy it and retry.
+        8 if is_permission_fault(esr) && crate::mmu::copy_on_write(far as usize) => {}
         8 => {
             let code = report_fault("program crashed", esr, far, frame);
             exit(code)
@@ -162,6 +164,12 @@ extern "C" fn __purebin_trap(kind: u64, frame: &mut TrapFrame) {
 fn is_translation_fault(esr: u64) -> bool {
     let ec = (esr >> 26) & 0x3f;
     matches!(ec, 0x20 | 0x24) && (esr & 0x3f) >> 2 == 0b0001
+}
+
+/// Data abort from EL0 because the page is read-only.
+fn is_permission_fault(esr: u64) -> bool {
+    let ec = (esr >> 26) & 0x3f;
+    ec == 0x24 && (esr & 0x3f) >> 2 == 0b0011
 }
 
 /// Logs a decoded fault and returns the exit code a shell would show.

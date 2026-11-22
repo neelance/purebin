@@ -9,7 +9,7 @@ use purebin::{Ctx, Errno, Kernel, SysResult, nr, sys};
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.program(include_bytes!("../bin/lua"), &["lua", "/main.lua", "/data/words.txt"]);
+    let p = k.program(purebin::include_aligned!("../bin/lua"), &["lua", "/main.lua", "/data/words.txt"]);
 
     // Files (a writable file system in RAM at /), file descriptors (stdin,
     // stdout, stderr, open files) and the path syscalls over them.

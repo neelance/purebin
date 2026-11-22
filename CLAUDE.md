@@ -77,6 +77,11 @@ root builds just `xtask`.
 - An address space per program (`mmu::new_space`/`switch_space`); the kernel
   runs in the trapping program's and reads user memory through user VAs,
   but always validate with `Ctx::user_bytes` etc. first.
+- RAM is 1 GiB (`mmu::RAM_SIZE`, must match xtask's `-m 1G`). Pages of
+  embedded binaries are shared read-only (software bit `SHARED` in the
+  PTE) and copied on the first write (`mmu::copy_on_write`, called from
+  the EL0 permission-fault path and from `Ctx::user_bytes_mut`): never
+  write to user memory without going through those.
 - The kernel stack is 64 KiB with no guard page: don't build big structs on
   it (debug builds copy them several times); initialize in place instead
   (see `ProgramState::init`).

@@ -229,4 +229,8 @@ impl OpenFile for ReadOnlyFile {
     fn path(&self) -> Option<Vec<u8>> {
         Some(self.fs.nodes.borrow()[self.node].path.clone())
     }
+
+    fn fixed_contents(&self) -> Option<&'static [u8]> {
+        self.fs.contents(self.node)
+    }
 }

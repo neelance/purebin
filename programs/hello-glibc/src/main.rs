@@ -11,17 +11,17 @@ use purebin::{Ctx, Errno, Kernel, SysResult, nr, sys};
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.program(include_bytes!("../bin/hello-glibc"), &["./hello-glibc", "one", "two words"]);
+    let p = k.program(purebin::include_aligned!("../bin/hello-glibc"), &["./hello-glibc", "one", "two words"]);
     p.env(&["GREETING=hi there"]);
 
     // Files: glibc's dynamic loader and the libraries the program needs,
     // where Fedora keeps them (the loader's default search path is /lib64).
     // Read-only, served in place: nothing here writes files.
     let root = sys::fs::ReadOnly::new();
-    root.file("/lib/ld-linux-aarch64.so.1", include_bytes!("../bin/lib/ld-linux-aarch64.so.1"));
-    root.file("/lib64/libc.so.6", include_bytes!("../bin/lib/libc.so.6"));
-    root.file("/lib64/libm.so.6", include_bytes!("../bin/lib/libm.so.6"));
-    root.file("/lib64/libdl.so.2", include_bytes!("../bin/lib/libdl.so.2"));
+    root.file("/lib/ld-linux-aarch64.so.1", purebin::include_aligned!("../bin/lib/ld-linux-aarch64.so.1"));
+    root.file("/lib64/libc.so.6", purebin::include_aligned!("../bin/lib/libc.so.6"));
+    root.file("/lib64/libm.so.6", purebin::include_aligned!("../bin/lib/libm.so.6"));
+    root.file("/lib64/libdl.so.2", purebin::include_aligned!("../bin/lib/libdl.so.2"));
     // File descriptors (stdin, stdout, stderr, open files) and the path
     // syscalls; the kernel finds the dynamic loader through `files` too.
     let fds = sys::fd::Fds::new();

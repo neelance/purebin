@@ -72,7 +72,7 @@ Target shape of a program kernel:
 ```rust
 #[purebin::main]
 fn setup(k: &mut Kernel) {
-    let p = k.program(include_bytes!("../bin/hello"), &["hello"]);
+    let p = k.program(purebin::include_aligned!("../bin/hello"), &["hello"]);
     let root = sys::fs::Ram::new();
     root.file("/data.txt", include_bytes!("../data.txt"));
     p.syscall(nr::WRITE, sys::console::write);      // ready-made
@@ -223,3 +223,8 @@ fn setup(k: &mut Kernel) {
 - `programs/cpp-threads`: a dynamically linked C++ program with glibc's
   threads (`clone3`, new `sys::thread::clone3`), exceptions across
   threads and `thread_local`, matching Linux. A step towards Node.
+- RAM raised to 1 GiB (all of the kernel's identity-mapped block), and
+  big binaries are no longer in memory twice: pages of a page-aligned
+  embedded binary or library (`include_aligned!`) are mapped in place,
+  shared and copy-on-write, by the ELF loader and by `fds.mmap()`.
+  esbuild: 2,537 pages (10 MB) shared, 16 copied on write.

@@ -59,6 +59,24 @@ pub fn exit(code: u32) -> ! {
     console::exit(code)
 }
 
+/// Like `include_bytes!`, but the bytes start on a page boundary (4 KiB).
+/// Use it for binaries and shared libraries: the ELF loader and `mmap` then
+/// map their pages in place (shared, copy-on-write) instead of copying
+/// them into RAM, so a big program isn't in memory twice.
+///
+/// ```ignore
+/// let p = k.program(purebin::include_aligned!("../bin/node"), &["node"]);
+/// ```
+#[macro_export]
+macro_rules! include_aligned {
+    ($path:expr) => {{
+        #[repr(C, align(4096))]
+        struct Aligned<T: ?Sized>(T);
+        static ALIGNED: &Aligned<[u8]> = &Aligned(*include_bytes!($path));
+        &ALIGNED.0
+    }};
+}
+
 /// Declares the program kernel's setup function, `fn setup(k: &mut Kernel)`.
 /// It runs after boot; then the configured program starts. Without a
 /// program, the kernel exits with code 0 after setup returns.

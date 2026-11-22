@@ -344,6 +344,7 @@ pub fn exit_current(status: u32) {
     let program = t.slots[cur].program;
     let ctid = t.slots[cur].clear_child_tid;
     if ctid != 0 && crate::mmu::is_user_range_mapped(ctid as usize, 4) {
+        crate::mmu::make_writable(ctid as usize, 4);
         unsafe { (ctid as *mut u32).write_volatile(0) };
         wake(ctid, usize::MAX);
     }

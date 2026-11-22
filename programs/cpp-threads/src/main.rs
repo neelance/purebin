@@ -11,15 +11,15 @@ use purebin::{Ctx, Errno, Kernel, SysResult, nr, sys};
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.program(include_bytes!("../bin/cpp-threads"), &["cpp-threads"]);
+    let p = k.program(purebin::include_aligned!("../bin/cpp-threads"), &["cpp-threads"]);
 
     // Files: glibc's dynamic loader and the libraries the program needs
     // (Fedora's paths), read-only.
     let root = sys::fs::ReadOnly::new();
-    root.file("/lib/ld-linux-aarch64.so.1", include_bytes!("../bin/lib/ld-linux-aarch64.so.1"));
-    root.file("/lib64/libc.so.6", include_bytes!("../bin/lib/libc.so.6"));
-    root.file("/lib64/libpthread.so.0", include_bytes!("../bin/lib/libpthread.so.0"));
-    root.file("/lib64/libdl.so.2", include_bytes!("../bin/lib/libdl.so.2"));
+    root.file("/lib/ld-linux-aarch64.so.1", purebin::include_aligned!("../bin/lib/ld-linux-aarch64.so.1"));
+    root.file("/lib64/libc.so.6", purebin::include_aligned!("../bin/lib/libc.so.6"));
+    root.file("/lib64/libpthread.so.0", purebin::include_aligned!("../bin/lib/libpthread.so.0"));
+    root.file("/lib64/libdl.so.2", purebin::include_aligned!("../bin/lib/libdl.so.2"));
     let fds = sys::fd::Fds::new();
     let files = sys::fs::Files::new(fds, root);
 

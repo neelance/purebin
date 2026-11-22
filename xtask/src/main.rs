@@ -87,7 +87,7 @@ fn qemu(kernel: &Path) -> Command {
     } else {
         cmd.args(["-cpu", "cortex-a72"]);
     }
-    cmd.args(["-machine", "virt", "-m", "128M"])
+    cmd.args(["-machine", "virt", "-m", "1G"]) // purebin::mmu::RAM_SIZE
         .args(["-display", "none", "-monitor", "none", "-serial", "stdio"])
         .args(["-serial", "file:/dev/stderr"])
         .arg("-kernel")
@@ -498,9 +498,9 @@ fn new(name: &str, binary: &Path) -> ExitCode {
             );
             let file_name = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
             out += "    // let root = sys::fs::ReadOnly::new();\n";
-            out += &format!("    // root.file(\"{}\", include_bytes!(\"../bin/lib/{}\"));\n", d.interp, file_name(&d.interp));
+            out += &format!("    // root.file(\"{}\", purebin::include_aligned!(\"../bin/lib/{}\"));\n", d.interp, file_name(&d.interp));
             for lib in &d.needed {
-                out += &format!("    // root.file(\"/lib64/{lib}\", include_bytes!(\"../bin/lib/{lib}\"));\n");
+                out += &format!("    // root.file(\"/lib64/{lib}\", purebin::include_aligned!(\"../bin/lib/{lib}\"));\n");
             }
             out += "    // let fds = sys::fd::Fds::new();\n    // let files = sys::fs::Files::new(fds, root);\n";
             out
@@ -520,7 +520,7 @@ fn new(name: &str, binary: &Path) -> ExitCode {
              #[allow(unused_imports)]\nuse purebin::{{Ctx, Errno, Kernel, SysResult, nr, sys}};\n\n\
              purebin::entry!(setup);\n\n\
              fn setup(k: &mut Kernel) {{\n    \
-             let p = k.program(include_bytes!(\"../bin/{bin_name}\"), &[\"{bin_name}\"]);\n\
+             let p = k.program(purebin::include_aligned!(\"../bin/{bin_name}\"), &[\"{bin_name}\"]);\n\
              {dynamic_lines}    \
              // `cargo xtask run {name}` stops at the first syscall without a handler\n    \
              // and suggests one. Register handlers here, one per line:\n    \
