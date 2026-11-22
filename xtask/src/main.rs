@@ -424,11 +424,16 @@ fn test_one(name: &str, release: bool) -> Result<(), String> {
     problems.extend(boot.export_error);
     problems.extend(check_exports(name, &exports));
     if problems.is_empty() {
-        Ok(())
-    } else {
-        problems.push(format!("--- stderr (kernel log)\n{stderr}"));
-        Err(problems.join("\n"))
+        return Ok(());
     }
+    // Kernel log first, then the details, then one line per problem: the
+    // end of the output (what `| tail` shows) says what failed.
+    let headlines: Vec<&str> = problems.iter().filter_map(|p| p.lines().next()).collect();
+    Err(format!(
+        "--- stderr (kernel log)\n{stderr}--- what failed\n{}\n--- summary: {}",
+        problems.join("\n"),
+        headlines.join("; ")
+    ))
 }
 
 fn new(name: &str, binary: &Path) -> ExitCode {

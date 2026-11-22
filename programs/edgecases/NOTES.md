@@ -11,6 +11,7 @@ output of the same binary on a real Linux kernel (7.1, arm64, a Podman VM),
 identical over three runs:
 
 ```bash
+podman machine start   # if it isn't running; `podman machine stop` afterwards
 podman machine ssh 'd=$(mktemp -d) && cd $d && cat > ./edgecases && chmod +x ./edgecases && ./edgecases; cd / && rm -rf $d' < bin/edgecases
 ```
 

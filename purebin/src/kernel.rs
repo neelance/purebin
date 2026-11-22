@@ -17,6 +17,10 @@ pub struct Kernel {
     /// Calls handled per syscall number, and how many of them were UNSUPPORTED.
     pub(crate) calls: [u32; nr::MAX + 1],
     pub(crate) unsupported: [u32; nr::MAX + 1],
+    /// Calls that returned an error, and which errnos (bit `e` for errno
+    /// `e` < 63; bit 63 for any larger one), for the summary.
+    pub(crate) failed: [u32; nr::MAX + 1],
+    pub(crate) failed_errnos: [u64; nr::MAX + 1],
     pub(crate) permissive: bool,
     pub(crate) stack_size: usize,
     pub(crate) exports: [Option<&'static str>; MAX_EXPORTS],
@@ -35,6 +39,8 @@ impl Kernel {
             syscalls: [None; nr::MAX + 1],
             calls: [0; nr::MAX + 1],
             unsupported: [0; nr::MAX + 1],
+            failed: [0; nr::MAX + 1],
+            failed_errnos: [0; nr::MAX + 1],
             permissive: false,
             stack_size: 8 << 20,
             exports: [None; MAX_EXPORTS],

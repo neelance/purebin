@@ -97,6 +97,12 @@ Reference paths are relative to the upstream repositories:
   signal stack, and it decides nil-deref from `SEGV_MAPERR` and
   `fault_addr < 0x1000` (Go's `runtime/signal_unix.go`, `signal_arm64.go`).
   Size: M.
+- **Report more than one CPU** (`sched_getaffinity`).
+  Go sizes its thread pool from the CPU count, so with one
+  CPU esbuild ran all its goroutines on one OS thread: the thread support
+  hasn't been tested under real parallel load. Reporting e.g. 4 CPUs would
+  make Go run 4 threads that take turns on our one core (cooperatively;
+  see "Timer preemption"). A test, not a speedup. Size: S.
 - **Eventfd extras:** blocking reads (`ctx.block(ready_key(), None,
   OnWake::Restart)` when the counter is 0) and `EFD_SEMAPHORE` (read returns
   1 and decrements by 1; gVisor `sentry/fsimpl/eventfd/eventfd.go`). Both

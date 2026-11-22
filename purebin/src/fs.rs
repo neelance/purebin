@@ -65,6 +65,49 @@ impl Path {
     }
 }
 
+/// System locations a Linux program may look in, which exist here only if
+/// the kernel adds files there (`k.file`).
+const SYSTEM_DIRS: [&[u8]; 6] = [b"proc/", b"sys/", b"dev/", b"etc/", b"run/", b"var/"];
+const MAX_MISSING: usize = 8;
+const MISSING_LEN: usize = 64;
+
+/// Missing system paths that lookups asked for, for the exit summary.
+struct Missing {
+    paths: [([u8; MISSING_LEN], usize); MAX_MISSING],
+    count: usize,
+}
+static mut MISSING: Missing = Missing { paths: [([0; MISSING_LEN], 0); MAX_MISSING], count: 0 };
+
+#[allow(static_mut_refs)]
+fn missing() -> &'static mut Missing {
+    // Single core; only the kernel touches it.
+    unsafe { &mut MISSING }
+}
+
+/// Remembers a lookup of a missing path under a system directory (`/proc`,
+/// `/etc`, ...): often a sign the program needs a file the kernel doesn't
+/// provide, even when it handles the `ENOENT` itself.
+fn note_if_system_path(p: &[u8]) {
+    if !SYSTEM_DIRS.iter().any(|d| p.starts_with(d)) {
+        return;
+    }
+    let m = missing();
+    let n = p.len().min(MISSING_LEN);
+    if m.paths[..m.count].iter().any(|(b, len)| &b[..*len] == &p[..n]) || m.count == MAX_MISSING {
+        return;
+    }
+    m.paths[m.count].0[..n].copy_from_slice(&p[..n]);
+    m.paths[m.count].1 = n;
+    m.count += 1;
+}
+
+/// Missing system paths the program looked up (normalized, without the
+/// leading `/`, at most 64 bytes each), in the order first asked for.
+pub fn missing_system_paths() -> impl Iterator<Item = &'static [u8]> {
+    let m = missing();
+    m.paths[..m.count].iter().map(|(b, len)| &b[..*len])
+}
+
 /// True if `path` ends with `/` (or `/.`), i.e. must name a directory:
 /// looking up a file that way fails with `ENOTDIR`, and creating a file that
 /// way fails with `EISDIR`, as on Linux.
@@ -240,6 +283,7 @@ impl FileSystem {
     pub fn lookup(&self, path: &[u8]) -> Result<usize, Errno> {
         let p = Path::parse(path)?;
         let Some(found) = self.find(p.as_bytes()) else {
+            note_if_system_path(p.as_bytes());
             // "a.txt/b" is ENOTDIR on Linux when a.txt is a file.
             let parent_is_file = p.as_bytes().iter().enumerate().filter(|&(_, &b)| b == b'/').any(|(i, _)| {
                 self.find(&p.as_bytes()[..i]).is_some_and(|f| !self.file(f).dir)

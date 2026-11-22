@@ -157,4 +157,9 @@ fn setup(k: &mut Kernel) {
   macOS (`programs/esbuild`). Added by a fresh agent: directories in the
   in-memory file system (`mkdirat`, `getdents64`, `rmdir`, opening a
   directory, `S_IFDIR` stat; parents created on demand), with Linux-checked
-  cases in `programs/edgecases`. Friction log: `programs/esbuild/FRICTION.md`.
+  cases in `programs/edgecases`. Friction log: `programs/esbuild/FRICTION.md`;
+  fixed afterwards: the summary counts failed calls per syscall with their
+  errnos and lists missing system files the program looked up (a kernel
+  limitation esbuild reported as "Could not resolve" showed 0 UNSUPPORTED);
+  `xtask test` ends a failure with a one-line summary of what failed; guide
+  notes on Go builds and large binaries.

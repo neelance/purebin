@@ -187,6 +187,14 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
         None => stop(nr, call.as_ref().unwrap(), pc, frame.x[30]),
     };
 
+    if let Err(e) = result
+        && handler.is_some()
+        && !crate::thread::current_blocked()
+    {
+        k.failed[nr] += 1;
+        k.failed_errnos[nr] |= 1 << e.0.min(63);
+    }
+
     if TRACE {
         let call = call.as_ref().unwrap().as_str();
         let mut tid = Line::new();
@@ -218,7 +226,8 @@ pub(crate) fn print_summary() {
     }
     let kinds = k.calls.iter().filter(|&&n| n > 0).count();
     let unsupported: u32 = k.unsupported.iter().sum();
-    klog!("syscall summary: {total} calls of {kinds} kinds, {unsupported} UNSUPPORTED");
+    let failed: u32 = k.failed.iter().sum();
+    klog!("syscall summary: {total} calls of {kinds} kinds, {failed} failed, {unsupported} UNSUPPORTED");
     for nr in 0..=nr::MAX {
         let (Some(reg), calls) = (k.syscalls[nr], k.calls[nr]) else { continue };
         if calls == 0 {
@@ -229,6 +238,19 @@ pub(crate) fn print_summary() {
         let _ = write!(handler, "{}", reg.name);
         if let Some(note) = crate::sys::note_for(nr, reg.name) {
             let _ = write!(handler, " ({note})");
+        }
+        if k.failed[nr] > 0 {
+            let _ = write!(handler, "  [{} failed:", k.failed[nr]);
+            for bit in 0..64 {
+                if k.failed_errnos[nr] & (1 << bit) != 0 {
+                    match (bit, errno_name(Errno(bit))) {
+                        (63, _) => { let _ = write!(handler, " other"); }
+                        (_, "?") => { let _ = write!(handler, " errno {bit}"); }
+                        (_, name) => { let _ = write!(handler, " {name}"); }
+                    }
+                }
+            }
+            let _ = write!(handler, "]");
         }
         match k.unsupported[nr] {
             0 => klog!("  {name:<18} {calls:>6}  {}", handler.as_str()),
@@ -243,6 +265,13 @@ pub(crate) fn print_summary() {
     }
     if !unused.as_str().is_empty() {
         klog!("  registered but never called:{}", unused.as_str());
+    }
+    let mut missing = Line::new();
+    for p in crate::fs::missing_system_paths() {
+        let _ = write!(missing, " /{}", core::str::from_utf8(p).unwrap_or("?"));
+    }
+    if !missing.as_str().is_empty() {
+        klog!("  system files looked up but not provided (add with k.file if needed):{}", missing.as_str());
     }
 }
 

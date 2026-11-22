@@ -38,14 +38,20 @@ A stop looks like this:
 
 A handler that *exists* can still return an error, and the program may
 report it in its own words (SQLite: "disk I/O error", a C tool: "Invalid
-argument"). Two things to check:
+argument", esbuild: "Could not resolve"). Things to check, in order:
 
 1. `[kernel] UNSUPPORTED: ...` lines on stderr. Ready-made handlers print one
    when the program asks for something they deliberately don't do (e.g. an
-   unknown `fcntl` command, opening a directory). The line shows the
-   call and the call site; write a custom handler for that case.
-2. Otherwise run `cargo xtask trace <name>` and look for negative results
-   (`= -22 (EINVAL)`) just before the error appears.
+   unknown `fcntl` command). The line shows the call and the call site;
+   write a custom handler for that case.
+2. The syscall summary at exit (below): which syscalls failed, with which
+   errnos (`[2 failed: ENOENT]`), and which system files (`/proc/...`,
+   `/etc/...`) the program looked up that the kernel doesn't provide. Many
+   failures are normal probes (Go reads `/proc/self/cgroup`, SQLite checks
+   for a journal file); look for one that fits the error message.
+3. Run `cargo xtask trace <name>` (add `--only=openat,newfstatat` to narrow
+   it) and look for negative results (`= -2 (ENOENT)`) just before the error
+   appears.
 
 When the output is right, record it and run the test:
 
@@ -92,17 +98,23 @@ often, and which handler answered it, i.e. which shortcuts the result
 depends on.
 
 ```
-[kernel] syscall summary: 192 calls of 19 kinds, 0 UNSUPPORTED
-[kernel]   fcntl                  43  sys::io::fcntl
-[kernel]   munmap                 24  sys::ignore
+[kernel] syscall summary: 192 calls of 19 kinds, 22 failed, 0 UNSUPPORTED
+[kernel]   fcntl                  43  sys::io::fcntl (close-on-exec reads as set, ...)
+[kernel]   newfstatat             38  sys::fs::newfstatat (files 0644, ...)  [20 failed: ENOENT]
+[kernel]   munmap                 24  sys::ignore (does nothing: memory is never freed or reused)
 [kernel]   ...
 [kernel]   registered but never called: lseek write readv
+[kernel]   system files looked up but not provided (add with k.file if needed): /etc/passwd
 ```
 
-Use it to write NOTES.md (every handler listed is a behavior the program
-relies on) and to spot handlers you registered but this run doesn't need.
-"Never called" doesn't mean "never needed": error paths or other inputs may
-use them.
+Each line shows the handler's shortcut note and, if any calls failed, how
+many and with which errnos. Use it to write NOTES.md (every handler listed
+is a behavior the program relies on), to spot handlers you registered but
+this run doesn't need, and to find a kernel limitation behind an error
+message (see above). "Never called" doesn't mean "never needed": error
+paths or other inputs may use them. The system-files line lists missing
+paths under `/proc`, `/sys`, `/dev`, `/etc`, `/run` and `/var` (up to 8);
+provide one with `k.file` if the program needs its contents.
 
 ## The setup function
 
@@ -249,6 +261,13 @@ If a handler would be useful to other programs, add it to the library:
 - Assembly: see `programs/hello-asm/user/build.sh`.
 - Existing C projects: see `programs/lua/user/build.sh` (download with a
   pinned SHA-256, build with zig).
+- Go: `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags=-w`
+  (see `programs/esbuild/user/build.sh`).
+  `-ldflags=-w` drops the DWARF debug info but keeps the symbols.
+- Binaries are committed with the program (`include_bytes!`). Strip debug
+  info but keep symbols: crash reports and stop reports use them. Large is
+  fine: esbuild is 11 MiB, and the kernel image and RAM use grow by about
+  that much.
 - Keep the source and build script in `programs/<name>/user/`; data files
   the program reads go in `programs/<name>/files/`.
 - Don't stage anything in a new directory under `programs/` before
@@ -308,8 +327,8 @@ sp and all registers. To see the instructions:
   `ENOSPC` with an UNSUPPORTED line). `k.stdin(data)` is what fd 0 reads. Handlers
   can use `ctx.fs()` (see `purebin/src/fs.rs`) for custom behavior, e.g. a
   fake `/proc` file.
-- Written files are not visible on the host; check them from the program's
-  own output (e.g. print them back, or `PRAGMA integrity_check`).
+- Files the program writes stay in guest RAM; `k.export(path)` copies one
+  to the host at exit (see "Checking files the program writes").
 - Time: the wall clock is 2026-01-01 00:00:00 UTC plus uptime
   (`sys::time::clock_gettime`), so a program that prints the date or time to
   the minute gives the same output every run. There is no time zone: musl
