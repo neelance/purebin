@@ -439,6 +439,7 @@ impl Files {
     pub fn openat(&'static self) -> impl HandlerFn { move |ctx, args| handlers::openat(self, ctx, args) }
     pub fn newfstatat(&'static self) -> impl HandlerFn { move |ctx, args| handlers::newfstatat(self, ctx, args) }
     pub fn faccessat(&'static self) -> impl HandlerFn { move |ctx, args| handlers::faccessat(self, ctx, args) }
+    pub fn statx(&'static self) -> impl HandlerFn { move |ctx, args| handlers::statx(self, ctx, args) }
     pub fn truncate(&'static self) -> impl HandlerFn { move |ctx, args| handlers::truncate(self, ctx, args) }
     pub fn unlinkat(&'static self) -> impl HandlerFn { move |ctx, args| handlers::unlinkat(self, ctx, args) }
     pub fn mkdirat(&'static self) -> impl HandlerFn { move |ctx, args| handlers::mkdirat(self, ctx, args) }
@@ -546,6 +547,44 @@ pub mod handlers {
                 fs.stat(node)
             };
             buf.write(ctx, st)?;
+            Ok(0)
+        }
+    }
+
+    handler! {
+        /// `statx(dirfd, path, flags, mask, statxbuf)`: what `newfstatat`
+        /// reports, in `struct statx` (the basic fields; no birth time):
+        /// follows links unless `AT_SYMLINK_NOFOLLOW`, and with
+        /// `AT_EMPTY_PATH` and an empty path describes `dirfd` itself. The
+        /// requested `mask` is ignored: all basic fields are filled in.
+        pub fn statx(this: &Files, ctx, dirfd: FdNum, path: UserPtr<u8>, flags: u32, _mask: u32, buf: UserPtr<[u8; 256]>) -> SysResult {
+            const STATX_BASIC_STATS: u32 = 0x7ff;
+            let st = if flags & AT_EMPTY_PATH != 0 && path.cstr(ctx, PATH_MAX)?.is_empty() {
+                this.fds.get(dirfd.raw())?.stat()
+            } else {
+                let (fs, node) = this.lookup_with(path_arg(ctx, dirfd, path)?, flags & AT_SYMLINK_NOFOLLOW == 0)?;
+                fs.stat(node)
+            };
+            let mut b = [0u8; 256];
+            let mut put = |at: usize, v: &[u8]| b[at..at + v.len()].copy_from_slice(v);
+            put(0, &STATX_BASIC_STATS.to_le_bytes());
+            put(4, &(st.blksize as u32).to_le_bytes());
+            put(16, &st.nlink.to_le_bytes());
+            put(20, &st.uid.to_le_bytes());
+            put(24, &st.gid.to_le_bytes());
+            put(28, &(st.mode as u16).to_le_bytes());
+            put(32, &st.ino.to_le_bytes());
+            put(40, &(st.size as u64).to_le_bytes());
+            put(48, &(st.blocks as u64).to_le_bytes());
+            for (at, sec, nsec) in [(64, st.atime, st.atime_nsec), (96, st.ctime, st.ctime_nsec), (112, st.mtime, st.mtime_nsec)] {
+                put(at, &sec.to_le_bytes());
+                put(at + 8, &(nsec as u32).to_le_bytes());
+            }
+            put(128, &((st.rdev >> 8) as u32).to_le_bytes());
+            put(132, &((st.rdev & 0xff) as u32).to_le_bytes());
+            put(136, &((st.dev >> 8) as u32).to_le_bytes());
+            put(140, &((st.dev & 0xff) as u32).to_le_bytes());
+            buf.write(ctx, b)?;
             Ok(0)
         }
     }

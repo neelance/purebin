@@ -245,3 +245,8 @@ fn setup(k: &mut Kernel) {
   `O_NOFOLLOW`. Creating under a missing parent is now `ENOENT`, as on
   Linux (`root.dir` gives programs the directories they expect).
   `programs/links` and `programs/mounts` match Linux.
+- npm: `npm --version` (npm 11.20.0 on Node v26.13.1) matches Linux
+  (`programs/npm`, 3,438 syscalls, ~2 s emulated). npm's files come from
+  one tar archive (`sys::fs::ReadOnly::from_tar`); new ready-made
+  handlers `files.statx()`, `fds.preadv()`/`pwritev()`,
+  `process::getppid`, `sys::no_sockets`. Next: `npm install --offline`.

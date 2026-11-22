@@ -137,7 +137,11 @@ Reference paths are relative to the upstream repositories:
   `--single-threaded`): needs timer preemption (above). The JIT itself
   works; a real `munmap` wasn't needed at the sizes tried (177 MiB for
   300,000 objects).
-- **`fs::Tar`**: npm's ~2,000 files as one embedded archive.
+- **`npm install --offline`**: an embedded npm cache (`ReadOnly::from_tar`),
+  a project directory in `Ram`, and exporting the resulting `node_modules`
+  tree to compare with Linux (exports handle single files today).
+- **More errnos in the summary**: its bitmask names errnos below 63 only
+  (`EAFNOSUPPORT` shows as "other").
 - **`/proc/self/maps`, `/proc/meminfo`**: Node looks for them and works
   without; a generated file system could provide them.
 - **Demangling C++ names** in xtask's symbolizer (they're shown mangled).

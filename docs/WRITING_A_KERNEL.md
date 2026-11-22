@@ -297,6 +297,9 @@ Typical sets (see `programs/*/src/main.rs`):
   event loop (`EPOLL_*`, `EVENTFD2`, `PIPE2` → `pipes.pipe2()`,
   `IO_URING_SETUP` → `sys::unavailable`), `PRCTL` (`sys::ignore`), `FCNTL`,
   `IOCTL`, `WRITE` (see `programs/node`).
+- **npm (on Node):** the Node set plus `STATX` (`files.statx()`: libuv's
+  `stat`), `MKDIRAT`, `PWRITEV`, `RENAMEAT` (Node's compile cache),
+  `GETPPID`, `SOCKET` (`sys::no_sockets`: no networking) (see `programs/npm`).
 - **Reading files (musl stdio):** `OPENAT`, `READ`, `READV`, `LSEEK`, `CLOSE`.
 - **Writing files (musl):** `OPENAT`, `WRITE`, `READ`, `LSEEK`, `CLOSE`,
   plus what the program does to them: `PWRITE64`/`PREAD64`, `FTRUNCATE`,
@@ -489,7 +492,12 @@ let files = sys::fs::Files::new(fds, root); // also how the kernel finds the loa
   `EXDEV`, as on Linux; see `programs/mounts`). `sys::fs::ReadOnly` serves
   embedded files in place (no copy into RAM); every change is `EROFS`,
   files are 0444 and directories 0555. Use it for data the program only
-  reads, as root or mounted (e.g. a library directory). Shortcuts: memory is never
+  reads, as root or mounted (e.g. a library directory).
+  `sys::fs::ReadOnly::from_tar(include_bytes!("../files/tree.tar"))` builds
+  one from a tar archive (ustar, pax and GNU long names, links): a whole
+  tree in one line (`programs/npm` mounts npm's ~2,000 files this way).
+  Make the archive from the directory to mount: `tar -C dir -cf tree.tar .`
+  (on macOS add `--no-xattrs --no-mac-metadata`). Shortcuts: memory is never
   freed, every file is 0644 and every directory 0755, all root's,
   directories can't be renamed (UNSUPPORTED), and file contents share the
   RAM (running out gives `ENOSPC` with an UNSUPPORTED line).

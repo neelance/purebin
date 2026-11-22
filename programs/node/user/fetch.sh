@@ -1,6 +1,9 @@
 #!/bin/sh
-# Downloads the binaries this kernel embeds, checking pinned SHA-256s:
+# Downloads the binaries this kernel (and programs/npm) embeds, checking
+# pinned SHA-256s:
 # - bin/node: the official Node.js build (nodejs.org, linux-arm64, glibc);
+# - bin/npm.tar: npm, as shipped in the same tarball (lib/node_modules/npm),
+#   re-packed as a plain ustar archive for sys::fs::ReadOnly::from_tar;
 # - bin/lib/libatomic.so.1: from Fedora 44's libatomic package (Fedora
 #   CoreOS, where the other libraries come from, doesn't ship it).
 # Needs curl, tar with xz, and bsdtar (macOS's tar) to unpack the RPM.
@@ -18,12 +21,16 @@ check() { echo "$2  $1" | shasum -a 256 -c - >/dev/null || { echo "checksum mism
 
 curl -fsSL -o "$tmp/$NODE_TAR" "https://nodejs.org/dist/$V/$NODE_TAR"
 check "$tmp/$NODE_TAR" $NODE_SHA
-tar -xJf "$tmp/$NODE_TAR" -C "$tmp" "node-$V-linux-arm64/bin/node"
+tar -xJf "$tmp/$NODE_TAR" -C "$tmp" "node-$V-linux-arm64/bin/node" "node-$V-linux-arm64/lib/node_modules/npm"
 mkdir -p bin/lib
 mv "$tmp/node-$V-linux-arm64/bin/node" bin/node
+# Paths relative to npm's directory (the archive is mounted there); no
+# macOS metadata, which bsdtar would otherwise add.
+COPYFILE_DISABLE=1 tar --format=ustar --no-xattrs --no-mac-metadata --uid 0 --gid 0 --uname root --gname root \
+    -cf bin/npm.tar -C "$tmp/node-$V-linux-arm64/lib/node_modules/npm" .
 
 curl -fsSL -o "$tmp/$RPM" "https://dl.fedoraproject.org/pub/fedora/linux/updates/44/Everything/aarch64/Packages/l/$RPM"
 check "$tmp/$RPM" $RPM_SHA
 mkdir "$tmp/rpm" && tar -xf "$tmp/$RPM" -C "$tmp/rpm"
 cp "$tmp/rpm/usr/lib64/libatomic.so.1.2.0" bin/lib/libatomic.so.1
-echo "bin/node and bin/lib/libatomic.so.1 are in place"
+echo "bin/node, bin/npm.tar and bin/lib/libatomic.so.1 are in place"

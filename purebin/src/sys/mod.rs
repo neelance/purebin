@@ -47,6 +47,15 @@ handler! {
     }
 }
 
+handler! {
+    /// `socket(domain, type, protocol)`: fails with `EAFNOSUPPORT`, as on a
+    /// kernel built without networking. glibc's `getifaddrs` (netlink) then
+    /// reports no interfaces; programs that need the network can't work.
+    pub fn no_sockets(_ctx) -> SysResult {
+        Err(crate::Errno::EAFNOSUPPORT)
+    }
+}
+
 /// A ready-made handler: which syscall it answers, its path (what to write
 /// in `p.syscall`), and its shortcut in one line.
 ///
@@ -105,6 +114,8 @@ pub const ALL: &[Ready] = &[
     b!(nr::READV, fds.readv(), fd::Fds, FDS, "like read; a bad later buffer gives a short count"),
     b!(nr::PREAD64, fds.pread64(), fd::Fds, FDS, "files at an offset"),
     b!(nr::PWRITE64, fds.pwrite64(), fd::Fds, FDS, "files at an offset; on an O_APPEND fd appends (as Linux)"),
+    b!(nr::PREADV, fds.preadv(), fd::Fds, FDS, "readv at an offset"),
+    b!(nr::PWRITEV, fds.pwritev(), fd::Fds, FDS, "writev at an offset; on an O_APPEND fd appends (as Linux)"),
     b!(nr::LSEEK, fds.lseek(), fd::Fds, FDS, "stdin and files; others ESPIPE"),
     b!(nr::CLOSE, fds.close(), fd::Fds, FDS, ""),
     b!(nr::DUP, fds.dup(), fd::Fds, FDS, "shares the open file and its offset"),
@@ -120,6 +131,7 @@ pub const ALL: &[Ready] = &[
     // Files by path (in-memory files and directories).
     b!(nr::OPENAT, files.openat(), fs::Files, FILES, "read/write, O_CREAT/O_EXCL/O_TRUNC/O_APPEND/O_NOFOLLOW; follows symlinks; directories read-only"),
     b!(nr::NEWFSTATAT, files.newfstatat(), fs::Files, FILES, "files 0644, directories 0755, owned by root; AT_SYMLINK_NOFOLLOW (lstat), AT_EMPTY_PATH"),
+    b!(nr::STATX, files.statx(), fs::Files, FILES, "basic fields as newfstatat (no birth time); AT_SYMLINK_NOFOLLOW, AT_EMPTY_PATH"),
     b!(nr::TRUNCATE, files.truncate(), fs::Files, FILES, ""),
     b!(nr::UNLINKAT, files.unlinkat(), fs::Files, FILES, "unlinked files live on while open; AT_REMOVEDIR removes empty directories"),
     b!(nr::MKDIRAT, files.mkdirat(), fs::Files, FILES, "mode ignored (0755)"),
@@ -140,6 +152,7 @@ pub const ALL: &[Ready] = &[
     r!(nr::MUNMAP, ignore, "does nothing: memory is never freed or reused"),
     r!(nr::MPROTECT, ignore, "does nothing: all pages stay read/write/execute"),
     r!(nr::MADVISE, ignore, "does nothing"),
+    r!(nr::SOCKET, no_sockets, "EAFNOSUPPORT: no networking (getifaddrs reports no interfaces)"),
     r!(nr::IO_URING_SETUP, unavailable, "ENOSYS: no io_uring (libuv falls back to epoll and its thread pool)"),
     r!(nr::PRCTL, ignore, "does nothing: thread names (PR_SET_NAME), mapping names (PR_SET_VMA), ... aren't kept"),
     // Process and threads.
@@ -147,6 +160,7 @@ pub const ALL: &[Ready] = &[
     r!(nr::EXIT_GROUP, process::exit, "ends the program; the kernel exits once all programs have (with the last one's status)"),
     r!(nr::GETPID, process::getpid, "the program's pid (1 for the first)"),
     r!(nr::GETTID, thread::gettid, "the calling thread's id (main thread: 1)"),
+    r!(nr::GETPPID, process::getppid, "0: no parent"),
     r!(nr::GETUID, process::getuid_root, "returns 0 (root)"),
     r!(nr::GETEUID, process::getuid_root, "returns 0 (root)"),
     r!(nr::GETGID, process::getuid_root, "returns 0 (root)"),

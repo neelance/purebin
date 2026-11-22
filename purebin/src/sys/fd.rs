@@ -228,6 +228,8 @@ impl Fds {
     pub fn write(&'static self) -> impl HandlerFn { move |ctx, args| handlers::write(self, ctx, args) }
     pub fn readv(&'static self) -> impl HandlerFn { move |ctx, args| handlers::readv(self, ctx, args) }
     pub fn writev(&'static self) -> impl HandlerFn { move |ctx, args| handlers::writev(self, ctx, args) }
+    pub fn preadv(&'static self) -> impl HandlerFn { move |ctx, args| handlers::preadv(self, ctx, args) }
+    pub fn pwritev(&'static self) -> impl HandlerFn { move |ctx, args| handlers::pwritev(self, ctx, args) }
     pub fn pread64(&'static self) -> impl HandlerFn { move |ctx, args| handlers::pread64(self, ctx, args) }
     pub fn pwrite64(&'static self) -> impl HandlerFn { move |ctx, args| handlers::pwrite64(self, ctx, args) }
     pub fn lseek(&'static self) -> impl HandlerFn { move |ctx, args| handlers::lseek(self, ctx, args) }
@@ -355,6 +357,61 @@ pub mod handlers {
             }
             let bytes = buf.bytes(ctx, count)?;
             Ok(f.write_at(ctx, bytes, offset as usize)? as u64)
+        }
+    }
+
+    handler! {
+        /// `preadv(fd, iov, iovcnt, offset)`: `readv` at `offset`, without
+        /// moving the offset. A negative offset is `EINVAL`.
+        pub fn preadv(this: &Fds, ctx, fd: FdNum, iov: UserPtr<IoVec>, iovcnt: usize, offset: i64) -> SysResult {
+            let f = this.get(fd.raw())?;
+            if offset < 0 {
+                return Err(Errno::EINVAL);
+            }
+            check_iovecs(ctx, iov, iovcnt)?;
+            let mut total = 0;
+            for i in 0..iovcnt {
+                let v = iov.add(i).read(ctx)?;
+                let out = match UserPtr::<u8>::new(v.base).bytes_mut(ctx, v.len as usize) {
+                    Ok(b) => b,
+                    Err(e) => return partial(total, e),
+                };
+                let n = match f.read_at(out, offset as usize + total as usize) {
+                    Ok(n) => n,
+                    Err(e) => return partial(total, e),
+                };
+                total += n as u64;
+                if n < out.len() {
+                    break;
+                }
+            }
+            Ok(total)
+        }
+    }
+
+    handler! {
+        /// `pwritev(fd, iov, iovcnt, offset)`: `writev` at `offset`, without
+        /// moving the offset (on `O_APPEND` it appends, as Linux does). A
+        /// negative offset is `EINVAL`.
+        pub fn pwritev(this: &Fds, ctx, fd: FdNum, iov: UserPtr<IoVec>, iovcnt: usize, offset: i64) -> SysResult {
+            let f = this.get(fd.raw())?;
+            if offset < 0 {
+                return Err(Errno::EINVAL);
+            }
+            check_iovecs(ctx, iov, iovcnt)?;
+            let mut total = 0;
+            for i in 0..iovcnt {
+                let v = iov.add(i).read(ctx)?;
+                let bytes = match UserPtr::<u8>::new(v.base).bytes(ctx, v.len as usize) {
+                    Ok(b) => b,
+                    Err(e) => return partial(total, e),
+                };
+                match f.write_at(ctx, bytes, offset as usize + total as usize) {
+                    Ok(n) => total += n as u64,
+                    Err(e) => return partial(total, e),
+                }
+            }
+            Ok(total)
         }
     }
 

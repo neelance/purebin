@@ -1,3 +1,4 @@
 target/
-# Too big to commit (150 MB); programs/node/user/fetch.sh downloads it.
+# Too big to commit; programs/node/user/fetch.sh downloads or builds them.
 programs/node/bin/node
+programs/node/bin/npm.tar

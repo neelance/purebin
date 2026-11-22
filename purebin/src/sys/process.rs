@@ -160,3 +160,11 @@ handler! {
         Ok(0)
     }
 }
+
+handler! {
+    /// `getppid()`: 0, no parent (like Linux's first process). A program
+    /// started by another one here would still see 0 (no `fork`).
+    pub fn getppid(_ctx) -> SysResult {
+        Ok(0)
+    }
+}

@@ -32,7 +32,7 @@ impl Symbols {
         let mut files: Vec<_> = std::fs::read_dir(program_dir.join("bin"))
             .ok()?
             .filter_map(|e| e.ok())
-            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+            .filter(|e| std::fs::metadata(e.path()).is_ok_and(|m| m.is_file())) // links too
             .collect();
         files.sort_by_key(|e| e.file_name());
         let elf = std::fs::read(files.first()?.path()).ok()?;
