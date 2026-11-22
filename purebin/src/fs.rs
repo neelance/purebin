@@ -124,6 +124,17 @@ pub enum Fd {
     Stderr,
     /// An open file (index into the file table), its offset and access mode.
     File { file: usize, pos: usize, access: Access },
+    /// An `eventfd` counter (see [`sys::poll`](crate::sys::poll)).
+    EventFd { count: u64 },
+    /// An epoll instance: index into the table in [`sys::poll`](crate::sys::poll).
+    Epoll { id: usize },
+}
+
+/// Wait key for "some descriptor may have become ready": epoll waiters block
+/// on it, and writes to an eventfd wake it (see [`thread::wake`](crate::thread::wake)).
+pub fn ready_key() -> u64 {
+    static READY: u8 = 0;
+    &raw const READY as u64
 }
 
 pub struct FileSystem {
@@ -252,6 +263,18 @@ impl FileSystem {
                 *self.get(fd)? = Fd::File { file, pos: pos + n, access };
                 Ok(n)
             }
+            // Shortcut: always non-blocking (`EFD_NONBLOCK` is required at creation).
+            Fd::EventFd { count } => {
+                if buf.len() < 8 {
+                    return Err(Errno::EINVAL);
+                }
+                if count == 0 {
+                    return Err(Errno::EAGAIN);
+                }
+                buf[..8].copy_from_slice(&count.to_le_bytes());
+                *self.get(fd)? = Fd::EventFd { count: 0 };
+                Ok(8)
+            }
             _ => Err(Errno::EBADF),
         }
     }
@@ -265,6 +288,16 @@ impl FileSystem {
                 let at = if access.append { self.file(file).len() } else { pos };
                 self.write_at(file, at, bytes)?;
                 *self.get(fd)? = Fd::File { file, pos: at + bytes.len(), access };
+            }
+            Fd::EventFd { count } => {
+                let add = u64::from_le_bytes(bytes.get(..8).ok_or(Errno::EINVAL)?.try_into().unwrap());
+                if add == u64::MAX {
+                    return Err(Errno::EINVAL);
+                }
+                // Shortcut: a counter that would overflow saturates instead of blocking.
+                *self.get(fd)? = Fd::EventFd { count: count.saturating_add(add).min(u64::MAX - 1) };
+                crate::thread::wake(ready_key(), usize::MAX);
+                return Ok(8);
             }
             _ => return Err(Errno::EBADF),
         }
@@ -299,7 +332,7 @@ impl FileSystem {
         match *self.get(fd)? {
             Fd::Stdin { .. } => Ok(stdin),
             Fd::File { file, .. } => Ok(self.file(file).len()),
-            Fd::Stdout | Fd::Stderr => Err(Errno::ESPIPE),
+            _ => Err(Errno::ESPIPE),
         }
     }
 

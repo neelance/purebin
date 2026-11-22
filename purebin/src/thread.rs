@@ -1,0 +1,427 @@
+//! Threads on the single CPU: a fixed table of program threads, cooperative
+//! switching, and blocking with timeouts.
+//!
+//! How it works: the kernel has one stack and never blocks inside a handler.
+//! Every trap saves the program's registers in a [`TrapFrame`] on that stack
+//! and restores them on return. Switching threads therefore means: after a
+//! syscall handler ran, copy the frame (plus the FP/SIMD registers and
+//! `TPIDR_EL0`, which traps don't save) into the current thread's slot and
+//! load another thread's into it.
+//!
+//! Switches happen only at syscalls, never by timer: a thread runs until it
+//! blocks ([`Ctx::block`](crate::Ctx::block)), yields
+//! ([`Ctx::yield_now`](crate::Ctx::yield_now)) or exits. When every thread
+//! is blocked, the CPU waits for the earliest deadline; with no deadline at
+//! all, the kernel reports a deadlock and exits with [`EXIT_DEADLOCK`].
+//!
+//! Shortcut: no preemption. A thread that spins in user space waiting for
+//! another thread, without making a syscall, hangs the program. Runtimes
+//! (Go, musl) spin a bounded number of times and then make a syscall
+//! (`sched_yield`, `futex`), so this is fine for them.
+//!
+//! Single-threaded programs never notice any of this: the main thread is
+//! thread id 1 (= the pid), and nothing is saved or switched until a second
+//! thread exists.
+
+use core::arch::{asm, global_asm};
+
+use crate::klog;
+use crate::trap::TrapFrame;
+
+/// Most threads alive at once.
+pub const MAX_THREADS: usize = 32;
+/// Exit code when every thread is blocked and nothing can wake any of them.
+pub const EXIT_DEADLOCK: u32 = 103;
+
+/// What the thread sees when it is woken by [`wake`] (rather than by its
+/// deadline, in which case it sees what the blocking handler returned).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnWake {
+    /// The syscall returns this value (e.g. 0 for `futex` wait).
+    Return(u64),
+    /// The syscall runs again from the start, with its original arguments
+    /// (e.g. `epoll_pwait`: re-checks which descriptors are ready). The
+    /// handler must be able to compute its result from scratch; a relative
+    /// timeout starts over.
+    Restart,
+}
+
+/// Why a thread is blocked.
+#[derive(Clone, Copy, Debug)]
+pub struct Wait {
+    /// What it waits for: [`wake`] with the same key ends the wait. Futexes
+    /// use the user address; kernel objects use a kernel address (never a
+    /// user address, so the two can't collide).
+    pub key: u64,
+    /// Nanoseconds since boot ([`uptime_ns`](crate::sys::time::uptime_ns))
+    /// after which the thread wakes anyway; `None` = no timeout.
+    pub deadline: Option<u64>,
+    pub on_wake: OnWake,
+    /// Syscall number and original x0, for restarting and for reports.
+    nr: usize,
+    x0: u64,
+    /// Order of blocking, so [`wake`] wakes the longest waiter first.
+    seq: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum State {
+    Free,
+    /// Running (if it is `current`) or ready to run.
+    Runnable,
+    Blocked,
+}
+
+/// FP/SIMD registers: q0..q31, FPCR, FPSR.
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+struct FpState {
+    q: [u128; 32],
+    fpcr: u64,
+    fpsr: u64,
+}
+
+#[derive(Clone, Copy)]
+struct Thread {
+    tid: u64,
+    state: State,
+    frame: TrapFrame,
+    fp: FpState,
+    tpidr: u64,
+    /// `CLONE_CHILD_CLEARTID` / `set_tid_address`: zeroed and futex-woken at exit.
+    clear_child_tid: u64,
+    wait: Option<Wait>,
+}
+
+const EMPTY: Thread = Thread {
+    tid: 0,
+    state: State::Free,
+    frame: TrapFrame { x: [0; 31], sp: 0, pc: 0, pstate: 0 },
+    fp: FpState { q: [0; 32], fpcr: 0, fpsr: 0 },
+    tpidr: 0,
+    clear_child_tid: 0,
+    wait: None,
+};
+
+struct Threads {
+    slots: [Thread; MAX_THREADS],
+    /// Index of the running thread.
+    current: usize,
+    next_tid: u64,
+    seq: u64,
+    /// Set when the running thread blocked, yielded or exited: switch after
+    /// the current syscall.
+    reschedule: bool,
+    /// More than one thread has existed (trace lines then show thread ids).
+    multi: bool,
+    initialized: bool,
+}
+
+static mut THREADS: Threads = Threads {
+    slots: [EMPTY; MAX_THREADS],
+    current: 0,
+    next_tid: 2,
+    seq: 0,
+    reschedule: false,
+    multi: false,
+    initialized: false,
+};
+
+#[allow(static_mut_refs)]
+fn threads() -> &'static mut Threads {
+    // Single core; only used from the kernel, which never runs concurrently.
+    let t = unsafe { &mut THREADS };
+    if !t.initialized {
+        t.initialized = true;
+        t.slots[0].tid = crate::sys::process::PID;
+        t.slots[0].state = State::Runnable;
+    }
+    t
+}
+
+/// The running thread's id (1 for the main thread).
+pub fn current_tid() -> u64 {
+    let t = threads();
+    t.slots[t.current].tid
+}
+
+/// True once the program has created a second thread.
+pub fn is_multithreaded() -> bool {
+    threads().multi
+}
+
+/// Number of threads alive.
+pub fn count() -> usize {
+    threads().slots.iter().filter(|s| s.state != State::Free).count()
+}
+
+/// Creates a thread that starts with registers `frame` (typically a copy of
+/// the caller's, with x0 = 0 and a new sp) and the caller's FP/SIMD
+/// registers, and `TPIDR_EL0` = `tls` (or the caller's). It runs once the
+/// current thread blocks or yields. Returns its id, or `None` if the table
+/// is full.
+pub fn spawn(frame: TrapFrame, tls: Option<u64>, clear_child_tid: u64) -> Option<u64> {
+    let t = threads();
+    let slot = t.slots.iter().position(|s| s.state == State::Free)?;
+    let tid = t.next_tid;
+    t.next_tid += 1;
+    t.multi = true;
+    let s = &mut t.slots[slot];
+    *s = EMPTY;
+    s.tid = tid;
+    s.state = State::Runnable;
+    s.frame = frame;
+    unsafe { __purebin_fp_save(&mut s.fp) };
+    s.tpidr = tls.unwrap_or_else(read_tpidr);
+    s.clear_child_tid = clear_child_tid;
+    Some(tid)
+}
+
+/// Sets the running thread's clear-child-tid address (`set_tid_address`).
+pub fn set_clear_child_tid(addr: u64) {
+    let t = threads();
+    t.slots[t.current].clear_child_tid = addr;
+}
+
+/// Blocks the running thread once the current syscall handler returns.
+/// Called through [`Ctx::block`](crate::Ctx::block).
+pub(crate) fn block(key: u64, deadline: Option<u64>, on_wake: OnWake, nr: usize, x0: u64) {
+    let t = threads();
+    t.seq += 1;
+    let cur = t.current;
+    t.slots[cur].state = State::Blocked;
+    t.slots[cur].wait = Some(Wait { key, deadline, on_wake, nr, x0, seq: t.seq });
+    t.reschedule = true;
+}
+
+/// True if the running thread blocked during the current syscall.
+pub(crate) fn current_blocked() -> bool {
+    let t = threads();
+    t.slots[t.current].state == State::Blocked
+}
+
+/// Lets other runnable threads run before the current one continues.
+pub fn yield_now() {
+    let t = threads();
+    if t.multi {
+        t.reschedule = true;
+    }
+}
+
+/// Wakes up to `max` threads blocked on `key`, longest waiter first. Returns
+/// how many woke.
+pub fn wake(key: u64, max: usize) -> usize {
+    let t = threads();
+    let mut woken = 0;
+    while woken < max {
+        let next = t
+            .slots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.state == State::Blocked && s.wait.is_some_and(|w| w.key == key))
+            .min_by_key(|(_, s)| s.wait.unwrap().seq)
+            .map(|(i, _)| i);
+        let Some(i) = next else { break };
+        resume(&mut t.slots[i], false);
+        woken += 1;
+    }
+    woken
+}
+
+/// Makes a blocked thread runnable: by [`wake`], or because its deadline passed.
+fn resume(s: &mut Thread, timed_out: bool) {
+    let w = s.wait.take().expect("blocked thread without a wait");
+    s.state = State::Runnable;
+    if timed_out {
+        // x0 already holds what the handler returned.
+    } else {
+        match w.on_wake {
+            OnWake::Return(v) => s.frame.x[0] = v,
+            OnWake::Restart => {
+                s.frame.x[0] = w.x0;
+                s.frame.pc -= 4; // back to the SVC
+            }
+        }
+    }
+    if crate::syscall::TRACE {
+        let name = crate::nr::name(w.nr).unwrap_or("?");
+        let how = if timed_out { "timed out" } else if w.on_wake == OnWake::Restart { "woken, restarting" } else { "woken" };
+        let x0 = s.frame.x[0] as i64;
+        if w.on_wake == OnWake::Restart && !timed_out {
+            klog!("[t{}] {name} {how}", s.tid);
+        } else if (-4095..0).contains(&x0) {
+            let e = crate::syscall::Errno(-x0 as u32);
+            klog!("[t{}] {name} {how} = -{} ({})", s.tid, e.0, crate::syscall::errno_name(e));
+        } else {
+            klog!("[t{}] {name} {how} = {x0:#x}", s.tid);
+        }
+    }
+}
+
+/// The running thread exits (`exit`, not `exit_group`). Its clear-child-tid
+/// word is zeroed and futex-woken. When it was the last thread, the kernel
+/// exits with `status`.
+pub fn exit_current(status: u32) {
+    let t = threads();
+    let cur = t.current;
+    let ctid = t.slots[cur].clear_child_tid;
+    t.slots[cur].state = State::Free;
+    t.slots[cur].wait = None;
+    t.reschedule = true;
+    if ctid != 0 && crate::mmu::is_user_range_mapped(ctid as usize, 4) {
+        unsafe { (ctid as *mut u32).write_volatile(0) };
+        wake(ctid, usize::MAX);
+    }
+    if count() == 0 {
+        klog!("program exited with code {status} (last thread exited)");
+        crate::exit(status);
+    }
+}
+
+/// Called after every syscall: switches threads if the running one blocked,
+/// yielded or exited. `frame` is the trap frame that will be restored.
+pub(crate) fn schedule_if_needed(frame: &mut TrapFrame) {
+    // Avoid initializing the table for single-threaded programs.
+    let t = unsafe { &mut *core::ptr::addr_of_mut!(THREADS) };
+    if !t.reschedule {
+        return;
+    }
+    t.reschedule = false;
+    let cur = t.current;
+    if t.slots[cur].state != State::Free {
+        let s = &mut t.slots[cur];
+        s.frame = *frame;
+        unsafe { __purebin_fp_save(&mut s.fp) };
+        s.tpidr = read_tpidr();
+    }
+    let next = pick(cur);
+    if next != cur || t.slots[cur].state == State::Free {
+        t.current = next;
+        let s = &t.slots[next];
+        *frame = s.frame;
+        unsafe { __purebin_fp_load(&s.fp) };
+        write_tpidr(s.tpidr);
+    } else {
+        // Same thread continues; its frame may have been changed by resume().
+        *frame = t.slots[cur].frame;
+    }
+}
+
+/// Chooses the next thread to run: round-robin after `cur` among runnable
+/// threads; waits for the earliest deadline if none is runnable.
+fn pick(cur: usize) -> usize {
+    let t = threads();
+    loop {
+        let now = crate::sys::time::uptime_ns();
+        for s in t.slots.iter_mut() {
+            if s.state == State::Blocked && s.wait.is_some_and(|w| w.deadline.is_some_and(|d| d <= now)) {
+                resume(s, true);
+            }
+        }
+        for i in 1..=MAX_THREADS {
+            let idx = (cur + i) % MAX_THREADS;
+            if t.slots[idx].state == State::Runnable {
+                return idx;
+            }
+        }
+        let earliest = t
+            .slots
+            .iter()
+            .filter(|s| s.state == State::Blocked)
+            .filter_map(|s| s.wait.and_then(|w| w.deadline))
+            .min();
+        match earliest {
+            // Idle: nothing can happen before the deadline (no interrupts).
+            Some(d) => while crate::sys::time::uptime_ns() < d {
+                core::hint::spin_loop();
+            },
+            None => deadlock(),
+        }
+    }
+}
+
+fn deadlock() -> ! {
+    let t = threads();
+    klog!("DEADLOCK: every thread is blocked and none has a timeout");
+    for s in t.slots.iter().filter(|s| s.state == State::Blocked) {
+        let w = s.wait.unwrap();
+        let name = crate::nr::name(w.nr).unwrap_or("?");
+        klog!("  thread {}: {name} waiting on {:#x}, at pc {:#x}, lr(x30) {:#x}", s.tid, w.key, s.frame.pc - 4, s.frame.x[30]);
+    }
+    crate::exit(EXIT_DEADLOCK)
+}
+
+fn read_tpidr() -> u64 {
+    let v: u64;
+    unsafe { asm!("mrs {}, tpidr_el0", out(reg) v, options(nomem, nostack)) };
+    v
+}
+
+fn write_tpidr(v: u64) {
+    unsafe { asm!("msr tpidr_el0, {}", in(reg) v, options(nomem, nostack)) };
+}
+
+unsafe extern "C" {
+    fn __purebin_fp_save(fp: *mut FpState);
+    fn __purebin_fp_load(fp: *const FpState);
+}
+
+// The kernel is built soft-float and never touches FP/SIMD registers, so
+// while a trap is handled they still hold the program's values. Only thread
+// switches save and restore them, here in assembly.
+global_asm!(
+    r#"
+.arch_extension fp
+.arch_extension simd
+.text
+.global __purebin_fp_save
+__purebin_fp_save:
+    stp     q0, q1, [x0, #0]
+    stp     q2, q3, [x0, #32]
+    stp     q4, q5, [x0, #64]
+    stp     q6, q7, [x0, #96]
+    stp     q8, q9, [x0, #128]
+    stp     q10, q11, [x0, #160]
+    stp     q12, q13, [x0, #192]
+    stp     q14, q15, [x0, #224]
+    stp     q16, q17, [x0, #256]
+    stp     q18, q19, [x0, #288]
+    stp     q20, q21, [x0, #320]
+    stp     q22, q23, [x0, #352]
+    stp     q24, q25, [x0, #384]
+    stp     q26, q27, [x0, #416]
+    stp     q28, q29, [x0, #448]
+    stp     q30, q31, [x0, #480]
+    mrs     x1, fpcr
+    mrs     x2, fpsr
+    add     x3, x0, #512
+    stp     x1, x2, [x3]
+    ret
+
+.global __purebin_fp_load
+__purebin_fp_load:
+    ldp     q0, q1, [x0, #0]
+    ldp     q2, q3, [x0, #32]
+    ldp     q4, q5, [x0, #64]
+    ldp     q6, q7, [x0, #96]
+    ldp     q8, q9, [x0, #128]
+    ldp     q10, q11, [x0, #160]
+    ldp     q12, q13, [x0, #192]
+    ldp     q14, q15, [x0, #224]
+    ldp     q16, q17, [x0, #256]
+    ldp     q18, q19, [x0, #288]
+    ldp     q20, q21, [x0, #320]
+    ldp     q22, q23, [x0, #352]
+    ldp     q24, q25, [x0, #384]
+    ldp     q26, q27, [x0, #416]
+    ldp     q28, q29, [x0, #448]
+    ldp     q30, q31, [x0, #480]
+    add     x3, x0, #512
+    ldp     x1, x2, [x3]
+    msr     fpcr, x1
+    msr     fpsr, x2
+    ret
+"#
+);
+
+const _: () = assert!(core::mem::size_of::<FpState>() == 528);

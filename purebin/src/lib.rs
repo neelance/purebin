@@ -30,6 +30,7 @@ pub mod nr;
 pub mod process;
 pub mod sys;
 pub mod syscall;
+pub mod thread;
 pub mod trap;
 pub mod uart;
 

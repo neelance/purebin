@@ -94,7 +94,7 @@ handler! {
         let len = ctx.fs().size(fd.raw())?;
         let pos = match ctx.fs().get(fd.raw())? {
             Fd::Stdin { pos } | Fd::File { pos, .. } => pos,
-            Fd::Stdout | Fd::Stderr => return Err(Errno::ESPIPE),
+            _ => return Err(Errno::ESPIPE),
         };
         let base = match whence {
             0 => 0,           // SEEK_SET
@@ -153,6 +153,8 @@ handler! {
                     let mode = match (access.read, access.write) { (true, false) => 0, (false, true) => 1, _ => 2 };
                     mode | if access.append { O_APPEND } else { 0 }
                 }
+                Fd::EventFd { .. } => 2 | 0o4000, // O_RDWR | O_NONBLOCK
+                Fd::Epoll { .. } => 2,
             }),
             F_GETLK | F_OFD_GETLK => {
                 // struct flock starts with `short l_type`; `arg` points at it.

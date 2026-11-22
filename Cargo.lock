@@ -24,6 +24,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gostuff"
+version = "0.1.0"
+dependencies = [
+ "purebin",
+]
+
+[[package]]
 name = "hashfiles"
 version = "0.1.0"
 dependencies = [
@@ -85,6 +92,13 @@ dependencies = [
 
 [[package]]
 name = "sysinfo"
+version = "0.1.0"
+dependencies = [
+ "purebin",
+]
+
+[[package]]
+name = "threads"
 version = "0.1.0"
 dependencies = [
  "purebin",

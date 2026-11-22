@@ -4,12 +4,13 @@ use crate::args::UserPtr;
 use crate::handler;
 use crate::syscall::Errno;
 
-/// Process and thread id. Shortcut: there is exactly one, and it is 1.
+/// Process id; also the main thread's id. Shortcut: there is exactly one process.
 pub const PID: u64 = 1;
 
 handler! {
-    /// `exit(status)` and `exit_group(status)`: ends the kernel with the status.
-    /// Shortcut: single-threaded, so `exit` also ends the whole program.
+    /// `exit_group(status)`: ends the program (all threads) and the kernel
+    /// with the status. Also fine for `exit` in a single-threaded program;
+    /// with threads, use [`sys::thread::exit_thread`](crate::sys::thread::exit_thread) for `exit`.
     pub fn exit(_ctx, status: i32) -> SysResult {
         let code = (status & 0xff) as u32;
         crate::klog!("program exited with code {code}");
@@ -18,10 +19,12 @@ handler! {
 }
 
 handler! {
-    /// `set_tid_address(tidptr)`: returns the thread id. Shortcut: the address
-    /// is ignored (it only matters when a thread exits and others wait on it).
-    pub fn set_tid_address(_ctx) -> SysResult {
-        Ok(PID)
+    /// `set_tid_address(tidptr)`: returns the thread id and remembers
+    /// `tidptr`, which is zeroed and futex-woken when the thread exits (see
+    /// [`sys::thread`](crate::sys::thread)).
+    pub fn set_tid_address(ctx, tidptr: u64) -> SysResult {
+        crate::thread::set_clear_child_tid(tidptr);
+        Ok(ctx.tid())
     }
 }
 
@@ -38,7 +41,8 @@ handler! {
 }
 
 handler! {
-    /// `getpid()`, `gettid()`: always [`PID`].
+    /// `getpid()`: always [`PID`]. (Also right for `gettid()` in a
+    /// single-threaded program; see [`sys::thread::gettid`](crate::sys::thread::gettid).)
     pub fn getpid(_ctx) -> SysResult {
         Ok(PID)
     }
@@ -66,6 +70,31 @@ handler! {
             field[..value.len()].copy_from_slice(value);
         }
         buf.write(ctx, u)?;
+        Ok(0)
+    }
+}
+
+/// `struct rlimit { rlim_t cur, max; }`
+pub type Rlimit = [u64; 2];
+
+handler! {
+    /// `prlimit64(pid, resource, new, old)` for the calling process: limits
+    /// read back as unlimited, except `RLIMIT_NOFILE` = the fd table size
+    /// (soft = hard, so nothing tries to raise it). Shortcut: setting a
+    /// limit does nothing (nothing enforces limits anyway).
+    pub fn prlimit64(ctx, pid: i32, resource: u32, _new: UserPtr<Rlimit>, old: UserPtr<Rlimit>) -> SysResult {
+        const RLIMIT_NOFILE: u32 = 7;
+        const RLIM_INFINITY: u64 = u64::MAX;
+        if pid != 0 && pid as u64 != PID {
+            return Err(Errno(3)); // ESRCH
+        }
+        if resource > 15 {
+            return Err(Errno::EINVAL);
+        }
+        if !old.is_null() {
+            let n = crate::fs::MAX_FDS as u64;
+            old.write(ctx, if resource == RLIMIT_NOFILE { [n, n] } else { [RLIM_INFINITY; 2] })?;
+        }
         Ok(0)
     }
 }

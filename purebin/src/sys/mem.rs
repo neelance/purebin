@@ -1,7 +1,8 @@
 //! Memory: program break and anonymous mappings.
 //!
 //! Shortcuts:
-//! - Memory is mapped eagerly and never freed: a shrinking `brk` keeps its
+//! - Anonymous mappings are demand-zero (mapped on first touch); the
+//!   program break is mapped eagerly. Memory is never freed: a shrinking `brk` keeps its
 //!   pages, and `munmap` can be [`sys::ignore`](crate::sys::ignore)d. Fine for
 //!   programs that don't churn through more than the 128 MiB of RAM.
 //! - All pages are read/write/execute, so `mprotect` can be ignored too.
@@ -49,7 +50,12 @@ handler! {
 
 handler! {
     /// `mmap(addr, len, prot, flags, fd, offset)` for anonymous memory only.
-    pub fn mmap_anonymous(ctx, addr: usize, len: usize, _prot: u32, flags: u32, fd: FdNum) -> SysResult {
+    /// Pages are demand-zero: mapped when first touched, so reserving a large
+    /// range (Go reserves hundreds of MiB with `PROT_NONE`) costs no RAM.
+    /// Mappings that aren't `PROT_NONE` fail with `ENOMEM` if they are larger
+    /// than the free RAM. Shortcuts: the address hint is ignored without
+    /// `MAP_FIXED`; `PROT_NONE` pages are accessible like any other.
+    pub fn mmap_anonymous(ctx, addr: usize, len: usize, prot: u32, flags: u32, fd: FdNum) -> SysResult {
         if flags & MAP_ANONYMOUS == 0 {
             return Err(ctx.unsupported(Errno::ENODEV, format_args!("file mappings (fd {}) are not supported", fd.0)));
         }
@@ -57,20 +63,33 @@ handler! {
             return Err(Errno::EINVAL);
         }
         let len = align_up(len, PAGE_SIZE);
-        reserve(len)?;
+        if prot != 0 {
+            reserve(len)?;
+        }
         if flags & (MAP_FIXED | MAP_FIXED_NOREPLACE) != 0 {
             if addr % PAGE_SIZE != 0 {
                 return Err(Errno::EINVAL);
             }
-            mmu::map_user_range(addr, addr + len);
+            if !mmu::reserve_lazy(addr, addr + len) {
+                return Err(Errno::ENOMEM);
+            }
             // The range may have held data before; a new mapping starts zeroed.
-            UserPtr::<u8>::new(addr as u64).bytes_mut(ctx, len)?.fill(0);
+            // Pages not touched yet are zero anyway.
+            let mut page = addr;
+            while page < addr + len {
+                if mmu::is_user_mapped(page) {
+                    UserPtr::<u8>::new(page as u64).bytes_mut(ctx, PAGE_SIZE)?.fill(0);
+                }
+                page += PAGE_SIZE;
+            }
             return Ok(addr as u64);
         }
         let p = ctx.process();
         let addr = p.mmap_next;
         p.mmap_next += len;
-        mmu::map_user_range(addr, addr + len);
+        if !mmu::reserve_lazy(addr, addr + len) {
+            return Err(Errno::ENOMEM);
+        }
         Ok(addr as u64)
     }
 }
@@ -102,7 +121,9 @@ handler! {
         let p = ctx.process();
         let new = p.mmap_next;
         p.mmap_next += len;
-        mmu::map_user_range(new, new + len);
+        if !mmu::reserve_lazy(new, new + len) {
+            return Err(Errno::ENOMEM);
+        }
         let from = UserPtr::<u8>::new(old as u64).bytes(ctx, old_len)?;
         UserPtr::<u8>::new(new as u64).bytes_mut(ctx, old_len)?.copy_from_slice(from);
         Ok(new as u64)

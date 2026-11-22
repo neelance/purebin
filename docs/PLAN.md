@@ -58,9 +58,11 @@ fn setup(k: &mut Kernel) {
 
 ## Shortcuts taken everywhere
 
-- One process, one thread, one address space. No `fork`, no scheduler.
-- Memory mapped up front from the ELF segments; no demand paging.
-  `brk` and anonymous `mmap` use a bump allocator.
+- One process, one address space. No `fork`. Threads (`clone`) are
+  scheduled cooperatively on the one CPU: switches only at blocking
+  syscalls, no timer interrupts.
+- ELF segments and `brk` are mapped up front; anonymous `mmap` is
+  demand-zero (bump-allocated address space, a page per first touch).
 - Files are byte arrays compiled into the kernel, read-only by default.
 - Signals accepted and ignored. Time from the hardware counter.
 - Strict by default: unknown syscall halts with a report. Permissive mode
@@ -127,3 +129,9 @@ fn setup(k: &mut Kernel) {
   `programs/<name>/FRICTION.md`; all findings are fixed. Biggest lesson: a
   handler that returns an error for a case it doesn't support fails silently
   (SQLite said "disk I/O error"), so such refusals now log `UNSUPPORTED`.
+- [x] M6 — a Go program (`programs/gostuff`: goroutines, channels, mutex,
+  WaitGroup, a timer). Added by a fresh agent: threads on the single CPU
+  (`clone`, `futex`, `nanosleep`, `sched_yield`, per-thread FP/SIMD and
+  TLS), `eventfd`/`epoll` for Go's timers, demand-zero `mmap`, deadlock
+  reports. `programs/threads` (musl pthreads) tests FP/TLS across switches.
+  Friction log: `programs/gostuff/FRICTION.md`.

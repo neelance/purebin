@@ -140,6 +140,8 @@ extern "C" fn __purebin_trap(kind: u64, frame: &mut TrapFrame) {
     }
     match kind {
         8 if (esr >> 26) & 0x3f == EC_SVC64 => crate::syscall::dispatch(frame),
+        // First touch of a demand-zero page (anonymous mmap): map it and retry.
+        8 if is_translation_fault(esr) && crate::mmu::fault_in(far as usize) => {}
         8 => {
             let code = report_fault("program crashed", esr, far, frame);
             exit(code)
@@ -153,6 +155,12 @@ extern "C" fn __purebin_trap(kind: u64, frame: &mut TrapFrame) {
             exit(crate::KERNEL_PANIC_EXIT_CODE)
         }
     }
+}
+
+/// Instruction or data abort from EL0 because the page isn't mapped.
+fn is_translation_fault(esr: u64) -> bool {
+    let ec = (esr >> 26) & 0x3f;
+    matches!(ec, 0x20 | 0x24) && (esr & 0x3f) >> 2 == 0b0001
 }
 
 /// Logs a decoded fault and returns the exit code a shell would show.

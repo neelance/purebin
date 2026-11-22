@@ -139,6 +139,8 @@ fn stat_fd(ctx: &mut Ctx, fd: u64) -> Result<Stat, Errno> {
             blksize: 4096,
             ..Stat::default()
         },
+        // Anonymous inodes: neither a file nor a terminal.
+        Fd::EventFd { .. } | Fd::Epoll { .. } => Stat { dev: 2, ino: fd + 1, mode: 0o600, nlink: 1, blksize: 4096, ..Stat::default() },
     })
 }
 

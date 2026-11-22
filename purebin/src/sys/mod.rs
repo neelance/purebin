@@ -11,9 +11,11 @@
 pub mod fs;
 pub mod io;
 pub mod mem;
+pub mod poll;
 pub mod process;
 pub mod random;
 pub mod signal;
+pub mod thread;
 pub mod time;
 
 use crate::syscall::Handler;
@@ -63,7 +65,7 @@ pub const ALL: &[(usize, &str, Handler)] = &[
     (nr::MUNMAP, "sys::ignore", ignore),
     (nr::MPROTECT, "sys::ignore", ignore),
     (nr::MADVISE, "sys::ignore", ignore),
-    (nr::EXIT, "sys::process::exit", process::exit),
+    (nr::EXIT, "sys::thread::exit_thread", thread::exit_thread),
     (nr::EXIT_GROUP, "sys::process::exit", process::exit),
     (nr::GETPID, "sys::process::getpid", process::getpid),
     (nr::GETUID, "sys::process::getuid_root", process::getuid_root),
@@ -71,8 +73,19 @@ pub const ALL: &[(usize, &str, Handler)] = &[
     (nr::GETGID, "sys::process::getuid_root", process::getuid_root),
     (nr::GETEGID, "sys::process::getuid_root", process::getuid_root),
     (nr::UNAME, "sys::process::uname", process::uname),
+    (nr::PRLIMIT64, "sys::process::prlimit64", process::prlimit64),
     (nr::GETCWD, "sys::fs::getcwd", fs::getcwd),
-    (nr::GETTID, "sys::process::getpid", process::getpid),
+    (nr::GETTID, "sys::thread::gettid", thread::gettid),
+    (nr::CLONE, "sys::thread::clone", thread::clone),
+    (nr::FUTEX, "sys::thread::futex", thread::futex),
+    (nr::NANOSLEEP, "sys::thread::nanosleep", thread::nanosleep),
+    (nr::SCHED_YIELD, "sys::thread::sched_yield", thread::sched_yield),
+    (nr::TGKILL, "sys::thread::tgkill_drop_sigurg", thread::tgkill_drop_sigurg),
+    (nr::TKILL, "sys::thread::tgkill_drop_sigurg", thread::tgkill_drop_sigurg),
+    (nr::EVENTFD2, "sys::poll::eventfd2", poll::eventfd2),
+    (nr::EPOLL_CREATE1, "sys::poll::epoll_create1", poll::epoll_create1),
+    (nr::EPOLL_CTL, "sys::poll::epoll_ctl", poll::epoll_ctl),
+    (nr::EPOLL_PWAIT, "sys::poll::epoll_pwait", poll::epoll_pwait),
     (nr::SET_TID_ADDRESS, "sys::process::set_tid_address", process::set_tid_address),
     (nr::SCHED_GETAFFINITY, "sys::process::sched_getaffinity_one_cpu", process::sched_getaffinity_one_cpu),
     (nr::RT_SIGACTION, "sys::signal::rt_sigaction_ignore", signal::rt_sigaction_ignore),

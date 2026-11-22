@@ -9,7 +9,8 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
 - `purebin/` — the `no_std` library: boot, mmu (page tables), trap (vectors,
   fault reports), process (ELF loader, initial stack), syscall (dispatch,
   stop reports, trace, exit summary), args (typed arguments, `handler!`),
-  fs (writable in-memory files, fd table), sys/ (ready-made handlers), nr (syscall numbers).
+  fs (writable in-memory files, fd table), thread (threads on the one CPU: switching,
+  block/wake, deadlock report), sys/ (ready-made handlers), nr (syscall numbers).
 - `programs/<name>/` — one kernel crate per program (scaffold with `xtask new`):
   `src/main.rs`, `bin/` (the Linux binary), `expected.txt`, optional
   `expected_exit`, `NOTES.md` (shortcuts taken), optional `user/` (binary source),
@@ -50,7 +51,10 @@ root builds just `xtask`.
 ## Gotchas
 
 - The kernel builds for the soft-float target so it never touches FP/SIMD
-  registers; that's why traps don't save them. Keep it that way.
+  registers; that's why traps don't save them. Keep it that way. Thread
+  switches save/restore them in assembly (`thread.rs`).
+- Threads switch only after a syscall handler returns (`thread::schedule_if_needed`
+  swaps the trap frame); handlers never wait, they call `ctx.block(...)`.
 - Single address space: the kernel reads user memory through user VAs, but
   always validate with `Ctx::user_bytes` etc. first.
 - `nr.rs` is generated from musl's and strace's syscall tables; don't hand-edit numbers.

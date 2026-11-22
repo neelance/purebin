@@ -173,12 +173,21 @@ purebin::handler! {
 | `FACCESSAT`, `FACCESSAT2` | `sys::fs::faccessat` | existing files readable and writable; exec → `EACCES` |
 | `IOCTL` | `sys::io::ioctl_not_a_tty` | every ioctl fails with `ENOTTY` |
 | `BRK` | `sys::mem::brk` | grows up to 64 MiB past the image |
-| `MMAP` | `sys::mem::mmap_anonymous` | anonymous only; file mappings fail with `ENODEV` |
+| `MMAP` | `sys::mem::mmap_anonymous` | anonymous only, demand-zero (pages mapped on first touch); file mappings fail with `ENODEV`; address hints ignored |
 | `MREMAP` | `sys::mem::mremap_copy` | grow = new region + copy (old one kept); shrink = same address |
 | `MUNMAP`, `MPROTECT`, `MADVISE`, ... | `sys::ignore` | does nothing, returns 0 |
-| `EXIT`, `EXIT_GROUP` | `sys::process::exit` | ends the kernel with the status |
-| `SET_TID_ADDRESS` | `sys::process::set_tid_address` | returns tid 1 |
-| `GETPID`, `GETTID` | `sys::process::getpid` | returns 1 |
+| `EXIT_GROUP` | `sys::process::exit` | ends the kernel with the status (also fine for `EXIT` without threads) |
+| `EXIT` | `sys::thread::exit_thread` | ends the calling thread; the last one ends the program |
+| `SET_TID_ADDRESS` | `sys::process::set_tid_address` | returns the thread id; the address is cleared and woken at thread exit |
+| `GETPID` | `sys::process::getpid` | returns 1 |
+| `GETTID` | `sys::thread::gettid` | the calling thread's id (main thread: 1) |
+| `CLONE` | `sys::thread::clone` | threads only (`CLONE_VM \| CLONE_THREAD`); no `fork` |
+| `FUTEX` | `sys::thread::futex` | `FUTEX_WAIT` (with timeout) and `FUTEX_WAKE`; others UNSUPPORTED |
+| `NANOSLEEP` | `sys::thread::nanosleep` | blocks the thread; others run meanwhile |
+| `SCHED_YIELD` | `sys::thread::sched_yield` | switches to the next runnable thread |
+| `TGKILL`, `TKILL` | `sys::thread::tgkill_drop_sigurg` | drops `SIGURG` (Go's preemption request); other signals UNSUPPORTED |
+| `EVENTFD2`, `EPOLL_CREATE1`, `EPOLL_CTL`, `EPOLL_PWAIT` | `sys::poll::*` | eventfds (non-blocking only) and epoll; a waiting thread sleeps until an eventfd write or its timeout |
+| `PRLIMIT64` | `sys::process::prlimit64` | everything unlimited except `RLIMIT_NOFILE` (= fd table size); setting does nothing |
 | `GETUID`, `GETEUID`, `GETGID`, `GETEGID` | `sys::process::getuid_root` | returns 0 (root) |
 | `UNAME` | `sys::process::uname` | `Linux purebin 6.1.0-purebin #1 aarch64` |
 | `GETCWD` | `sys::fs::getcwd` | always `/` |
@@ -211,6 +220,17 @@ Typical sets (see `programs/*/src/main.rs`):
   `Instant`, `GETTID` if it panics. Reading files adds `OPENAT`, `FCNTL`
   (musl's `open` sets `FD_CLOEXEC`), `FSTAT` (`fs::read` size hint),
   `NEWFSTATAT` (`fs::metadata`), `READ`, `CLOSE`.
+- **Threads (musl pthreads):** C set plus `MMAP`, `MPROTECT` (guard page),
+  `MUNMAP`, `RT_SIGPROCMASK`, `CLONE`, `FUTEX`, `EXIT` (→
+  `sys::thread::exit_thread`, not `sys::process::exit`), plus `NANOSLEEP`/
+  `SCHED_YIELD` if the program sleeps or yields (see `programs/threads`).
+- **Go (static, `CGO_ENABLED=0`):** `SCHED_GETAFFINITY`, `OPENAT`, `READ`,
+  `CLOSE`, `FCNTL`, `PRLIMIT64`, `MMAP`, `MUNMAP`, `MADVISE`, `PRCTL` (both
+  `sys::ignore`), `RT_SIGACTION`, `RT_SIGPROCMASK`, `SIGALTSTACK`, `CLONE`,
+  `GETTID`, `FUTEX`, `NANOSLEEP`, `CLOCK_GETTIME`, `WRITE`, `EXIT_GROUP`;
+  timers (`time.Sleep`, `time.After`) add `EPOLL_CREATE1`, `EVENTFD2`,
+  `EPOLL_CTL`, `EPOLL_PWAIT`; under contention or preemption also
+  `SCHED_YIELD`, `TGKILL`, `GETPID`, `EXIT` (see `programs/gostuff`).
 
 If a handler would be useful to other programs, add it to the library:
 
@@ -256,6 +276,7 @@ to the binary doesn't silently break an assumption.
 | program's own | the program called `exit`/`exit_group` |
 | 101 | kernel panic or kernel fault (bug in the kernel or a handler) |
 | 102 | STOP: unimplemented syscall |
+| 103 | DEADLOCK: every thread is blocked without a timeout (see Threads) |
 | 132 / 133 / 135 / 139 | program crashed: illegal instruction / BRK / bus error / segfault (like a shell's 128 + signal) |
 
 A crash prints the decoded fault (e.g. "data abort (write), translation fault
@@ -289,7 +310,55 @@ sp and all registers. To see the instructions:
   the minute gives the same output every run. There is no time zone: musl
   reads `TZ`, then opens `/etc/localtime`; with neither (`openat` → `ENOENT`),
   local time is UTC. Set `k.env(&["TZ=..."])` if the program needs another zone.
-- Single core, single thread, no interrupts. 128 MiB RAM, never freed.
+- Anonymous `mmap` is demand-zero: it only reserves address space, and a
+  page gets RAM when first touched (by the program, or by a handler through
+  `Ctx::user_bytes`). Go reserves ~600 MiB of address space at startup; this
+  makes that free. The program break (`brk`) is mapped eagerly.
+- Single core, no interrupts. 128 MiB RAM, never freed. Threads: see below.
+
+## Threads
+
+Programs that call `clone` (Go's runtime always does, pthreads programs
+when they create a thread) get real threads on the one CPU, from the
+library (`purebin/src/thread.rs`, handlers in `sys::thread` and `sys::poll`):
+
+- **Cooperative.** A thread runs until it blocks (`futex` wait, `nanosleep`,
+  `epoll_pwait`), yields (`sched_yield`) or exits; then the next runnable
+  thread runs (round-robin). No timer interrupts, so no preemption: a thread
+  that spins in user space waiting for another, without any syscall, hangs.
+  Runtimes spin briefly and then make a syscall, so they are fine.
+- Each thread keeps its own registers, FP/SIMD registers and `TPIDR_EL0`
+  (TLS). Thread ids: main thread 1 (= pid), then 2, 3, ...; at most 32 alive.
+- When every thread is blocked, the CPU waits for the earliest timeout. If no
+  thread has a timeout, the kernel prints `DEADLOCK` with each thread's wait
+  (syscall, key, pc, lr) and exits with 103.
+- `trace` prefixes lines with the thread (`[t2] futex#98(...) blocks`) and
+  logs when a blocked thread continues (`[t2] futex woken = 0x0`,
+  `nanosleep timed out = 0x0`).
+- Signals are still never delivered (see `tgkill_drop_sigurg`).
+
+### Blocking in your own handler
+
+A handler never waits itself. It asks to be blocked after it returns:
+
+```rust
+use purebin::thread::{self, OnWake};
+
+// Sleep until thread::wake(key, n) or the deadline (ns since boot,
+// sys::time::uptime_ns()). Other threads run meanwhile.
+ctx.block(key, Some(deadline), OnWake::Return(0)); // woken: syscall returns 0
+return Err(Errno::ETIMEDOUT);                       // timed out: this result
+
+ctx.block(key, None, OnWake::Restart); // woken: the syscall runs again from scratch
+thread::wake(key, 1);                 // in another handler: wake one waiter (FIFO)
+ctx.yield_now();                      // let other threads run first
+ctx.tid();                            // calling thread's id
+```
+
+Keys are `u64`s: a futex uses its user address; kernel objects use the
+address of something in the kernel (never a user address), e.g.
+`fs::ready_key()`, which every eventfd write wakes and `epoll_pwait` waits on.
+
 
 ## Output channels
 

@@ -39,6 +39,7 @@ impl Errno {
     pub const ERANGE: Errno = Errno(34);
     pub const ENAMETOOLONG: Errno = Errno(36);
     pub const ENOSYS: Errno = Errno(38);
+    pub const ETIMEDOUT: Errno = Errno(110);
 }
 
 /// What a handler returns: `Ok(value)` goes to x0 as is, `Err(e)` as `-e`.
@@ -80,6 +81,7 @@ impl Ctx<'_> {
         if len == 0 {
             return Ok(&[]);
         }
+        mmu::fault_in_range(ptr as usize, len as usize);
         if !mmu::is_user_range_mapped(ptr as usize, len as usize) {
             return Err(Errno::EFAULT);
         }
@@ -91,6 +93,7 @@ impl Ctx<'_> {
         if len == 0 {
             return Ok(&mut []);
         }
+        mmu::fault_in_range(ptr as usize, len as usize);
         if !mmu::is_user_range_mapped(ptr as usize, len as usize) {
             return Err(Errno::EFAULT);
         }
@@ -123,6 +126,30 @@ impl Ctx<'_> {
         let b = self.user_bytes_mut(ptr, core::mem::size_of::<T>() as u64)?;
         unsafe { (b.as_mut_ptr() as *mut T).write_unaligned(value) };
         Ok(())
+    }
+
+    /// Blocks the calling thread once this handler returns, until
+    /// [`thread::wake`](crate::thread::wake)`(key, n)` or the `deadline`
+    /// (nanoseconds since boot, see [`uptime_ns`](crate::sys::time::uptime_ns)).
+    /// Other threads run meanwhile. On timeout the program sees what the
+    /// handler returned; when woken, see [`OnWake`](crate::thread::OnWake).
+    ///
+    /// ```ignore
+    /// ctx.block(addr, deadline, OnWake::Return(0));
+    /// Err(Errno::ETIMEDOUT) // what the program sees if the deadline passes first
+    /// ```
+    pub fn block(&mut self, key: u64, deadline: Option<u64>, on_wake: crate::thread::OnWake) {
+        crate::thread::block(key, deadline, on_wake, self.nr, self.frame.x[0]);
+    }
+
+    /// Lets other runnable threads run before the caller continues.
+    pub fn yield_now(&mut self) {
+        crate::thread::yield_now();
+    }
+
+    /// The calling thread's id (1 for the main thread, which is also the pid).
+    pub fn tid(&self) -> u64 {
+        crate::thread::current_tid()
     }
 
     /// Facts about the loaded program.
@@ -158,15 +185,23 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
     };
 
     if TRACE {
+        let call = call.as_ref().unwrap().as_str();
+        let mut tid = Line::new();
+        if crate::thread::is_multithreaded() {
+            let _ = write!(tid, "[t{}] ", crate::thread::current_tid());
+        }
+        let tid = tid.as_str();
         match result {
-            Ok(v) => klog!("{} = {v:#x}", call.as_ref().unwrap().as_str()),
-            Err(e) => klog!("{} = -{} ({})", call.as_ref().unwrap().as_str(), e.0, errno_name(e)),
+            _ if crate::thread::current_blocked() => klog!("{tid}{call} blocks"),
+            Ok(v) => klog!("{tid}{call} = {v:#x}"),
+            Err(e) => klog!("{tid}{call} = -{} ({})", e.0, errno_name(e)),
         }
     }
     frame.x[0] = match result {
         Ok(v) => v,
         Err(e) => (-(e.0 as i64)) as u64,
     };
+    crate::thread::schedule_if_needed(frame);
 }
 
 /// Prints which syscalls the program made, how often, and which handler (and
@@ -315,12 +350,12 @@ fn preview(line: &mut Line, ptr: u64, limit: usize) {
     let _ = write!(line, "{}\"", if n == MAX && limit > MAX { "..." } else { "" });
 }
 
-fn errno_name(e: Errno) -> &'static str {
+pub(crate) fn errno_name(e: Errno) -> &'static str {
     match e.0 {
         1 => "EPERM", 2 => "ENOENT", 4 => "EINTR", 5 => "EIO", 9 => "EBADF", 11 => "EAGAIN",
         12 => "ENOMEM", 13 => "EACCES", 14 => "EFAULT", 17 => "EEXIST", 19 => "ENODEV", 20 => "ENOTDIR",
         21 => "EISDIR", 22 => "EINVAL", 24 => "EMFILE", 25 => "ENOTTY", 28 => "ENOSPC", 29 => "ESPIPE", 30 => "EROFS",
-        34 => "ERANGE", 36 => "ENAMETOOLONG", 38 => "ENOSYS",
+        34 => "ERANGE", 36 => "ENAMETOOLONG", 38 => "ENOSYS", 110 => "ETIMEDOUT",
         _ => "?",
     }
 }

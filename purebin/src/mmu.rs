@@ -221,6 +221,83 @@ pub fn map_user_range(start: usize, end: usize) {
     sync();
 }
 
+/// Demand-zero regions: user address ranges that are reserved but get their
+/// pages only when first touched (by the program, or by the kernel through
+/// [`fault_in_range`]). Anonymous `mmap` uses these, so a program can reserve
+/// far more address space than there is RAM (Go reserves ~600 MiB at startup).
+const MAX_LAZY: usize = 64;
+struct LazyRegions {
+    ranges: [(usize, usize); MAX_LAZY],
+    len: usize,
+}
+static mut LAZY: LazyRegions = LazyRegions { ranges: [(0, 0); MAX_LAZY], len: 0 };
+
+#[allow(static_mut_refs)]
+fn lazy() -> &'static mut LazyRegions {
+    // Single core, and only touched from the kernel (never concurrently).
+    unsafe { &mut LAZY }
+}
+
+/// Reserves `start..end` (page-aligned outwards) as demand-zero memory: pages
+/// are mapped (zeroed) on first access. Adjacent or overlapping reservations
+/// are merged. Pages already mapped keep their contents. Returns false (and
+/// reserves nothing) if the range overlaps the kernel's or exceeds the
+/// address space.
+pub fn reserve_lazy(start: usize, end: usize) -> bool {
+    let (start, end) = (align_down(start, PAGE_SIZE), align_up(end, PAGE_SIZE));
+    let overlaps = |r: &Range<usize>| start < r.end && end > r.start;
+    if end > VA_LIMIT || start >= end || overlaps(&KERNEL_REGION) || overlaps(&DEVICE_REGION) {
+        return false;
+    }
+    let l = lazy();
+    for r in l.ranges[..l.len].iter_mut() {
+        if start <= r.1 && end >= r.0 {
+            *r = (r.0.min(start), r.1.max(end));
+            return true;
+        }
+    }
+    assert!(l.len < MAX_LAZY, "too many separate demand-zero regions (max {MAX_LAZY})");
+    l.ranges[l.len] = (start, end);
+    l.len += 1;
+    true
+}
+
+/// True if `va` lies in a demand-zero region (mapped yet or not).
+pub fn is_lazy(va: usize) -> bool {
+    let l = lazy();
+    l.ranges[..l.len].iter().any(|r| r.0 <= va && va < r.1)
+}
+
+/// If `va` is in a demand-zero region and not mapped yet, maps a zeroed page
+/// there and returns true (the faulting access can be retried).
+pub fn fault_in(va: usize) -> bool {
+    if is_user_mapped(va) || !is_lazy(va) {
+        return false;
+    }
+    map_user_page(va);
+    sync();
+    true
+}
+
+/// Maps every not-yet-touched demand-zero page in `va..va+len`, so the kernel
+/// can access the range directly. Pages outside demand-zero regions are left
+/// alone (a later check reports them as unmapped).
+pub fn fault_in_range(va: usize, len: usize) {
+    let Some(end) = va.checked_add(len) else { return };
+    let mut page = align_down(va, PAGE_SIZE);
+    let mut mapped = false;
+    while page < end {
+        if !is_user_mapped(page) && is_lazy(page) {
+            map_user_page(page);
+            mapped = true;
+        }
+        page += PAGE_SIZE;
+    }
+    if mapped {
+        sync();
+    }
+}
+
 /// True if the page containing `va` is mapped for the program.
 pub fn is_user_mapped(va: usize) -> bool {
     if !is_user_va(va) {
