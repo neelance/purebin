@@ -16,6 +16,8 @@ fn setup(k: &mut Kernel) {
     let root = sys::fs::Ram::new();
     let fds = sys::fd::Fds::new();
     let files = sys::fs::Files::new(fds, root);
+    // The program writes its report into /out, which it expects to exist.
+    root.dir("/out");
     root.file("/data/in.txt", include_bytes!("../files/in.txt"));
     // Compared with expected_files/ by `cargo xtask test`.
     files.export("/data/in.txt");

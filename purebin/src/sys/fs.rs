@@ -21,6 +21,9 @@
 //! and rename. [`Ram`] is writable; [`ReadOnly`] serves embedded files
 //! without copying them.
 //!
+//! Paths are resolved one component at a time, following symbolic links
+//! (in any file system, across mounts), as Linux does ([`Files::walk`]).
+//!
 //! Shortcuts: relative paths resolve against `/`, paths relative to a
 //! directory fd are UNSUPPORTED; a mount point's directory is created in
 //! the file system above it (if it can), and listings of that file system
@@ -39,7 +42,7 @@ use core::cell::RefCell;
 
 use crate::args::{FdNum, UserPtr};
 use crate::handler;
-use crate::sys::fd::{Fds, O_ACCMODE, O_APPEND, O_CLOEXEC, OpenFile, S_IFDIR, Stat};
+use crate::sys::fd::{Fds, O_ACCMODE, O_APPEND, O_CLOEXEC, OpenFile, S_IFDIR, S_IFLNK, Stat};
 use crate::syscall::{Ctx, Errno, HandlerFn};
 
 const AT_EMPTY_PATH: u32 = 0x1000;
@@ -110,14 +113,26 @@ pub trait FileSystem {
     fn read_only(&self) -> bool {
         false
     }
+    /// The target of symbolic link `node`; `None` if it isn't one.
+    fn readlink(&self, _node: usize) -> Option<&'static [u8]> {
+        None
+    }
+    /// Creates a symbolic link at `path` to `target` (the caller checked
+    /// nothing is there and the parent directory exists).
+    fn symlink(&self, _path: &[u8], _target: &'static [u8]) -> Result<usize, Errno> {
+        Err(Errno::EROFS)
+    }
 }
 
+/// `d_type` values for [`put_dirent`].
+pub const DT_DIR: u8 = 4;
+pub const DT_REG: u8 = 8;
+pub const DT_LNK: u8 = 10;
+
 /// Writes one `linux_dirent64` record (inode, offset of the next record,
-/// type, name) at `out[at..]`, padded to 8 bytes. Returns where the next
+/// type: `DT_*`, name) at `out[at..]`, padded to 8 bytes. Returns where the next
 /// record goes, or `None` if this one doesn't fit.
-pub fn put_dirent(out: &mut [u8], at: usize, ino: u64, next: u64, dir: bool, name: &[u8]) -> Option<usize> {
-    const DT_DIR: u8 = 4;
-    const DT_REG: u8 = 8;
+pub fn put_dirent(out: &mut [u8], at: usize, ino: u64, next: u64, dtype: u8, name: &[u8]) -> Option<usize> {
     // ino, off, reclen, type, name, NUL; padded to 8 bytes.
     let reclen = (8 + 8 + 2 + 1 + name.len() + 1).next_multiple_of(8);
     let rec = out.get_mut(at..at + reclen)?;
@@ -125,7 +140,7 @@ pub fn put_dirent(out: &mut [u8], at: usize, ino: u64, next: u64, dir: bool, nam
     rec[0..8].copy_from_slice(&ino.to_le_bytes());
     rec[8..16].copy_from_slice(&next.to_le_bytes());
     rec[16..18].copy_from_slice(&(reclen as u16).to_le_bytes());
-    rec[18] = if dir { DT_DIR } else { DT_REG };
+    rec[18] = dtype;
     rec[19..19 + name.len()].copy_from_slice(name);
     Some(at + reclen)
 }
@@ -187,6 +202,14 @@ fn is_dir(st: &Stat) -> bool {
     st.mode & 0o170000 == S_IFDIR
 }
 
+fn is_link(st: &Stat) -> bool {
+    st.mode & 0o170000 == S_IFLNK
+}
+
+/// How many symbolic links one lookup may follow (Linux's limit).
+const MAX_LINKS: usize = 40;
+const ELOOP: Errno = Errno(40);
+
 /// System locations a Linux program may look in, which exist here only if
 /// a file system provides them.
 const SYSTEM_DIRS: [&[u8]; 6] = [b"proc/", b"sys/", b"dev/", b"etc/", b"run/", b"var/"];
@@ -207,13 +230,15 @@ pub struct Files {
     missing: RefCell<Vec<Vec<u8>>>,
 }
 
-/// Where a path leads: the file system, the path within it, the whole
-/// normalized path, and whether the path ended with a slash.
-struct Resolved {
-    fs: &'static dyn FileSystem,
-    rel: Path,
-    full: Path,
-    dir_hint: bool,
+/// Where a path leads (after following symbolic links): the file system,
+/// the node if it exists (`None`: the last component is missing but its
+/// directory exists), the path within the file system, and the whole
+/// resolved path.
+pub struct Walked {
+    pub fs: &'static dyn FileSystem,
+    pub node: Option<usize>,
+    pub rel: Path,
+    pub full: Path,
 }
 
 impl Files {
@@ -233,8 +258,8 @@ impl Files {
     pub fn mount(&self, at: &str, fs: &'static dyn FileSystem) -> &Self {
         assert!(at.starts_with('/'), "mount point must be absolute: {at}");
         let at = Path::parse(at.as_bytes()).expect("mount point too long");
-        if let Ok(r) = self.resolve(at.as_bytes()) {
-            let _ = r.fs.mkdir(r.rel.as_bytes());
+        if let Ok((fs, rel)) = self.mount_of(at.as_bytes()) {
+            let _ = fs.mkdir(rel.as_bytes());
         }
         self.mounts.borrow_mut().push(Mount { at, fs });
         self
@@ -249,10 +274,9 @@ impl Files {
         self
     }
 
-    /// The file system and path within it for `path`.
-    fn resolve(&self, path: &[u8]) -> Result<Resolved, Errno> {
-        let full = Path::parse(path)?;
-        let p = full.as_bytes();
+    /// The file system mounted at the longest prefix of `p` (a resolved,
+    /// normalized path without links), and the rest of `p` within it.
+    fn mount_of(&self, p: &[u8]) -> Result<(&'static dyn FileSystem, Path), Errno> {
         let mounts = self.mounts.borrow();
         let m = mounts
             .iter()
@@ -262,22 +286,99 @@ impl Files {
             })
             .max_by_key(|m| m.at.len)
             .expect("the root is always mounted");
-        let rel = Path::parse(&p[m.at.len..])?;
-        Ok(Resolved { fs: m.fs, rel, full, dir_hint: names_directory(path) })
+        Ok((m.fs, Path::parse(&p[m.at.len..])?))
     }
 
-    /// The file system and node at `path` (Linux's lookup rules: a path
-    /// ending in `/` must be a directory).
-    pub fn lookup(&self, path: &[u8]) -> Result<(&'static dyn FileSystem, usize), Errno> {
-        let r = self.resolve(path)?;
-        match r.fs.lookup(r.rel.as_bytes()) {
-            Ok(node) if r.dir_hint && !is_dir(&r.fs.stat(node)) => Err(Errno::ENOTDIR),
-            Ok(node) => Ok((r.fs, node)),
-            Err(e) => {
-                if e == Errno::ENOENT {
-                    self.note_if_system_path(r.full.as_bytes());
+    /// Resolves `path` (absolute, or relative to `/`) one component at a
+    /// time, as Linux does: `..` goes to the parent of what has been
+    /// resolved so far, a symbolic link is replaced by its target (an
+    /// absolute target starts over at `/`; at most 40 links: `ELOOP`), and
+    /// every step can cross into another mount. The last component is
+    /// followed if it is a link only with `follow_last` (or if `path` ends
+    /// with `/`, which also requires a directory). A missing last component
+    /// is not an error (`node: None`); a missing directory on the way is
+    /// `ENOENT`, a file on the way `ENOTDIR`.
+    pub fn walk(&self, path: &[u8], follow_last: bool) -> Result<Walked, Errno> {
+        let dir_hint = names_directory(path);
+        let follow_last = follow_last || dir_hint;
+        let comps = |p: &[u8]| -> Vec<Vec<u8>> {
+            p.split(|&b| b == b'/').filter(|c| !c.is_empty() && *c != b".").rev().map(|c| c.to_vec()).collect()
+        };
+        let mut todo = comps(path); // a stack: the next component is last
+        let mut cur: Vec<u8> = Vec::new();
+        let mut links = 0;
+        loop {
+            let Some(c) = todo.pop() else {
+                let (fs, rel) = self.mount_of(&cur)?;
+                let node = fs.lookup(rel.as_bytes())?;
+                if dir_hint && !is_dir(&fs.stat(node)) {
+                    return Err(Errno::ENOTDIR);
                 }
-                Err(e)
+                return Ok(Walked { fs, node: Some(node), rel, full: Path::parse(&cur)? });
+            };
+            if c == b".." {
+                cur.truncate(cur.iter().rposition(|&b| b == b'/').unwrap_or(0));
+                continue;
+            }
+            let mut next = cur.clone();
+            if !next.is_empty() {
+                next.push(b'/');
+            }
+            next.extend_from_slice(&c);
+            if next.len() > MAX_PATH {
+                return Err(Errno::ENAMETOOLONG);
+            }
+            let (fs, rel) = self.mount_of(&next)?;
+            let node = match fs.lookup(rel.as_bytes()) {
+                Ok(node) => node,
+                Err(Errno::ENOENT) if todo.is_empty() => {
+                    return Ok(Walked { fs, node: None, rel, full: Path::parse(&next)? });
+                }
+                Err(e) => {
+                    if e == Errno::ENOENT {
+                        self.note_if_system_path(&next);
+                    }
+                    return Err(e);
+                }
+            };
+            let st = fs.stat(node);
+            if is_link(&st) && (!todo.is_empty() || follow_last) {
+                links += 1;
+                if links > MAX_LINKS {
+                    return Err(ELOOP);
+                }
+                let target = fs.readlink(node).unwrap_or(b"");
+                if target.is_empty() {
+                    return Err(Errno::ENOENT);
+                }
+                if target.starts_with(b"/") {
+                    cur.clear();
+                }
+                todo.extend(comps(target));
+                continue;
+            }
+            if !todo.is_empty() && !is_dir(&st) {
+                return Err(Errno::ENOTDIR);
+            }
+            cur = next;
+        }
+    }
+
+    /// The file system and node at `path`, following symbolic links
+    /// (`ENOENT` if it doesn't exist).
+    pub fn lookup(&self, path: &[u8]) -> Result<(&'static dyn FileSystem, usize), Errno> {
+        self.lookup_with(path, true)
+    }
+
+    /// Like [`lookup`](Self::lookup); `follow_last: false` stops at a link
+    /// at the end of the path (`lstat`, `readlink`, `unlink`).
+    pub fn lookup_with(&self, path: &[u8], follow_last: bool) -> Result<(&'static dyn FileSystem, usize), Errno> {
+        let w = self.walk(path, follow_last)?;
+        match w.node {
+            Some(node) => Ok((w.fs, node)),
+            None => {
+                self.note_if_system_path(w.full.as_bytes());
+                Err(Errno::ENOENT)
             }
         }
     }
@@ -342,6 +443,8 @@ impl Files {
     pub fn unlinkat(&'static self) -> impl HandlerFn { move |ctx, args| handlers::unlinkat(self, ctx, args) }
     pub fn mkdirat(&'static self) -> impl HandlerFn { move |ctx, args| handlers::mkdirat(self, ctx, args) }
     pub fn renameat(&'static self) -> impl HandlerFn { move |ctx, args| handlers::renameat(self, ctx, args) }
+    pub fn symlinkat(&'static self) -> impl HandlerFn { move |ctx, args| handlers::symlinkat(self, ctx, args) }
+    pub fn readlinkat(&'static self) -> impl HandlerFn { move |ctx, args| handlers::readlinkat(self, ctx, args) }
     pub fn fchownat_fchmodat_ignore(&'static self) -> impl HandlerFn {
         move |ctx, args| handlers::fchownat_fchmodat_ignore(self, ctx, args)
     }
@@ -376,12 +479,16 @@ handler! {
 pub mod handlers {
     use super::*;
 
+    const AT_SYMLINK_NOFOLLOW: u32 = 0x100;
+    const O_NOFOLLOW: u32 = 0o100000; // AArch64 value
+
     handler! {
         /// `openat(dirfd, path, flags, mode)`: opens or creates a file, or
-        /// opens a directory (read-only; list it with `getdents64`).
-        /// Supports `O_RDONLY`/`O_WRONLY`/`O_RDWR`, `O_CREAT`, `O_EXCL`,
-        /// `O_TRUNC`, `O_APPEND`, `O_DIRECTORY` and `O_CLOEXEC`; other flags
-        /// (`O_NOFOLLOW`, ...) are accepted and ignored. `mode` is ignored.
+        /// opens a directory (read-only; list it with `getdents64`),
+        /// following symbolic links (`O_NOFOLLOW`: a link at the end is
+        /// `ELOOP`). Supports `O_RDONLY`/`O_WRONLY`/`O_RDWR`, `O_CREAT`,
+        /// `O_EXCL`, `O_TRUNC`, `O_APPEND`, `O_DIRECTORY`, `O_CLOEXEC`;
+        /// other flags are accepted and ignored. `mode` is ignored.
         pub fn openat(this: &Files, ctx, dirfd: FdNum, path: UserPtr<u8>, flags: u32) -> SysResult {
             let p = path_arg(ctx, dirfd, path)?;
             let access = match flags & O_ACCMODE {
@@ -390,20 +497,29 @@ pub mod handlers {
                 2 => Access { read: true, write: true, append: flags & O_APPEND != 0 },
                 _ => return Err(Errno::EINVAL),
             };
-            let (fs, node) = match this.lookup(p) {
-                Ok(_) if flags & (O_CREAT | O_EXCL) == O_CREAT | O_EXCL => return Err(Errno::EEXIST),
-                Ok(found) => found,
-                Err(Errno::ENOENT) if flags & O_CREAT != 0 => {
-                    let r = this.resolve(p)?;
-                    if r.dir_hint || r.rel.as_bytes().is_empty() {
+            let excl = flags & (O_CREAT | O_EXCL) == O_CREAT | O_EXCL;
+            // Like Linux, O_CREAT|O_EXCL doesn't follow a link at the end.
+            let w = this.walk(p, flags & O_NOFOLLOW == 0 && !excl)?;
+            let (fs, node) = match w.node {
+                Some(_) if excl => return Err(Errno::EEXIST),
+                Some(node) => (w.fs, node),
+                None if flags & O_CREAT != 0 => {
+                    if names_directory(p) {
                         return Err(Errno::EISDIR);
                     }
-                    let node = r.fs.create(r.rel.as_bytes()).map_err(|e| limit_error(ctx, r.fs, e))?;
-                    (r.fs, node)
+                    let node = w.fs.create(w.rel.as_bytes()).map_err(|e| limit_error(ctx, w.fs, e))?;
+                    (w.fs, node)
                 }
-                Err(e) => return Err(e),
+                None => {
+                    this.note_if_system_path(w.full.as_bytes());
+                    return Err(Errno::ENOENT);
+                }
             };
-            let is_dir = is_dir(&fs.stat(node));
+            let st = fs.stat(node);
+            if is_link(&st) {
+                return Err(ELOOP); // O_NOFOLLOW on a link
+            }
+            let is_dir = is_dir(&st);
             if flags & O_DIRECTORY != 0 && !is_dir {
                 return Err(Errno::ENOTDIR);
             }
@@ -419,13 +535,14 @@ pub mod handlers {
     }
 
     handler! {
-        /// `newfstatat(dirfd, path, statbuf, flags)`, including
-        /// `AT_EMPTY_PATH` (stat of `dirfd` itself).
+        /// `newfstatat(dirfd, path, statbuf, flags)`: `stat`, or `lstat`
+        /// with `AT_SYMLINK_NOFOLLOW` (a link itself), or with
+        /// `AT_EMPTY_PATH` the descriptor `dirfd` itself.
         pub fn newfstatat(this: &Files, ctx, dirfd: FdNum, path: UserPtr<u8>, buf: UserPtr<Stat>, flags: u32) -> SysResult {
             let st = if flags & AT_EMPTY_PATH != 0 && path.cstr(ctx, PATH_MAX)?.is_empty() {
                 this.fds.get(dirfd.raw())?.stat()
             } else {
-                let (fs, node) = this.lookup(path_arg(ctx, dirfd, path)?)?;
+                let (fs, node) = this.lookup_with(path_arg(ctx, dirfd, path)?, flags & AT_SYMLINK_NOFOLLOW == 0)?;
                 fs.stat(node)
             };
             buf.write(ctx, st)?;
@@ -468,47 +585,52 @@ pub mod handlers {
     }
 
     handler! {
-        /// `unlinkat(dirfd, path, flags)`: removes a file (open descriptors
-        /// keep working until closed), or with `AT_REMOVEDIR` an empty
-        /// directory. A mount point (or `/`) is `EBUSY`.
+        /// `unlinkat(dirfd, path, flags)`: removes a file or symbolic link
+        /// (not what it points to; open descriptors keep working until
+        /// closed), or with `AT_REMOVEDIR` an empty directory. A mount point
+        /// (or `/`) is `EBUSY`.
         pub fn unlinkat(this: &Files, ctx, dirfd: FdNum, path: UserPtr<u8>, flags: u32) -> SysResult {
             let p = path_arg(ctx, dirfd, path)?;
-            let (fs, node) = this.lookup(p)?;
-            let rel = this.resolve(p)?.rel;
-            let dir = is_dir(&fs.stat(node));
+            let w = this.walk(p, false)?;
+            let Some(node) = w.node else { return Err(Errno::ENOENT) };
+            let dir = is_dir(&w.fs.stat(node));
             if flags & AT_REMOVEDIR != 0 {
                 if !dir {
                     return Err(Errno::ENOTDIR);
                 }
-                if rel.as_bytes().is_empty() {
+                if w.rel.as_bytes().is_empty() {
                     return Err(Errno::EBUSY);
                 }
-                fs.rmdir(rel.as_bytes())?;
+                w.fs.rmdir(w.rel.as_bytes())?;
             } else {
                 if dir {
                     return Err(Errno::EISDIR);
                 }
-                fs.unlink(rel.as_bytes())?;
+                w.fs.unlink(w.rel.as_bytes())?;
             }
             Ok(0)
         }
     }
 
     handler! {
-        /// `mkdirat(dirfd, path, mode)`: creates a directory, and (shortcut)
-        /// any missing parents, where Linux says `ENOENT`. `EEXIST` if
-        /// anything is at `path`. `mode` is ignored.
+        /// `mkdirat(dirfd, path, mode)`: creates a directory. `EEXIST` if
+        /// anything (a link too) is at `path`, `ENOENT` if its parent is
+        /// missing. `mode` is ignored.
         pub fn mkdirat(this: &Files, ctx, dirfd: FdNum, path: UserPtr<u8>) -> SysResult {
-            let r = this.resolve(path_arg(ctx, dirfd, path)?)?;
-            r.fs.mkdir(r.rel.as_bytes()).map_err(|e| limit_error(ctx, r.fs, e))?;
+            let w = this.walk(path_arg(ctx, dirfd, path)?, false)?;
+            if w.node.is_some() {
+                return Err(Errno::EEXIST);
+            }
+            w.fs.mkdir(w.rel.as_bytes()).map_err(|e| limit_error(ctx, w.fs, e))?;
             Ok(0)
         }
     }
 
     handler! {
         /// `renameat(olddirfd, oldpath, newdirfd, newpath)` and
-        /// `renameat2(..., flags)`: renames a file, replacing any file at the
-        /// new path. `RENAME_NOREPLACE` is honored; across mounts is `EXDEV`;
+        /// `renameat2(..., flags)`: renames a file or link (not what it
+        /// points to), replacing any file at the new path.
+        /// `RENAME_NOREPLACE` is honored; across mounts is `EXDEV`;
         /// `RENAME_EXCHANGE` (and, in `Ram`, renaming a directory) are
         /// UNSUPPORTED.
         pub fn renameat(this: &Files, ctx, olddirfd: FdNum, oldpath: UserPtr<u8>, newdirfd: FdNum, newpath: UserPtr<u8>, flags: u32) -> SysResult {
@@ -520,19 +642,55 @@ pub mod handlers {
             }
             let from = path_arg(ctx, olddirfd, oldpath)?;
             let to = path_arg(ctx, newdirfd, newpath)?;
-            let (fs, node) = this.lookup(from)?;
-            let (rf, rt) = (this.resolve(from)?, this.resolve(to)?);
-            if !core::ptr::addr_eq(rf.fs, rt.fs) {
+            let wf = this.walk(from, false)?;
+            let Some(node) = wf.node else { return Err(Errno::ENOENT) };
+            let wt = this.walk(to, false)?;
+            if !core::ptr::addr_eq(wf.fs, wt.fs) {
                 return Err(EXDEV);
             }
-            if flags & RENAME_NOREPLACE != 0 && this.lookup(to).is_ok() {
+            if flags & RENAME_NOREPLACE != 0 && wt.node.is_some() {
                 return Err(Errno::EEXIST);
             }
-            if rt.dir_hint && !is_dir(&fs.stat(node)) {
+            if names_directory(to) && !is_dir(&wf.fs.stat(node)) {
                 return Err(Errno::ENOTDIR);
             }
-            fs.rename(ctx, rf.rel.as_bytes(), rt.rel.as_bytes())?;
+            wf.fs.rename(ctx, wf.rel.as_bytes(), wt.rel.as_bytes())?;
             Ok(0)
+        }
+    }
+
+    handler! {
+        /// `symlinkat(target, newdirfd, linkpath)`: a symbolic link at
+        /// `linkpath` holding `target` (not checked: a link may dangle).
+        /// `EEXIST` if anything is at `linkpath`.
+        pub fn symlinkat(this: &Files, ctx, target: UserPtr<u8>, newdirfd: FdNum, linkpath: UserPtr<u8>) -> SysResult {
+            let t = target.cstr(ctx, PATH_MAX)?;
+            if t.is_empty() {
+                return Err(Errno::ENOENT);
+            }
+            let w = this.walk(path_arg(ctx, newdirfd, linkpath)?, false)?;
+            if w.node.is_some() {
+                return Err(Errno::EEXIST);
+            }
+            let t: &'static [u8] = Box::leak(t.to_vec().into_boxed_slice());
+            w.fs.symlink(w.rel.as_bytes(), t).map_err(|e| limit_error(ctx, w.fs, e))?;
+            Ok(0)
+        }
+    }
+
+    handler! {
+        /// `readlinkat(dirfd, path, buf, size)`: the target of a symbolic
+        /// link, truncated to `size` bytes, without a NUL. `EINVAL` if
+        /// `path` isn't a link.
+        pub fn readlinkat(this: &Files, ctx, dirfd: FdNum, path: UserPtr<u8>, buf: UserPtr<u8>, size: usize) -> SysResult {
+            if (size as isize) <= 0 {
+                return Err(Errno::EINVAL);
+            }
+            let (fs, node) = this.lookup_with(path_arg(ctx, dirfd, path)?, false)?;
+            let target = fs.readlink(node).ok_or(Errno::EINVAL)?;
+            let n = target.len().min(size);
+            buf.bytes_mut(ctx, n)?.copy_from_slice(&target[..n]);
+            Ok(n as u64)
         }
     }
 

@@ -1,0 +1,24 @@
+symlink: ok
+readlink: target.txt
+read through it: the target
+lstat: link, size 10; stat: file
+symlink over it: EEXIST
+readlink of a file: EINVAL, of nothing: ENOENT
+dangling: symlink ok, stat ENOENT, lstat link, readlink missing.txt
+create through it: ok, missing.txt now: file
+create through it with O_EXCL: EEXIST
+through a directory link: in d; stat dlink: dir
+dlink/../target.txt: the target
+chain a->b->c->target: the target
+loop: open ELOOP, stat ELOOP, lstat link
+O_NOFOLLOW on a link: ELOOP, on a file: ok
+relative ../ target: the target
+absolute dangling: stat ENOENT, readlink /nonexistent/x
+trailing slash: link to file ENOTDIR, link to dir dir
+lstat dlink/f.txt: file
+mkdir over a link: EEXIST
+empty target: ENOENT
+rename a link: ok, readlink new: d, old: ENOENT
+unlink a link: ok, link ENOENT, target file
+rmdir a link to a dir: ENOTDIR
+listing: a:lnk abs:lnk b:lnk c:lnk d:dir dangle:lnk dlink2:lnk loop1:lnk loop2:lnk missing.txt:reg sub:dir target.txt:reg

@@ -475,9 +475,16 @@ let files = sys::fs::Files::new(fds, root); // also how the kernel finds the loa
   directories are created on demand: `root.file`, creating a file and
   `mkdir` make any that are missing (`/tmp/x` works without a `mkdir /tmp`;
   Linux would say `ENOENT`), so the directories of your `root.file` paths
-  exist and list their files. `/` always exists, and relative paths
+  exist and list their files (programs creating files or directories get
+  `ENOENT` for a missing parent, as on Linux). `/` always exists, and relative paths
   resolve against it. Listings are in creation order (Linux: hash order)
-  and start with `.` and `..`. More file systems can be mounted:
+  and start with `.` and `..`. Symbolic links work in both `Ram` and
+  `ReadOnly` (`root.symlink(path, target)` in setup; `symlinkat`,
+  `readlinkat`, `lstat`, `O_NOFOLLOW` for programs): `Files` resolves
+  paths one component at a time, following links across mounts, as Linux
+  does (`programs/links`). Creating a file or directory under a missing
+  parent is `ENOENT`, as on Linux; give a program the directories it
+  expects with `root.dir("/out")`. More file systems can be mounted:
   `files.mount("/mnt", sys::fs::Ram::new())` (renames across mounts are
   `EXDEV`, as on Linux; see `programs/mounts`). `sys::fs::ReadOnly` serves
   embedded files in place (no copy into RAM); every change is `EROFS`,

@@ -74,6 +74,18 @@ int main(void) {
     printf("unlink on the mount: %s, then stat: %s\n", res(unlink("mnt/b.txt")), res(stat("mnt/b.txt", &mnt)));
     rmdir("mnt/sub");
 
+    /* Symbolic links across the mount point, in both directions. */
+    put("mnt/m.txt", "via a link");
+    symlink("mnt/m.txt", "tomnt");
+    symlink("../top.txt", "mnt/totop");
+    get("tomnt", buf, sizeof buf);
+    printf("link on the root into the mount: \"%s\"\n", buf);
+    get("mnt/totop", buf, sizeof buf);
+    printf("link in the mount out of it: \"%s\"\n", buf);
+    unlink("tomnt");
+    unlink("mnt/totop");
+    unlink("mnt/m.txt");
+
     /* A read-only file system at ro: data.txt and sub/x.txt. */
     get("ro/data.txt", buf, sizeof buf);
     printf("read-only file: \"%s\"\n", buf);

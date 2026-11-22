@@ -21,11 +21,13 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
 use super::{Access, FileSystem, Path};
-use crate::sys::fd::{OpenFile, S_IFDIR, S_IFREG, Stat, copy_at, seek_to};
+use crate::sys::fd::{OpenFile, S_IFDIR, S_IFLNK, S_IFREG, Stat, copy_at, seek_to};
 use crate::syscall::{Ctx, Errno};
 
 enum Kind {
     File(&'static [u8]),
+    /// A symbolic link's target.
+    Link(&'static [u8]),
     /// Children's node numbers, in the order they were added.
     Dir(Vec<usize>),
 }
@@ -79,6 +81,20 @@ impl ReadOnly {
         self
     }
 
+    /// Adds a symbolic link at `path` (absolute within this file system) to
+    /// `target` (any path; it may dangle), creating missing parent
+    /// directories.
+    pub fn symlink(&self, path: &'static str, target: &'static str) -> &Self {
+        assert!(path.starts_with('/'), "link path must be absolute: {path}");
+        let p = Path::parse(path.as_bytes()).expect("ReadOnly::symlink: path too long");
+        let p = p.as_bytes();
+        let parent = p.iter().rposition(|&b| b == b'/').map_or(&p[..0], |i| &p[..i]);
+        let dir = self.dir(parent);
+        assert!(!self.by_path.borrow().contains_key(p), "ReadOnly::symlink: {path} added twice");
+        self.add(p, dir, Kind::Link(target.as_bytes()));
+        self
+    }
+
     /// The directory node at `p`, created (with its parents) if missing.
     fn dir(&self, p: &[u8]) -> usize {
         if let Some(&n) = self.by_path.borrow().get(p) {
@@ -106,6 +122,7 @@ impl ReadOnly {
         let t = crate::sys::time::BOOT_EPOCH as i64;
         let (mode, size, nlink) = match &nodes[n].kind {
             Kind::File(d) => (S_IFREG | 0o444, d.len(), 1),
+            Kind::Link(t) => (S_IFLNK | 0o777, t.len(), 1),
             Kind::Dir(_) => (S_IFDIR | 0o555, 4096, 2),
         };
         Stat {
@@ -152,7 +169,14 @@ impl FileSystem for ReadOnly {
     fn contents(&self, node: usize) -> Option<&'static [u8]> {
         match self.nodes.borrow()[node].kind {
             Kind::File(d) => Some(d),
-            Kind::Dir(_) => None,
+            Kind::Dir(_) | Kind::Link(_) => None,
+        }
+    }
+
+    fn readlink(&self, node: usize) -> Option<&'static [u8]> {
+        match self.nodes.borrow()[node].kind {
+            Kind::Link(t) => Some(t),
+            _ => None,
         }
     }
 
@@ -212,8 +236,12 @@ impl OpenFile for ReadOnlyFile {
                     None => break,
                 },
             };
-            let dir = matches!(nodes[entry].kind, Kind::Dir(_));
-            let Some(end) = super::put_dirent(out, n, entry as u64 + 10, pos as u64 + 1, dir, name) else {
+            let dtype = match nodes[entry].kind {
+                Kind::Dir(_) => super::DT_DIR,
+                Kind::Link(_) => super::DT_LNK,
+                Kind::File(_) => super::DT_REG,
+            };
+            let Some(end) = super::put_dirent(out, n, entry as u64 + 10, pos as u64 + 1, dtype, name) else {
                 if n == 0 {
                     return Err(Errno::EINVAL); // buffer too small for the next record
                 }

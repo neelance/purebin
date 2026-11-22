@@ -35,6 +35,7 @@ fn setup(k: &mut Kernel) {
     p.syscall(nr::RENAMEAT, files.renameat());
     p.syscall(nr::MKDIRAT, files.mkdirat());
     p.syscall(nr::UNLINKAT, files.unlinkat());
+    p.syscall(nr::SYMLINKAT, files.symlinkat());
     p.syscall(nr::FACCESSAT, files.faccessat());
     p.syscall(nr::TRUNCATE, files.truncate());
 

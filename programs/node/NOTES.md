@@ -54,8 +54,8 @@ never-freeing `munmap`: V8 reuses its own pages enough at this size.
   back to epoll and its thread pool.
 - `capget`: no capabilities, and real = effective ids, so Node trusts its
   environment variables (`sys::process::capget_none`).
-- `readlinkat`: no symbolic links; `/proc/self/exe` names `/usr/bin/node`
-  (`process.execPath`). A custom handler capturing `files`.
+- `/proc/self/exe` is a symbolic link to `/usr/bin/node` in the read-only
+  root (`process.execPath`); the binary itself isn't there.
 - `mprotect`, `munmap`, `madvise`, `prctl` are ignored: all pages stay
   accessible, memory is never freed, thread names aren't kept.
 - `rseq` fails with `ENOSYS`; signals are never delivered.

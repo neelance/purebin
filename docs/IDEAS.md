@@ -137,9 +137,6 @@ Reference paths are relative to the upstream repositories:
   `--single-threaded`): needs timer preemption (above). The JIT itself
   works; a real `munmap` wasn't needed at the sizes tried (177 MiB for
   300,000 objects).
-- **Symbolic links** (`symlinkat`, `readlinkat`, `lstat`): npm creates
-  `node_modules/.bin` links; today `programs/node` fakes only
-  `/proc/self/exe`.
 - **`fs::Tar`**: npm's ~2,000 files as one embedded archive.
 - **`/proc/self/maps`, `/proc/meminfo`**: Node looks for them and works
   without; a generated file system could provide them.

@@ -14,6 +14,8 @@ fn setup(k: &mut Kernel) {
     // Files (a writable file system in RAM at /), file descriptors (stdin,
     // stdout, stderr, open files) and the path syscalls over them.
     let root = sys::fs::Ram::new();
+    // The database is created in /data, which must exist.
+    root.dir("/data");
     let fds = sys::fd::Fds::new();
     let files = sys::fs::Files::new(fds, root);
     fds.stdin(include_bytes!("../files/script.sql"));

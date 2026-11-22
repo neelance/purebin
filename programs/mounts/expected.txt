@@ -13,6 +13,8 @@ mkdir on the mount: ok, again: EEXIST
 create mnt/sub/: EISDIR
 open mnt/b.txt/: ENOTDIR
 unlink on the mount: ok, then stat: ENOENT
+link on the root into the mount: "via a link"
+link in the mount out of it: "on the root"
 read-only file: "read-only data"
 read-only file in a subdirectory: "x"
 ro lists data.txt: yes, sub: yes

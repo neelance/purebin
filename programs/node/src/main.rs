@@ -5,28 +5,9 @@
 #![no_main]
 
 #[allow(unused_imports)]
-use purebin::{Ctx, Errno, FdNum, Kernel, SysResult, UserPtr, nr, sys};
+use purebin::{Ctx, Errno, Kernel, SysResult, nr, sys};
 
 purebin::entry!(setup);
-
-/// Where the binary claims to be (`process.execPath`).
-const EXE: &[u8] = b"/usr/bin/node";
-
-purebin::handler! {
-    /// `readlinkat(dirfd, path, buf, size)`. Shortcut: there are no
-    /// symbolic links. `/proc/self/exe` names the binary ([`EXE`]); other
-    /// existing paths aren't links (`EINVAL`, as on Linux); others `ENOENT`.
-    fn readlinkat(files: &sys::fs::Files, ctx, _dirfd: FdNum, path: UserPtr<u8>, buf: UserPtr<u8>, size: usize) -> SysResult {
-        let p = path.cstr(ctx, 4096)?;
-        if p == b"/proc/self/exe" {
-            let n = EXE.len().min(size);
-            buf.bytes_mut(ctx, n)?.copy_from_slice(&EXE[..n]);
-            return Ok(n as u64);
-        }
-        files.lookup(p)?;
-        Err(Errno::EINVAL)
-    }
-}
 
 fn setup(k: &mut Kernel) {
     let p = k.program(
@@ -49,6 +30,8 @@ fn setup(k: &mut Kernel) {
     root.file("/lib64/libstdc++.so.6", purebin::include_aligned!("../bin/lib/libstdc++.so.6"));
     root.file("/lib64/libgcc_s.so.1", purebin::include_aligned!("../bin/lib/libgcc_s.so.1"));
     root.file("/lib64/libatomic.so.1", purebin::include_aligned!("../bin/lib/libatomic.so.1"));
+    // Node asks for its own path (process.execPath) through /proc/self/exe.
+    root.symlink("/proc/self/exe", "/usr/bin/node");
     let fds = sys::fd::Fds::new();
     let files = sys::fs::Files::new(fds, root);
     let poll = sys::poll::Poll::new(fds);
@@ -97,7 +80,7 @@ fn setup(k: &mut Kernel) {
     p.syscall(nr::GETEUID, sys::process::getuid_root);
     p.syscall(nr::GETGID, sys::process::getuid_root);
     p.syscall(nr::GETEGID, sys::process::getuid_root);
-    p.syscall(nr::READLINKAT, move |ctx, args| readlinkat(files, ctx, args));
+    p.syscall(nr::READLINKAT, files.readlinkat());
     p.syscall(nr::GETCWD, sys::fs::getcwd);
     p.syscall(nr::UNAME, sys::process::uname);
     p.syscall(nr::SYSINFO, sys::process::sysinfo);

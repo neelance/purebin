@@ -20,7 +20,8 @@ What it covers: reading and writing a file on the mount, `..` out of the
 mount, the mount point as a directory with its own `st_dev`, the root's
 listing showing the mount point, `rename` across the mount in both
 directions (`EXDEV`) and within it, `rmdir` of the mount point (`EBUSY`),
-`mkdir`, trailing-slash errors and `unlink` on the mount; on the read-only
+`mkdir`, trailing-slash errors and `unlink` on the mount; symbolic links
+from the root into the mount and from the mount out of it (`../`); on the read-only
 file system: reading, listing, `pread`, `lseek`, and `EROFS` for opening
 for writing, creating, `mkdir`, `unlink`, `rmdir`, `rename` within it
 (`EXDEV` out of it), `truncate` and `access(W_OK)`.

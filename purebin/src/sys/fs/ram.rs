@@ -26,7 +26,7 @@ use core::cell::{Cell, RefCell};
 
 use super::{Access, FileSystem, Path, names_directory};
 use crate::mmu;
-use crate::sys::fd::{O_APPEND, OpenFile, S_IFDIR, S_IFREG, Stat, copy_at, seek_to};
+use crate::sys::fd::{O_APPEND, OpenFile, S_IFDIR, S_IFLNK, S_IFREG, Stat, copy_at, seek_to};
 use crate::syscall::{Ctx, Errno};
 
 #[derive(Clone, Copy)]
@@ -46,6 +46,8 @@ pub struct File {
     linked: bool,
     open: u32,
     dir: bool,
+    /// A symbolic link's target (then it has no data).
+    link: Option<&'static [u8]>,
     /// Last modification, in seconds since the Unix epoch.
     pub mtime: u64,
 }
@@ -83,6 +85,11 @@ impl File {
     }
 
     /// True for a directory (its data is always empty).
+    /// The target, for a symbolic link.
+    pub fn link(&self) -> Option<&'static [u8]> {
+        self.link
+    }
+
     pub fn is_dir(&self) -> bool {
         self.dir
     }
@@ -124,6 +131,7 @@ impl Table {
             linked: true,
             open: 0,
             dir: true,
+            link: None,
             mtime: crate::sys::time::BOOT_EPOCH,
         })];
         Table { files, limit: None }
@@ -174,7 +182,16 @@ impl Table {
         if p.as_bytes().is_empty() || names_directory(path) {
             return Err(Errno::EISDIR);
         }
-        self.add_entry(p, false)
+        self.add_entry(p, false, None)
+    }
+
+    /// Creates a symbolic link at `path` (which must not exist yet) to `target`.
+    pub fn symlink(&mut self, path: &[u8], target: &'static [u8]) -> Result<usize, Errno> {
+        let p = Path::parse(path)?;
+        if p.as_bytes().is_empty() || self.find(p.as_bytes()).is_some() {
+            return Err(Errno::EEXIST);
+        }
+        self.add_entry(p, false, Some(target))
     }
 
     /// Creates a directory at `path` (`EEXIST` if anything is there), and any
@@ -184,7 +201,7 @@ impl Table {
         if self.find(p.as_bytes()).is_some() {
             return Err(Errno::EEXIST);
         }
-        self.add_entry(p, true)
+        self.add_entry(p, true, None)
     }
 
     /// Creates the missing parent directories of `p`; `ENOTDIR` if one of
@@ -196,7 +213,7 @@ impl Table {
                 Some(f) if self.file(f).dir => {}
                 Some(_) => return Err(Errno::ENOTDIR),
                 None => {
-                    self.add_entry(Path::parse(&bytes[..i])?, true)?;
+                    self.add_entry(Path::parse(&bytes[..i])?, true, None)?;
                 }
             }
         }
@@ -204,10 +221,10 @@ impl Table {
     }
 
     /// Adds an entry at `p` after making sure its parent directories exist.
-    fn add_entry(&mut self, p: Path, dir: bool) -> Result<usize, Errno> {
+    fn add_entry(&mut self, p: Path, dir: bool, link: Option<&'static [u8]>) -> Result<usize, Errno> {
         self.make_parents(&p)?;
         let data = Data::Ram { addr: 0, len: 0, cap: 0 };
-        let file = Some(File { path: p, data, linked: true, open: 0, dir, mtime: now() });
+        let file = Some(File { path: p, data, linked: true, open: 0, dir, link, mtime: now() });
         match self.files.iter().position(|f| f.is_none()) {
             Some(slot) => {
                 self.files[slot] = file;
@@ -443,6 +460,34 @@ impl Ram {
         self
     }
 
+    /// Adds an empty directory at `path` (absolute within this file
+    /// system), and missing parents: for programs that write into a
+    /// directory they expect to exist (creating a file under a missing
+    /// directory is `ENOENT`, as on Linux).
+    pub fn dir(&self, path: &'static str) -> &Self {
+        assert!(path.starts_with('/'), "directory path must be absolute: {path}");
+        let mut t = self.table.borrow_mut();
+        match t.mkdir(path.as_bytes()) {
+            Ok(_) | Err(Errno::EEXIST) => {}
+            Err(e) => panic!("Ram::dir({path}): {e:?}"),
+        }
+        drop(t);
+        self
+    }
+
+    /// Adds a symbolic link at `path` (absolute within this file system) to
+    /// `target` (any path; it may dangle), creating missing parent
+    /// directories.
+    pub fn symlink(&self, path: &'static str, target: &'static str) -> &Self {
+        assert!(path.starts_with('/'), "link path must be absolute: {path}");
+        let mut t = self.table.borrow_mut();
+        let p = Path::parse(path.as_bytes()).expect("Ram::symlink: path too long");
+        t.make_parents(&p).expect("Ram::symlink: a parent is a file");
+        t.symlink(path.as_bytes(), target.as_bytes()).expect("Ram::symlink: path exists");
+        drop(t);
+        self
+    }
+
     /// The entries, for custom handlers that need more than [`FileSystem`].
     pub fn table(&self) -> core::cell::RefMut<'_, Table> {
         self.table.borrow_mut()
@@ -450,12 +495,20 @@ impl Ram {
 
     fn stat_entry(&self, index: usize, file: &File) -> Stat {
         // Linux reports directories as 4096 bytes on ext4.
-        let size = if file.is_dir() { 4096 } else { file.len() };
+        let size = match file.link {
+            Some(target) => target.len(),
+            None if file.is_dir() => 4096,
+            None => file.len(),
+        };
         let t = file.mtime as i64;
         Stat {
             dev: self.dev,
             ino: index as u64 + 10,
-            mode: if file.is_dir() { S_IFDIR | 0o755 } else { S_IFREG | 0o644 },
+            mode: match file.link {
+                Some(_) => S_IFLNK | 0o777,
+                None if file.is_dir() => S_IFDIR | 0o755,
+                None => S_IFREG | 0o644,
+            },
             // 0 once unlinked (still open). Shortcut: directories say 2,
             // without counting subdirectories.
             nlink: if file.is_dir() { 2 * file.is_linked() as u32 } else { file.is_linked() as u32 },
@@ -510,6 +563,12 @@ impl FileSystem for Ram {
     }
     fn truncate(&self, node: usize, len: usize) -> Result<(), Errno> {
         self.table.borrow_mut().truncate(node, len)
+    }
+    fn readlink(&self, node: usize) -> Option<&'static [u8]> {
+        self.table.borrow().file(node).link()
+    }
+    fn symlink(&self, path: &[u8], target: &'static [u8]) -> Result<usize, Errno> {
+        self.table.borrow_mut().symlink(path, target)
     }
     fn take_limit(&self) -> Option<&'static str> {
         self.table.borrow_mut().take_limit()
@@ -646,7 +705,14 @@ impl OpenFile for RamFile {
                 _ => f.name(),
             };
             // The inode number as stat reports it.
-            let Some(end) = super::put_dirent(out, n, entry as u64 + 10, next as u64, f.is_dir(), name) else { break };
+            let dtype = if f.link().is_some() {
+                super::DT_LNK
+            } else if f.is_dir() {
+                super::DT_DIR
+            } else {
+                super::DT_REG
+            };
+            let Some(end) = super::put_dirent(out, n, entry as u64 + 10, next as u64, dtype, name) else { break };
             n = end;
             pos = next;
         }

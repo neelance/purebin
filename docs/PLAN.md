@@ -239,3 +239,9 @@ fn setup(k: &mut Kernel) {
   Next towards `npm install`: npm's files (`fs::Tar`), symlinks. V8's JIT
   works too, with `--single-threaded`: its background compiler threads
   starve without preemption (measured; `programs/node/NOTES.md`).
+- Symbolic links: `Files` resolves paths one component at a time,
+  following links (across mounts, `ELOOP` after 40) as Linux does; links
+  in `Ram` and `ReadOnly`; `symlinkat`, `readlinkat`, `lstat`,
+  `O_NOFOLLOW`. Creating under a missing parent is now `ENOENT`, as on
+  Linux (`root.dir` gives programs the directories they expect).
+  `programs/links` and `programs/mounts` match Linux.

@@ -610,6 +610,7 @@ const _: () = assert!(core::mem::size_of::<Stat>() == 128);
 pub const S_IFREG: u32 = 0o100000;
 pub const S_IFDIR: u32 = 0o040000;
 pub const S_IFCHR: u32 = 0o020000;
+pub const S_IFLNK: u32 = 0o120000;
 
 /// stdin, stdout and stderr look like a terminal's character device.
 fn tty_stat(ino: u64) -> Stat {
