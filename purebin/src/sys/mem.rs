@@ -3,7 +3,8 @@
 //! Shortcuts:
 //! - Anonymous mappings are demand-zero (mapped on first touch); the
 //!   program break is mapped eagerly. Memory is never freed: a shrinking `brk` keeps its
-//!   pages, and `munmap` can be [`sys::ignore`](crate::sys::ignore)d. Fine for
+//!   pages (zeroed, as Linux would give fresh ones when it grows again), and
+//!   `munmap` can be [`sys::ignore`](crate::sys::ignore)d. Fine for
 //!   programs that don't churn through more than the 128 MiB of RAM.
 //! - All pages are read/write/execute, so `mprotect` can be ignored too.
 //! - No file mappings (yet): `mmap` with a file descriptor fails with `ENODEV`.
@@ -21,6 +22,24 @@ pub const MMAP_BASE: usize = 0x20_0000_0000;
 const MAP_FIXED: u32 = 0x10;
 const MAP_ANONYMOUS: u32 = 0x20;
 const MAP_FIXED_NOREPLACE: u32 = 0x10_0000;
+
+/// Address space kept free below the stack: anonymous mappings never come
+/// closer to it than this.
+pub const STACK_GAP: usize = 256 << 20;
+
+/// Picks the address for a new anonymous mapping of `len` bytes (page-aligned)
+/// and reserves it as demand-zero memory. `ENOMEM` if it would come within
+/// [`STACK_GAP`] of the stack.
+fn alloc_range(ctx: &mut crate::Ctx, len: usize) -> Result<usize, Errno> {
+    let p = ctx.process();
+    let addr = p.mmap_next;
+    let end = addr.checked_add(len).ok_or(Errno::ENOMEM)?;
+    if end > p.stack_bottom.saturating_sub(STACK_GAP) || !mmu::reserve_lazy(addr, end) {
+        return Err(Errno::ENOMEM);
+    }
+    p.mmap_next = end;
+    Ok(addr)
+}
 
 /// Fails with `ENOMEM` unless `len` bytes (plus page tables) fit in free RAM.
 fn reserve(len: usize) -> Result<(), Errno> {
@@ -42,6 +61,14 @@ handler! {
                 return Ok(current as u64);
             }
             mmu::map_user_range(grow_from, addr);
+        } else {
+            // Shrinking: Linux unmaps the whole pages past the new break, so
+            // growing again gives zeroed pages. We keep the pages (memory is
+            // never freed) but zero them.
+            let (from, to) = (align_up(addr, PAGE_SIZE), align_up(current, PAGE_SIZE));
+            if from < to {
+                unsafe { core::ptr::write_bytes(from as *mut u8, 0, to - from) };
+            }
         }
         ctx.process().brk = addr;
         Ok(addr as u64)
@@ -53,8 +80,10 @@ handler! {
     /// Pages are demand-zero: mapped when first touched, so reserving a large
     /// range (Go reserves hundreds of MiB with `PROT_NONE`) costs no RAM.
     /// Mappings that aren't `PROT_NONE` fail with `ENOMEM` if they are larger
-    /// than the free RAM. Shortcuts: the address hint is ignored without
-    /// `MAP_FIXED`; `PROT_NONE` pages are accessible like any other.
+    /// than the free RAM. `MAP_FIXED` replaces what was there (zeroed);
+    /// `MAP_FIXED_NOREPLACE` fails with `EEXIST` instead. Mappings stay
+    /// [`STACK_GAP`] below the stack. Shortcuts: the address hint is ignored
+    /// without `MAP_FIXED`; `PROT_NONE` pages are accessible like any other.
     pub fn mmap_anonymous(ctx, addr: usize, len: usize, prot: u32, flags: u32, fd: FdNum) -> SysResult {
         if flags & MAP_ANONYMOUS == 0 {
             return Err(ctx.unsupported(Errno::ENODEV, format_args!("file mappings (fd {}) are not supported", fd.0)));
@@ -62,21 +91,26 @@ handler! {
         if len == 0 {
             return Err(Errno::EINVAL);
         }
-        let len = align_up(len, PAGE_SIZE);
+        let len = len.checked_add(PAGE_SIZE - 1).ok_or(Errno::ENOMEM)? & !(PAGE_SIZE - 1);
         if prot != 0 {
             reserve(len)?;
         }
         if flags & (MAP_FIXED | MAP_FIXED_NOREPLACE) != 0 {
+            let end = addr.checked_add(len).ok_or(Errno::ENOMEM)?;
             if addr % PAGE_SIZE != 0 {
                 return Err(Errno::EINVAL);
             }
-            if !mmu::reserve_lazy(addr, addr + len) {
+            // MAP_FIXED_NOREPLACE: fail instead of replacing what's there.
+            if flags & MAP_FIXED == 0 && (addr..end).step_by(PAGE_SIZE).any(|a| mmu::is_lazy(a) || mmu::is_user_mapped(a)) {
+                return Err(Errno::EEXIST);
+            }
+            if !mmu::reserve_lazy(addr, end) {
                 return Err(Errno::ENOMEM);
             }
             // The range may have held data before; a new mapping starts zeroed.
             // Pages not touched yet are zero anyway.
             let mut page = addr;
-            while page < addr + len {
+            while page < end {
                 if mmu::is_user_mapped(page) {
                     UserPtr::<u8>::new(page as u64).bytes_mut(ctx, PAGE_SIZE)?.fill(0);
                 }
@@ -84,13 +118,7 @@ handler! {
             }
             return Ok(addr as u64);
         }
-        let p = ctx.process();
-        let addr = p.mmap_next;
-        p.mmap_next += len;
-        if !mmu::reserve_lazy(addr, addr + len) {
-            return Err(Errno::ENOMEM);
-        }
-        Ok(addr as u64)
+        Ok(alloc_range(ctx, len)? as u64)
     }
 }
 
@@ -116,14 +144,9 @@ handler! {
         if flags & MREMAP_MAYMOVE == 0 {
             return Err(Errno::ENOMEM);
         }
-        let len = align_up(new_len, PAGE_SIZE);
+        let len = new_len.checked_add(PAGE_SIZE - 1).ok_or(Errno::ENOMEM)? & !(PAGE_SIZE - 1);
         reserve(len)?;
-        let p = ctx.process();
-        let new = p.mmap_next;
-        p.mmap_next += len;
-        if !mmu::reserve_lazy(new, new + len) {
-            return Err(Errno::ENOMEM);
-        }
+        let new = alloc_range(ctx, len)?;
         let from = UserPtr::<u8>::new(old as u64).bytes(ctx, old_len)?;
         UserPtr::<u8>::new(new as u64).bytes_mut(ctx, old_len)?.copy_from_slice(from);
         Ok(new as u64)

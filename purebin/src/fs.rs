@@ -60,6 +60,13 @@ impl Path {
     }
 }
 
+/// True if `path` ends with `/` (or `/.`), i.e. names a directory. There
+/// are none, so lookups fail with `ENOTDIR` and creating fails with `EISDIR`,
+/// as Linux does for a regular file.
+fn names_directory(path: &[u8]) -> bool {
+    path.len() > 1 && (path.ends_with(b"/") || path.ends_with(b"/."))
+}
+
 #[derive(Clone, Copy)]
 enum Data {
     /// Compiled into the kernel; copied to RAM on the first write.
@@ -97,6 +104,11 @@ impl File {
 
     pub fn len(&self) -> usize {
         self.data().len()
+    }
+
+    /// False once unlinked (the file lives on while descriptors are open).
+    pub fn is_linked(&self) -> bool {
+        self.linked
     }
 }
 
@@ -186,16 +198,19 @@ impl FileSystem {
     /// Index of the file at `path` (absolute, or relative to `/`), or `ENOENT`.
     pub fn lookup(&self, path: &[u8]) -> Result<usize, Errno> {
         let p = Path::parse(path)?;
-        self.files
+        let found = self
+            .files
             .iter()
             .position(|f| f.as_ref().is_some_and(|f| f.linked && f.path() == p.as_bytes()))
-            .ok_or(Errno::ENOENT)
+            .ok_or(Errno::ENOENT)?;
+        // "file.txt/" names a directory, and a file isn't one.
+        if names_directory(path) { Err(Errno::ENOTDIR) } else { Ok(found) }
     }
 
     /// Creates an empty file at `path` (which must not exist yet).
     pub fn create(&mut self, path: &[u8]) -> Result<usize, Errno> {
         let p = Path::parse(path)?;
-        if p.as_bytes().is_empty() {
+        if p.as_bytes().is_empty() || names_directory(path) {
             return Err(Errno::EISDIR);
         }
         let Some(slot) = self.files.iter().position(|f| f.is_none()) else {
@@ -317,7 +332,9 @@ impl FileSystem {
     pub fn pwrite(&mut self, fd: u64, bytes: &[u8], offset: usize) -> Result<usize, Errno> {
         match *self.get(fd)? {
             Fd::File { file, access, .. } if access.write => {
-                self.write_at(file, offset, bytes)?;
+                // Linux appends even with an offset on an O_APPEND descriptor.
+                let at = if access.append { self.file(file).len() } else { offset };
+                self.write_at(file, at, bytes)?;
                 Ok(bytes.len())
             }
             Fd::File { .. } => Err(Errno::EBADF),
@@ -364,6 +381,9 @@ impl FileSystem {
     /// Renames `from` to `to`, replacing any file at `to`.
     pub fn rename(&mut self, from: &[u8], to: &[u8]) -> Result<(), Errno> {
         let idx = self.lookup(from)?;
+        if names_directory(to) {
+            return Err(Errno::ENOTDIR);
+        }
         let target = Path::parse(to)?;
         if target.as_bytes().is_empty() {
             return Err(Errno::EISDIR);

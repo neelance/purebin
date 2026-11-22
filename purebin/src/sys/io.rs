@@ -5,7 +5,7 @@ use crate::args::{FdNum, UserPtr};
 use crate::fs::Fd;
 use crate::sys::fs::fs_error;
 use crate::handler;
-use crate::syscall::Errno;
+use crate::syscall::{Ctx, Errno, SysResult};
 
 /// `struct iovec`
 #[derive(Clone, Copy)]
@@ -17,26 +17,61 @@ pub struct IoVec {
 
 const IOV_MAX: usize = 1024;
 
+// Like Linux, the descriptor is checked before the buffer: a bad fd is
+// EBADF even if the buffer is bad too.
+
 handler! {
     /// `write(fd, buf, count)`: fd 1 → stdout, fd 2 → stderr, or a file
     /// opened for writing.
     pub fn write(ctx, fd: FdNum, buf: UserPtr<u8>, count: usize) -> SysResult {
+        ctx.fs().get(fd.raw())?;
         let bytes = buf.bytes(ctx, count)?;
         Ok(ctx.fs().write(fd.raw(), bytes).map_err(|e| fs_error(ctx, e))? as u64)
     }
 }
 
-handler! {
-    /// `writev(fd, iov, iovcnt)`
-    pub fn writev(ctx, fd: FdNum, iov: UserPtr<IoVec>, iovcnt: usize) -> SysResult {
-        if iovcnt > IOV_MAX {
+/// Checks the iovec array before any I/O, like Linux: too many entries or a
+/// negative length is `EINVAL`, an unreadable array `EFAULT`. (The buffers
+/// themselves are only checked as they are used.)
+fn check_iovecs(ctx: &mut Ctx, iov: UserPtr<IoVec>, iovcnt: usize) -> Result<(), Errno> {
+    if iovcnt > IOV_MAX {
+        return Err(Errno::EINVAL);
+    }
+    for i in 0..iovcnt {
+        if (iov.add(i).read(ctx)?.len as i64) < 0 {
             return Err(Errno::EINVAL);
         }
+    }
+    Ok(())
+}
+
+/// An error after some bytes were transferred becomes a short count, as on
+/// Linux (a program that retries must not repeat the bytes already done).
+fn partial(total: u64, e: Errno) -> SysResult {
+    if total > 0 { Ok(total) } else { Err(e) }
+}
+
+handler! {
+    /// `writev(fd, iov, iovcnt)`: writes the buffers in order. If one is
+    /// bad (or the write fails) after others were written, returns the bytes
+    /// written so far.
+    pub fn writev(ctx, fd: FdNum, iov: UserPtr<IoVec>, iovcnt: usize) -> SysResult {
+        ctx.fs().get(fd.raw())?;
         let mut total = 0;
+        check_iovecs(ctx, iov, iovcnt)?;
         for i in 0..iovcnt {
             let v = iov.add(i).read(ctx)?;
-            let bytes = UserPtr::<u8>::new(v.base).bytes(ctx, v.len as usize)?;
-            total += ctx.fs().write(fd.raw(), bytes).map_err(|e| fs_error(ctx, e))? as u64;
+            let bytes = match UserPtr::<u8>::new(v.base).bytes(ctx, v.len as usize) {
+                Ok(b) => b,
+                Err(e) => return partial(total, e),
+            };
+            match ctx.fs().write(fd.raw(), bytes) {
+                Ok(n) => total += n as u64,
+                Err(e) => {
+                    let e = fs_error(ctx, e);
+                    return partial(total, e);
+                }
+            }
         }
         Ok(total)
     }
@@ -45,22 +80,30 @@ handler! {
 handler! {
     /// `read(fd, buf, count)`: from stdin (`k.stdin`) or an open file.
     pub fn read(ctx, fd: FdNum, buf: UserPtr<u8>, count: usize) -> SysResult {
+        ctx.fs().get(fd.raw())?;
         let out = buf.bytes_mut(ctx, count)?;
         Ok(ctx.fs().read(fd.raw(), out)? as u64)
     }
 }
 
 handler! {
-    /// `readv(fd, iov, iovcnt)`: fills buffers in order until the data runs out.
+    /// `readv(fd, iov, iovcnt)`: fills buffers in order until the data runs
+    /// out. If a buffer is bad after others were filled, returns the bytes
+    /// read so far.
     pub fn readv(ctx, fd: FdNum, iov: UserPtr<IoVec>, iovcnt: usize) -> SysResult {
-        if iovcnt > IOV_MAX {
-            return Err(Errno::EINVAL);
-        }
+        ctx.fs().get(fd.raw())?;
         let mut total = 0;
+        check_iovecs(ctx, iov, iovcnt)?;
         for i in 0..iovcnt {
             let v = iov.add(i).read(ctx)?;
-            let out = UserPtr::<u8>::new(v.base).bytes_mut(ctx, v.len as usize)?;
-            let n = ctx.fs().read(fd.raw(), out)?;
+            let out = match UserPtr::<u8>::new(v.base).bytes_mut(ctx, v.len as usize) {
+                Ok(b) => b,
+                Err(e) => return partial(total, e),
+            };
+            let n = match ctx.fs().read(fd.raw(), out) {
+                Ok(n) => n,
+                Err(e) => return partial(total, e),
+            };
             total += n as u64;
             if n < out.len() {
                 break;
@@ -72,19 +115,28 @@ handler! {
 
 handler! {
     /// `pread64(fd, buf, count, offset)`: reads a file at `offset` without
-    /// moving the file offset.
-    pub fn pread64(ctx, fd: FdNum, buf: UserPtr<u8>, count: usize, offset: usize) -> SysResult {
+    /// moving the file offset. A negative offset is `EINVAL`.
+    pub fn pread64(ctx, fd: FdNum, buf: UserPtr<u8>, count: usize, offset: i64) -> SysResult {
+        ctx.fs().get(fd.raw())?;
+        if offset < 0 {
+            return Err(Errno::EINVAL);
+        }
         let out = buf.bytes_mut(ctx, count)?;
-        Ok(ctx.fs().pread(fd.raw(), out, offset)? as u64)
+        Ok(ctx.fs().pread(fd.raw(), out, offset as usize)? as u64)
     }
 }
 
 handler! {
     /// `pwrite64(fd, buf, count, offset)`: writes a file at `offset` without
-    /// moving the file offset.
-    pub fn pwrite64(ctx, fd: FdNum, buf: UserPtr<u8>, count: usize, offset: usize) -> SysResult {
+    /// moving the file offset. A negative offset is `EINVAL`. On an
+    /// `O_APPEND` descriptor the data goes to the end, as on Linux.
+    pub fn pwrite64(ctx, fd: FdNum, buf: UserPtr<u8>, count: usize, offset: i64) -> SysResult {
+        ctx.fs().get(fd.raw())?;
+        if offset < 0 {
+            return Err(Errno::EINVAL);
+        }
         let bytes = buf.bytes(ctx, count)?;
-        Ok(ctx.fs().pwrite(fd.raw(), bytes, offset).map_err(|e| fs_error(ctx, e))? as u64)
+        Ok(ctx.fs().pwrite(fd.raw(), bytes, offset as usize).map_err(|e| fs_error(ctx, e))? as u64)
     }
 }
 
@@ -122,8 +174,11 @@ handler! {
     ///   nothing (there is no `exec`). musl's `open` sets it after every
     ///   `O_CLOEXEC` open, which Rust std always uses.
     /// - `F_GETFL`: the access mode the descriptor was opened with (stdin is
-    ///   `O_RDONLY`, stdout/stderr `O_WRONLY`); `F_SETFL` does nothing
-    ///   (nothing blocks anyway, and `O_APPEND` can't be changed).
+    ///   `O_RDONLY`, stdout/stderr `O_WRONLY`), plus `O_APPEND`.
+    /// - `F_SETFL`: turns `O_APPEND` on or off for files; `O_NONBLOCK` is
+    ///   accepted and ignored (nothing here blocks on I/O). As on Linux, the
+    ///   access mode and creation flags in `arg` are ignored. `O_ASYNC` and
+    ///   `O_DIRECT` are UNSUPPORTED.
     /// - Locks (`F_SETLK`, `F_SETLKW`, OFD locks): always granted; `F_GETLK`
     ///   reports the region unlocked. Shortcut: no other process can hold a lock.
     ///
@@ -144,7 +199,19 @@ handler! {
         let kind = *ctx.fs().get(fd.raw())?;
         match cmd {
             F_GETFD => Ok(FD_CLOEXEC),
-            F_SETFD | F_SETFL | F_SETLK | F_SETLKW | F_OFD_SETLK | F_OFD_SETLKW => Ok(0),
+            F_SETFD | F_SETLK | F_SETLKW | F_OFD_SETLK | F_OFD_SETLKW => Ok(0),
+            F_SETFL => {
+                const O_APPEND: u64 = 0o2000;
+                const O_ASYNC: u64 = 0o20000;
+                const O_DIRECT: u64 = 0o200000; // AArch64 value
+                if arg & (O_ASYNC | O_DIRECT) != 0 {
+                    return Err(ctx.unsupported(Errno::EINVAL, format_args!("F_SETFL flags {:#o}", arg & (O_ASYNC | O_DIRECT))));
+                }
+                if let Fd::File { access, .. } = ctx.fs().get(fd.raw())? {
+                    access.append = arg & O_APPEND != 0;
+                }
+                Ok(0)
+            }
             F_GETFL => Ok(match kind {
                 Fd::Stdin { .. } => 0,
                 Fd::Stdout | Fd::Stderr => 1,

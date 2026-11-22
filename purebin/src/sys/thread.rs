@@ -83,28 +83,81 @@ handler! {
     }
 }
 
+/// Absolute timeout → deadline in ns since boot. `realtime`: `t` is on the
+/// wall clock (`CLOCK_REALTIME`, which starts at [`BOOT_EPOCH`](crate::sys::time::BOOT_EPOCH)),
+/// otherwise on `CLOCK_MONOTONIC` (= time since boot).
+fn deadline_at(t: Timespec, realtime: bool) -> Result<u64, Errno> {
+    let (sec, nsec) = (t[0] as i64, t[1] as i64);
+    if sec < 0 || !(0..1_000_000_000).contains(&nsec) {
+        return Err(Errno::EINVAL);
+    }
+    let ns = (sec as u64).saturating_mul(1_000_000_000).saturating_add(nsec as u64);
+    let epoch = if realtime { crate::sys::time::BOOT_EPOCH * 1_000_000_000 } else { 0 };
+    Ok(ns.saturating_sub(epoch))
+}
+
 handler! {
-    /// `futex(addr, op, val, timeout, addr2, val3)`: `FUTEX_WAIT` (relative
-    /// timeout) and `FUTEX_WAKE`, private or not. Other operations are
-    /// UNSUPPORTED. Shortcut: one address space, so private and shared
-    /// futexes are the same.
-    pub fn futex(ctx, addr: UserPtr<u32>, op: u32, val: u32, timeout: UserPtr<Timespec>) -> SysResult {
+    /// `futex(addr, op, val, timeout, addr2, val3)`, private or not:
+    /// - `FUTEX_WAIT` (relative timeout) and `FUTEX_WAIT_BITSET` (absolute
+    ///   timeout on `CLOCK_MONOTONIC`, or `CLOCK_REALTIME` with
+    ///   `FUTEX_CLOCK_REALTIME`; Rust std and glibc use it),
+    /// - `FUTEX_WAKE` and `FUTEX_WAKE_BITSET`,
+    /// - `FUTEX_REQUEUE` and `FUTEX_CMP_REQUEUE` (musl's
+    ///   `pthread_cond_broadcast` moves waiters to the mutex with them).
+    ///
+    /// Bitsets must be `FUTEX_BITSET_MATCH_ANY`; others, and the remaining
+    /// operations (PI futexes, `FUTEX_WAKE_OP`), are UNSUPPORTED. Shortcut:
+    /// one address space, so private and shared futexes are the same.
+    pub fn futex(ctx, addr: UserPtr<u32>, op: u32, val: u32, timeout: UserPtr<Timespec>, addr2: UserPtr<u32>, val3: u32) -> SysResult {
         const FUTEX_WAIT: u32 = 0;
         const FUTEX_WAKE: u32 = 1;
+        const FUTEX_REQUEUE: u32 = 3;
+        const FUTEX_CMP_REQUEUE: u32 = 4;
+        const FUTEX_WAIT_BITSET: u32 = 9;
+        const FUTEX_WAKE_BITSET: u32 = 10;
         const FUTEX_PRIVATE_FLAG: u32 = 128;
         const FUTEX_CLOCK_REALTIME: u32 = 256;
-        match op & !(FUTEX_PRIVATE_FLAG | FUTEX_CLOCK_REALTIME) {
-            FUTEX_WAIT => {
+        const MATCH_ANY: u32 = u32::MAX;
+        let cmd = op & !(FUTEX_PRIVATE_FLAG | FUTEX_CLOCK_REALTIME);
+        if matches!(cmd, FUTEX_WAIT_BITSET | FUTEX_WAKE_BITSET) && val3 != MATCH_ANY {
+            if val3 == 0 {
+                return Err(Errno::EINVAL);
+            }
+            return Err(ctx.unsupported(Errno::EINVAL, format_args!("futex bitset {val3:#x} (only FUTEX_BITSET_MATCH_ANY)")));
+        }
+        // Like Linux, a wake or requeue of 0 threads still wakes one.
+        let count = |n: u32| (n as i32).max(1) as usize;
+        match cmd {
+            FUTEX_WAIT | FUTEX_WAIT_BITSET => {
                 if addr.read(ctx)? != val {
                     return Err(Errno::EAGAIN);
                 }
-                let deadline = if timeout.is_null() { None } else { Some(deadline_after(timeout.read(ctx)?)?) };
+                let deadline = match (timeout.is_null(), cmd) {
+                    (true, _) => None,
+                    (false, FUTEX_WAIT) => Some(deadline_after(timeout.read(ctx)?)?),
+                    (false, _) => Some(deadline_at(timeout.read(ctx)?, op & FUTEX_CLOCK_REALTIME != 0)?),
+                };
                 ctx.block(addr.addr(), deadline, OnWake::Return(0));
                 Err(Errno::ETIMEDOUT)
             }
-            FUTEX_WAKE => {
+            FUTEX_WAKE | FUTEX_WAKE_BITSET => {
                 addr.read(ctx)?; // EFAULT check
-                Ok(thread::wake(addr.addr(), val as usize) as u64)
+                Ok(thread::wake(addr.addr(), count(val)) as u64)
+            }
+            FUTEX_REQUEUE | FUTEX_CMP_REQUEUE => {
+                if cmd == FUTEX_CMP_REQUEUE && addr.read(ctx)? != val3 {
+                    return Err(Errno::EAGAIN);
+                }
+                addr2.read(ctx)?; // EFAULT check
+                // The 4th argument is a count here, not a timeout pointer.
+                let max_requeue = timeout.addr() as u32 as i32;
+                if max_requeue < 0 {
+                    return Err(Errno::EINVAL);
+                }
+                let woken = thread::wake(addr.addr(), count(val));
+                let moved = thread::requeue(addr.addr(), addr2.addr(), max_requeue as usize);
+                // Linux returns woken + requeued for CMP_REQUEUE, woken for REQUEUE.
+                Ok(if cmd == FUTEX_CMP_REQUEUE { woken + moved } else { woken } as u64)
             }
             other => Err(ctx.unsupported(Errno::ENOSYS, format_args!("futex operation {other}"))),
         }

@@ -100,12 +100,13 @@ impl Ctx<'_> {
         Ok(unsafe { core::slice::from_raw_parts_mut(ptr as *mut u8, len as usize) })
     }
 
-    /// A NUL-terminated string from the program (without the NUL), at most `max` bytes.
+    /// A NUL-terminated string from the program (without the NUL), at most
+    /// `max` bytes; longer is `ENAMETOOLONG` (the errno Linux uses for paths).
     pub fn user_cstr(&self, ptr: u64, max: usize) -> Result<&'static [u8], Errno> {
         let mut len = 0;
         loop {
             if len >= max {
-                return Err(Errno::ERANGE);
+                return Err(Errno::ENAMETOOLONG);
             }
             let byte = self.user_bytes(ptr + len as u64, 1)?[0];
             if byte == 0 {
@@ -201,6 +202,7 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
         Ok(v) => v,
         Err(e) => (-(e.0 as i64)) as u64,
     };
+    crate::thread::syscall_done();
     crate::thread::schedule_if_needed(frame);
 }
 

@@ -1,0 +1,236 @@
+// edgecases: Linux behaviors purebin got wrong, found by comparing it with
+// gVisor and Starnix. Each line prints what the kernel actually did, so
+// expected.txt comes from running this binary on a real Linux kernel (in a
+// temporary directory: paths are relative). See ../NOTES.md.
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/futex.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/uio.h>
+#include <time.h>
+#include <unistd.h>
+
+static const char *err(int e) {
+    switch (e) {
+    case 0: return "ok";
+    case EPERM: return "EPERM";
+    case ENOENT: return "ENOENT";
+    case EBADF: return "EBADF";
+    case EAGAIN: return "EAGAIN";
+    case EFAULT: return "EFAULT";
+    case EEXIST: return "EEXIST";
+    case ENOTDIR: return "ENOTDIR";
+    case EISDIR: return "EISDIR";
+    case EINVAL: return "EINVAL";
+    case ENOSYS: return "ENOSYS";
+    case ENAMETOOLONG: return "ENAMETOOLONG";
+    case ETIMEDOUT: return "ETIMEDOUT";
+    default: return "other";
+    }
+}
+
+/* Result of a raw syscall-style call: "ok" or the errno's name. */
+static const char *res(long r) { return r < 0 ? err(errno) : "ok"; }
+
+static long now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static void slurp(const char *path, char *buf, size_t n) {
+    int fd = open(path, O_RDONLY);
+    ssize_t got = read(fd, buf, n - 1);
+    buf[got < 0 ? 0 : got] = 0;
+    close(fd);
+}
+
+/* --- futex: condition variable broadcast (musl uses FUTEX_REQUEUE) --- */
+static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
+static int go_flag, waiting, woke;
+
+static void *waiter(void *arg) {
+    (void)arg;
+    pthread_mutex_lock(&mu);
+    waiting++;
+    while (!go_flag) pthread_cond_wait(&cv, &mu);
+    woke++;
+    pthread_mutex_unlock(&mu);
+    return 0;
+}
+
+static void cond_broadcast(void) {
+    pthread_t t[4];
+    for (int i = 0; i < 4; i++) pthread_create(&t[i], 0, waiter, 0);
+    for (;;) {
+        pthread_mutex_lock(&mu);
+        int w = waiting;
+        pthread_mutex_unlock(&mu);
+        if (w == 4) break;
+        usleep(1000);
+    }
+    usleep(5000); // let all four reach pthread_cond_wait
+    pthread_mutex_lock(&mu);
+    go_flag = 1;
+    pthread_cond_broadcast(&cv);
+    pthread_mutex_unlock(&mu);
+    for (int i = 0; i < 4; i++) pthread_join(t[i], 0);
+    printf("cond broadcast: %d of 4 woke\n", woke);
+}
+
+/* --- futex: FUTEX_WAIT_BITSET with an absolute CLOCK_MONOTONIC deadline --- */
+static void futex_bitset(void) {
+    int word = 0;
+    struct timespec dl;
+    clock_gettime(CLOCK_MONOTONIC, &dl);
+    long start = now_ms();
+    dl.tv_nsec += 20 * 1000000;
+    if (dl.tv_nsec >= 1000000000) { dl.tv_sec++; dl.tv_nsec -= 1000000000; }
+    long r = syscall(SYS_futex, &word, FUTEX_WAIT_BITSET | FUTEX_PRIVATE_FLAG, 0, &dl, 0, FUTEX_BITSET_MATCH_ANY);
+    long waited = now_ms() - start;
+    printf("futex wait_bitset timeout: %s, waited >= 20ms: %s, < 1s: %s\n", res(r), waited >= 20 ? "yes" : "no",
+           waited < 1000 ? "yes" : "no");
+    r = syscall(SYS_futex, &word, FUTEX_WAIT_BITSET | FUTEX_PRIVATE_FLAG, 1, &dl, 0, FUTEX_BITSET_MATCH_ANY);
+    printf("futex wait_bitset value mismatch: %s\n", res(r));
+}
+
+/* --- epoll --- */
+static int efd_noise;
+static void *noise(void *arg) {
+    (void)arg;
+    for (int i = 0; i < 60; i++) {
+        uint64_t one = 1;
+        write(efd_noise, &one, 8);
+        usleep(5000);
+    }
+    return 0;
+}
+
+static void epoll_checks(void) {
+    int ep = epoll_create1(0);
+    int f = open("epollfile", O_RDWR | O_CREAT | O_TRUNC, 0644);
+    struct epoll_event ev = {.events = EPOLLIN};
+    long r = epoll_ctl(ep, EPOLL_CTL_ADD, f, &ev);
+    printf("epoll_ctl on a regular file: %s\n", res(r));
+    close(f);
+
+    // Writes to an eventfd the epoll set doesn't watch must not extend the timeout.
+    int watched = eventfd(0, EFD_NONBLOCK);
+    efd_noise = eventfd(0, EFD_NONBLOCK);
+    epoll_ctl(ep, EPOLL_CTL_ADD, watched, &ev);
+    pthread_t t;
+    pthread_create(&t, 0, noise, 0);
+    usleep(1000);
+    long start = now_ms();
+    struct epoll_event out;
+    int n = epoll_wait(ep, &out, 1, 50);
+    long waited = now_ms() - start;
+    printf("epoll_wait 50ms with unrelated eventfd writes: %d events, waited >= 50ms: %s, < 200ms: %s\n", n,
+           waited >= 50 ? "yes" : "no", waited < 200 ? "yes" : "no");
+    pthread_join(t, 0);
+}
+
+/* --- memory --- */
+static void mem_checks(void) {
+    long page = 4096;
+    char *p = mmap(0, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    p[0] = 'x';
+    void *q = mmap(p, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    printf("mmap MAP_FIXED_NOREPLACE over a mapping: %s, old byte kept: %s\n", q == MAP_FAILED ? err(errno) : "ok",
+           p[0] == 'x' ? "yes" : "no");
+
+    uintptr_t cur = syscall(SYS_brk, 0);
+    uintptr_t base = (cur + page - 1) & ~(page - 1);
+    uintptr_t top = base + 3 * page;
+    syscall(SYS_brk, top);
+    memset((void *)base, 0xaa, 3 * page);
+    syscall(SYS_brk, base);
+    syscall(SYS_brk, top);
+    int zero = 1;
+    for (char *c = (char *)base; c < (char *)top; c++)
+        if (*c) zero = 0;
+    printf("brk shrink then grow: new pages zeroed: %s\n", zero ? "yes" : "no");
+}
+
+/* --- read/write --- */
+static void io_checks(void) {
+    char buf[64];
+    int f = open("io.txt", O_RDWR | O_CREAT | O_TRUNC, 0644);
+    struct iovec iov[2] = {{"hello", 5}, {(void *)8, 5}};
+    long r = writev(f, iov, 2);
+    slurp("io.txt", buf, sizeof buf);
+    printf("writev with a bad second buffer: returned %ld (%s), file \"%s\"\n", r, r < 0 ? err(errno) : "ok", buf);
+
+    char a[3];
+    struct iovec riov[2] = {{a, 3}, {(void *)8, 5}};
+    lseek(f, 0, SEEK_SET);
+    r = readv(f, riov, 2);
+    printf("readv with a bad second buffer: returned %ld (%s)\n", r, r < 0 ? err(errno) : "ok");
+
+    printf("pread negative offset: %s\n", res(pread(f, buf, 1, -1)));
+    printf("pwrite negative offset: %s\n", res(pwrite(f, "z", 1, -1)));
+    printf("read bad fd and bad buffer: %s\n", res(read(-1, (void *)8, 5)));
+    printf("write bad fd and bad buffer: %s\n", res(write(-1, (void *)8, 5)));
+    close(f);
+
+    f = open("append.txt", O_RDWR | O_CREAT | O_TRUNC, 0644);
+    write(f, "abc", 3);
+    lseek(f, 0, SEEK_SET);
+    r = fcntl(f, F_SETFL, O_APPEND);
+    write(f, "de", 2);
+    int fl = fcntl(f, F_GETFL);
+    slurp("append.txt", buf, sizeof buf);
+    printf("F_SETFL O_APPEND: %s, F_GETFL has O_APPEND: %s, file \"%s\"\n", res(r), (fl & O_APPEND) ? "yes" : "no", buf);
+    pwrite(f, "XY", 2, 0);
+    slurp("append.txt", buf, sizeof buf);
+    printf("pwrite at 0 on an O_APPEND fd: file \"%s\"\n", buf);
+    close(f);
+}
+
+/* --- paths and stat --- */
+static void path_checks(void) {
+    int f = open("plain.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    close(f);
+    printf("open existing file with trailing slash: %s\n", res(open("plain.txt/", O_RDONLY)));
+    printf("create with trailing slash: %s\n", res(open("fresh/", O_WRONLY | O_CREAT, 0644)));
+    printf("stat with trailing slash: ");
+    struct stat st;
+    printf("%s\n", res(stat("plain.txt/", &st)));
+
+    static char longpath[5000];
+    longpath[0] = 'a';
+    memset(longpath + 1, 'a', sizeof longpath - 2);
+    printf("open 5000-byte path: %s\n", res(open(longpath, O_RDONLY)));
+    static char longname[302];
+    longname[0] = 'b';
+    memset(longname + 1, 'b', 300);
+    printf("open 300-byte name: %s\n", res(open(longname, O_WRONLY | O_CREAT, 0644)));
+
+    f = open("gone.txt", O_RDWR | O_CREAT | O_TRUNC, 0644);
+    fstat(f, &st);
+    int before = st.st_nlink;
+    unlink("gone.txt");
+    fstat(f, &st);
+    printf("st_nlink before/after unlink while open: %d/%d\n", before, (int)st.st_nlink);
+    close(f);
+}
+
+int main(void) {
+    cond_broadcast();
+    futex_bitset();
+    epoll_checks();
+    mem_checks();
+    io_checks();
+    path_checks();
+    return 0;
+}

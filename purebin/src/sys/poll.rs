@@ -2,8 +2,9 @@
 //! is due or another thread pokes it (Go's network poller does exactly this,
 //! even in programs without network I/O: its timers rely on it).
 //!
-//! Readiness: an eventfd is readable when its counter is non-zero; stdin and
-//! files are always readable; everything is always writable. A thread in
+//! Readiness: an eventfd is readable when its counter is non-zero; stdin is
+//! always readable (data or end of file, like a pipe); everything is always
+//! writable. Regular files can't be watched (`EPERM`, as on Linux). A thread in
 //! `epoll_pwait` with nothing ready blocks until a write to any eventfd (or
 //! its timeout), then checks again.
 //!
@@ -98,7 +99,11 @@ handler! {
         const DEL: u32 = 2;
         const MOD: u32 = 3;
         let list = &mut epolls().lists[epoll_id(ctx, epfd)?];
-        ctx.fs().get(fd.raw())?;
+        // Like Linux, regular files can't be watched. Go relies on this
+        // EPERM to fall back to plain reads for every file it opens.
+        if matches!(ctx.fs().get(fd.raw())?, Fd::File { .. }) {
+            return Err(Errno::EPERM);
+        }
         let pos = list.iter().position(|i| i.is_some_and(|i| i.fd == fd.raw()));
         match (op, pos) {
             (ADD, Some(_)) => Err(Errno::EEXIST),
@@ -125,7 +130,8 @@ handler! {
 fn readiness(ctx: &mut Ctx, fd: u64) -> u32 {
     match ctx.fs().get(fd) {
         Ok(Fd::EventFd { count }) => EPOLLOUT | if *count > 0 { EPOLLIN } else { 0 },
-        Ok(Fd::Stdin { .. } | Fd::File { .. }) => EPOLLIN | EPOLLOUT,
+        Ok(Fd::Stdin { .. }) => EPOLLIN | EPOLLOUT,
+        Ok(Fd::File { .. }) => 0, // never watched (epoll_ctl refuses files)
         Ok(Fd::Stdout | Fd::Stderr) => EPOLLOUT,
         Ok(Fd::Epoll { .. }) | Err(_) => 0,
     }
@@ -134,9 +140,9 @@ fn readiness(ctx: &mut Ctx, fd: u64) -> u32 {
 handler! {
     /// `epoll_pwait(epfd, events, maxevents, timeout_ms, sigmask)`: reports
     /// ready descriptors; with none, blocks the thread until an eventfd is
-    /// written or `timeout_ms` passes (-1: no timeout). The signal mask is
-    /// ignored (no signals are delivered). Shortcut: when woken without
-    /// anything ready, the full timeout starts over.
+    /// written or `timeout_ms` passes (-1: no timeout; the deadline holds
+    /// across wake-ups that find nothing ready). The signal mask is ignored
+    /// (no signals are delivered).
     pub fn epoll_pwait(ctx, epfd: FdNum, events: UserPtr<EpollEvent>, maxevents: i32, timeout_ms: i32) -> SysResult {
         if maxevents <= 0 {
             return Err(Errno::EINVAL);

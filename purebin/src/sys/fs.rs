@@ -115,7 +115,7 @@ fn stat_file(index: usize, file: &File) -> Stat {
         dev: 1,
         ino: index as u64 + 10,
         mode: S_IFREG | 0o644,
-        nlink: 1,
+        nlink: file.is_linked() as u32, // 0 once unlinked (still open)
         size: size as i64,
         blksize: 4096,
         blocks: size.div_ceil(512) as i64,

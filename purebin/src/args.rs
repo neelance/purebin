@@ -149,7 +149,8 @@ impl UserPtr<u8> {
         ctx.user_bytes_mut(self.addr, len as u64)
     }
 
-    /// A NUL-terminated string (without the NUL), at most `max` bytes.
+    /// A NUL-terminated string (without the NUL), at most `max` bytes
+    /// (longer: `ENAMETOOLONG`).
     pub fn cstr(self, ctx: &Ctx, max: usize) -> Result<&'static [u8], Errno> {
         ctx.user_cstr(self.addr, max)
     }

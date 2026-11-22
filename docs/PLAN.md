@@ -138,3 +138,12 @@ fn setup(k: &mut Kernel) {
   "how the kernel works" section in the guide, `trace --only=...`, plain
   `cargo build` in a program crate, notes on Go's address hints and on
   stray directories under `programs/`.
+- Compared with Starnix and gVisor (memory, threads, files). Fixed the
+  Linux behaviors we got wrong: futex `REQUEUE` (musl's condvar broadcast
+  deadlocked) and `WAIT_BITSET`, `EPERM` for epoll on regular files (Go),
+  epoll timeouts kept across wake-ups, `MAP_FIXED_NOREPLACE`, `brk`
+  shrink, `mmap` kept below the stack, short counts from `writev`/`readv`,
+  negative `pread`/`pwrite` offsets, `EBADF` before `EFAULT`, `F_SETFL
+  O_APPEND`, `pwrite` on `O_APPEND`, trailing-slash and long-path errors,
+  `st_nlink` after unlink. `programs/edgecases` checks each one; its
+  expected output comes from a real Linux kernel (arm64, in a VM).

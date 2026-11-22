@@ -1,0 +1,21 @@
+cond broadcast: 4 of 4 woke
+futex wait_bitset timeout: ETIMEDOUT, waited >= 20ms: yes, < 1s: yes
+futex wait_bitset value mismatch: EAGAIN
+epoll_ctl on a regular file: EPERM
+epoll_wait 50ms with unrelated eventfd writes: 0 events, waited >= 50ms: yes, < 200ms: yes
+mmap MAP_FIXED_NOREPLACE over a mapping: EEXIST, old byte kept: yes
+brk shrink then grow: new pages zeroed: yes
+writev with a bad second buffer: returned 5 (ok), file "hello"
+readv with a bad second buffer: returned 3 (ok)
+pread negative offset: EINVAL
+pwrite negative offset: EINVAL
+read bad fd and bad buffer: EBADF
+write bad fd and bad buffer: EBADF
+F_SETFL O_APPEND: ok, F_GETFL has O_APPEND: yes, file "abcde"
+pwrite at 0 on an O_APPEND fd: file "abcdeXY"
+open existing file with trailing slash: ENOTDIR
+create with trailing slash: EISDIR
+stat with trailing slash: ENOTDIR
+open 5000-byte path: ENAMETOOLONG
+open 300-byte name: ENAMETOOLONG
+st_nlink before/after unlink while open: 1/0

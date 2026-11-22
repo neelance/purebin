@@ -163,7 +163,7 @@ purebin::handler! {
 
 | Syscall(s) | Handler | Shortcut |
 |---|---|---|
-| `WRITE`, `WRITEV`, `PWRITE64` | `sys::io::write`, `writev`, `pwrite64` | fd 1 → stdout, fd 2 → stderr, or a file opened for writing |
+| `WRITE`, `WRITEV`, `PWRITE64` | `sys::io::write`, `writev`, `pwrite64` | fd 1 → stdout, fd 2 → stderr, or a file opened for writing; a bad later `writev` buffer gives a short count; `pwrite` on `O_APPEND` appends (as Linux) |
 | `READ`, `READV`, `PREAD64` | `sys::io::read`, `readv`, `pread64` | stdin (`k.stdin`) and files |
 | `LSEEK`, `CLOSE` | `sys::io::lseek`, `sys::io::close` | |
 | `OPENAT` | `sys::fs::openat` | read/write, `O_CREAT`/`O_EXCL`/`O_TRUNC`/`O_APPEND`; no directories |
@@ -172,11 +172,11 @@ purebin::handler! {
 | `UNLINKAT`, `RENAMEAT`, `RENAMEAT2` | `sys::fs::unlinkat`, `sys::fs::renameat` | unlinked files live on while open; removing directories UNSUPPORTED |
 | `FSYNC`, `FDATASYNC` | `sys::fs::fsync` | nothing to flush (files are in RAM) |
 | `FCHOWN`, `FCHMOD` / `FCHOWNAT`, `FCHMODAT` | `sys::fs::fchown_fchmod_ignore` / `fchownat_fchmodat_ignore` | do nothing (all files root's, 0644) |
-| `FCNTL` | `sys::io::fcntl` | single process: close-on-exec moot, locks always granted; other commands UNSUPPORTED |
+| `FCNTL` | `sys::io::fcntl` | single process: close-on-exec moot, locks always granted; `F_SETFL` toggles `O_APPEND`; other commands UNSUPPORTED |
 | `FACCESSAT`, `FACCESSAT2` | `sys::fs::faccessat` | existing files readable and writable; exec → `EACCES` |
 | `IOCTL` | `sys::io::ioctl_not_a_tty` | every ioctl fails with `ENOTTY` |
-| `BRK` | `sys::mem::brk` | grows up to 64 MiB past the image |
-| `MMAP` | `sys::mem::mmap_anonymous` | anonymous only, demand-zero (pages mapped on first touch); file mappings fail with `ENODEV`; address hints ignored |
+| `BRK` | `sys::mem::brk` | grows up to 64 MiB past the image; shrinking zeroes the released pages |
+| `MMAP` | `sys::mem::mmap_anonymous` | anonymous only, demand-zero (pages mapped on first touch); file mappings fail with `ENODEV`; address hints ignored; `MAP_FIXED_NOREPLACE` → `EEXIST` if in use |
 | `MREMAP` | `sys::mem::mremap_copy` | grow = new region + copy (old one kept); shrink = same address |
 | `MUNMAP`, `MPROTECT`, `MADVISE`, ... | `sys::ignore` | does nothing, returns 0 |
 | `EXIT_GROUP` | `sys::process::exit` | ends the kernel with the status (also fine for `EXIT` without threads) |
@@ -185,11 +185,11 @@ purebin::handler! {
 | `GETPID` | `sys::process::getpid` | returns 1 |
 | `GETTID` | `sys::thread::gettid` | the calling thread's id (main thread: 1) |
 | `CLONE` | `sys::thread::clone` | threads only (`CLONE_VM \| CLONE_THREAD`); no `fork` |
-| `FUTEX` | `sys::thread::futex` | `FUTEX_WAIT` (with timeout) and `FUTEX_WAKE`; others UNSUPPORTED |
+| `FUTEX` | `sys::thread::futex` | `WAIT`, `WAIT_BITSET` (absolute timeout), `WAKE`, `WAKE_BITSET`, `REQUEUE`, `CMP_REQUEUE` (musl's condvar broadcast); others UNSUPPORTED |
 | `NANOSLEEP` | `sys::thread::nanosleep` | blocks the thread; others run meanwhile |
 | `SCHED_YIELD` | `sys::thread::sched_yield` | switches to the next runnable thread |
 | `TGKILL`, `TKILL` | `sys::thread::tgkill_drop_sigurg` | drops `SIGURG` (Go's preemption request); other signals UNSUPPORTED |
-| `EVENTFD2`, `EPOLL_CREATE1`, `EPOLL_CTL`, `EPOLL_PWAIT` | `sys::poll::*` | eventfds (non-blocking only) and epoll; a waiting thread sleeps until an eventfd write or its timeout |
+| `EVENTFD2`, `EPOLL_CREATE1`, `EPOLL_CTL`, `EPOLL_PWAIT` | `sys::poll::*` | eventfds (non-blocking only) and epoll; a waiting thread sleeps until an eventfd write or its timeout; regular files can't be watched (`EPERM`, as Linux) |
 | `PRLIMIT64` | `sys::process::prlimit64` | everything unlimited except `RLIMIT_NOFILE` (= fd table size); setting does nothing |
 | `GETUID`, `GETEUID`, `GETGID`, `GETEGID` | `sys::process::getuid_root` | returns 0 (root) |
 | `UNAME` | `sys::process::uname` | `Linux purebin 6.1.0-purebin #1 aarch64` |
@@ -359,6 +359,7 @@ ctx.block(key, Some(deadline), OnWake::Return(0)); // woken: syscall returns 0
 return Err(Errno::ETIMEDOUT);                       // timed out: this result
 
 ctx.block(key, None, OnWake::Restart); // woken: the syscall runs again from scratch
+                                      // (if it blocks again, the first deadline still holds)
 thread::wake(key, 1);                 // in another handler: wake one waiter (FIFO)
 ctx.yield_now();                      // let other threads run first
 ctx.tid();                            // calling thread's id

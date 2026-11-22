@@ -41,8 +41,9 @@ pub enum OnWake {
     Return(u64),
     /// The syscall runs again from the start, with its original arguments
     /// (e.g. `epoll_pwait`: re-checks which descriptors are ready). The
-    /// handler must be able to compute its result from scratch; a relative
-    /// timeout starts over.
+    /// handler must be able to compute its result from scratch. If it
+    /// blocks again, the original deadline still applies (like Starnix: a
+    /// relative timeout doesn't start over on every wake-up).
     Restart,
 }
 
@@ -91,6 +92,9 @@ struct Thread {
     /// `CLONE_CHILD_CLEARTID` / `set_tid_address`: zeroed and futex-woken at exit.
     clear_child_tid: u64,
     wait: Option<Wait>,
+    /// Set when woken with [`OnWake::Restart`]: the deadline of the wait,
+    /// reused if the restarted syscall blocks again.
+    restart_deadline: Option<Option<u64>>,
 }
 
 const EMPTY: Thread = Thread {
@@ -101,6 +105,7 @@ const EMPTY: Thread = Thread {
     tpidr: 0,
     clear_child_tid: 0,
     wait: None,
+    restart_deadline: None,
 };
 
 struct Threads {
@@ -189,6 +194,7 @@ pub(crate) fn block(key: u64, deadline: Option<u64>, on_wake: OnWake, nr: usize,
     let t = threads();
     t.seq += 1;
     let cur = t.current;
+    let deadline = t.slots[cur].restart_deadline.take().unwrap_or(deadline);
     t.slots[cur].state = State::Blocked;
     t.slots[cur].wait = Some(Wait { key, deadline, on_wake, nr, x0, seq: t.seq });
     t.reschedule = true;
@@ -228,6 +234,30 @@ pub fn wake(key: u64, max: usize) -> usize {
     woken
 }
 
+/// Moves up to `max` threads blocked on `from` to wait on `to` instead
+/// (longest waiters first), without waking them. Returns how many moved.
+pub fn requeue(from: u64, to: u64, max: usize) -> usize {
+    let t = threads();
+    if from == to {
+        let waiting = t.slots.iter().filter(|s| s.state == State::Blocked && s.wait.is_some_and(|w| w.key == from));
+        return waiting.count().min(max);
+    }
+    let mut moved = 0;
+    while moved < max {
+        let next = t
+            .slots
+            .iter_mut()
+            .filter(|s| s.state == State::Blocked && s.wait.is_some_and(|w| w.key == from))
+            .min_by_key(|s| s.wait.unwrap().seq);
+        let Some(s) = next else { break };
+        if let Some(w) = s.wait.as_mut() {
+            w.key = to;
+        }
+        moved += 1;
+    }
+    moved
+}
+
 /// Makes a blocked thread runnable: by [`wake`], or because its deadline passed.
 fn resume(s: &mut Thread, timed_out: bool) {
     let w = s.wait.take().expect("blocked thread without a wait");
@@ -240,6 +270,7 @@ fn resume(s: &mut Thread, timed_out: bool) {
             OnWake::Restart => {
                 s.frame.x[0] = w.x0;
                 s.frame.pc -= 4; // back to the SVC
+                s.restart_deadline = Some(w.deadline);
             }
         }
     }
@@ -275,6 +306,16 @@ pub fn exit_current(status: u32) {
     if count() == 0 {
         klog!("program exited with code {status} (last thread exited)");
         crate::exit(status);
+    }
+}
+
+/// Called after every syscall handler: a restarted syscall that didn't block
+/// again is done, so its saved deadline no longer applies.
+pub(crate) fn syscall_done() {
+    // Avoid initializing the table for single-threaded programs.
+    let t = unsafe { &mut *core::ptr::addr_of_mut!(THREADS) };
+    if t.multi {
+        t.slots[t.current].restart_deadline = None;
     }
 }
 
