@@ -12,8 +12,9 @@ setup is in `src/scenario.rs`, shared with `programs/devserver-host`
   `programs/npm-install`) writes `/app/node_modules` into an
   `Output` published when npm exits with 0. It re-runs when what it read
   of `/app` changed (`package.json`, `package-lock.json`).
-- The server sees the last published `node_modules` read-only, and
-  restarts when anything it read changed, in `/app` or in
+- The server waits for npm (`server.start_after(deps)`): it starts once
+  the first tree is published. It sees the last published
+  `node_modules` read-only, and restarts when anything it read changed, in `/app` or in
   `node_modules` (a new snapshot whose files it read differ).
 - `node_modules` is mounted over `/app/node_modules` in each program's
   own namespace: it never appears in the app directory.
@@ -32,10 +33,8 @@ the run counts and makes the next edit:
    (module resolution looks for a package scope).
 5. `server.js` uses semver: the server restarts and finds it.
 
-The server's first run fails (`Cannot find module 'is-odd'`: nothing is
-published yet, on the kernel log) and restarts when npm publishes.
 `expected.txt` is this kernel's own output; ~10 s emulated (npm three
-times, the server five), ~2 s with `--accel`.
+times, the server four), ~2 s with `--accel`.
 
 ## Shortcuts taken
 

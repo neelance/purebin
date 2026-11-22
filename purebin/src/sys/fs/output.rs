@@ -12,7 +12,9 @@
 //! (per its [`Publish`] rule), that tree becomes the published one: the
 //! [`reader`](Output::reader) shows it from then on, read-only, and
 //! consumers never see a half-written tree. Before the first publish the
-//! reader is an empty directory.
+//! reader is an empty directory; a consumer that needs the tree can wait
+//! for it: `server.start_after(deps)` starts the server the first time
+//! `deps` publishes (at the next idle moment).
 //!
 //! The reader is the same file system object across publishes, so a
 //! consumer's [`Reads`](super::Reads) of it compare snapshots: with
@@ -25,10 +27,10 @@
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
-use core::cell::{Cell, OnceCell};
+use core::cell::{Cell, OnceCell, RefCell};
 
 use super::{Access, FileSystem, Ram};
-use crate::kernel::{Program, Subsystem};
+use crate::kernel::{Program, StartSignal, Subsystem};
 use crate::sys::fd::{OpenFile, Stat};
 use crate::syscall::{Ctx, Errno};
 
@@ -52,6 +54,8 @@ pub struct Output {
     /// The current run hasn't been published yet.
     unpublished: Cell<bool>,
     publishes: Cell<u32>,
+    /// Programs to start once a tree is published ([`Program::start_after`]).
+    waiting: RefCell<Vec<&'static Program>>,
     writer: OnceCell<&'static Side>,
     reader: OnceCell<&'static Side>,
 }
@@ -73,6 +77,7 @@ impl Output {
             published: Cell::new(Ram::new()),
             unpublished: Cell::new(true),
             publishes: Cell::new(0),
+            waiting: RefCell::new(Vec::new()),
             writer: OnceCell::new(),
             reader: OnceCell::new(),
         }));
@@ -118,6 +123,24 @@ impl Subsystem for Output {
             self.writing.set(Ram::new());
             self.unpublished.set(true);
         }
+    }
+
+    /// Starts the programs waiting for the first published tree.
+    fn idle(&self) -> bool {
+        if self.publishes.get() == 0 || self.waiting.borrow().is_empty() {
+            return false;
+        }
+        let waiting = core::mem::take(&mut *self.waiting.borrow_mut());
+        for p in waiting {
+            p.start();
+        }
+        true
+    }
+}
+
+impl StartSignal for Output {
+    fn add_waiting(&self, program: &'static Program) {
+        self.waiting.borrow_mut().push(program);
     }
 }
 

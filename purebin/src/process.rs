@@ -190,6 +190,9 @@ pub(crate) fn start_all() -> ! {
     for p in crate::kernel::programs() {
         let s = p.state();
         s.space = mmu::new_space();
+        if s.held {
+            continue; // started later (Program::start_after)
+        }
         crate::kernel::switch_program(s.index);
         let frame = load_program(p);
         if s.index == 0 {

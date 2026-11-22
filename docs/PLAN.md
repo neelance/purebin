@@ -280,4 +280,5 @@ fn setup(k: &mut Kernel) {
   read restarts it, one to a file nobody read restarts nothing, a
   reformatted lock file reruns npm without restarting the server (its
   files in the new snapshot are the same). New: `Subsystem::idle` and
-  `keeps_alive`, `Program::named`, `Program::exit_status`.
+  `keeps_alive`, `Program::named`, `Program::exit_status`, and
+  `Program::start_after` (the server waits for npm's first publish).

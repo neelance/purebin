@@ -261,6 +261,7 @@ let deps = sys::fs::Output::new(npm, sys::fs::Publish::Exit);
 npm_files.mount("/app", app);
 npm_files.mount("/app/node_modules", deps.writer());     // npm's fresh tree
 sys::rerun::when_changed(npm, &[npm_files.track(app)]);
+server.start_after(deps);                                // starts at the first publish
 server_files.mount("/app", app);
 server_files.mount("/app/node_modules", deps.reader());  // the last published tree
 sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(deps.reader())]);
@@ -279,6 +280,11 @@ sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(d
   it from then on. Consumers never see a half-written tree, and since
   they track the reader, they restart only if files they read differ in
   the new snapshot.
+- `p.start_after(deps)`: the program doesn't start at boot but when the
+  output is first published (without it, a server would start against
+  an empty tree, fail, and be restarted once npm publishes). Anything
+  implementing `purebin::StartSignal` can start waiting programs; the
+  first program can't wait.
 - With a rerun rule, the kernel keeps running after every program has
   exited (waiting for changes); end it from the harness (e.g. a
   `Subsystem` whose `idle` calls `purebin::exit`) or stop QEMU.

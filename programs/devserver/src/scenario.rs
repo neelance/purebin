@@ -9,7 +9,7 @@
 //!   again whenever what it read of `/app` changed (in practice
 //!   `package.json` and `package-lock.json`).
 //! - `node /app/server.js` sees the last published `node_modules`,
-//!   read-only. It restarts whenever a file it read changed: in `/app`, or
+//!   read-only. It starts once npm has published the first time. It restarts whenever a file it read changed: in `/app`, or
 //!   in `node_modules` after npm published a new tree.
 //!
 //! `node_modules` never reaches the app directory itself: it is mounted
@@ -63,6 +63,8 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem) -> Scenario {
     npm_files.mount("/app/node_modules", deps.writer());
     let npm_rule = sys::rerun::when_changed(npm, &[npm_files.track(app)]);
 
+    // The server starts once npm has published node_modules the first time.
+    server.start_after(deps);
     let server_files = node(server);
     server_files.mount("/app", app);
     server_files.mount("/app/node_modules", deps.reader());

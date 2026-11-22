@@ -1,16 +1,16 @@
 Hello, world! (3 is odd: true)
-   [npm ran 1x, 1 published; server ran 2x]
+   [npm ran 1x, 1 published; server ran 1x]
 -- edit lib/greet.js (the server read it)
 Hi there, world! (3 is odd: true)
-   [npm ran 1x, 1 published; server ran 3x]
+   [npm ran 1x, 1 published; server ran 2x]
 -- edit README.md (nobody read it)
-   [npm ran 1x, 1 published; server ran 3x]
+   [npm ran 1x, 1 published; server ran 2x]
 -- reformat package-lock.json (npm read it; it installs the same files)
-   [npm ran 2x, 2 published; server ran 3x]
+   [npm ran 2x, 2 published; server ran 2x]
 -- add semver to package.json and package-lock.json (npm read them)
 Hi there, world! (3 is odd: true)
-   [npm ran 3x, 3 published; server ran 4x]
+   [npm ran 3x, 3 published; server ran 3x]
 -- edit server.js to use semver
 Hi there, world! (3 is odd: true, 1.2.3 < 1.10.0: true)
-   [npm ran 3x, 3 published; server ran 5x]
+   [npm ran 3x, 3 published; server ran 4x]
 -- done
