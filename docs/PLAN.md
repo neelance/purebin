@@ -26,6 +26,31 @@ be a tight loop:
 | Dynamic linking | Deferred |
 | Kernel target | `aarch64-unknown-none-softfloat`: the kernel never touches FP/SIMD, so traps needn't save those registers |
 | Address space | One TTBR0 table for kernel identity map and program; 39-bit VA, 4 KiB pages, user pages RWX |
+| Configuration | None: no config files, no command-line options for kernels (see below) |
+
+### Code, not configuration
+
+A kernel is configured by its Rust code, and only by its code. There is no
+configuration language: no config file, no manifest, and no xtask options
+that change what a kernel does (input files, arguments, environment,
+memory, handlers). Everything a program needs, its binary, argv, files,
+stdin, handlers, exports, is written in `setup` with the library's API.
+
+Why: code already gives all the flexibility one might need, which is the
+reason purebin is a library. A configuration format would be a second, weaker
+language next to Rust: it covers the cases someone anticipated, then grows
+options until it is a bad programming language. Code can compute paths,
+generate files, wrap a ready-made handler, or do something nobody planned
+for, and the compiler checks it.
+
+Consequences:
+- To run a program on different input, change (or copy) its kernel crate.
+  Running on other input means a different kernel; that's the point of
+  per-program kernels.
+- When something is awkward to express, improve the library API (a helper
+  function, a builder method), not xtask.
+- xtask options choose *how* to run a kernel (`--accel`, `--release`,
+  `trace --only=...`), never *what* the kernel does.
 
 ## Layout
 

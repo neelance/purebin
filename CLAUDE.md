@@ -49,6 +49,14 @@ root builds just `xtask`.
 - `purebin::exit(code)` → QEMU exit code. Kernel panic 101, unimplemented
   syscall 102, program crash 128 + signal.
 
+## Principles
+
+- **Code, not configuration.** Kernels are configured only by their Rust
+  code (`setup`). Don't add config files or xtask options that change what a
+  kernel does (inputs, arguments, handlers, memory); improve the library API
+  instead. xtask options only choose how to run (`--accel`, `trace --only`).
+  See "Code, not configuration" in `docs/PLAN.md`.
+
 ## Gotchas
 
 - The kernel builds for the soft-float target so it never touches FP/SIMD
