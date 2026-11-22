@@ -52,6 +52,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "heap"
+version = "0.1.0"
+dependencies = [
+ "purebin",
+]
+
+[[package]]
 name = "hello-asm"
 version = "0.1.0"
 dependencies = [

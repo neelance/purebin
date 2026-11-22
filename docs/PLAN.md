@@ -202,3 +202,4 @@ fn setup(k: &mut Kernel) {
   Step 1 done: `sys::ALL` no longer links every handler into every kernel,
   and `expected_absent` lets `xtask test` check that a kernel doesn't link
   what it doesn't use (`programs/hello-asm`).
+  Step 2 done: a kernel heap (`heap.rs`, tested by `programs/heap`).

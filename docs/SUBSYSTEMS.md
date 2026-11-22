@@ -265,8 +265,8 @@ bypasses the fd table, so a program that `dup2`s over stdout needs
 ## Costs and consequences
 
 - **A heap.** `Rc`, `Weak`, boxed handlers and growable tables need
-  `alloc`. A simple allocator over a kernel RAM region (a bump allocator
-  is enough while memory is never freed) is about 50 lines.
+  `alloc` (done: `heap.rs`, with reuse of freed blocks, since open files
+  and buffers come and go).
 - **Handlers may carry state.** Today `k.syscall` requires zero-sized
   handlers: it stores a function pointer and recreates the handler from
   nothing, which is also how it records names like `sys::io::write`.
@@ -292,7 +292,9 @@ Each step is useful on its own and keeps all programs passing.
    took `hello-asm`'s kernel code from 239 KB to 150 KB (debug build): only
    the registered handlers remain. `purebin::fs` is still linked because
    `Kernel` contains the file table; it joins `hello-asm`'s list in step 4.
-2. **Heap allocator.**
+2. **Done:** heap allocator (`purebin/src/heap.rs`): size classes 16 B
+   to 2 KiB with free lists, larger blocks as pages, freed memory reused.
+   Tested by `programs/heap`; `hello-asm` checks it isn't linked.
 3. **`sys::fd`**: `Fds`, `OpenFile`, stdio, eventfd and epoll as open
    files, bound handlers. `dup`/`dup2`/`dup3` fall out. `sys::console`
    for programs without fds.

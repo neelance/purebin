@@ -1,0 +1,11 @@
+box 42 string "small and 84"
+small block reused: true
+vec of 100000 has sum 4999950000
+pages reused: true
+rc count 2 weak upgrade Some("shared")
+after drop weak upgrade None
+align 8: true
+align 64: true
+align 4096: true
+2000 mixed blocks intact: true
+all freed: true

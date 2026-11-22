@@ -475,6 +475,12 @@ Enough to change the library itself, e.g. to add a kernel feature:
 - **State:** the `Kernel` built by `setup` (handlers, files, process info)
   plus a few module statics (thread table, epoll table, demand-zero
   regions). Single core and no interrupts, so nothing runs concurrently.
+- **Kernel heap:** library and handler code may use `alloc` (`Box`, `Rc`,
+  `Vec`, `String`; `extern crate alloc;`). `heap.rs`: size classes from 16
+  bytes to 2 KiB with free lists, larger blocks as pages, reused after
+  free; `heap::stats()` says how much is in use. Nothing in the core
+  allocates, so a kernel that doesn't use the heap doesn't link it
+  (`programs/hello-asm/expected_absent` checks that); keep it that way.
 - **Exit:** `purebin::exit` prints the summary, announces exported files,
   writes the exit marker to the second UART and powers off (`console.rs`).
 

@@ -19,11 +19,14 @@
 
 #![no_std]
 
+extern crate alloc;
+
 pub mod args;
 pub mod arch;
 mod boot;
 pub mod console;
 pub mod fs;
+pub mod heap;
 mod kernel;
 pub mod mmu;
 pub mod nr;

@@ -8,3 +8,6 @@ purebin::sys::mem::
 purebin::sys::thread::
 purebin::sys::signal::
 purebin::sys::random::
+# Nothing in the core allocates, so the kernel heap isn't linked either.
+purebin::heap::
+__rustc::__rust_alloc
