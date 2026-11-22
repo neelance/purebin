@@ -12,7 +12,7 @@ mod scenario;
 use core::cell::Cell;
 
 use purebin::sys::fs::{FileSystem, Ram};
-use purebin::{Kernel, Subsystem, println};
+use purebin::{Kernel, Program, StartSignal, Subsystem, nr, println, sys};
 
 purebin::entry!(setup);
 
@@ -24,16 +24,43 @@ fn setup(k: &mut Kernel) {
     app.file("/lib/greet.js", include_bytes!("../app/lib/greet.js"));
     app.file("/README.md", include_bytes!("../app/README.md"));
     let s = scenario::setup(k, app);
-    let editor: &'static Editor = alloc_editor(Editor { app, s, step: Cell::new(0) });
+
+    // A client in the server's network: GET / once per run (the editor
+    // runs it after every change).
+    let fetch = k.program(purebin::include_aligned!("../bin/fetch"), &["fetch"]);
+    let fds = sys::fd::Fds::new();
+    let sockets = sys::net::Sockets::new(s.net, fds);
+    fetch.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
+    fetch.syscall(nr::IOCTL, sys::console::ioctl_not_a_tty);
+    fetch.syscall(nr::SOCKET, sockets.socket());
+    fetch.syscall(nr::CONNECT, sockets.connect());
+    fetch.syscall(nr::WRITE, fds.write());
+    fetch.syscall(nr::WRITEV, fds.writev());
+    fetch.syscall(nr::READ, fds.read());
+    fetch.syscall(nr::EXIT_GROUP, sys::process::exit);
+    fetch.start_after(&Never);
+
+    let editor: &'static Editor = alloc_editor(Editor { app, s, fetch, fetched: Cell::new(false), step: Cell::new(0) });
     purebin::register_subsystem(editor);
 }
 
+/// A start signal that never comes: the editor starts the client itself.
+struct Never;
+
+impl StartSignal for Never {
+    fn add_waiting(&self, _: &'static Program) {}
+}
+
 /// Edits the app, one step each time the kernel is idle with npm done and
-/// the server up (registered after the rerun rules, so it acts only when
-/// they found nothing to restart).
+/// the server up, and fetches from the server before each edit
+/// (registered after the rerun rules, so it acts only when they found
+/// nothing to restart).
 struct Editor {
     app: &'static Ram,
     s: scenario::Scenario,
+    fetch: &'static Program,
+    /// The client ran since the last edit.
+    fetched: Cell<bool>,
     step: Cell<usize>,
 }
 
@@ -47,9 +74,16 @@ impl Editor {
 impl Subsystem for Editor {
     fn idle(&self) -> bool {
         let s = &self.s;
-        if s.npm.exit_status().is_none() || s.server.exit_status().is_some() {
+        let fetching = !self.fetch.is_waiting() && self.fetch.exit_status().is_none();
+        if s.npm.exit_status().is_none() || s.server.exit_status().is_some() || fetching {
             return false; // not settled
         }
+        if !self.fetched.get() {
+            self.fetched.set(true);
+            if self.fetch.is_waiting() { self.fetch.start() } else { self.fetch.restart() }
+            return true;
+        }
+        self.fetched.set(false);
         let step = self.step.get();
         self.step.set(step + 1);
         println!(

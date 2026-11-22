@@ -5,23 +5,31 @@ a Node server runs the app; each re-runs when what it read changed. The
 setup is in `src/scenario.rs`, shared with `programs/devserver-host`
 (the same scenario on a host directory, for trying it by hand).
 
-- `app/`: the app (`server.js` requires `is-odd` and `./lib/greet.js`,
-  prints a line, stays up), with `package.json` and `package-lock.json`
-  (is-odd only). Here it is copied into RAM, so the harness can edit it.
+- `app/`: the app (`server.js`, a Node `http` server on port 8080 that
+  answers with a line built from `is-odd` and `./lib/greet.js`), with
+  `package.json` and `package-lock.json` (is-odd only). Here it is copied
+  into RAM, so the harness can edit it.
 - npm (`npm ci --offline`, Node v26.13.1, npm 11.20.0, the cache from
   `programs/npm-install`) writes `/app/node_modules` into an
   `Output` published when npm exits with 0. It re-runs when what it read
   of `/app` changed (`package.json`, `package-lock.json`).
 - The server waits for npm (`server.start_after(deps)`): it starts once
-  the first tree is published. It sees the last published
+  the first tree is published. It has sockets in the scenario's
+  `sys::net::Net` (npm has none: `socket` fails). It sees the last published
   `node_modules` read-only, and restarts when anything it read changed, in `/app` or in
   `node_modules` (a new snapshot whose files it read differ).
 - `node_modules` is mounted over `/app/node_modules` in each program's
   own namespace: it never appears in the app directory.
 
+- `fetch` (`bin/fetch`, a static C program from `user/fetch.c`, musl,
+  `zig cc`) is an HTTP client in the same `Net`: it gets
+  `http://127.0.0.1:8080/` and prints the status line and body.
+
 The harness's editor (a `Subsystem` registered after the rerun rules)
-acts whenever the kernel is idle with npm done and the server up, prints
-the run counts and makes the next edit:
+acts whenever the kernel is idle with npm done, the server up and the
+client not running: first it runs `fetch` (so the output shows what the
+server answers now), the next time it prints the run counts and makes
+the next edit:
 
 1. `lib/greet.js` (read by the server): the server restarts.
 2. `README.md` (read by nobody): nothing restarts.
@@ -33,8 +41,9 @@ the run counts and makes the next edit:
    (module resolution looks for a package scope).
 5. `server.js` uses semver: the server restarts and finds it.
 
-`expected.txt` is this kernel's own output; ~10 s emulated (npm three
-times, the server four), ~2 s with `--accel`.
+Each server run prints `server: listening on port 8080`, so restarts show
+on stdout too. `expected.txt` is this kernel's own output; ~10 s emulated
+(npm three times, the server four, `fetch` six), ~2 s with `--accel`.
 
 ## Shortcuts taken
 

@@ -9,13 +9,17 @@
 //!   again whenever what it read of `/app` changed (in practice
 //!   `package.json` and `package-lock.json`).
 //! - `node /app/server.js` sees the last published `node_modules`,
-//!   read-only. It starts once npm has published the first time. It restarts whenever a file it read changed: in `/app`, or
+//!   read-only. It starts once npm has published the first time, and
+//!   serves HTTP on port 8080 of the scenario's [`Net`](sys::net::Net)
+//!   (npm gets no sockets at all). It restarts whenever a file it read changed: in `/app`, or
 //!   in `node_modules` after npm published a new tree.
 //!
 //! `node_modules` never reaches the app directory itself: it is mounted
 //! over `/app/node_modules` in each program's own namespace.
 
+use purebin::sys::fd::Fds;
 use purebin::sys::fs::{FileSystem, Files, Output, Publish};
+use purebin::sys::net::Net;
 use purebin::sys::rerun::Rerun;
 use purebin::{Kernel, Program, nr, sys};
 
@@ -27,6 +31,8 @@ pub struct Scenario {
     pub npm_rule: &'static Rerun,
     pub server_rule: &'static Rerun,
     pub deps: &'static Output,
+    /// The server's network namespace.
+    pub net: &'static Net,
 }
 
 /// Sets up npm and the server on the app directory `app`.
@@ -56,7 +62,7 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem) -> Scenario {
 
     let deps = Output::new(npm, Publish::Exit);
 
-    let npm_files = node(npm);
+    let (npm_files, _) = node(npm);
     npm_files.mount("/usr/lib/node_modules/npm", sys::fs::ReadOnly::from_tar(include_bytes!("../../node/bin/npm.tar")));
     npm_files.mount("/cache", sys::fs::ReadOnly::from_tar(include_bytes!("../../npm-install/files/cache.tar")));
     npm_files.mount("/app", app);
@@ -65,17 +71,26 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem) -> Scenario {
 
     // The server starts once npm has published node_modules the first time.
     server.start_after(deps);
-    let server_files = node(server);
+    let (server_files, server_fds) = node(server);
+    let net = Net::new();
+    let sockets = sys::net::Sockets::new(net, server_fds);
+    server.syscall(nr::SOCKET, sockets.socket());
+    server.syscall(nr::BIND, sockets.bind());
+    server.syscall(nr::LISTEN, sockets.listen());
+    server.syscall(nr::ACCEPT4, sockets.accept4());
+    server.syscall(nr::SETSOCKOPT, sockets.setsockopt());
+    server.syscall(nr::SHUTDOWN, sockets.shutdown());
     server_files.mount("/app", app);
     server_files.mount("/app/node_modules", deps.reader());
     let server_rule = sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(deps.reader())]);
 
-    Scenario { npm, server, npm_rule, server_rule, deps }
+    Scenario { npm, server, npm_rule, server_rule, deps, net }
 }
 
 /// Files and syscalls for a Node program `p` (as in `programs/npm-install`):
 /// its own root in RAM with glibc and Node's libraries, its own descriptors.
-fn node(p: &'static Program) -> &'static Files {
+/// No sockets (`socket` fails with `EAFNOSUPPORT`).
+fn node(p: &'static Program) -> (&'static Files, &'static Fds) {
     p.env(&["HOME=/root", "PATH=/usr/bin"]);
     let root = sys::fs::Ram::new();
     root.file("/lib/ld-linux-aarch64.so.1", purebin::include_aligned!("../../node/bin/lib/ld-linux-aarch64.so.1"));
@@ -173,5 +188,5 @@ fn node(p: &'static Program) -> &'static Files {
     p.syscall(nr::SCHED_GETAFFINITY, sys::process::sched_getaffinity_one_cpu);
 
     p.syscall(nr::EXIT_GROUP, sys::process::exit);
-    files
+    (files, fds)
 }
