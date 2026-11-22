@@ -2,7 +2,6 @@
 
 use core::cell::UnsafeCell;
 
-use crate::fs::FileSystem;
 use crate::nr;
 use crate::process::ProcessInfo;
 use crate::syscall::{Ctx, HandlerFn, SysResult};
@@ -23,11 +22,10 @@ pub struct Kernel {
     pub(crate) failed_errnos: [u64; nr::MAX + 1],
     pub(crate) permissive: bool,
     pub(crate) stack_size: usize,
-    pub(crate) exports: [Option<&'static str>; MAX_EXPORTS],
+    /// Subsystem instances that asked to be called outside syscalls.
+    pub(crate) subsystems: [Option<&'static dyn Subsystem>; MAX_SUBSYSTEMS],
     /// Facts about the loaded program (valid once it runs).
     pub process: ProcessInfo,
-    /// Files and open file descriptors.
-    pub fs: FileSystem,
 }
 
 impl Kernel {
@@ -43,9 +41,8 @@ impl Kernel {
             failed_errnos: [0; nr::MAX + 1],
             permissive: false,
             stack_size: 8 << 20,
-            exports: [None; MAX_EXPORTS],
+            subsystems: [None; MAX_SUBSYSTEMS],
             process: ProcessInfo { load_bias: 0, entry: 0, image_end: 0, stack_bottom: 0, brk: 0, mmap_next: 0 },
-            fs: FileSystem::new(),
         }
     }
 
@@ -59,14 +56,6 @@ impl Kernel {
     /// Environment variables, as `"KEY=value"` strings. Default: none.
     pub fn env(&mut self, envp: &'static [&'static str]) -> &mut Self {
         self.envp = envp;
-        self
-    }
-
-    /// Adds a file with initial contents `data` (copied to RAM on its first
-    /// write) that the program can open at `path` (absolute, e.g.
-    /// `"/data/words.txt"`). Relative paths in the program resolve against `/`.
-    pub fn file(&mut self, path: &'static str, data: &'static [u8]) -> &mut Self {
-        self.fs.add_file(path, data);
         self
     }
 
@@ -97,16 +86,6 @@ impl Kernel {
     /// Unknown syscalls return `-ENOSYS` (and are logged) instead of stopping the kernel.
     pub fn permissive(&mut self) -> &mut Self {
         self.permissive = true;
-        self
-    }
-
-    /// Sends the file at `path` (as it is when the kernel exits) to the host.
-    /// `cargo xtask run` saves it under `target/purebin-files/<program>/`;
-    /// `cargo xtask test` compares it with `programs/<program>/expected_files/<path>`.
-    pub fn export(&mut self, path: &'static str) -> &mut Self {
-        assert!(path.starts_with('/'), "export path must be absolute: {path}");
-        let slot = self.exports.iter().position(|e| e.is_none()).expect("too many exports (max 16)");
-        self.exports[slot] = Some(path);
         self
     }
 
@@ -146,8 +125,36 @@ fn handler_name<F>() -> &'static str {
     name.strip_prefix("purebin::").unwrap_or(name)
 }
 
-/// How many files `k.export` can send to the host.
-pub const MAX_EXPORTS: usize = 16;
+/// How a subsystem instance (e.g. `sys::fs::Files`) takes part in work
+/// outside syscalls. The core knows subsystems only through this; every
+/// method has a default that does nothing. Register with
+/// [`register_subsystem`].
+pub trait Subsystem {
+    /// The contents of the file at `path`, if this subsystem has it. The
+    /// ELF loader finds a program's dynamic loader (`PT_INTERP`) this way.
+    fn file(&self, _path: &[u8]) -> Option<&'static [u8]> {
+        None
+    }
+    /// Extra lines at the end of the syscall summary.
+    fn summary(&self) {}
+    /// At exit, after the summary (e.g. send files to the host).
+    fn at_exit(&self) {}
+}
+
+/// How many subsystem instances can register.
+const MAX_SUBSYSTEMS: usize = 8;
+
+/// Lets the core call `s` (see [`Subsystem`]). Subsystems do this when
+/// they are created.
+pub fn register_subsystem(s: &'static dyn Subsystem) {
+    let slot = get().subsystems.iter_mut().find(|x| x.is_none()).expect("too many subsystems (MAX_SUBSYSTEMS)");
+    *slot = Some(s);
+}
+
+/// The registered subsystem instances.
+pub(crate) fn subsystems() -> impl Iterator<Item = &'static dyn Subsystem> {
+    get().subsystems.iter().flatten().copied()
+}
 
 struct Global(UnsafeCell<Kernel>);
 // Single core, and the kernel never runs concurrently with itself.

@@ -11,11 +11,13 @@ purebin::entry!(setup);
 fn setup(k: &mut Kernel) {
     k.program(include_bytes!("../bin/lua"), &["lua", "/main.lua", "/data/words.txt"]);
 
-    // File descriptors (stdin, stdout, stderr, open files) and files by path.
+    // Files (a writable file system in RAM at /), file descriptors (stdin,
+    // stdout, stderr, open files) and the path syscalls over them.
+    let root = sys::fs::Ram::new();
     let fds = sys::fd::Fds::new();
-    let files = sys::fs::Files::new(fds);
-    k.file("/main.lua", include_bytes!("../files/main.lua"));
-    k.file("/data/words.txt", include_bytes!("../files/words.txt"));
+    let files = sys::fs::Files::new(fds, root);
+    root.file("/main.lua", include_bytes!("../files/main.lua"));
+    root.file("/data/words.txt", include_bytes!("../files/words.txt"));
     fds.stdin(b"hello from stdin\n");
 
     // Startup (musl + Zig's malloc) and Lua's random seed (time of day).

@@ -13,15 +13,16 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
 - `purebin/` — the `no_std` library: boot, mmu (page tables), trap (vectors,
   fault reports), process (ELF loader, dynamic loader, initial stack, code modules for reports), syscall (dispatch,
   stop reports, trace, exit summary), args (typed arguments, `handler!`),
-  heap (kernel `alloc`), fs (the in-memory file table), thread (threads on the one CPU: switching,
+  heap (kernel `alloc`), kernel (`Kernel`, the `Subsystem` hooks), thread (threads on the one CPU: switching,
   block/wake, deadlock report), sys/ (ready-made handlers: plain ones, and
-  subsystems with bound handlers: `fd` descriptors, `fs` files by path,
+  subsystems with bound handlers: `fd` descriptors, `fs` mounts and paths
+  (`fs/ram.rs`: the in-memory file system),
   `poll` eventfd/epoll; `console` for fd 1/2 without a table), nr (syscall numbers).
 - `programs/<name>/` — one kernel crate per program (scaffold with `xtask new`):
   `src/main.rs`, `bin/` (the Linux binary), `expected.txt`, optional
   `expected_exit`, `NOTES.md` (shortcuts taken), optional `user/` (binary source),
-  optional `files/` (data files embedded with `k.file`), optional
-  `expected_files/` (files the program must have written, checked via `k.export`),
+  optional `files/` (data files embedded with `root.file`), optional
+  `expected_files/` (files the program must have written, checked via `files.export`),
   optional `expected_absent` (symbol prefixes the kernel must not link, e.g.
   `programs/hello-asm`: unused subsystems must be dropped by the linker).
 - `xtask/` — host tool.
@@ -51,7 +52,7 @@ root builds just `xtask`.
   The kernel exits by writing an exit marker line there and powering off
   (PSCI); xtask turns the marker into its exit code. No semihosting, so the
   same kernel runs emulated and with `--accel`.
-- Exported files (`k.export`): the kernel announces their addresses on the
+- Exported files (`files.export`): the kernel announces their addresses on the
   second UART, then waits after the exit marker; xtask copies them out of
   guest RAM over a QMP socket (`pmemsave`) and quits QEMU.
 - `purebin::exit(code)` → QEMU exit code. Kernel panic 101, unimplemented

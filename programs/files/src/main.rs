@@ -11,13 +11,15 @@ purebin::entry!(setup);
 fn setup(k: &mut Kernel) {
     k.program(include_bytes!("../bin/files"), &["files", "/"]);
 
-    // File descriptors (stdin, stdout, stderr, open files) and files by path.
+    // Files (a writable file system in RAM at /), file descriptors (stdin,
+    // stdout, stderr, open files) and the path syscalls over them.
+    let root = sys::fs::Ram::new();
     let fds = sys::fd::Fds::new();
-    let files = sys::fs::Files::new(fds);
-    k.file("/data/in.txt", include_bytes!("../files/in.txt"));
+    let files = sys::fs::Files::new(fds, root);
+    root.file("/data/in.txt", include_bytes!("../files/in.txt"));
     // Compared with expected_files/ by `cargo xtask test`.
-    k.export("/data/in.txt");
-    k.export("/out/report.txt");
+    files.export("/data/in.txt");
+    files.export("/out/report.txt");
 
     // Startup (musl + Zig's malloc).
     k.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);

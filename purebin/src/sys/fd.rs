@@ -17,7 +17,7 @@
 //!
 //! [`Fds`] is a subsystem instance: its handlers are bound to it
 //! (`fds.read()` returns a closure that captures it), other subsystems take it as a
-//! dependency (`sys::fs::Files::new(fds)`), and custom handlers can use its
+//! dependency (`sys::fs::Files::new(fds, root)`), and custom handlers can use its
 //! methods ([`get`](Fds::get), [`install`](Fds::install), [`remove`](Fds::remove)). A kernel that
 //! never creates one doesn't contain this module; programs that only print
 //! can use [`sys::console`](crate::sys::console).
@@ -91,7 +91,7 @@ pub trait OpenFile: core::any::Any {
         None
     }
     /// The path it was opened by, for reports (e.g. code mapped from it).
-    fn path(&self) -> Option<&'static [u8]> {
+    fn path(&self) -> Option<Vec<u8>> {
         None
     }
 }
@@ -498,7 +498,7 @@ pub mod handlers {
             if prot & PROT_EXEC != 0
                 && let Some(path) = f.path()
             {
-                crate::process::add_module(path, at - offset as usize, at, at + len);
+                crate::process::add_module(&path, at - offset as usize, at, at + len);
             }
             Ok(at as u64)
         }
@@ -561,6 +561,14 @@ pub fn seek_to(cur: usize, len: usize, off: i64, whence: u32) -> Result<usize, E
     Ok(new as usize)
 }
 
+/// Copies `data[pos..]` into `buf`; returns the number of bytes copied.
+pub fn copy_at(data: &[u8], pos: usize, buf: &mut [u8]) -> usize {
+    let avail = data.get(pos..).unwrap_or(&[]);
+    let n = avail.len().min(buf.len());
+    buf[..n].copy_from_slice(&avail[..n]);
+    n
+}
+
 /// Wait key for "some descriptor may have become ready": epoll waiters
 /// block on it, and whatever makes a descriptor ready (an eventfd write)
 /// wakes it (see [`thread::wake`](crate::thread::wake)).
@@ -583,7 +591,7 @@ impl Stdin {
 
 impl OpenFile for Stdin {
     fn read(&self, _ctx: &mut Ctx, buf: &mut [u8]) -> Result<usize, Errno> {
-        let n = crate::fs::copy_at(self.data, self.pos.get(), buf);
+        let n = copy_at(self.data, self.pos.get(), buf);
         self.pos.set(self.pos.get() + n);
         Ok(n)
     }

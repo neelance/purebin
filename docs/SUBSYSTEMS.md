@@ -140,20 +140,21 @@ pub trait FileSystem {                     // what a mount point holds
 
 ### The core's extension points
 
-Some work happens outside any syscall. The core offers small, generic
-hooks for it that name no subsystem:
+Some work happens outside any syscall. The core knows subsystems only
+through one trait, `kernel::Subsystem`, whose methods all default to
+doing nothing; an instance registers itself when it is created
+(`register_subsystem`, done by `Files::new`). Implemented (step 4):
 
-- **Where the ELF loader finds `PT_INTERP`:** `p.interpreter_from(&files)`,
-  taking a core trait (`FileSource { fn bytes(&self, path) -> ... }`) that
-  `Files` implements. Without it, a dynamically linked program panics with
-  a message saying what to add.
-- **Files to send to the host at exit:** `k.export(&files, "/out/bundle.js")`,
-  through the same trait.
-- **Summary lines and lifecycle:** subsystem instances implement a core
-  trait with optional methods: extra summary lines (e.g. `Files`' "system
-  files looked up but not provided"), `on_spawn(parent, child, flags)`,
-  `on_exec`, `on_exit`. The kernel calls them for every instance that has
-  a handler registered, so no separate registration is needed.
+- **`file(path)`:** where the ELF loader finds `PT_INTERP`. `Files`
+  answers through its mounts. Without one, a dynamically linked program
+  panics with a message saying what to add.
+- **`summary()`:** extra summary lines (`Files`' "system files looked up
+  but not provided").
+- **`at_exit()`:** after the summary; `Files` sends its exports
+  (`files.export("/out/bundle.js")`).
+
+Later, for several programs: `on_spawn(parent, child, flags)`,
+`on_exec`, `on_exit`.
 
 ### Harnesses: a syscall table per program
 
@@ -282,8 +283,8 @@ bypasses the fd table, so a program that `dup2`s over stdout needs
   subsystem a handler needs), so it no longer links every handler into
   every kernel. Stop reports still suggest handlers from it; a suggestion
   for a bound handler names the method (`fds.read()`).
-- **Every program crate changes:** `k.syscall` becomes `p.syscall`, and
-  `k.file` becomes an explicit file system. Mechanical, but all 15.
+- **Every program crate changes:** `k.file` became an explicit file
+  system (step 4); `k.syscall` becomes `p.syscall` (step 6).
 - **A checked guarantee:** `xtask test` asserts that `hello-asm`'s kernel
   contains no `purebin::sys::fd` or `purebin::sys::fs` symbols, so the
   property doesn't quietly regress.
@@ -306,13 +307,17 @@ Each step is useful on its own and keeps all programs passing.
    bound to `sys::poll::Poll`, and `sys::console` for programs that only
    print (hello-asm, hello-c, hello-rust, bench, threads, sysinfo use no
    table). So programs change only once, `sys::fs::Files` came in this
-   step too, still over the old file table (`k.file`): the path syscalls
+   step too, still over the old file table (then `k.file`): the path syscalls
    are already bound to it. `k.stdin` became `fds.stdin`. `dup` behavior
    is checked against Linux in `programs/edgecases`.
-4. **`sys::fs`**: mounts and path resolution inside `Files`; today's file
-   table becomes `fs::Ram`; core hooks for `PT_INTERP`, exports and the
-   summary. `FileSystem` out of `Kernel` (then `purebin::fs` joins
-   `hello-asm`'s `expected_absent`).
+4. **Done:** `Files::new(fds, root)` mounts `root` at `/`, `files.mount`
+   adds more; path resolution, trailing slashes, `EXDEV` and the
+   missing-system-files notes live in `Files`, for every file system. The
+   old table is `sys::fs::Ram` (`sys/fs/ram.rs`), growable (no 128-file
+   limit). `Kernel` has no file table any more; `k.file`/`k.export` became
+   `root.file`/`files.export`; the core's hooks are the `Subsystem` trait.
+   `hello-asm`'s `KERNEL` static went from 62 KB to 28 KB. Mounts are
+   checked against Linux (a tmpfs at `./mnt`) in `programs/mounts`.
 5. **`fs::ReadOnly`** (and later `fs::Tar` for npm's ~2,000 files).
 6. **Harness handles:** `k.program(...)` returns `p`; `p.syscall(...)`.
    Still one program.
@@ -323,9 +328,6 @@ Each step is useful on its own and keeps all programs passing.
 
 ## Open questions
 
-- Should `k.file(path, data)` survive as shorthand for "a `Ram` file
-  system at `/`, created on first use"? Saves boilerplate in small
-  kernels, but hides a subsystem.
 - Do `ReadOnly::file` paths stay absolute, or relative to the mount point
   (more honest when mounted at `/lib64`, odd at `/`)?
 - Are stdin, stdout and stderr present by default in a new `Fds`, or does

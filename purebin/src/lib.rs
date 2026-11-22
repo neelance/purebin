@@ -25,7 +25,6 @@ pub mod args;
 pub mod arch;
 mod boot;
 pub mod console;
-pub mod fs;
 pub mod heap;
 mod kernel;
 pub mod mmu;
@@ -37,7 +36,7 @@ pub mod thread;
 pub mod trap;
 pub mod uart;
 
-pub use kernel::Kernel;
+pub use kernel::{Kernel, Subsystem, register_subsystem};
 pub use args::{FdNum, UserPtr};
 pub use syscall::{Ctx, Errno, Handler, HandlerFn, SysResult};
 
@@ -52,10 +51,8 @@ pub fn exit(code: u32) -> ! {
     if !EXITING.load(Ordering::Relaxed) {
         EXITING.store(true, Ordering::Relaxed);
         syscall::print_summary();
-        let k = kernel::get();
-        for path in k.exports.iter().flatten() {
-            let data = k.fs.lookup(path.as_bytes()).ok().map(|i| k.fs.file(i).data());
-            console::export_file(path, data);
+        for s in kernel::subsystems() {
+            s.at_exit();
         }
     }
     console::exit(code)

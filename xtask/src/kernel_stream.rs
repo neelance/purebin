@@ -11,7 +11,7 @@ const FILE_MARKER: &[u8] = b"\x1bpurebin-file=";
 pub enum Event {
     /// A log line (kernel log or program stderr), without the newline.
     Line(String),
-    /// A file exported with `k.export`: where its contents are in guest
+    /// A file exported with `files.export`: where its contents are in guest
     /// physical memory, or `None` if it didn't exist at exit.
     File { path: String, region: Option<Region> },
     /// The kernel's exit code.

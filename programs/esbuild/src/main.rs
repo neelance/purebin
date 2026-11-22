@@ -24,21 +24,23 @@ fn setup(k: &mut Kernel) {
         ],
     );
 
-    // File descriptors (stdin, stdout, stderr, open files), files by path,
-    // and eventfd/epoll.
+    // Files (a writable file system in RAM at /), file descriptors (stdin,
+    // stdout, stderr, open files), the path syscalls over them, and
+    // eventfd/epoll.
+    let root = sys::fs::Ram::new();
     let fds = sys::fd::Fds::new();
-    let files = sys::fs::Files::new(fds);
+    let files = sys::fs::Files::new(fds, root);
     let poll = sys::poll::Poll::new(fds);
 
     // The project to bundle, at the same paths under `/`.
-    k.file("/src/main.ts", include_bytes!("../files/src/main.ts"));
-    k.file("/src/components/index.ts", include_bytes!("../files/src/components/index.ts"));
-    k.file("/src/components/shout.ts", include_bytes!("../files/src/components/shout.ts"));
-    k.file("/src/data/config.json", include_bytes!("../files/src/data/config.json"));
-    k.file("/node_modules/tiny-format/package.json", include_bytes!("../files/node_modules/tiny-format/package.json"));
-    k.file("/node_modules/tiny-format/lib/index.js", include_bytes!("../files/node_modules/tiny-format/lib/index.js"));
-    k.export("/out/bundle.js");
-    k.export("/out/meta.json");
+    root.file("/src/main.ts", include_bytes!("../files/src/main.ts"));
+    root.file("/src/components/index.ts", include_bytes!("../files/src/components/index.ts"));
+    root.file("/src/components/shout.ts", include_bytes!("../files/src/components/shout.ts"));
+    root.file("/src/data/config.json", include_bytes!("../files/src/data/config.json"));
+    root.file("/node_modules/tiny-format/package.json", include_bytes!("../files/node_modules/tiny-format/package.json"));
+    root.file("/node_modules/tiny-format/lib/index.js", include_bytes!("../files/node_modules/tiny-format/lib/index.js"));
+    files.export("/out/bundle.js");
+    files.export("/out/meta.json");
 
     // Go runtime startup: CPU count (GOMAXPROCS = 1), std fd checks
     // (F_GETFL), rlimit for os.

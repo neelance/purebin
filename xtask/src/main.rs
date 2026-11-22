@@ -11,7 +11,7 @@
 //! A program lives in `programs/<name>/`. `test` compares the UART output with
 //! `expected.txt`, the exit code with `expected_exit` (default 0), and each
 //! file under `expected_files/` with the file the kernel exported at that
-//! path (`k.export`). Exported files are saved under
+//! path (`files.export`). Exported files are saved under
 //! `target/purebin-files/<name>/` by `run`, `trace` and `test`.
 
 mod kernel_stream;
@@ -330,7 +330,7 @@ fn check_exports(name: &str, exports: &Exports) -> Vec<String> {
         let expected = std::fs::read(expected_dir.join(&rel)).unwrap_or_default();
         match exports.get(&guest) {
             None => problems.push(format!(
-                "{guest}: expected_files has it but the kernel doesn't export it; add k.export(\"{guest}\")"
+                "{guest}: expected_files has it but the kernel doesn't export it; add files.export(\"{guest}\")"
             )),
             Some(None) => problems.push(format!("{guest}: the program didn't create it (or deleted it)")),
             Some(Some(actual)) if actual != &expected => {
@@ -494,10 +494,12 @@ fn new(name: &str, binary: &Path) -> ExitCode {
                  // at the paths that system has them (see docs/WRITING_A_KERNEL.md).\n",
             );
             let file_name = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
-            out += &format!("    // k.file(\"{}\", include_bytes!(\"../bin/lib/{}\"));\n", d.interp, file_name(&d.interp));
+            out += "    // let root = sys::fs::Ram::new();\n";
+            out += &format!("    // root.file(\"{}\", include_bytes!(\"../bin/lib/{}\"));\n", d.interp, file_name(&d.interp));
             for lib in &d.needed {
-                out += &format!("    // k.file(\"/lib64/{lib}\", include_bytes!(\"../bin/lib/{lib}\"));\n");
+                out += &format!("    // root.file(\"/lib64/{lib}\", include_bytes!(\"../bin/lib/{lib}\"));\n");
             }
+            out += "    // let fds = sys::fd::Fds::new();\n    // let files = sys::fs::Files::new(fds, root);\n";
             out
         }
     };
@@ -545,8 +547,8 @@ fn new(name: &str, binary: &Path) -> ExitCode {
     println!("  programs/{name}/expected.txt   exact stdout, for `cargo xtask test`");
     println!("  programs/{name}/expected_exit  exit code, if not 0");
     println!("  programs/{name}/user/          the binary's source and build script");
-    println!("  programs/{name}/files/         data files the program reads (k.file)");
-    println!("  programs/{name}/expected_files/ files the program must write (k.export)");
+    println!("  programs/{name}/files/         data files the program reads (root.file)");
+    println!("  programs/{name}/expected_files/ files the program must write (files.export)");
     println!("guide: docs/WRITING_A_KERNEL.md");
     ExitCode::SUCCESS
 }

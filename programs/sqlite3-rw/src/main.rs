@@ -11,9 +11,11 @@ purebin::entry!(setup);
 fn setup(k: &mut Kernel) {
     k.program(include_bytes!("../bin/sqlite3"), &["sqlite3", "/data/new.db"]);
 
-    // File descriptors (stdin, stdout, stderr, open files) and files by path.
+    // Files (a writable file system in RAM at /), file descriptors (stdin,
+    // stdout, stderr, open files) and the path syscalls over them.
+    let root = sys::fs::Ram::new();
     let fds = sys::fd::Fds::new();
-    let files = sys::fs::Files::new(fds);
+    let files = sys::fs::Files::new(fds, root);
     fds.stdin(include_bytes!("../files/script.sql"));
 
     // Startup: musl, Zig's malloc (CPU count), the shell's signal handlers.

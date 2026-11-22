@@ -1,0 +1,15 @@
+file on the mount: "on the mount"
+mnt/../top.txt: "on the root"
+mount point is a directory: yes
+different st_dev: yes
+root lists mnt: yes
+mnt lists a.txt: yes, top.txt: no
+rename root -> mount: EXDEV
+rename mount -> root: EXDEV
+rename within the mount: ok
+mnt lists b.txt: yes, a.txt: no
+rmdir the mount point: EBUSY
+mkdir on the mount: ok, again: EEXIST
+create mnt/sub/: EISDIR
+open mnt/b.txt/: ENOTDIR
+unlink on the mount: ok, then stat: ENOENT

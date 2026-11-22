@@ -1,118 +1,33 @@
-//! In-memory files: the table behind [`sys::fs`](crate::sys::fs). File
-//! descriptors are [`sys::fd`](crate::sys::fd)'s; an open file there refers
-//! to an entry here by index (counted with `open_ref`/`close_ref`).
+//! [`Ram`]: a writable file system in kernel RAM, the usual root.
 //!
-//! Files live in kernel RAM. `k.file(path, data)` adds one whose initial
-//! contents are compiled into the kernel; it is copied into RAM on its first
-//! write (the embedded bytes never change). Programs can also create, write,
-//! truncate, rename and unlink files. An unlinked file stays usable through
-//! descriptors that are still open, as on Linux.
+//! `root.file(path, data)` adds a file whose initial contents are compiled
+//! into the kernel; it is copied into RAM on its first write (the embedded
+//! bytes never change). Programs can also create, write, truncate, rename
+//! and unlink files. An unlinked file stays usable through descriptors that
+//! are still open, as on Linux.
 //!
-//! Directories are entries in the same table (`File::is_dir`). `/` always
-//! exists; `k.file` and creating a file or directory create any missing
-//! parent directories (Linux would say `ENOENT`), so `/tmp/x` works without
-//! a `mkdir /tmp`. A directory opens like a file (read-only); the
+//! Directories are entries in the same table (`File::is_dir`). The root
+//! always exists; `root.file` and creating a file or directory create any
+//! missing parent directories (Linux would say `ENOENT`), so `/tmp/x` works
+//! without a `mkdir /tmp`. A directory opens like a file (read-only); the
 //! descriptor's offset is then the position in its listing
-//! ([`read_dir`](FileSystem::read_dir)). Relative paths are relative to `/`.
+//! ([`read_dir`](Table::read_dir)).
 //!
 //! Shortcuts: memory is never freed (a growing file leaves its old buffer
 //! behind, and an unlinked file's data stays allocated); every file is mode
 //! 0644, every directory 0755, all owned by root; directories can't be
 //! renamed.
 
+use alloc::boxed::Box;
+use alloc::rc::Rc;
+use alloc::vec;
+use alloc::vec::Vec;
+use core::cell::{Cell, RefCell};
+
+use super::{Access, FileSystem, Path, names_directory};
 use crate::mmu;
-use crate::syscall::Errno;
-
-pub const MAX_FILES: usize = 128;
-/// Longest path, after normalization, without the leading `/`.
-pub const MAX_PATH: usize = 255;
-
-/// A normalized path: no leading `/`, no `.` segments or repeated slashes,
-/// `..` resolved. `/data/x.txt` and `data//./x.txt` are both `data/x.txt`.
-#[derive(Clone, Copy)]
-pub struct Path {
-    buf: [u8; MAX_PATH],
-    len: usize,
-}
-
-impl Path {
-    pub fn parse(path: &[u8]) -> Result<Path, Errno> {
-        let mut p = Path { buf: [0; MAX_PATH], len: 0 };
-        for seg in path.split(|&b| b == b'/') {
-            match seg {
-                b"" | b"." => {}
-                b".." => p.len = p.as_bytes().iter().rposition(|&b| b == b'/').unwrap_or(0),
-                _ => {
-                    let sep = if p.len > 0 { 1 } else { 0 };
-                    if p.len + sep + seg.len() > MAX_PATH {
-                        return Err(Errno::ENAMETOOLONG);
-                    }
-                    if sep == 1 {
-                        p.buf[p.len] = b'/';
-                    }
-                    p.buf[p.len + sep..p.len + sep + seg.len()].copy_from_slice(seg);
-                    p.len += sep + seg.len();
-                }
-            }
-        }
-        Ok(p)
-    }
-
-    /// The normalized path without the leading `/` (empty for `/` itself).
-    pub fn as_bytes(&self) -> &[u8] {
-        &self.buf[..self.len]
-    }
-}
-
-/// System locations a Linux program may look in, which exist here only if
-/// the kernel adds files there (`k.file`).
-const SYSTEM_DIRS: [&[u8]; 6] = [b"proc/", b"sys/", b"dev/", b"etc/", b"run/", b"var/"];
-const MAX_MISSING: usize = 8;
-const MISSING_LEN: usize = 64;
-
-/// Missing system paths that lookups asked for, for the exit summary.
-struct Missing {
-    paths: [([u8; MISSING_LEN], usize); MAX_MISSING],
-    count: usize,
-}
-static mut MISSING: Missing = Missing { paths: [([0; MISSING_LEN], 0); MAX_MISSING], count: 0 };
-
-#[allow(static_mut_refs)]
-fn missing() -> &'static mut Missing {
-    // Single core; only the kernel touches it.
-    unsafe { &mut MISSING }
-}
-
-/// Remembers a lookup of a missing path under a system directory (`/proc`,
-/// `/etc`, ...): often a sign the program needs a file the kernel doesn't
-/// provide, even when it handles the `ENOENT` itself.
-fn note_if_system_path(p: &[u8]) {
-    if !SYSTEM_DIRS.iter().any(|d| p.starts_with(d)) {
-        return;
-    }
-    let m = missing();
-    let n = p.len().min(MISSING_LEN);
-    if m.paths[..m.count].iter().any(|(b, len)| &b[..*len] == &p[..n]) || m.count == MAX_MISSING {
-        return;
-    }
-    m.paths[m.count].0[..n].copy_from_slice(&p[..n]);
-    m.paths[m.count].1 = n;
-    m.count += 1;
-}
-
-/// Missing system paths the program looked up (normalized, without the
-/// leading `/`, at most 64 bytes each), in the order first asked for.
-pub fn missing_system_paths() -> impl Iterator<Item = &'static [u8]> {
-    let m = missing();
-    m.paths[..m.count].iter().map(|(b, len)| &b[..*len])
-}
-
-/// True if `path` ends with `/` (or `/.`), i.e. must name a directory:
-/// looking up a file that way fails with `ENOTDIR`, and creating a file that
-/// way fails with `EISDIR`, as on Linux.
-fn names_directory(path: &[u8]) -> bool {
-    path.len() > 1 && (path.ends_with(b"/") || path.ends_with(b"/."))
-}
+use crate::sys::fd::{O_APPEND, OpenFile, S_IFDIR, S_IFREG, Stat, copy_at, seek_to};
+use crate::syscall::{Ctx, Errno};
 
 #[derive(Clone, Copy)]
 enum Data {
@@ -122,7 +37,7 @@ enum Data {
     Ram { addr: usize, len: usize, cap: usize },
 }
 
-/// A file (see the [module docs](self)).
+/// A file or directory (see the [module docs](self)).
 #[derive(Clone, Copy)]
 pub struct File {
     path: Path,
@@ -179,21 +94,9 @@ impl File {
     }
 }
 
-/// How a file descriptor may be used.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Access {
-    pub read: bool,
-    pub write: bool,
-    /// Every write goes to the end of the file (`O_APPEND`).
-    pub append: bool,
-}
-
-impl Access {
-    pub const READ: Access = Access { read: true, write: false, append: false };
-}
-
-pub struct FileSystem {
-    files: [Option<File>; MAX_FILES],
+/// The entries of a [`Ram`] file system.
+pub struct Table {
+    files: Vec<Option<File>>,
     /// Set when an operation failed because of a kernel limit rather than
     /// something the program did; see [`take_limit`](Self::take_limit).
     limit: Option<&'static str>,
@@ -204,31 +107,30 @@ fn now() -> u64 {
     crate::sys::time::BOOT_EPOCH + crate::sys::time::uptime_ns() / 1_000_000_000
 }
 
-impl FileSystem {
-    pub(crate) const fn new() -> Self {
-        let mut files = [None; MAX_FILES];
-        // The root directory, `/` (empty normalized path).
-        files[0] = Some(File {
-            path: Path { buf: [0; MAX_PATH], len: 0 },
+impl Table {
+    fn new() -> Self {
+        // The root directory (empty normalized path).
+        let files = vec![Some(File {
+            path: Path::parse(b"").unwrap(),
             data: Data::Ram { addr: 0, len: 0, cap: 0 },
             linked: true,
             open: 0,
             dir: true,
             mtime: crate::sys::time::BOOT_EPOCH,
-        });
-        FileSystem { files, limit: None }
+        })];
+        Table { files, limit: None }
     }
 
-    pub(crate) fn add_file(&mut self, path: &'static str, data: &'static [u8]) {
+    fn add_file(&mut self, path: &'static str, data: &'static [u8]) {
         assert!(path.starts_with('/'), "file path must be absolute: {path}");
-        let idx = self.create(path.as_bytes()).expect("k.file: path too long, under a file, or too many files");
+        let idx = self.create(path.as_bytes()).expect("Ram::file: path too long or under a file");
         let f = self.file_mut(idx);
         f.data = Data::Embedded(data);
         f.mtime = crate::sys::time::BOOT_EPOCH;
     }
 
-    /// Why the last failed operation failed, if it was a kernel limit (file
-    /// table full, out of RAM). Clears it. Handlers report it as UNSUPPORTED.
+    /// Why the last failed operation failed, if it was a kernel limit (out
+    /// of RAM). Clears it. Handlers report it as UNSUPPORTED.
     pub fn take_limit(&mut self) -> Option<&'static str> {
         self.limit.take()
     }
@@ -247,7 +149,6 @@ impl FileSystem {
     pub fn lookup(&self, path: &[u8]) -> Result<usize, Errno> {
         let p = Path::parse(path)?;
         let Some(found) = self.find(p.as_bytes()) else {
-            note_if_system_path(p.as_bytes());
             // "a.txt/b" is ENOTDIR on Linux when a.txt is a file.
             let parent_is_file = p.as_bytes().iter().enumerate().filter(|&(_, &b)| b == b'/').any(|(i, _)| {
                 self.find(&p.as_bytes()[..i]).is_some_and(|f| !self.file(f).dir)
@@ -297,12 +198,18 @@ impl FileSystem {
     /// Adds an entry at `p` after making sure its parent directories exist.
     fn add_entry(&mut self, p: Path, dir: bool) -> Result<usize, Errno> {
         self.make_parents(&p)?;
-        let Some(slot) = self.files.iter().position(|f| f.is_none()) else {
-            return Err(self.hit_limit("the file table is full (MAX_FILES in purebin/src/fs.rs)"));
-        };
         let data = Data::Ram { addr: 0, len: 0, cap: 0 };
-        self.files[slot] = Some(File { path: p, data, linked: true, open: 0, dir, mtime: now() });
-        Ok(slot)
+        let file = Some(File { path: p, data, linked: true, open: 0, dir, mtime: now() });
+        match self.files.iter().position(|f| f.is_none()) {
+            Some(slot) => {
+                self.files[slot] = file;
+                Ok(slot)
+            }
+            None => {
+                self.files.push(file);
+                Ok(self.files.len() - 1)
+            }
+        }
     }
 
     /// The entry of directory `dir` at listing position `pos`, and the
@@ -320,7 +227,7 @@ impl FileSystem {
             }
             _ => {}
         }
-        (pos - 2..MAX_FILES)
+        (pos - 2..self.files.len())
             .find(|&i| self.files[i].as_ref().is_some_and(|f| f.is_child_of(d)))
             .map(|i| (i, i + 3))
     }
@@ -378,7 +285,7 @@ impl FileSystem {
         Ok(copy_at(f.data(), pos, buf))
     }
 
-    /// The file with index `idx` (from [`lookup`](Self::lookup)).
+    /// The entry with index `idx` (from [`lookup`](Self::lookup)).
     pub fn file(&self, idx: usize) -> &File {
         self.files[idx].as_ref().expect("bad file index")
     }
@@ -504,10 +411,257 @@ impl FileSystem {
     }
 }
 
-/// Copies `data[pos..]` into `buf`; returns the number of bytes copied.
-pub fn copy_at(data: &[u8], pos: usize, buf: &mut [u8]) -> usize {
-    let avail = data.get(pos..).unwrap_or(&[]);
-    let n = avail.len().min(buf.len());
-    buf[..n].copy_from_slice(&avail[..n]);
-    n
+/// A writable in-memory file system (see the [module docs](self)).
+pub struct Ram {
+    table: RefCell<Table>,
+    /// `st_dev` of its files: unique per file system instance.
+    dev: u64,
+}
+
+impl Ram {
+    /// An empty file system (just its root directory). Lives for the rest
+    /// of the run; mount it with [`Files::new`](super::Files::new) or
+    /// [`Files::mount`](super::Files::mount).
+    pub fn new() -> &'static Ram {
+        Box::leak(Box::new(Ram { table: RefCell::new(Table::new()), dev: super::next_dev() }))
+    }
+
+    /// Adds a file at `path` (absolute within this file system, e.g.
+    /// `"/data/words.txt"`), with initial contents `data` compiled into the
+    /// kernel (copied to RAM on its first write). Creates missing parent
+    /// directories.
+    pub fn file(&self, path: &'static str, data: &'static [u8]) -> &Self {
+        self.table.borrow_mut().add_file(path, data);
+        self
+    }
+
+    /// The entries, for custom handlers that need more than [`FileSystem`].
+    pub fn table(&self) -> core::cell::RefMut<'_, Table> {
+        self.table.borrow_mut()
+    }
+
+    fn stat_entry(&self, index: usize, file: &File) -> Stat {
+        // Linux reports directories as 4096 bytes on ext4.
+        let size = if file.is_dir() { 4096 } else { file.len() };
+        let t = file.mtime as i64;
+        Stat {
+            dev: self.dev,
+            ino: index as u64 + 10,
+            mode: if file.is_dir() { S_IFDIR | 0o755 } else { S_IFREG | 0o644 },
+            // 0 once unlinked (still open). Shortcut: directories say 2,
+            // without counting subdirectories.
+            nlink: if file.is_dir() { 2 * file.is_linked() as u32 } else { file.is_linked() as u32 },
+            size: size as i64,
+            blksize: 4096,
+            blocks: size.div_ceil(512) as i64,
+            atime: t,
+            mtime: t,
+            ctime: t,
+            ..Stat::default()
+        }
+    }
+}
+
+impl FileSystem for Ram {
+    fn lookup(&self, path: &[u8]) -> Result<usize, Errno> {
+        self.table.borrow().lookup(path)
+    }
+    fn stat(&self, node: usize) -> Stat {
+        let t = self.table.borrow();
+        self.stat_entry(node, t.file(node))
+    }
+    fn open(&'static self, node: usize, access: Access) -> Result<Rc<dyn OpenFile>, Errno> {
+        Ok(Rc::new(RamFile::open(self, node, access)))
+    }
+    fn contents(&self, node: usize) -> Option<&'static [u8]> {
+        let t = self.table.borrow();
+        let f = t.file(node);
+        (!f.is_dir()).then(|| f.data())
+    }
+    fn create(&self, path: &[u8]) -> Result<usize, Errno> {
+        self.table.borrow_mut().create(path)
+    }
+    fn mkdir(&self, path: &[u8]) -> Result<usize, Errno> {
+        self.table.borrow_mut().mkdir(path)
+    }
+    fn unlink(&self, path: &[u8]) -> Result<(), Errno> {
+        self.table.borrow_mut().unlink(path)
+    }
+    fn rmdir(&self, path: &[u8]) -> Result<(), Errno> {
+        self.table.borrow_mut().rmdir(path)
+    }
+    /// Renaming a directory is UNSUPPORTED.
+    fn rename(&self, ctx: &mut Ctx, from: &[u8], to: &[u8]) -> Result<(), Errno> {
+        let mut t = self.table.borrow_mut();
+        if let Ok(f) = t.lookup(from)
+            && t.file(f).is_dir()
+        {
+            return Err(ctx.unsupported(Errno::EINVAL, format_args!("renaming a directory")));
+        }
+        t.rename(from, to)
+    }
+    fn truncate(&self, node: usize, len: usize) -> Result<(), Errno> {
+        self.table.borrow_mut().truncate(node, len)
+    }
+    fn take_limit(&self) -> Option<&'static str> {
+        self.table.borrow_mut().take_limit()
+    }
+}
+
+/// An open file or directory of a [`Ram`]: the entry, the offset (for a
+/// directory: the position in its listing) and the access mode. The entry
+/// stays alive while open, even after an unlink.
+pub struct RamFile {
+    fs: &'static Ram,
+    file: usize,
+    pos: Cell<usize>,
+    access: Cell<Access>,
+}
+
+impl RamFile {
+    fn open(fs: &'static Ram, file: usize, access: Access) -> RamFile {
+        fs.table.borrow_mut().open_ref(file);
+        RamFile { fs, file, pos: Cell::new(0), access: Cell::new(access) }
+    }
+
+    fn table(&self) -> core::cell::RefMut<'_, Table> {
+        self.fs.table.borrow_mut()
+    }
+
+    /// A write failed: report kernel limits (out of RAM) as UNSUPPORTED.
+    fn limit_error(&self, ctx: &mut Ctx, e: Errno) -> Errno {
+        let why = self.fs.take_limit();
+        match why {
+            Some(why) => ctx.unsupported(e, format_args!("{why}")),
+            None => e,
+        }
+    }
+}
+
+impl Drop for RamFile {
+    fn drop(&mut self) {
+        self.table().close_ref(self.file);
+    }
+}
+
+impl OpenFile for RamFile {
+    fn read(&self, _ctx: &mut Ctx, buf: &mut [u8]) -> Result<usize, Errno> {
+        if !self.access.get().read {
+            return Err(Errno::EBADF);
+        }
+        let n = self.table().read_at(self.file, self.pos.get(), buf)?;
+        self.pos.set(self.pos.get() + n);
+        Ok(n)
+    }
+
+    fn write(&self, ctx: &mut Ctx, buf: &[u8]) -> Result<usize, Errno> {
+        let access = self.access.get();
+        if !access.write {
+            return Err(Errno::EBADF);
+        }
+        let mut t = self.table();
+        let at = if access.append { t.file(self.file).len() } else { self.pos.get() };
+        let r = t.write_at(self.file, at, buf);
+        drop(t);
+        r.map_err(|e| self.limit_error(ctx, e))?;
+        self.pos.set(at + buf.len());
+        Ok(buf.len())
+    }
+
+    fn read_at(&self, buf: &mut [u8], off: usize) -> Result<usize, Errno> {
+        if !self.access.get().read {
+            return Err(Errno::EBADF);
+        }
+        self.table().read_at(self.file, off, buf)
+    }
+
+    fn write_at(&self, ctx: &mut Ctx, buf: &[u8], off: usize) -> Result<usize, Errno> {
+        let access = self.access.get();
+        if !access.write {
+            return Err(Errno::EBADF);
+        }
+        let mut t = self.table();
+        // Linux appends even with an offset on an O_APPEND descriptor.
+        let at = if access.append { t.file(self.file).len() } else { off };
+        let r = t.write_at(self.file, at, buf);
+        drop(t);
+        r.map_err(|e| self.limit_error(ctx, e))?;
+        Ok(buf.len())
+    }
+
+    fn seek(&self, off: i64, whence: u32) -> Result<u64, Errno> {
+        let len = self.table().file(self.file).len();
+        let new = seek_to(self.pos.get(), len, off, whence)?;
+        self.pos.set(new);
+        Ok(new as u64)
+    }
+
+    fn stat(&self) -> Stat {
+        self.fs.stat(self.file)
+    }
+
+    fn status_flags(&self) -> u32 {
+        let a = self.access.get();
+        let mode = match (a.read, a.write) {
+            (true, false) => 0,
+            (false, true) => 1,
+            _ => 2,
+        };
+        mode | if a.append { O_APPEND } else { 0 }
+    }
+
+    fn set_append(&self, append: bool) {
+        self.access.set(Access { append, ..self.access.get() });
+    }
+
+    fn truncate(&self, ctx: &mut Ctx, len: usize) -> Result<(), Errno> {
+        if !self.access.get().write {
+            return Err(Errno::EINVAL);
+        }
+        let r = self.table().truncate(self.file, len);
+        r.map_err(|e| self.limit_error(ctx, e))
+    }
+
+    /// Records start with `.` and `..`, then entries in creation order.
+    fn getdents(&self, _ctx: &mut Ctx, out: &mut [u8]) -> Result<usize, Errno> {
+        const DT_DIR: u8 = 4;
+        const DT_REG: u8 = 8;
+        let fs = self.table();
+        let dir = self.file;
+        if !fs.file(dir).is_dir() {
+            return Err(Errno::ENOTDIR);
+        }
+        let (mut pos, mut n) = (self.pos.get(), 0);
+        while let Some((entry, next)) = fs.read_dir(dir, pos) {
+            let f = fs.file(entry);
+            let name: &[u8] = match pos {
+                0 => b".",
+                1 => b"..",
+                _ => f.name(),
+            };
+            // ino, off, reclen, type, name, NUL; padded to 8 bytes.
+            let reclen = (8 + 8 + 2 + 1 + name.len() + 1).next_multiple_of(8);
+            if n + reclen > out.len() {
+                break;
+            }
+            let rec = &mut out[n..n + reclen];
+            rec.fill(0);
+            rec[0..8].copy_from_slice(&(entry as u64 + 10).to_le_bytes()); // as stat's ino
+            rec[8..16].copy_from_slice(&(next as u64).to_le_bytes());
+            rec[16..18].copy_from_slice(&(reclen as u16).to_le_bytes());
+            rec[18] = if f.is_dir() { DT_DIR } else { DT_REG };
+            rec[19..19 + name.len()].copy_from_slice(name);
+            n += reclen;
+            pos = next;
+        }
+        if n == 0 && fs.read_dir(dir, pos).is_some() {
+            return Err(Errno::EINVAL); // buffer too small for the next record
+        }
+        self.pos.set(pos);
+        Ok(n)
+    }
+
+    fn path(&self) -> Option<Vec<u8>> {
+        Some(self.fs.table.borrow().file(self.file).path().to_vec())
+    }
 }

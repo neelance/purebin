@@ -147,8 +147,8 @@ fn load(elf: &'static [u8], bias: usize, what: &str) -> Loaded {
 
 /// Loads `elf` into user memory, builds the stack, and jumps to the entry
 /// point. A dynamically linked program names its dynamic loader in
-/// `PT_INTERP`; that file must be in the file system (`k.file`), and the
-/// kernel loads it too and starts there, as Linux does.
+/// `PT_INTERP`; a subsystem must provide that file (`sys::fs::Files` does),
+/// and the kernel loads it too and starts there, as Linux does.
 pub(crate) fn start(elf: &'static [u8], argv: &[&str], envp: &[&str], stack_size: usize) -> ! {
     let bias = match elf.get(16..18).map(|b| u16::from_le_bytes([b[0], b[1]])) {
         Some(2) => 0,        // ET_EXEC
@@ -165,12 +165,13 @@ pub(crate) fn start(elf: &'static [u8], argv: &[&str], envp: &[&str], stack_size
     let (start_pc, interp_base) = match program.interp {
         None => (entry, 0),
         Some(path) => {
-            let fs = &crate::kernel::get().fs;
             let name = core::str::from_utf8(path).unwrap_or("?");
-            let Ok(idx) = fs.lookup(path) else {
-                panic!("program is dynamically linked: add its dynamic loader with k.file(\"{name}\", ...) (and the shared libraries it needs)");
+            let Some(ld) = crate::kernel::subsystems().find_map(|s| s.file(path)) else {
+                panic!(
+                    "program is dynamically linked: it needs a file system (sys::fs::Files) with its \
+                     dynamic loader at {name} (and the shared libraries it needs)"
+                );
             };
-            let ld = fs.file(idx).data();
             assert!(ld.len() >= 18 && u16_at(ld, 16) == 3, "dynamic loader {name} is not a shared object (ET_DYN)");
             let loaded = load(ld, INTERP_BASE, name);
             add_module(path, INTERP_BASE, INTERP_BASE, loaded.end);

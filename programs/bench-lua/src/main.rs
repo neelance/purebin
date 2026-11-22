@@ -11,10 +11,12 @@ purebin::entry!(setup);
 fn setup(k: &mut Kernel) {
     k.program(include_bytes!("../bin/lua"), &["lua", "/bench.lua"]);
 
-    // File descriptors (stdin, stdout, stderr, open files) and files by path.
+    // Files (a writable file system in RAM at /), file descriptors (stdin,
+    // stdout, stderr, open files) and the path syscalls over them.
+    let root = sys::fs::Ram::new();
     let fds = sys::fd::Fds::new();
-    let files = sys::fs::Files::new(fds);
-    k.file("/bench.lua", include_bytes!("../files/bench.lua"));
+    let files = sys::fs::Files::new(fds, root);
+    root.file("/bench.lua", include_bytes!("../files/bench.lua"));
 
     k.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
     k.syscall(nr::SCHED_GETAFFINITY, sys::process::sched_getaffinity_one_cpu);

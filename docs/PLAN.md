@@ -73,7 +73,8 @@ Target shape of a program kernel:
 #[purebin::main]
 fn setup(k: &mut Kernel) {
     k.program(include_bytes!("../bin/hello"), &["hello"]);
-    k.file("/data.txt", include_bytes!("../data.txt"));
+    let root = sys::fs::Ram::new();
+    root.file("/data.txt", include_bytes!("../data.txt"));
     k.syscall(nr::WRITE, sys::console::write);      // ready-made
     k.syscall(nr::MUNMAP, sys::ignore);             // shortcut, visible here
     // Shortcut: this program only asks for the terminal size.
@@ -131,7 +132,7 @@ fn setup(k: &mut Kernel) {
   (expected output from macOS running the same C program) and
   `programs/sqlite3-rw` (SQLite creating a database with a rollback journal;
   expected output from the Mac's sqlite3).
-- `k.export(path)`: at exit the kernel announces where each file is in
+- `files.export(path)` (was `k.export`): at exit the kernel announces where each file is in
   memory and xtask copies it out over QMP (`pmemsave`); `xtask test`
   compares them with `programs/<name>/expected_files/`. (A first version
   sent the bytes over the UART: 8 MiB took 7 s emulated, 22 s with HVF;
@@ -206,3 +207,7 @@ fn setup(k: &mut Kernel) {
   Step 3 done: file descriptors are a subsystem (`sys::fd::Fds`, with
   `dup`), files by path and eventfd/epoll are bound to it (`sys::fs::Files`,
   `sys::poll::Poll`), and programs that only print use `sys::console`.
+  Step 4 done: mounts (`files.mount`), the file table is `sys::fs::Ram`,
+  `Kernel` has none any more (`root.file`/`files.export` replace
+  `k.file`/`k.export`); `programs/mounts` checks mount behavior against
+  Linux.

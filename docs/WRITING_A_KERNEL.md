@@ -76,10 +76,11 @@ everything that isn't a trace line.
 ### Checking files the program writes
 
 Files live in the guest's RAM, so the host can't see them, unless the kernel
-exports them. Add one line per file to `setup`:
+exports them. Add one line per file to `setup` (`files` is the
+`sys::fs::Files` instance, see "Subsystems"):
 
 ```rust
-k.export("/out/report.txt");
+files.export("/out/report.txt");
 ```
 
 At exit the kernel tells the host where each exported file is in memory (as
@@ -93,7 +94,7 @@ second, emulated or with `--accel`.
 - `cargo xtask test` compares every file in `programs/<name>/expected_files/`
   with the export at the same path (`expected_files/out/report.txt` ↔
   `/out/report.txt`), byte for byte, and fails on a difference, a missing
-  `k.export`, or a file the program didn't create.
+  `files.export`, or a file the program didn't create.
 - A kernel with exports doesn't power off by itself: it waits for xtask to
   copy the files and quit QEMU. Run it through `cargo xtask`, not plain QEMU.
 
@@ -110,7 +111,7 @@ depends on.
 [kernel]   munmap                 24  sys::ignore (does nothing: memory is never freed or reused)
 [kernel]   ...
 [kernel]   registered but never called: lseek write readv
-[kernel]   system files looked up but not provided (add with k.file if needed): /etc/passwd
+[kernel]   system files looked up but not provided (add them to a file system if needed): /etc/passwd
 ```
 
 Each line shows the handler's shortcut note and, if any calls failed, how
@@ -120,7 +121,7 @@ this run doesn't need, and to find a kernel limitation behind an error
 message (see above). "Never called" doesn't mean "never needed": error
 paths or other inputs may use them. The system-files line lists missing
 paths under `/proc`, `/sys`, `/dev`, `/etc`, `/run` and `/var` (up to 8);
-provide one with `k.file` if the program needs its contents.
+provide one with `root.file` if the program needs its contents.
 
 ## The setup function
 
@@ -130,12 +131,13 @@ purebin::entry!(setup);
 fn setup(k: &mut Kernel) {
     k.program(include_bytes!("../bin/hello"), &["hello"]); // ELF and argv
     k.env(&["HOME=/"]);                                     // optional
-    k.file("/data/in.txt", include_bytes!("../files/in.txt")); // optional
 
     // Subsystems, only if the program needs them (see "Subsystems" below).
+    let root = sys::fs::Ram::new();                         // a file system in RAM
+    root.file("/data/in.txt", include_bytes!("../files/in.txt"));
     let fds = sys::fd::Fds::new();                          // stdin, stdout, stderr
     fds.stdin(include_bytes!("../files/input.txt"));        // optional (or b"...")
-    let files = sys::fs::Files::new(fds);                   // files by path
+    let files = sys::fs::Files::new(fds, root);             // paths; root at /
 
     k.syscall(nr::OPENAT, files.openat());                  // ready-made, bound
     k.syscall(nr::READ, fds.read());
@@ -183,7 +185,8 @@ purebin::handler! {
   an fd), `fds.install(file, cloexec)`, `fds.remove(fd)`. Your own kind of
   descriptor (a fake device, a generated `/proc` file) is a type that
   implements `sys::fd::OpenFile` (every method has a Linux-like default).
-  `ctx.fs()` is the in-memory file table (`lookup(path)`, `file(idx)`).
+  Custom path handlers capture `files` (`files.lookup(path)` gives the
+  file system and node).
   `ctx.process()` has the load address, program break and mmap cursor.
 - `k.permissive()` makes every missing syscall return `-ENOSYS` (logged)
   instead of stopping. Useful to see how far a program gets; don't ship it.
@@ -197,7 +200,7 @@ instance's methods return the handlers. Dependencies are passed explicitly.
 | Instance | Created with | Handlers | Uses |
 |---|---|---|---|
 | file descriptors | `let fds = sys::fd::Fds::new();` | `fds.read()`, `write`, `readv`, `writev`, `pread64`, `pwrite64`, `lseek`, `close`, `dup`, `dup3`, `fcntl`, `fstat`, `ftruncate`, `getdents64`, `fsync`, `mmap` (files too) | — |
-| files by path | `let files = sys::fs::Files::new(fds);` | `files.openat()`, `newfstatat`, `faccessat`, `mkdirat`, `unlinkat`, `renameat`, `truncate`, `fchownat_fchmodat_ignore` | `fds` |
+| files by path | `let files = sys::fs::Files::new(fds, root);` (`root`: e.g. `sys::fs::Ram::new()`) | `files.openat()`, `newfstatat`, `faccessat`, `mkdirat`, `unlinkat`, `renameat`, `truncate`, `fchownat_fchmodat_ignore` | `fds` |
 | eventfd, epoll | `let poll = sys::poll::Poll::new(fds);` | `poll.eventfd2()`, `epoll_create1`, `epoll_ctl`, `epoll_pwait` | `fds` |
 
 - A kernel only contains the subsystems it creates (the linker drops the
@@ -360,12 +363,15 @@ A binary with a `PT_INTERP` (`file` says "dynamically linked, interpreter
 /lib/ld-linux-aarch64.so.1") runs like on Linux: the kernel loads the
 program and the dynamic loader it names, and starts in the loader, which
 opens and maps the shared libraries itself (`openat`, `read`, `mmap` of the
-file). So the loader and every library are just files, added with `k.file`
+file). So the loader and every library are just files in the file system,
 at the paths a real system has them:
 
 ```rust
-k.file("/lib/ld-linux-aarch64.so.1", include_bytes!("../bin/lib/ld-linux-aarch64.so.1"));
-k.file("/lib64/libc.so.6", include_bytes!("../bin/lib/libc.so.6"));
+let root = sys::fs::Ram::new();
+root.file("/lib/ld-linux-aarch64.so.1", include_bytes!("../bin/lib/ld-linux-aarch64.so.1"));
+root.file("/lib64/libc.so.6", include_bytes!("../bin/lib/libc.so.6"));
+let fds = sys::fd::Fds::new();
+let files = sys::fs::Files::new(fds, root); // also how the kernel finds the loader
 ```
 
 - `xtask new` writes these lines (commented out) for the loader and the
@@ -401,22 +407,25 @@ k.file("/lib64/libc.so.6", include_bytes!("../bin/lib/libc.so.6"));
   fixed, so runs are reproducible.
 - `ctx.process()` has the load bias, entry, end of the image (the initial
   program break) and the stack bottom.
-- Files live in kernel RAM. `k.file(path, data)` adds one with initial
-  contents (copied to RAM on its first write); programs can create, write,
-  truncate, rename and unlink files, and create, list (`getdents64`) and
-  remove directories. Parent directories are created on demand: `k.file`,
-  creating a file and `mkdir` make any that are missing (`/tmp/x` works
-  without a `mkdir /tmp`; Linux would say `ENOENT`), so the directories of
-  your `k.file` paths exist and list their files. `/` always exists, and
-  relative paths resolve against it. Listings are in creation order (Linux:
-  hash order) and start with `.` and `..`. Shortcuts: memory is never
+- Files: `sys::fs::Ram` is a file system in kernel RAM. `root.file(path,
+  data)` adds a file with initial contents (copied to RAM on its first
+  write); programs can create, write, truncate, rename and unlink files,
+  and create, list (`getdents64`) and remove directories. Parent
+  directories are created on demand: `root.file`, creating a file and
+  `mkdir` make any that are missing (`/tmp/x` works without a `mkdir /tmp`;
+  Linux would say `ENOENT`), so the directories of your `root.file` paths
+  exist and list their files. `/` always exists, and relative paths
+  resolve against it. Listings are in creation order (Linux: hash order)
+  and start with `.` and `..`. More file systems can be mounted:
+  `files.mount("/mnt", sys::fs::Ram::new())` (renames across mounts are
+  `EXDEV`, as on Linux; see `programs/mounts`). Shortcuts: memory is never
   freed, every file is 0644 and every directory 0755, all root's,
-  directories can't be renamed (UNSUPPORTED), and files and directories
-  together share the 128-entry table and 128 MiB of RAM (running out gives
-  `ENOSPC` with an UNSUPPORTED line). `fds.stdin(data)` is what fd 0 reads.
+  directories can't be renamed (UNSUPPORTED), and file contents share the
+  128 MiB of RAM (running out gives `ENOSPC` with an UNSUPPORTED line).
+  `fds.stdin(data)` is what fd 0 reads.
   For custom behavior (e.g. a fake `/proc` file), write an `OpenFile` and
   a custom `openat` that installs it (see "The setup function").
-- Files the program writes stay in guest RAM; `k.export(path)` copies one
+- Files the program writes stay in guest RAM; `files.export(path)` copies one
   to the host at exit (see "Checking files the program writes").
 - Time: the wall clock is 2026-01-01 00:00:00 UTC plus uptime
   (`sys::time::clock_gettime`), so a program that prints the date or time to
@@ -504,17 +513,22 @@ Enough to change the library itself, e.g. to add a kernel feature:
   faults in demand-zero pages).
 - **Descriptors:** `sys/fd.rs`: `Fds` is a table of `Rc<dyn OpenFile>`
   (plus close-on-exec); stdio is there, eventfd/epoll in `sys/poll.rs`,
-  in-memory files in `sys/fs.rs` (`RamFile`). Subsystem instances live
+  in-memory files in `sys/fs/ram.rs` (`RamFile`). Subsystem instances live
   for the whole run (`Box::leak`); bound handlers are closures capturing
   them, stored inline by `k.syscall` (at most 16 bytes, no heap).
-- **Files:** `fs.rs` has one table of entries (files and directories, each
+- **Files:** `sys/fs.rs`: `Files` is the mount table; it normalizes a
+  path, picks the file system mounted at its longest prefix, and applies
+  what is the same everywhere (trailing slashes, `EXDEV`, the
+  missing-system-files notes). A file system implements `FileSystem`
+  (lookup, stat, open, and create/remove/rename if writable). The core
+  knows subsystems only through `kernel::Subsystem` (the loader's
+  `PT_INTERP` file, summary lines, exports at exit). `sys/fs/ram.rs`: `Ram` has one table of entries (files and directories, each
   with its normalized path, no leading `/`; slot 0 is `/`). There is no
   tree: a directory's entries are the table slots whose path's parent is
   the directory's path, and `lookup` compares whole paths. An open file is
   a `RamFile` (entry index, offset, access); for a directory the offset is
-  the listing position (`FileSystem::read_dir`). `sys/fs.rs` turns path
-  syscalls into these calls.
-- **State:** the `Kernel` built by `setup` (handlers, files, process info)
+  the listing position (`Table::read_dir`).
+- **State:** the `Kernel` built by `setup` (handlers, process info)
   plus the subsystem instances it creates and a few module statics (thread
   table, demand-zero regions). Single core and no interrupts, so nothing runs concurrently.
 - **Kernel heap:** library and handler code may use `alloc` (`Box`, `Rc`,

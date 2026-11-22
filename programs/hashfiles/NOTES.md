@@ -7,7 +7,7 @@ exits with 1 because the last one doesn't exist.
 ## Shortcuts taken
 
 - **Files:** `/data/hello.txt` and `/data/blob.bin` are in-memory
-  files (`k.file`); `/data/missing.bin` is simply not registered, so
+  files (`root.file`); `/data/missing.bin` is simply not registered, so
   `openat` returns `ENOENT` and std prints "No such file or directory (os error 2)".
 - **`fcntl`:** `fds.fcntl()` — musl's `open` calls
   `fcntl(fd, F_SETFD, FD_CLOEXEC)` after the `O_CLOEXEC` open std does. The

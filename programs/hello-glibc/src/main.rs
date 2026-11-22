@@ -13,17 +13,19 @@ purebin::entry!(setup);
 fn setup(k: &mut Kernel) {
     k.program(include_bytes!("../bin/hello-glibc"), &["./hello-glibc", "one", "two words"]);
 
-    // File descriptors (stdin, stdout, stderr, open files) and files by path.
+    // Files (a writable file system in RAM at /), file descriptors (stdin,
+    // stdout, stderr, open files) and the path syscalls over them.
+    let root = sys::fs::Ram::new();
     let fds = sys::fd::Fds::new();
-    let files = sys::fs::Files::new(fds);
+    let files = sys::fs::Files::new(fds, root);
     k.env(&["GREETING=hi there"]);
 
     // glibc's dynamic loader and the libraries the program needs, where
     // Fedora keeps them (the loader's default search path is /lib64).
-    k.file("/lib/ld-linux-aarch64.so.1", include_bytes!("../bin/lib/ld-linux-aarch64.so.1"));
-    k.file("/lib64/libc.so.6", include_bytes!("../bin/lib/libc.so.6"));
-    k.file("/lib64/libm.so.6", include_bytes!("../bin/lib/libm.so.6"));
-    k.file("/lib64/libdl.so.2", include_bytes!("../bin/lib/libdl.so.2"));
+    root.file("/lib/ld-linux-aarch64.so.1", include_bytes!("../bin/lib/ld-linux-aarch64.so.1"));
+    root.file("/lib64/libc.so.6", include_bytes!("../bin/lib/libc.so.6"));
+    root.file("/lib64/libm.so.6", include_bytes!("../bin/lib/libm.so.6"));
+    root.file("/lib64/libdl.so.2", include_bytes!("../bin/lib/libdl.so.2"));
 
     // The dynamic loader: open, read and map each library.
     k.syscall(nr::BRK, sys::mem::brk);

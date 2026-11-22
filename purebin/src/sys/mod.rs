@@ -73,7 +73,7 @@ macro_rules! b {
 }
 
 const FDS: &str = "let fds = sys::fd::Fds::new();";
-const FILES: &str = "let files = sys::fs::Files::new(fds);";
+const FILES: &str = "let files = sys::fs::Files::new(fds, root);  // root: sys::fs::Ram::new()";
 const POLL: &str = "let poll = sys::poll::Poll::new(fds);";
 
 /// Every ready-made handler, with its shortcut. This is the list to read when
@@ -104,7 +104,6 @@ pub const ALL: &[Ready] = &[
     b!(nr::FDATASYNC, fds.fsync(), fd::Fds, FDS, "nothing to flush (files are in RAM)"),
     b!(nr::FCHOWN, fds.fchown_fchmod_ignore(), fd::Fds, FDS, "does nothing (all files root's, 0644)"),
     b!(nr::FCHMOD, fds.fchown_fchmod_ignore(), fd::Fds, FDS, "does nothing (all files root's, 0644)"),
-    b!(nr::MMAP, fds.mmap(), fd::Fds, FDS, "anonymous memory and files (copied in, private); address hints ignored"),
     // Files by path (in-memory files and directories).
     b!(nr::OPENAT, files.openat(), fs::Files, FILES, "read/write, O_CREAT/O_EXCL/O_TRUNC/O_APPEND; directories read-only; O_CREAT makes missing parent dirs"),
     b!(nr::NEWFSTATAT, files.newfstatat(), fs::Files, FILES, "files 0644, directories 0755, owned by root; AT_EMPTY_PATH works"),
@@ -121,6 +120,7 @@ pub const ALL: &[Ready] = &[
     // Memory (demand-zero, never freed).
     r!(nr::BRK, mem::brk, "grows up to 64 MiB past the image; shrinking zeroes the released pages"),
     r!(nr::MMAP, mem::mmap, "anonymous only (files: fds.mmap()); address hints ignored; MAP_FIXED_NOREPLACE → EEXIST if in use"),
+    b!(nr::MMAP, fds.mmap(), fd::Fds, FDS, "anonymous memory and files (copied in, private); address hints ignored"),
     r!(nr::MREMAP, mem::mremap_copy, "grow = new region + copy (old one kept); shrink = same address"),
     r!(nr::MUNMAP, ignore, "does nothing: memory is never freed or reused"),
     r!(nr::MPROTECT, ignore, "does nothing: all pages stay read/write/execute"),

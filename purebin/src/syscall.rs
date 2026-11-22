@@ -168,10 +168,6 @@ impl Ctx<'_> {
         &mut kernel::get().process
     }
 
-    /// The in-memory file table (behind [`sys::fs`](crate::sys::fs)).
-    pub fn fs(&mut self) -> &mut crate::fs::FileSystem {
-        &mut kernel::get().fs
-    }
 }
 
 pub(crate) fn dispatch(frame: &mut TrapFrame) {
@@ -297,12 +293,8 @@ pub(crate) fn print_summary() {
     if !unused.as_str().is_empty() {
         klog!("  registered but never called:{}", unused.as_str());
     }
-    let mut missing = Line::new();
-    for p in crate::fs::missing_system_paths() {
-        let _ = write!(missing, " /{}", core::str::from_utf8(p).unwrap_or("?"));
-    }
-    if !missing.as_str().is_empty() {
-        klog!("  system files looked up but not provided (add with k.file if needed):{}", missing.as_str());
+    for s in kernel::subsystems() {
+        s.summary();
     }
 }
 
