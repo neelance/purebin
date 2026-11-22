@@ -61,8 +61,8 @@ fn setup(k: &mut Kernel) {
 - One process, one address space. No `fork`. Threads (`clone`) are
   scheduled cooperatively on the one CPU: switches only at blocking
   syscalls, no timer interrupts.
-- ELF segments and `brk` are mapped up front; anonymous `mmap` is
-  demand-zero (bump-allocated address space, a page per first touch).
+- ELF segments are mapped up front; the stack, `brk` and anonymous `mmap`
+  are demand-zero (reserved address space, a page per first touch).
 - Files are byte arrays compiled into the kernel, read-only by default.
 - Signals accepted and ignored. Time from the hardware counter.
 - Strict by default: unknown syscall halts with a report. Permissive mode
@@ -146,4 +146,9 @@ fn setup(k: &mut Kernel) {
   negative `pread`/`pwrite` offsets, `EBADF` before `EFAULT`, `F_SETFL
   O_APPEND`, `pwrite` on `O_APPEND`, trailing-slash and long-path errors,
   `st_nlink` after unlink. `programs/edgecases` checks each one; its
-  expected output comes from a real Linux kernel (arm64, in a VM).
+  expected output comes from a real Linux kernel (arm64, in a VM). The
+  design ideas from that comparison we didn't adopt are in `docs/IDEAS.md`.
+- The stack (now 8 MiB) and the program break are demand-zero like `mmap`.
+  Each ready-made handler's shortcut is a one-line note in `sys::ALL`,
+  shown in stop reports and the syscall summary; the guide's handler table
+  is gone in favor of that list.

@@ -223,9 +223,14 @@ pub(crate) fn print_summary() {
             continue;
         }
         let name = nr::name(nr).unwrap_or("?");
+        let mut handler = Line::new();
+        let _ = write!(handler, "{}", reg.name);
+        if let Some(note) = crate::sys::note_for(nr, reg.name) {
+            let _ = write!(handler, " ({note})");
+        }
         match k.unsupported[nr] {
-            0 => klog!("  {name:<18} {calls:>6}  {}", reg.name),
-            u => klog!("  {name:<18} {calls:>6}  {}  ({u} UNSUPPORTED)", reg.name),
+            0 => klog!("  {name:<18} {calls:>6}  {}", handler.as_str()),
+            u => klog!("  {name:<18} {calls:>6}  {}  ({u} UNSUPPORTED)", handler.as_str()),
         }
     }
     let mut unused = Line::new();
@@ -243,7 +248,12 @@ fn stop(nr: usize, call: &Line, pc: u64, lr: u64) -> ! {
     klog!("STOP: unimplemented syscall {}", call.as_str());
     klog!("  at pc {pc:#x}, lr(x30) {lr:#x}");
     match (nr::name(nr), crate::sys::find(nr)) {
-        (Some(name), Some(path)) => klog!("  ready-made handler: k.syscall(nr::{}, {path});", Upper(name)),
+        (Some(name), Some(ready)) => {
+            klog!("  ready-made handler: k.syscall(nr::{}, {});", Upper(name), ready.path);
+            if !ready.note.is_empty() {
+                klog!("    ({})", ready.note);
+            }
+        }
         (Some(name), None) => {
             klog!("  no ready-made handler; write one: k.syscall(nr::{}, |ctx, args| ...);", Upper(name))
         }

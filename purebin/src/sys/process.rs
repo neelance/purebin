@@ -80,9 +80,11 @@ pub type Rlimit = [u64; 2];
 handler! {
     /// `prlimit64(pid, resource, new, old)` for the calling process: limits
     /// read back as unlimited, except `RLIMIT_NOFILE` = the fd table size
-    /// (soft = hard, so nothing tries to raise it). Shortcut: setting a
+    /// (soft = hard, so nothing tries to raise it) and `RLIMIT_STACK`, whose
+    /// soft limit is the stack size (`k.stack_size`). Shortcut: setting a
     /// limit does nothing (nothing enforces limits anyway).
     pub fn prlimit64(ctx, pid: i32, resource: u32, _new: UserPtr<Rlimit>, old: UserPtr<Rlimit>) -> SysResult {
+        const RLIMIT_STACK: u32 = 3;
         const RLIMIT_NOFILE: u32 = 7;
         const RLIM_INFINITY: u64 = u64::MAX;
         if pid != 0 && pid as u64 != PID {
@@ -93,7 +95,13 @@ handler! {
         }
         if !old.is_null() {
             let n = crate::fs::MAX_FDS as u64;
-            old.write(ctx, if resource == RLIMIT_NOFILE { [n, n] } else { [RLIM_INFINITY; 2] })?;
+            let stack = (crate::process::STACK_TOP - ctx.process().stack_bottom) as u64;
+            let limit = match resource {
+                RLIMIT_NOFILE => [n, n],
+                RLIMIT_STACK => [stack, RLIM_INFINITY],
+                _ => [RLIM_INFINITY; 2],
+            };
+            old.write(ctx, limit)?;
         }
         Ok(0)
     }

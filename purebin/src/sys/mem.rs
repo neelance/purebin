@@ -1,10 +1,13 @@
 //! Memory: program break and anonymous mappings.
 //!
 //! Shortcuts:
-//! - Anonymous mappings are demand-zero (mapped on first touch); the
-//!   program break is mapped eagerly. Memory is never freed: a shrinking `brk` keeps its
-//!   pages (zeroed, as Linux would give fresh ones when it grows again), and
-//!   `munmap` can be [`sys::ignore`](crate::sys::ignore)d. Fine for
+//! - All program memory except the loaded image is demand-zero: anonymous
+//!   mappings, the program break and the stack get a page of RAM when it is
+//!   first touched. Running out of RAM then shows up as a fault report at
+//!   that access, not as `ENOMEM` from the call (Linux overcommits similarly).
+//! - Memory is never freed: a shrinking `brk` keeps its pages (zeroed, as
+//!   Linux would give fresh ones when it grows again), and `munmap` can be
+//!   [`sys::ignore`](crate::sys::ignore)d. Fine for
 //!   programs that don't churn through more than the 128 MiB of RAM.
 //! - All pages are read/write/execute, so `mprotect` can be ignored too.
 //! - No file mappings (yet): `mmap` with a file descriptor fails with `ENODEV`.
@@ -48,26 +51,24 @@ fn reserve(len: usize) -> Result<(), Errno> {
 
 handler! {
     /// `brk(addr)`: returns the new break, or the current one if `addr` is 0
-    /// or not allowed.
+    /// or not allowed. The break may grow up to [`BRK_MAX`] past the image;
+    /// that whole range is demand-zero memory from the start.
     pub fn brk(ctx, addr: usize) -> SysResult {
         let p = ctx.process();
         let (start, current) = (p.image_end, p.brk);
         if addr < start || addr > start + BRK_MAX {
             return Ok(current as u64);
         }
-        if addr > current {
-            let grow_from = align_up(current, PAGE_SIZE);
-            if reserve(addr.saturating_sub(grow_from)).is_err() {
-                return Ok(current as u64);
-            }
-            mmu::map_user_range(grow_from, addr);
-        } else {
+        if addr < current {
             // Shrinking: Linux unmaps the whole pages past the new break, so
             // growing again gives zeroed pages. We keep the pages (memory is
-            // never freed) but zero them.
-            let (from, to) = (align_up(addr, PAGE_SIZE), align_up(current, PAGE_SIZE));
-            if from < to {
-                unsafe { core::ptr::write_bytes(from as *mut u8, 0, to - from) };
+            // never freed) but zero the ones that were touched.
+            let mut page = align_up(addr, PAGE_SIZE);
+            while page < current {
+                if mmu::is_user_mapped(page) {
+                    unsafe { core::ptr::write_bytes(page as *mut u8, 0, PAGE_SIZE) };
+                }
+                page += PAGE_SIZE;
             }
         }
         ctx.process().brk = addr;

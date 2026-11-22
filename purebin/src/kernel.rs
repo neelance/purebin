@@ -36,7 +36,7 @@ impl Kernel {
             calls: [0; nr::MAX + 1],
             unsupported: [0; nr::MAX + 1],
             permissive: false,
-            stack_size: 1 << 20,
+            stack_size: 8 << 20,
             exports: [None; MAX_EXPORTS],
             process: ProcessInfo { load_bias: 0, entry: 0, image_end: 0, stack_bottom: 0, brk: 0, mmap_next: 0 },
             fs: FileSystem::new(),
@@ -101,7 +101,8 @@ impl Kernel {
         self
     }
 
-    /// Size of the program's stack, mapped up front. Default: 1 MiB.
+    /// Size of the program's stack. Default: 8 MiB, like Linux's usual
+    /// `ulimit -s`. Demand-zero, so only the pages the program touches use RAM.
     pub fn stack_size(&mut self, bytes: usize) -> &mut Self {
         self.stack_size = bytes;
         self

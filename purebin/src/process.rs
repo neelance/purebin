@@ -127,8 +127,11 @@ pub(crate) fn start(elf: &[u8], argv: &[&str], envp: &[&str], stack_size: usize)
     }
     let phdr_addr = phdr_addr.expect("program headers are not inside any loaded segment");
 
+    // Demand-zero: pages get RAM when first touched, so a large stack is free.
     let stack_bottom = STACK_TOP - align_up(stack_size, PAGE_SIZE);
-    mmu::map_user_range(stack_bottom, STACK_TOP);
+    assert!(mmu::reserve_lazy(stack_bottom, STACK_TOP), "stack doesn't fit in the address space");
+    // The program break's whole range, likewise (`brk` only moves a marker).
+    assert!(mmu::reserve_lazy(image_end, image_end + crate::sys::mem::BRK_MAX), "brk range doesn't fit in the address space");
 
     let info = ProcessInfo {
         load_bias: bias,
@@ -179,6 +182,7 @@ pub(crate) fn start(elf: &[u8], argv: &[&str], envp: &[&str], stack_size: usize)
     // argc, argv..., NULL, envp..., NULL, auxv pairs; sp must be 16-byte aligned.
     let words = 1 + argv.len() + 1 + envp.len() + 1 + 2 * auxv.len();
     let sp = align_down(stack.sp - words * 8, 16);
+    mmu::fault_in_range(sp, stack.sp - sp);
     let mut w = sp as *mut u64;
     let mut push = |v: u64| unsafe {
         w.write(v);
@@ -213,6 +217,7 @@ struct StackWriter {
 impl StackWriter {
     fn push_bytes(&mut self, bytes: &[u8]) -> usize {
         self.sp -= bytes.len();
+        mmu::fault_in_range(self.sp, bytes.len());
         unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), self.sp as *mut u8, bytes.len()) };
         self.sp
     }

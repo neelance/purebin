@@ -1,7 +1,8 @@
 # purebin
 
 Tiny per-program kernels (Rust, AArch64, QEMU `virt`) that each run one static
-Linux binary. See `docs/PLAN.md` for the goal, decisions and milestone status.
+Linux binary. See `docs/PLAN.md` for the goal, decisions and milestone status, and
+`docs/IDEAS.md` for improvements deferred until a program needs them.
 To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
 
 ## Layout

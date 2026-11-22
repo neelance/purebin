@@ -161,44 +161,21 @@ purebin::handler! {
 
 ## Ready-made handlers
 
-| Syscall(s) | Handler | Shortcut |
-|---|---|---|
-| `WRITE`, `WRITEV`, `PWRITE64` | `sys::io::write`, `writev`, `pwrite64` | fd 1 → stdout, fd 2 → stderr, or a file opened for writing; a bad later `writev` buffer gives a short count; `pwrite` on `O_APPEND` appends (as Linux) |
-| `READ`, `READV`, `PREAD64` | `sys::io::read`, `readv`, `pread64` | stdin (`k.stdin`) and files |
-| `LSEEK`, `CLOSE` | `sys::io::lseek`, `sys::io::close` | |
-| `OPENAT` | `sys::fs::openat` | read/write, `O_CREAT`/`O_EXCL`/`O_TRUNC`/`O_APPEND`; no directories |
-| `FSTAT`, `NEWFSTATAT` | `sys::fs::fstat`, `sys::fs::newfstatat` | files are mode 0644, owned by root |
-| `FTRUNCATE`, `TRUNCATE` | `sys::fs::ftruncate`, `sys::fs::truncate` | |
-| `UNLINKAT`, `RENAMEAT`, `RENAMEAT2` | `sys::fs::unlinkat`, `sys::fs::renameat` | unlinked files live on while open; removing directories UNSUPPORTED |
-| `FSYNC`, `FDATASYNC` | `sys::fs::fsync` | nothing to flush (files are in RAM) |
-| `FCHOWN`, `FCHMOD` / `FCHOWNAT`, `FCHMODAT` | `sys::fs::fchown_fchmod_ignore` / `fchownat_fchmodat_ignore` | do nothing (all files root's, 0644) |
-| `FCNTL` | `sys::io::fcntl` | single process: close-on-exec moot, locks always granted; `F_SETFL` toggles `O_APPEND`; other commands UNSUPPORTED |
-| `FACCESSAT`, `FACCESSAT2` | `sys::fs::faccessat` | existing files readable and writable; exec → `EACCES` |
-| `IOCTL` | `sys::io::ioctl_not_a_tty` | every ioctl fails with `ENOTTY` |
-| `BRK` | `sys::mem::brk` | grows up to 64 MiB past the image; shrinking zeroes the released pages |
-| `MMAP` | `sys::mem::mmap_anonymous` | anonymous only, demand-zero (pages mapped on first touch); file mappings fail with `ENODEV`; address hints ignored; `MAP_FIXED_NOREPLACE` → `EEXIST` if in use |
-| `MREMAP` | `sys::mem::mremap_copy` | grow = new region + copy (old one kept); shrink = same address |
-| `MUNMAP`, `MPROTECT`, `MADVISE`, ... | `sys::ignore` | does nothing, returns 0 |
-| `EXIT_GROUP` | `sys::process::exit` | ends the kernel with the status (also fine for `EXIT` without threads) |
-| `EXIT` | `sys::thread::exit_thread` | ends the calling thread; the last one ends the program |
-| `SET_TID_ADDRESS` | `sys::process::set_tid_address` | returns the thread id; the address is cleared and woken at thread exit |
-| `GETPID` | `sys::process::getpid` | returns 1 |
-| `GETTID` | `sys::thread::gettid` | the calling thread's id (main thread: 1) |
-| `CLONE` | `sys::thread::clone` | threads only (`CLONE_VM \| CLONE_THREAD`); no `fork` |
-| `FUTEX` | `sys::thread::futex` | `WAIT`, `WAIT_BITSET` (absolute timeout), `WAKE`, `WAKE_BITSET`, `REQUEUE`, `CMP_REQUEUE` (musl's condvar broadcast); others UNSUPPORTED |
-| `NANOSLEEP` | `sys::thread::nanosleep` | blocks the thread; others run meanwhile |
-| `SCHED_YIELD` | `sys::thread::sched_yield` | switches to the next runnable thread |
-| `TGKILL`, `TKILL` | `sys::thread::tgkill_drop_sigurg` | drops `SIGURG` (Go's preemption request); other signals UNSUPPORTED |
-| `EVENTFD2`, `EPOLL_CREATE1`, `EPOLL_CTL`, `EPOLL_PWAIT` | `sys::poll::*` | eventfds (non-blocking only) and epoll; a waiting thread sleeps until an eventfd write or its timeout; regular files can't be watched (`EPERM`, as Linux) |
-| `PRLIMIT64` | `sys::process::prlimit64` | everything unlimited except `RLIMIT_NOFILE` (= fd table size); setting does nothing |
-| `GETUID`, `GETEUID`, `GETGID`, `GETEGID` | `sys::process::getuid_root` | returns 0 (root) |
-| `UNAME` | `sys::process::uname` | `Linux purebin 6.1.0-purebin #1 aarch64` |
-| `GETCWD` | `sys::fs::getcwd` | always `/` |
-| `SCHED_GETAFFINITY` | `sys::process::sched_getaffinity_one_cpu` | one CPU |
-| `PPOLL` | `sys::io::ppoll_none_ready` | every fd valid, none ready, never blocks |
-| `RT_SIGACTION`, `RT_SIGPROCMASK`, `SIGALTSTACK` | `sys::signal::*_ignore` | signals are never delivered |
-| `CLOCK_GETTIME` | `sys::time::clock_gettime` | wall clock starts at 2026-01-01 at boot |
-| `GETRANDOM` | `sys::random::getrandom_deterministic` | same bytes every run |
+The list of ready-made handlers, each with its shortcut in one line, is
+`ALL` in [`purebin/src/sys/mod.rs`](../purebin/src/sys/mod.rs). Read it when
+planning a kernel; it's grouped by topic (reading and writing, files by path,
+memory, process and threads, waiting for events, signals and time). The same
+note appears in stop reports, under the suggested handler:
+
+```
+[kernel]   ready-made handler: k.syscall(nr::IOCTL, sys::io::ioctl_not_a_tty);
+[kernel]     (every ioctl fails with ENOTTY (nothing is a terminal))
+```
+
+and next to each handler in the syscall summary. Details are in each
+handler's doc comment. One handler can serve several syscalls (`renameat`
+for `RENAMEAT` and `RENAMEAT2`, `sys::ignore` for `MUNMAP`, `MPROTECT`,
+`MADVISE`, ...).
 
 Typical sets (see `programs/*/src/main.rs`):
 
@@ -242,8 +219,9 @@ If a handler would be useful to other programs, add it to the library:
 
 1. a documented `pub fn` in `purebin/src/sys/`, written with `handler!` like
    the existing ones (say what shortcut it takes),
-2. an entry in the `ALL` list in `sys/mod.rs`, so stop reports suggest it,
-3. a row in the table above (and a line in the typical sets, if it belongs to one),
+2. an entry in the `ALL` list in `sys/mod.rs` with a one-line note on its
+   shortcut, so stop reports suggest it (and a line in the typical sets
+   below, if it belongs to one),
 4. for cases it deliberately doesn't handle (a kernel limitation, not a
    program mistake): `return Err(ctx.unsupported(Errno::EINVAL, format_args!("...")))`,
    so the refusal shows up as an `UNSUPPORTED` line instead of a silent error.
@@ -298,7 +276,7 @@ sp and all registers. To see the instructions:
 
 - The ELF's `PT_LOAD` segments mapped and copied in (static or static-pie;
   static-pie loads at `0x10_0000_0000`). Shortcut: all pages are RWX.
-- A 1 MiB stack at the top of the 39-bit address space (`k.stack_size(..)`),
+- An 8 MiB stack at the top of the 39-bit address space (`k.stack_size(..)`),
   with argc/argv/envp/auxv as Linux lays them out. Shortcut: `AT_RANDOM` is
   fixed, so runs are reproducible.
 - `ctx.process()` has the load bias, entry, end of the image (the initial
@@ -319,10 +297,13 @@ sp and all registers. To see the instructions:
   the minute gives the same output every run. There is no time zone: musl
   reads `TZ`, then opens `/etc/localtime`; with neither (`openat` → `ENOENT`),
   local time is UTC. Set `k.env(&["TZ=..."])` if the program needs another zone.
-- Anonymous `mmap` is demand-zero: it only reserves address space, and a
-  page gets RAM when first touched (by the program, or by a handler through
-  `Ctx::user_bytes`). Go reserves ~600 MiB of address space at startup; this
-  makes that free. The program break (`brk`) is mapped eagerly.
+- All program memory except the loaded image is demand-zero: the stack, the
+  program break (its whole 64 MiB range) and anonymous `mmap` only reserve
+  address space, and a page gets RAM when first touched (by the program, or
+  by a handler through `Ctx::user_bytes`). Go reserves ~600 MiB of address
+  space at startup; this makes that free. Running out of RAM shows up as a
+  kernel panic at the touching access ("out of physical memory"), not as
+  `ENOMEM` from `brk`; an `mmap` larger than the free RAM still gets `ENOMEM`.
 - Single core, no interrupts. 128 MiB RAM, never freed. Threads: see below.
 
 ## Threads
