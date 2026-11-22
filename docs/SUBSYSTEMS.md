@@ -1,0 +1,317 @@
+# Subsystems and harnesses (design)
+
+Status: design, not implemented (2026-11-22). Describes where the file
+system and file descriptor code should go, and the longer-term goal it
+serves: **several programs in one kernel, each with its own syscall
+harness.**
+
+## Goal
+
+- A kernel composes one or more programs. Each program has a *harness*:
+  its own syscall table, with its own handlers and shortcuts, as each
+  program has its own kernel today.
+- Programs are wired together in code: a pipe from one program's stdout
+  to another's stdin, a file system both see, a shell a tool may `exec`.
+  No configuration language ("Code, not configuration" in `PLAN.md`).
+- Every feature beyond the core is a *subsystem* (file descriptors, file
+  systems, epoll, pipes, later networking). A kernel that doesn't use one
+  doesn't contain it: the linker drops it, and a test checks that.
+
+## What's wrong today
+
+- `Kernel` contains the `FileSystem` (file table, fd table), so every
+  kernel carries it as data. `hello-asm`, which only calls `write` and
+  `exit_group`, has a 62 KB `KERNEL` static, mostly the file table.
+- `sys::ALL` (the ready-made handler list) holds a function pointer to
+  every handler. Nothing calls them; they only check at compile time that
+  each path exists. They pull every handler into every kernel:
+  `hello-asm` contains `openat`, `renameat`, `getdents64`, `epoll_ctl`.
+- `Fd` is a closed enum (`Stdin`, `Stdout`, `Stderr`, `File`, `EventFd`,
+  `Epoll`), and `fs.rs`'s `read`/`write`/`size` match on every variant: a
+  new kind of descriptor (pipe, socket, `/dev/null`) means editing the core.
+- Handlers mix the Linux ABI (flags, `struct stat`, errno order) with
+  storage: `sys::fs::fstat` only knows the files `fs.rs` stores, and
+  changing where one file's bytes come from means replacing `openat`,
+  `fstat`, `newfstatat`, `read` and `getdents64` consistently.
+- Handlers reach the file system through a global (`ctx.fs()`), so the
+  dependency is invisible at the call site.
+
+## Design
+
+### Layers
+
+Each layer may only use the layers above it. The core never names a
+subsystem; `fd` never names `fs`.
+
+| Layer | Contains | Uses |
+|---|---|---|
+| core | boot, MMU, traps, dispatch, ELF loader, threads, UART | — |
+| `sys::console` | `write`/`writev` for fds 1 and 2 by number, no table | core |
+| `sys::mem` | `brk`, anonymous `mmap`, `mremap` | core |
+| `sys::fd` | fd tables with stdio at 0–2; `read`, `write`, `close`, `fstat`, `lseek`, `fcntl`, `dup`; `mmap` of files | core, `mem` |
+| `sys::fs` | mounts, path resolution, path syscalls (`openat`, `newfstatat`, `mkdirat`, ...); `ReadOnly`, `Ram`, `Tar` | `fd` |
+| `sys::poll` | `eventfd2`, `epoll_*` | `fd`, threads |
+| `sys::pipe` (later) | pipes | `fd`, threads |
+
+`fstat` is a descriptor call, so it moves from `sys::fs` to `sys::fd`.
+The file-capable `mmap` lives in `fd` and calls `mem`'s anonymous one,
+rather than `mem` reaching into the fd table.
+
+### Subsystems are instances; handlers are bound to them
+
+A subsystem is an ordinary value created in `setup`. Its handlers are
+methods bound to that instance, and dependencies between subsystems are
+passed explicitly:
+
+```rust
+let fds = sys::fd::Fds::new();                  // stdin, stdout, stderr at 0-2
+let files = sys::fs::Files::new(&fds, root);    // opens files into `fds`
+p.syscall(nr::READ, fds.read());
+p.syscall(nr::OPENAT, files.openat());
+```
+
+- No hidden global state: what a handler depends on is visible where it
+  is registered. No "forgot to enable the subsystem" failure mode: using
+  a handler *is* using the subsystem.
+- If `setup` never creates an `Fds`, nothing references its code and the
+  linker drops it.
+- Instances can be unit-tested on the host (`cargo test`), without the
+  kernel's globals.
+- Instances are `Rc` handles with `RefCell` inside (one core, handlers
+  never wait, so no locks).
+
+Rejected alternative: each subsystem module as a singleton (state in a
+module static, handlers as plain functions). Simpler for one program, but
+it hides dependencies and can't give two programs separate namespaces.
+
+**Rule: bind handlers to a subsystem instance, never to one process's
+table.** An `Fds` instance is a *namespace family*: it holds the fd tables
+of every process that shares it, and each call picks the calling
+process's table. `fork` copies the table, threads share it (`clone`
+flags decide, as on Linux), and no handler is ever rebound at run time.
+
+### Open files and file systems
+
+Two traits, as in Linux, gVisor and Starnix. Implementations talk in Rust
+types (`Metadata`, `DirEntry`, `OpenFlags`, `SeekFrom`); the Linux ABI is
+encoded only by the handlers, once.
+
+```rust
+pub trait OpenFile {                       // what an fd points to
+    fn read(&self, ctx: &mut Ctx, buf: &mut [u8]) -> Result<usize, Errno> { Err(Errno::EBADF) }
+    fn write(&self, ctx: &mut Ctx, buf: &[u8]) -> Result<usize, Errno> { Err(Errno::EBADF) }
+    fn read_at(&self, buf: &mut [u8], off: u64) -> Result<usize, Errno> { Err(Errno::ESPIPE) }
+    fn seek(&self, pos: SeekFrom) -> Result<u64, Errno> { Err(Errno::ESPIPE) }
+    fn metadata(&self) -> Metadata;
+    fn readiness(&self) -> Option<Readiness> { None }   // None: epoll_ctl says EPERM
+    fn read_dir(&self, pos: usize) -> Option<(DirEntry, usize)> { None }
+}
+
+pub trait FileSystem {                     // what a mount point holds
+    fn lookup(&self, path: &Path) -> Result<NodeId, Errno>;
+    fn metadata(&self, node: NodeId) -> Metadata;
+    fn open(&self, node: NodeId, flags: OpenFlags) -> Result<Rc<dyn OpenFile>, Errno>;
+    fn create(&self, path: &Path) -> Result<NodeId, Errno> { Err(Errno::EROFS) }
+    fn unlink(&self, path: &Path) -> Result<(), Errno> { Err(Errno::EROFS) }
+    // mkdir, rename, symlink, readlink, ...: defaults EROFS / EINVAL
+}
+```
+
+- An fd table entry is `{ file: Rc<dyn OpenFile>, cloexec }`. Two fds
+  (after `dup`, or in parent and child after `fork`) share one open file
+  and its offset. This is the open-file layer from `IDEAS.md`.
+- `Files` owns the mount table and resolves paths across mounts (`..`,
+  symlinks, `EXDEV` for `rename` across mounts, listing a directory that
+  holds a mount point). File systems only resolve paths inside themselves.
+- An unlinked file stays alive while open because its open file holds an
+  `Rc` to it: the `Ram` file system's own business.
+- Shared notions, kept explicit: implementations get `ctx` to block
+  (`ctx.block(key, ...)`); epoll holds `Weak` references to the open files
+  it watches and asks each for `readiness()`; `mmap` reads through
+  `read_at`; `Files` gives each mount a device number and file systems
+  number their own nodes, so (`st_dev`, `st_ino`) pairs are unique;
+  implementations report limits with `ctx.unsupported(...)`.
+
+### The core's extension points
+
+Some work happens outside any syscall. The core offers small, generic
+hooks for it that name no subsystem:
+
+- **Where the ELF loader finds `PT_INTERP`:** `p.interpreter_from(&files)`,
+  taking a core trait (`FileSource { fn bytes(&self, path) -> ... }`) that
+  `Files` implements. Without it, a dynamically linked program panics with
+  a message saying what to add.
+- **Files to send to the host at exit:** `k.export(&files, "/out/bundle.js")`,
+  through the same trait.
+- **Summary lines and lifecycle:** subsystem instances implement a core
+  trait with optional methods: extra summary lines (e.g. `Files`' "system
+  files looked up but not provided"), `on_spawn(parent, child, flags)`,
+  `on_exec`, `on_exit`. The kernel calls them for every instance that has
+  a handler registered, so no separate registration is needed.
+
+### Harnesses: a syscall table per program
+
+`k.program(...)` returns a handle, and handlers are registered on it:
+
+```rust
+let p = k.program(include_bytes!("../bin/hello-glibc"), &["./hello-glibc"]);
+p.syscall(nr::READ, fds.read());
+```
+
+Several programs, wired in code:
+
+```rust
+let fds = sys::fd::Fds::new();
+let (r, w) = sys::pipe::new();
+
+let a = k.program(include_bytes!("../bin/lua"), &["lua", "/script.lua"]);
+a.fd(1, w);
+a.syscall(nr::WRITE, fds.write());
+// ...
+
+let b = k.program(include_bytes!("../bin/wc"), &["wc", "-l"]);
+b.fd(0, r);
+b.fd(1, sys::console::stdout());
+b.syscall(nr::READ, fds.read());
+// ...
+
+k.exit_with(b);
+```
+
+- Which program writes to QEMU's stdout and whose exit ends the kernel
+  are explicit (`fd(1, ...)`, `k.exit_with(...)`).
+- `exec` only starts binaries the kernel registered a harness for
+  (`k.executable("/bin/sh", sh)`); an unknown path stops with a report,
+  like an unimplemented syscall. A forked child keeps its parent's
+  harness until it `exec`s.
+- Each program needs its own address space: static non-PIE binaries are
+  linked at fixed addresses (`0x1000000` is common). A page table per
+  process, `TTBR0` switched with the thread, ASIDs to avoid TLB flushes;
+  the kernel's mapping stays shared. Threads belong to a process; the
+  cooperative scheduler barely changes.
+- Reports (STOP, UNSUPPORTED, faults, the summary) name the program; the
+  summary has a block per harness.
+
+## Examples
+
+`hello-asm`: no fd subsystem at all.
+
+```rust
+fn setup(k: &mut Kernel) {
+    let p = k.program(include_bytes!("../bin/hello"), &["hello"]);
+    // fd 1 and 2 go straight to the console; other fds are EBADF.
+    p.syscall(nr::WRITE, sys::console::write);
+    p.syscall(nr::EXIT_GROUP, sys::process::exit);
+}
+```
+
+`hello-glibc`: file descriptors and a read-only file system.
+
+```rust
+fn setup(k: &mut Kernel) {
+    let p = k.program(include_bytes!("../bin/hello-glibc"), &["./hello-glibc", "one", "two words"]);
+    p.env(&["GREETING=hi there"]);
+
+    // Files: glibc's loader and libraries, read-only.
+    let mut root = sys::fs::ReadOnly::new();
+    root.file("/lib/ld-linux-aarch64.so.1", include_bytes!("../bin/lib/ld-linux-aarch64.so.1"));
+    root.file("/lib64/libc.so.6", include_bytes!("../bin/lib/libc.so.6"));
+    root.file("/lib64/libm.so.6", include_bytes!("../bin/lib/libm.so.6"));
+    root.file("/lib64/libdl.so.2", include_bytes!("../bin/lib/libdl.so.2"));
+    let fds = sys::fd::Fds::new();
+    let files = sys::fs::Files::new(&fds, root);
+    p.interpreter_from(&files);
+
+    // The dynamic loader: open, read and map each library.
+    p.syscall(nr::OPENAT, files.openat());
+    p.syscall(nr::FACCESSAT, files.faccessat());
+    p.syscall(nr::READ, fds.read());
+    p.syscall(nr::FSTAT, fds.fstat());
+    p.syscall(nr::CLOSE, fds.close());
+    p.syscall(nr::MMAP, fds.mmap()); // anonymous memory and file mappings
+    p.syscall(nr::BRK, sys::mem::brk);
+    // Shortcut: all pages stay read/write/execute.
+    p.syscall(nr::MPROTECT, sys::ignore);
+    // Shortcut: memory is never freed.
+    p.syscall(nr::MUNMAP, sys::ignore);
+
+    // glibc's startup.
+    p.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
+    p.syscall(nr::SET_ROBUST_LIST, sys::thread::set_robust_list);
+    p.syscall(nr::RSEQ, sys::thread::rseq_unavailable);
+    p.syscall(nr::PRLIMIT64, sys::process::prlimit64);
+    p.syscall(nr::GETRANDOM, sys::random::getrandom_deterministic);
+
+    p.syscall(nr::WRITE, fds.write());
+    p.syscall(nr::EXIT_GROUP, sys::process::exit);
+}
+```
+
+A program that writes files and uses a large read-only tree:
+
+```rust
+let mut root = sys::fs::Ram::new();
+root.file("/data/input.txt", include_bytes!("../files/input.txt"));
+let files = sys::fs::Files::new(&fds, root);
+files.mount("/usr/lib/node_modules/npm", sys::fs::Tar::new(include_bytes!("../bin/npm.tar")));
+files.mount("/dev/null", sys::fs::dev::Null);
+```
+
+Mixing `sys::console::write` with `fds.read()` is allowed: `write(1)` then
+bypasses the fd table, so a program that `dup2`s over stdout needs
+`fds.write()`. The guide should say so.
+
+## Costs and consequences
+
+- **A heap.** `Rc`, `Weak`, boxed handlers and growable tables need
+  `alloc`. A simple allocator over a kernel RAM region (a bump allocator
+  is enough while memory is never freed) is about 50 lines.
+- **Handlers may carry state.** Today `k.syscall` requires zero-sized
+  handlers: it stores a function pointer and recreates the handler from
+  nothing, which is also how it records names like `sys::io::write`.
+  Bound handlers are stored boxed, with the name passed along from the
+  method (`Fds::read`). Plain `fn`s and closures keep working.
+- **`sys::ALL` keeps strings only** (`nr`, path, note, and which
+  subsystem a handler needs), so it no longer links every handler into
+  every kernel. Stop reports still suggest handlers from it; a suggestion
+  for a bound handler names the method (`fds.read()`).
+- **Every program crate changes:** `k.syscall` becomes `p.syscall`, and
+  `k.file` becomes an explicit file system. Mechanical, but all 15.
+- **A checked guarantee:** `xtask test` asserts that `hello-asm`'s kernel
+  contains no `purebin::sys::fd` or `purebin::sys::fs` symbols, so the
+  property doesn't quietly regress.
+
+## Migration
+
+Each step is useful on its own and keeps all programs passing.
+
+1. **`sys::ALL` without function pointers**, and the symbol check for
+   `hello-asm` (it fails today; it passes once nothing pulls the file
+   system in).
+2. **Heap allocator.**
+3. **`sys::fd`**: `Fds`, `OpenFile`, stdio, eventfd and epoll as open
+   files, bound handlers. `dup`/`dup2`/`dup3` fall out. `sys::console`
+   for programs without fds.
+4. **`sys::fs`**: `Files` with mounts and path resolution; today's file
+   table becomes `fs::Ram`; core hooks for `PT_INTERP`, exports and the
+   summary. `FileSystem` out of `Kernel`.
+5. **`fs::ReadOnly`** (and later `fs::Tar` for npm's ~2,000 files).
+6. **Harness handles:** `k.program(...)` returns `p`; `p.syscall(...)`.
+   Still one program.
+7. **Address spaces and a second program**, wired with a pipe: the first
+   composition test (e.g. a Lua script piped into `wc`).
+8. **`fork`/`exec`** with registered executables (npm's install scripts
+   run `/bin/sh`).
+
+## Open questions
+
+- Should `k.file(path, data)` survive as shorthand for "a `Ram` file
+  system at `/`, created on first use"? Saves boilerplate in small
+  kernels, but hides a subsystem.
+- Do `ReadOnly::file` paths stay absolute, or relative to the mount point
+  (more honest when mounted at `/lib64`, odd at `/`)?
+- Are stdin, stdout and stderr present by default in a new `Fds`, or does
+  each program wire them (`p.fd(1, sys::console::stdout())`)? Explicit is
+  clearer for composition; a default is shorter for one program.
+- Exit code and output when several programs run: is `k.exit_with(p)`
+  enough, or do tests need each program's stdout separately?

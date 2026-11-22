@@ -4,6 +4,8 @@ Tiny per-program kernels (Rust, AArch64, QEMU `virt`) that each run one Linux
 binary (static, or dynamically linked with its libraries as files). See
 `docs/PLAN.md` for the goal, decisions and milestone status, and
 `docs/IDEAS.md` for improvements deferred until a program needs them.
+`docs/SUBSYSTEMS.md` is the planned redesign of files and descriptors
+(subsystem instances, bound handlers, a syscall harness per program).
 To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
 
 ## Layout

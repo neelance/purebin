@@ -195,3 +195,7 @@ fn setup(k: &mut Kernel) {
   and libdl from Fedora; expected output from Linux). Reports name the
   library for an address (`(libc.so.6+0x9f770)`) and xtask symbolizes it;
   `xtask new` lists the loader and needed libraries.
+- Next: subsystems and harnesses (`docs/SUBSYSTEMS.md`). File descriptors
+  and file systems become subsystem instances that handlers are bound to,
+  dropped by the linker when unused; later, several programs per kernel,
+  each with its own syscall table.
