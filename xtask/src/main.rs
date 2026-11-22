@@ -93,9 +93,18 @@ fn qemu(kernel: &Path) -> Result<Command, String> {
         .arg("-kernel")
         .arg(kernel);
     let shares = host_dirs(kernel)?;
-    if !shares.is_empty() {
-        // 9P devices use the modern virtio interface (`purebin::virtio`).
+    let ports = host_ports(kernel)?;
+    if !shares.is_empty() || !ports.is_empty() {
+        // virtio devices use the modern interface (`purebin::virtio`).
         cmd.args(["-global", "virtio-mmio.force-legacy=false"]);
+    }
+    if !ports.is_empty() {
+        // QEMU's user-mode network: `restrict=on` lets the guest reach
+        // nothing (not the host, not the internet); each port is forwarded
+        // from the host's loopback only (`purebin::host_port!`).
+        let forwards: String = ports.iter().map(|p| format!(",hostfwd=tcp:127.0.0.1:{p}-10.0.2.15:{p}")).collect();
+        cmd.arg("-netdev").arg(format!("user,id=net0,restrict=on{forwards}"));
+        cmd.args(["-device", "virtio-net-device,netdev=net0"]);
     }
     for (i, (dir, tag)) in shares.iter().enumerate() {
         // QEMU option values escape a comma by doubling it.
@@ -104,6 +113,21 @@ fn qemu(kernel: &Path) -> Result<Command, String> {
         cmd.arg("-device").arg(format!("virtio-9p-device,fsdev=host{i},mount_tag={tag}"));
     }
     Ok(cmd)
+}
+
+/// The ports a kernel forwards from the host (`purebin::host_port!`):
+/// records of a 2-byte port (and 6 bytes of padding) in its
+/// `.purebin_host_ports` section, without duplicates.
+fn host_ports(kernel: &Path) -> Result<Vec<u16>, String> {
+    use object::{Object, ObjectSection};
+    let elf = std::fs::read(kernel).map_err(|e| format!("{}: {e}", kernel.display()))?;
+    let file = object::File::parse(&*elf).map_err(|e| format!("{}: {e}", kernel.display()))?;
+    let Some(section) = file.section_by_name(".purebin_host_ports") else { return Ok(Vec::new()) };
+    let records = section.data().map_err(|e| format!("{}: .purebin_host_ports: {e}", kernel.display()))?;
+    let mut ports: Vec<u16> = records.chunks_exact(8).map(|r| u16::from_le_bytes([r[0], r[1]])).collect();
+    ports.sort();
+    ports.dedup();
+    Ok(ports)
 }
 
 /// The host directories a kernel declares (`purebin::host_dir!`): records of
@@ -160,6 +184,12 @@ fn run(name: &str, release: bool, trace: bool, only: Option<Vec<String>>) -> Exi
         Ok(k) => k,
         Err(e) => return fail(&e),
     };
+    // The same check as `test`, for kernels that aren't tests.
+    match check_no_fp(&kernel) {
+        Ok(Some(problem)) => eprintln!("[xtask] warning: {problem}"),
+        Ok(None) => {}
+        Err(e) => eprintln!("[xtask] {e}"),
+    }
     let symbols = symbols::Symbols::for_program(&root().join("programs").join(name));
     // Forward the kernel log, adding function names to program addresses.
     let boot = boot(&kernel, false, None, |text| {

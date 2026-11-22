@@ -1,12 +1,18 @@
-//! virtio over MMIO: QEMU `virt`'s transports at `0x0a00_0000` (32 slots of
-//! 0x200 bytes, in the kernel's device mapping), the modern interface
-//! (version 2; xtask passes `-global virtio-mmio.force-legacy=false`).
+//! virtio devices through the `virtio-drivers` crate: the glue it needs
+//! (a [`Hal`] for DMA memory, identity-mapped like all kernel RAM) and
+//! finding devices on QEMU `virt`'s MMIO transports (32 slots of 0x200
+//! bytes from `0x0a00_0000`, inside the kernel's device mapping). xtask
+//! passes `-global virtio-mmio.force-legacy=false` (the modern interface).
 //!
-//! Only what a synchronous driver needs: find a device, negotiate features,
-//! set up one split virtqueue, and [`Queue::transfer`]: one request out, one
-//! response back, waiting by polling (the kernel has no interrupts).
+//! The drivers are used without interrupts: requests wait by polling
+//! (9P), received packets are picked up when the kernel polls devices
+//! ([`Subsystem::poll`](crate::Subsystem::poll)).
 
-use core::ptr::{read_volatile, write_volatile};
+use core::ptr::NonNull;
+
+use virtio_drivers::transport::mmio::{MmioTransport, VirtIOHeader};
+use virtio_drivers::transport::DeviceType;
+use virtio_drivers::{BufferDirection, PhysAddr};
 
 use crate::mmu::{self, PAGE_SIZE};
 
@@ -14,148 +20,61 @@ const MMIO_BASE: usize = 0x0a00_0000;
 const SLOT_SIZE: usize = 0x200;
 const SLOTS: usize = 32;
 
-const MAGIC: usize = 0x000;
-const VERSION: usize = 0x004;
-const DEVICE_ID: usize = 0x008;
-const DEVICE_FEATURES: usize = 0x010;
-const DEVICE_FEATURES_SEL: usize = 0x014;
-const DRIVER_FEATURES: usize = 0x020;
-const DRIVER_FEATURES_SEL: usize = 0x024;
-const QUEUE_SEL: usize = 0x030;
-const QUEUE_NUM_MAX: usize = 0x034;
-const QUEUE_NUM: usize = 0x038;
-const QUEUE_READY: usize = 0x044;
-const QUEUE_NOTIFY: usize = 0x050;
-const INTERRUPT_STATUS: usize = 0x060;
-const INTERRUPT_ACK: usize = 0x064;
-const STATUS: usize = 0x070;
-const QUEUE_DESC: usize = 0x080;
-const QUEUE_DRIVER: usize = 0x090;
-const QUEUE_DEVICE: usize = 0x0a0;
-const CONFIG: usize = 0x100;
+/// DMA memory for the drivers: whole pages from [`mmu::alloc_contiguous`];
+/// kernel addresses are physical ones.
+pub struct Hal;
 
-const ACKNOWLEDGE: u32 = 1;
-const DRIVER: u32 = 2;
-const DRIVER_OK: u32 = 4;
-const FEATURES_OK: u32 = 8;
+unsafe impl virtio_drivers::Hal for Hal {
+    fn dma_alloc(pages: usize, _direction: BufferDirection) -> (PhysAddr, NonNull<u8>) {
+        let addr = mmu::alloc_contiguous(pages * PAGE_SIZE).expect("out of memory for virtio buffers");
+        (addr as PhysAddr, NonNull::new(addr as *mut u8).unwrap())
+    }
 
-/// The device speaks the modern interface (required).
-pub const F_VERSION_1: u64 = 1 << 32;
+    unsafe fn dma_dealloc(paddr: PhysAddr, _vaddr: NonNull<u8>, pages: usize) -> i32 {
+        mmu::free_contiguous(paddr as usize, pages * PAGE_SIZE);
+        0
+    }
 
-/// A virtio device on one of the MMIO slots.
-pub struct Device {
+    unsafe fn mmio_phys_to_virt(paddr: PhysAddr, _size: usize) -> NonNull<u8> {
+        NonNull::new(paddr as *mut u8).unwrap()
+    }
+
+    unsafe fn share(buffer: NonNull<[u8]>, _direction: BufferDirection) -> PhysAddr {
+        buffer.as_ptr() as *mut u8 as PhysAddr
+    }
+
+    unsafe fn unshare(_paddr: PhysAddr, _buffer: NonNull<[u8]>, _direction: BufferDirection) {}
+}
+
+/// A device on one of the MMIO slots, not yet owned by a driver.
+pub struct Slot {
     base: usize,
 }
 
-impl Device {
-    /// All devices of type `device_id` (e.g. 9: 9P transport), in slot order.
-    pub fn all(device_id: u32) -> impl Iterator<Item = Device> {
-        (0..SLOTS).map(|i| Device { base: MMIO_BASE + i * SLOT_SIZE }).filter(move |d| {
-            d.read(MAGIC) == 0x7472_6976 && d.read(VERSION) == 2 && d.read(DEVICE_ID) == device_id
-        })
-    }
-
-    fn read(&self, off: usize) -> u32 {
-        unsafe { read_volatile((self.base + off) as *const u32) }
-    }
-
-    fn write(&self, off: usize, v: u32) {
-        unsafe { write_volatile((self.base + off) as *mut u32, v) }
-    }
-
-    /// A byte of the device's configuration space.
+impl Slot {
+    /// A byte of the device's configuration space (e.g. a 9P mount tag),
+    /// read without taking the device.
     pub fn config(&self, off: usize) -> u8 {
-        unsafe { read_volatile((self.base + CONFIG + off) as *const u8) }
+        unsafe { core::ptr::read_volatile((self.base + 0x100 + off) as *const u8) }
     }
 
-    /// Resets the device, negotiates `features` (plus [`F_VERSION_1`]) and
-    /// sets up queue 0. Panics if the device doesn't play along: a setup
-    /// mistake, not something a program can cause.
-    pub fn init(self, features: u64) -> Queue {
-        self.write(STATUS, 0);
-        self.write(STATUS, ACKNOWLEDGE | DRIVER);
-        self.write(DEVICE_FEATURES_SEL, 0);
-        let mut offered = self.read(DEVICE_FEATURES) as u64;
-        self.write(DEVICE_FEATURES_SEL, 1);
-        offered |= (self.read(DEVICE_FEATURES) as u64) << 32;
-        let wanted = (features | F_VERSION_1) & offered;
-        assert!(wanted & F_VERSION_1 != 0, "virtio device without VERSION_1");
-        self.write(DRIVER_FEATURES_SEL, 0);
-        self.write(DRIVER_FEATURES, wanted as u32);
-        self.write(DRIVER_FEATURES_SEL, 1);
-        self.write(DRIVER_FEATURES, (wanted >> 32) as u32);
-        self.write(STATUS, ACKNOWLEDGE | DRIVER | FEATURES_OK);
-        assert!(self.read(STATUS) & FEATURES_OK != 0, "virtio device refused the features");
-
-        self.write(QUEUE_SEL, 0);
-        let size = self.read(QUEUE_NUM_MAX).min(8) as u16;
-        assert!(size >= 2, "virtio queue too small");
-        self.write(QUEUE_NUM, size as u32);
-        // One page: descriptors at 0, the driver ("avail") ring at 0x100,
-        // the device ("used") ring at 0x200.
-        let page = mmu::alloc_contiguous(PAGE_SIZE).expect("out of memory for a virtio queue");
-        let (desc, avail, used) = (page, page + 0x100, page + 0x200);
-        for (reg, addr) in [(QUEUE_DESC, desc), (QUEUE_DRIVER, avail), (QUEUE_DEVICE, used)] {
-            self.write(reg, addr as u32);
-            self.write(reg + 4, (addr >> 32) as u32);
-        }
-        self.write(QUEUE_READY, 1);
-        self.write(STATUS, ACKNOWLEDGE | DRIVER | FEATURES_OK | DRIVER_OK);
-        Queue { dev: self, size, desc, avail, used, last_used: 0 }
+    /// Takes the device: its transport, for a driver. Dropping the
+    /// transport resets the device.
+    pub fn transport(self) -> MmioTransport<'static> {
+        let header = NonNull::new(self.base as *mut VirtIOHeader).unwrap();
+        // SAFETY: the slot is device memory in the kernel's device mapping,
+        // and a slot is taken once (drivers keep their transports).
+        unsafe { MmioTransport::new(header, SLOT_SIZE) }.expect("virtio-mmio: bad device")
     }
 }
 
-/// A device's queue 0, used one request at a time.
-pub struct Queue {
-    dev: Device,
-    size: u16,
-    desc: usize,
-    avail: usize,
-    used: usize,
-    last_used: u16,
-}
-
-impl Queue {
-    /// The device that owns the queue (e.g. for its configuration).
-    pub fn device(&self) -> &Device {
-        &self.dev
-    }
-
-    /// Sends `out` (the device reads it) and lets the device fill `inp`;
-    /// waits for the device to finish. Returns how many bytes it wrote.
-    /// Both buffers must be in kernel RAM (identity-mapped, so their
-    /// addresses are physical ones).
-    pub fn transfer(&mut self, out: &[u8], inp: &mut [u8]) -> usize {
-        const NEXT: u16 = 1;
-        const WRITE: u16 = 2;
-        unsafe {
-            let d = self.desc as *mut u8;
-            write_volatile(d as *mut u64, out.as_ptr() as u64);
-            write_volatile(d.add(8) as *mut u32, out.len() as u32);
-            write_volatile(d.add(12) as *mut u16, NEXT);
-            write_volatile(d.add(14) as *mut u16, 1);
-            let d1 = d.add(16);
-            write_volatile(d1 as *mut u64, inp.as_mut_ptr() as u64);
-            write_volatile(d1.add(8) as *mut u32, inp.len() as u32);
-            write_volatile(d1.add(12) as *mut u16, WRITE);
-            write_volatile(d1.add(14) as *mut u16, 0);
-
-            let idx = read_volatile((self.avail + 2) as *const u16);
-            write_volatile((self.avail + 4 + 2 * (idx % self.size) as usize) as *mut u16, 0);
-            core::arch::asm!("dsb sy", options(nostack));
-            write_volatile((self.avail + 2) as *mut u16, idx.wrapping_add(1));
-            core::arch::asm!("dsb sy", options(nostack));
-            self.dev.write(QUEUE_NOTIFY, 0);
-
-            while read_volatile((self.used + 2) as *const u16) == self.last_used {
-                core::hint::spin_loop();
-            }
-            core::arch::asm!("dsb sy", options(nostack));
-            let slot = self.used + 4 + 8 * (self.last_used % self.size) as usize;
-            let len = read_volatile((slot + 4) as *const u32) as usize;
-            self.last_used = self.last_used.wrapping_add(1);
-            self.dev.write(INTERRUPT_ACK, self.dev.read(INTERRUPT_STATUS));
-            len
-        }
-    }
+/// The slots of all devices of type `kind`, in slot order. Only reads
+/// their identification registers: making a transport for a slot (and
+/// dropping it) would reset a device another driver is using.
+pub fn devices(kind: DeviceType) -> impl Iterator<Item = Slot> {
+    (0..SLOTS).map(|i| Slot { base: MMIO_BASE + i * SLOT_SIZE }).filter(move |s| {
+        let reg = |off: usize| unsafe { core::ptr::read_volatile((s.base + off) as *const u32) };
+        // Magic "virt", and the device ID (0: no device in the slot).
+        reg(0) == 0x7472_6976 && reg(8) == kind as u32
+    })
 }

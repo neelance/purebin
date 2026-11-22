@@ -1,6 +1,7 @@
 //! [`Host`]: a directory on the host machine, read live over 9P
 //! (9P2000.L on a virtio-mmio transport: QEMU's `virtio-9p-device` with
-//! its `local` backend, read-only).
+//! its `local` backend, read-only). The transport is `virtio-drivers`'
+//! `VirtIO9p`; the 9P2000.L client is here.
 //!
 //! ```ignore
 //! let app = sys::fs::Host::new(purebin::host_dir!("../../../example/app"));
@@ -37,7 +38,9 @@ use core::cell::{Cell, RefCell};
 use super::{Access, FileSystem};
 use crate::sys::fd::{OpenFile, S_IFDIR, S_IFLNK, Stat, copy_at, seek_to};
 use crate::syscall::{Ctx, Errno};
-use crate::virtio;
+use virtio_drivers::device::virtio_9p::VirtIO9p;
+use virtio_drivers::transport::mmio::MmioTransport;
+use virtio_drivers::transport::DeviceType;
 
 /// A host directory declared by [`host_dir!`](crate::host_dir): the record
 /// xtask finds in the kernel image. The source file that declared it
@@ -105,10 +108,6 @@ macro_rules! host_dir {
     }};
 }
 
-/// virtio device type of a 9P transport.
-const DEVICE_9P: u32 = 9;
-/// Feature bit: the device has a mount tag in its configuration.
-const F_MOUNT_TAG: u64 = 1;
 /// Largest message, both ways.
 const MSIZE: usize = 64 << 10;
 const NOFID: u32 = !0;
@@ -208,7 +207,7 @@ struct DirEntry {
 
 /// A 9P2000.L client on one virtio queue, one request at a time.
 struct Client {
-    queue: virtio::Queue,
+    device: VirtIO9p<crate::virtio::Hal, MmioTransport<'static>>,
     /// The request being sent (header and body), reused.
     out: Vec<u8>,
     /// The response buffer, `MSIZE` bytes.
@@ -226,7 +225,8 @@ impl Client {
         self.out.push(typ);
         self.out.extend_from_slice(&1u16.to_le_bytes()); // tag
         self.out.extend_from_slice(&body.0);
-        let n = self.queue.transfer(&self.out, &mut self.inp).min(MSIZE);
+        let n = self.device.request(&self.out, &mut self.inp).map_err(|_| Errno::EIO)? as usize;
+        let n = n.min(MSIZE);
         let size = u32::from_le_bytes(self.inp[..4].try_into().unwrap()) as usize;
         let mut r = Reader { b: &self.inp[..size.min(n)], at: 0 };
         r.u32(); // size
@@ -392,14 +392,16 @@ impl Host {
     /// e.g. the kernel wasn't started by xtask.
     pub fn new(dir: &'static HostDir) -> &'static Host {
         let tag = dir.tag();
-        let device = virtio::Device::all(DEVICE_9P)
-            .find(|d| {
-                let len = d.config(0) as usize | (d.config(1) as usize) << 8;
-                len == tag.len() && (0..len).all(|i| d.config(2 + i) == tag[i])
+        // The device whose mount tag (in its configuration) is ours.
+        let slot = crate::virtio::devices(DeviceType::_9P)
+            .find(|s| {
+                let len = s.config(0) as usize | (s.config(1) as usize) << 8;
+                len == tag.len() && (0..len).all(|i| s.config(2 + i) == tag[i])
             })
             .unwrap_or_else(|| panic!("host directory {} is not shared (run the kernel with xtask)", dir.path()));
+        let transport = slot.transport();
         let mut client = Client {
-            queue: device.init(F_MOUNT_TAG),
+            device: VirtIO9p::new(transport).expect("9P: device setup failed"),
             out: Vec::with_capacity(MSIZE),
             inp: alloc::vec![0; MSIZE],
             free_fids: Vec::new(),

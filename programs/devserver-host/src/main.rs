@@ -3,7 +3,8 @@
 //! it (see `programs/devserver/src/scenario.rs`). Edit the files there
 //! while it runs: the server restarts when a file it read changes, npm
 //! runs again when `package.json` or `package-lock.json` does.
-//! `node_modules` stays inside the VM. Runs until QEMU is stopped (Ctrl-C).
+//! `node_modules` stays inside the VM. The server answers on
+//! http://127.0.0.1:8080/ on the Mac. Runs until QEMU is stopped (Ctrl-C).
 //!
 //! ```bash
 //! cargo xtask run devserver-host --accel
@@ -21,5 +22,7 @@ purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     let app = sys::fs::Host::new(purebin::host_dir!("../../devserver/app"));
-    scenario::setup(k, app);
+    let s = scenario::setup(k, app);
+    // http://127.0.0.1:8080/ on the Mac reaches the server.
+    s.net.forward_from_host(purebin::host_port!(8080));
 }

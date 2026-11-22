@@ -8,8 +8,9 @@ host directory: `programs/devserver/app`, shared read-only over 9P
 cargo xtask run devserver-host --accel
 ```
 
-The server listens on port 8080 inside the VM (not reachable from the
-Mac yet: that needs the network device). Its output appears on stdout, restarts on the kernel log
+The server answers on http://127.0.0.1:8080/ on the Mac
+(`s.net.forward_from_host(purebin::host_port!(8080))`; the VM can't
+connect out to anything). Its output appears on stdout, restarts on the kernel log
 (`[server] /app/lib/greet.js changed: restarting`). It runs until QEMU is
 stopped (Ctrl-C). No `expected.txt`: not a test (`programs/devserver` is).
 `node_modules` stays inside the VM.

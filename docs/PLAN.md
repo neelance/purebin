@@ -289,8 +289,14 @@ fn setup(k: &mut Kernel) {
   streams. `programs/sockets` matches Linux over loopback. Step 2: the
   dev-server scenario's server is a Node `http` server, and a C client in
   the same `Net` fetches from it after every change (blocking `connect`
-  and `read` across programs, Node's epoll and `accept4`). Next: host
-  access (virtio-net, smoltcp, a port forwarded from 127.0.0.1).
+  and `read` across programs, Node's epoll and `accept4`). Step 3:
+  `net.forward_from_host(purebin::host_port!(8080))` lets
+  `127.0.0.1:8080` on the Mac reach port 8080 in the kernel (QEMU's
+  user-mode network with `restrict=on`, `virtio-drivers`' virtio-net,
+  smoltcp at 10.0.2.15, bridged into the `Net`'s listeners); devices are
+  polled while the CPU idles (`Subsystem::poll`). 9P now runs on
+  `virtio-drivers`' transport too. `devserver-host` answers `curl` from
+  the Mac (live edits, parallel requests, 1 MB uploads in ~25 ms).
 - First dependencies: `sha2` in the kernel (its software backend forced:
   its default backend uses NEON), `object`, `rustc-demangle` and
   `cpp_demangle` in xtask. `xtask test` checks every kernel for FP/SIMD

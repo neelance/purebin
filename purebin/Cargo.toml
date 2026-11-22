@@ -7,6 +7,8 @@ links = "purebin"
 
 [dependencies]
 sha2 = { version = "0.11.1", default-features = false }
+smoltcp = { version = "0.14.0", default-features = false, features = ["alloc", "medium-ethernet", "proto-ipv4", "socket-tcp"] }
+virtio-drivers = { version = "0.13.0", default-features = false, features = ["alloc"] }
 
 [features]
 # Log every syscall with its arguments and result (`cargo xtask trace`).

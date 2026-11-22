@@ -444,7 +444,11 @@ fn pick(cur: usize) -> usize {
             .filter(|s| s.state == State::Blocked)
             .filter_map(|s| s.wait.and_then(|w| w.deadline))
             .min();
-        // Idle. Unless a deadline is about to pass, subsystems may act
+        // Idle. Devices first (a packet may wake a thread).
+        if crate::kernel::poll_devices() {
+            continue;
+        }
+        // Unless a deadline is about to pass, subsystems may act
         // (restart a program); they are asked again every IDLE_POLL_NS.
         if earliest.is_none_or(|d| d > now + IDLE_SOON_NS) && crate::kernel::idle() {
             continue;
@@ -456,8 +460,11 @@ fn pick(cur: usize) -> usize {
             (None, true) => poll,
             (None, false) => deadlock(),
         };
-        // Nothing can happen before then (no interrupts).
+        // Nothing but devices can change anything before then (no interrupts).
         while crate::sys::time::uptime_ns() < until {
+            if crate::kernel::poll_devices() {
+                break;
+            }
             core::hint::spin_loop();
         }
     }

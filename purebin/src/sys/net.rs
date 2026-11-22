@@ -26,6 +26,16 @@
 //! picks a free port from 32768 up. Closing a socket closes both
 //! directions: the peer reads end of file, its writes fail with `EPIPE`.
 //!
+//! Connections from the host: `net.forward_from_host(purebin::host_port!(8080))`
+//! makes `127.0.0.1:8080` on the host reach port 8080 of this `Net`
+//! (through QEMU's user-mode network, a virtio-net device and a TCP/IP
+//! stack in the kernel: see [`host`]). The declaration goes into the
+//! kernel image (`.purebin_host_ports`); xtask reads it and adds the
+//! network device with that port forwarded, bound to the host's loopback
+//! only. The guest can't reach the host or anything else: there are no
+//! outgoing connections. A program accepts a host connection like one
+//! from another program (its peer is 10.0.2.2, the forwarding gateway).
+//!
 //! Shortcuts: `AF_INET`/`SOCK_STREAM` only (`AF_INET6`, `AF_UNIX`,
 //! netlink: `EAFNOSUPPORT`; datagrams UNSUPPORTED); socket options are
 //! stored and read back but change nothing; a closed connection never
@@ -37,7 +47,7 @@ use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
-use core::cell::{Cell, RefCell};
+use core::cell::{Cell, OnceCell, RefCell};
 
 use crate::args::{FdNum, UserPtr};
 use crate::handler;
@@ -111,16 +121,59 @@ impl Addr {
     }
 }
 
+mod host;
+
+/// A port forwarded from the host, declared by [`host_port!`](crate::host_port):
+/// the record xtask finds in the kernel image.
+#[repr(C)]
+pub struct HostPort {
+    port: u16,
+    _pad: [u8; 6],
+}
+
+impl HostPort {
+    /// The record for `port` (the same number on the host's loopback and here).
+    pub const fn new(port: u16) -> HostPort {
+        assert!(port != 0, "host_port!: port 0");
+        HostPort { port, _pad: [0; 6] }
+    }
+}
+
+/// Declares a port forwarded from the host for
+/// [`Net::forward_from_host`](crate::sys::net::Net::forward_from_host):
+/// `host_port!(8080)` makes `127.0.0.1:8080` on the host reach port 8080
+/// in the kernel. xtask adds the network device for it.
+#[macro_export]
+macro_rules! host_port {
+    ($port:literal) => {{
+        #[used]
+        #[unsafe(link_section = ".purebin_host_ports")]
+        static RECORD: $crate::sys::net::HostPort = $crate::sys::net::HostPort::new($port);
+        &RECORD
+    }};
+}
+
 /// A network namespace: which ports are bound (see the [module docs](self)).
 pub struct Net {
     ports: RefCell<BTreeMap<u16, Weak<Port>>>,
     next_ephemeral: Cell<u16>,
+    /// The network card and TCP/IP stack, once a port is forwarded.
+    host: OnceCell<&'static host::HostNet>,
 }
 
 impl Net {
     /// A namespace with no ports bound. Lives for the rest of the run.
     pub fn new() -> &'static Net {
-        Box::leak(Box::new(Net { ports: RefCell::new(BTreeMap::new()), next_ephemeral: Cell::new(32768) }))
+        Box::leak(Box::new(Net { ports: RefCell::new(BTreeMap::new()), next_ephemeral: Cell::new(32768), host: OnceCell::new() }))
+    }
+
+    /// Lets connections to `port` on the host's loopback (`127.0.0.1`)
+    /// reach the same port here, where a program listens (see the
+    /// [module docs](self)). Panics if the kernel wasn't started by xtask
+    /// (no network device).
+    pub fn forward_from_host(&'static self, port: &'static HostPort) -> &'static Net {
+        self.host.get_or_init(|| host::HostNet::new(self)).add_port(port.port);
+        self
     }
 
     fn port(&self, port: u16) -> Option<Rc<Port>> {

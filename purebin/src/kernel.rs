@@ -436,6 +436,18 @@ pub trait Subsystem {
     fn keeps_alive(&self) -> bool {
         false
     }
+    /// Check devices (e.g. a network card for received packets). Called
+    /// whenever no thread can run, and continually while the CPU waits
+    /// (there are no interrupts). True if it woke a thread.
+    fn poll(&self) -> bool {
+        false
+    }
+}
+
+/// Polls the subsystems' devices (see [`Subsystem::poll`]). True if one
+/// woke a thread.
+pub(crate) fn poll_devices() -> bool {
+    subsystems().fold(false, |woke, s| s.poll() | woke)
 }
 
 /// Something that starts programs waiting for it ([`Program::start_after`]).

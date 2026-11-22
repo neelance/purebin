@@ -172,6 +172,18 @@ Reference paths are relative to the upstream repositories:
 - **Interrupt-driven waiting**: the CPU spins while idle (no interrupts);
   a timer interrupt or WFI would let the host rest.
 
+## Networking
+
+- **Host requests in tests**: `devserver-host` is checked by hand with
+  `curl`; xtask could make requests to forwarded ports while a test runs.
+- **Keep the listening socket across a restart**: a host connection that
+  arrives while the server restarts is reset (nobody listens); the
+  kernel could hold it until the new run listens.
+- **Interrupts**: the network is only serviced while no thread can run
+  (polling); a busy program delays packets.
+- **Mapping ports**: `host_port!` forwards the same number; a different
+  host port (`8080 => 80`) when two kernels run side by side.
+
 ## Not worth copying (decided)
 
 - vDSO, real `AT_RANDOM`, ASLR: they cost reproducible output, and syscalls

@@ -22,8 +22,9 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
   `fs/reads.rs`: read tracking, `files.track(fs)`; `fs/output.rs`: trees
   published as snapshots), `rerun` (restart a program when its reads changed),
   `poll` eventfd/epoll; `net` TCP sockets between programs (a `Net`
-  namespace, `Sockets` per program); `console` for fd 1/2 without a table), nr (syscall numbers),
-  virtio (virtio-mmio devices, one synchronous queue).
+  namespace, `Sockets` per program; `net/host.rs`: ports forwarded from
+  the host, virtio-net + smoltcp, declared with `host_port!`); `console` for fd 1/2 without a table), nr (syscall numbers),
+  virtio (glue for the `virtio-drivers` crate: DMA, finding devices).
 - `programs/<name>/` — one kernel crate per program (scaffold with `xtask new`):
   `src/main.rs` (the **harness**: the kernel's definition, its `setup`), `bin/` (the Linux binary), `expected.txt`, optional
   `expected_exit`, `NOTES.md` (shortcuts taken), optional `user/` (binary source),
@@ -62,6 +63,10 @@ root builds just `xtask`.
   same kernel runs emulated and with `--accel`.
 - Host directories (`host_dir!`): records in the kernel's `.purebin_host_dirs`
   section; xtask adds a read-only `virtio-9p-device` per directory.
+- Forwarded ports (`host_port!`): records in `.purebin_host_ports`; xtask
+  adds a `virtio-net-device` on QEMU's user-mode network with
+  `restrict=on` (the guest reaches nothing) and `hostfwd` from
+  `127.0.0.1` only. A kernel with a forwarded port runs until stopped.
 - Exported files (`files.export`): the kernel announces their addresses on the
   second UART, then waits after the exit marker; xtask copies them out of
   guest RAM over a QMP socket (`pmemsave`) and quits QEMU.
@@ -84,6 +89,11 @@ root builds just `xtask`.
   dependency that picks a SIMD backend at runtime must be forced onto its
   software one in `.cargo/config.toml` (as `sha2` is). Thread
   switches save/restore them in assembly (`thread.rs`).
+- Never make a `virtio-drivers` transport just to look at a device:
+  dropping a transport resets the device (use `virtio::devices`, which
+  reads the registers raw, and `Slot::transport` once).
+- Devices are polled (`Subsystem::poll`) only while no thread can run:
+  there are no interrupts.
 - When no thread can run, subsystems' `idle()` hooks run (rerun rules,
   harness scripts) and the CPU spins until the next deadline or poll;
   without deadlines or a `keeps_alive()` subsystem that is a deadlock.

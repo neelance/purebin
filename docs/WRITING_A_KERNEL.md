@@ -256,6 +256,12 @@ wc.syscall(nr::READ, wc_fds.read());
   other's ports over 127.0.0.1 (IPv4 TCP only; no TCP/IP underneath: a
   connection is two in-kernel byte streams, read and written like a
   pipe). See `programs/sockets`.
+- From the host: `net.forward_from_host(purebin::host_port!(8080))` makes
+  `127.0.0.1:8080` on the Mac reach port 8080 in that `Net`; the program
+  listening there accepts host connections like any other (peer
+  10.0.2.2). xtask adds the network device; the guest can't connect out
+  to anything. A kernel with a forwarded port keeps running until QEMU
+  is stopped (see `programs/devserver-host`).
 - `p.named("npm")` names a program in reports (default: argv[0]'s file
   name, so two Node programs would both be `[node]`).
 
