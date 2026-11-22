@@ -1,0 +1,24 @@
+/app/hello.txt: hello from the host
+stat /app/hello.txt: file mode 644 size 20
+stat /app/run.sh: file mode 755 size 18
+stat /app/sub: dir mode 755
+listing of /app: [d .] [d ..] [d deep] [d sub] [f big.txt] [f hello.txt] [f run.sh] [l dangling] [l link] [l sublink]
+listing of /app/sub/dir: [d .] [d ..] [f deep.txt]
+readlink /app/link: hello.txt
+lstat /app/link: link mode 777 size 9
+stat /app/link: file mode 644 size 20
+/app/link: hello from the host
+/app/sublink/deep.txt: deep down
+lstat /app/dangling: link mode 777 size 7
+stat /app/dangling: No such file or directory
+/app/deep/a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q/leaf.txt: seventeen levels
+big.txt: 93000 bytes, hash db65890
+big.txt from 92950: f the big file, long enough to need several reads
+open missing: No such file or directory
+open through a file: Not a directory
+open for writing: Read-only file system
+create: Read-only file system
+mkdir: Read-only file system
+unlink: Read-only file system
+access W_OK: Read-only file system
+access R_OK: ok

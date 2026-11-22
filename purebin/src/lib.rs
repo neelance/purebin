@@ -36,6 +36,7 @@ pub mod syscall;
 pub mod thread;
 pub mod trap;
 pub mod uart;
+pub mod virtio;
 
 pub use kernel::{Kernel, Program, Subsystem, register_subsystem};
 pub use args::{FdNum, UserPtr};

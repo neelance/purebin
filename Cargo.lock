@@ -94,6 +94,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hostfs"
+version = "0.1.0"
+dependencies = [
+ "purebin",
+]
+
+[[package]]
 name = "links"
 version = "0.1.0"
 dependencies = [

@@ -29,11 +29,13 @@
 //! the file system above it (if it can), and listings of that file system
 //! don't show what is mounted below.
 
+mod host;
 mod ram;
 mod read_only;
 
 pub use ram::{File, Ram, RamFile, Table};
 pub use read_only::ReadOnly;
+pub use host::{Host, HostDir};
 
 use alloc::boxed::Box;
 use alloc::rc::Rc;

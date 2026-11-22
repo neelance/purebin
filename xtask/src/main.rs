@@ -80,7 +80,7 @@ static ACCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new
 
 /// QEMU command: first UART on stdout (program output), second UART on stderr
 /// (kernel log, program stderr, file announcements, and the exit marker).
-fn qemu(kernel: &Path) -> Command {
+fn qemu(kernel: &Path) -> Result<Command, String> {
     let mut cmd = Command::new("qemu-system-aarch64");
     if ACCEL.load(std::sync::atomic::Ordering::Relaxed) {
         cmd.args(["-accel", "hvf", "-cpu", "host"]);
@@ -92,7 +92,53 @@ fn qemu(kernel: &Path) -> Command {
         .args(["-serial", "file:/dev/stderr"])
         .arg("-kernel")
         .arg(kernel);
-    cmd
+    let shares = host_dirs(kernel)?;
+    if !shares.is_empty() {
+        // 9P devices use the modern virtio interface (`purebin::virtio`).
+        cmd.args(["-global", "virtio-mmio.force-legacy=false"]);
+    }
+    for (i, (dir, tag)) in shares.iter().enumerate() {
+        // QEMU option values escape a comma by doubling it.
+        let path = dir.display().to_string().replace(',', ",,");
+        cmd.arg("-fsdev").arg(format!("local,id=host{i},path={path},security_model=none,readonly=on"));
+        cmd.arg("-device").arg(format!("virtio-9p-device,fsdev=host{i},mount_tag={tag}"));
+    }
+    Ok(cmd)
+}
+
+/// The host directories a kernel declares (`purebin::host_dir!`): records of
+/// the declaring source file (`file!()`, 256 bytes), the path relative to its
+/// directory (256 bytes) and a 9P mount tag (32 bytes) in its
+/// `.purebin_host_dirs` section. Returns each directory (resolved,
+/// must exist) with its tag, without duplicates.
+fn host_dirs(kernel: &Path) -> Result<Vec<(PathBuf, String)>, String> {
+    let elf = std::fs::read(kernel).map_err(|e| format!("{}: {e}", kernel.display()))?;
+    let u16_at = |o: usize| elf.get(o..o + 2).map_or(0, |b| u16::from_le_bytes(b.try_into().unwrap()) as usize);
+    let u32_at = |o: usize| elf.get(o..o + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()) as usize);
+    let u64_at = |o: usize| elf.get(o..o + 8).map_or(0, |b| u64::from_le_bytes(b.try_into().unwrap()) as usize);
+    let (shoff, shnum, shstrndx) = (u64_at(40), u16_at(60), u16_at(62));
+    let names = u64_at(shoff + shstrndx * 64 + 24);
+    let section = (0..shnum).map(|i| shoff + i * 64).find(|&sh| {
+        let name = &elf[(names + u32_at(sh)).min(elf.len())..];
+        name.starts_with(b".purebin_host_dirs\0")
+    });
+    let Some(sh) = section else { return Ok(Vec::new()) };
+    let (off, size) = (u64_at(sh + 24), u64_at(sh + 32));
+    let field = |b: &[u8]| String::from_utf8_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]).into_owned();
+    let mut dirs: Vec<(PathBuf, String)> = Vec::new();
+    for rec in elf.get(off..off + size).unwrap_or(&[]).chunks_exact(544) {
+        let (file, path, tag) = (field(&rec[..256]), field(&rec[256..512]), field(&rec[512..]));
+        // `file!()` is relative to the workspace root.
+        let dir = root().join(&file).parent().unwrap_or(&root()).join(&path);
+        let dir = dir.canonicalize().map_err(|e| format!("host_dir!(\"{path}\"): {}: {e}", dir.display()))?;
+        if !dir.is_dir() {
+            return Err(format!("host_dir!(\"{path}\"): {} is not a directory", dir.display()));
+        }
+        if !dirs.iter().any(|(_, t)| *t == tag) {
+            dirs.push((dir, tag));
+        }
+    }
+    Ok(dirs)
 }
 
 /// If `line` is a syscall trace line (`[kernel] [t2] futex#98(...) blocks`,
@@ -193,7 +239,7 @@ impl Drop for TempDir {
 fn boot(kernel: &Path, capture: bool, timeout: Option<Duration>, mut on_line: impl FnMut(String)) -> Result<Boot, String> {
     let tmp = TempDir::new()?;
     let socket = tmp.0.join("qmp.sock");
-    let mut cmd = qemu(kernel);
+    let mut cmd = qemu(kernel)?;
     cmd.arg("-qmp").arg(format!("unix:{},server=on,wait=off", socket.display()));
     cmd.stderr(Stdio::piped());
     if capture {

@@ -263,3 +263,7 @@ fn setup(k: &mut Kernel) {
   spaces torn down; `Ram` buffers freed), and `Program::restart()`
   restarts a program in the kernel. `programs/restart` runs Lua 20 times
   with flat memory.
+  A host directory can be mounted: `sys::fs::Host::new(host_dir!("..."))`
+  reads it live over 9P (virtio-9p on virtio-mmio, `purebin::virtio`);
+  the harness declares the directory and xtask shares it with QEMU
+  read-only. `programs/hostfs` matches Linux on a read-only bind mount.

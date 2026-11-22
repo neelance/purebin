@@ -17,8 +17,10 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
   the `Subsystem` hooks), thread (threads on the one CPU: switching,
   block/wake, deadlock report), sys/ (ready-made handlers: plain ones, and
   subsystems with bound handlers: `fd` descriptors, `pipe`, `fs` mounts and paths
-  (`fs/ram.rs`: writable files in RAM; `fs/read_only.rs`: embedded files in place),
-  `poll` eventfd/epoll; `console` for fd 1/2 without a table), nr (syscall numbers).
+  (`fs/ram.rs`: writable files in RAM; `fs/read_only.rs`: embedded files in place;
+  `fs/host.rs`: a host directory over 9P, declared with `host_dir!`),
+  `poll` eventfd/epoll; `console` for fd 1/2 without a table), nr (syscall numbers),
+  virtio (virtio-mmio devices, one synchronous queue).
 - `programs/<name>/` — one kernel crate per program (scaffold with `xtask new`):
   `src/main.rs` (the **harness**: the kernel's definition, its `setup`), `bin/` (the Linux binary), `expected.txt`, optional
   `expected_exit`, `NOTES.md` (shortcuts taken), optional `user/` (binary source),
@@ -55,6 +57,8 @@ root builds just `xtask`.
   The kernel exits by writing an exit marker line there and powering off
   (PSCI); xtask turns the marker into its exit code. No semihosting, so the
   same kernel runs emulated and with `--accel`.
+- Host directories (`host_dir!`): records in the kernel's `.purebin_host_dirs`
+  section; xtask adds a read-only `virtio-9p-device` per directory.
 - Exported files (`files.export`): the kernel announces their addresses on the
   second UART, then waits after the exit marker; xtask copies them out of
   guest RAM over a QMP socket (`pmemsave`) and quits QEMU.

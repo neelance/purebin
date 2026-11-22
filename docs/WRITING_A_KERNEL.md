@@ -517,7 +517,13 @@ let files = sys::fs::Files::new(fds, root); // also how the kernel finds the loa
   one from a tar archive (ustar, pax and GNU long names, links): a whole
   tree in one line (`programs/npm` mounts npm's ~2,000 files this way).
   Make the archive from the directory to mount: `tar -C dir -cf tree.tar .`
-  (on macOS add `--no-xattrs --no-mac-metadata`). Shortcuts: memory is never
+  (on macOS add `--no-xattrs --no-mac-metadata`). A directory on the host:
+  `files.mount("/app", sys::fs::Host::new(purebin::host_dir!("../app")))`
+  (path relative to the source file, as for `include_bytes!`) is read
+  live over 9P, read-only; xtask finds the declaration in the kernel
+  image and shares the directory with QEMU, so `xtask run`/`test` are
+  the way to start such a kernel. Times are 2026-01-01 and owners root,
+  listings sorted by name (`programs/hostfs`). Shortcuts: memory is never
   freed, every file is 0644 and every directory 0755, all root's,
   directories can't be renamed (UNSUPPORTED), and file contents share the
   RAM (running out gives `ENOSPC` with an UNSUPPORTED line).

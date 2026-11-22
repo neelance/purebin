@@ -1,0 +1,26 @@
+# hostfs
+
+Kernel for `bin/hostfs`: a static C program (musl, `zig cc`, source in
+`user/`) that reads a host directory mounted read-only at `/app`. The
+directory is `share/`, declared in the harness with
+`sys::fs::Host::new(purebin::host_dir!("../share"))`; xtask finds the
+declaration in the kernel image and shares the directory with QEMU over
+9P (virtio-9p, read-only). It checks reading files, `stat` (modes, sizes),
+sorted listings with `d_type`, `readlink`, links followed to a file and
+through a directory, a dangling link, a path of more than 16 names (several
+9P walks), a 93 KB file (more than one 9P message) read in small pieces
+and after `lseek`, and the errors of a read-only mount (`ENOENT`, `ENOTDIR`,
+`EROFS` for writing, creating, `mkdir`, `unlink`, `access(W_OK)`).
+
+The program sorts listings itself (file systems differ in order), and
+prints no inode numbers, link counts or times. `expected.txt` is the output
+of the same binary on Linux (7.1, arm64, a Podman VM), identical over two
+runs, with `share/` bind-mounted read-only at `/app` in a chroot:
+
+```bash
+COPYFILE_DISABLE=1 tar --no-xattrs -cf /tmp/hostfs.tar bin/hostfs share
+podman machine ssh 'd=$(mktemp -d) && cd $d && tar xf - && mkdir -p r/app && cp bin/hostfs r/ && sudo mount --bind $d/share r/app && sudo mount -o remount,bind,ro r/app && sudo chroot r /hostfs; sudo umount r/app; cd / && rm -rf $d' < /tmp/hostfs.tar
+```
+
+Shortcuts: see `purebin/src/sys/fs/host.rs` (read-only, synchronous,
+nothing cached, host times not shown).
