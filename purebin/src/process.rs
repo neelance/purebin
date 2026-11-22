@@ -221,7 +221,7 @@ pub(crate) fn load_program(p: &'static crate::Program) -> TrapFrame {
     let image_end = program.end;
     // With several programs, reports name each one's own code too.
     if crate::kernel::several_programs() {
-        add_module(p.name().as_bytes(), bias, program.start, image_end);
+        add_module(p.binary_name().as_bytes(), bias, program.start, image_end);
     }
 
     // The dynamic loader, if any: the program starts in it, and it finds the

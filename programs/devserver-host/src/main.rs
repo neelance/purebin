@@ -1,0 +1,25 @@
+//! Kernel for the dev-server scenario on a host directory: npm installs
+//! the dependencies of `programs/devserver/app` and a Node server runs
+//! it (see `programs/devserver/src/scenario.rs`). Edit the files there
+//! while it runs: the server restarts when a file it read changes, npm
+//! runs again when `package.json` or `package-lock.json` does.
+//! `node_modules` stays inside the VM. Runs until QEMU is stopped (Ctrl-C).
+//!
+//! ```bash
+//! cargo xtask run devserver-host --accel
+//! ```
+
+#![no_std]
+#![no_main]
+
+#[path = "../../devserver/src/scenario.rs"]
+mod scenario;
+
+use purebin::{Kernel, sys};
+
+purebin::entry!(setup);
+
+fn setup(k: &mut Kernel) {
+    let app = sys::fs::Host::new(purebin::host_dir!("../../devserver/app"));
+    scenario::setup(k, app);
+}

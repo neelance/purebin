@@ -12,7 +12,8 @@
 //! blocks ([`Ctx::block`](crate::Ctx::block)), yields
 //! ([`Ctx::yield_now`](crate::Ctx::yield_now)) or exits. When every thread
 //! is blocked, the CPU waits for the earliest deadline; with no deadline at
-//! all, the kernel reports a deadlock and exits with [`EXIT_DEADLOCK`].
+//! all, the kernel reports a deadlock and exits with [`EXIT_DEADLOCK`]
+//! (unless a subsystem keeps it alive: see [`Subsystem::idle`](crate::Subsystem::idle)).
 //!
 //! Shortcut: no preemption. A thread that spins in user space waiting for
 //! another thread, without making a syscall, hangs the program. Runtimes
@@ -416,6 +417,10 @@ pub(crate) fn schedule_if_needed(frame: &mut TrapFrame) {
     }
 }
 
+/// A deadline closer than this is just waited for, without asking idle
+/// subsystems (a program sleeping briefly isn't idle).
+const IDLE_SOON_NS: u64 = 10_000_000;
+
 /// Chooses the next thread to run: round-robin after `cur` among runnable
 /// threads; waits for the earliest deadline if none is runnable.
 fn pick(cur: usize) -> usize {
@@ -439,12 +444,21 @@ fn pick(cur: usize) -> usize {
             .filter(|s| s.state == State::Blocked)
             .filter_map(|s| s.wait.and_then(|w| w.deadline))
             .min();
-        match earliest {
-            // Idle: nothing can happen before the deadline (no interrupts).
-            Some(d) => while crate::sys::time::uptime_ns() < d {
-                core::hint::spin_loop();
-            },
-            None => deadlock(),
+        // Idle. Unless a deadline is about to pass, subsystems may act
+        // (restart a program); they are asked again every IDLE_POLL_NS.
+        if earliest.is_none_or(|d| d > now + IDLE_SOON_NS) && crate::kernel::idle() {
+            continue;
+        }
+        let poll = now + crate::kernel::IDLE_POLL_NS;
+        let until = match (earliest, crate::kernel::kept_alive()) {
+            (Some(d), false) => d,
+            (Some(d), true) => d.min(poll),
+            (None, true) => poll,
+            (None, false) => deadlock(),
+        };
+        // Nothing can happen before then (no interrupts).
+        while crate::sys::time::uptime_ns() < until {
+            core::hint::spin_loop();
         }
     }
 }

@@ -6,25 +6,25 @@
 /src/missing.js: missing
 /src/none/x.js: missing
 -- reads of /src:
-/ dir
-/a.js file sha256 43ccff08
-/b.js file sha256 f692d03a
-/lib dir sha256 566fe1ba
-/lib/c.js file sha256 37517d93
-/link link -> b.js
-/meta.txt file mode 100644 size 13
-/missing.js missing
-/none missing
+/src dir
+/src/a.js file sha256 43ccff08
+/src/b.js file sha256 f692d03a
+/src/lib dir sha256 566fe1ba
+/src/lib/c.js file sha256 37517d93
+/src/link link -> b.js
+/src/meta.txt file mode 100644 size 13
+/src/missing.js missing
+/src/none missing
 -- edits:
 nothing: unchanged
 a file never read: unchanged
 a read file, same contents: unchanged
-a read file, new contents: changed /a.js
+a read file, new contents: changed /src/a.js
   and back: unchanged
-a missing file created: changed /missing.js
-a file added to a listed directory: changed /lib
-a file in the way of a missing path: changed /none
-a stat-only file, new size: changed /meta.txt
-a followed link, new target: changed /link
+a missing file created: changed /src/missing.js
+a file added to a listed directory: changed /src/lib
+a file in the way of a missing path: changed /src/none
+a stat-only file, new size: changed /src/meta.txt
+a followed link, new target: changed /src/link
 everything back: unchanged
 after clear: unchanged

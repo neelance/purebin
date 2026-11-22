@@ -24,6 +24,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "devserver"
+version = "0.1.0"
+dependencies = [
+ "purebin",
+]
+
+[[package]]
+name = "devserver-host"
+version = "0.1.0"
+dependencies = [
+ "purebin",
+]
+
+[[package]]
 name = "edgecases"
 version = "0.1.0"
 dependencies = [
@@ -152,6 +166,13 @@ dependencies = [
 [[package]]
 name = "purebin"
 version = "0.1.0"
+
+[[package]]
+name = "reads"
+version = "0.1.0"
+dependencies = [
+ "purebin",
+]
 
 [[package]]
 name = "restart"

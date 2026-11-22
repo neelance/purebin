@@ -248,6 +248,44 @@ wc.syscall(nr::READ, wc_fds.read());
   threads end, its descriptors close (stdin, stdout and stderr come back;
   pipes don't), its address space and memory are freed. Files it wrote
   stay (see `programs/restart`).
+- `p.named("npm")` names a program in reports (default: argv[0]'s file
+  name, so two Node programs would both be `[node]`).
+
+### Outputs and re-runs (the dev-server scenario)
+
+Programs can feed each other through trees and be re-run when what they
+read changes (`programs/devserver`):
+
+```rust
+let deps = sys::fs::Output::new(npm, sys::fs::Publish::Exit);
+npm_files.mount("/app", app);
+npm_files.mount("/app/node_modules", deps.writer());     // npm's fresh tree
+sys::rerun::when_changed(npm, &[npm_files.track(app)]);
+server_files.mount("/app", app);
+server_files.mount("/app/node_modules", deps.reader());  // the last published tree
+sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(deps.reader())]);
+```
+
+- `files.track(fs)` records what the program saw of `fs` (see "What the
+  kernel provides"); `sys::rerun::when_changed(p, &[...])` checks those
+  reads whenever the CPU is idle (every thread blocked, or programs
+  exited; every 100 ms while it stays idle) and restarts `p` if any path
+  would look different: a build step runs again when its inputs change,
+  a server restarts. Only what was actually read counts: an edit to a
+  file nobody read restarts nothing.
+- `sys::fs::Output::new(producer, Publish::Exit)`: the producer writes a
+  fresh, empty tree each run (`writer()`, visible only to it); when it
+  exits with 0 that tree is published, and `reader()` (read-only) shows
+  it from then on. Consumers never see a half-written tree, and since
+  they track the reader, they restart only if files they read differ in
+  the new snapshot.
+- With a rerun rule, the kernel keeps running after every program has
+  exited (waiting for changes); end it from the harness (e.g. a
+  `Subsystem` whose `idle` calls `purebin::exit`) or stop QEMU.
+- A harness can act when the kernel is idle itself: implement
+  `purebin::Subsystem::idle` and `purebin::register_subsystem` it
+  (`programs/devserver`'s editor; registered last, it acts only when no
+  rule restarted anything).
 
 ## Subsystems
 

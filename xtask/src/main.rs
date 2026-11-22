@@ -26,7 +26,7 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
 const TARGET: &str = "aarch64-unknown-none-softfloat";
-const TEST_TIMEOUT: Duration = Duration::from_secs(10);
+const TEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();

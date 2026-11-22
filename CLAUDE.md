@@ -19,7 +19,8 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
   subsystems with bound handlers: `fd` descriptors, `pipe`, `fs` mounts and paths
   (`fs/ram.rs`: writable files in RAM; `fs/read_only.rs`: embedded files in place;
   `fs/host.rs`: a host directory over 9P, declared with `host_dir!`;
-  `fs/reads.rs`: read tracking, `files.track(fs)`),
+  `fs/reads.rs`: read tracking, `files.track(fs)`; `fs/output.rs`: trees
+  published as snapshots), `rerun` (restart a program when its reads changed),
   `poll` eventfd/epoll; `console` for fd 1/2 without a table), nr (syscall numbers),
   virtio (virtio-mmio devices, one synchronous queue), hash (SHA-256).
 - `programs/<name>/` — one kernel crate per program (scaffold with `xtask new`):
@@ -79,6 +80,9 @@ root builds just `xtask`.
 - The kernel builds for the soft-float target so it never touches FP/SIMD
   registers; that's why traps don't save them. Keep it that way. Thread
   switches save/restore them in assembly (`thread.rs`).
+- When no thread can run, subsystems' `idle()` hooks run (rerun rules,
+  harness scripts) and the CPU spins until the next deadline or poll;
+  without deadlines or a `keeps_alive()` subsystem that is a deadlock.
 - Threads switch only after a syscall handler returns (`thread::schedule_if_needed`
   swaps the trap frame); handlers never wait, they call `ctx.block(...)`.
 - An address space per program (`mmu::new_space`/`switch_space`); the kernel

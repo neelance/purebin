@@ -272,3 +272,12 @@ fn setup(k: &mut Kernel) {
   included; content hashes, SHA-256, of files and listings opened; stats;
   link targets), and `Reads::changed()` names the first path that would
   now look different (`programs/reads`).
+  The dev-server scenario works (`programs/devserver`, and
+  `programs/devserver-host` on a real host directory): `npm ci --offline`
+  writes `node_modules` into an `Output` (`Publish::Exit`), a Node server
+  reads the last published tree, and `sys::rerun::when_changed` restarts
+  each program when what it read changed: an edit to a file the server
+  read restarts it, one to a file nobody read restarts nothing, a
+  reformatted lock file reruns npm without restarting the server (its
+  files in the new snapshot are the same). New: `Subsystem::idle` and
+  `keeps_alive`, `Program::named`, `Program::exit_status`.

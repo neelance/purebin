@@ -30,6 +30,7 @@
 //! don't show what is mounted below.
 
 mod host;
+mod output;
 mod ram;
 mod read_only;
 mod reads;
@@ -38,6 +39,7 @@ pub use ram::{File, Ram, RamFile, Table};
 pub use read_only::ReadOnly;
 pub use host::{Host, HostDir};
 pub use reads::Reads;
+pub use output::{Output, Publish};
 
 use alloc::boxed::Box;
 use alloc::rc::Rc;
@@ -287,13 +289,15 @@ impl Files {
     /// Records what the program sees of `fs` (mounted anywhere): which
     /// paths exist and as what, what files and listings it opened (content
     /// hashes), which links it followed. See [`Reads`]. Calling it again
-    /// for the same file system returns the same set.
+    /// for the same file system returns the same set. Mount `fs` first:
+    /// reports show paths under its mount point.
     pub fn track(&self, fs: &'static dyn FileSystem) -> &'static Reads {
         let mut tracked = self.tracked.borrow_mut();
         if let Some(r) = tracked.iter().find(|r| r.is_for(fs)) {
             return r;
         }
-        let r = Reads::new(fs);
+        let at = self.mounts.borrow().iter().find(|m| core::ptr::addr_eq(m.fs as *const dyn FileSystem, fs as *const dyn FileSystem)).map(|m| m.at);
+        let r = Reads::new(fs, at.as_ref().map_or(&b""[..], |p| p.as_bytes()));
         tracked.push(r);
         r
     }

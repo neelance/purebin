@@ -15,7 +15,7 @@ purebin::entry!(setup);
 /// Prints what `reads.changed()` says after the edit `what`.
 fn check(reads: &Reads, what: &str) {
     match reads.changed() {
-        Some(path) => println!("{what}: changed /{}", core::str::from_utf8(&path).unwrap_or("?")),
+        Some(path) => println!("{what}: changed {}", core::str::from_utf8(&path).unwrap_or("?")),
         None => println!("{what}: unchanged"),
     }
 }

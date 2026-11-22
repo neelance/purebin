@@ -154,6 +154,24 @@ Reference paths are relative to the upstream repositories:
 - **A fault in one program** ends the whole kernel today; it could end
   just that program (exit code 128 + signal), like `exit_group`.
 
+## Outputs and re-runs
+
+- **`Publish::Idle` and `Publish::Each`**: publish a background
+  producer's tree when it goes idle (a type checker in watch mode), or
+  after every change. Needs a copy (or copy-on-write) of the writer's
+  tree, since the producer keeps writing into it.
+- **Freeing snapshots**: retired `Output` trees are never freed (a
+  consumer may still have files open in them); free one once no
+  descriptor refers to it.
+- **Cheaper change checks**: `Reads::changed` re-reads and re-hashes
+  every file read; a file system could offer a cheap version (9P's qid
+  version, a `Ram` write counter) to skip unchanged files.
+- **A persistent cache**: reads are already content hashes; storing a
+  run's reads with its published output (keyed by the harness and inputs)
+  would let a later boot skip `npm ci` when nothing it read changed.
+- **Interrupt-driven waiting**: the CPU spins while idle (no interrupts);
+  a timer interrupt or WFI would let the host rest.
+
 ## Not worth copying (decided)
 
 - vDSO, real `AT_RANDOM`, ASLR: they cost reproducible output, and syscalls

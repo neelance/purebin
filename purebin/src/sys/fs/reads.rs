@@ -58,14 +58,30 @@ struct Seen {
 /// [module docs](self)).
 pub struct Reads {
     fs: &'static dyn FileSystem,
+    /// Where the file system is mounted (normalized), for reports.
+    at: Vec<u8>,
     seen: RefCell<BTreeMap<Vec<u8>, Seen>>,
     /// A path observed differently twice in this run.
     inconsistent: RefCell<Option<Vec<u8>>>,
 }
 
 impl Reads {
-    pub(super) fn new(fs: &'static dyn FileSystem) -> &'static Reads {
-        Box::leak(Box::new(Reads { fs, seen: RefCell::default(), inconsistent: RefCell::default() }))
+    pub(super) fn new(fs: &'static dyn FileSystem, at: &[u8]) -> &'static Reads {
+        Box::leak(Box::new(Reads { fs, at: at.to_vec(), seen: RefCell::default(), inconsistent: RefCell::default() }))
+    }
+
+    /// `path` (within the file system) as the program sees it: absolute,
+    /// with the mount point.
+    fn full(&self, path: &[u8]) -> Vec<u8> {
+        let mut p = alloc::vec![b'/'];
+        p.extend_from_slice(&self.at);
+        if !path.is_empty() {
+            if !self.at.is_empty() {
+                p.push(b'/');
+            }
+            p.extend_from_slice(path);
+        }
+        p
     }
 
     /// True if these are the reads from `fs`.
@@ -111,14 +127,19 @@ impl Reads {
         self.note(path, target.to_vec(), |s| &mut s.link);
     }
 
-    /// The first path (within the file system) the program would see
-    /// differently now; `None` if everything is as it was.
+    /// The first path the program would see differently now (absolute, as
+    /// the program saw it); `None` if everything is as it was.
     pub fn changed(&self) -> Option<Vec<u8>> {
         if let Some(p) = self.inconsistent.borrow().clone() {
-            return Some(p);
+            return Some(self.full(&p));
         }
         let seen = self.seen.borrow().clone();
-        seen.into_iter().find(|(path, was)| self.observe(path, was) != *was).map(|(path, _)| path)
+        seen.into_iter().find(|(path, was)| self.observe(path, was) != *was).map(|(path, _)| self.full(&path))
+    }
+
+    /// How many paths were seen.
+    pub fn len(&self) -> usize {
+        self.seen.borrow().len()
     }
 
     /// Forgets everything (for a new run of the program).
@@ -127,7 +148,7 @@ impl Reads {
         *self.inconsistent.borrow_mut() = None;
     }
 
-    /// One line per path seen, sorted: the path (`/` for the root), then
+    /// One line per path seen, sorted: the path (as the program saw it), then
     /// what was seen: `missing`, `file`/`dir`/`link`, `mode 100644 size 12`,
     /// `sha256 0123abcd` (first 4 bytes), `-> target`.
     pub fn lines(&self) -> Vec<alloc::string::String> {
@@ -137,8 +158,7 @@ impl Reads {
             .borrow()
             .iter()
             .map(|(path, s)| {
-                let mut line = String::from("/");
-                line.push_str(core::str::from_utf8(path).unwrap_or("?"));
+                let mut line = String::from_utf8_lossy(&self.full(path)).into_owned();
                 match s.kind {
                     Some(0) => line.push_str(" missing"),
                     Some(k) => line.push_str(match k {

@@ -71,6 +71,8 @@ unsafe impl Sync for Program {}
 pub(crate) struct ProgramState {
     pub(crate) elf: Option<&'static [u8]>,
     pub(crate) argv: &'static [&'static str],
+    /// Set by [`Program::name`]; default: argv[0]'s file name.
+    pub(crate) label: Option<&'static str>,
     pub(crate) envp: &'static [&'static str],
     pub(crate) syscalls: [Option<Registered>; nr::MAX + 1],
     /// Calls handled per syscall number, and how many of them were UNSUPPORTED.
@@ -108,6 +110,7 @@ impl ProgramState {
         unsafe {
             addr_of_mut!((*s).elf).write(None);
             addr_of_mut!((*s).argv).write(&[]);
+            addr_of_mut!((*s).label).write(None);
             addr_of_mut!((*s).envp).write(&[]);
             for nr in 0..=nr::MAX {
                 addr_of_mut!((*s).syscalls[nr]).write(None);
@@ -131,6 +134,7 @@ impl ProgramState {
         ProgramState {
             elf: None,
             argv: &[],
+            label: None,
             envp: &[],
             syscalls: [None; nr::MAX + 1],
             calls: [0; nr::MAX + 1],
@@ -197,6 +201,13 @@ impl Program {
         self
     }
 
+    /// Names the program in reports, e.g. `npm` for `node .../npm-cli.js`
+    /// (default: argv[0]'s file name).
+    pub fn named(&self, name: &'static str) -> &Self {
+        self.state().label = Some(name);
+        self
+    }
+
     /// Size of the program's stack. Default: 8 MiB, like Linux's usual
     /// `ulimit -s`. Demand-zero, so only the pages the program touches use RAM.
     pub fn stack_size(&self, bytes: usize) -> &Self {
@@ -238,8 +249,21 @@ impl Program {
         }
     }
 
-    /// The program's name: argv[0] without its directory.
+    /// The exit status of its last run, if it exited (and wasn't started
+    /// again since).
+    pub fn exit_status(&self) -> Option<u32> {
+        self.state().exited
+    }
+
+    /// The program's name in reports (`[npm] ...`): set with
+    /// [`named`](Self::named), else argv[0] without its directory.
     pub fn name(&self) -> &'static str {
+        self.state().label.unwrap_or_else(|| self.binary_name())
+    }
+
+    /// argv[0] without its directory (the binary's file name, for code
+    /// addresses in reports).
+    pub(crate) fn binary_name(&self) -> &'static str {
         let a0 = self.state().argv.first().copied().unwrap_or("?");
         a0.rsplit('/').next().unwrap_or(a0)
     }
@@ -312,7 +336,7 @@ pub(crate) fn end_current_program(status: u32) {
     for s in subsystems() {
         s.program_exited(p);
     }
-    if programs().all(|p| p.state().exited.is_some()) {
+    if programs().all(|p| p.state().exited.is_some()) && !kept_alive() {
         let last = programs().last().unwrap();
         crate::exit(last.state().exited.unwrap());
     }
@@ -364,10 +388,38 @@ pub trait Subsystem {
     fn program_exited(&self, _program: &'static Program) {}
     /// A program was restarted ([`Program::restart`]): set it up again.
     fn program_started(&self, _program: &'static Program) {}
+    /// No thread can run (all blocked, or no program running): act now if
+    /// there is something to do (e.g. restart a program whose inputs
+    /// changed). True if it did. Called again every [`IDLE_POLL_NS`] while
+    /// the CPU stays idle; subsystems are asked in registration order, and
+    /// the first that acts ends the round.
+    fn idle(&self) -> bool {
+        false
+    }
+    /// True if the kernel should keep running when every program has
+    /// exited (or every thread is blocked for good), because
+    /// [`idle`](Self::idle) may start one again.
+    fn keeps_alive(&self) -> bool {
+        false
+    }
+}
+
+/// How often idle subsystems are asked again while the CPU has nothing to do.
+pub const IDLE_POLL_NS: u64 = 100_000_000;
+
+/// Asks the subsystems to act while no thread can run (see
+/// [`Subsystem::idle`]). True if one did.
+pub(crate) fn idle() -> bool {
+    subsystems().any(|s| s.idle())
+}
+
+/// True if a subsystem keeps the kernel running (see [`Subsystem::keeps_alive`]).
+pub(crate) fn kept_alive() -> bool {
+    subsystems().any(|s| s.keeps_alive())
 }
 
 /// How many subsystem instances can register.
-const MAX_SUBSYSTEMS: usize = 16;
+const MAX_SUBSYSTEMS: usize = 32;
 
 /// Lets the core call `s` (see [`Subsystem`]). Subsystems do this when
 /// they are created.
