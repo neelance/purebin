@@ -285,6 +285,11 @@ Typical sets (see `programs/*/src/main.rs`):
   `MPROTECT` and `MUNMAP` (both `sys::ignore`); glibc's startup adds
   `SET_TID_ADDRESS`, `SET_ROBUST_LIST`, `RSEQ`, `PRLIMIT64`, `GETRANDOM`
   (malloc); then `WRITE`, `EXIT_GROUP` (see `programs/hello-glibc`).
+- **glibc threads (`std::thread`, `pthread_create`):** the dynamically
+  linked glibc set plus `CLONE3` (glibc 2.34+; `sys::thread::clone3`),
+  `FUTEX`, `EXIT` (→ `sys::thread::exit_thread`), `GETTID`,
+  `RT_SIGACTION`, `RT_SIGPROCMASK`, and `MPROTECT`/`MADVISE` (stack guard
+  pages; both `sys::ignore`) (see `programs/cpp-threads`).
 - **Reading files (musl stdio):** `OPENAT`, `READ`, `READV`, `LSEEK`, `CLOSE`.
 - **Writing files (musl):** `OPENAT`, `WRITE`, `READ`, `LSEEK`, `CLOSE`,
   plus what the program does to them: `PWRITE64`/`PREAD64`, `FTRUNCATE`,

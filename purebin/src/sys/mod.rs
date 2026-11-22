@@ -140,6 +140,7 @@ pub const ALL: &[Ready] = &[
     r!(nr::SET_TID_ADDRESS, process::set_tid_address, "returns the thread id; the address is cleared and woken at thread exit"),
     r!(nr::SCHED_GETAFFINITY, process::sched_getaffinity_one_cpu, "one CPU"),
     r!(nr::CLONE, thread::clone, "threads only (CLONE_VM | CLONE_THREAD), no fork; cooperative, one CPU"),
+    r!(nr::CLONE3, thread::clone3, "like clone (threads only), arguments in struct clone_args; glibc 2.34+ pthread_create"),
     r!(nr::FUTEX, thread::futex, "WAIT, WAIT_BITSET, WAKE, WAKE_BITSET, REQUEUE, CMP_REQUEUE; others UNSUPPORTED"),
     r!(nr::SET_ROBUST_LIST, thread::set_robust_list, "checks the length; the list is never walked (no robust mutexes held at thread exit)"),
     r!(nr::RSEQ, thread::rseq_unavailable, "ENOSYS: no restartable sequences (glibc works without)"),

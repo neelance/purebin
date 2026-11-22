@@ -220,3 +220,6 @@ fn setup(k: &mut Kernel) {
   Step 7 done: several programs per kernel, each in its own address
   space with its own harness, connected by pipes (`programs/pipeline`:
   `lua | wc`, as on Linux).
+- `programs/cpp-threads`: a dynamically linked C++ program with glibc's
+  threads (`clone3`, new `sys::thread::clone3`), exceptions across
+  threads and `thread_local`, matching Linux. A step towards Node.

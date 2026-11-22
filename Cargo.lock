@@ -17,6 +17,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cpp-threads"
+version = "0.1.0"
+dependencies = [
+ "purebin",
+]
+
+[[package]]
 name = "edgecases"
 version = "0.1.0"
 dependencies = [

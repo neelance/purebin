@@ -1,0 +1,5 @@
+Hello from C++ (glibc threads)
+sum from 4 threads: 500009
+consumed: 500500
+caught in main: thrown in a thread
+thread_local in a new thread: 0, in main: 42

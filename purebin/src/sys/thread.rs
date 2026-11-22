@@ -39,31 +39,73 @@ handler! {
     /// Shortcuts: the sharing flags (`CLONE_FS`, `CLONE_FILES`, ...) are
     /// implied, and the exit signal is ignored.
     pub fn clone(ctx, flags: u64, stack: u64, parent_tid: UserPtr<u32>, tls: u64, child_tid: UserPtr<u32>) -> SysResult {
-        if flags & (CLONE_VM | CLONE_THREAD) != CLONE_VM | CLONE_THREAD {
-            return Err(ctx.unsupported(Errno::ENOSYS, format_args!("only threads (CLONE_VM | CLONE_THREAD), no new processes")));
-        }
-        let unknown = flags & !(CLONE_SHARED | CLONE_SETTLS | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID | CLONE_CHILD_SETTID | CLONE_DETACHED | 0xff);
-        if unknown != 0 {
-            return Err(ctx.unsupported(Errno::EINVAL, format_args!("clone flags {unknown:#x}")));
-        }
-        let mut frame = *ctx.frame;
-        frame.x[0] = 0;
-        if stack != 0 {
-            frame.sp = stack;
-        }
-        let tls = (flags & CLONE_SETTLS != 0).then_some(tls);
-        let ctid = if flags & CLONE_CHILD_CLEARTID != 0 { child_tid.addr() } else { 0 };
-        let Some(tid) = thread::spawn(frame, tls, ctid) else {
-            return Err(ctx.unsupported(Errno::EAGAIN, format_args!("too many threads (MAX_THREADS = {})", thread::MAX_THREADS)));
-        };
-        if flags & CLONE_PARENT_SETTID != 0 {
-            parent_tid.write(ctx, tid as u32)?;
-        }
-        if flags & CLONE_CHILD_SETTID != 0 {
-            child_tid.write(ctx, tid as u32)?;
-        }
-        Ok(tid)
+        spawn_thread(ctx, flags, stack, parent_tid, tls, child_tid)
     }
+}
+
+/// `struct clone_args` (the first version, 64 bytes; later fields unused).
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct CloneArgs {
+    pub flags: u64,
+    pub pidfd: u64,
+    pub child_tid: u64,
+    pub parent_tid: u64,
+    pub exit_signal: u64,
+    pub stack: u64,
+    pub stack_size: u64,
+    pub tls: u64,
+}
+
+handler! {
+    /// `clone3(args, size)`: [`clone`] with its arguments in a struct, which
+    /// glibc 2.34+ uses for `pthread_create`. Threads only, as for `clone`;
+    /// the new thread's stack pointer is `stack + stack_size`. `set_tid`
+    /// and `cgroup` (arguments past the first 64 bytes) are UNSUPPORTED if
+    /// given; the exit signal is ignored.
+    pub fn clone3(ctx, args: UserPtr<CloneArgs>, size: usize) -> SysResult {
+        const CLONE_ARGS_SIZE_VER0: usize = 64;
+        if size < CLONE_ARGS_SIZE_VER0 || size > 4096 {
+            return Err(Errno::EINVAL);
+        }
+        let a = args.read(ctx)?;
+        // Fields after the first version (set_tid, set_tid_size, cgroup) must be zero.
+        let extra = UserPtr::<u8>::new(args.addr() + CLONE_ARGS_SIZE_VER0 as u64).bytes(ctx, size - CLONE_ARGS_SIZE_VER0)?;
+        if extra.iter().any(|&b| b != 0) {
+            return Err(ctx.unsupported(Errno::EINVAL, format_args!("clone3 set_tid or cgroup")));
+        }
+        let sp = if a.stack != 0 { a.stack + a.stack_size } else { 0 };
+        spawn_thread(ctx, a.flags, sp, UserPtr::new(a.parent_tid), a.tls, UserPtr::new(a.child_tid))
+    }
+}
+
+/// What `clone` and `clone3` share: a new thread with the caller's
+/// registers, x0 = 0, and sp = `stack` (if not 0).
+fn spawn_thread(ctx: &mut crate::Ctx, flags: u64, stack: u64, parent_tid: UserPtr<u32>, tls: u64, child_tid: UserPtr<u32>) -> crate::SysResult {
+    if flags & (CLONE_VM | CLONE_THREAD) != CLONE_VM | CLONE_THREAD {
+        return Err(ctx.unsupported(Errno::ENOSYS, format_args!("only threads (CLONE_VM | CLONE_THREAD), no new processes")));
+    }
+    let unknown = flags & !(CLONE_SHARED | CLONE_SETTLS | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID | CLONE_CHILD_SETTID | CLONE_DETACHED | 0xff);
+    if unknown != 0 {
+        return Err(ctx.unsupported(Errno::EINVAL, format_args!("clone flags {unknown:#x}")));
+    }
+    let mut frame = *ctx.frame;
+    frame.x[0] = 0;
+    if stack != 0 {
+        frame.sp = stack;
+    }
+    let tls = (flags & CLONE_SETTLS != 0).then_some(tls);
+    let ctid = if flags & CLONE_CHILD_CLEARTID != 0 { child_tid.addr() } else { 0 };
+    let Some(tid) = thread::spawn(frame, tls, ctid) else {
+        return Err(ctx.unsupported(Errno::EAGAIN, format_args!("too many threads (MAX_THREADS = {})", thread::MAX_THREADS)));
+    };
+    if flags & CLONE_PARENT_SETTID != 0 {
+        parent_tid.write(ctx, tid as u32)?;
+    }
+    if flags & CLONE_CHILD_SETTID != 0 {
+        child_tid.write(ctx, tid as u32)?;
+    }
+    Ok(tid)
 }
 
 handler! {
