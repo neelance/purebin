@@ -1,0 +1,4 @@
+# Program kernels build only for this target. With this, plain `cargo build`
+# inside programs/<name>/ works too (xtask passes --target itself).
+[build]
+target = "aarch64-unknown-none-softfloat"

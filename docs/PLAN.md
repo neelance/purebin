@@ -134,4 +134,7 @@ fn setup(k: &mut Kernel) {
   (`clone`, `futex`, `nanosleep`, `sched_yield`, per-thread FP/SIMD and
   TLS), `eventfd`/`epoll` for Go's timers, demand-zero `mmap`, deadlock
   reports. `programs/threads` (musl pthreads) tests FP/TLS across switches.
-  Friction log: `programs/gostuff/FRICTION.md`.
+  Friction log: `programs/gostuff/FRICTION.md`; fixed afterwards: a
+  "how the kernel works" section in the guide, `trace --only=...`, plain
+  `cargo build` in a program crate, notes on Go's address hints and on
+  stray directories under `programs/`.

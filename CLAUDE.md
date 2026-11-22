@@ -26,7 +26,7 @@ aarch64-unknown-linux-musl (Rust test programs). rustup is keg-only: prefix with
 
 - `cargo xtask new <program> <binary>` — scaffold a program kernel
 - `cargo xtask run <program>` — build and boot in QEMU (exit code = kernel's exit code)
-- `cargo xtask trace <program>` — same, logging every syscall
+- `cargo xtask trace <program> [--only=futex,clone]` — same, logging every syscall (or just those)
   (`run`, `trace` and `test` add `<function+off>` to `pc`/`lr` addresses in kernel reports)
 - `cargo xtask test [program...]` — build, boot, compare stdout/exit code with expectations
 - `--accel` (run/trace/test): use the Mac's hypervisor (HVF) instead of CPU emulation
@@ -57,4 +57,6 @@ root builds just `xtask`.
   swaps the trap frame); handlers never wait, they call `ctx.block(...)`.
 - Single address space: the kernel reads user memory through user VAs, but
   always validate with `Ctx::user_bytes` etc. first.
+- Every directory under `programs/` must be a crate (`programs/.cargo` is
+  excluded); a stray folder there breaks all cargo commands.
 - `nr.rs` is generated from musl's and strace's syscall tables; don't hand-edit numbers.

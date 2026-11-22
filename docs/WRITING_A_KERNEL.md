@@ -56,7 +56,10 @@ cargo xtask test <name>
 ```
 
 `cargo xtask trace <name>` logs every syscall with its result. Use it to
-see what the program does before and after a problem.
+see what the program does before and after a problem. Traces of big
+runtimes are long (Go: ~700 calls); `--only=futex,clone,epoll_pwait` keeps
+just those syscalls' lines (including their `woken`/`timed out` lines) and
+everything that isn't a trace line.
 
 ### Checking files the program writes
 
@@ -231,6 +234,9 @@ Typical sets (see `programs/*/src/main.rs`):
   timers (`time.Sleep`, `time.After`) add `EPOLL_CREATE1`, `EVENTFD2`,
   `EPOLL_CTL`, `EPOLL_PWAIT`; under contention or preemption also
   `SCHED_YIELD`, `TGKILL`, `GETPID`, `EXIT` (see `programs/gostuff`).
+  The trace starts with ~190 `mmap`/`prctl`/`munmap` calls: Go tries 64
+  address hints above our 39-bit address space, sees each ignored, and
+  falls back. Harmless.
 
 If a handler would be useful to other programs, add it to the library:
 
@@ -255,6 +261,9 @@ If a handler would be useful to other programs, add it to the library:
   pinned SHA-256, build with zig).
 - Keep the source and build script in `programs/<name>/user/`; data files
   the program reads go in `programs/<name>/files/`.
+- Don't stage anything in a new directory under `programs/` before
+  `xtask new`: every directory there must be a crate, or all cargo commands
+  fail with "failed to load manifest for workspace member".
 
 ## Choosing a shortcut
 
@@ -358,6 +367,38 @@ ctx.tid();                            // calling thread's id
 Keys are `u64`s: a futex uses its user address; kernel objects use the
 address of something in the kernel (never a user address), e.g.
 `fs::ready_key()`, which every eventfd write wakes and `epoll_pwait` waits on.
+
+## How the kernel works (for library changes)
+
+Enough to change the library itself, e.g. to add a kernel feature:
+
+- **One kernel stack, used only inside traps.** After boot, the kernel runs
+  only when the program traps (syscall, fault). `trap.rs` saves the
+  program's general registers, `sp`, `pc` and `pstate` in a `TrapFrame` on
+  that stack, calls Rust, and restores the frame on return. Between traps
+  the kernel stack is empty, and nothing in the kernel waits.
+- **FP/SIMD registers are not saved by traps.** The kernel is soft-float, so
+  they keep the program's values through every trap. Only thread switches
+  save and restore them (`thread.rs`).
+- **Syscalls:** `syscall::dispatch` looks up the handler by number, calls it
+  with a `Ctx` (which wraps the frame) and the six argument registers, logs
+  it if tracing, writes the result to `x0`, then calls
+  `thread::schedule_if_needed`, which may swap the frame for another
+  thread's. So a handler's result must be known when it returns; to wait,
+  it calls `ctx.block(...)` (see Threads).
+- **Faults from the program:** a translation fault in a demand-zero region
+  maps a page and retries (`mmu::fault_in`); anything else is reported and
+  ends the kernel. Kernel faults and panics exit with 101.
+- **Memory:** one address space (TTBR0) for kernel and program; RAM is
+  identity-mapped for the kernel. Physical frames come from a bump allocator
+  and are never freed (`mmu.rs`). The kernel reads program memory directly
+  through user addresses after checking them (`Ctx::user_bytes`, which also
+  faults in demand-zero pages).
+- **State:** the `Kernel` built by `setup` (handlers, files, process info)
+  plus a few module statics (thread table, epoll table, demand-zero
+  regions). Single core and no interrupts, so nothing runs concurrently.
+- **Exit:** `purebin::exit` prints the summary, announces exported files,
+  writes the exit marker to the second UART and powers off (`console.rs`).
 
 
 ## Output channels

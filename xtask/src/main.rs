@@ -2,6 +2,7 @@
 //!   cargo xtask new <program> <linux-binary>  scaffold programs/<program>/
 //!   cargo xtask run <program> [--release]     build and boot interactively
 //!   cargo xtask trace <program> [--release]   same, logging every syscall
+//!       [--only=futex,clone]                  ... or only these syscalls
 //!   cargo xtask test [program...]             build, boot, compare with expectations
 //!
 //! `--accel` runs QEMU with the host's hypervisor (macOS: HVF) instead of
@@ -34,14 +35,17 @@ fn main() -> ExitCode {
     let rest: Vec<&str> = args.iter().map(String::as_str).filter(|a| !a.starts_with("--")).collect();
     match rest.as_slice() {
         ["new", name, binary] => new(name, Path::new(binary)),
-        ["run", name] => run(name, release, false),
-        ["trace", name] => run(name, release, true),
+        ["run", name] => run(name, release, false, None),
+        ["trace", name] => {
+            let only = args.iter().find_map(|a| a.strip_prefix("--only=")).map(|l| l.split(',').map(str::to_string).collect());
+            run(name, release, true, only)
+        }
         ["test", names @ ..] => test(names, release),
         _ => {
             eprintln!(
                 "usage: cargo xtask new <program> <linux-binary>\n       \
                  cargo xtask run <program> [--release] [--accel]\n       \
-                 cargo xtask trace <program> [--release] [--accel]\n       \
+                 cargo xtask trace <program> [--release] [--accel] [--only=futex,clone,...]\n       \
                  cargo xtask test [program...] [--release] [--accel]"
             );
             ExitCode::from(2)
@@ -91,16 +95,39 @@ fn qemu(kernel: &Path) -> Command {
     cmd
 }
 
-fn run(name: &str, release: bool, trace: bool) -> ExitCode {
+/// If `line` is a syscall trace line (`[kernel] [t2] futex#98(...) blocks`,
+/// `[kernel] futex woken = 0x0`), the syscall's name.
+fn traced_syscall(line: &str) -> Option<&str> {
+    let rest = line.strip_prefix("[kernel] ")?;
+    let rest = match rest.strip_prefix("[t") {
+        Some(r) => r.split_once("] ")?.1,
+        None => rest,
+    };
+    let end = rest.find(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'))?;
+    let (name, after) = rest.split_at(end);
+    let is_call = after.starts_with('#') && after[1..].starts_with(|c: char| c.is_ascii_digit());
+    let is_resume = [" woken", " timed out"].iter().any(|w| after.starts_with(w));
+    (!name.is_empty() && (is_call || is_resume)).then_some(name)
+}
+
+fn run(name: &str, release: bool, trace: bool, only: Option<Vec<String>>) -> ExitCode {
     let kernel = match build(name, release, trace) {
         Ok(k) => k,
         Err(e) => return fail(&e),
     };
     let symbols = symbols::Symbols::for_program(&root().join("programs").join(name));
     // Forward the kernel log, adding function names to program addresses.
-    let boot = boot(&kernel, false, None, |text| match &symbols {
-        Some(s) => eprintln!("{}", s.annotate(&text)),
-        None => eprintln!("{text}"),
+    let boot = boot(&kernel, false, None, |text| {
+        // `trace --only=...`: drop trace lines of other syscalls.
+        if let (Some(only), Some(call)) = (&only, traced_syscall(&text))
+            && !only.iter().any(|o| o == call)
+        {
+            return;
+        }
+        match &symbols {
+            Some(s) => eprintln!("{}", s.annotate(&text)),
+            None => eprintln!("{text}"),
+        }
     });
     let boot = match boot {
         Ok(b) => b,
