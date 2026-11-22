@@ -21,7 +21,8 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
   `fs/host.rs`: a host directory over 9P, declared with `host_dir!`;
   `fs/reads.rs`: read tracking, `files.track(fs)`; `fs/output.rs`: trees
   published as snapshots), `rerun` (restart a program when its reads changed),
-  `poll` eventfd/epoll; `console` for fd 1/2 without a table), nr (syscall numbers),
+  `poll` eventfd/epoll; `net` TCP sockets between programs (a `Net`
+  namespace, `Sockets` per program); `console` for fd 1/2 without a table), nr (syscall numbers),
   virtio (virtio-mmio devices, one synchronous queue).
 - `programs/<name>/` — one kernel crate per program (scaffold with `xtask new`):
   `src/main.rs` (the **harness**: the kernel's definition, its `setup`), `bin/` (the Linux binary), `expected.txt`, optional

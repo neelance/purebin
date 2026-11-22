@@ -1,0 +1,50 @@
+socket: fd 3, a socket: yes
+unbound getsockname: 0.0.0.0:0 (len 16)
+setsockopt SO_REUSEADDR: ok
+SO_REUSEADDR: 1, SO_TYPE: 1, SO_ERROR: 0, SO_ACCEPTCONN: 0
+bind 10.1.2.3:8080: Address not available
+bind 127.0.0.1:8080: ok
+bind 0.0.0.0:8080 again: Address in use
+connect to 8081 (nobody listens): Connection refused
+listen: ok
+listening getsockname: 127.0.0.1:8080 (len 16)
+SO_ACCEPTCONN: 1
+read from the listener: Socket not connected
+accept4 with none waiting (non-blocking): Resource temporarily unavailable
+epoll, nothing waiting: 0 ready
+read before connecting: Socket not connected
+getpeername before connecting: Socket not connected
+connect to 8080: ok
+connect again: Socket is connected
+client getsockname: 127.0.0.1, an ephemeral port (len 16)
+client getpeername: 127.0.0.1:8080 (len 16)
+epoll, a connection waiting: 1 ready [fd 3: IN]
+accept4: fd 6, peer is the client: yes, addrlen 16
+accepted getsockname: 127.0.0.1:8080 (len 16)
+accepted getpeername is the client: yes
+epoll, after accepting: 0 ready
+epoll on the connection, nothing sent: 0 ready
+write: 5
+epoll after the client wrote: 1 ready [fd 6: IN]
+server read: 5 "hello"
+send: 6
+client recv 3: 3 "wor"
+client recvfrom: 3 "ld!"
+recv with nothing there (MSG_DONTWAIT): Resource temporarily unavailable
+read with nothing there (O_NONBLOCK): Resource temporarily unavailable
+shutdown(client, SHUT_WR): ok
+epoll after the client's SHUT_WR: 1 ready [fd 6: IN RDHUP]
+server read: 0
+server write after it: 3
+client read: 3 "bye"
+client write after SHUT_WR: Broken pipe
+client read after the server closed: 0
+setsockopt TCP_NODELAY: ok
+TCP_NODELAY: 1
+non-blocking connect: connected
+transfer: 100000 bytes sent, 100000 received, same: yes
+bind 127.0.0.1:0: ok
+its getsockname: 127.0.0.1, an ephemeral port (len 16)
+listen without bind: ok
+its getsockname: 0.0.0.0, an ephemeral port (len 16)
+bind 8080 after closing the listener: ok

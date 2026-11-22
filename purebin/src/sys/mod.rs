@@ -17,6 +17,7 @@ pub mod console;
 pub mod fd;
 pub mod fs;
 pub mod mem;
+pub mod net;
 pub mod pipe;
 pub mod poll;
 pub mod process;
@@ -98,6 +99,7 @@ const FDS: &str = "let fds = sys::fd::Fds::new();";
 const FILES: &str = "let files = sys::fs::Files::new(fds, root);  // root: sys::fs::Ram::new()";
 const POLL: &str = "let poll = sys::poll::Poll::new(fds);";
 const PIPES: &str = "let pipes = sys::pipe::Pipes::new(fds);";
+const SOCKETS: &str = "let sockets = sys::net::Sockets::new(net, fds);  // net: sys::net::Net::new()";
 
 /// Every ready-made handler, with its shortcut. This is the list to read when
 /// planning a kernel; stop reports suggest from it. Add new handlers here.
@@ -185,6 +187,20 @@ pub const ALL: &[Ready] = &[
     r!(nr::TKILL, thread::tgkill_drop_sigurg, "drops SIGURG (Go's preemption request); other signals UNSUPPORTED"),
     // Waiting for events.
     b!(nr::PIPE2, pipes.pipe2(), pipe::Pipes, PIPES, "O_CLOEXEC, O_NONBLOCK; 64 KiB; a partial blocking write returns a short count"),
+    // TCP between programs in the kernel (loopback, IPv4).
+    b!(nr::SOCKET, sockets.socket(), net::Sockets, SOCKETS, "AF_INET + SOCK_STREAM; other domains EAFNOSUPPORT"),
+    b!(nr::BIND, sockets.bind(), net::Sockets, SOCKETS, "127.x.x.x or 0.0.0.0; port 0 picks one from 32768"),
+    b!(nr::LISTEN, sockets.listen(), net::Sockets, SOCKETS, "backlog ignored (no limit)"),
+    b!(nr::ACCEPT4, sockets.accept4(), net::Sockets, SOCKETS, "SOCK_NONBLOCK, SOCK_CLOEXEC; blocks or EAGAIN"),
+    b!(nr::ACCEPT, sockets.accept(), net::Sockets, SOCKETS, "accept4 without flags"),
+    b!(nr::CONNECT, sockets.connect(), net::Sockets, SOCKETS, "to a listening port in the same Net, at once; else ECONNREFUSED"),
+    b!(nr::GETSOCKNAME, sockets.getsockname(), net::Sockets, SOCKETS, "the socket's address"),
+    b!(nr::GETPEERNAME, sockets.getpeername(), net::Sockets, SOCKETS, "the peer's address"),
+    b!(nr::SETSOCKOPT, sockets.setsockopt(), net::Sockets, SOCKETS, "SOL_SOCKET/IPPROTO_TCP stored, no effect"),
+    b!(nr::GETSOCKOPT, sockets.getsockopt(), net::Sockets, SOCKETS, "SO_TYPE, SO_ERROR (0), SO_ACCEPTCONN, else what was set"),
+    b!(nr::SHUTDOWN, sockets.shutdown(), net::Sockets, SOCKETS, "SHUT_RD/SHUT_WR/SHUT_RDWR"),
+    b!(nr::SENDTO, sockets.sendto(), net::Sockets, SOCKETS, "write on a connected socket; MSG_DONTWAIT, MSG_NOSIGNAL"),
+    b!(nr::RECVFROM, sockets.recvfrom(), net::Sockets, SOCKETS, "read on a connected socket; MSG_DONTWAIT"),
     b!(nr::EVENTFD2, poll.eventfd2(), poll::Poll, POLL, "non-blocking eventfds only; EFD_SEMAPHORE UNSUPPORTED"),
     b!(nr::EPOLL_CREATE1, poll.epoll_create1(), poll::Poll, POLL, ""),
     b!(nr::EPOLL_CTL, poll.epoll_ctl(), poll::Poll, POLL, "regular files → EPERM (as Linux); EPOLLET/EPOLLONESHOT act level-triggered"),

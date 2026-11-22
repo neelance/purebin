@@ -282,6 +282,13 @@ fn setup(k: &mut Kernel) {
   files in the new snapshot are the same). New: `Subsystem::idle` and
   `keeps_alive`, `Program::named`, `Program::exit_status`, and
   `Program::start_after` (the server waits for npm's first publish).
+- Networking, step 1: `sys::net`, TCP sockets between programs in the
+  kernel (a `Net` namespace of ports, `Sockets` per program: `socket`,
+  `bind`, `listen`, `accept4`, `connect`, addresses, options, `shutdown`,
+  `sendto`/`recvfrom`), no TCP/IP: a connection is two in-kernel byte
+  streams. `programs/sockets` matches Linux over loopback. Next: an HTTP
+  server in the dev-server scenario, then host access (virtio-net,
+  smoltcp, a port forwarded from 127.0.0.1).
 - First dependencies: `sha2` in the kernel (its software backend forced:
   its default backend uses NEON), `object`, `rustc-demangle` and
   `cpp_demangle` in xtask. `xtask test` checks every kernel for FP/SIMD

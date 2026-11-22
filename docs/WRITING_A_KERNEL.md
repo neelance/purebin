@@ -248,6 +248,14 @@ wc.syscall(nr::READ, wc_fds.read());
   threads end, its descriptors close (stdin, stdout and stderr come back;
   pipes don't), its address space and memory are freed. Files it wrote
   stay (see `programs/restart`).
+- Sockets: `let net = sys::net::Net::new();` is a network namespace;
+  give each program `sys::net::Sockets::new(net, fds)` and register its
+  methods (`socket`, `bind`, `listen`, `accept4`, `accept`, `connect`,
+  `getsockname`, `getpeername`, `setsockopt`, `getsockopt`, `shutdown`,
+  `sendto`, `recvfrom`). Programs in the same `Net` can connect to each
+  other's ports over 127.0.0.1 (IPv4 TCP only; no TCP/IP underneath: a
+  connection is two in-kernel byte streams, read and written like a
+  pipe). See `programs/sockets`.
 - `p.named("npm")` names a program in reports (default: argv[0]'s file
   name, so two Node programs would both be `[node]`).
 
