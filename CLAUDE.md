@@ -5,7 +5,7 @@ binary (static, or dynamically linked with its libraries as files). See
 `docs/PLAN.md` for the goal, decisions and milestone status, and
 `docs/IDEAS.md` for improvements deferred until a program needs them.
 `docs/SUBSYSTEMS.md` is the planned redesign of files and descriptors
-(subsystem instances, bound handlers, a syscall harness per program).
+(subsystem instances, bound handlers, a syscall table per program).
 To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
 
 ## Layout
@@ -20,7 +20,7 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
   (`fs/ram.rs`: writable files in RAM; `fs/read_only.rs`: embedded files in place),
   `poll` eventfd/epoll; `console` for fd 1/2 without a table), nr (syscall numbers).
 - `programs/<name>/` — one kernel crate per program (scaffold with `xtask new`):
-  `src/main.rs`, `bin/` (the Linux binary), `expected.txt`, optional
+  `src/main.rs` (the **harness**: the kernel's definition, its `setup`), `bin/` (the Linux binary), `expected.txt`, optional
   `expected_exit`, `NOTES.md` (shortcuts taken), optional `user/` (binary source),
   optional `files/` (data files embedded with `root.file`), optional
   `expected_files/` (files the program must have written, checked via `files.export`),

@@ -1,15 +1,20 @@
-# Subsystems and harnesses (design)
+# Subsystems and syscall tables per program (design)
 
-Status: design, not implemented (2026-11-22). Describes where the file
-system and file descriptor code should go, and the longer-term goal it
-serves: **several programs in one kernel, each with its own syscall
-harness.**
+Status: design, largely implemented (steps 1-7; see "Migration").
+Describes where the file system and file descriptor code should go, and
+the longer-term goal it serves: **several programs in one kernel, each
+with its own syscall table**, all defined by one harness (the kernel
+crate's `src/main.rs`).
+
+Terminology: the *harness* is the kernel definition, the `setup` code. An
+earlier draft of this note used "harness" for a program's syscall table;
+that's now just its syscall table.
 
 ## Goal
 
-- A kernel composes one or more programs. Each program has a *harness*:
-  its own syscall table, with its own handlers and shortcuts, as each
-  program has its own kernel today.
+- A kernel composes one or more programs. Each program has its own
+  syscall table, with its own handlers and shortcuts, as each program
+  has its own kernel today.
 - Programs are wired together in code: a pipe from one program's stdout
   to another's stdin, a file system both see, a shell a tool may `exec`.
   No configuration language ("Code, not configuration" in `PLAN.md`).
@@ -156,7 +161,7 @@ doing nothing; an instance registers itself when it is created
 Later, for several programs: `on_spawn(parent, child, flags)`,
 `on_exec`, `on_exit`.
 
-### Harnesses: a syscall table per program
+### A syscall table per program
 
 `k.program(...)` returns a handle, and handlers are registered on it:
 
@@ -187,17 +192,17 @@ k.exit_with(b);
 
 - Which program writes to QEMU's stdout and whose exit ends the kernel
   are explicit (`fd(1, ...)`, `k.exit_with(...)`).
-- `exec` only starts binaries the kernel registered a harness for
-  (`k.executable("/bin/sh", sh)`); an unknown path stops with a report,
-  like an unimplemented syscall. A forked child keeps its parent's
-  harness until it `exec`s.
+- `exec` only starts binaries the harness registered a program (with its
+  syscall table) for (`k.executable("/bin/sh", sh)`); an unknown path
+  stops with a report, like an unimplemented syscall. A forked child keeps
+  its parent's syscall table until it `exec`s.
 - Each program needs its own address space: static non-PIE binaries are
   linked at fixed addresses (`0x1000000` is common). A page table per
   process, `TTBR0` switched with the thread, ASIDs to avoid TLB flushes;
   the kernel's mapping stays shared. Threads belong to a process; the
   cooperative scheduler barely changes.
 - Reports (STOP, UNSUPPORTED, faults, the summary) name the program; the
-  summary has a block per harness.
+  summary has a block per program.
 
 ## Examples
 

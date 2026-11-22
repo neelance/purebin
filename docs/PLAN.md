@@ -27,10 +27,11 @@ be a tight loop:
 | Kernel target | `aarch64-unknown-none-softfloat`: the kernel never touches FP/SIMD, so traps needn't save those registers |
 | Address space | One TTBR0 table for kernel identity map and program; 39-bit VA, 4 KiB pages, user pages RWX |
 | Configuration | None: no config files, no command-line options for kernels (see below) |
+| Terminology | The *harness* is a kernel's definition: the kernel crate's `src/main.rs` (`setup`) |
 
 ### Code, not configuration
 
-A kernel is configured by its Rust code, and only by its code. There is no
+A kernel is configured by its Rust code, its harness, and only by its code. There is no
 configuration language: no config file, no manifest, and no xtask options
 that change what a kernel does (input files, arguments, environment,
 memory, handlers). Everything a program needs, its binary, argv, files,
@@ -197,7 +198,7 @@ fn setup(k: &mut Kernel) {
   and libdl from Fedora; expected output from Linux). Reports name the
   library for an address (`(libc.so.6+0x9f770)`) and xtask symbolizes it;
   `xtask new` lists the loader and needed libraries.
-- Next: subsystems and harnesses (`docs/SUBSYSTEMS.md`). File descriptors
+- Next: subsystems and a syscall table per program (`docs/SUBSYSTEMS.md`). File descriptors
   and file systems become subsystem instances that handlers are bound to,
   dropped by the linker when unused; later, several programs per kernel,
   each with its own syscall table.
@@ -216,9 +217,9 @@ fn setup(k: &mut Kernel) {
   refuses changes with `EROFS` (checked against a read-only tmpfs).
   Step 6 done: `k.program(...)` returns the program's handle; handlers
   are registered with `p.syscall(...)` (each program has its own syscall
-  table, its harness). Still one program per kernel.
+  table). Still one program per kernel.
   Step 7 done: several programs per kernel, each in its own address
-  space with its own harness, connected by pipes (`programs/pipeline`:
+  space with its own syscall table, connected by pipes (`programs/pipeline`:
   `lua | wc`, as on Linux).
 - `programs/cpp-threads`: a dynamically linked C++ program with glibc's
   threads (`clone3`, new `sys::thread::clone3`), exceptions across

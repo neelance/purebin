@@ -58,7 +58,7 @@ impl Kernel {
     }
 }
 
-/// A program the kernel runs, with its own syscall table (its harness), the
+/// A program the kernel runs, with its own syscall table, the
 /// counters behind the syscall summary, and its process facts. Made by
 /// [`Kernel::program`]; lives for the rest of the run, so handles can be
 /// kept and used together (`&'static Program`, methods take `&self`).

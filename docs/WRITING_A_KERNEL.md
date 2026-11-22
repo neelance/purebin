@@ -4,6 +4,13 @@ You have an AArch64 Linux binary (static, or dynamically linked with its
 libraries) and want it to run on its own tiny kernel. You don't implement Linux; you implement exactly the syscalls this
 binary makes, with whatever shortcuts are safe for it.
 
+The kernel is defined by its **harness**: `programs/<name>/src/main.rs`,
+the Rust code (`setup`) that says which programs run, which syscalls each
+one may make and how they are answered, which files exist, and how the
+programs are wired together. Like an LLM's harness, it decides what the
+program can see and do. Everything about a kernel is in its harness
+("Code, not configuration" in `PLAN.md`).
+
 ## The loop
 
 ```bash
@@ -162,7 +169,7 @@ purebin::handler! {
 ```
 
 - `k.program(...)` returns the program's handle `p` (a `&'static
-  Program`): its syscall table (its *harness*), environment
+  Program`): its syscall table, environment
   (`p.env`), stack size (`p.stack_size`) and `p.permissive()` belong to
   it. A kernel can run several (see "Several programs").
 - `nr::*` has every AArch64 syscall number.
