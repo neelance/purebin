@@ -160,6 +160,8 @@ pub const ALL: &[Ready] = &[
     r!(nr::EXIT_GROUP, process::exit, "ends the program; the kernel exits once all programs have (with the last one's status)"),
     r!(nr::GETPID, process::getpid, "the program's pid (1 for the first)"),
     r!(nr::GETTID, thread::gettid, "the calling thread's id (main thread: 1)"),
+    r!(nr::GETRUSAGE, process::getrusage, "CPU time = time since boot, max RSS = RAM used, rest 0"),
+    r!(nr::UMASK, process::umask, "kept and returned (022 at start); file modes ignore it"),
     r!(nr::GETPPID, process::getppid, "0: no parent"),
     r!(nr::GETUID, process::getuid_root, "returns 0 (root)"),
     r!(nr::GETEUID, process::getuid_root, "returns 0 (root)"),

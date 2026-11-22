@@ -137,9 +137,9 @@ Reference paths are relative to the upstream repositories:
   `--single-threaded`): needs timer preemption (above). The JIT itself
   works; a real `munmap` wasn't needed at the sizes tried (177 MiB for
   300,000 objects).
-- **`npm install --offline`**: an embedded npm cache (`ReadOnly::from_tar`),
-  a project directory in `Ram`, and exporting the resulting `node_modules`
-  tree to compare with Linux (exports handle single files today).
+- **npm with install scripts** (packages that run `node-gyp` or shell
+  scripts) need `fork`/`exec` (subsystems step 8, on hold).
+- **npm online**: networking (a virtio-net driver, a TCP/IP stack, DNS).
 - **More errnos in the summary**: its bitmask names errnos below 63 only
   (`EAFNOSUPPORT` shows as "other").
 - **`/proc/self/maps`, `/proc/meminfo`**: Node looks for them and works

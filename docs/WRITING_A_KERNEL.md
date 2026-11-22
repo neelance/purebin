@@ -95,6 +95,11 @@ second, emulated or with `--accel`.
   with the export at the same path (`expected_files/out/report.txt` ↔
   `/out/report.txt`), byte for byte, and fails on a difference, a missing
   `files.export`, or a file the program didn't create.
+- `files.export_tree("/proj/node_modules")` sends every regular file under
+  a directory, plus a listing `/proj/node_modules.tree` (one line per entry:
+  `d path`, `f path size`, `l path -> target`, sorted). Make the expected
+  listing on Linux with the `find` command in `Files::export_tree`'s docs
+  (see `programs/npm-install`).
 - A kernel with exports doesn't power off by itself: it waits for xtask to
   copy the files and quit QEMU. Run it through `cargo xtask`, not plain QEMU.
 
@@ -300,6 +305,9 @@ Typical sets (see `programs/*/src/main.rs`):
 - **npm (on Node):** the Node set plus `STATX` (`files.statx()`: libuv's
   `stat`), `MKDIRAT`, `PWRITEV`, `RENAMEAT` (Node's compile cache),
   `GETPPID`, `SOCKET` (`sys::no_sockets`: no networking) (see `programs/npm`).
+- **npm install:** the npm set plus `GETDENTS64`, `PREAD64` (the cache),
+  `NEWFSTATAT`, `SYMLINKAT` (`.bin` links), `FCHMODAT` (ignored), `UMASK`,
+  `GETRUSAGE`, `SCHED_GETAFFINITY` (see `programs/npm-install`).
 - **Reading files (musl stdio):** `OPENAT`, `READ`, `READV`, `LSEEK`, `CLOSE`.
 - **Writing files (musl):** `OPENAT`, `WRITE`, `READ`, `LSEEK`, `CLOSE`,
   plus what the program does to them: `PWRITE64`/`PREAD64`, `FTRUNCATE`,

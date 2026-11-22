@@ -122,6 +122,11 @@ pub trait FileSystem {
     fn symlink(&self, _path: &[u8], _target: &'static [u8]) -> Result<usize, Errno> {
         Err(Errno::EROFS)
     }
+    /// The entries of directory `node` (names and nodes, without `.` and
+    /// `..`), for the kernel's own use (exporting a tree at exit).
+    fn children(&self, _node: usize) -> Vec<(Vec<u8>, usize)> {
+        Vec::new()
+    }
 }
 
 /// `d_type` values for [`put_dirent`].
@@ -226,6 +231,7 @@ pub struct Files {
     fds: &'static Fds,
     mounts: RefCell<Vec<Mount>>,
     exports: RefCell<Vec<&'static str>>,
+    trees: RefCell<Vec<&'static str>>,
     /// Missing system paths that lookups asked for, for the summary.
     missing: RefCell<Vec<Vec<u8>>>,
 }
@@ -248,7 +254,13 @@ impl Files {
     /// exports and the missing-system-files line to the exit.
     pub fn new(fds: &'static Fds, root: &'static dyn FileSystem) -> &'static Files {
         let mounts = RefCell::new(alloc::vec![Mount { at: Path::parse(b"").unwrap(), fs: root }]);
-        let files = Box::leak(Box::new(Files { fds, mounts, exports: RefCell::default(), missing: RefCell::default() }));
+        let files = Box::leak(Box::new(Files {
+            fds,
+            mounts,
+            exports: RefCell::default(),
+            trees: RefCell::default(),
+            missing: RefCell::default(),
+        }));
         crate::kernel::register_subsystem(files);
         files
     }
@@ -272,6 +284,69 @@ impl Files {
         assert!(path.starts_with('/'), "export path must be absolute: {path}");
         self.exports.borrow_mut().push(path);
         self
+    }
+
+    /// Sends a whole directory tree (as it is when the kernel exits) to the
+    /// host: every regular file under `dir`, as with [`export`](Self::export),
+    /// and a listing `<dir>.tree`, one line per entry, sorted bytewise:
+    /// `d <path>`, `f <path> <size>`, `l <path> -> <target>` (paths relative
+    /// to `dir`). On Linux the same listing is
+    /// `find <dir> -mindepth 1 \( -type l -printf 'l %P -> %l\n' \) -o \( -type d -printf 'd %P\n' \) -o \( -type f -printf 'f %P %s\n' \) | LC_ALL=C sort`.
+    pub fn export_tree(&self, dir: &'static str) -> &Self {
+        assert!(dir.starts_with('/'), "export path must be absolute: {dir}");
+        self.trees.borrow_mut().push(dir);
+        self
+    }
+
+    /// Exports the tree under `dir` (see [`export_tree`](Self::export_tree)).
+    fn send_tree(&self, dir: &str) {
+        let mut lines: Vec<Vec<u8>> = Vec::new();
+        let mut todo: Vec<Vec<u8>> = alloc::vec![Vec::new()]; // relative paths of directories
+        while let Some(rel) = todo.pop() {
+            let mut abs = dir.as_bytes().to_vec();
+            if !rel.is_empty() {
+                abs.push(b'/');
+                abs.extend_from_slice(&rel);
+            }
+            let Ok((fs, node)) = self.lookup(&abs) else { continue };
+            for (name, child) in fs.children(node) {
+                let mut path = rel.clone();
+                if !path.is_empty() {
+                    path.push(b'/');
+                }
+                path.extend_from_slice(&name);
+                let st = fs.stat(child);
+                let mut line = Vec::new();
+                if let Some(target) = fs.readlink(child) {
+                    line.extend_from_slice(b"l ");
+                    line.extend_from_slice(&path);
+                    line.extend_from_slice(b" -> ");
+                    line.extend_from_slice(target);
+                } else if is_dir(&st) {
+                    line.extend_from_slice(b"d ");
+                    line.extend_from_slice(&path);
+                    todo.push(path.clone());
+                } else {
+                    line.extend_from_slice(b"f ");
+                    line.extend_from_slice(&path);
+                    line.extend_from_slice(alloc::format!(" {}", st.size).as_bytes());
+                    let mut full = alloc::string::String::from(dir);
+                    full.push('/');
+                    full.push_str(core::str::from_utf8(&path).unwrap_or("?"));
+                    crate::console::export_file(&full, fs.contents(child));
+                }
+                lines.push(line);
+            }
+        }
+        lines.sort();
+        let mut listing = Vec::new();
+        for l in lines {
+            listing.extend_from_slice(&l);
+            listing.push(b'\n');
+        }
+        // Stays in memory until the host has copied it, after the exit marker.
+        let listing: &'static [u8] = Box::leak(listing.into_boxed_slice());
+        crate::console::export_file(&alloc::format!("{dir}.tree"), Some(listing));
     }
 
     /// The file system mounted at the longest prefix of `p` (a resolved,
@@ -420,6 +495,9 @@ impl crate::kernel::Subsystem for Files {
         for path in self.exports.borrow().iter() {
             let data = self.lookup(path.as_bytes()).ok().and_then(|(fs, node)| fs.contents(node));
             crate::console::export_file(path, data);
+        }
+        for dir in self.trees.borrow().iter() {
+            self.send_tree(dir);
         }
     }
 }

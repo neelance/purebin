@@ -249,4 +249,11 @@ fn setup(k: &mut Kernel) {
   (`programs/npm`, 3,438 syscalls, ~2 s emulated). npm's files come from
   one tar archive (`sys::fs::ReadOnly::from_tar`); new ready-made
   handlers `files.statx()`, `fds.preadv()`/`pwritev()`,
-  `process::getppid`, `sys::no_sockets`. Next: `npm install --offline`.
+  `process::getppid`, `sys::no_sockets`.
+- [x] M9 — `npm install --offline`: npm installs `is-odd` (with its
+  dependency `is-number`) and `semver` (with a `.bin` link) from an
+  embedded npm cache into `/proj/node_modules`; all 63 files and the tree
+  listing match Linux's (`programs/npm-install`, ~28,000 syscalls). New:
+  `files.export_tree`, `FileSystem::children`, ready-made `umask` and
+  `getrusage`. The goal set at the start of M8 is reached, offline and
+  without install scripts.

@@ -567,6 +567,16 @@ impl FileSystem for Ram {
     fn readlink(&self, node: usize) -> Option<&'static [u8]> {
         self.table.borrow().file(node).link()
     }
+    fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {
+        let t = self.table.borrow();
+        let mut out = Vec::new();
+        let mut pos = 2; // after `.` and `..`
+        while let Some((entry, next)) = t.read_dir(node, pos) {
+            out.push((t.file(entry).name().to_vec(), entry));
+            pos = next;
+        }
+        out
+    }
     fn symlink(&self, path: &[u8], target: &'static [u8]) -> Result<usize, Errno> {
         self.table.borrow_mut().symlink(path, target)
     }

@@ -168,3 +168,30 @@ handler! {
         Ok(0)
     }
 }
+
+handler! {
+    /// `umask(mask)`: sets the file mode creation mask and returns the old
+    /// one (022 at start). Shortcut: kept for programs that read it back
+    /// (Node's `process.umask()`), but the file systems here ignore modes on
+    /// creation.
+    pub fn umask(_ctx, mask: u32) -> SysResult {
+        static UMASK: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0o022);
+        Ok(UMASK.swap(mask & 0o777, core::sync::atomic::Ordering::Relaxed) as u64)
+    }
+}
+
+handler! {
+    /// `getrusage(who, usage)`: user CPU time = time since boot (one CPU,
+    /// nothing else runs), system time 0, maximum resident size = the RAM
+    /// in use (KiB), all other counters 0. Shortcut: the same for
+    /// `RUSAGE_SELF`, `RUSAGE_THREAD` and `RUSAGE_CHILDREN`.
+    pub fn getrusage(ctx, _who: i32, usage: UserPtr<[u64; 18]>) -> SysResult {
+        let ns = crate::sys::time::uptime_ns();
+        let mut r = [0u64; 18];
+        r[0] = ns / 1_000_000_000; // ru_utime.tv_sec
+        r[1] = ns % 1_000_000_000 / 1000; // ru_utime.tv_usec
+        r[4] = ((crate::mmu::RAM_SIZE - crate::mmu::free_memory()) >> 10) as u64; // ru_maxrss (KiB)
+        usage.write(ctx, r)?;
+        Ok(0)
+    }
+}

@@ -298,6 +298,14 @@ impl FileSystem for ReadOnly {
         }
     }
 
+    fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {
+        let nodes = self.nodes.borrow();
+        match &nodes[node].kind {
+            Kind::Dir(children) => children.iter().map(|&c| (nodes[c].name().to_vec(), c)).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     fn readlink(&self, node: usize) -> Option<&'static [u8]> {
         match self.nodes.borrow()[node].kind {
             Kind::Link(t) => Some(t),
