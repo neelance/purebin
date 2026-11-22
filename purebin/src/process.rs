@@ -80,6 +80,8 @@ struct Phdr {
 struct Loaded {
     /// Entry point (with bias).
     entry: usize,
+    /// Start of the lowest segment.
+    start: usize,
     /// End of the highest segment, page-aligned.
     end: usize,
     /// Address of the program headers, and their count.
@@ -112,6 +114,7 @@ fn load(elf: &'static [u8], bias: usize, what: &str) -> Loaded {
     };
 
     let mut end = 0;
+    let mut lowest = usize::MAX;
     let mut phdr_addr = None;
     let mut interp = None;
     for i in 0..phnum {
@@ -133,6 +136,7 @@ fn load(elf: &'static [u8], bias: usize, what: &str) -> Loaded {
                 }
                 mmu::sync_icache(start, start + p.filesz);
                 end = end.max(align_up(seg_end, PAGE_SIZE));
+                lowest = lowest.min(start);
                 // The program headers usually live inside the first segment.
                 if phdr_addr.is_none() && p.offset <= phoff && phoff < p.offset + p.filesz {
                     phdr_addr = Some(start + (phoff - p.offset));
@@ -142,14 +146,36 @@ fn load(elf: &'static [u8], bias: usize, what: &str) -> Loaded {
         }
     }
     let phdr = phdr_addr.unwrap_or_else(|| panic!("{what}: program headers are not inside any loaded segment"));
-    Loaded { entry: u64_at(elf, 24) + bias, end, phdr, phnum, interp }
+    Loaded { entry: u64_at(elf, 24) + bias, start: lowest, end, phdr, phnum, interp }
 }
 
-/// Loads `elf` into user memory, builds the stack, and jumps to the entry
-/// point. A dynamically linked program names its dynamic loader in
-/// `PT_INTERP`; a subsystem must provide that file (`sys::fs::Files` does),
-/// and the kernel loads it too and starts there, as Linux does.
-pub(crate) fn start(elf: &'static [u8], argv: &[&str], envp: &[&str], stack_size: usize) -> ! {
+/// Starts every program: gives each its address space, loads it, and makes
+/// a main thread for each but the first, which then runs.
+pub(crate) fn start_all() -> ! {
+    let mut first = None;
+    for p in crate::kernel::programs() {
+        let s = p.state();
+        s.space = mmu::new_space();
+        crate::kernel::switch_program(s.index);
+        let frame = load_program(p);
+        if s.index == 0 {
+            first = Some(frame);
+        } else {
+            crate::thread::spawn_main(frame, s.index, s.pid);
+        }
+    }
+    crate::kernel::switch_program(0);
+    trap::enter_user(first.expect("no program"))
+}
+
+/// Loads program `p` into the current address space (its own) and builds
+/// its stack; returns the registers it starts with. A dynamically linked
+/// program names its dynamic loader in `PT_INTERP`; a subsystem must
+/// provide that file (`sys::fs::Files` does), and the kernel loads it too
+/// and starts there, as Linux does.
+fn load_program(p: &'static crate::Program) -> TrapFrame {
+    let st = p.state();
+    let (elf, argv, envp, stack_size) = (st.elf.expect("program without an ELF"), st.argv, st.envp, st.stack_size);
     let bias = match elf.get(16..18).map(|b| u16::from_le_bytes([b[0], b[1]])) {
         Some(2) => 0,        // ET_EXEC
         Some(3) => PIE_BASE, // ET_DYN (position-independent)
@@ -159,6 +185,10 @@ pub(crate) fn start(elf: &'static [u8], argv: &[&str], envp: &[&str], stack_size
     let program = load(elf, bias, "program");
     let entry = program.entry;
     let image_end = program.end;
+    // With several programs, reports name each one's own code too.
+    if crate::kernel::several_programs() {
+        add_module(p.name().as_bytes(), bias, program.start, image_end);
+    }
 
     // The dynamic loader, if any: the program starts in it, and it finds the
     // program through AT_PHDR/AT_ENTRY and itself through AT_BASE.
@@ -255,13 +285,14 @@ pub(crate) fn start(elf: &'static [u8], argv: &[&str], envp: &[&str], stack_size
 
     if crate::syscall::TRACE {
         klog!(
-            "loaded program: entry {entry:#x}, image end {image_end:#x}, stack {stack_bottom:#x}..{STACK_TOP:#x}, {} KiB RAM free",
+            "{}loaded program: entry {entry:#x}, image end {image_end:#x}, stack {stack_bottom:#x}..{STACK_TOP:#x}, {} KiB RAM free",
+            crate::kernel::Label,
             mmu::free_memory() >> 10
         );
     }
 
     // Linux enters with all registers zero (x0 = 0 means "no rtld fini").
-    trap::enter_user(TrapFrame { sp: sp as u64, pc: start_pc as u64, ..TrapFrame::default() })
+    TrapFrame { sp: sp as u64, pc: start_pc as u64, ..TrapFrame::default() }
 }
 
 /// Code loaded from files other than the program: the dynamic loader and
@@ -276,12 +307,30 @@ struct Module {
 }
 
 const MAX_MODULES: usize = 32;
-static mut MODULES: [Option<Module>; MAX_MODULES] = [const { None }; MAX_MODULES];
 
-#[allow(static_mut_refs)]
-fn modules() -> &'static mut [Option<Module>; MAX_MODULES] {
-    // Single core; only the kernel touches it.
-    unsafe { &mut MODULES }
+/// A program's modules (each program has its own address space, so its own
+/// addresses).
+pub(crate) struct Modules([Option<Module>; MAX_MODULES]);
+
+impl Modules {
+    pub(crate) const fn new() -> Self {
+        Modules([const { None }; MAX_MODULES])
+    }
+
+    /// Writes an empty table at `m` in place.
+    ///
+    /// # Safety
+    /// `m` must be valid for writes of a `Modules`.
+    pub(crate) unsafe fn init(m: *mut Modules) {
+        for i in 0..MAX_MODULES {
+            unsafe { core::ptr::addr_of_mut!((*m).0[i]).write(None) };
+        }
+    }
+}
+
+/// The current program's modules (none before a program exists).
+fn modules() -> Option<&'static mut [Option<Module>; MAX_MODULES]> {
+    crate::kernel::try_current_program().map(|p| &mut p.state().modules.0)
 }
 
 /// Records that `start..end` holds code from file `path` (its last
@@ -290,7 +339,7 @@ fn modules() -> &'static mut [Option<Module>; MAX_MODULES] {
 pub(crate) fn add_module(path: &[u8], base: usize, start: usize, end: usize) {
     let name = path.rsplit(|&b| b == b'/').next().unwrap_or(path);
     let n = name.len().min(48);
-    let table = modules();
+    let Some(table) = modules() else { return };
     for m in table.iter_mut().flatten() {
         if m.base == base && &m.name[..m.name_len] == &name[..n] {
             m.end = m.end.max(end);
@@ -313,7 +362,8 @@ impl core::fmt::Display for Addr {
     fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "{:#x}", self.0)?;
         let a = self.0 as usize;
-        let found = modules().iter().flatten().filter(|m| m.base <= a && a < m.end).max_by_key(|m| m.base);
+        let Some(table) = modules() else { return Ok(()) };
+        let found = table.iter().flatten().filter(|m| m.base <= a && a < m.end).max_by_key(|m| m.base);
         if let Some(m) = found {
             let name = core::str::from_utf8(&m.name[..m.name_len]).unwrap_or("?");
             write!(f, " ({name}+{:#x})", a - m.base)?;

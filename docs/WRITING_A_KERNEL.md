@@ -159,8 +159,7 @@ purebin::handler! {
 - `k.program(...)` returns the program's handle `p` (a `&'static
   Program`): its syscall table (its *harness*), environment
   (`p.env`), stack size (`p.stack_size`) and `p.permissive()` belong to
-  it. One program per kernel for now; the design for several is in
-  `docs/SUBSYSTEMS.md`.
+  it. A kernel can run several (see "Several programs").
 - `nr::*` has every AArch64 syscall number.
 - One line per syscall. To replace a ready-made handler, change the function
   on its line; a later `p.syscall` for the same number also replaces it.
@@ -195,6 +194,43 @@ purebin::handler! {
   `ctx.process()` has the load address, program break and mmap cursor.
 - `p.permissive()` makes every missing syscall return `-ENOSYS` (logged)
   instead of stopping. Useful to see how far a program gets; don't ship it.
+
+## Several programs
+
+A kernel can run several programs. Each `k.program(...)` adds one with its
+own address space, its own syscall table (give each its own handlers) and
+its own process facts; they run side by side as threads on the one CPU.
+They share only what their handlers share. For example, a pipe:
+
+```rust
+let (r, w) = sys::pipe::new();
+let lua = k.program(include_bytes!("../bin/lua"), &["lua", "/gen.lua"]);
+let lua_fds = sys::fd::Fds::new();
+lua_fds.set(1, w);                       // lua's stdout writes the pipe
+lua.syscall(nr::WRITEV, lua_fds.writev());
+// ...
+let wc = k.program(include_bytes!("../bin/wc"), &["wc"]);
+let wc_fds = sys::fd::Fds::new();
+wc_fds.set(0, r);                        // wc's stdin reads it
+wc.syscall(nr::READ, wc_fds.read());
+// ...
+```
+
+- Give each program its own `sys::fd::Fds` (sharing one panics). When a
+  program exits (`exit_group`, or its last thread), its descriptors
+  close, so the reader of its pipe sees end of file.
+- The kernel exits when every program has exited, with the exit code of
+  the last one added (like a shell pipeline's status).
+- Pipes: reading an empty pipe blocks (end of file once no writer is
+  left), writing a full one (64 KiB) blocks; see `sys::pipe`.
+- Futexes are per program (each has its own address space); pipes and
+  eventfds work across programs.
+- Reports and trace lines start with the program's name (`[wc] STOP: ...`),
+  the summary has a block per program, and addresses are shown as
+  `0x1014bd0 (wc+0x1014bd0) <read+0x2c>`: xtask looks up the file named
+  `wc` under `programs/<name>/` (a link to another program's binary
+  works; see `programs/pipeline`).
+- A fault in any program still ends the whole kernel.
 
 ## Subsystems
 
@@ -514,8 +550,9 @@ Enough to change the library itself, e.g. to add a kernel feature:
 - **Faults from the program:** a translation fault in a demand-zero region
   maps a page and retries (`mmu::fault_in`); anything else is reported and
   ends the kernel. Kernel faults and panics exit with 101.
-- **Memory:** one address space (TTBR0) for kernel and program; RAM is
-  identity-mapped for the kernel. Physical frames come from a bump allocator
+- **Memory:** an address space (TTBR0 table) per program, each also holding
+  the kernel's identity map of RAM; a thread switch to another program
+  switches TTBR0 (`mmu::switch_space`, no ASIDs: the TLB is flushed). Physical frames come from a bump allocator
   and are never freed (`mmu.rs`). The kernel reads program memory directly
   through user addresses after checking them (`Ctx::user_bytes`, which also
   faults in demand-zero pages).

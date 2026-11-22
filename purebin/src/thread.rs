@@ -85,6 +85,8 @@ struct FpState {
 #[derive(Clone, Copy)]
 struct Thread {
     tid: u64,
+    /// The program it belongs to (index in the kernel's program list).
+    program: usize,
     state: State,
     frame: TrapFrame,
     fp: FpState,
@@ -99,6 +101,7 @@ struct Thread {
 
 const EMPTY: Thread = Thread {
     tid: 0,
+    program: 0,
     state: State::Free,
     frame: TrapFrame { x: [0; 31], sp: 0, pc: 0, pstate: 0 },
     fp: FpState { q: [0; 32], fpcr: 0, fpsr: 0 },
@@ -160,20 +163,44 @@ pub fn count() -> usize {
     threads().slots.iter().filter(|s| s.state != State::Free).count()
 }
 
-/// Creates a thread that starts with registers `frame` (typically a copy of
-/// the caller's, with x0 = 0 and a new sp) and the caller's FP/SIMD
-/// registers, and `TPIDR_EL0` = `tls` (or the caller's). It runs once the
-/// current thread blocks or yields. Returns its id, or `None` if the table
-/// is full.
-pub fn spawn(frame: TrapFrame, tls: Option<u64>, clear_child_tid: u64) -> Option<u64> {
+/// A new thread (or process) id.
+pub fn new_tid() -> u64 {
     let t = threads();
-    let slot = t.slots.iter().position(|s| s.state == State::Free)?;
-    let tid = t.next_tid;
     t.next_tid += 1;
+    t.next_tid - 1
+}
+
+/// Creates the main thread of program `program` (not the first one, whose
+/// main thread always exists): it starts with registers `frame`, zeroed
+/// FP/SIMD registers and TLS, and runs once the running thread blocks,
+/// yields or exits.
+pub(crate) fn spawn_main(frame: TrapFrame, program: usize, tid: u64) {
+    let t = threads();
+    let slot = t.slots.iter().position(|s| s.state == State::Free).expect("too many threads (MAX_THREADS)");
     t.multi = true;
     let s = &mut t.slots[slot];
     *s = EMPTY;
     s.tid = tid;
+    s.program = program;
+    s.state = State::Runnable;
+    s.frame = frame;
+}
+
+/// Creates a thread that starts with registers `frame` (typically a copy of
+/// the caller's, with x0 = 0 and a new sp) and the caller's FP/SIMD
+/// registers, and `TPIDR_EL0` = `tls` (or the caller's). It belongs to the
+/// caller's program and runs once the current thread blocks or yields.
+/// Returns its id, or `None` if the table is full.
+pub fn spawn(frame: TrapFrame, tls: Option<u64>, clear_child_tid: u64) -> Option<u64> {
+    let tid = new_tid();
+    let t = threads();
+    let slot = t.slots.iter().position(|s| s.state == State::Free)?;
+    t.multi = true;
+    let program = t.slots[t.current].program;
+    let s = &mut t.slots[slot];
+    *s = EMPTY;
+    s.tid = tid;
+    s.program = program;
     s.state = State::Runnable;
     s.frame = frame;
     unsafe { __purebin_fp_save(&mut s.fp) };
@@ -206,12 +233,35 @@ pub(crate) fn current_blocked() -> bool {
     t.slots[t.current].state == State::Blocked
 }
 
+/// Undoes a [`block`] of the running thread during the current syscall: it
+/// continues instead (e.g. `writev` already wrote some buffers and must
+/// return that count rather than block and later repeat them).
+pub(crate) fn cancel_block() {
+    let t = threads();
+    let cur = t.current;
+    if t.slots[cur].state == State::Blocked {
+        t.slots[cur].state = State::Runnable;
+        t.slots[cur].wait = None;
+    }
+}
+
 /// Lets other runnable threads run before the current one continues.
 pub fn yield_now() {
     let t = threads();
     if t.multi {
         t.reschedule = true;
     }
+}
+
+/// True if `s` waits on `key` as seen from the running thread: a key that
+/// is a user address (a futex) means that address in the running thread's
+/// program only (each program has its own address space); a kernel
+/// address (pipes, epoll) is the same object for every program.
+fn waits_on(t: &Threads, s: &Thread, key: u64) -> bool {
+    let kernel_key = crate::mmu::KERNEL_REGION.contains(&(key as usize));
+    s.state == State::Blocked
+        && s.wait.is_some_and(|w| w.key == key)
+        && (kernel_key || s.program == t.slots[t.current].program)
 }
 
 /// Wakes up to `max` threads blocked on `key`, longest waiter first. Returns
@@ -224,7 +274,7 @@ pub fn wake(key: u64, max: usize) -> usize {
             .slots
             .iter()
             .enumerate()
-            .filter(|(_, s)| s.state == State::Blocked && s.wait.is_some_and(|w| w.key == key))
+            .filter(|(_, s)| waits_on(t, s, key))
             .min_by_key(|(_, s)| s.wait.unwrap().seq)
             .map(|(i, _)| i);
         let Some(i) = next else { break };
@@ -239,18 +289,13 @@ pub fn wake(key: u64, max: usize) -> usize {
 pub fn requeue(from: u64, to: u64, max: usize) -> usize {
     let t = threads();
     if from == to {
-        let waiting = t.slots.iter().filter(|s| s.state == State::Blocked && s.wait.is_some_and(|w| w.key == from));
-        return waiting.count().min(max);
+        return t.slots.iter().filter(|s| waits_on(t, s, from)).count().min(max);
     }
     let mut moved = 0;
     while moved < max {
-        let next = t
-            .slots
-            .iter_mut()
-            .filter(|s| s.state == State::Blocked && s.wait.is_some_and(|w| w.key == from))
-            .min_by_key(|s| s.wait.unwrap().seq);
-        let Some(s) = next else { break };
-        if let Some(w) = s.wait.as_mut() {
+        let next = (0..MAX_THREADS).filter(|&i| waits_on(t, &t.slots[i], from)).min_by_key(|&i| t.slots[i].wait.unwrap().seq);
+        let Some(i) = next else { break };
+        if let Some(w) = t.slots[i].wait.as_mut() {
             w.key = to;
         }
         moved += 1;
@@ -278,35 +323,46 @@ fn resume(s: &mut Thread, timed_out: bool) {
         let name = crate::nr::name(w.nr).unwrap_or("?");
         let how = if timed_out { "timed out" } else if w.on_wake == OnWake::Restart { "woken, restarting" } else { "woken" };
         let x0 = s.frame.x[0] as i64;
+        let label = crate::kernel::LabelOf(s.program);
         if w.on_wake == OnWake::Restart && !timed_out {
-            klog!("[t{}] {name} {how}", s.tid);
+            klog!("{label}[t{}] {name} {how}", s.tid);
         } else if (-4095..0).contains(&x0) {
             let e = crate::syscall::Errno(-x0 as u32);
-            klog!("[t{}] {name} {how} = -{} ({})", s.tid, e.0, crate::syscall::errno_name(e));
+            klog!("{label}[t{}] {name} {how} = -{} ({})", s.tid, e.0, crate::syscall::errno_name(e));
         } else {
-            klog!("[t{}] {name} {how} = {x0:#x}", s.tid);
+            klog!("{label}[t{}] {name} {how} = {x0:#x}", s.tid);
         }
     }
 }
 
 /// The running thread exits (`exit`, not `exit_group`). Its clear-child-tid
-/// word is zeroed and futex-woken. When it was the last thread, the kernel
-/// exits with `status`.
+/// word is zeroed and futex-woken. When it was its program's last thread,
+/// the program ends with `status`.
 pub fn exit_current(status: u32) {
     let t = threads();
     let cur = t.current;
+    let program = t.slots[cur].program;
     let ctid = t.slots[cur].clear_child_tid;
-    t.slots[cur].state = State::Free;
-    t.slots[cur].wait = None;
-    t.reschedule = true;
     if ctid != 0 && crate::mmu::is_user_range_mapped(ctid as usize, 4) {
         unsafe { (ctid as *mut u32).write_volatile(0) };
         wake(ctid, usize::MAX);
     }
-    if count() == 0 {
-        klog!("program exited with code {status} (last thread exited)");
-        crate::exit(status);
+    t.slots[cur].state = State::Free;
+    t.slots[cur].wait = None;
+    t.reschedule = true;
+    if !t.slots.iter().any(|s| s.state != State::Free && s.program == program) {
+        crate::kernel::end_current_program(status);
     }
+}
+
+/// Ends every thread of program `program` (it exited).
+pub(crate) fn end_program(program: usize) {
+    let t = threads();
+    for s in t.slots.iter_mut().filter(|s| s.program == program && s.state != State::Free) {
+        s.state = State::Free;
+        s.wait = None;
+    }
+    t.reschedule = true;
 }
 
 /// Called after every syscall handler: a restarted syscall that didn't block
@@ -338,6 +394,9 @@ pub(crate) fn schedule_if_needed(frame: &mut TrapFrame) {
     let next = pick(cur);
     if next != cur || t.slots[cur].state == State::Free {
         t.current = next;
+        if t.slots[next].program != t.slots[cur].program || t.slots[cur].state == State::Free {
+            crate::kernel::switch_program(t.slots[next].program);
+        }
         let s = &t.slots[next];
         *frame = s.frame;
         unsafe { __purebin_fp_load(&s.fp) };
@@ -387,7 +446,8 @@ fn deadlock() -> ! {
     for s in t.slots.iter().filter(|s| s.state == State::Blocked) {
         let w = s.wait.unwrap();
         let name = crate::nr::name(w.nr).unwrap_or("?");
-        klog!("  thread {}: {name} waiting on {:#x}, at pc {}, lr(x30) {}", s.tid, w.key, crate::process::Addr(s.frame.pc - 4), crate::process::Addr(s.frame.x[30]));
+        crate::kernel::switch_program(s.program);
+        klog!("  {}thread {}: {name} waiting on {:#x}, at pc {}, lr(x30) {}", crate::kernel::Label, s.tid, w.key, crate::process::Addr(s.frame.pc - 4), crate::process::Addr(s.frame.x[30]));
     }
     crate::exit(EXIT_DEADLOCK)
 }

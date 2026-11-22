@@ -102,9 +102,14 @@ struct Entry {
     cloexec: bool,
 }
 
-/// A file descriptor table (see the [module docs](self)).
+/// A file descriptor table (see the [module docs](self)). One program's:
+/// the first program whose handlers use it owns it, and when that program
+/// exits, all its descriptors are closed (so a pipe it wrote to reaches end
+/// of file). Give each program its own `Fds`.
 pub struct Fds {
     table: RefCell<Vec<Option<Entry>>>,
+    /// The owning program's index + 1 (0: not used yet).
+    owner: Cell<usize>,
 }
 
 impl Fds {
@@ -114,7 +119,29 @@ impl Fds {
     pub fn new() -> &'static Fds {
         let stdio: [Rc<dyn OpenFile>; 3] = [Rc::new(Stdin::new(&[])), Rc::new(Stdout), Rc::new(Stderr)];
         let table = stdio.into_iter().map(|file| Some(Entry { file, cloexec: false })).collect();
-        Box::leak(Box::new(Fds { table: RefCell::new(table) }))
+        let fds = Box::leak(Box::new(Fds { table: RefCell::new(table), owner: Cell::new(0) }));
+        crate::kernel::register_subsystem(fds);
+        fds
+    }
+
+    /// Makes `fd` refer to `file`, closing what was there: wires a program's
+    /// descriptors in `setup`, e.g. `fds.set(1, writer)` for a pipe
+    /// ([`sys::pipe::new`](crate::sys::pipe::new)).
+    pub fn set(&self, fd: usize, file: Rc<dyn OpenFile>) -> &Self {
+        self.replace(fd, file, false).expect("fd number too large (MAX_FDS)");
+        self
+    }
+
+    /// Records the calling program as the owner on first use; a second
+    /// program using the same table is a kernel configuration mistake.
+    fn claim(&self) {
+        let Some(p) = crate::kernel::try_current_program() else { return };
+        let me = p.state().index + 1;
+        match self.owner.get() {
+            0 => self.owner.set(me),
+            o if o == me => {}
+            _ => panic!("two programs use the same sys::fd::Fds: create one per program"),
+        }
     }
 
     /// What the program reads from fd 0. Default: nothing (end of file).
@@ -129,6 +156,7 @@ impl Fds {
     }
 
     fn entry(&self, fd: u64) -> Result<Entry, Errno> {
+        self.claim();
         self.table.borrow().get(fd as usize).cloned().flatten().ok_or(Errno::EBADF)
     }
 
@@ -139,6 +167,7 @@ impl Fds {
 
     /// Puts `file` at the lowest free descriptor number `>= min`.
     fn install_from(&self, min: usize, file: Rc<dyn OpenFile>, cloexec: bool) -> Result<u64, Errno> {
+        self.claim();
         let mut t = self.table.borrow_mut();
         let n = (min..MAX_FDS).find(|&n| t.get(n).is_none_or(|e| e.is_none())).ok_or(Errno::EMFILE)?;
         if n >= t.len() {
@@ -151,6 +180,7 @@ impl Fds {
     /// Closes `fd` (removes it from the table). The open file goes away
     /// with its last descriptor.
     pub fn remove(&self, fd: u64) -> Result<(), Errno> {
+        self.claim();
         let old = self.table.borrow_mut().get_mut(fd as usize).and_then(|e| e.take()).ok_or(Errno::EBADF)?;
         drop(old); // outside the borrow: dropping a file may run code
         Ok(())
@@ -170,6 +200,16 @@ impl Fds {
         };
         drop(old);
         Ok(())
+    }
+}
+
+impl crate::kernel::Subsystem for Fds {
+    /// Its program exited: close every descriptor, as Linux does.
+    fn program_exited(&self, program: &'static crate::Program) {
+        if self.owner.get() == program.state().index + 1 {
+            let old = core::mem::take(&mut *self.table.borrow_mut());
+            drop(old); // outside the borrow: dropping a file may run code
+        }
     }
 }
 
@@ -237,6 +277,12 @@ pub mod handlers {
                     Ok(n) => n,
                     Err(e) => return partial(total, e),
                 };
+                // A later buffer would block (an empty pipe): return what
+                // was read; blocking would restart the call and lose it.
+                if ctx.blocked() && total > 0 {
+                    ctx.cancel_block();
+                    return Ok(total);
+                }
                 total += n as u64;
                 if n < out.len() {
                     break;
@@ -263,6 +309,14 @@ pub mod handlers {
                 match f.write(ctx, bytes) {
                     Ok(n) => total += n as u64,
                     Err(e) => return partial(total, e),
+                }
+                // A later buffer would block (a full pipe): return what was
+                // written; blocking would restart the call and repeat it.
+                if ctx.blocked() {
+                    if total > 0 {
+                        ctx.cancel_block();
+                    }
+                    return Ok(total);
                 }
             }
             Ok(total)

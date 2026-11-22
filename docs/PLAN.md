@@ -84,7 +84,8 @@ fn setup(k: &mut Kernel) {
 
 ## Shortcuts taken everywhere
 
-- One process, one address space. No `fork`. Threads (`clone`) are
+- One process per program, each program in its own address space (a
+  kernel may run several programs). No `fork`. Threads (`clone`) are
   scheduled cooperatively on the one CPU: switches only at blocking
   syscalls, no timer interrupts.
 - ELF segments are mapped up front; the stack, `brk` and anonymous `mmap`
@@ -216,3 +217,6 @@ fn setup(k: &mut Kernel) {
   Step 6 done: `k.program(...)` returns the program's handle; handlers
   are registered with `p.syscall(...)` (each program has its own syscall
   table, its harness). Still one program per kernel.
+  Step 7 done: several programs per kernel, each in its own address
+  space with its own harness, connected by pipes (`programs/pipeline`:
+  `lua | wc`, as on Linux).

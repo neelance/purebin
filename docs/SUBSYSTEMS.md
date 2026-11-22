@@ -333,8 +333,22 @@ Each step is useful on its own and keeps all programs passing.
    thread will record its own). The first program is a static, so
    `hello-asm` still links no heap. `k.syscall`, `k.env`,
    `k.stack_size` and `k.permissive` are gone.
-7. **Address spaces and a second program**, wired with a pipe: the first
-   composition test (e.g. a Lua script piped into `wc`).
+7. **Done:** an address space per program (TTBR0 switched with the
+   thread; the kernel's first-GiB table is copied per space because user
+   pages share it with the device mappings), threads that belong to a
+   program, futex keys scoped to their program (kernel keys like pipes
+   are global), program exit (its threads end, its `Fds` closes
+   everything), kernel exit when all programs have (with the last one's
+   status), `sys::pipe`, per-program labels in reports and the summary,
+   and per-program code modules (with several programs, each binary is a
+   module, so xtask symbolizes it by name). Extra programs live in page
+   allocator frames (initialized in place: a ~30 KB struct overflowed the
+   64 KiB kernel stack in debug builds). Tested by `programs/pipeline`
+   (`lua | wc`, ~100 KB through a 64 KiB pipe), matching Linux.
+   Differences from the plan: each program gets its own `Fds` (no
+   namespace families until `fork` needs them), wiring is
+   `fds.set(1, w)` rather than `p.fd(1, w)`, the exit code is the last
+   program's (no `k.exit_with` yet), and there is no `pipe2` syscall yet.
 8. **`fork`/`exec`** with registered executables (npm's install scripts
    run `/bin/sh`).
 
@@ -343,5 +357,6 @@ Each step is useful on its own and keeps all programs passing.
 - Are stdin, stdout and stderr present by default in a new `Fds`, or does
   each program wire them (`p.fd(1, sys::console::stdout())`)? Explicit is
   clearer for composition; a default is shorter for one program.
-- Exit code and output when several programs run: is `k.exit_with(p)`
-  enough, or do tests need each program's stdout separately?
+- Exit code when several programs run: the last program's for now; is
+  a `k.exit_with(p)` needed? Do tests need each program's stdout
+  separately?

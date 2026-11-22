@@ -16,7 +16,7 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
   heap (kernel `alloc`), kernel (`Kernel`, `Program` with its syscall table,
   the `Subsystem` hooks), thread (threads on the one CPU: switching,
   block/wake, deadlock report), sys/ (ready-made handlers: plain ones, and
-  subsystems with bound handlers: `fd` descriptors, `fs` mounts and paths
+  subsystems with bound handlers: `fd` descriptors, `pipe`, `fs` mounts and paths
   (`fs/ram.rs`: writable files in RAM; `fs/read_only.rs`: embedded files in place),
   `poll` eventfd/epoll; `console` for fd 1/2 without a table), nr (syscall numbers).
 - `programs/<name>/` — one kernel crate per program (scaffold with `xtask new`):
@@ -74,8 +74,12 @@ root builds just `xtask`.
   switches save/restore them in assembly (`thread.rs`).
 - Threads switch only after a syscall handler returns (`thread::schedule_if_needed`
   swaps the trap frame); handlers never wait, they call `ctx.block(...)`.
-- Single address space: the kernel reads user memory through user VAs, but
-  always validate with `Ctx::user_bytes` etc. first.
+- An address space per program (`mmu::new_space`/`switch_space`); the kernel
+  runs in the trapping program's and reads user memory through user VAs,
+  but always validate with `Ctx::user_bytes` etc. first.
+- The kernel stack is 64 KiB with no guard page: don't build big structs on
+  it (debug builds copy them several times); initialize in place instead
+  (see `ProgramState::init`).
 - Every directory under `programs/` must be a crate (`programs/.cargo` is
   excluded); a stray folder there breaks all cargo commands.
 - `sys::ALL` holds strings only (`r!` checks paths at compile time): a

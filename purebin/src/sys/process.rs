@@ -4,17 +4,19 @@ use crate::args::UserPtr;
 use crate::handler;
 use crate::syscall::Errno;
 
-/// Process id; also the main thread's id. Shortcut: there is exactly one process.
+/// The first program's process id (also its main thread's id); later
+/// programs get the next free ids.
 pub const PID: u64 = 1;
 
 handler! {
-    /// `exit_group(status)`: ends the program (all threads) and the kernel
-    /// with the status. Also fine for `exit` in a single-threaded program;
-    /// with threads, use [`sys::thread::exit_thread`](crate::sys::thread::exit_thread) for `exit`.
+    /// `exit_group(status)`: ends the calling program (all its threads)
+    /// with `status` (low 8 bits). Once every program has exited, the
+    /// kernel exits with the last program's status, which becomes xtask's
+    /// exit code. Also fine for `exit` in a single-threaded program; with
+    /// threads, use [`sys::thread::exit_thread`](crate::sys::thread::exit_thread) for `exit`.
     pub fn exit(_ctx, status: i32) -> SysResult {
-        let code = (status & 0xff) as u32;
-        crate::klog!("program exited with code {code}");
-        crate::exit(code)
+        crate::kernel::end_current_program((status & 0xff) as u32);
+        Ok(0)
     }
 }
 
@@ -41,10 +43,11 @@ handler! {
 }
 
 handler! {
-    /// `getpid()`: always [`PID`]. (Also right for `gettid()` in a
-    /// single-threaded program; see [`sys::thread::gettid`](crate::sys::thread::gettid).)
+    /// `getpid()`: the calling program's pid ([`PID`] for the first). (Also
+    /// right for `gettid()` in a single-threaded program; see
+    /// [`sys::thread::gettid`](crate::sys::thread::gettid).)
     pub fn getpid(_ctx) -> SysResult {
-        Ok(PID)
+        Ok(crate::kernel::current_program().state().pid)
     }
 }
 
@@ -87,7 +90,7 @@ handler! {
         const RLIMIT_STACK: u32 = 3;
         const RLIMIT_NOFILE: u32 = 7;
         const RLIM_INFINITY: u64 = u64::MAX;
-        if pid != 0 && pid as u64 != PID {
+        if pid != 0 && pid as u64 != crate::kernel::current_program().state().pid {
             return Err(Errno(3)); // ESRCH
         }
         if resource > 15 {

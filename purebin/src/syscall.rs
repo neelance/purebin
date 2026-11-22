@@ -76,7 +76,7 @@ impl Ctx<'_> {
     /// `ctx.unsupported(Errno::EINVAL, format_args!("command {cmd}"))`
     pub fn unsupported(&self, err: Errno, what: fmt::Arguments) -> Errno {
         let args = [self.frame.x[0], self.frame.x[1], self.frame.x[2], self.frame.x[3], self.frame.x[4], self.frame.x[5]];
-        klog!("UNSUPPORTED: {} at pc {}, lr(x30) {}", describe(self.nr, &args).as_str(), Addr(self.frame.pc - 4), Addr(self.frame.x[30]));
+        klog!("{}UNSUPPORTED: {} at pc {}, lr(x30) {}", kernel::Label, describe(self.nr, &args).as_str(), Addr(self.frame.pc - 4), Addr(self.frame.x[30]));
         klog!("  {what}; returning -{} ({}). Write a custom handler if the program needs this.", err.0, errno_name(err));
         if let Some(n) = kernel::current_program().state().unsupported.get_mut(self.nr) {
             *n += 1;
@@ -154,6 +154,17 @@ impl Ctx<'_> {
     }
 
     /// Lets other runnable threads run before the caller continues.
+    /// True if the handler blocked this thread ([`block`](Self::block)).
+    pub fn blocked(&self) -> bool {
+        crate::thread::current_blocked()
+    }
+
+    /// Takes back a [`block`](Self::block) from this syscall: the thread
+    /// continues and the handler returns normally.
+    pub fn cancel_block(&mut self) {
+        crate::thread::cancel_block()
+    }
+
     pub fn yield_now(&mut self) {
         crate::thread::yield_now();
     }
@@ -185,7 +196,7 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
     let result = match handler {
         Some(h) => (h.call)(&h.data, &mut Ctx { frame: &mut *frame, nr }, args),
         None if k.permissive => {
-            klog!("unimplemented syscall {}, returning -ENOSYS (pc {})", call.as_ref().unwrap().as_str(), Addr(pc));
+            klog!("{}unimplemented syscall {}, returning -ENOSYS (pc {})", kernel::Label, call.as_ref().unwrap().as_str(), Addr(pc));
             Err(Errno::ENOSYS)
         }
         None => stop(nr, call.as_ref().unwrap(), pc, frame.x[30]),
@@ -202,6 +213,7 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
     if TRACE {
         let call = call.as_ref().unwrap().as_str();
         let mut tid = Line::new();
+        let _ = write!(tid, "{}", kernel::Label);
         if crate::thread::is_multithreaded() {
             let _ = write!(tid, "[t{}] ", crate::thread::current_tid());
         }
@@ -245,9 +257,16 @@ pub(crate) fn display_name(name: &str) -> Line {
 /// Prints which syscalls the program made, how often, and which handler (and
 /// so which shortcut) answered them. Called once when the kernel exits.
 pub(crate) fn print_summary() {
-    let Some(program) = kernel::get().program else {
-        return; // no program ran
-    };
+    for program in kernel::programs() {
+        print_program_summary(program);
+    }
+    for s in kernel::subsystems() {
+        s.summary();
+    }
+}
+
+/// The summary lines for one program.
+fn print_program_summary(program: &'static crate::Program) {
     let k = program.state();
     let total: u32 = k.calls.iter().sum();
     if total == 0 && k.syscalls.iter().all(|s| s.is_none()) {
@@ -256,7 +275,11 @@ pub(crate) fn print_summary() {
     let kinds = k.calls.iter().filter(|&&n| n > 0).count();
     let unsupported: u32 = k.unsupported.iter().sum();
     let failed: u32 = k.failed.iter().sum();
-    klog!("syscall summary: {total} calls of {kinds} kinds, {failed} failed, {unsupported} UNSUPPORTED");
+    if kernel::several_programs() {
+        klog!("syscall summary of {}: {total} calls of {kinds} kinds, {failed} failed, {unsupported} UNSUPPORTED", program.name());
+    } else {
+        klog!("syscall summary: {total} calls of {kinds} kinds, {failed} failed, {unsupported} UNSUPPORTED");
+    }
     for nr in 0..=nr::MAX {
         let (Some(reg), calls) = (k.syscalls[nr], k.calls[nr]) else { continue };
         if calls == 0 {
@@ -296,13 +319,10 @@ pub(crate) fn print_summary() {
     if !unused.as_str().is_empty() {
         klog!("  registered but never called:{}", unused.as_str());
     }
-    for s in kernel::subsystems() {
-        s.summary();
-    }
 }
 
 fn stop(nr: usize, call: &Line, pc: u64, lr: u64) -> ! {
-    klog!("STOP: unimplemented syscall {}", call.as_str());
+    klog!("{}STOP: unimplemented syscall {}", kernel::Label, call.as_str());
     klog!("  at pc {}, lr(x30) {}", Addr(pc), Addr(lr));
     match nr::name(nr) {
         Some(name) => {

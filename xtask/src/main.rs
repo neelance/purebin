@@ -96,13 +96,16 @@ fn qemu(kernel: &Path) -> Command {
 }
 
 /// If `line` is a syscall trace line (`[kernel] [t2] futex#98(...) blocks`,
-/// `[kernel] futex woken = 0x0`), the syscall's name.
+/// `[kernel] futex woken = 0x0`, with several programs
+/// `[kernel] [wc] [t2] read#63(...)`), the syscall's name.
 fn traced_syscall(line: &str) -> Option<&str> {
-    let rest = line.strip_prefix("[kernel] ")?;
-    let rest = match rest.strip_prefix("[t") {
-        Some(r) => r.split_once("] ")?.1,
-        None => rest,
-    };
+    let mut rest = line.strip_prefix("[kernel] ")?;
+    // Up to two bracketed labels: the program, then the thread (`[t2]`).
+    for _ in 0..2 {
+        if let Some(r) = rest.strip_prefix('[') {
+            rest = r.split_once("] ")?.1;
+        }
+    }
     let end = rest.find(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'))?;
     let (name, after) = rest.split_at(end);
     let is_call = after.starts_with('#') && after[1..].starts_with(|c: char| c.is_ascii_digit());

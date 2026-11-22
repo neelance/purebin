@@ -119,8 +119,9 @@ pub fn all_names(elf: &[u8]) -> Vec<String> {
 fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
     let mut entries: Vec<_> = std::fs::read_dir(dir).ok()?.filter_map(|e| e.ok()).collect();
     entries.sort_by_key(|e| e.file_name());
+    // Links count (e.g. a binary shared with another program's directory).
     for e in &entries {
-        if e.file_name() == name && e.file_type().is_ok_and(|t| t.is_file()) {
+        if e.file_name() == name && std::fs::metadata(e.path()).is_ok_and(|m| m.is_file()) {
             return Some(e.path());
         }
     }

@@ -11,27 +11,49 @@ use crate::syscall::{Ctx, HandlerFn, SysResult};
 /// [`entry!`](crate::entry)): which program it runs, and the subsystems
 /// that take part outside syscalls.
 pub struct Kernel {
-    pub(crate) program: Option<&'static Program>,
+    pub(crate) programs: [Option<&'static Program>; MAX_PROGRAMS],
     /// Subsystem instances that asked to be called outside syscalls.
     pub(crate) subsystems: [Option<&'static dyn Subsystem>; MAX_SUBSYSTEMS],
 }
 
+/// Most programs one kernel runs.
+pub const MAX_PROGRAMS: usize = 8;
+
 impl Kernel {
     const fn new() -> Self {
-        Kernel { program: None, subsystems: [None; MAX_SUBSYSTEMS] }
+        Kernel { programs: [None; MAX_PROGRAMS], subsystems: [None; MAX_SUBSYSTEMS] }
     }
 
-    /// The AArch64 Linux ELF to run (static or dynamically linked) and its
-    /// argv (argv[0] is the program name). Returns the program's handle:
-    /// its syscall handlers, environment and stack size are set on it
-    /// (`p.syscall(...)`). One program per kernel for now.
+    /// Adds a program: an AArch64 Linux ELF (static or dynamically linked)
+    /// and its argv (argv[0] is the program name). Returns its handle: its
+    /// syscall handlers, environment and stack size are set on it
+    /// (`p.syscall(...)`). Each program has its own address space and
+    /// syscall table; they run side by side (threads on the one CPU), and
+    /// talk only through what their handlers share (e.g. a pipe in their
+    /// descriptor tables, a file system). The kernel exits when all of them
+    /// have, with the exit code of the last one added (like a shell
+    /// pipeline).
     pub fn program(&mut self, elf: &'static [u8], argv: &'static [&'static str]) -> &'static Program {
-        assert!(self.program.is_none(), "one program per kernel for now (k.program was called twice)");
-        let p = &FIRST_PROGRAM;
+        let index = self.programs.iter().position(|p| p.is_none()).expect("too many programs (MAX_PROGRAMS)");
+        let p: &'static Program = if index == 0 {
+            &FIRST_PROGRAM
+        } else {
+            // More programs live in frames from the page allocator, so the
+            // heap stays out of kernels that don't use it.
+            let addr = crate::mmu::alloc_contiguous(core::mem::size_of::<Program>()).expect("out of memory for a program");
+            // SAFETY: fresh, page-aligned memory of the right size, never
+            // freed; `Program` is a transparent wrapper of `ProgramState`.
+            unsafe {
+                ProgramState::init(addr as *mut ProgramState);
+                &*(addr as *const Program)
+            }
+        };
         let s = p.state();
         s.elf = Some(elf);
         s.argv = argv;
-        self.program = Some(p);
+        s.index = index;
+        s.pid = if index == 0 { crate::sys::process::PID } else { crate::thread::new_tid() };
+        self.programs[index] = Some(p);
         p
     }
 }
@@ -40,6 +62,7 @@ impl Kernel {
 /// counters behind the syscall summary, and its process facts. Made by
 /// [`Kernel::program`]; lives for the rest of the run, so handles can be
 /// kept and used together (`&'static Program`, methods take `&self`).
+#[repr(transparent)]
 pub struct Program(UnsafeCell<ProgramState>);
 
 // Single core, and the kernel never runs concurrently with itself.
@@ -61,23 +84,74 @@ pub(crate) struct ProgramState {
     pub(crate) stack_size: usize,
     /// Facts about the loaded program (valid once it runs).
     pub(crate) process: ProcessInfo,
+    /// Position in the kernel's program list.
+    pub(crate) index: usize,
+    /// Its process id (the main thread's id).
+    pub(crate) pid: u64,
+    /// Its address space ([`mmu::new_space`](crate::mmu::new_space)).
+    pub(crate) space: usize,
+    /// Its exit status, once it has exited.
+    pub(crate) exited: Option<u32>,
+    /// Code mapped from files, for reports (see [`process::Addr`](crate::process::Addr)).
+    pub(crate) modules: crate::process::Modules,
+}
+
+impl ProgramState {
+    /// Writes a fresh state at `s`, field by field: the state is ~30 KB,
+    /// too big to build on the 64 KiB kernel stack (a debug build makes
+    /// several temporary copies) and then move.
+    ///
+    /// # Safety
+    /// `s` must be valid for writes of a `ProgramState`.
+    unsafe fn init(s: *mut ProgramState) {
+        use core::ptr::addr_of_mut;
+        unsafe {
+            addr_of_mut!((*s).elf).write(None);
+            addr_of_mut!((*s).argv).write(&[]);
+            addr_of_mut!((*s).envp).write(&[]);
+            for nr in 0..=nr::MAX {
+                addr_of_mut!((*s).syscalls[nr]).write(None);
+                addr_of_mut!((*s).calls[nr]).write(0);
+                addr_of_mut!((*s).unsupported[nr]).write(0);
+                addr_of_mut!((*s).failed[nr]).write(0);
+                addr_of_mut!((*s).failed_errnos[nr]).write(0);
+            }
+            addr_of_mut!((*s).permissive).write(false);
+            addr_of_mut!((*s).stack_size).write(8 << 20);
+            addr_of_mut!((*s).process).write(ProcessInfo { load_bias: 0, entry: 0, image_end: 0, stack_bottom: 0, brk: 0, mmap_next: 0 });
+            addr_of_mut!((*s).index).write(0);
+            addr_of_mut!((*s).pid).write(0);
+            addr_of_mut!((*s).space).write(0);
+            addr_of_mut!((*s).exited).write(None);
+            crate::process::Modules::init(addr_of_mut!((*s).modules));
+        }
+    }
+
+    const fn new() -> Self {
+        ProgramState {
+            elf: None,
+            argv: &[],
+            envp: &[],
+            syscalls: [None; nr::MAX + 1],
+            calls: [0; nr::MAX + 1],
+            unsupported: [0; nr::MAX + 1],
+            failed: [0; nr::MAX + 1],
+            failed_errnos: [0; nr::MAX + 1],
+            permissive: false,
+            stack_size: 8 << 20,
+            process: ProcessInfo { load_bias: 0, entry: 0, image_end: 0, stack_bottom: 0, brk: 0, mmap_next: 0 },
+            index: 0,
+            pid: 0,
+            space: 0,
+            exited: None,
+            modules: crate::process::Modules::new(),
+        }
+    }
 }
 
 /// The first program lives in static memory, so a kernel that doesn't use
 /// the heap doesn't link it.
-static FIRST_PROGRAM: Program = Program(UnsafeCell::new(ProgramState {
-    elf: None,
-    argv: &[],
-    envp: &[],
-    syscalls: [None; nr::MAX + 1],
-    calls: [0; nr::MAX + 1],
-    unsupported: [0; nr::MAX + 1],
-    failed: [0; nr::MAX + 1],
-    failed_errnos: [0; nr::MAX + 1],
-    permissive: false,
-    stack_size: 8 << 20,
-    process: ProcessInfo { load_bias: 0, entry: 0, image_end: 0, stack_bottom: 0, brk: 0, mmap_next: 0 },
-}));
+static FIRST_PROGRAM: Program = Program(UnsafeCell::new(ProgramState::new()));
 
 impl Program {
     /// The program's state. Single core and no nested traps, so there is
@@ -131,10 +205,85 @@ impl Program {
     }
 }
 
-/// The program the calling thread belongs to. (One program per kernel for
-/// now; with several, each thread will record its program.)
+impl Program {
+    /// The program's name: argv[0] without its directory.
+    pub fn name(&self) -> &'static str {
+        let a0 = self.state().argv.first().copied().unwrap_or("?");
+        a0.rsplit('/').next().unwrap_or(a0)
+    }
+}
+
+/// Index of the program whose code runs (or ran last); set at start and by
+/// thread switches.
+static mut CURRENT: usize = 0;
+
+/// The program the calling thread belongs to.
 pub(crate) fn current_program() -> &'static Program {
-    get().program.expect("no program is running")
+    get().programs[unsafe { CURRENT }].expect("no program is running")
+}
+
+/// The current program, if any has been added.
+pub(crate) fn try_current_program() -> Option<&'static Program> {
+    get().programs[unsafe { CURRENT }]
+}
+
+/// The programs, in the order they were added.
+pub(crate) fn programs() -> impl Iterator<Item = &'static Program> {
+    get().programs.iter().flatten().copied()
+}
+
+/// True if the kernel runs more than one program: reports then name them.
+pub(crate) fn several_programs() -> bool {
+    get().programs[1].is_some()
+}
+
+/// Switches to program `index`: its address space, and what
+/// [`current_program`] returns. Called at start and by thread switches.
+pub(crate) fn switch_program(index: usize) {
+    let p = get().programs[index].expect("no such program");
+    unsafe { CURRENT = index };
+    crate::mmu::switch_space(p.state().space);
+}
+
+/// `"[name] "` for report lines about program `index` when several
+/// programs run, else `""`.
+pub(crate) struct LabelOf(pub usize);
+
+impl core::fmt::Display for LabelOf {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        match get().programs[self.0] {
+            Some(p) if several_programs() => write!(f, "[{}] ", p.name()),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// `"[name] "` for report lines when several programs run, else `""`.
+pub(crate) struct Label;
+
+impl core::fmt::Display for Label {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        if several_programs() { write!(f, "[{}] ", current_program().name()) } else { Ok(()) }
+    }
+}
+
+/// The calling program ends with `status` (`exit_group`, or its last thread
+/// exited): its threads are gone, subsystems let go of what it held (its
+/// descriptors close, so a pipe it wrote to reaches end of file), and once
+/// every program has exited, the kernel exits with the last program's
+/// status. Returns if other programs still run.
+pub(crate) fn end_current_program(status: u32) {
+    let p = current_program();
+    crate::klog!("{}program exited with code {status}", Label);
+    p.state().exited = Some(status);
+    crate::thread::end_program(p.state().index);
+    for s in subsystems() {
+        s.program_exited(p);
+    }
+    if programs().all(|p| p.state().exited.is_some()) {
+        let last = programs().last().unwrap();
+        crate::exit(last.state().exited.unwrap());
+    }
 }
 
 /// Bytes a registered handler may capture.
@@ -179,10 +328,12 @@ pub trait Subsystem {
     fn summary(&self) {}
     /// At exit, after the summary (e.g. send files to the host).
     fn at_exit(&self) {}
+    /// A program exited: let go of what it held (e.g. close its descriptors).
+    fn program_exited(&self, _program: &'static Program) {}
 }
 
 /// How many subsystem instances can register.
-const MAX_SUBSYSTEMS: usize = 8;
+const MAX_SUBSYSTEMS: usize = 16;
 
 /// Lets the core call `s` (see [`Subsystem`]). Subsystems do this when
 /// they are created.

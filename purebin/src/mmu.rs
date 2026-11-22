@@ -1,8 +1,10 @@
 //! Physical frame allocator and stage-1 page tables (4 KiB granule, 39-bit VA).
 //!
-//! There is a single address space: the kernel's identity map and the
-//! program's pages share TTBR0. The kernel can therefore read and write user
-//! memory directly through user virtual addresses.
+//! Each program has its own address space (TTBR0 table), and every one
+//! contains the kernel's identity map too. The kernel runs in the address
+//! space of the program whose thread trapped, so it reads and writes that
+//! program's memory directly through user virtual addresses. Switching
+//! programs switches TTBR0 ([`switch_space`]).
 //!
 //! | Virtual range               | Contents                                 |
 //! |-----------------------------|------------------------------------------|
@@ -42,7 +44,10 @@ const ADDR_MASK: u64 = 0x0000_ffff_ffff_f000;
 const USER_PAGE: u64 = VALID | TABLE_OR_PAGE | ATTR_NORMAL | AP_EL0 | SH_INNER | AF | PXN;
 
 static NEXT_FRAME: AtomicUsize = AtomicUsize::new(0);
+/// The current address space's L1 table.
 static L1_TABLE: AtomicUsize = AtomicUsize::new(0);
+/// The kernel-only L1 table that new address spaces are copied from.
+static TEMPLATE: AtomicUsize = AtomicUsize::new(0);
 
 unsafe extern "C" {
     static __kernel_end: u8;
@@ -126,6 +131,7 @@ fn index(va: usize, level: u32) -> usize {
 pub fn init() {
     let l1 = alloc_frame();
     L1_TABLE.store(l1, Ordering::Relaxed);
+    TEMPLATE.store(l1, Ordering::Relaxed);
 
     table(l1)[index(KERNEL_REGION.start, 1)] =
         KERNEL_REGION.start as u64 | VALID | ATTR_NORMAL | SH_INNER | AF | UXN;
@@ -178,6 +184,71 @@ pub fn init() {
     }
 }
 
+/// Address spaces: an L1 table each, and its demand-zero regions.
+const MAX_SPACES: usize = 8;
+struct Space {
+    l1: usize,
+    lazy: LazyRegions,
+}
+const NO_SPACE: Space = Space { l1: 0, lazy: LazyRegions { ranges: [(0, 0); MAX_LAZY], len: 0 } };
+static mut SPACES: [Space; MAX_SPACES] = [NO_SPACE; MAX_SPACES];
+static mut CURRENT_SPACE: usize = 0;
+
+#[allow(static_mut_refs)]
+fn spaces() -> &'static mut [Space; MAX_SPACES] {
+    // Single core, and only touched from the kernel (never concurrently).
+    unsafe { &mut SPACES }
+}
+
+/// Creates an empty address space (just the kernel's mappings) and returns
+/// its number for [`switch_space`]. The kernel's tables are copied one level
+/// deep: the first GiB holds both device mappings and user pages, so its L2
+/// table must not be shared.
+pub fn new_space() -> usize {
+    let idx = spaces().iter().position(|s| s.l1 == 0).expect("too many address spaces (MAX_SPACES)");
+    let template = TEMPLATE.load(Ordering::Relaxed);
+    let l1 = alloc_frame();
+    for i in 0..512 {
+        let entry = table(template)[i];
+        table(l1)[i] = if entry & VALID != 0 && entry & TABLE_OR_PAGE != 0 {
+            let l2 = alloc_frame();
+            *table(l2) = *table((entry & ADDR_MASK) as usize);
+            l2 as u64 | (entry & !ADDR_MASK)
+        } else {
+            entry
+        };
+    }
+    spaces()[idx].l1 = l1;
+    idx
+}
+
+/// Makes address space `idx` (from [`new_space`]) the current one: the
+/// program's pages that the CPU and the functions here see.
+pub fn switch_space(idx: usize) {
+    let l1 = spaces()[idx].l1;
+    if L1_TABLE.load(Ordering::Relaxed) == l1 {
+        return;
+    }
+    L1_TABLE.store(l1, Ordering::Relaxed);
+    unsafe {
+        CURRENT_SPACE = idx;
+        // No ASIDs: forget the old program's translations and any
+        // instructions cached for its addresses.
+        asm!(
+            "dsb ishst",
+            "msr ttbr0_el1, {}",
+            "isb",
+            "tlbi vmalle1",
+            "dsb ish",
+            "ic iallu",
+            "dsb ish",
+            "isb",
+            in(reg) l1,
+            options(nostack),
+        );
+    }
+}
+
 /// Returns the next-level table under `parent[idx]`, creating it if needed.
 fn next_table(parent: usize, idx: usize) -> usize {
     let entry = table(parent)[idx];
@@ -225,17 +296,17 @@ pub fn map_user_range(start: usize, end: usize) {
 /// pages only when first touched (by the program, or by the kernel through
 /// [`fault_in_range`]). Anonymous `mmap` uses these, so a program can reserve
 /// far more address space than there is RAM (Go reserves ~600 MiB at startup).
+/// Each address space has its own.
 const MAX_LAZY: usize = 64;
 struct LazyRegions {
     ranges: [(usize, usize); MAX_LAZY],
     len: usize,
 }
-static mut LAZY: LazyRegions = LazyRegions { ranges: [(0, 0); MAX_LAZY], len: 0 };
 
-#[allow(static_mut_refs)]
 fn lazy() -> &'static mut LazyRegions {
-    // Single core, and only touched from the kernel (never concurrently).
-    unsafe { &mut LAZY }
+    // SAFETY: single core; CURRENT_SPACE only changes in `switch_space`.
+    let idx = unsafe { CURRENT_SPACE };
+    &mut spaces()[idx].lazy
 }
 
 /// Reserves `start..end` (page-aligned outwards) as demand-zero memory: pages

@@ -168,7 +168,7 @@ fn is_translation_fault(esr: u64) -> bool {
 fn report_fault(what: &str, esr: u64, far: u64, f: &TrapFrame) -> u32 {
     let ec = (esr >> 26) & 0x3f;
     let iss = esr & 0x1ff_ffff;
-    klog!("{what}: {}", Esr(esr));
+    klog!("{}{what}: {}", crate::kernel::Label, Esr(esr));
     let is_abort = matches!(ec, 0x20 | 0x21 | 0x24 | 0x25);
     if is_abort {
         klog!("  fault address {far:#x}");

@@ -118,6 +118,24 @@ Reference paths are relative to the upstream repositories:
   `OnWake::Restart`, now that restarts keep their deadline. It would be the
   one documented way to write a blocking read or poll. Size: S.
 
+## Kernel robustness
+
+- **A guard page below the kernel stack.** The kernel stack is 64 KiB
+  (`linker.ld`) with nothing below it but kernel data: an overflow
+  silently overwrote the frame allocator's counter, so page tables were
+  handed out again (found when a ~30 KB struct was built on the stack;
+  QEMU's `-d int` showed the endless faults). Leaving the page below the
+  stack unmapped would turn this into a fault at the overflowing access.
+  Size: S.
+
+## Several programs
+
+- **`pipe2`**, so programs can make pipes themselves (with `fork`).
+- **`k.exit_with(p)`**, if the last program's exit code isn't the right
+  kernel exit code for some composition.
+- **A fault in one program** ends the whole kernel today; it could end
+  just that program (exit code 128 + signal), like `exit_group`.
+
 ## Not worth copying (decided)
 
 - vDSO, real `AT_RANDOM`, ASLR: they cost reproducible output, and syscalls

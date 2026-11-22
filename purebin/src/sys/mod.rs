@@ -17,6 +17,7 @@ pub mod console;
 pub mod fd;
 pub mod fs;
 pub mod mem;
+pub mod pipe;
 pub mod poll;
 pub mod process;
 pub mod random;
@@ -127,8 +128,8 @@ pub const ALL: &[Ready] = &[
     r!(nr::MADVISE, ignore, "does nothing"),
     // Process and threads.
     r!(nr::EXIT, thread::exit_thread, "ends the calling thread; the last one ends the program"),
-    r!(nr::EXIT_GROUP, process::exit, "ends the kernel with the status"),
-    r!(nr::GETPID, process::getpid, "returns 1"),
+    r!(nr::EXIT_GROUP, process::exit, "ends the program; the kernel exits once all programs have (with the last one's status)"),
+    r!(nr::GETPID, process::getpid, "the program's pid (1 for the first)"),
     r!(nr::GETTID, thread::gettid, "the calling thread's id (main thread: 1)"),
     r!(nr::GETUID, process::getuid_root, "returns 0 (root)"),
     r!(nr::GETEUID, process::getuid_root, "returns 0 (root)"),
