@@ -72,13 +72,13 @@ Target shape of a program kernel:
 ```rust
 #[purebin::main]
 fn setup(k: &mut Kernel) {
-    k.program(include_bytes!("../bin/hello"), &["hello"]);
+    let p = k.program(include_bytes!("../bin/hello"), &["hello"]);
     let root = sys::fs::Ram::new();
     root.file("/data.txt", include_bytes!("../data.txt"));
-    k.syscall(nr::WRITE, sys::console::write);      // ready-made
-    k.syscall(nr::MUNMAP, sys::ignore);             // shortcut, visible here
+    p.syscall(nr::WRITE, sys::console::write);      // ready-made
+    p.syscall(nr::MUNMAP, sys::ignore);             // shortcut, visible here
     // Shortcut: this program only asks for the terminal size.
-    k.syscall(nr::IOCTL, |_ctx, _args| Ok(0));      // custom
+    p.syscall(nr::IOCTL, |_ctx, _args| Ok(0));      // custom
 }
 ```
 
@@ -213,3 +213,6 @@ fn setup(k: &mut Kernel) {
   Linux.
   Step 5 done: `sys::fs::ReadOnly` serves embedded files in place and
   refuses changes with `EROFS` (checked against a read-only tmpfs).
+  Step 6 done: `k.program(...)` returns the program's handle; handlers
+  are registered with `p.syscall(...)` (each program has its own syscall
+  table, its harness). Still one program per kernel.

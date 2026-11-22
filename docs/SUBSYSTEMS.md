@@ -82,7 +82,7 @@ p.syscall(nr::OPENAT, files.openat());
   reference (`Box::leak`), with `RefCell`/`Cell` inside (one core,
   handlers never wait, so no locks). A bound handler is a `Copy` closure
   capturing that reference, `move |ctx, args| handlers::read(self, ctx,
-  args)`; `k.syscall` stores closures of up to 16 bytes inline, so
+  args)`; `p.syscall` stores closures of up to 16 bytes inline, so
   registering needs no heap and closures keep their type inference.
 
 Rejected alternative: each subsystem module as a singleton (state in a
@@ -273,7 +273,7 @@ bypasses the fd table, so a program that `dup2`s over stdout needs
 - **A heap.** `Rc` open files, instances and growable tables need
   `alloc` (done: `heap.rs`, with reuse of freed blocks, since open files
   and buffers come and go).
-- **Handlers may carry state** (done): `k.syscall` stores up to 16 bytes
+- **Handlers may carry state** (done): `p.syscall` stores up to 16 bytes
   of a `Copy` closure inline instead of requiring zero-sized handlers. The
   summary shows a bound handler's closure type
   (`sys::fd::Fds::read::{{closure}}`) as `fds.read()`. An earlier attempt
@@ -284,7 +284,7 @@ bypasses the fd table, so a program that `dup2`s over stdout needs
   every kernel. Stop reports still suggest handlers from it; a suggestion
   for a bound handler names the method (`fds.read()`).
 - **Every program crate changes:** `k.file` became an explicit file
-  system (step 4); `k.syscall` becomes `p.syscall` (step 6).
+  system (step 4); `k.syscall` became `p.syscall` (step 6).
 - **A checked guarantee:** `xtask test` asserts that `hello-asm`'s kernel
   contains no `purebin::sys::fd` or `purebin::sys::fs` symbols, so the
   property doesn't quietly regress.
@@ -324,8 +324,15 @@ Each step is useful on its own and keeps all programs passing.
    read-only tmpfs in `programs/mounts`; `hello-glibc`'s root is one.
    Paths are absolute within the file system, as for `Ram`. Still to come
    for npm: `fs::Tar` (a whole tree from one archive).
-6. **Harness handles:** `k.program(...)` returns `p`; `p.syscall(...)`.
-   Still one program.
+6. **Done:** `k.program(...)` returns a `&'static Program` (methods take
+   `&self`, so handles can coexist in step 7); its syscall table,
+   counters, environment, stack size, `permissive` and process facts
+   moved out of `Kernel`, which keeps only the program and the
+   subsystems. Dispatch, `ctx.process()` and the summary go through
+   `kernel::current_program()` (the one program; with several, each
+   thread will record its own). The first program is a static, so
+   `hello-asm` still links no heap. `k.syscall`, `k.env`,
+   `k.stack_size` and `k.permissive` are gone.
 7. **Address spaces and a second program**, wired with a pipe: the first
    composition test (e.g. a Lua script piped into `wc`).
 8. **`fork`/`exec`** with registered executables (npm's install scripts

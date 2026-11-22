@@ -196,7 +196,7 @@ pub(crate) fn start(elf: &'static [u8], argv: &[&str], envp: &[&str], stack_size
         brk: image_end,
         mmap_next: crate::sys::mem::MMAP_BASE,
     };
-    crate::kernel::get().process = info;
+    crate::kernel::current_program().state().process = info;
 
     let mut stack = StackWriter { sp: STACK_TOP };
     let random = stack.push_bytes(&AT_RANDOM_BYTES);

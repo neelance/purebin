@@ -8,8 +8,8 @@
 //! let files = sys::fs::Files::new(fds, root);     // `root` mounted at `/`
 //! files.mount("/mnt", sys::fs::Ram::new());       // more file systems
 //! files.export("/out/report.txt");                // sent to the host at exit
-//! k.syscall(nr::OPENAT, files.openat());
-//! k.syscall(nr::READ, fds.read());                // reading is a descriptor call
+//! p.syscall(nr::OPENAT, files.openat());
+//! p.syscall(nr::READ, fds.read());                // reading is a descriptor call
 //! ```
 //!
 //! [`Files`] resolves a path (normalized, `..` included) to the file system

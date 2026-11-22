@@ -1,12 +1,12 @@
 //! Ready-made syscall handlers: plain functions you register one by one.
 //!
 //! ```ignore
-//! k.syscall(nr::WRITE, sys::console::write);
-//! k.syscall(nr::MUNMAP, sys::ignore); // shortcut visible at the call site
+//! p.syscall(nr::WRITE, sys::console::write);
+//! p.syscall(nr::MUNMAP, sys::ignore); // shortcut visible at the call site
 //! ```
 //!
 //! Handlers that need state belong to a subsystem instance and are bound to
-//! it: `let fds = sys::fd::Fds::new();` then `k.syscall(nr::READ, fds.read())`
+//! it: `let fds = sys::fd::Fds::new();` then `p.syscall(nr::READ, fds.read())`
 //! (see [`fd`], [`fs`], [`poll`]). A kernel only contains the subsystems it
 //! creates.
 //!
@@ -36,13 +36,13 @@ handler! {
 }
 
 /// A ready-made handler: which syscall it answers, its path (what to write
-/// in `k.syscall`), and its shortcut in one line.
+/// in `p.syscall`), and its shortcut in one line.
 ///
 /// Only strings: a function pointer here would link every ready-made
 /// handler (and what it uses) into every kernel, whether registered or not.
 pub struct Ready {
     pub nr: usize,
-    /// What to write in `k.syscall`, e.g. `sys::console::write` or `fds.read()`.
+    /// What to write in `p.syscall`, e.g. `sys::console::write` or `fds.read()`.
     pub path: &'static str,
     /// For a bound handler, the line that creates its subsystem instance
     /// (e.g. `let fds = sys::fd::Fds::new();`); empty otherwise.

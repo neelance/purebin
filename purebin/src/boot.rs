@@ -48,8 +48,8 @@ extern "C" fn __purebin_kmain() -> ! {
     crate::mmu::init();
     let k = crate::kernel::get();
     unsafe { __purebin_setup(k) };
-    match k.program {
-        Some(elf) => crate::process::start(elf, k.argv, k.envp, k.stack_size),
+    match k.program.map(|p| p.state()) {
+        Some(p) => crate::process::start(p.elf.unwrap(), p.argv, p.envp, p.stack_size),
         None => crate::exit(0),
     }
 }

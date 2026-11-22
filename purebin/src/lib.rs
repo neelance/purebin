@@ -1,14 +1,15 @@
 //! purebin: building blocks for tiny single-program kernels on QEMU `virt` (AArch64).
 //!
-//! A program crate configures a [`Kernel`] in its setup function:
+//! A program crate configures a [`Kernel`] in its setup function: the
+//! [`Program`] to run and that program's syscall handlers.
 //!
 //! ```ignore
 //! purebin::entry!(setup);
 //!
 //! fn setup(k: &mut Kernel) {
-//!     k.program(include_bytes!("../bin/hello"), &["hello"]);
-//!     k.syscall(nr::WRITE, sys::io::write);
-//!     k.syscall(nr::EXIT_GROUP, sys::process::exit);
+//!     let p = k.program(include_bytes!("../bin/hello"), &["hello"]);
+//!     p.syscall(nr::WRITE, sys::console::write);
+//!     p.syscall(nr::EXIT_GROUP, sys::process::exit);
 //! }
 //! ```
 //!
@@ -36,7 +37,7 @@ pub mod thread;
 pub mod trap;
 pub mod uart;
 
-pub use kernel::{Kernel, Subsystem, register_subsystem};
+pub use kernel::{Kernel, Program, Subsystem, register_subsystem};
 pub use args::{FdNum, UserPtr};
 pub use syscall::{Ctx, Errno, Handler, HandlerFn, SysResult};
 

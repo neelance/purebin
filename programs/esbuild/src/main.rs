@@ -11,7 +11,7 @@ use purebin::{Ctx, Errno, Kernel, SysResult, nr, sys};
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    k.program(
+    let p = k.program(
         include_bytes!("../bin/esbuild"),
         &[
             "esbuild",
@@ -44,51 +44,51 @@ fn setup(k: &mut Kernel) {
 
     // Go runtime startup: CPU count (GOMAXPROCS = 1), std fd checks
     // (F_GETFL), rlimit for os.
-    k.syscall(nr::SCHED_GETAFFINITY, sys::process::sched_getaffinity_one_cpu);
-    k.syscall(nr::FCNTL, fds.fcntl());
-    k.syscall(nr::PRLIMIT64, sys::process::prlimit64);
+    p.syscall(nr::SCHED_GETAFFINITY, sys::process::sched_getaffinity_one_cpu);
+    p.syscall(nr::FCNTL, fds.fcntl());
+    p.syscall(nr::PRLIMIT64, sys::process::prlimit64);
     // Memory: demand-zero mmap. Shortcut: memory is never freed (Go unmaps
     // after failed address hints; madvise only returns memory to the OS).
-    k.syscall(nr::MMAP, sys::mem::mmap);
-    k.syscall(nr::MUNMAP, sys::ignore);
-    k.syscall(nr::MADVISE, sys::ignore);
+    p.syscall(nr::MMAP, sys::mem::mmap);
+    p.syscall(nr::MUNMAP, sys::ignore);
+    p.syscall(nr::MADVISE, sys::ignore);
     // Signals: Go installs handlers for every signal; none is ever delivered.
-    k.syscall(nr::RT_SIGACTION, sys::signal::rt_sigaction_ignore);
-    k.syscall(nr::RT_SIGPROCMASK, sys::signal::rt_sigprocmask_ignore);
-    k.syscall(nr::SIGALTSTACK, sys::signal::sigaltstack_ignore);
+    p.syscall(nr::RT_SIGACTION, sys::signal::rt_sigaction_ignore);
+    p.syscall(nr::RT_SIGPROCMASK, sys::signal::rt_sigprocmask_ignore);
+    p.syscall(nr::SIGALTSTACK, sys::signal::sigaltstack_ignore);
 
     // Threads (sysmon and spare Ms), futexes, the network poller (Go
     // registers every opened fd with epoll; files and directories get EPERM,
     // as on Linux).
-    k.syscall(nr::CLONE, sys::thread::clone);
-    k.syscall(nr::GETTID, sys::thread::gettid);
-    k.syscall(nr::FUTEX, sys::thread::futex);
-    k.syscall(nr::NANOSLEEP, sys::thread::nanosleep);
-    k.syscall(nr::CLOCK_GETTIME, sys::time::clock_gettime);
+    p.syscall(nr::CLONE, sys::thread::clone);
+    p.syscall(nr::GETTID, sys::thread::gettid);
+    p.syscall(nr::FUTEX, sys::thread::futex);
+    p.syscall(nr::NANOSLEEP, sys::thread::nanosleep);
+    p.syscall(nr::CLOCK_GETTIME, sys::time::clock_gettime);
     // Not called in a normal run; Go uses them under contention / to preempt.
-    k.syscall(nr::SCHED_YIELD, sys::thread::sched_yield);
-    k.syscall(nr::TGKILL, sys::thread::tgkill_drop_sigurg);
-    k.syscall(nr::GETPID, sys::process::getpid);
-    k.syscall(nr::EXIT, sys::thread::exit_thread);
-    k.syscall(nr::EPOLL_CREATE1, poll.epoll_create1());
-    k.syscall(nr::EVENTFD2, poll.eventfd2());
-    k.syscall(nr::EPOLL_CTL, poll.epoll_ctl());
-    k.syscall(nr::EPOLL_PWAIT, poll.epoll_pwait());
+    p.syscall(nr::SCHED_YIELD, sys::thread::sched_yield);
+    p.syscall(nr::TGKILL, sys::thread::tgkill_drop_sigurg);
+    p.syscall(nr::GETPID, sys::process::getpid);
+    p.syscall(nr::EXIT, sys::thread::exit_thread);
+    p.syscall(nr::EPOLL_CREATE1, poll.epoll_create1());
+    p.syscall(nr::EVENTFD2, poll.eventfd2());
+    p.syscall(nr::EPOLL_CTL, poll.epoll_ctl());
+    p.syscall(nr::EPOLL_PWAIT, poll.epoll_pwait());
 
     // Files and directories. esbuild resolves imports by listing directories
     // (os.Open + getdents64) and lstat-ing entries, reads files with
     // os.ReadFile, and writes out/ with os.MkdirAll + os.WriteFile.
-    k.syscall(nr::OPENAT, files.openat());
-    k.syscall(nr::READ, fds.read());
-    k.syscall(nr::WRITE, fds.write());
-    k.syscall(nr::CLOSE, fds.close());
-    k.syscall(nr::FSTAT, fds.fstat());
-    k.syscall(nr::NEWFSTATAT, files.newfstatat());
-    k.syscall(nr::GETCWD, sys::fs::getcwd); // "/": relative paths start there
-    k.syscall(nr::GETDENTS64, fds.getdents64());
-    k.syscall(nr::MKDIRAT, files.mkdirat());
+    p.syscall(nr::OPENAT, files.openat());
+    p.syscall(nr::READ, fds.read());
+    p.syscall(nr::WRITE, fds.write());
+    p.syscall(nr::CLOSE, fds.close());
+    p.syscall(nr::FSTAT, fds.fstat());
+    p.syscall(nr::NEWFSTATAT, files.newfstatat());
+    p.syscall(nr::GETCWD, sys::fs::getcwd); // "/": relative paths start there
+    p.syscall(nr::GETDENTS64, fds.getdents64());
+    p.syscall(nr::MKDIRAT, files.mkdirat());
 
     // esbuild checks whether stdin/stderr are terminals (colors, stdin input).
-    k.syscall(nr::IOCTL, sys::console::ioctl_not_a_tty);
-    k.syscall(nr::EXIT_GROUP, sys::process::exit);
+    p.syscall(nr::IOCTL, sys::console::ioctl_not_a_tty);
+    p.syscall(nr::EXIT_GROUP, sys::process::exit);
 }

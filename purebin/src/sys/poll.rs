@@ -5,8 +5,8 @@
 //! ```ignore
 //! let fds = sys::fd::Fds::new();
 //! let poll = sys::poll::Poll::new(fds);
-//! k.syscall(nr::EVENTFD2, poll.eventfd2());
-//! k.syscall(nr::EPOLL_PWAIT, poll.epoll_pwait());
+//! p.syscall(nr::EVENTFD2, poll.eventfd2());
+//! p.syscall(nr::EPOLL_PWAIT, poll.epoll_pwait());
 //! ```
 //!
 //! Eventfds and epoll instances are open files in the descriptor table

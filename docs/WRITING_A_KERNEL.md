@@ -20,7 +20,7 @@ A stop looks like this:
 ```
 [kernel] STOP: unimplemented syscall mmap#222(0x0, 0x1f000, 0x3, 0x22, -1, 0x0)
 [kernel]   at pc 0x1016bc0 <mmap+0xa0>, lr(x30) 0x1016550 <heap.PageAllocator.map+0xbc>
-[kernel]   ready-made handler: k.syscall(nr::MMAP, sys::mem::mmap);
+[kernel]   ready-made handler: p.syscall(nr::MMAP, sys::mem::mmap);
 ```
 
 - `name#number(args)` shows only the syscall's real arguments. Paths and
@@ -129,8 +129,8 @@ provide one with `root.file` if the program needs its contents.
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    k.program(include_bytes!("../bin/hello"), &["hello"]); // ELF and argv
-    k.env(&["HOME=/"]);                                     // optional
+    let p = k.program(include_bytes!("../bin/hello"), &["hello"]); // ELF, argv
+    p.env(&["HOME=/"]);                                     // optional
 
     // Subsystems, only if the program needs them (see "Subsystems" below).
     let root = sys::fs::Ram::new();                         // a file system in RAM
@@ -139,13 +139,13 @@ fn setup(k: &mut Kernel) {
     fds.stdin(include_bytes!("../files/input.txt"));        // optional (or b"...")
     let files = sys::fs::Files::new(fds, root);             // paths; root at /
 
-    k.syscall(nr::OPENAT, files.openat());                  // ready-made, bound
-    k.syscall(nr::READ, fds.read());
-    k.syscall(nr::WRITE, fds.write());
-    k.syscall(nr::EXIT_GROUP, sys::process::exit);          // ready-made, plain
-    k.syscall(nr::MUNMAP, sys::ignore);                     // shortcut: returns 0
-    k.syscall(nr::IOCTL, |_ctx, _args| Err(Errno::ENOTTY)); // custom closure
-    k.syscall(nr::UMASK, my_umask);                         // custom fn (below)
+    p.syscall(nr::OPENAT, files.openat());                  // ready-made, bound
+    p.syscall(nr::READ, fds.read());
+    p.syscall(nr::WRITE, fds.write());
+    p.syscall(nr::EXIT_GROUP, sys::process::exit);          // ready-made, plain
+    p.syscall(nr::MUNMAP, sys::ignore);                     // shortcut: returns 0
+    p.syscall(nr::IOCTL, |_ctx, _args| Err(Errno::ENOTTY)); // custom closure
+    p.syscall(nr::UMASK, my_umask);                         // custom fn (below)
 }
 
 purebin::handler! {
@@ -156,9 +156,14 @@ purebin::handler! {
 }
 ```
 
+- `k.program(...)` returns the program's handle `p` (a `&'static
+  Program`): its syscall table (its *harness*), environment
+  (`p.env`), stack size (`p.stack_size`) and `p.permissive()` belong to
+  it. One program per kernel for now; the design for several is in
+  `docs/SUBSYSTEMS.md`.
 - `nr::*` has every AArch64 syscall number.
 - One line per syscall. To replace a ready-made handler, change the function
-  on its line; a later `k.syscall` for the same number also replaces it.
+  on its line; a later `p.syscall` for the same number also replaces it.
 - Ready-made handlers live in `purebin/src/sys/`; each documents its shortcuts.
 - Custom handlers, three forms:
   - **`handler!` (preferred):** declare typed arguments, taken from x0, x1, ...
@@ -188,7 +193,7 @@ purebin::handler! {
   Custom path handlers capture `files` (`files.lookup(path)` gives the
   file system and node).
   `ctx.process()` has the load address, program break and mmap cursor.
-- `k.permissive()` makes every missing syscall return `-ENOSYS` (logged)
+- `p.permissive()` makes every missing syscall return `-ENOSYS` (logged)
   instead of stopping. Useful to see how far a program gets; don't ship it.
 
 ## Subsystems
@@ -223,9 +228,9 @@ files by path, memory, process and threads, waiting for events, signals and
 time). The same note appears in stop reports, under each suggested handler:
 
 ```
-[kernel]   ready-made handler: k.syscall(nr::WRITE, sys::console::write);
+[kernel]   ready-made handler: p.syscall(nr::WRITE, sys::console::write);
 [kernel]     (fd 1 → stdout, fd 2 → stderr, others EBADF; no fd table)
-[kernel]   or k.syscall(nr::WRITE, fds.write());
+[kernel]   or p.syscall(nr::WRITE, fds.write());
 [kernel]     (stdout, stderr, files opened for writing, eventfds)
 [kernel]     needs: let fds = sys::fd::Fds::new();
 ```
@@ -402,7 +407,7 @@ let files = sys::fs::Files::new(fds, root); // also how the kernel finds the loa
   also its dynamic loader (`PT_INTERP`, from the file system), at
   `0x18_0000_0000`; see "Dynamically linked programs". Shortcut: all pages
   are RWX.
-- An 8 MiB stack at the top of the 39-bit address space (`k.stack_size(..)`),
+- An 8 MiB stack at the top of the 39-bit address space (`p.stack_size(..)`),
   with argc/argv/envp/auxv as Linux lays them out. Shortcut: `AT_RANDOM` is
   fixed, so runs are reproducible.
 - `ctx.process()` has the load bias, entry, end of the image (the initial
@@ -434,7 +439,7 @@ let files = sys::fs::Files::new(fds, root); // also how the kernel finds the loa
   (`sys::time::clock_gettime`), so a program that prints the date or time to
   the minute gives the same output every run. There is no time zone: musl
   reads `TZ`, then opens `/etc/localtime`; with neither (`openat` → `ENOENT`),
-  local time is UTC. Set `k.env(&["TZ=..."])` if the program needs another zone.
+  local time is UTC. Set `p.env(&["TZ=..."])` if the program needs another zone.
 - All program memory except the loaded image is demand-zero: the stack, the
   program break (its whole 64 MiB range) and anonymous `mmap` only reserve
   address space, and a page gets RAM when first touched (by the program, or
@@ -518,7 +523,7 @@ Enough to change the library itself, e.g. to add a kernel feature:
   (plus close-on-exec); stdio is there, eventfd/epoll in `sys/poll.rs`,
   in-memory files in `sys/fs/ram.rs` (`RamFile`). Subsystem instances live
   for the whole run (`Box::leak`); bound handlers are closures capturing
-  them, stored inline by `k.syscall` (at most 16 bytes, no heap).
+  them, stored inline by `p.syscall` (at most 16 bytes, no heap).
 - **Files:** `sys/fs.rs`: `Files` is the mount table; it normalizes a
   path, picks the file system mounted at its longest prefix, and applies
   what is the same everywhere (trailing slashes, `EXDEV`, the

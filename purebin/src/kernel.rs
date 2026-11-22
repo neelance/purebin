@@ -1,4 +1,5 @@
-//! The `Kernel` builder a program crate configures in its setup function.
+//! The `Kernel` a program crate configures in its setup function, and the
+//! [`Program`]s it runs.
 
 use core::cell::UnsafeCell;
 
@@ -6,10 +7,46 @@ use crate::nr;
 use crate::process::ProcessInfo;
 use crate::syscall::{Ctx, HandlerFn, SysResult};
 
-/// Configuration of a program kernel, filled in by the program crate's setup
-/// function (see [`entry!`](crate::entry)).
+/// The kernel being configured by the program crate's setup function (see
+/// [`entry!`](crate::entry)): which program it runs, and the subsystems
+/// that take part outside syscalls.
 pub struct Kernel {
-    pub(crate) program: Option<&'static [u8]>,
+    pub(crate) program: Option<&'static Program>,
+    /// Subsystem instances that asked to be called outside syscalls.
+    pub(crate) subsystems: [Option<&'static dyn Subsystem>; MAX_SUBSYSTEMS],
+}
+
+impl Kernel {
+    const fn new() -> Self {
+        Kernel { program: None, subsystems: [None; MAX_SUBSYSTEMS] }
+    }
+
+    /// The AArch64 Linux ELF to run (static or dynamically linked) and its
+    /// argv (argv[0] is the program name). Returns the program's handle:
+    /// its syscall handlers, environment and stack size are set on it
+    /// (`p.syscall(...)`). One program per kernel for now.
+    pub fn program(&mut self, elf: &'static [u8], argv: &'static [&'static str]) -> &'static Program {
+        assert!(self.program.is_none(), "one program per kernel for now (k.program was called twice)");
+        let p = &FIRST_PROGRAM;
+        let s = p.state();
+        s.elf = Some(elf);
+        s.argv = argv;
+        self.program = Some(p);
+        p
+    }
+}
+
+/// A program the kernel runs, with its own syscall table (its harness), the
+/// counters behind the syscall summary, and its process facts. Made by
+/// [`Kernel::program`]; lives for the rest of the run, so handles can be
+/// kept and used together (`&'static Program`, methods take `&self`).
+pub struct Program(UnsafeCell<ProgramState>);
+
+// Single core, and the kernel never runs concurrently with itself.
+unsafe impl Sync for Program {}
+
+pub(crate) struct ProgramState {
+    pub(crate) elf: Option<&'static [u8]>,
     pub(crate) argv: &'static [&'static str],
     pub(crate) envp: &'static [&'static str],
     pub(crate) syscalls: [Option<Registered>; nr::MAX + 1],
@@ -22,53 +59,50 @@ pub struct Kernel {
     pub(crate) failed_errnos: [u64; nr::MAX + 1],
     pub(crate) permissive: bool,
     pub(crate) stack_size: usize,
-    /// Subsystem instances that asked to be called outside syscalls.
-    pub(crate) subsystems: [Option<&'static dyn Subsystem>; MAX_SUBSYSTEMS],
     /// Facts about the loaded program (valid once it runs).
-    pub process: ProcessInfo,
+    pub(crate) process: ProcessInfo,
 }
 
-impl Kernel {
-    const fn new() -> Self {
-        Kernel {
-            program: None,
-            argv: &[],
-            envp: &[],
-            syscalls: [None; nr::MAX + 1],
-            calls: [0; nr::MAX + 1],
-            unsupported: [0; nr::MAX + 1],
-            failed: [0; nr::MAX + 1],
-            failed_errnos: [0; nr::MAX + 1],
-            permissive: false,
-            stack_size: 8 << 20,
-            subsystems: [None; MAX_SUBSYSTEMS],
-            process: ProcessInfo { load_bias: 0, entry: 0, image_end: 0, stack_bottom: 0, brk: 0, mmap_next: 0 },
-        }
-    }
+/// The first program lives in static memory, so a kernel that doesn't use
+/// the heap doesn't link it.
+static FIRST_PROGRAM: Program = Program(UnsafeCell::new(ProgramState {
+    elf: None,
+    argv: &[],
+    envp: &[],
+    syscalls: [None; nr::MAX + 1],
+    calls: [0; nr::MAX + 1],
+    unsupported: [0; nr::MAX + 1],
+    failed: [0; nr::MAX + 1],
+    failed_errnos: [0; nr::MAX + 1],
+    permissive: false,
+    stack_size: 8 << 20,
+    process: ProcessInfo { load_bias: 0, entry: 0, image_end: 0, stack_bottom: 0, brk: 0, mmap_next: 0 },
+}));
 
-    /// The static AArch64 Linux ELF to run, and its argv (argv[0] is the program name).
-    pub fn program(&mut self, elf: &'static [u8], argv: &'static [&'static str]) -> &mut Self {
-        self.program = Some(elf);
-        self.argv = argv;
-        self
+impl Program {
+    /// The program's state. Single core and no nested traps, so there is
+    /// never more than one user of it at a time.
+    #[allow(clippy::mut_from_ref)]
+    pub(crate) fn state(&self) -> &mut ProgramState {
+        unsafe { &mut *self.0.get() }
     }
 
     /// Environment variables, as `"KEY=value"` strings. Default: none.
-    pub fn env(&mut self, envp: &'static [&'static str]) -> &mut Self {
-        self.envp = envp;
+    pub fn env(&self, envp: &'static [&'static str]) -> &Self {
+        self.state().envp = envp;
         self
     }
 
-    /// Installs the handler for syscall number `nr` (see [`nr`](crate::nr)),
-    /// replacing any earlier one. Use a ready-made handler from
-    /// [`sys`](crate::sys): a plain one (e.g. `sys::console::write`) or one
-    /// bound to a subsystem instance (e.g. `fds.read()`, see
-    /// [`sys::fd`](crate::sys::fd)); your own `fn` (plain or defined with
-    /// [`handler!`](crate::handler)), or a closure. A closure may capture up
-    /// to 16 bytes of `Copy` data, such as a `&'static` subsystem instance:
-    /// `move |ctx, args| my_read(fds, ctx, args)`. The handler's name is
-    /// recorded for the syscall summary at exit.
-    pub fn syscall<F: HandlerFn>(&mut self, nr: usize, handler: F) -> &mut Self {
+    /// Installs the handler for syscall number `nr` (see [`nr`](crate::nr))
+    /// in this program's table, replacing any earlier one. Use a ready-made
+    /// handler from [`sys`](crate::sys): a plain one (e.g.
+    /// `sys::console::write`) or one bound to a subsystem instance (e.g.
+    /// `fds.read()`, see [`sys::fd`](crate::sys::fd)); your own `fn` (plain
+    /// or defined with [`handler!`](crate::handler)), or a closure. A
+    /// closure may capture up to 16 bytes of `Copy` data, such as a
+    /// `&'static` subsystem instance: `move |ctx, args| my_read(fds, ctx,
+    /// args)`. The handler's name is recorded for the syscall summary.
+    pub fn syscall<F: HandlerFn>(&self, nr: usize, handler: F) -> &Self {
         assert!(nr <= nr::MAX, "syscall number {nr} out of range");
         const {
             assert!(
@@ -79,22 +113,28 @@ impl Kernel {
         let mut data = [0usize; HANDLER_DATA / 8];
         // SAFETY: `F` fits (checked above), and `trampoline::<F>` reads it back as `F`.
         unsafe { core::ptr::write(data.as_mut_ptr() as *mut F, handler) };
-        self.syscalls[nr] = Some(Registered { call: trampoline::<F>, data, name: handler_name::<F>() });
+        self.state().syscalls[nr] = Some(Registered { call: trampoline::<F>, data, name: handler_name::<F>() });
         self
     }
 
     /// Unknown syscalls return `-ENOSYS` (and are logged) instead of stopping the kernel.
-    pub fn permissive(&mut self) -> &mut Self {
-        self.permissive = true;
+    pub fn permissive(&self) -> &Self {
+        self.state().permissive = true;
         self
     }
 
     /// Size of the program's stack. Default: 8 MiB, like Linux's usual
     /// `ulimit -s`. Demand-zero, so only the pages the program touches use RAM.
-    pub fn stack_size(&mut self, bytes: usize) -> &mut Self {
-        self.stack_size = bytes;
+    pub fn stack_size(&self, bytes: usize) -> &Self {
+        self.state().stack_size = bytes;
         self
     }
+}
+
+/// The program the calling thread belongs to. (One program per kernel for
+/// now; with several, each thread will record its program.)
+pub(crate) fn current_program() -> &'static Program {
+    get().program.expect("no program is running")
 }
 
 /// Bytes a registered handler may capture.

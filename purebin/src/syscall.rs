@@ -78,7 +78,7 @@ impl Ctx<'_> {
         let args = [self.frame.x[0], self.frame.x[1], self.frame.x[2], self.frame.x[3], self.frame.x[4], self.frame.x[5]];
         klog!("UNSUPPORTED: {} at pc {}, lr(x30) {}", describe(self.nr, &args).as_str(), Addr(self.frame.pc - 4), Addr(self.frame.x[30]));
         klog!("  {what}; returning -{} ({}). Write a custom handler if the program needs this.", err.0, errno_name(err));
-        if let Some(n) = kernel::get().unsupported.get_mut(self.nr) {
+        if let Some(n) = kernel::current_program().state().unsupported.get_mut(self.nr) {
             *n += 1;
         }
         err
@@ -165,7 +165,7 @@ impl Ctx<'_> {
 
     /// Facts about the loaded program.
     pub fn process(&mut self) -> &mut crate::process::ProcessInfo {
-        &mut kernel::get().process
+        &mut kernel::current_program().state().process
     }
 
 }
@@ -174,7 +174,7 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
     let nr = frame.x[8] as usize;
     let args = [frame.x[0], frame.x[1], frame.x[2], frame.x[3], frame.x[4], frame.x[5]];
     let pc = frame.pc - 4; // ELR points after the SVC
-    let k = kernel::get();
+    let k = kernel::current_program().state();
     let handler = k.syscalls.get(nr).copied().flatten();
     if handler.is_some() {
         k.calls[nr] += 1;
@@ -220,7 +220,7 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
     crate::thread::schedule_if_needed(frame);
 }
 
-/// How a registered handler is written in `k.syscall`: its path, except
+/// How a registered handler is written in `p.syscall`: its path, except
 /// that a subsystem's bound handler, whose type is the closure
 /// `sys::fd::Fds::read::{{closure}}`, is shown as `fds.read()` (by
 /// convention, the instance is named after its type).
@@ -245,7 +245,10 @@ pub(crate) fn display_name(name: &str) -> Line {
 /// Prints which syscalls the program made, how often, and which handler (and
 /// so which shortcut) answered them. Called once when the kernel exits.
 pub(crate) fn print_summary() {
-    let k = kernel::get();
+    let Some(program) = kernel::get().program else {
+        return; // no program ran
+    };
+    let k = program.state();
     let total: u32 = k.calls.iter().sum();
     if total == 0 && k.syscalls.iter().all(|s| s.is_none()) {
         return; // no program ran
@@ -306,7 +309,7 @@ fn stop(nr: usize, call: &Line, pc: u64, lr: u64) -> ! {
             let mut any = false;
             for ready in crate::sys::find(nr) {
                 let label = if any { "or" } else { "ready-made handler:" };
-                klog!("  {label} k.syscall(nr::{}, {});", Upper(name), ready.path);
+                klog!("  {label} p.syscall(nr::{}, {});", Upper(name), ready.path);
                 if !ready.note.is_empty() {
                     klog!("    ({})", ready.note);
                 }
@@ -316,12 +319,12 @@ fn stop(nr: usize, call: &Line, pc: u64, lr: u64) -> ! {
                 any = true;
             }
             if !any {
-                klog!("  no ready-made handler; write one: k.syscall(nr::{}, |ctx, args| ...);", Upper(name));
+                klog!("  no ready-made handler; write one: p.syscall(nr::{}, |ctx, args| ...);", Upper(name));
             }
         }
-        None => klog!("  unknown syscall number {nr}; write a handler: k.syscall({nr}, |ctx, args| ...);"),
+        None => klog!("  unknown syscall number {nr}; write a handler: p.syscall({nr}, |ctx, args| ...);"),
     }
-    klog!("  or call k.permissive() to return -ENOSYS for every unimplemented syscall");
+    klog!("  or call p.permissive() to return -ENOSYS for every unimplemented syscall");
     crate::exit(EXIT_UNIMPLEMENTED)
 }
 

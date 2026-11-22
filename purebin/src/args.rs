@@ -16,7 +16,7 @@
 //! ```
 //!
 //! Arguments are taken from x0, x1, ... in order. The result is an ordinary
-//! `fn(&mut Ctx, [u64; 6]) -> SysResult`, registered with `k.syscall` as usual.
+//! `fn(&mut Ctx, [u64; 6]) -> SysResult`, registered with `p.syscall` as usual.
 //!
 //! A subsystem's handler takes its instance first, `fn read(this: &Fds, ctx,
 //! fd: FdNum, ...)`; the subsystem binds it to itself with a method that

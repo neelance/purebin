@@ -9,7 +9,7 @@ use purebin::{Ctx, Errno, Kernel, SysResult, nr, sys};
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    k.program(include_bytes!("../bin/files"), &["files", "/"]);
+    let p = k.program(include_bytes!("../bin/files"), &["files", "/"]);
 
     // Files (a writable file system in RAM at /), file descriptors (stdin,
     // stdout, stderr, open files) and the path syscalls over them.
@@ -22,28 +22,28 @@ fn setup(k: &mut Kernel) {
     files.export("/out/report.txt");
 
     // Startup (musl + Zig's malloc).
-    k.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
-    k.syscall(nr::SCHED_GETAFFINITY, sys::process::sched_getaffinity_one_cpu);
-    k.syscall(nr::MMAP, sys::mem::mmap);
+    p.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
+    p.syscall(nr::SCHED_GETAFFINITY, sys::process::sched_getaffinity_one_cpu);
+    p.syscall(nr::MMAP, sys::mem::mmap);
     // Shortcut: memory is never freed.
-    k.syscall(nr::MUNMAP, sys::ignore);
+    p.syscall(nr::MUNMAP, sys::ignore);
 
     // Files: everything the program does to them.
-    k.syscall(nr::OPENAT, files.openat());
-    k.syscall(nr::READ, fds.read());
-    k.syscall(nr::WRITE, fds.write());
-    k.syscall(nr::PREAD64, fds.pread64());
-    k.syscall(nr::PWRITE64, fds.pwrite64());
-    k.syscall(nr::LSEEK, fds.lseek());
-    k.syscall(nr::FTRUNCATE, fds.ftruncate());
-    k.syscall(nr::NEWFSTATAT, files.newfstatat());
-    k.syscall(nr::RENAMEAT, files.renameat());
-    k.syscall(nr::UNLINKAT, files.unlinkat());
-    k.syscall(nr::FCNTL, fds.fcntl());
-    k.syscall(nr::CLOSE, fds.close());
+    p.syscall(nr::OPENAT, files.openat());
+    p.syscall(nr::READ, fds.read());
+    p.syscall(nr::WRITE, fds.write());
+    p.syscall(nr::PREAD64, fds.pread64());
+    p.syscall(nr::PWRITE64, fds.pwrite64());
+    p.syscall(nr::LSEEK, fds.lseek());
+    p.syscall(nr::FTRUNCATE, fds.ftruncate());
+    p.syscall(nr::NEWFSTATAT, files.newfstatat());
+    p.syscall(nr::RENAMEAT, files.renameat());
+    p.syscall(nr::UNLINKAT, files.unlinkat());
+    p.syscall(nr::FCNTL, fds.fcntl());
+    p.syscall(nr::CLOSE, fds.close());
 
     // Output.
-    k.syscall(nr::IOCTL, sys::console::ioctl_not_a_tty);
-    k.syscall(nr::WRITEV, fds.writev());
-    k.syscall(nr::EXIT_GROUP, sys::process::exit);
+    p.syscall(nr::IOCTL, sys::console::ioctl_not_a_tty);
+    p.syscall(nr::WRITEV, fds.writev());
+    p.syscall(nr::EXIT_GROUP, sys::process::exit);
 }

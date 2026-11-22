@@ -13,7 +13,8 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
 - `purebin/` — the `no_std` library: boot, mmu (page tables), trap (vectors,
   fault reports), process (ELF loader, dynamic loader, initial stack, code modules for reports), syscall (dispatch,
   stop reports, trace, exit summary), args (typed arguments, `handler!`),
-  heap (kernel `alloc`), kernel (`Kernel`, the `Subsystem` hooks), thread (threads on the one CPU: switching,
+  heap (kernel `alloc`), kernel (`Kernel`, `Program` with its syscall table,
+  the `Subsystem` hooks), thread (threads on the one CPU: switching,
   block/wake, deadlock report), sys/ (ready-made handlers: plain ones, and
   subsystems with bound handlers: `fd` descriptors, `fs` mounts and paths
   (`fs/ram.rs`: writable files in RAM; `fs/read_only.rs`: embedded files in place),

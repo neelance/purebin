@@ -9,28 +9,28 @@ use purebin::{Ctx, Errno, Kernel, SysResult, nr, sys};
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    k.program(include_bytes!("../bin/hello"), &["hello", "one", "two words"]);
-    k.env(&["GREETING=hi there"]);
+    let p = k.program(include_bytes!("../bin/hello"), &["hello", "one", "two words"]);
+    p.env(&["GREETING=hi there"]);
 
     // Startup: musl TLS, Rust's stdio check, SIGPIPE, stack-overflow handler.
-    k.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
-    k.syscall(nr::PPOLL, sys::console::ppoll_none_ready);
-    k.syscall(nr::RT_SIGACTION, sys::signal::rt_sigaction_ignore);
-    k.syscall(nr::RT_SIGPROCMASK, sys::signal::rt_sigprocmask_ignore);
-    k.syscall(nr::SIGALTSTACK, sys::signal::sigaltstack_ignore);
+    p.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
+    p.syscall(nr::PPOLL, sys::console::ppoll_none_ready);
+    p.syscall(nr::RT_SIGACTION, sys::signal::rt_sigaction_ignore);
+    p.syscall(nr::RT_SIGPROCMASK, sys::signal::rt_sigprocmask_ignore);
+    p.syscall(nr::SIGALTSTACK, sys::signal::sigaltstack_ignore);
 
     // Memory (musl's malloc uses brk and mmap).
-    k.syscall(nr::BRK, sys::mem::brk);
-    k.syscall(nr::MMAP, sys::mem::mmap);
+    p.syscall(nr::BRK, sys::mem::brk);
+    p.syscall(nr::MMAP, sys::mem::mmap);
     // Shortcut: memory is never freed; the program needs ~5 MiB.
-    k.syscall(nr::MUNMAP, sys::ignore);
+    p.syscall(nr::MUNMAP, sys::ignore);
     // Shortcut: guard pages are not enforced (all pages are RWX).
-    k.syscall(nr::MPROTECT, sys::ignore);
+    p.syscall(nr::MPROTECT, sys::ignore);
 
     // Program features: output, HashMap seed, Instant, panic message.
-    k.syscall(nr::WRITE, sys::console::write);
-    k.syscall(nr::GETRANDOM, sys::random::getrandom_deterministic);
-    k.syscall(nr::CLOCK_GETTIME, sys::time::clock_gettime);
-    k.syscall(nr::GETTID, sys::process::getpid);
-    k.syscall(nr::EXIT_GROUP, sys::process::exit);
+    p.syscall(nr::WRITE, sys::console::write);
+    p.syscall(nr::GETRANDOM, sys::random::getrandom_deterministic);
+    p.syscall(nr::CLOCK_GETTIME, sys::time::clock_gettime);
+    p.syscall(nr::GETTID, sys::process::getpid);
+    p.syscall(nr::EXIT_GROUP, sys::process::exit);
 }

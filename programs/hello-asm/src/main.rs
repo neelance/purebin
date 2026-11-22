@@ -9,7 +9,7 @@ use purebin::{Ctx, Errno, Kernel, SysResult, nr, sys};
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    k.program(include_bytes!("../bin/hello"), &["hello"]);
-    k.syscall(nr::WRITE, sys::console::write);
-    k.syscall(nr::EXIT_GROUP, sys::process::exit);
+    let p = k.program(include_bytes!("../bin/hello"), &["hello"]);
+    p.syscall(nr::WRITE, sys::console::write);
+    p.syscall(nr::EXIT_GROUP, sys::process::exit);
 }

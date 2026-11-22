@@ -11,8 +11,8 @@ use purebin::{Ctx, Errno, Kernel, SysResult, nr, sys};
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    k.program(include_bytes!("../bin/hello-glibc"), &["./hello-glibc", "one", "two words"]);
-    k.env(&["GREETING=hi there"]);
+    let p = k.program(include_bytes!("../bin/hello-glibc"), &["./hello-glibc", "one", "two words"]);
+    p.env(&["GREETING=hi there"]);
 
     // Files: glibc's dynamic loader and the libraries the program needs,
     // where Fedora keeps them (the loader's default search path is /lib64).
@@ -28,25 +28,25 @@ fn setup(k: &mut Kernel) {
     let files = sys::fs::Files::new(fds, root);
 
     // The dynamic loader: open, read and map each library.
-    k.syscall(nr::BRK, sys::mem::brk);
-    k.syscall(nr::MMAP, fds.mmap()); // anonymous memory and file mappings
-    k.syscall(nr::OPENAT, files.openat());
-    k.syscall(nr::READ, fds.read());
-    k.syscall(nr::FSTAT, fds.fstat());
-    k.syscall(nr::CLOSE, fds.close());
-    k.syscall(nr::FACCESSAT, files.faccessat());
+    p.syscall(nr::BRK, sys::mem::brk);
+    p.syscall(nr::MMAP, fds.mmap()); // anonymous memory and file mappings
+    p.syscall(nr::OPENAT, files.openat());
+    p.syscall(nr::READ, fds.read());
+    p.syscall(nr::FSTAT, fds.fstat());
+    p.syscall(nr::CLOSE, fds.close());
+    p.syscall(nr::FACCESSAT, files.faccessat());
     // Shortcut: all pages stay read/write/execute.
-    k.syscall(nr::MPROTECT, sys::ignore);
+    p.syscall(nr::MPROTECT, sys::ignore);
     // Shortcut: memory is never freed.
-    k.syscall(nr::MUNMAP, sys::ignore);
+    p.syscall(nr::MUNMAP, sys::ignore);
 
     // glibc's startup.
-    k.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
-    k.syscall(nr::SET_ROBUST_LIST, sys::thread::set_robust_list);
-    k.syscall(nr::RSEQ, sys::thread::rseq_unavailable);
-    k.syscall(nr::PRLIMIT64, sys::process::prlimit64);
-    k.syscall(nr::GETRANDOM, sys::random::getrandom_deterministic);
+    p.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
+    p.syscall(nr::SET_ROBUST_LIST, sys::thread::set_robust_list);
+    p.syscall(nr::RSEQ, sys::thread::rseq_unavailable);
+    p.syscall(nr::PRLIMIT64, sys::process::prlimit64);
+    p.syscall(nr::GETRANDOM, sys::random::getrandom_deterministic);
 
-    k.syscall(nr::WRITE, fds.write());
-    k.syscall(nr::EXIT_GROUP, sys::process::exit);
+    p.syscall(nr::WRITE, fds.write());
+    p.syscall(nr::EXIT_GROUP, sys::process::exit);
 }

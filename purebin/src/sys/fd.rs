@@ -5,8 +5,8 @@
 //! ```ignore
 //! let fds = sys::fd::Fds::new();        // stdin, stdout, stderr at 0, 1, 2
 //! fds.stdin(b"input");                  // what fd 0 reads (default: nothing)
-//! k.syscall(nr::READ, fds.read());
-//! k.syscall(nr::WRITE, fds.write());
+//! p.syscall(nr::READ, fds.read());
+//! p.syscall(nr::WRITE, fds.write());
 //! ```
 //!
 //! What a descriptor refers to is an [`OpenFile`]: stdin and the console

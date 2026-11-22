@@ -81,7 +81,7 @@ handler! {
     /// `prlimit64(pid, resource, new, old)` for the calling process: limits
     /// read back as unlimited, except `RLIMIT_NOFILE` = the fd table size
     /// (soft = hard, so nothing tries to raise it) and `RLIMIT_STACK`, whose
-    /// soft limit is the stack size (`k.stack_size`). Shortcut: setting a
+    /// soft limit is the stack size (`p.stack_size`). Shortcut: setting a
     /// limit does nothing (nothing enforces limits anyway).
     pub fn prlimit64(ctx, pid: i32, resource: u32, _new: UserPtr<Rlimit>, old: UserPtr<Rlimit>) -> SysResult {
         const RLIMIT_STACK: u32 = 3;

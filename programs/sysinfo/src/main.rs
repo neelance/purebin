@@ -9,18 +9,18 @@ use purebin::{Ctx, Errno, Kernel, SysResult, nr, sys};
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    k.program(include_bytes!("../bin/sysinfo"), &["sysinfo"]);
-    k.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
-    k.syscall(nr::IOCTL, sys::console::ioctl_not_a_tty);
-    k.syscall(nr::WRITEV, sys::console::writev);
-    k.syscall(nr::UNAME, sys::process::uname);
-    k.syscall(nr::GETCWD, sys::fs::getcwd);
-    k.syscall(nr::CLOCK_GETTIME, sys::time::clock_gettime);
+    let p = k.program(include_bytes!("../bin/sysinfo"), &["sysinfo"]);
+    p.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
+    p.syscall(nr::IOCTL, sys::console::ioctl_not_a_tty);
+    p.syscall(nr::WRITEV, sys::console::writev);
+    p.syscall(nr::UNAME, sys::process::uname);
+    p.syscall(nr::GETCWD, sys::fs::getcwd);
+    p.syscall(nr::CLOCK_GETTIME, sys::time::clock_gettime);
     // Shortcut: no files. musl's localtime opens /etc/localtime and, without
     // it, uses UTC.
-    k.syscall(nr::OPENAT, |_ctx, _args| Err(Errno::ENOENT));
-    k.syscall(nr::GETPID, sys::process::getpid);
-    k.syscall(nr::GETUID, sys::process::getuid_root);
-    k.syscall(nr::GETGID, sys::process::getuid_root);
-    k.syscall(nr::EXIT_GROUP, sys::process::exit);
+    p.syscall(nr::OPENAT, |_ctx, _args| Err(Errno::ENOENT));
+    p.syscall(nr::GETPID, sys::process::getpid);
+    p.syscall(nr::GETUID, sys::process::getuid_root);
+    p.syscall(nr::GETGID, sys::process::getuid_root);
+    p.syscall(nr::EXIT_GROUP, sys::process::exit);
 }

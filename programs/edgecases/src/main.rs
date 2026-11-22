@@ -11,7 +11,7 @@ use purebin::{Ctx, Errno, Kernel, SysResult, nr, sys};
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    k.program(include_bytes!("../bin/edgecases"), &["edgecases"]);
+    let p = k.program(include_bytes!("../bin/edgecases"), &["edgecases"]);
 
     // Files (a writable file system in RAM at /), file descriptors (stdin,
     // stdout, stderr, open files), the path syscalls over them, and
@@ -22,51 +22,51 @@ fn setup(k: &mut Kernel) {
     let poll = sys::poll::Poll::new(fds);
 
     // Static musl C.
-    k.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
-    k.syscall(nr::IOCTL, sys::console::ioctl_not_a_tty);
-    k.syscall(nr::EXIT_GROUP, sys::process::exit);
+    p.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
+    p.syscall(nr::IOCTL, sys::console::ioctl_not_a_tty);
+    p.syscall(nr::EXIT_GROUP, sys::process::exit);
 
     // Threads: pthread_create/join, mutex, condition variable, usleep.
-    k.syscall(nr::MMAP, sys::mem::mmap);
+    p.syscall(nr::MMAP, sys::mem::mmap);
     // Shortcut: guard pages are not enforced (all pages are RWX).
-    k.syscall(nr::MPROTECT, sys::ignore);
+    p.syscall(nr::MPROTECT, sys::ignore);
     // Shortcut: memory is never freed (stacks of joined threads).
-    k.syscall(nr::MUNMAP, sys::ignore);
+    p.syscall(nr::MUNMAP, sys::ignore);
     // Shortcut: no signal is ever delivered.
-    k.syscall(nr::RT_SIGPROCMASK, sys::signal::rt_sigprocmask_ignore);
-    k.syscall(nr::CLONE, sys::thread::clone);
-    k.syscall(nr::FUTEX, sys::thread::futex);
-    k.syscall(nr::EXIT, sys::thread::exit_thread);
-    k.syscall(nr::NANOSLEEP, sys::thread::nanosleep);
-    k.syscall(nr::CLOCK_GETTIME, sys::time::clock_gettime);
+    p.syscall(nr::RT_SIGPROCMASK, sys::signal::rt_sigprocmask_ignore);
+    p.syscall(nr::CLONE, sys::thread::clone);
+    p.syscall(nr::FUTEX, sys::thread::futex);
+    p.syscall(nr::EXIT, sys::thread::exit_thread);
+    p.syscall(nr::NANOSLEEP, sys::thread::nanosleep);
+    p.syscall(nr::CLOCK_GETTIME, sys::time::clock_gettime);
 
     // epoll and eventfd.
-    k.syscall(nr::EPOLL_CREATE1, poll.epoll_create1());
-    k.syscall(nr::EPOLL_CTL, poll.epoll_ctl());
-    k.syscall(nr::EPOLL_PWAIT, poll.epoll_pwait());
-    k.syscall(nr::EVENTFD2, poll.eventfd2());
+    p.syscall(nr::EPOLL_CREATE1, poll.epoll_create1());
+    p.syscall(nr::EPOLL_CTL, poll.epoll_ctl());
+    p.syscall(nr::EPOLL_PWAIT, poll.epoll_pwait());
+    p.syscall(nr::EVENTFD2, poll.eventfd2());
 
     // Memory.
-    k.syscall(nr::BRK, sys::mem::brk);
+    p.syscall(nr::BRK, sys::mem::brk);
 
     // Files.
-    k.syscall(nr::OPENAT, files.openat());
-    k.syscall(nr::READ, fds.read());
-    k.syscall(nr::WRITE, fds.write());
-    k.syscall(nr::READV, fds.readv());
-    k.syscall(nr::WRITEV, fds.writev());
-    k.syscall(nr::PREAD64, fds.pread64());
-    k.syscall(nr::PWRITE64, fds.pwrite64());
-    k.syscall(nr::LSEEK, fds.lseek());
-    k.syscall(nr::FCNTL, fds.fcntl());
-    k.syscall(nr::DUP, fds.dup());
-    k.syscall(nr::DUP3, fds.dup3());
-    k.syscall(nr::CLOSE, fds.close());
-    k.syscall(nr::FSTAT, fds.fstat());
-    k.syscall(nr::NEWFSTATAT, files.newfstatat());
-    k.syscall(nr::UNLINKAT, files.unlinkat());
-    k.syscall(nr::MKDIRAT, files.mkdirat());
-    k.syscall(nr::GETDENTS64, fds.getdents64());
+    p.syscall(nr::OPENAT, files.openat());
+    p.syscall(nr::READ, fds.read());
+    p.syscall(nr::WRITE, fds.write());
+    p.syscall(nr::READV, fds.readv());
+    p.syscall(nr::WRITEV, fds.writev());
+    p.syscall(nr::PREAD64, fds.pread64());
+    p.syscall(nr::PWRITE64, fds.pwrite64());
+    p.syscall(nr::LSEEK, fds.lseek());
+    p.syscall(nr::FCNTL, fds.fcntl());
+    p.syscall(nr::DUP, fds.dup());
+    p.syscall(nr::DUP3, fds.dup3());
+    p.syscall(nr::CLOSE, fds.close());
+    p.syscall(nr::FSTAT, fds.fstat());
+    p.syscall(nr::NEWFSTATAT, files.newfstatat());
+    p.syscall(nr::UNLINKAT, files.unlinkat());
+    p.syscall(nr::MKDIRAT, files.mkdirat());
+    p.syscall(nr::GETDENTS64, fds.getdents64());
     // zig's malloc (first used by opendir) asks for the CPU count.
-    k.syscall(nr::SCHED_GETAFFINITY, sys::process::sched_getaffinity_one_cpu);
+    p.syscall(nr::SCHED_GETAFFINITY, sys::process::sched_getaffinity_one_cpu);
 }
