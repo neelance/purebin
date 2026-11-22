@@ -423,6 +423,7 @@ fn test_one(name: &str, release: bool) -> Result<(), String> {
     }
     problems.extend(boot.export_error);
     problems.extend(check_exports(name, &exports));
+    problems.extend(check_absent(&dir, &kernel)?);
     if problems.is_empty() {
         return Ok(());
     }
@@ -434,6 +435,32 @@ fn test_one(name: &str, release: bool) -> Result<(), String> {
         problems.join("\n"),
         headlines.join("; ")
     ))
+}
+
+/// `programs/<name>/expected_absent`: one symbol prefix per line (`#`
+/// starts a comment), e.g. `purebin::sys::poll::`. The kernel must contain
+/// no symbol starting with one: what a kernel doesn't use must not be
+/// linked in (see docs/SUBSYSTEMS.md).
+fn check_absent(dir: &Path, kernel: &Path) -> Result<Option<String>, String> {
+    let Ok(list) = std::fs::read_to_string(dir.join("expected_absent")) else { return Ok(None) };
+    let prefixes: Vec<&str> =
+        list.lines().map(|l| l.split('#').next().unwrap().trim()).filter(|l| !l.is_empty()).collect();
+    let elf = std::fs::read(kernel).map_err(|e| format!("{}: {e}", kernel.display()))?;
+    let mut found: Vec<String> =
+        symbols::all_names(&elf).into_iter().filter(|n| prefixes.iter().any(|p| n.starts_with(p))).collect();
+    found.sort();
+    found.dedup();
+    if found.is_empty() {
+        return Ok(None);
+    }
+    let shown: Vec<&str> = found.iter().take(10).map(|s| s.as_str()).collect();
+    let more = if found.len() > 10 { format!("\n  ... and {} more", found.len() - 10) } else { String::new() };
+    Ok(Some(format!(
+        "kernel links code it shouldn't ({} symbols match expected_absent)\n  {}{more}\n\
+         Something the kernel uses refers to them; find what with `llvm-objdump -d` or by removing references.",
+        found.len(),
+        shown.join("\n  ")
+    )))
 }
 
 fn new(name: &str, binary: &Path) -> ExitCode {

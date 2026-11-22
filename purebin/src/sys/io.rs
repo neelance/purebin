@@ -3,7 +3,6 @@
 
 use crate::args::{FdNum, UserPtr};
 use crate::fs::Fd;
-use crate::sys::fs::fs_error;
 use crate::handler;
 use crate::syscall::{Ctx, Errno, SysResult};
 
@@ -16,6 +15,15 @@ pub struct IoVec {
 }
 
 const IOV_MAX: usize = 1024;
+
+/// Turns a file system error into the handler's error, reporting it as
+/// UNSUPPORTED when it came from a kernel limit (file table full, out of RAM).
+pub fn fs_error(ctx: &mut Ctx, e: Errno) -> Errno {
+    match ctx.fs().take_limit() {
+        Some(why) => ctx.unsupported(e, format_args!("{why}")),
+        None => e,
+    }
+}
 
 // Like Linux, the descriptor is checked before the buffer: a bad fd is
 // EBADF even if the buffer is bad too.

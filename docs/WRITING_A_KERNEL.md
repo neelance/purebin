@@ -61,6 +61,12 @@ When the output is right, record it and run the test:
 cargo xtask test <name>
 ```
 
+Optional: `programs/<name>/expected_absent` lists symbol prefixes the
+kernel must not contain (one per line, `#` comments), e.g.
+`purebin::sys::poll::`. `xtask test` fails if any is linked in. Use it to
+pin down that a kernel doesn't carry subsystems it doesn't use (see
+`programs/hello-asm`).
+
 `cargo xtask trace <name>` logs every syscall with its result. Use it to
 see what the program does before and after a problem. Traces of big
 runtimes are long (Go: ~700 calls); `--only=futex,clone,epoll_pwait` keeps
@@ -248,7 +254,8 @@ If a handler would be useful to other programs, add it to the library:
 
 1. a documented `pub fn` in `purebin/src/sys/`, written with `handler!` like
    the existing ones (say what shortcut it takes),
-2. an entry in the `ALL` list in `sys/mod.rs` with a one-line note on its
+2. an `r!(nr::..., module::handler, "note")` entry in the `ALL` list in
+   `sys/mod.rs` with a one-line note on its
    shortcut, so stop reports suggest it (and a line in the typical sets
    below, if it belongs to one),
 4. for cases it deliberately doesn't handle (a kernel limitation, not a

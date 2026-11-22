@@ -22,10 +22,11 @@ harness.**
 - `Kernel` contains the `FileSystem` (file table, fd table), so every
   kernel carries it as data. `hello-asm`, which only calls `write` and
   `exit_group`, has a 62 KB `KERNEL` static, mostly the file table.
-- `sys::ALL` (the ready-made handler list) holds a function pointer to
-  every handler. Nothing calls them; they only check at compile time that
-  each path exists. They pull every handler into every kernel:
-  `hello-asm` contains `openat`, `renameat`, `getdents64`, `epoll_ctl`.
+- `sys::ALL` (the ready-made handler list) held a function pointer to
+  every handler. Nothing called them; they only checked at compile time
+  that each path exists. They pulled every handler into every kernel:
+  `hello-asm` contained `openat`, `renameat`, `getdents64`, `epoll_ctl`.
+  (Fixed: migration step 1.)
 - `Fd` is a closed enum (`Stdin`, `Stdout`, `Stderr`, `File`, `EventFd`,
   `Epoll`), and `fs.rs`'s `read`/`write`/`size` match on every variant: a
   new kind of descriptor (pipe, socket, `/dev/null`) means editing the core.
@@ -285,9 +286,12 @@ bypasses the fd table, so a program that `dup2`s over stdout needs
 
 Each step is useful on its own and keeps all programs passing.
 
-1. **`sys::ALL` without function pointers**, and the symbol check for
-   `hello-asm` (it fails today; it passes once nothing pulls the file
-   system in).
+1. **Done:** `sys::ALL` without function pointers (`r!` derives the path
+   string from the path and checks it at compile time), and the symbol
+   check (`programs/<name>/expected_absent`, used by `hello-asm`). This
+   took `hello-asm`'s kernel code from 239 KB to 150 KB (debug build): only
+   the registered handlers remain. `purebin::fs` is still linked because
+   `Kernel` contains the file table; it joins `hello-asm`'s list in step 4.
 2. **Heap allocator.**
 3. **`sys::fd`**: `Fds`, `OpenFile`, stdio, eventfd and epoll as open
    files, bound handlers. `dup`/`dup2`/`dup3` fall out. `sys::console`

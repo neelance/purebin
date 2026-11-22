@@ -85,6 +85,36 @@ impl Symbols {
     }
 }
 
+/// Every symbol name in `elf`'s symbol table (functions and data), demangled.
+pub fn all_names(elf: &[u8]) -> Vec<String> {
+    let u16_at = |o: usize| elf.get(o..o + 2).map(|b| u16::from_le_bytes(b.try_into().unwrap()));
+    let u32_at = |o: usize| elf.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+    let u64_at = |o: usize| elf.get(o..o + 8).map(|b| u64::from_le_bytes(b.try_into().unwrap()) as usize);
+    let mut names = Vec::new();
+    if elf.get(..4) != Some(b"\x7fELF") {
+        return names;
+    }
+    let (Some(shoff), Some(shnum)) = (u64_at(40), u16_at(60)) else { return names };
+    let section = |i: usize| shoff + i * 64;
+    for i in 0..shnum as usize {
+        let sh = section(i);
+        if u32_at(sh + 4) != Some(2) {
+            continue; // not SHT_SYMTAB
+        }
+        let (Some(off), Some(size), Some(link)) = (u64_at(sh + 24), u64_at(sh + 32), u32_at(sh + 40)) else { continue };
+        let Some(strtab) = u64_at(section(link as usize) + 24) else { continue };
+        for s in (off..off + size).step_by(24) {
+            let Some(name_off) = u32_at(s).map(|n| strtab + n as usize) else { break };
+            let Some(bytes) = elf.get(name_off..) else { continue };
+            let len = bytes.iter().position(|&b| b == 0).unwrap_or(0);
+            if len > 0 {
+                names.push(demangle(&String::from_utf8_lossy(&bytes[..len])));
+            }
+        }
+    }
+    names
+}
+
 /// The first file named `name` under `dir` (depth-first, skipping `target`).
 fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
     let mut entries: Vec<_> = std::fs::read_dir(dir).ok()?.filter_map(|e| e.ok()).collect();

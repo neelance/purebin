@@ -199,3 +199,6 @@ fn setup(k: &mut Kernel) {
   and file systems become subsystem instances that handlers are bound to,
   dropped by the linker when unused; later, several programs per kernel,
   each with its own syscall table.
+  Step 1 done: `sys::ALL` no longer links every handler into every kernel,
+  and `expected_absent` lets `xtask test` check that a kernel doesn't link
+  what it doesn't use (`programs/hello-asm`).

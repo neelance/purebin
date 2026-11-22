@@ -19,7 +19,9 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
   `src/main.rs`, `bin/` (the Linux binary), `expected.txt`, optional
   `expected_exit`, `NOTES.md` (shortcuts taken), optional `user/` (binary source),
   optional `files/` (data files embedded with `k.file`), optional
-  `expected_files/` (files the program must have written, checked via `k.export`).
+  `expected_files/` (files the program must have written, checked via `k.export`),
+  optional `expected_absent` (symbol prefixes the kernel must not link, e.g.
+  `programs/hello-asm`: unused subsystems must be dropped by the linker).
 - `xtask/` — host tool.
 
 ## Commands
@@ -71,4 +73,6 @@ root builds just `xtask`.
   always validate with `Ctx::user_bytes` etc. first.
 - Every directory under `programs/` must be a crate (`programs/.cargo` is
   excluded); a stray folder there breaks all cargo commands.
+- `sys::ALL` holds strings only (`r!` checks paths at compile time): a
+  function pointer there links that handler into every kernel.
 - `nr.rs` is generated from musl's and strace's syscall tables; don't hand-edit numbers.

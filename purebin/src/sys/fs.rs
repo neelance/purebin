@@ -9,6 +9,7 @@
 use crate::args::{FdNum, UserPtr};
 use crate::fs::{Access, Fd, File};
 use crate::handler;
+use crate::sys::io::fs_error;
 use crate::syscall::{Ctx, Errno};
 
 const AT_EMPTY_PATH: u32 = 0x1000;
@@ -20,15 +21,6 @@ const O_TRUNC: u32 = 0o1000;
 const O_APPEND: u32 = 0o2000;
 const O_DIRECTORY: u32 = 0o40000; // AArch64 value
 const PATH_MAX: usize = 4096;
-
-/// Turns a file system error into the handler's error, reporting it as
-/// UNSUPPORTED when it came from a kernel limit (file table full, out of RAM).
-pub fn fs_error(ctx: &mut Ctx, e: Errno) -> Errno {
-    match ctx.fs().take_limit() {
-        Some(why) => ctx.unsupported(e, format_args!("{why}")),
-        None => e,
-    }
-}
 
 /// Reads the path argument. Only absolute paths and paths relative to the
 /// current directory (`/`) are supported.

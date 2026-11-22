@@ -1,0 +1,10 @@
+# Symbols this kernel must not contain (checked by `cargo xtask test`):
+# it registers only `write` and `exit_group`, so no other subsystem may be
+# linked in. See docs/SUBSYSTEMS.md. Once the file system and the fd table
+# leave `Kernel`, `purebin::fs::` joins this list.
+purebin::sys::fs::
+purebin::sys::poll::
+purebin::sys::mem::
+purebin::sys::thread::
+purebin::sys::signal::
+purebin::sys::random::
