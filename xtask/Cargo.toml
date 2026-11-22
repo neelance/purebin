@@ -4,3 +4,6 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+cpp_demangle = "0.6.0"
+object = { version = "0.41.0", default-features = false, features = ["read_core", "elf", "std"] }
+rustc-demangle = "0.1.28"

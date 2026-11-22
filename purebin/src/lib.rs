@@ -26,7 +26,6 @@ pub mod args;
 pub mod arch;
 mod boot;
 pub mod console;
-pub mod hash;
 pub mod heap;
 mod kernel;
 pub mod mmu;

@@ -6,6 +6,7 @@ edition = "2024"
 links = "purebin"
 
 [dependencies]
+sha2 = { version = "0.11.1", default-features = false }
 
 [features]
 # Log every syscall with its arguments and result (`cargo xtask trace`).

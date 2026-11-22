@@ -5,6 +5,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use object::{Object, ObjectSegment, ObjectSymbol, SymbolKind};
+
 /// Must match `purebin::process::PIE_BASE`.
 const PIE_BASE: u64 = 0x10_0000_0000;
 
@@ -87,32 +89,8 @@ impl Symbols {
 
 /// Every symbol name in `elf`'s symbol table (functions and data), demangled.
 pub fn all_names(elf: &[u8]) -> Vec<String> {
-    let u16_at = |o: usize| elf.get(o..o + 2).map(|b| u16::from_le_bytes(b.try_into().unwrap()));
-    let u32_at = |o: usize| elf.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
-    let u64_at = |o: usize| elf.get(o..o + 8).map(|b| u64::from_le_bytes(b.try_into().unwrap()) as usize);
-    let mut names = Vec::new();
-    if elf.get(..4) != Some(b"\x7fELF") {
-        return names;
-    }
-    let (Some(shoff), Some(shnum)) = (u64_at(40), u16_at(60)) else { return names };
-    let section = |i: usize| shoff + i * 64;
-    for i in 0..shnum as usize {
-        let sh = section(i);
-        if u32_at(sh + 4) != Some(2) {
-            continue; // not SHT_SYMTAB
-        }
-        let (Some(off), Some(size), Some(link)) = (u64_at(sh + 24), u64_at(sh + 32), u32_at(sh + 40)) else { continue };
-        let Some(strtab) = u64_at(section(link as usize) + 24) else { continue };
-        for s in (off..off + size).step_by(24) {
-            let Some(name_off) = u32_at(s).map(|n| strtab + n as usize) else { break };
-            let Some(bytes) = elf.get(name_off..) else { continue };
-            let len = bytes.iter().position(|&b| b == 0).unwrap_or(0);
-            if len > 0 {
-                names.push(demangle(&String::from_utf8_lossy(&bytes[..len])));
-            }
-        }
-    }
-    names
+    let Ok(file) = object::File::parse(elf) else { return Vec::new() };
+    file.symbols().filter_map(|s| s.name().ok()).filter(|n| !n.is_empty()).map(demangle).collect()
 }
 
 /// The first file named `name` under `dir` (depth-first, skipping `target`).
@@ -135,52 +113,22 @@ impl Table {
     /// Function symbols from `.symtab`, or `.dynsym` if the file is stripped
     /// (shared libraries keep their exported functions there).
     fn parse(elf: &[u8], bias: u64) -> Option<Table> {
-        let u16_at = |o: usize| Some(u16::from_le_bytes(elf.get(o..o + 2)?.try_into().ok()?));
-        let u32_at = |o: usize| Some(u32::from_le_bytes(elf.get(o..o + 4)?.try_into().ok()?));
-        let u64_at = |o: usize| Some(u64::from_le_bytes(elf.get(o..o + 8)?.try_into().ok()?));
-        if elf.get(..4)? != b"\x7fELF" {
-            return None;
-        }
-        let shoff = u64_at(40)? as usize;
-        let shnum = u16_at(60)? as usize;
-        let section = |i: usize| shoff + i * 64;
-
-        let (phoff, phnum) = (u64_at(32)? as usize, u16_at(56)? as usize);
+        let file = object::File::parse(elf).ok()?;
         let mut range = (u64::MAX, 0);
-        for i in 0..phnum {
-            let ph = phoff + i * 56;
-            if u32_at(ph)? == 1 {
-                let (vaddr, memsz) = (u64_at(ph + 16)?, u64_at(ph + 40)?);
-                range = (range.0.min(vaddr + bias), range.1.max(vaddr + bias + memsz));
-            }
+        for seg in file.segments() {
+            // `segments()` are the PT_LOAD ones.
+            range = (range.0.min(seg.address() + bias), range.1.max(seg.address() + bias + seg.size()));
         }
-
-        let has_symtab = (0..shnum).any(|i| u32_at(section(i) + 4) == Some(2));
-        let wanted = if has_symtab { 2 } else { 11 }; // SHT_SYMTAB, SHT_DYNSYM
-        let mut funcs = Vec::new();
-        for i in 0..shnum {
-            let sh = section(i);
-            if u32_at(sh + 4)? != wanted {
-                continue;
-            }
-            let (off, size) = (u64_at(sh + 24)? as usize, u64_at(sh + 32)? as usize);
-            let strtab = u64_at(section(u32_at(sh + 40)? as usize) + 24)? as usize;
-            for s in (off..off + size).step_by(24) {
-                let kind = elf.get(s + 4)? & 0xf;
-                let shndx = u16_at(s + 6)?;
-                let value = u64_at(s + 8)?;
-                // FUNC, or NOTYPE labels like `_start` in hand-written assembly.
-                if !(kind == 2 || kind == 0) || shndx == 0 || value == 0 {
-                    continue;
-                }
-                let name_off = strtab + u32_at(s)? as usize;
-                let len = elf.get(name_off..)?.iter().position(|&b| b == 0)?;
-                let name = String::from_utf8_lossy(&elf[name_off..name_off + len]).into_owned();
-                if !name.is_empty() && !name.starts_with('$') {
-                    funcs.push((value + bias, u64_at(s + 16)?, demangle(&name)));
-                }
-            }
-        }
+        let symbols: Vec<_> = if file.symbols().next().is_some() { file.symbols().collect() } else { file.dynamic_symbols().collect() };
+        let mut funcs: Vec<(u64, u64, String)> = symbols
+            .iter()
+            // Functions, or untyped labels like `_start` in hand-written assembly.
+            .filter(|s| matches!(s.kind(), SymbolKind::Text | SymbolKind::Unknown) && s.is_definition() && s.address() != 0)
+            .filter_map(|s| {
+                let name = s.name().ok()?;
+                (!name.is_empty() && !name.starts_with('$')).then(|| (s.address() + bias, s.size(), demangle(name)))
+            })
+            .collect();
         funcs.sort();
         Some(Table { funcs, range })
     }
@@ -199,57 +147,42 @@ impl Table {
     }
 }
 
-/// Best-effort Rust demangling (v0 `_R...` and legacy `_ZN...E`) to a readable
-/// path like `std::sys::pal::unix::stack_overflow::imp::make_handler`.
-/// Generic arguments are flattened into the path; other names pass through.
+/// A readable name: Rust symbols (legacy and v0 mangling) without their
+/// hash, C++ symbols (Itanium mangling, e.g. Node's), others as they are.
 pub fn demangle(name: &str) -> String {
-    // Legacy Rust names are `_ZN...17h<16 hex digits>E`; other `_ZN` names
-    // are C++ (Itanium mangling), which this doesn't decode: shown as is.
-    fn rust_legacy(b: &str) -> Option<&str> {
-        let b = b.strip_suffix('E')?;
-        let hash = b.get(b.len().checked_sub(19)?..)?;
-        (hash.starts_with("17h") && hash[3..].bytes().all(|c| c.is_ascii_hexdigit())).then_some(b)
+    if let Ok(d) = rustc_demangle::try_demangle(name) {
+        return format!("{d:#}");
     }
-    let (body, v0) = if let Some(b) = name.strip_prefix("_R") {
-        (b, true)
-    } else if let Some(b) = name.strip_prefix("_ZN").and_then(rust_legacy) {
-        (b, false)
-    } else {
-        return name.to_string();
-    };
-    let bytes = body.as_bytes();
-    let mut parts: Vec<&str> = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        let c = bytes[i];
-        let disambiguator = c == b's' && i > 0 && matches!(bytes[i - 1], b'C' | b'N' | b't' | b'v');
-        if v0 && (disambiguator || c == b'B') {
-            // Disambiguator `s<base62>_` or back-reference `B<base62>_`: skip it.
-            while i < bytes.len() && bytes[i] != b'_' {
-                i += 1;
-            }
-            i += 1;
-        } else if c.is_ascii_digit() {
-            let start = i;
-            while i < bytes.len() && bytes[i].is_ascii_digit() {
-                i += 1;
-            }
-            let n: usize = body[start..i].parse().unwrap_or(0);
-            if v0 && i < bytes.len() && bytes[i] == b'_' {
-                i += 1; // separator before identifiers starting with a digit or '_'
-            }
-            if n == 0 || i.checked_add(n).is_none_or(|end| end > bytes.len()) {
-                break;
-            }
-            parts.push(&body[i..i + n]);
-            i += n;
-        } else {
-            i += 1;
-        }
+    if name.starts_with("_Z")
+        && let Ok(sym) = cpp_demangle::Symbol::new(name)
+        && let Ok(d) = sym.demangle()
+    {
+        return d;
     }
-    // Legacy names end with a hash segment `h0123456789abcdef`.
-    if !v0 && parts.last().is_some_and(|p| p.len() == 17 && p.starts_with('h')) {
-        parts.pop();
+    name.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::demangle;
+
+    #[test]
+    fn rust_legacy() {
+        assert_eq!(demangle("_ZN4core3fmt5write17h0123456789abcdefE"), "core::fmt::write");
     }
-    if parts.is_empty() { name.to_string() } else { parts.join("::") }
+
+    #[test]
+    fn rust_v0() {
+        assert_eq!(demangle("_RNvCs1234_7mycrate3foo"), "mycrate::foo");
+    }
+
+    #[test]
+    fn cpp() {
+        assert_eq!(demangle("_ZN2v88internal7Isolate4InitEv"), "v8::internal::Isolate::Init()");
+    }
+
+    #[test]
+    fn plain() {
+        assert_eq!(demangle("memcpy"), "memcpy");
+    }
 }

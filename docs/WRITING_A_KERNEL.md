@@ -33,7 +33,7 @@ A stop looks like this:
 - `name#number(args)` shows only the syscall's real arguments. Paths and
   `write` buffers are shown in quotes; other pointers are shown as addresses.
 - `xtask` adds `<function+offset>` to addresses using the binary's symbol
-  table (Rust names are demangled). `lr` is usually the caller of the libc
+  table (Rust and C++ names are demangled). `lr` is usually the caller of the libc
   wrapper: it tells you *why* the program makes this call. Keep symbols in
   binaries (strip debug info only).
 - **Output may be missing at a stop.** stdout is never a terminal here, so

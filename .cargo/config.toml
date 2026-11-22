@@ -1,2 +1,8 @@
 [alias]
 xtask = "run --quiet --package xtask --"
+
+# Kernels must never touch FP/SIMD registers (traps don't save them).
+# Crates that pick a SIMD backend by runtime CPU detection get their
+# software one; `cargo xtask test` checks every kernel for FP/SIMD code.
+[target.aarch64-unknown-none-softfloat]
+rustflags = ['--cfg', 'sha2_backend="soft"']

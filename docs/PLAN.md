@@ -282,3 +282,7 @@ fn setup(k: &mut Kernel) {
   files in the new snapshot are the same). New: `Subsystem::idle` and
   `keeps_alive`, `Program::named`, `Program::exit_status`, and
   `Program::start_after` (the server waits for npm's first publish).
+- First dependencies: `sha2` in the kernel (its software backend forced:
+  its default backend uses NEON), `object`, `rustc-demangle` and
+  `cpp_demangle` in xtask. `xtask test` checks every kernel for FP/SIMD
+  instructions.

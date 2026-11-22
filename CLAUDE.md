@@ -22,7 +22,7 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
   `fs/reads.rs`: read tracking, `files.track(fs)`; `fs/output.rs`: trees
   published as snapshots), `rerun` (restart a program when its reads changed),
   `poll` eventfd/epoll; `console` for fd 1/2 without a table), nr (syscall numbers),
-  virtio (virtio-mmio devices, one synchronous queue), hash (SHA-256).
+  virtio (virtio-mmio devices, one synchronous queue).
 - `programs/<name>/` — one kernel crate per program (scaffold with `xtask new`):
   `src/main.rs` (the **harness**: the kernel's definition, its `setup`), `bin/` (the Linux binary), `expected.txt`, optional
   `expected_exit`, `NOTES.md` (shortcuts taken), optional `user/` (binary source),
@@ -78,7 +78,10 @@ root builds just `xtask`.
 ## Gotchas
 
 - The kernel builds for the soft-float target so it never touches FP/SIMD
-  registers; that's why traps don't save them. Keep it that way. Thread
+  registers; that's why traps don't save them. Keep it that way.
+  `cargo xtask test` scans every kernel for FP/SIMD instructions. A kernel
+  dependency that picks a SIMD backend at runtime must be forced onto its
+  software one in `.cargo/config.toml` (as `sha2` is). Thread
   switches save/restore them in assembly (`thread.rs`).
 - When no thread can run, subsystems' `idle()` hooks run (rerun rules,
   harness scripts) and the CPU spins until the next deadline or poll;

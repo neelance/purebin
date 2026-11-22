@@ -113,20 +113,13 @@ fn qemu(kernel: &Path) -> Result<Command, String> {
 /// must exist) with its tag, without duplicates.
 fn host_dirs(kernel: &Path) -> Result<Vec<(PathBuf, String)>, String> {
     let elf = std::fs::read(kernel).map_err(|e| format!("{}: {e}", kernel.display()))?;
-    let u16_at = |o: usize| elf.get(o..o + 2).map_or(0, |b| u16::from_le_bytes(b.try_into().unwrap()) as usize);
-    let u32_at = |o: usize| elf.get(o..o + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()) as usize);
-    let u64_at = |o: usize| elf.get(o..o + 8).map_or(0, |b| u64::from_le_bytes(b.try_into().unwrap()) as usize);
-    let (shoff, shnum, shstrndx) = (u64_at(40), u16_at(60), u16_at(62));
-    let names = u64_at(shoff + shstrndx * 64 + 24);
-    let section = (0..shnum).map(|i| shoff + i * 64).find(|&sh| {
-        let name = &elf[(names + u32_at(sh)).min(elf.len())..];
-        name.starts_with(b".purebin_host_dirs\0")
-    });
-    let Some(sh) = section else { return Ok(Vec::new()) };
-    let (off, size) = (u64_at(sh + 24), u64_at(sh + 32));
+    let file = object::File::parse(&*elf).map_err(|e| format!("{}: {e}", kernel.display()))?;
+    use object::{Object, ObjectSection};
+    let Some(section) = file.section_by_name(".purebin_host_dirs") else { return Ok(Vec::new()) };
+    let records = section.data().map_err(|e| format!("{}: .purebin_host_dirs: {e}", kernel.display()))?;
     let field = |b: &[u8]| String::from_utf8_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]).into_owned();
     let mut dirs: Vec<(PathBuf, String)> = Vec::new();
-    for rec in elf.get(off..off + size).unwrap_or(&[]).chunks_exact(544) {
+    for rec in records.chunks_exact(544) {
         let (file, path, tag) = (field(&rec[..256]), field(&rec[256..512]), field(&rec[512..]));
         // `file!()` is relative to the workspace root.
         let dir = root().join(&file).parent().unwrap_or(&root()).join(&path);
@@ -511,6 +504,7 @@ fn test_one(name: &str, release: bool) -> Result<(), String> {
     problems.extend(boot.export_error);
     problems.extend(check_exports(name, &exports));
     problems.extend(check_absent(&dir, &kernel)?);
+    problems.extend(check_no_fp(&kernel)?);
     if problems.is_empty() {
         return Ok(());
     }
@@ -524,9 +518,60 @@ fn test_one(name: &str, release: bool) -> Result<(), String> {
     ))
 }
 
-/// `programs/<name>/expected_absent`: one symbol prefix per line (`#`
+/// Kernel functions allowed to use FP/SIMD registers: the thread switch
+/// saves and restores them (`purebin/src/thread.rs`).
+const FP_ALLOWED: &[&str] = &["__purebin_fp_save", "__purebin_fp_load"];
+
+/// The kernel must not touch FP/SIMD registers: traps don't save them, so
+/// kernel code using them would corrupt the program's (see CLAUDE.md,
+/// Gotchas). The soft-float target keeps the compiler from emitting such
+/// instructions, but a dependency could still contain them (assembly, or a
+/// backend enabled by runtime CPU detection). Scans the kernel's code for
+/// instructions of the FP/SIMD encoding groups: data processing (op0 =
+/// `x111`) and loads/stores of vector registers (op0 = `x1x0` with V = 1).
+fn check_no_fp(kernel: &Path) -> Result<Option<String>, String> {
+    use object::{Object, ObjectSection, ObjectSymbol, SectionKind, SymbolKind};
+    let elf = std::fs::read(kernel).map_err(|e| format!("{}: {e}", kernel.display()))?;
+    let file = object::File::parse(&*elf).map_err(|e| format!("{}: {e}", kernel.display()))?;
+    let mut funcs: Vec<(u64, &str)> = file
+        .symbols()
+        .filter(|s| matches!(s.kind(), SymbolKind::Text | SymbolKind::Unknown) && s.is_definition())
+        .filter_map(|s| Some((s.address(), s.name().ok()?)))
+        .filter(|(_, n)| !n.is_empty() && !n.starts_with('$'))
+        .collect();
+    funcs.sort();
+    let mut found: std::collections::BTreeMap<String, usize> = Default::default();
+    for section in file.sections().filter(|s| s.kind() == SectionKind::Text) {
+        let data = section.data().map_err(|e| e.to_string())?;
+        for (i, word) in data.chunks_exact(4).enumerate() {
+            let w = u32::from_le_bytes(word.try_into().unwrap());
+            let op = (w >> 25) & 0b111;
+            if op != 0b111 && op != 0b110 {
+                continue;
+            }
+            let addr = section.address() + 4 * i as u64;
+            let func = funcs.partition_point(|f| f.0 <= addr).checked_sub(1).map_or("?", |i| funcs[i].1);
+            if !FP_ALLOWED.contains(&func) {
+                *found.entry(symbols::demangle(func)).or_default() += 1;
+            }
+        }
+    }
+    if found.is_empty() {
+        return Ok(None);
+    }
+    let shown: Vec<String> = found.iter().take(10).map(|(f, n)| format!("{f} ({n} instructions)")).collect();
+    Ok(Some(format!(
+        "kernel code uses FP/SIMD registers, which traps don't save ({} functions)\n  {}\n\
+         Find them with `llvm-objdump -d`; a dependency may need its software backend forced.",
+        found.len(),
+        shown.join("\n  ")
+    )))
+}
+
+/// `programs/<name>/expected_absent`: one symbol path per line (`#`
 /// starts a comment), e.g. `purebin::sys::poll::`. The kernel must contain
-/// no symbol starting with one: what a kernel doesn't use must not be
+/// no symbol whose demangled name contains one (also as a trait impl's
+/// type, `<purebin::sys::fd::Fds as ...>::read`, or a generic argument): what a kernel doesn't use must not be
 /// linked in (see docs/SUBSYSTEMS.md).
 fn check_absent(dir: &Path, kernel: &Path) -> Result<Option<String>, String> {
     let Ok(list) = std::fs::read_to_string(dir.join("expected_absent")) else { return Ok(None) };
@@ -534,7 +579,7 @@ fn check_absent(dir: &Path, kernel: &Path) -> Result<Option<String>, String> {
         list.lines().map(|l| l.split('#').next().unwrap().trim()).filter(|l| !l.is_empty()).collect();
     let elf = std::fs::read(kernel).map_err(|e| format!("{}: {e}", kernel.display()))?;
     let mut found: Vec<String> =
-        symbols::all_names(&elf).into_iter().filter(|n| prefixes.iter().any(|p| n.starts_with(p))).collect();
+        symbols::all_names(&elf).into_iter().filter(|n| prefixes.iter().any(|p| n.contains(p))).collect();
     found.sort();
     found.dedup();
     if found.is_empty() {
