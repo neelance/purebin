@@ -192,6 +192,11 @@ Typical sets (see `programs/*/src/main.rs`):
   `RT_SIGACTION`, `RT_SIGPROCMASK` (see `programs/sqlite3`). Writing a
   database adds `PWRITE64`, `FSYNC`, `UNLINKAT` (the journal), `FCHOWN` and
   `MREMAP` (see `programs/sqlite3-rw`).
+- **Directories** (listing, `mkdir`): `OPENAT` (opens directories
+  read-only), `GETDENTS64`, `NEWFSTATAT`, `MKDIRAT`, `UNLINKAT`
+  (`AT_REMOVEDIR`); `CLOSE`, plus `LSEEK` for `rewinddir`. zig's musl
+  `opendir` mallocs, which asks for the CPU count (`SCHED_GETAFFINITY`)
+  (see `programs/edgecases`).
 - **System identity:** `UNAME`, `GETCWD`, `GETPID`, `GETUID`/`GETGID`;
   `localtime` also needs `OPENAT` (see Time below).
 - **Rust std (musl):** `SET_TID_ADDRESS`, `PPOLL`, `RT_SIGACTION`,
@@ -211,6 +216,13 @@ Typical sets (see `programs/*/src/main.rs`):
   timers (`time.Sleep`, `time.After`) add `EPOLL_CREATE1`, `EVENTFD2`,
   `EPOLL_CTL`, `EPOLL_PWAIT`; under contention or preemption also
   `SCHED_YIELD`, `TGKILL`, `GETPID`, `EXIT` (see `programs/gostuff`).
+  Go's `os` package registers every opened fd with epoll (`EPOLL_CTL`
+  gives files and directories `EPERM`, as Linux, and Go falls back to
+  plain reads), `os.ReadDir`/`Readdirnames` add `GETDENTS64`, `os.Lstat`
+  is `NEWFSTATAT` with `AT_SYMLINK_NOFOLLOW`, `os.MkdirAll` is
+  `NEWFSTATAT` + `MKDIRAT`, and `os.Getwd` is `GETCWD` when `PWD` is unset
+  (see `programs/esbuild`: a bundler that resolves imports by listing
+  directories).
   The trace starts with ~190 `mmap`/`prctl`/`munmap` calls: Go tries 64
   address hints above our 39-bit address space, sees each ignored, and
   falls back. Harmless.
@@ -283,11 +295,17 @@ sp and all registers. To see the instructions:
   program break) and the stack bottom.
 - Files live in kernel RAM. `k.file(path, data)` adds one with initial
   contents (copied to RAM on its first write); programs can create, write,
-  truncate, rename and unlink files. There are no directories: any path can
-  be created (`/tmp/x` without a `/tmp`), and relative paths resolve against
-  `/`. Shortcuts: memory is never freed, every file is 0644 and root's, and
-  all files together share the 128 MiB of RAM (running out gives `ENOSPC`
-  with an UNSUPPORTED line). `k.stdin(data)` is what fd 0 reads. Handlers
+  truncate, rename and unlink files, and create, list (`getdents64`) and
+  remove directories. Parent directories are created on demand: `k.file`,
+  creating a file and `mkdir` make any that are missing (`/tmp/x` works
+  without a `mkdir /tmp`; Linux would say `ENOENT`), so the directories of
+  your `k.file` paths exist and list their files. `/` always exists, and
+  relative paths resolve against it. Listings are in creation order (Linux:
+  hash order) and start with `.` and `..`. Shortcuts: memory is never
+  freed, every file is 0644 and every directory 0755, all root's,
+  directories can't be renamed (UNSUPPORTED), and files and directories
+  together share the 128-entry table and 128 MiB of RAM (running out gives
+  `ENOSPC` with an UNSUPPORTED line). `k.stdin(data)` is what fd 0 reads. Handlers
   can use `ctx.fs()` (see `purebin/src/fs.rs`) for custom behavior, e.g. a
   fake `/proc` file.
 - Written files are not visible on the host; check them from the program's
@@ -376,6 +394,13 @@ Enough to change the library itself, e.g. to add a kernel feature:
   and are never freed (`mmu.rs`). The kernel reads program memory directly
   through user addresses after checking them (`Ctx::user_bytes`, which also
   faults in demand-zero pages).
+- **Files:** `fs.rs` has one table of entries (files and directories, each
+  with its normalized path, no leading `/`; slot 0 is `/`) and the fd table.
+  There is no tree: a directory's entries are the table slots whose path's
+  parent is the directory's path, and `lookup` compares whole paths. An
+  open directory is an ordinary `Fd::File` whose `pos` is the listing
+  position (`FileSystem::read_dir`). `sys/fs.rs` turns syscalls into these
+  calls.
 - **State:** the `Kernel` built by `setup` (handlers, files, process info)
   plus a few module statics (thread table, epoll table, demand-zero
   regions). Single core and no interrupts, so nothing runs concurrently.

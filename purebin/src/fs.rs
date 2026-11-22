@@ -6,14 +6,19 @@
 //! truncate, rename and unlink files. An unlinked file stays usable through
 //! descriptors that are still open, as on Linux.
 //!
-//! There are no directories: a path names a file directly (`/tmp/x` works
-//! without `/tmp` existing), and relative paths are relative to `/`. fd 0
-//! reads from `k.stdin(data)` (empty by default), fd 1 and 2 write to stdout
-//! and stderr.
+//! Directories are entries in the same table (`File::is_dir`). `/` always
+//! exists; `k.file` and creating a file or directory create any missing
+//! parent directories (Linux would say `ENOENT`), so `/tmp/x` works without
+//! a `mkdir /tmp`. A directory opens like a file (read-only); the
+//! descriptor's offset is then the position in its listing
+//! ([`read_dir`](FileSystem::read_dir)). Relative paths are relative to `/`.
+//! fd 0 reads from `k.stdin(data)` (empty by default), fd 1 and 2 write to
+//! stdout and stderr.
 //!
 //! Shortcuts: memory is never freed (a growing file leaves its old buffer
 //! behind, and an unlinked file's data stays allocated); every file is mode
-//! 0644 and owned by root.
+//! 0644, every directory 0755, all owned by root; directories can't be
+//! renamed.
 
 use crate::mmu;
 use crate::syscall::Errno;
@@ -60,9 +65,9 @@ impl Path {
     }
 }
 
-/// True if `path` ends with `/` (or `/.`), i.e. names a directory. There
-/// are none, so lookups fail with `ENOTDIR` and creating fails with `EISDIR`,
-/// as Linux does for a regular file.
+/// True if `path` ends with `/` (or `/.`), i.e. must name a directory:
+/// looking up a file that way fails with `ENOTDIR`, and creating a file that
+/// way fails with `EISDIR`, as on Linux.
 fn names_directory(path: &[u8]) -> bool {
     path.len() > 1 && (path.ends_with(b"/") || path.ends_with(b"/."))
 }
@@ -83,6 +88,7 @@ pub struct File {
     /// False once unlinked; the slot is freed when the last descriptor closes.
     linked: bool,
     open: u32,
+    dir: bool,
     /// Last modification, in seconds since the Unix epoch.
     pub mtime: u64,
 }
@@ -110,6 +116,25 @@ impl File {
     pub fn is_linked(&self) -> bool {
         self.linked
     }
+
+    /// True for a directory (its data is always empty).
+    pub fn is_dir(&self) -> bool {
+        self.dir
+    }
+
+    /// True if this entry is directly inside the directory with normalized
+    /// path `dir` (`b""` for `/`).
+    fn is_child_of(&self, dir: &[u8]) -> bool {
+        let p = self.path();
+        let parent = p.iter().rposition(|&b| b == b'/').map_or(&p[..0], |i| &p[..i]);
+        self.linked && !p.is_empty() && parent == dir
+    }
+
+    /// The last path component (the name in its directory).
+    pub fn name(&self) -> &[u8] {
+        let p = self.path();
+        p.iter().rposition(|&b| b == b'/').map_or(p, |i| &p[i + 1..])
+    }
 }
 
 /// How a file descriptor may be used.
@@ -134,7 +159,8 @@ pub enum Fd {
     Stdout,
     /// Writes to the host's stderr.
     Stderr,
-    /// An open file (index into the file table), its offset and access mode.
+    /// An open file or directory (index into the file table), its offset
+    /// (for a directory: the position in its listing) and access mode.
     File { file: usize, pos: usize, access: Access },
     /// An `eventfd` counter (see [`sys::poll`](crate::sys::poll)).
     EventFd { count: u64 },
@@ -169,15 +195,25 @@ impl FileSystem {
         fds[0] = Some(Fd::Stdin { pos: 0 });
         fds[1] = Some(Fd::Stdout);
         fds[2] = Some(Fd::Stderr);
-        FileSystem { files: [None; MAX_FILES], fds, stdin: &[], limit: None }
+        let mut files = [None; MAX_FILES];
+        // The root directory, `/` (empty normalized path).
+        files[0] = Some(File {
+            path: Path { buf: [0; MAX_PATH], len: 0 },
+            data: Data::Ram { addr: 0, len: 0, cap: 0 },
+            linked: true,
+            open: 0,
+            dir: true,
+            mtime: crate::sys::time::BOOT_EPOCH,
+        });
+        FileSystem { files, fds, stdin: &[], limit: None }
     }
 
     pub(crate) fn add_file(&mut self, path: &'static str, data: &'static [u8]) {
         assert!(path.starts_with('/'), "file path must be absolute: {path}");
-        let parsed = Path::parse(path.as_bytes()).expect("file path too long");
-        let slot = self.files.iter().position(|f| f.is_none()).expect("too many files");
-        let file = File { path: parsed, data: Data::Embedded(data), linked: true, open: 0, mtime: crate::sys::time::BOOT_EPOCH };
-        self.files[slot] = Some(file);
+        let idx = self.create(path.as_bytes()).expect("k.file: path too long, under a file, or too many files");
+        let f = self.file_mut(idx);
+        f.data = Data::Embedded(data);
+        f.mtime = crate::sys::time::BOOT_EPOCH;
     }
 
     pub(crate) fn set_stdin(&mut self, data: &'static [u8]) {
@@ -195,30 +231,119 @@ impl FileSystem {
         Errno::ENOSPC
     }
 
-    /// Index of the file at `path` (absolute, or relative to `/`), or `ENOENT`.
-    pub fn lookup(&self, path: &[u8]) -> Result<usize, Errno> {
-        let p = Path::parse(path)?;
-        let found = self
-            .files
-            .iter()
-            .position(|f| f.as_ref().is_some_and(|f| f.linked && f.path() == p.as_bytes()))
-            .ok_or(Errno::ENOENT)?;
-        // "file.txt/" names a directory, and a file isn't one.
-        if names_directory(path) { Err(Errno::ENOTDIR) } else { Ok(found) }
+    fn find(&self, p: &[u8]) -> Option<usize> {
+        self.files.iter().position(|f| f.as_ref().is_some_and(|f| f.linked && f.path() == p))
     }
 
-    /// Creates an empty file at `path` (which must not exist yet).
+    /// Index of the file or directory at `path` (absolute, or relative to
+    /// `/`); `ENOENT` if there is none, `ENOTDIR` if a parent is a file.
+    pub fn lookup(&self, path: &[u8]) -> Result<usize, Errno> {
+        let p = Path::parse(path)?;
+        let Some(found) = self.find(p.as_bytes()) else {
+            // "a.txt/b" is ENOTDIR on Linux when a.txt is a file.
+            let parent_is_file = p.as_bytes().iter().enumerate().filter(|&(_, &b)| b == b'/').any(|(i, _)| {
+                self.find(&p.as_bytes()[..i]).is_some_and(|f| !self.file(f).dir)
+            });
+            return Err(if parent_is_file { Errno::ENOTDIR } else { Errno::ENOENT });
+        };
+        // "file.txt/" names a directory, and a file isn't one.
+        if names_directory(path) && !self.file(found).dir { Err(Errno::ENOTDIR) } else { Ok(found) }
+    }
+
+    /// Creates an empty file at `path` (which must not exist yet), and any
+    /// missing parent directories.
     pub fn create(&mut self, path: &[u8]) -> Result<usize, Errno> {
         let p = Path::parse(path)?;
         if p.as_bytes().is_empty() || names_directory(path) {
             return Err(Errno::EISDIR);
         }
+        self.add_entry(p, false)
+    }
+
+    /// Creates a directory at `path` (`EEXIST` if anything is there), and any
+    /// missing parent directories.
+    pub fn mkdir(&mut self, path: &[u8]) -> Result<usize, Errno> {
+        let p = Path::parse(path)?;
+        if self.find(p.as_bytes()).is_some() {
+            return Err(Errno::EEXIST);
+        }
+        self.add_entry(p, true)
+    }
+
+    /// Creates the missing parent directories of `p`; `ENOTDIR` if one of
+    /// them is a file.
+    fn make_parents(&mut self, p: &Path) -> Result<(), Errno> {
+        let bytes = p.as_bytes();
+        for (i, _) in bytes.iter().enumerate().filter(|&(_, &b)| b == b'/') {
+            match self.find(&bytes[..i]) {
+                Some(f) if self.file(f).dir => {}
+                Some(_) => return Err(Errno::ENOTDIR),
+                None => {
+                    self.add_entry(Path::parse(&bytes[..i])?, true)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds an entry at `p` after making sure its parent directories exist.
+    fn add_entry(&mut self, p: Path, dir: bool) -> Result<usize, Errno> {
+        self.make_parents(&p)?;
         let Some(slot) = self.files.iter().position(|f| f.is_none()) else {
             return Err(self.hit_limit("the file table is full (MAX_FILES in purebin/src/fs.rs)"));
         };
         let data = Data::Ram { addr: 0, len: 0, cap: 0 };
-        self.files[slot] = Some(File { path: p, data, linked: true, open: 0, mtime: now() });
+        self.files[slot] = Some(File { path: p, data, linked: true, open: 0, dir, mtime: now() });
         Ok(slot)
+    }
+
+    /// The entry of directory `dir` at listing position `pos`, and the
+    /// position after it; `None` at the end. Positions 0 and 1 are `.` and
+    /// `..` (returned as `dir` itself and its parent, whose names aren't
+    /// "." and ".."; callers name them). Entries created or removed during a
+    /// listing may or may not show up, as on Linux.
+    pub fn read_dir(&self, dir: usize, pos: usize) -> Option<(usize, usize)> {
+        let d = self.file(dir).path();
+        match pos {
+            0 => return Some((dir, 1)),
+            1 => {
+                let parent = d.iter().rposition(|&b| b == b'/').map_or(&d[..0], |i| &d[..i]);
+                return Some((self.find(parent).unwrap_or(0), 2));
+            }
+            _ => {}
+        }
+        (pos - 2..MAX_FILES)
+            .find(|&i| self.files[i].as_ref().is_some_and(|f| f.is_child_of(d)))
+            .map(|i| (i, i + 3))
+    }
+
+    /// True if directory `dir` has no entries.
+    pub fn is_empty_dir(&self, dir: usize) -> bool {
+        self.read_dir(dir, 2).is_none()
+    }
+
+    /// Removes the empty directory at `path` (`rmdir`).
+    pub fn rmdir(&mut self, path: &[u8]) -> Result<(), Errno> {
+        let idx = self.lookup(path)?;
+        if !self.file(idx).dir {
+            return Err(Errno::ENOTDIR);
+        }
+        if idx == 0 {
+            return Err(Errno::EBUSY);
+        }
+        if !self.is_empty_dir(idx) {
+            return Err(Errno::ENOTEMPTY);
+        }
+        self.remove(idx);
+        Ok(())
+    }
+
+    fn remove(&mut self, idx: usize) {
+        let f = self.file_mut(idx);
+        f.linked = false;
+        if f.open == 0 {
+            self.files[idx] = None;
+        }
     }
 
     /// The file with index `idx` (from [`lookup`](Self::lookup) or an `Fd::File`).
@@ -267,12 +392,14 @@ impl FileSystem {
     /// Reads from the current offset and advances it.
     pub fn read(&mut self, fd: u64, buf: &mut [u8]) -> Result<usize, Errno> {
         let stdin = self.stdin;
-        match *self.get(fd)? {
+        let fd_entry = *self.get(fd)?;
+        match fd_entry {
             Fd::Stdin { pos } => {
                 let n = copy_at(stdin, pos, buf);
                 *self.get(fd)? = Fd::Stdin { pos: pos + n };
                 Ok(n)
             }
+            Fd::File { file, .. } if self.file(file).dir => Err(Errno::EISDIR),
             Fd::File { file, pos, access } if access.read => {
                 let n = copy_at(self.file(file).data(), pos, buf);
                 *self.get(fd)? = Fd::File { file, pos: pos + n, access };
@@ -321,7 +448,9 @@ impl FileSystem {
 
     /// Reads at `offset` without moving the descriptor's offset.
     pub fn pread(&mut self, fd: u64, buf: &mut [u8], offset: usize) -> Result<usize, Errno> {
-        match *self.get(fd)? {
+        let fd_entry = *self.get(fd)?;
+        match fd_entry {
+            Fd::File { file, .. } if self.file(file).dir => Err(Errno::EISDIR),
             Fd::File { file, access, .. } if access.read => Ok(copy_at(self.file(file).data(), offset, buf)),
             Fd::File { .. } => Err(Errno::EBADF),
             _ => Err(Errno::ESPIPE),
@@ -353,9 +482,13 @@ impl FileSystem {
         }
     }
 
-    /// Sets the length of file `idx`: shrinking drops the end, growing adds zeros.
+    /// Sets the length of file `idx`: shrinking drops the end, growing adds
+    /// zeros. `EISDIR` for a directory.
     pub fn truncate(&mut self, idx: usize, len: usize) -> Result<(), Errno> {
         let f = self.file_mut(idx);
+        if f.dir {
+            return Err(Errno::EISDIR);
+        }
         f.mtime = now();
         if let Data::Embedded(d) = f.data
             && len <= d.len()
@@ -366,21 +499,26 @@ impl FileSystem {
         self.set_len(idx, len)
     }
 
-    /// Removes `path` from the namespace. Open descriptors keep working; the
-    /// file is gone once the last one closes.
+    /// Removes file `path` from the namespace (`EISDIR` for a directory).
+    /// Open descriptors keep working; the file is gone once the last one
+    /// closes.
     pub fn unlink(&mut self, path: &[u8]) -> Result<(), Errno> {
         let idx = self.lookup(path)?;
-        let f = self.file_mut(idx);
-        f.linked = false;
-        if f.open == 0 {
-            self.files[idx] = None;
+        if self.file(idx).dir {
+            return Err(Errno::EISDIR);
         }
+        self.remove(idx);
         Ok(())
     }
 
-    /// Renames `from` to `to`, replacing any file at `to`.
+    /// Renames file `from` to `to`, replacing any file at `to` and creating
+    /// missing parent directories. Renaming a directory is `EISDIR` here
+    /// (a kernel limit: callers report it as UNSUPPORTED).
     pub fn rename(&mut self, from: &[u8], to: &[u8]) -> Result<(), Errno> {
         let idx = self.lookup(from)?;
+        if self.file(idx).dir {
+            return Err(Errno::EISDIR);
+        }
         if names_directory(to) {
             return Err(Errno::ENOTDIR);
         }
@@ -388,11 +526,12 @@ impl FileSystem {
         if target.as_bytes().is_empty() {
             return Err(Errno::EISDIR);
         }
-        if let Ok(existing) = self.lookup(to)
-            && existing != idx
-        {
-            self.unlink(to)?;
+        match self.lookup(to) {
+            Ok(existing) if self.file(existing).dir => return Err(Errno::EISDIR),
+            Ok(existing) if existing != idx => self.unlink(to)?,
+            _ => {}
         }
+        self.make_parents(&target)?;
         self.file_mut(idx).path = target;
         Ok(())
     }

@@ -1,0 +1,74 @@
+{
+  "inputs": {
+    "src/components/index.ts": {
+      "bytes": 181,
+      "imports": [],
+      "format": "esm"
+    },
+    "src/components/shout.ts": {
+      "bytes": 173,
+      "imports": [],
+      "format": "esm"
+    },
+    "src/data/config.json": {
+      "bytes": 195,
+      "imports": []
+    },
+    "node_modules/tiny-format/lib/index.js": {
+      "bytes": 206,
+      "imports": [],
+      "format": "cjs"
+    },
+    "src/main.ts": {
+      "bytes": 525,
+      "imports": [
+        {
+          "path": "src/components/index.ts",
+          "kind": "import-statement",
+          "original": "./components"
+        },
+        {
+          "path": "src/components/shout.ts",
+          "kind": "import-statement",
+          "original": "./components/shout"
+        },
+        {
+          "path": "src/data/config.json",
+          "kind": "import-statement",
+          "original": "./data/config.json"
+        },
+        {
+          "path": "node_modules/tiny-format/lib/index.js",
+          "kind": "import-statement",
+          "original": "tiny-format"
+        }
+      ],
+      "format": "esm"
+    }
+  },
+  "outputs": {
+    "out/bundle.js": {
+      "imports": [],
+      "exports": [],
+      "entryPoint": "src/main.ts",
+      "inputs": {
+        "node_modules/tiny-format/lib/index.js": {
+          "bytesInOutput": 331
+        },
+        "src/components/index.ts": {
+          "bytesInOutput": 119
+        },
+        "src/components/shout.ts": {
+          "bytesInOutput": 42
+        },
+        "src/data/config.json": {
+          "bytesInOutput": 199
+        },
+        "src/main.ts": {
+          "bytesInOutput": 386
+        }
+      },
+      "bytes": 2588
+    }
+  }
+}

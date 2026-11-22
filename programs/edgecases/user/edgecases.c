@@ -10,6 +10,8 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <dirent.h>
+#include <stdlib.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/mman.h>
@@ -33,6 +35,7 @@ static const char *err(int e) {
     case EINVAL: return "EINVAL";
     case ENOSYS: return "ENOSYS";
     case ENAMETOOLONG: return "ENAMETOOLONG";
+    case ENOTEMPTY: return "ENOTEMPTY";
     case ETIMEDOUT: return "ETIMEDOUT";
     default: return "other";
     }
@@ -225,6 +228,62 @@ static void path_checks(void) {
     close(f);
 }
 
+/* --- directories --- */
+static int cmp_str(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+
+/* Names in the directory, sorted (Linux lists in hash order), dirs with '/'. */
+static void list_dir(const char *label, DIR *d) {
+    static char names[16][32];
+    char *sorted[16];
+    int n = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) && n < 16) {
+        snprintf(names[n], sizeof names[n], "%s%s", e->d_name, e->d_type == DT_DIR ? "/" : "");
+        sorted[n] = names[n];
+        n++;
+    }
+    qsort(sorted, n, sizeof *sorted, cmp_str);
+    printf("%s:", label);
+    for (int i = 0; i < n; i++) printf(" %s", sorted[i]);
+    printf("\n");
+}
+
+static void dir_checks(void) {
+    struct stat st;
+    const char *first = res(mkdir("d", 0755));
+    printf("mkdir: %s, again: %s\n", first, res(mkdir("d", 0755)));
+    close(open("d/f1", O_WRONLY | O_CREAT, 0644));
+    printf("mkdir d/sub: %s\n", res(mkdir("d/sub", 0755)));
+    int r = stat("d", &st);
+    printf("stat dir: %s, S_ISDIR: %s; with trailing slash: %s\n", res(r), S_ISDIR(st.st_mode) ? "yes" : "no",
+           res(stat("d/", &st)));
+    r = stat(".", &st);
+    printf("stat .: %s, S_ISDIR: %s\n", res(r), S_ISDIR(st.st_mode) ? "yes" : "no");
+    printf("stat through a file (d/f1/x): %s\n", res(stat("d/f1/x", &st)));
+    printf("open dir for writing: %s\n", res(open("d", O_WRONLY)));
+    printf("open file with O_DIRECTORY: %s\n", res(open("d/f1", O_RDONLY | O_DIRECTORY)));
+    int fd = open("d", O_RDONLY);
+    char c;
+    printf("read a dir fd: %s\n", res(read(fd, &c, 1)));
+    char small[10];
+    printf("getdents64 into 10 bytes: %s\n", res(syscall(SYS_getdents64, fd, small, sizeof small)));
+    close(fd);
+
+    DIR *d = opendir("d");
+    list_dir("list d", d);
+    rewinddir(d);
+    list_dir("list d after rewinddir", d);
+    closedir(d);
+
+    printf("rmdir non-empty: %s\n", res(rmdir("d")));
+    printf("unlink a dir: %s\n", res(unlink("d/sub")));
+    printf("rmdir a file: %s\n", res(rmdir("d/f1")));
+    unlink("d/f1");
+    first = res(rmdir("d/sub"));
+    printf("rmdir d/sub: %s, rmdir d: %s\n", first, res(rmdir("d")));
+    printf("stat removed dir: %s\n", res(stat("d", &st)));
+}
+
 int main(void) {
     cond_broadcast();
     futex_bitset();
@@ -232,5 +291,6 @@ int main(void) {
     mem_checks();
     io_checks();
     path_checks();
+    dir_checks();
     return 0;
 }

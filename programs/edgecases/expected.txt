@@ -19,3 +19,19 @@ stat with trailing slash: ENOTDIR
 open 5000-byte path: ENAMETOOLONG
 open 300-byte name: ENAMETOOLONG
 st_nlink before/after unlink while open: 1/0
+mkdir: ok, again: EEXIST
+mkdir d/sub: ok
+stat dir: ok, S_ISDIR: yes; with trailing slash: ok
+stat .: ok, S_ISDIR: yes
+stat through a file (d/f1/x): ENOTDIR
+open dir for writing: EISDIR
+open file with O_DIRECTORY: ENOTDIR
+read a dir fd: EISDIR
+getdents64 into 10 bytes: EINVAL
+list d: ../ ./ f1 sub/
+list d after rewinddir: ../ ./ f1 sub/
+rmdir non-empty: ENOTEMPTY
+unlink a dir: EISDIR
+rmdir a file: ENOTDIR
+rmdir d/sub: ok, rmdir d: ok
+stat removed dir: ENOENT

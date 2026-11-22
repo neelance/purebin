@@ -152,3 +152,9 @@ fn setup(k: &mut Kernel) {
   Each ready-made handler's shortcut is a one-line note in `sys::ALL`,
   shown in stop reports and the syscall summary; the guide's handler table
   is gone in favor of that list.
+- [x] M7 — esbuild (Go, a real-world tool) bundling a small TypeScript
+  project into `/out/bundle.js` and `/out/meta.json`, byte for byte as on
+  macOS (`programs/esbuild`). Added by a fresh agent: directories in the
+  in-memory file system (`mkdirat`, `getdents64`, `rmdir`, opening a
+  directory, `S_IFDIR` stat; parents created on demand), with Linux-checked
+  cases in `programs/edgecases`. Friction log: `programs/esbuild/FRICTION.md`.

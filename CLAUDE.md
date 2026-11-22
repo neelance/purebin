@@ -10,7 +10,7 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
 - `purebin/` — the `no_std` library: boot, mmu (page tables), trap (vectors,
   fault reports), process (ELF loader, initial stack), syscall (dispatch,
   stop reports, trace, exit summary), args (typed arguments, `handler!`),
-  fs (writable in-memory files, fd table), thread (threads on the one CPU: switching,
+  fs (writable in-memory files and directories, fd table), thread (threads on the one CPU: switching,
   block/wake, deadlock report), sys/ (ready-made handlers), nr (syscall numbers).
 - `programs/<name>/` — one kernel crate per program (scaffold with `xtask new`):
   `src/main.rs`, `bin/` (the Linux binary), `expected.txt`, optional

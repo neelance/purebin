@@ -55,4 +55,8 @@ fn setup(k: &mut Kernel) {
     k.syscall(nr::FSTAT, sys::fs::fstat);
     k.syscall(nr::NEWFSTATAT, sys::fs::newfstatat);
     k.syscall(nr::UNLINKAT, sys::fs::unlinkat);
+    k.syscall(nr::MKDIRAT, sys::fs::mkdirat);
+    k.syscall(nr::GETDENTS64, sys::fs::getdents64);
+    // zig's malloc (first used by opendir) asks for the CPU count.
+    k.syscall(nr::SCHED_GETAFFINITY, sys::process::sched_getaffinity_one_cpu);
 }

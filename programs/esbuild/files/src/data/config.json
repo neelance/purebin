@@ -1,0 +1,9 @@
+{
+  "title": "purebin league",
+  "players": [
+    { "name": "ada", "score": 31 },
+    { "name": "grace", "score": 42 },
+    { "name": "linus", "score": 17 }
+  ],
+  "unused": "tree-shaken away"
+}

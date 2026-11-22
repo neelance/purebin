@@ -1,9 +1,10 @@
-//! Files by path: open, create, stat, truncate, rename, unlink (see
-//! [`fs`](crate::fs) for how files are stored).
+//! Files by path: open, create, stat, truncate, rename, unlink, and
+//! directories: mkdir, rmdir, listing (see [`fs`](crate::fs) for how files
+//! are stored).
 //!
-//! Shortcuts: there are no directories (any path can be created; opening a
-//! directory or removing one is UNSUPPORTED), relative paths resolve against
-//! `/`, and paths relative to a directory fd are UNSUPPORTED.
+//! Shortcuts: creating a file or directory creates missing parent
+//! directories, relative paths resolve against `/`, paths relative to a
+//! directory fd and renaming a directory are UNSUPPORTED.
 
 use crate::args::{FdNum, UserPtr};
 use crate::fs::{Access, Fd, File};
@@ -49,15 +50,13 @@ fn lookup(ctx: &mut Ctx, dirfd: FdNum, path: UserPtr<u8>) -> Result<usize, Errno
 }
 
 handler! {
-    /// `openat(dirfd, path, flags, mode)`: opens or creates a file.
-    /// Supports `O_RDONLY`/`O_WRONLY`/`O_RDWR`, `O_CREAT`, `O_EXCL`, `O_TRUNC`
-    /// and `O_APPEND`; other flags (`O_CLOEXEC`, `O_NOFOLLOW`, ...) are
-    /// accepted and ignored. `mode` is ignored (every file is 0644).
+    /// `openat(dirfd, path, flags, mode)`: opens or creates a file, or opens
+    /// a directory (read-only; list it with [`getdents64`]).
+    /// Supports `O_RDONLY`/`O_WRONLY`/`O_RDWR`, `O_CREAT`, `O_EXCL`, `O_TRUNC`,
+    /// `O_APPEND` and `O_DIRECTORY`; other flags (`O_CLOEXEC`, `O_NOFOLLOW`,
+    /// ...) are accepted and ignored. `mode` is ignored (every file is 0644).
     pub fn openat(ctx, dirfd: FdNum, path: UserPtr<u8>, flags: u32) -> SysResult {
         let p = path_arg(ctx, dirfd, path)?;
-        if flags & O_DIRECTORY != 0 {
-            return Err(ctx.unsupported(Errno::ENOTDIR, format_args!("there are no directories")));
-        }
         let access = match flags & O_ACCMODE {
             0 => Access::READ,
             1 => Access { read: false, write: true, append: flags & O_APPEND != 0 },
@@ -72,6 +71,13 @@ handler! {
             }
             Err(e) => return Err(e),
         };
+        let is_dir = ctx.fs().file(file).is_dir();
+        if flags & O_DIRECTORY != 0 && !is_dir {
+            return Err(Errno::ENOTDIR);
+        }
+        if is_dir && (access.write || flags & O_CREAT != 0) {
+            return Err(Errno::EISDIR);
+        }
         if flags & O_TRUNC != 0 && access.write {
             ctx.fs().truncate(file, 0).map_err(|e| fs_error(ctx, e))?;
         }
@@ -106,16 +112,20 @@ pub struct Stat {
 const _: () = assert!(core::mem::size_of::<Stat>() == 128);
 
 const S_IFREG: u32 = 0o100000;
+const S_IFDIR: u32 = 0o040000;
 const S_IFCHR: u32 = 0o020000;
 
 fn stat_file(index: usize, file: &File) -> Stat {
-    let size = file.len();
+    // Linux reports directories as 4096 bytes on ext4.
+    let size = if file.is_dir() { 4096 } else { file.len() };
     let t = file.mtime as i64;
     Stat {
         dev: 1,
         ino: index as u64 + 10,
-        mode: S_IFREG | 0o644,
-        nlink: file.is_linked() as u32, // 0 once unlinked (still open)
+        mode: if file.is_dir() { S_IFDIR | 0o755 } else { S_IFREG | 0o644 },
+        // 0 once unlinked (still open). Shortcut: directories say 2, without
+        // counting subdirectories.
+        nlink: if file.is_dir() { 2 * file.is_linked() as u32 } else { file.is_linked() as u32 },
         size: size as i64,
         blksize: 4096,
         blocks: size.div_ceil(512) as i64,
@@ -218,23 +228,81 @@ handler! {
 }
 
 handler! {
-    /// `unlinkat(dirfd, path, flags)`: removes a file. Open descriptors keep
-    /// working until closed. Removing a directory (`AT_REMOVEDIR`) is
-    /// UNSUPPORTED.
+    /// `unlinkat(dirfd, path, flags)`: removes a file (open descriptors keep
+    /// working until closed), or with `AT_REMOVEDIR` an empty directory.
     pub fn unlinkat(ctx, dirfd: FdNum, path: UserPtr<u8>, flags: u32) -> SysResult {
-        if flags & AT_REMOVEDIR != 0 {
-            return Err(ctx.unsupported(Errno::ENOTDIR, format_args!("there are no directories")));
-        }
         let p = path_arg(ctx, dirfd, path)?;
-        ctx.fs().unlink(p)?;
+        if flags & AT_REMOVEDIR != 0 {
+            ctx.fs().rmdir(p)?;
+        } else {
+            ctx.fs().unlink(p)?;
+        }
         Ok(0)
+    }
+}
+
+handler! {
+    /// `mkdirat(dirfd, path, mode)`: creates a directory, and (shortcut) any
+    /// missing parents, where Linux says `ENOENT`. `EEXIST` if anything is
+    /// at `path`. `mode` is ignored (every directory is 0755).
+    pub fn mkdirat(ctx, dirfd: FdNum, path: UserPtr<u8>) -> SysResult {
+        let p = path_arg(ctx, dirfd, path)?;
+        ctx.fs().mkdir(p).map_err(|e| fs_error(ctx, e))?;
+        Ok(0)
+    }
+}
+
+handler! {
+    /// `getdents64(fd, dirp, count)`: lists an open directory as
+    /// `linux_dirent64` records, starting with `.` and `..`, and advances
+    /// the descriptor's offset. Returns 0 at the end; `EINVAL` if not even
+    /// one record fits; `ENOTDIR` for a file. Order: creation order.
+    pub fn getdents64(ctx, fd: FdNum, dirp: UserPtr<u8>, count: usize) -> SysResult {
+        const DT_DIR: u8 = 4;
+        const DT_REG: u8 = 8;
+        let Fd::File { file: dir, pos, access } = *ctx.fs().get(fd.raw())? else {
+            return Err(Errno::ENOTDIR);
+        };
+        if !ctx.fs().file(dir).is_dir() {
+            return Err(Errno::ENOTDIR);
+        }
+        let out = dirp.bytes_mut(ctx, count)?;
+        let (mut pos, mut n) = (pos, 0);
+        while let Some((entry, next)) = ctx.fs().read_dir(dir, pos) {
+            let f = ctx.fs().file(entry);
+            let name: &[u8] = match pos {
+                0 => b".",
+                1 => b"..",
+                _ => f.name(),
+            };
+            // ino, off, reclen, type, name, NUL; padded to 8 bytes.
+            let reclen = (8 + 8 + 2 + 1 + name.len() + 1).next_multiple_of(8);
+            if n + reclen > count {
+                break;
+            }
+            let rec = &mut out[n..n + reclen];
+            rec.fill(0);
+            rec[0..8].copy_from_slice(&(entry as u64 + 10).to_le_bytes()); // as stat's ino
+            rec[8..16].copy_from_slice(&(next as u64).to_le_bytes());
+            rec[16..18].copy_from_slice(&(reclen as u16).to_le_bytes());
+            rec[18] = if f.is_dir() { DT_DIR } else { DT_REG };
+            rec[19..19 + name.len()].copy_from_slice(name);
+            n += reclen;
+            pos = next;
+        }
+        if n == 0 && ctx.fs().read_dir(dir, pos).is_some() {
+            return Err(Errno::EINVAL); // buffer too small for the next record
+        }
+        *ctx.fs().get(fd.raw())? = Fd::File { file: dir, pos, access };
+        Ok(n as u64)
     }
 }
 
 handler! {
     /// `renameat(olddirfd, oldpath, newdirfd, newpath)` and
     /// `renameat2(..., flags)`: renames a file, replacing any file at the new
-    /// path. `RENAME_NOREPLACE` is honored; `RENAME_EXCHANGE` is UNSUPPORTED.
+    /// path. `RENAME_NOREPLACE` is honored; `RENAME_EXCHANGE` and renaming a
+    /// directory are UNSUPPORTED.
     pub fn renameat(ctx, olddirfd: FdNum, oldpath: UserPtr<u8>, newdirfd: FdNum, newpath: UserPtr<u8>, flags: u32) -> SysResult {
         const RENAME_NOREPLACE: u32 = 1;
         // Plain renameat has only four arguments; whatever is in x4 isn't flags.
@@ -246,6 +314,11 @@ handler! {
         let to = path_arg(ctx, newdirfd, newpath)?;
         if flags & RENAME_NOREPLACE != 0 && ctx.fs().lookup(to).is_ok() {
             return Err(Errno::EEXIST);
+        }
+        if let Ok(f) = ctx.fs().lookup(from)
+            && ctx.fs().file(f).is_dir()
+        {
+            return Err(ctx.unsupported(Errno::EINVAL, format_args!("renaming a directory")));
         }
         ctx.fs().rename(from, to)?;
         Ok(0)

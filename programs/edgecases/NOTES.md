@@ -24,7 +24,12 @@ fail when restarts reset the timeout), `MAP_FIXED_NOREPLACE`, `brk` shrink
 then grow, `writev`/`readv` with a bad second buffer, negative
 `pread`/`pwrite` offsets, bad fd plus bad buffer, `F_SETFL O_APPEND`,
 `pwrite` on an `O_APPEND` fd, trailing slashes, over-long paths and names,
-`st_nlink` after unlink.
+`st_nlink` after unlink; directories: `mkdir`, `stat`, `EISDIR`/`ENOTDIR`
+cases, listing and `rewinddir`, `getdents64` with a too-small buffer,
+`rmdir` of a non-empty directory and of a file, `unlink` of a directory.
+(Listings are printed sorted: Linux lists in hash order, purebin in
+creation order. Parent directories that purebin creates on demand, where
+Linux says `ENOENT`, are deliberately not tested.)
 
 The timing lines allow wide margins (>= 20 ms and < 1 s; >= 50 ms and
 < 200 ms) so they pass emulated and with `--accel`.

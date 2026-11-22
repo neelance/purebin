@@ -26,6 +26,7 @@ impl Errno {
     pub const ENOMEM: Errno = Errno(12);
     pub const EACCES: Errno = Errno(13);
     pub const EFAULT: Errno = Errno(14);
+    pub const EBUSY: Errno = Errno(16);
     pub const EEXIST: Errno = Errno(17);
     pub const ENODEV: Errno = Errno(19);
     pub const ENOTDIR: Errno = Errno(20);
@@ -39,6 +40,7 @@ impl Errno {
     pub const ERANGE: Errno = Errno(34);
     pub const ENAMETOOLONG: Errno = Errno(36);
     pub const ENOSYS: Errno = Errno(38);
+    pub const ENOTEMPTY: Errno = Errno(39);
     pub const ETIMEDOUT: Errno = Errno(110);
 }
 
@@ -347,7 +349,9 @@ fn preview(line: &mut Line, ptr: u64, limit: usize) {
         buf[n] = b;
         n += 1;
     }
-    if n < 2 {
+    // A path argument is text even when it is one byte ("/", "."); for a
+    // write buffer, one printable byte could be anything.
+    if n == 0 || (n < 2 && limit != usize::MAX) {
         return;
     }
     let _ = write!(line, " \"");
@@ -365,9 +369,9 @@ fn preview(line: &mut Line, ptr: u64, limit: usize) {
 pub(crate) fn errno_name(e: Errno) -> &'static str {
     match e.0 {
         1 => "EPERM", 2 => "ENOENT", 4 => "EINTR", 5 => "EIO", 9 => "EBADF", 11 => "EAGAIN",
-        12 => "ENOMEM", 13 => "EACCES", 14 => "EFAULT", 17 => "EEXIST", 19 => "ENODEV", 20 => "ENOTDIR",
+        12 => "ENOMEM", 13 => "EACCES", 14 => "EFAULT", 16 => "EBUSY", 17 => "EEXIST", 19 => "ENODEV", 20 => "ENOTDIR",
         21 => "EISDIR", 22 => "EINVAL", 24 => "EMFILE", 25 => "ENOTTY", 28 => "ENOSPC", 29 => "ESPIPE", 30 => "EROFS",
-        34 => "ERANGE", 36 => "ENAMETOOLONG", 38 => "ENOSYS", 110 => "ETIMEDOUT",
+        34 => "ERANGE", 36 => "ENAMETOOLONG", 38 => "ENOSYS", 39 => "ENOTEMPTY", 110 => "ETIMEDOUT",
         _ => "?",
     }
 }
