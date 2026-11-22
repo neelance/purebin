@@ -32,10 +32,12 @@
 mod host;
 mod ram;
 mod read_only;
+mod reads;
 
 pub use ram::{File, Ram, RamFile, Table};
 pub use read_only::ReadOnly;
 pub use host::{Host, HostDir};
+pub use reads::Reads;
 
 use alloc::boxed::Box;
 use alloc::rc::Rc;
@@ -236,6 +238,8 @@ pub struct Files {
     trees: RefCell<Vec<&'static str>>,
     /// Missing system paths that lookups asked for, for the summary.
     missing: RefCell<Vec<Vec<u8>>>,
+    /// File systems whose reads are recorded ([`track`](Files::track)).
+    tracked: RefCell<Vec<&'static Reads>>,
 }
 
 /// Where a path leads (after following symbolic links): the file system,
@@ -262,6 +266,7 @@ impl Files {
             exports: RefCell::default(),
             trees: RefCell::default(),
             missing: RefCell::default(),
+            tracked: RefCell::default(),
         }));
         crate::kernel::register_subsystem(files);
         files
@@ -277,6 +282,25 @@ impl Files {
         }
         self.mounts.borrow_mut().push(Mount { at, fs });
         self
+    }
+
+    /// Records what the program sees of `fs` (mounted anywhere): which
+    /// paths exist and as what, what files and listings it opened (content
+    /// hashes), which links it followed. See [`Reads`]. Calling it again
+    /// for the same file system returns the same set.
+    pub fn track(&self, fs: &'static dyn FileSystem) -> &'static Reads {
+        let mut tracked = self.tracked.borrow_mut();
+        if let Some(r) = tracked.iter().find(|r| r.is_for(fs)) {
+            return r;
+        }
+        let r = Reads::new(fs);
+        tracked.push(r);
+        r
+    }
+
+    /// The reads to record for `fs`, if it is tracked.
+    fn reads(&self, fs: &dyn FileSystem) -> Option<&'static Reads> {
+        self.tracked.borrow().iter().copied().find(|r| r.is_for(fs))
     }
 
     /// Sends the file at `path` (as it is when the kernel exits) to the host.
@@ -387,7 +411,11 @@ impl Files {
         loop {
             let Some(c) = todo.pop() else {
                 let (fs, rel) = self.mount_of(&cur)?;
-                let node = fs.lookup(rel.as_bytes())?;
+                let node = fs.lookup(rel.as_bytes());
+                if let Some(r) = self.reads(fs) {
+                    r.looked_up(rel.as_bytes(), node);
+                }
+                let node = node?;
                 if dir_hint && !is_dir(&fs.stat(node)) {
                     return Err(Errno::ENOTDIR);
                 }
@@ -406,7 +434,12 @@ impl Files {
                 return Err(Errno::ENAMETOOLONG);
             }
             let (fs, rel) = self.mount_of(&next)?;
-            let node = match fs.lookup(rel.as_bytes()) {
+            let reads = self.reads(fs);
+            let node = fs.lookup(rel.as_bytes());
+            if let Some(r) = reads {
+                r.looked_up(rel.as_bytes(), node);
+            }
+            let node = match node {
                 Ok(node) => node,
                 Err(Errno::ENOENT) if todo.is_empty() => {
                     return Ok(Walked { fs, node: None, rel, full: Path::parse(&next)? });
@@ -425,6 +458,9 @@ impl Files {
                     return Err(ELOOP);
                 }
                 let target = fs.readlink(node).unwrap_or(b"");
+                if let Some(r) = reads {
+                    r.read_link(rel.as_bytes(), target);
+                }
                 if target.is_empty() {
                     return Err(Errno::ENOENT);
                 }
@@ -450,9 +486,15 @@ impl Files {
     /// Like [`lookup`](Self::lookup); `follow_last: false` stops at a link
     /// at the end of the path (`lstat`, `readlink`, `unlink`).
     pub fn lookup_with(&self, path: &[u8], follow_last: bool) -> Result<(&'static dyn FileSystem, usize), Errno> {
+        self.lookup_rel(path, follow_last).map(|(fs, node, _)| (fs, node))
+    }
+
+    /// Like [`lookup_with`](Self::lookup_with), also giving the path within
+    /// the file system.
+    fn lookup_rel(&self, path: &[u8], follow_last: bool) -> Result<(&'static dyn FileSystem, usize, Path), Errno> {
         let w = self.walk(path, follow_last)?;
         match w.node {
-            Some(node) => Ok((w.fs, node)),
+            Some(node) => Ok((w.fs, node, w.rel)),
             None => {
                 self.note_if_system_path(w.full.as_bytes());
                 Err(Errno::ENOENT)
@@ -611,6 +653,9 @@ pub mod handlers {
                 fs.truncate(node, 0).map_err(|e| limit_error(ctx, fs, e))?;
             }
             let file = fs.open(node, access)?;
+            if let Some(r) = this.reads(fs) {
+                r.opened(w.rel.as_bytes(), node, &file);
+            }
             this.fds.install(file, flags & O_CLOEXEC != 0)
         }
     }
@@ -623,8 +668,12 @@ pub mod handlers {
             let st = if flags & AT_EMPTY_PATH != 0 && path.cstr(ctx, PATH_MAX)?.is_empty() {
                 this.fds.get(dirfd.raw())?.stat()
             } else {
-                let (fs, node) = this.lookup_with(path_arg(ctx, dirfd, path)?, flags & AT_SYMLINK_NOFOLLOW == 0)?;
-                fs.stat(node)
+                let (fs, node, rel) = this.lookup_rel(path_arg(ctx, dirfd, path)?, flags & AT_SYMLINK_NOFOLLOW == 0)?;
+                let st = fs.stat(node);
+                if let Some(r) = this.reads(fs) {
+                    r.stated(rel.as_bytes(), &st);
+                }
+                st
             };
             buf.write(ctx, st)?;
             Ok(0)
@@ -642,8 +691,12 @@ pub mod handlers {
             let st = if flags & AT_EMPTY_PATH != 0 && path.cstr(ctx, PATH_MAX)?.is_empty() {
                 this.fds.get(dirfd.raw())?.stat()
             } else {
-                let (fs, node) = this.lookup_with(path_arg(ctx, dirfd, path)?, flags & AT_SYMLINK_NOFOLLOW == 0)?;
-                fs.stat(node)
+                let (fs, node, rel) = this.lookup_rel(path_arg(ctx, dirfd, path)?, flags & AT_SYMLINK_NOFOLLOW == 0)?;
+                let st = fs.stat(node);
+                if let Some(r) = this.reads(fs) {
+                    r.stated(rel.as_bytes(), &st);
+                }
+                st
             };
             let mut b = [0u8; 256];
             let mut put = |at: usize, v: &[u8]| b[at..at + v.len()].copy_from_slice(v);
@@ -805,8 +858,11 @@ pub mod handlers {
             if (size as isize) <= 0 {
                 return Err(Errno::EINVAL);
             }
-            let (fs, node) = this.lookup_with(path_arg(ctx, dirfd, path)?, false)?;
+            let (fs, node, rel) = this.lookup_rel(path_arg(ctx, dirfd, path)?, false)?;
             let target = fs.readlink(node).ok_or(Errno::EINVAL)?;
+            if let Some(r) = this.reads(fs) {
+                r.read_link(rel.as_bytes(), target);
+            }
             let n = target.len().min(size);
             buf.bytes_mut(ctx, n)?.copy_from_slice(&target[..n]);
             Ok(n as u64)

@@ -523,7 +523,11 @@ let files = sys::fs::Files::new(fds, root); // also how the kernel finds the loa
   live over 9P, read-only; xtask finds the declaration in the kernel
   image and shares the directory with QEMU, so `xtask run`/`test` are
   the way to start such a kernel. Times are 2026-01-01 and owners root,
-  listings sorted by name (`programs/hostfs`). Shortcuts: memory is never
+  listings sorted by name (`programs/hostfs`). To know when what a program read
+  has changed, `let reads = files.track(fs);` records its reads from
+  `fs` (paths found and missed, content hashes of opened files and
+  listings, stats, links); `reads.changed()` names the first path that
+  would look different now (`programs/reads`). Shortcuts: memory is never
   freed, every file is 0644 and every directory 0755, all root's,
   directories can't be renamed (UNSUPPORTED), and file contents share the
   RAM (running out gives `ENOSPC` with an UNSUPPORTED line).

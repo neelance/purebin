@@ -18,9 +18,10 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
   block/wake, deadlock report), sys/ (ready-made handlers: plain ones, and
   subsystems with bound handlers: `fd` descriptors, `pipe`, `fs` mounts and paths
   (`fs/ram.rs`: writable files in RAM; `fs/read_only.rs`: embedded files in place;
-  `fs/host.rs`: a host directory over 9P, declared with `host_dir!`),
+  `fs/host.rs`: a host directory over 9P, declared with `host_dir!`;
+  `fs/reads.rs`: read tracking, `files.track(fs)`),
   `poll` eventfd/epoll; `console` for fd 1/2 without a table), nr (syscall numbers),
-  virtio (virtio-mmio devices, one synchronous queue).
+  virtio (virtio-mmio devices, one synchronous queue), hash (SHA-256).
 - `programs/<name>/` — one kernel crate per program (scaffold with `xtask new`):
   `src/main.rs` (the **harness**: the kernel's definition, its `setup`), `bin/` (the Linux binary), `expected.txt`, optional
   `expected_exit`, `NOTES.md` (shortcuts taken), optional `user/` (binary source),

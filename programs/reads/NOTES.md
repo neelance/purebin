@@ -1,0 +1,20 @@
+# reads
+
+Kernel for read tracking: `files.track(src)` records what the program
+sees of the file system `src` (mounted at `/src`), and `Reads::changed()`
+says whether that is still what it would see. A static C program (musl,
+`zig cc`, source in `user/`) reads two files (one through a link), lists a
+directory, stats a file without reading it and looks for two missing
+paths. Its `exit_group` is a handler in the harness: it prints the
+recorded reads, then edits `src` from the kernel and prints what
+`changed()` reports after each edit:
+
+- a file never read, or a read file rewritten with the same bytes:
+  unchanged (content hashes, not times);
+- new contents, a missing file appearing, a file added to a listed
+  directory, a file where a directory was looked for, a new size of a
+  stat-only file, a link's new target: changed, naming the path;
+- everything put back: unchanged again.
+
+`expected.txt` is this kernel's own output (nothing to compare with on
+Linux); the SHA-256 prefixes match `shasum -a 256` on the host.

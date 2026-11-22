@@ -267,3 +267,8 @@ fn setup(k: &mut Kernel) {
   reads it live over 9P (virtio-9p on virtio-mmio, `purebin::virtio`);
   the harness declares the directory and xtask shares it with QEMU
   read-only. `programs/hostfs` matches Linux on a read-only bind mount.
+  Reads are tracked: `files.track(fs)` records what a program saw of a
+  file system (existence and kind of every path resolved, misses
+  included; content hashes, SHA-256, of files and listings opened; stats;
+  link targets), and `Reads::changed()` names the first path that would
+  now look different (`programs/reads`).
