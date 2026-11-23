@@ -13,7 +13,9 @@ The server answers on http://127.0.0.1:8080/ on the Mac
 connect out to anything). The dashboard is on http://127.0.0.1:7000/:
 what npm and the server read (and missed), why and when each restarted,
 when npm last published, and `app` and the published `node_modules`,
-live. Its output appears on stdout, restarts on the kernel log
+live. npm is a cached action: boot the same kernel again and it doesn't
+run (`target/purebin-cache`); edit `package.json` back and forth and
+each version installs once. Its output appears on stdout, restarts on the kernel log
 (`[server] /app/lib/greet.js changed: restarting`). It runs until QEMU is
 stopped (Ctrl-C). No `expected.txt`: not a test (`programs/devserver` is).
 `node_modules` stays inside the VM.

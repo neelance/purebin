@@ -40,6 +40,15 @@ the next edit:
    the server restarts too, because Node read the app's `package.json`
    (module resolution looks for a package scope).
 5. `server.js` uses semver: the server restarts and finds it.
+6. The first `package.json`, `package-lock.json` and `server.js` come
+   back: npm's reads match its first run, so the action cache publishes
+   that run's tree and npm doesn't run (a cache hit); the server restarts.
+
+npm is a cached action (`sys::cache`): each run that publishes is stored
+with what it read. `xtask test` gives every run an empty cache, so the
+test sees misses first and one hit; `xtask run` keeps
+`target/purebin-cache`, and a second boot of the same kernel has npm
+skip every run (4 hits).
 
 At the end, a second client fetches the dashboard's view of
 `/node_modules/is-odd` (`sys::dashboard`, port 7000 in the same `Net`),

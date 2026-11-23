@@ -324,13 +324,12 @@ impl Program {
 
     /// Doesn't start the program at boot: `signal` starts it later (e.g.
     /// [`sys::fs::Output`](crate::sys::fs::Output) when it first publishes:
-    /// a server that needs `node_modules` waits for `npm ci`). The first
-    /// program can't wait. Waiting programs don't keep the kernel running:
+    /// a server that needs `node_modules` waits for `npm ci`). Waiting
+    /// programs don't keep the kernel running:
     /// it exits when every started program has exited (unless a subsystem
     /// keeps it alive).
     pub fn start_after(&self, signal: &dyn StartSignal) -> &Self {
         let index = self.state().index;
-        assert!(index != 0, "the first program can't wait (start_after): add another program first");
         self.state().held = true;
         signal.add_waiting(get().programs[index].expect("not one of this kernel's programs"));
         self

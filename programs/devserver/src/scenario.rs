@@ -5,9 +5,11 @@
 //! Two programs, each with its own files and syscall table:
 //! - `npm ci --offline` installs the app's dependencies from an embedded
 //!   npm cache into `/app/node_modules`: the writer of an [`Output`], so
-//!   the tree is published only when npm exits successfully. It runs
-//!   again whenever what it read of `/app` changed (in practice
-//!   `package.json` and `package-lock.json`).
+//!   the tree is published only when npm exits successfully. It's a
+//!   cached action: it runs (again) whenever what it read of `/app`
+//!   changed (in practice `package.json` and `package-lock.json`), unless
+//!   the action cache has a run with the same reads, whose tree is then
+//!   published instead.
 //! - `node /app/server.js` sees the last published `node_modules`,
 //!   read-only. It starts once npm has published the first time, and
 //!   serves HTTP on port 8080 of the scenario's [`Net`](sys::net::Net)
@@ -23,6 +25,7 @@ use purebin::sys::dashboard::Dashboard;
 use purebin::sys::net::Net;
 use purebin::sys::pipe::Pipes;
 use purebin::sys::poll::Poll;
+use purebin::sys::cache::{Cache, Cached};
 use purebin::sys::rerun::Rerun;
 use purebin::{Kernel, Program, sys};
 
@@ -31,7 +34,7 @@ use purebin::{Kernel, Program, sys};
 pub struct Scenario {
     pub npm: &'static Program,
     pub server: &'static Program,
-    pub npm_rule: &'static Rerun,
+    pub npm_rule: &'static Cached,
     pub server_rule: &'static Rerun,
     pub deps: &'static Output,
     /// The server's network namespace.
@@ -43,7 +46,7 @@ pub struct Scenario {
 const NODE: &[u8] = purebin::include_aligned!("../../node/bin/node");
 
 /// Sets up npm and the server on the app directory `app`.
-pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem) -> Scenario {
+pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache) -> Scenario {
     let npm = k.program(
         NODE,
         &[
@@ -75,7 +78,9 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem) -> Scenario {
     npm_files.mount("/cache", sys::fs::ReadOnly::from_tar(include_bytes!("../../npm-install/files/cache.tar")));
     npm_files.mount("/app", app);
     npm_files.mount("/app/node_modules", deps.writer());
-    let npm_rule = sys::rerun::when_changed(npm, &[npm_files.track(app)]);
+    // npm runs only if the cache has no run with the same inputs (what it
+    // read of /app); else the recorded node_modules is published.
+    let npm_rule = cache.action("npm-ci", npm, &[npm_files.track(app)], deps);
 
     let server = k.program(NODE, &["node", "--single-threaded", "/app/server.js"]);
     server.named("server").env(ENV);

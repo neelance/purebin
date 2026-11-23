@@ -183,6 +183,19 @@ pub fn new_tid() -> u64 {
 /// main thread always exists): it starts with registers `frame`, zeroed
 /// FP/SIMD registers and TLS, and runs once the running thread blocks,
 /// yields or exits.
+/// At boot, when the first program doesn't start yet: frees its implicit
+/// main thread (slot 0) and waits, as the scheduler does when idle, until
+/// a thread can run; returns that thread's registers to enter it.
+pub(crate) fn first_runnable() -> TrapFrame {
+    let t = threads();
+    t.slots[0].state = State::Free;
+    t.multi = true;
+    let next = pick(0);
+    t.current = next;
+    crate::kernel::switch_program(t.slots[next].program);
+    t.slots[next].frame
+}
+
 pub(crate) fn spawn_main(frame: TrapFrame, program: usize, tid: u64) {
     let t = threads();
     let slot = free_slot(t).expect("too many threads (MAX_THREADS)");

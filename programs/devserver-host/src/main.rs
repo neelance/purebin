@@ -24,7 +24,7 @@ purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     let app = sys::fs::Host::new(purebin::host_dir!("../../devserver/app"));
-    let s = scenario::setup(k, app);
+    let s = scenario::setup(k, app, sys::cache::open(purebin::host_cache!()));
     // http://127.0.0.1:8080/ on the Mac reaches the server.
     s.net.forward_from_host(purebin::host_port!(8080));
     // The dashboard: http://127.0.0.1:7000/ on the Mac.

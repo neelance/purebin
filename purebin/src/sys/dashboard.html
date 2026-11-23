@@ -53,7 +53,7 @@ async function refreshState() {
   document.getElementById('rules').innerHTML = s.rules.map((r) => `
     <tr>
       <td>${esc(r.program)}</td>
-      <td>${esc(r.status)}</td>
+      <td>${esc(r.status)}${r.note ? `<br><span class="muted">${esc(r.note)}</span>` : ''}</td>
       <td>${r.restarts}</td>
       <td>${r.last_restart ? `<span class="path">${esc(r.last_restart.path)}</span> changed, ${ago(s.uptime_ms, r.last_restart.at_ms)}` : '–'}</td>
     </tr>

@@ -80,7 +80,7 @@ static ACCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new
 
 /// QEMU command: first UART on stdout (program output), second UART on stderr
 /// (kernel log, program stderr, file announcements, and the exit marker).
-fn qemu(kernel: &Path) -> Result<Command, String> {
+fn qemu(kernel: &Path, cache_dir: &Path) -> Result<Command, String> {
     let mut cmd = Command::new("qemu-system-aarch64");
     if ACCEL.load(std::sync::atomic::Ordering::Relaxed) {
         cmd.args(["-accel", "hvf", "-cpu", "host"]);
@@ -94,7 +94,8 @@ fn qemu(kernel: &Path) -> Result<Command, String> {
         .arg(kernel);
     let shares = host_dirs(kernel)?;
     let ports = host_ports(kernel)?;
-    if !shares.is_empty() || !ports.is_empty() {
+    let cache = uses_cache(kernel, cache_dir)?;
+    if !shares.is_empty() || !ports.is_empty() || cache {
         // virtio devices use the modern interface (`purebin::virtio`).
         cmd.args(["-global", "virtio-mmio.force-legacy=false"]);
     }
@@ -112,7 +113,34 @@ fn qemu(kernel: &Path) -> Result<Command, String> {
         cmd.arg("-fsdev").arg(format!("local,id=host{i},path={path},security_model=none,readonly=on"));
         cmd.arg("-device").arg(format!("virtio-9p-device,fsdev=host{i},mount_tag={tag}"));
     }
+    if cache {
+        // The action cache: the one directory the kernel may write to.
+        let path = cache_dir.display().to_string().replace(',', ",,");
+        cmd.arg("-fsdev").arg(format!("local,id=cache,path={path},security_model=none"));
+        cmd.args(["-device", "virtio-9p-device,fsdev=cache,mount_tag=purebin-cache"]);
+    }
     Ok(cmd)
+}
+
+/// If the kernel uses the action cache (`purebin::host_cache!`): makes
+/// `cache_dir` and writes the kernel's identity there (`kernels/<key>`: the
+/// SHA-256 of the kernel image, which holds everything an action doesn't
+/// track as a read). True if it does.
+fn uses_cache(kernel: &Path, cache_dir: &Path) -> Result<bool, String> {
+    use object::{Object, ObjectSection};
+    use sha2::{Digest, Sha256};
+    let elf = std::fs::read(kernel).map_err(|e| format!("{}: {e}", kernel.display()))?;
+    let file = object::File::parse(&*elf).map_err(|e| format!("{}: {e}", kernel.display()))?;
+    let Some(section) = file.section_by_name(".purebin_host_cache") else { return Ok(false) };
+    let records = section.data().map_err(|e| format!("{}: .purebin_host_cache: {e}", kernel.display()))?;
+    let identity: String = Sha256::digest(&elf).iter().map(|b| format!("{b:02x}")).collect();
+    let kernels = cache_dir.join("kernels");
+    std::fs::create_dir_all(&kernels).map_err(|e| format!("{}: {e}", kernels.display()))?;
+    for rec in records.chunks_exact(32) {
+        let key = String::from_utf8_lossy(&rec[..rec.iter().position(|&c| c == 0).unwrap_or(32)]).into_owned();
+        std::fs::write(kernels.join(&key), format!("{identity}\n")).map_err(|e| format!("{}: {e}", kernels.display()))?;
+    }
+    Ok(true)
 }
 
 /// The ports a kernel forwards from the host (`purebin::host_port!`):
@@ -262,7 +290,10 @@ impl Drop for TempDir {
 fn boot(kernel: &Path, capture: bool, timeout: Option<Duration>, mut on_line: impl FnMut(String)) -> Result<Boot, String> {
     let tmp = TempDir::new()?;
     let socket = tmp.0.join("qmp.sock");
-    let mut cmd = qemu(kernel)?;
+    // The action cache: the project's for `run`, a fresh one for each test
+    // (a test's output mustn't depend on earlier runs).
+    let cache_dir = if capture { tmp.0.join("cache") } else { root().join("target").join("purebin-cache") };
+    let mut cmd = qemu(kernel, &cache_dir)?;
     cmd.arg("-qmp").arg(format!("unix:{},server=on,wait=off", socket.display()));
     cmd.stderr(Stdio::piped());
     if capture {

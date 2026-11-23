@@ -304,6 +304,15 @@ fn setup(k: &mut Kernel) {
   with plain JavaScript polling `/api/state` and `/api/files` once a
   second. `devserver-host` serves it on http://127.0.0.1:7000/; the
   `devserver` test fetches a listing from it.
+- An action cache on the host (`sys::cache`): blobs and tree manifests
+  by SHA-256, and per action (kernel identity + name) records of a run's
+  read set and output tree. `cache.action(...)` replaces a rerun rule: a
+  hit publishes the recorded tree without running the program, a miss
+  runs it and stores the result. The kernel writes it over 9P (the
+  client, now `p9.rs`, gained `Tlcreate`/`Twrite`/`Tmkdir`/`Trenameat`).
+  In the dev-server scenario a second boot of the same kernel doesn't run
+  `npm ci` at all; the test (with an empty cache) hits within one boot.
+  Any program may now wait at boot (`start_after`), the first too.
 - Harness API: `syscalls!(p, { READ => fds.read(), ... })` registers
   several syscalls (sugar over `p.syscall`); registering one twice panics
   at boot (it found three duplicates in `programs/mounts`);

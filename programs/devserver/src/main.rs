@@ -23,7 +23,7 @@ fn setup(k: &mut Kernel) {
     app.file("/server.js", include_bytes!("../app/server.js"));
     app.file("/lib/greet.js", include_bytes!("../app/lib/greet.js"));
     app.file("/README.md", include_bytes!("../app/README.md"));
-    let s = scenario::setup(k, app);
+    let s = scenario::setup(k, app, sys::cache::open(purebin::host_cache!()));
 
     // Clients in the server's network: GET / once per run (the editor runs
     // it after every change), and the dashboard's view of a directory at
@@ -70,7 +70,9 @@ impl Subsystem for Editor {
     fn idle(&self) -> bool {
         let s = &self.s;
         let fetching = !self.fetch.is_waiting() && self.fetch.exit_status().is_none();
-        if s.npm.exit_status().is_none() || s.server.exit_status().is_some() || fetching {
+        // npm not running (it may not have run at all: a cache hit).
+        let npm_running = !s.npm.is_waiting() && s.npm.exit_status().is_none();
+        if npm_running || s.server.is_waiting() || s.server.exit_status().is_some() || fetching {
             return false; // not settled
         }
         if self.finishing.get() {
@@ -93,8 +95,9 @@ impl Subsystem for Editor {
         let step = self.step.get();
         self.step.set(step + 1);
         println!(
-            "   [npm ran {}x, {} published; server ran {}x]",
-            s.npm_rule.restarts() + 1,
+            "   [npm ran {}x, {} cache hits, {} published; server ran {}x]",
+            s.npm_rule.runs(),
+            s.npm_rule.hits(),
             s.deps.publishes(),
             s.server_rule.restarts() + 1
         );
@@ -119,6 +122,12 @@ impl Subsystem for Editor {
             4 => {
                 println!("-- edit server.js to use semver");
                 self.replace("/server.js", include_bytes!("../edits/server.js"));
+            }
+            5 => {
+                println!("-- put back the first package.json, package-lock.json and server.js (npm's first run read them)");
+                self.replace("/package.json", include_bytes!("../app/package.json"));
+                self.replace("/package-lock.json", include_bytes!("../app/package-lock.json"));
+                self.replace("/server.js", include_bytes!("../app/server.js"));
             }
             _ => {
                 println!("-- the dashboard's view of /node_modules/is-odd");

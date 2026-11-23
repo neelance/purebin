@@ -13,6 +13,7 @@
 //! Each handler documents its shortcuts. When one doesn't fit your program,
 //! replace the function on that line with your own (a `fn` or a closure).
 
+pub mod cache;
 pub mod console;
 pub mod dashboard;
 pub mod fd;

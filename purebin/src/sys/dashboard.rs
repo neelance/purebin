@@ -30,7 +30,41 @@ use crate::kernel::Subsystem;
 use crate::sys::fd::{S_IFDIR, S_IFLNK};
 use crate::sys::fs::{Access, FileSystem, Output, Path};
 use crate::sys::net::{KernelConn, KernelListener, Net};
+use crate::kernel::Program;
+use crate::sys::fs::Reads;
 use crate::sys::rerun::Rerun;
+
+/// What the dashboard shows of a rule that (re)runs a program: a
+/// [`Rerun`], or a cached action ([`sys::cache`](crate::sys::cache)).
+pub trait Rule {
+    /// The program it runs.
+    fn program(&self) -> &'static Program;
+    /// How often it restarted the program.
+    fn restarts(&self) -> u32;
+    /// The path whose change caused the last restart, and when (ms since boot).
+    fn last_restart(&self) -> Option<(Vec<u8>, u64)>;
+    /// What the program read.
+    fn reads(&self) -> &[&'static Reads];
+    /// A line about it (e.g. cache hits).
+    fn note(&self) -> Option<String> {
+        None
+    }
+}
+
+impl Rule for Rerun {
+    fn program(&self) -> &'static Program {
+        Rerun::program(self)
+    }
+    fn restarts(&self) -> u32 {
+        Rerun::restarts(self)
+    }
+    fn last_restart(&self) -> Option<(Vec<u8>, u64)> {
+        Rerun::last_restart(self)
+    }
+    fn reads(&self) -> &[&'static Reads] {
+        Rerun::reads(self)
+    }
+}
 
 const PAGE: &str = include_str!("dashboard.html");
 /// Most bytes of a file shown.
@@ -47,7 +81,7 @@ struct Connection {
 pub struct Dashboard {
     listener: KernelListener,
     connections: RefCell<Vec<Connection>>,
-    rules: RefCell<Vec<&'static Rerun>>,
+    rules: RefCell<Vec<&'static dyn Rule>>,
     outputs: RefCell<Vec<(&'static str, &'static Output)>>,
     files: RefCell<Vec<(&'static str, &'static dyn FileSystem)>>,
 }
@@ -68,8 +102,9 @@ pub fn serve(net: &'static Net, port: u16) -> &'static Dashboard {
 }
 
 impl Dashboard {
-    /// Shows re-run rule `rule`: its program, restarts, last trigger, reads.
-    pub fn rerun(&self, rule: &'static Rerun) -> &Self {
+    /// Shows rule `rule` (a [`Rerun`] or a cached action): its program,
+    /// restarts, last trigger, reads.
+    pub fn rerun(&self, rule: &'static dyn Rule) -> &Self {
         self.rules.borrow_mut().push(rule);
         self
     }
@@ -138,7 +173,12 @@ impl Dashboard {
             json_str(&mut j, p.name().as_bytes());
             j.push_str(",\"status\":");
             json_str(&mut j, status.as_bytes());
-            let _ = write!(j, ",\"restarts\":{},\"last_restart\":", r.restarts());
+            let _ = write!(j, ",\"restarts\":{},\"note\":", r.restarts());
+            match r.note() {
+                Some(n) => json_str(&mut j, n.as_bytes()),
+                None => j.push_str("null"),
+            }
+            j.push_str(",\"last_restart\":");
             match r.last_restart() {
                 Some((path, at)) => {
                     j.push_str("{\"path\":");

@@ -310,11 +310,22 @@ sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(d
 - `p.start_after(deps)`: the program doesn't start at boot but when the
   output is first published (without it, a server would start against
   an empty tree, fail, and be restarted once npm publishes). Anything
-  implementing `purebin::StartSignal` can start waiting programs; the
-  first program can't wait.
+  implementing `purebin::StartSignal` can start waiting programs (any
+  program can wait, the first too: the kernel then idles at boot until
+  something starts one).
 - With a rerun rule, the kernel keeps running after every program has
   exited (waiting for changes); end it from the harness (e.g. a
   `Subsystem` whose `idle` calls `purebin::exit`) or stop QEMU.
+- An action cache on the host reuses outputs across boots:
+  `let cache = sys::cache::open(purebin::host_cache!());` then, instead of
+  a rerun rule, `cache.action("npm-ci", npm, &[npm_files.track(app)], deps)`.
+  At boot and whenever what the program read changes, it looks for a
+  stored run whose reads still hold: a hit publishes that run's tree and
+  the program doesn't run; a miss runs it and stores its output and reads
+  once it publishes. xtask shares `target/purebin-cache` (a fresh, empty
+  one for each test) and writes the kernel's identity (a hash of the
+  kernel image) there, so rebuilding the kernel starts over. Layout and
+  rules: `purebin/src/sys/cache.rs`.
 - A dashboard shows the rules and outputs live:
   `let dash = sys::dashboard::serve(net, 7000);` then
   `dash.rerun(rule)`, `dash.output("node_modules", deps)` and

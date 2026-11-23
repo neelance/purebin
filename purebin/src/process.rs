@@ -204,8 +204,15 @@ pub(crate) fn start_all() -> ! {
             crate::thread::spawn_main(frame, index, pid);
         }
     }
-    crate::kernel::switch_program(0);
-    trap::enter_user(first.expect("no program"))
+    match first {
+        Some(frame) => {
+            crate::kernel::switch_program(0);
+            trap::enter_user(frame)
+        }
+        // The first program waits (Program::start_after): run whatever
+        // can run, once something can (idle subsystems may start programs).
+        None => trap::enter_user(crate::thread::first_runnable()),
+    }
 }
 
 /// Loads program `p` into the current address space (its own) and builds

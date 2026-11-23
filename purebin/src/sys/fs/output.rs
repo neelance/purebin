@@ -106,6 +106,16 @@ impl Output {
         self.publishes.get()
     }
 
+    /// Publishes `tree` as if the producer had written it (from the cache:
+    /// the producer didn't run). Consumers see it like any new snapshot.
+    pub fn publish_tree(&self, tree: &'static Ram) {
+        self.published.set(tree);
+        self.unpublished.set(false);
+        self.publishes.set(self.publishes.get() + 1);
+        self.published_at.set(Some(crate::sys::time::uptime_ns() / 1_000_000));
+        crate::klog!("[{}] output published from the cache (snapshot {})", self.producer.name(), self.publishes.get());
+    }
+
     /// When the last tree was published (ms since boot), if one was.
     pub fn published_at(&self) -> Option<u64> {
         self.published_at.get()

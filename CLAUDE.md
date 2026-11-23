@@ -21,12 +21,14 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
   `fs/host.rs`: a host directory over 9P, declared with `host_dir!`;
   `fs/reads.rs`: read tracking, `files.track(fs)`; `fs/output.rs`: trees
   published as snapshots), `rerun` (restart a program when its reads changed),
+  `cache` (an action cache on the host: outputs reused when reads match),
   `poll` eventfd/epoll; `net` TCP sockets between programs (a `Net`
   namespace, `Sockets` per program; `net/host.rs`: ports forwarded from
   the host, virtio-net + smoltcp, declared with `host_port!`); `dashboard`
   (a web page served by the kernel: re-runs, outputs, live files;
   `dashboard.html` is its whole frontend); `console` for fd 1/2 without a table), nr (syscall numbers),
-  virtio (glue for the `virtio-drivers` crate: DMA, finding devices).
+  virtio (glue for the `virtio-drivers` crate: DMA, finding devices), p9 (the
+  9P2000.L client under `fs/host.rs` and the cache).
 - `programs/<name>/` — one kernel crate per program (scaffold with `xtask new`):
   `src/main.rs` (the **harness**: the kernel's definition, its `setup`), `bin/` (the Linux binary), `expected.txt`, optional
   `expected_exit`, `NOTES.md` (shortcuts taken), optional `user/` (binary source),
@@ -65,6 +67,10 @@ root builds just `xtask`.
   same kernel runs emulated and with `--accel`.
 - Host directories (`host_dir!`): records in the kernel's `.purebin_host_dirs`
   section; xtask adds a read-only `virtio-9p-device` per directory.
+- The action cache (`host_cache!`): a record in `.purebin_host_cache`;
+  xtask shares `target/purebin-cache` writable over 9P (tag `purebin-cache`;
+  a fresh temp dir per `xtask test`, so tests never depend on earlier runs)
+  and writes the kernel image's SHA-256 to `kernels/<key>` in it.
 - Forwarded ports (`host_port!`): records in `.purebin_host_ports`; xtask
   adds a `virtio-net-device` on QEMU's user-mode network with
   `restrict=on` (the guest reaches nothing) and `hostfwd` from

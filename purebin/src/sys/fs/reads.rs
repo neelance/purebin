@@ -183,6 +183,54 @@ impl Reads {
             .collect()
     }
 
+    /// The observations as text, one line per path, sorted: the path
+    /// (within the file system), then kind, mode and size, content hash,
+    /// link target, separated by tabs (`-`: not observed). For the cache:
+    /// [`matches`](Self::matches) and [`load`](Self::load) read it back.
+    pub(crate) fn export(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (path, s) in self.seen.borrow().iter() {
+            out.extend_from_slice(path);
+            out.push(b'\t');
+            match s.kind {
+                Some(k) => out.extend_from_slice(alloc::format!("{k:o}").as_bytes()),
+                None => out.push(b'-'),
+            }
+            out.push(b'\t');
+            match s.meta {
+                Some((mode, size)) => out.extend_from_slice(alloc::format!("{mode:o},{size}").as_bytes()),
+                None => out.push(b'-'),
+            }
+            out.push(b'\t');
+            match s.contents {
+                Some(h) => out.extend_from_slice(hex(&h).as_bytes()),
+                None => out.push(b'-'),
+            }
+            out.push(b'\t');
+            match &s.link {
+                Some(t) => out.extend_from_slice(t),
+                None => out.push(b'-'),
+            }
+            out.push(b'\n');
+        }
+        out
+    }
+
+    /// True if the file system looks now as `exported` (from
+    /// [`export`](Self::export)) says, in every way it observed.
+    pub(crate) fn matches(&self, exported: &[u8]) -> bool {
+        parse(exported).is_some_and(|seen| seen.iter().all(|(path, was)| self.observe(path, was) == *was))
+    }
+
+    /// Takes `exported`'s observations as this run's (after a cache hit:
+    /// the program didn't run, but its outputs depend on these).
+    pub(crate) fn load(&self, exported: &[u8]) {
+        self.clear();
+        if let Some(seen) = parse(exported) {
+            self.seen.borrow_mut().extend(seen);
+        }
+    }
+
     /// `path` as the file system has it now, in the ways `was` observed it.
     fn observe(&self, path: &[u8], was: &Seen) -> Seen {
         let fs = self.fs;
@@ -241,4 +289,41 @@ fn listing_hash(fs: &dyn FileSystem, node: usize) -> [u8; 32] {
         all.push(0);
     }
     Sha256::digest(&all).into()
+}
+
+fn hex(h: &[u8; 32]) -> alloc::string::String {
+    h.iter().map(|b| alloc::format!("{b:02x}")).collect()
+}
+
+/// Reads [`Reads::export`]'s text back; `None` if it's malformed.
+fn parse(text: &[u8]) -> Option<BTreeMap<Vec<u8>, Seen>> {
+    let mut seen = BTreeMap::new();
+    for line in text.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
+        let f: Vec<&[u8]> = line.split(|&b| b == b'\t').collect();
+        let [path, kind, meta, contents, link] = f[..] else { return None };
+        let num = |s: &[u8], radix| core::str::from_utf8(s).ok().and_then(|s| i64::from_str_radix(s, radix).ok());
+        let mut s = Seen::default();
+        if kind != b"-" {
+            s.kind = Some(num(kind, 8)? as u32);
+        }
+        if meta != b"-" {
+            let comma = meta.iter().position(|&b| b == b',')?;
+            s.meta = Some((num(&meta[..comma], 8)? as u32, num(&meta[comma + 1..], 10)?));
+        }
+        if contents != b"-" {
+            let mut h = [0u8; 32];
+            if contents.len() != 64 {
+                return None;
+            }
+            for (i, b) in h.iter_mut().enumerate() {
+                *b = u8::from_str_radix(core::str::from_utf8(&contents[2 * i..2 * i + 2]).ok()?, 16).ok()?;
+            }
+            s.contents = Some(h);
+        }
+        if link != b"-" {
+            s.link = Some(link.to_vec());
+        }
+        seen.insert(path.to_vec(), s);
+    }
+    Some(seen)
 }

@@ -32,6 +32,7 @@ pub mod heap;
 mod kernel;
 pub mod mmu;
 pub mod nr;
+mod p9;
 pub mod process;
 pub mod sys;
 pub mod syscall;

@@ -172,6 +172,19 @@ Reference paths are relative to the upstream repositories:
 - **Interrupt-driven waiting**: the CPU spins while idle (no interrupts);
   a timer interrupt or WFI would let the host rest.
 
+## Action cache
+
+- **A portable identity**: the kernel image's hash misses after every
+  rebuild and differs between machines (build paths); hashing what each
+  action uses (binaries, embedded trees, argv, env, handler names) at
+  build time would keep hits across harness edits and machines.
+- **Cleanup**: nothing is ever removed (`xtask cache gc`, by age or size).
+- **A remote cache** (S3, GCS): a host-side cache service in xtask, with
+  the local directory in front; see the design notes from the cache
+  discussion (no credentials, TLS or real time in the kernel).
+- **Lazy trees**: a hit copies the whole tree into RAM; a file system
+  reading blobs on demand would make big trees cheap.
+
 ## Networking
 
 - **Host requests in tests**: `devserver-host` is checked by hand with
