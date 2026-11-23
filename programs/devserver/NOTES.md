@@ -41,8 +41,10 @@ the next edit:
    (module resolution looks for a package scope).
 5. `server.js` uses semver: the server restarts and finds it.
 
-Each server run prints `server: listening on port 8080`, so restarts show
-on stdout too. `expected.txt` is this kernel's own output; ~10 s emulated
+At the end, a second client fetches the dashboard's view of
+`/node_modules/is-odd` (`sys::dashboard`, port 7000 in the same `Net`),
+a listing of the published tree. Each server run prints `server:
+listening on port 8080`, so restarts show on stdout too. `expected.txt` is this kernel's own output; ~10 s emulated
 (npm three times, the server four, `fetch` six), ~2 s with `--accel`.
 
 ## Shortcuts taken

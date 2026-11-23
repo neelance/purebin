@@ -315,6 +315,14 @@ sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(d
 - With a rerun rule, the kernel keeps running after every program has
   exited (waiting for changes); end it from the harness (e.g. a
   `Subsystem` whose `idle` calls `purebin::exit`) or stop QEMU.
+- A dashboard shows the rules and outputs live:
+  `let dash = sys::dashboard::serve(net, 7000);` then
+  `dash.rerun(rule)`, `dash.output("node_modules", deps)` and
+  `dash.files("/node_modules", deps.reader())` (browsable, read-only);
+  forward the port to open it on the Mac
+  (`net.forward_from_host(purebin::host_port!(7000))`). The page asks for
+  `/api/state` and `/api/files?path=...` once a second; it answers while
+  the CPU is idle. See `programs/devserver-host`.
 - A harness can act when the kernel is idle itself: implement
   `purebin::Subsystem::idle` and `purebin::register_subsystem` it
   (`programs/devserver`'s editor; registered last, it acts only when no

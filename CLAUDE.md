@@ -23,7 +23,9 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
   published as snapshots), `rerun` (restart a program when its reads changed),
   `poll` eventfd/epoll; `net` TCP sockets between programs (a `Net`
   namespace, `Sockets` per program; `net/host.rs`: ports forwarded from
-  the host, virtio-net + smoltcp, declared with `host_port!`); `console` for fd 1/2 without a table), nr (syscall numbers),
+  the host, virtio-net + smoltcp, declared with `host_port!`); `dashboard`
+  (a web page served by the kernel: re-runs, outputs, live files;
+  `dashboard.html` is its whole frontend); `console` for fd 1/2 without a table), nr (syscall numbers),
   virtio (glue for the `virtio-drivers` crate: DMA, finding devices).
 - `programs/<name>/` — one kernel crate per program (scaffold with `xtask new`):
   `src/main.rs` (the **harness**: the kernel's definition, its `setup`), `bin/` (the Linux binary), `expected.txt`, optional

@@ -54,6 +54,8 @@ pub struct Output {
     /// The current run hasn't been published yet.
     unpublished: Cell<bool>,
     publishes: Cell<u32>,
+    /// When the last tree was published (ms since boot).
+    published_at: Cell<Option<u64>>,
     /// Programs to start once a tree is published ([`Program::start_after`]).
     waiting: RefCell<Vec<&'static Program>>,
     writer: OnceCell<&'static Side>,
@@ -77,6 +79,7 @@ impl Output {
             published: Cell::new(Ram::new()),
             unpublished: Cell::new(true),
             publishes: Cell::new(0),
+            published_at: Cell::new(None),
             waiting: RefCell::new(Vec::new()),
             writer: OnceCell::new(),
             reader: OnceCell::new(),
@@ -103,6 +106,16 @@ impl Output {
         self.publishes.get()
     }
 
+    /// When the last tree was published (ms since boot), if one was.
+    pub fn published_at(&self) -> Option<u64> {
+        self.published_at.get()
+    }
+
+    /// The program that writes the tree.
+    pub fn producer(&self) -> &'static Program {
+        self.producer
+    }
+
     fn is_producer(&self, p: &Program) -> bool {
         core::ptr::eq(p, self.producer)
     }
@@ -114,6 +127,7 @@ impl Subsystem for Output {
             self.published.set(self.writing.get());
             self.unpublished.set(false);
             self.publishes.set(self.publishes.get() + 1);
+            self.published_at.set(Some(crate::sys::time::uptime_ns() / 1_000_000));
             crate::klog!("[{}] output published (snapshot {})", p.name(), self.publishes.get());
         }
     }

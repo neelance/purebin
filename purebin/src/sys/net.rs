@@ -179,6 +179,14 @@ impl Net {
         self
     }
 
+    /// A listening port served by the kernel itself (e.g. the dashboard),
+    /// not by a program: connections are taken with [`KernelListener::accept`].
+    pub(crate) fn listen_in_kernel(&'static self, port: u16) -> Result<KernelListener, Errno> {
+        let port = self.bind(Addr { ip: [0; 4], port })?;
+        port.listening.set(true);
+        Ok(KernelListener { port })
+    }
+
     fn port(&self, port: u16) -> Option<Rc<Port>> {
         self.ports.borrow().get(&port).and_then(Weak::upgrade)
     }
@@ -207,6 +215,65 @@ impl Net {
             }
         }
         None
+    }
+}
+
+/// A port the kernel listens on itself ([`Net::listen_in_kernel`]).
+pub(crate) struct KernelListener {
+    port: Rc<Port>,
+}
+
+impl KernelListener {
+    /// The next waiting connection, if any (never blocks).
+    pub(crate) fn accept(&self) -> Option<KernelConn> {
+        self.port.queue.borrow_mut().pop_front().map(|(stream, _)| KernelConn { stream })
+    }
+}
+
+/// A connection the kernel serves itself: non-blocking byte I/O.
+pub(crate) struct KernelConn {
+    stream: Stream,
+}
+
+impl KernelConn {
+    /// Moves what the peer sent so far to `out`. False once the peer has
+    /// closed its side.
+    pub(crate) fn read(&self, out: &mut Vec<u8>) -> bool {
+        let c = &self.stream.recv;
+        let got = {
+            let mut buf = c.buf.borrow_mut();
+            let n = buf.len();
+            out.extend(buf.drain(..));
+            n
+        };
+        if got > 0 {
+            c.changed();
+        }
+        c.writing.get()
+    }
+
+    /// Queues as much of `data` as fits; returns how much. A peer that
+    /// stopped reading takes everything (it's dropped).
+    pub(crate) fn write(&self, data: &[u8]) -> usize {
+        let c = &self.stream.send;
+        if !c.reading.get() {
+            return data.len();
+        }
+        let n = {
+            let mut buf = c.buf.borrow_mut();
+            let n = (CAPACITY - buf.len()).min(data.len());
+            buf.extend(&data[..n]);
+            n
+        };
+        if n > 0 {
+            c.changed();
+        }
+        n
+    }
+
+    /// Ends what we send: the peer reads end of file after the rest.
+    pub(crate) fn close(&self) {
+        self.stream.shutdown_write();
     }
 }
 

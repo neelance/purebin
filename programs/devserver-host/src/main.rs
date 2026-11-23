@@ -4,7 +4,9 @@
 //! while it runs: the server restarts when a file it read changes, npm
 //! runs again when `package.json` or `package-lock.json` does.
 //! `node_modules` stays inside the VM. The server answers on
-//! http://127.0.0.1:8080/ on the Mac. Runs until QEMU is stopped (Ctrl-C).
+//! http://127.0.0.1:8080/ on the Mac; the dashboard (what each program
+//! read and why it restarted, the app and `node_modules` live) on
+//! http://127.0.0.1:7000/. Runs until QEMU is stopped (Ctrl-C).
 //!
 //! ```bash
 //! cargo xtask run devserver-host --accel
@@ -25,4 +27,6 @@ fn setup(k: &mut Kernel) {
     let s = scenario::setup(k, app);
     // http://127.0.0.1:8080/ on the Mac reaches the server.
     s.net.forward_from_host(purebin::host_port!(8080));
+    // The dashboard: http://127.0.0.1:7000/ on the Mac.
+    s.net.forward_from_host(purebin::host_port!(7000));
 }

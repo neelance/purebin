@@ -25,22 +25,14 @@ fn setup(k: &mut Kernel) {
     app.file("/README.md", include_bytes!("../app/README.md"));
     let s = scenario::setup(k, app);
 
-    // A client in the server's network: GET / once per run (the editor
-    // runs it after every change).
-    let fetch = k.program(purebin::include_aligned!("../bin/fetch"), &["fetch"]);
-    let fds = sys::fd::Fds::new();
-    sys::net::Sockets::new(s.net, fds).register(fetch);
-    purebin::syscalls!(fetch, {
-        SET_TID_ADDRESS => sys::process::set_tid_address,
-        IOCTL           => sys::console::ioctl_not_a_tty,
-        WRITE           => fds.write(),
-        WRITEV          => fds.writev(),
-        READ            => fds.read(),
-        EXIT_GROUP      => sys::process::exit,
-    });
-    fetch.start_after(&Never);
+    // Clients in the server's network: GET / once per run (the editor runs
+    // it after every change), and the dashboard's view of a directory at
+    // the end.
+    let fetch = fetch_program(k, s.net, &["fetch"]);
+    let dash_fetch = fetch_program(k, s.net, &["fetch", "7000", "/api/files?path=/node_modules/is-odd"]);
+    dash_fetch.named("dash-fetch");
 
-    let editor: &'static Editor = alloc_editor(Editor { app, s, fetch, fetched: Cell::new(false), step: Cell::new(0) });
+    let editor: &'static Editor = alloc_editor(Editor { app, s, fetch, dash_fetch, fetched: Cell::new(false), finishing: Cell::new(false), step: Cell::new(0) });
     purebin::register_subsystem(editor);
 }
 
@@ -59,6 +51,9 @@ struct Editor {
     app: &'static Ram,
     s: scenario::Scenario,
     fetch: &'static Program,
+    dash_fetch: &'static Program,
+    /// The edits are done: fetching from the dashboard, then exiting.
+    finishing: Cell<bool>,
     /// The client ran since the last edit.
     fetched: Cell<bool>,
     step: Cell<usize>,
@@ -77,6 +72,17 @@ impl Subsystem for Editor {
         let fetching = !self.fetch.is_waiting() && self.fetch.exit_status().is_none();
         if s.npm.exit_status().is_none() || s.server.exit_status().is_some() || fetching {
             return false; // not settled
+        }
+        if self.finishing.get() {
+            if self.dash_fetch.is_waiting() {
+                self.dash_fetch.start();
+                return true;
+            }
+            if self.dash_fetch.exit_status().is_none() {
+                return false;
+            }
+            println!("-- done");
+            purebin::exit(0);
         }
         if !self.fetched.get() {
             self.fetched.set(true);
@@ -115,12 +121,29 @@ impl Subsystem for Editor {
                 self.replace("/server.js", include_bytes!("../edits/server.js"));
             }
             _ => {
-                println!("-- done");
-                purebin::exit(0);
+                println!("-- the dashboard's view of /node_modules/is-odd");
+                self.finishing.set(true);
             }
         }
         true
     }
+}
+
+/// An HTTP client program (`bin/fetch`) in network `net`, started by the editor.
+fn fetch_program(k: &mut Kernel, net: &'static sys::net::Net, argv: &'static [&'static str]) -> &'static Program {
+    let p = k.program(purebin::include_aligned!("../bin/fetch"), argv);
+    let fds = sys::fd::Fds::new();
+    sys::net::Sockets::new(net, fds).register(p);
+    purebin::syscalls!(p, {
+        SET_TID_ADDRESS => sys::process::set_tid_address,
+        IOCTL           => sys::console::ioctl_not_a_tty,
+        WRITE           => fds.write(),
+        WRITEV          => fds.writev(),
+        READ            => fds.read(),
+        EXIT_GROUP      => sys::process::exit,
+    });
+    p.start_after(&Never);
+    p
 }
 
 fn alloc_editor(e: Editor) -> &'static Editor {

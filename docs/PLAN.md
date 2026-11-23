@@ -297,6 +297,13 @@ fn setup(k: &mut Kernel) {
   polled while the CPU idles (`Subsystem::poll`). 9P now runs on
   `virtio-drivers`' transport too. `devserver-host` answers `curl` from
   the Mac (live edits, parallel requests, 1 MB uploads in ~25 ms).
+- A web dashboard served by the kernel (`sys::dashboard`): each re-run
+  rule's program, status, restarts and what triggered the last one, with
+  everything it read (hashes, misses); outputs and when they were
+  published; a live, read-only view of chosen file systems. One HTML file
+  with plain JavaScript polling `/api/state` and `/api/files` once a
+  second. `devserver-host` serves it on http://127.0.0.1:7000/; the
+  `devserver` test fetches a listing from it.
 - Harness API: `syscalls!(p, { READ => fds.read(), ... })` registers
   several syscalls (sugar over `p.syscall`); registering one twice panics
   at boot (it found three duplicates in `programs/mounts`);

@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>purebin</title>
+<style>
+  :root { --bg: #fff; --fg: #1d1d1f; --muted: #6e6e73; --line: #e5e5ea; --accent: #0a66c2; --code: #f5f5f7; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161618; --fg: #f2f2f2; --muted: #9a9aa0; --line: #2c2c30; --accent: #6cb4ff; --code: #202024; }
+  }
+  body { margin: 0 auto; max-width: 1000px; padding: 16px; background: var(--bg); color: var(--fg);
+         font: 14px/1.45 -apple-system, system-ui, sans-serif; }
+  h1 { font-size: 18px; margin: 0 0 16px; }
+  h1 span, .muted { color: var(--muted); font-weight: normal; }
+  h2 { font-size: 15px; margin: 24px 0 8px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 4px 8px 4px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: normal; }
+  code, pre, .path { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; }
+  pre { background: var(--code); padding: 8px; overflow: auto; max-height: 60vh; white-space: pre-wrap; word-break: break-all; }
+  a { color: var(--accent); text-decoration: none; }
+  details pre { margin: 4px 0 0; }
+</style>
+</head>
+<body>
+<h1>purebin <span id="uptime"></span></h1>
+
+<h2>Re-runs</h2>
+<table>
+  <thead><tr><th>Program</th><th>Status</th><th>Restarts</th><th>Last restart</th></tr></thead>
+  <tbody id="rules"></tbody>
+</table>
+
+<h2>Outputs</h2>
+<table>
+  <thead><tr><th>Output</th><th>Producer</th><th>Published</th><th>Last</th></tr></thead>
+  <tbody id="outputs"></tbody>
+</table>
+
+<h2>Files <span class="muted path" id="where"></span></h2>
+<div id="files"></div>
+
+<script>
+const open = new Set(); // programs whose read lists are open
+
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const ago = (now, at) => at == null ? '–' : `${Math.round((now - at) / 1000)} s ago`;
+
+async function refreshState() {
+  const s = await (await fetch('/api/state')).json();
+  document.getElementById('uptime').textContent = `up ${Math.round(s.uptime_ms / 1000)} s`;
+  document.getElementById('rules').innerHTML = s.rules.map((r) => `
+    <tr>
+      <td>${esc(r.program)}</td>
+      <td>${esc(r.status)}</td>
+      <td>${r.restarts}</td>
+      <td>${r.last_restart ? `<span class="path">${esc(r.last_restart.path)}</span> changed, ${ago(s.uptime_ms, r.last_restart.at_ms)}` : '–'}</td>
+    </tr>
+    <tr><td colspan="4">
+      <details data-program="${esc(r.program)}" ${open.has(r.program) ? 'open' : ''}>
+        <summary>${r.reads.length} paths read</summary>
+        <pre>${esc(r.reads.join('\n'))}</pre>
+      </details>
+    </td></tr>`).join('');
+  document.getElementById('outputs').innerHTML = s.outputs.map((o) => `
+    <tr>
+      <td>${esc(o.name)}</td>
+      <td>${esc(o.producer)}</td>
+      <td>${o.publishes} times</td>
+      <td>${ago(s.uptime_ms, o.published_at_ms)}</td>
+    </tr>`).join('');
+}
+
+document.addEventListener('toggle', (e) => {
+  const p = e.target.dataset && e.target.dataset.program;
+  if (p) e.target.open ? open.add(p) : open.delete(p);
+}, true);
+
+function currentPath() {
+  return decodeURIComponent(location.hash.slice(1)) || '/';
+}
+
+async function refreshFiles() {
+  const path = currentPath();
+  const res = await fetch('/api/files?path=' + encodeURIComponent(path));
+  const el = document.getElementById('files');
+  document.getElementById('where').textContent = path;
+  if (!res.ok) {
+    el.innerHTML = `<p class="muted">Not there (any more). <a href="#/">Back to the top</a></p>`;
+    return;
+  }
+  const f = await res.json();
+  const up = path === '/' ? '' : `<a href="#${esc(path.replace(/\/[^/]*$/, '') || '/')}">..</a>`;
+  if (f.kind === 'dir') {
+    const base = path === '/' ? '' : path;
+    el.innerHTML = `<p>${up}</p><table><tbody>` + f.entries.map((e) => `
+      <tr>
+        <td class="path"><a href="#${esc(base + '/' + e.name)}">${esc(e.name)}${e.kind === 'dir' ? '/' : ''}</a>${e.target ? ` → ${esc(e.target)}` : ''}</td>
+        <td class="muted">${e.kind === 'file' ? e.size + ' bytes' : e.kind}</td>
+      </tr>`).join('') + '</tbody></table>';
+  } else if (f.kind === 'link') {
+    el.innerHTML = `<p>${up}</p><p class="path">→ ${esc(f.target)}</p>`;
+  } else {
+    el.innerHTML = `<p>${up} <span class="muted">${f.size} bytes${f.truncated ? ', first 64 KiB shown' : ''}</span></p><pre>${esc(f.text)}</pre>`;
+  }
+}
+
+function tick() {
+  refreshState().catch(() => {});
+  refreshFiles().catch(() => {});
+}
+window.addEventListener('hashchange', () => refreshFiles().catch(() => {}));
+tick();
+setInterval(tick, 1000);
+</script>
+</body>
+</html>

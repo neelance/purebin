@@ -18,7 +18,7 @@
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
 
 use crate::kernel::{Program, Subsystem};
 use crate::sys::fs::Reads;
@@ -28,12 +28,14 @@ pub struct Rerun {
     program: &'static Program,
     reads: Vec<&'static Reads>,
     restarts: Cell<u32>,
+    /// The path whose change caused the last restart, and when (ms since boot).
+    last: RefCell<Option<(Vec<u8>, u64)>>,
 }
 
 /// Restarts `program` whenever any of `reads` (from
 /// [`Files::track`](crate::sys::fs::Files::track) in its `Files`) changed.
 pub fn when_changed(program: &'static Program, reads: &[&'static Reads]) -> &'static Rerun {
-    let rule: &'static Rerun = Box::leak(Box::new(Rerun { program, reads: reads.to_vec(), restarts: Cell::new(0) }));
+    let rule: &'static Rerun = Box::leak(Box::new(Rerun { program, reads: reads.to_vec(), restarts: Cell::new(0), last: RefCell::new(None) }));
     crate::kernel::register_subsystem(rule);
     rule
 }
@@ -42,6 +44,21 @@ impl Rerun {
     /// How many times the program was restarted by this rule.
     pub fn restarts(&self) -> u32 {
         self.restarts.get()
+    }
+
+    /// The program the rule restarts.
+    pub fn program(&self) -> &'static Program {
+        self.program
+    }
+
+    /// The reads the rule watches.
+    pub fn reads(&self) -> &[&'static Reads] {
+        &self.reads
+    }
+
+    /// The path whose change caused the last restart, and when (ms since boot).
+    pub fn last_restart(&self) -> Option<(Vec<u8>, u64)> {
+        self.last.borrow().clone()
     }
 }
 
@@ -53,6 +70,7 @@ impl Subsystem for Rerun {
             r.clear();
         }
         self.restarts.set(self.restarts.get() + 1);
+        *self.last.borrow_mut() = Some((path, crate::sys::time::uptime_ns() / 1_000_000));
         self.program.restart();
         true
     }

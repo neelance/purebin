@@ -19,6 +19,7 @@
 
 use purebin::sys::fd::Fds;
 use purebin::sys::fs::{FileSystem, Files, Output, Publish};
+use purebin::sys::dashboard::Dashboard;
 use purebin::sys::net::Net;
 use purebin::sys::pipe::Pipes;
 use purebin::sys::poll::Poll;
@@ -35,6 +36,8 @@ pub struct Scenario {
     pub deps: &'static Output,
     /// The server's network namespace.
     pub net: &'static Net,
+    /// The dashboard, on port 7000 in `net`.
+    pub dashboard: &'static Dashboard,
 }
 
 const NODE: &[u8] = purebin::include_aligned!("../../node/bin/node");
@@ -88,7 +91,14 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem) -> Scenario {
     server_files.mount("/app/node_modules", deps.reader());
     let server_rule = sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(deps.reader())]);
 
-    Scenario { npm, server, npm_rule, server_rule, deps, net }
+    // A dashboard: what each program read and why it restarted, when npm
+    // published, and the app and the published node_modules, live.
+    let dashboard = sys::dashboard::serve(net, 7000);
+    dashboard.rerun(npm_rule).rerun(server_rule);
+    dashboard.output("node_modules", deps);
+    dashboard.files("/app", app).files("/node_modules", deps.reader());
+
+    Scenario { npm, server, npm_rule, server_rule, deps, net, dashboard }
 }
 
 const ENV: &[&str] = &["HOME=/root", "PATH=/usr/bin"];
