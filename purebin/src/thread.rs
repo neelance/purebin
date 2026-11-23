@@ -464,7 +464,10 @@ fn pick(cur: usize) -> usize {
             (Some(d), false) => d,
             (Some(d), true) => d.min(poll),
             (None, true) => poll,
-            (None, false) => deadlock(),
+            (None, false) => {
+                crate::kernel::exit_if_done();
+                deadlock()
+            }
         };
         // Nothing but devices can change anything before then (no interrupts).
         while crate::sys::time::uptime_ns() < until {

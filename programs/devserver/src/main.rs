@@ -8,6 +8,8 @@
 #![no_main]
 
 mod scenario;
+#[path = "../../node/src/dist.rs"]
+mod dist;
 
 use core::cell::Cell;
 
@@ -23,12 +25,11 @@ fn setup(k: &mut Kernel) {
     app.file("/server.js", include_bytes!("../app/server.js"));
     app.file("/lib/greet.js", include_bytes!("../app/lib/greet.js"));
     app.file("/README.md", include_bytes!("../app/README.md"));
-    // Node and npm embedded (a test mustn't need the internet).
-    let node = scenario::NodeDist {
-        program: &|k, argv| k.program(purebin::include_aligned!("../../node/bin/node"), argv),
-        npm: sys::fs::ReadOnly::from_tar(include_bytes!("../../node/bin/npm.tar")),
-    };
-    let s = scenario::setup(k, app, sys::cache::open(purebin::host_cache!()), node, sys::net::Net::new());
+    // Node and npm from nodejs.org (the first time; then from the cache).
+    let cache = sys::cache::open(purebin::host_cache!());
+    let net = sys::net::Net::new();
+    let node = dist::Node::download(k, cache, net);
+    let s = scenario::setup(k, app, cache, &node, net);
 
     // Clients in the server's network: GET / once per run (the editor runs
     // it after every change), and the dashboard's view of a directory at

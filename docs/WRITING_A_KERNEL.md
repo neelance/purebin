@@ -504,10 +504,12 @@ If a handler would be useful to other programs, add it to the library:
   the pages the program writes. Use `include_aligned!` for shared
   libraries in a `ReadOnly` file system too: `mmap` maps them in place.
   (With plain `include_bytes!`, everything is copied, which also works.)
-- A binary too big to commit (Node: 150 MB) is downloaded instead:
-  `programs/<name>/user/fetch.sh` with pinned SHA-256s, and the file is in
-  `.gitignore`. `xtask test` skips a program whose embedded files are
-  missing and names the fetch script (see `programs/node`).
+- A binary too big to commit (Node: 150 MB) is downloaded by the kernel
+  instead: `sys::download` with a pinned SHA-256, fetched by a restricted
+  program, cached (see `programs/node/src/dist.rs`). Tests share the
+  download: `xtask test` fills each test's fresh cache with the
+  content-addressed part of `target/purebin-cache`. Such a test needs the
+  internet on its first run only.
 - Keep the source and build script in `programs/<name>/user/`; data files
   the program reads go in `programs/<name>/files/`.
 - Don't stage anything in a new directory under `programs/` before

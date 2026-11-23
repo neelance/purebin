@@ -43,5 +43,4 @@ All of `programs/npm`'s, plus:
 
 - `files/cache.tar`, `files/package*.json`: from the Podman VM (see above;
   the online install used our same Node and npm, `--cache <dir>`).
-- Node and npm: `programs/node/user/fetch.sh` (not committed); without
-  them, `xtask test` skips this program.
+- Node and npm: downloaded by the kernel (`programs/node/src/dist.rs`).

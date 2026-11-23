@@ -43,16 +43,9 @@ pub struct Scenario {
     pub dashboard: &'static Dashboard,
 }
 
-/// Where Node comes from: a way to make a Node program, and npm's files.
-/// The test embeds them; `devserver-host` downloads them.
-pub struct NodeDist {
-    pub program: &'static dyn Fn(&mut Kernel, &'static [&'static str]) -> &'static Program,
-    pub npm: &'static dyn FileSystem,
-}
-
 /// Sets up npm and the server on the app directory `app`, in network `net`.
-pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache, node: NodeDist, net: &'static Net) -> Scenario {
-    let npm = (node.program)(
+pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache, node: &crate::dist::Node, net: &'static Net) -> Scenario {
+    let npm = node.program(
         k,
         &[
             "node",
@@ -79,7 +72,7 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache
     });
     let deps = Output::new(npm, Publish::Exit);
     let npm_files = npm_env.files;
-    npm_files.mount("/usr/lib/node_modules/npm", node.npm);
+    npm_files.mount("/usr/lib/node_modules/npm", node.npm());
     npm_files.mount("/cache", sys::fs::ReadOnly::from_tar(include_bytes!("../../npm-install/files/cache.tar")));
     npm_files.mount("/app", app);
     npm_files.mount("/app/node_modules", deps.writer());
@@ -87,7 +80,7 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache
     // read of /app); else the recorded node_modules is published.
     let npm_rule = cache.action("npm-ci", npm, &[npm_files.track(app)], deps);
 
-    let server = (node.program)(k, &["node", "--single-threaded", "/app/server.js"]);
+    let server = node.program(k, &["node", "--single-threaded", "/app/server.js"]);
     server.named("server").env(ENV);
     let server_env = NodeEnv::new();
     server_env.register(server);

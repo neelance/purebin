@@ -1,6 +1,5 @@
-//! Kernel for `npm --version`: npm (from the Node.js tarball, mounted from
-//! one embedded tar archive) running on the official Node.js build. See
-//! NOTES.md.
+//! Kernel for `npm --version`: npm (from the Node.js tarball, downloaded
+//! by the kernel) running on the official Node.js build. See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -8,18 +7,23 @@
 #[allow(unused_imports)]
 use purebin::{Ctx, Errno, Kernel, SysResult, nr, sys};
 
+#[path = "../../node/src/dist.rs"]
+mod dist;
+
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.program(
-        purebin::include_aligned!("../../node/bin/node"),
+    // Node and npm from nodejs.org (the first time; then from the cache).
+    let node = dist::Node::download(k, sys::cache::open(purebin::host_cache!()), sys::net::Net::new());
+    let p = node.program(
+        k,
         &["node", "--single-threaded", "/usr/lib/node_modules/npm/bin/npm-cli.js", "--version"],
     );
     p.env(&["HOME=/root", "PATH=/usr/bin"]);
 
     // Files: a writable root with glibc's loader and Node's libraries
     // (embedded page-aligned, so still mapped in place), a home directory,
-    // and npm's ~2,000 files from one tar archive.
+    // and npm's ~2,000 files from Node's archive.
     let root = sys::fs::Ram::new();
     root.file("/lib/ld-linux-aarch64.so.1", purebin::include_aligned!("../../node/bin/lib/ld-linux-aarch64.so.1"));
     root.file("/lib64/libc.so.6", purebin::include_aligned!("../../node/bin/lib/libc.so.6"));
@@ -33,7 +37,7 @@ fn setup(k: &mut Kernel) {
     root.dir("/root");
     let fds = sys::fd::Fds::new();
     let files = sys::fs::Files::new(fds, root);
-    files.mount("/usr/lib/node_modules/npm", sys::fs::ReadOnly::from_tar(include_bytes!("../../node/bin/npm.tar")));
+    files.mount("/usr/lib/node_modules/npm", node.npm());
     let poll = sys::poll::Poll::new(fds);
     let pipes = sys::pipe::Pipes::new(fds);
 

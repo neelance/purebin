@@ -27,6 +27,9 @@ use std::time::Duration;
 
 const TARGET: &str = "aarch64-unknown-none-softfloat";
 const TEST_TIMEOUT: Duration = Duration::from_secs(60);
+/// For kernels that may reach the internet (`purebin::outbound!`): a
+/// download on the first run (e.g. Node, 60 MB) takes a while.
+const TEST_TIMEOUT_ONLINE: Duration = Duration::from_secs(600);
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -259,9 +262,6 @@ fn traced_syscall(line: &str) -> Option<&str> {
 }
 
 fn run(name: &str, release: bool, trace: bool, only: Option<Vec<String>>) -> ExitCode {
-    if let Some(why) = missing_inputs(name) {
-        return fail(&format!("{name}: {why}"));
-    }
     let kernel = match build(name, release, trace) {
         Ok(k) => k,
         Err(e) => return fail(&e),
@@ -346,8 +346,16 @@ fn boot(kernel: &Path, capture: bool, timeout: Option<Duration>, mut on_line: im
     let socket = tmp.0.join("qmp.sock");
     // The action cache: the project's for `run`, a fresh one for each test
     // (a test's output mustn't depend on earlier runs).
-    let cache_dir = if capture { tmp.0.join("cache") } else { root().join("target").join("purebin-cache") };
+    let shared_cache = root().join("target").join("purebin-cache");
+    let cache_dir = if capture { tmp.0.join("cache") } else { shared_cache.clone() };
     let mut cmd = qemu(kernel, &cache_dir)?;
+    // A test's cache starts with the content-addressed part of the
+    // project's (blobs, trees, downloads: Node's download isn't fetched
+    // again for each test); new content goes back after the boot.
+    let share_content = capture && cache_dir.exists();
+    if share_content {
+        link_content(&shared_cache, &cache_dir);
+    }
     cmd.arg("-qmp").arg(format!("unix:{},server=on,wait=off", socket.display()));
     cmd.stderr(Stdio::piped());
     if capture {
@@ -403,6 +411,9 @@ fn boot(kernel: &Path, capture: bool, timeout: Option<Duration>, mut on_line: im
     });
     let status = child.wait().map_err(|e| e.to_string())?;
     let _ = done_tx.send(());
+    if share_content {
+        link_content(&cache_dir, &shared_cache);
+    }
     let timed_out = watchdog.is_some_and(|w| w.join().unwrap_or(false));
     Ok(Boot {
         exit_code,
@@ -411,6 +422,31 @@ fn boot(kernel: &Path, capture: bool, timeout: Option<Duration>, mut on_line: im
         stdout: out_thread.map(|t| t.join().unwrap_or_default()).unwrap_or_default(),
         status: (!timed_out).then_some(status),
     })
+}
+
+/// Hard-links (or copies, across file systems) the files of the action
+/// cache that don't depend on the kernel (`blobs`, `trees`, `downloads`:
+/// named by their content or by what they were made from, never changed in
+/// place) from cache directory `from` into `to`, where they're missing.
+/// The kernel checks blobs and trees when it reads them.
+fn link_content(from: &Path, to: &Path) {
+    for dir in ["blobs", "trees", "downloads"] {
+        let Ok(entries) = std::fs::read_dir(from.join(dir)) else { continue };
+        let _ = std::fs::create_dir_all(to.join(dir));
+        for e in entries.flatten() {
+            let name = e.file_name();
+            if name.to_string_lossy().starts_with('.') || !e.file_type().is_ok_and(|t| t.is_file()) {
+                continue; // a temporary file
+            }
+            let dest = to.join(dir).join(&name);
+            if !dest.exists() && std::fs::hard_link(e.path(), &dest).is_err() {
+                let tmp = to.join(dir).join(format!(".xtask-{}", std::process::id()));
+                if std::fs::copy(e.path(), &tmp).is_ok() {
+                    let _ = std::fs::rename(&tmp, &dest);
+                }
+            }
+        }
+    }
 }
 
 /// Copies announced files out of guest memory, then quits QEMU.
@@ -532,13 +568,8 @@ fn test(names: &[&str], release: bool) -> ExitCode {
         names.iter().map(|s| s.to_string()).collect()
     };
 
-    let (mut failed, mut skipped) = (0, 0);
+    let mut failed = 0;
     for name in &names {
-        if let Some(why) = missing_inputs(name) {
-            skipped += 1;
-            println!("SKIP {name}: {why}");
-            continue;
-        }
         match test_one(name, release) {
             Ok(()) => println!("PASS {name}"),
             Err(e) => {
@@ -547,38 +578,8 @@ fn test(names: &[&str], release: bool) -> ExitCode {
             }
         }
     }
-    let passed = names.len() - failed - skipped;
-    if skipped > 0 {
-        println!("{passed} passed, {failed} failed, {skipped} skipped");
-    } else {
-        println!("{passed} passed, {failed} failed");
-    }
+    println!("{} passed, {failed} failed", names.len() - failed);
     if failed == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE }
-}
-
-/// Files the kernel embeds (`include_bytes!`/`include_aligned!` in
-/// `src/main.rs`) that aren't there, e.g. a big binary that isn't committed
-/// and comes from `user/fetch.sh`: a reason to skip the test, with a hint.
-fn missing_inputs(name: &str) -> Option<String> {
-    let dir = root().join("programs").join(name);
-    let src = std::fs::read_to_string(dir.join("src/main.rs")).ok()?;
-    let mut missing = Vec::new();
-    for marker in ["include_bytes!(\"", "include_aligned!(\""] {
-        for (i, _) in src.match_indices(marker) {
-            let rest = &src[i + marker.len()..];
-            let Some(end) = rest.find('"') else { continue };
-            let path = &rest[..end];
-            if !dir.join("src").join(path).exists() {
-                missing.push(path.trim_start_matches("../").to_string());
-            }
-        }
-    }
-    if missing.is_empty() {
-        return None;
-    }
-    let fetch = dir.join("user/fetch.sh");
-    let hint = if fetch.exists() { format!(" (run programs/{name}/user/fetch.sh)") } else { String::new() };
-    Some(format!("missing {}{hint}", missing.join(", ")))
 }
 
 fn test_one(name: &str, release: bool) -> Result<(), String> {
@@ -592,7 +593,8 @@ fn test_one(name: &str, release: bool) -> Result<(), String> {
     let kernel = build(name, release, false)?;
     let symbols = symbols::Symbols::for_program(&dir);
     let mut stderr = String::new();
-    let boot = boot(&kernel, true, Some(TEST_TIMEOUT), |text| {
+    let timeout = if outbound_hosts(&kernel)?.is_empty() { TEST_TIMEOUT } else { TEST_TIMEOUT_ONLINE };
+    let boot = boot(&kernel, true, Some(timeout), |text| {
         stderr += &symbols.as_ref().map_or(text.clone(), |s| s.annotate(&text));
         stderr += "\n";
     })?;
@@ -603,7 +605,7 @@ fn test_one(name: &str, release: bool) -> Result<(), String> {
 
     let mut problems = Vec::new();
     match (status, exit_code) {
-        (None, _) => problems.push(format!("timed out after {}s", TEST_TIMEOUT.as_secs())),
+        (None, _) => problems.push(format!("timed out after {}s", timeout.as_secs())),
         (Some(s), None) => problems.push(format!("QEMU ended without an exit code from the kernel ({s})")),
         (Some(_), Some(code)) if code != expected_exit => {
             problems.push(format!("exit code {code}, expected {expected_exit}"))

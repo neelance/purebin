@@ -38,8 +38,6 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
   `expected_exit`, `NOTES.md` (shortcuts taken), optional `user/` (binary source),
   optional `files/` (data files embedded with `root.file`), optional
   `expected_files/` (files the program must have written, checked via `files.export`),
-  optional `user/fetch.sh` (downloads binaries too big to commit, e.g. Node;
-  `xtask test` skips the program while they're missing),
   optional `expected_absent` (symbol prefixes the kernel must not link, e.g.
   `programs/hello-asm`: unused subsystems must be dropped by the linker).
 - `xtask/` — host tool.
@@ -83,7 +81,10 @@ root builds just `xtask`.
 - The action cache (`host_cache!`): a record in `.purebin_host_cache`;
   xtask shares `target/purebin-cache` writable over 9P (tag `purebin-cache`;
   a fresh temp dir per `xtask test`, so tests never depend on earlier runs)
-  and writes the kernel image's SHA-256 to `kernels/<key>` in it.
+  and writes the kernel image's SHA-256 to `kernels/<key>` in it. A test's
+  cache starts with the content-addressed part of `target/purebin-cache`
+  (`blobs`, `trees`, `downloads`, hard-linked), and new content goes back:
+  Node is downloaded once, not per test.
 - Forwarded ports (`host_port!`): records in `.purebin_host_ports`; xtask
   adds a `virtio-net-device` on QEMU's user-mode network with
   `restrict=on` (the guest reaches nothing) and `hostfwd` from
@@ -141,7 +142,7 @@ root builds just `xtask`.
 - The kernel's stacks have unmapped guard pages below them (`mmu::init`):
   an overflow faults with "KERNEL STACK OVERFLOW" instead of overwriting
   statics. The trap stack is 256 KiB (the summary reports its peak), the
-  boot stack (setup, idle hooks before the first program) 64 KiB. Don't
+  boot stack (setup, idle hooks before the first program) too. Don't
   build big structs on them (debug builds copy them several times);
   initialize in place instead (see `ProgramState::init`). Exceptions taken
   in the kernel run on a small emergency stack (they're always fatal).

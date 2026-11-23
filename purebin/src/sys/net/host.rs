@@ -325,7 +325,10 @@ impl Subsystem for HostNet {
     }
 
     fn keeps_alive(&self) -> bool {
-        true // connections may come
+        // Connections may come to forwarded ports; a program may wait on
+        // an open connection (only the host's packets wake it).
+        let inner = self.inner.borrow();
+        !inner.ports.is_empty() || inner.conns.iter().any(|c| c.bridge.is_some())
     }
 
     fn summary(&self) {

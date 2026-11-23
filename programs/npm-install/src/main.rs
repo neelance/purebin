@@ -9,11 +9,16 @@
 #[allow(unused_imports)]
 use purebin::{Ctx, Errno, Kernel, SysResult, nr, sys};
 
+#[path = "../../node/src/dist.rs"]
+mod dist;
+
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.program(
-        purebin::include_aligned!("../../node/bin/node"),
+    // Node and npm from nodejs.org (the first time; then from the cache).
+    let node = dist::Node::download(k, sys::cache::open(purebin::host_cache!()), sys::net::Net::new());
+    let p = node.program(
+        k,
         &[
             "node",
             "--single-threaded",
@@ -35,7 +40,7 @@ fn setup(k: &mut Kernel) {
 
     // Files: a writable root with glibc's loader and Node's libraries
     // (embedded page-aligned, so still mapped in place), a home directory,
-    // and npm's ~2,000 files from one tar archive.
+    // and npm's ~2,000 files from Node's archive.
     let root = sys::fs::Ram::new();
     root.file("/lib/ld-linux-aarch64.so.1", purebin::include_aligned!("../../node/bin/lib/ld-linux-aarch64.so.1"));
     root.file("/lib64/libc.so.6", purebin::include_aligned!("../../node/bin/lib/libc.so.6"));
@@ -49,7 +54,7 @@ fn setup(k: &mut Kernel) {
     root.dir("/root");
     let fds = sys::fd::Fds::new();
     let files = sys::fs::Files::new(fds, root);
-    files.mount("/usr/lib/node_modules/npm", sys::fs::ReadOnly::from_tar(include_bytes!("../../node/bin/npm.tar")));
+    files.mount("/usr/lib/node_modules/npm", node.npm());
     // The project, and npm's cache (filled once on Linux, read-only here;
     // npm's logs go to /tmp instead of the cache).
     root.file("/proj/package.json", include_bytes!("../files/package.json"));

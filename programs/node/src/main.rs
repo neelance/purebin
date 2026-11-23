@@ -1,5 +1,6 @@
 //! Kernel for `node`: the official Node.js build (dynamically linked, glibc)
-//! running `node --single-threaded -e ...` (with V8's JIT). See NOTES.md.
+//! running `node --single-threaded -e ...` (with V8's JIT). Node is
+//! downloaded from nodejs.org the first time (`dist.rs`). See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -7,11 +8,14 @@
 #[allow(unused_imports)]
 use purebin::{Ctx, Errno, Kernel, SysResult, nr, sys};
 
+mod dist;
+
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.program(
-        purebin::include_aligned!("../bin/node"),
+    let node = dist::Node::download(k, sys::cache::open(purebin::host_cache!()), sys::net::Net::new());
+    let p = node.program(
+        k,
         // --single-threaded: V8 compiles and collects garbage on the main
         // thread. Its background threads would only run when the main
         // thread makes a syscall (no preemption), so optimized code would

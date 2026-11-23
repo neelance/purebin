@@ -14,16 +14,18 @@
 //! files.mount("/usr/lib/node_modules/npm", dl.tree("node-v26.13.1-linux-arm64/lib/node_modules/npm"));
 //! ```
 //!
-//! At boot the kernel looks in the action cache
-//! ([`sys::cache`](crate::sys::cache)) for what this archive (by its
-//! SHA-256) gave before: if it's there, nothing is downloaded. Otherwise:
-//! once the kernel has resolved the fetcher's allowed hosts, it writes
+//! At boot the kernel looks in the cache ([`sys::cache`](crate::sys::cache))
+//! for what this archive (by its SHA-256) gave before (`downloads/<key>`):
+//! if it's there, nothing is downloaded or unpacked. Else for the archive
+//! itself (a blob named by its SHA-256): it's unpacked again, e.g. when
+//! other paths are wanted from it. Otherwise: once the kernel has resolved the fetcher's allowed hosts, it writes
 //! them to the fetcher's `/etc/hosts` and starts it; the fetcher writes
 //! the archive to `/out/archive`. The kernel checks the archive's SHA-256
 //! (a mismatch stops the kernel), unpacks the wanted files and trees
 //! (gzip and tar, streamed: binaries go straight into page-aligned memory,
 //! mapped in place by the ELF loader), stores them in the cache, gives the
-//! programs their binaries and fills the trees (empty until then).
+//! programs their binaries and fills the trees (empty until then). The
+//! archive is stored too.
 //!
 //! The fetcher is untrusted: what it writes is used only if it hashes to
 //! the pinned SHA-256. The cache key is the archive's hash and the wanted
@@ -133,8 +135,9 @@ impl Download {
             || self.trees.borrow().iter().any(|(p, _)| path == p.as_bytes() || path.strip_prefix(p.as_bytes()).is_some_and(|r| r.starts_with(b"/")))
     }
 
-    /// The cache's directory for this archive and these wanted paths.
-    fn key_dir(&self) -> Vec<u8> {
+    /// The cache's record for this archive and these wanted paths
+    /// (its name in `downloads`).
+    fn key(&self) -> Vec<u8> {
         let mut spec = format!("download\0{}", hex(&self.sha256)).into_bytes();
         let mut wanted: Vec<&str> = self.binaries.borrow().iter().map(|(p, _)| *p).collect();
         wanted.extend(self.trees.borrow().iter().map(|(p, _)| *p));
@@ -143,16 +146,14 @@ impl Download {
             spec.push(0);
             spec.extend_from_slice(w.as_bytes());
         }
-        format!("actions/{}", hex(&sha256(&spec))).into_bytes()
+        hex(&sha256(&spec)).into_bytes()
     }
 
     /// What was unpacked before, from the cache (`None`: not there).
     fn from_cache(&self) -> Option<Vec<Entry>> {
-        let dir = self.key_dir();
-        let mut c = self.cache.client.borrow_mut();
-        let result = c.read_file(&[&dir[..], b"/result"].concat()).ok()?;
-        let tree = result.strip_prefix(b"tree ")?.trim_ascii();
-        let manifest = c.read_file(&[b"trees/", tree].concat()).ok()?;
+        let record = self.cache.client.borrow_mut().read_file(&[b"downloads/", &self.key()[..]].concat()).ok()?;
+        let tree = record.strip_prefix(b"tree ")?.trim_ascii();
+        let manifest = self.cache.get_blob(b"trees", tree)?;
         let binaries: Vec<&str> = self.binaries.borrow().iter().map(|(p, _)| *p).collect();
         let mut entries = Vec::new();
         for line in manifest.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
@@ -161,7 +162,7 @@ impl Download {
                 [b"d", path] => entries.push(Entry { path: path.to_vec(), kind: Kind::Dir }),
                 [b"l", target, path] => entries.push(Entry { path: path.to_vec(), kind: Kind::Link(target.to_vec()) }),
                 [b"f", mode, blob, path] => {
-                    let data = c.read_file(&[b"blobs/", blob].concat()).ok()?;
+                    let data = self.cache.get_blob(b"blobs", blob)?;
                     let mode = u32::from_str_radix(core::str::from_utf8(mode).ok()?, 8).ok()?;
                     let data = if binaries.iter().any(|b| b.as_bytes() == path) { aligned_copy(&data) } else { leak(data) };
                     entries.push(Entry { path: path.to_vec(), kind: Kind::File(data, mode) });
@@ -172,7 +173,7 @@ impl Download {
         Some(entries)
     }
 
-    /// Stores what was unpacked: blobs, a manifest, the result record.
+    /// Stores what was unpacked: blobs, a manifest, the record.
     fn store(&self, entries: &[Entry]) -> Result<(), Errno> {
         let mut lines: Vec<Vec<u8>> = Vec::new();
         for e in entries {
@@ -192,9 +193,7 @@ impl Download {
             manifest.push(b'\n');
         }
         let tree = self.cache.put_blob(b"trees", &manifest)?;
-        let dir = self.key_dir();
-        self.cache.client.borrow_mut().mkdir(b"actions", &dir[8..])?;
-        self.cache.put(&dir, b"result", format!("tree {}\n", hex(&tree)).as_bytes())
+        self.cache.put(b"downloads", &self.key(), format!("tree {}\n", hex(&tree)).as_bytes())
     }
 
     /// Gives the programs their binaries and fills the trees.
@@ -229,7 +228,7 @@ impl Download {
         }
     }
 
-    /// Checks and unpacks what the fetcher wrote.
+    /// Checks what the fetcher wrote, stores it as a blob, unpacks it.
     fn unpack_download(&self) -> Vec<Entry> {
         let node = self.root.lookup(b"out/archive").unwrap_or_else(|_| panic!("download: the fetcher wrote no /out/archive"));
         let archive = self.root.contents(node).unwrap_or(b"");
@@ -238,9 +237,29 @@ impl Download {
             panic!("download: {} has SHA-256 {}, not the pinned {}", self.url, hex(&got), hex(&self.sha256));
         }
         crate::klog!("download: {} ({} MB), SHA-256 matches", self.url, archive.len() >> 20);
+        if let Err(e) = self.cache.put(b"blobs", hex(&self.sha256).as_bytes(), archive) {
+            crate::klog!("download: storing the archive failed: errno {}", e.0);
+        }
         let entries = untar(&gunzip_stream(archive), self);
         let _ = self.root.unlink(b"out/archive"); // its memory goes back
         entries
+    }
+
+    /// The archive from the cache's blobs (checked), unpacked.
+    fn unpack_cached_archive(&self) -> Option<Vec<Entry>> {
+        let archive = self.cache.get_blob(b"blobs", hex(&self.sha256).as_bytes())?;
+        crate::klog!("download: {} ({} MB) from the cache, unpacking", self.url, archive.len() >> 20);
+        Some(untar(&gunzip_stream(&archive), self))
+    }
+
+    /// Stores what was unpacked (a failure only costs time next boot),
+    /// gives it out.
+    fn finish(&self, entries: &[Entry]) {
+        if let Err(e) = self.store(entries) {
+            crate::klog!("download: storing in the cache failed: errno {}", e.0);
+        }
+        self.deliver(entries);
+        self.phase.set(Phase::Done);
     }
 }
 
@@ -491,6 +510,10 @@ impl StartSignal for Download {
 }
 
 impl Subsystem for Download {
+    fn keeps_alive(&self) -> bool {
+        self.phase.get() == Phase::WaitNet // the network's answers come by polling
+    }
+
     fn idle(&self) -> bool {
         match self.phase.get() {
             Phase::Lookup => {
@@ -498,6 +521,10 @@ impl Subsystem for Download {
                     crate::klog!("download: {} from the cache", self.url);
                     self.deliver(&entries);
                     self.phase.set(Phase::Done);
+                    return true;
+                }
+                if let Some(entries) = self.unpack_cached_archive() {
+                    self.finish(&entries);
                     return true;
                 }
                 assert!(self.fetcher.get().is_some(), "download: {} isn't in the cache and has no fetcher", self.url);
@@ -521,11 +548,7 @@ impl Subsystem for Download {
                     None => false,
                     Some(0) => {
                         let entries = self.unpack_download();
-                        if let Err(e) = self.store(&entries) {
-                            crate::klog!("download: storing in the cache failed: errno {}", e.0);
-                        }
-                        self.deliver(&entries);
-                        self.phase.set(Phase::Done);
+                        self.finish(&entries);
                         true
                     }
                     Some(code) => panic!("download: the fetcher failed (exit {code}) for {}", self.url),

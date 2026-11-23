@@ -2,23 +2,20 @@
 
 Kernel for `npm --version`: npm 11.20.0, as shipped in the Node.js
 tarball, running on the official Node.js build (v26.13.1, see
-`programs/node`). npm's ~2,000 files come from one embedded tar archive,
-mounted read-only at `/usr/lib/node_modules/npm`
-(`sys::fs::ReadOnly::from_tar`); the root is a writable `Ram` (Node writes
+`programs/node`). Node and npm's ~2,000 files are downloaded by the kernel
+(`programs/node/src/dist.rs`, from nodejs.org the first time, then from
+the cache); npm is mounted read-only at `/usr/lib/node_modules/npm`; the root is a writable `Ram` (Node writes
 its compile cache to `/tmp`) holding glibc's loader and Node's libraries.
 
 `expected.txt` is the output on Linux (7.1, arm64, a Podman VM), with the
-same binary, libraries and archive:
+same binary, libraries and npm, run from a directory holding `node` and
+`npm/` (from the tarball's `bin/node`, `lib/node_modules/npm`) and
+`libatomic.so.1` (`programs/node/bin/lib`):
 
 ```bash
-cd programs/node
-COPYFILE_DISABLE=1 tar --no-xattrs -cf - -C bin node npm.tar -C lib libatomic.so.1 | podman machine ssh 'd=$(mktemp -d) && cd $d && tar -xf - && mkdir npm && tar -xf npm.tar -C npm && HOME=$d LD_LIBRARY_PATH=. ./node --single-threaded npm/bin/npm-cli.js --version'
+COPYFILE_DISABLE=1 tar --no-xattrs -cf - node npm libatomic.so.1 | podman machine ssh 'd=$(mktemp -d) && cd $d && tar -xf - && HOME=$d LD_LIBRARY_PATH=. ./node --single-threaded npm/bin/npm-cli.js --version'
 ```
 
-The binary and the archive aren't committed: `programs/node/user/fetch.sh`
-downloads Node and builds `bin/npm.tar` from it. `bin/node` here links to
-`programs/node/bin/node` (for symbols); the kernel includes Node's files
-by relative path. Without them, `xtask test` skips this program.
 
 ## Shortcuts taken
 

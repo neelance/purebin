@@ -19,11 +19,11 @@ SECTIONS
         __bss_end = .;
     }
 
-    /* 64 KiB boot stack, with an unmapped guard page below it (mmu.rs) */
+    /* 256 KiB boot stack (setup, idle hooks before the first program: as much as the trap stack), with an unmapped guard page below it (mmu.rs) */
     . = ALIGN(4096);
     __boot_stack_guard = .;
     . += 0x1000;
-    . += 0x10000;
+    . += 0x40000;
     __stack_top = .;
 
     /* Physical frames for page tables and the program are allocated from here. */

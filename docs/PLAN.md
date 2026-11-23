@@ -236,7 +236,8 @@ fn setup(k: &mut Kernel) {
   region, `pipe2` and non-blocking pipes for libuv, and new ready-made
   handlers (`gettimeofday`, `clock_getres`, `capget_none`, `sysinfo`,
   `sys::unavailable` for `io_uring_setup`, `prctl` as `sys::ignore`). The
-  binary isn't committed: `programs/node/user/fetch.sh` downloads it.
+  binary isn't committed: the kernel downloads it (`sys::download`,
+  `programs/node/src/dist.rs`; before that, a `fetch.sh` script did).
   Next towards `npm install`: npm's files (`fs::Tar`), symlinks. V8's JIT
   works too, with `--single-threaded`: its background compiler threads
   starve without preemption (measured; `programs/node/NOTES.md`).
@@ -325,6 +326,16 @@ fn setup(k: &mut Kernel) {
   cache. Kernel stacks got guard pages (the download's unpacking overflowed
   the old 64 KiB trap stack and silently wiped the program list); the trap
   stack is 256 KiB.
+- All Node tests use the download (no `fetch.sh`): one shared setup
+  (`programs/node/src/dist.rs`). The archive is a blob too, so other paths
+  from it unpack without fetching; blobs and trees are checked against
+  their names when read. `xtask test` fills each test's fresh cache with
+  the content-addressed part of `target/purebin-cache` (hard links) and
+  takes new content back: from an empty cache the four Node tests take
+  78 s (one download), then the whole suite takes 11 s with `--accel`.
+  The boot stack is 256 KiB as well (a cached archive unpacks before the
+  first program); the host network keeps the kernel up only for forwarded
+  ports and open connections.
 - FP/SIMD in the kernel, on purpose: `simd::with` saves the program's
   registers around kernel code that uses them; SHA-256 uses the CPU's
   instructions through it (assembly; ~140x the software speed, 3.4 GB/s

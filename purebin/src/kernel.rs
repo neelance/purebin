@@ -484,9 +484,19 @@ pub(crate) fn end_current_program(status: u32) {
     for s in subsystems() {
         s.program_exited(p);
     }
+    exit_if_done();
+}
+
+/// Exits the kernel with the last program's status if every program has
+/// exited or waits (and never will start), and no subsystem keeps it up.
+/// Checked when a program exits, and again when no thread can run (a
+/// subsystem may have kept the kernel up just then, e.g. a connection
+/// still closing).
+pub(crate) fn exit_if_done() {
     if programs().all(|p| p.exit_status().is_some() || p.is_waiting()) && !kept_alive() {
-        let status = programs().last().unwrap().exit_status().unwrap();
-        crate::exit(status);
+        if let Some(status) = programs().last().unwrap().exit_status() {
+            crate::exit(status);
+        }
     }
 }
 

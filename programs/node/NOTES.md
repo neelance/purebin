@@ -65,10 +65,15 @@ never-freeing `munmap`: V8 reuses its own pages enough at this size.
 
 ## Where the binaries come from
 
-- `bin/node` and `bin/lib/libatomic.so.1`: `user/fetch.sh` downloads them
-  with pinned SHA-256s (nodejs.org; Fedora 44's
-  `libatomic-16.2.1-3.fc44.aarch64.rpm`, whose signature checked out with
-  `rpm -K` in the VM).
+- Node (`bin/node`, and npm for the other kernels): the kernel downloads
+  `node-v26.13.1-linux-arm64.tar.gz` from nodejs.org, pinned by its
+  SHA-256 (`src/dist.rs`, shared by all Node kernels; `sys::download`),
+  the first time; after that it comes from the cache. Not on disk, so
+  kernel reports have no symbols for Node's addresses.
+- `bin/lib/libatomic.so.1`: from Fedora 44's
+  `libatomic-16.2.1-3.fc44.aarch64.rpm` (SHA-256 `e75d85f5…002d`, from
+  dl.fedoraproject.org; its signature checked out with `rpm -K` in the
+  VM), `usr/lib64/libatomic.so.1.2.0`.
 - `bin/lib/libstdc++.so.6` (SHA-256 `567b8f4d…e5b5`) and
   `bin/lib/libgcc_s.so.1` (`02f0e27d…1b48`): copied from the Podman VM
   (`libstdc++-16.2.1-2.fc44`, `libgcc-16.2.1-2.fc44`).

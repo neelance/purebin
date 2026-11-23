@@ -20,7 +20,15 @@
 //!   with target, one line per path, sorted; no times);
 //! - `actions/<sha256 of identity and action name>/<sha256>`: one record
 //!   per stored run: its output tree and its read set ([`Reads`]: paths,
-//!   kinds, sizes, content hashes, misses).
+//!   kinds, sizes, content hashes, misses);
+//! - `downloads/<sha256 of archive hash and wanted paths>`: what a
+//!   [download](crate::sys::download) unpacked (`tree <sha256>`).
+//!
+//! Blobs and trees are checked when read: one whose content doesn't hash
+//! to its name counts as missing. `blobs`, `trees` and `downloads` don't
+//! depend on the kernel, so `xtask test` fills each test's fresh cache
+//! with them from `target/purebin-cache` (hard links) and takes new ones
+//! back; `actions` stays fresh per test.
 //!
 //! A cached action ([`Cache::action`]) holds its program at boot. Whenever
 //! it has to decide (at boot, and whenever what the program read changed),
@@ -113,7 +121,7 @@ pub fn open(rec: &'static HostCache) -> &'static Cache {
     let mut client = Client::connect(TAG).expect("the action cache isn't shared (run the kernel with xtask)");
     let mut identity = client.read_file(&[b"kernels/", rec.key()].concat()).expect("cache: no kernel identity from xtask");
     identity.retain(|b| b.is_ascii_hexdigit());
-    for dir in [&b"blobs"[..], b"trees", b"actions"] {
+    for dir in [&b"blobs"[..], b"trees", b"actions", b"downloads"] {
         client.mkdir(b"", dir).expect("cache: can't make its directories");
     }
     Box::leak(Box::new(Cache { client: RefCell::new(client), identity, temp: Cell::new(0) }))
@@ -168,6 +176,17 @@ impl Cache {
         Ok(hash)
     }
 
+    /// The blob `hash` (hex) in `dir` (`blobs` or `trees`), if it's there
+    /// and its content hashes to its name.
+    pub(crate) fn get_blob(&self, dir: &[u8], hash: &[u8]) -> Option<Vec<u8>> {
+        let data = self.client.borrow_mut().read_file(&[dir, b"/", hash].concat()).ok()?;
+        if hex(&sha256(&data)).as_bytes() != hash {
+            crate::klog!("cache: {}/{} is damaged, ignored", String::from_utf8_lossy(dir), String::from_utf8_lossy(hash));
+            return None;
+        }
+        Some(data)
+    }
+
     /// Stores the tree in `fs` (its files as blobs, the manifest in
     /// `trees`); the manifest's hash.
     fn put_tree(&self, fs: &'static dyn FileSystem) -> Result<[u8; 32], crate::Errno> {
@@ -213,8 +232,7 @@ impl Cache {
 
     /// The tree with manifest hash `hash` (hex), copied into a new `Ram`.
     fn get_tree(&self, hash: &[u8]) -> Option<&'static Ram> {
-        let mut c = self.client.borrow_mut();
-        let manifest = c.read_file(&[b"trees/", hash].concat()).ok()?;
+        let manifest = self.get_blob(b"trees", hash)?;
         let ram = Ram::new();
         let leak = |b: &[u8]| -> &'static str { Box::leak(String::from_utf8_lossy(b).into_owned().into_boxed_str()) };
         for line in manifest.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
@@ -227,7 +245,7 @@ impl Cache {
                     ram.symlink(leak(&[b"/", path].concat()), leak(target));
                 }
                 [b"f", _mode, blob, path] => {
-                    let data = c.read_file(&[b"blobs/", blob].concat()).ok()?;
+                    let data = self.get_blob(b"blobs", blob)?;
                     ram.file(leak(&[b"/", path].concat()), Box::leak(data.into_boxed_slice()));
                 }
                 _ => return None,
