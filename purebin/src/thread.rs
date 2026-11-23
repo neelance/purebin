@@ -74,14 +74,7 @@ enum State {
     Blocked,
 }
 
-/// FP/SIMD registers: q0..q31, FPCR, FPSR.
-#[repr(C, align(16))]
-#[derive(Clone, Copy)]
-struct FpState {
-    q: [u128; 32],
-    fpcr: u64,
-    fpsr: u64,
-}
+use crate::simd::FpState;
 
 #[derive(Clone, Copy)]
 struct Thread {
@@ -105,7 +98,7 @@ const EMPTY: Thread = Thread {
     program: 0,
     state: State::Free,
     frame: TrapFrame { x: [0; 31], sp: 0, pc: 0, pstate: 0 },
-    fp: FpState { q: [0; 32], fpcr: 0, fpsr: 0 },
+    fp: FpState::ZERO,
     tpidr: 0,
     clear_child_tid: 0,
     wait: None,
@@ -225,7 +218,7 @@ pub fn spawn(frame: TrapFrame, tls: Option<u64>, clear_child_tid: u64) -> Option
     s.program = program;
     s.state = State::Runnable;
     s.frame = frame;
-    unsafe { __purebin_fp_save(&mut s.fp) };
+    crate::simd::save_program(&mut s.fp); // the creating thread's
     s.tpidr = tls.unwrap_or_else(read_tpidr);
     s.clear_child_tid = clear_child_tid;
     Some(tid)
@@ -411,7 +404,7 @@ pub(crate) fn schedule_if_needed(frame: &mut TrapFrame) {
     if t.slots[cur].state != State::Free {
         let s = &mut t.slots[cur];
         s.frame = *frame;
-        unsafe { __purebin_fp_save(&mut s.fp) };
+        crate::simd::save_program(&mut s.fp);
         s.tpidr = read_tpidr();
     }
     let next = pick(cur);
@@ -422,7 +415,7 @@ pub(crate) fn schedule_if_needed(frame: &mut TrapFrame) {
         }
         let s = &t.slots[next];
         *frame = s.frame;
-        unsafe { __purebin_fp_load(&s.fp) };
+        crate::simd::load_program(&s.fp);
         write_tpidr(s.tpidr);
     } else {
         // Same thread continues; its frame may have been changed by resume().
@@ -505,10 +498,6 @@ fn write_tpidr(v: u64) {
     unsafe { asm!("msr tpidr_el0, {}", in(reg) v, options(nomem, nostack)) };
 }
 
-unsafe extern "C" {
-    fn __purebin_fp_save(fp: *mut FpState);
-    fn __purebin_fp_load(fp: *const FpState);
-}
 
 // The kernel is built soft-float and never touches FP/SIMD registers, so
 // while a trap is handled they still hold the program's values. Only thread

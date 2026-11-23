@@ -46,7 +46,7 @@ use crate::p9::Client;
 use crate::sys::dashboard::Rule;
 use crate::sys::fd::{S_IFDIR, S_IFLNK};
 use crate::sys::fs::{Access, FileSystem, Output, Ram, Reads};
-use sha2::{Digest, Sha256};
+use crate::hash::sha256;
 
 /// The kernel uses the cache, declared by [`host_cache!`](crate::host_cache):
 /// the record xtask finds in the kernel image. The key (from the
@@ -129,7 +129,7 @@ impl Cache {
     /// publishes. Replaces a [`rerun::when_changed`](crate::sys::rerun::when_changed)
     /// rule for the program: it also runs it again when its reads change.
     pub fn action(&'static self, name: &'static str, program: &'static Program, reads: &[&'static Reads], output: &'static Output) -> &'static Cached {
-        let dir = format!("actions/{}", hex(&Sha256::digest([&self.identity[..], b"\0", name.as_bytes()].concat())));
+        let dir = format!("actions/{}", hex(&sha256(&[&self.identity[..], b"\0", name.as_bytes()].concat())));
         self.client.borrow_mut().mkdir(b"actions", &dir.as_bytes()[8..]).expect("cache: can't make an action directory");
         let action: &'static Cached = Box::leak(Box::new(Cached {
             cache: self,
@@ -163,7 +163,7 @@ impl Cache {
 
     /// Stores `data` as a blob in `dir` (`blobs` or `trees`); its hash.
     fn put_blob(&self, dir: &[u8], data: &[u8]) -> Result<[u8; 32], crate::Errno> {
-        let hash: [u8; 32] = Sha256::digest(data).into();
+        let hash = sha256(data);
         self.put(dir, hex(&hash).as_bytes(), data)?;
         Ok(hash)
     }
@@ -297,7 +297,7 @@ impl Cached {
             record.extend_from_slice(format!("reads {i} {}\n", e.len()).as_bytes());
             record.extend_from_slice(&e);
         }
-        let hash: [u8; 32] = Sha256::digest(&record).into();
+        let hash = sha256(&record);
         self.cache.put(&self.dir, hex(&hash).as_bytes(), &record)
     }
 }

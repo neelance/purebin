@@ -36,7 +36,7 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 
 use super::{Access, FileSystem};
-use sha2::{Digest, Sha256};
+use crate::hash::{Sha256, sha256};
 use crate::sys::fd::{OpenFile, S_IFDIR, S_IFLNK, Stat};
 use crate::syscall::Errno;
 
@@ -276,7 +276,7 @@ fn contents_hash(file: &dyn OpenFile) -> [u8; 32] {
         h.update(&buf[..n]);
         off += n;
     }
-    h.finalize().into()
+    h.finish()
 }
 
 /// The hash of a directory's names, sorted (each followed by a NUL).
@@ -288,7 +288,7 @@ fn listing_hash(fs: &dyn FileSystem, node: usize) -> [u8; 32] {
         all.extend_from_slice(&n);
         all.push(0);
     }
-    Sha256::digest(&all).into()
+    sha256(&all)
 }
 
 fn hex(h: &[u8; 32]) -> alloc::string::String {

@@ -32,6 +32,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let release = args.iter().any(|a| a == "--release");
     ACCEL.store(args.iter().any(|a| a == "--accel"), std::sync::atomic::Ordering::Relaxed);
+    FP_SAVE_ALWAYS.store(args.iter().any(|a| a == "--fp-save-always"), std::sync::atomic::Ordering::Relaxed);
     let rest: Vec<&str> = args.iter().map(String::as_str).filter(|a| !a.starts_with("--")).collect();
     match rest.as_slice() {
         ["new", name, binary] => new(name, Path::new(binary)),
@@ -44,9 +45,9 @@ fn main() -> ExitCode {
         _ => {
             eprintln!(
                 "usage: cargo xtask new <program> <linux-binary>\n       \
-                 cargo xtask run <program> [--release] [--accel]\n       \
-                 cargo xtask trace <program> [--release] [--accel] [--only=futex,clone,...]\n       \
-                 cargo xtask test [program...] [--release] [--accel]"
+                 cargo xtask run <program> [--release] [--accel] [--fp-save-always]\n       \
+                 cargo xtask trace <program> [--release] [--accel] [--fp-save-always] [--only=futex,clone,...]\n       \
+                 cargo xtask test [program...] [--release] [--accel] [--fp-save-always]"
             );
             ExitCode::from(2)
         }
@@ -64,8 +65,15 @@ fn build(name: &str, release: bool, trace: bool) -> Result<PathBuf, String> {
     if release {
         cmd.arg("--release");
     }
+    let mut features = Vec::new();
     if trace {
-        cmd.args(["--features", "purebin/trace"]);
+        features.push("purebin/trace");
+    }
+    if FP_SAVE_ALWAYS.load(std::sync::atomic::Ordering::Relaxed) {
+        features.push("purebin/fp_every_trap");
+    }
+    if !features.is_empty() {
+        cmd.args(["--features", &features.join(",")]);
     }
     let ok = cmd.status().map_err(|e| e.to_string())?.success();
     if !ok {
@@ -77,6 +85,11 @@ fn build(name: &str, release: bool, trace: bool) -> Result<PathBuf, String> {
 
 /// Set by `--accel`: use the host hypervisor instead of CPU emulation.
 static ACCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Set by `--fp-save-always`: build the kernel to save the programs' FP/SIMD
+/// registers on every trap (`purebin::simd`), a diagnostic: if a crash goes
+/// away with it, kernel code clobbering them is the suspect.
+static FP_SAVE_ALWAYS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// QEMU command: first UART on stdout (program output), second UART on stderr
 /// (kernel log, program stderr, file announcements, and the exit marker).
@@ -580,8 +593,9 @@ fn test_one(name: &str, release: bool) -> Result<(), String> {
 }
 
 /// Kernel functions allowed to use FP/SIMD registers: the thread switch
-/// saves and restores them (`purebin/src/thread.rs`).
-const FP_ALLOWED: &[&str] = &["__purebin_fp_save", "__purebin_fp_load"];
+/// saves and restores them (`purebin/src/thread.rs`), and SHA-256 with the
+/// CPU's instructions, always called inside `simd::with` (`hash.rs`).
+const FP_ALLOWED: &[&str] = &["__purebin_fp_save", "__purebin_fp_load", "__purebin_sha256_blocks"];
 
 /// The kernel must not touch FP/SIMD registers: traps don't save them, so
 /// kernel code using them would corrupt the program's (see CLAUDE.md,

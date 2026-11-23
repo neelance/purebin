@@ -313,6 +313,14 @@ fn setup(k: &mut Kernel) {
   In the dev-server scenario a second boot of the same kernel doesn't run
   `npm ci` at all; the test (with an empty cache) hits within one boot.
   Any program may now wait at boot (`start_after`), the first too.
+- FP/SIMD in the kernel, on purpose: `simd::with` saves the program's
+  registers around kernel code that uses them; SHA-256 uses the CPU's
+  instructions through it (assembly; ~140x the software speed, 3.4 GB/s
+  with `--accel`), checked against `sha2` in debug builds.
+  `--fp-save-always` builds kernels that save them on every trap instead,
+  as a diagnostic. (A feasibility check showed rustls with the pure-Rust
+  RustCrypto provider runs in the kernel; the plan is to run TLS/HTTP as
+  a restricted program instead, see the download design.)
 - Harness API: `syscalls!(p, { READ => fds.read(), ... })` registers
   several syscalls (sugar over `p.syscall`); registering one twice panics
   at boot (it found three duplicates in `programs/mounts`);

@@ -65,12 +65,25 @@ __purebin_trap_entry:
     str     x10, [sp, #248]
     str     x11, [sp, #256]
     str     x12, [sp, #264]
+.if {every_trap}
+    // fp_every_trap: the program's FP/SIMD registers too (simd.rs).
+    mov     x20, x0
+    adrp    x0, {trap_fp}
+    add     x0, x0, :lo12:{trap_fp}
+    bl      __purebin_fp_save
+    mov     x0, x20
+.endif
     mov     x1, sp
     bl      __purebin_trap
 
 // Expects sp to point at a TrapFrame; restores it and returns from the exception.
 .global __purebin_restore
 __purebin_restore:
+.if {every_trap}
+    adrp    x0, {trap_fp}
+    add     x0, x0, :lo12:{trap_fp}
+    bl      __purebin_fp_load
+.endif
     ldr     x10, [sp, #248]
     ldr     x11, [sp, #256]
     ldr     x12, [sp, #264]
@@ -95,7 +108,9 @@ __purebin_restore:
     ldp     x0, x1, [sp, #0]
     add     sp, sp, #272
     eret
-"#
+"#,
+    every_trap = const crate::simd::EVERY_TRAP as u8,
+    trap_fp = sym crate::simd::__purebin_trap_fp,
 );
 
 /// Kernel stack used while the program runs (every trap starts here).

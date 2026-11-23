@@ -13,3 +13,6 @@ virtio-drivers = { version = "0.13.0", default-features = false, features = ["al
 [features]
 # Log every syscall with its arguments and result (`cargo xtask trace`).
 trace = []
+# Save the programs' FP/SIMD registers on every trap (`xtask --fp-save-always`):
+# a diagnostic for crashes that might come from kernel code clobbering them.
+fp_every_trap = []

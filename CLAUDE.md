@@ -27,6 +27,8 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
   the host, virtio-net + smoltcp, declared with `host_port!`); `dashboard`
   (a web page served by the kernel: re-runs, outputs, live files;
   `dashboard.html` is its whole frontend); `console` for fd 1/2 without a table), nr (syscall numbers),
+  hash (SHA-256: the CPU's instructions, else the `sha2` crate), simd
+  (`simd::with`: kernel code using FP/SIMD registers),
   virtio (glue for the `virtio-drivers` crate: DMA, finding devices), p9 (the
   9P2000.L client under `fs/host.rs` and the cache).
 - `programs/<name>/` — one kernel crate per program (scaffold with `xtask new`):
@@ -52,7 +54,9 @@ aarch64-unknown-linux-musl (Rust test programs). rustup is keg-only: prefix with
   (`run`, `trace` and `test` add `<function+off>` to `pc`/`lr` addresses in kernel reports)
 - `cargo xtask test [program...]` — build, boot, compare stdout/exit code with expectations
 - `--accel` (run/trace/test): use the Mac's hypervisor (HVF) instead of CPU emulation
-  (see `docs/HW_ACCEL.md`). `programs/bench*` have no expected.txt: benchmarks, not tests.
+  (see `docs/HW_ACCEL.md`).
+- `--fp-save-always` (run/trace/test): a diagnostic build that saves the programs'
+  FP/SIMD registers on every trap (see Gotchas). `programs/bench*` have no expected.txt: benchmarks, not tests.
 
 Program crates build only for `aarch64-unknown-none-softfloat`; plain `cargo build` at the
 root builds just `xtask`.
@@ -91,12 +95,18 @@ root builds just `xtask`.
 
 ## Gotchas
 
-- The kernel builds for the soft-float target so it never touches FP/SIMD
-  registers; that's why traps don't save them. Keep it that way.
-  `cargo xtask test` scans every kernel for FP/SIMD instructions. A kernel
-  dependency that picks a SIMD backend at runtime must be forced onto its
-  software one in `.cargo/config.toml` (as `sha2` is). Thread
-  switches save/restore them in assembly (`thread.rs`).
+- The kernel builds for the soft-float target so the compiler never
+  touches FP/SIMD registers; that's why traps don't save them. Kernel
+  code that uses them on purpose runs inside `simd::with` (saves the
+  program's registers around it): today only SHA-256 with the CPU's
+  instructions (`hash.rs`, in assembly: Rust can't enable vector features
+  on this target). `cargo xtask test` scans every kernel for FP/SIMD
+  instructions outside the allowed functions (`FP_ALLOWED` in xtask). A
+  dependency that would pick a SIMD backend must be forced onto its
+  software one in `.cargo/config.toml`. `--fp-save-always` (run, trace,
+  test) builds kernels that save them on every trap instead: if a crash
+  goes away with it, suspect a clobbered register. Thread switches
+  save/restore them (`simd::save_program`/`load_program`).
 - A program's state (`Program::state()`, `ctx.process()`) is a guard
   that panics if taken twice at once (two `&mut` would be undefined
   behavior): keep it in a short scope, never across calls back into the
