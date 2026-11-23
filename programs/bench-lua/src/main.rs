@@ -18,20 +18,22 @@ fn setup(k: &mut Kernel) {
     let files = sys::fs::Files::new(fds, root);
     root.file("/bench.lua", include_bytes!("../files/bench.lua"));
 
-    p.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
-    p.syscall(nr::SCHED_GETAFFINITY, sys::process::sched_getaffinity_one_cpu);
-    p.syscall(nr::CLOCK_GETTIME, sys::time::clock_gettime);
-    p.syscall(nr::MMAP, sys::mem::mmap);
-    p.syscall(nr::MUNMAP, sys::ignore);
-    p.syscall(nr::MREMAP, sys::mem::mremap_copy);
-    p.syscall(nr::OPENAT, files.openat());
-    p.syscall(nr::READ, fds.read());
-    p.syscall(nr::READV, fds.readv());
-    p.syscall(nr::LSEEK, fds.lseek());
-    p.syscall(nr::CLOSE, fds.close());
-    p.syscall(nr::RT_SIGACTION, sys::signal::rt_sigaction_ignore);
-    p.syscall(nr::RT_SIGPROCMASK, sys::signal::rt_sigprocmask_ignore);
-    p.syscall(nr::IOCTL, sys::console::ioctl_not_a_tty);
-    p.syscall(nr::WRITEV, fds.writev());
-    p.syscall(nr::EXIT_GROUP, sys::process::exit);
+    purebin::syscalls!(p, {
+        SET_TID_ADDRESS   => sys::process::set_tid_address,
+        SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
+        CLOCK_GETTIME     => sys::time::clock_gettime,
+        MMAP              => sys::mem::mmap,
+        MUNMAP            => sys::ignore,
+        MREMAP            => sys::mem::mremap_copy,
+        OPENAT            => files.openat(),
+        READ              => fds.read(),
+        READV             => fds.readv(),
+        LSEEK             => fds.lseek(),
+        CLOSE             => fds.close(),
+        RT_SIGACTION      => sys::signal::rt_sigaction_ignore,
+        RT_SIGPROCMASK    => sys::signal::rt_sigprocmask_ignore,
+        IOCTL             => sys::console::ioctl_not_a_tty,
+        WRITEV            => fds.writev(),
+        EXIT_GROUP        => sys::process::exit,
+    });
 }

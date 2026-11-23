@@ -8,8 +8,10 @@
 //!
 //! fn setup(k: &mut Kernel) {
 //!     let p = k.program(include_bytes!("../bin/hello"), &["hello"]);
-//!     p.syscall(nr::WRITE, sys::console::write);
-//!     p.syscall(nr::EXIT_GROUP, sys::process::exit);
+//!     purebin::syscalls!(p, {
+//!         WRITE      => sys::console::write,
+//!         EXIT_GROUP => sys::process::exit,
+//!     });
 //! }
 //! ```
 //!

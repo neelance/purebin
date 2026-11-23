@@ -62,89 +62,91 @@ fn setup(k: &mut Kernel) {
     let pipes = sys::pipe::Pipes::new(fds);
 
     // The dynamic loader: open, read and map each library.
-    p.syscall(nr::BRK, sys::mem::brk);
-    p.syscall(nr::MMAP, fds.mmap()); // anonymous memory and file mappings
-    p.syscall(nr::OPENAT, files.openat());
-    p.syscall(nr::READ, fds.read());
-    p.syscall(nr::FSTAT, fds.fstat());
-    p.syscall(nr::CLOSE, fds.close());
-    p.syscall(nr::FACCESSAT, files.faccessat());
-    // Shortcut: all pages stay accessible (shared ones are copied on write).
-    p.syscall(nr::MPROTECT, sys::ignore);
-    // Shortcut: memory is never freed.
-    p.syscall(nr::MUNMAP, sys::ignore);
-    // Shortcut: guard pages (MADV_GUARD_INSTALL) and other hints change nothing here.
-    p.syscall(nr::MADVISE, sys::ignore);
+    purebin::syscalls!(p, {
+        BRK               => sys::mem::brk,
+        MMAP              => fds.mmap(), // anonymous memory and file mappings
+        OPENAT            => files.openat(),
+        READ              => fds.read(),
+        FSTAT             => fds.fstat(),
+        CLOSE             => fds.close(),
+        FACCESSAT         => files.faccessat(),
+        // Shortcut: all pages stay accessible (shared ones are copied on write).
+        MPROTECT          => sys::ignore,
+        // Shortcut: memory is never freed.
+        MUNMAP            => sys::ignore,
+        // Shortcut: guard pages (MADV_GUARD_INSTALL) and other hints change nothing here.
+        MADVISE           => sys::ignore,
 
-    // glibc's startup and threads (V8's platform workers, libuv's pool).
-    p.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
-    p.syscall(nr::SET_ROBUST_LIST, sys::thread::set_robust_list);
-    p.syscall(nr::RSEQ, sys::thread::rseq_unavailable);
-    p.syscall(nr::PRLIMIT64, sys::process::prlimit64);
-    p.syscall(nr::GETRANDOM, sys::random::getrandom_deterministic);
-    p.syscall(nr::CLONE3, sys::thread::clone3);
-    p.syscall(nr::FUTEX, sys::thread::futex);
-    p.syscall(nr::EXIT, sys::thread::exit_thread);
-    p.syscall(nr::GETTID, sys::thread::gettid);
-    p.syscall(nr::GETPID, sys::process::getpid);
-    // Shortcut: thread names (pthread_setname_np) aren't kept.
-    p.syscall(nr::PRCTL, sys::ignore);
-    p.syscall(nr::RT_SIGACTION, sys::signal::rt_sigaction_ignore);
-    p.syscall(nr::RT_SIGPROCMASK, sys::signal::rt_sigprocmask_ignore);
+        // glibc's startup and threads (V8's platform workers, libuv's pool).
+        SET_TID_ADDRESS   => sys::process::set_tid_address,
+        SET_ROBUST_LIST   => sys::thread::set_robust_list,
+        RSEQ              => sys::thread::rseq_unavailable,
+        PRLIMIT64         => sys::process::prlimit64,
+        GETRANDOM         => sys::random::getrandom_deterministic,
+        CLONE3            => sys::thread::clone3,
+        FUTEX             => sys::thread::futex,
+        EXIT              => sys::thread::exit_thread,
+        GETTID            => sys::thread::gettid,
+        GETPID            => sys::process::getpid,
+        // Shortcut: thread names (pthread_setname_np) aren't kept.
+        PRCTL             => sys::ignore,
+        RT_SIGACTION      => sys::signal::rt_sigaction_ignore,
+        RT_SIGPROCMASK    => sys::signal::rt_sigprocmask_ignore,
 
-    // Clocks (libuv's hrtime, Date).
-    p.syscall(nr::CLOCK_GETTIME, sys::time::clock_gettime);
-    p.syscall(nr::CLOCK_GETRES, sys::time::clock_getres);
-    p.syscall(nr::GETTIMEOFDAY, sys::time::gettimeofday);
+        // Clocks (libuv's hrtime, Date).
+        CLOCK_GETTIME     => sys::time::clock_gettime,
+        CLOCK_GETRES      => sys::time::clock_getres,
+        GETTIMEOFDAY      => sys::time::gettimeofday,
 
-    // Who am I: environment variables are trusted only without privileges
-    // (no capabilities, real = effective ids); Node's path and directory.
-    p.syscall(nr::CAPGET, sys::process::capget_none);
-    p.syscall(nr::GETUID, sys::process::getuid_root);
-    p.syscall(nr::GETEUID, sys::process::getuid_root);
-    p.syscall(nr::GETGID, sys::process::getuid_root);
-    p.syscall(nr::GETEGID, sys::process::getuid_root);
-    p.syscall(nr::READLINKAT, files.readlinkat());
-    p.syscall(nr::GETCWD, sys::fs::getcwd);
-    p.syscall(nr::UNAME, sys::process::uname);
-    p.syscall(nr::SYSINFO, sys::process::sysinfo);
+        // Who am I: environment variables are trusted only without privileges
+        // (no capabilities, real = effective ids); Node's path and directory.
+        CAPGET            => sys::process::capget_none,
+        GETUID            => sys::process::getuid_root,
+        GETEUID           => sys::process::getuid_root,
+        GETGID            => sys::process::getuid_root,
+        GETEGID           => sys::process::getuid_root,
+        READLINKAT        => files.readlinkat(),
+        GETCWD            => sys::fs::getcwd,
+        UNAME             => sys::process::uname,
+        SYSINFO           => sys::process::sysinfo,
 
-    // libuv's event loop: epoll, an eventfd and pipes for wake-ups;
-    // without io_uring it uses epoll and its thread pool.
-    p.syscall(nr::EPOLL_CREATE1, poll.epoll_create1());
-    p.syscall(nr::EPOLL_CTL, poll.epoll_ctl());
-    p.syscall(nr::EPOLL_PWAIT, poll.epoll_pwait());
-    p.syscall(nr::EVENTFD2, poll.eventfd2());
-    p.syscall(nr::PIPE2, pipes.pipe2());
-    p.syscall(nr::IO_URING_SETUP, sys::unavailable);
+        // libuv's event loop: epoll, an eventfd and pipes for wake-ups;
+        // without io_uring it uses epoll and its thread pool.
+        EPOLL_CREATE1     => poll.epoll_create1(),
+        EPOLL_CTL         => poll.epoll_ctl(),
+        EPOLL_PWAIT       => poll.epoll_pwait(),
+        EVENTFD2          => poll.eventfd2(),
+        PIPE2             => pipes.pipe2(),
+        IO_URING_SETUP    => sys::unavailable,
 
-    // Output: stdio checks (not a terminal, so stdout is written synchronously).
-    p.syscall(nr::FCNTL, fds.fcntl());
-    p.syscall(nr::IOCTL, sys::console::ioctl_not_a_tty);
-    p.syscall(nr::WRITE, fds.write());
+        // Output: stdio checks (not a terminal, so stdout is written synchronously).
+        FCNTL             => fds.fcntl(),
+        IOCTL             => sys::console::ioctl_not_a_tty,
+        WRITE             => fds.write(),
 
-    // npm itself: module resolution (statx on many candidate paths), Node's
-    // compile cache in /tmp (written with pwritev, then renamed into place),
-    // process.ppid, and os.networkInterfaces() (no networking here).
-    p.syscall(nr::STATX, files.statx());
-    p.syscall(nr::MKDIRAT, files.mkdirat());
-    p.syscall(nr::PWRITEV, fds.pwritev());
-    p.syscall(nr::RENAMEAT, files.renameat());
-    p.syscall(nr::GETPPID, sys::process::getppid);
-    p.syscall(nr::SOCKET, sys::no_sockets);
+        // npm itself: module resolution (statx on many candidate paths), Node's
+        // compile cache in /tmp (written with pwritev, then renamed into place),
+        // process.ppid, and os.networkInterfaces() (no networking here).
+        STATX             => files.statx(),
+        MKDIRAT           => files.mkdirat(),
+        PWRITEV           => fds.pwritev(),
+        RENAMEAT          => files.renameat(),
+        GETPPID           => sys::process::getppid,
+        SOCKET            => sys::no_sockets,
 
-    // npm install: reading the cache (pread64, listing directories),
-    // extracting the packages into /proj/node_modules, linking
-    // .bin/semver and marking it executable, timing and resource reports.
-    p.syscall(nr::GETDENTS64, fds.getdents64());
-    p.syscall(nr::PREAD64, fds.pread64());
-    p.syscall(nr::NEWFSTATAT, files.newfstatat());
-    p.syscall(nr::SYMLINKAT, files.symlinkat());
-    // Shortcut: modes aren't kept (npm marks bin scripts executable).
-    p.syscall(nr::FCHMODAT, files.fchownat_fchmodat_ignore());
-    p.syscall(nr::UMASK, sys::process::umask);
-    p.syscall(nr::GETRUSAGE, sys::process::getrusage);
-    p.syscall(nr::SCHED_GETAFFINITY, sys::process::sched_getaffinity_one_cpu);
+        // npm install: reading the cache (pread64, listing directories),
+        // extracting the packages into /proj/node_modules, linking
+        // .bin/semver and marking it executable, timing and resource reports.
+        GETDENTS64        => fds.getdents64(),
+        PREAD64           => fds.pread64(),
+        NEWFSTATAT        => files.newfstatat(),
+        SYMLINKAT         => files.symlinkat(),
+        // Shortcut: modes aren't kept (npm marks bin scripts executable).
+        FCHMODAT          => files.fchownat_fchmodat_ignore(),
+        UMASK             => sys::process::umask,
+        GETRUSAGE         => sys::process::getrusage,
+        SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
 
-    p.syscall(nr::EXIT_GROUP, sys::process::exit);
+        EXIT_GROUP        => sys::process::exit,
+    });
 }

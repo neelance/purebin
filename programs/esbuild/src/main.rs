@@ -44,51 +44,53 @@ fn setup(k: &mut Kernel) {
 
     // Go runtime startup: CPU count (GOMAXPROCS = 1), std fd checks
     // (F_GETFL), rlimit for os.
-    p.syscall(nr::SCHED_GETAFFINITY, sys::process::sched_getaffinity_one_cpu);
-    p.syscall(nr::FCNTL, fds.fcntl());
-    p.syscall(nr::PRLIMIT64, sys::process::prlimit64);
-    // Memory: demand-zero mmap. Shortcut: memory is never freed (Go unmaps
-    // after failed address hints; madvise only returns memory to the OS).
-    p.syscall(nr::MMAP, sys::mem::mmap);
-    p.syscall(nr::MUNMAP, sys::ignore);
-    p.syscall(nr::MADVISE, sys::ignore);
-    // Signals: Go installs handlers for every signal; none is ever delivered.
-    p.syscall(nr::RT_SIGACTION, sys::signal::rt_sigaction_ignore);
-    p.syscall(nr::RT_SIGPROCMASK, sys::signal::rt_sigprocmask_ignore);
-    p.syscall(nr::SIGALTSTACK, sys::signal::sigaltstack_ignore);
+    purebin::syscalls!(p, {
+        SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
+        FCNTL             => fds.fcntl(),
+        PRLIMIT64         => sys::process::prlimit64,
+        // Memory: demand-zero mmap. Shortcut: memory is never freed (Go unmaps
+        // after failed address hints; madvise only returns memory to the OS).
+        MMAP              => sys::mem::mmap,
+        MUNMAP            => sys::ignore,
+        MADVISE           => sys::ignore,
+        // Signals: Go installs handlers for every signal; none is ever delivered.
+        RT_SIGACTION      => sys::signal::rt_sigaction_ignore,
+        RT_SIGPROCMASK    => sys::signal::rt_sigprocmask_ignore,
+        SIGALTSTACK       => sys::signal::sigaltstack_ignore,
 
-    // Threads (sysmon and spare Ms), futexes, the network poller (Go
-    // registers every opened fd with epoll; files and directories get EPERM,
-    // as on Linux).
-    p.syscall(nr::CLONE, sys::thread::clone);
-    p.syscall(nr::GETTID, sys::thread::gettid);
-    p.syscall(nr::FUTEX, sys::thread::futex);
-    p.syscall(nr::NANOSLEEP, sys::thread::nanosleep);
-    p.syscall(nr::CLOCK_GETTIME, sys::time::clock_gettime);
-    // Not called in a normal run; Go uses them under contention / to preempt.
-    p.syscall(nr::SCHED_YIELD, sys::thread::sched_yield);
-    p.syscall(nr::TGKILL, sys::thread::tgkill_drop_sigurg);
-    p.syscall(nr::GETPID, sys::process::getpid);
-    p.syscall(nr::EXIT, sys::thread::exit_thread);
-    p.syscall(nr::EPOLL_CREATE1, poll.epoll_create1());
-    p.syscall(nr::EVENTFD2, poll.eventfd2());
-    p.syscall(nr::EPOLL_CTL, poll.epoll_ctl());
-    p.syscall(nr::EPOLL_PWAIT, poll.epoll_pwait());
+        // Threads (sysmon and spare Ms), futexes, the network poller (Go
+        // registers every opened fd with epoll; files and directories get EPERM,
+        // as on Linux).
+        CLONE             => sys::thread::clone,
+        GETTID            => sys::thread::gettid,
+        FUTEX             => sys::thread::futex,
+        NANOSLEEP         => sys::thread::nanosleep,
+        CLOCK_GETTIME     => sys::time::clock_gettime,
+        // Not called in a normal run; Go uses them under contention / to preempt.
+        SCHED_YIELD       => sys::thread::sched_yield,
+        TGKILL            => sys::thread::tgkill_drop_sigurg,
+        GETPID            => sys::process::getpid,
+        EXIT              => sys::thread::exit_thread,
+        EPOLL_CREATE1     => poll.epoll_create1(),
+        EVENTFD2          => poll.eventfd2(),
+        EPOLL_CTL         => poll.epoll_ctl(),
+        EPOLL_PWAIT       => poll.epoll_pwait(),
 
-    // Files and directories. esbuild resolves imports by listing directories
-    // (os.Open + getdents64) and lstat-ing entries, reads files with
-    // os.ReadFile, and writes out/ with os.MkdirAll + os.WriteFile.
-    p.syscall(nr::OPENAT, files.openat());
-    p.syscall(nr::READ, fds.read());
-    p.syscall(nr::WRITE, fds.write());
-    p.syscall(nr::CLOSE, fds.close());
-    p.syscall(nr::FSTAT, fds.fstat());
-    p.syscall(nr::NEWFSTATAT, files.newfstatat());
-    p.syscall(nr::GETCWD, sys::fs::getcwd); // "/": relative paths start there
-    p.syscall(nr::GETDENTS64, fds.getdents64());
-    p.syscall(nr::MKDIRAT, files.mkdirat());
+        // Files and directories. esbuild resolves imports by listing directories
+        // (os.Open + getdents64) and lstat-ing entries, reads files with
+        // os.ReadFile, and writes out/ with os.MkdirAll + os.WriteFile.
+        OPENAT            => files.openat(),
+        READ              => fds.read(),
+        WRITE             => fds.write(),
+        CLOSE             => fds.close(),
+        FSTAT             => fds.fstat(),
+        NEWFSTATAT        => files.newfstatat(),
+        GETCWD            => sys::fs::getcwd, // "/": relative paths start there
+        GETDENTS64        => fds.getdents64(),
+        MKDIRAT           => files.mkdirat(),
 
-    // esbuild checks whether stdin/stderr are terminals (colors, stdin input).
-    p.syscall(nr::IOCTL, sys::console::ioctl_not_a_tty);
-    p.syscall(nr::EXIT_GROUP, sys::process::exit);
+        // esbuild checks whether stdin/stderr are terminals (colors, stdin input).
+        IOCTL             => sys::console::ioctl_not_a_tty,
+        EXIT_GROUP        => sys::process::exit,
+    });
 }

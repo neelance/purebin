@@ -151,13 +151,15 @@ fn setup(k: &mut Kernel) {
     fds.stdin(include_bytes!("../files/input.txt"));        // optional (or b"...")
     let files = sys::fs::Files::new(fds, root);             // paths; root at /
 
-    p.syscall(nr::OPENAT, files.openat());                  // ready-made, bound
-    p.syscall(nr::READ, fds.read());
-    p.syscall(nr::WRITE, fds.write());
-    p.syscall(nr::EXIT_GROUP, sys::process::exit);          // ready-made, plain
-    p.syscall(nr::MUNMAP, sys::ignore);                     // shortcut: returns 0
-    p.syscall(nr::IOCTL, |_ctx, _args| Err(Errno::ENOTTY)); // custom closure
-    p.syscall(nr::UMASK, my_umask);                         // custom fn (below)
+    purebin::syscalls!(p, {                                 // the syscall table
+        OPENAT     => files.openat(),                       // ready-made, bound
+        READ       => fds.read(),
+        WRITE      => fds.write(),
+        EXIT_GROUP => sys::process::exit,                   // ready-made, plain
+        MUNMAP     => sys::ignore,                          // shortcut: returns 0
+        IOCTL      => |_ctx, _args| Err(Errno::ENOTTY),     // custom closure
+        UMASK      => my_umask,                             // custom fn (below)
+    });
 }
 
 purebin::handler! {
@@ -173,19 +175,12 @@ purebin::handler! {
   (`p.env`), stack size (`p.stack_size`) and `p.permissive()` belong to
   it. A kernel can run several (see "Several programs").
 - `nr::*` has every AArch64 syscall number.
-- One line per syscall. To replace a ready-made handler, change the function
-  on its line. Registering a syscall twice is a mistake: the kernel panics
-  at boot, naming the syscall, the handler already there and your line.
-- Several at once, one line each (`nr::` implied), the same as a
-  `p.syscall` per line:
-  ```rust
-  purebin::syscalls!(p, {
-      READ       => fds.read(),
-      MUNMAP     => sys::ignore,          // Shortcut: memory is never freed
-      EXIT_GROUP => sys::process::exit,
-  });
-  ```
-  Helpers that set up a kind of program are plain functions taking `p`
+- One line per syscall, `nr::` implied. `p.syscall(nr::READ, fds.read())`
+  is the same as a `READ => fds.read()` line (stop reports suggest that
+  form). To replace a ready-made handler, change the function on its
+  line. Registering a syscall twice is a mistake: the kernel panics at
+  boot, naming the syscall, the handler already there and your line.
+- Helpers that set up a kind of program are plain functions taking `p`
   (`programs/devserver/src/scenario.rs`: `NodeEnv::register` registers
   what every Node program needs; each program adds what's its own).
 - Ready-made handlers live in `purebin/src/sys/`; each documents its shortcuts.

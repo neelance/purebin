@@ -24,39 +24,41 @@ fn setup(k: &mut Kernel) {
     let files = sys::fs::Files::new(fds, root);
 
     // The dynamic loader: open, read and map each library.
-    p.syscall(nr::BRK, sys::mem::brk);
-    p.syscall(nr::MMAP, fds.mmap()); // anonymous memory and file mappings
-    p.syscall(nr::OPENAT, files.openat());
-    p.syscall(nr::READ, fds.read());
-    p.syscall(nr::FSTAT, fds.fstat());
-    p.syscall(nr::CLOSE, fds.close());
-    p.syscall(nr::FACCESSAT, files.faccessat());
-    // Shortcut: all pages stay read/write/execute (also guard pages).
-    p.syscall(nr::MPROTECT, sys::ignore);
-    // Shortcut: memory is never freed.
-    p.syscall(nr::MUNMAP, sys::ignore);
+    purebin::syscalls!(p, {
+        BRK             => sys::mem::brk,
+        MMAP            => fds.mmap(), // anonymous memory and file mappings
+        OPENAT          => files.openat(),
+        READ            => fds.read(),
+        FSTAT           => fds.fstat(),
+        CLOSE           => fds.close(),
+        FACCESSAT       => files.faccessat(),
+        // Shortcut: all pages stay read/write/execute (also guard pages).
+        MPROTECT        => sys::ignore,
+        // Shortcut: memory is never freed.
+        MUNMAP          => sys::ignore,
 
-    // glibc's startup.
-    p.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
-    p.syscall(nr::SET_ROBUST_LIST, sys::thread::set_robust_list);
-    p.syscall(nr::RSEQ, sys::thread::rseq_unavailable);
-    p.syscall(nr::PRLIMIT64, sys::process::prlimit64);
-    p.syscall(nr::GETRANDOM, sys::random::getrandom_deterministic);
+        // glibc's startup.
+        SET_TID_ADDRESS => sys::process::set_tid_address,
+        SET_ROBUST_LIST => sys::thread::set_robust_list,
+        RSEQ            => sys::thread::rseq_unavailable,
+        PRLIMIT64       => sys::process::prlimit64,
+        GETRANDOM       => sys::random::getrandom_deterministic,
 
-    // Threads: glibc's pthread_create (clone3, with a signal handler for
-    // cancellation and all signals blocked around it), libc++'s static
-    // guard and mutex/condition variable (futexes), thread exit.
-    p.syscall(nr::CLONE3, sys::thread::clone3);
-    p.syscall(nr::FUTEX, sys::thread::futex);
-    p.syscall(nr::EXIT, sys::thread::exit_thread);
-    p.syscall(nr::GETTID, sys::thread::gettid);
-    p.syscall(nr::RT_SIGACTION, sys::signal::rt_sigaction_ignore);
-    p.syscall(nr::RT_SIGPROCMASK, sys::signal::rt_sigprocmask_ignore);
-    // Shortcut: glibc installs each thread stack's guard page with
-    // madvise(MADV_GUARD_INSTALL = 0x66); not enforced (as with mprotect,
-    // all pages are accessible).
-    p.syscall(nr::MADVISE, sys::ignore);
+        // Threads: glibc's pthread_create (clone3, with a signal handler for
+        // cancellation and all signals blocked around it), libc++'s static
+        // guard and mutex/condition variable (futexes), thread exit.
+        CLONE3          => sys::thread::clone3,
+        FUTEX           => sys::thread::futex,
+        EXIT            => sys::thread::exit_thread,
+        GETTID          => sys::thread::gettid,
+        RT_SIGACTION    => sys::signal::rt_sigaction_ignore,
+        RT_SIGPROCMASK  => sys::signal::rt_sigprocmask_ignore,
+        // Shortcut: glibc installs each thread stack's guard page with
+        // madvise(MADV_GUARD_INSTALL = 0x66); not enforced (as with mprotect,
+        // all pages are accessible).
+        MADVISE         => sys::ignore,
 
-    p.syscall(nr::WRITE, fds.write());
-    p.syscall(nr::EXIT_GROUP, sys::process::exit);
+        WRITE           => fds.write(),
+        EXIT_GROUP      => sys::process::exit,
+    });
 }

@@ -22,51 +22,53 @@ fn setup(k: &mut Kernel) {
     let poll = sys::poll::Poll::new(fds);
 
     // Static musl C.
-    p.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
-    p.syscall(nr::IOCTL, sys::console::ioctl_not_a_tty);
-    p.syscall(nr::EXIT_GROUP, sys::process::exit);
+    purebin::syscalls!(p, {
+        SET_TID_ADDRESS   => sys::process::set_tid_address,
+        IOCTL             => sys::console::ioctl_not_a_tty,
+        EXIT_GROUP        => sys::process::exit,
 
-    // Threads: pthread_create/join, mutex, condition variable, usleep.
-    p.syscall(nr::MMAP, sys::mem::mmap);
-    // Shortcut: guard pages are not enforced (all pages are RWX).
-    p.syscall(nr::MPROTECT, sys::ignore);
-    // Shortcut: memory is never freed (stacks of joined threads).
-    p.syscall(nr::MUNMAP, sys::ignore);
-    // Shortcut: no signal is ever delivered.
-    p.syscall(nr::RT_SIGPROCMASK, sys::signal::rt_sigprocmask_ignore);
-    p.syscall(nr::CLONE, sys::thread::clone);
-    p.syscall(nr::FUTEX, sys::thread::futex);
-    p.syscall(nr::EXIT, sys::thread::exit_thread);
-    p.syscall(nr::NANOSLEEP, sys::thread::nanosleep);
-    p.syscall(nr::CLOCK_GETTIME, sys::time::clock_gettime);
+        // Threads: pthread_create/join, mutex, condition variable, usleep.
+        MMAP              => sys::mem::mmap,
+        // Shortcut: guard pages are not enforced (all pages are RWX).
+        MPROTECT          => sys::ignore,
+        // Shortcut: memory is never freed (stacks of joined threads).
+        MUNMAP            => sys::ignore,
+        // Shortcut: no signal is ever delivered.
+        RT_SIGPROCMASK    => sys::signal::rt_sigprocmask_ignore,
+        CLONE             => sys::thread::clone,
+        FUTEX             => sys::thread::futex,
+        EXIT              => sys::thread::exit_thread,
+        NANOSLEEP         => sys::thread::nanosleep,
+        CLOCK_GETTIME     => sys::time::clock_gettime,
 
-    // epoll and eventfd.
-    p.syscall(nr::EPOLL_CREATE1, poll.epoll_create1());
-    p.syscall(nr::EPOLL_CTL, poll.epoll_ctl());
-    p.syscall(nr::EPOLL_PWAIT, poll.epoll_pwait());
-    p.syscall(nr::EVENTFD2, poll.eventfd2());
+        // epoll and eventfd.
+        EPOLL_CREATE1     => poll.epoll_create1(),
+        EPOLL_CTL         => poll.epoll_ctl(),
+        EPOLL_PWAIT       => poll.epoll_pwait(),
+        EVENTFD2          => poll.eventfd2(),
 
-    // Memory.
-    p.syscall(nr::BRK, sys::mem::brk);
+        // Memory.
+        BRK               => sys::mem::brk,
 
-    // Files.
-    p.syscall(nr::OPENAT, files.openat());
-    p.syscall(nr::READ, fds.read());
-    p.syscall(nr::WRITE, fds.write());
-    p.syscall(nr::READV, fds.readv());
-    p.syscall(nr::WRITEV, fds.writev());
-    p.syscall(nr::PREAD64, fds.pread64());
-    p.syscall(nr::PWRITE64, fds.pwrite64());
-    p.syscall(nr::LSEEK, fds.lseek());
-    p.syscall(nr::FCNTL, fds.fcntl());
-    p.syscall(nr::DUP, fds.dup());
-    p.syscall(nr::DUP3, fds.dup3());
-    p.syscall(nr::CLOSE, fds.close());
-    p.syscall(nr::FSTAT, fds.fstat());
-    p.syscall(nr::NEWFSTATAT, files.newfstatat());
-    p.syscall(nr::UNLINKAT, files.unlinkat());
-    p.syscall(nr::MKDIRAT, files.mkdirat());
-    p.syscall(nr::GETDENTS64, fds.getdents64());
-    // zig's malloc (first used by opendir) asks for the CPU count.
-    p.syscall(nr::SCHED_GETAFFINITY, sys::process::sched_getaffinity_one_cpu);
+        // Files.
+        OPENAT            => files.openat(),
+        READ              => fds.read(),
+        WRITE             => fds.write(),
+        READV             => fds.readv(),
+        WRITEV            => fds.writev(),
+        PREAD64           => fds.pread64(),
+        PWRITE64          => fds.pwrite64(),
+        LSEEK             => fds.lseek(),
+        FCNTL             => fds.fcntl(),
+        DUP               => fds.dup(),
+        DUP3              => fds.dup3(),
+        CLOSE             => fds.close(),
+        FSTAT             => fds.fstat(),
+        NEWFSTATAT        => files.newfstatat(),
+        UNLINKAT          => files.unlinkat(),
+        MKDIRAT           => files.mkdirat(),
+        GETDENTS64        => fds.getdents64(),
+        // zig's malloc (first used by opendir) asks for the CPU count.
+        SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
+    });
 }

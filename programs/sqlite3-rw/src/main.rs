@@ -21,40 +21,42 @@ fn setup(k: &mut Kernel) {
     fds.stdin(include_bytes!("../files/script.sql"));
 
     // Startup: musl, Zig's malloc (CPU count), the shell's signal handlers.
-    p.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
-    p.syscall(nr::SCHED_GETAFFINITY, sys::process::sched_getaffinity_one_cpu);
-    p.syscall(nr::RT_SIGACTION, sys::signal::rt_sigaction_ignore);
-    p.syscall(nr::RT_SIGPROCMASK, sys::signal::rt_sigprocmask_ignore);
+    purebin::syscalls!(p, {
+        SET_TID_ADDRESS   => sys::process::set_tid_address,
+        SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
+        RT_SIGACTION      => sys::signal::rt_sigaction_ignore,
+        RT_SIGPROCMASK    => sys::signal::rt_sigprocmask_ignore,
 
-    // Identity and time.
-    p.syscall(nr::GETPID, sys::process::getpid);
-    p.syscall(nr::GETUID, sys::process::getuid_root);
-    p.syscall(nr::GETEUID, sys::process::getuid_root);
-    p.syscall(nr::CLOCK_GETTIME, sys::time::clock_gettime);
+        // Identity and time.
+        GETPID            => sys::process::getpid,
+        GETUID            => sys::process::getuid_root,
+        GETEUID           => sys::process::getuid_root,
+        CLOCK_GETTIME     => sys::time::clock_gettime,
 
-    // Memory. Shortcut: never freed; SQLite needs a few MiB here.
-    p.syscall(nr::MMAP, sys::mem::mmap);
-    p.syscall(nr::MREMAP, sys::mem::mremap_copy);
-    p.syscall(nr::MUNMAP, sys::ignore);
+        // Memory. Shortcut: never freed; SQLite needs a few MiB here.
+        MMAP              => sys::mem::mmap,
+        MREMAP            => sys::mem::mremap_copy,
+        MUNMAP            => sys::ignore,
 
-    // The database and its rollback journal. Shortcuts: fcntl locks are
-    // always granted (single process); fchown does nothing (all files are
-    // root's); fsync does nothing (files are in RAM).
-    p.syscall(nr::OPENAT, files.openat());
-    p.syscall(nr::FACCESSAT, files.faccessat());
-    p.syscall(nr::FSTAT, fds.fstat());
-    p.syscall(nr::NEWFSTATAT, files.newfstatat());
-    p.syscall(nr::FCNTL, fds.fcntl());
-    p.syscall(nr::FCHOWN, fds.fchown_fchmod_ignore());
-    p.syscall(nr::READ, fds.read());
-    p.syscall(nr::PREAD64, fds.pread64());
-    p.syscall(nr::PWRITE64, fds.pwrite64());
-    p.syscall(nr::FSYNC, fds.fsync());
-    p.syscall(nr::UNLINKAT, files.unlinkat());
-    p.syscall(nr::CLOSE, fds.close());
+        // The database and its rollback journal. Shortcuts: fcntl locks are
+        // always granted (single process); fchown does nothing (all files are
+        // root's); fsync does nothing (files are in RAM).
+        OPENAT            => files.openat(),
+        FACCESSAT         => files.faccessat(),
+        FSTAT             => fds.fstat(),
+        NEWFSTATAT        => files.newfstatat(),
+        FCNTL             => fds.fcntl(),
+        FCHOWN            => fds.fchown_fchmod_ignore(),
+        READ              => fds.read(),
+        PREAD64           => fds.pread64(),
+        PWRITE64          => fds.pwrite64(),
+        FSYNC             => fds.fsync(),
+        UNLINKAT          => files.unlinkat(),
+        CLOSE             => fds.close(),
 
-    // Output.
-    p.syscall(nr::IOCTL, sys::console::ioctl_not_a_tty);
-    p.syscall(nr::WRITEV, fds.writev());
-    p.syscall(nr::EXIT_GROUP, sys::process::exit);
+        // Output.
+        IOCTL             => sys::console::ioctl_not_a_tty,
+        WRITEV            => fds.writev(),
+        EXIT_GROUP        => sys::process::exit,
+    });
 }

@@ -23,27 +23,29 @@ fn setup(k: &mut Kernel) {
     root.file("/data/blob.bin", include_bytes!("../files/blob.bin"));
 
     // Rust std startup (musl).
-    p.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
-    p.syscall(nr::PPOLL, sys::console::ppoll_none_ready);
-    p.syscall(nr::RT_SIGACTION, sys::signal::rt_sigaction_ignore);
-    p.syscall(nr::RT_SIGPROCMASK, sys::signal::rt_sigprocmask_ignore);
-    p.syscall(nr::SIGALTSTACK, sys::signal::sigaltstack_ignore);
+    purebin::syscalls!(p, {
+        SET_TID_ADDRESS => sys::process::set_tid_address,
+        PPOLL           => sys::console::ppoll_none_ready,
+        RT_SIGACTION    => sys::signal::rt_sigaction_ignore,
+        RT_SIGPROCMASK  => sys::signal::rt_sigprocmask_ignore,
+        SIGALTSTACK     => sys::signal::sigaltstack_ignore,
 
-    // Memory.
-    p.syscall(nr::BRK, sys::mem::brk);
-    p.syscall(nr::MMAP, sys::mem::mmap);
-    p.syscall(nr::MUNMAP, sys::ignore);
-    p.syscall(nr::MPROTECT, sys::ignore);
+        // Memory.
+        BRK             => sys::mem::brk,
+        MMAP            => sys::mem::mmap,
+        MUNMAP          => sys::ignore,
+        MPROTECT        => sys::ignore,
 
-    // Files.
-    p.syscall(nr::OPENAT, files.openat());
-    p.syscall(nr::FCNTL, fds.fcntl());
-    p.syscall(nr::FSTAT, fds.fstat());
-    p.syscall(nr::NEWFSTATAT, files.newfstatat());
-    p.syscall(nr::READ, fds.read());
-    p.syscall(nr::CLOSE, fds.close());
+        // Files.
+        OPENAT          => files.openat(),
+        FCNTL           => fds.fcntl(),
+        FSTAT           => fds.fstat(),
+        NEWFSTATAT      => files.newfstatat(),
+        READ            => fds.read(),
+        CLOSE           => fds.close(),
 
-    // Output.
-    p.syscall(nr::WRITE, fds.write());
-    p.syscall(nr::EXIT_GROUP, sys::process::exit);
+        // Output.
+        WRITE           => fds.write(),
+        EXIT_GROUP      => sys::process::exit,
+    });
 }

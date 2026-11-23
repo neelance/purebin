@@ -28,25 +28,27 @@ fn setup(k: &mut Kernel) {
     let files = sys::fs::Files::new(fds, root);
 
     // The dynamic loader: open, read and map each library.
-    p.syscall(nr::BRK, sys::mem::brk);
-    p.syscall(nr::MMAP, fds.mmap()); // anonymous memory and file mappings
-    p.syscall(nr::OPENAT, files.openat());
-    p.syscall(nr::READ, fds.read());
-    p.syscall(nr::FSTAT, fds.fstat());
-    p.syscall(nr::CLOSE, fds.close());
-    p.syscall(nr::FACCESSAT, files.faccessat());
-    // Shortcut: all pages stay read/write/execute.
-    p.syscall(nr::MPROTECT, sys::ignore);
-    // Shortcut: memory is never freed.
-    p.syscall(nr::MUNMAP, sys::ignore);
+    purebin::syscalls!(p, {
+        BRK             => sys::mem::brk,
+        MMAP            => fds.mmap(), // anonymous memory and file mappings
+        OPENAT          => files.openat(),
+        READ            => fds.read(),
+        FSTAT           => fds.fstat(),
+        CLOSE           => fds.close(),
+        FACCESSAT       => files.faccessat(),
+        // Shortcut: all pages stay read/write/execute.
+        MPROTECT        => sys::ignore,
+        // Shortcut: memory is never freed.
+        MUNMAP          => sys::ignore,
 
-    // glibc's startup.
-    p.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
-    p.syscall(nr::SET_ROBUST_LIST, sys::thread::set_robust_list);
-    p.syscall(nr::RSEQ, sys::thread::rseq_unavailable);
-    p.syscall(nr::PRLIMIT64, sys::process::prlimit64);
-    p.syscall(nr::GETRANDOM, sys::random::getrandom_deterministic);
+        // glibc's startup.
+        SET_TID_ADDRESS => sys::process::set_tid_address,
+        SET_ROBUST_LIST => sys::thread::set_robust_list,
+        RSEQ            => sys::thread::rseq_unavailable,
+        PRLIMIT64       => sys::process::prlimit64,
+        GETRANDOM       => sys::random::getrandom_deterministic,
 
-    p.syscall(nr::WRITE, fds.write());
-    p.syscall(nr::EXIT_GROUP, sys::process::exit);
+        WRITE           => fds.write(),
+        EXIT_GROUP      => sys::process::exit,
+    });
 }

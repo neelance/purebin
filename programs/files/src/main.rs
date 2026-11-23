@@ -24,28 +24,30 @@ fn setup(k: &mut Kernel) {
     files.export("/out/report.txt");
 
     // Startup (musl + Zig's malloc).
-    p.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
-    p.syscall(nr::SCHED_GETAFFINITY, sys::process::sched_getaffinity_one_cpu);
-    p.syscall(nr::MMAP, sys::mem::mmap);
-    // Shortcut: memory is never freed.
-    p.syscall(nr::MUNMAP, sys::ignore);
+    purebin::syscalls!(p, {
+        SET_TID_ADDRESS   => sys::process::set_tid_address,
+        SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
+        MMAP              => sys::mem::mmap,
+        // Shortcut: memory is never freed.
+        MUNMAP            => sys::ignore,
 
-    // Files: everything the program does to them.
-    p.syscall(nr::OPENAT, files.openat());
-    p.syscall(nr::READ, fds.read());
-    p.syscall(nr::WRITE, fds.write());
-    p.syscall(nr::PREAD64, fds.pread64());
-    p.syscall(nr::PWRITE64, fds.pwrite64());
-    p.syscall(nr::LSEEK, fds.lseek());
-    p.syscall(nr::FTRUNCATE, fds.ftruncate());
-    p.syscall(nr::NEWFSTATAT, files.newfstatat());
-    p.syscall(nr::RENAMEAT, files.renameat());
-    p.syscall(nr::UNLINKAT, files.unlinkat());
-    p.syscall(nr::FCNTL, fds.fcntl());
-    p.syscall(nr::CLOSE, fds.close());
+        // Files: everything the program does to them.
+        OPENAT            => files.openat(),
+        READ              => fds.read(),
+        WRITE             => fds.write(),
+        PREAD64           => fds.pread64(),
+        PWRITE64          => fds.pwrite64(),
+        LSEEK             => fds.lseek(),
+        FTRUNCATE         => fds.ftruncate(),
+        NEWFSTATAT        => files.newfstatat(),
+        RENAMEAT          => files.renameat(),
+        UNLINKAT          => files.unlinkat(),
+        FCNTL             => fds.fcntl(),
+        CLOSE             => fds.close(),
 
-    // Output.
-    p.syscall(nr::IOCTL, sys::console::ioctl_not_a_tty);
-    p.syscall(nr::WRITEV, fds.writev());
-    p.syscall(nr::EXIT_GROUP, sys::process::exit);
+        // Output.
+        IOCTL             => sys::console::ioctl_not_a_tty,
+        WRITEV            => fds.writev(),
+        EXIT_GROUP        => sys::process::exit,
+    });
 }

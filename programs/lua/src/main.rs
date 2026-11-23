@@ -21,27 +21,29 @@ fn setup(k: &mut Kernel) {
     fds.stdin(b"hello from stdin\n");
 
     // Startup (musl + Zig's malloc) and Lua's random seed (time of day).
-    p.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
-    p.syscall(nr::SCHED_GETAFFINITY, sys::process::sched_getaffinity_one_cpu);
-    p.syscall(nr::CLOCK_GETTIME, sys::time::clock_gettime);
+    purebin::syscalls!(p, {
+        SET_TID_ADDRESS   => sys::process::set_tid_address,
+        SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
+        CLOCK_GETTIME     => sys::time::clock_gettime,
 
-    // Memory. Shortcut: never freed; Lua needs well under 1 MiB here.
-    p.syscall(nr::MMAP, sys::mem::mmap);
-    p.syscall(nr::MUNMAP, sys::ignore);
+        // Memory. Shortcut: never freed; Lua needs well under 1 MiB here.
+        MMAP              => sys::mem::mmap,
+        MUNMAP            => sys::ignore,
 
-    // Files: the script, the data file, stdin.
-    p.syscall(nr::OPENAT, files.openat());
-    p.syscall(nr::READ, fds.read());
-    p.syscall(nr::READV, fds.readv());
-    p.syscall(nr::LSEEK, fds.lseek());
-    p.syscall(nr::CLOSE, fds.close());
+        // Files: the script, the data file, stdin.
+        OPENAT            => files.openat(),
+        READ              => fds.read(),
+        READV             => fds.readv(),
+        LSEEK             => fds.lseek(),
+        CLOSE             => fds.close(),
 
-    // lua.c installs a SIGINT handler while the script runs.
-    p.syscall(nr::RT_SIGACTION, sys::signal::rt_sigaction_ignore);
-    p.syscall(nr::RT_SIGPROCMASK, sys::signal::rt_sigprocmask_ignore);
+        // lua.c installs a SIGINT handler while the script runs.
+        RT_SIGACTION      => sys::signal::rt_sigaction_ignore,
+        RT_SIGPROCMASK    => sys::signal::rt_sigprocmask_ignore,
 
-    // Output.
-    p.syscall(nr::IOCTL, sys::console::ioctl_not_a_tty);
-    p.syscall(nr::WRITEV, fds.writev());
-    p.syscall(nr::EXIT_GROUP, sys::process::exit);
+        // Output.
+        IOCTL             => sys::console::ioctl_not_a_tty,
+        WRITEV            => fds.writev(),
+        EXIT_GROUP        => sys::process::exit,
+    });
 }

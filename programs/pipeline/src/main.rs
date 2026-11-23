@@ -22,23 +22,25 @@ fn setup(k: &mut Kernel) {
     lua_fds.set(1, w);
     let files = sys::fs::Files::new(lua_fds, root);
 
-    lua.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
-    lua.syscall(nr::SCHED_GETAFFINITY, sys::process::sched_getaffinity_one_cpu);
-    lua.syscall(nr::CLOCK_GETTIME, sys::time::clock_gettime);
-    lua.syscall(nr::MMAP, sys::mem::mmap);
-    // Shortcut: memory is never freed.
-    lua.syscall(nr::MUNMAP, sys::ignore);
-    lua.syscall(nr::OPENAT, files.openat());
-    lua.syscall(nr::READ, lua_fds.read());
-    lua.syscall(nr::READV, lua_fds.readv());
-    lua.syscall(nr::LSEEK, lua_fds.lseek());
-    lua.syscall(nr::CLOSE, lua_fds.close());
-    // lua.c installs a SIGINT handler while the script runs.
-    lua.syscall(nr::RT_SIGACTION, sys::signal::rt_sigaction_ignore);
-    lua.syscall(nr::RT_SIGPROCMASK, sys::signal::rt_sigprocmask_ignore);
-    lua.syscall(nr::IOCTL, sys::console::ioctl_not_a_tty);
-    lua.syscall(nr::WRITEV, lua_fds.writev());
-    lua.syscall(nr::EXIT_GROUP, sys::process::exit);
+    purebin::syscalls!(lua, {
+        SET_TID_ADDRESS   => sys::process::set_tid_address,
+        SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
+        CLOCK_GETTIME     => sys::time::clock_gettime,
+        MMAP              => sys::mem::mmap,
+        // Shortcut: memory is never freed.
+        MUNMAP            => sys::ignore,
+        OPENAT            => files.openat(),
+        READ              => lua_fds.read(),
+        READV             => lua_fds.readv(),
+        LSEEK             => lua_fds.lseek(),
+        CLOSE             => lua_fds.close(),
+        // lua.c installs a SIGINT handler while the script runs.
+        RT_SIGACTION      => sys::signal::rt_sigaction_ignore,
+        RT_SIGPROCMASK    => sys::signal::rt_sigprocmask_ignore,
+        IOCTL             => sys::console::ioctl_not_a_tty,
+        WRITEV            => lua_fds.writev(),
+        EXIT_GROUP        => sys::process::exit,
+    });
 
     // wc reads the pipe until lua has exited (end of file) and prints
     // to the console. It is added last, so its exit code is the kernel's.
@@ -46,9 +48,11 @@ fn setup(k: &mut Kernel) {
     let wc_fds = sys::fd::Fds::new();
     wc_fds.set(0, r);
 
-    wc.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
-    wc.syscall(nr::IOCTL, sys::console::ioctl_not_a_tty);
-    wc.syscall(nr::READ, wc_fds.read());
-    wc.syscall(nr::WRITEV, wc_fds.writev());
-    wc.syscall(nr::EXIT_GROUP, sys::process::exit);
+    purebin::syscalls!(wc, {
+        SET_TID_ADDRESS => sys::process::set_tid_address,
+        IOCTL           => sys::console::ioctl_not_a_tty,
+        READ            => wc_fds.read(),
+        WRITEV          => wc_fds.writev(),
+        EXIT_GROUP      => sys::process::exit,
+    });
 }

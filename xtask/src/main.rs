@@ -683,7 +683,9 @@ fn new(name: &str, binary: &Path) -> ExitCode {
              {dynamic_lines}    \
              // `cargo xtask run {name}` stops at the first syscall without a handler\n    \
              // and suggests one. Register handlers here, one per line:\n    \
-             // p.syscall(nr::WRITE, sys::console::write);\n}}\n"
+             purebin::syscalls!(p, {{\n        \
+             // WRITE => sys::console::write,\n    \
+             }});\n}}\n"
         )),
         ("NOTES.md", format!(
             "# {name}\n\nKernel for `bin/{bin_name}`.\n\n\

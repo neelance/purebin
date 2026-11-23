@@ -22,45 +22,47 @@ fn setup(k: &mut Kernel) {
 
     // Go runtime startup: CPU count (GOMAXPROCS = 1), huge-page size and
     // cgroup limits (both ENOENT), std fd check, rlimit for os.
-    p.syscall(nr::SCHED_GETAFFINITY, sys::process::sched_getaffinity_one_cpu);
-    p.syscall(nr::OPENAT, files.openat());
-    p.syscall(nr::FCNTL, fds.fcntl());
-    p.syscall(nr::PRLIMIT64, sys::process::prlimit64);
+    purebin::syscalls!(p, {
+        SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
+        OPENAT            => files.openat(),
+        FCNTL             => fds.fcntl(),
+        PRLIMIT64         => sys::process::prlimit64,
 
-    // Memory: Go reserves ~600 MiB of address space; mmap is demand-zero.
-    p.syscall(nr::MMAP, sys::mem::mmap);
-    // Shortcut: memory is never freed. Go unmaps after failed address hints.
-    p.syscall(nr::MUNMAP, sys::ignore);
-    // Shortcut: madvise hints (huge pages, MADV_DONTNEED) change nothing Go relies on.
-    p.syscall(nr::MADVISE, sys::ignore);
-    // Shortcut: prctl(PR_SET_VMA) only names mappings for /proc.
-    p.syscall(nr::PRCTL, sys::ignore);
+        // Memory: Go reserves ~600 MiB of address space; mmap is demand-zero.
+        MMAP              => sys::mem::mmap,
+        // Shortcut: memory is never freed. Go unmaps after failed address hints.
+        MUNMAP            => sys::ignore,
+        // Shortcut: madvise hints (huge pages, MADV_DONTNEED) change nothing Go relies on.
+        MADVISE           => sys::ignore,
+        // Shortcut: prctl(PR_SET_VMA) only names mappings for /proc.
+        PRCTL             => sys::ignore,
 
-    // Signals: Go installs handlers for every signal; none is ever delivered.
-    p.syscall(nr::RT_SIGACTION, sys::signal::rt_sigaction_ignore);
-    p.syscall(nr::RT_SIGPROCMASK, sys::signal::rt_sigprocmask_ignore);
-    p.syscall(nr::SIGALTSTACK, sys::signal::sigaltstack_ignore);
+        // Signals: Go installs handlers for every signal; none is ever delivered.
+        RT_SIGACTION      => sys::signal::rt_sigaction_ignore,
+        RT_SIGPROCMASK    => sys::signal::rt_sigprocmask_ignore,
+        SIGALTSTACK       => sys::signal::sigaltstack_ignore,
 
-    // Threads (Go's Ms): sysmon and spare Ms, synchronized with futexes.
-    p.syscall(nr::CLONE, sys::thread::clone);
-    p.syscall(nr::GETTID, sys::thread::gettid);
-    p.syscall(nr::FUTEX, sys::thread::futex);
-    p.syscall(nr::NANOSLEEP, sys::thread::nanosleep);
-    p.syscall(nr::CLOCK_GETTIME, sys::time::clock_gettime);
-    // Not called in a normal run; Go uses them under contention / to preempt.
-    p.syscall(nr::SCHED_YIELD, sys::thread::sched_yield);
-    p.syscall(nr::TGKILL, sys::thread::tgkill_drop_sigurg);
-    p.syscall(nr::GETPID, sys::process::getpid);
-    p.syscall(nr::EXIT, sys::thread::exit_thread);
+        // Threads (Go's Ms): sysmon and spare Ms, synchronized with futexes.
+        CLONE             => sys::thread::clone,
+        GETTID            => sys::thread::gettid,
+        FUTEX             => sys::thread::futex,
+        NANOSLEEP         => sys::thread::nanosleep,
+        CLOCK_GETTIME     => sys::time::clock_gettime,
+        // Not called in a normal run; Go uses them under contention / to preempt.
+        SCHED_YIELD       => sys::thread::sched_yield,
+        TGKILL            => sys::thread::tgkill_drop_sigurg,
+        GETPID            => sys::process::getpid,
+        EXIT              => sys::thread::exit_thread,
 
-    // Timers: Go's network poller sleeps in epoll_pwait until the next timer.
-    p.syscall(nr::EPOLL_CREATE1, poll.epoll_create1());
-    p.syscall(nr::EVENTFD2, poll.eventfd2());
-    p.syscall(nr::EPOLL_CTL, poll.epoll_ctl());
-    p.syscall(nr::EPOLL_PWAIT, poll.epoll_pwait());
-    p.syscall(nr::READ, fds.read()); // drains the eventfd
-    p.syscall(nr::CLOSE, fds.close());
+        // Timers: Go's network poller sleeps in epoll_pwait until the next timer.
+        EPOLL_CREATE1     => poll.epoll_create1(),
+        EVENTFD2          => poll.eventfd2(),
+        EPOLL_CTL         => poll.epoll_ctl(),
+        EPOLL_PWAIT       => poll.epoll_pwait(),
+        READ              => fds.read(), // drains the eventfd
+        CLOSE             => fds.close(),
 
-    p.syscall(nr::WRITE, fds.write());
-    p.syscall(nr::EXIT_GROUP, sys::process::exit);
+        WRITE             => fds.write(),
+        EXIT_GROUP        => sys::process::exit,
+    });
 }

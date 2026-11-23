@@ -85,21 +85,25 @@ fn setup(k: &mut Kernel) {
     files.mount("/src", src);
     let reads = files.track(src);
 
-    p.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
-    p.syscall(nr::IOCTL, sys::console::ioctl_not_a_tty);
-    p.syscall(nr::OPENAT, files.openat());
-    p.syscall(nr::CLOSE, fds.close());
-    p.syscall(nr::READ, fds.read());
-    p.syscall(nr::WRITEV, fds.writev());
-    p.syscall(nr::NEWFSTATAT, files.newfstatat());
-    p.syscall(nr::FACCESSAT, files.faccessat());
-    p.syscall(nr::FCNTL, fds.fcntl());
-    p.syscall(nr::GETDENTS64, fds.getdents64());
-    p.syscall(nr::MMAP, sys::mem::mmap);
-    p.syscall(nr::MUNMAP, sys::ignore);
-    p.syscall(nr::SCHED_GETAFFINITY, sys::process::sched_getaffinity_one_cpu);
+    purebin::syscalls!(p, {
+        SET_TID_ADDRESS   => sys::process::set_tid_address,
+        IOCTL             => sys::console::ioctl_not_a_tty,
+        OPENAT            => files.openat(),
+        CLOSE             => fds.close(),
+        READ              => fds.read(),
+        WRITEV            => fds.writev(),
+        NEWFSTATAT        => files.newfstatat(),
+        FACCESSAT         => files.faccessat(),
+        FCNTL             => fds.fcntl(),
+        GETDENTS64        => fds.getdents64(),
+        MMAP              => sys::mem::mmap,
+        MUNMAP            => sys::ignore,
+        SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
+    });
     let edits: &'static (&'static Reads, &'static Ram) = alloc_pair(reads, src);
-    p.syscall(nr::EXIT_GROUP, move |ctx, args| exit_and_check(edits, ctx, args));
+    purebin::syscalls!(p, {
+        EXIT_GROUP => move |ctx, args| exit_and_check(edits, ctx, args),
+    });
 }
 
 /// The pair, for the exit handler (a closure holds at most 16 bytes, but a

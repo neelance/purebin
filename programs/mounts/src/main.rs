@@ -25,34 +25,36 @@ fn setup(k: &mut Kernel) {
     files.mount("/ro", ro);
 
     // Static musl C.
-    p.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
-    p.syscall(nr::IOCTL, sys::console::ioctl_not_a_tty);
-    p.syscall(nr::EXIT_GROUP, sys::process::exit);
+    purebin::syscalls!(p, {
+        SET_TID_ADDRESS   => sys::process::set_tid_address,
+        IOCTL             => sys::console::ioctl_not_a_tty,
+        EXIT_GROUP        => sys::process::exit,
 
-    // Files by path.
-    p.syscall(nr::OPENAT, files.openat());
-    p.syscall(nr::NEWFSTATAT, files.newfstatat());
-    p.syscall(nr::RENAMEAT, files.renameat());
-    p.syscall(nr::MKDIRAT, files.mkdirat());
-    p.syscall(nr::UNLINKAT, files.unlinkat());
-    p.syscall(nr::SYMLINKAT, files.symlinkat());
-    p.syscall(nr::FACCESSAT, files.faccessat());
-    p.syscall(nr::TRUNCATE, files.truncate());
+        // Files by path.
+        OPENAT            => files.openat(),
+        NEWFSTATAT        => files.newfstatat(),
+        RENAMEAT          => files.renameat(),
+        MKDIRAT           => files.mkdirat(),
+        UNLINKAT          => files.unlinkat(),
+        SYMLINKAT         => files.symlinkat(),
+        FACCESSAT         => files.faccessat(),
+        TRUNCATE          => files.truncate(),
 
-    // Descriptors.
-    p.syscall(nr::READ, fds.read());
-    p.syscall(nr::WRITE, fds.write());
-    p.syscall(nr::WRITEV, fds.writev());
-    p.syscall(nr::CLOSE, fds.close());
-    p.syscall(nr::GETDENTS64, fds.getdents64());
-    p.syscall(nr::PREAD64, fds.pread64());
-    p.syscall(nr::LSEEK, fds.lseek());
-    // musl's open sets close-on-exec with fcntl after O_CLOEXEC.
-    p.syscall(nr::FCNTL, fds.fcntl());
+        // Descriptors.
+        READ              => fds.read(),
+        WRITE             => fds.write(),
+        WRITEV            => fds.writev(),
+        CLOSE             => fds.close(),
+        GETDENTS64        => fds.getdents64(),
+        PREAD64           => fds.pread64(),
+        LSEEK             => fds.lseek(),
+        // musl's open sets close-on-exec with fcntl after O_CLOEXEC.
+        FCNTL             => fds.fcntl(),
 
-    // zig's malloc (opendir allocates): CPU count, then mmap.
-    p.syscall(nr::SCHED_GETAFFINITY, sys::process::sched_getaffinity_one_cpu);
-    p.syscall(nr::MMAP, sys::mem::mmap);
-    // Shortcut: memory is never freed.
-    p.syscall(nr::MUNMAP, sys::ignore);
+        // zig's malloc (opendir allocates): CPU count, then mmap.
+        SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
+        MMAP              => sys::mem::mmap,
+        // Shortcut: memory is never freed.
+        MUNMAP            => sys::ignore,
+    });
 }
