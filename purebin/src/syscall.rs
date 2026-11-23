@@ -68,6 +68,11 @@ pub struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
+    /// The program making the syscall (e.g. for a handler that restarts it).
+    pub fn program(&self) -> &'static crate::Program {
+        crate::kernel::current_program()
+    }
+
     /// For a case the handler deliberately doesn't support (a kernel
     /// limitation, not a program mistake): logs an `UNSUPPORTED` line with the
     /// call site and returns `err` for the handler to return. Without this, the

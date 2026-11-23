@@ -11,7 +11,7 @@
 //! - `node /app/server.js` sees the last published `node_modules`,
 //!   read-only. It starts once npm has published the first time, and
 //!   serves HTTP on port 8080 of the scenario's [`Net`](sys::net::Net)
-//!   (npm gets no sockets at all). It restarts whenever a file it read changed: in `/app`, or
+//!   (npm's `socket` fails: no network). It restarts whenever a file it read changed: in `/app`, or
 //!   in `node_modules` after npm published a new tree.
 //!
 //! `node_modules` never reaches the app directory itself: it is mounted
@@ -20,8 +20,10 @@
 use purebin::sys::fd::Fds;
 use purebin::sys::fs::{FileSystem, Files, Output, Publish};
 use purebin::sys::net::Net;
+use purebin::sys::pipe::Pipes;
+use purebin::sys::poll::Poll;
 use purebin::sys::rerun::Rerun;
-use purebin::{Kernel, Program, nr, sys};
+use purebin::{Kernel, Program, sys};
 
 /// The two programs, their rerun rules, and npm's output.
 #[allow(dead_code)] // devserver-host only sets it up
@@ -35,10 +37,12 @@ pub struct Scenario {
     pub net: &'static Net,
 }
 
+const NODE: &[u8] = purebin::include_aligned!("../../node/bin/node");
+
 /// Sets up npm and the server on the app directory `app`.
 pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem) -> Scenario {
     let npm = k.program(
-        purebin::include_aligned!("../../node/bin/node"),
+        NODE,
         &[
             "node",
             "--single-threaded",
@@ -56,30 +60,30 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem) -> Scenario {
             "--silent",
         ],
     );
-    let server = k.program(purebin::include_aligned!("../../node/bin/node"), &["node", "--single-threaded", "/app/server.js"]);
-    npm.named("npm");
-    server.named("server");
-
+    npm.named("npm").env(ENV);
+    let npm_env = NodeEnv::new();
+    npm_env.register(npm);
+    purebin::syscalls!(npm, {
+        SOCKET => sys::no_sockets, // npm: no network
+    });
     let deps = Output::new(npm, Publish::Exit);
-
-    let (npm_files, _) = node(npm);
+    let npm_files = npm_env.files;
     npm_files.mount("/usr/lib/node_modules/npm", sys::fs::ReadOnly::from_tar(include_bytes!("../../node/bin/npm.tar")));
     npm_files.mount("/cache", sys::fs::ReadOnly::from_tar(include_bytes!("../../npm-install/files/cache.tar")));
     npm_files.mount("/app", app);
     npm_files.mount("/app/node_modules", deps.writer());
     let npm_rule = sys::rerun::when_changed(npm, &[npm_files.track(app)]);
 
-    // The server starts once npm has published node_modules the first time.
-    server.start_after(deps);
-    let (server_files, server_fds) = node(server);
+    let server = k.program(NODE, &["node", "--single-threaded", "/app/server.js"]);
+    server.named("server").env(ENV);
+    let server_env = NodeEnv::new();
+    server_env.register(server);
+    // The server: sockets in the scenario's network namespace.
     let net = Net::new();
-    let sockets = sys::net::Sockets::new(net, server_fds);
-    server.syscall(nr::SOCKET, sockets.socket());
-    server.syscall(nr::BIND, sockets.bind());
-    server.syscall(nr::LISTEN, sockets.listen());
-    server.syscall(nr::ACCEPT4, sockets.accept4());
-    server.syscall(nr::SETSOCKOPT, sockets.setsockopt());
-    server.syscall(nr::SHUTDOWN, sockets.shutdown());
+    sys::net::Sockets::new(net, server_env.fds).register(server);
+    // It starts once npm has published node_modules the first time.
+    server.start_after(deps);
+    let server_files = server_env.files;
     server_files.mount("/app", app);
     server_files.mount("/app/node_modules", deps.reader());
     let server_rule = sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(deps.reader())]);
@@ -87,106 +91,118 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem) -> Scenario {
     Scenario { npm, server, npm_rule, server_rule, deps, net }
 }
 
-/// Files and syscalls for a Node program `p` (as in `programs/npm-install`):
-/// its own root in RAM with glibc and Node's libraries, its own descriptors.
-/// No sockets (`socket` fails with `EAFNOSUPPORT`).
-fn node(p: &'static Program) -> (&'static Files, &'static Fds) {
-    p.env(&["HOME=/root", "PATH=/usr/bin"]);
-    let root = sys::fs::Ram::new();
-    root.file("/lib/ld-linux-aarch64.so.1", purebin::include_aligned!("../../node/bin/lib/ld-linux-aarch64.so.1"));
-    root.file("/lib64/libc.so.6", purebin::include_aligned!("../../node/bin/lib/libc.so.6"));
-    root.file("/lib64/libm.so.6", purebin::include_aligned!("../../node/bin/lib/libm.so.6"));
-    root.file("/lib64/libdl.so.2", purebin::include_aligned!("../../node/bin/lib/libdl.so.2"));
-    root.file("/lib64/libpthread.so.0", purebin::include_aligned!("../../node/bin/lib/libpthread.so.0"));
-    root.file("/lib64/libstdc++.so.6", purebin::include_aligned!("../../node/bin/lib/libstdc++.so.6"));
-    root.file("/lib64/libgcc_s.so.1", purebin::include_aligned!("../../node/bin/lib/libgcc_s.so.1"));
-    root.file("/lib64/libatomic.so.1", purebin::include_aligned!("../../node/bin/lib/libatomic.so.1"));
-    root.symlink("/proc/self/exe", "/usr/bin/node");
-    root.dir("/root");
-    root.dir("/tmp");
-    let fds = sys::fd::Fds::new();
-    let files = sys::fs::Files::new(fds, root);
-    let poll = sys::poll::Poll::new(fds);
-    let pipes = sys::pipe::Pipes::new(fds);
+const ENV: &[&str] = &["HOME=/root", "PATH=/usr/bin"];
 
-    // The dynamic loader: open, read and map each library.
-    p.syscall(nr::BRK, sys::mem::brk);
-    p.syscall(nr::MMAP, fds.mmap());
-    p.syscall(nr::OPENAT, files.openat());
-    p.syscall(nr::READ, fds.read());
-    p.syscall(nr::FSTAT, fds.fstat());
-    p.syscall(nr::CLOSE, fds.close());
-    p.syscall(nr::FACCESSAT, files.faccessat());
-    // Shortcut: all pages stay accessible (shared ones are copied on write).
-    p.syscall(nr::MPROTECT, sys::ignore);
-    // Shortcut: memory is never freed within a run (all of it at a restart).
-    p.syscall(nr::MUNMAP, sys::ignore);
-    p.syscall(nr::MADVISE, sys::ignore);
+/// What a Node program gets of its own (as in `programs/npm-install`): a
+/// root in RAM with glibc and Node's libraries, descriptors, epoll, pipes.
+struct NodeEnv {
+    files: &'static Files,
+    fds: &'static Fds,
+    poll: &'static Poll,
+    pipes: &'static Pipes,
+}
 
-    // glibc's startup and threads.
-    p.syscall(nr::SET_TID_ADDRESS, sys::process::set_tid_address);
-    p.syscall(nr::SET_ROBUST_LIST, sys::thread::set_robust_list);
-    p.syscall(nr::RSEQ, sys::thread::rseq_unavailable);
-    p.syscall(nr::PRLIMIT64, sys::process::prlimit64);
-    p.syscall(nr::GETRANDOM, sys::random::getrandom_deterministic);
-    p.syscall(nr::CLONE3, sys::thread::clone3);
-    p.syscall(nr::FUTEX, sys::thread::futex);
-    p.syscall(nr::EXIT, sys::thread::exit_thread);
-    p.syscall(nr::GETTID, sys::thread::gettid);
-    p.syscall(nr::GETPID, sys::process::getpid);
-    p.syscall(nr::PRCTL, sys::ignore);
-    p.syscall(nr::RT_SIGACTION, sys::signal::rt_sigaction_ignore);
-    p.syscall(nr::RT_SIGPROCMASK, sys::signal::rt_sigprocmask_ignore);
+impl NodeEnv {
+    fn new() -> NodeEnv {
+        let root = sys::fs::Ram::new();
+        root.file("/lib/ld-linux-aarch64.so.1", purebin::include_aligned!("../../node/bin/lib/ld-linux-aarch64.so.1"));
+        root.file("/lib64/libc.so.6", purebin::include_aligned!("../../node/bin/lib/libc.so.6"));
+        root.file("/lib64/libm.so.6", purebin::include_aligned!("../../node/bin/lib/libm.so.6"));
+        root.file("/lib64/libdl.so.2", purebin::include_aligned!("../../node/bin/lib/libdl.so.2"));
+        root.file("/lib64/libpthread.so.0", purebin::include_aligned!("../../node/bin/lib/libpthread.so.0"));
+        root.file("/lib64/libstdc++.so.6", purebin::include_aligned!("../../node/bin/lib/libstdc++.so.6"));
+        root.file("/lib64/libgcc_s.so.1", purebin::include_aligned!("../../node/bin/lib/libgcc_s.so.1"));
+        root.file("/lib64/libatomic.so.1", purebin::include_aligned!("../../node/bin/lib/libatomic.so.1"));
+        root.symlink("/proc/self/exe", "/usr/bin/node");
+        root.dir("/root");
+        root.dir("/tmp");
+        let fds = sys::fd::Fds::new();
+        NodeEnv { files: sys::fs::Files::new(fds, root), fds, poll: sys::poll::Poll::new(fds), pipes: sys::pipe::Pipes::new(fds) }
+    }
 
-    // Clocks.
-    p.syscall(nr::CLOCK_GETTIME, sys::time::clock_gettime);
-    p.syscall(nr::CLOCK_GETRES, sys::time::clock_getres);
-    p.syscall(nr::GETTIMEOFDAY, sys::time::gettimeofday);
+    /// Registers what every Node program needs of program `p`, on these
+    /// files and descriptors. Not sockets: each program decides.
+    fn register(&self, p: &Program) {
+        let NodeEnv { files, fds, poll, pipes } = *self;
+        purebin::syscalls!(p, {
+            // The dynamic loader: open, read and map each library.
+            BRK               => sys::mem::brk,
+            MMAP              => fds.mmap(),
+            OPENAT            => files.openat(),
+            READ              => fds.read(),
+            FSTAT             => fds.fstat(),
+            CLOSE             => fds.close(),
+            FACCESSAT         => files.faccessat(),
+            // Shortcut: all pages stay accessible (shared ones are copied on write).
+            MPROTECT          => sys::ignore,
+            // Shortcut: memory is never freed within a run (all of it at a restart).
+            MUNMAP            => sys::ignore,
+            MADVISE           => sys::ignore,
 
-    // Who am I.
-    p.syscall(nr::CAPGET, sys::process::capget_none);
-    p.syscall(nr::GETUID, sys::process::getuid_root);
-    p.syscall(nr::GETEUID, sys::process::getuid_root);
-    p.syscall(nr::GETGID, sys::process::getuid_root);
-    p.syscall(nr::GETEGID, sys::process::getuid_root);
-    p.syscall(nr::READLINKAT, files.readlinkat());
-    p.syscall(nr::GETCWD, sys::fs::getcwd);
-    p.syscall(nr::UNAME, sys::process::uname);
-    p.syscall(nr::SYSINFO, sys::process::sysinfo);
+            // glibc's startup and threads.
+            SET_TID_ADDRESS   => sys::process::set_tid_address,
+            SET_ROBUST_LIST   => sys::thread::set_robust_list,
+            RSEQ              => sys::thread::rseq_unavailable,
+            PRLIMIT64         => sys::process::prlimit64,
+            GETRANDOM         => sys::random::getrandom_deterministic,
+            CLONE3            => sys::thread::clone3,
+            FUTEX             => sys::thread::futex,
+            EXIT              => sys::thread::exit_thread,
+            GETTID            => sys::thread::gettid,
+            GETPID            => sys::process::getpid,
+            PRCTL             => sys::ignore,
+            RT_SIGACTION      => sys::signal::rt_sigaction_ignore,
+            RT_SIGPROCMASK    => sys::signal::rt_sigprocmask_ignore,
 
-    // libuv's event loop.
-    p.syscall(nr::EPOLL_CREATE1, poll.epoll_create1());
-    p.syscall(nr::EPOLL_CTL, poll.epoll_ctl());
-    p.syscall(nr::EPOLL_PWAIT, poll.epoll_pwait());
-    p.syscall(nr::EVENTFD2, poll.eventfd2());
-    p.syscall(nr::PIPE2, pipes.pipe2());
-    p.syscall(nr::IO_URING_SETUP, sys::unavailable);
+            // Clocks.
+            CLOCK_GETTIME     => sys::time::clock_gettime,
+            CLOCK_GETRES      => sys::time::clock_getres,
+            GETTIMEOFDAY      => sys::time::gettimeofday,
 
-    // Output.
-    p.syscall(nr::FCNTL, fds.fcntl());
-    p.syscall(nr::IOCTL, sys::console::ioctl_not_a_tty);
-    p.syscall(nr::WRITE, fds.write());
+            // Who am I.
+            CAPGET            => sys::process::capget_none,
+            GETUID            => sys::process::getuid_root,
+            GETEUID           => sys::process::getuid_root,
+            GETGID            => sys::process::getuid_root,
+            GETEGID           => sys::process::getuid_root,
+            READLINKAT        => files.readlinkat(),
+            GETCWD            => sys::fs::getcwd,
+            UNAME             => sys::process::uname,
+            SYSINFO           => sys::process::sysinfo,
 
-    // Module resolution, Node's compile cache, process info.
-    p.syscall(nr::STATX, files.statx());
-    p.syscall(nr::MKDIRAT, files.mkdirat());
-    p.syscall(nr::PWRITEV, fds.pwritev());
-    p.syscall(nr::RENAMEAT, files.renameat());
-    p.syscall(nr::GETPPID, sys::process::getppid);
-    p.syscall(nr::SOCKET, sys::no_sockets);
+            // libuv's event loop.
+            EPOLL_CREATE1     => poll.epoll_create1(),
+            EPOLL_CTL         => poll.epoll_ctl(),
+            EPOLL_PWAIT       => poll.epoll_pwait(),
+            EVENTFD2          => poll.eventfd2(),
+            PIPE2             => pipes.pipe2(),
+            IO_URING_SETUP    => sys::unavailable,
 
-    // npm ci: the cache, extracting packages, links, removing the old tree.
-    p.syscall(nr::GETDENTS64, fds.getdents64());
-    p.syscall(nr::PREAD64, fds.pread64());
-    p.syscall(nr::NEWFSTATAT, files.newfstatat());
-    p.syscall(nr::SYMLINKAT, files.symlinkat());
-    p.syscall(nr::UNLINKAT, files.unlinkat());
-    // Shortcut: modes aren't kept (npm marks bin scripts executable).
-    p.syscall(nr::FCHMODAT, files.fchownat_fchmodat_ignore());
-    p.syscall(nr::UMASK, sys::process::umask);
-    p.syscall(nr::GETRUSAGE, sys::process::getrusage);
-    p.syscall(nr::SCHED_GETAFFINITY, sys::process::sched_getaffinity_one_cpu);
+            // Output.
+            FCNTL             => fds.fcntl(),
+            IOCTL             => sys::console::ioctl_not_a_tty,
+            WRITE             => fds.write(),
 
-    p.syscall(nr::EXIT_GROUP, sys::process::exit);
-    (files, fds)
+            // Module resolution, Node's compile cache, process info.
+            STATX             => files.statx(),
+            MKDIRAT           => files.mkdirat(),
+            PWRITEV           => fds.pwritev(),
+            RENAMEAT          => files.renameat(),
+            GETPPID           => sys::process::getppid,
+
+            // npm ci: the cache, extracting packages, links, removing the old tree.
+            GETDENTS64        => fds.getdents64(),
+            PREAD64           => fds.pread64(),
+            NEWFSTATAT        => files.newfstatat(),
+            SYMLINKAT         => files.symlinkat(),
+            UNLINKAT          => files.unlinkat(),
+            // Shortcut: modes aren't kept (npm marks bin scripts executable).
+            FCHMODAT          => files.fchownat_fchmodat_ignore(),
+            UMASK             => sys::process::umask,
+            GETRUSAGE         => sys::process::getrusage,
+            SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
+
+            EXIT_GROUP        => sys::process::exit,
+        });
+    }
 }

@@ -5,12 +5,15 @@
 //! ```ignore
 //! let net = sys::net::Net::new();
 //! let sockets = sys::net::Sockets::new(net, fds);   // one per program
-//! p.syscall(nr::SOCKET, sockets.socket());
-//! p.syscall(nr::BIND, sockets.bind());
-//! p.syscall(nr::LISTEN, sockets.listen());
-//! p.syscall(nr::ACCEPT4, sockets.accept4());         // and nr::ACCEPT, sockets.accept()
-//! p.syscall(nr::CONNECT, sockets.connect());
+//! sockets.register(p);                              // all socket syscalls
 //! p.syscall(nr::READ, fds.read());                  // data goes through the descriptors
+//! ```
+//!
+//! or only some of them:
+//!
+//! ```ignore
+//! p.syscall(nr::SOCKET, sockets.socket());
+//! p.syscall(nr::CONNECT, sockets.connect());
 //! ```
 //!
 //! No TCP/IP is involved: connecting to a port something listens on (in
@@ -432,6 +435,30 @@ impl Sockets {
     /// Lives for the rest of the run.
     pub fn new(net: &'static Net, fds: &'static Fds) -> &'static Sockets {
         Box::leak(Box::new(Sockets { net, fds }))
+    }
+
+    /// Registers every socket syscall of program `p` with these sockets:
+    /// `socket`, `bind`, `listen`, `accept4`, `accept`, `connect`,
+    /// `getsockname`, `getpeername`, `setsockopt`, `getsockopt`,
+    /// `shutdown`, `sendto`, `recvfrom`. Reading and writing go through
+    /// the descriptor table (`fds.read()`, ...), registered separately.
+    #[track_caller]
+    pub fn register(&'static self, p: &crate::Program) {
+        crate::syscalls!(p, {
+            SOCKET      => self.socket(),
+            BIND        => self.bind(),
+            LISTEN      => self.listen(),
+            ACCEPT4     => self.accept4(),
+            ACCEPT      => self.accept(),
+            CONNECT     => self.connect(),
+            GETSOCKNAME => self.getsockname(),
+            GETPEERNAME => self.getpeername(),
+            SETSOCKOPT  => self.setsockopt(),
+            GETSOCKOPT  => self.getsockopt(),
+            SHUTDOWN    => self.shutdown(),
+            SENDTO      => self.sendto(),
+            RECVFROM    => self.recvfrom(),
+        });
     }
 
     pub fn socket(&'static self) -> impl HandlerFn { move |ctx, args| handlers::socket(self, ctx, args) }

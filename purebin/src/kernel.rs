@@ -176,7 +176,8 @@ impl Program {
     }
 
     /// Installs the handler for syscall number `nr` (see [`nr`](crate::nr))
-    /// in this program's table, replacing any earlier one. Use a ready-made
+    /// in this program's table. A syscall registered twice is a mistake: it
+    /// panics at boot, naming the syscall and the harness line. Use a ready-made
     /// handler from [`sys`](crate::sys): a plain one (e.g.
     /// `sys::console::write`) or one bound to a subsystem instance (e.g.
     /// `fds.read()`, see [`sys::fd`](crate::sys::fd)); your own `fn` (plain
@@ -184,18 +185,16 @@ impl Program {
     /// closure may capture up to 16 bytes of `Copy` data, such as a
     /// `&'static` subsystem instance: `move |ctx, args| my_read(fds, ctx,
     /// args)`. The handler's name is recorded for the syscall summary.
+    /// Several at once: [`syscalls!`](crate::syscalls).
+    #[track_caller]
     pub fn syscall<F: HandlerFn>(&self, nr: usize, handler: F) -> &Self {
         assert!(nr <= nr::MAX, "syscall number {nr} out of range");
-        const {
-            assert!(
-                core::mem::size_of::<F>() <= HANDLER_DATA && core::mem::align_of::<F>() <= 8,
-                "a syscall handler may capture at most 16 bytes (e.g. two &'static references)"
-            )
-        };
-        let mut data = [0usize; HANDLER_DATA / 8];
-        // SAFETY: `F` fits (checked above), and `trampoline::<F>` reads it back as `F`.
-        unsafe { core::ptr::write(data.as_mut_ptr() as *mut F, handler) };
-        self.state().syscalls[nr] = Some(Registered { call: trampoline::<F>, data, name: handler_name::<F>() });
+        let s = self.state();
+        if let Some(old) = &s.syscalls[nr] {
+            panic!("{}syscall {} is registered twice (already: {})", LabelOf(s.index), nr::name(nr).unwrap_or("?"), old.name);
+        }
+        let slot = &mut s.syscalls[nr];
+        *slot = Some(registered(handler));
         self
     }
 
@@ -399,6 +398,39 @@ fn trampoline<F: HandlerFn>(data: &[usize; HANDLER_DATA / 8], ctx: &mut Ctx, arg
 
 /// `purebin::sys::console::write` → `sys::console::write`; closures keep
 /// their path (shown as written: see `syscall::display_name`).
+/// Registers several syscalls of program `p`, one line each (`nr::`
+/// implied); the same as a `p.syscall(...)` per line:
+///
+/// ```ignore
+/// purebin::syscalls!(p, {
+///     READ       => fds.read(),
+///     MUNMAP     => sys::ignore,        // Shortcut: memory is never freed
+///     EXIT_GROUP => sys::process::exit,
+/// });
+/// ```
+#[macro_export]
+macro_rules! syscalls {
+    ($p:expr, { $($name:ident => $handler:expr),* $(,)? }) => {{
+        let p: &$crate::Program = $p;
+        $( p.syscall($crate::nr::$name, $handler); )*
+    }};
+}
+
+/// `handler` as a table entry: its captured bytes, the function that calls
+/// it, its name.
+fn registered<F: HandlerFn>(handler: F) -> Registered {
+    const {
+        assert!(
+            core::mem::size_of::<F>() <= HANDLER_DATA && core::mem::align_of::<F>() <= 8,
+            "a syscall handler may capture at most 16 bytes (e.g. two &'static references)"
+        )
+    };
+    let mut data = [0usize; HANDLER_DATA / 8];
+    // SAFETY: `F` fits (checked above), and `trampoline::<F>` reads it back as `F`.
+    unsafe { core::ptr::write(data.as_mut_ptr() as *mut F, handler) };
+    Registered { call: trampoline::<F>, data, name: handler_name::<F>() }
+}
+
 fn handler_name<F>() -> &'static str {
     let name = core::any::type_name::<F>();
     name.strip_prefix("purebin::").unwrap_or(name)

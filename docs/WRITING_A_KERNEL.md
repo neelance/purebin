@@ -174,7 +174,20 @@ purebin::handler! {
   it. A kernel can run several (see "Several programs").
 - `nr::*` has every AArch64 syscall number.
 - One line per syscall. To replace a ready-made handler, change the function
-  on its line; a later `p.syscall` for the same number also replaces it.
+  on its line. Registering a syscall twice is a mistake: the kernel panics
+  at boot, naming the syscall, the handler already there and your line.
+- Several at once, one line each (`nr::` implied), the same as a
+  `p.syscall` per line:
+  ```rust
+  purebin::syscalls!(p, {
+      READ       => fds.read(),
+      MUNMAP     => sys::ignore,          // Shortcut: memory is never freed
+      EXIT_GROUP => sys::process::exit,
+  });
+  ```
+  Helpers that set up a kind of program are plain functions taking `p`
+  (`programs/devserver/src/scenario.rs`: `NodeEnv::register` registers
+  what every Node program needs; each program adds what's its own).
 - Ready-made handlers live in `purebin/src/sys/`; each documents its shortcuts.
 - Custom handlers, three forms:
   - **`handler!` (preferred):** declare typed arguments, taken from x0, x1, ...
@@ -203,7 +216,9 @@ purebin::handler! {
   implements `sys::fd::OpenFile` (every method has a Linux-like default).
   Custom path handlers capture `files` (`files.lookup(path)` gives the
   file system and node).
-  `ctx.process()` has the load address, program break and mmap cursor.
+  `ctx.process()` has the load address, program break and mmap cursor;
+  `ctx.program()` is the program making the call (e.g. to restart it,
+  instead of capturing `p`).
 - `p.permissive()` makes every missing syscall return `-ENOSYS` (logged)
   instead of stopping. Useful to see how far a program gets; don't ship it.
 
@@ -243,17 +258,20 @@ wc.syscall(nr::READ, wc_fds.read());
   `wc` under `programs/<name>/` (a link to another program's binary
   works; see `programs/pipeline`).
 - A fault in any program still ends the whole kernel.
-- `p.restart()` (from a handler, e.g. a custom `exit_group`) starts a
+- `p.restart()` (from a handler, e.g. a custom `exit_group`, as
+  `ctx.program().restart()`) starts a
   program again as a fresh process with the same syscall table: its
   threads end, its descriptors close (stdin, stdout and stderr come back;
   pipes don't), its address space and memory are freed. Files it wrote
   stay (see `programs/restart`).
 - Sockets: `let net = sys::net::Net::new();` is a network namespace;
   give each program `sys::net::Sockets::new(net, fds)` and register its
-  methods (`socket`, `bind`, `listen`, `accept4`, `accept`, `connect`,
-  `getsockname`, `getpeername`, `setsockopt`, `getsockopt`, `shutdown`,
-  `sendto`, `recvfrom`). Programs in the same `Net` can connect to each
-  other's ports over 127.0.0.1 (IPv4 TCP only; no TCP/IP underneath: a
+  syscalls: `sockets.register(p)` adds all of them (`socket`, `bind`,
+  `listen`, `accept4`, `accept`, `connect`, `getsockname`, `getpeername`,
+  `setsockopt`, `getsockopt`, `shutdown`, `sendto`, `recvfrom`), or
+  register single ones (`p.syscall(nr::CONNECT, sockets.connect())`).
+  Programs in the same `Net` can connect to each other's ports over
+  127.0.0.1 (IPv4 TCP only; no TCP/IP underneath: a
   connection is two in-kernel byte streams, read and written like a
   pipe). See `programs/sockets`.
 - From the host: `net.forward_from_host(purebin::host_port!(8080))` makes

@@ -47,9 +47,6 @@ fn setup(k: &mut Kernel) {
     p.syscall(nr::GETDENTS64, fds.getdents64());
     p.syscall(nr::PREAD64, fds.pread64());
     p.syscall(nr::LSEEK, fds.lseek());
-    p.syscall(nr::MUNMAP, sys::ignore);
-    p.syscall(nr::MMAP, fds.mmap());
-    p.syscall(nr::SCHED_GETAFFINITY, sys::process::sched_getaffinity_one_cpu);
     // musl's open sets close-on-exec with fcntl after O_CLOEXEC.
     p.syscall(nr::FCNTL, fds.fcntl());
 

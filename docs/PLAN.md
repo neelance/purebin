@@ -297,6 +297,12 @@ fn setup(k: &mut Kernel) {
   polled while the CPU idles (`Subsystem::poll`). 9P now runs on
   `virtio-drivers`' transport too. `devserver-host` answers `curl` from
   the Mac (live edits, parallel requests, 1 MB uploads in ~25 ms).
+- Harness API: `syscalls!(p, { READ => fds.read(), ... })` registers
+  several syscalls (sugar over `p.syscall`); registering one twice panics
+  at boot (it found three duplicates in `programs/mounts`);
+  `ctx.program()` for handlers; `sockets.register(p)` adds every socket
+  syscall. A table type with `replace`/`extend` was tried and dropped:
+  helpers stay plain functions taking `p`.
 - First dependencies: `sha2` in the kernel (its software backend forced:
   its default backend uses NEON), `object`, `rustc-demangle` and
   `cpp_demangle` in xtask. `xtask test` checks every kernel for FP/SIMD
