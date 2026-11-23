@@ -183,7 +183,7 @@ impl ProgramState {
             }
             addr_of_mut!((*s).permissive).write(false);
             addr_of_mut!((*s).stack_size).write(8 << 20);
-            addr_of_mut!((*s).process).write(ProcessInfo { load_bias: 0, entry: 0, image_end: 0, stack_bottom: 0, brk_end: 0, brk: 0, mmap_next: 0 });
+            addr_of_mut!((*s).process).write(ProcessInfo { load_bias: 0, entry: 0, image_end: 0, stack_bottom: 0, brk_end: 0, brk: 0, mmap_next: 0, host_clock: false });
             addr_of_mut!((*s).index).write(0);
             addr_of_mut!((*s).pid).write(0);
             addr_of_mut!((*s).space).write(0);
@@ -207,7 +207,7 @@ impl ProgramState {
             failed_errnos: [0; nr::MAX + 1],
             permissive: false,
             stack_size: 8 << 20,
-            process: ProcessInfo { load_bias: 0, entry: 0, image_end: 0, stack_bottom: 0, brk_end: 0, brk: 0, mmap_next: 0 },
+            process: ProcessInfo { load_bias: 0, entry: 0, image_end: 0, stack_bottom: 0, brk_end: 0, brk: 0, mmap_next: 0, host_clock: false },
             index: 0,
             pid: 0,
             space: 0,
@@ -313,15 +313,11 @@ impl Program {
             self.state().start_requested = true; // set_binary starts it
             return;
         }
-        if get().programs[index].is_none() {
-            let list: [bool; MAX_PROGRAMS] = core::array::from_fn(|i| get().programs[i].is_some());
-            crate::klog!("DEBUG restart: index {index} pid {pid}, self at {:p}, programs {:?}", self, list);
-        }
         let me: &'static Program = get().programs[index].expect("not one of this kernel's programs");
         let caller = try_current_program().map(|p| p.state().index);
-        crate::thread::end_program(index);
-        for sub in subsystems() {
-            sub.program_exited(me);
+        // Ends the run that is going on; one that exited already ended.
+        if self.state().exited.is_none() {
+            end_program(me);
         }
         {
             let mut s = self.state();
@@ -492,6 +488,11 @@ pub(crate) fn end_current_program(status: u32) {
     let p = current_program();
     crate::klog!("{}program exited with code {status}", Label);
     p.state().exited = Some(status);
+    end_program(p);
+}
+
+/// Ends `p`'s run: its threads, then what subsystems hold for it.
+fn end_program(p: &'static Program) {
     let index = p.state().index;
     crate::thread::end_program(index);
     for s in subsystems() {
@@ -540,8 +541,6 @@ fn trampoline<F: HandlerFn>(data: &[usize; HANDLER_DATA / 8], ctx: &mut Ctx, arg
     f(ctx, args)
 }
 
-/// `purebin::sys::console::write` → `sys::console::write`; closures keep
-/// their path (shown as written: see `syscall::display_name`).
 /// Registers several syscalls of program `p`, one line each (`nr::`
 /// implied); the same as a `p.syscall(...)` per line:
 ///
@@ -575,6 +574,8 @@ fn registered<F: HandlerFn>(handler: F) -> Registered {
     Registered { call: trampoline::<F>, data, name: handler_name::<F>() }
 }
 
+/// `purebin::sys::console::write` → `sys::console::write`; closures keep
+/// their path (shown as written: see `syscall::display_name`).
 fn handler_name<F>() -> &'static str {
     let name = core::any::type_name::<F>();
     name.strip_prefix("purebin::").unwrap_or(name)

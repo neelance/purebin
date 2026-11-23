@@ -50,3 +50,7 @@ F_DUPFD_CLOEXEC from 50: 51, F_GETFD 1
 F_GETFD after open with and without O_CLOEXEC: 1 0
 close: ok, again: EBADF
 written through dup(1)
+dup3(bad, bad): EINVAL
+epoll watching itself: EINVAL
+rename /: EBUSY
+brk grown: yes, shrunk and grown again: whole pages zeroed: yes

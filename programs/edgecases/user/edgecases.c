@@ -26,6 +26,7 @@ static const char *err(int e) {
     case 0: return "ok";
     case EPERM: return "EPERM";
     case ENOENT: return "ENOENT";
+    case EBUSY: return "EBUSY";
     case EBADF: return "EBADF";
     case EAGAIN: return "EAGAIN";
     case EFAULT: return "EFAULT";
@@ -325,6 +326,30 @@ static void fd_checks(void) {
     close(b); close(other); close(d); close(e); close(g); close(h);
 }
 
+/* Found comparing again (2026-11-23). */
+static void more_checks(void) {
+    printf("dup3(bad, bad): %s\n", res(dup3(77, 77, 0)));
+    int ep = epoll_create1(0);
+    struct epoll_event ev = {.events = EPOLLIN};
+    printf("epoll watching itself: %s\n", res(epoll_ctl(ep, EPOLL_CTL_ADD, ep, &ev)));
+    close(ep);
+    printf("rename /: %s\n", res(rename("/", "elsewhere")));
+
+    // brk (raw: musl's sbrk only reports the break): shrinking and
+    // growing again gives zeroed whole pages.
+    char *top = (char *)syscall(SYS_brk, 0);
+    char *end = top + 3 * 4096;
+    int grew = (char *)syscall(SYS_brk, end) == end;
+    memset(top, 0x5a, end - top);
+    syscall(SYS_brk, top);
+    syscall(SYS_brk, end);
+    char *page = (char *)(((uintptr_t)top + 4095) & ~(uintptr_t)4095);
+    int zero = 1;
+    for (char *c = page; c < end; c++) zero &= *c == 0;
+    printf("brk grown: %s, shrunk and grown again: whole pages zeroed: %s\n", grew ? "yes" : "no", zero ? "yes" : "no");
+    syscall(SYS_brk, top);
+}
+
 int main(void) {
     cond_broadcast();
     futex_bitset();
@@ -334,5 +359,6 @@ int main(void) {
     path_checks();
     dir_checks();
     fd_checks();
+    more_checks();
     return 0;
 }

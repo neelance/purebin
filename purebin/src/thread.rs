@@ -28,6 +28,7 @@
 //! thread exists.
 
 use core::arch::{asm, global_asm};
+use core::sync::atomic::Ordering::Relaxed;
 
 use crate::klog;
 use crate::trap::TrapFrame;
@@ -463,8 +464,15 @@ fn pick(cur: usize) -> usize {
         }
         // Unless a deadline is about to pass, subsystems may act
         // (restart a program); they are asked again every IDLE_POLL_NS.
-        if earliest.is_none_or(|d| d > now + IDLE_SOON_NS) && crate::kernel::idle() {
-            continue;
+        // At least that often also when deadlines keep coming soon (a
+        // program with a short timer in a loop would starve them).
+        static LAST_IDLE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+        let overdue = now >= LAST_IDLE.load(Relaxed) + crate::kernel::IDLE_POLL_NS;
+        if earliest.is_none_or(|d| d > now + IDLE_SOON_NS) || overdue {
+            LAST_IDLE.store(now, Relaxed);
+            if crate::kernel::idle() {
+                continue;
+            }
         }
         // The one place the kernel decides to go on, exit or report a
         // deadlock. It goes on while a thread waits for the host or a

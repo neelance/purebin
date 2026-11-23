@@ -68,13 +68,7 @@ handler! {
             // Shrinking: Linux unmaps the whole pages past the new break, so
             // growing again gives zeroed pages. We keep the pages (memory is
             // never freed) but zero the ones that were touched.
-            let mut page = align_up(addr, PAGE_SIZE);
-            while page < current {
-                if mmu::is_user_mapped(page) {
-                    unsafe { core::ptr::write_bytes(page as *mut u8, 0, PAGE_SIZE) };
-                }
-                page += PAGE_SIZE;
-            }
+            zero_pages(ctx, align_up(addr, PAGE_SIZE), align_up(current, PAGE_SIZE))?;
         }
         ctx.process().brk = addr;
         Ok(addr as u64)
@@ -109,18 +103,22 @@ pub fn map_anonymous(ctx: &mut crate::Ctx, addr: usize, len: usize, prot: u32, f
         return Err(Errno::ENOMEM);
     }
     // The range may have held data before; a new mapping starts zeroed.
-    // Pages not touched yet are zero anyway; a shared page gets a fresh
-    // zeroed one (zeroing it in place would copy it first).
-    let mut page = addr;
-    while page < end {
+    zero_pages(ctx, addr, end)?;
+    Ok(addr)
+}
+
+/// Zeroes the touched pages in `start..end` (page-aligned). Pages not
+/// touched yet are zero anyway; a shared page gets a fresh zeroed one
+/// (zeroing it in place would copy it first).
+fn zero_pages(ctx: &mut crate::Ctx, start: usize, end: usize) -> Result<(), Errno> {
+    for page in (start..end).step_by(PAGE_SIZE) {
         if mmu::is_shared(page) {
             mmu::replace_with_zero_page(page);
         } else if mmu::is_user_mapped(page) {
             UserPtr::<u8>::new(page as u64).bytes_mut(ctx, PAGE_SIZE)?.fill(0);
         }
-        page += PAGE_SIZE;
     }
-    Ok(addr)
+    Ok(())
 }
 
 handler! {

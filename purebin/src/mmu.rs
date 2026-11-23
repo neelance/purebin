@@ -468,7 +468,8 @@ pub static SHARED_PAGES: AtomicUsize = AtomicUsize::new(0);
 pub static COPIED_PAGES: AtomicUsize = AtomicUsize::new(0);
 
 /// Writes the level-3 entry for `va`, invalidating the TLB entry if
-/// something was mapped there before.
+/// something was mapped there before. A private page it replaces is freed
+/// (shared pages belong to the kernel image).
 fn set_pte(va: usize, entry: u64) {
     let l1 = L1_TABLE.load(Ordering::Relaxed);
     let l2 = next_table(l1, index(va, 1));
@@ -478,6 +479,9 @@ fn set_pte(va: usize, entry: u64) {
     *slot = entry;
     if old & VALID != 0 {
         unsafe { asm!("dsb ishst", "tlbi vaae1, {}", "dsb ish", "isb", in(reg) (va >> 12) as u64, options(nostack)) };
+        if old & SHARED == 0 {
+            free_frame((old & ADDR_MASK) as usize);
+        }
     }
 }
 

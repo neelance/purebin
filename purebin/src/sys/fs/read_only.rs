@@ -145,8 +145,8 @@ impl ReadOnly {
             };
             let size = pax_size.take().unwrap_or_else(|| tar_number(&h[124..136]));
             let data_at = at + 512;
-            let data: &'static [u8] = &tar[data_at.min(tar.len())..(data_at + size).min(tar.len())];
-            at = data_at + size.div_ceil(512) * 512;
+            let data: &'static [u8] = &tar[data_at..data_at.saturating_add(size).min(tar.len())];
+            at = data_at.saturating_add(size.div_ceil(512).saturating_mul(512));
             let typ = h[156];
             match typ {
                 b'L' => {
@@ -398,15 +398,16 @@ impl OpenFile for ReadOnlyFile {
 
 /// A tar number field: octal digits (spaces and NULs around them), or
 /// base-256 (GNU, for large sizes) if the first byte has its top bit set.
-fn tar_number(f: &[u8]) -> usize {
+/// Saturates instead of overflowing (a malformed header).
+pub(crate) fn tar_number(f: &[u8]) -> usize {
     if f.first().is_some_and(|&b| b & 0x80 != 0) {
-        return f[1..].iter().fold(0usize, |n, &b| (n << 8) | b as usize);
+        return f[1..].iter().fold(0usize, |n, &b| n.checked_shl(8).map_or(usize::MAX, |n| n | b as usize));
     }
-    f.iter().filter(|&&b| (b'0'..=b'7').contains(&b)).fold(0usize, |n, &b| n * 8 + (b - b'0') as usize)
+    f.iter().filter(|&&b| (b'0'..=b'7').contains(&b)).fold(0usize, |n, &b| n.saturating_mul(8).saturating_add((b - b'0') as usize))
 }
 
 /// The records of a pax extended header: `"<len> <key>=<value>\n"` each.
-fn pax_records(mut data: &'static [u8]) -> impl Iterator<Item = (&'static [u8], &'static [u8])> {
+pub(crate) fn pax_records(mut data: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
     core::iter::from_fn(move || {
         let space = data.iter().position(|&b| b == b' ')?;
         let len: usize = core::str::from_utf8(&data[..space]).ok()?.parse().ok()?;

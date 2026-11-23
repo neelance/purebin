@@ -69,6 +69,13 @@ handler! {
     }
 }
 
+/// Where `CLOCK_REALTIME` starts (ns since 1970 at boot) for a program:
+/// the host's real time if it read it (`clock_gettime_host`), else
+/// [`BOOT_EPOCH`].
+pub fn realtime_base_ns(host_clock: bool) -> u64 {
+    if host_clock { host_unix_ns() - uptime_ns() } else { BOOT_EPOCH * 1_000_000_000 }
+}
+
 /// The host's real time (ns since 1970) from QEMU's PL031 real-time clock
 /// (`virt`'s at 0x0901_0000), read once and advanced by the uptime.
 pub fn host_unix_ns() -> u64 {
@@ -88,7 +95,10 @@ handler! {
     /// programs' output shouldn't depend on when they ran.
     pub fn clock_gettime_host(ctx, clock: i32, tp: UserPtr<Timespec>) -> SysResult {
         let ns = match clock {
-            0 | 5 => host_unix_ns(),                 // REALTIME, REALTIME_COARSE
+            0 | 5 => {
+                ctx.process().host_clock = true;
+                host_unix_ns() // REALTIME, REALTIME_COARSE
+            }
             1 | 2 | 3 | 4 | 6 | 7 => uptime_ns(),    // MONOTONIC*, *CPUTIME, BOOTTIME
             _ => return Err(Errno::EINVAL),
         };

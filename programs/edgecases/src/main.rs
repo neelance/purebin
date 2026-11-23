@@ -68,6 +68,8 @@ fn setup(k: &mut Kernel) {
         UNLINKAT          => files.unlinkat(),
         MKDIRAT           => files.mkdirat(),
         GETDENTS64        => fds.getdents64(),
+        RENAMEAT          => files.renameat(),
+        RENAMEAT2         => files.renameat(),
         // zig's malloc (first used by opendir) asks for the CPU count.
         SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
     });

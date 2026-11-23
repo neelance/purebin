@@ -492,7 +492,13 @@ pub(crate) fn errno_name(e: Errno) -> &'static str {
         12 => "ENOMEM", 13 => "EACCES", 14 => "EFAULT", 16 => "EBUSY", 17 => "EEXIST", 18 => "EXDEV", 19 => "ENODEV", 20 => "ENOTDIR",
         21 => "EISDIR", 22 => "EINVAL", 24 => "EMFILE", 25 => "ENOTTY", 28 => "ENOSPC", 29 => "ESPIPE", 30 => "EROFS",
         32 => "EPIPE", 34 => "ERANGE", 36 => "ENAMETOOLONG", 38 => "ENOSYS", 39 => "ENOTEMPTY", 40 => "ELOOP",
-        97 => "EAFNOSUPPORT", 110 => "ETIMEDOUT",
+        3 => "ESRCH", 6 => "ENXIO", 7 => "E2BIG", 8 => "ENOEXEC", 10 => "ECHILD", 23 => "ENFILE", 26 => "ETXTBSY",
+        27 => "EFBIG", 31 => "EMLINK", 61 => "ENODATA", 71 => "EPROTO", 75 => "EOVERFLOW",
+        88 => "ENOTSOCK", 90 => "EMSGSIZE", 92 => "ENOPROTOOPT", 93 => "EPROTONOSUPPORT", 95 => "EOPNOTSUPP",
+        97 => "EAFNOSUPPORT", 98 => "EADDRINUSE", 99 => "EADDRNOTAVAIL", 100 => "ENETDOWN", 101 => "ENETUNREACH",
+        103 => "ECONNABORTED", 104 => "ECONNRESET", 105 => "ENOBUFS", 106 => "EISCONN", 107 => "ENOTCONN",
+        108 => "ESHUTDOWN", 110 => "ETIMEDOUT", 111 => "ECONNREFUSED", 113 => "EHOSTUNREACH", 114 => "EALREADY",
+        115 => "EINPROGRESS", 125 => "ECANCELED",
         _ => "?",
     }
 }

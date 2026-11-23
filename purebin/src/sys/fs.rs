@@ -32,7 +32,7 @@
 mod host;
 mod output;
 mod ram;
-mod read_only;
+pub(crate) mod read_only;
 mod reads;
 
 pub use ram::{File, Ram, RamFile, Table};
@@ -806,7 +806,8 @@ pub mod handlers {
         /// `renameat(olddirfd, oldpath, newdirfd, newpath)` and
         /// `renameat2(..., flags)`: renames a file or link (not what it
         /// points to), replacing any file at the new path.
-        /// `RENAME_NOREPLACE` is honored; across mounts is `EXDEV`;
+        /// `RENAME_NOREPLACE` is honored; across mounts is `EXDEV`, a
+        /// mount's root `EBUSY`;
         /// `RENAME_EXCHANGE` (and, in `Ram`, renaming a directory) are
         /// UNSUPPORTED.
         pub fn renameat(this: &Files, ctx, olddirfd: FdNum, oldpath: UserPtr<u8>, newdirfd: FdNum, newpath: UserPtr<u8>, flags: u32) -> SysResult {
@@ -823,6 +824,10 @@ pub mod handlers {
             let wt = this.walk(to, false)?;
             if !core::ptr::addr_eq(wf.fs, wt.fs) {
                 return Err(EXDEV);
+            }
+            // A mount's root (also `/`) can't move or be replaced.
+            if wf.rel.as_bytes().is_empty() || wt.rel.as_bytes().is_empty() {
+                return Err(Errno::EBUSY);
             }
             if flags & RENAME_NOREPLACE != 0 && wt.node.is_some() {
                 return Err(Errno::EEXIST);

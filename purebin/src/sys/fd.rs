@@ -515,12 +515,13 @@ pub mod handlers {
             if flags & !O_CLOEXEC != 0 {
                 return Err(Errno::EINVAL);
             }
+            // Linux checks this first: `dup3(bad, bad)` is EINVAL too.
+            if oldfd == newfd {
+                return Err(Errno::EINVAL);
+            }
             let f = this.get(oldfd.raw())?;
             if newfd.0 < 0 {
                 return Err(Errno::EBADF);
-            }
-            if oldfd == newfd {
-                return Err(Errno::EINVAL);
             }
             this.replace(newfd.0 as usize, f, flags & O_CLOEXEC != 0)?;
             Ok(newfd.0 as u64)
@@ -760,7 +761,7 @@ impl OpenFile for Stdin {
     }
     /// Always readable: data, or end of file (like a pipe whose writer is gone).
     fn readiness(&self) -> Option<u32> {
-        Some(EPOLLIN | EPOLLOUT)
+        Some(EPOLLIN)
     }
 }
 

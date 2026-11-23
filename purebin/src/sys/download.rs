@@ -479,31 +479,7 @@ fn finish(sink: &mut Sink, entries: &mut Vec<Entry>, path: &mut Vec<u8>, typ: u8
     }
 }
 
-/// A tar number: octal digits, or base-256 if the top bit is set.
-fn tar_number(f: &[u8]) -> usize {
-    if f.first().is_some_and(|&b| b & 0x80 != 0) {
-        return f[1..].iter().fold(0usize, |n, &b| (n << 8) | b as usize);
-    }
-    f.iter().filter(|&&b| (b'0'..=b'7').contains(&b)).fold(0usize, |n, &b| n * 8 + (b - b'0') as usize)
-}
-
-/// The records of a pax extended header: `"<len> <key>=<value>\n"` each.
-fn pax_records(mut data: &[u8]) -> Vec<(&[u8], &[u8])> {
-    let mut out = Vec::new();
-    while let Some(space) = data.iter().position(|&b| b == b' ') {
-        let Some(len) = core::str::from_utf8(&data[..space]).ok().and_then(|s| s.parse::<usize>().ok()) else { break };
-        if len <= space || len > data.len() {
-            break;
-        }
-        let record = &data[space + 1..len];
-        data = &data[len..];
-        let record = record.strip_suffix(b"\n").unwrap_or(record);
-        if let Some(eq) = record.iter().position(|&b| b == b'=') {
-            out.push((&record[..eq], &record[eq + 1..]));
-        }
-    }
-    out
-}
+use crate::sys::fs::read_only::{pax_records, tar_number};
 
 impl StartSignal for Download {
     fn add_waiting(&self, _program: &'static Program) {} // it starts the fetcher itself

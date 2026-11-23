@@ -107,6 +107,10 @@ pub mod handlers {
             let ep = this.fds.get(epfd.raw())?;
             let target = this.fds.get(fd.raw())?;
             let ep = (&*ep as &dyn core::any::Any).downcast_ref::<Epoll>().ok_or(Errno::EINVAL)?;
+            // An instance can't watch itself (Linux: EINVAL).
+            if core::ptr::addr_eq(ep, Rc::as_ptr(&target)) {
+                return Err(Errno::EINVAL);
+            }
             // Like Linux, regular files can't be watched. Go relies on this
             // EPERM to fall back to plain reads for every file it opens.
             if target.readiness().is_none() {

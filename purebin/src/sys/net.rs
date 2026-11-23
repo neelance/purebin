@@ -785,7 +785,13 @@ pub mod handlers {
                     *state = State::Fresh(bound);
                     return Err(ENETUNREACH);
                 };
-                let mine = host.connect(to)?;
+                let mine = match host.connect(to) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        *state = State::Fresh(bound);
+                        return Err(e);
+                    }
+                };
                 *state = State::Connected(mine, bound);
                 return Ok(0);
             }

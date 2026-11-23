@@ -60,6 +60,9 @@ pub struct ProcessInfo {
     pub brk: usize,
     /// Next address for an anonymous `mmap` without `MAP_FIXED`.
     pub mmap_next: usize,
+    /// The program read the host's real time (`clock_gettime_host`):
+    /// absolute `CLOCK_REALTIME` timeouts are on that clock too.
+    pub host_clock: bool,
 }
 
 fn u16_at(b: &[u8], off: usize) -> u16 {
@@ -290,6 +293,7 @@ pub(crate) fn load_program(p: &'static crate::Program) -> TrapFrame {
         brk_end,
         brk: image_end,
         mmap_next: crate::sys::mem::MMAP_BASE,
+        host_clock: false,
     };
     crate::kernel::current_program().state().process = info;
 

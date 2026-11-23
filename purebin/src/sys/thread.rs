@@ -126,15 +126,16 @@ handler! {
 }
 
 /// Absolute timeout → deadline in ns since boot. `realtime`: `t` is on the
-/// wall clock (`CLOCK_REALTIME`, which starts at [`BOOT_EPOCH`](crate::sys::time::BOOT_EPOCH)),
-/// otherwise on `CLOCK_MONOTONIC` (= time since boot).
-fn deadline_at(t: Timespec, realtime: bool) -> Result<u64, Errno> {
+/// wall clock the program sees (`CLOCK_REALTIME`, see
+/// [`realtime_base_ns`](crate::sys::time::realtime_base_ns)), otherwise on
+/// `CLOCK_MONOTONIC` (= time since boot).
+fn deadline_at(ctx: &mut crate::Ctx, t: Timespec, realtime: bool) -> Result<u64, Errno> {
     let (sec, nsec) = (t[0] as i64, t[1] as i64);
     if sec < 0 || !(0..1_000_000_000).contains(&nsec) {
         return Err(Errno::EINVAL);
     }
     let ns = (sec as u64).saturating_mul(1_000_000_000).saturating_add(nsec as u64);
-    let epoch = if realtime { crate::sys::time::BOOT_EPOCH * 1_000_000_000 } else { 0 };
+    let epoch = if realtime { crate::sys::time::realtime_base_ns(ctx.process().host_clock) } else { 0 };
     Ok(ns.saturating_sub(epoch))
 }
 
@@ -177,7 +178,7 @@ handler! {
                 let deadline = match (timeout.is_null(), cmd) {
                     (true, _) => None,
                     (false, FUTEX_WAIT) => Some(deadline_after(timeout.read(ctx)?)?),
-                    (false, _) => Some(deadline_at(timeout.read(ctx)?, op & FUTEX_CLOCK_REALTIME != 0)?),
+                    (false, _) => Some(deadline_at(ctx, timeout.read(ctx)?, op & FUTEX_CLOCK_REALTIME != 0)?),
                 };
                 ctx.block(addr.addr(), deadline, OnWake::Return(0));
                 Err(Errno::ETIMEDOUT)
