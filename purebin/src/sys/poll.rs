@@ -35,7 +35,8 @@ use core::cell::{Cell, RefCell};
 use crate::args::{FdNum, UserPtr};
 use crate::handler;
 use crate::sys::fd::{EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, O_RDWR, Open, OpenFile, Stat, anon_stat, ready_key};
-use crate::sys::time::uptime_ns;
+use crate::sys::console::PollFd;
+use crate::sys::time::{Timespec, uptime_ns};
 use crate::syscall::{Ctx, Errno, HandlerFn};
 use crate::thread::OnWake;
 
@@ -69,6 +70,7 @@ impl Poll {
     pub fn epoll_create1(&'static self) -> impl HandlerFn { move |ctx, args| handlers::epoll_create1(self, ctx, args) }
     pub fn epoll_ctl(&'static self) -> impl HandlerFn { move |ctx, args| handlers::epoll_ctl(self, ctx, args) }
     pub fn epoll_pwait(&'static self) -> impl HandlerFn { move |ctx, args| handlers::epoll_pwait(self, ctx, args) }
+    pub fn ppoll(&'static self) -> impl HandlerFn { move |ctx, args| handlers::ppoll(self, ctx, args) }
 }
 
 /// The handlers behind [`Poll`]'s methods.
@@ -174,7 +176,63 @@ pub mod handlers {
             Ok(0)
         }
     }
+
+    handler! {
+        /// `ppoll(fds, nfds, timeout, sigmask, sigsetsize)`: which of the
+        /// descriptors are ready, as for epoll (`POLLIN`, `POLLOUT`,
+        /// `POLLERR`, `POLLHUP`; files that can't be watched, like regular
+        /// files, are always ready; a closed one gets `POLLNVAL`; negative
+        /// ones are skipped). With none ready, blocks until a descriptor's
+        /// readiness changes or `timeout` passes (null: no timeout). The
+        /// signal mask is ignored (no signals are delivered).
+        pub fn ppoll(this: &Poll, ctx, fds: UserPtr<PollFd>, nfds: usize, timeout: UserPtr<Timespec>) -> SysResult {
+            if nfds > crate::sys::fd::MAX_FDS {
+                return Err(Errno::EINVAL);
+            }
+            let (mut n, mut host) = (0, false);
+            for i in 0..nfds {
+                let mut p = fds.add(i).read(ctx)?;
+                p.revents = 0;
+                if p.fd >= 0 {
+                    let ready = match this.fds.get(p.fd as u64) {
+                        Ok(f) => {
+                            host |= f.file.readied_by_host();
+                            f.file.readiness().unwrap_or(EPOLLIN | EPOLLOUT) & (p.events as u16 as u32 | EPOLLERR | EPOLLHUP)
+                        }
+                        Err(_) => POLLNVAL,
+                    };
+                    p.revents = ready as i16;
+                }
+                n += (p.revents != 0) as u64;
+                fds.add(i).write(ctx, p)?;
+            }
+            if n > 0 {
+                return Ok(n);
+            }
+            let deadline = if timeout.is_null() {
+                None
+            } else {
+                let [sec, nsec] = timeout.read(ctx)?;
+                if (sec as i64) < 0 || nsec >= 1_000_000_000 {
+                    return Err(Errno::EINVAL);
+                }
+                if sec == 0 && nsec == 0 {
+                    return Ok(0);
+                }
+                Some(uptime_ns().saturating_add(sec.saturating_mul(1_000_000_000)).saturating_add(nsec))
+            };
+            if host {
+                ctx.block_for_host(ready_key(), deadline, OnWake::Restart);
+            } else {
+                ctx.block(ready_key(), deadline, OnWake::Restart);
+            }
+            Ok(0)
+        }
+    }
 }
+
+/// `revents` for a closed descriptor.
+const POLLNVAL: u32 = 0x20;
 
 /// An eventfd: a counter that writes add to and a read takes (and resets).
 struct EventFd {

@@ -24,12 +24,11 @@ pub struct Node {
 }
 
 impl Node {
-    /// Sets up the download: a fetcher program (`download`, a Rust HTTPS
-    /// client: `tools/fetch`) that runs only if the cache doesn't have
-    /// Node; `net` is its network.
+    /// Sets up the download: a fetcher program (`download`: curl) that
+    /// runs only if the cache doesn't have Node; `net` is its network.
     pub fn download(k: &mut Kernel, cache: &'static sys::cache::Cache, net: &'static sys::net::Net) -> Node {
         let dl = sys::download::archive(cache, URL, SHA256);
-        let fetcher = fetcher(k, &["fetch", URL, "/out/archive"], dl.root(), net, purebin::outbound!("nodejs.org", 443));
+        let fetcher = fetcher(k, &["curl", "--fail", "--silent", "--show-error", "--location", "--config", "/in/list"], dl.root(), net, purebin::outbound!("nodejs.org", 443));
         fetcher.named("download");
         dl.fetch_with(fetcher, net);
         Node { dl }
@@ -62,12 +61,12 @@ pub fn npm_packages(
     path: &'static str,
 ) -> &'static sys::npm::NpmCache {
     let packages = sys::npm::NpmCache::new(cache, fs, path);
-    let fetcher = fetcher(k, &["fetch", "--list", "/in/list"], packages.root(), net, purebin::outbound!("registry.npmjs.org", 443));
+    let fetcher = fetcher(k, &["curl", "--fail", "--silent", "--show-error", "--location", "--config", "/in/list"], packages.root(), net, purebin::outbound!("registry.npmjs.org", 443));
     fetcher.named("npm-download");
     packages.fetch_with(fetcher, net)
 }
 
-/// A fetcher (`tools/fetch`, a Rust HTTPS client) run with `argv`, and its
+/// A fetcher (curl, `tools/curl`) run with `argv`, and its
 /// permissions: its files (`root`), sockets in `net` that may reach `dest`
 /// and nothing else outside, the host's clock (certificate dates) and real
 /// randomness (TLS keys).
@@ -78,17 +77,21 @@ fn fetcher(
     net: &'static sys::net::Net,
     dest: &'static sys::net::HostOutbound,
 ) -> &'static Program {
-    let p = k.program(purebin::include_aligned!("../../../tools/fetch/bin/fetch"), argv);
+    let p = k.program(purebin::include_aligned!("../../../tools/curl/curl"), argv);
+    // OpenSSL would probe the CPU by trying instructions and catching
+    // SIGILL (no signals here); these are the features AT_HWCAP promises:
+    // NEON, AES, SHA-1, SHA-256, PMULL.
+    p.env(&["OPENSSL_armcap=0x3d"]);
     let fds = sys::fd::Fds::new();
     let files = sys::fs::Files::new(fds, root);
     let sockets = sys::net::Sockets::new(net, fds);
     sockets.allow_outbound(dest);
     let entropy = sys::random::Entropy::open(purebin::host_entropy!());
+    let poll = sys::poll::Poll::new(fds);
     purebin::syscalls!(p, {
         SET_TID_ADDRESS => sys::process::set_tid_address,
         IOCTL           => sys::console::ioctl_not_a_tty,
         RT_SIGACTION    => sys::signal::rt_sigaction_ignore,
-        RT_SIGPROCMASK  => sys::signal::rt_sigprocmask_ignore,
         MMAP            => sys::mem::mmap,
         MUNMAP          => sys::ignore,
         BRK             => sys::mem::brk,
@@ -98,16 +101,24 @@ fn fetcher(
         CLOSE           => fds.close(),
         FCNTL           => fds.fcntl(),
         READ            => fds.read(),
-        FSTAT           => fds.fstat(), // the size of /in/list
         WRITE           => fds.write(),
         WRITEV          => fds.writev(),
         SOCKET          => sockets.socket(),
         CONNECT         => sockets.connect(),
         SENDTO          => sockets.sendto(),
         RECVFROM        => sockets.recvfrom(),
-        // Rust's runtime: fds 0-2 open? A signal stack, a stack guard page.
-        PPOLL           => sys::console::ppoll_none_ready,
-        SIGALTSTACK     => sys::signal::sigaltstack_ignore,
+        SETSOCKOPT      => sockets.setsockopt(),
+        GETSOCKOPT      => sockets.getsockopt(), // SO_ERROR after a connect
+        GETSOCKNAME     => sockets.getsockname(),
+        // curl: waiting on its sockets, an eventfd to wake itself, who am I.
+        PPOLL           => poll.ppoll(),
+        EVENTFD2        => poll.eventfd2(),
+        GETPID          => sys::process::getpid,
+        UNAME           => sys::process::uname,
+        GETUID          => sys::process::getuid_root,
+        GETEUID         => sys::process::getuid_root,
+        GETGID          => sys::process::getuid_root,
+        GETEGID         => sys::process::getuid_root,
         MPROTECT        => sys::ignore,
         EXIT_GROUP      => sys::process::exit,
     });

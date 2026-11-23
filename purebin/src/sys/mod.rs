@@ -206,10 +206,11 @@ pub const ALL: &[Ready] = &[
     b!(nr::SHUTDOWN, sockets.shutdown(), net::Sockets, SOCKETS, "SHUT_RD/SHUT_WR/SHUT_RDWR"),
     b!(nr::SENDTO, sockets.sendto(), net::Sockets, SOCKETS, "write on a connected socket; MSG_DONTWAIT, MSG_NOSIGNAL"),
     b!(nr::RECVFROM, sockets.recvfrom(), net::Sockets, SOCKETS, "read on a connected socket; MSG_DONTWAIT"),
-    b!(nr::EVENTFD2, poll.eventfd2(), poll::Poll, POLL, "non-blocking eventfds only; EFD_SEMAPHORE UNSUPPORTED"),
+    b!(nr::EVENTFD2, poll.eventfd2(), poll::Poll, POLL, "EFD_SEMAPHORE UNSUPPORTED"),
     b!(nr::EPOLL_CREATE1, poll.epoll_create1(), poll::Poll, POLL, ""),
     b!(nr::EPOLL_CTL, poll.epoll_ctl(), poll::Poll, POLL, "regular files → EPERM (as Linux); EPOLLET/EPOLLONESHOT act level-triggered"),
-    b!(nr::EPOLL_PWAIT, poll.epoll_pwait(), poll::Poll, POLL, "sleeps until an eventfd write or the timeout"),
+    b!(nr::EPOLL_PWAIT, poll.epoll_pwait(), poll::Poll, POLL, "sleeps until a descriptor is ready or the timeout"),
+    b!(nr::PPOLL, poll.ppoll(), poll::Poll, POLL, "sleeps until a descriptor is ready or the timeout"),
     // Signals, time, randomness.
     r!(nr::RT_SIGACTION, signal::rt_sigaction_ignore, "accepted; signals are never delivered"),
     r!(nr::RT_SIGPROCMASK, signal::rt_sigprocmask_ignore, "accepted; signals are never delivered"),

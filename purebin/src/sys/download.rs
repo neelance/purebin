@@ -5,7 +5,7 @@
 //! let dl = sys::download::archive(cache, NODE_URL, NODE_SHA256);       // a .tar.gz
 //! // The fetcher: a program the harness defines, with the permissions it
 //! // gets (its syscall table), its files `dl.root()`, its network `net`.
-//! let fetcher = k.program(purebin::include_aligned!(".../fetch"), &["fetch", NODE_URL, "/out/archive"]);
+//! let fetcher = k.program(purebin::include_aligned!(".../curl"), &["curl", "--fail", "--location", "--config", "/in/list"]);
 //! fetcher_sockets.allow_outbound(purebin::outbound!("nodejs.org", 443));
 //! dl.fetch_with(fetcher, net);
 //! // What the kernel takes from the archive:
@@ -19,8 +19,9 @@
 //! if it's there, nothing is downloaded or unpacked. Else for the archive
 //! itself (a blob named by its SHA-256): it's unpacked again, e.g. when
 //! other paths are wanted from it. Otherwise: once the kernel has resolved the fetcher's allowed hosts, it writes
-//! them to the fetcher's `/etc/hosts` and starts it; the fetcher writes
-//! the archive to `/out/archive`. The kernel checks the archive's SHA-256
+//! `/in/list`, a curl config with their addresses and the URL (see
+//! `Fetcher`), and starts it; the fetcher writes the archive to
+//! `/out/archive`. The kernel checks the archive's SHA-256
 //! (a mismatch stops the kernel), unpacks the wanted files and trees
 //! (gzip and tar, streamed: binaries go straight into page-aligned memory,
 //! mapped in place by the ELF loader), stores them in the cache, gives the
@@ -59,12 +60,18 @@ enum Phase {
 }
 
 /// A restricted program that downloads for the kernel ([`Download`],
-/// [`sys::npm`](crate::sys::npm)): its files (`/out` where it writes,
-/// `/etc/hosts`), and its run: it starts once the kernel has resolved the
-/// names of its allowed hosts.
+/// [`sys::npm`](crate::sys::npm)), and its run: it starts once the kernel
+/// has resolved the names of its allowed hosts. Its files: `/in/list`, a
+/// curl config naming what to download (`url = "..."`, `output =
+/// "/out/..."`) and where its hosts are (`resolve = "host:port:ip"`: the
+/// kernel's answers, so curl needs no DNS), `/out` for what it writes,
+/// `/etc/hosts` with the same addresses for other fetchers. Run curl with
+/// `--config /in/list`.
 pub(crate) struct Fetcher {
     pub(crate) root: &'static Ram,
     run: OnceCell<(&'static Program, &'static Net)>,
+    /// What the next run downloads: (URL, output path).
+    jobs: RefCell<Vec<(String, String)>>,
     started: Cell<bool>,
 }
 
@@ -88,8 +95,32 @@ pub(crate) enum FetchState {
 impl Fetcher {
     pub(crate) fn new() -> Fetcher {
         let root = Ram::new();
-        root.dir("/out").dir("/etc");
-        Fetcher { root, run: OnceCell::new(), started: Cell::new(false) }
+        root.dir("/out").dir("/etc").dir("/in");
+        Fetcher { root, run: OnceCell::new(), jobs: RefCell::default(), started: Cell::new(false) }
+    }
+
+    /// The next run downloads `url` to `out` (in `/out`).
+    pub(crate) fn want(&self, url: &str, out: String) {
+        self.jobs.borrow_mut().push((url.into(), out));
+    }
+
+    /// `/in/list`: where the hosts are, then what to download.
+    fn write_list(&self, net: &Net) {
+        let jobs = self.jobs.borrow();
+        let mut hosts: Vec<(&str, u16)> = jobs.iter().filter_map(|(url, _)| host_port(url)).collect();
+        hosts.sort();
+        hosts.dedup();
+        let mut list = String::new();
+        for (host, port) in hosts {
+            let ips: Vec<String> = net.ips_of(host).iter().map(|ip| format!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3])).collect();
+            if !ips.is_empty() {
+                list += &format!("resolve = \"{host}:{port}:{}\"\n", ips.join(","));
+            }
+        }
+        for (url, out) in jobs.iter() {
+            list += &format!("url = {}\noutput = {}\n", quote(url), quote(out));
+        }
+        self.root.file("/in/list", leak(list.into_bytes()));
     }
 
     /// `fetcher` runs on `net` (its outbound hosts); it waits until
@@ -118,6 +149,7 @@ impl Fetcher {
                 return FetchState::Waiting;
             }
             self.root.file("/etc/hosts", leak(net.hosts_file()));
+            self.write_list(net);
             self.started.set(true);
             if fetcher.is_waiting() { fetcher.start() } else { fetcher.restart() }
             return FetchState::Started;
@@ -126,11 +158,35 @@ impl Fetcher {
             None => FetchState::Waiting,
             Some(0) => {
                 self.started.set(false); // ready for another run
+                self.jobs.borrow_mut().clear();
                 FetchState::Finished
             }
             Some(code) => panic!("download: the fetcher failed (exit {code}) for {what}"),
         }
     }
+}
+
+/// `https://host[:port]/...` → (host, port).
+fn host_port(url: &str) -> Option<(&str, u16)> {
+    let rest = url.strip_prefix("https://")?;
+    let authority = &rest[..rest.find('/').unwrap_or(rest.len())];
+    match authority.rsplit_once(':') {
+        Some((h, p)) => Some((h, p.parse().ok()?)),
+        None => Some((authority, 443)),
+    }
+}
+
+/// A string in curl's config format.
+fn quote(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        if c == '"' || c == '\\' {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('"');
+    out
 }
 
 /// A pinned download (see the [module docs](self)).
@@ -570,6 +626,7 @@ impl Subsystem for Download {
                 }
                 assert!(self.fetcher.is_set(), "download: {} isn't in the cache and has no fetcher", self.url);
                 crate::klog!("download: fetching {}", self.url);
+                self.fetcher.want(self.url, "/out/archive".into());
                 self.phase.set(Phase::Fetch);
                 self.idle()
             }

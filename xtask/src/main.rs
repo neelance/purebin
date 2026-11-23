@@ -61,8 +61,21 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
 }
 
+/// Downloads curl for the kernels' fetcher (`tools/curl/fetch.sh`, pinned
+/// by SHA-256) if it isn't there: it's embedded in kernels that download,
+/// but not kept in the repository.
+fn fetch_curl() -> Result<(), String> {
+    if root().join("tools/curl/curl").exists() {
+        return Ok(());
+    }
+    eprintln!("[xtask] tools/curl/curl is missing: running tools/curl/fetch.sh");
+    let ok = Command::new("sh").arg(root().join("tools/curl/fetch.sh")).status().map_err(|e| e.to_string())?.success();
+    if ok { Ok(()) } else { Err("tools/curl/fetch.sh failed".into()) }
+}
+
 /// Builds a program kernel and returns the path to its ELF.
 fn build(name: &str, release: bool, trace: bool) -> Result<PathBuf, String> {
+    fetch_curl()?;
     let mut cmd = Command::new(std::env::var("CARGO").unwrap_or("cargo".into()));
     cmd.current_dir(root()).args(["build", "--quiet", "--package", name, "--target", TARGET]);
     if release {

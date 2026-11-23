@@ -177,9 +177,14 @@ Reference paths are relative to the upstream repositories:
 
 ## Downloads
 
-- **One connection per host**: the fetcher opens a TLS connection per
-  URL; a project with hundreds of packages would want keep-alive (or a
-  few connections at once).
+- **Parallel downloads**: curl fetches the list one after the other (over
+  one connection per host); `--parallel` could overlap them.
+- **The fetcher's UDP sockets**: curl's resolver (c-ares) opens three UDP
+  sockets at startup, reported UNSUPPORTED; curl then uses the kernel's
+  addresses (`resolve` lines), so nothing is lost.
+- **Signals for OpenSSL's CPU probing**: the fetcher gets
+  `OPENSSL_armcap` (the features `AT_HWCAP` promises) because OpenSSL
+  would try instructions and catch `SIGILL`.
 - **A failing fetcher stops the kernel** (`download::Fetcher::poll`):
   fine for a test, harsh for a dev server whose lockfile gained a package
   while the network is down; it could log and let the program fail.

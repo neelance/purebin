@@ -65,13 +65,6 @@ struct Editor {
     step: Cell<usize>,
 }
 
-impl Editor {
-    fn replace(&self, path: &'static str, data: &'static [u8]) {
-        let _ = self.app.unlink(&path.as_bytes()[1..]);
-        self.app.file(path, data);
-    }
-}
-
 impl Subsystem for Editor {
     fn idle(&self) -> bool {
         let s = &self.s;
@@ -111,30 +104,30 @@ impl Subsystem for Editor {
         match step {
             0 => {
                 println!("-- edit lib/greet.js (the server read it)");
-                self.replace("/lib/greet.js", include_bytes!("../edits/greet.js"));
+                self.app.file("/lib/greet.js", include_bytes!("../edits/greet.js"));
             }
             1 => {
                 println!("-- edit README.md (nobody read it)");
-                self.replace("/README.md", include_bytes!("../edits/README.md"));
+                self.app.file("/README.md", include_bytes!("../edits/README.md"));
             }
             2 => {
                 println!("-- reformat package-lock.json (npm read it; it installs the same files)");
-                self.replace("/package-lock.json", include_bytes!("../edits/package-lock-reformatted.json"));
+                self.app.file("/package-lock.json", include_bytes!("../edits/package-lock-reformatted.json"));
             }
             3 => {
                 println!("-- add semver to package.json and package-lock.json (npm read them)");
-                self.replace("/package.json", include_bytes!("../edits/package.json"));
-                self.replace("/package-lock.json", include_bytes!("../edits/package-lock.json"));
+                self.app.file("/package.json", include_bytes!("../edits/package.json"));
+                self.app.file("/package-lock.json", include_bytes!("../edits/package-lock.json"));
             }
             4 => {
                 println!("-- edit server.js to use semver");
-                self.replace("/server.js", include_bytes!("../edits/server.js"));
+                self.app.file("/server.js", include_bytes!("../edits/server.js"));
             }
             5 => {
                 println!("-- put back the first package.json, package-lock.json and server.js (npm's first run read them)");
-                self.replace("/package.json", include_bytes!("../app/package.json"));
-                self.replace("/package-lock.json", include_bytes!("../app/package-lock.json"));
-                self.replace("/server.js", include_bytes!("../app/server.js"));
+                self.app.file("/package.json", include_bytes!("../app/package.json"));
+                self.app.file("/package-lock.json", include_bytes!("../app/package-lock.json"));
+                self.app.file("/server.js", include_bytes!("../app/server.js"));
             }
             _ => {
                 println!("-- the dashboard's view of /node_modules/is-odd");

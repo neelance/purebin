@@ -247,6 +247,11 @@ impl Net {
     }
 
     /// True if host `host`'s name resolved to `ip`.
+    /// The addresses `host` resolved to (empty if it didn't, or isn't allowed).
+    pub(crate) fn ips_of(&self, host: &str) -> Vec<[u8; 4]> {
+        self.outbound.borrow().iter().filter(|o| o.host == host).flat_map(|o| o.ips.iter().flatten().copied()).collect()
+    }
+
     fn resolves_to(&self, host: &str, ip: [u8; 4]) -> bool {
         self.outbound.borrow().iter().any(|o| o.host == host && o.ips.as_ref().is_some_and(|ips| ips.contains(&ip)))
     }

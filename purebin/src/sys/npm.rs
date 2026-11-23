@@ -6,9 +6,9 @@
 //!
 //! ```ignore
 //! let packages = sys::npm::NpmCache::new(cache, app, "package-lock.json");
-//! // The fetcher: `fetch --list /in/list`, files `packages.root()`, allowed
-//! // to reach the registry only.
-//! let fetcher = k.program(fetch, &["fetch", "--list", "/in/list"]);
+//! // The fetcher: curl with `--config /in/list`, files `packages.root()`,
+//! // allowed to reach the registry only.
+//! let fetcher = k.program(curl, &["curl", "--fail", "--location", "--config", "/in/list"]);
 //! fetcher_sockets.allow_outbound(purebin::outbound!("registry.npmjs.org", 443));
 //! packages.fetch_with(fetcher, net);
 //! files.mount("/cache", packages.files());   // npm ... --cache /cache --offline
@@ -20,7 +20,8 @@
 //! program waits ([`StartSignal::ready`]) while the cache catches up.
 //! Each package is looked up in the host cache (`downloads/<key>`, a
 //! record naming a blob). The kernel writes the URLs of the missing ones
-//! to the fetcher's `/in/list` (`<url> /out/<n>` per line) and starts it
+//! to the fetcher's `/in/list` in curl's config format (`url = "..."`,
+//! `output = "/out/<n>"` per package) and starts it
 //! once the names of its hosts are resolved. What the fetcher wrote is
 //! used only if it matches the package's SHA-512. Then the packages go
 //! into the host cache and into [`files`](NpmCache::files):
@@ -99,7 +100,6 @@ impl NpmCache {
             waiting: RefCell::default(),
             phase: Cell::new(Phase::Lookup),
         }));
-        npm.fetcher.root.dir("/in");
         crate::kernel::register_subsystem(npm);
         npm
     }
@@ -111,7 +111,7 @@ impl NpmCache {
     }
 
     /// `fetcher` downloads the packages the cache doesn't have: run as
-    /// `fetch --list /in/list` (see the [module docs](self)), on `net`.
+    /// curl with `--config /in/list` (see the [module docs](self)), on `net`.
     pub fn fetch_with(&'static self, fetcher: &'static Program, net: &'static Net) -> &'static NpmCache {
         self.fetcher.set(fetcher, net);
         self
@@ -199,13 +199,11 @@ impl NpmCache {
         self.packages.borrow().iter().all(|p| p.data.get().is_some())
     }
 
-    /// The fetcher's list: the missing packages, each to `/out/<n>`.
-    fn write_list(&self) {
-        let mut list = String::new();
+    /// The fetcher's next run: the missing packages, each to `/out/<n>`.
+    fn want_missing(&self) {
         for (i, p) in self.packages.borrow().iter().enumerate().filter(|(_, p)| p.data.get().is_none()) {
-            list += &format!("{} /out/{i}\n", p.url);
+            self.fetcher.want(&p.url, format!("/out/{i}"));
         }
-        self.fetcher.root.file("/in/list", leak(list.into_bytes()));
     }
 
     /// Checks and stores what the fetcher wrote.
@@ -218,7 +216,10 @@ impl NpmCache {
             let data = root.lookup(path.as_bytes()).ok().and_then(|n| root.contents(n)).map(|d| leak(d.to_vec()));
             let _ = root.unlink(path.as_bytes());
             let Some(data) = data.filter(|d| Self::check(p, d)) else {
-                crate::klog!("npm: {} doesn't match its integrity {}: left out", p.url, p.integrity);
+                match data {
+                    Some(d) => crate::klog!("npm: {} ({} bytes) doesn't match its integrity {}: left out", p.url, d.len(), p.integrity),
+                    None => crate::klog!("npm: the fetcher wrote nothing for {}: left out", p.url),
+                }
                 continue;
             };
             let stored = self.cache.put_blob(b"blobs", data).and_then(|blob| self.cache.put(b"downloads", &Self::key(p), format!("blob {}\n", hex(&blob)).as_bytes()));
@@ -322,7 +323,7 @@ impl Subsystem for NpmCache {
                     return true;
                 }
                 assert!(self.fetcher.is_set(), "npm: packages aren't in the cache and there is no fetcher");
-                self.write_list();
+                self.want_missing();
                 self.phase.set(Phase::Fetch);
                 self.idle()
             }

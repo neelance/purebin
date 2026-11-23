@@ -141,6 +141,10 @@ impl Table {
 
     fn add_file(&mut self, path: &'static str, data: &'static [u8]) {
         assert!(path.starts_with('/'), "file path must be absolute: {path}");
+        // A file already there is replaced (open ones keep their contents).
+        if self.lookup(path.as_bytes()).is_ok_and(|f| !self.file(f).is_dir()) {
+            let _ = self.unlink(&path.as_bytes()[1..]);
+        }
         let idx = self.create(path.as_bytes()).expect("Ram::file: path too long or under a file");
         let f = self.file_mut(idx);
         f.data = Data::Embedded(data);
@@ -471,8 +475,9 @@ impl Ram {
 
     /// Adds a file at `path` (absolute within this file system, e.g.
     /// `"/data/words.txt"`), with initial contents `data` compiled into the
-    /// kernel (copied to RAM on its first write). Creates missing parent
-    /// directories.
+    /// kernel (copied to RAM on its first write), replacing a file already
+    /// there (descriptors open on it keep its contents). Creates missing
+    /// parent directories.
     pub fn file(&self, path: &'static str, data: &'static [u8]) -> &Self {
         self.table.borrow_mut().add_file(path, data);
         self

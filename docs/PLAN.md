@@ -346,6 +346,16 @@ fn setup(k: &mut Kernel) {
   xtask names kernel functions. `programs/stuck` tests the failure exit
   (deadlock with exports): an empty exported file made the kernel clean
   the cache at address 0, a fault only under `--accel`.
+- The fetcher is curl now (stunnel/static-curl, static musl, OpenSSL with
+  an embedded CA bundle), downloaded by `tools/curl/fetch.sh` pinned by
+  SHA-256 and not kept in git; our own Rust fetcher (`tools/fetch`) is
+  gone. The kernel writes curl's config (`/in/list`): what to download and
+  `resolve` lines with the addresses it resolved itself, so curl needs no
+  DNS. curl reuses one connection per host. It needed a real `ppoll`
+  (`poll.ppoll()`), `OPENSSL_armcap` (OpenSSL probes the CPU with
+  `SIGILL`), and socket options. Found on the way: `Ram::file` on an
+  existing path added a second entry that lookups never saw (a fetcher's
+  second `/in/list`); it replaces the file now.
 - npm without an embedded cache: `sys::npm` makes npm's cache from the
   lockfile. Each package it pins (URL, SHA-512 integrity) comes from the
   host cache or from registry.npmjs.org through the restricted fetcher

@@ -332,7 +332,8 @@ sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(d
   rules: `purebin/src/sys/cache.rs`.
 - Downloads, pinned by SHA-256 (`programs/devserver-host` gets Node this
   way): `let dl = sys::download::archive(cache, URL, SHA256)` (a
-  `.tar.gz`); a fetcher program (`tools/fetch`) with the harness's own
+  `.tar.gz`); a fetcher program (curl, `tools/curl`, run with
+  `--config /in/list`, which the kernel writes) with the harness's own
   syscall table does the download: give it `dl.root()` as its files,
   sockets with `sockets.allow_outbound(purebin::outbound!("nodejs.org", 443))`,
   the host clock (`sys::time::clock_gettime_host`: TLS certificates have

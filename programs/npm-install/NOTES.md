@@ -11,7 +11,7 @@ resulting `node_modules` tree is compared with Linux's, file by file.
 - The cache: made by the kernel from the lockfile (`sys::npm`, through
   `dist::npm_packages`): each package `package-lock.json` pins comes from
   the host cache, or is downloaded from registry.npmjs.org by a
-  restricted fetcher (`tools/fetch --list`) and checked against its
+  restricted fetcher (curl, `tools/curl`) and checked against its
   `integrity` (SHA-512). The kernel lays them out as npm's `_cacache`
   (tarballs under `content-v2`, one minimal index entry per URL),
   mounted read-only at `/cache`. npm needs nothing else offline: no

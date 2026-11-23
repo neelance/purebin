@@ -43,8 +43,9 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
   optional `expected_absent` (symbol prefixes the kernel must not link, e.g.
   `programs/hello-asm`: unused subsystems must be dropped by the linker).
 - `xtask/` — host tool.
-- `tools/fetch/` — the fetcher: a Linux program (Rust, rustls with ring, built with
-  zig for the C parts) that downloads HTTPS URLs (one, or `--list`); `sys::download` runs it restricted.
+- `tools/curl/` — the fetcher: a static curl (stunnel/static-curl), downloaded by
+  `fetch.sh` (pinned by SHA-256; xtask runs it when missing, it isn't in git);
+  `sys::download` and `sys::npm` run it restricted (`--config /in/list`).
 
 ## Commands
 
