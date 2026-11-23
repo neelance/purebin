@@ -21,6 +21,7 @@ pub mod fd;
 pub mod fs;
 pub mod mem;
 pub mod net;
+pub mod npm;
 pub mod pipe;
 pub mod poll;
 pub mod process;

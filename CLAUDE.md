@@ -24,7 +24,8 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
   published as snapshots), `rerun` (restart a program when its reads changed),
   `cache` (an action cache on the host: outputs reused when reads match),
   `download` (a pinned `.tar.gz` fetched by a restricted program, verified
-  and unpacked by the kernel, cached),
+  and unpacked by the kernel, cached), `npm` (npm's cache made from a
+  lockfile: packages fetched the same way, checked by integrity),
   `poll` eventfd/epoll; `net` TCP sockets between programs (a `Net`
   namespace, `Sockets` per program; `net/host.rs`: ports forwarded from
   the host, virtio-net + smoltcp, declared with `host_port!`); `dashboard`
@@ -43,7 +44,7 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
   `programs/hello-asm`: unused subsystems must be dropped by the linker).
 - `xtask/` — host tool.
 - `tools/fetch/` — the fetcher: a Linux program (Rust, rustls with ring, built with
-  zig for the C parts) that downloads one HTTPS URL; `sys::download` runs it restricted.
+  zig for the C parts) that downloads HTTPS URLs (one, or `--list`); `sys::download` runs it restricted.
 
 ## Commands
 

@@ -3,8 +3,9 @@
 //! directory, edited by you).
 //!
 //! Two programs, each with its own files and syscall table:
-//! - `npm ci --offline` installs the app's dependencies from an embedded
-//!   npm cache into `/app/node_modules`: the writer of an [`Output`], so
+//! - `npm ci --offline` installs the app's dependencies from an npm cache
+//!   the kernel makes from the app's lockfile (`sys::npm`) into
+//!   `/app/node_modules`: the writer of an [`Output`], so
 //!   the tree is published only when npm exits successfully. It's a
 //!   cached action: it runs (again) whenever what it read of `/app`
 //!   changed (in practice `package.json` and `package-lock.json`), unless
@@ -35,6 +36,8 @@ pub struct Scenario {
     pub npm: &'static Program,
     pub server: &'static Program,
     pub npm_rule: &'static Cached,
+    /// npm's cache, made from the app's lockfile.
+    pub packages: &'static sys::npm::NpmCache,
     pub server_rule: &'static Rerun,
     pub deps: &'static Output,
     /// The server's network namespace.
@@ -45,6 +48,10 @@ pub struct Scenario {
 
 /// Sets up npm and the server on the app directory `app`, in network `net`.
 pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache, node: &crate::dist::Node, net: &'static Net) -> Scenario {
+    // npm's cache: the packages the app's package-lock.json pins (fetched
+    // from registry.npmjs.org if the cache doesn't have them; again when
+    // the lockfile changes, before npm runs).
+    let packages = crate::dist::npm_packages(k, cache, net, app, "package-lock.json");
     let npm = node.program(
         k,
         &[
@@ -64,7 +71,7 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache
             "--silent",
         ],
     );
-    npm.named("npm").env(ENV);
+    npm.named("npm").env(ENV).start_after(packages);
     let npm_env = NodeEnv::new();
     npm_env.register(npm);
     purebin::syscalls!(npm, {
@@ -73,7 +80,7 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache
     let deps = Output::new(npm, Publish::Exit);
     let npm_files = npm_env.files;
     npm_files.mount("/usr/lib/node_modules/npm", node.npm());
-    npm_files.mount("/cache", sys::fs::ReadOnly::from_tar(include_bytes!("../../npm-install/files/cache.tar")));
+    npm_files.mount("/cache", packages.files());
     npm_files.mount("/app", app);
     npm_files.mount("/app/node_modules", deps.writer());
     // npm runs only if the cache has no run with the same inputs (what it
@@ -100,7 +107,7 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache
     dashboard.output("node_modules", deps);
     dashboard.files("/app", app).files("/node_modules", deps.reader());
 
-    Scenario { npm, server, npm_rule, server_rule, deps, net, dashboard }
+    Scenario { npm, server, npm_rule, packages, server_rule, deps, net, dashboard }
 }
 
 const ENV: &[&str] = &["HOME=/root", "PATH=/usr/bin"];

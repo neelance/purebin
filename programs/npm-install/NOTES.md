@@ -8,10 +8,16 @@ resulting `node_modules` tree is compared with Linux's, file by file.
   `is-odd@3.0.1` (which depends on `is-number@6.0.0`) and `semver@7.6.3`
   (which has a `bin`, so npm makes `node_modules/.bin/semver` a symbolic
   link).
-- The cache (`files/cache.tar`, 350 KB): npm's `_cacache` after one online
-  install in the Podman VM (packages from registry.npmjs.org), as a GNU tar
-  archive (its content paths are up to 159 characters: long-name entries),
-  mounted read-only at `/cache` (`sys::fs::ReadOnly::from_tar`).
+- The cache: made by the kernel from the lockfile (`sys::npm`, through
+  `dist::npm_packages`): each package `package-lock.json` pins comes from
+  the host cache, or is downloaded from registry.npmjs.org by a
+  restricted fetcher (`tools/fetch --list`) and checked against its
+  `integrity` (SHA-512). The kernel lays them out as npm's `_cacache`
+  (tarballs under `content-v2`, one minimal index entry per URL),
+  mounted read-only at `/cache`. npm needs nothing else offline: no
+  registry metadata while the lockfile is complete (checked: the cache
+  this test embedded before, an online install's, worked with only the
+  tarballs and entries without response headers).
 - npm runs with `--prefix /proj --cache /cache --logs-dir /tmp/npm-logs
   --no-audit --no-fund --silent` (silent: its summary line has a duration).
 - `files.export_tree("/proj/node_modules")` sends every file and a listing
@@ -41,6 +47,7 @@ All of `programs/npm`'s, plus:
 
 ## Where the inputs come from
 
-- `files/cache.tar`, `files/package*.json`: from the Podman VM (see above;
-  the online install used our same Node and npm, `--cache <dir>`).
+- `files/package*.json`: from the Podman VM (an online install with our
+  same Node and npm).
+- The packages: registry.npmjs.org, pinned by the lockfile.
 - Node and npm: downloaded by the kernel (`programs/node/src/dist.rs`).

@@ -9,8 +9,12 @@ setup is in `src/scenario.rs`, shared with `programs/devserver-host`
   answers with a line built from `is-odd` and `./lib/greet.js`), with
   `package.json` and `package-lock.json` (is-odd only). Here it is copied
   into RAM, so the harness can edit it.
-- npm (`npm ci --offline`, Node v26.13.1, npm 11.20.0, the cache from
-  `programs/npm-install`) writes `/app/node_modules` into an
+- npm (`npm ci --offline`, Node v26.13.1, npm 11.20.0) installs from a
+  cache the kernel makes from the app's `package-lock.json`
+  (`sys::npm`: packages from the host cache, or fetched from
+  registry.npmjs.org and checked against their integrity). When the
+  lockfile changes (adding semver), npm waits until the new packages are
+  there. It writes `/app/node_modules` into an
   `Output` published when npm exits with 0. It re-runs when what it read
   of `/app` changed (`package.json`, `package-lock.json`).
 - The server waits for npm (`server.start_after(deps)`): it starts once
@@ -26,8 +30,8 @@ setup is in `src/scenario.rs`, shared with `programs/devserver-host`
   `http://127.0.0.1:8080/` and prints the status line and body.
 
 The harness's editor (a `Subsystem` registered after the rerun rules)
-acts whenever the kernel is idle with npm done, the server up and the
-client not running: first it runs `fetch` (so the output shows what the
+acts whenever the kernel is idle with npm done (not waiting for
+packages either), the server up and the client not running: first it runs `fetch` (so the output shows what the
 server answers now), the next time it prints the run counts and makes
 the next edit:
 

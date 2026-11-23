@@ -1,6 +1,7 @@
 //! Kernel for `npm install --offline`: npm installs a small project's
-//! dependencies (is-odd, is-number, semver) from an embedded npm cache,
-//! and the resulting `node_modules` tree is compared with Linux's. See
+//! dependencies (is-odd, is-number, semver) from a cache the kernel makes
+//! from its lockfile (packages downloaded and checked by the kernel), and
+//! the resulting `node_modules` tree is compared with Linux's. See
 //! NOTES.md.
 
 #![no_std]
@@ -16,7 +17,33 @@ purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     // Node and npm from nodejs.org (the first time; then from the cache).
-    let node = dist::Node::download(k, sys::cache::open(purebin::host_cache!()), sys::net::Net::new());
+    let (cache, net) = (sys::cache::open(purebin::host_cache!()), sys::net::Net::new());
+    let node = dist::Node::download(k, cache, net);
+
+    // Files: a writable root with glibc's loader and Node's libraries
+    // (embedded page-aligned, so still mapped in place), a home directory,
+    // and npm's ~2,000 files from Node's archive.
+    let root = sys::fs::Ram::new();
+    root.file("/lib/ld-linux-aarch64.so.1", purebin::include_aligned!("../../node/bin/lib/ld-linux-aarch64.so.1"));
+    root.file("/lib64/libc.so.6", purebin::include_aligned!("../../node/bin/lib/libc.so.6"));
+    root.file("/lib64/libm.so.6", purebin::include_aligned!("../../node/bin/lib/libm.so.6"));
+    root.file("/lib64/libdl.so.2", purebin::include_aligned!("../../node/bin/lib/libdl.so.2"));
+    root.file("/lib64/libpthread.so.0", purebin::include_aligned!("../../node/bin/lib/libpthread.so.0"));
+    root.file("/lib64/libstdc++.so.6", purebin::include_aligned!("../../node/bin/lib/libstdc++.so.6"));
+    root.file("/lib64/libgcc_s.so.1", purebin::include_aligned!("../../node/bin/lib/libgcc_s.so.1"));
+    root.file("/lib64/libatomic.so.1", purebin::include_aligned!("../../node/bin/lib/libatomic.so.1"));
+    root.symlink("/proc/self/exe", "/usr/bin/node");
+    root.dir("/root");
+    let fds = sys::fd::Fds::new();
+    let files = sys::fs::Files::new(fds, root);
+    files.mount("/usr/lib/node_modules/npm", node.npm());
+    // The project, and npm's cache (read-only; npm's logs go to /tmp).
+    root.file("/proj/package.json", include_bytes!("../files/package.json"));
+    root.file("/proj/package-lock.json", include_bytes!("../files/package-lock.json"));
+    // The packages the lockfile pins, as npm's cache (from
+    // registry.npmjs.org the first time; its fetcher is made before npm,
+    // whose exit code is the kernel's).
+    let packages = dist::npm_packages(k, cache, net, root, "proj/package-lock.json");
     let p = node.program(
         k,
         &[
@@ -37,29 +64,9 @@ fn setup(k: &mut Kernel) {
         ],
     );
     p.env(&["HOME=/root", "PATH=/usr/bin"]);
+    p.start_after(packages);
 
-    // Files: a writable root with glibc's loader and Node's libraries
-    // (embedded page-aligned, so still mapped in place), a home directory,
-    // and npm's ~2,000 files from Node's archive.
-    let root = sys::fs::Ram::new();
-    root.file("/lib/ld-linux-aarch64.so.1", purebin::include_aligned!("../../node/bin/lib/ld-linux-aarch64.so.1"));
-    root.file("/lib64/libc.so.6", purebin::include_aligned!("../../node/bin/lib/libc.so.6"));
-    root.file("/lib64/libm.so.6", purebin::include_aligned!("../../node/bin/lib/libm.so.6"));
-    root.file("/lib64/libdl.so.2", purebin::include_aligned!("../../node/bin/lib/libdl.so.2"));
-    root.file("/lib64/libpthread.so.0", purebin::include_aligned!("../../node/bin/lib/libpthread.so.0"));
-    root.file("/lib64/libstdc++.so.6", purebin::include_aligned!("../../node/bin/lib/libstdc++.so.6"));
-    root.file("/lib64/libgcc_s.so.1", purebin::include_aligned!("../../node/bin/lib/libgcc_s.so.1"));
-    root.file("/lib64/libatomic.so.1", purebin::include_aligned!("../../node/bin/lib/libatomic.so.1"));
-    root.symlink("/proc/self/exe", "/usr/bin/node");
-    root.dir("/root");
-    let fds = sys::fd::Fds::new();
-    let files = sys::fs::Files::new(fds, root);
-    files.mount("/usr/lib/node_modules/npm", node.npm());
-    // The project, and npm's cache (filled once on Linux, read-only here;
-    // npm's logs go to /tmp instead of the cache).
-    root.file("/proj/package.json", include_bytes!("../files/package.json"));
-    root.file("/proj/package-lock.json", include_bytes!("../files/package-lock.json"));
-    files.mount("/cache", sys::fs::ReadOnly::from_tar(include_bytes!("../files/cache.tar")));
+    files.mount("/cache", packages.files());
     // What npm installed, compared with programs/npm-install/expected_files/.
     files.export_tree("/proj/node_modules");
     files.export("/proj/package-lock.json");

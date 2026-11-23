@@ -53,11 +53,84 @@ use crate::syscall::{Ctx, Errno};
 enum Phase {
     /// Look in the cache.
     Lookup,
-    /// Wait for the allowed hosts' names, then start the fetcher.
-    WaitNet,
-    /// The fetcher runs.
-    Fetching,
+    /// Run the fetcher.
+    Fetch,
     Done,
+}
+
+/// A restricted program that downloads for the kernel ([`Download`],
+/// [`sys::npm`](crate::sys::npm)): its files (`/out` where it writes,
+/// `/etc/hosts`), and its run: it starts once the kernel has resolved the
+/// names of its allowed hosts.
+pub(crate) struct Fetcher {
+    pub(crate) root: &'static Ram,
+    run: OnceCell<(&'static Program, &'static Net)>,
+    started: Cell<bool>,
+}
+
+/// Holds a fetcher until [`Fetcher::poll`] starts it.
+struct Held;
+
+impl StartSignal for Held {
+    fn add_waiting(&self, _program: &'static Program) {}
+}
+
+/// How a [`Fetcher`]'s run goes.
+pub(crate) enum FetchState {
+    /// Waiting for names or for the fetcher: nothing happened.
+    Waiting,
+    /// The fetcher was just started.
+    Started,
+    /// The fetcher exited with 0.
+    Finished,
+}
+
+impl Fetcher {
+    pub(crate) fn new() -> Fetcher {
+        let root = Ram::new();
+        root.dir("/out").dir("/etc");
+        Fetcher { root, run: OnceCell::new(), started: Cell::new(false) }
+    }
+
+    /// `fetcher` runs on `net` (its outbound hosts); it waits until
+    /// [`poll`](Self::poll) starts it.
+    pub(crate) fn set(&self, fetcher: &'static Program, net: &'static Net) {
+        assert!(self.run.set((fetcher, net)).is_ok(), "download: one fetcher");
+        fetcher.start_after(&Held);
+    }
+
+    pub(crate) fn is_set(&self) -> bool {
+        self.run.get().is_some()
+    }
+
+    /// True while it waits for its hosts' names (from the network: DNS).
+    pub(crate) fn waits_for_net(&self) -> bool {
+        !self.started.get()
+    }
+
+    /// Starts the fetcher once its hosts' names are known (with them in its
+    /// `/etc/hosts`), then watches it; panics if it fails (`what`: for the
+    /// message).
+    pub(crate) fn poll(&self, what: &str) -> FetchState {
+        let (fetcher, net) = *self.run.get().expect("download: no fetcher");
+        if !self.started.get() {
+            if !net.outbound_resolved() {
+                return FetchState::Waiting;
+            }
+            self.root.file("/etc/hosts", leak(net.hosts_file()));
+            self.started.set(true);
+            if fetcher.is_waiting() { fetcher.start() } else { fetcher.restart() }
+            return FetchState::Started;
+        }
+        match fetcher.exit_status() {
+            None => FetchState::Waiting,
+            Some(0) => {
+                self.started.set(false); // ready for another run
+                FetchState::Finished
+            }
+            Some(code) => panic!("download: the fetcher failed (exit {code}) for {what}"),
+        }
+    }
 }
 
 /// A pinned download (see the [module docs](self)).
@@ -65,9 +138,7 @@ pub struct Download {
     cache: &'static Cache,
     url: &'static str,
     sha256: [u8; 32],
-    /// The fetcher's files: `/out` (where it writes), `/etc/hosts`.
-    root: &'static Ram,
-    fetcher: OnceCell<(&'static Program, &'static Net)>,
+    fetcher: Fetcher,
     binaries: RefCell<Vec<(&'static str, &'static Program)>>,
     trees: RefCell<Vec<(&'static str, &'static Later)>>,
     phase: Cell<Phase>,
@@ -81,14 +152,11 @@ pub fn archive(cache: &'static Cache, url: &'static str, sha256: &'static str) -
     for (i, b) in hash.iter_mut().enumerate() {
         *b = u8::from_str_radix(&sha256[2 * i..2 * i + 2], 16).expect("download: the SHA-256 must be hex");
     }
-    let root = Ram::new();
-    root.dir("/out").dir("/etc");
     let dl: &'static Download = Box::leak(Box::new(Download {
         cache,
         url,
         sha256: hash,
-        root,
-        fetcher: OnceCell::new(),
+        fetcher: Fetcher::new(),
         binaries: RefCell::default(),
         trees: RefCell::default(),
         phase: Cell::new(Phase::Lookup),
@@ -100,7 +168,7 @@ pub fn archive(cache: &'static Cache, url: &'static str, sha256: &'static str) -
 impl Download {
     /// The fetcher's file system: mount it as its root.
     pub fn root(&self) -> &'static dyn FileSystem {
-        self.root
+        self.fetcher.root
     }
 
     /// `fetcher` downloads the archive (if the cache doesn't have it): it
@@ -109,8 +177,7 @@ impl Download {
     /// starts with them in its `/etc/hosts`; it must write the archive to
     /// `/out/archive` and exit with 0.
     pub fn fetch_with(&'static self, fetcher: &'static Program, net: &'static Net) -> &'static Download {
-        assert!(self.fetcher.set((fetcher, net)).is_ok(), "download: one fetcher");
-        fetcher.start_after(self);
+        self.fetcher.set(fetcher, net);
         self
     }
 
@@ -124,7 +191,7 @@ impl Download {
     /// The directory `prefix` in the archive as a read-only file system
     /// (empty until the download is unpacked).
     pub fn tree(&self, prefix: &'static str) -> &'static dyn FileSystem {
-        let later: &'static Later = Box::leak(Box::new(Later { ram: Cell::new(Ram::new()) }));
+        let later = Later::new();
         self.trees.borrow_mut().push((prefix, later));
         later
     }
@@ -224,14 +291,15 @@ impl Download {
                     }
                 }
             }
-            later.ram.set(ram);
+            later.fill(ram);
         }
     }
 
     /// Checks what the fetcher wrote, stores it as a blob, unpacks it.
     fn unpack_download(&self) -> Vec<Entry> {
-        let node = self.root.lookup(b"out/archive").unwrap_or_else(|_| panic!("download: the fetcher wrote no /out/archive"));
-        let archive = self.root.contents(node).unwrap_or(b"");
+        let root = self.fetcher.root;
+        let node = root.lookup(b"out/archive").unwrap_or_else(|_| panic!("download: the fetcher wrote no /out/archive"));
+        let archive = root.contents(node).unwrap_or(b"");
         let got = sha256(archive);
         if got != self.sha256 {
             panic!("download: {} has SHA-256 {}, not the pinned {}", self.url, hex(&got), hex(&self.sha256));
@@ -241,7 +309,7 @@ impl Download {
             crate::klog!("download: storing the archive failed: errno {}", e.0);
         }
         let entries = untar(&gunzip_stream(archive), self);
-        let _ = self.root.unlink(b"out/archive"); // its memory goes back
+        let _ = root.unlink(b"out/archive"); // its memory goes back
         entries
     }
 
@@ -276,11 +344,11 @@ enum Kind {
     File(&'static [u8], u32),
 }
 
-fn leak(v: Vec<u8>) -> &'static [u8] {
+pub(crate) fn leak(v: Vec<u8>) -> &'static [u8] {
     Box::leak(v.into_boxed_slice())
 }
 
-fn leak_str(b: &[u8]) -> &'static str {
+pub(crate) fn leak_str(b: &[u8]) -> &'static str {
     Box::leak(String::from_utf8_lossy(b).into_owned().into_boxed_str())
 }
 
@@ -481,14 +549,10 @@ fn finish(sink: &mut Sink, entries: &mut Vec<Entry>, path: &mut Vec<u8>, typ: u8
 
 use crate::sys::fs::read_only::{pax_records, tar_number};
 
-impl StartSignal for Download {
-    fn add_waiting(&self, _program: &'static Program) {} // it starts the fetcher itself
-}
-
 impl Subsystem for Download {
     fn keeps_alive(&self) -> bool {
         // The names of the fetcher's hosts come from the network (DNS).
-        self.phase.get() == Phase::WaitNet
+        self.phase.get() == Phase::Fetch && self.fetcher.waits_for_net()
     }
 
     fn idle(&self) -> bool {
@@ -504,33 +568,20 @@ impl Subsystem for Download {
                     self.finish(&entries);
                     return true;
                 }
-                assert!(self.fetcher.get().is_some(), "download: {} isn't in the cache and has no fetcher", self.url);
+                assert!(self.fetcher.is_set(), "download: {} isn't in the cache and has no fetcher", self.url);
                 crate::klog!("download: fetching {}", self.url);
-                self.phase.set(Phase::WaitNet);
+                self.phase.set(Phase::Fetch);
                 self.idle()
             }
-            Phase::WaitNet => {
-                let (fetcher, net) = *self.fetcher.get().unwrap();
-                if !net.outbound_resolved() {
-                    return false;
+            Phase::Fetch => match self.fetcher.poll(self.url) {
+                FetchState::Waiting => false,
+                FetchState::Started => true,
+                FetchState::Finished => {
+                    let entries = self.unpack_download();
+                    self.finish(&entries);
+                    true
                 }
-                self.root.file("/etc/hosts", leak(net.hosts_file()));
-                self.phase.set(Phase::Fetching);
-                fetcher.start();
-                true
-            }
-            Phase::Fetching => {
-                let (fetcher, _) = *self.fetcher.get().unwrap();
-                match fetcher.exit_status() {
-                    None => false,
-                    Some(0) => {
-                        let entries = self.unpack_download();
-                        self.finish(&entries);
-                        true
-                    }
-                    Some(code) => panic!("download: the fetcher failed (exit {code}) for {}", self.url),
-                }
-            }
+            },
             Phase::Done => false,
         }
     }
@@ -539,6 +590,17 @@ impl Subsystem for Download {
 /// A file system filled later: a `Ram` swapped in once unpacked; read-only.
 pub struct Later {
     ram: Cell<&'static Ram>,
+}
+
+impl Later {
+    /// Empty until [`fill`](Self::fill)ed. Lives for the rest of the run.
+    pub(crate) fn new() -> &'static Later {
+        Box::leak(Box::new(Later { ram: Cell::new(Ram::new()) }))
+    }
+
+    pub(crate) fn fill(&self, ram: &'static Ram) {
+        self.ram.set(ram);
+    }
 }
 
 impl FileSystem for Later {

@@ -29,9 +29,8 @@ impl Node {
     /// Node; `net` is its network.
     pub fn download(k: &mut Kernel, cache: &'static sys::cache::Cache, net: &'static sys::net::Net) -> Node {
         let dl = sys::download::archive(cache, URL, SHA256);
-        let fetcher = k.program(purebin::include_aligned!("../../../tools/fetch/bin/fetch"), &["fetch", URL, "/out/archive"]);
+        let fetcher = fetcher(k, &["fetch", URL, "/out/archive"], dl.root(), net, purebin::outbound!("nodejs.org", 443));
         fetcher.named("download");
-        fetcher_syscalls(fetcher, dl.root(), net);
         dl.fetch_with(fetcher, net);
         Node { dl }
     }
@@ -50,14 +49,40 @@ impl Node {
     }
 }
 
-/// The fetcher's permissions: its files (`root`: /out, /etc/hosts), sockets
-/// in `net` that may reach nodejs.org:443 and nothing else outside, the
-/// host's clock (certificate dates) and real randomness (TLS keys).
-fn fetcher_syscalls(p: &'static Program, root: &'static dyn sys::fs::FileSystem, net: &'static sys::net::Net) {
+/// The packages the lockfile at `path` in `fs` pins, as npm's cache
+/// (`--cache`, with `--offline`), fetched from registry.npmjs.org by a
+/// fetcher named `npm-download` if the cache doesn't have them. Programs
+/// that use it: `p.start_after(packages)`.
+#[allow(dead_code)] // not every kernel runs npm
+pub fn npm_packages(
+    k: &mut Kernel,
+    cache: &'static sys::cache::Cache,
+    net: &'static sys::net::Net,
+    fs: &'static dyn sys::fs::FileSystem,
+    path: &'static str,
+) -> &'static sys::npm::NpmCache {
+    let packages = sys::npm::NpmCache::new(cache, fs, path);
+    let fetcher = fetcher(k, &["fetch", "--list", "/in/list"], packages.root(), net, purebin::outbound!("registry.npmjs.org", 443));
+    fetcher.named("npm-download");
+    packages.fetch_with(fetcher, net)
+}
+
+/// A fetcher (`tools/fetch`, a Rust HTTPS client) run with `argv`, and its
+/// permissions: its files (`root`), sockets in `net` that may reach `dest`
+/// and nothing else outside, the host's clock (certificate dates) and real
+/// randomness (TLS keys).
+fn fetcher(
+    k: &mut Kernel,
+    argv: &'static [&'static str],
+    root: &'static dyn sys::fs::FileSystem,
+    net: &'static sys::net::Net,
+    dest: &'static sys::net::HostOutbound,
+) -> &'static Program {
+    let p = k.program(purebin::include_aligned!("../../../tools/fetch/bin/fetch"), argv);
     let fds = sys::fd::Fds::new();
     let files = sys::fs::Files::new(fds, root);
     let sockets = sys::net::Sockets::new(net, fds);
-    sockets.allow_outbound(purebin::outbound!("nodejs.org", 443));
+    sockets.allow_outbound(dest);
     let entropy = sys::random::Entropy::open(purebin::host_entropy!());
     purebin::syscalls!(p, {
         SET_TID_ADDRESS => sys::process::set_tid_address,
@@ -73,6 +98,7 @@ fn fetcher_syscalls(p: &'static Program, root: &'static dyn sys::fs::FileSystem,
         CLOSE           => fds.close(),
         FCNTL           => fds.fcntl(),
         READ            => fds.read(),
+        FSTAT           => fds.fstat(), // the size of /in/list
         WRITE           => fds.write(),
         WRITEV          => fds.writev(),
         SOCKET          => sockets.socket(),
@@ -85,4 +111,5 @@ fn fetcher_syscalls(p: &'static Program, root: &'static dyn sys::fs::FileSystem,
         MPROTECT        => sys::ignore,
         EXIT_GROUP      => sys::process::exit,
     });
+    p
 }

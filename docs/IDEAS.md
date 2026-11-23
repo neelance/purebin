@@ -126,7 +126,10 @@ Reference paths are relative to the upstream repositories:
   300,000 objects).
 - **npm with install scripts** (packages that run `node-gyp` or shell
   scripts) need `fork`/`exec` (subsystems step 8, on hold).
-- **npm online**: networking (a virtio-net driver, a TCP/IP stack, DNS).
+- **npm without a lockfile** (`npm install` that resolves versions):
+  needs registry metadata, which changes over time; an explicit
+  "update the lockfile" action with network access, apart from the
+  hermetic install (which `sys::npm` does from the lockfile).
 - **More errnos in the summary**: its bitmask names errnos below 63 only
   (`EAFNOSUPPORT` shows as "other").
 - **`/proc/self/maps`, `/proc/meminfo`**: Node looks for them and works
@@ -173,6 +176,16 @@ Reference paths are relative to the upstream repositories:
   reading blobs on demand would make big trees cheap.
 
 ## Downloads
+
+- **One connection per host**: the fetcher opens a TLS connection per
+  URL; a project with hundreds of packages would want keep-alive (or a
+  few connections at once).
+- **A failing fetcher stops the kernel** (`download::Fetcher::poll`):
+  fine for a test, harsh for a dev server whose lockfile gained a package
+  while the network is down; it could log and let the program fail.
+- **`FileSystem::contents` lends `&'static` bytes** that `Ram` frees on
+  unlink or truncate: `sys::npm` hashed freed memory once (it copies now).
+  A borrow tied to the file system, or bytes kept alive by an `Rc`.
 
 - **xz archives**: only gzip is unpacked (Node ships both); an xz decoder
   would allow the smaller downloads.

@@ -346,6 +346,18 @@ fn setup(k: &mut Kernel) {
   xtask names kernel functions. `programs/stuck` tests the failure exit
   (deadlock with exports): an empty exported file made the kernel clean
   the cache at address 0, a fault only under `--accel`.
+- npm without an embedded cache: `sys::npm` makes npm's cache from the
+  lockfile. Each package it pins (URL, SHA-512 integrity) comes from the
+  host cache or from registry.npmjs.org through the restricted fetcher
+  (`fetch --list`, only that host), is checked, and is laid out as npm's
+  `_cacache` (an experiment showed `--offline` needs only the tarballs
+  and minimal index entries, no registry metadata). npm itself gets no
+  network. The lockfile is read from the project's file system before
+  every npm start: `StartSignal::ready` lets a signal hold a program at
+  every start, not just the first (the cache rule uses it too: it alone
+  decides whether npm runs), so when the dev server's lockfile gains a
+  package, npm waits while it is fetched. `files/cache.tar` is gone; the
+  fetcher-running steps are shared with `sys::download` (`Fetcher`).
 - Second comparison with Starnix and gVisor, for simplicity (details and
   what's left in `IDEAS.md`). Built: a descriptor layer (`sys::fd::Open`)
   that owns the access mode, offset, `O_APPEND`, `O_NONBLOCK` and

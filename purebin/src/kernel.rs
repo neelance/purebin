@@ -156,6 +156,8 @@ pub(crate) struct ProgramState {
     pub(crate) held: bool,
     /// Started (or restarted) before it had a binary: starts when it gets one.
     pub(crate) start_requested: bool,
+    /// What it waits for before each start ([`Program::start_after`]).
+    pub(crate) after: [Option<&'static dyn StartSignal>; 4],
     /// Code mapped from files, for reports (see [`process::Addr`](crate::process::Addr)).
     pub(crate) modules: crate::process::Modules,
 }
@@ -190,6 +192,7 @@ impl ProgramState {
             addr_of_mut!((*s).exited).write(None);
             addr_of_mut!((*s).held).write(false);
             addr_of_mut!((*s).start_requested).write(false);
+            addr_of_mut!((*s).after).write([None; 4]);
             crate::process::Modules::init(addr_of_mut!((*s).modules));
         }
     }
@@ -214,6 +217,7 @@ impl ProgramState {
             exited: None,
             held: false,
             start_requested: false,
+            after: [None; 4],
             modules: crate::process::Modules::new(),
         }
     }
@@ -314,6 +318,21 @@ impl Program {
             return;
         }
         let me: &'static Program = get().programs[index].expect("not one of this kernel's programs");
+        // What it waits for isn't ready: it starts when it is.
+        let after = self.state().after;
+        if let Some(signal) = after.into_iter().flatten().find(|s| !s.ready()) {
+            if self.state().exited.is_none() {
+                end_program(me); // the run going on ends now
+            }
+            {
+                let mut s = self.state();
+                s.held = true;
+                s.exited = None;
+            }
+            crate::klog!("[{}] waiting to start again", self.name());
+            signal.add_waiting(me);
+            return;
+        }
         let caller = try_current_program().map(|p| p.state().index);
         // Ends the run that is going on; one that exited already ended.
         if self.state().exited.is_none() {
@@ -341,13 +360,16 @@ impl Program {
 
     /// Doesn't start the program at boot: `signal` starts it later (e.g.
     /// [`sys::fs::Output`](crate::sys::fs::Output) when it first publishes:
-    /// a server that needs `node_modules` waits for `npm ci`). Waiting
-    /// programs don't keep the kernel running:
-    /// it exits when every started program has exited (unless a subsystem
-    /// keeps it alive).
-    pub fn start_after(&self, signal: &dyn StartSignal) -> &Self {
+    /// a server that needs `node_modules` waits for `npm ci`). Every later
+    /// start (a rule restarting it) waits too while the signal isn't
+    /// [`ready`](StartSignal::ready). Waiting programs don't keep the
+    /// kernel running: it exits when every started program has exited
+    /// (unless a subsystem keeps it alive).
+    pub fn start_after(&self, signal: &'static dyn StartSignal) -> &Self {
         let index = self.state().index;
         self.state().held = true;
+        let slot = self.state().after.iter().position(|a| a.is_none()).expect("start_after: at most 4 signals");
+        self.state().after[slot] = Some(signal);
         signal.add_waiting(get().programs[index].expect("not one of this kernel's programs"));
         self
     }
@@ -634,6 +656,13 @@ pub(crate) fn poll_devices() -> bool {
 pub trait StartSignal {
     /// `program` waits for this signal; call [`Program::start`] when it comes.
     fn add_waiting(&self, program: &'static Program);
+    /// False if a program waiting for it may not start now (checked at
+    /// every start after the first): it then waits again
+    /// ([`add_waiting`](Self::add_waiting)). E.g. npm's cache while it
+    /// catches up with a changed lockfile.
+    fn ready(&self) -> bool {
+        true
+    }
 }
 
 /// How often idle subsystems are asked again while the CPU has nothing to do.

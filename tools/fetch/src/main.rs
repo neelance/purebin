@@ -1,7 +1,8 @@
-//! fetch: downloads one HTTPS URL into a file.
+//! fetch: downloads HTTPS URLs into files.
 //!
 //! ```text
 //! fetch <https://host/path> <output file>
+//! fetch --list <list file>     # lines: <https://host/path> <output file>
 //! ```
 //!
 //! A purebin kernel runs it as a restricted program (`sys::download`): it
@@ -19,16 +20,37 @@ type Error = Box<dyn std::error::Error>;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    if args.len() != 3 {
-        eprintln!("usage: fetch <https://host/path> <output file>");
-        std::process::exit(2);
-    }
-    match fetch(&args[1], &args[2]) {
-        Ok(n) => eprintln!("fetch: {n} bytes from {}", args[1]),
-        Err(e) => {
-            eprintln!("fetch: {}: {e}", args[1]);
-            std::process::exit(1);
+    let jobs: Vec<(String, String)> = match &args[1..] {
+        [flag, list] if flag == "--list" => match std::fs::read_to_string(list) {
+            Ok(text) => text
+                .lines()
+                .filter_map(|l| l.split_once(' '))
+                .map(|(url, out)| (url.to_string(), out.to_string()))
+                .collect(),
+            Err(e) => {
+                eprintln!("fetch: {list}: {e}");
+                std::process::exit(1);
+            }
+        },
+        [url, out] => vec![(url.clone(), out.clone())],
+        _ => {
+            eprintln!("usage: fetch <https://host/path> <output file> | fetch --list <list file>");
+            std::process::exit(2);
         }
+    };
+    let mut total = 0;
+    for (url, out) in &jobs {
+        match fetch(url, out) {
+            Ok(n) => total += n,
+            Err(e) => {
+                eprintln!("fetch: {url}: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+    match &jobs[..] {
+        [(url, _)] => eprintln!("fetch: {total} bytes from {url}"),
+        _ => eprintln!("fetch: {total} bytes from {} URLs", jobs.len()),
     }
 }
 

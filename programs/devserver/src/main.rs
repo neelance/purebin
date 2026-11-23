@@ -76,8 +76,9 @@ impl Subsystem for Editor {
     fn idle(&self) -> bool {
         let s = &self.s;
         let fetching = !self.fetch.is_waiting() && self.fetch.exit_status().is_none();
-        // npm not running (it may not have run at all: a cache hit).
-        let npm_running = !s.npm.is_waiting() && s.npm.exit_status().is_none();
+        // npm not running (it may not have run at all: a cache hit), nor
+        // waiting for packages being fetched.
+        let npm_running = !s.npm.is_waiting() && s.npm.exit_status().is_none() || s.packages.catching_up();
         if npm_running || s.server.is_waiting() || s.server.exit_status().is_some() || fetching {
             return false; // not settled
         }

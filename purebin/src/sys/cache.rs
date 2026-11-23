@@ -339,6 +339,12 @@ fn parse_record(r: &[u8]) -> Option<(Vec<u8>, Vec<Vec<u8>>)> {
 
 impl StartSignal for Cached {
     fn add_waiting(&self, _program: &'static Program) {} // it starts the program itself
+
+    /// Only once it decided to run the program (a miss): a hit publishes
+    /// the recorded tree instead.
+    fn ready(&self) -> bool {
+        matches!(self.phase.get(), Phase::Running(_))
+    }
 }
 
 impl Subsystem for Cached {
