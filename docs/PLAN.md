@@ -313,6 +313,18 @@ fn setup(k: &mut Kernel) {
   In the dev-server scenario a second boot of the same kernel doesn't run
   `npm ci` at all; the test (with an empty cache) hits within one boot.
   Any program may now wait at boot (`start_after`), the first too.
+- Downloads (`sys::download`): a pinned `.tar.gz` fetched by a restricted
+  program (`tools/fetch`: rustls with ring, Mozilla's roots), allowed to
+  reach only its declared host (`sockets.allow_outbound`; the kernel
+  resolves the name and gives it `/etc/hosts`), with the host's clock and
+  real randomness (virtio-rng) as explicit grants. The kernel verifies
+  the SHA-256, unpacks (gzip + tar, streamed; binaries page-aligned) and
+  caches by the archive's hash. Programs can get their binary later
+  (`program_later`, `set_binary`). `devserver-host` downloads Node and npm
+  from nodejs.org: first boot 75 s to a running server, then 5 s from the
+  cache. Kernel stacks got guard pages (the download's unpacking overflowed
+  the old 64 KiB trap stack and silently wiped the program list); the trap
+  stack is 256 KiB.
 - FP/SIMD in the kernel, on purpose: `simd::with` saves the program's
   registers around kernel code that uses them; SHA-256 uses the CPU's
   instructions through it (assembly; ~140x the software speed, 3.4 GB/s

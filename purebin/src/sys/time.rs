@@ -68,3 +68,31 @@ handler! {
         Ok(0)
     }
 }
+
+/// The host's real time (ns since 1970) from QEMU's PL031 real-time clock
+/// (`virt`'s at 0x0901_0000), read once and advanced by the uptime.
+pub fn host_unix_ns() -> u64 {
+    use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static BASE: AtomicU64 = AtomicU64::new(0);
+    if BASE.load(Relaxed) == 0 {
+        let secs = unsafe { core::ptr::read_volatile(0x0901_0000 as *const u32) } as u64;
+        BASE.store((secs * 1_000_000_000).saturating_sub(uptime_ns()).max(1), Relaxed);
+    }
+    BASE.load(Relaxed) + uptime_ns()
+}
+
+handler! {
+    /// `clock_gettime(clock, tp)` with the host's real time for
+    /// `CLOCK_REALTIME`: for programs that must know the date (checking
+    /// a TLS certificate's validity). Grant it only to those: other
+    /// programs' output shouldn't depend on when they ran.
+    pub fn clock_gettime_host(ctx, clock: i32, tp: UserPtr<Timespec>) -> SysResult {
+        let ns = match clock {
+            0 | 5 => host_unix_ns(),                 // REALTIME, REALTIME_COARSE
+            1 | 2 | 3 | 4 | 6 | 7 => uptime_ns(),    // MONOTONIC*, *CPUTIME, BOOTTIME
+            _ => return Err(Errno::EINVAL),
+        };
+        tp.write(ctx, [ns / 1_000_000_000, ns % 1_000_000_000])?;
+        Ok(0)
+    }
+}

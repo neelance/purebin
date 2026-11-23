@@ -185,6 +185,17 @@ Reference paths are relative to the upstream repositories:
 - **Lazy trees**: a hit copies the whole tree into RAM; a file system
   reading blobs on demand would make big trees cheap.
 
+## Downloads
+
+- **xz archives**: only gzip is unpacked (Node ships both); an xz decoder
+  would allow the smaller downloads.
+- **Memory**: the archive stays in RAM while it's unpacked (and a cache
+  hit reads each blob whole before copying a binary into place).
+- **Failed outbound connections** show up as end of file, not
+  `ECONNREFUSED`/`ETIMEDOUT`.
+- **Smaller stack frames**: `miniz_oxide` builds its 43 KB state on the
+  stack in debug builds (one reason the trap stack is 256 KiB).
+
 ## Networking
 
 - **Host requests in tests**: `devserver-host` is checked by hand with

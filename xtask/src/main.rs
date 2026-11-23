@@ -107,17 +107,25 @@ fn qemu(kernel: &Path, cache_dir: &Path) -> Result<Command, String> {
         .arg(kernel);
     let shares = host_dirs(kernel)?;
     let ports = host_ports(kernel)?;
+    let outbound = outbound_hosts(kernel)?;
     let cache = uses_cache(kernel, cache_dir)?;
-    if !shares.is_empty() || !ports.is_empty() || cache {
+    let entropy = has_section(kernel, ".purebin_host_entropy")?;
+    if !shares.is_empty() || !ports.is_empty() || !outbound.is_empty() || cache || entropy {
         // virtio devices use the modern interface (`purebin::virtio`).
         cmd.args(["-global", "virtio-mmio.force-legacy=false"]);
     }
-    if !ports.is_empty() {
+    if !ports.is_empty() || !outbound.is_empty() {
         // QEMU's user-mode network: `restrict=on` lets the guest reach
         // nothing (not the host, not the internet); each port is forwarded
-        // from the host's loopback only (`purebin::host_port!`).
+        // from the host's loopback only (`purebin::host_port!`). A kernel
+        // that declares outbound destinations (`purebin::outbound!`) can
+        // reach the network; the kernel lets programs connect only there.
         let forwards: String = ports.iter().map(|p| format!(",hostfwd=tcp:127.0.0.1:{p}-10.0.2.15:{p}")).collect();
-        cmd.arg("-netdev").arg(format!("user,id=net0,restrict=on{forwards}"));
+        let restrict = if outbound.is_empty() { ",restrict=on" } else { "" };
+        if !outbound.is_empty() {
+            eprintln!("[xtask] the kernel may connect to: {}", outbound.join(", "));
+        }
+        cmd.arg("-netdev").arg(format!("user,id=net0{restrict}{forwards}"));
         cmd.args(["-device", "virtio-net-device,netdev=net0"]);
     }
     for (i, (dir, tag)) in shares.iter().enumerate() {
@@ -125,6 +133,10 @@ fn qemu(kernel: &Path, cache_dir: &Path) -> Result<Command, String> {
         let path = dir.display().to_string().replace(',', ",,");
         cmd.arg("-fsdev").arg(format!("local,id=host{i},path={path},security_model=none,readonly=on"));
         cmd.arg("-device").arg(format!("virtio-9p-device,fsdev=host{i},mount_tag={tag}"));
+    }
+    if entropy {
+        // Real randomness for programs that need it (`purebin::host_entropy!`).
+        cmd.args(["-device", "virtio-rng-device"]);
     }
     if cache {
         // The action cache: the one directory the kernel may write to.
@@ -169,6 +181,35 @@ fn host_ports(kernel: &Path) -> Result<Vec<u16>, String> {
     ports.sort();
     ports.dedup();
     Ok(ports)
+}
+
+/// True if the kernel image has section `name` (a declaration record).
+fn has_section(kernel: &Path, name: &str) -> Result<bool, String> {
+    use object::Object;
+    let elf = std::fs::read(kernel).map_err(|e| format!("{}: {e}", kernel.display()))?;
+    let file = object::File::parse(&*elf).map_err(|e| format!("{}: {e}", kernel.display()))?;
+    Ok(file.section_by_name(name).is_some())
+}
+
+/// The outbound destinations a kernel declares (`purebin::outbound!`):
+/// records of a 64-byte host name and a 2-byte port (6 of padding) in
+/// `.purebin_outbound`, as `host:port`.
+fn outbound_hosts(kernel: &Path) -> Result<Vec<String>, String> {
+    use object::{Object, ObjectSection};
+    let elf = std::fs::read(kernel).map_err(|e| format!("{}: {e}", kernel.display()))?;
+    let file = object::File::parse(&*elf).map_err(|e| format!("{}: {e}", kernel.display()))?;
+    let Some(section) = file.section_by_name(".purebin_outbound") else { return Ok(Vec::new()) };
+    let records = section.data().map_err(|e| format!("{}: .purebin_outbound: {e}", kernel.display()))?;
+    let mut hosts: Vec<String> = records
+        .chunks_exact(72)
+        .map(|r| {
+            let host = String::from_utf8_lossy(&r[..r[..64].iter().position(|&c| c == 0).unwrap_or(64)]).into_owned();
+            format!("{host}:{}", u16::from_le_bytes([r[64], r[65]]))
+        })
+        .collect();
+    hosts.sort();
+    hosts.dedup();
+    Ok(hosts)
 }
 
 /// The host directories a kernel declares (`purebin::host_dir!`): records of

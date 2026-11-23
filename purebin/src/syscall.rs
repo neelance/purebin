@@ -281,6 +281,7 @@ pub(crate) fn print_summary() {
         let used = (mmu::RAM_SIZE - mmu::free_memory()) >> 20;
         let (shared, copied) = (mmu::SHARED_PAGES.load(Relaxed), mmu::COPIED_PAGES.load(Relaxed));
         klog!("  memory: {used} MiB of {} MiB RAM used (kernel image included); {shared} pages shared with embedded binaries, {copied} of them copied on write", mmu::RAM_SIZE >> 20);
+        klog!("  kernel stack: peak {} KiB of {} KiB", crate::trap::stack_peak() >> 10, crate::trap::stack_size() >> 10);
     }
     for s in kernel::subsystems() {
         s.summary();

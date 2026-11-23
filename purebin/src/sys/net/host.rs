@@ -16,9 +16,9 @@ use core::cell::RefCell;
 
 use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
 use smoltcp::phy::{Device, DeviceCapabilities, Medium};
-use smoltcp::socket::tcp;
+use smoltcp::socket::{dns, tcp};
 use smoltcp::time::Instant;
-use smoltcp::wire::{EthernetAddress, HardwareAddress, IpAddress, IpCidr, Ipv4Address};
+use smoltcp::wire::{DnsQueryType, EthernetAddress, HardwareAddress, IpAddress, IpCidr, Ipv4Address};
 use virtio_drivers::device::net::{RxBuffer, VirtIONet};
 use virtio_drivers::transport::DeviceType;
 use virtio_drivers::transport::mmio::MmioTransport;
@@ -29,6 +29,8 @@ use crate::kernel::Subsystem;
 /// The guest's address on QEMU's user-mode network, and its gateway.
 const GUEST_IP: [u8; 4] = [10, 0, 2, 15];
 const GATEWAY_IP: [u8; 4] = [10, 0, 2, 2];
+/// QEMU's DNS forwarder on the user-mode network.
+const DNS_IP: [u8; 4] = [10, 0, 2, 3];
 /// Listening TCP sockets kept per forwarded port (each accepts one
 /// connection; a browser opens several at once).
 const SPARE_LISTENERS: usize = 8;
@@ -99,6 +101,12 @@ struct Inner {
     ports: Vec<u16>,
     /// Connections forwarded so far, for the summary.
     forwarded: usize,
+    /// Outbound connections made so far, for the summary.
+    outbound: usize,
+    /// The DNS socket and queries in flight (index into `Net::outbound`).
+    dns: Option<SocketHandle>,
+    queries: Vec<(usize, dns::QueryHandle)>,
+    next_local_port: u16,
 }
 
 /// The host network of a [`Net`] (see the [module docs](self)).
@@ -133,10 +141,62 @@ impl HostNet {
         iface.routes_mut().add_default_ipv4_route(Ipv4Address::new(a, b, c, d)).expect("route table full");
         let host: &'static HostNet = Box::leak(Box::new(HostNet {
             net,
-            inner: RefCell::new(Inner { device, iface, sockets: SocketSet::new(Vec::new()), conns: Vec::new(), ports: Vec::new(), forwarded: 0 }),
+            inner: RefCell::new(Inner { device, iface, sockets: SocketSet::new(Vec::new()), conns: Vec::new(), ports: Vec::new(), forwarded: 0, outbound: 0, dns: None, queries: Vec::new(), next_local_port: 49152 }),
         }));
         crate::kernel::register_subsystem(host);
         host
+    }
+
+    /// Opens a connection to `to` (outside the VM): the program's end of a
+    /// stream; data written before it's established waits in the stream.
+    pub(super) fn connect(&self, to: Addr) -> Result<Stream, crate::Errno> {
+        let mut inner = self.inner.borrow_mut();
+        let inner = &mut *inner;
+        let port = inner.next_local_port;
+        inner.next_local_port = if port == 65535 { 49152 } else { port + 1 };
+        let mut s = tcp::Socket::new(tcp::SocketBuffer::new(vec![0; TCP_BUFFER]), tcp::SocketBuffer::new(vec![0; TCP_BUFFER]));
+        s.set_ack_delay(None);
+        let [a, b, c, d] = to.ip;
+        s.connect(inner.iface.context(), (IpAddress::v4(a, b, c, d), to.port), port).map_err(|_| crate::Errno::EINVAL)?;
+        let handle = inner.sockets.add(s);
+        let (program_end, host_end) = Stream::pair(Addr { ip: GUEST_IP, port }, to);
+        inner.conns.push(Conn { handle, port, bridge: Some(host_end) });
+        inner.outbound += 1;
+        Ok(program_end)
+    }
+
+    /// Starts DNS queries for allowed hosts not resolved yet, and takes
+    /// the answers that came.
+    fn resolve(&self, inner: &mut Inner) {
+        let mut out = self.net.outbound.borrow_mut();
+        if out.iter().all(|o| o.ips.is_some()) {
+            return;
+        }
+        let dns_handle = *inner.dns.get_or_insert_with(|| {
+            let [a, b, c, d] = DNS_IP;
+            inner.sockets.add(dns::Socket::new(&[IpAddress::v4(a, b, c, d)], Vec::new()))
+        });
+        for (i, o) in out.iter().enumerate() {
+            if o.ips.is_none() && !inner.queries.iter().any(|(q, _)| *q == i) {
+                let sock = inner.sockets.get_mut::<dns::Socket>(dns_handle);
+                if let Ok(q) = sock.start_query(inner.iface.context(), o.host, DnsQueryType::A) {
+                    inner.queries.push((i, q));
+                }
+            }
+        }
+        let sockets = &mut inner.sockets;
+        inner.queries.retain(|&(i, q)| match sockets.get_mut::<dns::Socket>(dns_handle).get_query_result(q) {
+            Err(dns::GetQueryResultError::Pending) => true,
+            result => {
+                let ips: Vec<[u8; 4]> = result.into_iter().flatten().map(|a| match a { IpAddress::Ipv4(ip) => ip.octets() }).collect();
+                match ips.first() {
+                    Some(ip) => crate::klog!("network: {} is {}.{}.{}.{}", out[i].host, ip[0], ip[1], ip[2], ip[3]),
+                    None => crate::klog!("network: {} didn't resolve", out[i].host),
+                }
+                out[i].ips = Some(ips);
+                false
+            }
+        });
     }
 
     /// Accepts connections to `port` from the host.
@@ -174,6 +234,7 @@ impl Subsystem for HostNet {
         let mut inner = self.inner.borrow_mut();
         let inner = &mut *inner;
         inner.iface.poll(now(), &mut inner.device, &mut inner.sockets);
+        self.resolve(inner);
         let mut woke = false;
         let mut buf = [0u8; 4096];
         for c in inner.conns.iter_mut() {
@@ -220,8 +281,9 @@ impl Subsystem for HostNet {
                     woke = true;
                 }
             }
-            if !sock.may_recv() && h.send.writing.get() {
-                h.shutdown_write(); // the host closed its side: end of file
+            let remote_closed = matches!(state, tcp::State::CloseWait | tcp::State::LastAck | tcp::State::Closing | tcp::State::TimeWait | tcp::State::Closed);
+            if remote_closed && !sock.can_recv() && h.send.writing.get() {
+                h.shutdown_write(); // the other side closed: end of file
                 woke = true;
             }
             // From the program to the host.
@@ -268,6 +330,6 @@ impl Subsystem for HostNet {
 
     fn summary(&self) {
         let inner = self.inner.borrow();
-        crate::klog!("  host network: {} connections forwarded from 127.0.0.1 (ports {:?})", inner.forwarded, inner.ports);
+        crate::klog!("  host network: {} connections forwarded from 127.0.0.1 (ports {:?}), {} made outbound", inner.forwarded, inner.ports, inner.outbound);
     }
 }

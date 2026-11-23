@@ -202,8 +202,16 @@ pub fn init() {
     L1_TABLE.store(l1, Ordering::Relaxed);
     TEMPLATE.store(l1, Ordering::Relaxed);
 
-    table(l1)[index(KERNEL_REGION.start, 1)] =
-        KERNEL_REGION.start as u64 | VALID | ATTR_NORMAL | SH_INNER | AF | UXN;
+    // Kernel RAM in 2 MiB blocks (one L2 table shared by every address
+    // space), so single pages can be left unmapped: the stacks' guards.
+    let ram_l2 = alloc_frame();
+    for (i, e) in table(ram_l2).iter_mut().enumerate() {
+        *e = (KERNEL_REGION.start + (i << 21)) as u64 | VALID | ATTR_NORMAL | SH_INNER | AF | UXN;
+    }
+    table(l1)[RAM_L1] = ram_l2 as u64 | VALID | TABLE_OR_PAGE;
+    for guard in stack_guards() {
+        unmap_kernel_page(ram_l2, guard);
+    }
 
     for pa in DEVICE_REGION.step_by(2 << 20) {
         let l2 = next_table(l1, index(pa, 1));
@@ -253,6 +261,43 @@ pub fn init() {
     }
 }
 
+/// The L1 entry for kernel RAM: its tables are the kernel's, shared by
+/// every address space (never copied or freed with one).
+const RAM_L1: usize = KERNEL_REGION.start >> 30;
+
+/// The guard pages below the kernel's stacks (boot stack, trap stack).
+fn stack_guards() -> [usize; 2] {
+    unsafe extern "C" {
+        static __boot_stack_guard: u8;
+    }
+    [(&raw const __boot_stack_guard) as usize, crate::trap::stack_guard()]
+}
+
+/// True if `addr` is in a kernel stack's guard page (a fault there is a
+/// kernel stack overflow).
+pub fn is_stack_guard(addr: usize) -> bool {
+    stack_guards().iter().any(|&g| (g..g + PAGE_SIZE).contains(&addr))
+}
+
+/// Leaves the kernel RAM page at `addr` unmapped (splitting its 2 MiB
+/// block into pages first).
+fn unmap_kernel_page(ram_l2: usize, addr: usize) {
+    let j = index(addr, 2);
+    let e2 = table(ram_l2)[j];
+    let l3 = if e2 & TABLE_OR_PAGE == 0 {
+        let base = align_down(addr, 2 << 20);
+        let l3 = alloc_frame();
+        for (k, e) in table(l3).iter_mut().enumerate() {
+            *e = (base + k * PAGE_SIZE) as u64 | VALID | TABLE_OR_PAGE | ATTR_NORMAL | SH_INNER | AF | UXN;
+        }
+        table(ram_l2)[j] = l3 as u64 | VALID | TABLE_OR_PAGE;
+        l3
+    } else {
+        (e2 & ADDR_MASK) as usize
+    };
+    table(l3)[index(addr, 3)] = 0;
+}
+
 /// Address spaces: an L1 table each, and its demand-zero regions.
 const MAX_SPACES: usize = 8;
 struct Space {
@@ -279,7 +324,7 @@ pub fn new_space() -> usize {
     let l1 = alloc_frame();
     for i in 0..512 {
         let entry = table(template)[i];
-        table(l1)[i] = if entry & VALID != 0 && entry & TABLE_OR_PAGE != 0 {
+        table(l1)[i] = if i != RAM_L1 && entry & VALID != 0 && entry & TABLE_OR_PAGE != 0 {
             let l2 = alloc_frame();
             *table(l2) = *table((entry & ADDR_MASK) as usize);
             l2 as u64 | (entry & !ADDR_MASK)
@@ -303,8 +348,8 @@ pub fn free_space(idx: usize) {
     }
     for i in 0..512 {
         let e1 = table(l1)[i];
-        if e1 & VALID == 0 || e1 & TABLE_OR_PAGE == 0 {
-            continue; // nothing, or the kernel's RAM block
+        if i == RAM_L1 || e1 & VALID == 0 || e1 & TABLE_OR_PAGE == 0 {
+            continue; // nothing, or the kernel's RAM (shared tables)
         }
         let l2 = (e1 & ADDR_MASK) as usize;
         for j in 0..512 {

@@ -37,6 +37,15 @@ global_asm!(
 __purebin_vectors:
 .irp kind, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
 .balign 0x80
+.if \kind >= 4 && \kind < 8
+    // Taken in the kernel (always fatal): onto the emergency stack, in case
+    // this is a stack overflow into the guard page.
+    msr     tpidr_el1, x0
+    adrp    x0, __purebin_emergency_stack + 0x4000
+    add     x0, x0, :lo12:__purebin_emergency_stack + 0x4000
+    mov     sp, x0
+    mrs     x0, tpidr_el1
+.endif
     sub     sp, sp, #272
     stp     x0, x1, [sp, #0]
     mov     x0, #\kind
@@ -113,15 +122,54 @@ __purebin_restore:
     trap_fp = sym crate::simd::__purebin_trap_fp,
 );
 
-/// Kernel stack used while the program runs (every trap starts here).
+/// The kernel stack while programs run (every trap from a program starts
+/// here), with a guard page below it that `mmu::init` leaves unmapped: an
+/// overflow faults instead of silently overwriting the kernel's statics.
+#[repr(C, align(4096))]
+struct TrapStack {
+    guard: [u8; 4096],
+    stack: [u8; STACK_SIZE],
+}
+const STACK_SIZE: usize = 256 << 10;
+static mut TRAP_STACK: TrapStack = TrapStack { guard: [0; 4096], stack: [0; STACK_SIZE] };
+
+/// Where exceptions taken in the kernel itself run (always fatal): not the
+/// stack that may have just overflowed.
 #[repr(C, align(16))]
-struct TrapStack([u8; 64 * 1024]);
-static mut TRAP_STACK: TrapStack = TrapStack([0; 64 * 1024]);
+struct EmergencyStack([u8; 16 << 10]);
+#[unsafe(no_mangle)]
+static mut __purebin_emergency_stack: EmergencyStack = EmergencyStack([0; 16 << 10]);
+
+/// What fills the unused part of the trap stack (see [`stack_peak`]).
+const PAINT: u64 = 0x5a5a_a5a5_5a5a_a5a5;
+
+/// The trap stack's guard page.
+pub(crate) fn stack_guard() -> usize {
+    (&raw const TRAP_STACK) as usize
+}
+
+/// The most of the trap stack ever used, in bytes (from the paint left).
+pub fn stack_peak() -> usize {
+    let base = (&raw const TRAP_STACK) as usize + 4096;
+    let words = unsafe { core::slice::from_raw_parts(base as *const u64, STACK_SIZE / 8) };
+    let untouched = words.iter().take_while(|&&w| w == PAINT).count() * 8;
+    STACK_SIZE - untouched
+}
+
+/// The trap stack's size in bytes.
+pub const fn stack_size() -> usize {
+    STACK_SIZE
+}
 
 /// Installs the exception vectors.
 pub fn init() {
     unsafe extern "C" {
         static __purebin_vectors: u8;
+    }
+    // Paint the trap stack, so the summary can tell how much was used.
+    let base = (&raw mut TRAP_STACK) as usize + 4096;
+    for w in unsafe { core::slice::from_raw_parts_mut(base as *mut u64, STACK_SIZE / 8) } {
+        *w = PAINT;
     }
     unsafe { asm!("msr vbar_el1, {}", "isb", in(reg) &raw const __purebin_vectors, options(nostack)) };
 }
@@ -195,6 +243,9 @@ fn report_fault(what: &str, esr: u64, far: u64, f: &TrapFrame) -> u32 {
     let is_abort = matches!(ec, 0x20 | 0x21 | 0x24 | 0x25);
     if is_abort {
         klog!("  fault address {far:#x}");
+        if crate::mmu::is_stack_guard(far as usize) {
+            klog!("  KERNEL STACK OVERFLOW: that's a guard page below a kernel stack");
+        }
     }
     klog!("  pc {}  sp {:#x}  lr(x30) {}", Addr(f.pc), f.sp, Addr(f.x[30]));
     for row in 0..8 {

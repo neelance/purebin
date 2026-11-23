@@ -326,6 +326,18 @@ sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(d
   one for each test) and writes the kernel's identity (a hash of the
   kernel image) there, so rebuilding the kernel starts over. Layout and
   rules: `purebin/src/sys/cache.rs`.
+- Downloads, pinned by SHA-256 (`programs/devserver-host` gets Node this
+  way): `let dl = sys::download::archive(cache, URL, SHA256)` (a
+  `.tar.gz`); a fetcher program (`tools/fetch`) with the harness's own
+  syscall table does the download: give it `dl.root()` as its files,
+  sockets with `sockets.allow_outbound(purebin::outbound!("nodejs.org", 443))`,
+  the host clock (`sys::time::clock_gettime_host`: TLS certificates have
+  dates) and real randomness (`sys::random::Entropy::open(purebin::host_entropy!())`),
+  then `dl.fetch_with(fetcher, net)`. The kernel checks the archive's hash,
+  unpacks what's asked for and caches it (keyed by the hash: rebuilds keep
+  it): `k.program_later(argv)` + `dl.binary_for(p, "dir/bin/node")` for a
+  binary that arrives later, `dl.tree("dir/lib/...")` for a directory to
+  mount. A cache hit downloads nothing.
 - A dashboard shows the rules and outputs live:
   `let dash = sys::dashboard::serve(net, 7000);` then
   `dash.rerun(rule)`, `dash.output("node_modules", deps)` and

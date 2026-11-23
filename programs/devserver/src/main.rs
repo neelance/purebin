@@ -23,7 +23,12 @@ fn setup(k: &mut Kernel) {
     app.file("/server.js", include_bytes!("../app/server.js"));
     app.file("/lib/greet.js", include_bytes!("../app/lib/greet.js"));
     app.file("/README.md", include_bytes!("../app/README.md"));
-    let s = scenario::setup(k, app, sys::cache::open(purebin::host_cache!()));
+    // Node and npm embedded (a test mustn't need the internet).
+    let node = scenario::NodeDist {
+        program: &|k, argv| k.program(purebin::include_aligned!("../../node/bin/node"), argv),
+        npm: sys::fs::ReadOnly::from_tar(include_bytes!("../../node/bin/npm.tar")),
+    };
+    let s = scenario::setup(k, app, sys::cache::open(purebin::host_cache!()), node, sys::net::Net::new());
 
     // Clients in the server's network: GET / once per run (the editor runs
     // it after every change), and the dashboard's view of a directory at

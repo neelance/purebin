@@ -34,6 +34,16 @@ impl Kernel {
     /// have, with the exit code of the last one added (like a shell
     /// pipeline).
     pub fn program(&mut self, elf: &'static [u8], argv: &'static [&'static str]) -> &'static Program {
+        let p = self.program_later(argv);
+        p.state().elf = Some(elf);
+        p
+    }
+
+    /// Adds a program whose binary isn't known yet (e.g. downloaded at
+    /// run time, [`sys::download`](crate::sys::download)): it starts once
+    /// [`Program::set_binary`] gives it one, and not before, even if
+    /// something starts it earlier (that start is remembered).
+    pub fn program_later(&mut self, argv: &'static [&'static str]) -> &'static Program {
         let index = self.programs.iter().position(|p| p.is_none()).expect("too many programs (MAX_PROGRAMS)");
         let p: &'static Program = if index == 0 {
             &FIRST_PROGRAM
@@ -52,7 +62,6 @@ impl Kernel {
         };
         let pid = if index == 0 { crate::sys::process::PID } else { crate::thread::new_tid() };
         let mut s = p.state();
-        s.elf = Some(elf);
         s.argv = argv;
         s.index = index;
         s.pid = pid;
@@ -145,6 +154,8 @@ pub(crate) struct ProgramState {
     pub(crate) exited: Option<u32>,
     /// Not started yet: waits for a [`StartSignal`] ([`Program::start_after`]).
     pub(crate) held: bool,
+    /// Started (or restarted) before it had a binary: starts when it gets one.
+    pub(crate) start_requested: bool,
     /// Code mapped from files, for reports (see [`process::Addr`](crate::process::Addr)).
     pub(crate) modules: crate::process::Modules,
 }
@@ -178,6 +189,7 @@ impl ProgramState {
             addr_of_mut!((*s).space).write(0);
             addr_of_mut!((*s).exited).write(None);
             addr_of_mut!((*s).held).write(false);
+            addr_of_mut!((*s).start_requested).write(false);
             crate::process::Modules::init(addr_of_mut!((*s).modules));
         }
     }
@@ -201,6 +213,7 @@ impl ProgramState {
             space: 0,
             exited: None,
             held: false,
+            start_requested: false,
             modules: crate::process::Modules::new(),
         }
     }
@@ -292,10 +305,18 @@ impl Program {
     /// Callable from a handler, also one of this program's own (the calling
     /// thread then doesn't continue).
     pub fn restart(&self) {
-        let (index, pid) = {
+        let (index, pid, has_binary) = {
             let s = self.state();
-            (s.index, s.pid)
+            (s.index, s.pid, s.elf.is_some())
         };
+        if !has_binary {
+            self.state().start_requested = true; // set_binary starts it
+            return;
+        }
+        if get().programs[index].is_none() {
+            let list: [bool; MAX_PROGRAMS] = core::array::from_fn(|i| get().programs[i].is_some());
+            crate::klog!("DEBUG restart: index {index} pid {pid}, self at {:p}, programs {:?}", self, list);
+        }
         let me: &'static Program = get().programs[index].expect("not one of this kernel's programs");
         let caller = try_current_program().map(|p| p.state().index);
         crate::thread::end_program(index);
@@ -335,7 +356,23 @@ impl Program {
         self
     }
 
-    /// True while the program waits to be started ([`start_after`](Self::start_after)).
+    /// Gives a program from [`Kernel::program_later`] its binary (an ELF
+    /// file in memory that stays: page-aligned, it's mapped in place, as
+    /// embedded ones are). Starts it if that was asked for already.
+    pub fn set_binary(&self, elf: &'static [u8]) {
+        let requested = {
+            let mut s = self.state();
+            s.elf = Some(elf);
+            core::mem::take(&mut s.start_requested)
+        };
+        if requested {
+            crate::klog!("[{}] starting (its binary is here)", self.name());
+            self.restart();
+        }
+    }
+
+    /// True while the program waits to be started ([`start_after`](Self::start_after)),
+    /// or for its binary.
     pub fn is_waiting(&self) -> bool {
         self.state().held
     }
@@ -344,8 +381,11 @@ impl Program {
     /// nothing if it has started already. Callable from a handler or a
     /// subsystem's [`idle`](Subsystem::idle).
     pub fn start(&self) {
-        let held = self.state().held;
-        if held {
+        let (held, requested) = {
+            let s = self.state();
+            (s.held, s.start_requested)
+        };
+        if held && !requested {
             crate::klog!("[{}] starting", self.name());
             self.restart();
         }

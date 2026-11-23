@@ -156,10 +156,61 @@ macro_rules! host_port {
     }};
 }
 
+/// A host a program may connect to, declared by
+/// [`outbound!`](crate::outbound): the record xtask finds in the kernel
+/// image (it then lets the VM reach the network at all).
+#[repr(C)]
+pub struct HostOutbound {
+    host: [u8; 64],
+    port: u16,
+    _pad: [u8; 6],
+}
+
+impl HostOutbound {
+    pub const fn new(host: &str, port: u16) -> HostOutbound {
+        let h = host.as_bytes();
+        assert!(!h.is_empty() && h.len() < 64, "outbound!: host name must be 1 to 63 bytes");
+        let mut rec = HostOutbound { host: [0; 64], port, _pad: [0; 6] };
+        let mut i = 0;
+        while i < h.len() {
+            rec.host[i] = h[i];
+            i += 1;
+        }
+        rec
+    }
+
+    fn host(&self) -> &str {
+        let len = self.host.iter().position(|&b| b == 0).unwrap_or(64);
+        core::str::from_utf8(&self.host[..len]).unwrap_or("?")
+    }
+}
+
+/// Declares an outbound destination for
+/// [`Sockets::allow_outbound`](crate::sys::net::Sockets::allow_outbound):
+/// `outbound!("nodejs.org", 443)`.
+#[macro_export]
+macro_rules! outbound {
+    ($host:literal, $port:literal) => {{
+        #[used]
+        #[unsafe(link_section = ".purebin_outbound")]
+        static RECORD: $crate::sys::net::HostOutbound = $crate::sys::net::HostOutbound::new($host, $port);
+        &RECORD
+    }};
+}
+
+/// A host name programs may connect to and what it resolved to.
+pub(crate) struct Outbound {
+    pub(crate) host: &'static str,
+    /// `None` until the kernel has resolved the name (empty: it failed).
+    pub(crate) ips: Option<Vec<[u8; 4]>>,
+}
+
 /// A network namespace: which ports are bound (see the [module docs](self)).
 pub struct Net {
     ports: RefCell<BTreeMap<u16, Weak<Port>>>,
     next_ephemeral: Cell<u16>,
+    /// Hosts programs may connect to (outside the kernel).
+    pub(crate) outbound: RefCell<Vec<Outbound>>,
     /// The network card and TCP/IP stack, once a port is forwarded.
     host: OnceCell<&'static host::HostNet>,
 }
@@ -167,7 +218,39 @@ pub struct Net {
 impl Net {
     /// A namespace with no ports bound. Lives for the rest of the run.
     pub fn new() -> &'static Net {
-        Box::leak(Box::new(Net { ports: RefCell::new(BTreeMap::new()), next_ephemeral: Cell::new(32768), host: OnceCell::new() }))
+        Box::leak(Box::new(Net { ports: RefCell::new(BTreeMap::new()), next_ephemeral: Cell::new(32768), outbound: RefCell::default(), host: OnceCell::new() }))
+    }
+
+    /// Resolves `dest`'s name (QEMU's DNS, through the network device) for
+    /// a program allowed to connect there ([`Sockets::allow_outbound`]).
+    fn want_outbound(&'static self, dest: &'static HostOutbound) {
+        let mut out = self.outbound.borrow_mut();
+        if !out.iter().any(|o| o.host == dest.host()) {
+            out.push(Outbound { host: dest.host(), ips: None });
+        }
+        drop(out);
+        self.host.get_or_init(|| host::HostNet::new(self));
+    }
+
+    /// True once every allowed host's name was resolved (or failed to).
+    pub fn outbound_resolved(&self) -> bool {
+        self.outbound.borrow().iter().all(|o| o.ips.is_some())
+    }
+
+    /// `/etc/hosts` lines for the allowed hosts that resolved.
+    pub fn hosts_file(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        for o in self.outbound.borrow().iter() {
+            for ip in o.ips.iter().flatten() {
+                out.extend_from_slice(alloc::format!("{}.{}.{}.{} {}\n", ip[0], ip[1], ip[2], ip[3], o.host).as_bytes());
+            }
+        }
+        out
+    }
+
+    /// True if host `host`'s name resolved to `ip`.
+    fn resolves_to(&self, host: &str, ip: [u8; 4]) -> bool {
+        self.outbound.borrow().iter().any(|o| o.host == host && o.ips.as_ref().is_some_and(|ips| ips.contains(&ip)))
     }
 
     /// Lets connections to `port` on the host's loopback (`127.0.0.1`)
@@ -495,13 +578,32 @@ impl OpenFile for Socket {
 pub struct Sockets {
     net: &'static Net,
     fds: &'static Fds,
+    /// Destinations outside the VM this program may connect to.
+    outbound: RefCell<Vec<&'static HostOutbound>>,
 }
 
 #[allow(missing_docs)]
 impl Sockets {
     /// Lives for the rest of the run.
     pub fn new(net: &'static Net, fds: &'static Fds) -> &'static Sockets {
-        Box::leak(Box::new(Sockets { net, fds }))
+        Box::leak(Box::new(Sockets { net, fds, outbound: RefCell::default() }))
+    }
+
+    /// Lets this program connect to `dest` (a host name and port, declared
+    /// with [`outbound!`](crate::outbound)) outside the VM, and nowhere
+    /// else outside. The kernel resolves the name itself; the `Net`'s
+    /// [`hosts_file`](Net::hosts_file) has the result, for the program's
+    /// `/etc/hosts`. Panics without a network device (start the kernel
+    /// with xtask, which lets the VM reach the network for it).
+    pub fn allow_outbound(&self, dest: &'static HostOutbound) -> &Self {
+        self.net.want_outbound(dest);
+        self.outbound.borrow_mut().push(dest);
+        self
+    }
+
+    /// True if this program may connect to `to` outside the VM.
+    fn allows(&self, to: Addr) -> bool {
+        self.outbound.borrow().iter().any(|d| d.port == to.port && self.net.resolves_to(d.host(), to.ip))
     }
 
     /// Registers every socket syscall of program `p` with these sockets:
@@ -665,8 +767,15 @@ pub mod handlers {
                 State::Listening(_) | State::Connected(..) => return Err(EISCONN),
             };
             if !to.is_local() {
-                *state = State::Fresh(bound);
-                return Err(ENETUNREACH);
+                // Outside the VM: only to an allowed destination.
+                let host = this.net.host.get().filter(|_| this.allows(to));
+                let Some(host) = host else {
+                    *state = State::Fresh(bound);
+                    return Err(ENETUNREACH);
+                };
+                let mine = host.connect(to)?;
+                *state = State::Connected(mine, bound);
+                return Ok(0);
             }
             let Some(listener) = this.net.port(to.port).filter(|p| p.listening.get()) else {
                 *state = State::Fresh(bound);

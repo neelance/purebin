@@ -43,12 +43,17 @@ pub struct Scenario {
     pub dashboard: &'static Dashboard,
 }
 
-const NODE: &[u8] = purebin::include_aligned!("../../node/bin/node");
+/// Where Node comes from: a way to make a Node program, and npm's files.
+/// The test embeds them; `devserver-host` downloads them.
+pub struct NodeDist {
+    pub program: &'static dyn Fn(&mut Kernel, &'static [&'static str]) -> &'static Program,
+    pub npm: &'static dyn FileSystem,
+}
 
-/// Sets up npm and the server on the app directory `app`.
-pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache) -> Scenario {
-    let npm = k.program(
-        NODE,
+/// Sets up npm and the server on the app directory `app`, in network `net`.
+pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache, node: NodeDist, net: &'static Net) -> Scenario {
+    let npm = (node.program)(
+        k,
         &[
             "node",
             "--single-threaded",
@@ -74,7 +79,7 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache
     });
     let deps = Output::new(npm, Publish::Exit);
     let npm_files = npm_env.files;
-    npm_files.mount("/usr/lib/node_modules/npm", sys::fs::ReadOnly::from_tar(include_bytes!("../../node/bin/npm.tar")));
+    npm_files.mount("/usr/lib/node_modules/npm", node.npm);
     npm_files.mount("/cache", sys::fs::ReadOnly::from_tar(include_bytes!("../../npm-install/files/cache.tar")));
     npm_files.mount("/app", app);
     npm_files.mount("/app/node_modules", deps.writer());
@@ -82,12 +87,11 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache
     // read of /app); else the recorded node_modules is published.
     let npm_rule = cache.action("npm-ci", npm, &[npm_files.track(app)], deps);
 
-    let server = k.program(NODE, &["node", "--single-threaded", "/app/server.js"]);
+    let server = (node.program)(k, &["node", "--single-threaded", "/app/server.js"]);
     server.named("server").env(ENV);
     let server_env = NodeEnv::new();
     server_env.register(server);
     // The server: sockets in the scenario's network namespace.
-    let net = Net::new();
     sys::net::Sockets::new(net, server_env.fds).register(server);
     // It starts once npm has published node_modules the first time.
     server.start_after(deps);

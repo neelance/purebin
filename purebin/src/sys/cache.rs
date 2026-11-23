@@ -101,7 +101,7 @@ const TAG: &[u8] = b"purebin-cache";
 
 /// The cache directory on the host (see the [module docs](self)).
 pub struct Cache {
-    client: RefCell<Client>,
+    pub(crate) client: RefCell<Client>,
     /// The kernel image's hash (hex), from xtask.
     identity: Vec<u8>,
     temp: Cell<u64>,
@@ -119,7 +119,7 @@ pub fn open(rec: &'static HostCache) -> &'static Cache {
     Box::leak(Box::new(Cache { client: RefCell::new(client), identity, temp: Cell::new(0) }))
 }
 
-fn hex(h: &[u8]) -> String {
+pub(crate) fn hex(h: &[u8]) -> String {
     h.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -150,7 +150,7 @@ impl Cache {
 
     /// Writes `data` as `dir/name` unless it's there: a temporary name,
     /// then a rename.
-    fn put(&self, dir: &[u8], name: &[u8], data: &[u8]) -> Result<(), crate::Errno> {
+    pub(crate) fn put(&self, dir: &[u8], name: &[u8], data: &[u8]) -> Result<(), crate::Errno> {
         let mut c = self.client.borrow_mut();
         if c.exists(&[dir, b"/", name].concat()) {
             return Ok(()); // content-addressed: the same bytes
@@ -162,7 +162,7 @@ impl Cache {
     }
 
     /// Stores `data` as a blob in `dir` (`blobs` or `trees`); its hash.
-    fn put_blob(&self, dir: &[u8], data: &[u8]) -> Result<[u8; 32], crate::Errno> {
+    pub(crate) fn put_blob(&self, dir: &[u8], data: &[u8]) -> Result<[u8; 32], crate::Errno> {
         let hash = sha256(data);
         self.put(dir, hex(&hash).as_bytes(), data)?;
         Ok(hash)

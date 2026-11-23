@@ -19,8 +19,10 @@ SECTIONS
         __bss_end = .;
     }
 
-    /* 64 KiB boot stack */
-    . = ALIGN(16);
+    /* 64 KiB boot stack, with an unmapped guard page below it (mmu.rs) */
+    . = ALIGN(4096);
+    __boot_stack_guard = .;
+    . += 0x1000;
     . += 0x10000;
     __stack_top = .;
 

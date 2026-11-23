@@ -1,0 +1,572 @@
+//! Downloads: a file from the internet, pinned by its SHA-256, fetched by a
+//! restricted program, verified and unpacked by the kernel, cached.
+//!
+//! ```ignore
+//! let dl = sys::download::archive(cache, NODE_URL, NODE_SHA256);       // a .tar.gz
+//! // The fetcher: a program the harness defines, with the permissions it
+//! // gets (its syscall table), its files `dl.root()`, its network `net`.
+//! let fetcher = k.program(purebin::include_aligned!(".../fetch"), &["fetch", NODE_URL, "/out/archive"]);
+//! fetcher_sockets.allow_outbound(purebin::outbound!("nodejs.org", 443));
+//! dl.fetch_with(fetcher, net);
+//! // What the kernel takes from the archive:
+//! let npm = k.program_later(&["node", ...]);
+//! dl.binary_for(npm, "node-v26.13.1-linux-arm64/bin/node");
+//! files.mount("/usr/lib/node_modules/npm", dl.tree("node-v26.13.1-linux-arm64/lib/node_modules/npm"));
+//! ```
+//!
+//! At boot the kernel looks in the action cache
+//! ([`sys::cache`](crate::sys::cache)) for what this archive (by its
+//! SHA-256) gave before: if it's there, nothing is downloaded. Otherwise:
+//! once the kernel has resolved the fetcher's allowed hosts, it writes
+//! them to the fetcher's `/etc/hosts` and starts it; the fetcher writes
+//! the archive to `/out/archive`. The kernel checks the archive's SHA-256
+//! (a mismatch stops the kernel), unpacks the wanted files and trees
+//! (gzip and tar, streamed: binaries go straight into page-aligned memory,
+//! mapped in place by the ELF loader), stores them in the cache, gives the
+//! programs their binaries and fills the trees (empty until then).
+//!
+//! The fetcher is untrusted: what it writes is used only if it hashes to
+//! the pinned SHA-256. The cache key is the archive's hash and the wanted
+//! paths, not the kernel's identity: rebuilding the kernel keeps the hit.
+//!
+//! Shortcuts: gzip only (no xz); the archive is held in RAM while it's
+//! unpacked; tar's hard links and special files are skipped.
+
+use alloc::boxed::Box;
+use alloc::format;
+use alloc::rc::Rc;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::cell::{Cell, OnceCell, RefCell};
+
+use crate::hash::sha256;
+use crate::kernel::{Program, StartSignal, Subsystem};
+use crate::sys::cache::{Cache, hex};
+use crate::sys::fd::{OpenFile, Stat};
+use crate::sys::fs::{Access, FileSystem, Ram};
+use crate::sys::net::Net;
+use crate::syscall::{Ctx, Errno};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Phase {
+    /// Look in the cache.
+    Lookup,
+    /// Wait for the allowed hosts' names, then start the fetcher.
+    WaitNet,
+    /// The fetcher runs.
+    Fetching,
+    Done,
+}
+
+/// A pinned download (see the [module docs](self)).
+pub struct Download {
+    cache: &'static Cache,
+    url: &'static str,
+    sha256: [u8; 32],
+    /// The fetcher's files: `/out` (where it writes), `/etc/hosts`.
+    root: &'static Ram,
+    fetcher: OnceCell<(&'static Program, &'static Net)>,
+    binaries: RefCell<Vec<(&'static str, &'static Program)>>,
+    trees: RefCell<Vec<(&'static str, &'static Later)>>,
+    phase: Cell<Phase>,
+}
+
+/// A `.tar.gz` at `url` whose SHA-256 is `sha256` (hex). Lives for the
+/// rest of the run.
+pub fn archive(cache: &'static Cache, url: &'static str, sha256: &'static str) -> &'static Download {
+    let mut hash = [0u8; 32];
+    assert!(sha256.len() == 64, "download: the SHA-256 must be 64 hex digits");
+    for (i, b) in hash.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&sha256[2 * i..2 * i + 2], 16).expect("download: the SHA-256 must be hex");
+    }
+    let root = Ram::new();
+    root.dir("/out").dir("/etc");
+    let dl: &'static Download = Box::leak(Box::new(Download {
+        cache,
+        url,
+        sha256: hash,
+        root,
+        fetcher: OnceCell::new(),
+        binaries: RefCell::default(),
+        trees: RefCell::default(),
+        phase: Cell::new(Phase::Lookup),
+    }));
+    crate::kernel::register_subsystem(dl);
+    dl
+}
+
+impl Download {
+    /// The fetcher's file system: mount it as its root.
+    pub fn root(&self) -> &'static dyn FileSystem {
+        self.root
+    }
+
+    /// `fetcher` downloads the archive (if the cache doesn't have it): it
+    /// waits until the kernel has resolved the outbound hosts of `net`
+    /// (the fetcher's network, see `Sockets::allow_outbound`), then
+    /// starts with them in its `/etc/hosts`; it must write the archive to
+    /// `/out/archive` and exit with 0.
+    pub fn fetch_with(&'static self, fetcher: &'static Program, net: &'static Net) -> &'static Download {
+        assert!(self.fetcher.set((fetcher, net)).is_ok(), "download: one fetcher");
+        fetcher.start_after(self);
+        self
+    }
+
+    /// `program` (from [`Kernel::program_later`](crate::Kernel::program_later))
+    /// gets the file at `path` in the archive as its binary.
+    pub fn binary_for(&self, program: &'static Program, path: &'static str) -> &Self {
+        self.binaries.borrow_mut().push((path, program));
+        self
+    }
+
+    /// The directory `prefix` in the archive as a read-only file system
+    /// (empty until the download is unpacked).
+    pub fn tree(&self, prefix: &'static str) -> &'static dyn FileSystem {
+        let later: &'static Later = Box::leak(Box::new(Later { ram: Cell::new(Ram::new()) }));
+        self.trees.borrow_mut().push((prefix, later));
+        later
+    }
+
+    /// Paths of the archive this download keeps.
+    fn wanted(&self, path: &[u8]) -> bool {
+        self.binaries.borrow().iter().any(|(p, _)| p.as_bytes() == path)
+            || self.trees.borrow().iter().any(|(p, _)| path == p.as_bytes() || path.strip_prefix(p.as_bytes()).is_some_and(|r| r.starts_with(b"/")))
+    }
+
+    /// The cache's directory for this archive and these wanted paths.
+    fn key_dir(&self) -> Vec<u8> {
+        let mut spec = format!("download\0{}", hex(&self.sha256)).into_bytes();
+        let mut wanted: Vec<&str> = self.binaries.borrow().iter().map(|(p, _)| *p).collect();
+        wanted.extend(self.trees.borrow().iter().map(|(p, _)| *p));
+        wanted.sort();
+        for w in wanted {
+            spec.push(0);
+            spec.extend_from_slice(w.as_bytes());
+        }
+        format!("actions/{}", hex(&sha256(&spec))).into_bytes()
+    }
+
+    /// What was unpacked before, from the cache (`None`: not there).
+    fn from_cache(&self) -> Option<Vec<Entry>> {
+        let dir = self.key_dir();
+        let mut c = self.cache.client.borrow_mut();
+        let result = c.read_file(&[&dir[..], b"/result"].concat()).ok()?;
+        let tree = result.strip_prefix(b"tree ")?.trim_ascii();
+        let manifest = c.read_file(&[b"trees/", tree].concat()).ok()?;
+        let binaries: Vec<&str> = self.binaries.borrow().iter().map(|(p, _)| *p).collect();
+        let mut entries = Vec::new();
+        for line in manifest.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
+            let f: Vec<&[u8]> = line.splitn(4, |&b| b == b'\t').collect();
+            match f[..] {
+                [b"d", path] => entries.push(Entry { path: path.to_vec(), kind: Kind::Dir }),
+                [b"l", target, path] => entries.push(Entry { path: path.to_vec(), kind: Kind::Link(target.to_vec()) }),
+                [b"f", mode, blob, path] => {
+                    let data = c.read_file(&[b"blobs/", blob].concat()).ok()?;
+                    let mode = u32::from_str_radix(core::str::from_utf8(mode).ok()?, 8).ok()?;
+                    let data = if binaries.iter().any(|b| b.as_bytes() == path) { aligned_copy(&data) } else { leak(data) };
+                    entries.push(Entry { path: path.to_vec(), kind: Kind::File(data, mode) });
+                }
+                _ => return None,
+            }
+        }
+        Some(entries)
+    }
+
+    /// Stores what was unpacked: blobs, a manifest, the result record.
+    fn store(&self, entries: &[Entry]) -> Result<(), Errno> {
+        let mut lines: Vec<Vec<u8>> = Vec::new();
+        for e in entries {
+            lines.push(match &e.kind {
+                Kind::Dir => [&b"d\t"[..], &e.path].concat(),
+                Kind::Link(t) => [&b"l\t"[..], t, b"\t", &e.path].concat(),
+                Kind::File(data, mode) => {
+                    let blob = self.cache.put_blob(b"blobs", data)?;
+                    [format!("f\t{mode:o}\t{}\t", hex(&blob)).as_bytes(), &e.path].concat()
+                }
+            });
+        }
+        lines.sort();
+        let mut manifest = Vec::new();
+        for l in lines {
+            manifest.extend_from_slice(&l);
+            manifest.push(b'\n');
+        }
+        let tree = self.cache.put_blob(b"trees", &manifest)?;
+        let dir = self.key_dir();
+        self.cache.client.borrow_mut().mkdir(b"actions", &dir[8..])?;
+        self.cache.put(&dir, b"result", format!("tree {}\n", hex(&tree)).as_bytes())
+    }
+
+    /// Gives the programs their binaries and fills the trees.
+    fn deliver(&self, entries: &[Entry]) {
+        for (path, program) in self.binaries.borrow().iter() {
+            match entries.iter().find(|e| e.path == path.as_bytes()) {
+                Some(Entry { kind: Kind::File(data, _), .. }) => program.set_binary(data),
+                _ => panic!("download: {path} isn't a file in {}", self.url),
+            }
+        }
+        for (prefix, later) in self.trees.borrow().iter() {
+            let ram = Ram::new();
+            for e in entries {
+                let Some(rel) = e.path.strip_prefix(prefix.as_bytes()).and_then(|r| r.strip_prefix(b"/")) else { continue };
+                if rel.is_empty() {
+                    continue;
+                }
+                let at = leak_str(&[b"/", rel].concat());
+                match &e.kind {
+                    Kind::Dir => {
+                        ram.dir(at);
+                    }
+                    Kind::Link(t) => {
+                        ram.symlink(at, leak_str(t));
+                    }
+                    Kind::File(data, _) => {
+                        ram.file(at, data);
+                    }
+                }
+            }
+            later.ram.set(ram);
+        }
+    }
+
+    /// Checks and unpacks what the fetcher wrote.
+    fn unpack_download(&self) -> Vec<Entry> {
+        let node = self.root.lookup(b"out/archive").unwrap_or_else(|_| panic!("download: the fetcher wrote no /out/archive"));
+        let archive = self.root.contents(node).unwrap_or(b"");
+        let got = sha256(archive);
+        if got != self.sha256 {
+            panic!("download: {} has SHA-256 {}, not the pinned {}", self.url, hex(&got), hex(&self.sha256));
+        }
+        crate::klog!("download: {} ({} MB), SHA-256 matches", self.url, archive.len() >> 20);
+        let entries = untar(&gunzip_stream(archive), self);
+        let _ = self.root.unlink(b"out/archive"); // its memory goes back
+        entries
+    }
+}
+
+/// An unpacked entry, path relative to the archive's top.
+struct Entry {
+    path: Vec<u8>,
+    kind: Kind,
+}
+
+enum Kind {
+    Dir,
+    Link(Vec<u8>),
+    /// Contents (page-aligned for binaries) and permission bits.
+    File(&'static [u8], u32),
+}
+
+fn leak(v: Vec<u8>) -> &'static [u8] {
+    Box::leak(v.into_boxed_slice())
+}
+
+fn leak_str(b: &[u8]) -> &'static str {
+    Box::leak(String::from_utf8_lossy(b).into_owned().into_boxed_str())
+}
+
+/// A copy of `data` in page-aligned memory that stays (a binary: the ELF
+/// loader maps its pages in place).
+fn aligned_copy(data: &[u8]) -> &'static [u8] {
+    let out = aligned(data.len());
+    out.copy_from_slice(data);
+    out
+}
+
+fn aligned(len: usize) -> &'static mut [u8] {
+    let addr = crate::mmu::alloc_contiguous(len.max(1)).expect("download: out of memory for a binary");
+    unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, len) }
+}
+
+/// gzip's deflate stream, decompressed in pieces handed to `sink`.
+struct Gunzip<'a> {
+    data: &'a [u8],
+}
+
+fn gunzip_stream(data: &[u8]) -> Gunzip<'_> {
+    Gunzip { data }
+}
+
+impl Gunzip<'_> {
+    /// Calls `f` with every piece of the decompressed data.
+    fn for_each(&self, mut f: impl FnMut(&[u8])) {
+        use miniz_oxide::inflate::stream::{InflateState, inflate};
+        use miniz_oxide::{DataFormat, MZFlush, MZStatus};
+        let d = self.data;
+        assert!(d.len() > 18 && d[0] == 0x1f && d[1] == 0x8b && d[2] == 8, "download: not a gzip file");
+        let flags = d[3];
+        let mut at = 10;
+        if flags & 4 != 0 {
+            at += 2 + u16::from_le_bytes([d[at], d[at + 1]]) as usize; // FEXTRA
+        }
+        for bit in [8, 16] {
+            if flags & bit != 0 {
+                at += d[at..].iter().position(|&b| b == 0).unwrap_or(0) + 1; // FNAME, FCOMMENT
+            }
+        }
+        if flags & 2 != 0 {
+            at += 2; // FHCRC
+        }
+        let mut state = InflateState::new_boxed(DataFormat::Raw);
+        let mut out = alloc::vec![0u8; 256 << 10];
+        loop {
+            let r = inflate(&mut state, &d[at..], &mut out, MZFlush::None);
+            at += r.bytes_consumed;
+            f(&out[..r.bytes_written]);
+            match r.status {
+                Ok(MZStatus::StreamEnd) => return,
+                Ok(_) if r.bytes_consumed == 0 && r.bytes_written == 0 => panic!("download: the gzip data ends early"),
+                Ok(_) => {}
+                Err(e) => panic!("download: bad gzip data ({e:?})"),
+            }
+        }
+    }
+}
+
+/// Where the data of the tar entry being read goes.
+enum Sink {
+    Skip,
+    Collect(Vec<u8>),
+    Aligned(&'static mut [u8], usize),
+}
+
+/// Unpacks the wanted entries of the tar stream in `gz`.
+fn untar(gz: &Gunzip, dl: &Download) -> Vec<Entry> {
+    let binaries: Vec<&'static str> = dl.binaries.borrow().iter().map(|(p, _)| *p).collect();
+    let mut entries = Vec::new();
+    let mut header = [0u8; 512];
+    let (mut hlen, mut remaining, mut pad) = (0usize, 0usize, 0usize);
+    let mut sink = Sink::Skip;
+    // The entry being read: its path, type, mode; names from GNU/pax headers.
+    let (mut cur_path, mut cur_type, mut cur_mode): (Vec<u8>, u8, u32) = (Vec::new(), 0, 0);
+    let (mut long_name, mut long_link): (Option<Vec<u8>>, Option<Vec<u8>>) = (None, None);
+    let mut done = false;
+    let mut files = 0;
+    gz.for_each(|mut data| {
+        while !data.is_empty() && !done {
+            if remaining > 0 {
+                let n = remaining.min(data.len());
+                match &mut sink {
+                    Sink::Skip => {}
+                    Sink::Collect(v) => v.extend_from_slice(&data[..n]),
+                    Sink::Aligned(buf, at) => {
+                        buf[*at..*at + n].copy_from_slice(&data[..n]);
+                        *at += n;
+                    }
+                }
+                data = &data[n..];
+                remaining -= n;
+                if remaining == 0 {
+                    finish(&mut sink, &mut entries, &mut cur_path, cur_type, cur_mode, &mut long_name, &mut long_link, &mut files);
+                }
+            } else if pad > 0 {
+                let n = pad.min(data.len());
+                data = &data[n..];
+                pad -= n;
+            } else {
+                let n = (512 - hlen).min(data.len());
+                header[hlen..hlen + n].copy_from_slice(&data[..n]);
+                hlen += n;
+                data = &data[n..];
+                if hlen < 512 {
+                    continue;
+                }
+                hlen = 0;
+                if header.iter().all(|&b| b == 0) {
+                    done = true; // end of archive
+                    break;
+                }
+                let size = tar_number(&header[124..136]);
+                cur_type = header[156];
+                cur_mode = tar_number(&header[100..108]) as u32 & 0o7777;
+                let field = |from: usize, len: usize| {
+                    let f = &header[from..from + len];
+                    f[..f.iter().position(|&b| b == 0).unwrap_or(len)].to_vec()
+                };
+                cur_path = match long_name.take() {
+                    Some(p) => p,
+                    None if &header[257..263] == b"ustar\0" && header[345] != 0 => [field(345, 155), b"/".to_vec(), field(0, 100)].concat(),
+                    None => field(0, 100),
+                };
+                if long_link.is_none() {
+                    long_link = Some(field(157, 100));
+                }
+                let mut p = &cur_path[..];
+                while let Some(rest) = p.strip_prefix(b"./") {
+                    p = rest;
+                }
+                cur_path = p.strip_suffix(b"/").unwrap_or(p).to_vec();
+                let is_meta = matches!(cur_type, b'L' | b'K' | b'x' | b'g');
+                sink = if is_meta {
+                    Sink::Collect(Vec::new())
+                } else if matches!(cur_type, b'0' | 0 | b'7') && dl.wanted(&cur_path) {
+                    if binaries.iter().any(|b| b.as_bytes() == cur_path) { Sink::Aligned(aligned(size), 0) } else { Sink::Collect(Vec::with_capacity(size)) }
+                } else {
+                    Sink::Skip
+                };
+                remaining = size;
+                pad = (512 - size % 512) % 512;
+                if size == 0 {
+                    finish(&mut sink, &mut entries, &mut cur_path, cur_type, cur_mode, &mut long_name, &mut long_link, &mut files);
+                }
+            }
+        }
+    });
+    let _ = files;
+    // Directories and links (no data) were recorded as they came; files too.
+    entries.retain(|e: &Entry| dl.wanted(&e.path));
+    crate::klog!("download: unpacked {} entries", entries.len());
+    entries
+}
+
+/// The current tar entry is complete: record it (or the name a GNU/pax
+/// header gave for the next one).
+#[allow(clippy::too_many_arguments)]
+fn finish(sink: &mut Sink, entries: &mut Vec<Entry>, path: &mut Vec<u8>, typ: u8, mode: u32, long_name: &mut Option<Vec<u8>>, long_link: &mut Option<Vec<u8>>, files: &mut usize) {
+    let data = core::mem::replace(sink, Sink::Skip);
+    let link = long_link.take().unwrap_or_default();
+    match typ {
+        b'L' | b'K' => {
+            if let Sink::Collect(v) = data {
+                let name = v[..v.iter().position(|&b| b == 0).unwrap_or(v.len())].to_vec();
+                if typ == b'L' { *long_name = Some(name) } else { *long_link = Some(name) }
+            }
+        }
+        b'x' => {
+            if let Sink::Collect(v) = data {
+                for (k, val) in pax_records(&v) {
+                    match k {
+                        b"path" => *long_name = Some(val.to_vec()),
+                        b"linkpath" => *long_link = Some(val.to_vec()),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        b'5' => entries.push(Entry { path: core::mem::take(path), kind: Kind::Dir }),
+        b'2' => entries.push(Entry { path: core::mem::take(path), kind: Kind::Link(link) }),
+        b'0' | 0 | b'7' => match data {
+            Sink::Collect(v) => {
+                *files += 1;
+                entries.push(Entry { path: core::mem::take(path), kind: Kind::File(leak(v), mode) });
+            }
+            Sink::Aligned(buf, _) => {
+                *files += 1;
+                entries.push(Entry { path: core::mem::take(path), kind: Kind::File(buf, mode) });
+            }
+            Sink::Skip => {}
+        },
+        _ => {} // hard links, devices, global pax headers: skipped
+    }
+}
+
+/// A tar number: octal digits, or base-256 if the top bit is set.
+fn tar_number(f: &[u8]) -> usize {
+    if f.first().is_some_and(|&b| b & 0x80 != 0) {
+        return f[1..].iter().fold(0usize, |n, &b| (n << 8) | b as usize);
+    }
+    f.iter().filter(|&&b| (b'0'..=b'7').contains(&b)).fold(0usize, |n, &b| n * 8 + (b - b'0') as usize)
+}
+
+/// The records of a pax extended header: `"<len> <key>=<value>\n"` each.
+fn pax_records(mut data: &[u8]) -> Vec<(&[u8], &[u8])> {
+    let mut out = Vec::new();
+    while let Some(space) = data.iter().position(|&b| b == b' ') {
+        let Some(len) = core::str::from_utf8(&data[..space]).ok().and_then(|s| s.parse::<usize>().ok()) else { break };
+        if len <= space || len > data.len() {
+            break;
+        }
+        let record = &data[space + 1..len];
+        data = &data[len..];
+        let record = record.strip_suffix(b"\n").unwrap_or(record);
+        if let Some(eq) = record.iter().position(|&b| b == b'=') {
+            out.push((&record[..eq], &record[eq + 1..]));
+        }
+    }
+    out
+}
+
+impl StartSignal for Download {
+    fn add_waiting(&self, _program: &'static Program) {} // it starts the fetcher itself
+}
+
+impl Subsystem for Download {
+    fn idle(&self) -> bool {
+        match self.phase.get() {
+            Phase::Lookup => {
+                if let Some(entries) = self.from_cache() {
+                    crate::klog!("download: {} from the cache", self.url);
+                    self.deliver(&entries);
+                    self.phase.set(Phase::Done);
+                    return true;
+                }
+                assert!(self.fetcher.get().is_some(), "download: {} isn't in the cache and has no fetcher", self.url);
+                crate::klog!("download: fetching {}", self.url);
+                self.phase.set(Phase::WaitNet);
+                self.idle()
+            }
+            Phase::WaitNet => {
+                let (fetcher, net) = *self.fetcher.get().unwrap();
+                if !net.outbound_resolved() {
+                    return false;
+                }
+                self.root.file("/etc/hosts", leak(net.hosts_file()));
+                self.phase.set(Phase::Fetching);
+                fetcher.start();
+                true
+            }
+            Phase::Fetching => {
+                let (fetcher, _) = *self.fetcher.get().unwrap();
+                match fetcher.exit_status() {
+                    None => false,
+                    Some(0) => {
+                        let entries = self.unpack_download();
+                        if let Err(e) = self.store(&entries) {
+                            crate::klog!("download: storing in the cache failed: errno {}", e.0);
+                        }
+                        self.deliver(&entries);
+                        self.phase.set(Phase::Done);
+                        true
+                    }
+                    Some(code) => panic!("download: the fetcher failed (exit {code}) for {}", self.url),
+                }
+            }
+            Phase::Done => false,
+        }
+    }
+}
+
+/// A file system filled later: a `Ram` swapped in once unpacked; read-only.
+pub struct Later {
+    ram: Cell<&'static Ram>,
+}
+
+impl FileSystem for Later {
+    fn lookup(&self, path: &[u8]) -> Result<usize, Errno> {
+        self.ram.get().lookup(path)
+    }
+    fn stat(&self, node: usize) -> Stat {
+        self.ram.get().stat(node)
+    }
+    fn open(&'static self, node: usize, access: Access) -> Result<Rc<dyn OpenFile>, Errno> {
+        if access.write {
+            return Err(Errno::EROFS);
+        }
+        self.ram.get().open(node, access)
+    }
+    fn contents(&self, node: usize) -> Option<&'static [u8]> {
+        self.ram.get().contents(node)
+    }
+    fn read_only(&self) -> bool {
+        true
+    }
+    fn readlink(&self, node: usize) -> Option<&'static [u8]> {
+        self.ram.get().readlink(node)
+    }
+    fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {
+        self.ram.get().children(node)
+    }
+    fn rename(&self, _ctx: &mut Ctx, _from: &[u8], _to: &[u8]) -> Result<(), Errno> {
+        Err(Errno::EROFS)
+    }
+}

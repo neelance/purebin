@@ -191,10 +191,17 @@ pub(crate) fn start_all() -> ! {
         let (index, pid, held) = {
             let mut s = p.state();
             s.space = mmu::new_space();
+            if s.elf.is_none() && !s.held {
+                // No binary yet (Kernel::program_later), and nothing else
+                // to wait for: starts when it gets one. (A program that
+                // waits for a signal asks for its start then.)
+                s.held = true;
+                s.start_requested = true;
+            }
             (s.index, s.pid, s.held)
         };
         if held {
-            continue; // started later (Program::start_after)
+            continue; // started later (Program::start_after, set_binary)
         }
         crate::kernel::switch_program(index);
         let frame = load_program(p);

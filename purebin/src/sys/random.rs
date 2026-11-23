@@ -1,5 +1,8 @@
-//! Randomness. Shortcut: deterministic. The same program produces the same
-//! "random" bytes on every run, so test output (e.g. HashMap order) is stable.
+//! Randomness. By default deterministic: the same program produces the
+//! same "random" bytes on every run, so test output (e.g. HashMap order)
+//! is stable. Programs that need real randomness (cryptographic keys: a
+//! TLS client) get it from [`Entropy`]: QEMU's `virtio-rng` device,
+//! declared with [`host_entropy!`](crate::host_entropy).
 
 use crate::args::UserPtr;
 use crate::handler;
@@ -26,5 +29,78 @@ handler! {
             chunk.copy_from_slice(&r[..chunk.len()]);
         }
         Ok(len as u64)
+    }
+}
+
+/// The kernel uses the host's entropy, declared by
+/// [`host_entropy!`](crate::host_entropy): xtask adds a `virtio-rng` device.
+#[repr(C)]
+pub struct HostEntropy(u8);
+
+impl HostEntropy {
+    pub const fn new() -> HostEntropy {
+        HostEntropy(1)
+    }
+}
+
+/// Declares that the kernel uses real randomness from the host, for
+/// [`Entropy::open`](crate::sys::random::Entropy::open).
+#[macro_export]
+macro_rules! host_entropy {
+    () => {{
+        #[used]
+        #[unsafe(link_section = ".purebin_host_entropy")]
+        static RECORD: $crate::sys::random::HostEntropy = $crate::sys::random::HostEntropy::new();
+        &RECORD
+    }};
+}
+
+type Rng = virtio_drivers::device::rng::VirtIORng<crate::virtio::Hal, virtio_drivers::transport::mmio::MmioTransport<'static>>;
+
+/// Real randomness from the host (`virtio-rng`), for a program's
+/// `getrandom` ([`getrandom`](Entropy::getrandom)).
+pub struct Entropy {
+    rng: core::cell::RefCell<Rng>,
+}
+
+impl Entropy {
+    /// Connects to the random-number device. Panics without one (start
+    /// the kernel with xtask).
+    pub fn open(_rec: &'static HostEntropy) -> &'static Entropy {
+        let slot = crate::virtio::devices(virtio_drivers::transport::DeviceType::EntropySource)
+            .next()
+            .expect("no random-number device (start the kernel with xtask)");
+        let rng = Rng::new(slot.transport()).expect("virtio-rng: device setup failed");
+        alloc::boxed::Box::leak(alloc::boxed::Box::new(Entropy { rng: core::cell::RefCell::new(rng) }))
+    }
+
+    /// The bound `getrandom` handler (see [`handlers::getrandom`]).
+    pub fn getrandom(&'static self) -> impl crate::HandlerFn {
+        move |ctx, args| handlers::getrandom(self, ctx, args)
+    }
+}
+
+/// The handlers behind [`Entropy`]'s methods.
+pub mod handlers {
+    use super::*;
+
+    handler! {
+        /// `getrandom(buf, len, flags)`: bytes from the host's
+        /// random-number device (flags ignored: it never blocks long).
+        pub fn getrandom(this: &Entropy, ctx, buf: UserPtr<u8>, len: usize) -> SysResult {
+            let len = len.min(4096);
+            let mut tmp = alloc::vec![0u8; len];
+            let mut filled = 0;
+            let mut rng = this.rng.borrow_mut();
+            while filled < len {
+                match rng.request_entropy(&mut tmp[filled..]) {
+                    Ok(0) | Err(_) => return Err(crate::Errno::EIO),
+                    Ok(n) => filled += n,
+                }
+            }
+            drop(rng);
+            buf.bytes_mut(ctx, len)?.copy_from_slice(&tmp);
+            Ok(len as u64)
+        }
     }
 }

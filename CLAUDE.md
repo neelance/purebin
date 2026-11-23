@@ -22,6 +22,8 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
   `fs/reads.rs`: read tracking, `files.track(fs)`; `fs/output.rs`: trees
   published as snapshots), `rerun` (restart a program when its reads changed),
   `cache` (an action cache on the host: outputs reused when reads match),
+  `download` (a pinned `.tar.gz` fetched by a restricted program, verified
+  and unpacked by the kernel, cached),
   `poll` eventfd/epoll; `net` TCP sockets between programs (a `Net`
   namespace, `Sockets` per program; `net/host.rs`: ports forwarded from
   the host, virtio-net + smoltcp, declared with `host_port!`); `dashboard`
@@ -41,6 +43,8 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
   optional `expected_absent` (symbol prefixes the kernel must not link, e.g.
   `programs/hello-asm`: unused subsystems must be dropped by the linker).
 - `xtask/` — host tool.
+- `tools/fetch/` — the fetcher: a Linux program (Rust, rustls with ring, built with
+  zig for the C parts) that downloads one HTTPS URL; `sys::download` runs it restricted.
 
 ## Commands
 
@@ -71,6 +75,11 @@ root builds just `xtask`.
   same kernel runs emulated and with `--accel`.
 - Host directories (`host_dir!`): records in the kernel's `.purebin_host_dirs`
   section; xtask adds a read-only `virtio-9p-device` per directory.
+- Outbound destinations (`outbound!`, granted per program with
+  `sockets.allow_outbound`): records in `.purebin_outbound`; only then does
+  xtask let the VM reach the network (no `restrict=on`). The kernel
+  resolves the names (QEMU's DNS) and refuses any other destination.
+- Real randomness (`host_entropy!`): xtask adds a `virtio-rng-device`.
 - The action cache (`host_cache!`): a record in `.purebin_host_cache`;
   xtask shares `target/purebin-cache` writable over 9P (tag `purebin-cache`;
   a fresh temp dir per `xtask test`, so tests never depend on earlier runs)
@@ -129,9 +138,13 @@ root builds just `xtask`.
   PTE) and copied on the first write (`mmu::copy_on_write`, called from
   the EL0 permission-fault path and from `Ctx::user_bytes_mut`): never
   write to user memory without going through those.
-- The kernel stack is 64 KiB with no guard page: don't build big structs on
-  it (debug builds copy them several times); initialize in place instead
-  (see `ProgramState::init`).
+- The kernel's stacks have unmapped guard pages below them (`mmu::init`):
+  an overflow faults with "KERNEL STACK OVERFLOW" instead of overwriting
+  statics. The trap stack is 256 KiB (the summary reports its peak), the
+  boot stack (setup, idle hooks before the first program) 64 KiB. Don't
+  build big structs on them (debug builds copy them several times);
+  initialize in place instead (see `ProgramState::init`). Exceptions taken
+  in the kernel run on a small emergency stack (they're always fatal).
 - Every directory under `programs/` must be a crate (`programs/.cargo` is
   excluded); a stray folder there breaks all cargo commands.
 - `sys::ALL` holds strings only (`r!` checks paths at compile time): a

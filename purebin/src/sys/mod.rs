@@ -16,6 +16,7 @@
 pub mod cache;
 pub mod console;
 pub mod dashboard;
+pub mod download;
 pub mod fd;
 pub mod fs;
 pub mod mem;
@@ -101,6 +102,7 @@ const FDS: &str = "let fds = sys::fd::Fds::new();";
 const FILES: &str = "let files = sys::fs::Files::new(fds, root);  // root: sys::fs::Ram::new()";
 const POLL: &str = "let poll = sys::poll::Poll::new(fds);";
 const PIPES: &str = "let pipes = sys::pipe::Pipes::new(fds);";
+const ENTROPY: &str = "let entropy = sys::random::Entropy::open(purebin::host_entropy!());";
 const SOCKETS: &str = "let sockets = sys::net::Sockets::new(net, fds);  // net: sys::net::Net::new()";
 
 /// Every ready-made handler, with its shortcut. This is the list to read when
@@ -212,9 +214,11 @@ pub const ALL: &[Ready] = &[
     r!(nr::RT_SIGPROCMASK, signal::rt_sigprocmask_ignore, "accepted; signals are never delivered"),
     r!(nr::SIGALTSTACK, signal::sigaltstack_ignore, "accepted; signals are never delivered"),
     r!(nr::CLOCK_GETTIME, time::clock_gettime, "wall clock starts at 2026-01-01 at boot"),
+    r!(nr::CLOCK_GETTIME, time::clock_gettime_host, "the host's real time (for TLS certificates; grant sparingly)"),
     r!(nr::GETTIMEOFDAY, time::gettimeofday, "wall clock as CLOCK_REALTIME (starts at 2026-01-01 at boot); time zone UTC"),
     r!(nr::CLOCK_GETRES, time::clock_getres, "one hardware counter tick, for every clock"),
     r!(nr::GETRANDOM, random::getrandom_deterministic, "same bytes every run"),
+    b!(nr::GETRANDOM, entropy.getrandom(), random::Entropy, ENTROPY, "real randomness from the host (virtio-rng)"),
 ];
 
 /// The ready-made handlers for syscall `nr` (several when a subsystem
