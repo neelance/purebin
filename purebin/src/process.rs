@@ -188,17 +188,20 @@ fn load(elf: &'static [u8], bias: usize, what: &str) -> Loaded {
 pub(crate) fn start_all() -> ! {
     let mut first = None;
     for p in crate::kernel::programs() {
-        let s = p.state();
-        s.space = mmu::new_space();
-        if s.held {
+        let (index, pid, held) = {
+            let mut s = p.state();
+            s.space = mmu::new_space();
+            (s.index, s.pid, s.held)
+        };
+        if held {
             continue; // started later (Program::start_after)
         }
-        crate::kernel::switch_program(s.index);
+        crate::kernel::switch_program(index);
         let frame = load_program(p);
-        if s.index == 0 {
+        if index == 0 {
             first = Some(frame);
         } else {
-            crate::thread::spawn_main(frame, s.index, s.pid);
+            crate::thread::spawn_main(frame, index, pid);
         }
     }
     crate::kernel::switch_program(0);
@@ -211,8 +214,10 @@ pub(crate) fn start_all() -> ! {
 /// provide that file (`sys::fs::Files` does), and the kernel loads it too
 /// and starts there, as Linux does.
 pub(crate) fn load_program(p: &'static crate::Program) -> TrapFrame {
-    let st = p.state();
-    let (elf, argv, envp, stack_size) = (st.elf.expect("program without an ELF"), st.argv, st.envp, st.stack_size);
+    let (elf, argv, envp, stack_size) = {
+        let st = p.state();
+        (st.elf.expect("program without an ELF"), st.argv, st.envp, st.stack_size)
+    };
     let bias = match elf.get(16..18).map(|b| u16::from_le_bytes([b[0], b[1]])) {
         Some(2) => 0,        // ET_EXEC
         Some(3) => PIE_BASE, // ET_DYN (position-independent)
@@ -375,9 +380,10 @@ impl Modules {
     }
 }
 
-/// The current program's modules (none before a program exists).
-fn modules() -> Option<&'static mut [Option<Module>; MAX_MODULES]> {
-    crate::kernel::try_current_program().map(|p| &mut p.state().modules.0)
+/// The current program's modules (none before a program exists, or while
+/// its state is in use: reports then just leave them out).
+fn modules() -> Option<crate::kernel::StateRef<'static, [Option<Module>; MAX_MODULES]>> {
+    crate::kernel::try_current_program()?.try_state().map(|s| s.map(|s| &mut s.modules.0))
 }
 
 /// Records that `start..end` holds code from file `path` (its last
@@ -386,7 +392,7 @@ fn modules() -> Option<&'static mut [Option<Module>; MAX_MODULES]> {
 pub(crate) fn add_module(path: &[u8], base: usize, start: usize, end: usize) {
     let name = path.rsplit(|&b| b == b'/').next().unwrap_or(path);
     let n = name.len().min(48);
-    let Some(table) = modules() else { return };
+    let Some(mut table) = modules() else { return };
     for m in table.iter_mut().flatten() {
         if m.base == base && &m.name[..m.name_len] == &name[..n] {
             m.end = m.end.max(end);

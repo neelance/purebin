@@ -38,7 +38,7 @@ pub mod trap;
 pub mod uart;
 pub mod virtio;
 
-pub use kernel::{Kernel, Program, StartSignal, Subsystem, register_subsystem};
+pub use kernel::{Kernel, Program, StartSignal, StateRef, Subsystem, register_subsystem};
 pub use args::{FdNum, UserPtr};
 pub use syscall::{Ctx, Errno, Handler, HandlerFn, SysResult};
 

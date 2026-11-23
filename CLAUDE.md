@@ -89,6 +89,10 @@ root builds just `xtask`.
   dependency that picks a SIMD backend at runtime must be forced onto its
   software one in `.cargo/config.toml` (as `sha2` is). Thread
   switches save/restore them in assembly (`thread.rs`).
+- A program's state (`Program::state()`, `ctx.process()`) is a guard
+  that panics if taken twice at once (two `&mut` would be undefined
+  behavior): keep it in a short scope, never across calls back into the
+  kernel or a handler. Reports use `try_state()` and skip instead.
 - Never make a `virtio-drivers` transport just to look at a device:
   dropping a transport resets the device (use `virtio::devices`, which
   reads the registers raw, and `Slot::transport` once).

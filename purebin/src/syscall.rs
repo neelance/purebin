@@ -182,9 +182,10 @@ impl Ctx<'_> {
         crate::thread::current_tid()
     }
 
-    /// Facts about the loaded program.
-    pub fn process(&mut self) -> &mut crate::process::ProcessInfo {
-        &mut kernel::current_program().state().process
+    /// Facts about the loaded program, exclusively while the returned
+    /// guard lives (don't keep it across other calls into the kernel).
+    pub fn process(&mut self) -> crate::kernel::StateRef<'static, crate::process::ProcessInfo> {
+        kernel::current_program().state().map(|s| &mut s.process)
     }
 
 }
@@ -193,17 +194,23 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
     let nr = frame.x[8] as usize;
     let args = [frame.x[0], frame.x[1], frame.x[2], frame.x[3], frame.x[4], frame.x[5]];
     let pc = frame.pc - 4; // ELR points after the SVC
-    let k = kernel::current_program().state();
-    let handler = k.syscalls.get(nr).copied().flatten();
-    if handler.is_some() {
-        k.calls[nr] += 1;
-    }
+    // The program's state is borrowed briefly, never across the handler
+    // (which may use it too).
+    let program = kernel::current_program();
+    let (handler, permissive) = {
+        let mut k = program.state();
+        let handler = k.syscalls.get(nr).copied().flatten();
+        if handler.is_some() {
+            k.calls[nr] += 1;
+        }
+        (handler, k.permissive)
+    };
 
     let call = if TRACE || handler.is_none() { Some(describe(nr, &args)) } else { None };
 
     let result = match handler {
         Some(h) => (h.call)(&h.data, &mut Ctx { frame: &mut *frame, nr }, args),
-        None if k.permissive => {
+        None if permissive => {
             klog!("{}unimplemented syscall {}, returning -ENOSYS (pc {})", kernel::Label, call.as_ref().unwrap().as_str(), Addr(pc));
             Err(Errno::ENOSYS)
         }
@@ -214,6 +221,7 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
         && handler.is_some()
         && !crate::thread::current_blocked()
     {
+        let mut k = program.state();
         k.failed[nr] += 1;
         k.failed_errnos[nr] |= 1 << e.0.min(63);
     }
@@ -281,7 +289,13 @@ pub(crate) fn print_summary() {
 
 /// The summary lines for one program.
 fn print_program_summary(program: &'static crate::Program) {
-    let k = program.state();
+    let program_name = program.name();
+    // A report, maybe after a panic that left the state borrowed: skip
+    // rather than panic again.
+    let Some(k) = program.try_state() else {
+        klog!("syscall summary of {program_name}: not available (the program's state is in use)");
+        return;
+    };
     let total: u32 = k.calls.iter().sum();
     if total == 0 && k.syscalls.iter().all(|s| s.is_none()) {
         return; // no program ran
@@ -290,7 +304,7 @@ fn print_program_summary(program: &'static crate::Program) {
     let unsupported: u32 = k.unsupported.iter().sum();
     let failed: u32 = k.failed.iter().sum();
     if kernel::several_programs() {
-        klog!("syscall summary of {}: {total} calls of {kinds} kinds, {failed} failed, {unsupported} UNSUPPORTED", program.name());
+        klog!("syscall summary of {}: {total} calls of {kinds} kinds, {failed} failed, {unsupported} UNSUPPORTED", program_name);
     } else {
         klog!("syscall summary: {total} calls of {kinds} kinds, {failed} failed, {unsupported} UNSUPPORTED");
     }

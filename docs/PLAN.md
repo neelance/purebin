@@ -303,6 +303,11 @@ fn setup(k: &mut Kernel) {
   `ctx.program()` for handlers; `sockets.register(p)` adds every socket
   syscall. A table type with `replace`/`extend` was tried and dropped:
   helpers stay plain functions taking `p`.
+- Soundness: a program's state is borrowed through a checked guard
+  (`StateRef`, like `RefCell`'s): the dispatcher used to hold `&mut` to
+  it across every handler, `restart` and the loader across calls that
+  took it again (undefined behavior, even on one core). Borrows are short
+  now; an overlap panics, and reports use `try_state()`.
 - First dependencies: `sha2` in the kernel (its software backend forced:
   its default backend uses NEON), `object`, `rustc-demangle` and
   `cpp_demangle` in xtask. `xtask test` checks every kernel for FP/SIMD

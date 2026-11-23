@@ -36,7 +36,7 @@ pub const STACK_GAP: usize = 256 << 20;
 /// and reserves it as demand-zero memory. `ENOMEM` if it would come within
 /// [`STACK_GAP`] of the stack.
 fn alloc_range(ctx: &mut crate::Ctx, len: usize) -> Result<usize, Errno> {
-    let p = ctx.process();
+    let mut p = ctx.process();
     let addr = p.mmap_next;
     let end = addr.checked_add(len).ok_or(Errno::ENOMEM)?;
     if end > p.stack_bottom.saturating_sub(STACK_GAP) || !mmu::reserve_lazy(addr, end) {
@@ -57,8 +57,10 @@ handler! {
     /// (less if the kernel's regions come first: `ProcessInfo::brk_end`);
     /// that whole range is demand-zero memory from the start.
     pub fn brk(ctx, addr: usize) -> SysResult {
-        let p = ctx.process();
-        let (start, current, end) = (p.image_end, p.brk, p.brk_end);
+        let (start, current, end) = {
+            let p = ctx.process();
+            (p.image_end, p.brk, p.brk_end)
+        };
         if addr < start || addr > end {
             return Ok(current as u64);
         }

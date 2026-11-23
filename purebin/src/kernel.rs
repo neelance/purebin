@@ -1,7 +1,7 @@
 //! The `Kernel` a program crate configures in its setup function, and the
 //! [`Program`]s it runs.
 
-use core::cell::UnsafeCell;
+use core::cell::{Cell, UnsafeCell};
 
 use crate::nr;
 use crate::process::ProcessInfo;
@@ -42,17 +42,21 @@ impl Kernel {
             // heap stays out of kernels that don't use it.
             let addr = crate::mmu::alloc_contiguous(core::mem::size_of::<Program>()).expect("out of memory for a program");
             // SAFETY: fresh, page-aligned memory of the right size, never
-            // freed; `Program` is a transparent wrapper of `ProgramState`.
+            // freed; every field is written before use.
             unsafe {
-                ProgramState::init(addr as *mut ProgramState);
-                &*(addr as *const Program)
+                let p = addr as *mut Program;
+                ProgramState::init(core::ptr::addr_of_mut!((*p).state) as *mut ProgramState);
+                core::ptr::addr_of_mut!((*p).in_use).write(Cell::new(false));
+                &*p
             }
         };
-        let s = p.state();
+        let pid = if index == 0 { crate::sys::process::PID } else { crate::thread::new_tid() };
+        let mut s = p.state();
         s.elf = Some(elf);
         s.argv = argv;
         s.index = index;
-        s.pid = if index == 0 { crate::sys::process::PID } else { crate::thread::new_tid() };
+        s.pid = pid;
+        drop(s);
         self.programs[index] = Some(p);
         p
     }
@@ -62,8 +66,53 @@ impl Kernel {
 /// counters behind the syscall summary, and its process facts. Made by
 /// [`Kernel::program`]; lives for the rest of the run, so handles can be
 /// kept and used together (`&'static Program`, methods take `&self`).
-#[repr(transparent)]
-pub struct Program(UnsafeCell<ProgramState>);
+pub struct Program {
+    state: UnsafeCell<ProgramState>,
+    /// The state is borrowed ([`Program::state`]).
+    in_use: Cell<bool>,
+}
+
+/// Exclusive access to (part of) a program's state (e.g. from
+/// [`Ctx::process`](crate::Ctx::process)): like `RefCell`'s `RefMut`. While one exists,
+/// another `state()` of the same program panics: two `&mut` to the same
+/// state at once would be undefined behavior, even on one core.
+pub struct StateRef<'a, T: ?Sized> {
+    in_use: &'a Cell<bool>,
+    value: *mut T,
+    _borrow: core::marker::PhantomData<&'a mut T>,
+}
+
+impl<'a, T: ?Sized> StateRef<'a, T> {
+    /// Narrows the borrow to a part of the state (still exclusive).
+    pub fn map<U: ?Sized>(self, f: impl FnOnce(&mut T) -> &mut U) -> StateRef<'a, U> {
+        let in_use = self.in_use;
+        // SAFETY: `self` is the only access to the state while it lives.
+        let value = f(unsafe { &mut *self.value }) as *mut U;
+        core::mem::forget(self); // the flag stays set for the new borrow
+        StateRef { in_use, value, _borrow: core::marker::PhantomData }
+    }
+}
+
+impl<T: ?Sized> core::ops::Deref for StateRef<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        // SAFETY: exclusive while `self` lives (the in-use flag).
+        unsafe { &*self.value }
+    }
+}
+
+impl<T: ?Sized> core::ops::DerefMut for StateRef<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: exclusive while `self` lives (the in-use flag).
+        unsafe { &mut *self.value }
+    }
+}
+
+impl<T: ?Sized> Drop for StateRef<'_, T> {
+    fn drop(&mut self) {
+        self.in_use.set(false);
+    }
+}
 
 // Single core, and the kernel never runs concurrently with itself.
 unsafe impl Sync for Program {}
@@ -159,14 +208,27 @@ impl ProgramState {
 
 /// The first program lives in static memory, so a kernel that doesn't use
 /// the heap doesn't link it.
-static FIRST_PROGRAM: Program = Program(UnsafeCell::new(ProgramState::new()));
+static FIRST_PROGRAM: Program = Program { state: UnsafeCell::new(ProgramState::new()), in_use: Cell::new(false) };
 
 impl Program {
-    /// The program's state. Single core and no nested traps, so there is
-    /// never more than one user of it at a time.
-    #[allow(clippy::mut_from_ref)]
-    pub(crate) fn state(&self) -> &mut ProgramState {
-        unsafe { &mut *self.0.get() }
+    /// The program's state, exclusively while the guard lives. Keep it
+    /// short: taking it again before the guard is dropped (e.g. by calling
+    /// something that needs the state) panics.
+    #[track_caller]
+    pub(crate) fn state(&self) -> StateRef<'_, ProgramState> {
+        if self.in_use.replace(true) {
+            panic!("a program's state was borrowed twice at once (kernel bug)");
+        }
+        StateRef { in_use: &self.in_use, value: self.state.get(), _borrow: core::marker::PhantomData }
+    }
+
+    /// Like [`state`](Self::state), but `None` instead of a panic if the
+    /// state is in use: for reports, which may run inside a panic.
+    pub(crate) fn try_state(&self) -> Option<StateRef<'_, ProgramState>> {
+        if self.in_use.replace(true) {
+            return None;
+        }
+        Some(StateRef { in_use: &self.in_use, value: self.state.get(), _borrow: core::marker::PhantomData })
     }
 
     /// Environment variables, as `"KEY=value"` strings. Default: none.
@@ -189,12 +251,14 @@ impl Program {
     #[track_caller]
     pub fn syscall<F: HandlerFn>(&self, nr: usize, handler: F) -> &Self {
         assert!(nr <= nr::MAX, "syscall number {nr} out of range");
-        let s = self.state();
-        if let Some(old) = &s.syscalls[nr] {
-            panic!("{}syscall {} is registered twice (already: {})", LabelOf(s.index), nr::name(nr).unwrap_or("?"), old.name);
+        let (index, old) = {
+            let s = self.state();
+            (s.index, s.syscalls[nr].map(|r| r.name))
+        };
+        if let Some(old) = old {
+            panic!("{}syscall {} is registered twice (already: {old})", LabelOf(index), nr::name(nr).unwrap_or("?"));
         }
-        let slot = &mut s.syscalls[nr];
-        *slot = Some(registered(handler));
+        self.state().syscalls[nr] = Some(registered(handler));
         self
     }
 
@@ -228,22 +292,27 @@ impl Program {
     /// Callable from a handler, also one of this program's own (the calling
     /// thread then doesn't continue).
     pub fn restart(&self) {
-        let s = self.state();
-        let index = s.index;
+        let (index, pid) = {
+            let s = self.state();
+            (s.index, s.pid)
+        };
         let me: &'static Program = get().programs[index].expect("not one of this kernel's programs");
         let caller = try_current_program().map(|p| p.state().index);
         crate::thread::end_program(index);
         for sub in subsystems() {
             sub.program_exited(me);
         }
-        crate::mmu::free_space(s.space);
-        s.space = crate::mmu::new_space();
-        s.exited = None;
-        s.held = false;
-        s.modules = crate::process::Modules::new();
+        {
+            let mut s = self.state();
+            crate::mmu::free_space(s.space);
+            s.space = crate::mmu::new_space();
+            s.exited = None;
+            s.held = false;
+            s.modules = crate::process::Modules::new();
+        }
         switch_program(index);
         let frame = crate::process::load_program(me);
-        crate::thread::spawn_main(frame, index, s.pid);
+        crate::thread::spawn_main(frame, index, pid);
         for sub in subsystems() {
             sub.program_started(me);
         }
@@ -260,10 +329,10 @@ impl Program {
     /// it exits when every started program has exited (unless a subsystem
     /// keeps it alive).
     pub fn start_after(&self, signal: &dyn StartSignal) -> &Self {
-        let s = self.state();
-        assert!(s.index != 0, "the first program can't wait (start_after): add another program first");
-        s.held = true;
-        signal.add_waiting(get().programs[s.index].expect("not one of this kernel's programs"));
+        let index = self.state().index;
+        assert!(index != 0, "the first program can't wait (start_after): add another program first");
+        self.state().held = true;
+        signal.add_waiting(get().programs[index].expect("not one of this kernel's programs"));
         self
     }
 
@@ -276,7 +345,8 @@ impl Program {
     /// nothing if it has started already. Callable from a handler or a
     /// subsystem's [`idle`](Subsystem::idle).
     pub fn start(&self) {
-        if self.state().held {
+        let held = self.state().held;
+        if held {
             crate::klog!("[{}] starting", self.name());
             self.restart();
         }
@@ -291,13 +361,18 @@ impl Program {
     /// The program's name in reports (`[npm] ...`): set with
     /// [`named`](Self::named), else argv[0] without its directory.
     pub fn name(&self) -> &'static str {
-        self.state().label.unwrap_or_else(|| self.binary_name())
+        // Used in reports (also inside a panic): never panics itself.
+        match self.try_state().map(|s| s.label) {
+            Some(Some(label)) => label,
+            Some(None) => self.binary_name(),
+            None => "?",
+        }
     }
 
     /// argv[0] without its directory (the binary's file name, for code
     /// addresses in reports).
     pub(crate) fn binary_name(&self) -> &'static str {
-        let a0 = self.state().argv.first().copied().unwrap_or("?");
+        let a0 = self.try_state().and_then(|s| s.argv.first().copied()).unwrap_or("?");
         a0.rsplit('/').next().unwrap_or(a0)
     }
 }
@@ -365,13 +440,14 @@ pub(crate) fn end_current_program(status: u32) {
     let p = current_program();
     crate::klog!("{}program exited with code {status}", Label);
     p.state().exited = Some(status);
-    crate::thread::end_program(p.state().index);
+    let index = p.state().index;
+    crate::thread::end_program(index);
     for s in subsystems() {
         s.program_exited(p);
     }
-    if programs().all(|p| p.state().exited.is_some() || p.state().held) && !kept_alive() {
-        let last = programs().last().unwrap();
-        crate::exit(last.state().exited.unwrap());
+    if programs().all(|p| p.exit_status().is_some() || p.is_waiting()) && !kept_alive() {
+        let status = programs().last().unwrap().exit_status().unwrap();
+        crate::exit(status);
     }
 }
 
