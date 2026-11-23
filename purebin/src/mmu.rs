@@ -265,12 +265,9 @@ pub fn init() {
 /// every address space (never copied or freed with one).
 const RAM_L1: usize = KERNEL_REGION.start >> 30;
 
-/// The guard pages below the kernel's stacks (boot stack, trap stack).
-fn stack_guards() -> [usize; 2] {
-    unsafe extern "C" {
-        static __boot_stack_guard: u8;
-    }
-    [(&raw const __boot_stack_guard) as usize, crate::trap::stack_guard()]
+/// The guard pages below the kernel's stacks (one, for now).
+fn stack_guards() -> [usize; 1] {
+    [crate::trap::stack_guard()]
 }
 
 /// True if `addr` is in a kernel stack's guard page (a fault there is a
@@ -670,6 +667,9 @@ pub fn sync() {
 /// Writes `start..end` from the data cache back to RAM, so that an observer
 /// reading physical memory directly (the host, via QEMU) sees it.
 pub fn clean_dcache(start: usize, end: usize) {
+    if start >= end {
+        return; // an empty range (an empty slice's pointer is dangling)
+    }
     let ctr: u64;
     unsafe { asm!("mrs {}, ctr_el0", out(reg) ctr, options(nomem, nostack)) };
     let line = 4usize << ((ctr >> 16) & 0xf);
@@ -683,6 +683,9 @@ pub fn clean_dcache(start: usize, end: usize) {
 
 /// Makes freshly written code in `start..end` visible to instruction fetch.
 pub fn sync_icache(start: usize, end: usize) {
+    if start >= end {
+        return; // an empty range (an empty slice's pointer is dangling)
+    }
     let ctr: u64;
     unsafe { asm!("mrs {}, ctr_el0", out(reg) ctr, options(nomem, nostack)) };
     let line = 4usize << ((ctr >> 16) & 0xf);

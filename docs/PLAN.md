@@ -336,6 +336,16 @@ fn setup(k: &mut Kernel) {
   The boot stack is 256 KiB as well (a cached archive unpacks before the
   first program); the host network keeps the kernel up only for forwarded
   ports and open connections.
+- What those bugs taught, built in: one kernel stack (boot, setup, idle
+  hooks and traps all run on the 256 KiB trap stack; which stack ran a
+  piece of work had depended on timing). One decision point for
+  liveness: the scheduler goes on, exits or reports a deadlock, and a
+  thread says when only the host can wake it (`ctx.block_for_host`)
+  instead of subsystems guessing with `keeps_alive`, which now only means
+  "work may come from outside". Kernel faults report the kernel's sp and
+  xtask names kernel functions. `programs/stuck` tests the failure exit
+  (deadlock with exports): an empty exported file made the kernel clean
+  the cache at address 0, a fault only under `--accel`.
 - FP/SIMD in the kernel, on purpose: `simd::with` saves the program's
   registers around kernel code that uses them; SHA-256 uses the CPU's
   instructions through it (assembly; ~140x the software speed, 3.4 GB/s

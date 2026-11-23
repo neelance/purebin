@@ -127,8 +127,14 @@ root builds just `xtask`.
 - Devices are polled (`Subsystem::poll`) only while no thread can run:
   there are no interrupts.
 - When no thread can run, subsystems' `idle()` hooks run (rerun rules,
-  harness scripts) and the CPU spins until the next deadline or poll;
-  without deadlines or a `keeps_alive()` subsystem that is a deadlock.
+  harness scripts) and the CPU spins until the next deadline or poll.
+  The scheduler (`thread::pick`) is the one place that decides to go on,
+  exit (no thread left: the last program's status) or report a deadlock.
+  It goes on while a thread waits for the host (`ctx.block_for_host`:
+  e.g. a connection bridged to the host; epoll asks its descriptors,
+  `OpenFile::readied_by_host`) or a subsystem expects work from outside
+  (`keeps_alive()`: forwarded ports, rerun/cache rules, a download waiting
+  for DNS). A wait another thread must end uses plain `ctx.block`.
 - Threads switch only after a syscall handler returns (`thread::schedule_if_needed`
   swaps the trap frame); handlers never wait, they call `ctx.block(...)`.
 - An address space per program (`mmu::new_space`/`switch_space`); the kernel
@@ -139,10 +145,10 @@ root builds just `xtask`.
   PTE) and copied on the first write (`mmu::copy_on_write`, called from
   the EL0 permission-fault path and from `Ctx::user_bytes_mut`): never
   write to user memory without going through those.
-- The kernel's stacks have unmapped guard pages below them (`mmu::init`):
-  an overflow faults with "KERNEL STACK OVERFLOW" instead of overwriting
-  statics. The trap stack is 256 KiB (the summary reports its peak), the
-  boot stack (setup, idle hooks before the first program) too. Don't
+- The kernel has one stack (`trap::TRAP_STACK`, 256 KiB; the summary
+  reports its peak): boot, setup, idle hooks and every trap run on it.
+  It has an unmapped guard page below it (`mmu::init`): an overflow
+  faults with "KERNEL STACK OVERFLOW" instead of overwriting statics. Don't
   build big structs on them (debug builds copy them several times);
   initialize in place instead (see `ProgramState::init`). Exceptions taken
   in the kernel run on a small emergency stack (they're always fatal).

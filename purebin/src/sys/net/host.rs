@@ -159,7 +159,8 @@ impl HostNet {
         let [a, b, c, d] = to.ip;
         s.connect(inner.iface.context(), (IpAddress::v4(a, b, c, d), to.port), port).map_err(|_| crate::Errno::EINVAL)?;
         let handle = inner.sockets.add(s);
-        let (program_end, host_end) = Stream::pair(Addr { ip: GUEST_IP, port }, to);
+        let (mut program_end, host_end) = Stream::pair(Addr { ip: GUEST_IP, port }, to);
+        program_end.host = true;
         inner.conns.push(Conn { handle, port, bridge: Some(host_end) });
         inner.outbound += 1;
         Ok(program_end)
@@ -252,7 +253,8 @@ impl Subsystem for HostNet {
                     };
                     match self.net.port(c.port).filter(|p| p.listening.get()) {
                         Some(listener) => {
-                            let (host_end, program_end) = Stream::pair(peer, Addr { ip: GUEST_IP, port: c.port });
+                            let (host_end, mut program_end) = Stream::pair(peer, Addr { ip: GUEST_IP, port: c.port });
+                            program_end.host = true;
                             listener.queue.borrow_mut().push_back((program_end, peer));
                             crate::thread::wake(listener.key(), usize::MAX);
                             crate::thread::wake(crate::sys::fd::ready_key(), usize::MAX);
@@ -325,10 +327,9 @@ impl Subsystem for HostNet {
     }
 
     fn keeps_alive(&self) -> bool {
-        // Connections may come to forwarded ports; a program may wait on
-        // an open connection (only the host's packets wake it).
-        let inner = self.inner.borrow();
-        !inner.ports.is_empty() || inner.conns.iter().any(|c| c.bridge.is_some())
+        // Connections may come to forwarded ports. (A program waiting on
+        // an open connection says so itself: `Ctx::block_for_host`.)
+        !self.inner.borrow().ports.is_empty()
     }
 
     fn summary(&self) {

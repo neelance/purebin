@@ -158,7 +158,15 @@ impl Ctx<'_> {
     /// Err(Errno::ETIMEDOUT) // what the program sees if the deadline passes first
     /// ```
     pub fn block(&mut self, key: u64, deadline: Option<u64>, on_wake: crate::thread::OnWake) {
-        crate::thread::block(key, deadline, on_wake, self.nr, self.frame.x[0]);
+        crate::thread::block(key, deadline, on_wake, false, self.nr, self.frame.x[0]);
+    }
+
+    /// Like [`block`](Self::block), for a wait only the host can end (data
+    /// from a device, e.g. a connection to the host): while a thread waits
+    /// like this, the kernel keeps polling devices instead of reporting a
+    /// deadlock.
+    pub fn block_for_host(&mut self, key: u64, deadline: Option<u64>, on_wake: crate::thread::OnWake) {
+        crate::thread::block(key, deadline, on_wake, true, self.nr, self.frame.x[0]);
     }
 
     /// Lets other runnable threads run before the caller continues.

@@ -511,7 +511,8 @@ impl StartSignal for Download {
 
 impl Subsystem for Download {
     fn keeps_alive(&self) -> bool {
-        self.phase.get() == Phase::WaitNet // the network's answers come by polling
+        // The names of the fetcher's hosts come from the network (DNS).
+        self.phase.get() == Phase::WaitNet
     }
 
     fn idle(&self) -> bool {

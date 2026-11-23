@@ -11,9 +11,12 @@
 //! Switches happen only at syscalls, never by timer: a thread runs until it
 //! blocks ([`Ctx::block`](crate::Ctx::block)), yields
 //! ([`Ctx::yield_now`](crate::Ctx::yield_now)) or exits. When every thread
-//! is blocked, the CPU waits for the earliest deadline; with no deadline at
-//! all, the kernel reports a deadlock and exits with [`EXIT_DEADLOCK`]
-//! (unless a subsystem keeps it alive: see [`Subsystem::idle`](crate::Subsystem::idle)).
+//! is blocked, the CPU waits for the earliest deadline. With no deadline,
+//! no thread waiting for the host ([`Ctx::block_for_host`](crate::Ctx::block_for_host))
+//! and no subsystem expecting work from outside
+//! ([`Subsystem::keeps_alive`](crate::Subsystem::keeps_alive)), the kernel
+//! exits if no thread is left, else reports a deadlock and exits with
+//! [`EXIT_DEADLOCK`] (`pick`, the one place this is decided).
 //!
 //! Shortcut: no preemption. A thread that spins in user space waiting for
 //! another thread, without making a syscall, hangs the program. Runtimes
@@ -59,6 +62,10 @@ pub struct Wait {
     /// after which the thread wakes anyway; `None` = no timeout.
     pub deadline: Option<u64>,
     pub on_wake: OnWake,
+    /// Only the host can end the wait (a packet from a device), not another
+    /// thread: the kernel keeps polling for it instead of reporting a
+    /// deadlock.
+    pub host: bool,
     /// Syscall number and original x0, for restarting and for reports.
     nr: usize,
     x0: u64,
@@ -232,13 +239,13 @@ pub fn set_clear_child_tid(addr: u64) {
 
 /// Blocks the running thread once the current syscall handler returns.
 /// Called through [`Ctx::block`](crate::Ctx::block).
-pub(crate) fn block(key: u64, deadline: Option<u64>, on_wake: OnWake, nr: usize, x0: u64) {
+pub(crate) fn block(key: u64, deadline: Option<u64>, on_wake: OnWake, host: bool, nr: usize, x0: u64) {
     let t = threads();
     t.seq += 1;
     let cur = t.current;
     let deadline = t.slots[cur].restart_deadline.take().unwrap_or(deadline);
     t.slots[cur].state = State::Blocked;
-    t.slots[cur].wait = Some(Wait { key, deadline, on_wake, nr, x0, seq: t.seq });
+    t.slots[cur].wait = Some(Wait { key, deadline, on_wake, host, nr, x0, seq: t.seq });
     t.reschedule = true;
 }
 
@@ -459,15 +466,17 @@ fn pick(cur: usize) -> usize {
         if earliest.is_none_or(|d| d > now + IDLE_SOON_NS) && crate::kernel::idle() {
             continue;
         }
+        // The one place the kernel decides to go on, exit or report a
+        // deadlock. It goes on while a thread waits for the host or a
+        // subsystem expects work from outside.
+        let host_waits = t.slots.iter().any(|s| s.state == State::Blocked && s.wait.is_some_and(|w| w.host));
+        let live = host_waits || crate::kernel::kept_alive();
         let poll = now + crate::kernel::IDLE_POLL_NS;
-        let until = match (earliest, crate::kernel::kept_alive()) {
+        let until = match (earliest, live) {
             (Some(d), false) => d,
             (Some(d), true) => d.min(poll),
             (None, true) => poll,
-            (None, false) => {
-                crate::kernel::exit_if_done();
-                deadlock()
-            }
+            (None, false) => finish(),
         };
         // Nothing but devices can change anything before then (no interrupts).
         while crate::sys::time::uptime_ns() < until {
@@ -477,6 +486,21 @@ fn pick(cur: usize) -> usize {
             core::hint::spin_loop();
         }
     }
+}
+
+/// Nothing can happen any more: with no thread left, every program has
+/// exited (or waits for a start that can't come); the kernel exits with
+/// the last program's status. Otherwise threads are blocked for good.
+fn finish() -> ! {
+    let t = threads();
+    if t.slots.iter().all(|s| s.state == State::Free) {
+        if let Some(status) = crate::kernel::final_status() {
+            crate::exit(status);
+        }
+        klog!("DEADLOCK: no thread is left, and nothing can start {}", crate::kernel::Waiting);
+        crate::exit(EXIT_DEADLOCK)
+    }
+    deadlock()
 }
 
 fn deadlock() -> ! {

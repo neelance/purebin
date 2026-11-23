@@ -123,7 +123,8 @@ Reference paths are relative to the upstream repositories:
 
 ## Kernel robustness
 
-- **A guard page below the kernel stack.** The kernel stack is 64 KiB
+- **A guard page below the kernel stack.** (Done: the one kernel stack
+  is 256 KiB with a guard page.) The kernel stack was 64 KiB
   (`linker.ld`) with nothing below it but kernel data: an overflow
   silently overwrote the frame allocator's counter, so page tables were
   handed out again (found when a ~30 KB struct was built on the stack;

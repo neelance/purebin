@@ -92,6 +92,11 @@ pub trait OpenFile: core::any::Any {
     fn readiness(&self) -> Option<u32> {
         None
     }
+    /// True if only the host can change its [`readiness`](Self::readiness)
+    /// (a connection to the host): `epoll_pwait` then waits for the host.
+    fn readied_by_host(&self) -> bool {
+        false
+    }
     /// The path it was opened by, for reports (e.g. code mapped from it).
     fn path(&self) -> Option<Vec<u8>> {
         None

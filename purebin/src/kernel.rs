@@ -470,11 +470,24 @@ impl core::fmt::Display for Label {
     }
 }
 
+/// The name of the program that ran last, for reports about the kernel
+/// itself (`none` before any program was added).
+pub(crate) struct LastProgram;
+
+impl core::fmt::Display for LastProgram {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        match try_current_program() {
+            Some(p) => f.write_str(p.name()),
+            None => f.write_str("none"),
+        }
+    }
+}
+
 /// The calling program ends with `status` (`exit_group`, or its last thread
-/// exited): its threads are gone, subsystems let go of what it held (its
-/// descriptors close, so a pipe it wrote to reaches end of file), and once
-/// every program has exited, the kernel exits with the last program's
-/// status. Returns if other programs still run.
+/// exited): its threads are gone, and subsystems let go of what it held (its
+/// descriptors close, so a pipe it wrote to reaches end of file). Whether
+/// the kernel then exits is decided by the scheduler, when no thread can
+/// run (`thread::pick`): with the last program's status.
 pub(crate) fn end_current_program(status: u32) {
     let p = current_program();
     crate::klog!("{}program exited with code {status}", Label);
@@ -484,19 +497,25 @@ pub(crate) fn end_current_program(status: u32) {
     for s in subsystems() {
         s.program_exited(p);
     }
-    exit_if_done();
 }
 
-/// Exits the kernel with the last program's status if every program has
-/// exited or waits (and never will start), and no subsystem keeps it up.
-/// Checked when a program exits, and again when no thread can run (a
-/// subsystem may have kept the kernel up just then, e.g. a connection
-/// still closing).
-pub(crate) fn exit_if_done() {
-    if programs().all(|p| p.exit_status().is_some() || p.is_waiting()) && !kept_alive() {
-        if let Some(status) = programs().last().unwrap().exit_status() {
-            crate::exit(status);
+/// The kernel's exit status once nothing can run any more: the last
+/// program's, if it ran (`None`: it never started).
+pub(crate) fn final_status() -> Option<u32> {
+    programs().last().and_then(|p| p.exit_status())
+}
+
+/// The names of the programs still waiting to start, for reports.
+pub(crate) struct Waiting;
+
+impl core::fmt::Display for Waiting {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        let mut first = true;
+        for p in programs().filter(|p| p.is_waiting()) {
+            write!(f, "{}{}", if first { "" } else { ", " }, p.name())?;
+            first = false;
         }
+        Ok(())
     }
 }
 
@@ -587,9 +606,12 @@ pub trait Subsystem {
     fn idle(&self) -> bool {
         false
     }
-    /// True if the kernel should keep running when every program has
-    /// exited (or every thread is blocked for good), because
-    /// [`idle`](Self::idle) may start one again.
+    /// True if work may still come from outside the kernel while nothing
+    /// runs (a connection to a forwarded port, a change in a watched host
+    /// directory, an answer the subsystem waits for), so the kernel keeps
+    /// polling devices and asking [`idle`](Self::idle) instead of exiting
+    /// or reporting a deadlock. A thread waiting for the host says so
+    /// itself ([`Ctx::block_for_host`](crate::Ctx::block_for_host)).
     fn keeps_alive(&self) -> bool {
         false
     }

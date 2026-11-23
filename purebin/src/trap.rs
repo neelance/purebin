@@ -39,12 +39,19 @@ __purebin_vectors:
 .balign 0x80
 .if \kind >= 4 && \kind < 8
     // Taken in the kernel (always fatal): onto the emergency stack, in case
-    // this is a stack overflow into the guard page.
+    // this is a stack overflow into the guard page. The kernel's sp is kept
+    // for the report; x0 and x1 go through two thread registers
+    // (TPIDRRO_EL0 is the program's, but this never returns to it).
     msr     tpidr_el1, x0
+    msr     tpidrro_el0, x1
+    mov     x0, sp
+    adrp    x1, __purebin_fault_sp
+    str     x0, [x1, :lo12:__purebin_fault_sp]
     adrp    x0, __purebin_emergency_stack + 0x4000
     add     x0, x0, :lo12:__purebin_emergency_stack + 0x4000
     mov     sp, x0
     mrs     x0, tpidr_el1
+    mrs     x1, tpidrro_el0
 .endif
     sub     sp, sp, #272
     stp     x0, x1, [sp, #0]
@@ -122,16 +129,19 @@ __purebin_restore:
     trap_fp = sym crate::simd::__purebin_trap_fp,
 );
 
-/// The kernel stack while programs run (every trap from a program starts
-/// here), with a guard page below it that `mmu::init` leaves unmapped: an
-/// overflow faults instead of silently overwriting the kernel's statics.
+/// The kernel's stack: boot and setup run on it, idle hooks, and every trap
+/// from a program starts here. A guard page below it, which `mmu::init`
+/// leaves unmapped: an overflow faults instead of silently overwriting the
+/// kernel's statics.
 #[repr(C, align(4096))]
-struct TrapStack {
+pub(crate) struct TrapStack {
     guard: [u8; 4096],
     stack: [u8; STACK_SIZE],
 }
 const STACK_SIZE: usize = 256 << 10;
-static mut TRAP_STACK: TrapStack = TrapStack { guard: [0; 4096], stack: [0; STACK_SIZE] };
+pub(crate) static mut TRAP_STACK: TrapStack = TrapStack { guard: [0; 4096], stack: [0; STACK_SIZE] };
+/// Where boot starts on it: below the frame [`enter_user`] writes at the top.
+pub(crate) const BOOT_SP_OFFSET: usize = core::mem::size_of::<TrapStack>() - FRAME_SIZE;
 
 /// Where exceptions taken in the kernel itself run (always fatal): not the
 /// stack that may have just overflowed.
@@ -139,6 +149,9 @@ static mut TRAP_STACK: TrapStack = TrapStack { guard: [0; 4096], stack: [0; STAC
 struct EmergencyStack([u8; 16 << 10]);
 #[unsafe(no_mangle)]
 static mut __purebin_emergency_stack: EmergencyStack = EmergencyStack([0; 16 << 10]);
+/// The kernel's sp when it took an exception itself (set by the vectors).
+#[unsafe(no_mangle)]
+static mut __purebin_fault_sp: u64 = 0;
 
 /// What fills the unused part of the trap stack (see [`stack_peak`]).
 const PAINT: u64 = 0x5a5a_a5a5_5a5a_a5a5;
@@ -166,9 +179,13 @@ pub fn init() {
     unsafe extern "C" {
         static __purebin_vectors: u8;
     }
-    // Paint the trap stack, so the summary can tell how much was used.
+    // Paint the stack, so the summary can tell how much was used: below
+    // what boot uses now (this runs on it), leaving 1 KiB for this call.
     let base = (&raw mut TRAP_STACK) as usize + 4096;
-    for w in unsafe { core::slice::from_raw_parts_mut(base as *mut u64, STACK_SIZE / 8) } {
+    let sp: usize;
+    unsafe { asm!("mov {}, sp", out(reg) sp, options(nomem, nostack)) };
+    let words = (sp - 1024 - base) / 8;
+    for w in unsafe { core::slice::from_raw_parts_mut(base as *mut u64, words) } {
         *w = PAINT;
     }
     unsafe { asm!("msr vbar_el1, {}", "isb", in(reg) &raw const __purebin_vectors, options(nostack)) };
@@ -213,7 +230,10 @@ extern "C" fn __purebin_trap(kind: u64, frame: &mut TrapFrame) {
             exit(code)
         }
         4 => {
-            report_fault("KERNEL FAULT", esr, far, frame);
+            // The frame's sp is the program's (SP_EL0): report the kernel's.
+            let mut f = *frame;
+            f.sp = unsafe { (&raw const __purebin_fault_sp).read_volatile() };
+            report_fault("KERNEL FAULT", esr, far, &f);
             exit(crate::KERNEL_PANIC_EXIT_CODE)
         }
         _ => {
@@ -239,7 +259,15 @@ fn is_permission_fault(esr: u64) -> bool {
 fn report_fault(what: &str, esr: u64, far: u64, f: &TrapFrame) -> u32 {
     let ec = (esr >> 26) & 0x3f;
     let iss = esr & 0x1ff_ffff;
-    klog!("{}{what}: {}", crate::kernel::Label, Esr(esr));
+    // A program's fault is the current program's; the kernel's isn't (it
+    // may be in an idle hook or the exit path): name the last one that ran.
+    let in_kernel = what == "KERNEL FAULT";
+    if in_kernel {
+        klog!("{what}: {}", Esr(esr));
+        klog!("  (last program to run: {})", crate::kernel::LastProgram);
+    } else {
+        klog!("{}{what}: {}", crate::kernel::Label, Esr(esr));
+    }
     let is_abort = matches!(ec, 0x20 | 0x21 | 0x24 | 0x25);
     if is_abort {
         klog!("  fault address {far:#x}");
@@ -247,7 +275,8 @@ fn report_fault(what: &str, esr: u64, far: u64, f: &TrapFrame) -> u32 {
             klog!("  KERNEL STACK OVERFLOW: that's a guard page below a kernel stack");
         }
     }
-    klog!("  pc {}  sp {:#x}  lr(x30) {}", Addr(f.pc), f.sp, Addr(f.x[30]));
+    let sp = if in_kernel { "kernel sp" } else { "sp" };
+    klog!("  pc {}  {sp} {:#x}  lr(x30) {}", Addr(f.pc), f.sp, Addr(f.x[30]));
     for row in 0..8 {
         let r = row * 4;
         let regs = &f.x[r..(r + 4).min(31)];

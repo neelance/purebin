@@ -1,5 +1,6 @@
-//! Maps program addresses in kernel reports (`pc 0x...`) to function names,
-//! using the Linux binary's ELF symbol table (and shared libraries').
+//! Maps addresses in kernel reports (`pc 0x...`) to function names: the
+//! kernel's own (from the kernel image), and the program's, using the Linux
+//! binary's ELF symbol table (and shared libraries').
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -19,7 +20,10 @@ struct Table {
 }
 
 pub struct Symbols {
-    program: Table,
+    /// The kernel image's functions (a fault in the kernel).
+    kernel: Option<Table>,
+    /// The program's (`None`: no binary in `bin/`, e.g. a downloaded one).
+    program: Option<Table>,
     /// `programs/<name>/`, searched for shared libraries by file name.
     dir: PathBuf,
     /// Shared libraries' tables, by file name (`None`: not found).
@@ -27,24 +31,29 @@ pub struct Symbols {
 }
 
 impl Symbols {
-    /// Symbols of the binary in `programs/<name>/bin/` (the first file there).
-    /// Addresses the kernel reports as `(libc.so.6+0x1234)` are looked up in
-    /// the file of that name anywhere under `programs/<name>/`.
-    pub fn for_program(program_dir: &Path) -> Option<Symbols> {
-        let mut files: Vec<_> = std::fs::read_dir(program_dir.join("bin"))
-            .ok()?
-            .filter_map(|e| e.ok())
-            .filter(|e| std::fs::metadata(e.path()).is_ok_and(|m| m.is_file())) // links too
-            .collect();
-        files.sort_by_key(|e| e.file_name());
-        let elf = std::fs::read(files.first()?.path()).ok()?;
-        let bias = if elf.get(16..18) == Some(&[3, 0]) { PIE_BASE } else { 0 };
-        Some(Symbols { program: Table::parse(&elf, bias)?, dir: program_dir.to_path_buf(), libs: RefCell::new(HashMap::new()) })
+    /// Symbols of `kernel` and of the binary in `programs/<name>/bin/` (the
+    /// first file there). Addresses the kernel reports as `(libc.so.6+0x1234)`
+    /// are looked up in the file of that name anywhere under `programs/<name>/`.
+    pub fn new(kernel: &Path, program_dir: &Path) -> Symbols {
+        let kernel = std::fs::read(kernel).ok().and_then(|elf| Table::parse(&elf, 0));
+        let program = (|| {
+            let mut files: Vec<_> = std::fs::read_dir(program_dir.join("bin"))
+                .ok()?
+                .filter_map(|e| e.ok())
+                .filter(|e| std::fs::metadata(e.path()).is_ok_and(|m| m.is_file())) // links too
+                .collect();
+            files.sort_by_key(|e| e.file_name());
+            let elf = std::fs::read(files.first()?.path()).ok()?;
+            let bias = if elf.get(16..18) == Some(&[3, 0]) { PIE_BASE } else { 0 };
+            Table::parse(&elf, bias)
+        })();
+        Symbols { kernel, program, dir: program_dir.to_path_buf(), libs: RefCell::new(HashMap::new()) }
     }
 
-    /// `name+0xoff` for an address inside a known function of the program.
+    /// `name+0xoff` for an address inside a known function of the kernel
+    /// or the program (their address ranges don't overlap).
     pub fn lookup(&self, addr: u64) -> Option<String> {
-        self.program.lookup(addr)
+        [&self.kernel, &self.program].into_iter().flatten().find_map(|t| t.lookup(addr))
     }
 
     /// `name+0xoff` for offset `off` in the shared library `file`.

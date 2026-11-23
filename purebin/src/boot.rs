@@ -12,8 +12,12 @@ _start:
     and     x1, x1, #0xff
     cbnz    x1, 9f
 
-    // Set up the stack.
-    ldr     x1, =__stack_top
+    // The kernel's one stack (trap.rs), below the frame `enter_user`
+    // writes at its top. Zeroing .bss below doesn't touch it.
+    adrp    x1, {stack}
+    add     x1, x1, :lo12:{stack}
+    ldr     x2, ={top}
+    add     x1, x1, x2
     mov     sp, x1
 
     // Zero .bss.
@@ -34,7 +38,9 @@ _start:
 
 9:  wfe
     b       9b
-"#
+"#,
+    stack = sym crate::trap::TRAP_STACK,
+    top = const crate::trap::BOOT_SP_OFFSET,
 );
 
 unsafe extern "Rust" {

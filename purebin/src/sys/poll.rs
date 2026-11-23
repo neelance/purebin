@@ -164,7 +164,11 @@ pub mod handlers {
                 return Ok(n as u64);
             }
             let deadline = (timeout_ms > 0).then(|| uptime_ns() + timeout_ms as u64 * 1_000_000);
-            ctx.block(ready_key(), deadline, OnWake::Restart);
+            if list.iter().any(|i| this.fds.get(i.fd).is_ok_and(|f| f.readied_by_host())) {
+                ctx.block_for_host(ready_key(), deadline, OnWake::Restart);
+            } else {
+                ctx.block(ready_key(), deadline, OnWake::Restart);
+            }
             Ok(0)
         }
     }

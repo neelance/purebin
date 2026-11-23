@@ -390,6 +390,8 @@ impl Subsystem for Cached {
     }
 
     fn keeps_alive(&self) -> bool {
+        // What the program read may change from outside (a host directory,
+        // the harness): it then runs again. The kernel watches until stopped.
         true
     }
 

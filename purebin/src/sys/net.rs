@@ -415,13 +415,16 @@ struct Stream {
     send: Rc<Chan>,
     local: Addr,
     peer: Addr,
+    /// The other end is bridged to the host (`net/host.rs`): only the
+    /// host's packets end a wait on this one.
+    host: bool,
 }
 
 impl Stream {
     /// A connection between `a` and `b`: (a's end, b's end).
     fn pair(a: Addr, b: Addr) -> (Stream, Stream) {
         let (ab, ba) = (Chan::new(), Chan::new());
-        (Stream { recv: ba.clone(), send: ab.clone(), local: a, peer: b }, Stream { recv: ab, send: ba, local: b, peer: a })
+        (Stream { recv: ba.clone(), send: ab.clone(), local: a, peer: b, host: false }, Stream { recv: ab, send: ba, local: b, peer: a, host: false })
     }
 
     fn shutdown_read(&self) {
@@ -432,6 +435,11 @@ impl Stream {
     fn shutdown_write(&self) {
         self.send.writing.set(false);
         self.send.changed();
+    }
+
+    /// Blocks until `key` (one of its channels) changes.
+    fn block(&self, ctx: &mut Ctx, key: u64) {
+        if self.host { ctx.block_for_host(key, None, OnWake::Restart) } else { ctx.block(key, None, OnWake::Restart) }
     }
 
     fn recv(&self, ctx: &mut Ctx, out: &mut [u8], nonblock: bool) -> Result<usize, Errno> {
@@ -445,7 +453,7 @@ impl Stream {
                 return Err(Errno::EAGAIN);
             }
             drop(buf);
-            ctx.block(c.key(), None, OnWake::Restart);
+            self.block(ctx, c.key());
             return Ok(0);
         }
         let n = out.len().min(buf.len());
@@ -469,7 +477,7 @@ impl Stream {
                 return Err(Errno::EAGAIN);
             }
             drop(buf);
-            ctx.block(c.key(), None, OnWake::Restart);
+            self.block(ctx, c.key());
             return Ok(0);
         }
         let n = data.len().min(room);
@@ -556,6 +564,10 @@ impl OpenFile for Socket {
 
     fn set_status_flags(&self, flags: u32) {
         self.nonblock.set(flags & O_NONBLOCK != 0);
+    }
+
+    fn readied_by_host(&self) -> bool {
+        matches!(&*self.state.borrow(), State::Connected(s, _) if s.host)
     }
 
     fn readiness(&self) -> Option<u32> {

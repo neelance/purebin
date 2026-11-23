@@ -272,8 +272,8 @@ fn run(name: &str, release: bool, trace: bool, only: Option<Vec<String>>) -> Exi
         Ok(None) => {}
         Err(e) => eprintln!("[xtask] {e}"),
     }
-    let symbols = symbols::Symbols::for_program(&root().join("programs").join(name));
-    // Forward the kernel log, adding function names to program addresses.
+    let symbols = symbols::Symbols::new(&kernel, &root().join("programs").join(name));
+    // Forward the kernel log, adding function names to addresses.
     let boot = boot(&kernel, false, None, |text| {
         // `trace --only=...`: drop trace lines of other syscalls.
         if let (Some(only), Some(call)) = (&only, traced_syscall(&text))
@@ -281,10 +281,7 @@ fn run(name: &str, release: bool, trace: bool, only: Option<Vec<String>>) -> Exi
         {
             return;
         }
-        match &symbols {
-            Some(s) => eprintln!("{}", s.annotate(&text)),
-            None => eprintln!("{text}"),
-        }
+        eprintln!("{}", symbols.annotate(&text));
     });
     let boot = match boot {
         Ok(b) => b,
@@ -591,11 +588,11 @@ fn test_one(name: &str, release: bool) -> Result<(), String> {
     };
 
     let kernel = build(name, release, false)?;
-    let symbols = symbols::Symbols::for_program(&dir);
+    let symbols = symbols::Symbols::new(&kernel, &dir);
     let mut stderr = String::new();
     let timeout = if outbound_hosts(&kernel)?.is_empty() { TEST_TIMEOUT } else { TEST_TIMEOUT_ONLINE };
     let boot = boot(&kernel, true, Some(timeout), |text| {
-        stderr += &symbols.as_ref().map_or(text.clone(), |s| s.annotate(&text));
+        stderr += &symbols.annotate(&text);
         stderr += "\n";
     })?;
     // The UART adds \r before \n for terminals; compare without it.
