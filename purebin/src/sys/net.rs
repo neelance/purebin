@@ -54,9 +54,9 @@ use core::cell::{Cell, OnceCell, RefCell};
 
 use crate::args::{FdNum, UserPtr};
 use crate::handler;
-use crate::sys::fd::{EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, OpenFile, Stat, ready_key};
+use crate::sys::fd::{EPOLLHUP, EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, O_RDWR, Open, OpenFile, Stat, wait_ready};
+use crate::sys::pipe::Chan;
 use crate::syscall::{Ctx, Errno, HandlerFn};
-use crate::thread::OnWake;
 
 /// Bytes a connection buffers per direction before writers block.
 pub const CAPACITY: usize = 256 << 10;
@@ -67,7 +67,6 @@ const SOCK_NONBLOCK: u32 = O_NONBLOCK;
 const SOCK_CLOEXEC: u32 = O_CLOEXEC;
 const S_IFSOCK: u32 = 0o140000;
 const EPOLLRDHUP: u32 = 0x2000;
-const EPOLLHUP: u32 = 0x10;
 const MSG_DONTWAIT: u32 = 0x40;
 const MSG_NOSIGNAL: u32 = 0x4000;
 const SOL_SOCKET: u32 = 1;
@@ -76,7 +75,6 @@ const SO_ERROR: u32 = 4;
 const SO_ACCEPTCONN: u32 = 30;
 const IPPROTO_TCP: u32 = 6;
 
-const EPIPE: Errno = Errno(32);
 const ENOTSOCK: Errno = Errno(88);
 const ENOPROTOOPT: Errno = Errno(92);
 const EPROTONOSUPPORT: Errno = Errno(93);
@@ -338,20 +336,11 @@ impl KernelConn {
     /// Queues as much of `data` as fits; returns how much. A peer that
     /// stopped reading takes everything (it's dropped).
     pub(crate) fn write(&self, data: &[u8]) -> usize {
-        let c = &self.stream.send;
-        if !c.reading.get() {
-            return data.len();
+        match self.stream.send.send(data) {
+            Ok(n) => n,
+            Err(Errno::EAGAIN) => 0,
+            Err(_) => data.len(), // EPIPE
         }
-        let n = {
-            let mut buf = c.buf.borrow_mut();
-            let n = (CAPACITY - buf.len()).min(data.len());
-            buf.extend(&data[..n]);
-            n
-        };
-        if n > 0 {
-            c.changed();
-        }
-        n
     }
 
     /// Ends what we send: the peer reads end of file after the rest.
@@ -370,42 +359,12 @@ struct Port {
     queue: RefCell<VecDeque<(Stream, Addr)>>,
 }
 
-impl Port {
-    fn key(&self) -> u64 {
-        self as *const Port as u64
-    }
-}
-
 impl Drop for Port {
     fn drop(&mut self) {
         let mut ports = self.net.ports.borrow_mut();
         if ports.get(&self.addr.port).is_some_and(|w| w.strong_count() == 0) {
             ports.remove(&self.addr.port);
         }
-    }
-}
-
-/// One direction of a connection.
-struct Chan {
-    buf: RefCell<VecDeque<u8>>,
-    /// The writing end may still write (not closed, not shut down).
-    writing: Cell<bool>,
-    /// The reading end may still read.
-    reading: Cell<bool>,
-}
-
-impl Chan {
-    fn new() -> Rc<Chan> {
-        Rc::new(Chan { buf: RefCell::new(VecDeque::new()), writing: Cell::new(true), reading: Cell::new(true) })
-    }
-
-    fn key(&self) -> u64 {
-        self as *const Chan as u64
-    }
-
-    fn changed(&self) {
-        crate::thread::wake(self.key(), usize::MAX);
-        crate::thread::wake(ready_key(), usize::MAX);
     }
 }
 
@@ -423,7 +382,7 @@ struct Stream {
 impl Stream {
     /// A connection between `a` and `b`: (a's end, b's end).
     fn pair(a: Addr, b: Addr) -> (Stream, Stream) {
-        let (ab, ba) = (Chan::new(), Chan::new());
+        let (ab, ba) = (Chan::new(CAPACITY), Chan::new(CAPACITY));
         (Stream { recv: ba.clone(), send: ab.clone(), local: a, peer: b, host: false }, Stream { recv: ab, send: ba, local: b, peer: a, host: false })
     }
 
@@ -437,56 +396,8 @@ impl Stream {
         self.send.changed();
     }
 
-    /// Blocks until `key` (one of its channels) changes.
-    fn block(&self, ctx: &mut Ctx, key: u64) {
-        if self.host { ctx.block_for_host(key, None, OnWake::Restart) } else { ctx.block(key, None, OnWake::Restart) }
-    }
-
-    fn recv(&self, ctx: &mut Ctx, out: &mut [u8], nonblock: bool) -> Result<usize, Errno> {
-        let c = &self.recv;
-        let mut buf = c.buf.borrow_mut();
-        if buf.is_empty() {
-            if !c.writing.get() || !c.reading.get() || out.is_empty() {
-                return Ok(0); // end of file
-            }
-            if nonblock {
-                return Err(Errno::EAGAIN);
-            }
-            drop(buf);
-            self.block(ctx, c.key());
-            return Ok(0);
-        }
-        let n = out.len().min(buf.len());
-        for (o, b) in out.iter_mut().zip(buf.drain(..n)) {
-            *o = b;
-        }
-        drop(buf);
-        c.changed(); // room for the writer
-        Ok(n)
-    }
-
-    fn send(&self, ctx: &mut Ctx, data: &[u8], nonblock: bool) -> Result<usize, Errno> {
-        let c = &self.send;
-        if !c.writing.get() || !c.reading.get() {
-            return Err(EPIPE);
-        }
-        let mut buf = c.buf.borrow_mut();
-        let room = CAPACITY - buf.len();
-        if room == 0 && !data.is_empty() {
-            if nonblock {
-                return Err(Errno::EAGAIN);
-            }
-            drop(buf);
-            self.block(ctx, c.key());
-            return Ok(0);
-        }
-        let n = data.len().min(room);
-        buf.extend(&data[..n]);
-        drop(buf);
-        c.changed(); // data for the reader
-        Ok(n)
-    }
-
+    /// Readable (`EPOLLRDHUP` once the peer stopped writing), writable;
+    /// `EPOLLHUP` once both directions are closed.
     fn readiness(&self) -> u32 {
         let (r, s) = (&self.recv, &self.send);
         let eof = !r.writing.get();
@@ -494,14 +405,14 @@ impl Stream {
         if !r.buf.borrow().is_empty() || eof || !r.reading.get() {
             ready |= EPOLLIN;
         }
-        if eof {
-            ready |= EPOLLRDHUP;
-        }
-        if s.buf.borrow().len() < CAPACITY || !s.reading.get() {
+        if s.write_readiness() & EPOLLOUT != 0 || !s.reading.get() {
             ready |= EPOLLOUT;
         }
-        if eof && !s.writing.get() {
-            ready |= EPOLLHUP;
+        if eof {
+            ready |= EPOLLRDHUP;
+            if !s.writing.get() {
+                ready |= EPOLLHUP;
+            }
         }
         ready
     }
@@ -525,14 +436,20 @@ enum State {
 /// A socket: an open file in a descriptor table.
 struct Socket {
     state: RefCell<State>,
-    nonblock: Cell<bool>,
     /// Options set with `setsockopt`: (level, name) → value bytes.
     options: RefCell<BTreeMap<(u32, u32), Vec<u8>>>,
 }
 
 impl Socket {
-    fn new(state: State, nonblock: bool) -> Rc<Socket> {
-        Rc::new(Socket { state: RefCell::new(state), nonblock: Cell::new(nonblock), options: RefCell::default() })
+    /// A new socket's open file; `flags`: `SOCK_NONBLOCK`.
+    fn open(state: State, flags: u32) -> Rc<Open> {
+        let s = Rc::new(Socket { state: RefCell::new(state), options: RefCell::default() });
+        Open::new(s, O_RDWR | flags & SOCK_NONBLOCK)
+    }
+
+    /// True if only the host's packets can change it (bridged, `net/host.rs`).
+    fn host(&self) -> bool {
+        matches!(&*self.state.borrow(), State::Connected(s, _) if s.host)
     }
 
     fn with_stream<T>(&self, f: impl FnOnce(&Stream) -> Result<T, Errno>) -> Result<T, Errno> {
@@ -544,12 +461,12 @@ impl Socket {
 }
 
 impl OpenFile for Socket {
-    fn read(&self, ctx: &mut Ctx, buf: &mut [u8]) -> Result<usize, Errno> {
-        self.with_stream(|s| s.recv(ctx, buf, self.nonblock.get()))
+    fn read(&self, buf: &mut [u8], _off: usize) -> Result<usize, Errno> {
+        self.with_stream(|s| s.recv.recv(buf))
     }
 
-    fn write(&self, ctx: &mut Ctx, buf: &[u8]) -> Result<usize, Errno> {
-        self.with_stream(|s| s.send(ctx, buf, self.nonblock.get()))
+    fn write(&self, _ctx: &mut Ctx, buf: &[u8], _off: usize) -> Result<usize, Errno> {
+        self.with_stream(|s| s.send.send(buf))
     }
 
     fn stat(&self) -> Stat {
@@ -558,16 +475,8 @@ impl OpenFile for Socket {
         st
     }
 
-    fn status_flags(&self) -> u32 {
-        2 | if self.nonblock.get() { O_NONBLOCK } else { 0 } // O_RDWR
-    }
-
-    fn set_status_flags(&self, flags: u32) {
-        self.nonblock.set(flags & O_NONBLOCK != 0);
-    }
-
     fn readied_by_host(&self) -> bool {
-        matches!(&*self.state.borrow(), State::Connected(s, _) if s.host)
+        self.host()
     }
 
     fn readiness(&self) -> Option<u32> {
@@ -658,8 +567,14 @@ impl Sockets {
 
     /// The socket behind `fd`: `EBADF`, or `ENOTSOCK` for another file.
     fn sock(&self, fd: FdNum) -> Result<Rc<Socket>, Errno> {
-        let file = self.fds.get(fd.raw())?;
-        (file as Rc<dyn core::any::Any>).downcast::<Socket>().map_err(|_| ENOTSOCK)
+        Ok(self.sock_open(fd)?.1)
+    }
+
+    /// The socket behind `fd` and its open file (with `O_NONBLOCK`).
+    fn sock_open(&self, fd: FdNum) -> Result<(Rc<Open>, Rc<Socket>), Errno> {
+        let open = self.fds.get(fd.raw())?;
+        let s = (open.file.clone() as Rc<dyn core::any::Any>).downcast::<Socket>().map_err(|_| ENOTSOCK)?;
+        Ok((open, s))
     }
 }
 
@@ -696,8 +611,7 @@ pub mod handlers {
             if protocol != 0 && protocol != IPPROTO_TCP {
                 return Err(EPROTONOSUPPORT);
             }
-            let s = Socket::new(State::Fresh(None), typ & SOCK_NONBLOCK != 0);
-            this.fds.install(s, typ & SOCK_CLOEXEC != 0)
+            this.fds.install(Socket::open(State::Fresh(None), typ), typ & SOCK_CLOEXEC != 0)
         }
     }
 
@@ -742,20 +656,16 @@ pub mod handlers {
             if flags & !(SOCK_NONBLOCK | SOCK_CLOEXEC) != 0 {
                 return Err(Errno::EINVAL);
             }
-            let s = this.sock(fd)?;
+            let (open, s) = this.sock_open(fd)?;
             let state = s.state.borrow();
             let State::Listening(port) = &*state else { return Err(Errno::EINVAL) };
             let Some((stream, peer)) = port.queue.borrow_mut().pop_front() else {
-                if s.nonblock.get() {
-                    return Err(Errno::EAGAIN);
-                }
-                ctx.block(port.key(), None, OnWake::Restart);
-                return Ok(0);
+                drop(state);
+                return Ok(open.or_wait(ctx, Err(Errno::EAGAIN))? as u64);
             };
             drop(state);
             put_addr(ctx, peer, addr, len)?;
-            let conn = Socket::new(State::Connected(stream, None), flags & SOCK_NONBLOCK != 0);
-            this.fds.install(conn, flags & SOCK_CLOEXEC != 0)
+            this.fds.install(Socket::open(State::Connected(stream, None), flags), flags & SOCK_CLOEXEC != 0)
         }
     }
 
@@ -814,8 +724,7 @@ pub mod handlers {
             }
             let (mine, theirs) = Stream::pair(local, remote);
             listener.queue.borrow_mut().push_back((theirs, local));
-            crate::thread::wake(listener.key(), usize::MAX);
-            crate::thread::wake(ready_key(), usize::MAX);
+            crate::thread::wake(crate::sys::fd::ready_key(), usize::MAX);
             *state = State::Connected(mine, Some(bound));
             Ok(0)
         }
@@ -911,7 +820,7 @@ pub mod handlers {
         /// connected socket (`addr` must be null); flags `MSG_DONTWAIT`,
         /// `MSG_NOSIGNAL`; others UNSUPPORTED.
         pub fn sendto(this: &Sockets, ctx, fd: FdNum, buf: UserPtr<u8>, len: usize, flags: u32, addr: UserPtr<u8>, _addrlen: u32) -> SysResult {
-            let s = this.sock(fd)?;
+            let (open, s) = this.sock_open(fd)?;
             if flags & !(MSG_DONTWAIT | MSG_NOSIGNAL) != 0 {
                 return Err(ctx.unsupported(Errno::EINVAL, format_args!("sendto flags {flags:#x}")));
             }
@@ -919,8 +828,10 @@ pub mod handlers {
                 return Err(EISCONN);
             }
             let data = buf.bytes(ctx, len)?;
-            let nonblock = s.nonblock.get() || flags & MSG_DONTWAIT != 0;
-            s.with_stream(|st| st.send(ctx, data, nonblock)).map(|n| n as u64)
+            match s.with_stream(|st| st.send.send(data)) {
+                Err(Errno::EAGAIN) => Ok(wait_ready(ctx, open.nonblock() || flags & MSG_DONTWAIT != 0, s.host())? as u64),
+                r => Ok(r? as u64),
+            }
         }
     }
 
@@ -929,17 +840,17 @@ pub mod handlers {
         /// connected socket (`addr`, if given, gets the peer's address);
         /// flag `MSG_DONTWAIT`; others (`MSG_PEEK`, ...) UNSUPPORTED.
         pub fn recvfrom(this: &Sockets, ctx, fd: FdNum, buf: UserPtr<u8>, len: usize, flags: u32, addr: UserPtr<u8>, addrlen: UserPtr<u32>) -> SysResult {
-            let s = this.sock(fd)?;
+            let (open, s) = this.sock_open(fd)?;
             if flags & !MSG_DONTWAIT != 0 {
                 return Err(ctx.unsupported(Errno::EINVAL, format_args!("recvfrom flags {flags:#x}")));
             }
             let out = buf.bytes_mut(ctx, len)?;
-            let nonblock = s.nonblock.get() || flags & MSG_DONTWAIT != 0;
-            let n = s.with_stream(|st| st.recv(ctx, out, nonblock))?;
-            if !ctx.blocked() {
-                let peer = s.with_stream(|st| Ok(st.peer))?;
-                put_addr(ctx, peer, addr, addrlen)?;
-            }
+            let n = match s.with_stream(|st| st.recv.recv(out)) {
+                Err(Errno::EAGAIN) => return Ok(wait_ready(ctx, open.nonblock() || flags & MSG_DONTWAIT != 0, s.host())? as u64),
+                r => r?,
+            };
+            let peer = s.with_stream(|st| Ok(st.peer))?;
+            put_addr(ctx, peer, addr, addrlen)?;
             Ok(n as u64)
         }
     }

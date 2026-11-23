@@ -48,7 +48,7 @@ use core::cell::RefCell;
 
 use crate::args::{FdNum, UserPtr};
 use crate::handler;
-use crate::sys::fd::{Fds, O_ACCMODE, O_APPEND, O_CLOEXEC, OpenFile, S_IFDIR, S_IFLNK, Stat};
+use crate::sys::fd::{Fds, O_ACCMODE, O_CLOEXEC, Open, OpenFile, S_IFDIR, S_IFLNK, Stat};
 use crate::syscall::{Ctx, Errno, HandlerFn};
 
 const AT_EMPTY_PATH: u32 = 0x1000;
@@ -65,12 +65,10 @@ const EXDEV: Errno = Errno(18);
 pub struct Access {
     pub read: bool,
     pub write: bool,
-    /// Every write goes to the end of the file (`O_APPEND`).
-    pub append: bool,
 }
 
 impl Access {
-    pub const READ: Access = Access { read: true, write: false, append: false };
+    pub const READ: Access = Access { read: true, write: false };
 }
 
 /// A file system that can be mounted in [`Files`]. Paths are normalized and
@@ -154,6 +152,26 @@ pub fn put_dirent(out: &mut [u8], at: usize, ino: u64, next: u64, dtype: u8, nam
     rec[18] = dtype;
     rec[19..19 + name.len()].copy_from_slice(name);
     Some(at + reclen)
+}
+
+/// One `getdents64` call: records for the entries from position `pos` of a
+/// listing, as many as fit in `out`. `entry(pos)` is the entry at a
+/// position (inode, `DT_*` type, name, next position), `None` past the
+/// end. Returns the bytes filled and the position after them; `EINVAL` if
+/// not even one record fits.
+pub fn put_dirents<'a>(out: &mut [u8], mut pos: usize, entry: impl Fn(usize) -> Option<(u64, u8, &'a [u8], usize)>) -> Result<(usize, usize), Errno> {
+    let mut n = 0;
+    while let Some((ino, dtype, name, next)) = entry(pos) {
+        let Some(end) = put_dirent(out, n, ino, next as u64, dtype, name) else {
+            if n == 0 {
+                return Err(Errno::EINVAL); // buffer too small for the next record
+            }
+            break;
+        };
+        n = end;
+        pos = next;
+    }
+    Ok((n, pos))
 }
 
 /// A new `st_dev` for a file system instance.
@@ -620,8 +638,8 @@ pub mod handlers {
             let p = path_arg(ctx, dirfd, path)?;
             let access = match flags & O_ACCMODE {
                 0 => Access::READ,
-                1 => Access { read: false, write: true, append: flags & O_APPEND != 0 },
-                2 => Access { read: true, write: true, append: flags & O_APPEND != 0 },
+                1 => Access { read: false, write: true },
+                2 => Access { read: true, write: true },
                 _ => return Err(Errno::EINVAL),
             };
             let excl = flags & (O_CREAT | O_EXCL) == O_CREAT | O_EXCL;
@@ -660,7 +678,7 @@ pub mod handlers {
             if let Some(r) = this.reads(fs) {
                 r.opened(w.rel.as_bytes(), node, &file);
             }
-            this.fds.install(file, flags & O_CLOEXEC != 0)
+            this.fds.install(Open::new(file, flags), flags & O_CLOEXEC != 0)
         }
     }
 
@@ -670,7 +688,7 @@ pub mod handlers {
         /// `AT_EMPTY_PATH` the descriptor `dirfd` itself.
         pub fn newfstatat(this: &Files, ctx, dirfd: FdNum, path: UserPtr<u8>, buf: UserPtr<Stat>, flags: u32) -> SysResult {
             let st = if flags & AT_EMPTY_PATH != 0 && path.cstr(ctx, PATH_MAX)?.is_empty() {
-                this.fds.get(dirfd.raw())?.stat()
+                this.fds.get(dirfd.raw())?.file.stat()
             } else {
                 let (fs, node, rel) = this.lookup_rel(path_arg(ctx, dirfd, path)?, flags & AT_SYMLINK_NOFOLLOW == 0)?;
                 let st = fs.stat(node);
@@ -693,7 +711,7 @@ pub mod handlers {
         pub fn statx(this: &Files, ctx, dirfd: FdNum, path: UserPtr<u8>, flags: u32, _mask: u32, buf: UserPtr<[u8; 256]>) -> SysResult {
             const STATX_BASIC_STATS: u32 = 0x7ff;
             let st = if flags & AT_EMPTY_PATH != 0 && path.cstr(ctx, PATH_MAX)?.is_empty() {
-                this.fds.get(dirfd.raw())?.stat()
+                this.fds.get(dirfd.raw())?.file.stat()
             } else {
                 let (fs, node, rel) = this.lookup_rel(path_arg(ctx, dirfd, path)?, flags & AT_SYMLINK_NOFOLLOW == 0)?;
                 let st = fs.stat(node);

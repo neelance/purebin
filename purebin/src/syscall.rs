@@ -170,17 +170,6 @@ impl Ctx<'_> {
     }
 
     /// Lets other runnable threads run before the caller continues.
-    /// True if the handler blocked this thread ([`block`](Self::block)).
-    pub fn blocked(&self) -> bool {
-        crate::thread::current_blocked()
-    }
-
-    /// Takes back a [`block`](Self::block) from this syscall: the thread
-    /// continues and the handler returns normally.
-    pub fn cancel_block(&mut self) {
-        crate::thread::cancel_block()
-    }
-
     pub fn yield_now(&mut self) {
         crate::thread::yield_now();
     }

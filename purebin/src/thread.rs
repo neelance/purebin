@@ -256,18 +256,6 @@ pub(crate) fn current_blocked() -> bool {
     t.slots[t.current].state == State::Blocked
 }
 
-/// Undoes a [`block`] of the running thread during the current syscall: it
-/// continues instead (e.g. `writev` already wrote some buffers and must
-/// return that count rather than block and later repeat them).
-pub(crate) fn cancel_block() {
-    let t = threads();
-    let cur = t.current;
-    if t.slots[cur].state == State::Blocked {
-        t.slots[cur].state = State::Runnable;
-        t.slots[cur].wait = None;
-    }
-}
-
 /// Lets other runnable threads run before the current one continues.
 pub fn yield_now() {
     let t = threads();

@@ -24,11 +24,11 @@ use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::cell::{Cell, RefCell};
+use core::cell::RefCell;
 
 use super::{Access, FileSystem, Path, names_directory};
 use crate::mmu;
-use crate::sys::fd::{O_APPEND, OpenFile, S_IFDIR, S_IFLNK, S_IFREG, Stat, copy_at, seek_to};
+use crate::sys::fd::{OpenFile, S_IFDIR, S_IFLNK, S_IFREG, Stat, copy_at};
 use crate::syscall::{Ctx, Errno};
 
 #[derive(Clone, Copy)]
@@ -549,8 +549,8 @@ impl FileSystem for Ram {
         let t = self.table.borrow();
         self.stat_entry(node, t.file(node))
     }
-    fn open(&'static self, node: usize, access: Access) -> Result<Rc<dyn OpenFile>, Errno> {
-        Ok(Rc::new(RamFile::open(self, node, access)))
+    fn open(&'static self, node: usize, _access: Access) -> Result<Rc<dyn OpenFile>, Errno> {
+        Ok(Rc::new(RamFile::open(self, node)))
     }
     fn contents(&self, node: usize) -> Option<&'static [u8]> {
         let t = self.table.borrow();
@@ -603,20 +603,17 @@ impl FileSystem for Ram {
     }
 }
 
-/// An open file or directory of a [`Ram`]: the entry, the offset (for a
-/// directory: the position in its listing) and the access mode. The entry
-/// stays alive while open, even after an unlink.
+/// An open file or directory of a [`Ram`]. The entry stays alive while
+/// open, even after an unlink.
 pub struct RamFile {
     fs: &'static Ram,
     file: usize,
-    pos: Cell<usize>,
-    access: Cell<Access>,
 }
 
 impl RamFile {
-    fn open(fs: &'static Ram, file: usize, access: Access) -> RamFile {
+    fn open(fs: &'static Ram, file: usize) -> RamFile {
         fs.table.borrow_mut().open_ref(file);
-        RamFile { fs, file, pos: Cell::new(0), access: Cell::new(access) }
+        RamFile { fs, file }
     }
 
     fn table(&self) -> core::cell::RefMut<'_, Table> {
@@ -640,99 +637,44 @@ impl Drop for RamFile {
 }
 
 impl OpenFile for RamFile {
-    fn read(&self, _ctx: &mut Ctx, buf: &mut [u8]) -> Result<usize, Errno> {
-        if !self.access.get().read {
-            return Err(Errno::EBADF);
-        }
-        let n = self.table().read_at(self.file, self.pos.get(), buf)?;
-        self.pos.set(self.pos.get() + n);
-        Ok(n)
-    }
-
-    fn write(&self, ctx: &mut Ctx, buf: &[u8]) -> Result<usize, Errno> {
-        let access = self.access.get();
-        if !access.write {
-            return Err(Errno::EBADF);
-        }
-        let mut t = self.table();
-        let at = if access.append { t.file(self.file).len() } else { self.pos.get() };
-        let r = t.write_at(self.file, at, buf);
-        drop(t);
-        r.map_err(|e| self.limit_error(ctx, e))?;
-        self.pos.set(at + buf.len());
-        Ok(buf.len())
-    }
-
-    fn read_at(&self, buf: &mut [u8], off: usize) -> Result<usize, Errno> {
-        if !self.access.get().read {
-            return Err(Errno::EBADF);
-        }
+    fn read(&self, buf: &mut [u8], off: usize) -> Result<usize, Errno> {
         self.table().read_at(self.file, off, buf)
     }
 
-    fn write_at(&self, ctx: &mut Ctx, buf: &[u8], off: usize) -> Result<usize, Errno> {
-        let access = self.access.get();
-        if !access.write {
-            return Err(Errno::EBADF);
-        }
-        let mut t = self.table();
-        // Linux appends even with an offset on an O_APPEND descriptor.
-        let at = if access.append { t.file(self.file).len() } else { off };
-        let r = t.write_at(self.file, at, buf);
-        drop(t);
+    fn write(&self, ctx: &mut Ctx, buf: &[u8], off: usize) -> Result<usize, Errno> {
+        let r = self.table().write_at(self.file, off, buf);
         r.map_err(|e| self.limit_error(ctx, e))?;
         Ok(buf.len())
     }
 
-    fn seek(&self, off: i64, whence: u32) -> Result<u64, Errno> {
-        let len = self.table().file(self.file).len();
-        let new = seek_to(self.pos.get(), len, off, whence)?;
-        self.pos.set(new);
-        Ok(new as u64)
+    fn seekable(&self) -> bool {
+        true
     }
 
     fn stat(&self) -> Stat {
         self.fs.stat(self.file)
     }
 
-    fn status_flags(&self) -> u32 {
-        let a = self.access.get();
-        let mode = match (a.read, a.write) {
-            (true, false) => 0,
-            (false, true) => 1,
-            _ => 2,
-        };
-        mode | if a.append { O_APPEND } else { 0 }
-    }
-
-    fn set_status_flags(&self, flags: u32) {
-        self.access.set(Access { append: flags & O_APPEND != 0, ..self.access.get() });
-    }
-
     fn truncate(&self, ctx: &mut Ctx, len: usize) -> Result<(), Errno> {
-        if !self.access.get().write {
-            return Err(Errno::EINVAL);
-        }
         let r = self.table().truncate(self.file, len);
         r.map_err(|e| self.limit_error(ctx, e))
     }
 
     /// Records start with `.` and `..`, then entries in creation order.
-    fn getdents(&self, _ctx: &mut Ctx, out: &mut [u8]) -> Result<usize, Errno> {
+    fn getdents(&self, out: &mut [u8], pos: usize) -> Result<(usize, usize), Errno> {
         let fs = self.table();
         let dir = self.file;
         if !fs.file(dir).is_dir() {
             return Err(Errno::ENOTDIR);
         }
-        let (mut pos, mut n) = (self.pos.get(), 0);
-        while let Some((entry, next)) = fs.read_dir(dir, pos) {
+        super::put_dirents(out, pos, |pos| {
+            let (entry, next) = fs.read_dir(dir, pos)?;
             let f = fs.file(entry);
             let name: &[u8] = match pos {
                 0 => b".",
                 1 => b"..",
                 _ => f.name(),
             };
-            // The inode number as stat reports it.
             let dtype = if f.link().is_some() {
                 super::DT_LNK
             } else if f.is_dir() {
@@ -740,15 +682,9 @@ impl OpenFile for RamFile {
             } else {
                 super::DT_REG
             };
-            let Some(end) = super::put_dirent(out, n, entry as u64 + 10, next as u64, dtype, name) else { break };
-            n = end;
-            pos = next;
-        }
-        if n == 0 && fs.read_dir(dir, pos).is_some() {
-            return Err(Errno::EINVAL); // buffer too small for the next record
-        }
-        self.pos.set(pos);
-        Ok(n)
+            // The inode number as stat reports it.
+            Some((entry as u64 + 10, dtype, name, next))
+        })
     }
 
     /// Embedded contents not written yet: a later write copies the file to

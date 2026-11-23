@@ -16,7 +16,8 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
   heap (kernel `alloc`), kernel (`Kernel`, `Program` with its syscall table,
   the `Subsystem` hooks), thread (threads on the one CPU: switching,
   block/wake, deadlock report), sys/ (ready-made handlers: plain ones, and
-  subsystems with bound handlers: `fd` descriptors, `pipe`, `fs` mounts and paths
+  subsystems with bound handlers: `fd` descriptors (`Open`: flags, offset,
+  blocking), `pipe` (and `Chan`, the byte channel sockets use too), `fs` mounts and paths
   (`fs/ram.rs`: writable files in RAM; `fs/read_only.rs`: embedded files in place;
   `fs/host.rs`: a host directory over 9P, declared with `host_dir!`;
   `fs/reads.rs`: read tracking, `files.track(fs)`; `fs/output.rs`: trees
@@ -137,6 +138,9 @@ root builds just `xtask`.
   for DNS). A wait another thread must end uses plain `ctx.block`.
 - Threads switch only after a syscall handler returns (`thread::schedule_if_needed`
   swaps the trap frame); handlers never wait, they call `ctx.block(...)`.
+  Open files don't block at all: they return `EAGAIN`, and the descriptor
+  layer (`sys::fd::Open::or_wait`) blocks on `ready_key()` unless
+  `O_NONBLOCK`; whatever changes a file's readiness wakes `ready_key()`.
 - An address space per program (`mmu::new_space`/`switch_space`); the kernel
   runs in the trapping program's and reads user memory through user VAs,
   but always validate with `Ctx::user_bytes` etc. first.

@@ -287,7 +287,7 @@ impl Dashboard {
                 let mut data = alloc::vec![0; MAX_SHOWN.min(st.size as usize)];
                 let mut n = 0;
                 while n < data.len() {
-                    match file.read_at(&mut data[n..], n) {
+                    match file.read(&mut data[n..], n) {
                         Ok(0) | Err(_) => break,
                         Ok(k) => n += k,
                     }

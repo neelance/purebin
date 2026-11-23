@@ -34,12 +34,16 @@ use crate::args::{FdNum, UserPtr};
 use crate::handler;
 use crate::syscall::{Ctx, Errno, HandlerFn};
 use crate::sys::console::{IoVec, check_iovecs, partial};
+use crate::thread::OnWake;
 
 /// Most descriptors a program can have open (Linux's usual soft limit).
 pub const MAX_FDS: usize = 1024;
 
-/// `O_RDONLY`, `O_WRONLY`, `O_RDWR`: the access mode in [`OpenFile::status_flags`].
+/// `O_RDONLY`, `O_WRONLY`, `O_RDWR`: the access mode in [`Open`]'s flags.
 pub const O_ACCMODE: u32 = 3;
+pub const O_RDONLY: u32 = 0;
+pub const O_WRONLY: u32 = 1;
+pub const O_RDWR: u32 = 2;
 pub const O_APPEND: u32 = 0o2000;
 pub const O_NONBLOCK: u32 = 0o4000;
 pub const O_CLOEXEC: u32 = 0o2000000;
@@ -47,53 +51,56 @@ pub const O_CLOEXEC: u32 = 0o2000000;
 /// Readiness bits for [`OpenFile::readiness`] (the epoll values).
 pub const EPOLLIN: u32 = 0x1;
 pub const EPOLLOUT: u32 = 0x4;
+pub const EPOLLERR: u32 = 0x8;
+pub const EPOLLHUP: u32 = 0x10;
 
-/// What a file descriptor refers to. Every method has a default that
-/// fails the way Linux does for a descriptor that can't do it, so an
-/// implementation only writes what it supports.
+/// What an open file refers to: a file, a pipe end, a socket, ... Every
+/// method has a default that fails the way Linux does for a file that
+/// can't do it, so an implementation only writes what it supports.
+///
+/// The descriptor layer ([`Open`]) does the rest, the same for every kind:
+/// the access mode (reading a write-only descriptor is `EBADF`), the
+/// offset of [`seekable`](Self::seekable) files, `O_APPEND`, and blocking:
+/// a read or write that can't proceed returns `EAGAIN`, and the layer
+/// either returns that (`O_NONBLOCK`) or blocks until some file's
+/// [`readiness`](Self::readiness) changes ([`ready_key`]), then runs the
+/// syscall again. Whatever changes a file's readiness wakes `ready_key`.
 pub trait OpenFile: core::any::Any {
-    /// Reads at the current offset and advances it.
-    fn read(&self, _ctx: &mut Ctx, _buf: &mut [u8]) -> Result<usize, Errno> {
-        Err(Errno::EBADF)
+    /// Reads at `off` (a [`seekable`](Self::seekable) file) or from the
+    /// stream (`off` is 0); 0 at end of file. `EAGAIN`: nothing yet.
+    fn read(&self, _buf: &mut [u8], _off: usize) -> Result<usize, Errno> {
+        Err(Errno::EINVAL)
     }
-    /// Writes at the current offset (or the end, for `O_APPEND`) and advances it.
-    fn write(&self, _ctx: &mut Ctx, _buf: &[u8]) -> Result<usize, Errno> {
-        Err(Errno::EBADF)
+    /// Writes at `off` (a seekable file; for `O_APPEND`, the layer passes
+    /// the end) or to the stream. `EAGAIN`: no room yet.
+    fn write(&self, _ctx: &mut Ctx, _buf: &[u8], _off: usize) -> Result<usize, Errno> {
+        Err(Errno::EINVAL)
     }
-    /// Reads at `off` without moving the offset (`pread64`, file `mmap`).
-    fn read_at(&self, _buf: &mut [u8], _off: usize) -> Result<usize, Errno> {
-        Err(Errno::ESPIPE)
-    }
-    /// Writes at `off` without moving the offset (`pwrite64`).
-    fn write_at(&self, _ctx: &mut Ctx, _buf: &[u8], _off: usize) -> Result<usize, Errno> {
-        Err(Errno::ESPIPE)
-    }
-    /// `lseek`: returns the new offset.
-    fn seek(&self, _off: i64, _whence: u32) -> Result<u64, Errno> {
-        Err(Errno::ESPIPE)
+    /// True if it has an offset (files, directories): `lseek`, `pread64`
+    /// and `pwrite64` work, `SEEK_END` is [`stat`](Self::stat)'s size.
+    /// Streams (pipes, sockets, terminals) say `ESPIPE`.
+    fn seekable(&self) -> bool {
+        false
     }
     fn stat(&self) -> Stat;
-    /// The access mode ([`O_ACCMODE`]) plus `O_APPEND`/`O_NONBLOCK`, for `F_GETFL`.
-    fn status_flags(&self) -> u32;
-    /// `F_SETFL`: the new status flags (`O_APPEND`, `O_NONBLOCK`; the access
-    /// mode and creation flags are already masked out). Each kind of file
-    /// keeps the ones it supports. Default: ignored.
-    fn set_status_flags(&self, _flags: u32) {}
     fn truncate(&self, _ctx: &mut Ctx, _len: usize) -> Result<(), Errno> {
         Err(Errno::EINVAL)
     }
-    /// Fills `out` with `linux_dirent64` records from the current position
-    /// and advances it (`getdents64`).
-    fn getdents(&self, _ctx: &mut Ctx, _out: &mut [u8]) -> Result<usize, Errno> {
+    /// Fills `out` with `linux_dirent64` records from position `pos` in
+    /// the listing (the offset of a directory); returns the bytes filled
+    /// and the position after them.
+    fn getdents(&self, _out: &mut [u8], _pos: usize) -> Result<(usize, usize), Errno> {
         Err(Errno::ENOTDIR)
     }
-    /// Which of `EPOLLIN`/`EPOLLOUT` it is ready for now; `None` if it can't
-    /// be watched at all (regular files: `epoll_ctl` says `EPERM`).
+    /// Which of `EPOLLIN`/`EPOLLOUT`/`EPOLLHUP`/... it is ready for now;
+    /// `None` if it can't be watched at all (regular files: `epoll_ctl`
+    /// says `EPERM`).
     fn readiness(&self) -> Option<u32> {
         None
     }
     /// True if only the host can change its [`readiness`](Self::readiness)
-    /// (a connection to the host): `epoll_pwait` then waits for the host.
+    /// (a connection to the host): a wait for it keeps the kernel polling
+    /// devices instead of reporting a deadlock.
     fn readied_by_host(&self) -> bool {
         false
     }
@@ -109,9 +116,142 @@ pub trait OpenFile: core::any::Any {
     }
 }
 
+/// An open file description: an [`OpenFile`] with the status flags
+/// (access mode, `O_APPEND`, `O_NONBLOCK`) and the offset. Descriptors
+/// share it after `dup`, as on Linux.
+pub struct Open {
+    pub file: Rc<dyn OpenFile>,
+    flags: Cell<u32>,
+    pos: Cell<usize>,
+}
+
+impl Open {
+    /// `file` opened with `flags`: an access mode ([`O_RDONLY`], ...) plus
+    /// `O_APPEND`/`O_NONBLOCK` (other bits are dropped).
+    pub fn new(file: Rc<dyn OpenFile>, flags: u32) -> Rc<Open> {
+        Rc::new(Open { file, flags: Cell::new(flags & (O_ACCMODE | O_APPEND | O_NONBLOCK)), pos: Cell::new(0) })
+    }
+
+    /// The status flags (`F_GETFL`).
+    pub fn flags(&self) -> u32 {
+        self.flags.get()
+    }
+
+    pub fn nonblock(&self) -> bool {
+        self.flags.get() & O_NONBLOCK != 0
+    }
+
+    fn readable(&self) -> Result<(), Errno> {
+        if self.flags.get() & O_ACCMODE == O_WRONLY { Err(Errno::EBADF) } else { Ok(()) }
+    }
+
+    fn writable(&self) -> Result<(), Errno> {
+        if self.flags.get() & O_ACCMODE == O_RDONLY { Err(Errno::EBADF) } else { Ok(()) }
+    }
+
+    /// `read`, never blocking (`EAGAIN`; see [`or_wait`](Self::or_wait)).
+    pub fn read(&self, buf: &mut [u8]) -> Result<usize, Errno> {
+        self.readable()?;
+        if !self.file.seekable() {
+            return self.file.read(buf, 0);
+        }
+        let n = self.file.read(buf, self.pos.get())?;
+        self.pos.set(self.pos.get() + n);
+        Ok(n)
+    }
+
+    /// `write`, never blocking (`EAGAIN`; see [`or_wait`](Self::or_wait)).
+    pub fn write(&self, ctx: &mut Ctx, buf: &[u8]) -> Result<usize, Errno> {
+        self.writable()?;
+        if !self.file.seekable() {
+            return self.file.write(ctx, buf, 0);
+        }
+        let at = if self.flags.get() & O_APPEND != 0 { self.file.stat().size as usize } else { self.pos.get() };
+        let n = self.file.write(ctx, buf, at)?;
+        self.pos.set(at + n);
+        Ok(n)
+    }
+
+    /// `pread64`: at `off`, without moving the offset.
+    pub fn read_at(&self, buf: &mut [u8], off: usize) -> Result<usize, Errno> {
+        self.readable()?;
+        if !self.file.seekable() {
+            return Err(Errno::ESPIPE);
+        }
+        self.file.read(buf, off)
+    }
+
+    /// `pwrite64`: at `off` (the end, for `O_APPEND`, as on Linux),
+    /// without moving the offset.
+    pub fn write_at(&self, ctx: &mut Ctx, buf: &[u8], off: usize) -> Result<usize, Errno> {
+        self.writable()?;
+        if !self.file.seekable() {
+            return Err(Errno::ESPIPE);
+        }
+        let at = if self.flags.get() & O_APPEND != 0 { self.file.stat().size as usize } else { off };
+        self.file.write(ctx, buf, at)
+    }
+
+    /// `lseek`: returns the new offset; `ESPIPE` for a stream, `EINVAL`
+    /// for a bad `whence` or a negative result.
+    pub fn seek(&self, off: i64, whence: u32) -> Result<u64, Errno> {
+        if !self.file.seekable() {
+            return Err(Errno::ESPIPE);
+        }
+        let base = match whence {
+            0 => 0,                               // SEEK_SET
+            1 => self.pos.get() as i64,           // SEEK_CUR
+            2 => self.file.stat().size,           // SEEK_END
+            _ => return Err(Errno::EINVAL),
+        };
+        let new = base.checked_add(off).filter(|&p| p >= 0).ok_or(Errno::EINVAL)?;
+        self.pos.set(new as usize);
+        Ok(new as u64)
+    }
+
+    /// `getdents64` from the offset; `EINVAL` if not even one record fits.
+    pub fn getdents(&self, out: &mut [u8]) -> Result<usize, Errno> {
+        let (n, pos) = self.file.getdents(out, self.pos.get())?;
+        self.pos.set(pos);
+        Ok(n)
+    }
+
+    /// `ftruncate`: needs a descriptor open for writing.
+    pub fn truncate(&self, ctx: &mut Ctx, len: usize) -> Result<(), Errno> {
+        self.writable().map_err(|_| Errno::EINVAL)?;
+        self.file.truncate(ctx, len)
+    }
+
+    /// The result of an operation on this file, blocking instead of
+    /// returning `EAGAIN` unless the descriptor is `O_NONBLOCK` (see
+    /// [`wait_ready`]).
+    pub fn or_wait(&self, ctx: &mut Ctx, r: Result<usize, Errno>) -> Result<usize, Errno> {
+        match r {
+            Err(Errno::EAGAIN) => wait_ready(ctx, self.nonblock(), self.file.readied_by_host()),
+            r => r,
+        }
+    }
+}
+
+/// After an operation said `EAGAIN`: returns that if `nonblock`; otherwise
+/// blocks the thread until a descriptor's readiness changes ([`ready_key`])
+/// and runs the syscall again (the `Ok(0)` is never seen). `host`: only the
+/// host can end the wait ([`Ctx::block_for_host`]).
+pub fn wait_ready(ctx: &mut Ctx, nonblock: bool, host: bool) -> Result<usize, Errno> {
+    if nonblock {
+        return Err(Errno::EAGAIN);
+    }
+    if host {
+        ctx.block_for_host(ready_key(), None, OnWake::Restart);
+    } else {
+        ctx.block(ready_key(), None, OnWake::Restart);
+    }
+    Ok(0)
+}
+
 #[derive(Clone)]
 struct Entry {
-    file: Rc<dyn OpenFile>,
+    file: Rc<Open>,
     cloexec: bool,
 }
 
@@ -132,9 +272,7 @@ impl Fds {
     /// stdout (the UART, QEMU stdout) at 1 and stderr (QEMU stderr) at 2.
     /// It lives for the rest of the run.
     pub fn new() -> &'static Fds {
-        let stdio: [Rc<dyn OpenFile>; 3] = [Rc::new(Stdin::new(&[])), Rc::new(Stdout), Rc::new(Stderr)];
-        let table = stdio.into_iter().map(|file| Some(Entry { file, cloexec: false })).collect();
-        let fds = Box::leak(Box::new(Fds { table: RefCell::new(table), stdin_data: Cell::new(&[]), owner: Cell::new(0) }));
+        let fds = Box::leak(Box::new(Fds { table: RefCell::new(stdio(&[])), stdin_data: Cell::new(&[]), owner: Cell::new(0) }));
         crate::kernel::register_subsystem(fds);
         fds
     }
@@ -142,7 +280,7 @@ impl Fds {
     /// Makes `fd` refer to `file`, closing what was there: wires a program's
     /// descriptors in `setup`, e.g. `fds.set(1, writer)` for a pipe
     /// ([`sys::pipe::new`](crate::sys::pipe::new)).
-    pub fn set(&self, fd: usize, file: Rc<dyn OpenFile>) -> &Self {
+    pub fn set(&self, fd: usize, file: Rc<Open>) -> &Self {
         self.replace(fd, file, false).expect("fd number too large (MAX_FDS)");
         self
     }
@@ -162,12 +300,12 @@ impl Fds {
     /// What the program reads from fd 0. Default: nothing (end of file).
     pub fn stdin(&self, data: &'static [u8]) -> &Self {
         self.stdin_data.set(data);
-        self.table.borrow_mut()[0] = Some(Entry { file: Rc::new(Stdin::new(data)), cloexec: false });
+        self.table.borrow_mut()[0] = Some(Entry { file: Open::new(Rc::new(Stdin(data)), O_RDONLY), cloexec: false });
         self
     }
 
     /// The open file behind `fd`, or `EBADF`.
-    pub fn get(&self, fd: u64) -> Result<Rc<dyn OpenFile>, Errno> {
+    pub fn get(&self, fd: u64) -> Result<Rc<Open>, Errno> {
         self.entry(fd).map(|e| e.file)
     }
 
@@ -177,12 +315,12 @@ impl Fds {
     }
 
     /// Puts `file` at the lowest free descriptor number, like Linux.
-    pub fn install(&self, file: Rc<dyn OpenFile>, cloexec: bool) -> Result<u64, Errno> {
+    pub fn install(&self, file: Rc<Open>, cloexec: bool) -> Result<u64, Errno> {
         self.install_from(0, file, cloexec)
     }
 
     /// Puts `file` at the lowest free descriptor number `>= min`.
-    fn install_from(&self, min: usize, file: Rc<dyn OpenFile>, cloexec: bool) -> Result<u64, Errno> {
+    fn install_from(&self, min: usize, file: Rc<Open>, cloexec: bool) -> Result<u64, Errno> {
         self.claim();
         let mut t = self.table.borrow_mut();
         let n = (min..MAX_FDS).find(|&n| t.get(n).is_none_or(|e| e.is_none())).ok_or(Errno::EMFILE)?;
@@ -203,7 +341,7 @@ impl Fds {
     }
 
     /// Puts `file` at exactly `fd`, closing what was there (`dup3`).
-    fn replace(&self, fd: usize, file: Rc<dyn OpenFile>, cloexec: bool) -> Result<(), Errno> {
+    fn replace(&self, fd: usize, file: Rc<Open>, cloexec: bool) -> Result<(), Errno> {
         if fd >= MAX_FDS {
             return Err(Errno::EBADF);
         }
@@ -233,10 +371,15 @@ impl crate::kernel::Subsystem for Fds {
     /// they were closed when the program ended (so readers saw end of file).
     fn program_started(&self, program: &'static crate::Program) {
         if self.owner.get() == program.state().index + 1 {
-            let stdio: [Rc<dyn OpenFile>; 3] = [Rc::new(Stdin::new(self.stdin_data.get())), Rc::new(Stdout), Rc::new(Stderr)];
-            *self.table.borrow_mut() = stdio.into_iter().map(|file| Some(Entry { file, cloexec: false })).collect();
+            *self.table.borrow_mut() = stdio(self.stdin_data.get());
         }
     }
+}
+
+/// A table with stdin (reading `input`), stdout and stderr.
+fn stdio(input: &'static [u8]) -> Vec<Option<Entry>> {
+    let files = [Open::new(Rc::new(Stdin(input)), O_RDONLY), Open::new(Rc::new(Stdout), O_WRONLY), Open::new(Rc::new(Stderr), O_WRONLY)];
+    files.into_iter().map(|file| Some(Entry { file, cloexec: false })).collect()
 }
 
 // The bound handlers, one per syscall; see `handlers` for what each does.
@@ -274,7 +417,8 @@ pub mod handlers {
         pub fn read(this: &Fds, ctx, fd: FdNum, buf: UserPtr<u8>, count: usize) -> SysResult {
             let f = this.get(fd.raw())?;
             let out = buf.bytes_mut(ctx, count)?;
-            Ok(f.read(ctx, out)? as u64)
+            let r = f.read(out);
+            Ok(f.or_wait(ctx, r)? as u64)
         }
     }
 
@@ -283,71 +427,56 @@ pub mod handlers {
         pub fn write(this: &Fds, ctx, fd: FdNum, buf: UserPtr<u8>, count: usize) -> SysResult {
             let f = this.get(fd.raw())?;
             let bytes = buf.bytes(ctx, count)?;
-            Ok(f.write(ctx, bytes)? as u64)
+            let r = f.write(ctx, bytes);
+            Ok(f.or_wait(ctx, r)? as u64)
         }
+    }
+
+    /// Runs `op(ctx, base, len, done)` on each buffer of `iov` in turn
+    /// until one comes back short; returns the bytes done. An error after
+    /// some bytes (a bad buffer, nothing more to read) ends it with what was
+    /// done, as on Linux. Only the first buffer may block.
+    fn each_iovec(ctx: &mut Ctx, iov: UserPtr<IoVec>, iovcnt: usize, mut op: impl FnMut(&mut Ctx, UserPtr<u8>, usize, u64) -> Result<usize, Errno>) -> crate::SysResult {
+        check_iovecs(ctx, iov, iovcnt)?;
+        let mut total = 0;
+        for i in 0..iovcnt {
+            let v = iov.add(i).read(ctx)?;
+            let len = v.len as usize;
+            let n = match op(ctx, UserPtr::new(v.base), len, total) {
+                Ok(n) => n,
+                Err(e) => return partial(total, e),
+            };
+            total += n as u64;
+            if n < len {
+                break;
+            }
+        }
+        Ok(total)
     }
 
     handler! {
         /// `readv(fd, iov, iovcnt)`: fills buffers in order until the data
-        /// runs out. If a buffer is bad after others were filled, returns
-        /// the bytes read so far.
+        /// runs out.
         pub fn readv(this: &Fds, ctx, fd: FdNum, iov: UserPtr<IoVec>, iovcnt: usize) -> SysResult {
             let f = this.get(fd.raw())?;
-            check_iovecs(ctx, iov, iovcnt)?;
-            let mut total = 0;
-            for i in 0..iovcnt {
-                let v = iov.add(i).read(ctx)?;
-                let out = match UserPtr::<u8>::new(v.base).bytes_mut(ctx, v.len as usize) {
-                    Ok(b) => b,
-                    Err(e) => return partial(total, e),
-                };
-                let n = match f.read(ctx, out) {
-                    Ok(n) => n,
-                    Err(e) => return partial(total, e),
-                };
-                // A later buffer would block (an empty pipe): return what
-                // was read; blocking would restart the call and lose it.
-                if ctx.blocked() && total > 0 {
-                    ctx.cancel_block();
-                    return Ok(total);
-                }
-                total += n as u64;
-                if n < out.len() {
-                    break;
-                }
-            }
-            Ok(total)
+            each_iovec(ctx, iov, iovcnt, |ctx, buf, len, done| {
+                let out = buf.bytes_mut(ctx, len)?;
+                let r = f.read(out);
+                if done == 0 { f.or_wait(ctx, r) } else { r }
+            })
         }
     }
 
     handler! {
-        /// `writev(fd, iov, iovcnt)`: writes the buffers in order. If one is
-        /// bad (or the write fails) after others were written, returns the
-        /// bytes written so far.
+        /// `writev(fd, iov, iovcnt)`: writes the buffers in order, until one
+        /// only partly fits.
         pub fn writev(this: &Fds, ctx, fd: FdNum, iov: UserPtr<IoVec>, iovcnt: usize) -> SysResult {
             let f = this.get(fd.raw())?;
-            check_iovecs(ctx, iov, iovcnt)?;
-            let mut total = 0;
-            for i in 0..iovcnt {
-                let v = iov.add(i).read(ctx)?;
-                let bytes = match UserPtr::<u8>::new(v.base).bytes(ctx, v.len as usize) {
-                    Ok(b) => b,
-                    Err(e) => return partial(total, e),
-                };
-                match f.write(ctx, bytes) {
-                    Ok(n) => total += n as u64,
-                    Err(e) => return partial(total, e),
-                }
-                // A later buffer would block (a full pipe): return what was
-                // written; blocking would restart the call and repeat it.
-                if ctx.blocked() {
-                    if total > 0 {
-                        ctx.cancel_block();
-                    }
-                    return Ok(total);
-                }
-            }
-            Ok(total)
+            each_iovec(ctx, iov, iovcnt, |ctx, buf, len, done| {
+                let bytes = buf.bytes(ctx, len)?;
+                let r = f.write(ctx, bytes);
+                if done == 0 { f.or_wait(ctx, r) } else { r }
+            })
         }
     }
 
@@ -356,11 +485,9 @@ pub mod handlers {
         /// the offset. A negative offset is `EINVAL`.
         pub fn pread64(this: &Fds, ctx, fd: FdNum, buf: UserPtr<u8>, count: usize, offset: i64) -> SysResult {
             let f = this.get(fd.raw())?;
-            if offset < 0 {
-                return Err(Errno::EINVAL);
-            }
+            let off = usize::try_from(offset).map_err(|_| Errno::EINVAL)?;
             let out = buf.bytes_mut(ctx, count)?;
-            Ok(f.read_at(out, offset as usize)? as u64)
+            Ok(f.read_at(out, off)? as u64)
         }
     }
 
@@ -370,11 +497,9 @@ pub mod handlers {
         /// descriptor the data goes to the end, as on Linux.
         pub fn pwrite64(this: &Fds, ctx, fd: FdNum, buf: UserPtr<u8>, count: usize, offset: i64) -> SysResult {
             let f = this.get(fd.raw())?;
-            if offset < 0 {
-                return Err(Errno::EINVAL);
-            }
+            let off = usize::try_from(offset).map_err(|_| Errno::EINVAL)?;
             let bytes = buf.bytes(ctx, count)?;
-            Ok(f.write_at(ctx, bytes, offset as usize)? as u64)
+            Ok(f.write_at(ctx, bytes, off)? as u64)
         }
     }
 
@@ -383,27 +508,8 @@ pub mod handlers {
         /// moving the offset. A negative offset is `EINVAL`.
         pub fn preadv(this: &Fds, ctx, fd: FdNum, iov: UserPtr<IoVec>, iovcnt: usize, offset: i64) -> SysResult {
             let f = this.get(fd.raw())?;
-            if offset < 0 {
-                return Err(Errno::EINVAL);
-            }
-            check_iovecs(ctx, iov, iovcnt)?;
-            let mut total = 0;
-            for i in 0..iovcnt {
-                let v = iov.add(i).read(ctx)?;
-                let out = match UserPtr::<u8>::new(v.base).bytes_mut(ctx, v.len as usize) {
-                    Ok(b) => b,
-                    Err(e) => return partial(total, e),
-                };
-                let n = match f.read_at(out, offset as usize + total as usize) {
-                    Ok(n) => n,
-                    Err(e) => return partial(total, e),
-                };
-                total += n as u64;
-                if n < out.len() {
-                    break;
-                }
-            }
-            Ok(total)
+            let off = usize::try_from(offset).map_err(|_| Errno::EINVAL)?;
+            each_iovec(ctx, iov, iovcnt, |ctx, buf, len, done| f.read_at(buf.bytes_mut(ctx, len)?, off + done as usize))
         }
     }
 
@@ -413,23 +519,11 @@ pub mod handlers {
         /// negative offset is `EINVAL`.
         pub fn pwritev(this: &Fds, ctx, fd: FdNum, iov: UserPtr<IoVec>, iovcnt: usize, offset: i64) -> SysResult {
             let f = this.get(fd.raw())?;
-            if offset < 0 {
-                return Err(Errno::EINVAL);
-            }
-            check_iovecs(ctx, iov, iovcnt)?;
-            let mut total = 0;
-            for i in 0..iovcnt {
-                let v = iov.add(i).read(ctx)?;
-                let bytes = match UserPtr::<u8>::new(v.base).bytes(ctx, v.len as usize) {
-                    Ok(b) => b,
-                    Err(e) => return partial(total, e),
-                };
-                match f.write_at(ctx, bytes, offset as usize + total as usize) {
-                    Ok(n) => total += n as u64,
-                    Err(e) => return partial(total, e),
-                }
-            }
-            Ok(total)
+            let off = usize::try_from(offset).map_err(|_| Errno::EINVAL)?;
+            each_iovec(ctx, iov, iovcnt, |ctx, buf, len, done| {
+                let bytes = buf.bytes(ctx, len)?;
+                f.write_at(ctx, bytes, off + done as usize)
+            })
         }
     }
 
@@ -451,7 +545,7 @@ pub mod handlers {
     handler! {
         /// `fstat(fd, statbuf)`
         pub fn fstat(this: &Fds, ctx, fd: FdNum, buf: UserPtr<Stat>) -> SysResult {
-            let st = this.get(fd.raw())?.stat();
+            let st = this.get(fd.raw())?.file.stat();
             buf.write(ctx, st)?;
             Ok(0)
         }
@@ -494,7 +588,7 @@ pub mod handlers {
         pub fn getdents64(this: &Fds, ctx, fd: FdNum, dirp: UserPtr<u8>, count: usize) -> SysResult {
             let f = this.get(fd.raw())?;
             let out = dirp.bytes_mut(ctx, count)?;
-            Ok(f.getdents(ctx, out)? as u64)
+            Ok(f.getdents(out)? as u64)
         }
     }
 
@@ -535,10 +629,9 @@ pub mod handlers {
         /// - `F_GETFD`/`F_SETFD`: the close-on-exec flag (kept, but there is
         ///   no `exec`).
         /// - `F_GETFL`: the access mode plus `O_APPEND`/`O_NONBLOCK`.
-        /// - `F_SETFL`: turns `O_APPEND` on or off for files and `O_NONBLOCK`
-        ///   for pipes (elsewhere it is accepted and changes nothing: files
-        ///   never block). As on Linux, the access mode and creation flags in
-        ///   `arg` are ignored.
+        /// - `F_SETFL`: turns `O_APPEND` and `O_NONBLOCK` on or off (files
+        ///   never block anyway). As on Linux, the access mode and creation
+        ///   flags in `arg` are ignored.
         ///   `O_ASYNC` and `O_DIRECT` are UNSUPPORTED.
         /// - Locks (`F_SETLK`, `F_SETLKW`, OFD locks): always granted;
         ///   `F_GETLK` reports the region unlocked. Shortcut: no other process
@@ -582,10 +675,11 @@ pub mod handlers {
                     if arg & (O_ASYNC | O_DIRECT) != 0 {
                         return Err(ctx.unsupported(Errno::EINVAL, format_args!("F_SETFL flags {:#o}", arg & (O_ASYNC | O_DIRECT))));
                     }
-                    e.file.set_status_flags(arg as u32 & (O_APPEND | O_NONBLOCK));
+                    let keep = e.file.flags() & !(O_APPEND | O_NONBLOCK);
+                    e.file.flags.set(keep | arg as u32 & (O_APPEND | O_NONBLOCK));
                     Ok(0)
                 }
-                F_GETFL => Ok(e.file.status_flags() as u64),
+                F_GETFL => Ok(e.file.flags() as u64),
                 F_GETLK | F_OFD_GETLK => {
                     // struct flock starts with `short l_type`; `arg` points at it.
                     UserPtr::<i16>::new(arg).write(ctx, F_UNLCK)?;
@@ -614,10 +708,10 @@ pub mod handlers {
                 return Ok(map_anonymous(ctx, addr, len, prot, flags)? as u64);
             }
             let f = this.get(fd.raw())?;
-            if f.status_flags() & O_ACCMODE == 1 {
+            if f.flags() & O_ACCMODE == O_WRONLY {
                 return Err(Errno::EACCES); // write-only
             }
-            let st = f.stat();
+            let st = f.file.stat();
             const S_IFMT: u32 = 0o170000;
             if st.mode & S_IFMT != S_IFREG {
                 return Err(Errno::ENODEV);
@@ -634,7 +728,7 @@ pub mod handlers {
             // Whole pages of embedded, page-aligned contents are mapped in
             // place (copy-on-write); the rest is copied.
             let mut copied_from = 0;
-            if let Some(data) = f.fixed_contents().filter(|d| d.as_ptr() as usize % crate::mmu::PAGE_SIZE == 0) {
+            if let Some(data) = f.file.fixed_contents().filter(|d| d.as_ptr() as usize % crate::mmu::PAGE_SIZE == 0) {
                 let whole = n / crate::mmu::PAGE_SIZE * crate::mmu::PAGE_SIZE;
                 for p in (0..whole).step_by(crate::mmu::PAGE_SIZE) {
                     crate::mmu::map_user_shared(at + p, data.as_ptr() as usize + offset as usize + p);
@@ -648,7 +742,7 @@ pub mod handlers {
             }
             crate::mmu::sync_icache(at, at + n);
             if prot & PROT_EXEC != 0
-                && let Some(path) = f.path()
+                && let Some(path) = f.file.path()
             {
                 crate::process::add_module(&path, at - offset as usize, at, at + len);
             }
@@ -701,19 +795,6 @@ pub fn anon_stat() -> Stat {
     Stat { dev: 2, ino, mode: 0o600, nlink: 1, blksize: 4096, ..Stat::default() }
 }
 
-/// The new offset for `lseek(off, whence)` on something `len` bytes long
-/// whose offset is `cur`; `EINVAL` for a bad `whence` or a negative result.
-pub fn seek_to(cur: usize, len: usize, off: i64, whence: u32) -> Result<usize, Errno> {
-    let base = match whence {
-        0 => 0,            // SEEK_SET
-        1 => cur as i64,   // SEEK_CUR
-        2 => len as i64,   // SEEK_END
-        _ => return Err(Errno::EINVAL),
-    };
-    let new = base.checked_add(off).filter(|&p| p >= 0).ok_or(Errno::EINVAL)?;
-    Ok(new as usize)
-}
-
 /// Copies `data[pos..]` into `buf`; returns the number of bytes copied.
 pub fn copy_at(data: &[u8], pos: usize, buf: &mut [u8]) -> usize {
     let avail = data.get(pos..).unwrap_or(&[]);
@@ -730,34 +811,19 @@ pub fn ready_key() -> u64 {
     &raw const READY as u64
 }
 
-/// fd 0: reads the bytes given to [`Fds::stdin`], then end of file.
-struct Stdin {
-    data: &'static [u8],
-    pos: Cell<usize>,
-}
-
-impl Stdin {
-    fn new(data: &'static [u8]) -> Self {
-        Stdin { data, pos: Cell::new(0) }
-    }
-}
+/// fd 0: reads the bytes given to [`Fds::stdin`], then end of file
+/// (seekable, like a file redirected to stdin).
+struct Stdin(&'static [u8]);
 
 impl OpenFile for Stdin {
-    fn read(&self, _ctx: &mut Ctx, buf: &mut [u8]) -> Result<usize, Errno> {
-        let n = copy_at(self.data, self.pos.get(), buf);
-        self.pos.set(self.pos.get() + n);
-        Ok(n)
+    fn read(&self, buf: &mut [u8], off: usize) -> Result<usize, Errno> {
+        Ok(copy_at(self.0, off, buf))
     }
-    fn seek(&self, off: i64, whence: u32) -> Result<u64, Errno> {
-        let new = seek_to(self.pos.get(), self.data.len(), off, whence)?;
-        self.pos.set(new);
-        Ok(new as u64)
+    fn seekable(&self) -> bool {
+        true
     }
     fn stat(&self) -> Stat {
-        tty_stat(1)
-    }
-    fn status_flags(&self) -> u32 {
-        0 // O_RDONLY
+        Stat { size: self.0.len() as i64, ..tty_stat(1) }
     }
     /// Always readable: data, or end of file (like a pipe whose writer is gone).
     fn readiness(&self) -> Option<u32> {
@@ -769,15 +835,12 @@ impl OpenFile for Stdin {
 struct Stdout;
 
 impl OpenFile for Stdout {
-    fn write(&self, _ctx: &mut Ctx, buf: &[u8]) -> Result<usize, Errno> {
+    fn write(&self, _ctx: &mut Ctx, buf: &[u8], _off: usize) -> Result<usize, Errno> {
         crate::uart::write_bytes(buf);
         Ok(buf.len())
     }
     fn stat(&self) -> Stat {
         tty_stat(2)
-    }
-    fn status_flags(&self) -> u32 {
-        1 // O_WRONLY
     }
     fn readiness(&self) -> Option<u32> {
         Some(EPOLLOUT)
@@ -788,15 +851,12 @@ impl OpenFile for Stdout {
 struct Stderr;
 
 impl OpenFile for Stderr {
-    fn write(&self, _ctx: &mut Ctx, buf: &[u8]) -> Result<usize, Errno> {
+    fn write(&self, _ctx: &mut Ctx, buf: &[u8], _off: usize) -> Result<usize, Errno> {
         crate::console::write_stderr(buf);
         Ok(buf.len())
     }
     fn stat(&self) -> Stat {
         tty_stat(3)
-    }
-    fn status_flags(&self) -> u32 {
-        1 // O_WRONLY
     }
     fn readiness(&self) -> Option<u32> {
         Some(EPOLLOUT)

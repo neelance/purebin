@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <linux/futex.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -27,6 +28,8 @@ static const char *err(int e) {
     case EPERM: return "EPERM";
     case ENOENT: return "ENOENT";
     case EBUSY: return "EBUSY";
+    case ESPIPE: return "ESPIPE";
+    case EPIPE: return "EPIPE";
     case EBADF: return "EBADF";
     case EAGAIN: return "EAGAIN";
     case EFAULT: return "EFAULT";
@@ -350,6 +353,68 @@ static void more_checks(void) {
     syscall(SYS_brk, top);
 }
 
+static int efd_blocking;
+static void *poke_later(void *arg) {
+    usleep(10000);
+    uint64_t v = 5;
+    write(efd_blocking, &v, 8);
+    return 0;
+}
+
+/* The descriptor layer: access modes, offsets, flags shared by dup, blocking. */
+static void open_file_checks(void) {
+    signal(SIGPIPE, SIG_IGN); /* Linux would end the program at the EPIPE below */
+    int p[2];
+    pipe2(p, 0);
+    printf("lseek on a pipe: %s, pread: %s\n", res(lseek(p[0], 0, SEEK_SET)), res(pread(p[0], (char[1]){0}, 1, 0)));
+    printf("write to a pipe's read end: %s, read from its write end: %s\n", res(write(p[0], "x", 1)), res(read(p[1], (char[1]){0}, 1)));
+    int d = dup(p[0]);
+    fcntl(d, F_SETFL, O_NONBLOCK);
+    printf("O_NONBLOCK set through a dup: read %s\n", res(read(p[0], (char[1]){0}, 1)));
+    close(d);
+
+    int ep = epoll_create1(0);
+    struct epoll_event ev = {.events = EPOLLIN | EPOLLOUT}, out;
+    epoll_ctl(ep, EPOLL_CTL_ADD, p[0], &ev);
+    close(p[1]);
+    int n = epoll_wait(ep, &out, 1, 0);
+    printf("pipe read end, writer closed: %d event(s) %#x\n", n, n > 0 ? out.events : 0);
+    close(p[0]);
+    pipe2(p, 0);
+    epoll_ctl(ep, EPOLL_CTL_ADD, p[1], &ev);
+    close(p[0]);
+    n = epoll_wait(ep, &out, 1, 0);
+    printf("pipe write end, reader closed: %d event(s) %#x\n", n, n > 0 ? out.events : 0);
+    printf("zero-length write without a reader: %s, one byte: %s\n", res(write(p[1], "", 0)), res(write(p[1], "x", 1)));
+    close(p[1]);
+    close(ep);
+
+    int f = open("flags.txt", O_RDWR | O_CREAT | O_TRUNC, 0644);
+    write(f, "abc", 3);
+    lseek(f, 0, SEEK_SET);
+    fcntl(f, F_SETFL, O_APPEND | O_NONBLOCK);
+    int fl = fcntl(f, F_GETFL);
+    write(f, "X", 1);
+    printf("F_SETFL O_APPEND|O_NONBLOCK on a file: rdwr %s append %s nonblock %s; write lands at the end, offset %ld\n",
+           (fl & O_ACCMODE) == O_RDWR ? "yes" : "no", fl & O_APPEND ? "yes" : "no", fl & O_NONBLOCK ? "yes" : "no",
+           (long)lseek(f, 0, SEEK_CUR));
+    close(f);
+    int r = open("flags.txt", O_RDONLY), w = open("flags.txt", O_WRONLY);
+    printf("write to O_RDONLY: %s, read from O_WRONLY: %s, ftruncate O_RDONLY: %s\n", res(write(r, "x", 1)),
+           res(read(w, (char[1]){0}, 1)), res(ftruncate(r, 0)));
+    close(r);
+    close(w);
+
+    efd_blocking = eventfd(0, 0);
+    pthread_t t;
+    pthread_create(&t, 0, poke_later, 0);
+    uint64_t v = 0;
+    long got = read(efd_blocking, &v, 8);
+    printf("blocking eventfd read: %ld bytes, value %llu\n", got, (unsigned long long)v);
+    pthread_join(t, 0);
+    close(efd_blocking);
+}
+
 int main(void) {
     cond_broadcast();
     futex_bitset();
@@ -360,5 +425,6 @@ int main(void) {
     dir_checks();
     fd_checks();
     more_checks();
+    open_file_checks();
     return 0;
 }

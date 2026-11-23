@@ -22,11 +22,11 @@ use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
-use core::cell::{Cell, RefCell};
+use core::cell::RefCell;
 
 use super::{Access, FileSystem, Path};
-use crate::sys::fd::{OpenFile, S_IFDIR, S_IFLNK, S_IFREG, Stat, copy_at, seek_to};
-use crate::syscall::{Ctx, Errno};
+use crate::sys::fd::{OpenFile, S_IFDIR, S_IFLNK, S_IFREG, Stat, copy_at};
+use crate::syscall::Errno;
 
 enum Kind {
     File(&'static [u8]),
@@ -288,7 +288,7 @@ impl FileSystem for ReadOnly {
         if access.write {
             return Err(Errno::EROFS);
         }
-        Ok(Rc::new(ReadOnlyFile { fs: self, node, pos: Cell::new(0) }))
+        Ok(Rc::new(ReadOnlyFile { fs: self, node }))
     }
 
     fn contents(&self, node: usize) -> Option<&'static [u8]> {
@@ -322,69 +322,41 @@ impl FileSystem for ReadOnly {
 struct ReadOnlyFile {
     fs: &'static ReadOnly,
     node: usize,
-    /// Offset; for a directory, the position in its listing (0 is `.`,
-    /// 1 is `..`, then the children).
-    pos: Cell<usize>,
 }
 
 impl OpenFile for ReadOnlyFile {
-    fn read(&self, _ctx: &mut Ctx, buf: &mut [u8]) -> Result<usize, Errno> {
-        let n = self.read_at(buf, self.pos.get())?;
-        self.pos.set(self.pos.get() + n);
-        Ok(n)
-    }
-
-    fn read_at(&self, buf: &mut [u8], off: usize) -> Result<usize, Errno> {
+    fn read(&self, buf: &mut [u8], off: usize) -> Result<usize, Errno> {
         match self.fs.contents(self.node) {
             Some(d) => Ok(copy_at(d, off, buf)),
             None => Err(Errno::EISDIR),
         }
     }
 
-    fn seek(&self, off: i64, whence: u32) -> Result<u64, Errno> {
-        let len = self.fs.contents(self.node).map_or(0, |d| d.len());
-        let new = seek_to(self.pos.get(), len, off, whence)?;
-        self.pos.set(new);
-        Ok(new as u64)
+    fn seekable(&self) -> bool {
+        true
     }
 
     fn stat(&self) -> Stat {
         self.fs.stat_node(self.node)
     }
 
-    fn status_flags(&self) -> u32 {
-        0 // O_RDONLY
-    }
-
-    fn getdents(&self, _ctx: &mut Ctx, out: &mut [u8]) -> Result<usize, Errno> {
+    /// Positions: 0 is `.`, 1 is `..`, then the children.
+    fn getdents(&self, out: &mut [u8], pos: usize) -> Result<(usize, usize), Errno> {
         let nodes = self.fs.nodes.borrow();
         let Kind::Dir(children) = &nodes[self.node].kind else { return Err(Errno::ENOTDIR) };
-        let (mut pos, mut n) = (self.pos.get(), 0);
-        loop {
+        super::put_dirents(out, pos, |pos| {
             let (entry, name): (usize, &[u8]) = match pos {
                 0 => (self.node, b"."),
                 1 => (nodes[self.node].parent, b".."),
-                _ => match children.get(pos - 2) {
-                    Some(&c) => (c, nodes[c].name()),
-                    None => break,
-                },
+                _ => children.get(pos - 2).map(|&c| (c, nodes[c].name()))?,
             };
             let dtype = match nodes[entry].kind {
                 Kind::Dir(_) => super::DT_DIR,
                 Kind::Link(_) => super::DT_LNK,
                 Kind::File(_) => super::DT_REG,
             };
-            let Some(end) = super::put_dirent(out, n, entry as u64 + 10, pos as u64 + 1, dtype, name) else {
-                if n == 0 {
-                    return Err(Errno::EINVAL); // buffer too small for the next record
-                }
-                break;
-            };
-            n = end;
-            pos += 1;
-        }
-        self.pos.set(pos);
-        Ok(n)
+            Some((entry as u64 + 10, dtype, name, pos + 1))
+        })
     }
 
     fn path(&self) -> Option<Vec<u8>> {

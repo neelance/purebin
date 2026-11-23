@@ -54,3 +54,12 @@ dup3(bad, bad): EINVAL
 epoll watching itself: EINVAL
 rename /: EBUSY
 brk grown: yes, shrunk and grown again: whole pages zeroed: yes
+lseek on a pipe: ESPIPE, pread: ESPIPE
+write to a pipe's read end: EBADF, read from its write end: EBADF
+O_NONBLOCK set through a dup: read EAGAIN
+pipe read end, writer closed: 1 event(s) 0x10
+pipe write end, reader closed: 1 event(s) 0xc
+zero-length write without a reader: ok, one byte: EPIPE
+F_SETFL O_APPEND|O_NONBLOCK on a file: rdwr yes append yes nonblock yes; write lands at the end, offset 4
+write to O_RDONLY: EBADF, read from O_WRONLY: EBADF, ftruncate O_RDONLY: EINVAL
+blocking eventfd read: 8 bytes, value 5

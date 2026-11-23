@@ -346,6 +346,21 @@ fn setup(k: &mut Kernel) {
   xtask names kernel functions. `programs/stuck` tests the failure exit
   (deadlock with exports): an empty exported file made the kernel clean
   the cache at address 0, a fault only under `--accel`.
+- Second comparison with Starnix and gVisor, for simplicity (details and
+  what's left in `IDEAS.md`). Built: a descriptor layer (`sys::fd::Open`)
+  that owns the access mode, offset, `O_APPEND`, `O_NONBLOCK` and
+  blocking for every kind of file, so files only say `EAGAIN` (11
+  `status_flags` implementations, four copies of seek, the non-blocking
+  flags in pipes and sockets, and `Ctx::blocked`/`cancel_block` went;
+  eventfds can block now); one byte channel for pipes and sockets
+  (`sys::pipe::Chan`), with Linux's `EPOLLHUP`/`EPOLLERR` for pipes; one
+  `getdents` helper. Fixed what it found: `brk` shrink bypassed
+  copy-on-write, a restart after an exit ended the program twice,
+  `connect` lost a bound port, realtime futex timeouts ignored the host
+  clock, short timers starved idle subsystems, a page replaced by a
+  mapping leaked, a malformed tar could panic, `writev` went on after a
+  short write, and several errnos (`dup3`, `epoll_ctl` on itself, renaming
+  a mount root). `programs/edgecases` checks them against Linux.
 - FP/SIMD in the kernel, on purpose: `simd::with` saves the program's
   registers around kernel code that uses them; SHA-256 uses the CPU's
   instructions through it (assembly; ~140x the software speed, 3.4 GB/s

@@ -15,14 +15,14 @@
 //!
 //! Readiness comes from each open file ([`OpenFile::readiness`]): an
 //! eventfd is readable when its counter is non-zero; stdin is always
-//! readable (data or end of file, like a pipe); everything is always
-//! writable. Regular files can't be watched (`EPERM`, as on Linux). A thread
-//! in `epoll_pwait` with nothing ready blocks until a write to any eventfd
-//! (or its timeout), then checks again.
+//! readable (data or end of file, like a pipe); pipes and sockets as their
+//! buffers say. Regular files can't be watched (`EPERM`, as on Linux). A
+//! thread in `epoll_pwait` with nothing ready blocks until any descriptor's
+//! readiness changes (or its timeout), then checks again. A read of an
+//! eventfd whose counter is 0 blocks the same way (`EAGAIN` with
+//! `EFD_NONBLOCK`).
 //!
-//! Shortcuts: eventfds must be created with `EFD_NONBLOCK` (a read of a zero
-//! counter fails with `EAGAIN`; blocking eventfds are UNSUPPORTED), and
-//! `EFD_SEMAPHORE` is UNSUPPORTED. `EPOLLET`/`EPOLLONESHOT` are treated as
+//! Shortcuts: `EFD_SEMAPHORE` is UNSUPPORTED. `EPOLLET`/`EPOLLONESHOT` are treated as
 //! level-triggered. An epoll instance watches descriptor numbers: closing a
 //! watched fd doesn't remove it (Linux removes it once the open file is
 //! gone), it just stops being reported.
@@ -34,13 +34,11 @@ use core::cell::{Cell, RefCell};
 
 use crate::args::{FdNum, UserPtr};
 use crate::handler;
-use crate::sys::fd::{EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, OpenFile, Stat, anon_stat, ready_key};
+use crate::sys::fd::{EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, O_RDWR, Open, OpenFile, Stat, anon_stat, ready_key};
 use crate::sys::time::uptime_ns;
 use crate::syscall::{Ctx, Errno, HandlerFn};
 use crate::thread::OnWake;
 
-const EPOLLERR: u32 = 0x8;
-const EPOLLHUP: u32 = 0x10;
 
 /// `struct epoll_event` on AArch64 (not packed): events, padding, data.
 #[derive(Clone, Copy, Default)]
@@ -81,11 +79,11 @@ pub mod handlers {
         /// `eventfd2(initval, flags)`: a counter descriptor (see module docs).
         pub fn eventfd2(this: &Poll, ctx, initval: u32, flags: u32) -> SysResult {
             const EFD_SEMAPHORE: u32 = 1;
-            if flags & EFD_SEMAPHORE != 0 || flags & O_NONBLOCK == 0 {
-                return Err(ctx.unsupported(Errno::EINVAL, format_args!("only non-blocking, non-semaphore eventfds")));
+            if flags & EFD_SEMAPHORE != 0 {
+                return Err(ctx.unsupported(Errno::EINVAL, format_args!("EFD_SEMAPHORE")));
             }
             let file = Rc::new(EventFd { count: Cell::new(initval as u64), stat: anon_stat() });
-            this.fds.install(file, flags & O_CLOEXEC != 0)
+            this.fds.install(Open::new(file, O_RDWR | flags & O_NONBLOCK), flags & O_CLOEXEC != 0)
         }
     }
 
@@ -93,7 +91,7 @@ pub mod handlers {
         /// `epoll_create1(flags)`: a new, empty epoll instance.
         pub fn epoll_create1(this: &Poll, _ctx, flags: u32) -> SysResult {
             let file = Rc::new(Epoll { interests: RefCell::new(Vec::new()), stat: anon_stat() });
-            this.fds.install(file, flags & O_CLOEXEC != 0)
+            this.fds.install(Open::new(file, O_RDWR), flags & O_CLOEXEC != 0)
         }
     }
 
@@ -106,14 +104,14 @@ pub mod handlers {
             const MOD: u32 = 3;
             let ep = this.fds.get(epfd.raw())?;
             let target = this.fds.get(fd.raw())?;
-            let ep = (&*ep as &dyn core::any::Any).downcast_ref::<Epoll>().ok_or(Errno::EINVAL)?;
+            let ep = (&*ep.file as &dyn core::any::Any).downcast_ref::<Epoll>().ok_or(Errno::EINVAL)?;
             // An instance can't watch itself (Linux: EINVAL).
-            if core::ptr::addr_eq(ep, Rc::as_ptr(&target)) {
+            if core::ptr::addr_eq(ep, Rc::as_ptr(&target.file)) {
                 return Err(Errno::EINVAL);
             }
             // Like Linux, regular files can't be watched. Go relies on this
             // EPERM to fall back to plain reads for every file it opens.
-            if target.readiness().is_none() {
+            if target.file.readiness().is_none() {
                 return Err(Errno::EPERM);
             }
             let mut list = ep.interests.borrow_mut();
@@ -147,7 +145,7 @@ pub mod handlers {
         /// signal mask is ignored (no signals are delivered).
         pub fn epoll_pwait(this: &Poll, ctx, epfd: FdNum, events: UserPtr<EpollEvent>, maxevents: i32, timeout_ms: i32) -> SysResult {
             let ep = this.fds.get(epfd.raw())?;
-            let ep = (&*ep as &dyn core::any::Any).downcast_ref::<Epoll>().ok_or(Errno::EINVAL)?;
+            let ep = (&*ep.file as &dyn core::any::Any).downcast_ref::<Epoll>().ok_or(Errno::EINVAL)?;
             if maxevents <= 0 {
                 return Err(Errno::EINVAL);
             }
@@ -157,7 +155,7 @@ pub mod handlers {
                 if n == maxevents as usize {
                     break;
                 }
-                let now = this.fds.get(i.fd).ok().and_then(|f| f.readiness()).unwrap_or(0);
+                let now = this.fds.get(i.fd).ok().and_then(|f| f.file.readiness()).unwrap_or(0);
                 let ready = now & (i.events | EPOLLERR | EPOLLHUP);
                 if ready != 0 {
                     events.add(n).write(ctx, EpollEvent { events: ready, pad: 0, data: i.data })?;
@@ -168,7 +166,7 @@ pub mod handlers {
                 return Ok(n as u64);
             }
             let deadline = (timeout_ms > 0).then(|| uptime_ns() + timeout_ms as u64 * 1_000_000);
-            if list.iter().any(|i| this.fds.get(i.fd).is_ok_and(|f| f.readied_by_host())) {
+            if list.iter().any(|i| this.fds.get(i.fd).is_ok_and(|f| f.file.readied_by_host())) {
                 ctx.block_for_host(ready_key(), deadline, OnWake::Restart);
             } else {
                 ctx.block(ready_key(), deadline, OnWake::Restart);
@@ -185,8 +183,7 @@ struct EventFd {
 }
 
 impl OpenFile for EventFd {
-    // Shortcut: always non-blocking (`EFD_NONBLOCK` is required at creation).
-    fn read(&self, _ctx: &mut Ctx, buf: &mut [u8]) -> Result<usize, Errno> {
+    fn read(&self, buf: &mut [u8], _off: usize) -> Result<usize, Errno> {
         if buf.len() < 8 {
             return Err(Errno::EINVAL);
         }
@@ -199,7 +196,7 @@ impl OpenFile for EventFd {
         Ok(8)
     }
 
-    fn write(&self, _ctx: &mut Ctx, buf: &[u8]) -> Result<usize, Errno> {
+    fn write(&self, _ctx: &mut Ctx, buf: &[u8], _off: usize) -> Result<usize, Errno> {
         let add = u64::from_le_bytes(buf.get(..8).ok_or(Errno::EINVAL)?.try_into().unwrap());
         if add == u64::MAX {
             return Err(Errno::EINVAL);
@@ -212,10 +209,6 @@ impl OpenFile for EventFd {
 
     fn stat(&self) -> Stat {
         self.stat
-    }
-
-    fn status_flags(&self) -> u32 {
-        2 | O_NONBLOCK // O_RDWR
     }
 
     fn readiness(&self) -> Option<u32> {
@@ -239,10 +232,6 @@ struct Epoll {
 impl OpenFile for Epoll {
     fn stat(&self) -> Stat {
         self.stat
-    }
-
-    fn status_flags(&self) -> u32 {
-        2 // O_RDWR
     }
 
     /// Never ready itself (nobody here watches an epoll instance).

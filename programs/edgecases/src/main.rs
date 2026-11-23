@@ -20,6 +20,7 @@ fn setup(k: &mut Kernel) {
     let fds = sys::fd::Fds::new();
     let files = sys::fs::Files::new(fds, root);
     let poll = sys::poll::Poll::new(fds);
+    let pipes = sys::pipe::Pipes::new(fds);
 
     // Static musl C.
     purebin::syscalls!(p, {
@@ -35,6 +36,7 @@ fn setup(k: &mut Kernel) {
         MUNMAP            => sys::ignore,
         // Shortcut: no signal is ever delivered.
         RT_SIGPROCMASK    => sys::signal::rt_sigprocmask_ignore,
+        RT_SIGACTION      => sys::signal::rt_sigaction_ignore,
         CLONE             => sys::thread::clone,
         FUTEX             => sys::thread::futex,
         EXIT              => sys::thread::exit_thread,
@@ -69,7 +71,8 @@ fn setup(k: &mut Kernel) {
         MKDIRAT           => files.mkdirat(),
         GETDENTS64        => fds.getdents64(),
         RENAMEAT          => files.renameat(),
-        RENAMEAT2         => files.renameat(),
+        PIPE2             => pipes.pipe2(),
+        FTRUNCATE         => fds.ftruncate(),
         // zig's malloc (first used by opendir) asks for the CPU count.
         SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
     });

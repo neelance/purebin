@@ -272,7 +272,7 @@ fn contents_hash(file: &dyn OpenFile) -> [u8; 32] {
     let mut h = Sha256::new();
     let mut buf = alloc::vec![0u8; 64 << 10];
     let mut off = 0;
-    while let Ok(n @ 1..) = file.read_at(&mut buf, off) {
+    while let Ok(n @ 1..) = file.read(&mut buf, off) {
         h.update(&buf[..n]);
         off += n;
     }

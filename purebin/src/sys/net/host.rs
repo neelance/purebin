@@ -256,7 +256,6 @@ impl Subsystem for HostNet {
                             let (host_end, mut program_end) = Stream::pair(peer, Addr { ip: GUEST_IP, port: c.port });
                             program_end.host = true;
                             listener.queue.borrow_mut().push_back((program_end, peer));
-                            crate::thread::wake(listener.key(), usize::MAX);
                             crate::thread::wake(crate::sys::fd::ready_key(), usize::MAX);
                             c.bridge = Some(host_end);
                             inner.forwarded += 1;

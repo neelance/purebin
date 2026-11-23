@@ -11,18 +11,6 @@ Reference paths are relative to the upstream repositories:
 
 ## Files and descriptors
 
-- **An open-file layer, before adding `dup`.** Both projects keep two
-  levels: the fd table entry holds only {open file, fd flags}, and the
-  offset and status flags (`O_APPEND`) live in a shared open-file object.
-  See gVisor `sentry/kernel/fd_table.go` (`type descriptor struct`) and
-  Starnix `vfs/fd_table.rs` (`FdTableEntry`) and `vfs/file_object.rs`
-  (`offset`). Our `Fd::File { file, pos, access }` stores the offset in the
-  descriptor, so a naive `dup` would give two fds separate offsets, and the
-  bug would be silent. Needed for `dup`/`dup2`/`dup3` and
-  `fcntl(F_DUPFD[_CLOEXEC])`: shell-style redirection, `fdopen(dup(fd))`,
-  interpreters. dup3 semantics: gVisor `sentry/syscalls/linux/sys_file.go`
-  (flags other than `O_CLOEXEC` are `EINVAL`; the target is closed
-  silently). Size: M. Dup of stdin/stdout/stderr alone needs none of this.
 - **Per-component path limit.** Linux limits each path component to 255
   bytes and the whole path to 4096; our `fs::MAX_PATH` (255) limits the
   whole normalized path, because `Path` is stored inline in every `File`.
@@ -106,10 +94,8 @@ Reference paths are relative to the upstream repositories:
   hasn't been tested under real parallel load. Reporting e.g. 4 CPUs would
   make Go run 4 threads that take turns on our one core (cooperatively;
   see "Timer preemption"). A test, not a speedup. Size: S.
-- **Eventfd extras:** blocking reads (`ctx.block(ready_key(), None,
-  OnWake::Restart)` when the counter is 0) and `EFD_SEMAPHORE` (read returns
-  1 and decrements by 1; gVisor `sentry/fsimpl/eventfd/eventfd.go`). Both
-  are UNSUPPORTED today. Size: S.
+- **`EFD_SEMAPHORE`**: a read returns 1 and decrements by 1 (gVisor
+  `sentry/fsimpl/eventfd/eventfd.go`). UNSUPPORTED today. Size: S.
 - **Real `EPOLLET`/`EPOLLONESHOT`** (we treat both as level-triggered).
   ONESHOT clears the interest's mask after reporting. ET reports once per
   change, e.g. a per-interest sequence number of the last eventfd write
@@ -222,3 +208,46 @@ Reference paths are relative to the upstream repositories:
   mounts, permissions; RCU fd tables: built for many processes and cores.
 - Computing `AT_HWCAP` from ID registers: a fixed subset behaves the same
   emulated and with `--accel`.
+
+## Simpler structure (second comparison, 2026-11-23)
+
+The second comparison with Starnix and gVisor asked what would make
+purebin simpler. Done: the descriptor layer (`sys::fd::Open`: access
+mode, offset, `O_APPEND`, `O_NONBLOCK` and blocking for every kind of
+file; files return `EAGAIN`) and one byte channel for pipes and sockets
+(`sys::pipe::Chan`). Left, each a simplification of its own:
+
+- **`ReadOnly` as a frozen `Ram`**: `Ram` already serves embedded bytes in
+  place; `ReadOnly` keeps a second node table, open-file type and listing
+  (~250 lines). Size: M.
+- **One-component lookups**: `lookup(dir, name)` with entries stored as
+  {parent, name} would make renaming a directory easy and make `Host`'s
+  9P walks linear in the depth (today each lookup walks from the root).
+  Size: M-L.
+- **One swap-in file system**: `fs::output`'s `Side` and `download`'s
+  `Later` are the same idea (a file system that becomes another one).
+  One tree walker for `send_tree`/`put_tree`. Size: S.
+- **Memory**: one primitive for kernel access to user memory
+  (`mmu::user_slice`) used by the trap path, `Ctx`, the thread-exit tid
+  write and the stack writer; user slices borrowed from `Ctx` instead of
+  `'static`. `LazyRegions` grown into a small mapping list would make a
+  real `munmap` ~10 lines (see the region table above). Size: M.
+- **Program lifecycle**: an `enum Run { Waiting, Running, Exited }`
+  instead of `elf`/`held`/`start_requested`/`exited`; `StartSignal` has
+  one real implementation (`Output`), so the trait can go. Size: S.
+- **`handler!` generating the bound methods** (the 46 one-line
+  `fn read(&'static self) -> impl HandlerFn` wrappers). Size: S.
+- **Kernel connections as streams**: `KernelListener`/`KernelConn`
+  (dashboard) could be plain `Stream`s taken from a port. Size: S.
+
+Reported and not fixed (small, or needing the structure above):
+- `MAP_FIXED_NOREPLACE` sees the whole reserved `brk` range as in use
+  (`EEXIST` where Linux would map); needs the region table.
+- A blocking syscall that restarts is counted again in the summary.
+- `Host::stat` of a file deleted on the host between lookup and stat
+  gives a zeroed `Stat` instead of `ENOENT`.
+- `Reads` hashes a directory's names by listing it again rather than
+  from what the program read (a change in between goes unseen).
+- An outbound connection's local port ignores a port bound before.
+- Pipes take as much of a write as fits; Linux works in pages, so a
+  non-blocking write may get `EAGAIN` there where we write a few bytes.

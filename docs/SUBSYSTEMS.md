@@ -127,9 +127,12 @@ pub trait FileSystem {                     // what a mount point holds
 }
 ```
 
-- An fd table entry is `{ file: Rc<dyn OpenFile>, cloexec }`. Two fds
-  (after `dup`, or in parent and child after `fork`) share one open file
-  and its offset. This is the open-file layer from `IDEAS.md`.
+- An fd table entry is `{ file: Rc<Open>, cloexec }`; `Open` is the open
+  file description: the `OpenFile`, its status flags (access mode,
+  `O_APPEND`, `O_NONBLOCK`) and its offset. Two fds (after `dup`, or in
+  parent and child after `fork`) share it. File types don't block: they
+  return `EAGAIN`, and `Open::or_wait` blocks unless `O_NONBLOCK`. (As
+  built; the sketch above is the original plan.)
 - `Files` owns the mount table and resolves paths across mounts (`..`,
   symlinks, `EXDEV` for `rename` across mounts, listing a directory that
   holds a mount point). File systems only resolve paths inside themselves.

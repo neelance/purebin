@@ -209,7 +209,7 @@ impl Cache {
                             None => {
                                 let f = fs.open(child, Access::READ)?;
                                 let mut d = alloc::vec![0; st.size as usize];
-                                let n = f.read_at(&mut d, 0)?;
+                                let n = f.read(&mut d, 0)?;
                                 d.truncate(n);
                                 d
                             }

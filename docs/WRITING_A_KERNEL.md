@@ -205,10 +205,14 @@ purebin::handler! {
   `user_cstr`, `read_user::<T>`, `write_user`. All return `EFAULT` for
   unmapped addresses.
 - A custom handler that needs descriptors captures `fds` and uses its
-  methods: `fds.get(fd)?` (the open file, or `EBADF`, so it also validates
-  an fd), `fds.install(file, cloexec)`, `fds.remove(fd)`. Your own kind of
-  descriptor (a fake device, a generated `/proc` file) is a type that
-  implements `sys::fd::OpenFile` (every method has a Linux-like default).
+  methods: `fds.get(fd)?` (the open file description, `sys::fd::Open`, or
+  `EBADF`, so it also validates an fd), `fds.install(Open::new(file,
+  flags), cloexec)`, `fds.remove(fd)`. Your own kind of descriptor (a fake
+  device, a generated `/proc` file) is a type that implements
+  `sys::fd::OpenFile` (every method has a Linux-like default); `Open`
+  handles the access mode, the offset (say `seekable`), `O_APPEND`, and
+  blocking: return `EAGAIN` when nothing can be read or written yet, and
+  wake `sys::fd::ready_key()` when that changes.
   Custom path handlers capture `files` (`files.lookup(path)` gives the
   file system and node).
   `ctx.process()` has the load address, program break and mmap cursor;
@@ -735,8 +739,10 @@ Enough to change the library itself, e.g. to add a kernel feature:
   buffer is dropped or replaced. The kernel reads program memory directly
   through user addresses after checking them (`Ctx::user_bytes`, which also
   faults in demand-zero pages).
-- **Descriptors:** `sys/fd.rs`: `Fds` is a table of `Rc<dyn OpenFile>`
-  (plus close-on-exec); stdio is there, eventfd/epoll in `sys/poll.rs`,
+- **Descriptors:** `sys/fd.rs`: `Fds` is a table of `Rc<Open>` (open
+  file descriptions: an `OpenFile` with status flags and offset, plus
+  close-on-exec per descriptor); stdio is there, pipes and the byte
+  channel sockets share in `sys/pipe.rs`, eventfd/epoll in `sys/poll.rs`,
   in-memory files in `sys/fs/ram.rs` (`RamFile`). Subsystem instances live
   for the whole run (`Box::leak`); bound handlers are closures capturing
   them, stored inline by `p.syscall` (at most 16 bytes, no heap).

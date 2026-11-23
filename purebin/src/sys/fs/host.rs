@@ -33,11 +33,11 @@ use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
-use core::cell::{Cell, RefCell};
+use core::cell::RefCell;
 
 use super::{Access, FileSystem};
-use crate::sys::fd::{OpenFile, S_IFDIR, S_IFLNK, Stat, copy_at, seek_to};
-use crate::syscall::{Ctx, Errno};
+use crate::sys::fd::{OpenFile, S_IFDIR, S_IFLNK, Stat, copy_at};
+use crate::syscall::Errno;
 use crate::p9::{Attr, Client, DirEntry};
 
 /// A host directory declared by [`host_dir!`](crate::host_dir): the record
@@ -226,7 +226,7 @@ impl FileSystem for Host {
             Some(d) => Contents::File(d),
             None => Contents::Dir(self.list(node)?),
         };
-        Ok(Rc::new(HostFile { fs: self, node, stat, contents, pos: Cell::new(0) }))
+        Ok(Rc::new(HostFile { fs: self, node, stat, contents }))
     }
 
     fn contents(&self, _node: usize) -> Option<&'static [u8]> {
@@ -277,57 +277,27 @@ struct HostFile {
     node: usize,
     stat: Stat,
     contents: Contents,
-    /// Offset; for a directory, the position in its listing.
-    pos: Cell<usize>,
 }
 
 impl OpenFile for HostFile {
-    fn read(&self, _ctx: &mut Ctx, buf: &mut [u8]) -> Result<usize, Errno> {
-        let n = self.read_at(buf, self.pos.get())?;
-        self.pos.set(self.pos.get() + n);
-        Ok(n)
-    }
-
-    fn read_at(&self, buf: &mut [u8], off: usize) -> Result<usize, Errno> {
+    fn read(&self, buf: &mut [u8], off: usize) -> Result<usize, Errno> {
         match &self.contents {
             Contents::File(d) => Ok(copy_at(d, off, buf)),
             Contents::Dir(_) => Err(Errno::EISDIR),
         }
     }
 
-    fn seek(&self, off: i64, whence: u32) -> Result<u64, Errno> {
-        let len = match &self.contents {
-            Contents::File(d) => d.len(),
-            Contents::Dir(_) => 0,
-        };
-        let new = seek_to(self.pos.get(), len, off, whence)?;
-        self.pos.set(new);
-        Ok(new as u64)
+    fn seekable(&self) -> bool {
+        true
     }
 
     fn stat(&self) -> Stat {
         self.stat
     }
 
-    fn status_flags(&self) -> u32 {
-        0 // O_RDONLY
-    }
-
-    fn getdents(&self, _ctx: &mut Ctx, out: &mut [u8]) -> Result<usize, Errno> {
+    fn getdents(&self, out: &mut [u8], pos: usize) -> Result<(usize, usize), Errno> {
         let Contents::Dir(entries) = &self.contents else { return Err(Errno::ENOTDIR) };
-        let (mut pos, mut n) = (self.pos.get(), 0);
-        while let Some(e) = entries.get(pos) {
-            let Some(end) = super::put_dirent(out, n, e.ino, pos as u64 + 1, e.dtype, &e.name) else {
-                if n == 0 {
-                    return Err(Errno::EINVAL); // buffer too small for the next record
-                }
-                break;
-            };
-            n = end;
-            pos += 1;
-        }
-        self.pos.set(pos);
-        Ok(n)
+        super::put_dirents(out, pos, |i| entries.get(i).map(|e| (e.ino, e.dtype, &e.name[..], i + 1)))
     }
 
     fn path(&self) -> Option<Vec<u8>> {

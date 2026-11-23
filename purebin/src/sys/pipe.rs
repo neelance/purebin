@@ -13,8 +13,9 @@
 //! buffer (64 KiB) is full, and fails with `EPIPE` once no read end is
 //! open. A program's descriptors close when it exits, so the reader of a
 //! pipe from an exited writer sees end of file. Readiness for epoll: the
-//! read end when there is data or no writer, the write end when there is
-//! room or no reader.
+//! read end has `EPOLLIN` with data and `EPOLLHUP` once no writer is
+//! left; the write end `EPOLLOUT` with room and `EPOLLERR` once no reader
+//! is left.
 //!
 //! A program can make pipes itself with `pipe2` (`pipes.pipe2()`, from a
 //! [`Pipes`] bound to its descriptor table). With `O_NONBLOCK` (from
@@ -32,48 +33,116 @@ use core::cell::{Cell, RefCell};
 
 use crate::args::UserPtr;
 use crate::handler;
-use crate::sys::fd::{EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, OpenFile, Stat, ready_key};
+use crate::sys::fd::{EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, O_RDONLY, O_WRONLY, Open, OpenFile, Stat, ready_key};
 use crate::syscall::{Ctx, Errno, HandlerFn};
-use crate::thread::OnWake;
 
 /// How many bytes a pipe holds before writers block (Linux's default).
 pub const CAPACITY: usize = 64 << 10;
 
-const EPIPE: Errno = Errno(32);
+pub(crate) const EPIPE: Errno = Errno(32);
 const S_IFIFO: u32 = 0o010000;
 
-struct Pipe {
-    buf: RefCell<VecDeque<u8>>,
-    readers: Cell<usize>,
-    writers: Cell<usize>,
-    stat: Stat,
+/// A one-way byte channel: a pipe, or one direction of a connection
+/// ([`sys::net`](crate::sys::net)). Readers and writers don't block here:
+/// they get `EAGAIN`, and the descriptor layer decides
+/// ([`Open::or_wait`]). Every change wakes [`ready_key`].
+pub(crate) struct Chan {
+    pub(crate) buf: RefCell<VecDeque<u8>>,
+    capacity: usize,
+    /// The writing end may still write (open, not shut down).
+    pub(crate) writing: Cell<bool>,
+    /// The reading end may still read.
+    pub(crate) reading: Cell<bool>,
 }
 
-impl Pipe {
-    /// Wait key: readers and writers of this pipe block on its address.
-    fn key(&self) -> u64 {
-        self as *const Pipe as u64
+impl Chan {
+    pub(crate) fn new(capacity: usize) -> Rc<Chan> {
+        Rc::new(Chan { buf: RefCell::new(VecDeque::new()), capacity, writing: Cell::new(true), reading: Cell::new(true) })
     }
 
     /// Something changed (data, room, an end closed): wake whoever waits.
-    fn changed(&self) {
-        crate::thread::wake(self.key(), usize::MAX);
+    pub(crate) fn changed(&self) {
         crate::thread::wake(ready_key(), usize::MAX);
+    }
+
+    /// Takes up to `out.len()` bytes: 0 at end of file (no writer, or
+    /// reading shut down), `EAGAIN` while empty.
+    pub(crate) fn recv(&self, out: &mut [u8]) -> Result<usize, Errno> {
+        let mut buf = self.buf.borrow_mut();
+        if buf.is_empty() {
+            if !self.writing.get() || !self.reading.get() || out.is_empty() {
+                return Ok(0); // end of file
+            }
+            return Err(Errno::EAGAIN);
+        }
+        let n = out.len().min(buf.len());
+        for (o, b) in out.iter_mut().zip(buf.drain(..n)) {
+            *o = b;
+        }
+        drop(buf);
+        self.changed(); // room for the writer
+        Ok(n)
+    }
+
+    /// Queues as much of `data` as fits: `EPIPE` once nobody reads,
+    /// `EAGAIN` while full. A short count if only part fits.
+    pub(crate) fn send(&self, data: &[u8]) -> Result<usize, Errno> {
+        if data.is_empty() {
+            return Ok(0);
+        }
+        if !self.writing.get() || !self.reading.get() {
+            return Err(EPIPE);
+        }
+        let mut buf = self.buf.borrow_mut();
+        let n = data.len().min(self.capacity - buf.len());
+        if n == 0 {
+            return Err(Errno::EAGAIN);
+        }
+        buf.extend(&data[..n]);
+        drop(buf);
+        self.changed(); // data for the reader
+        Ok(n)
+    }
+
+    /// Readiness of a pipe's read end, as Linux has it: `EPOLLIN` with
+    /// data, `EPOLLHUP` once the writer is gone.
+    pub(crate) fn read_readiness(&self) -> u32 {
+        let mut r = 0;
+        if !self.buf.borrow().is_empty() {
+            r |= EPOLLIN;
+        }
+        if !self.writing.get() {
+            r |= EPOLLHUP;
+        }
+        r
+    }
+
+    /// Readiness of a pipe's write end: `EPOLLOUT` with room, `EPOLLERR`
+    /// once the reader is gone.
+    pub(crate) fn write_readiness(&self) -> u32 {
+        let mut r = 0;
+        if self.buf.borrow().len() < self.capacity {
+            r |= EPOLLOUT;
+        }
+        if !self.reading.get() {
+            r |= EPOLLERR;
+        }
+        r
     }
 }
 
 /// A new pipe: its read end and its write end. Put them in descriptor
 /// tables with [`Fds::set`](crate::sys::fd::Fds::set) (or `install`).
-pub fn new() -> (Rc<dyn OpenFile>, Rc<dyn OpenFile>) {
-    let (r, w) = ends(false);
-    (r, w)
+pub fn new() -> (Rc<Open>, Rc<Open>) {
+    ends(0)
 }
 
-fn ends(nonblock: bool) -> (Rc<ReadEnd>, Rc<WriteEnd>) {
+/// A new pipe's ends, with `flags` (`O_NONBLOCK`) on both.
+fn ends(flags: u32) -> (Rc<Open>, Rc<Open>) {
     let mut stat = crate::sys::fd::anon_stat();
     stat.mode = S_IFIFO | 0o600;
-    let pipe = Rc::new(Pipe { buf: RefCell::new(VecDeque::new()), readers: Cell::new(1), writers: Cell::new(1), stat });
-    (Rc::new(ReadEnd(pipe.clone(), Cell::new(nonblock))), Rc::new(WriteEnd(pipe, Cell::new(nonblock))))
+    let chan = Chan::new(CAPACITY);
+    (Open::new(Rc::new(ReadEnd(chan.clone(), stat)), O_RDONLY | flags), Open::new(Rc::new(WriteEnd(chan, stat)), O_WRONLY | flags))
 }
 
 /// The `pipe2` syscall, putting new pipes into a program's descriptor table.
@@ -105,7 +174,7 @@ pub mod handlers {
             if flags & !(O_CLOEXEC | O_NONBLOCK) != 0 {
                 return Err(ctx.unsupported(Errno::EINVAL, format_args!("pipe2 flags {flags:#o}")));
             }
-            let (r, w) = ends(flags & O_NONBLOCK != 0);
+            let (r, w) = ends(flags & O_NONBLOCK);
             let cloexec = flags & O_CLOEXEC != 0;
             let rfd = this.fds.install(r, cloexec)?;
             let wfd = match this.fds.install(w, cloexec) {
@@ -121,104 +190,45 @@ pub mod handlers {
     }
 }
 
-/// The read end; the flag is `O_NONBLOCK`.
-struct ReadEnd(Rc<Pipe>, Cell<bool>);
-/// The write end; the flag is `O_NONBLOCK`.
-struct WriteEnd(Rc<Pipe>, Cell<bool>);
+/// The read end.
+struct ReadEnd(Rc<Chan>, Stat);
+/// The write end.
+struct WriteEnd(Rc<Chan>, Stat);
 
 impl Drop for ReadEnd {
     fn drop(&mut self) {
-        self.0.readers.set(self.0.readers.get() - 1);
+        self.0.reading.set(false);
         self.0.changed();
     }
 }
 
 impl Drop for WriteEnd {
     fn drop(&mut self) {
-        self.0.writers.set(self.0.writers.get() - 1);
+        self.0.writing.set(false);
         self.0.changed();
     }
 }
 
 impl OpenFile for ReadEnd {
-    fn read(&self, ctx: &mut Ctx, out: &mut [u8]) -> Result<usize, Errno> {
-        let p = &self.0;
-        let mut buf = p.buf.borrow_mut();
-        if buf.is_empty() {
-            if p.writers.get() == 0 || out.is_empty() {
-                return Ok(0); // end of file
-            }
-            if self.1.get() {
-                return Err(Errno::EAGAIN);
-            }
-            drop(buf);
-            ctx.block(p.key(), None, OnWake::Restart);
-            return Ok(0);
-        }
-        let n = out.len().min(buf.len());
-        for (o, b) in out.iter_mut().zip(buf.drain(..n)) {
-            *o = b;
-        }
-        drop(buf);
-        p.changed(); // room for writers
-        Ok(n)
+    fn read(&self, out: &mut [u8], _off: usize) -> Result<usize, Errno> {
+        self.0.recv(out)
     }
-
     fn stat(&self) -> Stat {
-        self.0.stat
+        self.1
     }
-
-    fn status_flags(&self) -> u32 {
-        if self.1.get() { O_NONBLOCK } else { 0 } // O_RDONLY
-    }
-
-    fn set_status_flags(&self, flags: u32) {
-        self.1.set(flags & O_NONBLOCK != 0);
-    }
-
     fn readiness(&self) -> Option<u32> {
-        let p = &self.0;
-        Some(if !p.buf.borrow().is_empty() || p.writers.get() == 0 { EPOLLIN } else { 0 })
+        Some(self.0.read_readiness())
     }
 }
 
 impl OpenFile for WriteEnd {
-    fn write(&self, ctx: &mut Ctx, data: &[u8]) -> Result<usize, Errno> {
-        let p = &self.0;
-        if p.readers.get() == 0 {
-            return Err(EPIPE);
-        }
-        let mut buf = p.buf.borrow_mut();
-        let room = CAPACITY - buf.len();
-        if room == 0 && !data.is_empty() {
-            if self.1.get() {
-                return Err(Errno::EAGAIN);
-            }
-            drop(buf);
-            ctx.block(p.key(), None, OnWake::Restart);
-            return Ok(0);
-        }
-        let n = data.len().min(room);
-        buf.extend(&data[..n]);
-        drop(buf);
-        p.changed(); // data for readers
-        Ok(n)
+    fn write(&self, _ctx: &mut Ctx, data: &[u8], _off: usize) -> Result<usize, Errno> {
+        self.0.send(data)
     }
-
     fn stat(&self) -> Stat {
-        self.0.stat
+        self.1
     }
-
-    fn status_flags(&self) -> u32 {
-        1 | if self.1.get() { O_NONBLOCK } else { 0 } // O_WRONLY
-    }
-
-    fn set_status_flags(&self, flags: u32) {
-        self.1.set(flags & O_NONBLOCK != 0);
-    }
-
     fn readiness(&self) -> Option<u32> {
-        let p = &self.0;
-        Some(if p.buf.borrow().len() < CAPACITY || p.readers.get() == 0 { EPOLLOUT } else { 0 })
+        Some(self.0.write_readiness())
     }
 }
