@@ -1,0 +1,5 @@
+parent 1 started child 2 (its parent: me? yes)
+child wrote: child 2 of 1: hello from the parent, GREETING=hi
+waitpid: that child, exited 1, code 3
+waitpid again: ECHILD
+posix_spawn /usr/bin/nope: No such file or directory

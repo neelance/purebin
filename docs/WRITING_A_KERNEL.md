@@ -283,6 +283,37 @@ wc.syscall(nr::READ, wc_fds.read());
 - `p.named("npm")` names a program in reports (default: argv[0]'s file
   name, so two Node programs would both be `[node]`).
 
+### Programs that start programs (`posix_spawn`, `execve`)
+
+A program that spawns (`posix_spawn`, `vfork` + `execve`) is made with
+`sys::spawn::Processes`: its setup function runs per process, with a
+descriptor table made for that process, and `execve` asks the harness:
+
+```rust
+let procs = sys::spawn::Processes::new();
+let child = procs.template(k, "child", CHILD_ELF, |p, fds| {
+    purebin::syscalls!(p, { WRITEV => fds.writev(), EXIT_GROUP => sys::process::exit });
+});
+let parent = procs.program(k, PARENT_ELF, &["parent"], |p, fds| {
+    purebin::syscalls!(p, {
+        CLONE => procs.clone(), EXECVE => procs.execve(), WAIT4 => procs.wait4(),
+        DUP3 => fds.dup3(), /* ... */
+    });
+});
+procs.on_exec(parent.template(), move |e| match e.path() {
+    "/usr/bin/child" => e.run(child),
+    _ => e.refuse(Errno::ENOENT),
+});
+```
+
+- The handler belongs to the template of the program calling `execve`
+  (`e.path()`, `e.name()`, `e.argv()`, `e.env()`); no handler refuses
+  every exec (`EACCES`). Nothing is looked up in a file system.
+- A `vfork` child runs the parent's code (with the parent's setup and a
+  copy of its descriptors) until it execs; `O_CLOEXEC` descriptors close
+  at exec. `fork` without exec is UNSUPPORTED.
+- `programs/spawn` shows it; `docs/PROCESSES.md` has the design.
+
 ### Outputs and re-runs (the dev-server scenario)
 
 Programs can feed each other through trees and be re-run when what they

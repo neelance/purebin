@@ -81,7 +81,7 @@ handler! {
 
 /// What `clone` and `clone3` share: a new thread with the caller's
 /// registers, x0 = 0, and sp = `stack` (if not 0).
-fn spawn_thread(ctx: &mut crate::Ctx, flags: u64, stack: u64, parent_tid: UserPtr<u32>, tls: u64, child_tid: UserPtr<u32>) -> crate::SysResult {
+pub(crate) fn spawn_thread(ctx: &mut crate::Ctx, flags: u64, stack: u64, parent_tid: UserPtr<u32>, tls: u64, child_tid: UserPtr<u32>) -> crate::SysResult {
     if flags & (CLONE_VM | CLONE_THREAD) != CLONE_VM | CLONE_THREAD {
         return Err(ctx.unsupported(Errno::ENOSYS, format_args!("only threads (CLONE_VM | CLONE_THREAD), no new processes")));
     }

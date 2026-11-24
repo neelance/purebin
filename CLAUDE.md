@@ -7,7 +7,7 @@ binary (static, or dynamically linked with its libraries as files). See
 `docs/SUBSYSTEMS.md` is the planned redesign of files and descriptors
 (subsystem instances, bound handlers, a syscall table per program).
 `docs/PROCESSES.md` is the design for spawn/exec (exec as a request the
-harness's handler decides; not implemented).
+harness's handler decides; vfork+exec and wait4 implemented in `sys::spawn`).
 To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
 
 ## Layout
@@ -27,6 +27,8 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
   published as snapshots; `fs/dev.rs`: `/dev/null` and `/dev/zero`), `rerun` (restart a program when its reads changed),
   `git` (a repository's tree at a commit, branch or tag: resolved by gix,
   cached by commit, shallow-cloned by gix as a restricted program),
+  `spawn` (`Processes`: posix_spawn/vfork children, `execve` decided by
+  the template's exec handler, `wait4`),
   `map` (a tool run per item of an input tree, each run cached, outputs
   merged into the input),
   `cache` (an action cache on the host: outputs reused when reads match),

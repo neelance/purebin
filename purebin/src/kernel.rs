@@ -132,7 +132,8 @@ impl Kernel {
             // field is written before use.
             unsafe { Program::alloc(template) }
         };
-        debug_assert!(core::ptr::eq(p.template(), template));
+        p.template.set(template); // the static first program's may be another
+
         let pid = if index == 0 { crate::sys::process::PID } else { crate::thread::new_tid() };
         let mut s = p.state();
         s.argv = argv;
@@ -348,6 +349,11 @@ pub(crate) struct ProgramState {
     pub(crate) spawned: bool,
     /// Released ([`Program::release`]): not a program any more until reused.
     pub(crate) released: bool,
+    /// Its environment if not its template's (given to `execve`).
+    pub(crate) envp: Option<&'static [&'static str]>,
+    /// Runs in its parent's address space ([`Program::fork_vm`]) until it
+    /// execs: the space isn't its to free.
+    pub(crate) shares_space: bool,
     /// Facts about the loaded program (valid once it runs).
     pub(crate) process: ProcessInfo,
     /// Position in the kernel's program list.
@@ -382,6 +388,8 @@ impl ProgramState {
             addr_of_mut!((*s).own).write(Table::new());
             addr_of_mut!((*s).spawned).write(false);
             addr_of_mut!((*s).released).write(false);
+            addr_of_mut!((*s).envp).write(None);
+            addr_of_mut!((*s).shares_space).write(false);
             addr_of_mut!((*s).process).write(ProcessInfo::EMPTY);
             addr_of_mut!((*s).index).write(0);
             addr_of_mut!((*s).pid).write(0);
@@ -401,6 +409,8 @@ impl ProgramState {
             own: Table::new(),
             spawned: false,
             released: false,
+            envp: None,
+            shares_space: false,
             process: ProcessInfo::EMPTY,
             index: 0,
             pid: 0,
@@ -605,9 +615,12 @@ impl Program {
             assert!(s.exited.is_some(), "release: the process hasn't exited");
             s.released = true;
             s.own.clear();
-            core::mem::replace(&mut s.space, usize::MAX)
+            let space = core::mem::replace(&mut s.space, usize::MAX);
+            (!core::mem::take(&mut s.shares_space)).then_some(space)
         };
-        crate::mmu::free_space(space);
+        if let Some(space) = space {
+            crate::mmu::free_space(space);
+        }
         get().free.grow(self);
     }
 
@@ -1000,6 +1013,18 @@ impl Template {
     /// read its [`exit_status`](Program::exit_status), then
     /// [`release`](Program::release) it.
     pub fn spawn(&'static self, argv: &'static [&'static str], setup: impl FnOnce(&'static Program)) -> &'static Program {
+        let (p, index, pid) = self.new_process(argv);
+        // SAFETY: one CPU; spawns don't nest (setup only configures).
+        unsafe { SETTING_UP = Some(p) };
+        setup(p);
+        unsafe { SETTING_UP = None };
+        p.launch(index, pid);
+        p
+    }
+
+    /// A process of this template (fresh, or a released one reused), not
+    /// started: the process, its index and pid.
+    fn new_process(&'static self, argv: &'static [&'static str]) -> (&'static Program, usize, u64) {
         let k = get();
         let reused = k.free.len.checked_sub(1).and_then(|i| k.free.get(i));
         let (p, index) = match reused {
@@ -1026,12 +1051,83 @@ impl Template {
             s.spawned = true;
             s.space = usize::MAX;
         }
-        // SAFETY: as above; spawns don't nest (setup only configures).
-        unsafe { SETTING_UP = Some(p) };
-        setup(p);
+        (p, index, pid)
+    }
+}
+
+impl Program {
+    /// A child process that runs in this program's address space, as a
+    /// thread would (`clone` with `CLONE_VM | CLONE_VFORK`), until it
+    /// [`exec`](Self::exec)s or exits: same template, a thread starting
+    /// with `frame` and the caller's FP/SIMD registers and TLS. `setup`
+    /// gives it its syscall table (subsystem instances made meanwhile are
+    /// its own, as in [`Template::spawn`]). Called from a handler of this
+    /// program; release the child once it exited.
+    pub fn fork_vm(&'static self, frame: crate::trap::TrapFrame, setup: impl FnOnce(&'static Program)) -> &'static Program {
+        let (argv, info, space, envp) = {
+            let s = self.state();
+            (s.argv, s.process, s.space, s.envp)
+        };
+        let (child, index, pid) = self.template().new_process(argv);
+        {
+            let mut s = child.state();
+            s.process = info;
+            s.space = space;
+            s.shares_space = true;
+            s.envp = envp;
+        }
+        // SAFETY: one CPU; spawns don't nest (setup only configures).
+        unsafe { SETTING_UP = Some(child) };
+        setup(child);
         unsafe { SETTING_UP = None };
-        p.launch(index, pid);
-        p
+        crate::thread::spawn_into(index, pid, frame);
+        for sub in hooks(child) {
+            sub.program_started(child);
+        }
+        child
+    }
+
+    /// Replaces the image of the calling program (`execve`): its threads
+    /// end, it gets `template` (binary, name, counters), `argv` and `envp`,
+    /// a fresh address space, and a new syscall table from `setup`
+    /// (subsystem instances made meanwhile are its own; the old ones are
+    /// no longer reached by its hooks: let go of what they hold). Same pid.
+    /// Called from one of its own handlers (the calling thread doesn't
+    /// continue).
+    pub fn exec(&'static self, template: &'static Template, argv: &'static [&'static str], envp: &'static [&'static str], setup: impl FnOnce(&'static Program)) {
+        let (index, pid) = {
+            let s = self.state();
+            (s.index, s.pid)
+        };
+        crate::thread::end_program(index);
+        {
+            let mut s = self.state();
+            for nr in 0..=nr::MAX {
+                s.syscalls[nr] = None;
+            }
+            s.own.clear();
+            s.argv = argv;
+            s.envp = Some(envp);
+            if core::mem::take(&mut s.shares_space) {
+                s.space = usize::MAX; // the parent's: not freed
+            }
+        }
+        self.template.set(template);
+        // SAFETY: one CPU; spawns don't nest (setup only configures).
+        unsafe { SETTING_UP = Some(self) };
+        setup(self);
+        unsafe { SETTING_UP = None };
+        self.launch(index, pid);
+    }
+
+    /// Its process id.
+    pub fn pid(&self) -> u64 {
+        self.state().pid
+    }
+
+    /// Its arguments (as of its last start or exec).
+    pub fn argv(&self) -> &'static [&'static str] {
+        self.state().argv
     }
 }
 

@@ -268,14 +268,39 @@ pub struct Fds {
     /// What fd 1 writes to, if not the console ([`stdout`](Fds::stdout)),
     /// restored on a restart.
     stdout_file: RefCell<Option<Rc<Open>>>,
+    /// Copied from another table ([`inherit`](Fds::inherit)): a start
+    /// doesn't reset it to stdin, stdout and stderr.
+    inherited: Cell<bool>,
 }
 
 impl Fds {
+    /// A table for `program` (a child, or an image after `execve`) with
+    /// the same open files as `from` at the same numbers (shared: offsets
+    /// and flags, as on Linux); with `exec`, without the `O_CLOEXEC` ones.
+    /// See [`sys::spawn`](crate::sys::spawn).
+    pub fn inherit(from: &Fds, program: &crate::Program, exec: bool) -> &'static Fds {
+        let table: Vec<Option<Entry>> = from.table.borrow().iter().map(|e| e.clone().filter(|e| !(exec && e.cloexec))).collect();
+        let fds = Fds::new();
+        *fds.table.borrow_mut() = table;
+        fds.stdin_data.set(from.stdin_data.get());
+        *fds.stdout_file.borrow_mut() = from.stdout_file.borrow().clone();
+        fds.owner.set(program.state().index + 1);
+        fds.inherited.set(true);
+        fds
+    }
+
+    /// Closes every descriptor (an image replaced by `execve` lets go of
+    /// its table: what the new one inherited stays open there).
+    pub(crate) fn close_all(&self) {
+        let old = core::mem::take(&mut *self.table.borrow_mut());
+        drop(old); // outside the borrow: dropping a file may run code
+    }
+
     /// A new table with stdin (empty: reads give end of file) at fd 0,
     /// stdout (the UART, QEMU stdout) at 1 and stderr (QEMU stderr) at 2.
     /// It lives for the rest of the run.
     pub fn new() -> &'static Fds {
-        let fds = Box::leak(Box::new(Fds { table: RefCell::new(stdio(&[], None)), stdin_data: Cell::new(&[]), owner: Cell::new(0), stdout_file: RefCell::new(None) }));
+        let fds = Box::leak(Box::new(Fds { table: RefCell::new(stdio(&[], None)), stdin_data: Cell::new(&[]), owner: Cell::new(0), stdout_file: RefCell::new(None), inherited: Cell::new(false) }));
         crate::kernel::register_subsystem(fds);
         fds
     }
@@ -390,7 +415,7 @@ impl crate::kernel::Subsystem for Fds {
     /// again. Files wired with [`set`](Fds::set) (pipes) are not restored:
     /// they were closed when the program ended (so readers saw end of file).
     fn program_started(&self, program: &'static crate::Program) {
-        if self.owner.get() == program.state().index + 1 {
+        if self.owner.get() == program.state().index + 1 && !self.inherited.get() {
             let stdout = self.stdout_file.borrow().clone();
             *self.table.borrow_mut() = stdio(self.stdin_data.get(), stdout);
         }

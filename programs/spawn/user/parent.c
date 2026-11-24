@@ -1,0 +1,38 @@
+// Starts a child with posix_spawn (vfork + exec), its stdout a pipe;
+// reads what it wrote, waits for it. Then an exec the harness refuses.
+#include <errno.h>
+#include <fcntl.h>
+#include <spawn.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+int main(void) {
+    int p[2];
+    if (pipe2(p, O_CLOEXEC) != 0) { perror("pipe2"); return 1; }
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_adddup2(&fa, p[1], 1);
+    char *argv[] = {"child", "hello from the parent", NULL};
+    char *envp[] = {"GREETING=hi", NULL};
+    pid_t pid;
+    int r = posix_spawn(&pid, "/usr/bin/child", &fa, NULL, argv, envp);
+    if (r != 0) { printf("posix_spawn: %s\n", strerror(r)); return 1; }
+    close(p[1]);
+    printf("parent %d started child %d (its parent: me? %s)\n", getpid(), pid, pid != getpid() ? "yes" : "no");
+    char buf[256];
+    size_t n = 0;
+    ssize_t got;
+    while ((got = read(p[0], buf + n, sizeof buf - 1 - n)) > 0) n += got;
+    buf[n] = 0;
+    printf("child wrote: %s", buf);
+    int st;
+    pid_t w = waitpid(pid, &st, 0);
+    printf("waitpid: %s, exited %d, code %d\n", w == pid ? "that child" : "other", WIFEXITED(st), WEXITSTATUS(st));
+    printf("waitpid again: %s\n", waitpid(-1, &st, 0) < 0 && errno == ECHILD ? "ECHILD" : "?");
+
+    r = posix_spawn(&pid, "/usr/bin/nope", NULL, NULL, argv, envp);
+    printf("posix_spawn /usr/bin/nope: %s\n", strerror(r));
+    return 0;
+}

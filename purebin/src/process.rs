@@ -237,10 +237,13 @@ pub(crate) fn start_all() -> ! {
 /// provide that file (`sys::fs::Files` does), and the kernel loads it too
 /// and starts there, as Linux does.
 pub(crate) fn load_program(p: &'static crate::Program) -> TrapFrame {
-    let argv = p.state().argv;
+    let (argv, own_envp) = {
+        let s = p.state();
+        (s.argv, s.envp)
+    };
     let (elf, envp, stack_size) = {
         let t = p.template().state();
-        (t.elf.expect("program without an ELF"), t.envp, t.stack_size)
+        (t.elf.expect("program without an ELF"), own_envp.unwrap_or(t.envp), t.stack_size)
     };
     let bias = match elf.get(16..18).map(|b| u16::from_le_bytes([b[0], b[1]])) {
         Some(2) => 0,        // ET_EXEC

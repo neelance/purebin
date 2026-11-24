@@ -1,7 +1,7 @@
 # Processes: spawn and exec decided by the harness (design)
 
-Status: design; steps 1 and 2 of the migration are done (`Template`,
-`Program`, `Template::spawn`). Replaces step 8 of `SUBSYSTEMS.md`
+Status: steps 1 to 3 of the migration are done (`Template`, `Program`,
+`Template::spawn`, `sys::spawn`: vfork, exec handler, wait4). Replaces step 8 of `SUBSYSTEMS.md`
 ("`fork`/`exec` with registered executables"). First target: real `git`,
 which starts helper programs (`git-remote-https`, `git index-pack`);
 later npm's install scripts (`sh -c ...`) and build tools that run
@@ -176,9 +176,19 @@ binary). Which one git needs is to be measured before building.
    Shortcuts: the released process's subsystem instances are leaked,
    not dropped (they're `&'static`); a kernel whose `setup` makes no
    programs exits with 0.
-3. `clone(CLONE_VM | CLONE_VFORK)` and `execve` with the exec handler
-   (run, refuse); `wait4`, `getppid`. A test program that spawns another
-   through `posix_spawn`, with a pipe between them.
+3. Done: `sys::spawn::Processes`. Templates there have a setup function
+   `|p, fds|` that runs per process (at boot, for a `vfork` child with
+   the parent's setup, and per `execve` into it), with a descriptor table
+   made for the process (`Fds::inherit`: the parent's open files;
+   `O_CLOEXEC` ones dropped on exec). `procs.on_exec(template, |e| ...)`
+   runs a template or refuses. Core: `Program::fork_vm` (a child in the
+   parent's address space; the parent blocks until it execs or exits)
+   and `Program::exec` (new template, argv, environment, address space,
+   syscall table; same pid). `wait4` reaps (releases) children,
+   `getppid`. `programs/spawn`: musl's `posix_spawn` with a pipe on the
+   child's stdout, `waitpid`, a refused exec. The harness API differs
+   from the sketch above: `procs.template(k, name, elf, |p, fds| ...)`,
+   `procs.program(...)` for one started at boot, `procs.on_exec(t, ...)`.
 4. Real git: Alpine's packages (dynamically linked; `programs/git-local`
    already runs local commands with them), plus `git-remote-https`'s
    libraries (libcurl, OpenSSL, ...). Measure what it looks up and
