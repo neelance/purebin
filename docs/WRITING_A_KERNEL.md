@@ -283,9 +283,9 @@ wc.syscall(nr::READ, wc_fds.read());
 - `p.named("npm")` names a program in reports (default: argv[0]'s file
   name, so two Node programs would both be `[node]`).
 
-### Programs that start programs (`posix_spawn`, `execve`)
+### Programs that start programs (`posix_spawn`, `fork`, `execve`)
 
-A program that spawns (`posix_spawn`, `vfork` + `execve`) is made with
+A program that spawns (`posix_spawn`, `vfork` or `fork`, then `execve`) is made with
 `sys::spawn::Processes`: its setup function runs per process, with a
 descriptor table made for that process, and `execve` asks the harness:
 
@@ -311,8 +311,18 @@ procs.on_exec(parent.template(), move |e| match e.path() {
   every exec (`EACCES`). Nothing is looked up in a file system.
 - A `vfork` child runs the parent's code (with the parent's setup and a
   copy of its descriptors) until it execs; `O_CLOEXEC` descriptors close
-  at exec. `fork` without exec is UNSUPPORTED.
-- `programs/spawn` shows it; `docs/PROCESSES.md` has the design.
+  at exec. A `fork` child gets a copy of the parent's memory, made at
+  once (fine for a fork that execs soon, as git's `start_command`).
+- Programs that look before they exec (git runs only a helper it finds,
+  executable, in its exec path; `execvp` stats `PATH`) need entries:
+  `root.program("/usr/libexec/git-core/git-remote-https")` (an empty
+  file, mode 0755; never the binary).
+- A template's binary can come from a download:
+  `archive.binary_for_template(t, "usr/libexec/git-core/git-remote-http")`
+  (`procs.template(k, name, b"", ...)`, `procs.program_later(...)`).
+- `programs/spawn` shows it, `programs/git-clone` uses it for git (three
+  templates' worth of processes: git, `git remote-https`,
+  `git-remote-https`); `docs/PROCESSES.md` has the design.
 
 ### Outputs and re-runs (the dev-server scenario)
 

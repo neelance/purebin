@@ -339,6 +339,9 @@ impl TemplateState {
     }
 }
 
+/// How many signals a program may wait for ([`Program::start_after`]).
+const MAX_AFTER: usize = 16;
+
 pub(crate) struct ProgramState {
     pub(crate) argv: &'static [&'static str],
     pub(crate) syscalls: [Option<Registered>; nr::MAX + 1],
@@ -369,7 +372,7 @@ pub(crate) struct ProgramState {
     /// Started (or restarted) before it had a binary: starts when it gets one.
     pub(crate) start_requested: bool,
     /// What it waits for before each start ([`Program::start_after`]).
-    pub(crate) after: [Option<&'static dyn StartSignal>; 4],
+    pub(crate) after: [Option<&'static dyn StartSignal>; MAX_AFTER],
     /// Code mapped from files, for reports (see [`process::Addr`](crate::process::Addr)).
     pub(crate) modules: crate::process::Modules,
 }
@@ -397,7 +400,7 @@ impl ProgramState {
             addr_of_mut!((*s).exited).write(None);
             addr_of_mut!((*s).held).write(false);
             addr_of_mut!((*s).start_requested).write(false);
-            addr_of_mut!((*s).after).write([None; 4]);
+            addr_of_mut!((*s).after).write([None; MAX_AFTER]);
             crate::process::Modules::init(addr_of_mut!((*s).modules));
         }
     }
@@ -418,7 +421,7 @@ impl ProgramState {
             exited: None,
             held: false,
             start_requested: false,
-            after: [None; 4],
+            after: [None; MAX_AFTER],
             modules: crate::process::Modules::new(),
         }
     }
@@ -430,6 +433,12 @@ static FIRST_TEMPLATE: Template = Template { state: Guarded::new(TemplateState::
 static FIRST_PROGRAM: Program = Program { template: Cell::new(&FIRST_TEMPLATE), state: Guarded::new(ProgramState::new()) };
 
 impl Template {
+    /// Gives it its binary (an ELF file in memory that stays,
+    /// page-aligned), for processes started from now on.
+    pub fn set_binary(&self, elf: &'static [u8]) {
+        self.state().elf = Some(elf);
+    }
+
     /// The template's state, exclusively while the guard lives (keep it short).
     #[track_caller]
     pub(crate) fn state(&self) -> StateRef<'_, TemplateState> {
@@ -641,7 +650,7 @@ impl Program {
     pub fn start_after(&self, signal: &'static dyn StartSignal) -> &Self {
         let index = self.state().index;
         self.state().held = true;
-        let slot = self.state().after.iter().position(|a| a.is_none()).expect("start_after: at most 4 signals");
+        let slot = self.state().after.iter().position(|a| a.is_none()).expect("start_after: at most MAX_AFTER (16) signals");
         self.state().after[slot] = Some(signal);
         signal.add_waiting(get().programs.get(index).expect("not one of this kernel's programs"));
         self
@@ -1064,17 +1073,34 @@ impl Program {
     /// its own, as in [`Template::spawn`]). Called from a handler of this
     /// program; release the child once it exited.
     pub fn fork_vm(&'static self, frame: crate::trap::TrapFrame, setup: impl FnOnce(&'static Program)) -> &'static Program {
+        self.child(frame, false, setup)
+    }
+
+    /// A child process with a copy of this one's memory (`fork`): as
+    /// [`fork_vm`](Self::fork_vm), but in its own address space
+    /// ([`mmu::copy_space`](crate::mmu::copy_space): private pages copied
+    /// at once), and the caller doesn't wait. Release it once it exited.
+    pub fn fork(&'static self, frame: crate::trap::TrapFrame, setup: impl FnOnce(&'static Program)) -> &'static Program {
+        self.child(frame, true, setup)
+    }
+
+    fn child(&'static self, frame: crate::trap::TrapFrame, copy: bool, setup: impl FnOnce(&'static Program)) -> &'static Program {
         let (argv, info, space, envp) = {
             let s = self.state();
             (s.argv, s.process, s.space, s.envp)
         };
         let (child, index, pid) = self.template().new_process(argv);
+        let space = if copy { crate::mmu::copy_space(space) } else { space };
         {
             let mut s = child.state();
             s.process = info;
             s.space = space;
-            s.shares_space = true;
+            s.shares_space = !copy;
             s.envp = envp;
+        }
+        if copy {
+            let modules = self.state().modules.clone();
+            child.state().modules = modules;
         }
         // SAFETY: one CPU; spawns don't nest (setup only configures).
         unsafe { SETTING_UP = Some(child) };

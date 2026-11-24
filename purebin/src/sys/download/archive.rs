@@ -33,7 +33,7 @@ use core::cell::{Cell, RefCell};
 
 use super::{Downloads, Fetch, Hash, Later, leak, leak_str};
 use crate::hash::sha256;
-use crate::kernel::{Program, StartSignal, Subsystem};
+use crate::kernel::{Program, StartSignal, Subsystem, Template};
 use crate::sys::cache::hex;
 use crate::sys::fs::{FileSystem, Ram};
 use crate::syscall::Errno;
@@ -55,11 +55,17 @@ pub struct Archive {
     url: &'static str,
     sha256: [u8; 32],
     fetch: RefCell<Option<Rc<Fetch>>>,
-    binaries: RefCell<Vec<(&'static str, &'static Program)>>,
+    binaries: RefCell<Vec<(&'static str, Target)>>,
     trees: RefCell<Vec<(&'static str, &'static Later)>>,
     phase: Cell<Phase>,
     /// Programs that start once it's unpacked ([`Program::start_after`]).
     waiting: RefCell<Vec<&'static Program>>,
+}
+
+/// Who gets a binary from the archive.
+enum Target {
+    Program(&'static Program),
+    Template(&'static Template),
 }
 
 impl Archive {
@@ -81,7 +87,15 @@ impl Archive {
     /// `program` (from [`Kernel::program_later`](crate::Kernel::program_later))
     /// gets the file at `path` in the archive as its binary.
     pub fn binary_for(&self, program: &'static Program, path: &'static str) -> &Self {
-        self.binaries.borrow_mut().push((path, program));
+        self.binaries.borrow_mut().push((path, Target::Program(program)));
+        self
+    }
+
+    /// `template` (from [`Kernel::template`](crate::Kernel::template) or
+    /// `sys::spawn`, made with an empty binary) gets the file at `path` as
+    /// its binary: for programs started later (an `execve` into it).
+    pub fn binary_for_template(&self, template: &'static Template, path: &'static str) -> &Self {
+        self.binaries.borrow_mut().push((path, Target::Template(template)));
         self
     }
 
@@ -164,10 +178,12 @@ impl Archive {
 
     /// Gives the programs their binaries and fills the trees.
     fn deliver(&self, entries: &[Entry]) {
-        for (path, program) in self.binaries.borrow().iter() {
-            match entries.iter().find(|e| e.path == path.as_bytes()) {
-                Some(Entry { kind: Kind::File(data, _), .. }) => program.set_binary(data),
-                _ => crate::klog!("download: {path} isn't a file in {}: [{}] doesn't start", self.url, program.name()),
+        for (path, target) in self.binaries.borrow().iter() {
+            match (entries.iter().find(|e| e.path == path.as_bytes()), target) {
+                (Some(Entry { kind: Kind::File(data, _), .. }), Target::Program(p)) => p.set_binary(data),
+                (Some(Entry { kind: Kind::File(data, _), .. }), Target::Template(t)) => t.set_binary(data),
+                (_, Target::Program(p)) => crate::klog!("download: {path} isn't a file in {}: [{}] doesn't start", self.url, p.name()),
+                (_, Target::Template(t)) => crate::klog!("download: {path} isn't a file in {}: {} has no binary", self.url, t.name()),
             }
         }
         for (prefix, later) in self.trees.borrow().iter() {

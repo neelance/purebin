@@ -1,7 +1,8 @@
 # Processes: spawn and exec decided by the harness (design)
 
-Status: steps 1 to 3 of the migration are done (`Template`, `Program`,
-`Template::spawn`, `sys::spawn`: vfork, exec handler, wait4). Replaces step 8 of `SUBSYSTEMS.md`
+Status: steps 1 to 4 of the migration are done (`Template`, `Program`,
+`Template::spawn`, `sys::spawn`: vfork, fork, exec handler, wait4; real
+git clones over HTTPS, `programs/git-clone`). Replaces step 8 of `SUBSYSTEMS.md`
 ("`fork`/`exec` with registered executables"). First target: real `git`,
 which starts helper programs (`git-remote-https`, `git index-pack`);
 later npm's install scripts (`sh -c ...`) and build tools that run
@@ -15,9 +16,9 @@ compilers.
 - The harness decides per request: run it (with which binary and which
   syscall table), refuse it, and later answer it from the action cache
   without running anything.
-- The common pattern is supported fully: *spawn* (vfork or
-  `posix_spawn`, then `execve` at once). A real `fork` without `exec`
-  (worker processes) is UNSUPPORTED until a program needs it.
+- The common pattern is supported fully: *spawn* (vfork, `posix_spawn`
+  or `fork`, then `execve` soon). `fork` copies the parent's memory at
+  once: a big process that forks workers would want copy-on-write.
 
 ## Today
 
@@ -103,8 +104,9 @@ k.start(git, &["git", "clone", "--depth", "1", url, "/repo"]);
   `restart` does) from the template the handler chose; the parent goes on.
 - A failed `execve` returns to the child (still in the parent's memory),
   which usually writes an error to a pipe and calls `_exit`.
-- `fork` (no `CLONE_VM`): first UNSUPPORTED, or, if a program forks only
-  to exec, an eager copy of the parent's private pages. Copy-on-write
+- `fork` (no `CLONE_VM`): an eager copy of the parent's private pages
+  (`mmu::copy_space`; pages of embedded binaries stay shared), the parent
+  goes on at once. git's `start_command` forks (step 4). Copy-on-write
   would reuse the `SHARED` bit and `mmu::copy_on_write`, plus reference
   counts on frames (a page shared by two processes is freed once both
   are done with it). Not before a program needs it.
@@ -189,18 +191,41 @@ binary). Which one git needs is to be measured before building.
    child's stdout, `waitpid`, a refused exec. The harness API differs
    from the sketch above: `procs.template(k, name, elf, |p, fds| ...)`,
    `procs.program(...)` for one started at boot, `procs.on_exec(t, ...)`.
-4. Real git: Alpine's packages (dynamically linked; `programs/git-local`
-   already runs local commands with them), plus `git-remote-https`'s
-   libraries (libcurl, OpenSSL, ...). Measure what it looks up and
-   execs, `git clone --depth 1` in a kernel. Compare with `sys::git`
-   (gix); keep the simpler one.
-5. Later: cached exec answers; emulated programs; `fork` if needed.
+4. Done: real git, `programs/git-clone`: `git clone --depth 1` over
+   HTTPS with Alpine's git and 15 more packages (musl, the CA bundle,
+   libcurl, OpenSSL and their libraries). Measured: git forks (musl's
+   `fork` is `clone(SIGCHLD)`), so `fork` came in (memory copied at
+   once). It execs `git remote-https` (→ `git-remote-https`), then `git
+   index-pack --stdin` and `git rev-list --objects`, all by path in its
+   exec path, after checking them there (`stat`, executable): entries
+   made with `Ram::program`. Only the helper's template has sockets. Also
+   new: `Archive::binary_for_template`, `Processes::program_later`,
+   `Net::want_outbound` (a name resolved at boot for a process made
+   later), `pselect6` (curl), and a panic instead of a hang when two
+   `Net`s reach the host. Fixed on the way: a thread that blocked and
+   was woken before the switch (a packet polled right after its
+   handler) lost its restart and returned the handler's 0, which git
+   read as end of file (`thread::save_blocked`). Compared with
+   `sys::git` (gix), see below.
+5. Later: cached exec answers; emulated programs; copy-on-write `fork`
+   if a program needs it.
+
+### git or gix for checkouts
+
+| | `sys::git` (gix) | Alpine's git |
+|---|---|---|
+| Binaries | one static `gix`, embedded (`tools/gix`) | 16 packages, downloaded and cached |
+| Processes | one (threads) | git, `git remote-https`, `git-remote-https`, `index-pack`, `rev-list` |
+| Network | one table for everything | only the helper has sockets |
+| Caching | trees cached by commit; refs resolved | none yet (a cached exec answer would do it) |
+| Kernel support | threads, sockets, epoll | also fork/exec, pipes between processes, pselect6 |
+
+`sys::git` stays the library's way to get a checkout (cached, simpler
+to use); real git shows that programs which spawn others run unchanged,
+and is what a build that calls `git` itself needs.
 
 ## Open questions
 
-- Whether git's remote helper
-  works without `fork` (it's started with `start_command`, which uses
-  `fork` on Linux: that may make step 3's "fork only to exec" needed).
 - Should a refused exec be a STOP (like an unimplemented syscall, to make
   missing handler cases visible) or only a log line? A STOP while
   developing a harness, an errno once it's done, perhaps.

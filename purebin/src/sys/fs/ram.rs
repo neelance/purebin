@@ -17,7 +17,7 @@
 //! when a growing file moves to a bigger buffer.
 //!
 //! Shortcuts: every file is mode
-//! 0644, every directory 0755, all owned by root; directories can't be
+//! 0644 (but [`Ram::program`]'s entries, 0755), every directory 0755, all owned by root; directories can't be
 //! renamed.
 
 use alloc::boxed::Box;
@@ -52,6 +52,8 @@ pub struct File {
     link: Option<&'static [u8]>,
     /// Last modification, in seconds since the Unix epoch.
     pub mtime: u64,
+    /// Mode 0755: a program's entry ([`Ram::program`]).
+    exec: bool,
 }
 
 impl File {
@@ -135,6 +137,7 @@ impl Table {
             dir: true,
             link: None,
             mtime: crate::sys::time::BOOT_EPOCH,
+            exec: false,
         })];
         Table { files, limit: None }
     }
@@ -230,7 +233,7 @@ impl Table {
     fn add_entry(&mut self, p: Path, dir: bool, link: Option<&'static [u8]>) -> Result<usize, Errno> {
         self.make_parents(&p)?;
         let data = Data::Ram { addr: 0, len: 0, cap: 0 };
-        let file = Some(File { path: p, data, linked: true, open: 0, dir, link, mtime: now() });
+        let file = Some(File { path: p, data, linked: true, open: 0, dir, link, mtime: now(), exec: false });
         match self.files.iter().position(|f| f.is_none()) {
             Some(slot) => {
                 self.files[slot] = file;
@@ -483,6 +486,20 @@ impl Ram {
         self
     }
 
+    /// Adds an empty executable file (mode 0755) at `path`: where a
+    /// program expects a program it starts (git looks for
+    /// `git-remote-https` in its exec path before it runs it). The entry
+    /// isn't the binary: what an `execve` of it runs is the exec
+    /// handler's decision (`sys::spawn`).
+    pub fn program(&self, path: &'static str) -> &Self {
+        let mut t = self.table.borrow_mut();
+        t.add_file(path, b"");
+        let idx = t.lookup(path.as_bytes()).expect("just added");
+        t.file_mut(idx).exec = true;
+        drop(t);
+        self
+    }
+
     /// Adds an empty directory at `path` (absolute within this file
     /// system), and missing parents: for programs that write into a
     /// directory they expect to exist (creating a file under a missing
@@ -530,6 +547,7 @@ impl Ram {
             mode: match file.link {
                 Some(_) => S_IFLNK | 0o777,
                 None if file.is_dir() => S_IFDIR | 0o755,
+                None if file.exec => S_IFREG | 0o755,
                 None => S_IFREG | 0o644,
             },
             // 0 once unlinked (still open). Shortcut: directories say 2,

@@ -10,6 +10,10 @@ pipe to its end and reaps the child with `waitpid` (exit code 3). A second
 is refused, it reports the errno through musl's internal `O_CLOEXEC` pipe
 and exits with 127, and `posix_spawn` reaps it and returns the error.
 
+Then `fork` (musl: `clone(SIGCHLD)`, no `CLONE_VM`): the child gets a copy
+of the parent's memory, changes a variable in it and execs `bin/child`; the
+parent, which goes on at once, still sees its own value.
+
 Which program an `execve` runs is the harness's decision (`procs.on_exec`
 on the parent's template): `/usr/bin/child` runs the `child` template;
 nothing is looked up in a file system (there is none here).

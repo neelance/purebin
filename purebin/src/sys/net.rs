@@ -221,7 +221,11 @@ impl Net {
 
     /// Resolves `dest`'s name (QEMU's DNS, through the network device) for
     /// a program allowed to connect there ([`Sockets::allow_outbound`]).
-    fn want_outbound(&'static self, dest: &'static HostOutbound) {
+    /// Harnesses call it in `setup` when the programs allowed to connect
+    /// there are made later (processes started by exec), so that the name
+    /// resolves at boot ([`outbound_resolved`](Self::outbound_resolved),
+    /// [`hosts_file`](Self::hosts_file)).
+    pub fn want_outbound(&'static self, dest: &'static HostOutbound) {
         let mut out = self.outbound.borrow_mut();
         if !out.iter().any(|o| o.host == dest.host()) {
             out.push(Outbound { host: dest.host(), ips: None });

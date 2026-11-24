@@ -76,6 +76,7 @@ impl Poll {
     pub fn epoll_ctl(&'static self) -> impl HandlerFn { move |ctx, args| handlers::epoll_ctl(self, ctx, args) }
     pub fn epoll_pwait(&'static self) -> impl HandlerFn { move |ctx, args| handlers::epoll_pwait(self, ctx, args) }
     pub fn ppoll(&'static self) -> impl HandlerFn { move |ctx, args| handlers::ppoll(self, ctx, args) }
+    pub fn pselect6(&'static self) -> impl HandlerFn { move |ctx, args| handlers::pselect6(self, ctx, args) }
 }
 
 /// The handlers behind [`Poll`]'s methods.
@@ -243,6 +244,73 @@ pub mod handlers {
             Ok(0)
         }
     }
+    handler! {
+        /// `pselect6(nfds, readfds, writefds, exceptfds, timeout, sigmask)`:
+        /// as [`ppoll`], with descriptor bitmaps (`fd_set`): a descriptor is
+        /// readable for `POLLIN`/`POLLHUP`/`POLLERR`, writable for
+        /// `POLLOUT`/`POLLERR`; none is ever exceptional (`exceptfds`
+        /// comes back empty); a closed one is `EBADF`. Returns how many
+        /// bits are set. The signal mask is ignored.
+        pub fn pselect6(this: &Poll, ctx, nfds: usize, readfds: UserPtr<u64>, writefds: UserPtr<u64>, exceptfds: UserPtr<u64>, timeout: UserPtr<Timespec>) -> SysResult {
+            if nfds > crate::sys::fd::MAX_FDS {
+                return Err(Errno::EINVAL);
+            }
+            let words = nfds.div_ceil(64);
+            let read_set = |set: UserPtr<u64>, ctx: &Ctx| -> Result<Vec<u64>, Errno> {
+                (0..words).map(|i| if set.is_null() { Ok(0) } else { set.add(i).read(ctx) }).collect()
+            };
+            let (want_r, want_w) = (read_set(readfds, ctx)?, read_set(writefds, ctx)?);
+            let (mut got_r, mut got_w) = (alloc::vec![0u64; words], alloc::vec![0u64; words]);
+            let (mut n, mut host) = (0, false);
+            for fd in 0..nfds {
+                let (w, bit) = (fd / 64, 1u64 << (fd % 64));
+                if (want_r[w] | want_w[w]) & bit == 0 {
+                    continue;
+                }
+                let f = this.fds.get(fd as u64).map_err(|_| Errno::EBADF)?;
+                host |= f.file.readied_by_host();
+                let ready = f.file.readiness().unwrap_or(EPOLLIN | EPOLLOUT);
+                if want_r[w] & bit != 0 && ready & (EPOLLIN | EPOLLHUP | EPOLLERR) != 0 {
+                    got_r[w] |= bit;
+                    n += 1;
+                }
+                if want_w[w] & bit != 0 && ready & (EPOLLOUT | EPOLLERR) != 0 {
+                    got_w[w] |= bit;
+                    n += 1;
+                }
+            }
+            let deadline = if timeout.is_null() {
+                None
+            } else {
+                let [sec, nsec] = timeout.read(ctx)?;
+                if (sec as i64) < 0 || nsec >= 1_000_000_000 {
+                    return Err(Errno::EINVAL);
+                }
+                Some(uptime_ns().saturating_add(sec.saturating_mul(1_000_000_000)).saturating_add(nsec))
+            };
+            if n == 0 && deadline.is_none_or(|d| d > uptime_ns()) {
+                if host {
+                    ctx.block_for_host(ready_key(), deadline, OnWake::Restart);
+                } else {
+                    ctx.block(ready_key(), deadline, OnWake::Restart);
+                }
+                return Ok(0);
+            }
+            for i in 0..words {
+                if !readfds.is_null() {
+                    readfds.add(i).write(ctx, got_r[i])?;
+                }
+                if !writefds.is_null() {
+                    writefds.add(i).write(ctx, got_w[i])?;
+                }
+                if !exceptfds.is_null() {
+                    exceptfds.add(i).write(ctx, 0)?;
+                }
+            }
+            Ok(n)
+        }
+    }
+
 }
 
 /// `revents` for a closed descriptor.

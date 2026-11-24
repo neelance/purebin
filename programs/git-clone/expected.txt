@@ -1,0 +1,4 @@
+git clone exited with 0
+repo/.git/HEAD: ref: refs/heads/master
+repo/.git/shallow: 7fd1a60b01f91b314f59955a4e4d4e80d8edf11d
+repo/README: Hello World!

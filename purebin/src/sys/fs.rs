@@ -809,13 +809,14 @@ pub mod handlers {
         /// `faccessat(dirfd, path, mode)` and `faccessat2(dirfd, path, mode,
         /// flags)`: existing files are readable and writable (the program
         /// runs as root), except on a read-only file system (`W_OK`:
-        /// `EROFS`); executing a file is `EACCES` (directories can be
-        /// searched: `X_OK` is fine); missing files are `ENOENT`.
+        /// `EROFS`); `X_OK` is fine for directories and files with an
+        /// execute bit (`Ram::program`'s entries), else `EACCES`; missing
+        /// files are `ENOENT`.
         pub fn faccessat(this: &Files, ctx, dirfd: FdNum, path: UserPtr<u8>, mode: u32) -> SysResult {
             const X_OK: u32 = 1;
             const W_OK: u32 = 2;
             let (fs, node) = this.lookup(path_arg(ctx, dirfd, path)?)?;
-            if mode & X_OK != 0 && !is_dir(&fs.stat(node)) {
+            if mode & X_OK != 0 && !is_dir(&fs.stat(node)) && fs.stat(node).mode & 0o111 == 0 {
                 Err(Errno::EACCES)
             } else if mode & W_OK != 0 && fs.read_only() {
                 Err(Errno::EROFS)

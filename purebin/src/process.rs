@@ -378,6 +378,7 @@ pub(crate) fn load_program(p: &'static crate::Program) -> TrapFrame {
 /// Code loaded from files other than the program: the dynamic loader and
 /// executable file mappings (shared libraries). Reports name these instead
 /// of a bare address, e.g. `pc 0x2000123456 (libc.so.6+0x23456)`.
+#[derive(Clone)]
 struct Module {
     /// Address of file offset 0, and the end of the code mapped so far.
     base: usize,
@@ -390,6 +391,7 @@ const MAX_MODULES: usize = 32;
 
 /// A program's modules (each program has its own address space, so its own
 /// addresses).
+#[derive(Clone)]
 pub(crate) struct Modules([Option<Module>; MAX_MODULES]);
 
 impl Modules {

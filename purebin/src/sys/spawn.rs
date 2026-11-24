@@ -36,7 +36,11 @@
 //! - **`wait4`** waits for a child to exit and reaps it (its process is
 //!   released). `getppid` gives the parent's pid.
 //!
-//! Shortcuts: no `fork` without `CLONE_VM` (UNSUPPORTED); no signals
+//! - **`fork`** (`clone` without `CLONE_VM`) copies the caller's memory
+//!   at once (no copy-on-write between processes): fine for a fork that
+//!   execs soon (git's `start_command`), costly for a big process.
+//!
+//! Shortcuts: no signals
 //! (`SIGCHLD` isn't sent, a child's exit signal is ignored); a child
 //! starts at its own file system's root (no inherited working directory);
 //! `wait4`'s rusage is zeroed; children whose parent exited stay unreaped.
@@ -135,6 +139,17 @@ impl Processes {
     /// starts with `vfork`) from a descriptor table made for it.
     pub fn program(&'static self, k: &mut Kernel, elf: &'static [u8], argv: &'static [&'static str], setup: impl Fn(&'static Program, &'static Fds) + 'static) -> &'static Program {
         let p = k.program(elf, argv);
+        self.add_program(p, setup)
+    }
+
+    /// As [`program`](Self::program), for a binary given later
+    /// ([`Kernel::program_later`]: e.g. `Archive::binary_for`).
+    pub fn program_later(&'static self, k: &mut Kernel, argv: &'static [&'static str], setup: impl Fn(&'static Program, &'static Fds) + 'static) -> &'static Program {
+        let p = k.program_later(argv);
+        self.add_program(p, setup)
+    }
+
+    fn add_program(&'static self, p: &'static Program, setup: impl Fn(&'static Program, &'static Fds) + 'static) -> &'static Program {
         let fds = Fds::new();
         setup(p, fds);
         self.kinds.borrow_mut().push(Kind { template: p.template(), setup: Rc::new(setup), on_exec: None });
@@ -143,6 +158,8 @@ impl Processes {
     }
 
     /// A template named `name` for `elf`, run when an exec handler says so.
+    /// `elf` may be empty if the binary comes later
+    /// (`Archive::binary_for_template`).
     pub fn template(&'static self, k: &mut Kernel, name: &'static str, elf: &'static [u8], setup: impl Fn(&'static Program, &'static Fds) + 'static) -> &'static Template {
         let t = k.template(name, elf);
         self.kinds.borrow_mut().push(Kind { template: t, setup: Rc::new(setup), on_exec: None });
@@ -215,18 +232,18 @@ pub mod handlers {
         /// (`CLONE_THREAD`) as [`sys::thread::clone`](crate::sys::thread::clone);
         /// `CLONE_VM | CLONE_VFORK` makes a child process that runs in the
         /// caller's memory on `stack` until it execs or exits, while the
-        /// caller waits; returns its pid. `fork` (no `CLONE_VM`) is
-        /// UNSUPPORTED.
+        /// caller waits; returns its pid. Without `CLONE_VM` (`fork`), the
+        /// child gets a copy of the caller's memory (made at once) and the
+        /// caller goes on.
         pub fn clone(this: &Processes, ctx, flags: u64, stack: u64, parent_tid: UserPtr<u32>, tls: u64, child_tid: UserPtr<u32>) -> SysResult {
             if flags & CLONE_THREAD != 0 {
                 return crate::sys::thread::spawn_thread(ctx, flags, stack, parent_tid, tls, child_tid);
             }
-            if flags & (CLONE_VM | CLONE_VFORK) != CLONE_VM | CLONE_VFORK {
-                return Err(ctx.unsupported(Errno::ENOSYS, format_args!("fork without exec (only CLONE_VM | CLONE_VFORK: posix_spawn, vfork)")));
-            }
+            let vfork = flags & (CLONE_VM | CLONE_VFORK) == CLONE_VM | CLONE_VFORK;
+            let fork = flags & (CLONE_VM | CLONE_VFORK) == 0;
             let unknown = flags & !(CLONE_VM | CLONE_VFORK | 0xff);
-            if unknown != 0 {
-                return Err(ctx.unsupported(Errno::EINVAL, format_args!("clone flags {unknown:#x} for a child process")));
+            if !(vfork || fork) || unknown != 0 {
+                return Err(ctx.unsupported(Errno::EINVAL, format_args!("clone flags {flags:#x} for a child process (fork, or vfork: CLONE_VM | CLONE_VFORK)")));
             }
             let parent = ctx.program();
             let (Some(setup), Some(pfds)) = (this.setup_of(parent.template()), this.fds_of(parent)) else {
@@ -238,14 +255,17 @@ pub mod handlers {
                 frame.sp = stack;
             }
             let mut child_fds = None;
-            let child = parent.fork_vm(frame, |c| {
+            let make = |c: &'static Program| {
                 let fds = Fds::inherit(pfds, c, false);
                 setup(c, fds);
                 child_fds = Some(fds);
-            });
+            };
+            let child = if vfork { parent.fork_vm(frame, make) } else { parent.fork(frame, make) };
             let pid = child.pid();
-            this.procs.borrow_mut().push(Proc { program: child, fds: child_fds.expect("fork_vm ran the setup"), parent: Some(parent), vfork: true });
-            ctx.block(vfork_key(child), None, OnWake::Return(pid));
+            this.procs.borrow_mut().push(Proc { program: child, fds: child_fds.expect("the child's setup ran"), parent: Some(parent), vfork });
+            if vfork {
+                ctx.block(vfork_key(child), None, OnWake::Return(pid));
+            }
             Ok(pid)
         }
     }
@@ -274,7 +294,7 @@ pub mod handlers {
             let (Some(setup), Some(old)) = (this.setup_of(template), this.fds_of(me)) else {
                 return Err(ctx.unsupported(Errno::ENOEXEC, format_args!("exec {path}: a template or program not made by sys::spawn::Processes")));
             };
-            crate::klog!("{}exec {path}: runs {}", crate::kernel::Label, template.name());
+            crate::klog!("{}exec {path} {:?}: runs {}", crate::kernel::Label, e.argv.get(1..).unwrap_or(&[]), template.name());
             let mut new_fds = None;
             me.exec(template, e.argv, e.envp, |p| {
                 let fds = Fds::inherit(old, p, true);

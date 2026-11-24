@@ -120,9 +120,12 @@ fn now() -> Instant {
 }
 
 impl HostNet {
-    /// Sets up the network card. Panics if QEMU has none (the kernel
+    /// Sets up the network card (for one `Net` per kernel). Panics if QEMU has none (the kernel
     /// wasn't started by xtask, which adds it for `host_port!`).
     pub(super) fn new(net: &'static Net) -> &'static HostNet {
+        // The one network card: two `Net`s on it would take each other's packets.
+        static TAKEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+        assert!(!TAKEN.swap(true, core::sync::atomic::Ordering::Relaxed), "a second sys::net::Net reaches the host: use one Net for every outbound destination and forwarded port");
         let transport = crate::virtio::devices(DeviceType::Network)
             .next()
             .expect("no network device: forwarded ports need the kernel started by xtask")

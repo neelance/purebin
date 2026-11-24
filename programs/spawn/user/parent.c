@@ -1,5 +1,6 @@
 // Starts a child with posix_spawn (vfork + exec), its stdout a pipe;
-// reads what it wrote, waits for it. Then an exec the harness refuses.
+// reads what it wrote, waits for it. Then an exec the harness refuses,
+// and fork: the child changes its copy of memory, then execs.
 #include <errno.h>
 #include <fcntl.h>
 #include <spawn.h>
@@ -34,5 +35,18 @@ int main(void) {
 
     r = posix_spawn(&pid, "/usr/bin/nope", NULL, NULL, argv, envp);
     printf("posix_spawn /usr/bin/nope: %s\n", strerror(r));
+
+    static volatile int shared = 1;
+    fflush(stdout);
+    pid = fork();
+    if (pid < 0) { perror("fork"); return 1; }
+    if (pid == 0) {
+        shared = 2;
+        char *fargv[] = {"child", shared == 2 ? "forked, my copy changed" : "?", NULL};
+        execve("/usr/bin/child", fargv, envp);
+        _exit(127);
+    }
+    waitpid(pid, &st, 0);
+    printf("fork: child exited with code %d, my copy is still %d\n", WEXITSTATUS(st), shared);
     return 0;
 }

@@ -99,6 +99,9 @@ struct Thread {
     /// Set when woken with [`OnWake::Restart`]: the deadline of the wait,
     /// reused if the restarted syscall blocks again.
     restart_deadline: Option<Option<u64>>,
+    /// Its registers were saved when it blocked ([`save_blocked`]): the
+    /// slot's frame is newer than the trap frame (a wake may have changed it).
+    frame_saved: bool,
 }
 
 const EMPTY: Thread = Thread {
@@ -111,6 +114,7 @@ const EMPTY: Thread = Thread {
     clear_child_tid: 0,
     wait: None,
     restart_deadline: None,
+    frame_saved: false,
 };
 
 struct Threads {
@@ -404,6 +408,23 @@ pub(crate) fn syscall_done() {
     }
 }
 
+/// Called after a syscall handler, before devices are polled: a thread that
+/// blocked keeps its registers in its slot now, so a wake that comes before
+/// [`schedule_if_needed`] (a packet that readies its descriptor) changes
+/// them there (`resume`: restart or return value) and isn't overwritten.
+pub(crate) fn save_blocked(frame: &TrapFrame) {
+    // Avoid initializing the table for single-threaded programs.
+    let t = unsafe { &mut *core::ptr::addr_of_mut!(THREADS) };
+    if !t.multi || t.slots[t.current].state != State::Blocked {
+        return;
+    }
+    let s = &mut t.slots[t.current];
+    s.frame = *frame;
+    crate::simd::save_program(&mut s.fp);
+    s.tpidr = read_tpidr();
+    s.frame_saved = true;
+}
+
 /// Called after every syscall: switches threads if the running one blocked,
 /// yielded or exited. `frame` is the trap frame that will be restored.
 pub(crate) fn schedule_if_needed(frame: &mut TrapFrame) {
@@ -414,7 +435,7 @@ pub(crate) fn schedule_if_needed(frame: &mut TrapFrame) {
     }
     t.reschedule = false;
     let cur = t.current;
-    if t.slots[cur].state != State::Free {
+    if t.slots[cur].state != State::Free && !core::mem::take(&mut t.slots[cur].frame_saved) {
         let s = &mut t.slots[cur];
         s.frame = *frame;
         crate::simd::save_program(&mut s.fp);

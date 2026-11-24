@@ -3,3 +3,5 @@ child wrote: child 2 of 1: hello from the parent, GREETING=hi
 waitpid: that child, exited 1, code 3
 waitpid again: ECHILD
 posix_spawn /usr/bin/nope: No such file or directory
+child 4 of 1: forked, my copy changed, GREETING=hi
+fork: child exited with code 3, my copy is still 1

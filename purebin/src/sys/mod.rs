@@ -156,8 +156,8 @@ pub const ALL: &[Ready] = &[
     b!(nr::READLINKAT, files.readlinkat(), fs::Files, FILES, "EINVAL for anything but a link"),
     b!(nr::FCHOWNAT, files.fchownat_fchmodat_ignore(), fs::Files, FILES, "does nothing (all files root's, 0644)"),
     b!(nr::FCHMODAT, files.fchownat_fchmodat_ignore(), fs::Files, FILES, "does nothing (all files root's, 0644)"),
-    b!(nr::FACCESSAT, files.faccessat(), fs::Files, FILES, "existing files readable and writable; X_OK: directories yes, files EACCES"),
-    b!(nr::FACCESSAT2, files.faccessat(), fs::Files, FILES, "existing files readable and writable; X_OK: directories yes, files EACCES"),
+    b!(nr::FACCESSAT, files.faccessat(), fs::Files, FILES, "existing files readable and writable; X_OK: directories and executable entries yes, files EACCES"),
+    b!(nr::FACCESSAT2, files.faccessat(), fs::Files, FILES, "existing files readable and writable; X_OK: directories and executable entries yes, files EACCES"),
     r!(nr::GETCWD, fs::getcwd, "always / (files.getcwd() follows chdir)"),
     // Memory (demand-zero; addresses never reused).
     r!(nr::BRK, mem::brk, "grows up to 64 MiB past the image; shrinking zeroes the released pages"),
@@ -223,6 +223,7 @@ pub const ALL: &[Ready] = &[
     b!(nr::EPOLL_CTL, poll.epoll_ctl(), poll::Poll, POLL, "regular files → EPERM (as Linux); EPOLLET reported once per readiness change anywhere"),
     b!(nr::EPOLL_PWAIT, poll.epoll_pwait(), poll::Poll, POLL, "sleeps until a descriptor is ready or the timeout"),
     b!(nr::PPOLL, poll.ppoll(), poll::Poll, POLL, "sleeps until a descriptor is ready or the timeout"),
+    b!(nr::PSELECT6, poll.pselect6(), poll::Poll, POLL, "as ppoll, with fd_set bitmaps; nothing is ever exceptional"),
     // Signals, time, randomness.
     r!(nr::RT_SIGACTION, signal::rt_sigaction_ignore, "accepted; signals are never delivered"),
     r!(nr::RT_SIGPROCMASK, signal::rt_sigprocmask_ignore, "accepted; signals are never delivered"),

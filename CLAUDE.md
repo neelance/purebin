@@ -7,7 +7,7 @@ binary (static, or dynamically linked with its libraries as files). See
 `docs/SUBSYSTEMS.md` is the planned redesign of files and descriptors
 (subsystem instances, bound handlers, a syscall table per program).
 `docs/PROCESSES.md` is the design for spawn/exec (exec as a request the
-harness's handler decides; vfork+exec and wait4 implemented in `sys::spawn`).
+harness's handler decides; vfork/fork+exec and wait4 implemented in `sys::spawn`).
 To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
 
 ## Layout
@@ -21,14 +21,14 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
   block/wake, deadlock report), sys/ (ready-made handlers: plain ones, and
   subsystems with bound handlers: `fd` descriptors (`Open`: flags, offset,
   blocking), `pipe` (and `Chan`, the byte channel sockets use too), `fs` mounts and paths
-  (`fs/ram.rs`: writable files in RAM; `fs/read_only.rs`: embedded files in place;
+  (`fs/ram.rs`: writable files in RAM, `Ram::program` entries for exec lookups; `fs/read_only.rs`: embedded files in place;
   `fs/host.rs`: a host directory over 9P, declared with `host_dir!`;
   `fs/reads.rs`: read tracking, `files.track(fs)`; `fs/output.rs`: trees
   published as snapshots; `fs/dev.rs`: `/dev/null` and `/dev/zero`), `rerun` (restart a program when its reads changed),
   `git` (a repository's tree at a commit, branch or tag: resolved by gix,
   cached by commit, shallow-cloned by gix as a restricted program),
-  `spawn` (`Processes`: posix_spawn/vfork children, `execve` decided by
-  the template's exec handler, `wait4`),
+  `spawn` (`Processes`: posix_spawn/vfork children, fork (memory copied
+  at once), `execve` decided by the template's exec handler, `wait4`),
   `map` (a tool run per item of an input tree, each run cached, outputs
   merged into the input),
   `cache` (an action cache on the host: outputs reused when reads match),

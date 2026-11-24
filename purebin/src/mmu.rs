@@ -296,7 +296,7 @@ fn unmap_kernel_page(ram_l2: usize, addr: usize) {
 }
 
 /// Address spaces: an L1 table each, and its demand-zero regions.
-const MAX_SPACES: usize = 8;
+const MAX_SPACES: usize = 16;
 struct Space {
     l1: usize,
     lazy: LazyRegions,
@@ -369,6 +369,47 @@ pub fn free_space(idx: usize) {
     let s = &mut spaces()[idx];
     s.l1 = 0;
     s.lazy.len = 0;
+}
+
+/// A new address space with a copy of space `src`'s program pages
+/// (`fork`): private pages are copied now (no copy-on-write between
+/// processes yet), shared ones (embedded data) stay shared; the
+/// demand-zero regions are the same. Returns its number.
+pub fn copy_space(src: usize) -> usize {
+    let idx = new_space();
+    let (from, to) = (spaces()[src].l1, spaces()[idx].l1);
+    for i in 0..512 {
+        let e1 = table(from)[i];
+        if i == RAM_L1 || e1 & VALID == 0 || e1 & TABLE_OR_PAGE == 0 {
+            continue;
+        }
+        let l2 = (e1 & ADDR_MASK) as usize;
+        let new_l2 = next_table(to, i);
+        for j in 0..512 {
+            let e2 = table(l2)[j];
+            if e2 & VALID == 0 || e2 & TABLE_OR_PAGE == 0 {
+                continue; // nothing, or a device block (copied by new_space)
+            }
+            let l3 = (e2 & ADDR_MASK) as usize;
+            let new_l3 = next_table(new_l2, j);
+            for k in 0..512 {
+                let e3 = table(l3)[k];
+                if e3 & VALID == 0 {
+                    continue;
+                }
+                table(new_l3)[k] = if e3 & SHARED != 0 {
+                    e3
+                } else {
+                    let frame = alloc_frame();
+                    let old = (e3 & ADDR_MASK) as usize;
+                    unsafe { ptr::copy_nonoverlapping(old as *const u8, frame as *mut u8, PAGE_SIZE) };
+                    frame as u64 | (e3 & !ADDR_MASK)
+                };
+            }
+        }
+    }
+    spaces()[idx].lazy = spaces()[src].lazy;
+    idx
 }
 
 /// Loads `l1` into TTBR0 (for [`free_space`]: the kernel-only table).
@@ -601,6 +642,7 @@ pub fn map_user_range(start: usize, end: usize) {
 /// far more address space than there is RAM (Go reserves ~600 MiB at startup).
 /// Each address space has its own.
 const MAX_LAZY: usize = 64;
+#[derive(Clone, Copy)]
 struct LazyRegions {
     ranges: [(usize, usize); MAX_LAZY],
     len: usize,
