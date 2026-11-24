@@ -54,7 +54,6 @@ fn setup(k: &mut Kernel) {
         // zig's malloc (opendir allocates): CPU count, then mmap.
         SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
         MMAP              => sys::mem::mmap,
-        // Shortcut: memory is never freed.
-        MUNMAP            => sys::ignore,
+        MUNMAP            => sys::mem::munmap,
     });
 }

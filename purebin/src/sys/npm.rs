@@ -29,6 +29,9 @@
 //! `_cacache/index-v5/..` one entry per URL (key, integrity, size, URL:
 //! all npm needs offline). Waiting programs start.
 //!
+//! Packages for other platforms are left out, as npm does: the lockfile's
+//! `os`, `cpu` and `libc` fields must allow Linux, arm64 and glibc.
+//!
 //! What a lockfile pins is all npm reads with `--offline`: no registry
 //! metadata ("packuments") is needed while the lockfile is complete. A
 //! package that can't be had (no SHA-512, a mismatch) is left out and
@@ -149,7 +152,12 @@ impl NpmCache {
             crate::klog!("npm: /{} isn't a lockfile with \"packages\" (lockfileVersion 2 or 3)", self.path);
             return packages;
         };
+        let mut other_platforms = 0;
         for (path, p) in pkgs {
+            if !for_this_platform(p) {
+                other_platforms += 1;
+                continue; // npm skips it too (an optional dependency for another OS or CPU)
+            }
             let (Some(url), Some(integrity)) = (p.get("resolved").and_then(|v| v.str()), p.get("integrity").and_then(|v| v.str())) else {
                 continue; // the project itself, links, bundled packages
             };
@@ -163,6 +171,9 @@ impl NpmCache {
                 continue;
             };
             packages.push(Package { url: url.into(), integrity: sri.into(), sha512: digest.try_into().unwrap(), data: Cell::new(None) });
+        }
+        if other_platforms > 0 {
+            crate::klog!("npm: {other_platforms} packages for other platforms left out");
         }
         packages
     }
@@ -261,6 +272,23 @@ impl NpmCache {
     }
 }
 
+/// npm's platform check (npm-install-checks) for a lockfile entry: its
+/// `os`, `cpu` and `libc` lists allow only the names listed, or exclude
+/// the ones marked `!`. Programs here run on Linux on arm64, with glibc
+/// (the Node build they get).
+fn for_this_platform(p: &json::Value) -> bool {
+    let allows = |field: &str, ours: &str| {
+        let Some(list) = p.get(field).and_then(|v| v.items()) else { return true };
+        let names: Vec<&str> = list.iter().filter_map(|v| v.str()).collect();
+        if names.iter().any(|n| n.strip_prefix('!') == Some(ours)) {
+            return false;
+        }
+        let allowed: Vec<&&str> = names.iter().filter(|n| !n.starts_with('!')).collect();
+        allowed.is_empty() || allowed.iter().any(|n| **n == ours)
+    };
+    allows("os", "linux") && allows("cpu", "arm64") && allows("libc", "glibc")
+}
+
 /// cacache's directory layout for a hash: `ab/cd/ef...`.
 fn segments(hex: &str) -> String {
     format!("{}/{}/{}", &hex[..2], &hex[2..4], &hex[4..])
@@ -351,7 +379,7 @@ mod json {
         Bool(#[allow(dead_code)] bool),
         Number,
         Str(String),
-        Array(#[allow(dead_code)] Vec<Value>),
+        Array(Vec<Value>),
         Object(Vec<(String, Value)>),
     }
 
@@ -362,6 +390,12 @@ mod json {
         pub fn entries(&self) -> Option<&[(String, Value)]> {
             match self {
                 Value::Object(e) => Some(e),
+                _ => None,
+            }
+        }
+        pub fn items(&self) -> Option<&[Value]> {
+            match self {
+                Value::Array(v) => Some(v),
                 _ => None,
             }
         }

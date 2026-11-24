@@ -48,10 +48,10 @@ fn setup(k: &mut Kernel) {
         SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
         FCNTL             => fds.fcntl(),
         PRLIMIT64         => sys::process::prlimit64,
-        // Memory: demand-zero mmap. Shortcut: memory is never freed (Go unmaps
-        // after failed address hints; madvise only returns memory to the OS).
+        // Memory: demand-zero mmap (Go unmaps after failed address hints;
+        // madvise only returns memory to the OS).
         MMAP              => sys::mem::mmap,
-        MUNMAP            => sys::ignore,
+        MUNMAP            => sys::mem::munmap,
         MADVISE           => sys::ignore,
         // Signals: Go installs handlers for every signal; none is ever delivered.
         RT_SIGACTION      => sys::signal::rt_sigaction_ignore,

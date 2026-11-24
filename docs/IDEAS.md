@@ -36,11 +36,9 @@ Reference paths are relative to the upstream repositories:
   would allow:
   - honoring `mmap` address hints (gVisor `sentry/mm/vma.go`
     `findAvailableLocked`);
-  - a real `munmap` that lets later mappings reuse the range, zeroing only
-    pages that were touched, so RAM is reused without a frame free list.
-    zig's musl uses `mmap`/`munmap` for every malloc, so a program that
-    allocates and frees 1 MiB buffers in a loop currently runs out of RAM
-    after ~100 iterations;
+  - an `munmap` that lets later mappings reuse the addresses (today it
+    frees the pages' RAM but the range stays reserved, demand-zero), and
+    makes them fault until then (Linux: `SIGSEGV`);
   - enforced `PROT_NONE` guard pages (the next item).
 
   It would also replace the page-by-page loops in `mmap` (`MAP_FIXED`
@@ -177,8 +175,10 @@ Reference paths are relative to the upstream repositories:
 
 ## Downloads
 
-- **Parallel downloads**: curl fetches the list one after the other (over
-  one connection per host); `--parallel` could overlap them.
+- **Contiguous memory**: `Ram` file contents need physically contiguous
+  runs (`mmu::alloc_contiguous`, from the never-used part of RAM); pages
+  freed one by one (`munmap`) don't help them. Files in page-sized pieces
+  would use any free page.
 - **The fetcher's UDP sockets**: curl's resolver (c-ares) opens three UDP
   sockets at startup, reported UNSUPPORTED; curl then uses the kernel's
   addresses (`resolve` lines), so nothing is lost.
@@ -208,8 +208,9 @@ Reference paths are relative to the upstream repositories:
 - **Keep the listening socket across a restart**: a host connection that
   arrives while the server restarts is reset (nobody listens); the
   kernel could hold it until the new run listens.
-- **Interrupts**: the network is only serviced while no thread can run
-  (polling); a busy program delays packets.
+- **Interrupts**: the network is serviced while no thread can run, and at
+  most every millisecond after a syscall; a program computing without
+  syscalls delays packets.
 - **Mapping ports**: `host_port!` forwards the same number; a different
   host port (`8080 => 80`) when two kernels run side by side.
 

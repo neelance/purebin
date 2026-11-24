@@ -154,8 +154,7 @@ impl NodeEnv {
             FACCESSAT         => files.faccessat(),
             // Shortcut: all pages stay accessible (shared ones are copied on write).
             MPROTECT          => sys::ignore,
-            // Shortcut: memory is never freed within a run (all of it at a restart).
-            MUNMAP            => sys::ignore,
+            MUNMAP            => sys::mem::munmap,
             MADVISE           => sys::ignore,
 
             // glibc's startup and threads.

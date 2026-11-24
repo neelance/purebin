@@ -97,7 +97,7 @@ fn setup(k: &mut Kernel) {
         FCNTL             => fds.fcntl(),
         GETDENTS64        => fds.getdents64(),
         MMAP              => sys::mem::mmap,
-        MUNMAP            => sys::ignore,
+        MUNMAP            => sys::mem::munmap,
         SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
     });
     let edits: &'static (&'static Reads, &'static Ram) = alloc_pair(reads, src);

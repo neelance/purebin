@@ -23,8 +23,7 @@ fn setup(k: &mut Kernel) {
         // Memory (musl's malloc uses brk and mmap).
         BRK             => sys::mem::brk,
         MMAP            => sys::mem::mmap,
-        // Shortcut: memory is never freed; the program needs ~5 MiB.
-        MUNMAP          => sys::ignore,
+        MUNMAP          => sys::mem::munmap,
         // Shortcut: guard pages are not enforced (all pages are RWX).
         MPROTECT        => sys::ignore,
 

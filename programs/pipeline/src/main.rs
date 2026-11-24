@@ -27,8 +27,7 @@ fn setup(k: &mut Kernel) {
         SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
         CLOCK_GETTIME     => sys::time::clock_gettime,
         MMAP              => sys::mem::mmap,
-        // Shortcut: memory is never freed.
-        MUNMAP            => sys::ignore,
+        MUNMAP            => sys::mem::munmap,
         OPENAT            => files.openat(),
         READ              => lua_fds.read(),
         READV             => lua_fds.readv(),

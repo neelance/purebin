@@ -120,7 +120,7 @@ depends on.
 [kernel] syscall summary: 192 calls of 19 kinds, 22 failed, 0 UNSUPPORTED
 [kernel]   fcntl                  43  fds.fcntl() (F_DUPFD, close-on-exec kept, ...)
 [kernel]   newfstatat             38  files.newfstatat() (files 0644, ...)  [20 failed: ENOENT]
-[kernel]   munmap                 24  sys::ignore (does nothing: memory is never freed or reused)
+[kernel]   mprotect               24  sys::ignore (does nothing: all pages stay read/write/execute)
 [kernel]   ...
 [kernel]   registered but never called: lseek write readv
 [kernel]   system files looked up but not provided (add them to a file system if needed): /etc/passwd
@@ -156,7 +156,7 @@ fn setup(k: &mut Kernel) {
         READ       => fds.read(),
         WRITE      => fds.write(),
         EXIT_GROUP => sys::process::exit,                   // ready-made, plain
-        MUNMAP     => sys::ignore,                          // shortcut: returns 0
+        MPROTECT   => sys::ignore,                          // shortcut: returns 0
         IOCTL      => |_ctx, _args| Err(Errno::ENOTTY),     // custom closure
         UMASK      => my_umask,                             // custom fn (below)
     });

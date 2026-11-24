@@ -569,7 +569,7 @@ fn trampoline<F: HandlerFn>(data: &[usize; HANDLER_DATA / 8], ctx: &mut Ctx, arg
 /// ```ignore
 /// purebin::syscalls!(p, {
 ///     READ       => fds.read(),
-///     MUNMAP     => sys::ignore,        // Shortcut: memory is never freed
+///     MPROTECT   => sys::ignore,        // Shortcut: all pages stay RWX
 ///     EXIT_GROUP => sys::process::exit,
 /// });
 /// ```
@@ -649,7 +649,25 @@ pub trait Subsystem {
 /// Polls the subsystems' devices (see [`Subsystem::poll`]). True if one
 /// woke a thread.
 pub(crate) fn poll_devices() -> bool {
+    LAST_DEVICE_POLL.store(crate::sys::time::uptime_ns(), core::sync::atomic::Ordering::Relaxed);
     subsystems().fold(false, |woke, s| s.poll() | woke)
+}
+
+/// When devices were last polled (ns since boot).
+static LAST_DEVICE_POLL: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// How often devices are polled while threads keep running (see
+/// [`poll_devices_if_due`]).
+const BUSY_POLL_NS: u64 = 1_000_000;
+
+/// Polls devices if they weren't for [`BUSY_POLL_NS`]: called after every
+/// syscall, so a program that polls in a loop (a socket that is always
+/// writable) doesn't keep its own packets out.
+pub(crate) fn poll_devices_if_due() {
+    let now = crate::sys::time::uptime_ns();
+    if now >= LAST_DEVICE_POLL.load(core::sync::atomic::Ordering::Relaxed) + BUSY_POLL_NS {
+        poll_devices();
+    }
 }
 
 /// Something that starts programs waiting for it ([`Program::start_after`]).

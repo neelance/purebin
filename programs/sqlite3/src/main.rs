@@ -32,10 +32,10 @@ fn setup(k: &mut Kernel) {
         GETEUID           => sys::process::getuid_root,
         CLOCK_GETTIME     => sys::time::clock_gettime,
 
-        // Memory. Shortcut: never freed; the database is 20 KiB.
+        // Memory.
         BRK               => sys::mem::brk,
         MMAP              => sys::mem::mmap,
-        MUNMAP            => sys::ignore,
+        MUNMAP            => sys::mem::munmap,
 
         // The database file and stdin. Shortcut: fcntl locks are always granted
         // (single process, read-only database).

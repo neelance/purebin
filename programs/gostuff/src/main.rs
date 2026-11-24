@@ -30,8 +30,8 @@ fn setup(k: &mut Kernel) {
 
         // Memory: Go reserves ~600 MiB of address space; mmap is demand-zero.
         MMAP              => sys::mem::mmap,
-        // Shortcut: memory is never freed. Go unmaps after failed address hints.
-        MUNMAP            => sys::ignore,
+        // Go unmaps after failed address hints.
+        MUNMAP            => sys::mem::munmap,
         // Shortcut: madvise hints (huge pages, MADV_DONTNEED) change nothing Go relies on.
         MADVISE           => sys::ignore,
         // Shortcut: prctl(PR_SET_VMA) only names mappings for /proc.

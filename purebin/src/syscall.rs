@@ -242,6 +242,7 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
         Err(e) => (-(e.0 as i64)) as u64,
     };
     crate::thread::syscall_done();
+    kernel::poll_devices_if_due();
     crate::thread::schedule_if_needed(frame);
 }
 

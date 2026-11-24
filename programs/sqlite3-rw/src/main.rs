@@ -33,10 +33,10 @@ fn setup(k: &mut Kernel) {
         GETEUID           => sys::process::getuid_root,
         CLOCK_GETTIME     => sys::time::clock_gettime,
 
-        // Memory. Shortcut: never freed; SQLite needs a few MiB here.
+        // Memory.
         MMAP              => sys::mem::mmap,
         MREMAP            => sys::mem::mremap_copy,
-        MUNMAP            => sys::ignore,
+        MUNMAP            => sys::mem::munmap,
 
         // The database and its rollback journal. Shortcuts: fcntl locks are
         // always granted (single process); fchown does nothing (all files are

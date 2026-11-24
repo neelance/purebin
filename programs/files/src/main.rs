@@ -28,8 +28,7 @@ fn setup(k: &mut Kernel) {
         SET_TID_ADDRESS   => sys::process::set_tid_address,
         SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
         MMAP              => sys::mem::mmap,
-        // Shortcut: memory is never freed.
-        MUNMAP            => sys::ignore,
+        MUNMAP            => sys::mem::munmap,
 
         // Files: everything the program does to them.
         OPENAT            => files.openat(),

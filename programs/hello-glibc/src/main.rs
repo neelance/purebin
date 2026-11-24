@@ -38,8 +38,7 @@ fn setup(k: &mut Kernel) {
         FACCESSAT       => files.faccessat(),
         // Shortcut: all pages stay read/write/execute.
         MPROTECT        => sys::ignore,
-        // Shortcut: memory is never freed.
-        MUNMAP          => sys::ignore,
+        MUNMAP          => sys::mem::munmap,
 
         // glibc's startup.
         SET_TID_ADDRESS => sys::process::set_tid_address,

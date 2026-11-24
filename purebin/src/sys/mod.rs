@@ -2,7 +2,7 @@
 //!
 //! ```ignore
 //! p.syscall(nr::WRITE, sys::console::write);
-//! p.syscall(nr::MUNMAP, sys::ignore); // shortcut visible at the call site
+//! p.syscall(nr::MPROTECT, sys::ignore); // shortcut visible at the call site
 //! ```
 //!
 //! Handlers that need state belong to a subsystem instance and are bound to
@@ -152,12 +152,12 @@ pub const ALL: &[Ready] = &[
     b!(nr::FACCESSAT, files.faccessat(), fs::Files, FILES, "existing files readable and writable; exec → EACCES"),
     b!(nr::FACCESSAT2, files.faccessat(), fs::Files, FILES, "existing files readable and writable; exec → EACCES"),
     r!(nr::GETCWD, fs::getcwd, "always /"),
-    // Memory (demand-zero, never freed).
+    // Memory (demand-zero; addresses never reused).
     r!(nr::BRK, mem::brk, "grows up to 64 MiB past the image; shrinking zeroes the released pages"),
     r!(nr::MMAP, mem::mmap, "anonymous only (files: fds.mmap()); address hints ignored; MAP_FIXED_NOREPLACE → EEXIST if in use"),
     b!(nr::MMAP, fds.mmap(), fd::Fds, FDS, "anonymous memory and files (copied in, private); address hints ignored"),
     r!(nr::MREMAP, mem::mremap_copy, "grow = new region + copy (old one kept); shrink = same address"),
-    r!(nr::MUNMAP, ignore, "does nothing: memory is never freed or reused"),
+    r!(nr::MUNMAP, mem::munmap, "frees the pages' RAM; the addresses aren't reused (touching them gives zero pages)"),
     r!(nr::MPROTECT, ignore, "does nothing: all pages stay read/write/execute"),
     r!(nr::MADVISE, ignore, "does nothing"),
     r!(nr::SOCKET, no_sockets, "EAFNOSUPPORT: no networking (getifaddrs reports no interfaces)"),

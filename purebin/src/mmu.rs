@@ -485,6 +485,50 @@ fn set_pte(va: usize, entry: u64) {
     }
 }
 
+/// Unmaps the pages in `start..end` (page-aligned) that are mapped,
+/// freeing private ones (`munmap`); returns how many were mapped. Skips
+/// 2 MiB at a time where no page table exists. Demand-zero reservations
+/// stay: touching an unmapped page again gives a zero page.
+pub fn unmap_range(start: usize, end: usize) -> usize {
+    const BLOCK: usize = PAGE_SIZE * 512;
+    let mut freed = 0;
+    let mut va = start;
+    while va < end {
+        if !is_user_va(va) {
+            va += PAGE_SIZE;
+            continue;
+        }
+        // The level-3 table for `va`, if there is one.
+        let mut t = L1_TABLE.load(Ordering::Relaxed);
+        let mut l3 = None;
+        for level in 1..=2 {
+            let e = table(t)[index(va, level)];
+            if e & VALID == 0 || e & TABLE_OR_PAGE == 0 {
+                break;
+            }
+            t = (e & ADDR_MASK) as usize;
+            if level == 2 {
+                l3 = Some(t);
+            }
+        }
+        let Some(l3) = l3 else {
+            va = align_down(va, BLOCK) + BLOCK;
+            continue;
+        };
+        let slot = &mut table(l3)[index(va, 3)];
+        let old = core::mem::replace(slot, 0);
+        if old & VALID != 0 {
+            unsafe { asm!("dsb ishst", "tlbi vaae1, {}", "dsb ish", "isb", in(reg) (va >> 12) as u64, options(nostack)) };
+            if old & SHARED == 0 {
+                free_frame((old & ADDR_MASK) as usize);
+            }
+            freed += 1;
+        }
+        va += PAGE_SIZE;
+    }
+    freed
+}
+
 /// The level-3 entry for `va`, if its tables exist.
 fn pte(va: usize) -> Option<u64> {
     if !is_user_va(va) {

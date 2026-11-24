@@ -17,8 +17,7 @@ fn setup(k: &mut Kernel) {
         // Zig's malloc asks for the CPU count.
         SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
         MMAP              => sys::mem::mmap,
-        // Shortcut: memory is never freed; the program allocates < 1 MiB.
-        MUNMAP            => sys::ignore,
+        MUNMAP            => sys::mem::munmap,
         BRK               => sys::mem::brk,
         EXIT_GROUP        => sys::process::exit,
     });

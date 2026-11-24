@@ -52,9 +52,7 @@ fn setup(k: &mut Kernel) {
         CLOCK_GETTIME     => sys::time::clock_gettime,
         MMAP              => sys::mem::mmap,
         MREMAP            => sys::mem::mremap_copy,
-        // Shortcut: memory is never freed within a run (all of it is freed
-        // at the restart).
-        MUNMAP            => sys::ignore,
+        MUNMAP            => sys::mem::munmap,
         OPENAT            => files.openat(),
         READ              => fds.read(),
         READV             => fds.readv(),

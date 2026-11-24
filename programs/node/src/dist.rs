@@ -61,7 +61,9 @@ pub fn npm_packages(
     path: &'static str,
 ) -> &'static sys::npm::NpmCache {
     let packages = sys::npm::NpmCache::new(cache, fs, path);
-    let fetcher = fetcher(k, &["curl", "--fail", "--silent", "--show-error", "--location", "--config", "/in/list"], packages.root(), net, purebin::outbound!("registry.npmjs.org", 443));
+    // At most 15 downloads at once from the registry, as npm (maxsockets).
+    let argv = &["curl", "--fail", "--silent", "--show-error", "--location", "--parallel", "--parallel-max-host", "15", "--config", "/in/list"];
+    let fetcher = fetcher(k, argv, packages.root(), net, purebin::outbound!("registry.npmjs.org", 443));
     fetcher.named("npm-download");
     packages.fetch_with(fetcher, net)
 }
@@ -93,7 +95,7 @@ fn fetcher(
         IOCTL           => sys::console::ioctl_not_a_tty,
         RT_SIGACTION    => sys::signal::rt_sigaction_ignore,
         MMAP            => sys::mem::mmap,
-        MUNMAP          => sys::ignore,
+        MUNMAP          => sys::mem::munmap,
         BRK             => sys::mem::brk,
         CLOCK_GETTIME   => sys::time::clock_gettime_host,
         GETRANDOM       => entropy.getrandom(),

@@ -34,7 +34,7 @@ fn setup(k: &mut Kernel) {
         UNLINKAT          => files.unlinkat(),
         FCNTL             => fds.fcntl(),
         MMAP              => sys::mem::mmap,
-        MUNMAP            => sys::ignore,
+        MUNMAP            => sys::mem::munmap,
         GETDENTS64        => fds.getdents64(),
         SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
     });

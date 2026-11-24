@@ -84,8 +84,7 @@ fn setup(k: &mut Kernel) {
         FACCESSAT         => files.faccessat(),
         // Shortcut: all pages stay accessible (shared ones are copied on write).
         MPROTECT          => sys::ignore,
-        // Shortcut: memory is never freed.
-        MUNMAP            => sys::ignore,
+        MUNMAP            => sys::mem::munmap,
         // Shortcut: guard pages (MADV_GUARD_INSTALL) and other hints change nothing here.
         MADVISE           => sys::ignore,
 

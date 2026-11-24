@@ -26,9 +26,9 @@ fn setup(k: &mut Kernel) {
         SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
         CLOCK_GETTIME     => sys::time::clock_gettime,
 
-        // Memory. Shortcut: never freed; Lua needs well under 1 MiB here.
+        // Memory.
         MMAP              => sys::mem::mmap,
-        MUNMAP            => sys::ignore,
+        MUNMAP            => sys::mem::munmap,
 
         // Files: the script, the data file, stdin.
         OPENAT            => files.openat(),

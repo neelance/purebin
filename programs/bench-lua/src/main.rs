@@ -23,7 +23,7 @@ fn setup(k: &mut Kernel) {
         SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
         CLOCK_GETTIME     => sys::time::clock_gettime,
         MMAP              => sys::mem::mmap,
-        MUNMAP            => sys::ignore,
+        MUNMAP            => sys::mem::munmap,
         MREMAP            => sys::mem::mremap_copy,
         OPENAT            => files.openat(),
         READ              => fds.read(),

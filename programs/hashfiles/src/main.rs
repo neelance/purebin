@@ -33,7 +33,7 @@ fn setup(k: &mut Kernel) {
         // Memory.
         BRK             => sys::mem::brk,
         MMAP            => sys::mem::mmap,
-        MUNMAP          => sys::ignore,
+        MUNMAP          => sys::mem::munmap,
         MPROTECT        => sys::ignore,
 
         // Files.

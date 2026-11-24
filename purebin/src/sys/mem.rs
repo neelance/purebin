@@ -5,10 +5,10 @@
 //!   mappings, the program break and the stack get a page of RAM when it is
 //!   first touched. Running out of RAM then shows up as a fault report at
 //!   that access, not as `ENOMEM` from the call (Linux overcommits similarly).
-//! - Memory is never freed: a shrinking `brk` keeps its pages (zeroed, as
-//!   Linux would give fresh ones when it grows again), and `munmap` can be
-//!   [`sys::ignore`](crate::sys::ignore)d. Fine for
-//!   programs that don't churn through more than the 1 GiB of RAM.
+//! - Address space is never reused: [`munmap`] frees the RAM of the
+//!   pages, but the addresses stay reserved (demand-zero). A shrinking
+//!   `brk` keeps its pages (zeroed, as Linux would give fresh ones when it
+//!   grows again).
 //! - All pages are read/write/execute, so `mprotect` can be ignored too.
 //! - [`mmap`] is anonymous memory only; mapping a file needs a descriptor
 //!   table: `fds.mmap()` ([`sys::fd`](crate::sys::fd)), which copies the
@@ -49,6 +49,21 @@ fn alloc_range(ctx: &mut crate::Ctx, len: usize) -> Result<usize, Errno> {
 /// Fails with `ENOMEM` unless `len` bytes (plus page tables) fit in free RAM.
 fn reserve(len: usize) -> Result<(), Errno> {
     if len.saturating_add(64 << 10) > mmu::free_memory() { Err(Errno::ENOMEM) } else { Ok(()) }
+}
+
+handler! {
+    /// `munmap(addr, len)`: frees the pages of `addr..addr+len` that were
+    /// touched (their RAM goes back). Shortcut: the addresses stay reserved
+    /// and are never handed out again; touching them gives zeroed pages
+    /// (Linux: `SIGSEGV`).
+    pub fn munmap(_ctx, addr: usize, len: usize) -> SysResult {
+        if addr % PAGE_SIZE != 0 || len == 0 {
+            return Err(Errno::EINVAL);
+        }
+        let end = addr.checked_add(len).ok_or(Errno::EINVAL)?;
+        mmu::unmap_range(addr, align_up(end, PAGE_SIZE));
+        Ok(0)
+    }
 }
 
 handler! {
@@ -142,8 +157,8 @@ handler! {
 handler! {
     /// `mremap(old, old_len, new_len, flags, new_addr)`: shrinking keeps the
     /// address; growing with `MREMAP_MAYMOVE` maps a fresh region and copies
-    /// the old contents there (realloc of a large block does this). Shortcut:
-    /// the old region stays mapped (memory is never freed). Growing without
+    /// the old contents there (realloc of a large block does this), and
+    /// frees the old pages (as [`munmap`]). Growing without
     /// `MAYMOVE` fails with `ENOMEM`, which libc handles; `MREMAP_FIXED` is
     /// UNSUPPORTED.
     pub fn mremap_copy(ctx, old: usize, old_len: usize, new_len: usize, flags: u32) -> SysResult {
@@ -156,6 +171,8 @@ handler! {
             return Err(Errno::EINVAL);
         }
         if align_up(new_len, PAGE_SIZE) <= align_up(old_len, PAGE_SIZE) {
+            // Shrinking: the pages past the new end go.
+            mmu::unmap_range(old + align_up(new_len, PAGE_SIZE), old + align_up(old_len, PAGE_SIZE));
             return Ok(old as u64);
         }
         if flags & MREMAP_MAYMOVE == 0 {
@@ -166,6 +183,7 @@ handler! {
         let new = alloc_range(ctx, len)?;
         let from = UserPtr::<u8>::new(old as u64).bytes(ctx, old_len)?;
         UserPtr::<u8>::new(new as u64).bytes_mut(ctx, old_len)?.copy_from_slice(from);
+        mmu::unmap_range(old, old + align_up(old_len, PAGE_SIZE)); // the old pages' RAM goes back
         Ok(new as u64)
     }
 }

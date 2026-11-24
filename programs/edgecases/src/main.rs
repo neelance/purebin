@@ -32,8 +32,7 @@ fn setup(k: &mut Kernel) {
         MMAP              => sys::mem::mmap,
         // Shortcut: guard pages are not enforced (all pages are RWX).
         MPROTECT          => sys::ignore,
-        // Shortcut: memory is never freed (stacks of joined threads).
-        MUNMAP            => sys::ignore,
+        MUNMAP            => sys::mem::munmap,
         // Shortcut: no signal is ever delivered.
         RT_SIGPROCMASK    => sys::signal::rt_sigprocmask_ignore,
         RT_SIGACTION      => sys::signal::rt_sigaction_ignore,

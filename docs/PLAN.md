@@ -346,6 +346,17 @@ fn setup(k: &mut Kernel) {
   xtask names kernel functions. `programs/stuck` tests the failure exit
   (deadlock with exports): an empty exported file made the kernel clean
   the cache at address 0, a fault only under `--accel`.
+- Many npm packages at once (tried with a 150-package lockfile): curl
+  downloads up to 15 at once (`--parallel --parallel-max-host 15`, npm's
+  maxsockets), 105 packages in 15 s instead of 35 s. That test found
+  three problems, fixed: `munmap` was ignored, so curl's allocator ran out
+  of RAM (it frees the pages now, in every harness; addresses stay
+  reserved); devices were polled only while no thread could run, so curl
+  polling an always-writable socket starved its own packets (they're
+  polled at most every millisecond after a syscall too); and `sys::npm`
+  fetched packages for every platform (esbuild's 25 builds), which npm
+  skips: it follows the lockfile's `os`/`cpu`/`libc` now (Linux, arm64,
+  glibc).
 - The fetcher is curl now (stunnel/static-curl, static musl, OpenSSL with
   an embedded CA bundle), downloaded by `tools/curl/fetch.sh` pinned by
   SHA-256 and not kept in git; our own Rust fetcher (`tools/fetch`) is

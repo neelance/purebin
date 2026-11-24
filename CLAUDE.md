@@ -127,8 +127,10 @@ root builds just `xtask`.
 - Never make a `virtio-drivers` transport just to look at a device:
   dropping a transport resets the device (use `virtio::devices`, which
   reads the registers raw, and `Slot::transport` once).
-- Devices are polled (`Subsystem::poll`) only while no thread can run:
-  there are no interrupts.
+- Devices are polled (`Subsystem::poll`) while no thread can run, and at
+  most every millisecond after a syscall (`kernel::poll_devices_if_due`: a
+  program polling in a loop mustn't starve its own packets): there are no
+  interrupts.
 - When no thread can run, subsystems' `idle()` hooks run (rerun rules,
   harness scripts) and the CPU spins until the next deadline or poll.
   The scheduler (`thread::pick`) is the one place that decides to go on,

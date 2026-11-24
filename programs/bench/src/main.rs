@@ -19,7 +19,7 @@ fn setup(k: &mut Kernel) {
         CLOCK_GETTIME     => sys::time::clock_gettime,
         SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
         MMAP              => sys::mem::mmap,
-        MUNMAP            => sys::ignore,
+        MUNMAP            => sys::mem::munmap,
         EXIT_GROUP        => sys::process::exit,
     });
 }
