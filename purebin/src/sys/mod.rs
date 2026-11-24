@@ -19,6 +19,7 @@ pub mod dashboard;
 pub mod download;
 pub mod fd;
 pub mod fs;
+pub mod git;
 pub mod map;
 pub mod mem;
 pub mod net;
@@ -188,6 +189,7 @@ pub const ALL: &[Ready] = &[
     r!(nr::SET_ROBUST_LIST, thread::set_robust_list, "checks the length; the list is never walked (no robust mutexes held at thread exit)"),
     r!(nr::RSEQ, thread::rseq_unavailable, "ENOSYS: no restartable sequences (glibc works without)"),
     r!(nr::NANOSLEEP, thread::nanosleep, "blocks the thread; others run meanwhile"),
+    r!(nr::CLOCK_NANOSLEEP, thread::clock_nanosleep, "as nanosleep; TIMER_ABSTIME on monotonic and realtime clocks"),
     r!(nr::SCHED_YIELD, thread::sched_yield, "switches to the next runnable thread"),
     r!(nr::TGKILL, thread::tgkill_drop_sigurg, "drops SIGURG (Go's preemption request); other signals UNSUPPORTED"),
     r!(nr::TKILL, thread::tgkill_drop_sigurg, "drops SIGURG (Go's preemption request); other signals UNSUPPORTED"),
@@ -209,7 +211,7 @@ pub const ALL: &[Ready] = &[
     b!(nr::RECVFROM, sockets.recvfrom(), net::Sockets, SOCKETS, "read on a connected socket; MSG_DONTWAIT"),
     b!(nr::EVENTFD2, poll.eventfd2(), poll::Poll, POLL, "EFD_SEMAPHORE UNSUPPORTED"),
     b!(nr::EPOLL_CREATE1, poll.epoll_create1(), poll::Poll, POLL, ""),
-    b!(nr::EPOLL_CTL, poll.epoll_ctl(), poll::Poll, POLL, "regular files → EPERM (as Linux); EPOLLET/EPOLLONESHOT act level-triggered"),
+    b!(nr::EPOLL_CTL, poll.epoll_ctl(), poll::Poll, POLL, "regular files → EPERM (as Linux); EPOLLET reported once per readiness change anywhere"),
     b!(nr::EPOLL_PWAIT, poll.epoll_pwait(), poll::Poll, POLL, "sleeps until a descriptor is ready or the timeout"),
     b!(nr::PPOLL, poll.ppoll(), poll::Poll, POLL, "sleeps until a descriptor is ready or the timeout"),
     // Signals, time, randomness.

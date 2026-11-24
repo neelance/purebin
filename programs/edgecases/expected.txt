@@ -3,6 +3,8 @@ futex wait_bitset timeout: ETIMEDOUT, waited >= 20ms: yes, < 1s: yes
 futex wait_bitset value mismatch: EAGAIN
 epoll_ctl on a regular file: EPERM
 epoll_wait 50ms with unrelated eventfd writes: 0 events, waited >= 50ms: yes, < 200ms: yes
+EPOLLET eventfd: after a write 1, again 0, after another write 1
+EPOLLONESHOT eventfd: first 1, after a write 0, after EPOLL_CTL_MOD 1
 mmap MAP_FIXED_NOREPLACE over a mapping: EEXIST, old byte kept: yes
 brk shrink then grow: new pages zeroed: yes
 writev with a bad second buffer: returned 5 (ok), file "hello"

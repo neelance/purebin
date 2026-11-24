@@ -218,6 +218,35 @@ handler! {
 }
 
 handler! {
+    /// `clock_nanosleep(clock, flags, req, rem)`: as `nanosleep` for a
+    /// relative time; with `TIMER_ABSTIME`, until `req` on a monotonic
+    /// clock or on `CLOCK_REALTIME` (as the program's `clock_gettime`
+    /// reads it). Never interrupted, so `rem` is untouched.
+    pub fn clock_nanosleep(ctx, clock: i32, flags: u32, req: UserPtr<Timespec>) -> SysResult {
+        const TIMER_ABSTIME: u32 = 1;
+        let t = req.read(ctx)?;
+        let deadline = if flags & TIMER_ABSTIME == 0 {
+            deadline_after(t)?
+        } else {
+            if t[1] >= 1_000_000_000 {
+                return Err(Errno::EINVAL);
+            }
+            let at = t[0].saturating_mul(1_000_000_000).saturating_add(t[1]);
+            match clock {
+                0 => at.saturating_sub(crate::sys::time::realtime_base_ns(ctx.process().host_clock)),
+                1 | 7 => at,
+                _ => return Err(Errno::EINVAL),
+            }
+        };
+        if !matches!(clock, 0 | 1 | 7) {
+            return Err(Errno::EINVAL);
+        }
+        ctx.block(0, Some(deadline), OnWake::Return(0));
+        Ok(0)
+    }
+}
+
+handler! {
     /// `sched_yield()`: lets other runnable threads run first.
     pub fn sched_yield(ctx) -> SysResult {
         ctx.yield_now();

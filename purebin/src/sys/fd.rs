@@ -265,6 +265,9 @@ pub struct Fds {
     stdin_data: Cell<&'static [u8]>,
     /// The owning program's index + 1 (0: not used yet).
     owner: Cell<usize>,
+    /// What fd 1 writes to, if not the console ([`stdout`](Fds::stdout)),
+    /// restored on a restart.
+    stdout_file: RefCell<Option<Rc<Open>>>,
 }
 
 impl Fds {
@@ -272,7 +275,7 @@ impl Fds {
     /// stdout (the UART, QEMU stdout) at 1 and stderr (QEMU stderr) at 2.
     /// It lives for the rest of the run.
     pub fn new() -> &'static Fds {
-        let fds = Box::leak(Box::new(Fds { table: RefCell::new(stdio(&[])), stdin_data: Cell::new(&[]), owner: Cell::new(0) }));
+        let fds = Box::leak(Box::new(Fds { table: RefCell::new(stdio(&[], None)), stdin_data: Cell::new(&[]), owner: Cell::new(0), stdout_file: RefCell::new(None) }));
         crate::kernel::register_subsystem(fds);
         fds
     }
@@ -301,6 +304,18 @@ impl Fds {
     pub fn stdin(&self, data: &'static [u8]) -> &Self {
         self.stdin_data.set(data);
         self.table.borrow_mut()[0] = Some(Entry { file: Open::new(Rc::new(Stdin(data)), O_RDONLY), cloexec: false });
+        self
+    }
+
+    /// What the program writes to fd 1: `file` instead of the console
+    /// (e.g. a file in a file system the kernel reads afterwards), also
+    /// after a restart. Set it again before a restart for a fresh file.
+    pub fn stdout(&self, file: Rc<Open>) -> &Self {
+        // An exited program has no table: its restart sets fd 1.
+        if let Some(slot) = self.table.borrow_mut().get_mut(1) {
+            *slot = Some(Entry { file: file.clone(), cloexec: false });
+        }
+        *self.stdout_file.borrow_mut() = Some(file);
         self
     }
 
@@ -371,14 +386,17 @@ impl crate::kernel::Subsystem for Fds {
     /// they were closed when the program ended (so readers saw end of file).
     fn program_started(&self, program: &'static crate::Program) {
         if self.owner.get() == program.state().index + 1 {
-            *self.table.borrow_mut() = stdio(self.stdin_data.get());
+            let stdout = self.stdout_file.borrow().clone();
+            *self.table.borrow_mut() = stdio(self.stdin_data.get(), stdout);
         }
     }
 }
 
-/// A table with stdin (reading `input`), stdout and stderr.
-fn stdio(input: &'static [u8]) -> Vec<Option<Entry>> {
-    let files = [Open::new(Rc::new(Stdin(input)), O_RDONLY), Open::new(Rc::new(Stdout), O_WRONLY), Open::new(Rc::new(Stderr), O_WRONLY)];
+/// A table with stdin (reading `input`), stdout (`stdout`, else the
+/// console) and stderr.
+fn stdio(input: &'static [u8], stdout: Option<Rc<Open>>) -> Vec<Option<Entry>> {
+    let stdout = stdout.unwrap_or_else(|| Open::new(Rc::new(Stdout), O_WRONLY));
+    let files = [Open::new(Rc::new(Stdin(input)), O_RDONLY), stdout, Open::new(Rc::new(Stderr), O_WRONLY)];
     files.into_iter().map(|file| Some(Entry { file, cloexec: false })).collect()
 }
 
@@ -805,10 +823,27 @@ pub fn copy_at(data: &[u8], pos: usize, buf: &mut [u8]) -> usize {
 
 /// Wait key for "some descriptor may have become ready": epoll waiters
 /// block on it, and whatever makes a descriptor ready (an eventfd write)
-/// wakes it (see [`thread::wake`](crate::thread::wake)).
+/// calls [`readiness_changed`], which wakes it.
 pub fn ready_key() -> u64 {
     static READY: u8 = 0;
     &raw const READY as u64
+}
+
+/// How often a descriptor's readiness changed (see [`readiness_changed`]).
+static READINESS_CHANGES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// A descriptor may have become ready (data arrived, a buffer drained, an
+/// eventfd was written): wakes threads waiting on [`ready_key`] and counts
+/// it, so edge-triggered epoll ([`readiness_generation`]) reports it again.
+pub fn readiness_changed() {
+    READINESS_CHANGES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    crate::thread::wake(ready_key(), usize::MAX);
+}
+
+/// The number of readiness changes so far: unchanged means no descriptor
+/// can have a new edge.
+pub fn readiness_generation() -> u64 {
+    READINESS_CHANGES.load(core::sync::atomic::Ordering::Relaxed)
 }
 
 /// fd 0: reads the bytes given to [`Fds::stdin`], then end of file

@@ -22,6 +22,8 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
   `fs/host.rs`: a host directory over 9P, declared with `host_dir!`;
   `fs/reads.rs`: read tracking, `files.track(fs)`; `fs/output.rs`: trees
   published as snapshots), `rerun` (restart a program when its reads changed),
+  `git` (a repository's tree at a commit, branch or tag: resolved by gix,
+  cached by commit, shallow-cloned by gix as a restricted program),
   `map` (a tool run per item of an input tree, each run cached, outputs
   merged into the input),
   `cache` (an action cache on the host: outputs reused when reads match),
@@ -46,6 +48,9 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
   optional `expected_absent` (symbol prefixes the kernel must not link, e.g.
   `programs/hello-asm`: unused subsystems must be dropped by the linker).
 - `xtask/` — host tool.
+- `tools/gix/` — gitoxide's static `gix` and Mozilla's CA bundle (curl.se),
+  downloaded by `fetch.sh` (pinned by SHA-256; xtask runs it when missing);
+  `sys::git` runs gix restricted.
 - `tools/curl/` — the fetcher: a static curl (stunnel/static-curl), downloaded by
   `fetch.sh` (pinned by SHA-256; xtask runs it when missing, it isn't in git);
   `sys::download::Downloads` runs it restricted (`--config /in/list`), linked
@@ -85,6 +90,10 @@ root builds just `xtask`.
   xtask let the VM reach the network (no `restrict=on`). The kernel
   resolves the names (QEMU's DNS) and refuses any other destination.
 - Real randomness (`host_entropy!`): xtask adds a `virtio-rng-device`.
+- Kernel arguments (`kernel_arg!`): records in `.purebin_kernel_args`;
+  `xtask run/trace <program> name=value` checks the names and gives the
+  values to QEMU's fw_cfg (`opt/purebin/args`), which the kernel reads
+  over MMIO (`kernel_args.rs`). Not part of the kernel's identity.
 - The action cache (`host_cache!`): a record in `.purebin_host_cache`;
   xtask shares `target/purebin-cache` writable over 9P (tag `purebin-cache`;
   a fresh temp dir per `xtask test`, so tests never depend on earlier runs)

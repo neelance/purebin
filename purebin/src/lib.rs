@@ -31,6 +31,7 @@ pub mod console;
 pub mod hash;
 pub mod heap;
 mod kernel;
+pub mod kernel_args;
 pub mod mmu;
 pub mod nr;
 mod p9;

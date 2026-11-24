@@ -53,6 +53,14 @@ Consequences:
 - xtask options choose *how* to run a kernel (`--accel`, `--release`,
   `trace --only=...`), never *what* the kernel does.
 
+One exception, named and narrow: **kernel arguments**. A harness may
+declare an argument in code (`purebin::kernel_arg!("rev")`) and decide
+what its value means; `cargo xtask run <program> rev=main` gives a value
+(xtask refuses names the kernel doesn't declare). They exist for inputs
+that must not change the kernel image: a git revision to check out, where
+a new image per commit would miss every cached action (actions are keyed
+by the image). `xtask test` gives none: the harness's default is tested.
+
 ## Layout
 
 ```
@@ -405,6 +413,18 @@ fn setup(k: &mut Kernel) {
   interleaved on the one CPU.
   `programs/codegen` edits its input step by step: hits, a conflict, a
   failing run, a removed run.
+- Git checkouts (`sys::git`): gitoxide's static `gix` (a pinned release,
+  `tools/gix/fetch.sh`, with Mozilla's CA bundle) runs restricted: `gix
+  remote refs` resolves a branch or tag on every boot, `gix clone --depth
+  1 --revision <commit>` fetches; the tree is cached by commit id
+  (`downloads/`), so a commit already seen needs no network. Real git
+  would need `fork`/`exec`; gix is one process. It needed edge-triggered
+  epoll (tokio's wake-up eventfd is never drained: level-triggered
+  reporting made it spin), now counted per readiness change
+  (`fd::readiness_changed`), plus `clock_nanosleep` and `Fds::stdout`
+  (a program's stdout into a file, kept across restarts). Kernel
+  arguments (`kernel_arg!`, the exception to "code, not configuration")
+  give the revision without a new kernel image.
 - No limit on programs or subsystems: `setup` decides how many (loops,
   helpers), so the kernel's lists grow while it runs and are frozen after
   (`kernel::Table`, in memory from the page allocator: still no heap in

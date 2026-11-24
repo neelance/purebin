@@ -1,0 +1,24 @@
+# git-tree
+
+Kernel for `sys::git`: the tree of `octocat/Hello-World` (GitHub) at a
+revision given when the kernel starts, printed with its commit.
+
+```bash
+cargo xtask run git-tree                 # the pinned commit 7fd1a60 (the test)
+cargo xtask run git-tree rev=master      # a branch: resolved on the remote every boot
+cargo xtask run git-tree rev=test        # another branch (another commit)
+```
+
+The revision is a kernel argument (`purebin::kernel_arg!("rev")`), not
+part of the kernel image, so every revision runs the same kernel. A
+commit id needs no network once its tree is in the cache
+(`target/purebin-cache/downloads`); a branch or tag is resolved with
+`gix remote refs` every time, then looked up by its commit. The fetcher is
+gitoxide's `gix` (`tools/gix`), allowed to reach github.com:443 only.
+
+## Shortcuts taken
+
+- The test checks only the pinned commit: a branch can move. `master` and
+  `test` were checked by hand (7fd1a60 and b3cbd5b, CONTRIBUTING.md and
+  README), and an unknown branch fails with a log line and exit 1.
+- No program reads the tree: a `Subsystem` prints it once it's there.

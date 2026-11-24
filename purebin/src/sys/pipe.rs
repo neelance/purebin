@@ -33,7 +33,7 @@ use core::cell::{Cell, RefCell};
 
 use crate::args::UserPtr;
 use crate::handler;
-use crate::sys::fd::{EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, O_RDONLY, O_WRONLY, Open, OpenFile, Stat, ready_key};
+use crate::sys::fd::{EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, O_RDONLY, O_WRONLY, Open, OpenFile, Stat};
 use crate::syscall::{Ctx, Errno, HandlerFn};
 
 /// How many bytes a pipe holds before writers block (Linux's default).
@@ -62,7 +62,7 @@ impl Chan {
 
     /// Something changed (data, room, an end closed): wake whoever waits.
     pub(crate) fn changed(&self) {
-        crate::thread::wake(ready_key(), usize::MAX);
+        crate::sys::fd::readiness_changed();
     }
 
     /// Takes up to `out.len()` bytes: 0 at end of file (no writer, or

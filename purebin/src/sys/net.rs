@@ -729,7 +729,7 @@ pub mod handlers {
             }
             let (mine, theirs) = Stream::pair(local, remote);
             listener.queue.borrow_mut().push_back((theirs, local));
-            crate::thread::wake(crate::sys::fd::ready_key(), usize::MAX);
+            crate::sys::fd::readiness_changed();
             *state = State::Connected(mine, Some(bound));
             Ok(0)
         }

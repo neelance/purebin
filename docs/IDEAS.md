@@ -94,9 +94,9 @@ Reference paths are relative to the upstream repositories:
   see "Timer preemption"). A test, not a speedup. Size: S.
 - **`EFD_SEMAPHORE`**: a read returns 1 and decrements by 1 (gVisor
   `sentry/fsimpl/eventfd/eventfd.go`). UNSUPPORTED today. Size: S.
-- **Real `EPOLLET`/`EPOLLONESHOT`** (we treat both as level-triggered).
-  ONESHOT clears the interest's mask after reporting. ET reports once per
-  change, e.g. a per-interest sequence number of the last eventfd write
+- **`EPOLLET` per descriptor**: an edge-triggered watch is reported
+  again after any readiness change anywhere (one global counter), a few
+  more reports than Linux. A counter per open file would be exact
   (gVisor `sentry/vfs/epoll.go`). Size: S.
 - **`clock_nanosleep`**, including `TIMER_ABSTIME`, which fits our
   absolute-deadline model directly. musl uses it for clocks other than

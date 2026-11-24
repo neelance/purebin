@@ -37,6 +37,13 @@ fn main() -> ExitCode {
     ACCEL.store(args.iter().any(|a| a == "--accel"), std::sync::atomic::Ordering::Relaxed);
     FP_SAVE_ALWAYS.store(args.iter().any(|a| a == "--fp-save-always"), std::sync::atomic::Ordering::Relaxed);
     let rest: Vec<&str> = args.iter().map(String::as_str).filter(|a| !a.starts_with("--")).collect();
+    // `name=value` after the program: kernel arguments (`purebin::kernel_arg!`).
+    let (rest, kargs): (Vec<&str>, Vec<&str>) = rest.into_iter().partition(|a| !a.contains('='));
+    if !kargs.is_empty() && !matches!(rest.first(), Some(&"run" | &"trace")) {
+        eprintln!("kernel arguments (name=value) are for run and trace");
+        return ExitCode::from(2);
+    }
+    KERNEL_ARGS.set(kargs.iter().map(|a| a.to_string()).collect()).unwrap();
     match rest.as_slice() {
         ["new", name, binary] => new(name, Path::new(binary)),
         ["run", name] => run(name, release, false, None),
@@ -48,8 +55,8 @@ fn main() -> ExitCode {
         _ => {
             eprintln!(
                 "usage: cargo xtask new <program> <linux-binary>\n       \
-                 cargo xtask run <program> [--release] [--accel] [--fp-save-always]\n       \
-                 cargo xtask trace <program> [--release] [--accel] [--fp-save-always] [--only=futex,clone,...]\n       \
+                 cargo xtask run <program> [name=value...] [--release] [--accel] [--fp-save-always]\n       \
+                 cargo xtask trace <program> [name=value...] [--release] [--accel] [--fp-save-always] [--only=futex,clone,...]\n       \
                  cargo xtask test [program...] [--release] [--accel] [--fp-save-always]"
             );
             ExitCode::from(2)
@@ -61,21 +68,29 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
 }
 
-/// Downloads curl for the kernels' fetcher (`tools/curl/fetch.sh`, pinned
-/// by SHA-256) if it isn't there: it's embedded in kernels that download,
-/// but not kept in the repository.
-fn fetch_curl() -> Result<(), String> {
-    if root().join("tools/curl/curl").exists() {
+/// Downloads the tools the library embeds if they aren't there: curl for
+/// `sys::download`, gix and CA certificates for `sys::git` (each
+/// `tools/*/fetch.sh` pins them by SHA-256). They're embedded only in
+/// kernels that use them, and not kept in the repository.
+fn fetch_tools() -> Result<(), String> {
+    fetch_tool("tools/curl", &["curl"])?;
+    fetch_tool("tools/gix", &["gix", "cacert.pem"])
+}
+
+/// Runs `<dir>/fetch.sh` if one of `files` in `dir` is missing (the
+/// library embeds them; the scripts pin them by SHA-256).
+fn fetch_tool(dir: &str, files: &[&str]) -> Result<(), String> {
+    if files.iter().all(|f| root().join(dir).join(f).exists()) {
         return Ok(());
     }
-    eprintln!("[xtask] tools/curl/curl is missing: running tools/curl/fetch.sh");
-    let ok = Command::new("sh").arg(root().join("tools/curl/fetch.sh")).status().map_err(|e| e.to_string())?.success();
-    if ok { Ok(()) } else { Err("tools/curl/fetch.sh failed".into()) }
+    eprintln!("[xtask] {dir} is missing files: running {dir}/fetch.sh");
+    let ok = Command::new("sh").arg(root().join(dir).join("fetch.sh")).status().map_err(|e| e.to_string())?.success();
+    if ok { Ok(()) } else { Err(format!("{dir}/fetch.sh failed")) }
 }
 
 /// Builds a program kernel and returns the path to its ELF.
 fn build(name: &str, release: bool, trace: bool) -> Result<PathBuf, String> {
-    fetch_curl()?;
+    fetch_tools()?;
     let mut cmd = Command::new(std::env::var("CARGO").unwrap_or("cargo".into()));
     cmd.current_dir(root()).args(["build", "--quiet", "--package", name, "--target", TARGET]);
     if release {
@@ -99,6 +114,10 @@ fn build(name: &str, release: bool, trace: bool) -> Result<PathBuf, String> {
     Ok(root().join("target").join(TARGET).join(profile).join(name))
 }
 
+/// `name=value` arguments for the kernel (`purebin::kernel_arg!`), from
+/// `run` and `trace`.
+static KERNEL_ARGS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
 /// Set by `--accel`: use the host hypervisor instead of CPU emulation.
 static ACCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -121,6 +140,26 @@ fn qemu(kernel: &Path, cache_dir: &Path) -> Result<Command, String> {
         .args(["-serial", "file:/dev/stderr"])
         .arg("-kernel")
         .arg(kernel);
+    let declared = kernel_arg_names(kernel)?;
+    let given = KERNEL_ARGS.get().map(Vec::as_slice).unwrap_or(&[]);
+    for a in given {
+        let name = &a[..a.find('=').unwrap()];
+        if !declared.iter().any(|d| d == name) {
+            let known = if declared.is_empty() { "none".into() } else { declared.join(", ") };
+            return Err(format!("the kernel has no argument `{name}` (it declares: {known})"));
+        }
+        if a.contains('\n') {
+            return Err(format!("kernel argument `{name}`: no newlines"));
+        }
+    }
+    if !given.is_empty() {
+        // The kernel reads them from fw_cfg (`purebin::kernel_args`).
+        let file = std::env::temp_dir().join(format!("purebin-args-{}", std::process::id()));
+        std::fs::write(&file, given.iter().map(|a| format!("{a}\n")).collect::<String>()).map_err(|e| format!("{}: {e}", file.display()))?;
+        let path = file.display().to_string().replace(',', ",,");
+        cmd.arg("-fw_cfg").arg(format!("name=opt/purebin/args,file={path}"));
+        eprintln!("[xtask] kernel arguments: {}", given.join(" "));
+    }
     let shares = host_dirs(kernel)?;
     let ports = host_ports(kernel)?;
     let outbound = outbound_hosts(kernel)?;
@@ -200,6 +239,20 @@ fn host_ports(kernel: &Path) -> Result<Vec<u16>, String> {
 }
 
 /// True if the kernel image has section `name` (a declaration record).
+/// The kernel arguments a kernel declares (`purebin::kernel_arg!`): 32-byte
+/// names in its `.purebin_kernel_args` section.
+fn kernel_arg_names(kernel: &Path) -> Result<Vec<String>, String> {
+    use object::{Object, ObjectSection};
+    let elf = std::fs::read(kernel).map_err(|e| format!("{}: {e}", kernel.display()))?;
+    let file = object::File::parse(&*elf).map_err(|e| format!("{}: {e}", kernel.display()))?;
+    let Some(section) = file.section_by_name(".purebin_kernel_args") else { return Ok(Vec::new()) };
+    let records = section.data().map_err(|e| format!("{}: .purebin_kernel_args: {e}", kernel.display()))?;
+    let mut names: Vec<String> = records.chunks_exact(32).map(|r| String::from_utf8_lossy(&r[..r.iter().position(|&c| c == 0).unwrap_or(32)]).into_owned()).collect();
+    names.sort();
+    names.dedup();
+    Ok(names)
+}
+
 fn has_section(kernel: &Path, name: &str) -> Result<bool, String> {
     use object::Object;
     let elf = std::fs::read(kernel).map_err(|e| format!("{}: {e}", kernel.display()))?;

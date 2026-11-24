@@ -22,8 +22,13 @@
 //! eventfd whose counter is 0 blocks the same way (`EAGAIN` with
 //! `EFD_NONBLOCK`).
 //!
-//! Shortcuts: `EFD_SEMAPHORE` is UNSUPPORTED. `EPOLLET`/`EPOLLONESHOT` are treated as
-//! level-triggered. An epoll instance watches descriptor numbers: closing a
+//! Edge-triggered watches (`EPOLLET`, as tokio and mio use them) are
+//! reported once per readiness change anywhere ([`readiness_generation`]):
+//! after a report, again only once some descriptor's readiness changed (a
+//! few more reports than Linux, never fewer). `EPOLLONESHOT` disables a
+//! watch after one report until `EPOLL_CTL_MOD`.
+//!
+//! Shortcuts: `EFD_SEMAPHORE` is UNSUPPORTED. An epoll instance watches descriptor numbers: closing a
 //! watched fd doesn't remove it (Linux removes it once the open file is
 //! gone), it just stops being reported.
 
@@ -127,7 +132,7 @@ pub mod handlers {
                 }
                 (ADD | MOD, _) => {
                     let ev = event.read(ctx)?;
-                    let interest = Interest { fd: fd.raw(), events: ev.events, data: ev.data };
+                    let interest = Interest { fd: fd.raw(), events: ev.events, data: ev.data, reported: None, disabled: false };
                     match pos {
                         Some(p) => list[p] = interest,
                         None => list.push(interest),
@@ -152,16 +157,25 @@ pub mod handlers {
                 return Err(Errno::EINVAL);
             }
             let list = ep.interests.borrow().clone();
+            let generation = crate::sys::fd::readiness_generation();
             let mut n = 0;
             for i in &list {
                 if n == maxevents as usize {
                     break;
+                }
+                // Edge-triggered and nothing changed since its last report.
+                if i.disabled || i.events & EPOLLET != 0 && i.reported == Some(generation) {
+                    continue;
                 }
                 let now = this.fds.get(i.fd).ok().and_then(|f| f.file.readiness()).unwrap_or(0);
                 let ready = now & (i.events | EPOLLERR | EPOLLHUP);
                 if ready != 0 {
                     events.add(n).write(ctx, EpollEvent { events: ready, pad: 0, data: i.data })?;
                     n += 1;
+                    if let Some(w) = ep.interests.borrow_mut().iter_mut().find(|w| w.fd == i.fd) {
+                        w.reported = Some(generation);
+                        w.disabled = i.events & EPOLLONESHOT != 0;
+                    }
                 }
             }
             if n > 0 || timeout_ms == 0 {
@@ -261,7 +275,7 @@ impl OpenFile for EventFd {
         }
         // Shortcut: a counter that would overflow saturates instead of blocking.
         self.count.set(self.count.get().saturating_add(add).min(u64::MAX - 1));
-        crate::thread::wake(ready_key(), usize::MAX);
+        crate::sys::fd::readiness_changed();
         Ok(8)
     }
 
@@ -279,7 +293,14 @@ struct Interest {
     fd: u64,
     events: u32,
     data: u64,
+    /// `EPOLLET`: the readiness generation of its last report.
+    reported: Option<u64>,
+    /// `EPOLLONESHOT`, reported: off until modified.
+    disabled: bool,
 }
+
+const EPOLLET: u32 = 1 << 31;
+const EPOLLONESHOT: u32 = 1 << 30;
 
 /// An epoll instance: the watched descriptors.
 struct Epoll {

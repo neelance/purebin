@@ -226,7 +226,7 @@ impl Cache {
 
     /// Stores the tree in `fs` (its files as blobs, the manifest in
     /// `trees`); the manifest's hash.
-    fn put_tree(&self, fs: &'static dyn FileSystem) -> Result<[u8; 32], crate::Errno> {
+    pub(crate) fn put_tree(&self, fs: &'static dyn FileSystem) -> Result<[u8; 32], crate::Errno> {
         let mut lines: Vec<Vec<u8>> = Vec::new();
         let mut todo: Vec<Vec<u8>> = alloc::vec![Vec::new()];
         while let Some(dir) = todo.pop() {

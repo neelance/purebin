@@ -330,6 +330,14 @@ sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(d
   one for each test) and writes the kernel's identity (a hash of the
   kernel image) there, so rebuilding the kernel starts over. Layout and
   rules: `purebin/src/sys/cache.rs`.
+- A git repository's tree: `let git = sys::git::Git::new(k, cache, net,
+  purebin::host_entropy!())`, `git.allow(purebin::outbound!("github.com",
+  443))`, then `let src = git.checkout(url, rev)`; mount `src.tree()`,
+  `p.start_after(src)`. A commit id is used as is (cached: no network);
+  a branch or tag is resolved on the remote every boot. To give the
+  revision when starting the kernel instead of compiling it in:
+  `purebin::kernel_arg!("rev").unwrap_or("main")` and
+  `cargo xtask run <program> rev=v1.2`. `programs/git-tree` shows it.
 - A tool run many times over a tree (a code generator per source file):
   `sys::map::Map::new(cache, "codegen", input, |tree, runs| ...)`, where
   the mapping calls `runs.run(&["gen", path])` per run (arguments only),

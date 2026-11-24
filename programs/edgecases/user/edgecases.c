@@ -145,6 +145,27 @@ static void epoll_checks(void) {
     printf("epoll_wait 50ms with unrelated eventfd writes: %d events, waited >= 50ms: %s, < 200ms: %s\n", n,
            waited >= 50 ? "yes" : "no", waited < 200 ? "yes" : "no");
     pthread_join(t, 0);
+
+    // Edge-triggered: reported once per change, not while it stays ready.
+    int et = eventfd(0, EFD_NONBLOCK), ep2 = epoll_create1(0);
+    struct epoll_event eev = {.events = EPOLLIN | EPOLLET};
+    epoll_ctl(ep2, EPOLL_CTL_ADD, et, &eev);
+    uint64_t one = 1;
+    write(et, &one, 8);
+    int a = epoll_wait(ep2, &out, 1, 0), b = epoll_wait(ep2, &out, 1, 0);
+    write(et, &one, 8);
+    int c = epoll_wait(ep2, &out, 1, 0);
+    printf("EPOLLET eventfd: after a write %d, again %d, after another write %d\n", a, b, c);
+    // One-shot: reported once, then off until EPOLL_CTL_MOD.
+    struct epoll_event oev = {.events = EPOLLIN | EPOLLONESHOT};
+    epoll_ctl(ep2, EPOLL_CTL_DEL, et, 0);
+    epoll_ctl(ep2, EPOLL_CTL_ADD, et, &oev);
+    a = epoll_wait(ep2, &out, 1, 0);
+    write(et, &one, 8);
+    b = epoll_wait(ep2, &out, 1, 0);
+    epoll_ctl(ep2, EPOLL_CTL_MOD, et, &oev);
+    c = epoll_wait(ep2, &out, 1, 0);
+    printf("EPOLLONESHOT eventfd: first %d, after a write %d, after EPOLL_CTL_MOD %d\n", a, b, c);
 }
 
 /* --- memory --- */
