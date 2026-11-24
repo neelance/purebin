@@ -17,7 +17,7 @@ pub struct Kernel {
 }
 
 /// Most programs one kernel runs.
-pub const MAX_PROGRAMS: usize = 8;
+pub const MAX_PROGRAMS: usize = 16;
 
 impl Kernel {
     const fn new() -> Self {
@@ -356,6 +356,13 @@ impl Program {
         if let Some(c) = caller.filter(|&c| c != index && get().programs[c].is_some_and(|p| p.state().exited.is_none())) {
             switch_program(c);
         }
+    }
+
+    /// Sets the arguments of its next start (e.g. a tool run with
+    /// different arguments each time, [`sys::map`](crate::sys::map)).
+    pub fn set_argv(&self, argv: &'static [&'static str]) -> &Self {
+        self.state().argv = argv;
+        self
     }
 
     /// Doesn't start the program at boot: `signal` starts it later (e.g.
@@ -698,7 +705,7 @@ pub(crate) fn kept_alive() -> bool {
 }
 
 /// How many subsystem instances can register.
-const MAX_SUBSYSTEMS: usize = 32;
+const MAX_SUBSYSTEMS: usize = 64;
 
 /// Lets the core call `s` (see [`Subsystem`]). Subsystems do this when
 /// they are created.

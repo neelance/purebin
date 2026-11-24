@@ -22,6 +22,8 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
   `fs/host.rs`: a host directory over 9P, declared with `host_dir!`;
   `fs/reads.rs`: read tracking, `files.track(fs)`; `fs/output.rs`: trees
   published as snapshots), `rerun` (restart a program when its reads changed),
+  `map` (a tool run per item of an input tree, each run cached, outputs
+  merged into the input),
   `cache` (an action cache on the host: outputs reused when reads match),
   `download` (`Downloads`: files pinned by hash, fetched by one restricted
   curl program in parallel runs, checked by the kernel, cached;

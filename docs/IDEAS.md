@@ -185,6 +185,12 @@ Reference paths are relative to the upstream repositories:
 - **Signals for OpenSSL's CPU probing**: the fetcher gets
   `OPENSSL_armcap` (the features `AT_HWCAP` promises) because OpenSSL
   would try instructions and catch `SIGILL`.
+- **Mapped steps on several CPUs**: `sys::map` runs its workers
+  interleaved on the one CPU, so CPU-bound tools gain nothing from more
+  workers; with several CPUs they would run truly at once. Also: the
+  input is fingerprinted (all contents hashed) at every idle check, and
+  copied into every published tree; a generation counter on `Ram` and a
+  merged view instead of a copy would make both cheap.
 - **Retrying downloads**: a file the fetcher didn't get is logged and
   given up for that request (npm then fails on its own); the next request
   (a changed lockfile) tries again. A dev server could retry on its own

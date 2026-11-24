@@ -330,6 +330,17 @@ sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(d
   one for each test) and writes the kernel's identity (a hash of the
   kernel image) there, so rebuilding the kernel starts over. Layout and
   rules: `purebin/src/sys/cache.rs`.
+- A tool run many times over a tree (a code generator per source file):
+  `sys::map::Map::new(cache, "codegen", input, |tree, runs| ...)`, where
+  the mapping calls `runs.run(&["gen", path])` per run (arguments only),
+  and `step.tool(k, elf, workers, |p, fds, files| { syscalls!(...) })`
+  for the tool's syscall table. Each run sees the input read-only at `/`
+  and writes into its own `/out`; it is cached on its own (its reads are
+  tracked), so a change of one input file reruns only the runs that read
+  it. `step.reader()` is the input with every output merged in (a path
+  written twice is a conflict: nothing is published); programs can
+  `start_after(step)`. Dependent steps are chained Maps.
+  `programs/codegen` shows it.
 - Downloads, pinned by hash (`programs/node/src/dist.rs` gets Node and
   npm's packages this way): `let downloads = sys::download::Downloads::new(k, cache, net, purebin::host_entropy!())`
   makes the fetcher (curl, `tools/curl`, with its own syscall table: its

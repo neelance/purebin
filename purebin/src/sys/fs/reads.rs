@@ -66,7 +66,7 @@ pub struct Reads {
 }
 
 impl Reads {
-    pub(super) fn new(fs: &'static dyn FileSystem, at: &[u8]) -> &'static Reads {
+    pub(crate) fn new(fs: &'static dyn FileSystem, at: &[u8]) -> &'static Reads {
         Box::leak(Box::new(Reads { fs, at: at.to_vec(), seen: RefCell::default(), inconsistent: RefCell::default() }))
     }
 

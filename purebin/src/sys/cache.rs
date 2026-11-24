@@ -140,15 +140,14 @@ impl Cache {
     /// publishes. Replaces a [`rerun::when_changed`](crate::sys::rerun::when_changed)
     /// rule for the program: it also runs it again when its reads change.
     pub fn action(&'static self, name: &'static str, program: &'static Program, reads: &[&'static Reads], output: &'static Output) -> &'static Cached {
-        let dir = format!("actions/{}", hex(&sha256(&[&self.identity[..], b"\0", name.as_bytes()].concat())));
-        self.client.borrow_mut().mkdir(b"actions", &dir.as_bytes()[8..]).expect("cache: can't make an action directory");
+        let dir = self.action_dir(name.as_bytes());
         let action: &'static Cached = Box::leak(Box::new(Cached {
             cache: self,
             name,
             program,
             reads: reads.to_vec(),
             output,
-            dir: dir.into_bytes(),
+            dir,
             phase: Cell::new(Phase::Decide),
             runs: Cell::new(0),
             hits: Cell::new(0),
@@ -157,6 +156,41 @@ impl Cache {
         program.start_after(action);
         crate::kernel::register_subsystem(action);
         action
+    }
+
+    /// The directory of the action named `name` (`actions/<hash>`, made
+    /// if it isn't there): its records.
+    pub(crate) fn action_dir(&self, name: &[u8]) -> Vec<u8> {
+        let dir = format!("actions/{}", hex(&sha256(&[&self.identity[..], b"\0", name].concat())));
+        self.client.borrow_mut().mkdir(b"actions", &dir.as_bytes()[8..]).expect("cache: can't make an action directory");
+        dir.into_bytes()
+    }
+
+    /// A record in action directory `dir` whose read sets hold now (one
+    /// per `reads`): its tree hash (hex) and the exported read sets.
+    pub(crate) fn find_record(&self, dir: &[u8], reads: &[&Reads]) -> Option<(Vec<u8>, Vec<Vec<u8>>)> {
+        let names = self.client.borrow_mut().list(dir).ok()?;
+        for name in names.iter().filter(|n| !n.starts_with(b".")) {
+            let Ok(record) = self.client.borrow_mut().read_file(&[dir, b"/", name].concat()) else { continue };
+            let Some((tree, exported)) = parse_record(&record) else { continue };
+            if exported.len() == reads.len() && reads.iter().zip(&exported).all(|(r, e)| r.matches(e)) {
+                return Some((tree, exported));
+            }
+        }
+        None
+    }
+
+    /// Stores a run in action directory `dir`: the tree in `output` and
+    /// the exported read sets.
+    pub(crate) fn store_record(&self, dir: &[u8], output: &'static dyn FileSystem, exported: &[Vec<u8>]) -> Result<(), crate::Errno> {
+        let tree = self.put_tree(output)?;
+        let mut record = format!("tree {}\n", hex(&tree)).into_bytes();
+        for (i, e) in exported.iter().enumerate() {
+            record.extend_from_slice(format!("reads {i} {}\n", e.len()).as_bytes());
+            record.extend_from_slice(e);
+        }
+        let hash = sha256(&record);
+        self.put(dir, hex(&hash).as_bytes(), &record)
     }
 
     /// Writes `data` as `dir/name` unless it's there: a temporary name,
@@ -234,7 +268,7 @@ impl Cache {
     }
 
     /// The tree with manifest hash `hash` (hex), copied into a new `Ram`.
-    fn get_tree(&self, hash: &[u8]) -> Option<&'static Ram> {
+    pub(crate) fn get_tree(&self, hash: &[u8]) -> Option<&'static Ram> {
         let manifest = self.get_blob(b"trees", hash)?;
         let ram = Ram::new();
         let leak = |b: &[u8]| -> &'static str { Box::leak(String::from_utf8_lossy(b).into_owned().into_boxed_str()) };
@@ -295,31 +329,14 @@ impl Cached {
         self.hits.get()
     }
 
-    /// A record whose read set holds now: its tree hash (hex) and the
-    /// exported read sets (one per [`Reads`]).
     fn lookup(&self) -> Option<(Vec<u8>, Vec<Vec<u8>>)> {
-        let names = self.cache.client.borrow_mut().list(&self.dir).ok()?;
-        for name in names.iter().filter(|n| !n.starts_with(b".")) {
-            let Ok(record) = self.cache.client.borrow_mut().read_file(&[&self.dir[..], b"/", name].concat()) else { continue };
-            let Some((tree, reads)) = parse_record(&record) else { continue };
-            if reads.len() == self.reads.len() && self.reads.iter().zip(&reads).all(|(r, e)| r.matches(e)) {
-                return Some((tree, reads));
-            }
-        }
-        None
+        self.cache.find_record(&self.dir, &self.reads)
     }
 
     /// Stores the published tree and this run's reads.
     fn store(&self) -> Result<(), crate::Errno> {
-        let tree = self.cache.put_tree(self.output.reader())?;
-        let mut record = format!("tree {}\n", hex(&tree)).into_bytes();
-        for (i, r) in self.reads.iter().enumerate() {
-            let e = r.export();
-            record.extend_from_slice(format!("reads {i} {}\n", e.len()).as_bytes());
-            record.extend_from_slice(&e);
-        }
-        let hash = sha256(&record);
-        self.cache.put(&self.dir, hex(&hash).as_bytes(), &record)
+        let exported: Vec<Vec<u8>> = self.reads.iter().map(|r| r.export()).collect();
+        self.cache.store_record(&self.dir, self.output.reader(), &exported)
     }
 }
 

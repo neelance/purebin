@@ -395,6 +395,16 @@ fn setup(k: &mut Kernel) {
   file goes into one parallel curl run (Node and the packages together).
   A file that can't be had is logged and given to its layer as missing
   instead of stopping the kernel; the harness-side `fetcher()` is gone.
+- Mapped build steps (`sys::map`): a harness function maps an input tree
+  to runs of a tool (arguments only); each run sees the input read-only
+  and writes its own `/out`, and is cached on its own with the reads it
+  made (the action cache's records, now shared code), so an input change
+  reruns only the runs that read what changed. Outputs are merged into
+  the input (conflicts publish nothing) and published as a snapshot.
+  Runs go to a pool of worker programs (`Program::set_argv` per run;
+  `MAX_PROGRAMS` 16, `MAX_SUBSYSTEMS` 64), interleaved on the one CPU.
+  `programs/codegen` edits its input step by step: hits, a conflict, a
+  failing run, a removed run.
 - Second comparison with Starnix and gVisor, for simplicity (details and
   what's left in `IDEAS.md`). Built: a descriptor layer (`sys::fd::Open`)
   that owns the access mode, offset, `O_APPEND`, `O_NONBLOCK` and

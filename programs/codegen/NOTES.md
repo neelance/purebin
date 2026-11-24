@@ -1,0 +1,31 @@
+# codegen
+
+Kernel for a mapped build step (`sys::map`): `bin/gen`, a stand-in code
+generator (a static C program, `user/gen.c`, built with `user/build.sh`),
+runs once per `.def` file of an input tree in RAM (`files/`). A run reads
+its `.def` file and the files its `include` lines name, and writes
+`<name>.h` and `<name>.count` into its own `/out`. The step merges every
+run's output into the input and publishes the result.
+
+A script (a `Subsystem` registered after the step) then edits the input
+each time the step has settled and prints what ran, what came from the
+action cache and how often a tree was published:
+
+- editing `b.def` reruns only its run; editing `common.inc` reruns the
+  two runs that include it; editing `README` reruns nothing (it's still
+  in the published tree);
+- a new `.def` file adds a run; putting back the first `b.def` is a cache
+  hit (a run with exactly those reads was stored in this boot);
+- `schema/a.h` added to the input conflicts with `a.def`'s output:
+  nothing is published until it's removed;
+- a `.def` file whose run fails (exit 3) publishes nothing; removing it
+  removes its run.
+
+The test's cache starts empty, so the first pass runs gen 3 times; with
+`cargo xtask run` (the cache kept) a second boot hits for every run.
+
+## Shortcuts taken
+
+- Two workers, interleaved on the one CPU.
+- gen gets only the syscalls it makes: no memory syscalls (static
+  buffers), stderr only for its error message.

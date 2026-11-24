@@ -19,6 +19,7 @@ pub mod dashboard;
 pub mod download;
 pub mod fd;
 pub mod fs;
+pub mod map;
 pub mod mem;
 pub mod net;
 pub mod npm;
