@@ -195,10 +195,8 @@ k.exit_with(b);
 
 - Which program writes to QEMU's stdout and whose exit ends the kernel
   are explicit (`fd(1, ...)`, `k.exit_with(...)`).
-- `exec` only starts binaries the harness registered a program (with its
-  syscall table) for (`k.executable("/bin/sh", sh)`); an unknown path
-  stops with a report, like an unimplemented syscall. A forked child keeps
-  its parent's syscall table until it `exec`s.
+- `exec`: see `PROCESSES.md` (the harness's handler decides each
+  request; binaries never come from a file system).
 - Each program needs its own address space: static non-PIE binaries are
   linked at fixed addresses (`0x1000000` is common). A page table per
   process, `TTBR0` switched with the thread, ASIDs to avoid TLB flushes;
@@ -357,10 +355,9 @@ Each step is useful on its own and keeps all programs passing.
    namespace families until `fork` needs them), wiring is
    `fds.set(1, w)` rather than `p.fd(1, w)`, the exit code is the last
    program's (no `k.exit_with` yet), and there is no `pipe2` syscall yet.
-8. **On hold (2026-11-22):** `fork`/`exec` with registered executables
-   (npm's install scripts run `/bin/sh`). Not needed for an offline
-   `npm install` without scripts; back on the list when a program starts
-   other programs at run time.
+8. **Moved to `PROCESSES.md`:** `fork`/`exec`, redesigned: exec is a
+   request the harness's handler decides (run a template, refuse, later
+   answer from the cache), not a lookup of registered executables.
 
 ## Open questions
 

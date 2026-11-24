@@ -123,7 +123,7 @@ Reference paths are relative to the upstream repositories:
   works; a real `munmap` wasn't needed at the sizes tried (177 MiB for
   300,000 objects).
 - **npm with install scripts** (packages that run `node-gyp` or shell
-  scripts) need `fork`/`exec` (subsystems step 8, on hold).
+  scripts) need spawn/exec (design: `PROCESSES.md`).
 - **npm without a lockfile** (`npm install` that resolves versions):
   needs registry metadata, which changes over time; an explicit
   "update the lockfile" action with network access, apart from the
