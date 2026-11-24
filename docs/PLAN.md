@@ -346,6 +346,13 @@ fn setup(k: &mut Kernel) {
   xtask names kernel functions. `programs/stuck` tests the failure exit
   (deadlock with exports): an empty exported file made the kernel clean
   the cache at address 0, a fault only under `--accel`.
+- JSON through `serde_json` (no std, `alloc`): `sys::npm` reads the
+  lockfile into typed structs and writes cache index entries with
+  `Serialize`, instead of its own parser (~180 lines). Its `memchr`
+  compiles NEON code for aarch64 but calls it only with the `neon`
+  target feature, which the soft-float target doesn't have; the FP/SIMD
+  scan confirms none of it is linked (cargo warns about it as a future
+  incompatibility). ~175 KB more code in kernels using `sys::npm`.
 - Many npm packages at once (tried with a 150-package lockfile): curl
   downloads up to 15 at once (`--parallel --parallel-max-host 15`, npm's
   maxsockets), 105 packages in 15 s instead of 35 s. That test found

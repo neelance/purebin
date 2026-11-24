@@ -43,10 +43,13 @@
 //! that fails stops the kernel.
 
 use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
+
+use serde::{Deserialize, Serialize};
 
 use crate::hash::{sha1, sha256, sha512};
 use crate::kernel::{Program, StartSignal, Subsystem};
@@ -54,6 +57,38 @@ use crate::sys::cache::{Cache, hex};
 use crate::sys::download::{FetchState, Fetcher, Later, leak, leak_str};
 use crate::sys::fs::{Access, FileSystem, Ram};
 use crate::sys::net::Net;
+
+/// What is read of a `package-lock.json` (version 2 or 3).
+#[derive(Deserialize)]
+struct Lockfile {
+    packages: BTreeMap<String, LockEntry>,
+}
+
+/// One of its packages (`""` is the project itself).
+#[derive(Deserialize)]
+struct LockEntry {
+    resolved: Option<String>,
+    integrity: Option<String>,
+    os: Option<Vec<String>>,
+    cpu: Option<Vec<String>>,
+    libc: Option<Vec<String>>,
+}
+
+/// An entry of npm's cache index (`_cacache/index-v5`): all npm needs
+/// offline.
+#[derive(Serialize)]
+struct IndexEntry<'a> {
+    key: &'a str,
+    integrity: &'a str,
+    time: u64,
+    size: usize,
+    metadata: IndexMetadata<'a>,
+}
+
+#[derive(Serialize)]
+struct IndexMetadata<'a> {
+    url: &'a str,
+}
 
 /// A package pinned by the lockfile.
 struct Package {
@@ -147,21 +182,23 @@ impl NpmCache {
     /// be had is left out.
     fn parse(&self, lockfile: &[u8]) -> Vec<Package> {
         let mut packages: Vec<Package> = Vec::new();
-        let lock = json::parse(lockfile);
-        let Some(pkgs) = lock.as_ref().and_then(|l| l.get("packages")).and_then(|p| p.entries()) else {
-            crate::klog!("npm: /{} isn't a lockfile with \"packages\" (lockfileVersion 2 or 3)", self.path);
-            return packages;
+        let lock: Lockfile = match serde_json::from_slice(lockfile) {
+            Ok(l) => l,
+            Err(e) => {
+                crate::klog!("npm: /{} isn't a lockfile with \"packages\" (lockfileVersion 2 or 3): {e}", self.path);
+                return packages;
+            }
         };
         let mut other_platforms = 0;
-        for (path, p) in pkgs {
+        for (path, p) in &lock.packages {
             if !for_this_platform(p) {
                 other_platforms += 1;
                 continue; // npm skips it too (an optional dependency for another OS or CPU)
             }
-            let (Some(url), Some(integrity)) = (p.get("resolved").and_then(|v| v.str()), p.get("integrity").and_then(|v| v.str())) else {
+            let (Some(url), Some(integrity)) = (&p.resolved, &p.integrity) else {
                 continue; // the project itself, links, bundled packages
             };
-            if !url.starts_with("https://") || packages.iter().any(|q| q.url == url) {
+            if !url.starts_with("https://") || packages.iter().any(|q| q.url == *url) {
                 continue; // git, file: (npm resolves these itself); the same tarball again
             }
             let sri = integrity.split_ascii_whitespace().find(|h| h.starts_with("sha512-"));
@@ -170,7 +207,7 @@ impl NpmCache {
                 crate::klog!("npm: {path} has no usable sha512 integrity ({integrity}): left out");
                 continue;
             };
-            packages.push(Package { url: url.into(), integrity: sri.into(), sha512: digest.try_into().unwrap(), data: Cell::new(None) });
+            packages.push(Package { url: url.clone(), integrity: sri.into(), sha512: digest.try_into().unwrap(), data: Cell::new(None) });
         }
         if other_platforms > 0 {
             crate::klog!("npm: {other_platforms} packages for other platforms left out");
@@ -250,13 +287,8 @@ impl NpmCache {
         for p in packages.iter() {
             let Some(data) = p.data.get() else { continue };
             let key = format!("make-fetch-happen:request-cache:{}", p.url);
-            let entry = format!(
-                "{{\"key\":{},\"integrity\":{},\"time\":0,\"size\":{},\"metadata\":{{\"url\":{}}}}}",
-                json::quote(&key),
-                json::quote(&p.integrity),
-                data.len(),
-                json::quote(&p.url)
-            );
+            let entry = IndexEntry { key: &key, integrity: &p.integrity, time: 0, size: data.len(), metadata: IndexMetadata { url: &p.url } };
+            let entry = serde_json::to_string(&entry).expect("npm: an index entry is always JSON");
             let line = format!("\n{}\t{entry}", hex(&sha1(entry.as_bytes())));
             ram.file(leak_str(format!("/_cacache/index-v5/{}", segments(&hex(&sha256(key.as_bytes())))).as_bytes()), leak(line.into_bytes()));
             ram.file(leak_str(format!("/_cacache/content-v2/sha512/{}", segments(&hex(&p.sha512))).as_bytes()), data);
@@ -276,17 +308,16 @@ impl NpmCache {
 /// `os`, `cpu` and `libc` lists allow only the names listed, or exclude
 /// the ones marked `!`. Programs here run on Linux on arm64, with glibc
 /// (the Node build they get).
-fn for_this_platform(p: &json::Value) -> bool {
-    let allows = |field: &str, ours: &str| {
-        let Some(list) = p.get(field).and_then(|v| v.items()) else { return true };
-        let names: Vec<&str> = list.iter().filter_map(|v| v.str()).collect();
+fn for_this_platform(p: &LockEntry) -> bool {
+    let allows = |list: &Option<Vec<String>>, ours: &str| {
+        let Some(names) = list else { return true };
         if names.iter().any(|n| n.strip_prefix('!') == Some(ours)) {
             return false;
         }
-        let allowed: Vec<&&str> = names.iter().filter(|n| !n.starts_with('!')).collect();
-        allowed.is_empty() || allowed.iter().any(|n| **n == ours)
+        let mut allowed = names.iter().filter(|n| !n.starts_with('!')).peekable();
+        allowed.peek().is_none() || allowed.any(|n| n == ours)
     };
-    allows("os", "linux") && allows("cpu", "arm64") && allows("libc", "glibc")
+    allows(&p.os, "linux") && allows(&p.cpu, "arm64") && allows(&p.libc, "glibc")
 }
 
 /// cacache's directory layout for a hash: `ab/cd/ef...`.
@@ -365,201 +396,6 @@ impl Subsystem for NpmCache {
                 }
             },
             Phase::Done => false,
-        }
-    }
-}
-
-/// Just enough JSON for a lockfile.
-mod json {
-    use alloc::string::String;
-    use alloc::vec::Vec;
-
-    pub enum Value {
-        Null,
-        Bool(#[allow(dead_code)] bool),
-        Number,
-        Str(String),
-        Array(Vec<Value>),
-        Object(Vec<(String, Value)>),
-    }
-
-    impl Value {
-        pub fn get(&self, key: &str) -> Option<&Value> {
-            self.entries()?.iter().find(|(k, _)| k == key).map(|(_, v)| v)
-        }
-        pub fn entries(&self) -> Option<&[(String, Value)]> {
-            match self {
-                Value::Object(e) => Some(e),
-                _ => None,
-            }
-        }
-        pub fn items(&self) -> Option<&[Value]> {
-            match self {
-                Value::Array(v) => Some(v),
-                _ => None,
-            }
-        }
-        pub fn str(&self) -> Option<&str> {
-            match self {
-                Value::Str(s) => Some(s),
-                _ => None,
-            }
-        }
-    }
-
-    pub fn parse(text: &[u8]) -> Option<Value> {
-        let mut p = Parser { s: text, at: 0 };
-        let v = p.value(0)?;
-        p.ws();
-        (p.at == text.len()).then_some(v)
-    }
-
-    /// `s` as a JSON string.
-    pub fn quote(s: &str) -> String {
-        let mut out = String::from("\"");
-        for c in s.chars() {
-            match c {
-                '"' => out += "\\\"",
-                '\\' => out += "\\\\",
-                c if (c as u32) < 0x20 => out += &alloc::format!("\\u{:04x}", c as u32),
-                c => out.push(c),
-            }
-        }
-        out.push('"');
-        out
-    }
-
-    struct Parser<'a> {
-        s: &'a [u8],
-        at: usize,
-    }
-
-    impl Parser<'_> {
-        fn ws(&mut self) {
-            while self.s.get(self.at).is_some_and(|c| c.is_ascii_whitespace()) {
-                self.at += 1;
-            }
-        }
-
-        fn eat(&mut self, lit: &[u8]) -> bool {
-            let yes = self.s[self.at..].starts_with(lit);
-            if yes {
-                self.at += lit.len();
-            }
-            yes
-        }
-
-        fn value(&mut self, depth: usize) -> Option<Value> {
-            if depth > 64 {
-                return None;
-            }
-            self.ws();
-            match *self.s.get(self.at)? {
-                b'{' => {
-                    self.at += 1;
-                    let mut entries = Vec::new();
-                    self.ws();
-                    if self.eat(b"}") {
-                        return Some(Value::Object(entries));
-                    }
-                    loop {
-                        self.ws();
-                        let k = self.string()?;
-                        self.ws();
-                        if !self.eat(b":") {
-                            return None;
-                        }
-                        entries.push((k, self.value(depth + 1)?));
-                        self.ws();
-                        if self.eat(b"}") {
-                            return Some(Value::Object(entries));
-                        }
-                        if !self.eat(b",") {
-                            return None;
-                        }
-                    }
-                }
-                b'[' => {
-                    self.at += 1;
-                    let mut items = Vec::new();
-                    self.ws();
-                    if self.eat(b"]") {
-                        return Some(Value::Array(items));
-                    }
-                    loop {
-                        items.push(self.value(depth + 1)?);
-                        self.ws();
-                        if self.eat(b"]") {
-                            return Some(Value::Array(items));
-                        }
-                        if !self.eat(b",") {
-                            return None;
-                        }
-                    }
-                }
-                b'"' => Some(Value::Str(self.string()?)),
-                b't' => self.eat(b"true").then_some(Value::Bool(true)),
-                b'f' => self.eat(b"false").then_some(Value::Bool(false)),
-                b'n' => self.eat(b"null").then_some(Value::Null),
-                b'-' | b'0'..=b'9' => {
-                    while self.s.get(self.at).is_some_and(|c| matches!(c, b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9')) {
-                        self.at += 1;
-                    }
-                    Some(Value::Number)
-                }
-                _ => None,
-            }
-        }
-
-        fn string(&mut self) -> Option<String> {
-            if !self.eat(b"\"") {
-                return None;
-            }
-            let mut out = String::new();
-            loop {
-                let c = *self.s.get(self.at)?;
-                self.at += 1;
-                match c {
-                    b'"' => return Some(out),
-                    b'\\' => {
-                        let e = *self.s.get(self.at)?;
-                        self.at += 1;
-                        out.push(match e {
-                            b'"' => '"',
-                            b'\\' => '\\',
-                            b'/' => '/',
-                            b'b' => '\u{8}',
-                            b'f' => '\u{c}',
-                            b'n' => '\n',
-                            b'r' => '\r',
-                            b't' => '\t',
-                            b'u' => {
-                                let mut c = self.hex4()?;
-                                if (0xD800..0xDC00).contains(&c) && self.eat(b"\\u") {
-                                    let lo = self.hex4()?;
-                                    c = 0x10000 + ((c - 0xD800) << 10) + (lo.checked_sub(0xDC00)? & 0x3FF);
-                                }
-                                char::from_u32(c).unwrap_or('\u{FFFD}')
-                            }
-                            _ => return None,
-                        });
-                    }
-                    _ => {
-                        // Copy a run of plain bytes (UTF-8) at once.
-                        let start = self.at - 1;
-                        while self.s.get(self.at).is_some_and(|&c| c != b'"' && c != b'\\') {
-                            self.at += 1;
-                        }
-                        out += core::str::from_utf8(&self.s[start..self.at]).ok()?;
-                    }
-                }
-            }
-        }
-
-        fn hex4(&mut self) -> Option<u32> {
-            let h = core::str::from_utf8(self.s.get(self.at..self.at + 4)?).ok()?;
-            self.at += 4;
-            u32::from_str_radix(h, 16).ok()
         }
     }
 }
