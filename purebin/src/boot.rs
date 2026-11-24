@@ -54,7 +54,8 @@ extern "C" fn __purebin_kmain() -> ! {
     crate::mmu::init();
     let k = crate::kernel::get();
     unsafe { __purebin_setup(k) };
-    match k.programs[0] {
+    crate::kernel::freeze();
+    match k.programs.get(0) {
         Some(_) => crate::process::start_all(),
         None => crate::exit(0),
     }

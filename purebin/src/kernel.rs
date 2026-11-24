@@ -11,17 +11,72 @@ use crate::syscall::{Ctx, HandlerFn, SysResult};
 /// [`entry!`](crate::entry)): which program it runs, and the subsystems
 /// that take part outside syscalls.
 pub struct Kernel {
-    pub(crate) programs: [Option<&'static Program>; MAX_PROGRAMS],
+    pub(crate) programs: Table<&'static Program>,
     /// Subsystem instances that asked to be called outside syscalls.
-    pub(crate) subsystems: [Option<&'static dyn Subsystem>; MAX_SUBSYSTEMS],
+    pub(crate) subsystems: Table<&'static dyn Subsystem>,
 }
 
-/// Most programs one kernel runs.
-pub const MAX_PROGRAMS: usize = 16;
+/// A list that grows while `setup` adds to it and is frozen after (see
+/// [`freeze`]): as many entries as the harness made, in memory from the
+/// page allocator, so the kernel core needs no heap and has no fixed limit.
+pub(crate) struct Table<T: Copy> {
+    ptr: *mut T,
+    len: usize,
+    cap: usize,
+    frozen: bool,
+}
+
+impl<T: Copy> Table<T> {
+    const fn new() -> Self {
+        Table { ptr: core::ptr::null_mut(), len: 0, cap: 0, frozen: false }
+    }
+
+    /// Adds `v`; its index.
+    fn push(&mut self, v: T, what: &str) -> usize {
+        assert!(!self.frozen, "{what} are added in setup, not after the kernel started");
+        if self.len == self.cap {
+            let size = core::mem::size_of::<T>();
+            let cap = (self.cap * 2).max(crate::mmu::PAGE_SIZE / size);
+            let ptr = crate::mmu::alloc_contiguous(cap * size).expect("out of memory for the kernel's tables") as *mut T;
+            if self.cap > 0 {
+                // SAFETY: both are valid for `len` entries and don't overlap.
+                unsafe { core::ptr::copy_nonoverlapping(self.ptr, ptr, self.len) };
+                crate::mmu::free_contiguous(self.ptr as usize, self.cap * size);
+            }
+            self.ptr = ptr;
+            self.cap = cap;
+        }
+        // SAFETY: `len < cap`, inside the allocation.
+        unsafe { self.ptr.add(self.len).write(v) };
+        self.len += 1;
+        self.len - 1
+    }
+
+    pub(crate) fn get(&self, i: usize) -> Option<T> {
+        self.as_slice().get(i).copied()
+    }
+
+    pub(crate) fn as_slice(&self) -> &[T] {
+        if self.len == 0 {
+            return &[];
+        }
+        // SAFETY: `len` initialized entries; frozen tables never move, and a
+        // growing one only moves during setup, when no slice is held.
+        unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
+    }
+}
+
+/// Fixes the programs and subsystems once `setup` has returned: nothing is
+/// added after that (it would panic).
+pub(crate) fn freeze() {
+    let k = get();
+    k.programs.frozen = true;
+    k.subsystems.frozen = true;
+}
 
 impl Kernel {
     const fn new() -> Self {
-        Kernel { programs: [None; MAX_PROGRAMS], subsystems: [None; MAX_SUBSYSTEMS] }
+        Kernel { programs: Table::new(), subsystems: Table::new() }
     }
 
     /// Adds a program: an AArch64 Linux ELF (static or dynamically linked)
@@ -44,7 +99,7 @@ impl Kernel {
     /// [`Program::set_binary`] gives it one, and not before, even if
     /// something starts it earlier (that start is remembered).
     pub fn program_later(&mut self, argv: &'static [&'static str]) -> &'static Program {
-        let index = self.programs.iter().position(|p| p.is_none()).expect("too many programs (MAX_PROGRAMS)");
+        let index = self.programs.len;
         let p: &'static Program = if index == 0 {
             &FIRST_PROGRAM
         } else {
@@ -66,7 +121,7 @@ impl Kernel {
         s.index = index;
         s.pid = pid;
         drop(s);
-        self.programs[index] = Some(p);
+        self.programs.push(p, "programs");
         p
     }
 }
@@ -317,7 +372,7 @@ impl Program {
             self.state().start_requested = true; // set_binary starts it
             return;
         }
-        let me: &'static Program = get().programs[index].expect("not one of this kernel's programs");
+        let me: &'static Program = get().programs.get(index).expect("not one of this kernel's programs");
         // What it waits for isn't ready: it starts when it is.
         let after = self.state().after;
         if let Some(signal) = after.into_iter().flatten().find(|s| !s.ready()) {
@@ -353,7 +408,7 @@ impl Program {
             sub.program_started(me);
         }
         // Back to the caller's address space, if it was another program.
-        if let Some(c) = caller.filter(|&c| c != index && get().programs[c].is_some_and(|p| p.state().exited.is_none())) {
+        if let Some(c) = caller.filter(|&c| c != index && get().programs.get(c).is_some_and(|p| p.state().exited.is_none())) {
             switch_program(c);
         }
     }
@@ -377,7 +432,7 @@ impl Program {
         self.state().held = true;
         let slot = self.state().after.iter().position(|a| a.is_none()).expect("start_after: at most 4 signals");
         self.state().after[slot] = Some(signal);
-        signal.add_waiting(get().programs[index].expect("not one of this kernel's programs"));
+        signal.add_waiting(get().programs.get(index).expect("not one of this kernel's programs"));
         self
     }
 
@@ -447,28 +502,28 @@ static mut CURRENT: usize = 0;
 
 /// The program the calling thread belongs to.
 pub(crate) fn current_program() -> &'static Program {
-    get().programs[unsafe { CURRENT }].expect("no program is running")
+    get().programs.get(unsafe { CURRENT }).expect("no program is running")
 }
 
 /// The current program, if any has been added.
 pub(crate) fn try_current_program() -> Option<&'static Program> {
-    get().programs[unsafe { CURRENT }]
+    get().programs.get(unsafe { CURRENT })
 }
 
 /// The programs, in the order they were added.
 pub(crate) fn programs() -> impl Iterator<Item = &'static Program> {
-    get().programs.iter().flatten().copied()
+    get().programs.as_slice().iter().copied()
 }
 
 /// True if the kernel runs more than one program: reports then name them.
 pub(crate) fn several_programs() -> bool {
-    get().programs[1].is_some()
+    get().programs.len > 1
 }
 
 /// Switches to program `index`: its address space, and what
 /// [`current_program`] returns. Called at start and by thread switches.
 pub(crate) fn switch_program(index: usize) {
-    let p = get().programs[index].expect("no such program");
+    let p = get().programs.get(index).expect("no such program");
     unsafe { CURRENT = index };
     crate::mmu::switch_space(p.state().space);
 }
@@ -479,7 +534,7 @@ pub(crate) struct LabelOf(pub usize);
 
 impl core::fmt::Display for LabelOf {
     fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
-        match get().programs[self.0] {
+        match get().programs.get(self.0) {
             Some(p) if several_programs() => write!(f, "[{}] ", p.name()),
             _ => Ok(()),
         }
@@ -704,19 +759,15 @@ pub(crate) fn kept_alive() -> bool {
     subsystems().any(|s| s.keeps_alive())
 }
 
-/// How many subsystem instances can register.
-const MAX_SUBSYSTEMS: usize = 64;
-
 /// Lets the core call `s` (see [`Subsystem`]). Subsystems do this when
 /// they are created.
 pub fn register_subsystem(s: &'static dyn Subsystem) {
-    let slot = get().subsystems.iter_mut().find(|x| x.is_none()).expect("too many subsystems (MAX_SUBSYSTEMS)");
-    *slot = Some(s);
+    get().subsystems.push(s, "subsystems");
 }
 
 /// The registered subsystem instances.
 pub(crate) fn subsystems() -> impl Iterator<Item = &'static dyn Subsystem> {
-    get().subsystems.iter().flatten().copied()
+    get().subsystems.as_slice().iter().copied()
 }
 
 struct Global(UnsafeCell<Kernel>);

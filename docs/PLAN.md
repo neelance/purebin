@@ -401,10 +401,14 @@ fn setup(k: &mut Kernel) {
   made (the action cache's records, now shared code), so an input change
   reruns only the runs that read what changed. Outputs are merged into
   the input (conflicts publish nothing) and published as a snapshot.
-  Runs go to a pool of worker programs (`Program::set_argv` per run;
-  `MAX_PROGRAMS` 16, `MAX_SUBSYSTEMS` 64), interleaved on the one CPU.
+  Runs go to a pool of worker programs (`Program::set_argv` per run),
+  interleaved on the one CPU.
   `programs/codegen` edits its input step by step: hits, a conflict, a
   failing run, a removed run.
+- No limit on programs or subsystems: `setup` decides how many (loops,
+  helpers), so the kernel's lists grow while it runs and are frozen after
+  (`kernel::Table`, in memory from the page allocator: still no heap in
+  the core). Adding one later panics; nothing does.
 - Second comparison with Starnix and gVisor, for simplicity (details and
   what's left in `IDEAS.md`). Built: a descriptor layer (`sys::fd::Open`)
   that owns the access mode, offset, `O_APPEND`, `O_NONBLOCK` and
