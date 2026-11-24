@@ -288,6 +288,11 @@ impl Fds {
         self
     }
 
+    /// True if `program` uses this table.
+    pub(crate) fn owned_by(&self, program: &crate::Program) -> bool {
+        self.owner.get() == program.state().index + 1
+    }
+
     /// Records the calling program as the owner on first use; a second
     /// program using the same table is a kernel configuration mistake.
     fn claim(&self) {

@@ -76,8 +76,19 @@ k.start(git, &["git", "clone", "--depth", "1", url, "/repo"]);
     caching, at the granularity build tools work;
   - later, **emulate**: kernel code plays the program (a `true`, an
     `uname -m`).
-- Binaries never come from a file system, so nothing a program writes can
-  become code that runs, and downloaded tools (`Archive`) work the same.
+- Why exec, and not library loading, is the harness's decision:
+  permissions belong to the process, not to the code. Whatever runs in a
+  process (its binary, libraries the loader maps from files, code a JIT
+  writes) can make only the syscalls its table allows; a library loaded
+  from a file the program wrote gains nothing. The kernel couldn't tell
+  the loader's `mmap` from the program's anyway (same syscalls, same
+  address space), and refusing `PROT_EXEC` would break JITs (V8). exec
+  is different: it changes the syscall table, so the harness decides it.
+  The new image's binary comes from the template (embedded or downloaded,
+  `Archive`), not from a path.
+- Libraries matter for hermeticity, not permissions: the loader's reads
+  go through the same tracked file systems (a changed library changes a
+  cached action's reads), and code mapped from files is named in reports.
 
 ### Spawn: vfork, then exec
 
@@ -155,16 +166,16 @@ binary). Which one git needs is to be measured before building.
 3. `clone(CLONE_VM | CLONE_VFORK)` and `execve` with the exec handler
    (run, refuse); `wait4`, `getppid`. A test program that spawns another
    through `posix_spawn`, with a pipe between them.
-4. Real git: a static build (`git` and `git-remote-https`, which needs
-   libcurl; where it comes from is open), measure what it looks up and
+4. Real git: Alpine's packages (dynamically linked; `programs/git-local`
+   already runs local commands with them), plus `git-remote-https`'s
+   libraries (libcurl, OpenSSL, ...). Measure what it looks up and
    execs, `git clone --depth 1` in a kernel. Compare with `sys::git`
    (gix); keep the simpler one.
 5. Later: cached exec answers; emulated programs; `fork` if needed.
 
 ## Open questions
 
-- Where a static git with HTTPS comes from (a pinned build from source,
-  or a distribution's static package), and whether its remote helper
+- Whether git's remote helper
   works without `fork` (it's started with `start_command`, which uses
   `fork` on Linux: that may make step 3's "fork only to exec" needed).
 - Should a refused exec be a STOP (like an unimplemented syscall, to make

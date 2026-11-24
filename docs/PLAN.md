@@ -425,6 +425,15 @@ fn setup(k: &mut Kernel) {
   (a program's stdout into a file, kept across restarts). Kernel
   arguments (`kernel_arg!`, the exception to "code, not configuration")
   give the revision without a new kernel image.
+- Alpine's git (dynamically linked, musl) runs local commands
+  (`programs/git-local`): four packages pinned and downloaded like Node
+  (an `.apk` is concatenated gzip members: the archive code reads them
+  as one stream), musl's loader finding libraries in mounted trees
+  through `/etc/ld-musl-aarch64.path`. Commit ids match git on the host.
+  It brought a working directory (`files.chdir()`/`getcwd()`),
+  `sys::fs::Dev` (`/dev/null`, `/dev/zero`), `faccessat(X_OK)` on
+  directories, `files.linkat()` (`EPERM`: git renames instead), and
+  archives as start signals (a program waits for its libraries).
 - No limit on programs or subsystems: `setup` decides how many (loops,
   helpers), so the kernel's lists grow while it runs and are frozen after
   (`kernel::Table`, in memory from the page allocator: still no heap in

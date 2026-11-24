@@ -330,6 +330,13 @@ sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(d
   one for each test) and writes the kernel's identity (a hash of the
   kernel image) there, so rebuilding the kernel starts over. Layout and
   rules: `purebin/src/sys/cache.rs`.
+- A distribution's dynamically linked programs: Alpine's packages are
+  archives too (`downloads.archive(apk_url, sha256)`): the binary with
+  `binary_for`, libraries and musl's loader as trees mounted where
+  `/etc/ld-musl-aarch64.path` (a file you write) points, and
+  `p.start_after(archive)` for each package the program needs.
+  `programs/git-local` runs Alpine's git this way. Programs usually also
+  want `files.mount("/dev", sys::fs::Dev::new())` (`/dev/null`).
 - A git repository's tree: `let git = sys::git::Git::new(k, cache, net,
   purebin::host_entropy!())`, `git.allow(purebin::outbound!("github.com",
   443))`, then `let src = git.checkout(url, rev)`; mount `src.tree()`,

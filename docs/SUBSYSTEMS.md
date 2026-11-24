@@ -196,7 +196,7 @@ k.exit_with(b);
 - Which program writes to QEMU's stdout and whose exit ends the kernel
   are explicit (`fd(1, ...)`, `k.exit_with(...)`).
 - `exec`: see `PROCESSES.md` (the harness's handler decides each
-  request; binaries never come from a file system).
+  request; the new image's binary comes from a template, not a path).
 - Each program needs its own address space: static non-PIE binaries are
   linked at fixed addresses (`0x1000000` is common). A page table per
   process, `TTBR0` switched with the thread, ASIDs to avoid TLB flushes;

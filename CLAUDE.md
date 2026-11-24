@@ -23,7 +23,7 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
   (`fs/ram.rs`: writable files in RAM; `fs/read_only.rs`: embedded files in place;
   `fs/host.rs`: a host directory over 9P, declared with `host_dir!`;
   `fs/reads.rs`: read tracking, `files.track(fs)`; `fs/output.rs`: trees
-  published as snapshots), `rerun` (restart a program when its reads changed),
+  published as snapshots; `fs/dev.rs`: `/dev/null` and `/dev/zero`), `rerun` (restart a program when its reads changed),
   `git` (a repository's tree at a commit, branch or tag: resolved by gix,
   cached by commit, shallow-cloned by gix as a restricted program),
   `map` (a tool run per item of an input tree, each run cached, outputs

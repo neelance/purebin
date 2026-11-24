@@ -140,6 +140,9 @@ pub const ALL: &[Ready] = &[
     b!(nr::FCHMOD, fds.fchown_fchmod_ignore(), fd::Fds, FDS, "does nothing (all files root's, 0644)"),
     // Files by path (in-memory files and directories).
     b!(nr::OPENAT, files.openat(), fs::Files, FILES, "read/write, O_CREAT/O_EXCL/O_TRUNC/O_APPEND/O_NOFOLLOW; follows symlinks; directories read-only"),
+    b!(nr::LINKAT, files.linkat(), fs::Files, FILES, "no hard links: EPERM (as FAT); ENOENT/EEXIST first"),
+    b!(nr::CHDIR, files.chdir(), fs::Files, FILES, "relative paths start there until the program restarts"),
+    b!(nr::GETCWD, files.getcwd(), fs::Files, FILES, "the directory chdir set"),
     b!(nr::NEWFSTATAT, files.newfstatat(), fs::Files, FILES, "files 0644, directories 0755, owned by root; AT_SYMLINK_NOFOLLOW (lstat), AT_EMPTY_PATH"),
     b!(nr::STATX, files.statx(), fs::Files, FILES, "basic fields as newfstatat (no birth time); AT_SYMLINK_NOFOLLOW, AT_EMPTY_PATH"),
     b!(nr::TRUNCATE, files.truncate(), fs::Files, FILES, ""),
@@ -151,9 +154,9 @@ pub const ALL: &[Ready] = &[
     b!(nr::READLINKAT, files.readlinkat(), fs::Files, FILES, "EINVAL for anything but a link"),
     b!(nr::FCHOWNAT, files.fchownat_fchmodat_ignore(), fs::Files, FILES, "does nothing (all files root's, 0644)"),
     b!(nr::FCHMODAT, files.fchownat_fchmodat_ignore(), fs::Files, FILES, "does nothing (all files root's, 0644)"),
-    b!(nr::FACCESSAT, files.faccessat(), fs::Files, FILES, "existing files readable and writable; exec → EACCES"),
-    b!(nr::FACCESSAT2, files.faccessat(), fs::Files, FILES, "existing files readable and writable; exec → EACCES"),
-    r!(nr::GETCWD, fs::getcwd, "always /"),
+    b!(nr::FACCESSAT, files.faccessat(), fs::Files, FILES, "existing files readable and writable; X_OK: directories yes, files EACCES"),
+    b!(nr::FACCESSAT2, files.faccessat(), fs::Files, FILES, "existing files readable and writable; X_OK: directories yes, files EACCES"),
+    r!(nr::GETCWD, fs::getcwd, "always / (files.getcwd() follows chdir)"),
     // Memory (demand-zero; addresses never reused).
     r!(nr::BRK, mem::brk, "grows up to 64 MiB past the image; shrinking zeroes the released pages"),
     r!(nr::MMAP, mem::mmap, "anonymous only (files: fds.mmap()); address hints ignored; MAP_FIXED_NOREPLACE → EEXIST if in use"),

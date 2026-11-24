@@ -33,7 +33,7 @@ use core::cell::{Cell, RefCell};
 
 use super::{Downloads, Fetch, Hash, Later, leak, leak_str};
 use crate::hash::sha256;
-use crate::kernel::{Program, Subsystem};
+use crate::kernel::{Program, StartSignal, Subsystem};
 use crate::sys::cache::hex;
 use crate::sys::fs::{FileSystem, Ram};
 use crate::syscall::Errno;
@@ -45,6 +45,8 @@ enum Phase {
     /// Wait for the archive.
     Fetch,
     Done,
+    /// The archive couldn't be had.
+    Failed,
 }
 
 /// A `.tar.gz` download (see the [module docs](self)).
@@ -56,6 +58,8 @@ pub struct Archive {
     binaries: RefCell<Vec<(&'static str, &'static Program)>>,
     trees: RefCell<Vec<(&'static str, &'static Later)>>,
     phase: Cell<Phase>,
+    /// Programs that start once it's unpacked ([`Program::start_after`]).
+    waiting: RefCell<Vec<&'static Program>>,
 }
 
 impl Archive {
@@ -68,6 +72,7 @@ impl Archive {
             binaries: RefCell::default(),
             trees: RefCell::default(),
             phase: Cell::new(Phase::Lookup),
+            waiting: RefCell::default(),
         }));
         crate::kernel::register_subsystem(a);
         a
@@ -187,6 +192,26 @@ impl Archive {
             }
             later.fill(ram);
         }
+        let waiting: Vec<_> = self.waiting.borrow_mut().drain(..).collect();
+        for p in waiting {
+            p.start();
+        }
+    }
+}
+
+/// Programs that need its trees (a dynamic loader, libraries) start once
+/// it's unpacked: `p.start_after(archive)`.
+impl StartSignal for Archive {
+    fn add_waiting(&self, program: &'static Program) {
+        if self.phase.get() == Phase::Done {
+            program.start();
+        } else {
+            self.waiting.borrow_mut().push(program);
+        }
+    }
+
+    fn ready(&self) -> bool {
+        self.phase.get() == Phase::Done
     }
 }
 
@@ -196,8 +221,8 @@ impl Subsystem for Archive {
             Phase::Lookup => {
                 if let Some(entries) = self.from_cache() {
                     crate::klog!("download: {} from the cache", self.url);
+                    self.phase.set(Phase::Done); // before the waiting programs start
                     self.deliver(&entries);
-                    self.phase.set(Phase::Done);
                 } else {
                     *self.fetch.borrow_mut() = Some(self.downloads.file(self.url, Hash::Sha256(self.sha256)));
                     self.phase.set(Phase::Fetch);
@@ -210,11 +235,12 @@ impl Subsystem for Archive {
                     *self.fetch.borrow_mut() = Some(fetch);
                     return false;
                 }
-                self.phase.set(Phase::Done);
                 let Some(archive) = fetch.take() else {
                     crate::klog!("download: {} couldn't be had: what needs it doesn't start", self.url);
+                    self.phase.set(Phase::Failed);
                     return true;
                 };
+                self.phase.set(Phase::Done); // before the waiting programs start
                 crate::klog!("download: unpacking {} ({} MB)", self.url, archive.len() >> 20);
                 let entries = untar(&gunzip_stream(&archive), self);
                 drop(archive); // its memory goes back
@@ -224,7 +250,7 @@ impl Subsystem for Archive {
                 self.deliver(&entries);
                 true
             }
-            Phase::Done => false,
+            Phase::Done | Phase::Failed => false,
         }
     }
 }
@@ -265,36 +291,45 @@ fn gunzip_stream(data: &[u8]) -> Gunzip<'_> {
 }
 
 impl Gunzip<'_> {
-    /// Calls `f` with every piece of the decompressed data.
+    /// Calls `f` with every piece of the decompressed data. Several gzip
+    /// members one after another (an Alpine package: signature, control
+    /// and data, one tar stream) decompress as one.
     fn for_each(&self, mut f: impl FnMut(&[u8])) {
         use miniz_oxide::inflate::stream::{InflateState, inflate};
         use miniz_oxide::{DataFormat, MZFlush, MZStatus};
         let d = self.data;
-        assert!(d.len() > 18 && d[0] == 0x1f && d[1] == 0x8b && d[2] == 8, "download: not a gzip file");
-        let flags = d[3];
-        let mut at = 10;
-        if flags & 4 != 0 {
-            at += 2 + u16::from_le_bytes([d[at], d[at + 1]]) as usize; // FEXTRA
-        }
-        for bit in [8, 16] {
-            if flags & bit != 0 {
-                at += d[at..].iter().position(|&b| b == 0).unwrap_or(0) + 1; // FNAME, FCOMMENT
-            }
-        }
-        if flags & 2 != 0 {
-            at += 2; // FHCRC
-        }
-        let mut state = InflateState::new_boxed(DataFormat::Raw);
+        let mut at = 0;
         let mut out = alloc::vec![0u8; 256 << 10];
         loop {
-            let r = inflate(&mut state, &d[at..], &mut out, MZFlush::None);
-            at += r.bytes_consumed;
-            f(&out[..r.bytes_written]);
-            match r.status {
-                Ok(MZStatus::StreamEnd) => return,
-                Ok(_) if r.bytes_consumed == 0 && r.bytes_written == 0 => panic!("download: the gzip data ends early"),
-                Ok(_) => {}
-                Err(e) => panic!("download: bad gzip data ({e:?})"),
+            assert!(d.len() > at + 18 && d[at] == 0x1f && d[at + 1] == 0x8b && d[at + 2] == 8, "download: not a gzip file");
+            let flags = d[at + 3];
+            at += 10;
+            if flags & 4 != 0 {
+                at += 2 + u16::from_le_bytes([d[at], d[at + 1]]) as usize; // FEXTRA
+            }
+            for bit in [8, 16] {
+                if flags & bit != 0 {
+                    at += d[at..].iter().position(|&b| b == 0).unwrap_or(0) + 1; // FNAME, FCOMMENT
+                }
+            }
+            if flags & 2 != 0 {
+                at += 2; // FHCRC
+            }
+            let mut state = InflateState::new_boxed(DataFormat::Raw);
+            loop {
+                let r = inflate(&mut state, &d[at..], &mut out, MZFlush::None);
+                at += r.bytes_consumed;
+                f(&out[..r.bytes_written]);
+                match r.status {
+                    Ok(MZStatus::StreamEnd) => break,
+                    Ok(_) if r.bytes_consumed == 0 && r.bytes_written == 0 => panic!("download: the gzip data ends early"),
+                    Ok(_) => {}
+                    Err(e) => panic!("download: bad gzip data ({e:?})"),
+                }
+            }
+            at += 8; // CRC-32 and size
+            if d.get(at..at + 2) != Some(&[0x1f, 0x8b]) {
+                return;
             }
         }
     }

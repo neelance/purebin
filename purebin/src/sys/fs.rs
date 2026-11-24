@@ -29,6 +29,7 @@
 //! the file system above it (if it can), and listings of that file system
 //! don't show what is mounted below.
 
+mod dev;
 mod host;
 mod output;
 mod ram;
@@ -37,6 +38,7 @@ mod reads;
 
 pub use ram::{File, Ram, RamFile, Table};
 pub use read_only::ReadOnly;
+pub use dev::Dev;
 pub use host::{Host, HostDir};
 pub use reads::Reads;
 pub use output::{Output, Publish};
@@ -134,6 +136,7 @@ pub trait FileSystem {
 }
 
 /// `d_type` values for [`put_dirent`].
+pub const DT_CHR: u8 = 2;
 pub const DT_DIR: u8 = 4;
 pub const DT_REG: u8 = 8;
 pub const DT_LNK: u8 = 10;
@@ -260,6 +263,9 @@ pub struct Files {
     missing: RefCell<Vec<Vec<u8>>>,
     /// File systems whose reads are recorded ([`track`](Files::track)).
     tracked: RefCell<Vec<&'static Reads>>,
+    /// The current directory (`chdir`), without the leading `/`; empty:
+    /// the root. Relative paths start there.
+    cwd: RefCell<Vec<u8>>,
 }
 
 /// Where a path leads (after following symbolic links): the file system,
@@ -287,6 +293,7 @@ impl Files {
             trees: RefCell::default(),
             missing: RefCell::default(),
             tracked: RefCell::default(),
+            cwd: RefCell::default(),
         }));
         crate::kernel::register_subsystem(files);
         files
@@ -428,6 +435,9 @@ impl Files {
             p.split(|&b| b == b'/').filter(|c| !c.is_empty() && *c != b".").rev().map(|c| c.to_vec()).collect()
         };
         let mut todo = comps(path); // a stack: the next component is last
+        if !path.starts_with(b"/") {
+            todo.extend(comps(&self.cwd.borrow())); // relative: from the current directory
+        }
         let mut cur: Vec<u8> = Vec::new();
         let mut links = 0;
         loop {
@@ -540,6 +550,13 @@ impl Files {
 }
 
 impl crate::kernel::Subsystem for Files {
+    /// A (re)started program begins at the root.
+    fn program_started(&self, program: &'static crate::Program) {
+        if self.fds.owned_by(program) {
+            self.cwd.borrow_mut().clear();
+        }
+    }
+
     fn file(&self, path: &[u8]) -> Option<&'static [u8]> {
         let (fs, node) = self.lookup(path).ok()?;
         fs.contents(node)
@@ -590,13 +607,16 @@ impl Files {
     pub fn renameat(&'static self) -> impl HandlerFn { move |ctx, args| handlers::renameat(self, ctx, args) }
     pub fn symlinkat(&'static self) -> impl HandlerFn { move |ctx, args| handlers::symlinkat(self, ctx, args) }
     pub fn readlinkat(&'static self) -> impl HandlerFn { move |ctx, args| handlers::readlinkat(self, ctx, args) }
+    pub fn linkat(&'static self) -> impl HandlerFn { move |ctx, args| handlers::linkat(self, ctx, args) }
+    pub fn chdir(&'static self) -> impl HandlerFn { move |ctx, args| handlers::chdir(self, ctx, args) }
+    pub fn getcwd(&'static self) -> impl HandlerFn { move |ctx, args| handlers::getcwd(self, ctx, args) }
     pub fn fchownat_fchmodat_ignore(&'static self) -> impl HandlerFn {
         move |ctx, args| handlers::fchownat_fchmodat_ignore(self, ctx, args)
     }
 }
 
 /// Reads the path argument. Only absolute paths and paths relative to the
-/// current directory (`/`) are supported.
+/// current directory are supported (not relative to another directory fd).
 fn path_arg(ctx: &mut Ctx, dirfd: FdNum, path: UserPtr<u8>) -> Result<&'static [u8], Errno> {
     let p = path.cstr(ctx, PATH_MAX)?;
     if p.is_empty() {
@@ -623,6 +643,47 @@ handler! {
 /// The handlers behind [`Files`]' methods.
 pub mod handlers {
     use super::*;
+
+    handler! {
+        /// `linkat(olddirfd, oldpath, newdirfd, newpath, flags)`: hard links
+        /// aren't supported: `EPERM`, as a Linux file system without them
+        /// (FAT) says, after `ENOENT` (no source) and `EEXIST` (the target
+        /// exists). Programs fall back to copying or renaming (git).
+        pub fn linkat(this: &Files, ctx, olddirfd: FdNum, oldpath: UserPtr<u8>, newdirfd: FdNum, newpath: UserPtr<u8>) -> SysResult {
+            this.lookup_with(path_arg(ctx, olddirfd, oldpath)?, false)?;
+            if this.walk(path_arg(ctx, newdirfd, newpath)?, false)?.node.is_some() {
+                return Err(Errno::EEXIST);
+            }
+            Err(Errno::EPERM)
+        }
+    }
+
+    handler! {
+        /// `chdir(path)`: relative paths start at `path` from now on (until
+        /// the program restarts).
+        pub fn chdir(this: &Files, ctx, path: UserPtr<u8>) -> SysResult {
+            let w = this.walk(path_arg(ctx, FdNum::AT_FDCWD, path)?, true)?;
+            let node = w.node.ok_or(Errno::ENOENT)?;
+            if w.fs.stat(node).mode & 0o170000 != crate::sys::fd::S_IFDIR {
+                return Err(Errno::ENOTDIR);
+            }
+            *this.cwd.borrow_mut() = w.full.as_bytes().to_vec();
+            Ok(0)
+        }
+    }
+
+    handler! {
+        /// `getcwd(buf, size)`: the current directory (see `chdir`). Returns
+        /// the length including the NUL, like the raw Linux syscall.
+        pub fn getcwd(this: &Files, ctx, buf: UserPtr<u8>, size: usize) -> SysResult {
+            let cwd = [&b"/"[..], &this.cwd.borrow(), b"\0"].concat();
+            if size < cwd.len() {
+                return Err(Errno::ERANGE);
+            }
+            buf.bytes_mut(ctx, cwd.len())?.copy_from_slice(&cwd);
+            Ok(cwd.len() as u64)
+        }
+    }
 
     const AT_SYMLINK_NOFOLLOW: u32 = 0x100;
     const O_NOFOLLOW: u32 = 0o100000; // AArch64 value
@@ -748,12 +809,13 @@ pub mod handlers {
         /// `faccessat(dirfd, path, mode)` and `faccessat2(dirfd, path, mode,
         /// flags)`: existing files are readable and writable (the program
         /// runs as root), except on a read-only file system (`W_OK`:
-        /// `EROFS`); executing is `EACCES`; missing files are `ENOENT`.
+        /// `EROFS`); executing a file is `EACCES` (directories can be
+        /// searched: `X_OK` is fine); missing files are `ENOENT`.
         pub fn faccessat(this: &Files, ctx, dirfd: FdNum, path: UserPtr<u8>, mode: u32) -> SysResult {
             const X_OK: u32 = 1;
             const W_OK: u32 = 2;
-            let (fs, _) = this.lookup(path_arg(ctx, dirfd, path)?)?;
-            if mode & X_OK != 0 {
+            let (fs, node) = this.lookup(path_arg(ctx, dirfd, path)?)?;
+            if mode & X_OK != 0 && !is_dir(&fs.stat(node)) {
                 Err(Errno::EACCES)
             } else if mode & W_OK != 0 && fs.read_only() {
                 Err(Errno::EROFS)
