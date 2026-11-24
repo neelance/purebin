@@ -34,7 +34,7 @@ fn setup(k: &mut Kernel) {
 
     // Node from nodejs.org: the fetcher may connect to nodejs.org:443 and
     // write to its own /out; the kernel checks the archive's SHA-256.
-    let node = dist::Node::download(k, cache, net);
+    let node = dist::Node::download(sys::download::Downloads::new(k, cache, net, purebin::host_entropy!()));
 
     let app = sys::fs::Host::new(purebin::host_dir!("../../devserver/app"));
     let s = scenario::setup(k, app, cache, &node, net);

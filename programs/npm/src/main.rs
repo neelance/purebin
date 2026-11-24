@@ -14,7 +14,8 @@ purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     // Node and npm from nodejs.org (the first time; then from the cache).
-    let node = dist::Node::download(k, sys::cache::open(purebin::host_cache!()), sys::net::Net::new());
+    let downloads = sys::download::Downloads::new(k, sys::cache::open(purebin::host_cache!()), sys::net::Net::new(), purebin::host_entropy!());
+    let node = dist::Node::download(downloads);
     let p = node.program(
         k,
         &["node", "--single-threaded", "/usr/lib/node_modules/npm/bin/npm-cli.js", "--version"],

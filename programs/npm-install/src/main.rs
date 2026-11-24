@@ -17,8 +17,8 @@ purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     // Node and npm from nodejs.org (the first time; then from the cache).
-    let (cache, net) = (sys::cache::open(purebin::host_cache!()), sys::net::Net::new());
-    let node = dist::Node::download(k, cache, net);
+    let downloads = sys::download::Downloads::new(k, sys::cache::open(purebin::host_cache!()), sys::net::Net::new(), purebin::host_entropy!());
+    let node = dist::Node::download(downloads);
 
     // Files: a writable root with glibc's loader and Node's libraries
     // (embedded page-aligned, so still mapped in place), a home directory,
@@ -41,9 +41,9 @@ fn setup(k: &mut Kernel) {
     root.file("/proj/package.json", include_bytes!("../files/package.json"));
     root.file("/proj/package-lock.json", include_bytes!("../files/package-lock.json"));
     // The packages the lockfile pins, as npm's cache (from
-    // registry.npmjs.org the first time; its fetcher is made before npm,
+    // registry.npmjs.org the first time; the fetcher is made before npm,
     // whose exit code is the kernel's).
-    let packages = dist::npm_packages(k, cache, net, root, "proj/package-lock.json");
+    let packages = node.npm_packages(root, "proj/package-lock.json");
     let p = node.program(
         k,
         &[
@@ -142,6 +142,9 @@ fn setup(k: &mut Kernel) {
         MKDIRAT           => files.mkdirat(),
         PWRITEV           => fds.pwritev(),
         RENAMEAT          => files.renameat(),
+        // A failed install removes what it extracted (e.g. a package the
+        // kernel couldn't fetch: npm reports it isn't cached).
+        UNLINKAT          => files.unlinkat(),
         GETPPID           => sys::process::getppid,
         SOCKET            => sys::no_sockets,
 

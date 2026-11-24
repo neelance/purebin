@@ -13,7 +13,8 @@ mod dist;
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let node = dist::Node::download(k, sys::cache::open(purebin::host_cache!()), sys::net::Net::new());
+    let downloads = sys::download::Downloads::new(k, sys::cache::open(purebin::host_cache!()), sys::net::Net::new(), purebin::host_entropy!());
+    let node = dist::Node::download(downloads);
     let p = node.program(
         k,
         // --single-threaded: V8 compiles and collects garbage on the main

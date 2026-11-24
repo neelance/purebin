@@ -1,16 +1,13 @@
 //! npm's cache, made from a lockfile: every package `package-lock.json`
 //! pins (by URL and SHA-512 integrity) is taken from the host cache or
-//! downloaded by a restricted fetcher, checked, and laid out as npm's own
+//! downloaded ([`sys::download`](crate::sys::download)), and laid out as npm's own
 //! cache directory, so `npm install --offline` (or `npm ci --offline`)
 //! installs without network access for npm.
 //!
 //! ```ignore
-//! let packages = sys::npm::NpmCache::new(cache, app, "package-lock.json");
-//! // The fetcher: curl with `--config /in/list`, files `packages.root()`,
-//! // allowed to reach the registry only.
-//! let fetcher = k.program(curl, &["curl", "--fail", "--location", "--config", "/in/list"]);
-//! fetcher_sockets.allow_outbound(purebin::outbound!("registry.npmjs.org", 443));
-//! packages.fetch_with(fetcher, net);
+//! let downloads = sys::download::Downloads::new(k, cache, net, purebin::host_entropy!());
+//! downloads.allow(purebin::outbound!("registry.npmjs.org", 443));
+//! let packages = sys::npm::NpmCache::new(downloads, app, "package-lock.json");
 //! files.mount("/cache", packages.files());   // npm ... --cache /cache --offline
 //! npm.start_after(packages);
 //! ```
@@ -18,13 +15,9 @@
 //! The lockfile is read from a file system (the project's), at boot and
 //! again whenever a waiting program is about to start: if it changed, the
 //! program waits ([`StartSignal::ready`]) while the cache catches up.
-//! Each package is looked up in the host cache (`downloads/<key>`, a
-//! record naming a blob). The kernel writes the URLs of the missing ones
-//! to the fetcher's `/in/list` in curl's config format (`url = "..."`,
-//! `output = "/out/<n>"` per package) and starts it
-//! once the names of its hosts are resolved. What the fetcher wrote is
-//! used only if it matches the package's SHA-512. Then the packages go
-//! into the host cache and into [`files`](NpmCache::files):
+//! Each package is a [`Downloads::file`] pinned by its SHA-512 (from the
+//! host cache, or fetched with the other missing files in one run). Then
+//! they go into [`files`](NpmCache::files):
 //! `_cacache/content-v2/sha512/..` holds each tarball as it is,
 //! `_cacache/index-v5/..` one entry per URL (key, integrity, size, URL:
 //! all npm needs offline). Waiting programs start.
@@ -39,8 +32,7 @@
 //!
 //! Shortcuts: packages must come from a registry over `https://` with a
 //! `sha512-` integrity (git, `file:` and links are skipped: npm handles
-//! links itself); the fetcher opens one connection per package; a fetcher
-//! that fails stops the kernel.
+//! links itself).
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -51,12 +43,13 @@ use core::cell::{Cell, RefCell};
 
 use serde::{Deserialize, Serialize};
 
-use crate::hash::{sha1, sha256, sha512};
+use alloc::rc::Rc;
+
+use crate::hash::{sha1, sha256};
 use crate::kernel::{Program, StartSignal, Subsystem};
-use crate::sys::cache::{Cache, hex};
-use crate::sys::download::{FetchState, Fetcher, Later, leak, leak_str};
+use crate::sys::cache::hex;
+use crate::sys::download::{Downloads, Fetch, Hash, Later, leak, leak_str};
 use crate::sys::fs::{Access, FileSystem, Ram};
-use crate::sys::net::Net;
 
 /// What is read of a `package-lock.json` (version 2 or 3).
 #[derive(Deserialize)]
@@ -98,6 +91,8 @@ struct Package {
     sha512: [u8; 64],
     /// The tarball, once here.
     data: Cell<Option<&'static [u8]>>,
+    /// Its download, while it's asked for.
+    fetch: RefCell<Option<Rc<Fetch>>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -109,14 +104,13 @@ enum Phase {
 
 /// npm's cache for one lockfile (see the [module docs](self)).
 pub struct NpmCache {
-    cache: &'static Cache,
+    downloads: &'static Downloads,
     /// Where the lockfile is.
     fs: &'static dyn FileSystem,
     path: &'static str,
     /// The lockfile the packages are from.
     lock: RefCell<Vec<u8>>,
     packages: RefCell<Vec<Package>>,
-    fetcher: Fetcher,
     files: &'static Later,
     waiting: RefCell<Vec<&'static Program>>,
     phase: Cell<Phase>,
@@ -126,33 +120,19 @@ impl NpmCache {
     /// The packages the lockfile at `path` in `fs` pins (a
     /// `package-lock.json`, version 2 or 3; `path` relative to `fs`'s
     /// root). Lives for the rest of the run.
-    pub fn new(cache: &'static Cache, fs: &'static dyn FileSystem, path: &'static str) -> &'static NpmCache {
+    pub fn new(downloads: &'static Downloads, fs: &'static dyn FileSystem, path: &'static str) -> &'static NpmCache {
         let npm: &'static NpmCache = Box::leak(Box::new(NpmCache {
-            cache,
+            downloads,
             fs,
             path,
             lock: RefCell::default(),
             packages: RefCell::default(),
-            fetcher: Fetcher::new(),
             files: Later::new(),
             waiting: RefCell::default(),
             phase: Cell::new(Phase::Lookup),
         }));
         crate::kernel::register_subsystem(npm);
         npm
-    }
-
-    /// The fetcher's file system: mount it as its root (`/in/list`,
-    /// `/out`, `/etc/hosts`).
-    pub fn root(&self) -> &'static dyn FileSystem {
-        self.fetcher.root
-    }
-
-    /// `fetcher` downloads the packages the cache doesn't have: run as
-    /// curl with `--config /in/list` (see the [module docs](self)), on `net`.
-    pub fn fetch_with(&'static self, fetcher: &'static Program, net: &'static Net) -> &'static NpmCache {
-        self.fetcher.set(fetcher, net);
-        self
     }
 
     /// True while it catches up with the lockfile (looking up or fetching
@@ -207,7 +187,7 @@ impl NpmCache {
                 crate::klog!("npm: {path} has no usable sha512 integrity ({integrity}): left out");
                 continue;
             };
-            packages.push(Package { url: url.clone(), integrity: sri.into(), sha512: digest.try_into().unwrap(), data: Cell::new(None) });
+            packages.push(Package { url: url.clone(), integrity: sri.into(), sha512: digest.try_into().unwrap(), data: Cell::new(None), fetch: RefCell::new(None) });
         }
         if other_platforms > 0 {
             crate::klog!("npm: {other_platforms} packages for other platforms left out");
@@ -215,69 +195,41 @@ impl NpmCache {
         packages
     }
 
-    /// The cache's record for a package (its name in `downloads`).
-    fn key(p: &Package) -> Vec<u8> {
-        hex(&sha256(format!("npm\0{}", p.integrity).as_bytes())).into_bytes()
-    }
-
-    /// `data` if it is `p`'s tarball.
-    fn check(p: &Package, data: &[u8]) -> bool {
-        sha512(data) == p.sha512
-    }
-
-    /// Reads the lockfile and takes what is here already (from the last
-    /// lockfile, or the host cache); true if every package is here.
-    fn lookup(&self) -> bool {
+    /// Reads the lockfile; takes what is here from the last lockfile,
+    /// asks for the rest.
+    fn lookup(&self) {
         let lock = self.read_lockfile();
         let packages = self.parse(&lock);
         for p in &packages {
             let known = self.packages.borrow().iter().find(|q| q.integrity == p.integrity).and_then(|q| q.data.get());
-            if known.is_some() {
-                p.data.set(known);
-                continue;
-            }
-            let blob = self.cache.client.borrow_mut().read_file(&[b"downloads/", &Self::key(p)[..]].concat()).ok();
-            let data = blob.as_deref().and_then(|r| r.strip_prefix(b"blob ")).and_then(|b| self.cache.get_blob(b"blobs", b.trim_ascii()));
-            if let Some(d) = data.filter(|d| Self::check(p, d)) {
-                p.data.set(Some(leak(d)));
+            match known {
+                Some(data) => p.data.set(Some(data)),
+                None => *p.fetch.borrow_mut() = Some(self.downloads.file(&p.url, Hash::Sha512(p.sha512))),
             }
         }
         *self.lock.borrow_mut() = lock;
         *self.packages.borrow_mut() = packages;
-        self.packages.borrow().iter().all(|p| p.data.get().is_some())
     }
 
-    /// The fetcher's next run: the missing packages, each to `/out/<n>`.
-    fn want_missing(&self) {
-        for (i, p) in self.packages.borrow().iter().enumerate().filter(|(_, p)| p.data.get().is_none()) {
-            self.fetcher.want(&p.url, format!("/out/{i}"));
+    /// True once every package asked for is here or couldn't be had (then
+    /// it's left out: npm fails, saying it isn't cached).
+    fn collect(&self) -> bool {
+        let packages = self.packages.borrow();
+        if packages.iter().any(|p| p.fetch.borrow().as_ref().is_some_and(|f| !f.done())) {
+            return false;
         }
-    }
-
-    /// Checks and stores what the fetcher wrote.
-    fn take_fetched(&self) {
-        let root = self.fetcher.root;
-        let mut bytes = 0;
-        for (i, p) in self.packages.borrow().iter().enumerate().filter(|(_, p)| p.data.get().is_none()) {
-            let path = format!("out/{i}");
-            // A copy: unlinking frees the file's own bytes.
-            let data = root.lookup(path.as_bytes()).ok().and_then(|n| root.contents(n)).map(|d| leak(d.to_vec()));
-            let _ = root.unlink(path.as_bytes());
-            let Some(data) = data.filter(|d| Self::check(p, d)) else {
-                match data {
-                    Some(d) => crate::klog!("npm: {} ({} bytes) doesn't match its integrity {}: left out", p.url, d.len(), p.integrity),
-                    None => crate::klog!("npm: the fetcher wrote nothing for {}: left out", p.url),
-                }
-                continue;
-            };
-            let stored = self.cache.put_blob(b"blobs", data).and_then(|blob| self.cache.put(b"downloads", &Self::key(p), format!("blob {}\n", hex(&blob)).as_bytes()));
-            if let Err(e) = stored {
-                crate::klog!("npm: storing {} in the cache failed: errno {}", p.url, e.0);
+        let mut missing = 0;
+        for p in packages.iter() {
+            let Some(fetch) = p.fetch.borrow_mut().take() else { continue };
+            match fetch.take() {
+                Some(data) => p.data.set(Some(leak(data))),
+                None => missing += 1,
             }
-            bytes += data.len();
-            p.data.set(Some(data));
         }
-        crate::klog!("npm: fetched {} KB, integrity matches", bytes >> 10);
+        if missing > 0 {
+            crate::klog!("npm: {missing} packages couldn't be had: left out");
+        }
+        true
     }
 
     /// Lays out npm's cache directory and starts the waiting programs.
@@ -293,7 +245,7 @@ impl NpmCache {
             ram.file(leak_str(format!("/_cacache/index-v5/{}", segments(&hex(&sha256(key.as_bytes())))).as_bytes()), leak(line.into_bytes()));
             ram.file(leak_str(format!("/_cacache/content-v2/sha512/{}", segments(&hex(&p.sha512))).as_bytes()), data);
         }
-        crate::klog!("npm: {} packages in the cache", packages.len());
+        crate::klog!("npm: {} packages in the cache", packages.iter().filter(|p| p.data.get().is_some()).count());
         drop(packages);
         self.files.fill(ram);
         self.phase.set(Phase::Done);
@@ -369,32 +321,20 @@ impl StartSignal for NpmCache {
 }
 
 impl Subsystem for NpmCache {
-    fn keeps_alive(&self) -> bool {
-        // The names of the fetcher's hosts come from the network (DNS).
-        self.phase.get() == Phase::Fetch && self.fetcher.waits_for_net()
-    }
-
     fn idle(&self) -> bool {
         match self.phase.get() {
             Phase::Lookup => {
-                if self.lookup() {
-                    self.finish();
-                    return true;
-                }
-                assert!(self.fetcher.is_set(), "npm: packages aren't in the cache and there is no fetcher");
-                self.want_missing();
+                self.lookup();
                 self.phase.set(Phase::Fetch);
-                self.idle()
+                true
             }
-            Phase::Fetch => match self.fetcher.poll("npm packages") {
-                FetchState::Waiting => false,
-                FetchState::Started => true,
-                FetchState::Finished => {
-                    self.take_fetched();
-                    self.finish();
-                    true
+            Phase::Fetch => {
+                if !self.collect() {
+                    return false;
                 }
-            },
+                self.finish();
+                true
+            }
             Phase::Done => false,
         }
     }

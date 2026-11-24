@@ -51,7 +51,7 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache
     // npm's cache: the packages the app's package-lock.json pins (fetched
     // from registry.npmjs.org if the cache doesn't have them; again when
     // the lockfile changes, before npm runs).
-    let packages = crate::dist::npm_packages(k, cache, net, app, "package-lock.json");
+    let packages = node.npm_packages(app, "package-lock.json");
     let npm = node.program(
         k,
         &[

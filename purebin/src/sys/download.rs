@@ -1,168 +1,407 @@
-//! Downloads: a file from the internet, pinned by its SHA-256, fetched by a
-//! restricted program, verified and unpacked by the kernel, cached.
+//! Downloads: files from the internet, each pinned by its hash, fetched by
+//! a restricted program (curl), checked by the kernel, cached.
 //!
 //! ```ignore
-//! let dl = sys::download::archive(cache, NODE_URL, NODE_SHA256);       // a .tar.gz
-//! // The fetcher: a program the harness defines, with the permissions it
-//! // gets (its syscall table), its files `dl.root()`, its network `net`.
-//! let fetcher = k.program(purebin::include_aligned!(".../curl"), &["curl", "--fail", "--location", "--config", "/in/list"]);
-//! fetcher_sockets.allow_outbound(purebin::outbound!("nodejs.org", 443));
-//! dl.fetch_with(fetcher, net);
-//! // What the kernel takes from the archive:
-//! let npm = k.program_later(&["node", ...]);
-//! dl.binary_for(npm, "node-v26.13.1-linux-arm64/bin/node");
-//! files.mount("/usr/lib/node_modules/npm", dl.tree("node-v26.13.1-linux-arm64/lib/node_modules/npm"));
+//! let downloads = sys::download::Downloads::new(k, cache, net, purebin::host_entropy!());
+//! downloads.allow(purebin::outbound!("nodejs.org", 443));          // where curl may connect
+//! let node = downloads.archive(NODE_URL, NODE_SHA256);               // a .tar.gz, unpacked
+//! let packages = sys::npm::NpmCache::new(downloads, app, "package-lock.json");
 //! ```
 //!
-//! At boot the kernel looks in the cache ([`sys::cache`](crate::sys::cache))
-//! for what this archive (by its SHA-256) gave before (`downloads/<key>`):
-//! if it's there, nothing is downloaded or unpacked. Else for the archive
-//! itself (a blob named by its SHA-256): it's unpacked again, e.g. when
-//! other paths are wanted from it. Otherwise: once the kernel has resolved the fetcher's allowed hosts, it writes
-//! `/in/list`, a curl config with their addresses and the URL (see
-//! `Fetcher`), and starts it; the fetcher writes the archive to
-//! `/out/archive`. The kernel checks the archive's SHA-256
-//! (a mismatch stops the kernel), unpacks the wanted files and trees
-//! (gzip and tar, streamed: binaries go straight into page-aligned memory,
-//! mapped in place by the ELF loader), stores them in the cache, gives the
-//! programs their binaries and fills the trees (empty until then). The
-//! archive is stored too.
+//! The unit is a pinned file, [`Downloads::file`]`(url, hash)`
+//! ([`Hash::Sha256`] or [`Hash::Sha512`]): the layers built on it ask for
+//! files and use them once they're [`done`](Fetch::done):
+//! [`archive`](Downloads::archive) (binaries and trees from a `.tar.gz`),
+//! [`sys::npm`](crate::sys::npm) (a package per lockfile entry).
 //!
-//! The fetcher is untrusted: what it writes is used only if it hashes to
-//! the pinned SHA-256. The cache key is the archive's hash and the wanted
-//! paths, not the kernel's identity: rebuilding the kernel keeps the hit.
+//! A file is looked up in the cache ([`sys::cache`](crate::sys::cache))
+//! when it's asked for: a SHA-256 file is the blob of that name; another
+//! hash has a record `downloads/<key>` naming its blob. What isn't there
+//! is fetched: every file missing at that point goes into one run of the
+//! fetcher (`download`, curl with `--parallel`, at most 15 connections per
+//! host, as npm), which starts once the kernel has resolved the names of
+//! the allowed hosts. Its files: `/in/list`, a curl config naming what to
+//! download (`url = "..."`, `output = "/out/<n>"`) and where its hosts
+//! are (`resolve = "host:port:ip"`: the kernel's answers, so curl needs no
+//! DNS), `/out` for what it writes, `/etc/hosts` with the same addresses.
+//! Files asked for while it runs go into the next run.
 //!
-//! Shortcuts: gzip only (no xz); the archive is held in RAM while it's
-//! unpacked; tar's hard links and special files are skipped.
+//! The fetcher is untrusted: what it writes is used only if it matches the
+//! pinned hash; then it's stored in the cache. A file it didn't get, or got
+//! wrong, is logged and [`Fetch::take`] gives `None`: the layer decides
+//! (an archive's programs don't start; npm leaves the package out and
+//! fails itself). Curl failing doesn't stop the kernel.
+//!
+//! The fetcher's permissions are its syscall table (here) and the hosts
+//! the harness allows ([`Downloads::allow`]); it gets the host's clock
+//! (certificate dates) and real randomness (TLS keys). Its binary is
+//! `tools/curl/curl` (static, fetched by `tools/curl/fetch.sh`): linked
+//! only into kernels that download.
+
+mod archive;
+
+pub use archive::Archive;
 
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::{Cell, OnceCell, RefCell};
+use core::cell::{Cell, RefCell};
 
-use crate::hash::sha256;
-use crate::kernel::{Program, StartSignal, Subsystem};
+use crate::hash::{sha256, sha512};
+use crate::kernel::{Kernel, Program, StartSignal, Subsystem};
 use crate::sys::cache::{Cache, hex};
 use crate::sys::fd::{OpenFile, Stat};
 use crate::sys::fs::{Access, FileSystem, Ram};
-use crate::sys::net::Net;
+use crate::sys::net::{HostOutbound, Net, Sockets};
+use crate::sys::random::HostEntropy;
 use crate::syscall::{Ctx, Errno};
 
+/// What a downloaded file must hash to.
 #[derive(Clone, Copy, PartialEq)]
-enum Phase {
-    /// Look in the cache.
-    Lookup,
-    /// Run the fetcher.
-    Fetch,
-    Done,
+pub enum Hash {
+    Sha256([u8; 32]),
+    Sha512([u8; 64]),
 }
 
-/// A restricted program that downloads for the kernel ([`Download`],
-/// [`sys::npm`](crate::sys::npm)), and its run: it starts once the kernel
-/// has resolved the names of its allowed hosts. Its files: `/in/list`, a
-/// curl config naming what to download (`url = "..."`, `output =
-/// "/out/..."`) and where its hosts are (`resolve = "host:port:ip"`: the
-/// kernel's answers, so curl needs no DNS), `/out` for what it writes,
-/// `/etc/hosts` with the same addresses for other fetchers. Run curl with
-/// `--config /in/list`.
-pub(crate) struct Fetcher {
-    pub(crate) root: &'static Ram,
-    run: OnceCell<(&'static Program, &'static Net)>,
-    /// What the next run downloads: (URL, output path).
-    jobs: RefCell<Vec<(String, String)>>,
-    started: Cell<bool>,
+impl Hash {
+    /// A SHA-256 written as 64 hex digits; panics otherwise.
+    pub fn sha256_hex(s: &str) -> Hash {
+        let mut h = [0u8; 32];
+        assert!(s.len() == 64, "download: a SHA-256 is 64 hex digits");
+        for (i, b) in h.iter_mut().enumerate() {
+            *b = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).expect("download: a SHA-256 is hex");
+        }
+        Hash::Sha256(h)
+    }
+
+    fn matches(&self, data: &[u8]) -> bool {
+        match self {
+            Hash::Sha256(h) => sha256(data) == *h,
+            Hash::Sha512(h) => sha512(data) == *h,
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        match self {
+            Hash::Sha256(_) => "SHA-256",
+            Hash::Sha512(_) => "SHA-512",
+        }
+    }
+
+    /// The cache's record for a file with this hash (its name in
+    /// `downloads`), if it needs one: a SHA-256 file is the blob itself.
+    fn record(&self) -> Option<Vec<u8>> {
+        match self {
+            Hash::Sha256(_) => None,
+            Hash::Sha512(h) => Some(hex(&sha256(format!("file\0sha512\0{}", hex(h)).as_bytes())).into_bytes()),
+        }
+    }
 }
 
-/// Holds a fetcher until [`Fetcher::poll`] starts it.
+/// A file asked for ([`Downloads::file`]).
+pub struct Fetch {
+    url: String,
+    hash: Hash,
+    state: RefCell<State>,
+}
+
+enum State {
+    /// Not in the cache: waits for the fetcher's next run.
+    Missing,
+    /// In the fetcher's run, written to `/out/<n>`.
+    Running(usize),
+    Here(Vec<u8>),
+    Taken,
+    Failed,
+}
+
+impl Fetch {
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    /// True once it's here, or couldn't be had.
+    pub fn done(&self) -> bool {
+        !matches!(*self.state.borrow(), State::Missing | State::Running(_))
+    }
+
+    /// The file's contents (checked), once [`done`](Self::done); `None` if
+    /// it couldn't be had (logged), or was taken already.
+    pub fn take(&self) -> Option<Vec<u8>> {
+        let mut s = self.state.borrow_mut();
+        if !matches!(*s, State::Here(_)) {
+            return None;
+        }
+        match core::mem::replace(&mut *s, State::Taken) {
+            State::Here(data) => Some(data),
+            _ => unreachable!(),
+        }
+    }
+}
+
+/// The fetcher's arguments: everything in `/in/list`, in parallel.
+const ARGV: &[&str] = &[
+    "curl", "--fail", "--silent", "--show-error", "--location",
+    // At most 15 connections to a host at once (as npm: maxsockets).
+    "--parallel", "--parallel-max-host", "15",
+    "--config", "/in/list",
+];
+
+/// A kernel's downloads (see the [module docs](self)).
+pub struct Downloads {
+    cache: &'static Cache,
+    net: &'static Net,
+    /// The fetcher's files.
+    root: &'static Ram,
+    fetcher: &'static Program,
+    sockets: &'static Sockets,
+    /// Files missing from the cache, and those of the run going on.
+    queue: RefCell<Vec<Rc<Fetch>>>,
+    running: Cell<bool>,
+    /// How many were missing when last asked: a run starts once that
+    /// stays the same for a round (every layer has asked).
+    seen: Cell<usize>,
+}
+
+/// Holds the fetcher until a run starts it.
 struct Held;
 
 impl StartSignal for Held {
     fn add_waiting(&self, _program: &'static Program) {}
 }
 
-/// How a [`Fetcher`]'s run goes.
-pub(crate) enum FetchState {
-    /// Waiting for names or for the fetcher: nothing happened.
-    Waiting,
-    /// The fetcher was just started.
-    Started,
-    /// The fetcher exited with 0.
-    Finished,
-}
-
-impl Fetcher {
-    pub(crate) fn new() -> Fetcher {
+impl Downloads {
+    /// Downloads with files in `cache`, fetched over `net` (by a program
+    /// named `download`) with real randomness for TLS (`entropy`:
+    /// `purebin::host_entropy!()`, written in the harness, so only kernels
+    /// that download get the device). Lives for the rest of the run.
+    pub fn new(k: &mut Kernel, cache: &'static Cache, net: &'static Net, entropy: &'static HostEntropy) -> &'static Downloads {
         let root = Ram::new();
         root.dir("/out").dir("/etc").dir("/in");
-        Fetcher { root, run: OnceCell::new(), jobs: RefCell::default(), started: Cell::new(false) }
+        let p = k.program(crate::include_aligned!("../../../tools/curl/curl"), ARGV);
+        p.named("download");
+        // OpenSSL would probe the CPU by trying instructions and catching
+        // SIGILL (no signals here); these are the features AT_HWCAP promises:
+        // NEON, AES, SHA-1, SHA-256, PMULL.
+        p.env(&["OPENSSL_armcap=0x3d"]);
+        let fds = crate::sys::fd::Fds::new();
+        let files = crate::sys::fs::Files::new(fds, root);
+        let sockets = Sockets::new(net, fds);
+        let entropy = crate::sys::random::Entropy::open(entropy);
+        let poll = crate::sys::poll::Poll::new(fds);
+        use crate::sys;
+        crate::syscalls!(p, {
+            SET_TID_ADDRESS => sys::process::set_tid_address,
+            IOCTL           => sys::console::ioctl_not_a_tty,
+            RT_SIGACTION    => sys::signal::rt_sigaction_ignore,
+            MMAP            => sys::mem::mmap,
+            MUNMAP          => sys::mem::munmap,
+            BRK             => sys::mem::brk,
+            CLOCK_GETTIME   => sys::time::clock_gettime_host,
+            GETRANDOM       => entropy.getrandom(),
+            OPENAT          => files.openat(),
+            CLOSE           => fds.close(),
+            FCNTL           => fds.fcntl(),
+            READ            => fds.read(),
+            WRITE           => fds.write(),
+            WRITEV          => fds.writev(),
+            SOCKET          => sockets.socket(),
+            CONNECT         => sockets.connect(),
+            SENDTO          => sockets.sendto(),
+            RECVFROM        => sockets.recvfrom(),
+            SETSOCKOPT      => sockets.setsockopt(),
+            GETSOCKOPT      => sockets.getsockopt(), // SO_ERROR after a connect
+            GETSOCKNAME     => sockets.getsockname(),
+            // Waiting on its sockets, an eventfd to wake itself, who am I.
+            PPOLL           => poll.ppoll(),
+            EVENTFD2        => poll.eventfd2(),
+            GETPID          => sys::process::getpid,
+            UNAME           => sys::process::uname,
+            GETUID          => sys::process::getuid_root,
+            GETEUID         => sys::process::getuid_root,
+            GETGID          => sys::process::getuid_root,
+            GETEGID         => sys::process::getuid_root,
+            MPROTECT        => sys::ignore,
+            EXIT_GROUP      => sys::process::exit,
+        });
+        p.start_after(&Held);
+        let d: &'static Downloads = Box::leak(Box::new(Downloads {
+            cache,
+            net,
+            root,
+            fetcher: p,
+            sockets,
+            queue: RefCell::default(),
+            running: Cell::new(false),
+            seen: Cell::new(0),
+        }));
+        crate::kernel::register_subsystem(d);
+        d
     }
 
-    /// The next run downloads `url` to `out` (in `/out`).
-    pub(crate) fn want(&self, url: &str, out: String) {
-        self.jobs.borrow_mut().push((url.into(), out));
+    /// The fetcher may connect to `dest` (and to nothing else outside).
+    pub fn allow(&self, dest: &'static HostOutbound) -> &Self {
+        self.sockets.allow_outbound(dest);
+        self
     }
 
-    /// `/in/list`: where the hosts are, then what to download.
-    fn write_list(&self, net: &Net) {
-        let jobs = self.jobs.borrow();
-        let mut hosts: Vec<(&str, u16)> = jobs.iter().filter_map(|(url, _)| host_port(url)).collect();
+    /// The file at `url` that hashes to `hash`: from the cache if it's
+    /// there, else fetched in the next run.
+    pub fn file(&self, url: &str, hash: Hash) -> Rc<Fetch> {
+        let state = match self.from_cache(&hash) {
+            Some(data) => State::Here(data),
+            None => State::Missing,
+        };
+        let missing = matches!(state, State::Missing);
+        let f = Rc::new(Fetch { url: url.into(), hash, state: RefCell::new(state) });
+        if missing {
+            self.queue.borrow_mut().push(f.clone());
+        }
+        f
+    }
+
+    /// The `.tar.gz` at `url` whose SHA-256 is `sha256` (hex), unpacked
+    /// ([`Archive`]).
+    pub fn archive(&'static self, url: &'static str, sha256: &str) -> &'static Archive {
+        let Hash::Sha256(h) = Hash::sha256_hex(sha256) else { unreachable!() };
+        Archive::new(self, url, h)
+    }
+
+    /// A file with `hash` from the cache, checked.
+    fn from_cache(&self, hash: &Hash) -> Option<Vec<u8>> {
+        let blob = match (hash, hash.record()) {
+            (Hash::Sha256(h), _) => hex(h).into_bytes(),
+            (_, Some(record)) => {
+                let r = self.cache.client.borrow_mut().read_file(&[b"downloads/", &record[..]].concat()).ok()?;
+                r.strip_prefix(b"blob ")?.trim_ascii().to_vec()
+            }
+            (_, None) => return None,
+        };
+        // `get_blob` checked the SHA-256 (the blob's name).
+        self.cache.get_blob(b"blobs", &blob).filter(|d| matches!(hash, Hash::Sha256(_)) || hash.matches(d))
+    }
+
+    /// Stores a fetched file (a failure only costs time next boot).
+    fn store(&self, f: &Fetch, data: &[u8]) {
+        let stored = self.cache.put_blob(b"blobs", data).and_then(|blob| match f.hash.record() {
+            Some(record) => self.cache.put(b"downloads", &record, format!("blob {}\n", hex(&blob)).as_bytes()),
+            None => Ok(()),
+        });
+        if let Err(e) = stored {
+            crate::klog!("download: storing {} in the cache failed: errno {}", f.url, e.0);
+        }
+    }
+
+    fn missing(&self) -> usize {
+        self.queue.borrow().iter().filter(|f| matches!(*f.state.borrow(), State::Missing)).count()
+    }
+
+    /// Starts a run with every missing file someone still wants.
+    fn start_run(&self) {
+        let mut queue = self.queue.borrow_mut();
+        queue.retain(|f| Rc::strong_count(f) > 1);
+        if queue.is_empty() {
+            return;
+        }
+        for (i, f) in queue.iter().enumerate() {
+            *f.state.borrow_mut() = State::Running(i);
+        }
+        let mut hosts: Vec<(&str, u16)> = queue.iter().filter_map(|f| host_port(&f.url)).collect();
         hosts.sort();
         hosts.dedup();
         let mut list = String::new();
         for (host, port) in hosts {
-            let ips: Vec<String> = net.ips_of(host).iter().map(|ip| format!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3])).collect();
+            let ips: Vec<String> = self.net.ips_of(host).iter().map(|ip| format!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3])).collect();
             if !ips.is_empty() {
                 list += &format!("resolve = \"{host}:{port}:{}\"\n", ips.join(","));
             }
         }
-        for (url, out) in jobs.iter() {
-            list += &format!("url = {}\noutput = {}\n", quote(url), quote(out));
+        for (i, f) in queue.iter().enumerate() {
+            list += &format!("url = {}\noutput = \"/out/{i}\"\n", quote(&f.url));
         }
+        match &queue[..] {
+            [f] => crate::klog!("download: fetching {}", f.url),
+            q => crate::klog!("download: fetching {} files", q.len()),
+        }
+        drop(queue);
+        self.root.file("/etc/hosts", leak(self.net.hosts_file()));
         self.root.file("/in/list", leak(list.into_bytes()));
+        self.running.set(true);
+        self.seen.set(0);
+        if self.fetcher.is_waiting() { self.fetcher.start() } else { self.fetcher.restart() }
     }
 
-    /// `fetcher` runs on `net` (its outbound hosts); it waits until
-    /// [`poll`](Self::poll) starts it.
-    pub(crate) fn set(&self, fetcher: &'static Program, net: &'static Net) {
-        assert!(self.run.set((fetcher, net)).is_ok(), "download: one fetcher");
-        fetcher.start_after(&Held);
-    }
-
-    pub(crate) fn is_set(&self) -> bool {
-        self.run.get().is_some()
-    }
-
-    /// True while it waits for its hosts' names (from the network: DNS).
-    pub(crate) fn waits_for_net(&self) -> bool {
-        !self.started.get()
-    }
-
-    /// Starts the fetcher once its hosts' names are known (with them in its
-    /// `/etc/hosts`), then watches it; panics if it fails (`what`: for the
-    /// message).
-    pub(crate) fn poll(&self, what: &str) -> FetchState {
-        let (fetcher, net) = *self.run.get().expect("download: no fetcher");
-        if !self.started.get() {
-            if !net.outbound_resolved() {
-                return FetchState::Waiting;
-            }
-            self.root.file("/etc/hosts", leak(net.hosts_file()));
-            self.write_list(net);
-            self.started.set(true);
-            if fetcher.is_waiting() { fetcher.start() } else { fetcher.restart() }
-            return FetchState::Started;
+    /// The run ended: checks and stores what the fetcher wrote.
+    fn finish_run(&self, status: u32) {
+        self.running.set(false);
+        if status != 0 {
+            crate::klog!("download: the fetcher exited with {status}");
         }
-        match fetcher.exit_status() {
-            None => FetchState::Waiting,
-            Some(0) => {
-                self.started.set(false); // ready for another run
-                self.jobs.borrow_mut().clear();
-                FetchState::Finished
-            }
-            Some(code) => panic!("download: the fetcher failed (exit {code}) for {what}"),
+        let (mut got, mut bytes, mut failed) = (0, 0, 0);
+        let queue: Vec<Rc<Fetch>> = self.queue.borrow().clone();
+        for f in queue {
+            let State::Running(i) = *f.state.borrow() else { continue };
+            let path = format!("out/{i}");
+            // A copy: unlinking frees the file's own bytes.
+            let data = self.root.lookup(path.as_bytes()).ok().and_then(|n| self.root.contents(n)).map(|d| d.to_vec());
+            let _ = self.root.unlink(path.as_bytes());
+            let ok = match &data {
+                Some(d) if f.hash.matches(d) => true,
+                Some(d) => {
+                    crate::klog!("download: {} ({} bytes) doesn't match its {}", f.url, d.len(), f.hash.name());
+                    false
+                }
+                None => {
+                    crate::klog!("download: the fetcher got nothing for {}", f.url);
+                    false
+                }
+            };
+            *f.state.borrow_mut() = match data {
+                Some(d) if ok => {
+                    self.store(&f, &d);
+                    got += 1;
+                    bytes += d.len();
+                    State::Here(d)
+                }
+                _ => {
+                    failed += 1;
+                    State::Failed
+                }
+            };
         }
+        self.queue.borrow_mut().retain(|f| matches!(*f.state.borrow(), State::Missing));
+        crate::klog!("download: {got} files ({} KB), hashes match{}", bytes >> 10, if failed > 0 { format!("; {failed} couldn't be had") } else { String::new() });
+    }
+}
+
+impl Subsystem for Downloads {
+    fn keeps_alive(&self) -> bool {
+        // Files wait for a run: for the names of the fetcher's hosts (DNS),
+        // or for the round in which every layer has asked.
+        !self.running.get() && self.missing() > 0
+    }
+
+    fn idle(&self) -> bool {
+        if self.running.get() {
+            let Some(status) = self.fetcher.exit_status() else { return false };
+            self.finish_run(status);
+            return true;
+        }
+        let missing = self.missing();
+        if missing == 0 {
+            return false;
+        }
+        if missing != self.seen.get() {
+            self.seen.set(missing); // more may be asked for this round
+            return false;
+        }
+        if !self.net.outbound_resolved() {
+            return false;
+        }
+        self.start_run();
+        true
     }
 }
 
@@ -189,459 +428,12 @@ fn quote(s: &str) -> String {
     out
 }
 
-/// A pinned download (see the [module docs](self)).
-pub struct Download {
-    cache: &'static Cache,
-    url: &'static str,
-    sha256: [u8; 32],
-    fetcher: Fetcher,
-    binaries: RefCell<Vec<(&'static str, &'static Program)>>,
-    trees: RefCell<Vec<(&'static str, &'static Later)>>,
-    phase: Cell<Phase>,
-}
-
-/// A `.tar.gz` at `url` whose SHA-256 is `sha256` (hex). Lives for the
-/// rest of the run.
-pub fn archive(cache: &'static Cache, url: &'static str, sha256: &'static str) -> &'static Download {
-    let mut hash = [0u8; 32];
-    assert!(sha256.len() == 64, "download: the SHA-256 must be 64 hex digits");
-    for (i, b) in hash.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&sha256[2 * i..2 * i + 2], 16).expect("download: the SHA-256 must be hex");
-    }
-    let dl: &'static Download = Box::leak(Box::new(Download {
-        cache,
-        url,
-        sha256: hash,
-        fetcher: Fetcher::new(),
-        binaries: RefCell::default(),
-        trees: RefCell::default(),
-        phase: Cell::new(Phase::Lookup),
-    }));
-    crate::kernel::register_subsystem(dl);
-    dl
-}
-
-impl Download {
-    /// The fetcher's file system: mount it as its root.
-    pub fn root(&self) -> &'static dyn FileSystem {
-        self.fetcher.root
-    }
-
-    /// `fetcher` downloads the archive (if the cache doesn't have it): it
-    /// waits until the kernel has resolved the outbound hosts of `net`
-    /// (the fetcher's network, see `Sockets::allow_outbound`), then
-    /// starts with them in its `/etc/hosts`; it must write the archive to
-    /// `/out/archive` and exit with 0.
-    pub fn fetch_with(&'static self, fetcher: &'static Program, net: &'static Net) -> &'static Download {
-        self.fetcher.set(fetcher, net);
-        self
-    }
-
-    /// `program` (from [`Kernel::program_later`](crate::Kernel::program_later))
-    /// gets the file at `path` in the archive as its binary.
-    pub fn binary_for(&self, program: &'static Program, path: &'static str) -> &Self {
-        self.binaries.borrow_mut().push((path, program));
-        self
-    }
-
-    /// The directory `prefix` in the archive as a read-only file system
-    /// (empty until the download is unpacked).
-    pub fn tree(&self, prefix: &'static str) -> &'static dyn FileSystem {
-        let later = Later::new();
-        self.trees.borrow_mut().push((prefix, later));
-        later
-    }
-
-    /// Paths of the archive this download keeps.
-    fn wanted(&self, path: &[u8]) -> bool {
-        self.binaries.borrow().iter().any(|(p, _)| p.as_bytes() == path)
-            || self.trees.borrow().iter().any(|(p, _)| path == p.as_bytes() || path.strip_prefix(p.as_bytes()).is_some_and(|r| r.starts_with(b"/")))
-    }
-
-    /// The cache's record for this archive and these wanted paths
-    /// (its name in `downloads`).
-    fn key(&self) -> Vec<u8> {
-        let mut spec = format!("download\0{}", hex(&self.sha256)).into_bytes();
-        let mut wanted: Vec<&str> = self.binaries.borrow().iter().map(|(p, _)| *p).collect();
-        wanted.extend(self.trees.borrow().iter().map(|(p, _)| *p));
-        wanted.sort();
-        for w in wanted {
-            spec.push(0);
-            spec.extend_from_slice(w.as_bytes());
-        }
-        hex(&sha256(&spec)).into_bytes()
-    }
-
-    /// What was unpacked before, from the cache (`None`: not there).
-    fn from_cache(&self) -> Option<Vec<Entry>> {
-        let record = self.cache.client.borrow_mut().read_file(&[b"downloads/", &self.key()[..]].concat()).ok()?;
-        let tree = record.strip_prefix(b"tree ")?.trim_ascii();
-        let manifest = self.cache.get_blob(b"trees", tree)?;
-        let binaries: Vec<&str> = self.binaries.borrow().iter().map(|(p, _)| *p).collect();
-        let mut entries = Vec::new();
-        for line in manifest.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
-            let f: Vec<&[u8]> = line.splitn(4, |&b| b == b'\t').collect();
-            match f[..] {
-                [b"d", path] => entries.push(Entry { path: path.to_vec(), kind: Kind::Dir }),
-                [b"l", target, path] => entries.push(Entry { path: path.to_vec(), kind: Kind::Link(target.to_vec()) }),
-                [b"f", mode, blob, path] => {
-                    let data = self.cache.get_blob(b"blobs", blob)?;
-                    let mode = u32::from_str_radix(core::str::from_utf8(mode).ok()?, 8).ok()?;
-                    let data = if binaries.iter().any(|b| b.as_bytes() == path) { aligned_copy(&data) } else { leak(data) };
-                    entries.push(Entry { path: path.to_vec(), kind: Kind::File(data, mode) });
-                }
-                _ => return None,
-            }
-        }
-        Some(entries)
-    }
-
-    /// Stores what was unpacked: blobs, a manifest, the record.
-    fn store(&self, entries: &[Entry]) -> Result<(), Errno> {
-        let mut lines: Vec<Vec<u8>> = Vec::new();
-        for e in entries {
-            lines.push(match &e.kind {
-                Kind::Dir => [&b"d\t"[..], &e.path].concat(),
-                Kind::Link(t) => [&b"l\t"[..], t, b"\t", &e.path].concat(),
-                Kind::File(data, mode) => {
-                    let blob = self.cache.put_blob(b"blobs", data)?;
-                    [format!("f\t{mode:o}\t{}\t", hex(&blob)).as_bytes(), &e.path].concat()
-                }
-            });
-        }
-        lines.sort();
-        let mut manifest = Vec::new();
-        for l in lines {
-            manifest.extend_from_slice(&l);
-            manifest.push(b'\n');
-        }
-        let tree = self.cache.put_blob(b"trees", &manifest)?;
-        self.cache.put(b"downloads", &self.key(), format!("tree {}\n", hex(&tree)).as_bytes())
-    }
-
-    /// Gives the programs their binaries and fills the trees.
-    fn deliver(&self, entries: &[Entry]) {
-        for (path, program) in self.binaries.borrow().iter() {
-            match entries.iter().find(|e| e.path == path.as_bytes()) {
-                Some(Entry { kind: Kind::File(data, _), .. }) => program.set_binary(data),
-                _ => panic!("download: {path} isn't a file in {}", self.url),
-            }
-        }
-        for (prefix, later) in self.trees.borrow().iter() {
-            let ram = Ram::new();
-            for e in entries {
-                let Some(rel) = e.path.strip_prefix(prefix.as_bytes()).and_then(|r| r.strip_prefix(b"/")) else { continue };
-                if rel.is_empty() {
-                    continue;
-                }
-                let at = leak_str(&[b"/", rel].concat());
-                match &e.kind {
-                    Kind::Dir => {
-                        ram.dir(at);
-                    }
-                    Kind::Link(t) => {
-                        ram.symlink(at, leak_str(t));
-                    }
-                    Kind::File(data, _) => {
-                        ram.file(at, data);
-                    }
-                }
-            }
-            later.fill(ram);
-        }
-    }
-
-    /// Checks what the fetcher wrote, stores it as a blob, unpacks it.
-    fn unpack_download(&self) -> Vec<Entry> {
-        let root = self.fetcher.root;
-        let node = root.lookup(b"out/archive").unwrap_or_else(|_| panic!("download: the fetcher wrote no /out/archive"));
-        let archive = root.contents(node).unwrap_or(b"");
-        let got = sha256(archive);
-        if got != self.sha256 {
-            panic!("download: {} has SHA-256 {}, not the pinned {}", self.url, hex(&got), hex(&self.sha256));
-        }
-        crate::klog!("download: {} ({} MB), SHA-256 matches", self.url, archive.len() >> 20);
-        if let Err(e) = self.cache.put(b"blobs", hex(&self.sha256).as_bytes(), archive) {
-            crate::klog!("download: storing the archive failed: errno {}", e.0);
-        }
-        let entries = untar(&gunzip_stream(archive), self);
-        let _ = root.unlink(b"out/archive"); // its memory goes back
-        entries
-    }
-
-    /// The archive from the cache's blobs (checked), unpacked.
-    fn unpack_cached_archive(&self) -> Option<Vec<Entry>> {
-        let archive = self.cache.get_blob(b"blobs", hex(&self.sha256).as_bytes())?;
-        crate::klog!("download: {} ({} MB) from the cache, unpacking", self.url, archive.len() >> 20);
-        Some(untar(&gunzip_stream(&archive), self))
-    }
-
-    /// Stores what was unpacked (a failure only costs time next boot),
-    /// gives it out.
-    fn finish(&self, entries: &[Entry]) {
-        if let Err(e) = self.store(entries) {
-            crate::klog!("download: storing in the cache failed: errno {}", e.0);
-        }
-        self.deliver(entries);
-        self.phase.set(Phase::Done);
-    }
-}
-
-/// An unpacked entry, path relative to the archive's top.
-struct Entry {
-    path: Vec<u8>,
-    kind: Kind,
-}
-
-enum Kind {
-    Dir,
-    Link(Vec<u8>),
-    /// Contents (page-aligned for binaries) and permission bits.
-    File(&'static [u8], u32),
-}
-
 pub(crate) fn leak(v: Vec<u8>) -> &'static [u8] {
     Box::leak(v.into_boxed_slice())
 }
 
 pub(crate) fn leak_str(b: &[u8]) -> &'static str {
     Box::leak(String::from_utf8_lossy(b).into_owned().into_boxed_str())
-}
-
-/// A copy of `data` in page-aligned memory that stays (a binary: the ELF
-/// loader maps its pages in place).
-fn aligned_copy(data: &[u8]) -> &'static [u8] {
-    let out = aligned(data.len());
-    out.copy_from_slice(data);
-    out
-}
-
-fn aligned(len: usize) -> &'static mut [u8] {
-    let addr = crate::mmu::alloc_contiguous(len.max(1)).expect("download: out of memory for a binary");
-    unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, len) }
-}
-
-/// gzip's deflate stream, decompressed in pieces handed to `sink`.
-struct Gunzip<'a> {
-    data: &'a [u8],
-}
-
-fn gunzip_stream(data: &[u8]) -> Gunzip<'_> {
-    Gunzip { data }
-}
-
-impl Gunzip<'_> {
-    /// Calls `f` with every piece of the decompressed data.
-    fn for_each(&self, mut f: impl FnMut(&[u8])) {
-        use miniz_oxide::inflate::stream::{InflateState, inflate};
-        use miniz_oxide::{DataFormat, MZFlush, MZStatus};
-        let d = self.data;
-        assert!(d.len() > 18 && d[0] == 0x1f && d[1] == 0x8b && d[2] == 8, "download: not a gzip file");
-        let flags = d[3];
-        let mut at = 10;
-        if flags & 4 != 0 {
-            at += 2 + u16::from_le_bytes([d[at], d[at + 1]]) as usize; // FEXTRA
-        }
-        for bit in [8, 16] {
-            if flags & bit != 0 {
-                at += d[at..].iter().position(|&b| b == 0).unwrap_or(0) + 1; // FNAME, FCOMMENT
-            }
-        }
-        if flags & 2 != 0 {
-            at += 2; // FHCRC
-        }
-        let mut state = InflateState::new_boxed(DataFormat::Raw);
-        let mut out = alloc::vec![0u8; 256 << 10];
-        loop {
-            let r = inflate(&mut state, &d[at..], &mut out, MZFlush::None);
-            at += r.bytes_consumed;
-            f(&out[..r.bytes_written]);
-            match r.status {
-                Ok(MZStatus::StreamEnd) => return,
-                Ok(_) if r.bytes_consumed == 0 && r.bytes_written == 0 => panic!("download: the gzip data ends early"),
-                Ok(_) => {}
-                Err(e) => panic!("download: bad gzip data ({e:?})"),
-            }
-        }
-    }
-}
-
-/// Where the data of the tar entry being read goes.
-enum Sink {
-    Skip,
-    Collect(Vec<u8>),
-    Aligned(&'static mut [u8], usize),
-}
-
-/// Unpacks the wanted entries of the tar stream in `gz`.
-fn untar(gz: &Gunzip, dl: &Download) -> Vec<Entry> {
-    let binaries: Vec<&'static str> = dl.binaries.borrow().iter().map(|(p, _)| *p).collect();
-    let mut entries = Vec::new();
-    let mut header = [0u8; 512];
-    let (mut hlen, mut remaining, mut pad) = (0usize, 0usize, 0usize);
-    let mut sink = Sink::Skip;
-    // The entry being read: its path, type, mode; names from GNU/pax headers.
-    let (mut cur_path, mut cur_type, mut cur_mode): (Vec<u8>, u8, u32) = (Vec::new(), 0, 0);
-    let (mut long_name, mut long_link): (Option<Vec<u8>>, Option<Vec<u8>>) = (None, None);
-    let mut done = false;
-    let mut files = 0;
-    gz.for_each(|mut data| {
-        while !data.is_empty() && !done {
-            if remaining > 0 {
-                let n = remaining.min(data.len());
-                match &mut sink {
-                    Sink::Skip => {}
-                    Sink::Collect(v) => v.extend_from_slice(&data[..n]),
-                    Sink::Aligned(buf, at) => {
-                        buf[*at..*at + n].copy_from_slice(&data[..n]);
-                        *at += n;
-                    }
-                }
-                data = &data[n..];
-                remaining -= n;
-                if remaining == 0 {
-                    finish(&mut sink, &mut entries, &mut cur_path, cur_type, cur_mode, &mut long_name, &mut long_link, &mut files);
-                }
-            } else if pad > 0 {
-                let n = pad.min(data.len());
-                data = &data[n..];
-                pad -= n;
-            } else {
-                let n = (512 - hlen).min(data.len());
-                header[hlen..hlen + n].copy_from_slice(&data[..n]);
-                hlen += n;
-                data = &data[n..];
-                if hlen < 512 {
-                    continue;
-                }
-                hlen = 0;
-                if header.iter().all(|&b| b == 0) {
-                    done = true; // end of archive
-                    break;
-                }
-                let size = tar_number(&header[124..136]);
-                cur_type = header[156];
-                cur_mode = tar_number(&header[100..108]) as u32 & 0o7777;
-                let field = |from: usize, len: usize| {
-                    let f = &header[from..from + len];
-                    f[..f.iter().position(|&b| b == 0).unwrap_or(len)].to_vec()
-                };
-                cur_path = match long_name.take() {
-                    Some(p) => p,
-                    None if &header[257..263] == b"ustar\0" && header[345] != 0 => [field(345, 155), b"/".to_vec(), field(0, 100)].concat(),
-                    None => field(0, 100),
-                };
-                if long_link.is_none() {
-                    long_link = Some(field(157, 100));
-                }
-                let mut p = &cur_path[..];
-                while let Some(rest) = p.strip_prefix(b"./") {
-                    p = rest;
-                }
-                cur_path = p.strip_suffix(b"/").unwrap_or(p).to_vec();
-                let is_meta = matches!(cur_type, b'L' | b'K' | b'x' | b'g');
-                sink = if is_meta {
-                    Sink::Collect(Vec::new())
-                } else if matches!(cur_type, b'0' | 0 | b'7') && dl.wanted(&cur_path) {
-                    if binaries.iter().any(|b| b.as_bytes() == cur_path) { Sink::Aligned(aligned(size), 0) } else { Sink::Collect(Vec::with_capacity(size)) }
-                } else {
-                    Sink::Skip
-                };
-                remaining = size;
-                pad = (512 - size % 512) % 512;
-                if size == 0 {
-                    finish(&mut sink, &mut entries, &mut cur_path, cur_type, cur_mode, &mut long_name, &mut long_link, &mut files);
-                }
-            }
-        }
-    });
-    let _ = files;
-    // Directories and links (no data) were recorded as they came; files too.
-    entries.retain(|e: &Entry| dl.wanted(&e.path));
-    crate::klog!("download: unpacked {} entries", entries.len());
-    entries
-}
-
-/// The current tar entry is complete: record it (or the name a GNU/pax
-/// header gave for the next one).
-#[allow(clippy::too_many_arguments)]
-fn finish(sink: &mut Sink, entries: &mut Vec<Entry>, path: &mut Vec<u8>, typ: u8, mode: u32, long_name: &mut Option<Vec<u8>>, long_link: &mut Option<Vec<u8>>, files: &mut usize) {
-    let data = core::mem::replace(sink, Sink::Skip);
-    let link = long_link.take().unwrap_or_default();
-    match typ {
-        b'L' | b'K' => {
-            if let Sink::Collect(v) = data {
-                let name = v[..v.iter().position(|&b| b == 0).unwrap_or(v.len())].to_vec();
-                if typ == b'L' { *long_name = Some(name) } else { *long_link = Some(name) }
-            }
-        }
-        b'x' => {
-            if let Sink::Collect(v) = data {
-                for (k, val) in pax_records(&v) {
-                    match k {
-                        b"path" => *long_name = Some(val.to_vec()),
-                        b"linkpath" => *long_link = Some(val.to_vec()),
-                        _ => {}
-                    }
-                }
-            }
-        }
-        b'5' => entries.push(Entry { path: core::mem::take(path), kind: Kind::Dir }),
-        b'2' => entries.push(Entry { path: core::mem::take(path), kind: Kind::Link(link) }),
-        b'0' | 0 | b'7' => match data {
-            Sink::Collect(v) => {
-                *files += 1;
-                entries.push(Entry { path: core::mem::take(path), kind: Kind::File(leak(v), mode) });
-            }
-            Sink::Aligned(buf, _) => {
-                *files += 1;
-                entries.push(Entry { path: core::mem::take(path), kind: Kind::File(buf, mode) });
-            }
-            Sink::Skip => {}
-        },
-        _ => {} // hard links, devices, global pax headers: skipped
-    }
-}
-
-use crate::sys::fs::read_only::{pax_records, tar_number};
-
-impl Subsystem for Download {
-    fn keeps_alive(&self) -> bool {
-        // The names of the fetcher's hosts come from the network (DNS).
-        self.phase.get() == Phase::Fetch && self.fetcher.waits_for_net()
-    }
-
-    fn idle(&self) -> bool {
-        match self.phase.get() {
-            Phase::Lookup => {
-                if let Some(entries) = self.from_cache() {
-                    crate::klog!("download: {} from the cache", self.url);
-                    self.deliver(&entries);
-                    self.phase.set(Phase::Done);
-                    return true;
-                }
-                if let Some(entries) = self.unpack_cached_archive() {
-                    self.finish(&entries);
-                    return true;
-                }
-                assert!(self.fetcher.is_set(), "download: {} isn't in the cache and has no fetcher", self.url);
-                crate::klog!("download: fetching {}", self.url);
-                self.fetcher.want(self.url, "/out/archive".into());
-                self.phase.set(Phase::Fetch);
-                self.idle()
-            }
-            Phase::Fetch => match self.fetcher.poll(self.url) {
-                FetchState::Waiting => false,
-                FetchState::Started => true,
-                FetchState::Finished => {
-                    let entries = self.unpack_download();
-                    self.finish(&entries);
-                    true
-                }
-            },
-            Phase::Done => false,
-        }
-    }
 }
 
 /// A file system filled later: a `Ram` swapped in once unpacked; read-only.

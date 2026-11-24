@@ -13,7 +13,7 @@ mod dist;
 
 use core::cell::Cell;
 
-use purebin::sys::fs::{FileSystem, Ram};
+use purebin::sys::fs::Ram;
 use purebin::{Kernel, Program, StartSignal, Subsystem, println, sys};
 
 purebin::entry!(setup);
@@ -28,7 +28,7 @@ fn setup(k: &mut Kernel) {
     // Node and npm from nodejs.org (the first time; then from the cache).
     let cache = sys::cache::open(purebin::host_cache!());
     let net = sys::net::Net::new();
-    let node = dist::Node::download(k, cache, net);
+    let node = dist::Node::download(sys::download::Downloads::new(k, cache, net, purebin::host_entropy!()));
     let s = scenario::setup(k, app, cache, &node, net);
 
     // Clients in the server's network: GET / once per run (the editor runs

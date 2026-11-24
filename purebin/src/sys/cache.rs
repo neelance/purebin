@@ -21,8 +21,11 @@
 //! - `actions/<sha256 of identity and action name>/<sha256>`: one record
 //!   per stored run: its output tree and its read set ([`Reads`]: paths,
 //!   kinds, sizes, content hashes, misses);
-//! - `downloads/<sha256 of archive hash and wanted paths>`: what a
-//!   [download](crate::sys::download) unpacked (`tree <sha256>`).
+//! - `downloads/<sha256 of archive hash and wanted paths>`: what an
+//!   [archive](crate::sys::download::Archive) unpacked (`tree <sha256>`);
+//!   `downloads/<sha256 of "file", the hash's kind and value>`: a
+//!   [downloaded](crate::sys::download) file pinned by a hash other than
+//!   SHA-256 (`blob <sha256>`; a SHA-256 file is the blob itself).
 //!
 //! Blobs and trees are checked when read: one whose content doesn't hash
 //! to its name counts as missing. `blobs`, `trees` and `downloads` don't

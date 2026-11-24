@@ -185,9 +185,10 @@ Reference paths are relative to the upstream repositories:
 - **Signals for OpenSSL's CPU probing**: the fetcher gets
   `OPENSSL_armcap` (the features `AT_HWCAP` promises) because OpenSSL
   would try instructions and catch `SIGILL`.
-- **A failing fetcher stops the kernel** (`download::Fetcher::poll`):
-  fine for a test, harsh for a dev server whose lockfile gained a package
-  while the network is down; it could log and let the program fail.
+- **Retrying downloads**: a file the fetcher didn't get is logged and
+  given up for that request (npm then fails on its own); the next request
+  (a changed lockfile) tries again. A dev server could retry on its own
+  once the network is back.
 - **`FileSystem::contents` lends `&'static` bytes** that `Ram` frees on
   unlink or truncate: `sys::npm` hashed freed memory once (it copies now).
   A borrow tied to the file system, or bytes kept alive by an `Rc`.

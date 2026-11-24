@@ -9,7 +9,7 @@ resulting `node_modules` tree is compared with Linux's, file by file.
   (which has a `bin`, so npm makes `node_modules/.bin/semver` a symbolic
   link).
 - The cache: made by the kernel from the lockfile (`sys::npm`, through
-  `dist::npm_packages`): each package `package-lock.json` pins comes from
+  `node.npm_packages` in `dist.rs`): each package `package-lock.json` pins comes from
   the host cache, or is downloaded from registry.npmjs.org by a
   restricted fetcher (curl, `tools/curl`) and checked against its
   `integrity` (SHA-512). The kernel lays them out as npm's `_cacache`

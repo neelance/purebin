@@ -23,9 +23,10 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
   `fs/reads.rs`: read tracking, `files.track(fs)`; `fs/output.rs`: trees
   published as snapshots), `rerun` (restart a program when its reads changed),
   `cache` (an action cache on the host: outputs reused when reads match),
-  `download` (a pinned `.tar.gz` fetched by a restricted program, verified
-  and unpacked by the kernel, cached), `npm` (npm's cache made from a
-  lockfile: packages fetched the same way, checked by integrity),
+  `download` (`Downloads`: files pinned by hash, fetched by one restricted
+  curl program in parallel runs, checked by the kernel, cached;
+  `download/archive.rs`: a `.tar.gz` unpacked), `npm` (npm's cache made
+  from a lockfile: a download per package, checked by integrity),
   `poll` eventfd/epoll; `net` TCP sockets between programs (a `Net`
   namespace, `Sockets` per program; `net/host.rs`: ports forwarded from
   the host, virtio-net + smoltcp, declared with `host_port!`); `dashboard`
@@ -45,7 +46,8 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
 - `xtask/` — host tool.
 - `tools/curl/` — the fetcher: a static curl (stunnel/static-curl), downloaded by
   `fetch.sh` (pinned by SHA-256; xtask runs it when missing, it isn't in git);
-  `sys::download` and `sys::npm` run it restricted (`--config /in/list`).
+  `sys::download::Downloads` runs it restricted (`--config /in/list`), linked
+  into kernels that download.
 
 ## Commands
 

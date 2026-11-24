@@ -384,8 +384,17 @@ fn setup(k: &mut Kernel) {
   every npm start: `StartSignal::ready` lets a signal hold a program at
   every start, not just the first (the cache rule uses it too: it alone
   decides whether npm runs), so when the dev server's lockfile gains a
-  package, npm waits while it is fetched. `files/cache.tar` is gone; the
-  fetcher-running steps are shared with `sys::download` (`Fetcher`).
+  package, npm waits while it is fetched. `files/cache.tar` is gone.
+- Downloads as one reusable subsystem: `sys::download::Downloads::new(k,
+  cache, net, host_entropy!())` owns the fetcher (curl, its syscall table, from the
+  library) and the hosts it may reach (`downloads.allow(outbound!(..))`).
+  Its unit is a pinned file, `downloads.file(url, Hash::Sha256 | Sha512)`:
+  looked up in the cache by hash, else fetched, checked, stored. The
+  archive (`downloads.archive(url, sha256)`) and npm's cache
+  (`NpmCache::new(downloads, ..)`) are layers on it, and every missing
+  file goes into one parallel curl run (Node and the packages together).
+  A file that can't be had is logged and given to its layer as missing
+  instead of stopping the kernel; the harness-side `fetcher()` is gone.
 - Second comparison with Starnix and gVisor, for simplicity (details and
   what's left in `IDEAS.md`). Built: a descriptor layer (`sys::fd::Open`)
   that owns the access mode, offset, `O_APPEND`, `O_NONBLOCK` and
