@@ -84,7 +84,7 @@ impl Ctx<'_> {
         let args = [self.frame.x[0], self.frame.x[1], self.frame.x[2], self.frame.x[3], self.frame.x[4], self.frame.x[5]];
         klog!("{}UNSUPPORTED: {} at pc {}, lr(x30) {}", kernel::Label, describe(self.nr, &args).as_str(), Addr(self.frame.pc - 4), Addr(self.frame.x[30]));
         klog!("  {what}; returning -{} ({}). Write a custom handler if the program needs this.", err.0, errno_name(err));
-        if let Some(n) = kernel::current_program().state().unsupported.get_mut(self.nr) {
+        if let Some(n) = kernel::current_program().template().state().unsupported.get_mut(self.nr) {
             *n += 1;
         }
         err
@@ -191,11 +191,11 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
     let nr = frame.x[8] as usize;
     let args = [frame.x[0], frame.x[1], frame.x[2], frame.x[3], frame.x[4], frame.x[5]];
     let pc = frame.pc - 4; // ELR points after the SVC
-    // The program's state is borrowed briefly, never across the handler
+    // The template's state is borrowed briefly, never across the handler
     // (which may use it too).
-    let program = kernel::current_program();
+    let template = kernel::current_program().template();
     let (handler, permissive) = {
-        let mut k = program.state();
+        let mut k = template.state();
         let handler = k.syscalls.get(nr).copied().flatten();
         if handler.is_some() {
             k.calls[nr] += 1;
@@ -218,7 +218,7 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
         && handler.is_some()
         && !crate::thread::current_blocked()
     {
-        let mut k = program.state();
+        let mut k = template.state();
         k.failed[nr] += 1;
         k.failed_errnos[nr] |= 1 << e.0.min(63);
     }
@@ -271,8 +271,8 @@ pub(crate) fn display_name(name: &str) -> Line {
 /// Prints which syscalls the program made, how often, and which handler (and
 /// so which shortcut) answered them. Called once when the kernel exits.
 pub(crate) fn print_summary() {
-    for program in kernel::programs() {
-        print_program_summary(program);
+    for template in kernel::templates() {
+        print_template_summary(template);
     }
     if kernel::programs().next().is_some() {
         use core::sync::atomic::Ordering::Relaxed;
@@ -286,12 +286,12 @@ pub(crate) fn print_summary() {
     }
 }
 
-/// The summary lines for one program.
-fn print_program_summary(program: &'static crate::Program) {
-    let program_name = program.name();
+/// The summary lines for one template (all its programs' calls).
+fn print_template_summary(template: &'static crate::Template) {
+    let program_name = template.name();
     // A report, maybe after a panic that left the state borrowed: skip
     // rather than panic again.
-    let Some(k) = program.try_state() else {
+    let Some(k) = template.try_state() else {
         klog!("syscall summary of {program_name}: not available (the program's state is in use)");
         return;
     };

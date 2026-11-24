@@ -173,7 +173,8 @@ purebin::handler! {
 - `k.program(...)` returns the program's handle `p` (a `&'static
   Program`): its syscall table, environment
   (`p.env`), stack size (`p.stack_size`) and `p.permissive()` belong to
-  it. A kernel can run several (see "Several programs").
+  it (precisely: to its `Template`, which the program is a process of;
+  see `docs/PROCESSES.md`). A kernel can run several (see "Several programs").
 - `nr::*` has every AArch64 syscall number.
 - One line per syscall, `nr::` implied. `p.syscall(nr::READ, fds.read())`
   is the same as a `READ => fds.read()` line (stop reports suggest that

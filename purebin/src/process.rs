@@ -65,6 +65,11 @@ pub struct ProcessInfo {
     pub host_clock: bool,
 }
 
+impl ProcessInfo {
+    /// Before a program is loaded.
+    pub(crate) const EMPTY: ProcessInfo = ProcessInfo { load_bias: 0, entry: 0, image_end: 0, stack_bottom: 0, brk_end: 0, brk: 0, mmap_next: 0, host_clock: false };
+}
+
 fn u16_at(b: &[u8], off: usize) -> u16 {
     u16::from_le_bytes(b[off..off + 2].try_into().unwrap())
 }
@@ -192,9 +197,10 @@ pub(crate) fn start_all() -> ! {
     let mut first = None;
     for p in crate::kernel::programs() {
         let (index, pid, held) = {
+            let has_binary = p.template().state().elf.is_some();
             let mut s = p.state();
             s.space = mmu::new_space();
-            if s.elf.is_none() && !s.held {
+            if !has_binary && !s.held {
                 // No binary yet (Kernel::program_later), and nothing else
                 // to wait for: starts when it gets one. (A program that
                 // waits for a signal asks for its start then.)
@@ -231,9 +237,10 @@ pub(crate) fn start_all() -> ! {
 /// provide that file (`sys::fs::Files` does), and the kernel loads it too
 /// and starts there, as Linux does.
 pub(crate) fn load_program(p: &'static crate::Program) -> TrapFrame {
-    let (elf, argv, envp, stack_size) = {
-        let st = p.state();
-        (st.elf.expect("program without an ELF"), st.argv, st.envp, st.stack_size)
+    let argv = p.state().argv;
+    let (elf, envp, stack_size) = {
+        let t = p.template().state();
+        (t.elf.expect("program without an ELF"), t.envp, t.stack_size)
     };
     let bias = match elf.get(16..18).map(|b| u16::from_le_bytes([b[0], b[1]])) {
         Some(2) => 0,        // ET_EXEC

@@ -15,7 +15,8 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
 - `purebin/` — the `no_std` library: boot, mmu (page tables), trap (vectors,
   fault reports), process (ELF loader, dynamic loader, initial stack, code modules for reports), syscall (dispatch,
   stop reports, trace, exit summary), args (typed arguments, `handler!`),
-  heap (kernel `alloc`), kernel (`Kernel`, `Program` with its syscall table,
+  heap (kernel `alloc`), kernel (`Kernel`, `Template`: binary, syscall table, summary counters;
+  `Program`: a process of a template,
   the `Subsystem` hooks), thread (threads on the one CPU: switching,
   block/wake, deadlock report), sys/ (ready-made handlers: plain ones, and
   subsystems with bound handlers: `fd` descriptors (`Open`: flags, offset,
@@ -135,7 +136,8 @@ root builds just `xtask`.
   test) builds kernels that save them on every trap instead: if a crash
   goes away with it, suspect a clobbered register. Thread switches
   save/restore them (`simd::save_program`/`load_program`).
-- A program's state (`Program::state()`, `ctx.process()`) is a guard
+- A program's or template's state (`Program::state()`,
+  `Template::state()`, `ctx.process()`) is a guard
   that panics if taken twice at once (two `&mut` would be undefined
   behavior): keep it in a short scope, never across calls back into the
   kernel or a handler. Reports use `try_state()` and skip instead.

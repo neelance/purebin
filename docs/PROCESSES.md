@@ -1,6 +1,6 @@
 # Processes: spawn and exec decided by the harness (design)
 
-Status: design, nothing implemented. Replaces step 8 of `SUBSYSTEMS.md`
+Status: design; step 1 of the migration is done (`Template` and `Program`). Replaces step 8 of `SUBSYSTEMS.md`
 ("`fork`/`exec` with registered executables"). First target: real `git`,
 which starts helper programs (`git-remote-https`, `git index-pack`);
 later npm's install scripts (`sh -c ...`) and build tools that run
@@ -159,8 +159,13 @@ binary). Which one git needs is to be measured before building.
 
 ## Migration
 
-1. Split `Program` into template and process, with no behavior change:
-   every program in `setup` is a template plus one process.
+1. Done: `Program` split into `Template` (binary, environment, name,
+   syscall table, the summary's counters) and `Program`, a process of a
+   template (argv, pid, address space, exit status, held starts), with
+   no behavior change: `k.program(...)` makes a template plus one
+   process, and its settings go to the template. The name `Program`
+   stays for processes; hooks (`program_started`/`program_exited`) get
+   them.
 2. Processes at run time from kernel code; `sys::map` uses them instead
    of its pool.
 3. `clone(CLONE_VM | CLONE_VFORK)` and `execve` with the exec handler
