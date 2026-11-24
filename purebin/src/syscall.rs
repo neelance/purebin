@@ -193,14 +193,15 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
     let pc = frame.pc - 4; // ELR points after the SVC
     // The template's state is borrowed briefly, never across the handler
     // (which may use it too).
-    let template = kernel::current_program().template();
-    let (handler, permissive) = {
+    let program = kernel::current_program();
+    let template = program.template();
+    let handler = program.state().syscalls.get(nr).copied().flatten();
+    let permissive = {
         let mut k = template.state();
-        let handler = k.syscalls.get(nr).copied().flatten();
         if handler.is_some() {
             k.calls[nr] += 1;
         }
-        (handler, k.permissive)
+        k.permissive
     };
 
     let call = if TRACE || handler.is_none() { Some(describe(nr, &args)) } else { None };
@@ -296,7 +297,7 @@ fn print_template_summary(template: &'static crate::Template) {
         return;
     };
     let total: u32 = k.calls.iter().sum();
-    if total == 0 && k.syscalls.iter().all(|s| s.is_none()) {
+    if total == 0 && k.handlers.iter().all(|s| s.is_none()) {
         return; // no program ran
     }
     let kinds = k.calls.iter().filter(|&&n| n > 0).count();
@@ -308,13 +309,13 @@ fn print_template_summary(template: &'static crate::Template) {
         klog!("syscall summary: {total} calls of {kinds} kinds, {failed} failed, {unsupported} UNSUPPORTED");
     }
     for nr in 0..=nr::MAX {
-        let (Some(reg), calls) = (k.syscalls[nr], k.calls[nr]) else { continue };
+        let (Some(handler_name), calls) = (k.handlers[nr], k.calls[nr]) else { continue };
         if calls == 0 {
             continue;
         }
         let name = nr::name(nr).unwrap_or("?");
         let mut handler = Line::new();
-        let shown = display_name(reg.name);
+        let shown = display_name(handler_name);
         let _ = write!(handler, "{}", shown.as_str());
         if let Some(note) = crate::sys::note_for(nr, shown.as_str()) {
             let _ = write!(handler, " ({note})");
@@ -339,7 +340,7 @@ fn print_template_summary(template: &'static crate::Template) {
     }
     let mut unused = Line::new();
     for nr in 0..=nr::MAX {
-        if k.syscalls[nr].is_some() && k.calls[nr] == 0 {
+        if k.handlers[nr].is_some() && k.calls[nr] == 0 {
             let _ = write!(unused, " {}", nr::name(nr).unwrap_or("?"));
         }
     }

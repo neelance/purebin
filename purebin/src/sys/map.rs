@@ -54,7 +54,7 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
 use crate::hash::sha256;
-use crate::kernel::{Kernel, Program, StartSignal, Subsystem};
+use crate::kernel::{Kernel, Program, StartSignal, Subsystem, Template};
 use crate::sys::cache::Cache;
 use crate::sys::download::{leak, leak_str};
 use crate::sys::fd::{Fds, OpenFile, S_IFDIR, S_IFLNK, Stat};
@@ -205,16 +205,23 @@ impl FileSystem for View {
 }
 
 
-/// One program that runs the tool.
+/// The tool: its template, how many runs at once, and the harness's
+/// setup for each run's process.
+struct Tool {
+    template: &'static Template,
+    max: usize,
+    setup: Box<dyn Fn(&'static Program, &'static Fds, &'static Files)>,
+}
+
+/// A process running the tool for one run.
 struct Worker {
     program: &'static Program,
-    /// Its reads of the input in the current run.
+    /// Its reads of the input.
     reads: &'static Reads,
-    /// Its `/out`, and the tree behind it in the current run.
-    out: &'static View,
-    out_ram: Cell<&'static Ram>,
+    /// The tree behind its `/out`.
+    out: &'static Ram,
     /// The run it does (its id).
-    run: Cell<Option<u64>>,
+    run: u64,
 }
 
 enum State {
@@ -253,6 +260,7 @@ pub struct Map {
     /// For checking a run's recorded reads against the input.
     check: &'static Reads,
     mapping: Box<dyn Fn(&dyn FileSystem, &mut Runs)>,
+    tool: RefCell<Option<Tool>>,
     workers: RefCell<Vec<Worker>>,
     runs: RefCell<Vec<Run>>,
     next_id: Cell<u64>,
@@ -279,6 +287,7 @@ impl Map {
             input,
             check: Reads::new(input, b""),
             mapping: Box::new(mapping),
+            tool: RefCell::new(None),
             workers: RefCell::default(),
             runs: RefCell::default(),
             next_id: Cell::new(0),
@@ -294,24 +303,15 @@ impl Map {
         map
     }
 
-    /// The tool: `elf`, run by `workers` programs (named `<name>#<n>`), each
-    /// with its own descriptors and files (the input at `/`, its output at
-    /// `/out`); `setup` gives each its syscall table (and environment).
-    pub fn tool(&'static self, k: &mut Kernel, elf: &'static [u8], workers: usize, setup: impl Fn(&'static Program, &'static Fds, &'static Files)) -> &'static Map {
-        assert!(workers > 0 && self.workers.borrow().is_empty(), "map: one tool, at least one worker");
-        for i in 0..workers {
-            let p = k.program(elf, leak_strs(&[self.name.into()]));
-            p.named(leak_str(format!("{}#{}", self.name, i + 1).as_bytes()));
-            p.start_after(&Never);
-            let fds = Fds::new();
-            let files = Files::new(fds, self.input);
-            let out_ram = Ram::new();
-            let out = View::new(out_ram, true);
-            files.mount("/out", out);
-            let reads = files.track(self.input);
-            setup(p, fds, files);
-            self.workers.borrow_mut().push(Worker { program: p, reads, out, out_ram: Cell::new(out_ram), run: Cell::new(None) });
-        }
+    /// The tool: `elf` (a template named after the step), up to `workers`
+    /// runs at once. Each run is a process of its own, made when it starts
+    /// and released when it's done, with its own descriptors and files
+    /// (the input at `/`, its output at `/out`); `setup` gives each its
+    /// syscall table.
+    pub fn tool(&'static self, k: &mut Kernel, elf: &'static [u8], workers: usize, setup: impl Fn(&'static Program, &'static Fds, &'static Files) + 'static) -> &'static Map {
+        assert!(workers > 0 && self.tool.borrow().is_none(), "map: one tool, at least one worker");
+        let template = k.template(self.name, elf);
+        *self.tool.borrow_mut() = Some(Tool { template, max: workers, setup: Box::new(setup) });
         self
     }
 
@@ -346,12 +346,11 @@ impl Map {
 
     /// A worker's run ended with `status`: store or report it.
     fn finish(&self, w: &Worker, status: u32) {
-        let id = w.run.take().expect("map: a worker without a run");
         let mut runs = self.runs.borrow_mut();
-        let Some(i) = runs.iter().position(|r| r.id == id) else { return };
+        let Some(i) = runs.iter().position(|r| r.id == w.run) else { return };
         let reads = w.reads.export();
         if status == 0 {
-            let tree = w.out_ram.get();
+            let tree = w.out;
             if let Err(e) = self.cache.store_record(&runs[i].dir, tree, core::slice::from_ref(&reads)) {
                 crate::klog!("map {}: storing `{}` in the cache failed: errno {}", self.name, runs[i].label(), e.0);
             }
@@ -417,19 +416,25 @@ impl Map {
                 acted = true;
                 continue;
             }
-            let workers = self.workers.borrow();
-            assert!(!workers.is_empty(), "map {}: no tool (Map::tool)", self.name);
-            let Some(w) = workers.iter().find(|w| w.run.get().is_none()) else { continue };
+            let tool = self.tool.borrow();
+            let tool = tool.as_ref().unwrap_or_else(|| panic!("map {}: no tool (Map::tool)", self.name));
+            if self.workers.borrow().len() >= tool.max {
+                continue;
+            }
             crate::klog!("map {}: running `{}`", self.name, r.label());
             let out = Ram::new();
-            w.out_ram.set(out);
-            w.out.fs.set(out);
-            w.reads.clear();
-            w.run.set(Some(r.id));
-            w.program.set_argv(r.argv);
+            let mut reads = None;
+            let program = tool.template.spawn(r.argv, |p| {
+                let fds = Fds::new();
+                let files = Files::new(fds, self.input);
+                files.mount("/out", View::new(out, true));
+                reads = Some(files.track(self.input));
+                (tool.setup)(p, fds, files);
+            });
+            let reads = reads.expect("map: spawn ran the setup");
+            self.workers.borrow_mut().push(Worker { program, reads, out, run: r.id });
             r.state = State::Running;
             self.ran.set(self.ran.get() + 1);
-            if w.program.is_waiting() { w.program.start() } else { w.program.restart() }
             acted = true;
         }
         acted
@@ -517,13 +522,6 @@ fn leak_strs(argv: &[String]) -> &'static [&'static str] {
     Box::leak(v.into_boxed_slice())
 }
 
-/// Holds a worker until a run starts it.
-struct Never;
-
-impl StartSignal for Never {
-    fn add_waiting(&self, _program: &'static Program) {}
-}
-
 impl StartSignal for Map {
     fn add_waiting(&self, program: &'static Program) {
         self.waiting.borrow_mut().push(program);
@@ -538,13 +536,16 @@ impl StartSignal for Map {
 impl Subsystem for Map {
     fn idle(&self) -> bool {
         let mut acted = false;
-        for w in self.workers.borrow().iter() {
-            if w.run.get().is_some()
-                && let Some(status) = w.program.exit_status()
-            {
-                self.finish(w, status);
-                acted = true;
-            }
+        let done: Vec<Worker> = {
+            let mut workers = self.workers.borrow_mut();
+            let (done, going) = core::mem::take(&mut *workers).into_iter().partition(|w| w.program.exit_status().is_some());
+            *workers = going;
+            done
+        };
+        for w in done {
+            self.finish(&w, w.program.exit_status().unwrap_or(0));
+            w.program.release();
+            acted = true;
         }
         let now = fingerprint(self.input);
         if self.seen.get() != Some(now) {

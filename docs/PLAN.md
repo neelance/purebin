@@ -409,8 +409,8 @@ fn setup(k: &mut Kernel) {
   made (the action cache's records, now shared code), so an input change
   reruns only the runs that read what changed. Outputs are merged into
   the input (conflicts publish nothing) and published as a snapshot.
-  Runs go to a pool of worker programs (`Program::set_argv` per run),
-  interleaved on the one CPU.
+  Each run is a process of its own (`Template::spawn`, released when
+  done), at most `workers` at once, interleaved on the one CPU.
   `programs/codegen` edits its input step by step: hits, a conflict, a
   failing run, a removed run.
 - Git checkouts (`sys::git`): gitoxide's static `gix` (a pinned release,

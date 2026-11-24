@@ -16,6 +16,10 @@ pub struct Kernel {
     pub(crate) programs: Table<&'static Program>,
     /// Subsystem instances that asked to be called outside syscalls.
     pub(crate) subsystems: Table<&'static dyn Subsystem>,
+    /// How many programs `setup` made (the last one's status is the kernel's).
+    setup_programs: usize,
+    /// Released processes, for reuse by the next [`Template::spawn`].
+    free: Table<&'static Program>,
 }
 
 /// A list that grows while `setup` adds to it and is frozen after (see
@@ -36,6 +40,11 @@ impl<T: Copy> Table<T> {
     /// Adds `v`; its index.
     fn push(&mut self, v: T, what: &str) -> usize {
         assert!(!self.frozen, "{what} are added in setup, not after the kernel started");
+        self.grow(v)
+    }
+
+    /// Adds `v` also after setup (processes made at run time); its index.
+    fn grow(&mut self, v: T) -> usize {
         if self.len == self.cap {
             let size = core::mem::size_of::<T>();
             let cap = (self.cap * 2).max(crate::mmu::PAGE_SIZE / size);
@@ -52,6 +61,11 @@ impl<T: Copy> Table<T> {
         unsafe { self.ptr.add(self.len).write(v) };
         self.len += 1;
         self.len - 1
+    }
+
+    /// Empties it (its memory is kept for reuse).
+    fn clear(&mut self) {
+        self.len = 0;
     }
 
     pub(crate) fn get(&self, i: usize) -> Option<T> {
@@ -74,12 +88,13 @@ pub(crate) fn freeze() {
     let k = get();
     k.templates.frozen = true;
     k.programs.frozen = true;
+    k.setup_programs = k.programs.len;
     k.subsystems.frozen = true;
 }
 
 impl Kernel {
     const fn new() -> Self {
-        Kernel { templates: Table::new(), programs: Table::new(), subsystems: Table::new() }
+        Kernel { templates: Table::new(), programs: Table::new(), subsystems: Table::new(), setup_programs: 0, free: Table::new() }
     }
 
     /// Adds a program: an AArch64 Linux ELF (static or dynamically linked)
@@ -97,7 +112,7 @@ impl Kernel {
     /// program go to its template.
     pub fn program(&mut self, elf: &'static [u8], argv: &'static [&'static str]) -> &'static Program {
         let p = self.program_later(argv);
-        p.template.state().elf = Some(elf);
+        p.template().state().elf = Some(elf);
         p
     }
 
@@ -107,7 +122,7 @@ impl Kernel {
     /// something starts it earlier (that start is remembered).
     pub fn program_later(&mut self, argv: &'static [&'static str]) -> &'static Program {
         let index = self.programs.len;
-        let template = self.template(argv.first().map_or("?", |a0| a0.rsplit('/').next().unwrap_or(a0)));
+        let template = self.new_template(argv.first().map_or("?", |a0| a0.rsplit('/').next().unwrap_or(a0)));
         let p: &'static Program = if index == 0 {
             &FIRST_PROGRAM
         } else {
@@ -115,15 +130,9 @@ impl Kernel {
             // heap stays out of kernels that don't use it.
             // SAFETY: fresh memory of the right size, never freed; every
             // field is written before use.
-            unsafe {
-                let p = alloc_frames::<Program>("a program");
-                ProgramState::init(addr_of_mut!((*p).state.value) as *mut ProgramState);
-                addr_of_mut!((*p).state.in_use).write(Cell::new(false));
-                addr_of_mut!((*p).template).write(template);
-                &*p
-            }
+            unsafe { Program::alloc(template) }
         };
-        debug_assert!(core::ptr::eq(p.template, template));
+        debug_assert!(core::ptr::eq(p.template(), template));
         let pid = if index == 0 { crate::sys::process::PID } else { crate::thread::new_tid() };
         let mut s = p.state();
         s.argv = argv;
@@ -134,9 +143,17 @@ impl Kernel {
         p
     }
 
-    /// A new template named `name`: its binary, environment and syscall
-    /// table are set on the program made from it.
-    fn template(&mut self, name: &'static str) -> &'static Template {
+    /// A template for processes that kernel code makes at run time
+    /// ([`Template::spawn`], e.g. [`sys::map`](crate::sys::map)'s runs):
+    /// `elf`, named `name` in reports and the summary.
+    pub fn template(&mut self, name: &'static str, elf: &'static [u8]) -> &'static Template {
+        let t = self.new_template(name);
+        t.state().elf = Some(elf);
+        t
+    }
+
+    /// A new template named `name`.
+    fn new_template(&mut self, name: &'static str) -> &'static Template {
         let index = self.templates.len;
         let t: &'static Template = if index == 0 {
             &FIRST_TEMPLATE
@@ -192,9 +209,11 @@ impl<T> Guarded<T> {
     }
 }
 
-/// What processes are made from: a binary, an environment, a name and a
-/// syscall table, with the counters behind the syscall summary (which is
-/// per template). Made in `setup` (today by [`Kernel::program`], one per
+/// What processes are made from: a binary, an environment and a name,
+/// with the counters behind the syscall summary (which is per template).
+/// Each process has its own syscall table (its handlers are bound to its
+/// own subsystem instances, e.g. its `Fds`); the template records which
+/// handler answered each syscall, for the summary. Made in `setup` (today by [`Kernel::program`], one per
 /// program) and fixed after, except that a downloaded binary may arrive
 /// later ([`Program::set_binary`]). See `docs/PROCESSES.md`.
 pub struct Template {
@@ -207,7 +226,7 @@ pub struct Template {
 /// (`&'static Program`, methods take `&self`). Restarting it replaces its
 /// image (same pid, same template).
 pub struct Program {
-    template: &'static Template,
+    template: Cell<&'static Template>,
     state: Guarded<ProgramState>,
 }
 
@@ -262,7 +281,8 @@ pub(crate) struct TemplateState {
     /// argv[0]'s file name of its first program, or set by [`Program::named`].
     pub(crate) name: &'static str,
     pub(crate) envp: &'static [&'static str],
-    pub(crate) syscalls: [Option<Registered>; nr::MAX + 1],
+    /// The handler registered per syscall number (its name), by any of its processes.
+    pub(crate) handlers: [Option<&'static str>; nr::MAX + 1],
     /// Calls handled per syscall number, and how many of them were UNSUPPORTED.
     pub(crate) calls: [u32; nr::MAX + 1],
     pub(crate) unsupported: [u32; nr::MAX + 1],
@@ -289,7 +309,7 @@ impl TemplateState {
             addr_of_mut!((*s).name).write("?");
             addr_of_mut!((*s).envp).write(&[]);
             for nr in 0..=nr::MAX {
-                addr_of_mut!((*s).syscalls[nr]).write(None);
+                addr_of_mut!((*s).handlers[nr]).write(None);
                 addr_of_mut!((*s).calls[nr]).write(0);
                 addr_of_mut!((*s).unsupported[nr]).write(0);
                 addr_of_mut!((*s).failed[nr]).write(0);
@@ -306,7 +326,7 @@ impl TemplateState {
             elf: None,
             name: "?",
             envp: &[],
-            syscalls: [None; nr::MAX + 1],
+            handlers: [None; nr::MAX + 1],
             calls: [0; nr::MAX + 1],
             unsupported: [0; nr::MAX + 1],
             failed: [0; nr::MAX + 1],
@@ -320,6 +340,14 @@ impl TemplateState {
 
 pub(crate) struct ProgramState {
     pub(crate) argv: &'static [&'static str],
+    pub(crate) syscalls: [Option<Registered>; nr::MAX + 1],
+    /// Subsystem instances made for it at run time ([`Template::spawn`]):
+    /// its hooks reach them, and they go with it ([`Program::release`]).
+    pub(crate) own: Table<&'static dyn Subsystem>,
+    /// Made at run time by [`Template::spawn`].
+    pub(crate) spawned: bool,
+    /// Released ([`Program::release`]): not a program any more until reused.
+    pub(crate) released: bool,
     /// Facts about the loaded program (valid once it runs).
     pub(crate) process: ProcessInfo,
     /// Position in the kernel's program list.
@@ -348,6 +376,12 @@ impl ProgramState {
     unsafe fn init(s: *mut ProgramState) {
         unsafe {
             addr_of_mut!((*s).argv).write(&[]);
+            for nr in 0..=nr::MAX {
+                addr_of_mut!((*s).syscalls[nr]).write(None);
+            }
+            addr_of_mut!((*s).own).write(Table::new());
+            addr_of_mut!((*s).spawned).write(false);
+            addr_of_mut!((*s).released).write(false);
             addr_of_mut!((*s).process).write(ProcessInfo::EMPTY);
             addr_of_mut!((*s).index).write(0);
             addr_of_mut!((*s).pid).write(0);
@@ -363,6 +397,10 @@ impl ProgramState {
     const fn new() -> Self {
         ProgramState {
             argv: &[],
+            syscalls: [None; nr::MAX + 1],
+            own: Table::new(),
+            spawned: false,
+            released: false,
             process: ProcessInfo::EMPTY,
             index: 0,
             pid: 0,
@@ -379,7 +417,7 @@ impl ProgramState {
 /// The first template and program live in static memory, so a kernel that
 /// doesn't use the heap doesn't link it.
 static FIRST_TEMPLATE: Template = Template { state: Guarded::new(TemplateState::new()) };
-static FIRST_PROGRAM: Program = Program { template: &FIRST_TEMPLATE, state: Guarded::new(ProgramState::new()) };
+static FIRST_PROGRAM: Program = Program { template: Cell::new(&FIRST_TEMPLATE), state: Guarded::new(ProgramState::new()) };
 
 impl Template {
     /// The template's state, exclusively while the guard lives (keep it short).
@@ -416,12 +454,12 @@ impl Program {
 
     /// The template it was made from (its binary and syscall table).
     pub fn template(&self) -> &'static Template {
-        self.template
+        self.template.get()
     }
 
     /// Environment variables, as `"KEY=value"` strings. Default: none.
     pub fn env(&self, envp: &'static [&'static str]) -> &Self {
-        self.template.state().envp = envp;
+        self.template.get().state().envp = envp;
         self
     }
 
@@ -439,31 +477,36 @@ impl Program {
     #[track_caller]
     pub fn syscall<F: HandlerFn>(&self, nr: usize, handler: F) -> &Self {
         assert!(nr <= nr::MAX, "syscall number {nr} out of range");
-        let old = self.template.state().syscalls[nr].map(|r| r.name);
+        let (index, old) = {
+            let s = self.state();
+            (s.index, s.syscalls[nr].map(|r| r.name))
+        };
         if let Some(old) = old {
-            panic!("{}syscall {} is registered twice (already: {old})", LabelOf(self.state().index), nr::name(nr).unwrap_or("?"));
+            panic!("{}syscall {} is registered twice (already: {old})", LabelOf(index), nr::name(nr).unwrap_or("?"));
         }
-        self.template.state().syscalls[nr] = Some(registered(handler));
+        let r = registered(handler);
+        self.state().syscalls[nr] = Some(r);
+        self.template.get().state().handlers[nr] = Some(r.name);
         self
     }
 
     /// Unknown syscalls return `-ENOSYS` (and are logged) instead of stopping the kernel.
     pub fn permissive(&self) -> &Self {
-        self.template.state().permissive = true;
+        self.template.get().state().permissive = true;
         self
     }
 
     /// Names the program in reports, e.g. `npm` for `node .../npm-cli.js`
     /// (default: argv[0]'s file name).
     pub fn named(&self, name: &'static str) -> &Self {
-        self.template.state().name = name;
+        self.template.get().state().name = name;
         self
     }
 
     /// Size of the program's stack. Default: 8 MiB, like Linux's usual
     /// `ulimit -s`. Demand-zero, so only the pages the program touches use RAM.
     pub fn stack_size(&self, bytes: usize) -> &Self {
-        self.template.state().stack_size = bytes;
+        self.template.get().state().stack_size = bytes;
         self
     }
 }
@@ -481,7 +524,7 @@ impl Program {
             let s = self.state();
             (s.index, s.pid)
         };
-        if self.template.state().elf.is_none() {
+        if self.template.get().state().elf.is_none() {
             self.state().start_requested = true; // set_binary starts it
             return;
         }
@@ -501,29 +544,71 @@ impl Program {
             signal.add_waiting(me);
             return;
         }
-        let caller = try_current_program().map(|p| p.state().index);
         // Ends the run that is going on; one that exited already ended.
         if self.state().exited.is_none() {
             end_program(me);
         }
+        me.launch(index, pid);
+    }
+
+    /// Loads the binary into a fresh address space and starts its main
+    /// thread (tid `pid`); then back to the caller's address space.
+    fn launch(&'static self, index: usize, pid: u64) {
+        let caller = try_current_program().map(|p| p.state().index);
         {
             let mut s = self.state();
-            crate::mmu::free_space(s.space);
+            if s.space != usize::MAX {
+                crate::mmu::free_space(s.space);
+            }
             s.space = crate::mmu::new_space();
             s.exited = None;
             s.held = false;
             s.modules = crate::process::Modules::new();
         }
         switch_program(index);
-        let frame = crate::process::load_program(me);
+        let frame = crate::process::load_program(self);
         crate::thread::spawn_main(frame, index, pid);
-        for sub in subsystems() {
-            sub.program_started(me);
+        for sub in hooks(self) {
+            sub.program_started(self);
         }
         // Back to the caller's address space, if it was another program.
-        if let Some(c) = caller.filter(|&c| c != index && get().programs.get(c).is_some_and(|p| p.state().exited.is_none())) {
+        if let Some(c) = caller.filter(|&c| c != index && get().programs.get(c).is_some_and(|p| p.try_state().is_some_and(|s| s.exited.is_none() && !s.released))) {
             switch_program(c);
         }
+    }
+
+    /// Memory for a program of `template`, fresh.
+    ///
+    /// # Safety
+    /// Only while no other code uses the kernel (one CPU).
+    unsafe fn alloc(template: &'static Template) -> &'static Program {
+        // From the page allocator, so the heap stays out of kernels that
+        // don't use it. Never freed (released ones are reused); every
+        // field is written before use.
+        unsafe {
+            let p = alloc_frames::<Program>("a program");
+            ProgramState::init(addr_of_mut!((*p).state.value) as *mut ProgramState);
+            addr_of_mut!((*p).state.in_use).write(Cell::new(false));
+            addr_of_mut!((*p).template).write(Cell::new(template));
+            &*p
+        }
+    }
+
+    /// Gives back a process made by [`Template::spawn`] once it has exited
+    /// (and its status was read): its address space and the subsystem
+    /// instances made for it go, and its memory and slot are reused by
+    /// the next spawn. Don't use the handle after this.
+    pub fn release(&'static self) {
+        let space = {
+            let mut s = self.state();
+            assert!(s.spawned && !s.released, "release: only a process from Template::spawn, once");
+            assert!(s.exited.is_some(), "release: the process hasn't exited");
+            s.released = true;
+            s.own.clear();
+            core::mem::replace(&mut s.space, usize::MAX)
+        };
+        crate::mmu::free_space(space);
+        get().free.grow(self);
     }
 
     /// Sets the arguments of its next start (e.g. a tool run with
@@ -553,7 +638,7 @@ impl Program {
     /// file in memory that stays: page-aligned, it's mapped in place, as
     /// embedded ones are), on its template. Starts it if that was asked for already.
     pub fn set_binary(&self, elf: &'static [u8]) {
-        self.template.state().elf = Some(elf);
+        self.template.get().state().elf = Some(elf);
         let requested = core::mem::take(&mut self.state().start_requested);
         if requested {
             crate::klog!("[{}] starting (its binary is here)", self.name());
@@ -591,7 +676,7 @@ impl Program {
     /// with [`named`](Self::named), else argv[0] without its directory.
     pub fn name(&self) -> &'static str {
         // Used in reports (also inside a panic): never panics itself.
-        self.template.name()
+        self.template.get().name()
     }
 
     /// argv[0] without its directory (the binary's file name, for code
@@ -618,7 +703,7 @@ pub(crate) fn try_current_program() -> Option<&'static Program> {
 
 /// The programs, in the order they were added.
 pub(crate) fn programs() -> impl Iterator<Item = &'static Program> {
-    get().programs.as_slice().iter().copied()
+    get().programs.as_slice().iter().copied().filter(|p| p.try_state().is_none_or(|s| !s.released))
 }
 
 /// The templates, in the order they were made.
@@ -690,15 +775,32 @@ pub(crate) fn end_current_program(status: u32) {
 fn end_program(p: &'static Program) {
     let index = p.state().index;
     crate::thread::end_program(index);
-    for s in subsystems() {
+    for s in hooks(p) {
         s.program_exited(p);
     }
+}
+
+/// The subsystems whose hooks a program's start and end reach: the ones
+/// made for it ([`Template::spawn`]), then the registered ones.
+pub(crate) fn hooks(p: &Program) -> impl Iterator<Item = &'static dyn Subsystem> {
+    let own: &[&'static dyn Subsystem] = match p.try_state() {
+        // SAFETY: a process's own table changes only while it's set up
+        // (spawn) or released, never while its hooks run.
+        Some(s) => unsafe { core::slice::from_raw_parts(s.own.as_slice().as_ptr(), s.own.len) },
+        None => &[],
+    };
+    own.iter().copied().chain(subsystems())
 }
 
 /// The kernel's exit status once nothing can run any more: the last
 /// program's, if it ran (`None`: it never started).
 pub(crate) fn final_status() -> Option<u32> {
-    programs().last().and_then(|p| p.exit_status())
+    let k = get();
+    match k.setup_programs {
+        // Only processes kernel code made (Template::spawn): theirs go to it.
+        0 => Some(0),
+        n => k.programs.get(n - 1).and_then(|p| p.exit_status()),
+    }
 }
 
 /// The names of the programs still waiting to start, for reports.
@@ -873,7 +975,64 @@ pub(crate) fn kept_alive() -> bool {
 /// Lets the core call `s` (see [`Subsystem`]). Subsystems do this when
 /// they are created.
 pub fn register_subsystem(s: &'static dyn Subsystem) {
-    get().subsystems.push(s, "subsystems");
+    let k = get();
+    // SAFETY: one CPU, and the kernel never runs concurrently with itself.
+    match unsafe { SETTING_UP } {
+        Some(p) if k.subsystems.frozen => {
+            p.state().own.grow(s);
+        }
+        _ => {
+            k.subsystems.push(s, "subsystems");
+        }
+    }
+}
+
+/// The process [`Template::spawn`] sets up: subsystem instances made now
+/// are its own.
+static mut SETTING_UP: Option<&'static Program> = None;
+
+impl Template {
+    /// Makes a process of this template with `argv` and starts it:
+    /// `setup` gives it its syscall table (`p.syscall(...)`), and the
+    /// subsystem instances it makes meanwhile (its `Fds`, its `Files`)
+    /// are the process's own: its hooks reach them, and they go with it.
+    /// For kernel code (e.g. [`sys::map`](crate::sys::map)), after setup;
+    /// read its [`exit_status`](Program::exit_status), then
+    /// [`release`](Program::release) it.
+    pub fn spawn(&'static self, argv: &'static [&'static str], setup: impl FnOnce(&'static Program)) -> &'static Program {
+        let k = get();
+        let reused = k.free.len.checked_sub(1).and_then(|i| k.free.get(i));
+        let (p, index) = match reused {
+            Some(p) => {
+                k.free.len -= 1;
+                let index = p.state().index;
+                // SAFETY: a released program: nothing uses its state now.
+                unsafe { ProgramState::init(p.state.value.get()) };
+                p.template.set(self);
+                (p, index)
+            }
+            None => {
+                // SAFETY: one CPU, the kernel never runs concurrently with itself.
+                let p = unsafe { Program::alloc(self) };
+                (p, k.programs.grow(p))
+            }
+        };
+        let pid = crate::thread::new_tid();
+        {
+            let mut s = p.state();
+            s.argv = argv;
+            s.index = index;
+            s.pid = pid;
+            s.spawned = true;
+            s.space = usize::MAX;
+        }
+        // SAFETY: as above; spawns don't nest (setup only configures).
+        unsafe { SETTING_UP = Some(p) };
+        setup(p);
+        unsafe { SETTING_UP = None };
+        p.launch(index, pid);
+        p
+    }
 }
 
 /// The registered subsystem instances.

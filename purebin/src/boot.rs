@@ -55,8 +55,10 @@ extern "C" fn __purebin_kmain() -> ! {
     let k = crate::kernel::get();
     unsafe { __purebin_setup(k) };
     crate::kernel::freeze();
-    match k.programs.get(0) {
-        Some(_) => crate::process::start_all(),
-        None => crate::exit(0),
+    // Without programs of its own, a kernel may still run processes its
+    // subsystems make (Template::spawn, e.g. sys::map).
+    match (k.programs.get(0), k.subsystems.get(0)) {
+        (None, None) => crate::exit(0),
+        _ => crate::process::start_all(),
     }
 }

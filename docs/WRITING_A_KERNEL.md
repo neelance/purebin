@@ -350,7 +350,8 @@ sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(d
   `sys::map::Map::new(cache, "codegen", input, |tree, runs| ...)`, where
   the mapping calls `runs.run(&["gen", path])` per run (arguments only),
   and `step.tool(k, elf, workers, |p, fds, files| { syscalls!(...) })`
-  for the tool's syscall table. Each run sees the input read-only at `/`
+  for the tool's syscall table (`setup` runs per run: each run is a
+  process of its own, made by `Template::spawn`). Each run sees the input read-only at `/`
   and writes into its own `/out`; it is cached on its own (its reads are
   tracked), so a change of one input file reruns only the runs that read
   it. `step.reader()` is the input with every output merged in (a path

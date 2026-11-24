@@ -262,7 +262,7 @@ pub(crate) fn load_program(p: &'static crate::Program) -> TrapFrame {
         None => (entry, 0),
         Some(path) => {
             let name = core::str::from_utf8(path).unwrap_or("?");
-            let Some(ld) = crate::kernel::subsystems().find_map(|s| s.file(path)) else {
+            let Some(ld) = crate::kernel::hooks(p).find_map(|s| s.file(path)) else {
                 panic!(
                     "program is dynamically linked: it needs a file system (sys::fs::Files) with its \
                      dynamic loader at {name} (and the shared libraries it needs)"

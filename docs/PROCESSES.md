@@ -1,6 +1,7 @@
 # Processes: spawn and exec decided by the harness (design)
 
-Status: design; step 1 of the migration is done (`Template` and `Program`). Replaces step 8 of `SUBSYSTEMS.md`
+Status: design; steps 1 and 2 of the migration are done (`Template`,
+`Program`, `Template::spawn`). Replaces step 8 of `SUBSYSTEMS.md`
 ("`fork`/`exec` with registered executables"). First target: real `git`,
 which starts helper programs (`git-remote-https`, `git index-pack`);
 later npm's install scripts (`sh -c ...`) and build tools that run
@@ -20,12 +21,13 @@ compilers.
 
 ## Today
 
-A `Program` is a process: one address space, one `Fds`, one syscall
-table, one pid, one exit status. All are made in `setup`, and the list is
-frozen after (`kernel::Table`). Threads (`clone` with `CLONE_VM |
-CLONE_THREAD`) share everything but registers and stack. `sys::map`
-already needs "the same tool, run again with other arguments": a fixed
-pool of worker programs restarted with `Program::set_argv`.
+Before this design, a `Program` was a process made in `setup`: one
+address space, one `Fds`, one syscall table, one pid, one exit status,
+in a list frozen after setup (`kernel::Table`). Threads (`clone` with
+`CLONE_VM | CLONE_THREAD`) share everything but registers and stack.
+`sys::map` needed "the same tool, run again with other arguments" and
+used a fixed pool of worker programs restarted with `Program::set_argv`
+(steps 1 and 2 below replaced that).
 
 ## Design
 
@@ -148,26 +150,32 @@ binary). Which one git needs is to be measured before building.
   Reports (STOP, UNSUPPORTED, faults) name the process (template name and
   pid); the summary stays per template.
 - Per-process subsystem instances (a child's `Fds`, its `Files`) are made
-  at run time, after the subsystem table is frozen. Proposed: they're
-  owned by the process and dropped with it (which also frees them: today
-  instances live forever), and get the process hooks
-  (`program_exited`) from the process rather than from the registry.
-- `sys::map`'s worker pool becomes processes started from kernel code
-  (no fixed pool, no `set_argv`).
+  at run time, after the subsystem table is frozen: owned by the process,
+  which gives them its hooks (step 2). Still to do: drop them with it
+  (today they're leaked).
 - The kernel becomes a little bigger only in kernels that spawn: spawn,
   `execve` and `wait4` are bound handlers like the others.
 
 ## Migration
 
 1. Done: `Program` split into `Template` (binary, environment, name,
-   syscall table, the summary's counters) and `Program`, a process of a
-   template (argv, pid, address space, exit status, held starts), with
-   no behavior change: `k.program(...)` makes a template plus one
-   process, and its settings go to the template. The name `Program`
-   stays for processes; hooks (`program_started`/`program_exited`) get
-   them.
-2. Processes at run time from kernel code; `sys::map` uses them instead
-   of its pool.
+   the summary's counters and handler names) and `Program`, a process
+   of a template (argv, its syscall table, pid, address space, exit
+   status, held starts): `k.program(...)` makes a template plus one
+   process. The name `Program` stays for processes; hooks
+   (`program_started`/`program_exited`) get them. The syscall table is
+   per process because bound handlers capture the process's own
+   instances (`fds.read()`).
+2. Done: `Template::spawn(argv, setup)` makes a process at run time
+   (`k.template(name, elf)` makes the template in `setup`); subsystem
+   instances made inside `setup` (its `Fds`, `Files`) are the process's
+   own: its hooks reach them (and the loader's `PT_INTERP` lookup), the
+   frozen registry doesn't. `Program::release` after it exited frees its
+   address space and reuses its memory and slot. `sys::map` makes a
+   process per run (at most `workers` at once) instead of a pool.
+   Shortcuts: the released process's subsystem instances are leaked,
+   not dropped (they're `&'static`); a kernel whose `setup` makes no
+   programs exits with 0.
 3. `clone(CLONE_VM | CLONE_VFORK)` and `execve` with the exec handler
    (run, refuse); `wait4`, `getppid`. A test program that spawns another
    through `posix_spawn`, with a pipe between them.
