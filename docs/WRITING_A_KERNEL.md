@@ -317,12 +317,17 @@ procs.on_exec(parent.template(), move |e| match e.path() {
   executable, in its exec path; `execvp` stats `PATH`) need entries:
   `root.program("/usr/libexec/git-core/git-remote-https")` (an empty
   file, mode 0755; never the binary).
+- The handler can change the arguments: `e.run_as(t, &["sh", ...])`,
+  or `e.script(sh, "sh")` for a script (argv `sh <path> <args>`).
+  `e.full_path()` is the path from the root (programs exec relative
+  paths: git runs hooks as `.git/hooks/post-commit`).
+- A child starts in its parent's working directory; `execve` keeps it.
 - A template's binary can come from a download:
   `archive.binary_for_template(t, "usr/libexec/git-core/git-remote-http")`
   (`procs.template(k, name, b"", ...)`, `procs.program_later(...)`).
-- `programs/spawn` shows it, `programs/git-clone` uses it for git (three
-  templates' worth of processes: git, `git remote-https`,
-  `git-remote-https`); `docs/PROCESSES.md` has the design.
+- `programs/spawn` shows it; `programs/git-clone` uses it for real git
+  (git, its HTTPS helper, busybox's `sh` for aliases, hooks and git's
+  scripts); `docs/PROCESSES.md` has the design.
 
 ### Outputs and re-runs (the dev-server scenario)
 

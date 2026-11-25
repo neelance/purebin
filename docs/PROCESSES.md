@@ -299,7 +299,13 @@ the file system when the action ends, not logged byte by byte;
    new: `Archive::binary_for_template`, `Processes::program_later`,
    `Net::want_outbound` (a name resolved at boot for a process made
    later), `pselect6` (curl), and a panic instead of a hang when two
-   `Net`s reach the host. Fixed on the way: a thread that blocked and
+   `Net`s reach the host. Then everyday commands in the clone (commit
+   with a hook, an alias, fsck, gc, maintenance, submodule, a local
+   clone, fetch): children inherit the working directory (git's
+   children found no repository without it), busybox's `sh` runs
+   aliases, hooks, git's scripts and the local transport (`e.script`,
+   `e.run_as`, `e.full_path`), `/dev/null` takes `O_TRUNC`, downloaded
+   trees keep the executable bit. Fixed on the way: a thread that blocked and
    was woken before the switch (a packet polled right after its
    handler) lost its restart and returned the handler's 0, which git
    read as end of file (`thread::save_blocked`). Compared with

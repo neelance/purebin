@@ -29,6 +29,8 @@
 //!   and for every `execve` into the template.
 //! - **Descriptors**: a child's table is a copy of its parent's (the same
 //!   open files: offsets shared); `execve` drops the `O_CLOEXEC` ones.
+//! - **The working directory**: a child starts in its parent's, an
+//!   `execve` keeps it (the `Files` its setup makes start there).
 //! - **The exec handler** belongs to the template of the program calling
 //!   `execve`: who may start what is part of a program's permissions. It
 //!   sees the path as given, argv and the environment. Without one, every
@@ -41,9 +43,8 @@
 //!   execs soon (git's `start_command`), costly for a big process.
 //!
 //! Shortcuts: no signals
-//! (`SIGCHLD` isn't sent, a child's exit signal is ignored); a child
-//! starts at its own file system's root (no inherited working directory);
-//! `wait4`'s rusage is zeroed; children whose parent exited stay unreaped.
+//! (`SIGCHLD` isn't sent, a child's exit signal is ignored); `wait4`'s
+//! rusage is zeroed; children whose parent exited stay unreaped.
 
 use alloc::boxed::Box;
 use alloc::rc::Rc;
@@ -63,6 +64,8 @@ type OnExec = Rc<dyn Fn(&Exec) -> Decision>;
 /// An `execve` the harness decides (see the [module docs](self)).
 pub struct Exec {
     path: &'static str,
+    /// `path` from the root (a relative one joined to the working directory).
+    full: &'static str,
     argv: &'static [&'static str],
     envp: &'static [&'static str],
 }
@@ -71,6 +74,8 @@ pub struct Exec {
 pub enum Decision {
     /// Replace the image with a process of this template.
     Run(&'static Template),
+    /// The same, with these arguments instead (argv[0] included).
+    RunAs(&'static Template, &'static [&'static str]),
     /// `execve` fails with this errno (`ENOENT` makes `execvp` try the
     /// next `PATH` directory).
     Refuse(Errno),
@@ -80,6 +85,11 @@ impl Exec {
     /// The path as the program gave it.
     pub fn path(&self) -> &'static str {
         self.path
+    }
+    /// The path from the root: a relative path (git runs hooks as
+    /// `.git/hooks/post-commit`) joined to the working directory.
+    pub fn full_path(&self) -> &'static str {
+        self.full
     }
     /// The path's last component (`git-remote-https` for
     /// `/usr/libexec/git-core/git-remote-https`).
@@ -98,6 +108,20 @@ impl Exec {
     /// [`Processes::program`]) with this argv and environment.
     pub fn run(&self, template: &'static Template) -> Decision {
         Decision::Run(template)
+    }
+    /// Runs `template` with `argv` instead of the program's (argv[0]
+    /// included): a script by its interpreter, `sh /path/to/script args`
+    /// (see [`script`](Self::script)).
+    pub fn run_as(&self, template: &'static Template, argv: &[&str]) -> Decision {
+        let argv: Vec<&'static str> = argv.iter().map(|a| leak_str(a.as_bytes())).collect();
+        Decision::RunAs(template, Box::leak(argv.into_boxed_slice()))
+    }
+    /// Runs the script at this path with `interpreter` (`sh`): argv
+    /// `[name, path, args...]`, as the kernel does for a `#!` line.
+    pub fn script(&self, interpreter: &'static Template, name: &str) -> Decision {
+        let mut argv: Vec<&str> = alloc::vec![name, self.path];
+        argv.extend(self.argv.iter().skip(1));
+        self.run_as(interpreter, &argv)
     }
     /// Fails with `errno`.
     pub fn refuse(&self, errno: Errno) -> Decision {
@@ -277,26 +301,33 @@ pub mod handlers {
         /// `vfork` parent goes on; on "refuse", that errno.
         pub fn execve(this: &Processes, ctx, path: UserPtr<u8>, argv: UserPtr<u64>, envp: UserPtr<u64>) -> SysResult {
             let path = leak_str(path.cstr(ctx, 4096)?);
-            let e = Exec { path, argv: strings(ctx, argv)?, envp: strings(ctx, envp)? };
+            let full = if path.starts_with('/') {
+                path
+            } else {
+                let cwd = ctx.program().state().cwd;
+                leak_str(&[&b"/"[..], cwd, if cwd.is_empty() { b"" } else { b"/" }, path.strip_prefix("./").unwrap_or(path).as_bytes()].concat())
+            };
+            let e = Exec { path, full, argv: strings(ctx, argv)?, envp: strings(ctx, envp)? };
             let me = ctx.program();
             let on_exec = this.kinds.borrow().iter().find(|k| core::ptr::eq(k.template, me.template())).and_then(|k| k.on_exec.clone());
             let decision = match on_exec {
                 Some(f) => f(&e),
                 None => Decision::Refuse(Errno::EACCES),
             };
-            let template = match decision {
+            let (template, argv) = match decision {
                 Decision::Refuse(err) => {
                     crate::klog!("{}exec {path}: refused ({})", crate::kernel::Label, crate::syscall::errno_name(err));
                     return Err(err);
                 }
-                Decision::Run(t) => t,
+                Decision::Run(t) => (t, e.argv),
+                Decision::RunAs(t, argv) => (t, argv),
             };
             let (Some(setup), Some(old)) = (this.setup_of(template), this.fds_of(me)) else {
                 return Err(ctx.unsupported(Errno::ENOEXEC, format_args!("exec {path}: a template or program not made by sys::spawn::Processes")));
             };
-            crate::klog!("{}exec {path} {:?}: runs {}", crate::kernel::Label, e.argv.get(1..).unwrap_or(&[]), template.name());
+            crate::klog!("{}exec {path} {:?}: runs {}{}", crate::kernel::Label, e.argv.get(1..).unwrap_or(&[]), template.name(), if core::ptr::eq(argv, e.argv) { alloc::string::String::new() } else { alloc::format!(" as {argv:?}") });
             let mut new_fds = None;
-            me.exec(template, e.argv, e.envp, |p| {
+            me.exec(template, argv, e.envp, |p| {
                 let fds = Fds::inherit(old, p, true);
                 setup(p, fds);
                 new_fds = Some(fds);

@@ -201,6 +201,9 @@ impl Archive {
                     Kind::Link(t) => {
                         ram.symlink(at, leak_str(t));
                     }
+                    Kind::File(data, mode) if mode & 0o111 != 0 => {
+                        ram.executable(at, data);
+                    }
                     Kind::File(data, _) => {
                         ram.file(at, data);
                     }

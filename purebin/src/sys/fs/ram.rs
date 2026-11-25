@@ -17,7 +17,7 @@
 //! when a growing file moves to a bigger buffer.
 //!
 //! Shortcuts: every file is mode
-//! 0644 (but [`Ram::program`]'s entries, 0755), every directory 0755, all owned by root; directories can't be
+//! 0644 (but [`Ram::executable`]'s and [`Ram::program`]'s, 0755), every directory 0755, all owned by root; directories can't be
 //! renamed.
 
 use alloc::boxed::Box;
@@ -492,8 +492,14 @@ impl Ram {
     /// isn't the binary: what an `execve` of it runs is the exec
     /// handler's decision (`sys::spawn`).
     pub fn program(&self, path: &'static str) -> &Self {
+        self.executable(path, b"")
+    }
+
+    /// As [`file`](Self::file), with mode 0755 (a script, a binary from a
+    /// package: programs check the bit before they run it).
+    pub fn executable(&self, path: &'static str, data: &'static [u8]) -> &Self {
         let mut t = self.table.borrow_mut();
-        t.add_file(path, b"");
+        t.add_file(path, data);
         let idx = t.lookup(path.as_bytes()).expect("just added");
         t.file_mut(idx).exec = true;
         drop(t);

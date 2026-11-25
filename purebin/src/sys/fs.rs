@@ -266,6 +266,9 @@ pub struct Files {
     /// The current directory (`chdir`), without the leading `/`; empty:
     /// the root. Relative paths start there.
     cwd: RefCell<Vec<u8>>,
+    /// Where a (re)start begins: `/`, or for a process made at run time
+    /// (a fork child, an `execve`), the directory it inherited.
+    start_cwd: &'static [u8],
 }
 
 /// Where a path leads (after following symbolic links): the file system,
@@ -285,6 +288,7 @@ impl Files {
     /// kernel where to find a dynamic loader (`PT_INTERP`), and adds the
     /// exports and the missing-system-files line to the exit.
     pub fn new(fds: &'static Fds, root: &'static dyn FileSystem) -> &'static Files {
+        let start_cwd = crate::kernel::setting_up().map_or(&[][..], |p| p.state().cwd);
         let mounts = RefCell::new(alloc::vec![Mount { at: Path::parse(b"").unwrap(), fs: root }]);
         let files = Box::leak(Box::new(Files {
             fds,
@@ -293,7 +297,8 @@ impl Files {
             trees: RefCell::default(),
             missing: RefCell::default(),
             tracked: RefCell::default(),
-            cwd: RefCell::default(),
+            cwd: RefCell::new(start_cwd.to_vec()),
+            start_cwd,
         }));
         crate::kernel::register_subsystem(files);
         files
@@ -550,10 +555,12 @@ impl Files {
 }
 
 impl crate::kernel::Subsystem for Files {
-    /// A (re)started program begins at the root.
+    /// A (re)started program begins at the root, or where it inherited
+    /// (a child, an `execve`).
     fn program_started(&self, program: &'static crate::Program) {
         if self.fds.owned_by(program) {
-            self.cwd.borrow_mut().clear();
+            *self.cwd.borrow_mut() = self.start_cwd.to_vec();
+            program.state().cwd = self.start_cwd;
         }
     }
 
@@ -660,7 +667,7 @@ pub mod handlers {
 
     handler! {
         /// `chdir(path)`: relative paths start at `path` from now on (until
-        /// the program restarts).
+        /// the program restarts); its children and an `execve` start there.
         pub fn chdir(this: &Files, ctx, path: UserPtr<u8>) -> SysResult {
             let w = this.walk(path_arg(ctx, FdNum::AT_FDCWD, path)?, true)?;
             let node = w.node.ok_or(Errno::ENOENT)?;
@@ -668,6 +675,7 @@ pub mod handlers {
                 return Err(Errno::ENOTDIR);
             }
             *this.cwd.borrow_mut() = w.full.as_bytes().to_vec();
+            ctx.program().state().cwd = Box::leak(w.full.as_bytes().to_vec().into_boxed_slice());
             Ok(0)
         }
     }

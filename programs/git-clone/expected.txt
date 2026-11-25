@@ -2,3 +2,38 @@ git clone exited with 0
 repo/.git/HEAD: ref: refs/heads/master
 repo/.git/shallow: 7fd1a60b01f91b314f59955a4e4d4e80d8edf11d
 repo/README: Hello World!
+$ git -C /repo log --oneline -1
+7fd1a60 Merge pull request #6 from Spaceghost/patch-1
+-> exit 0
+$ git -C /repo status --short --branch
+## master...origin/master
+-> exit 0
+$ git -C /repo describe --always
+7fd1a60
+-> exit 0
+$ git -C /repo checkout -q -b work
+-> exit 0
+$ git -C /repo commit -q --allow-empty -m Empty commit
+post-commit hook: Empty commit
+-> exit 0
+$ git -C /repo config alias.hello !echo hello from an alias in $(pwd)
+-> exit 0
+$ git -C /repo hello
+hello from an alias in /repo
+-> exit 0
+$ git -C /repo fsck --no-progress
+-> exit 0
+$ git -C /repo gc -q
+-> exit 0
+$ git -C /repo maintenance run
+-> exit 0
+$ git -C /repo submodule status
+-> exit 0
+$ git clone -q /repo /copy
+-> exit 0
+$ git -C /copy log --oneline
+7823767 Empty commit
+7fd1a60 Merge pull request #6 from Spaceghost/patch-1
+-> exit 0
+$ git -C /repo fetch -q --depth 1 origin
+-> exit 0

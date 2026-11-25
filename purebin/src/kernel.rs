@@ -340,7 +340,7 @@ impl TemplateState {
 }
 
 /// How many signals a program may wait for ([`Program::start_after`]).
-const MAX_AFTER: usize = 16;
+const MAX_AFTER: usize = 32;
 
 pub(crate) struct ProgramState {
     pub(crate) argv: &'static [&'static str],
@@ -375,6 +375,10 @@ pub(crate) struct ProgramState {
     pub(crate) after: [Option<&'static dyn StartSignal>; MAX_AFTER],
     /// Code mapped from files, for reports (see [`process::Addr`](crate::process::Addr)).
     pub(crate) modules: crate::process::Modules,
+    /// Its working directory (normalized, no leading `/`), as `chdir` left
+    /// it: a child starts there ([`fork`](Program::fork)), an `execve`
+    /// keeps it. `Files` made in the process's setup start there.
+    pub(crate) cwd: &'static [u8],
 }
 
 impl ProgramState {
@@ -402,6 +406,7 @@ impl ProgramState {
             addr_of_mut!((*s).start_requested).write(false);
             addr_of_mut!((*s).after).write([None; MAX_AFTER]);
             crate::process::Modules::init(addr_of_mut!((*s).modules));
+            addr_of_mut!((*s).cwd).write(&[]);
         }
     }
 
@@ -423,6 +428,7 @@ impl ProgramState {
             start_requested: false,
             after: [None; MAX_AFTER],
             modules: crate::process::Modules::new(),
+            cwd: &[],
         }
     }
 }
@@ -650,7 +656,7 @@ impl Program {
     pub fn start_after(&self, signal: &'static dyn StartSignal) -> &Self {
         let index = self.state().index;
         self.state().held = true;
-        let slot = self.state().after.iter().position(|a| a.is_none()).expect("start_after: at most MAX_AFTER (16) signals");
+        let slot = self.state().after.iter().position(|a| a.is_none()).expect("start_after: at most MAX_AFTER (32) signals");
         self.state().after[slot] = Some(signal);
         signal.add_waiting(get().programs.get(index).expect("not one of this kernel's programs"));
         self
@@ -1013,6 +1019,13 @@ pub fn register_subsystem(s: &'static dyn Subsystem) {
 /// are its own.
 static mut SETTING_UP: Option<&'static Program> = None;
 
+/// The process being set up at run time (a spawn, a fork child, an
+/// `execve`), if any: subsystems made now belong to it.
+pub(crate) fn setting_up() -> Option<&'static Program> {
+    // SAFETY: one CPU; only written around setup calls.
+    unsafe { SETTING_UP }
+}
+
 impl Template {
     /// Makes a process of this template with `argv` and starts it:
     /// `setup` gives it its syscall table (`p.syscall(...)`), and the
@@ -1085,9 +1098,9 @@ impl Program {
     }
 
     fn child(&'static self, frame: crate::trap::TrapFrame, copy: bool, setup: impl FnOnce(&'static Program)) -> &'static Program {
-        let (argv, info, space, envp) = {
+        let (argv, info, space, envp, cwd) = {
             let s = self.state();
-            (s.argv, s.process, s.space, s.envp)
+            (s.argv, s.process, s.space, s.envp, s.cwd)
         };
         let (child, index, pid) = self.template().new_process(argv);
         let space = if copy { crate::mmu::copy_space(space) } else { space };
@@ -1097,6 +1110,7 @@ impl Program {
             s.space = space;
             s.shares_space = !copy;
             s.envp = envp;
+            s.cwd = cwd;
         }
         if copy {
             let modules = self.state().modules.clone();

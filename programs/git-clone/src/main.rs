@@ -1,10 +1,11 @@
-//! Kernel for Alpine's git cloning over HTTPS: `git clone --depth 1` of a
-//! GitHub repository. git starts other programs (`git remote-https`,
-//! which starts `git-remote-https`; `git index-pack`) with fork and exec
-//! (`sys::spawn`): what each exec runs is decided here, and only the
-//! remote helper may reach the network. git and its libraries come from
-//! Alpine's packages, pinned by SHA-256, downloaded once and cached.
-//! See NOTES.md.
+//! Kernel for Alpine's git: `git clone --depth 1` of a GitHub repository
+//! over HTTPS, then everyday commands in the clone (commit with a hook,
+//! an alias, fsck, gc, maintenance, submodule, a local clone, fetch). git
+//! starts other programs with fork and exec (`sys::spawn`): git itself,
+//! its HTTPS helper, its shell scripts and busybox's `sh` and applets.
+//! What each exec runs is decided here, and only the HTTPS helper may
+//! reach the network. git, busybox and the libraries come from Alpine's
+//! packages, pinned by SHA-256, downloaded once and cached. See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -17,7 +18,7 @@ use purebin::sys::fd::Fds;
 use purebin::sys::fs::{FileSystem, Files, Ram};
 use purebin::sys::net::{Net, Sockets};
 use purebin::syscall::Errno;
-use purebin::{Kernel, Program, StartSignal, Subsystem, println, sys};
+use purebin::{Kernel, Program, StartSignal, Subsystem, print, println, sys};
 
 purebin::entry!(setup);
 
@@ -26,6 +27,7 @@ const URL: &str = "https://github.com/octocat/Hello-World";
 const ALPINE: &str = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64";
 const GIT: (&str, &str) = ("git-2.54.1-r0.apk", "6a9dc5e00013a8daecedd1c2951ec16fc69f0e5ade6847db81e86a9e658323b7");
 const MUSL: (&str, &str) = ("musl-1.2.6-r3.apk", "2e17864102278d9049c3a56f1bceed9e8cf287065617e579325123443daed8a5");
+const BUSYBOX: (&str, &str) = ("busybox-1.37.0-r31.apk", "18e3490a6f024004b2b13dd4b54bd50ccd82894938023b2d4eab389a4edcba70");
 const CA_CERTS: (&str, &str) = ("ca-certificates-bundle-20261020-r0.apk", "d0a573c27d337c369ad3abe3f39f09ffe67b95af23861577a8d134738375176a");
 /// Libraries (each package's `usr/lib`, mounted at `/pkg/<n>`): git's
 /// (zlib, pcre2, expat, curl) and curl's.
@@ -52,7 +54,7 @@ fn setup(k: &mut Kernel) {
     let downloads = sys::download::Downloads::new(k, cache, net, purebin::host_entropy!());
     downloads.allow(purebin::outbound!("dl-cdn.alpinelinux.org", 443));
     let pkg = |(file, sha): (&'static str, &str)| downloads.archive(leak(format!("{ALPINE}/{file}")), sha);
-    let (git, musl, certs) = (pkg(GIT), pkg(MUSL), pkg(CA_CERTS));
+    let (git, musl, certs, busybox) = (pkg(GIT), pkg(MUSL), pkg(CA_CERTS), pkg(BUSYBOX));
     let libs: alloc::vec::Vec<_> = LIBS.iter().map(|&p| pkg(p)).collect();
 
     // The files every process sees: the loader's search path, the
@@ -67,17 +69,20 @@ fn setup(k: &mut Kernel) {
     // /etc/passwd and a DNS lookup of the host name), no maintenance.
     root.file("/root/.gitconfig", b"[user]\n\tname = Ada\n\temail = ada@example.com\n[init]\n\ttemplateDir =\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n");
     root.dir("/tmp");
-    // Where git looks for the programs it starts (it runs only what it
-    // finds there, executable): entries, not the binaries.
+    // Where git and the shell look for the programs they start (they run
+    // only what they find there, executable): entries, not the binaries.
+    // git's exec path is the package's (its scripts are read from there).
     root.program("/usr/bin/git");
-    root.program("/usr/libexec/git-core/git");
-    root.program("/usr/libexec/git-core/git-remote-https");
+    for applet in APPLETS {
+        root.program(leak(format!("/bin/{applet}")));
+    }
     let trees: &'static [&'static dyn sys::fs::FileSystem] = alloc::boxed::Box::leak(libs.iter().map(|l| l.tree("usr/lib")).collect::<alloc::vec::Vec<_>>().into_boxed_slice());
-    let (lib, ssl) = (musl.tree("lib"), certs.tree("etc/ssl/certs"));
+    let (lib, ssl, git_core) = (musl.tree("lib"), certs.tree("etc/ssl/certs"), git.tree("usr/libexec/git-core"));
     let files_for = move |fds: &'static Fds| {
         let files = Files::new(fds, root);
         files.mount("/dev", sys::fs::Dev::new());
         files.mount("/lib", lib);
+        files.mount("/usr/libexec/git-core", git_core);
         files.mount("/etc/ssl/certs", ssl);
         for (i, t) in trees.iter().enumerate() {
             files.mount(leak(format!("/pkg/{i}")), *t);
@@ -218,23 +223,135 @@ fn setup(k: &mut Kernel) {
             EXIT_GROUP      => sys::process::exit,
         });
     });
-    git_p.env(&["HOME=/root", "PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1"]);
-    git.binary_for(git_p, "usr/bin/git").binary_for_template(remote, "usr/libexec/git-core/git-remote-http");
+    // Fixed dates: the same commit ids every run.
+    git_p.env(&["HOME=/root", "PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_DATE=2026-01-01T12:00:00Z", "GIT_COMMITTER_DATE=2026-01-01T12:00:00Z"]);
+
+    // busybox: `sh` (git runs commands, hooks and its shell scripts with
+    // it) and the applets scripts use, each by name (argv[0]).
+    let sh = procs.template(k, "sh", b"", move |p, fds| {
+        let files = files_for(fds);
+        let pipes = sys::pipe::Pipes::new(fds);
+        purebin::syscalls!(p, {
+            SET_TID_ADDRESS => sys::process::set_tid_address,
+            BRK             => sys::mem::brk,
+            MMAP            => fds.mmap(),
+            MUNMAP          => sys::mem::munmap,
+            MPROTECT        => sys::ignore,
+            RT_SIGACTION    => sys::signal::rt_sigaction_ignore,
+            RT_SIGPROCMASK  => sys::signal::rt_sigprocmask_ignore,
+            CLOCK_GETTIME   => sys::time::clock_gettime,
+            GETPID          => sys::process::getpid,
+            GETPPID         => procs.getppid(),
+            GETUID          => sys::process::getuid_root,
+            GETEUID         => sys::process::getuid_root,
+            GETGID          => sys::process::getuid_root,
+            GETEGID         => sys::process::getuid_root,
+            UNAME           => sys::process::uname,
+            IOCTL           => sys::console::ioctl_not_a_tty,
+            OPENAT          => files.openat(),
+            NEWFSTATAT      => files.newfstatat(),
+            FACCESSAT       => files.faccessat(),
+            MKDIRAT         => files.mkdirat(),
+            UNLINKAT        => files.unlinkat(),
+            RENAMEAT        => files.renameat(),
+            READLINKAT      => files.readlinkat(),
+            GETCWD          => files.getcwd(),
+            CHDIR           => files.chdir(),
+            READ            => fds.read(),
+            WRITE           => fds.write(),
+            WRITEV          => fds.writev(),
+            LSEEK           => fds.lseek(),
+            FCNTL           => fds.fcntl(),
+            FSTAT           => fds.fstat(),
+            GETDENTS64      => fds.getdents64(),
+            CLOSE           => fds.close(),
+            DUP3            => fds.dup3(),
+            PIPE2           => pipes.pipe2(),
+            CLONE           => procs.clone(),
+            EXECVE          => procs.execve(),
+            WAIT4           => procs.wait4(),
+            EXIT_GROUP      => sys::process::exit,
+        });
+    });
+    // git's message helper for its scripts (a program of its own).
+    let envsubst = procs.template(k, "git-sh-i18n--envsubst", b"", move |p, fds| {
+        let files = files_for(fds); // its libraries
+        purebin::syscalls!(p, {
+            OPENAT          => files.openat(),
+            NEWFSTATAT      => files.newfstatat(),
+            FACCESSAT       => files.faccessat(),
+            READLINKAT      => files.readlinkat(),
+            GETCWD          => files.getcwd(),
+            CHDIR           => files.chdir(),
+            GETDENTS64      => fds.getdents64(),
+            PREAD64         => fds.pread64(),
+            GETUID          => sys::process::getuid_root,
+            GETEUID         => sys::process::getuid_root,
+            UNAME           => sys::process::uname,
+            FSTAT           => fds.fstat(),
+            LSEEK           => fds.lseek(),
+            FCNTL           => fds.fcntl(),
+            RT_SIGACTION    => sys::signal::rt_sigaction_ignore,
+            RT_SIGPROCMASK  => sys::signal::rt_sigprocmask_ignore,
+            CLOCK_GETTIME   => sys::time::clock_gettime,
+            GETPID          => sys::process::getpid,
+            SET_TID_ADDRESS => sys::process::set_tid_address,
+            BRK             => sys::mem::brk,
+            MMAP            => fds.mmap(),
+            MUNMAP          => sys::mem::munmap,
+            MPROTECT        => sys::ignore,
+            IOCTL           => sys::console::ioctl_not_a_tty,
+            READ            => fds.read(),
+            WRITE           => fds.write(),
+            WRITEV          => fds.writev(),
+            CLOSE           => fds.close(),
+            EXIT_GROUP      => sys::process::exit,
+        });
+    });
+    git.binary_for(git_p, "usr/bin/git")
+        .binary_for_template(remote, "usr/libexec/git-core/git-remote-http")
+        .binary_for_template(envsubst, "usr/libexec/git-core/git-sh-i18n--envsubst");
+    busybox.binary_for_template(sh, "bin/busybox");
     let git_t = git_p.template();
-    procs.on_exec(git_t, move |e| match e.path() {
-        "/usr/bin/git" | "/usr/libexec/git-core/git" => e.run(git_t),
+    // Who may start what: git and the shell start git, its scripts (with
+    // the shell), the shell and busybox's applets; only git starts the
+    // HTTPS helper.
+    let decide = move |e: &sys::spawn::Exec| match e.path() {
         "/usr/libexec/git-core/git-remote-https" => e.run(remote),
+        "/usr/libexec/git-core/git-sh-i18n--envsubst" => e.run(envsubst),
+        "/usr/bin/git" => e.run(git_t),
+        p if p.starts_with("/usr/libexec/git-core/") && SCRIPTS.contains(&e.name()) => e.script(sh, "sh"),
+        _ if e.full_path().starts_with("/repo/.git/hooks/") => e.script(sh, "sh"), // hooks are shell scripts here
+        p if p.starts_with("/usr/libexec/git-core/git") => e.run(git_t), // git and its dashed commands
+        p if p.strip_prefix("/bin/").is_some_and(|a| APPLETS.contains(&a)) => e.run(sh),
         _ => e.refuse(Errno::ENOENT),
+    };
+    procs.on_exec(git_t, decide);
+    procs.on_exec(sh, move |e| match e.path() {
+        "/usr/libexec/git-core/git-remote-https" => e.refuse(Errno::EACCES), // git's helper, not the shell's
+        _ => decide(e),
     });
 
-    git_p.start_after(musl).start_after(certs);
+    git_p.start_after(musl).start_after(certs).start_after(busybox);
     for l in &libs {
         git_p.start_after(*l);
     }
-    let show: &'static Show = alloc::boxed::Box::leak(alloc::boxed::Box::new(Show { git: git_p, root, net, waiting: core::cell::RefCell::default() }));
+    let show: &'static Show = alloc::boxed::Box::leak(alloc::boxed::Box::new(Show { git: git_p, root, net, waiting: core::cell::RefCell::default(), step: core::cell::Cell::new(0) }));
     purebin::register_subsystem(show);
     git_p.start_after(show);
 }
+
+/// git's commands that are shell scripts (in its exec path).
+const SCRIPTS: &[&str] = &[
+    "git-submodule", "git-merge-octopus", "git-merge-one-file", "git-merge-resolve", "git-mergetool",
+    "git-quiltimport", "git-request-pull", "git-web--browse", "git-difftool--helper", "git-filter-branch",
+];
+
+/// busybox's applets on `PATH` (`/bin`): the shell and what git's scripts use.
+const APPLETS: &[&str] = &[
+    "sh", "cat", "sed", "grep", "tr", "cut", "sort", "uniq", "wc", "head", "tail", "basename", "dirname", "mkdir",
+    "rm", "mv", "cp", "ls", "env", "expr", "true", "false", "printf", "echo", "test", "[", "uname",
+];
 
 fn leak(s: alloc::string::String) -> &'static str {
     alloc::boxed::Box::leak(s.into_boxed_str())
@@ -247,7 +364,27 @@ struct Show {
     root: &'static Ram,
     net: &'static Net,
     waiting: core::cell::RefCell<alloc::vec::Vec<&'static Program>>,
+    /// The command running: 0 the clone, then `STEPS[n - 1]`.
+    step: core::cell::Cell<usize>,
 }
+
+/// Everyday commands after the clone (a survey: each one's exit status).
+const STEPS: &[&[&str]] = &[
+    &["git", "-C", "/repo", "log", "--oneline", "-1"],
+    &["git", "-C", "/repo", "status", "--short", "--branch"],
+    &["git", "-C", "/repo", "describe", "--always"],
+    &["git", "-C", "/repo", "checkout", "-q", "-b", "work"],
+    &["git", "-C", "/repo", "commit", "-q", "--allow-empty", "-m", "Empty commit"], // runs the post-commit hook
+    &["git", "-C", "/repo", "config", "alias.hello", "!echo hello from an alias in $(pwd)"],
+    &["git", "-C", "/repo", "hello"],
+    &["git", "-C", "/repo", "fsck", "--no-progress"],
+    &["git", "-C", "/repo", "gc", "-q"],
+    &["git", "-C", "/repo", "maintenance", "run"],
+    &["git", "-C", "/repo", "submodule", "status"],
+    &["git", "clone", "-q", "/repo", "/copy"],
+    &["git", "-C", "/copy", "log", "--oneline"],
+    &["git", "-C", "/repo", "fetch", "-q", "--depth", "1", "origin"],
+];
 
 impl StartSignal for Show {
     fn add_waiting(&self, program: &'static Program) {
@@ -287,15 +424,33 @@ impl Subsystem for Show {
             return true;
         }
         let Some(status) = self.git.exit_status() else { return false };
-        println!("git clone exited with {status}");
-        let show = |path: &str| {
-            let node = self.root.lookup(path.as_bytes()).ok();
-            let data = node.and_then(|n| self.root.contents(n)).unwrap_or(b"(missing)\n");
-            println!("{path}: {}", core::str::from_utf8(data).unwrap_or("?").trim_end());
-        };
-        show("repo/.git/HEAD");
-        show("repo/.git/shallow");
-        show("repo/README");
-        purebin::exit(status);
+        let n = self.step.get();
+        if n == 0 {
+            println!("git clone exited with {status}");
+            let show = |path: &str| {
+                let node = self.root.lookup(path.as_bytes()).ok();
+                let data = node.and_then(|n| self.root.contents(n)).unwrap_or(b"(missing)\n");
+                println!("{path}: {}", core::str::from_utf8(data).unwrap_or("?").trim_end());
+            };
+            show("repo/.git/HEAD");
+            show("repo/.git/shallow");
+            show("repo/README");
+            // A hook (git runs it with the shell: see the exec handler).
+            self.root.executable("/repo/.git/hooks/post-commit", b"#!/bin/sh\necho \"post-commit hook: $(git log -1 --format=%s)\" > /tmp/hook.txt\n");
+        } else {
+            if let Ok(node) = self.root.lookup(b"tmp/hook.txt") {
+                print!("{}", core::str::from_utf8(self.root.contents(node).unwrap_or(b"")).unwrap_or("?"));
+                let _ = self.root.unlink(b"tmp/hook.txt");
+            }
+            println!("-> exit {status}");
+        }
+        if n == STEPS.len() {
+            purebin::exit(0);
+        }
+        println!("$ {}", STEPS[n].join(" "));
+        self.step.set(n + 1);
+        self.git.set_argv(STEPS[n]);
+        self.git.restart();
+        true
     }
 }
