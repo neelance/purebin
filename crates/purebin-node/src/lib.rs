@@ -1,5 +1,5 @@
-//! Node.js for Linux on arm64 from nixpkgs (today 26.13.1:
-//! `nodejs-slim_26` and its npm), fetched from the Nix binary cache
+//! Node.js for Linux on arm64 from nixpkgs (`nodejs-slim_22`, `_24` and
+//! `_26`, each with its npm: [`V22`], [`V24`], [`V26`]), fetched from the Nix binary cache
 //! (`purebin_fetch::nix`, checked by signature and hash) the first time and
 //! from the cache after that; and npm's cache made from a lockfile
 //! ([`npm`]).
@@ -14,8 +14,9 @@
 //! files.mount("/usr/lib/node_modules/npm", node.npm());  // npm's files
 //! ```
 //!
-//! One version for now: another is two more store paths (a [`Version`]),
-//! added when a program needs it.
+//! All three come from one nixpkgs evaluation (Hydra eval 1831804 of
+//! `nixpkgs:unstable`), so they share glibc and most libraries. Another
+//! version is two more store paths (a [`Version`]).
 //!
 //! The binary names its loader and libraries (glibc, libstdc++, ICU,
 //! OpenSSL, ...) by store path: the store mounted at `/nix/store` is all
@@ -38,6 +39,18 @@ pub struct Version {
     pub npm: &'static str,
 }
 
+/// nixpkgs' nodejs-slim_22 (22.23.5) for aarch64-linux (Hydra build 353156008).
+pub const V22: Version = Version {
+    node: "/nix/store/x2sfh79n6md7p73lqk45wwjrbfy96g5c-nodejs-slim-22.23.5",
+    npm: "/nix/store/0viqxbdwcc3qzzdhv8h8cjrvs1p0qndh-nodejs-slim-22.23.5-npm",
+};
+
+/// nixpkgs' nodejs-slim_24 (24.22.2) for aarch64-linux (Hydra build 352428229).
+pub const V24: Version = Version {
+    node: "/nix/store/ycwb9dbr67z9y7wdzm73bgjs4gsq8kb6-nodejs-slim-24.22.2",
+    npm: "/nix/store/mzmsjj454wk6pgc9slwdz9hqxjmavbcq-nodejs-slim-24.22.2-npm",
+};
+
 /// nixpkgs' nodejs-slim_26 (26.13.1) for aarch64-linux (Hydra build 353156010).
 pub const V26: Version = Version {
     node: "/nix/store/xcc70nr4632jyd3wmhl5rh7jfq2lfmmk-nodejs-slim-26.13.1",
@@ -54,6 +67,16 @@ pub struct Node {
 }
 
 impl Node {
+    /// Node 22 ([`V22`]): see [`download`](Self::download).
+    pub fn v22(downloads: &'static purebin_fetch::download::Downloads) -> Node {
+        Self::download(downloads, &V22)
+    }
+
+    /// Node 24 ([`V24`]): see [`download`](Self::download).
+    pub fn v24(downloads: &'static purebin_fetch::download::Downloads) -> Node {
+        Self::download(downloads, &V24)
+    }
+
     /// Node 26 ([`V26`]): see [`download`](Self::download).
     pub fn v26(downloads: &'static purebin_fetch::download::Downloads) -> Node {
         Self::download(downloads, &V26)

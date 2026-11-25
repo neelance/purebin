@@ -507,3 +507,9 @@ fn setup(k: &mut Kernel) {
   kind shared one input section per object file; now each record has a
   section of its own (`concat!` with `module_path!`/`line!`/`column!`),
   no `#[used]`, and the linker script gathers them.
+- Node 22 and 24 next to 26 (`purebin_node::V22`, `V24`), from the same
+  Hydra evaluation (they share glibc and most libraries). Checked by
+  switching the kernels by hand: `node` prints v22.23.5 and v24.22.2,
+  `npm --version` 10.9.9 and 11.19.1 (these read with `pread64`, now in
+  the `npm` kernel's table), `npm-install` passes on both. The tests run
+  26 only.

@@ -62,7 +62,8 @@ never-freeing `munmap`: V8 reuses its own pages enough at this size.
 
 - Node and its whole closure (glibc, libstdc++, ICU, OpenSSL, ...; and
   npm for the other kernels) come from the Nix binary cache: two store
-  paths pinned in `crates/purebin-node` (`V26`, shared by all Node kernels;
+  paths pinned in `crates/purebin-node` (`V26`; `V22` and `V24` work too:
+  `Node::v22(downloads)`; shared by all Node kernels;
   `purebin_fetch::nix`), every narinfo's signature and NAR's hash checked, fetched
   the first time and from the cache after that. The store is mounted at
   `/nix/store`; the binary names its loader and libraries there. Not on

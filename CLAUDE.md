@@ -54,7 +54,7 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
     signatures checked, `.nar.zst` pinned by the narinfo's hash, unpacked
     into a store tree, ELF files page-aligned).
   - `purebin-node` (Node and its npm from the Nix store, pinned per
-    version (`Node::v26`); `node.mount(root, files)` gives a program the
+    version: `Node::v22`, `v24`, `v26`; `node.mount(root, files)` gives a program the
     store and `/proc/self/exe`; `npm`: npm's cache made from a lockfile,
     a download per package, checked by integrity), `purebin-git` (a repository's tree at
     a commit, branch or tag: resolved and shallow-cloned by git from the

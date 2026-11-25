@@ -40,6 +40,7 @@ fn setup(k: &mut Kernel) {
         OPENAT          => files.openat(),
         NEWFSTATAT      => files.newfstatat(), // the loader looks at its libraries
         READ            => fds.read(),
+        PREAD64         => fds.pread64(), // npm 10 and 11.19 (Node 22, 24); not npm 11.20
         FSTAT           => fds.fstat(),
         CLOSE           => fds.close(),
         FACCESSAT       => files.faccessat(),
