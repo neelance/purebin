@@ -551,3 +551,8 @@ fn setup(k: &mut Kernel) {
   on the way: a woken thread runs only once the running one blocks, so
   while npm installs (many syscalls, none blocking) the file tree waits;
   most visible under `trace`.
+- A time slice: a thread that has run for 10 ms (`thread::SLICE_NS`)
+  gives way at its next syscall when another is runnable (still no timer
+  interrupts). While npm installed under `trace`, the file tree program
+  timed out; now it answers in ~15 ms. The test suite's times didn't
+  change, and the thread tests stayed stable over repeated runs.

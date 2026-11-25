@@ -10,7 +10,10 @@
 //!
 //! Switches happen only at syscalls, never by timer: a thread runs until it
 //! blocks ([`Ctx::block`](crate::Ctx::block)), yields
-//! ([`Ctx::yield_now`](crate::Ctx::yield_now)) or exits. When every thread
+//! ([`Ctx::yield_now`](crate::Ctx::yield_now)) or exits, or until it has
+//! run for [`SLICE_NS`] while another thread is runnable: then it gives
+//! way at its next syscall (a program busy with syscalls that never block,
+//! like npm installing, doesn't keep a woken server from answering). When every thread
 //! is blocked, the CPU waits for the earliest deadline. With no deadline,
 //! no thread waiting for the host ([`Ctx::block_for_host`](crate::Ctx::block_for_host))
 //! and no subsystem expecting work from outside
@@ -37,6 +40,9 @@ use crate::trap::TrapFrame;
 pub const MAX_THREADS: usize = 32;
 /// Exit code when every thread is blocked and nothing can wake any of them.
 pub const EXIT_DEADLOCK: u32 = 103;
+/// How long a thread runs before giving way to another runnable one (at
+/// its next syscall).
+pub const SLICE_NS: u64 = 10_000_000;
 
 /// What the thread sees when it is woken by [`wake`] (rather than by its
 /// deadline, in which case it sees what the blocking handler returned).
@@ -126,6 +132,8 @@ struct Threads {
     /// Set when the running thread blocked, yielded or exited: switch after
     /// the current syscall.
     reschedule: bool,
+    /// When the running thread got the CPU (for [`SLICE_NS`]).
+    running_since: u64,
     /// More than one thread has existed (trace lines then show thread ids).
     multi: bool,
     initialized: bool,
@@ -137,6 +145,7 @@ static mut THREADS: Threads = Threads {
     next_tid: 2,
     seq: 0,
     reschedule: false,
+    running_since: 0,
     multi: false,
     initialized: false,
 };
@@ -440,6 +449,18 @@ pub(crate) fn save_blocked(frame: &TrapFrame) {
 pub(crate) fn schedule_if_needed(frame: &mut TrapFrame) {
     // Avoid initializing the table for single-threaded programs.
     let t = unsafe { &mut *core::ptr::addr_of_mut!(THREADS) };
+    if !t.reschedule && t.multi {
+        // Its slice is up and another thread could run: round-robin.
+        let now = crate::clock::uptime_ns();
+        if now >= t.running_since + SLICE_NS {
+            let cur = t.current;
+            if t.slots.iter().enumerate().any(|(i, s)| i != cur && s.state == State::Runnable) {
+                t.reschedule = true;
+            } else {
+                t.running_since = now; // alone: a new slice
+            }
+        }
+    }
     if !t.reschedule {
         return;
     }
@@ -452,6 +473,7 @@ pub(crate) fn schedule_if_needed(frame: &mut TrapFrame) {
         s.tpidr = read_tpidr();
     }
     let next = pick(cur);
+    t.running_since = crate::clock::uptime_ns();
     if next != cur || t.slots[cur].state == State::Free {
         t.current = next;
         if t.slots[next].program != t.slots[cur].program || t.slots[cur].state == State::Free {

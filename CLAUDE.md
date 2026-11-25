@@ -195,7 +195,9 @@ declaring it is (`crates/purebin/linker.ld` gathers them).
   (`keeps_alive()`: forwarded ports, rerun/cache rules, a download waiting
   for DNS). A wait another thread must end uses plain `ctx.block`.
 - Threads switch only after a syscall handler returns (`thread::schedule_if_needed`
-  swaps the trap frame); handlers never wait, they call `ctx.block(...)`.
+  swaps the trap frame): when the thread blocked, yielded or exited, or
+  ran for `thread::SLICE_NS` (10 ms) while another is runnable. Handlers
+  never wait, they call `ctx.block(...)`.
   Open files don't block at all: they return `EAGAIN`, and the descriptor
   layer (`sys::fd::Open::or_wait`) blocks on `ready_key()` unless
   `O_NONBLOCK`; whatever changes a file's readiness wakes `ready_key()`.

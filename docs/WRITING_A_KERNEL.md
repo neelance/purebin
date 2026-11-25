@@ -808,8 +808,10 @@ when they create a thread) get real threads on the one CPU, from the
 library (`crates/purebin/src/thread.rs`, handlers in `sys::thread` and `sys::poll`):
 
 - **Cooperative.** A thread runs until it blocks (`futex` wait, `nanosleep`,
-  `epoll_pwait`), yields (`sched_yield`) or exits; then the next runnable
-  thread runs (round-robin). No timer interrupts, so no preemption: a thread
+  `epoll_pwait`), yields (`sched_yield`) or exits, or until it has run for
+  10 ms while another thread is runnable (`thread::SLICE_NS`: it gives way
+  at its next syscall); then the next runnable thread runs (round-robin).
+  No timer interrupts, so no preemption: a thread
   that spins in user space waiting for another, without any syscall, hangs.
   Runtimes spin briefly and then make a syscall, so they are fine.
 - Each thread keeps its own registers, FP/SIMD registers and `TPIDR_EL0`
