@@ -11,8 +11,7 @@
 //! Ports a kernel makes reachable (`host_port!`): with vmnet-helper
 //! installed (macOS 26+, no root), the kernel gets its own address on a
 //! network only the Mac reaches, and each port is there under its own
-//! number; else they're forwarded from 127.0.0.1. `--no-vmnet` forwards
-//! anyway.
+//! number; else they're forwarded from 127.0.0.1.
 //!
 //! A program lives in `programs/<name>/`. `test` compares the UART output with
 //! `expected.txt`, the exit code with `expected_exit` (default 0), and each
@@ -42,7 +41,6 @@ fn main() -> ExitCode {
     let release = args.iter().any(|a| a == "--release");
     ACCEL.store(args.iter().any(|a| a == "--accel"), std::sync::atomic::Ordering::Relaxed);
     FP_SAVE_ALWAYS.store(args.iter().any(|a| a == "--fp-save-always"), std::sync::atomic::Ordering::Relaxed);
-    NO_VMNET.store(args.iter().any(|a| a == "--no-vmnet"), std::sync::atomic::Ordering::Relaxed);
     let rest: Vec<&str> = args.iter().map(String::as_str).filter(|a| !a.starts_with("--")).collect();
     // `name=value` after the program: kernel arguments (`purebin::kernel_arg!`).
     let (rest, kargs): (Vec<&str>, Vec<&str>) = rest.into_iter().partition(|a| !a.contains('='));
@@ -62,8 +60,8 @@ fn main() -> ExitCode {
         _ => {
             eprintln!(
                 "usage: cargo xtask new <program> <linux-binary>\n       \
-                 cargo xtask run <program> [name=value...] [--release] [--accel] [--fp-save-always] [--no-vmnet]\n       \
-                 cargo xtask trace <program> [name=value...] [--release] [--accel] [--fp-save-always] [--no-vmnet] [--only=futex,clone,...]\n       \
+                 cargo xtask run <program> [name=value...] [--release] [--accel] [--fp-save-always]\n       \
+                 cargo xtask trace <program> [name=value...] [--release] [--accel] [--fp-save-always] [--only=futex,clone,...]\n       \
                  cargo xtask test [program...] [--release] [--accel] [--fp-save-always]"
             );
             ExitCode::from(2)
@@ -106,10 +104,6 @@ static KERNEL_ARGS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new(
 
 /// Set by `--accel`: use the host hypervisor instead of CPU emulation.
 static ACCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Set by `--no-vmnet`: forward ports from 127.0.0.1 even with
-/// vmnet-helper installed.
-static NO_VMNET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Set by `--fp-save-always`: build the kernel to save the programs' FP/SIMD
 /// registers on every trap (`purebin::simd`), a diagnostic: if a crash goes
@@ -188,7 +182,7 @@ fn qemu(kernel: &Path, cache_dir: &Path, tmp: &Path) -> Result<(Command, Option<
         let forwards: String = if vmnet.is_some() {
             String::new()
         } else {
-            if !ports.is_empty() && !NO_VMNET.load(std::sync::atomic::Ordering::Relaxed) {
+            if !ports.is_empty() {
                 eprintln!("[xtask] (with vmnet-helper installed, the kernel gets an address of its own: see docs/WRITING_A_KERNEL.md)");
             }
             host_forwards(&ports)?.iter().map(|(host, p)| format!(",hostfwd=tcp:127.0.0.1:{host}-10.0.2.15:{p}")).collect()
@@ -234,12 +228,8 @@ struct Vmnet {
 }
 
 impl Vmnet {
-    /// Starts vmnet-helper on a free subnet; `None` if it isn't installed
-    /// (or `--no-vmnet`).
+    /// Starts vmnet-helper on a free subnet; `None` if it isn't installed.
     fn start(tmp: &Path) -> Result<Option<Vmnet>, String> {
-        if NO_VMNET.load(std::sync::atomic::Ordering::Relaxed) {
-            return Ok(None);
-        }
         let Some(helper) = vmnet_helper() else { return Ok(None) };
         let socket = tmp.join("vmnet.sock");
         if socket.as_os_str().len() > 100 {

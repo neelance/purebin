@@ -308,7 +308,7 @@ wc.syscall(nr::READ, wc_fds.read());
     on a network only the Mac reaches: `http://10.77.<n>.2:8080/`. Every
     kernel has its own, so several run side by side with the same ports.
     Undeclared ports are refused, and nothing goes out that way.
-  - Otherwise (or with `--no-vmnet`), `127.0.0.1:8080` on the Mac is
+  - Otherwise `127.0.0.1:8080` on the Mac is
     forwarded (peer 10.0.2.2); xtask fails if the port is taken there.
     `purebin_net::host_port_any!(3000, "app")` forwards from any free
     port instead (for what a person opens, like the dashboard).

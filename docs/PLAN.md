@@ -538,5 +538,5 @@ fn setup(k: &mut Kernel) {
   (no route; outbound and DNS stay on the restricted user-mode card) and
   announces itself with a gratuitous ARP (vmnet-helper learns its client
   from the first packet). Two `devserver-host` run side by side on 8080
-  and 7000. Without the helper, or `--no-vmnet`, ports are forwarded as
+  and 7000. Without the helper, ports are forwarded as
   before.

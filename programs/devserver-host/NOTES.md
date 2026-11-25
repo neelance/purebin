@@ -13,7 +13,7 @@ The server answers on port 8080 and the dashboard on 7000
 `s.dashboard.forward_from_host()`); xtask prints the URLs. With
 vmnet-helper installed, the kernel has its own address
 (`http://10.77.1.2:8080/`, `http://10.77.1.2:7000/`), so several
-instances run side by side; otherwise (or `--no-vmnet`) 8080 is
+instances run side by side; otherwise 8080 is
 forwarded from 127.0.0.1 (xtask fails if it's taken) and the dashboard
 from a free port. The dashboard shows
 what npm and the server read (and missed), why and when each restarted,

@@ -85,7 +85,6 @@ aarch64-unknown-linux-musl (Rust test programs). rustup is keg-only: prefix with
 - `cargo xtask trace <program> [--only=futex,clone]` — same, logging every syscall (or just those)
   (`run`, `trace` and `test` add `<function+off>` to `pc`/`lr` addresses in kernel reports)
 - `cargo xtask test [program...]` — build, boot, compare stdout/exit code with expectations
-- `--no-vmnet` (run/trace): forward ports from 127.0.0.1 even with vmnet-helper installed.
 - `--accel` (run/trace/test): use the Mac's hypervisor (HVF) instead of CPU emulation
   (see `docs/HW_ACCEL.md`).
 - `--fp-save-always` (run/trace/test): a diagnostic build that saves the programs'
@@ -138,7 +137,7 @@ declaring it is (`crates/purebin/linker.ld` gathers them).
   kernel's address (`.2`) in fw_cfg (`opt/purebin/net`): each port is at
   `http://10.77.<n>.2:<port>/`, so kernels run side by side with the
   same ports. `purebin-net` listens there and never connects out through
-  it. Otherwise (or `--no-vmnet`) ports are forwarded on QEMU's user-mode
+  it. Otherwise ports are forwarded on QEMU's user-mode
   network with `restrict=on` (the guest reaches nothing) and `hostfwd`
   from `127.0.0.1` only: the same port for `host_port!` (xtask fails if
   it's taken), any free one for `host_port_any!`. xtask prints every URL.
