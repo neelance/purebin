@@ -249,6 +249,11 @@ impl Downloads {
         d
     }
 
+    /// The cache its files go to (for layers that keep more there).
+    pub(crate) fn cache(&self) -> &'static Cache {
+        self.cache
+    }
+
     /// The fetcher may connect to `dest` (and to nothing else outside).
     pub fn allow(&self, dest: &'static HostOutbound) -> &Self {
         self.sockets.allow_outbound(dest);

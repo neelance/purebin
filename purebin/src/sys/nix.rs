@@ -28,17 +28,20 @@
 //! narinfo's references are fetched the same way, until the closure is
 //! complete.
 //!
-//! **Caching**: narinfos (checked again when read back) and compressed
-//! NARs are kept in the cache like other downloads; with both there, no
-//! network at all.
+//! **Caching**: narinfos (checked again when read back) are kept in the
+//! cache like other downloads, and each NAR decompressed, as a blob named
+//! by its SHA-256: the narinfo's `NarHash`, which the cache checks when
+//! it reads the blob. A boot with both there needs no network and no
+//! decompression (the slow part: 10 s for git's 58 MB, emulated).
 //!
 //! A store path that can't be had (no narinfo, a bad signature or hash,
 //! another compression) is logged; programs that wait for a closure with
 //! it don't start.
 //!
-//! Shortcuts: NARs are unpacked again at every boot (not cached as
-//! trees); xz-compressed NARs (older paths) aren't supported; the store
-//! is in RAM; file contents point into the decompressed NAR (kept whole).
+//! Shortcuts: the compressed NAR stays in the cache too (the download
+//! layer keeps what it fetched); xz-compressed NARs (older paths) aren't
+//! supported; the store is in RAM; file contents point into the
+//! decompressed NAR (kept whole).
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -50,6 +53,7 @@ use core::cell::{Cell, RefCell};
 
 use crate::hash::sha256;
 use crate::kernel::{Program, StartSignal, Subsystem, Template};
+use crate::sys::cache::hex;
 use crate::sys::download::{Downloads, Fetch, Hash, Later, leak, leak_str};
 use crate::sys::fs::{FileSystem, Ram};
 
@@ -165,9 +169,18 @@ impl Nix {
                 for r in &info.references {
                     self.want(r);
                 }
+                // Unpacked before: the NAR itself, named by its SHA-256
+                // (the narinfo's NarHash; the cache checks it on reading).
+                let cached = info.nar_hash().and_then(|h| self.downloads.cache().get_blob(b"blobs", hex(&h).as_bytes()));
+                let cached = cached.filter(|n| n.len() == info.nar_size);
+                *p.info.borrow_mut() = Some(info); // its references: the closure check follows them
+                if let Some(nar) = cached {
+                    return self.unpack_nar(p, leak(nar));
+                }
+                let info = p.info.borrow();
+                let info = info.as_ref().expect("nix: a narinfo");
                 let url = format!("{CACHE_URL}/{}", info.url);
                 *p.fetch.borrow_mut() = Some(self.downloads.file(&url, Hash::Sha256(hash)));
-                *p.info.borrow_mut() = Some(info);
                 p.phase.set(Phase::Nar);
             }
             Phase::Nar => {
@@ -188,15 +201,26 @@ impl Nix {
                 if nar.len() != info.nar_size || Some(sha256(&nar)) != info.nar_hash() {
                     return self.fail(p, "its NAR doesn't match NarHash");
                 }
-                let nar = leak(nar);
-                if let Err(why) = unpack(nar, &format!("/{}", p.base), self.store.ram()) {
-                    return self.fail(p, &format!("its NAR is malformed: {why}"));
+                // Kept decompressed: the next boot skips the decompression.
+                let hash = info.nar_hash().expect("checked above");
+                if let Err(e) = self.downloads.cache().put(b"blobs", hex(&hash).as_bytes(), &nar) {
+                    crate::klog!("nix: storing {} in the cache failed: errno {}", p.base, e.0); // only costs time next boot
                 }
-                crate::klog!("nix: {} ({} KB)", p.base, nar.len() >> 10);
-                p.phase.set(Phase::Done);
+                drop(info);
+                return self.unpack_nar(p, leak(nar));
             }
             Phase::Done | Phase::Failed => return false,
         }
+        true
+    }
+
+    /// Unpacks store path `p`'s NAR (checked) into the store.
+    fn unpack_nar(&self, p: &StorePath, nar: &'static [u8]) -> bool {
+        if let Err(why) = unpack(nar, &format!("/{}", p.base), self.store.ram()) {
+            return self.fail(p, &format!("its NAR is malformed: {why}"));
+        }
+        crate::klog!("nix: {} ({} KB)", p.base, nar.len() >> 10);
+        p.phase.set(Phase::Done);
         true
     }
 

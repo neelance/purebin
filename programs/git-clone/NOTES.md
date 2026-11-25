@@ -57,4 +57,5 @@ and exit status.
   every run.
 - The hook writes to `/tmp/hook.txt` (git sends hooks' stdout to
   stderr), which the harness prints.
-- The store is unpacked again at every boot (about 15 s emulated).
+- The store is in RAM (166 MB); a boot reads each store path's NAR from
+  the cache (kept decompressed) and unpacks it in place.

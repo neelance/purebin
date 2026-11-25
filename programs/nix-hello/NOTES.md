@@ -16,5 +16,4 @@ once they were fetched).
 ## Shortcuts taken
 
 - `getrandom` is deterministic.
-- The store is in RAM (about 48 MB here, glibc's locale data most of it)
-  and is unpacked again at every boot.
+- The store is in RAM (about 48 MB here, glibc's locale data most of it).

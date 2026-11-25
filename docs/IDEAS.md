@@ -289,8 +289,6 @@ Reported and not fixed (small, or needing the structure above):
 
 ## Nix
 
-- **Cache unpacked store paths as trees** (as archives are): today each
-  boot decompresses and unpacks every NAR (glibc: 47 MB).
 - **Fetch a closure's narinfos in one run**: references are found level
   by level today (a fetcher run per level).
 - **xz-compressed NARs** (older store paths), and binary caches other
