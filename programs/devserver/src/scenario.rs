@@ -74,7 +74,7 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache
     );
     npm.named("npm").env(ENV).start_after(packages);
     let npm_env = NodeEnv::new(node);
-    npm_env.register(npm);
+    npm_env.register(node, npm);
     purebin::syscalls!(npm, {
         SOCKET => sys::no_sockets, // npm: no network
     });
@@ -91,7 +91,7 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache
     let server = node.program(k, &["node", "--single-threaded", "/app/server.js"]);
     server.named("server").env(ENV);
     let server_env = NodeEnv::new(node);
-    server_env.register(server);
+    server_env.register(node, server);
     // The server: sockets in the scenario's network namespace.
     purebin_net::Sockets::new(net, server_env.fds).register(server);
     // It starts once npm has published node_modules the first time.
@@ -136,63 +136,12 @@ impl NodeEnv {
 
     /// Registers what every Node program needs of program `p`, on these
     /// files and descriptors. Not sockets: each program decides.
-    fn register(&self, p: &Program) {
+    fn register(&self, node: &purebin_node::Node, p: &Program) {
         let NodeEnv { files, fds, poll, pipes } = *self;
+        node.register(p, fds, files, poll, pipes); // what Node itself needs
         purebin::syscalls!(p, {
-            // The dynamic loader: open, read and map each library.
-            BRK               => sys::mem::brk,
-            MMAP              => fds.mmap(),
-            OPENAT            => files.openat(),
-            READ              => fds.read(),
-            FSTAT             => fds.fstat(),
-            CLOSE             => fds.close(),
-            FACCESSAT         => files.faccessat(),
-            // Shortcut: all pages stay accessible (shared ones are copied on write).
-            MPROTECT          => sys::ignore,
-            MUNMAP            => sys::mem::munmap,
-            MADVISE           => sys::ignore,
-
-            // glibc's startup and threads.
-            SET_TID_ADDRESS   => sys::process::set_tid_address,
-            SET_ROBUST_LIST   => sys::thread::set_robust_list,
-            RSEQ              => sys::thread::rseq_unavailable,
-            PRLIMIT64         => sys::process::prlimit64,
-            GETRANDOM         => sys::random::getrandom_deterministic,
-            CLONE3            => sys::thread::clone3,
-            FUTEX             => sys::thread::futex,
-            EXIT              => sys::thread::exit_thread,
-            GETTID            => sys::thread::gettid,
-            GETPID            => sys::process::getpid,
-            PRCTL             => sys::ignore,
-            RT_SIGACTION      => sys::signal::rt_sigaction_ignore,
-            RT_SIGPROCMASK    => sys::signal::rt_sigprocmask_ignore,
-
-            // Clocks.
-            CLOCK_GETTIME     => sys::time::clock_gettime,
-            CLOCK_GETRES      => sys::time::clock_getres,
-            GETTIMEOFDAY      => sys::time::gettimeofday,
-
             // Who am I.
-            CAPGET            => sys::process::capget_none,
-            GETUID            => sys::process::getuid_root,
-            GETEUID           => sys::process::getuid_root,
-            GETGID            => sys::process::getuid_root,
-            GETEGID           => sys::process::getuid_root,
             GETGROUPS         => sys::process::getgroups_none,
-            READLINKAT        => files.readlinkat(),
-            GETCWD            => sys::fs::getcwd,
-            UNAME             => sys::process::uname,
-            SYSINFO           => sys::process::sysinfo,
-
-            // libuv's event loop.
-            EVENTFD2          => poll.eventfd2(),
-            PIPE2             => pipes.pipe2(),
-            IO_URING_SETUP    => sys::unavailable,
-
-            // Output.
-            FCNTL             => fds.fcntl(),
-            IOCTL             => sys::console::ioctl_not_a_tty,
-            WRITE             => fds.write(),
 
             // Module resolution, Node's compile cache, process info.
             STATX             => files.statx(),
@@ -204,7 +153,6 @@ impl NodeEnv {
             // npm ci: the cache, extracting packages, links, removing the old tree.
             GETDENTS64        => fds.getdents64(),
             PREAD64           => fds.pread64(),
-            NEWFSTATAT        => files.newfstatat(),
             SYMLINKAT         => files.symlinkat(),
             UNLINKAT          => files.unlinkat(),
             // Shortcut: modes aren't kept (npm marks bin scripts executable).
@@ -212,9 +160,6 @@ impl NodeEnv {
             UMASK             => sys::process::umask,
             GETRUSAGE         => sys::process::getrusage,
             SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
-
-            EXIT_GROUP        => sys::process::exit,
         });
-        poll.register_epoll(p); // epoll_create1, epoll_ctl, epoll_pwait
     }
 }

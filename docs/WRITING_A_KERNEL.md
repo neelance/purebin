@@ -149,7 +149,7 @@ network code):
 | `purebin-host` | host directories over 9P (`host_dir!`), the action cache (`cache`) |
 | `purebin-dashboard` | the web page served by the kernel |
 | `purebin-fetch` | `download` (files and archives pinned by hash), `nix` (store paths) |
-| `purebin-node` | Node and npm from the Nix store (`Node::v22`, `v24`, `v26`), npm's cache from a lockfile (`npm`) |
+| `purebin-node` | Node and npm from the Nix store (`Node::v22`, `v24`, `v26`); `node.register(p, ...)`: the syscalls Node itself needs (the harness adds the rest); npm's cache from a lockfile (`npm`) |
 | `purebin-git`, `purebin-map` | a repository's tree; a tool per item |
 
 Harnesses write `use purebin_posix as sys;` and then `sys::fd::Fds`,

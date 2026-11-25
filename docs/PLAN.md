@@ -513,3 +513,11 @@ fn setup(k: &mut Kernel) {
   `npm --version` 10.9.9 and 11.19.1 (these read with `pread64`, now in
   the `npm` kernel's table), `npm-install` passes on both. The tests run
   26 only.
+- Groups of syscalls: most generic groups ("glibc startup", "memory")
+  appear only in part (harnesses register what their program calls), so
+  no helpers for them. Two that fit: `poll.register_epoll(p)` (the three
+  epoll calls, useless one without the others) and `node.register(p,
+  fds, files, poll, pipes)`: the 46 handlers all four Node tables shared
+  (the loader, memory, threads, clocks, identity, libuv's loop, stdio;
+  nothing reaching outside the kernel). npm's 8 and an install's 7 more
+  stay in the harnesses, as do sockets.

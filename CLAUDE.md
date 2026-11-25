@@ -55,7 +55,8 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
     into a store tree, ELF files page-aligned).
   - `purebin-node` (Node and its npm from the Nix store, pinned per
     version: `Node::v22`, `v24`, `v26`; `node.mount(root, files)` gives a program the
-    store and `/proc/self/exe`; `npm`: npm's cache made from a lockfile,
+    store and `/proc/self/exe`; `node.register(p, fds, files, poll,
+    pipes)` the syscalls Node itself needs (nothing outside the kernel); `npm`: npm's cache made from a lockfile,
     a download per package, checked by integrity), `purebin-git` (a repository's tree at
     a commit, branch or tag: resolved and shallow-cloned by git from the
     Nix store, run as processes with only its HTTPS helper on the
