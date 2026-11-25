@@ -46,6 +46,7 @@ impl Errno {
     pub const ENOSYS: Errno = Errno(38);
     pub const ENOTEMPTY: Errno = Errno(39);
     pub const EAFNOSUPPORT: Errno = Errno(97);
+    pub const ENETUNREACH: Errno = Errno(101);
     pub const ETIMEDOUT: Errno = Errno(110);
 }
 

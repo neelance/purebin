@@ -8,6 +8,12 @@
 //! `--accel` runs QEMU with the host's hypervisor (macOS: HVF) instead of
 //! emulating the CPU; works with run, trace and test.
 //!
+//! Ports a kernel makes reachable (`host_port!`): with vmnet-helper
+//! installed (macOS 26+, no root), the kernel gets its own address on a
+//! network only the Mac reaches, and each port is there under its own
+//! number; else they're forwarded from 127.0.0.1. `--no-vmnet` forwards
+//! anyway.
+//!
 //! A program lives in `programs/<name>/`. `test` compares the UART output with
 //! `expected.txt`, the exit code with `expected_exit` (default 0), and each
 //! file under `expected_files/` with the file the kernel exported at that
@@ -36,6 +42,7 @@ fn main() -> ExitCode {
     let release = args.iter().any(|a| a == "--release");
     ACCEL.store(args.iter().any(|a| a == "--accel"), std::sync::atomic::Ordering::Relaxed);
     FP_SAVE_ALWAYS.store(args.iter().any(|a| a == "--fp-save-always"), std::sync::atomic::Ordering::Relaxed);
+    NO_VMNET.store(args.iter().any(|a| a == "--no-vmnet"), std::sync::atomic::Ordering::Relaxed);
     let rest: Vec<&str> = args.iter().map(String::as_str).filter(|a| !a.starts_with("--")).collect();
     // `name=value` after the program: kernel arguments (`purebin::kernel_arg!`).
     let (rest, kargs): (Vec<&str>, Vec<&str>) = rest.into_iter().partition(|a| !a.contains('='));
@@ -55,8 +62,8 @@ fn main() -> ExitCode {
         _ => {
             eprintln!(
                 "usage: cargo xtask new <program> <linux-binary>\n       \
-                 cargo xtask run <program> [name=value...] [--release] [--accel] [--fp-save-always]\n       \
-                 cargo xtask trace <program> [name=value...] [--release] [--accel] [--fp-save-always] [--only=futex,clone,...]\n       \
+                 cargo xtask run <program> [name=value...] [--release] [--accel] [--fp-save-always] [--no-vmnet]\n       \
+                 cargo xtask trace <program> [name=value...] [--release] [--accel] [--fp-save-always] [--no-vmnet] [--only=futex,clone,...]\n       \
                  cargo xtask test [program...] [--release] [--accel] [--fp-save-always]"
             );
             ExitCode::from(2)
@@ -100,6 +107,10 @@ static KERNEL_ARGS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new(
 /// Set by `--accel`: use the host hypervisor instead of CPU emulation.
 static ACCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Set by `--no-vmnet`: forward ports from 127.0.0.1 even with
+/// vmnet-helper installed.
+static NO_VMNET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Set by `--fp-save-always`: build the kernel to save the programs' FP/SIMD
 /// registers on every trap (`purebin::simd`), a diagnostic: if a crash goes
 /// away with it, kernel code clobbering them is the suspect.
@@ -107,7 +118,7 @@ static FP_SAVE_ALWAYS: std::sync::atomic::AtomicBool = std::sync::atomic::Atomic
 
 /// QEMU command: first UART on stdout (program output), second UART on stderr
 /// (kernel log, program stderr, file announcements, and the exit marker).
-fn qemu(kernel: &Path, cache_dir: &Path) -> Result<Command, String> {
+fn qemu(kernel: &Path, cache_dir: &Path, tmp: &Path) -> Result<(Command, Option<Vmnet>), String> {
     let mut cmd = Command::new("qemu-system-aarch64");
     if ACCEL.load(std::sync::atomic::Ordering::Relaxed) {
         cmd.args(["-accel", "hvf", "-cpu", "host"]);
@@ -148,13 +159,40 @@ fn qemu(kernel: &Path, cache_dir: &Path) -> Result<Command, String> {
         // virtio devices use the modern interface (`purebin::virtio`).
         cmd.args(["-global", "virtio-mmio.force-legacy=false"]);
     }
-    if !ports.is_empty() || !outbound.is_empty() {
+    // The kernel's own address on a network only the Mac reaches, for its
+    // ports (vmnet through vmnet-helper), when there are ports and it's
+    // installed; else they're forwarded on the user-mode network.
+    let vmnet = if ports.is_empty() { None } else { Vmnet::start(tmp)? };
+    if let Some(v) = &vmnet {
+        // `vmnet-helper` hands packets over a datagram socket; the card
+        // has the MAC address vmnet gave, which the kernel looks for.
+        let q = tmp.join("vmnet-qemu.sock").display().to_string().replace(',', ",,");
+        let h = v.socket.display().to_string().replace(',', ",,");
+        cmd.arg("-netdev").arg(format!("dgram,id=vmnet,local.type=unix,local.path={q},remote.type=unix,remote.path={h}"));
+        cmd.arg("-device").arg(format!("virtio-net-device,netdev=vmnet,mac={}", v.mac));
+        let file = tmp.join("net");
+        std::fs::write(&file, format!("mac={}\naddress={}/24\n", v.mac, v.guest)).map_err(|e| format!("{}: {e}", file.display()))?;
+        cmd.arg("-fw_cfg").arg(format!("name=opt/purebin/net,file={}", file.display().to_string().replace(',', ",,")));
+        for p in &ports {
+            let what = if p.name.is_empty() { format!("port {}", p.port) } else { format!("{} (port {})", p.name, p.port) };
+            eprintln!("[xtask] {what} → http://{}:{}/", v.guest, p.port);
+        }
+    }
+    if (!ports.is_empty() && vmnet.is_none()) || !outbound.is_empty() {
         // QEMU's user-mode network: `restrict=on` lets the guest reach
         // nothing (not the host, not the internet); each port is forwarded
-        // from the host's loopback only (`purebin::host_port!`). A kernel
-        // that declares outbound destinations (`purebin::outbound!`) can
-        // reach the network; the kernel lets programs connect only there.
-        let forwards: String = host_forwards(&ports)?.iter().map(|(host, p)| format!(",hostfwd=tcp:127.0.0.1:{host}-10.0.2.15:{p}")).collect();
+        // from the host's loopback only (`purebin::host_port!`) unless the
+        // kernel has its own address. A kernel that declares outbound
+        // destinations (`purebin::outbound!`) can reach the network; the
+        // kernel lets programs connect only there.
+        let forwards: String = if vmnet.is_some() {
+            String::new()
+        } else {
+            if !ports.is_empty() && !NO_VMNET.load(std::sync::atomic::Ordering::Relaxed) {
+                eprintln!("[xtask] (with vmnet-helper installed, the kernel gets an address of its own: see docs/WRITING_A_KERNEL.md)");
+            }
+            host_forwards(&ports)?.iter().map(|(host, p)| format!(",hostfwd=tcp:127.0.0.1:{host}-10.0.2.15:{p}")).collect()
+        };
         let restrict = if outbound.is_empty() { ",restrict=on" } else { "" };
         if !outbound.is_empty() {
             eprintln!("[xtask] the kernel may connect to: {}", outbound.join(", "));
@@ -178,7 +216,103 @@ fn qemu(kernel: &Path, cache_dir: &Path) -> Result<Command, String> {
         cmd.arg("-fsdev").arg(format!("local,id=cache,path={path},security_model=none"));
         cmd.args(["-device", "virtio-9p-device,fsdev=cache,mount_tag=purebin-cache"]);
     }
-    Ok(cmd)
+    Ok((cmd, vmnet))
+}
+
+/// vmnet-helper (Homebrew, `nirs/vmnet-helper`; macOS 26+, no root)
+/// running for one boot: a host-only vmnet network `10.77.<n>.0/24` (the
+/// Mac at `.1`, the kernel at `.2`). Stopped on drop (and with the rest
+/// of the process group on Ctrl-C).
+struct Vmnet {
+    helper: std::process::Child,
+    /// The helper's datagram socket, which QEMU connects to.
+    socket: PathBuf,
+    /// The MAC address vmnet expects the kernel's card to have.
+    mac: String,
+    /// The kernel's address.
+    guest: String,
+}
+
+impl Vmnet {
+    /// Starts vmnet-helper on a free subnet; `None` if it isn't installed
+    /// (or `--no-vmnet`).
+    fn start(tmp: &Path) -> Result<Option<Vmnet>, String> {
+        if NO_VMNET.load(std::sync::atomic::Ordering::Relaxed) {
+            return Ok(None);
+        }
+        let Some(helper) = vmnet_helper() else { return Ok(None) };
+        let socket = tmp.join("vmnet.sock");
+        if socket.as_os_str().len() > 100 {
+            return Err(format!("{}: too long for a socket path (the temp dir is too deep)", socket.display()));
+        }
+        let (n, lock) = free_subnet()?;
+        let log = tmp.join("vmnet-helper.log");
+        let log_file = std::fs::File::create(&log).map_err(|e| format!("{}: {e}", log.display()))?;
+        let mut child = Command::new(&helper)
+            .arg("--socket")
+            .arg(&socket)
+            .args(["--operation-mode", "host", "--subnet-mask", "255.255.255.0"])
+            .arg("--start-address")
+            .arg(format!("10.77.{n}.1"))
+            .arg("--end-address")
+            .arg(format!("10.77.{n}.254"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(log_file)
+            .spawn()
+            .map_err(|e| format!("{}: {e}", helper.display()))?;
+        // Its first line, once the network is up: JSON with the MAC address.
+        let mut line = String::new();
+        let _ = std::io::BufRead::read_line(&mut BufReader::new(child.stdout.take().unwrap()), &mut line);
+        let _ = std::fs::remove_file(&lock); // the interface itself now shows the subnet is taken
+        let mac = line.split("\"vmnet_mac_address\":\"").nth(1).and_then(|r| r.split('"').next()).map(str::to_string);
+        let Some(mac) = mac else {
+            let _ = child.kill();
+            let _ = child.wait();
+            let err = std::fs::read_to_string(&log).unwrap_or_default();
+            return Err(format!("vmnet-helper didn't start: {}", err.lines().find(|l| l.contains("ERROR")).unwrap_or(err.trim())));
+        };
+        Ok(Some(Vmnet { helper: child, socket, mac, guest: format!("10.77.{n}.2") }))
+    }
+}
+
+impl Drop for Vmnet {
+    fn drop(&mut self) {
+        let _ = self.helper.kill();
+        let _ = self.helper.wait();
+    }
+}
+
+/// vmnet-helper, if installed (Homebrew puts it in libexec).
+fn vmnet_helper() -> Option<PathBuf> {
+    ["/opt/homebrew/opt/vmnet-helper/libexec/vmnet-helper", "/usr/local/opt/vmnet-helper/libexec/vmnet-helper"]
+        .iter()
+        .map(PathBuf::from)
+        .find(|p| p.exists())
+}
+
+/// A `10.77.<n>.0/24` no interface on the Mac uses, and a lock file that
+/// keeps another xtask from taking it while the helper starts (removed
+/// then; one older than a minute is stale).
+fn free_subnet() -> Result<(u8, PathBuf), String> {
+    let out = Command::new("ifconfig").output().map_err(|e| format!("ifconfig: {e}"))?;
+    let used = String::from_utf8_lossy(&out.stdout).into_owned();
+    let locks = root().join("target").join("purebin-vmnet");
+    std::fs::create_dir_all(&locks).map_err(|e| format!("{}: {e}", locks.display()))?;
+    for n in 1..=254u8 {
+        if used.contains(&format!("inet 10.77.{n}.")) {
+            continue;
+        }
+        let lock = locks.join(n.to_string());
+        let stale = std::fs::metadata(&lock).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e > Duration::from_secs(60)));
+        if stale {
+            let _ = std::fs::remove_file(&lock);
+        }
+        if std::fs::OpenOptions::new().write(true).create_new(true).open(&lock).is_ok() {
+            return Ok((n, lock));
+        }
+    }
+    Err("no free subnet in 10.77.0.0/16 for vmnet".into())
 }
 
 /// If the kernel uses the action cache (`purebin::host_cache!`): makes
@@ -443,7 +577,7 @@ fn boot(kernel: &Path, capture: bool, timeout: Option<Duration>, mut on_line: im
     let shared_cache = root().join("target").join("purebin-cache");
     nix_prefetch(kernel, &shared_cache)?;
     let cache_dir = if capture { tmp.0.join("cache") } else { shared_cache.clone() };
-    let mut cmd = qemu(kernel, &cache_dir)?;
+    let (mut cmd, _vmnet) = qemu(kernel, &cache_dir, &tmp.0)?;
     // A test's cache starts with the content-addressed part of the
     // project's (blobs, trees, downloads: Node's download isn't fetched
     // again for each test); new content goes back after the boot.

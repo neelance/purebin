@@ -8,12 +8,14 @@ host directory: `programs/devserver/app`, shared read-only over 9P
 cargo xtask run devserver-host --accel
 ```
 
-The server answers on http://127.0.0.1:8080/ on the Mac
-(`s.net.forward_from_host(purebin_net::host_port!(8080))`; xtask fails
-if it's taken, e.g. by a second instance; the VM can't connect out to
-anything). The dashboard is on a free port xtask prints
-(`s.dashboard.forward_from_host()`, `[xtask] dashboard (port 7000) →
-http://127.0.0.1:61409/`):
+The server answers on port 8080 and the dashboard on 7000
+(`s.net.forward_from_host(purebin_net::host_port!(8080))`,
+`s.dashboard.forward_from_host()`); xtask prints the URLs. With
+vmnet-helper installed, the kernel has its own address
+(`http://10.77.1.2:8080/`, `http://10.77.1.2:7000/`), so several
+instances run side by side; otherwise (or `--no-vmnet`) 8080 is
+forwarded from 127.0.0.1 (xtask fails if it's taken) and the dashboard
+from a free port. The dashboard shows
 what npm and the server read (and missed), why and when each restarted,
 when npm last published, and `app` and the published `node_modules`,
 live. Node and npm come from the Nix binary cache (nixpkgs'

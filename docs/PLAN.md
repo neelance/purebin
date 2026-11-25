@@ -528,3 +528,15 @@ fn setup(k: &mut Kernel) {
   (`dash.forward_from_host()`, port 7000 in the kernel), so two kernels
   with a dashboard run at once. (`host_port` records grew to 32 bytes:
   the port, "any", a name.)
+- A kernel's own address (vmnet): vmnet-helper (Homebrew tap, macOS 26+)
+  creates host-only vmnet networks without root (QEMU's own vmnet
+  backends still need root on macOS 27). xtask starts it on a free
+  `10.77.<n>.0/24` (a lock file in `target/purebin-vmnet` while it
+  starts), connects QEMU with `-netdev dgram`, and names the card's MAC
+  and the kernel's address in fw_cfg (`opt/purebin/net`). `purebin-net`
+  runs a second smoltcp interface there for incoming connections only
+  (no route; outbound and DNS stay on the restricted user-mode card) and
+  announces itself with a gratuitous ARP (vmnet-helper learns its client
+  from the first packet). Two `devserver-host` run side by side on 8080
+  and 7000. Without the helper, or `--no-vmnet`, ports are forwarded as
+  before.

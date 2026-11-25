@@ -85,6 +85,7 @@ aarch64-unknown-linux-musl (Rust test programs). rustup is keg-only: prefix with
 - `cargo xtask trace <program> [--only=futex,clone]` — same, logging every syscall (or just those)
   (`run`, `trace` and `test` add `<function+off>` to `pc`/`lr` addresses in kernel reports)
 - `cargo xtask test [program...]` — build, boot, compare stdout/exit code with expectations
+- `--no-vmnet` (run/trace): forward ports from 127.0.0.1 even with vmnet-helper installed.
 - `--accel` (run/trace/test): use the Mac's hypervisor (HVF) instead of CPU emulation
   (see `docs/HW_ACCEL.md`).
 - `--fp-save-always` (run/trace/test): a diagnostic build that saves the programs'
@@ -129,13 +130,19 @@ declaring it is (`crates/purebin/linker.ld` gathers them).
   cache starts with the content-addressed part of `target/purebin-cache`
   (`blobs`, `trees`, `downloads`, hard-linked), and new content goes back:
   Node is downloaded once, not per test.
-- Forwarded ports (`host_port!`, `host_port_any!`): records in
-  `.purebin_host_ports`; xtask adds a `virtio-net-device` on QEMU's
-  user-mode network with `restrict=on` (the guest reaches nothing) and
-  `hostfwd` from `127.0.0.1` only: the same port for `host_port!` (xtask
-  fails if it's taken), any free one for `host_port_any!` (the
-  dashboard's: several kernels side by side), each printed. A kernel with
-  a forwarded port runs until stopped.
+- Ports reachable from the Mac (`host_port!`, `host_port_any!`): records
+  in `.purebin_host_ports`. With vmnet-helper installed (Homebrew tap
+  `nirs/vmnet-helper`, macOS 26+, no root), xtask starts it on a free
+  `10.77.<n>.0/24` (host-only: the Mac at `.1`), adds a
+  `virtio-net-device` with vmnet's MAC on it, and names the MAC and the
+  kernel's address (`.2`) in fw_cfg (`opt/purebin/net`): each port is at
+  `http://10.77.<n>.2:<port>/`, so kernels run side by side with the
+  same ports. `purebin-net` listens there and never connects out through
+  it. Otherwise (or `--no-vmnet`) ports are forwarded on QEMU's user-mode
+  network with `restrict=on` (the guest reaches nothing) and `hostfwd`
+  from `127.0.0.1` only: the same port for `host_port!` (xtask fails if
+  it's taken), any free one for `host_port_any!`. xtask prints every URL.
+  A kernel with such a port runs until stopped.
 - Exported files (`files.export`): the kernel announces their addresses on the
   second UART, then waits after the exit marker; xtask copies them out of
   guest RAM over a QMP socket (`pmemsave`) and quits QEMU.

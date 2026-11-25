@@ -298,16 +298,23 @@ wc.syscall(nr::READ, wc_fds.read());
   127.0.0.1 (IPv4 TCP only; no TCP/IP underneath: a
   connection is two in-kernel byte streams, read and written like a
   pipe). See `programs/sockets`.
-- From the host: `net.forward_from_host(purebin_net::host_port!(8080))` makes
-  `127.0.0.1:8080` on the Mac reach port 8080 in that `Net`; the program
-  listening there accepts host connections like any other (peer
-  10.0.2.2). xtask adds the network device and fails if the port is
-  taken on the Mac (another program, or another kernel); the guest can't
-  connect out to anything. `purebin_net::host_port_any!(3000, "app")`
-  instead forwards from any free port, which xtask prints: for what a
-  person opens, so several kernels can run side by side. A kernel with a
-  forwarded port keeps running until QEMU is stopped (see
-  `programs/devserver-host`).
+- From the host: `net.forward_from_host(purebin_net::host_port!(8080))`
+  makes port 8080 in that `Net` reachable from the Mac; the program
+  listening there accepts host connections like any other. How, xtask
+  decides (and prints the URL):
+  - With vmnet-helper installed (once: `brew tap nirs/vmnet-helper`,
+    `brew trust --formula nirs/vmnet-helper/vmnet-helper`, `brew install
+    vmnet-helper`; macOS 26+, no root), the kernel gets its own address
+    on a network only the Mac reaches: `http://10.77.<n>.2:8080/`. Every
+    kernel has its own, so several run side by side with the same ports.
+    Undeclared ports are refused, and nothing goes out that way.
+  - Otherwise (or with `--no-vmnet`), `127.0.0.1:8080` on the Mac is
+    forwarded (peer 10.0.2.2); xtask fails if the port is taken there.
+    `purebin_net::host_port_any!(3000, "app")` forwards from any free
+    port instead (for what a person opens, like the dashboard).
+  The guest can't connect out to anything unless destinations are
+  declared (`outbound!`). A kernel with such a port keeps running until
+  QEMU is stopped (see `programs/devserver-host`).
 - `p.named("npm")` names a program in reports (default: argv[0]'s file
   name, so two Node programs would both be `[node]`).
 

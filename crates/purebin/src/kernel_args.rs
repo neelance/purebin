@@ -83,6 +83,14 @@ fn given() -> &'static [(&'static str, &'static str)] {
     }
 }
 
+/// A file xtask gives the kernel through fw_cfg (`opt/purebin/...`),
+/// like the arguments: how this run is set up, e.g. the network
+/// (`purebin-net`). `None` if there is none.
+#[doc(hidden)]
+pub fn from_host(name: &[u8]) -> Option<Vec<u8>> {
+    fw_cfg::file(name)
+}
+
 /// QEMU's firmware configuration device on `virt` (MMIO): named files the
 /// host gives the guest.
 mod fw_cfg {
