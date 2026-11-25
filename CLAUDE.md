@@ -25,8 +25,9 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
   `fs/host.rs`: a host directory over 9P, declared with `host_dir!`;
   `fs/reads.rs`: read tracking, `files.track(fs)`; `fs/output.rs`: trees
   published as snapshots; `fs/dev.rs`: `/dev/null` and `/dev/zero`), `rerun` (restart a program when its reads changed),
-  `git` (a repository's tree at a commit, branch or tag: resolved by gix,
-  cached by commit, shallow-cloned by gix as a restricted program),
+  `git` (a repository's tree at a commit, branch or tag: resolved and
+  shallow-cloned by git from the Nix store, run as processes with only
+  its HTTPS helper on the network; cached by commit),
   `spawn` (`Processes`: posix_spawn/vfork children, fork (memory copied
   at once), `execve` decided by the template's exec handler, `wait4`),
   `map` (a tool run per item of an input tree, each run cached, outputs
@@ -56,9 +57,6 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
   optional `expected_absent` (symbol prefixes the kernel must not link, e.g.
   `programs/hello-asm`: unused subsystems must be dropped by the linker).
 - `xtask/` — host tool.
-- `tools/gix/` — gitoxide's static `gix` and Mozilla's CA bundle (curl.se),
-  downloaded by `fetch.sh` (pinned by SHA-256; xtask runs it when missing);
-  `sys::git` runs gix restricted.
 - `tools/curl/` — the fetcher: a static curl (stunnel/static-curl), downloaded by
   `fetch.sh` (pinned by SHA-256; xtask runs it when missing, it isn't in git);
   `sys::download::Downloads` runs it restricted (`--config /in/list`), linked

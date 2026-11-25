@@ -88,6 +88,8 @@ struct StorePath {
 pub struct Closure {
     nix: &'static Nix,
     top: String,
+    /// Its store paths were asked for ([`fetch`](Closure::fetch)).
+    asked: Cell<bool>,
     binaries: RefCell<Vec<(&'static str, Target)>>,
     waiting: RefCell<Vec<&'static Program>>,
     state: Cell<Phase>,
@@ -122,15 +124,27 @@ impl Nix {
         self.store
     }
 
-    /// The closure of `path` (`/nix/store/<hash>-<name>`). Lives for the
-    /// rest of the run.
+    /// The closure of `path` (`/nix/store/<hash>-<name>`), fetched now.
+    /// Lives for the rest of the run.
     pub fn closure(&'static self, path: &str) -> &'static Closure {
+        let c = self.closure_on_demand(path);
+        c.fetch();
+        c
+    }
+
+    /// The closure of `path`, fetched only once something calls
+    /// [`Closure::fetch`] (`sys::git`: not when every checkout is cached).
+    pub fn closure_on_demand(&'static self, path: &str) -> &'static Closure {
         let base = path.strip_prefix("/nix/store/").unwrap_or(path);
         assert!(base.len() > 33 && base.as_bytes()[32] == b'-', "nix: not a store path: {path}");
-        self.want(base);
-        let c: &'static Closure = Box::leak(Box::new(Closure { nix: self, top: base.into(), binaries: RefCell::default(), waiting: RefCell::default(), state: Cell::new(Phase::Info) }));
+        let c: &'static Closure = Box::leak(Box::new(Closure { nix: self, top: base.into(), asked: Cell::new(false), binaries: RefCell::default(), waiting: RefCell::default(), state: Cell::new(Phase::Info) }));
         self.closures.borrow_mut().push(c);
         c
+    }
+
+    /// The cache its downloads use.
+    pub(crate) fn cache(&self) -> &'static crate::sys::cache::Cache {
+        self.downloads.cache()
     }
 
     /// Asks for store path `base` (`<hash>-<name>`), if not asked yet.
@@ -206,7 +220,6 @@ impl Nix {
                 if let Err(e) = self.downloads.cache().put(b"blobs", hex(&hash).as_bytes(), &nar) {
                     crate::klog!("nix: storing {} in the cache failed: errno {}", p.base, e.0); // only costs time next boot
                 }
-                drop(info);
                 return self.unpack_nar(p, leak(nar));
             }
             Phase::Done | Phase::Failed => return false,
@@ -256,6 +269,13 @@ impl Nix {
 }
 
 impl Closure {
+    /// Asks for its store paths (once; [`Nix::closure`] does at once).
+    pub fn fetch(&self) {
+        if !self.asked.replace(true) {
+            self.nix.want(&self.top);
+        }
+    }
+
     /// `program` (from [`Kernel::program_later`](crate::Kernel::program_later))
     /// gets the file at `path` in the top store path (`bin/hello`) as its
     /// binary.
@@ -318,7 +338,7 @@ impl Subsystem for Nix {
             did |= self.step(p);
         }
         for c in self.closures.borrow().iter() {
-            if matches!(c.state.get(), Phase::Done | Phase::Failed) {
+            if matches!(c.state.get(), Phase::Done | Phase::Failed) || !c.asked.get() {
                 continue;
             }
             match self.closure_state(&c.top) {

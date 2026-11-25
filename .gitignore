@@ -1,4 +1,2 @@
 target/
 tools/curl/curl
-tools/gix/gix
-tools/gix/cacert.pem

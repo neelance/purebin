@@ -398,11 +398,13 @@ sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(d
   binaries name their loader and libraries by store path: nothing else
   to set up. Every narinfo's signature (cache.nixos.org's key) and every
   NAR's hash is checked; both are cached. `programs/nix-hello` shows it.
-- A git repository's tree: `let git = sys::git::Git::new(k, cache, net,
-  purebin::host_entropy!())`, `git.allow(purebin::outbound!("github.com",
-  443))`, then `let src = git.checkout(url, rev)`; mount `src.tree()`,
-  `p.start_after(src)`. A commit id is used as is (cached: no network);
-  a branch or tag is resolved on the remote every boot. To give the
+- A git repository's tree: with a `Nix` (above), `let git =
+  sys::git::Git::new(k, nix, net, purebin::host_entropy!())`,
+  `git.allow(purebin::outbound!("github.com", 443))`, then `let src =
+  git.checkout(url, rev)`; mount `src.tree()`, `p.start_after(src)`.
+  git comes from the Nix store when a checkout needs it. A commit id is
+  used as is (cached: no network, no git); a branch or tag is resolved
+  on the remote every boot. To give the
   revision when starting the kernel instead of compiling it in:
   `purebin::kernel_arg!("rev").unwrap_or("main")` and
   `cargo xtask run <program> rev=v1.2`. `programs/git-tree` shows it.

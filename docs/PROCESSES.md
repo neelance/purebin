@@ -313,23 +313,19 @@ the file system when the action ends, not logged byte by byte;
    was woken before the switch (a packet polled right after its
    handler) lost its restart and returned the handler's 0, which git
    read as end of file (`thread::save_blocked`). Compared with
-   `sys::git` (gix), see below.
+   `sys::git` (gix), see below; `sys::git` now runs it.
 5. Later, each when a program needs it: cached exec answers (designed
    above), emulated programs, copy-on-write `fork`.
 
 ### git or gix for checkouts
 
-| | `sys::git` (gix) | Alpine's git |
-|---|---|---|
-| Binaries | one static `gix`, embedded (`tools/gix`) | 16 packages, downloaded and cached |
-| Processes | one (threads) | git, `git remote-https`, `git-remote-https`, `index-pack`, `rev-list` |
-| Network | one table for everything | only the helper has sockets |
-| Caching | trees cached by commit; refs resolved | none yet (a cached exec answer would do it) |
-| Kernel support | threads, sockets, epoll | also fork/exec, pipes between processes, pselect6 |
-
-`sys::git` stays the library's way to get a checkout (cached, simpler
-to use); real git shows that programs which spawn others run unchanged,
-and is what a build that calls `git` itself needs.
+Decided: `sys::git` runs git from the Nix store (gitMinimal, `sys::nix`)
+instead of gitoxide's `gix`. One git in the repository, only the HTTPS
+helper on the network, no 20 MB binary embedded in every kernel that
+checks out, and pins that stay (a store path, not a release asset).
+The price: a checkout is several processes, and the first one fetches
+git's closure (about 50 MB, cached after; a commit already cached
+needs neither git nor the network).
 
 ## Open questions
 

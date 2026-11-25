@@ -418,7 +418,9 @@ fn setup(k: &mut Kernel) {
   remote refs` resolves a branch or tag on every boot, `gix clone --depth
   1 --revision <commit>` fetches; the tree is cached by commit id
   (`downloads/`), so a commit already seen needs no network. Real git
-  would need `fork`/`exec`; gix is one process. It needed edge-triggered
+  would need `fork`/`exec`; gix is one process. (Later replaced by git
+  from the Nix store, once `sys::spawn` and `sys::nix` existed: see
+  `docs/PROCESSES.md`.) It needed edge-triggered
   epoll (tokio's wake-up eventfd is never drained: level-triggered
   reporting made it spin), now counted per readiness change
   (`fd::readiness_changed`), plus `clock_nanosleep` and `Fds::stdout`

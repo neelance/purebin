@@ -69,12 +69,10 @@ fn root() -> PathBuf {
 }
 
 /// Downloads the tools the library embeds if they aren't there: curl for
-/// `sys::download`, gix and CA certificates for `sys::git` (each
-/// `tools/*/fetch.sh` pins them by SHA-256). They're embedded only in
-/// kernels that use them, and not kept in the repository.
+/// `sys::download` (`tools/curl/fetch.sh` pins it by SHA-256). It's
+/// embedded only in kernels that download, and not kept in the repository.
 fn fetch_tools() -> Result<(), String> {
-    fetch_tool("tools/curl", &["curl"])?;
-    fetch_tool("tools/gix", &["gix", "cacert.pem"])
+    fetch_tool("tools/curl", &["curl"])
 }
 
 /// Runs `<dir>/fetch.sh` if one of `files` in `dir` is missing (the

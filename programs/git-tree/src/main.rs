@@ -1,6 +1,6 @@
 //! Kernel for `sys::git`: the tree of a git repository at a revision given
 //! when the kernel starts (`cargo xtask run git-tree rev=master`; default:
-//! a pinned commit), cloned by gix (shallow) or taken from the cache by
+//! a pinned commit), cloned by git (shallow) or taken from the cache by
 //! commit. Prints the commit and the tree. See NOTES.md.
 
 #![no_std]
@@ -19,7 +19,11 @@ fn setup(k: &mut Kernel) {
     // shares this kernel's cached actions.
     let rev = purebin::kernel_arg!("rev").unwrap_or("7fd1a60b01f91b314f59955a4e4d4e80d8edf11d");
     let cache = sys::cache::open(purebin::host_cache!());
-    let git = sys::git::Git::new(k, cache, sys::net::Net::new(), purebin::host_entropy!());
+    // git comes from the Nix binary cache, when a checkout needs it.
+    let net = sys::net::Net::new();
+    let downloads = sys::download::Downloads::new(k, cache, net, purebin::host_entropy!());
+    downloads.allow(purebin::outbound!("cache.nixos.org", 443));
+    let git = sys::git::Git::new(k, sys::nix::Nix::new(downloads), net, purebin::host_entropy!());
     git.allow(purebin::outbound!("github.com", 443));
     let src = git.checkout(URL, rev);
     let show: &'static Show = alloc::boxed::Box::leak(alloc::boxed::Box::new(Show { src }));
