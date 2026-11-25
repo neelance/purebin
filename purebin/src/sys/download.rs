@@ -178,8 +178,9 @@ pub struct Downloads {
     seen: Cell<usize>,
     /// Its store: the fetcher and the store paths harnesses ask for.
     nix: Cell<Option<&'static crate::sys::nix::Nix>>,
-    /// The fetcher's closure (curl from the store).
-    curl: Cell<Option<&'static crate::sys::nix::Closure>>,
+    /// The fetcher's closures (curl and its CA bundle from the store),
+    /// loaded when a download first needs them.
+    curl: Cell<Option<[&'static crate::sys::nix::Closure; 2]>>,
 }
 
 /// The fetcher: nixpkgs' curl 8.23.0 for aarch64-linux (Hydra build
@@ -296,8 +297,7 @@ impl Downloads {
         let [curl_rec, cacert_rec] = &CURL_PATHS;
         let curl = nix.closure_from_cache(curl_rec.path());
         curl.binary_for(p, "bin/curl");
-        nix.closure_from_cache(cacert_rec.path());
-        d.curl.set(Some(curl));
+        d.curl.set(Some([curl, nix.closure_from_cache(cacert_rec.path())]));
         d
     }
 
@@ -491,16 +491,20 @@ impl Subsystem for Downloads {
         if !self.net.outbound_resolved() {
             return false;
         }
-        // The fetcher itself comes from the store (the cache).
-        let curl = self.curl.get().expect("download: the fetcher's closure");
-        if curl.failed() {
+        // The fetcher itself comes from the store (the cache), loaded now
+        // that a download needs it.
+        let closures = self.curl.get().expect("download: the fetcher's closures");
+        for c in closures {
+            c.fetch();
+        }
+        if closures.iter().any(|c| c.failed()) {
             crate::klog!("download: the fetcher (curl) can't start: {missing} files couldn't be had");
             for f in self.queue.borrow_mut().drain(..) {
                 *f.state.borrow_mut() = State::Failed;
             }
             return true;
         }
-        if !curl.ready() {
+        if !closures.iter().all(|c| c.ready()) {
             return false;
         }
         self.start_run();

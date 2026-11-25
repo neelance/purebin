@@ -26,18 +26,11 @@ fn setup(k: &mut Kernel) {
     // (embedded page-aligned, so still mapped in place), a home directory,
     // and npm's ~2,000 files from Node's archive.
     let root = sys::fs::Ram::new();
-    root.file("/lib/ld-linux-aarch64.so.1", purebin::include_aligned!("../../node/bin/lib/ld-linux-aarch64.so.1"));
-    root.file("/lib64/libc.so.6", purebin::include_aligned!("../../node/bin/lib/libc.so.6"));
-    root.file("/lib64/libm.so.6", purebin::include_aligned!("../../node/bin/lib/libm.so.6"));
-    root.file("/lib64/libdl.so.2", purebin::include_aligned!("../../node/bin/lib/libdl.so.2"));
-    root.file("/lib64/libpthread.so.0", purebin::include_aligned!("../../node/bin/lib/libpthread.so.0"));
-    root.file("/lib64/libstdc++.so.6", purebin::include_aligned!("../../node/bin/lib/libstdc++.so.6"));
-    root.file("/lib64/libgcc_s.so.1", purebin::include_aligned!("../../node/bin/lib/libgcc_s.so.1"));
-    root.file("/lib64/libatomic.so.1", purebin::include_aligned!("../../node/bin/lib/libatomic.so.1"));
-    root.symlink("/proc/self/exe", "/usr/bin/node");
+    root.symlink("/proc/self/exe", dist::EXE);
     root.dir("/root");
     let fds = sys::fd::Fds::new();
     let files = sys::fs::Files::new(fds, root);
+    files.mount("/nix/store", node.store()); // Node, its loader and libraries
     files.mount("/usr/lib/node_modules/npm", node.npm());
     let poll = sys::poll::Poll::new(fds);
     let pipes = sys::pipe::Pipes::new(fds);
@@ -47,6 +40,7 @@ fn setup(k: &mut Kernel) {
         BRK             => sys::mem::brk,
         MMAP            => fds.mmap(), // anonymous memory and file mappings
         OPENAT          => files.openat(),
+        NEWFSTATAT      => files.newfstatat(), // the loader looks at its libraries
         READ            => fds.read(),
         FSTAT           => fds.fstat(),
         CLOSE           => fds.close(),
@@ -85,6 +79,7 @@ fn setup(k: &mut Kernel) {
         GETEUID         => sys::process::getuid_root,
         GETGID          => sys::process::getuid_root,
         GETEGID         => sys::process::getuid_root,
+        GETGROUPS       => sys::process::getgroups_none,
         READLINKAT      => files.readlinkat(),
         GETCWD          => sys::fs::getcwd,
         UNAME           => sys::process::uname,

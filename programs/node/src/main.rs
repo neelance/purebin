@@ -24,21 +24,14 @@ fn setup(k: &mut Kernel) {
         &["node", "--single-threaded", "-e", "console.log(\"Hello from Node\", process.version, 6 * 7)"],
     );
 
-    // Files: glibc's dynamic loader and the libraries Node needs, where
-    // Fedora keeps them; read-only, mapped in place.
-    let root = sys::fs::ReadOnly::new();
-    root.file("/lib/ld-linux-aarch64.so.1", purebin::include_aligned!("../bin/lib/ld-linux-aarch64.so.1"));
-    root.file("/lib64/libc.so.6", purebin::include_aligned!("../bin/lib/libc.so.6"));
-    root.file("/lib64/libm.so.6", purebin::include_aligned!("../bin/lib/libm.so.6"));
-    root.file("/lib64/libdl.so.2", purebin::include_aligned!("../bin/lib/libdl.so.2"));
-    root.file("/lib64/libpthread.so.0", purebin::include_aligned!("../bin/lib/libpthread.so.0"));
-    root.file("/lib64/libstdc++.so.6", purebin::include_aligned!("../bin/lib/libstdc++.so.6"));
-    root.file("/lib64/libgcc_s.so.1", purebin::include_aligned!("../bin/lib/libgcc_s.so.1"));
-    root.file("/lib64/libatomic.so.1", purebin::include_aligned!("../bin/lib/libatomic.so.1"));
+    // Files: the Nix store (Node, glibc's loader and its libraries, by
+    // full path; mapped in place) under an empty root.
+    let root = sys::fs::Ram::new();
     // Node asks for its own path (process.execPath) through /proc/self/exe.
-    root.symlink("/proc/self/exe", "/usr/bin/node");
+    root.symlink("/proc/self/exe", dist::EXE);
     let fds = sys::fd::Fds::new();
     let files = sys::fs::Files::new(fds, root);
+    files.mount("/nix/store", node.store()); // Node, its loader and libraries
     let poll = sys::poll::Poll::new(fds);
     let pipes = sys::pipe::Pipes::new(fds);
 
@@ -47,6 +40,7 @@ fn setup(k: &mut Kernel) {
         BRK             => sys::mem::brk,
         MMAP            => fds.mmap(), // anonymous memory and file mappings
         OPENAT          => files.openat(),
+        NEWFSTATAT      => files.newfstatat(), // the loader looks at its libraries
         READ            => fds.read(),
         FSTAT           => fds.fstat(),
         CLOSE           => fds.close(),

@@ -1,18 +1,13 @@
 # node
 
-Kernel for the official Node.js build (v26.13.1 LTS, `linux-arm64`,
-dynamically linked against glibc): `node --single-threaded -e
-"console.log(...)"`, with V8's JIT.
+Kernel for Node.js 26.13.1 from nixpkgs (`nodejs-slim_26`,
+aarch64-linux, dynamically linked against glibc from the Nix store):
+`node --single-threaded -e "console.log(...)"`, with V8's JIT.
 The first step towards `npm install` (see `docs/PLAN.md`).
 
-`expected.txt` is the output of the same binary on a real Linux kernel
-(7.1, arm64, Fedora CoreOS 44 in a Podman VM), with `libatomic.so.1` from
-the package below next to it (CoreOS doesn't ship it):
-
-```bash
-podman machine ssh 'd=$(mktemp -d) && cd $d && cat > node && chmod +x node && LD_LIBRARY_PATH=. ./node --jitless -e "console.log(\"Hello from Node\", process.version, 6 * 7)"' < bin/node
-# (copy bin/lib/libatomic.so.1 into the directory first)
-```
+`expected.txt` is the output of the same Node version (the official
+`linux-arm64` build, which this kernel ran before) on a real Linux kernel
+(7.1, arm64, Fedora CoreOS 44 in a Podman VM).
 
 ## What it takes
 
@@ -65,18 +60,10 @@ never-freeing `munmap`: V8 reuses its own pages enough at this size.
 
 ## Where the binaries come from
 
-- Node (`bin/node`, and npm for the other kernels): the kernel downloads
-  `node-v26.13.1-linux-arm64.tar.gz` from nodejs.org, pinned by its
-  SHA-256 (`src/dist.rs`, shared by all Node kernels; `sys::download`),
-  the first time; after that it comes from the cache. Not on disk, so
-  kernel reports have no symbols for Node's addresses.
-- `bin/lib/libatomic.so.1`: from Fedora 44's
-  `libatomic-16.2.1-3.fc44.aarch64.rpm` (SHA-256 `e75d85f5…002d`, from
-  dl.fedoraproject.org; its signature checked out with `rpm -K` in the
-  VM), `usr/lib64/libatomic.so.1.2.0`.
-- `bin/lib/libstdc++.so.6` (SHA-256 `567b8f4d…e5b5`) and
-  `bin/lib/libgcc_s.so.1` (`02f0e27d…1b48`): copied from the Podman VM
-  (`libstdc++-16.2.1-2.fc44`, `libgcc-16.2.1-2.fc44`).
-- The loader, `libc`, `libm`, `libdl` and `libpthread` are links to
-  `programs/hello-glibc/bin/lib/` and `programs/cpp-threads/bin/lib/`
-  (same glibc 2.43).
+- Node and its whole closure (glibc, libstdc++, ICU, OpenSSL, ...; and
+  npm for the other kernels) come from the Nix binary cache: two store
+  paths pinned in `src/dist.rs` (shared by all Node kernels;
+  `sys::nix`), every narinfo's signature and NAR's hash checked, fetched
+  the first time and from the cache after that. The store is mounted at
+  `/nix/store`; the binary names its loader and libraries there. Not on
+  disk, so kernel reports have no symbols for Node's addresses.

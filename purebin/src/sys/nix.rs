@@ -177,13 +177,12 @@ impl Nix {
         self.new_closure(path, false)
     }
 
-    /// The closure of `path`, from the cache only (fetched now): the
-    /// fetcher's own (`sys::download`). xtask puts it there before boot
+    /// The closure of `path`, from the cache only, once something calls
+    /// [`Closure::fetch`]: the fetcher's own (`sys::download`, when a
+    /// download needs it). xtask puts it there before boot
     /// ([`NixPrefetch`]); what's missing fails at once.
     pub(crate) fn closure_from_cache(&'static self, path: &str) -> &'static Closure {
-        let c = self.new_closure(path, true);
-        c.fetch();
-        c
+        self.new_closure(path, true)
     }
 
     fn new_closure(&'static self, path: &str, cache_only: bool) -> &'static Closure {
@@ -353,6 +352,13 @@ impl Closure {
         self
     }
 
+    /// The directory `path` of the top store path (`lib/node_modules/npm`)
+    /// as a read-only file system of its own (empty until it's here): to
+    /// mount where a program expects it.
+    pub fn tree(&self, path: &str) -> &'static dyn FileSystem {
+        Box::leak(Box::new(StoreDir { store: self.nix.store, prefix: format!("{}/{}", self.top, path.trim_matches('/')).into_bytes() }))
+    }
+
     /// The top store path, `/nix/store/<hash>-<name>`.
     pub fn path(&self) -> String {
         format!("/nix/store/{}", self.top)
@@ -418,6 +424,37 @@ impl Subsystem for Nix {
             }
         }
         did
+    }
+}
+
+/// A directory in the store as a file system ([`Closure::tree`]): paths
+/// are looked up under its prefix; nodes are the store's own.
+struct StoreDir {
+    store: &'static Later,
+    prefix: Vec<u8>,
+}
+
+impl FileSystem for StoreDir {
+    fn lookup(&self, path: &[u8]) -> Result<usize, crate::syscall::Errno> {
+        if path.is_empty() { self.store.lookup(&self.prefix) } else { self.store.lookup(&[&self.prefix[..], b"/", path].concat()) }
+    }
+    fn stat(&self, node: usize) -> crate::sys::fd::Stat {
+        self.store.stat(node)
+    }
+    fn open(&'static self, node: usize, access: crate::sys::fs::Access) -> Result<Rc<dyn crate::sys::fd::OpenFile>, crate::syscall::Errno> {
+        self.store.open(node, access)
+    }
+    fn contents(&self, node: usize) -> Option<&'static [u8]> {
+        self.store.contents(node)
+    }
+    fn read_only(&self) -> bool {
+        true
+    }
+    fn readlink(&self, node: usize) -> Option<&'static [u8]> {
+        self.store.readlink(node)
+    }
+    fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {
+        self.store.children(node)
     }
 }
 

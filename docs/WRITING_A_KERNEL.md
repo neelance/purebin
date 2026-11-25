@@ -421,8 +421,8 @@ sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(d
   written twice is a conflict: nothing is published); programs can
   `start_after(step)`. Dependent steps are chained Maps.
   `programs/codegen` shows it.
-- Downloads, pinned by hash (`programs/node/src/dist.rs` gets Node and
-  npm's packages this way): `let downloads = sys::download::Downloads::new(k, cache, net, purebin::host_entropy!())`
+- Downloads, pinned by hash (`programs/node/src/dist.rs` gets npm's
+  packages this way; Node itself comes from the Nix store, below): `let downloads = sys::download::Downloads::new(k, cache, net, purebin::host_entropy!())`
   makes the fetcher (curl from the Nix store, put into the cache by xtask
   before boot, with its own syscall table: its files, the host clock for
   certificate dates, real randomness for TLS);

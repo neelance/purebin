@@ -182,6 +182,7 @@ pub const ALL: &[Ready] = &[
     r!(nr::GETUID, process::getuid_root, "returns 0 (root)"),
     r!(nr::GETEUID, process::getuid_root, "returns 0 (root)"),
     r!(nr::GETRESUID, process::getresuid_root, "all three 0 (root)"),
+    r!(nr::GETGROUPS, process::getgroups_none, "no supplementary groups"),
     r!(nr::GETPGID, process::getpgid_own, "no process groups: every process leads its own"),
     r!(nr::GETSID, process::getpgid_own, "no sessions: every process leads its own"),
     r!(nr::SETPGID, process::setpgid_ignore, "accepted, nothing changes (no process groups)"),

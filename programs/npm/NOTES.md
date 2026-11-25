@@ -1,20 +1,16 @@
 # npm
 
-Kernel for `npm --version`: npm 11.20.0, as shipped in the Node.js
-tarball, running on the official Node.js build (v26.13.1, see
-`programs/node`). Node and npm's ~2,000 files are downloaded by the kernel
-(`programs/node/src/dist.rs`, from nodejs.org the first time, then from
-the cache); npm is mounted read-only at `/usr/lib/node_modules/npm`; the root is a writable `Ram` (Node writes
-its compile cache to `/tmp`) holding glibc's loader and Node's libraries.
+Kernel for `npm --version`: npm 11.20.0 (nixpkgs' `nodejs-slim_26`
+npm output) running on Node.js 26.13.1 from nixpkgs (see
+`programs/node`). Node, npm's ~2,000 files and their libraries come from
+the Nix binary cache (`programs/node/src/dist.rs`, the first time, then
+from the cache); the store is mounted at `/nix/store`, npm read-only at
+`/usr/lib/node_modules/npm`; the root is a writable `Ram` (Node writes
+its compile cache to `/tmp`).
 
-`expected.txt` is the output on Linux (7.1, arm64, a Podman VM), with the
-same binary, libraries and npm, run from a directory holding `node` and
-`npm/` (from the tarball's `bin/node`, `lib/node_modules/npm`) and
-`libatomic.so.1` (`programs/node/bin/lib`):
-
-```bash
-COPYFILE_DISABLE=1 tar --no-xattrs -cf - node npm libatomic.so.1 | podman machine ssh 'd=$(mktemp -d) && cd $d && tar -xf - && HOME=$d LD_LIBRARY_PATH=. ./node --single-threaded npm/bin/npm-cli.js --version'
-```
+`expected.txt` is the output on Linux (7.1, arm64, a Podman VM) of the
+same npm version with the official Node build, which this kernel ran
+before.
 
 
 ## Shortcuts taken

@@ -77,6 +77,13 @@ handler! {
 }
 
 handler! {
+    /// `getgroups(size, list)`: no supplementary groups (0).
+    pub fn getgroups_none(_ctx) -> SysResult {
+        Ok(0)
+    }
+}
+
+handler! {
     /// `getresuid(ruid, euid, suid)` and `getresgid(...)`: all 0 (root), as
     /// [`getuid_root`].
     pub fn getresuid_root(ctx, r: UserPtr<u32>, e: UserPtr<u32>, s: UserPtr<u32>) -> SysResult {

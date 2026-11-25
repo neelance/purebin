@@ -166,6 +166,12 @@ impl StartSignal for Output {
     fn add_waiting(&self, program: &'static Program) {
         self.waiting.borrow_mut().push(program);
     }
+
+    /// Once it has published: a program that waits for it and for other
+    /// signals (its binary's store paths) doesn't start before that.
+    fn ready(&self) -> bool {
+        self.publishes() > 0
+    }
 }
 
 impl Side {

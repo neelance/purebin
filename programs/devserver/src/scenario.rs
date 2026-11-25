@@ -72,7 +72,7 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache
         ],
     );
     npm.named("npm").env(ENV).start_after(packages);
-    let npm_env = NodeEnv::new();
+    let npm_env = NodeEnv::new(node.store());
     npm_env.register(npm);
     purebin::syscalls!(npm, {
         SOCKET => sys::no_sockets, // npm: no network
@@ -89,7 +89,7 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache
 
     let server = node.program(k, &["node", "--single-threaded", "/app/server.js"]);
     server.named("server").env(ENV);
-    let server_env = NodeEnv::new();
+    let server_env = NodeEnv::new(node.store());
     server_env.register(server);
     // The server: sockets in the scenario's network namespace.
     sys::net::Sockets::new(net, server_env.fds).register(server);
@@ -113,7 +113,8 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache
 const ENV: &[&str] = &["HOME=/root", "PATH=/usr/bin"];
 
 /// What a Node program gets of its own (as in `programs/npm-install`): a
-/// root in RAM with glibc and Node's libraries, descriptors, epoll, pipes.
+/// root in RAM with the Nix store (Node, glibc, its libraries), descriptors,
+/// epoll, pipes.
 struct NodeEnv {
     files: &'static Files,
     fds: &'static Fds,
@@ -122,21 +123,15 @@ struct NodeEnv {
 }
 
 impl NodeEnv {
-    fn new() -> NodeEnv {
+    fn new(store: &'static dyn sys::fs::FileSystem) -> NodeEnv {
         let root = sys::fs::Ram::new();
-        root.file("/lib/ld-linux-aarch64.so.1", purebin::include_aligned!("../../node/bin/lib/ld-linux-aarch64.so.1"));
-        root.file("/lib64/libc.so.6", purebin::include_aligned!("../../node/bin/lib/libc.so.6"));
-        root.file("/lib64/libm.so.6", purebin::include_aligned!("../../node/bin/lib/libm.so.6"));
-        root.file("/lib64/libdl.so.2", purebin::include_aligned!("../../node/bin/lib/libdl.so.2"));
-        root.file("/lib64/libpthread.so.0", purebin::include_aligned!("../../node/bin/lib/libpthread.so.0"));
-        root.file("/lib64/libstdc++.so.6", purebin::include_aligned!("../../node/bin/lib/libstdc++.so.6"));
-        root.file("/lib64/libgcc_s.so.1", purebin::include_aligned!("../../node/bin/lib/libgcc_s.so.1"));
-        root.file("/lib64/libatomic.so.1", purebin::include_aligned!("../../node/bin/lib/libatomic.so.1"));
-        root.symlink("/proc/self/exe", "/usr/bin/node");
+        root.symlink("/proc/self/exe", crate::dist::EXE);
         root.dir("/root");
         root.dir("/tmp");
         let fds = sys::fd::Fds::new();
-        NodeEnv { files: sys::fs::Files::new(fds, root), fds, poll: sys::poll::Poll::new(fds), pipes: sys::pipe::Pipes::new(fds) }
+        let files = sys::fs::Files::new(fds, root);
+        files.mount("/nix/store", store); // Node, its loader and libraries
+        NodeEnv { files, fds, poll: sys::poll::Poll::new(fds), pipes: sys::pipe::Pipes::new(fds) }
     }
 
     /// Registers what every Node program needs of program `p`, on these
@@ -183,6 +178,7 @@ impl NodeEnv {
             GETEUID           => sys::process::getuid_root,
             GETGID            => sys::process::getuid_root,
             GETEGID           => sys::process::getuid_root,
+            GETGROUPS         => sys::process::getgroups_none,
             READLINKAT        => files.readlinkat(),
             GETCWD            => sys::fs::getcwd,
             UNAME             => sys::process::uname,
