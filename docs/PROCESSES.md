@@ -146,6 +146,103 @@ binary). Which one git needs is to be measured before building.
 - Process groups, sessions, job control: `setpgid`/`setsid` do nothing.
 - Credentials, setuid, per-process rlimits, `/proc/<pid>`, `ptrace`.
 
+### Cached exec answers (design, deferred)
+
+Deferred until a real program execs a pure child (a build tool running a
+compiler, npm install scripts): no program here needs it yet. git's
+children talk to the network or read their parent's pipes, so none of
+them would be cacheable; a clone is cached by commit in `sys::git`.
+
+The handler may answer an exec from the action cache instead of running
+it: `e.cached(cc)` instead of `e.run(cc)`. On a hit the child doesn't
+run; it exits at once with the stored status, after the stored effects
+are applied. On a miss it runs as with `e.run`, and its effects are
+recorded and stored once it exits with 0.
+
+```rust
+procs.on_exec(make, move |e| match e.name() {
+    "cc" => e.cached(cc),          // a pure step: answered from the cache when it can be
+    "git-remote-https" => e.run(remote), // talks to the network: always runs
+    _ => e.refuse(Errno::ENOENT),
+});
+let cc = procs.template(k, "cc", CC_ELF, move |p, fds| {
+    let files = Files::new(fds, root);
+    files.mount("/src", src);
+    files.track(src);              // what it reads there is an input,
+                                   // what it writes there is an output
+    purebin::syscalls!(p, { /* no sockets, no host clock, no real randomness */ });
+});
+```
+
+**What an action is.** The exec'd process and every process it starts
+(gcc runs cc1, as, ld: one action, not four). Descendants of a recording
+process record into the same action; an exec inside a recording action
+that is itself `cached` doesn't look itself up separately (first
+version: the outermost cached exec is the action).
+
+**The key** (where records are looked up): the template (its name and a
+hash of its binary), argv, the environment, and the working directory.
+Not the kernel's identity, unlike `sys::cache` actions and `sys::map`
+runs: rebuilding a kernel (any harness change) would miss every exec,
+and a template's binary and argv say more about a compiler run than the
+whole image. The syscall table isn't in the key; a table that changes
+what a program sees (another file system mounted) shows up in its reads.
+
+**The record** (several per key, as for `Cache::action`):
+- **reads**: what the action observed of the tracked file systems
+  (`files.track(fs)`, as today: paths, kinds, sizes, content hashes,
+  misses), minus paths it wrote before reading them (its own output
+  isn't its input);
+- **writes**: per tracked file system, the paths it created, changed or
+  removed, with their final contents (blobs) or kinds (directories,
+  links): a diff, not a whole tree;
+- **output bytes**: what it wrote to inherited descriptors (stdout,
+  stderr, pipes to its parent), per descriptor number;
+- **the exit status** (only status 0 is stored, as for actions).
+
+A lookup takes the first record of the key whose reads still hold.
+
+**A hit**: the writes are applied to the tracked file systems, the
+output bytes are written to the same descriptor numbers of the child (a
+pipe's reader gets them as if the child had written them), and the child
+exits with the status. Its parent's `wait4`, a `vfork` parent and
+`O_CLOEXEC` handling work as for a child that ran. The exec is logged as
+answered from the cache.
+
+**What makes an action uncacheable** (recorded, not stored; logged with
+the reason):
+- reading an inherited descriptor that isn't at end of file or
+  `/dev/null` (stdin from a pipe, an interactive helper protocol: bytes
+  from the parent are inputs the record can't describe);
+- a syscall whose answer comes from outside: sockets to the host, the
+  host's clock, real randomness, a host directory that isn't tracked.
+  The handlers mark themselves (`ctx.external(...)`); the deterministic
+  stand-ins (`clock_gettime`, `getrandom_deterministic`) don't;
+- writing a file system that isn't tracked (the effect couldn't be
+  replayed).
+
+**Why the harness says `cached`, not the kernel deciding per process.**
+Whether a step is a pure function of its files is the harness's
+knowledge, as its permissions are. The checks above catch a template
+that isn't; they don't make one that is.
+
+**First test** (`programs/exec-cache`): a C parent runs a C "compiler"
+child (reads `/src/a.txt`, writes `/src/a.out`, prints a line) three
+times in one boot: the first runs, the second is a hit (no process
+image loaded; same stdout, same file), then the parent changes
+`a.txt` and the third misses and runs. A fourth with stdin from a pipe
+is uncacheable and runs. Across boots: `xtask test` gives each test a
+fresh `actions`, so the cross-boot hit is checked with `xtask run` twice.
+
+**Shortcuts planned for the first version**: records are never removed;
+the action's working directory is part of the key but children don't
+inherit it yet (they start at their root); writes are captured at the
+`Files` layer (`openat` with write access, `mkdirat`, `unlinkat`,
+`renameat`, `symlinkat`, `ftruncate`), whose final state is read from
+the file system when the action ends, not logged byte by byte;
+`mmap`'d writes to files aren't seen (programs that write files through
+`MAP_SHARED` would be wrong: none known).
+
 ## Costs and consequences
 
 - `Program` splits into a template (fixed) and processes (run time).
@@ -207,8 +304,8 @@ binary). Which one git needs is to be measured before building.
    handler) lost its restart and returned the handler's 0, which git
    read as end of file (`thread::save_blocked`). Compared with
    `sys::git` (gix), see below.
-5. Later: cached exec answers; emulated programs; copy-on-write `fork`
-   if a program needs it.
+5. Later, each when a program needs it: cached exec answers (designed
+   above), emulated programs, copy-on-write `fork`.
 
 ### git or gix for checkouts
 
@@ -229,6 +326,9 @@ and is what a build that calls `git` itself needs.
 - Should a refused exec be a STOP (like an unimplemented syscall, to make
   missing handler cases visible) or only a log line? A STOP while
   developing a harness, an errno once it's done, perhaps.
-- Is the cached answer keyed by template, argv and environment (and the
-  child's reads), and how are its outputs described: the files it wrote,
-  as `sys::map` runs see them through their own `/out`?
+- Cached exec answers (above): should `sys::map` runs move onto the same
+  records (keyed by binary hash instead of kernel identity), so a step
+  and a cached exec of the same tool share hits?
+- Should the cache key include the template's syscall table (handler
+  names), to be safe against a harness that gives the same binary a
+  table with different behavior but the same reads?

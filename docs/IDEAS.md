@@ -277,3 +277,12 @@ Reported and not fixed (small, or needing the structure above):
 - An outbound connection's local port ignores a port bound before.
 - Pipes take as much of a write as fits; Linux works in pages, so a
   non-blocking write may get `EAGAIN` there where we write a few bytes.
+
+## Processes
+
+- **Cached exec answers.** An exec handler answers `e.cached(t)`: a child
+  whose reads still match a stored run doesn't run; its file changes,
+  output bytes and exit status are replayed. Designed in
+  `docs/PROCESSES.md` ("Cached exec answers"); waits for a program that
+  execs pure children (a compiler toolchain under a build tool, npm
+  install scripts).
