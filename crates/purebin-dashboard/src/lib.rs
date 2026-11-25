@@ -28,9 +28,9 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
-use core::fmt::Write;
 
 use purebin::kernel::Subsystem;
+use serde::Serialize;
 use purebin_posix::fd::{S_IFDIR, S_IFLNK};
 use purebin_posix::fs::{Access, FileSystem, Output, Path};
 use purebin_net::{KernelConn, KernelListener, Net};
@@ -106,7 +106,7 @@ impl Dashboard {
         };
         match path {
             b"/" => response("200 OK", "text/html; charset=utf-8", PAGE.as_bytes()),
-            b"/api/state" => response("200 OK", "application/json", self.state().as_bytes()),
+            b"/api/state" => response("200 OK", "application/json", &self.state()),
             b"/api/files" => {
                 let wanted = query
                     .split(|&b| b == b'&')
@@ -114,7 +114,7 @@ impl Dashboard {
                     .map(url_decode)
                     .unwrap_or_else(|| b"/".to_vec());
                 match self.file(&wanted) {
-                    Some(json) => response("200 OK", "application/json", json.as_bytes()),
+                    Some(json) => response("200 OK", "application/json", &json),
                     None => response("404 Not Found", "application/json", b"{\"error\":\"not found\"}"),
                 }
             }
@@ -123,96 +123,50 @@ impl Dashboard {
     }
 
     /// `/api/state`: the rules and outputs.
-    fn state(&self) -> String {
-        let mut j = String::new();
-        let _ = write!(j, "{{\"uptime_ms\":{},\"rules\":[", purebin_posix::time::uptime_ns() / 1_000_000);
-        for (i, r) in self.rules.borrow().iter().enumerate() {
-            let p = r.program();
-            let status = if p.is_waiting() {
-                String::from("waiting")
-            } else {
-                match p.exit_status() {
-                    Some(code) => format!("exited ({code})"),
-                    None => String::from("running"),
-                }
-            };
-            if i > 0 {
-                j.push(',');
-            }
-            j.push_str("{\"program\":");
-            json_str(&mut j, p.name().as_bytes());
-            j.push_str(",\"status\":");
-            json_str(&mut j, status.as_bytes());
-            let _ = write!(j, ",\"restarts\":{},\"note\":", r.restarts());
-            match r.note() {
-                Some(n) => json_str(&mut j, n.as_bytes()),
-                None => j.push_str("null"),
-            }
-            j.push_str(",\"last_restart\":");
-            match r.last_restart() {
-                Some((path, at)) => {
-                    j.push_str("{\"path\":");
-                    json_str(&mut j, &path);
-                    let _ = write!(j, ",\"at_ms\":{at}}}");
-                }
-                None => j.push_str("null"),
-            }
-            j.push_str(",\"reads\":[");
-            let mut first = true;
-            for reads in r.reads() {
-                for line in reads.lines() {
-                    if !first {
-                        j.push(',');
+    fn state(&self) -> Vec<u8> {
+        let rules = self
+            .rules
+            .borrow()
+            .iter()
+            .map(|r| {
+                let p = r.program();
+                let status = if p.is_waiting() {
+                    String::from("waiting")
+                } else {
+                    match p.exit_status() {
+                        Some(code) => format!("exited ({code})"),
+                        None => String::from("running"),
                     }
-                    first = false;
-                    json_str(&mut j, line.as_bytes());
+                };
+                RuleView {
+                    program: p.name(),
+                    status,
+                    restarts: r.restarts(),
+                    note: r.note(),
+                    last_restart: r.last_restart().map(|(path, at_ms)| Restart { path: text(&path), at_ms }),
+                    reads: r.reads().iter().flat_map(|reads| reads.lines()).collect(),
                 }
-            }
-            j.push_str("]}");
-        }
-        j.push_str("],\"outputs\":[");
-        for (i, (name, o)) in self.outputs.borrow().iter().enumerate() {
-            if i > 0 {
-                j.push(',');
-            }
-            j.push_str("{\"name\":");
-            json_str(&mut j, name.as_bytes());
-            j.push_str(",\"producer\":");
-            json_str(&mut j, o.producer().name().as_bytes());
-            let _ = write!(j, ",\"publishes\":{},\"published_at_ms\":", o.publishes());
-            match o.published_at() {
-                Some(at) => {
-                    let _ = write!(j, "{at}");
-                }
-                None => j.push_str("null"),
-            }
-            j.push('}');
-        }
-        j.push_str("]}");
-        j
+            })
+            .collect();
+        let outputs = self
+            .outputs
+            .borrow()
+            .iter()
+            .map(|&(name, o)| OutputView { name, producer: o.producer().name(), publishes: o.publishes(), published_at_ms: o.published_at() })
+            .collect();
+        json(&State { uptime_ms: purebin_posix::time::uptime_ns() / 1_000_000, rules, outputs })
     }
 
     /// `/api/files?path=...`: a directory's entries, a file's text or a
     /// link's target, as JSON; `None` if there is nothing at `path`.
-    fn file(&self, path: &[u8]) -> Option<String> {
-        let mut j = String::new();
+    fn file(&self, path: &[u8]) -> Option<Vec<u8>> {
         let p = Path::parse(path).ok()?;
         let p = p.as_bytes();
-        j.push_str("{\"path\":");
-        json_str(&mut j, &[b"/", p].concat());
+        let path = text(&[b"/", p].concat());
         if p.is_empty() {
             // The root: the file systems shown.
-            j.push_str(",\"kind\":\"dir\",\"entries\":[");
-            for (i, (at, _)) in self.files.borrow().iter().enumerate() {
-                if i > 0 {
-                    j.push(',');
-                }
-                j.push_str("{\"name\":");
-                json_str(&mut j, at[1..].as_bytes());
-                j.push_str(",\"kind\":\"dir\"}");
-            }
-            j.push_str("]}");
-            return Some(j);
+            let entries = self.files.borrow().iter().map(|(at, _)| Entry { name: String::from(&at[1..]), kind: "dir", size: None, target: None }).collect();
+            return Some(json(&FileView::Dir { path, kind: "dir", entries }));
         }
         let (top, rest) = match p.iter().position(|&b| b == b'/') {
             Some(i) => (&p[..i], &p[i + 1..]),
@@ -221,37 +175,25 @@ impl Dashboard {
         let fs = self.files.borrow().iter().find(|(at, _)| at[1..].as_bytes() == top).map(|&(_, fs)| fs)?;
         let node = fs.lookup(rest).ok()?;
         let st = fs.stat(node);
-        match st.mode & 0o170000 {
+        let view = match st.mode & 0o170000 {
             S_IFDIR => {
-                j.push_str(",\"kind\":\"dir\",\"entries\":[");
                 let mut children = fs.children(node);
                 children.sort();
-                for (i, (name, child)) in children.iter().enumerate() {
-                    let cst = fs.stat(*child);
-                    let kind = match cst.mode & 0o170000 {
-                        S_IFDIR => "dir",
-                        S_IFLNK => "link",
-                        _ => "file",
-                    };
-                    if i > 0 {
-                        j.push(',');
-                    }
-                    j.push_str("{\"name\":");
-                    json_str(&mut j, name);
-                    let _ = write!(j, ",\"kind\":\"{kind}\",\"size\":{}", cst.size);
-                    if let Some(target) = fs.readlink(*child) {
-                        j.push_str(",\"target\":");
-                        json_str(&mut j, target);
-                    }
-                    j.push('}');
-                }
-                j.push_str("]}");
+                let entries = children
+                    .iter()
+                    .map(|(name, child)| {
+                        let cst = fs.stat(*child);
+                        let kind = match cst.mode & 0o170000 {
+                            S_IFDIR => "dir",
+                            S_IFLNK => "link",
+                            _ => "file",
+                        };
+                        Entry { name: text(name), kind, size: Some(cst.size), target: fs.readlink(*child).map(text) }
+                    })
+                    .collect();
+                FileView::Dir { path, kind: "dir", entries }
             }
-            S_IFLNK => {
-                j.push_str(",\"kind\":\"link\",\"target\":");
-                json_str(&mut j, fs.readlink(node).unwrap_or(b""));
-                j.push('}');
-            }
+            S_IFLNK => FileView::Link { path, kind: "link", target: text(fs.readlink(node).unwrap_or(b"")) },
             _ => {
                 let file = fs.open(node, Access::READ).ok()?;
                 let mut data = alloc::vec![0; MAX_SHOWN.min(st.size as usize)];
@@ -263,13 +205,78 @@ impl Dashboard {
                     }
                 }
                 data.truncate(n);
-                let _ = write!(j, ",\"kind\":\"file\",\"size\":{},\"truncated\":{},\"text\":", st.size, (st.size as usize) > n);
-                json_str(&mut j, &data);
-                j.push('}');
+                FileView::File { path, kind: "file", size: st.size, truncated: (st.size as usize) > n, text: text(&data) }
             }
-        }
-        Some(j)
+        };
+        Some(json(&view))
     }
+}
+
+// What the page reads, as JSON. Fields are written in declaration order
+// (the devserver test compares one response byte for byte).
+
+/// `/api/state`.
+#[derive(Serialize)]
+struct State {
+    uptime_ms: u64,
+    rules: Vec<RuleView>,
+    outputs: Vec<OutputView>,
+}
+
+#[derive(Serialize)]
+struct RuleView {
+    program: &'static str,
+    /// `running`, `waiting` or `exited (code)`.
+    status: String,
+    restarts: u32,
+    note: Option<String>,
+    last_restart: Option<Restart>,
+    /// What the program read, a line per path.
+    reads: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct Restart {
+    path: String,
+    at_ms: u64,
+}
+
+#[derive(Serialize)]
+struct OutputView {
+    name: &'static str,
+    producer: &'static str,
+    publishes: u32,
+    published_at_ms: Option<u64>,
+}
+
+/// `/api/files?path=...`: `kind` is `dir`, `link` or `file`.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum FileView {
+    Dir { path: String, kind: &'static str, entries: Vec<Entry> },
+    Link { path: String, kind: &'static str, target: String },
+    /// Up to 64 KiB of the file as text (`truncated` if there's more).
+    File { path: String, kind: &'static str, size: i64, truncated: bool, text: String },
+}
+
+/// A directory entry; `size` and `target` only where they apply.
+#[derive(Serialize)]
+struct Entry {
+    name: String,
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    size: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target: Option<String>,
+}
+
+fn json(value: &impl Serialize) -> Vec<u8> {
+    serde_json::to_vec(value).expect("dashboard: JSON of plain data")
+}
+
+/// `s` as text (invalid UTF-8 replaced).
+fn text(s: &[u8]) -> String {
+    String::from_utf8_lossy(s).into_owned()
 }
 
 impl Subsystem for Dashboard {
@@ -313,25 +320,6 @@ fn response(status: &str, content_type: &str, body: &[u8]) -> Vec<u8> {
     .into_bytes();
     r.extend_from_slice(body);
     r
-}
-
-/// `s` as a JSON string (invalid UTF-8 replaced).
-fn json_str(j: &mut String, s: &[u8]) {
-    j.push('"');
-    for c in String::from_utf8_lossy(s).chars() {
-        match c {
-            '"' => j.push_str("\\\""),
-            '\\' => j.push_str("\\\\"),
-            '\n' => j.push_str("\\n"),
-            '\r' => j.push_str("\\r"),
-            '\t' => j.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(j, "\\u{:04x}", c as u32);
-            }
-            c => j.push(c),
-        }
-    }
-    j.push('"');
 }
 
 /// Decodes `%xx` and `+` in a query value.
