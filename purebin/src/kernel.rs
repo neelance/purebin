@@ -1160,6 +1160,13 @@ impl Program {
         self.launch(index, pid);
     }
 
+    /// Writes `value` at `addr` in its memory (`CLONE_CHILD_SETTID`);
+    /// false if that isn't mapped.
+    pub(crate) fn write_user_u32(&self, addr: u64, value: u32) -> bool {
+        let space = self.state().space;
+        crate::mmu::write_user_u32(space, addr as usize, value)
+    }
+
     /// Its process id.
     pub fn pid(&self) -> u64 {
         self.state().pid

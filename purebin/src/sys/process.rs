@@ -59,6 +59,34 @@ handler! {
     }
 }
 
+handler! {
+    /// `getpgid(pid)`, `getsid(pid)` (and `getpgrp`): no process groups or
+    /// sessions; every process leads its own, so the answer is `pid` (0:
+    /// the caller's).
+    pub fn getpgid_own(_ctx, pid: i32) -> SysResult {
+        Ok(if pid == 0 { crate::kernel::current_program().state().pid } else { pid as u64 })
+    }
+}
+
+handler! {
+    /// `setpgid(pid, pgid)`, `setsid()`: accepted, nothing changes (no
+    /// process groups or sessions: no job control, no terminal).
+    pub fn setpgid_ignore(_ctx) -> SysResult {
+        Ok(0)
+    }
+}
+
+handler! {
+    /// `getresuid(ruid, euid, suid)` and `getresgid(...)`: all 0 (root), as
+    /// [`getuid_root`].
+    pub fn getresuid_root(ctx, r: UserPtr<u32>, e: UserPtr<u32>, s: UserPtr<u32>) -> SysResult {
+        for p in [r, e, s] {
+            p.write(ctx, 0)?;
+        }
+        Ok(0)
+    }
+}
+
 /// `struct utsname`: six NUL-terminated `char[65]` fields.
 pub type Utsname = [[u8; 65]; 6];
 

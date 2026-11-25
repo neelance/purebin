@@ -325,9 +325,12 @@ procs.on_exec(parent.template(), move |e| match e.path() {
 - A template's binary can come from a download:
   `archive.binary_for_template(t, "usr/libexec/git-core/git-remote-http")`
   (`procs.template(k, name, b"", ...)`, `procs.program_later(...)`).
+- `e.interpreter(contents)` reads a file's `#!` line (through the
+  harness's file systems) so the handler can run scripts with their
+  interpreter's template.
 - `programs/spawn` shows it; `programs/git-clone` uses it for real git
-  (git, its HTTPS helper, busybox's `sh` for aliases, hooks and git's
-  scripts); `docs/PROCESSES.md` has the design.
+  from the Nix store (git, its HTTPS helper, bash for aliases, hooks and
+  git's scripts, coreutils, sed, grep); `docs/PROCESSES.md` has the design.
 
 ### Outputs and re-runs (the dev-server scenario)
 

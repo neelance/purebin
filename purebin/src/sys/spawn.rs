@@ -116,6 +116,18 @@ impl Exec {
         let argv: Vec<&'static str> = argv.iter().map(|a| leak_str(a.as_bytes())).collect();
         Decision::RunAs(template, Box::leak(argv.into_boxed_slice()))
     }
+    /// The interpreter a script names on its `#!` line (`/bin/sh`), read
+    /// with `contents` (the file at a path from the root, e.g. through the
+    /// harness's file systems; a link isn't followed: `None`); `None` for
+    /// anything else (a binary). As Linux does it, but the harness then
+    /// decides what runs: `e.script(sh, interpreter)`.
+    pub fn interpreter(&self, contents: impl Fn(&str) -> Option<&'static [u8]>) -> Option<&'static str> {
+        let data = contents(self.full)?;
+        let line = data.strip_prefix(b"#!")?;
+        let line = &line[..line.iter().position(|&b| b == b'\n').unwrap_or(line.len())];
+        let interp = core::str::from_utf8(line).ok()?.split_whitespace().next()?;
+        Some(leak_str(interp.as_bytes()))
+    }
     /// Runs the script at this path with `interpreter` (`sh`): argv
     /// `[name, path, args...]`, as the kernel does for a `#!` line.
     pub fn script(&self, interpreter: &'static Template, name: &str) -> Decision {
@@ -220,6 +232,9 @@ fn wait_key(parent: &Program) -> u64 {
 const CLONE_VM: u64 = 0x100;
 const CLONE_VFORK: u64 = 0x4000;
 const CLONE_THREAD: u64 = 0x10000;
+const CLONE_PARENT_SETTID: u64 = 0x100000;
+const CLONE_CHILD_CLEARTID: u64 = 0x200000;
+const CLONE_CHILD_SETTID: u64 = 0x1000000;
 const WNOHANG: u32 = 1;
 
 /// Reads a NULL-terminated array of C strings (argv, envp).
@@ -258,14 +273,15 @@ pub mod handlers {
         /// caller's memory on `stack` until it execs or exits, while the
         /// caller waits; returns its pid. Without `CLONE_VM` (`fork`), the
         /// child gets a copy of the caller's memory (made at once) and the
-        /// caller goes on.
+        /// caller goes on. `CLONE_CHILD_SETTID`, `CLONE_CHILD_CLEARTID` and
+        /// `CLONE_PARENT_SETTID` (glibc's fork) as on Linux.
         pub fn clone(this: &Processes, ctx, flags: u64, stack: u64, parent_tid: UserPtr<u32>, tls: u64, child_tid: UserPtr<u32>) -> SysResult {
             if flags & CLONE_THREAD != 0 {
                 return crate::sys::thread::spawn_thread(ctx, flags, stack, parent_tid, tls, child_tid);
             }
             let vfork = flags & (CLONE_VM | CLONE_VFORK) == CLONE_VM | CLONE_VFORK;
             let fork = flags & (CLONE_VM | CLONE_VFORK) == 0;
-            let unknown = flags & !(CLONE_VM | CLONE_VFORK | 0xff);
+            let unknown = flags & !(CLONE_VM | CLONE_VFORK | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID | CLONE_CHILD_SETTID | 0xff);
             if !(vfork || fork) || unknown != 0 {
                 return Err(ctx.unsupported(Errno::EINVAL, format_args!("clone flags {flags:#x} for a child process (fork, or vfork: CLONE_VM | CLONE_VFORK)")));
             }
@@ -286,6 +302,17 @@ pub mod handlers {
             };
             let child = if vfork { parent.fork_vm(frame, make) } else { parent.fork(frame, make) };
             let pid = child.pid();
+            // glibc's fork: the child's tid in its own memory, cleared when
+            // it ends; the parent's copy, if asked for.
+            if flags & CLONE_CHILD_SETTID != 0 && !child_tid.is_null() {
+                child.write_user_u32(child_tid.addr(), pid as u32);
+            }
+            if flags & CLONE_CHILD_CLEARTID != 0 {
+                crate::thread::set_clear_child_tid_of(pid, child_tid.addr());
+            }
+            if flags & CLONE_PARENT_SETTID != 0 && !parent_tid.is_null() {
+                parent_tid.write(ctx, pid as u32)?;
+            }
             this.procs.borrow_mut().push(Proc { program: child, fds: child_fds.expect("the child's setup ran"), parent: Some(parent), vfork });
             if vfork {
                 ctx.block(vfork_key(child), None, OnWake::Return(pid));

@@ -305,7 +305,11 @@ the file system when the action ends, not logged byte by byte;
    children found no repository without it), busybox's `sh` runs
    aliases, hooks, git's scripts and the local transport (`e.script`,
    `e.run_as`, `e.full_path`), `/dev/null` takes `O_TRUNC`, downloaded
-   trees keep the executable bit. Fixed on the way: a thread that blocked and
+   trees keep the executable bit. Then git from nixpkgs (gitMinimal,
+   glibc, `sys::nix`) instead of Alpine's packages: glibc's `fork` flags
+   (`CLONE_CHILD_SETTID`, `CLONE_CHILD_CLEARTID`, `CLONE_PARENT_SETTID`),
+   `#!` lines read by the harness (`e.interpreter`), process-group
+   stubs; exec decisions by store path. Fixed on the way: a thread that blocked and
    was woken before the switch (a packet polled right after its
    handler) lost its restart and returned the handler's 0, which git
    read as end of file (`thread::save_blocked`). Compared with

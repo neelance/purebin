@@ -458,6 +458,24 @@ pub fn switch_space(idx: usize) {
     }
 }
 
+/// Writes `value` at user address `va` of address space `space` (another
+/// process's: a fork child's tid, `CLONE_CHILD_SETTID`), through the same
+/// checks as the kernel's own writes: demand-zero pages are mapped, shared
+/// ones copied. False if `va` isn't mapped there.
+pub fn write_user_u32(space: usize, va: usize, value: u32) -> bool {
+    // SAFETY: single core; CURRENT_SPACE only changes in `switch_space`.
+    let previous = unsafe { CURRENT_SPACE };
+    switch_space(space);
+    fault_in_range(va, 4);
+    let ok = va % 4 == 0 && is_user_range_mapped(va, 4);
+    if ok {
+        make_writable(va, 4);
+        unsafe { core::ptr::write_volatile(va as *mut u32, value) };
+    }
+    switch_space(previous);
+    ok
+}
+
 /// Returns the next-level table under `parent[idx]`, creating it if needed.
 fn next_table(parent: usize, idx: usize) -> usize {
     let entry = table(parent)[idx];

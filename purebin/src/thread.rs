@@ -259,6 +259,15 @@ pub fn set_clear_child_tid(addr: u64) {
     t.slots[t.current].clear_child_tid = addr;
 }
 
+/// Sets the clear-child-tid address of thread `tid` (a fork child's main
+/// thread, `CLONE_CHILD_CLEARTID`).
+pub(crate) fn set_clear_child_tid_of(tid: u64, addr: u64) {
+    let t = threads();
+    if let Some(s) = t.slots.iter_mut().find(|s| s.tid == tid && s.state != State::Free) {
+        s.clear_child_tid = addr;
+    }
+}
+
 /// Blocks the running thread once the current syscall handler returns.
 /// Called through [`Ctx::block`](crate::Ctx::block).
 pub(crate) fn block(key: u64, deadline: Option<u64>, on_wake: OnWake, host: bool, nr: usize, x0: u64) {

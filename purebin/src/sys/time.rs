@@ -106,3 +106,19 @@ handler! {
         Ok(0)
     }
 }
+
+handler! {
+    /// `gettimeofday(tv, tz)` on the host's real time (as
+    /// `clock_gettime_host`: certificate dates); time zone UTC.
+    pub fn gettimeofday_host(ctx, tv: UserPtr<Timespec>, tz: UserPtr<[i32; 2]>) -> SysResult {
+        ctx.process().host_clock = true;
+        let ns = host_unix_ns();
+        if !tv.is_null() {
+            tv.write(ctx, [ns / 1_000_000_000, ns % 1_000_000_000 / 1000])?;
+        }
+        if !tz.is_null() {
+            tz.write(ctx, [0, 0])?;
+        }
+        Ok(0)
+    }
+}
