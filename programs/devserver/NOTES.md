@@ -11,7 +11,7 @@ setup is in `src/scenario.rs`, shared with `programs/devserver-host`
   into RAM, so the harness can edit it.
 - npm (`npm ci --offline`, Node v26.13.1, npm 11.20.0) installs from a
   cache the kernel makes from the app's `package-lock.json`
-  (`sys::npm`: packages from the host cache, or fetched from
+  (`purebin_npm`: packages from the host cache, or fetched from
   registry.npmjs.org and checked against their integrity). When the
   lockfile changes (adding semver), npm waits until the new packages are
   there. It writes `/app/node_modules` into an
@@ -19,7 +19,7 @@ setup is in `src/scenario.rs`, shared with `programs/devserver-host`
   of `/app` changed (`package.json`, `package-lock.json`).
 - The server waits for npm (`server.start_after(deps)`): it starts once
   the first tree is published. It has sockets in the scenario's
-  `sys::net::Net` (npm has none: `socket` fails). It sees the last published
+  `purebin_net::Net` (npm has none: `socket` fails). It sees the last published
   `node_modules` read-only, and restarts when anything it read changed, in `/app` or in
   `node_modules` (a new snapshot whose files it read differ).
 - `node_modules` is mounted over `/app/node_modules` in each program's
@@ -48,14 +48,14 @@ the next edit:
    back: npm's reads match its first run, so the action cache publishes
    that run's tree and npm doesn't run (a cache hit); the server restarts.
 
-npm is a cached action (`sys::cache`): each run that publishes is stored
+npm is a cached action (`purebin_host::cache`): each run that publishes is stored
 with what it read. `xtask test` gives every run an empty cache, so the
 test sees misses first and one hit; `xtask run` keeps
 `target/purebin-cache`, and a second boot of the same kernel has npm
 skip every run (4 hits).
 
 At the end, a second client fetches the dashboard's view of
-`/node_modules/is-odd` (`sys::dashboard`, port 7000 in the same `Net`),
+`/node_modules/is-odd` (`purebin_dashboard`, port 7000 in the same `Net`),
 a listing of the published tree. Each server run prints `server:
 listening on port 8080`, so restarts show on stdout too. `expected.txt` is this kernel's own output; ~10 s emulated
 (npm three times, the server four, `fetch` six), ~2 s with `--accel`.

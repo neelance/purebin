@@ -13,8 +13,9 @@ mod dist;
 
 use core::cell::Cell;
 
-use purebin::sys::fs::Ram;
-use purebin::{Kernel, Program, StartSignal, Subsystem, println, sys};
+use purebin_posix::fs::Ram;
+use purebin::{Kernel, Program, StartSignal, Subsystem, println};
+use purebin_posix as sys;
 
 purebin::entry!(setup);
 
@@ -26,9 +27,9 @@ fn setup(k: &mut Kernel) {
     app.file("/lib/greet.js", include_bytes!("../app/lib/greet.js"));
     app.file("/README.md", include_bytes!("../app/README.md"));
     // Node and npm from nodejs.org (the first time; then from the cache).
-    let cache = sys::cache::open(purebin::host_cache!());
-    let net = sys::net::Net::new();
-    let node = dist::Node::download(sys::download::Downloads::new(k, cache, net, purebin::host_entropy!()));
+    let cache = purebin_host::cache::open(purebin_host::host_cache!());
+    let net = purebin_net::Net::new();
+    let node = dist::Node::download(purebin_fetch::download::Downloads::new(k, cache, net, purebin_posix::host_entropy!()));
     let s = scenario::setup(k, app, cache, &node, net);
 
     // Clients in the server's network: GET / once per run (the editor runs
@@ -139,10 +140,10 @@ impl Subsystem for Editor {
 }
 
 /// An HTTP client program (`bin/fetch`) in network `net`, started by the editor.
-fn fetch_program(k: &mut Kernel, net: &'static sys::net::Net, argv: &'static [&'static str]) -> &'static Program {
+fn fetch_program(k: &mut Kernel, net: &'static purebin_net::Net, argv: &'static [&'static str]) -> &'static Program {
     let p = k.program(purebin::include_aligned!("../bin/fetch"), argv);
     let fds = sys::fd::Fds::new();
-    sys::net::Sockets::new(net, fds).register(p);
+    purebin_net::Sockets::new(net, fds).register(p);
     purebin::syscalls!(p, {
         SET_TID_ADDRESS => sys::process::set_tid_address,
         IOCTL           => sys::console::ioctl_not_a_tty,

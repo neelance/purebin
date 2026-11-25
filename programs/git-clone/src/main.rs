@@ -5,7 +5,7 @@
 //! (`sys::spawn`): git itself, its HTTPS helper, its shell scripts (bash)
 //! and the tools they name (coreutils, sed, grep). What each exec runs is
 //! decided here, by store path; only the HTTPS helper may reach the
-//! network. Everything comes from the Nix binary cache (`sys::nix`): one
+//! network. Everything comes from the Nix binary cache (`purebin_fetch::nix`): one
 //! store path pinned, its closure checked and cached. See NOTES.md.
 
 #![no_std]
@@ -15,11 +15,12 @@ extern crate alloc;
 
 use alloc::format;
 
-use purebin::sys::fd::Fds;
-use purebin::sys::fs::{FileSystem, Files, Ram};
-use purebin::sys::net::{Net, Sockets};
+use purebin_posix::fd::Fds;
+use purebin_posix::fs::{FileSystem, Files, Ram};
+use purebin_net::{Net, Sockets};
 use purebin::syscall::Errno;
-use purebin::{Kernel, Program, StartSignal, Subsystem, print, println, sys};
+use purebin::{Kernel, Program, StartSignal, Subsystem, print, println};
+use purebin_posix as sys;
 
 purebin::entry!(setup);
 
@@ -37,12 +38,12 @@ const GETTEXT: &str = "/nix/store/3dgwmrm76gg1l53n4axckf990q2n0fqk-gettext-1.0";
 const CACERT: &str = "/nix/store/j21c6l74ch4fdzpl25lsywm0wy95s9gr-nss-cacert-3.131.1";
 
 fn setup(k: &mut Kernel) {
-    let cache = sys::cache::open(purebin::host_cache!());
+    let cache = purebin_host::cache::open(purebin_host::host_cache!());
     // One network: the downloads' and git-remote-https' connections.
     let net = Net::new();
-    let downloads = sys::download::Downloads::new(k, cache, net, purebin::host_entropy!());
-    downloads.allow(purebin::outbound!("cache.nixos.org", 443));
-    let nix = sys::nix::Nix::new(downloads);
+    let downloads = purebin_fetch::download::Downloads::new(k, cache, net, purebin_posix::host_entropy!());
+    downloads.allow(purebin_net::outbound!("cache.nixos.org", 443));
+    let nix = purebin_fetch::nix::Nix::new(downloads);
     let (git, bash, coreutils, sed, grep, cacert) = (nix.closure(GIT), nix.closure(BASH), nix.closure(COREUTILS), nix.closure(SED), nix.closure(GREP), nix.closure(CACERT));
     let gettext = nix.closure(GETTEXT);
 
@@ -63,9 +64,9 @@ fn setup(k: &mut Kernel) {
         files
     };
 
-    let github = purebin::outbound!("github.com", 443);
+    let github = purebin_net::outbound!("github.com", 443);
     net.want_outbound(github); // resolved at boot: /etc/hosts
-    let entropy = purebin::host_entropy!();
+    let entropy = purebin_posix::host_entropy!();
     let procs = sys::spawn::Processes::new();
 
     // What every program here gets: memory, its files (read and write),

@@ -65,10 +65,13 @@ by the image). `xtask test` gives none: the harness's default is tested.
 
 ```
 purebin/                  workspace
-  purebin/                the library (no_std): boot, uart, console,
+  crates/purebin/         the core (no_std): boot, uart, console,
                           exceptions, mmu, elf loader, user stack + auxv,
-                          syscall dispatch, fd table, in-memory files,
-                          ready-made syscall handlers
+                          syscall dispatch, threads, reports
+  crates/purebin-*/       subsystems, one crate per layer: posix (files,
+                          descriptors, processes, ...), net, host, dashboard,
+                          fetch (downloads, Nix), npm, git, map; a kernel
+                          depends on the ones it uses
   programs/<name>/        one kernel crate per program: main.rs, the binary,
                           expected.txt, NOTES.md (shortcuts taken)
   xtask/                  host tool: new / run / trace / test
@@ -185,7 +188,7 @@ fn setup(k: &mut Kernel) {
   expected output comes from a real Linux kernel (arm64, in a VM). The
   design ideas from that comparison we didn't adopt are in `docs/IDEAS.md`.
 - The stack (now 8 MiB) and the program break are demand-zero like `mmap`.
-  Each ready-made handler's shortcut is a one-line note in `sys::ALL`,
+  Each ready-made handler's shortcut is a one-line note in `purebin::ready::ALL`,
   shown in stop reports and the syscall summary; the guide's handler table
   is gone in favor of that list.
 - [x] M7 — esbuild (Go, a real-world tool) bundling a small TypeScript
@@ -210,7 +213,7 @@ fn setup(k: &mut Kernel) {
   and file systems become subsystem instances that handlers are bound to,
   dropped by the linker when unused; later, several programs per kernel,
   each with its own syscall table.
-  Step 1 done: `sys::ALL` no longer links every handler into every kernel,
+  Step 1 done: `purebin::ready::ALL` no longer links every handler into every kernel,
   and `expected_absent` lets `xtask test` check that a kernel doesn't link
   what it doesn't use (`programs/hello-asm`).
   Step 2 done: a kernel heap (`heap.rs`, tested by `programs/heap`).
@@ -244,7 +247,7 @@ fn setup(k: &mut Kernel) {
   region, `pipe2` and non-blocking pipes for libuv, and new ready-made
   handlers (`gettimeofday`, `clock_getres`, `capget_none`, `sysinfo`,
   `sys::unavailable` for `io_uring_setup`, `prctl` as `sys::ignore`). The
-  binary isn't committed: the kernel downloads it (`sys::download`,
+  binary isn't committed: the kernel downloads it (`purebin_fetch::download`,
   `programs/node/src/dist.rs`; before that, a `fetch.sh` script did).
   Next towards `npm install`: npm's files (`fs::Tar`), symlinks. V8's JIT
   works too, with `--single-threaded`: its background compiler threads
@@ -272,7 +275,7 @@ fn setup(k: &mut Kernel) {
   spaces torn down; `Ram` buffers freed), and `Program::restart()`
   restarts a program in the kernel. `programs/restart` runs Lua 20 times
   with flat memory.
-  A host directory can be mounted: `sys::fs::Host::new(host_dir!("..."))`
+  A host directory can be mounted: `purebin_host::Host::new(host_dir!("..."))`
   reads it live over 9P (virtio-9p on virtio-mmio, `purebin::virtio`);
   the harness declares the directory and xtask shares it with QEMU
   read-only. `programs/hostfs` matches Linux on a read-only bind mount.
@@ -291,7 +294,7 @@ fn setup(k: &mut Kernel) {
   files in the new snapshot are the same). New: `Subsystem::idle` and
   `keeps_alive`, `Program::named`, `Program::exit_status`, and
   `Program::start_after` (the server waits for npm's first publish).
-- Networking, step 1: `sys::net`, TCP sockets between programs in the
+- Networking, step 1: `purebin_net`, TCP sockets between programs in the
   kernel (a `Net` namespace of ports, `Sockets` per program: `socket`,
   `bind`, `listen`, `accept4`, `connect`, addresses, options, `shutdown`,
   `sendto`/`recvfrom`), no TCP/IP: a connection is two in-kernel byte
@@ -299,21 +302,21 @@ fn setup(k: &mut Kernel) {
   dev-server scenario's server is a Node `http` server, and a C client in
   the same `Net` fetches from it after every change (blocking `connect`
   and `read` across programs, Node's epoll and `accept4`). Step 3:
-  `net.forward_from_host(purebin::host_port!(8080))` lets
+  `net.forward_from_host(purebin_net::host_port!(8080))` lets
   `127.0.0.1:8080` on the Mac reach port 8080 in the kernel (QEMU's
   user-mode network with `restrict=on`, `virtio-drivers`' virtio-net,
   smoltcp at 10.0.2.15, bridged into the `Net`'s listeners); devices are
   polled while the CPU idles (`Subsystem::poll`). 9P now runs on
   `virtio-drivers`' transport too. `devserver-host` answers `curl` from
   the Mac (live edits, parallel requests, 1 MB uploads in ~25 ms).
-- A web dashboard served by the kernel (`sys::dashboard`): each re-run
+- A web dashboard served by the kernel (`purebin_dashboard`): each re-run
   rule's program, status, restarts and what triggered the last one, with
   everything it read (hashes, misses); outputs and when they were
   published; a live, read-only view of chosen file systems. One HTML file
   with plain JavaScript polling `/api/state` and `/api/files` once a
   second. `devserver-host` serves it on http://127.0.0.1:7000/; the
   `devserver` test fetches a listing from it.
-- An action cache on the host (`sys::cache`): blobs and tree manifests
+- An action cache on the host (`purebin_host::cache`): blobs and tree manifests
   by SHA-256, and per action (kernel identity + name) records of a run's
   read set and output tree. `cache.action(...)` replaces a rerun rule: a
   hit publishes the recorded tree without running the program, a miss
@@ -322,7 +325,7 @@ fn setup(k: &mut Kernel) {
   In the dev-server scenario a second boot of the same kernel doesn't run
   `npm ci` at all; the test (with an empty cache) hits within one boot.
   Any program may now wait at boot (`start_after`), the first too.
-- Downloads (`sys::download`): a pinned `.tar.gz` fetched by a restricted
+- Downloads (`purebin_fetch::download`): a pinned `.tar.gz` fetched by a restricted
   program (`tools/fetch`: rustls with ring, Mozilla's roots), allowed to
   reach only its declared host (`sockets.allow_outbound`; the kernel
   resolves the name and gives it `/etc/hosts`), with the host's clock and
@@ -354,13 +357,13 @@ fn setup(k: &mut Kernel) {
   xtask names kernel functions. `programs/stuck` tests the failure exit
   (deadlock with exports): an empty exported file made the kernel clean
   the cache at address 0, a fault only under `--accel`.
-- JSON through `serde_json` (no std, `alloc`): `sys::npm` reads the
+- JSON through `serde_json` (no std, `alloc`): `purebin_npm` reads the
   lockfile into typed structs and writes cache index entries with
   `Serialize`, instead of its own parser (~180 lines). Its `memchr`
   compiles NEON code for aarch64 but calls it only with the `neon`
   target feature, which the soft-float target doesn't have; the FP/SIMD
   scan confirms none of it is linked (cargo warns about it as a future
-  incompatibility). ~175 KB more code in kernels using `sys::npm`.
+  incompatibility). ~175 KB more code in kernels using `purebin_npm`.
 - Many npm packages at once (tried with a 150-package lockfile): curl
   downloads up to 15 at once (`--parallel --parallel-max-host 15`, npm's
   maxsockets), 105 packages in 15 s instead of 35 s. That test found
@@ -368,7 +371,7 @@ fn setup(k: &mut Kernel) {
   of RAM (it frees the pages now, in every harness; addresses stay
   reserved); devices were polled only while no thread could run, so curl
   polling an always-writable socket starved its own packets (they're
-  polled at most every millisecond after a syscall too); and `sys::npm`
+  polled at most every millisecond after a syscall too); and `purebin_npm`
   fetched packages for every platform (esbuild's 25 builds), which npm
   skips: it follows the lockfile's `os`/`cpu`/`libc` now (Linux, arm64,
   glibc).
@@ -384,7 +387,7 @@ fn setup(k: &mut Kernel) {
   `SIGILL`), and socket options. Found on the way: `Ram::file` on an
   existing path added a second entry that lookups never saw (a fetcher's
   second `/in/list`); it replaces the file now.
-- npm without an embedded cache: `sys::npm` makes npm's cache from the
+- npm without an embedded cache: `purebin_npm` makes npm's cache from the
   lockfile. Each package it pins (URL, SHA-512 integrity) comes from the
   host cache or from registry.npmjs.org through the restricted fetcher
   (`fetch --list`, only that host), is checked, and is laid out as npm's
@@ -395,7 +398,7 @@ fn setup(k: &mut Kernel) {
   every start, not just the first (the cache rule uses it too: it alone
   decides whether npm runs), so when the dev server's lockfile gains a
   package, npm waits while it is fetched. `files/cache.tar` is gone.
-- Downloads as one reusable subsystem: `sys::download::Downloads::new(k,
+- Downloads as one reusable subsystem: `purebin_fetch::download::Downloads::new(k,
   cache, net, host_entropy!())` owns the fetcher (curl, its syscall table, from the
   library) and the hosts it may reach (`downloads.allow(outbound!(..))`).
   Its unit is a pinned file, `downloads.file(url, Hash::Sha256 | Sha512)`:
@@ -405,7 +408,7 @@ fn setup(k: &mut Kernel) {
   file goes into one parallel curl run (Node and the packages together).
   A file that can't be had is logged and given to its layer as missing
   instead of stopping the kernel; the harness-side `fetcher()` is gone.
-- Mapped build steps (`sys::map`): a harness function maps an input tree
+- Mapped build steps (`purebin_map`): a harness function maps an input tree
   to runs of a tool (arguments only); each run sees the input read-only
   and writes its own `/out`, and is cached on its own with the reads it
   made (the action cache's records, now shared code), so an input change
@@ -415,13 +418,13 @@ fn setup(k: &mut Kernel) {
   done), at most `workers` at once, interleaved on the one CPU.
   `programs/codegen` edits its input step by step: hits, a conflict, a
   failing run, a removed run.
-- Git checkouts (`sys::git`): gitoxide's static `gix` (a pinned release,
+- Git checkouts (`purebin_git`): gitoxide's static `gix` (a pinned release,
   `tools/gix/fetch.sh`, with Mozilla's CA bundle) runs restricted: `gix
   remote refs` resolves a branch or tag on every boot, `gix clone --depth
   1 --revision <commit>` fetches; the tree is cached by commit id
   (`downloads/`), so a commit already seen needs no network. Real git
   would need `fork`/`exec`; gix is one process. (Later replaced by git
-  from the Nix store, once `sys::spawn` and `sys::nix` existed: see
+  from the Nix store, once `sys::spawn` and `purebin_fetch::nix` existed: see
   `docs/PROCESSES.md`.) It needed edge-triggered
   epoll (tokio's wake-up eventfd is never drained: level-triggered
   reporting made it spin), now counted per readiness change
@@ -482,3 +485,14 @@ fn setup(k: &mut Kernel) {
   its default backend uses NEON), `object`, `rustc-demangle` and
   `cpp_demangle` in xtask. `xtask test` checks every kernel for FP/SIMD
   instructions.
+- The library split into crates (`crates/`), one per layer: core
+  (`purebin`), `purebin-posix`, `purebin-net`, `purebin-host`,
+  `purebin-dashboard`, `purebin-fetch`, `purebin-npm`, `purebin-git`,
+  `purebin-map`. A kernel's `Cargo.toml` names what it can do at all.
+  First the cycles went: the clock, pids and memory layout moved into
+  the core, the dashboard's `Rule` into `rerun`, `download` and `nix`
+  share a crate (each needs the other). The ready-made handler list
+  moved to the core as strings (`ready_list.rs`); `purebin-all` includes
+  it to check every path. What one crate needs from another but
+  harnesses shouldn't use is `#[doc(hidden)] pub`; `Program` got
+  `index()`, `cwd()` and `set_cwd()` instead of exposing its state.

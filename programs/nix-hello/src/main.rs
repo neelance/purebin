@@ -1,12 +1,13 @@
 //! Kernel for nixpkgs' `hello` (GNU hello 2.12.3, aarch64-linux, glibc),
-//! fetched from cache.nixos.org with its closure (`sys::nix`): one store
+//! fetched from cache.nixos.org with its closure (`purebin_fetch::nix`): one store
 //! path pinned here; every narinfo's signature and every NAR's hash is
 //! checked, and everything is cached. See NOTES.md.
 
 #![no_std]
 #![no_main]
 
-use purebin::{Kernel, sys};
+use purebin::Kernel;
+use purebin_posix as sys;
 
 purebin::entry!(setup);
 
@@ -14,10 +15,10 @@ purebin::entry!(setup);
 const HELLO: &str = "/nix/store/hwrycgha80xa6n743pfqa3s1wn4bakx7-hello-2.12.3";
 
 fn setup(k: &mut Kernel) {
-    let cache = sys::cache::open(purebin::host_cache!());
-    let downloads = sys::download::Downloads::new(k, cache, sys::net::Net::new(), purebin::host_entropy!());
-    downloads.allow(purebin::outbound!("cache.nixos.org", 443));
-    let nix = sys::nix::Nix::new(downloads);
+    let cache = purebin_host::cache::open(purebin_host::host_cache!());
+    let downloads = purebin_fetch::download::Downloads::new(k, cache, purebin_net::Net::new(), purebin_posix::host_entropy!());
+    downloads.allow(purebin_net::outbound!("cache.nixos.org", 443));
+    let nix = purebin_fetch::nix::Nix::new(downloads);
     let hello = nix.closure(HELLO);
 
     let p = k.program_later(&["hello", "--greeting=Hello from the Nix store!"]);

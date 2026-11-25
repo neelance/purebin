@@ -24,22 +24,22 @@ mod scenario;
 #[path = "../../node/src/dist.rs"]
 mod dist;
 
-use purebin::{Kernel, sys};
+use purebin::Kernel;
 
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let cache = sys::cache::open(purebin::host_cache!());
-    let net = sys::net::Net::new();
+    let cache = purebin_host::cache::open(purebin_host::host_cache!());
+    let net = purebin_net::Net::new();
 
     // Node from nodejs.org: the fetcher may connect to nodejs.org:443 and
     // write to its own /out; the kernel checks the archive's SHA-256.
-    let node = dist::Node::download(sys::download::Downloads::new(k, cache, net, purebin::host_entropy!()));
+    let node = dist::Node::download(purebin_fetch::download::Downloads::new(k, cache, net, purebin_posix::host_entropy!()));
 
-    let app = sys::fs::Host::new(purebin::host_dir!("../../devserver/app"));
+    let app = purebin_host::Host::new(purebin_host::host_dir!("../../devserver/app"));
     let s = scenario::setup(k, app, cache, &node, net);
     // http://127.0.0.1:8080/ on the Mac reaches the server.
-    s.net.forward_from_host(purebin::host_port!(8080));
+    s.net.forward_from_host(purebin_net::host_port!(8080));
     // The dashboard: http://127.0.0.1:7000/ on the Mac.
-    s.net.forward_from_host(purebin::host_port!(7000));
+    s.net.forward_from_host(purebin_net::host_port!(7000));
 }

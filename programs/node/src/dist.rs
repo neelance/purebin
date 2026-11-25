@@ -1,11 +1,11 @@
 //! Node.js 26.13.1 for Linux on arm64 from nixpkgs (`nodejs-slim_26` and
-//! its npm), fetched from the Nix binary cache (`sys::nix`, checked by
+//! its npm), fetched from the Nix binary cache (`purebin_fetch::nix`, checked by
 //! signature and hash) the first time and from the cache after that.
 //! Shared by the Node kernels (`#[path]`): `node`, `npm`, `npm-install`,
 //! `devserver`, `devserver-host`.
 //!
 //! ```ignore
-//! let downloads = sys::download::Downloads::new(k, sys::cache::open(purebin::host_cache!()), sys::net::Net::new(), purebin::host_entropy!());
+//! let downloads = purebin_fetch::download::Downloads::new(k, purebin_host::cache::open(purebin_host::host_cache!()), purebin_net::Net::new(), purebin_posix::host_entropy!());
 //! let node = dist::Node::download(downloads);
 //! let p = node.program(k, &["node", "-e", "..."]);       // gets bin/node
 //! files.mount("/nix/store", node.store());               // its loader and libraries
@@ -16,7 +16,8 @@
 //! OpenSSL, ...) by store path: the store mounted at `/nix/store` is all
 //! it needs.
 
-use purebin::{Kernel, Program, sys};
+use purebin::{Kernel, Program};
+use purebin_posix as sys;
 
 /// nixpkgs' nodejs-slim_26 for aarch64-linux (Hydra build 353156010): `bin/node`.
 pub const NODE: &str = "/nix/store/xcc70nr4632jyd3wmhl5rh7jfq2lfmmk-nodejs-slim-26.13.1";
@@ -27,18 +28,18 @@ pub const EXE: &str = "/nix/store/xcc70nr4632jyd3wmhl5rh7jfq2lfmmk-nodejs-slim-2
 
 /// Node and npm from the store (see the [module docs](self)).
 pub struct Node {
-    downloads: &'static sys::download::Downloads,
-    nix: &'static sys::nix::Nix,
-    node: &'static sys::nix::Closure,
-    npm: &'static sys::nix::Closure,
+    downloads: &'static purebin_fetch::download::Downloads,
+    nix: &'static purebin_fetch::nix::Nix,
+    node: &'static purebin_fetch::nix::Closure,
+    npm: &'static purebin_fetch::nix::Closure,
 }
 
 impl Node {
     /// Node's and npm's store paths from `downloads`, which may then
     /// reach cache.nixos.org.
-    pub fn download(downloads: &'static sys::download::Downloads) -> Node {
-        downloads.allow(purebin::outbound!("cache.nixos.org", 443));
-        let nix = sys::nix::Nix::new(downloads);
+    pub fn download(downloads: &'static purebin_fetch::download::Downloads) -> Node {
+        downloads.allow(purebin_net::outbound!("cache.nixos.org", 443));
+        let nix = purebin_fetch::nix::Nix::new(downloads);
         Node { downloads, nix, node: nix.closure(NODE), npm: nix.closure(NPM) }
     }
 
@@ -67,8 +68,8 @@ impl Node {
     /// downloads, which may then reach it). Programs that use it:
     /// `p.start_after(packages)`.
     #[allow(dead_code)] // not every kernel runs npm
-    pub fn npm_packages(&self, fs: &'static dyn sys::fs::FileSystem, path: &'static str) -> &'static sys::npm::NpmCache {
-        self.downloads.allow(purebin::outbound!("registry.npmjs.org", 443));
-        sys::npm::NpmCache::new(self.downloads, fs, path)
+    pub fn npm_packages(&self, fs: &'static dyn sys::fs::FileSystem, path: &'static str) -> &'static purebin_npm::NpmCache {
+        self.downloads.allow(purebin_net::outbound!("registry.npmjs.org", 443));
+        purebin_npm::NpmCache::new(self.downloads, fs, path)
     }
 }

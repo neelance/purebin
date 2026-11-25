@@ -11,7 +11,7 @@ script), `clone` of the clone (local transport: `sh -c 'git-upload-pack
 ...'`), and `fetch` over HTTPS again. It prints each command's output
 and exit status.
 
-- **The binaries** come from the Nix binary cache (`sys::nix`): git's
+- **The binaries** come from the Nix binary cache (`purebin_fetch::nix`): git's
   store path is pinned in the harness; its closure (31 store paths: 50
   MB to download, 166 MB unpacked; glibc, curl, OpenSSL, bash,
   coreutils, sed, grep, gettext, ...) is fetched, every narinfo's

@@ -1,0 +1,64 @@
+//! Ready-made syscall handlers: plain functions you register one by one.
+//!
+//! ```ignore
+//! p.syscall(nr::WRITE, sys::console::write);
+//! p.syscall(nr::MPROTECT, sys::ignore); // shortcut visible at the call site
+//! ```
+//!
+//! Handlers that need state belong to a subsystem instance and are bound to
+//! it: `let fds = sys::fd::Fds::new();` then `p.syscall(nr::READ, fds.read())`
+//! (see [`fd`], [`fs`], [`poll`]). A kernel only contains the subsystems it
+//! creates.
+//!
+//! Each handler documents its shortcuts. When one doesn't fit your program,
+//! replace the function on that line with your own (a `fn` or a closure).
+
+#![no_std]
+
+extern crate alloc;
+
+pub mod console;
+pub mod fd;
+pub mod fs;
+pub mod mem;
+pub mod pipe;
+pub mod poll;
+pub mod process;
+pub mod random;
+pub mod rerun;
+pub mod signal;
+pub mod spawn;
+pub mod thread;
+pub mod time;
+
+use purebin::handler;
+
+handler! {
+    /// Does nothing and returns 0. For syscalls whose effect the program
+    /// doesn't depend on (e.g. `munmap` when memory is never reused, `madvise`).
+    pub fn ignore(_ctx) -> SysResult {
+        Ok(0)
+    }
+}
+
+handler! {
+    /// Fails with `ENOSYS`, as a Linux kernel without the feature would
+    /// (built without it, or too old). For syscalls programs probe and work
+    /// without, e.g. `io_uring_setup` (libuv then uses epoll and threads).
+    /// Unlike an unregistered syscall, this doesn't stop the kernel, and the
+    /// registration documents the choice.
+    pub fn unavailable(_ctx) -> SysResult {
+        Err(purebin::Errno::ENOSYS)
+    }
+}
+
+handler! {
+    /// `socket(domain, type, protocol)`: fails with `EAFNOSUPPORT`, as on a
+    /// kernel built without networking. glibc's `getifaddrs` (netlink) then
+    /// reports no interfaces; programs that need the network can't work.
+    pub fn no_sockets(_ctx) -> SysResult {
+        Err(purebin::Errno::EAFNOSUPPORT)
+    }
+}
+
+

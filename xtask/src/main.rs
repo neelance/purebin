@@ -706,6 +706,17 @@ fn test(names: &[&str], release: bool) -> ExitCode {
         names.iter().map(|s| s.to_string()).collect()
     };
 
+    // The ready-made handler list (`purebin::ready`) names real handlers.
+    let checked = Command::new(std::env::var("CARGO").unwrap_or("cargo".into()))
+        .current_dir(root())
+        .args(["build", "--quiet", "--package", "purebin-all", "--target", TARGET])
+        .status()
+        .is_ok_and(|s| s.success());
+    if !checked {
+        println!("FAIL purebin-all: the ready-made handler list (crates/purebin/src/ready_list.rs) names a handler that doesn't exist");
+        return ExitCode::FAILURE;
+    }
+
     let mut failed = 0;
     for name in &names {
         match test_one(name, release) {
@@ -774,7 +785,7 @@ fn test_one(name: &str, release: bool) -> Result<(), String> {
 }
 
 /// Kernel functions allowed to use FP/SIMD registers: the thread switch
-/// saves and restores them (`purebin/src/thread.rs`), and SHA-256 with the
+/// saves and restores them (`crates/purebin/src/thread.rs`), and SHA-256 with the
 /// CPU's instructions, always called inside `simd::with` (`hash.rs`).
 const FP_ALLOWED: &[&str] = &["__purebin_fp_save", "__purebin_fp_load", "__purebin_sha256_blocks"];
 
@@ -825,9 +836,9 @@ fn check_no_fp(kernel: &Path) -> Result<Option<String>, String> {
 }
 
 /// `programs/<name>/expected_absent`: one symbol path per line (`#`
-/// starts a comment), e.g. `purebin::sys::poll::`. The kernel must contain
+/// starts a comment), e.g. `purebin_posix::poll::`. The kernel must contain
 /// no symbol whose demangled name contains one (also as a trait impl's
-/// type, `<purebin::sys::fd::Fds as ...>::read`, or a generic argument): what a kernel doesn't use must not be
+/// type, `<purebin_posix::fd::Fds as ...>::read`, or a generic argument): what a kernel doesn't use must not be
 /// linked in (see docs/SUBSYSTEMS.md).
 fn check_absent(dir: &Path, kernel: &Path) -> Result<Option<String>, String> {
     let Ok(list) = std::fs::read_to_string(dir.join("expected_absent")) else { return Ok(None) };
@@ -895,14 +906,16 @@ fn new(name: &str, binary: &Path) -> ExitCode {
     let files: [(&str, String); 4] = [
         ("Cargo.toml", format!(
             "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
-             [dependencies]\npurebin = {{ path = \"../../purebin\" }}\n"
+             [dependencies]\npurebin = {{ path = \"../../crates/purebin\" }}\n\
+             purebin-posix = {{ path = \"../../crates/purebin-posix\" }}\n"
         )),
         ("build.rs", "fn main() {\n    let script = std::env::var(\"DEP_PUREBIN_LINKER_SCRIPT\").unwrap();\n    \
              println!(\"cargo:rustc-link-arg=-T{script}\");\n}\n".into()),
         ("src/main.rs", format!(
             "//! Kernel for `{bin_name}`. See NOTES.md for the shortcuts taken.\n\n\
              #![no_std]\n#![no_main]\n\n\
-             #[allow(unused_imports)]\nuse purebin::{{Ctx, Errno, Kernel, SysResult, nr, sys}};\n\n\
+             #[allow(unused_imports)]\nuse purebin::{{Ctx, Errno, Kernel, SysResult, nr}};\n\
+             #[allow(unused_imports)]\nuse purebin_posix as sys;\n\n\
              purebin::entry!(setup);\n\n\
              fn setup(k: &mut Kernel) {{\n    \
              let p = k.program(purebin::include_aligned!(\"../bin/{bin_name}\"), &[\"{bin_name}\"]);\n\

@@ -1,0 +1,10 @@
+[package]
+name = "purebin-dashboard"
+version = "0.1.0"
+edition = "2024"
+description = "A web page served by the kernel: re-runs, outputs, live files"
+
+[dependencies]
+purebin = { path = "../purebin" }
+purebin-posix = { path = "../purebin-posix" }
+purebin-net = { path = "../purebin-net" }

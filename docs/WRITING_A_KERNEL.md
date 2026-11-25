@@ -70,7 +70,7 @@ cargo xtask test <name>
 
 Optional: `programs/<name>/expected_absent` lists symbol prefixes the
 kernel must not contain (one per line, `#` comments), e.g.
-`purebin::sys::poll::`. `xtask test` fails if any is linked in. Use it to
+`purebin_posix::poll::`. `xtask test` fails if any is linked in. Use it to
 pin down that a kernel doesn't carry subsystems it doesn't use (see
 `programs/hello-asm`).
 
@@ -137,7 +137,30 @@ provide one with `root.file` if the program needs its contents.
 
 ## The setup function
 
+The library is split into crates; a kernel depends on the ones it uses,
+so its `Cargo.toml` shows what it can do at all (no `purebin-net`, no
+network code):
+
+| Crate | What |
+|---|---|
+| `purebin` | the core: `Kernel`, programs and templates, memory, traps, threads, the syscall table, reports |
+| `purebin-posix` | files, descriptors, pipes, poll, memory, processes, threads, time, `spawn`, `rerun` |
+| `purebin-net` | TCP between programs; ports from the host, outbound destinations |
+| `purebin-host` | host directories over 9P (`host_dir!`), the action cache (`cache`) |
+| `purebin-dashboard` | the web page served by the kernel |
+| `purebin-fetch` | `download` (files and archives pinned by hash), `nix` (store paths) |
+| `purebin-npm`, `purebin-git`, `purebin-map` | npm's cache from a lockfile; a repository's tree; a tool per item |
+
+Harnesses write `use purebin_posix as sys;` and then `sys::fd::Fds`,
+`sys::process::exit` (as below); the other crates by name
+(`purebin_net::Net`). `crates/purebin-all` depends on all of them (for
+`cargo doc`) and checks the ready-made handler list
+(`crates/purebin/src/ready_list.rs`).
+
 ```rust
+use purebin::{Errno, Kernel};
+use purebin_posix as sys;
+
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
@@ -184,7 +207,7 @@ purebin::handler! {
 - Helpers that set up a kind of program are plain functions taking `p`
   (`programs/devserver/src/scenario.rs`: `NodeEnv::register` registers
   what every Node program needs; each program adds what's its own).
-- Ready-made handlers live in `purebin/src/sys/`; each documents its shortcuts.
+- Ready-made handlers live in `crates/purebin-posix/src/`; each documents its shortcuts.
 - Custom handlers, three forms:
   - **`handler!` (preferred):** declare typed arguments, taken from x0, x1, ...
     in order; trailing ones you don't need can be left out. Types: `u64`,
@@ -192,14 +215,14 @@ purebin::handler! {
     `fds.get(...)`), `UserPtr<T>` (a checked pointer: `.read(ctx)`,
     `.write(ctx, v)`, `.add(n)`, `.is_null()`; for `UserPtr<u8>` also
     `.bytes(ctx, len)`, `.bytes_mut(ctx, len)`, `.cstr(ctx, max)`). See
-    `purebin/src/args.rs`, and `purebin/src/sys/` for many examples.
+    `crates/purebin/src/args.rs`, and `crates/purebin-posix/src/` for many examples.
   - A plain `fn(ctx: &mut Ctx, args: [u64; 6]) -> SysResult` (args = x0..x5).
   - A closure `|ctx, args| ...` for one-liners. It may capture up to 16
     bytes of `Copy` data, typically a subsystem instance:
     `move |ctx, args| my_read(fds, ctx, args)` (more is a compile error).
 - Return `Ok(value)` or `Err(Errno::...)`; the program sees `-errno`. Named
   constants (`Errno::ENOENT`, `EBADF`, `EINVAL`, `ERANGE`, `ENOSYS`, ...) are
-  in `purebin/src/syscall.rs`; for any other, use `Errno(n)` with the Linux number.
+  in `crates/purebin/src/syscall.rs`; for any other, use `Errno(n)` with the Linux number.
 - Return values follow the *raw* syscall, not the libc wrapper (e.g. raw
   `getcwd` returns the length including the NUL, not a pointer).
 - `Ctx` reads and writes program memory safely: `user_bytes`, `user_bytes_mut`,
@@ -264,8 +287,8 @@ wc.syscall(nr::READ, wc_fds.read());
   threads end, its descriptors close (stdin, stdout and stderr come back;
   pipes don't), its address space and memory are freed. Files it wrote
   stay (see `programs/restart`).
-- Sockets: `let net = sys::net::Net::new();` is a network namespace;
-  give each program `sys::net::Sockets::new(net, fds)` and register its
+- Sockets: `let net = purebin_net::Net::new();` is a network namespace;
+  give each program `purebin_net::Sockets::new(net, fds)` and register its
   syscalls: `sockets.register(p)` adds all of them (`socket`, `bind`,
   `listen`, `accept4`, `accept`, `connect`, `getsockname`, `getpeername`,
   `setsockopt`, `getsockopt`, `shutdown`, `sendto`, `recvfrom`), or
@@ -274,7 +297,7 @@ wc.syscall(nr::READ, wc_fds.read());
   127.0.0.1 (IPv4 TCP only; no TCP/IP underneath: a
   connection is two in-kernel byte streams, read and written like a
   pipe). See `programs/sockets`.
-- From the host: `net.forward_from_host(purebin::host_port!(8080))` makes
+- From the host: `net.forward_from_host(purebin_net::host_port!(8080))` makes
   `127.0.0.1:8080` on the Mac reach port 8080 in that `Net`; the program
   listening there accepts host connections like any other (peer
   10.0.2.2). xtask adds the network device; the guest can't connect out
@@ -371,7 +394,7 @@ sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(d
   exited (waiting for changes); end it from the harness (e.g. a
   `Subsystem` whose `idle` calls `purebin::exit`) or stop QEMU.
 - An action cache on the host reuses outputs across boots:
-  `let cache = sys::cache::open(purebin::host_cache!());` then, instead of
+  `let cache = purebin_host::cache::open(purebin_host::host_cache!());` then, instead of
   a rerun rule, `cache.action("npm-ci", npm, &[npm_files.track(app)], deps)`.
   At boot and whenever what the program read changes, it looks for a
   stored run whose reads still hold: a hit publishes that run's tree and
@@ -379,7 +402,7 @@ sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(d
   once it publishes. xtask shares `target/purebin-cache` (a fresh, empty
   one for each test) and writes the kernel's identity (a hash of the
   kernel image) there, so rebuilding the kernel starts over. Layout and
-  rules: `purebin/src/sys/cache.rs`.
+  rules: `crates/purebin-host/src/cache.rs`.
 - A distribution's dynamically linked programs: Alpine's packages are
   archives too (`downloads.archive(apk_url, sha256)`): the binary with
   `binary_for`, libraries and musl's loader as trees mounted where
@@ -390,8 +413,8 @@ sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(d
   Programs usually also want `files.mount("/dev", sys::fs::Dev::new())`
   (`/dev/null`).
 - Programs from the Nix binary cache (durable pins, whole closures):
-  `downloads.allow(purebin::outbound!("cache.nixos.org", 443))`, `let
-  nix = sys::nix::Nix::new(downloads)` (the downloads' own store, where
+  `downloads.allow(purebin_net::outbound!("cache.nixos.org", 443))`, `let
+  nix = purebin_fetch::nix::Nix::new(downloads)` (the downloads' own store, where
   their curl is too), `let c =
   nix.closure("/nix/store/<hash>-hello-2.12.3")` (find the store path
   with `nix eval` or on Hydra), `c.binary_for(p, "bin/hello")`,
@@ -402,8 +425,8 @@ sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(d
   page-aligned: binaries and shared libraries are mapped in place, one
   copy shared by every program. `programs/nix-hello` shows it.
 - A git repository's tree: with a `Nix` (above), `let git =
-  sys::git::Git::new(k, nix, net, purebin::host_entropy!())`,
-  `git.allow(purebin::outbound!("github.com", 443))`, then `let src =
+  purebin_git::Git::new(k, nix, net, purebin_posix::host_entropy!())`,
+  `git.allow(purebin_net::outbound!("github.com", 443))`, then `let src =
   git.checkout(url, rev)`; mount `src.tree()`, `p.start_after(src)`.
   git comes from the Nix store when a checkout needs it. A commit id is
   used as is (cached: no network, no git); a branch or tag is resolved
@@ -412,7 +435,7 @@ sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(d
   `purebin::kernel_arg!("rev").unwrap_or("main")` and
   `cargo xtask run <program> rev=v1.2`. `programs/git-tree` shows it.
 - A tool run many times over a tree (a code generator per source file):
-  `sys::map::Map::new(cache, "codegen", input, |tree, runs| ...)`, where
+  `purebin_map::Map::new(cache, "codegen", input, |tree, runs| ...)`, where
   the mapping calls `runs.run(&["gen", path])` per run (arguments only),
   and `step.tool(k, elf, workers, |p, fds, files| { syscalls!(...) })`
   for the tool's syscall table (`setup` runs per run: each run is a
@@ -424,26 +447,26 @@ sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(d
   `start_after(step)`. Dependent steps are chained Maps.
   `programs/codegen` shows it.
 - Downloads, pinned by hash (`programs/node/src/dist.rs` gets npm's
-  packages this way; Node itself comes from the Nix store, below): `let downloads = sys::download::Downloads::new(k, cache, net, purebin::host_entropy!())`
+  packages this way; Node itself comes from the Nix store, below): `let downloads = purebin_fetch::download::Downloads::new(k, cache, net, purebin_posix::host_entropy!())`
   makes the fetcher (curl from the Nix store, put into the cache by xtask
   before boot, with its own syscall table: its files, the host clock for
   certificate dates, real randomness for TLS);
-  `downloads.allow(purebin::outbound!("nodejs.org", 443))` lets it reach a
+  `downloads.allow(purebin_net::outbound!("nodejs.org", 443))` lets it reach a
   host. Then `downloads.archive(URL, SHA256)` for a `.tar.gz`:
   `k.program_later(argv)` + `archive.binary_for(p, "dir/bin/node")` for a
   binary that arrives later, `archive.tree("dir/lib/...")` for a directory
-  to mount; `sys::npm::NpmCache::new(downloads, fs, "package-lock.json")`
+  to mount; `purebin_npm::NpmCache::new(downloads, fs, "package-lock.json")`
   for npm's cache; `downloads.file(url, Hash::Sha256(..))` for a single
   file (a layer of your own: wait until `fetch.done()`, then
   `fetch.take()`). The kernel checks every file's hash and caches it
   (keyed by the hash: rebuilds keep it); what's missing is fetched in one
   parallel run. A cache hit downloads nothing.
 - A dashboard shows the rules and outputs live:
-  `let dash = sys::dashboard::serve(net, 7000);` then
+  `let dash = purebin_dashboard::serve(net, 7000);` then
   `dash.rerun(rule)`, `dash.output("node_modules", deps)` and
   `dash.files("/node_modules", deps.reader())` (browsable, read-only);
   forward the port to open it on the Mac
-  (`net.forward_from_host(purebin::host_port!(7000))`). The page asks for
+  (`net.forward_from_host(purebin_net::host_port!(7000))`). The page asks for
   `/api/state` and `/api/files?path=...` once a second; it answers while
   the CPU is idle. See `programs/devserver-host`.
 - A harness can act when the kernel is idle itself: implement
@@ -477,7 +500,7 @@ instance's methods return the handlers. Dependencies are passed explicitly.
 ## Ready-made handlers
 
 The list of ready-made handlers, each with its shortcut in one line, is
-`ALL` in [`purebin/src/sys/mod.rs`](../purebin/src/sys/mod.rs). Read it when
+`ALL` in [`crates/purebin/src/ready_list.rs`](../crates/purebin/src/ready_list.rs). Read it when
 planning a kernel; it's grouped by topic (the console, file descriptors,
 files by path, memory, process and threads, waiting for events, signals and
 time). The same note appears in stop reports, under each suggested handler:
@@ -570,10 +593,10 @@ Typical sets (see `programs/*/src/main.rs`):
 
 If a handler would be useful to other programs, add it to the library:
 
-1. a documented `pub fn` in `purebin/src/sys/`, written with `handler!` like
+1. a documented `pub fn` in `crates/purebin-posix/src/`, written with `handler!` like
    the existing ones (say what shortcut it takes),
 2. an `r!(nr::..., module::handler, "note")` entry in the `ALL` list in
-   `sys/mod.rs` with a one-line note on its
+   `crates/purebin/src/ready_list.rs` with a one-line note on its
    shortcut, so stop reports suggest it (and a line in the typical sets
    below, if it belongs to one),
 4. for cases it deliberately doesn't handle (a kernel limitation, not a
@@ -605,7 +628,7 @@ If a handler would be useful to other programs, add it to the library:
   libraries in a `ReadOnly` file system too: `mmap` maps them in place.
   (With plain `include_bytes!`, everything is copied, which also works.)
 - A binary too big to commit (Node: 150 MB) is downloaded by the kernel
-  instead: `sys::download` with a pinned SHA-256, fetched by a restricted
+  instead: `purebin_fetch::download` with a pinned SHA-256, fetched by a restricted
   program, cached (see `programs/node/src/dist.rs`). Tests share the
   download: `xtask test` fills each test's fresh cache with the
   content-addressed part of `target/purebin-cache`. Such a test needs the
@@ -722,7 +745,7 @@ let files = sys::fs::Files::new(fds, root); // also how the kernel finds the loa
   tree in one line (`programs/npm` mounts npm's ~2,000 files this way).
   Make the archive from the directory to mount: `tar -C dir -cf tree.tar .`
   (on macOS add `--no-xattrs --no-mac-metadata`). A directory on the host:
-  `files.mount("/app", sys::fs::Host::new(purebin::host_dir!("../app")))`
+  `files.mount("/app", purebin_host::Host::new(purebin_host::host_dir!("../app")))`
   (path relative to the source file, as for `include_bytes!`) is read
   live over 9P, read-only; xtask finds the declaration in the kernel
   image and shares the directory with QEMU, so `xtask run`/`test` are
@@ -766,7 +789,7 @@ let files = sys::fs::Files::new(fds, root); // also how the kernel finds the loa
 
 Programs that call `clone` (Go's runtime always does, pthreads programs
 when they create a thread) get real threads on the one CPU, from the
-library (`purebin/src/thread.rs`, handlers in `sys::thread` and `sys::poll`):
+library (`crates/purebin/src/thread.rs`, handlers in `sys::thread` and `sys::poll`):
 
 - **Cooperative.** A thread runs until it blocks (`futex` wait, `nanosleep`,
   `epoll_pwait`), yields (`sched_yield`) or exits; then the next runnable
@@ -835,20 +858,20 @@ Enough to change the library itself, e.g. to add a kernel feature:
   buffer is dropped or replaced. The kernel reads program memory directly
   through user addresses after checking them (`Ctx::user_bytes`, which also
   faults in demand-zero pages).
-- **Descriptors:** `sys/fd.rs`: `Fds` is a table of `Rc<Open>` (open
+- **Descriptors:** `purebin-posix/src/fd.rs`: `Fds` is a table of `Rc<Open>` (open
   file descriptions: an `OpenFile` with status flags and offset, plus
   close-on-exec per descriptor); stdio is there, pipes and the byte
-  channel sockets share in `sys/pipe.rs`, eventfd/epoll in `sys/poll.rs`,
-  in-memory files in `sys/fs/ram.rs` (`RamFile`). Subsystem instances live
+  channel sockets share in `purebin-posix/src/pipe.rs`, eventfd/epoll in `purebin-posix/src/poll.rs`,
+  in-memory files in `purebin-posix/src/fs/ram.rs` (`RamFile`). Subsystem instances live
   for the whole run (`Box::leak`); bound handlers are closures capturing
   them, stored inline by `p.syscall` (at most 16 bytes, no heap).
-- **Files:** `sys/fs.rs`: `Files` is the mount table; it normalizes a
+- **Files:** `purebin-posix/src/fs.rs`: `Files` is the mount table; it normalizes a
   path, picks the file system mounted at its longest prefix, and applies
   what is the same everywhere (trailing slashes, `EXDEV`, the
   missing-system-files notes). A file system implements `FileSystem`
   (lookup, stat, open, and create/remove/rename if writable). The core
   knows subsystems only through `kernel::Subsystem` (the loader's
-  `PT_INTERP` file, summary lines, exports at exit). `sys/fs/ram.rs`: `Ram` has one table of entries (files and directories, each
+  `PT_INTERP` file, summary lines, exports at exit). `purebin-posix/src/fs/ram.rs`: `Ram` has one table of entries (files and directories, each
   with its normalized path, no leading `/`; slot 0 is `/`). There is no
   tree: a directory's entries are the table slots whose path's parent is
   the directory's path, and `lookup` compares whole paths. An open file is

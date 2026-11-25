@@ -2,7 +2,7 @@
 resolver = "3"
 # Every directory under programs/ must be a crate (have a Cargo.toml), or
 # every cargo command fails. Keep scratch files elsewhere.
-members = ["purebin", "programs/*", "xtask"]
+members = ["crates/*", "programs/*", "xtask"]
 exclude = ["programs/.cargo"]
 # Program crates only build for aarch64-unknown-none-softfloat (set for
 # programs/ in programs/.cargo/config.toml); usually go through `cargo xtask`.

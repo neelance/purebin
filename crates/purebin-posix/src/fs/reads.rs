@@ -1,0 +1,333 @@
+//! [`Reads`]: what a program observed of a file system, so a harness can
+//! tell when that changed (and re-run the program).
+//!
+//! ```ignore
+//! let app = purebin_host::Host::new(purebin_host::host_dir!("../app"));
+//! files.mount("/app", app);
+//! let reads = files.track(app);       // what `files`' program sees of `app`
+//! // later, e.g. in a handler or when idle:
+//! if let Some(path) = reads.changed() { ... }
+//! ```
+//!
+//! [`Files`](super::Files) records, per path within the file system:
+//! - whether it exists, and as what (file, directory, link): every
+//!   component of every path resolved, misses included (a program that
+//!   looked for `config.local.js` and didn't find it depends on its
+//!   absence);
+//! - mode and size, if the program asked (`stat`, `statx`);
+//! - a SHA-256 of a file's contents as opened (`openat`), or of a
+//!   directory's names as opened (for listings);
+//! - a link's target, if it was followed or read.
+//!
+//! [`Reads::changed`] asks the file system again for each and names the
+//! first path that differs. If two observations of the same path in one
+//! run already differ (it changed while the program ran), that path
+//! counts as changed.
+//!
+//! Track file systems the program only reads (a [`Host`](super::Host)
+//! directory, a published output): its own writes would count as changes.
+//! Shortcut: [`changed`](Reads::changed) re-reads every file it checks
+//! (no cheaper version check first).
+
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
+use alloc::rc::Rc;
+use alloc::vec::Vec;
+use core::cell::RefCell;
+
+use super::{Access, FileSystem};
+use purebin::hash::{Sha256, sha256};
+use crate::fd::{OpenFile, S_IFDIR, S_IFLNK, Stat};
+use purebin::syscall::Errno;
+
+const S_IFMT: u32 = 0o170000;
+
+/// What was seen of one path (`None`: not observed that way).
+#[derive(Clone, Default, PartialEq)]
+struct Seen {
+    /// File type bits (`S_IFMT` of the mode); 0: missing.
+    kind: Option<u32>,
+    /// Mode and size.
+    meta: Option<(u32, i64)>,
+    /// SHA-256 of a file's contents or a directory's names.
+    contents: Option<[u8; 32]>,
+    link: Option<Vec<u8>>,
+}
+
+/// The reads of one program from one file system (see the
+/// [module docs](self)).
+pub struct Reads {
+    fs: &'static dyn FileSystem,
+    /// Where the file system is mounted (normalized), for reports.
+    at: Vec<u8>,
+    seen: RefCell<BTreeMap<Vec<u8>, Seen>>,
+    /// A path observed differently twice in this run.
+    inconsistent: RefCell<Option<Vec<u8>>>,
+}
+
+impl Reads {
+    #[doc(hidden)]
+    pub fn new(fs: &'static dyn FileSystem, at: &[u8]) -> &'static Reads {
+        Box::leak(Box::new(Reads { fs, at: at.to_vec(), seen: RefCell::default(), inconsistent: RefCell::default() }))
+    }
+
+    /// `path` (within the file system) as the program sees it: absolute,
+    /// with the mount point.
+    fn full(&self, path: &[u8]) -> Vec<u8> {
+        let mut p = alloc::vec![b'/'];
+        p.extend_from_slice(&self.at);
+        if !path.is_empty() {
+            if !self.at.is_empty() {
+                p.push(b'/');
+            }
+            p.extend_from_slice(path);
+        }
+        p
+    }
+
+    /// True if these are the reads from `fs`.
+    pub(super) fn is_for(&self, fs: &dyn FileSystem) -> bool {
+        core::ptr::addr_eq(self.fs as *const dyn FileSystem, fs as *const dyn FileSystem)
+    }
+
+    /// Records one observation of `path` in the field `field` selects, or
+    /// notes an inconsistency if that was seen differently before.
+    fn note<T: PartialEq>(&self, path: &[u8], value: T, field: impl Fn(&mut Seen) -> &mut Option<T>) {
+        let mut seen = self.seen.borrow_mut();
+        let entry = seen.entry(path.to_vec()).or_default();
+        let slot = field(entry);
+        match slot {
+            Some(old) if *old != value => {
+                self.inconsistent.borrow_mut().get_or_insert_with(|| path.to_vec());
+            }
+            Some(_) => {}
+            None => *slot = Some(value),
+        }
+    }
+
+    /// A lookup of `path` and what it found.
+    pub(super) fn looked_up(&self, path: &[u8], result: Result<usize, Errno>) {
+        if let Some(kind) = kind_of(self.fs, result) {
+            self.note(path, kind, |s| &mut s.kind);
+        }
+    }
+
+    /// A `stat` of `path`.
+    pub(super) fn stated(&self, path: &[u8], st: &Stat) {
+        self.note(path, (st.mode, st.size), |s| &mut s.meta);
+    }
+
+    /// `path` opened as `file` (node `node`).
+    pub(super) fn opened(&self, path: &[u8], node: usize, file: &Rc<dyn OpenFile>) {
+        let hash = if file.stat().mode & S_IFMT == S_IFDIR { listing_hash(self.fs, node) } else { contents_hash(&**file) };
+        self.note(path, hash, |s| &mut s.contents);
+    }
+
+    /// The target of link `path`.
+    pub(super) fn read_link(&self, path: &[u8], target: &[u8]) {
+        self.note(path, target.to_vec(), |s| &mut s.link);
+    }
+
+    /// The first path the program would see differently now (absolute, as
+    /// the program saw it); `None` if everything is as it was.
+    pub fn changed(&self) -> Option<Vec<u8>> {
+        if let Some(p) = self.inconsistent.borrow().clone() {
+            return Some(self.full(&p));
+        }
+        let seen = self.seen.borrow().clone();
+        seen.into_iter().find(|(path, was)| self.observe(path, was) != *was).map(|(path, _)| self.full(&path))
+    }
+
+    /// How many paths were seen.
+    pub fn len(&self) -> usize {
+        self.seen.borrow().len()
+    }
+
+    /// Forgets everything (for a new run of the program).
+    pub fn clear(&self) {
+        self.seen.borrow_mut().clear();
+        *self.inconsistent.borrow_mut() = None;
+    }
+
+    /// One line per path seen, sorted: the path (as the program saw it), then
+    /// what was seen: `missing`, `file`/`dir`/`link`, `mode 100644 size 12`,
+    /// `sha256 0123abcd` (first 4 bytes), `-> target`.
+    pub fn lines(&self) -> Vec<alloc::string::String> {
+        use alloc::format;
+        use alloc::string::String;
+        self.seen
+            .borrow()
+            .iter()
+            .map(|(path, s)| {
+                let mut line = String::from_utf8_lossy(&self.full(path)).into_owned();
+                match s.kind {
+                    Some(0) => line.push_str(" missing"),
+                    Some(k) => line.push_str(match k {
+                        S_IFDIR => " dir",
+                        S_IFLNK => " link",
+                        _ => " file",
+                    }),
+                    None => {}
+                }
+                if let Some((mode, size)) = s.meta {
+                    line.push_str(&format!(" mode {mode:o} size {size}"));
+                }
+                if let Some(h) = s.contents {
+                    line.push_str(&format!(" sha256 {:02x}{:02x}{:02x}{:02x}", h[0], h[1], h[2], h[3]));
+                }
+                if let Some(t) = &s.link {
+                    line.push_str(" -> ");
+                    line.push_str(core::str::from_utf8(t).unwrap_or("?"));
+                }
+                line
+            })
+            .collect()
+    }
+
+    /// The observations as text, one line per path, sorted: the path
+    /// (within the file system), then kind, mode and size, content hash,
+    /// link target, separated by tabs (`-`: not observed). For the cache:
+    /// [`matches`](Self::matches) and [`load`](Self::load) read it back.
+    #[doc(hidden)]
+    pub fn export(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (path, s) in self.seen.borrow().iter() {
+            out.extend_from_slice(path);
+            out.push(b'\t');
+            match s.kind {
+                Some(k) => out.extend_from_slice(alloc::format!("{k:o}").as_bytes()),
+                None => out.push(b'-'),
+            }
+            out.push(b'\t');
+            match s.meta {
+                Some((mode, size)) => out.extend_from_slice(alloc::format!("{mode:o},{size}").as_bytes()),
+                None => out.push(b'-'),
+            }
+            out.push(b'\t');
+            match s.contents {
+                Some(h) => out.extend_from_slice(hex(&h).as_bytes()),
+                None => out.push(b'-'),
+            }
+            out.push(b'\t');
+            match &s.link {
+                Some(t) => out.extend_from_slice(t),
+                None => out.push(b'-'),
+            }
+            out.push(b'\n');
+        }
+        out
+    }
+
+    /// True if the file system looks now as `exported` (from
+    /// [`export`](Self::export)) says, in every way it observed.
+    #[doc(hidden)]
+    pub fn matches(&self, exported: &[u8]) -> bool {
+        parse(exported).is_some_and(|seen| seen.iter().all(|(path, was)| self.observe(path, was) == *was))
+    }
+
+    /// Takes `exported`'s observations as this run's (after a cache hit:
+    /// the program didn't run, but its outputs depend on these).
+    #[doc(hidden)]
+    pub fn load(&self, exported: &[u8]) {
+        self.clear();
+        if let Some(seen) = parse(exported) {
+            self.seen.borrow_mut().extend(seen);
+        }
+    }
+
+    /// `path` as the file system has it now, in the ways `was` observed it.
+    fn observe(&self, path: &[u8], was: &Seen) -> Seen {
+        let fs = self.fs;
+        let node = fs.lookup(path);
+        let mut now = Seen::default();
+        if was.kind.is_some() {
+            now.kind = kind_of(fs, node);
+        }
+        let Ok(node) = node else { return now };
+        let st = fs.stat(node);
+        if was.meta.is_some() {
+            now.meta = Some((st.mode, st.size));
+        }
+        if was.contents.is_some() {
+            now.contents = if st.mode & S_IFMT == S_IFDIR {
+                Some(listing_hash(fs, node))
+            } else {
+                fs.open(node, Access::READ).ok().map(|f| contents_hash(&*f))
+            };
+        }
+        if was.link.is_some() {
+            now.link = fs.readlink(node).map(|t| t.to_vec());
+        }
+        now
+    }
+}
+
+/// What a lookup result says about a path's kind; `None` for errors that
+/// aren't about the path itself.
+fn kind_of(fs: &dyn FileSystem, result: Result<usize, Errno>) -> Option<u32> {
+    match result {
+        Ok(node) => Some(fs.stat(node).mode & S_IFMT),
+        Err(Errno::ENOENT | Errno::ENOTDIR) => Some(0),
+        Err(_) => None,
+    }
+}
+
+fn contents_hash(file: &dyn OpenFile) -> [u8; 32] {
+    let mut h = Sha256::new();
+    let mut buf = alloc::vec![0u8; 64 << 10];
+    let mut off = 0;
+    while let Ok(n @ 1..) = file.read(&mut buf, off) {
+        h.update(&buf[..n]);
+        off += n;
+    }
+    h.finish()
+}
+
+/// The hash of a directory's names, sorted (each followed by a NUL).
+fn listing_hash(fs: &dyn FileSystem, node: usize) -> [u8; 32] {
+    let mut names: Vec<Vec<u8>> = fs.children(node).into_iter().map(|(name, _)| name).collect();
+    names.sort();
+    let mut all = Vec::new();
+    for n in names {
+        all.extend_from_slice(&n);
+        all.push(0);
+    }
+    sha256(&all)
+}
+
+fn hex(h: &[u8; 32]) -> alloc::string::String {
+    h.iter().map(|b| alloc::format!("{b:02x}")).collect()
+}
+
+/// Reads [`Reads::export`]'s text back; `None` if it's malformed.
+fn parse(text: &[u8]) -> Option<BTreeMap<Vec<u8>, Seen>> {
+    let mut seen = BTreeMap::new();
+    for line in text.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
+        let f: Vec<&[u8]> = line.split(|&b| b == b'\t').collect();
+        let [path, kind, meta, contents, link] = f[..] else { return None };
+        let num = |s: &[u8], radix| core::str::from_utf8(s).ok().and_then(|s| i64::from_str_radix(s, radix).ok());
+        let mut s = Seen::default();
+        if kind != b"-" {
+            s.kind = Some(num(kind, 8)? as u32);
+        }
+        if meta != b"-" {
+            let comma = meta.iter().position(|&b| b == b',')?;
+            s.meta = Some((num(&meta[..comma], 8)? as u32, num(&meta[comma + 1..], 10)?));
+        }
+        if contents != b"-" {
+            let mut h = [0u8; 32];
+            if contents.len() != 64 {
+                return None;
+            }
+            for (i, b) in h.iter_mut().enumerate() {
+                *b = u8::from_str_radix(core::str::from_utf8(&contents[2 * i..2 * i + 2]).ok()?, 16).ok()?;
+            }
+            s.contents = Some(h);
+        }
+        if link != b"-" {
+            s.link = Some(link.to_vec());
+        }
+        seen.insert(path.to_vec(), s);
+    }
+    Some(seen)
+}

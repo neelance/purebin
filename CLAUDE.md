@@ -12,43 +12,56 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
 
 ## Layout
 
-- `purebin/` — the `no_std` library: boot, mmu (page tables), trap (vectors,
-  fault reports), process (ELF loader, dynamic loader, initial stack, code modules for reports), syscall (dispatch,
-  stop reports, trace, exit summary), args (typed arguments, `handler!`),
-  heap (kernel `alloc`), kernel (`Kernel`, `Template`: binary, syscall table, summary counters;
-  `Program`: a process of a template,
-  the `Subsystem` hooks), thread (threads on the one CPU: switching,
-  block/wake, deadlock report), sys/ (ready-made handlers: plain ones, and
-  subsystems with bound handlers: `fd` descriptors (`Open`: flags, offset,
-  blocking), `pipe` (and `Chan`, the byte channel sockets use too), `fs` mounts and paths
-  (`fs/ram.rs`: writable files in RAM, `Ram::program` entries for exec lookups; `fs/read_only.rs`: embedded files in place;
-  `fs/host.rs`: a host directory over 9P, declared with `host_dir!`;
-  `fs/reads.rs`: read tracking, `files.track(fs)`; `fs/output.rs`: trees
-  published as snapshots; `fs/dev.rs`: `/dev/null` and `/dev/zero`), `rerun` (restart a program when its reads changed),
-  `git` (a repository's tree at a commit, branch or tag: resolved and
-  shallow-cloned by git from the Nix store, run as processes with only
-  its HTTPS helper on the network; cached by commit),
-  `spawn` (`Processes`: posix_spawn/vfork children, fork (memory copied
-  at once), `execve` decided by the template's exec handler, `wait4`),
-  `map` (a tool run per item of an input tree, each run cached, outputs
-  merged into the input),
-  `cache` (an action cache on the host: outputs reused when reads match),
-  `download` (`Downloads`: files pinned by hash, fetched by one restricted
-  curl program in parallel runs, checked by the kernel, cached;
-  `download/archive.rs`: a `.tar.gz` unpacked), `nix` (store paths and
-  their closures from cache.nixos.org: narinfo signatures checked,
-  `.nar.zst` pinned by the narinfo's hash, unpacked into a store tree),
-  `npm` (npm's cache made
-  from a lockfile: a download per package, checked by integrity),
-  `poll` eventfd/epoll; `net` TCP sockets between programs (a `Net`
-  namespace, `Sockets` per program; `net/host.rs`: ports forwarded from
-  the host, virtio-net + smoltcp, declared with `host_port!`); `dashboard`
-  (a web page served by the kernel: re-runs, outputs, live files;
-  `dashboard.html` is its whole frontend); `console` for fd 1/2 without a table), nr (syscall numbers),
-  hash (SHA-256: the CPU's instructions, else the `sha2` crate), simd
-  (`simd::with`: kernel code using FP/SIMD registers),
-  virtio (glue for the `virtio-drivers` crate: DMA, finding devices), p9 (the
-  9P2000.L client under `fs/host.rs` and the cache).
+- `crates/` — the `no_std` library, one crate per layer (each depends
+  only on the ones above it; a kernel depends on what it uses):
+  - `purebin` (core): boot, mmu (page tables), trap (vectors, fault
+    reports), process (ELF loader, dynamic loader, initial stack, code
+    modules for reports), syscall (dispatch, stop reports, trace, exit
+    summary), args (typed arguments, `handler!`), heap (kernel `alloc`),
+    kernel (`Kernel`, `Template`: binary, syscall table, summary counters;
+    `Program`: a process of a template, the `Subsystem` hooks), thread
+    (threads on the one CPU: switching, block/wake, deadlock report),
+    clock, ready (the ready-made handler list as strings:
+    `ready_list.rs`), nr (syscall numbers), hash (SHA-256: the CPU's
+    instructions, else the `sha2` crate), simd (`simd::with`: kernel code
+    using FP/SIMD registers), virtio (glue for the `virtio-drivers` crate:
+    DMA, finding devices), console/uart.
+  - `purebin-posix` (harnesses: `use purebin_posix as sys;`): plain
+    handlers and subsystems with bound handlers: `fd` descriptors (`Open`:
+    flags, offset, blocking), `pipe` (and `Chan`, the byte channel
+    sockets use too), `fs` mounts and paths (`fs/ram.rs`: writable files
+    in RAM, `Ram::program` entries for exec lookups; `fs/read_only.rs`:
+    embedded files in place; `fs/reads.rs`: read tracking,
+    `files.track(fs)`; `fs/output.rs`: trees published as snapshots;
+    `fs/dev.rs`: `/dev/null` and `/dev/zero`), `poll` eventfd/epoll,
+    `spawn` (`Processes`: posix_spawn/vfork children, fork (memory copied
+    at once), `execve` decided by the template's exec handler, `wait4`),
+    `rerun` (restart a program when its reads changed; the `Rule` trait),
+    `console` for fd 1/2 without a table, mem, process, thread, time,
+    signal, random (`host_entropy!`).
+  - `purebin-net`: TCP sockets between programs (a `Net` namespace,
+    `Sockets` per program; `host.rs`: ports forwarded from the host,
+    virtio-net + smoltcp, `host_port!`, `outbound!`).
+  - `purebin-host`: `p9` (the 9P2000.L client), `Host` (a host directory
+    over 9P, `host_dir!`), `cache` (an action cache on the host: outputs
+    reused when reads match, `host_cache!`).
+  - `purebin-dashboard`: a web page served by the kernel: re-runs,
+    outputs, live files (`dashboard.html` is its whole frontend).
+  - `purebin-fetch`: `download` (`Downloads`: files pinned by hash,
+    fetched by one restricted curl program in parallel runs, checked by
+    the kernel, cached; `download/archive.rs`: a `.tar.gz` unpacked),
+    `nix` (store paths and their closures from cache.nixos.org: narinfo
+    signatures checked, `.nar.zst` pinned by the narinfo's hash, unpacked
+    into a store tree, ELF files page-aligned).
+  - `purebin-npm` (npm's cache made from a lockfile: a download per
+    package, checked by integrity), `purebin-git` (a repository's tree at
+    a commit, branch or tag: resolved and shallow-cloned by git from the
+    Nix store, run as processes with only its HTTPS helper on the
+    network; cached by commit), `purebin-map` (a tool run per item of an
+    input tree, each run cached, outputs merged into the input).
+  - `purebin-all`: depends on every crate (for `cargo doc`); checks that
+    every entry of `ready_list.rs` names a real handler (`xtask test`
+    builds it).
 - `programs/<name>/` — one kernel crate per program (scaffold with `xtask new`):
   `src/main.rs` (the **harness**: the kernel's definition, its `setup`), `bin/` (the Linux binary), `expected.txt`, optional
   `expected_exit`, `NOTES.md` (shortcuts taken), optional `user/` (binary source),
@@ -80,7 +93,7 @@ root builds just `xtask`.
 ## Channels
 
 - Program fd 1 and `println!` → UART → QEMU stdout (what tests compare).
-- Program fd 2 and `klog!` → second UART → QEMU stderr (`purebin/src/console.rs`).
+- Program fd 2 and `klog!` → second UART → QEMU stderr (`crates/purebin/src/console.rs`).
   (Through `sys::console::write`, or `sys::fd`'s `Stdout`/`Stderr` open files.)
   The kernel exits by writing an exit marker line there and powering off
   (PSCI); xtask turns the marker into its exit code. No semihosting, so the
@@ -96,7 +109,7 @@ root builds just `xtask`.
   `xtask run/trace <program> name=value` checks the names and gives the
   values to QEMU's fw_cfg (`opt/purebin/args`), which the kernel reads
   over MMIO (`kernel_args.rs`). Not part of the kernel's identity.
-- The fetcher's store paths (`sys::download`'s curl and CA bundle): records
+- The fetcher's store paths (`purebin_fetch::download`'s curl and CA bundle): records
   in `.purebin_nix_prefetch`; before boot xtask walks their closures on
   the host (the Mac's curl) and puts each narinfo and compressed NAR into
   `target/purebin-cache` under the names the kernel looks up (it checks
@@ -183,6 +196,9 @@ root builds just `xtask`.
   in the kernel run on a small emergency stack (they're always fatal).
 - Every directory under `programs/` must be a crate (`programs/.cargo` is
   excluded); a stray folder there breaks all cargo commands.
-- `sys::ALL` holds strings only (`r!` checks paths at compile time): a
-  function pointer there links that handler into every kernel.
+- The ready-made handler list (`crates/purebin/src/ready_list.rs`) holds
+  strings only: a function pointer there would link that handler into
+  every kernel. `crates/purebin-all` includes it to check the paths.
+- Items one crate needs from another but harnesses shouldn't use are
+  `#[doc(hidden)] pub` (e.g. `kernel::current_program`).
 - `nr.rs` is generated from musl's and strace's syscall tables; don't hand-edit numbers.

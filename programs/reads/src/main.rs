@@ -7,7 +7,8 @@
 #![no_main]
 
 #[allow(unused_imports)]
-use purebin::{Ctx, Errno, Kernel, SysResult, nr, println, sys};
+use purebin::{Ctx, Errno, Kernel, SysResult, nr, println};
+use purebin_posix as sys;
 use sys::fs::{FileSystem, Ram, Reads};
 
 purebin::entry!(setup);

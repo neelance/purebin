@@ -8,7 +8,8 @@
 use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 #[allow(unused_imports)]
-use purebin::{Ctx, Errno, Kernel, SysResult, println, sys};
+use purebin::{Ctx, Errno, Kernel, SysResult, println};
+use purebin_posix as sys;
 
 purebin::entry!(setup);
 

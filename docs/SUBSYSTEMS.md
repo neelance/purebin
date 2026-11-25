@@ -27,7 +27,7 @@ that's now just its syscall table.
 - `Kernel` contains the `FileSystem` (file table, fd table), so every
   kernel carries it as data. `hello-asm`, which only calls `write` and
   `exit_group`, has a 62 KB `KERNEL` static, mostly the file table.
-- `sys::ALL` (the ready-made handler list) held a function pointer to
+- `purebin::ready::ALL` (the ready-made handler list) held a function pointer to
   every handler. Nothing called them; they only checked at compile time
   that each path exists. They pulled every handler into every kernel:
   `hello-asm` contained `openat`, `renameat`, `getdents64`, `epoll_ctl`.
@@ -285,27 +285,27 @@ bypasses the fd table, so a program that `dup2`s over stdout needs
   (`sys::fd::Fds::read::{{closure}}`) as `fds.read()`. An earlier attempt
   with a separate `Bound` type and `impl IntoHandler` broke closure type
   inference in every kernel.
-- **`sys::ALL` keeps strings only** (`nr`, path, note, and which
+- **`purebin::ready::ALL` keeps strings only** (`nr`, path, note, and which
   subsystem a handler needs), so it no longer links every handler into
   every kernel. Stop reports still suggest handlers from it; a suggestion
   for a bound handler names the method (`fds.read()`).
 - **Every program crate changes:** `k.file` became an explicit file
   system (step 4); `k.syscall` became `p.syscall` (step 6).
 - **A checked guarantee:** `xtask test` asserts that `hello-asm`'s kernel
-  contains no `purebin::sys::fd` or `purebin::sys::fs` symbols, so the
+  contains no `purebin_posix::fd` or `purebin_posix::fs` symbols, so the
   property doesn't quietly regress.
 
 ## Migration
 
 Each step is useful on its own and keeps all programs passing.
 
-1. **Done:** `sys::ALL` without function pointers (`r!` derives the path
+1. **Done:** `purebin::ready::ALL` without function pointers (`r!` derives the path
    string from the path and checks it at compile time), and the symbol
    check (`programs/<name>/expected_absent`, used by `hello-asm`). This
    took `hello-asm`'s kernel code from 239 KB to 150 KB (debug build): only
    the registered handlers remain. `purebin::fs` is still linked because
    `Kernel` contains the file table; it joins `hello-asm`'s list in step 4.
-2. **Done:** heap allocator (`purebin/src/heap.rs`): size classes 16 B
+2. **Done:** heap allocator (`crates/purebin/src/heap.rs`): size classes 16 B
    to 2 KiB with free lists, larger blocks as pages, freed memory reused.
    Tested by `programs/heap`; `hello-asm` checks it isn't linked.
 3. **Done:** `sys::fd` (`Fds`, `OpenFile`, stdio, `dup`/`dup3`/`F_DUPFD`,
@@ -319,12 +319,12 @@ Each step is useful on its own and keeps all programs passing.
 4. **Done:** `Files::new(fds, root)` mounts `root` at `/`, `files.mount`
    adds more; path resolution, trailing slashes, `EXDEV` and the
    missing-system-files notes live in `Files`, for every file system. The
-   old table is `sys::fs::Ram` (`sys/fs/ram.rs`), growable (no 128-file
+   old table is `sys::fs::Ram` (`purebin-posix/src/fs/ram.rs`), growable (no 128-file
    limit). `Kernel` has no file table any more; `k.file`/`k.export` became
    `root.file`/`files.export`; the core's hooks are the `Subsystem` trait.
    `hello-asm`'s `KERNEL` static went from 62 KB to 28 KB. Mounts are
    checked against Linux (a tmpfs at `./mnt`) in `programs/mounts`.
-5. **Done:** `sys::fs::ReadOnly` (`sys/fs/read_only.rs`): embedded files
+5. **Done:** `sys::fs::ReadOnly` (`purebin-posix/src/fs/read_only.rs`): embedded files
    served in place, a `BTreeMap` from path to node, every change `EROFS`,
    `access(W_OK)` `EROFS` (`FileSystem::read_only`). Checked against a
    read-only tmpfs in `programs/mounts`; `hello-glibc`'s root is one.

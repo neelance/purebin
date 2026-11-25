@@ -1,13 +1,13 @@
 # Symbols this kernel must not contain (checked by `cargo xtask test`):
 # it registers only `write` and `exit_group`, so no other subsystem may be
 # linked in. See docs/SUBSYSTEMS.md.
-purebin::sys::fd::
-purebin::sys::fs::
-purebin::sys::poll::
-purebin::sys::mem::
-purebin::sys::thread::
-purebin::sys::signal::
-purebin::sys::random::
+purebin_posix::fd::
+purebin_posix::fs::
+purebin_posix::poll::
+purebin_posix::mem::
+purebin_posix::thread::
+purebin_posix::signal::
+purebin_posix::random::
 # Nothing in the core allocates, so the kernel heap isn't linked either.
 purebin::heap::
 __rustc::__rust_alloc

@@ -6,14 +6,15 @@
 #![no_main]
 
 #[allow(unused_imports)]
-use purebin::{Ctx, Errno, Kernel, SysResult, nr, sys};
+use purebin::{Ctx, Errno, Kernel, SysResult, nr};
+use purebin_posix as sys;
 
 mod dist;
 
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let downloads = sys::download::Downloads::new(k, sys::cache::open(purebin::host_cache!()), sys::net::Net::new(), purebin::host_entropy!());
+    let downloads = purebin_fetch::download::Downloads::new(k, purebin_host::cache::open(purebin_host::host_cache!()), purebin_net::Net::new(), purebin_posix::host_entropy!());
     let node = dist::Node::download(downloads);
     let p = node.program(
         k,

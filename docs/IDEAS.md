@@ -127,7 +127,7 @@ Reference paths are relative to the upstream repositories:
 - **npm without a lockfile** (`npm install` that resolves versions):
   needs registry metadata, which changes over time; an explicit
   "update the lockfile" action with network access, apart from the
-  hermetic install (which `sys::npm` does from the lockfile).
+  hermetic install (which `purebin_npm` does from the lockfile).
 - **More errnos in the summary**: its bitmask names errnos below 63 only
   (`EAFNOSUPPORT` shows as "other").
 - **`/proc/self/maps`, `/proc/meminfo`**: Node looks for them and works
@@ -185,7 +185,7 @@ Reference paths are relative to the upstream repositories:
 - **Signals for OpenSSL's CPU probing**: the fetcher gets
   `OPENSSL_armcap` (the features `AT_HWCAP` promises) because OpenSSL
   would try instructions and catch `SIGILL`.
-- **Mapped steps on several CPUs**: `sys::map` runs its workers
+- **Mapped steps on several CPUs**: `purebin_map` runs its workers
   interleaved on the one CPU, so CPU-bound tools gain nothing from more
   workers; with several CPUs they would run truly at once. Also: the
   input is fingerprinted (all contents hashed) at every idle check, and
@@ -196,7 +196,7 @@ Reference paths are relative to the upstream repositories:
   (a changed lockfile) tries again. A dev server could retry on its own
   once the network is back.
 - **`FileSystem::contents` lends `&'static` bytes** that `Ram` frees on
-  unlink or truncate: `sys::npm` hashed freed memory once (it copies now).
+  unlink or truncate: `purebin_npm` hashed freed memory once (it copies now).
   A borrow tied to the file system, or bytes kept alive by an `Rc`.
 
 - **xz archives**: only gzip is unpacked (Node ships both); an xz decoder

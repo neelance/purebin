@@ -2,14 +2,14 @@
 
 The dev-server scenario of `programs/devserver` (see its NOTES.md) on a
 host directory: `programs/devserver/app`, shared read-only over 9P
-(`sys::fs::Host`, `host_dir!`). Edit files there while it runs:
+(`purebin_host::Host`, `host_dir!`). Edit files there while it runs:
 
 ```bash
 cargo xtask run devserver-host --accel
 ```
 
 The server answers on http://127.0.0.1:8080/ on the Mac
-(`s.net.forward_from_host(purebin::host_port!(8080))`; the VM can't
+(`s.net.forward_from_host(purebin_net::host_port!(8080))`; the VM can't
 connect out to anything). The dashboard is on http://127.0.0.1:7000/:
 what npm and the server read (and missed), why and when each restarted,
 when npm last published, and `app` and the published `node_modules`,

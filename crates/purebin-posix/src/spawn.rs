@@ -1,0 +1,439 @@
+//! Programs that start programs: `posix_spawn` (`clone` with `CLONE_VM |
+//! CLONE_VFORK`, then `execve`) and `wait4`, with **exec decided by the
+//! harness** (see `docs/PROCESSES.md`): `execve` doesn't look a binary up
+//! in a file system, it asks the calling program's template's exec
+//! handler, which runs a template, or refuses.
+//!
+//! ```ignore
+//! let procs = sys::spawn::Processes::new();
+//! let child = procs.template(k, "child", CHILD_ELF, |p, fds| {
+//!     purebin::syscalls!(p, { WRITE => fds.write(), EXIT_GROUP => sys::process::exit });
+//! });
+//! let parent = procs.program(k, PARENT_ELF, &["parent"], |p, fds| {
+//!     purebin::syscalls!(p, {
+//!         CLONE => procs.clone(), EXECVE => procs.execve(), WAIT4 => procs.wait4(),
+//!         READ => fds.read(), /* ... */
+//!     });
+//! });
+//! procs.on_exec(parent.template(), move |e| match e.name() {
+//!     "child" => e.run(child),
+//!     _ => e.refuse(Errno::ENOENT),
+//! });
+//! ```
+//!
+//! - **The setup function** of a template gives each of its processes its
+//!   syscall table, bound to a descriptor table made for that process
+//!   (`fds`); subsystem instances it makes (a `Files`) are the process's
+//!   own. It runs for a program in `setup`, for a `vfork` child (with the
+//!   parent's setup, as the child runs the parent's code until it execs)
+//!   and for every `execve` into the template.
+//! - **Descriptors**: a child's table is a copy of its parent's (the same
+//!   open files: offsets shared); `execve` drops the `O_CLOEXEC` ones.
+//! - **The working directory**: a child starts in its parent's, an
+//!   `execve` keeps it (the `Files` its setup makes start there).
+//! - **The exec handler** belongs to the template of the program calling
+//!   `execve`: who may start what is part of a program's permissions. It
+//!   sees the path as given, argv and the environment. Without one, every
+//!   `execve` is refused (`EACCES`). Each decision is logged.
+//! - **`wait4`** waits for a child to exit and reaps it (its process is
+//!   released). `getppid` gives the parent's pid.
+//!
+//! - **`fork`** (`clone` without `CLONE_VM`) copies the caller's memory
+//!   at once (no copy-on-write between processes): fine for a fork that
+//!   execs soon (git's `start_command`), costly for a big process.
+//!
+//! Shortcuts: no signals
+//! (`SIGCHLD` isn't sent, a child's exit signal is ignored); `wait4`'s
+//! rusage is zeroed; children whose parent exited stay unreaped.
+
+use alloc::boxed::Box;
+use alloc::rc::Rc;
+use alloc::vec::Vec;
+use core::cell::RefCell;
+
+use purebin::kernel::{Kernel, Program, Subsystem, Template};
+use purebin::leak_str;
+use crate::fd::Fds;
+use purebin::syscall::{Ctx, Errno, HandlerFn};
+use purebin::thread::OnWake;
+use purebin::{UserPtr, handler};
+
+type Setup = Rc<dyn Fn(&'static Program, &'static Fds)>;
+type OnExec = Rc<dyn Fn(&Exec) -> Decision>;
+
+/// An `execve` the harness decides (see the [module docs](self)).
+pub struct Exec {
+    path: &'static str,
+    /// `path` from the root (a relative one joined to the working directory).
+    full: &'static str,
+    argv: &'static [&'static str],
+    envp: &'static [&'static str],
+}
+
+/// What the exec handler decided.
+pub enum Decision {
+    /// Replace the image with a process of this template.
+    Run(&'static Template),
+    /// The same, with these arguments instead (argv[0] included).
+    RunAs(&'static Template, &'static [&'static str]),
+    /// `execve` fails with this errno (`ENOENT` makes `execvp` try the
+    /// next `PATH` directory).
+    Refuse(Errno),
+}
+
+impl Exec {
+    /// The path as the program gave it.
+    pub fn path(&self) -> &'static str {
+        self.path
+    }
+    /// The path from the root: a relative path (git runs hooks as
+    /// `.git/hooks/post-commit`) joined to the working directory.
+    pub fn full_path(&self) -> &'static str {
+        self.full
+    }
+    /// The path's last component (`git-remote-https` for
+    /// `/usr/libexec/git-core/git-remote-https`).
+    pub fn name(&self) -> &'static str {
+        self.path.rsplit('/').next().unwrap_or(self.path)
+    }
+    /// The arguments (argv[0] included).
+    pub fn argv(&self) -> &'static [&'static str] {
+        self.argv
+    }
+    /// The environment, `KEY=value` each.
+    pub fn env(&self) -> &'static [&'static str] {
+        self.envp
+    }
+    /// Runs `template` (made by [`Processes::template`] or
+    /// [`Processes::program`]) with this argv and environment.
+    pub fn run(&self, template: &'static Template) -> Decision {
+        Decision::Run(template)
+    }
+    /// Runs `template` with `argv` instead of the program's (argv[0]
+    /// included): a script by its interpreter, `sh /path/to/script args`
+    /// (see [`script`](Self::script)).
+    pub fn run_as(&self, template: &'static Template, argv: &[&str]) -> Decision {
+        let argv: Vec<&'static str> = argv.iter().map(|a| leak_str(a.as_bytes())).collect();
+        Decision::RunAs(template, Box::leak(argv.into_boxed_slice()))
+    }
+    /// The interpreter a script names on its `#!` line (`/bin/sh`), read
+    /// with `contents` (the file at a path from the root, e.g. through the
+    /// harness's file systems; a link isn't followed: `None`); `None` for
+    /// anything else (a binary). As Linux does it, but the harness then
+    /// decides what runs: `e.script(sh, interpreter)`.
+    pub fn interpreter(&self, contents: impl Fn(&str) -> Option<&'static [u8]>) -> Option<&'static str> {
+        let data = contents(self.full)?;
+        let line = data.strip_prefix(b"#!")?;
+        let line = &line[..line.iter().position(|&b| b == b'\n').unwrap_or(line.len())];
+        let interp = core::str::from_utf8(line).ok()?.split_whitespace().next()?;
+        Some(leak_str(interp.as_bytes()))
+    }
+    /// Runs the script at this path with `interpreter` (`sh`): argv
+    /// `[name, path, args...]`, as the kernel does for a `#!` line.
+    pub fn script(&self, interpreter: &'static Template, name: &str) -> Decision {
+        let mut argv: Vec<&str> = alloc::vec![name, self.path];
+        argv.extend(self.argv.iter().skip(1));
+        self.run_as(interpreter, &argv)
+    }
+    /// Fails with `errno`.
+    pub fn refuse(&self, errno: Errno) -> Decision {
+        Decision::Refuse(errno)
+    }
+}
+
+struct Kind {
+    template: &'static Template,
+    setup: Setup,
+    on_exec: Option<OnExec>,
+}
+
+struct Proc {
+    program: &'static Program,
+    fds: &'static Fds,
+    parent: Option<&'static Program>,
+    /// A `vfork` child that hasn't exec'd or exited: its parent waits.
+    vfork: bool,
+}
+
+/// The templates and processes of programs that start programs (see the
+/// [module docs](self)).
+pub struct Processes {
+    kinds: RefCell<Vec<Kind>>,
+    procs: RefCell<Vec<Proc>>,
+}
+
+impl Processes {
+    /// A new registry. Lives for the rest of the run.
+    pub fn new() -> &'static Processes {
+        let p: &'static Processes = Box::leak(Box::new(Processes { kinds: RefCell::default(), procs: RefCell::default() }));
+        purebin::kernel::register_subsystem(p);
+        p
+    }
+
+    /// A program started at boot, like [`Kernel::program`], whose
+    /// template's `setup` gives its syscall table (here and in children it
+    /// starts with `vfork`) from a descriptor table made for it.
+    pub fn program(&'static self, k: &mut Kernel, elf: &'static [u8], argv: &'static [&'static str], setup: impl Fn(&'static Program, &'static Fds) + 'static) -> &'static Program {
+        let p = k.program(elf, argv);
+        self.add_program(p, setup)
+    }
+
+    /// As [`program`](Self::program), for a binary given later
+    /// ([`Kernel::program_later`]: e.g. `Archive::binary_for`).
+    pub fn program_later(&'static self, k: &mut Kernel, argv: &'static [&'static str], setup: impl Fn(&'static Program, &'static Fds) + 'static) -> &'static Program {
+        let p = k.program_later(argv);
+        self.add_program(p, setup)
+    }
+
+    fn add_program(&'static self, p: &'static Program, setup: impl Fn(&'static Program, &'static Fds) + 'static) -> &'static Program {
+        let fds = Fds::new();
+        setup(p, fds);
+        self.kinds.borrow_mut().push(Kind { template: p.template(), setup: Rc::new(setup), on_exec: None });
+        self.procs.borrow_mut().push(Proc { program: p, fds, parent: None, vfork: false });
+        p
+    }
+
+    /// A template named `name` for `elf`, run when an exec handler says so.
+    /// `elf` may be empty if the binary comes later
+    /// (`Archive::binary_for_template`).
+    pub fn template(&'static self, k: &mut Kernel, name: &'static str, elf: &'static [u8], setup: impl Fn(&'static Program, &'static Fds) + 'static) -> &'static Template {
+        let t = k.template(name, elf);
+        self.kinds.borrow_mut().push(Kind { template: t, setup: Rc::new(setup), on_exec: None });
+        t
+    }
+
+    /// Who decides the `execve`s of `template`'s programs.
+    pub fn on_exec(&'static self, template: &'static Template, handler: impl Fn(&Exec) -> Decision + 'static) -> &'static Processes {
+        let mut kinds = self.kinds.borrow_mut();
+        let kind = kinds.iter_mut().find(|k| core::ptr::eq(k.template, template)).expect("on_exec: a template from Processes::template or ::program");
+        kind.on_exec = Some(Rc::new(handler));
+        self
+    }
+
+    fn setup_of(&self, template: &Template) -> Option<Setup> {
+        self.kinds.borrow().iter().find(|k| core::ptr::eq(k.template, template)).map(|k| k.setup.clone())
+    }
+
+    fn fds_of(&self, p: &Program) -> Option<&'static Fds> {
+        self.procs.borrow().iter().find(|q| core::ptr::eq(q.program, p)).map(|q| q.fds)
+    }
+}
+
+/// The key a `vfork` parent waits on: its child.
+fn vfork_key(child: &Program) -> u64 {
+    child as *const Program as u64
+}
+
+/// The key a `wait4` waits on: the parent.
+fn wait_key(parent: &Program) -> u64 {
+    parent as *const Program as u64 + 1
+}
+
+const CLONE_VM: u64 = 0x100;
+const CLONE_VFORK: u64 = 0x4000;
+const CLONE_THREAD: u64 = 0x10000;
+const CLONE_PARENT_SETTID: u64 = 0x100000;
+const CLONE_CHILD_CLEARTID: u64 = 0x200000;
+const CLONE_CHILD_SETTID: u64 = 0x1000000;
+const WNOHANG: u32 = 1;
+
+/// Reads a NULL-terminated array of C strings (argv, envp).
+fn strings(ctx: &Ctx, at: UserPtr<u64>) -> Result<&'static [&'static str], Errno> {
+    let mut out = Vec::new();
+    if at.is_null() {
+        return Ok(&[]);
+    }
+    for i in 0..4096 {
+        let p = at.add(i).read(ctx)?;
+        if p == 0 {
+            return Ok(Box::leak(out.into_boxed_slice()));
+        }
+        out.push(leak_str(UserPtr::<u8>::new(p).cstr(ctx, 128 << 10)?));
+    }
+    Err(Errno::E2BIG)
+}
+
+// The bound handlers, one per syscall; see `handlers` for what each does.
+#[allow(missing_docs)]
+impl Processes {
+    pub fn clone(&'static self) -> impl HandlerFn { move |ctx, args| handlers::clone(self, ctx, args) }
+    pub fn execve(&'static self) -> impl HandlerFn { move |ctx, args| handlers::execve(self, ctx, args) }
+    pub fn wait4(&'static self) -> impl HandlerFn { move |ctx, args| handlers::wait4(self, ctx, args) }
+    pub fn getppid(&'static self) -> impl HandlerFn { move |ctx, args| handlers::getppid(self, ctx, args) }
+}
+
+/// The handlers behind [`Processes`]' methods.
+pub mod handlers {
+    use super::*;
+
+    handler! {
+        /// `clone(flags, stack, parent_tid, tls, child_tid)`: threads
+        /// (`CLONE_THREAD`) as [`sys::thread::clone`](crate::thread::clone);
+        /// `CLONE_VM | CLONE_VFORK` makes a child process that runs in the
+        /// caller's memory on `stack` until it execs or exits, while the
+        /// caller waits; returns its pid. Without `CLONE_VM` (`fork`), the
+        /// child gets a copy of the caller's memory (made at once) and the
+        /// caller goes on. `CLONE_CHILD_SETTID`, `CLONE_CHILD_CLEARTID` and
+        /// `CLONE_PARENT_SETTID` (glibc's fork) as on Linux.
+        pub fn clone(this: &Processes, ctx, flags: u64, stack: u64, parent_tid: UserPtr<u32>, tls: u64, child_tid: UserPtr<u32>) -> SysResult {
+            if flags & CLONE_THREAD != 0 {
+                return crate::thread::spawn_thread(ctx, flags, stack, parent_tid, tls, child_tid);
+            }
+            let vfork = flags & (CLONE_VM | CLONE_VFORK) == CLONE_VM | CLONE_VFORK;
+            let fork = flags & (CLONE_VM | CLONE_VFORK) == 0;
+            let unknown = flags & !(CLONE_VM | CLONE_VFORK | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID | CLONE_CHILD_SETTID | 0xff);
+            if !(vfork || fork) || unknown != 0 {
+                return Err(ctx.unsupported(Errno::EINVAL, format_args!("clone flags {flags:#x} for a child process (fork, or vfork: CLONE_VM | CLONE_VFORK)")));
+            }
+            let parent = ctx.program();
+            let (Some(setup), Some(pfds)) = (this.setup_of(parent.template()), this.fds_of(parent)) else {
+                return Err(ctx.unsupported(Errno::ENOSYS, format_args!("a child of a program not made by sys::spawn::Processes")));
+            };
+            let mut frame = *ctx.frame;
+            frame.x[0] = 0;
+            if stack != 0 {
+                frame.sp = stack;
+            }
+            let mut child_fds = None;
+            let make = |c: &'static Program| {
+                let fds = Fds::inherit(pfds, c, false);
+                setup(c, fds);
+                child_fds = Some(fds);
+            };
+            let child = if vfork { parent.fork_vm(frame, make) } else { parent.fork(frame, make) };
+            let pid = child.pid();
+            // glibc's fork: the child's tid in its own memory, cleared when
+            // it ends; the parent's copy, if asked for.
+            if flags & CLONE_CHILD_SETTID != 0 && !child_tid.is_null() {
+                child.write_user_u32(child_tid.addr(), pid as u32);
+            }
+            if flags & CLONE_CHILD_CLEARTID != 0 {
+                purebin::thread::set_clear_child_tid_of(pid, child_tid.addr());
+            }
+            if flags & CLONE_PARENT_SETTID != 0 && !parent_tid.is_null() {
+                parent_tid.write(ctx, pid as u32)?;
+            }
+            this.procs.borrow_mut().push(Proc { program: child, fds: child_fds.expect("the child's setup ran"), parent: Some(parent), vfork });
+            if vfork {
+                ctx.block(vfork_key(child), None, OnWake::Return(pid));
+            }
+            Ok(pid)
+        }
+    }
+
+    handler! {
+        /// `execve(path, argv, envp)`: asks the caller's template's exec
+        /// handler (see the [module docs](super)). On "run", the image is
+        /// replaced (same pid; descriptors without `O_CLOEXEC` stay) and a
+        /// `vfork` parent goes on; on "refuse", that errno.
+        pub fn execve(this: &Processes, ctx, path: UserPtr<u8>, argv: UserPtr<u64>, envp: UserPtr<u64>) -> SysResult {
+            let path = leak_str(path.cstr(ctx, 4096)?);
+            let full = if path.starts_with('/') {
+                path
+            } else {
+                let cwd = ctx.program().cwd();
+                leak_str(&[&b"/"[..], cwd, if cwd.is_empty() { b"" } else { b"/" }, path.strip_prefix("./").unwrap_or(path).as_bytes()].concat())
+            };
+            let e = Exec { path, full, argv: strings(ctx, argv)?, envp: strings(ctx, envp)? };
+            let me = ctx.program();
+            let on_exec = this.kinds.borrow().iter().find(|k| core::ptr::eq(k.template, me.template())).and_then(|k| k.on_exec.clone());
+            let decision = match on_exec {
+                Some(f) => f(&e),
+                None => Decision::Refuse(Errno::EACCES),
+            };
+            let (template, argv) = match decision {
+                Decision::Refuse(err) => {
+                    purebin::klog!("{}exec {path}: refused ({})", purebin::kernel::Label, purebin::syscall::errno_name(err));
+                    return Err(err);
+                }
+                Decision::Run(t) => (t, e.argv),
+                Decision::RunAs(t, argv) => (t, argv),
+            };
+            let (Some(setup), Some(old)) = (this.setup_of(template), this.fds_of(me)) else {
+                return Err(ctx.unsupported(Errno::ENOEXEC, format_args!("exec {path}: a template or program not made by sys::spawn::Processes")));
+            };
+            purebin::klog!("{}exec {path} {:?}: runs {}{}", purebin::kernel::Label, e.argv.get(1..).unwrap_or(&[]), template.name(), if core::ptr::eq(argv, e.argv) { alloc::string::String::new() } else { alloc::format!(" as {argv:?}") });
+            let mut new_fds = None;
+            me.exec(template, argv, e.envp, |p| {
+                let fds = Fds::inherit(old, p, true);
+                setup(p, fds);
+                new_fds = Some(fds);
+            });
+            old.close_all();
+            let vfork_parent = {
+                let mut procs = this.procs.borrow_mut();
+                let q = procs.iter_mut().find(|q| core::ptr::eq(q.program, me)).expect("a known process");
+                q.fds = new_fds.expect("exec ran the setup");
+                core::mem::take(&mut q.vfork)
+            };
+            if vfork_parent {
+                purebin::thread::wake(vfork_key(me), 1);
+            }
+            Ok(0)
+        }
+    }
+
+    handler! {
+        /// `wait4(pid, status, options, rusage)`: waits for a child (`pid`
+        /// -1: any) to exit and reaps it; its pid, and its exit code in
+        /// `status` (`code << 8`). `WNOHANG`: 0 if none has exited.
+        /// `ECHILD` without children. rusage is zeroed.
+        pub fn wait4(this: &Processes, ctx, pid: i32, status: UserPtr<u32>, options: u32, rusage: UserPtr<[u64; 18]>) -> SysResult {
+            if pid < -1 || pid == 0 {
+                return Err(ctx.unsupported(Errno::EINVAL, format_args!("wait4 for a process group ({pid})")));
+            }
+            let me = ctx.program();
+            let found = {
+                let procs = this.procs.borrow();
+                let mine: Vec<&Proc> = procs.iter().filter(|q| q.parent.is_some_and(|p| core::ptr::eq(p, me)) && (pid == -1 || q.program.pid() == pid as u64)).collect();
+                if mine.is_empty() {
+                    return Err(Errno::ECHILD);
+                }
+                mine.iter().find_map(|q| q.program.exit_status().map(|s| (q.program, s)))
+            };
+            let Some((child, code)) = found else {
+                if options & WNOHANG != 0 {
+                    return Ok(0);
+                }
+                ctx.block(wait_key(me), None, OnWake::Restart);
+                return Ok(0);
+            };
+            if !status.is_null() {
+                status.write(ctx, (code & 0xff) << 8)?;
+            }
+            if !rusage.is_null() {
+                rusage.write(ctx, [0; 18])?;
+            }
+            let pid = child.pid();
+            this.procs.borrow_mut().retain(|q| !core::ptr::eq(q.program, child));
+            child.release();
+            Ok(pid)
+        }
+    }
+
+    handler! {
+        /// `getppid()`: the parent's pid; 0 for a program started at boot.
+        pub fn getppid(this: &Processes, ctx) -> SysResult {
+            let me = ctx.program();
+            Ok(this.procs.borrow().iter().find(|q| core::ptr::eq(q.program, me)).and_then(|q| q.parent).map_or(0, |p| p.pid()))
+        }
+    }
+}
+
+impl Subsystem for Processes {
+    /// A child exited: its parent's `wait4` (and, before an exec, its
+    /// `vfork`) goes on.
+    fn program_exited(&self, program: &'static Program) {
+        let (parent, vfork) = {
+            let mut procs = self.procs.borrow_mut();
+            let Some(q) = procs.iter_mut().find(|q| core::ptr::eq(q.program, program)) else { return };
+            (q.parent, core::mem::take(&mut q.vfork))
+        };
+        if vfork {
+            purebin::thread::wake(vfork_key(program), 1);
+        }
+        if let Some(parent) = parent {
+            purebin::thread::wake(wait_key(parent), usize::MAX);
+        }
+    }
+}

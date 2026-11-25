@@ -1,0 +1,10 @@
+[package]
+name = "purebin-map"
+version = "0.1.0"
+edition = "2024"
+description = "A tool run per item of an input tree, each run cached"
+
+[dependencies]
+purebin = { path = "../purebin" }
+purebin-posix = { path = "../purebin-posix" }
+purebin-host = { path = "../purebin-host" }

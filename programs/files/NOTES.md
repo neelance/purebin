@@ -24,7 +24,7 @@ host, `root/out/` must exist first; the kernel has no directories.)
 
 ## Shortcuts taken
 
-- Library file system shortcuts (see `purebin/src/fs.rs`): no directories
+- Library file system shortcuts (see `crates/purebin-posix/src/fs.rs`): no directories
   (`/tmp_a.txt` etc. need no parent directory), memory never freed.
 - `munmap` ignored.
 

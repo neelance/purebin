@@ -5,7 +5,8 @@
 #![no_main]
 
 #[allow(unused_imports)]
-use purebin::{Ctx, Errno, Kernel, SysResult, nr, sys};
+use purebin::{Ctx, Errno, Kernel, SysResult, nr};
+use purebin_posix as sys;
 
 purebin::entry!(setup);
 
@@ -16,7 +17,7 @@ fn setup(k: &mut Kernel) {
     let root = sys::fs::Ram::new();
     let fds = sys::fd::Fds::new();
     let files = sys::fs::Files::new(fds, root);
-    files.mount("/app", sys::fs::Host::new(purebin::host_dir!("../share")));
+    files.mount("/app", purebin_host::Host::new(purebin_host::host_dir!("../share")));
 
     purebin::syscalls!(p, {
         SET_TID_ADDRESS   => sys::process::set_tid_address,

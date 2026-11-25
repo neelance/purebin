@@ -8,7 +8,8 @@
 #![no_main]
 
 #[allow(unused_imports)]
-use purebin::{Ctx, Errno, Kernel, SysResult, nr, sys};
+use purebin::{Ctx, Errno, Kernel, SysResult, nr};
+use purebin_posix as sys;
 
 #[path = "../../node/src/dist.rs"]
 mod dist;
@@ -17,7 +18,7 @@ purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     // Node and npm from nodejs.org (the first time; then from the cache).
-    let downloads = sys::download::Downloads::new(k, sys::cache::open(purebin::host_cache!()), sys::net::Net::new(), purebin::host_entropy!());
+    let downloads = purebin_fetch::download::Downloads::new(k, purebin_host::cache::open(purebin_host::host_cache!()), purebin_net::Net::new(), purebin_posix::host_entropy!());
     let node = dist::Node::download(downloads);
 
     // Files: a writable root with glibc's loader and Node's libraries

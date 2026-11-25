@@ -75,7 +75,7 @@ check): 0.73 s emulated, 0.47 s accelerated.
   `HLT` instruction, which only happens when QEMU emulates the CPU; under
   HVF the kernel hung on its first log line. The kernel now uses the virt
   board's second UART for its log and program stderr, and exits by writing
-  an exit marker line and powering off with PSCI (`purebin/src/console.rs`).
+  an exit marker line and powering off with PSCI (`crates/purebin/src/console.rs`).
   Same mechanism in both modes.
 - **Our cache maintenance is now exercised for real.** Emulation doesn't
   model caches, so `mmu::sync_icache` was untested until now. It works.

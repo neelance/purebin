@@ -1,0 +1,13 @@
+[package]
+name = "purebin-npm"
+version = "0.1.0"
+edition = "2024"
+description = "npm's cache made from a lockfile"
+
+[dependencies]
+purebin = { path = "../purebin" }
+purebin-posix = { path = "../purebin-posix" }
+purebin-host = { path = "../purebin-host" }
+purebin-fetch = { path = "../purebin-fetch" }
+serde = { version = "1.0.229", default-features = false, features = ["derive", "alloc"] }
+serde_json = { version = "1.0.154", default-features = false, features = ["alloc"] }

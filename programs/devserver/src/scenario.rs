@@ -4,7 +4,7 @@
 //!
 //! Two programs, each with its own files and syscall table:
 //! - `npm ci --offline` installs the app's dependencies from an npm cache
-//!   the kernel makes from the app's lockfile (`sys::npm`) into
+//!   the kernel makes from the app's lockfile (`purebin_npm`) into
 //!   `/app/node_modules`: the writer of an [`Output`], so
 //!   the tree is published only when npm exits successfully. It's a
 //!   cached action: it runs (again) whenever what it read of `/app`
@@ -13,22 +13,23 @@
 //!   published instead.
 //! - `node /app/server.js` sees the last published `node_modules`,
 //!   read-only. It starts once npm has published the first time, and
-//!   serves HTTP on port 8080 of the scenario's [`Net`](sys::net::Net)
+//!   serves HTTP on port 8080 of the scenario's [`Net`](purebin_net::Net)
 //!   (npm's `socket` fails: no network). It restarts whenever a file it read changed: in `/app`, or
 //!   in `node_modules` after npm published a new tree.
 //!
 //! `node_modules` never reaches the app directory itself: it is mounted
 //! over `/app/node_modules` in each program's own namespace.
 
-use purebin::sys::fd::Fds;
-use purebin::sys::fs::{FileSystem, Files, Output, Publish};
-use purebin::sys::dashboard::Dashboard;
-use purebin::sys::net::Net;
-use purebin::sys::pipe::Pipes;
-use purebin::sys::poll::Poll;
-use purebin::sys::cache::{Cache, Cached};
-use purebin::sys::rerun::Rerun;
-use purebin::{Kernel, Program, sys};
+use purebin_posix::fd::Fds;
+use purebin_posix::fs::{FileSystem, Files, Output, Publish};
+use purebin_dashboard::Dashboard;
+use purebin_net::Net;
+use purebin_posix::pipe::Pipes;
+use purebin_posix::poll::Poll;
+use purebin_host::cache::{Cache, Cached};
+use purebin_posix::rerun::Rerun;
+use purebin::{Kernel, Program};
+use purebin_posix as sys;
 
 /// The two programs, their rerun rules, and npm's output.
 #[allow(dead_code)] // devserver-host only sets it up
@@ -37,7 +38,7 @@ pub struct Scenario {
     pub server: &'static Program,
     pub npm_rule: &'static Cached,
     /// npm's cache, made from the app's lockfile.
-    pub packages: &'static sys::npm::NpmCache,
+    pub packages: &'static purebin_npm::NpmCache,
     pub server_rule: &'static Rerun,
     pub deps: &'static Output,
     /// The server's network namespace.
@@ -92,7 +93,7 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache
     let server_env = NodeEnv::new(node.store());
     server_env.register(server);
     // The server: sockets in the scenario's network namespace.
-    sys::net::Sockets::new(net, server_env.fds).register(server);
+    purebin_net::Sockets::new(net, server_env.fds).register(server);
     // It starts once npm has published node_modules the first time.
     server.start_after(deps);
     let server_files = server_env.files;
@@ -102,7 +103,7 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache
 
     // A dashboard: what each program read and why it restarted, when npm
     // published, and the app and the published node_modules, live.
-    let dashboard = sys::dashboard::serve(net, 7000);
+    let dashboard = purebin_dashboard::serve(net, 7000);
     dashboard.rerun(npm_rule).rerun(server_rule);
     dashboard.output("node_modules", deps);
     dashboard.files("/app", app).files("/node_modules", deps.reader());

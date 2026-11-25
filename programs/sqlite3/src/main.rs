@@ -4,7 +4,8 @@
 #![no_main]
 
 #[allow(unused_imports)]
-use purebin::{Ctx, Errno, Kernel, SysResult, nr, sys};
+use purebin::{Ctx, Errno, Kernel, SysResult, nr};
+use purebin_posix as sys;
 
 purebin::entry!(setup);
 

@@ -8,7 +8,7 @@ resulting `node_modules` tree is compared with Linux's, file by file.
   `is-odd@3.0.1` (which depends on `is-number@6.0.0`) and `semver@7.6.3`
   (which has a `bin`, so npm makes `node_modules/.bin/semver` a symbolic
   link).
-- The cache: made by the kernel from the lockfile (`sys::npm`, through
+- The cache: made by the kernel from the lockfile (`purebin_npm`, through
   `node.npm_packages` in `dist.rs`): each package `package-lock.json` pins comes from
   the host cache, or is downloaded from registry.npmjs.org by a
   restricted fetcher (curl from the Nix store) and checked against its
@@ -23,7 +23,7 @@ resulting `node_modules` tree is compared with Linux's, file by file.
 - `files.export_tree("/proj/node_modules")` sends every file and a listing
   of the tree (types, sizes, link targets); `expected_files/` holds Linux's
   files and the same listing made with `find` (command in
-  `purebin/src/sys/fs.rs`, `Files::export_tree`), plus
+  `crates/purebin-posix/src/fs.rs`, `Files::export_tree`), plus
   `package-lock.json`, which must stay unchanged.
 
 On Linux (a clean directory with the same `package.json` and

@@ -24,7 +24,7 @@ Kernel for `bin/sysinfo`: prints uname fields, cwd, the local date, pid/uid/gid.
 ## Library changes made for this program
 
 - Added `sys::process::uname`, `sys::process::getuid_root` (also for
-  `GETEUID`/`GETGID`/`GETEGID`) and `sys::fs::getcwd`, all in `sys::ALL`.
+  `GETEUID`/`GETGID`/`GETEGID`) and `sys::fs::getcwd`, all in `purebin::ready::ALL`.
 
 ## Where the binary comes from
 

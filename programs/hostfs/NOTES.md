@@ -3,7 +3,7 @@
 Kernel for `bin/hostfs`: a static C program (musl, `zig cc`, source in
 `user/`) that reads a host directory mounted read-only at `/app`. The
 directory is `share/`, declared in the harness with
-`sys::fs::Host::new(purebin::host_dir!("../share"))`; xtask finds the
+`purebin_host::Host::new(purebin_host::host_dir!("../share"))`; xtask finds the
 declaration in the kernel image and shares the directory with QEMU over
 9P (virtio-9p, read-only). It checks reading files, `stat` (modes, sizes),
 sorted listings with `d_type`, `readlink`, links followed to a file and
@@ -22,5 +22,5 @@ COPYFILE_DISABLE=1 tar --no-xattrs -cf /tmp/hostfs.tar bin/hostfs share
 podman machine ssh 'd=$(mktemp -d) && cd $d && tar xf - && mkdir -p r/app && cp bin/hostfs r/ && sudo mount --bind $d/share r/app && sudo mount -o remount,bind,ro r/app && sudo chroot r /hostfs; sudo umount r/app; cd / && rm -rf $d' < /tmp/hostfs.tar
 ```
 
-Shortcuts: see `purebin/src/sys/fs/host.rs` (read-only, synchronous,
+Shortcuts: see `crates/purebin-host/src/dir.rs` (read-only, synchronous,
 nothing cached, host times not shown).

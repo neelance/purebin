@@ -1,11 +1,12 @@
-//! Kernel for `sockets`: TCP between sockets in the kernel (`sys::net`),
+//! Kernel for `sockets`: TCP between sockets in the kernel (`purebin_net`),
 //! checked against Linux. See NOTES.md.
 
 #![no_std]
 #![no_main]
 
 #[allow(unused_imports)]
-use purebin::{Ctx, Errno, Kernel, SysResult, nr, sys};
+use purebin::{Ctx, Errno, Kernel, SysResult, nr};
+use purebin_posix as sys;
 
 purebin::entry!(setup);
 
@@ -15,8 +16,8 @@ fn setup(k: &mut Kernel) {
     let fds = sys::fd::Fds::new();
     let poll = sys::poll::Poll::new(fds);
     // A network namespace, and this program's socket syscalls in it.
-    let net = sys::net::Net::new();
-    let sockets = sys::net::Sockets::new(net, fds);
+    let net = purebin_net::Net::new();
+    let sockets = purebin_net::Sockets::new(net, fds);
 
     purebin::syscalls!(p, {
         SET_TID_ADDRESS => sys::process::set_tid_address,

@@ -1,0 +1,16 @@
+[package]
+name = "purebin-all"
+version = "0.1.0"
+edition = "2024"
+description = "Every purebin crate, and a compile-time check of the ready-made handler list"
+
+[dependencies]
+purebin = { path = "../purebin" }
+purebin-posix = { path = "../purebin-posix" }
+purebin-net = { path = "../purebin-net" }
+purebin-host = { path = "../purebin-host" }
+purebin-dashboard = { path = "../purebin-dashboard" }
+purebin-fetch = { path = "../purebin-fetch" }
+purebin-npm = { path = "../purebin-npm" }
+purebin-git = { path = "../purebin-git" }
+purebin-map = { path = "../purebin-map" }

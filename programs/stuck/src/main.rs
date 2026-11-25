@@ -7,7 +7,8 @@
 #![no_std]
 #![no_main]
 
-use purebin::{Kernel, sys};
+use purebin::Kernel;
+use purebin_posix as sys;
 
 purebin::entry!(setup);
 

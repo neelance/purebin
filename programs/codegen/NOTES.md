@@ -1,6 +1,6 @@
 # codegen
 
-Kernel for a mapped build step (`sys::map`): `bin/gen`, a stand-in code
+Kernel for a mapped build step (`purebin_map`): `bin/gen`, a stand-in code
 generator (a static C program, `user/gen.c`, built with `user/build.sh`),
 runs once per `.def` file of an input tree in RAM (`files/`). A run reads
 its `.def` file and the files its `include` lines name, and writes

@@ -26,7 +26,7 @@ Before this design, a `Program` was a process made in `setup`: one
 address space, one `Fds`, one syscall table, one pid, one exit status,
 in a list frozen after setup (`kernel::Table`). Threads (`clone` with
 `CLONE_VM | CLONE_THREAD`) share everything but registers and stack.
-`sys::map` needed "the same tool, run again with other arguments" and
+`purebin_map` needed "the same tool, run again with other arguments" and
 used a fixed pool of worker programs restarted with `Program::set_argv`
 (steps 1 and 2 below replaced that).
 
@@ -74,7 +74,7 @@ k.start(git, &["git", "clone", "--depth", "1", url, "/repo"]);
   - **refuse** with an errno (`ENOENT` makes `execvp` try the next `PATH`
     directory; `EACCES` stops it);
   - later, **cached**: the child's outputs and reads match a stored run
-    (as `sys::map` runs are matched): it isn't started, its output files
+    (as `purebin_map` runs are matched): it isn't started, its output files
     appear and its exit status is the stored one. Per-process hermetic
     caching, at the granularity build tools work;
   - later, **emulate**: kernel code plays the program (a `true`, an
@@ -151,7 +151,7 @@ binary). Which one git needs is to be measured before building.
 Deferred until a real program execs a pure child (a build tool running a
 compiler, npm install scripts): no program here needs it yet. git's
 children talk to the network or read their parent's pipes, so none of
-them would be cacheable; a clone is cached by commit in `sys::git`.
+them would be cacheable; a clone is cached by commit in `purebin_git`.
 
 The handler may answer an exec from the action cache instead of running
 it: `e.cached(cc)` instead of `e.run(cc)`. On a hit the child doesn't
@@ -182,7 +182,7 @@ version: the outermost cached exec is the action).
 
 **The key** (where records are looked up): the template (its name and a
 hash of its binary), argv, the environment, and the working directory.
-Not the kernel's identity, unlike `sys::cache` actions and `sys::map`
+Not the kernel's identity, unlike `purebin_host::cache` actions and `purebin_map`
 runs: rebuilding a kernel (any harness change) would miss every exec,
 and a template's binary and argv say more about a compiler run than the
 whole image. The syscall table isn't in the key; a table that changes
@@ -270,7 +270,7 @@ the file system when the action ends, not logged byte by byte;
    instances made inside `setup` (its `Fds`, `Files`) are the process's
    own: its hooks reach them (and the loader's `PT_INTERP` lookup), the
    frozen registry doesn't. `Program::release` after it exited frees its
-   address space and reuses its memory and slot. `sys::map` makes a
+   address space and reuses its memory and slot. `purebin_map` makes a
    process per run (at most `workers` at once) instead of a pool.
    Shortcuts: the released process's subsystem instances are leaked,
    not dropped (they're `&'static`); a kernel whose `setup` makes no
@@ -306,20 +306,20 @@ the file system when the action ends, not logged byte by byte;
    aliases, hooks, git's scripts and the local transport (`e.script`,
    `e.run_as`, `e.full_path`), `/dev/null` takes `O_TRUNC`, downloaded
    trees keep the executable bit. Then git from nixpkgs (gitMinimal,
-   glibc, `sys::nix`) instead of Alpine's packages: glibc's `fork` flags
+   glibc, `purebin_fetch::nix`) instead of Alpine's packages: glibc's `fork` flags
    (`CLONE_CHILD_SETTID`, `CLONE_CHILD_CLEARTID`, `CLONE_PARENT_SETTID`),
    `#!` lines read by the harness (`e.interpreter`), process-group
    stubs; exec decisions by store path. Fixed on the way: a thread that blocked and
    was woken before the switch (a packet polled right after its
    handler) lost its restart and returned the handler's 0, which git
    read as end of file (`thread::save_blocked`). Compared with
-   `sys::git` (gix), see below; `sys::git` now runs it.
+   `purebin_git` (gix), see below; `purebin_git` now runs it.
 5. Later, each when a program needs it: cached exec answers (designed
    above), emulated programs, copy-on-write `fork`.
 
 ### git or gix for checkouts
 
-Decided: `sys::git` runs git from the Nix store (gitMinimal, `sys::nix`)
+Decided: `purebin_git` runs git from the Nix store (gitMinimal, `purebin_fetch::nix`)
 instead of gitoxide's `gix`. One git in the repository, only the HTTPS
 helper on the network, no 20 MB binary embedded in every kernel that
 checks out, and pins that stay (a store path, not a release asset).
@@ -332,7 +332,7 @@ needs neither git nor the network).
 - Should a refused exec be a STOP (like an unimplemented syscall, to make
   missing handler cases visible) or only a log line? A STOP while
   developing a harness, an errno once it's done, perhaps.
-- Cached exec answers (above): should `sys::map` runs move onto the same
+- Cached exec answers (above): should `purebin_map` runs move onto the same
   records (keyed by binary hash instead of kernel identity), so a step
   and a cached exec of the same tool share hits?
 - Should the cache key include the template's syscall table (handler

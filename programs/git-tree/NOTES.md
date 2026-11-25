@@ -1,6 +1,6 @@
 # git-tree
 
-Kernel for `sys::git`: the tree of `octocat/Hello-World` (GitHub) at a
+Kernel for `purebin_git`: the tree of `octocat/Hello-World` (GitHub) at a
 revision given when the kernel starts, printed with its commit.
 
 ```bash
@@ -14,8 +14,8 @@ part of the kernel image, so every revision runs the same kernel. A
 commit id needs no network once its tree is in the cache
 (`target/purebin-cache/downloads`), and then git isn't even fetched; a
 branch or tag is resolved with `git ls-remote` every time, then looked
-up by its commit. The fetcher is git from the Nix store (`sys::git`,
-`sys::nix`): only its HTTPS helper may reach the network, github.com:443
+up by its commit. The fetcher is git from the Nix store (`purebin_git`,
+`purebin_fetch::nix`): only its HTTPS helper may reach the network, github.com:443
 only.
 
 ## Shortcuts taken

@@ -1,0 +1,10 @@
+[package]
+name = "purebin-host"
+version = "0.1.0"
+edition = "2024"
+description = "Host directories over 9P and the action cache"
+
+[dependencies]
+purebin = { path = "../purebin" }
+purebin-posix = { path = "../purebin-posix" }
+virtio-drivers = { version = "0.13.0", default-features = false, features = ["alloc"] }

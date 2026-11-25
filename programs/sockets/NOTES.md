@@ -2,7 +2,7 @@
 
 Kernel for `bin/sockets`: a static C program (musl, `zig cc`, source in
 `user/`) that uses TCP over loopback within one process, through
-`sys::net` (a `Net` namespace, `Sockets` bound to it and the descriptor
+`purebin_net` (a `Net` namespace, `Sockets` bound to it and the descriptor
 table). It checks:
 
 - binding: a non-local address (`EADDRNOTAVAIL`), a port in use
@@ -33,4 +33,4 @@ podman machine ssh 'd=$(mktemp -d) && cd $d && cat > ./sockets && chmod +x ./soc
 
 Not covered here (one process, no blocking calls that wait for another
 thread): blocking `accept`/`read` woken by another program;
-`programs/devserver` does that. Shortcuts: see `purebin/src/sys/net.rs`.
+`programs/devserver` does that. Shortcuts: see `crates/purebin-net/src/lib.rs`.

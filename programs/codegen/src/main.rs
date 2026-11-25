@@ -1,4 +1,4 @@
-//! Kernel for a mapped build step (`sys::map`): `bin/gen`, a stand-in code
+//! Kernel for a mapped build step (`purebin_map`): `bin/gen`, a stand-in code
 //! generator, runs once per `.def` file of an input tree; each run is
 //! cached on its own; the outputs are merged into the input. A script then
 //! edits the input step by step and prints what ran, came from the cache
@@ -9,8 +9,9 @@
 
 use core::cell::Cell;
 
-use purebin::sys::fs::{FileSystem, Ram};
-use purebin::{Kernel, Subsystem, println, sys};
+use purebin_posix::fs::{FileSystem, Ram};
+use purebin::{Kernel, Subsystem, println};
+use purebin_posix as sys;
 
 purebin::entry!(setup);
 
@@ -24,9 +25,9 @@ fn setup(k: &mut Kernel) {
 
     // One run of gen per .def file; what each reads (its .def, the files
     // it includes) and writes is seen from the run.
-    let cache = sys::cache::open(purebin::host_cache!());
-    let step = sys::map::Map::new(cache, "codegen", input, |tree, runs| {
-        for path in sys::map::files(tree).iter().filter(|p| p.ends_with(".def")) {
+    let cache = purebin_host::cache::open(purebin_host::host_cache!());
+    let step = purebin_map::Map::new(cache, "codegen", input, |tree, runs| {
+        for path in purebin_map::files(tree).iter().filter(|p| p.ends_with(".def")) {
             runs.run(&["gen", path]);
         }
     });
@@ -57,7 +58,7 @@ fn alloc_script(s: Script) -> &'static Script {
 /// (registered after it, so it acts only when the step has nothing to do).
 struct Script {
     input: &'static Ram,
-    step: &'static sys::map::Map,
+    step: &'static purebin_map::Map,
     n: Cell<usize>,
 }
 
@@ -65,7 +66,7 @@ impl Script {
     /// The output tree: its files and sizes.
     fn show(&self) {
         let out = self.step.reader();
-        for path in sys::map::files(out) {
+        for path in purebin_map::files(out) {
             let size = out.lookup(&path.as_bytes()[1..]).map(|n| out.stat(n).size).unwrap_or(0);
             println!("   {path} ({size} bytes)");
         }
