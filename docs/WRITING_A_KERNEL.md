@@ -398,7 +398,9 @@ sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(d
   `p.start_after(c)`, `files.mount("/nix/store", nix.store())`. The
   binaries name their loader and libraries by store path: nothing else
   to set up. Every narinfo's signature (cache.nixos.org's key) and every
-  NAR's hash is checked; both are cached. `programs/nix-hello` shows it.
+  NAR's hash is checked; both are cached. ELF files in the store are
+  page-aligned: binaries and shared libraries are mapped in place, one
+  copy shared by every program. `programs/nix-hello` shows it.
 - A git repository's tree: with a `Nix` (above), `let git =
   sys::git::Git::new(k, nix, net, purebin::host_entropy!())`,
   `git.allow(purebin::outbound!("github.com", 443))`, then `let src =

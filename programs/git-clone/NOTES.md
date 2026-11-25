@@ -58,4 +58,6 @@ and exit status.
 - The hook writes to `/tmp/hook.txt` (git sends hooks' stdout to
   stderr), which the harness prints.
 - The store is in RAM (166 MB); a boot reads each store path's NAR from
-  the cache (kept decompressed) and unpacks it in place.
+  the cache (kept decompressed) and unpacks it: one copy of the files,
+  ELF files page-aligned, so every process maps the same pages of libc
+  and git (copy-on-write) instead of copying them.

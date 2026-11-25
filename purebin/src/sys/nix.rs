@@ -54,7 +54,7 @@ use core::cell::{Cell, RefCell};
 use crate::hash::sha256;
 use crate::kernel::{Program, StartSignal, Subsystem, Template};
 use crate::sys::cache::hex;
-use crate::sys::download::{Downloads, Fetch, Hash, Later, leak, leak_str};
+use crate::sys::download::{Downloads, Fetch, Hash, Later, leak_str};
 use crate::sys::fs::{FileSystem, Ram};
 
 /// A store path a kernel needs in its cache before it boots (the
@@ -245,7 +245,7 @@ impl Nix {
                 let cached = cached.filter(|n| n.len() == info.nar_size);
                 *p.info.borrow_mut() = Some(info); // its references: the closure check follows them
                 if let Some(nar) = cached {
-                    return self.unpack_nar(p, leak(nar));
+                    return self.unpack_nar(p, nar);
                 }
                 let info = p.info.borrow();
                 let info = info.as_ref().expect("nix: a narinfo");
@@ -276,7 +276,7 @@ impl Nix {
                 if let Err(e) = self.downloads.cache().put(b"blobs", hex(&hash).as_bytes(), &nar) {
                     crate::klog!("nix: storing {} in the cache failed: errno {}", p.base, e.0); // only costs time next boot
                 }
-                return self.unpack_nar(p, leak(nar));
+                return self.unpack_nar(p, nar);
             }
             Phase::Done | Phase::Failed => return false,
         }
@@ -284,11 +284,12 @@ impl Nix {
     }
 
     /// Unpacks store path `p`'s NAR (checked) into the store.
-    fn unpack_nar(&self, p: &StorePath, nar: &'static [u8]) -> bool {
+    fn unpack_nar(&self, p: &StorePath, nar: Vec<u8>) -> bool {
+        let size = nar.len();
         if let Err(why) = unpack(nar, &format!("/{}", p.base), self.store.ram()) {
             return self.fail(p, &format!("its NAR is malformed: {why}"));
         }
-        crate::klog!("nix: {} ({} KB)", p.base, nar.len() >> 10);
+        crate::klog!("nix: {} ({} KB)", p.base, size >> 10);
         p.phase.set(Phase::Done);
         true
     }
@@ -371,8 +372,8 @@ impl Closure {
             let at = format!("{}/{path}", self.top);
             let data = store.lookup(at.as_bytes()).ok().and_then(|n| store.contents(n));
             match (data, target) {
-                (Some(d), Target::Program(p)) => p.set_binary(aligned_copy(d)),
-                (Some(d), Target::Template(t)) => t.set_binary(aligned_copy(d)),
+                (Some(d), Target::Program(p)) => p.set_binary(d),
+                (Some(d), Target::Template(t)) => t.set_binary(d),
                 (None, _) => crate::klog!("nix: /nix/store/{at} isn't a file: what needs it doesn't start"),
             }
         }
@@ -563,28 +564,103 @@ fn base64(s: &str) -> Option<Vec<u8>> {
 }
 
 /// Unpacks a NAR (Nix's archive format) into `ram` at `at`: its root is
-/// the store path itself (a directory, a file or a link). File contents
-/// stay in `nar`.
-fn unpack(nar: &'static [u8], at: &str, ram: &'static Ram) -> Result<(), &'static str> {
-    let mut r = NarReader { nar, pos: 0 };
-    r.expect(b"nix-archive-1")?;
-    r.node(at, ram)
+/// the store path itself (a directory, a file or a link).
+///
+/// File contents are copied once into memory of their own, laid out so
+/// that every ELF file (binary, shared library) starts on a page: the ELF
+/// loader and `mmap` then map its pages in place, one copy shared by every
+/// program (as Linux's page cache does). Other files are packed. The NAR
+/// is freed (its RAM goes back to the heap, for the next one).
+fn unpack(nar: Vec<u8>, at: &str, ram: &'static Ram) -> Result<(), &'static str> {
+    let mut entries = Vec::new();
+    {
+        let mut r = NarReader { nar: &nar, pos: 0, entries: &mut entries };
+        r.expect(b"nix-archive-1")?;
+        r.node(at)?;
+    }
+    // The layout: an offset per file.
+    let page = crate::mmu::PAGE_SIZE;
+    let mut size: usize = 0;
+    let mut offsets = Vec::with_capacity(entries.len());
+    for e in &entries {
+        if let Entry::File { data, .. } = e {
+            let data = &nar[data.clone()];
+            size = if data.starts_with(b"\x7fELF") { size.next_multiple_of(page) } else { size.next_multiple_of(8) };
+            offsets.push(size);
+            size += data.len();
+        }
+    }
+    let contents: &'static mut [u8] = if size == 0 {
+        &mut []
+    } else {
+        // Whole pages: the heap gives those page-aligned.
+        let layout = core::alloc::Layout::from_size_align(size.next_multiple_of(page), page).map_err(|_| "too large")?;
+        let ptr = unsafe { alloc::alloc::alloc(layout) };
+        if ptr.is_null() {
+            alloc::alloc::handle_alloc_error(layout);
+        }
+        unsafe { core::slice::from_raw_parts_mut(ptr, size) }
+    };
+    let mut offsets = offsets.into_iter();
+    let mut files = Vec::with_capacity(entries.len());
+    for e in &entries {
+        if let Entry::File { data, .. } = e {
+            let at = offsets.next().expect("an offset per file");
+            contents[at..at + data.len()].copy_from_slice(&nar[data.clone()]);
+            files.push(at..at + data.len());
+        }
+    }
+    drop(nar);
+    let contents: &'static [u8] = contents;
+    let mut files = files.into_iter();
+    for e in entries {
+        match e {
+            Entry::Dir(at) => {
+                ram.dir(at);
+            }
+            Entry::File { at, exec, .. } => {
+                let data = &contents[files.next().expect("a range per file")];
+                if exec { ram.executable(at, data) } else { ram.file(at, data) };
+            }
+            Entry::Symlink(at, target) => {
+                ram.symlink(at, target);
+            }
+        }
+    }
+    Ok(())
 }
 
-struct NarReader {
-    nar: &'static [u8],
+/// A NAR entry, in order (a directory before what's in it).
+enum Entry {
+    Dir(&'static str),
+    /// `data`: where its contents are in the NAR.
+    File { at: &'static str, exec: bool, data: core::ops::Range<usize> },
+    Symlink(&'static str, &'static str),
+}
+
+struct NarReader<'a> {
+    nar: &'a [u8],
     pos: usize,
+    entries: &'a mut Vec<Entry>,
 }
 
-impl NarReader {
+impl<'a> NarReader<'a> {
     /// A string: its length (u64, little-endian), the bytes, padding to 8.
-    fn string(&mut self) -> Result<&'static [u8], &'static str> {
+    fn string(&mut self) -> Result<&'a [u8], &'static str> {
+        Ok(&self.nar[self.range()?])
+    }
+
+    /// Where the next string's bytes are (and skips it).
+    fn range(&mut self) -> Result<core::ops::Range<usize>, &'static str> {
         let len = self.nar.get(self.pos..self.pos + 8).ok_or("truncated")?;
         let len = u64::from_le_bytes(len.try_into().unwrap()) as usize;
         let start = self.pos + 8;
-        let s = self.nar.get(start..start.checked_add(len).ok_or("bad length")?).ok_or("truncated")?;
+        let end = start.checked_add(len).ok_or("bad length")?;
+        if end > self.nar.len() {
+            return Err("truncated");
+        }
         self.pos = start + len.div_ceil(8) * 8;
-        Ok(s)
+        Ok(start..end)
     }
 
     fn expect(&mut self, want: &[u8]) -> Result<(), &'static str> {
@@ -592,7 +668,7 @@ impl NarReader {
     }
 
     /// `( type ... )` at path `at`.
-    fn node(&mut self, at: &str, ram: &'static Ram) -> Result<(), &'static str> {
+    fn node(&mut self, at: &str) -> Result<(), &'static str> {
         self.expect(b"(")?;
         self.expect(b"type")?;
         match self.string()? {
@@ -606,20 +682,19 @@ impl NarReader {
                 if tok != b"contents" {
                     return Err("a file without contents");
                 }
-                let data = self.string()?;
-                let at = leak_str(at.as_bytes());
-                if exec { ram.executable(at, data) } else { ram.file(at, data) };
+                let data = self.range()?;
+                self.entries.push(Entry::File { at: leak_str(at.as_bytes()), exec, data });
             }
             b"symlink" => {
                 self.expect(b"target")?;
                 let target = self.string()?;
-                ram.symlink(leak_str(at.as_bytes()), leak_str(target));
+                self.entries.push(Entry::Symlink(leak_str(at.as_bytes()), leak_str(target)));
             }
             b"directory" => {
-                ram.dir(leak_str(at.as_bytes()));
+                self.entries.push(Entry::Dir(leak_str(at.as_bytes())));
                 loop {
                     match self.string()? {
-                        b")" => return Ok(()),
+                        b")" => break,
                         b"entry" => {
                             self.expect(b"(")?;
                             self.expect(b"name")?;
@@ -628,24 +703,16 @@ impl NarReader {
                                 return Err("a bad entry name");
                             }
                             self.expect(b"node")?;
-                            self.node(&format!("{at}/{}", core::str::from_utf8(name).map_err(|_| "a name that isn't UTF-8")?), ram)?;
+                            self.node(&format!("{at}/{}", core::str::from_utf8(name).map_err(|_| "a name that isn't UTF-8")?))?;
                             self.expect(b")")?;
                         }
                         _ => return Err("unexpected token in a directory"),
                     }
                 }
+                return Ok(());
             }
             _ => return Err("an unknown node type"),
         }
         self.expect(b")")
     }
-}
-
-/// A copy of `data` in page-aligned memory that stays (a binary: the ELF
-/// loader maps it in place).
-fn aligned_copy(data: &[u8]) -> &'static [u8] {
-    let addr = crate::mmu::alloc_contiguous(data.len().max(1)).expect("nix: out of memory for a binary");
-    let out = unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, data.len()) };
-    out.copy_from_slice(data);
-    out
 }
