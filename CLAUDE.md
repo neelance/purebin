@@ -46,7 +46,10 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
     over 9P, `host_dir!`), `cache` (an action cache on the host: outputs
     reused when reads match, `host_cache!`).
   - `purebin-dashboard`: a web page served by the kernel: re-runs,
-    outputs, live files (`dashboard.html` is its whole frontend).
+    outputs, links (`dashboard.html` is its whole frontend); `files`: the
+    file tree as a program (`bin/files`, Rust std, built by
+    `user/build.sh`; its page `files.html`), shown trees mounted
+    read-only under its `/srv`.
   - `purebin-fetch`: `download` (`Downloads`: files pinned by hash,
     fetched by one restricted curl program in parallel runs, checked by
     the kernel, cached; `download/archive.rs`: a `.tar.gz` unpacked),

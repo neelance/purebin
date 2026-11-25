@@ -1,27 +1,34 @@
 //! A web dashboard served by the kernel: the re-run rules (what each
 //! program read, what made it restart), the outputs (when they were
-//! published), and a live, read-only view of chosen file systems.
+//! published), and links to other pages the kernel serves, such as the
+//! file tree program ([`files`]).
 //!
 //! ```ignore
 //! let dash = purebin_dashboard::serve(net);             // port 7000 in `net`
 //! dash.rerun(npm_rule).rerun(server_rule);
 //! dash.output("node_modules", deps);
-//! dash.files("/node_modules", deps.reader());      // browsable, read-only
-//! dash.forward_from_host();                             // a free port on the host, printed by xtask
+//! let tree = purebin_dashboard::files::serve(k, net);   // a program, port 7001
+//! tree.show("/node_modules", deps.reader());            // browsable, read-only
+//! dash.link("Files", purebin_dashboard::files::PORT);
+//! dash.forward_from_host();                             // reachable from the Mac (xtask prints where)
+//! tree.forward_from_host();
 //! ```
 //!
 //! Only what the harness hands it is shown. The page (one HTML file with
-//! a little JavaScript, no external assets) asks for `/api/state` and the
-//! current `/api/files?path=...` once a second.
+//! a little JavaScript, no external assets) asks for `/api/state` once a
+//! second.
 //!
 //! Shortcuts: one response per connection (`Connection: close`), GET
 //! only; requests are answered only while no thread can run (the kernel
-//! polls devices then), so a busy program pauses the dashboard; files are
-//! shown as text, up to 64 KiB.
+//! polls devices then), so a busy program pauses the dashboard. A link
+//! goes to the same host as the page at the linked port: right when the
+//! kernel has its own address (vmnet), not with forwarded ports.
 
 #![no_std]
 
 extern crate alloc;
+
+pub mod files;
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -31,14 +38,11 @@ use core::cell::RefCell;
 
 use purebin::kernel::Subsystem;
 use serde::Serialize;
-use purebin_posix::fd::{S_IFDIR, S_IFLNK};
-use purebin_posix::fs::{Access, FileSystem, Output, Path};
+use purebin_posix::fs::Output;
 use purebin_net::{KernelConn, KernelListener, Net};
 use purebin_posix::rerun::Rule;
 
 const PAGE: &str = include_str!("dashboard.html");
-/// Most bytes of a file shown.
-const MAX_SHOWN: usize = 64 << 10;
 
 struct Connection {
     conn: KernelConn,
@@ -54,7 +58,7 @@ pub struct Dashboard {
     connections: RefCell<Vec<Connection>>,
     rules: RefCell<Vec<&'static dyn Rule>>,
     outputs: RefCell<Vec<(&'static str, &'static Output)>>,
-    files: RefCell<Vec<(&'static str, &'static dyn FileSystem)>>,
+    links: RefCell<Vec<(&'static str, u16)>>,
 }
 
 /// The dashboard's port in its network namespace.
@@ -70,7 +74,7 @@ pub fn serve(net: &'static Net) -> &'static Dashboard {
         connections: RefCell::default(),
         rules: RefCell::default(),
         outputs: RefCell::default(),
-        files: RefCell::default(),
+        links: RefCell::default(),
     }));
     purebin::kernel::register_subsystem(dash);
     dash
@@ -100,10 +104,10 @@ impl Dashboard {
         self
     }
 
-    /// Makes file system `fs` browsable at `at` (e.g. `"/node_modules"`).
-    pub fn files(&self, at: &'static str, fs: &'static dyn FileSystem) -> &Self {
-        assert!(at.starts_with('/') && at.len() > 1 && !at[1..].contains('/'), "dashboard: files at a top-level path like \"/name\": {at}");
-        self.files.borrow_mut().push((at, fs));
+    /// Links to the page served on `port` in the same `Net` (e.g. the
+    /// file tree program, [`files::PORT`]), labelled `label`.
+    pub fn link(&self, label: &'static str, port: u16) -> &Self {
+        self.links.borrow_mut().push((label, port));
         self
     }
 
@@ -115,24 +119,10 @@ impl Dashboard {
         if method != b"GET" {
             return response("405 Method Not Allowed", "text/plain", b"GET only\n");
         }
-        let (path, query) = match target.iter().position(|&b| b == b'?') {
-            Some(i) => (&target[..i], &target[i + 1..]),
-            None => (target, &b""[..]),
-        };
+        let path = target.split(|&b| b == b'?').next().unwrap_or(b"");
         match path {
             b"/" => response("200 OK", "text/html; charset=utf-8", PAGE.as_bytes()),
             b"/api/state" => response("200 OK", "application/json", &self.state()),
-            b"/api/files" => {
-                let wanted = query
-                    .split(|&b| b == b'&')
-                    .find_map(|kv| kv.strip_prefix(b"path="))
-                    .map(url_decode)
-                    .unwrap_or_else(|| b"/".to_vec());
-                match self.file(&wanted) {
-                    Some(json) => response("200 OK", "application/json", &json),
-                    None => response("404 Not Found", "application/json", b"{\"error\":\"not found\"}"),
-                }
-            }
             _ => response("404 Not Found", "text/plain", b"not found\n"),
         }
     }
@@ -169,66 +159,12 @@ impl Dashboard {
             .iter()
             .map(|&(name, o)| OutputView { name, producer: o.producer().name(), publishes: o.publishes(), published_at_ms: o.published_at() })
             .collect();
-        json(&State { uptime_ms: purebin_posix::time::uptime_ns() / 1_000_000, rules, outputs })
-    }
-
-    /// `/api/files?path=...`: a directory's entries, a file's text or a
-    /// link's target, as JSON; `None` if there is nothing at `path`.
-    fn file(&self, path: &[u8]) -> Option<Vec<u8>> {
-        let p = Path::parse(path).ok()?;
-        let p = p.as_bytes();
-        let path = text(&[b"/", p].concat());
-        if p.is_empty() {
-            // The root: the file systems shown.
-            let entries = self.files.borrow().iter().map(|(at, _)| Entry { name: String::from(&at[1..]), kind: "dir", size: None, target: None }).collect();
-            return Some(json(&FileView::Dir { path, kind: "dir", entries }));
-        }
-        let (top, rest) = match p.iter().position(|&b| b == b'/') {
-            Some(i) => (&p[..i], &p[i + 1..]),
-            None => (p, &b""[..]),
-        };
-        let fs = self.files.borrow().iter().find(|(at, _)| at[1..].as_bytes() == top).map(|&(_, fs)| fs)?;
-        let node = fs.lookup(rest).ok()?;
-        let st = fs.stat(node);
-        let view = match st.mode & 0o170000 {
-            S_IFDIR => {
-                let mut children = fs.children(node);
-                children.sort();
-                let entries = children
-                    .iter()
-                    .map(|(name, child)| {
-                        let cst = fs.stat(*child);
-                        let kind = match cst.mode & 0o170000 {
-                            S_IFDIR => "dir",
-                            S_IFLNK => "link",
-                            _ => "file",
-                        };
-                        Entry { name: text(name), kind, size: Some(cst.size), target: fs.readlink(*child).map(text) }
-                    })
-                    .collect();
-                FileView::Dir { path, kind: "dir", entries }
-            }
-            S_IFLNK => FileView::Link { path, kind: "link", target: text(fs.readlink(node).unwrap_or(b"")) },
-            _ => {
-                let file = fs.open(node, Access::READ).ok()?;
-                let mut data = alloc::vec![0; MAX_SHOWN.min(st.size as usize)];
-                let mut n = 0;
-                while n < data.len() {
-                    match file.read(&mut data[n..], n) {
-                        Ok(0) | Err(_) => break,
-                        Ok(k) => n += k,
-                    }
-                }
-                data.truncate(n);
-                FileView::File { path, kind: "file", size: st.size, truncated: (st.size as usize) > n, text: text(&data) }
-            }
-        };
-        Some(json(&view))
+        let links = self.links.borrow().iter().map(|&(label, port)| Link { label, port }).collect();
+        json(&State { uptime_ms: purebin_posix::time::uptime_ns() / 1_000_000, rules, outputs, links })
     }
 }
 
-// What the page reads, as JSON. Fields are written in declaration order
-// (the devserver test compares one response byte for byte).
+// What the page reads, as JSON.
 
 /// `/api/state`.
 #[derive(Serialize)]
@@ -236,6 +172,14 @@ struct State {
     uptime_ms: u64,
     rules: Vec<RuleView>,
     outputs: Vec<OutputView>,
+    links: Vec<Link>,
+}
+
+/// A page in the same `Net`, at the page's host.
+#[derive(Serialize)]
+struct Link {
+    label: &'static str,
+    port: u16,
 }
 
 #[derive(Serialize)]
@@ -262,27 +206,6 @@ struct OutputView {
     producer: &'static str,
     publishes: u32,
     published_at_ms: Option<u64>,
-}
-
-/// `/api/files?path=...`: `kind` is `dir`, `link` or `file`.
-#[derive(Serialize)]
-#[serde(untagged)]
-enum FileView {
-    Dir { path: String, kind: &'static str, entries: Vec<Entry> },
-    Link { path: String, kind: &'static str, target: String },
-    /// Up to 64 KiB of the file as text (`truncated` if there's more).
-    File { path: String, kind: &'static str, size: i64, truncated: bool, text: String },
-}
-
-/// A directory entry; `size` and `target` only where they apply.
-#[derive(Serialize)]
-struct Entry {
-    name: String,
-    kind: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    size: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    target: Option<String>,
 }
 
 fn json(value: &impl Serialize) -> Vec<u8> {
@@ -337,27 +260,3 @@ fn response(status: &str, content_type: &str, body: &[u8]) -> Vec<u8> {
     r
 }
 
-/// Decodes `%xx` and `+` in a query value.
-fn url_decode(s: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(s.len());
-    let mut i = 0;
-    while i < s.len() {
-        match s[i] {
-            b'%' if i + 2 < s.len() => {
-                let hex = core::str::from_utf8(&s[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok());
-                match hex {
-                    Some(b) => {
-                        out.push(b);
-                        i += 3;
-                        continue;
-                    }
-                    None => out.push(b'%'),
-                }
-            }
-            b'+' => out.push(b' '),
-            b => out.push(b),
-        }
-        i += 1;
-    }
-    out
-}

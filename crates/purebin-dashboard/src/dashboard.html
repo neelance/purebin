@@ -24,7 +24,7 @@
 </style>
 </head>
 <body>
-<h1>purebin <span id="uptime"></span></h1>
+<h1>purebin <span id="uptime"></span> <span id="links"></span></h1>
 
 <h2>Re-runs</h2>
 <table>
@@ -38,9 +38,6 @@
   <tbody id="outputs"></tbody>
 </table>
 
-<h2>Files <span class="muted path" id="where"></span></h2>
-<div id="files"></div>
-
 <script>
 const open = new Set(); // programs whose read lists are open
 
@@ -50,6 +47,9 @@ const ago = (now, at) => at == null ? '–' : `${Math.round((now - at) / 1000)} 
 async function refreshState() {
   const s = await (await fetch('/api/state')).json();
   document.getElementById('uptime').textContent = `up ${Math.round(s.uptime_ms / 1000)} s`;
+  // Other pages of this kernel: the same host, their own port.
+  document.getElementById('links').innerHTML = s.links.map((l) =>
+    `· <a href="${location.protocol}//${location.hostname}:${l.port}/">${esc(l.label)}</a>`).join(' ');
   document.getElementById('rules').innerHTML = s.rules.map((r) => `
     <tr>
       <td>${esc(r.program)}</td>
@@ -77,42 +77,8 @@ document.addEventListener('toggle', (e) => {
   if (p) e.target.open ? open.add(p) : open.delete(p);
 }, true);
 
-function currentPath() {
-  return decodeURIComponent(location.hash.slice(1)) || '/';
-}
-
-async function refreshFiles() {
-  const path = currentPath();
-  const res = await fetch('/api/files?path=' + encodeURIComponent(path));
-  const el = document.getElementById('files');
-  document.getElementById('where').textContent = path;
-  if (!res.ok) {
-    el.innerHTML = `<p class="muted">Not there (any more). <a href="#/">Back to the top</a></p>`;
-    return;
-  }
-  const f = await res.json();
-  const up = path === '/' ? '' : `<a href="#${esc(path.replace(/\/[^/]*$/, '') || '/')}">..</a>`;
-  if (f.kind === 'dir') {
-    const base = path === '/' ? '' : path;
-    el.innerHTML = `<p>${up}</p><table><tbody>` + f.entries.map((e) => `
-      <tr>
-        <td class="path"><a href="#${esc(base + '/' + e.name)}">${esc(e.name)}${e.kind === 'dir' ? '/' : ''}</a>${e.target ? ` → ${esc(e.target)}` : ''}</td>
-        <td class="muted">${e.kind === 'file' ? e.size + ' bytes' : e.kind}</td>
-      </tr>`).join('') + '</tbody></table>';
-  } else if (f.kind === 'link') {
-    el.innerHTML = `<p>${up}</p><p class="path">→ ${esc(f.target)}</p>`;
-  } else {
-    el.innerHTML = `<p>${up} <span class="muted">${f.size} bytes${f.truncated ? ', first 64 KiB shown' : ''}</span></p><pre>${esc(f.text)}</pre>`;
-  }
-}
-
-function tick() {
-  refreshState().catch(() => {});
-  refreshFiles().catch(() => {});
-}
-window.addEventListener('hashchange', () => refreshFiles().catch(() => {}));
-tick();
-setInterval(tick, 1000);
+refreshState().catch(() => {});
+setInterval(() => refreshState().catch(() => {}), 1000);
 </script>
 </body>
 </html>

@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>purebin files</title>
+<style>
+  :root { --bg: #fff; --fg: #1d1d1f; --muted: #6e6e73; --line: #e5e5ea; --accent: #0a66c2; --code: #f5f5f7; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161618; --fg: #f2f2f2; --muted: #9a9aa0; --line: #2c2c30; --accent: #6cb4ff; --code: #202024; }
+  }
+  body { margin: 0 auto; max-width: 1000px; padding: 16px; background: var(--bg); color: var(--fg);
+         font: 14px/1.45 -apple-system, system-ui, sans-serif; }
+  h1 { font-size: 18px; margin: 0 0 16px; }
+  h1 span, .muted { color: var(--muted); font-weight: normal; }
+  h2 { font-size: 15px; margin: 24px 0 8px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 4px 8px 4px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: normal; }
+  code, pre, .path { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; }
+  pre { background: var(--code); padding: 8px; overflow: auto; max-height: 60vh; white-space: pre-wrap; word-break: break-all; }
+  a { color: var(--accent); text-decoration: none; }
+  details pre { margin: 4px 0 0; }
+</style>
+</head>
+<body>
+<h1>purebin files <span class="muted path" id="where"></span></h1>
+<div id="files"></div>
+
+<script>
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+
+function currentPath() {
+  return decodeURIComponent(location.hash.slice(1)) || '/';
+}
+
+async function refreshFiles() {
+  const path = currentPath();
+  const res = await fetch('/api/files?path=' + encodeURIComponent(path));
+  const el = document.getElementById('files');
+  document.getElementById('where').textContent = path;
+  if (!res.ok) {
+    el.innerHTML = `<p class="muted">Not there (any more). <a href="#/">Back to the top</a></p>`;
+    return;
+  }
+  const f = await res.json();
+  const up = path === '/' ? '' : `<a href="#${esc(path.replace(/\/[^/]*$/, '') || '/')}">..</a>`;
+  if (f.kind === 'dir') {
+    const base = path === '/' ? '' : path;
+    el.innerHTML = `<p>${up}</p><table><tbody>` + f.entries.map((e) => `
+      <tr>
+        <td class="path"><a href="#${esc(base + '/' + e.name)}">${esc(e.name)}${e.kind === 'dir' ? '/' : ''}</a>${e.target ? ` → ${esc(e.target)}` : ''}</td>
+        <td class="muted">${e.kind === 'file' ? e.size + ' bytes' : e.kind}</td>
+      </tr>`).join('') + '</tbody></table>';
+  } else if (f.kind === 'link') {
+    el.innerHTML = `<p>${up}</p><p class="path">→ ${esc(f.target)}</p>`;
+  } else {
+    el.innerHTML = `<p>${up} <span class="muted">${f.size} bytes${f.truncated ? ', first 64 KiB shown' : ''}</span></p><pre>${esc(f.text)}</pre>`;
+  }
+}
+
+// Refreshes itself: what the kernel's programs write shows up.
+window.addEventListener('hashchange', () => refreshFiles().catch(() => {}));
+refreshFiles().catch(() => {});
+setInterval(() => refreshFiles().catch(() => {}), 1000);
+</script>
+</body>
+</html>

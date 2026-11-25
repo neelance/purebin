@@ -31,10 +31,10 @@ fn setup(k: &mut Kernel) {
     let s = scenario::setup(k, app, cache, &node, net);
 
     // Clients in the server's network: GET / once per run (the editor runs
-    // it after every change), and the dashboard's view of a directory at
-    // the end.
+    // it after every change), and the file tree program's view of a
+    // directory at the end.
     let fetch = fetch_program(k, s.net, &["fetch"]);
-    let dash_fetch = fetch_program(k, s.net, &["fetch", "7000", "/api/files?path=/node_modules/is-odd"]);
+    let dash_fetch = fetch_program(k, s.net, &["fetch", "7001", "/api/files?path=/node_modules/is-odd"]);
     dash_fetch.named("dash-fetch");
 
     let editor: &'static Editor = alloc_editor(Editor { app, s, fetch, dash_fetch, fetched: Cell::new(false), finishing: Cell::new(false), step: Cell::new(0) });
@@ -57,7 +57,7 @@ struct Editor {
     s: scenario::Scenario,
     fetch: &'static Program,
     dash_fetch: &'static Program,
-    /// The edits are done: fetching from the dashboard, then exiting.
+    /// The edits are done: fetching from the file tree, then exiting.
     finishing: Cell<bool>,
     /// The client ran since the last edit.
     fetched: Cell<bool>,
@@ -129,7 +129,7 @@ impl Subsystem for Editor {
                 self.app.file("/server.js", include_bytes!("../app/server.js"));
             }
             _ => {
-                println!("-- the dashboard's view of /node_modules/is-odd");
+                println!("-- the file tree's view of /node_modules/is-odd");
                 self.finishing.set(true);
             }
         }

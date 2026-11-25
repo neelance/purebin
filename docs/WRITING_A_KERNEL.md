@@ -475,12 +475,16 @@ sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(d
   parallel run. A cache hit downloads nothing.
 - A dashboard shows the rules and outputs live:
   `let dash = purebin_dashboard::serve(net);` (port 7000 in `net`) then
-  `dash.rerun(rule)`, `dash.output("node_modules", deps)` and
-  `dash.files("/node_modules", deps.reader())` (browsable, read-only);
-  `dash.forward_from_host()` to open it on the Mac, on a free port xtask
-  prints (`[xtask] dashboard (port 7000) → http://127.0.0.1:61409/`). The page asks for
-  `/api/state` and `/api/files?path=...` once a second; it answers while
-  the CPU is idle. See `programs/devserver-host`.
+  `dash.rerun(rule)` and `dash.output("node_modules", deps)`;
+  `dash.forward_from_host()` to open it on the Mac (xtask prints where).
+  The page asks for `/api/state` once a second; it answers while the CPU
+  is idle. Files are shown by a program of their own, the file tree:
+  `let tree = purebin_dashboard::files::serve(k, net);` (port 7001),
+  `tree.show("/node_modules", deps.reader())` (read-only, under its
+  `/srv`), `tree.forward_from_host()`, and `dash.link("Files",
+  purebin_dashboard::files::PORT)` puts a link on the dashboard (to the
+  page's host at that port: right when the kernel has its own address).
+  Its page refreshes itself once a second. See `programs/devserver-host`.
 - A harness can act when the kernel is idle itself: implement
   `purebin::Subsystem::idle` and `purebin::register_subsystem` it
   (`programs/devserver`'s editor; registered last, it acts only when no

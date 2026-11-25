@@ -540,3 +540,14 @@ fn setup(k: &mut Kernel) {
   from the first packet). Two `devserver-host` run side by side on 8080
   and 7000. Without the helper, ports are forwarded as
   before.
+- The file tree as a program: `purebin_dashboard::files` runs `bin/files`
+  (Rust std, static, 460 KB; source in `crates/purebin-dashboard/user`)
+  on port 7001, serving its own page (`files.html`, refreshing once a
+  second) and the same `/api/files` JSON the kernel dashboard served
+  (the devserver test's comparison didn't change). Its table: sockets,
+  reading the trees mounted under its `/srv`, and Rust's runtime. The
+  kernel dashboard lost its file view and links to it
+  (`dash.link("Files", files::PORT)`, the page's host at that port). Found
+  on the way: a woken thread runs only once the running one blocks, so
+  while npm installs (many syscalls, none blocking) the file tree waits;
+  most visible under `trace`.

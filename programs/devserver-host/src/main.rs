@@ -39,6 +39,8 @@ fn setup(k: &mut Kernel) {
     let s = scenario::setup(k, app, cache, &node, net);
     // http://127.0.0.1:8080/ on the Mac reaches the server.
     s.net.forward_from_host(purebin_net::host_port!(8080));
-    // The dashboard: on a free port on the Mac (xtask prints it).
+    // The dashboard and the file tree program it links to (xtask prints
+    // where).
     s.dashboard.forward_from_host();
+    s.files.forward_from_host();
 }
