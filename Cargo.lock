@@ -204,13 +204,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "git-local"
-version = "0.1.0"
-dependencies = [
- "purebin",
-]
-
-[[package]]
 name = "git-tree"
 version = "0.1.0"
 dependencies = [

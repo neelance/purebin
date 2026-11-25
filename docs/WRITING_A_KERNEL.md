@@ -384,9 +384,11 @@ sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(d
   archives too (`downloads.archive(apk_url, sha256)`): the binary with
   `binary_for`, libraries and musl's loader as trees mounted where
   `/etc/ld-musl-aarch64.path` (a file you write) points, and
-  `p.start_after(archive)` for each package the program needs.
-  `programs/git-local` runs Alpine's git this way. Programs usually also
-  want `files.mount("/dev", sys::fs::Dev::new())` (`/dev/null`).
+  `p.start_after(archive)` for each package the program needs. Alpine
+  removes a package file from its mirror when it updates the package, so
+  a fresh cache can lose a pin: prefer the Nix binary cache (below).
+  Programs usually also want `files.mount("/dev", sys::fs::Dev::new())`
+  (`/dev/null`).
 - Programs from the Nix binary cache (durable pins, whole closures):
   `downloads.allow(purebin::outbound!("cache.nixos.org", 443))`, `let
   nix = sys::nix::Nix::new(downloads)`, `let c =

@@ -434,6 +434,8 @@ fn setup(k: &mut Kernel) {
   `sys::fs::Dev` (`/dev/null`, `/dev/zero`), `faccessat(X_OK)` on
   directories, `files.linkat()` (`EPERM`: git renames instead), and
   archives as start signals (a program waits for its libraries).
+  (Removed later: `programs/git-clone` runs those commands and more with
+  git from the Nix store.)
 - No limit on programs or subsystems: `setup` decides how many (loops,
   helpers), so the kernel's lists grow while it runs and are frozen after
   (`kernel::Table`, in memory from the page allocator: still no heap in
