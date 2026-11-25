@@ -1,0 +1,508 @@
+//! Nix store paths from a binary cache (cache.nixos.org): a program and
+//! its closure, pinned by one store path in the harness, every file
+//! checked, cached.
+//!
+//! ```ignore
+//! let downloads = sys::download::Downloads::new(k, cache, net, purebin::host_entropy!());
+//! downloads.allow(purebin::outbound!("cache.nixos.org", 443));
+//! let nix = sys::nix::Nix::new(downloads);
+//! let hello = nix.closure("/nix/store/hwrycgha80xa6n743pfqa3s1wn4bakx7-hello-2.12.3");
+//! let p = k.program_later(&["hello"]);
+//! hello.binary_for(p, "bin/hello");           // a file of the top store path
+//! p.start_after(hello);                       // once the whole closure is here
+//! files.mount("/nix/store", nix.store());     // read-only; its loader and libraries are there
+//! ```
+//!
+//! **The pin** is the store path: its name holds a hash of how it was
+//! built. Which store path to use is found outside the kernel (`nix eval`,
+//! Hydra) and written in the harness.
+//!
+//! **Fetching**: for each store path, its narinfo
+//! (`https://cache.nixos.org/<hash>.narinfo`), checked by its signature
+//! (cache.nixos.org's public key, [`TRUSTED`]; the signed fingerprint
+//! names the store path, the NAR's hash and size and the references),
+//! then its NAR, compressed (`URL`, `Compression`), as a download pinned
+//! by the narinfo's `FileHash` ([`sys::download`](crate::sys::download)).
+//! The NAR is decompressed (zstd, or none), checked against `NarHash` and
+//! `NarSize`, and unpacked into the store, at `/<hash>-<name>`. The
+//! narinfo's references are fetched the same way, until the closure is
+//! complete.
+//!
+//! **Caching**: narinfos (checked again when read back) and compressed
+//! NARs are kept in the cache like other downloads; with both there, no
+//! network at all.
+//!
+//! A store path that can't be had (no narinfo, a bad signature or hash,
+//! another compression) is logged; programs that wait for a closure with
+//! it don't start.
+//!
+//! Shortcuts: NARs are unpacked again at every boot (not cached as
+//! trees); xz-compressed NARs (older paths) aren't supported; the store
+//! is in RAM; file contents point into the decompressed NAR (kept whole).
+
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::rc::Rc;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::cell::{Cell, RefCell};
+
+use crate::hash::sha256;
+use crate::kernel::{Program, StartSignal, Subsystem, Template};
+use crate::sys::download::{Downloads, Fetch, Hash, Later, leak, leak_str};
+use crate::sys::fs::{FileSystem, Ram};
+
+/// The binary cache.
+const CACHE_URL: &str = "https://cache.nixos.org";
+
+/// Keys whose signatures are trusted: name and public key (base64), as
+/// in Nix's `trusted-public-keys`.
+pub const TRUSTED: &[(&str, &str)] = &[("cache.nixos.org-1", "6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=")];
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Phase {
+    /// Its narinfo is asked for.
+    Info,
+    /// Its NAR is asked for.
+    Nar,
+    Done,
+    Failed,
+}
+
+/// One store path being fetched.
+struct StorePath {
+    /// `<hash>-<name>`.
+    base: String,
+    phase: Cell<Phase>,
+    fetch: RefCell<Option<Rc<Fetch>>>,
+    info: RefCell<Option<NarInfo>>,
+}
+
+/// A closure asked for ([`Nix::closure`]): a store path and everything it
+/// references.
+pub struct Closure {
+    nix: &'static Nix,
+    top: String,
+    binaries: RefCell<Vec<(&'static str, Target)>>,
+    waiting: RefCell<Vec<&'static Program>>,
+    state: Cell<Phase>,
+}
+
+enum Target {
+    Program(&'static Program),
+    Template(&'static Template),
+}
+
+/// Store paths from the binary cache (see the [module docs](self)).
+pub struct Nix {
+    downloads: &'static Downloads,
+    store: &'static Later,
+    paths: RefCell<Vec<Rc<StorePath>>>,
+    closures: RefCell<Vec<&'static Closure>>,
+}
+
+impl Nix {
+    /// Store paths fetched by `downloads` (which must allow
+    /// `cache.nixos.org`). Lives for the rest of the run.
+    pub fn new(downloads: &'static Downloads) -> &'static Nix {
+        let later = Later::new();
+        let nix: &'static Nix = Box::leak(Box::new(Nix { downloads, store: later, paths: RefCell::default(), closures: RefCell::default() }));
+        crate::kernel::register_subsystem(nix);
+        nix
+    }
+
+    /// The store: every store path fetched, at `/<hash>-<name>`. Mount it
+    /// at `/nix/store` (store paths name each other there). Read-only.
+    pub fn store(&self) -> &'static dyn FileSystem {
+        self.store
+    }
+
+    /// The closure of `path` (`/nix/store/<hash>-<name>`). Lives for the
+    /// rest of the run.
+    pub fn closure(&'static self, path: &str) -> &'static Closure {
+        let base = path.strip_prefix("/nix/store/").unwrap_or(path);
+        assert!(base.len() > 33 && base.as_bytes()[32] == b'-', "nix: not a store path: {path}");
+        self.want(base);
+        let c: &'static Closure = Box::leak(Box::new(Closure { nix: self, top: base.into(), binaries: RefCell::default(), waiting: RefCell::default(), state: Cell::new(Phase::Info) }));
+        self.closures.borrow_mut().push(c);
+        c
+    }
+
+    /// Asks for store path `base` (`<hash>-<name>`), if not asked yet.
+    fn want(&self, base: &str) {
+        if self.paths.borrow().iter().any(|p| p.base == base) {
+            return;
+        }
+        let url = format!("{CACHE_URL}/{}.narinfo", &base[..32]);
+        let key = sha256(url.as_bytes());
+        let fetch = self.downloads.file(&url, Hash::Checked { key, check: |d| NarInfo::parse(d).is_some_and(|i| i.signed()), what: "trusted signature" });
+        self.paths.borrow_mut().push(Rc::new(StorePath { base: base.into(), phase: Cell::new(Phase::Info), fetch: RefCell::new(Some(fetch)), info: RefCell::new(None) }));
+    }
+
+    fn path(&self, base: &str) -> Option<Rc<StorePath>> {
+        self.paths.borrow().iter().find(|p| p.base == base).cloned()
+    }
+
+    /// Moves store path `p` on; true if it did something.
+    fn step(&self, p: &StorePath) -> bool {
+        let fetch = p.fetch.borrow().clone();
+        let Some(fetch) = fetch.filter(|f| f.done()) else { return false };
+        *p.fetch.borrow_mut() = None;
+        match p.phase.get() {
+            Phase::Info => {
+                let info = fetch.take().and_then(|d| NarInfo::parse(&d));
+                let Some(info) = info.filter(|i| i.store_path.strip_prefix("/nix/store/") == Some(&p.base)) else {
+                    return self.fail(p, "no narinfo with a trusted signature for it");
+                };
+                let hash = match info.file_hash() {
+                    Some(h) => h,
+                    None => return self.fail(p, "its narinfo has no SHA-256 FileHash"),
+                };
+                if !matches!(info.compression.as_str(), "zstd" | "none") {
+                    return self.fail(p, &format!("its NAR is compressed with {} (zstd and none are supported)", info.compression));
+                }
+                for r in &info.references {
+                    self.want(r);
+                }
+                let url = format!("{CACHE_URL}/{}", info.url);
+                *p.fetch.borrow_mut() = Some(self.downloads.file(&url, Hash::Sha256(hash)));
+                *p.info.borrow_mut() = Some(info);
+                p.phase.set(Phase::Nar);
+            }
+            Phase::Nar => {
+                let Some(file) = fetch.take() else { return self.fail(p, "its NAR couldn't be had") };
+                let info = p.info.borrow();
+                let info = info.as_ref().expect("nix: a narinfo");
+                let nar = match info.compression.as_str() {
+                    "none" => file,
+                    _ => {
+                        let mut out = alloc::vec![0u8; info.nar_size];
+                        let mut d = Box::new(ruzstd::decoding::FrameDecoder::new());
+                        match d.decode_all(&file, &mut out) {
+                            Ok(n) if n == info.nar_size => out,
+                            _ => return self.fail(p, "its NAR doesn't decompress to NarSize bytes"),
+                        }
+                    }
+                };
+                if nar.len() != info.nar_size || Some(sha256(&nar)) != info.nar_hash() {
+                    return self.fail(p, "its NAR doesn't match NarHash");
+                }
+                let nar = leak(nar);
+                if let Err(why) = unpack(nar, &format!("/{}", p.base), self.store.ram()) {
+                    return self.fail(p, &format!("its NAR is malformed: {why}"));
+                }
+                crate::klog!("nix: {} ({} KB)", p.base, nar.len() >> 10);
+                p.phase.set(Phase::Done);
+            }
+            Phase::Done | Phase::Failed => return false,
+        }
+        true
+    }
+
+    fn fail(&self, p: &StorePath, why: &str) -> bool {
+        crate::klog!("nix: {}: {why}", p.base);
+        p.phase.set(Phase::Failed);
+        true
+    }
+
+    /// The closure's state: `Done` once every store path it reaches is
+    /// here, `Failed` if one can't be had.
+    fn closure_state(&self, top: &str) -> Phase {
+        let mut todo = alloc::vec![String::from(top)];
+        let mut seen: Vec<String> = Vec::new();
+        let mut state = Phase::Done;
+        while let Some(base) = todo.pop() {
+            if seen.contains(&base) {
+                continue;
+            }
+            let Some(p) = self.path(&base) else { return Phase::Info };
+            match p.phase.get() {
+                Phase::Failed => return Phase::Failed,
+                Phase::Done => {}
+                other => state = other,
+            }
+            if let Some(info) = p.info.borrow().as_ref() {
+                todo.extend(info.references.iter().cloned());
+            }
+            seen.push(base);
+        }
+        state
+    }
+}
+
+impl Closure {
+    /// `program` (from [`Kernel::program_later`](crate::Kernel::program_later))
+    /// gets the file at `path` in the top store path (`bin/hello`) as its
+    /// binary.
+    pub fn binary_for(&self, program: &'static Program, path: &'static str) -> &Self {
+        self.binaries.borrow_mut().push((path, Target::Program(program)));
+        self
+    }
+
+    /// `template` gets the file at `path` in the top store path as its
+    /// binary (for processes started later, `sys::spawn`).
+    pub fn binary_for_template(&self, template: &'static Template, path: &'static str) -> &Self {
+        self.binaries.borrow_mut().push((path, Target::Template(template)));
+        self
+    }
+
+    /// The top store path, `/nix/store/<hash>-<name>`.
+    pub fn path(&self) -> String {
+        format!("/nix/store/{}", self.top)
+    }
+
+    /// Gives the programs their binaries and starts the waiting ones.
+    fn deliver(&self) {
+        let store = self.nix.store.ram();
+        for (path, target) in self.binaries.borrow().iter() {
+            let at = format!("{}/{path}", self.top);
+            let data = store.lookup(at.as_bytes()).ok().and_then(|n| store.contents(n));
+            match (data, target) {
+                (Some(d), Target::Program(p)) => p.set_binary(aligned_copy(d)),
+                (Some(d), Target::Template(t)) => t.set_binary(aligned_copy(d)),
+                (None, _) => crate::klog!("nix: /nix/store/{at} isn't a file: what needs it doesn't start"),
+            }
+        }
+        for p in self.waiting.take() {
+            p.start();
+        }
+    }
+}
+
+/// Programs that need the closure (its loader, libraries) start once it's
+/// all here: `p.start_after(closure)`.
+impl StartSignal for Closure {
+    fn add_waiting(&self, program: &'static Program) {
+        if self.state.get() == Phase::Done {
+            program.start();
+        } else {
+            self.waiting.borrow_mut().push(program);
+        }
+    }
+
+    fn ready(&self) -> bool {
+        self.state.get() == Phase::Done
+    }
+}
+
+impl Subsystem for Nix {
+    fn idle(&self) -> bool {
+        let paths: Vec<Rc<StorePath>> = self.paths.borrow().clone();
+        let mut did = false;
+        for p in &paths {
+            did |= self.step(p);
+        }
+        for c in self.closures.borrow().iter() {
+            if matches!(c.state.get(), Phase::Done | Phase::Failed) {
+                continue;
+            }
+            match self.closure_state(&c.top) {
+                Phase::Done => {
+                    c.state.set(Phase::Done); // before the waiting programs start
+                    c.deliver();
+                    did = true;
+                }
+                Phase::Failed => {
+                    crate::klog!("nix: the closure of {} can't be had: what needs it doesn't start", c.top);
+                    c.state.set(Phase::Failed);
+                    did = true;
+                }
+                _ => {}
+            }
+        }
+        did
+    }
+}
+
+/// A narinfo's fields (see the [module docs](self)).
+struct NarInfo {
+    store_path: String,
+    url: String,
+    compression: String,
+    file_hash: String,
+    nar_hash: String,
+    nar_size: usize,
+    /// Store path basenames.
+    references: Vec<String>,
+    sigs: Vec<String>,
+}
+
+impl NarInfo {
+    fn parse(data: &[u8]) -> Option<NarInfo> {
+        let text = core::str::from_utf8(data).ok()?;
+        let mut f: BTreeMap<&str, &str> = BTreeMap::new();
+        let mut sigs = Vec::new();
+        for line in text.lines() {
+            let (k, v) = line.split_once(": ")?;
+            if k == "Sig" {
+                sigs.push(String::from(v));
+            } else {
+                f.insert(k, v);
+            }
+        }
+        Some(NarInfo {
+            store_path: (*f.get("StorePath")?).into(),
+            url: (*f.get("URL")?).into(),
+            compression: f.get("Compression").copied().unwrap_or("bzip2").into(),
+            file_hash: f.get("FileHash").copied().unwrap_or("").into(),
+            nar_hash: (*f.get("NarHash")?).into(),
+            nar_size: f.get("NarSize")?.parse().ok()?,
+            references: f.get("References").copied().unwrap_or("").split(' ').filter(|r| !r.is_empty()).map(String::from).collect(),
+            sigs,
+        })
+    }
+
+    /// True if a trusted key signed its fingerprint.
+    fn signed(&self) -> bool {
+        let refs: Vec<String> = self.references.iter().map(|r| format!("/nix/store/{r}")).collect();
+        let fingerprint = format!("1;{};{};{};{}", self.store_path, self.nar_hash, self.nar_size, refs.join(","));
+        self.sigs.iter().any(|sig| {
+            let Some((name, sig)) = sig.split_once(':') else { return false };
+            let Some(&(_, key)) = TRUSTED.iter().find(|(n, _)| *n == name) else { return false };
+            let (Some(key), Some(sig)) = (base64(key), base64(sig)) else { return false };
+            let (Ok(key), Ok(sig)) = (ed25519_compact::PublicKey::from_slice(&key), ed25519_compact::Signature::from_slice(&sig)) else { return false };
+            key.verify(fingerprint.as_bytes(), &sig).is_ok()
+        })
+    }
+
+    fn file_hash(&self) -> Option<[u8; 32]> {
+        nix_base32(self.file_hash.strip_prefix("sha256:")?)
+    }
+
+    fn nar_hash(&self) -> Option<[u8; 32]> {
+        nix_base32(self.nar_hash.strip_prefix("sha256:")?)
+    }
+}
+
+/// A SHA-256 in Nix's base32 (52 characters, its own alphabet and order).
+fn nix_base32(s: &str) -> Option<[u8; 32]> {
+    const ALPHABET: &[u8] = b"0123456789abcdfghijklmnpqrsvwxyz";
+    if s.len() != 52 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (idx, c) in s.bytes().enumerate() {
+        let d = ALPHABET.iter().position(|&a| a == c)? as u16;
+        let n = s.len() - idx - 1;
+        let (i, j) = (n * 5 / 8, n * 5 % 8);
+        out[i] |= (d << j) as u8;
+        if i + 1 < out.len() {
+            out[i + 1] |= (d >> (8 - j)) as u8;
+        } else if d >> (8 - j) != 0 {
+            return None; // bits past the end
+        }
+    }
+    Some(out)
+}
+
+/// Standard base64 (with padding).
+fn base64(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let (mut acc, mut bits) = (0u32, 0);
+    for c in s.bytes().filter(|&c| c != b'=') {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        } as u32;
+        acc = (acc << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// Unpacks a NAR (Nix's archive format) into `ram` at `at`: its root is
+/// the store path itself (a directory, a file or a link). File contents
+/// stay in `nar`.
+fn unpack(nar: &'static [u8], at: &str, ram: &'static Ram) -> Result<(), &'static str> {
+    let mut r = NarReader { nar, pos: 0 };
+    r.expect(b"nix-archive-1")?;
+    r.node(at, ram)
+}
+
+struct NarReader {
+    nar: &'static [u8],
+    pos: usize,
+}
+
+impl NarReader {
+    /// A string: its length (u64, little-endian), the bytes, padding to 8.
+    fn string(&mut self) -> Result<&'static [u8], &'static str> {
+        let len = self.nar.get(self.pos..self.pos + 8).ok_or("truncated")?;
+        let len = u64::from_le_bytes(len.try_into().unwrap()) as usize;
+        let start = self.pos + 8;
+        let s = self.nar.get(start..start.checked_add(len).ok_or("bad length")?).ok_or("truncated")?;
+        self.pos = start + len.div_ceil(8) * 8;
+        Ok(s)
+    }
+
+    fn expect(&mut self, want: &[u8]) -> Result<(), &'static str> {
+        if self.string()? == want { Ok(()) } else { Err("unexpected token") }
+    }
+
+    /// `( type ... )` at path `at`.
+    fn node(&mut self, at: &str, ram: &'static Ram) -> Result<(), &'static str> {
+        self.expect(b"(")?;
+        self.expect(b"type")?;
+        match self.string()? {
+            b"regular" => {
+                let mut tok = self.string()?;
+                let exec = tok == b"executable";
+                if exec {
+                    self.expect(b"")?;
+                    tok = self.string()?;
+                }
+                if tok != b"contents" {
+                    return Err("a file without contents");
+                }
+                let data = self.string()?;
+                let at = leak_str(at.as_bytes());
+                if exec { ram.executable(at, data) } else { ram.file(at, data) };
+            }
+            b"symlink" => {
+                self.expect(b"target")?;
+                let target = self.string()?;
+                ram.symlink(leak_str(at.as_bytes()), leak_str(target));
+            }
+            b"directory" => {
+                ram.dir(leak_str(at.as_bytes()));
+                loop {
+                    match self.string()? {
+                        b")" => return Ok(()),
+                        b"entry" => {
+                            self.expect(b"(")?;
+                            self.expect(b"name")?;
+                            let name = self.string()?;
+                            if name.is_empty() || name == b"." || name == b".." || name.contains(&b'/') {
+                                return Err("a bad entry name");
+                            }
+                            self.expect(b"node")?;
+                            self.node(&format!("{at}/{}", core::str::from_utf8(name).map_err(|_| "a name that isn't UTF-8")?), ram)?;
+                            self.expect(b")")?;
+                        }
+                        _ => return Err("unexpected token in a directory"),
+                    }
+                }
+            }
+            _ => return Err("an unknown node type"),
+        }
+        self.expect(b")")
+    }
+}
+
+/// A copy of `data` in page-aligned memory that stays (a binary: the ELF
+/// loader maps it in place).
+fn aligned_copy(data: &[u8]) -> &'static [u8] {
+    let addr = crate::mmu::alloc_contiguous(data.len().max(1)).expect("nix: out of memory for a binary");
+    let out = unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, data.len()) };
+    out.copy_from_slice(data);
+    out
+}

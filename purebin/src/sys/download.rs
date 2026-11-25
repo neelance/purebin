@@ -9,7 +9,8 @@
 //! ```
 //!
 //! The unit is a pinned file, [`Downloads::file`]`(url, hash)`
-//! ([`Hash::Sha256`] or [`Hash::Sha512`]): the layers built on it ask for
+//! ([`Hash::Sha256`] or [`Hash::Sha512`]; or [`Hash::Checked`], a file
+//! the layer checks itself, e.g. by a signature): the layers built on it ask for
 //! files and use them once they're [`done`](Fetch::done):
 //! [`archive`](Downloads::archive) (binaries and trees from a `.tar.gz`),
 //! [`sys::npm`](crate::sys::npm) (a package per lockfile entry).
@@ -59,10 +60,14 @@ use crate::sys::random::HostEntropy;
 use crate::syscall::{Ctx, Errno};
 
 /// What a downloaded file must hash to.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy)]
 pub enum Hash {
     Sha256([u8; 32]),
     Sha512([u8; 64]),
+    /// Not pinned: `check` says whether it's right (a signed Nix narinfo,
+    /// [`sys::nix`](crate::sys::nix)). Cached under `key` (e.g. the
+    /// SHA-256 of its URL), and checked again when read back.
+    Checked { key: [u8; 32], check: fn(&[u8]) -> bool, what: &'static str },
 }
 
 impl Hash {
@@ -80,6 +85,7 @@ impl Hash {
         match self {
             Hash::Sha256(h) => sha256(data) == *h,
             Hash::Sha512(h) => sha512(data) == *h,
+            Hash::Checked { check, .. } => check(data),
         }
     }
 
@@ -87,6 +93,7 @@ impl Hash {
         match self {
             Hash::Sha256(_) => "SHA-256",
             Hash::Sha512(_) => "SHA-512",
+            Hash::Checked { what, .. } => what,
         }
     }
 
@@ -96,6 +103,7 @@ impl Hash {
         match self {
             Hash::Sha256(_) => None,
             Hash::Sha512(h) => Some(hex(&sha256(format!("file\0sha512\0{}", hex(h)).as_bytes())).into_bytes()),
+            Hash::Checked { key, .. } => Some(hex(&sha256(format!("file\0checked\0{}", hex(key)).as_bytes())).into_bytes()),
         }
     }
 }
@@ -449,6 +457,11 @@ impl Later {
 
     pub(crate) fn fill(&self, ram: &'static Ram) {
         self.ram.set(ram);
+    }
+
+    /// The tree it shows now (to fill it in place).
+    pub(crate) fn ram(&self) -> &'static Ram {
+        self.ram.get()
     }
 }
 

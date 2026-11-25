@@ -286,3 +286,12 @@ Reported and not fixed (small, or needing the structure above):
   `docs/PROCESSES.md` ("Cached exec answers"); waits for a program that
   execs pure children (a compiler toolchain under a build tool, npm
   install scripts).
+
+## Nix
+
+- **Cache unpacked store paths as trees** (as archives are): today each
+  boot decompresses and unpacks every NAR (glibc: 47 MB).
+- **Fetch a closure's narinfos in one run**: references are found level
+  by level today (a fetcher run per level).
+- **xz-compressed NARs** (older store paths), and binary caches other
+  than cache.nixos.org (their keys in the harness).

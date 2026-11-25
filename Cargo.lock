@@ -159,6 +159,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "ed25519-compact"
+version = "2.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9547879431a90e352a35863a54416d92898a787b9af09e6ae2e09a96bd78be80"
+
+[[package]]
 name = "edgecases"
 version = "0.1.0"
 dependencies = [
@@ -356,6 +362,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nix-hello"
+version = "0.1.0"
+dependencies = [
+ "purebin",
+]
+
+[[package]]
 name = "node"
 version = "0.1.0"
 dependencies = [
@@ -405,7 +418,9 @@ dependencies = [
 name = "purebin"
 version = "0.1.0"
 dependencies = [
+ "ed25519-compact",
  "miniz_oxide",
+ "ruzstd",
  "serde",
  "serde_json",
  "sha2",
@@ -441,6 +456,12 @@ name = "rustc-demangle"
 version = "0.1.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b74b56ffa8bb2830709a538c2cbcae9aa062db0d2a42563bfb09bdaae44020eb"
+
+[[package]]
+name = "ruzstd"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
 
 [[package]]
 name = "safe-mmio"

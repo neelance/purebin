@@ -23,6 +23,7 @@ pub mod git;
 pub mod map;
 pub mod mem;
 pub mod net;
+pub mod nix;
 pub mod npm;
 pub mod pipe;
 pub mod poll;

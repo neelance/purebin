@@ -34,7 +34,10 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
   `cache` (an action cache on the host: outputs reused when reads match),
   `download` (`Downloads`: files pinned by hash, fetched by one restricted
   curl program in parallel runs, checked by the kernel, cached;
-  `download/archive.rs`: a `.tar.gz` unpacked), `npm` (npm's cache made
+  `download/archive.rs`: a `.tar.gz` unpacked), `nix` (store paths and
+  their closures from cache.nixos.org: narinfo signatures checked,
+  `.nar.zst` pinned by the narinfo's hash, unpacked into a store tree),
+  `npm` (npm's cache made
   from a lockfile: a download per package, checked by integrity),
   `poll` eventfd/epoll; `net` TCP sockets between programs (a `Net`
   namespace, `Sockets` per program; `net/host.rs`: ports forwarded from
