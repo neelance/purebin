@@ -38,6 +38,11 @@ const TEST_TIMEOUT_ONLINE: Duration = Duration::from_secs(600);
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // An unknown flag (a typo like `--acel`) would otherwise be ignored.
+    if let Some(bad) = args.iter().find(|a| a.starts_with("--") && !matches!(a.as_str(), "--release" | "--accel" | "--fp-save-always") && !a.starts_with("--only=")) {
+        eprintln!("unknown option `{bad}` (known: --release, --accel, --fp-save-always, --only=... for trace)");
+        return ExitCode::from(2);
+    }
     let release = args.iter().any(|a| a == "--release");
     ACCEL.store(args.iter().any(|a| a == "--accel"), std::sync::atomic::Ordering::Relaxed);
     FP_SAVE_ALWAYS.store(args.iter().any(|a| a == "--fp-save-always"), std::sync::atomic::Ordering::Relaxed);
