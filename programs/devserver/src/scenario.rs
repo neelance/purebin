@@ -43,7 +43,7 @@ pub struct Scenario {
     pub deps: &'static Output,
     /// The server's network namespace.
     pub net: &'static Net,
-    /// The dashboard, on port 7000 in `net`.
+    /// The dashboard, on port 7000 in `net` (`purebin_dashboard::PORT`).
     pub dashboard: &'static Dashboard,
 }
 
@@ -103,7 +103,7 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache
 
     // A dashboard: what each program read and why it restarted, when npm
     // published, and the app and the published node_modules, live.
-    let dashboard = purebin_dashboard::serve(net, 7000);
+    let dashboard = purebin_dashboard::serve(net);
     dashboard.rerun(npm_rule).rerun(server_rule);
     dashboard.output("node_modules", deps);
     dashboard.files("/app", app).files("/node_modules", deps.reader());

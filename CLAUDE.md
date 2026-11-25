@@ -129,10 +129,13 @@ declaring it is (`crates/purebin/linker.ld` gathers them).
   cache starts with the content-addressed part of `target/purebin-cache`
   (`blobs`, `trees`, `downloads`, hard-linked), and new content goes back:
   Node is downloaded once, not per test.
-- Forwarded ports (`host_port!`): records in `.purebin_host_ports`; xtask
-  adds a `virtio-net-device` on QEMU's user-mode network with
-  `restrict=on` (the guest reaches nothing) and `hostfwd` from
-  `127.0.0.1` only. A kernel with a forwarded port runs until stopped.
+- Forwarded ports (`host_port!`, `host_port_any!`): records in
+  `.purebin_host_ports`; xtask adds a `virtio-net-device` on QEMU's
+  user-mode network with `restrict=on` (the guest reaches nothing) and
+  `hostfwd` from `127.0.0.1` only: the same port for `host_port!` (xtask
+  fails if it's taken), any free one for `host_port_any!` (the
+  dashboard's: several kernels side by side), each printed. A kernel with
+  a forwarded port runs until stopped.
 - Exported files (`files.export`): the kernel announces their addresses on the
   second UART, then waits after the exit marker; xtask copies them out of
   guest RAM over a QMP socket (`pmemsave`) and quits QEMU.

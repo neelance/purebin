@@ -218,8 +218,9 @@ Reference paths are relative to the upstream repositories:
 - **Interrupts**: the network is serviced while no thread can run, and at
   most every millisecond after a syscall; a program computing without
   syscalls delays packets.
-- **Mapping ports**: `host_port!` forwards the same number; a different
-  host port (`8080 => 80`) when two kernels run side by side.
+- **Mapping ports**: `host_port!` forwards the same number (xtask fails
+  if it's taken), `host_port_any!` any free one (the dashboard); a fixed
+  different number (`8080 => 80`) if a program needs one.
 
 ## Not worth copying (decided)
 

@@ -154,7 +154,7 @@ fn qemu(kernel: &Path, cache_dir: &Path) -> Result<Command, String> {
         // from the host's loopback only (`purebin::host_port!`). A kernel
         // that declares outbound destinations (`purebin::outbound!`) can
         // reach the network; the kernel lets programs connect only there.
-        let forwards: String = ports.iter().map(|p| format!(",hostfwd=tcp:127.0.0.1:{p}-10.0.2.15:{p}")).collect();
+        let forwards: String = host_forwards(&ports)?.iter().map(|(host, p)| format!(",hostfwd=tcp:127.0.0.1:{host}-10.0.2.15:{p}")).collect();
         let restrict = if outbound.is_empty() { ",restrict=on" } else { "" };
         if !outbound.is_empty() {
             eprintln!("[xtask] the kernel may connect to: {}", outbound.join(", "));
@@ -202,19 +202,71 @@ fn uses_cache(kernel: &Path, cache_dir: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
-/// The ports a kernel forwards from the host (`purebin::host_port!`):
-/// records of a 2-byte port (and 6 bytes of padding) in its
+/// A port a kernel forwards from the host (`purebin_net::host_port!`,
+/// `host_port_any!`).
+struct HostPort {
+    /// The port in the kernel.
+    port: u16,
+    /// From any free port on the host (else the same number).
+    any: bool,
+    /// What it is (`dashboard`), for the line xtask prints.
+    name: String,
+}
+
+/// The ports a kernel forwards from the host: 32-byte records (the port,
+/// whether any host port will do, a NUL-padded name) in its
 /// `.purebin_host_ports` section, without duplicates.
-fn host_ports(kernel: &Path) -> Result<Vec<u16>, String> {
+fn host_ports(kernel: &Path) -> Result<Vec<HostPort>, String> {
     use object::{Object, ObjectSection};
     let elf = std::fs::read(kernel).map_err(|e| format!("{}: {e}", kernel.display()))?;
     let file = object::File::parse(&*elf).map_err(|e| format!("{}: {e}", kernel.display()))?;
     let Some(section) = file.section_by_name(".purebin_host_ports") else { return Ok(Vec::new()) };
     let records = section.data().map_err(|e| format!("{}: .purebin_host_ports: {e}", kernel.display()))?;
-    let mut ports: Vec<u16> = records.chunks_exact(8).map(|r| u16::from_le_bytes([r[0], r[1]])).collect();
-    ports.sort();
-    ports.dedup();
+    let mut ports: Vec<HostPort> = records
+        .chunks_exact(32)
+        .map(|r| {
+            let name = &r[4..];
+            let len = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+            HostPort { port: u16::from_le_bytes([r[0], r[1]]), any: r[2] == 1, name: String::from_utf8_lossy(&name[..len]).into_owned() }
+        })
+        .collect();
+    ports.sort_by_key(|p| p.port);
+    ports.dedup_by_key(|p| p.port);
     Ok(ports)
+}
+
+/// The host port for each forwarded port, printed: the same number for
+/// `host_port!` (an error if something on the host has it: another
+/// program, or another kernel), any free one for `host_port_any!`.
+fn host_forwards(ports: &[HostPort]) -> Result<Vec<(u16, u16)>, String> {
+    use std::net::TcpListener;
+    let mut out = Vec::new();
+    for p in ports {
+        let host = if p.any {
+            // A free port now; QEMU binds it a moment later.
+            let l = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| format!("no free port on the host for {}: {e}", p.name))?;
+            l.local_addr().map_err(|e| e.to_string())?.port()
+        } else {
+            match TcpListener::bind(("127.0.0.1", p.port)) {
+                Ok(_) => p.port,
+                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                    return Err(format!(
+                        "port {} on the host is taken (the kernel forwards it with host_port!({})): \
+                         another program or kernel has it (`lsof -nP -iTCP:{} -sTCP:LISTEN`)",
+                        p.port, p.port, p.port
+                    ));
+                }
+                Err(e) => return Err(format!("port {} on the host: {e}", p.port)),
+            }
+        };
+        out.push((host, p.port));
+    }
+    // Printed once every port is settled (nothing on a failure).
+    for (p, (host, _)) in ports.iter().zip(&out) {
+        let what = if p.name.is_empty() { format!("port {}", p.port) } else { format!("{} (port {})", p.name, p.port) };
+        eprintln!("[xtask] {what} → http://127.0.0.1:{host}/");
+    }
+    Ok(out)
 }
 
 /// True if the kernel image has section `name` (a declaration record).

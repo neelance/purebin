@@ -521,3 +521,10 @@ fn setup(k: &mut Kernel) {
   (the loader, memory, threads, clocks, identity, libuv's loop, stdio;
   nothing reaching outside the kernel). npm's 8 and an install's 7 more
   stay in the harnesses, as do sockets.
+- Kernels side by side: xtask fails with a clear message when a port a
+  kernel forwards (`host_port!`) is taken on the Mac (QEMU's error was
+  easy to miss), and `host_port_any!(port, name)` forwards from any free
+  port, printed with its name. The dashboard uses it
+  (`dash.forward_from_host()`, port 7000 in the kernel), so two kernels
+  with a dashboard run at once. (`host_port` records grew to 32 bytes:
+  the port, "any", a name.)

@@ -301,9 +301,13 @@ wc.syscall(nr::READ, wc_fds.read());
 - From the host: `net.forward_from_host(purebin_net::host_port!(8080))` makes
   `127.0.0.1:8080` on the Mac reach port 8080 in that `Net`; the program
   listening there accepts host connections like any other (peer
-  10.0.2.2). xtask adds the network device; the guest can't connect out
-  to anything. A kernel with a forwarded port keeps running until QEMU
-  is stopped (see `programs/devserver-host`).
+  10.0.2.2). xtask adds the network device and fails if the port is
+  taken on the Mac (another program, or another kernel); the guest can't
+  connect out to anything. `purebin_net::host_port_any!(3000, "app")`
+  instead forwards from any free port, which xtask prints: for what a
+  person opens, so several kernels can run side by side. A kernel with a
+  forwarded port keeps running until QEMU is stopped (see
+  `programs/devserver-host`).
 - `p.named("npm")` names a program in reports (default: argv[0]'s file
   name, so two Node programs would both be `[node]`).
 
@@ -463,11 +467,11 @@ sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(d
   (keyed by the hash: rebuilds keep it); what's missing is fetched in one
   parallel run. A cache hit downloads nothing.
 - A dashboard shows the rules and outputs live:
-  `let dash = purebin_dashboard::serve(net, 7000);` then
+  `let dash = purebin_dashboard::serve(net);` (port 7000 in `net`) then
   `dash.rerun(rule)`, `dash.output("node_modules", deps)` and
   `dash.files("/node_modules", deps.reader())` (browsable, read-only);
-  forward the port to open it on the Mac
-  (`net.forward_from_host(purebin_net::host_port!(7000))`). The page asks for
+  `dash.forward_from_host()` to open it on the Mac, on a free port xtask
+  prints (`[xtask] dashboard (port 7000) → http://127.0.0.1:61409/`). The page asks for
   `/api/state` and `/api/files?path=...` once a second; it answers while
   the CPU is idle. See `programs/devserver-host`.
 - A harness can act when the kernel is idle itself: implement

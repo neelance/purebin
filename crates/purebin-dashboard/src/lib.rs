@@ -3,11 +3,11 @@
 //! published), and a live, read-only view of chosen file systems.
 //!
 //! ```ignore
-//! let dash = purebin_dashboard::serve(net, 7000);      // port 7000 in `net`
+//! let dash = purebin_dashboard::serve(net);             // port 7000 in `net`
 //! dash.rerun(npm_rule).rerun(server_rule);
 //! dash.output("node_modules", deps);
 //! dash.files("/node_modules", deps.reader());      // browsable, read-only
-//! net.forward_from_host(purebin_net::host_port!(7000)); // http://127.0.0.1:7000/ on the host
+//! dash.forward_from_host();                             // a free port on the host, printed by xtask
 //! ```
 //!
 //! Only what the harness hands it is shown. The page (one HTML file with
@@ -49,6 +49,7 @@ struct Connection {
 
 /// The dashboard (see the [module docs](self)).
 pub struct Dashboard {
+    net: &'static Net,
     listener: KernelListener,
     connections: RefCell<Vec<Connection>>,
     rules: RefCell<Vec<&'static dyn Rule>>,
@@ -56,11 +57,15 @@ pub struct Dashboard {
     files: RefCell<Vec<(&'static str, &'static dyn FileSystem)>>,
 }
 
-/// Serves the dashboard on `port` in `net`. Forward the port from the
-/// host to open it in a browser.
-pub fn serve(net: &'static Net, port: u16) -> &'static Dashboard {
-    let listener = net.listen_in_kernel(port).unwrap_or_else(|_| panic!("dashboard: port {port} is in use"));
+/// The dashboard's port in its network namespace.
+pub const PORT: u16 = 7000;
+
+/// Serves the dashboard on [`PORT`] in `net`. To open it in a browser:
+/// [`forward_from_host`](Dashboard::forward_from_host).
+pub fn serve(net: &'static Net) -> &'static Dashboard {
+    let listener = net.listen_in_kernel(PORT).unwrap_or_else(|_| panic!("dashboard: port {PORT} is in use"));
     let dash: &'static Dashboard = Box::leak(Box::new(Dashboard {
+        net,
         listener,
         connections: RefCell::default(),
         rules: RefCell::default(),
@@ -72,6 +77,16 @@ pub fn serve(net: &'static Net, port: u16) -> &'static Dashboard {
 }
 
 impl Dashboard {
+    /// Makes it reachable from the host, on any free port there (xtask
+    /// prints which: `[xtask] dashboard → http://127.0.0.1:54213/`), so
+    /// several kernels with a dashboard can run side by side.
+    pub fn forward_from_host(&self) -> &Self {
+        // The same number as PORT (the record needs a literal).
+        const _: () = assert!(PORT == 7000);
+        self.net.forward_from_host(purebin_net::host_port_any!(7000, "dashboard"));
+        self
+    }
+
     /// Shows rule `rule` (a [`Rerun`] or a cached action): its program,
     /// restarts, last trigger, reads.
     pub fn rerun(&self, rule: &'static dyn Rule) -> &Self {

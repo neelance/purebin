@@ -128,26 +128,48 @@ impl Addr {
 
 mod host;
 
-/// A port forwarded from the host, declared by [`host_port!`](purebin::host_port):
-/// the record xtask finds in the kernel image.
+/// A port forwarded from the host, declared by [`host_port!`] or
+/// [`host_port_any!`]: the record xtask finds in the kernel image
+/// (32 bytes: the port, whether any free host port will do, a name).
 #[repr(C)]
 pub struct HostPort {
     port: u16,
-    _pad: [u8; 6],
+    /// 1: xtask forwards it from any free port on the host (and prints
+    /// which); 0: from the same port, failing if it's taken.
+    any: u8,
+    _pad: u8,
+    /// What it is, for xtask's line (`dashboard`), NUL-padded.
+    name: [u8; 28],
 }
 
 impl HostPort {
     /// The record for `port` (the same number on the host's loopback and here).
     pub const fn new(port: u16) -> HostPort {
         assert!(port != 0, "host_port!: port 0");
-        HostPort { port, _pad: [0; 6] }
+        HostPort { port, any: 0, _pad: 0, name: [0; 28] }
+    }
+
+    /// The record for `port` here, forwarded from any free port on the
+    /// host; `name` says what it is.
+    pub const fn any(port: u16, name: &str) -> HostPort {
+        assert!(port != 0, "host_port_any!: port 0");
+        let n = name.as_bytes();
+        assert!(!n.is_empty() && n.len() <= 28, "host_port_any!: name must be 1 to 28 bytes");
+        let mut rec = HostPort { port, any: 1, _pad: 0, name: [0; 28] };
+        let mut i = 0;
+        while i < n.len() {
+            rec.name[i] = n[i];
+            i += 1;
+        }
+        rec
     }
 }
 
 /// Declares a port forwarded from the host for
 /// [`Net::forward_from_host`](crate::Net::forward_from_host):
 /// `host_port!(8080)` makes `127.0.0.1:8080` on the host reach port 8080
-/// in the kernel. xtask adds the network device for it.
+/// in the kernel. xtask adds the network device for it, and fails if the
+/// host's port is taken (another program, or another kernel).
 #[macro_export]
 macro_rules! host_port {
     ($port:literal) => {{
@@ -155,6 +177,20 @@ macro_rules! host_port {
         // exactly when this code is (linker.ld gathers the sections).
         #[unsafe(link_section = concat!(".purebin_host_ports.", module_path!(), ".", line!(), ".", column!()))]
         static RECORD: $crate::HostPort = $crate::HostPort::new($port);
+        ::core::hint::black_box(&RECORD)
+    }};
+}
+
+/// Like [`host_port!`], but from any free port on the host, which xtask
+/// picks and prints with `name`: `host_port_any!(7000, "dashboard")`.
+/// For what a person opens (several kernels can run side by side), not
+/// for what another program connects to.
+#[macro_export]
+macro_rules! host_port_any {
+    ($port:literal, $name:literal) => {{
+        // A section of its own and no #[used] (see host_port!).
+        #[unsafe(link_section = concat!(".purebin_host_ports.", module_path!(), ".", line!(), ".", column!()))]
+        static RECORD: $crate::HostPort = $crate::HostPort::any($port, $name);
         ::core::hint::black_box(&RECORD)
     }};
 }
