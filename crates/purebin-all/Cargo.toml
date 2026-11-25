@@ -11,6 +11,6 @@ purebin-net = { path = "../purebin-net" }
 purebin-host = { path = "../purebin-host" }
 purebin-dashboard = { path = "../purebin-dashboard" }
 purebin-fetch = { path = "../purebin-fetch" }
-purebin-npm = { path = "../purebin-npm" }
+purebin-node = { path = "../purebin-node" }
 purebin-git = { path = "../purebin-git" }
 purebin-map = { path = "../purebin-map" }

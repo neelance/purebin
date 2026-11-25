@@ -100,10 +100,11 @@ impl HostCache {
 #[macro_export]
 macro_rules! host_cache {
     () => {{
-        #[used]
-        #[unsafe(link_section = ".purebin_host_cache")]
+        // A section of its own and no #[used]: the record is linked
+        // exactly when this code is (linker.ld gathers the sections).
+        #[unsafe(link_section = concat!(".purebin_host_cache.", module_path!(), ".", line!(), ".", column!()))]
         static RECORD: $crate::cache::HostCache = $crate::cache::HostCache::new(file!());
-        &RECORD
+        ::core::hint::black_box(&RECORD)
     }};
 }
 

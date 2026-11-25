@@ -148,7 +148,7 @@ dependencies = [
  "purebin-fetch",
  "purebin-host",
  "purebin-net",
- "purebin-npm",
+ "purebin-node",
  "purebin-posix",
 ]
 
@@ -161,7 +161,7 @@ dependencies = [
  "purebin-fetch",
  "purebin-host",
  "purebin-net",
- "purebin-npm",
+ "purebin-node",
  "purebin-posix",
 ]
 
@@ -415,7 +415,7 @@ dependencies = [
  "purebin-fetch",
  "purebin-host",
  "purebin-net",
- "purebin-npm",
+ "purebin-node",
  "purebin-posix",
 ]
 
@@ -427,7 +427,7 @@ dependencies = [
  "purebin-fetch",
  "purebin-host",
  "purebin-net",
- "purebin-npm",
+ "purebin-node",
  "purebin-posix",
 ]
 
@@ -439,7 +439,7 @@ dependencies = [
  "purebin-fetch",
  "purebin-host",
  "purebin-net",
- "purebin-npm",
+ "purebin-node",
  "purebin-posix",
 ]
 
@@ -488,7 +488,7 @@ dependencies = [
  "purebin-host",
  "purebin-map",
  "purebin-net",
- "purebin-npm",
+ "purebin-node",
  "purebin-posix",
 ]
 
@@ -554,12 +554,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "purebin-npm"
+name = "purebin-node"
 version = "0.1.0"
 dependencies = [
  "purebin",
  "purebin-fetch",
  "purebin-host",
+ "purebin-net",
  "purebin-posix",
  "serde",
  "serde_json",

@@ -1,6 +1,6 @@
 //! Kernel for `node`: the official Node.js build (dynamically linked, glibc)
 //! running `node --single-threaded -e ...` (with V8's JIT). Node is
-//! downloaded from nodejs.org the first time (`dist.rs`). See NOTES.md.
+//! from the Nix binary cache the first time (`purebin_node`). See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -9,13 +9,12 @@
 use purebin::{Ctx, Errno, Kernel, SysResult, nr};
 use purebin_posix as sys;
 
-mod dist;
 
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     let downloads = purebin_fetch::download::Downloads::new(k, purebin_host::cache::open(purebin_host::host_cache!()), purebin_net::Net::new(), purebin_posix::host_entropy!());
-    let node = dist::Node::download(downloads);
+    let node = purebin_node::Node::v26(downloads);
     let p = node.program(
         k,
         // --single-threaded: V8 compiles and collects garbage on the main
@@ -28,11 +27,9 @@ fn setup(k: &mut Kernel) {
     // Files: the Nix store (Node, glibc's loader and its libraries, by
     // full path; mapped in place) under an empty root.
     let root = sys::fs::Ram::new();
-    // Node asks for its own path (process.execPath) through /proc/self/exe.
-    root.symlink("/proc/self/exe", dist::EXE);
     let fds = sys::fd::Fds::new();
     let files = sys::fs::Files::new(fds, root);
-    files.mount("/nix/store", node.store()); // Node, its loader and libraries
+    node.mount(root, files); // the store (Node, its loader and libraries), /proc/self/exe
     let poll = sys::poll::Poll::new(fds);
     let pipes = sys::pipe::Pipes::new(fds);
 

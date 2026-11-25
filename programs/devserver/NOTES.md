@@ -11,7 +11,7 @@ setup is in `src/scenario.rs`, shared with `programs/devserver-host`
   into RAM, so the harness can edit it.
 - npm (`npm ci --offline`, Node v26.13.1, npm 11.20.0) installs from a
   cache the kernel makes from the app's `package-lock.json`
-  (`purebin_npm`: packages from the host cache, or fetched from
+  (`purebin_node::npm`: packages from the host cache, or fetched from
   registry.npmjs.org and checked against their integrity). When the
   lockfile changes (adding semver), npm waits until the new packages are
   there. It writes `/app/node_modules` into an

@@ -3,7 +3,7 @@
 Kernel for `npm --version`: npm 11.20.0 (nixpkgs' `nodejs-slim_26`
 npm output) running on Node.js 26.13.1 from nixpkgs (see
 `programs/node`). Node, npm's ~2,000 files and their libraries come from
-the Nix binary cache (`programs/node/src/dist.rs`, the first time, then
+the Nix binary cache (`purebin_node`, the first time, then
 from the cache); the store is mounted at `/nix/store`, npm read-only at
 `/usr/lib/node_modules/npm`; the root is a writable `Ram` (Node writes
 its compile cache to `/tmp`).

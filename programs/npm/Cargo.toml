@@ -7,6 +7,6 @@ edition = "2024"
 purebin = { path = "../../crates/purebin" }
 purebin-fetch = { path = "../../crates/purebin-fetch" }
 purebin-host = { path = "../../crates/purebin-host" }
-purebin-npm = { path = "../../crates/purebin-npm" }
+purebin-node = { path = "../../crates/purebin-node" }
 purebin-net = { path = "../../crates/purebin-net" }
 purebin-posix = { path = "../../crates/purebin-posix" }

@@ -99,10 +99,11 @@ impl HostDir {
 #[macro_export]
 macro_rules! host_dir {
     ($path:literal) => {{
-        #[used]
-        #[unsafe(link_section = ".purebin_host_dirs")]
+        // A section of its own and no #[used]: the record is linked
+        // exactly when this code is (linker.ld gathers the sections).
+        #[unsafe(link_section = concat!(".purebin_host_dirs.", module_path!(), ".", line!(), ".", column!()))]
         static RECORD: $crate::HostDir = $crate::HostDir::new(file!(), $path);
-        &RECORD
+        ::core::hint::black_box(&RECORD)
     }};
 }
 

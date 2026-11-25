@@ -4,7 +4,7 @@
 //!
 //! Two programs, each with its own files and syscall table:
 //! - `npm ci --offline` installs the app's dependencies from an npm cache
-//!   the kernel makes from the app's lockfile (`purebin_npm`) into
+//!   the kernel makes from the app's lockfile (`purebin_node::npm`) into
 //!   `/app/node_modules`: the writer of an [`Output`], so
 //!   the tree is published only when npm exits successfully. It's a
 //!   cached action: it runs (again) whenever what it read of `/app`
@@ -38,7 +38,7 @@ pub struct Scenario {
     pub server: &'static Program,
     pub npm_rule: &'static Cached,
     /// npm's cache, made from the app's lockfile.
-    pub packages: &'static purebin_npm::NpmCache,
+    pub packages: &'static purebin_node::npm::NpmCache,
     pub server_rule: &'static Rerun,
     pub deps: &'static Output,
     /// The server's network namespace.
@@ -48,7 +48,7 @@ pub struct Scenario {
 }
 
 /// Sets up npm and the server on the app directory `app`, in network `net`.
-pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache, node: &crate::dist::Node, net: &'static Net) -> Scenario {
+pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache, node: &purebin_node::Node, net: &'static Net) -> Scenario {
     // npm's cache: the packages the app's package-lock.json pins (fetched
     // from registry.npmjs.org if the cache doesn't have them; again when
     // the lockfile changes, before npm runs).
@@ -73,7 +73,7 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache
         ],
     );
     npm.named("npm").env(ENV).start_after(packages);
-    let npm_env = NodeEnv::new(node.store());
+    let npm_env = NodeEnv::new(node);
     npm_env.register(npm);
     purebin::syscalls!(npm, {
         SOCKET => sys::no_sockets, // npm: no network
@@ -90,7 +90,7 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache
 
     let server = node.program(k, &["node", "--single-threaded", "/app/server.js"]);
     server.named("server").env(ENV);
-    let server_env = NodeEnv::new(node.store());
+    let server_env = NodeEnv::new(node);
     server_env.register(server);
     // The server: sockets in the scenario's network namespace.
     purebin_net::Sockets::new(net, server_env.fds).register(server);
@@ -124,14 +124,13 @@ struct NodeEnv {
 }
 
 impl NodeEnv {
-    fn new(store: &'static dyn sys::fs::FileSystem) -> NodeEnv {
+    fn new(node: &purebin_node::Node) -> NodeEnv {
         let root = sys::fs::Ram::new();
-        root.symlink("/proc/self/exe", crate::dist::EXE);
         root.dir("/root");
         root.dir("/tmp");
         let fds = sys::fd::Fds::new();
         let files = sys::fs::Files::new(fds, root);
-        files.mount("/nix/store", store); // Node, its loader and libraries
+        node.mount(root, files); // the store (Node, its loader and libraries), /proc/self/exe
         NodeEnv { files, fds, poll: sys::poll::Poll::new(fds), pipes: sys::pipe::Pipes::new(fds) }
     }
 

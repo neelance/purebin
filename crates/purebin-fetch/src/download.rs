@@ -5,7 +5,7 @@
 //! let downloads = purebin_fetch::download::Downloads::new(k, cache, net, purebin_posix::host_entropy!());
 //! downloads.allow(purebin_net::outbound!("nodejs.org", 443));          // where curl may connect
 //! let node = downloads.archive(NODE_URL, NODE_SHA256);               // a .tar.gz, unpacked
-//! let packages = purebin_npm::NpmCache::new(downloads, app, "package-lock.json");
+//! let packages = purebin_node::npm::NpmCache::new(downloads, app, "package-lock.json");
 //! ```
 //!
 //! The unit is a pinned file, [`Downloads::file`]`(url, hash)`
@@ -13,7 +13,7 @@
 //! the layer checks itself, e.g. by a signature): the layers built on it ask for
 //! files and use them once they're [`done`](Fetch::done):
 //! [`archive`](Downloads::archive) (binaries and trees from a `.tar.gz`),
-//! [`purebin_npm`](purebin_npm) (a package per lockfile entry).
+//! `purebin_node::npm` (a package per lockfile entry).
 //!
 //! A file is looked up in the cache ([`purebin_host::cache`](purebin_host::cache))
 //! when it's asked for: a SHA-256 file is the blob of that name; another
@@ -204,9 +204,11 @@ impl Downloads {
     pub fn new(k: &mut Kernel, cache: &'static Cache, net: &'static Net, entropy: &'static HostEntropy) -> &'static Downloads {
         // The fetcher's store paths: xtask puts their closures into the
         // cache before boot (it can't fetch itself).
-        #[used]
-        #[unsafe(link_section = ".purebin_nix_prefetch")]
+        // A section of their own and no #[used]: the records are linked
+        // exactly when this code is (linker.ld gathers the sections).
+        #[unsafe(link_section = concat!(".purebin_nix_prefetch.", module_path!(), ".", line!(), ".", column!()))]
         static CURL_PATHS: [crate::nix::NixPrefetch; 2] = [crate::nix::NixPrefetch::new(CURL), crate::nix::NixPrefetch::new(CACERT)];
+        ::core::hint::black_box(&CURL_PATHS);
         let root = Ram::new();
         root.dir("/out").dir("/etc").dir("/in");
         root.file("/etc/passwd", b"root:x:0:0:root:/root:/bin/sh\n");

@@ -151,10 +151,11 @@ impl HostPort {
 #[macro_export]
 macro_rules! host_port {
     ($port:literal) => {{
-        #[used]
-        #[unsafe(link_section = ".purebin_host_ports")]
+        // A section of its own and no #[used]: the record is linked
+        // exactly when this code is (linker.ld gathers the sections).
+        #[unsafe(link_section = concat!(".purebin_host_ports.", module_path!(), ".", line!(), ".", column!()))]
         static RECORD: $crate::HostPort = $crate::HostPort::new($port);
-        &RECORD
+        ::core::hint::black_box(&RECORD)
     }};
 }
 
@@ -193,10 +194,11 @@ impl HostOutbound {
 #[macro_export]
 macro_rules! outbound {
     ($host:literal, $port:literal) => {{
-        #[used]
-        #[unsafe(link_section = ".purebin_outbound")]
+        // A section of its own and no #[used]: the record is linked
+        // exactly when this code is (linker.ld gathers the sections).
+        #[unsafe(link_section = concat!(".purebin_outbound.", module_path!(), ".", line!(), ".", column!()))]
         static RECORD: $crate::HostOutbound = $crate::HostOutbound::new($host, $port);
-        &RECORD
+        ::core::hint::black_box(&RECORD)
     }};
 }
 

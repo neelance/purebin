@@ -13,7 +13,7 @@ pub use purebin_git as git;
 pub use purebin_host as host;
 pub use purebin_map as map;
 pub use purebin_net as net;
-pub use purebin_npm as npm;
+pub use purebin_node as node;
 pub use purebin_posix as posix;
 
 use purebin::{Handler, nr};

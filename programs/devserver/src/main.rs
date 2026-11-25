@@ -8,8 +8,6 @@
 #![no_main]
 
 mod scenario;
-#[path = "../../node/src/dist.rs"]
-mod dist;
 
 use core::cell::Cell;
 
@@ -29,7 +27,7 @@ fn setup(k: &mut Kernel) {
     // Node and npm from nodejs.org (the first time; then from the cache).
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
     let net = purebin_net::Net::new();
-    let node = dist::Node::download(purebin_fetch::download::Downloads::new(k, cache, net, purebin_posix::host_entropy!()));
+    let node = purebin_node::Node::v26(purebin_fetch::download::Downloads::new(k, cache, net, purebin_posix::host_entropy!()));
     let s = scenario::setup(k, app, cache, &node, net);
 
     // Clients in the server's network: GET / once per run (the editor runs

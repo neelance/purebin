@@ -149,7 +149,8 @@ network code):
 | `purebin-host` | host directories over 9P (`host_dir!`), the action cache (`cache`) |
 | `purebin-dashboard` | the web page served by the kernel |
 | `purebin-fetch` | `download` (files and archives pinned by hash), `nix` (store paths) |
-| `purebin-npm`, `purebin-git`, `purebin-map` | npm's cache from a lockfile; a repository's tree; a tool per item |
+| `purebin-node` | Node and npm from the Nix store (`Node::v26`), npm's cache from a lockfile (`npm`) |
+| `purebin-git`, `purebin-map` | a repository's tree; a tool per item |
 
 Harnesses write `use purebin_posix as sys;` and then `sys::fd::Fds`,
 `sys::process::exit` (as below); the other crates by name
@@ -446,7 +447,7 @@ sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(d
   written twice is a conflict: nothing is published); programs can
   `start_after(step)`. Dependent steps are chained Maps.
   `programs/codegen` shows it.
-- Downloads, pinned by hash (`programs/node/src/dist.rs` gets npm's
+- Downloads, pinned by hash (`purebin_node` gets npm's
   packages this way; Node itself comes from the Nix store, below): `let downloads = purebin_fetch::download::Downloads::new(k, cache, net, purebin_posix::host_entropy!())`
   makes the fetcher (curl from the Nix store, put into the cache by xtask
   before boot, with its own syscall table: its files, the host clock for
@@ -455,7 +456,7 @@ sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(d
   host. Then `downloads.archive(URL, SHA256)` for a `.tar.gz`:
   `k.program_later(argv)` + `archive.binary_for(p, "dir/bin/node")` for a
   binary that arrives later, `archive.tree("dir/lib/...")` for a directory
-  to mount; `purebin_npm::NpmCache::new(downloads, fs, "package-lock.json")`
+  to mount; `purebin_node::npm::NpmCache::new(downloads, fs, "package-lock.json")`
   for npm's cache; `downloads.file(url, Hash::Sha256(..))` for a single
   file (a layer of your own: wait until `fetch.done()`, then
   `fetch.take()`). The kernel checks every file's hash and caches it
@@ -629,7 +630,7 @@ If a handler would be useful to other programs, add it to the library:
   (With plain `include_bytes!`, everything is copied, which also works.)
 - A binary too big to commit (Node: 150 MB) is downloaded by the kernel
   instead: `purebin_fetch::download` with a pinned SHA-256, fetched by a restricted
-  program, cached (see `programs/node/src/dist.rs`). Tests share the
+  program, cached (Node itself now comes from the Nix store: `purebin_node`). Tests share the
   download: `xtask test` fills each test's fresh cache with the
   content-addressed part of `target/purebin-cache`. Such a test needs the
   internet on its first run only.

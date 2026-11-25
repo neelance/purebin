@@ -58,10 +58,11 @@ impl KernelArg {
 #[macro_export]
 macro_rules! kernel_arg {
     ($name:literal) => {{
-        #[used]
-        #[unsafe(link_section = ".purebin_kernel_args")]
+        // A section of its own and no #[used]: the record is linked
+        // exactly when this code is (linker.ld gathers the sections).
+        #[unsafe(link_section = concat!(".purebin_kernel_args.", module_path!(), ".", line!(), ".", column!()))]
         static RECORD: $crate::kernel_args::KernelArg = $crate::kernel_args::KernelArg::new($name);
-        RECORD.get()
+        ::core::hint::black_box(&RECORD).get()
     }};
 }
 

@@ -6,8 +6,7 @@
 //!
 //! ```ignore
 //! let downloads = purebin_fetch::download::Downloads::new(k, cache, net, purebin_posix::host_entropy!());
-//! downloads.allow(purebin_net::outbound!("registry.npmjs.org", 443));
-//! let packages = purebin_npm::NpmCache::new(downloads, app, "package-lock.json");
+//! //! let packages = node.npm_packages(app, "package-lock.json"); // or NpmCache::new(downloads, ...)
 //! files.mount("/cache", packages.files());   // npm ... --cache /cache --offline
 //! npm.start_after(packages);
 //! ```
@@ -34,9 +33,6 @@
 //! `sha512-` integrity (git, `file:` and links are skipped: npm handles
 //! links itself).
 
-#![no_std]
-
-extern crate alloc;
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;

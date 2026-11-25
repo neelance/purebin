@@ -48,10 +48,11 @@ impl HostEntropy {
 #[macro_export]
 macro_rules! host_entropy {
     () => {{
-        #[used]
-        #[unsafe(link_section = ".purebin_host_entropy")]
+        // A section of its own and no #[used]: the record is linked
+        // exactly when this code is (linker.ld gathers the sections).
+        #[unsafe(link_section = concat!(".purebin_host_entropy.", module_path!(), ".", line!(), ".", column!()))]
         static RECORD: $crate::random::HostEntropy = $crate::random::HostEntropy::new();
-        &RECORD
+        ::core::hint::black_box(&RECORD)
     }};
 }
 

@@ -8,15 +8,13 @@
 use purebin::{Ctx, Errno, Kernel, SysResult, nr};
 use purebin_posix as sys;
 
-#[path = "../../node/src/dist.rs"]
-mod dist;
 
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     // Node and npm from nodejs.org (the first time; then from the cache).
     let downloads = purebin_fetch::download::Downloads::new(k, purebin_host::cache::open(purebin_host::host_cache!()), purebin_net::Net::new(), purebin_posix::host_entropy!());
-    let node = dist::Node::download(downloads);
+    let node = purebin_node::Node::v26(downloads);
     let p = node.program(
         k,
         &["node", "--single-threaded", "/usr/lib/node_modules/npm/bin/npm-cli.js", "--version"],
@@ -27,11 +25,10 @@ fn setup(k: &mut Kernel) {
     // (embedded page-aligned, so still mapped in place), a home directory,
     // and npm's ~2,000 files from Node's archive.
     let root = sys::fs::Ram::new();
-    root.symlink("/proc/self/exe", dist::EXE);
     root.dir("/root");
     let fds = sys::fd::Fds::new();
     let files = sys::fs::Files::new(fds, root);
-    files.mount("/nix/store", node.store()); // Node, its loader and libraries
+    node.mount(root, files); // the store (Node, its loader and libraries), /proc/self/exe
     files.mount("/usr/lib/node_modules/npm", node.npm());
     let poll = sys::poll::Poll::new(fds);
     let pipes = sys::pipe::Pipes::new(fds);

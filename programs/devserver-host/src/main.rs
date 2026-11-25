@@ -21,8 +21,6 @@
 
 #[path = "../../devserver/src/scenario.rs"]
 mod scenario;
-#[path = "../../node/src/dist.rs"]
-mod dist;
 
 use purebin::Kernel;
 
@@ -34,7 +32,7 @@ fn setup(k: &mut Kernel) {
 
     // Node from nodejs.org: the fetcher may connect to nodejs.org:443 and
     // write to its own /out; the kernel checks the archive's SHA-256.
-    let node = dist::Node::download(purebin_fetch::download::Downloads::new(k, cache, net, purebin_posix::host_entropy!()));
+    let node = purebin_node::Node::v26(purebin_fetch::download::Downloads::new(k, cache, net, purebin_posix::host_entropy!()));
 
     let app = purebin_host::Host::new(purebin_host::host_dir!("../../devserver/app"));
     let s = scenario::setup(k, app, cache, &node, net);

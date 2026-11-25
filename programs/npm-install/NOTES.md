@@ -8,8 +8,8 @@ resulting `node_modules` tree is compared with Linux's, file by file.
   `is-odd@3.0.1` (which depends on `is-number@6.0.0`) and `semver@7.6.3`
   (which has a `bin`, so npm makes `node_modules/.bin/semver` a symbolic
   link).
-- The cache: made by the kernel from the lockfile (`purebin_npm`, through
-  `node.npm_packages` in `dist.rs`): each package `package-lock.json` pins comes from
+- The cache: made by the kernel from the lockfile (`purebin_node::npm`, through
+  `node.npm_packages`): each package `package-lock.json` pins comes from
   the host cache, or is downloaded from registry.npmjs.org by a
   restricted fetcher (curl from the Nix store) and checked against its
   `integrity` (SHA-512). The kernel lays them out as npm's `_cacache`
@@ -50,4 +50,4 @@ All of `programs/npm`'s, plus:
 - `files/package*.json`: from the Podman VM (an online install with our
   same Node and npm).
 - The packages: registry.npmjs.org, pinned by the lockfile.
-- Node and npm: downloaded by the kernel (`programs/node/src/dist.rs`).
+- Node and npm: downloaded by the kernel (`purebin_node`).

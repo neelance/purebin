@@ -496,3 +496,14 @@ fn setup(k: &mut Kernel) {
   it to check every path. What one crate needs from another but
   harnesses shouldn't use is `#[doc(hidden)] pub`; `Program` got
   `index()`, `cwd()` and `set_cwd()` instead of exposing its state.
+- `purebin-node`: what the five Node kernels shared by including
+  `programs/node/src/dist.rs` (`#[path]`) is a crate, with `purebin-npm`
+  as its `npm` module (npm's cache only matters to npm, which runs only on
+  Node). One version (`V26`); a `Version` is two store paths, added when a
+  program needs another. `node.mount(root, files)`: the store and
+  `/proc/self/exe`. On the way: the `node` kernel declared
+  registry.npmjs.org though it never fetches packages. `#[used]` kept a
+  record even when the code declaring it was dropped, and records of one
+  kind shared one input section per object file; now each record has a
+  section of its own (`concat!` with `module_path!`/`line!`/`column!`),
+  no `#[used]`, and the linker script gathers them.

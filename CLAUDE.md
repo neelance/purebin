@@ -53,8 +53,10 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
     `nix` (store paths and their closures from cache.nixos.org: narinfo
     signatures checked, `.nar.zst` pinned by the narinfo's hash, unpacked
     into a store tree, ELF files page-aligned).
-  - `purebin-npm` (npm's cache made from a lockfile: a download per
-    package, checked by integrity), `purebin-git` (a repository's tree at
+  - `purebin-node` (Node and its npm from the Nix store, pinned per
+    version (`Node::v26`); `node.mount(root, files)` gives a program the
+    store and `/proc/self/exe`; `npm`: npm's cache made from a lockfile,
+    a download per package, checked by integrity), `purebin-git` (a repository's tree at
     a commit, branch or tag: resolved and shallow-cloned by git from the
     Nix store, run as processes with only its HTTPS helper on the
     network; cached by commit), `purebin-map` (a tool run per item of an
@@ -91,6 +93,11 @@ Program crates build only for `aarch64-unknown-none-softfloat`; plain `cargo bui
 root builds just `xtask`.
 
 ## Channels
+
+Records xtask reads (`.purebin_*` sections) are declared by macros
+(`host_dir!`, `outbound!`, ...): each record gets an input section of its
+own and no `#[used]`, so it's in the kernel exactly when the code
+declaring it is (`crates/purebin/linker.ld` gathers them).
 
 - Program fd 1 and `println!` → UART → QEMU stdout (what tests compare).
 - Program fd 2 and `klog!` → second UART → QEMU stderr (`crates/purebin/src/console.rs`).
