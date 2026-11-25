@@ -36,8 +36,12 @@
 //! The fetcher's permissions are its syscall table (here) and the hosts
 //! the harness allows ([`Downloads::allow`]); it gets the host's clock
 //! (certificate dates) and real randomness (TLS keys). Its binary is
-//! `tools/curl/curl` (static, fetched by `tools/curl/fetch.sh`): linked
-//! only into kernels that download.
+//! nixpkgs' curl ([`CURL`], with the CA bundle [`CACERT`]) from the
+//! downloads' own Nix store ([`Downloads::nix`]). It can't fetch itself:
+//! its closure is read from the cache only, and xtask puts it there before
+//! boot (a `.purebin_nix_prefetch` record names it; the kernel checks
+//! every signature and hash). Without it, the downloads fail with a
+//! message (run the kernel with xtask).
 
 mod archive;
 
@@ -163,6 +167,7 @@ pub struct Downloads {
     net: &'static Net,
     /// The fetcher's files.
     root: &'static Ram,
+    files: &'static crate::sys::fs::Files,
     fetcher: &'static Program,
     sockets: &'static Sockets,
     /// Files missing from the cache, and those of the run going on.
@@ -171,7 +176,16 @@ pub struct Downloads {
     /// How many were missing when last asked: a run starts once that
     /// stays the same for a round (every layer has asked).
     seen: Cell<usize>,
+    /// Its store: the fetcher and the store paths harnesses ask for.
+    nix: Cell<Option<&'static crate::sys::nix::Nix>>,
+    /// The fetcher's closure (curl from the store).
+    curl: Cell<Option<&'static crate::sys::nix::Closure>>,
 }
+
+/// The fetcher: nixpkgs' curl 8.23.0 for aarch64-linux (Hydra build
+/// 352361178), and the CA bundle it uses (nixpkgs' cacert 3.131.1).
+pub const CURL: &str = "/nix/store/ff0l1whvka07jcyc7sdgjlcp9q0nza10-curl-8.23.0-bin";
+pub const CACERT: &str = "/nix/store/j21c6l74ch4fdzpl25lsywm0wy95s9gr-nss-cacert-3.131.1";
 
 /// Holds the fetcher until a run starts it.
 struct Held;
@@ -186,14 +200,20 @@ impl Downloads {
     /// `purebin::host_entropy!()`, written in the harness, so only kernels
     /// that download get the device). Lives for the rest of the run.
     pub fn new(k: &mut Kernel, cache: &'static Cache, net: &'static Net, entropy: &'static HostEntropy) -> &'static Downloads {
+        // The fetcher's store paths: xtask puts their closures into the
+        // cache before boot (it can't fetch itself).
+        #[used]
+        #[unsafe(link_section = ".purebin_nix_prefetch")]
+        static CURL_PATHS: [crate::sys::nix::NixPrefetch; 2] = [crate::sys::nix::NixPrefetch::new(CURL), crate::sys::nix::NixPrefetch::new(CACERT)];
         let root = Ram::new();
         root.dir("/out").dir("/etc").dir("/in");
-        let p = k.program(crate::include_aligned!("../../../tools/curl/curl"), ARGV);
+        root.file("/etc/passwd", b"root:x:0:0:root:/root:/bin/sh\n");
+        let p = k.program_later(ARGV);
         p.named("download");
         // OpenSSL would probe the CPU by trying instructions and catching
         // SIGILL (no signals here); these are the features AT_HWCAP promises:
-        // NEON, AES, SHA-1, SHA-256, PMULL.
-        p.env(&["OPENSSL_armcap=0x3d"]);
+        // NEON, AES, SHA-1, SHA-256, PMULL. And the CA bundle.
+        p.env(Box::leak(alloc::vec!["OPENSSL_armcap=0x3d", leak_str(format!("SSL_CERT_FILE={CACERT}/etc/ssl/certs/ca-bundle.crt").as_bytes())].into_boxed_slice()));
         let fds = crate::sys::fd::Fds::new();
         let files = crate::sys::fs::Files::new(fds, root);
         let sockets = Sockets::new(net, fds);
@@ -202,16 +222,30 @@ impl Downloads {
         use crate::sys;
         crate::syscalls!(p, {
             SET_TID_ADDRESS => sys::process::set_tid_address,
+            SET_ROBUST_LIST => sys::thread::set_robust_list,
+            RSEQ            => sys::thread::rseq_unavailable,
+            PRLIMIT64       => sys::process::prlimit64,
             IOCTL           => sys::console::ioctl_not_a_tty,
             RT_SIGACTION    => sys::signal::rt_sigaction_ignore,
-            MMAP            => sys::mem::mmap,
+            RT_SIGPROCMASK  => sys::signal::rt_sigprocmask_ignore,
+            MMAP            => fds.mmap(), // the loader maps the libraries
             MUNMAP          => sys::mem::munmap,
+            MREMAP          => sys::mem::mremap_copy,
             BRK             => sys::mem::brk,
-            CLOCK_GETTIME   => sys::time::clock_gettime_host,
-            GETRANDOM       => entropy.getrandom(),
+            MPROTECT        => sys::ignore,
+            MADVISE         => sys::ignore,
+            CLOCK_GETTIME   => sys::time::clock_gettime_host, // certificate dates
+            GETTIMEOFDAY    => sys::time::gettimeofday_host,
+            GETRANDOM       => entropy.getrandom(),           // TLS keys
             OPENAT          => files.openat(),
+            NEWFSTATAT      => files.newfstatat(),
+            FACCESSAT       => files.faccessat(),
+            READLINKAT      => files.readlinkat(),
             CLOSE           => fds.close(),
             FCNTL           => fds.fcntl(),
+            FSTAT           => fds.fstat(),
+            LSEEK           => fds.lseek(),
+            PREAD64         => fds.pread64(),
             READ            => fds.read(),
             WRITE           => fds.write(),
             WRITEV          => fds.writev(),
@@ -222,16 +256,25 @@ impl Downloads {
             SETSOCKOPT      => sockets.setsockopt(),
             GETSOCKOPT      => sockets.getsockopt(), // SO_ERROR after a connect
             GETSOCKNAME     => sockets.getsockname(),
+            GETPEERNAME     => sockets.getpeername(),
             // Waiting on its sockets, an eventfd to wake itself, who am I.
             PPOLL           => poll.ppoll(),
+            PSELECT6        => poll.pselect6(),
             EVENTFD2        => poll.eventfd2(),
+            EPOLL_CREATE1   => poll.epoll_create1(),
+            EPOLL_CTL       => poll.epoll_ctl(),
+            EPOLL_PWAIT     => poll.epoll_pwait(),
+            CLONE           => sys::thread::clone, // threads only
+            CLONE3          => sys::thread::clone3,
+            FUTEX           => sys::thread::futex,
+            EXIT            => sys::thread::exit_thread,
+            GETTID          => sys::thread::gettid,
             GETPID          => sys::process::getpid,
             UNAME           => sys::process::uname,
             GETUID          => sys::process::getuid_root,
             GETEUID         => sys::process::getuid_root,
             GETGID          => sys::process::getuid_root,
             GETEGID         => sys::process::getuid_root,
-            MPROTECT        => sys::ignore,
             EXIT_GROUP      => sys::process::exit,
         });
         p.start_after(&Held);
@@ -239,14 +282,49 @@ impl Downloads {
             cache,
             net,
             root,
+            files,
             fetcher: p,
             sockets,
             queue: RefCell::default(),
             running: Cell::new(false),
             seen: Cell::new(0),
+            nix: Cell::new(None),
+            curl: Cell::new(None),
         }));
         crate::kernel::register_subsystem(d);
+        let nix = d.nix();
+        let [curl_rec, cacert_rec] = &CURL_PATHS;
+        let curl = nix.closure_from_cache(curl_rec.path());
+        curl.binary_for(p, "bin/curl");
+        nix.closure_from_cache(cacert_rec.path());
+        d.curl.set(Some(curl));
         d
+    }
+
+    /// Its store ([`sys::nix`](crate::sys::nix)): its fetcher comes from
+    /// it, and harnesses get programs from it (`Nix::new(downloads)`).
+    pub fn nix(&'static self) -> &'static crate::sys::nix::Nix {
+        if let Some(n) = self.nix.get() {
+            return n;
+        }
+        let n = crate::sys::nix::Nix::create(self);
+        self.nix.set(Some(n));
+        self.files.mount("/nix/store", n.store());
+        n
+    }
+
+    /// The file at `url` that hashes to `hash`, from the cache only: the
+    /// fetcher's own store paths (it can't fetch them). Missing: it fails
+    /// at once (logged).
+    pub(crate) fn file_cached(&self, url: &str, hash: Hash) -> Rc<Fetch> {
+        let state = match self.from_cache(&hash) {
+            Some(data) => State::Here(data),
+            None => {
+                crate::klog!("download: {url} isn't in the cache: the fetcher's own files are put there by xtask before boot (run the kernel with cargo xtask)");
+                State::Failed
+            }
+        };
+        Rc::new(Fetch { url: url.into(), hash, state: RefCell::new(state) })
     }
 
     /// The cache its files go to (for layers that keep more there).
@@ -411,6 +489,18 @@ impl Subsystem for Downloads {
             return false;
         }
         if !self.net.outbound_resolved() {
+            return false;
+        }
+        // The fetcher itself comes from the store (the cache).
+        let curl = self.curl.get().expect("download: the fetcher's closure");
+        if curl.failed() {
+            crate::klog!("download: the fetcher (curl) can't start: {missing} files couldn't be had");
+            for f in self.queue.borrow_mut().drain(..) {
+                *f.state.borrow_mut() = State::Failed;
+            }
+            return true;
+        }
+        if !curl.ready() {
             return false;
         }
         self.start_run();

@@ -377,7 +377,9 @@ fn setup(k: &mut Kernel) {
   SHA-256 and not kept in git; our own Rust fetcher (`tools/fetch`) is
   gone. The kernel writes curl's config (`/in/list`): what to download and
   `resolve` lines with the addresses it resolved itself, so curl needs no
-  DNS. curl reuses one connection per host. It needed a real `ppoll`
+  DNS. curl reuses one connection per host. (Later curl from the Nix
+  store instead, its closure put into the cache by xtask before boot:
+  no binary embedded.) It needed a real `ppoll`
   (`poll.ppoll()`), `OPENSSL_armcap` (OpenSSL probes the CPU with
   `SIGILL`), and socket options. Found on the way: `Ram::file` on an
   existing path added a second entry that lookups never saw (a fetcher's

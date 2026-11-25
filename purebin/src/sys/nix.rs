@@ -57,6 +57,35 @@ use crate::sys::cache::hex;
 use crate::sys::download::{Downloads, Fetch, Hash, Later, leak, leak_str};
 use crate::sys::fs::{FileSystem, Ram};
 
+/// A store path a kernel needs in its cache before it boots (the
+/// fetcher's own closure, which it can't fetch): a record in
+/// `.purebin_nix_prefetch` that xtask reads; it puts the closure's
+/// narinfos and compressed NARs into the cache (unchecked: the kernel
+/// checks them as it does what it fetched itself).
+#[repr(C)]
+pub struct NixPrefetch {
+    path: [u8; 128],
+}
+
+impl NixPrefetch {
+    /// The record for store path `path` (`/nix/store/<hash>-<name>`).
+    pub const fn new(path: &str) -> NixPrefetch {
+        let (p, mut rec, mut i) = (path.as_bytes(), [0u8; 128], 0);
+        assert!(p.len() < 128, "nix: store path too long for a prefetch record");
+        while i < p.len() {
+            rec[i] = p[i];
+            i += 1;
+        }
+        NixPrefetch { path: rec }
+    }
+
+    /// The store path.
+    pub fn path(&self) -> &str {
+        let len = self.path.iter().position(|&b| b == 0).unwrap_or(128);
+        core::str::from_utf8(&self.path[..len]).unwrap_or("")
+    }
+}
+
 /// The binary cache.
 const CACHE_URL: &str = "https://cache.nixos.org";
 
@@ -78,6 +107,8 @@ enum Phase {
 struct StorePath {
     /// `<hash>-<name>`.
     base: String,
+    /// Only from the cache, never fetched (the fetcher's own closure).
+    cache_only: bool,
     phase: Cell<Phase>,
     fetch: RefCell<Option<Rc<Fetch>>>,
     info: RefCell<Option<NarInfo>>,
@@ -90,6 +121,8 @@ pub struct Closure {
     top: String,
     /// Its store paths were asked for ([`fetch`](Closure::fetch)).
     asked: Cell<bool>,
+    /// Only from the cache ([`Nix::closure_from_cache`]).
+    cache_only: bool,
     binaries: RefCell<Vec<(&'static str, Target)>>,
     waiting: RefCell<Vec<&'static Program>>,
     state: Cell<Phase>,
@@ -109,9 +142,15 @@ pub struct Nix {
 }
 
 impl Nix {
-    /// Store paths fetched by `downloads` (which must allow
-    /// `cache.nixos.org`). Lives for the rest of the run.
+    /// The store paths of `downloads` (which must allow
+    /// `cache.nixos.org`): one store per `Downloads`, shared by everything
+    /// that uses it (its own fetcher, curl, is in it too).
     pub fn new(downloads: &'static Downloads) -> &'static Nix {
+        downloads.nix()
+    }
+
+    /// A new store for `downloads` (see [`Downloads::nix`]).
+    pub(crate) fn create(downloads: &'static Downloads) -> &'static Nix {
         let later = Later::new();
         let nix: &'static Nix = Box::leak(Box::new(Nix { downloads, store: later, paths: RefCell::default(), closures: RefCell::default() }));
         crate::kernel::register_subsystem(nix);
@@ -135,9 +174,22 @@ impl Nix {
     /// The closure of `path`, fetched only once something calls
     /// [`Closure::fetch`] (`sys::git`: not when every checkout is cached).
     pub fn closure_on_demand(&'static self, path: &str) -> &'static Closure {
+        self.new_closure(path, false)
+    }
+
+    /// The closure of `path`, from the cache only (fetched now): the
+    /// fetcher's own (`sys::download`). xtask puts it there before boot
+    /// ([`NixPrefetch`]); what's missing fails at once.
+    pub(crate) fn closure_from_cache(&'static self, path: &str) -> &'static Closure {
+        let c = self.new_closure(path, true);
+        c.fetch();
+        c
+    }
+
+    fn new_closure(&'static self, path: &str, cache_only: bool) -> &'static Closure {
         let base = path.strip_prefix("/nix/store/").unwrap_or(path);
         assert!(base.len() > 33 && base.as_bytes()[32] == b'-', "nix: not a store path: {path}");
-        let c: &'static Closure = Box::leak(Box::new(Closure { nix: self, top: base.into(), asked: Cell::new(false), binaries: RefCell::default(), waiting: RefCell::default(), state: Cell::new(Phase::Info) }));
+        let c: &'static Closure = Box::leak(Box::new(Closure { nix: self, top: base.into(), asked: Cell::new(false), cache_only, binaries: RefCell::default(), waiting: RefCell::default(), state: Cell::new(Phase::Info) }));
         self.closures.borrow_mut().push(c);
         c
     }
@@ -148,14 +200,19 @@ impl Nix {
     }
 
     /// Asks for store path `base` (`<hash>-<name>`), if not asked yet.
-    fn want(&self, base: &str) {
+    fn want(&self, base: &str, cache_only: bool) {
         if self.paths.borrow().iter().any(|p| p.base == base) {
             return;
         }
         let url = format!("{CACHE_URL}/{}.narinfo", &base[..32]);
         let key = sha256(url.as_bytes());
-        let fetch = self.downloads.file(&url, Hash::Checked { key, check: |d| NarInfo::parse(d).is_some_and(|i| i.signed()), what: "trusted signature" });
-        self.paths.borrow_mut().push(Rc::new(StorePath { base: base.into(), phase: Cell::new(Phase::Info), fetch: RefCell::new(Some(fetch)), info: RefCell::new(None) }));
+        let fetch = self.file(&url, Hash::Checked { key, check: |d| NarInfo::parse(d).is_some_and(|i| i.signed()), what: "trusted signature" }, cache_only);
+        self.paths.borrow_mut().push(Rc::new(StorePath { base: base.into(), cache_only, phase: Cell::new(Phase::Info), fetch: RefCell::new(Some(fetch)), info: RefCell::new(None) }));
+    }
+
+    /// A file from the downloads, or only from their cache.
+    fn file(&self, url: &str, hash: Hash, cache_only: bool) -> Rc<Fetch> {
+        if cache_only { self.downloads.file_cached(url, hash) } else { self.downloads.file(url, hash) }
     }
 
     fn path(&self, base: &str) -> Option<Rc<StorePath>> {
@@ -181,7 +238,7 @@ impl Nix {
                     return self.fail(p, &format!("its NAR is compressed with {} (zstd and none are supported)", info.compression));
                 }
                 for r in &info.references {
-                    self.want(r);
+                    self.want(r, p.cache_only);
                 }
                 // Unpacked before: the NAR itself, named by its SHA-256
                 // (the narinfo's NarHash; the cache checks it on reading).
@@ -194,7 +251,7 @@ impl Nix {
                 let info = p.info.borrow();
                 let info = info.as_ref().expect("nix: a narinfo");
                 let url = format!("{CACHE_URL}/{}", info.url);
-                *p.fetch.borrow_mut() = Some(self.downloads.file(&url, Hash::Sha256(hash)));
+                *p.fetch.borrow_mut() = Some(self.file(&url, Hash::Sha256(hash), p.cache_only));
                 p.phase.set(Phase::Nar);
             }
             Phase::Nar => {
@@ -272,8 +329,13 @@ impl Closure {
     /// Asks for its store paths (once; [`Nix::closure`] does at once).
     pub fn fetch(&self) {
         if !self.asked.replace(true) {
-            self.nix.want(&self.top);
+            self.nix.want(&self.top, self.cache_only);
         }
+    }
+
+    /// True if a store path of it can't be had (logged).
+    pub fn failed(&self) -> bool {
+        self.state.get() == Phase::Failed
     }
 
     /// `program` (from [`Kernel::program_later`](crate::Kernel::program_later))

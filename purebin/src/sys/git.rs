@@ -65,8 +65,8 @@ use crate::syscall::Errno;
 /// The fetcher: nixpkgs' gitMinimal 2.56.0 for aarch64-linux (Hydra build
 /// 352370942).
 pub const GIT: &str = "/nix/store/lq3vw8dbnfxql6crlx2jfinppdpgz9j6-git-minimal-2.56.0";
-/// Mozilla's CA bundle for it (nixpkgs' cacert 3.131.1, build 352353988).
-pub const CACERT: &str = "/nix/store/j21c6l74ch4fdzpl25lsywm0wy95s9gr-nss-cacert-3.131.1";
+/// Mozilla's CA bundle for it: the fetcher's (nixpkgs' cacert 3.131.1).
+pub use crate::sys::download::CACERT;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Phase {

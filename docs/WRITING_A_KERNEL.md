@@ -391,7 +391,8 @@ sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(d
   (`/dev/null`).
 - Programs from the Nix binary cache (durable pins, whole closures):
   `downloads.allow(purebin::outbound!("cache.nixos.org", 443))`, `let
-  nix = sys::nix::Nix::new(downloads)`, `let c =
+  nix = sys::nix::Nix::new(downloads)` (the downloads' own store, where
+  their curl is too), `let c =
   nix.closure("/nix/store/<hash>-hello-2.12.3")` (find the store path
   with `nix eval` or on Hydra), `c.binary_for(p, "bin/hello")`,
   `p.start_after(c)`, `files.mount("/nix/store", nix.store())`. The
@@ -422,8 +423,9 @@ sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(d
   `programs/codegen` shows it.
 - Downloads, pinned by hash (`programs/node/src/dist.rs` gets Node and
   npm's packages this way): `let downloads = sys::download::Downloads::new(k, cache, net, purebin::host_entropy!())`
-  makes the fetcher (curl, `tools/curl`, with its own syscall table: its
-  files, the host clock for certificate dates, real randomness for TLS);
+  makes the fetcher (curl from the Nix store, put into the cache by xtask
+  before boot, with its own syscall table: its files, the host clock for
+  certificate dates, real randomness for TLS);
   `downloads.allow(purebin::outbound!("nodejs.org", 443))` lets it reach a
   host. Then `downloads.archive(URL, SHA256)` for a `.tar.gz`:
   `k.program_later(argv)` + `archive.binary_for(p, "dir/bin/node")` for a

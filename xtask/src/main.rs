@@ -68,27 +68,8 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
 }
 
-/// Downloads the tools the library embeds if they aren't there: curl for
-/// `sys::download` (`tools/curl/fetch.sh` pins it by SHA-256). It's
-/// embedded only in kernels that download, and not kept in the repository.
-fn fetch_tools() -> Result<(), String> {
-    fetch_tool("tools/curl", &["curl"])
-}
-
-/// Runs `<dir>/fetch.sh` if one of `files` in `dir` is missing (the
-/// library embeds them; the scripts pin them by SHA-256).
-fn fetch_tool(dir: &str, files: &[&str]) -> Result<(), String> {
-    if files.iter().all(|f| root().join(dir).join(f).exists()) {
-        return Ok(());
-    }
-    eprintln!("[xtask] {dir} is missing files: running {dir}/fetch.sh");
-    let ok = Command::new("sh").arg(root().join(dir).join("fetch.sh")).status().map_err(|e| e.to_string())?.success();
-    if ok { Ok(()) } else { Err(format!("{dir}/fetch.sh failed")) }
-}
-
 /// Builds a program kernel and returns the path to its ELF.
 fn build(name: &str, release: bool, trace: bool) -> Result<PathBuf, String> {
-    fetch_tools()?;
     let mut cmd = Command::new(std::env::var("CARGO").unwrap_or("cargo".into()));
     cmd.current_dir(root()).args(["build", "--quiet", "--package", name, "--target", TARGET]);
     if release {
@@ -408,6 +389,7 @@ fn boot(kernel: &Path, capture: bool, timeout: Option<Duration>, mut on_line: im
     // The action cache: the project's for `run`, a fresh one for each test
     // (a test's output mustn't depend on earlier runs).
     let shared_cache = root().join("target").join("purebin-cache");
+    nix_prefetch(kernel, &shared_cache)?;
     let cache_dir = if capture { tmp.0.join("cache") } else { shared_cache.clone() };
     let mut cmd = qemu(kernel, &cache_dir)?;
     // A test's cache starts with the content-addressed part of the
@@ -508,6 +490,101 @@ fn link_content(from: &Path, to: &Path) {
             }
         }
     }
+}
+
+/// Puts the closures of the store paths a kernel needs before it boots
+/// (`.purebin_nix_prefetch`: 128-byte store paths, its fetcher's own, which
+/// it can't fetch) into cache directory `cache`: each store path's narinfo
+/// and compressed NAR from cache.nixos.org, under the names the kernel's
+/// downloads look up, following the narinfos' references. Fetched with
+/// the host's curl and not checked here: the kernel checks every
+/// signature and hash as for what it fetches itself. What's there already
+/// isn't fetched again.
+fn nix_prefetch(kernel: &Path, cache: &Path) -> Result<(), String> {
+    use object::{Object, ObjectSection};
+    use sha2::{Digest, Sha256};
+    let elf = std::fs::read(kernel).map_err(|e| format!("{}: {e}", kernel.display()))?;
+    let file = object::File::parse(&*elf).map_err(|e| format!("{}: {e}", kernel.display()))?;
+    let Some(section) = file.section_by_name(".purebin_nix_prefetch") else { return Ok(()) };
+    let records = section.data().map_err(|e| format!("{}: .purebin_nix_prefetch: {e}", kernel.display()))?;
+    let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let (blobs, downloads) = (cache.join("blobs"), cache.join("downloads"));
+    for d in [&blobs, &downloads] {
+        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+    }
+    let fetch = |url: &str| -> Result<Vec<u8>, String> {
+        let out = Command::new("curl").args(["-fsSL", url]).output().map_err(|e| format!("curl: {e}"))?;
+        if out.status.success() { Ok(out.stdout) } else { Err(format!("curl {url}: {}", String::from_utf8_lossy(&out.stderr).trim())) }
+    };
+    let write = |path: PathBuf, data: &[u8]| -> Result<(), String> {
+        let tmp = path.with_file_name(format!(".xtask-{}", std::process::id()));
+        std::fs::write(&tmp, data).and_then(|_| std::fs::rename(&tmp, &path)).map_err(|e| format!("{}: {e}", path.display()))
+    };
+    let mut todo: Vec<String> = records
+        .chunks_exact(128)
+        .map(|r| String::from_utf8_lossy(&r[..r.iter().position(|&c| c == 0).unwrap_or(128)]).trim_start_matches("/nix/store/").to_string())
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut fetched = 0;
+    while let Some(base) = todo.pop() {
+        if base.len() < 33 || !seen.insert(base.clone()) {
+            continue;
+        }
+        // The narinfo: a file the kernel checks by its signature, cached
+        // under a record named from its URL (`sys::download::Hash::Checked`).
+        let url = format!("https://cache.nixos.org/{}.narinfo", &base[..32]);
+        let key = hex(&Sha256::digest(url.as_bytes()));
+        let record = downloads.join(hex(&Sha256::digest(format!("file\0checked\0{key}").as_bytes())));
+        let cached = std::fs::read_to_string(&record).ok().and_then(|r| std::fs::read(blobs.join(r.strip_prefix("blob ")?.trim())).ok());
+        let narinfo = match cached {
+            Some(n) => n,
+            None => {
+                let n = fetch(&url)?;
+                let blob = hex(&Sha256::digest(&n));
+                write(blobs.join(&blob), &n)?;
+                write(record, format!("blob {blob}\n").as_bytes())?;
+                fetched += 1;
+                n
+            }
+        };
+        let text = String::from_utf8_lossy(&narinfo);
+        let field = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)).map(str::trim);
+        todo.extend(field("References:").unwrap_or("").split_whitespace().map(String::from));
+        // The NAR: a blob named by its SHA-256 (compressed: FileHash; or
+        // already decompressed by the kernel: NarHash).
+        let named = |f: &str| field(f).and_then(|h| h.strip_prefix("sha256:")).and_then(nix_base32).map(|h| blobs.join(hex(&h)));
+        let (Some(file), Some(nar), Some(nar_url)) = (named("FileHash:"), named("NarHash:"), field("URL:")) else {
+            return Err(format!("{url}: no FileHash, NarHash or URL"));
+        };
+        if !file.exists() && !nar.exists() {
+            eprintln!("[xtask] fetching /nix/store/{base} for the kernel's cache");
+            write(file, &fetch(&format!("https://cache.nixos.org/{nar_url}"))?)?;
+            fetched += 1;
+        }
+    }
+    if fetched > 0 {
+        eprintln!("[xtask] put {fetched} files of {} store paths into {}", seen.len(), cache.display());
+    }
+    Ok(())
+}
+
+/// A SHA-256 in Nix's base32 (52 characters, its own alphabet and order).
+fn nix_base32(s: &str) -> Option<[u8; 32]> {
+    const ALPHABET: &[u8] = b"0123456789abcdfghijklmnpqrsvwxyz";
+    if s.len() != 52 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (idx, c) in s.bytes().enumerate() {
+        let d = ALPHABET.iter().position(|&a| a == c)? as u16;
+        let n = s.len() - idx - 1;
+        let (i, j) = (n * 5 / 8, n * 5 % 8);
+        out[i] |= (d << j) as u8;
+        if i + 1 < out.len() {
+            out[i + 1] |= (d >> (8 - j)) as u8;
+        }
+    }
+    Some(out)
 }
 
 /// Copies announced files out of guest memory, then quits QEMU.

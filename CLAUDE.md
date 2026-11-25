@@ -57,10 +57,6 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
   optional `expected_absent` (symbol prefixes the kernel must not link, e.g.
   `programs/hello-asm`: unused subsystems must be dropped by the linker).
 - `xtask/` — host tool.
-- `tools/curl/` — the fetcher: a static curl (stunnel/static-curl), downloaded by
-  `fetch.sh` (pinned by SHA-256; xtask runs it when missing, it isn't in git);
-  `sys::download::Downloads` runs it restricted (`--config /in/list`), linked
-  into kernels that download.
 
 ## Commands
 
@@ -100,6 +96,11 @@ root builds just `xtask`.
   `xtask run/trace <program> name=value` checks the names and gives the
   values to QEMU's fw_cfg (`opt/purebin/args`), which the kernel reads
   over MMIO (`kernel_args.rs`). Not part of the kernel's identity.
+- The fetcher's store paths (`sys::download`'s curl and CA bundle): records
+  in `.purebin_nix_prefetch`; before boot xtask walks their closures on
+  the host (the Mac's curl) and puts each narinfo and compressed NAR into
+  `target/purebin-cache` under the names the kernel looks up (it checks
+  them: xtask isn't trusted). The fetcher can't fetch itself.
 - The action cache (`host_cache!`): a record in `.purebin_host_cache`;
   xtask shares `target/purebin-cache` writable over 9P (tag `purebin-cache`;
   a fresh temp dir per `xtask test`, so tests never depend on earlier runs)

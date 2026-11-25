@@ -15,7 +15,7 @@ what npm and the server read (and missed), why and when each restarted,
 when npm last published, and `app` and the published `node_modules`,
 live. Node and npm are downloaded from nodejs.org (the official
 `linux-arm64` build, pinned by SHA-256) by a restricted fetcher
-(curl, `tools/curl`) on the first boot (~75 s to a running server with
+(curl from the Nix store) on the first boot (~75 s to a running server with
 `--accel`), and come from the action cache after that (~5 s). npm is a cached action: boot the same kernel again and it doesn't
 run (`target/purebin-cache`); edit `package.json` back and forth and
 each version installs once. Its output appears on stdout, restarts on the kernel log
