@@ -485,7 +485,7 @@ instance's methods return the handlers. Dependencies are passed explicitly.
 |---|---|---|---|
 | file descriptors | `let fds = sys::fd::Fds::new();` | `fds.read()`, `write`, `readv`, `writev`, `pread64`, `pwrite64`, `lseek`, `close`, `dup`, `dup3`, `fcntl`, `fstat`, `ftruncate`, `getdents64`, `fsync`, `mmap` (files too) | — |
 | files by path | `let files = sys::fs::Files::new(fds, root);` (`root`: `sys::fs::Ram::new()` or `ReadOnly::new()`) | `files.openat()`, `newfstatat`, `faccessat`, `mkdirat`, `unlinkat`, `renameat`, `truncate`, `fchownat_fchmodat_ignore` | `fds` |
-| eventfd, epoll | `let poll = sys::poll::Poll::new(fds);` | `poll.eventfd2()`, `epoll_create1`, `epoll_ctl`, `epoll_pwait` | `fds` |
+| eventfd, epoll | `let poll = sys::poll::Poll::new(fds);` | `poll.eventfd2()`, `epoll_create1`, `epoll_ctl`, `epoll_pwait` (all three: `poll.register_epoll(p)`), `ppoll`, `pselect6` | `fds` |
 
 - A kernel only contains the subsystems it creates (the linker drops the
   rest). A program that only prints needs none: `sys::console::write` and

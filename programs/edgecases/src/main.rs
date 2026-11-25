@@ -44,9 +44,6 @@ fn setup(k: &mut Kernel) {
         CLOCK_GETTIME     => sys::time::clock_gettime,
 
         // epoll and eventfd.
-        EPOLL_CREATE1     => poll.epoll_create1(),
-        EPOLL_CTL         => poll.epoll_ctl(),
-        EPOLL_PWAIT       => poll.epoll_pwait(),
         EVENTFD2          => poll.eventfd2(),
 
         // Memory.
@@ -76,4 +73,5 @@ fn setup(k: &mut Kernel) {
         // zig's malloc (first used by opendir) asks for the CPU count.
         SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
     });
+    poll.register_epoll(p); // epoll_create1, epoll_ctl, epoll_pwait
 }

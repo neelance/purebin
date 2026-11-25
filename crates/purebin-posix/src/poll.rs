@@ -71,6 +71,19 @@ impl Poll {
 // The bound handlers, one per syscall; see `handlers` for what each does.
 #[allow(missing_docs)]
 impl Poll {
+    /// Registers the epoll syscalls of program `p` with this instance:
+    /// `epoll_create1`, `epoll_ctl`, `epoll_pwait` (useless one without
+    /// the others). `eventfd2`, `ppoll` and `pselect6` stay separate
+    /// lines: programs use them without epoll.
+    #[track_caller]
+    pub fn register_epoll(&'static self, p: &purebin::Program) {
+        purebin::syscalls!(p, {
+            EPOLL_CREATE1 => self.epoll_create1(),
+            EPOLL_CTL     => self.epoll_ctl(),
+            EPOLL_PWAIT   => self.epoll_pwait(),
+        });
+    }
+
     pub fn eventfd2(&'static self) -> impl HandlerFn { move |ctx, args| handlers::eventfd2(self, ctx, args) }
     pub fn epoll_create1(&'static self) -> impl HandlerFn { move |ctx, args| handlers::epoll_create1(self, ctx, args) }
     pub fn epoll_ctl(&'static self) -> impl HandlerFn { move |ctx, args| handlers::epoll_ctl(self, ctx, args) }

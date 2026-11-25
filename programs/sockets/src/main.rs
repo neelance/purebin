@@ -30,9 +30,6 @@ fn setup(k: &mut Kernel) {
         CLOSE           => fds.close(),
         FCNTL           => fds.fcntl(),
         FSTAT           => fds.fstat(),
-        EPOLL_CREATE1   => poll.epoll_create1(),
-        EPOLL_CTL       => poll.epoll_ctl(),
-        EPOLL_PWAIT     => poll.epoll_pwait(),
 
         SOCKET          => sockets.socket(),
         BIND            => sockets.bind(),
@@ -48,4 +45,5 @@ fn setup(k: &mut Kernel) {
         SENDTO          => sockets.sendto(),
         RECVFROM        => sockets.recvfrom(),
     });
+    poll.register_epoll(p); // epoll_create1, epoll_ctl, epoll_pwait
 }

@@ -189,15 +189,13 @@ fn setup(k: &mut Kernel) {
             PPOLL           => poll.ppoll(),
             PSELECT6        => poll.pselect6(),
             EVENTFD2        => poll.eventfd2(),
-            EPOLL_CREATE1   => poll.epoll_create1(),
-            EPOLL_CTL       => poll.epoll_ctl(),
-            EPOLL_PWAIT     => poll.epoll_pwait(),
             CLONE           => sys::thread::clone, // threads only
             CLONE3          => sys::thread::clone3,
             FUTEX           => sys::thread::futex,
             EXIT            => sys::thread::exit_thread,
             GETTID          => sys::thread::gettid,
         });
+        poll.register_epoll(p); // epoll_create1, epoll_ctl, epoll_pwait
     });
     // git's message helper for its scripts, and the tools the scripts
     // name: no network, no processes of their own.

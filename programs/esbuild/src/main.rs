@@ -72,10 +72,7 @@ fn setup(k: &mut Kernel) {
         TGKILL            => sys::thread::tgkill_drop_sigurg,
         GETPID            => sys::process::getpid,
         EXIT              => sys::thread::exit_thread,
-        EPOLL_CREATE1     => poll.epoll_create1(),
         EVENTFD2          => poll.eventfd2(),
-        EPOLL_CTL         => poll.epoll_ctl(),
-        EPOLL_PWAIT       => poll.epoll_pwait(),
 
         // Files and directories. esbuild resolves imports by listing directories
         // (os.Open + getdents64) and lstat-ing entries, reads files with
@@ -94,4 +91,5 @@ fn setup(k: &mut Kernel) {
         IOCTL             => sys::console::ioctl_not_a_tty,
         EXIT_GROUP        => sys::process::exit,
     });
+    poll.register_epoll(p); // epoll_create1, epoll_ctl, epoll_pwait
 }

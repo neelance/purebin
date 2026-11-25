@@ -56,14 +56,12 @@ fn setup(k: &mut Kernel) {
         EXIT              => sys::thread::exit_thread,
 
         // Timers: Go's network poller sleeps in epoll_pwait until the next timer.
-        EPOLL_CREATE1     => poll.epoll_create1(),
         EVENTFD2          => poll.eventfd2(),
-        EPOLL_CTL         => poll.epoll_ctl(),
-        EPOLL_PWAIT       => poll.epoll_pwait(),
         READ              => fds.read(), // drains the eventfd
         CLOSE             => fds.close(),
 
         WRITE             => fds.write(),
         EXIT_GROUP        => sys::process::exit,
     });
+    poll.register_epoll(p); // epoll_create1, epoll_ctl, epoll_pwait
 }

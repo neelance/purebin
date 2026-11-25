@@ -185,9 +185,6 @@ impl NodeEnv {
             SYSINFO           => sys::process::sysinfo,
 
             // libuv's event loop.
-            EPOLL_CREATE1     => poll.epoll_create1(),
-            EPOLL_CTL         => poll.epoll_ctl(),
-            EPOLL_PWAIT       => poll.epoll_pwait(),
             EVENTFD2          => poll.eventfd2(),
             PIPE2             => pipes.pipe2(),
             IO_URING_SETUP    => sys::unavailable,
@@ -218,5 +215,6 @@ impl NodeEnv {
 
             EXIT_GROUP        => sys::process::exit,
         });
+        poll.register_epoll(p); // epoll_create1, epoll_ctl, epoll_pwait
     }
 }
