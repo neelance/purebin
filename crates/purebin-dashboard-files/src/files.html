@@ -29,6 +29,19 @@
 
 <script>
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+// A size as macOS shows it (ByteCountFormatter, file style): decimal units
+// (1 KB = 1000 bytes); KB without decimals, MB with one, GB and up with
+// two; no trailing zeros. Rounded first, so 999,999 bytes is "1 MB".
+function size(n) {
+  if (n < 1000) return n === 1 ? '1 byte' : `${n} bytes`;
+  const units = [['KB', 0], ['MB', 1], ['GB', 2], ['TB', 2], ['PB', 2]];
+  let v = n / 1000;
+  for (let i = 0; ; i++) {
+    const r = Number(v.toFixed(units[i][1]));
+    if (r < 1000 || i === units.length - 1) return `${r} ${units[i][0]}`;
+    v /= 1000;
+  }
+}
 
 function currentPath() {
   return decodeURIComponent(location.hash.slice(1)) || '/';
@@ -50,12 +63,12 @@ async function refreshFiles() {
     el.innerHTML = `<p>${up}</p><table><tbody>` + f.entries.map((e) => `
       <tr>
         <td class="path"><a href="#${esc(base + '/' + e.name)}">${esc(e.name)}${e.kind === 'dir' ? '/' : ''}</a>${e.target ? ` → ${esc(e.target)}` : ''}</td>
-        <td class="muted">${e.kind === 'file' ? e.size + ' bytes' : e.kind}</td>
+        <td class="muted">${e.kind === 'file' ? size(e.size) : e.kind}</td>
       </tr>`).join('') + '</tbody></table>';
   } else if (f.kind === 'link') {
     el.innerHTML = `<p>${up}</p><p class="path">→ ${esc(f.target)}</p>`;
   } else {
-    el.innerHTML = `<p>${up} <span class="muted">${f.size} bytes${f.truncated ? ', first 64 KiB shown' : ''}</span></p><pre>${esc(f.text)}</pre>`;
+    el.innerHTML = `<p>${up} <span class="muted">${size(f.size)}${f.truncated ? ', first 64 KiB shown' : ''}</span></p><pre>${esc(f.text)}</pre>`;
   }
 }
 
