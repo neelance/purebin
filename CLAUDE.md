@@ -40,9 +40,10 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
     `spawn` (`Processes`: posix_spawn/vfork children, fork (memory copied
     at once), `execve` decided by the template's exec handler, `wait4`),
     `rerun` (restart a program when its reads changed; the `Rule` trait),
-    `run` (`Run`: one run of a program, its state, terminal output and
-    cause; `Runs`: a program's last run, or one the action cache
-    restored),
+    `run` (`Run`: one run of a program, its state (exited with a status,
+    or aborted: `Program::abort`, the kernel couldn't give it an input),
+    terminal output and cause; `Runs`: a program's last run, or one the
+    action cache restored; the retry backoff of aborted runs),
     `console` for fd 1/2 without a table, mem, process, thread, time,
     signal, random (`host_entropy!`).
   - `purebin-net`: TCP sockets between programs (a `Net` namespace,
@@ -164,7 +165,9 @@ declaring it is (`crates/purebin/linker.ld` gathers them).
   second UART, then waits after the exit marker; xtask copies them out of
   guest RAM over a QMP socket (`pmemsave`) and quits QEMU.
 - `purebin::exit(code)` → QEMU exit code. Kernel panic 101, unimplemented
-  syscall 102, program crash 128 + signal.
+  syscall 102, deadlock 103, the last program's run aborted 104
+  (`Program::abort`: the kernel couldn't give it an input; rules retry
+  it instead), program crash 128 + signal.
 
 ## Principles
 

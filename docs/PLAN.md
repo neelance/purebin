@@ -634,3 +634,17 @@ fn setup(k: &mut Kernel) {
   `run.rs`, +23 the cache's record, +10 the hook; -35 dashboard, -16
   console tap); the added part is the status and output the cache
   didn't store before.
+- Runs end in a result or are aborted. An exit with any status is the
+  run's result: the action cache stores it (status, terminal output,
+  the tree it wrote) and a hit restores it; the tree is published if
+  the output's rule says so for that status (`Output::publishes_on`).
+  `Program::abort(why)` ends a run the kernel couldn't give an input:
+  the mirror's failed fetch (it aborts the run of the program that
+  connected: connections now know their client) and the RAM limit for
+  files (was UNSUPPORTED). Aborted runs aren't stored; `Rerun` and
+  `Cached` retry them after 5 s, doubling up to a minute
+  (`Runs::retry_due`). Without a rule, the kernel exits with 104. The
+  devserver test now has a failing npm run, a hit, and the failure
+  restored from the cache (npm doesn't run). Checked by hand: a mirror
+  pointed at a missing path aborted npm's runs and retried them. Code:
+  +83 lines (16,691 to 16,774; 15 of them the test's new steps).

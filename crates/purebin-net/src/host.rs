@@ -235,7 +235,7 @@ impl Link {
                         Some(listener) => {
                             let (host_end, mut program_end) = Stream::pair(peer, Addr { ip: self.ip, port: c.port });
                             program_end.host = true;
-                            listener.queue.borrow_mut().push_back((program_end, peer));
+                            listener.queue.borrow_mut().push_back((program_end, peer, None));
                             purebin_posix::fd::readiness_changed();
                             c.bridge = Some(host_end);
                             *accepted += 1;

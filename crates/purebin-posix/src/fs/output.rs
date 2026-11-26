@@ -160,6 +160,14 @@ impl Output {
         purebin::klog!("[{}] output published from the cache (snapshot {})", self.producer().name(), self.publishes.get());
     }
 
+    /// True if a run that exited with `status` publishes its tree (per
+    /// the [`Publish`] rule): for a run restored from the action cache.
+    pub fn publishes_on(&self, status: u32) -> bool {
+        match self.publish {
+            Publish::Exit => status == 0,
+        }
+    }
+
     /// When the last tree was published (ms since boot), if one was.
     pub fn published_at(&self) -> Option<u64> {
         self.published_at.get()

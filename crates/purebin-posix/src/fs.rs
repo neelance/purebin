@@ -122,7 +122,7 @@ pub trait FileSystem {
         Err(Errno::EROFS)
     }
     /// Why the last failed call failed, if it was a kernel limit (e.g. out
-    /// of RAM) rather than the program's doing; reported as UNSUPPORTED.
+    /// of RAM) rather than the program's doing: the run is aborted.
     fn take_limit(&self) -> Option<&'static str> {
         None
     }
@@ -613,13 +613,14 @@ impl purebin::kernel::Subsystem for Files {
     }
 }
 
-/// Turns a file system error into the handler's error, reporting it as
-/// UNSUPPORTED when it came from a kernel limit (out of RAM).
+/// Turns a file system error into the handler's error. One that came
+/// from a kernel limit (out of RAM) isn't the program's: its run is
+/// aborted ([`Program::abort`](purebin::Program::abort)).
 fn limit_error(ctx: &mut Ctx, fs: &dyn FileSystem, e: Errno) -> Errno {
-    match fs.take_limit() {
-        Some(why) => ctx.unsupported(e, format_args!("{why}")),
-        None => e,
+    if let Some(why) = fs.take_limit() {
+        ctx.program().abort(why);
     }
+    e
 }
 
 // The bound handlers, one per syscall; see `handlers` for what each does.

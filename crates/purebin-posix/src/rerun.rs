@@ -13,6 +13,9 @@
 //! change) and one that keeps running (a server: restarted). The kernel
 //! keeps running after every program has exited, waiting for changes.
 //!
+//! A run the kernel aborted ([`Program::abort`]: it couldn't give the run
+//! an input) is started again after a backoff ([`Runs::retry_due`]).
+//!
 //! Shortcut: changes are noticed only while the CPU is idle, checked every
 //! [`IDLE_POLL_NS`](purebin::kernel::IDLE_POLL_NS) by re-reading what was read.
 
@@ -61,13 +64,18 @@ impl Rerun {
 
 impl Subsystem for Rerun {
     fn idle(&self) -> bool {
-        let Some(path) = self.reads.iter().find_map(|r| r.changed()) else { return false };
-        purebin::klog!("[{}] {} changed: restarting", self.program.name(), core::str::from_utf8(&path).unwrap_or("?"));
+        match self.reads.iter().find_map(|r| r.changed()) {
+            Some(path) => {
+                purebin::klog!("[{}] {} changed: restarting", self.program.name(), core::str::from_utf8(&path).unwrap_or("?"));
+                self.runs.caused_by(path);
+            }
+            None if self.runs.retry_due() => purebin::klog!("[{}] retrying the aborted run", self.program.name()),
+            None => return false,
+        }
         for r in &self.reads {
             r.clear();
         }
         self.restarts.set(self.restarts.get() + 1);
-        self.runs.caused_by(path);
         self.program.restart();
         true
     }

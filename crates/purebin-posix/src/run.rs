@@ -5,10 +5,16 @@
 //! terminal output, what started it) or one the action cache restored
 //! instead of running the program ([`Runs::restored`]). Both are the same
 //! value, so whatever shows the last run shows a cache hit like a run.
+//!
+//! A run ends in one of two ways: it exits with a status, its result
+//! (whatever the status: a failing test is a result too), or the kernel
+//! aborts it ([`Program::abort`]) because it couldn't give the run an
+//! input. An aborted run isn't a result: rules start it again after a
+//! backoff ([`Runs::retry_due`]: 5 s, doubling up to a minute).
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 
 use purebin::kernel::{Program, Subsystem};
 
@@ -19,6 +25,8 @@ pub enum State {
     Waiting,
     Running,
     Exited(u32),
+    /// Ended by the kernel, which couldn't give it an input: why.
+    Aborted(&'static str),
 }
 
 /// How much of a run's terminal output is kept (its end).
@@ -52,13 +60,24 @@ pub struct Runs {
     last: RefCell<Run>,
     /// What starts the next run ([`caused_by`](Self::caused_by)).
     next_cause: RefCell<Option<(Vec<u8>, u64)>>,
+    /// Aborted runs in a row, and when the last ended (ms since boot).
+    aborts: Cell<(u32, u64)>,
+}
+
+/// The first retry after an aborted run (ms); it doubles up to [`RETRY_MAX_MS`].
+pub const RETRY_FIRST_MS: u64 = 5_000;
+/// The longest wait before a retry (ms).
+pub const RETRY_MAX_MS: u64 = 60_000;
+
+fn now_ms() -> u64 {
+    purebin::clock::uptime_ns() / 1_000_000
 }
 
 impl Runs {
     /// Records the runs of `program` (from its first: make it in the
     /// harness's setup). Lives for the rest of the run.
     pub fn new(program: &'static Program) -> &'static Runs {
-        let runs: &'static Runs = Box::leak(Box::new(Runs { program, last: RefCell::new(Run::new(State::Waiting, None)), next_cause: RefCell::default() }));
+        let runs: &'static Runs = Box::leak(Box::new(Runs { program, last: RefCell::new(Run::new(State::Waiting, None)), next_cause: RefCell::default(), aborts: Cell::new((0, 0)) }));
         purebin::kernel::register_subsystem(runs);
         runs
     }
@@ -70,7 +89,15 @@ impl Runs {
 
     /// The next run (started or restored) is because `path` changed.
     pub fn caused_by(&self, path: Vec<u8>) {
-        *self.next_cause.borrow_mut() = Some((path, purebin::clock::uptime_ns() / 1_000_000));
+        *self.next_cause.borrow_mut() = Some((path, now_ms()));
+    }
+
+    /// True if the last run was aborted and its retry is due: 5 s after
+    /// the first abort in a row, doubling up to a minute.
+    pub fn retry_due(&self) -> bool {
+        let (n, at) = self.aborts.get();
+        let wait = (RETRY_FIRST_MS << n.saturating_sub(1).min(8)).min(RETRY_MAX_MS);
+        matches!(self.last.borrow().state, State::Aborted(_)) && now_ms() >= at + wait
     }
 
     /// A stored run takes the place of running the program (a cache hit):
@@ -80,6 +107,7 @@ impl Runs {
         run.terminal = terminal;
         run.cached = true;
         *self.last.borrow_mut() = run;
+        self.aborts.set((0, 0));
     }
 
     fn is(&self, p: &Program) -> bool {
@@ -95,10 +123,15 @@ impl Subsystem for Runs {
     }
 
     fn program_exited(&self, p: &'static Program) {
-        if self.is(p)
-            && let Some(status) = p.exit_status()
-        {
+        if !self.is(p) {
+            return;
+        }
+        if let Some(status) = p.exit_status() {
             self.last.borrow_mut().state = State::Exited(status);
+            self.aborts.set((0, 0));
+        } else if let Some(why) = p.aborted() {
+            self.last.borrow_mut().state = State::Aborted(why);
+            self.aborts.set((self.aborts.get().0 + 1, now_ms()));
         }
     }
 

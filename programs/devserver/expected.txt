@@ -1,28 +1,40 @@
 server: listening on port 8080
 fetch: HTTP/1.1 200 OK: Hello, world! (3 is odd: true)
-   [npm ran 1x, 0 cache hits, 1 published; server ran 1x]
+   [npm ran 1x, 0 cache hits, 1 published, last exit 0; server ran 1x]
 -- edit lib/greet.js (the server read it)
 server: listening on port 8080
 fetch: HTTP/1.1 200 OK: Hi there, world! (3 is odd: true)
-   [npm ran 1x, 0 cache hits, 1 published; server ran 2x]
+   [npm ran 1x, 0 cache hits, 1 published, last exit 0; server ran 2x]
 -- edit README.md (nobody read it)
 fetch: HTTP/1.1 200 OK: Hi there, world! (3 is odd: true)
-   [npm ran 1x, 0 cache hits, 1 published; server ran 2x]
+   [npm ran 1x, 0 cache hits, 1 published, last exit 0; server ran 2x]
 -- reformat package-lock.json (npm read it; it installs the same files)
 fetch: HTTP/1.1 200 OK: Hi there, world! (3 is odd: true)
-   [npm ran 2x, 0 cache hits, 2 published; server ran 2x]
+   [npm ran 2x, 0 cache hits, 2 published, last exit 0; server ran 2x]
 -- add semver to package.json and package-lock.json (npm read them)
 server: listening on port 8080
 fetch: HTTP/1.1 200 OK: Hi there, world! (3 is odd: true)
-   [npm ran 3x, 0 cache hits, 3 published; server ran 3x]
+   [npm ran 3x, 0 cache hits, 3 published, last exit 0; server ran 3x]
 -- edit server.js to use semver
 server: listening on port 8080
 fetch: HTTP/1.1 200 OK: Hi there, world! (3 is odd: true, 1.2.3 < 1.10.0: true)
-   [npm ran 3x, 0 cache hits, 3 published; server ran 4x]
+   [npm ran 3x, 0 cache hits, 3 published, last exit 0; server ran 4x]
 -- put back the first package.json, package-lock.json and server.js (npm's first run read them)
 server: listening on port 8080
 fetch: HTTP/1.1 200 OK: Hi there, world! (3 is odd: true)
-   [npm ran 3x, 1 cache hits, 4 published; server ran 5x]
+   [npm ran 3x, 1 cache hits, 4 published, last exit 0 from the cache; server ran 5x]
+-- add semver to package.json only (the lockfile doesn't pin it: npm fails)
+server: listening on port 8080
+fetch: HTTP/1.1 200 OK: Hi there, world! (3 is odd: true)
+   [npm ran 4x, 1 cache hits, 4 published, last exit 1; server ran 6x]
+-- put back package.json (a cache hit)
+server: listening on port 8080
+fetch: HTTP/1.1 200 OK: Hi there, world! (3 is odd: true)
+   [npm ran 4x, 2 cache hits, 5 published, last exit 0 from the cache; server ran 7x]
+-- the same package.json without semver pinned again (the failure from the cache)
+server: listening on port 8080
+fetch: HTTP/1.1 200 OK: Hi there, world! (3 is odd: true)
+   [npm ran 4x, 3 cache hits, 5 published, last exit 1 from the cache; server ran 8x]
 -- the file tree's view of /node_modules/is-odd
 fetch: HTTP/1.1 200 OK: {"path":"/node_modules/is-odd","kind":"dir","entries":[{"name":"LICENSE","kind":"file","size":1091},{"name":"README.md","kind":"file","size":3495},{"name":"index.js","kind":"file","size":543},{"name":"package.json","kind":"file","size":1381}]}
 -- done

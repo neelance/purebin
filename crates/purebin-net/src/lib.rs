@@ -58,6 +58,7 @@ use core::cell::{Cell, OnceCell, RefCell};
 
 use purebin::args::{FdNum, UserPtr};
 use purebin::handler;
+use purebin::Program;
 use purebin_posix::fd::{EPOLLHUP, EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, O_RDWR, Open, OpenFile, Stat, wait_ready};
 use purebin_posix::pipe::Chan;
 use purebin::syscall::{Ctx, Errno, HandlerFn};
@@ -339,8 +340,9 @@ struct Port {
     net: &'static Net,
     addr: Addr,
     listening: Cell<bool>,
-    /// Accepted ends of new connections, with the peer's address.
-    queue: RefCell<VecDeque<(Stream, Addr)>>,
+    /// Accepted ends of new connections, with the peer's address and the
+    /// program that connected (none from the host).
+    queue: RefCell<VecDeque<(Stream, Addr, Option<&'static Program>)>>,
 }
 
 impl Drop for Port {
@@ -643,7 +645,7 @@ pub mod handlers {
             let (open, s) = this.sock_open(fd)?;
             let state = s.state.borrow();
             let State::Listening(port) = &*state else { return Err(Errno::EINVAL) };
-            let Some((stream, peer)) = port.queue.borrow_mut().pop_front() else {
+            let Some((stream, peer, _)) = port.queue.borrow_mut().pop_front() else {
                 drop(state);
                 return Ok(open.or_wait(ctx, Err(Errno::EAGAIN))? as u64);
             };
@@ -707,7 +709,7 @@ pub mod handlers {
                 remote.ip = Addr::LOOPBACK;
             }
             let (mine, theirs) = Stream::pair(local, remote);
-            listener.queue.borrow_mut().push_back((theirs, local));
+            listener.queue.borrow_mut().push_back((theirs, local, Some(ctx.program())));
             purebin_posix::fd::readiness_changed();
             *state = State::Connected(mine, Some(bound));
             Ok(0)
@@ -850,7 +852,7 @@ impl KernelListener {
     /// The next waiting connection, if any (never blocks).
     #[doc(hidden)]
     pub fn accept(&self) -> Option<KernelConn> {
-        self.port.queue.borrow_mut().pop_front().map(|(stream, _)| KernelConn { stream })
+        self.port.queue.borrow_mut().pop_front().map(|(stream, _, client)| KernelConn { stream, client })
     }
 }
 
@@ -858,9 +860,16 @@ impl KernelListener {
 #[doc(hidden)]
 pub struct KernelConn {
     stream: Stream,
+    client: Option<&'static Program>,
 }
 
 impl KernelConn {
+    /// The program that connected (none for a connection from the host).
+    #[doc(hidden)]
+    pub fn client(&self) -> Option<&'static Program> {
+        self.client
+    }
+
     /// Moves what the peer sent so far to `out`. False once the peer has
     /// closed its side.
     #[doc(hidden)]

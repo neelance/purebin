@@ -40,8 +40,12 @@
 //! recorded tree into the output and the program doesn't run (its read set
 //! becomes the record's, so later changes are still noticed, and its last
 //! run is the record's: [`Runs::restored`]); a miss runs
-//! the program, and once it publishes, its output and reads are stored.
-//! Failed runs aren't stored. Every write goes to a temporary name first
+//! the program, and once it exits, its output tree, reads, exit status and
+//! terminal output are stored, whatever the status (a failing test is a
+//! result). A hit publishes the recorded tree when the output's rule says
+//! so for the recorded status ([`Output::publishes_on`]). A run the kernel
+//! aborted ([`Program::abort`]: an input it couldn't give) isn't a result:
+//! it isn't stored, and it is tried again after a backoff. Every write goes to a temporary name first
 //! and is renamed into place, so readers never see half a file.
 //!
 //! Shortcuts: the kernel image hash changes with every rebuild of the
@@ -57,7 +61,7 @@ use core::cell::{Cell, RefCell};
 use purebin::kernel::{Program, StartSignal, Subsystem};
 use crate::p9::Client;
 use purebin_posix::rerun::Rule;
-use purebin_posix::run::{Run, Runs, State};
+use purebin_posix::run::{Run, Runs};
 use purebin_posix::fd::{S_IFDIR, S_IFLNK};
 use purebin_posix::fs::{Access, FileSystem, Output, Ram, Reads};
 use purebin::hash::sha256;
@@ -304,9 +308,10 @@ impl Cache {
 enum Phase {
     /// Look in the cache: run the program, or publish a recorded tree.
     Decide,
-    /// The program runs; the output had this many publishes before.
-    Running(u32),
-    /// Up to date; watching the reads.
+    /// The program runs.
+    Running,
+    /// Up to date, or its run was aborted; watching the reads (and the
+    /// retry of an aborted run).
     Done,
 }
 
@@ -337,13 +342,11 @@ impl Cached {
         self.hits.get()
     }
 
-    /// Stores the published tree and this run (its reads, status and
-    /// terminal output).
-    fn store(&self) -> Result<(), purebin::Errno> {
+    /// Stores the run that exited with `status`: the tree it wrote, its
+    /// reads and terminal output.
+    fn store(&self, status: u32) -> Result<(), purebin::Errno> {
         let exported: Vec<Vec<u8>> = self.reads.iter().map(|r| r.export()).collect();
-        let run = self.last.last();
-        let State::Exited(status) = run.state else { return Ok(()) };
-        self.cache.store_record(&self.dir, self.output.reader(), &exported, status, &run.terminal)
+        self.cache.store_record(&self.dir, self.output.writer(), &exported, status, &self.last.last().terminal)
     }
 }
 
@@ -403,7 +406,7 @@ impl StartSignal for Cached {
     /// Only once it decided to run the program (a miss): a hit publishes
     /// the recorded tree instead.
     fn ready(&self) -> bool {
-        matches!(self.phase.get(), Phase::Running(_))
+        self.phase.get() == Phase::Running
     }
 }
 
@@ -412,9 +415,14 @@ impl Subsystem for Cached {
         let p = self.program;
         match self.phase.get() {
             Phase::Done => {
-                let Some(path) = self.reads.iter().find_map(|r| r.changed()) else { return false };
-                purebin::klog!("[{}] {} changed", p.name(), core::str::from_utf8(&path).unwrap_or("?"));
-                self.last.caused_by(path);
+                match self.reads.iter().find_map(|r| r.changed()) {
+                    Some(path) => {
+                        purebin::klog!("[{}] {} changed", p.name(), core::str::from_utf8(&path).unwrap_or("?"));
+                        self.last.caused_by(path);
+                    }
+                    None if self.last.retry_due() => purebin::klog!("[{}] retrying the aborted run", p.name()),
+                    None => return false,
+                }
                 self.phase.set(Phase::Decide);
                 self.idle()
             }
@@ -426,7 +434,9 @@ impl Subsystem for Cached {
                     for (r, e) in self.reads.iter().zip(&record.reads) {
                         r.load(e);
                     }
-                    self.output.publish_tree(tree);
+                    if self.output.publishes_on(record.status) {
+                        self.output.publish_tree(tree);
+                    }
                     self.last.restored(record.status, record.terminal);
                     self.hits.set(self.hits.get() + 1);
                     self.phase.set(Phase::Done);
@@ -437,19 +447,19 @@ impl Subsystem for Cached {
                     r.clear();
                 }
                 self.runs.set(self.runs.get() + 1);
-                self.phase.set(Phase::Running(self.output.publishes()));
+                self.phase.set(Phase::Running);
                 if p.is_waiting() { p.start() } else { p.restart() }
                 true
             }
-            Phase::Running(before) => {
-                if self.output.publishes() > before {
-                    match self.store() {
-                        Ok(()) => purebin::klog!("[{}] stored in the cache as {}", p.name(), self.name),
+            Phase::Running => {
+                if let Some(status) = p.exit_status() {
+                    match self.store(status) {
+                        Ok(()) => purebin::klog!("[{}] stored in the cache as {} (exit {status})", p.name(), self.name),
                         Err(e) => purebin::klog!("[{}] storing in the cache failed: errno {}", p.name(), e.0),
                     }
                     self.phase.set(Phase::Done);
-                } else if p.exit_status().is_some_and(|s| s != 0) {
-                    self.phase.set(Phase::Done); // failed: nothing to store
+                } else if p.aborted().is_some() {
+                    self.phase.set(Phase::Done); // not a result: retried after a backoff
                 }
                 false
             }

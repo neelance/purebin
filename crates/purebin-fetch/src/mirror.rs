@@ -18,10 +18,14 @@
 //! changing answers (npm's package metadata) would be frozen by a cache
 //! keyed by URL.
 //!
+//! A file the mirror can't fetch (the network, the server) is an input
+//! the kernel couldn't give: the run of the program that asked is aborted
+//! ([`Program::abort`](purebin::Program::abort)), not answered, and a
+//! rule starts it again later.
+//!
 //! Shortcuts: GET only, one request per connection (`Connection: close`);
 //! the fetched bytes aren't checked (the client does: npm against the
-//! lockfile), so a wrong file stays cached under its URL; a failed fetch
-//! is a 502.
+//! lockfile), so a wrong file stays cached under its URL.
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -39,8 +43,8 @@ use crate::download::{Downloads, Fetch, Hash};
 struct Connection {
     conn: KernelConn,
     request: Vec<u8>,
-    /// The file it asked for, while it's fetched.
-    waiting: Option<Rc<Fetch>>,
+    /// The file it asked for, while it's fetched, and its URL.
+    waiting: Option<(Rc<Fetch>, &'static str)>,
     response: Vec<u8>,
     answered: bool,
 }
@@ -95,15 +99,15 @@ impl Mirror {
             c.response = response("404 Not Found", "text/plain", b"not served by the mirror\n");
             return;
         }
-        let url = format!("{}{path}", self.upstream);
+        let url = purebin::leak_str(format!("{}{path}", self.upstream).as_bytes());
         let key = sha256(format!("mirror\0{url}").as_bytes());
-        let fetch = self.downloads.file(&url, Hash::Checked { key, check: |_| true, what: "a mirrored file" });
+        let fetch = self.downloads.file(url, Hash::Checked { key, check: |_| true, what: "a mirrored file" });
         if fetch.done() {
             self.hits.set(self.hits.get() + 1);
         } else {
             self.fetched.set(self.fetched.get() + 1);
         }
-        c.waiting = Some(fetch);
+        c.waiting = Some((fetch, url));
     }
 }
 
@@ -124,14 +128,19 @@ impl Subsystem for Mirror {
                     return false; // gone, or not HTTP
                 }
             }
-            if let Some(f) = &c.waiting {
+            if let Some((f, url)) = &c.waiting {
                 if !f.done() {
                     return true;
                 }
-                c.response = match f.take() {
-                    Some(data) => response("200 OK", "application/octet-stream", &data),
-                    None => response("502 Bad Gateway", "text/plain", b"the mirror couldn't fetch it\n"),
+                let Some(data) = f.take() else {
+                    // Not the program's input: its run ends here.
+                    if let Some(p) = c.conn.client() {
+                        p.abort(purebin::leak_str(format!("the mirror couldn't fetch {url}").as_bytes()));
+                    }
+                    c.conn.close();
+                    return false;
                 };
+                c.response = response("200 OK", "application/octet-stream", &data);
                 c.waiting = None;
             }
             while !c.response.is_empty() {

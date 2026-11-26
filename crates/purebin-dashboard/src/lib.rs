@@ -149,6 +149,7 @@ impl Dashboard {
                     RunState::Waiting => String::from("waiting"),
                     RunState::Running => String::from("running"),
                     RunState::Exited(code) => format!("exited ({code})"),
+                    RunState::Aborted(why) => format!("aborted: {why} (retried)"),
                 };
                 if run.cached {
                     status += ", from the cache";

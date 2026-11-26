@@ -165,7 +165,7 @@ impl Table {
     }
 
     /// Why the last failed operation failed, if it was a kernel limit (out
-    /// of RAM). Clears it. Handlers report it as UNSUPPORTED.
+    /// of RAM). Clears it. Handlers abort the run (`Program::abort`).
     pub fn take_limit(&mut self) -> Option<&'static str> {
         self.limit.take()
     }
@@ -748,13 +748,13 @@ impl RamFile {
         self.fs.table.borrow_mut()
     }
 
-    /// A write failed: report kernel limits (out of RAM) as UNSUPPORTED.
+    /// A write failed. One that hit a kernel limit (out of RAM) isn't the
+    /// program's: its run is aborted ([`Program::abort`](purebin::Program::abort)).
     fn limit_error(&self, ctx: &mut Ctx, e: Errno) -> Errno {
-        let why = self.fs.take_limit();
-        match why {
-            Some(why) => ctx.unsupported(e, format_args!("{why}")),
-            None => e,
+        if let Some(why) = self.fs.take_limit() {
+            ctx.program().abort(why);
         }
+        e
     }
 }
 

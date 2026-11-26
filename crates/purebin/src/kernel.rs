@@ -367,6 +367,9 @@ pub(crate) struct ProgramState {
     pub(crate) space: usize,
     /// Its exit status, once it has exited.
     pub(crate) exited: Option<u32>,
+    /// Why its run was aborted ([`Program::abort`]): it ended without an
+    /// exit status.
+    pub(crate) aborted: Option<&'static str>,
     /// Not started yet: waits for a [`StartSignal`] ([`Program::start_after`]).
     pub(crate) held: bool,
     /// Started (or restarted) before it had a binary: starts when it gets one.
@@ -402,6 +405,7 @@ impl ProgramState {
             addr_of_mut!((*s).pid).write(0);
             addr_of_mut!((*s).space).write(0);
             addr_of_mut!((*s).exited).write(None);
+            addr_of_mut!((*s).aborted).write(None);
             addr_of_mut!((*s).held).write(false);
             addr_of_mut!((*s).start_requested).write(false);
             addr_of_mut!((*s).after).write([None; MAX_AFTER]);
@@ -424,6 +428,7 @@ impl ProgramState {
             pid: 0,
             space: 0,
             exited: None,
+            aborted: None,
             held: false,
             start_requested: false,
             after: [None; MAX_AFTER],
@@ -559,20 +564,21 @@ impl Program {
         // What it waits for isn't ready: it starts when it is.
         let after = self.state().after;
         if let Some(signal) = after.into_iter().flatten().find(|s| !s.ready()) {
-            if self.state().exited.is_none() {
+            if self.is_running() {
                 end_program(me); // the run going on ends now
             }
             {
                 let mut s = self.state();
                 s.held = true;
                 s.exited = None;
+                s.aborted = None;
             }
             crate::klog!("[{}] waiting to start again", self.name());
             signal.add_waiting(me);
             return;
         }
         // Ends the run that is going on; one that exited already ended.
-        if self.state().exited.is_none() {
+        if self.is_running() {
             end_program(me);
         }
         for sub in hooks(me) {
@@ -592,6 +598,7 @@ impl Program {
             }
             s.space = crate::mmu::new_space();
             s.exited = None;
+            s.aborted = None;
             s.held = false;
             s.modules = crate::process::Modules::new();
         }
@@ -602,7 +609,7 @@ impl Program {
             sub.program_started(self);
         }
         // Back to the caller's address space, if it was another program.
-        if let Some(c) = caller.filter(|&c| c != index && get().programs.get(c).is_some_and(|p| p.try_state().is_some_and(|s| s.exited.is_none() && !s.released))) {
+        if let Some(c) = caller.filter(|&c| c != index && get().programs.get(c).is_some_and(|p| p.try_state().is_some_and(|s| s.exited.is_none() && s.aborted.is_none() && !s.released))) {
             switch_program(c);
         }
     }
@@ -632,7 +639,7 @@ impl Program {
         let space = {
             let mut s = self.state();
             assert!(s.spawned && !s.released, "release: only a process from Template::spawn, once");
-            assert!(s.exited.is_some(), "release: the process hasn't exited");
+            assert!(s.exited.is_some() || s.aborted.is_some(), "release: the process hasn't exited");
             s.released = true;
             s.own.clear();
             let space = core::mem::replace(&mut s.space, usize::MAX);
@@ -703,6 +710,34 @@ impl Program {
     /// again since).
     pub fn exit_status(&self) -> Option<u32> {
         self.state().exited
+    }
+
+    /// Why its last run was aborted, if it was ([`abort`](Self::abort)).
+    pub fn aborted(&self) -> Option<&'static str> {
+        self.state().aborted
+    }
+
+    /// True while a run goes on: started, and not exited or aborted.
+    pub fn is_running(&self) -> bool {
+        let s = self.state();
+        !s.held && s.exited.is_none() && s.aborted.is_none()
+    }
+
+    /// Ends the run going on without an exit status, because the kernel
+    /// couldn't give it an input it asked for (a download failed, RAM ran
+    /// out): anything after that would be a result of the failure, not of
+    /// its inputs. Its threads end and subsystems let go of what it held,
+    /// as at an exit; `aborted()` says why. A rule may start it again. If
+    /// no rule does, the kernel exits with [`EXIT_ABORTED`]. Callable from a
+    /// handler (also one of its own: the calling thread doesn't continue)
+    /// or a subsystem. Does nothing if no run goes on.
+    pub fn abort(&'static self, why: &'static str) {
+        if !self.is_running() {
+            return;
+        }
+        crate::klog!("[{}] run aborted: {why}", self.name());
+        self.state().aborted = Some(why);
+        end_program(self);
     }
 
     /// The program's name in reports (`[npm] ...`): its template's, set
@@ -850,9 +885,13 @@ pub(crate) fn final_status() -> Option<u32> {
     match k.setup_programs {
         // Only processes kernel code made (Template::spawn): theirs go to it.
         0 => Some(0),
-        n => k.programs.get(n - 1).and_then(|p| p.exit_status()),
+        n => k.programs.get(n - 1).and_then(|p| p.exit_status().or(p.aborted().map(|_| EXIT_ABORTED))),
     }
 }
+
+/// The kernel's exit code when its last program's run was aborted
+/// ([`Program::abort`]) and nothing started it again.
+pub const EXIT_ABORTED: u32 = 104;
 
 /// The names of the programs still waiting to start, for reports.
 pub(crate) struct Waiting;

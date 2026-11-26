@@ -395,6 +395,13 @@ sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(d
   a server restarts. Only what was actually read counts: an edit to a
   file nobody read restarts nothing. (What it wrote to its own root last
   run isn't tracked, and isn't there: each run's root is fresh.)
+- A run ends with an exit status, its result whatever the status (a
+  failing test is a result: the action cache stores it and a hit
+  restores it), or the kernel aborts it (`p.abort(why)`) when it can't
+  give the run an input it asked for: a mirror's failed fetch, RAM
+  running out. An aborted run is no result: nothing is stored or
+  published, and rules start it again after 5 s, doubling up to a
+  minute. Without a rule, the kernel exits with 104.
 - `sys::fs::Output::new(producer, Publish::Exit)`: the producer writes a
   fresh, empty tree each run (`writer()`, visible only to it); when it
   exits with 0 that tree is published, and `reader()` (read-only) shows

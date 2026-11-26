@@ -14,6 +14,7 @@ use core::cell::Cell;
 use purebin_posix::fs::Ram;
 use purebin::{Kernel, Program, StartSignal, Subsystem, println};
 use purebin_posix as sys;
+use purebin_posix::rerun::Rule;
 
 purebin::entry!(setup);
 
@@ -67,10 +68,9 @@ struct Editor {
 impl Subsystem for Editor {
     fn idle(&self) -> bool {
         let s = &self.s;
-        let fetching = !self.fetch.is_waiting() && self.fetch.exit_status().is_none();
-        // npm not running (it may not have run at all: a cache hit), nor
-        // waiting for packages being fetched.
-        let npm_running = !s.npm.is_waiting() && s.npm.exit_status().is_none();
+        let fetching = self.fetch.is_running();
+        // npm not running (it may not have run at all: a cache hit).
+        let npm_running = s.npm.is_running();
         if npm_running || s.server.is_waiting() || s.server.exit_status().is_some() || fetching {
             return false; // not settled
         }
@@ -93,11 +93,17 @@ impl Subsystem for Editor {
         self.fetched.set(false);
         let step = self.step.get();
         self.step.set(step + 1);
+        let npm = s.npm_rule.last_run();
+        let npm_last = match npm.state {
+            purebin_posix::run::State::Exited(code) => code,
+            _ => 999, // not a run that ended
+        };
         println!(
-            "   [npm ran {}x, {} cache hits, {} published; server ran {}x]",
+            "   [npm ran {}x, {} cache hits, {} published, last exit {npm_last}{}; server ran {}x]",
             s.npm_rule.runs(),
             s.npm_rule.hits(),
             s.deps.publishes(),
+            if npm.cached { " from the cache" } else { "" },
             s.server_rule.restarts() + 1
         );
         match step {
@@ -127,6 +133,18 @@ impl Subsystem for Editor {
                 self.app.file("/package.json", include_bytes!("../app/package.json"));
                 self.app.file("/package-lock.json", include_bytes!("../app/package-lock.json"));
                 self.app.file("/server.js", include_bytes!("../app/server.js"));
+            }
+            6 => {
+                println!("-- add semver to package.json only (the lockfile doesn't pin it: npm fails)");
+                self.app.file("/package.json", include_bytes!("../edits/package-unpinned.json"));
+            }
+            7 => {
+                println!("-- put back package.json (a cache hit)");
+                self.app.file("/package.json", include_bytes!("../app/package.json"));
+            }
+            8 => {
+                println!("-- the same package.json without semver pinned again (the failure from the cache)");
+                self.app.file("/package.json", include_bytes!("../edits/package-unpinned.json"));
             }
             _ => {
                 println!("-- the file tree's view of /node_modules/is-odd");
