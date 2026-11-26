@@ -1,8 +1,9 @@
 //! Node.js for Linux on arm64 from nixpkgs (`nodejs-slim_22`, `_24` and
 //! `_26`, each with its npm: [`V22`], [`V24`], [`V26`]), fetched from the Nix binary cache
 //! (`purebin_fetch::nix`, checked by signature and hash) the first time and
-//! from the cache after that; and npm's cache made from a lockfile
-//! ([`npm`]).
+//! from the cache after that; and a registry for npm
+//! ([`Node::npm_registry`]: registry.npmjs.org's tarballs, mirrored by the
+//! kernel).
 //!
 //! ```ignore
 //! let downloads = purebin_fetch::download::Downloads::new(k, purebin_host::cache::open(purebin_host::host_cache!()), purebin_net::Net::new(), purebin_posix::host_entropy!());
@@ -25,8 +26,6 @@
 #![no_std]
 
 extern crate alloc;
-
-pub mod npm;
 
 use purebin::{Kernel, Program};
 use purebin_posix as sys;
@@ -199,15 +198,6 @@ impl Node {
     /// npm's files (`lib/node_modules/npm`), read-only.
     pub fn npm(&self) -> &'static dyn FileSystem {
         self.npm.tree("lib/node_modules/npm")
-    }
-
-    /// The packages the lockfile at `path` in `fs` pins, as npm's cache
-    /// (`--cache`, with `--offline`), from registry.npmjs.org (the same
-    /// downloads, which may then reach it). Programs that use it:
-    /// `p.start_after(packages)`.
-    pub fn npm_packages(&self, fs: &'static dyn FileSystem, path: &'static str) -> &'static npm::NpmCache {
-        self.downloads.allow(purebin_net::outbound!("registry.npmjs.org", 443));
-        npm::NpmCache::new(self.downloads, fs, path)
     }
 
     /// A mirror of registry.npmjs.org's package tarballs, in a `Net` of its

@@ -596,3 +596,8 @@ fn setup(k: &mut Kernel) {
   nor its time with a warm cache (~7 s either way). The in-kernel
   listener (`Net::listen_in_kernel`) is back for it. `npm-install`
   still uses the lockfile's cache.
+- The mirror everywhere: `npm-install` (`npm install`, not `ci`) uses
+  it too, and asked for the three tarballs only (no metadata with a
+  complete lockfile); its tree still matches Linux's. The npm cache made
+  from a lockfile (`purebin_node::npm`, `node.npm_packages`, 342 lines)
+  is gone, and `purebin-node` no longer needs serde.

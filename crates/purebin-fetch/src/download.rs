@@ -5,7 +5,6 @@
 //! let downloads = purebin_fetch::download::Downloads::new(k, cache, net, purebin_posix::host_entropy!());
 //! downloads.allow(purebin_net::outbound!("nodejs.org", 443));          // where curl may connect
 //! let node = downloads.archive(NODE_URL, NODE_SHA256);               // a .tar.gz, unpacked
-//! let packages = purebin_node::npm::NpmCache::new(downloads, app, "package-lock.json");
 //! ```
 //!
 //! The unit is a pinned file, [`Downloads::file`]`(url, hash)`
@@ -13,7 +12,7 @@
 //! the layer checks itself, e.g. by a signature): the layers built on it ask for
 //! files and use them once they're [`done`](Fetch::done):
 //! [`archive`](Downloads::archive) (binaries and trees from a `.tar.gz`),
-//! `purebin_node::npm` (a package per lockfile entry).
+//! [`mirror`](crate::mirror) (a file per URL a client asks for).
 //!
 //! A file is looked up in the cache ([`purebin_host::cache`](purebin_host::cache))
 //! when it's asked for: a SHA-256 file is the blob of that name; another

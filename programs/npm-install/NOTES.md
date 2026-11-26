@@ -1,25 +1,26 @@
 # npm-install
 
-Kernel for `npm install --offline`: npm 11.20.0 on Node v26.13.1 installs
-a small project's dependencies from an embedded npm cache, and the
+Kernel for `npm install`: npm 11.20.0 on Node v26.13.1 installs a small
+project's dependencies from a registry mirror the kernel serves, and the
 resulting `node_modules` tree is compared with Linux's, file by file.
 
 - The project (`files/package.json`, `files/package-lock.json`):
   `is-odd@3.0.1` (which depends on `is-number@6.0.0`) and `semver@7.6.3`
   (which has a `bin`, so npm makes `node_modules/.bin/semver` a symbolic
   link).
-- The cache: made by the kernel from the lockfile (`purebin_node::npm`, through
-  `node.npm_packages`): each package `package-lock.json` pins comes from
-  the host cache, or is downloaded from registry.npmjs.org by a
-  restricted fetcher (curl from the Nix store) and checked against its
-  `integrity` (SHA-512). The kernel lays them out as npm's `_cacache`
-  (tarballs under `content-v2`, one minimal index entry per URL),
-  mounted read-only at `/cache`. npm needs nothing else offline: no
-  registry metadata while the lockfile is complete (checked: the cache
-  this test embedded before, an online install's, worked with only the
-  tarballs and entries without response headers).
-- npm runs with `--prefix /proj --cache /cache --logs-dir /tmp/npm-logs
-  --no-audit --no-fund --silent` (silent: its summary line has a duration).
+- The registry: `node.npm_registry()` (`purebin_fetch::mirror`), a
+  mirror of registry.npmjs.org's tarballs that the kernel serves over
+  plain HTTP in a `Net` of npm's own; npm's sockets reach it and nothing
+  else. Each tarball comes from the host cache, or is fetched by a
+  restricted fetcher (curl from the Nix store) and cached by URL; npm
+  checks it against the lockfile's `integrity` (SHA-512). Package
+  metadata isn't served (404): `npm install` with a complete lockfile
+  doesn't ask for it (checked: 3 requests, all tarballs).
+- npm runs with `--registry http://127.0.0.1:4873/ --prefix /proj --cache
+  /tmp/npm-cache --logs-dir /tmp/npm-logs --no-audit --no-fund
+  --no-update-notifier --silent` (silent: its summary line has a
+  duration; without `--no-update-notifier` npm asks for its own
+  metadata).
 - `files.export_tree("/proj/node_modules")` sends every file and a listing
   of the tree (types, sizes, link targets); `expected_files/` holds Linux's
   files and the same listing made with `find` (command in
@@ -33,8 +34,9 @@ On Linux (a clean directory with the same `package.json` and
 node --single-threaded npm/bin/npm-cli.js install --offline --cache <cache> --no-audit --no-fund --silent
 ```
 
-gave the same tree twice in a row. purebin matches it: 63 files, ~28,000
-syscalls, ~6 s emulated, under 1 s with `--accel`, 208 MiB of RAM.
+gave the same tree twice in a row. purebin matches it: 63 files, ~30,000
+syscalls, under 1 s with `--accel`, 528 MiB of RAM (the Nix store
+included).
 
 ## Shortcuts taken
 

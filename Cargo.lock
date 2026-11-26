@@ -576,8 +576,6 @@ dependencies = [
  "purebin-host",
  "purebin-net",
  "purebin-posix",
- "serde",
- "serde_json",
 ]
 
 [[package]]

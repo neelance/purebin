@@ -2,7 +2,7 @@
 name = "purebin-node"
 version = "0.1.0"
 edition = "2024"
-description = "Node.js and npm from the Nix binary cache, and npm's cache made from a lockfile"
+description = "Node.js and npm from the Nix binary cache, and a registry mirror for npm"
 
 [dependencies]
 purebin = { path = "../purebin" }
@@ -10,5 +10,3 @@ purebin-posix = { path = "../purebin-posix" }
 purebin-host = { path = "../purebin-host" }
 purebin-net = { path = "../purebin-net" }
 purebin-fetch = { path = "../purebin-fetch" }
-serde = { version = "1.0.229", default-features = false, features = ["derive", "alloc"] }
-serde_json = { version = "1.0.154", default-features = false, features = ["alloc"] }

@@ -129,9 +129,7 @@ Reference paths are relative to the upstream repositories:
   "update the lockfile" action with network access, apart from the
   hermetic install. The mirror (`purebin_fetch::mirror`) could serve
   the metadata to that action only, uncached.
-- **The mirror after the prototype**: either replace `purebin_node::npm`
-  (342 lines) with it everywhere (`npm-install` too) or keep both. Open
-  points: npm's own cache (`--cache /tmp/npm-cache`, in the program's
+- **The npm mirror's open points**: npm's own cache (`--cache /tmp/npm-cache`, in the program's
   RAM root) survives its reruns, so a rerun reads the previous run's
   cache (a hidden input; harmless for `npm ci`, which checks integrity);
   a fresh directory per run would close it. The mirror doesn't check
@@ -202,10 +200,11 @@ Reference paths are relative to the upstream repositories:
   merged view instead of a copy would make both cheap.
 - **Retrying downloads**: a file the fetcher didn't get is logged and
   given up for that request (npm then fails on its own); the next request
-  (a changed lockfile) tries again. A dev server could retry on its own
-  once the network is back.
+  for it tries again. A dev server could retry on its own once the
+  network is back.
 - **`FileSystem::contents` lends `&'static` bytes** that `Ram` frees on
-  unlink or truncate: `purebin_node::npm` hashed freed memory once (it copies now).
+  unlink or truncate: the npm cache made from a lockfile (since replaced
+  by the mirror) hashed freed memory once.
   A borrow tied to the file system, or bytes kept alive by an `Rc`.
 
 - **xz archives**: only gzip is unpacked (Node ships both); an xz decoder

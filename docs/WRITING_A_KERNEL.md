@@ -150,7 +150,7 @@ network code):
 | `purebin-dashboard` | the dashboard program |
 | `purebin-dashboard-files` | the file tree program |
 | `purebin-fetch` | `download` (files and archives pinned by hash), `nix` (store paths) |
-| `purebin-node` | Node and npm from the Nix store (`Node::v22`, `v24`, `v26`); `node.register(p, ...)`: the syscalls Node itself needs (the harness adds the rest); npm's cache from a lockfile (`npm`) |
+| `purebin-node` | Node and npm from the Nix store (`Node::v22`, `v24`, `v26`); `node.register(p, ...)`: the syscalls Node itself needs (the harness adds the rest); a registry mirror for npm (`npm_registry`) |
 | `purebin-git`, `purebin-map` | a repository's tree; a tool per item |
 
 Harnesses write `use purebin_posix as sys;` and then `sys::fd::Fds`,
@@ -465,8 +465,10 @@ sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(d
   host. Then `downloads.archive(URL, SHA256)` for a `.tar.gz`:
   `k.program_later(argv)` + `archive.binary_for(p, "dir/bin/node")` for a
   binary that arrives later, `archive.tree("dir/lib/...")` for a directory
-  to mount; `purebin_node::npm::NpmCache::new(downloads, fs, "package-lock.json")`
-  for npm's cache; `downloads.file(url, Hash::Sha256(..))` for a single
+  to mount; `node.npm_registry()` for npm's registry (a mirror of
+  registry.npmjs.org's tarballs in a `Net` of its own: give npm sockets
+  in it and `--registry` `purebin_node::NPM_REGISTRY`; npm then needs a
+  complete lockfile); `downloads.file(url, Hash::Sha256(..))` for a single
   file (a layer of your own: wait until `fetch.done()`, then
   `fetch.take()`). The kernel checks every file's hash and caches it
   (keyed by the hash: rebuilds keep it); what's missing is fetched in one

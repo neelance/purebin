@@ -1,6 +1,6 @@
-//! Kernel for `npm install --offline`: npm installs a small project's
-//! dependencies (is-odd, is-number, semver) from a cache the kernel makes
-//! from its lockfile (packages downloaded and checked by the kernel), and
+//! Kernel for `npm install`: npm installs a small project's dependencies
+//! (is-odd, is-number, semver) from a registry mirror the kernel serves
+//! (the tarballs the lockfile pins, fetched and cached by the kernel), and
 //! the resulting `node_modules` tree is compared with Linux's. See
 //! NOTES.md.
 
@@ -28,13 +28,13 @@ fn setup(k: &mut Kernel) {
     let files = sys::fs::Files::new(fds, root);
     node.mount(root, files); // the store (Node, its loader and libraries), /proc/self/exe
     files.mount("/usr/lib/node_modules/npm", node.npm());
-    // The project, and npm's cache (read-only; npm's logs go to /tmp).
+    // The project (npm's cache and logs go to /tmp).
     root.file("/proj/package.json", include_bytes!("../files/package.json"));
     root.file("/proj/package-lock.json", include_bytes!("../files/package-lock.json"));
-    // The packages the lockfile pins, as npm's cache (from
-    // registry.npmjs.org the first time; the fetcher is made before npm,
-    // whose exit code is the kernel's).
-    let packages = node.npm_packages(root, "proj/package-lock.json");
+    // npm's registry: a mirror of registry.npmjs.org's tarballs, in a `Net`
+    // of its own (from the host cache, or fetched by the kernel; the
+    // fetcher is made before npm, whose exit code is the kernel's).
+    let registry = node.npm_registry();
     let p = node.program(
         k,
         &[
@@ -42,22 +42,22 @@ fn setup(k: &mut Kernel) {
             "--single-threaded",
             "/usr/lib/node_modules/npm/bin/npm-cli.js",
             "install",
-            "--offline",
+            "--registry",
+            purebin_node::NPM_REGISTRY,
             "--prefix",
             "/proj",
             "--cache",
-            "/cache",
+            "/tmp/npm-cache",
             "--logs-dir",
             "/tmp/npm-logs",
             "--no-audit",
             "--no-fund",
+            "--no-update-notifier",
             "--silent",
         ],
     );
     p.env(&["HOME=/root", "PATH=/usr/bin"]);
-    p.start_after(packages);
 
-    files.mount("/cache", packages.files());
     // What npm installed, compared with programs/npm-install/expected_files/.
     files.export_tree("/proj/node_modules");
     files.export("/proj/package-lock.json");
@@ -67,6 +67,8 @@ fn setup(k: &mut Kernel) {
     // What Node itself needs: the loader, memory, threads, clocks, libuv's
     // event loop, stdio (purebin_node::Node::register; nothing outside the kernel).
     node.register(p, fds, files, poll, pipes);
+    // Sockets in the registry's `Net`: the mirror and nothing else.
+    purebin_net::Sockets::new(registry, fds).register(p);
     purebin::syscalls!(p, {
         // Who am I: npm asks for its groups.
         GETGROUPS         => sys::process::getgroups_none,
@@ -82,9 +84,8 @@ fn setup(k: &mut Kernel) {
         // kernel couldn't fetch: npm reports it isn't cached).
         UNLINKAT          => files.unlinkat(),
         GETPPID           => sys::process::getppid,
-        SOCKET            => sys::no_sockets,
 
-        // npm install: reading the cache (pread64, listing directories),
+        // npm install: its cache in /tmp (pread64, listing directories),
         // extracting the packages into /proj/node_modules, linking
         // .bin/semver and marking it executable, timing and resource reports.
         GETDENTS64        => fds.getdents64(),
