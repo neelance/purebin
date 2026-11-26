@@ -10,7 +10,8 @@ that doesn't exist (an empty listing).
 
 Found by: an empty export (its slice pointer is dangling, `0x1`) made the
 kernel clean the data cache at address 0, a kernel fault. Only with
-`--accel`: QEMU's emulation ignores cache maintenance on unmapped
-addresses, so `cargo xtask test stuck --accel` is the test that matters.
+the hypervisor (the default on Apple Silicon): QEMU's emulation ignores
+cache maintenance on unmapped addresses, so the accelerated run of
+`cargo xtask test stuck` is the test that matters.
 
 No shortcuts: the program needs only these few syscalls.

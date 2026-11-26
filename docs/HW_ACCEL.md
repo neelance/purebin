@@ -1,9 +1,10 @@
 # CPU emulation vs. hardware acceleration
 
-`cargo xtask run|trace|test` emulate the CPU by default (QEMU TCG,
-`-cpu cortex-a72`). `--accel` runs the same kernel under the Mac's hypervisor
-instead (`-accel hvf -cpu host`): guest code runs directly on the Apple
-Silicon CPU.
+`cargo xtask run|trace|test` run the kernel under the Mac's hypervisor
+where there is one (`-accel hvf -cpu host`: guest code runs directly on
+the Apple Silicon CPU), and emulate the CPU elsewhere or with `--emulate`
+(QEMU TCG, `-cpu cortex-a72`). `--accel` insists on the hypervisor. Until
+2026-11-26 emulation was the default (see "Recommendation").
 
 Measured 2026-11-21 on an Apple Silicon Mac, QEMU 11.1.3. Benchmarks are
 `programs/bench` (C) and `programs/bench-lua` (Lua); they print timings, so
@@ -56,7 +57,7 @@ check): 0.73 s emulated, 0.47 s accelerated.
 
 ## Trade-offs
 
-| | Emulated (default) | `--accel` |
+| | Emulated (`--emulate`) | Accelerated (default where possible) |
 |---|---|---|
 | Speed | 10-15× slower for real workloads | Near native |
 | Runs on | Any host QEMU runs on (CI, Linux x86) | macOS on Apple Silicon only (Linux arm64 would use `-accel kvm`; untested) |
@@ -82,11 +83,16 @@ check): 0.73 s emulated, 0.47 s accelerated.
 
 ## Recommendation
 
-Keep emulation as the default: it runs everywhere, supports instruction
-tracing, and is fast enough for typical test programs (< 100 ms). Use
-`--accel` for compute-heavy programs, benchmarks, and as a second check on
-real hardware (`cargo xtask test --accel`), since it catches anything that
-only works because emulation is more forgiving.
+First (2026-11-21, 8 tests, 0.73 s emulated): keep emulation as the
+default, it runs everywhere, supports instruction tracing, and was fast
+enough. Since 2026-11-26 the hypervisor is the default where there is
+one: the suite had grown to 34 tests, and those running programs from
+the Nix store (Node, npm, git) unpack ~240 MB at each boot, which
+emulated takes ~10 s per test. Measured: 19.6 s accelerated, 80.9 s
+emulated (33 tests, `devserver` aside). Use `--emulate` for instruction
+tracing and as a second check (`cargo xtask test --emulate`): each mode
+has caught bugs the other didn't (`programs/stuck` needs the
+hypervisor; emulation models the architecture, not a chip).
 
 Not measured: KVM on Linux arm64, `-icount`, and programs that need more
 than the fixed 1 GiB of RAM (128 MiB when this was measured).

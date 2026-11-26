@@ -1,7 +1,7 @@
 # bench
 
 Micro-benchmarks for comparing CPU emulation and hardware acceleration
-(`cargo xtask run bench` vs `cargo xtask run bench --accel`): syscall round
+(`cargo xtask run bench --emulate` vs `cargo xtask run bench`): syscall round
 trip, a tight integer loop, and a 32 MiB allocation + memset. Results and
 analysis: `docs/HW_ACCEL.md`.
 

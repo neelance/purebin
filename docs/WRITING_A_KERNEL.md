@@ -94,7 +94,7 @@ At exit the kernel tells the host where each exported file is in memory (as
 it is then; "didn't exist" if the program never created it or deleted it),
 and xtask copies the bytes straight out of guest RAM through QEMU's control
 socket (QMP `pmemsave`). That is fast: a 100 MiB file takes about half a
-second, emulated or with `--accel`.
+second, emulated or accelerated.
 
 - `cargo xtask run`/`trace`/`test` save them under
   `target/purebin-files/<name>/` (e.g. `target/purebin-files/files/out/report.txt`).
@@ -952,6 +952,6 @@ Enough to change the library itself, e.g. to add a kernel feature:
 
 - Program fd 1 → QEMU stdout (what `test` compares).
 - Program fd 2 and `[kernel]` lines → QEMU stderr.
-- Add `--accel` to `run`, `trace` or `test` to use the Mac's hypervisor
-  instead of CPU emulation (much faster for compute-heavy programs; same
-  results).
+- `run`, `trace` and `test` use the Mac's hypervisor where there is one
+  (Apple Silicon); add `--emulate` to emulate the CPU instead (slower,
+  but with instruction tracing; same results).

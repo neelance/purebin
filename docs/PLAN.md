@@ -705,3 +705,10 @@ fn setup(k: &mut Kernel) {
   retry); `Files` clears its inputs' reads at each run and records a
   mount's reads when it's made (no search, no `track`); `Rerun`'s
   duplicate methods and `Source`'s unused `dir`/`executable` gone.
+- xtask uses the host's hypervisor by default where there is one (macOS
+  on Apple Silicon, `kern.hv_support`), else emulates; `--emulate` asks
+  for emulation, `--accel` insists on HVF. Measured before: the suite
+  took 19.6 s accelerated, 80.9 s emulated (33 tests); six tests running
+  programs from the Nix store take most of it (each boot unpacks the
+  closure: ~1 s accelerated, ~10 s emulated), git-clone also ~2 s on
+  GitHub. `docs/HW_ACCEL.md`'s recommendation updated.

@@ -5,8 +5,10 @@
 //!       [--only=futex,clone]                  ... or only these syscalls
 //!   cargo xtask test [program...]             build, boot, compare with expectations
 //!
-//! `--accel` runs QEMU with the host's hypervisor (macOS: HVF) instead of
-//! emulating the CPU; works with run, trace and test.
+//! QEMU runs the kernel with the host's hypervisor (macOS on Apple Silicon:
+//! HVF) where there is one, else it emulates the CPU. `--emulate` asks for
+//! emulation (instruction tracing, a second check), `--accel` for the
+//! hypervisor; both work with run, trace and test.
 //!
 //! Ports a kernel makes reachable (`host_port!`): the kernel gets its own
 //! address on a network only the Mac reaches, through vmnet-helper
@@ -41,14 +43,19 @@ const TEST_TIMEOUT_ONLINE: Duration = Duration::from_secs(600);
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // An unknown flag (a typo like `--acel`) would otherwise be ignored.
-    if let Some(bad) = args.iter().find(|a| a.starts_with("--") && !matches!(a.as_str(), "--release" | "--accel" | "--fp-save-always") && !a.starts_with("--only=")) {
-        eprintln!("unknown option `{bad}` (known: --release, --accel, --fp-save-always, --only=... for trace)");
+    if let Some(bad) = args.iter().find(|a| a.starts_with("--") && !matches!(a.as_str(), "--release" | "--accel" | "--emulate" | "--fp-save-always") && !a.starts_with("--only=")) {
+        eprintln!("unknown option `{bad}` (known: --release, --accel, --emulate, --fp-save-always, --only=... for trace)");
+        return ExitCode::from(2);
+    }
+    if args.iter().any(|a| a == "--accel") && args.iter().any(|a| a == "--emulate") {
+        eprintln!("--accel and --emulate: choose one");
         return ExitCode::from(2);
     }
     // QEMU and vmnet-helper stop with xtask, whatever signal stops it.
     stop::install();
     let release = args.iter().any(|a| a == "--release");
-    ACCEL.store(args.iter().any(|a| a == "--accel"), std::sync::atomic::Ordering::Relaxed);
+    let accel = args.iter().any(|a| a == "--accel") || (!args.iter().any(|a| a == "--emulate") && hypervisor());
+    ACCEL.store(accel, std::sync::atomic::Ordering::Relaxed);
     FP_SAVE_ALWAYS.store(args.iter().any(|a| a == "--fp-save-always"), std::sync::atomic::Ordering::Relaxed);
     let rest: Vec<&str> = args.iter().map(String::as_str).filter(|a| !a.starts_with("--")).collect();
     // `name=value` after the program: kernel arguments (`purebin::kernel_arg!`).
@@ -69,9 +76,9 @@ fn main() -> ExitCode {
         _ => {
             eprintln!(
                 "usage: cargo xtask new <program> <linux-binary>\n       \
-                 cargo xtask run <program> [name=value...] [--release] [--accel] [--fp-save-always]\n       \
-                 cargo xtask trace <program> [name=value...] [--release] [--accel] [--fp-save-always] [--only=futex,clone,...]\n       \
-                 cargo xtask test [program...] [--release] [--accel] [--fp-save-always]"
+                 cargo xtask run <program> [name=value...] [--release] [--accel|--emulate] [--fp-save-always]\n       \
+                 cargo xtask trace <program> [name=value...] [--release] [--accel|--emulate] [--fp-save-always] [--only=futex,clone,...]\n       \
+                 cargo xtask test [program...] [--release] [--accel|--emulate] [--fp-save-always]"
             );
             ExitCode::from(2)
         }
@@ -111,8 +118,16 @@ fn build(name: &str, release: bool, trace: bool) -> Result<PathBuf, String> {
 /// `run` and `trace`.
 static KERNEL_ARGS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 
-/// Set by `--accel`: use the host hypervisor instead of CPU emulation.
+/// Use the host hypervisor instead of CPU emulation: where there is one,
+/// unless `--emulate`; always with `--accel`.
 static ACCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// True if QEMU can use the host's hypervisor: macOS on Apple Silicon with
+/// the Hypervisor framework available (`sysctl kern.hv_support`).
+fn hypervisor() -> bool {
+    cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        && Command::new("sysctl").args(["-n", "kern.hv_support"]).output().is_ok_and(|o| o.stdout.trim_ascii() == b"1")
+}
 
 /// Set by `--fp-save-always`: build the kernel to save the programs' FP/SIMD
 /// registers on every trap (`purebin::simd`), a diagnostic: if a crash goes

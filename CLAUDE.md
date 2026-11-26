@@ -108,8 +108,11 @@ aarch64-unknown-linux-musl (Rust test programs). rustup is keg-only: prefix with
 - `cargo xtask trace <program> [--only=futex,clone]` — same, logging every syscall (or just those)
   (`run`, `trace` and `test` add `<function+off>` to `pc`/`lr` addresses in kernel reports)
 - `cargo xtask test [program...]` — build, boot, compare stdout/exit code with expectations
-- `--accel` (run/trace/test): use the Mac's hypervisor (HVF) instead of CPU emulation
-  (see `docs/HW_ACCEL.md`).
+- run/trace/test use the Mac's hypervisor (HVF) where there is one (Apple
+  Silicon), else they emulate the CPU. `--emulate` asks for emulation
+  (instruction tracing, a second check: it's more forgiving about cache
+  maintenance, stricter about nothing), `--accel` insists on HVF (see
+  `docs/HW_ACCEL.md`). The suite: ~20 s accelerated, ~80 s emulated.
 - `--fp-save-always` (run/trace/test): a diagnostic build that saves the programs'
   FP/SIMD registers on every trap (see Gotchas). `programs/bench*` have no expected.txt: benchmarks, not tests.
 
@@ -128,7 +131,7 @@ declaring it is (`crates/purebin/linker.ld` gathers them).
   (Through `sys::console::write`, or `sys::fd`'s `Stdout`/`Stderr` open files.)
   The kernel exits by writing an exit marker line there and powering off
   (PSCI); xtask turns the marker into its exit code. No semihosting, so the
-  same kernel runs emulated and with `--accel`.
+  same kernel runs emulated and accelerated.
 - Host directories (`host_dir!`): records in the kernel's `.purebin_host_dirs`
   section; xtask adds a read-only `virtio-9p-device` per directory.
 - Outbound destinations (`outbound!`, granted per program with
@@ -180,7 +183,7 @@ declaring it is (`crates/purebin/linker.ld` gathers them).
 - **Code, not configuration.** Kernels are configured only by their Rust
   code (`setup`). Don't add config files or xtask options that change what a
   kernel does (inputs, arguments, handlers, memory); improve the library API
-  instead. xtask options only choose how to run (`--accel`, `trace --only`).
+  instead. xtask options only choose how to run (`--emulate`, `trace --only`).
   See "Code, not configuration" in `docs/PLAN.md`.
 
 ## Gotchas

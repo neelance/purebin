@@ -5,7 +5,7 @@ host directory: `programs/devserver/app`, shared read-only over 9P
 (`purebin_host::Host`, `host_dir!`). Edit files there while it runs:
 
 ```bash
-cargo xtask run devserver-host --accel
+cargo xtask run devserver-host
 ```
 
 The server answers on port 8080, the dashboard on 7000 and the file
