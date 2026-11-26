@@ -719,3 +719,11 @@ fn setup(k: &mut Kernel) {
   ~11 s accelerated (was ~31 s), ~84 s emulated (was ~157 s); now
   bounded by `devserver` (10 s and 76 s on its own). Passed four runs in
   a row.
+- `Ram` lookups were a linear scan of the whole table (`Table::find`),
+  and so was finding a free slot for a new entry. Measured in the
+  devserver test: 400,000 lookups took 4.5 s of an 8.8 s run (366
+  million entries compared; the Nix store tree is large, and Node looks
+  up thousands of paths per run). Now an index by path and a free list:
+  `devserver` 10 s -> 3.5 s (store unpack 1.1 s -> 0.27 s, each npm run
+  ~1.15 s -> ~0.4 s), the suite 11 s -> 6.3 s, emulated 84 s -> 32 s.
+  The longest test is now `git-clone` (~4 s, mostly GitHub).

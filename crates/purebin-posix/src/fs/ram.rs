@@ -14,7 +14,9 @@
 //! ([`read_dir`](Table::read_dir)).
 //!
 //! File contents are freed when a file is gone (unlinked and closed) and
-//! when a growing file moves to a bigger buffer.
+//! when a growing file moves to a bigger buffer. Lookups go through an
+//! index by path (a Nix closure is tens of thousands of entries, and Node
+//! looks up thousands of paths per run); new entries reuse free slots.
 //!
 //! Used as a program's root ([`Files::new`](super::Files::new)), the
 //! harness's `Ram` is the base: the program sees and writes its run's
@@ -28,6 +30,7 @@
 //! renamed.
 
 use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -123,6 +126,10 @@ impl File {
 /// The entries of a [`Ram`] file system.
 pub struct Table {
     files: Vec<Option<File>>,
+    /// The linked entries by path: lookups don't scan `files`.
+    index: BTreeMap<Vec<u8>, usize>,
+    /// Free slots in `files` (dropped entries), reused first.
+    free: Vec<usize>,
     /// Set when an operation failed because of a kernel limit rather than
     /// something the program did; see [`take_limit`](Self::take_limit).
     limit: Option<&'static str>,
@@ -146,7 +153,14 @@ impl Table {
             mtime: crate::time::BOOT_EPOCH,
             exec: false,
         })];
-        Table { files, limit: None }
+        Table::of(files)
+    }
+
+    /// A table of `files`, indexed.
+    fn of(files: Vec<Option<File>>) -> Self {
+        let index = files.iter().enumerate().filter_map(|(i, f)| f.as_ref().filter(|f| f.linked).map(|f| (f.path().to_vec(), i))).collect();
+        let free = files.iter().enumerate().filter(|(_, f)| f.is_none()).map(|(i, _)| i).collect();
+        Table { files, index, free, limit: None }
     }
 
     fn add_file(&mut self, path: &'static str, data: &'static [u8]) {
@@ -178,7 +192,7 @@ impl Table {
     }
 
     fn find(&self, p: &[u8]) -> Option<usize> {
-        self.files.iter().position(|f| f.as_ref().is_some_and(|f| f.linked && f.path() == p))
+        self.index.get(p).copied()
     }
 
     /// Index of the file or directory at `path` (absolute, or relative to
@@ -248,9 +262,10 @@ impl Table {
         Ok(self.put(File { path: p, data, linked: true, open: 0, dir, link, mtime: now(), exec: false }))
     }
 
-    /// Stores `file` in a free slot; its index.
+    /// Stores `file` (linked) in a free slot; its index.
     fn put(&mut self, file: File) -> usize {
-        match self.files.iter().position(|f| f.is_none()) {
+        let path = file.path().to_vec();
+        let slot = match self.free.pop() {
             Some(slot) => {
                 self.files[slot] = Some(file);
                 slot
@@ -259,7 +274,9 @@ impl Table {
                 self.files.push(Some(file));
                 self.files.len() - 1
             }
-        }
+        };
+        self.index.insert(path, slot);
+        slot
     }
 
     /// The entry of directory `dir` at listing position `pos`, and the
@@ -304,6 +321,8 @@ impl Table {
     }
 
     fn remove(&mut self, idx: usize) {
+        let path = self.file(idx).path().to_vec();
+        self.index.remove(&path);
         let f = self.file_mut(idx);
         f.linked = false;
         if f.open == 0 {
@@ -320,6 +339,7 @@ impl Table {
             mmu::free_contiguous(addr, cap);
         }
         self.files[idx] = None;
+        self.free.push(idx);
     }
 
     /// Counts an open file referring to file `idx` (see [`close_ref`](Self::close_ref)).
@@ -405,7 +425,10 @@ impl Table {
             _ => {}
         }
         self.make_parents(&target)?;
+        let old = self.file(idx).path().to_vec();
+        self.index.remove(&old);
         self.file_mut(idx).path = target;
+        self.index.insert(target.as_bytes().to_vec(), idx);
         Ok(())
     }
 
@@ -516,7 +539,7 @@ impl Ram {
             .iter()
             .map(|f| f.filter(|f| f.linked).map(copied)) // valid for good: `src` never changes again
             .collect();
-        Box::leak(Box::new(Ram { table: RefCell::new(Table { files, limit: None }), dev: super::next_dev(), view: Default::default(), base: None }))
+        Box::leak(Box::new(Ram { table: RefCell::new(Table::of(files)), dev: super::next_dev(), view: Default::default(), base: None }))
     }
 
     /// This file system as its programs see it, used as their root
