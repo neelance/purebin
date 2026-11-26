@@ -293,6 +293,15 @@ impl Net {
         self
     }
 
+    /// A listening port served by the kernel itself (e.g. a registry mirror, `purebin_fetch::mirror`),
+    /// not by a program: connections are taken with [`KernelListener::accept`].
+    #[doc(hidden)]
+    pub fn listen_in_kernel(&'static self, port: u16) -> Result<KernelListener, Errno> {
+        let port = self.bind(Addr { ip: [0; 4], port })?;
+        port.listening.set(true);
+        Ok(KernelListener { port })
+    }
+
     fn port(&self, port: u16) -> Option<Rc<Port>> {
         self.ports.borrow().get(&port).and_then(Weak::upgrade)
     }
@@ -828,5 +837,61 @@ pub mod handlers {
             put_addr(ctx, peer, addr, addrlen)?;
             Ok(n as u64)
         }
+    }
+}
+
+/// A port the kernel listens on itself ([`Net::listen_in_kernel`]).
+#[doc(hidden)]
+pub struct KernelListener {
+    port: Rc<Port>,
+}
+
+impl KernelListener {
+    /// The next waiting connection, if any (never blocks).
+    #[doc(hidden)]
+    pub fn accept(&self) -> Option<KernelConn> {
+        self.port.queue.borrow_mut().pop_front().map(|(stream, _)| KernelConn { stream })
+    }
+}
+
+/// A connection the kernel serves itself: non-blocking byte I/O.
+#[doc(hidden)]
+pub struct KernelConn {
+    stream: Stream,
+}
+
+impl KernelConn {
+    /// Moves what the peer sent so far to `out`. False once the peer has
+    /// closed its side.
+    #[doc(hidden)]
+    pub fn read(&self, out: &mut Vec<u8>) -> bool {
+        let c = &self.stream.recv;
+        let got = {
+            let mut buf = c.buf.borrow_mut();
+            let n = buf.len();
+            out.extend(buf.drain(..));
+            n
+        };
+        if got > 0 {
+            c.changed();
+        }
+        c.writing.get()
+    }
+
+    /// Queues as much of `data` as fits; returns how much. A peer that
+    /// stopped reading takes everything (it's dropped).
+    #[doc(hidden)]
+    pub fn write(&self, data: &[u8]) -> usize {
+        match self.stream.send.send(data) {
+            Ok(n) => n,
+            Err(Errno::EAGAIN) => 0,
+            Err(_) => data.len(), // EPIPE
+        }
+    }
+
+    /// Ends what we send: the peer reads end of file after the rest.
+    #[doc(hidden)]
+    pub fn close(&self) {
+        self.stream.shutdown_write();
     }
 }

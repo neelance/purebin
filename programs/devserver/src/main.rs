@@ -70,7 +70,7 @@ impl Subsystem for Editor {
         let fetching = !self.fetch.is_waiting() && self.fetch.exit_status().is_none();
         // npm not running (it may not have run at all: a cache hit), nor
         // waiting for packages being fetched.
-        let npm_running = !s.npm.is_waiting() && s.npm.exit_status().is_none() || s.packages.catching_up();
+        let npm_running = !s.npm.is_waiting() && s.npm.exit_status().is_none();
         if npm_running || s.server.is_waiting() || s.server.exit_status().is_some() || fetching {
             return false; // not settled
         }

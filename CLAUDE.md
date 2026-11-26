@@ -59,7 +59,9 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
     the kernel, cached; `download/archive.rs`: a `.tar.gz` unpacked),
     `nix` (store paths and their closures from cache.nixos.org: narinfo
     signatures checked, `.nar.zst` pinned by the narinfo's hash, unpacked
-    into a store tree, ELF files page-aligned).
+    into a store tree, ELF files page-aligned), `mirror` (an HTTPS
+    server's immutable files over plain HTTP in a `Net`, served by the
+    kernel, fetched by the downloads and cached by URL).
   - `purebin-node` (Node and its npm from the Nix store, pinned per
     version: `Node::v22`, `v24`, `v26`; `node.mount(root, files)` gives a program the
     store and `/proc/self/exe`; `node.register(p, fds, files, poll,

@@ -127,7 +127,16 @@ Reference paths are relative to the upstream repositories:
 - **npm without a lockfile** (`npm install` that resolves versions):
   needs registry metadata, which changes over time; an explicit
   "update the lockfile" action with network access, apart from the
-  hermetic install (which `purebin_node::npm` does from the lockfile).
+  hermetic install. The mirror (`purebin_fetch::mirror`) could serve
+  the metadata to that action only, uncached.
+- **The mirror after the prototype**: either replace `purebin_node::npm`
+  (342 lines) with it everywhere (`npm-install` too) or keep both. Open
+  points: npm's own cache (`--cache /tmp/npm-cache`, in the program's
+  RAM root) survives its reruns, so a rerun reads the previous run's
+  cache (a hidden input; harmless for `npm ci`, which checks integrity);
+  a fresh directory per run would close it. The mirror doesn't check
+  what it caches (npm does), and a cold install fetches in rounds as
+  npm asks (the lockfile cache fetched everything in one curl run).
 - **More errnos in the summary**: its bitmask names errnos below 63 only
   (`EAFNOSUPPORT` shows as "other").
 - **`/proc/self/maps`, `/proc/meminfo`**: Node looks for them and works

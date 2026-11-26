@@ -209,4 +209,21 @@ impl Node {
         self.downloads.allow(purebin_net::outbound!("registry.npmjs.org", 443));
         npm::NpmCache::new(self.downloads, fs, path)
     }
+
+    /// A mirror of registry.npmjs.org's package tarballs, in a `Net` of its
+    /// own ([`purebin_fetch::mirror`]): give npm sockets in it
+    /// (`purebin_net::Sockets::new(net, fds).register(npm)`) and
+    /// `--registry` [`NPM_REGISTRY`]. npm fetches what the lockfile pins
+    /// itself (checking each tarball's integrity); the kernel caches each
+    /// by URL. Package metadata isn't served (it changes over time): npm
+    /// needs a complete lockfile (`npm ci`).
+    pub fn npm_registry(&self) -> &'static purebin_net::Net {
+        self.downloads.allow(purebin_net::outbound!("registry.npmjs.org", 443));
+        let net = purebin_net::Net::new();
+        purebin_fetch::mirror::Mirror::serve(self.downloads, net, 4873, "https://registry.npmjs.org", |path| path.contains("/-/"));
+        net
+    }
 }
+
+/// Where npm finds [`Node::npm_registry`]: `--registry` this.
+pub const NPM_REGISTRY: &str = "http://127.0.0.1:4873/";

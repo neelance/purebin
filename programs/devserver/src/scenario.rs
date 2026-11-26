@@ -3,9 +3,9 @@
 //! directory, edited by you).
 //!
 //! Two programs, each with its own files and syscall table:
-//! - `npm ci --offline` installs the app's dependencies from an npm cache
-//!   the kernel makes from the app's lockfile (`purebin_node::npm`) into
-//!   `/app/node_modules`: the writer of an [`Output`], so
+//! - `npm ci` installs the app's dependencies, fetching the tarballs its
+//!   lockfile pins from a registry mirror the kernel serves in a `Net` of
+//!   npm's own (`node.npm_registry()`), into `/app/node_modules`: the writer of an [`Output`], so
 //!   the tree is published only when npm exits successfully. It's a
 //!   cached action: it runs (again) whenever what it read of `/app`
 //!   changed (in practice `package.json` and `package-lock.json`), unless
@@ -38,8 +38,6 @@ pub struct Scenario {
     pub npm: &'static Program,
     pub server: &'static Program,
     pub npm_rule: &'static Cached,
-    /// npm's cache, made from the app's lockfile.
-    pub packages: &'static purebin_node::npm::NpmCache,
     pub server_rule: &'static Rerun,
     pub deps: &'static Output,
     /// The server's network namespace.
@@ -53,10 +51,9 @@ pub struct Scenario {
 
 /// Sets up npm and the server on the app directory `app`, in network `net`.
 pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache, node: &purebin_node::Node, net: &'static Net) -> Scenario {
-    // npm's cache: the packages the app's package-lock.json pins (fetched
-    // from registry.npmjs.org if the cache doesn't have them; again when
-    // the lockfile changes, before npm runs).
-    let packages = node.npm_packages(app, "package-lock.json");
+    // npm's registry: a mirror of registry.npmjs.org's tarballs in a `Net`
+    // of its own (the kernel fetches and caches what npm asks for).
+    let registry = node.npm_registry();
     let npm = node.program(
         k,
         &[
@@ -64,28 +61,28 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache
             "--single-threaded",
             "/usr/lib/node_modules/npm/bin/npm-cli.js",
             "ci",
-            "--offline",
+            "--registry",
+            purebin_node::NPM_REGISTRY,
             "--prefix",
             "/app",
             "--cache",
-            "/cache",
+            "/tmp/npm-cache",
             "--logs-dir",
             "/tmp/npm-logs",
             "--no-audit",
             "--no-fund",
+            "--no-update-notifier",
             "--silent",
         ],
     );
-    npm.named("npm").env(ENV).start_after(packages);
+    npm.named("npm").env(ENV);
     let npm_env = NodeEnv::new(node);
     npm_env.register(node, npm);
-    purebin::syscalls!(npm, {
-        SOCKET => sys::no_sockets, // npm: no network
-    });
+    // npm: sockets in the registry's `Net`, where only the mirror is.
+    purebin_net::Sockets::new(registry, npm_env.fds).register(npm);
     let deps = Output::new(npm, Publish::Exit);
     let npm_files = npm_env.files;
     npm_files.mount("/usr/lib/node_modules/npm", node.npm());
-    npm_files.mount("/cache", packages.files());
     npm_files.mount("/app", app);
     npm_files.mount("/app/node_modules", deps.writer());
     // npm runs only if the cache has no run with the same inputs (what it
@@ -115,7 +112,7 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache
     files.show("/app", app).show("/node_modules", deps.reader());
     dashboard.link("Files", purebin_dashboard_files::PORT);
 
-    Scenario { npm, server, npm_rule, packages, server_rule, deps, net, dashboard, files }
+    Scenario { npm, server, npm_rule, server_rule, deps, net, dashboard, files }
 }
 
 const ENV: &[&str] = &["HOME=/root", "PATH=/usr/bin"];

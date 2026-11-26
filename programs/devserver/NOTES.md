@@ -9,17 +9,19 @@ setup is in `src/scenario.rs`, shared with `programs/devserver-host`
   answers with a line built from `is-odd` and `./lib/greet.js`), with
   `package.json` and `package-lock.json` (is-odd only). Here it is copied
   into RAM, so the harness can edit it.
-- npm (`npm ci --offline`, Node v26.13.1, npm 11.20.0) installs from a
-  cache the kernel makes from the app's `package-lock.json`
-  (`purebin_node::npm`: packages from the host cache, or fetched from
-  registry.npmjs.org and checked against their integrity). When the
-  lockfile changes (adding semver), npm waits until the new packages are
-  there. It writes `/app/node_modules` into an
+- npm (`npm ci`, Node v26.13.1, npm 11.20.0) fetches the tarballs the
+  app's `package-lock.json` pins from a registry mirror the kernel serves
+  in a `Net` of npm's own (`node.npm_registry()`,
+  `purebin_fetch::mirror`, `--registry http://127.0.0.1:4873/`): each
+  from the host cache, or fetched from registry.npmjs.org by the
+  downloads' curl, then cached by URL. npm checks their integrity
+  against the lockfile; package metadata isn't served (404). npm's
+  sockets reach the mirror and nothing else. It writes `/app/node_modules` into an
   `Output` published when npm exits with 0. It re-runs when what it read
   of `/app` changed (`package.json`, `package-lock.json`).
 - The server waits for npm (`server.start_after(deps)`): it starts once
   the first tree is published. It has sockets in the scenario's
-  `purebin_net::Net` (npm has none: `socket` fails). It sees the last published
+  `purebin_net::Net` (npm's are in the registry's). It sees the last published
   `node_modules` read-only, and restarts when anything it read changed, in `/app` or in
   `node_modules` (a new snapshot whose files it read differ).
 - `node_modules` is mounted over `/app/node_modules` in each program's

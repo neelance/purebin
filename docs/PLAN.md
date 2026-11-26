@@ -584,3 +584,15 @@ fn setup(k: &mut Kernel) {
   to set up; a second instance is `devserver-host-2.local`), and xtask
   prints its URLs with the name. Resolves in ~20 ms; the name is gone
   when xtask stops.
+- npm through an HTTP mirror (prototype, `devserver`): instead of making
+  npm's cache from the lockfile (`purebin_node::npm`), the kernel serves
+  registry.npmjs.org's tarballs over plain HTTP in a `Net` of npm's own
+  (`purebin_fetch::mirror`, `node.npm_registry()`), fetched by the
+  downloads' curl and cached by URL; npm runs `npm ci --registry
+  http://127.0.0.1:4873/` and checks every tarball against the lockfile.
+  Package metadata gets a 404 (it changes over time); `npm ci` with a
+  complete lockfile never asked for it (only the update notifier did:
+  `--no-update-notifier`). The devserver test's output didn't change,
+  nor its time with a warm cache (~7 s either way). The in-kernel
+  listener (`Net::listen_in_kernel`) is back for it. `npm-install`
+  still uses the lockfile's cache.
