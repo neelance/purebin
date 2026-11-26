@@ -847,13 +847,14 @@ Programs that call `clone` (Go's runtime always does, pthreads programs
 when they create a thread) get real threads on the one CPU, from the
 library (`crates/purebin/src/thread.rs`, handlers in `sys::thread` and `sys::poll`):
 
-- **Cooperative.** A thread runs until it blocks (`futex` wait, `nanosleep`,
-  `epoll_pwait`), yields (`sched_yield`) or exits, or until it has run for
-  10 ms while another thread is runnable (`thread::SLICE_NS`: it gives way
-  at its next syscall); then the next runnable thread runs (round-robin).
-  No timer interrupts, so no preemption: a thread
-  that spins in user space waiting for another, without any syscall, hangs.
-  Runtimes spin briefly and then make a syscall, so they are fine.
+- **Preemptive, round-robin.** A thread runs until it blocks (`futex`
+  wait, `nanosleep`, `epoll_pwait`), yields (`sched_yield`) or exits, or
+  until it has run for 10 ms while another thread is runnable
+  (`thread::SLICE_NS`): then it gives way at its next syscall or at the
+  timer's interrupt, whichever comes first. A sleeping thread's deadline
+  also interrupts a computing one. So a thread that spins in user space
+  waiting for another works (`programs/spin`), and so do V8's compiler
+  threads. Only programs are interrupted, never kernel code.
 - Each thread keeps its own registers, FP/SIMD registers and `TPIDR_EL0`
   (TLS). Thread ids: main thread 1 (= pid), then 2, 3, ...; at most 32 alive.
 - When every thread is blocked, the CPU waits for the earliest timeout. If no

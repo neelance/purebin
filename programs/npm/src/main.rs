@@ -17,7 +17,7 @@ fn setup(k: &mut Kernel) {
     let node = purebin_node::Node::v26(downloads);
     let p = node.program(
         k,
-        &["node", "--single-threaded", "/usr/lib/node_modules/npm/bin/npm-cli.js", "--version"],
+        &["node", "/usr/lib/node_modules/npm/bin/npm-cli.js", "--version"],
     );
     p.env(&["HOME=/root", "PATH=/usr/bin"]);
 

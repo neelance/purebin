@@ -41,6 +41,24 @@ handler! {
 }
 
 handler! {
+    /// `sched_getparam(pid, param)`: priority 0, every thread's: they all
+    /// run under `SCHED_OTHER` (time slices, [`sched_getscheduler_other`]).
+    /// Shortcut: `pid` isn't checked.
+    pub fn sched_getparam_other(ctx, _pid: i32, param: UserPtr<u32>) -> SysResult {
+        param.write(ctx, 0)?;
+        Ok(0)
+    }
+}
+
+handler! {
+    /// `sched_getscheduler(pid)`: `SCHED_OTHER` (0), every thread's.
+    /// Shortcut: `pid` isn't checked.
+    pub fn sched_getscheduler_other(_ctx, _pid: i32) -> SysResult {
+        Ok(0)
+    }
+}
+
+handler! {
     /// `getpid()`: the calling program's pid ([`PID`] for the first). (Also
     /// right for `gettid()` in a single-threaded program; see
     /// [`sys::thread::gettid`](crate::thread::gettid).)

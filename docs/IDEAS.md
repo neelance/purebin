@@ -61,14 +61,6 @@ Reference paths are relative to the upstream repositories:
 
 ## Threads and blocking
 
-- **Timer preemption.** With no timer interrupt, a thread that spins in
-  user space waiting for another thread hangs the program, and the
-  deadlock report doesn't catch it. Also, background threads only run when
-  the running thread makes a syscall: V8 compiles optimized code on worker
-  threads, which a computing main thread starves, so Node's JIT gave no
-  speedup until `--single-threaded` (`programs/node/NOTES.md`). Needs the generic timer IRQ, a switch
-  from the IRQ path (today only after a syscall), and care with the
-  kernel-never-blocks rule. Size: L.
 - **Signal delivery**, at least synchronous faults (Go turns a nil pointer
   dereference into a panic through SIGSEGV). About 150-200 lines:
   - an action table in `rt_sigaction`;
@@ -90,8 +82,8 @@ Reference paths are relative to the upstream repositories:
   Go sizes its thread pool from the CPU count, so with one
   CPU esbuild ran all its goroutines on one OS thread: the thread support
   hasn't been tested under real parallel load. Reporting e.g. 4 CPUs would
-  make Go run 4 threads that take turns on our one core (cooperatively;
-  see "Timer preemption"). A test, not a speedup. Size: S.
+  make Go run 4 threads that take turns on our one core (in 10 ms
+  slices). A test, not a speedup. Size: S.
 - **`EFD_SEMAPHORE`**: a read returns 1 and decrements by 1 (gVisor
   `sentry/fsimpl/eventfd/eventfd.go`). UNSUPPORTED today. Size: S.
 - **`EPOLLET` per descriptor**: an edge-triggered watch is reported
@@ -118,10 +110,6 @@ Reference paths are relative to the upstream repositories:
 
 ## Node and npm
 
-- **Node's JIT with V8's background threads** (without
-  `--single-threaded`): needs timer preemption (above). The JIT itself
-  works; a real `munmap` wasn't needed at the sizes tried (177 MiB for
-  300,000 objects).
 - **npm with install scripts** (packages that run `node-gyp` or shell
   scripts) need spawn/exec (design: `PROCESSES.md`).
 - **npm's updated lockfile as an output**: with

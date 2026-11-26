@@ -229,6 +229,8 @@ extern "C" fn __purebin_trap(kind: u64, frame: &mut TrapFrame) {
             let code = report_fault("program crashed", esr, far, frame);
             exit(code)
         }
+        // An interrupt while a program ran (the kernel runs with them masked).
+        9 => crate::irq::handle(frame),
         4 => {
             // The frame's sp is the program's (SP_EL0): report the kernel's.
             let mut f = *frame;

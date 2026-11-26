@@ -1,4 +1,4 @@
-//! Threads on the single CPU: a fixed table of program threads, cooperative
+//! Threads on the single CPU: a fixed table of program threads, preemptive
 //! switching, and blocking with timeouts.
 //!
 //! How it works: the kernel has one stack and never blocks inside a handler.
@@ -8,23 +8,21 @@
 //! `TPIDR_EL0`, which traps don't save) into the current thread's slot and
 //! load another thread's into it.
 //!
-//! Switches happen only at syscalls, never by timer: a thread runs until it
-//! blocks ([`Ctx::block`](crate::Ctx::block)), yields
-//! ([`Ctx::yield_now`](crate::Ctx::yield_now)) or exits, or until it has
-//! run for [`SLICE_NS`] while another thread is runnable: then it gives
-//! way at its next syscall (a program busy with syscalls that never block,
-//! like npm installing, doesn't keep a woken server from answering). When every thread
+//! A thread runs until it blocks ([`Ctx::block`](crate::Ctx::block)),
+//! yields ([`Ctx::yield_now`](crate::Ctx::yield_now)) or exits, or until it
+//! has run for [`SLICE_NS`] while another thread is runnable: then it gives
+//! way at its next syscall, or when the timer interrupts it ([`preempt`]:
+//! armed whenever there's more than one thread, for the end of the slice
+//! or a sleeping thread's deadline). So a program busy with syscalls that
+//! never block (npm installing) doesn't keep a woken server from
+//! answering, and a thread computing without syscalls doesn't starve the
+//! others (V8's compiler threads, a spinning lock). When every thread
 //! is blocked, the CPU waits for the earliest deadline. With no deadline,
 //! no thread waiting for the host ([`Ctx::block_for_host`](crate::Ctx::block_for_host))
 //! and no subsystem expecting work from outside
 //! ([`Subsystem::keeps_alive`](crate::Subsystem::keeps_alive)), the kernel
 //! exits if no thread is left, else reports a deadlock and exits with
 //! [`EXIT_DEADLOCK`] (`pick`, the one place this is decided).
-//!
-//! Shortcut: no preemption. A thread that spins in user space waiting for
-//! another thread, without making a syscall, hangs the program. Runtimes
-//! (Go, musl) spin a bounded number of times and then make a syscall
-//! (`sched_yield`, `futex`), so this is fine for them.
 //!
 //! Single-threaded programs never notice any of this: the main thread is
 //! thread id 1 (= the pid), and nothing is saved or switched until a second
@@ -444,9 +442,48 @@ pub(crate) fn save_blocked(frame: &TrapFrame) {
     s.frame_saved = true;
 }
 
-/// Called after every syscall: switches threads if the running one blocked,
-/// yielded or exited. `frame` is the trap frame that will be restored.
+/// Called after every syscall, and by the timer's interrupt ([`preempt`]):
+/// switches threads if the running one blocked, yielded or exited, or its
+/// slice is up while another can run; then arms the timer for the next
+/// preemption point. `frame` is the trap frame that will be restored.
 pub(crate) fn schedule_if_needed(frame: &mut TrapFrame) {
+    switch_if_needed(frame);
+    arm_timer();
+}
+
+/// The timer's interrupt from a program (`irq::handle`): threads whose
+/// deadline passed wake, devices are polled if due, and the running thread
+/// gives way if its slice is up and another can run. This is what keeps a
+/// thread that computes (or spins, waiting for another) without making
+/// syscalls from starving the others.
+pub(crate) fn preempt(frame: &mut TrapFrame) {
+    let t = threads();
+    let now = crate::clock::uptime_ns();
+    for s in t.slots.iter_mut() {
+        if s.state == State::Blocked && s.wait.is_some_and(|w| w.deadline.is_some_and(|d| d <= now)) {
+            resume(s, true);
+        }
+    }
+    crate::kernel::poll_devices_if_due();
+    schedule_if_needed(frame);
+}
+
+/// Arms the timer for the next preemption point while there is more than
+/// one thread: the end of the running thread's slice, or a sleeping
+/// thread's deadline if that comes first. A single thread is never
+/// interrupted.
+fn arm_timer() {
+    // Avoid initializing the table for single-threaded programs.
+    let t = unsafe { &*core::ptr::addr_of!(THREADS) };
+    if !t.multi {
+        return;
+    }
+    let slice_end = t.running_since + SLICE_NS;
+    let deadlines = t.slots.iter().filter(|s| s.state == State::Blocked).filter_map(|s| s.wait.and_then(|w| w.deadline));
+    crate::irq::timer_at(deadlines.fold(slice_end, u64::min));
+}
+
+fn switch_if_needed(frame: &mut TrapFrame) {
     // Avoid initializing the table for single-threaded programs.
     let t = unsafe { &mut *core::ptr::addr_of_mut!(THREADS) };
     if !t.reschedule && t.multi {

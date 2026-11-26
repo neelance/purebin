@@ -1,5 +1,5 @@
 //! Kernel for `node`: the official Node.js build (dynamically linked, glibc)
-//! running `node --single-threaded -e ...` (with V8's JIT). Node is
+//! running `node -e ...` (with V8's JIT and its background threads). Node is
 //! from the Nix binary cache the first time (`purebin_node`). See NOTES.md.
 
 #![no_std]
@@ -17,11 +17,9 @@ fn setup(k: &mut Kernel) {
     let node = purebin_node::Node::v26(downloads);
     let p = node.program(
         k,
-        // --single-threaded: V8 compiles and collects garbage on the main
-        // thread. Its background threads would only run when the main
-        // thread makes a syscall (no preemption), so optimized code would
-        // arrive too late to matter (see NOTES.md).
-        &["node", "--single-threaded", "-e", "console.log(\"Hello from Node\", process.version, 6 * 7)"],
+        // V8 compiles and collects garbage on background threads, which
+        // run in time slices (the timer preempts the main thread).
+        &["node", "-e", "console.log(\"Hello from Node\", process.version, 6 * 7)"],
     );
 
     // Files: the Nix store (Node, glibc's loader and its libraries, by

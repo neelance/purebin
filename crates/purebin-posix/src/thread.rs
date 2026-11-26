@@ -257,9 +257,9 @@ handler! {
 handler! {
     /// `tgkill(tgid, tid, sig)` and `tkill(tid, sig)`, for `SIGURG` only:
     /// Go's runtime sends it to preempt a long-running goroutine. Shortcut:
-    /// dropped. Threads switch only at syscalls anyway, and Go also preempts
-    /// cooperatively at function calls. Other signals are UNSUPPORTED (no
-    /// signal delivery).
+    /// dropped: the kernel preempts threads, but a goroutine is preempted
+    /// only at function calls then (cooperatively). Other signals are
+    /// UNSUPPORTED (no signal delivery).
     pub fn tgkill_drop_sigurg(ctx, a: i32, b: i32, c: i32) -> SysResult {
         const SIGURG: i32 = 23;
         let sig = if ctx.nr == purebin::nr::TKILL { b } else { c };

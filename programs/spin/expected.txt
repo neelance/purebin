@@ -1,0 +1,2 @@
+the worker saw go after spinning: yes
+main saw done: yes

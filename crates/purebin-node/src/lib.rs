@@ -158,6 +158,11 @@ impl Node {
             EXIT            => sys::thread::exit_thread,
             GETTID          => sys::thread::gettid,
             GETPID          => sys::process::getpid,
+            // How its threads are scheduled (glibc's pthread_getschedparam).
+            SCHED_GETPARAM  => sys::process::sched_getparam_other,
+            SCHED_GETSCHEDULER => sys::process::sched_getscheduler_other,
+            SCHED_YIELD     => sys::thread::sched_yield, // V8's threads, waiting
+            SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu, // how many threads to make
             // Shortcut: thread names (pthread_setname_np) aren't kept.
             PRCTL           => sys::ignore,
             RT_SIGACTION    => sys::signal::rt_sigaction_ignore,

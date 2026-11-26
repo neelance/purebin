@@ -15,7 +15,7 @@ before.
 
 ## Shortcuts taken
 
-All of `programs/node`'s (`--single-threaded`, no io_uring, no
+All of `programs/node`'s (no io_uring, no
 capabilities, ignored `mprotect`/`munmap`/`madvise`/`prctl`), plus:
 
 - `socket` fails with `EAFNOSUPPORT` (`sys::no_sockets`): no networking;

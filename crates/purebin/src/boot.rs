@@ -52,6 +52,7 @@ unsafe extern "Rust" {
 extern "C" fn __purebin_kmain() -> ! {
     crate::trap::init();
     crate::mmu::init();
+    crate::irq::init();
     let k = crate::kernel::get();
     unsafe { __purebin_setup(k) };
     crate::kernel::freeze();

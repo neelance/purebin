@@ -725,6 +725,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "spin"
+version = "0.1.0"
+dependencies = [
+ "purebin",
+ "purebin-posix",
+]
+
+[[package]]
 name = "sqlite3"
 version = "0.1.0"
 dependencies = [

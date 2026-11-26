@@ -11,8 +11,8 @@ natively on macOS.
 - **Threads.** The runtime starts 2 extra OS threads (`clone`): sysmon and
   a spare M. With one CPU (`sched_getaffinity`), GOMAXPROCS is 1, so every
   goroutine runs on one thread; the others sleep in `futex`/`nanosleep`.
-  Threads are switched cooperatively at blocking syscalls
-  (`sys::thread`, see the guide's Threads section).
+  Threads are switched at blocking syscalls and in 10 ms slices by the
+  timer (`sys::thread`, see the guide's Threads section).
 - **The timer** is Go's network poller: `epoll_create1` + an `eventfd`, then
   `epoll_pwait` with a 15 ms timeout while every goroutine waits.
 - **Memory.** Go reserves ~600 MiB of address space up front (`PROT_NONE`)
@@ -32,13 +32,13 @@ natively on macOS.
   ignored; no signal is ever delivered. This program never faults on purpose
   (the divide by zero is an explicit check on arm64, not a SIGFPE), so Go's
   signal handlers are never needed.
-- `tgkill` drops `SIGURG` (Go's asynchronous preemption). Without timer
-  interrupts threads never run concurrently anyway, and every goroutine here
-  reaches a function call or channel operation quickly (cooperative
-  preemption). Not called in a normal run.
-- No preemption at all: a goroutine in a tight loop without function calls
-  would never yield the one P, exactly as with GOMAXPROCS=1 and async
-  preemption disabled. This program has no such loop.
+- `tgkill` drops `SIGURG` (Go's asynchronous preemption): the kernel
+  preempts threads, but Go preempts a goroutine only with that signal or
+  at a function call or channel operation, which every goroutine here
+  reaches quickly. Not called in a normal run.
+- So a goroutine in a tight loop without function calls would never yield
+  the one P, exactly as with GOMAXPROCS=1 and async preemption disabled.
+  This program has no such loop.
 - `epoll_pwait`: when woken by an eventfd write it re-checks from scratch
   with the full timeout; Go wakes the poller only to make it re-check timers,
   so this can only lengthen a sleep that was already going to be cut short.

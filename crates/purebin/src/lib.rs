@@ -31,6 +31,7 @@ mod boot;
 pub mod console;
 pub mod hash;
 pub mod heap;
+pub mod irq;
 pub mod kernel;
 pub mod kernel_args;
 pub mod mmu;

@@ -28,8 +28,9 @@ podman machine ssh 'd=$(mktemp -d) && cd $d && cat > ./cpp-threads && chmod +x .
 
 ## Things worth knowing
 
-- Threads switch only at blocking syscalls, so the workers mostly run one
-  after another (8 threads, 4 `futex` calls). The test checks that the
+- Threads switch at blocking syscalls and after 10 ms slices; the
+  workers are shorter than a slice, so they mostly run one after another
+  (8 threads, 4 `futex` calls). The test checks that the
   results are right, not contention.
 - glibc 2.34+ creates threads with `clone3` (`sys::thread::clone3`); it
   would fall back to `clone` on `ENOSYS`.

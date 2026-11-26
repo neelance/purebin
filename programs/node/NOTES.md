@@ -2,7 +2,7 @@
 
 Kernel for Node.js 26.13.1 from nixpkgs (`nodejs-slim_26`,
 aarch64-linux, dynamically linked against glibc from the Nix store):
-`node --single-threaded -e "console.log(...)"`, with V8's JIT.
+`node -e "console.log(...)"`, with V8's JIT and its background threads.
 The first step towards `npm install` (see `docs/PLAN.md`).
 
 `expected.txt` is the output of the same Node version (the official
@@ -16,35 +16,36 @@ The first step towards `npm install` (see `docs/PLAN.md`).
   70 copied on write; ~6 MiB of RAM beyond the kernel image.
 - The program break stops below the device region at 128 MiB (the image
   ends at 113 MB); glibc's malloc then uses mmap.
-- Threads: libuv's pool (glibc `clone3`); with `--single-threaded`, V8 has
-  no workers of its own.
+- Threads: libuv's pool and V8's workers (glibc `clone3`), taking turns
+  on the one CPU in 10 ms slices (the timer preempts).
 - libuv's event loop: epoll, an eventfd, `pipe2` pipes (non-blocking).
 
-## The JIT, and why `--single-threaded`
+## The JIT and V8's background threads
 
 V8's JIT works here unchanged: all pages are read/write/execute (so its
 `mprotect` dance needs nothing), and EL0 may do the cache maintenance it
-issues for new code. But by default V8 compiles optimized code on
-background threads while the main thread keeps interpreting. Threads here
-switch only at syscalls (no preemption), so a main thread that computes
-without syscalls never lets the compiler thread run, and the optimized
-code never arrives. Measured with an integer loop (10^8 iterations):
+issues for new code. V8 compiles optimized code on background threads
+while the main thread keeps interpreting. Before the kernel had timer
+preemption, threads switched only at syscalls, so a main thread that
+computed without syscalls never let the compiler thread run, and the
+optimized code never arrived. Measured with an integer loop (10^8
+iterations):
 
-| | Linux (9 CPUs) | purebin `--accel` |
-|---|---|---|
-| `--jitless` | 0.89 s | 1.84 s (incl. ~0.6 s boot) |
-| JIT, default | 0.04 s | 1.86 s: no faster, compiler starved |
-| JIT, `--single-threaded` | | 1.04 s |
+| | Linux (9 CPUs) | purebin, no preemption | purebin, preemption (2026-11-26) |
+|---|---|---|---|
+| `--jitless` | 0.89 s | 1.84 s (incl. ~0.6 s boot) | |
+| JIT, default | 0.04 s | 1.86 s: compiler starved | 128 ms (loop only) |
+| JIT, `--single-threaded` | | 1.04 s | 425 ms (loop only) |
 
-`--single-threaded` (a V8 flag Node accepts) makes V8 compile and collect
-garbage on the main thread; outputs match Linux with and without it. The
-real fix is timer preemption (`docs/IDEAS.md`). An allocation-heavy script
+So the kernels no longer pass `--single-threaded` (a V8 flag that makes V8
+compile and collect garbage on the main thread); outputs match Linux
+with and without it. Natively on the Mac the same loop takes 117 ms and
+459 ms. An allocation-heavy script
 (300,000 objects through `JSON.stringify`) used 177 MiB of RAM with the
 never-freeing `munmap`: V8 reuses its own pages enough at this size.
 
 ## Shortcuts taken
 
-- `--single-threaded` (see above).
 - `io_uring_setup` fails with `ENOSYS` (`sys::unavailable`): libuv falls
   back to epoll and its thread pool.
 - `capget`: no capabilities, and real = effective ids, so Node trusts its

@@ -39,7 +39,6 @@ fn setup(k: &mut Kernel) {
         k,
         &[
             "node",
-            "--single-threaded",
             "/usr/lib/node_modules/npm/bin/npm-cli.js",
             "install",
             "--registry",
@@ -95,6 +94,5 @@ fn setup(k: &mut Kernel) {
         FCHMODAT          => files.fchownat_fchmodat_ignore(),
         UMASK             => sys::process::umask,
         GETRUSAGE         => sys::process::getrusage,
-        SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
     });
 }

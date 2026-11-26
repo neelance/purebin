@@ -735,3 +735,19 @@ fn setup(k: &mut Kernel) {
   SHA-3, BF16, I8MM, ...). Left out: what needs the kernel (SVE, SME,
   pointer authentication, BTI, MTE, the event stream, `CPUID`) and RNDR.
   The fetcher's `OPENSSL_armcap` follows. Not measured.
+- Timer preemption. `irq.rs`: QEMU's GICv3 (xtask asks for
+  `gic-version=3` in both modes; emulated, QEMU would pick v2) and the
+  EL1 virtual timer (interrupt 27). The scheduler arms the timer whenever
+  there's more than one thread, for the end of the running thread's slice
+  or a sleeping thread's deadline; the interrupt (taken only from
+  programs: the kernel runs masked) wakes due threads, polls devices if
+  due and switches like the end of a syscall (`thread::preempt`). New
+  test `programs/spin`: two threads waiting for each other by spinning on
+  a flag (it hangs without the timer: checked). Node now runs without
+  `--single-threaded`: V8's JIT loop of 10^8 iterations takes 128 ms
+  instead of 425 ms; its threads needed `sched_getparam`,
+  `sched_getscheduler` (new ready-made handlers), `sched_yield` and
+  `sched_getaffinity` in `node.register`. The suite: ~7 s (was ~6.3 s;
+  `devserver` 3.5 s -> 4 s). An emulated suite run failed once in
+  edgecases (timing margins, under eight emulated VMs at once); not
+  reproduced in 70 more runs.

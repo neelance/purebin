@@ -144,7 +144,8 @@ fn qemu(kernel: &Path, cache_dir: &Path, tmp: &Path) -> Result<(Command, Option<
     } else {
         cmd.args(["-cpu", "cortex-a72"]);
     }
-    cmd.args(["-machine", "virt", "-m", "1G"]) // purebin::mmu::RAM_SIZE
+    // GICv3 in both modes (emulated, QEMU would pick v2): `purebin::irq`.
+    cmd.args(["-machine", "virt,gic-version=3", "-m", "1G"]) // purebin::mmu::RAM_SIZE
         .args(["-display", "none", "-monitor", "none", "-serial", "stdio"])
         .args(["-serial", "file:/dev/stderr"])
         .arg("-kernel")

@@ -77,7 +77,7 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache
         Lockfile::Complete => (node.npm_registry(), &["ci"]),
         Lockfile::Unpinned(label) => (node.npm_registry_unpinned(label), &["install", "--no-save"]),
     };
-    let mut argv = alloc::vec!["node", "--single-threaded", "/usr/lib/node_modules/npm/bin/npm-cli.js"];
+    let mut argv = alloc::vec!["node", "/usr/lib/node_modules/npm/bin/npm-cli.js"];
     argv.extend_from_slice(command);
     argv.extend_from_slice(&[
         "--registry",
@@ -110,7 +110,7 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache
     // read of /app); else the recorded node_modules is published.
     let npm_rule = cache.action("npm", npm, npm_files, deps);
 
-    let server = node.program(k, &["node", "--single-threaded", "/app/server.js"]);
+    let server = node.program(k, &["node", "/app/server.js"]);
     server.named("server").env(ENV);
     let server_env = NodeEnv::new(node);
     server_env.register(node, server);
@@ -183,7 +183,6 @@ impl NodeEnv {
             FCHMODAT          => files.fchownat_fchmodat_ignore(),
             UMASK             => sys::process::umask,
             GETRUSAGE         => sys::process::getrusage,
-            SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
         });
     }
 }
