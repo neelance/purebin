@@ -1,6 +1,6 @@
 # Trees and runs (design)
 
-Status: design, not implemented. Replaces the "writable file system" as
+Status: design; step 1 implemented (see "Migration"). Replaces the "writable file system" as
 something harnesses hand to programs with two ideas: **trees are values**
 and **a run writes only into a layer of its own**. See "Migration" for
 the steps; every step keeps the tests passing.
@@ -178,10 +178,16 @@ the file tree aren't cached actions.
 Each step keeps `cargo xtask test --accel` passing and is a commit of
 its own; code size is measured before and after (`PLAN.md` entries).
 
-1. **Trees and sources.** `Tree` (an immutable `Ram`, `copy_of`
-   snapshots) and `Source` (a harness-built `Ram` whose edits make new
-   snapshots). `Output`'s reader gives a consumer the snapshot of its
-   run's start, not the latest.
+1. **Trees and sources** (done). `sys::fs::Source`: a tree the harness
+   builds and edits; programs can't write it. `Files::mount` gives a
+   program a per-run view of anything that changes (a `Source`, an
+   output's reader): one snapshot (`Ram::copy_of`, sharing bytes) per
+   run, taken at the run's first look, read-only; `Reads` compare what
+   the run saw with the latest state. `Files::mount_live` is for a
+   program that shows the current state (the file tree). The devserver
+   app is a `Source` (npm can no longer write its input). A `Tree` type
+   of its own waits for step 3, where outputs become values. Code: +125
+   lines.
 2. **The layer.** `Files` gets an overlay namespace: a private layer per
    run over read-only inputs; `Files::new(fds, base)` mounts `base` as an
    input at `/`. The root reset (`new_run`, the setup log, `mount_point`)

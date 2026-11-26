@@ -33,7 +33,9 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
     flags, offset, blocking), `pipe` (and `Chan`, the byte channel
     sockets use too), `fs` mounts and paths (`fs/ram.rs`: writable files
     in RAM, `Ram::program` entries for exec lookups; a program's root
-    is put back as set up at each run of it; `fs/read_only.rs`:
+    is put back as set up at each run of it; `fs/source.rs`: `Source`,
+    a tree the harness builds, and the per-run snapshot `Files::mount`
+    gives of anything that changes; `fs/read_only.rs`:
     embedded files in place; `fs/reads.rs`: read tracking,
     `files.track(fs)`; `fs/output.rs`: trees published as snapshots, or each run
     starting from one (`start_from`);

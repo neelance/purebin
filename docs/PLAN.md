@@ -655,3 +655,11 @@ fn setup(k: &mut Kernel) {
   only) and writes one private layer; outputs are paths of the layer's
   view; the next run continues by mounting an output as an input;
   inputs are pinned or tracked by kind of source. Five migration steps.
+- `docs/TREES.md` step 1: `sys::fs::Source` (a tree the harness builds;
+  programs can't write it) and per-run views: `Files::mount` gives a
+  program one snapshot per run of anything that changes (a `Source`, an
+  output's reader), read-only; `Reads` compare with the latest state.
+  `Files::mount_live` for the file tree program. The devserver app is a
+  `Source`, which closes the hole where npm could write its own input.
+  Code: +125 lines (95 of them `fs/source.rs`); later steps remove the
+  root reset, `start_from` and the writer.

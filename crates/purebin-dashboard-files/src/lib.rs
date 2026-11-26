@@ -87,7 +87,7 @@ impl FileTree {
         assert!(at.starts_with('/') && at.len() > 1 && !at[1..].contains('/'), "files: show a tree at a top-level path like \"/name\": {at}");
         let path: &'static str = purebin::leak_str(format!("/srv{at}").as_bytes());
         self.root.dir(path);
-        self.files.mount(path, fs);
+        self.files.mount_live(path, fs); // the current state, not a run's snapshot
         self
     }
 

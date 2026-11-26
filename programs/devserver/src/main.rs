@@ -11,7 +11,7 @@ mod scenario;
 
 use core::cell::Cell;
 
-use purebin_posix::fs::Ram;
+use purebin_posix::fs::Source;
 use purebin::{Kernel, Program, StartSignal, Subsystem, println};
 use purebin_posix as sys;
 use purebin_posix::rerun::Rule;
@@ -19,7 +19,7 @@ use purebin_posix::rerun::Rule;
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let app = Ram::new();
+    let app = Source::new();
     app.file("/package.json", include_bytes!("../app/package.json"));
     app.file("/package-lock.json", include_bytes!("../app/package-lock.json"));
     app.file("/server.js", include_bytes!("../app/server.js"));
@@ -54,7 +54,7 @@ impl StartSignal for Never {
 /// (registered after the rerun rules, so it acts only when they found
 /// nothing to restart).
 struct Editor {
-    app: &'static Ram,
+    app: &'static Source,
     s: scenario::Scenario,
     fetch: &'static Program,
     dash_fetch: &'static Program,

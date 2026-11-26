@@ -85,9 +85,10 @@ impl Reads {
         p
     }
 
-    /// True if these are the reads from `fs`.
+    /// True if these are the reads from `fs` (or of the program's view of it).
     pub(super) fn is_for(&self, fs: &dyn FileSystem) -> bool {
-        core::ptr::addr_eq(self.fs as *const dyn FileSystem, fs as *const dyn FileSystem)
+        let same = |a: &dyn FileSystem| core::ptr::addr_eq(a as *const dyn FileSystem, fs as *const dyn FileSystem);
+        same(self.fs) || self.fs.latest().is_some_and(same)
     }
 
     /// Records one observation of `path` in the field `field` selects, or
@@ -235,9 +236,10 @@ impl Reads {
         }
     }
 
-    /// `path` as the file system has it now, in the ways `was` observed it.
+    /// `path` as the file system has it now, in the ways `was` observed it
+    /// (for a per-run view: as its source has it now).
     fn observe(&self, path: &[u8], was: &Seen) -> Seen {
-        let fs = self.fs;
+        let fs = self.fs.latest().unwrap_or(self.fs);
         let node = fs.lookup(path);
         let mut now = Seen::default();
         if was.kind.is_some() {

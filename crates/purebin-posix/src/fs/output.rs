@@ -19,10 +19,12 @@
 //! for it: `server.start_after(deps)` starts the server the first time
 //! `deps` publishes (at the next idle moment).
 //!
-//! The reader is the same file system object across publishes, so a
-//! consumer's [`Reads`](super::Reads) of it compare snapshots: with
-//! [`rerun::when_changed`](crate::rerun::when_changed), a consumer is
-//! restarted only if the files it read differ in the new snapshot.
+//! A consumer that mounts the reader sees the tree published when its run
+//! started, for the whole run (a per-run view: [`Files::mount`](super::Files::mount)).
+//! Its [`Reads`](super::Reads) compare that with the latest published
+//! tree: with [`rerun::when_changed`](crate::rerun::when_changed), a
+//! consumer is restarted only if the files it read differ in the new
+//! snapshot.
 //!
 //! Shortcut: snapshots are never freed (a retired one may still be open in
 //! a consumer); fine for trees of a few MB.
@@ -275,6 +277,14 @@ impl FileSystem for Side {
     }
     fn read_only(&self) -> bool {
         !self.write
+    }
+    /// The reader changes with each publish: a consumer sees the tree
+    /// published when its run started ([`Files::mount`](super::Files::mount)).
+    fn changes(&self) -> bool {
+        !self.write
+    }
+    fn snapshot(&self) -> Option<&'static dyn FileSystem> {
+        (!self.write).then(|| self.out.published.get() as &'static dyn FileSystem)
     }
     fn readlink(&self, node: usize) -> Option<&'static [u8]> {
         self.fs().readlink(node)

@@ -36,12 +36,14 @@ mod ram;
 #[doc(hidden)]
 pub mod read_only;
 mod reads;
+mod source;
 
 pub use ram::{File, Ram, RamFile, Table};
 pub use read_only::ReadOnly;
 pub use dev::Dev;
 pub use generated::Generated;
 pub use reads::Reads;
+pub use source::Source;
 pub use output::{Output, Publish};
 
 use alloc::boxed::Box;
@@ -92,7 +94,6 @@ pub trait FileSystem {
     fn create(&self, _path: &[u8]) -> Result<usize, Errno> {
         Err(Errno::EROFS)
     }
-    /// Creates a directory (`EEXIST` if anything is there).
     /// Makes the directory `path`, where [`Files::mount`] mounts another
     /// file system: part of the setup, like a harness's own entries (a
     /// [`Ram`](ram::Ram) keeps it when it starts a [`new_run`](Self::new_run)).
@@ -103,6 +104,26 @@ pub trait FileSystem {
     /// ([`Subsystem::run_starting`](purebin::kernel::Subsystem::run_starting)):
     /// a [`Ram`](ram::Ram) is put back as set up. Others stay as they are.
     fn new_run(&self) {}
+    /// It changes over time (a [`Source`], an output's reader): mounted
+    /// with [`Files::mount`], a program sees one [`snapshot`](Self::snapshot)
+    /// of it per run, not the changes.
+    fn changes(&self) -> bool {
+        false
+    }
+    /// How it is now, as a file system that won't change (if it
+    /// [`changes`](Self::changes)).
+    fn snapshot(&self) -> Option<&'static dyn FileSystem> {
+        None
+    }
+    /// For a run's view of something that [`changes`](Self::changes):
+    /// that thing, as it is now (read tracking compares with it).
+    fn latest(&self) -> Option<&'static dyn FileSystem> {
+        None
+    }
+    /// The program whose view this is starts another run: forget the
+    /// snapshot.
+    fn next_run(&self) {}
+    /// Creates a directory (`EEXIST` if anything is there).
     fn mkdir(&self, _path: &[u8]) -> Result<usize, Errno> {
         Err(Errno::EROFS)
     }
@@ -316,8 +337,18 @@ impl Files {
     }
 
     /// Mounts `fs` at `at` (absolute). The directory is created in the file
-    /// system above, if it can be, so listings there show it.
+    /// system above, if it can be, so listings there show it. Something
+    /// that [`changes`](FileSystem::changes) (a [`Source`], an output's
+    /// reader) is seen as one snapshot per run, read-only.
     pub fn mount(&self, at: &str, fs: &'static dyn FileSystem) -> &Self {
+        let fs: &'static dyn FileSystem = if fs.changes() { source::PerRun::new(fs) } else { fs };
+        self.mount_live(at, fs)
+    }
+
+    /// Mounts `fs` at `at` as it is, also while it changes: for a program
+    /// whose job is to show the current state (the file tree program),
+    /// not to compute from its inputs.
+    pub fn mount_live(&self, at: &str, fs: &'static dyn FileSystem) -> &Self {
         assert!(at.starts_with('/'), "mount point must be absolute: {at}");
         let at = Path::parse(at.as_bytes()).expect("mount point too long");
         if let Ok((fs, rel)) = self.mount_of(at.as_bytes()) {
@@ -337,8 +368,14 @@ impl Files {
         if let Some(r) = tracked.iter().find(|r| r.is_for(fs)) {
             return r;
         }
-        let at = self.mounts.borrow().iter().find(|m| core::ptr::addr_eq(m.fs as *const dyn FileSystem, fs as *const dyn FileSystem)).map(|m| m.at);
-        let r = Reads::new(fs, at.as_ref().map_or(&b""[..], |p| p.as_bytes()));
+        // Mounted as is, or as a per-run view of it: the reads are of what
+        // the program sees.
+        let same = |a: &dyn FileSystem| core::ptr::addr_eq(a as *const dyn FileSystem, fs as *const dyn FileSystem);
+        let mount = self.mounts.borrow().iter().find(|m| same(m.fs) || m.fs.latest().is_some_and(same)).map(|m| (m.at, m.fs));
+        let r = match mount {
+            Some((at, seen)) => Reads::new(seen, at.as_bytes()),
+            None => Reads::new(fs, b""),
+        };
         tracked.push(r);
         r
     }
@@ -571,8 +608,11 @@ impl purebin::kernel::Subsystem for Files {
     /// stay: they are shared, or outputs with their own rules.
     fn run_starting(&self, program: &'static purebin::Program) {
         if self.fds.owned_by(program) {
-            let root = self.mounts.borrow()[0].fs;
-            root.new_run();
+            let mounts: Vec<&'static dyn FileSystem> = self.mounts.borrow().iter().map(|m| m.fs).collect();
+            mounts[0].new_run();
+            for fs in mounts {
+                fs.next_run(); // a new snapshot of what changes
+            }
         }
     }
 

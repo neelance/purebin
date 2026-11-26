@@ -402,6 +402,12 @@ sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(d
   running out. An aborted run is no result: nothing is stored or
   published, and rules start it again after 5 s, doubling up to a
   minute. Without a rule, the kernel exits with 104.
+- An input the harness builds and edits (the devserver test's app) is
+  a `sys::fs::Source`: programs can't write it, and `files.mount` gives
+  each run one snapshot of it (and of an output's reader), so a tree
+  never changes under a running program. Reads are compared with the
+  latest state, so an edit still restarts a rule's program.
+  (`files.mount_live` shows the current state instead: for a viewer.)
 - `sys::fs::Output::new(producer, Publish::Exit)`: the producer writes a
   fresh, empty tree each run (`writer()`, visible only to it); when it
   exits with 0 that tree is published, and `reader()` (read-only) shows
