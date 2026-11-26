@@ -1,4 +1,4 @@
-//! Kernel for read tracking (`Files::track`, `sys::fs::Reads`): a program
+//! Kernel for read tracking (`Files::inputs`, `sys::fs::Reads`): a program
 //! reads part of a tracked file system; at its exit the harness prints
 //! what was recorded, edits the file system and checks which edits count
 //! as changes. See NOTES.md.
@@ -9,7 +9,7 @@
 #[allow(unused_imports)]
 use purebin::{Ctx, Errno, Kernel, SysResult, nr, println};
 use purebin_posix as sys;
-use sys::fs::{FileSystem, Ram, Reads};
+use sys::fs::{Ram, Reads, Source};
 
 purebin::entry!(setup);
 
@@ -23,7 +23,7 @@ fn check(reads: &Reads, what: &str) {
 
 purebin::handler! {
     /// `exit_group(status)`: report the reads, try edits, end the kernel.
-    fn exit_and_check(this: &(&'static Reads, &'static Ram), ctx, status: i32) -> SysResult {
+    fn exit_and_check(this: &(&'static Reads, &'static Source), ctx, status: i32) -> SysResult {
         let (reads, src) = *this;
         println!("-- reads of /src:");
         for line in reads.lines() {
@@ -31,36 +31,36 @@ purebin::handler! {
         }
         println!("-- edits:");
         check(reads, "nothing");
-        src.unlink(b"unused.js").unwrap();
+        src.remove("/unused.js");
         src.file("/unused.js", b"changed, but never read\n");
         check(reads, "a file never read");
-        src.unlink(b"a.js").unwrap();
+        src.remove("/a.js");
         src.file("/a.js", b"console.log('a')\n");
         check(reads, "a read file, same contents");
-        src.unlink(b"a.js").unwrap();
+        src.remove("/a.js");
         src.file("/a.js", b"console.log('A')\n");
         check(reads, "a read file, new contents");
-        src.unlink(b"a.js").unwrap();
+        src.remove("/a.js");
         src.file("/a.js", b"console.log('a')\n");
         check(reads, "  and back");
         src.file("/missing.js", b"now it exists\n");
         check(reads, "a missing file created");
-        src.unlink(b"missing.js").unwrap();
+        src.remove("/missing.js");
         src.file("/lib/new.js", b"new\n");
         check(reads, "a file added to a listed directory");
-        src.unlink(b"lib/new.js").unwrap();
+        src.remove("/lib/new.js");
         src.file("/none", b"a file where a directory was looked for\n");
         check(reads, "a file in the way of a missing path");
-        src.unlink(b"none").unwrap();
-        src.unlink(b"meta.txt").unwrap();
+        src.remove("/none");
+        src.remove("/meta.txt");
         src.file("/meta.txt", b"twelve bytes+\n");
         check(reads, "a stat-only file, new size");
-        src.unlink(b"meta.txt").unwrap();
+        src.remove("/meta.txt");
         src.file("/meta.txt", b"twelve bytes\n");
-        src.unlink(b"link").unwrap();
+        src.remove("/link");
         src.symlink("/link", "lib/c.js");
         check(reads, "a followed link, new target");
-        src.unlink(b"link").unwrap();
+        src.remove("/link");
         src.symlink("/link", "b.js");
         check(reads, "everything back");
         reads.clear();
@@ -73,7 +73,7 @@ fn setup(k: &mut Kernel) {
     let p = k.program(purebin::include_aligned!("../bin/reads"), &["reads"]);
 
     let root = Ram::new();
-    let src = Ram::new();
+    let src = Source::new();
     src.file("/a.js", b"console.log('a')\n");
     src.file("/b.js", b"console.log('b')\n");
     src.file("/unused.js", b"never read\n");
@@ -83,8 +83,8 @@ fn setup(k: &mut Kernel) {
     src.symlink("/link", "b.js");
     let fds = sys::fd::Fds::new();
     let files = sys::fs::Files::new(fds, root);
-    files.mount("/src", src);
-    let reads = files.track(src);
+    files.mount("/src", src); // a Source: an input, its reads recorded
+    let reads = files.inputs()[0];
 
     purebin::syscalls!(p, {
         SET_TID_ADDRESS   => sys::process::set_tid_address,
@@ -101,7 +101,7 @@ fn setup(k: &mut Kernel) {
         MUNMAP            => sys::mem::munmap,
         SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
     });
-    let edits: &'static (&'static Reads, &'static Ram) = alloc_pair(reads, src);
+    let edits: &'static (&'static Reads, &'static Source) = alloc_pair(reads, src);
     purebin::syscalls!(p, {
         EXIT_GROUP => move |ctx, args| exit_and_check(edits, ctx, args),
     });
@@ -109,7 +109,7 @@ fn setup(k: &mut Kernel) {
 
 /// The pair, for the exit handler (a closure holds at most 16 bytes, but a
 /// handler takes one argument).
-fn alloc_pair(reads: &'static Reads, src: &'static Ram) -> &'static (&'static Reads, &'static Ram) {
+fn alloc_pair(reads: &'static Reads, src: &'static Source) -> &'static (&'static Reads, &'static Source) {
     extern crate alloc;
     alloc::boxed::Box::leak(alloc::boxed::Box::new((reads, src)))
 }

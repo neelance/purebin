@@ -1,7 +1,8 @@
 # reads
 
-Kernel for read tracking: `files.track(src)` records what the program
-sees of the file system `src` (mounted at `/src`), and `Reads::changed()`
+Kernel for read tracking: `src` is a `Source` mounted at `/src`, an
+input, so its `Files` records what the program sees of it
+(`files.inputs()`), and `Reads::changed()`
 says whether that is still what it would see. A static C program (musl,
 `zig cc`, source in `user/`) reads two files (one through a link), lists a
 directory, stats a file without reading it and looks for two missing

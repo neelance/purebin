@@ -5,7 +5,7 @@
 //! let cache = purebin_host::cache::open(purebin_host::host_cache!());
 //! let deps = sys::fs::Output::new(Publish::Exit);
 //! npm_files.output("/app/node_modules", deps);
-//! cache.action("npm-ci", npm, &[npm_files.track(app)], deps);   // instead of rerun::when_changed
+//! cache.action("npm-ci", npm, npm_files, deps);   // instead of rerun::when_changed
 //! ```
 //!
 //! [`host_cache!`](purebin::host_cache) says the kernel uses the cache;
@@ -64,7 +64,7 @@ use crate::p9::Client;
 use purebin_posix::rerun::Rule;
 use purebin_posix::run::{Run, Runs};
 use purebin_posix::fd::{S_IFDIR, S_IFLNK};
-use purebin_posix::fs::{Access, FileSystem, Output, Ram, Reads};
+use purebin_posix::fs::{Access, FileSystem, Files, Output, Ram, Reads};
 use purebin::hash::sha256;
 
 /// The kernel uses the cache, declared by [`host_cache!`](purebin::host_cache):
@@ -146,16 +146,21 @@ pub fn hex(h: &[u8]) -> String {
 
 impl Cache {
     /// Runs `program` as a cached action named `name` (see the
-    /// [module docs](self)): `reads` are its tracked reads, `output` what it
-    /// publishes. Replaces a [`rerun::when_changed`](purebin_posix::rerun::when_changed)
+    /// [module docs](self)): its key is what it read of its inputs (the
+    /// tracked mounts of `files`, its `Files`: mount them first), `output`
+    /// what it publishes. Replaces a [`rerun::when_changed`](purebin_posix::rerun::when_changed)
     /// rule for the program: it also runs it again when its reads change.
-    pub fn action(&'static self, name: &'static str, program: &'static Program, reads: &[&'static Reads], output: &'static Output) -> &'static Cached {
+    /// Panics if a mount's files are made at each open (`Generated`): no
+    /// key could hold them.
+    pub fn action(&'static self, name: &'static str, program: &'static Program, files: &Files, output: &'static Output) -> &'static Cached {
+        assert!(!files.has_made_at_open(), "cache.action({name}): a mount's files are made at each open (Generated); no cache key can hold them");
+        let reads = files.inputs();
         let dir = self.action_dir(name.as_bytes());
         let action: &'static Cached = Box::leak(Box::new(Cached {
             cache: self,
             name,
             program,
-            reads: reads.to_vec(),
+            reads,
             output,
             dir,
             phase: Cell::new(Phase::Decide),

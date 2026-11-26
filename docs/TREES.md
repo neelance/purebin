@@ -1,6 +1,6 @@
 # Trees and runs (design)
 
-Status: design; steps 1 to 3 implemented (see "Migration"). Replaces the "writable file system" as
+Status: design; steps 1 to 4 implemented (see "Migration"). Replaces the "writable file system" as
 something harnesses hand to programs with two ideas: **trees are values**
 and **a run writes only into a layer of its own**. See "Migration" for
 the steps; every step keeps the tests passing.
@@ -214,9 +214,15 @@ its own; code size is measured before and after (`PLAN.md` entries).
    wrote itself (step 5); `purebin-git` and the downloads keep reading
    their program's layer (`root.view()`, step 2), and `files.export`
    stays. Code: +2 lines.
-4. **Tracking by kind.** Sources say whether they're pinned or tracked;
-   `files.track` goes; `cache.action` takes its key from the program's
-   inputs and refuses `Generated` inputs.
+4. **Tracking by kind** (done). `FileSystem::tracked`: a `Source`, an
+   output's reader, a host directory and `purebin-map`'s input say so;
+   `Files` records the reads of every such mount (`files.inputs()`, in
+   mount order). `files.track` is gone; `rerun::when_changed(p, files)`
+   and `cache.action(name, p, files, out)` take a program's inputs from
+   its `Files`, and a cached action refuses a `Generated` mount
+   (`FileSystem::made_at_open`). The read-tracking test's tree is a
+   `Source` (`Source::remove` for its edits). Code: +43 lines, mostly
+   the one-line kinds.
 5. **npm without a complete lockfile.** `node.npm_registry_unpinned(label)`:
    the mirror also serves package metadata, cached under a key with the
    label (a new label: fresh metadata); npm runs `install`; the new

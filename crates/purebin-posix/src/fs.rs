@@ -109,6 +109,19 @@ pub trait FileSystem {
     fn as_root(&'static self) -> Option<&'static dyn FileSystem> {
         None
     }
+    /// What can be in it changes while the kernel runs (a [`Source`], an
+    /// output's reader, a host directory): it's an input whose reads are
+    /// recorded ([`Files::inputs`]), so a rule notices a change and a
+    /// cache key holds what was read. Others are pinned: their content is
+    /// fixed by the kernel image, which every cache key includes.
+    fn tracked(&self) -> bool {
+        false
+    }
+    /// Its files are made at each open ([`Generated`]): not an input a
+    /// cache key can hold.
+    fn made_at_open(&self) -> bool {
+        false
+    }
     /// It changes over time (a [`Source`], an output's reader): mounted
     /// with [`Files::mount`], a program sees one [`snapshot`](Self::snapshot)
     /// of it per run, not the changes.
@@ -330,6 +343,7 @@ impl Files {
     /// of it at each run ([`Ram::view`]), shared with the processes it
     /// starts.
     pub fn new(fds: &'static Fds, root: &'static dyn FileSystem) -> &'static Files {
+        let given = root;
         let root = root.as_root().unwrap_or(root);
         let start_cwd = purebin::kernel::setting_up().map_or(&[][..], |p| p.cwd());
         let mounts = RefCell::new(alloc::vec![Mount { at: Path::parse(b"").unwrap(), fs: root }]);
@@ -345,6 +359,9 @@ impl Files {
             start_cwd,
         }));
         purebin::kernel::register_subsystem(files);
+        if given.tracked() {
+            files.track(root);
+        }
         files
     }
 
@@ -376,15 +393,29 @@ impl Files {
             fs.mount_point(rel.as_bytes());
         }
         self.mounts.borrow_mut().push(Mount { at, fs });
+        if fs.tracked() {
+            self.track(fs);
+        }
         self
     }
 
-    /// Records what the program sees of `fs` (mounted anywhere): which
-    /// paths exist and as what, what files and listings it opened (content
-    /// hashes), which links it followed. See [`Reads`]. Calling it again
-    /// for the same file system returns the same set. Mount `fs` first:
-    /// reports show paths under its mount point.
-    pub fn track(&self, fs: &'static dyn FileSystem) -> &'static Reads {
+    /// What the program read of its inputs (mounts that are
+    /// [`tracked`](FileSystem::tracked)), one set per mount, in mount
+    /// order: which paths exist and as what, what files and listings it
+    /// opened (content hashes), which links it followed. See [`Reads`].
+    /// Rules take them from here (`rerun::when_changed`, `cache.action`).
+    pub fn inputs(&self) -> Vec<&'static Reads> {
+        self.tracked.borrow().clone()
+    }
+
+    /// True if a mount's files are made at each open ([`Generated`]).
+    pub fn has_made_at_open(&self) -> bool {
+        self.mounts.borrow().iter().any(|m| m.fs.made_at_open())
+    }
+
+    /// Records what the program sees of `fs`, mounted at `at` (see
+    /// [`inputs`](Self::inputs)).
+    fn track(&self, fs: &'static dyn FileSystem) -> &'static Reads {
         let mut tracked = self.tracked.borrow_mut();
         if let Some(r) = tracked.iter().find(|r| r.is_for(fs)) {
             return r;

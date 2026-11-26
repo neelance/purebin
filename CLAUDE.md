@@ -37,7 +37,8 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
     a tree the harness builds, and the per-run snapshot `Files::mount`
     gives of anything that changes; `fs/read_only.rs`:
     embedded files in place; `fs/reads.rs`: read tracking,
-    `files.track(fs)`; `fs/output.rs`: trees published as snapshots, or each run
+    of the inputs (tracked by kind: `FileSystem::tracked`; `files.inputs()`);
+    `fs/output.rs`: trees published as snapshots, or each run
     starting from one (`start_from`);
     `fs/dev.rs`: `/dev/null` and `/dev/zero`; `fs/generated.rs`: files
     made by the kernel at each open, like `/proc`), `poll` eventfd/epoll,

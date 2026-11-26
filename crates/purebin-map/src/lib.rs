@@ -197,6 +197,10 @@ impl FileSystem for View {
     fn read_only(&self) -> bool {
         !self.write || self.fs.get().read_only()
     }
+    /// The input (a run's root): its reads are the run's cache key.
+    fn tracked(&self) -> bool {
+        !self.write
+    }
     fn readlink(&self, node: usize) -> Option<&'static [u8]> {
         self.fs.get().readlink(node)
     }
@@ -432,7 +436,7 @@ impl Map {
                 let fds = Fds::new();
                 let files = Files::new(fds, self.input);
                 files.mount("/out", View::new(out, true));
-                reads = Some(files.track(self.input));
+                reads = Some(files.inputs()[0]); // the input, its root
                 (tool.setup)(p, fds, files);
             });
             let reads = reads.expect("map: spawn ran the setup");

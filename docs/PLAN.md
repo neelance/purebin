@@ -678,3 +678,10 @@ fn setup(k: &mut Kernel) {
   run (`Program::is_spawned`). `Files` starts and ends the output's
   runs. An output path under an input (npm's lockfile) waits for step
   5. Code: +2 lines.
+- `docs/TREES.md` step 4: inputs are tracked by kind. A `Source`, an
+  output's reader, a host directory and `purebin-map`'s input are
+  `tracked`; `Files` records the reads of each such mount
+  (`files.inputs()`). `files.track` is gone: rules take a program's
+  `Files` (`rerun::when_changed(p, files)`, `cache.action(name, p,
+  files, out)`), so a harness can't forget an input, and a cached action
+  refuses a `Generated` mount. Code: +43 lines.

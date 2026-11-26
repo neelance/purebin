@@ -168,8 +168,8 @@ procs.on_exec(make, move |e| match e.name() {
 let cc = procs.template(k, "cc", CC_ELF, move |p, fds| {
     let files = Files::new(fds, root);
     files.mount("/src", src);
-    files.track(src);              // what it reads there is an input,
-                                   // what it writes there is an output
+    // `src` (a Source or host directory) is an input: what it reads
+    // there is recorded; what it writes there is an output
     purebin::syscalls!(p, { /* no sockets, no host clock, no real randomness */ });
 });
 ```
@@ -190,7 +190,7 @@ what a program sees (another file system mounted) shows up in its reads.
 
 **The record** (several per key, as for `Cache::action`):
 - **reads**: what the action observed of the tracked file systems
-  (`files.track(fs)`, as today: paths, kinds, sizes, content hashes,
+  (`files.inputs()`, as today: paths, kinds, sizes, content hashes,
   misses), minus paths it wrote before reading them (its own output
   isn't its input);
 - **writes**: per tracked file system, the paths it created, changed or

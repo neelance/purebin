@@ -3,8 +3,8 @@
 //!
 //! ```ignore
 //! let app = purebin_host::Host::new(purebin_host::host_dir!("../app"));
-//! files.mount("/app", app);
-//! let reads = files.track(app);       // what `files`' program sees of `app`
+//! files.mount("/app", app);           // an input: its reads are recorded
+//! let reads = files.inputs()[0];      // what `files`' program sees of `app`
 //! // later, e.g. in a handler or when idle:
 //! if let Some(path) = reads.changed() { ... }
 //! ```

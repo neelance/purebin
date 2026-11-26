@@ -381,15 +381,19 @@ read changes (`programs/devserver`):
 let deps = sys::fs::Output::new(sys::fs::Publish::Exit);
 npm_files.mount("/app", app);
 npm_files.output("/app/node_modules", deps);             // each npm run writes a fresh tree
-sys::rerun::when_changed(npm, &[npm_files.track(app)]);
+sys::rerun::when_changed(npm, npm_files);                // what npm read of its inputs
 server.start_after(deps);                                // starts at the first publish
 server_files.mount("/app", app);
 server_files.mount("/app/node_modules", deps.reader());  // the last published tree
-sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(deps.reader())]);
+sys::rerun::when_changed(server, server_files);          // of /app and node_modules
 ```
 
-- `files.track(fs)` records what the program saw of `fs` (see "What the
-  kernel provides"); `sys::rerun::when_changed(p, &[...])` checks those
+- A mount of something that can change while the kernel runs (a
+  `Source`, an output's reader, a host directory) is an input:
+  `Files` records what the program saw of it (`files.inputs()`; see
+  "What the kernel provides"). What's fixed by the kernel image (embedded
+  files, the store, the harness's `Ram`s) isn't recorded: it's part of
+  every cache key already. `sys::rerun::when_changed(p, files)` checks those
   reads whenever the CPU is idle (every thread blocked, or programs
   exited; every 100 ms while it stays idle) and restarts `p` if any path
   would look different: a build step runs again when its inputs change,
@@ -435,7 +439,9 @@ sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(d
   `Subsystem` whose `idle` calls `purebin::exit`) or stop QEMU.
 - An action cache on the host reuses outputs across boots:
   `let cache = purebin_host::cache::open(purebin_host::host_cache!());` then, instead of
-  a rerun rule, `cache.action("npm-ci", npm, &[npm_files.track(app)], deps)`.
+  a rerun rule, `cache.action("npm-ci", npm, npm_files, deps)` (it
+  refuses a program with a `Generated` mount: no key can hold files
+  made at each open).
   At boot and whenever what the program read changes, it looks for a
   stored run whose reads still hold: a hit publishes that run's tree and
   the program doesn't run; a miss runs it and stores its output and reads
@@ -800,9 +806,9 @@ let files = sys::fs::Files::new(fds, root); // also how the kernel finds the loa
   image and shares the directory with QEMU, so `xtask run`/`test` are
   the way to start such a kernel. Times are 2026-01-01 and owners root,
   listings sorted by name (`programs/hostfs`). To know when what a program read
-  has changed, `let reads = files.track(fs);` records its reads from
-  `fs` (paths found and missed, content hashes of opened files and
-  listings, stats, links); `reads.changed()` names the first path that
+  has changed, its `Files` records its reads from such an input
+  (`files.inputs()`: paths found and missed, content hashes of opened
+  files and listings, stats, links); `reads.changed()` names the first path that
   would look different now (`programs/reads`). Shortcuts: memory is never
   freed, every file is 0644 and every directory 0755, all root's,
   directories can't be renamed (UNSUPPORTED), and file contents share the

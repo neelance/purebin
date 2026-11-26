@@ -1,8 +1,8 @@
 //! Re-running a program when what it read has changed.
 //!
 //! ```ignore
-//! let reads = files.track(app);                   // what the program sees of `app`
-//! sys::rerun::when_changed(server, &[reads]);
+//! files.mount("/app", app);                       // a Source or a host directory: an input
+//! sys::rerun::when_changed(server, files);        // what it read of its inputs
 //! ```
 //!
 //! Whenever the CPU is idle (every thread blocked, or the program exited),
@@ -25,7 +25,7 @@ use alloc::vec::Vec;
 use core::cell::Cell;
 
 use purebin::kernel::{Program, Subsystem};
-use crate::fs::Reads;
+use crate::fs::{Files, Reads};
 use crate::run::{Run, Runs};
 
 /// A rule: restart a program when its reads changed.
@@ -36,10 +36,11 @@ pub struct Rerun {
     runs: &'static Runs,
 }
 
-/// Restarts `program` whenever any of `reads` (from
-/// [`Files::track`](crate::fs::Files::track) in its `Files`) changed.
-pub fn when_changed(program: &'static Program, reads: &[&'static Reads]) -> &'static Rerun {
-    let rule: &'static Rerun = Box::leak(Box::new(Rerun { program, reads: reads.to_vec(), restarts: Cell::new(0), runs: Runs::new(program) }));
+/// Restarts `program` whenever what it read of its inputs changed: the
+/// tracked mounts of `files`, its `Files` ([`Files::inputs`]; mount them
+/// first).
+pub fn when_changed(program: &'static Program, files: &Files) -> &'static Rerun {
+    let rule: &'static Rerun = Box::leak(Box::new(Rerun { program, reads: files.inputs(), restarts: Cell::new(0), runs: Runs::new(program) }));
     purebin::kernel::register_subsystem(rule);
     rule
 }

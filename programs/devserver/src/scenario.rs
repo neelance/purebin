@@ -95,7 +95,7 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache
     npm_files.output("/app/node_modules", deps);
     // npm runs only if the cache has no run with the same inputs (what it
     // read of /app); else the recorded node_modules is published.
-    let npm_rule = cache.action("npm-ci", npm, &[npm_files.track(app)], deps);
+    let npm_rule = cache.action("npm-ci", npm, npm_files, deps);
 
     let server = node.program(k, &["node", "--single-threaded", "/app/server.js"]);
     server.named("server").env(ENV);
@@ -108,7 +108,7 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache
     let server_files = server_env.files;
     server_files.mount("/app", app);
     server_files.mount("/app/node_modules", deps.reader());
-    let server_rule = sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(deps.reader())]);
+    let server_rule = sys::rerun::when_changed(server, server_files);
 
     // A dashboard: what each program read, why it restarted, what its
     // last run printed; and a program showing the app and the published

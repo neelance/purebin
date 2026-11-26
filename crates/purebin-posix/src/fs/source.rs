@@ -66,6 +66,12 @@ impl Source {
         self.edited()
     }
 
+    /// Removes the file or link at `path`.
+    pub fn remove(&self, path: &'static str) -> &Self {
+        let _ = FileSystem::unlink(self.ram, path.as_bytes());
+        self.edited()
+    }
+
     /// Adds a symbolic link ([`Ram::symlink`]).
     pub fn symlink(&self, path: &'static str, target: &'static str) -> &Self {
         self.ram.symlink(path, target);
@@ -97,6 +103,9 @@ macro_rules! read_only_through {
 // As it is now (for read tracking and the harness).
 read_only_through!(Source, self => self.ram, {
     fn changes(&self) -> bool {
+        true
+    }
+    fn tracked(&self) -> bool {
         true
     }
     /// A copy that shares the files' bytes: the harness's files are
@@ -139,6 +148,9 @@ impl PerRun {
 }
 
 read_only_through!(PerRun, self => self.tree(), {
+    fn tracked(&self) -> bool {
+        self.source.tracked()
+    }
     fn latest(&self) -> Option<&'static dyn FileSystem> {
         Some(self.source)
     }

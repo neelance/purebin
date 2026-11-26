@@ -269,6 +269,9 @@ impl FileSystem for Side {
     fn changes(&self) -> bool {
         !self.write
     }
+    fn tracked(&self) -> bool {
+        !self.write
+    }
     fn snapshot(&self) -> Option<&'static dyn FileSystem> {
         (!self.write).then(|| self.out.published.get() as &'static dyn FileSystem)
     }
