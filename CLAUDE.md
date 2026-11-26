@@ -30,9 +30,11 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
     handlers and subsystems with bound handlers: `fd` descriptors (`Open`:
     flags, offset, blocking), `pipe` (and `Chan`, the byte channel
     sockets use too), `fs` mounts and paths (`fs/ram.rs`: writable files
-    in RAM, `Ram::program` entries for exec lookups; `fs/read_only.rs`:
+    in RAM, `Ram::program` entries for exec lookups; a program's root
+    is put back as set up at each run of it; `fs/read_only.rs`:
     embedded files in place; `fs/reads.rs`: read tracking,
-    `files.track(fs)`; `fs/output.rs`: trees published as snapshots;
+    `files.track(fs)`; `fs/output.rs`: trees published as snapshots, or each run
+    starting from one (`start_from`);
     `fs/dev.rs`: `/dev/null` and `/dev/zero`; `fs/generated.rs`: files
     made by the kernel at each open, like `/proc`), `poll` eventfd/epoll,
     `spawn` (`Processes`: posix_spawn/vfork children, fork (memory copied

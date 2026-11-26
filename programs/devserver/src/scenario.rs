@@ -19,6 +19,12 @@
 //!
 //! `node_modules` never reaches the app directory itself: it is mounted
 //! over `/app/node_modules` in each program's own namespace.
+//!
+//! Each run starts with a fresh root (as every program's does): npm's cache
+//! (`/tmp/npm-cache`) and anything else a run wrote outside its output are
+//! gone when it runs again, so a run depends only on what it reads of
+//! `/app` (what the action cache keys it by). Packages come from the
+//! mirror's cache instead.
 
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{FileSystem, Files, Output, Publish};
@@ -140,7 +146,7 @@ impl NodeEnv {
 
     /// Registers what every Node program needs of program `p`, on these
     /// files and descriptors. Not sockets: each program decides.
-    fn register(&self, node: &purebin_node::Node, p: &Program) {
+    fn register(&self, node: &purebin_node::Node, p: &'static Program) {
         let NodeEnv { files, fds, poll, pipes } = *self;
         node.register(p, fds, files, poll, pipes); // what Node itself needs
         purebin::syscalls!(p, {

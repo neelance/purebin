@@ -287,8 +287,14 @@ wc.syscall(nr::READ, wc_fds.read());
   `ctx.program().restart()`) starts a
   program again as a fresh process with the same syscall table: its
   threads end, its descriptors close (stdin, stdout and stderr come back;
-  pipes don't), its address space and memory are freed. Files it wrote
-  stay (see `programs/restart`).
+  pipes don't), its address space and memory are freed. Its root `Ram`
+  is put back as the harness set it up (its entries, mount points, and
+  files the harness wrote since): nothing an earlier run wrote there (a
+  cache, temp files) is a hidden input of the next. What a run should
+  pass on is an output the next run starts from (`Output::start_from`,
+  below; see `programs/restart`). Mounted file systems stay as they are.
+  Bytes the harness took from the root (`contents`) are freed at the
+  next run: copy what it keeps.
 - Sockets: `let net = purebin_net::Net::new();` is a network namespace;
   give each program `purebin_net::Sockets::new(net, fds)` and register its
   syscalls: `sockets.register(p)` adds all of them (`socket`, `bind`,
@@ -387,13 +393,22 @@ sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(d
   exited; every 100 ms while it stays idle) and restarts `p` if any path
   would look different: a build step runs again when its inputs change,
   a server restarts. Only what was actually read counts: an edit to a
-  file nobody read restarts nothing.
+  file nobody read restarts nothing. (What it wrote to its own root last
+  run isn't tracked, and isn't there: each run's root is fresh.)
 - `sys::fs::Output::new(producer, Publish::Exit)`: the producer writes a
   fresh, empty tree each run (`writer()`, visible only to it); when it
   exits with 0 that tree is published, and `reader()` (read-only) shows
   it from then on. Consumers never see a half-written tree, and since
   they track the reader, they restart only if files they read differ in
   the new snapshot.
+- `out.start_from(input)`: each run's tree starts as a copy of `input`'s
+  last published tree instead of an empty one: the output of a command
+  that changes its input (`git commit` on a repository). The copy shares
+  the bytes until written; `input` never changes, so a failed run
+  leaves nothing half-changed. `input` may be `out` itself: each run
+  continues from the last good one (`programs/git-clone`: one git
+  command after another on `/repo`). `Output::new_later(publish)` and
+  `.produced_by(p)` are for a program whose setup mounts the writer.
 - `p.start_after(deps)`: the program doesn't start at boot but when the
   output is first published (without it, a server would start against
   an empty tree, fail, and be restarted once npm publishes). Anything

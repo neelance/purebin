@@ -16,7 +16,7 @@ extern crate alloc;
 use alloc::format;
 
 use purebin_posix::fd::Fds;
-use purebin_posix::fs::{FileSystem, Files, Ram};
+use purebin_posix::fs::{FileSystem, Files, Output, Publish, Ram};
 use purebin_net::{Net, Sockets};
 use purebin::syscall::Errno;
 use purebin::{Kernel, Program, StartSignal, Subsystem, print, println};
@@ -48,19 +48,30 @@ fn setup(k: &mut Kernel) {
     let gettext = nix.closure(GETTEXT);
 
     // The files every process sees: the store (binaries name their
-    // loader, libraries and tools there), git's configuration, the clone.
+    // loader, libraries and tools there), git's configuration, the
+    // repositories. The root starts fresh at each command.
     let root = Ram::new();
     // An identity (the reflog names one; else git guesses it from
     // /etc/passwd and a DNS lookup of the host name), no automatic
-    // maintenance.
-    root.file("/root/.gitconfig", b"[user]\n\tname = Ada\n\temail = ada@example.com\n[init]\n\ttemplateDir =\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n");
+    // maintenance, hooks from /hooks.
+    root.file("/root/.gitconfig", b"[user]\n\tname = Ada\n\temail = ada@example.com\n[init]\n\ttemplateDir =\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\thooksPath = /hooks\n");
+    // A hook (git runs it with the shell: see the exec handler).
+    root.executable("/hooks/post-commit", b"#!/bin/sh\necho \"post-commit hook: $(git log -1 --format=%s)\" > /tmp/hook.txt\n");
     root.dir("/tmp");
     root.file("/etc/passwd", b"root:x:0:0:root:/root:/bin/sh\n");
     let store = nix.store();
+    // The repositories: what each command leaves is the next one's
+    // input. A command's tree starts as a copy of the last good one and
+    // is published when git exits with 0 (the clone starts empty).
+    let (repo, copy) = (Output::new_later(Publish::Exit), Output::new_later(Publish::Exit));
+    repo.start_from(repo);
+    copy.start_from(copy);
     let files_for = move |fds: &'static Fds| {
         let files = Files::new(fds, root);
         files.mount("/dev", sys::fs::Dev::new());
         files.mount("/nix/store", store);
+        files.mount("/repo", repo.writer());
+        files.mount("/copy", copy.writer());
         files
     };
 
@@ -228,6 +239,8 @@ fn setup(k: &mut Kernel) {
     let path = leak(format!("PATH={COREUTILS}/bin:{SED}/bin:{GREP}/bin"));
     let env = alloc::vec!["HOME=/root", path, "GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_DATE=2026-01-01T12:00:00Z", "GIT_COMMITTER_DATE=2026-01-01T12:00:00Z", leak(format!("SSL_CERT_FILE={CACERT}/etc/ssl/certs/ca-bundle.crt"))];
     git_p.env(alloc::boxed::Box::leak(env.into_boxed_slice()));
+    repo.produced_by(git_p);
+    copy.produced_by(git_p);
     git.binary_for(git_p, "bin/git")
         .binary_for_template(remote, "libexec/git-core/git-remote-http")
         .binary_for_template(envsubst, "libexec/git-core/git-sh-i18n--envsubst");
@@ -277,7 +290,7 @@ fn setup(k: &mut Kernel) {
     for c in [git, bash, coreutils, sed, grep, cacert, gettext] {
         git_p.start_after(c);
     }
-    let show: &'static Show = alloc::boxed::Box::leak(alloc::boxed::Box::new(Show { git: git_p, root, net, waiting: core::cell::RefCell::default(), step: core::cell::Cell::new(0) }));
+    let show: &'static Show = alloc::boxed::Box::leak(alloc::boxed::Box::new(Show { git: git_p, root, repo, net, waiting: core::cell::RefCell::default(), step: core::cell::Cell::new(0) }));
     purebin::register_subsystem(show);
     git_p.start_after(show);
 }
@@ -291,6 +304,8 @@ fn leak(s: alloc::string::String) -> &'static str {
 struct Show {
     git: &'static Program,
     root: &'static Ram,
+    /// The repository as the last command left it.
+    repo: &'static Output,
     net: &'static Net,
     waiting: core::cell::RefCell<alloc::vec::Vec<&'static Program>>,
     /// The command running: 0 the clone, then `STEPS[n - 1]`.
@@ -356,20 +371,19 @@ impl Subsystem for Show {
         let n = self.step.get();
         if n == 0 {
             println!("git clone exited with {status}");
+            let repo = self.repo.reader();
             let show = |path: &str| {
-                let node = self.root.lookup(path.as_bytes()).ok();
-                let data = node.and_then(|n| self.root.contents(n)).unwrap_or(b"(missing)\n");
-                println!("{path}: {}", core::str::from_utf8(data).unwrap_or("?").trim_end());
+                let node = repo.lookup(path.as_bytes()).ok();
+                let data = node.and_then(|n| repo.contents(n)).unwrap_or(b"(missing)\n");
+                println!("repo/{path}: {}", core::str::from_utf8(data).unwrap_or("?").trim_end());
             };
-            show("repo/.git/HEAD");
-            show("repo/.git/shallow");
-            show("repo/README");
-            // A hook (git runs it with the shell: see the exec handler).
-            self.root.executable("/repo/.git/hooks/post-commit", b"#!/bin/sh\necho \"post-commit hook: $(git log -1 --format=%s)\" > /tmp/hook.txt\n");
+            show(".git/HEAD");
+            show(".git/shallow");
+            show("README");
         } else {
+            // What the hook wrote (gone when git starts again: a fresh root).
             if let Ok(node) = self.root.lookup(b"tmp/hook.txt") {
                 print!("{}", core::str::from_utf8(self.root.contents(node).unwrap_or(b"")).unwrap_or("?"));
-                let _ = self.root.unlink(b"tmp/hook.txt");
             }
             println!("-> exit {status}");
         }

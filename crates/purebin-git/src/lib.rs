@@ -165,6 +165,9 @@ pub struct Git {
     cache: &'static Cache,
     net: &'static Net,
     root: &'static Ram,
+    /// `/out`: git's stdout, made by the kernel before each run (not in
+    /// the root, which starts fresh at each run).
+    out: &'static Ram,
     /// git's descriptor table (its stdout goes to `/out/stdout`).
     fds: &'static Cell<Option<&'static Fds>>,
     /// Where `git-remote-https` may connect.
@@ -192,11 +195,13 @@ impl Git {
         let cache = nix.cache();
         let (git, cacert) = (nix.closure(GIT), nix.closure(CACERT));
         let root = Ram::new();
-        root.dir("/root").dir("/tmp").dir("/out");
+        root.dir("/root").dir("/tmp");
+        let out = Ram::new();
         root.file("/root/.gitconfig", b"[init]\n\ttemplateDir =\n[advice]\n\tdetachedHead = false\n");
         let store = nix.store();
         let files_for = move |fds: &'static Fds| {
             let files = Files::new(fds, root);
+            files.mount("/out", out);
             files.mount("/dev", purebin_posix::fs::Dev::new());
             files.mount("/nix/store", store);
             files
@@ -338,6 +343,7 @@ impl Git {
             cache,
             net,
             root,
+            out,
             fds: fds_cell,
             outbound,
             git: p,
@@ -378,9 +384,9 @@ impl Git {
     fn start(&self, argv: Vec<String>, run: Run) {
         let argv: Vec<&'static str> = argv.iter().map(|a| leak_str(a.as_bytes())).collect();
         self.root.file("/etc/hosts", leak(self.net.hosts_file()));
-        self.root.file("/out/stdout", b"");
-        let node = self.root.lookup(b"out/stdout").expect("git: /out/stdout");
-        let file = self.root.open(node, Access { read: false, write: true }).expect("git: /out/stdout");
+        self.out.file("/stdout", b"");
+        let node = self.out.lookup(b"stdout").expect("git: /out/stdout");
+        let file = self.out.open(node, Access { read: false, write: true }).expect("git: /out/stdout");
         self.fds.get().expect("git: its descriptors").stdout(Open::new(file, O_WRONLY));
         self.git.set_argv(Box::leak(argv.into_boxed_slice()));
         *self.running.borrow_mut() = Some(run);
@@ -389,7 +395,7 @@ impl Git {
 
     /// What git wrote to its stdout.
     fn stdout(&self) -> String {
-        let data = self.root.lookup(b"out/stdout").ok().and_then(|n| self.root.contents(n)).unwrap_or(b"");
+        let data = self.out.lookup(b"stdout").ok().and_then(|n| self.out.contents(n)).unwrap_or(b"");
         String::from_utf8_lossy(data).into_owned()
     }
 
@@ -434,9 +440,9 @@ impl Git {
                     S_IFLNK => {
                         tree.symlink(rel, leak_str(self.root.readlink(child).unwrap_or(b"")));
                     }
-                    // The clone isn't touched again: its bytes stay.
+                    // A copy: the root (and the clone) is gone at git's next run.
                     _ => {
-                        tree.file(rel, self.root.contents(child).unwrap_or(b""));
+                        tree.file(rel, leak(self.root.contents(child).unwrap_or(b"").to_vec()));
                     }
                 }
             }

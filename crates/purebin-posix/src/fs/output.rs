@@ -8,7 +8,10 @@
 //! ```
 //!
 //! The producer writes into a fresh, empty tree every run (the
-//! [`writer`](Output::writer)); nobody else sees it. When the run is done
+//! [`writer`](Output::writer)), or one that starts as a copy of another
+//! output's last published tree ([`start_from`](Output::start_from): for a
+//! command that changes its input, like `git commit`); nobody else sees
+//! it. When the run is done
 //! (per its [`Publish`] rule), that tree becomes the published one: the
 //! [`reader`](Output::reader) shows it from then on, read-only, and
 //! consumers never see a half-written tree. Before the first publish the
@@ -45,10 +48,14 @@ pub enum Publish {
 
 /// A produced tree (see the [module docs](self)).
 pub struct Output {
-    producer: &'static Program,
+    /// Set by [`produced_by`](Output::produced_by) if not at creation.
+    producer: Cell<Option<&'static Program>>,
     publish: Publish,
     /// The tree the producer writes in its current run.
     writing: Cell<&'static Ram>,
+    /// Each run's tree starts as a copy of this output's published tree
+    /// (else empty).
+    start: Cell<Option<&'static Output>>,
     /// The tree consumers see.
     published: Cell<&'static Ram>,
     /// The current run hasn't been published yet.
@@ -72,10 +79,17 @@ impl Output {
     /// A tree `producer` writes (through [`writer`](Self::writer)),
     /// published per `publish`. Lives for the rest of the run.
     pub fn new(producer: &'static Program, publish: Publish) -> &'static Output {
+        Self::new_later(publish).produced_by(producer)
+    }
+
+    /// An output whose producer is named later ([`produced_by`](Self::produced_by)):
+    /// for a program whose setup mounts the writer.
+    pub fn new_later(publish: Publish) -> &'static Output {
         let out: &'static Output = Box::leak(Box::new(Output {
-            producer,
+            producer: Cell::new(None),
             publish,
             writing: Cell::new(Ram::new()),
+            start: Cell::new(None),
             published: Cell::new(Ram::new()),
             unpublished: Cell::new(true),
             publishes: Cell::new(0),
@@ -88,6 +102,36 @@ impl Output {
         let _ = out.reader.set(Box::leak(Box::new(Side { out, write: false })));
         purebin::kernel::register_subsystem(out);
         out
+    }
+
+    /// Names the producer of an output made with [`new_later`](Self::new_later).
+    pub fn produced_by(&'static self, producer: &'static Program) -> &'static Output {
+        assert!(self.producer.get().is_none(), "Output::produced_by: it has a producer");
+        self.producer.set(Some(producer));
+        self
+    }
+
+    /// Each run of the producer starts with a copy of `input`'s last
+    /// published tree (empty before its first publish) instead of an
+    /// empty one: the output of a command that changes its input. The
+    /// copy shares the files' bytes until the producer writes them, and
+    /// `input` stays as it was (a failed run changes nothing). `input`
+    /// may be this output: each run continues from the last good one
+    /// (commands on one repository, one after another).
+    pub fn start_from(&'static self, input: &'static Output) -> &'static Output {
+        self.start.set(Some(input));
+        if self.publishes.get() == 0 && input.publishes.get() > 0 {
+            self.writing.set(Ram::copy_of(input.published.get()));
+        }
+        self
+    }
+
+    /// The tree a run starts with.
+    fn fresh(&self) -> &'static Ram {
+        match self.start.get() {
+            Some(input) => Ram::copy_of(input.published.get()),
+            None => Ram::new(),
+        }
     }
 
     /// The producer's view: its current run's tree, writable. Mount it in
@@ -113,7 +157,7 @@ impl Output {
         self.unpublished.set(false);
         self.publishes.set(self.publishes.get() + 1);
         self.published_at.set(Some(purebin::clock::uptime_ns() / 1_000_000));
-        purebin::klog!("[{}] output published from the cache (snapshot {})", self.producer.name(), self.publishes.get());
+        purebin::klog!("[{}] output published from the cache (snapshot {})", self.producer().name(), self.publishes.get());
     }
 
     /// When the last tree was published (ms since boot), if one was.
@@ -123,11 +167,11 @@ impl Output {
 
     /// The program that writes the tree.
     pub fn producer(&self) -> &'static Program {
-        self.producer
+        self.producer.get().expect("Output: no producer (produced_by)")
     }
 
     fn is_producer(&self, p: &Program) -> bool {
-        core::ptr::eq(p, self.producer)
+        self.producer.get().is_some_and(|q| core::ptr::eq(p, q))
     }
 }
 
@@ -144,7 +188,7 @@ impl Subsystem for Output {
 
     fn program_started(&self, p: &'static Program) {
         if self.is_producer(p) {
-            self.writing.set(Ram::new());
+            self.writing.set(self.fresh());
             self.unpublished.set(true);
         }
     }

@@ -55,6 +55,13 @@ and exit status.
   maintenance (`maintenance run` and `gc` are run explicitly).
 - Fixed author and committer dates (`GIT_*_DATE`): the same commit ids
   every run.
+- **The repositories** (`/repo`, `/copy`) are outputs (`sys::fs::Output`)
+  each command starts from (`start_from` itself): a copy of what the last
+  successful command left, published when git exits with 0. The root
+  starts fresh at each command (as every program's), so nothing else
+  carries over. The hook is in `/hooks` (`core.hooksPath` in
+  `~/.gitconfig`), not in the clone: the harness doesn't change a
+  published tree.
 - The hook writes to `/tmp/hook.txt` (git sends hooks' stdout to
   stderr), which the harness prints.
 - The store is in RAM (166 MB); a boot reads each store path's NAR from

@@ -129,12 +129,16 @@ Reference paths are relative to the upstream repositories:
   "update the lockfile" action with network access, apart from the
   hermetic install. The mirror (`purebin_fetch::mirror`) could serve
   the metadata to that action only, uncached.
-- **The npm mirror's open points**: npm's own cache (`--cache /tmp/npm-cache`, in the program's
-  RAM root) survives its reruns, so a rerun reads the previous run's
-  cache (a hidden input; harmless for `npm ci`, which checks integrity);
-  a fresh directory per run would close it. The mirror doesn't check
+- **The npm mirror's open points**: the mirror doesn't check
   what it caches (npm does), and a cold install fetches in rounds as
   npm asks (the lockfile cache fetched everything in one curl run).
+- **Writable file systems a cached action doesn't track**: `cache.action`
+  could refuse a program whose writable mounts (other than its root,
+  fresh at each run) are neither its output nor tracked (today the
+  harness has to remember).
+  Similarly, a mirror without an in-kernel RAM cache reads each blob
+  over 9P per request: a rerun of npm (its cache gone) costs ~80 ms per
+  package more than one with npm's cache kept.
 - **More errnos in the summary**: its bitmask names errnos below 63 only
   (`EAFNOSUPPORT` shows as "other").
 - **`/proc/self/maps`, `/proc/meminfo`**: Node looks for them and works

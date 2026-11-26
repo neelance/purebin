@@ -27,6 +27,9 @@ purebin::handler! {
             FREE_AFTER_FIRST.store(purebin::mmu::free_memory(), Relaxed);
         }
         if run < RUNS {
+            // The run ends with its status (so `/state` is published),
+            // then starts again.
+            sys::process::exit(ctx, [status as u64, 0, 0, 0, 0, 0])?;
             ctx.program().restart();
             return Ok(0);
         }
@@ -42,11 +45,15 @@ purebin::handler! {
 fn setup(k: &mut Kernel) {
     let root = sys::fs::Ram::new();
     root.file("/run.lua", include_bytes!("../files/run.lua"));
-    root.dir("/state");
     let fds = sys::fd::Fds::new();
     let files = sys::fs::Files::new(fds, root);
 
     let p = k.program(purebin::include_aligned!("../bin/lua"), &["lua", "/run.lua"]);
+    // The count: what a run leaves in /state is the next run's input
+    // (each starts with a copy of the last good one).
+    let state = sys::fs::Output::new(p, sys::fs::Publish::Exit);
+    state.start_from(state);
+    files.mount("/state", state.writer());
     purebin::syscalls!(p, {
         SET_TID_ADDRESS   => sys::process::set_tid_address,
         SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,

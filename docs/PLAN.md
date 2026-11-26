@@ -601,3 +601,23 @@ fn setup(k: &mut Kernel) {
   complete lockfile); its tree still matches Linux's. The npm cache made
   from a lockfile (`purebin_node::npm`, `node.npm_packages`, 342 lines)
   is gone, and `purebin-node` no longer needs serde.
+- npm's cache is throwaway: each run of a Node program in the
+  `devserver` scenario starts with its root as the harness set it up
+  (mount points too, through `FileSystem::mount_point`). Before, `/tmp/npm-cache` survived reruns:
+  a hidden input of a cached action, keyed only by what npm read of
+  `/app`. Now a rerun fetches every tarball from the mirror again (7
+  mirror requests instead of 3 in the test); measured cost with the
+  mirror warm: +80 ms on a 2-package rerun, +250 ms on a 3-package one
+  (npm runs take ~1 s).
+- A program's root is fresh at every run (no exceptions): `Program::restart`
+  calls the new `Subsystem::run_starting` hook (not for spawns or
+  execs), and `Files` puts its root `Ram` back as set up (the harness's
+  entries, one per path, and mount points). What a run passes on is an
+  output the next starts from: `Output::start_from(input)` starts each
+  run's tree as a copy-on-write copy of `input`'s published tree
+  (`Ram::copy_of`, sharing bytes); `input` may be the output itself.
+  `programs/git-clone`'s `/repo` and `/copy` work that way (the hook
+  moved to `/hooks`, `core.hooksPath`), and so does `programs/restart`'s
+  counter. `purebin-git`'s stdout file moved from the root to a `/out`
+  of its own, and its clone's bytes are copied (the root's are freed at
+  the next run). Every use of a surviving root was one of these.

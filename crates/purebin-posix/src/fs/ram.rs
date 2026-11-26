@@ -16,6 +16,16 @@
 //! File contents are freed when a file is gone (unlinked and closed) and
 //! when a growing file moves to a bigger buffer.
 //!
+//! A program's root `Ram` is put back as the harness set it up (its
+//! entries, mount points) whenever the program starts another run
+//! ([`Program::restart`](purebin::Program::restart)): nothing an earlier
+//! run wrote carries over (a hidden input a rerun rule wouldn't see).
+//! What should carry over is an input of its own: an
+//! [`Output`](super::Output) the next run starts from. Bytes the harness
+//! took from the root ([`FileSystem::contents`]) are freed then: copy
+//! what it keeps. A root shared by two programs is reset when either
+//! starts again.
+//!
 //! Shortcuts: every file is mode
 //! 0644 (but [`Ram::executable`]'s and [`Ram::program`]'s, 0755), every directory 0755, all owned by root; directories can't be
 //! renamed.
@@ -466,6 +476,26 @@ pub struct Ram {
     table: RefCell<Table>,
     /// `st_dev` of its files: unique per file system instance.
     dev: u64,
+    /// What the harness added, in order (one per path): what a new run
+    /// of a program with this root starts with ([`FileSystem::new_run`]).
+    setup: RefCell<Vec<Entry>>,
+}
+
+/// An entry the harness added ([`Ram::file`], [`Ram::dir`], ...).
+enum Entry {
+    File { path: &'static str, data: &'static [u8], exec: bool },
+    /// [`Ram::dir`], or a mount point ([`FileSystem::mount_point`]).
+    Dir(Vec<u8>),
+    Symlink { path: &'static str, target: &'static str },
+}
+
+impl Entry {
+    fn path(&self) -> &[u8] {
+        match self {
+            Entry::File { path, .. } | Entry::Symlink { path, .. } => path.as_bytes(),
+            Entry::Dir(path) => path,
+        }
+    }
 }
 
 impl Ram {
@@ -473,7 +503,65 @@ impl Ram {
     /// of the run; mount it with [`Files::new`](super::Files::new) or
     /// [`Files::mount`](super::Files::mount).
     pub fn new() -> &'static Ram {
-        Box::leak(Box::new(Ram { table: RefCell::new(Table::new()), dev: super::next_dev() }))
+        Box::leak(Box::new(Ram { table: RefCell::new(Table::new()), dev: super::next_dev(), setup: RefCell::default() }))
+    }
+
+    /// A copy of `src` that shares its files' bytes until it writes them
+    /// (copy on write, like embedded files): cheap for a big tree. `src`
+    /// must never change again (a published [`Output`](super::Output)
+    /// tree: read-only, never freed).
+    pub fn copy_of(src: &Ram) -> &'static Ram {
+        let t = src.table.borrow();
+        let files = t
+            .files
+            .iter()
+            .map(|f| {
+                f.filter(|f| f.linked).map(|mut f| {
+                    // Valid for good: `src` is never written again (see above).
+                    f.data = Data::Embedded(f.data());
+                    f.open = 0;
+                    f
+                })
+            })
+            .collect();
+        Box::leak(Box::new(Ram { table: RefCell::new(Table { files, limit: None }), dev: super::next_dev(), setup: RefCell::default() }))
+    }
+
+    /// Records an entry the harness added (the last one per path counts:
+    /// harnesses rewrite files like `/etc/hosts` before each run).
+    fn record(&self, e: Entry) {
+        let mut setup = self.setup.borrow_mut();
+        let path = e.path().strip_prefix(b"/").unwrap_or(e.path()).to_vec();
+        setup.retain(|old| old.path().strip_prefix(b"/").unwrap_or(old.path()) != &path[..]);
+        setup.push(e);
+    }
+
+    /// Removes every entry (files still open stay usable until closed)
+    /// and adds the harness's entries again.
+    fn reset(&self) {
+        let mut t = self.table.borrow_mut();
+        for idx in 1..t.files.len() {
+            if t.files[idx].as_ref().is_some_and(|f| f.linked) {
+                t.remove(idx);
+            }
+        }
+        for e in self.setup.borrow().iter() {
+            match e {
+                Entry::File { path, data, exec } => {
+                    t.add_file(path, data);
+                    let idx = t.lookup(path.as_bytes()).expect("just added");
+                    t.file_mut(idx).exec = *exec;
+                }
+                Entry::Dir(path) => {
+                    let _ = t.mkdir(path);
+                }
+                Entry::Symlink { path, target } => {
+                    let p = Path::parse(path.as_bytes()).expect("added before");
+                    let _ = t.make_parents(&p);
+                    let _ = t.symlink(path.as_bytes(), target.as_bytes());
+                }
+            }
+        }
     }
 
     /// Adds a file at `path` (absolute within this file system, e.g.
@@ -483,6 +571,7 @@ impl Ram {
     /// parent directories.
     pub fn file(&self, path: &'static str, data: &'static [u8]) -> &Self {
         self.table.borrow_mut().add_file(path, data);
+        self.record(Entry::File { path, data, exec: false });
         self
     }
 
@@ -503,6 +592,7 @@ impl Ram {
         let idx = t.lookup(path.as_bytes()).expect("just added");
         t.file_mut(idx).exec = true;
         drop(t);
+        self.record(Entry::File { path, data, exec: true });
         self
     }
 
@@ -518,6 +608,7 @@ impl Ram {
             Err(e) => panic!("Ram::dir({path}): {e:?}"),
         }
         drop(t);
+        self.record(Entry::Dir(path.as_bytes().to_vec()));
         self
     }
 
@@ -531,6 +622,7 @@ impl Ram {
         t.make_parents(&p).expect("Ram::symlink: a parent is a file");
         t.symlink(path.as_bytes(), target.as_bytes()).expect("Ram::symlink: path exists");
         drop(t);
+        self.record(Entry::Symlink { path, target });
         self
     }
 
@@ -591,6 +683,13 @@ impl FileSystem for Ram {
     }
     fn mkdir(&self, path: &[u8]) -> Result<usize, Errno> {
         self.table.borrow_mut().mkdir(path)
+    }
+    fn new_run(&self) {
+        self.reset();
+    }
+    fn mount_point(&self, path: &[u8]) {
+        let _ = self.table.borrow_mut().mkdir(path);
+        self.record(Entry::Dir(path.to_vec()));
     }
     fn unlink(&self, path: &[u8]) -> Result<(), Errno> {
         self.table.borrow_mut().unlink(path)

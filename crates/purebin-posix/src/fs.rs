@@ -93,6 +93,16 @@ pub trait FileSystem {
         Err(Errno::EROFS)
     }
     /// Creates a directory (`EEXIST` if anything is there).
+    /// Makes the directory `path`, where [`Files::mount`] mounts another
+    /// file system: part of the setup, like a harness's own entries (a
+    /// [`Ram`](ram::Ram) keeps it when it starts a [`new_run`](Self::new_run)).
+    fn mount_point(&self, path: &[u8]) {
+        let _ = self.mkdir(path);
+    }
+    /// It is a program's root, and the program starts another run
+    /// ([`Subsystem::run_starting`](purebin::kernel::Subsystem::run_starting)):
+    /// a [`Ram`](ram::Ram) is put back as set up. Others stay as they are.
+    fn new_run(&self) {}
     fn mkdir(&self, _path: &[u8]) -> Result<usize, Errno> {
         Err(Errno::EROFS)
     }
@@ -311,7 +321,7 @@ impl Files {
         assert!(at.starts_with('/'), "mount point must be absolute: {at}");
         let at = Path::parse(at.as_bytes()).expect("mount point too long");
         if let Ok((fs, rel)) = self.mount_of(at.as_bytes()) {
-            let _ = fs.mkdir(rel.as_bytes());
+            fs.mount_point(rel.as_bytes());
         }
         self.mounts.borrow_mut().push(Mount { at, fs });
         self
@@ -556,6 +566,16 @@ impl Files {
 }
 
 impl purebin::kernel::Subsystem for Files {
+    /// Its program starts another run: the root as set up (nothing the
+    /// last run wrote there is an input of this one). Mounted file systems
+    /// stay: they are shared, or outputs with their own rules.
+    fn run_starting(&self, program: &'static purebin::Program) {
+        if self.fds.owned_by(program) {
+            let root = self.mounts.borrow()[0].fs;
+            root.new_run();
+        }
+    }
+
     /// A (re)started program begins at the root, or where it inherited
     /// (a child, an `execve`).
     fn program_started(&self, program: &'static purebin::Program) {

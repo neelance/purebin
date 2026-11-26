@@ -1,4 +1,4 @@
--- One run: count the runs in a file (the file system outlives the program),
+-- One run: count the runs in a file (each run gets the last one's /state),
 -- allocate about a megabyte, print the run number, exit.
 local f = io.open("/state/count.txt", "r")
 local n = f and tonumber(f:read("a")) or 0

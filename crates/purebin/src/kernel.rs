@@ -541,7 +541,9 @@ impl Program {
     /// the same syscall table: its threads end, subsystems let go of what
     /// it held (its descriptors close), its address space and memory are
     /// freed, and the binary is loaded into a fresh address space with a new
-    /// main thread (same pid). Files in file systems it wrote to stay.
+    /// main thread (same pid). Subsystems prepare the new run first
+    /// ([`Subsystem::run_starting`]: e.g. its root file system is put back
+    /// as set up, so what a run wrote there isn't the next one's input).
     /// Callable from a handler, also one of this program's own (the calling
     /// thread then doesn't continue).
     pub fn restart(&self) {
@@ -572,6 +574,9 @@ impl Program {
         // Ends the run that is going on; one that exited already ended.
         if self.state().exited.is_none() {
             end_program(me);
+        }
+        for sub in hooks(me) {
+            sub.run_starting(me);
         }
         me.launch(index, pid);
     }
@@ -928,6 +933,12 @@ pub trait Subsystem {
     fn program_exited(&self, _program: &'static Program) {}
     /// A program was restarted ([`Program::restart`]): set it up again.
     fn program_started(&self, _program: &'static Program) {}
+    /// A program is about to start another run of its own
+    /// ([`Program::restart`], or [`Program::start`] after waiting): its
+    /// last run has ended, its binary isn't loaded yet. Not for a spawned
+    /// process or an `execve` (the same run goes on). E.g. its root file
+    /// system is put back as set up.
+    fn run_starting(&self, _program: &'static Program) {}
     /// No thread can run (all blocked, or no program running): act now if
     /// there is something to do (e.g. restart a program whose inputs
     /// changed). True if it did. Called again every [`IDLE_POLL_NS`] while
@@ -983,8 +994,8 @@ pub trait StartSignal {
     fn add_waiting(&self, program: &'static Program);
     /// False if a program waiting for it may not start now (checked at
     /// every start after the first): it then waits again
-    /// ([`add_waiting`](Self::add_waiting)). E.g. npm's cache while it
-    /// catches up with a changed lockfile.
+    /// ([`add_waiting`](Self::add_waiting)). E.g. a repository's
+    /// checkout until it is done (`purebin_git`).
     fn ready(&self) -> bool {
         true
     }
