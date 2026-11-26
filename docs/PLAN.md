@@ -685,3 +685,13 @@ fn setup(k: &mut Kernel) {
   `Files` (`rerun::when_changed(p, files)`, `cache.action(name, p,
   files, out)`), so a harness can't forget an input, and a cached action
   refuses a `Generated` mount. Code: +43 lines.
+- `docs/TREES.md` step 5: npm may install packages the lockfile doesn't
+  pin. The mirror serves other paths than tarballs from a snapshot
+  labelled in code (`Mirror::snapshot(label)`: cached by label and URL,
+  frozen when first fetched); `node.npm_registry_unpinned(label)`. The
+  devserver scenario takes `Lockfile::Complete` (`npm ci`, the test) or
+  `Lockfile::Unpinned(label)` (`npm install --no-save`,
+  `devserver-host`). Checked live: `semver` added to `package.json`
+  alone installed, the lockfile untouched. The cache action is named
+  `npm` now. The rewritten lockfile as an output waits (needs a
+  writable per-run `/app`; a host directory there). Code: +24 lines.

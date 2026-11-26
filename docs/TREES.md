@@ -1,6 +1,7 @@
 # Trees and runs (design)
 
-Status: design; steps 1 to 4 implemented (see "Migration"). Replaces the "writable file system" as
+Status: design; steps 1 to 5 implemented, step 5 without the lockfile
+output (see "Migration"). Replaces the "writable file system" as
 something harnesses hand to programs with two ideas: **trees are values**
 and **a run writes only into a layer of its own**. See "Migration" for
 the steps; every step keeps the tests passing.
@@ -223,8 +224,15 @@ its own; code size is measured before and after (`PLAN.md` entries).
    (`FileSystem::made_at_open`). The read-tracking test's tree is a
    `Source` (`Source::remove` for its edits). Code: +43 lines, mostly
    the one-line kinds.
-5. **npm without a complete lockfile.** `node.npm_registry_unpinned(label)`:
-   the mirror also serves package metadata, cached under a key with the
-   label (a new label: fresh metadata); npm runs `install`; the new
-   `package-lock.json` is an output (shown by the file tree, to copy
-   into the app).
+5. **npm without a complete lockfile** (done, but for the lockfile
+   output). `node.npm_registry_unpinned(label)`: the mirror also serves
+   package metadata, cached under a key with the label
+   (`Mirror::snapshot`; a new label: fresh metadata). The devserver
+   scenario's `Lockfile::Unpinned(label)` runs `npm install --no-save`,
+   which keeps the lockfile's pins, resolves what it doesn't pin from
+   the snapshot, and writes nothing outside `node_modules`;
+   `devserver-host` uses it. Checked live: `semver` added to
+   `package.json` alone installed 7.6.3, the lockfile untouched. The
+   new `package-lock.json` as an output isn't done: it needs a
+   writable, per-run `/app`, and in `devserver-host` that's a host
+   directory (see "Snapshots of host directories"). Code: +24 lines.

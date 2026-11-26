@@ -7,6 +7,8 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
 mod scenario;
 
 use core::cell::Cell;
@@ -29,7 +31,7 @@ fn setup(k: &mut Kernel) {
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
     let net = purebin_net::Net::new();
     let node = purebin_node::Node::v26(purebin_fetch::download::Downloads::new(k, cache, net, purebin_posix::host_entropy!()));
-    let s = scenario::setup(k, app, cache, &node, net);
+    let s = scenario::setup(k, app, cache, &node, net, scenario::Lockfile::Complete);
 
     // Clients in the server's network: GET / once per run (the editor runs
     // it after every change), and the file tree program's view of a
@@ -173,6 +175,5 @@ fn fetch_program(k: &mut Kernel, net: &'static purebin_net::Net, argv: &'static 
 }
 
 fn alloc_editor(e: Editor) -> &'static Editor {
-    extern crate alloc;
     alloc::boxed::Box::leak(alloc::boxed::Box::new(e))
 }

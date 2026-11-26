@@ -55,32 +55,45 @@ pub struct Scenario {
     pub files: &'static FileTree,
 }
 
+/// What npm may install.
+#[allow(dead_code)] // each kernel uses one
+pub enum Lockfile {
+    /// Only what `package-lock.json` pins (`npm ci`): the registry
+    /// mirror serves tarballs, no package metadata.
+    Complete,
+    /// Also packages it doesn't pin (`npm install --no-save`), resolved
+    /// from a snapshot of the registry's metadata with this label
+    /// (`node.npm_registry_unpinned`): frozen when first fetched; a new
+    /// label, a new snapshot. The lockfile isn't rewritten (`/app` is
+    /// read-only for npm).
+    Unpinned(&'static str),
+}
+
 /// Sets up npm and the server on the app directory `app`, in network `net`.
-pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache, node: &purebin_node::Node, net: &'static Net) -> Scenario {
-    // npm's registry: a mirror of registry.npmjs.org's tarballs in a `Net`
-    // of its own (the kernel fetches and caches what npm asks for).
-    let registry = node.npm_registry();
-    let npm = node.program(
-        k,
-        &[
-            "node",
-            "--single-threaded",
-            "/usr/lib/node_modules/npm/bin/npm-cli.js",
-            "ci",
-            "--registry",
-            purebin_node::NPM_REGISTRY,
-            "--prefix",
-            "/app",
-            "--cache",
-            "/tmp/npm-cache",
-            "--logs-dir",
-            "/tmp/npm-logs",
-            "--no-audit",
-            "--no-fund",
-            "--no-update-notifier",
-            "--loglevel=error", // its errors and summary, on the dashboard
-        ],
-    );
+pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache, node: &purebin_node::Node, net: &'static Net, lockfile: Lockfile) -> Scenario {
+    // npm's registry: a mirror of registry.npmjs.org in a `Net` of npm's
+    // own (the kernel fetches and caches what npm asks for).
+    let (registry, command): (_, &'static [&'static str]) = match lockfile {
+        Lockfile::Complete => (node.npm_registry(), &["ci"]),
+        Lockfile::Unpinned(label) => (node.npm_registry_unpinned(label), &["install", "--no-save"]),
+    };
+    let mut argv = alloc::vec!["node", "--single-threaded", "/usr/lib/node_modules/npm/bin/npm-cli.js"];
+    argv.extend_from_slice(command);
+    argv.extend_from_slice(&[
+        "--registry",
+        purebin_node::NPM_REGISTRY,
+        "--prefix",
+        "/app",
+        "--cache",
+        "/tmp/npm-cache",
+        "--logs-dir",
+        "/tmp/npm-logs",
+        "--no-audit",
+        "--no-fund",
+        "--no-update-notifier",
+        "--loglevel=error", // its errors and summary, on the dashboard
+    ]);
+    let npm = node.program(k, alloc::boxed::Box::leak(argv.into_boxed_slice()));
     npm.named("npm").env(ENV);
     let npm_env = NodeEnv::new(node);
     npm_env.register(node, npm);
@@ -95,7 +108,7 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache
     npm_files.output("/app/node_modules", deps);
     // npm runs only if the cache has no run with the same inputs (what it
     // read of /app); else the recorded node_modules is published.
-    let npm_rule = cache.action("npm-ci", npm, npm_files, deps);
+    let npm_rule = cache.action("npm", npm, npm_files, deps);
 
     let server = node.program(k, &["node", "--single-threaded", "/app/server.js"]);
     server.named("server").env(ENV);

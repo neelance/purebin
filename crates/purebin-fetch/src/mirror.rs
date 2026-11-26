@@ -16,7 +16,9 @@
 //! content never changes for a URL, and which npm checks against the
 //! lockfile's integrity); anything else is a 404, logged: a server's
 //! changing answers (npm's package metadata) would be frozen by a cache
-//! keyed by URL.
+//! keyed by URL. Unless the harness asks for exactly that: with
+//! [`snapshot(label)`](Mirror::snapshot), other paths are served as they
+//! were when first fetched under that label.
 //!
 //! A file the mirror can't fetch (the network, the server) is an input
 //! the kernel couldn't give: the run of the program that asked is aborted
@@ -54,6 +56,9 @@ pub struct Mirror {
     downloads: &'static Downloads,
     upstream: &'static str,
     immutable: fn(&str) -> bool,
+    /// Other paths are served from a snapshot with this label
+    /// ([`snapshot`](Mirror::snapshot)), if one is named.
+    snapshot: Cell<Option<&'static str>>,
     listener: KernelListener,
     connections: RefCell<Vec<Connection>>,
     /// Requests answered: from the cache, fetched, refused.
@@ -71,6 +76,7 @@ impl Mirror {
             downloads,
             upstream,
             immutable,
+            snapshot: Cell::new(None),
             listener,
             connections: RefCell::default(),
             hits: Cell::new(0),
@@ -79,6 +85,18 @@ impl Mirror {
         }));
         purebin::kernel::register_subsystem(m);
         m
+    }
+
+    /// Also serves the paths that aren't immutable (npm's package
+    /// metadata), each as it was when first fetched under `label`, then
+    /// cached by label and URL: a snapshot of the server, frozen from then
+    /// on. The label is in the code (e.g. the date it was taken), so a new
+    /// label is a new snapshot, and removing the call removes it from the
+    /// kernel (and from its cache keys). The same label on another
+    /// machine may freeze other contents.
+    pub fn snapshot(&self, label: &'static str) -> &Self {
+        self.snapshot.set(Some(label));
+        self
     }
 
     /// Starts answering the request whose head is `head`: at once, or
@@ -93,14 +111,18 @@ impl Mirror {
             c.response = response("405 Method Not Allowed", "text/plain", b"GET only\n");
             return;
         }
-        if !path.starts_with('/') || path.contains("..") || !(self.immutable)(path) {
+        let snapshot = if (self.immutable)(path) { None } else { self.snapshot.get() };
+        if !path.starts_with('/') || path.contains("..") || !((self.immutable)(path) || snapshot.is_some()) {
             purebin::klog!("mirror: {path}: not served (not immutable)");
             self.refused.set(self.refused.get() + 1);
             c.response = response("404 Not Found", "text/plain", b"not served by the mirror\n");
             return;
         }
         let url = purebin::leak_str(format!("{}{path}", self.upstream).as_bytes());
-        let key = sha256(format!("mirror\0{url}").as_bytes());
+        let key = match snapshot {
+            None => sha256(format!("mirror\0{url}").as_bytes()),
+            Some(label) => sha256(format!("mirror snapshot\0{label}\0{url}").as_bytes()),
+        };
         let fetch = self.downloads.file(url, Hash::Checked { key, check: |_| true, what: "a mirrored file" });
         if fetch.done() {
             self.hits.set(self.hits.get() + 1);

@@ -124,11 +124,13 @@ Reference paths are relative to the upstream repositories:
   300,000 objects).
 - **npm with install scripts** (packages that run `node-gyp` or shell
   scripts) need spawn/exec (design: `PROCESSES.md`).
-- **npm without a lockfile** (`npm install` that resolves versions):
-  needs registry metadata, which changes over time; an explicit
-  "update the lockfile" action with network access, apart from the
-  hermetic install. The mirror (`purebin_fetch::mirror`) could serve
-  the metadata to that action only, uncached.
+- **npm's updated lockfile as an output**: with
+  `Lockfile::Unpinned`, `npm install --no-save` installs what the
+  lockfile doesn't pin but writes no lockfile (`/app` is read-only for
+  npm). Publishing the lockfile npm would write needs a writable,
+  per-run `/app` (and read tracking that ignores what the run wrote
+  itself); in `devserver-host` `/app` is a host directory, which can't
+  be copied per run cheaply (`docs/TREES.md`, open questions).
 - **The npm mirror's open points**: the mirror doesn't check
   what it caches (npm does), and a cold install fetches in rounds as
   npm asks (the lockfile cache fetched everything in one curl run).

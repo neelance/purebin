@@ -208,9 +208,27 @@ impl Node {
     /// by URL. Package metadata isn't served (it changes over time): npm
     /// needs a complete lockfile (`npm ci`).
     pub fn npm_registry(&self) -> &'static purebin_net::Net {
+        self.registry(None)
+    }
+
+    /// As [`npm_registry`](Self::npm_registry), also serving package
+    /// metadata from a snapshot of the registry labelled `label` (e.g.
+    /// `"2026-11-26"`): each package's metadata as it was when first
+    /// fetched under that label ([`Mirror::snapshot`](purebin_fetch::mirror::Mirror::snapshot)).
+    /// npm can then install packages the lockfile doesn't pin
+    /// (`npm install`), at the newest version the snapshot knows. A new
+    /// label takes a new snapshot.
+    pub fn npm_registry_unpinned(&self, label: &'static str) -> &'static purebin_net::Net {
+        self.registry(Some(label))
+    }
+
+    fn registry(&self, snapshot: Option<&'static str>) -> &'static purebin_net::Net {
         self.downloads.allow(purebin_net::outbound!("registry.npmjs.org", 443));
         let net = purebin_net::Net::new();
-        purebin_fetch::mirror::Mirror::serve(self.downloads, net, 4873, "https://registry.npmjs.org", |path| path.contains("/-/"));
+        let mirror = purebin_fetch::mirror::Mirror::serve(self.downloads, net, 4873, "https://registry.npmjs.org", |path| path.contains("/-/"));
+        if let Some(label) = snapshot {
+            mirror.snapshot(label);
+        }
         net
     }
 }
