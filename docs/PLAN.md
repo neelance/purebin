@@ -648,3 +648,10 @@ fn setup(k: &mut Kernel) {
   restored from the cache (npm doesn't run). Checked by hand: a mirror
   pointed at a missing path aborted npm's runs and retried them. Code:
   +83 lines (16,691 to 16,774; 15 of them the test's new steps).
+- Design: `docs/TREES.md`. The writable file system does four jobs
+  (input, scratch, output, state for the next run), each with its own
+  rule, and the bugs were between them (an action could write its own
+  input). Instead: trees are values; a run sees inputs (snapshots, read
+  only) and writes one private layer; outputs are paths of the layer's
+  view; the next run continues by mounting an output as an input;
+  inputs are pinned or tracked by kind of source. Five migration steps.
