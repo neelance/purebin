@@ -1,20 +1,20 @@
 //! A web dashboard: the re-run rules (what each program read, what made
 //! it restart), the outputs (when they were published), and links to
-//! other pages in the same `Net`, such as the file tree ([`files`]).
+//! other pages in the same `Net`, such as the file tree (`purebin_files`).
 //!
 //! ```ignore
 //! let dash = purebin_dashboard::serve(k, net);          // a program, port 7000 in `net`
 //! dash.rerun(npm_rule).rerun(server_rule);
 //! dash.output("node_modules", deps);
-//! let tree = purebin_dashboard::files::serve(k, net);   // a program, port 7001
+//! let tree = purebin_files::serve(k, net);              // a program, port 7001
 //! tree.show("/node_modules", deps.reader());            // browsable, read-only
-//! dash.link("Files", purebin_dashboard::files::PORT);
+//! dash.link("Files", purebin_files::PORT);
 //! dash.forward_from_host();                             // reachable from the Mac (xtask prints where)
 //! tree.forward_from_host();
 //! ```
 //!
-//! Both are programs (`bin/dashboard`, `bin/files`, from `user/`: Rust
-//! std, static) with their own syscall tables. The dashboard sees only
+//! It's a program (`bin/dashboard`, from `user/`: Rust std, static) with
+//! its own syscall table, like the file tree. It sees only
 //! what the harness hands it, as one file: `/state/state.json`, made by
 //! the kernel each time it's opened ([`sys::fs::Generated`]). Its page
 //! (one HTML file with a little JavaScript, no external assets) asks for
@@ -28,8 +28,6 @@
 #![no_std]
 
 extern crate alloc;
-
-pub mod files;
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -136,7 +134,7 @@ impl Dashboard {
     }
 
     /// Links to the page served on `port` in the same `Net` (e.g. the
-    /// file tree program, [`files::PORT`]), labelled `label`.
+    /// file tree program, `purebin_files::PORT`), labelled `label`.
     pub fn link(&self, label: &'static str, port: u16) -> &Self {
         self.links.borrow_mut().push((label, port));
         self

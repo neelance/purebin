@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 purebin = { path = "../../crates/purebin" }
 purebin-dashboard = { path = "../../crates/purebin-dashboard" }
+purebin-files = { path = "../../crates/purebin-files" }
 purebin-fetch = { path = "../../crates/purebin-fetch" }
 purebin-host = { path = "../../crates/purebin-host" }
 purebin-node = { path = "../../crates/purebin-node" }

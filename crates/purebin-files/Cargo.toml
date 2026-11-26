@@ -1,0 +1,10 @@
+[package]
+name = "purebin-files"
+version = "0.1.0"
+edition = "2024"
+description = "The file tree program: chosen file systems, browsable and live, in a web page"
+
+[dependencies]
+purebin = { path = "../purebin" }
+purebin-posix = { path = "../purebin-posix" }
+purebin-net = { path = "../purebin-net" }

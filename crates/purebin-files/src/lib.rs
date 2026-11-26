@@ -3,16 +3,20 @@
 //! itself once a second, on [`PORT`] in a `Net`.
 //!
 //! ```ignore
-//! let tree = purebin_dashboard::files::serve(k, net);
+//! let tree = purebin_files::serve(k, net);
 //! tree.show("/app", app).show("/node_modules", deps.reader());
 //! tree.forward_from_host();                  // reachable from the Mac
-//! dash.link("Files", purebin_dashboard::files::PORT);
+//! dash.link("Files", purebin_files::PORT);   // on the dashboard (purebin_dashboard)
 //! ```
 //!
 //! It sees only what it's shown: each tree is mounted read-only at
 //! `/srv/<name>` in its own file system, and its syscall table has
 //! sockets in the `Net` (to serve), reading files and directories, and
 //! what Rust's runtime needs to start. Nothing else.
+
+#![no_std]
+
+extern crate alloc;
 
 use alloc::boxed::Box;
 use alloc::format;

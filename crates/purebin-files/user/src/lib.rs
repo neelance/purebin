@@ -1,4 +1,4 @@
-//! What the dashboard's programs share: a tiny HTTP server (GET only, one
+//! What the file tree and dashboard programs share: a tiny HTTP server (GET only, one
 //! request per connection, `Connection: close`, one at a time) and JSON
 //! strings.
 

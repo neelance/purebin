@@ -55,7 +55,7 @@ test sees misses first and one hit; `xtask run` keeps
 skip every run (4 hits).
 
 At the end, a second client fetches the file tree program's view of
-`/node_modules/is-odd` (`purebin_dashboard::files`, port 7001 in the same
+`/node_modules/is-odd` (`purebin_files`, port 7001 in the same
 `Net`), a listing of the published tree. Each server run prints `server:
 listening on port 8080`, so restarts show on stdout too. `expected.txt` is this kernel's own output; ~10 s emulated
 (npm three times, the server four, `fetch` six), ~2 s with `--accel`.

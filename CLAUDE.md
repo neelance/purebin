@@ -46,12 +46,14 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
   - `purebin-host`: `p9` (the 9P2000.L client), `Host` (a host directory
     over 9P, `host_dir!`), `cache` (an action cache on the host: outputs
     reused when reads match, `host_cache!`).
-  - `purebin-dashboard`: two programs (`bin/dashboard`, `bin/files`,
-    Rust std, built by `user/build.sh`; pages `dashboard.html`,
-    `files.html`): the dashboard (re-runs, outputs, links; it reads them
-    from `/state/state.json`, a `sys::fs::Generated` file made at each
-    open) and `files`, the file tree (shown trees mounted read-only under
-    its `/srv`).
+  - `purebin-dashboard`: the dashboard program (`bin/dashboard`, Rust
+    std, built by `user/build.sh`; its page `dashboard.html`): re-runs,
+    outputs, links, read from `/state/state.json` (a `sys::fs::Generated`
+    file made at each open).
+  - `purebin-files`: the file tree program (`bin/files`, built the same
+    way; its page `files.html`): shown trees mounted read-only under its
+    `/srv`. Its `user/` crate's library (`http`) is the small HTTP server
+    both programs use.
   - `purebin-fetch`: `download` (`Downloads`: files pinned by hash,
     fetched by one restricted curl program in parallel runs, checked by
     the kernel, cached; `download/archive.rs`: a `.tar.gz` unpacked),
