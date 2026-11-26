@@ -1,6 +1,6 @@
 # Trees and runs (design)
 
-Status: design; step 1 implemented (see "Migration"). Replaces the "writable file system" as
+Status: design; steps 1 and 2 implemented (see "Migration"). Replaces the "writable file system" as
 something harnesses hand to programs with two ideas: **trees are values**
 and **a run writes only into a layer of its own**. See "Migration" for
 the steps; every step keeps the tests passing.
@@ -159,10 +159,11 @@ the file tree aren't cached actions.
   host as today, and if a tracked read changes during the run, the run
   is stale: its result isn't stored, and the rule starts it again (the
   rerun rule nearly does this today). Correct, without copying.
-- **Overlay semantics.** Copy-up on write, whiteouts for unlinks,
-  merged directory listings, renames across input and layer (copy up,
-  then whiteout). Renaming a directory is UNSUPPORTED in `Ram` today and
-  stays so at first.
+- **Writing under an input that isn't the root** (`/app/package-lock.json`
+  with `/app` mounted from a `Source`): the root's layer is a copy of
+  its base (step 2); a mounted input could get the same, a per-run
+  copy of its snapshot that the run writes (both are `Ram`s sharing
+  bytes), instead of an overlay. Decided in step 3.
 - **Freeing trees.** Snapshots are never freed today. With a snapshot
   per input per run that adds up for a long `devserver-host` session:
   trees should be reference counted (a run, a record, a published value
@@ -188,10 +189,18 @@ its own; code size is measured before and after (`PLAN.md` entries).
    app is a `Source` (npm can no longer write its input). A `Tree` type
    of its own waits for step 3, where outputs become values. Code: +125
    lines.
-2. **The layer.** `Files` gets an overlay namespace: a private layer per
-   run over read-only inputs; `Files::new(fds, base)` mounts `base` as an
-   input at `/`. The root reset (`new_run`, the setup log, `mount_point`)
-   goes.
+2. **The layer** (done, for the root). A program whose root is a `Ram`
+   (the base) sees and writes `base.view()`: a `Ram` that each run
+   starts as a fresh copy of the base, sharing the bytes until written
+   (as embedded files are), so no overlay is needed: no whiteouts, no
+   merged listings. What a run writes never reaches the base and is
+   gone at the next run; the harness reads it in `base.view()` until
+   then. The program and the processes it starts share it. The root
+   reset's setup log went (`Ram`'s entries are the base itself). First
+   tried as an overlay (base read live, layer on top): 298 lines; the
+   copy is a few dozen. Writing under other mounts (`/app`) is still
+   `EROFS`: that's for step 3, where an output path can be under an
+   input. Code: -9 lines.
 3. **Outputs as paths.** `files.output(path, publish)`; `Output`'s
    writer, `new_later`, `produced_by` and `start_from` go. Convert
    devserver, git-clone, restart, purebin-git, the download fetcher;

@@ -16,15 +16,12 @@
 //! File contents are freed when a file is gone (unlinked and closed) and
 //! when a growing file moves to a bigger buffer.
 //!
-//! A program's root `Ram` is put back as the harness set it up (its
-//! entries, mount points) whenever the program starts another run
-//! ([`Program::restart`](purebin::Program::restart)): nothing an earlier
-//! run wrote carries over (a hidden input a rerun rule wouldn't see).
+//! Used as a program's root ([`Files::new`](super::Files::new)), the
+//! harness's `Ram` is the base: the program sees and writes its run's
+//! layer ([`Ram::view`]), a copy of the base that each run starts
+//! afresh.
 //! What should carry over is an input of its own: an
-//! [`Output`](super::Output) the next run starts from. Bytes the harness
-//! took from the root ([`FileSystem::contents`]) are freed then: copy
-//! what it keeps. A root shared by two programs is reset when either
-//! starts again.
+//! [`Output`](super::Output) the next run starts from.
 //!
 //! Shortcuts: every file is mode
 //! 0644 (but [`Ram::executable`]'s and [`Ram::program`]'s, 0755), every directory 0755, all owned by root; directories can't be
@@ -164,6 +161,11 @@ impl Table {
         f.mtime = crate::time::BOOT_EPOCH;
     }
 
+    /// Sets file `idx`'s executable bit (mode 0755 or 0644).
+    pub fn set_exec(&mut self, idx: usize, exec: bool) {
+        self.file_mut(idx).exec = exec;
+    }
+
     /// Why the last failed operation failed, if it was a kernel limit (out
     /// of RAM). Clears it. Handlers abort the run (`Program::abort`).
     pub fn take_limit(&mut self) -> Option<&'static str> {
@@ -243,15 +245,19 @@ impl Table {
     fn add_entry(&mut self, p: Path, dir: bool, link: Option<&'static [u8]>) -> Result<usize, Errno> {
         self.make_parents(&p)?;
         let data = Data::Ram { addr: 0, len: 0, cap: 0 };
-        let file = Some(File { path: p, data, linked: true, open: 0, dir, link, mtime: now(), exec: false });
+        Ok(self.put(File { path: p, data, linked: true, open: 0, dir, link, mtime: now(), exec: false }))
+    }
+
+    /// Stores `file` in a free slot; its index.
+    fn put(&mut self, file: File) -> usize {
         match self.files.iter().position(|f| f.is_none()) {
             Some(slot) => {
-                self.files[slot] = file;
-                Ok(slot)
+                self.files[slot] = Some(file);
+                slot
             }
             None => {
-                self.files.push(file);
-                Ok(self.files.len() - 1)
+                self.files.push(Some(file));
+                self.files.len() - 1
             }
         }
     }
@@ -476,26 +482,19 @@ pub struct Ram {
     table: RefCell<Table>,
     /// `st_dev` of its files: unique per file system instance.
     dev: u64,
-    /// What the harness added, in order (one per path): what a new run
-    /// of a program with this root starts with ([`FileSystem::new_run`]).
-    setup: RefCell<Vec<Entry>>,
+    /// How its programs see it as their root: a layer, a fresh copy of it
+    /// for each run ([`view`](Ram::view)).
+    view: core::cell::OnceCell<&'static Ram>,
+    /// For a layer: what each run starts as a copy of.
+    base: Option<&'static Ram>,
 }
 
-/// An entry the harness added ([`Ram::file`], [`Ram::dir`], ...).
-enum Entry {
-    File { path: &'static str, data: &'static [u8], exec: bool },
-    /// [`Ram::dir`], or a mount point ([`FileSystem::mount_point`]).
-    Dir(Vec<u8>),
-    Symlink { path: &'static str, target: &'static str },
-}
-
-impl Entry {
-    fn path(&self) -> &[u8] {
-        match self {
-            Entry::File { path, .. } | Entry::Symlink { path, .. } => path.as_bytes(),
-            Entry::Dir(path) => path,
-        }
-    }
+/// `f` as an entry of a copy: its bytes shared until written (as
+/// embedded files are), not open.
+fn copied(mut f: File) -> File {
+    f.data = Data::Embedded(f.data());
+    f.open = 0;
+    f
 }
 
 impl Ram {
@@ -503,7 +502,7 @@ impl Ram {
     /// of the run; mount it with [`Files::new`](super::Files::new) or
     /// [`Files::mount`](super::Files::mount).
     pub fn new() -> &'static Ram {
-        Box::leak(Box::new(Ram { table: RefCell::new(Table::new()), dev: super::next_dev(), setup: RefCell::default() }))
+        Box::leak(Box::new(Ram { table: RefCell::new(Table::new()), dev: super::next_dev(), view: Default::default(), base: None }))
     }
 
     /// A copy of `src` that shares its files' bytes until it writes them
@@ -515,52 +514,37 @@ impl Ram {
         let files = t
             .files
             .iter()
-            .map(|f| {
-                f.filter(|f| f.linked).map(|mut f| {
-                    // Valid for good: `src` is never written again (see above).
-                    f.data = Data::Embedded(f.data());
-                    f.open = 0;
-                    f
-                })
-            })
+            .map(|f| f.filter(|f| f.linked).map(copied)) // valid for good: `src` never changes again
             .collect();
-        Box::leak(Box::new(Ram { table: RefCell::new(Table { files, limit: None }), dev: super::next_dev(), setup: RefCell::default() }))
+        Box::leak(Box::new(Ram { table: RefCell::new(Table { files, limit: None }), dev: super::next_dev(), view: Default::default(), base: None }))
     }
 
-    /// Records an entry the harness added (the last one per path counts:
-    /// harnesses rewrite files like `/etc/hosts` before each run).
-    fn record(&self, e: Entry) {
-        let mut setup = self.setup.borrow_mut();
-        let path = e.path().strip_prefix(b"/").unwrap_or(e.path()).to_vec();
-        setup.retain(|old| old.path().strip_prefix(b"/").unwrap_or(old.path()) != &path[..]);
-        setup.push(e);
+    /// This file system as its programs see it, used as their root
+    /// ([`Files::new`](super::Files::new)): the run's layer, which starts
+    /// each run as a copy of it (sharing the bytes until written), so
+    /// what a run writes never reaches it and is gone at the next run.
+    /// The harness reads what a run wrote here, until the next run starts.
+    pub fn view(&'static self) -> &'static Ram {
+        self.view.get_or_init(|| {
+            let layer: &'static Ram = Box::leak(Box::new(Ram { table: RefCell::new(Table::new()), dev: super::next_dev(), view: Default::default(), base: Some(self) }));
+            layer.refill();
+            layer
+        })
     }
 
-    /// Removes every entry (files still open stay usable until closed)
-    /// and adds the harness's entries again.
-    fn reset(&self) {
+    /// A layer's new run: its entries go (files still open stay usable
+    /// until closed), and the base's are copied in.
+    fn refill(&self) {
+        let Some(base) = self.base else { return };
         let mut t = self.table.borrow_mut();
         for idx in 1..t.files.len() {
             if t.files[idx].as_ref().is_some_and(|f| f.linked) {
                 t.remove(idx);
             }
         }
-        for e in self.setup.borrow().iter() {
-            match e {
-                Entry::File { path, data, exec } => {
-                    t.add_file(path, data);
-                    let idx = t.lookup(path.as_bytes()).expect("just added");
-                    t.file_mut(idx).exec = *exec;
-                }
-                Entry::Dir(path) => {
-                    let _ = t.mkdir(path);
-                }
-                Entry::Symlink { path, target } => {
-                    let p = Path::parse(path.as_bytes()).expect("added before");
-                    let _ = t.make_parents(&p);
-                    let _ = t.symlink(path.as_bytes(), target.as_bytes());
-                }
-            }
+        t.limit = None;
+        for f in base.table.borrow().files.iter().skip(1).flatten().filter(|f| f.linked) {
+            t.put(copied(*f));
         }
     }
 
@@ -571,7 +555,6 @@ impl Ram {
     /// parent directories.
     pub fn file(&self, path: &'static str, data: &'static [u8]) -> &Self {
         self.table.borrow_mut().add_file(path, data);
-        self.record(Entry::File { path, data, exec: false });
         self
     }
 
@@ -592,7 +575,6 @@ impl Ram {
         let idx = t.lookup(path.as_bytes()).expect("just added");
         t.file_mut(idx).exec = true;
         drop(t);
-        self.record(Entry::File { path, data, exec: true });
         self
     }
 
@@ -608,7 +590,6 @@ impl Ram {
             Err(e) => panic!("Ram::dir({path}): {e:?}"),
         }
         drop(t);
-        self.record(Entry::Dir(path.as_bytes().to_vec()));
         self
     }
 
@@ -622,7 +603,6 @@ impl Ram {
         t.make_parents(&p).expect("Ram::symlink: a parent is a file");
         t.symlink(path.as_bytes(), target.as_bytes()).expect("Ram::symlink: path exists");
         drop(t);
-        self.record(Entry::Symlink { path, target });
         self
     }
 
@@ -684,12 +664,19 @@ impl FileSystem for Ram {
     fn mkdir(&self, path: &[u8]) -> Result<usize, Errno> {
         self.table.borrow_mut().mkdir(path)
     }
-    fn new_run(&self) {
-        self.reset();
+    fn as_root(&'static self) -> Option<&'static dyn FileSystem> {
+        if self.base.is_some() { None } else { Some(self.view()) }
     }
+    /// A layer starts the run as a fresh copy of its base.
+    fn new_run(&self) {
+        self.refill();
+    }
+    /// In the base (a layer copies it at each run) and here.
     fn mount_point(&self, path: &[u8]) {
+        if let Some(base) = self.base {
+            base.mount_point(path);
+        }
         let _ = self.table.borrow_mut().mkdir(path);
-        self.record(Entry::Dir(path.to_vec()));
     }
     fn unlink(&self, path: &[u8]) -> Result<(), Errno> {
         self.table.borrow_mut().unlink(path)

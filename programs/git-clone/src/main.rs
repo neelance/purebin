@@ -382,8 +382,9 @@ impl Subsystem for Show {
             show("README");
         } else {
             // What the hook wrote (gone when git starts again: a fresh root).
-            if let Ok(node) = self.root.lookup(b"tmp/hook.txt") {
-                print!("{}", core::str::from_utf8(self.root.contents(node).unwrap_or(b"")).unwrap_or("?"));
+            let ran = self.root.view(); // what the run wrote
+            if let Ok(node) = ran.lookup(b"tmp/hook.txt") {
+                print!("{}", core::str::from_utf8(ran.contents(node).unwrap_or(b"")).unwrap_or("?"));
             }
             println!("-> exit {status}");
         }

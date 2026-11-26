@@ -95,15 +95,20 @@ pub trait FileSystem {
         Err(Errno::EROFS)
     }
     /// Makes the directory `path`, where [`Files::mount`] mounts another
-    /// file system: part of the setup, like a harness's own entries (a
-    /// [`Ram`](ram::Ram) keeps it when it starts a [`new_run`](Self::new_run)).
+    /// file system: part of the setup (in a root's base, not a run's layer).
     fn mount_point(&self, path: &[u8]) {
         let _ = self.mkdir(path);
     }
     /// It is a program's root, and the program starts another run
     /// ([`Subsystem::run_starting`](purebin::kernel::Subsystem::run_starting)):
-    /// a [`Ram`](ram::Ram) is put back as set up. Others stay as they are.
+    /// a layer ([`Ram::view`]) starts again as a copy of its base. Others
+    /// stay as they are.
     fn new_run(&self) {}
+    /// What a program sees of it as its root ([`Files::new`]), if not
+    /// itself: for a [`Ram`], its [`view`](Ram::view) (a layer per run on top).
+    fn as_root(&'static self) -> Option<&'static dyn FileSystem> {
+        None
+    }
     /// It changes over time (a [`Source`], an output's reader): mounted
     /// with [`Files::mount`], a program sees one [`snapshot`](Self::snapshot)
     /// of it per run, not the changes.
@@ -318,8 +323,12 @@ impl Files {
     /// The path syscalls over `root`, mounted at `/`; `openat` puts what it
     /// opens into `fds`. Lives for the rest of the run. Also tells the
     /// kernel where to find a dynamic loader (`PT_INTERP`), and adds the
-    /// exports and the missing-system-files line to the exit.
+    /// exports and the missing-system-files line to the exit. A [`Ram`]
+    /// root is the base: the program sees its run's layer, a fresh copy
+    /// of it at each run ([`Ram::view`]), shared with the processes it
+    /// starts.
     pub fn new(fds: &'static Fds, root: &'static dyn FileSystem) -> &'static Files {
+        let root = root.as_root().unwrap_or(root);
         let start_cwd = purebin::kernel::setting_up().map_or(&[][..], |p| p.cwd());
         let mounts = RefCell::new(alloc::vec![Mount { at: Path::parse(b"").unwrap(), fs: root }]);
         let files = Box::leak(Box::new(Files {
@@ -607,7 +616,8 @@ impl purebin::kernel::Subsystem for Files {
     /// last run wrote there is an input of this one). Mounted file systems
     /// stay: they are shared, or outputs with their own rules.
     fn run_starting(&self, program: &'static purebin::Program) {
-        if self.fds.owned_by(program) {
+        // Unowned: its program hasn't used it yet (its first run).
+        if self.fds.owned_by(program) || self.fds.unowned() {
             let mounts: Vec<&'static dyn FileSystem> = self.mounts.borrow().iter().map(|m| m.fs).collect();
             mounts[0].new_run();
             for fs in mounts {

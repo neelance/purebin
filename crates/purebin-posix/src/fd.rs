@@ -318,6 +318,11 @@ impl Fds {
         self.owner.get() == program.index() + 1
     }
 
+    /// True if no program has used it yet.
+    pub(crate) fn unowned(&self) -> bool {
+        self.owner.get() == 0
+    }
+
     /// Records the calling program as the owner on first use; a second
     /// program using the same table is a kernel configuration mistake.
     fn claim(&self) {

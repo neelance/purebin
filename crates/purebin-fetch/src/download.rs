@@ -437,9 +437,9 @@ impl Downloads {
         for f in queue {
             let State::Running(i) = *f.state.borrow() else { continue };
             let path = format!("out/{i}");
-            // A copy: unlinking frees the file's own bytes.
-            let data = self.root.lookup(path.as_bytes()).ok().and_then(|n| self.root.contents(n)).map(|d| d.to_vec());
-            let _ = self.root.unlink(path.as_bytes());
+            // A copy: the fetcher's next run starts an empty layer.
+            let ran = self.root.view(); // what the fetcher wrote
+            let data = ran.lookup(path.as_bytes()).ok().and_then(|n| ran.contents(n)).map(|d| d.to_vec());
             let ok = match &data {
                 Some(d) if f.hash.matches(d) => true,
                 Some(d) => {

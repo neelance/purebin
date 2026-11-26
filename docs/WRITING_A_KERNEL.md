@@ -287,14 +287,15 @@ wc.syscall(nr::READ, wc_fds.read());
   `ctx.program().restart()`) starts a
   program again as a fresh process with the same syscall table: its
   threads end, its descriptors close (stdin, stdout and stderr come back;
-  pipes don't), its address space and memory are freed. Its root `Ram`
-  is put back as the harness set it up (its entries, mount points, and
-  files the harness wrote since): nothing an earlier run wrote there (a
-  cache, temp files) is a hidden input of the next. What a run should
-  pass on is an output the next run starts from (`Output::start_from`,
-  below; see `programs/restart`). Mounted file systems stay as they are.
-  Bytes the harness took from the root (`contents`) are freed at the
-  next run: copy what it keeps.
+  pipes don't), its address space and memory are freed. A program whose
+  root is a `Ram` sees `root.view()`: a copy of the `Ram` made fresh for
+  each run (sharing the bytes), so nothing an earlier run wrote there (a
+  cache, temp files) is a hidden input of the next, and nothing a run
+  writes reaches the harness's `Ram`. The harness reads what a run
+  wrote in `root.view()` until the next run starts (copy what it keeps).
+  What a run should pass on is an output the next run starts from
+  (`Output::start_from`, below; see `programs/restart`). Mounted file
+  systems stay as they are.
 - Sockets: `let net = purebin_net::Net::new();` is a network namespace;
   give each program `purebin_net::Sockets::new(net, fds)` and register its
   syscalls: `sockets.register(p)` adds all of them (`socket`, `bind`,

@@ -663,3 +663,11 @@ fn setup(k: &mut Kernel) {
   `Source`, which closes the hole where npm could write its own input.
   Code: +125 lines (95 of them `fs/source.rs`); later steps remove the
   root reset, `start_from` and the writer.
+- `docs/TREES.md` step 2: a program's root is a layer, a fresh copy of
+  the harness's `Ram` for each run (`Ram::view`; entries share bytes
+  until written). Replaces the root reset (setup log, replay). The
+  harness reads what a run wrote in `root.view()` (git-clone's hook
+  output, `purebin-git`'s clone, the downloads' files). First built as
+  an overlay over the base (whiteouts, merged listings): 298 lines; the
+  copy needs none of it. Checked with real fetches and a real clone
+  (cache keys changed for one run). Code: -9 lines.

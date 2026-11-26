@@ -417,32 +417,33 @@ impl Git {
     /// The clone in `/repo<n>` as a tree without `.git`, if its `HEAD` is
     /// `commit`.
     fn take_clone(&self, c: &Checkout, commit: &str) -> Result<&'static Ram, String> {
+        let root = self.root.view(); // what git wrote
         let dir = format!("repo{}", c.n);
-        let head = self.root.lookup(format!("{dir}/.git/HEAD").as_bytes()).ok().and_then(|n| self.root.contents(n)).unwrap_or(b"");
+        let head = root.lookup(format!("{dir}/.git/HEAD").as_bytes()).ok().and_then(|n| root.contents(n)).unwrap_or(b"");
         if head.trim_ascii() != commit.as_bytes() {
             return Err(format!("the clone's HEAD is {:?}, not {commit}", String::from_utf8_lossy(head.trim_ascii())));
         }
         let tree = Ram::new();
         let mut todo = alloc::vec![dir.clone().into_bytes()];
         while let Some(at) = todo.pop() {
-            let node = self.root.lookup(&at).map_err(|e| format!("{}: {e:?}", String::from_utf8_lossy(&at)))?;
-            for (name, child) in self.root.children(node) {
+            let node = root.lookup(&at).map_err(|e| format!("{}: {e:?}", String::from_utf8_lossy(&at)))?;
+            for (name, child) in root.children(node) {
                 if at == dir.as_bytes() && name == b".git" {
                     continue;
                 }
                 let path = [&at[..], b"/", &name[..]].concat();
                 let rel = leak_str(&path[dir.len()..]); // "/..." inside the tree
-                match self.root.stat(child).mode & 0o170000 {
+                match root.stat(child).mode & 0o170000 {
                     S_IFDIR => {
                         tree.dir(rel);
                         todo.push(path);
                     }
                     S_IFLNK => {
-                        tree.symlink(rel, leak_str(self.root.readlink(child).unwrap_or(b"")));
+                        tree.symlink(rel, leak_str(root.readlink(child).unwrap_or(b"")));
                     }
-                    // A copy: the root (and the clone) is gone at git's next run.
+                    // A copy: git's next run starts an empty layer.
                     _ => {
-                        tree.file(rel, leak(self.root.contents(child).unwrap_or(b"").to_vec()));
+                        tree.file(rel, leak(root.contents(child).unwrap_or(b"").to_vec()));
                     }
                 }
             }
