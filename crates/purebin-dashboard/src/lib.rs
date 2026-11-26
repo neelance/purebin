@@ -1,10 +1,9 @@
-//! A web dashboard served by the kernel: the re-run rules (what each
-//! program read, what made it restart), the outputs (when they were
-//! published), and links to other pages the kernel serves, such as the
-//! file tree program ([`files`]).
+//! A web dashboard: the re-run rules (what each program read, what made
+//! it restart), the outputs (when they were published), and links to
+//! other pages in the same `Net`, such as the file tree ([`files`]).
 //!
 //! ```ignore
-//! let dash = purebin_dashboard::serve(net);             // port 7000 in `net`
+//! let dash = purebin_dashboard::serve(k, net);          // a program, port 7000 in `net`
 //! dash.rerun(npm_rule).rerun(server_rule);
 //! dash.output("node_modules", deps);
 //! let tree = purebin_dashboard::files::serve(k, net);   // a program, port 7001
@@ -14,15 +13,17 @@
 //! tree.forward_from_host();
 //! ```
 //!
-//! Only what the harness hands it is shown. The page (one HTML file with
-//! a little JavaScript, no external assets) asks for `/api/state` once a
-//! second.
+//! Both are programs (`bin/dashboard`, `bin/files`, from `user/`: Rust
+//! std, static) with their own syscall tables. The dashboard sees only
+//! what the harness hands it, as one file: `/state/state.json`, made by
+//! the kernel each time it's opened ([`sys::fs::Generated`]). Its page
+//! (one HTML file with a little JavaScript, no external assets) asks for
+//! `/api/state`, that file, once a second.
 //!
 //! Shortcuts: one response per connection (`Connection: close`), GET
-//! only; requests are answered only while no thread can run (the kernel
-//! polls devices then), so a busy program pauses the dashboard. A link
-//! goes to the same host as the page at the linked port: right when the
-//! kernel has its own address (vmnet), not with forwarded ports.
+//! only, one request at a time. A link goes to the same host as the page
+//! at the linked port: right when the kernel has its own address
+//! (vmnet), not with forwarded ports.
 
 #![no_std]
 
@@ -36,26 +37,18 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use purebin::kernel::Subsystem;
-use serde::Serialize;
-use purebin_posix::fs::Output;
-use purebin_net::{KernelConn, KernelListener, Net};
+use purebin::{Kernel, Program};
+use purebin_net::{Net, Sockets};
+use purebin_posix as sys;
+use purebin_posix::fd::Fds;
+use purebin_posix::fs::{Files, Generated, Output, Ram};
 use purebin_posix::rerun::Rule;
-
-const PAGE: &str = include_str!("dashboard.html");
-
-struct Connection {
-    conn: KernelConn,
-    request: Vec<u8>,
-    response: Vec<u8>,
-    answered: bool,
-}
+use serde::Serialize;
 
 /// The dashboard (see the [module docs](self)).
 pub struct Dashboard {
+    program: &'static Program,
     net: &'static Net,
-    listener: KernelListener,
-    connections: RefCell<Vec<Connection>>,
     rules: RefCell<Vec<&'static dyn Rule>>,
     outputs: RefCell<Vec<(&'static str, &'static Output)>>,
     links: RefCell<Vec<(&'static str, u16)>>,
@@ -64,19 +57,52 @@ pub struct Dashboard {
 /// The dashboard's port in its network namespace.
 pub const PORT: u16 = 7000;
 
-/// Serves the dashboard on [`PORT`] in `net`. To open it in a browser:
+/// Starts the dashboard program on [`PORT`] in `net`, showing nothing
+/// until [`Dashboard::rerun`] and the rest. To open it in a browser:
 /// [`forward_from_host`](Dashboard::forward_from_host).
-pub fn serve(net: &'static Net) -> &'static Dashboard {
-    let listener = net.listen_in_kernel(PORT).unwrap_or_else(|_| panic!("dashboard: port {PORT} is in use"));
+pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static Dashboard {
+    const _: () = assert!(PORT == 7000); // the argument below
+    let p = k.program(purebin::include_aligned!("../bin/dashboard"), &["dashboard", "7000"]);
+    p.named("dashboard");
     let dash: &'static Dashboard = Box::leak(Box::new(Dashboard {
+        program: p,
         net,
-        listener,
-        connections: RefCell::default(),
         rules: RefCell::default(),
         outputs: RefCell::default(),
         links: RefCell::default(),
     }));
-    purebin::kernel::register_subsystem(dash);
+    // All it sees: its state, made at each open.
+    let state = Generated::new();
+    state.file("state.json", move || dash.state());
+    let root = Ram::new();
+    let fds = Fds::new();
+    let files = Files::new(fds, root);
+    files.mount("/state", state);
+    Sockets::new(net, fds).register(p);
+    purebin::syscalls!(p, {
+        // Rust's runtime and musl: memory, the main thread, signals.
+        BRK               => sys::mem::brk,
+        MMAP              => sys::mem::mmap,
+        MUNMAP            => sys::mem::munmap,
+        MPROTECT          => sys::ignore,
+        SET_TID_ADDRESS   => sys::process::set_tid_address,
+        RT_SIGACTION      => sys::signal::rt_sigaction_ignore,
+        RT_SIGPROCMASK    => sys::signal::rt_sigprocmask_ignore,
+        SIGALTSTACK       => sys::signal::sigaltstack_ignore,
+        PPOLL             => sys::console::ppoll_none_ready, // std checks stdin/out/err are open
+        EXIT_GROUP        => sys::process::exit,
+
+        // Connections are closed after each response; a panic message goes
+        // to stderr.
+        CLOSE             => fds.close(),
+        FCNTL             => fds.fcntl(),
+        WRITE             => fds.write(),
+        WRITEV            => fds.writev(),
+
+        // Its state file.
+        OPENAT            => files.openat(),
+        READ              => fds.read(),
+    });
     dash
 }
 
@@ -89,6 +115,11 @@ impl Dashboard {
         const _: () = assert!(PORT == 7000);
         self.net.forward_from_host(purebin_net::host_port_any!(7000, "dashboard"));
         self
+    }
+
+    /// The program (e.g. to name or restart it).
+    pub fn program(&self) -> &'static Program {
+        self.program
     }
 
     /// Shows rule `rule` (a [`Rerun`] or a cached action): its program,
@@ -111,23 +142,8 @@ impl Dashboard {
         self
     }
 
-    /// The response to a request (its head, up to the blank line).
-    fn respond(&self, head: &[u8]) -> Vec<u8> {
-        let line = head.split(|&b| b == b'\r').next().unwrap_or(b"");
-        let mut parts = line.split(|&b| b == b' ');
-        let (method, target) = (parts.next().unwrap_or(b""), parts.next().unwrap_or(b""));
-        if method != b"GET" {
-            return response("405 Method Not Allowed", "text/plain", b"GET only\n");
-        }
-        let path = target.split(|&b| b == b'?').next().unwrap_or(b"");
-        match path {
-            b"/" => response("200 OK", "text/html; charset=utf-8", PAGE.as_bytes()),
-            b"/api/state" => response("200 OK", "application/json", &self.state()),
-            _ => response("404 Not Found", "text/plain", b"not found\n"),
-        }
-    }
-
-    /// `/api/state`: the rules and outputs.
+    /// `/state/state.json` (the page's `/api/state`): the rules,
+    /// outputs and links.
     fn state(&self) -> Vec<u8> {
         let rules = self
             .rules
@@ -216,47 +232,3 @@ fn json(value: &impl Serialize) -> Vec<u8> {
 fn text(s: &[u8]) -> String {
     String::from_utf8_lossy(s).into_owned()
 }
-
-impl Subsystem for Dashboard {
-    fn poll(&self) -> bool {
-        let mut conns = self.connections.borrow_mut();
-        while let Some(conn) = self.listener.accept() {
-            conns.push(Connection { conn, request: Vec::new(), response: Vec::new(), answered: false });
-        }
-        conns.retain_mut(|c| {
-            let open = c.conn.read(&mut c.request);
-            if !c.answered {
-                if let Some(end) = c.request.windows(4).position(|w| w == b"\r\n\r\n") {
-                    c.response = self.respond(&c.request[..end]);
-                    c.answered = true;
-                } else if !open || c.request.len() > 16 << 10 {
-                    return false; // gone, or not HTTP
-                }
-            }
-            while !c.response.is_empty() {
-                let n = c.conn.write(&c.response);
-                if n == 0 {
-                    break;
-                }
-                c.response.drain(..n);
-            }
-            if c.answered && c.response.is_empty() {
-                c.conn.close();
-                return false; // all queued: the rest is the network's
-            }
-            true
-        });
-        false
-    }
-}
-
-fn response(status: &str, content_type: &str, body: &[u8]) -> Vec<u8> {
-    let mut r = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
-        body.len()
-    )
-    .into_bytes();
-    r.extend_from_slice(body);
-    r
-}
-

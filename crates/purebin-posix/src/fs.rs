@@ -30,6 +30,7 @@
 //! don't show what is mounted below.
 
 mod dev;
+mod generated;
 mod output;
 mod ram;
 #[doc(hidden)]
@@ -39,6 +40,7 @@ mod reads;
 pub use ram::{File, Ram, RamFile, Table};
 pub use read_only::ReadOnly;
 pub use dev::Dev;
+pub use generated::Generated;
 pub use reads::Reads;
 pub use output::{Output, Publish};
 

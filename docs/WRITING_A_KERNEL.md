@@ -147,7 +147,7 @@ network code):
 | `purebin-posix` | files, descriptors, pipes, poll, memory, processes, threads, time, `spawn`, `rerun` |
 | `purebin-net` | TCP between programs; ports from the host, outbound destinations |
 | `purebin-host` | host directories over 9P (`host_dir!`), the action cache (`cache`) |
-| `purebin-dashboard` | the web page served by the kernel |
+| `purebin-dashboard` | the dashboard and file tree programs |
 | `purebin-fetch` | `download` (files and archives pinned by hash), `nix` (store paths) |
 | `purebin-node` | Node and npm from the Nix store (`Node::v22`, `v24`, `v26`); `node.register(p, ...)`: the syscalls Node itself needs (the harness adds the rest); npm's cache from a lockfile (`npm`) |
 | `purebin-git`, `purebin-map` | a repository's tree; a tool per item |
@@ -474,11 +474,13 @@ sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(d
   (keyed by the hash: rebuilds keep it); what's missing is fetched in one
   parallel run. A cache hit downloads nothing.
 - A dashboard shows the rules and outputs live:
-  `let dash = purebin_dashboard::serve(net);` (port 7000 in `net`) then
-  `dash.rerun(rule)` and `dash.output("node_modules", deps)`;
-  `dash.forward_from_host()` to open it on the Mac (xtask prints where).
-  The page asks for `/api/state` once a second; it answers while the CPU
-  is idle. Files are shown by a program of their own, the file tree:
+  `let dash = purebin_dashboard::serve(k, net);` (a program, port 7000
+  in `net`) then `dash.rerun(rule)` and `dash.output("node_modules",
+  deps)`; `dash.forward_from_host()` to open it on the Mac (xtask prints
+  where). The page asks for `/api/state` once a second; the program
+  reads it from `/state/state.json`, which the kernel makes at each open
+  (`sys::fs::Generated`: a way to hand any program the kernel's state as
+  files). Files are shown by a program of their own, the file tree:
   `let tree = purebin_dashboard::files::serve(k, net);` (port 7001),
   `tree.show("/node_modules", deps.reader())` (read-only, under its
   `/srv`), `tree.forward_from_host()`, and `dash.link("Files",

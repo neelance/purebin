@@ -264,8 +264,6 @@ file; files return `EAGAIN`) and one byte channel for pipes and sockets
   one real implementation (`Output`), so the trait can go. Size: S.
 - **`handler!` generating the bound methods** (the 46 one-line
   `fn read(&'static self) -> impl HandlerFn` wrappers). Size: S.
-- **Kernel connections as streams**: `KernelListener`/`KernelConn`
-  (dashboard) could be plain `Stream`s taken from a port. Size: S.
 
 Reported and not fixed (small, or needing the structure above):
 - `MAP_FIXED_NOREPLACE` sees the whole reserved `brk` range as in use

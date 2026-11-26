@@ -108,7 +108,7 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache
     // A dashboard: what each program read and why it restarted, when npm
     // published; and a program showing the app and the published
     // node_modules, live, linked from it.
-    let dashboard = purebin_dashboard::serve(net);
+    let dashboard = purebin_dashboard::serve(k, net);
     dashboard.rerun(npm_rule).rerun(server_rule);
     dashboard.output("node_modules", deps);
     let files = purebin_dashboard::files::serve(k, net);

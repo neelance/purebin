@@ -556,3 +556,12 @@ fn setup(k: &mut Kernel) {
   interrupts). While npm installed under `trace`, the file tree program
   timed out; now it answers in ~15 ms. The test suite's times didn't
   change, and the thread tests stayed stable over repeated runs.
+- The dashboard as a program too: `purebin_dashboard::serve(k, net)` runs
+  `bin/dashboard` (Rust std, static, 435 KB; built with `bin/files` from
+  one crate, `user/`, sharing a small HTTP library). Its only file is
+  `/state/state.json`, made by the kernel at each open: `sys::fs::Generated`
+  (files whose bytes a closure returns, a snapshot per descriptor, like
+  `/proc`). Its table: sockets, `openat`/`read`, Rust's runtime. The
+  kernel no longer serves HTTP itself (`Net::listen_in_kernel` and its
+  `KernelListener`/`KernelConn` are gone), and the dashboard answers
+  while programs run, not only when the CPU idles.

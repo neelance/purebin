@@ -33,7 +33,8 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
     in RAM, `Ram::program` entries for exec lookups; `fs/read_only.rs`:
     embedded files in place; `fs/reads.rs`: read tracking,
     `files.track(fs)`; `fs/output.rs`: trees published as snapshots;
-    `fs/dev.rs`: `/dev/null` and `/dev/zero`), `poll` eventfd/epoll,
+    `fs/dev.rs`: `/dev/null` and `/dev/zero`; `fs/generated.rs`: files
+    made by the kernel at each open, like `/proc`), `poll` eventfd/epoll,
     `spawn` (`Processes`: posix_spawn/vfork children, fork (memory copied
     at once), `execve` decided by the template's exec handler, `wait4`),
     `rerun` (restart a program when its reads changed; the `Rule` trait),
@@ -45,11 +46,12 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
   - `purebin-host`: `p9` (the 9P2000.L client), `Host` (a host directory
     over 9P, `host_dir!`), `cache` (an action cache on the host: outputs
     reused when reads match, `host_cache!`).
-  - `purebin-dashboard`: a web page served by the kernel: re-runs,
-    outputs, links (`dashboard.html` is its whole frontend); `files`: the
-    file tree as a program (`bin/files`, Rust std, built by
-    `user/build.sh`; its page `files.html`), shown trees mounted
-    read-only under its `/srv`.
+  - `purebin-dashboard`: two programs (`bin/dashboard`, `bin/files`,
+    Rust std, built by `user/build.sh`; pages `dashboard.html`,
+    `files.html`): the dashboard (re-runs, outputs, links; it reads them
+    from `/state/state.json`, a `sys::fs::Generated` file made at each
+    open) and `files`, the file tree (shown trees mounted read-only under
+    its `/srv`).
   - `purebin-fetch`: `download` (`Downloads`: files pinned by hash,
     fetched by one restricted curl program in parallel runs, checked by
     the kernel, cached; `download/archive.rs`: a `.tar.gz` unpacked),

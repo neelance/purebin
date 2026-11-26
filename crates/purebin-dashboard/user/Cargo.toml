@@ -1,10 +1,15 @@
 [package]
-name = "files"
+name = "dashboard-programs"
 version = "0.1.0"
 edition = "2024"
 
-# Not part of the purebin workspace: this is a Linux user program.
+# Not part of the purebin workspace: these are Linux user programs
+# (src/bin/: the dashboard and the file tree; src/lib.rs: HTTP).
 [workspace]
+
+[lib]
+name = "http"
+path = "src/lib.rs"
 
 [profile.release]
 opt-level = "s"
