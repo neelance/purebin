@@ -1,6 +1,6 @@
 //! The dashboard program: serves its page (`dashboard.html`) and
 //! `/api/state`, which is the file `/state/state.json`: the kernel makes
-//! it each time it's opened (the re-run rules, outputs, links). The port
+//! it each time it's opened (the re-run rules, links). The port
 //! comes as the only argument.
 
 use std::io::Read;

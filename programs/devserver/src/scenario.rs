@@ -108,12 +108,11 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache
     server_files.mount("/app/node_modules", deps.reader());
     let server_rule = sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(deps.reader())]);
 
-    // A dashboard: what each program read and why it restarted, when npm
-    // published; and a program showing the app and the published
+    // A dashboard: what each program read, why it restarted, what its
+    // last run printed; and a program showing the app and the published
     // node_modules, live, linked from it.
     let dashboard = purebin_dashboard::serve(k, net);
     dashboard.rerun(npm_rule).rerun(server_rule);
-    dashboard.output("node_modules", deps);
     let files = purebin_dashboard_files::serve(k, net);
     files.show("/app", app).show("/node_modules", deps.reader());
     dashboard.link("Files", purebin_dashboard_files::PORT);

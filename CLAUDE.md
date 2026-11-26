@@ -50,7 +50,7 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
     reused when reads match, `host_cache!`).
   - `purebin-dashboard`: the dashboard program (`bin/dashboard`, Rust
     std, built by `user/build.sh`; its page `dashboard.html`): re-runs,
-    outputs, links, read from `/state/state.json` (a `sys::fs::Generated`
+    each program's terminal output (`sys::console::tap`), links, read from `/state/state.json` (a `sys::fs::Generated`
     file made at each open). Its `user/` crate's library (`http`) is the
     small HTTP server of the dashboard's programs.
   - `purebin-dashboard-files`: the file tree program the dashboard links

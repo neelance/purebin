@@ -21,27 +21,24 @@
   pre { background: var(--code); padding: 8px; overflow: auto; max-height: 60vh; white-space: pre-wrap; word-break: break-all; }
   a { color: var(--accent); text-decoration: none; }
   details pre { margin: 4px 0 0; }
+  pre.output { margin: 4px 0 8px; max-height: 40vh; }
+  .label { color: var(--muted); font-size: 12px; margin-top: 4px; }
 </style>
 </head>
 <body>
 <h1>purebin <span id="uptime"></span> <span id="links"></span></h1>
 
-<h2>Re-runs</h2>
 <table>
   <thead><tr><th>Program</th><th>Status</th><th>Restarts</th><th>Last restart</th></tr></thead>
   <tbody id="rules"></tbody>
-</table>
-
-<h2>Outputs</h2>
-<table>
-  <thead><tr><th>Output</th><th>Producer</th><th>Published</th><th>Last</th></tr></thead>
-  <tbody id="outputs"></tbody>
 </table>
 
 <script>
 const open = new Set(); // programs whose read lists are open
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+// Terminal escape sequences (colors, cursor moves) aren't shown.
+const plain = (s) => s.replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, '').replace(/\x1b\][^\x07]*(\x07|\x1b\\)/g, '');
 const ago = (now, at) => at == null ? '–' : `${Math.round((now - at) / 1000)} s ago`;
 
 async function refreshState() {
@@ -50,6 +47,11 @@ async function refreshState() {
   // Other pages of this kernel: the same host, their own port.
   document.getElementById('links').innerHTML = s.links.map((l) =>
     `· <a href="${location.protocol}//${location.hostname}:${l.port}/">${esc(l.label)}</a>`).join(' ');
+  // Where each output box was scrolled (at the end: it follows the end).
+  const scroll = {};
+  for (const el of document.querySelectorAll('pre.output')) {
+    scroll[el.dataset.output] = el.scrollHeight - el.scrollTop - el.clientHeight < 4 ? 'end' : el.scrollTop;
+  }
   document.getElementById('rules').innerHTML = s.rules.map((r) => `
     <tr>
       <td>${esc(r.program)}</td>
@@ -58,18 +60,17 @@ async function refreshState() {
       <td>${r.last_restart ? `<span class="path">${esc(r.last_restart.path)}</span> changed, ${ago(s.uptime_ms, r.last_restart.at_ms)}` : '–'}</td>
     </tr>
     <tr><td colspan="4">
+      <div class="label">Last run's terminal output</div>
+      <pre class="output" data-output="${esc(r.program)}">${r.output ? esc(plain(r.output)) : '<span class="muted">(nothing)</span>'}</pre>
       <details data-program="${esc(r.program)}" ${open.has(r.program) ? 'open' : ''}>
         <summary>${r.reads.length} paths read</summary>
         <pre>${esc(r.reads.join('\n'))}</pre>
       </details>
     </td></tr>`).join('');
-  document.getElementById('outputs').innerHTML = s.outputs.map((o) => `
-    <tr>
-      <td>${esc(o.name)}</td>
-      <td>${esc(o.producer)}</td>
-      <td>${o.publishes} times</td>
-      <td>${ago(s.uptime_ms, o.published_at_ms)}</td>
-    </tr>`).join('');
+  for (const el of document.querySelectorAll('pre.output')) {
+    const at = scroll[el.dataset.output];
+    el.scrollTop = at === undefined || at === 'end' ? el.scrollHeight : at;
+  }
 }
 
 document.addEventListener('toggle', (e) => {

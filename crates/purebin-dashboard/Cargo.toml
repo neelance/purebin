@@ -2,7 +2,7 @@
 name = "purebin-dashboard"
 version = "0.1.0"
 edition = "2024"
-description = "The dashboard program: re-runs, outputs, links"
+description = "The dashboard program: re-runs, terminal output, links"
 
 [dependencies]
 purebin = { path = "../purebin" }

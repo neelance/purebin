@@ -7,6 +7,9 @@
 //!
 //! Also here: stubs that don't need a table (`ioctl`, `ppoll`).
 
+use core::sync::atomic::{AtomicPtr, Ordering};
+
+use purebin::Program;
 use purebin::args::{FdNum, UserPtr};
 use purebin::handler;
 use purebin::syscall::{Ctx, Errno, SysResult};
@@ -18,7 +21,32 @@ fn console_write(fd: FdNum, bytes: &[u8]) -> Result<usize, Errno> {
         2 => purebin::console::write_stderr(bytes),
         _ => return Err(Errno::EBADF),
     }
+    tapped(bytes);
     Ok(bytes.len())
+}
+
+/// What [`tap`] set (a `fn(&'static Program, &[u8])`), or null.
+static TAP: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
+
+/// Calls `f` with every write a program makes to the console (its stdout
+/// and stderr, through these handlers or [`sys::fd`](crate::fd)'s), and
+/// the program that wrote it: e.g. to show each program's terminal
+/// output (the dashboard). One tap per kernel; a later one replaces it.
+pub fn tap(f: fn(&'static Program, &[u8])) {
+    TAP.store(f as *mut (), Ordering::Relaxed);
+}
+
+/// Hands `bytes`, written to the console by the current program, to the tap.
+pub(crate) fn tapped(bytes: &[u8]) {
+    let f = TAP.load(Ordering::Relaxed);
+    if f.is_null() || bytes.is_empty() {
+        return;
+    }
+    // SAFETY: only `tap` stores it, from a `fn(&'static Program, &[u8])`.
+    let f: fn(&'static Program, &[u8]) = unsafe { core::mem::transmute(f) };
+    if let Some(p) = purebin::kernel::try_current_program() {
+        f(p, bytes);
+    }
 }
 
 handler! {

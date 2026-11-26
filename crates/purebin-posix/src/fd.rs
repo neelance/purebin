@@ -902,6 +902,7 @@ struct Stdout;
 impl OpenFile for Stdout {
     fn write(&self, _ctx: &mut Ctx, buf: &[u8], _off: usize) -> Result<usize, Errno> {
         purebin::uart::write_bytes(buf);
+        crate::console::tapped(buf);
         Ok(buf.len())
     }
     fn stat(&self) -> Stat {
@@ -918,6 +919,7 @@ struct Stderr;
 impl OpenFile for Stderr {
     fn write(&self, _ctx: &mut Ctx, buf: &[u8], _off: usize) -> Result<usize, Errno> {
         purebin::console::write_stderr(buf);
+        crate::console::tapped(buf);
         Ok(buf.len())
     }
     fn stat(&self) -> Stat {
