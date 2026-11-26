@@ -23,8 +23,6 @@ pub const STACK_TOP: usize = 0x7f_ffff_f000;
 
 /// Shortcut: AT_RANDOM bytes are fixed so runs are reproducible.
 const AT_RANDOM_BYTES: [u8; 16] = *b"purebin-not-rand";
-/// FP, ASIMD, AES, PMULL, SHA1, SHA2, CRC32 (what QEMU's cortex-a72 has).
-const HWCAP: u64 = 0b1111_1011;
 
 const PT_LOAD: u32 = 1;
 const PT_INTERP: u32 = 3;
@@ -333,6 +331,7 @@ pub(crate) fn load_program(p: &'static crate::Program) -> TrapFrame {
     }
     let execfn = argv_ptrs.first().copied().filter(|_| !argv.is_empty()).unwrap_or(0);
 
+    let (hwcap, hwcap2) = crate::arch::hwcaps(); // what this CPU has
     let auxv: [(u64, u64); 19] = [
         (AT_PHDR, phdr_addr as u64),
         (AT_PHENT, phentsize as u64),
@@ -346,11 +345,11 @@ pub(crate) fn load_program(p: &'static crate::Program) -> TrapFrame {
         (AT_GID, 0),
         (AT_EGID, 0),
         (AT_PLATFORM, platform as u64),
-        (AT_HWCAP, HWCAP),
+        (AT_HWCAP, hwcap),
         (AT_CLKTCK, 100),
         (AT_SECURE, 0),
         (AT_RANDOM, random as u64),
-        (AT_HWCAP2, 0),
+        (AT_HWCAP2, hwcap2),
         (AT_EXECFN, execfn as u64),
         (AT_NULL, 0),
     ];

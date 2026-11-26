@@ -17,8 +17,9 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
 - `crates/` — the `no_std` library, one crate per layer (each depends
   only on the ones above it; a kernel depends on what it uses):
   - `purebin` (core): boot, mmu (page tables), trap (vectors, fault
-    reports), process (ELF loader, dynamic loader, initial stack, code
-    modules for reports), syscall (dispatch, stop reports, trace, exit
+    reports), process (ELF loader, dynamic loader, initial stack with
+    `AT_HWCAP`/`AT_HWCAP2` from the CPU's ID registers (`arch::hwcaps`),
+    code modules for reports), syscall (dispatch, stop reports, trace, exit
     summary), args (typed arguments, `handler!`), heap (kernel `alloc`),
     kernel (`Kernel`, `Template`: binary, syscall table, summary counters;
     `Program`: a process of a template, the `Subsystem` hooks), thread

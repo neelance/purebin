@@ -727,3 +727,11 @@ fn setup(k: &mut Kernel) {
   `devserver` 10 s -> 3.5 s (store unpack 1.1 s -> 0.27 s, each npm run
   ~1.15 s -> ~0.4 s), the suite 11 s -> 6.3 s, emulated 84 s -> 32 s.
   The longest test is now `git-clone` (~4 s, mostly GitHub).
+- Programs are told the CPU's features: `AT_HWCAP` and `AT_HWCAP2` are
+  derived from the ID registers at each program start, as Linux does
+  (`arch::hwcaps`), instead of a fixed Cortex-A72 list. Emulated it's
+  the same (`0xfb`); under the hypervisor an M-series CPU gives
+  `0x2fb3f7fb`/`0x6181` (LSE atomics, JSCVT, LRCPC, dot product, SHA-512,
+  SHA-3, BF16, I8MM, ...). Left out: what needs the kernel (SVE, SME,
+  pointer authentication, BTI, MTE, the event stream, `CPUID`) and RNDR.
+  The fetcher's `OPENSSL_armcap` follows. Not measured.

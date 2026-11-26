@@ -65,7 +65,7 @@ check): 0.73 s emulated, 0.47 s accelerated.
 | Debugger (`-s -S` + lldb/gdb) | Breakpoints work | Breakpoints work (tested with lldb) |
 | Deterministic time (`-icount`) | Available (not used yet) | Not available |
 | Counter frequency (`CNTFRQ_EL0`) | 62.5 MHz | 24 MHz (lower clock resolution) |
-| CPU model | Cortex-A72 | The host CPU (more features than we advertise in `AT_HWCAP`) |
+| CPU model | Cortex-A72 | The host CPU; programs are told its features (`AT_HWCAP`, `AT_HWCAP2`: from the ID registers, `arch::hwcaps`) |
 | Fidelity | QEMU's model of the architecture | Real hardware: caches, alignment and timing as on a real chip |
 | Parallel runs | Yes | Yes (4 VMs at once tested) |
 | Test results | All 8 pass | All 8 pass, identical output |

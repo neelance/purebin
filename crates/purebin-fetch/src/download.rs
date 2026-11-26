@@ -214,9 +214,10 @@ impl Downloads {
         let p = k.program_later(ARGV);
         p.named("download");
         // OpenSSL would probe the CPU by trying instructions and catching
-        // SIGILL (no signals here); these are the features AT_HWCAP promises:
-        // NEON, AES, SHA-1, SHA-256, PMULL. And the CA bundle.
-        p.env(Box::leak(alloc::vec!["OPENSSL_armcap=0x3d", leak_str(format!("SSL_CERT_FILE={CACERT}/etc/ssl/certs/ca-bundle.crt").as_bytes())].into_boxed_slice()));
+        // SIGILL (no signals here): it's told what AT_HWCAP says instead.
+        // And the CA bundle.
+        let armcap = leak_str(format!("OPENSSL_armcap={:#x}", openssl_armcap(purebin::arch::hwcaps().0)).as_bytes());
+        p.env(Box::leak(alloc::vec![armcap, leak_str(format!("SSL_CERT_FILE={CACERT}/etc/ssl/certs/ca-bundle.crt").as_bytes())].into_boxed_slice()));
         let fds = purebin_posix::fd::Fds::new();
         let files = purebin_posix::fs::Files::new(fds, root);
         let sockets = Sockets::new(net, fds);
@@ -589,4 +590,13 @@ impl FileSystem for Later {
     fn rename(&self, _ctx: &mut Ctx, _from: &[u8], _to: &[u8]) -> Result<(), Errno> {
         Err(Errno::EROFS)
     }
+}
+
+/// OpenSSL's `OPENSSL_armcap` bits (`arm_arch.h`) for the features in
+/// `hwcap` (`AT_HWCAP`): NEON, AES, SHA-1, SHA-256, PMULL, SHA-512, SM3,
+/// SM4, SHA-3.
+fn openssl_armcap(hwcap: u64) -> u64 {
+    // (AT_HWCAP bit, OpenSSL bit)
+    const MAP: [(u32, u32); 9] = [(1, 0), (3, 2), (5, 3), (6, 4), (4, 5), (21, 6), (18, 9), (19, 10), (17, 11)];
+    MAP.iter().filter(|&&(hw, _)| hwcap >> hw & 1 == 1).fold(0, |caps, &(_, ssl)| caps | 1 << ssl)
 }
