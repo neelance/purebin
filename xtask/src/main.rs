@@ -4,6 +4,7 @@
 //!   cargo xtask trace <program> [--release]   same, logging every syscall
 //!       [--only=futex,clone]                  ... or only these syscalls
 //!   cargo xtask test [program...]             build, boot, compare with expectations
+//!                                             (up to 8 boots at once)
 //!
 //! QEMU runs the kernel with the host's hypervisor (macOS on Apple Silicon:
 //! HVF) where there is one, else it emulates the CPU. `--emulate` asks for
@@ -534,6 +535,13 @@ struct Boot {
 /// A directory under the system temp dir, removed on drop.
 struct TempDir(PathBuf);
 
+/// A name for a temporary file next to its final one (`.xtask-<pid>-<n>`):
+/// unique also between tests running at once in this process.
+fn temp_name() -> String {
+    static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    format!(".xtask-{}-{}", std::process::id(), COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+}
+
 impl TempDir {
     fn new() -> Result<TempDir, String> {
         static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -662,7 +670,7 @@ fn link_content(from: &Path, to: &Path) {
             }
             let dest = to.join(dir).join(&name);
             if !dest.exists() && std::fs::hard_link(e.path(), &dest).is_err() {
-                let tmp = to.join(dir).join(format!(".xtask-{}", std::process::id()));
+                let tmp = to.join(dir).join(temp_name());
                 if std::fs::copy(e.path(), &tmp).is_ok() {
                     let _ = std::fs::rename(&tmp, &dest);
                 }
@@ -696,7 +704,7 @@ fn nix_prefetch(kernel: &Path, cache: &Path) -> Result<(), String> {
         if out.status.success() { Ok(out.stdout) } else { Err(format!("curl {url}: {}", String::from_utf8_lossy(&out.stderr).trim())) }
     };
     let write = |path: PathBuf, data: &[u8]| -> Result<(), String> {
-        let tmp = path.with_file_name(format!(".xtask-{}", std::process::id()));
+        let tmp = path.with_file_name(temp_name());
         std::fs::write(&tmp, data).and_then(|_| std::fs::rename(&tmp, &path)).map_err(|e| format!("{}: {e}", path.display()))
     };
     let mut todo: Vec<String> = records
@@ -896,21 +904,47 @@ fn test(names: &[&str], release: bool) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let mut failed = 0;
-    for name in &names {
-        match test_one(name, release) {
-            Ok(()) => println!("PASS {name}"),
-            Err(e) => {
-                failed += 1;
-                println!("FAIL {name}\n{}", indent(&e));
-            }
+    // Every kernel first, one after another (cargo would make parallel
+    // builds wait for each other anyway).
+    let kernels: Vec<Result<PathBuf, String>> = names.iter().map(|n| build(n, release, false)).collect();
+    // Then up to TEST_JOBS boots at once: each test has its own QEMU,
+    // temp dir and cache. Results are printed in the names' order, each as
+    // soon as the ones before it are known.
+    let jobs = std::thread::available_parallelism().map_or(4, |n| n.get()).min(TEST_JOBS);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let results: std::sync::Mutex<(Vec<Option<Result<(), String>>>, usize)> = std::sync::Mutex::new((vec![None; names.len()], 0));
+    let failed = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..jobs {
+            s.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(name) = names.get(i) else { break };
+                let result = kernels[i].clone().and_then(|kernel| test_one(name, &kernel));
+                let mut r = results.lock().unwrap();
+                r.0[i] = Some(result);
+                while let Some(Some(result)) = r.0.get(r.1) {
+                    let name = &names[r.1];
+                    match result {
+                        Ok(()) => println!("PASS {name}"),
+                        Err(e) => {
+                            failed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            println!("FAIL {name}\n{}", indent(e));
+                        }
+                    }
+                    r.1 += 1;
+                }
+            });
         }
-    }
+    });
+    let failed = failed.into_inner();
     println!("{} passed, {failed} failed", names.len() - failed);
     if failed == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
-fn test_one(name: &str, release: bool) -> Result<(), String> {
+/// How many tests boot at once, at most (and no more than the host's CPUs).
+const TEST_JOBS: usize = 8;
+
+fn test_one(name: &str, kernel: &Path) -> Result<(), String> {
     let dir = root().join("programs").join(name);
     let expected = std::fs::read(dir.join("expected.txt")).map_err(|e| format!("expected.txt: {e}"))?;
     let expected_exit: i32 = match std::fs::read_to_string(dir.join("expected_exit")) {
@@ -918,7 +952,7 @@ fn test_one(name: &str, release: bool) -> Result<(), String> {
         Err(_) => 0,
     };
 
-    let kernel = build(name, release, false)?;
+    let kernel = kernel.to_path_buf();
     let symbols = symbols::Symbols::new(&kernel, &dir);
     let mut stderr = String::new();
     let timeout = if outbound_hosts(&kernel)?.is_empty() { TEST_TIMEOUT } else { TEST_TIMEOUT_ONLINE };

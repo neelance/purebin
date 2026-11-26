@@ -108,10 +108,12 @@ aarch64-unknown-linux-musl (Rust test programs). rustup is keg-only: prefix with
 - `cargo xtask trace <program> [--only=futex,clone]` — same, logging every syscall (or just those)
   (`run`, `trace` and `test` add `<function+off>` to `pc`/`lr` addresses in kernel reports)
 - `cargo xtask test [program...]` — build, boot, compare stdout/exit code with expectations
+  (builds every kernel first, then boots up to 8 at once; results in name order)
 - run/trace/test use the Mac's hypervisor (HVF) where there is one (Apple
   Silicon), else they emulate the CPU. `--emulate` asks for emulation
   (instruction tracing, a second check), `--accel` insists on HVF (see
-  `docs/HW_ACCEL.md`). The suite: ~20 s accelerated, ~80 s emulated.
+  `docs/HW_ACCEL.md`). The suite: ~11 s accelerated, ~84 s emulated
+  (`devserver` alone: 10 s and 76 s).
 - `--fp-save-always` (run/trace/test): a diagnostic build that saves the programs'
   FP/SIMD registers on every trap (see Gotchas). `programs/bench*` have no expected.txt: benchmarks, not tests.
 

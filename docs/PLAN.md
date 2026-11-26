@@ -712,3 +712,10 @@ fn setup(k: &mut Kernel) {
   programs from the Nix store take most of it (each boot unpacks the
   closure: ~1 s accelerated, ~10 s emulated), git-clone also ~2 s on
   GitHub. `docs/HW_ACCEL.md`'s recommendation updated.
+- `xtask test` runs tests in parallel: it builds every kernel first, then
+  boots up to 8 at once (each its own QEMU, temp dir and cache) and
+  prints results in name order. Temporary files next to the shared cache
+  got unique names (they were named after the process only). The suite:
+  ~11 s accelerated (was ~31 s), ~84 s emulated (was ~157 s); now
+  bounded by `devserver` (10 s and 76 s on its own). Passed four runs in
+  a row.
