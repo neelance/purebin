@@ -575,3 +575,7 @@ fn setup(k: &mut Kernel) {
   destinations. `net.forward_from_host` is now `reachable_from_host`
   (also on the dashboard and the file tree); `host_port!(port, "name")`
   names a port. The dashboard's link to the file tree is always right.
+- xtask stops what it started on SIGINT, SIGTERM and SIGHUP (`stop.rs`:
+  QEMU, vmnet-helper, its temp dirs; exit 128 + signal). Before, only
+  Ctrl-C reached them (the terminal signals the process group), and a
+  `kill` of xtask left QEMU and vmnet-helper running (holding a subnet).

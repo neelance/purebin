@@ -20,6 +20,7 @@
 //! `target/purebin-files/<name>/` by `run`, `trace` and `test`.
 
 mod kernel_stream;
+mod stop;
 mod qmp;
 mod symbols;
 
@@ -43,6 +44,8 @@ fn main() -> ExitCode {
         eprintln!("unknown option `{bad}` (known: --release, --accel, --fp-save-always, --only=... for trace)");
         return ExitCode::from(2);
     }
+    // QEMU and vmnet-helper stop with xtask, whatever signal stops it.
+    stop::install();
     let release = args.iter().any(|a| a == "--release");
     ACCEL.store(args.iter().any(|a| a == "--accel"), std::sync::atomic::Ordering::Relaxed);
     FP_SAVE_ALWAYS.store(args.iter().any(|a| a == "--fp-save-always"), std::sync::atomic::Ordering::Relaxed);
@@ -252,6 +255,7 @@ impl Vmnet {
             .stderr(log_file)
             .spawn()
             .map_err(|e| format!("{}: {e}", helper.display()))?;
+        stop::child(child.id());
         // Its first line, once the network is up: JSON with the MAC address.
         let mut line = String::new();
         let _ = std::io::BufRead::read_line(&mut BufReader::new(child.stdout.take().unwrap()), &mut line);
@@ -260,6 +264,7 @@ impl Vmnet {
         let Some(mac) = mac else {
             let _ = child.kill();
             let _ = child.wait();
+            stop::forget_child(child.id());
             let err = std::fs::read_to_string(&log).unwrap_or_default();
             return Err(format!("vmnet-helper didn't start: {}", err.lines().find(|l| l.contains("ERROR")).unwrap_or(err.trim())));
         };
@@ -271,6 +276,7 @@ impl Drop for Vmnet {
     fn drop(&mut self) {
         let _ = self.helper.kill();
         let _ = self.helper.wait();
+        stop::forget_child(self.helper.id());
     }
 }
 
@@ -506,6 +512,7 @@ impl TempDir {
         let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("purebin-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        stop::dir(dir.clone());
         Ok(TempDir(dir))
     }
 }
@@ -513,6 +520,7 @@ impl TempDir {
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+        stop::forget_dir(&self.0);
     }
 }
 
@@ -545,6 +553,7 @@ fn boot(kernel: &Path, capture: bool, timeout: Option<Duration>, mut on_line: im
         cmd.stdin(Stdio::null()).stdout(Stdio::piped());
     }
     let mut child = cmd.spawn().map_err(|e| format!("could not start QEMU: {e}"))?;
+    stop::child(child.id());
 
     // Drain stdout on a thread so QEMU never blocks on a full pipe.
     let out_thread = child.stdout.take().map(|mut out| {
@@ -592,7 +601,9 @@ fn boot(kernel: &Path, capture: bool, timeout: Option<Duration>, mut on_line: im
             }
         }
     });
-    let status = child.wait().map_err(|e| e.to_string())?;
+    let status = child.wait();
+    stop::forget_child(child.id());
+    let status = status.map_err(|e| e.to_string())?;
     let _ = done_tx.send(());
     if share_content {
         link_content(&cache_dir, &shared_cache);
