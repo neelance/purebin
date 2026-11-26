@@ -70,7 +70,7 @@ purebin/                  workspace
                           syscall dispatch, threads, reports
   crates/purebin-*/       subsystems, one crate per layer: posix (files,
                           descriptors, processes, ...), net, host, dashboard,
-                          files, fetch (downloads, Nix), node, git, map; a kernel
+                          dashboard-files, fetch (downloads, Nix), node, git, map; a kernel
                           depends on the ones it uses
   programs/<name>/        one kernel crate per program: main.rs, the binary,
                           expected.txt, NOTES.md (shortcuts taken)
@@ -565,6 +565,6 @@ fn setup(k: &mut Kernel) {
   kernel no longer serves HTTP itself (`Net::listen_in_kernel` and its
   `KernelListener`/`KernelConn` are gone), and the dashboard answers
   while programs run, not only when the CPU idles.
-- The file tree in a crate of its own, `purebin-files` (`serve`,
-  `FileTree`, `PORT`): the dashboard only links to it by port. Its
-  `user/` crate also has the HTTP library the dashboard program uses.
+- The file tree in a crate of its own, `purebin-dashboard-files`
+  (`serve`, `FileTree`, `PORT`): the dashboard only links to it by port.
+  The HTTP library of both programs is in `purebin-dashboard/user`.

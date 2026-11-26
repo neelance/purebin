@@ -10,7 +10,7 @@ purebin-posix = { path = "../purebin-posix" }
 purebin-net = { path = "../purebin-net" }
 purebin-host = { path = "../purebin-host" }
 purebin-dashboard = { path = "../purebin-dashboard" }
-purebin-files = { path = "../purebin-files" }
+purebin-dashboard-files = { path = "../purebin-dashboard-files" }
 purebin-fetch = { path = "../purebin-fetch" }
 purebin-node = { path = "../purebin-node" }
 purebin-git = { path = "../purebin-git" }

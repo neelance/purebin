@@ -23,7 +23,7 @@
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{FileSystem, Files, Output, Publish};
 use purebin_dashboard::Dashboard;
-use purebin_files::FileTree;
+use purebin_dashboard_files::FileTree;
 use purebin_net::Net;
 use purebin_posix::pipe::Pipes;
 use purebin_posix::poll::Poll;
@@ -47,7 +47,7 @@ pub struct Scenario {
     /// The dashboard, on port 7000 in `net` (`purebin_dashboard::PORT`).
     pub dashboard: &'static Dashboard,
     /// The file tree program (`app` and the published `node_modules`), on
-    /// port 7001 (`purebin_files::PORT`).
+    /// port 7001 (`purebin_dashboard_files::PORT`).
     pub files: &'static FileTree,
 }
 
@@ -111,9 +111,9 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache
     let dashboard = purebin_dashboard::serve(k, net);
     dashboard.rerun(npm_rule).rerun(server_rule);
     dashboard.output("node_modules", deps);
-    let files = purebin_files::serve(k, net);
+    let files = purebin_dashboard_files::serve(k, net);
     files.show("/app", app).show("/node_modules", deps.reader());
-    dashboard.link("Files", purebin_files::PORT);
+    dashboard.link("Files", purebin_dashboard_files::PORT);
 
     Scenario { npm, server, npm_rule, packages, server_rule, deps, net, dashboard, files }
 }

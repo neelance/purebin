@@ -145,8 +145,8 @@ version = "0.1.0"
 dependencies = [
  "purebin",
  "purebin-dashboard",
+ "purebin-dashboard-files",
  "purebin-fetch",
- "purebin-files",
  "purebin-host",
  "purebin-net",
  "purebin-node",
@@ -159,8 +159,8 @@ version = "0.1.0"
 dependencies = [
  "purebin",
  "purebin-dashboard",
+ "purebin-dashboard-files",
  "purebin-fetch",
- "purebin-files",
  "purebin-host",
  "purebin-net",
  "purebin-node",
@@ -485,8 +485,8 @@ version = "0.1.0"
 dependencies = [
  "purebin",
  "purebin-dashboard",
+ "purebin-dashboard-files",
  "purebin-fetch",
- "purebin-files",
  "purebin-git",
  "purebin-host",
  "purebin-map",
@@ -507,6 +507,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "purebin-dashboard-files"
+version = "0.1.0"
+dependencies = [
+ "purebin",
+ "purebin-net",
+ "purebin-posix",
+]
+
+[[package]]
 name = "purebin-fetch"
 version = "0.1.0"
 dependencies = [
@@ -517,15 +526,6 @@ dependencies = [
  "purebin-net",
  "purebin-posix",
  "ruzstd",
-]
-
-[[package]]
-name = "purebin-files"
-version = "0.1.0"
-dependencies = [
- "purebin",
- "purebin-net",
- "purebin-posix",
 ]
 
 [[package]]

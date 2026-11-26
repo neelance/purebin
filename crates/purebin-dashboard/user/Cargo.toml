@@ -3,12 +3,14 @@ name = "dashboard"
 version = "0.1.0"
 edition = "2024"
 
-# Not part of the purebin workspace: this is a Linux user program.
+# Not part of the purebin workspace: a Linux user program
+# (src/bin/dashboard.rs) and the small HTTP library it shares with the
+# dashboard's other programs (src/lib.rs; purebin-dashboard-files).
 [workspace]
 
-[dependencies]
-# The HTTP server it shares with the file tree program.
-http = { path = "../../purebin-files/user", package = "files" }
+[lib]
+name = "http"
+path = "src/lib.rs"
 
 [profile.release]
 opt-level = "s"

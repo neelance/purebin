@@ -3,10 +3,10 @@
 //! itself once a second, on [`PORT`] in a `Net`.
 //!
 //! ```ignore
-//! let tree = purebin_files::serve(k, net);
+//! let tree = purebin_dashboard_files::serve(k, net);
 //! tree.show("/app", app).show("/node_modules", deps.reader());
-//! tree.forward_from_host();                  // reachable from the Mac
-//! dash.link("Files", purebin_files::PORT);   // on the dashboard (purebin_dashboard)
+//! tree.forward_from_host();                           // reachable from the Mac
+//! dash.link("Files", purebin_dashboard_files::PORT);  // on the dashboard
 //! ```
 //!
 //! It sees only what it's shown: each tree is mounted read-only at

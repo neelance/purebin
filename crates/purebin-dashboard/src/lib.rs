@@ -1,15 +1,16 @@
 //! A web dashboard: the re-run rules (what each program read, what made
 //! it restart), the outputs (when they were published), and links to
-//! other pages in the same `Net`, such as the file tree (`purebin_files`).
+//! other pages in the same `Net`, such as the file tree
+//! (`purebin_dashboard_files`).
 //!
 //! ```ignore
-//! let dash = purebin_dashboard::serve(k, net);          // a program, port 7000 in `net`
+//! let dash = purebin_dashboard::serve(k, net);        // a program, port 7000 in `net`
 //! dash.rerun(npm_rule).rerun(server_rule);
 //! dash.output("node_modules", deps);
-//! let tree = purebin_files::serve(k, net);              // a program, port 7001
-//! tree.show("/node_modules", deps.reader());            // browsable, read-only
-//! dash.link("Files", purebin_files::PORT);
-//! dash.forward_from_host();                             // reachable from the Mac (xtask prints where)
+//! let tree = purebin_dashboard_files::serve(k, net);  // a program, port 7001
+//! tree.show("/node_modules", deps.reader());          // browsable, read-only
+//! dash.link("Files", purebin_dashboard_files::PORT);
+//! dash.forward_from_host();                           // reachable from the Mac (xtask prints where)
 //! tree.forward_from_host();
 //! ```
 //!
@@ -134,7 +135,7 @@ impl Dashboard {
     }
 
     /// Links to the page served on `port` in the same `Net` (e.g. the
-    /// file tree program, `purebin_files::PORT`), labelled `label`.
+    /// file tree program, `purebin_dashboard_files::PORT`), labelled `label`.
     pub fn link(&self, label: &'static str, port: u16) -> &Self {
         self.links.borrow_mut().push((label, port));
         self

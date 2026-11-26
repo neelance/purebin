@@ -9,7 +9,7 @@
 pub use purebin;
 pub use purebin_dashboard as dashboard;
 pub use purebin_fetch as fetch;
-pub use purebin_files as files;
+pub use purebin_dashboard_files as dashboard_files;
 pub use purebin_git as git;
 pub use purebin_host as host;
 pub use purebin_map as map;

@@ -148,7 +148,7 @@ network code):
 | `purebin-net` | TCP between programs; ports from the host, outbound destinations |
 | `purebin-host` | host directories over 9P (`host_dir!`), the action cache (`cache`) |
 | `purebin-dashboard` | the dashboard program |
-| `purebin-files` | the file tree program |
+| `purebin-dashboard-files` | the file tree program |
 | `purebin-fetch` | `download` (files and archives pinned by hash), `nix` (store paths) |
 | `purebin-node` | Node and npm from the Nix store (`Node::v22`, `v24`, `v26`); `node.register(p, ...)`: the syscalls Node itself needs (the harness adds the rest); npm's cache from a lockfile (`npm`) |
 | `purebin-git`, `purebin-map` | a repository's tree; a tool per item |
@@ -482,10 +482,10 @@ sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(d
   reads it from `/state/state.json`, which the kernel makes at each open
   (`sys::fs::Generated`: a way to hand any program the kernel's state as
   files). Files are shown by a program of their own, the file tree:
-  `let tree = purebin_files::serve(k, net);` (port 7001),
+  `let tree = purebin_dashboard_files::serve(k, net);` (port 7001),
   `tree.show("/node_modules", deps.reader())` (read-only, under its
   `/srv`), `tree.forward_from_host()`, and `dash.link("Files",
-  purebin_files::PORT)` puts a link on the dashboard (to the
+  purebin_dashboard_files::PORT)` puts a link on the dashboard (to the
   page's host at that port: right when the kernel has its own address).
   Its page refreshes itself once a second. See `programs/devserver-host`.
 - A harness can act when the kernel is idle itself: implement

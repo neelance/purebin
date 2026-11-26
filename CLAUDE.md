@@ -49,11 +49,11 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
   - `purebin-dashboard`: the dashboard program (`bin/dashboard`, Rust
     std, built by `user/build.sh`; its page `dashboard.html`): re-runs,
     outputs, links, read from `/state/state.json` (a `sys::fs::Generated`
-    file made at each open).
-  - `purebin-files`: the file tree program (`bin/files`, built the same
-    way; its page `files.html`): shown trees mounted read-only under its
-    `/srv`. Its `user/` crate's library (`http`) is the small HTTP server
-    both programs use.
+    file made at each open). Its `user/` crate's library (`http`) is the
+    small HTTP server of the dashboard's programs.
+  - `purebin-dashboard-files`: the file tree program the dashboard links
+    to (`bin/files`, built the same way; its page `files.html`): shown
+    trees mounted read-only under its `/srv`.
   - `purebin-fetch`: `download` (`Downloads`: files pinned by hash,
     fetched by one restricted curl program in parallel runs, checked by
     the kernel, cached; `download/archive.rs`: a `.tar.gz` unpacked),

@@ -1,0 +1,14 @@
+[package]
+name = "files"
+version = "0.1.0"
+edition = "2024"
+
+# Not part of the purebin workspace: this is a Linux user program.
+[workspace]
+
+[dependencies]
+# The HTTP server of the dashboard's programs.
+http = { path = "../../purebin-dashboard/user", package = "dashboard" }
+
+[profile.release]
+opt-level = "s"

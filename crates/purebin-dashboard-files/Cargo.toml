@@ -1,8 +1,8 @@
 [package]
-name = "purebin-files"
+name = "purebin-dashboard-files"
 version = "0.1.0"
 edition = "2024"
-description = "The file tree program: chosen file systems, browsable and live, in a web page"
+description = "The dashboard's file tree program: chosen file systems, browsable and live"
 
 [dependencies]
 purebin = { path = "../purebin" }

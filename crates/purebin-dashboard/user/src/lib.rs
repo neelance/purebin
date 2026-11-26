@@ -1,4 +1,5 @@
-//! What the file tree and dashboard programs share: a tiny HTTP server (GET only, one
+//! What the dashboard's programs share (the dashboard and
+//! `purebin-dashboard-files`): a tiny HTTP server (GET only, one
 //! request per connection, `Connection: close`, one at a time) and JSON
 //! strings.
 

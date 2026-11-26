@@ -14,7 +14,7 @@ use std::path::PathBuf;
 
 use http::{json_str, url_decode};
 
-const PAGE: &str = include_str!("../../../src/files.html");
+const PAGE: &str = include_str!("../../src/files.html");
 /// The directory shown as `/`.
 const ROOT: &str = "/srv";
 /// Most bytes of a file shown.
