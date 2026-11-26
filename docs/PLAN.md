@@ -671,3 +671,10 @@ fn setup(k: &mut Kernel) {
   an overlay over the base (whiteouts, merged listings): 298 lines; the
   copy needs none of it. Checked with real fetches and a real clone
   (cache keys changed for one run). Code: -9 lines.
+- `docs/TREES.md` step 3: `files.output(path, out)`. The program whose
+  `Files` has an output is its producer; `Output::new(publish)` takes
+  no program, and `new_later`/`produced_by` are gone. Processes it
+  starts write the same tree, but only the program's own exit ends the
+  run (`Program::is_spawned`). `Files` starts and ends the output's
+  runs. An output path under an input (npm's lockfile) waits for step
+  5. Code: +2 lines.

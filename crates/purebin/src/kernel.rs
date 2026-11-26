@@ -712,6 +712,12 @@ impl Program {
         self.state().exited
     }
 
+    /// True if it was made at run time (a process another program started:
+    /// fork, `posix_spawn`; or kernel code: [`Template::spawn`]).
+    pub fn is_spawned(&self) -> bool {
+        self.state().spawned
+    }
+
     /// Why its last run was aborted, if it was ([`abort`](Self::abort)).
     pub fn aborted(&self) -> Option<&'static str> {
         self.state().aborted

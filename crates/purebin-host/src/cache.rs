@@ -3,7 +3,8 @@
 //!
 //! ```ignore
 //! let cache = purebin_host::cache::open(purebin_host::host_cache!());
-//! let deps = sys::fs::Output::new(npm, Publish::Exit);
+//! let deps = sys::fs::Output::new(Publish::Exit);
+//! npm_files.output("/app/node_modules", deps);
 //! cache.action("npm-ci", npm, &[npm_files.track(app)], deps);   // instead of rerun::when_changed
 //! ```
 //!
@@ -346,7 +347,7 @@ impl Cached {
     /// reads and terminal output.
     fn store(&self, status: u32) -> Result<(), purebin::Errno> {
         let exported: Vec<Vec<u8>> = self.reads.iter().map(|r| r.export()).collect();
-        self.cache.store_record(&self.dir, self.output.writer(), &exported, status, &self.last.last().terminal)
+        self.cache.store_record(&self.dir, self.output.written(), &exported, status, &self.last.last().terminal)
     }
 }
 

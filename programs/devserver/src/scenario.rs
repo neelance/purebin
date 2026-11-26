@@ -88,11 +88,11 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache
     npm_env.fds.stdout_to_stderr();
     // npm: sockets in the registry's `Net`, where only the mirror is.
     purebin_net::Sockets::new(registry, npm_env.fds).register(npm);
-    let deps = Output::new(npm, Publish::Exit);
+    let deps = Output::new(Publish::Exit);
     let npm_files = npm_env.files;
     npm_files.mount("/usr/lib/node_modules/npm", node.npm());
     npm_files.mount("/app", app);
-    npm_files.mount("/app/node_modules", deps.writer());
+    npm_files.output("/app/node_modules", deps);
     // npm runs only if the cache has no run with the same inputs (what it
     // read of /app); else the recorded node_modules is published.
     let npm_rule = cache.action("npm-ci", npm, &[npm_files.track(app)], deps);

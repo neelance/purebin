@@ -1,6 +1,6 @@
 # Trees and runs (design)
 
-Status: design; steps 1 and 2 implemented (see "Migration"). Replaces the "writable file system" as
+Status: design; steps 1 to 3 implemented (see "Migration"). Replaces the "writable file system" as
 something harnesses hand to programs with two ideas: **trees are values**
 and **a run writes only into a layer of its own**. See "Migration" for
 the steps; every step keeps the tests passing.
@@ -201,10 +201,19 @@ its own; code size is measured before and after (`PLAN.md` entries).
    copy is a few dozen. Writing under other mounts (`/app`) is still
    `EROFS`: that's for step 3, where an output path can be under an
    input. Code: -9 lines.
-3. **Outputs as paths.** `files.output(path, publish)`; `Output`'s
-   writer, `new_later`, `produced_by` and `start_from` go. Convert
-   devserver, git-clone, restart, purebin-git, the download fetcher;
-   `files.export` becomes an output for the host.
+3. **Outputs as paths** (done). `files.output(path, out)` puts an output
+   at a path of a program's namespace; that program is its producer (no
+   `producer` argument, no `new_later`/`produced_by`), and processes it
+   starts write the same tree, but only the program's own exit
+   (`!Program::is_spawned()`) ends the run and publishes. `Files` starts
+   and ends the output's runs; `Output` no longer watches programs.
+   `start_from` stays: it is how "the output mounted as an input" is
+   said. Not done here, because nothing needs it yet: an output path
+   under an input (`/app/package-lock.json`), which needs writable,
+   per-run copies of mounted inputs and reads that ignore what the run
+   wrote itself (step 5); `purebin-git` and the downloads keep reading
+   their program's layer (`root.view()`, step 2), and `files.export`
+   stays. Code: +2 lines.
 4. **Tracking by kind.** Sources say whether they're pinned or tracked;
    `files.track` goes; `cache.action` takes its key from the program's
    inputs and refuses `Generated` inputs.

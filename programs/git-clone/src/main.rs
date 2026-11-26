@@ -63,15 +63,15 @@ fn setup(k: &mut Kernel) {
     // The repositories: what each command leaves is the next one's
     // input. A command's tree starts as a copy of the last good one and
     // is published when git exits with 0 (the clone starts empty).
-    let (repo, copy) = (Output::new_later(Publish::Exit), Output::new_later(Publish::Exit));
+    let (repo, copy) = (Output::new(Publish::Exit), Output::new(Publish::Exit));
     repo.start_from(repo);
     copy.start_from(copy);
     let files_for = move |fds: &'static Fds| {
         let files = Files::new(fds, root);
         files.mount("/dev", sys::fs::Dev::new());
         files.mount("/nix/store", store);
-        files.mount("/repo", repo.writer());
-        files.mount("/copy", copy.writer());
+        files.output("/repo", repo); // git and the processes it starts
+        files.output("/copy", copy);
         files
     };
 
@@ -239,8 +239,6 @@ fn setup(k: &mut Kernel) {
     let path = leak(format!("PATH={COREUTILS}/bin:{SED}/bin:{GREP}/bin"));
     let env = alloc::vec!["HOME=/root", path, "GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_DATE=2026-01-01T12:00:00Z", "GIT_COMMITTER_DATE=2026-01-01T12:00:00Z", leak(format!("SSL_CERT_FILE={CACERT}/etc/ssl/certs/ca-bundle.crt"))];
     git_p.env(alloc::boxed::Box::leak(env.into_boxed_slice()));
-    repo.produced_by(git_p);
-    copy.produced_by(git_p);
     git.binary_for(git_p, "bin/git")
         .binary_for_template(remote, "libexec/git-core/git-remote-http")
         .binary_for_template(envsubst, "libexec/git-core/git-sh-i18n--envsubst");

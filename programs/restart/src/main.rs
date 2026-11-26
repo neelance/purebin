@@ -51,9 +51,9 @@ fn setup(k: &mut Kernel) {
     let p = k.program(purebin::include_aligned!("../bin/lua"), &["lua", "/run.lua"]);
     // The count: what a run leaves in /state is the next run's input
     // (each starts with a copy of the last good one).
-    let state = sys::fs::Output::new(p, sys::fs::Publish::Exit);
+    let state = sys::fs::Output::new(sys::fs::Publish::Exit);
     state.start_from(state);
-    files.mount("/state", state.writer());
+    files.output("/state", state);
     purebin::syscalls!(p, {
         SET_TID_ADDRESS   => sys::process::set_tid_address,
         SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,

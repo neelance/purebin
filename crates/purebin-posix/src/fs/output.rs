@@ -2,16 +2,19 @@
 //! immutable snapshots.
 //!
 //! ```ignore
-//! let deps = sys::fs::Output::new(npm, sys::fs::Publish::Exit);
-//! npm_files.mount("/app/node_modules", deps.writer());     // npm writes here
+//! let deps = sys::fs::Output::new(sys::fs::Publish::Exit);
+//! npm_files.output("/app/node_modules", deps);              // npm's run writes here
 //! server_files.mount("/app/node_modules", deps.reader());  // the server reads the last published tree
 //! ```
 //!
-//! The producer writes into a fresh, empty tree every run (the
-//! [`writer`](Output::writer)), or one that starts as a copy of another
-//! output's last published tree ([`start_from`](Output::start_from): for a
-//! command that changes its input, like `git commit`); nobody else sees
-//! it. When the run is done
+//! The producer is the program whose [`Files`](super::Files) has the
+//! output at a path ([`Files::output`](super::Files::output)): each of its
+//! runs writes there into a fresh, empty tree, or one that starts as a
+//! copy of another output's last published tree ([`start_from`](Output::start_from):
+//! for a command that changes its input, like `git commit`); nobody else
+//! sees it. Processes the program starts write the same tree (their
+//! `Files` have the output too), but only the program's own exit ends the
+//! run. When the run is done
 //! (per its [`Publish`] rule), that tree becomes the published one: the
 //! [`reader`](Output::reader) shows it from then on, read-only, and
 //! consumers never see a half-written tree. Before the first publish the
@@ -50,8 +53,6 @@ pub enum Publish {
 
 /// A produced tree (see the [module docs](self)).
 pub struct Output {
-    /// Set by [`produced_by`](Output::produced_by) if not at creation.
-    producer: Cell<Option<&'static Program>>,
     publish: Publish,
     /// The tree the producer writes in its current run.
     writing: Cell<&'static Ram>,
@@ -78,17 +79,11 @@ struct Side {
 }
 
 impl Output {
-    /// A tree `producer` writes (through [`writer`](Self::writer)),
-    /// published per `publish`. Lives for the rest of the run.
-    pub fn new(producer: &'static Program, publish: Publish) -> &'static Output {
-        Self::new_later(publish).produced_by(producer)
-    }
-
-    /// An output whose producer is named later ([`produced_by`](Self::produced_by)):
-    /// for a program whose setup mounts the writer.
-    pub fn new_later(publish: Publish) -> &'static Output {
+    /// A tree a program writes at a path of its namespace
+    /// ([`Files::output`](super::Files::output)), published per `publish`.
+    /// Lives for the rest of the run.
+    pub fn new(publish: Publish) -> &'static Output {
         let out: &'static Output = Box::leak(Box::new(Output {
-            producer: Cell::new(None),
             publish,
             writing: Cell::new(Ram::new()),
             start: Cell::new(None),
@@ -104,13 +99,6 @@ impl Output {
         let _ = out.reader.set(Box::leak(Box::new(Side { out, write: false })));
         purebin::kernel::register_subsystem(out);
         out
-    }
-
-    /// Names the producer of an output made with [`new_later`](Self::new_later).
-    pub fn produced_by(&'static self, producer: &'static Program) -> &'static Output {
-        assert!(self.producer.get().is_none(), "Output::produced_by: it has a producer");
-        self.producer.set(Some(producer));
-        self
     }
 
     /// Each run of the producer starts with a copy of `input`'s last
@@ -136,10 +124,34 @@ impl Output {
         }
     }
 
-    /// The producer's view: its current run's tree, writable. Mount it in
-    /// the producer's [`Files`](super::Files).
-    pub fn writer(&self) -> &'static dyn FileSystem {
+    /// The producer's view: its current run's tree, writable
+    /// ([`Files::output`](super::Files::output) mounts it).
+    pub(super) fn writer(&self) -> &'static dyn FileSystem {
         *self.writer.get().unwrap()
+    }
+
+    /// The tree the last run wrote (published or not: the action cache
+    /// stores it with the run's status).
+    pub fn written(&self) -> &'static dyn FileSystem {
+        self.writing.get()
+    }
+
+    /// The producer starts a run: a fresh tree.
+    pub(super) fn start_run(&self) {
+        self.writing.set(self.fresh());
+        self.unpublished.set(true);
+    }
+
+    /// The producer's run `p` ended: its tree is published if the rule
+    /// says so for its status.
+    pub(super) fn end_run(&self, p: &Program) {
+        if self.unpublished.get() && p.exit_status().is_some_and(|s| self.publishes_on(s)) {
+            self.published.set(self.writing.get());
+            self.unpublished.set(false);
+            self.publishes.set(self.publishes.get() + 1);
+            self.published_at.set(Some(purebin::clock::uptime_ns() / 1_000_000));
+            purebin::klog!("[{}] output published (snapshot {})", p.name(), self.publishes.get());
+        }
     }
 
     /// Consumers' view: the last published tree, read-only.
@@ -159,7 +171,7 @@ impl Output {
         self.unpublished.set(false);
         self.publishes.set(self.publishes.get() + 1);
         self.published_at.set(Some(purebin::clock::uptime_ns() / 1_000_000));
-        purebin::klog!("[{}] output published from the cache (snapshot {})", self.producer().name(), self.publishes.get());
+        purebin::klog!("output published from the cache (snapshot {})", self.publishes.get());
     }
 
     /// True if a run that exited with `status` publishes its tree (per
@@ -174,35 +186,9 @@ impl Output {
     pub fn published_at(&self) -> Option<u64> {
         self.published_at.get()
     }
-
-    /// The program that writes the tree.
-    pub fn producer(&self) -> &'static Program {
-        self.producer.get().expect("Output: no producer (produced_by)")
-    }
-
-    fn is_producer(&self, p: &Program) -> bool {
-        self.producer.get().is_some_and(|q| core::ptr::eq(p, q))
-    }
 }
 
 impl Subsystem for Output {
-    fn program_exited(&self, p: &'static Program) {
-        if self.is_producer(p) && self.publish == Publish::Exit && p.exit_status() == Some(0) && self.unpublished.get() {
-            self.published.set(self.writing.get());
-            self.unpublished.set(false);
-            self.publishes.set(self.publishes.get() + 1);
-            self.published_at.set(Some(purebin::clock::uptime_ns() / 1_000_000));
-            purebin::klog!("[{}] output published (snapshot {})", p.name(), self.publishes.get());
-        }
-    }
-
-    fn program_started(&self, p: &'static Program) {
-        if self.is_producer(p) {
-            self.writing.set(self.fresh());
-            self.unpublished.set(true);
-        }
-    }
-
     /// Starts the programs waiting for the first published tree.
     fn idle(&self) -> bool {
         if self.publishes.get() == 0 || self.waiting.borrow().is_empty() {

@@ -378,9 +378,9 @@ Programs can feed each other through trees and be re-run when what they
 read changes (`programs/devserver`):
 
 ```rust
-let deps = sys::fs::Output::new(npm, sys::fs::Publish::Exit);
+let deps = sys::fs::Output::new(sys::fs::Publish::Exit);
 npm_files.mount("/app", app);
-npm_files.mount("/app/node_modules", deps.writer());     // npm's fresh tree
+npm_files.output("/app/node_modules", deps);             // each npm run writes a fresh tree
 sys::rerun::when_changed(npm, &[npm_files.track(app)]);
 server.start_after(deps);                                // starts at the first publish
 server_files.mount("/app", app);
@@ -409,20 +409,21 @@ sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(d
   never changes under a running program. Reads are compared with the
   latest state, so an edit still restarts a rule's program.
   (`files.mount_live` shows the current state instead: for a viewer.)
-- `sys::fs::Output::new(producer, Publish::Exit)`: the producer writes a
-  fresh, empty tree each run (`writer()`, visible only to it); when it
-  exits with 0 that tree is published, and `reader()` (read-only) shows
-  it from then on. Consumers never see a half-written tree, and since
-  they track the reader, they restart only if files they read differ in
-  the new snapshot.
+- `sys::fs::Output::new(Publish::Exit)` and `files.output(path, out)`:
+  the program whose `Files` has the output writes a fresh, empty tree
+  at `path` each run (visible only to it and the processes it starts);
+  when its run exits with 0 that tree is published, and `reader()`
+  (read-only) shows it from then on. Only the program's own exit ends
+  the run, not a process it started. Consumers never see a half-written
+  tree, and since they track the reader, they restart only if files
+  they read differ in the new snapshot.
 - `out.start_from(input)`: each run's tree starts as a copy of `input`'s
   last published tree instead of an empty one: the output of a command
   that changes its input (`git commit` on a repository). The copy shares
   the bytes until written; `input` never changes, so a failed run
   leaves nothing half-changed. `input` may be `out` itself: each run
   continues from the last good one (`programs/git-clone`: one git
-  command after another on `/repo`). `Output::new_later(publish)` and
-  `.produced_by(p)` are for a program whose setup mounts the writer.
+  command after another on `/repo`).
 - `p.start_after(deps)`: the program doesn't start at boot but when the
   output is first published (without it, a server would start against
   an empty tree, fail, and be restarted once npm publishes). Anything

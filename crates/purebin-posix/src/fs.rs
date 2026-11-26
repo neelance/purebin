@@ -300,6 +300,8 @@ pub struct Files {
     missing: RefCell<Vec<Vec<u8>>>,
     /// File systems whose reads are recorded ([`track`](Files::track)).
     tracked: RefCell<Vec<&'static Reads>>,
+    /// What its program's runs write ([`output`](Files::output)).
+    outputs: RefCell<Vec<&'static Output>>,
     /// The current directory (`chdir`), without the leading `/`; empty:
     /// the root. Relative paths start there.
     cwd: RefCell<Vec<u8>>,
@@ -338,6 +340,7 @@ impl Files {
             trees: RefCell::default(),
             missing: RefCell::default(),
             tracked: RefCell::default(),
+            outputs: RefCell::default(),
             cwd: RefCell::new(start_cwd.to_vec()),
             start_cwd,
         }));
@@ -352,6 +355,15 @@ impl Files {
     pub fn mount(&self, at: &str, fs: &'static dyn FileSystem) -> &Self {
         let fs: &'static dyn FileSystem = if fs.changes() { source::PerRun::new(fs) } else { fs };
         self.mount_live(at, fs)
+    }
+
+    /// Puts output `out` at `at`: each run of this program writes a tree
+    /// there, published when the run ends per the output's rule (see
+    /// [`Output`]). Processes it starts may have it too (their own
+    /// `Files`); only the program's own exit ends the run.
+    pub fn output(&self, at: &str, out: &'static Output) -> &Self {
+        self.outputs.borrow_mut().push(out);
+        self.mount_live(at, out.writer())
     }
 
     /// Mounts `fs` at `at` as it is, also while it changes: for a program
@@ -622,6 +634,19 @@ impl purebin::kernel::Subsystem for Files {
             mounts[0].new_run();
             for fs in mounts {
                 fs.next_run(); // a new snapshot of what changes
+            }
+            for out in self.outputs.borrow().iter() {
+                out.start_run();
+            }
+        }
+    }
+
+    /// Its program's run ended (not a process it started): its outputs
+    /// are published, per their rules.
+    fn program_exited(&self, program: &'static purebin::Program) {
+        if self.fds.owned_by(program) && !program.is_spawned() {
+            for out in self.outputs.borrow().iter() {
+                out.end_run(program);
             }
         }
     }
