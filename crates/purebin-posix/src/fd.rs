@@ -349,6 +349,13 @@ impl Fds {
         self
     }
 
+    /// fd 1 writes to stderr (the kernel log, QEMU stderr): a program's
+    /// chatter that isn't the kernel's output (`npm`'s summary). Still the
+    /// program's terminal output ([`sys::console::tap`](crate::console::tap)).
+    pub fn stdout_to_stderr(&self) -> &Self {
+        self.stdout(Open::new(Rc::new(Stderr), O_WRONLY))
+    }
+
     /// The open file behind `fd`, or `EBADF`.
     pub fn get(&self, fd: u64) -> Result<Rc<Open>, Errno> {
         self.entry(fd).map(|e| e.file)

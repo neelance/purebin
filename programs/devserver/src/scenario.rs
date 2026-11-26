@@ -78,12 +78,14 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache
             "--no-audit",
             "--no-fund",
             "--no-update-notifier",
-            "--silent",
+            "--loglevel=error", // its errors and summary, on the dashboard
         ],
     );
     npm.named("npm").env(ENV);
     let npm_env = NodeEnv::new(node);
     npm_env.register(node, npm);
+    // Its summary ("added 2 packages in 774ms") isn't the kernel's output.
+    npm_env.fds.stdout_to_stderr();
     // npm: sockets in the registry's `Net`, where only the mirror is.
     purebin_net::Sockets::new(registry, npm_env.fds).register(npm);
     let deps = Output::new(npm, Publish::Exit);
