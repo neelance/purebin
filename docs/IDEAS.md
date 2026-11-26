@@ -221,8 +221,6 @@ Reference paths are relative to the upstream repositories:
 - **Mapping ports**: a port is reachable at its own number on the
   kernel's address; a different number (`8080 => 80`) if a program
   needs one.
-- **`.local` names**: announce each kernel's address with `dns-sd`
-  (e.g. `devserver-host.local`) instead of printing `10.77.<n>.2`.
 
 ## Not worth copying (decided)
 

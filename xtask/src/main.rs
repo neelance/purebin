@@ -10,8 +10,8 @@
 //!
 //! Ports a kernel makes reachable (`host_port!`): the kernel gets its own
 //! address on a network only the Mac reaches, through vmnet-helper
-//! (required for them; macOS 26+, no root), and each port is there under
-//! its own number.
+//! (required for them; macOS 26+, no root), named `<program>.local` while
+//! it runs (`local_name.rs`), and each port is there under its own number.
 //!
 //! A program lives in `programs/<name>/`. `test` compares the UART output with
 //! `expected.txt`, the exit code with `expected_exit` (default 0), and each
@@ -20,6 +20,7 @@
 //! `target/purebin-files/<name>/` by `run`, `trace` and `test`.
 
 mod kernel_stream;
+mod local_name;
 mod stop;
 mod qmp;
 mod symbols;
@@ -163,7 +164,7 @@ fn qemu(kernel: &Path, cache_dir: &Path, tmp: &Path) -> Result<(Command, Option<
     }
     // The kernel's own address on a network only the Mac reaches, for its
     // ports (vmnet through vmnet-helper).
-    let vmnet = if ports.is_empty() {
+    let mut vmnet = if ports.is_empty() {
         None
     } else {
         let names: Vec<String> = ports.iter().map(|p| p.port.to_string()).collect();
@@ -175,7 +176,10 @@ fn qemu(kernel: &Path, cache_dir: &Path, tmp: &Path) -> Result<(Command, Option<
             )
         })?)
     };
-    if let Some(v) = &vmnet {
+    if let Some(v) = &mut vmnet {
+        // A name for the address while it runs (multicast DNS).
+        let program = kernel.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        v.name = local_name::announce(&program, &v.guest, ports[0].port);
         // `vmnet-helper` hands packets over a datagram socket; the card
         // has the MAC address vmnet gave, which the kernel looks for.
         let q = tmp.join("vmnet-qemu.sock").display().to_string().replace(',', ",,");
@@ -185,9 +189,16 @@ fn qemu(kernel: &Path, cache_dir: &Path, tmp: &Path) -> Result<(Command, Option<
         let file = tmp.join("net");
         std::fs::write(&file, format!("mac={}\naddress={}/24\n", v.mac, v.guest)).map_err(|e| format!("{}: {e}", file.display()))?;
         cmd.arg("-fw_cfg").arg(format!("name=opt/purebin/net,file={}", file.display().to_string().replace(',', ",,")));
+        let host = match &v.name {
+            Some(name) => {
+                eprintln!("[xtask] the kernel is {} ({})", name.host, v.guest);
+                name.host.clone()
+            }
+            None => v.guest.clone(),
+        };
         for p in &ports {
             let what = if p.name.is_empty() { format!("port {}", p.port) } else { format!("{} (port {})", p.name, p.port) };
-            eprintln!("[xtask] {what} → http://{}:{}/", v.guest, p.port);
+            eprintln!("[xtask] {what} → http://{host}:{}/", p.port);
         }
     }
     if !outbound.is_empty() {
@@ -229,6 +240,8 @@ struct Vmnet {
     mac: String,
     /// The kernel's address.
     guest: String,
+    /// Its name (`<program>.local`), if `dns-sd` could announce one.
+    name: Option<local_name::LocalName>,
 }
 
 impl Vmnet {
@@ -268,7 +281,7 @@ impl Vmnet {
             let err = std::fs::read_to_string(&log).unwrap_or_default();
             return Err(format!("vmnet-helper didn't start: {}", err.lines().find(|l| l.contains("ERROR")).unwrap_or(err.trim())));
         };
-        Ok(Some(Vmnet { helper: child, socket, mac, guest: format!("10.77.{n}.2") }))
+        Ok(Some(Vmnet { helper: child, socket, mac, guest: format!("10.77.{n}.2"), name: None }))
     }
 }
 

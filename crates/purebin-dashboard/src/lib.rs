@@ -107,7 +107,7 @@ pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static Dashboard {
 impl Dashboard {
     /// Makes it reachable from the host, at the kernel's own address
     /// (xtask prints it: `[xtask] dashboard (port 7000) →
-    /// http://10.77.1.2:7000/`).
+    /// http://devserver-host.local:7000/`).
     pub fn reachable_from_host(&self) -> &Self {
         // The same number as PORT (the record needs a literal).
         const _: () = assert!(PORT == 7000);

@@ -305,9 +305,10 @@ wc.syscall(nr::READ, wc_fds.read());
   vmnet-helper (once: `brew tap nirs/vmnet-helper`, `brew trust
   --formula nirs/vmnet-helper/vmnet-helper`, `brew install
   vmnet-helper`; macOS 26+, no root): the kernel gets its own address on
-  a network only the Mac reaches, and xtask prints
-  `http://10.77.<n>.2:8080/`. Every kernel has its own, so several run
-  side by side with the same ports. Undeclared ports are refused, and
+  a network only the Mac reaches, named after the program while it runs,
+  and xtask prints `http://<program>.local:8080/` (and the address,
+  `10.77.<n>.2`). Every kernel has its own, so several run side by side
+  with the same ports (a second one is `<program>-2.local`). Undeclared ports are refused, and
   nothing goes out that way. `host_port!(7000, "dashboard")` names a
   port in xtask's line. The guest can't connect out to anything unless destinations are
   declared (`outbound!`). A kernel with such a port keeps running until

@@ -579,3 +579,8 @@ fn setup(k: &mut Kernel) {
   QEMU, vmnet-helper, its temp dirs; exit 128 + signal). Before, only
   Ctrl-C reached them (the terminal signals the process group), and a
   `kill` of xtask left QEMU and vmnet-helper running (holding a subnet).
+- A kernel with ports is named after its program while it runs:
+  `devserver-host.local` (`dns-sd -P`: multicast DNS, no root, nothing
+  to set up; a second instance is `devserver-host-2.local`), and xtask
+  prints its URLs with the name. Resolves in ~20 ms; the name is gone
+  when xtask stops.

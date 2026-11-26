@@ -34,8 +34,8 @@
 //! on a network only the host reaches (vmnet, through vmnet-helper; a
 //! virtio-net device and a TCP/IP stack in the kernel: see [`host`]). The
 //! declaration goes into the kernel image (`.purebin_host_ports`); xtask
-//! reads it, starts vmnet-helper on a free subnet and prints the URL
-//! (`http://10.77.<n>.2:8080/`). Nothing goes out that way. A program
+//! reads it, starts vmnet-helper on a free subnet, names the address
+//! `<program>.local` and prints the URL (`http://devserver-host.local:8080/`). Nothing goes out that way. A program
 //! accepts a host connection like one from another program (its peer is
 //! the host, 10.77.<n>.1).
 //!

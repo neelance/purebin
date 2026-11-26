@@ -144,7 +144,10 @@ declaring it is (`crates/purebin/linker.ld` gathers them).
   `virtio-net-device` with vmnet's MAC on it, and names the MAC and the
   kernel's address (`.2`) in fw_cfg (`opt/purebin/net`): each port is at
   `http://10.77.<n>.2:<port>/`, so kernels run side by side with the
-  same ports. `purebin-net` listens there and never connects out through
+  same ports. xtask also names the address `<program>.local` while it
+  runs (`dns-sd -P`, multicast DNS; `<program>-2.local` for a second
+  one; `xtask/src/local_name.rs`) and prints URLs with that name.
+  `purebin-net` listens there and never connects out through
   it. xtask prints every URL. A kernel with such a port runs until
   stopped. QEMU's user-mode network is added only for outbound
   destinations; nothing comes in through it.
