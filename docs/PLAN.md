@@ -302,7 +302,7 @@ fn setup(k: &mut Kernel) {
   dev-server scenario's server is a Node `http` server, and a C client in
   the same `Net` fetches from it after every change (blocking `connect`
   and `read` across programs, Node's epoll and `accept4`). Step 3:
-  `net.forward_from_host(purebin_net::host_port!(8080))` lets
+  `net.reachable_from_host(purebin_net::host_port!(8080))` lets
   `127.0.0.1:8080` on the Mac reach port 8080 in the kernel (QEMU's
   user-mode network with `restrict=on`, `virtio-drivers`' virtio-net,
   smoltcp at 10.0.2.15, bridged into the `Net`'s listeners); devices are
@@ -525,7 +525,7 @@ fn setup(k: &mut Kernel) {
   kernel forwards (`host_port!`) is taken on the Mac (QEMU's error was
   easy to miss), and `host_port_any!(port, name)` forwards from any free
   port, printed with its name. The dashboard uses it
-  (`dash.forward_from_host()`, port 7000 in the kernel), so two kernels
+  (`dash.reachable_from_host()`, port 7000 in the kernel), so two kernels
   with a dashboard run at once. (`host_port` records grew to 32 bytes:
   the port, "any", a name.)
 - A kernel's own address (vmnet): vmnet-helper (Homebrew tap, macOS 26+)
@@ -568,3 +568,10 @@ fn setup(k: &mut Kernel) {
 - The file tree in a crate of its own, `purebin-dashboard-files`
   (`serve`, `FileTree`, `PORT`): the dashboard only links to it by port.
   The HTTP library of both programs is in `purebin-dashboard/user`.
+- Ports reachable from the host only at the kernel's own address:
+  vmnet-helper is required for them (xtask fails with the install
+  command), and forwarding on QEMU's user-mode network (`hostfwd`,
+  `host_port_any!`) is gone; that network is only for outbound
+  destinations. `net.forward_from_host` is now `reachable_from_host`
+  (also on the dashboard and the file tree); `host_port!(port, "name")`
+  names a port. The dashboard's link to the file tree is always right.

@@ -3,11 +3,11 @@
 //! it (see `programs/devserver/src/scenario.rs`). Edit the files there
 //! while it runs: the server restarts when a file it read changes, npm
 //! runs again when `package.json` or `package-lock.json` does.
-//! `node_modules` stays inside the VM. The server answers on
-//! http://127.0.0.1:8080/ on the Mac (xtask fails if that port is taken);
-//! the dashboard (what each program read and why it restarted, the app
-//! and `node_modules` live) on a free port xtask prints. Runs until QEMU
-//! is stopped (Ctrl-C).
+//! `node_modules` stays inside the VM. The kernel gets an address of its
+//! own (vmnet-helper; xtask prints it): the server answers on port 8080,
+//! the dashboard (what each program read and why it restarted) on 7000,
+//! the file tree (the app and `node_modules`, live) on 7001. Runs until
+//! QEMU is stopped (Ctrl-C).
 //!
 //! Node and npm aren't embedded: they come from the Nix binary cache
 //! (`purebin_node`) through a restricted fetcher program the first time;
@@ -37,10 +37,10 @@ fn setup(k: &mut Kernel) {
 
     let app = purebin_host::Host::new(purebin_host::host_dir!("../../devserver/app"));
     let s = scenario::setup(k, app, cache, &node, net);
-    // http://127.0.0.1:8080/ on the Mac reaches the server.
-    s.net.forward_from_host(purebin_net::host_port!(8080));
+    // The server, at the kernel's address on port 8080.
+    s.net.reachable_from_host(purebin_net::host_port!(8080));
     // The dashboard and the file tree program it links to (xtask prints
     // where).
-    s.dashboard.forward_from_host();
-    s.files.forward_from_host();
+    s.dashboard.reachable_from_host();
+    s.files.reachable_from_host();
 }

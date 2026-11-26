@@ -41,7 +41,7 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
     `console` for fd 1/2 without a table, mem, process, thread, time,
     signal, random (`host_entropy!`).
   - `purebin-net`: TCP sockets between programs (a `Net` namespace,
-    `Sockets` per program; `host.rs`: ports forwarded from the host,
+    `Sockets` per program; `host.rs`: ports reachable from the host,
     virtio-net + smoltcp, `host_port!`, `outbound!`).
   - `purebin-host`: `p9` (the 9P2000.L client), `Host` (a host directory
     over 9P, `host_dir!`), `cache` (an action cache on the host: outputs
@@ -136,19 +136,18 @@ declaring it is (`crates/purebin/linker.ld` gathers them).
   cache starts with the content-addressed part of `target/purebin-cache`
   (`blobs`, `trees`, `downloads`, hard-linked), and new content goes back:
   Node is downloaded once, not per test.
-- Ports reachable from the Mac (`host_port!`, `host_port_any!`): records
-  in `.purebin_host_ports`. With vmnet-helper installed (Homebrew tap
-  `nirs/vmnet-helper`, macOS 26+, no root), xtask starts it on a free
+- Ports reachable from the Mac (`host_port!`): records in
+  `.purebin_host_ports`. They need vmnet-helper (Homebrew tap
+  `nirs/vmnet-helper`, macOS 26+, no root; xtask fails without it, with
+  the install command). xtask starts it on a free
   `10.77.<n>.0/24` (host-only: the Mac at `.1`), adds a
   `virtio-net-device` with vmnet's MAC on it, and names the MAC and the
   kernel's address (`.2`) in fw_cfg (`opt/purebin/net`): each port is at
   `http://10.77.<n>.2:<port>/`, so kernels run side by side with the
   same ports. `purebin-net` listens there and never connects out through
-  it. Otherwise ports are forwarded on QEMU's user-mode
-  network with `restrict=on` (the guest reaches nothing) and `hostfwd`
-  from `127.0.0.1` only: the same port for `host_port!` (xtask fails if
-  it's taken), any free one for `host_port_any!`. xtask prints every URL.
-  A kernel with such a port runs until stopped.
+  it. xtask prints every URL. A kernel with such a port runs until
+  stopped. QEMU's user-mode network is added only for outbound
+  destinations; nothing comes in through it.
 - Exported files (`files.export`): the kernel announces their addresses on the
   second UART, then waits after the exit marker; xtask copies them out of
   guest RAM over a QMP socket (`pmemsave`) and quits QEMU.
@@ -196,7 +195,7 @@ declaring it is (`crates/purebin/linker.ld` gathers them).
   It goes on while a thread waits for the host (`ctx.block_for_host`:
   e.g. a connection bridged to the host; epoll asks its descriptors,
   `OpenFile::readied_by_host`) or a subsystem expects work from outside
-  (`keeps_alive()`: forwarded ports, rerun/cache rules, a download waiting
+  (`keeps_alive()`: ports reachable from the host, rerun/cache rules, a download waiting
   for DNS). A wait another thread must end uses plain `ctx.block`.
 - Threads switch only after a syscall handler returns (`thread::schedule_if_needed`
   swaps the trap frame): when the thread blocked, yielded or exited, or

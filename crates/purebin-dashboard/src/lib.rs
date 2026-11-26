@@ -10,8 +10,8 @@
 //! let tree = purebin_dashboard_files::serve(k, net);  // a program, port 7001
 //! tree.show("/node_modules", deps.reader());          // browsable, read-only
 //! dash.link("Files", purebin_dashboard_files::PORT);
-//! dash.forward_from_host();                           // reachable from the Mac (xtask prints where)
-//! tree.forward_from_host();
+//! dash.reachable_from_host();                           // reachable from the Mac (xtask prints where)
+//! tree.reachable_from_host();
 //! ```
 //!
 //! It's a program (`bin/dashboard`, from `user/`: Rust std, static) with
@@ -23,8 +23,7 @@
 //!
 //! Shortcuts: one response per connection (`Connection: close`), GET
 //! only, one request at a time. A link goes to the same host as the page
-//! at the linked port: right when the kernel has its own address
-//! (vmnet), not with forwarded ports.
+//! at the linked port (the kernel's own address).
 
 #![no_std]
 
@@ -58,7 +57,7 @@ pub const PORT: u16 = 7000;
 
 /// Starts the dashboard program on [`PORT`] in `net`, showing nothing
 /// until [`Dashboard::rerun`] and the rest. To open it in a browser:
-/// [`forward_from_host`](Dashboard::forward_from_host).
+/// [`reachable_from_host`](Dashboard::reachable_from_host).
 pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static Dashboard {
     const _: () = assert!(PORT == 7000); // the argument below
     let p = k.program(purebin::include_aligned!("../bin/dashboard"), &["dashboard", "7000"]);
@@ -106,13 +105,13 @@ pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static Dashboard {
 }
 
 impl Dashboard {
-    /// Makes it reachable from the host, on any free port there (xtask
-    /// prints which: `[xtask] dashboard → http://127.0.0.1:54213/`), so
-    /// several kernels with a dashboard can run side by side.
-    pub fn forward_from_host(&self) -> &Self {
+    /// Makes it reachable from the host, at the kernel's own address
+    /// (xtask prints it: `[xtask] dashboard (port 7000) →
+    /// http://10.77.1.2:7000/`).
+    pub fn reachable_from_host(&self) -> &Self {
         // The same number as PORT (the record needs a literal).
         const _: () = assert!(PORT == 7000);
-        self.net.forward_from_host(purebin_net::host_port_any!(7000, "dashboard"));
+        self.net.reachable_from_host(purebin_net::host_port!(7000, "dashboard"));
         self
     }
 

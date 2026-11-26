@@ -299,21 +299,17 @@ wc.syscall(nr::READ, wc_fds.read());
   127.0.0.1 (IPv4 TCP only; no TCP/IP underneath: a
   connection is two in-kernel byte streams, read and written like a
   pipe). See `programs/sockets`.
-- From the host: `net.forward_from_host(purebin_net::host_port!(8080))`
+- From the host: `net.reachable_from_host(purebin_net::host_port!(8080))`
   makes port 8080 in that `Net` reachable from the Mac; the program
-  listening there accepts host connections like any other. How, xtask
-  decides (and prints the URL):
-  - With vmnet-helper installed (once: `brew tap nirs/vmnet-helper`,
-    `brew trust --formula nirs/vmnet-helper/vmnet-helper`, `brew install
-    vmnet-helper`; macOS 26+, no root), the kernel gets its own address
-    on a network only the Mac reaches: `http://10.77.<n>.2:8080/`. Every
-    kernel has its own, so several run side by side with the same ports.
-    Undeclared ports are refused, and nothing goes out that way.
-  - Otherwise `127.0.0.1:8080` on the Mac is
-    forwarded (peer 10.0.2.2); xtask fails if the port is taken there.
-    `purebin_net::host_port_any!(3000, "app")` forwards from any free
-    port instead (for what a person opens, like the dashboard).
-  The guest can't connect out to anything unless destinations are
+  listening there accepts host connections like any other. It needs
+  vmnet-helper (once: `brew tap nirs/vmnet-helper`, `brew trust
+  --formula nirs/vmnet-helper/vmnet-helper`, `brew install
+  vmnet-helper`; macOS 26+, no root): the kernel gets its own address on
+  a network only the Mac reaches, and xtask prints
+  `http://10.77.<n>.2:8080/`. Every kernel has its own, so several run
+  side by side with the same ports. Undeclared ports are refused, and
+  nothing goes out that way. `host_port!(7000, "dashboard")` names a
+  port in xtask's line. The guest can't connect out to anything unless destinations are
   declared (`outbound!`). A kernel with such a port keeps running until
   QEMU is stopped (see `programs/devserver-host`).
 - `p.named("npm")` names a program in reports (default: argv[0]'s file
@@ -477,14 +473,14 @@ sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(d
 - A dashboard shows the rules and outputs live:
   `let dash = purebin_dashboard::serve(k, net);` (a program, port 7000
   in `net`) then `dash.rerun(rule)` and `dash.output("node_modules",
-  deps)`; `dash.forward_from_host()` to open it on the Mac (xtask prints
+  deps)`; `dash.reachable_from_host()` to open it on the Mac (xtask prints
   where). The page asks for `/api/state` once a second; the program
   reads it from `/state/state.json`, which the kernel makes at each open
   (`sys::fs::Generated`: a way to hand any program the kernel's state as
   files). Files are shown by a program of their own, the file tree:
   `let tree = purebin_dashboard_files::serve(k, net);` (port 7001),
   `tree.show("/node_modules", deps.reader())` (read-only, under its
-  `/srv`), `tree.forward_from_host()`, and `dash.link("Files",
+  `/srv`), `tree.reachable_from_host()`, and `dash.link("Files",
   purebin_dashboard_files::PORT)` puts a link on the dashboard (to the
   page's host at that port: right when the kernel has its own address).
   Its page refreshes itself once a second. See `programs/devserver-host`.

@@ -8,10 +8,10 @@
 //! `--accel` runs QEMU with the host's hypervisor (macOS: HVF) instead of
 //! emulating the CPU; works with run, trace and test.
 //!
-//! Ports a kernel makes reachable (`host_port!`): with vmnet-helper
-//! installed (macOS 26+, no root), the kernel gets its own address on a
-//! network only the Mac reaches, and each port is there under its own
-//! number; else they're forwarded from 127.0.0.1.
+//! Ports a kernel makes reachable (`host_port!`): the kernel gets its own
+//! address on a network only the Mac reaches, through vmnet-helper
+//! (required for them; macOS 26+, no root), and each port is there under
+//! its own number.
 //!
 //! A program lives in `programs/<name>/`. `test` compares the UART output with
 //! `expected.txt`, the exit code with `expected_exit` (default 0), and each
@@ -159,9 +159,19 @@ fn qemu(kernel: &Path, cache_dir: &Path, tmp: &Path) -> Result<(Command, Option<
         cmd.args(["-global", "virtio-mmio.force-legacy=false"]);
     }
     // The kernel's own address on a network only the Mac reaches, for its
-    // ports (vmnet through vmnet-helper), when there are ports and it's
-    // installed; else they're forwarded on the user-mode network.
-    let vmnet = if ports.is_empty() { None } else { Vmnet::start(tmp)? };
+    // ports (vmnet through vmnet-helper).
+    let vmnet = if ports.is_empty() {
+        None
+    } else {
+        let names: Vec<String> = ports.iter().map(|p| p.port.to_string()).collect();
+        Some(Vmnet::start(tmp)?.ok_or_else(|| {
+            format!(
+                "the kernel has ports reachable from the Mac ({}), which need vmnet-helper (macOS 26+, no root): \
+                 brew tap nirs/vmnet-helper && brew trust --formula nirs/vmnet-helper/vmnet-helper && brew install vmnet-helper",
+                names.join(", ")
+            )
+        })?)
+    };
     if let Some(v) = &vmnet {
         // `vmnet-helper` hands packets over a datagram socket; the card
         // has the MAC address vmnet gave, which the kernel looks for.
@@ -177,26 +187,12 @@ fn qemu(kernel: &Path, cache_dir: &Path, tmp: &Path) -> Result<(Command, Option<
             eprintln!("[xtask] {what} → http://{}:{}/", v.guest, p.port);
         }
     }
-    if (!ports.is_empty() && vmnet.is_none()) || !outbound.is_empty() {
-        // QEMU's user-mode network: `restrict=on` lets the guest reach
-        // nothing (not the host, not the internet); each port is forwarded
-        // from the host's loopback only (`purebin::host_port!`) unless the
-        // kernel has its own address. A kernel that declares outbound
-        // destinations (`purebin::outbound!`) can reach the network; the
-        // kernel lets programs connect only there.
-        let forwards: String = if vmnet.is_some() {
-            String::new()
-        } else {
-            if !ports.is_empty() {
-                eprintln!("[xtask] (with vmnet-helper installed, the kernel gets an address of its own: see docs/WRITING_A_KERNEL.md)");
-            }
-            host_forwards(&ports)?.iter().map(|(host, p)| format!(",hostfwd=tcp:127.0.0.1:{host}-10.0.2.15:{p}")).collect()
-        };
-        let restrict = if outbound.is_empty() { ",restrict=on" } else { "" };
-        if !outbound.is_empty() {
-            eprintln!("[xtask] the kernel may connect to: {}", outbound.join(", "));
-        }
-        cmd.arg("-netdev").arg(format!("user,id=net0{restrict}{forwards}"));
+    if !outbound.is_empty() {
+        // QEMU's user-mode network, for the outbound destinations a kernel
+        // declares (`purebin::outbound!`); the kernel lets programs connect
+        // only there. Nothing comes in this way.
+        eprintln!("[xtask] the kernel may connect to: {}", outbound.join(", "));
+        cmd.arg("-netdev").arg("user,id=net0");
         cmd.args(["-device", "virtio-net-device,netdev=net0"]);
     }
     for (i, (dir, tag)) in shares.iter().enumerate() {
@@ -331,13 +327,10 @@ fn uses_cache(kernel: &Path, cache_dir: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
-/// A port a kernel forwards from the host (`purebin_net::host_port!`,
-/// `host_port_any!`).
+/// A port a kernel makes reachable from the host (`purebin_net::host_port!`).
 struct HostPort {
     /// The port in the kernel.
     port: u16,
-    /// From any free port on the host (else the same number).
-    any: bool,
     /// What it is (`dashboard`), for the line xtask prints.
     name: String,
 }
@@ -356,46 +349,12 @@ fn host_ports(kernel: &Path) -> Result<Vec<HostPort>, String> {
         .map(|r| {
             let name = &r[4..];
             let len = name.iter().position(|&b| b == 0).unwrap_or(name.len());
-            HostPort { port: u16::from_le_bytes([r[0], r[1]]), any: r[2] == 1, name: String::from_utf8_lossy(&name[..len]).into_owned() }
+            HostPort { port: u16::from_le_bytes([r[0], r[1]]), name: String::from_utf8_lossy(&name[..len]).into_owned() }
         })
         .collect();
     ports.sort_by_key(|p| p.port);
     ports.dedup_by_key(|p| p.port);
     Ok(ports)
-}
-
-/// The host port for each forwarded port, printed: the same number for
-/// `host_port!` (an error if something on the host has it: another
-/// program, or another kernel), any free one for `host_port_any!`.
-fn host_forwards(ports: &[HostPort]) -> Result<Vec<(u16, u16)>, String> {
-    use std::net::TcpListener;
-    let mut out = Vec::new();
-    for p in ports {
-        let host = if p.any {
-            // A free port now; QEMU binds it a moment later.
-            let l = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| format!("no free port on the host for {}: {e}", p.name))?;
-            l.local_addr().map_err(|e| e.to_string())?.port()
-        } else {
-            match TcpListener::bind(("127.0.0.1", p.port)) {
-                Ok(_) => p.port,
-                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-                    return Err(format!(
-                        "port {} on the host is taken (the kernel forwards it with host_port!({})): \
-                         another program or kernel has it (`lsof -nP -iTCP:{} -sTCP:LISTEN`)",
-                        p.port, p.port, p.port
-                    ));
-                }
-                Err(e) => return Err(format!("port {} on the host: {e}", p.port)),
-            }
-        };
-        out.push((host, p.port));
-    }
-    // Printed once every port is settled (nothing on a failure).
-    for (p, (host, _)) in ports.iter().zip(&out) {
-        let what = if p.name.is_empty() { format!("port {}", p.port) } else { format!("{} (port {})", p.name, p.port) };
-        eprintln!("[xtask] {what} → http://127.0.0.1:{host}/");
-    }
-    Ok(out)
 }
 
 /// True if the kernel image has section `name` (a declaration record).

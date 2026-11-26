@@ -937,10 +937,10 @@ pub trait Subsystem {
         false
     }
     /// True if work may still come from outside the kernel while nothing
-    /// runs (a connection to a forwarded port, a change in a watched host
-    /// directory, an answer the subsystem waits for), so the kernel keeps
-    /// polling devices and asking [`idle`](Self::idle) instead of exiting
-    /// or reporting a deadlock. A thread waiting for the host says so
+    /// runs (a connection to a port reachable from the host, a change in a
+    /// watched host directory, an answer the subsystem waits for), so the
+    /// kernel keeps polling devices and asking [`idle`](Self::idle) instead
+    /// of exiting or reporting a deadlock. A thread waiting for the host says so
     /// itself ([`Ctx::block_for_host`](crate::Ctx::block_for_host)).
     fn keeps_alive(&self) -> bool {
         false

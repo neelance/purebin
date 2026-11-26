@@ -5,8 +5,7 @@
 //!
 //! Up to two cards ("links"):
 //! - QEMU's user-mode network (10.0.2.15): outbound connections and DNS
-//!   (only to declared destinations), and incoming connections forwarded
-//!   from `127.0.0.1:<port>` on the host when there is no other link.
+//!   (only to declared destinations). Nothing comes in this way.
 //! - The kernel's own address on a network only the host reaches (vmnet,
 //!   through vmnet-helper), when xtask sets one up: incoming connections
 //!   to the declared ports, at their own numbers. Nothing goes out
@@ -39,7 +38,7 @@ const GUEST_IP: [u8; 4] = [10, 0, 2, 15];
 const GATEWAY_IP: [u8; 4] = [10, 0, 2, 2];
 /// QEMU's DNS forwarder on the user-mode network.
 const DNS_IP: [u8; 4] = [10, 0, 2, 3];
-/// Listening TCP sockets kept per forwarded port (each accepts one
+/// Listening TCP sockets kept per port reachable from the host (each accepts one
 /// connection; a browser opens several at once).
 const SPARE_LISTENERS: usize = 8;
 /// smoltcp's buffers per connection and direction.
@@ -112,14 +111,13 @@ struct Link {
 }
 
 struct Inner {
-    /// QEMU's user-mode network: outbound connections and DNS (and
-    /// incoming ones when there's no `own` link).
+    /// QEMU's user-mode network: outbound connections and DNS.
     user: Option<Link>,
     /// The kernel's own address, for incoming connections only.
     own: Option<Link>,
     ports: Vec<u16>,
-    /// Connections forwarded so far, for the summary.
-    forwarded: usize,
+    /// Connections from the host so far, for the summary.
+    accepted: usize,
     /// Outbound connections made so far, for the summary.
     outbound: usize,
     /// The DNS socket and queries in flight (index into `Net::outbound`).
@@ -216,7 +214,7 @@ impl Link {
     /// Runs the stack and moves data between its connections and their
     /// streams; hands new connections to listening programs in `net`.
     /// True if a program may have something to do.
-    fn pump(&mut self, net: &Net, forwarded: &mut usize) -> bool {
+    fn pump(&mut self, net: &Net, accepted: &mut usize) -> bool {
         self.iface.poll(now(), &mut self.device, &mut self.sockets);
         let mut woke = false;
         let mut buf = [0u8; 4096];
@@ -240,7 +238,7 @@ impl Link {
                             listener.queue.borrow_mut().push_back((program_end, peer));
                             purebin_posix::fd::readiness_changed();
                             c.bridge = Some(host_end);
-                            *forwarded += 1;
+                            *accepted += 1;
                             woke = true;
                         }
                         None => sock.abort(),
@@ -319,14 +317,6 @@ fn announce(device: &NicDevice, mac: [u8; 6], ip: [u8; 4]) {
     let _ = nic.send(buf);
 }
 
-impl Inner {
-    /// Where connections from the host arrive: the kernel's own address,
-    /// else the user-mode network (forwards).
-    fn incoming(&mut self) -> Option<&mut Link> {
-        self.own.as_mut().or(self.user.as_mut())
-    }
-}
-
 impl HostNet {
     /// Sets up the network cards (for one `Net` per kernel). Panics if QEMU
     /// has none (the kernel wasn't started by xtask, which adds them for
@@ -334,7 +324,7 @@ impl HostNet {
     pub(super) fn new(net: &'static Net) -> &'static HostNet {
         // The cards: two `Net`s on them would take each other's packets.
         static TAKEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-        assert!(!TAKEN.swap(true, core::sync::atomic::Ordering::Relaxed), "a second purebin_net::Net reaches the host: use one Net for every outbound destination and forwarded port");
+        assert!(!TAKEN.swap(true, core::sync::atomic::Ordering::Relaxed), "a second purebin_net::Net reaches the host: use one Net for every outbound destination and port reachable from the host");
         let own_address = own_address();
         let (mut user, mut own) = (None, None);
         for slot in purebin::virtio::devices(DeviceType::Network) {
@@ -355,7 +345,7 @@ impl HostNet {
         }
         let host: &'static HostNet = Box::leak(Box::new(HostNet {
             net,
-            inner: RefCell::new(Inner { user, own, ports: Vec::new(), forwarded: 0, outbound: 0, dns: None, queries: Vec::new(), next_local_port: 49152 }),
+            inner: RefCell::new(Inner { user, own, ports: Vec::new(), accepted: 0, outbound: 0, dns: None, queries: Vec::new(), next_local_port: 49152 }),
         }));
         purebin::kernel::register_subsystem(host);
         host
@@ -426,11 +416,12 @@ impl HostNet {
     /// Accepts connections to `port` from the host.
     pub(super) fn add_port(&self, port: u16) {
         let mut inner = self.inner.borrow_mut();
+        let Some(link) = inner.own.as_mut() else {
+            panic!("port {port} reachable from the host: the kernel has no address of its own (xtask sets one up with vmnet-helper)");
+        };
+        link.keep_listening(port);
         if !inner.ports.contains(&port) {
             inner.ports.push(port);
-            if let Some(link) = inner.incoming() {
-                link.keep_listening(port);
-            }
         }
     }
 }
@@ -441,15 +432,15 @@ impl Subsystem for HostNet {
         let inner = &mut *inner;
         let mut woke = false;
         if let Some(link) = inner.user.as_mut() {
-            woke |= link.pump(self.net, &mut inner.forwarded);
+            woke |= link.pump(self.net, &mut inner.accepted);
         }
         if let Some(link) = inner.own.as_mut() {
-            woke |= link.pump(self.net, &mut inner.forwarded);
+            woke |= link.pump(self.net, &mut inner.accepted);
         }
         self.resolve(inner);
         // Keep enough listening, then send what the bridges queued.
         let ports = inner.ports.clone();
-        if let Some(link) = inner.incoming() {
+        if let Some(link) = inner.own.as_mut() {
             for port in ports {
                 link.keep_listening(port);
             }
@@ -469,10 +460,10 @@ impl Subsystem for HostNet {
 
     fn summary(&self) {
         let inner = self.inner.borrow();
-        let from = match &inner.own {
-            Some(l) => alloc::format!("to {}.{}.{}.{}", l.ip[0], l.ip[1], l.ip[2], l.ip[3]),
-            None => alloc::string::String::from("forwarded from 127.0.0.1"),
+        let to = match &inner.own {
+            Some(l) => alloc::format!(" to {}.{}.{}.{}", l.ip[0], l.ip[1], l.ip[2], l.ip[3]),
+            None => alloc::string::String::new(),
         };
-        purebin::klog!("  host network: {} connections {from} (ports {:?}), {} made outbound", inner.forwarded, inner.ports, inner.outbound);
+        purebin::klog!("  host network: {} connections{to} (ports {:?}), {} made outbound", inner.accepted, inner.ports, inner.outbound);
     }
 }

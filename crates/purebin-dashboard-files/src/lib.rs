@@ -5,7 +5,7 @@
 //! ```ignore
 //! let tree = purebin_dashboard_files::serve(k, net);
 //! tree.show("/app", app).show("/node_modules", deps.reader());
-//! tree.forward_from_host();                           // reachable from the Mac
+//! tree.reachable_from_host();                           // reachable from the Mac
 //! dash.link("Files", purebin_dashboard_files::PORT);  // on the dashboard
 //! ```
 //!
@@ -92,9 +92,9 @@ impl FileTree {
     }
 
     /// Makes it reachable from the host (xtask prints where).
-    pub fn forward_from_host(&self) -> &Self {
+    pub fn reachable_from_host(&self) -> &Self {
         const _: () = assert!(PORT == 7001); // the record needs a literal
-        self.net.forward_from_host(purebin_net::host_port_any!(7001, "files"));
+        self.net.reachable_from_host(purebin_net::host_port!(7001, "files"));
         self
     }
 
