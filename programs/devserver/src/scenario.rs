@@ -120,7 +120,7 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache
     server.start_after(deps);
     let server_files = server_env.files;
     server_files.mount("/app", app);
-    server_files.mount("/app/node_modules", deps.reader());
+    server_files.mount("/app/node_modules", deps);
     let server_rule = sys::rerun::when_changed(server, server_files);
 
     // A dashboard: what each program read, why it restarted, what its
@@ -129,7 +129,7 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache
     let dashboard = purebin_dashboard::serve(k, net);
     dashboard.rerun(npm_rule).rerun(server_rule);
     let files = purebin_dashboard_files::serve(k, net);
-    files.show("/app", app).show("/node_modules", deps.reader());
+    files.show("/app", app).show("/node_modules", deps);
     dashboard.link("Files", purebin_dashboard_files::PORT);
 
     Scenario { npm, server, npm_rule, server_rule, deps, net, dashboard, files }

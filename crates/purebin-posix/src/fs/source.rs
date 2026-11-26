@@ -13,7 +13,7 @@
 //!
 //! A run's snapshot is taken when it first looks at the mount, and kept
 //! until the program starts another run. Read tracking
-//! ([`Files::track`]) records what the run saw and compares it with the
+//! ([`Files::inputs`]) records what the run saw and compares it with the
 //! source as it is now, so an edit still starts a rule's next run.
 //!
 //! Shortcut: a spawned process has views of its own, so it may see a
@@ -54,18 +54,6 @@ impl Source {
         self.edited()
     }
 
-    /// As [`file`](Self::file), mode 0755 ([`Ram::executable`]).
-    pub fn executable(&self, path: &'static str, data: &'static [u8]) -> &Self {
-        self.ram.executable(path, data);
-        self.edited()
-    }
-
-    /// Adds an empty directory and missing parents ([`Ram::dir`]).
-    pub fn dir(&self, path: &'static str) -> &Self {
-        self.ram.dir(path);
-        self.edited()
-    }
-
     /// Removes the file or link at `path`.
     pub fn remove(&self, path: &'static str) -> &Self {
         let _ = FileSystem::unlink(self.ram, path.as_bytes());
@@ -79,32 +67,8 @@ impl Source {
     }
 }
 
-/// `FileSystem` for a read-only window on another file system (`$base`,
-/// from `$s`): reads go there, writes fail with `EROFS`; `$extra` adds
-/// methods.
-macro_rules! read_only_through {
-    ($t:ty, $s:ident => $base:expr, { $($extra:tt)* }) => {
-        impl FileSystem for $t {
-            fn lookup(&$s, path: &[u8]) -> Result<usize, Errno> { $base.lookup(path) }
-            fn stat(&$s, node: usize) -> Stat { $base.stat(node) }
-            fn open(&'static $s, node: usize, access: Access) -> Result<Rc<dyn OpenFile>, Errno> {
-                if access.write { return Err(Errno::EROFS) }
-                $base.open(node, access)
-            }
-            fn contents(&$s, node: usize) -> Option<&'static [u8]> { $base.contents(node) }
-            fn read_only(&$s) -> bool { true }
-            fn readlink(&$s, node: usize) -> Option<&'static [u8]> { $base.readlink(node) }
-            fn children(&$s, node: usize) -> Vec<(Vec<u8>, usize)> { $base.children(node) }
-            $($extra)*
-        }
-    };
-}
-
 // As it is now (for read tracking and the harness).
 read_only_through!(Source, self => self.ram, {
-    fn changes(&self) -> bool {
-        true
-    }
     fn tracked(&self) -> bool {
         true
     }
@@ -154,7 +118,7 @@ read_only_through!(PerRun, self => self.tree(), {
     fn latest(&self) -> Option<&'static dyn FileSystem> {
         Some(self.source)
     }
-    fn next_run(&self) {
+    fn new_run(&self) {
         self.current.set(None);
     }
 });

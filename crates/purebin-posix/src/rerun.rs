@@ -14,7 +14,7 @@
 //! keeps running after every program has exited, waiting for changes.
 //!
 //! A run the kernel aborted ([`Program::abort`]: it couldn't give the run
-//! an input) is started again after a backoff ([`Runs::retry_due`]).
+//! an input) is started again after a backoff ([`Runs::due`]).
 //!
 //! Shortcut: changes are noticed only while the CPU is idle, checked every
 //! [`IDLE_POLL_NS`](purebin::kernel::IDLE_POLL_NS) by re-reading what was read.
@@ -45,36 +45,10 @@ pub fn when_changed(program: &'static Program, files: &Files) -> &'static Rerun 
     rule
 }
 
-impl Rerun {
-    /// How many times the program was restarted by this rule.
-    pub fn restarts(&self) -> u32 {
-        self.restarts.get()
-    }
-
-    /// The program the rule restarts.
-    pub fn program(&self) -> &'static Program {
-        self.program
-    }
-
-    /// The reads the rule watches.
-    pub fn reads(&self) -> &[&'static Reads] {
-        &self.reads
-    }
-
-}
-
 impl Subsystem for Rerun {
     fn idle(&self) -> bool {
-        match self.reads.iter().find_map(|r| r.changed()) {
-            Some(path) => {
-                purebin::klog!("[{}] {} changed: restarting", self.program.name(), core::str::from_utf8(&path).unwrap_or("?"));
-                self.runs.caused_by(path);
-            }
-            None if self.runs.retry_due() => purebin::klog!("[{}] retrying the aborted run", self.program.name()),
-            None => return false,
-        }
-        for r in &self.reads {
-            r.clear();
+        if !self.runs.due(&self.reads) {
+            return false;
         }
         self.restarts.set(self.restarts.get() + 1);
         self.program.restart();
@@ -114,15 +88,15 @@ pub trait Rule {
 
 impl Rule for Rerun {
     fn program(&self) -> &'static Program {
-        Rerun::program(self)
+        self.program
     }
     fn restarts(&self) -> u32 {
-        Rerun::restarts(self)
+        self.restarts.get()
     }
     fn last_run(&self) -> Run {
         self.runs.last()
     }
     fn reads(&self) -> &[&'static Reads] {
-        Rerun::reads(self)
+        &self.reads
     }
 }

@@ -4,7 +4,7 @@
 //!
 //! ```ignore
 //! let tree = purebin_dashboard_files::serve(k, net);
-//! tree.show("/app", app).show("/node_modules", deps.reader());
+//! tree.show("/app", app).show("/node_modules", deps);
 //! tree.reachable_from_host();                           // reachable from the Mac
 //! dash.link("Files", purebin_dashboard_files::PORT);  // on the dashboard
 //! ```

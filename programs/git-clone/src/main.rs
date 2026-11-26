@@ -369,7 +369,7 @@ impl Subsystem for Show {
         let n = self.step.get();
         if n == 0 {
             println!("git clone exited with {status}");
-            let repo = self.repo.reader();
+            let repo = self.repo;
             let show = |path: &str| {
                 let node = repo.lookup(path.as_bytes()).ok();
                 let data = node.and_then(|n| repo.contents(n)).unwrap_or(b"(missing)\n");

@@ -695,3 +695,13 @@ fn setup(k: &mut Kernel) {
   alone installed, the lockfile untouched. The cache action is named
   `npm` now. The rewritten lockfile as an output waits (needs a
   writable per-run `/app`; a host directory there). Code: +24 lines.
+- A simplification pass over the trees, runs and rules code (-85 code
+  lines): `Output` is itself the consumers' read-only view (`reader()`
+  gone), one `publish` for a run and a cache hit, no `unpublished` or
+  `published_at`; `FileSystem::changes` and `next_run` merged into
+  `snapshot` and `new_run`; the read-only delegation macro shared by
+  `Source`, its per-run view and `Output`; `Runs::due` decides when
+  `Rerun` and `Cached` run again (a changed read, or an aborted run's
+  retry); `Files` clears its inputs' reads at each run and records a
+  mount's reads when it's made (no search, no `track`); `Rerun`'s
+  duplicate methods and `Source`'s unused `dir`/`executable` gone.

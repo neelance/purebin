@@ -29,6 +29,27 @@
 //! the file system above it (if it can), and listings of that file system
 //! don't show what is mounted below.
 
+/// `FileSystem` for a read-only window on another file system (`$base`,
+/// from `$s`): reads go there, writes fail with `EROFS`; `$extra` adds
+/// methods.
+macro_rules! read_only_through {
+    ($t:ty, $s:ident => $base:expr, { $($extra:tt)* }) => {
+        impl FileSystem for $t {
+            fn lookup(&$s, path: &[u8]) -> Result<usize, Errno> { $base.lookup(path) }
+            fn stat(&$s, node: usize) -> Stat { $base.stat(node) }
+            fn open(&'static $s, node: usize, access: Access) -> Result<Rc<dyn OpenFile>, Errno> {
+                if access.write { return Err(Errno::EROFS) }
+                $base.open(node, access)
+            }
+            fn contents(&$s, node: usize) -> Option<&'static [u8]> { $base.contents(node) }
+            fn read_only(&$s) -> bool { true }
+            fn readlink(&$s, node: usize) -> Option<&'static [u8]> { $base.readlink(node) }
+            fn children(&$s, node: usize) -> Vec<(Vec<u8>, usize)> { $base.children(node) }
+            $($extra)*
+        }
+    };
+}
+
 mod dev;
 mod generated;
 mod output;
@@ -99,10 +120,10 @@ pub trait FileSystem {
     fn mount_point(&self, path: &[u8]) {
         let _ = self.mkdir(path);
     }
-    /// It is a program's root, and the program starts another run
+    /// The program it's mounted in starts a run
     /// ([`Subsystem::run_starting`](purebin::kernel::Subsystem::run_starting)):
-    /// a layer ([`Ram::view`]) starts again as a copy of its base. Others
-    /// stay as they are.
+    /// a root's layer ([`Ram::view`]) starts again as a copy of its base,
+    /// a per-run view forgets its snapshot. Others stay as they are.
     fn new_run(&self) {}
     /// What a program sees of it as its root ([`Files::new`]), if not
     /// itself: for a [`Ram`], its [`view`](Ram::view) (a layer per run on top).
@@ -122,25 +143,17 @@ pub trait FileSystem {
     fn made_at_open(&self) -> bool {
         false
     }
-    /// It changes over time (a [`Source`], an output's reader): mounted
-    /// with [`Files::mount`], a program sees one [`snapshot`](Self::snapshot)
-    /// of it per run, not the changes.
-    fn changes(&self) -> bool {
-        false
-    }
-    /// How it is now, as a file system that won't change (if it
-    /// [`changes`](Self::changes)).
+    /// For something that changes over time (a [`Source`], an
+    /// [`Output`]): how it is now, as a file system that won't change.
+    /// Mounted with [`Files::mount`], a program sees one snapshot per run.
     fn snapshot(&self) -> Option<&'static dyn FileSystem> {
         None
     }
-    /// For a run's view of something that [`changes`](Self::changes):
-    /// that thing, as it is now (read tracking compares with it).
+    /// For a run's view of something that changes: that thing, as it is
+    /// now (read tracking compares with it).
     fn latest(&self) -> Option<&'static dyn FileSystem> {
         None
     }
-    /// The program whose view this is starts another run: forget the
-    /// snapshot.
-    fn next_run(&self) {}
     /// Creates a directory (`EEXIST` if anything is there).
     fn mkdir(&self, _path: &[u8]) -> Result<usize, Errno> {
         Err(Errno::EROFS)
@@ -311,7 +324,7 @@ pub struct Files {
     trees: RefCell<Vec<&'static str>>,
     /// Missing system paths that lookups asked for, for the summary.
     missing: RefCell<Vec<Vec<u8>>>,
-    /// File systems whose reads are recorded ([`track`](Files::track)).
+    /// The reads of its inputs, one per tracked mount ([`inputs`](Files::inputs)).
     tracked: RefCell<Vec<&'static Reads>>,
     /// What its program's runs write ([`output`](Files::output)).
     outputs: RefCell<Vec<&'static Output>>,
@@ -343,7 +356,6 @@ impl Files {
     /// of it at each run ([`Ram::view`]), shared with the processes it
     /// starts.
     pub fn new(fds: &'static Fds, root: &'static dyn FileSystem) -> &'static Files {
-        let given = root;
         let root = root.as_root().unwrap_or(root);
         let start_cwd = purebin::kernel::setting_up().map_or(&[][..], |p| p.cwd());
         let mounts = RefCell::new(alloc::vec![Mount { at: Path::parse(b"").unwrap(), fs: root }]);
@@ -359,18 +371,18 @@ impl Files {
             start_cwd,
         }));
         purebin::kernel::register_subsystem(files);
-        if given.tracked() {
-            files.track(root);
+        if root.tracked() {
+            files.tracked.borrow_mut().push(Reads::new(root, b""));
         }
         files
     }
 
     /// Mounts `fs` at `at` (absolute). The directory is created in the file
     /// system above, if it can be, so listings there show it. Something
-    /// that [`changes`](FileSystem::changes) (a [`Source`], an output's
-    /// reader) is seen as one snapshot per run, read-only.
+    /// that changes ([`snapshot`](FileSystem::snapshot): a [`Source`], an
+    /// [`Output`]) is seen as one snapshot per run, read-only.
     pub fn mount(&self, at: &str, fs: &'static dyn FileSystem) -> &Self {
-        let fs: &'static dyn FileSystem = if fs.changes() { source::PerRun::new(fs) } else { fs };
+        let fs: &'static dyn FileSystem = if fs.snapshot().is_some() { source::PerRun::new(fs) } else { fs };
         self.mount_live(at, fs)
     }
 
@@ -394,7 +406,7 @@ impl Files {
         }
         self.mounts.borrow_mut().push(Mount { at, fs });
         if fs.tracked() {
-            self.track(fs);
+            self.tracked.borrow_mut().push(Reads::new(fs, at.as_bytes()));
         }
         self
     }
@@ -411,25 +423,6 @@ impl Files {
     /// True if a mount's files are made at each open ([`Generated`]).
     pub fn has_made_at_open(&self) -> bool {
         self.mounts.borrow().iter().any(|m| m.fs.made_at_open())
-    }
-
-    /// Records what the program sees of `fs`, mounted at `at` (see
-    /// [`inputs`](Self::inputs)).
-    fn track(&self, fs: &'static dyn FileSystem) -> &'static Reads {
-        let mut tracked = self.tracked.borrow_mut();
-        if let Some(r) = tracked.iter().find(|r| r.is_for(fs)) {
-            return r;
-        }
-        // Mounted as is, or as a per-run view of it: the reads are of what
-        // the program sees.
-        let same = |a: &dyn FileSystem| core::ptr::addr_eq(a as *const dyn FileSystem, fs as *const dyn FileSystem);
-        let mount = self.mounts.borrow().iter().find(|m| same(m.fs) || m.fs.latest().is_some_and(same)).map(|m| (m.at, m.fs));
-        let r = match mount {
-            Some((at, seen)) => Reads::new(seen, at.as_bytes()),
-            None => Reads::new(fs, b""),
-        };
-        tracked.push(r);
-        r
     }
 
     /// The reads to record for `fs`, if it is tracked.
@@ -662,9 +655,11 @@ impl purebin::kernel::Subsystem for Files {
         // Unowned: its program hasn't used it yet (its first run).
         if self.fds.owned_by(program) || self.fds.unowned() {
             let mounts: Vec<&'static dyn FileSystem> = self.mounts.borrow().iter().map(|m| m.fs).collect();
-            mounts[0].new_run();
             for fs in mounts {
-                fs.next_run(); // a new snapshot of what changes
+                fs.new_run();
+            }
+            for r in self.tracked.borrow().iter() {
+                r.clear(); // a new run records afresh
             }
             for out in self.outputs.borrow().iter() {
                 out.start_run();

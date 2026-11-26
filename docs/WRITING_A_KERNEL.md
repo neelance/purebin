@@ -384,7 +384,7 @@ npm_files.output("/app/node_modules", deps);             // each npm run writes 
 sys::rerun::when_changed(npm, npm_files);                // what npm read of its inputs
 server.start_after(deps);                                // starts at the first publish
 server_files.mount("/app", app);
-server_files.mount("/app/node_modules", deps.reader());  // the last published tree
+server_files.mount("/app/node_modules", deps);           // the last published tree
 sys::rerun::when_changed(server, server_files);          // of /app and node_modules
 ```
 
@@ -416,10 +416,11 @@ sys::rerun::when_changed(server, server_files);          // of /app and node_mod
 - `sys::fs::Output::new(Publish::Exit)` and `files.output(path, out)`:
   the program whose `Files` has the output writes a fresh, empty tree
   at `path` each run (visible only to it and the processes it starts);
-  when its run exits with 0 that tree is published, and `reader()`
-  (read-only) shows it from then on. Only the program's own exit ends
-  the run, not a process it started. Consumers never see a half-written
-  tree, and since they track the reader, they restart only if files
+  when its run exits with 0 that tree is published, and the output,
+  mounted by a consumer, shows it from then on (read-only). Only the
+  program's own exit ends the run, not a process it started. Consumers
+  never see a half-written tree, and since it's an input of theirs,
+  they restart only if files
   they read differ in the new snapshot.
 - `out.start_from(input)`: each run's tree starts as a copy of `input`'s
   last published tree instead of an empty one: the output of a command
@@ -519,7 +520,7 @@ sys::rerun::when_changed(server, server_files);          // of /app and node_mod
   (`sys::fs::Generated`: a way to hand any program the kernel's state as
   files). Files are shown by a program of their own, the file tree:
   `let tree = purebin_dashboard_files::serve(k, net);` (port 7001),
-  `tree.show("/node_modules", deps.reader())` (read-only, under its
+  `tree.show("/node_modules", deps)` (read-only, under its
   `/srv`), `tree.reachable_from_host()`, and `dash.link("Files",
   purebin_dashboard_files::PORT)` puts a link on the dashboard (to the
   page's host at that port: right when the kernel has its own address).

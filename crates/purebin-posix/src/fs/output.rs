@@ -4,7 +4,7 @@
 //! ```ignore
 //! let deps = sys::fs::Output::new(sys::fs::Publish::Exit);
 //! npm_files.output("/app/node_modules", deps);              // npm's run writes here
-//! server_files.mount("/app/node_modules", deps.reader());  // the server reads the last published tree
+//! server_files.mount("/app/node_modules", deps);           // the server reads the last published tree
 //! ```
 //!
 //! The producer is the program whose [`Files`](super::Files) has the
@@ -16,13 +16,13 @@
 //! `Files` have the output too), but only the program's own exit ends the
 //! run. When the run is done
 //! (per its [`Publish`] rule), that tree becomes the published one: the
-//! [`reader`](Output::reader) shows it from then on, read-only, and
-//! consumers never see a half-written tree. Before the first publish the
-//! reader is an empty directory; a consumer that needs the tree can wait
+//! output, mounted by a consumer, shows it from then on, read-only, and
+//! consumers never see a half-written tree. Before the first publish it
+//! is an empty directory; a consumer that needs the tree can wait
 //! for it: `server.start_after(deps)` starts the server the first time
 //! `deps` publishes (at the next idle moment).
 //!
-//! A consumer that mounts the reader sees the tree published when its run
+//! A consumer that mounts the output sees the tree published when its run
 //! started, for the whole run (a per-run view: [`Files::mount`](super::Files::mount)).
 //! Its [`Reads`](super::Reads) compare that with the latest published
 //! tree: with [`rerun::when_changed`](crate::rerun::when_changed), a
@@ -51,7 +51,8 @@ pub enum Publish {
     Exit,
 }
 
-/// A produced tree (see the [module docs](self)).
+/// A produced tree (see the [module docs](self)). As a file system, it's
+/// the consumers' view: the last published tree, read-only.
 pub struct Output {
     publish: Publish,
     /// The tree the producer writes in its current run.
@@ -61,22 +62,14 @@ pub struct Output {
     start: Cell<Option<&'static Output>>,
     /// The tree consumers see.
     published: Cell<&'static Ram>,
-    /// The current run hasn't been published yet.
-    unpublished: Cell<bool>,
     publishes: Cell<u32>,
-    /// When the last tree was published (ms since boot).
-    published_at: Cell<Option<u64>>,
     /// Programs to start once a tree is published ([`Program::start_after`]).
     waiting: RefCell<Vec<&'static Program>>,
-    writer: OnceCell<&'static Side>,
-    reader: OnceCell<&'static Side>,
+    writer: OnceCell<&'static Writer>,
 }
 
-/// The writer or reader view of an [`Output`].
-struct Side {
-    out: &'static Output,
-    write: bool,
-}
+/// The producer's view of an [`Output`]: its current run's tree, writable.
+struct Writer(&'static Output);
 
 impl Output {
     /// A tree a program writes at a path of its namespace
@@ -88,15 +81,10 @@ impl Output {
             writing: Cell::new(Ram::new()),
             start: Cell::new(None),
             published: Cell::new(Ram::new()),
-            unpublished: Cell::new(true),
             publishes: Cell::new(0),
-            published_at: Cell::new(None),
             waiting: RefCell::new(Vec::new()),
             writer: OnceCell::new(),
-            reader: OnceCell::new(),
         }));
-        let _ = out.writer.set(Box::leak(Box::new(Side { out, write: true })));
-        let _ = out.reader.set(Box::leak(Box::new(Side { out, write: false })));
         purebin::kernel::register_subsystem(out);
         out
     }
@@ -110,24 +98,12 @@ impl Output {
     /// (commands on one repository, one after another).
     pub fn start_from(&'static self, input: &'static Output) -> &'static Output {
         self.start.set(Some(input));
-        if self.publishes.get() == 0 && input.publishes.get() > 0 {
-            self.writing.set(Ram::copy_of(input.published.get()));
-        }
         self
     }
 
-    /// The tree a run starts with.
-    fn fresh(&self) -> &'static Ram {
-        match self.start.get() {
-            Some(input) => Ram::copy_of(input.published.get()),
-            None => Ram::new(),
-        }
-    }
-
-    /// The producer's view: its current run's tree, writable
-    /// ([`Files::output`](super::Files::output) mounts it).
-    pub(super) fn writer(&self) -> &'static dyn FileSystem {
-        *self.writer.get().unwrap()
+    /// The producer's view ([`Files::output`](super::Files::output) mounts it).
+    pub(super) fn writer(&'static self) -> &'static dyn FileSystem {
+        *self.writer.get_or_init(|| Box::leak(Box::new(Writer(self))))
     }
 
     /// The tree the last run wrote (published or not: the action cache
@@ -138,40 +114,35 @@ impl Output {
 
     /// The producer starts a run: a fresh tree.
     pub(super) fn start_run(&self) {
-        self.writing.set(self.fresh());
-        self.unpublished.set(true);
+        self.writing.set(match self.start.get() {
+            Some(input) => Ram::copy_of(input.published.get()),
+            None => Ram::new(),
+        });
     }
 
     /// The producer's run `p` ended: its tree is published if the rule
     /// says so for its status.
     pub(super) fn end_run(&self, p: &Program) {
-        if self.unpublished.get() && p.exit_status().is_some_and(|s| self.publishes_on(s)) {
-            self.published.set(self.writing.get());
-            self.unpublished.set(false);
-            self.publishes.set(self.publishes.get() + 1);
-            self.published_at.set(Some(purebin::clock::uptime_ns() / 1_000_000));
-            purebin::klog!("[{}] output published (snapshot {})", p.name(), self.publishes.get());
+        if p.exit_status().is_some_and(|s| self.publishes_on(s)) {
+            self.publish(self.writing.get(), p.name());
         }
-    }
-
-    /// Consumers' view: the last published tree, read-only.
-    pub fn reader(&self) -> &'static dyn FileSystem {
-        *self.reader.get().unwrap()
-    }
-
-    /// How many trees were published so far.
-    pub fn publishes(&self) -> u32 {
-        self.publishes.get()
     }
 
     /// Publishes `tree` as if the producer had written it (from the cache:
     /// the producer didn't run). Consumers see it like any new snapshot.
     pub fn publish_tree(&self, tree: &'static Ram) {
+        self.publish(tree, "cache");
+    }
+
+    fn publish(&self, tree: &'static Ram, by: &str) {
         self.published.set(tree);
-        self.unpublished.set(false);
         self.publishes.set(self.publishes.get() + 1);
-        self.published_at.set(Some(purebin::clock::uptime_ns() / 1_000_000));
-        purebin::klog!("output published from the cache (snapshot {})", self.publishes.get());
+        purebin::klog!("[{by}] output published (snapshot {})", self.publishes.get());
+    }
+
+    /// How many trees were published so far.
+    pub fn publishes(&self) -> u32 {
+        self.publishes.get()
     }
 
     /// True if a run that exited with `status` publishes its tree (per
@@ -180,11 +151,6 @@ impl Output {
         match self.publish {
             Publish::Exit => status == 0,
         }
-    }
-
-    /// When the last tree was published (ms since boot), if one was.
-    pub fn published_at(&self) -> Option<u64> {
-        self.published_at.get()
     }
 }
 
@@ -214,17 +180,24 @@ impl StartSignal for Output {
     }
 }
 
-impl Side {
-    fn fs(&self) -> &'static Ram {
-        if self.write { self.out.writing.get() } else { self.out.published.get() }
+// The consumers' view: changes with each publish, so a consumer sees the
+// tree published when its run started (`Files::mount`), an input.
+read_only_through!(Output, self => self.published.get(), {
+    fn tracked(&self) -> bool {
+        true
     }
+    fn snapshot(&self) -> Option<&'static dyn FileSystem> {
+        Some(self.published.get())
+    }
+});
 
-    fn writable(&self) -> Result<&'static Ram, Errno> {
-        if self.write { Ok(self.fs()) } else { Err(Errno::EROFS) }
+impl Writer {
+    fn fs(&self) -> &'static Ram {
+        self.0.writing.get()
     }
 }
 
-impl FileSystem for Side {
+impl FileSystem for Writer {
     fn lookup(&self, path: &[u8]) -> Result<usize, Errno> {
         self.fs().lookup(path)
     }
@@ -232,54 +205,37 @@ impl FileSystem for Side {
         self.fs().stat(node)
     }
     fn open(&'static self, node: usize, access: Access) -> Result<Rc<dyn OpenFile>, Errno> {
-        if access.write {
-            self.writable()?;
-        }
         self.fs().open(node, access)
     }
     fn contents(&self, node: usize) -> Option<&'static [u8]> {
         self.fs().contents(node)
     }
     fn create(&self, path: &[u8]) -> Result<usize, Errno> {
-        self.writable()?.create(path)
+        self.fs().create(path)
     }
     fn mkdir(&self, path: &[u8]) -> Result<usize, Errno> {
-        self.writable()?.mkdir(path)
+        self.fs().mkdir(path)
     }
     fn unlink(&self, path: &[u8]) -> Result<(), Errno> {
-        self.writable()?.unlink(path)
+        self.fs().unlink(path)
     }
     fn rmdir(&self, path: &[u8]) -> Result<(), Errno> {
-        self.writable()?.rmdir(path)
+        self.fs().rmdir(path)
     }
     fn rename(&self, ctx: &mut Ctx, from: &[u8], to: &[u8]) -> Result<(), Errno> {
-        self.writable()?.rename(ctx, from, to)
+        self.fs().rename(ctx, from, to)
     }
     fn truncate(&self, node: usize, len: usize) -> Result<(), Errno> {
-        self.writable()?.truncate(node, len)
+        self.fs().truncate(node, len)
     }
     fn take_limit(&self) -> Option<&'static str> {
         self.fs().take_limit()
-    }
-    fn read_only(&self) -> bool {
-        !self.write
-    }
-    /// The reader changes with each publish: a consumer sees the tree
-    /// published when its run started ([`Files::mount`](super::Files::mount)).
-    fn changes(&self) -> bool {
-        !self.write
-    }
-    fn tracked(&self) -> bool {
-        !self.write
-    }
-    fn snapshot(&self) -> Option<&'static dyn FileSystem> {
-        (!self.write).then(|| self.out.published.get() as &'static dyn FileSystem)
     }
     fn readlink(&self, node: usize) -> Option<&'static [u8]> {
         self.fs().readlink(node)
     }
     fn symlink(&self, path: &[u8], target: &'static [u8]) -> Result<usize, Errno> {
-        FileSystem::symlink(self.writable()?, path, target)
+        FileSystem::symlink(self.fs(), path, target)
     }
     fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {
         self.fs().children(node)

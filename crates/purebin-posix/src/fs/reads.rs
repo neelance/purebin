@@ -85,10 +85,9 @@ impl Reads {
         p
     }
 
-    /// True if these are the reads from `fs` (or of the program's view of it).
+    /// True if these are the reads from `fs` (as mounted).
     pub(super) fn is_for(&self, fs: &dyn FileSystem) -> bool {
-        let same = |a: &dyn FileSystem| core::ptr::addr_eq(a as *const dyn FileSystem, fs as *const dyn FileSystem);
-        same(self.fs) || self.fs.latest().is_some_and(same)
+        core::ptr::addr_eq(self.fs as *const dyn FileSystem, fs as *const dyn FileSystem)
     }
 
     /// Records one observation of `path` in the field `field` selects, or

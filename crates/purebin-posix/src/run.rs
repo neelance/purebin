@@ -10,13 +10,15 @@
 //! (whatever the status: a failing test is a result too), or the kernel
 //! aborts it ([`Program::abort`]) because it couldn't give the run an
 //! input. An aborted run isn't a result: rules start it again after a
-//! backoff ([`Runs::retry_due`]: 5 s, doubling up to a minute).
+//! backoff ([`Runs::due`]: 5 s, doubling up to a minute).
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
 use purebin::kernel::{Program, Subsystem};
+
+use crate::fs::Reads;
 
 /// Where a run is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,7 +60,7 @@ impl Run {
 pub struct Runs {
     program: &'static Program,
     last: RefCell<Run>,
-    /// What starts the next run ([`caused_by`](Self::caused_by)).
+    /// What starts the next run: the path that changed ([`due`](Self::due)).
     next_cause: RefCell<Option<(Vec<u8>, u64)>>,
     /// Aborted runs in a row, and when the last ended (ms since boot).
     aborts: Cell<(u32, u64)>,
@@ -87,17 +89,23 @@ impl Runs {
         self.last.borrow().clone()
     }
 
-    /// The next run (started or restored) is because `path` changed.
-    pub fn caused_by(&self, path: Vec<u8>) {
-        *self.next_cause.borrow_mut() = Some((path, now_ms()));
-    }
-
-    /// True if the last run was aborted and its retry is due: 5 s after
-    /// the first abort in a row, doubling up to a minute.
-    pub fn retry_due(&self) -> bool {
+    /// True if the program should run again: a path it read (`reads`)
+    /// changed (the next run's cause), or its last run was aborted and the
+    /// retry is due (5 s after the first abort in a row, doubling up to a
+    /// minute). Says why on the kernel log.
+    pub fn due(&self, reads: &[&'static Reads]) -> bool {
+        if let Some(path) = reads.iter().find_map(|r| r.changed()) {
+            purebin::klog!("[{}] {} changed", self.program.name(), core::str::from_utf8(&path).unwrap_or("?"));
+            *self.next_cause.borrow_mut() = Some((path, now_ms()));
+            return true;
+        }
         let (n, at) = self.aborts.get();
         let wait = (RETRY_FIRST_MS << n.saturating_sub(1).min(8)).min(RETRY_MAX_MS);
-        matches!(self.last.borrow().state, State::Aborted(_)) && now_ms() >= at + wait
+        let retry = matches!(self.last.borrow().state, State::Aborted(_)) && now_ms() >= at + wait;
+        if retry {
+            purebin::klog!("[{}] retrying the aborted run", self.program.name());
+        }
+        retry
     }
 
     /// A stored run takes the place of running the program (a cache hit):

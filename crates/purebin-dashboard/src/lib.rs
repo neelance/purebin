@@ -7,7 +7,7 @@
 //! let dash = purebin_dashboard::serve(k, net);        // a program, port 7000 in `net`
 //! dash.rerun(npm_rule).rerun(server_rule);
 //! let tree = purebin_dashboard_files::serve(k, net);  // a program, port 7001
-//! tree.show("/node_modules", deps.reader());          // browsable, read-only
+//! tree.show("/node_modules", deps);          // browsable, read-only
 //! dash.link("Files", purebin_dashboard_files::PORT);
 //! dash.reachable_from_host();                           // reachable from the Mac (xtask prints where)
 //! tree.reachable_from_host();

@@ -421,13 +421,8 @@ impl Subsystem for Cached {
         let p = self.program;
         match self.phase.get() {
             Phase::Done => {
-                match self.reads.iter().find_map(|r| r.changed()) {
-                    Some(path) => {
-                        purebin::klog!("[{}] {} changed", p.name(), core::str::from_utf8(&path).unwrap_or("?"));
-                        self.last.caused_by(path);
-                    }
-                    None if self.last.retry_due() => purebin::klog!("[{}] retrying the aborted run", p.name()),
-                    None => return false,
+                if !self.last.due(&self.reads) {
+                    return false;
                 }
                 self.phase.set(Phase::Decide);
                 self.idle()
@@ -449,9 +444,6 @@ impl Subsystem for Cached {
                     return true;
                 }
                 purebin::klog!("[{}] cache miss for {}: running it", p.name(), self.name);
-                for r in &self.reads {
-                    r.clear();
-                }
                 self.runs.set(self.runs.get() + 1);
                 self.phase.set(Phase::Running);
                 if p.is_waiting() { p.start() } else { p.restart() }
