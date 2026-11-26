@@ -40,6 +40,9 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
     `spawn` (`Processes`: posix_spawn/vfork children, fork (memory copied
     at once), `execve` decided by the template's exec handler, `wait4`),
     `rerun` (restart a program when its reads changed; the `Rule` trait),
+    `run` (`Run`: one run of a program, its state, terminal output and
+    cause; `Runs`: a program's last run, or one the action cache
+    restored),
     `console` for fd 1/2 without a table, mem, process, thread, time,
     signal, random (`host_entropy!`).
   - `purebin-net`: TCP sockets between programs (a `Net` namespace,
@@ -50,7 +53,8 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
     reused when reads match, `host_cache!`).
   - `purebin-dashboard`: the dashboard program (`bin/dashboard`, Rust
     std, built by `user/build.sh`; its page `dashboard.html`): re-runs,
-    each program's terminal output (`sys::console::tap`), links, read from `/state/state.json` (a `sys::fs::Generated`
+    each rule's last run (`Rule::last_run`), links, read from
+    `/state/state.json` (a `sys::fs::Generated`
     file made at each open). Its `user/` crate's library (`http`) is the
     small HTTP server of the dashboard's programs.
   - `purebin-dashboard-files`: the file tree program the dashboard links

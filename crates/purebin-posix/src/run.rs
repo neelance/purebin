@@ -1,0 +1,117 @@
+//! [`Run`]: one run of a program, everything rules and the dashboard show
+//! of it, and [`Runs`]: a program's last run, kept current as it runs.
+//!
+//! A run is either one that happened (recorded here: its state, its
+//! terminal output, what started it) or one the action cache restored
+//! instead of running the program ([`Runs::restored`]). Both are the same
+//! value, so whatever shows the last run shows a cache hit like a run.
+
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+use core::cell::RefCell;
+
+use purebin::kernel::{Program, Subsystem};
+
+/// Where a run is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    /// The program hasn't started yet.
+    Waiting,
+    Running,
+    Exited(u32),
+}
+
+/// How much of a run's terminal output is kept (its end).
+pub const TERMINAL_KEPT: usize = 64 << 10;
+
+/// One run of a program (see the [module docs](self)).
+#[derive(Clone)]
+pub struct Run {
+    pub state: State,
+    /// What it wrote to the console (stdout and stderr): the last
+    /// [`TERMINAL_KEPT`] bytes.
+    pub terminal: Vec<u8>,
+    /// Bytes dropped from the front of `terminal`.
+    pub dropped: usize,
+    /// The path whose change started it, and when (ms since boot); `None`
+    /// for the first.
+    pub cause: Option<(Vec<u8>, u64)>,
+    /// Restored from the action cache: the program didn't run.
+    pub cached: bool,
+}
+
+impl Run {
+    fn new(state: State, cause: Option<(Vec<u8>, u64)>) -> Run {
+        Run { state, terminal: Vec::new(), dropped: 0, cause, cached: false }
+    }
+}
+
+/// A program's last run (see the [module docs](self)).
+pub struct Runs {
+    program: &'static Program,
+    last: RefCell<Run>,
+    /// What starts the next run ([`caused_by`](Self::caused_by)).
+    next_cause: RefCell<Option<(Vec<u8>, u64)>>,
+}
+
+impl Runs {
+    /// Records the runs of `program` (from its first: make it in the
+    /// harness's setup). Lives for the rest of the run.
+    pub fn new(program: &'static Program) -> &'static Runs {
+        let runs: &'static Runs = Box::leak(Box::new(Runs { program, last: RefCell::new(Run::new(State::Waiting, None)), next_cause: RefCell::default() }));
+        purebin::kernel::register_subsystem(runs);
+        runs
+    }
+
+    /// The last run (the current one while the program runs).
+    pub fn last(&self) -> Run {
+        self.last.borrow().clone()
+    }
+
+    /// The next run (started or restored) is because `path` changed.
+    pub fn caused_by(&self, path: Vec<u8>) {
+        *self.next_cause.borrow_mut() = Some((path, purebin::clock::uptime_ns() / 1_000_000));
+    }
+
+    /// A stored run takes the place of running the program (a cache hit):
+    /// it exited with `status`, having written `terminal`.
+    pub fn restored(&self, status: u32, terminal: Vec<u8>) {
+        let mut run = Run::new(State::Exited(status), self.next_cause.take());
+        run.terminal = terminal;
+        run.cached = true;
+        *self.last.borrow_mut() = run;
+    }
+
+    fn is(&self, p: &Program) -> bool {
+        core::ptr::eq(p, self.program)
+    }
+}
+
+impl Subsystem for Runs {
+    fn run_starting(&self, p: &'static Program) {
+        if self.is(p) {
+            *self.last.borrow_mut() = Run::new(State::Running, self.next_cause.take());
+        }
+    }
+
+    fn program_exited(&self, p: &'static Program) {
+        if self.is(p)
+            && let Some(status) = p.exit_status()
+        {
+            self.last.borrow_mut().state = State::Exited(status);
+        }
+    }
+
+    fn program_wrote(&self, p: &'static Program, bytes: &[u8]) {
+        if !self.is(p) {
+            return;
+        }
+        let mut run = self.last.borrow_mut();
+        run.terminal.extend_from_slice(bytes);
+        if run.terminal.len() > TERMINAL_KEPT {
+            let cut = run.terminal.len() - TERMINAL_KEPT * 3 / 4;
+            run.terminal.drain(..cut);
+            run.dropped += cut;
+        }
+    }
+}

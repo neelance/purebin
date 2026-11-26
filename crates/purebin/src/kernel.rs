@@ -808,6 +808,20 @@ pub fn end_current_program(status: u32) {
     end_program(p);
 }
 
+/// The calling program wrote `bytes` to the console: tells the
+/// subsystems ([`Subsystem::program_wrote`]). Called by the console
+/// handlers (`purebin_posix::console`, `purebin_posix::fd`'s stdout and
+/// stderr), not for the kernel's own log.
+pub fn wrote_to_console(bytes: &[u8]) {
+    if let Some(p) = try_current_program()
+        && !bytes.is_empty()
+    {
+        for s in hooks(p) {
+            s.program_wrote(p, bytes);
+        }
+    }
+}
+
 /// Ends `p`'s run: its threads, then what subsystems hold for it.
 fn end_program(p: &'static Program) {
     let index = p.state().index;
@@ -933,12 +947,15 @@ pub trait Subsystem {
     fn program_exited(&self, _program: &'static Program) {}
     /// A program was restarted ([`Program::restart`]): set it up again.
     fn program_started(&self, _program: &'static Program) {}
-    /// A program is about to start another run of its own
-    /// ([`Program::restart`], or [`Program::start`] after waiting): its
+    /// A program is about to start a run of its own: at boot, or
+    /// ([`Program::restart`], [`Program::start`] after waiting) again. Its
     /// last run has ended, its binary isn't loaded yet. Not for a spawned
     /// process or an `execve` (the same run goes on). E.g. its root file
     /// system is put back as set up.
     fn run_starting(&self, _program: &'static Program) {}
+    /// `program` wrote `bytes` to the console (its stdout or stderr):
+    /// its terminal output ([`wrote_to_console`]).
+    fn program_wrote(&self, _program: &'static Program, _bytes: &[u8]) {}
     /// No thread can run (all blocked, or no program running): act now if
     /// there is something to do (e.g. restart a program whose inputs
     /// changed). True if it did. Called again every [`IDLE_POLL_NS`] while

@@ -355,7 +355,7 @@ impl Map {
         let reads = w.reads.export();
         if status == 0 {
             let tree = w.out;
-            if let Err(e) = self.cache.store_record(&runs[i].dir, tree, core::slice::from_ref(&reads)) {
+            if let Err(e) = self.cache.store_record(&runs[i].dir, tree, core::slice::from_ref(&reads), 0, b"") {
                 purebin::klog!("map {}: storing `{}` in the cache failed: errno {}", self.name, runs[i].label(), e.0);
             }
             // The input changed while it ran (in what it read): again.
@@ -411,12 +411,12 @@ impl Map {
         let mut acted = false;
         let mut runs = self.runs.borrow_mut();
         for r in runs.iter_mut().filter(|r| r.wanted && matches!(r.state, State::Pending)) {
-            if let Some((tree, reads)) = self.cache.find_record(&r.dir, &[self.check])
-                && let Some(tree) = self.cache.get_tree(&tree)
+            if let Some(record) = self.cache.find_record(&r.dir, &[self.check])
+                && let Some(tree) = self.cache.get_tree(&record.tree)
             {
                 purebin::klog!("map {}: cache hit for `{}`", self.name, r.label());
                 self.hits.set(self.hits.get() + 1);
-                r.state = State::Done(tree, reads.into_iter().next().unwrap_or_default());
+                r.state = State::Done(tree, record.reads.into_iter().next().unwrap_or_default());
                 acted = true;
                 continue;
             }

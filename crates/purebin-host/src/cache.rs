@@ -19,8 +19,9 @@
 //! - `trees/<sha256>`: a tree's manifest (`d`, `f` with mode and blob, `l`
 //!   with target, one line per path, sorted; no times);
 //! - `actions/<sha256 of identity and action name>/<sha256>`: one record
-//!   per stored run: its output tree and its read set ([`Reads`]: paths,
-//!   kinds, sizes, content hashes, misses);
+//!   per stored run ([`Record`]): its output tree, its read set ([`Reads`]:
+//!   paths, kinds, sizes, content hashes, misses), its exit status and
+//!   terminal output;
 //! - `downloads/<sha256 of archive hash and wanted paths>`: what an
 //!   [archive](purebin_fetch::download::Archive) unpacked (`tree <sha256>`);
 //!   `downloads/<sha256 of "file", the hash's kind and value>`: a
@@ -37,7 +38,8 @@
 //! it has to decide (at boot, and whenever what the program read changed),
 //! it looks for a record whose read set still holds: a hit publishes the
 //! recorded tree into the output and the program doesn't run (its read set
-//! becomes the record's, so later changes are still noticed); a miss runs
+//! becomes the record's, so later changes are still noticed, and its last
+//! run is the record's: [`Runs::restored`]); a miss runs
 //! the program, and once it publishes, its output and reads are stored.
 //! Failed runs aren't stored. Every write goes to a temporary name first
 //! and is renamed into place, so readers never see half a file.
@@ -55,6 +57,7 @@ use core::cell::{Cell, RefCell};
 use purebin::kernel::{Program, StartSignal, Subsystem};
 use crate::p9::Client;
 use purebin_posix::rerun::Rule;
+use purebin_posix::run::{Run, Runs, State};
 use purebin_posix::fd::{S_IFDIR, S_IFLNK};
 use purebin_posix::fs::{Access, FileSystem, Output, Ram, Reads};
 use purebin::hash::sha256;
@@ -153,7 +156,7 @@ impl Cache {
             phase: Cell::new(Phase::Decide),
             runs: Cell::new(0),
             hits: Cell::new(0),
-            last: RefCell::new(None),
+            last: Runs::new(program),
         }));
         program.start_after(action);
         purebin::kernel::register_subsystem(action);
@@ -170,32 +173,27 @@ impl Cache {
     }
 
     /// A record in action directory `dir` whose read sets hold now (one
-    /// per `reads`): its tree hash (hex) and the exported read sets.
+    /// per `reads`).
     #[doc(hidden)]
-    pub fn find_record(&self, dir: &[u8], reads: &[&Reads]) -> Option<(Vec<u8>, Vec<Vec<u8>>)> {
+    pub fn find_record(&self, dir: &[u8], reads: &[&Reads]) -> Option<Record> {
         let names = self.client.borrow_mut().list(dir).ok()?;
         for name in names.iter().filter(|n| !n.starts_with(b".")) {
-            let Ok(record) = self.client.borrow_mut().read_file(&[dir, b"/", name].concat()) else { continue };
-            let Some((tree, exported)) = parse_record(&record) else { continue };
-            if exported.len() == reads.len() && reads.iter().zip(&exported).all(|(r, e)| r.matches(e)) {
-                return Some((tree, exported));
+            let Ok(bytes) = self.client.borrow_mut().read_file(&[dir, b"/", name].concat()) else { continue };
+            let Some(record) = Record::parse(&bytes) else { continue };
+            if record.reads.len() == reads.len() && reads.iter().zip(&record.reads).all(|(r, e)| r.matches(e)) {
+                return Some(record);
             }
         }
         None
     }
 
-    /// Stores a run in action directory `dir`: the tree in `output` and
-    /// the exported read sets.
+    /// Stores a run in action directory `dir`: the tree in `output`, the
+    /// exported read sets, the exit status and terminal output.
     #[doc(hidden)]
-    pub fn store_record(&self, dir: &[u8], output: &'static dyn FileSystem, exported: &[Vec<u8>]) -> Result<(), purebin::Errno> {
-        let tree = self.put_tree(output)?;
-        let mut record = format!("tree {}\n", hex(&tree)).into_bytes();
-        for (i, e) in exported.iter().enumerate() {
-            record.extend_from_slice(format!("reads {i} {}\n", e.len()).as_bytes());
-            record.extend_from_slice(e);
-        }
-        let hash = sha256(&record);
-        self.put(dir, hex(&hash).as_bytes(), &record)
+    pub fn store_record(&self, dir: &[u8], output: &'static dyn FileSystem, reads: &[Vec<u8>], status: u32, terminal: &[u8]) -> Result<(), purebin::Errno> {
+        let tree = hex(&self.put_tree(output)?).into_bytes();
+        let bytes = Record { tree, reads: reads.to_vec(), status, terminal: terminal.to_vec() }.bytes();
+        self.put(dir, hex(&sha256(&bytes)).as_bytes(), &bytes)
     }
 
     /// Writes `data` as `dir/name` unless it's there: a temporary name,
@@ -324,8 +322,8 @@ pub struct Cached {
     phase: Cell<Phase>,
     runs: Cell<u32>,
     hits: Cell<u32>,
-    /// The path whose change made it decide again, and when (ms since boot).
-    last: RefCell<Option<(Vec<u8>, u64)>>,
+    /// Its last run: one that happened, or one restored from a record.
+    last: &'static Runs,
 }
 
 impl Cached {
@@ -339,32 +337,64 @@ impl Cached {
         self.hits.get()
     }
 
-    fn lookup(&self) -> Option<(Vec<u8>, Vec<Vec<u8>>)> {
-        self.cache.find_record(&self.dir, &self.reads)
-    }
-
-    /// Stores the published tree and this run's reads.
+    /// Stores the published tree and this run (its reads, status and
+    /// terminal output).
     fn store(&self) -> Result<(), purebin::Errno> {
         let exported: Vec<Vec<u8>> = self.reads.iter().map(|r| r.export()).collect();
-        self.cache.store_record(&self.dir, self.output.reader(), &exported)
+        let run = self.last.last();
+        let State::Exited(status) = run.state else { return Ok(()) };
+        self.cache.store_record(&self.dir, self.output.reader(), &exported, status, &run.terminal)
     }
 }
 
-/// A record: `tree <hex>`, then `reads <i> <len>` and `len` bytes each.
-fn parse_record(r: &[u8]) -> Option<(Vec<u8>, Vec<Vec<u8>>)> {
-    let line_end = |at: usize| r[at..].iter().position(|&b| b == b'\n').map(|i| at + i);
-    let end = line_end(0)?;
-    let tree = r[..end].strip_prefix(b"tree ")?.to_vec();
-    let mut at = end + 1;
-    let mut reads = Vec::new();
-    while at < r.len() {
-        let end = line_end(at)?;
-        let header = core::str::from_utf8(&r[at..end]).ok()?;
-        let len: usize = header.strip_prefix("reads ")?.split(' ').nth(1)?.parse().ok()?;
-        reads.push(r.get(end + 1..end + 1 + len)?.to_vec());
-        at = end + 1 + len;
+/// A stored run: its output tree (hash, hex), read sets, exit status and
+/// terminal output.
+#[doc(hidden)]
+pub struct Record {
+    pub tree: Vec<u8>,
+    pub reads: Vec<Vec<u8>>,
+    pub status: u32,
+    pub terminal: Vec<u8>,
+}
+
+impl Record {
+    /// `tree <hex>`, `status <n>`, `terminal <len>` and `len` bytes, then
+    /// `reads <i> <len>` and `len` bytes each.
+    fn bytes(&self) -> Vec<u8> {
+        let mut r = format!("tree {}\nstatus {}\nterminal {}\n", String::from_utf8_lossy(&self.tree), self.status, self.terminal.len()).into_bytes();
+        r.extend_from_slice(&self.terminal);
+        for (i, e) in self.reads.iter().enumerate() {
+            r.extend_from_slice(format!("reads {i} {}\n", e.len()).as_bytes());
+            r.extend_from_slice(e);
+        }
+        r
     }
-    Some((tree, reads))
+
+    fn parse(r: &[u8]) -> Option<Record> {
+        let mut at = 0;
+        // The next line (without its `\n`), as text.
+        let line = |at: &mut usize| -> Option<&str> {
+            let end = *at + r[*at..].iter().position(|&b| b == b'\n')?;
+            let text = core::str::from_utf8(&r[*at..end]).ok()?;
+            *at = end + 1;
+            Some(text)
+        };
+        let take = |at: &mut usize, len: usize| -> Option<Vec<u8>> {
+            let bytes = r.get(*at..*at + len)?.to_vec();
+            *at += len;
+            Some(bytes)
+        };
+        let tree = line(&mut at)?.strip_prefix("tree ")?.as_bytes().to_vec();
+        let status = line(&mut at)?.strip_prefix("status ")?.parse().ok()?;
+        let len = line(&mut at)?.strip_prefix("terminal ")?.parse().ok()?;
+        let terminal = take(&mut at, len)?;
+        let mut reads = Vec::new();
+        while at < r.len() {
+            let len = line(&mut at)?.strip_prefix("reads ")?.split(' ').nth(1)?.parse().ok()?;
+            reads.push(take(&mut at, len)?);
+        }
+        Some(Record { tree, reads, status, terminal })
+    }
 }
 
 impl StartSignal for Cached {
@@ -384,19 +414,20 @@ impl Subsystem for Cached {
             Phase::Done => {
                 let Some(path) = self.reads.iter().find_map(|r| r.changed()) else { return false };
                 purebin::klog!("[{}] {} changed", p.name(), core::str::from_utf8(&path).unwrap_or("?"));
-                *self.last.borrow_mut() = Some((path, purebin::clock::uptime_ns() / 1_000_000));
+                self.last.caused_by(path);
                 self.phase.set(Phase::Decide);
                 self.idle()
             }
             Phase::Decide => {
-                if let Some((tree_hash, reads)) = self.lookup()
-                    && let Some(tree) = self.cache.get_tree(&tree_hash)
+                if let Some(record) = self.cache.find_record(&self.dir, &self.reads)
+                    && let Some(tree) = self.cache.get_tree(&record.tree)
                 {
                     purebin::klog!("[{}] cache hit for {}: not running it", p.name(), self.name);
-                    for (r, e) in self.reads.iter().zip(&reads) {
+                    for (r, e) in self.reads.iter().zip(&record.reads) {
                         r.load(e);
                     }
                     self.output.publish_tree(tree);
+                    self.last.restored(record.status, record.terminal);
                     self.hits.set(self.hits.get() + 1);
                     self.phase.set(Phase::Done);
                     return true;
@@ -443,8 +474,8 @@ impl Rule for Cached {
     fn restarts(&self) -> u32 {
         self.runs.get().saturating_sub(1)
     }
-    fn last_restart(&self) -> Option<(Vec<u8>, u64)> {
-        self.last.borrow().clone()
+    fn last_run(&self) -> Run {
+        self.last.last()
     }
     fn reads(&self) -> &[&'static Reads] {
         &self.reads

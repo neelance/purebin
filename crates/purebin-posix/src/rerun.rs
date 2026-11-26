@@ -19,24 +19,24 @@
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::{Cell, RefCell};
+use core::cell::Cell;
 
 use purebin::kernel::{Program, Subsystem};
 use crate::fs::Reads;
+use crate::run::{Run, Runs};
 
 /// A rule: restart a program when its reads changed.
 pub struct Rerun {
     program: &'static Program,
     reads: Vec<&'static Reads>,
     restarts: Cell<u32>,
-    /// The path whose change caused the last restart, and when (ms since boot).
-    last: RefCell<Option<(Vec<u8>, u64)>>,
+    runs: &'static Runs,
 }
 
 /// Restarts `program` whenever any of `reads` (from
 /// [`Files::track`](crate::fs::Files::track) in its `Files`) changed.
 pub fn when_changed(program: &'static Program, reads: &[&'static Reads]) -> &'static Rerun {
-    let rule: &'static Rerun = Box::leak(Box::new(Rerun { program, reads: reads.to_vec(), restarts: Cell::new(0), last: RefCell::new(None) }));
+    let rule: &'static Rerun = Box::leak(Box::new(Rerun { program, reads: reads.to_vec(), restarts: Cell::new(0), runs: Runs::new(program) }));
     purebin::kernel::register_subsystem(rule);
     rule
 }
@@ -57,10 +57,6 @@ impl Rerun {
         &self.reads
     }
 
-    /// The path whose change caused the last restart, and when (ms since boot).
-    pub fn last_restart(&self) -> Option<(Vec<u8>, u64)> {
-        self.last.borrow().clone()
-    }
 }
 
 impl Subsystem for Rerun {
@@ -71,7 +67,7 @@ impl Subsystem for Rerun {
             r.clear();
         }
         self.restarts.set(self.restarts.get() + 1);
-        *self.last.borrow_mut() = Some((path, purebin::clock::uptime_ns() / 1_000_000));
+        self.runs.caused_by(path);
         self.program.restart();
         true
     }
@@ -96,8 +92,9 @@ pub trait Rule {
     fn program(&self) -> &'static Program;
     /// How often it restarted the program.
     fn restarts(&self) -> u32;
-    /// The path whose change caused the last restart, and when (ms since boot).
-    fn last_restart(&self) -> Option<(Vec<u8>, u64)>;
+    /// The program's last run: one that happened, or one restored from
+    /// the action cache.
+    fn last_run(&self) -> Run;
     /// What the program read.
     fn reads(&self) -> &[&'static Reads];
     /// A line about it (e.g. cache hits).
@@ -113,8 +110,8 @@ impl Rule for Rerun {
     fn restarts(&self) -> u32 {
         Rerun::restarts(self)
     }
-    fn last_restart(&self) -> Option<(Vec<u8>, u64)> {
-        Rerun::last_restart(self)
+    fn last_run(&self) -> Run {
+        self.runs.last()
     }
     fn reads(&self) -> &[&'static Reads] {
         Rerun::reads(self)

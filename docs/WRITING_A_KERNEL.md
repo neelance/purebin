@@ -488,8 +488,9 @@ sys::rerun::when_changed(server, &[server_files.track(app), server_files.track(d
   `fetch.take()`). The kernel checks every file's hash and caches it
   (keyed by the hash: rebuilds keep it); what's missing is fetched in one
   parallel run. A cache hit downloads nothing.
-- A dashboard shows the rules' programs live (status, restarts, reads,
-  the terminal output of the last run):
+- A dashboard shows each rule's last run live (`Rule::last_run`, a
+  `sys::run::Run`: state, what started it, terminal output; a cache hit
+  shows the stored run), restarts and reads:
   `let dash = purebin_dashboard::serve(k, net);` (a program, port 7000
   in `net`) then `dash.rerun(rule)`; `dash.reachable_from_host()` to open it on the Mac (xtask prints
   where). The page asks for `/api/state` once a second; the program

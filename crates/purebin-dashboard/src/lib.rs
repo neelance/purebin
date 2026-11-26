@@ -20,9 +20,9 @@
 //! (one HTML file with a little JavaScript, no external assets) asks for
 //! `/api/state`, that file, once a second.
 //!
-//! A program's terminal output is what it writes to the console (its
-//! stdout and stderr; [`sys::console::tap`]), kept from the start of its
-//! current or last run: the last [`OUTPUT_KEPT`] bytes.
+//! Each program is shown as its rule's last run ([`Rule::last_run`]: one
+//! that happened, or one restored from the action cache): its state, what
+//! started it, its terminal output. Nothing else about it is asked for.
 //!
 //! Shortcuts: one response per connection (`Connection: close`), GET
 //! only, one request at a time. A link goes to the same host as the page
@@ -37,14 +37,14 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
-use core::sync::atomic::{AtomicPtr, Ordering};
 
-use purebin::{Kernel, Program, Subsystem};
+use purebin::{Kernel, Program};
 use purebin_net::{Net, Sockets};
 use purebin_posix as sys;
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Generated, Ram};
 use purebin_posix::rerun::Rule;
+use purebin_posix::run::State as RunState;
 use serde::Serialize;
 
 /// The dashboard (see the [module docs](self)).
@@ -52,43 +52,11 @@ pub struct Dashboard {
     program: &'static Program,
     net: &'static Net,
     rules: RefCell<Vec<&'static dyn Rule>>,
-    /// The terminal output of the rules' programs: since the start of
-    /// their current or last run.
-    terminals: RefCell<Vec<Terminal>>,
     links: RefCell<Vec<(&'static str, u16)>>,
 }
 
 /// The dashboard's port in its network namespace.
 pub const PORT: u16 = 7000;
-
-/// How much of a run's terminal output is kept (its end).
-pub const OUTPUT_KEPT: usize = 64 << 10;
-
-/// A program's terminal output.
-struct Terminal {
-    program: &'static Program,
-    bytes: Vec<u8>,
-    /// Bytes dropped from the front (more than [`OUTPUT_KEPT`]).
-    dropped: usize,
-}
-
-/// The dashboard, for the console tap (a plain `fn`).
-static DASHBOARD: AtomicPtr<Dashboard> = AtomicPtr::new(core::ptr::null_mut());
-
-/// The console tap: keeps what a rule's program wrote.
-fn record(p: &'static Program, bytes: &[u8]) {
-    // SAFETY: set once to a leaked (`'static`) dashboard.
-    let Some(dash) = (unsafe { DASHBOARD.load(Ordering::Relaxed).as_ref() }) else { return };
-    let mut terminals = dash.terminals.borrow_mut();
-    if let Some(t) = terminals.iter_mut().find(|t| core::ptr::eq(t.program, p)) {
-        t.bytes.extend_from_slice(bytes);
-        if t.bytes.len() > OUTPUT_KEPT {
-            let cut = t.bytes.len() - OUTPUT_KEPT * 3 / 4;
-            t.bytes.drain(..cut);
-            t.dropped += cut;
-        }
-    }
-}
 
 /// Starts the dashboard program on [`PORT`] in `net`, showing nothing
 /// until [`Dashboard::rerun`] and the rest. To open it in a browser:
@@ -101,12 +69,8 @@ pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static Dashboard {
         program: p,
         net,
         rules: RefCell::default(),
-        terminals: RefCell::default(),
         links: RefCell::default(),
     }));
-    DASHBOARD.store(dash as *const Dashboard as *mut Dashboard, Ordering::Relaxed);
-    sys::console::tap(record);
-    purebin::register_subsystem(dash);
     // All it sees: its state, made at each open.
     let state = Generated::new();
     state.file("state.json", move || dash.state());
@@ -163,7 +127,6 @@ impl Dashboard {
     /// terminal output of the program's last run.
     pub fn rerun(&self, rule: &'static dyn Rule) -> &Self {
         self.rules.borrow_mut().push(rule);
-        self.terminals.borrow_mut().push(Terminal { program: rule.program(), bytes: Vec::new(), dropped: 0 });
         self
     }
 
@@ -181,23 +144,27 @@ impl Dashboard {
             .borrow()
             .iter()
             .map(|r| {
-                let p = r.program();
-                let status = if p.is_waiting() {
-                    String::from("waiting")
-                } else {
-                    match p.exit_status() {
-                        Some(code) => format!("exited ({code})"),
-                        None => String::from("running"),
-                    }
+                let run = r.last_run();
+                let mut status = match run.state {
+                    RunState::Waiting => String::from("waiting"),
+                    RunState::Running => String::from("running"),
+                    RunState::Exited(code) => format!("exited ({code})"),
                 };
+                if run.cached {
+                    status += ", from the cache";
+                }
+                let mut output = text(&run.terminal);
+                if run.dropped > 0 {
+                    output = format!("[{} bytes before this not kept]\n{output}", run.dropped);
+                }
                 RuleView {
-                    program: p.name(),
+                    program: r.program().name(),
                     status,
                     restarts: r.restarts(),
                     note: r.note(),
-                    last_restart: r.last_restart().map(|(path, at_ms)| Restart { path: text(&path), at_ms }),
+                    last_restart: run.cause.map(|(path, at_ms)| Restart { path: text(&path), at_ms }),
                     reads: r.reads().iter().flat_map(|reads| reads.lines()).collect(),
-                    output: self.output_of(p),
+                    output,
                 }
             })
             .collect();
@@ -205,23 +172,6 @@ impl Dashboard {
         json(&State { uptime_ms: purebin_posix::time::uptime_ns() / 1_000_000, rules, links })
     }
 
-    /// What `p` wrote to the console in its current or last run.
-    fn output_of(&self, p: &Program) -> String {
-        let terminals = self.terminals.borrow();
-        let Some(t) = terminals.iter().find(|t| core::ptr::eq(t.program, p)) else { return String::new() };
-        let text = text(&t.bytes);
-        if t.dropped > 0 { format!("[{} bytes before this not kept]\n{text}", t.dropped) } else { text }
-    }
-}
-
-impl Subsystem for Dashboard {
-    /// A rule's program starts another run: its output starts empty.
-    fn run_starting(&self, p: &'static Program) {
-        if let Some(t) = self.terminals.borrow_mut().iter_mut().find(|t| core::ptr::eq(t.program, p)) {
-            t.bytes.clear();
-            t.dropped = 0;
-        }
-    }
 }
 
 // What the page reads, as JSON.
@@ -251,8 +201,7 @@ struct RuleView {
     last_restart: Option<Restart>,
     /// What the program read, a line per path.
     reads: Vec<String>,
-    /// Its terminal output (stdout and stderr) since its current or last
-    /// run started.
+    /// The last run's terminal output (stdout and stderr).
     output: String,
 }
 

@@ -221,6 +221,9 @@ pub(crate) fn start_all() -> ! {
         if held {
             continue; // started later (Program::start_after, set_binary)
         }
+        for sub in crate::kernel::hooks(p) {
+            sub.run_starting(p);
+        }
         crate::kernel::switch_program(index);
         let frame = load_program(p);
         if index == 0 {

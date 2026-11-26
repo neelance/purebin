@@ -621,3 +621,16 @@ fn setup(k: &mut Kernel) {
   counter. `purebin-git`'s stdout file moved from the root to a `/out`
   of its own, and its clone's bytes are copied (the root's are freed at
   the next run). Every use of a surviving root was one of these.
+- A run is one record (`sys::run::Run`: state, terminal output, what
+  started it, from the cache or not; `Runs` keeps a program's last one
+  from `Subsystem` hooks: `run_starting`, now also at boot,
+  `program_exited`, and the new `program_wrote`, which replaces the
+  console tap). Rules expose `last_run()`, and the dashboard shows only
+  that. The action cache stores the exit status and terminal output in
+  its records (`cache::Record`) and a hit restores the run
+  (`Runs::restored`). Before, the dashboard asked the program for its
+  status and kept the terminal output itself, so a cache hit showed the
+  last real run (e.g. a failed run's error). Code: +61 lines (+77
+  `run.rs`, +23 the cache's record, +10 the hook; -35 dashboard, -16
+  console tap); the added part is the status and output the cache
+  didn't store before.
