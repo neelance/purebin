@@ -126,16 +126,8 @@ impl Kernel {
     fn new_program(&mut self, binary: Binary, argv: &'static [&'static str]) -> &'static Program {
         let index = self.programs.len;
         let template = self.new_template(argv.first().map_or("?", |a0| a0.rsplit('/').next().unwrap_or(a0)));
-        let p: &'static Program = if index == 0 {
-            &FIRST_PROGRAM
-        } else {
-            // More programs live in frames from the page allocator, so the
-            // heap stays out of kernels that don't use it.
-            // SAFETY: fresh memory of the right size, never freed; every
-            // field is written before use.
-            unsafe { Program::alloc(template) }
-        };
-        p.template.set(template); // the static first program's may be another
+        // SAFETY: setup runs alone (one CPU).
+        let p = unsafe { Program::alloc(template) };
         template.state().binary = binary;
 
         let pid = if index == 0 { crate::process::PID } else { crate::thread::new_tid() };
@@ -168,16 +160,14 @@ impl Kernel {
     /// A new template named `name`.
     fn new_template(&mut self, name: &'static str) -> &'static Template {
         let index = self.templates.len;
-        let t: &'static Template = if index == 0 {
-            &FIRST_TEMPLATE
-        } else {
-            // SAFETY: as for programs above.
-            unsafe {
-                let t = alloc_frames::<Template>("a template");
-                TemplateState::init(addr_of_mut!((*t).state.value) as *mut TemplateState);
-                addr_of_mut!((*t).state.in_use).write(Cell::new(false));
-                &*t
-            }
+        // From the page allocator, so the heap stays out of kernels that
+        // don't use it. SAFETY: fresh memory of the right size, never
+        // freed; every field is written before use.
+        let t: &'static Template = unsafe {
+            let t = alloc_frames::<Template>("a template");
+            TemplateState::init(addr_of_mut!((*t).state.value) as *mut TemplateState);
+            addr_of_mut!((*t).state.in_use).write(Cell::new(false));
+            &*t
         };
         let mut s = t.state();
         s.name = name;
@@ -202,10 +192,6 @@ pub(crate) struct Guarded<T> {
 }
 
 impl<T> Guarded<T> {
-    const fn new(value: T) -> Self {
-        Guarded { value: UnsafeCell::new(value), in_use: Cell::new(false) }
-    }
-
     #[track_caller]
     fn borrow(&self, what: &str) -> StateRef<'_, T> {
         if self.in_use.replace(true) {
@@ -340,22 +326,6 @@ impl TemplateState {
             addr_of_mut!((*s).index).write(0);
         }
     }
-
-    const fn new() -> Self {
-        TemplateState {
-            binary: Binary::Elf(&[]),
-            name: "?",
-            envp: &[],
-            handlers: [None; nr::MAX + 1],
-            calls: [0; nr::MAX + 1],
-            unsupported: [0; nr::MAX + 1],
-            failed: [0; nr::MAX + 1],
-            failed_errnos: [0; nr::MAX + 1],
-            permissive: false,
-            stack_size: 8 << 20,
-            index: 0,
-        }
-    }
 }
 
 /// How many signals a program may wait for ([`Program::start_after`]).
@@ -430,34 +400,7 @@ impl ProgramState {
             addr_of_mut!((*s).cwd).write(&[]);
         }
     }
-
-    const fn new() -> Self {
-        ProgramState {
-            argv: &[],
-            syscalls: [None; nr::MAX + 1],
-            own: Table::new(),
-            spawned: false,
-            released: false,
-            envp: None,
-            shares_space: false,
-            process: ProcessInfo::EMPTY,
-            index: 0,
-            pid: 0,
-            space: 0,
-            exited: None,
-            aborted: None,
-            held: false,
-            after: [None; MAX_AFTER],
-            modules: crate::process::Modules::new(),
-            cwd: &[],
-        }
-    }
 }
-
-/// The first template and program live in static memory, so a kernel that
-/// doesn't use the heap doesn't link it.
-static FIRST_TEMPLATE: Template = Template { state: Guarded::new(TemplateState::new()) };
-static FIRST_PROGRAM: Program = Program { template: Cell::new(&FIRST_TEMPLATE), state: Guarded::new(ProgramState::new()) };
 
 impl Template {
     /// Its binary for process `p` (an ELF file in memory that stays): the

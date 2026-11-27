@@ -822,3 +822,12 @@ fn setup(k: &mut Kernel) {
   dependency). Code: -36 lines besides `archive.rs` (estimated -60 to
   -90: the `_at` constructors and the lookup cost more than expected)
   (from a code review).
+- The first template and program come from the page allocator like
+  every other (`FIRST_TEMPLATE`/`FIRST_PROGRAM` were statics "so the
+  heap isn't linked", but later ones never came from the heap, and the
+  program list already uses the page allocator in every kernel;
+  `hello-asm` still links no heap). Gone: the statics, the `const fn
+  new()` copies of `TemplateState::init`/`ProgramState::init`,
+  `Guarded::new` and the `index == 0` storage branches (pid 1 for the
+  first program stays). Code: -57 lines (estimated -45 to -60) (from a
+  code review).
