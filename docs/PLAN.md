@@ -972,3 +972,12 @@ fn setup(k: &mut Kernel) {
   closes its table there; the hand-written `close_all` in `sys::spawn`
   went. Code: +16 lines (estimated ~+5: copying the old list out of the
   state and calling it after the setup) (from a code review).
+- Design: `docs/DEMAND.md`, running on demand. Today work is pushed:
+  everything runs at boot and again whenever something it read changed,
+  decided by six polling loops coordinated by start signals and
+  registration order (the source of several bugs this review fixed).
+  The design pulls it: values (leaves, cached actions, maps) are
+  computed only when a goal needs them; changes invalidate through the
+  recorded reads instead of triggering runs; one scheduler evaluates
+  the goals. Four steps; the first (dependencies from mounts, so
+  `start_after` next to a mount goes) is worth doing on its own.

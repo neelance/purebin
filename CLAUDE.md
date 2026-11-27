@@ -10,6 +10,9 @@ binary (static, or dynamically linked with its libraries as files). See
 harness's handler decides; vfork/fork+exec and wait4 implemented in `sys::spawn`).
 `docs/TREES.md` is the planned redesign of files between runs: trees as
 values, one private layer per run, outputs as paths of it.
+`docs/DEMAND.md` is the planned redesign of when things run: values
+computed only when a goal needs them, changes invalidating instead of
+triggering, one scheduler instead of a polling loop per rule.
 To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
 
 ## Layout
