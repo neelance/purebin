@@ -52,7 +52,6 @@ extern crate alloc;
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::format;
-use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
@@ -61,9 +60,8 @@ use purebin::hash::sha256;
 use purebin::kernel::{Kernel, Program, StartSignal, Subsystem, Template};
 use purebin_host::cache::Cache;
 use purebin::{leak, leak_str};
-use purebin_posix::fd::{Fds, OpenFile, S_IFDIR, S_IFLNK, Stat};
-use purebin_posix::fs::{Access, FileSystem, Files, Ram, Reads};
-use purebin::syscall::{Ctx, Errno};
+use purebin_posix::fd::{Fds, S_IFDIR, S_IFLNK};
+use purebin_posix::fs::{Access, FileSystem, Files, Ram, Reads, Swap};
 
 /// The runs a mapping asks for.
 #[derive(Default)]
@@ -139,80 +137,6 @@ fn fingerprint(fs: &'static dyn FileSystem) -> [u8; 32] {
     sha256(&all)
 }
 
-/// A file system shown through another, which can be swapped (a run's
-/// fresh `/out`, the published tree); read-only unless made writable.
-struct View {
-    fs: Cell<&'static dyn FileSystem>,
-    write: bool,
-}
-
-impl View {
-    fn new(fs: &'static dyn FileSystem, write: bool) -> &'static View {
-        Box::leak(Box::new(View { fs: Cell::new(fs), write }))
-    }
-
-    /// The view, for writing calls: `EROFS` if it's read-only.
-    fn w(&self) -> Result<&'static dyn FileSystem, Errno> {
-        if self.write { Ok(self.fs.get()) } else { Err(Errno::EROFS) }
-    }
-}
-
-impl FileSystem for View {
-    fn lookup(&self, path: &[u8]) -> Result<usize, Errno> {
-        self.fs.get().lookup(path)
-    }
-    fn stat(&self, node: usize) -> Stat {
-        self.fs.get().stat(node)
-    }
-    fn open(&'static self, node: usize, access: Access) -> Result<Rc<dyn OpenFile>, Errno> {
-        if access.write && !self.write {
-            return Err(Errno::EROFS);
-        }
-        self.fs.get().open(node, access)
-    }
-    fn contents(&self, node: usize) -> Option<&'static [u8]> {
-        self.fs.get().contents(node)
-    }
-    fn create(&self, path: &[u8]) -> Result<usize, Errno> {
-        self.w()?.create(path)
-    }
-    fn mkdir(&self, path: &[u8]) -> Result<usize, Errno> {
-        self.w()?.mkdir(path)
-    }
-    fn unlink(&self, path: &[u8]) -> Result<(), Errno> {
-        self.w()?.unlink(path)
-    }
-    fn rmdir(&self, path: &[u8]) -> Result<(), Errno> {
-        self.w()?.rmdir(path)
-    }
-    fn rename(&self, ctx: &mut Ctx, from: &[u8], to: &[u8]) -> Result<(), Errno> {
-        self.w()?.rename(ctx, from, to)
-    }
-    fn truncate(&self, node: usize, len: usize) -> Result<(), Errno> {
-        self.w()?.truncate(node, len)
-    }
-    fn take_limit(&self) -> Option<&'static str> {
-        self.fs.get().take_limit()
-    }
-    fn read_only(&self) -> bool {
-        !self.write || self.fs.get().read_only()
-    }
-    /// The input (a run's root): its reads are the run's cache key.
-    fn tracked(&self) -> bool {
-        !self.write
-    }
-    fn readlink(&self, node: usize) -> Option<&'static [u8]> {
-        self.fs.get().readlink(node)
-    }
-    fn symlink(&self, path: &[u8], target: &'static [u8]) -> Result<usize, Errno> {
-        self.w()?.symlink(path, target)
-    }
-    fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {
-        self.fs.get().children(node)
-    }
-}
-
-
 /// The tool: its template, how many runs at once, and the harness's
 /// setup for each run's process.
 struct Tool {
@@ -264,7 +188,7 @@ pub struct Map {
     cache: &'static Cache,
     name: &'static str,
     /// The input, read-only: what the mapping and the runs see.
-    input: &'static View,
+    input: &'static Swap<dyn FileSystem>,
     /// For checking a run's recorded reads against the input.
     check: &'static Reads,
     mapping: Box<dyn Fn(&dyn FileSystem, &mut Runs)>,
@@ -276,7 +200,7 @@ pub struct Map {
     seen: Cell<Option<[u8; 32]>>,
     /// Something changed since the last publish (or failure report).
     dirty: Cell<bool>,
-    merged: &'static View,
+    merged: &'static Swap<dyn FileSystem>,
     ran: Cell<u32>,
     hits: Cell<u32>,
     publishes: Cell<u32>,
@@ -287,7 +211,7 @@ impl Map {
     /// over `input`, whose runs `mapping` says. Give it its tool with
     /// [`tool`](Self::tool). Lives for the rest of the run.
     pub fn new(cache: &'static Cache, name: &'static str, input: &'static dyn FileSystem, mapping: impl Fn(&dyn FileSystem, &mut Runs) + 'static) -> &'static Map {
-        let input = View::new(input, false);
+        let input = Swap::input(input);
         let map: &'static Map = Box::leak(Box::new(Map {
             cache,
             name,
@@ -300,7 +224,7 @@ impl Map {
             next_id: Cell::new(0),
             seen: Cell::new(None),
             dirty: Cell::new(false),
-            merged: View::new(Ram::new(), false),
+            merged: Swap::input(Ram::new()),
             ran: Cell::new(0),
             hits: Cell::new(0),
             publishes: Cell::new(0),
@@ -433,7 +357,7 @@ impl Map {
             let program = tool.template.spawn(r.argv, |p| {
                 let fds = Fds::new();
                 let files = Files::new(fds, self.input);
-                files.mount("/out", View::new(out, true));
+                files.mount("/out", Swap::<dyn FileSystem>::writable(out));
                 reads = Some(files.inputs()[0]); // the input, its root
                 (tool.setup)(p, fds, files);
             });
@@ -511,7 +435,7 @@ impl Map {
             purebin::klog!("map {}: not published: conflict at {conflict}", self.name);
             return;
         }
-        self.merged.fs.set(merged);
+        self.merged.set(merged);
         self.publishes.set(self.publishes.get() + 1);
         purebin::klog!("map {}: published ({} runs)", self.name, runs.len());
         drop(runs);

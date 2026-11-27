@@ -58,6 +58,7 @@ mod ram;
 pub mod read_only;
 mod reads;
 mod source;
+mod swap;
 
 pub use ram::{File, Ram, RamFile, Table};
 pub use read_only::ReadOnly;
@@ -65,6 +66,7 @@ pub use dev::Dev;
 pub use generated::Generated;
 pub use reads::Reads;
 pub use source::Source;
+pub use swap::Swap;
 pub use output::{Output, Publish};
 
 use alloc::boxed::Box;

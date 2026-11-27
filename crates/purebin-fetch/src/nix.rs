@@ -54,9 +54,9 @@ use core::cell::{Cell, RefCell};
 use purebin::hash::sha256;
 use purebin::kernel::{Program, StartSignal, Subsystem, Template};
 use purebin_host::cache::hex;
-use crate::download::{Downloads, Fetch, Hash, Later};
+use crate::download::{Downloads, Fetch, Hash};
 use purebin::leak_str;
-use purebin_posix::fs::{FileSystem, Ram};
+use purebin_posix::fs::{FileSystem, Ram, Swap};
 
 /// A store path a kernel needs in its cache before it boots (the
 /// fetcher's own closure, which it can't fetch): a record in
@@ -136,7 +136,7 @@ enum Target {
 /// Store paths from the binary cache (see the [module docs](self)).
 pub struct Nix {
     downloads: &'static Downloads,
-    store: &'static Later,
+    store: &'static Swap<Ram>,
     paths: RefCell<Vec<Rc<StorePath>>>,
     closures: RefCell<Vec<&'static Closure>>,
 }
@@ -151,7 +151,7 @@ impl Nix {
 
     /// A new store for `downloads` (see [`Downloads::nix`]).
     pub(crate) fn create(downloads: &'static Downloads) -> &'static Nix {
-        let later = Later::new();
+        let later = Swap::pinned(Ram::new());
         let nix: &'static Nix = Box::leak(Box::new(Nix { downloads, store: later, paths: RefCell::default(), closures: RefCell::default() }));
         purebin::kernel::register_subsystem(nix);
         nix
@@ -287,7 +287,7 @@ impl Nix {
     /// Unpacks store path `p`'s NAR (checked) into the store.
     fn unpack_nar(&self, p: &StorePath, nar: Vec<u8>) -> bool {
         let size = nar.len();
-        if let Err(why) = unpack(nar, &format!("/{}", p.base), self.store.ram()) {
+        if let Err(why) = unpack(nar, &format!("/{}", p.base), self.store.get()) {
             return self.fail(p, &format!("its NAR is malformed: {why}"));
         }
         purebin::klog!("nix: {} ({} KB)", p.base, size >> 10);
@@ -368,7 +368,7 @@ impl Closure {
 
     /// Gives the programs their binaries.
     fn deliver(&self) {
-        let store = self.nix.store.ram();
+        let store = self.nix.store.get();
         for (path, target) in self.binaries.borrow().iter() {
             let at = format!("{}/{path}", self.top);
             let data = store.lookup(at.as_bytes()).ok().and_then(|n| store.contents(n));
@@ -421,7 +421,7 @@ impl Subsystem for Nix {
 /// A directory in the store as a file system ([`Closure::tree`]): paths
 /// are looked up under its prefix; nodes are the store's own.
 struct StoreDir {
-    store: &'static Later,
+    store: &'static Swap<Ram>,
     prefix: Vec<u8>,
 }
 

@@ -58,10 +58,9 @@ use core::cell::{Cell, RefCell};
 use purebin::hash::sha256;
 use purebin::kernel::{Kernel, Program, StartSignal, Subsystem};
 use purebin_host::cache::{Cache, hex};
-use purebin_fetch::download::Later;
 use purebin::{leak, leak_str};
 use purebin_posix::fd::{Fds, O_WRONLY, Open, S_IFDIR, S_IFLNK};
-use purebin_posix::fs::{Access, FileSystem, Files, Ram};
+use purebin_posix::fs::{Access, FileSystem, Files, Ram, Swap};
 use purebin_net::{HostOutbound, Net, Sockets};
 use purebin_fetch::nix::{Closure, Nix};
 use purebin_posix::random::HostEntropy;
@@ -94,7 +93,7 @@ pub struct Checkout {
     /// Its number: the clone's directory (`/repo<n>`).
     n: usize,
     commit: RefCell<Option<String>>,
-    tree: &'static Later,
+    tree: &'static Swap<Ram>,
     phase: Cell<Phase>,
 }
 
@@ -130,7 +129,7 @@ impl Checkout {
     }
 
     fn finish(&self, tree: &'static Ram) {
-        self.tree.fill(tree);
+        self.tree.set(tree);
         self.phase.set(Phase::Done);
     }
 }
@@ -352,7 +351,7 @@ impl Git {
             rev,
             n,
             commit: RefCell::new(None),
-            tree: Later::new(),
+            tree: Swap::pinned(Ram::new()),
             phase: Cell::new(Phase::Queued),
         }));
         self.checkouts.borrow_mut().push(c);

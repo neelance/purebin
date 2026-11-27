@@ -761,3 +761,12 @@ fn setup(k: &mut Kernel) {
   `if is_waiting { start } else { restart }` copies went. Programs those
   signals started at once now start at the next idle moment, as
   `Output`'s always did. Code: -88 lines (from a code review).
+- One swap-in file system. `sys::fs::Swap<T>` (`fs/swap.rs`): a tree
+  shown through another that code swaps (`get`/`set`), made
+  `writable`, `input` (read-only, tracked) or `pinned` (read-only,
+  untracked). It replaces three copies of the forwarding: `Output`'s
+  `Writer` (the producer's view is now the `Swap` holding the run's
+  tree), `purebin-map`'s `View` and the downloads' `Later` (archives,
+  the Nix store, git checkouts). `Source`, `PerRun` and the `Output`
+  reader stay on `read_only_through!` (their hooks differ); `StoreDir`
+  is a subdirectory, not a swap. Code: -75 lines (from a code review).

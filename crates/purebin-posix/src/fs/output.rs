@@ -35,12 +35,12 @@
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
-use core::cell::{Cell, OnceCell};
+use core::cell::Cell;
 
-use super::{Access, FileSystem, Ram};
+use super::{Access, FileSystem, Ram, Swap};
 use purebin::kernel::{Program, StartSignal};
 use crate::fd::{OpenFile, Stat};
-use purebin::syscall::{Ctx, Errno};
+use purebin::syscall::Errno;
 
 /// When an [`Output`]'s producer has finished a tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,19 +55,15 @@ pub enum Publish {
 /// the consumers' view: the last published tree, read-only.
 pub struct Output {
     publish: Publish,
-    /// The tree the producer writes in its current run.
-    writing: Cell<&'static Ram>,
+    /// The tree the producer writes in its current run (its view).
+    writing: &'static Swap<Ram>,
     /// Each run's tree starts as a copy of this output's published tree
     /// (else empty).
     start: Cell<Option<&'static Output>>,
     /// The tree consumers see.
     published: Cell<&'static Ram>,
     publishes: Cell<u32>,
-    writer: OnceCell<&'static Writer>,
 }
-
-/// The producer's view of an [`Output`]: its current run's tree, writable.
-struct Writer(&'static Output);
 
 impl Output {
     /// A tree a program writes at a path of its namespace
@@ -76,11 +72,10 @@ impl Output {
     pub fn new(publish: Publish) -> &'static Output {
         Box::leak(Box::new(Output {
             publish,
-            writing: Cell::new(Ram::new()),
+            writing: Swap::writable(Ram::new()),
             start: Cell::new(None),
             published: Cell::new(Ram::new()),
             publishes: Cell::new(0),
-            writer: OnceCell::new(),
         }))
     }
 
@@ -97,8 +92,8 @@ impl Output {
     }
 
     /// The producer's view ([`Files::output`](super::Files::output) mounts it).
-    pub(super) fn writer(&'static self) -> &'static dyn FileSystem {
-        *self.writer.get_or_init(|| Box::leak(Box::new(Writer(self))))
+    pub(super) fn writer(&self) -> &'static dyn FileSystem {
+        self.writing
     }
 
     /// The tree the last run wrote (published or not: the action cache
@@ -166,54 +161,3 @@ read_only_through!(Output, self => self.published.get(), {
         Some(self.published.get())
     }
 });
-
-impl Writer {
-    fn fs(&self) -> &'static Ram {
-        self.0.writing.get()
-    }
-}
-
-impl FileSystem for Writer {
-    fn lookup(&self, path: &[u8]) -> Result<usize, Errno> {
-        self.fs().lookup(path)
-    }
-    fn stat(&self, node: usize) -> Stat {
-        self.fs().stat(node)
-    }
-    fn open(&'static self, node: usize, access: Access) -> Result<Rc<dyn OpenFile>, Errno> {
-        self.fs().open(node, access)
-    }
-    fn contents(&self, node: usize) -> Option<&'static [u8]> {
-        self.fs().contents(node)
-    }
-    fn create(&self, path: &[u8]) -> Result<usize, Errno> {
-        self.fs().create(path)
-    }
-    fn mkdir(&self, path: &[u8]) -> Result<usize, Errno> {
-        self.fs().mkdir(path)
-    }
-    fn unlink(&self, path: &[u8]) -> Result<(), Errno> {
-        self.fs().unlink(path)
-    }
-    fn rmdir(&self, path: &[u8]) -> Result<(), Errno> {
-        self.fs().rmdir(path)
-    }
-    fn rename(&self, ctx: &mut Ctx, from: &[u8], to: &[u8]) -> Result<(), Errno> {
-        self.fs().rename(ctx, from, to)
-    }
-    fn truncate(&self, node: usize, len: usize) -> Result<(), Errno> {
-        self.fs().truncate(node, len)
-    }
-    fn take_limit(&self) -> Option<&'static str> {
-        self.fs().take_limit()
-    }
-    fn readlink(&self, node: usize) -> Option<&'static [u8]> {
-        self.fs().readlink(node)
-    }
-    fn symlink(&self, path: &[u8], target: &'static [u8]) -> Result<usize, Errno> {
-        FileSystem::symlink(self.fs(), path, target)
-    }
-    fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {
-        self.fs().children(node)
-    }
-}

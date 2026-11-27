@@ -57,11 +57,9 @@ use purebin::hash::{sha256, sha512};
 use purebin::{leak, leak_str};
 use purebin::kernel::{Kernel, Program, StartSignal, Subsystem};
 use purebin_host::cache::{Cache, hex};
-use purebin_posix::fd::{OpenFile, Stat};
-use purebin_posix::fs::{Access, FileSystem, Ram};
+use purebin_posix::fs::{FileSystem, Ram};
 use purebin_net::{HostOutbound, Net, Sockets};
 use purebin_posix::random::HostEntropy;
-use purebin::syscall::{Ctx, Errno};
 
 /// What a downloaded file must hash to.
 #[derive(Clone, Copy)]
@@ -531,59 +529,6 @@ fn quote(s: &str) -> String {
     out
 }
 
-
-/// A file system filled later: a `Ram` swapped in once unpacked; read-only.
-pub struct Later {
-    ram: Cell<&'static Ram>,
-}
-
-impl Later {
-    /// Empty until [`fill`](Self::fill)ed. Lives for the rest of the run.
-    #[doc(hidden)]
-    pub fn new() -> &'static Later {
-        Box::leak(Box::new(Later { ram: Cell::new(Ram::new()) }))
-    }
-
-    #[doc(hidden)]
-    pub fn fill(&self, ram: &'static Ram) {
-        self.ram.set(ram);
-    }
-
-    /// The tree it shows now (to fill it in place).
-    pub(crate) fn ram(&self) -> &'static Ram {
-        self.ram.get()
-    }
-}
-
-impl FileSystem for Later {
-    fn lookup(&self, path: &[u8]) -> Result<usize, Errno> {
-        self.ram.get().lookup(path)
-    }
-    fn stat(&self, node: usize) -> Stat {
-        self.ram.get().stat(node)
-    }
-    fn open(&'static self, node: usize, access: Access) -> Result<Rc<dyn OpenFile>, Errno> {
-        if access.write {
-            return Err(Errno::EROFS);
-        }
-        self.ram.get().open(node, access)
-    }
-    fn contents(&self, node: usize) -> Option<&'static [u8]> {
-        self.ram.get().contents(node)
-    }
-    fn read_only(&self) -> bool {
-        true
-    }
-    fn readlink(&self, node: usize) -> Option<&'static [u8]> {
-        self.ram.get().readlink(node)
-    }
-    fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {
-        self.ram.get().children(node)
-    }
-    fn rename(&self, _ctx: &mut Ctx, _from: &[u8], _to: &[u8]) -> Result<(), Errno> {
-        Err(Errno::EROFS)
-    }
-}
 
 /// OpenSSL's `OPENSSL_armcap` bits (`arm_arch.h`) for the features in
 /// `hwcap` (`AT_HWCAP`): NEON, AES, SHA-1, SHA-256, PMULL, SHA-512, SM3,

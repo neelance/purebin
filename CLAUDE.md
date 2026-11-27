@@ -41,6 +41,8 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
     of the inputs (tracked by kind: `FileSystem::tracked`; `files.inputs()`);
     `fs/output.rs`: trees published as snapshots, or each run
     starting from one (`start_from`);
+    `fs/swap.rs`: `Swap`, a tree shown through another that code swaps:
+    an output's run, a download once unpacked, a map's published tree;
     `fs/dev.rs`: `/dev/null` and `/dev/zero`; `fs/generated.rs`: files
     made by the kernel at each open, like `/proc`), `poll` eventfd/epoll,
     `spawn` (`Processes`: posix_spawn/vfork children, fork (memory copied

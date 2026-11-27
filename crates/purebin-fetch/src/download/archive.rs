@@ -31,12 +31,12 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use super::{Downloads, Fetch, Hash, Later};
+use super::{Downloads, Fetch, Hash};
 use purebin::{leak, leak_str};
 use purebin::hash::sha256;
 use purebin::kernel::{Program, StartSignal, Subsystem, Template};
 use purebin_host::cache::hex;
-use purebin_posix::fs::{FileSystem, Ram};
+use purebin_posix::fs::{FileSystem, Ram, Swap};
 use purebin::syscall::Errno;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -57,7 +57,7 @@ pub struct Archive {
     sha256: [u8; 32],
     fetch: RefCell<Option<Rc<Fetch>>>,
     binaries: RefCell<Vec<(&'static str, Target)>>,
-    trees: RefCell<Vec<(&'static str, &'static Later)>>,
+    trees: RefCell<Vec<(&'static str, &'static Swap<Ram>)>>,
     phase: Cell<Phase>,
 }
 
@@ -100,7 +100,7 @@ impl Archive {
     /// The directory `prefix` in the archive as a read-only file system
     /// (empty until the archive is unpacked).
     pub fn tree(&self, prefix: &'static str) -> &'static dyn FileSystem {
-        let later = Later::new();
+        let later = Swap::pinned(Ram::new());
         self.trees.borrow_mut().push((prefix, later));
         later
     }
@@ -207,7 +207,7 @@ impl Archive {
                     }
                 }
             }
-            later.fill(ram);
+            later.set(ram);
         }
     }
 }
