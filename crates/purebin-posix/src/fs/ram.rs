@@ -555,9 +555,18 @@ impl Ram {
         })
     }
 
+    /// A mount point at `path`: a directory here and, for a layer, in its
+    /// base (which each run's copy starts from).
+    pub(super) fn mount_point(&self, path: &[u8]) {
+        if let Some(base) = self.base {
+            base.mount_point(path);
+        }
+        let _ = self.table.borrow_mut().mkdir(path);
+    }
+
     /// A layer's new run: its entries go (files still open stay usable
     /// until closed), and the base's are copied in.
-    fn refill(&self) {
+    pub(super) fn refill(&self) {
         let Some(base) = self.base else { return };
         let mut t = self.table.borrow_mut();
         for idx in 1..t.files.len() {
@@ -687,19 +696,8 @@ impl FileSystem for Ram {
     fn mkdir(&self, path: &[u8]) -> Result<usize, Errno> {
         self.table.borrow_mut().mkdir(path)
     }
-    fn as_root(&'static self) -> Option<&'static dyn FileSystem> {
-        if self.base.is_some() { None } else { Some(self.view()) }
-    }
-    /// A layer starts the run as a fresh copy of its base.
-    fn new_run(&self) {
-        self.refill();
-    }
-    /// In the base (a layer copies it at each run) and here.
-    fn mount_point(&self, path: &[u8]) {
-        if let Some(base) = self.base {
-            base.mount_point(path);
-        }
-        let _ = self.table.borrow_mut().mkdir(path);
+    fn as_root(&'static self) -> Option<&'static Ram> {
+        Some(if self.base.is_some() { self } else { self.view() })
     }
     fn unlink(&self, path: &[u8]) -> Result<(), Errno> {
         self.table.borrow_mut().unlink(path)

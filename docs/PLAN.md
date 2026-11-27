@@ -770,3 +770,11 @@ fn setup(k: &mut Kernel) {
   the Nix store, git checkouts). `Source`, `PerRun` and the `Output`
   reader stay on `read_only_through!` (their hooks differ); `StoreDir`
   is a subdirectory, not a swap. Code: -75 lines (from a code review).
+- `FileSystem` loses three hooks that `Files` sent to what it made
+  itself: `new_run` (it now refills the root's layer and resets its
+  per-run views directly), `mount_point` (it makes the directory in the
+  layer's base itself) and `latest` (`Reads` is given what a per-run
+  view shows). `as_root` returns the layer as a `Ram`. The source's own
+  answers (`tracked`, `made_at_open`, `snapshot`) stay on the trait, by
+  design (TREES step 4). Code: +8 lines (estimated -15 to -25: the
+  typed references `Files` now holds cost about what the hooks did).

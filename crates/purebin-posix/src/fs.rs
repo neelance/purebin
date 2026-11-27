@@ -117,19 +117,10 @@ pub trait FileSystem {
     fn create(&self, _path: &[u8]) -> Result<usize, Errno> {
         Err(Errno::EROFS)
     }
-    /// Makes the directory `path`, where [`Files::mount`] mounts another
-    /// file system: part of the setup (in a root's base, not a run's layer).
-    fn mount_point(&self, path: &[u8]) {
-        let _ = self.mkdir(path);
-    }
-    /// The program it's mounted in starts a run
-    /// ([`Subsystem::run_starting`](purebin::kernel::Subsystem::run_starting)):
-    /// a root's layer ([`Ram::view`]) starts again as a copy of its base,
-    /// a per-run view forgets its snapshot. Others stay as they are.
-    fn new_run(&self) {}
     /// What a program sees of it as its root ([`Files::new`]), if not
-    /// itself: for a [`Ram`], its [`view`](Ram::view) (a layer per run on top).
-    fn as_root(&'static self) -> Option<&'static dyn FileSystem> {
+    /// itself: for a [`Ram`], its [`view`](Ram::view), a layer that starts
+    /// each run as a copy of the base.
+    fn as_root(&'static self) -> Option<&'static Ram> {
         None
     }
     /// What can be in it changes while the kernel runs (a [`Source`], an
@@ -149,11 +140,6 @@ pub trait FileSystem {
     /// [`Output`]): how it is now, as a file system that won't change.
     /// Mounted with [`Files::mount`], a program sees one snapshot per run.
     fn snapshot(&self) -> Option<&'static dyn FileSystem> {
-        None
-    }
-    /// For a run's view of something that changes: that thing, as it is
-    /// now (read tracking compares with it).
-    fn latest(&self) -> Option<&'static dyn FileSystem> {
         None
     }
     /// Creates a directory (`EEXIST` if anything is there).
@@ -330,6 +316,10 @@ pub struct Files {
     tracked: RefCell<Vec<&'static Reads>>,
     /// What its program's runs write ([`output`](Files::output)).
     outputs: RefCell<Vec<&'static Output>>,
+    /// The root's layer, if the root is a [`Ram`] ([`Ram::view`]).
+    layer: Option<&'static Ram>,
+    /// The per-run views it mounted ([`mount`](Files::mount)).
+    per_run: RefCell<Vec<&'static source::PerRun>>,
     /// The current directory (`chdir`), without the leading `/`; empty:
     /// the root. Relative paths start there.
     cwd: RefCell<Vec<u8>>,
@@ -358,7 +348,8 @@ impl Files {
     /// of it at each run ([`Ram::view`]), shared with the processes it
     /// starts.
     pub fn new(fds: &'static Fds, root: &'static dyn FileSystem) -> &'static Files {
-        let root = root.as_root().unwrap_or(root);
+        let layer = root.as_root();
+        let root: &'static dyn FileSystem = layer.map_or(root, |l| l);
         let start_cwd = purebin::kernel::setting_up().map_or(&[][..], |p| p.cwd());
         let mounts = RefCell::new(alloc::vec![Mount { at: Path::parse(b"").unwrap(), fs: root }]);
         let files = Box::leak(Box::new(Files {
@@ -369,12 +360,14 @@ impl Files {
             missing: RefCell::default(),
             tracked: RefCell::default(),
             outputs: RefCell::default(),
+            layer,
+            per_run: RefCell::default(),
             cwd: RefCell::new(start_cwd.to_vec()),
             start_cwd,
         }));
         purebin::kernel::register_subsystem(files);
         if root.tracked() {
-            files.tracked.borrow_mut().push(Reads::new(root, b""));
+            files.tracked.borrow_mut().push(Reads::new(root, root, b""));
         }
         files
     }
@@ -384,8 +377,12 @@ impl Files {
     /// that changes ([`snapshot`](FileSystem::snapshot): a [`Source`], an
     /// [`Output`]) is seen as one snapshot per run, read-only.
     pub fn mount(&self, at: &str, fs: &'static dyn FileSystem) -> &Self {
-        let fs: &'static dyn FileSystem = if fs.snapshot().is_some() { source::PerRun::new(fs) } else { fs };
-        self.mount_live(at, fs)
+        if fs.snapshot().is_none() {
+            return self.mount_live(at, fs);
+        }
+        let view = source::PerRun::new(fs);
+        self.per_run.borrow_mut().push(view);
+        self.add_mount(at, view, fs)
     }
 
     /// Puts output `out` at `at`: each run of this program writes a tree
@@ -401,14 +398,23 @@ impl Files {
     /// whose job is to show the current state (the file tree program),
     /// not to compute from its inputs.
     pub fn mount_live(&self, at: &str, fs: &'static dyn FileSystem) -> &Self {
+        self.add_mount(at, fs, fs)
+    }
+
+    /// Mounts `fs` (a per-run view of `latest`, or `latest` itself) at
+    /// `at`, making the directory in the file system above.
+    fn add_mount(&self, at: &str, fs: &'static dyn FileSystem, latest: &'static dyn FileSystem) -> &Self {
         assert!(at.starts_with('/'), "mount point must be absolute: {at}");
         let at = Path::parse(at.as_bytes()).expect("mount point too long");
-        if let Ok((fs, rel)) = self.mount_of(at.as_bytes()) {
-            fs.mount_point(rel.as_bytes());
+        if let Ok((above, rel)) = self.mount_of(at.as_bytes()) {
+            match self.layer {
+                Some(l) if core::ptr::addr_eq(above as *const dyn FileSystem, l as *const Ram) => l.mount_point(rel.as_bytes()),
+                _ => drop(above.mkdir(rel.as_bytes())),
+            }
         }
         self.mounts.borrow_mut().push(Mount { at, fs });
         if fs.tracked() {
-            self.tracked.borrow_mut().push(Reads::new(fs, at.as_bytes()));
+            self.tracked.borrow_mut().push(Reads::new(fs, latest, at.as_bytes()));
         }
         self
     }
@@ -656,9 +662,11 @@ impl purebin::kernel::Subsystem for Files {
     fn run_starting(&self, program: &'static purebin::Program) {
         // Unowned: its program hasn't used it yet (its first run).
         if self.fds.owned_by(program) || self.fds.unowned() {
-            let mounts: Vec<&'static dyn FileSystem> = self.mounts.borrow().iter().map(|m| m.fs).collect();
-            for fs in mounts {
-                fs.new_run();
+            if let Some(layer) = self.layer {
+                layer.refill();
+            }
+            for view in self.per_run.borrow().iter() {
+                view.new_run();
             }
             for r in self.tracked.borrow().iter() {
                 r.clear(); // a new run records afresh

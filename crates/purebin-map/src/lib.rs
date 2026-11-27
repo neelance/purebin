@@ -216,7 +216,7 @@ impl Map {
             cache,
             name,
             input,
-            check: Reads::new(input, b""),
+            check: Reads::new(input, input, b""),
             mapping: Box::new(mapping),
             tool: RefCell::new(None),
             workers: RefCell::default(),

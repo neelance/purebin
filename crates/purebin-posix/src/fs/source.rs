@@ -100,6 +100,12 @@ impl PerRun {
         Box::leak(Box::new(PerRun { source, current: Cell::new(None) }))
     }
 
+    /// The program starts another run: the next snapshot is taken at its
+    /// first look.
+    pub(super) fn new_run(&self) {
+        self.current.set(None);
+    }
+
     /// This run's snapshot (taken now if it has none yet).
     fn tree(&self) -> &'static dyn FileSystem {
         if let Some(t) = self.current.get() {
@@ -114,11 +120,5 @@ impl PerRun {
 read_only_through!(PerRun, self => self.tree(), {
     fn tracked(&self) -> bool {
         self.source.tracked()
-    }
-    fn latest(&self) -> Option<&'static dyn FileSystem> {
-        Some(self.source)
-    }
-    fn new_run(&self) {
-        self.current.set(None);
     }
 });

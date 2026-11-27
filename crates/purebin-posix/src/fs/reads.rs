@@ -58,6 +58,8 @@ struct Seen {
 /// [module docs](self)).
 pub struct Reads {
     fs: &'static dyn FileSystem,
+    /// Where changes are looked for: what `fs` is a per-run view of, or `fs`.
+    latest: &'static dyn FileSystem,
     /// Where the file system is mounted (normalized), for reports.
     at: Vec<u8>,
     seen: RefCell<BTreeMap<Vec<u8>, Seen>>,
@@ -67,8 +69,8 @@ pub struct Reads {
 
 impl Reads {
     #[doc(hidden)]
-    pub fn new(fs: &'static dyn FileSystem, at: &[u8]) -> &'static Reads {
-        Box::leak(Box::new(Reads { fs, at: at.to_vec(), seen: RefCell::default(), inconsistent: RefCell::default() }))
+    pub fn new(fs: &'static dyn FileSystem, latest: &'static dyn FileSystem, at: &[u8]) -> &'static Reads {
+        Box::leak(Box::new(Reads { fs, latest, at: at.to_vec(), seen: RefCell::default(), inconsistent: RefCell::default() }))
     }
 
     /// `path` (within the file system) as the program sees it: absolute,
@@ -238,7 +240,7 @@ impl Reads {
     /// `path` as the file system has it now, in the ways `was` observed it
     /// (for a per-run view: as its source has it now).
     fn observe(&self, path: &[u8], was: &Seen) -> Seen {
-        let fs = self.fs.latest().unwrap_or(self.fs);
+        let fs = self.latest;
         let node = fs.lookup(path);
         let mut now = Seen::default();
         if was.kind.is_some() {
