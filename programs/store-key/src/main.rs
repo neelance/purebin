@@ -25,7 +25,7 @@ purebin::entry!(setup);
 fn version(k: &mut Kernel, cache: &'static Cache, nix: &'static Nix, name: &'static str, npm: &str) -> (&'static Cached, &'static Output) {
     let closure = nix.closure(npm);
     let p = k.program(purebin::include_aligned!("../bin/lua"), &["lua", "/script.lua"]);
-    p.named(name).start_after(closure);
+    p.named(name);
     let root = Ram::new();
     root.file("/script.lua", include_bytes!("../files/version.lua"));
     let fds = sys::fd::Fds::new(p);

@@ -981,3 +981,15 @@ fn setup(k: &mut Kernel) {
   recorded reads instead of triggering runs; one scheduler evaluates
   the goals. Four steps; the first (dependencies from mounts, so
   `start_after` next to a mount goes) is worth doing on its own.
+- `docs/DEMAND.md` step 1, dependencies from mounts: a value produced at
+  run time says what makes it ready (`FileSystem::ready_signal`: an
+  `Output` itself, a map's reader and a checkout's tree through
+  `Swap::ready_when`, a store path's tree its closure), and
+  `Files::mount` at setup holds the program on it. The `start_after`
+  next to a mount went from `cache-hits`, `checkout-key`, `devserver`,
+  `map-snapshot` and `store-key` (four failed without it before;
+  `store-key` passed by luck of order). `start_after` stays for what
+  isn't one mounted value: the whole Nix store (`nix-hello`,
+  `git-clone`, `Node::program`). Only at setup: a process made at run
+  time (a map's run, a spawned child) starts when it's made. Code: +38
+  lines (from the design).

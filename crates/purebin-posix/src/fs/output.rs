@@ -18,9 +18,9 @@
 //! (per its [`Publish`] rule), that tree becomes the published one: the
 //! output, mounted by a consumer, shows it from then on, read-only, and
 //! consumers never see a half-written tree. Before the first publish it
-//! is an empty directory; a consumer that needs the tree can wait
-//! for it: `server.start_after(deps)` starts the server the first time
-//! `deps` publishes (at the next idle moment).
+//! is an empty directory, but a program that mounts it at setup
+//! ([`Files::mount`](super::Files::mount)) waits for it: the server starts
+//! the first time `deps` publishes (at the next idle moment).
 //!
 //! A consumer that mounts the output sees the tree published when its run
 //! started, for the whole run (a per-run view: [`Files::mount`](super::Files::mount)).
@@ -156,6 +156,10 @@ impl StartSignal for Output {
 // The consumers' view: changes with each publish, so a consumer sees the
 // tree published when its run started (`Files::mount`), an input.
 read_only_through!(Output, self => self.published.get(), {
+    /// A consumer starts once it was published.
+    fn ready_signal(&'static self) -> Option<&'static dyn purebin::kernel::StartSignal> {
+        Some(self)
+    }
     fn snapshot(&self) -> Option<&'static dyn FileSystem> {
         Some(self.published.get())
     }

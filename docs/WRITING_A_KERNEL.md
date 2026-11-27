@@ -374,7 +374,8 @@ procs.on_exec(parent.template(), move |e| match e.path() {
   start (a download: a Nix store path):
   `procs.template_at(k, name, git.file("libexec/git-core/git-remote-http"), ...)`,
   `procs.program_at(k, git.file("bin/git"), argv, ...)`, with
-  `p.start_after(git)`. An `execve` into a template whose binary isn't
+  `p.start_after(git)` (the store is mounted whole: no single value to
+  wait for). An `execve` into a template whose binary isn't
   there fails with `ENOENT`.
 - `e.interpreter(contents)` reads a file's `#!` line (through the
   harness's file systems) so the handler can run scripts with their
@@ -393,9 +394,8 @@ let deps = sys::fs::Output::new(sys::fs::Publish::Exit);
 npm_files.mount("/app", app);
 npm_files.output("/app/node_modules", deps);             // each npm run writes a fresh tree
 sys::rerun::when_changed(npm, npm_files);                // what npm read of its inputs
-server.start_after(deps);                                // starts at the first publish
 server_files.mount("/app", app);
-server_files.mount("/app/node_modules", deps);           // the last published tree
+server_files.mount("/app/node_modules", deps);           // the last published tree; starts at the first publish
 sys::rerun::when_changed(server, server_files);          // of /app and node_modules
 ```
 
@@ -444,10 +444,12 @@ sys::rerun::when_changed(server, server_files);          // of /app and node_mod
   leaves nothing half-changed. `input` may be `out` itself: each run
   continues from the last good one (`programs/git-clone`: one git
   command after another on `/repo`).
-- `p.start_after(deps)`: the program doesn't start at boot but when the
-  output is first published (without it, a server would start against
-  an empty tree, fail, and be restarted once npm publishes). Anything
-  implementing `purebin::StartSignal` (`ready()`) can be waited for: the
+- Mounting a value produced at run time (an output, a map's reader, a
+  checkout's or a store path's tree) is depending on it: the program
+  doesn't start at boot but when it's first there (else a server would
+  start against an empty tree). For anything else, `p.start_after(s)`:
+  anything implementing `purebin::StartSignal` (`ready()`) can be
+  waited for: the
   kernel starts a waiting program, when it's idle, once all its signals
   are ready (any program can wait, the first too: the kernel then idles
   at boot until one starts). `p.start_later()`: code starts it
@@ -485,7 +487,8 @@ sys::rerun::when_changed(server, server_files);          // of /app and node_mod
 - A git repository's tree: with a `Nix` (above), `let git =
   purebin_git::Git::new(k, nix, net, purebin_posix::host_entropy!())`,
   `git.allow(purebin_net::outbound!("github.com", 443))`, then `let src =
-  git.checkout(url, rev)`; mount `src.tree()`, `p.start_after(src)`.
+  git.checkout(url, rev)`; mount `src.tree()` (the program starts once
+  it's here).
   git comes from the Nix store when a checkout needs it. A commit id is
   used as is (cached: no network, no git); a branch or tag is resolved
   on the remote every boot. To give the
@@ -514,8 +517,9 @@ sys::rerun::when_changed(server, server_files);          // of /app and node_mod
   mount inputs itself, `programs/map-mounts`); it is cached on its own (its reads are
   tracked), so a change of one input file reruns only the runs that read
   it. `step.reader()` is the input with every output merged in (a path
-  written twice is a conflict: nothing is published); programs can
-  `start_after(step)`. Dependent steps are chained Maps.
+  written twice is a conflict: nothing is published); programs that
+  mount it start after its first publish. Dependent steps are chained
+  Maps.
   `programs/codegen` shows it.
 - Downloads, pinned by hash (`purebin_node` gets npm's
   packages this way; Node itself comes from the Nix store, below): `let downloads = purebin_fetch::download::Downloads::new(k, cache, net, purebin_posix::host_entropy!())`

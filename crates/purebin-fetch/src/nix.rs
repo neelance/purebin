@@ -336,8 +336,8 @@ impl Closure {
     /// The directory `path` of the top store path (`lib/node_modules/npm`)
     /// as a read-only file system of its own (empty until it's here): to
     /// mount where a program expects it.
-    pub fn tree(&self, path: &str) -> &'static dyn FileSystem {
-        Box::leak(Box::new(StoreDir { store: self.nix.store, prefix: purebin::leak_str(format!("{}/{}", self.top, path.trim_matches('/')).as_bytes()) }))
+    pub fn tree(&'static self, path: &str) -> &'static dyn FileSystem {
+        Box::leak(Box::new(StoreDir { store: self.nix.store, closure: self, prefix: purebin::leak_str(format!("{}/{}", self.top, path.trim_matches('/')).as_bytes()) }))
     }
 
     /// The top store path, `/nix/store/<hash>-<name>`.
@@ -386,6 +386,8 @@ impl Subsystem for Nix {
 /// are looked up under its prefix; nodes are the store's own.
 struct StoreDir {
     store: &'static Swap<Ram>,
+    /// Whose tree it is: it's there once the closure is.
+    closure: &'static Closure,
     /// `<hash>-<name>/<dir>`: also its identity, as its paths don't name
     /// the store path.
     prefix: &'static str,
@@ -409,6 +411,9 @@ impl FileSystem for StoreDir {
     }
     fn kind(&self) -> purebin_posix::fs::Kind {
         purebin_posix::fs::Kind::Named(self.prefix)
+    }
+    fn ready_signal(&'static self) -> Option<&'static dyn StartSignal> {
+        Some(self.closure)
     }
     fn readlink(&self, node: usize) -> Option<&'static [u8]> {
         self.store.readlink(node)

@@ -9,6 +9,7 @@ use core::cell::Cell;
 
 use super::{Access, FileSystem, Kind};
 use crate::fd::{OpenFile, Stat};
+use purebin::kernel::StartSignal;
 use purebin::syscall::{Ctx, Errno};
 
 /// Shows the tree last [`set`](Self::set) (see the [module docs](self)).
@@ -19,11 +20,13 @@ pub struct Swap<T: ?Sized + 'static> {
     /// Each tree it shows is fixed once set, so one is a snapshot: how
     /// to show it as a file system ([`published`](Swap::published)).
     fixed: Option<fn(&'static T) -> &'static dyn FileSystem>,
+    /// What says its tree is there ([`ready_when`](Swap::ready_when)).
+    signal: Cell<Option<&'static dyn StartSignal>>,
 }
 
 impl<T: ?Sized + FileSystem> Swap<T> {
     fn new(fs: &'static T, write: bool, kind: Kind, fixed: Option<fn(&'static T) -> &'static dyn FileSystem>) -> &'static Swap<T> {
-        Box::leak(Box::new(Swap { fs: Cell::new(fs), write, kind, fixed }))
+        Box::leak(Box::new(Swap { fs: Cell::new(fs), write, kind, fixed, signal: Cell::new(None) }))
     }
 
     /// Programs may write it (the tree shown at the time): a run's own
@@ -42,6 +45,14 @@ impl<T: ?Sized + FileSystem> Swap<T> {
     /// whose paths name their contents): reads are recorded by name.
     pub fn named(fs: &'static T) -> &'static Swap<T> {
         Swap::new(fs, false, Kind::Named(""), None)
+    }
+
+    /// Its tree is there once `signal` is ready (a map's first publish, a
+    /// checkout): a program mounting it starts then
+    /// ([`FileSystem::ready_signal`]).
+    pub fn ready_when(&self, signal: &'static dyn StartSignal) -> &Self {
+        self.signal.set(Some(signal));
+        self
     }
 
     /// The tree it shows now.
@@ -112,6 +123,9 @@ impl<T: ?Sized + FileSystem> FileSystem for Swap<T> {
     }
     fn kind(&self) -> Kind {
         self.kind
+    }
+    fn ready_signal(&'static self) -> Option<&'static dyn StartSignal> {
+        self.signal.get()
     }
     fn snapshot(&self) -> Option<&'static dyn FileSystem> {
         self.fixed.map(|show| show(self.get()))

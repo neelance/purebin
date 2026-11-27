@@ -10,8 +10,7 @@
 //! git.allow(purebin_net::outbound!("github.com", 443));            // where git may connect
 //! let rev = purebin::kernel_arg!("rev", tracked).unwrap_or("main"); // not part of the kernel image; reaches actions only through the tree
 //! let src = git.checkout("https://github.com/owner/repo", rev);
-//! files.mount("/src", src.tree());                              // read-only, tracked; empty until it's here
-//! p.start_after(src);
+//! files.mount("/src", src.tree());                              // read-only, tracked; p starts once it's here
 //! ```
 //!
 //! **Resolving**: a full commit id (40 hex digits) is used as it is: with
@@ -355,6 +354,7 @@ impl Git {
             tree: Swap::published(Ram::new()),
             phase: Cell::new(Phase::Queued),
         }));
+        c.tree.ready_when(c); // a program mounting the tree starts once it's here
         self.checkouts.borrow_mut().push(c);
         c
     }

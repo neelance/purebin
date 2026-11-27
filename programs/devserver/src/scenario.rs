@@ -116,10 +116,9 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache
     server_env.register(node, server);
     // The server: sockets in the scenario's network namespace.
     purebin_net::Sockets::new(net, server_env.fds).register(server);
-    // It starts once npm has published node_modules the first time.
-    server.start_after(deps);
     let server_files = server_env.files;
     server_files.mount("/app", app);
+    // It starts once npm has published node_modules the first time.
     server_files.mount("/app/node_modules", deps);
     let server_rule = sys::rerun::when_changed(server, server_files);
 

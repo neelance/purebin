@@ -77,6 +77,7 @@ use core::cell::RefCell;
 use purebin::args::{FdNum, UserPtr};
 use purebin::handler;
 use crate::fd::{Fds, O_ACCMODE, O_CLOEXEC, Open, OpenFile, S_IFDIR, S_IFLNK, Stat};
+use purebin::kernel::StartSignal;
 use purebin::syscall::{Ctx, Errno};
 
 const AT_EMPTY_PATH: u32 = 0x1000;
@@ -142,6 +143,13 @@ pub trait FileSystem {
     /// itself: for a [`Ram`], its [`view`](Ram::view), a layer that starts
     /// each run as a copy of the base.
     fn as_root(&'static self) -> Option<&'static Ram> {
+        None
+    }
+    /// For a value produced while the kernel runs (an output, a map's
+    /// tree, a checkout, a store path's tree): what says it's there. A
+    /// program that mounts it at setup ([`Files::mount`]) starts only once
+    /// it is, as with [`Program::start_after`](purebin::Program::start_after).
+    fn ready_signal(&'static self) -> Option<&'static dyn StartSignal> {
         None
     }
     /// What a cache key needs of it ([`Kind`]). Tracked unless it says
@@ -516,8 +524,16 @@ impl Files {
     /// Mounts `fs` at `at` (absolute). The directory is created in the file
     /// system above, if it can be, so listings there show it. Something
     /// that changes ([`snapshot`](FileSystem::snapshot): a [`Source`], an
-    /// [`Output`]) is seen as one snapshot per run, read-only.
+    /// [`Output`]) is seen as one snapshot per run, read-only. Mounting a
+    /// value that isn't there yet ([`ready_signal`](FileSystem::ready_signal):
+    /// an output not yet published, a map's tree, a checkout) is
+    /// depending on it: at setup, the program starts once it's there.
     pub fn mount(&self, at: &str, fs: &'static dyn FileSystem) -> &Self {
+        if let Some(signal) = fs.ready_signal()
+            && purebin::kernel::setting_up().is_none()
+        {
+            self.fds.borrow()[0].program().start_after(signal); // its program's (at setup: the first)
+        }
         if fs.snapshot().is_none() {
             return self.mount_live(at, fs);
         }

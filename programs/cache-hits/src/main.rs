@@ -61,10 +61,9 @@ fn setup(k: &mut Kernel) {
     // a runs (a miss) and stores; b decides once a's rule is done: a hit.
     let (a, _) = copy(k, cache, "a", src);
     let (b, b_out) = copy(k, cache, "b", src);
-    // c starts a run of its own once b published.
+    // c starts a run of its own once b published (it mounts b's output).
     let (c, c_files) = lua(k, "c", include_bytes!("../files/show.lua"), src);
     c_files.mount("/b", b_out);
-    c.start_after(b_out);
     let script: &'static Script = alloc::boxed::Box::leak(alloc::boxed::Box::new(Script { src, a, b, c, edited: Cell::new(false) }));
     purebin::register_subsystem(script); // after the rules: acts when they don't
 }

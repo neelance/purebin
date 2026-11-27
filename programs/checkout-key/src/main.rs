@@ -20,11 +20,11 @@ purebin::entry!(setup);
 
 const URL: &str = "https://github.com/octocat/Hello-World";
 
-/// The cached action "show" over `tree` (at `/src`), started once the
-/// checkout is there.
+/// The cached action "show" over `tree` (at `/src`: it starts once the
+/// checkout is there).
 fn show(k: &mut Kernel, cache: &'static Cache, name: &'static str, checkout: &'static purebin_git::Checkout) -> (&'static Cached, &'static Output) {
     let p = k.program(purebin::include_aligned!("../bin/lua"), &["lua", "/script.lua"]);
-    p.named(name).start_after(checkout);
+    p.named(name);
     let root = Ram::new();
     root.file("/script.lua", include_bytes!("../files/show.lua"));
     let fds = sys::fd::Fds::new(p);

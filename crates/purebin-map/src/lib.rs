@@ -11,8 +11,7 @@
 //! step.tool(k, purebin::include_aligned!("../bin/gen"), 4, |p, fds, files| {
 //!     purebin::syscalls!(p, { OPENAT => files.openat(), READ => fds.read(), /* ... */ });
 //! });
-//! files.mount("/site", step.reader());       // input + every run's output, read-only
-//! next.start_after(step);                    // starts once it's published
+//! files.mount("/site", step.reader());       // input + every run's output, read-only; starts once published
 //! ```
 //!
 //! **The mapping** (a function in the harness) looks at the input tree and
@@ -37,8 +36,8 @@
 //! **The output tree**: once every run has its output, the input and all
 //! `/out` trees are merged (directories may be shared; a path written by
 //! two runs, or by a run and the input, is a conflict) and published as a
-//! snapshot: [`reader`](Map::reader) shows it read-only, programs waiting
-//! for it ([`Program::start_after`]) start. A conflict or a failed run
+//! snapshot: [`reader`](Map::reader) shows it read-only, programs that
+//! mount it start (they wait for the first publish). A conflict or a failed run
 //! publishes nothing: readers keep the last good tree, the kernel goes on,
 //! and the next change of the input tries again. Steps that depend on each
 //! other's outputs are several `Map`s, one's reader the next one's input.
@@ -203,6 +202,7 @@ impl Map {
             hits: Cell::new(0),
             publishes: Cell::new(0),
         }));
+        map.merged.ready_when(map); // a program mounting the reader starts after the first publish
         purebin::kernel::register_subsystem(map);
         map
     }

@@ -1,6 +1,6 @@
 # Running on demand (design)
 
-Status: design, nothing implemented. Today a kernel runs everything it
+Status: design; step 1 implemented (see "Migration"). Today a kernel runs everything it
 declares, as soon as it can, and runs it again whenever something it
 read changed: work is *pushed* by changes and readiness. This design
 *pulls* it instead, as a lazy functional language evaluates an
@@ -206,7 +206,10 @@ out different.
 
 ## Migration
 
-1. **Dependencies from mounts.** Mounting a value that isn't current
+1. **Dependencies from mounts** (done: `FileSystem::ready_signal`,
+   answered by `Output`, a map's reader and a checkout's tree through
+   `Swap::ready_when`, and a store path's tree; `Files::mount` at setup
+   holds the program on it). Mounting a value that isn't current
    yet (an `Output` not yet published, a map's reader, a checkout or a
    closure's tree not yet here) holds the program until it is, as
    `start_after` does; `start_after` stays only for what isn't mounted.

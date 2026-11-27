@@ -42,8 +42,7 @@ fn setup(k: &mut Kernel) {
     let reader = k.program(purebin::include_aligned!("../bin/reader"), &["reader"]);
     let fds = sys::fd::Fds::new(reader);
     let files = Files::new(fds, Ram::new());
-    files.mount("/gen", step.reader());
-    reader.start_after(step);
+    files.mount("/gen", step.reader()); // it starts after the first publish
     purebin::syscalls!(reader, {
         SET_TID_ADDRESS => sys::process::set_tid_address,
         OPENAT          => files.openat(),
