@@ -16,7 +16,7 @@ fn setup(k: &mut Kernel) {
     // Files (a writable file system in RAM at /), file descriptors and the
     // path syscalls over them.
     let root = sys::fs::Ram::new();
-    let fds = sys::fd::Fds::new();
+    let fds = sys::fd::Fds::new(p);
     let files = sys::fs::Files::new(fds, root);
 
     purebin::syscalls!(p, {

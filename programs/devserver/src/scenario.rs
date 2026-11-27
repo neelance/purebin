@@ -95,7 +95,7 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache
     ]);
     let npm = node.program(k, alloc::boxed::Box::leak(argv.into_boxed_slice()));
     npm.named("npm").env(ENV);
-    let npm_env = NodeEnv::new(node);
+    let npm_env = NodeEnv::new(node, npm);
     npm_env.register(node, npm);
     // Its summary ("added 2 packages in 774ms") isn't the kernel's output.
     npm_env.fds.stdout_to_stderr();
@@ -112,7 +112,7 @@ pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache
 
     let server = node.program(k, &["node", "/app/server.js"]);
     server.named("server").env(ENV);
-    let server_env = NodeEnv::new(node);
+    let server_env = NodeEnv::new(node, server);
     server_env.register(node, server);
     // The server: sockets in the scenario's network namespace.
     purebin_net::Sockets::new(net, server_env.fds).register(server);
@@ -148,11 +148,11 @@ struct NodeEnv {
 }
 
 impl NodeEnv {
-    fn new(node: &purebin_node::Node) -> NodeEnv {
+    fn new(node: &purebin_node::Node, p: &'static Program) -> NodeEnv {
         let root = sys::fs::Ram::new();
         root.dir("/root");
         root.dir("/tmp");
-        let fds = sys::fd::Fds::new();
+        let fds = sys::fd::Fds::new(p);
         let files = sys::fs::Files::new(fds, root);
         node.mount(root, files); // the store (Node, its loader and libraries), /proc/self/exe
         NodeEnv { files, fds, poll: sys::poll::Poll::new(fds), pipes: sys::pipe::Pipes::new(fds) }

@@ -3,7 +3,7 @@
 //! even in programs without network I/O: its timers rely on it).
 //!
 //! ```ignore
-//! let fds = sys::fd::Fds::new();
+//! let fds = sys::fd::Fds::new(p);
 //! let poll = sys::poll::Poll::new(fds);
 //! p.syscall(nr::EVENTFD2, poll.eventfd2());
 //! p.syscall(nr::EPOLL_PWAIT, poll.epoll_pwait());

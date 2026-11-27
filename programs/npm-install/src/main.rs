@@ -24,10 +24,6 @@ fn setup(k: &mut Kernel) {
     // and npm's ~2,000 files from Node's archive.
     let root = sys::fs::Ram::new();
     root.dir("/root");
-    let fds = sys::fd::Fds::new();
-    let files = sys::fs::Files::new(fds, root);
-    node.mount(root, files); // the store (Node, its loader and libraries), /proc/self/exe
-    files.mount("/usr/lib/node_modules/npm", node.npm());
     // The project (npm's cache and logs go to /tmp).
     root.file("/proj/package.json", include_bytes!("../files/package.json"));
     root.file("/proj/package-lock.json", include_bytes!("../files/package-lock.json"));
@@ -56,6 +52,10 @@ fn setup(k: &mut Kernel) {
         ],
     );
     p.env(&["HOME=/root", "PATH=/usr/bin"]);
+    let fds = sys::fd::Fds::new(p);
+    let files = sys::fs::Files::new(fds, root);
+    node.mount(root, files); // the store (Node, its loader and libraries), /proc/self/exe
+    files.mount("/usr/lib/node_modules/npm", node.npm());
 
     // What npm installed, compared with programs/npm-install/expected_files/.
     files.export_tree("/proj/node_modules");

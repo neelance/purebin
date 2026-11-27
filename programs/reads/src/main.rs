@@ -81,7 +81,7 @@ fn setup(k: &mut Kernel) {
     src.file("/lib/c.js", b"console.log('c')\n");
     src.file("/lib/d.js", b"console.log('d')\n");
     src.symlink("/link", "b.js");
-    let fds = sys::fd::Fds::new();
+    let fds = sys::fd::Fds::new(p);
     let files = sys::fs::Files::new(fds, root);
     files.mount("/src", src); // a Source: an input, its reads recorded
     let reads = files.inputs()[0];

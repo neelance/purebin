@@ -18,7 +18,7 @@ fn setup(k: &mut Kernel) {
     // Files (a writable file system in RAM at /), file descriptors (stdin,
     // stdout, stderr, open files) and the path syscalls over them.
     let root = sys::fs::Ram::new();
-    let fds = sys::fd::Fds::new();
+    let fds = sys::fd::Fds::new(p);
     let files = sys::fs::Files::new(fds, root);
     root.file("/data/hello.txt", include_bytes!("../files/hello.txt"));
     root.file("/data/blob.bin", include_bytes!("../files/blob.bin"));

@@ -43,12 +43,12 @@ purebin::handler! {
 }
 
 fn setup(k: &mut Kernel) {
+    let p = k.program(purebin::include_aligned!("../bin/lua"), &["lua", "/run.lua"]);
     let root = sys::fs::Ram::new();
     root.file("/run.lua", include_bytes!("../files/run.lua"));
-    let fds = sys::fd::Fds::new();
+    let fds = sys::fd::Fds::new(p);
     let files = sys::fs::Files::new(fds, root);
 
-    let p = k.program(purebin::include_aligned!("../bin/lua"), &["lua", "/run.lua"]);
     // The count: what a run leaves in /state is the next run's input
     // (each starts with a copy of the last good one).
     let state = sys::fs::Output::new(sys::fs::Publish::Exit);

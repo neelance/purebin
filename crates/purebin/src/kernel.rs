@@ -1100,6 +1100,20 @@ pub(crate) fn kept_alive() -> bool {
     subsystems().any(|s| s.keeps_alive())
 }
 
+/// Makes `s` one of `p`'s own subsystem instances (its `Fds`, its
+/// `Files`): only `p`'s hooks reach it, and it goes with a process
+/// ([`Program::release`]). Subsystems for one program do this when they
+/// are created.
+pub fn register_subsystem_for(p: &'static Program, s: &'static dyn Subsystem) {
+    p.state().own.grow(s);
+}
+
+/// Every subsystem instance: the registered ones, then each program's own
+/// (for the summary and the exit).
+pub(crate) fn all_subsystems() -> impl Iterator<Item = &'static dyn Subsystem> {
+    subsystems().chain(programs().flat_map(|p| hooks(p).take(p.try_state().map_or(0, |s| s.own.len))))
+}
+
 /// Lets the core call `s` (see [`Subsystem`]). Subsystems do this when
 /// they are created.
 pub fn register_subsystem(s: &'static dyn Subsystem) {

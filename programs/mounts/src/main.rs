@@ -17,7 +17,7 @@ fn setup(k: &mut Kernel) {
     // Three file systems: the root, another writable one at /mnt, and a
     // read-only one at /ro.
     let root = sys::fs::Ram::new();
-    let fds = sys::fd::Fds::new();
+    let fds = sys::fd::Fds::new(p);
     let files = sys::fs::Files::new(fds, root);
     files.mount("/mnt", sys::fs::Ram::new());
     let ro = sys::fs::ReadOnly::new();

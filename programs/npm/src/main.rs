@@ -26,7 +26,7 @@ fn setup(k: &mut Kernel) {
     // and npm's ~2,000 files from Node's archive.
     let root = sys::fs::Ram::new();
     root.dir("/root");
-    let fds = sys::fd::Fds::new();
+    let fds = sys::fd::Fds::new(p);
     let files = sys::fs::Files::new(fds, root);
     node.mount(root, files); // the store (Node, its loader and libraries), /proc/self/exe
     files.mount("/usr/lib/node_modules/npm", node.npm());

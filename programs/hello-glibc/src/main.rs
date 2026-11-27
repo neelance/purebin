@@ -25,7 +25,7 @@ fn setup(k: &mut Kernel) {
     root.file("/lib64/libdl.so.2", purebin::include_aligned!("../bin/lib/libdl.so.2"));
     // File descriptors (stdin, stdout, stderr, open files) and the path
     // syscalls; the kernel finds the dynamic loader through `files` too.
-    let fds = sys::fd::Fds::new();
+    let fds = sys::fd::Fds::new(p);
     let files = sys::fs::Files::new(fds, root);
 
     // The dynamic loader: open, read and map each library.

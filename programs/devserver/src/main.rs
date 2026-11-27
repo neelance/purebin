@@ -153,7 +153,7 @@ impl Subsystem for Editor {
 /// An HTTP client program (`bin/fetch`) in network `net`, started by the editor.
 fn fetch_program(k: &mut Kernel, net: &'static purebin_net::Net, argv: &'static [&'static str]) -> &'static Program {
     let p = k.program(purebin::include_aligned!("../bin/fetch"), argv);
-    let fds = sys::fd::Fds::new();
+    let fds = sys::fd::Fds::new(p);
     purebin_net::Sockets::new(net, fds).register(p);
     purebin::syscalls!(p, {
         SET_TID_ADDRESS => sys::process::set_tid_address,

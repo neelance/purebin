@@ -70,7 +70,7 @@ methods bound to that instance, and dependencies between subsystems are
 passed explicitly:
 
 ```rust
-let fds = sys::fd::Fds::new();                  // stdin, stdout, stderr at 0-2
+let fds = sys::fd::Fds::new(p);                  // stdin, stdout, stderr at 0-2
 let files = sys::fs::Files::new(&fds, root);    // opens files into `fds`
 p.syscall(nr::READ, fds.read());
 p.syscall(nr::OPENAT, files.openat());
@@ -176,7 +176,7 @@ p.syscall(nr::READ, fds.read());
 Several programs, wired in code:
 
 ```rust
-let fds = sys::fd::Fds::new();
+let fds = sys::fd::Fds::new(p);
 let (r, w) = sys::pipe::new();
 
 let a = k.program(include_bytes!("../bin/lua"), &["lua", "/script.lua"]);
@@ -231,7 +231,7 @@ fn setup(k: &mut Kernel) {
     root.file("/lib64/libc.so.6", include_bytes!("../bin/lib/libc.so.6"));
     root.file("/lib64/libm.so.6", include_bytes!("../bin/lib/libm.so.6"));
     root.file("/lib64/libdl.so.2", include_bytes!("../bin/lib/libdl.so.2"));
-    let fds = sys::fd::Fds::new();
+    let fds = sys::fd::Fds::new(p);
     let files = sys::fs::Files::new(&fds, root);
     p.interpreter_from(&files);
 

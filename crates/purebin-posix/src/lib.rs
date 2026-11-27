@@ -6,7 +6,7 @@
 //! ```
 //!
 //! Handlers that need state belong to a subsystem instance and are bound to
-//! it: `let fds = sys::fd::Fds::new();` then `p.syscall(nr::READ, fds.read())`
+//! it: `let fds = sys::fd::Fds::new(p);` then `p.syscall(nr::READ, fds.read())`
 //! (see [`fd`], [`fs`], [`poll`]). A kernel only contains the subsystems it
 //! creates.
 //!

@@ -4,7 +4,7 @@
 //! ```ignore
 //! let root = sys::fs::Ram::new();                 // writable, in kernel RAM
 //! root.file("/data/in.txt", include_bytes!("../files/in.txt"));
-//! let fds = sys::fd::Fds::new();
+//! let fds = sys::fd::Fds::new(p);
 //! let files = sys::fs::Files::new(fds, root);     // `root` mounted at `/`
 //! files.mount("/mnt", sys::fs::Ram::new());       // more file systems
 //! files.export("/out/report.txt");                // sent to the host at exit
@@ -365,7 +365,7 @@ impl Files {
             cwd: RefCell::new(start_cwd.to_vec()),
             start_cwd,
         }));
-        purebin::kernel::register_subsystem(files);
+        purebin::kernel::register_subsystem_for(fds.program(), files);
         if root.tracked() {
             files.tracked.borrow_mut().push(Reads::new(root, root, b""));
         }
@@ -659,28 +659,25 @@ impl purebin::kernel::Subsystem for Files {
     /// Its program starts another run: the root as set up (nothing the
     /// last run wrote there is an input of this one). Mounted file systems
     /// stay: they are shared, or outputs with their own rules.
-    fn run_starting(&self, program: &'static purebin::Program) {
-        // Unowned: its program hasn't used it yet (its first run).
-        if self.fds.owned_by(program) || self.fds.unowned() {
-            if let Some(layer) = self.layer {
-                layer.refill();
-            }
-            for view in self.per_run.borrow().iter() {
-                view.new_run();
-            }
-            for r in self.tracked.borrow().iter() {
-                r.clear(); // a new run records afresh
-            }
-            for out in self.outputs.borrow().iter() {
-                out.start_run();
-            }
+    fn run_starting(&self, _program: &'static purebin::Program) {
+        if let Some(layer) = self.layer {
+            layer.refill();
+        }
+        for view in self.per_run.borrow().iter() {
+            view.new_run();
+        }
+        for r in self.tracked.borrow().iter() {
+            r.clear(); // a new run records afresh
+        }
+        for out in self.outputs.borrow().iter() {
+            out.start_run();
         }
     }
 
     /// Its program's run ended (not a process it started): its outputs
     /// are published, per their rules.
     fn program_exited(&self, program: &'static purebin::Program) {
-        if self.fds.owned_by(program) && !program.is_spawned() {
+        if !program.is_spawned() {
             for out in self.outputs.borrow().iter() {
                 out.end_run(program);
             }
@@ -690,10 +687,8 @@ impl purebin::kernel::Subsystem for Files {
     /// A (re)started program begins at the root, or where it inherited
     /// (a child, an `execve`).
     fn program_started(&self, program: &'static purebin::Program) {
-        if self.fds.owned_by(program) {
-            *self.cwd.borrow_mut() = self.start_cwd.to_vec();
-            program.set_cwd(self.start_cwd);
-        }
+        *self.cwd.borrow_mut() = self.start_cwd.to_vec();
+        program.set_cwd(self.start_cwd);
     }
 
     fn file(&self, path: &[u8]) -> Option<&'static [u8]> {

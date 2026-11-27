@@ -15,7 +15,7 @@ fn setup(k: &mut Kernel) {
     // Files (a writable file system in RAM at /), file descriptors (stdin,
     // stdout, stderr, open files) and the path syscalls over them.
     let root = sys::fs::Ram::new();
-    let fds = sys::fd::Fds::new();
+    let fds = sys::fd::Fds::new(p);
     let files = sys::fs::Files::new(fds, root);
     // The program writes its report into /out, which it expects to exist.
     root.dir("/out");

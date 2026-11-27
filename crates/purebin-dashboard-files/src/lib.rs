@@ -46,7 +46,7 @@ pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static FileTree {
     p.named("files");
     let root = Ram::new();
     root.dir("/srv");
-    let fds = Fds::new();
+    let fds = Fds::new(p);
     let files = Files::new(fds, root);
     Sockets::new(net, fds).register(p);
     purebin::syscalls!(p, {

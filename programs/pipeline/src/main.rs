@@ -19,7 +19,7 @@ fn setup(k: &mut Kernel) {
     let lua = k.program(purebin::include_aligned!("../bin/lua"), &["lua", "/gen.lua"]);
     let root = sys::fs::ReadOnly::new();
     root.file("/gen.lua", include_bytes!("../files/gen.lua"));
-    let lua_fds = sys::fd::Fds::new();
+    let lua_fds = sys::fd::Fds::new(lua);
     lua_fds.set(1, w);
     let files = sys::fs::Files::new(lua_fds, root);
 
@@ -45,7 +45,7 @@ fn setup(k: &mut Kernel) {
     // wc reads the pipe until lua has exited (end of file) and prints
     // to the console. It is added last, so its exit code is the kernel's.
     let wc = k.program(purebin::include_aligned!("../bin/wc"), &["wc"]);
-    let wc_fds = sys::fd::Fds::new();
+    let wc_fds = sys::fd::Fds::new(wc);
     wc_fds.set(0, r);
 
     purebin::syscalls!(wc, {

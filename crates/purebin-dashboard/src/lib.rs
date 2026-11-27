@@ -75,7 +75,7 @@ pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static Dashboard {
     let state = Generated::new();
     state.file("state.json", move || dash.state());
     let root = Ram::new();
-    let fds = Fds::new();
+    let fds = Fds::new(p);
     let files = Files::new(fds, root);
     files.mount("/state", state);
     Sockets::new(net, fds).register(p);

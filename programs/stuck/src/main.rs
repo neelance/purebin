@@ -16,7 +16,7 @@ fn setup(k: &mut Kernel) {
     let p = k.program(purebin::include_aligned!("../bin/stuck"), &["stuck"]);
     let root = sys::fs::Ram::new();
     root.dir("/out");
-    let fds = sys::fd::Fds::new();
+    let fds = sys::fd::Fds::new(p);
     let files = sys::fs::Files::new(fds, root);
     let pipes = sys::pipe::Pipes::new(fds);
     files.export("/out/empty");

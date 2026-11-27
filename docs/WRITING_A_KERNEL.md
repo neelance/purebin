@@ -172,7 +172,7 @@ fn setup(k: &mut Kernel) {
     // Subsystems, only if the program needs them (see "Subsystems" below).
     let root = sys::fs::Ram::new();                         // a file system in RAM
     root.file("/data/in.txt", include_bytes!("../files/in.txt"));
-    let fds = sys::fd::Fds::new();                          // stdin, stdout, stderr
+    let fds = sys::fd::Fds::new(p);                          // stdin, stdout, stderr
     fds.stdin(include_bytes!("../files/input.txt"));        // optional (or b"...")
     let files = sys::fs::Files::new(fds, root);             // paths; root at /
 
@@ -257,12 +257,12 @@ They share only what their handlers share. For example, a pipe:
 ```rust
 let (r, w) = sys::pipe::new();
 let lua = k.program(purebin::include_aligned!("../bin/lua"), &["lua", "/gen.lua"]);
-let lua_fds = sys::fd::Fds::new();
+let lua_fds = sys::fd::Fds::new(lua);
 lua_fds.set(1, w);                       // lua's stdout writes the pipe
 lua.syscall(nr::WRITEV, lua_fds.writev());
 // ...
 let wc = k.program(purebin::include_aligned!("../bin/wc"), &["wc"]);
-let wc_fds = sys::fd::Fds::new();
+let wc_fds = sys::fd::Fds::new(wc);
 wc_fds.set(0, r);                        // wc's stdin reads it
 wc.syscall(nr::READ, wc_fds.read());
 // ...
@@ -540,7 +540,7 @@ instance's methods return the handlers. Dependencies are passed explicitly.
 
 | Instance | Created with | Handlers | Uses |
 |---|---|---|---|
-| file descriptors | `let fds = sys::fd::Fds::new();` | `fds.read()`, `write`, `readv`, `writev`, `pread64`, `pwrite64`, `lseek`, `close`, `dup`, `dup3`, `fcntl`, `fstat`, `ftruncate`, `getdents64`, `fsync`, `mmap` (files too) | — |
+| file descriptors | `let fds = sys::fd::Fds::new(p);` | `fds.read()`, `write`, `readv`, `writev`, `pread64`, `pwrite64`, `lseek`, `close`, `dup`, `dup3`, `fcntl`, `fstat`, `ftruncate`, `getdents64`, `fsync`, `mmap` (files too) | — |
 | files by path | `let files = sys::fs::Files::new(fds, root);` (`root`: `sys::fs::Ram::new()` or `ReadOnly::new()`) | `files.openat()`, `newfstatat`, `faccessat`, `mkdirat`, `unlinkat`, `renameat`, `truncate`, `fchownat_fchmodat_ignore` | `fds` |
 | eventfd, epoll | `let poll = sys::poll::Poll::new(fds);` | `poll.eventfd2()`, `epoll_create1`, `epoll_ctl`, `epoll_pwait` (all three: `poll.register_epoll(p)`), `ppoll`, `pselect6` | `fds` |
 
@@ -568,7 +568,7 @@ time). The same note appears in stop reports, under each suggested handler:
 [kernel]     (fd 1 → stdout, fd 2 → stderr, others EBADF; no fd table)
 [kernel]   or p.syscall(nr::WRITE, fds.write());
 [kernel]     (stdout, stderr, files opened for writing, eventfds)
-[kernel]     needs: let fds = sys::fd::Fds::new();
+[kernel]     needs: let fds = sys::fd::Fds::new(p);
 ```
 
 and next to each handler in the syscall summary. Details are in each
@@ -739,7 +739,7 @@ at the paths a real system has them:
 let root = sys::fs::ReadOnly::new(); // or Ram, if the program writes files
 root.file("/lib/ld-linux-aarch64.so.1", purebin::include_aligned!("../bin/lib/ld-linux-aarch64.so.1"));
 root.file("/lib64/libc.so.6", purebin::include_aligned!("../bin/lib/libc.so.6"));
-let fds = sys::fd::Fds::new();
+let fds = sys::fd::Fds::new(p);
 let files = sys::fs::Files::new(fds, root); // also how the kernel finds the loader
 ```
 

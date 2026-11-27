@@ -18,7 +18,7 @@ fn setup(k: &mut Kernel) {
     // stdout, stderr, open files), the path syscalls over them, and
     // eventfd/epoll.
     let root = sys::fs::Ram::new();
-    let fds = sys::fd::Fds::new();
+    let fds = sys::fd::Fds::new(p);
     let files = sys::fs::Files::new(fds, root);
     let poll = sys::poll::Poll::new(fds);
     let pipes = sys::pipe::Pipes::new(fds);

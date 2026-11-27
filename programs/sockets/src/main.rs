@@ -13,7 +13,7 @@ purebin::entry!(setup);
 fn setup(k: &mut Kernel) {
     let p = k.program(purebin::include_aligned!("../bin/sockets"), &["sockets"]);
 
-    let fds = sys::fd::Fds::new();
+    let fds = sys::fd::Fds::new(p);
     let poll = sys::poll::Poll::new(fds);
     // A network namespace, and this program's socket syscalls in it.
     let net = purebin_net::Net::new();

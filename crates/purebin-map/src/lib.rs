@@ -355,7 +355,7 @@ impl Map {
             let out = Ram::new();
             let mut reads = None;
             let program = tool.template.spawn(r.argv, |p| {
-                let fds = Fds::new();
+                let fds = Fds::new(p);
                 let files = Files::new(fds, self.input);
                 files.mount("/out", Swap::<dyn FileSystem>::writable(out));
                 reads = Some(files.inputs()[0]); // the input, its root

@@ -186,7 +186,7 @@ impl Processes {
     }
 
     fn add_program(&'static self, p: &'static Program, setup: impl Fn(&'static Program, &'static Fds) + 'static) -> &'static Program {
-        let fds = Fds::new();
+        let fds = Fds::new(p);
         setup(p, fds);
         self.kinds.borrow_mut().push(Kind { template: p.template(), setup: Rc::new(setup), on_exec: None });
         self.procs.borrow_mut().push(Proc { program: p, fds, parent: None, vfork: false });

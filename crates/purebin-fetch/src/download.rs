@@ -209,7 +209,7 @@ impl Downloads {
         // And the CA bundle.
         let armcap = leak_str(format!("OPENSSL_armcap={:#x}", openssl_armcap(purebin::arch::hwcaps().0)).as_bytes());
         p.env(Box::leak(alloc::vec![armcap, leak_str(format!("SSL_CERT_FILE={CACERT}/etc/ssl/certs/ca-bundle.crt").as_bytes())].into_boxed_slice()));
-        let fds = purebin_posix::fd::Fds::new();
+        let fds = purebin_posix::fd::Fds::new(p);
         let files = purebin_posix::fs::Files::new(fds, root);
         let sockets = Sockets::new(net, fds);
         let entropy = purebin_posix::random::Entropy::open(entropy);

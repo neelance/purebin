@@ -778,3 +778,16 @@ fn setup(k: &mut Kernel) {
   answers (`tracked`, `made_at_open`, `snapshot`) stay on the trait, by
   design (TREES step 4). Code: +8 lines (estimated -15 to -25: the
   typed references `Files` now holds cost about what the hooks did).
+- Subsystem instances belong to their program from construction.
+  `Fds::new(p)` (every harness changed) puts the table, and `Files` on
+  it, into `p`'s own list (`kernel::register_subsystem_for`), as spawned
+  processes' instances already were: only `p`'s hooks reach them, so
+  the owner filters (`owned_by`, `unowned`) and the lazy `claim` at the
+  first syscall went; the check that two programs don't share a table
+  stays (`Fds::check`). The summary and the exit reach every program's
+  own instances (`kernel::all_subsystems`). Fixes a bug: a program
+  that only had cache hits never made a syscall, so its `Files` took
+  every other program's start for its own and cleared its read sets;
+  an edit of its inputs then never reran it. New test
+  `programs/cache-hits` (failed before: 1 hit instead of 2). Code: -5
+  lines, not counting the test (from a code review).

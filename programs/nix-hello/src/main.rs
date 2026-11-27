@@ -27,7 +27,7 @@ fn setup(k: &mut Kernel) {
 
     // The store, where its loader (PT_INTERP) and glibc are, by full path.
     let root = sys::fs::Ram::new();
-    let fds = sys::fd::Fds::new();
+    let fds = sys::fd::Fds::new(p);
     let files = sys::fs::Files::new(fds, root);
     files.mount("/nix/store", nix.store());
     purebin::syscalls!(p, {

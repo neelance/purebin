@@ -17,7 +17,7 @@ pub struct Ready {
     /// or `fds.read()`.
     pub path: &'static str,
     /// For a bound handler, the line that creates its subsystem instance
-    /// (e.g. `let fds = purebin_posix::fd::Fds::new();`); empty otherwise.
+    /// (e.g. `let fds = purebin_posix::fd::Fds::new(p);`); empty otherwise.
     pub needs: &'static str,
     /// What it does and which shortcut it takes; printed in stop reports and
     /// the syscall summary. Details are in the handler's doc comment.
@@ -39,7 +39,7 @@ macro_rules! b {
     };
 }
 
-const FDS: &str = "let fds = purebin_posix::fd::Fds::new();";
+const FDS: &str = "let fds = purebin_posix::fd::Fds::new(p);";
 const FILES: &str = "let files = purebin_posix::fs::Files::new(fds, root);  // root: purebin_posix::fs::Ram::new()";
 const POLL: &str = "let poll = purebin_posix::poll::Poll::new(fds);";
 #[allow(dead_code)]

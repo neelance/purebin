@@ -15,7 +15,7 @@ fn setup(k: &mut Kernel) {
 
     // `/` in RAM, the host directory at /app.
     let root = sys::fs::Ram::new();
-    let fds = sys::fd::Fds::new();
+    let fds = sys::fd::Fds::new(p);
     let files = sys::fs::Files::new(fds, root);
     files.mount("/app", purebin_host::Host::new(purebin_host::host_dir!("../share")));
 

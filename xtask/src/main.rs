@@ -1112,7 +1112,7 @@ fn new(name: &str, binary: &Path) -> ExitCode {
             for lib in &d.needed {
                 out += &format!("    // root.file(\"/lib64/{lib}\", purebin::include_aligned!(\"../bin/lib/{lib}\"));\n");
             }
-            out += "    // let fds = sys::fd::Fds::new();\n    // let files = sys::fs::Files::new(fds, root);\n";
+            out += "    // let fds = sys::fd::Fds::new(p);\n    // let files = sys::fs::Files::new(fds, root);\n";
             out
         }
     };

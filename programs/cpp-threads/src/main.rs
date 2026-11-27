@@ -21,7 +21,7 @@ fn setup(k: &mut Kernel) {
     root.file("/lib64/libc.so.6", purebin::include_aligned!("../bin/lib/libc.so.6"));
     root.file("/lib64/libpthread.so.0", purebin::include_aligned!("../bin/lib/libpthread.so.0"));
     root.file("/lib64/libdl.so.2", purebin::include_aligned!("../bin/lib/libdl.so.2"));
-    let fds = sys::fd::Fds::new();
+    let fds = sys::fd::Fds::new(p);
     let files = sys::fs::Files::new(fds, root);
 
     // The dynamic loader: open, read and map each library.

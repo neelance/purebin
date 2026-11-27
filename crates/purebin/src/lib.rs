@@ -60,7 +60,7 @@ pub fn exit(code: u32) -> ! {
     if !EXITING.load(Ordering::Relaxed) {
         EXITING.store(true, Ordering::Relaxed);
         syscall::print_summary();
-        for s in kernel::subsystems() {
+        for s in kernel::all_subsystems() {
             s.at_exit();
         }
     }
