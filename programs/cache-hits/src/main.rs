@@ -8,7 +8,7 @@
 
 use core::cell::Cell;
 
-use purebin::{Kernel, Program, Subsystem, println};
+use purebin::{Kernel, Program, println};
 use purebin_host::cache::{Cache, Cached};
 use purebin_posix as sys;
 use sys::fs::{Files, Output, Publish, Ram, Source};
@@ -67,7 +67,7 @@ fn setup(k: &mut Kernel) {
     // b's output is demanded by c, which mounts it; a's by the driver.
     a.demand();
     let script: &'static Script = alloc::boxed::Box::leak(alloc::boxed::Box::new(Script { src, a, b, c, edited: Cell::new(false) }));
-    purebin::register_subsystem(script); // after the rules: acts when they don't
+    k.when_settled(move || script.settled()); // once nothing else has anything to do
 }
 
 extern crate alloc;
@@ -81,8 +81,9 @@ struct Script {
     edited: Cell<bool>,
 }
 
-impl Subsystem for Script {
-    fn idle(&self) -> bool {
+impl Script {
+    /// Called when the kernel is settled ([`Kernel::when_settled`]): true if it did something.
+    fn settled(&self) -> bool {
         if self.c.ended().is_none() {
             return false;
         }

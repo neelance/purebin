@@ -10,7 +10,7 @@
 use core::cell::Cell;
 
 use purebin_posix::fs::{FileSystem, Ram};
-use purebin::{Kernel, Subsystem, println};
+use purebin::{Kernel, println};
 use purebin_posix as sys;
 
 purebin::entry!(setup);
@@ -47,7 +47,7 @@ fn setup(k: &mut Kernel) {
 
     step.demand(); // the driver reads its tree (not a mount)
     let script: &'static Script = alloc_script(Script { input, step, n: Cell::new(0) });
-    purebin::register_subsystem(script);
+    k.when_settled(move || script.settled()); // once nothing else has anything to do
 }
 
 fn alloc_script(s: Script) -> &'static Script {
@@ -83,8 +83,9 @@ impl Script {
     }
 }
 
-impl Subsystem for Script {
-    fn idle(&self) -> bool {
+impl Script {
+    /// Called when the kernel is settled ([`Kernel::when_settled`]): true if it did something.
+    fn settled(&self) -> bool {
         let s = self.step;
         if !s.settled() {
             return false;

@@ -8,7 +8,7 @@ extern crate alloc;
 
 use core::cell::Cell;
 
-use purebin::{Kernel, Program, Subsystem, println};
+use purebin::{Kernel, Program, println};
 use purebin_posix as sys;
 use sys::fs::{Files, Ram};
 
@@ -55,7 +55,7 @@ fn setup(k: &mut Kernel) {
     });
 
     let script: &'static Script = alloc::boxed::Box::leak(alloc::boxed::Box::new(Script { input, reader, edited: Cell::new(false) }));
-    purebin::register_subsystem(script); // after the map: acts when it doesn't
+    k.when_settled(move || script.settled()); // once nothing else has anything to do
 }
 
 /// Edits the input while the reader sleeps (the map runs gen again and
@@ -66,8 +66,9 @@ struct Script {
     edited: Cell<bool>,
 }
 
-impl Subsystem for Script {
-    fn idle(&self) -> bool {
+impl Script {
+    /// Called when the kernel is settled ([`Kernel::when_settled`]): true if it did something.
+    fn settled(&self) -> bool {
         if self.reader.is_waiting() {
             return false;
         }

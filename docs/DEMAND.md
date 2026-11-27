@@ -1,6 +1,6 @@
 # Running on demand (design)
 
-Status: design; steps 1 to 3 implemented (see "Migration"). Today a kernel runs everything it
+Status: design; steps 1 to 3 and the drivers of step 4 implemented (see "Migration"). Today a kernel runs everything it
 declares, as soon as it can, and runs it again whenever something it
 read changed: work is *pushed* by changes and readiness. This design
 *pulls* it instead, as a lazy functional language evaluates an
@@ -241,6 +241,20 @@ out different.
    `k.when_settled`; the loops become node types the scheduler
    evaluates from the goals; the tests' `Script` subsystems become
    drivers. Tests: every program's harness moves; output unchanged.
+   - Done: drivers (`Kernel::when_settled`, called after every
+     subsystem had nothing to do, whatever the registration order; the
+     twelve test drivers moved; `programs/child-reads` registers its
+     driver before its rule, which failed as a subsystem).
+   - Not done, and not needed yet: after steps 1 to 3 the loops left
+     are each gated by demand (step 2) and cost a version comparison
+     while nothing changes (step 3), and the one ordering race between
+     them is gone (`Program::ready_but`). Turning them into node types
+     of one scheduler would move code without fixing anything known.
+     Goal kinds would rename `rerun::when_changed` (`Watch`, `Serve`:
+     the same mechanism). Worth doing when a loop-order bug or a new
+     producer kind shows the need; Salsa's durability (skip verifying
+     whole groups of inputs that rarely change) is an idea to take
+     along then.
 
 Step 1 is worth doing on its own. Steps 2 to 4 are the redesign: about
 the size of `SUBSYSTEMS.md` or `PROCESSES.md`, touching every harness

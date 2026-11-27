@@ -8,7 +8,7 @@
 
 extern crate alloc;
 
-use purebin::{Kernel, Subsystem, println};
+use purebin::{Kernel, println};
 
 purebin::entry!(setup);
 
@@ -30,7 +30,7 @@ fn setup(k: &mut Kernel) {
     let src = git.checkout(URL, rev);
     src.demand(); // the driver reads the tree (not a mount)
     let show: &'static Show = alloc::boxed::Box::leak(alloc::boxed::Box::new(Show { src }));
-    purebin::register_subsystem(show);
+    k.when_settled(move || show.settled()); // once nothing else has anything to do
 }
 
 /// Prints the checkout once it's there, then ends the kernel.
@@ -38,8 +38,9 @@ struct Show {
     src: &'static purebin_git::Checkout,
 }
 
-impl Subsystem for Show {
-    fn idle(&self) -> bool {
+impl Show {
+    /// Called when the kernel is settled ([`Kernel::when_settled`]): true if it did something.
+    fn settled(&self) -> bool {
         if self.src.failed() {
             println!("{URL}: the checkout failed");
             purebin::exit(1);

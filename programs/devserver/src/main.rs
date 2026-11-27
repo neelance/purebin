@@ -14,7 +14,7 @@ mod scenario;
 use core::cell::Cell;
 
 use purebin_posix::fs::Source;
-use purebin::{Kernel, Program, Subsystem, println};
+use purebin::{Kernel, Program, println};
 use purebin_posix as sys;
 use purebin_posix::rerun::Rule;
 
@@ -41,7 +41,7 @@ fn setup(k: &mut Kernel) {
     dash_fetch.named("dash-fetch");
 
     let editor: &'static Editor = alloc_editor(Editor { app, s, fetch, dash_fetch, fetched: Cell::new(false), finishing: Cell::new(false), step: Cell::new(0) });
-    purebin::register_subsystem(editor);
+    k.when_settled(move || editor.settled()); // once nothing else has anything to do
 }
 
 /// Edits the app, one step each time the kernel is idle with npm done and
@@ -60,8 +60,9 @@ struct Editor {
     step: Cell<usize>,
 }
 
-impl Subsystem for Editor {
-    fn idle(&self) -> bool {
+impl Editor {
+    /// Called when the kernel is settled ([`Kernel::when_settled`]): true if it did something.
+    fn settled(&self) -> bool {
         let s = &self.s;
         let fetching = self.fetch.is_running();
         // npm not running (it may not have run at all: a cache hit).

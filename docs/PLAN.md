@@ -1020,3 +1020,12 @@ fn setup(k: &mut Kernel) {
   idle checks with nothing changed re-read the program's reads 30
   times; now once). The polling loops stay until step 4, at the cost of
   a comparison per input. Code: +91 lines.
+- `docs/DEMAND.md` step 4, drivers: `Kernel::when_settled(f)`, called
+  when the kernel is settled (no thread can run, no program can start,
+  no subsystem has anything to do), whatever the registration order.
+  The twelve test drivers that relied on being registered last moved
+  to it; `git-clone`'s keeps a subsystem only for `keeps_alive`.
+  `programs/child-reads` now registers its driver before its rule
+  (failed as a subsystem: it acted before the rule restarted the
+  parent). The rest of step 4 (one scheduler, goal kinds) is left until
+  something needs it: the loops are already demand-gated and cheap.

@@ -8,7 +8,7 @@
 
 extern crate alloc;
 
-use purebin::{Kernel, Program, StartSignal, Subsystem, println};
+use purebin::{Kernel, Program, StartSignal, println};
 use purebin_posix as sys;
 use sys::fs::{Files, Ram};
 
@@ -72,7 +72,7 @@ fn setup(k: &mut Kernel) {
     let hello = downloads.nix().closure(HELLO);
 
     let report: &'static Report = alloc::boxed::Box::leak(alloc::boxed::Box::new(Report { goal: p, step, hello }));
-    purebin::register_subsystem(report); // after the rest: acts when they don't
+    k.when_settled(move || report.settled()); // once nothing else has anything to do
 }
 
 /// Once the goal has ended and nothing else acts: what ran.
@@ -82,8 +82,9 @@ struct Report {
     hello: &'static purebin_fetch::nix::Closure,
 }
 
-impl Subsystem for Report {
-    fn idle(&self) -> bool {
+impl Report {
+    /// Called when the kernel is settled ([`Kernel::when_settled`]): true if it did something.
+    fn settled(&self) -> bool {
         if self.goal.ended().is_none() {
             return false;
         }

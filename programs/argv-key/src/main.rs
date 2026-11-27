@@ -8,7 +8,7 @@
 
 extern crate alloc;
 
-use purebin::{Kernel, StartSignal, Subsystem, println};
+use purebin::{Kernel, StartSignal, println};
 use purebin_host::cache::{Cache, Cached};
 use purebin_posix as sys;
 use sys::fs::{FileSystem, Files, Output, Publish, Ram};
@@ -55,7 +55,7 @@ fn setup(k: &mut Kernel) {
     a.demand();
     b.demand();
     let report: &'static Report = alloc::boxed::Box::leak(alloc::boxed::Box::new(Report { a, b, b_out }));
-    purebin::register_subsystem(report); // after the actions: acts when they don't
+    k.when_settled(move || report.settled()); // once nothing else has anything to do
 }
 
 /// Once both actions are done: what b's output says, and how each ran.
@@ -65,8 +65,9 @@ struct Report {
     b_out: &'static Output,
 }
 
-impl Subsystem for Report {
-    fn idle(&self) -> bool {
+impl Report {
+    /// Called when the kernel is settled ([`Kernel::when_settled`]): true if it did something.
+    fn settled(&self) -> bool {
         if self.a.runs() + self.a.hits() == 0 || self.b.runs() + self.b.hits() == 0 || !self.b_out.ready() {
             return false;
         }

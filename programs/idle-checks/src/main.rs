@@ -11,7 +11,7 @@ extern crate alloc;
 
 use core::cell::Cell;
 
-use purebin::{Kernel, Program, Subsystem, println};
+use purebin::{Kernel, Program, println};
 use purebin_posix as sys;
 use sys::fs::{Files, Ram, Reads, Source};
 
@@ -48,7 +48,7 @@ fn setup(k: &mut Kernel) {
     let reads = files.inputs()[0];
     sys::rerun::when_changed(p, files);
     let script: &'static Script = alloc::boxed::Box::leak(alloc::boxed::Box::new(Script { p, src, reads, ticks: Cell::new(0) }));
-    purebin::register_subsystem(script); // after the rule: acts when it doesn't
+    k.when_settled(move || script.settled()); // once nothing else has anything to do
 }
 
 /// Counts idle checks while nothing changes, then edits, then reports.
@@ -59,8 +59,9 @@ struct Script {
     ticks: Cell<u32>,
 }
 
-impl Subsystem for Script {
-    fn idle(&self) -> bool {
+impl Script {
+    /// Called when the kernel is settled ([`Kernel::when_settled`]): true if it did something.
+    fn settled(&self) -> bool {
         if self.p.ended().is_none() {
             return false;
         }

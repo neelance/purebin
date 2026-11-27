@@ -20,6 +20,8 @@ pub struct Kernel {
     setup_programs: usize,
     /// Released processes, for reuse by the next [`Template::spawn`].
     free: Table<&'static Program>,
+    /// Called when the kernel is settled ([`Kernel::when_settled`]).
+    drivers: Table<&'static dyn Fn() -> bool>,
 }
 
 /// A list that grows while `setup` adds to it and is frozen after (see
@@ -90,11 +92,24 @@ pub(crate) fn freeze() {
     k.programs.frozen = true;
     k.setup_programs = k.programs.len;
     k.subsystems.frozen = true;
+    k.drivers.frozen = true;
 }
 
 impl Kernel {
     const fn new() -> Self {
-        Kernel { templates: Table::new(), programs: Table::new(), subsystems: Table::new(), setup_programs: 0, free: Table::new() }
+        Kernel { templates: Table::new(), programs: Table::new(), subsystems: Table::new(), setup_programs: 0, free: Table::new(), drivers: Table::new() }
+    }
+
+    /// Calls `driver` whenever the kernel is settled: no thread can run,
+    /// no waiting program can start, and no subsystem has anything to do
+    /// (every [`Subsystem::idle`] said so), whatever order they were
+    /// registered in. For harness code that advances in phases (a test:
+    /// check, print, edit an input; or `purebin::exit`). True if it did
+    /// something (the kernel looks again at once); false: it's called
+    /// again when the kernel is next settled.
+    pub fn when_settled(&mut self, driver: impl Fn() -> bool + 'static) {
+        let d: &'static dyn Fn() -> bool = alloc::boxed::Box::leak(alloc::boxed::Box::new(driver));
+        self.drivers.push(d, "drivers");
     }
 
     /// Adds a program: an AArch64 Linux ELF (static or dynamically linked)
@@ -1108,9 +1123,10 @@ pub const IDLE_POLL_NS: u64 = 100_000_000;
 
 /// While no thread can run: starts the waiting programs whose signals
 /// are all ready ([`Program::start_after`]), else asks the subsystems to
-/// act (see [`Subsystem::idle`]). True if something was done.
+/// act (see [`Subsystem::idle`]), else, the kernel being settled, calls
+/// the drivers ([`Kernel::when_settled`]). True if something was done.
 pub(crate) fn idle() -> bool {
-    start_ready() || subsystems().any(|s| s.idle())
+    start_ready() || subsystems().any(|s| s.idle()) || get().drivers.as_slice().iter().copied().any(|d| d())
 }
 
 /// Starts the programs waiting for signals that are all ready now. True

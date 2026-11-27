@@ -462,8 +462,12 @@ sys::rerun::when_changed(server, server_files);          // of /app and node_mod
   `cached.demand()`, `step.demand()`, `checkout.demand()`. Unused work
   doesn't run, unused store paths aren't fetched (`programs/lazy`).
 - With a rerun rule, the kernel keeps running after every program has
-  exited (waiting for changes); end it from the harness (e.g. a
-  `Subsystem` whose `idle` calls `purebin::exit`) or stop QEMU.
+  exited (waiting for changes); end it from the harness or stop QEMU.
+- Harness code that advances in phases (a test: check, print, edit an
+  input, exit) is a driver: `k.when_settled(move || ...)`, called when
+  the kernel is settled (no thread can run, no program can start, no
+  subsystem has anything to do), whatever order things were registered
+  in; true if it did something. `programs/codegen` shows it.
 - An action cache on the host reuses outputs across boots:
   `let cache = purebin_host::cache::open(purebin_host::host_cache!());` then, instead of
   a rerun rule, `cache.action("npm-ci", npm, npm_files, deps)` (it

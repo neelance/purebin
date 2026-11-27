@@ -11,7 +11,7 @@ extern crate alloc;
 
 use core::cell::Cell;
 
-use purebin::{Kernel, Subsystem, println};
+use purebin::{Kernel, println};
 use purebin_posix as sys;
 use sys::fs::{Ram, Source};
 
@@ -45,7 +45,7 @@ fn setup(k: &mut Kernel) {
     });
     step.demand(); // the driver reads its tree (not a mount)
     let script: &'static Script = alloc::boxed::Box::leak(alloc::boxed::Box::new(Script { config, step, n: Cell::new(0) }));
-    purebin::register_subsystem(script); // after the map: acts when it doesn't
+    k.when_settled(move || script.settled()); // once nothing else has anything to do
 }
 
 /// Shows a.h each time the step settles; edits /config/x.inc once.
@@ -55,8 +55,9 @@ struct Script {
     n: Cell<u32>,
 }
 
-impl Subsystem for Script {
-    fn idle(&self) -> bool {
+impl Script {
+    /// Called when the kernel is settled ([`Kernel::when_settled`]): true if it did something.
+    fn settled(&self) -> bool {
         if !self.step.settled() {
             return false;
         }

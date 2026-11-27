@@ -226,7 +226,9 @@ every `.purebin_*` section once per kernel (`Records`).
   interrupts.
 - When no thread can run, the kernel starts waiting programs whose
   `StartSignal`s are all ready, else subsystems' `idle()` hooks run (rerun rules,
-  harness scripts) and the CPU spins until the next deadline or poll.
+  cached actions, maps, fetchers), else, the kernel being settled, the
+  harness's drivers (`k.when_settled`: test scripts; registration order
+  doesn't matter), and the CPU spins until the next deadline or poll.
   The scheduler (`thread::pick`) is the one place that decides to go on,
   exit (no thread left: the last program's status) or report a deadlock.
   It goes on while a thread waits for the host (`ctx.block_for_host`:

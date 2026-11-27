@@ -280,7 +280,8 @@ fn setup(k: &mut Kernel) {
         git_p.start_after(c);
     }
     let show: &'static Show = alloc::boxed::Box::leak(alloc::boxed::Box::new(Show { git: git_p, root, repo, net, step: core::cell::Cell::new(0) }));
-    purebin::register_subsystem(show);
+    purebin::register_subsystem(show); // keeps the kernel running while git waits
+    k.when_settled(move || show.settled()); // once nothing else has anything to do
     git_p.start_after(show);
 }
 
@@ -341,8 +342,11 @@ impl Subsystem for Show {
     fn keeps_alive(&self) -> bool {
         self.git.is_waiting()
     }
+}
 
-    fn idle(&self) -> bool {
+impl Show {
+    /// Called when the kernel is settled ([`Kernel::when_settled`]): true if it did something.
+    fn settled(&self) -> bool {
         let status = match self.git.ended() {
             None => return false,
             Some(purebin::Ended::Exited(status)) => status,
