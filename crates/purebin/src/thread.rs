@@ -451,19 +451,22 @@ pub(crate) fn schedule_if_needed(frame: &mut TrapFrame) {
     arm_timer();
 }
 
+/// Wakes the blocked threads whose deadline has passed.
+fn wake_expired(t: &mut Threads, now: u64) {
+    for s in t.slots.iter_mut() {
+        if s.state == State::Blocked && s.wait.is_some_and(|w| w.deadline.is_some_and(|d| d <= now)) {
+            resume(s, true);
+        }
+    }
+}
+
 /// The timer's interrupt from a program (`irq::handle`): threads whose
 /// deadline passed wake, devices are polled if due, and the running thread
 /// gives way if its slice is up and another can run. This is what keeps a
 /// thread that computes (or spins, waiting for another) without making
 /// syscalls from starving the others.
 pub(crate) fn preempt(frame: &mut TrapFrame) {
-    let t = threads();
-    let now = crate::clock::uptime_ns();
-    for s in t.slots.iter_mut() {
-        if s.state == State::Blocked && s.wait.is_some_and(|w| w.deadline.is_some_and(|d| d <= now)) {
-            resume(s, true);
-        }
-    }
+    wake_expired(threads(), crate::clock::uptime_ns());
     crate::kernel::poll_devices_if_due();
     schedule_if_needed(frame);
 }
@@ -536,11 +539,7 @@ fn pick(cur: usize) -> usize {
     let t = threads();
     loop {
         let now = crate::clock::uptime_ns();
-        for s in t.slots.iter_mut() {
-            if s.state == State::Blocked && s.wait.is_some_and(|w| w.deadline.is_some_and(|d| d <= now)) {
-                resume(s, true);
-            }
-        }
+        wake_expired(t, now);
         for i in 1..=MAX_THREADS {
             let idx = (cur + i) % MAX_THREADS;
             if t.slots[idx].state == State::Runnable {
