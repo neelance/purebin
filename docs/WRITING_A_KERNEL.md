@@ -432,9 +432,11 @@ sys::rerun::when_changed(server, server_files);          // of /app and node_mod
 - `p.start_after(deps)`: the program doesn't start at boot but when the
   output is first published (without it, a server would start against
   an empty tree, fail, and be restarted once npm publishes). Anything
-  implementing `purebin::StartSignal` can start waiting programs (any
-  program can wait, the first too: the kernel then idles at boot until
-  something starts one).
+  implementing `purebin::StartSignal` (`ready()`) can be waited for: the
+  kernel starts a waiting program, when it's idle, once all its signals
+  are ready (any program can wait, the first too: the kernel then idles
+  at boot until one starts). `p.start_later()`: code starts it
+  (`p.restart()`, e.g. a fetcher run when there's something to fetch).
 - With a rerun rule, the kernel keeps running after every program has
   exited (waiting for changes); end it from the harness (e.g. a
   `Subsystem` whose `idle` calls `purebin::exit`) or stop QEMU.

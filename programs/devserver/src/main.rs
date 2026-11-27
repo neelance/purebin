@@ -14,7 +14,7 @@ mod scenario;
 use core::cell::Cell;
 
 use purebin_posix::fs::Source;
-use purebin::{Kernel, Program, StartSignal, Subsystem, println};
+use purebin::{Kernel, Program, Subsystem, println};
 use purebin_posix as sys;
 use purebin_posix::rerun::Rule;
 
@@ -42,13 +42,6 @@ fn setup(k: &mut Kernel) {
 
     let editor: &'static Editor = alloc_editor(Editor { app, s, fetch, dash_fetch, fetched: Cell::new(false), finishing: Cell::new(false), step: Cell::new(0) });
     purebin::register_subsystem(editor);
-}
-
-/// A start signal that never comes: the editor starts the client itself.
-struct Never;
-
-impl StartSignal for Never {
-    fn add_waiting(&self, _: &'static Program) {}
 }
 
 /// Edits the app, one step each time the kernel is idle with npm done and
@@ -89,7 +82,7 @@ impl Subsystem for Editor {
         }
         if !self.fetched.get() {
             self.fetched.set(true);
-            if self.fetch.is_waiting() { self.fetch.start() } else { self.fetch.restart() }
+            self.fetch.restart();
             return true;
         }
         self.fetched.set(false);
@@ -170,7 +163,7 @@ fn fetch_program(k: &mut Kernel, net: &'static purebin_net::Net, argv: &'static 
         READ            => fds.read(),
         EXIT_GROUP      => sys::process::exit,
     });
-    p.start_after(&Never);
+    p.start_later();
     p
 }
 

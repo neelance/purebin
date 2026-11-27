@@ -96,7 +96,6 @@ pub struct Checkout {
     commit: RefCell<Option<String>>,
     tree: &'static Later,
     phase: Cell<Phase>,
-    waiting: RefCell<Vec<&'static Program>>,
 }
 
 impl Checkout {
@@ -133,22 +132,10 @@ impl Checkout {
     fn finish(&self, tree: &'static Ram) {
         self.tree.fill(tree);
         self.phase.set(Phase::Done);
-        let waiting: Vec<_> = self.waiting.borrow_mut().drain(..).collect();
-        for p in waiting {
-            p.start();
-        }
     }
 }
 
 impl StartSignal for Checkout {
-    fn add_waiting(&self, program: &'static Program) {
-        if self.done() {
-            program.start();
-        } else {
-            self.waiting.borrow_mut().push(program);
-        }
-    }
-
     fn ready(&self) -> bool {
         self.done()
     }
@@ -177,13 +164,6 @@ pub struct Git {
     closures: [&'static Closure; 2],
     checkouts: RefCell<Vec<&'static Checkout>>,
     running: RefCell<Option<Run>>,
-}
-
-/// Holds git until a run starts it.
-struct Held;
-
-impl StartSignal for Held {
-    fn add_waiting(&self, _program: &'static Program) {}
 }
 
 impl Git {
@@ -338,7 +318,7 @@ impl Git {
             path if path.starts_with(git_core) => e.run(git_t), // git's commands (links to git)
             _ => e.refuse(Errno::ENOENT),
         });
-        p.start_after(&Held);
+        p.start_later();
         let git: &'static Git = Box::leak(Box::new(Git {
             cache,
             net,
@@ -374,7 +354,6 @@ impl Git {
             commit: RefCell::new(None),
             tree: Later::new(),
             phase: Cell::new(Phase::Queued),
-            waiting: RefCell::default(),
         }));
         self.checkouts.borrow_mut().push(c);
         c
@@ -390,7 +369,7 @@ impl Git {
         self.fds.get().expect("git: its descriptors").stdout(Open::new(file, O_WRONLY));
         self.git.set_argv(Box::leak(argv.into_boxed_slice()));
         *self.running.borrow_mut() = Some(run);
-        if self.git.is_waiting() { self.git.start() } else { self.git.restart() }
+        self.git.restart();
     }
 
     /// What git wrote to its stdout.

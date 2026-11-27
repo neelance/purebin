@@ -407,8 +407,6 @@ impl Record {
 }
 
 impl StartSignal for Cached {
-    fn add_waiting(&self, _program: &'static Program) {} // it starts the program itself
-
     /// Only once it decided to run the program (a miss): a hit publishes
     /// the recorded tree instead.
     fn ready(&self) -> bool {
@@ -446,7 +444,7 @@ impl Subsystem for Cached {
                 purebin::klog!("[{}] cache miss for {}: running it", p.name(), self.name);
                 self.runs.set(self.runs.get() + 1);
                 self.phase.set(Phase::Running);
-                if p.is_waiting() { p.start() } else { p.restart() }
+                p.restart();
                 true
             }
             Phase::Running => {

@@ -214,7 +214,8 @@ declaring it is (`crates/purebin/linker.ld` gathers them).
   most every millisecond after a syscall (`kernel::poll_devices_if_due`: a
   program polling in a loop mustn't starve its own packets): there are no
   interrupts.
-- When no thread can run, subsystems' `idle()` hooks run (rerun rules,
+- When no thread can run, the kernel starts waiting programs whose
+  `StartSignal`s are all ready, else subsystems' `idle()` hooks run (rerun rules,
   harness scripts) and the CPU spins until the next deadline or poll.
   The scheduler (`thread::pick`) is the one place that decides to go on,
   exit (no thread left: the last program's status) or report a deadlock.

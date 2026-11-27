@@ -561,9 +561,8 @@ impl Program {
             return;
         }
         let me: &'static Program = get().programs.get(index).expect("not one of this kernel's programs");
-        // What it waits for isn't ready: it starts when it is.
-        let after = self.state().after;
-        if let Some(signal) = after.into_iter().flatten().find(|s| !s.ready()) {
+        // What it waits for isn't ready: it starts when it is (`idle`).
+        if !self.signals_ready() {
             if self.is_running() {
                 end_program(me); // the run going on ends now
             }
@@ -574,7 +573,6 @@ impl Program {
                 s.aborted = None;
             }
             crate::klog!("[{}] waiting to start again", self.name());
-            signal.add_waiting(me);
             return;
         }
         // Ends the run that is going on; one that exited already ended.
@@ -658,20 +656,35 @@ impl Program {
         self
     }
 
-    /// Doesn't start the program at boot: `signal` starts it later (e.g.
-    /// [`sys::fs::Output`](crate::sys::fs::Output) when it first publishes:
-    /// a server that needs `node_modules` waits for `npm ci`). Every later
-    /// start (a rule restarting it) waits too while the signal isn't
-    /// [`ready`](StartSignal::ready). Waiting programs don't keep the
-    /// kernel running: it exits when every started program has exited
-    /// (unless a subsystem keeps it alive).
+    /// Doesn't start the program at boot: the kernel starts it once
+    /// `signal` (and any other it waits for) is
+    /// [`ready`](StartSignal::ready) (e.g. [`sys::fs::Output`](crate::sys::fs::Output)
+    /// when it first publishes: a server that needs `node_modules` waits
+    /// for `npm ci`). Every later start (a rule restarting it) waits too
+    /// while one isn't. Waiting programs don't keep the kernel running: it
+    /// exits when every started program has exited (unless a subsystem
+    /// keeps it alive).
     pub fn start_after(&self, signal: &'static dyn StartSignal) -> &Self {
-        let index = self.state().index;
-        self.state().held = true;
-        let slot = self.state().after.iter().position(|a| a.is_none()).expect("start_after: at most MAX_AFTER (32) signals");
-        self.state().after[slot] = Some(signal);
-        signal.add_waiting(get().programs.get(index).expect("not one of this kernel's programs"));
+        let mut s = self.state();
+        s.held = true;
+        let slot = s.after.iter().position(|a| a.is_none()).expect("start_after: at most MAX_AFTER (32) signals");
+        s.after[slot] = Some(signal);
+        drop(s);
         self
+    }
+
+    /// Doesn't start the program at boot: code starts it
+    /// ([`start`](Self::start), [`restart`](Self::restart)), e.g. a
+    /// fetcher run when there is something to fetch.
+    pub fn start_later(&self) -> &Self {
+        self.state().held = true;
+        self
+    }
+
+    /// True if every signal it waits for ([`start_after`](Self::start_after)) is ready.
+    fn signals_ready(&self) -> bool {
+        let after = self.state().after;
+        after.into_iter().flatten().all(|s| s.ready())
     }
 
     /// Gives a program from [`Kernel::program_later`] its binary (an ELF
@@ -686,13 +699,13 @@ impl Program {
         }
     }
 
-    /// True while the program waits to be started ([`start_after`](Self::start_after)),
-    /// or for its binary.
+    /// True while the program waits to be started ([`start_after`](Self::start_after),
+    /// [`start_later`](Self::start_later)), or for its binary.
     pub fn is_waiting(&self) -> bool {
         self.state().held
     }
 
-    /// Starts a waiting program ([`start_after`](Self::start_after)); does
+    /// Starts a waiting program ([`start_later`](Self::start_later)); does
     /// nothing if it has started already. Callable from a handler or a
     /// subsystem's [`idle`](Subsystem::idle).
     pub fn start(&self) {
@@ -1050,26 +1063,36 @@ pub(crate) fn poll_devices_if_due() {
     }
 }
 
-/// Something that starts programs waiting for it ([`Program::start_after`]).
+/// Something programs wait for before each start ([`Program::start_after`]).
 pub trait StartSignal {
-    /// `program` waits for this signal; call [`Program::start`] when it comes.
-    fn add_waiting(&self, program: &'static Program);
-    /// False if a program waiting for it may not start now (checked at
-    /// every start after the first): it then waits again
-    /// ([`add_waiting`](Self::add_waiting)). E.g. a repository's
-    /// checkout until it is done (`purebin_git`).
-    fn ready(&self) -> bool {
-        true
-    }
+    /// True once a program waiting for it may start; the kernel starts
+    /// waiting programs whose signals are all ready when it is idle. E.g.
+    /// a repository's checkout once it is done (`purebin_git`).
+    fn ready(&self) -> bool;
 }
 
 /// How often idle subsystems are asked again while the CPU has nothing to do.
 pub const IDLE_POLL_NS: u64 = 100_000_000;
 
-/// Asks the subsystems to act while no thread can run (see
-/// [`Subsystem::idle`]). True if one did.
+/// While no thread can run: starts the waiting programs whose signals
+/// are all ready ([`Program::start_after`]), else asks the subsystems to
+/// act (see [`Subsystem::idle`]). True if something was done.
 pub(crate) fn idle() -> bool {
-    subsystems().any(|s| s.idle())
+    start_ready() || subsystems().any(|s| s.idle())
+}
+
+/// Starts the programs waiting for signals that are all ready now. True
+/// if one started (or asked for its binary).
+fn start_ready() -> bool {
+    let mut started = false;
+    for p in programs() {
+        let waits = p.try_state().is_some_and(|s| s.held && !s.start_requested && s.after.iter().any(Option::is_some));
+        if waits && p.signals_ready() {
+            p.start();
+            started = true;
+        }
+    }
+    started
 }
 
 /// True if a subsystem keeps the kernel running (see [`Subsystem::keeps_alive`]).

@@ -188,13 +188,6 @@ pub struct Downloads {
 pub const CURL: &str = "/nix/store/ff0l1whvka07jcyc7sdgjlcp9q0nza10-curl-8.23.0-bin";
 pub const CACERT: &str = "/nix/store/j21c6l74ch4fdzpl25lsywm0wy95s9gr-nss-cacert-3.131.1";
 
-/// Holds the fetcher until a run starts it.
-struct Held;
-
-impl StartSignal for Held {
-    fn add_waiting(&self, _program: &'static Program) {}
-}
-
 impl Downloads {
     /// Downloads with files in `cache`, fetched over `net` (by a program
     /// named `download`) with real randomness for TLS (`entropy`:
@@ -281,7 +274,7 @@ impl Downloads {
             GETEGID         => sys::process::getuid_root,
             EXIT_GROUP      => sys::process::exit,
         });
-        p.start_after(&Held);
+        p.start_later();
         let d: &'static Downloads = Box::leak(Box::new(Downloads {
             cache,
             net,
@@ -424,7 +417,7 @@ impl Downloads {
         self.root.file("/in/list", leak(list.into_bytes()));
         self.running.set(true);
         self.seen.set(0);
-        if self.fetcher.is_waiting() { self.fetcher.start() } else { self.fetcher.restart() }
+        self.fetcher.restart();
     }
 
     /// The run ended: checks and stores what the fetcher wrote.

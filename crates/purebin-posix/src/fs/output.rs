@@ -35,10 +35,10 @@
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
-use core::cell::{Cell, OnceCell, RefCell};
+use core::cell::{Cell, OnceCell};
 
 use super::{Access, FileSystem, Ram};
-use purebin::kernel::{Program, StartSignal, Subsystem};
+use purebin::kernel::{Program, StartSignal};
 use crate::fd::{OpenFile, Stat};
 use purebin::syscall::{Ctx, Errno};
 
@@ -63,8 +63,6 @@ pub struct Output {
     /// The tree consumers see.
     published: Cell<&'static Ram>,
     publishes: Cell<u32>,
-    /// Programs to start once a tree is published ([`Program::start_after`]).
-    waiting: RefCell<Vec<&'static Program>>,
     writer: OnceCell<&'static Writer>,
 }
 
@@ -76,17 +74,14 @@ impl Output {
     /// ([`Files::output`](super::Files::output)), published per `publish`.
     /// Lives for the rest of the run.
     pub fn new(publish: Publish) -> &'static Output {
-        let out: &'static Output = Box::leak(Box::new(Output {
+        Box::leak(Box::new(Output {
             publish,
             writing: Cell::new(Ram::new()),
             start: Cell::new(None),
             published: Cell::new(Ram::new()),
             publishes: Cell::new(0),
-            waiting: RefCell::new(Vec::new()),
             writer: OnceCell::new(),
-        }));
-        purebin::kernel::register_subsystem(out);
-        out
+        }))
     }
 
     /// Each run of the producer starts with a copy of `input`'s last
@@ -154,27 +149,8 @@ impl Output {
     }
 }
 
-impl Subsystem for Output {
-    /// Starts the programs waiting for the first published tree.
-    fn idle(&self) -> bool {
-        if self.publishes.get() == 0 || self.waiting.borrow().is_empty() {
-            return false;
-        }
-        let waiting = core::mem::take(&mut *self.waiting.borrow_mut());
-        for p in waiting {
-            p.start();
-        }
-        true
-    }
-}
-
 impl StartSignal for Output {
-    fn add_waiting(&self, program: &'static Program) {
-        self.waiting.borrow_mut().push(program);
-    }
-
-    /// Once it has published: a program that waits for it and for other
-    /// signals (its binary's store paths) doesn't start before that.
+    /// Once it has published.
     fn ready(&self) -> bool {
         self.publishes() > 0
     }

@@ -751,3 +751,13 @@ fn setup(k: &mut Kernel) {
   `devserver` 3.5 s -> 4 s). An emulated suite run failed once in
   edgecases (timing margins, under eight emulated VMs at once); not
   reproduced in 70 more runs.
+- Start signals in one place. `StartSignal` is just `ready()`: the
+  kernel, when idle, starts the waiting programs whose signals are all
+  ready (`kernel::start_ready`), instead of each signal keeping its own
+  list of waiting programs and starting them (`Output`, `Archive`,
+  `Closure`, `Checkout`, `Map`, git-clone's `Show`). `p.start_later()`
+  replaces the signals that never came (`Held` twice, devserver's
+  `Never`); `restart()` starts a waiting program too, so the
+  `if is_waiting { start } else { restart }` copies went. Programs those
+  signals started at once now start at the next idle moment, as
+  `Output`'s always did. Code: -88 lines (from a code review).

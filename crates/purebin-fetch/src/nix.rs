@@ -125,7 +125,6 @@ pub struct Closure {
     /// Only from the cache ([`Nix::closure_from_cache`]).
     cache_only: bool,
     binaries: RefCell<Vec<(&'static str, Target)>>,
-    waiting: RefCell<Vec<&'static Program>>,
     state: Cell<Phase>,
 }
 
@@ -189,7 +188,7 @@ impl Nix {
     fn new_closure(&'static self, path: &str, cache_only: bool) -> &'static Closure {
         let base = path.strip_prefix("/nix/store/").unwrap_or(path);
         assert!(base.len() > 33 && base.as_bytes()[32] == b'-', "nix: not a store path: {path}");
-        let c: &'static Closure = Box::leak(Box::new(Closure { nix: self, top: base.into(), asked: Cell::new(false), cache_only, binaries: RefCell::default(), waiting: RefCell::default(), state: Cell::new(Phase::Info) }));
+        let c: &'static Closure = Box::leak(Box::new(Closure { nix: self, top: base.into(), asked: Cell::new(false), cache_only, binaries: RefCell::default(), state: Cell::new(Phase::Info) }));
         self.closures.borrow_mut().push(c);
         c
     }
@@ -367,7 +366,7 @@ impl Closure {
         format!("/nix/store/{}", self.top)
     }
 
-    /// Gives the programs their binaries and starts the waiting ones.
+    /// Gives the programs their binaries.
     fn deliver(&self) {
         let store = self.nix.store.ram();
         for (path, target) in self.binaries.borrow().iter() {
@@ -379,23 +378,12 @@ impl Closure {
                 (None, _) => purebin::klog!("nix: /nix/store/{at} isn't a file: what needs it doesn't start"),
             }
         }
-        for p in self.waiting.take() {
-            p.start();
-        }
     }
 }
 
 /// Programs that need the closure (its loader, libraries) start once it's
 /// all here: `p.start_after(closure)`.
 impl StartSignal for Closure {
-    fn add_waiting(&self, program: &'static Program) {
-        if self.state.get() == Phase::Done {
-            program.start();
-        } else {
-            self.waiting.borrow_mut().push(program);
-        }
-    }
-
     fn ready(&self) -> bool {
         self.state.get() == Phase::Done
     }
@@ -414,7 +402,7 @@ impl Subsystem for Nix {
             }
             match self.closure_state(&c.top) {
                 Phase::Done => {
-                    c.state.set(Phase::Done); // before the waiting programs start
+                    c.state.set(Phase::Done);
                     c.deliver();
                     did = true;
                 }

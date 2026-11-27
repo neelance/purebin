@@ -288,7 +288,7 @@ fn setup(k: &mut Kernel) {
     for c in [git, bash, coreutils, sed, grep, cacert, gettext] {
         git_p.start_after(c);
     }
-    let show: &'static Show = alloc::boxed::Box::leak(alloc::boxed::Box::new(Show { git: git_p, root, repo, net, waiting: core::cell::RefCell::default(), step: core::cell::Cell::new(0) }));
+    let show: &'static Show = alloc::boxed::Box::leak(alloc::boxed::Box::new(Show { git: git_p, root, repo, net, step: core::cell::Cell::new(0) }));
     purebin::register_subsystem(show);
     git_p.start_after(show);
 }
@@ -305,7 +305,6 @@ struct Show {
     /// The repository as the last command left it.
     repo: &'static Output,
     net: &'static Net,
-    waiting: core::cell::RefCell<alloc::vec::Vec<&'static Program>>,
     /// The command running: 0 the clone, then `STEPS[n - 1]`.
     step: core::cell::Cell<usize>,
 }
@@ -329,9 +328,6 @@ const STEPS: &[&[&str]] = &[
 ];
 
 impl StartSignal for Show {
-    fn add_waiting(&self, program: &'static Program) {
-        self.waiting.borrow_mut().push(program);
-    }
     fn ready(&self) -> bool {
         self.hosts_written()
     }
@@ -352,19 +348,10 @@ impl Show {
 
 impl Subsystem for Show {
     fn keeps_alive(&self) -> bool {
-        !self.waiting.borrow().is_empty()
+        self.git.is_waiting()
     }
 
     fn idle(&self) -> bool {
-        if !self.waiting.borrow().is_empty() {
-            if !self.hosts_written() {
-                return false;
-            }
-            for p in self.waiting.take() {
-                p.start();
-            }
-            return true;
-        }
         let Some(status) = self.git.exit_status() else { return false };
         let n = self.step.get();
         if n == 0 {

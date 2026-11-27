@@ -59,8 +59,6 @@ pub struct Archive {
     binaries: RefCell<Vec<(&'static str, Target)>>,
     trees: RefCell<Vec<(&'static str, &'static Later)>>,
     phase: Cell<Phase>,
-    /// Programs that start once it's unpacked ([`Program::start_after`]).
-    waiting: RefCell<Vec<&'static Program>>,
 }
 
 /// Who gets a binary from the archive.
@@ -79,7 +77,6 @@ impl Archive {
             binaries: RefCell::default(),
             trees: RefCell::default(),
             phase: Cell::new(Phase::Lookup),
-            waiting: RefCell::default(),
         }));
         purebin::kernel::register_subsystem(a);
         a
@@ -212,24 +209,12 @@ impl Archive {
             }
             later.fill(ram);
         }
-        let waiting: Vec<_> = self.waiting.borrow_mut().drain(..).collect();
-        for p in waiting {
-            p.start();
-        }
     }
 }
 
 /// Programs that need its trees (a dynamic loader, libraries) start once
 /// it's unpacked: `p.start_after(archive)`.
 impl StartSignal for Archive {
-    fn add_waiting(&self, program: &'static Program) {
-        if self.phase.get() == Phase::Done {
-            program.start();
-        } else {
-            self.waiting.borrow_mut().push(program);
-        }
-    }
-
     fn ready(&self) -> bool {
         self.phase.get() == Phase::Done
     }
@@ -241,7 +226,7 @@ impl Subsystem for Archive {
             Phase::Lookup => {
                 if let Some(entries) = self.from_cache() {
                     purebin::klog!("download: {} from the cache", self.url);
-                    self.phase.set(Phase::Done); // before the waiting programs start
+                    self.phase.set(Phase::Done);
                     self.deliver(&entries);
                 } else {
                     *self.fetch.borrow_mut() = Some(self.downloads.file(self.url, Hash::Sha256(self.sha256)));
@@ -260,7 +245,7 @@ impl Subsystem for Archive {
                     self.phase.set(Phase::Failed);
                     return true;
                 };
-                self.phase.set(Phase::Done); // before the waiting programs start
+                self.phase.set(Phase::Done);
                 purebin::klog!("download: unpacking {} ({} MB)", self.url, archive.len() >> 20);
                 let entries = untar(&gunzip_stream(&archive), self);
                 drop(archive); // its memory goes back

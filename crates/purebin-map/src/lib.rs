@@ -277,7 +277,6 @@ pub struct Map {
     /// Something changed since the last publish (or failure report).
     dirty: Cell<bool>,
     merged: &'static View,
-    waiting: RefCell<Vec<&'static Program>>,
     ran: Cell<u32>,
     hits: Cell<u32>,
     publishes: Cell<u32>,
@@ -302,7 +301,6 @@ impl Map {
             seen: Cell::new(None),
             dirty: Cell::new(false),
             merged: View::new(Ram::new(), false),
-            waiting: RefCell::default(),
             ran: Cell::new(0),
             hits: Cell::new(0),
             publishes: Cell::new(0),
@@ -517,10 +515,6 @@ impl Map {
         self.publishes.set(self.publishes.get() + 1);
         purebin::klog!("map {}: published ({} runs)", self.name, runs.len());
         drop(runs);
-        let waiting: Vec<_> = self.waiting.borrow_mut().drain(..).collect();
-        for p in waiting {
-            p.start();
-        }
     }
 }
 
@@ -531,10 +525,6 @@ fn leak_strs(argv: &[String]) -> &'static [&'static str] {
 }
 
 impl StartSignal for Map {
-    fn add_waiting(&self, program: &'static Program) {
-        self.waiting.borrow_mut().push(program);
-    }
-
     /// Published at least once.
     fn ready(&self) -> bool {
         self.publishes.get() > 0
