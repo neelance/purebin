@@ -11,5 +11,11 @@ part of the kernel image, so the action's cache key must hold what it
 read of the tree: `b` reads a CONTRIBUTING.md that `a` found missing, so
 it runs instead of taking `a`'s record from the cache.
 
-Needs github.com the first time (then the commits' trees are cached).
+`c` runs the action over the branch master, which git resolves at every
+boot (to master's commit, `a`'s tree). The action must decide whether
+the cache has its run once the tree is there, not while git resolves
+the branch (an empty tree: a miss): then it's `a`'s cache hit.
+
+Needs github.com: the branch is resolved at every boot (the trees are
+cached after the first time).
 `bin/lua` is `programs/lua`'s (a link).

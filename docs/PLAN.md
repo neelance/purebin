@@ -935,3 +935,12 @@ fn setup(k: &mut Kernel) {
   Node 26's 11.20.0). Code: +59 lines (estimated 30 to 40: the
   identity entry for trees inside a store path wasn't in the estimate)
   (from a code review).
+- A cached action decides once its program's other inputs are there:
+  `Cached` waits until every other start signal of its program is ready
+  (`Program::ready_but`) before looking for a record. Before, it
+  decided at the first idle moment, while e.g. git still resolved a
+  branch: against an empty tree, so a miss (the action ran again
+  although a record matched), or in theory a hit against the empty
+  tree. `programs/checkout-key` gained a run over the branch master
+  (failed before: it ran instead of being a's cache hit). Code: +14
+  lines (from a code review).

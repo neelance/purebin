@@ -681,6 +681,14 @@ impl Program {
         after.into_iter().flatten().all(|s| s.ready())
     }
 
+    /// True if every signal it waits for but `signal` is ready: for a
+    /// signal that decides something about the run (a cached action:
+    /// run it, or answer from the cache) only once its inputs are there.
+    pub fn ready_but(&self, signal: &dyn StartSignal) -> bool {
+        let after = self.state().after;
+        after.into_iter().flatten().filter(|s| !core::ptr::addr_eq(*s as *const dyn StartSignal, signal as *const dyn StartSignal)).all(|s| s.ready())
+    }
+
     /// True while the program waits to be started ([`start_after`](Self::start_after),
     /// [`start_later`](Self::start_later)).
     pub fn is_waiting(&self) -> bool {

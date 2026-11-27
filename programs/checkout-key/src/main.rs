@@ -3,7 +3,8 @@
 //! A commit isn't part of the kernel image when it's given at boot or
 //! resolved from a branch, so the action's cache key must hold what it
 //! read of the tree: the second run must not be the first one's cache
-//! hit. See NOTES.md.
+//! hit. A third run over the branch master (resolved by git at boot) is
+//! the first one's cache hit, once its tree is there. See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -63,9 +64,14 @@ fn setup(k: &mut Kernel) {
     // master: README only; the `test` branch's commit adds CONTRIBUTING.md.
     let master = git.checkout(URL, "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d");
     let test = git.checkout(URL, "b3cbd5bbd7e81436d2eee04537ea2b4c0cad4cdf");
+    // The branch master: git resolves it at every boot (to master's
+    // commit). The action must decide once the tree is there, not before:
+    // then it's a's cache hit.
+    let branch = git.checkout(URL, "master");
     let (a, _) = show(k, cache, "a", master);
     let (b, b_out) = show(k, cache, "b", test);
-    let report: &'static Report = alloc::boxed::Box::leak(alloc::boxed::Box::new(Report { a, b, b_out }));
+    let (c, _) = show(k, cache, "c", branch);
+    let report: &'static Report = alloc::boxed::Box::leak(alloc::boxed::Box::new(Report { a, b, c, b_out }));
     purebin::register_subsystem(report); // after the actions: acts when they don't
 }
 
@@ -73,12 +79,13 @@ fn setup(k: &mut Kernel) {
 struct Report {
     a: &'static Cached,
     b: &'static Cached,
+    c: &'static Cached,
     b_out: &'static Output,
 }
 
 impl Subsystem for Report {
     fn idle(&self) -> bool {
-        if self.a.runs() + self.a.hits() == 0 || self.b.runs() + self.b.hits() == 0 || !self.b_out.ready() {
+        if [self.a, self.b, self.c].iter().any(|x| x.runs() + x.hits() == 0) || !self.b_out.ready() {
             return false;
         }
         let tree = self.b_out;
@@ -87,7 +94,9 @@ impl Subsystem for Report {
         for line in core::str::from_utf8(text).unwrap_or("?").lines() {
             println!("{line}");
         }
-        println!("a: ran {}x, {} cache hits; b: ran {}x, {} cache hits", self.a.runs(), self.a.hits(), self.b.runs(), self.b.hits());
+        for (name, x) in [("a", self.a), ("b", self.b), ("c", self.c)] {
+            println!("{name}: ran {}x, {} cache hits", x.runs(), x.hits());
+        }
         purebin::exit(0);
     }
 }

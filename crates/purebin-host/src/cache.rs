@@ -37,7 +37,8 @@
 //!
 //! A cached action ([`Cache::action`]) holds its program at boot. Whenever
 //! it has to decide (at boot, and whenever what the program read changed),
-//! it looks for a record whose read set still holds: a hit publishes the
+//! once the program's other start signals are ready (its inputs are there:
+//! [`Program::ready_but`]), it looks for a record whose read set still holds: a hit publishes the
 //! recorded tree into the output and the program doesn't run (its read set
 //! becomes the record's, so later changes are still noticed, and its last
 //! run is the record's: [`Runs::restored`]); a miss runs
@@ -422,6 +423,11 @@ impl Subsystem for Cached {
                 self.idle()
             }
             Phase::Decide => {
+                // Once the program's other inputs are there (a checkout,
+                // another output): before, its reads would see them empty.
+                if !p.ready_but(self) {
+                    return false;
+                }
                 if let Some((record, tree)) = self.cache.find_record(&self.dir, &self.reads) {
                     purebin::klog!("[{}] cache hit for {}: not running it", p.name(), self.name);
                     for (r, e) in self.reads.iter().zip(&record.reads) {
