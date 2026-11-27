@@ -1098,6 +1098,15 @@ pub fn setting_up() -> Option<&'static Program> {
     unsafe { SETTING_UP }
 }
 
+/// Runs `setup` for process `p` made at run time: subsystem instances
+/// made meanwhile are `p`'s own ([`register_subsystem`]).
+fn set_up(setup: impl FnOnce(&'static Program), p: &'static Program) {
+    // SAFETY: one CPU; setups don't nest (they only configure).
+    unsafe { SETTING_UP = Some(p) };
+    setup(p);
+    unsafe { SETTING_UP = None };
+}
+
 impl Template {
     /// Makes a process of this template with `argv` and starts it:
     /// `setup` gives it its syscall table (`p.syscall(...)`), and the
@@ -1108,10 +1117,7 @@ impl Template {
     /// [`release`](Program::release) it.
     pub fn spawn(&'static self, argv: &'static [&'static str], setup: impl FnOnce(&'static Program)) -> &'static Program {
         let (p, index, pid) = self.new_process(argv);
-        // SAFETY: one CPU; spawns don't nest (setup only configures).
-        unsafe { SETTING_UP = Some(p) };
-        setup(p);
-        unsafe { SETTING_UP = None };
+        set_up(setup, p);
         p.launch(index, pid);
         p
     }
@@ -1188,10 +1194,7 @@ impl Program {
             let modules = self.state().modules.clone();
             child.state().modules = modules;
         }
-        // SAFETY: one CPU; spawns don't nest (setup only configures).
-        unsafe { SETTING_UP = Some(child) };
-        setup(child);
-        unsafe { SETTING_UP = None };
+        set_up(setup, child);
         crate::thread::spawn_into(index, pid, frame);
         for sub in hooks(child) {
             sub.program_started(child);
@@ -1225,10 +1228,7 @@ impl Program {
             }
         }
         self.template.set(template);
-        // SAFETY: one CPU; spawns don't nest (setup only configures).
-        unsafe { SETTING_UP = Some(self) };
-        setup(self);
-        unsafe { SETTING_UP = None };
+        set_up(setup, self);
         self.launch(index, pid);
     }
 
