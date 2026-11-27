@@ -419,6 +419,11 @@ impl ProgramState {
 }
 
 impl Template {
+    /// The environment its processes start with ([`Program::env`]).
+    pub fn environment(&self) -> &'static [&'static str] {
+        self.state().envp
+    }
+
     /// Its binary for process `p` (an ELF file in memory that stays): the
     /// embedded one, or the file at its path in `p`'s files (through its
     /// subsystems, [`Subsystem::file`]). `None` (logged): not there.
@@ -1282,6 +1287,12 @@ impl Program {
     /// Its arguments (as of its last start or exec).
     pub fn argv(&self) -> &'static [&'static str] {
         self.state().argv
+    }
+
+    /// Its environment: the one `execve` gave it, else its template's.
+    pub fn environment(&self) -> &'static [&'static str] {
+        let own = self.state().envp;
+        own.unwrap_or_else(|| self.template().environment())
     }
 
     /// Its index among all programs (stays the same across restarts).

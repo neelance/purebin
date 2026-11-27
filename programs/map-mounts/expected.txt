@@ -1,0 +1,7 @@
+[gen ran 1x, published 1x] a.h:
+  // STRUCT ALPHA
+  // FIELD ONE
+-- edit /config/x.inc
+[gen ran 2x, published 2x] a.h:
+  // STRUCT ALPHA
+  // FIELD TWO

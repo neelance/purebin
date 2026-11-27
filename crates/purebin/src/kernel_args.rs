@@ -4,15 +4,21 @@
 //!
 //! ```ignore
 //! let rev = purebin::kernel_arg!("rev").unwrap_or("master");
+//! let rev = purebin::kernel_arg!("rev", tracked).unwrap_or("master"); // see below
 //! ```
 //!
 //! `cargo xtask run <program> rev=main` passes them; xtask accepts only
 //! names the kernel declares (records in its `.purebin_kernel_args`
 //! section) and gives them to QEMU's fw_cfg device as the file
 //! `opt/purebin/args`, one `name=value` line each, which the kernel reads
-//! over MMIO. What a value means is the harness's code; the value isn't
-//! part of the kernel's identity (`purebin_host::cache`). `xtask test` passes none:
-//! a harness's default is what its test checks.
+//! over MMIO. What a value means is the harness's code. The values given
+//! aren't part of the kernel's identity, but they are part of every cached
+//! action's key (`purebin_host::cache`), as they may change what an
+//! action does: unless declared `tracked`, `kernel_arg!("rev", tracked)`,
+//! for a value that reaches actions only through tracked inputs (a git
+//! checkout's tree, whose reads are in the key): then actions are shared
+//! across its values. `xtask test` passes none: a harness's default is
+//! what its test checks.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -46,15 +52,41 @@ impl KernelArg {
         let name = self.name();
         given().iter().find(|(n, _)| *n == name).map(|(_, v)| *v)
     }
+
+    /// As [`get`](Self::get), for an argument declared `tracked`: left out
+    /// of cached actions' keys ([`keyed`]).
+    pub fn get_tracked(&'static self) -> Option<&'static str> {
+        // SAFETY: one CPU, and the kernel never runs concurrently with itself.
+        unsafe { (*core::ptr::addr_of_mut!(TRACKED)).push(self.name()) };
+        self.get()
+    }
+}
+
+/// Arguments declared `tracked` (as their code ran).
+static mut TRACKED: Vec<&'static str> = Vec::new();
+
+/// The arguments given at boot that are part of cached actions' keys: all
+/// but those declared `tracked`, as `name=value`, sorted.
+pub fn keyed() -> Vec<String> {
+    // SAFETY: as for TRACKED.
+    let tracked = unsafe { &*core::ptr::addr_of!(TRACKED) };
+    let mut keyed: Vec<String> = given().iter().filter(|(n, _)| !tracked.contains(n)).map(|(n, v)| alloc::format!("{n}={v}")).collect();
+    keyed.sort();
+    keyed
 }
 
 /// Declares a kernel argument named `$name` and returns its value
-/// (`Option<&'static str>`: `None` if it wasn't given). See
+/// (`Option<&'static str>`: `None` if it wasn't given). Its value is part
+/// of every cached action's key, unless declared `kernel_arg!("rev",
+/// tracked)`: it reaches actions only through tracked inputs. See
 /// [`kernel_args`](crate::kernel_args).
 #[macro_export]
 macro_rules! kernel_arg {
     ($name:literal) => {{
         $crate::record!(".purebin_kernel_args", $crate::kernel_args::KernelArg, $crate::kernel_args::KernelArg::new($name)).get()
+    }};
+    ($name:literal, tracked) => {{
+        $crate::record!(".purebin_kernel_args", $crate::kernel_args::KernelArg, $crate::kernel_args::KernelArg::new($name)).get_tracked()
     }};
 }
 

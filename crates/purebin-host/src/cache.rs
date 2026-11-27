@@ -137,14 +137,13 @@ impl Cache {
     pub fn action(&'static self, name: &'static str, program: &'static Program, files: &Files, output: &'static Output) -> &'static Cached {
         assert!(!files.has_made_at_open(), "cache.action({name}): a mount's files are made at each open (Generated); no cache key can hold them");
         let reads = files.inputs();
-        let dir = self.action_dir(name.as_bytes());
         let action: &'static Cached = Box::leak(Box::new(Cached {
             cache: self,
             name,
             program,
             reads,
             output,
-            dir,
+            key: RefCell::new(None),
             phase: Cell::new(Phase::Decide),
             runs: Cell::new(0),
             hits: Cell::new(0),
@@ -155,10 +154,31 @@ impl Cache {
         action
     }
 
+    /// The key of a run of the action `name` with `argv` and environment
+    /// `env`, and the kernel image (the cache's identity) and the kernel
+    /// arguments given at boot ([`keyed`](purebin::kernel_args::keyed)):
+    /// everything that says what the action does but its inputs, whose
+    /// reads a record must also match ([`Key::lookup`]). For code that
+    /// caches runs ([`Cache::action`], `purebin_map`).
+    pub fn key(&'static self, name: &str, argv: &[&str], env: &[&str]) -> Key {
+        let mut id = Vec::new();
+        for part in [&[name][..], argv, env] {
+            for s in part {
+                id.extend_from_slice(s.as_bytes());
+                id.push(0);
+            }
+            id.push(0);
+        }
+        for arg in purebin::kernel_args::keyed() {
+            id.extend_from_slice(arg.as_bytes());
+            id.push(0);
+        }
+        Key { cache: self, dir: self.action_dir(&id) }
+    }
+
     /// The directory of the action named `name` (`actions/<hash>`, made
     /// if it isn't there): its records.
-    #[doc(hidden)]
-    pub fn action_dir(&self, name: &[u8]) -> Vec<u8> {
+    fn action_dir(&self, name: &[u8]) -> Vec<u8> {
         let dir = format!("actions/{}", hex(&sha256(&[&self.identity[..], b"\0", name].concat())));
         self.client.borrow_mut().mkdir(b"actions", &dir.as_bytes()[8..]).expect("cache: can't make an action directory");
         dir.into_bytes()
@@ -167,8 +187,7 @@ impl Cache {
     /// A record in action directory `dir` whose read sets hold now (one
     /// per `reads`), with its output tree (one whose tree can't be read
     /// is skipped).
-    #[doc(hidden)]
-    pub fn find_record(&self, dir: &[u8], reads: &[&Reads]) -> Option<(Record, &'static Ram)> {
+    fn find_record(&self, dir: &[u8], reads: &[&Reads]) -> Option<(Record, &'static Ram)> {
         let names = self.client.borrow_mut().list(dir).ok()?;
         for name in names.iter().filter(|n| !n.starts_with(b".")) {
             let Ok(bytes) = self.client.borrow_mut().read_file(&[dir, b"/", name].concat()) else { continue };
@@ -216,8 +235,7 @@ impl Cache {
 
     /// Stores a run in action directory `dir`: the tree in `output`, the
     /// exported read sets, the exit status and terminal output.
-    #[doc(hidden)]
-    pub fn store_record(&self, dir: &[u8], output: &'static dyn FileSystem, reads: &[Vec<u8>], status: u32, terminal: &[u8]) -> Result<(), purebin::Errno> {
+    fn store_record(&self, dir: &[u8], output: &'static dyn FileSystem, reads: &[Vec<u8>], status: u32, terminal: &[u8]) -> Result<(), purebin::Errno> {
         let tree = hex(&self.put_tree(output)?).into_bytes();
         let bytes = Record { tree, reads: reads.to_vec(), status, terminal: terminal.to_vec() }.bytes();
         self.put(dir, hex(&sha256(&bytes)).as_bytes(), &bytes)
@@ -325,8 +343,8 @@ pub struct Cached {
     program: &'static Program,
     reads: Vec<&'static Reads>,
     output: &'static Output,
-    /// `actions/<hash>`.
-    dir: Vec<u8>,
+    /// The key of its current run (made when it decides: argv may change).
+    key: RefCell<Option<Key>>,
     phase: Cell<Phase>,
     runs: Cell<u32>,
     hits: Cell<u32>,
@@ -345,11 +363,29 @@ impl Cached {
         self.hits.get()
     }
 
-    /// Stores the run that exited with `status`: the tree it wrote, its
-    /// reads and terminal output.
-    fn store(&self, status: u32) -> Result<(), purebin::Errno> {
-        let exported: Vec<Vec<u8>> = self.reads.iter().map(|r| r.export()).collect();
-        self.cache.store_record(&self.dir, self.output.written(), &exported, status, &self.last.last().terminal)
+}
+
+/// What runs of an action are looked up and stored under ([`Cache::key`]).
+pub struct Key {
+    cache: &'static Cache,
+    /// `actions/<hash>`: its records.
+    dir: Vec<u8>,
+}
+
+impl Key {
+    /// A stored run whose read sets (one per `reads`, in the order they
+    /// were stored) all hold now, with its output tree.
+    pub fn lookup(&self, reads: &[&Reads]) -> Option<(Record, &'static Ram)> {
+        self.cache.find_record(&self.dir, reads)
+    }
+
+    /// Stores a run that `ended`: an exit, whatever its status, is a
+    /// result (the tree in `output`, its reads, its terminal output); an
+    /// abort isn't, and stores nothing.
+    pub fn store(&self, ended: Ended, output: &'static dyn FileSystem, reads: &[&Reads], terminal: &[u8]) -> Result<(), purebin::Errno> {
+        let Ended::Exited(status) = ended else { return Ok(()) };
+        let exported: Vec<Vec<u8>> = reads.iter().map(|r| r.export()).collect();
+        self.cache.store_record(&self.dir, output, &exported, status, terminal)
     }
 }
 
@@ -428,7 +464,10 @@ impl Subsystem for Cached {
                 if !p.ready_but(self) {
                     return false;
                 }
-                if let Some((record, tree)) = self.cache.find_record(&self.dir, &self.reads) {
+                let key = self.cache.key(self.name, p.argv(), p.environment());
+                let hit = key.lookup(&self.reads);
+                *self.key.borrow_mut() = Some(key);
+                if let Some((record, tree)) = hit {
                     purebin::klog!("[{}] cache hit for {}: not running it", p.name(), self.name);
                     for (r, e) in self.reads.iter().zip(&record.reads) {
                         r.load(e);
@@ -448,17 +487,16 @@ impl Subsystem for Cached {
                 true
             }
             Phase::Running => {
-                match p.ended() {
-                    Some(Ended::Exited(status)) => {
-                        match self.store(status) {
-                            Ok(()) => purebin::klog!("[{}] stored in the cache as {} (exit {status})", p.name(), self.name),
-                            Err(e) => purebin::klog!("[{}] storing in the cache failed: errno {}", p.name(), e.0),
-                        }
-                        self.phase.set(Phase::Done);
-                    }
-                    Some(Ended::Aborted(_)) => self.phase.set(Phase::Done), // not a result: retried after a backoff
-                    None => {}
+                let Some(ended) = p.ended() else { return false };
+                let key = self.key.borrow();
+                let key = key.as_ref().expect("cache: a key for the run");
+                match (ended, key.store(ended, self.output.written(), &self.reads, &self.last.last().terminal)) {
+                    (Ended::Aborted(_), _) => {}
+                    (Ended::Exited(status), Ok(())) => purebin::klog!("[{}] stored in the cache as {} (exit {status})", p.name(), self.name),
+                    (_, Err(e)) => purebin::klog!("[{}] storing in the cache failed: errno {}", p.name(), e.0),
                 }
+                // An abort isn't a result: retried after a backoff.
+                self.phase.set(Phase::Done);
                 false
             }
         }

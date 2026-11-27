@@ -8,7 +8,7 @@
 //! let nix = purebin_fetch::nix::Nix::new(downloads);
 //! let git = purebin_git::Git::new(k, nix, net, purebin_posix::host_entropy!());
 //! git.allow(purebin_net::outbound!("github.com", 443));            // where git may connect
-//! let rev = purebin::kernel_arg!("rev").unwrap_or("main");     // not part of the kernel image
+//! let rev = purebin::kernel_arg!("rev", tracked).unwrap_or("main"); // not part of the kernel image; reaches actions only through the tree
 //! let src = git.checkout("https://github.com/owner/repo", rev);
 //! files.mount("/src", src.tree());                              // read-only, tracked; empty until it's here
 //! p.start_after(src);

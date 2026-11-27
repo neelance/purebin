@@ -944,3 +944,23 @@ fn setup(k: &mut Kernel) {
   tree. `programs/checkout-key` gained a run over the branch master
   (failed before: it ran instead of being a's cache hit). Code: +14
   lines (from a code review).
+- One key for cached runs: `cache.key(name, argv, env)` gives a
+  `cache::Key` (with the kernel image and the kernel arguments given),
+  whose `lookup(reads)` finds a stored run whose read sets all hold and
+  whose `store(ended, output, reads, terminal)` stores any exit and no
+  abort. `cache.action` (`Cached`) and `purebin-map` both use it instead
+  of keeping their own rules, which had drifted: `Cached`'s key had no
+  argv (two programs under one action name with different argv shared
+  runs; new test `programs/argv-key`, failed before: b was a's hit), and
+  Map recorded only its input's reads, taken before the tool's setup
+  (an input the setup mounted was in no key and its edits ran nothing:
+  new test `programs/map-mounts`, failed before). Map's other inputs are
+  now given with `Map::mount`; a setup that mounts one panics. Kernel
+  arguments are part of every key unless declared `kernel_arg!("rev",
+  tracked)` (a value that reaches actions only through tracked inputs;
+  `git-tree`'s `rev`): checked by hand with `xtask run` (a new value
+  missed, the same hit; tracked, a new value hit), since `xtask test`
+  passes none. Code: +120 lines (estimated 60 to 100 touched, shrinking
+  a little: `Map::mount` with its checks, and `tracked` arguments, cost
+  more than the two copies' removed key and store code) (from a code
+  review).

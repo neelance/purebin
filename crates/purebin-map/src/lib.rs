@@ -61,7 +61,7 @@ use core::cell::{Cell, RefCell};
 
 use purebin::hash::sha256;
 use purebin::kernel::{Ended, Kernel, Program, StartSignal, Subsystem, Template};
-use purebin_host::cache::Cache;
+use purebin_host::cache::{Cache, Key};
 use purebin::{leak, leak_str};
 use purebin_posix::fd::{Fds, S_IFDIR, S_IFLNK};
 use purebin_posix::fs::{FileSystem, Files, Ram, Reads, Swap, read_all, walk};
@@ -118,8 +118,8 @@ struct Tool {
 /// A process running the tool for one run.
 struct Worker {
     program: &'static Program,
-    /// Its reads of the input.
-    reads: &'static Reads,
+    /// Its reads of the input and of each other mount ([`Map::mount`]).
+    reads: Vec<&'static Reads>,
     /// The tree behind its `/out`.
     out: &'static Ram,
     /// The run it does (its id).
@@ -131,17 +131,17 @@ enum State {
     Pending,
     /// A worker runs it.
     Running,
-    /// Its output, and what it read.
-    Done(&'static Ram, Vec<u8>),
+    /// Its output, and what it read (one set per input).
+    Done(&'static Ram, Vec<Vec<u8>>),
     /// It failed (`exit 1`, or why the kernel aborted it); what it read.
-    Failed(String, Vec<u8>),
+    Failed(String, Vec<Vec<u8>>),
 }
 
 struct Run {
     id: u64,
     argv: &'static [&'static str],
-    /// Its action directory in the cache.
-    dir: Vec<u8>,
+    /// What it's looked up and stored under in the cache.
+    key: Key,
     state: State,
     /// The mapping still asks for it.
     wanted: bool,
@@ -159,8 +159,11 @@ pub struct Map {
     name: &'static str,
     /// The input, read-only: what the mapping and the runs see.
     input: &'static Swap<dyn FileSystem>,
-    /// For checking a run's recorded reads against the input.
-    check: &'static Reads,
+    /// The tool's other inputs ([`mount`](Map::mount)).
+    mounts: RefCell<Vec<(&'static str, &'static dyn FileSystem)>>,
+    /// For checking a run's recorded reads: against the input, then each
+    /// other input.
+    checks: RefCell<Vec<&'static Reads>>,
     mapping: Box<dyn Fn(&dyn FileSystem, &mut Runs)>,
     tool: RefCell<Option<Tool>>,
     workers: RefCell<Vec<Worker>>,
@@ -186,7 +189,8 @@ impl Map {
             cache,
             name,
             input,
-            check: Reads::new(input, input, b""),
+            mounts: RefCell::default(),
+            checks: RefCell::new(alloc::vec![Reads::new(input, input, b"")]),
             mapping: Box::new(mapping),
             tool: RefCell::new(None),
             workers: RefCell::default(),
@@ -215,6 +219,35 @@ impl Map {
         self
     }
 
+    /// Gives every run `fs` at `at` too (absolute), read-only: an input
+    /// besides the map's own, whose reads are part of each run's cache key
+    /// and whose changes run it again. A tool's setup mustn't mount inputs
+    /// itself (the map couldn't check them; it panics).
+    pub fn mount(&'static self, at: &'static str, fs: &'static dyn FileSystem) -> &'static Map {
+        assert!(at.starts_with('/'), "map {}: mount point must be absolute: {at}", self.name);
+        self.mounts.borrow_mut().push((at, fs));
+        self.checks.borrow_mut().push(Reads::new(fs, fs, at.trim_start_matches('/').as_bytes()));
+        self
+    }
+
+    /// The first input whose reads in `exported` (one set per input) would
+    /// be different now: its path.
+    fn changed(&self, exported: &[Vec<u8>]) -> Option<Vec<u8>> {
+        self.checks.borrow().iter().zip(exported).find_map(|(check, reads)| {
+            check.load(reads);
+            check.changed()
+        })
+    }
+
+    /// What the input and the other inputs look like now.
+    fn fingerprint(&self) -> [u8; 32] {
+        let mut all = fingerprint(self.input).to_vec();
+        for (_, fs) in self.mounts.borrow().iter() {
+            all.extend_from_slice(&fingerprint(*fs));
+        }
+        sha256(&all)
+    }
+
     /// The output tree: the input and every run's output, read-only (empty
     /// until the first publish). Mounted with `files.mount`, a program's
     /// run sees one published tree throughout, also when a new one is
@@ -241,7 +274,7 @@ impl Map {
     /// True when nothing is left to do for the input as it is now: every
     /// run is done or failed, and the result is published or reported.
     pub fn settled(&self) -> bool {
-        self.seen.get() == Some(fingerprint(self.input))
+        self.seen.get() == Some(self.fingerprint())
             && !self.dirty.get()
             && self.runs.borrow().iter().all(|r| matches!(r.state, State::Done(..) | State::Failed(..)))
     }
@@ -252,16 +285,15 @@ impl Map {
     fn finish(&self, w: &Worker, ended: Ended) {
         let mut runs = self.runs.borrow_mut();
         let Some(i) = runs.iter().position(|r| r.id == w.run) else { return };
-        let reads = w.reads.export();
-        if let Ended::Exited(status) = ended
-            && let Err(e) = self.cache.store_record(&runs[i].dir, w.out, core::slice::from_ref(&reads), status, b"")
-        {
+        // Any exit is a result (stored), an abort isn't (`Key::store`).
+        if let Err(e) = runs[i].key.store(ended, w.out, &w.reads, b"") {
             purebin::klog!("map {}: storing `{}` in the cache failed: errno {}", self.name, runs[i].label(), e.0);
         }
-        // The input changed while it ran (in what it read): again.
-        self.check.load(&reads);
+        let reads: Vec<Vec<u8>> = w.reads.iter().map(|r| r.export()).collect();
+        // An input changed while it ran (in what it read): again.
+        let changed = self.changed(&reads).is_some();
         runs[i].state = match ended {
-            _ if self.check.changed().is_some() => State::Pending,
+            _ if changed => State::Pending,
             Ended::Exited(0) => State::Done(w.out, reads),
             Ended::Exited(status) => {
                 purebin::klog!("map {}: `{}` failed (exit {status})", self.name, runs[i].label());
@@ -294,8 +326,7 @@ impl Map {
                     State::Done(_, reads) | State::Failed(_, reads) => reads,
                     _ => continue,
                 };
-                self.check.load(reads);
-                if let Some(path) = self.check.changed() {
+                if let Some(path) = self.changed(reads) {
                     purebin::klog!("map {}: {} changed: `{}` again", self.name, String::from_utf8_lossy(&path), r.label());
                     r.state = State::Pending;
                 }
@@ -304,8 +335,9 @@ impl Map {
             let id = self.next_id.get();
             self.next_id.set(id + 1);
             let argv = leak_strs(&argv);
-            let dir = self.cache.action_dir(format!("map\0{}\0{}", self.name, argv.join("\0")).as_bytes());
-            runs.push(Run { id, argv, dir, state: State::Pending, wanted: true });
+            let env = self.tool.borrow().as_ref().map_or(&[][..], |t| t.template.environment());
+            let key = self.cache.key(&format!("map\0{}", self.name), argv, env);
+            runs.push(Run { id, argv, key, state: State::Pending, wanted: true });
         }
         // Runs not asked for go (a running one once it's done).
         runs.retain(|r| r.wanted || matches!(r.state, State::Running));
@@ -318,10 +350,11 @@ impl Map {
         let mut acted = false;
         let mut runs = self.runs.borrow_mut();
         for r in runs.iter_mut().filter(|r| r.wanted && matches!(r.state, State::Pending)) {
-            if let Some((record, tree)) = self.cache.find_record(&r.dir, &[self.check]) {
+            let hit = r.key.lookup(&self.checks.borrow());
+            if let Some((record, tree)) = hit {
                 purebin::klog!("map {}: cache hit for `{}` (exit {})", self.name, r.label(), record.status);
                 self.hits.set(self.hits.get() + 1);
-                let reads = record.reads.into_iter().next().unwrap_or_default();
+                let reads = record.reads;
                 r.state = match record.status {
                     0 => State::Done(tree, reads),
                     status => State::Failed(format!("exit {status}"), reads),
@@ -341,8 +374,13 @@ impl Map {
                 let fds = Fds::new(p);
                 let files = Files::new(fds, self.input);
                 files.mount("/out", Swap::<dyn FileSystem>::writable(out));
-                reads = Some(files.inputs()[0]); // the input, its root
+                for (at, fs) in self.mounts.borrow().iter() {
+                    files.mount(at, *fs);
+                }
+                let inputs = files.inputs(); // the input (its root), then the others
                 (tool.setup)(p, fds, files);
+                assert!(files.inputs().len() == inputs.len(), "map {}: the tool's setup mounted an input: mount it with Map::mount (its reads must be in the runs' keys)", self.name);
+                reads = Some(inputs);
             });
             let reads = reads.expect("map: spawn ran the setup");
             self.workers.borrow_mut().push(Worker { program, reads, out, run: r.id });
@@ -452,7 +490,7 @@ impl Subsystem for Map {
             w.program.release();
             acted = true;
         }
-        let now = fingerprint(self.input);
+        let now = self.fingerprint();
         if self.seen.get() != Some(now) {
             self.seen.set(Some(now));
             self.remap();

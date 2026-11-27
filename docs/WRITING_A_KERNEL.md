@@ -490,18 +490,28 @@ sys::rerun::when_changed(server, server_files);          // of /app and node_mod
   used as is (cached: no network, no git); a branch or tag is resolved
   on the remote every boot. To give the
   revision when starting the kernel instead of compiling it in:
-  `purebin::kernel_arg!("rev").unwrap_or("main")` and
+  `purebin::kernel_arg!("rev", tracked).unwrap_or("main")` and
   `cargo xtask run <program> rev=v1.2`. `programs/git-tree` shows it.
   The tree is a tracked input (one snapshot, read-only): a cached
   action's key holds what it read of it, whichever commit it is
-  (`programs/checkout-key`).
+  (`programs/checkout-key`). Kernel arguments are part of every cached
+  action's key; `tracked` leaves one out, for a value that reaches
+  actions only through tracked inputs (as `rev` here: commits then
+  share cached actions).
+- A cached action's key: its name, its program's argv and environment,
+  the kernel image and the kernel arguments given (but `tracked` ones),
+  and its reads of every input (`purebin_host::cache::Key`, which
+  `cache.action` and `purebin_map` share). Two programs under one action
+  name with different argv don't share runs (`programs/argv-key`).
 - A tool run many times over a tree (a code generator per source file):
   `purebin_map::Map::new(cache, "codegen", input, |tree, runs| ...)`, where
   the mapping calls `runs.run(&["gen", path])` per run (arguments only),
   and `step.tool(k, elf, workers, |p, fds, files| { syscalls!(...) })`
   for the tool's syscall table (`setup` runs per run: each run is a
   process of its own, made by `Template::spawn`). Each run sees the input read-only at `/`
-  and writes into its own `/out`; it is cached on its own (its reads are
+  and writes into its own `/out`; other inputs every run reads are given
+  with `step.mount(at, fs)` (in the runs' keys; a tool's setup mustn't
+  mount inputs itself, `programs/map-mounts`); it is cached on its own (its reads are
   tracked), so a change of one input file reruns only the runs that read
   it. `step.reader()` is the input with every output merged in (a path
   written twice is a conflict: nothing is published); programs can
