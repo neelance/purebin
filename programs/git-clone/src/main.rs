@@ -19,7 +19,7 @@ use purebin_posix::fd::Fds;
 use purebin_posix::fs::{FileSystem, Files, Output, Publish, Ram};
 use purebin_net::{Net, Sockets};
 use purebin::syscall::Errno;
-use purebin::{Kernel, Program, StartSignal, Subsystem, print, println};
+use purebin::{Kernel, Program, Node, Subsystem, print, println};
 use purebin_posix as sys;
 
 purebin::entry!(setup);
@@ -319,8 +319,8 @@ const STEPS: &[&[&str]] = &[
     &["git", "-C", "/repo", "fetch", "-q", "--depth", "1", "origin"],
 ];
 
-impl StartSignal for Show {
-    fn ready(&self) -> bool {
+impl Node for Show {
+    fn current(&self) -> bool {
         self.hosts_written()
     }
 }

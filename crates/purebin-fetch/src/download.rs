@@ -51,7 +51,7 @@ use core::cell::{Cell, RefCell};
 
 use purebin::hash::{sha256, sha512};
 use purebin::{leak, leak_str};
-use purebin::kernel::{Ended, Kernel, Program, StartSignal, Subsystem};
+use purebin::kernel::{Ended, Kernel, Program, Node, Subsystem};
 use purebin_host::cache::{Cache, hex};
 use purebin_posix::fs::{FileSystem, Ram};
 use purebin_net::{HostOutbound, Net, Sockets};
@@ -483,7 +483,7 @@ impl Subsystem for Downloads {
             }
             return true;
         }
-        if !closures.iter().all(|c| c.ready()) {
+        if !closures.iter().all(|c| c.current()) {
             return false;
         }
         self.start_run();

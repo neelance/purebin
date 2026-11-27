@@ -8,7 +8,7 @@
 
 extern crate alloc;
 
-use purebin::{Kernel, Program, StartSignal, println};
+use purebin::{Kernel, Program, Node, println};
 use purebin_posix as sys;
 use sys::fs::{Files, Ram};
 
@@ -88,7 +88,7 @@ impl Report {
         if self.goal.ended().is_none() {
             return false;
         }
-        println!("map: gen ran {}x; hello's store path here: {}", self.step.runs(), self.hello.ready());
+        println!("map: gen ran {}x; hello's store path here: {}", self.step.runs(), self.hello.current());
         purebin::exit(0);
     }
 }

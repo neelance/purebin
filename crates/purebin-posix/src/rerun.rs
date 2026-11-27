@@ -24,7 +24,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::Cell;
 
-use purebin::kernel::{Program, Subsystem};
+use purebin::kernel::{Node, Program, Subsystem};
 use crate::fs::{Files, Reads};
 use crate::run::{Run, Runs};
 
@@ -41,26 +41,34 @@ pub struct Rerun {
 /// first).
 pub fn when_changed(program: &'static Program, files: &Files) -> &'static Rerun {
     let rule: &'static Rerun = Box::leak(Box::new(Rerun { program, reads: files.inputs(), restarts: Cell::new(0), runs: Runs::new(program) }));
-    purebin::kernel::register_subsystem(rule);
+    purebin::kernel::goal(rule); // kept current: the program runs again when needed
+    purebin::kernel::register_subsystem(rule); // its summary line
     rule
 }
 
-impl Subsystem for Rerun {
-    fn idle(&self) -> bool {
-        if !self.runs.due(&self.reads) {
-            return false;
-        }
+/// A goal (`docs/DEMAND.md`): the program's last run is current while
+/// nothing it read changed.
+impl Node for Rerun {
+    fn current(&self) -> bool {
+        !self.runs.due(&self.reads)
+    }
+
+    /// Something it read changed (or an aborted run's retry is due): run
+    /// it again.
+    fn advance(&self) -> bool {
         self.restarts.set(self.restarts.get() + 1);
         self.program.restart();
         true
     }
 
-    fn keeps_alive(&self) -> bool {
-        // What the program read may change from outside (a host directory,
-        // the harness): it then runs again. The kernel watches until stopped.
+    /// What the program read may change from outside (a host directory,
+    /// the harness): it then runs again. The kernel watches until stopped.
+    fn waits_outside(&self) -> bool {
         true
     }
+}
 
+impl Subsystem for Rerun {
     fn summary(&self) {
         let paths: usize = self.reads.iter().map(|r| r.len()).sum();
         purebin::klog!("  rerun {}: restarted {} times; last run read {paths} paths", self.program.name(), self.restarts.get());

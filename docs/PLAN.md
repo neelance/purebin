@@ -1029,3 +1029,18 @@ fn setup(k: &mut Kernel) {
   (failed as a subsystem: it acted before the rule restarted the
   parent). The rest of step 4 (one scheduler, goal kinds) is left until
   something needs it: the loops are already demand-gated and cheap.
+- `docs/DEMAND.md` step 4, the graph and the scheduler: `kernel::Node`
+  (`current`, `inputs`, `advance`, `waits_outside`) replaces
+  `StartSignal`. Goals are nodes made goals (`kernel::goal`: rerun
+  rules, what drivers read) and every non-producer program (what it
+  waits for). When no thread can run, the scheduler walks from the goals
+  (a fixed table: `hello-asm` still links no heap) and takes one step:
+  the first needed node that isn't current while its inputs are
+  advances, else waiting goal programs start. `Cached`, `Map` and
+  `Rerun` became nodes (their idle loops went; a cached action starts
+  its program itself, so `ready_but` went); `Checkout` and `Closure` are
+  nodes handing work to git and the store; `demand()` and the producers'
+  `keeps_alive` went (a needed node's `waits_outside` instead). One step
+  per pass, as the old loops did: advancing every node in one pass made
+  two identical cached actions both miss (`cache-hits` failed until
+  then). Code: +81 lines.

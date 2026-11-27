@@ -38,7 +38,7 @@ use alloc::vec::Vec;
 use core::cell::Cell;
 
 use super::{Access, FileSystem, Ram, Swap};
-use purebin::kernel::{Program, StartSignal};
+use purebin::kernel::{Program, Node};
 use crate::fd::{OpenFile, Stat};
 use purebin::syscall::Errno;
 
@@ -64,7 +64,7 @@ pub struct Output {
     published: Cell<&'static Ram>,
     publishes: Cell<u32>,
     /// What produces it when demanded ([`produced_by`](Output::produced_by)).
-    producer: Cell<Option<&'static dyn StartSignal>>,
+    producer: Cell<Option<&'static dyn Node>>,
 }
 
 impl Output {
@@ -84,7 +84,7 @@ impl Output {
 
     /// `producer` makes it when it's demanded (a cached action: its
     /// program runs only then, `docs/DEMAND.md`).
-    pub fn produced_by(&self, producer: &'static dyn StartSignal) -> &Self {
+    pub fn produced_by(&self, producer: &'static dyn Node) -> &Self {
         self.producer.set(Some(producer));
         self
     }
@@ -156,17 +156,17 @@ impl Output {
     }
 }
 
-impl StartSignal for Output {
+impl Node for Output {
     /// Once it has published.
-    fn ready(&self) -> bool {
+    fn current(&self) -> bool {
         self.publishes() > 0
     }
 
-    /// Demands its producer, if it has one that runs on demand (a cached
-    /// action); a goal writing it runs anyway.
-    fn demand(&self) {
+    /// Its producer, if one runs on demand (a cached action): needing the
+    /// output needs it. A goal writing it runs anyway.
+    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         if let Some(p) = self.producer.get() {
-            p.demand();
+            each(p);
         }
     }
 }
@@ -175,7 +175,7 @@ impl StartSignal for Output {
 // tree published when its run started (`Files::mount`), an input.
 read_only_through!(Output, self => self.published.get(), {
     /// A consumer starts once it was published.
-    fn ready_signal(&'static self) -> Option<&'static dyn purebin::kernel::StartSignal> {
+    fn ready_signal(&'static self) -> Option<&'static dyn purebin::kernel::Node> {
         Some(self)
     }
     /// Its publishes: the published tree changes only then.

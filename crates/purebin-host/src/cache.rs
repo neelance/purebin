@@ -35,10 +35,11 @@
 //! with them from `target/purebin-cache` (hard links) and takes new ones
 //! back; `actions` stays fresh per test.
 //!
-//! A cached action ([`Cache::action`]) holds its program at boot. Whenever
-//! it has to decide (at boot, and whenever what the program read changed),
-//! once the program's other start signals are ready (its inputs are there:
-//! [`Program::ready_but`]), it looks for a record whose read set still holds: a hit publishes the
+//! A cached action ([`Cache::action`]) is a node of the scheduler's graph
+//! (`docs/DEMAND.md`): its program isn't a goal and runs only when the
+//! action starts it. Whenever it has to decide (when its output is first
+//! needed, and whenever what the program read changed), once the
+//! program's inputs are current, it looks for a record whose read set still holds: a hit publishes the
 //! recorded tree into the output and the program doesn't run (its read set
 //! becomes the record's, so later changes are still noticed, and its last
 //! run is the record's: [`Runs::restored`]); a miss runs
@@ -60,7 +61,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use purebin::kernel::{Ended, Program, StartSignal, Subsystem};
+use purebin::kernel::{Ended, Program, Node, Subsystem};
 use crate::p9::Client;
 use purebin_posix::rerun::Rule;
 use purebin_posix::run::{Run, Runs};
@@ -144,14 +145,14 @@ impl Cache {
             reads,
             output,
             key: RefCell::new(None),
-            demanded: Cell::new(false),
             phase: Cell::new(Phase::Decide),
             runs: Cell::new(0),
             hits: Cell::new(0),
             last: Runs::new(program),
         }));
-        // Runs only when its output is demanded (`docs/DEMAND.md`).
-        program.start_after(action).on_demand();
+        // Not a goal: the action starts its program when its output is
+        // needed and the cache has no run (`docs/DEMAND.md`).
+        program.start_later().on_demand();
         output.produced_by(action);
         purebin::kernel::register_subsystem(action);
         action
@@ -348,9 +349,6 @@ pub struct Cached {
     output: &'static Output,
     /// The key of its current run (made when it decides: argv may change).
     key: RefCell<Option<Key>>,
-    /// Its output is needed ([`demand`](StartSignal::demand)): before, it
-    /// doesn't decide.
-    demanded: Cell<bool>,
     phase: Cell<Phase>,
     runs: Cell<u32>,
     hits: Cell<u32>,
@@ -445,50 +443,29 @@ impl Record {
     }
 }
 
-impl StartSignal for Cached {
-    /// Only once it decided to run the program (a miss): a hit publishes
-    /// the recorded tree instead.
-    fn ready(&self) -> bool {
-        self.phase.get() == Phase::Running
-    }
-
-    /// Its output is needed: decide (and run, on a miss), once what its
-    /// program needs is there, which it demands in turn.
-    fn demand(&self) {
-        if !self.demanded.replace(true) {
-            self.program.demand();
+impl Node for Cached {
+    /// Its output is up to date: it decided (a hit, or a run that ended)
+    /// and nothing the run read changed since. Noticing a change makes it
+    /// decide again.
+    fn current(&self) -> bool {
+        if self.phase.get() == Phase::Done && self.last.due(&self.reads) {
+            self.phase.set(Phase::Decide);
         }
+        self.phase.get() == Phase::Done
     }
-}
 
-impl Cached {
-    /// Demands its output from harness code that reads it outside a
-    /// mount (a test's driver).
-    pub fn demand(&self) {
-        StartSignal::demand(self);
+    /// What its program needs: its mounts' values, what it waits for.
+    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
+        self.program.inputs(each);
     }
-}
 
-impl Subsystem for Cached {
-    fn idle(&self) -> bool {
+    /// Needed, its inputs current: answer from the cache, or run the
+    /// program and store its run once it ended.
+    fn advance(&self) -> bool {
         let p = self.program;
-        if !self.demanded.get() {
-            return false; // nothing needs its output (yet)
-        }
         match self.phase.get() {
-            Phase::Done => {
-                if !self.last.due(&self.reads) {
-                    return false;
-                }
-                self.phase.set(Phase::Decide);
-                self.idle()
-            }
+            Phase::Done => false,
             Phase::Decide => {
-                // Once the program's other inputs are there (a checkout,
-                // another output): before, its reads would see them empty.
-                if !p.ready_but(self) {
-                    return false;
-                }
                 let key = self.cache.key(self.name, p.argv(), p.environment());
                 let hit = key.lookup(&self.reads);
                 *self.key.borrow_mut() = Some(key);
@@ -522,18 +499,28 @@ impl Subsystem for Cached {
                 }
                 // An abort isn't a result: retried after a backoff.
                 self.phase.set(Phase::Done);
-                false
+                true
             }
         }
     }
 
-    fn keeps_alive(&self) -> bool {
-        // What the program read may change from outside (a host directory,
-        // the harness): it then runs again. The kernel watches until
-        // stopped, once its output is needed.
-        self.demanded.get()
+    /// What the program read may change from outside (a host directory,
+    /// the harness): it then runs again. The kernel watches until
+    /// stopped, while its output is needed.
+    fn waits_outside(&self) -> bool {
+        true
     }
+}
 
+impl Cached {
+    /// Makes its output a goal: for harness code that reads it outside a
+    /// mount (a test's driver).
+    pub fn demand(&'static self) {
+        purebin::kernel::goal(self);
+    }
+}
+
+impl Subsystem for Cached {
     fn summary(&self) {
         purebin::klog!("  cache {}: {} hits, ran {} times", self.name, self.hits.get(), self.runs.get());
     }

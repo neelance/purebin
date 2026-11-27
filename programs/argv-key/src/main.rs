@@ -8,7 +8,7 @@
 
 extern crate alloc;
 
-use purebin::{Kernel, StartSignal, println};
+use purebin::{Kernel, Node, println};
 use purebin_host::cache::{Cache, Cached};
 use purebin_posix as sys;
 use sys::fs::{FileSystem, Files, Output, Publish, Ram};
@@ -68,7 +68,7 @@ struct Report {
 impl Report {
     /// Called when the kernel is settled ([`Kernel::when_settled`]): true if it did something.
     fn settled(&self) -> bool {
-        if self.a.runs() + self.a.hits() == 0 || self.b.runs() + self.b.hits() == 0 || !self.b_out.ready() {
+        if self.a.runs() + self.a.hits() == 0 || self.b.runs() + self.b.hits() == 0 || !self.b_out.current() {
             return false;
         }
         let said = self.b_out.lookup(b"said.txt").ok().and_then(|n| self.b_out.contents(n)).unwrap_or(b"(nothing)\n");

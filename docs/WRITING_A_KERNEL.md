@@ -448,7 +448,7 @@ sys::rerun::when_changed(server, server_files);          // of /app and node_mod
   checkout's or a store path's tree) is depending on it: the program
   doesn't start at boot but when it's first there (else a server would
   start against an empty tree). For anything else, `p.start_after(s)`:
-  anything implementing `purebin::StartSignal` (`ready()`) can be
+  anything implementing `purebin::Node` (`current()`) can be
   waited for: the
   kernel starts a waiting program, when it's idle, once all its signals
   are ready (any program can wait, the first too: the kernel then idles

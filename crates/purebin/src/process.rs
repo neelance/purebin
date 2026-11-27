@@ -201,13 +201,6 @@ fn load(elf: &'static [u8], bias: usize, what: &str) -> Loaded {
 /// Starts every program: gives each its address space, loads it, and makes
 /// a main thread for each but the first, which then runs.
 pub(crate) fn start_all() -> ! {
-    // Goals demand what they need (`docs/DEMAND.md`): producers act on it.
-    for p in crate::kernel::programs() {
-        let goal = !p.state().on_demand;
-        if goal {
-            p.demand();
-        }
-    }
     let mut first = None;
     for p in crate::kernel::programs() {
         let (index, pid, held) = {

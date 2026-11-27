@@ -1,6 +1,6 @@
 # Running on demand (design)
 
-Status: design; steps 1 to 3 and the drivers of step 4 implemented (see "Migration"). Today a kernel runs everything it
+Status: steps 1 to 4 implemented (see "Migration"); goal kinds and merging the rerun rule into the cached action are left. Today a kernel runs everything it
 declares, as soon as it can, and runs it again whenever something it
 read changed: work is *pushed* by changes and readiness. This design
 *pulls* it instead, as a lazy functional language evaluates an
@@ -207,6 +207,39 @@ out different.
   (where mounts and reads are), with the core keeping only "start this
   program when told".
 
+## The graph and the scheduler (step 4, as built)
+
+In the core (`purebin::kernel`), `Node` replaces `StartSignal`:
+
+```rust
+pub trait Node {
+    fn current(&self) -> bool;                        // its value is there and up to date
+    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {}   // must be current first
+    fn advance(&self) -> bool { false }               // demanded, inputs current, itself not: make progress
+    fn waits_outside(&self) -> bool { false }         // waiting for something outside: keeps the kernel up
+}
+```
+
+- **Goals** are nodes registered with `kernel::goal(node)` (a rerun
+  rule; a value a driver reads, `x.demand()`), then every program that
+  isn't a producer's (`on_demand`), via what it waits for
+  (`start_after`, its mounts).
+- **One step of the scheduler**, whenever no thread can run: walk from
+  the goals through `inputs` (each node once, inputs first, in a
+  fixed-size table: no heap), and advance the first node that isn't
+  current while its inputs are and makes progress; else start the
+  waiting goal programs whose inputs are all current. One step at a
+  time, as the old loops did: what a step did (a run stored, a tree
+  published) is there for the next decision, so of two actions with one
+  key the second is the first's cache hit. Then the engines
+  (`Subsystem::idle`: the fetchers, git), then the drivers.
+- **The kernel stays up** while a subsystem says so or a demanded node
+  `waits_outside`.
+- **What goes:** `StartSignal::demand`, `Program::demand`, `ready_but`,
+  `start_ready` and the producers' own idle loops (`Cached`, `Map`,
+  `Rerun`: their state machines become `advance`). A cached action's
+  program no longer waits on the action: the action starts it.
+
 ## Migration
 
 1. **Dependencies from mounts** (done: `FileSystem::ready_signal`,
@@ -245,16 +278,17 @@ out different.
      subsystem had nothing to do, whatever the registration order; the
      twelve test drivers moved; `programs/child-reads` registers its
      driver before its rule, which failed as a subsystem).
-   - Not done, and not needed yet: after steps 1 to 3 the loops left
-     are each gated by demand (step 2) and cost a version comparison
-     while nothing changes (step 3), and the one ordering race between
-     them is gone (`Program::ready_but`). Turning them into node types
-     of one scheduler would move code without fixing anything known.
-     Goal kinds would rename `rerun::when_changed` (`Watch`, `Serve`:
-     the same mechanism). Worth doing when a loop-order bug or a new
-     producer kind shows the need; Salsa's durability (skip verifying
-     whole groups of inputs that rarely change) is an idea to take
-     along then.
+   - Done: the graph and the scheduler (see "The graph and the
+     scheduler"): `Node` (`current`, `inputs`, `advance`,
+     `waits_outside`) replaces `StartSignal`; `Cached`, `Map` and
+     `Rerun` are nodes instead of loops, `Checkout` and `Closure` nodes
+     that hand their work to their engines; `demand()`, `ready_but` and
+     the producers' `keeps_alive` went.
+   - Left: goal kinds (`Watch`, `Serve` would name what
+     `rerun::when_changed` does), and merging the rerun rule into the
+     cached action (a cached action without a cache). Salsa's durability
+     (skip verifying groups of inputs that rarely change) is an idea for
+     later.
 
 Step 1 is worth doing on its own. Steps 2 to 4 are the redesign: about
 the size of `SUBSYSTEMS.md` or `PROCESSES.md`, touching every harness

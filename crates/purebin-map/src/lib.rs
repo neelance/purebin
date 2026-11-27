@@ -59,7 +59,7 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
 use purebin::hash::sha256;
-use purebin::kernel::{Ended, Kernel, Program, StartSignal, Subsystem, Template};
+use purebin::kernel::{Ended, Kernel, Program, Node, Subsystem, Template};
 use purebin_host::cache::{Cache, Key};
 use purebin::{leak, leak_str};
 use purebin_posix::fd::{Fds, S_IFDIR, S_IFLNK};
@@ -160,12 +160,9 @@ pub struct Map {
     input: &'static Swap<dyn FileSystem>,
     /// The tool's other inputs ([`mount`](Map::mount)).
     mounts: RefCell<Vec<(&'static str, &'static dyn FileSystem)>>,
-    /// What says each input is there (the input's, the mounts'): demanded
-    /// with the map.
-    needs: RefCell<Vec<&'static dyn StartSignal>>,
-    /// Its tree is needed ([`demand`](StartSignal::demand)): before, it
-    /// doesn't map or run anything.
-    demanded: Cell<bool>,
+    /// What says each input is there (the input's, the mounts'): its
+    /// inputs in the graph.
+    needs: RefCell<Vec<&'static dyn Node>>,
     /// For checking a run's recorded reads: against the input, then each
     /// other input.
     checks: RefCell<Vec<&'static Reads>>,
@@ -200,7 +197,6 @@ impl Map {
             input,
             mounts: RefCell::default(),
             needs,
-            demanded: Cell::new(false),
             checks: RefCell::new(alloc::vec![Reads::new(input, input, b"")]),
             mapping: Box::new(mapping),
             tool: RefCell::new(None),
@@ -505,37 +501,25 @@ fn leak_strs(argv: &[String]) -> &'static [&'static str] {
     Box::leak(v.into_boxed_slice())
 }
 
-impl StartSignal for Map {
-    /// Published at least once.
-    fn ready(&self) -> bool {
-        self.publishes.get() > 0
+impl Node for Map {
+    /// Its tree is there (published at least once) and up to date: the
+    /// inputs are as last mapped and every run is done or failed. A
+    /// program mounting its reader starts then.
+    fn current(&self) -> bool {
+        self.publishes.get() > 0 && self.settled()
     }
 
-    /// Its tree is needed: map and run (from now on), and demand its
-    /// inputs.
-    fn demand(&self) {
-        if !self.demanded.replace(true) {
-            let needs = self.needs.borrow().clone();
-            for n in needs {
-                n.demand();
-            }
+    /// Its input's and its mounts' producers (another map, an output).
+    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
+        for n in self.needs.borrow().iter() {
+            each(*n);
         }
     }
-}
 
-impl Map {
-    /// Demands its tree from harness code that reads it outside a mount
-    /// ([`reader`](Map::reader) in a test's driver).
-    pub fn demand(&self) {
-        StartSignal::demand(self);
-    }
-}
-
-impl Subsystem for Map {
-    fn idle(&self) -> bool {
-        if !self.demanded.get() {
-            return false; // nothing needs its tree (yet)
-        }
+    /// Needed: finish ended runs, map the inputs again if they changed,
+    /// start pending runs (or take them from the cache), publish once all
+    /// are done.
+    fn advance(&self) -> bool {
         let mut acted = false;
         let done: Vec<Worker> = {
             let mut workers = self.workers.borrow_mut();
@@ -564,13 +548,23 @@ impl Subsystem for Map {
         acted
     }
 
-    fn keeps_alive(&self) -> bool {
-        // Work for the input as it was last seen; a later change of a
-        // host directory is noticed only while something else keeps the
-        // kernel running.
+    /// Work for the inputs as they were last seen; a later change of a
+    /// host directory is noticed only while something else keeps the
+    /// kernel running.
+    fn waits_outside(&self) -> bool {
         self.dirty.get() || self.runs.borrow().iter().any(|r| matches!(r.state, State::Pending))
     }
+}
 
+impl Map {
+    /// Makes its tree a goal: for harness code that reads it outside a
+    /// mount ([`reader`](Map::reader) in a test's driver).
+    pub fn demand(&'static self) {
+        purebin::kernel::goal(self);
+    }
+}
+
+impl Subsystem for Map {
     fn summary(&self) {
         purebin::klog!("  map {}: ran {} times, {} cache hits, published {} times", self.name, self.ran.get(), self.hits.get(), self.publishes.get());
     }

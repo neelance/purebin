@@ -224,9 +224,12 @@ every `.purebin_*` section once per kernel (`Records`).
   most every millisecond after a syscall (`kernel::poll_devices_if_due`: a
   program polling in a loop mustn't starve its own packets): there are no
   interrupts.
-- When no thread can run, the kernel starts waiting programs whose
-  `StartSignal`s are all ready, else subsystems' `idle()` hooks run (rerun rules,
-  cached actions, maps, fetchers), else, the kernel being settled, the
+- When no thread can run, the scheduler takes one step: it advances the
+  first needed node of the graph that isn't current while its inputs are
+  (`kernel::Node`: rerun rules, cached actions, maps, checkouts, store
+  paths; `docs/DEMAND.md`), or starts the waiting goal programs whose
+  inputs are all current; else subsystems' `idle()` hooks run (the
+  fetchers, git), else, the kernel being settled, the
   harness's drivers (`k.when_settled`: test scripts; registration order
   doesn't matter), and the CPU spins until the next deadline or poll.
   The scheduler (`thread::pick`) is the one place that decides to go on,

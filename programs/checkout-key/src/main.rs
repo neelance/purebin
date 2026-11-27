@@ -11,7 +11,7 @@
 
 extern crate alloc;
 
-use purebin::{Kernel, StartSignal, println};
+use purebin::{Kernel, Node, println};
 use purebin_host::cache::{Cache, Cached};
 use purebin_posix as sys;
 use sys::fs::{FileSystem, Files, Output, Publish, Ram};
@@ -90,7 +90,7 @@ struct Report {
 impl Report {
     /// Called when the kernel is settled ([`Kernel::when_settled`]): true if it did something.
     fn settled(&self) -> bool {
-        if [self.a, self.b, self.c].iter().any(|x| x.runs() + x.hits() == 0) || !self.b_out.ready() {
+        if [self.a, self.b, self.c].iter().any(|x| x.runs() + x.hits() == 0) || !self.b_out.current() {
             return false;
         }
         let tree = self.b_out;

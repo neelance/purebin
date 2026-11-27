@@ -55,7 +55,7 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
 use purebin::hash::sha256;
-use purebin::kernel::{Ended, Kernel, Program, StartSignal, Subsystem};
+use purebin::kernel::{Ended, Kernel, Program, Node, Subsystem};
 use purebin_host::cache::{Cache, hex};
 use purebin::{leak, leak_str};
 use purebin_posix::fd::{Fds, O_WRONLY, Open, S_IFDIR, S_IFLNK};
@@ -94,16 +94,16 @@ pub struct Checkout {
     commit: RefCell<Option<String>>,
     tree: &'static Swap<Ram>,
     phase: Cell<Phase>,
-    /// Its tree is needed ([`demand`](StartSignal::demand)): before, git
+    /// Its tree is needed ([`demand`](Node::demand)): before, git
     /// doesn't work on it.
     demanded: Cell<bool>,
 }
 
 impl Checkout {
-    /// Demands its tree from harness code that reads it outside a mount
-    /// (a test's driver).
-    pub fn demand(&self) {
-        self.demanded.set(true);
+    /// Makes its tree a goal: for harness code that reads it outside a
+    /// mount (a test's driver).
+    pub fn demand(&'static self) {
+        purebin::kernel::goal(self);
     }
 
     /// The checkout's files, read-only (empty until it's here). A tracked
@@ -145,12 +145,16 @@ impl Checkout {
     }
 }
 
-impl StartSignal for Checkout {
-    fn ready(&self) -> bool {
+impl Node for Checkout {
+    fn current(&self) -> bool {
         self.done()
     }
-    fn demand(&self) {
-        self.demanded.set(true);
+    /// Needed: git works on it from now on (`Git`'s idle does the work).
+    fn advance(&self) -> bool {
+        !self.demanded.replace(true)
+    }
+    fn waits_outside(&self) -> bool {
+        !self.done() && !self.failed()
     }
 }
 
@@ -478,7 +482,7 @@ impl Git {
         for c in self.closures {
             c.fetch();
         }
-        self.closures.iter().all(|c| c.ready()) && self.net.outbound_resolved()
+        self.closures.iter().all(|c| c.current()) && self.net.outbound_resolved()
     }
 
     /// git's `run` ended.

@@ -77,7 +77,7 @@ use core::cell::RefCell;
 use purebin::args::{FdNum, UserPtr};
 use purebin::handler;
 use crate::fd::{Fds, O_ACCMODE, O_CLOEXEC, Open, OpenFile, S_IFDIR, S_IFLNK, Stat};
-use purebin::kernel::StartSignal;
+use purebin::kernel::Node;
 use purebin::syscall::{Ctx, Errno};
 
 const AT_EMPTY_PATH: u32 = 0x1000;
@@ -149,7 +149,7 @@ pub trait FileSystem {
     /// tree, a checkout, a store path's tree): what says it's there. A
     /// program that mounts it at setup ([`Files::mount`]) starts only once
     /// it is, as with [`Program::start_after`](purebin::Program::start_after).
-    fn ready_signal(&'static self) -> Option<&'static dyn StartSignal> {
+    fn ready_signal(&'static self) -> Option<&'static dyn Node> {
         None
     }
     /// A number that changes whenever what it shows may have changed

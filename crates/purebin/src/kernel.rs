@@ -22,6 +22,8 @@ pub struct Kernel {
     free: Table<&'static Program>,
     /// Called when the kernel is settled ([`Kernel::when_settled`]).
     drivers: Table<&'static dyn Fn() -> bool>,
+    /// Nodes kept current besides what goal programs need ([`goal`]).
+    goals: Table<&'static dyn Node>,
 }
 
 /// A list that grows while `setup` adds to it and is frozen after (see
@@ -97,7 +99,7 @@ pub(crate) fn freeze() {
 
 impl Kernel {
     const fn new() -> Self {
-        Kernel { templates: Table::new(), programs: Table::new(), subsystems: Table::new(), setup_programs: 0, free: Table::new(), drivers: Table::new() }
+        Kernel { templates: Table::new(), programs: Table::new(), subsystems: Table::new(), setup_programs: 0, free: Table::new(), drivers: Table::new(), goals: Table::new() }
     }
 
     /// Calls `driver` whenever the kernel is settled: no thread can run,
@@ -390,12 +392,12 @@ pub(crate) struct ProgramState {
     /// Why its run was aborted ([`Program::abort`]): it ended without an
     /// exit status.
     pub(crate) aborted: Option<&'static str>,
-    /// Not started yet: waits for a [`StartSignal`] ([`Program::start_after`]).
+    /// Not started yet: waits for a [`Node`] ([`Program::start_after`]).
     pub(crate) held: bool,
     /// It produces a value ([`on_demand`](Program::on_demand)): not a goal.
     pub(crate) on_demand: bool,
     /// What it waits for before each start ([`Program::start_after`]).
-    pub(crate) after: [Option<&'static dyn StartSignal>; MAX_AFTER],
+    pub(crate) after: [Option<&'static dyn Node>; MAX_AFTER],
     /// Code mapped from files, for reports (see [`process::Addr`](crate::process::Addr)).
     pub(crate) modules: crate::process::Modules,
     /// Its working directory (normalized, no leading `/`), as `chdir` left
@@ -679,13 +681,14 @@ impl Program {
 
     /// Doesn't start the program at boot: the kernel starts it once
     /// `signal` (and any other it waits for) is
-    /// [`ready`](StartSignal::ready) (e.g. [`sys::fs::Output`](crate::sys::fs::Output)
+    /// [`current`](Node::current) (e.g. [`sys::fs::Output`](crate::sys::fs::Output)
     /// when it first publishes: a server that needs `node_modules` waits
     /// for `npm ci`). Every later start (a rule restarting it) waits too
     /// while one isn't. Waiting programs don't keep the kernel running: it
     /// exits when every started program has exited (unless a subsystem
-    /// keeps it alive).
-    pub fn start_after(&self, signal: &'static dyn StartSignal) -> &Self {
+    /// keeps it alive). What a goal program waits for is needed: the
+    /// scheduler makes it current (`docs/DEMAND.md`).
+    pub fn start_after(&self, signal: &'static dyn Node) -> &Self {
         let mut s = self.state();
         s.held = true;
         let slot = s.after.iter().position(|a| a.is_none()).expect("start_after: at most MAX_AFTER (32) signals");
@@ -702,36 +705,28 @@ impl Program {
         self
     }
 
-    /// True if every signal it waits for ([`start_after`](Self::start_after)) is ready.
+    /// True if every node it waits for ([`start_after`](Self::start_after)) is current.
     fn signals_ready(&self) -> bool {
         let after = self.state().after;
-        after.into_iter().flatten().all(|s| s.ready())
+        after.into_iter().flatten().all(|s| s.current())
     }
 
-    /// It produces a value (a cached action's program): it runs only when
-    /// that value is demanded, not as a goal. Every other program is a
-    /// goal: at boot, what it waits for is demanded ([`StartSignal::demand`]).
+    /// It produces a value (a cached action's program): not a goal. Its
+    /// producer starts it when the value is needed; the scheduler doesn't.
+    /// Every other program is a goal: what it waits for is needed.
     pub fn on_demand(&self) -> &Self {
         self.state().on_demand = true;
         self
     }
 
-    /// Demands everything it waits for ([`start_after`](Self::start_after),
-    /// and the values it mounts): for a goal at boot, or for a producer
-    /// whose value was demanded.
-    pub fn demand(&self) {
+    /// Passes each node it waits for ([`start_after`](Self::start_after),
+    /// the values it mounts) to `each`: a producer's inputs are its
+    /// program's.
+    pub fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         let after = self.state().after;
-        for signal in after.into_iter().flatten() {
-            signal.demand();
+        for n in after.into_iter().flatten() {
+            each(n);
         }
-    }
-
-    /// True if every signal it waits for but `signal` is ready: for a
-    /// signal that decides something about the run (a cached action:
-    /// run it, or answer from the cache) only once its inputs are there.
-    pub fn ready_but(&self, signal: &dyn StartSignal) -> bool {
-        let after = self.state().after;
-        after.into_iter().flatten().filter(|s| !core::ptr::addr_eq(*s as *const dyn StartSignal, signal as *const dyn StartSignal)).all(|s| s.ready())
     }
 
     /// True while the program waits to be started ([`start_after`](Self::start_after),
@@ -1105,17 +1100,111 @@ pub(crate) fn poll_devices_if_due() {
     }
 }
 
-/// Something programs wait for before each start ([`Program::start_after`]).
-pub trait StartSignal {
-    /// True once a program waiting for it may start; the kernel starts
-    /// waiting programs whose signals are all ready when it is idle. E.g.
-    /// a repository's checkout once it is done (`purebin_git`).
-    fn ready(&self) -> bool;
-    /// A program that will run needs it: produce it (fetch, decide, run
-    /// the producer) and demand what that needs in turn. Nothing is
-    /// produced before (`docs/DEMAND.md`). Called again when demanded
-    /// again: do the work once.
-    fn demand(&self) {}
+/// A node of the graph the scheduler evaluates (`docs/DEMAND.md`): a
+/// value (an output, a map's tree, a checkout, a store path) or a rule.
+/// Programs wait for nodes before each start ([`Program::start_after`],
+/// and the values they mount); goals pull what they need through them.
+pub trait Node {
+    /// Its value is there and up to date: a program waiting for it may
+    /// start, a node needing it may advance. E.g. a repository's checkout
+    /// once it is done (`purebin_git`).
+    fn current(&self) -> bool;
+    /// What must be current before it can advance (its inputs): each
+    /// passed to `each`.
+    fn inputs(&self, _each: &mut dyn FnMut(&'static dyn Node)) {}
+    /// It's needed (a goal reaches it), its inputs are current and it
+    /// isn't: make progress (fetch, decide, run the producer). True if it
+    /// did something. Called again on each pass until it's current.
+    fn advance(&self) -> bool {
+        false
+    }
+    /// While needed: it waits for something outside the kernel (the
+    /// network, the host; a change of an input the harness or the host
+    /// makes, for a rule that keeps watching), so the kernel stays up.
+    fn waits_outside(&self) -> bool {
+        false
+    }
+}
+
+/// Makes `node` a goal: it's kept current (a rerun rule; a value harness
+/// code reads outside a mount, e.g. a test's driver). Programs that don't
+/// produce a value are goals already ([`Program::on_demand`]).
+pub fn goal(node: &'static dyn Node) {
+    get().goals.grow(node);
+}
+
+/// The most nodes a pass of the scheduler walks.
+const MAX_NODES: usize = 256;
+
+/// The nodes the goals need, each once, inputs before what needs them:
+/// in a fixed table (no heap: every kernel runs the scheduler).
+struct Needed {
+    nodes: [Option<&'static dyn Node>; MAX_NODES],
+    len: usize,
+}
+
+impl Needed {
+    /// Every node the goals reach: from the goal nodes, in the order they
+    /// were made goals, then from the goal programs (what they wait for),
+    /// in the order they were added.
+    fn walk() -> Needed {
+        let mut n = Needed { nodes: [None; MAX_NODES], len: 0 };
+        for g in get().goals.as_slice() {
+            n.visit(*g);
+        }
+        for p in programs() {
+            let after = match p.try_state() {
+                Some(s) if !s.on_demand => s.after,
+                _ => continue,
+            };
+            for a in after.into_iter().flatten() {
+                n.visit(a);
+            }
+        }
+        n
+    }
+
+    fn has(&self, node: &dyn Node) -> bool {
+        self.nodes[..self.len].iter().flatten().any(|m| core::ptr::addr_eq(*m as *const dyn Node, node as *const dyn Node))
+    }
+
+    fn visit(&mut self, node: &'static dyn Node) {
+        if self.has(node) {
+            return;
+        }
+        // Marked before its inputs (a cycle ends here), placed after them.
+        let at = self.len;
+        assert!(at < MAX_NODES, "scheduler: more than {MAX_NODES} nodes");
+        self.nodes[at] = Some(node);
+        self.len += 1;
+        node.inputs(&mut |i| self.visit(i));
+        // Move it behind its inputs.
+        let me = self.nodes[at].take();
+        self.nodes.copy_within(at + 1..self.len, at);
+        self.nodes[self.len - 1] = me;
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &'static dyn Node> + '_ {
+        self.nodes[..self.len].iter().flatten().copied()
+    }
+}
+
+/// True if every input of `node` is current.
+fn inputs_current(node: &dyn Node) -> bool {
+    let mut all = true;
+    node.inputs(&mut |i| all &= i.current());
+    all
+}
+
+/// One step of the scheduler: the first needed node (inputs first) that
+/// isn't current while its inputs are and makes progress, else the
+/// waiting goal programs whose inputs are all current start. One step at
+/// a time: what it did (a run stored, a tree published) is there for the
+/// next decision (two actions with the same key: the second is the
+/// first's cache hit). True if something was done.
+fn schedule() -> bool {
+    let needed = Needed::walk();
+    needed.iter().any(|node| !node.current() && inputs_current(node) && node.advance()) || start_ready()
 }
 
 /// How often idle subsystems are asked again while the CPU has nothing to do.
@@ -1126,15 +1215,16 @@ pub const IDLE_POLL_NS: u64 = 100_000_000;
 /// act (see [`Subsystem::idle`]), else, the kernel being settled, calls
 /// the drivers ([`Kernel::when_settled`]). True if something was done.
 pub(crate) fn idle() -> bool {
-    start_ready() || subsystems().any(|s| s.idle()) || get().drivers.as_slice().iter().copied().any(|d| d())
+    schedule() || subsystems().any(|s| s.idle()) || get().drivers.as_slice().iter().copied().any(|d| d())
 }
 
-/// Starts the programs waiting for signals that are all ready now. True
-/// if one started.
+/// Starts the goal programs waiting for inputs that are all current now
+/// (not a producer's program: its producer starts it). True if one
+/// started.
 fn start_ready() -> bool {
     let mut started = false;
     for p in programs() {
-        let waits = p.try_state().is_some_and(|s| s.held && s.after.iter().any(Option::is_some));
+        let waits = p.try_state().is_some_and(|s| s.held && !s.on_demand && s.after.iter().any(Option::is_some));
         if waits && p.signals_ready() {
             p.start();
             started = true;
@@ -1143,9 +1233,11 @@ fn start_ready() -> bool {
     started
 }
 
-/// True if a subsystem keeps the kernel running (see [`Subsystem::keeps_alive`]).
+/// True if a subsystem keeps the kernel running (see
+/// [`Subsystem::keeps_alive`]), or a needed node waits for something
+/// outside ([`Node::waits_outside`]).
 pub(crate) fn kept_alive() -> bool {
-    subsystems().any(|s| s.keeps_alive())
+    subsystems().any(|s| s.keeps_alive()) || Needed::walk().iter().any(|n| n.waits_outside())
 }
 
 /// Makes `s` one of `p`'s own subsystem instances (its `Fds`, its

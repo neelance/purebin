@@ -9,7 +9,7 @@ use core::cell::Cell;
 
 use super::{Access, FileSystem, Kind};
 use crate::fd::{OpenFile, Stat};
-use purebin::kernel::StartSignal;
+use purebin::kernel::Node;
 use purebin::syscall::{Ctx, Errno};
 
 /// Shows the tree last [`set`](Self::set) (see the [module docs](self)).
@@ -21,7 +21,7 @@ pub struct Swap<T: ?Sized + 'static> {
     /// to show it as a file system ([`published`](Swap::published)).
     fixed: Option<fn(&'static T) -> &'static dyn FileSystem>,
     /// What says its tree is there ([`ready_when`](Swap::ready_when)).
-    signal: Cell<Option<&'static dyn StartSignal>>,
+    signal: Cell<Option<&'static dyn Node>>,
     /// How often [`set`](Swap::set) swapped in a tree.
     sets: Cell<u64>,
 }
@@ -52,7 +52,7 @@ impl<T: ?Sized + FileSystem> Swap<T> {
     /// Its tree is there once `signal` is ready (a map's first publish, a
     /// checkout): a program mounting it starts then
     /// ([`FileSystem::ready_signal`]).
-    pub fn ready_when(&self, signal: &'static dyn StartSignal) -> &Self {
+    pub fn ready_when(&self, signal: &'static dyn Node) -> &Self {
         self.signal.set(Some(signal));
         self
     }
@@ -127,7 +127,7 @@ impl<T: ?Sized + FileSystem> FileSystem for Swap<T> {
     fn kind(&self) -> Kind {
         self.kind
     }
-    fn ready_signal(&'static self) -> Option<&'static dyn StartSignal> {
+    fn ready_signal(&'static self) -> Option<&'static dyn Node> {
         self.signal.get()
     }
     /// Its swaps and its tree's changes (both only grow).

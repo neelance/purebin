@@ -51,7 +51,7 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
 use purebin::hash::sha256;
-use purebin::kernel::{StartSignal, Subsystem};
+use purebin::kernel::{Node, Subsystem};
 use purebin_host::cache::hex;
 use crate::download::{Downloads, Fetch, Hash};
 use purebin::leak_str;
@@ -151,8 +151,8 @@ impl Nix {
     }
 
     /// The closure of `path` (`/nix/store/<hash>-<name>`), fetched when
-    /// it's demanded ([`StartSignal::demand`]: a program that will run
-    /// waits for it or mounts its tree) or [`fetch`](Closure::fetch)ed:
+    /// it's needed (a node the scheduler advances: a program that will
+    /// run waits for it or mounts its tree) or [`fetch`](Closure::fetch)ed:
     /// not if nothing needs it. Lives for the rest of the run.
     pub fn closure(&'static self, path: &str) -> &'static Closure {
         self.new_closure(path, false)
@@ -342,12 +342,17 @@ impl Closure {
 
 /// Programs that need the closure (its loader, libraries) start once it's
 /// all here: `p.start_after(closure)`.
-impl StartSignal for Closure {
-    fn ready(&self) -> bool {
+impl Node for Closure {
+    fn current(&self) -> bool {
         self.state.get() == Phase::Done
     }
-    fn demand(&self) {
+    /// Needed: fetch it (the store does the work, `Nix`'s idle).
+    fn advance(&self) -> bool {
         self.fetch();
+        false
+    }
+    fn waits_outside(&self) -> bool {
+        !self.current() && !self.failed()
     }
 }
 
@@ -409,7 +414,7 @@ impl FileSystem for StoreDir {
     fn kind(&self) -> purebin_posix::fs::Kind {
         purebin_posix::fs::Kind::Named(self.prefix)
     }
-    fn ready_signal(&'static self) -> Option<&'static dyn StartSignal> {
+    fn ready_signal(&'static self) -> Option<&'static dyn Node> {
         Some(self.closure)
     }
     fn version(&self) -> Option<u64> {
