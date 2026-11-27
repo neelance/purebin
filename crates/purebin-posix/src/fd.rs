@@ -287,13 +287,6 @@ impl Fds {
         fds
     }
 
-    /// Closes every descriptor (an image replaced by `execve` lets go of
-    /// its table: what the new one inherited stays open there).
-    pub(crate) fn close_all(&self) {
-        let old = core::mem::take(&mut *self.table.borrow_mut());
-        drop(old); // outside the borrow: dropping a file may run code
-    }
-
     /// A new table with stdin (empty: reads give end of file) at fd 0,
     /// stdout (the UART, QEMU stdout) at 1 and stderr (QEMU stderr) at 2,
     /// for `program`. It lives for the rest of the run.
@@ -405,6 +398,12 @@ impl Fds {
 impl purebin::kernel::Subsystem for Fds {
     /// Its program exited: close every descriptor, as Linux does.
     fn program_exited(&self, _program: &'static purebin::Program) {
+        self.released();
+    }
+
+    /// Its process's image was replaced (`execve`: what the new table
+    /// inherited stays open there) or released: close every descriptor.
+    fn released(&self) {
         let old = core::mem::take(&mut *self.table.borrow_mut());
         drop(old); // outside the borrow: dropping a file may run code
     }

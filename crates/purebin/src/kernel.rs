@@ -638,10 +638,15 @@ impl Program {
             assert!(s.spawned && !s.released, "release: only a process from Template::spawn, once");
             assert!(s.exited.is_some() || s.aborted.is_some(), "release: the process hasn't exited");
             s.released = true;
+            let old = s.own.as_slice().to_vec();
             s.own.clear();
             let space = core::mem::replace(&mut s.space, usize::MAX);
-            (!core::mem::take(&mut s.shares_space)).then_some(space)
+            ((!core::mem::take(&mut s.shares_space)).then_some(space), old)
         };
+        let (space, old) = space;
+        for sub in old {
+            sub.released();
+        }
         if let Some(space) = space {
             crate::mmu::free_space(space);
         }
@@ -999,6 +1004,12 @@ pub trait Subsystem {
     fn at_exit(&self) {}
     /// A program exited: let go of what it held (e.g. close its descriptors).
     fn program_exited(&self, _program: &'static Program) {}
+    /// This instance, made for one process ([`register_subsystem_for`]),
+    /// is let go: the process's image was replaced (`execve`; after the new
+    /// image's setup, so its instances could inherit from this one) or the
+    /// process was released ([`Program::release`]). Let go of what it
+    /// holds. Not an exit: an `execve`'s process and run go on.
+    fn released(&self) {}
     /// A program was restarted ([`Program::restart`]): set it up again.
     fn program_started(&self, _program: &'static Program) {}
     /// A program is about to start a run of its own: at boot, or
@@ -1254,20 +1265,27 @@ impl Program {
             (s.index, s.pid)
         };
         crate::thread::end_program(index);
-        {
+        let old = {
             let mut s = self.state();
             for nr in 0..=nr::MAX {
                 s.syscalls[nr] = None;
             }
+            let old = s.own.as_slice().to_vec();
             s.own.clear();
             s.argv = argv;
             s.envp = Some(envp);
             if core::mem::take(&mut s.shares_space) {
                 s.space = usize::MAX; // the parent's: not freed
             }
-        }
+            old
+        };
         self.template.set(template);
         set_up(setup, self);
+        // The old image's instances go, once the new ones took what they
+        // inherit (descriptors without `O_CLOEXEC`).
+        for sub in old {
+            sub.released();
+        }
         self.launch(index, pid);
     }
 

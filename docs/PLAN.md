@@ -964,3 +964,11 @@ fn setup(k: &mut Kernel) {
   a little: `Map::mount` with its checks, and `tracked` arguments, cost
   more than the two copies' removed key and store code) (from a code
   review).
+- `Subsystem::released`: the core tells a process's own instances when
+  it lets them go, at an `execve` (after the new image's setup, so its
+  instances could inherit) and at `Program::release`. Not
+  `program_exited`: an `execve` isn't an exit (calling that would
+  publish outputs, end the rule's run and wake a waiting parent). `Fds`
+  closes its table there; the hand-written `close_all` in `sys::spawn`
+  went. Code: +16 lines (estimated ~+5: copying the old list out of the
+  state and calling it after the setup) (from a code review).

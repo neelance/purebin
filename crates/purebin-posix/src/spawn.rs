@@ -367,7 +367,6 @@ pub mod handlers {
                 setup(p, fds);
                 new_fds = Some(fds);
             });
-            old.close_all();
             let vfork_parent = {
                 let mut procs = this.procs.borrow_mut();
                 let q = procs.iter_mut().find(|q| core::ptr::eq(q.program, me)).expect("a known process");

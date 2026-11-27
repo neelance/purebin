@@ -276,7 +276,8 @@ the file system when the action ends, not logged byte by byte;
    address space and reuses its memory and slot. `purebin_map` makes a
    process per run (at most `workers` at once) instead of a pool.
    Shortcuts: the released process's subsystem instances are leaked,
-   not dropped (they're `&'static`); a kernel whose `setup` makes no
+   not dropped (they're `&'static`; `Subsystem::released` tells them to
+   let go of what they hold, as at an `execve`); a kernel whose `setup` makes no
    programs exits with 0.
 3. Done: `sys::spawn::Processes`. Templates there have a setup function
    `|p, fds|` that runs per process (at boot, for a `vfork` child with
