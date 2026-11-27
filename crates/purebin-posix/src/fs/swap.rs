@@ -7,7 +7,7 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::Cell;
 
-use super::{Access, FileSystem};
+use super::{Access, FileSystem, Kind};
 use crate::fd::{OpenFile, Stat};
 use purebin::syscall::{Ctx, Errno};
 
@@ -15,33 +15,33 @@ use purebin::syscall::{Ctx, Errno};
 pub struct Swap<T: ?Sized + 'static> {
     fs: Cell<&'static T>,
     write: bool,
-    tracked: bool,
+    kind: Kind,
     /// Each tree it shows is fixed once set, so one is a snapshot: how
     /// to show it as a file system ([`published`](Swap::published)).
     fixed: Option<fn(&'static T) -> &'static dyn FileSystem>,
 }
 
 impl<T: ?Sized + FileSystem> Swap<T> {
-    fn new(fs: &'static T, write: bool, tracked: bool, fixed: Option<fn(&'static T) -> &'static dyn FileSystem>) -> &'static Swap<T> {
-        Box::leak(Box::new(Swap { fs: Cell::new(fs), write, tracked, fixed }))
+    fn new(fs: &'static T, write: bool, kind: Kind, fixed: Option<fn(&'static T) -> &'static dyn FileSystem>) -> &'static Swap<T> {
+        Box::leak(Box::new(Swap { fs: Cell::new(fs), write, kind, fixed }))
     }
 
-    /// Programs may write it (the tree shown at the time).
+    /// Programs may write it (the tree shown at the time): a run's own
+    /// output, not an input ([`Kind::Fixed`]).
     pub fn writable(fs: &'static T) -> &'static Swap<T> {
-        Swap::new(fs, true, false, None)
+        Swap::new(fs, true, Kind::Fixed, None)
     }
 
-    /// Read-only, and an input whose reads are tracked
-    /// ([`FileSystem::tracked`]): it changes as the kernel runs.
+    /// Read-only, and an input whose reads are tracked ([`Kind::Tracked`]):
+    /// it changes as the kernel runs.
     pub fn input(fs: &'static T) -> &'static Swap<T> {
-        Swap::new(fs, false, true, None)
+        Swap::new(fs, false, Kind::Tracked, None)
     }
 
-
-    /// Read-only, and fixed by the kernel image once it's there (a
-    /// download pinned by hash): not tracked.
-    pub fn pinned(fs: &'static T) -> &'static Swap<T> {
-        Swap::new(fs, false, false, None)
+    /// Read-only, and content-addressed ([`Kind::Named`]: the Nix store,
+    /// whose paths name their contents): reads are recorded by name.
+    pub fn named(fs: &'static T) -> &'static Swap<T> {
+        Swap::new(fs, false, Kind::Named(""), None)
     }
 
     /// The tree it shows now.
@@ -66,7 +66,7 @@ impl<T: FileSystem> Swap<T> {
     /// gives a program the one shown when its run first looks, for the
     /// whole run ([`FileSystem::snapshot`]).
     pub fn published(fs: &'static T) -> &'static Swap<T> {
-        Swap::new(fs, false, true, Some(|t| t))
+        Swap::new(fs, false, Kind::Tracked, Some(|t| t))
     }
 }
 
@@ -110,8 +110,8 @@ impl<T: ?Sized + FileSystem> FileSystem for Swap<T> {
     fn read_only(&self) -> bool {
         !self.write || self.get().read_only()
     }
-    fn tracked(&self) -> bool {
-        self.tracked
+    fn kind(&self) -> Kind {
+        self.kind
     }
     fn snapshot(&self) -> Option<&'static dyn FileSystem> {
         self.fixed.map(|show| show(self.get()))

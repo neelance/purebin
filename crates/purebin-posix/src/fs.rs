@@ -100,6 +100,26 @@ impl Access {
     pub const READ: Access = Access { read: true, write: false };
 }
 
+/// How a file system's contents are fixed, which says what a cache key
+/// needs of it ([`FileSystem::kind`]; see `docs/TREES.md`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    /// Fixed by the kernel image (embedded files, the harness's own
+    /// files), or not an input (a run's own root and outputs). Every
+    /// cache key holds the image: nothing to record.
+    Fixed,
+    /// Content-addressed: a path names its contents (the Nix store, at
+    /// `/<hash>-<name>`), so which paths were read is enough: reads are
+    /// recorded by name only, and with this identity (what the paths are
+    /// relative to: a store path, for a tree inside one).
+    Named(&'static str),
+    /// Changes while the kernel runs, or between boots (a [`Source`], an
+    /// output's reader, a host directory, a git checkout): every read is
+    /// recorded with what it saw ([`Files::inputs`]), so a rule notices
+    /// a change and a cache key holds what was read.
+    Tracked,
+}
+
 /// A file system that can be mounted in [`Files`]. Paths are normalized and
 /// relative to the file system's root (`b""` is the root itself, `b"a/b"`
 /// a file in directory `a`). A node is the file system's own number for a
@@ -124,13 +144,11 @@ pub trait FileSystem {
     fn as_root(&'static self) -> Option<&'static Ram> {
         None
     }
-    /// What can be in it changes while the kernel runs (a [`Source`], an
-    /// output's reader, a host directory): it's an input whose reads are
-    /// recorded ([`Files::inputs`]), so a rule notices a change and a
-    /// cache key holds what was read. Others are pinned: their content is
-    /// fixed by the kernel image, which every cache key includes.
-    fn tracked(&self) -> bool {
-        false
+    /// What a cache key needs of it ([`Kind`]). Tracked unless it says
+    /// otherwise: a file system that forgets costs some hashing, never a
+    /// wrong cache hit.
+    fn kind(&self) -> Kind {
+        Kind::Tracked
     }
     /// Its files are made at each open ([`Generated`]): not an input a
     /// cache key can hold.
@@ -357,7 +375,8 @@ pub struct Files {
     trees: RefCell<Vec<&'static str>>,
     /// Missing system paths that lookups asked for, for the summary.
     missing: RefCell<Vec<Vec<u8>>>,
-    /// The reads of its inputs, one per tracked mount ([`inputs`](Files::inputs)).
+    /// The reads of its inputs, one per mount that isn't [`Kind::Fixed`]
+    /// ([`inputs`](Files::inputs)).
     tracked: RefCell<Vec<&'static Reads>>,
     /// What its program's runs write ([`output`](Files::output)).
     outputs: RefCell<Vec<&'static Output>>,
@@ -447,7 +466,7 @@ impl Files {
             per_run: RefCell::default(),
         }));
         purebin::kernel::register_subsystem_for(fds.program(), files);
-        if root.tracked() {
+        if root.kind() != Kind::Fixed {
             files.tracked.borrow_mut().push(Reads::new(root, root, b""));
         }
         files
@@ -535,14 +554,14 @@ impl Files {
             }
         }
         self.mounts.borrow_mut().push(Mount { at, fs });
-        if fs.tracked() {
+        if fs.kind() != Kind::Fixed {
             self.tracked.borrow_mut().push(Reads::new(fs, latest, at.as_bytes()));
         }
         self
     }
 
     /// What the program read of its inputs (mounts that are
-    /// [`tracked`](FileSystem::tracked)), one set per mount, in mount
+    /// not [`Kind::Fixed`]), one set per mount, in mount
     /// order: which paths exist and as what, what files and listings it
     /// opened (content hashes), which links it followed. See [`Reads`].
     /// Rules take them from here (`rerun::when_changed`, `cache.action`).

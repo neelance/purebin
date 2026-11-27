@@ -29,6 +29,9 @@ fn stat(node: usize) -> Stat {
 }
 
 impl FileSystem for Dev {
+    fn kind(&self) -> super::Kind {
+        super::Kind::Fixed // the same in every kernel
+    }
     fn lookup(&self, path: &[u8]) -> Result<usize, Errno> {
         if path.is_empty() {
             return Ok(0);

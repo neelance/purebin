@@ -167,10 +167,6 @@ impl Host {
 }
 
 impl FileSystem for Host {
-    /// You edit it while the kernel runs: an input whose reads count.
-    fn tracked(&self) -> bool {
-        true
-    }
     fn lookup(&self, path: &[u8]) -> Result<usize, Errno> {
         self.client.borrow_mut().with(path, |_, _| Ok(()))?;
         Ok(self.node(path))

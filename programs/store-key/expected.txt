@@ -1,0 +1,2 @@
+b's output: npm 11.19.1
+a: ran 1x, 0 cache hits; b: ran 1x, 0 cache hits

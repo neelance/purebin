@@ -920,3 +920,18 @@ fn setup(k: &mut Kernel) {
   `programs/checkout-key` (two commits, one cached action; failed
   before: the second was the first's cache hit). Code: 1 line, plus
   docs (from a code review).
+- Input kinds instead of tracked or pinned: `FileSystem::kind()` is
+  `Kind::Fixed` (bytes in the kernel image, or a run's own: `Ram`,
+  `ReadOnly`, `Dev`, a writable `Swap`), `Kind::Named(id)`
+  (content-addressed: the Nix store, recorded by name only, with the
+  tree's identity for a tree inside a store path) or `Kind::Tracked`,
+  the default: a file system that forgets its kind costs hashing, never
+  a wrong cache hit. `Swap::pinned` went (its last user was the store,
+  now `Swap::named`). Fixes a case of the checkout bug that remained:
+  npm's tree from two Node versions mounted at the same path looked the
+  same to a cache key (pinned, untracked), so an action over one could
+  return the other's output when the version is a kernel argument. New
+  test `programs/store-key` (failed before: Node 24's npm reported as
+  Node 26's 11.20.0). Code: +59 lines (estimated 30 to 40: the
+  identity entry for trees inside a store path wasn't in the estimate)
+  (from a code review).

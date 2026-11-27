@@ -138,7 +138,7 @@ impl Nix {
 
     /// A new store for `downloads` (see [`Downloads::nix`]).
     pub(crate) fn create(downloads: &'static Downloads) -> &'static Nix {
-        let later = Swap::pinned(Ram::new());
+        let later = Swap::named(Ram::new());
         let nix: &'static Nix = Box::leak(Box::new(Nix { downloads, store: later, paths: RefCell::default(), closures: RefCell::default() }));
         purebin::kernel::register_subsystem(nix);
         nix
@@ -337,7 +337,7 @@ impl Closure {
     /// as a read-only file system of its own (empty until it's here): to
     /// mount where a program expects it.
     pub fn tree(&self, path: &str) -> &'static dyn FileSystem {
-        Box::leak(Box::new(StoreDir { store: self.nix.store, prefix: format!("{}/{}", self.top, path.trim_matches('/')).into_bytes() }))
+        Box::leak(Box::new(StoreDir { store: self.nix.store, prefix: purebin::leak_str(format!("{}/{}", self.top, path.trim_matches('/')).as_bytes()) }))
     }
 
     /// The top store path, `/nix/store/<hash>-<name>`.
@@ -386,12 +386,14 @@ impl Subsystem for Nix {
 /// are looked up under its prefix; nodes are the store's own.
 struct StoreDir {
     store: &'static Swap<Ram>,
-    prefix: Vec<u8>,
+    /// `<hash>-<name>/<dir>`: also its identity, as its paths don't name
+    /// the store path.
+    prefix: &'static str,
 }
 
 impl FileSystem for StoreDir {
     fn lookup(&self, path: &[u8]) -> Result<usize, purebin::syscall::Errno> {
-        if path.is_empty() { self.store.lookup(&self.prefix) } else { self.store.lookup(&[&self.prefix[..], b"/", path].concat()) }
+        if path.is_empty() { self.store.lookup(self.prefix.as_bytes()) } else { self.store.lookup(&[self.prefix.as_bytes(), b"/", path].concat()) }
     }
     fn stat(&self, node: usize) -> purebin_posix::fd::Stat {
         self.store.stat(node)
@@ -404,6 +406,9 @@ impl FileSystem for StoreDir {
     }
     fn read_only(&self) -> bool {
         true
+    }
+    fn kind(&self) -> purebin_posix::fs::Kind {
+        purebin_posix::fs::Kind::Named(self.prefix)
     }
     fn readlink(&self, node: usize) -> Option<&'static [u8]> {
         self.store.readlink(node)

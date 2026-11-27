@@ -156,9 +156,6 @@ impl StartSignal for Output {
 // The consumers' view: changes with each publish, so a consumer sees the
 // tree published when its run started (`Files::mount`), an input.
 read_only_through!(Output, self => self.published.get(), {
-    fn tracked(&self) -> bool {
-        true
-    }
     fn snapshot(&self) -> Option<&'static dyn FileSystem> {
         Some(self.published.get())
     }

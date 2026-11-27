@@ -68,9 +68,6 @@ impl Source {
 
 // As it is now (for read tracking and the harness).
 read_only_through!(Source, self => self.ram, {
-    fn tracked(&self) -> bool {
-        true
-    }
     /// A copy that shares the files' bytes: the harness's files are
     /// embedded (never freed), and edits replace entries, so the copy
     /// stays as it was. One copy per state.
@@ -117,7 +114,7 @@ impl PerRun {
 }
 
 read_only_through!(PerRun, self => self.tree(), {
-    fn tracked(&self) -> bool {
-        self.source.tracked()
+    fn kind(&self) -> super::Kind {
+        self.source.kind()
     }
 });

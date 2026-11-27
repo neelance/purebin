@@ -19,6 +19,10 @@
 //!   directory's names as opened (for listings);
 //! - a link's target, if it was followed or read.
 //!
+//! For a content-addressed file system ([`Kind::Named`]: the Nix store)
+//! only names are recorded (what exists, as what), with its identity: a
+//! file's name already says its contents.
+//!
 //! [`Reads::changed`] asks the file system again for each and names the
 //! first path that differs. If two observations of the same path in one
 //! run already differ (it changed while the program ran), that path
@@ -35,7 +39,7 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use super::{Access, FileSystem};
+use super::{Access, FileSystem, Kind};
 use purebin::hash::{Sha256, sha256};
 use crate::fd::{OpenFile, S_IFDIR, S_IFLNK, Stat};
 use purebin::syscall::Errno;
@@ -65,12 +69,25 @@ pub struct Reads {
     seen: RefCell<BTreeMap<Vec<u8>, Seen>>,
     /// A path observed differently twice in this run.
     inconsistent: RefCell<Option<Vec<u8>>>,
+    /// For a [`Kind::Named`] file system: its identity (recorded as the
+    /// entry [`NAMED`]); only names are recorded.
+    named: Option<&'static str>,
 }
+
+/// The entry holding a [`Kind::Named`] file system's identity (no path
+/// has a NUL).
+const NAMED: &[u8] = b"\0named";
 
 impl Reads {
     #[doc(hidden)]
     pub fn new(fs: &'static dyn FileSystem, latest: &'static dyn FileSystem, at: &[u8]) -> &'static Reads {
-        Box::leak(Box::new(Reads { fs, latest, at: at.to_vec(), seen: RefCell::default(), inconsistent: RefCell::default() }))
+        let named = match fs.kind() {
+            Kind::Named(id) => Some(id),
+            _ => None,
+        };
+        let reads: &'static Reads = Box::leak(Box::new(Reads { fs, latest, at: at.to_vec(), seen: RefCell::default(), inconsistent: RefCell::default(), named }));
+        reads.clear();
+        reads
     }
 
     /// `path` (within the file system) as the program sees it: absolute,
@@ -116,12 +133,19 @@ impl Reads {
 
     /// A `stat` of `path`.
     pub(super) fn stated(&self, path: &[u8], st: &Stat) {
+        if self.named.is_some() && st.mode & S_IFMT != S_IFDIR {
+            return; // its name says it
+        }
         self.note(path, (st.mode, st.size), |s| &mut s.meta);
     }
 
     /// `path` opened as `file` (node `node`).
     pub(super) fn opened(&self, path: &[u8], node: usize, file: &Rc<dyn OpenFile>) {
-        let hash = if file.stat().mode & S_IFMT == S_IFDIR { listing_hash(self.fs, node) } else { contents_hash(&**file) };
+        let dir = file.stat().mode & S_IFMT == S_IFDIR;
+        if self.named.is_some() && !dir {
+            return; // its name says it
+        }
+        let hash = if dir { listing_hash(self.fs, node) } else { contents_hash(&**file) };
         self.note(path, hash, |s| &mut s.contents);
     }
 
@@ -142,12 +166,16 @@ impl Reads {
 
     /// How many paths were seen.
     pub fn len(&self) -> usize {
-        self.seen.borrow().len()
+        self.seen.borrow().len() - usize::from(self.named.is_some())
     }
 
     /// Forgets everything (for a new run of the program).
     pub fn clear(&self) {
-        self.seen.borrow_mut().clear();
+        let mut seen = self.seen.borrow_mut();
+        seen.clear();
+        if let Some(id) = self.named {
+            seen.insert(NAMED.to_vec(), Seen { link: Some(id.as_bytes().to_vec()), ..Seen::default() });
+        }
         *self.inconsistent.borrow_mut() = None;
     }
 
@@ -160,6 +188,7 @@ impl Reads {
         self.seen
             .borrow()
             .iter()
+            .filter(|(path, _)| path.as_slice() != NAMED)
             .map(|(path, s)| {
                 let mut line = String::from_utf8_lossy(&self.full(path)).into_owned();
                 match s.kind {
@@ -241,6 +270,13 @@ impl Reads {
     /// (for a per-run view: as its source has it now).
     fn observe(&self, path: &[u8], was: &Seen) -> Seen {
         let fs = self.latest;
+        if path == NAMED {
+            let id = match fs.kind() {
+                Kind::Named(id) => Some(id.as_bytes().to_vec()),
+                _ => None,
+            };
+            return Seen { link: id, ..Seen::default() };
+        }
         let node = fs.lookup(path);
         let mut now = Seen::default();
         if was.kind.is_some() {

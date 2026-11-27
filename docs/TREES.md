@@ -79,18 +79,26 @@ repository after the commit. This is `Output::start_from` without a
 special case. A failed command (non-zero exit, `Publish::Exit`) doesn't
 publish, so the next one starts from the last good repository.
 
-**What a run read is what its cache key is.** Inputs come in two kinds,
-decided by the source, not by the harness author:
+**What a run read is what its cache key is.** Inputs come in three
+kinds (`sys::fs::Kind`), decided by the source, not by the harness
+author, and tracked unless the source says otherwise:
 
-- **pinned**: the content is fixed by the kernel image (files embedded
-  with `include_bytes!`, the harness's base files, store paths and
-  downloads pinned by hash, `ReadOnly` trees). The kernel image's hash
-  is already part of every cache key: no tracking needed.
+- **fixed**: the content is in the kernel image (files embedded with
+  `include_bytes!`, the harness's base files, `ReadOnly` trees), or not
+  an input (a run's own root and outputs). The kernel image's hash is
+  already part of every cache key: nothing to record. Only file systems
+  whose bytes are image data can say so; nothing fetched at run time.
+- **named**: content-addressed (the Nix store: `/<hash>-<name>` names its
+  contents). Reads are recorded by name only (what exists, as what),
+  with the tree's identity (a store path, for a tree inside one): cheap,
+  and right whichever store path a harness picked.
 - **tracked**: sources that change (host directories, trees the harness
   builds at run time, outputs of other runs, git checkouts: a commit
-  given at boot or resolved from a branch isn't in the image). Every read of one is
-  recorded (`Reads`) automatically: there's no `files.track(fs)` to
-  forget, and no untracked input a cache could miss.
+  given at boot or resolved from a branch isn't in the image), and any
+  file system that doesn't say otherwise. Every read of one is recorded
+  (`Reads`) automatically: there's no `files.track(fs)` to forget, and
+  a file system that forgets its kind costs hashing, never a wrong
+  cache hit.
 
 A cached action's key is then complete by construction: the kernel
 image and the reads of its tracked inputs. Its result is its outputs,

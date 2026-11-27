@@ -267,6 +267,9 @@ impl ReadOnly {
 }
 
 impl FileSystem for ReadOnly {
+    fn kind(&self) -> super::Kind {
+        super::Kind::Fixed // embedded in the kernel image
+    }
     fn lookup(&self, path: &[u8]) -> Result<usize, Errno> {
         if let Some(&n) = self.by_path.borrow().get(path) {
             return Ok(n);

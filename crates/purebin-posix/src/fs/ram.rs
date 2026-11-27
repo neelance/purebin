@@ -696,6 +696,9 @@ impl Ram {
 }
 
 impl FileSystem for Ram {
+    fn kind(&self) -> super::Kind {
+        super::Kind::Fixed // the harness's files, or a run's own
+    }
     fn lookup(&self, path: &[u8]) -> Result<usize, Errno> {
         self.table.borrow().lookup(path)
     }
