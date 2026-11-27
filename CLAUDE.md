@@ -21,8 +21,9 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
     `AT_HWCAP`/`AT_HWCAP2` from the CPU's ID registers (`arch::hwcaps`),
     code modules for reports), syscall (dispatch, stop reports, trace, exit
     summary), args (typed arguments, `handler!`), heap (kernel `alloc`),
-    kernel (`Kernel`, `Template`: binary, syscall table, summary counters;
-    `Program`: a process of a template, the `Subsystem` hooks), thread
+    kernel (`Kernel`, `Template`: binary, name, environment, summary
+    counters; `Program`: a process of a template, with its own syscall
+    table; the `Subsystem` hooks), thread
     (threads on the one CPU: switching, block/wake, deadlock report),
     clock, ready (the ready-made handler list as strings:
     `ready_list.rs`), nr (syscall numbers), hash (SHA-256: the CPU's

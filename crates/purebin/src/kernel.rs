@@ -107,8 +107,9 @@ impl Kernel {
     /// have, with the exit code of the last one added (like a shell
     /// pipeline).
     ///
-    /// The short form of a [`Template`] (binary, syscall table) plus its
-    /// first process (the returned [`Program`]): settings made on the
+    /// The short form of a [`Template`] (binary, name, environment) plus
+    /// its first process (the returned [`Program`], with its own syscall
+    /// table): `env`, `named`, `permissive` and `stack_size` made on the
     /// program go to its template.
     pub fn program(&mut self, elf: &'static [u8], argv: &'static [&'static str]) -> &'static Program {
         self.new_program(Binary::Elf(elf), argv)
@@ -212,8 +213,12 @@ impl<T> Guarded<T> {
 /// with the counters behind the syscall summary (which is per template).
 /// Each process has its own syscall table (its handlers are bound to its
 /// own subsystem instances, e.g. its `Fds`); the template records which
-/// handler answered each syscall, for the summary. Made in `setup` (today by [`Kernel::program`], one per
-/// program) and fixed after. See `docs/PROCESSES.md`.
+/// handler answered each syscall, for the summary. The rule: a template
+/// holds what every process of it shares (binary, name, default
+/// environment, `permissive`, stack size), a process what each start may
+/// change (argv, the environment `execve` gives, its syscall table). Made
+/// in `setup` (by [`Kernel::program`], or [`Kernel::template`] for
+/// processes made later) and fixed after. See `docs/PROCESSES.md`.
 pub struct Template {
     state: Guarded<TemplateState>,
 }
@@ -453,19 +458,22 @@ impl Program {
         self.state.try_borrow()
     }
 
-    /// The template it was made from (its binary and syscall table).
+    /// The template it was made from (its binary, name and default
+    /// environment; not its syscall table, which is the process's own).
     pub fn template(&self) -> &'static Template {
         self.template.get()
     }
 
-    /// Environment variables, as `"KEY=value"` strings. Default: none.
+    /// Environment variables, as `"KEY=value"` strings, on its template:
+    /// every process of it starts with them unless `execve` gives others.
+    /// Default: none.
     pub fn env(&self, envp: &'static [&'static str]) -> &Self {
         self.template.get().state().envp = envp;
         self
     }
 
     /// Installs the handler for syscall number `nr` (see [`nr`](crate::nr))
-    /// in this program's table (its template's). A syscall registered twice is a mistake: it
+    /// in this process's own table. A syscall registered twice is a mistake: it
     /// panics at boot, naming the syscall and the harness line. Use a ready-made
     /// handler from [`sys`](crate::sys): a plain one (e.g.
     /// `sys::console::write`) or one bound to a subsystem instance (e.g.
@@ -491,21 +499,24 @@ impl Program {
         self
     }
 
-    /// Unknown syscalls return `-ENOSYS` (and are logged) instead of stopping the kernel.
+    /// Unknown syscalls return `-ENOSYS` (and are logged) instead of
+    /// stopping the kernel: on its template, for every process of it.
     pub fn permissive(&self) -> &Self {
         self.template.get().state().permissive = true;
         self
     }
 
     /// Names the program in reports, e.g. `npm` for `node .../npm-cli.js`
-    /// (default: argv[0]'s file name).
+    /// (default: argv[0]'s file name): its template's name, for every
+    /// process of it.
     pub fn named(&self, name: &'static str) -> &Self {
         self.template.get().state().name = name;
         self
     }
 
-    /// Size of the program's stack. Default: 8 MiB, like Linux's usual
-    /// `ulimit -s`. Demand-zero, so only the pages the program touches use RAM.
+    /// Size of the program's stack, on its template (for every process of
+    /// it). Default: 8 MiB, like Linux's usual `ulimit -s`. Demand-zero, so
+    /// only the pages the program touches use RAM.
     pub fn stack_size(&self, bytes: usize) -> &Self {
         self.template.get().state().stack_size = bytes;
         self
