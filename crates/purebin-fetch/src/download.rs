@@ -190,11 +190,7 @@ impl Downloads {
     pub fn new(k: &mut Kernel, cache: &'static Cache, net: &'static Net, entropy: &'static HostEntropy) -> &'static Downloads {
         // The fetcher's store paths: xtask puts their closures into the
         // cache before boot (it can't fetch itself).
-        // A section of their own and no #[used]: the records are linked
-        // exactly when this code is (linker.ld gathers the sections).
-        #[unsafe(link_section = concat!(".purebin_nix_prefetch.", module_path!(), ".", line!(), ".", column!()))]
-        static CURL_PATHS: [crate::nix::NixPrefetch; 2] = [crate::nix::NixPrefetch::new(CURL), crate::nix::NixPrefetch::new(CACERT)];
-        ::core::hint::black_box(&CURL_PATHS);
+        let curl_paths = purebin::record!(".purebin_nix_prefetch", [crate::nix::NixPrefetch; 2], [crate::nix::NixPrefetch::new(CURL), crate::nix::NixPrefetch::new(CACERT)]);
         let root = Ram::new();
         root.dir("/out").dir("/etc").dir("/in");
         root.file("/etc/passwd", b"root:x:0:0:root:/root:/bin/sh\n");
@@ -285,7 +281,7 @@ impl Downloads {
         }));
         purebin::kernel::register_subsystem(d);
         let nix = d.nix();
-        let [curl_rec, cacert_rec] = &CURL_PATHS;
+        let [curl_rec, cacert_rec] = curl_paths;
         let curl = nix.closure_from_cache(curl_rec.path());
         d.curl.set(Some([curl, nix.closure_from_cache(cacert_rec.path())]));
         d

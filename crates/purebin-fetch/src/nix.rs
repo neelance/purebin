@@ -70,19 +70,13 @@ pub struct NixPrefetch {
 impl NixPrefetch {
     /// The record for store path `path` (`/nix/store/<hash>-<name>`).
     pub const fn new(path: &str) -> NixPrefetch {
-        let (p, mut rec, mut i) = (path.as_bytes(), [0u8; 128], 0);
-        assert!(p.len() < 128, "nix: store path too long for a prefetch record");
-        while i < p.len() {
-            rec[i] = p[i];
-            i += 1;
-        }
-        NixPrefetch { path: rec }
+        assert!(path.len() < 128, "nix: store path too long for a prefetch record");
+        NixPrefetch { path: purebin::record::padded(path) }
     }
 
     /// The store path.
     pub fn path(&self) -> &str {
-        let len = self.path.iter().position(|&b| b == 0).unwrap_or(128);
-        core::str::from_utf8(&self.path[..len]).unwrap_or("")
+        purebin::record::unpadded(&self.path)
     }
 }
 

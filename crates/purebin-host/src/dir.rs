@@ -54,42 +54,17 @@ pub struct HostDir {
 impl HostDir {
     /// The record for `path`, relative to the directory of source `file`.
     pub const fn new(file: &str, path: &str) -> HostDir {
-        let (f, p) = (file.as_bytes(), path.as_bytes());
-        assert!(f.len() < 256 && !p.is_empty() && p.len() < 256, "host_dir!: path must be 1 to 255 bytes");
-        let mut rec = HostDir { file: [0; 256], path: [0; 256], tag: [0; 32] };
-        let mut hash: u64 = 0xcbf2_9ce4_8422_2325; // FNV-1a
-        let mut i = 0;
-        while i < f.len() {
-            rec.file[i] = f[i];
-            hash = (hash ^ f[i] as u64).wrapping_mul(0x0000_0100_0000_01b3);
-            i += 1;
-        }
-        hash = (hash ^ 0).wrapping_mul(0x0000_0100_0000_01b3);
-        i = 0;
-        while i < p.len() {
-            rec.path[i] = p[i];
-            hash = (hash ^ p[i] as u64).wrapping_mul(0x0000_0100_0000_01b3);
-            i += 1;
-        }
-        // "pb" and 16 hex digits.
-        rec.tag[0] = b'p';
-        rec.tag[1] = b'b';
-        let mut d = 0;
-        while d < 16 {
-            let nibble = ((hash >> (60 - 4 * d)) & 0xf) as u8;
-            rec.tag[2 + d] = if nibble < 10 { b'0' + nibble } else { b'a' + nibble - 10 };
-            d += 1;
-        }
-        rec
+        assert!(file.len() < 256 && !path.is_empty() && path.len() < 256, "host_dir!: path must be 1 to 255 bytes");
+        let tag = purebin::record::hashed_name(b"pb", &[file.as_bytes(), path.as_bytes()]);
+        HostDir { file: purebin::record::padded(file), path: purebin::record::padded(path), tag }
     }
 
     fn tag(&self) -> &[u8] {
-        &self.tag[..self.tag.iter().position(|&b| b == 0).unwrap_or(32)]
+        purebin::record::unpadded(&self.tag).as_bytes()
     }
 
     fn path(&self) -> &str {
-        let len = self.path.iter().position(|&b| b == 0).unwrap_or(256);
-        core::str::from_utf8(&self.path[..len]).unwrap_or("?")
+        purebin::record::unpadded(&self.path)
     }
 }
 
@@ -99,11 +74,7 @@ impl HostDir {
 #[macro_export]
 macro_rules! host_dir {
     ($path:literal) => {{
-        // A section of its own and no #[used]: the record is linked
-        // exactly when this code is (linker.ld gathers the sections).
-        #[unsafe(link_section = concat!(".purebin_host_dirs.", module_path!(), ".", line!(), ".", column!()))]
-        static RECORD: $crate::HostDir = $crate::HostDir::new(file!(), $path);
-        ::core::hint::black_box(&RECORD)
+        ::purebin::record!(".purebin_host_dirs", $crate::HostDir, $crate::HostDir::new(file!(), $path))
     }};
 }
 

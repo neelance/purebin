@@ -38,6 +38,7 @@ pub mod mmu;
 pub mod nr;
 pub mod process;
 pub mod ready;
+pub mod record;
 pub mod simd;
 pub mod syscall;
 pub mod thread;

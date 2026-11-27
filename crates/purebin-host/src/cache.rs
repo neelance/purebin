@@ -79,26 +79,11 @@ pub struct HostCache {
 impl HostCache {
     /// The record for a harness in source file `file`.
     pub const fn new(file: &str) -> HostCache {
-        let f = file.as_bytes();
-        let mut hash: u64 = 0xcbf2_9ce4_8422_2325; // FNV-1a
-        let mut i = 0;
-        while i < f.len() {
-            hash = (hash ^ f[i] as u64).wrapping_mul(0x0000_0100_0000_01b3);
-            i += 1;
-        }
-        let mut rec = HostCache { key: [0; 32] };
-        rec.key[0] = b'k';
-        let mut d = 0;
-        while d < 16 {
-            let nibble = ((hash >> (60 - 4 * d)) & 0xf) as u8;
-            rec.key[1 + d] = if nibble < 10 { b'0' + nibble } else { b'a' + nibble - 10 };
-            d += 1;
-        }
-        rec
+        HostCache { key: purebin::record::hashed_name(b"k", &[file.as_bytes()]) }
     }
 
     fn key(&self) -> &[u8] {
-        &self.key[..self.key.iter().position(|&b| b == 0).unwrap_or(32)]
+        purebin::record::unpadded(&self.key).as_bytes()
     }
 }
 
@@ -108,11 +93,7 @@ impl HostCache {
 #[macro_export]
 macro_rules! host_cache {
     () => {{
-        // A section of its own and no #[used]: the record is linked
-        // exactly when this code is (linker.ld gathers the sections).
-        #[unsafe(link_section = concat!(".purebin_host_cache.", module_path!(), ".", line!(), ".", column!()))]
-        static RECORD: $crate::cache::HostCache = $crate::cache::HostCache::new(file!());
-        ::core::hint::black_box(&RECORD)
+        ::purebin::record!(".purebin_host_cache", $crate::cache::HostCache, $crate::cache::HostCache::new(file!()))
     }};
 }
 

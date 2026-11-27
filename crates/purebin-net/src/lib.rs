@@ -143,15 +143,8 @@ impl HostPort {
     /// The record for `port`, named `name` (up to 28 bytes; may be empty).
     pub const fn new(port: u16, name: &str) -> HostPort {
         assert!(port != 0, "host_port!: port 0");
-        let n = name.as_bytes();
-        assert!(n.len() <= 28, "host_port!: a name of at most 28 bytes");
-        let mut rec = HostPort { port, _pad: 0, name: [0; 28] };
-        let mut i = 0;
-        while i < n.len() {
-            rec.name[i] = n[i];
-            i += 1;
-        }
-        rec
+        assert!(name.len() <= 28, "host_port!: a name of at most 28 bytes");
+        HostPort { port, _pad: 0, name: purebin::record::padded(name) }
     }
 }
 
@@ -168,11 +161,7 @@ macro_rules! host_port {
         $crate::host_port!($port, "")
     };
     ($port:literal, $name:literal) => {{
-        // A section of its own and no #[used]: the record is linked
-        // exactly when this code is (linker.ld gathers the sections).
-        #[unsafe(link_section = concat!(".purebin_host_ports.", module_path!(), ".", line!(), ".", column!()))]
-        static RECORD: $crate::HostPort = $crate::HostPort::new($port, $name);
-        ::core::hint::black_box(&RECORD)
+        ::purebin::record!(".purebin_host_ports", $crate::HostPort, $crate::HostPort::new($port, $name))
     }};
 }
 
@@ -188,20 +177,12 @@ pub struct HostOutbound {
 
 impl HostOutbound {
     pub const fn new(host: &str, port: u16) -> HostOutbound {
-        let h = host.as_bytes();
-        assert!(!h.is_empty() && h.len() < 64, "outbound!: host name must be 1 to 63 bytes");
-        let mut rec = HostOutbound { host: [0; 64], port, _pad: [0; 6] };
-        let mut i = 0;
-        while i < h.len() {
-            rec.host[i] = h[i];
-            i += 1;
-        }
-        rec
+        assert!(!host.is_empty() && host.len() < 64, "outbound!: host name must be 1 to 63 bytes");
+        HostOutbound { host: purebin::record::padded(host), port, _pad: [0; 6] }
     }
 
     fn host(&self) -> &str {
-        let len = self.host.iter().position(|&b| b == 0).unwrap_or(64);
-        core::str::from_utf8(&self.host[..len]).unwrap_or("?")
+        purebin::record::unpadded(&self.host)
     }
 }
 
@@ -211,11 +192,7 @@ impl HostOutbound {
 #[macro_export]
 macro_rules! outbound {
     ($host:literal, $port:literal) => {{
-        // A section of its own and no #[used]: the record is linked
-        // exactly when this code is (linker.ld gathers the sections).
-        #[unsafe(link_section = concat!(".purebin_outbound.", module_path!(), ".", line!(), ".", column!()))]
-        static RECORD: $crate::HostOutbound = $crate::HostOutbound::new($host, $port);
-        ::core::hint::black_box(&RECORD)
+        ::purebin::record!(".purebin_outbound", $crate::HostOutbound, $crate::HostOutbound::new($host, $port))
     }};
 }
 

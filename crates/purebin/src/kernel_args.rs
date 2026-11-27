@@ -29,20 +29,16 @@ impl KernelArg {
     pub const fn new(name: &str) -> KernelArg {
         let n = name.as_bytes();
         assert!(!n.is_empty() && n.len() < 32, "kernel_arg!: a name of 1 to 31 bytes");
-        let mut rec = KernelArg { name: [0; 32] };
         let mut i = 0;
         while i < n.len() {
-            let c = n[i];
-            assert!(c.is_ascii_alphanumeric() || c == b'-' || c == b'_', "kernel_arg!: letters, digits, - and _");
-            rec.name[i] = c;
+            assert!(n[i].is_ascii_alphanumeric() || n[i] == b'-' || n[i] == b'_', "kernel_arg!: letters, digits, - and _");
             i += 1;
         }
-        rec
+        KernelArg { name: crate::record::padded(name) }
     }
 
     fn name(&self) -> &str {
-        let n = &self.name[..self.name.iter().position(|&b| b == 0).unwrap_or(32)];
-        core::str::from_utf8(n).unwrap_or("")
+        crate::record::unpadded(&self.name)
     }
 
     /// The value given for this argument, if any.
@@ -58,11 +54,7 @@ impl KernelArg {
 #[macro_export]
 macro_rules! kernel_arg {
     ($name:literal) => {{
-        // A section of its own and no #[used]: the record is linked
-        // exactly when this code is (linker.ld gathers the sections).
-        #[unsafe(link_section = concat!(".purebin_kernel_args.", module_path!(), ".", line!(), ".", column!()))]
-        static RECORD: $crate::kernel_args::KernelArg = $crate::kernel_args::KernelArg::new($name);
-        ::core::hint::black_box(&RECORD).get()
+        $crate::record!(".purebin_kernel_args", $crate::kernel_args::KernelArg, $crate::kernel_args::KernelArg::new($name)).get()
     }};
 }
 

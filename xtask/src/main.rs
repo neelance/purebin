@@ -137,7 +137,7 @@ static FP_SAVE_ALWAYS: std::sync::atomic::AtomicBool = std::sync::atomic::Atomic
 
 /// QEMU command: first UART on stdout (program output), second UART on stderr
 /// (kernel log, program stderr, file announcements, and the exit marker).
-fn qemu(kernel: &Path, cache_dir: &Path, tmp: &Path) -> Result<(Command, Option<Vmnet>), String> {
+fn qemu(kernel: &Path, records: &Records, cache_dir: &Path, tmp: &Path) -> Result<(Command, Option<Vmnet>), String> {
     let mut cmd = Command::new("qemu-system-aarch64");
     if ACCEL.load(std::sync::atomic::Ordering::Relaxed) {
         cmd.args(["-accel", "hvf", "-cpu", "host"]);
@@ -150,7 +150,7 @@ fn qemu(kernel: &Path, cache_dir: &Path, tmp: &Path) -> Result<(Command, Option<
         .args(["-serial", "file:/dev/stderr"])
         .arg("-kernel")
         .arg(kernel);
-    let declared = kernel_arg_names(kernel)?;
+    let declared = kernel_arg_names(records);
     let given = KERNEL_ARGS.get().map(Vec::as_slice).unwrap_or(&[]);
     for a in given {
         let name = &a[..a.find('=').unwrap()];
@@ -170,11 +170,11 @@ fn qemu(kernel: &Path, cache_dir: &Path, tmp: &Path) -> Result<(Command, Option<
         cmd.arg("-fw_cfg").arg(format!("name=opt/purebin/args,file={path}"));
         eprintln!("[xtask] kernel arguments: {}", given.join(" "));
     }
-    let shares = host_dirs(kernel)?;
-    let ports = host_ports(kernel)?;
-    let outbound = outbound_hosts(kernel)?;
-    let cache = uses_cache(kernel, cache_dir)?;
-    let entropy = has_section(kernel, ".purebin_host_entropy")?;
+    let shares = host_dirs(records)?;
+    let ports = host_ports(records);
+    let outbound = outbound_hosts(records);
+    let cache = uses_cache(records, cache_dir)?;
+    let entropy = records.has(".purebin_host_entropy");
     if !shares.is_empty() || !ports.is_empty() || !outbound.is_empty() || cache || entropy {
         // virtio devices use the modern interface (`purebin::virtio`).
         cmd.args(["-global", "virtio-mmio.force-legacy=false"]);
@@ -342,23 +342,61 @@ fn free_subnet() -> Result<(u8, PathBuf), String> {
     Err("no free subnet in 10.77.0.0/16 for vmnet".into())
 }
 
+/// The declarations a kernel image holds for xtask (`host_dir!`,
+/// `outbound!`, ...): fixed-size records in `.purebin_*` sections, one
+/// section per kind (`crates/purebin/linker.ld`). Read once per kernel.
+struct Records {
+    /// The image (its hash is the kernel's identity).
+    elf: Vec<u8>,
+    sections: BTreeMap<String, Vec<u8>>,
+}
+
+impl Records {
+    fn read(kernel: &Path) -> Result<Records, String> {
+        use object::{Object, ObjectSection};
+        let elf = std::fs::read(kernel).map_err(|e| format!("{}: {e}", kernel.display()))?;
+        let mut sections = BTreeMap::new();
+        let file = object::File::parse(&*elf).map_err(|e| format!("{}: {e}", kernel.display()))?;
+        for section in file.sections() {
+            let Ok(name) = section.name() else { continue };
+            if name.starts_with(".purebin_") {
+                let data = section.data().map_err(|e| format!("{}: {name}: {e}", kernel.display()))?;
+                sections.insert(name.to_string(), data.to_vec());
+            }
+        }
+        Ok(Records { elf, sections })
+    }
+
+    /// True if the kernel declares any record of section `name`.
+    fn has(&self, name: &str) -> bool {
+        self.sections.contains_key(name)
+    }
+
+    /// The records of section `name`, each `size` bytes.
+    fn of(&self, name: &str, size: usize) -> std::slice::ChunksExact<'_, u8> {
+        self.sections.get(name).map_or(&[][..], Vec::as_slice).chunks_exact(size)
+    }
+}
+
+/// A NUL-padded string field of a record.
+fn field(b: &[u8]) -> String {
+    String::from_utf8_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]).into_owned()
+}
+
 /// If the kernel uses the action cache (`purebin::host_cache!`): makes
 /// `cache_dir` and writes the kernel's identity there (`kernels/<key>`: the
 /// SHA-256 of the kernel image, which holds everything an action doesn't
 /// track as a read). True if it does.
-fn uses_cache(kernel: &Path, cache_dir: &Path) -> Result<bool, String> {
-    use object::{Object, ObjectSection};
+fn uses_cache(records: &Records, cache_dir: &Path) -> Result<bool, String> {
     use sha2::{Digest, Sha256};
-    let elf = std::fs::read(kernel).map_err(|e| format!("{}: {e}", kernel.display()))?;
-    let file = object::File::parse(&*elf).map_err(|e| format!("{}: {e}", kernel.display()))?;
-    let Some(section) = file.section_by_name(".purebin_host_cache") else { return Ok(false) };
-    let records = section.data().map_err(|e| format!("{}: .purebin_host_cache: {e}", kernel.display()))?;
-    let identity: String = Sha256::digest(&elf).iter().map(|b| format!("{b:02x}")).collect();
+    if !records.has(".purebin_host_cache") {
+        return Ok(false);
+    }
+    let identity: String = Sha256::digest(&records.elf).iter().map(|b| format!("{b:02x}")).collect();
     let kernels = cache_dir.join("kernels");
     std::fs::create_dir_all(&kernels).map_err(|e| format!("{}: {e}", kernels.display()))?;
-    for rec in records.chunks_exact(32) {
-        let key = String::from_utf8_lossy(&rec[..rec.iter().position(|&c| c == 0).unwrap_or(32)]).into_owned();
-        std::fs::write(kernels.join(&key), format!("{identity}\n")).map_err(|e| format!("{}: {e}", kernels.display()))?;
+    for rec in records.of(".purebin_host_cache", 32) {
+        std::fs::write(kernels.join(field(rec)), format!("{identity}\n")).map_err(|e| format!("{}: {e}", kernels.display()))?;
     }
     Ok(true)
 }
@@ -374,66 +412,30 @@ struct HostPort {
 /// The ports a kernel forwards from the host: 32-byte records (the port,
 /// whether any host port will do, a NUL-padded name) in its
 /// `.purebin_host_ports` section, without duplicates.
-fn host_ports(kernel: &Path) -> Result<Vec<HostPort>, String> {
-    use object::{Object, ObjectSection};
-    let elf = std::fs::read(kernel).map_err(|e| format!("{}: {e}", kernel.display()))?;
-    let file = object::File::parse(&*elf).map_err(|e| format!("{}: {e}", kernel.display()))?;
-    let Some(section) = file.section_by_name(".purebin_host_ports") else { return Ok(Vec::new()) };
-    let records = section.data().map_err(|e| format!("{}: .purebin_host_ports: {e}", kernel.display()))?;
-    let mut ports: Vec<HostPort> = records
-        .chunks_exact(32)
-        .map(|r| {
-            let name = &r[4..];
-            let len = name.iter().position(|&b| b == 0).unwrap_or(name.len());
-            HostPort { port: u16::from_le_bytes([r[0], r[1]]), name: String::from_utf8_lossy(&name[..len]).into_owned() }
-        })
-        .collect();
+fn host_ports(records: &Records) -> Vec<HostPort> {
+    let mut ports: Vec<HostPort> = records.of(".purebin_host_ports", 32).map(|r| HostPort { port: u16::from_le_bytes([r[0], r[1]]), name: field(&r[4..]) }).collect();
     ports.sort_by_key(|p| p.port);
     ports.dedup_by_key(|p| p.port);
-    Ok(ports)
+    ports
 }
 
-/// True if the kernel image has section `name` (a declaration record).
 /// The kernel arguments a kernel declares (`purebin::kernel_arg!`): 32-byte
 /// names in its `.purebin_kernel_args` section.
-fn kernel_arg_names(kernel: &Path) -> Result<Vec<String>, String> {
-    use object::{Object, ObjectSection};
-    let elf = std::fs::read(kernel).map_err(|e| format!("{}: {e}", kernel.display()))?;
-    let file = object::File::parse(&*elf).map_err(|e| format!("{}: {e}", kernel.display()))?;
-    let Some(section) = file.section_by_name(".purebin_kernel_args") else { return Ok(Vec::new()) };
-    let records = section.data().map_err(|e| format!("{}: .purebin_kernel_args: {e}", kernel.display()))?;
-    let mut names: Vec<String> = records.chunks_exact(32).map(|r| String::from_utf8_lossy(&r[..r.iter().position(|&c| c == 0).unwrap_or(32)]).into_owned()).collect();
+fn kernel_arg_names(records: &Records) -> Vec<String> {
+    let mut names: Vec<String> = records.of(".purebin_kernel_args", 32).map(field).collect();
     names.sort();
     names.dedup();
-    Ok(names)
-}
-
-fn has_section(kernel: &Path, name: &str) -> Result<bool, String> {
-    use object::Object;
-    let elf = std::fs::read(kernel).map_err(|e| format!("{}: {e}", kernel.display()))?;
-    let file = object::File::parse(&*elf).map_err(|e| format!("{}: {e}", kernel.display()))?;
-    Ok(file.section_by_name(name).is_some())
+    names
 }
 
 /// The outbound destinations a kernel declares (`purebin::outbound!`):
 /// records of a 64-byte host name and a 2-byte port (6 of padding) in
 /// `.purebin_outbound`, as `host:port`.
-fn outbound_hosts(kernel: &Path) -> Result<Vec<String>, String> {
-    use object::{Object, ObjectSection};
-    let elf = std::fs::read(kernel).map_err(|e| format!("{}: {e}", kernel.display()))?;
-    let file = object::File::parse(&*elf).map_err(|e| format!("{}: {e}", kernel.display()))?;
-    let Some(section) = file.section_by_name(".purebin_outbound") else { return Ok(Vec::new()) };
-    let records = section.data().map_err(|e| format!("{}: .purebin_outbound: {e}", kernel.display()))?;
-    let mut hosts: Vec<String> = records
-        .chunks_exact(72)
-        .map(|r| {
-            let host = String::from_utf8_lossy(&r[..r[..64].iter().position(|&c| c == 0).unwrap_or(64)]).into_owned();
-            format!("{host}:{}", u16::from_le_bytes([r[64], r[65]]))
-        })
-        .collect();
+fn outbound_hosts(records: &Records) -> Vec<String> {
+    let mut hosts: Vec<String> = records.of(".purebin_outbound", 72).map(|r| format!("{}:{}", field(&r[..64]), u16::from_le_bytes([r[64], r[65]]))).collect();
     hosts.sort();
     hosts.dedup();
-    Ok(hosts)
+    hosts
 }
 
 /// The host directories a kernel declares (`purebin::host_dir!`): records of
@@ -441,15 +443,9 @@ fn outbound_hosts(kernel: &Path) -> Result<Vec<String>, String> {
 /// directory (256 bytes) and a 9P mount tag (32 bytes) in its
 /// `.purebin_host_dirs` section. Returns each directory (resolved,
 /// must exist) with its tag, without duplicates.
-fn host_dirs(kernel: &Path) -> Result<Vec<(PathBuf, String)>, String> {
-    let elf = std::fs::read(kernel).map_err(|e| format!("{}: {e}", kernel.display()))?;
-    let file = object::File::parse(&*elf).map_err(|e| format!("{}: {e}", kernel.display()))?;
-    use object::{Object, ObjectSection};
-    let Some(section) = file.section_by_name(".purebin_host_dirs") else { return Ok(Vec::new()) };
-    let records = section.data().map_err(|e| format!("{}: .purebin_host_dirs: {e}", kernel.display()))?;
-    let field = |b: &[u8]| String::from_utf8_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]).into_owned();
+fn host_dirs(records: &Records) -> Result<Vec<(PathBuf, String)>, String> {
     let mut dirs: Vec<(PathBuf, String)> = Vec::new();
-    for rec in records.chunks_exact(544) {
+    for rec in records.of(".purebin_host_dirs", 544) {
         let (file, path, tag) = (field(&rec[..256]), field(&rec[256..512]), field(&rec[512..]));
         // `file!()` is relative to the workspace root.
         let dir = root().join(&file).parent().unwrap_or(&root()).join(&path);
@@ -574,9 +570,10 @@ fn boot(kernel: &Path, capture: bool, timeout: Option<Duration>, mut on_line: im
     // The action cache: the project's for `run`, a fresh one for each test
     // (a test's output mustn't depend on earlier runs).
     let shared_cache = root().join("target").join("purebin-cache");
-    nix_prefetch(kernel, &shared_cache)?;
+    let records = Records::read(kernel)?;
+    nix_prefetch(&records, &shared_cache)?;
     let cache_dir = if capture { tmp.0.join("cache") } else { shared_cache.clone() };
-    let (mut cmd, _vmnet) = qemu(kernel, &cache_dir, &tmp.0)?;
+    let (mut cmd, _vmnet) = qemu(kernel, &records, &cache_dir, &tmp.0)?;
     // A test's cache starts with the content-addressed part of the
     // project's (blobs, trees, downloads: Node's download isn't fetched
     // again for each test); new content goes back after the boot.
@@ -688,13 +685,11 @@ fn link_content(from: &Path, to: &Path) {
 /// the host's curl and not checked here: the kernel checks every
 /// signature and hash as for what it fetches itself. What's there already
 /// isn't fetched again.
-fn nix_prefetch(kernel: &Path, cache: &Path) -> Result<(), String> {
-    use object::{Object, ObjectSection};
+fn nix_prefetch(records: &Records, cache: &Path) -> Result<(), String> {
     use sha2::{Digest, Sha256};
-    let elf = std::fs::read(kernel).map_err(|e| format!("{}: {e}", kernel.display()))?;
-    let file = object::File::parse(&*elf).map_err(|e| format!("{}: {e}", kernel.display()))?;
-    let Some(section) = file.section_by_name(".purebin_nix_prefetch") else { return Ok(()) };
-    let records = section.data().map_err(|e| format!("{}: .purebin_nix_prefetch: {e}", kernel.display()))?;
+    if !records.has(".purebin_nix_prefetch") {
+        return Ok(());
+    }
     let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<String>();
     let (blobs, downloads) = (cache.join("blobs"), cache.join("downloads"));
     for d in [&blobs, &downloads] {
@@ -708,10 +703,7 @@ fn nix_prefetch(kernel: &Path, cache: &Path) -> Result<(), String> {
         let tmp = path.with_file_name(temp_name());
         std::fs::write(&tmp, data).and_then(|_| std::fs::rename(&tmp, &path)).map_err(|e| format!("{}: {e}", path.display()))
     };
-    let mut todo: Vec<String> = records
-        .chunks_exact(128)
-        .map(|r| String::from_utf8_lossy(&r[..r.iter().position(|&c| c == 0).unwrap_or(128)]).trim_start_matches("/nix/store/").to_string())
-        .collect();
+    let mut todo: Vec<String> = records.of(".purebin_nix_prefetch", 128).map(|r| field(r).trim_start_matches("/nix/store/").to_string()).collect();
     let mut seen = std::collections::HashSet::new();
     let mut fetched = 0;
     while let Some(base) = todo.pop() {
@@ -956,7 +948,7 @@ fn test_one(name: &str, kernel: &Path) -> Result<(), String> {
     let kernel = kernel.to_path_buf();
     let symbols = symbols::Symbols::new(&kernel, &dir);
     let mut stderr = String::new();
-    let timeout = if outbound_hosts(&kernel)?.is_empty() { TEST_TIMEOUT } else { TEST_TIMEOUT_ONLINE };
+    let timeout = if outbound_hosts(&Records::read(&kernel)?).is_empty() { TEST_TIMEOUT } else { TEST_TIMEOUT_ONLINE };
     let boot = boot(&kernel, true, Some(timeout), |text| {
         stderr += &symbols.annotate(&text);
         stderr += "\n";

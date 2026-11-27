@@ -127,9 +127,11 @@ root builds just `xtask`.
 ## Channels
 
 Records xtask reads (`.purebin_*` sections) are declared by macros
-(`host_dir!`, `outbound!`, ...): each record gets an input section of its
-own and no `#[used]`, so it's in the kernel exactly when the code
-declaring it is (`crates/purebin/linker.ld` gathers them).
+(`host_dir!`, `outbound!`, ...) through `purebin::record!`: each record
+gets an input section of its own and no `#[used]`, so it's in the kernel
+exactly when the code declaring it is (`crates/purebin/linker.ld` gathers
+them). `purebin::record` also fills their NUL-padded fields; xtask reads
+every `.purebin_*` section once per kernel (`Records`).
 
 - Program fd 1 and `println!` → UART → QEMU stdout (what tests compare).
 - Program fd 2 and `klog!` → second UART → QEMU stderr (`crates/purebin/src/console.rs`).

@@ -851,3 +851,15 @@ fn setup(k: &mut Kernel) {
   open file into the hash), not nix (a graph of store paths, not a
   tree). `put_tree` now reads a file to its end instead of once for its
   size. Code: -17 lines (estimated -15 to -25) (from a code review).
+- Records for xtask share their helpers. Kernel side:
+  `purebin::record!(section, Type, value)` declares one (the
+  `link_section` and the reason for no `#[used]`, once), and
+  `purebin::record` fills and reads NUL-padded fields (`padded`,
+  `unpadded`) and derives names (`hashed_name`: the host dirs' 9P tags,
+  the cache's key); the seven kinds use them. xtask: `Records` reads the
+  image and its `.purebin_*` sections once per boot (each parser read
+  and parsed the ELF itself, eight times in all), and `field` trims a
+  NUL-padded string. The sections stay one per kind, typed: the kernel
+  uses the records as handles (`Host::open(host_dir!(..))`). Code: -34
+  lines (estimated -50 to -70: `Records` with its docs cost more than
+  the parsers' repeated ELF reading saved) (from a code review).
