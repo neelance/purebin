@@ -12,7 +12,8 @@
 extern crate alloc;
 
 use purebin::{Kernel, Node, println};
-use purebin_host::cache::{Cache, Cached};
+use purebin_host::cache::Cache;
+use purebin_posix::rerun::Action;
 use purebin_posix as sys;
 use sys::fs::{FileSystem, Files, Output, Publish, Ram};
 
@@ -22,7 +23,7 @@ const URL: &str = "https://github.com/octocat/Hello-World";
 
 /// The cached action "show" over `tree` (at `/src`: it starts once the
 /// checkout is there).
-fn show(k: &mut Kernel, cache: &'static Cache, name: &'static str, checkout: &'static purebin_git::Checkout) -> (&'static Cached, &'static Output) {
+fn show(k: &mut Kernel, cache: &'static Cache, name: &'static str, checkout: &'static purebin_git::Checkout) -> (&'static Action, &'static Output) {
     let p = k.program(purebin::include_aligned!("../bin/lua"), &["lua", "/script.lua"]);
     p.named(name);
     let root = Ram::new();
@@ -81,9 +82,9 @@ fn setup(k: &mut Kernel) {
 
 /// Once both actions are done: what b's output says, and how each ran.
 struct Report {
-    a: &'static Cached,
-    b: &'static Cached,
-    c: &'static Cached,
+    a: &'static Action,
+    b: &'static Action,
+    c: &'static Action,
     b_out: &'static Output,
 }
 

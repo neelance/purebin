@@ -15,7 +15,7 @@ use purebin::{Kernel, Program, println};
 use purebin_posix as sys;
 use sys::fd::Fds;
 use sys::fs::{Files, Namespace, Ram, Source};
-use sys::rerun::{Rerun, Rule};
+use sys::rerun::{Action, Rule};
 
 purebin::entry!(setup);
 
@@ -79,7 +79,7 @@ fn setup(k: &mut Kernel) {
 struct Script {
     src: &'static Source,
     parent: &'static Program,
-    rule: Cell<Option<&'static Rerun>>,
+    rule: Cell<Option<&'static Action>>,
     edited: Cell<bool>,
 }
 

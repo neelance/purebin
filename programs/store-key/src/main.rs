@@ -13,7 +13,8 @@ extern crate alloc;
 
 use purebin::{Kernel, Node, println};
 use purebin_fetch::nix::Nix;
-use purebin_host::cache::{Cache, Cached};
+use purebin_host::cache::Cache;
+use purebin_posix::rerun::Action;
 use purebin_posix as sys;
 use sys::fs::{FileSystem, Files, Output, Publish, Ram};
 
@@ -22,7 +23,7 @@ purebin::entry!(setup);
 /// The cached action "version": npm's version in `/src/package.json`,
 /// with the tree of store path `npm` (its `lib/node_modules/npm`) at
 /// `/src`.
-fn version(k: &mut Kernel, cache: &'static Cache, nix: &'static Nix, name: &'static str, npm: &str) -> (&'static Cached, &'static Output) {
+fn version(k: &mut Kernel, cache: &'static Cache, nix: &'static Nix, name: &'static str, npm: &str) -> (&'static Action, &'static Output) {
     let closure = nix.closure(npm);
     let p = k.program(purebin::include_aligned!("../bin/lua"), &["lua", "/script.lua"]);
     p.named(name);
@@ -75,8 +76,8 @@ fn setup(k: &mut Kernel) {
 
 /// Once both actions are done: what b's output says, and how each ran.
 struct Report {
-    a: &'static Cached,
-    b: &'static Cached,
+    a: &'static Action,
+    b: &'static Action,
     b_out: &'static Output,
 }
 

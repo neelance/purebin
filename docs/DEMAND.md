@@ -1,6 +1,6 @@
 # Running on demand (design)
 
-Status: steps 1 to 4 implemented (see "Migration"); goal kinds and merging the rerun rule into the cached action are left. Today a kernel runs everything it
+Status: steps 1 to 4 implemented (see "Migration"), and the rerun rule merged into the cached action; goal kinds are left. Today a kernel runs everything it
 declares, as soon as it can, and runs it again whenever something it
 read changed: work is *pushed* by changes and readiness. This design
 *pulls* it instead, as a lazy functional language evaluates an
@@ -284,11 +284,13 @@ pub trait Node {
      `Rerun` are nodes instead of loops, `Checkout` and `Closure` nodes
      that hand their work to their engines; `demand()`, `ready_but` and
      the producers' `keeps_alive` went.
+   - Done after: the rerun rule and the cached action are one node,
+     `sys::rerun::Action` (a program kept current; a `Memo` makes it
+     cached: `cache.action` passes the action cache's). Both start their
+     program themselves; an input changing mid-run restarts the run.
    - Left: goal kinds (`Watch`, `Serve` would name what
-     `rerun::when_changed` does), and merging the rerun rule into the
-     cached action (a cached action without a cache). Salsa's durability
-     (skip verifying groups of inputs that rarely change) is an idea for
-     later.
+     `rerun::when_changed` does). Salsa's durability (skip verifying
+     groups of inputs that rarely change) is an idea for later.
 
 Step 1 is worth doing on its own. Steps 2 to 4 are the redesign: about
 the size of `SUBSYSTEMS.md` or `PROCESSES.md`, touching every harness

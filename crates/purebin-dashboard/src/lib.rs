@@ -122,8 +122,8 @@ impl Dashboard {
         self.program
     }
 
-    /// Shows rule `rule` (a [`Rerun`](sys::rerun::Rerun) or a cached
-    /// action): its program, restarts, last trigger, reads, and the
+    /// Shows rule `rule` (an [`Action`](sys::rerun::Action): a rerun rule
+    /// or a cached action): its program, restarts, last trigger, reads, and the
     /// terminal output of the program's last run.
     pub fn rerun(&self, rule: &'static dyn Rule) -> &Self {
         self.rules.borrow_mut().push(rule);

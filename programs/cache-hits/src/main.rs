@@ -9,7 +9,8 @@
 use core::cell::Cell;
 
 use purebin::{Kernel, Program, println};
-use purebin_host::cache::{Cache, Cached};
+use purebin_host::cache::Cache;
+use purebin_posix::rerun::Action;
 use purebin_posix as sys;
 use sys::fs::{Files, Output, Publish, Ram, Source};
 
@@ -47,7 +48,7 @@ fn lua(k: &mut Kernel, name: &'static str, script: &'static [u8], src: &'static 
 }
 
 /// The same cached action "copy": `/src/in.txt` to `/out/copy.txt`.
-fn copy(k: &mut Kernel, cache: &'static Cache, name: &'static str, src: &'static Source) -> (&'static Cached, &'static Output) {
+fn copy(k: &mut Kernel, cache: &'static Cache, name: &'static str, src: &'static Source) -> (&'static Action, &'static Output) {
     let (p, files) = lua(k, name, include_bytes!("../files/copy.lua"), src);
     let out = Output::new(Publish::Exit);
     files.output("/out", out);
@@ -75,8 +76,8 @@ extern crate alloc;
 /// Edits the input once c has run, then reports how a and b ran.
 struct Script {
     src: &'static Source,
-    a: &'static Cached,
-    b: &'static Cached,
+    a: &'static Action,
+    b: &'static Action,
     c: &'static Program,
     edited: Cell<bool>,
 }

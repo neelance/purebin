@@ -9,14 +9,15 @@
 extern crate alloc;
 
 use purebin::{Kernel, Node, println};
-use purebin_host::cache::{Cache, Cached};
+use purebin_host::cache::Cache;
+use purebin_posix::rerun::Action;
 use purebin_posix as sys;
 use sys::fs::{FileSystem, Files, Output, Publish, Ram};
 
 purebin::entry!(setup);
 
 /// The cached action "echo": Lua writing `word` into `/out/said.txt`.
-fn echo(k: &mut Kernel, cache: &'static Cache, name: &'static str, argv: &'static [&'static str]) -> (&'static Cached, &'static Output) {
+fn echo(k: &mut Kernel, cache: &'static Cache, name: &'static str, argv: &'static [&'static str]) -> (&'static Action, &'static Output) {
     let p = k.program(purebin::include_aligned!("../bin/lua"), argv);
     p.named(name);
     let root = Ram::new();
@@ -60,8 +61,8 @@ fn setup(k: &mut Kernel) {
 
 /// Once both actions are done: what b's output says, and how each ran.
 struct Report {
-    a: &'static Cached,
-    b: &'static Cached,
+    a: &'static Action,
+    b: &'static Action,
     b_out: &'static Output,
 }
 

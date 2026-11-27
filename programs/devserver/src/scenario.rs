@@ -33,8 +33,9 @@ use purebin_dashboard_files::FileTree;
 use purebin_net::Net;
 use purebin_posix::pipe::Pipes;
 use purebin_posix::poll::Poll;
-use purebin_host::cache::{Cache, Cached};
-use purebin_posix::rerun::Rerun;
+use purebin_host::cache::Cache;
+use purebin_posix::rerun::Action;
+
 use purebin::{Kernel, Program};
 use purebin_posix as sys;
 
@@ -43,8 +44,8 @@ use purebin_posix as sys;
 pub struct Scenario {
     pub npm: &'static Program,
     pub server: &'static Program,
-    pub npm_rule: &'static Cached,
-    pub server_rule: &'static Rerun,
+    pub npm_rule: &'static Action,
+    pub server_rule: &'static Action,
     pub deps: &'static Output,
     /// The server's network namespace.
     pub net: &'static Net,

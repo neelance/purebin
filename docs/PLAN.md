@@ -1044,3 +1044,15 @@ fn setup(k: &mut Kernel) {
   per pass, as the old loops did: advancing every node in one pass made
   two identical cached actions both miss (`cache-hits` failed until
   then). Code: +81 lines.
+- The rerun rule and the cached action are one node: `sys::rerun::Action`,
+  a program kept current (run when needed, again when what it read
+  changed, also mid-run), answered from a `Memo` when it has one.
+  `cache.action` builds one with the action cache's memo (looking up and
+  storing by `cache::Key`); `rerun::when_changed` builds one without and
+  makes it a goal. `Cached`, `Rerun` and their two phase machines went.
+  Both start their program themselves (a rule's program isn't started at
+  boot by the kernel any more); a cached action's input changing while
+  it runs restarts the run instead of storing a stale one first.
+  Code: +3 lines in the crates (estimated a few dozen fewer: the one
+  node documents both uses and the `Memo` trait, about what the two
+  copies cost); one concept and one phase machine fewer.

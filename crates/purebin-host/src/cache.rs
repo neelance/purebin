@@ -61,10 +61,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use purebin::kernel::{Ended, Program, Node, Subsystem};
+use purebin::kernel::{Ended, Program};
 use crate::p9::Client;
-use purebin_posix::rerun::Rule;
-use purebin_posix::run::{Run, Runs};
+use purebin_posix::rerun::{Action, Memo};
 use purebin_posix::fd::{S_IFDIR, S_IFLNK};
 use purebin_posix::fs::{FileSystem, Files, Output, Ram, Reads};
 use purebin::hash::sha256;
@@ -135,26 +134,12 @@ impl Cache {
     /// rule for the program: it also runs it again when its reads change.
     /// Panics if a mount's files are made at each open (`Generated`): no
     /// key could hold them.
-    pub fn action(&'static self, name: &'static str, program: &'static Program, files: &Files, output: &'static Output) -> &'static Cached {
+    pub fn action(&'static self, name: &'static str, program: &'static Program, files: &Files, output: &'static Output) -> &'static Action {
         assert!(!files.has_made_at_open(), "cache.action({name}): a mount's files are made at each open (Generated); no cache key can hold them");
-        let reads = files.inputs();
-        let action: &'static Cached = Box::leak(Box::new(Cached {
-            cache: self,
-            name,
-            program,
-            reads,
-            output,
-            key: RefCell::new(None),
-            phase: Cell::new(Phase::Decide),
-            runs: Cell::new(0),
-            hits: Cell::new(0),
-            last: Runs::new(program),
-        }));
-        // Not a goal: the action starts its program when its output is
-        // needed and the cache has no run (`docs/DEMAND.md`).
-        program.start_later().on_demand();
+        let memo: &'static Memoized = Box::leak(Box::new(Memoized { cache: self, name, output, key: RefCell::new(None) }));
+        // Not a goal: it runs when its output is needed (`docs/DEMAND.md`).
+        let action = Action::new(program, files, Some(memo));
         output.produced_by(action);
-        purebin::kernel::register_subsystem(action);
         action
     }
 
@@ -329,44 +314,47 @@ impl Cache {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Phase {
-    /// Look in the cache: run the program, or publish a recorded tree.
-    Decide,
-    /// The program runs.
-    Running,
-    /// Up to date, or its run was aborted; watching the reads (and the
-    /// retry of an aborted run).
-    Done,
-}
-
-/// A cached action (see [`Cache::action`]).
-pub struct Cached {
+/// A cached action's memory ([`Cache::action`]): its runs, under the
+/// action's key, and its output.
+struct Memoized {
     cache: &'static Cache,
     name: &'static str,
-    program: &'static Program,
-    reads: Vec<&'static Reads>,
     output: &'static Output,
-    /// The key of its current run (made when it decides: argv may change).
+    /// The key of the current run (made when it decides: argv may change).
     key: RefCell<Option<Key>>,
-    phase: Cell<Phase>,
-    runs: Cell<u32>,
-    hits: Cell<u32>,
-    /// Its last run: one that happened, or one restored from a record.
-    last: &'static Runs,
 }
 
-impl Cached {
-    /// How often the program ran (cache misses).
-    pub fn runs(&self) -> u32 {
-        self.runs.get()
+impl Memo for Memoized {
+    fn name(&self) -> &str {
+        self.name
     }
 
-    /// How often a recorded tree was published instead of running.
-    pub fn hits(&self) -> u32 {
-        self.hits.get()
+    /// A stored run with the program's argv and environment whose reads
+    /// hold: its reads are loaded, its tree published (per the output's
+    /// rule for its status).
+    fn lookup(&self, program: &'static Program, reads: &[&'static Reads]) -> Option<(u32, Vec<u8>)> {
+        let key = self.cache.key(self.name, program.argv(), program.environment());
+        let hit = key.lookup(reads);
+        *self.key.borrow_mut() = Some(key);
+        let (record, tree) = hit?;
+        for (r, e) in reads.iter().zip(&record.reads) {
+            r.load(e);
+        }
+        if self.output.publishes_on(record.status) {
+            self.output.publish_tree(tree);
+        }
+        Some((record.status, record.terminal))
     }
 
+    fn store(&self, program: &'static Program, ended: Ended, reads: &[&'static Reads], terminal: &[u8]) {
+        let key = self.key.borrow();
+        let key = key.as_ref().expect("cache: a key for the run");
+        match (ended, key.store(ended, self.output.written(), reads, terminal)) {
+            (Ended::Aborted(_), _) => {}
+            (Ended::Exited(status), Ok(())) => purebin::klog!("[{}] stored in the cache as {} (exit {status})", program.name(), self.name),
+            (_, Err(e)) => purebin::klog!("[{}] storing in the cache failed: errno {}", program.name(), e.0),
+        }
+    }
 }
 
 /// What runs of an action are looked up and stored under ([`Cache::key`]).
@@ -443,103 +431,3 @@ impl Record {
     }
 }
 
-impl Node for Cached {
-    /// Its output is up to date: it decided (a hit, or a run that ended)
-    /// and nothing the run read changed since. Noticing a change makes it
-    /// decide again.
-    fn current(&self) -> bool {
-        if self.phase.get() == Phase::Done && self.last.due(&self.reads) {
-            self.phase.set(Phase::Decide);
-        }
-        self.phase.get() == Phase::Done
-    }
-
-    /// What its program needs: its mounts' values, what it waits for.
-    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
-        self.program.inputs(each);
-    }
-
-    /// Needed, its inputs current: answer from the cache, or run the
-    /// program and store its run once it ended.
-    fn advance(&self) -> bool {
-        let p = self.program;
-        match self.phase.get() {
-            Phase::Done => false,
-            Phase::Decide => {
-                let key = self.cache.key(self.name, p.argv(), p.environment());
-                let hit = key.lookup(&self.reads);
-                *self.key.borrow_mut() = Some(key);
-                if let Some((record, tree)) = hit {
-                    purebin::klog!("[{}] cache hit for {}: not running it", p.name(), self.name);
-                    for (r, e) in self.reads.iter().zip(&record.reads) {
-                        r.load(e);
-                    }
-                    if self.output.publishes_on(record.status) {
-                        self.output.publish_tree(tree);
-                    }
-                    self.last.restored(record.status, record.terminal);
-                    self.hits.set(self.hits.get() + 1);
-                    self.phase.set(Phase::Done);
-                    return true;
-                }
-                purebin::klog!("[{}] cache miss for {}: running it", p.name(), self.name);
-                self.runs.set(self.runs.get() + 1);
-                self.phase.set(Phase::Running);
-                p.restart();
-                true
-            }
-            Phase::Running => {
-                let Some(ended) = p.ended() else { return false };
-                let key = self.key.borrow();
-                let key = key.as_ref().expect("cache: a key for the run");
-                match (ended, key.store(ended, self.output.written(), &self.reads, &self.last.last().terminal)) {
-                    (Ended::Aborted(_), _) => {}
-                    (Ended::Exited(status), Ok(())) => purebin::klog!("[{}] stored in the cache as {} (exit {status})", p.name(), self.name),
-                    (_, Err(e)) => purebin::klog!("[{}] storing in the cache failed: errno {}", p.name(), e.0),
-                }
-                // An abort isn't a result: retried after a backoff.
-                self.phase.set(Phase::Done);
-                true
-            }
-        }
-    }
-
-    /// What the program read may change from outside (a host directory,
-    /// the harness): it then runs again. The kernel watches until
-    /// stopped, while its output is needed.
-    fn waits_outside(&self) -> bool {
-        true
-    }
-}
-
-impl Cached {
-    /// Makes its output a goal: for harness code that reads it outside a
-    /// mount (a test's driver).
-    pub fn demand(&'static self) {
-        purebin::kernel::goal(self);
-    }
-}
-
-impl Subsystem for Cached {
-    fn summary(&self) {
-        purebin::klog!("  cache {}: {} hits, ran {} times", self.name, self.hits.get(), self.runs.get());
-    }
-}
-
-impl Rule for Cached {
-    fn program(&self) -> &'static Program {
-        self.program
-    }
-    fn restarts(&self) -> u32 {
-        self.runs.get().saturating_sub(1)
-    }
-    fn last_run(&self) -> Run {
-        self.last.last()
-    }
-    fn reads(&self) -> &[&'static Reads] {
-        &self.reads
-    }
-    fn note(&self) -> Option<String> {
-        Some(format!("cache: {} hits, ran {} times", self.hits.get(), self.runs.get()))
-    }
-}

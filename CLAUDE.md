@@ -53,7 +53,9 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
     made by the kernel at each open, like `/proc`), `poll` eventfd/epoll,
     `spawn` (`Processes`: posix_spawn/vfork children, fork (memory copied
     at once), `execve` decided by the template's exec handler, `wait4`),
-    `rerun` (restart a program when its reads changed; the `Rule` trait),
+    `rerun` (`Action`: a program kept current, run again when its reads
+    changed, answered from a `Memo` when it has one (a cached action); the
+    `Rule` trait),
     `run` (`Run`: one run of a program, its state (exited with a status,
     or aborted: `Program::abort`, the kernel couldn't give it an input),
     terminal output and cause; `Runs`: a program's last run, or one the
@@ -226,7 +228,7 @@ every `.purebin_*` section once per kernel (`Records`).
   interrupts.
 - When no thread can run, the scheduler takes one step: it advances the
   first needed node of the graph that isn't current while its inputs are
-  (`kernel::Node`: rerun rules, cached actions, maps, checkouts, store
+  (`kernel::Node`: actions (rerun rules, cached actions), maps, checkouts, store
   paths; `docs/DEMAND.md`), or starts the waiting goal programs whose
   inputs are all current; else subsystems' `idle()` hooks run (the
   fetchers, git), else, the kernel being settled, the
@@ -237,7 +239,7 @@ every `.purebin_*` section once per kernel (`Records`).
   It goes on while a thread waits for the host (`ctx.block_for_host`:
   e.g. a connection bridged to the host; epoll asks its descriptors,
   `OpenFile::readied_by_host`) or a subsystem expects work from outside
-  (`keeps_alive()`: ports reachable from the host, rerun/cache rules, a download waiting
+  (`keeps_alive()`: ports reachable from the host; a needed node's `waits_outside()`: actions, a download waiting
   for DNS). A wait another thread must end uses plain `ctx.block`.
 - Threads switch after a syscall handler returns or at the timer's
   interrupt (`thread::schedule_if_needed` swaps the trap frame): when the
