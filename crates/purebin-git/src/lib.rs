@@ -40,6 +40,14 @@
 //! A checkout that can't be had (no such ref, git failed) is logged; its
 //! tree stays empty and programs waiting for it don't start.
 //!
+//! **Why git and not gitoxide's `gix`**: one git in the repository (the
+//! one `programs/git-clone` runs too), only its HTTPS helper on the
+//! network, no 20 MB binary embedded in every kernel that checks out, and
+//! pins that stay (a store path, not a release asset). The price: a
+//! checkout is several processes, and the first fetches git's closure
+//! (about 50 MB, cached after; a commit already cached needs neither git
+//! nor the network).
+//!
 //! Shortcuts: file modes aren't kept (purebin's files have none: no
 //! executable bits); submodules and LFS files aren't fetched; SHA-1
 //! repositories only; the clone stays in RAM (the tree uses its files).

@@ -111,7 +111,7 @@ Reference paths are relative to the upstream repositories:
 ## Node and npm
 
 - **npm with install scripts** (packages that run `node-gyp` or shell
-  scripts) need spawn/exec (design: `PROCESSES.md`).
+  scripts) need spawn/exec in npm's kernel (`sys::spawn`).
 - **npm's updated lockfile as an output**: with
   `Lockfile::Unpinned`, `npm install --no-save` installs what the
   lockfile doesn't pin but writes no lockfile (`/app` is read-only for
@@ -269,12 +269,53 @@ Reported and not fixed (small, or needing the structure above):
 
 ## Processes
 
-- **Cached exec answers.** An exec handler answers `e.cached(t)`: a child
-  whose reads still match a stored run doesn't run; its file changes,
-  output bytes and exit status are replayed. Designed in
-  `docs/PROCESSES.md` ("Cached exec answers"); waits for a program that
-  execs pure children (a compiler toolchain under a build tool, npm
-  install scripts).
+- **Cached exec answers.** Waits for a program that execs pure children
+  (a compiler under a build tool, npm install scripts); git's children
+  talk to the network or read their parent's pipes, and a clone is
+  cached by commit in `purebin_git` already. Sketch:
+  - The handler answers `e.cached(t)` instead of `e.run(t)`. On a hit
+    the child doesn't run: its stored effects are applied and it exits
+    with the stored status (its parent's `wait4` and a `vfork` parent
+    work as for a child that ran). On a miss it runs and is recorded.
+  - The action is the exec'd process and everything it starts (gcc's
+    cc1, as, ld: one action); the outermost cached exec is the action.
+  - Key: the template (name, hash of its binary), argv, environment and
+    working directory. Unlike `cache::Key`, perhaps not the kernel
+    image: any harness change would miss every exec, and the binary
+    and argv say more about a compiler run. To decide: the image (or
+    the template's syscall table) guards against a harness giving the
+    same binary different behavior with the same reads.
+  - Record (several per key): the reads (`files.inputs()`, minus paths
+    written before being read); the writes per tracked file system (a
+    diff: created, changed, removed paths with contents); the bytes
+    written to inherited descriptors, per descriptor number (a pipe's
+    reader gets them on a hit); the exit status (any status, as for
+    actions; not aborted runs).
+  - Uncacheable (run, not stored, logged with the reason): reading an
+    inherited descriptor that isn't `/dev/null` or at end of file;
+    answers from outside (host sockets, host clock, real randomness, an
+    untracked host directory: handlers would mark themselves); writing
+    a file system that isn't tracked.
+  - The harness says `cached` because whether a step is pure is its
+    knowledge, as its permissions are; the checks catch a template that
+    isn't, they don't make one that is.
+  - First version: records never removed; writes captured at the
+    `Files` layer (`openat` for writing, `mkdirat`, `unlinkat`,
+    `renameat`, `symlinkat`, `ftruncate`) and read back when the action
+    ends; `MAP_SHARED` writes unseen.
+  - Test: a C parent runs a C "compiler" child three times (run, hit,
+    miss after an input change), a fourth with stdin from a pipe
+    (uncacheable).
+  - Open: should `purebin_map` runs share these records, so a map step
+    and a cached exec of the same tool share hits?
+- **Emulated programs**: the exec handler answers with kernel code (a
+  `true`, an `uname -m`) instead of a process.
+- **Copy-on-write `fork`**: today `fork` copies private pages at once.
+  It would reuse the `SHARED` bit and `mmu::copy_on_write`, plus
+  reference counts on frames. For a big process that forks workers.
+- **A refused exec as a STOP?** Today it's a log line and an errno; a
+  STOP (like an unimplemented syscall) would make missing handler cases
+  visible while developing a harness.
 
 ## Nix
 

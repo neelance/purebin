@@ -293,5 +293,5 @@ pub trait Node {
      groups of inputs that rarely change) is an idea for later.
 
 Step 1 is worth doing on its own. Steps 2 to 4 are the redesign: about
-the size of `SUBSYSTEMS.md` or `PROCESSES.md`, touching every harness
+the size of `SUBSYSTEMS.md`'s redesign, touching every harness
 with a rule or a driver.

@@ -1,8 +1,9 @@
 //! Programs that start programs: `posix_spawn` (`clone` with `CLONE_VM |
 //! CLONE_VFORK`, then `execve`) and `wait4`, with **exec decided by the
-//! harness** (see `docs/PROCESSES.md`): `execve` doesn't look a binary up
-//! in a file system, it asks the calling program's template's exec
-//! handler, which runs a template, or refuses.
+//! harness**: `execve` doesn't look a binary up in a file system, it asks
+//! the calling program's template's exec handler, which runs a template,
+//! or refuses. What a program may start is the harness's code, like its
+//! syscall table.
 //!
 //! ```ignore
 //! let procs = sys::spawn::Processes::new();
@@ -43,9 +44,32 @@
 //!   at once (no copy-on-write between processes): fine for a fork that
 //!   execs soon (git's `start_command`), costly for a big process.
 //!
+//! **Why exec, and not library loading, is the harness's decision**:
+//! permissions belong to the process, not to the code. Whatever runs in a
+//! process (its binary, libraries the loader maps from files, code a JIT
+//! writes) can make only the syscalls its table allows, so a library
+//! loaded from a file the program wrote gains nothing. The kernel couldn't
+//! tell the loader's `mmap` from the program's anyway, and refusing
+//! `PROT_EXEC` would break JITs (V8). exec changes the syscall table, so
+//! the harness decides it, and the new image's binary comes from the
+//! template (embedded, or at a path the harness fixed, such as a store
+//! path), not from the path the program gives. Libraries matter for
+//! hermeticity instead: the loader's reads go through the same tracked
+//! file systems, so a changed library changes the program's reads.
+//!
+//! **Looking before exec**: `execvp` tries each `PATH` directory; the
+//! handler sees every attempt (with the full path, [`Exec::full_path`])
+//! and refuses the wrong ones with `ENOENT`, so plain `execvp` needs no
+//! files. For programs that `stat` or `access(X_OK)` first (git looks in
+//! its exec path), [`Ram::program`](crate::fs::Ram::program) shows a
+//! path as an executable entry.
+//!
 //! Shortcuts: no signals
-//! (`SIGCHLD` isn't sent, a child's exit signal is ignored); `wait4`'s
-//! rusage is zeroed; children whose parent exited stay unreaped.
+//! (`SIGCHLD` isn't sent, a child's exit signal is ignored; no `kill` of
+//! a child); `wait4`'s rusage is zeroed; children whose
+//! parent exited stay unreaped. Process groups and sessions are stubs
+//! (`setpgid`/`setsid` do nothing); no credentials, setuid, per-process
+//! rlimits, `/proc/<pid>` or `ptrace`.
 
 use alloc::boxed::Box;
 use alloc::rc::Rc;

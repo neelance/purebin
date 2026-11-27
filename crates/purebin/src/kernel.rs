@@ -246,7 +246,7 @@ pub enum Ended {
 /// environment, `permissive`, stack size), a process what each start may
 /// change (argv, the environment `execve` gives, its syscall table). Made
 /// in `setup` (by [`Kernel::program`], or [`Kernel::template`] for
-/// processes made later) and fixed after. See `docs/PROCESSES.md`.
+/// processes made later) and fixed after. Spawn and exec: `purebin_posix::spawn`.
 pub struct Template {
     state: Guarded<TemplateState>,
 }

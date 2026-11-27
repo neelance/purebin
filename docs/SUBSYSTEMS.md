@@ -195,7 +195,7 @@ k.exit_with(b);
 
 - Which program writes to QEMU's stdout and whose exit ends the kernel
   are explicit (`fd(1, ...)`, `k.exit_with(...)`).
-- `exec`: see `PROCESSES.md` (the harness's handler decides each
+- `exec`: see `purebin_posix::spawn` (the harness's handler decides each
   request; the new image's binary comes from a template, not a path).
 - Each program needs its own address space: static non-PIE binaries are
   linked at fixed addresses (`0x1000000` is common). A page table per
@@ -355,7 +355,7 @@ Each step is useful on its own and keeps all programs passing.
    namespace families until `fork` needs them), wiring is
    `fds.set(1, w)` rather than `p.fd(1, w)`, the exit code is the last
    program's (no `k.exit_with` yet), and there is no `pipe2` syscall yet.
-8. **Moved to `PROCESSES.md`:** `fork`/`exec`, redesigned: exec is a
+8. **Done in `purebin_posix::spawn`:** `fork`/`exec`, redesigned: exec is a
    request the harness's handler decides (run a template, refuse, later
    answer from the cache), not a lookup of registered executables.
 

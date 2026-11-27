@@ -425,7 +425,7 @@ fn setup(k: &mut Kernel) {
   (`downloads/`), so a commit already seen needs no network. Real git
   would need `fork`/`exec`; gix is one process. (Later replaced by git
   from the Nix store, once `sys::spawn` and `purebin_fetch::nix` existed: see
-  `docs/PROCESSES.md`.) It needed edge-triggered
+  `purebin_git`'s docs.) It needed edge-triggered
   epoll (tokio's wake-up eventfd is never drained: level-triggered
   reporting made it spin), now counted per readiness change
   (`fd::readiness_changed`), plus `clock_nanosleep` and `Fds::stdout`
@@ -1066,3 +1066,11 @@ fn setup(k: &mut Kernel) {
   "ready") and five stale `IDEAS.md` entries (`pipe2`, cheaper change
   checks narrowed to host directories, the persistent cache, the two
   archive entries, `miniz_oxide`'s stack). Code: -38 lines.
+- `docs/PROCESSES.md` went: what the code didn't say yet moved next to
+  it (why exec and not library loading is the harness's decision,
+  looking before exec and the shortcuts into `sys::spawn`'s docs; why
+  git and not gix into `purebin_git`'s), the deferred designs (cached
+  exec answers, corrected for today's cache: any exit stored, children
+  inheriting the working directory, the image in `cache::Key`;
+  emulated programs, copy-on-write `fork`, a refused exec as a STOP)
+  into `IDEAS.md`, and its history is here already.

@@ -199,7 +199,7 @@ purebin::handler! {
   Program`): its syscall table, environment
   (`p.env`), stack size (`p.stack_size`) and `p.permissive()` belong to
   it (precisely: to its `Template`, which the program is a process of;
-  see `docs/PROCESSES.md`). A kernel can run several (see "Several programs").
+  see `sys::spawn`). A kernel can run several (see "Several programs").
 - `nr::*` has every AArch64 syscall number.
 - One line per syscall, `nr::` implied. `p.syscall(nr::READ, fds.read())`
   is the same as a `READ => fds.read()` line (stop reports suggest that
@@ -382,7 +382,7 @@ procs.on_exec(parent.template(), move |e| match e.path() {
   interpreter's template.
 - `programs/spawn` shows it; `programs/git-clone` uses it for real git
   from the Nix store (git, its HTTPS helper, bash for aliases, hooks and
-  git's scripts, coreutils, sed, grep); `docs/PROCESSES.md` has the design.
+  git's scripts, coreutils, sed, grep); `sys::spawn`'s docs have the design.
 
 ### Outputs and re-runs (the dev-server scenario)
 
