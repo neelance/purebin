@@ -1,0 +1,4 @@
+/gen/a.h: // STRUCT ALPHA
+-- a.def and b.def edited (the map publishes again)
+/gen/b.h: // STRUCT BETA
+-- done

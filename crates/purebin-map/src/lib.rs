@@ -170,7 +170,7 @@ pub struct Map {
     seen: Cell<Option<[u8; 32]>>,
     /// Something changed since the last publish (or failure report).
     dirty: Cell<bool>,
-    merged: &'static Swap<dyn FileSystem>,
+    merged: &'static Swap<Ram>,
     ran: Cell<u32>,
     hits: Cell<u32>,
     publishes: Cell<u32>,
@@ -194,7 +194,7 @@ impl Map {
             next_id: Cell::new(0),
             seen: Cell::new(None),
             dirty: Cell::new(false),
-            merged: Swap::input(Ram::new()),
+            merged: Swap::published(Ram::new()),
             ran: Cell::new(0),
             hits: Cell::new(0),
             publishes: Cell::new(0),
@@ -216,7 +216,9 @@ impl Map {
     }
 
     /// The output tree: the input and every run's output, read-only (empty
-    /// until the first publish).
+    /// until the first publish). Mounted with `files.mount`, a program's
+    /// run sees one published tree throughout, also when a new one is
+    /// published meanwhile.
     pub fn reader(&self) -> &'static dyn FileSystem {
         self.merged
     }

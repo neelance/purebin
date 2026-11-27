@@ -900,3 +900,15 @@ fn setup(k: &mut Kernel) {
   is cached). Code: +66 lines (estimated about +15 for `Ended` and the
   fixes; `ram_limit` added ~20, the matches more than expected) (from a
   code review).
+- A map's reader is a snapshot per run, as an `Output`'s is: a program
+  that mounted it saw a new tree mid-run when the map published again
+  (it was a `Swap::input`, which has no snapshot). `Swap::published`:
+  read-only and tracked, for trees that never change once set, whose
+  `snapshot()` is the tree shown now; Map's published trees are built
+  fresh and never changed, so its reader is one. `Swap::input` stays for
+  Map's own input (a harness may edit that `Ram` in place; Map reruns a
+  run whose reads changed meanwhile). "A program never sees a tree
+  change" now holds for every tracked mount but host directories. New
+  test `programs/map-snapshot` (failed before: `b.h` from the new tree).
+  Code: +19 lines (estimated ~+10: storing how to show a `T` as a file
+  system took a field and an impl of its own) (from a code review).

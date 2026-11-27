@@ -16,28 +16,32 @@ pub struct Swap<T: ?Sized + 'static> {
     fs: Cell<&'static T>,
     write: bool,
     tracked: bool,
+    /// Each tree it shows is fixed once set, so one is a snapshot: how
+    /// to show it as a file system ([`published`](Swap::published)).
+    fixed: Option<fn(&'static T) -> &'static dyn FileSystem>,
 }
 
 impl<T: ?Sized + FileSystem> Swap<T> {
-    fn new(fs: &'static T, write: bool, tracked: bool) -> &'static Swap<T> {
-        Box::leak(Box::new(Swap { fs: Cell::new(fs), write, tracked }))
+    fn new(fs: &'static T, write: bool, tracked: bool, fixed: Option<fn(&'static T) -> &'static dyn FileSystem>) -> &'static Swap<T> {
+        Box::leak(Box::new(Swap { fs: Cell::new(fs), write, tracked, fixed }))
     }
 
     /// Programs may write it (the tree shown at the time).
     pub fn writable(fs: &'static T) -> &'static Swap<T> {
-        Swap::new(fs, true, false)
+        Swap::new(fs, true, false, None)
     }
 
     /// Read-only, and an input whose reads are tracked
     /// ([`FileSystem::tracked`]): it changes as the kernel runs.
     pub fn input(fs: &'static T) -> &'static Swap<T> {
-        Swap::new(fs, false, true)
+        Swap::new(fs, false, true, None)
     }
+
 
     /// Read-only, and fixed by the kernel image once it's there (a
     /// download pinned by hash): not tracked.
     pub fn pinned(fs: &'static T) -> &'static Swap<T> {
-        Swap::new(fs, false, false)
+        Swap::new(fs, false, false, None)
     }
 
     /// The tree it shows now.
@@ -53,6 +57,16 @@ impl<T: ?Sized + FileSystem> Swap<T> {
     /// The tree, for writing calls: `EROFS` if it's read-only.
     fn w(&self) -> Result<&'static T, Errno> {
         if self.write { Ok(self.fs.get()) } else { Err(Errno::EROFS) }
+    }
+}
+
+impl<T: FileSystem> Swap<T> {
+    /// As [`input`](Self::input), for trees that never change once
+    /// [`set`](Self::set) (a map's published trees): [`Files::mount`](super::Files::mount)
+    /// gives a program the one shown when its run first looks, for the
+    /// whole run ([`FileSystem::snapshot`]).
+    pub fn published(fs: &'static T) -> &'static Swap<T> {
+        Swap::new(fs, false, true, Some(|t| t))
     }
 }
 
@@ -98,6 +112,9 @@ impl<T: ?Sized + FileSystem> FileSystem for Swap<T> {
     }
     fn tracked(&self) -> bool {
         self.tracked
+    }
+    fn snapshot(&self) -> Option<&'static dyn FileSystem> {
+        self.fixed.map(|show| show(self.get()))
     }
     fn readlink(&self, node: usize) -> Option<&'static [u8]> {
         self.get().readlink(node)

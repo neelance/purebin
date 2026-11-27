@@ -1,0 +1,10 @@
+[package]
+name = "map-snapshot"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+purebin = { path = "../../crates/purebin" }
+purebin-host = { path = "../../crates/purebin-host" }
+purebin-map = { path = "../../crates/purebin-map" }
+purebin-posix = { path = "../../crates/purebin-posix" }

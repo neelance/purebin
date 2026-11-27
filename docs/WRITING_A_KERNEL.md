@@ -424,7 +424,7 @@ sys::rerun::when_changed(server, server_files);          // of /app and node_mod
   file system: `ram.ram_limit(bytes)` (`programs/aborted-child`).
 - An input the harness builds and edits (the devserver test's app) is
   a `sys::fs::Source`: programs can't write it, and `files.mount` gives
-  each run one snapshot of it (and of an output's reader), so a tree
+  each run one snapshot of it (and of an output's or a map's reader), so a tree
   never changes under a running program. Reads are compared with the
   latest state, so an edit still restarts a rule's program.
   (`files.mount_live` shows the current state instead: for a viewer.)
