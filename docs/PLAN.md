@@ -912,3 +912,11 @@ fn setup(k: &mut Kernel) {
   test `programs/map-snapshot` (failed before: `b.h` from the new tree).
   Code: +19 lines (estimated ~+10: storing how to show a `T` as a file
   system took a field and an impl of its own) (from a code review).
+- A git checkout's tree is a tracked input (`Swap::published`: read-only,
+  one snapshot per run), not pinned: its commit can come from a branch
+  resolved at boot or from a kernel argument, neither part of the
+  kernel image, so a cached action reading it had a key without the
+  commit and could return another commit's output. New test
+  `programs/checkout-key` (two commits, one cached action; failed
+  before: the second was the first's cache hit). Code: 1 line, plus
+  docs (from a code review).

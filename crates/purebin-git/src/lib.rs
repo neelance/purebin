@@ -10,7 +10,7 @@
 //! git.allow(purebin_net::outbound!("github.com", 443));            // where git may connect
 //! let rev = purebin::kernel_arg!("rev").unwrap_or("main");     // not part of the kernel image
 //! let src = git.checkout("https://github.com/owner/repo", rev);
-//! files.mount("/src", src.tree());                              // read-only; empty until it's here
+//! files.mount("/src", src.tree());                              // read-only, tracked; empty until it's here
 //! p.start_after(src);
 //! ```
 //!
@@ -98,7 +98,10 @@ pub struct Checkout {
 }
 
 impl Checkout {
-    /// The checkout's files, read-only (empty until it's here).
+    /// The checkout's files, read-only (empty until it's here). A tracked
+    /// input: the commit may come from a branch or a kernel argument,
+    /// neither part of the kernel image, so a cache key holds what was
+    /// read of it.
     pub fn tree(&self) -> &'static dyn FileSystem {
         self.tree
     }
@@ -349,7 +352,7 @@ impl Git {
             rev,
             n,
             commit: RefCell::new(None),
-            tree: Swap::pinned(Ram::new()),
+            tree: Swap::published(Ram::new()),
             phase: Cell::new(Phase::Queued),
         }));
         self.checkouts.borrow_mut().push(c);

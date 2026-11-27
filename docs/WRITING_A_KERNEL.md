@@ -149,7 +149,7 @@ network code):
 | `purebin-host` | host directories over 9P (`host_dir!`), the action cache (`cache`) |
 | `purebin-dashboard` | the dashboard program |
 | `purebin-dashboard-files` | the file tree program |
-| `purebin-fetch` | `download` (files and archives pinned by hash), `nix` (store paths) |
+| `purebin-fetch` | `download` (files pinned by hash), `nix` (store paths) |
 | `purebin-node` | Node and npm from the Nix store (`Node::v22`, `v24`, `v26`); `node.register(p, ...)`: the syscalls Node itself needs (the harness adds the rest); a registry mirror for npm (`npm_registry`) |
 | `purebin-git`, `purebin-map` | a repository's tree; a tool per item |
 
@@ -492,6 +492,9 @@ sys::rerun::when_changed(server, server_files);          // of /app and node_mod
   revision when starting the kernel instead of compiling it in:
   `purebin::kernel_arg!("rev").unwrap_or("main")` and
   `cargo xtask run <program> rev=v1.2`. `programs/git-tree` shows it.
+  The tree is a tracked input (one snapshot, read-only): a cached
+  action's key holds what it read of it, whichever commit it is
+  (`programs/checkout-key`).
 - A tool run many times over a tree (a code generator per source file):
   `purebin_map::Map::new(cache, "codegen", input, |tree, runs| ...)`, where
   the mapping calls `runs.run(&["gen", path])` per run (arguments only),

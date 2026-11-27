@@ -16,7 +16,8 @@ const URL: &str = "https://github.com/octocat/Hello-World";
 
 fn setup(k: &mut Kernel) {
     // The revision is an argument, not part of the kernel: every commit
-    // shares this kernel's cached actions.
+    // shares this kernel's cached actions (the tree is a tracked input,
+    // so their keys hold what they read of it).
     let rev = purebin::kernel_arg!("rev").unwrap_or("7fd1a60b01f91b314f59955a4e4d4e80d8edf11d");
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
     // git comes from the Nix binary cache, when a checkout needs it.

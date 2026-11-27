@@ -1,0 +1,4 @@
+b's output:
+README: Hello World!
+CONTRIBUTING.md: ## Contributing
+a: ran 1x, 0 cache hits; b: ran 1x, 0 cache hits

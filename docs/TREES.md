@@ -87,7 +87,8 @@ decided by the source, not by the harness author:
   downloads pinned by hash, `ReadOnly` trees). The kernel image's hash
   is already part of every cache key: no tracking needed.
 - **tracked**: sources that change (host directories, trees the harness
-  builds at run time, outputs of other runs). Every read of one is
+  builds at run time, outputs of other runs, git checkouts: a commit
+  given at boot or resolved from a branch isn't in the image). Every read of one is
   recorded (`Reads`) automatically: there's no `files.track(fs)` to
   forget, and no untracked input a cache could miss.
 
