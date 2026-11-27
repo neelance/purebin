@@ -135,6 +135,9 @@ pub struct Table {
     limit: Option<&'static str>,
     /// The most RAM file contents may take ([`Ram::ram_limit`]).
     max: Option<usize>,
+    /// Counts changes of what's in it (entries, contents, modes): what
+    /// [`FileSystem::version`] says.
+    version: u64,
 }
 
 /// Current wall-clock time in seconds (see [`sys::time`](crate::time)).
@@ -162,7 +165,7 @@ impl Table {
     fn of(files: Vec<Option<File>>) -> Self {
         let index = files.iter().enumerate().filter_map(|(i, f)| f.as_ref().filter(|f| f.linked).map(|f| (f.path().to_vec(), i))).collect();
         let free = files.iter().enumerate().filter(|(_, f)| f.is_none()).map(|(i, _)| i).collect();
-        Table { files, index, free, limit: None, max: None }
+        Table { files, index, free, limit: None, max: None, version: 0 }
     }
 
     fn add_file(&mut self, path: &'static str, data: &'static [u8]) {
@@ -179,6 +182,7 @@ impl Table {
 
     /// Sets file `idx`'s executable bit (mode 0755 or 0644).
     pub fn set_exec(&mut self, idx: usize, exec: bool) {
+        self.version += 1;
         self.file_mut(idx).exec = exec;
     }
 
@@ -266,6 +270,7 @@ impl Table {
 
     /// Stores `file` (linked) in a free slot; its index.
     fn put(&mut self, file: File) -> usize {
+        self.version += 1;
         let path = file.path().to_vec();
         let slot = match self.free.pop() {
             Some(slot) => {
@@ -323,6 +328,7 @@ impl Table {
     }
 
     fn remove(&mut self, idx: usize) {
+        self.version += 1;
         let path = self.file(idx).path().to_vec();
         self.index.remove(&path);
         let f = self.file_mut(idx);
@@ -427,6 +433,7 @@ impl Table {
             _ => {}
         }
         self.make_parents(&target)?;
+        self.version += 1;
         let old = self.file(idx).path().to_vec();
         self.index.remove(&old);
         self.file_mut(idx).path = target;
@@ -441,6 +448,7 @@ impl Table {
             return Ok(()); // a zero-length write never extends the file
         }
         let end = offset.checked_add(bytes.len()).ok_or(Errno::EINVAL)?;
+        self.version += 1;
         let len = self.file(idx).len().max(end);
         self.set_len(idx, len)?;
         if let Data::Ram { addr, .. } = self.file(idx).data {
@@ -453,6 +461,7 @@ impl Table {
     /// Makes file `idx` a RAM file of exactly `len` bytes: copies embedded
     /// data, grows the buffer (doubling), and zeroes newly exposed bytes.
     fn set_len(&mut self, idx: usize, len: usize) -> Result<(), Errno> {
+        self.version += 1;
         let (addr, cur, cap) = match self.file(idx).data {
             Data::Ram { addr, len: cur, cap } if len <= cap => (addr, cur, cap),
             _ => self.grow(idx, len)?,
@@ -698,6 +707,9 @@ impl Ram {
 impl FileSystem for Ram {
     fn kind(&self) -> super::Kind {
         super::Kind::Fixed // the harness's files, or a run's own
+    }
+    fn version(&self) -> Option<u64> {
+        Some(self.table.borrow().version)
     }
     fn lookup(&self, path: &[u8]) -> Result<usize, Errno> {
         self.table.borrow().lookup(path)

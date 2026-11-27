@@ -178,6 +178,10 @@ read_only_through!(Output, self => self.published.get(), {
     fn ready_signal(&'static self) -> Option<&'static dyn purebin::kernel::StartSignal> {
         Some(self)
     }
+    /// Its publishes: the published tree changes only then.
+    fn version(&self) -> Option<u64> {
+        Some(self.publishes.get() as u64)
+    }
     fn snapshot(&self) -> Option<&'static dyn FileSystem> {
         Some(self.published.get())
     }

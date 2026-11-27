@@ -68,6 +68,10 @@ impl Source {
 
 // As it is now (for read tracking and the harness).
 read_only_through!(Source, self => self.ram, {
+    /// Its edits so far.
+    fn version(&self) -> Option<u64> {
+        Some(self.edits.get())
+    }
     /// A copy that shares the files' bytes: the harness's files are
     /// embedded (never freed), and edits replace entries, so the copy
     /// stays as it was. One copy per state.

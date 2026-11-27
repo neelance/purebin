@@ -152,6 +152,13 @@ pub trait FileSystem {
     fn ready_signal(&'static self) -> Option<&'static dyn StartSignal> {
         None
     }
+    /// A number that changes whenever what it shows may have changed
+    /// (it only grows): read tracking compares it before re-reading
+    /// anything ([`Reads::changed`]). `None`: unknown, so every check
+    /// re-reads (a host directory, files made at each open).
+    fn version(&self) -> Option<u64> {
+        None
+    }
     /// What a cache key needs of it ([`Kind`]). Tracked unless it says
     /// otherwise: a file system that forgets costs some hashing, never a
     /// wrong cache hit.

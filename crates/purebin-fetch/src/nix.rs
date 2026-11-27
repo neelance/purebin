@@ -412,6 +412,9 @@ impl FileSystem for StoreDir {
     fn ready_signal(&'static self) -> Option<&'static dyn StartSignal> {
         Some(self.closure)
     }
+    fn version(&self) -> Option<u64> {
+        self.store.version()
+    }
     fn readlink(&self, node: usize) -> Option<&'static [u8]> {
         self.store.readlink(node)
     }

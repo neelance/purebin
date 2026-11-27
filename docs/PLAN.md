@@ -1008,3 +1008,15 @@ fn setup(k: &mut Kernel) {
   path was fetched). Demand is sticky: once needed, a producer stays
   needed (step 3 and 4 refine that). Code: +118 lines in the crates,
   plus a line or two per driver.
+- `docs/DEMAND.md` step 3, invalidation from leaves, with versions
+  instead of the reverse edges the design first had: a file system says
+  a version that grows with every change (`FileSystem::version`: `Ram`
+  counts its mutations, `Source` its edits, `Output` its publishes,
+  `Swap` its swaps plus its tree's, a store path's tree the store's;
+  none for a host directory). `Reads::changed` re-reads what was
+  observed only when the version moved since it last found everything
+  as observed, and `Map` fingerprints its inputs only when their
+  versions moved. New test `programs/idle-checks` (failed before: 30
+  idle checks with nothing changed re-read the program's reads 30
+  times; now once). The polling loops stay until step 4, at the cost of
+  a comparison per input. Code: +91 lines.

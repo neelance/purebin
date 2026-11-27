@@ -1,6 +1,6 @@
 # Running on demand (design)
 
-Status: design; steps 1 and 2 implemented (see "Migration"). Today a kernel runs everything it
+Status: design; steps 1 to 3 implemented (see "Migration"). Today a kernel runs everything it
 declares, as soon as it can, and runs it again whenever something it
 read changed: work is *pushed* by changes and readiness. This design
 *pulls* it instead, as a lazy functional language evaluates an
@@ -79,11 +79,14 @@ cache (`cache::Key`) and, on a miss, run, which first demands its own
 inputs. What no goal reaches is never evaluated: an unused map doesn't
 run, an unmounted closure isn't fetched.
 
-**Changes invalidate; they don't run anything.** Only leaves change.
-When one does (a `Source` edit, a host directory found changed), the
-runs that read what changed are marked out of date, through reverse
-edges from each read path to the runs that read it, and so are the
-values they produced and everything that read those, transitively.
+**Changes invalidate; they don't run anything.** Only leaves change,
+and each file system carries a version that grows with every change
+(a `Source`'s edits, an output's publishes, a `Ram`'s mutations). A run
+is out of date when a version it read moved *and* re-reading what it
+observed finds a difference; while versions stay put, checking costs a
+comparison, not a re-read (verifying on demand, as Salsa does with
+revisions, rather than pushing marks along reverse edges: simpler, and
+it stays pull-based). A host directory has no version: it's re-read.
 Nothing runs yet. Then the goals that depend on an out-of-date value
 demand it again:
 
@@ -225,11 +228,15 @@ out different.
    demands) mounts its result. Tests: unchanged where everything is
    used; a new test with an unused map and an unmounted closure checks
    that neither runs nor fetches.
-3. **Invalidation from leaves.** Leaves carry versions (`Source` already
-   counts edits); `Reads` keep reverse edges from read paths to runs;
-   a change marks runs and their values out of date. `Rerun`, `Cached`
-   and `Map` stop polling. Tests: unchanged output; the summary shows
-   fewer re-reads.
+3. **Invalidation from leaves** (done, with versions instead of
+   reverse edges: `FileSystem::version`; `Ram` counts its mutations,
+   `Source` its edits, `Output` its publishes, `Swap` its swaps plus
+   its tree's; `Reads::changed` re-reads only when the version moved
+   since it last verified, and `Map` fingerprints its inputs only then.
+   The loops still run but cost a comparison per input while nothing
+   changes; step 4 replaces them). Tests: unchanged output;
+   `programs/idle-checks` (30 idle checks with nothing changed re-read
+   30 times before, once now).
 4. **One scheduler, goals and drivers.** `Goal::Once/Watch/Serve`,
    `k.when_settled`; the loops become node types the scheduler
    evaluates from the goals; the tests' `Script` subsystems become

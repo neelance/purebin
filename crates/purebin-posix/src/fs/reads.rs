@@ -30,8 +30,10 @@
 //!
 //! Track file systems the program only reads (a [`Host`](super::Host)
 //! directory, a published output): its own writes would count as changes.
-//! Shortcut: [`changed`](Reads::changed) re-reads every file it checks
-//! (no cheaper version check first).
+//! [`changed`](Reads::changed) re-reads what was observed only when the
+//! file system's [`version`](FileSystem::version) moved since it last
+//! found everything as observed (always, for one without a version: a
+//! host directory).
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -72,6 +74,12 @@ pub struct Reads {
     /// For a [`Kind::Named`] file system: its identity (recorded as the
     /// entry [`NAMED`]); only names are recorded.
     named: Option<&'static str>,
+    /// How often [`changed`](Reads::changed) compared every path with
+    /// the file system (for tests and the summary).
+    rechecks: core::cell::Cell<u32>,
+    /// The file system's version ([`FileSystem::version`]) when every
+    /// path was last found as observed: until it changes, nothing did.
+    verified: core::cell::Cell<Option<u64>>,
 }
 
 /// The entry holding a [`Kind::Named`] file system's identity (no path
@@ -85,7 +93,7 @@ impl Reads {
             Kind::Named(id) => Some(id),
             _ => None,
         };
-        let reads: &'static Reads = Box::leak(Box::new(Reads { fs, latest, at: at.to_vec(), seen: RefCell::default(), inconsistent: RefCell::default(), named }));
+        let reads: &'static Reads = Box::leak(Box::new(Reads { fs, latest, at: at.to_vec(), seen: RefCell::default(), inconsistent: RefCell::default(), named, rechecks: core::cell::Cell::new(0), verified: core::cell::Cell::new(None) }));
         reads.clear();
         reads
     }
@@ -160,8 +168,25 @@ impl Reads {
         if let Some(p) = self.inconsistent.borrow().clone() {
             return Some(self.full(&p));
         }
+        // Nothing changed since everything was last found as observed.
+        let version = self.latest.version();
+        if version.is_some() && version == self.verified.get() {
+            return None;
+        }
+        self.rechecks.set(self.rechecks.get() + 1);
         let seen = self.seen.borrow().clone();
-        seen.into_iter().find(|(path, was)| self.observe(path, was) != *was).map(|(path, _)| self.full(&path))
+        let changed = seen.into_iter().find(|(path, was)| self.observe(path, was) != *was).map(|(path, _)| self.full(&path));
+        if changed.is_none() {
+            self.verified.set(version);
+        }
+        changed
+    }
+
+    /// How often every path read was compared with the file system again
+    /// ([`changed`](Self::changed) re-reading).
+    #[doc(hidden)]
+    pub fn rechecks(&self) -> u32 {
+        self.rechecks.get()
     }
 
     /// How many paths were seen.
@@ -177,6 +202,7 @@ impl Reads {
             seen.insert(NAMED.to_vec(), Seen { link: Some(id.as_bytes().to_vec()), ..Seen::default() });
         }
         *self.inconsistent.borrow_mut() = None;
+        self.verified.set(None);
     }
 
     /// One line per path seen, sorted: the path (as the program saw it), then

@@ -176,6 +176,9 @@ pub struct Map {
     next_id: Cell<u64>,
     /// The input as last mapped.
     seen: Cell<Option<[u8; 32]>>,
+    /// The inputs' versions then ([`FileSystem::version`]): while they're
+    /// the same, nothing is fingerprinted again.
+    seen_versions: RefCell<Option<Vec<u64>>>,
     /// Something changed since the last publish (or failure report).
     dirty: Cell<bool>,
     merged: &'static Swap<Ram>,
@@ -205,6 +208,7 @@ impl Map {
             runs: RefCell::default(),
             next_id: Cell::new(0),
             seen: Cell::new(None),
+            seen_versions: RefCell::new(None),
             dirty: Cell::new(false),
             merged: Swap::published(Ram::new()),
             ran: Cell::new(0),
@@ -249,6 +253,27 @@ impl Map {
         })
     }
 
+    /// The versions of the input and the other inputs, if they all have
+    /// one.
+    fn versions(&self) -> Option<Vec<u64>> {
+        let mut v = alloc::vec![self.input.version()?];
+        for (_, fs) in self.mounts.borrow().iter() {
+            v.push(fs.version()?);
+        }
+        Some(v)
+    }
+
+    /// The inputs' versions now, and what they look like if that may
+    /// differ from when they were last mapped (`None`: their versions say
+    /// it can't).
+    fn look(&self) -> (Option<Vec<u64>>, Option<[u8; 32]>) {
+        let versions = self.versions();
+        if versions.is_some() && *self.seen_versions.borrow() == versions {
+            return (versions, None);
+        }
+        (versions, Some(self.fingerprint()))
+    }
+
     /// What the input and the other inputs look like now.
     fn fingerprint(&self) -> [u8; 32] {
         let mut all = fingerprint(self.input).to_vec();
@@ -284,7 +309,8 @@ impl Map {
     /// True when nothing is left to do for the input as it is now: every
     /// run is done or failed, and the result is published or reported.
     pub fn settled(&self) -> bool {
-        self.seen.get() == Some(self.fingerprint())
+        self.seen.get().is_some()
+            && self.look().1.is_none_or(|now| self.seen.get() == Some(now))
             && !self.dirty.get()
             && self.runs.borrow().iter().all(|r| matches!(r.state, State::Done(..) | State::Failed(..)))
     }
@@ -522,11 +548,13 @@ impl Subsystem for Map {
             w.program.release();
             acted = true;
         }
-        let now = self.fingerprint();
-        if self.seen.get() != Some(now) {
-            self.seen.set(Some(now));
-            self.remap();
-            acted = true;
+        if let (versions, Some(now)) = self.look() {
+            if self.seen.get() != Some(now) {
+                self.seen.set(Some(now));
+                self.remap();
+                acted = true;
+            }
+            *self.seen_versions.borrow_mut() = versions;
         }
         acted |= self.start_pending();
         if self.dirty.get() && self.runs.borrow().iter().all(|r| matches!(r.state, State::Done(..) | State::Failed(..))) {

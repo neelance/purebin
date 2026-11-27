@@ -22,11 +22,13 @@ pub struct Swap<T: ?Sized + 'static> {
     fixed: Option<fn(&'static T) -> &'static dyn FileSystem>,
     /// What says its tree is there ([`ready_when`](Swap::ready_when)).
     signal: Cell<Option<&'static dyn StartSignal>>,
+    /// How often [`set`](Swap::set) swapped in a tree.
+    sets: Cell<u64>,
 }
 
 impl<T: ?Sized + FileSystem> Swap<T> {
     fn new(fs: &'static T, write: bool, kind: Kind, fixed: Option<fn(&'static T) -> &'static dyn FileSystem>) -> &'static Swap<T> {
-        Box::leak(Box::new(Swap { fs: Cell::new(fs), write, kind, fixed, signal: Cell::new(None) }))
+        Box::leak(Box::new(Swap { fs: Cell::new(fs), write, kind, fixed, signal: Cell::new(None), sets: Cell::new(0) }))
     }
 
     /// Programs may write it (the tree shown at the time): a run's own
@@ -62,6 +64,7 @@ impl<T: ?Sized + FileSystem> Swap<T> {
 
     /// Shows `fs` from now on.
     pub fn set(&self, fs: &'static T) {
+        self.sets.set(self.sets.get() + 1);
         self.fs.set(fs);
     }
 
@@ -126,6 +129,10 @@ impl<T: ?Sized + FileSystem> FileSystem for Swap<T> {
     }
     fn ready_signal(&'static self) -> Option<&'static dyn StartSignal> {
         self.signal.get()
+    }
+    /// Its swaps and its tree's changes (both only grow).
+    fn version(&self) -> Option<u64> {
+        Some(self.sets.get() + self.get().version()?)
     }
     fn snapshot(&self) -> Option<&'static dyn FileSystem> {
         self.fixed.map(|show| show(self.get()))
