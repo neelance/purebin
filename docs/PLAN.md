@@ -1056,3 +1056,13 @@ fn setup(k: &mut Kernel) {
   Code: +3 lines in the crates (estimated a few dozen fewer: the one
   node documents both uses and the `Memo` trait, about what the two
   copies cost); one concept and one phase machine fewer.
+- Cleanups after the scheduler: `Git::keeps_alive` went (a checkout's
+  `waits_outside` says the same), and so did `git-clone`'s `Show`
+  subsystem (its keep-alive is its node's `waits_outside` now); `Runs`
+  folded into `Action`, its only user (the last run, the next run's
+  cause, the abort backoff; `Action` answers the program's hooks), which
+  also ends the name clash with `purebin-map`'s `Runs`; stale passages
+  in `WRITING_A_KERNEL.md` (acting from a subsystem's `idle`; signals
+  "ready") and five stale `IDEAS.md` entries (`pipe2`, cheaper change
+  checks narrowed to host directories, the persistent cache, the two
+  archive entries, `miniz_oxide`'s stack). Code: -38 lines.

@@ -153,6 +153,8 @@ impl Node for Checkout {
     fn advance(&self) -> bool {
         !self.demanded.replace(true)
     }
+    /// git resolves or clones it (store paths, DNS, the remote): the
+    /// kernel stays up.
     fn waits_outside(&self) -> bool {
         !self.done() && !self.failed()
     }
@@ -538,10 +540,5 @@ impl Subsystem for Git {
         // One at a time: the first checkout that isn't done.
         let next = self.checkouts.borrow().iter().copied().find(|c| c.demanded.get() && !matches!(c.phase.get(), Phase::Done | Phase::Failed));
         next.is_some_and(|c| self.step(c))
-    }
-
-    fn keeps_alive(&self) -> bool {
-        // Waiting for git's store paths, the hosts' names (DNS) or git.
-        self.checkouts.borrow().iter().any(|c| c.demanded.get() && !matches!(c.phase.get(), Phase::Done | Phase::Failed))
     }
 }

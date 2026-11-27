@@ -201,7 +201,7 @@ out different.
   `workers`).
 - **Failure.** A demanded value whose action failed or was aborted:
   the goal waits, as today a program never starts; the abort backoff
-  (`Runs::due`) becomes the scheduler's.
+  (once `Runs::due`, now the action's) could become the scheduler's.
 - **Where the scheduler lives.** The core (`purebin`) knows programs and
   signals, not trees. A graph of values belongs in `purebin-posix`
   (where mounts and reads are), with the core keeping only "start this

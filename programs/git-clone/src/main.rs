@@ -19,7 +19,7 @@ use purebin_posix::fd::Fds;
 use purebin_posix::fs::{FileSystem, Files, Output, Publish, Ram};
 use purebin_net::{Net, Sockets};
 use purebin::syscall::Errno;
-use purebin::{Kernel, Program, Node, Subsystem, print, println};
+use purebin::{Kernel, Program, Node, print, println};
 use purebin_posix as sys;
 
 purebin::entry!(setup);
@@ -280,7 +280,6 @@ fn setup(k: &mut Kernel) {
         git_p.start_after(c);
     }
     let show: &'static Show = alloc::boxed::Box::leak(alloc::boxed::Box::new(Show { git: git_p, root, repo, net, step: core::cell::Cell::new(0) }));
-    purebin::register_subsystem(show); // keeps the kernel running while git waits
     k.when_settled(move || show.settled()); // once nothing else has anything to do
     git_p.start_after(show);
 }
@@ -323,6 +322,10 @@ impl Node for Show {
     fn current(&self) -> bool {
         self.hosts_written()
     }
+    /// git waits (its store paths, the names): the kernel stays up.
+    fn waits_outside(&self) -> bool {
+        self.git.is_waiting()
+    }
 }
 
 impl Show {
@@ -335,12 +338,6 @@ impl Show {
             self.root.file("/etc/hosts", leak(alloc::string::String::from_utf8(self.net.hosts_file()).unwrap_or_default()).as_bytes());
         }
         true
-    }
-}
-
-impl Subsystem for Show {
-    fn keeps_alive(&self) -> bool {
-        self.git.is_waiting()
     }
 }
 

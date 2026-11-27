@@ -42,7 +42,7 @@
 //! program's inputs are current, it looks for a record whose read set still holds: a hit publishes the
 //! recorded tree into the output and the program doesn't run (its read set
 //! becomes the record's, so later changes are still noticed, and its last
-//! run is the record's: [`Runs::restored`]); a miss runs
+//! run, as the dashboard shows it, is the record's); a miss runs
 //! the program, and once it exits, its output tree, reads, exit status and
 //! terminal output are stored, whatever the status (a failing test is a
 //! result). A hit publishes the recorded tree when the output's rule says

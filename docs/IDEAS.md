@@ -137,7 +137,6 @@ Reference paths are relative to the upstream repositories:
 
 ## Several programs
 
-- **`pipe2`**, so programs can make pipes themselves (with `fork`).
 - **`k.exit_with(p)`**, if the last program's exit code isn't the right
   kernel exit code for some composition.
 - **A fault in one program** ends the whole kernel today; it could end
@@ -152,12 +151,9 @@ Reference paths are relative to the upstream repositories:
 - **Freeing snapshots**: retired `Output` trees are never freed (a
   consumer may still have files open in them); free one once no
   descriptor refers to it.
-- **Cheaper change checks**: `Reads::changed` re-reads and re-hashes
-  every file read; a file system could offer a cheap version (9P's qid
-  version, a `Ram` write counter) to skip unchanged files.
-- **A persistent cache**: reads are already content hashes; storing a
-  run's reads with its published output (keyed by the harness and inputs)
-  would let a later boot skip `npm ci` when nothing it read changed.
+- **Cheaper change checks for host directories**: other file systems
+  have a version (`FileSystem::version`), a host directory has none and
+  is re-read on every check; 9P's qid version could serve.
 - **Interrupt-driven waiting**: the CPU spins while idle (no interrupts);
   a timer interrupt or WFI would let the host rest.
 
@@ -201,14 +197,8 @@ Reference paths are relative to the upstream repositories:
   by the mirror) hashed freed memory once.
   A borrow tied to the file system, or bytes kept alive by an `Rc`.
 
-- **xz archives**: only gzip is unpacked (Node ships both); an xz decoder
-  would allow the smaller downloads.
-- **Memory**: the archive stays in RAM while it's unpacked (and a cache
-  hit reads each blob whole before copying a binary into place).
 - **Failed outbound connections** show up as end of file, not
   `ECONNREFUSED`/`ETIMEDOUT`.
-- **Smaller stack frames**: `miniz_oxide` builds its 43 KB state on the
-  stack in debug builds (one reason the trap stack is 256 KiB).
 
 ## Networking
 

@@ -55,11 +55,11 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
     at once), `execve` decided by the template's exec handler, `wait4`),
     `rerun` (`Action`: a program kept current, run again when its reads
     changed, answered from a `Memo` when it has one (a cached action); the
-    `Rule` trait),
+    `Rule` trait; an action keeps its program's last run, or the one the
+    cache restored, and the retry backoff of aborted runs),
     `run` (`Run`: one run of a program, its state (exited with a status,
     or aborted: `Program::abort`, the kernel couldn't give it an input),
-    terminal output and cause; `Runs`: a program's last run, or one the
-    action cache restored; the retry backoff of aborted runs),
+    terminal output and cause),
     `console` for fd 1/2 without a table, mem, process, thread, time,
     signal, random (`host_entropy!`).
   - `purebin-net`: TCP sockets between programs (a `Net` namespace,

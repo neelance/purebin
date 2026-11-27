@@ -447,12 +447,11 @@ sys::rerun::when_changed(server, server_files);          // of /app and node_mod
 - Mounting a value produced at run time (an output, a map's reader, a
   checkout's or a store path's tree) is depending on it: the program
   doesn't start at boot but when it's first there (else a server would
-  start against an empty tree). For anything else, `p.start_after(s)`:
-  anything implementing `purebin::Node` (`current()`) can be
-  waited for: the
-  kernel starts a waiting program, when it's idle, once all its signals
-  are ready (any program can wait, the first too: the kernel then idles
-  at boot until one starts). `p.start_later()`: code starts it
+  start against an empty tree). For anything else, `p.start_after(n)`:
+  any `purebin::Node` can be waited for; the kernel starts a waiting
+  program, when it's idle, once all its inputs are current (any program
+  can wait, the first too: the kernel then idles at boot until one
+  starts). `p.start_later()`: code starts it
   (`p.restart()`, e.g. a fetcher run when there's something to fetch).
 - Work runs on demand (`docs/DEMAND.md`): every program that produces
   no value is a goal, and what it waits for or mounts is demanded at
@@ -561,10 +560,6 @@ sys::rerun::when_changed(server, server_files);          // of /app and node_mod
   purebin_dashboard_files::PORT)` puts a link on the dashboard (to the
   page's host at that port: right when the kernel has its own address).
   Its page refreshes itself once a second. See `programs/devserver-host`.
-- A harness can act when the kernel is idle itself: implement
-  `purebin::Subsystem::idle` and `purebin::register_subsystem` it
-  (`programs/devserver`'s editor; registered last, it acts only when no
-  rule restarted anything).
 
 ## Subsystems
 
