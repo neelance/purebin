@@ -61,7 +61,7 @@ use purebin::kernel::{Kernel, Program, StartSignal, Subsystem, Template};
 use purebin_host::cache::Cache;
 use purebin::{leak, leak_str};
 use purebin_posix::fd::{Fds, S_IFDIR, S_IFLNK};
-use purebin_posix::fs::{Access, FileSystem, Files, Ram, Reads, Swap};
+use purebin_posix::fs::{FileSystem, Files, Ram, Reads, Swap, read_all, walk};
 
 /// The runs a mapping asks for.
 #[derive(Default)]
@@ -83,54 +83,21 @@ impl Runs {
 /// The paths of the regular files in `fs` (absolute, sorted): for
 /// mappings.
 pub fn files(fs: &dyn FileSystem) -> Vec<String> {
-    walk(fs).into_iter().filter(|(_, node)| fs.stat(*node).mode & 0o170000 == 0o100000).map(|(p, _)| format!("/{}", String::from_utf8_lossy(&p))).collect()
-}
-
-/// Every entry under the root of `fs`: path (relative) and node, sorted.
-fn walk(fs: &dyn FileSystem) -> Vec<(Vec<u8>, usize)> {
-    let mut out = Vec::new();
-    let mut todo: Vec<Vec<u8>> = alloc::vec![Vec::new()];
-    while let Some(dir) = todo.pop() {
-        let Ok(node) = fs.lookup(&dir) else { continue };
-        for (name, child) in fs.children(node) {
-            let path = if dir.is_empty() { name } else { [&dir[..], b"/", &name[..]].concat() };
-            if fs.stat(child).mode & 0o170000 == S_IFDIR {
-                todo.push(path.clone());
-            }
-            out.push((path, child));
-        }
-    }
-    out.sort();
-    out
-}
-
-/// The contents of file `node` in `fs`.
-fn read_all(fs: &'static dyn FileSystem, node: usize) -> Vec<u8> {
-    if let Some(d) = fs.contents(node) {
-        return d.to_vec();
-    }
-    let mut out = Vec::new();
-    if let Ok(f) = fs.open(node, Access::READ) {
-        let mut buf = alloc::vec![0u8; 64 << 10];
-        while let Ok(n @ 1..) = f.read(&mut buf, out.len()) {
-            out.extend_from_slice(&buf[..n]);
-        }
-    }
-    out
+    walk(fs, b"").into_iter().filter(|(_, node)| fs.stat(*node).mode & 0o170000 == 0o100000).map(|(p, _)| format!("/{}", String::from_utf8_lossy(&p))).collect()
 }
 
 /// What the input looks like: a hash of its paths, kinds, modes, link
 /// targets and contents.
 fn fingerprint(fs: &'static dyn FileSystem) -> [u8; 32] {
     let mut all = Vec::new();
-    for (path, node) in walk(fs) {
+    for (path, node) in walk(fs, b"") {
         let st = fs.stat(node);
         all.extend_from_slice(&path);
         all.extend_from_slice(format!("\0{:o}\0", st.mode).as_bytes());
         match st.mode & 0o170000 {
             S_IFDIR => {}
             S_IFLNK => all.extend_from_slice(fs.readlink(node).unwrap_or(b"")),
-            _ => all.extend_from_slice(&sha256(&read_all(fs, node))),
+            _ => all.extend_from_slice(&sha256(&read_all(fs, node).unwrap_or_default())),
         }
         all.push(b'\n');
     }
@@ -388,7 +355,7 @@ impl Map {
         // Who wrote each path (files and links; directories may be shared).
         let mut owners: BTreeMap<Vec<u8>, String> = BTreeMap::new();
         let mut add = |fs: &'static dyn FileSystem, who: &str, copy: bool| -> Result<(), String> {
-            for (path, node) in walk(fs) {
+            for (path, node) in walk(fs, b"") {
                 let at = leak_str(&[b"/", &path[..]].concat());
                 let st = fs.stat(node);
                 if st.mode & 0o170000 == S_IFDIR {
@@ -410,7 +377,7 @@ impl Map {
                     // The input may change under us: a copy. Run outputs stay.
                     let data = match fs.contents(node) {
                         Some(d) if !copy => d,
-                        _ => leak(read_all(fs, node)),
+                        _ => leak(read_all(fs, node).unwrap_or_default()),
                     };
                     merged.file(at, data);
                 }

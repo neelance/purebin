@@ -64,7 +64,7 @@ use crate::p9::Client;
 use purebin_posix::rerun::Rule;
 use purebin_posix::run::{Run, Runs};
 use purebin_posix::fd::{S_IFDIR, S_IFLNK};
-use purebin_posix::fs::{Access, FileSystem, Files, Output, Ram, Reads};
+use purebin_posix::fs::{FileSystem, Files, Output, Ram, Reads};
 use purebin::hash::sha256;
 
 /// The kernel uses the cache, declared by [`host_cache!`](purebin::host_cache):
@@ -280,35 +280,16 @@ impl Cache {
     #[doc(hidden)]
     pub fn put_tree(&self, fs: &'static dyn FileSystem) -> Result<[u8; 32], purebin::Errno> {
         let mut lines: Vec<Vec<u8>> = Vec::new();
-        let mut todo: Vec<Vec<u8>> = alloc::vec![Vec::new()];
-        while let Some(dir) = todo.pop() {
-            let node = fs.lookup(&dir)?;
-            for (name, child) in fs.children(node) {
-                let path = if dir.is_empty() { name } else { [&dir[..], b"/", &name[..]].concat() };
-                let st = fs.stat(child);
-                let line = match st.mode & 0o170000 {
-                    S_IFDIR => {
-                        todo.push(path.clone());
-                        [&b"d\t"[..], &path].concat()
-                    }
-                    S_IFLNK => [&b"l\t"[..], fs.readlink(child).unwrap_or(b""), b"\t", &path].concat(),
-                    _ => {
-                        let data = match fs.contents(child) {
-                            Some(d) => d.to_vec(),
-                            None => {
-                                let f = fs.open(child, Access::READ)?;
-                                let mut d = alloc::vec![0; st.size as usize];
-                                let n = f.read(&mut d, 0)?;
-                                d.truncate(n);
-                                d
-                            }
-                        };
-                        let blob = self.put_blob(b"blobs", &data)?;
-                        format!("f\t{:o}\t{}\t", st.mode & 0o7777, hex(&blob)).into_bytes().into_iter().chain(path).collect()
-                    }
-                };
-                lines.push(line);
-            }
+        for (path, node) in purebin_posix::fs::walk(fs, b"") {
+            let st = fs.stat(node);
+            lines.push(match st.mode & 0o170000 {
+                S_IFDIR => [&b"d\t"[..], &path].concat(),
+                S_IFLNK => [&b"l\t"[..], fs.readlink(node).unwrap_or(b""), b"\t", &path].concat(),
+                _ => {
+                    let blob = self.put_blob(b"blobs", &purebin_posix::fs::read_all(fs, node)?)?;
+                    format!("f\t{:o}\t{}\t", st.mode & 0o7777, hex(&blob)).into_bytes().into_iter().chain(path).collect()
+                }
+            });
         }
         lines.sort();
         let mut manifest = Vec::new();

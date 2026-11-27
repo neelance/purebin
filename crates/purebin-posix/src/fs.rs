@@ -281,6 +281,47 @@ pub fn names_directory(path: &[u8]) -> bool {
     path.len() > 1 && (path.ends_with(b"/") || path.ends_with(b"/."))
 }
 
+/// Every entry under directory `dir` of `fs` (`b""`: its root), sorted:
+/// its path relative to `dir`, and its node.
+pub fn walk(fs: &dyn FileSystem, dir: &[u8]) -> Vec<(Vec<u8>, usize)> {
+    let mut out = Vec::new();
+    let mut todo: Vec<Vec<u8>> = alloc::vec![Vec::new()];
+    while let Some(rel) = todo.pop() {
+        let at = match (dir.is_empty(), rel.is_empty()) {
+            (_, true) => dir.to_vec(),
+            (true, false) => rel.clone(),
+            (false, false) => [dir, b"/", &rel].concat(),
+        };
+        let Ok(node) = fs.lookup(&at) else { continue };
+        for (name, child) in fs.children(node) {
+            let path = if rel.is_empty() { name } else { [&rel[..], b"/", &name[..]].concat() };
+            if is_dir(&fs.stat(child)) {
+                todo.push(path.clone());
+            }
+            out.push((path, child));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The whole contents of file `node` of `fs`: in place if it has them,
+/// else read.
+pub fn read_all(fs: &'static dyn FileSystem, node: usize) -> Result<Vec<u8>, Errno> {
+    if let Some(d) = fs.contents(node) {
+        return Ok(d.to_vec());
+    }
+    let f = fs.open(node, Access::READ)?;
+    let mut out = Vec::new();
+    let mut buf = alloc::vec![0u8; 64 << 10];
+    loop {
+        match f.read(&mut buf, out.len())? {
+            0 => return Ok(out),
+            n => out.extend_from_slice(&buf[..n]),
+        }
+    }
+}
+
 fn is_dir(st: &Stat) -> bool {
     st.mode & 0o170000 == S_IFDIR
 }

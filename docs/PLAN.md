@@ -842,3 +842,12 @@ fn setup(k: &mut Kernel) {
   record matched). Code: +26 lines (estimated -5 to +10: the four
   methods and their docs cost more than the callers saved) (from a code
   review).
+- One tree walk and one whole-file read: `sys::fs::walk(fs, dir)`
+  (every entry under a directory, path and node, sorted) and
+  `sys::fs::read_all(fs, node)`, used by the cache's `put_tree` (its
+  manifests are byte-for-byte the same), `purebin-map` (whose own copies
+  went) and git's `take_clone`. Not `send_tree` (it walks through a
+  program's mount table: IDEAS.md), not `contents_hash` (it streams an
+  open file into the hash), not nix (a graph of store paths, not a
+  tree). `put_tree` now reads a file to its end instead of once for its
+  size. Code: -17 lines (estimated -15 to -25) (from a code review).

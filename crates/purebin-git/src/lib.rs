@@ -398,27 +398,21 @@ impl Git {
             return Err(format!("the clone's HEAD is {:?}, not {commit}", String::from_utf8_lossy(head.trim_ascii())));
         }
         let tree = Ram::new();
-        let mut todo = alloc::vec![dir.clone().into_bytes()];
-        while let Some(at) = todo.pop() {
-            let node = root.lookup(&at).map_err(|e| format!("{}: {e:?}", String::from_utf8_lossy(&at)))?;
-            for (name, child) in root.children(node) {
-                if at == dir.as_bytes() && name == b".git" {
-                    continue;
+        for (path, node) in purebin_posix::fs::walk(root, dir.as_bytes()) {
+            if path == b".git" || path.starts_with(b".git/") {
+                continue;
+            }
+            let rel = leak_str(&[b"/", &path[..]].concat()); // inside the tree
+            match root.stat(node).mode & 0o170000 {
+                S_IFDIR => {
+                    tree.dir(rel);
                 }
-                let path = [&at[..], b"/", &name[..]].concat();
-                let rel = leak_str(&path[dir.len()..]); // "/..." inside the tree
-                match root.stat(child).mode & 0o170000 {
-                    S_IFDIR => {
-                        tree.dir(rel);
-                        todo.push(path);
-                    }
-                    S_IFLNK => {
-                        tree.symlink(rel, leak_str(root.readlink(child).unwrap_or(b"")));
-                    }
-                    // A copy: git's next run starts an empty layer.
-                    _ => {
-                        tree.file(rel, leak(root.contents(child).unwrap_or(b"").to_vec()));
-                    }
+                S_IFLNK => {
+                    tree.symlink(rel, leak_str(root.readlink(node).unwrap_or(b"")));
+                }
+                // A copy: git's next run starts an empty layer.
+                _ => {
+                    tree.file(rel, leak(root.contents(node).unwrap_or(b"").to_vec()));
                 }
             }
         }
