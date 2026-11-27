@@ -1,6 +1,6 @@
 # Running on demand (design)
 
-Status: design; step 1 implemented (see "Migration"). Today a kernel runs everything it
+Status: design; steps 1 and 2 implemented (see "Migration"). Today a kernel runs everything it
 declares, as soon as it can, and runs it again whenever something it
 read changed: work is *pushed* by changes and readiness. This design
 *pulls* it instead, as a lazy functional language evaluates an
@@ -215,7 +215,12 @@ out different.
    `start_after` does; `start_after` stays only for what isn't mounted.
    Small, and removes the double statement. Tests: unchanged output;
    the `start_after` calls next to mounts go.
-2. **Lazy producers.** A cached action, a map or a fetch runs only when
+2. **Lazy producers** (done: `StartSignal::demand`; a program is a goal
+   unless `Program::on_demand` (a cached action's), and the kernel
+   demands what goals wait for at boot; `Output` forwards demand to its
+   producer, `Cached`, `Map`, `Checkout` and `Closure` act only once
+   demanded, and `nix.closure()` no longer fetches at once; drivers call
+   `.demand()` on what they read outside a mount). A cached action, a map or a fetch runs only when
    a program that will run (a goal, or the producer of a value one
    demands) mounts its result. Tests: unchanged where everything is
    used; a new test with an unused map and an unmounted closure checks

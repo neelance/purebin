@@ -377,7 +377,8 @@ pub(crate) struct ProgramState {
     pub(crate) aborted: Option<&'static str>,
     /// Not started yet: waits for a [`StartSignal`] ([`Program::start_after`]).
     pub(crate) held: bool,
-    /// Started (or restarted) before it had a binary: starts when it gets one.
+    /// It produces a value ([`on_demand`](Program::on_demand)): not a goal.
+    pub(crate) on_demand: bool,
     /// What it waits for before each start ([`Program::start_after`]).
     pub(crate) after: [Option<&'static dyn StartSignal>; MAX_AFTER],
     /// Code mapped from files, for reports (see [`process::Addr`](crate::process::Addr)).
@@ -411,6 +412,7 @@ impl ProgramState {
             addr_of_mut!((*s).exited).write(None);
             addr_of_mut!((*s).aborted).write(None);
             addr_of_mut!((*s).held).write(false);
+            addr_of_mut!((*s).on_demand).write(false);
             addr_of_mut!((*s).after).write([None; MAX_AFTER]);
             crate::process::Modules::init(addr_of_mut!((*s).modules));
             addr_of_mut!((*s).cwd).write(&[]);
@@ -689,6 +691,24 @@ impl Program {
     fn signals_ready(&self) -> bool {
         let after = self.state().after;
         after.into_iter().flatten().all(|s| s.ready())
+    }
+
+    /// It produces a value (a cached action's program): it runs only when
+    /// that value is demanded, not as a goal. Every other program is a
+    /// goal: at boot, what it waits for is demanded ([`StartSignal::demand`]).
+    pub fn on_demand(&self) -> &Self {
+        self.state().on_demand = true;
+        self
+    }
+
+    /// Demands everything it waits for ([`start_after`](Self::start_after),
+    /// and the values it mounts): for a goal at boot, or for a producer
+    /// whose value was demanded.
+    pub fn demand(&self) {
+        let after = self.state().after;
+        for signal in after.into_iter().flatten() {
+            signal.demand();
+        }
     }
 
     /// True if every signal it waits for but `signal` is ready: for a
@@ -1076,6 +1096,11 @@ pub trait StartSignal {
     /// waiting programs whose signals are all ready when it is idle. E.g.
     /// a repository's checkout once it is done (`purebin_git`).
     fn ready(&self) -> bool;
+    /// A program that will run needs it: produce it (fetch, decide, run
+    /// the producer) and demand what that needs in turn. Nothing is
+    /// produced before (`docs/DEMAND.md`). Called again when demanded
+    /// again: do the work once.
+    fn demand(&self) {}
 }
 
 /// How often idle subsystems are asked again while the CPU has nothing to do.

@@ -28,6 +28,7 @@ fn setup(k: &mut Kernel) {
     let git = purebin_git::Git::new(k, purebin_fetch::nix::Nix::new(downloads), net, purebin_posix::host_entropy!());
     git.allow(purebin_net::outbound!("github.com", 443));
     let src = git.checkout(URL, rev);
+    src.demand(); // the driver reads the tree (not a mount)
     let show: &'static Show = alloc::boxed::Box::leak(alloc::boxed::Box::new(Show { src }));
     purebin::register_subsystem(show);
 }

@@ -71,6 +71,10 @@ fn setup(k: &mut Kernel) {
     let (a, _) = show(k, cache, "a", master);
     let (b, b_out) = show(k, cache, "b", test);
     let (c, _) = show(k, cache, "c", branch);
+    // The driver reads their outputs (not a mount): it demands them.
+    for x in [a, b, c] {
+        x.demand();
+    }
     let report: &'static Report = alloc::boxed::Box::leak(alloc::boxed::Box::new(Report { a, b, c, b_out }));
     purebin::register_subsystem(report); // after the actions: acts when they don't
 }

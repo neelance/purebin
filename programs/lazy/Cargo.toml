@@ -1,0 +1,12 @@
+[package]
+name = "lazy"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+purebin = { path = "../../crates/purebin" }
+purebin-fetch = { path = "../../crates/purebin-fetch" }
+purebin-host = { path = "../../crates/purebin-host" }
+purebin-map = { path = "../../crates/purebin-map" }
+purebin-net = { path = "../../crates/purebin-net" }
+purebin-posix = { path = "../../crates/purebin-posix" }

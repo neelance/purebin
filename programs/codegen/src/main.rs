@@ -45,6 +45,7 @@ fn setup(k: &mut Kernel) {
         });
     });
 
+    step.demand(); // the driver reads its tree (not a mount)
     let script: &'static Script = alloc_script(Script { input, step, n: Cell::new(0) });
     purebin::register_subsystem(script);
 }

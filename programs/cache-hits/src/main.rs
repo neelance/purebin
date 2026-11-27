@@ -64,6 +64,8 @@ fn setup(k: &mut Kernel) {
     // c starts a run of its own once b published (it mounts b's output).
     let (c, c_files) = lua(k, "c", include_bytes!("../files/show.lua"), src);
     c_files.mount("/b", b_out);
+    // b's output is demanded by c, which mounts it; a's by the driver.
+    a.demand();
     let script: &'static Script = alloc::boxed::Box::leak(alloc::boxed::Box::new(Script { src, a, b, c, edited: Cell::new(false) }));
     purebin::register_subsystem(script); // after the rules: acts when they don't
 }

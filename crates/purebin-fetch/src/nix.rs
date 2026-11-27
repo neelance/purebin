@@ -150,17 +150,11 @@ impl Nix {
         self.store
     }
 
-    /// The closure of `path` (`/nix/store/<hash>-<name>`), fetched now.
-    /// Lives for the rest of the run.
+    /// The closure of `path` (`/nix/store/<hash>-<name>`), fetched when
+    /// it's demanded ([`StartSignal::demand`]: a program that will run
+    /// waits for it or mounts its tree) or [`fetch`](Closure::fetch)ed:
+    /// not if nothing needs it. Lives for the rest of the run.
     pub fn closure(&'static self, path: &str) -> &'static Closure {
-        let c = self.closure_on_demand(path);
-        c.fetch();
-        c
-    }
-
-    /// The closure of `path`, fetched only once something calls
-    /// [`Closure::fetch`] (`purebin_git`: not when every checkout is cached).
-    pub fn closure_on_demand(&'static self, path: &str) -> &'static Closure {
         self.new_closure(path, false)
     }
 
@@ -314,7 +308,7 @@ impl Nix {
 }
 
 impl Closure {
-    /// Asks for its store paths (once; [`Nix::closure`] does at once).
+    /// Asks for its store paths (once; demanding it does too).
     pub fn fetch(&self) {
         if !self.asked.replace(true) {
             self.nix.want(&self.top, self.cache_only);
@@ -351,6 +345,9 @@ impl Closure {
 impl StartSignal for Closure {
     fn ready(&self) -> bool {
         self.state.get() == Phase::Done
+    }
+    fn demand(&self) {
+        self.fetch();
     }
 }
 

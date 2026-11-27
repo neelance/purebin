@@ -63,6 +63,8 @@ pub struct Output {
     /// The tree consumers see.
     published: Cell<&'static Ram>,
     publishes: Cell<u32>,
+    /// What produces it when demanded ([`produced_by`](Output::produced_by)).
+    producer: Cell<Option<&'static dyn StartSignal>>,
 }
 
 impl Output {
@@ -76,7 +78,15 @@ impl Output {
             start: Cell::new(None),
             published: Cell::new(Ram::new()),
             publishes: Cell::new(0),
+            producer: Cell::new(None),
         }))
+    }
+
+    /// `producer` makes it when it's demanded (a cached action: its
+    /// program runs only then, `docs/DEMAND.md`).
+    pub fn produced_by(&self, producer: &'static dyn StartSignal) -> &Self {
+        self.producer.set(Some(producer));
+        self
     }
 
     /// Each run of the producer starts with a copy of `input`'s last
@@ -150,6 +160,14 @@ impl StartSignal for Output {
     /// Once it has published.
     fn ready(&self) -> bool {
         self.publishes() > 0
+    }
+
+    /// Demands its producer, if it has one that runs on demand (a cached
+    /// action); a goal writing it runs anyway.
+    fn demand(&self) {
+        if let Some(p) = self.producer.get() {
+            p.demand();
+        }
     }
 }
 

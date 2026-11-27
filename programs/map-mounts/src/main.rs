@@ -43,6 +43,7 @@ fn setup(k: &mut Kernel) {
             EXIT_GROUP      => sys::process::exit,
         });
     });
+    step.demand(); // the driver reads its tree (not a mount)
     let script: &'static Script = alloc::boxed::Box::leak(alloc::boxed::Box::new(Script { config, step, n: Cell::new(0) }));
     purebin::register_subsystem(script); // after the map: acts when it doesn't
 }

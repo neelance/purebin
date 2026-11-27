@@ -66,6 +66,9 @@ fn setup(k: &mut Kernel) {
     let nix = downloads.nix();
     let (a, _) = version(k, cache, nix, "a", NPM_26);
     let (b, b_out) = version(k, cache, nix, "b", NPM_24);
+    // The driver reads both outputs (not a mount): it demands them.
+    a.demand();
+    b.demand();
     let report: &'static Report = alloc::boxed::Box::leak(alloc::boxed::Box::new(Report { a, b, b_out }));
     purebin::register_subsystem(report); // after the actions: acts when they don't
 }

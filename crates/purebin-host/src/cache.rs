@@ -144,12 +144,15 @@ impl Cache {
             reads,
             output,
             key: RefCell::new(None),
+            demanded: Cell::new(false),
             phase: Cell::new(Phase::Decide),
             runs: Cell::new(0),
             hits: Cell::new(0),
             last: Runs::new(program),
         }));
-        program.start_after(action);
+        // Runs only when its output is demanded (`docs/DEMAND.md`).
+        program.start_after(action).on_demand();
+        output.produced_by(action);
         purebin::kernel::register_subsystem(action);
         action
     }
@@ -345,6 +348,9 @@ pub struct Cached {
     output: &'static Output,
     /// The key of its current run (made when it decides: argv may change).
     key: RefCell<Option<Key>>,
+    /// Its output is needed ([`demand`](StartSignal::demand)): before, it
+    /// doesn't decide.
+    demanded: Cell<bool>,
     phase: Cell<Phase>,
     runs: Cell<u32>,
     hits: Cell<u32>,
@@ -445,11 +451,30 @@ impl StartSignal for Cached {
     fn ready(&self) -> bool {
         self.phase.get() == Phase::Running
     }
+
+    /// Its output is needed: decide (and run, on a miss), once what its
+    /// program needs is there, which it demands in turn.
+    fn demand(&self) {
+        if !self.demanded.replace(true) {
+            self.program.demand();
+        }
+    }
+}
+
+impl Cached {
+    /// Demands its output from harness code that reads it outside a
+    /// mount (a test's driver).
+    pub fn demand(&self) {
+        StartSignal::demand(self);
+    }
 }
 
 impl Subsystem for Cached {
     fn idle(&self) -> bool {
         let p = self.program;
+        if !self.demanded.get() {
+            return false; // nothing needs its output (yet)
+        }
         match self.phase.get() {
             Phase::Done => {
                 if !self.last.due(&self.reads) {
@@ -504,8 +529,9 @@ impl Subsystem for Cached {
 
     fn keeps_alive(&self) -> bool {
         // What the program read may change from outside (a host directory,
-        // the harness): it then runs again. The kernel watches until stopped.
-        true
+        // the harness): it then runs again. The kernel watches until
+        // stopped, once its output is needed.
+        self.demanded.get()
     }
 
     fn summary(&self) {

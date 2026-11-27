@@ -51,6 +51,9 @@ fn setup(k: &mut Kernel) {
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
     let (a, _) = echo(k, cache, "a", &["lua", "/script.lua", "one"]);
     let (b, b_out) = echo(k, cache, "b", &["lua", "/script.lua", "two"]);
+    // The driver reads both outputs (not a mount): it demands them.
+    a.demand();
+    b.demand();
     let report: &'static Report = alloc::boxed::Box::leak(alloc::boxed::Box::new(Report { a, b, b_out }));
     purebin::register_subsystem(report); // after the actions: acts when they don't
 }

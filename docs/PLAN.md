@@ -993,3 +993,18 @@ fn setup(k: &mut Kernel) {
   `git-clone`, `Node::program`). Only at setup: a process made at run
   time (a map's run, a spawned child) starts when it's made. Code: +38
   lines (from the design).
+- `docs/DEMAND.md` step 2, lazy producers: `StartSignal::demand`. A
+  program is a goal unless it produces a value (`Program::on_demand`:
+  a cached action's program); at boot the kernel demands what goals
+  wait for and mount. Demand flows: an `Output` to its producer
+  (`produced_by`), a cached action to its program's needs, a map to its
+  input and mounts, a store path to its fetch, a checkout to git.
+  `Cached`, `Map` and `Git` act only on what was demanded, and
+  `nix.closure()` no longer fetches at once (git's 57 MB closure isn't
+  fetched when every checkout is cached; `git-tree` fetches no store
+  path at all now). Harness code that reads a result outside a mount
+  demands it (`.demand()`: seven test drivers). New test
+  `programs/lazy` (failed before: an unused map ran, an unmounted store
+  path was fetched). Demand is sticky: once needed, a producer stays
+  needed (step 3 and 4 refine that). Code: +118 lines in the crates,
+  plus a line or two per driver.

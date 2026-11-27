@@ -160,6 +160,12 @@ pub struct Map {
     input: &'static Swap<dyn FileSystem>,
     /// The tool's other inputs ([`mount`](Map::mount)).
     mounts: RefCell<Vec<(&'static str, &'static dyn FileSystem)>>,
+    /// What says each input is there (the input's, the mounts'): demanded
+    /// with the map.
+    needs: RefCell<Vec<&'static dyn StartSignal>>,
+    /// Its tree is needed ([`demand`](StartSignal::demand)): before, it
+    /// doesn't map or run anything.
+    demanded: Cell<bool>,
     /// For checking a run's recorded reads: against the input, then each
     /// other input.
     checks: RefCell<Vec<&'static Reads>>,
@@ -183,12 +189,15 @@ impl Map {
     /// over `input`, whose runs `mapping` says. Give it its tool with
     /// [`tool`](Self::tool). Lives for the rest of the run.
     pub fn new(cache: &'static Cache, name: &'static str, input: &'static dyn FileSystem, mapping: impl Fn(&dyn FileSystem, &mut Runs) + 'static) -> &'static Map {
+        let needs = RefCell::new(input.ready_signal().into_iter().collect());
         let input = Swap::input(input);
         let map: &'static Map = Box::leak(Box::new(Map {
             cache,
             name,
             input,
             mounts: RefCell::default(),
+            needs,
+            demanded: Cell::new(false),
             checks: RefCell::new(alloc::vec![Reads::new(input, input, b"")]),
             mapping: Box::new(mapping),
             tool: RefCell::new(None),
@@ -226,6 +235,7 @@ impl Map {
     pub fn mount(&'static self, at: &'static str, fs: &'static dyn FileSystem) -> &'static Map {
         assert!(at.starts_with('/'), "map {}: mount point must be absolute: {at}", self.name);
         self.mounts.borrow_mut().push((at, fs));
+        self.needs.borrow_mut().extend(fs.ready_signal());
         self.checks.borrow_mut().push(Reads::new(fs, fs, at.trim_start_matches('/').as_bytes()));
         self
     }
@@ -474,10 +484,32 @@ impl StartSignal for Map {
     fn ready(&self) -> bool {
         self.publishes.get() > 0
     }
+
+    /// Its tree is needed: map and run (from now on), and demand its
+    /// inputs.
+    fn demand(&self) {
+        if !self.demanded.replace(true) {
+            let needs = self.needs.borrow().clone();
+            for n in needs {
+                n.demand();
+            }
+        }
+    }
+}
+
+impl Map {
+    /// Demands its tree from harness code that reads it outside a mount
+    /// ([`reader`](Map::reader) in a test's driver).
+    pub fn demand(&self) {
+        StartSignal::demand(self);
+    }
 }
 
 impl Subsystem for Map {
     fn idle(&self) -> bool {
+        if !self.demanded.get() {
+            return false; // nothing needs its tree (yet)
+        }
         let mut acted = false;
         let done: Vec<Worker> = {
             let mut workers = self.workers.borrow_mut();

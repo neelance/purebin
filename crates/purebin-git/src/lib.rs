@@ -94,9 +94,18 @@ pub struct Checkout {
     commit: RefCell<Option<String>>,
     tree: &'static Swap<Ram>,
     phase: Cell<Phase>,
+    /// Its tree is needed ([`demand`](StartSignal::demand)): before, git
+    /// doesn't work on it.
+    demanded: Cell<bool>,
 }
 
 impl Checkout {
+    /// Demands its tree from harness code that reads it outside a mount
+    /// (a test's driver).
+    pub fn demand(&self) {
+        self.demanded.set(true);
+    }
+
     /// The checkout's files, read-only (empty until it's here). A tracked
     /// input: the commit may come from a branch or a kernel argument,
     /// neither part of the kernel image, so a cache key holds what was
@@ -139,6 +148,9 @@ impl Checkout {
 impl StartSignal for Checkout {
     fn ready(&self) -> bool {
         self.done()
+    }
+    fn demand(&self) {
+        self.demanded.set(true);
     }
 }
 
@@ -353,6 +365,7 @@ impl Git {
             commit: RefCell::new(None),
             tree: Swap::published(Ram::new()),
             phase: Cell::new(Phase::Queued),
+            demanded: Cell::new(false),
         }));
         c.tree.ready_when(c); // a program mounting the tree starts once it's here
         self.checkouts.borrow_mut().push(c);
@@ -519,12 +532,12 @@ impl Subsystem for Git {
             return true;
         }
         // One at a time: the first checkout that isn't done.
-        let next = self.checkouts.borrow().iter().copied().find(|c| !matches!(c.phase.get(), Phase::Done | Phase::Failed));
+        let next = self.checkouts.borrow().iter().copied().find(|c| c.demanded.get() && !matches!(c.phase.get(), Phase::Done | Phase::Failed));
         next.is_some_and(|c| self.step(c))
     }
 
     fn keeps_alive(&self) -> bool {
         // Waiting for git's store paths, the hosts' names (DNS) or git.
-        self.checkouts.borrow().iter().any(|c| !matches!(c.phase.get(), Phase::Done | Phase::Failed))
+        self.checkouts.borrow().iter().any(|c| c.demanded.get() && !matches!(c.phase.get(), Phase::Done | Phase::Failed))
     }
 }
