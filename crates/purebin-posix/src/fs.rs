@@ -80,6 +80,7 @@ use crate::fd::{Fds, O_ACCMODE, O_CLOEXEC, Open, OpenFile, S_IFDIR, S_IFLNK, Sta
 use purebin::syscall::{Ctx, Errno, HandlerFn};
 
 const AT_EMPTY_PATH: u32 = 0x1000;
+const AT_SYMLINK_NOFOLLOW: u32 = 0x100;
 const AT_REMOVEDIR: u32 = 0x200;
 const O_CREAT: u32 = 0o100;
 const O_EXCL: u32 = 0o200;
@@ -476,6 +477,21 @@ impl Files {
         let me = ctx.program();
         let all = self.fds.borrow();
         *all.iter().find(|f| core::ptr::eq(f.program(), me)).expect("a process of these files (Namespace::files)")
+    }
+
+    /// What `newfstatat` and `statx` describe: `path` (relative to `dirfd`,
+    /// following links unless `AT_SYMLINK_NOFOLLOW`; a read of it), or
+    /// with `AT_EMPTY_PATH` and an empty path the descriptor `dirfd`.
+    fn stat_at(&self, ctx: &mut Ctx, dirfd: FdNum, path: UserPtr<u8>, flags: u32) -> Result<Stat, Errno> {
+        if flags & AT_EMPTY_PATH != 0 && path.cstr(ctx, PATH_MAX)?.is_empty() {
+            return Ok(self.fds(ctx).get(dirfd.raw())?.file.stat());
+        }
+        let (fs, node, rel) = self.lookup_rel(path_arg(ctx, dirfd, path)?, flags & AT_SYMLINK_NOFOLLOW == 0)?;
+        let st = fs.stat(node);
+        if let Some(r) = self.reads(fs) {
+            r.stated(rel.as_bytes(), &st);
+        }
+        Ok(st)
     }
 
     /// Mounts `fs` at `at` (absolute). The directory is created in the file
@@ -930,7 +946,6 @@ pub mod handlers {
         }
     }
 
-    const AT_SYMLINK_NOFOLLOW: u32 = 0x100;
     const O_NOFOLLOW: u32 = 0o100000; // AArch64 value
 
     handler! {
@@ -993,16 +1008,7 @@ pub mod handlers {
         /// with `AT_SYMLINK_NOFOLLOW` (a link itself), or with
         /// `AT_EMPTY_PATH` the descriptor `dirfd` itself.
         pub fn newfstatat(this: &Files, ctx, dirfd: FdNum, path: UserPtr<u8>, buf: UserPtr<Stat>, flags: u32) -> SysResult {
-            let st = if flags & AT_EMPTY_PATH != 0 && path.cstr(ctx, PATH_MAX)?.is_empty() {
-                this.fds(ctx).get(dirfd.raw())?.file.stat()
-            } else {
-                let (fs, node, rel) = this.lookup_rel(path_arg(ctx, dirfd, path)?, flags & AT_SYMLINK_NOFOLLOW == 0)?;
-                let st = fs.stat(node);
-                if let Some(r) = this.reads(fs) {
-                    r.stated(rel.as_bytes(), &st);
-                }
-                st
-            };
+            let st = this.stat_at(ctx, dirfd, path, flags)?;
             buf.write(ctx, st)?;
             Ok(0)
         }
@@ -1016,16 +1022,7 @@ pub mod handlers {
         /// requested `mask` is ignored: all basic fields are filled in.
         pub fn statx(this: &Files, ctx, dirfd: FdNum, path: UserPtr<u8>, flags: u32, _mask: u32, buf: UserPtr<[u8; 256]>) -> SysResult {
             const STATX_BASIC_STATS: u32 = 0x7ff;
-            let st = if flags & AT_EMPTY_PATH != 0 && path.cstr(ctx, PATH_MAX)?.is_empty() {
-                this.fds(ctx).get(dirfd.raw())?.file.stat()
-            } else {
-                let (fs, node, rel) = this.lookup_rel(path_arg(ctx, dirfd, path)?, flags & AT_SYMLINK_NOFOLLOW == 0)?;
-                let st = fs.stat(node);
-                if let Some(r) = this.reads(fs) {
-                    r.stated(rel.as_bytes(), &st);
-                }
-                st
-            };
+            let st = this.stat_at(ctx, dirfd, path, flags)?;
             let mut b = [0u8; 256];
             let mut put = |at: usize, v: &[u8]| b[at..at + v.len()].copy_from_slice(v);
             put(0, &STATX_BASIC_STATS.to_le_bytes());
