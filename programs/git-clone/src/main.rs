@@ -343,7 +343,14 @@ impl Subsystem for Show {
     }
 
     fn idle(&self) -> bool {
-        let Some(status) = self.git.exit_status() else { return false };
+        let status = match self.git.ended() {
+            None => return false,
+            Some(purebin::Ended::Exited(status)) => status,
+            Some(purebin::Ended::Aborted(why)) => {
+                println!("git was aborted: {why}");
+                purebin::exit(1);
+            }
+        };
         let n = self.step.get();
         if n == 0 {
             println!("git clone exited with {status}");

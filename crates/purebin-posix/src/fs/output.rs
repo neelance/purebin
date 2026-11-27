@@ -113,7 +113,9 @@ impl Output {
     /// The producer's run `p` ended: its tree is published if the rule
     /// says so for its status.
     pub(super) fn end_run(&self, p: &Program) {
-        if p.exit_status().is_some_and(|s| self.publishes_on(s)) {
+        if let Some(purebin::Ended::Exited(status)) = p.ended()
+            && self.publishes_on(status)
+        {
             self.publish(self.writing.get(), p.name());
         }
     }

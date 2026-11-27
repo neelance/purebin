@@ -417,7 +417,11 @@ sys::rerun::when_changed(server, server_files);          // of /app and node_mod
   give the run an input it asked for: a mirror's failed fetch, RAM
   running out. An aborted run is no result: nothing is stored or
   published, and rules start it again after 5 s, doubling up to a
-  minute. Without a rule, the kernel exits with 104.
+  minute. Without a rule, the kernel exits with 104. Code that waits
+  for a run matches `p.ended()`: `Ended::Exited(status)` or
+  `Ended::Aborted(why)` (a parent's `waitpid` sees an aborted child as
+  killed by signal 9). To test what happens when RAM runs out, limit a
+  file system: `ram.ram_limit(bytes)` (`programs/aborted-child`).
 - An input the harness builds and edits (the devserver test's app) is
   a `sys::fs::Source`: programs can't write it, and `files.mount` gives
   each run one snapshot of it (and of an output's reader), so a tree

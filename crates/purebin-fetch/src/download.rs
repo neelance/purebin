@@ -51,7 +51,7 @@ use core::cell::{Cell, RefCell};
 
 use purebin::hash::{sha256, sha512};
 use purebin::{leak, leak_str};
-use purebin::kernel::{Kernel, Program, StartSignal, Subsystem};
+use purebin::kernel::{Ended, Kernel, Program, StartSignal, Subsystem};
 use purebin_host::cache::{Cache, hex};
 use purebin_posix::fs::{FileSystem, Ram};
 use purebin_net::{HostOutbound, Net, Sockets};
@@ -400,10 +400,14 @@ impl Downloads {
     }
 
     /// The run ended: checks and stores what the fetcher wrote.
-    fn finish_run(&self, status: u32) {
+    fn finish_run(&self, ended: Ended) {
         self.running.set(false);
-        if status != 0 {
-            purebin::klog!("download: the fetcher exited with {status}");
+        // Aborted (e.g. out of RAM): what it wrote whole is still checked
+        // and kept; the rest fails, as when curl fails.
+        match ended {
+            Ended::Exited(0) => {}
+            Ended::Exited(status) => purebin::klog!("download: the fetcher exited with {status}"),
+            Ended::Aborted(why) => purebin::klog!("download: the fetcher was aborted: {why}"),
         }
         let (mut got, mut bytes, mut failed) = (0, 0, 0);
         let queue: Vec<Rc<Fetch>> = self.queue.borrow().clone();
@@ -451,8 +455,8 @@ impl Subsystem for Downloads {
 
     fn idle(&self) -> bool {
         if self.running.get() {
-            let Some(status) = self.fetcher.exit_status() else { return false };
-            self.finish_run(status);
+            let Some(ended) = self.fetcher.ended() else { return false };
+            self.finish_run(ended);
             return true;
         }
         let missing = self.missing();

@@ -60,7 +60,7 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
 use purebin::hash::sha256;
-use purebin::kernel::{Kernel, Program, StartSignal, Subsystem, Template};
+use purebin::kernel::{Ended, Kernel, Program, StartSignal, Subsystem, Template};
 use purebin_host::cache::Cache;
 use purebin::{leak, leak_str};
 use purebin_posix::fd::{Fds, S_IFDIR, S_IFLNK};
@@ -247,27 +247,25 @@ impl Map {
     /// A worker's run ended: it exited with a status (a result, stored
     /// whatever the status, as `sys::run` says), or the kernel aborted it
     /// (not a result: not stored; tried again when the input changes).
-    fn finish(&self, w: &Worker) {
+    fn finish(&self, w: &Worker, ended: Ended) {
         let mut runs = self.runs.borrow_mut();
         let Some(i) = runs.iter().position(|r| r.id == w.run) else { return };
         let reads = w.reads.export();
-        let status = w.program.exit_status();
-        if let Some(status) = status
+        if let Ended::Exited(status) = ended
             && let Err(e) = self.cache.store_record(&runs[i].dir, w.out, core::slice::from_ref(&reads), status, b"")
         {
             purebin::klog!("map {}: storing `{}` in the cache failed: errno {}", self.name, runs[i].label(), e.0);
         }
         // The input changed while it ran (in what it read): again.
         self.check.load(&reads);
-        runs[i].state = match status {
+        runs[i].state = match ended {
             _ if self.check.changed().is_some() => State::Pending,
-            Some(0) => State::Done(w.out, reads),
-            Some(status) => {
+            Ended::Exited(0) => State::Done(w.out, reads),
+            Ended::Exited(status) => {
                 purebin::klog!("map {}: `{}` failed (exit {status})", self.name, runs[i].label());
                 State::Failed(format!("exit {status}"), reads)
             }
-            None => {
-                let why = w.program.aborted().unwrap_or("?");
+            Ended::Aborted(why) => {
                 purebin::klog!("map {}: `{}` aborted: {why}", self.name, runs[i].label());
                 State::Failed(format!("aborted: {why}"), reads)
             }
@@ -443,12 +441,12 @@ impl Subsystem for Map {
         let mut acted = false;
         let done: Vec<Worker> = {
             let mut workers = self.workers.borrow_mut();
-            let (done, going) = core::mem::take(&mut *workers).into_iter().partition(|w| w.program.exit_status().is_some() || w.program.aborted().is_some());
+            let (done, going) = core::mem::take(&mut *workers).into_iter().partition(|w| w.program.ended().is_some());
             *workers = going;
             done
         };
         for w in done {
-            self.finish(&w);
+            self.finish(&w, w.program.ended().expect("an ended run"));
             w.program.release();
             acted = true;
         }

@@ -882,3 +882,21 @@ fn setup(k: &mut Kernel) {
   tool). `programs/codegen` gained two steps (failed before: gen ran
   9x, 2 hits, instead of 8x, 3). Code: +18 lines (estimated +15) (from
   a code review).
+- How a run ended is one value: `Program::ended() -> Option<Ended>`,
+  `Ended::Exited(status)` or `Ended::Aborted(why)`; `exit_status()` and
+  `aborted()` went, so code waiting for a run must say what an abort
+  does (the compiler lists every caller). That found four places where
+  an aborted run (RAM running out) never ended: `wait4` (the parent of
+  an aborted child waited forever; now it sees signal 9, as Linux
+  reports a process the kernel killed), the downloads' fetcher (its
+  files never failed; now what it wrote whole is kept, the rest fails),
+  `purebin-git` (the checkout never failed; now it fails with the reason
+  and the next one goes on) and git-clone's harness. And
+  `Ram::ram_limit(bytes)`: a file system that fails writes past a limit
+  as when RAM runs out, so a test can abort a run. New test
+  `programs/aborted-child` (deadlocked before: the parent in `wait4`).
+  Git's abort checked by hand (a limit on its stdout's file system with
+  `rev=main`); the downloads' not checked (every download a test needs
+  is cached). Code: +66 lines (estimated about +15 for `Ended` and the
+  fixes; `ram_limit` added ~20, the matches more than expected) (from a
+  code review).

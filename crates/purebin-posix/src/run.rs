@@ -16,7 +16,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use purebin::kernel::{Program, Subsystem};
+use purebin::kernel::{Ended, Program, Subsystem};
 
 use crate::fs::Reads;
 
@@ -134,12 +134,16 @@ impl Subsystem for Runs {
         if !self.is(p) {
             return;
         }
-        if let Some(status) = p.exit_status() {
-            self.last.borrow_mut().state = State::Exited(status);
-            self.aborts.set((0, 0));
-        } else if let Some(why) = p.aborted() {
-            self.last.borrow_mut().state = State::Aborted(why);
-            self.aborts.set((self.aborts.get().0 + 1, now_ms()));
+        match p.ended() {
+            Some(Ended::Exited(status)) => {
+                self.last.borrow_mut().state = State::Exited(status);
+                self.aborts.set((0, 0));
+            }
+            Some(Ended::Aborted(why)) => {
+                self.last.borrow_mut().state = State::Aborted(why);
+                self.aborts.set((self.aborts.get().0 + 1, now_ms()));
+            }
+            None => {}
         }
     }
 

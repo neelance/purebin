@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "aborted-child"
+version = "0.1.0"
+dependencies = [
+ "purebin",
+ "purebin-posix",
+]
+
+[[package]]
 name = "bench"
 version = "0.1.0"
 dependencies = [

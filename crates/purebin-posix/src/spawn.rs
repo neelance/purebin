@@ -52,7 +52,7 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use purebin::kernel::{Kernel, Program, Subsystem, Template};
+use purebin::kernel::{Ended, Kernel, Program, Subsystem, Template};
 use purebin::leak_str;
 use crate::fd::Fds;
 use purebin::syscall::{Ctx, Errno};
@@ -245,6 +245,8 @@ const CLONE_PARENT_SETTID: u64 = 0x100000;
 const CLONE_CHILD_CLEARTID: u64 = 0x200000;
 const CLONE_CHILD_SETTID: u64 = 0x1000000;
 const WNOHANG: u32 = 1;
+/// A wait status: killed by signal 9.
+const SIGKILL: u32 = 9;
 
 /// Reads a NULL-terminated array of C strings (argv, envp).
 fn strings(ctx: &Ctx, at: UserPtr<u64>) -> Result<&'static [&'static str], Errno> {
@@ -381,8 +383,10 @@ pub mod handlers {
 
     handler! {
         /// `wait4(pid, status, options, rusage)`: waits for a child (`pid`
-        /// -1: any) to exit and reaps it; its pid, and its exit code in
-        /// `status` (`code << 8`). `WNOHANG`: 0 if none has exited.
+        /// -1: any) to end and reaps it; its pid, and in `status` its exit
+        /// code (`code << 8`), or for a run the kernel aborted signal 9
+        /// (`SIGKILL`, as Linux reports a process it killed). `WNOHANG`: 0
+        /// if none has ended.
         /// `ECHILD` without children. rusage is zeroed.
         pub fn wait4(this: &Processes, ctx, pid: i32, status: UserPtr<u32>, options: u32, rusage: UserPtr<[u64; 18]>) -> SysResult {
             if pid < -1 || pid == 0 {
@@ -395,9 +399,9 @@ pub mod handlers {
                 if mine.is_empty() {
                     return Err(Errno::ECHILD);
                 }
-                mine.iter().find_map(|q| q.program.exit_status().map(|s| (q.program, s)))
+                mine.iter().find_map(|q| q.program.ended().map(|e| (q.program, e)))
             };
-            let Some((child, code)) = found else {
+            let Some((child, ended)) = found else {
                 if options & WNOHANG != 0 {
                     return Ok(0);
                 }
@@ -405,7 +409,11 @@ pub mod handlers {
                 return Ok(0);
             };
             if !status.is_null() {
-                status.write(ctx, (code & 0xff) << 8)?;
+                status.write(ctx, match ended {
+                    Ended::Exited(code) => (code & 0xff) << 8,
+                    // Killed by the kernel: as Linux reports SIGKILL.
+                    Ended::Aborted(_) => SIGKILL,
+                })?;
             }
             if !rusage.is_null() {
                 rusage.write(ctx, [0; 18])?;

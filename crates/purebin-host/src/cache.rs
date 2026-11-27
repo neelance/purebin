@@ -59,7 +59,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use purebin::kernel::{Program, StartSignal, Subsystem};
+use purebin::kernel::{Ended, Program, StartSignal, Subsystem};
 use crate::p9::Client;
 use purebin_posix::rerun::Rule;
 use purebin_posix::run::{Run, Runs};
@@ -442,14 +442,16 @@ impl Subsystem for Cached {
                 true
             }
             Phase::Running => {
-                if let Some(status) = p.exit_status() {
-                    match self.store(status) {
-                        Ok(()) => purebin::klog!("[{}] stored in the cache as {} (exit {status})", p.name(), self.name),
-                        Err(e) => purebin::klog!("[{}] storing in the cache failed: errno {}", p.name(), e.0),
+                match p.ended() {
+                    Some(Ended::Exited(status)) => {
+                        match self.store(status) {
+                            Ok(()) => purebin::klog!("[{}] stored in the cache as {} (exit {status})", p.name(), self.name),
+                            Err(e) => purebin::klog!("[{}] storing in the cache failed: errno {}", p.name(), e.0),
+                        }
+                        self.phase.set(Phase::Done);
                     }
-                    self.phase.set(Phase::Done);
-                } else if p.aborted().is_some() {
-                    self.phase.set(Phase::Done); // not a result: retried after a backoff
+                    Some(Ended::Aborted(_)) => self.phase.set(Phase::Done), // not a result: retried after a backoff
+                    None => {}
                 }
                 false
             }

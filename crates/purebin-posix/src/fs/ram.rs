@@ -133,6 +133,8 @@ pub struct Table {
     /// Set when an operation failed because of a kernel limit rather than
     /// something the program did; see [`take_limit`](Self::take_limit).
     limit: Option<&'static str>,
+    /// The most RAM file contents may take ([`Ram::ram_limit`]).
+    max: Option<usize>,
 }
 
 /// Current wall-clock time in seconds (see [`sys::time`](crate::time)).
@@ -160,7 +162,7 @@ impl Table {
     fn of(files: Vec<Option<File>>) -> Self {
         let index = files.iter().enumerate().filter_map(|(i, f)| f.as_ref().filter(|f| f.linked).map(|f| (f.path().to_vec(), i))).collect();
         let free = files.iter().enumerate().filter(|(_, f)| f.is_none()).map(|(i, _)| i).collect();
-        Table { files, index, free, limit: None }
+        Table { files, index, free, limit: None, max: None }
     }
 
     fn add_file(&mut self, path: &'static str, data: &'static [u8]) {
@@ -472,19 +474,25 @@ impl Table {
             Data::Ram { cap, .. } => cap,
             Data::Embedded(_) => 0,
         };
-        let targets = [len.max(old_cap * 2).max(4096), len.max(4096)];
+        // Under its limit, if it has one (the contents' buffers only).
+        let used: usize = self.files.iter().flatten().map(|f| if let Data::Ram { cap, .. } = f.data { cap } else { 0 }).sum();
+        let fits = |t: usize| self.max.is_none_or(|max| used - old_cap + mmu::align_up(t, mmu::PAGE_SIZE) <= max);
+        let targets: Vec<usize> = [len.max(old_cap * 2).max(4096), len.max(4096)].into_iter().filter(|&t| fits(t)).collect();
+        if targets.is_empty() {
+            return Err(self.hit_limit("out of RAM for file contents (its file system's limit, Ram::ram_limit)"));
+        }
         // The newest allocation can grow in place: no copy, nothing wasted.
         if let Data::Ram { addr, len: cur, cap } = data
             && cap > 0
         {
-            for t in targets {
+            for &t in &targets {
                 if mmu::extend_contiguous(addr, cap, t) {
                     return Ok((addr, cur, mmu::align_up(t, mmu::PAGE_SIZE)));
                 }
             }
         }
         // Otherwise copy to a new buffer and free the old one.
-        for t in targets {
+        for &t in &targets {
             if let Some(addr) = mmu::alloc_contiguous(t) {
                 let keep = old.len().min(len);
                 unsafe { core::ptr::copy_nonoverlapping(old.as_ptr(), addr as *mut u8, keep) };
@@ -550,9 +558,22 @@ impl Ram {
     pub fn view(&'static self) -> &'static Ram {
         self.view.get_or_init(|| {
             let layer: &'static Ram = Box::leak(Box::new(Ram { table: RefCell::new(Table::new()), dev: super::next_dev(), view: Default::default(), base: Some(self) }));
+            layer.table.borrow_mut().max = self.table.borrow().max;
             layer.refill();
             layer
         })
+    }
+
+    /// Limits the RAM its files' contents may take (and its runs' layer's,
+    /// [`view`](Self::view)) to `bytes`: a write past it fails as when
+    /// RAM runs out (`ENOSPC`, and the run is aborted). For tests of what
+    /// happens then.
+    pub fn ram_limit(&self, bytes: usize) -> &Self {
+        self.table.borrow_mut().max = Some(bytes);
+        if let Some(layer) = self.view.get() {
+            layer.table.borrow_mut().max = Some(bytes);
+        }
+        self
     }
 
     /// A mount point at `path`: a directory here and, for a layer, in its

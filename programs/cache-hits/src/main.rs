@@ -82,7 +82,7 @@ struct Script {
 
 impl Subsystem for Script {
     fn idle(&self) -> bool {
-        if self.c.exit_status().is_none() {
+        if self.c.ended().is_none() {
             return false;
         }
         if !self.edited.replace(true) {

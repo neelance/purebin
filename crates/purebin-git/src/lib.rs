@@ -56,7 +56,7 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
 use purebin::hash::sha256;
-use purebin::kernel::{Kernel, Program, StartSignal, Subsystem};
+use purebin::kernel::{Ended, Kernel, Program, StartSignal, Subsystem};
 use purebin_host::cache::{Cache, hex};
 use purebin::{leak, leak_str};
 use purebin_posix::fd::{Fds, O_WRONLY, Open, S_IFDIR, S_IFLNK};
@@ -465,8 +465,13 @@ impl Git {
         self.closures.iter().all(|c| c.ready()) && self.net.outbound_resolved()
     }
 
-    /// git exited with `status` after `run`.
-    fn finished(&self, run: Run, status: u32) {
+    /// git's `run` ended.
+    fn finished(&self, run: Run, ended: Ended) {
+        let status = match (ended, &run) {
+            (Ended::Exited(status), _) => status,
+            // Not git's doing (e.g. out of RAM): the checkout fails, the next goes on.
+            (Ended::Aborted(why), &(Run::Refs(c) | Run::Clone(c))) => return c.fail(&format!("git's run was aborted: {why}")),
+        };
         match run {
             Run::Refs(c) => {
                 if status != 0 {
@@ -505,9 +510,9 @@ impl Git {
 impl Subsystem for Git {
     fn idle(&self) -> bool {
         if self.running.borrow().is_some() {
-            let Some(status) = self.git.exit_status() else { return false };
+            let Some(ended) = self.git.ended() else { return false };
             let run = self.running.borrow_mut().take().unwrap();
-            self.finished(run, status);
+            self.finished(run, ended);
             return true;
         }
         // One at a time: the first checkout that isn't done.

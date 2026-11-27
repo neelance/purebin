@@ -66,7 +66,7 @@ impl Subsystem for Editor {
         let fetching = self.fetch.is_running();
         // npm not running (it may not have run at all: a cache hit).
         let npm_running = s.npm.is_running();
-        if npm_running || s.server.is_waiting() || s.server.exit_status().is_some() || fetching {
+        if npm_running || s.server.is_waiting() || s.server.ended().is_some() || fetching {
             return false; // not settled
         }
         if self.finishing.get() {
@@ -74,7 +74,7 @@ impl Subsystem for Editor {
                 self.dash_fetch.start();
                 return true;
             }
-            if self.dash_fetch.exit_status().is_none() {
+            if self.dash_fetch.ended().is_none() {
                 return false;
             }
             println!("-- done");

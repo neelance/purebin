@@ -209,6 +209,17 @@ impl<T> Guarded<T> {
     }
 }
 
+/// How a program's run ended ([`Program::ended`]). Code waiting for a run
+/// matches both: a run the kernel aborts never exits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    /// It exited with this status: its result, whatever the status.
+    Exited(u32),
+    /// The kernel aborted it ([`Program::abort`]): it couldn't give the
+    /// run an input. Not a result.
+    Aborted(&'static str),
+}
+
 /// What processes are made from: a binary, an environment and a name,
 /// with the counters behind the syscall summary (which is per template).
 /// Each process has its own syscall table (its handlers are bound to its
@@ -687,21 +698,22 @@ impl Program {
         }
     }
 
-    /// The exit status of its last run, if it exited (and wasn't started
-    /// again since).
-    pub fn exit_status(&self) -> Option<u32> {
-        self.state().exited
+    /// How its last run ended, if it did (and it wasn't started again
+    /// since): it exited, or the kernel aborted it. `None` while it runs
+    /// or waits to start.
+    pub fn ended(&self) -> Option<Ended> {
+        let s = self.state();
+        match (s.exited, s.aborted) {
+            (Some(status), _) => Some(Ended::Exited(status)),
+            (None, Some(why)) => Some(Ended::Aborted(why)),
+            (None, None) => None,
+        }
     }
 
     /// True if it was made at run time (a process another program started:
     /// fork, `posix_spawn`; or kernel code: [`Template::spawn`]).
     pub fn is_spawned(&self) -> bool {
         self.state().spawned
-    }
-
-    /// Why its last run was aborted, if it was ([`abort`](Self::abort)).
-    pub fn aborted(&self) -> Option<&'static str> {
-        self.state().aborted
     }
 
     /// True while a run goes on: started, and not exited or aborted.
@@ -714,7 +726,7 @@ impl Program {
     /// couldn't give it an input it asked for (a download failed, RAM ran
     /// out): anything after that would be a result of the failure, not of
     /// its inputs. Its threads end and subsystems let go of what it held,
-    /// as at an exit; `aborted()` says why. A rule may start it again. If
+    /// as at an exit; `ended()` says why. A rule may start it again. If
     /// no rule does, the kernel exits with [`EXIT_ABORTED`]. Callable from a
     /// handler (also one of its own: the calling thread doesn't continue)
     /// or a subsystem. Does nothing if no run goes on.
@@ -872,7 +884,10 @@ pub(crate) fn final_status() -> Option<u32> {
     match k.setup_programs {
         // Only processes kernel code made (Template::spawn): theirs go to it.
         0 => Some(0),
-        n => k.programs.get(n - 1).and_then(|p| p.exit_status().or(p.aborted().map(|_| EXIT_ABORTED))),
+        n => k.programs.get(n - 1).and_then(|p| p.ended()).map(|e| match e {
+            Ended::Exited(status) => status,
+            Ended::Aborted(_) => EXIT_ABORTED,
+        }),
     }
 }
 
@@ -1124,7 +1139,7 @@ impl Template {
     /// subsystem instances it makes meanwhile (its `Fds`, its `Files`)
     /// are the process's own: its hooks reach them, and they go with it.
     /// For kernel code (e.g. [`purebin_map`](crate::sys::map)), after setup;
-    /// read its [`exit_status`](Program::exit_status), then
+    /// read how it ended ([`ended`](Program::ended)), then
     /// [`release`](Program::release) it.
     pub fn spawn(&'static self, argv: &'static [&'static str], setup: impl FnOnce(&'static Program)) -> &'static Program {
         let (p, index, pid) = self.new_process(argv);
