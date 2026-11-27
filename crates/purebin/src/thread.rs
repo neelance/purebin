@@ -184,6 +184,17 @@ fn free_slot(t: &Threads) -> Option<usize> {
     (0..MAX_THREADS).find(|&i| t.slots[i].state == State::Free && i != t.current)
 }
 
+/// A new runnable thread `tid` of program `program` (index) starting with
+/// registers `frame`, in a free slot; `None` if there's none.
+fn new_thread(program: usize, tid: u64, frame: TrapFrame) -> Option<&'static mut Thread> {
+    let t = threads();
+    let slot = free_slot(t)?;
+    t.multi = true;
+    let s = &mut t.slots[slot];
+    *s = Thread { tid, program, state: State::Runnable, frame, ..EMPTY };
+    Some(s)
+}
+
 /// A new thread (or process) id.
 pub fn new_tid() -> u64 {
     let t = threads();
@@ -209,15 +220,7 @@ pub(crate) fn first_runnable() -> TrapFrame {
 }
 
 pub(crate) fn spawn_main(frame: TrapFrame, program: usize, tid: u64) {
-    let t = threads();
-    let slot = free_slot(t).expect("too many threads (MAX_THREADS)");
-    t.multi = true;
-    let s = &mut t.slots[slot];
-    *s = EMPTY;
-    s.tid = tid;
-    s.program = program;
-    s.state = State::Runnable;
-    s.frame = frame;
+    new_thread(program, tid, frame).expect("too many threads (MAX_THREADS)");
 }
 
 /// Creates a thread that starts with registers `frame` (typically a copy of
@@ -228,15 +231,7 @@ pub(crate) fn spawn_main(frame: TrapFrame, program: usize, tid: u64) {
 pub fn spawn(frame: TrapFrame, tls: Option<u64>, clear_child_tid: u64) -> Option<u64> {
     let tid = new_tid();
     let t = threads();
-    let slot = free_slot(t)?;
-    t.multi = true;
-    let program = t.slots[t.current].program;
-    let s = &mut t.slots[slot];
-    *s = EMPTY;
-    s.tid = tid;
-    s.program = program;
-    s.state = State::Runnable;
-    s.frame = frame;
+    let s = new_thread(t.slots[t.current].program, tid, frame)?;
     crate::simd::save_program(&mut s.fp); // the creating thread's
     s.tpidr = tls.unwrap_or_else(read_tpidr);
     s.clear_child_tid = clear_child_tid;
@@ -247,15 +242,7 @@ pub fn spawn(frame: TrapFrame, tls: Option<u64>, clear_child_tid: u64) -> Option
 /// runs in the caller's address space: registers `frame`, the caller's
 /// FP/SIMD registers and TLS (a `vfork` child, `kernel::Program::fork_vm`).
 pub(crate) fn spawn_into(program: usize, tid: u64, frame: TrapFrame) {
-    let t = threads();
-    let slot = free_slot(t).expect("too many threads (MAX_THREADS)");
-    t.multi = true;
-    let s = &mut t.slots[slot];
-    *s = EMPTY;
-    s.tid = tid;
-    s.program = program;
-    s.state = State::Runnable;
-    s.frame = frame;
+    let s = new_thread(program, tid, frame).expect("too many threads (MAX_THREADS)");
     crate::simd::save_program(&mut s.fp);
     s.tpidr = read_tpidr();
 }
