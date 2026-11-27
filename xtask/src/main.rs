@@ -11,6 +11,15 @@
 //! emulation (instruction tracing, a second check), `--accel` for the
 //! hypervisor; both work with run, trace and test.
 //!
+//! Only emulation lets QEMU see guest instructions (`-d in_asm`, `-d
+//! exec`) and offers deterministic time (`-icount`, unused so far);
+//! debugger breakpoints (`-s -S`) work in both. The counter runs at
+//! 62.5 MHz emulated (a Cortex-A72) and 24 MHz under HVF (the host CPU),
+//! so clock resolution differs. Each mode has caught bugs the other
+//! didn't (`programs/stuck` needs the hypervisor; emulation models the
+//! architecture, not a chip's caches and timing): `test --emulate` is a
+//! second check.
+//!
 //! Ports a kernel makes reachable (`host_port!`): the kernel gets its own
 //! address on a network only the Mac reaches, through vmnet-helper
 //! (required for them; macOS 26+, no root), named `<program>.local` while
@@ -124,7 +133,8 @@ static KERNEL_ARGS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new(
 static ACCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// True if QEMU can use the host's hypervisor: macOS on Apple Silicon with
-/// the Hypervisor framework available (`sysctl kern.hv_support`).
+/// the Hypervisor framework available (`sysctl kern.hv_support`). Linux
+/// arm64 would use `-accel kvm`: not detected, untested.
 fn hypervisor() -> bool {
     cfg!(all(target_os = "macos", target_arch = "aarch64"))
         && Command::new("sysctl").args(["-n", "kern.hv_support"]).output().is_ok_and(|o| o.stdout.trim_ascii() == b"1")

@@ -2,7 +2,12 @@
 
 The Lua 5.4.7 interpreter (same binary as `programs/lua`) running
 `files/bench.lua`: recursive calls, table sort, string building and
-matching, timed with `os.clock`. Used in `docs/HW_ACCEL.md`.
+matching, timed with `os.clock`.
+
+Measured 2026-11-21 (Apple Silicon, QEMU 11.1.3), emulated → accelerated:
+`fib(27)` 66.0 → 4.7 ms, sorting 200k numbers 471 → 41 ms, a 1 MB
+string 461 → 43 ms. Interpreters, branches and memory access are where
+emulation costs 10-15×.
 
 No `expected.txt`: the output is timings, so this isn't part of `xtask test`.
 

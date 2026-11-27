@@ -151,8 +151,8 @@ fn setup(k: &mut Kernel) {
   sent the bytes over the UART: 8 MiB took 7 s emulated, 22 s with HVF;
   now 100 MiB takes ~0.5 s.)
 - Hardware acceleration (`--accel`, macOS HVF). Semihosting was replaced by
-  a second UART so the same kernel runs in both modes. Measurements and
-  trade-offs: `docs/HW_ACCEL.md`.
+  a second UART so the same kernel runs in both modes. Trade-offs:
+  xtask's module docs; measurements: `programs/bench*/NOTES.md`.
 
 ## Status
 
@@ -711,7 +711,7 @@ fn setup(k: &mut Kernel) {
   took 19.6 s accelerated, 80.9 s emulated (33 tests); six tests running
   programs from the Nix store take most of it (each boot unpacks the
   closure: ~1 s accelerated, ~10 s emulated), git-clone also ~2 s on
-  GitHub. `docs/HW_ACCEL.md`'s recommendation updated.
+  GitHub.
 - `xtask test` runs tests in parallel: it builds every kernel first, then
   boots up to 8 at once (each its own QEMU, temp dir and cache) and
   prints results in name order. Temporary files next to the shared cache
@@ -1074,3 +1074,8 @@ fn setup(k: &mut Kernel) {
   inheriting the working directory, the image in `cache::Key`;
   emulated programs, copy-on-write `fork`, a refused exec as a STOP)
   into `IDEAS.md`, and its history is here already.
+- `docs/HW_ACCEL.md` went: what each mode offers (instruction tracing
+  and `-icount` only emulated, the counter's frequency, each mode
+  catching bugs the other doesn't) moved into xtask's module docs, the
+  in-guest benchmark results into `programs/bench*/NOTES.md`; the rest
+  was a snapshot of 8 tests and the default's history, which is here.
