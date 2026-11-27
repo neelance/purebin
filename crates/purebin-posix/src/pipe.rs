@@ -34,7 +34,7 @@ use core::cell::{Cell, RefCell};
 use purebin::args::UserPtr;
 use purebin::handler;
 use crate::fd::{EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, O_RDONLY, O_WRONLY, Open, OpenFile, Stat};
-use purebin::syscall::{Ctx, Errno, HandlerFn};
+use purebin::syscall::{Ctx, Errno};
 
 /// How many bytes a pipe holds before writers block (Linux's default).
 pub const CAPACITY: usize = 64 << 10;
@@ -162,10 +162,6 @@ impl Pipes {
         Box::leak(Box::new(Pipes { fds }))
     }
 
-    /// The bound `pipe2` handler (see [`handlers::pipe2`]).
-    pub fn pipe2(&'static self) -> impl HandlerFn {
-        move |ctx, args| handlers::pipe2(self, ctx, args)
-    }
 }
 
 /// The handlers behind [`Pipes`]' methods.

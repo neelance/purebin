@@ -61,7 +61,7 @@ use purebin::handler;
 use purebin::Program;
 use purebin_posix::fd::{EPOLLHUP, EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, O_RDWR, Open, OpenFile, Stat, wait_ready};
 use purebin_posix::pipe::Chan;
-use purebin::syscall::{Ctx, Errno, HandlerFn};
+use purebin::syscall::{Ctx, Errno};
 
 /// Bytes a connection buffers per direction before writers block.
 pub const CAPACITY: usize = 256 << 10;
@@ -466,7 +466,6 @@ pub struct Sockets {
     outbound: RefCell<Vec<&'static HostOutbound>>,
 }
 
-#[allow(missing_docs)]
 impl Sockets {
     /// Lives for the rest of the run.
     pub fn new(net: &'static Net, fds: &'static Fds) -> &'static Sockets {
@@ -514,19 +513,6 @@ impl Sockets {
         });
     }
 
-    pub fn socket(&'static self) -> impl HandlerFn { move |ctx, args| handlers::socket(self, ctx, args) }
-    pub fn bind(&'static self) -> impl HandlerFn { move |ctx, args| handlers::bind(self, ctx, args) }
-    pub fn listen(&'static self) -> impl HandlerFn { move |ctx, args| handlers::listen(self, ctx, args) }
-    pub fn accept4(&'static self) -> impl HandlerFn { move |ctx, args| handlers::accept4(self, ctx, args) }
-    pub fn accept(&'static self) -> impl HandlerFn { move |ctx, args| handlers::accept(self, ctx, args) }
-    pub fn connect(&'static self) -> impl HandlerFn { move |ctx, args| handlers::connect(self, ctx, args) }
-    pub fn getsockname(&'static self) -> impl HandlerFn { move |ctx, args| handlers::getsockname(self, ctx, args) }
-    pub fn getpeername(&'static self) -> impl HandlerFn { move |ctx, args| handlers::getpeername(self, ctx, args) }
-    pub fn setsockopt(&'static self) -> impl HandlerFn { move |ctx, args| handlers::setsockopt(self, ctx, args) }
-    pub fn getsockopt(&'static self) -> impl HandlerFn { move |ctx, args| handlers::getsockopt(self, ctx, args) }
-    pub fn shutdown(&'static self) -> impl HandlerFn { move |ctx, args| handlers::shutdown(self, ctx, args) }
-    pub fn sendto(&'static self) -> impl HandlerFn { move |ctx, args| handlers::sendto(self, ctx, args) }
-    pub fn recvfrom(&'static self) -> impl HandlerFn { move |ctx, args| handlers::recvfrom(self, ctx, args) }
 
     /// The socket behind `fd`: `EBADF`, or `ENOTSOCK` for another file.
     fn sock(&self, fd: FdNum) -> Result<Rc<Socket>, Errno> {

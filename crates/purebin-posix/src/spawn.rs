@@ -55,7 +55,7 @@ use core::cell::RefCell;
 use purebin::kernel::{Kernel, Program, Subsystem, Template};
 use purebin::leak_str;
 use crate::fd::Fds;
-use purebin::syscall::{Ctx, Errno, HandlerFn};
+use purebin::syscall::{Ctx, Errno};
 use purebin::thread::OnWake;
 use purebin::{UserPtr, handler};
 
@@ -262,14 +262,6 @@ fn strings(ctx: &Ctx, at: UserPtr<u64>) -> Result<&'static [&'static str], Errno
     Err(Errno::E2BIG)
 }
 
-// The bound handlers, one per syscall; see `handlers` for what each does.
-#[allow(missing_docs)]
-impl Processes {
-    pub fn clone(&'static self) -> impl HandlerFn { move |ctx, args| handlers::clone(self, ctx, args) }
-    pub fn execve(&'static self) -> impl HandlerFn { move |ctx, args| handlers::execve(self, ctx, args) }
-    pub fn wait4(&'static self) -> impl HandlerFn { move |ctx, args| handlers::wait4(self, ctx, args) }
-    pub fn getppid(&'static self) -> impl HandlerFn { move |ctx, args| handlers::getppid(self, ctx, args) }
-}
 
 /// The handlers behind [`Processes`]' methods.
 pub mod handlers {

@@ -927,7 +927,9 @@ Enough to change the library itself, e.g. to add a kernel feature:
   channel sockets share in `purebin-posix/src/pipe.rs`, eventfd/epoll in `purebin-posix/src/poll.rs`,
   in-memory files in `purebin-posix/src/fs/ram.rs` (`RamFile`). Subsystem instances live
   for the whole run (`Box::leak`); bound handlers are closures capturing
-  them, stored inline by `p.syscall` (at most 16 bytes, no heap).
+  them, stored inline by `p.syscall` (at most 16 bytes, no heap). A
+  handler written `fn read(this: &Fds, ctx, ...)` in `handler!` gets its
+  bound method (`fds.read()`) from the macro.
 - **Files:** `purebin-posix/src/fs.rs`: `Files` is the mount table; it normalizes a
   path, picks the file system mounted at its longest prefix, and applies
   what is the same everywhere (trailing slashes, `EXDEV`, the

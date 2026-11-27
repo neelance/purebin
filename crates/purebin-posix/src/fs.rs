@@ -77,7 +77,7 @@ use core::cell::RefCell;
 use purebin::args::{FdNum, UserPtr};
 use purebin::handler;
 use crate::fd::{Fds, O_ACCMODE, O_CLOEXEC, Open, OpenFile, S_IFDIR, S_IFLNK, Stat};
-use purebin::syscall::{Ctx, Errno, HandlerFn};
+use purebin::syscall::{Ctx, Errno};
 
 const AT_EMPTY_PATH: u32 = 0x1000;
 const AT_SYMLINK_NOFOLLOW: u32 = 0x100;
@@ -855,26 +855,6 @@ fn limit_error(ctx: &mut Ctx, fs: &dyn FileSystem, e: Errno) -> Errno {
     e
 }
 
-// The bound handlers, one per syscall; see `handlers` for what each does.
-#[allow(missing_docs)]
-impl Files {
-    pub fn openat(&'static self) -> impl HandlerFn { move |ctx, args| handlers::openat(self, ctx, args) }
-    pub fn newfstatat(&'static self) -> impl HandlerFn { move |ctx, args| handlers::newfstatat(self, ctx, args) }
-    pub fn faccessat(&'static self) -> impl HandlerFn { move |ctx, args| handlers::faccessat(self, ctx, args) }
-    pub fn statx(&'static self) -> impl HandlerFn { move |ctx, args| handlers::statx(self, ctx, args) }
-    pub fn truncate(&'static self) -> impl HandlerFn { move |ctx, args| handlers::truncate(self, ctx, args) }
-    pub fn unlinkat(&'static self) -> impl HandlerFn { move |ctx, args| handlers::unlinkat(self, ctx, args) }
-    pub fn mkdirat(&'static self) -> impl HandlerFn { move |ctx, args| handlers::mkdirat(self, ctx, args) }
-    pub fn renameat(&'static self) -> impl HandlerFn { move |ctx, args| handlers::renameat(self, ctx, args) }
-    pub fn symlinkat(&'static self) -> impl HandlerFn { move |ctx, args| handlers::symlinkat(self, ctx, args) }
-    pub fn readlinkat(&'static self) -> impl HandlerFn { move |ctx, args| handlers::readlinkat(self, ctx, args) }
-    pub fn linkat(&'static self) -> impl HandlerFn { move |ctx, args| handlers::linkat(self, ctx, args) }
-    pub fn chdir(&'static self) -> impl HandlerFn { move |ctx, args| handlers::chdir(self, ctx, args) }
-    pub fn getcwd(&'static self) -> impl HandlerFn { move |ctx, args| handlers::getcwd(self, ctx, args) }
-    pub fn fchownat_fchmodat_ignore(&'static self) -> impl HandlerFn {
-        move |ctx, args| handlers::fchownat_fchmodat_ignore(self, ctx, args)
-    }
-}
 
 /// Reads the path argument. Only absolute paths and paths relative to the
 /// current directory are supported (not relative to another directory fd).

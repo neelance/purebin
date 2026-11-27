@@ -42,7 +42,7 @@ use purebin::handler;
 use crate::fd::{EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, O_RDWR, Open, OpenFile, Stat, anon_stat, ready_key};
 use crate::console::PollFd;
 use crate::time::{Timespec, uptime_ns};
-use purebin::syscall::{Ctx, Errno, HandlerFn};
+use purebin::syscall::{Ctx, Errno};
 use purebin::thread::OnWake;
 
 
@@ -68,8 +68,6 @@ impl Poll {
     }
 }
 
-// The bound handlers, one per syscall; see `handlers` for what each does.
-#[allow(missing_docs)]
 impl Poll {
     /// Registers the epoll syscalls of program `p` with this instance:
     /// `epoll_create1`, `epoll_ctl`, `epoll_pwait` (useless one without
@@ -83,13 +81,6 @@ impl Poll {
             EPOLL_PWAIT   => self.epoll_pwait(),
         });
     }
-
-    pub fn eventfd2(&'static self) -> impl HandlerFn { move |ctx, args| handlers::eventfd2(self, ctx, args) }
-    pub fn epoll_create1(&'static self) -> impl HandlerFn { move |ctx, args| handlers::epoll_create1(self, ctx, args) }
-    pub fn epoll_ctl(&'static self) -> impl HandlerFn { move |ctx, args| handlers::epoll_ctl(self, ctx, args) }
-    pub fn epoll_pwait(&'static self) -> impl HandlerFn { move |ctx, args| handlers::epoll_pwait(self, ctx, args) }
-    pub fn ppoll(&'static self) -> impl HandlerFn { move |ctx, args| handlers::ppoll(self, ctx, args) }
-    pub fn pselect6(&'static self) -> impl HandlerFn { move |ctx, args| handlers::pselect6(self, ctx, args) }
 }
 
 /// The handlers behind [`Poll`]'s methods.

@@ -70,11 +70,6 @@ impl Entropy {
         let rng = Rng::new(slot.transport()).expect("virtio-rng: device setup failed");
         alloc::boxed::Box::leak(alloc::boxed::Box::new(Entropy { rng: core::cell::RefCell::new(rng) }))
     }
-
-    /// The bound `getrandom` handler (see [`handlers::getrandom`]).
-    pub fn getrandom(&'static self) -> impl purebin::HandlerFn {
-        move |ctx, args| handlers::getrandom(self, ctx, args)
-    }
 }
 
 /// The handlers behind [`Entropy`]'s methods.

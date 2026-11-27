@@ -264,8 +264,6 @@ file; files return `EAGAIN`) and one byte channel for pipes and sockets
   real `munmap` ~10 lines (see the region table above). Size: M.
 - **Program lifecycle**: an `enum Run { Waiting, Running, Exited }`
   instead of `held`/`exited`/`aborted`. Size: S.
-- **`handler!` generating the bound methods** (the 46 one-line
-  `fn read(&'static self) -> impl HandlerFn` wrappers). Size: S.
 
 Reported and not fixed (small, or needing the structure above):
 - `MAP_FIXED_NOREPLACE` sees the whole reserved `brk` range as in use

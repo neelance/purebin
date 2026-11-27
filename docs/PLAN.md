@@ -863,3 +863,13 @@ fn setup(k: &mut Kernel) {
   uses the records as handles (`Host::open(host_dir!(..))`). Code: -34
   lines (estimated -50 to -70: `Records` with its docs cost more than
   the parsers' repeated ELF reading saved) (from a code review).
+- Five small repetitions (from a code review): `handler!` makes a
+  subsystem handler's bound method itself (`this: &Type` with a plain
+  type name; the 58 one-line `fn read(&'static self) -> impl HandlerFn`
+  wrappers went, and the methods now carry the handler's docs; -58
+  lines); `newfstatat` and `statx` share `Files::stat_at` (-3); the three
+  thread spawns share `thread::new_thread` (-13); `preempt` and `pick`
+  share `wake_expired` (-1); the three run-time setups share
+  `kernel::set_up` (0). In all -75 lines (estimated -80). purebin-map's
+  `Run`/`Runs`/`State` keep their names (private, or the mapping
+  closure's argument).

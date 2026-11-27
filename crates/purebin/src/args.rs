@@ -19,8 +19,9 @@
 //! `fn(&mut Ctx, [u64; 6]) -> SysResult`, registered with `p.syscall` as usual.
 //!
 //! A subsystem's handler takes its instance first, `fn read(this: &Fds, ctx,
-//! fd: FdNum, ...)`; the subsystem binds it to itself with a method that
-//! returns a closure: `fds.read()` is `move |ctx, args| read(fds, ctx, args)`.
+//! fd: FdNum, ...)`; the macro also gives the subsystem a method of the
+//! same name, with the same docs, that binds the handler to the instance:
+//! `fds.read()` is `move |ctx, args| read(fds, ctx, args)`.
 
 use core::marker::PhantomData;
 
@@ -166,11 +167,35 @@ impl UserPtr<u8> {
 /// The first parameter is the name for the context (`ctx`, or `_ctx` if
 /// unused); the rest are `name: Type` with `Type: FromArg`, taken from x0,
 /// x1, ... in order. Arguments after the last one listed are ignored.
+///
+/// A handler whose first parameter is `this: &Type`, `Type` a plain name
+/// (a subsystem of the same crate), also gets the bound method
+/// `Type::name(&'static self)` with its docs (see the [module docs](self)).
+/// For any other `this` (a tuple, a path) there's no method.
 #[macro_export]
 macro_rules! handler {
     (
         $(#[$meta:meta])*
+        $vis:vis fn $name:ident($this:ident : &$sty:ident, $ctx:ident $(, $arg:ident : $ty:ty)* $(,)?) -> SysResult $body:block
+    ) => {
+        $crate::handler! { @fn $(#[$meta])* $vis fn $name($this: &$sty, $ctx $(, $arg: $ty)*) $body }
+
+        impl $sty {
+            $(#[$meta])*
+            $vis fn $name(&'static self) -> impl $crate::syscall::HandlerFn {
+                move |ctx, args| $name(self, ctx, args)
+            }
+        }
+    };
+    (
+        $(#[$meta:meta])*
         $vis:vis fn $name:ident($this:ident : &$sty:ty, $ctx:ident $(, $arg:ident : $ty:ty)* $(,)?) -> SysResult $body:block
+    ) => {
+        $crate::handler! { @fn $(#[$meta])* $vis fn $name($this: &$sty, $ctx $(, $arg: $ty)*) $body }
+    };
+    (
+        @fn $(#[$meta:meta])*
+        $vis:vis fn $name:ident($this:ident : &$sty:ty, $ctx:ident $(, $arg:ident : $ty:ty)*) $body:block
     ) => {
         $(#[$meta])*
         #[allow(unused_assignments, unused_mut)]

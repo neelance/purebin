@@ -32,7 +32,7 @@ use core::cell::{Cell, RefCell};
 
 use purebin::args::{FdNum, UserPtr};
 use purebin::handler;
-use purebin::syscall::{Ctx, Errno, HandlerFn};
+use purebin::syscall::{Ctx, Errno};
 use crate::console::{IoVec, check_iovecs, partial};
 use purebin::thread::OnWake;
 
@@ -428,29 +428,6 @@ fn stdio(input: &'static [u8], stdout: Option<Rc<Open>>) -> Vec<Option<Entry>> {
     files.into_iter().map(|file| Some(Entry { file, cloexec: false })).collect()
 }
 
-// The bound handlers, one per syscall; see `handlers` for what each does.
-#[allow(missing_docs)]
-impl Fds {
-    pub fn read(&'static self) -> impl HandlerFn { move |ctx, args| handlers::read(self, ctx, args) }
-    pub fn write(&'static self) -> impl HandlerFn { move |ctx, args| handlers::write(self, ctx, args) }
-    pub fn readv(&'static self) -> impl HandlerFn { move |ctx, args| handlers::readv(self, ctx, args) }
-    pub fn writev(&'static self) -> impl HandlerFn { move |ctx, args| handlers::writev(self, ctx, args) }
-    pub fn preadv(&'static self) -> impl HandlerFn { move |ctx, args| handlers::preadv(self, ctx, args) }
-    pub fn pwritev(&'static self) -> impl HandlerFn { move |ctx, args| handlers::pwritev(self, ctx, args) }
-    pub fn pread64(&'static self) -> impl HandlerFn { move |ctx, args| handlers::pread64(self, ctx, args) }
-    pub fn pwrite64(&'static self) -> impl HandlerFn { move |ctx, args| handlers::pwrite64(self, ctx, args) }
-    pub fn lseek(&'static self) -> impl HandlerFn { move |ctx, args| handlers::lseek(self, ctx, args) }
-    pub fn close(&'static self) -> impl HandlerFn { move |ctx, args| handlers::close(self, ctx, args) }
-    pub fn fcntl(&'static self) -> impl HandlerFn { move |ctx, args| handlers::fcntl(self, ctx, args) }
-    pub fn fstat(&'static self) -> impl HandlerFn { move |ctx, args| handlers::fstat(self, ctx, args) }
-    pub fn ftruncate(&'static self) -> impl HandlerFn { move |ctx, args| handlers::ftruncate(self, ctx, args) }
-    pub fn fsync(&'static self) -> impl HandlerFn { move |ctx, args| handlers::fsync(self, ctx, args) }
-    pub fn fchown_fchmod_ignore(&'static self) -> impl HandlerFn { move |ctx, args| handlers::fchown_fchmod_ignore(self, ctx, args) }
-    pub fn getdents64(&'static self) -> impl HandlerFn { move |ctx, args| handlers::getdents64(self, ctx, args) }
-    pub fn dup(&'static self) -> impl HandlerFn { move |ctx, args| handlers::dup(self, ctx, args) }
-    pub fn dup3(&'static self) -> impl HandlerFn { move |ctx, args| handlers::dup3(self, ctx, args) }
-    pub fn mmap(&'static self) -> impl HandlerFn { move |ctx, args| handlers::mmap(self, ctx, args) }
-}
 
 /// The handlers behind [`Fds`]' methods. Like Linux, each checks the
 /// descriptor before the buffer: a bad fd is `EBADF` even if the buffer is
