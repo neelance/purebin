@@ -23,9 +23,11 @@
 //!   per stored run ([`Record`]): its output tree, its read set ([`Reads`]:
 //!   paths, kinds, sizes, content hashes, misses), its exit status and
 //!   terminal output;
-//! - `downloads/<sha256 of "file", the hash's kind and value>`: a
-//!   [downloaded](purebin_fetch::download) file pinned by a hash other than
-//!   SHA-256 (`blob <sha256>`; a SHA-256 file is the blob itself).
+//! - `downloads/<key>`: something fetched, by a key its fetcher makes
+//!   ([`Cache::named_blob`], [`Cache::named_tree`]): `blob <sha256>` (a
+//!   [downloaded](purebin_fetch::download) file pinned by a hash other
+//!   than SHA-256; a SHA-256 file is the blob itself) or `tree <sha256>`
+//!   (a git commit's checkout, `purebin_git`).
 //!
 //! Blobs and trees are checked when read: one whose content doesn't hash
 //! to its name counts as missing. `blobs`, `trees` and `downloads` don't
@@ -119,7 +121,7 @@ const TAG: &[u8] = b"purebin-cache";
 
 /// The cache directory on the host (see the [module docs](self)).
 pub struct Cache {
-    pub client: RefCell<Client>,
+    client: RefCell<Client>,
     /// The kernel image's hash (hex), from xtask.
     identity: Vec<u8>,
     temp: Cell<u64>,
@@ -181,18 +183,53 @@ impl Cache {
     }
 
     /// A record in action directory `dir` whose read sets hold now (one
-    /// per `reads`).
+    /// per `reads`), with its output tree (one whose tree can't be read
+    /// is skipped).
     #[doc(hidden)]
-    pub fn find_record(&self, dir: &[u8], reads: &[&Reads]) -> Option<Record> {
+    pub fn find_record(&self, dir: &[u8], reads: &[&Reads]) -> Option<(Record, &'static Ram)> {
         let names = self.client.borrow_mut().list(dir).ok()?;
         for name in names.iter().filter(|n| !n.starts_with(b".")) {
             let Ok(bytes) = self.client.borrow_mut().read_file(&[dir, b"/", name].concat()) else { continue };
             let Some(record) = Record::parse(&bytes) else { continue };
-            if record.reads.len() == reads.len() && reads.iter().zip(&record.reads).all(|(r, e)| r.matches(e)) {
-                return Some(record);
+            if record.reads.len() == reads.len() && reads.iter().zip(&record.reads).all(|(r, e)| r.matches(e))
+                && let Some(tree) = self.get_tree(&record.tree)
+            {
+                return Some((record, tree));
             }
         }
         None
+    }
+
+    /// The file stored under `key` ([`put_named_blob`](Self::put_named_blob)).
+    #[doc(hidden)]
+    pub fn named_blob(&self, key: &[u8]) -> Option<Vec<u8>> {
+        self.get_blob(b"blobs", &self.named(key, "blob ")?)
+    }
+
+    /// Stores `data` as a blob, under `key` in `downloads`.
+    #[doc(hidden)]
+    pub fn put_named_blob(&self, key: &[u8], data: &[u8]) -> Result<(), purebin::Errno> {
+        let blob = self.put_blob(b"blobs", data)?;
+        self.put(b"downloads", key, format!("blob {}\n", hex(&blob)).as_bytes())
+    }
+
+    /// The tree stored under `key` ([`put_named_tree`](Self::put_named_tree)).
+    #[doc(hidden)]
+    pub fn named_tree(&self, key: &[u8]) -> Option<&'static Ram> {
+        self.get_tree(&self.named(key, "tree ")?)
+    }
+
+    /// Stores the tree in `fs`, under `key` in `downloads`.
+    #[doc(hidden)]
+    pub fn put_named_tree(&self, key: &[u8], fs: &'static dyn FileSystem) -> Result<(), purebin::Errno> {
+        let tree = self.put_tree(fs)?;
+        self.put(b"downloads", key, format!("tree {}\n", hex(&tree)).as_bytes())
+    }
+
+    /// The hash in record `downloads/<key>`, of the kind `kind` names.
+    fn named(&self, key: &[u8], kind: &str) -> Option<Vec<u8>> {
+        let record = self.client.borrow_mut().read_file(&[b"downloads/", key].concat()).ok()?;
+        Some(record.strip_prefix(kind.as_bytes())?.trim_ascii().to_vec())
     }
 
     /// Stores a run in action directory `dir`: the tree in `output`, the
@@ -283,8 +320,7 @@ impl Cache {
     }
 
     /// The tree with manifest hash `hash` (hex), copied into a new `Ram`.
-    #[doc(hidden)]
-    pub fn get_tree(&self, hash: &[u8]) -> Option<&'static Ram> {
+    fn get_tree(&self, hash: &[u8]) -> Option<&'static Ram> {
         let manifest = self.get_blob(b"trees", hash)?;
         let ram = Ram::new();
         let leak = purebin::leak_str;
@@ -424,9 +460,7 @@ impl Subsystem for Cached {
                 self.idle()
             }
             Phase::Decide => {
-                if let Some(record) = self.cache.find_record(&self.dir, &self.reads)
-                    && let Some(tree) = self.cache.get_tree(&record.tree)
-                {
+                if let Some((record, tree)) = self.cache.find_record(&self.dir, &self.reads) {
                     purebin::klog!("[{}] cache hit for {}: not running it", p.name(), self.name);
                     for (r, e) in self.reads.iter().zip(&record.reads) {
                         r.load(e);

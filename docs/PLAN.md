@@ -831,3 +831,14 @@ fn setup(k: &mut Kernel) {
   `Guarded::new` and the `index == 0` storage branches (pid 1 for the
   first program stays). Code: -57 lines (estimated -45 to -60) (from a
   code review).
+- Cache records behind `Cache`. The `downloads/<key>` records (`blob
+  <sha256>` for a download pinned by another hash, `tree <sha256>` for a
+  git checkout) were written and parsed in `purebin-fetch` and
+  `purebin-git` through the public 9P `client`; now
+  `named_blob`/`put_named_blob` and `named_tree`/`put_named_tree` do it,
+  `client` and `get_tree` are private, and both kinds are documented.
+  `find_record` returns the record with its tree and skips one whose
+  tree can't be read (before, a damaged tree made a miss even if a later
+  record matched). Code: +26 lines (estimated -5 to +10: the four
+  methods and their docs cost more than the callers saved) (from a code
+  review).

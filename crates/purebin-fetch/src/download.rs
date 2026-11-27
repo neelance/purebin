@@ -345,24 +345,20 @@ impl Downloads {
 
     /// A file with `hash` from the cache, checked.
     fn from_cache(&self, hash: &Hash) -> Option<Vec<u8>> {
-        let blob = match (hash, hash.record()) {
-            (Hash::Sha256(h), _) => hex(h).into_bytes(),
-            (_, Some(record)) => {
-                let r = self.cache.client.borrow_mut().read_file(&[b"downloads/", &record[..]].concat()).ok()?;
-                r.strip_prefix(b"blob ")?.trim_ascii().to_vec()
-            }
-            (_, None) => return None,
-        };
-        // `get_blob` checked the SHA-256 (the blob's name).
-        self.cache.get_blob(b"blobs", &blob).filter(|d| matches!(hash, Hash::Sha256(_)) || hash.matches(d))
+        // The blob's SHA-256 (its name) is checked when it's read.
+        match (hash, hash.record()) {
+            (Hash::Sha256(h), _) => self.cache.get_blob(b"blobs", hex(h).as_bytes()),
+            (_, Some(record)) => self.cache.named_blob(&record).filter(|d| hash.matches(d)),
+            (_, None) => None,
+        }
     }
 
     /// Stores a fetched file (a failure only costs time next boot).
     fn store(&self, f: &Fetch, data: &[u8]) {
-        let stored = self.cache.put_blob(b"blobs", data).and_then(|blob| match f.hash.record() {
-            Some(record) => self.cache.put(b"downloads", &record, format!("blob {}\n", hex(&blob)).as_bytes()),
-            None => Ok(()),
-        });
+        let stored = match f.hash.record() {
+            Some(record) => self.cache.put_named_blob(&record, data),
+            None => self.cache.put_blob(b"blobs", data).map(drop),
+        };
         if let Err(e) = stored {
             purebin::klog!("download: storing {} in the cache failed: errno {}", f.url, e.0);
         }

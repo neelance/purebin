@@ -385,9 +385,7 @@ impl Git {
 
     /// The commit's tree from the cache.
     fn from_cache(&self, commit: &str) -> Option<&'static Ram> {
-        let record = self.cache.client.borrow_mut().read_file(&[b"downloads/", &Checkout::key(commit)[..]].concat()).ok()?;
-        let tree = record.strip_prefix(b"tree ")?.trim_ascii();
-        self.cache.get_tree(tree)
+        self.cache.named_tree(&Checkout::key(commit))
     }
 
     /// The clone in `/repo<n>` as a tree without `.git`, if its `HEAD` is
@@ -496,7 +494,7 @@ impl Git {
                 let commit = c.commit().expect("git: a commit");
                 match self.take_clone(c, &commit) {
                     Ok(tree) => {
-                        let stored = self.cache.put_tree(tree).and_then(|t| self.cache.put(b"downloads", &Checkout::key(&commit), format!("tree {}\n", hex(&t)).as_bytes()));
+                        let stored = self.cache.put_named_tree(&Checkout::key(&commit), tree);
                         if let Err(e) = stored {
                             purebin::klog!("git: storing {commit} in the cache failed: errno {}", e.0);
                         }

@@ -337,9 +337,7 @@ impl Map {
         let mut acted = false;
         let mut runs = self.runs.borrow_mut();
         for r in runs.iter_mut().filter(|r| r.wanted && matches!(r.state, State::Pending)) {
-            if let Some(record) = self.cache.find_record(&r.dir, &[self.check])
-                && let Some(tree) = self.cache.get_tree(&record.tree)
-            {
+            if let Some((record, tree)) = self.cache.find_record(&r.dir, &[self.check]) {
                 purebin::klog!("map {}: cache hit for `{}`", self.name, r.label());
                 self.hits.set(self.hits.get() + 1);
                 r.state = State::Done(tree, record.reads.into_iter().next().unwrap_or_default());
