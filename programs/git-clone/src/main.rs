@@ -176,7 +176,7 @@ fn setup(k: &mut Kernel) {
     };
 
     // git-remote-https: HTTPS to GitHub (only).
-    let remote = procs.template(k, "git-remote-https", b"", move |p, fds| {
+    let remote = procs.template_at(k, "git-remote-https", git.file("libexec/git-core/git-remote-http"), move |p, fds| {
         let files = ns.files(fds);
         common(p, fds, files);
         let sockets = Sockets::new(net, fds);
@@ -213,22 +213,22 @@ fn setup(k: &mut Kernel) {
         common(p, fds, ns.files(fds));
         local(p);
     };
-    let envsubst = procs.template(k, "git-sh-i18n--envsubst", b"", tool);
-    let coreutils_t = procs.template(k, "coreutils", b"", tool);
-    let sed_t = procs.template(k, "sed", b"", tool);
-    let grep_t = procs.template(k, "grep", b"", tool);
-    let gettext_t = procs.template(k, "gettext", b"", tool);
-    let gettext_envsubst = procs.template(k, "envsubst", b"", tool);
+    let envsubst = procs.template_at(k, "git-sh-i18n--envsubst", git.file("libexec/git-core/git-sh-i18n--envsubst"), tool);
+    let coreutils_t = procs.template_at(k, "coreutils", coreutils.file("bin/coreutils"), tool);
+    let sed_t = procs.template_at(k, "sed", sed.file("bin/sed"), tool);
+    let grep_t = procs.template_at(k, "grep", grep.file("bin/grep"), tool);
+    let gettext_t = procs.template_at(k, "gettext", gettext.file("bin/gettext"), tool);
+    let gettext_envsubst = procs.template_at(k, "envsubst", gettext.file("bin/envsubst"), tool);
     // bash: git runs aliases, hooks, its scripts and the local transport
     // with it.
-    let sh = procs.template(k, "sh", b"", move |p, fds| {
+    let sh = procs.template_at(k, "sh", bash.file("bin/bash"), move |p, fds| {
         common(p, fds, ns.files(fds));
         local(p);
         spawning(p, fds);
     });
 
     // git: its files and the programs it starts; no network.
-    let git_p = procs.program_later(k, &["git", "clone", "--depth", "1", URL, "/repo"], move |p, fds| {
+    let git_p = procs.program_at(k, git.file("bin/git"), &["git", "clone", "--depth", "1", URL, "/repo"], move |p, fds| {
         common(p, fds, ns.files(fds));
         local(p);
         spawning(p, fds);
@@ -238,14 +238,6 @@ fn setup(k: &mut Kernel) {
     let path = leak(format!("PATH={COREUTILS}/bin:{SED}/bin:{GREP}/bin"));
     let env = alloc::vec!["HOME=/root", path, "GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_DATE=2026-01-01T12:00:00Z", "GIT_COMMITTER_DATE=2026-01-01T12:00:00Z", leak(format!("SSL_CERT_FILE={CACERT}/etc/ssl/certs/ca-bundle.crt"))];
     git_p.env(alloc::boxed::Box::leak(env.into_boxed_slice()));
-    git.binary_for(git_p, "bin/git")
-        .binary_for_template(remote, "libexec/git-core/git-remote-http")
-        .binary_for_template(envsubst, "libexec/git-core/git-sh-i18n--envsubst");
-    bash.binary_for_template(sh, "bin/bash");
-    coreutils.binary_for_template(coreutils_t, "bin/coreutils");
-    sed.binary_for_template(sed_t, "bin/sed");
-    grep.binary_for_template(grep_t, "bin/grep");
-    gettext.binary_for_template(gettext_t, "bin/gettext").binary_for_template(gettext_envsubst, "bin/envsubst");
     let git_t = git_p.template();
 
     // Who may start what, by store path: git's commands, its helpers, the

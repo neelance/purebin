@@ -21,9 +21,8 @@ fn setup(k: &mut Kernel) {
     );
     p.env(&["HOME=/root", "PATH=/usr/bin"]);
 
-    // Files: a writable root with glibc's loader and Node's libraries
-    // (embedded page-aligned, so still mapped in place), a home directory,
-    // and npm's ~2,000 files from Node's archive.
+    // Files: a writable root with a home directory, the Nix store (Node,
+    // glibc's loader, its libraries) and npm's ~2,000 files.
     let root = sys::fs::Ram::new();
     root.dir("/root");
     let fds = sys::fd::Fds::new(p);

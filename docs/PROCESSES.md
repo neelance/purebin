@@ -35,7 +35,7 @@ used a fixed pool of worker programs restarted with `Program::set_argv`
 ### Templates and processes
 
 - A **template** is made in `setup` and fixed: a binary (embedded, or
-  given later as `Archive::binary_for` does today), an environment, a
+  a path in its processes' files, `Kernel::template_at`), an environment, a
   name, and a setup function that gives each process from it its syscall
   table. It's today's `Program` minus the run-time state.
 - A **process** is made at run time from a template: an address space,
@@ -87,8 +87,9 @@ k.start(git, &["git", "clone", "--depth", "1", url, "/repo"]);
   the loader's `mmap` from the program's anyway (same syscalls, same
   address space), and refusing `PROT_EXEC` would break JITs (V8). exec
   is different: it changes the syscall table, so the harness decides it.
-  The new image's binary comes from the template (embedded or downloaded,
-  `Archive`), not from a path.
+  The new image's binary comes from the template (embedded, or at a path
+  the harness fixed, such as a store path), not from the path the
+  program gives.
 - Libraries matter for hermeticity, not permissions: the loader's reads
   go through the same tracked file systems (a changed library changes a
   cached action's reads), and code mapped from files is named in reports.
@@ -298,7 +299,7 @@ the file system when the action ends, not logged byte by byte;
    index-pack --stdin` and `git rev-list --objects`, all by path in its
    exec path, after checking them there (`stat`, executable): entries
    made with `Ram::program`. Only the helper's template has sockets. Also
-   new: `Archive::binary_for_template`, `Processes::program_later`,
+   new: binaries given to templates later (now: `Processes::template_at`),
    `Net::want_outbound` (a name resolved at boot for a process made
    later), `pselect6` (curl), and a panic instead of a hang when two
    `Net`s reach the host. Then everyday commands in the clone (commit

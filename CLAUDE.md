@@ -72,7 +72,7 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
     trees mounted read-only under its `/srv`.
   - `purebin-fetch`: `download` (`Downloads`: files pinned by hash,
     fetched by one restricted curl program in parallel runs, checked by
-    the kernel, cached; `download/archive.rs`: a `.tar.gz` unpacked),
+    the kernel, cached),
     `nix` (store paths and their closures from cache.nixos.org: narinfo
     signatures checked, `.nar.zst` pinned by the narinfo's hash, unpacked
     into a store tree, ELF files page-aligned), `mirror` (an HTTPS

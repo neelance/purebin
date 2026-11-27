@@ -21,8 +21,7 @@ fn setup(k: &mut Kernel) {
     let nix = purebin_fetch::nix::Nix::new(downloads);
     let hello = nix.closure(HELLO);
 
-    let p = k.program_later(&["hello", "--greeting=Hello from the Nix store!"]);
-    hello.binary_for(p, "bin/hello");
+    let p = k.program_at(hello.file("bin/hello"), &["hello", "--greeting=Hello from the Nix store!"]);
     p.start_after(hello);
 
     // The store, where its loader (PT_INTERP) and glibc are, by full path.

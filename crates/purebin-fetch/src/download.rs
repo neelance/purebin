@@ -3,15 +3,15 @@
 //!
 //! ```ignore
 //! let downloads = purebin_fetch::download::Downloads::new(k, cache, net, purebin_posix::host_entropy!());
-//! downloads.allow(purebin_net::outbound!("nodejs.org", 443));          // where curl may connect
-//! let node = downloads.archive(NODE_URL, NODE_SHA256);               // a .tar.gz, unpacked
+//! downloads.allow(purebin_net::outbound!("example.org", 443));        // where curl may connect
+//! let f = downloads.file(URL, Hash::sha256_hex(SHA256));              // a pinned file
 //! ```
 //!
 //! The unit is a pinned file, [`Downloads::file`]`(url, hash)`
 //! ([`Hash::Sha256`] or [`Hash::Sha512`]; or [`Hash::Checked`], a file
 //! the layer checks itself, e.g. by a signature): the layers built on it ask for
 //! files and use them once they're [`done`](Fetch::done):
-//! [`archive`](Downloads::archive) (binaries and trees from a `.tar.gz`),
+//! [`nix`](crate::nix) (store paths),
 //! [`mirror`](crate::mirror) (a file per URL a client asks for).
 //!
 //! A file is looked up in the cache ([`purebin_host::cache`](purebin_host::cache))
@@ -29,7 +29,7 @@
 //! The fetcher is untrusted: what it writes is used only if it matches the
 //! pinned hash; then it's stored in the cache. A file it didn't get, or got
 //! wrong, is logged and [`Fetch::take`] gives `None`: the layer decides
-//! (an archive's programs don't start; npm leaves the package out and
+//! (a store path's programs don't start; npm leaves the package out and
 //! fails itself). Curl failing doesn't stop the kernel.
 //!
 //! The fetcher's permissions are its syscall table (here) and the hosts
@@ -41,10 +41,6 @@
 //! boot (a `.purebin_nix_prefetch` record names it; the kernel checks
 //! every signature and hash). Without it, the downloads fail with a
 //! message (run the kernel with xtask).
-
-mod archive;
-
-pub use archive::Archive;
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -202,7 +198,8 @@ impl Downloads {
         let root = Ram::new();
         root.dir("/out").dir("/etc").dir("/in");
         root.file("/etc/passwd", b"root:x:0:0:root:/root:/bin/sh\n");
-        let p = k.program_later(ARGV);
+        // Its binary: curl from its store (mounted below).
+        let p = k.program_at(leak_str(format!("{CURL}/bin/curl").as_bytes()), ARGV);
         p.named("download");
         // OpenSSL would probe the CPU by trying instructions and catching
         // SIGILL (no signals here): it's told what AT_HWCAP says instead.
@@ -290,7 +287,6 @@ impl Downloads {
         let nix = d.nix();
         let [curl_rec, cacert_rec] = &CURL_PATHS;
         let curl = nix.closure_from_cache(curl_rec.path());
-        curl.binary_for(p, "bin/curl");
         d.curl.set(Some([curl, nix.closure_from_cache(cacert_rec.path())]));
         d
     }
@@ -345,13 +341,6 @@ impl Downloads {
             self.queue.borrow_mut().push(f.clone());
         }
         f
-    }
-
-    /// The `.tar.gz` at `url` whose SHA-256 is `sha256` (hex), unpacked
-    /// ([`Archive`]).
-    pub fn archive(&'static self, url: &'static str, sha256: &str) -> &'static Archive {
-        let Hash::Sha256(h) = Hash::sha256_hex(sha256) else { unreachable!() };
-        Archive::new(self, url, h)
     }
 
     /// A file with `hash` from the cache, checked.

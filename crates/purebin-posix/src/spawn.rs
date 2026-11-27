@@ -179,10 +179,10 @@ impl Processes {
         self.add_program(p, setup)
     }
 
-    /// As [`program`](Self::program), for a binary given later
-    /// ([`Kernel::program_later`]: e.g. `Archive::binary_for`).
-    pub fn program_later(&'static self, k: &mut Kernel, argv: &'static [&'static str], setup: impl Fn(&'static Program, &'static Fds) + 'static) -> &'static Program {
-        let p = k.program_later(argv);
+    /// As [`program`](Self::program), with the binary at `path` in the
+    /// program's files ([`Kernel::program_at`]: e.g. a Nix store path).
+    pub fn program_at(&'static self, k: &mut Kernel, path: &'static str, argv: &'static [&'static str], setup: impl Fn(&'static Program, &'static Fds) + 'static) -> &'static Program {
+        let p = k.program_at(path, argv);
         self.add_program(p, setup)
     }
 
@@ -195,10 +195,18 @@ impl Processes {
     }
 
     /// A template named `name` for `elf`, run when an exec handler says so.
-    /// `elf` may be empty if the binary comes later
-    /// (`Archive::binary_for_template`).
     pub fn template(&'static self, k: &mut Kernel, name: &'static str, elf: &'static [u8], setup: impl Fn(&'static Program, &'static Fds) + 'static) -> &'static Template {
-        let t = k.template(name, elf);
+        self.add_template(k.template(name, elf), setup)
+    }
+
+    /// As [`template`](Self::template), with the binary at `path` in each
+    /// process's files ([`Kernel::template_at`]). An `execve` into it
+    /// fails with `ENOENT` if the caller's files don't have it.
+    pub fn template_at(&'static self, k: &mut Kernel, name: &'static str, path: &'static str, setup: impl Fn(&'static Program, &'static Fds) + 'static) -> &'static Template {
+        self.add_template(k.template_at(name, path), setup)
+    }
+
+    fn add_template(&'static self, t: &'static Template, setup: impl Fn(&'static Program, &'static Fds) + 'static) -> &'static Template {
         self.kinds.borrow_mut().push(Kind { template: t, setup: Rc::new(setup), on_exec: None });
         t
     }
@@ -353,6 +361,11 @@ pub mod handlers {
             let (Some(setup), Some(old)) = (this.setup_of(template), this.fds_of(me)) else {
                 return Err(ctx.unsupported(Errno::ENOEXEC, format_args!("exec {path}: a template or program not made by sys::spawn::Processes")));
             };
+            // Its binary, as the caller's files have it (the new image's
+            // setup decides; mostly the same files): else nothing changes.
+            if template.binary_for(me).is_none() {
+                return Err(Errno::ENOENT);
+            }
             purebin::klog!("{}exec {path} {:?}: runs {}{}", purebin::kernel::Label, e.argv.get(1..).unwrap_or(&[]), template.name(), if core::ptr::eq(argv, e.argv) { alloc::string::String::new() } else { alloc::format!(" as {argv:?}") });
             let mut new_fds = None;
             me.exec(template, argv, e.envp, |p| {

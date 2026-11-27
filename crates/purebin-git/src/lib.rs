@@ -248,7 +248,7 @@ impl Git {
         };
 
         // git-remote-https: HTTPS to the allowed hosts (only).
-        let remote = procs.template(k, "git-remote-https", b"", move |p, fds| {
+        let remote = procs.template_at(k, "git-remote-https", git.file("libexec/git-core/git-remote-http"), move |p, fds| {
             let files = ns.files(fds);
             common(p, fds, files);
             let sockets = Sockets::new(net, fds);
@@ -284,7 +284,7 @@ impl Git {
         // git: its files, pipes to its children, git again and the HTTPS
         // helper as children; no network.
         let fds_cell: &'static Cell<Option<&'static Fds>> = Box::leak(Box::new(Cell::new(None)));
-        let p = procs.program_later(k, &["git"], move |p, fds| {
+        let p = procs.program_at(k, git.file("bin/git"), &["git"], move |p, fds| {
             fds_cell.set(Some(fds));
             common(p, fds, ns.files(fds));
             let pipes = sys::pipe::Pipes::new(fds);
@@ -308,7 +308,6 @@ impl Git {
         });
         p.named("git");
         p.env(Box::leak(alloc::vec!["HOME=/root", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", leak_str(format!("SSL_CERT_FILE={CACERT}/etc/ssl/certs/ca-bundle.crt").as_bytes())].into_boxed_slice()));
-        git.binary_for(p, "bin/git").binary_for_template(remote, "libexec/git-core/git-remote-http");
         let git_t = p.template();
         let git_core: &'static str = leak_str(format!("{GIT}/libexec/git-core/").as_bytes());
         procs.on_exec(git_t, move |e| match e.full_path() {

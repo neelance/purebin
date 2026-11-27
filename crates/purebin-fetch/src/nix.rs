@@ -7,8 +7,7 @@
 //! downloads.allow(purebin_net::outbound!("cache.nixos.org", 443));
 //! let nix = purebin_fetch::nix::Nix::new(downloads);
 //! let hello = nix.closure("/nix/store/hwrycgha80xa6n743pfqa3s1wn4bakx7-hello-2.12.3");
-//! let p = k.program_later(&["hello"]);
-//! hello.binary_for(p, "bin/hello");           // a file of the top store path
+//! let p = k.program_at(hello.file("bin/hello"), &["hello"]); // a file of the top store path
 //! p.start_after(hello);                       // once the whole closure is here
 //! files.mount("/nix/store", nix.store());     // read-only; its loader and libraries are there
 //! ```
@@ -52,7 +51,7 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
 use purebin::hash::sha256;
-use purebin::kernel::{Program, StartSignal, Subsystem, Template};
+use purebin::kernel::{StartSignal, Subsystem};
 use purebin_host::cache::hex;
 use crate::download::{Downloads, Fetch, Hash};
 use purebin::leak_str;
@@ -124,13 +123,7 @@ pub struct Closure {
     asked: Cell<bool>,
     /// Only from the cache ([`Nix::closure_from_cache`]).
     cache_only: bool,
-    binaries: RefCell<Vec<(&'static str, Target)>>,
     state: Cell<Phase>,
-}
-
-enum Target {
-    Program(&'static Program),
-    Template(&'static Template),
 }
 
 /// Store paths from the binary cache (see the [module docs](self)).
@@ -188,7 +181,7 @@ impl Nix {
     fn new_closure(&'static self, path: &str, cache_only: bool) -> &'static Closure {
         let base = path.strip_prefix("/nix/store/").unwrap_or(path);
         assert!(base.len() > 33 && base.as_bytes()[32] == b'-', "nix: not a store path: {path}");
-        let c: &'static Closure = Box::leak(Box::new(Closure { nix: self, top: base.into(), asked: Cell::new(false), cache_only, binaries: RefCell::default(), state: Cell::new(Phase::Info) }));
+        let c: &'static Closure = Box::leak(Box::new(Closure { nix: self, top: base.into(), asked: Cell::new(false), cache_only, state: Cell::new(Phase::Info) }));
         self.closures.borrow_mut().push(c);
         c
     }
@@ -339,19 +332,11 @@ impl Closure {
         self.state.get() == Phase::Failed
     }
 
-    /// `program` (from [`Kernel::program_later`](purebin::Kernel::program_later))
-    /// gets the file at `path` in the top store path (`bin/hello`) as its
-    /// binary.
-    pub fn binary_for(&self, program: &'static Program, path: &'static str) -> &Self {
-        self.binaries.borrow_mut().push((path, Target::Program(program)));
-        self
-    }
-
-    /// `template` gets the file at `path` in the top store path as its
-    /// binary (for processes started later, `sys::spawn`).
-    pub fn binary_for_template(&self, template: &'static Template, path: &'static str) -> &Self {
-        self.binaries.borrow_mut().push((path, Target::Template(template)));
-        self
+    /// The file `path` of the top store path (`bin/hello`), by its full
+    /// path: a program's binary ([`Kernel::program_at`](purebin::Kernel::program_at),
+    /// with the store mounted at `/nix/store`).
+    pub fn file(&self, path: &str) -> &'static str {
+        purebin::leak_str(format!("/nix/store/{}/{}", self.top, path.trim_start_matches('/')).as_bytes())
     }
 
     /// The directory `path` of the top store path (`lib/node_modules/npm`)
@@ -364,20 +349,6 @@ impl Closure {
     /// The top store path, `/nix/store/<hash>-<name>`.
     pub fn path(&self) -> String {
         format!("/nix/store/{}", self.top)
-    }
-
-    /// Gives the programs their binaries.
-    fn deliver(&self) {
-        let store = self.nix.store.get();
-        for (path, target) in self.binaries.borrow().iter() {
-            let at = format!("{}/{path}", self.top);
-            let data = store.lookup(at.as_bytes()).ok().and_then(|n| store.contents(n));
-            match (data, target) {
-                (Some(d), Target::Program(p)) => p.set_binary(d),
-                (Some(d), Target::Template(t)) => t.set_binary(d),
-                (None, _) => purebin::klog!("nix: /nix/store/{at} isn't a file: what needs it doesn't start"),
-            }
-        }
     }
 }
 
@@ -403,7 +374,6 @@ impl Subsystem for Nix {
             match self.closure_state(&c.top) {
                 Phase::Done => {
                     c.state.set(Phase::Done);
-                    c.deliver();
                     did = true;
                 }
                 Phase::Failed => {

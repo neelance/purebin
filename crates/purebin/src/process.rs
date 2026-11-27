@@ -204,26 +204,22 @@ pub(crate) fn start_all() -> ! {
     let mut first = None;
     for p in crate::kernel::programs() {
         let (index, pid, held) = {
-            let has_binary = p.template().state().elf.is_some();
             let mut s = p.state();
             s.space = mmu::new_space();
-            if !has_binary && !s.held {
-                // No binary yet (Kernel::program_later), and nothing else
-                // to wait for: starts when it gets one. (A program that
-                // waits for a signal asks for its start then.)
-                s.held = true;
-                s.start_requested = true;
-            }
             (s.index, s.pid, s.held)
         };
         if held {
-            continue; // started later (Program::start_after, set_binary)
+            continue; // started later (Program::start_after, start_later)
         }
         for sub in crate::kernel::hooks(p) {
             sub.run_starting(p);
         }
+        let Some(elf) = p.template().binary_for(p) else {
+            p.abort("its binary isn't in its files");
+            continue;
+        };
         crate::kernel::switch_program(index);
-        let frame = load_program(p);
+        let frame = load_program(p, elf);
         if index == 0 {
             first = Some(frame);
         } else {
@@ -246,14 +242,14 @@ pub(crate) fn start_all() -> ! {
 /// program names its dynamic loader in `PT_INTERP`; a subsystem must
 /// provide that file (`sys::fs::Files` does), and the kernel loads it too
 /// and starts there, as Linux does.
-pub(crate) fn load_program(p: &'static crate::Program) -> TrapFrame {
+pub(crate) fn load_program(p: &'static crate::Program, elf: &'static [u8]) -> TrapFrame {
     let (argv, own_envp) = {
         let s = p.state();
         (s.argv, s.envp)
     };
-    let (elf, envp, stack_size) = {
+    let (envp, stack_size) = {
         let t = p.template().state();
-        (t.elf.expect("program without an ELF"), own_envp.unwrap_or(t.envp), t.stack_size)
+        (own_envp.unwrap_or(t.envp), t.stack_size)
     };
     let bias = match elf.get(16..18).map(|b| u16::from_le_bytes([b[0], b[1]])) {
         Some(2) => 0,        // ET_EXEC

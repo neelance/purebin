@@ -111,16 +111,19 @@ impl Kernel {
     /// first process (the returned [`Program`]): settings made on the
     /// program go to its template.
     pub fn program(&mut self, elf: &'static [u8], argv: &'static [&'static str]) -> &'static Program {
-        let p = self.program_later(argv);
-        p.template().state().elf = Some(elf);
-        p
+        self.new_program(Binary::Elf(elf), argv)
     }
 
-    /// Adds a program whose binary isn't known yet (e.g. downloaded at
-    /// run time, [`purebin_fetch::download`](crate::sys::download)): it starts once
-    /// [`Program::set_binary`] gives it one, and not before, even if
-    /// something starts it earlier (that start is remembered).
-    pub fn program_later(&mut self, argv: &'static [&'static str]) -> &'static Program {
+    /// As [`program`](Self::program), with the binary at `path` in the
+    /// program's own files (e.g. a store path its `Files` mounts), looked
+    /// up whenever it starts: a run whose binary isn't there is aborted.
+    /// A binary that arrives later (a download) is waited for like any
+    /// input: [`Program::start_after`] what brings it.
+    pub fn program_at(&mut self, path: &'static str, argv: &'static [&'static str]) -> &'static Program {
+        self.new_program(Binary::Path(path), argv)
+    }
+
+    fn new_program(&mut self, binary: Binary, argv: &'static [&'static str]) -> &'static Program {
         let index = self.programs.len;
         let template = self.new_template(argv.first().map_or("?", |a0| a0.rsplit('/').next().unwrap_or(a0)));
         let p: &'static Program = if index == 0 {
@@ -133,6 +136,7 @@ impl Kernel {
             unsafe { Program::alloc(template) }
         };
         p.template.set(template); // the static first program's may be another
+        template.state().binary = binary;
 
         let pid = if index == 0 { crate::process::PID } else { crate::thread::new_tid() };
         let mut s = p.state();
@@ -149,7 +153,15 @@ impl Kernel {
     /// `elf`, named `name` in reports and the summary.
     pub fn template(&mut self, name: &'static str, elf: &'static [u8]) -> &'static Template {
         let t = self.new_template(name);
-        t.state().elf = Some(elf);
+        t.state().binary = Binary::Elf(elf);
+        t
+    }
+
+    /// As [`template`](Self::template), with the binary at `path` in each
+    /// process's files (see [`program_at`](Self::program_at)).
+    pub fn template_at(&mut self, name: &'static str, path: &'static str) -> &'static Template {
+        let t = self.new_template(name);
+        t.state().binary = Binary::Path(path);
         t
     }
 
@@ -215,8 +227,7 @@ impl<T> Guarded<T> {
 /// Each process has its own syscall table (its handlers are bound to its
 /// own subsystem instances, e.g. its `Fds`); the template records which
 /// handler answered each syscall, for the summary. Made in `setup` (today by [`Kernel::program`], one per
-/// program) and fixed after, except that a downloaded binary may arrive
-/// later ([`Program::set_binary`]). See `docs/PROCESSES.md`.
+/// program) and fixed after. See `docs/PROCESSES.md`.
 pub struct Template {
     state: Guarded<TemplateState>,
 }
@@ -277,8 +288,16 @@ impl<T: ?Sized> Drop for StateRef<'_, T> {
 unsafe impl Sync for Template {}
 unsafe impl Sync for Program {}
 
+/// A template's binary: in the kernel image, or at a path in its
+/// processes' files.
+#[derive(Clone, Copy)]
+pub(crate) enum Binary {
+    Elf(&'static [u8]),
+    Path(&'static str),
+}
+
 pub(crate) struct TemplateState {
-    pub(crate) elf: Option<&'static [u8]>,
+    pub(crate) binary: Binary,
     /// argv[0]'s file name of its first program, or set by [`Program::named`].
     pub(crate) name: &'static str,
     pub(crate) envp: &'static [&'static str],
@@ -306,7 +325,7 @@ impl TemplateState {
     /// `s` must be valid for writes of a `TemplateState`.
     unsafe fn init(s: *mut TemplateState) {
         unsafe {
-            addr_of_mut!((*s).elf).write(None);
+            addr_of_mut!((*s).binary).write(Binary::Elf(&[]));
             addr_of_mut!((*s).name).write("?");
             addr_of_mut!((*s).envp).write(&[]);
             for nr in 0..=nr::MAX {
@@ -324,7 +343,7 @@ impl TemplateState {
 
     const fn new() -> Self {
         TemplateState {
-            elf: None,
+            binary: Binary::Elf(&[]),
             name: "?",
             envp: &[],
             handlers: [None; nr::MAX + 1],
@@ -373,7 +392,6 @@ pub(crate) struct ProgramState {
     /// Not started yet: waits for a [`StartSignal`] ([`Program::start_after`]).
     pub(crate) held: bool,
     /// Started (or restarted) before it had a binary: starts when it gets one.
-    pub(crate) start_requested: bool,
     /// What it waits for before each start ([`Program::start_after`]).
     pub(crate) after: [Option<&'static dyn StartSignal>; MAX_AFTER],
     /// Code mapped from files, for reports (see [`process::Addr`](crate::process::Addr)).
@@ -407,7 +425,6 @@ impl ProgramState {
             addr_of_mut!((*s).exited).write(None);
             addr_of_mut!((*s).aborted).write(None);
             addr_of_mut!((*s).held).write(false);
-            addr_of_mut!((*s).start_requested).write(false);
             addr_of_mut!((*s).after).write([None; MAX_AFTER]);
             crate::process::Modules::init(addr_of_mut!((*s).modules));
             addr_of_mut!((*s).cwd).write(&[]);
@@ -430,7 +447,6 @@ impl ProgramState {
             exited: None,
             aborted: None,
             held: false,
-            start_requested: false,
             after: [None; MAX_AFTER],
             modules: crate::process::Modules::new(),
             cwd: &[],
@@ -444,10 +460,22 @@ static FIRST_TEMPLATE: Template = Template { state: Guarded::new(TemplateState::
 static FIRST_PROGRAM: Program = Program { template: Cell::new(&FIRST_TEMPLATE), state: Guarded::new(ProgramState::new()) };
 
 impl Template {
-    /// Gives it its binary (an ELF file in memory that stays,
-    /// page-aligned), for processes started from now on.
-    pub fn set_binary(&self, elf: &'static [u8]) {
-        self.state().elf = Some(elf);
+    /// Its binary for process `p` (an ELF file in memory that stays): the
+    /// embedded one, or the file at its path in `p`'s files (through its
+    /// subsystems, [`Subsystem::file`]). `None` (logged): not there.
+    #[doc(hidden)]
+    pub fn binary_for(&self, p: &Program) -> Option<&'static [u8]> {
+        let binary = self.state().binary;
+        match binary {
+            Binary::Elf(elf) => Some(elf),
+            Binary::Path(path) => {
+                let elf = hooks(p).find_map(|s| s.file(path.as_bytes()));
+                if elf.is_none() {
+                    crate::klog!("[{}] its binary {path} isn't in its files", self.name());
+                }
+                elf
+            }
+        }
     }
 
     /// The template's state, exclusively while the guard lives (keep it short).
@@ -556,10 +584,6 @@ impl Program {
             let s = self.state();
             (s.index, s.pid)
         };
-        if self.template.get().state().elf.is_none() {
-            self.state().start_requested = true; // set_binary starts it
-            return;
-        }
         let me: &'static Program = get().programs.get(index).expect("not one of this kernel's programs");
         // What it waits for isn't ready: it starts when it is (`idle`).
         if !self.signals_ready() {
@@ -601,8 +625,12 @@ impl Program {
             s.held = false;
             s.modules = crate::process::Modules::new();
         }
+        let Some(elf) = self.template().binary_for(self) else {
+            self.abort("its binary isn't in its files");
+            return;
+        };
         switch_program(index);
-        let frame = crate::process::load_program(self);
+        let frame = crate::process::load_program(self, elf);
         crate::thread::spawn_main(frame, index, pid);
         for sub in hooks(self) {
             sub.program_started(self);
@@ -688,20 +716,8 @@ impl Program {
         after.into_iter().flatten().all(|s| s.ready())
     }
 
-    /// Gives a program from [`Kernel::program_later`] its binary (an ELF
-    /// file in memory that stays: page-aligned, it's mapped in place, as
-    /// embedded ones are), on its template. Starts it if that was asked for already.
-    pub fn set_binary(&self, elf: &'static [u8]) {
-        self.template.get().state().elf = Some(elf);
-        let requested = core::mem::take(&mut self.state().start_requested);
-        if requested {
-            crate::klog!("[{}] starting (its binary is here)", self.name());
-            self.restart();
-        }
-    }
-
     /// True while the program waits to be started ([`start_after`](Self::start_after),
-    /// [`start_later`](Self::start_later)), or for its binary.
+    /// [`start_later`](Self::start_later)).
     pub fn is_waiting(&self) -> bool {
         self.state().held
     }
@@ -710,11 +726,8 @@ impl Program {
     /// nothing if it has started already. Callable from a handler or a
     /// subsystem's [`idle`](Subsystem::idle).
     pub fn start(&self) {
-        let (held, requested) = {
-            let s = self.state();
-            (s.held, s.start_requested)
-        };
-        if held && !requested {
+        let held = self.state().held;
+        if held {
             crate::klog!("[{}] starting", self.name());
             self.restart();
         }
@@ -1083,11 +1096,11 @@ pub(crate) fn idle() -> bool {
 }
 
 /// Starts the programs waiting for signals that are all ready now. True
-/// if one started (or asked for its binary).
+/// if one started.
 fn start_ready() -> bool {
     let mut started = false;
     for p in programs() {
-        let waits = p.try_state().is_some_and(|s| s.held && !s.start_requested && s.after.iter().any(Option::is_some));
+        let waits = p.try_state().is_some_and(|s| s.held && s.after.iter().any(Option::is_some));
         if waits && p.signals_ready() {
             p.start();
             started = true;

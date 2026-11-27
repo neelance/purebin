@@ -370,9 +370,12 @@ procs.on_exec(parent.template(), move |e| match e.path() {
   its descriptors and working directory. A template whose processes
   should see other files makes its own `Files::new(fds, root)` (their
   reads then aren't the program's). `programs/child-reads` shows it.
-- A template's binary can come from a download:
-  `archive.binary_for_template(t, "usr/libexec/git-core/git-remote-http")`
-  (`procs.template(k, name, b"", ...)`, `procs.program_later(...)`).
+- A binary can be a file in the processes' files, looked up at each
+  start (a download: a Nix store path):
+  `procs.template_at(k, name, git.file("libexec/git-core/git-remote-http"), ...)`,
+  `procs.program_at(k, git.file("bin/git"), argv, ...)`, with
+  `p.start_after(git)`. An `execve` into a template whose binary isn't
+  there fails with `ENOENT`.
 - `e.interpreter(contents)` reads a file's `#!` line (through the
   harness's file systems) so the handler can run scripts with their
   interpreter's template.
@@ -460,22 +463,16 @@ sys::rerun::when_changed(server, server_files);          // of /app and node_mod
   one for each test) and writes the kernel's identity (a hash of the
   kernel image) there, so rebuilding the kernel starts over. Layout and
   rules: `crates/purebin-host/src/cache.rs`.
-- A distribution's dynamically linked programs: Alpine's packages are
-  archives too (`downloads.archive(apk_url, sha256)`): the binary with
-  `binary_for`, libraries and musl's loader as trees mounted where
-  `/etc/ld-musl-aarch64.path` (a file you write) points, and
-  `p.start_after(archive)` for each package the program needs. Alpine
-  removes a package file from its mirror when it updates the package, so
-  a fresh cache can lose a pin: prefer the Nix binary cache (below).
-  Programs usually also want `files.mount("/dev", sys::fs::Dev::new())`
+- Programs usually also want `files.mount("/dev", sys::fs::Dev::new())`
   (`/dev/null`).
 - Programs from the Nix binary cache (durable pins, whole closures):
   `downloads.allow(purebin_net::outbound!("cache.nixos.org", 443))`, `let
   nix = purebin_fetch::nix::Nix::new(downloads)` (the downloads' own store, where
   their curl is too), `let c =
   nix.closure("/nix/store/<hash>-hello-2.12.3")` (find the store path
-  with `nix eval` or on Hydra), `c.binary_for(p, "bin/hello")`,
-  `p.start_after(c)`, `files.mount("/nix/store", nix.store())`. The
+  with `nix eval` or on Hydra), `let p = k.program_at(c.file("bin/hello"),
+  argv)` (the binary, looked up in its files at each start; a run whose
+  binary isn't there is aborted), `p.start_after(c)`, `files.mount("/nix/store", nix.store())`. The
   binaries name their loader and libraries by store path: nothing else
   to set up. Every narinfo's signature (cache.nixos.org's key) and every
   NAR's hash is checked; both are cached. ELF files in the store are
@@ -509,10 +506,7 @@ sys::rerun::when_changed(server, server_files);          // of /app and node_mod
   before boot, with its own syscall table: its files, the host clock for
   certificate dates, real randomness for TLS);
   `downloads.allow(purebin_net::outbound!("nodejs.org", 443))` lets it reach a
-  host. Then `downloads.archive(URL, SHA256)` for a `.tar.gz`:
-  `k.program_later(argv)` + `archive.binary_for(p, "dir/bin/node")` for a
-  binary that arrives later, `archive.tree("dir/lib/...")` for a directory
-  to mount; `node.npm_registry()` for npm's registry (a mirror of
+  host. Then `node.npm_registry()` for npm's registry (a mirror of
   registry.npmjs.org's tarballs in a `Net` of its own: give npm sockets
   in it and `--registry` `purebin_node::NPM_REGISTRY`; npm then needs a
   complete lockfile); `downloads.file(url, Hash::Sha256(..))` for a single

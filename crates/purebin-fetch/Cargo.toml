@@ -2,7 +2,7 @@
 name = "purebin-fetch"
 version = "0.1.0"
 edition = "2024"
-description = "Downloads pinned by hash, archives, and store paths from Nix binary caches"
+description = "Downloads pinned by hash, and store paths from Nix binary caches"
 
 [dependencies]
 purebin = { path = "../purebin" }
@@ -11,4 +11,3 @@ purebin-net = { path = "../purebin-net" }
 purebin-host = { path = "../purebin-host" }
 ed25519-compact = { version = "2.6.1", default-features = false }
 ruzstd = { version = "0.9.1", default-features = false }
-miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }

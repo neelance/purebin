@@ -96,8 +96,7 @@ impl Node {
     /// A program running Node with `argv` (it starts once Node and npm
     /// are there).
     pub fn program(&self, k: &mut Kernel, argv: &'static [&'static str]) -> &'static Program {
-        let p = k.program_later(argv);
-        self.node.binary_for(p, "bin/node");
+        let p = k.program_at(self.exe(), argv);
         p.start_after(self.node).start_after(self.npm);
         p
     }

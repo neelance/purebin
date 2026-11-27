@@ -807,3 +807,18 @@ fn setup(k: &mut Kernel) {
   instead of 1). git-clone and purebin-git use it. Code: +68 lines, not
   counting the test (estimated -10 to +20: `Namespace` and the loader
   forwarder cost more than the duplicated cwd saved) (from a code review).
+- Binaries named by path. `k.program_at(path, argv)` and
+  `k.template_at(name, path)` (`procs.program_at`, `procs.template_at`):
+  the binary is the file at `path` in the process's own files (through
+  `Subsystem::file`, as the loader finds `PT_INTERP`), looked up at each
+  start; a download is waited for like any input (`start_after`, which
+  every caller already had). A run whose binary isn't there is aborted
+  with a reason; an `execve` into such a template fails with `ENOENT`
+  (it was a panic). `Closure::file("bin/git")` gives a store path.
+  Gone: `program_later`, both `set_binary`, `start_requested`, and
+  `Closure`'s `Target`, `binary_for`, `binary_for_template` and
+  `deliver`. Also gone: `Archive` (a `.tar.gz` unpacked: no users since
+  Node came from the Nix store; -480 lines, and the `miniz_oxide`
+  dependency). Code: -36 lines besides `archive.rs` (estimated -60 to
+  -90: the `_at` constructors and the lookup cost more than expected)
+  (from a code review).

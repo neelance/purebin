@@ -23,9 +23,7 @@
 //!   per stored run ([`Record`]): its output tree, its read set ([`Reads`]:
 //!   paths, kinds, sizes, content hashes, misses), its exit status and
 //!   terminal output;
-//! - `downloads/<sha256 of archive hash and wanted paths>`: what an
-//!   [archive](purebin_fetch::download::Archive) unpacked (`tree <sha256>`);
-//!   `downloads/<sha256 of "file", the hash's kind and value>`: a
+//! - `downloads/<sha256 of "file", the hash's kind and value>`: a
 //!   [downloaded](purebin_fetch::download) file pinned by a hash other than
 //!   SHA-256 (`blob <sha256>`; a SHA-256 file is the blob itself).
 //!

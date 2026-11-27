@@ -371,8 +371,7 @@ impl OpenFile for ReadOnlyFile {
 /// A tar number field: octal digits (spaces and NULs around them), or
 /// base-256 (GNU, for large sizes) if the first byte has its top bit set.
 /// Saturates instead of overflowing (a malformed header).
-#[doc(hidden)]
-pub fn tar_number(f: &[u8]) -> usize {
+fn tar_number(f: &[u8]) -> usize {
     if f.first().is_some_and(|&b| b & 0x80 != 0) {
         return f[1..].iter().fold(0usize, |n, &b| n.checked_shl(8).map_or(usize::MAX, |n| n | b as usize));
     }
@@ -380,8 +379,7 @@ pub fn tar_number(f: &[u8]) -> usize {
 }
 
 /// The records of a pax extended header: `"<len> <key>=<value>\n"` each.
-#[doc(hidden)]
-pub fn pax_records(mut data: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+fn pax_records(mut data: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
     core::iter::from_fn(move || {
         let space = data.iter().position(|&b| b == b' ')?;
         let len: usize = core::str::from_utf8(&data[..space]).ok()?.parse().ok()?;

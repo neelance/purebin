@@ -19,9 +19,8 @@ fn setup(k: &mut Kernel) {
     let downloads = purebin_fetch::download::Downloads::new(k, purebin_host::cache::open(purebin_host::host_cache!()), purebin_net::Net::new(), purebin_posix::host_entropy!());
     let node = purebin_node::Node::v26(downloads);
 
-    // Files: a writable root with glibc's loader and Node's libraries
-    // (embedded page-aligned, so still mapped in place), a home directory,
-    // and npm's ~2,000 files from Node's archive.
+    // Files: a writable root with a home directory, the Nix store (Node,
+    // glibc's loader, its libraries) and npm's ~2,000 files.
     let root = sys::fs::Ram::new();
     root.dir("/root");
     // The project (npm's cache and logs go to /tmp).
