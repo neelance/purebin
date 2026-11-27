@@ -53,8 +53,12 @@
    [gen ran 7x, 1 cache hits, published 7x]
 -- make schema/b.def fail
    [gen ran 8x, 1 cache hits, published 7x]
+-- fix schema/b.def (as edited before: cached)
+   [gen ran 8x, 2 cache hits, published 8x]
+-- make it fail again (the failed run is cached too)
+   [gen ran 8x, 3 cache hits, published 8x]
 -- remove schema/b.def (its run isn't asked for any more)
-   [gen ran 8x, 1 cache hits, published 8x]
+   [gen ran 8x, 3 cache hits, published 9x]
    /README (27 bytes)
    /common.inc (19 bytes)
    /schema/a.count (2 bytes)

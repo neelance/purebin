@@ -18,8 +18,9 @@ action cache and how often a tree was published:
   hit (a run with exactly those reads was stored in this boot);
 - `schema/a.h` added to the input conflicts with `a.def`'s output:
   nothing is published until it's removed;
-- a `.def` file whose run fails (exit 3) publishes nothing; removing it
-  removes its run.
+- a `.def` file whose run fails (exit 3) publishes nothing; fixed, it's a
+  cache hit, and failing again with the same contents is a cache hit
+  too (the failed run was stored); removing it removes its run.
 
 The test's cache starts empty, so the first pass runs gen 3 times; with
 `cargo xtask run` (the cache kept) a second boot hits for every run.

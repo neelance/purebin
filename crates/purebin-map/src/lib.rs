@@ -29,7 +29,10 @@
 //! Otherwise the action cache ([`purebin_host::cache`](purebin_host::cache)) is asked
 //! for a record of a run with the same arguments whose reads hold (also
 //! from an earlier boot); only then does the tool run, and its output and
-//! reads are stored. A run that exits with a non-zero status is logged.
+//! reads are stored, whatever its exit status (a failure is a result: a
+//! hit on it fails again without running the tool). A run the kernel
+//! aborts ([`Program::abort`]) fails without being stored; it's tried again
+//! when the input changes.
 //!
 //! **The output tree**: once every run has its output, the input and all
 //! `/out` trees are merged (directories may be shared; a path written by
@@ -130,8 +133,8 @@ enum State {
     Running,
     /// Its output, and what it read.
     Done(&'static Ram, Vec<u8>),
-    /// It failed (exit status); what it read.
-    Failed(u32, Vec<u8>),
+    /// It failed (`exit 1`, or why the kernel aborted it); what it read.
+    Failed(String, Vec<u8>),
 }
 
 struct Run {
@@ -241,23 +244,34 @@ impl Map {
             && self.runs.borrow().iter().all(|r| matches!(r.state, State::Done(..) | State::Failed(..)))
     }
 
-    /// A worker's run ended with `status`: store or report it.
-    fn finish(&self, w: &Worker, status: u32) {
+    /// A worker's run ended: it exited with a status (a result, stored
+    /// whatever the status, as `sys::run` says), or the kernel aborted it
+    /// (not a result: not stored; tried again when the input changes).
+    fn finish(&self, w: &Worker) {
         let mut runs = self.runs.borrow_mut();
         let Some(i) = runs.iter().position(|r| r.id == w.run) else { return };
         let reads = w.reads.export();
-        if status == 0 {
-            let tree = w.out;
-            if let Err(e) = self.cache.store_record(&runs[i].dir, tree, core::slice::from_ref(&reads), 0, b"") {
-                purebin::klog!("map {}: storing `{}` in the cache failed: errno {}", self.name, runs[i].label(), e.0);
-            }
-            // The input changed while it ran (in what it read): again.
-            self.check.load(&reads);
-            runs[i].state = if self.check.changed().is_some() { State::Pending } else { State::Done(tree, reads) };
-        } else {
-            purebin::klog!("map {}: `{}` failed (exit {status})", self.name, runs[i].label());
-            runs[i].state = State::Failed(status, reads);
+        let status = w.program.exit_status();
+        if let Some(status) = status
+            && let Err(e) = self.cache.store_record(&runs[i].dir, w.out, core::slice::from_ref(&reads), status, b"")
+        {
+            purebin::klog!("map {}: storing `{}` in the cache failed: errno {}", self.name, runs[i].label(), e.0);
         }
+        // The input changed while it ran (in what it read): again.
+        self.check.load(&reads);
+        runs[i].state = match status {
+            _ if self.check.changed().is_some() => State::Pending,
+            Some(0) => State::Done(w.out, reads),
+            Some(status) => {
+                purebin::klog!("map {}: `{}` failed (exit {status})", self.name, runs[i].label());
+                State::Failed(format!("exit {status}"), reads)
+            }
+            None => {
+                let why = w.program.aborted().unwrap_or("?");
+                purebin::klog!("map {}: `{}` aborted: {why}", self.name, runs[i].label());
+                State::Failed(format!("aborted: {why}"), reads)
+            }
+        };
         if !runs[i].wanted {
             runs.remove(i);
         }
@@ -305,9 +319,13 @@ impl Map {
         let mut runs = self.runs.borrow_mut();
         for r in runs.iter_mut().filter(|r| r.wanted && matches!(r.state, State::Pending)) {
             if let Some((record, tree)) = self.cache.find_record(&r.dir, &[self.check]) {
-                purebin::klog!("map {}: cache hit for `{}`", self.name, r.label());
+                purebin::klog!("map {}: cache hit for `{}` (exit {})", self.name, r.label(), record.status);
                 self.hits.set(self.hits.get() + 1);
-                r.state = State::Done(tree, record.reads.into_iter().next().unwrap_or_default());
+                let reads = record.reads.into_iter().next().unwrap_or_default();
+                r.state = match record.status {
+                    0 => State::Done(tree, reads),
+                    status => State::Failed(format!("exit {status}"), reads),
+                };
                 acted = true;
                 continue;
             }
@@ -342,8 +360,8 @@ impl Map {
         let runs = self.runs.borrow();
         let failed: Vec<String> = runs
             .iter()
-            .filter_map(|r| match r.state {
-                State::Failed(status, _) => Some(format!("`{}` (exit {status})", r.label())),
+            .filter_map(|r| match &r.state {
+                State::Failed(why, _) => Some(format!("`{}` ({why})", r.label())),
                 _ => None,
             })
             .collect();
@@ -425,12 +443,12 @@ impl Subsystem for Map {
         let mut acted = false;
         let done: Vec<Worker> = {
             let mut workers = self.workers.borrow_mut();
-            let (done, going) = core::mem::take(&mut *workers).into_iter().partition(|w| w.program.exit_status().is_some());
+            let (done, going) = core::mem::take(&mut *workers).into_iter().partition(|w| w.program.exit_status().is_some() || w.program.aborted().is_some());
             *workers = going;
             done
         };
         for w in done {
-            self.finish(&w, w.program.exit_status().unwrap_or(0));
+            self.finish(&w);
             w.program.release();
             acted = true;
         }

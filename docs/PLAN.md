@@ -873,3 +873,12 @@ fn setup(k: &mut Kernel) {
   `kernel::set_up` (0). In all -75 lines (estimated -80). purebin-map's
   `Run`/`Runs`/`State` keep their names (private, or the mapping
   closure's argument).
+- `purebin-map` stores a run whatever its exit status (a failure is a
+  result, as `sys::run` and `cache.action` already had it): before, a
+  failing mapped run ran again on every boot. A hit on a failed record
+  fails the run again without the tool. A run the kernel aborts now
+  finishes as failed (not stored) instead of holding its worker forever
+  and keeping the map from settling (checked by hand: no test aborts a
+  tool). `programs/codegen` gained two steps (failed before: gen ran
+  9x, 2 hits, instead of 8x, 3). Code: +18 lines (estimated +15) (from
+  a code review).

@@ -132,6 +132,14 @@ impl Subsystem for Script {
                 input.file("/schema/b.def", b"struct beta\nfail\n");
             }
             8 => {
+                println!("-- fix schema/b.def (as edited before: cached)");
+                input.file("/schema/b.def", b"struct beta\nfield one\nfield two\n");
+            }
+            9 => {
+                println!("-- make it fail again (the failed run is cached too)");
+                input.file("/schema/b.def", b"struct beta\nfail\n");
+            }
+            10 => {
                 println!("-- remove schema/b.def (its run isn't asked for any more)");
                 let _ = FileSystem::unlink(input, b"schema/b.def");
             }
