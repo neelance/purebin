@@ -23,14 +23,15 @@
 //!
 //! - **The setup function** of a template gives each of its processes its
 //!   syscall table, bound to a descriptor table made for that process
-//!   (`fds`); subsystem instances it makes (a `Files`) are the process's
-//!   own. It runs for a program in `setup`, for a `vfork` child (with the
+//!   (`fds`); subsystem instances it makes are the process's own. Files
+//!   are usually the program's, shared ([`Namespace`](crate::fs::Namespace):
+//!   `ns.files(fds)`). It runs for a program in `setup`, for a `vfork` child (with the
 //!   parent's setup, as the child runs the parent's code until it execs)
 //!   and for every `execve` into the template.
 //! - **Descriptors**: a child's table is a copy of its parent's (the same
 //!   open files: offsets shared); `execve` drops the `O_CLOEXEC` ones.
 //! - **The working directory**: a child starts in its parent's, an
-//!   `execve` keeps it (the `Files` its setup makes start there).
+//!   `execve` keeps it (the kernel's: [`Program::cwd`]).
 //! - **The exec handler** belongs to the template of the program calling
 //!   `execve`: who may start what is part of a program's permissions. It
 //!   sees the path as given, argv and the environment. Without one, every

@@ -32,7 +32,8 @@ To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
   - `purebin-posix` (harnesses: `use purebin_posix as sys;`): plain
     handlers and subsystems with bound handlers: `fd` descriptors (`Open`:
     flags, offset, blocking), `pipe` (and `Chan`, the byte channel
-    sockets use too), `fs` mounts and paths (`fs/ram.rs`: writable files
+    sockets use too), `fs` mounts and paths (`Namespace`: one `Files` for a program and
+    the processes it starts; `fs/ram.rs`: writable files
     in RAM, `Ram::program` entries for exec lookups; a program with a `Ram`
     root sees `root.view()`, a fresh copy of it for each run; `fs/source.rs`: `Source`,
     a tree the harness builds, and the per-run snapshot `Files::mount`

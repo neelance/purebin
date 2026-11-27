@@ -303,10 +303,13 @@ struct Mount {
     fs: &'static dyn FileSystem,
 }
 
-/// The mount table and the path syscalls, bound to the descriptor table
-/// that files are opened into (see the [module docs](self)).
+/// The mount table and the path syscalls of a program and of the processes
+/// it starts that share them ([`Namespace`]); each process opens files
+/// into its own descriptor table (see the [module docs](self)).
 pub struct Files {
-    fds: &'static Fds,
+    /// The descriptor table of each process using it (the program's first;
+    /// a process's own replaced at its `execve`).
+    fds: RefCell<Vec<&'static Fds>>,
     mounts: RefCell<Vec<Mount>>,
     exports: RefCell<Vec<&'static str>>,
     trees: RefCell<Vec<&'static str>>,
@@ -320,12 +323,51 @@ pub struct Files {
     layer: Option<&'static Ram>,
     /// The per-run views it mounted ([`mount`](Files::mount)).
     per_run: RefCell<Vec<&'static source::PerRun>>,
-    /// The current directory (`chdir`), without the leading `/`; empty:
-    /// the root. Relative paths start there.
-    cwd: RefCell<Vec<u8>>,
-    /// Where a (re)start begins: `/`, or for a process made at run time
-    /// (a fork child, an `execve`), the directory it inherited.
-    start_cwd: &'static [u8],
+}
+
+/// One [`Files`] for a program and the processes it starts
+/// ([`sys::spawn`](crate::spawn)): the same mounts, snapshots, reads and
+/// outputs, so what a child reads counts as the program's (a rule reruns
+/// it, the action cache keys it). Each process keeps its own descriptors
+/// and working directory.
+///
+/// ```ignore
+/// let ns = sys::fs::Namespace::new(root, |files| {
+///     files.mount("/src", src);
+/// });
+/// // in each setup closure (the program's and its templates'):
+/// let files = ns.files(fds);
+/// ```
+pub struct Namespace {
+    root: &'static dyn FileSystem,
+    mounts: Box<dyn Fn(&'static Files)>,
+    files: core::cell::OnceCell<&'static Files>,
+}
+
+impl Namespace {
+    /// Files over `root`, with what `mounts` mounts. Lives for the rest of
+    /// the run.
+    pub fn new(root: &'static dyn FileSystem, mounts: impl Fn(&'static Files) + 'static) -> &'static Namespace {
+        Box::leak(Box::new(Namespace { root, mounts: Box::new(mounts), files: Default::default() }))
+    }
+
+    /// The files of the process with descriptor table `fds`: made for the
+    /// first one (the program, which owns them: its runs reset them), and
+    /// shared with every later one.
+    pub fn files(&self, fds: &'static Fds) -> &'static Files {
+        if let Some(files) = self.files.get() {
+            return files.attach(fds);
+        }
+        let files = Files::new(fds, self.root);
+        (self.mounts)(files);
+        self.files.get_or_init(|| files)
+    }
+
+    /// The files, once the program's setup made them (for a rule:
+    /// `rerun::when_changed(p, ns.get())`).
+    pub fn get(&self) -> &'static Files {
+        self.files.get().expect("Namespace::get: no process has its files yet")
+    }
 }
 
 /// Where a path leads (after following symbolic links): the file system,
@@ -345,15 +387,14 @@ impl Files {
     /// kernel where to find a dynamic loader (`PT_INTERP`), and adds the
     /// exports and the missing-system-files line to the exit. A [`Ram`]
     /// root is the base: the program sees its run's layer, a fresh copy
-    /// of it at each run ([`Ram::view`]), shared with the processes it
-    /// starts.
+    /// of it at each run ([`Ram::view`]). Processes it starts share all
+    /// of it through a [`Namespace`].
     pub fn new(fds: &'static Fds, root: &'static dyn FileSystem) -> &'static Files {
         let layer = root.as_root();
         let root: &'static dyn FileSystem = layer.map_or(root, |l| l);
-        let start_cwd = purebin::kernel::setting_up().map_or(&[][..], |p| p.cwd());
         let mounts = RefCell::new(alloc::vec![Mount { at: Path::parse(b"").unwrap(), fs: root }]);
         let files = Box::leak(Box::new(Files {
-            fds,
+            fds: RefCell::new(alloc::vec![fds]),
             mounts,
             exports: RefCell::default(),
             trees: RefCell::default(),
@@ -362,14 +403,38 @@ impl Files {
             outputs: RefCell::default(),
             layer,
             per_run: RefCell::default(),
-            cwd: RefCell::new(start_cwd.to_vec()),
-            start_cwd,
         }));
         purebin::kernel::register_subsystem_for(fds.program(), files);
         if root.tracked() {
             files.tracked.borrow_mut().push(Reads::new(root, root, b""));
         }
         files
+    }
+
+    /// The process with descriptor table `fds` (one its program started)
+    /// uses these files too: its reads count as the program's, it sees the
+    /// same snapshots.
+    fn attach(&'static self, fds: &'static Fds) -> &'static Self {
+        let mut all = self.fds.borrow_mut();
+        all.retain(|f| !core::ptr::eq(f.program(), fds.program())); // an `execve`, or a reused process
+        all.push(fds);
+        let p = fds.program();
+        if p.is_spawned() {
+            // Its loader looks for `PT_INTERP` among its own subsystems.
+            purebin::kernel::register_subsystem_for(p, Box::leak(Box::new(Loader(self))));
+        } else {
+            // The program after an `execve` (which dropped its own): its
+            // runs reset these files.
+            purebin::kernel::register_subsystem_for(p, self);
+        }
+        self
+    }
+
+    /// The calling process's descriptor table.
+    fn fds(&self, ctx: &Ctx) -> &'static Fds {
+        let me = ctx.program();
+        let all = self.fds.borrow();
+        *all.iter().find(|f| core::ptr::eq(f.program(), me)).expect("a process of these files (Namespace::files)")
     }
 
     /// Mounts `fs` at `at` (absolute). The directory is created in the file
@@ -387,8 +452,8 @@ impl Files {
 
     /// Puts output `out` at `at`: each run of this program writes a tree
     /// there, published when the run ends per the output's rule (see
-    /// [`Output`]). Processes it starts may have it too (their own
-    /// `Files`); only the program's own exit ends the run.
+    /// [`Output`]). Processes it starts write there too (a
+    /// [`Namespace`]); only the program's own exit ends the run.
     pub fn output(&self, at: &str, out: &'static Output) -> &Self {
         self.outputs.borrow_mut().push(out);
         self.mount_live(at, out.writer())
@@ -542,7 +607,8 @@ impl Files {
         };
         let mut todo = comps(path); // a stack: the next component is last
         if !path.starts_with(b"/") {
-            todo.extend(comps(&self.cwd.borrow())); // relative: from the current directory
+            // Relative: from the calling process's current directory.
+            todo.extend(comps(purebin::kernel::try_current_program().map_or(&[][..], |p| p.cwd())));
         }
         let mut cur: Vec<u8> = Vec::new();
         let mut links = 0;
@@ -655,6 +721,16 @@ impl Files {
     }
 }
 
+/// A process's view of the [`Files`] it shares with its program, for the
+/// loader ([`Subsystem::file`](purebin::kernel::Subsystem::file)).
+struct Loader(&'static Files);
+
+impl purebin::kernel::Subsystem for Loader {
+    fn file(&self, path: &[u8]) -> Option<&'static [u8]> {
+        purebin::kernel::Subsystem::file(self.0, path)
+    }
+}
+
 impl purebin::kernel::Subsystem for Files {
     /// Its program starts another run: the root as set up (nothing the
     /// last run wrote there is an input of this one). Mounted file systems
@@ -682,13 +758,6 @@ impl purebin::kernel::Subsystem for Files {
                 out.end_run(program);
             }
         }
-    }
-
-    /// A (re)started program begins at the root, or where it inherited
-    /// (a child, an `execve`).
-    fn program_started(&self, program: &'static purebin::Program) {
-        *self.cwd.borrow_mut() = self.start_cwd.to_vec();
-        program.set_cwd(self.start_cwd);
     }
 
     fn file(&self, path: &[u8]) -> Option<&'static [u8]> {
@@ -802,7 +871,6 @@ pub mod handlers {
             if w.fs.stat(node).mode & 0o170000 != crate::fd::S_IFDIR {
                 return Err(Errno::ENOTDIR);
             }
-            *this.cwd.borrow_mut() = w.full.as_bytes().to_vec();
             ctx.program().set_cwd(Box::leak(w.full.as_bytes().to_vec().into_boxed_slice()));
             Ok(0)
         }
@@ -812,7 +880,7 @@ pub mod handlers {
         /// `getcwd(buf, size)`: the current directory (see `chdir`). Returns
         /// the length including the NUL, like the raw Linux syscall.
         pub fn getcwd(this: &Files, ctx, buf: UserPtr<u8>, size: usize) -> SysResult {
-            let cwd = [&b"/"[..], &this.cwd.borrow(), b"\0"].concat();
+            let cwd = [&b"/"[..], ctx.program().cwd(), b"\0"].concat();
             if size < cwd.len() {
                 return Err(Errno::ERANGE);
             }
@@ -875,7 +943,7 @@ pub mod handlers {
             if let Some(r) = this.reads(fs) {
                 r.opened(w.rel.as_bytes(), node, &file);
             }
-            this.fds.install(Open::new(file, flags), flags & O_CLOEXEC != 0)
+            this.fds(ctx).install(Open::new(file, flags), flags & O_CLOEXEC != 0)
         }
     }
 
@@ -885,7 +953,7 @@ pub mod handlers {
         /// `AT_EMPTY_PATH` the descriptor `dirfd` itself.
         pub fn newfstatat(this: &Files, ctx, dirfd: FdNum, path: UserPtr<u8>, buf: UserPtr<Stat>, flags: u32) -> SysResult {
             let st = if flags & AT_EMPTY_PATH != 0 && path.cstr(ctx, PATH_MAX)?.is_empty() {
-                this.fds.get(dirfd.raw())?.file.stat()
+                this.fds(ctx).get(dirfd.raw())?.file.stat()
             } else {
                 let (fs, node, rel) = this.lookup_rel(path_arg(ctx, dirfd, path)?, flags & AT_SYMLINK_NOFOLLOW == 0)?;
                 let st = fs.stat(node);
@@ -908,7 +976,7 @@ pub mod handlers {
         pub fn statx(this: &Files, ctx, dirfd: FdNum, path: UserPtr<u8>, flags: u32, _mask: u32, buf: UserPtr<[u8; 256]>) -> SysResult {
             const STATX_BASIC_STATS: u32 = 0x7ff;
             let st = if flags & AT_EMPTY_PATH != 0 && path.cstr(ctx, PATH_MAX)?.is_empty() {
-                this.fds.get(dirfd.raw())?.file.stat()
+                this.fds(ctx).get(dirfd.raw())?.file.stat()
             } else {
                 let (fs, node, rel) = this.lookup_rel(path_arg(ctx, dirfd, path)?, flags & AT_SYMLINK_NOFOLLOW == 0)?;
                 let st = fs.stat(node);

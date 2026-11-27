@@ -66,14 +66,13 @@ fn setup(k: &mut Kernel) {
     let (repo, copy) = (Output::new(Publish::Exit), Output::new(Publish::Exit));
     repo.start_from(repo);
     copy.start_from(copy);
-    let files_for = move |fds: &'static Fds| {
-        let files = Files::new(fds, root);
+    // One namespace for git and every process it starts.
+    let ns = sys::fs::Namespace::new(root, move |files| {
         files.mount("/dev", sys::fs::Dev::new());
         files.mount("/nix/store", store);
-        files.output("/repo", repo); // git and the processes it starts
+        files.output("/repo", repo);
         files.output("/copy", copy);
-        files
-    };
+    });
 
     let github = purebin_net::outbound!("github.com", 443);
     net.want_outbound(github); // resolved at boot: /etc/hosts
@@ -178,7 +177,7 @@ fn setup(k: &mut Kernel) {
 
     // git-remote-https: HTTPS to GitHub (only).
     let remote = procs.template(k, "git-remote-https", b"", move |p, fds| {
-        let files = files_for(fds);
+        let files = ns.files(fds);
         common(p, fds, files);
         let sockets = Sockets::new(net, fds);
         sockets.allow_outbound(github);
@@ -211,7 +210,7 @@ fn setup(k: &mut Kernel) {
     // git's message helper for its scripts, and the tools the scripts
     // name: no network, no processes of their own.
     let tool = move |p: &'static Program, fds: &'static Fds| {
-        common(p, fds, files_for(fds));
+        common(p, fds, ns.files(fds));
         local(p);
     };
     let envsubst = procs.template(k, "git-sh-i18n--envsubst", b"", tool);
@@ -223,14 +222,14 @@ fn setup(k: &mut Kernel) {
     // bash: git runs aliases, hooks, its scripts and the local transport
     // with it.
     let sh = procs.template(k, "sh", b"", move |p, fds| {
-        common(p, fds, files_for(fds));
+        common(p, fds, ns.files(fds));
         local(p);
         spawning(p, fds);
     });
 
     // git: its files and the programs it starts; no network.
     let git_p = procs.program_later(k, &["git", "clone", "--depth", "1", URL, "/repo"], move |p, fds| {
-        common(p, fds, files_for(fds));
+        common(p, fds, ns.files(fds));
         local(p);
         spawning(p, fds);
     });

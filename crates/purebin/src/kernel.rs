@@ -579,6 +579,7 @@ impl Program {
         if self.is_running() {
             end_program(me);
         }
+        me.state().cwd = &[]; // a run starts at the root
         for sub in hooks(me) {
             sub.run_starting(me);
         }
@@ -1298,8 +1299,9 @@ impl Program {
         self.state().index
     }
 
-    /// Its working directory (absolute; `files.chdir()` sets it, a child
-    /// starts in its parent's).
+    /// Its working directory, without the leading `/` (empty: the root).
+    /// `files.chdir()` sets it; a run starts at the root, a child in its
+    /// parent's, an `execve` keeps it.
     pub fn cwd(&self) -> &'static [u8] {
         self.state().cwd
     }

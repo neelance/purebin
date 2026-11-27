@@ -791,3 +791,19 @@ fn setup(k: &mut Kernel) {
   an edit of its inputs then never reran it. New test
   `programs/cache-hits` (failed before: 1 hit instead of 2). Code: -5
   lines, not counting the test (from a code review).
+- A program and the processes it starts share one `Files`
+  (`sys::fs::Namespace`: the root and its mounts made once,
+  `ns.files(fds)` in every setup function): one mount table, the same
+  per-run snapshots (the shortcut that a child might see a later one
+  is gone), one read set and the same outputs. Each process opens into
+  its own descriptor table (`Files` finds the caller's) and keeps its
+  working directory, now only in the kernel (`Program::cwd`; a restart
+  goes back to the root), so `Files`' two copies of it went. A child's
+  own process list gets a forwarder so its loader still finds
+  `PT_INTERP`. Fixes a bug: what a child read never reached the
+  program's rerun rule or action-cache key, so an edit only a child had
+  read didn't rerun the program (and the cache could answer with a stale
+  output). New test `programs/child-reads` (failed before: 0 restarts
+  instead of 1). git-clone and purebin-git use it. Code: +68 lines, not
+  counting the test (estimated -10 to +20: `Namespace` and the loader
+  forwarder cost more than the duplicated cwd saved) (from a code review).

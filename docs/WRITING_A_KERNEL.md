@@ -362,6 +362,14 @@ procs.on_exec(parent.template(), move |e| match e.path() {
   `e.full_path()` is the path from the root (programs exec relative
   paths: git runs hooks as `.git/hooks/post-commit`).
 - A child starts in its parent's working directory; `execve` keeps it.
+- Files: give the program and the processes it starts one
+  `sys::fs::Namespace` (the root and its mounts, made once), and call
+  `ns.files(fds)` in every setup function. They share mounts, snapshots,
+  reads and outputs (a child's reads count for a rerun rule or the
+  action cache: `ns.get()` is the program's `Files`); each process keeps
+  its descriptors and working directory. A template whose processes
+  should see other files makes its own `Files::new(fds, root)` (their
+  reads then aren't the program's). `programs/child-reads` shows it.
 - A template's binary can come from a download:
   `archive.binary_for_template(t, "usr/libexec/git-core/git-remote-http")`
   (`procs.template(k, name, b"", ...)`, `procs.program_later(...)`).

@@ -117,11 +117,14 @@ k.start(git, &["git", "clone", "--depth", "1", url, "/repo"]);
   descriptions (`Rc<Open>`: offsets and flags shared, as on Linux).
   `execve` closes `O_CLOEXEC` descriptors. Pipes work across processes
   unchanged (`sys::pipe`).
-- The new image's other subsystems (its `Files` root, its sockets) come
-  from its template's setup: a child can see other files than its parent
-  (git sees the repository; the remote helper needs only sockets). What
-  both need, the harness shares by passing the same file systems to both
-  setups.
+- The new image's other subsystems (its sockets, its files) come from
+  its template's setup. Files are usually the program's, shared
+  (`sys::fs::Namespace`: `ns.files(fds)` in each setup): one mount
+  table, the same per-run snapshots, one read set (a child's reads
+  count for the program's rule) and the same outputs; descriptors and
+  the working directory stay per process. A template may make its own
+  `Files` instead, to see other files (its reads then aren't the
+  program's).
 - `wait4`/`waitid`: the parent blocks until a child exits and gets its
   status; an exited child stays until it's reaped. `getppid` gives the
   real parent.
@@ -166,8 +169,7 @@ procs.on_exec(make, move |e| match e.name() {
     _ => e.refuse(Errno::ENOENT),
 });
 let cc = procs.template(k, "cc", CC_ELF, move |p, fds| {
-    let files = Files::new(fds, root);
-    files.mount("/src", src);
+    let files = ns.files(fds); // the namespace with /src
     // `src` (a Source or host directory) is an input: what it reads
     // there is recorded; what it writes there is an output
     purebin::syscalls!(p, { /* no sockets, no host clock, no real randomness */ });

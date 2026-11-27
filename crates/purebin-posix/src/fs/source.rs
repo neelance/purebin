@@ -15,9 +15,8 @@
 //! until the program starts another run. Read tracking
 //! ([`Files::inputs`]) records what the run saw and compares it with the
 //! source as it is now, so an edit still starts a rule's next run.
-//!
-//! Shortcut: a spawned process has views of its own, so it may see a
-//! later snapshot than its parent if the source changed in between.
+//! Processes a program starts see the same snapshot if they share its
+//! files ([`Namespace`](super::Namespace)).
 
 use alloc::boxed::Box;
 use alloc::rc::Rc;

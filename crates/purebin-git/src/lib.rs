@@ -178,13 +178,12 @@ impl Git {
         let out = Ram::new();
         root.file("/root/.gitconfig", b"[init]\n\ttemplateDir =\n[advice]\n\tdetachedHead = false\n");
         let store = nix.store();
-        let files_for = move |fds: &'static Fds| {
-            let files = Files::new(fds, root);
+        // One namespace for git and the processes it starts.
+        let ns = purebin_posix::fs::Namespace::new(root, move |files| {
             files.mount("/out", out);
             files.mount("/dev", purebin_posix::fs::Dev::new());
             files.mount("/nix/store", store);
-            files
-        };
+        });
         let outbound: &'static RefCell<Vec<&'static HostOutbound>> = Box::leak(Box::default());
         let procs = purebin_posix::spawn::Processes::new();
         use purebin_posix as sys;
@@ -250,7 +249,7 @@ impl Git {
 
         // git-remote-https: HTTPS to the allowed hosts (only).
         let remote = procs.template(k, "git-remote-https", b"", move |p, fds| {
-            let files = files_for(fds);
+            let files = ns.files(fds);
             common(p, fds, files);
             let sockets = Sockets::new(net, fds);
             for dest in outbound.borrow().iter() {
@@ -287,7 +286,7 @@ impl Git {
         let fds_cell: &'static Cell<Option<&'static Fds>> = Box::leak(Box::new(Cell::new(None)));
         let p = procs.program_later(k, &["git"], move |p, fds| {
             fds_cell.set(Some(fds));
-            common(p, fds, files_for(fds));
+            common(p, fds, ns.files(fds));
             let pipes = sys::pipe::Pipes::new(fds);
             let poll = sys::poll::Poll::new(fds);
             purebin::syscalls!(p, {
