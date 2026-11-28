@@ -201,16 +201,20 @@ fn load(elf: &'static [u8], bias: usize, what: &str) -> Loaded {
 /// Starts every program: gives each its address space, loads it, and makes
 /// a main thread for each but the first, which then runs.
 pub(crate) fn start_all() -> ! {
+    crate::kernel::check_goals();
     let mut first = None;
     for p in crate::kernel::programs() {
-        let (index, pid, held) = {
+        let (index, pid, goal) = {
             let mut s = p.state();
             s.space = mmu::new_space();
-            (s.index, s.pid, s.held)
+            (s.index, s.pid, s.goal)
         };
-        if held {
-            continue; // started later (Program::start_after, start_later)
+        // A goal waiting for nothing starts now; the scheduler starts the
+        // others when they're needed and their inputs are current.
+        if !goal || !p.signals_ready() {
+            continue;
         }
+        p.state().held = false;
         for sub in crate::kernel::hooks(p) {
             sub.run_starting(p);
         }

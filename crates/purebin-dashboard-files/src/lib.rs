@@ -44,6 +44,7 @@ pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static FileTree {
     const _: () = assert!(PORT == 7001); // the argument below
     let p = k.program(purebin::include_aligned!("../bin/files"), &["files", "7001"]);
     p.named("files");
+    k.serve(p); // runs for as long as the kernel does
     let root = Ram::new();
     root.dir("/srv");
     let fds = Fds::new(p);

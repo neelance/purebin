@@ -579,7 +579,7 @@ fn pick(cur: usize) -> usize {
 
 /// Nothing can happen any more: with no thread left, every program has
 /// exited (or waits for a start that can't come); the kernel exits with
-/// the last program's status. Otherwise threads are blocked for good.
+/// the status of the program named last with `Kernel::once`. Otherwise threads are blocked for good.
 fn finish() -> ! {
     let t = threads();
     if t.slots.iter().all(|s| s.state == State::Free) {

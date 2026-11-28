@@ -57,4 +57,5 @@ fn setup(k: &mut Kernel) {
         MMAP              => sys::mem::mmap,
         MUNMAP            => sys::mem::munmap,
     });
+    k.once(p);
 }

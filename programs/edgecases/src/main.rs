@@ -74,4 +74,5 @@ fn setup(k: &mut Kernel) {
         SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
     });
     poll.register_epoll(p); // epoll_create1, epoll_ctl, epoll_pwait
+    k.once(p);
 }

@@ -284,6 +284,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "goals"
+version = "0.1.0"
+dependencies = [
+ "purebin",
+ "purebin-posix",
+]
+
+[[package]]
 name = "gostuff"
 version = "0.1.0"
 dependencies = [

@@ -51,4 +51,5 @@ fn setup(k: &mut Kernel) {
         GETPPID         => sys::process::getppid,
         SOCKET          => sys::no_sockets,
     });
+    k.once(p);
 }

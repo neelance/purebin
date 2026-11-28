@@ -29,4 +29,5 @@ fn setup(k: &mut Kernel) {
         EXIT            => sys::thread::exit_thread,
         NANOSLEEP       => sys::thread::nanosleep,
     });
+    k.once(p);
 }

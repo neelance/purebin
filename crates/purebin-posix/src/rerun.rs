@@ -104,7 +104,6 @@ impl Action {
     /// through its output). The action starts the program, not the
     /// kernel. Lives for the rest of the run.
     pub fn new(program: &'static Program, files: &Files, memo: Option<&'static dyn Memo>) -> &'static Action {
-        program.start_later().on_demand();
         let action: &'static Action = Box::leak(Box::new(Action { program, reads: files.inputs(), memo, phase: Cell::new(Phase::Decide), ran: Cell::new(0), hits: Cell::new(0), last: RefCell::new(Run::new(State::Waiting, None)), next_cause: RefCell::default(), aborts: Cell::new((0, 0)) }));
         purebin::kernel::register_subsystem(action); // its program's hooks, its summary line
         action

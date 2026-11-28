@@ -30,7 +30,8 @@
 //! each one and decides what its value means.
 //!
 //! A program crate configures a [`Kernel`] in its setup function: the
-//! [`Program`] to run and that program's syscall handlers.
+//! [`Program`] to run, that program's syscall handlers, and what to
+//! compute ([`Kernel::once`]).
 //!
 //! ```ignore
 //! purebin::entry!(setup);
@@ -41,6 +42,7 @@
 //!         WRITE      => sys::console::write,
 //!         EXIT_GROUP => sys::process::exit,
 //!     });
+//!     k.once(p); // what to compute: p's run, once
 //! }
 //! ```
 //!

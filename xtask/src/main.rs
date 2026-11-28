@@ -1140,7 +1140,8 @@ fn new(name: &str, binary: &Path) -> ExitCode {
              // and suggests one. Register handlers here, one per line:\n    \
              purebin::syscalls!(p, {{\n        \
              // WRITE => sys::console::write,\n    \
-             }});\n}}\n"
+             }});\n    \
+             k.once(p); // what to compute: the program's run, once\n}}\n"
         )),
         ("NOTES.md", format!(
             "# {name}\n\nKernel for `bin/{bin_name}`.\n\n\

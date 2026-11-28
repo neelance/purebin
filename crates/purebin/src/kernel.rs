@@ -22,8 +22,11 @@ pub struct Kernel {
     free: Table<&'static Program>,
     /// Called when the kernel is settled ([`Kernel::when_settled`]).
     drivers: Table<&'static dyn Fn() -> bool>,
-    /// Nodes kept current besides what goal programs need ([`goal`]).
+    /// What the harness wants computed ([`Kernel::once`], [`goal`]).
     goals: Table<&'static dyn Node>,
+    /// The program whose status is the kernel's exit code: the last one
+    /// named with [`Kernel::once`].
+    result: Option<&'static Program>,
 }
 
 /// A list that grows while `setup` adds to it and is frozen after (see
@@ -99,7 +102,7 @@ pub(crate) fn freeze() {
 
 impl Kernel {
     const fn new() -> Self {
-        Kernel { templates: Table::new(), programs: Table::new(), subsystems: Table::new(), setup_programs: 0, free: Table::new(), drivers: Table::new(), goals: Table::new() }
+        Kernel { templates: Table::new(), programs: Table::new(), subsystems: Table::new(), setup_programs: 0, free: Table::new(), drivers: Table::new(), goals: Table::new(), result: None }
     }
 
     /// Calls `driver` whenever the kernel is settled: no thread can run,
@@ -114,15 +117,33 @@ impl Kernel {
         self.drivers.push(d, "drivers");
     }
 
+    /// The harness wants `p`'s run, once: it starts when what it waits for
+    /// is current (at boot if nothing), and the kernel's exit code is its
+    /// status, for the last program named this way (an aborted run: 104).
+    /// Programs joined by a pipe are named together (`lua | wc`: both).
+    pub fn once(&mut self, p: &'static Program) {
+        self.serve(p);
+        self.result = Some(p);
+    }
+
+    /// The harness wants `p` running for what it does (a server, a
+    /// program a test talks to): a goal like [`once`](Self::once), whose
+    /// status isn't the kernel's exit code.
+    pub fn serve(&mut self, p: &'static Program) {
+        p.state().goal = true;
+        self.goals.push(p as &'static dyn Node, "goals");
+    }
+
     /// Adds a program: an AArch64 Linux ELF (static or dynamically linked)
     /// and its argv (argv[0] is the program name). Returns its handle: its
     /// syscall handlers, environment and stack size are set on it
     /// (`p.syscall(...)`). Each program has its own address space and
     /// syscall table; they run side by side (threads on the one CPU), and
     /// talk only through what their handlers share (e.g. a pipe in their
-    /// descriptor tables, a file system). The kernel exits when all of them
-    /// have, with the exit code of the last one added (like a shell
-    /// pipeline).
+    /// descriptor tables, a file system). A program runs only when
+    /// something needs it: the harness names it as a goal
+    /// ([`once`](Self::once), [`serve`](Self::serve)), or code starts it
+    /// (a rule, a fetcher: [`Program::start`]).
     ///
     /// The short form of a [`Template`] (binary, name, environment) plus
     /// its first process (the returned [`Program`], with its own syscall
@@ -153,6 +174,7 @@ impl Kernel {
         s.argv = argv;
         s.index = index;
         s.pid = pid;
+        s.held = true; // until a goal needs it or code starts it
         drop(s);
         self.programs.push(p, "programs");
         p
@@ -392,10 +414,11 @@ pub(crate) struct ProgramState {
     /// Why its run was aborted ([`Program::abort`]): it ended without an
     /// exit status.
     pub(crate) aborted: Option<&'static str>,
-    /// Not started yet: waits for a [`Node`] ([`Program::start_after`]).
+    /// Not started yet: waits for a goal to need it, or code to start it,
+    /// and for what it waits for ([`Program::start_after`]).
     pub(crate) held: bool,
-    /// It produces a value ([`on_demand`](Program::on_demand)): not a goal.
-    pub(crate) on_demand: bool,
+    /// Named as a goal ([`Kernel::once`], [`Kernel::serve`]).
+    pub(crate) goal: bool,
     /// What it waits for before each start ([`Program::start_after`]).
     pub(crate) after: [Option<&'static dyn Node>; MAX_AFTER],
     /// Code mapped from files, for reports (see [`process::Addr`](crate::process::Addr)).
@@ -429,7 +452,7 @@ impl ProgramState {
             addr_of_mut!((*s).exited).write(None);
             addr_of_mut!((*s).aborted).write(None);
             addr_of_mut!((*s).held).write(false);
-            addr_of_mut!((*s).on_demand).write(false);
+            addr_of_mut!((*s).goal).write(false);
             addr_of_mut!((*s).after).write([None; MAX_AFTER]);
             crate::process::Modules::init(addr_of_mut!((*s).modules));
             addr_of_mut!((*s).cwd).write(&[]);
@@ -679,14 +702,11 @@ impl Program {
         self
     }
 
-    /// Doesn't start the program at boot: the kernel starts it once
-    /// `signal` (and any other it waits for) is
-    /// [`current`](Node::current) (e.g. [`sys::fs::Output`](crate::sys::fs::Output)
+    /// Starts the program only once `signal` (and any other it waits for)
+    /// is [`current`](Node::current) (e.g. [`sys::fs::Output`](crate::sys::fs::Output)
     /// when it first publishes: a server that needs `node_modules` waits
     /// for `npm ci`). Every later start (a rule restarting it) waits too
-    /// while one isn't. Waiting programs don't keep the kernel running: it
-    /// exits when every started program has exited (unless a subsystem
-    /// keeps it alive). What a goal program waits for is needed: the
+    /// while one isn't. What a goal program waits for is needed: the
     /// scheduler makes it current ([`Node`]).
     pub fn start_after(&self, signal: &'static dyn Node) -> &Self {
         let mut s = self.state();
@@ -697,26 +717,10 @@ impl Program {
         self
     }
 
-    /// Doesn't start the program at boot: code starts it
-    /// ([`start`](Self::start), [`restart`](Self::restart)), e.g. a
-    /// fetcher run when there is something to fetch.
-    pub fn start_later(&self) -> &Self {
-        self.state().held = true;
-        self
-    }
-
     /// True if every node it waits for ([`start_after`](Self::start_after)) is current.
-    fn signals_ready(&self) -> bool {
+    pub(crate) fn signals_ready(&self) -> bool {
         let after = self.state().after;
         after.into_iter().flatten().all(|s| s.current())
-    }
-
-    /// It produces a value (a cached action's program): not a goal. Its
-    /// producer starts it when the value is needed; the scheduler doesn't.
-    /// Every other program is a goal: what it waits for is needed.
-    pub fn on_demand(&self) -> &Self {
-        self.state().on_demand = true;
-        self
     }
 
     /// Passes each node it waits for ([`start_after`](Self::start_after),
@@ -729,14 +733,14 @@ impl Program {
         }
     }
 
-    /// True while the program waits to be started ([`start_after`](Self::start_after),
-    /// [`start_later`](Self::start_later)).
+    /// True while the program waits to be started: not needed yet, or
+    /// waiting for what it waits for ([`start_after`](Self::start_after)).
     pub fn is_waiting(&self) -> bool {
         self.state().held
     }
 
-    /// Starts a waiting program ([`start_later`](Self::start_later)); does
-    /// nothing if it has started already. Callable from a handler or a
+    /// Starts a waiting program (one no goal needs: a rule's, a
+    /// fetcher's); does nothing if it has started already. Callable from a handler or a
     /// subsystem's [`idle`](Subsystem::idle).
     pub fn start(&self) {
         let held = self.state().held;
@@ -881,7 +885,8 @@ impl core::fmt::Display for LastProgram {
 /// exited): its threads are gone, and subsystems let go of what it held (its
 /// descriptors close, so a pipe it wrote to reaches end of file). Whether
 /// the kernel then exits is decided by the scheduler, when no thread can
-/// run (`thread::pick`): with the last program's status.
+/// run (`thread::pick`): with the status of the program named last with
+/// [`Kernel::once`].
 #[doc(hidden)]
 pub fn end_current_program(status: u32) {
     let p = current_program();
@@ -925,22 +930,33 @@ pub(crate) fn hooks(p: &Program) -> impl Iterator<Item = &'static dyn Subsystem>
     own.iter().copied().chain(subsystems())
 }
 
-/// The kernel's exit status once nothing can run any more: the last
-/// program's, if it ran (`None`: it never started).
-pub(crate) fn final_status() -> Option<u32> {
+/// Panics at boot if the harness made programs but named nothing to
+/// compute: no goal ([`Kernel::once`], [`Kernel::serve`], [`goal`]) and no
+/// driver, so nothing would ever run.
+pub(crate) fn check_goals() {
     let k = get();
-    match k.setup_programs {
-        // Only processes kernel code made (Template::spawn): theirs go to it.
-        0 => Some(0),
-        n => k.programs.get(n - 1).and_then(|p| p.ended()).map(|e| match e {
+    assert!(
+        k.setup_programs == 0 || k.goals.len > 0 || k.drivers.len > 0,
+        "no goal: say what to compute, e.g. k.once(p) for a program's run"
+    );
+}
+
+/// The kernel's exit status once nothing can run any more: the status of
+/// the program named last with [`Kernel::once`] (`None`: it never ran);
+/// 0 without one.
+pub(crate) fn final_status() -> Option<u32> {
+    match get().result {
+        None => Some(0),
+        Some(p) => p.ended().map(|e| match e {
             Ended::Exited(status) => status,
             Ended::Aborted(_) => EXIT_ABORTED,
         }),
     }
 }
 
-/// The kernel's exit code when its last program's run was aborted
-/// ([`Program::abort`]) and nothing started it again.
+/// The kernel's exit code when the run of the program named last with
+/// [`Kernel::once`] was aborted ([`Program::abort`]) and nothing started
+/// it again.
 pub const EXIT_ABORTED: u32 = 104;
 
 /// The names of the programs still waiting to start, for reports.
@@ -1111,8 +1127,9 @@ pub(crate) fn poll_devices_if_due() {
 ///
 /// The model is a lazy language's. *Leaves* change only from outside (a
 /// harness's edits, the host, a fetch); *results* are functions of their
-/// inputs (an action, a map). **Evaluation pulls**: a goal ([`goal`], or
-/// a program that produces no value) needs what it mounts or waits for,
+/// inputs (an action, a map). **Evaluation pulls**: a goal (a program
+/// the harness names, [`Kernel::once`] and [`Kernel::serve`]; a node,
+/// [`goal`]) needs what it mounts or waits for,
 /// and what no goal reaches is never evaluated (an unused map doesn't
 /// run, an unmounted store path isn't fetched: `programs/lazy`).
 /// **Changes only invalidate**: each file system has a version, and a
@@ -1147,9 +1164,25 @@ pub trait Node {
     }
 }
 
+/// A program as a value of the graph: current once it has started (a
+/// goal's run is wanted once; a rule starts it again), its inputs what it
+/// waits for, advanced by starting it.
+impl Node for Program {
+    fn current(&self) -> bool {
+        !self.state().held
+    }
+    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
+        Program::inputs(self, each);
+    }
+    fn advance(&self) -> bool {
+        self.start();
+        true
+    }
+}
+
 /// Makes `node` a goal: it's kept current (a rerun rule; a value harness
-/// code reads outside a mount, e.g. a test's driver). Programs that don't
-/// produce a value are goals already ([`Program::on_demand`]).
+/// code reads outside a mount, e.g. a test's driver). Programs are made
+/// goals with [`Kernel::once`] and [`Kernel::serve`].
 pub fn goal(node: &'static dyn Node) {
     get().goals.grow(node);
 }
@@ -1165,22 +1198,12 @@ struct Needed {
 }
 
 impl Needed {
-    /// Every node the goals reach: from the goal nodes, in the order they
-    /// were made goals, then from the goal programs (what they wait for),
-    /// in the order they were added.
+    /// Every node the goals reach, from the goals in the order they were
+    /// named.
     fn walk() -> Needed {
         let mut n = Needed { nodes: [None; MAX_NODES], len: 0 };
         for g in get().goals.as_slice() {
             n.visit(*g);
-        }
-        for p in programs() {
-            let after = match p.try_state() {
-                Some(s) if !s.on_demand => s.after,
-                _ => continue,
-            };
-            for a in after.into_iter().flatten() {
-                n.visit(a);
-            }
         }
         n
     }
@@ -1218,14 +1241,14 @@ fn inputs_current(node: &dyn Node) -> bool {
 }
 
 /// One step of the scheduler: the first needed node (inputs first) that
-/// isn't current while its inputs are and makes progress, else the
-/// waiting goal programs whose inputs are all current start. One step at
-/// a time: what it did (a run stored, a tree published) is there for the
+/// isn't current while its inputs are and makes progress (a goal program
+/// starts, an action runs or is answered from its cache). One step at a
+/// time: what it did (a run stored, a tree published) is there for the
 /// next decision (two actions with the same key: the second is the
 /// first's cache hit). True if something was done.
 fn schedule() -> bool {
     let needed = Needed::walk();
-    needed.iter().any(|node| !node.current() && inputs_current(node) && node.advance()) || start_ready()
+    needed.iter().any(|node| !node.current() && inputs_current(node) && node.advance())
 }
 
 /// How often idle subsystems are asked again while the CPU has nothing to do.
@@ -1237,21 +1260,6 @@ pub const IDLE_POLL_NS: u64 = 100_000_000;
 /// the drivers ([`Kernel::when_settled`]). True if something was done.
 pub(crate) fn idle() -> bool {
     schedule() || subsystems().any(|s| s.idle()) || get().drivers.as_slice().iter().copied().any(|d| d())
-}
-
-/// Starts the goal programs waiting for inputs that are all current now
-/// (not a producer's program: its producer starts it). True if one
-/// started.
-fn start_ready() -> bool {
-    let mut started = false;
-    for p in programs() {
-        let waits = p.try_state().is_some_and(|s| s.held && !s.on_demand && s.after.iter().any(Option::is_some));
-        if waits && p.signals_ready() {
-            p.start();
-            started = true;
-        }
-    }
-    started
 }
 
 /// True if a subsystem keeps the kernel running (see

@@ -265,7 +265,6 @@ impl Downloads {
             GETEGID         => sys::process::getuid_root,
             EXIT_GROUP      => sys::process::exit,
         });
-        p.start_later();
         let d: &'static Downloads = Box::leak(Box::new(Downloads {
             cache,
             net,

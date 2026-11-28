@@ -65,6 +65,7 @@ pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static Dashboard {
     const _: () = assert!(PORT == 7000); // the argument below
     let p = k.program(purebin::include_aligned!("../bin/dashboard"), &["dashboard", "7000"]);
     p.named("dashboard");
+    k.serve(p); // runs for as long as the kernel does
     let dash: &'static Dashboard = Box::leak(Box::new(Dashboard {
         program: p,
         net,

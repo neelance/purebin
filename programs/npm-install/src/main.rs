@@ -94,4 +94,5 @@ fn setup(k: &mut Kernel) {
         UMASK             => sys::process::umask,
         GETRUSAGE         => sys::process::getrusage,
     });
+    k.once(p);
 }

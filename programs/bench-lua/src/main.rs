@@ -37,4 +37,5 @@ fn setup(k: &mut Kernel) {
         WRITEV            => fds.writev(),
         EXIT_GROUP        => sys::process::exit,
     });
+    k.once(p);
 }

@@ -164,7 +164,6 @@ fn fetch_program(k: &mut Kernel, net: &'static purebin_net::Net, argv: &'static 
         READ            => fds.read(),
         EXIT_GROUP      => sys::process::exit,
     });
-    p.start_later();
     p
 }
 

@@ -128,8 +128,6 @@ Reference paths are relative to the upstream repositories:
 
 ## Several programs
 
-- **`k.exit_with(p)`**, if the last program's exit code isn't the right
-  kernel exit code for some composition.
 - **A fault in one program** ends the whole kernel today; it could end
   just that program (exit code 128 + signal), like `exit_group`.
 
@@ -234,12 +232,10 @@ Reported and not fixed (small, or needing the structure above):
 
 ## Scheduling
 
-- **Goal kinds.** `Once` (a plain program), `Watch` (what
-  `rerun::when_changed` does: run again whenever what it read is out of
-  date and current again) and `Serve` (the same for a program that
-  doesn't end: restarted on a new version of what it read) would name
-  what a harness wants, e.g. for the devserver:
-  `server_files.mount("/app/node_modules", deps); k.goal(server).serve();`.
+- **`k.watch(p)`**: `k.once` and `k.serve` name a program's run;
+  watching (run again when what it read changed) is still said with
+  `rerun::when_changed(p, files)`. A `k.watch(p)` taking the inputs from
+  the program's `Files` would put all goal kinds on the kernel.
 - **Host directories once for all readers.** A host directory has no
   version (no change notification over 9P), so each reader re-reads
   what it read; checking each path once per pass for all readers would

@@ -182,7 +182,7 @@ every `.purebin_*` section once per kernel (`Records`).
   second UART, then waits after the exit marker; xtask copies them out of
   guest RAM over a QMP socket (`pmemsave`) and quits QEMU.
 - `purebin::exit(code)` → QEMU exit code. Kernel panic 101, unimplemented
-  syscall 102, deadlock 103, the last program's run aborted 104
+  syscall 102, deadlock 103, the `k.once` program's run aborted 104
   (`Program::abort`: the kernel couldn't give it an input; rules retry
   it instead), program crash 128 + signal.
 
@@ -223,13 +223,14 @@ every `.purebin_*` section once per kernel (`Records`).
 - When no thread can run, the scheduler takes one step: it advances the
   first needed node of the graph that isn't current while its inputs are
   (`kernel::Node`: actions (rerun rules, cached actions), maps, checkouts, store
-  paths; the model: `Node`'s docs), or starts the waiting goal programs whose
-  inputs are all current; else subsystems' `idle()` hooks run (the
+  paths, and programs: the harness names its goals, `k.once(p)` for a
+  program's run, `k.serve(p)` for a server; the model: `Node`'s docs);
+  else subsystems' `idle()` hooks run (the
   fetchers, git), else, the kernel being settled, the
   harness's drivers (`k.when_settled`: test scripts; registration order
   doesn't matter), and the CPU spins until the next deadline or poll.
   The scheduler (`thread::pick`) is the one place that decides to go on,
-  exit (no thread left: the last program's status) or report a deadlock.
+  exit (no thread left: the status of the program named last with `k.once`) or report a deadlock.
   It goes on while a thread waits for the host (`ctx.block_for_host`:
   e.g. a connection bridged to the host; epoll asks its descriptors,
   `OpenFile::readied_by_host`) or a subsystem expects work from outside

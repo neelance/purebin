@@ -343,7 +343,6 @@ impl Git {
             path if path.starts_with(git_core) => e.run(git_t), // git's commands (links to git)
             _ => e.refuse(Errno::ENOENT),
         });
-        p.start_later();
         let git: &'static Git = Box::leak(Box::new(Git {
             cache,
             net,

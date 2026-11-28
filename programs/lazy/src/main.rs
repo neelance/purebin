@@ -71,6 +71,7 @@ fn setup(k: &mut Kernel) {
     downloads.allow(purebin_net::outbound!("cache.nixos.org", 443));
     let hello = downloads.nix().closure(HELLO);
 
+    k.once(p);
     let report: &'static Report = alloc::boxed::Box::leak(alloc::boxed::Box::new(Report { goal: p, step, hello }));
     k.when_settled(move || report.settled()); // once nothing else has anything to do
 }

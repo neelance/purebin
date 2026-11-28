@@ -55,4 +55,5 @@ fn setup(k: &mut Kernel) {
         "/usr/bin/child" => e.run(child),
         _ => e.refuse(Errno::ENOENT),
     });
+    k.once(parent);
 }

@@ -73,4 +73,5 @@ fn setup(k: &mut Kernel) {
         IOCTL             => sys::console::ioctl_not_a_tty,
         EXIT_GROUP        => exit_and_restart,
     });
+    k.once(p);
 }

@@ -105,6 +105,7 @@ fn setup(k: &mut Kernel) {
     purebin::syscalls!(p, {
         EXIT_GROUP => move |ctx, args| exit_and_check(edits, ctx, args),
     });
+    k.once(p);
 }
 
 /// The pair, for the exit handler (a closure holds at most 16 bytes, but a

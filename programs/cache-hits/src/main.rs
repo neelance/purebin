@@ -67,6 +67,7 @@ fn setup(k: &mut Kernel) {
     c_files.mount("/b", b_out);
     // b's output is demanded by c, which mounts it; a's by the driver.
     a.demand();
+    k.once(c);
     let script: &'static Script = alloc::boxed::Box::leak(alloc::boxed::Box::new(Script { src, a, b, c, edited: Cell::new(false) }));
     k.when_settled(move || script.settled()); // once nothing else has anything to do
 }
