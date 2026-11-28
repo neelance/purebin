@@ -215,8 +215,6 @@ file; files return `EAGAIN`) and one byte channel for pipes and sockets
   write and the stack writer; user slices borrowed from `Ctx` instead of
   `'static`. `LazyRegions` grown into a small mapping list would make a
   real `munmap` ~10 lines (see the region table above). Size: M.
-- **Program lifecycle**: an `enum Run { Waiting, Running, Exited }`
-  instead of `held`/`exited`/`aborted`. Size: S.
 
 Reported and not fixed (small, or needing the structure above):
 - `MAP_FIXED_NOREPLACE` sees the whole reserved `brk` range as in use

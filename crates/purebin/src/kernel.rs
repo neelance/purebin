@@ -174,7 +174,7 @@ impl Kernel {
         s.argv = argv;
         s.index = index;
         s.pid = pid;
-        s.held = true; // until a goal needs it or code starts it
+        s.life = Life::Waiting; // until a goal needs it or code starts it
         drop(s);
         self.programs.push(p, "programs");
         p
@@ -257,6 +257,16 @@ impl<T> Guarded<T> {
         }
         Some(StateRef { in_use: &self.in_use, value: self.value.get(), _borrow: core::marker::PhantomData })
     }
+}
+
+/// Where a program's run is: `Waiting → Running → Ended`, and from
+/// `Ended` to `Running` again when it's restarted.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Life {
+    /// Never started: waits for a goal to need it, or code to start it.
+    Waiting,
+    Running,
+    Ended(Ended),
 }
 
 /// How a program's run ended ([`Program::ended`]). Code waiting for a run
@@ -418,14 +428,8 @@ pub(crate) struct ProgramState {
     pub(crate) pid: u64,
     /// Its address space ([`mmu::new_space`](crate::mmu::new_space)).
     pub(crate) space: usize,
-    /// Its exit status, once it has exited.
-    pub(crate) exited: Option<u32>,
-    /// Why its run was aborted ([`Program::abort`]): it ended without an
-    /// exit status.
-    pub(crate) aborted: Option<&'static str>,
-    /// Not started yet: waits for a goal to need it, or code to start it,
-    /// and for what it needs ([`Program::inputs`]).
-    pub(crate) held: bool,
+    /// Where its run is.
+    pub(crate) life: Life,
     /// Code mapped from files, for reports (see [`process::Addr`](crate::process::Addr)).
     pub(crate) modules: crate::process::Modules,
     /// Its working directory (normalized, no leading `/`), as `chdir` left
@@ -454,9 +458,7 @@ impl ProgramState {
             addr_of_mut!((*s).index).write(0);
             addr_of_mut!((*s).pid).write(0);
             addr_of_mut!((*s).space).write(0);
-            addr_of_mut!((*s).exited).write(None);
-            addr_of_mut!((*s).aborted).write(None);
-            addr_of_mut!((*s).held).write(false);
+            addr_of_mut!((*s).life).write(Life::Running); // a process made at run time runs at once
             crate::process::Modules::init(addr_of_mut!((*s).modules));
             addr_of_mut!((*s).cwd).write(&[]);
         }
@@ -593,27 +595,15 @@ impl Program {
     /// ([`Subsystem::run_starting`]: e.g. its root file system is put back
     /// as set up, so what a run wrote there isn't the next one's input).
     /// Callable from a handler, also one of this program's own (the calling
-    /// thread then doesn't continue).
+    /// thread then doesn't continue). It doesn't wait for the program's
+    /// inputs: the scheduler starts programs only once they're current
+    /// (a node's `advance`), and so should other callers.
     pub fn restart(&self) {
         let (index, pid) = {
             let s = self.state();
             (s.index, s.pid)
         };
         let me: &'static Program = get().programs.get(index).expect("not one of this kernel's programs");
-        // What it waits for isn't ready: it starts when it is (`idle`).
-        if !me.inputs_current() {
-            if self.is_running() {
-                end_program(me); // the run going on ends now
-            }
-            {
-                let mut s = self.state();
-                s.held = true;
-                s.exited = None;
-                s.aborted = None;
-            }
-            crate::klog!("[{}] waiting to start again", self.name());
-            return;
-        }
         // Ends the run that is going on; one that exited already ended.
         if self.is_running() {
             end_program(me);
@@ -635,9 +625,7 @@ impl Program {
                 crate::mmu::free_space(s.space);
             }
             s.space = crate::mmu::new_space();
-            s.exited = None;
-            s.aborted = None;
-            s.held = false;
+            s.life = Life::Running;
             s.modules = crate::process::Modules::new();
         }
         let Some(elf) = self.template().binary_for(self) else {
@@ -651,7 +639,7 @@ impl Program {
             sub.program_started(self);
         }
         // Back to the caller's address space, if it was another program.
-        if let Some(c) = caller.filter(|&c| c != index && get().programs.get(c).is_some_and(|p| p.try_state().is_some_and(|s| s.exited.is_none() && s.aborted.is_none() && !s.released))) {
+        if let Some(c) = caller.filter(|&c| c != index && get().programs.get(c).is_some_and(|p| p.try_state().is_some_and(|s| s.life == Life::Running && !s.released))) {
             switch_program(c);
         }
     }
@@ -681,7 +669,7 @@ impl Program {
         let space = {
             let mut s = self.state();
             assert!(s.spawned && !s.released, "release: only a process from Template::spawn, once");
-            assert!(s.exited.is_some() || s.aborted.is_some(), "release: the process hasn't exited");
+            assert!(matches!(s.life, Life::Ended(_)), "release: the process hasn't exited");
             s.released = true;
             let old = s.own.as_slice().to_vec();
             s.own.clear();
@@ -706,13 +694,6 @@ impl Program {
     }
 
 
-    /// True if every node it needs is current.
-    fn inputs_current(&self) -> bool {
-        let mut all = true;
-        self.inputs(&mut |n| all &= n.current());
-        all
-    }
-
     /// Passes each node it needs to `each`: the values it mounts (its
     /// subsystems say, [`Subsystem::inputs`]). A producer's inputs are its
     /// program's.
@@ -722,10 +703,10 @@ impl Program {
         }
     }
 
-    /// True while the program waits to be started: not needed yet, or
-    /// waiting for what it waits for ([`inputs`](Self::inputs)).
+    /// True while the program has never started: nothing needed it yet,
+    /// or what it needs isn't there ([`inputs`](Self::inputs)).
     pub fn is_waiting(&self) -> bool {
-        self.state().held
+        self.state().life == Life::Waiting
     }
 
     /// Starts a waiting program; does nothing if it has started already.
@@ -733,8 +714,7 @@ impl Program {
     /// [`advance`](Node::advance) starts its own program (a rule's, a
     /// fetcher's), as may a handler.
     pub fn start(&self) {
-        let held = self.state().held;
-        if held {
+        if self.is_waiting() {
             crate::klog!("[{}] starting", self.name());
             self.restart();
         }
@@ -744,11 +724,9 @@ impl Program {
     /// since): it exited, or the kernel aborted it. `None` while it runs
     /// or waits to start.
     pub fn ended(&self) -> Option<Ended> {
-        let s = self.state();
-        match (s.exited, s.aborted) {
-            (Some(status), _) => Some(Ended::Exited(status)),
-            (None, Some(why)) => Some(Ended::Aborted(why)),
-            (None, None) => None,
+        match self.state().life {
+            Life::Ended(e) => Some(e),
+            Life::Waiting | Life::Running => None,
         }
     }
 
@@ -760,8 +738,7 @@ impl Program {
 
     /// True while a run goes on: started, and not exited or aborted.
     pub fn is_running(&self) -> bool {
-        let s = self.state();
-        !s.held && s.exited.is_none() && s.aborted.is_none()
+        self.state().life == Life::Running
     }
 
     /// Ends the run going on without an exit status, because the kernel
@@ -777,7 +754,7 @@ impl Program {
             return;
         }
         crate::klog!("[{}] run aborted: {why}", self.name());
-        self.state().aborted = Some(why);
+        self.state().life = Life::Ended(Ended::Aborted(why));
         end_program(self);
     }
 
@@ -880,7 +857,7 @@ impl core::fmt::Display for LastProgram {
 pub fn end_current_program(status: u32) {
     let p = current_program();
     crate::klog!("{}program exited with code {status}", Label);
-    p.state().exited = Some(status);
+    p.state().life = Life::Ended(Ended::Exited(status));
     end_program(p);
 }
 
@@ -1158,7 +1135,7 @@ pub trait Node {
 /// waits for, advanced by starting it.
 impl Node for Program {
     fn current(&self) -> bool {
-        !self.state().held
+        !self.is_waiting()
     }
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         Program::inputs(self, each);
