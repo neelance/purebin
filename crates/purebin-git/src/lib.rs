@@ -63,7 +63,7 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
 use purebin::hash::sha256;
-use purebin::kernel::{Ended, Kernel, Program, Node, Subsystem};
+use purebin::kernel::{Ended, Kernel, Program, Node};
 use purebin_host::cache::{Cache, hex};
 use purebin::{leak, leak_str};
 use purebin_posix::fd::{Fds, O_WRONLY, Open, S_IFDIR, S_IFLNK};
@@ -157,7 +157,7 @@ impl Node for Checkout {
     fn current(&self) -> bool {
         self.done()
     }
-    /// Needed: git works on it from now on (`Git`'s idle does the work).
+    /// Needed: git works on it from now on (`Git`, a goal node, does the work).
     fn advance(&self) -> bool {
         !self.demanded.replace(true)
     }
@@ -355,7 +355,7 @@ impl Git {
             checkouts: RefCell::default(),
             running: RefCell::new(None),
         }));
-        purebin::kernel::register_subsystem(git);
+        purebin::kernel::goal(git); // the scheduler runs git
         git
     }
 
@@ -536,16 +536,29 @@ impl Git {
     }
 }
 
-impl Subsystem for Git {
-    fn idle(&self) -> bool {
+/// git's work is a goal of the kernel's graph, current while no checkout
+/// waits for it: the scheduler runs git (one command at a time).
+impl Node for Git {
+    fn current(&self) -> bool {
+        self.running.borrow().is_none() && self.next().is_none()
+    }
+
+    /// A run ended: take its result. Else the first checkout that isn't
+    /// done takes its next step.
+    fn advance(&self) -> bool {
         if self.running.borrow().is_some() {
             let Some(ended) = self.git.ended() else { return false };
             let run = self.running.borrow_mut().take().unwrap();
             self.finished(run, ended);
             return true;
         }
-        // One at a time: the first checkout that isn't done.
-        let next = self.checkouts.borrow().iter().copied().find(|c| c.demanded.get() && !matches!(c.phase.get(), Phase::Done | Phase::Failed));
-        next.is_some_and(|c| self.step(c))
+        self.next().is_some_and(|c| self.step(c))
+    }
+}
+
+impl Git {
+    /// One at a time: the first needed checkout that isn't done.
+    fn next(&self) -> Option<&'static Checkout> {
+        self.checkouts.borrow().iter().copied().find(|c| c.demanded.get() && !matches!(c.phase.get(), Phase::Done | Phase::Failed))
     }
 }

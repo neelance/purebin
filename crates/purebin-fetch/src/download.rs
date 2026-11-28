@@ -51,7 +51,7 @@ use core::cell::{Cell, RefCell};
 
 use purebin::hash::{sha256, sha512};
 use purebin::{leak, leak_str};
-use purebin::kernel::{Ended, Kernel, Program, Node, Subsystem};
+use purebin::kernel::{Ended, Kernel, Program, Node};
 use purebin_host::cache::{Cache, hex};
 use purebin_posix::fs::{FileSystem, Ram};
 use purebin_net::{HostOutbound, Net, Sockets};
@@ -276,7 +276,7 @@ impl Downloads {
             nix: Cell::new(None),
             curl: Cell::new(None),
         }));
-        purebin::kernel::register_subsystem(d);
+        purebin::kernel::goal(d); // the scheduler starts its fetcher
         let nix = d.nix();
         let [curl_rec, cacert_rec] = curl_paths;
         let (curl, cacert) = (nix.closure_from_cache(curl_rec.path()), nix.closure_from_cache(cacert_rec.path()));
@@ -443,14 +443,23 @@ impl Downloads {
     }
 }
 
-impl Subsystem for Downloads {
-    fn keeps_alive(&self) -> bool {
-        // Files wait for a run: for the names of the fetcher's hosts (DNS),
-        // or for the round in which every layer has asked.
+/// The downloads are a goal of the kernel's graph, current while nothing
+/// is missing: the scheduler runs the fetcher when files are (one run for
+/// all of them, once every layer has asked).
+impl Node for Downloads {
+    fn current(&self) -> bool {
+        !self.running.get() && self.missing() == 0
+    }
+
+    /// Files wait for a run: for the names of the fetcher's hosts (DNS),
+    /// or for the round in which every layer has asked.
+    fn waits_outside(&self) -> bool {
         !self.running.get() && self.missing() > 0
     }
 
-    fn idle(&self) -> bool {
+    /// A run ended: check and store what it fetched. Files missing (and
+    /// asked for in a pass without new ones): start a run.
+    fn advance(&self) -> bool {
         if self.running.get() {
             let Some(ended) = self.fetcher.ended() else { return false };
             self.finish_run(ended);

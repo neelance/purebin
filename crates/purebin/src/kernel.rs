@@ -746,9 +746,10 @@ impl Program {
         self.state().held
     }
 
-    /// Starts a waiting program (one no goal needs: a rule's, a
-    /// fetcher's); does nothing if it has started already. Callable from a handler or a
-    /// subsystem's [`idle`](Subsystem::idle).
+    /// Starts a waiting program; does nothing if it has started already.
+    /// The scheduler starts what goals need; a node's
+    /// [`advance`](Node::advance) starts its own program (a rule's, a
+    /// fetcher's), as may a handler.
     pub fn start(&self) {
         let held = self.state().held;
         if held {
@@ -1074,8 +1075,8 @@ pub trait Subsystem {
     /// its terminal output ([`wrote_to_console`]).
     fn program_wrote(&self, _program: &'static Program, _bytes: &[u8]) {}
     /// No thread can run (all blocked, or no program running): act now if
-    /// there is something to do (e.g. restart a program whose inputs
-    /// changed). True if it did. Called again every [`IDLE_POLL_NS`] while
+    /// there is something to do that isn't a node's (e.g. unpack a fetched
+    /// store path; programs are started by nodes). True if it did. Called again every [`IDLE_POLL_NS`] while
     /// the CPU stays idle; subsystems are asked in registration order, and
     /// the first that acts ends the round.
     fn idle(&self) -> bool {
@@ -1256,10 +1257,10 @@ fn schedule() -> bool {
 /// How often idle subsystems are asked again while the CPU has nothing to do.
 pub const IDLE_POLL_NS: u64 = 100_000_000;
 
-/// While no thread can run: starts the waiting programs whose signals
-/// are all ready ([`Program::needs`]), else asks the subsystems to
-/// act (see [`Subsystem::idle`]), else, the kernel being settled, calls
-/// the drivers ([`Kernel::when_settled`]). True if something was done.
+/// While no thread can run: one step of the scheduler (which starts every
+/// program), else asks the subsystems to act (see [`Subsystem::idle`]),
+/// else, the kernel being settled, calls the drivers
+/// ([`Kernel::when_settled`]). True if something was done.
 pub(crate) fn idle() -> bool {
     schedule() || subsystems().any(|s| s.idle()) || get().drivers.as_slice().iter().copied().any(|d| d())
 }

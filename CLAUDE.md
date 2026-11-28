@@ -226,8 +226,10 @@ every `.purebin_*` section once per kernel (`Records`).
   paths, and programs; the goals: the kernel's exit code, `k.exit_code(p)`
   or several programs' merged (`purebin::exit_code`), and servers,
   `k.serve(p)`; the model: `Node`'s docs);
-  else subsystems' `idle()` hooks run (the
-  fetchers, git), else, the kernel being settled, the
+  the fetchers (downloads, git) are goal nodes too, starting their
+  programs when something waits for them; else subsystems' `idle()`
+  hooks run (the Nix store unpacking what was fetched), else, the kernel
+  being settled, the
   harness's drivers (`k.when_settled`: test scripts; registration order
   doesn't matter), and the CPU spins until the next deadline or poll.
   The scheduler (`thread::pick`) is the one place that decides to go on,
