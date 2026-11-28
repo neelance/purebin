@@ -3,7 +3,8 @@
 Kernel for git (nixpkgs' gitMinimal 2.56.0, aarch64-linux, glibc):
 `git clone --depth 1 https://github.com/octocat/Hello-World /repo` (the
 repository `programs/git-tree` fetches with gix), then everyday commands
-in the clone, one after another (a script in the harness restarts git
+in the clone, one after another (`exit_code::steps` over git's runs:
+once a command's status is known, the harness reports it and reruns git
 with the next argv): `log`, `status`, `describe`, `checkout -b`,
 `commit` (with a `post-commit` hook), an alias (`!echo ...`, run by the
 shell), `fsck`, `gc`, `maintenance run`, `submodule status` (a shell

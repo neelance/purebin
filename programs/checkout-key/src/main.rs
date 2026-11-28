@@ -11,7 +11,7 @@
 
 extern crate alloc;
 
-use purebin::{Kernel, Next, println};
+use purebin::{Kernel, println};
 use purebin_host::cache::Cache;
 use purebin_posix::rerun::Action;
 use purebin_posix as sys;
@@ -74,8 +74,10 @@ fn setup(k: &mut Kernel) {
     let (b, b_out) = show(k, cache, "b", test);
     let (c, _) = show(k, cache, "c", branch);
     // The output: the three actions' statuses (b's output read below).
-    k.exit_code(purebin::exit_code::first_failure(&[a, b, c]));
-    k.when_exit_code(move |_| {
+    b.after(a); // its record is there before this one decides
+    c.after(b); // its record is there before this one decides
+    let ran = purebin::exit_code::first_failure(&[a, b, c]);
+    k.exit_code(purebin::exit_code::then(ran, move |_| {
         let text = b_out.tree().read("result.txt").unwrap_or(b"(nothing)\n");
         println!("b's output:");
         for line in core::str::from_utf8(text).unwrap_or("?").lines() {
@@ -84,6 +86,5 @@ fn setup(k: &mut Kernel) {
         for (name, x) in [("a", a), ("b", b), ("c", c)] {
             println!("{name}: ran {}x, {} cache hits", x.runs(), x.hits());
         }
-        Next::Exit
-    });
+    }));
 }

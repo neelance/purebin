@@ -415,7 +415,7 @@ wc]))`). Where to read on:
 | a program from the Nix store | `purebin_fetch::nix` | `programs/nix-hello` |
 | a git repository's tree | `purebin_git::Git` | `programs/git-tree` |
 | a file pinned by hash | `purebin_fetch::download` | |
-| advance a test in phases | `k.when_exit_code` (a driver: called whenever the output is known) | `programs/codegen` |
+| advance a test in phases | `purebin::exit_code::steps` over a `sys::fs::Timeline` of input versions (`then` for one report) | `programs/codegen`, `programs/devserver` |
 | watch it live | `purebin_dashboard`, `purebin_dashboard_files` | `programs/devserver-host` |
 
 Work runs on demand: a value (an output, a map's tree, a checkout, a

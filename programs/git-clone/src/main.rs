@@ -19,7 +19,7 @@ use purebin_posix::fd::Fds;
 use purebin_posix::fs::{FileSystem, Files, Output, Publish, Ram};
 use purebin_net::{Net, Sockets};
 use purebin::syscall::Errno;
-use purebin::{Kernel, Next, Program, print, println};
+use purebin::{Kernel, Program, print, println};
 use purebin_posix as sys;
 
 purebin::entry!(setup);
@@ -279,9 +279,10 @@ fn setup(k: &mut Kernel) {
         _ => decide(e),
     });
 
-    let show: &'static Show = alloc::boxed::Box::leak(alloc::boxed::Box::new(Show { git: git_p, root, repo, step: core::cell::Cell::new(0) }));
-    k.exit_code(git_p); // the output: each command's status
-    k.when_exit_code(move |_| show.next());
+    let show: &'static Show = alloc::boxed::Box::leak(alloc::boxed::Box::new(Show { git: git_p, root, repo, stopped: core::cell::Cell::new(false) }));
+    // The output: git's status, observed for the clone and each command
+    // after it: each run starts once the last one's status is known.
+    k.exit_code(purebin::exit_code::steps(git_p, STEPS.len() + 1, move |n, _| show.ran(n)));
 }
 
 fn leak(s: alloc::string::String) -> &'static str {
@@ -294,8 +295,8 @@ struct Show {
     root: &'static Ram,
     /// The repository as the last command left it.
     repo: &'static Output,
-    /// The command running: 0 the clone, then `STEPS[n - 1]`.
-    step: core::cell::Cell<usize>,
+    /// A run was aborted: no more commands.
+    stopped: core::cell::Cell<bool>,
 }
 
 /// Everyday commands after the clone (a survey: each one's exit status).
@@ -318,16 +319,19 @@ const STEPS: &[&[&str]] = &[
 
 impl Show {
     /// A command ended: report, then start the next or end.
-    fn next(&self) -> Next {
+    fn ran(&self, n: usize) {
+        if self.stopped.get() {
+            return; // aborted before: no more commands
+        }
         let status = match self.git.ended() {
             Some(purebin::Ended::Exited(status)) => status,
             Some(purebin::Ended::Aborted(why)) => {
                 println!("git was aborted: {why}");
-                return Next::Exit; // its code: 104
+                self.stopped.set(true); // the code stays 104
+                return;
             }
-            None => unreachable!("the exit code is known"),
+            None => unreachable!("its status is known"),
         };
-        let n = self.step.get();
         if n == 0 {
             println!("git clone exited with {status}");
             let repo = self.repo;
@@ -347,12 +351,10 @@ impl Show {
             println!("-> exit {status}");
         }
         if n == STEPS.len() {
-            return Next::Exit;
+            return;
         }
         println!("$ {}", STEPS[n].join(" "));
-        self.step.set(n + 1);
         self.git.set_argv(STEPS[n]);
         self.git.rerun(); // the scheduler starts it, once its inputs are current
-        Next::Again
     }
 }

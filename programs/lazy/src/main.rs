@@ -9,7 +9,7 @@
 
 extern crate alloc;
 
-use purebin::{Kernel, Next, Node, Program, println};
+use purebin::{Kernel, Node, Program, println};
 use purebin_posix as sys;
 use sys::fs::{Files, Ram, Source};
 
@@ -23,7 +23,6 @@ fn setup(k: &mut Kernel) {
     let hello = lua(k, "/hello.lua", include_bytes!("../files/hello.lua"));
     let fails = lua(k, "/fails.lua", include_bytes!("../files/fails.lua"));
     let _unnamed = lua(k, "/unnamed.lua", include_bytes!("../files/unnamed.lua"));
-    k.exit_code(purebin::exit_code::first_failure(&[hello, fails]));
 
     // A map whose tree nobody mounts.
     let input = Source::new();
@@ -53,11 +52,12 @@ fn setup(k: &mut Kernel) {
     downloads.allow(purebin_net::outbound!("cache.nixos.org", 443));
     let closure = downloads.nix().closure(HELLO);
 
-    // Once both programs ended: what ran; the kernel exits with the code.
-    k.when_exit_code(move |_| {
+    // The output: both programs' codes merged; once known, a report of
+    // what ran.
+    let ran = purebin::exit_code::first_failure(&[hello, fails]);
+    k.exit_code(purebin::exit_code::then(ran, move |_| {
         println!("map: gen ran {}x; hello's store path here: {}", step.runs(), closure.current());
-        Next::Exit
-    });
+    }));
 }
 
 /// Lua running `script` (at `path`).

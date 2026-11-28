@@ -24,18 +24,6 @@ pub struct Kernel {
     goals: Table<&'static dyn Node>,
     /// Where the kernel's exit code comes from ([`Kernel::exit_code`]).
     result: Option<&'static dyn crate::exit_code::ExitCode>,
-    /// Called whenever the exit code is known ([`Kernel::when_exit_code`]).
-    on_exit_code: Option<&'static dyn Fn(u32) -> Next>,
-}
-
-/// What a driver ([`Kernel::when_exit_code`]) wants next.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Next {
-    /// It changed an input: call it again once the exit code is known
-    /// again (at once, if what it changed didn't touch it).
-    Again,
-    /// The kernel exits with the exit code.
-    Exit,
 }
 
 /// A list that grows while `setup` adds to it and is frozen after (see
@@ -110,21 +98,9 @@ pub(crate) fn freeze() {
 
 impl Kernel {
     const fn new() -> Self {
-        Kernel { templates: Table::new(), programs: Table::new(), subsystems: Table::new(), setup_programs: 0, free: Table::new(), goals: Table::new(), result: None, on_exit_code: None }
+        Kernel { templates: Table::new(), programs: Table::new(), subsystems: Table::new(), setup_programs: 0, free: Table::new(), goals: Table::new(), result: None }
     }
 
-
-    /// Calls `driver` with the kernel's exit code whenever it's known
-    /// ([`exit_code`](Self::exit_code)) and nothing more can happen without
-    /// a change from outside: for harness code that advances in phases (a
-    /// test: look, print, edit an input, wait for the output again). What
-    /// the code depends on is computed first, whatever it waits for
-    /// (fetches, names, runs); what it doesn't depend on (a server, a
-    /// dashboard) doesn't hold the driver up. Said once.
-    pub fn when_exit_code(&mut self, driver: impl Fn(u32) -> Next + 'static) {
-        assert!(self.on_exit_code.is_none(), "when_exit_code: one driver per kernel");
-        self.on_exit_code = Some(alloc::boxed::Box::leak(alloc::boxed::Box::new(driver)));
-    }
 
     /// The kernel's output: its exit code comes from `code`, a program's
     /// exit status or several merged ([`exit_code`](crate::exit_code)).
@@ -132,8 +108,8 @@ impl Kernel {
     /// what it waits for is current: at boot if nothing), and once the
     /// code is known and nothing more can happen, the kernel exits with
     /// it, also while a server or a rule it doesn't depend on still runs
-    /// or watches (a driver may change an input first,
-    /// [`when_exit_code`](Self::when_exit_code)). Said once.
+    /// or watches. A test that advances in phases says so in its code
+    /// ([`exit_code::steps`](crate::exit_code::steps)). Said once.
     pub fn exit_code(&mut self, code: &'static dyn crate::exit_code::ExitCode) {
         assert!(self.result.is_none(), "exit_code: the kernel has one exit code; merge several (purebin::exit_code)");
         self.goals.push(code, "goals");
@@ -921,11 +897,11 @@ pub(crate) fn hooks(p: &Program) -> impl Iterator<Item = &'static dyn Subsystem>
 
 /// Panics at boot if the harness made programs but named nothing to
 /// compute: no exit code ([`Kernel::exit_code`]), no goal
-/// ([`Kernel::serve`], [`goal`]) and no driver, so nothing would ever run.
+/// ([`Kernel::serve`], [`goal`]), so nothing would ever run.
 pub(crate) fn check_goals() {
     let k = get();
     assert!(
-        k.setup_programs == 0 || k.goals.len > 0 || k.on_exit_code.is_some(),
+        k.setup_programs == 0 || k.goals.len > 0,
         "no goal: say what to compute, e.g. k.exit_code(p) for a program's exit status"
     );
 }
@@ -1171,7 +1147,7 @@ impl Node for Program {
 }
 
 /// Makes `node` a goal: it's kept current (a rerun rule; a value harness
-/// code reads outside a mount, e.g. a test's driver). Programs are made
+/// code reads outside a mount). Programs are made
 /// goals through [`Kernel::exit_code`] and [`Kernel::serve`].
 pub fn goal(node: &'static dyn Node) {
     get().goals.grow(node);
@@ -1246,22 +1222,19 @@ pub const IDLE_POLL_NS: u64 = 100_000_000;
 
 /// While no thread can run: one step of the scheduler (which starts every
 /// program), else asks the subsystems to act (see [`Subsystem::idle`]),
-/// else, the exit code being known, calls the driver
-/// ([`Kernel::when_exit_code`]). True if something was done.
+/// else, the exit code being known, exits with it. True if something was
+/// done.
 pub(crate) fn idle() -> bool {
     schedule() || subsystems().any(|s| s.idle()) || exit_code_known()
 }
 
 /// The exit code is known and nothing more can happen: the kernel's output
 /// is there, so it exits with it, whatever else still runs or watches (a
-/// server, a rule), unless a driver changes an input first. True if the
-/// driver did.
+/// server, a rule).
 fn exit_code_known() -> bool {
-    let k = get();
-    let Some(code) = k.result.and_then(|c| c.status()) else { return false };
-    match k.on_exit_code.map_or(Next::Exit, |driver| driver(code)) {
-        Next::Again => true,
-        Next::Exit => crate::exit(code),
+    match get().result.and_then(|c| c.status()) {
+        Some(code) => crate::exit(code),
+        None => false,
     }
 }
 

@@ -78,7 +78,7 @@ pub mod trap;
 pub mod uart;
 pub mod virtio;
 
-pub use kernel::{Ended, Kernel, Next, Node, Program, StateRef, Subsystem, Template, register_subsystem};
+pub use kernel::{Ended, Kernel, Node, Program, StateRef, Subsystem, Template, register_subsystem};
 pub use args::{FdNum, UserPtr};
 pub use syscall::{Ctx, Errno, Handler, HandlerFn, SysResult};
 

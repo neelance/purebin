@@ -7,7 +7,8 @@ a third Lua program nobody names, a map (`purebin_map`, codegen's `gen`
 over one `.def` file) whose tree no program mounts, and a Nix store
 path (GNU hello) no program mounts. None of them runs (evaluation
 pulls: `purebin::kernel::Node`): the third program never starts, the
-map doesn't run its tool, and the store path isn't fetched. The driver
-reports once both programs ended; the kernel then exits on its own.
+map doesn't run its tool, and the store path isn't fetched. A report
+(`exit_code::then`) prints what ran once both programs ended; the kernel
+then exits with their merged code.
 
 `bin/lua` is `programs/lua`'s, `bin/gen` `programs/codegen`'s (links).

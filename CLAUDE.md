@@ -235,9 +235,11 @@ every `.purebin_*` section once per kernel (`Records`).
   programs when something waits for them; else subsystems' `idle()`
   hooks run (the Nix store unpacking what was fetched), else, the exit
   code being known, the kernel exits with it (whatever still serves or
-  watches), unless the harness's driver (`k.when_exit_code`: a test
-  script called with the code) edits an input and waits for the code
-  again; and the CPU spins until the next deadline or poll. A client of a server in the same `Net` waits for it through
+  watches); and the CPU spins until the next deadline or poll. A test
+  that advances in phases is a node too: `exit_code::steps(source, n,
+  next)` observes its source n times, `next` reporting and moving an
+  input on (a `Timeline` of versions) or rerunning a program
+  (`exit_code::then` for one report). A client of a server in the same `Net` waits for it through
   `sockets.connects_to(net.serving(port, rule))`; `p.rerun()` runs an
   ended program again through the graph.
   The scheduler (`thread::pick`) is the one place that decides to go on,

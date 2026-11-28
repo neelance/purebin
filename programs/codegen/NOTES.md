@@ -7,9 +7,10 @@ its `.def` file and the files its `include` lines name, and writes
 `<name>.h` and `<name>.count` into its own `/out`. The step merges every
 run's output into the input and publishes the result.
 
-A script (a `Subsystem` registered after the step) then edits the input
-each time the step has settled and prints what ran, what came from the
-action cache and how often a tree was published:
+The input is a `Timeline` of versions, each the last one with one edit.
+The step is observed for each (`exit_code::steps`): once it has settled
+for a version, the harness prints what ran, what came from the action
+cache and how often a tree was published, then moves the input on:
 
 - editing `b.def` reruns only its run; editing `common.inc` reruns the
   two runs that include it; editing `README` reruns nothing (it's still

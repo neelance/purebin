@@ -5,9 +5,11 @@
 reader opens `in.txt` relative to the directory it inherited and prints it.
 The parent reads nothing of `/src` itself.
 
-A rerun rule watches the parent (`sys::rerun::when_changed`). Once the
-parent has exited, the harness edits `/src/in.txt` (a `Source`): the
-reader's read must count as the program's, so the parent runs again and
-the reader prints the new contents.
+Both share one `Namespace`, so one read set. Once the parent has
+exited, the harness prints what the program read of `/src`: the
+directory (the parent's `chdir`) and `in.txt` with its hash, which only
+the reader opened. A rule or a cache key over the parent holds the
+child's read, so an edit of `in.txt` would run it again (a child's
+reads lost would give a stale cache hit).
 
 Rebuild the binaries with `user/build.sh` (zig).

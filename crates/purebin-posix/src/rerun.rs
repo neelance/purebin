@@ -87,6 +87,8 @@ pub struct Action {
     next_cause: RefCell<Option<(Vec<u8>, u64)>>,
     /// Aborted runs in a row, and when the last ended (ms since boot).
     aborts: Cell<(u32, u64)>,
+    /// Actions it decides after ([`after`](Action::after)).
+    after: RefCell<Vec<&'static dyn Node>>,
 }
 
 /// Runs `program` and runs it again whenever what it read of its inputs
@@ -105,9 +107,18 @@ impl Action {
     /// through its output). The action starts the program, not the
     /// kernel. Lives for the rest of the run.
     pub fn new(program: &'static Program, files: &Files, memo: Option<&'static dyn Memo>) -> &'static Action {
-        let action: &'static Action = Box::leak(Box::new(Action { program, reads: files.inputs(), memo, phase: Cell::new(Phase::Decide), ran: Cell::new(0), hits: Cell::new(0), last: RefCell::new(Run::new(State::Waiting, None)), next_cause: RefCell::default(), aborts: Cell::new((0, 0)) }));
+        let action: &'static Action = Box::leak(Box::new(Action { program, reads: files.inputs(), memo, phase: Cell::new(Phase::Decide), ran: Cell::new(0), hits: Cell::new(0), last: RefCell::new(Run::new(State::Waiting, None)), next_cause: RefCell::default(), aborts: Cell::new((0, 0)), after: RefCell::default() }));
         purebin::kernel::register_subsystem(action); // its program's hooks, its summary line
         action
+    }
+
+    /// Decides only after `first` is current (its run stored): an order
+    /// between two actions sharing a cache, with no data passed. Without
+    /// it, two independent actions could decide at the same time, both
+    /// missing what the other would store.
+    pub fn after(&'static self, first: &'static Action) -> &'static Action {
+        self.after.borrow_mut().push(first);
+        self
     }
 
     /// How often the program ran (memo misses).
@@ -167,9 +178,13 @@ impl Node for Action {
         self.phase.get() == Phase::Done
     }
 
-    /// What its program needs: its mounts' values, what it waits for.
+    /// What its program needs: its mounts' values, what it waits for;
+    /// and the actions it decides after.
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         self.program.inputs(each);
+        for n in self.after.borrow().iter() {
+            each(*n);
+        }
     }
 
     /// Needed, its inputs current: answer from the memo, or run the

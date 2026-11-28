@@ -1,6 +1,5 @@
 reader: one
 parent: reader exited with 0
--- /src/in.txt edited
-reader: two
-parent: reader exited with 0
-parent restarted 1x
+-- the program's reads of /src:
+/src dir
+/src/in.txt file sha256 2c8b08da

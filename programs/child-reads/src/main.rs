@@ -1,22 +1,18 @@
 //! Kernel for a program whose input is read by a process it starts: the
 //! parent goes to `/src` and starts `reader`, which prints `in.txt`. The
-//! parent is rerun when what was read changed, so an edit of `in.txt`
-//! must count although only the reader read it. See NOTES.md.
+//! reader's read must count as the program's: after the run, the
+//! program's reads of `/src` include `in.txt`. See NOTES.md.
 
 #![no_std]
 #![no_main]
 
 extern crate alloc;
 
-use core::cell::Cell;
-
 use purebin::syscall::Errno;
-use purebin::{Kernel, Next, Program};
-use purebin::println;
+use purebin::{Kernel, Program, println};
 use purebin_posix as sys;
 use sys::fd::Fds;
 use sys::fs::{Files, Namespace, Ram, Source};
-use sys::rerun::Rule;
 
 purebin::entry!(setup);
 
@@ -69,18 +65,14 @@ fn setup(k: &mut Kernel) {
         _ => e.refuse(Errno::ENOENT),
     });
 
-    // The output: the rule's status, unknown again after the edit until
-    // the parent has run again.
-    let rule = sys::rerun::when_changed(parent, ns.get());
-    k.exit_code(rule);
-    let edited = Cell::new(false);
-    k.when_exit_code(move |_| {
-        if !edited.replace(true) {
-            println!("-- /src/in.txt edited");
-            src.file("/in.txt", b"two\n");
-            return Next::Again;
+    // The output: the parent's status; once known, what the program read
+    // of /src: the reader's read counts as the parent's (they share one
+    // read set), so a rule or a cache key would hold it.
+    let reads = ns.get().inputs()[0];
+    k.exit_code(purebin::exit_code::then(parent, move |_| {
+        println!("-- the program's reads of /src:");
+        for line in reads.lines() {
+            println!("{line}");
         }
-        println!("parent restarted {}x", rule.restarts());
-        Next::Exit
-    });
+    }));
 }

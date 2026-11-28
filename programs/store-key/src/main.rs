@@ -11,7 +11,7 @@
 
 extern crate alloc;
 
-use purebin::{Kernel, Next, println};
+use purebin::{Kernel, println};
 use purebin_fetch::nix::Nix;
 use purebin_host::cache::Cache;
 use purebin_posix::rerun::Action;
@@ -68,11 +68,11 @@ fn setup(k: &mut Kernel) {
     let (a, _) = version(k, cache, nix, "a", NPM_26);
     let (b, b_out) = version(k, cache, nix, "b", NPM_24);
     // The output: both actions' statuses (b's output read below).
-    k.exit_code(purebin::exit_code::first_failure(&[a, b]));
-    k.when_exit_code(move |_| {
+    b.after(a); // its record is there before this one decides
+    let ran = purebin::exit_code::first_failure(&[a, b]);
+    k.exit_code(purebin::exit_code::then(ran, move |_| {
         let text = sys::fs::Var::tree(b_out).read("result.txt").unwrap_or(b"(nothing)\n");
         println!("b's output: {}", core::str::from_utf8(text).unwrap_or("?").trim_end());
         println!("a: ran {}x, {} cache hits; b: ran {}x, {} cache hits", a.runs(), a.hits(), b.runs(), b.hits());
-        Next::Exit
-    });
+    }));
 }

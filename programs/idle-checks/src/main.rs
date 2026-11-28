@@ -1,17 +1,15 @@
 //! Kernel for the cost of watching: a program reads one file of a
-//! `Source` under a rerun rule, then the kernel stays idle while nothing
-//! changes, then the file is edited. The rule must re-read what the
-//! program read once to start, and again only after the edit: not on
-//! every idle check (the source holds the same tree). See NOTES.md.
+//! `Source`; then its reads are checked again 30 times with nothing
+//! changed, as a rule watching it would, then after an edit. What it read
+//! must be re-read once to start, and again only after the edit: not at
+//! every check (the source holds the same tree). See NOTES.md.
 
 #![no_std]
 #![no_main]
 
 extern crate alloc;
 
-use core::cell::Cell;
-
-use purebin::{Kernel, Next, println};
+use purebin::{Kernel, println};
 use purebin_posix as sys;
 use sys::fs::{Files, Ram, Source};
 
@@ -46,25 +44,15 @@ fn setup(k: &mut Kernel) {
         EXIT_GROUP        => sys::process::exit,
     });
     let reads = files.inputs()[0];
-    // The output: the rule's status. While nothing changes, each call
-    // asks again at once: the rule checks its reads each time.
-    k.exit_code(sys::rerun::when_changed(p, files));
-    let ticks = Cell::new(0u32);
-    k.when_exit_code(move |_| {
-        let n = ticks.get() + 1;
-        ticks.set(n);
-        match n {
-            1..30 => Next::Again,
-            30 => {
-                println!("-- 30 idle checks with nothing changed: re-read {}x", reads.rechecks());
-                println!("-- edit /src/in.txt");
-                src.file("/in.txt", b"two\n");
-                Next::Again
-            }
-            _ => {
-                println!("-- re-read {}x in all", reads.rechecks());
-                Next::Exit
-            }
-        }
-    });
+    // The output: p's status; once known, its reads checked again as a
+    // rule watching it would (each check is `Reads::changed`): 30 times
+    // with nothing changed, then after an edit.
+    k.exit_code(purebin::exit_code::then(p, move |_| {
+        let unchanged = (0..30).filter(|_| reads.changed().is_none()).count();
+        println!("-- {unchanged} checks with nothing changed: re-read {}x", reads.rechecks());
+        println!("-- edit /src/in.txt");
+        src.file("/in.txt", b"two\n");
+        let changed = reads.changed().map(|p| alloc::string::String::from_utf8_lossy(&p).into_owned()).unwrap_or_default();
+        println!("-- the next check: {changed} changed; re-read {}x in all", reads.rechecks());
+    }));
 }

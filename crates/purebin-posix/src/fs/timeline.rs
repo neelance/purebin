@@ -45,13 +45,39 @@ impl Timeline {
         Box::leak(Box::new(Timeline { versions: versions.to_vec(), at: Cell::new(0) }))
     }
 
-    /// The node that steps through the versions as `observer` observes
-    /// them: after each of its runs,
-    /// `report(step, status, next)` with the version's index, the run's
-    /// status and the next version's label (`None` after the last); its
-    /// status, once the last version was observed, is the observer's.
+    /// How many versions it has.
+    pub fn len(&self) -> usize {
+        self.versions.len()
+    }
+
+    /// The label of version `step`.
+    pub fn label(&self, step: usize) -> &'static str {
+        self.versions[step].0
+    }
+
+    /// Holds version `step` from now on: programs mounting it see it from
+    /// their next run on, rules notice what changed.
+    pub fn go_to(&self, step: usize) {
+        assert!(step < self.versions.len(), "timeline: no version {step}");
+        self.at.set(step);
+    }
+
+    /// The node that steps through the versions as program `observer`
+    /// observes them ([`exit_code::steps`](purebin::exit_code::steps)):
+    /// after each of its runs, `report(step, status, next)` with the
+    /// version's index, the run's status and the next version's label
+    /// (`None` after the last); then the next version, and the program
+    /// again. Its status, once the last version was observed, is the
+    /// program's.
     pub fn observed_by(&'static self, observer: &'static Program, report: impl Fn(usize, u32, Option<&'static str>) + 'static) -> &'static dyn ExitCode {
-        Box::leak(Box::new(Observed { timeline: self, observer, report: Box::new(report), done: Cell::new(None) }))
+        purebin::exit_code::steps(observer, self.len(), move |step, status| {
+            let next = (step + 1 < self.len()).then(|| self.label(step + 1));
+            report(step, status, next);
+            if next.is_some() {
+                self.go_to(step + 1);
+                observer.rerun();
+            }
+        })
     }
 }
 
@@ -65,45 +91,5 @@ impl Node for Timeline {
 impl Var for Timeline {
     fn tree(&self) -> Tree {
         self.versions[self.at.get()].1.clone()
-    }
-}
-
-/// A timeline stepped by its observer ([`Timeline::observed_by`]).
-struct Observed {
-    timeline: &'static Timeline,
-    observer: &'static Program,
-    report: Box<dyn Fn(usize, u32, Option<&'static str>)>,
-    /// The observer's status for the last version, once observed.
-    done: Cell<Option<u32>>,
-}
-
-impl Node for Observed {
-    fn current(&self) -> bool {
-        self.done.get().is_some()
-    }
-    /// The observer: its run against the version the timeline holds.
-    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
-        each(self.observer);
-    }
-    /// The observer has run (not just started): report, then the next
-    /// version and the observer again, or done.
-    fn advance(&self) -> bool {
-        let Some(status) = self.observer.status() else { return false };
-        let step = self.timeline.at.get();
-        let next = self.timeline.versions.get(step + 1).map(|(label, _)| *label);
-        (self.report)(step, status, next);
-        if next.is_some() {
-            self.timeline.at.set(step + 1);
-            self.observer.rerun();
-        } else {
-            self.done.set(Some(status));
-        }
-        true
-    }
-}
-
-impl ExitCode for Observed {
-    fn status(&self) -> Option<u32> {
-        self.done.get()
     }
 }

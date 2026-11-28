@@ -1,5 +1,4 @@
 one
--- 30 idle checks with nothing changed: re-read 1x
+-- 30 checks with nothing changed: re-read 1x
 -- edit /src/in.txt
-two
--- re-read 3x in all
+-- the next check: /src/in.txt changed; re-read 2x in all

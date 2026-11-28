@@ -9,19 +9,18 @@
 
 extern crate alloc;
 
-use core::cell::Cell;
-
-use purebin::{Kernel, Next, println};
+use purebin::{Kernel, println};
 use purebin_posix as sys;
-use sys::fs::Source;
+use sys::fs::{Source, Timeline, Tree};
 
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     let input = Source::new();
     input.file("/a.def", b"struct alpha\ninclude config/x.inc\n");
-    let config = Source::new();
-    config.file("/x.inc", b"field one\n");
+    // Two versions of the config: field one, then field two.
+    let c0 = Tree::empty().file("/x.inc", b"field one\n");
+    let config = Timeline::new(&[("the first", c0.clone()), ("edit /config/x.inc", c0.file("/x.inc", b"field two\n"))]);
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
     let step = purebin_map::Map::new(cache, "gen", input, |tree, runs| {
         for path in purebin_map::files(tree).iter().filter(|p| p.ends_with(".def")) {
@@ -43,34 +42,18 @@ fn setup(k: &mut Kernel) {
             EXIT_GROUP      => sys::process::exit,
         });
     });
-    k.exit_code(step); // the output; the driver reads its tree
-    let script: &'static Script = alloc::boxed::Box::leak(alloc::boxed::Box::new(Script { config, step, n: Cell::new(0) }));
-    k.when_exit_code(move |_| script.next());
-}
-
-/// Shows a.h each time the step settles; edits /config/x.inc once.
-struct Script {
-    config: &'static Source,
-    step: &'static purebin_map::Map,
-    n: Cell<u32>,
-}
-
-impl Script {
-    /// The step settled: report, then edit the input or end.
-    fn next(&self) -> Next {
-        let out = self.step.reader().tree().mount();
+    // The output: the step's status, observed for each version of the
+    // config: a.h as published, then the next version.
+    k.exit_code(purebin::exit_code::steps(step, config.len(), move |n, _| {
+        let out = step.reader().tree().mount();
         let text = out.lookup(b"a.h").ok().and_then(|n| out.contents(n)).unwrap_or(b"(missing)\n");
-        println!("[gen ran {}x, published {}x] a.h:", self.step.runs(), self.step.publishes());
+        println!("[gen ran {}x, published {}x] a.h:", step.runs(), step.publishes());
         for line in core::str::from_utf8(text).unwrap_or("?").lines().skip(1) {
             println!("  {line}");
         }
-        let n = self.n.get();
-        self.n.set(n + 1);
-        if n == 0 {
-            println!("-- edit /config/x.inc");
-            self.config.file("/x.inc", b"field two\n");
-            return Next::Again;
+        if n + 1 < config.len() {
+            println!("-- {}", config.label(n + 1));
+            config.go_to(n + 1);
         }
-        Next::Exit
-    }
+    }));
 }

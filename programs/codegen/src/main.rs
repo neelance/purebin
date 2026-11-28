@@ -7,21 +7,47 @@
 #![no_std]
 #![no_main]
 
-use core::cell::Cell;
 
-use purebin_posix::fs::Source;
-use purebin::{Kernel, Next, println};
+use purebin_posix::fs::{Timeline, Tree};
+use purebin::{Kernel, println};
 use purebin_posix as sys;
 
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let input = Source::new();
-    input.file("/schema/a.def", include_bytes!("../files/schema/a.def"));
-    input.file("/schema/b.def", include_bytes!("../files/schema/b.def"));
-    input.file("/schema/c.def", include_bytes!("../files/schema/c.def"));
-    input.file("/common.inc", include_bytes!("../files/common.inc"));
-    input.file("/README", include_bytes!("../files/README"));
+    // The input's versions, one after another: each the last one with one
+    // edit (labelled: what changed, and what should rerun).
+    let v0 = Tree::empty()
+        .file("/schema/a.def", include_bytes!("../files/schema/a.def"))
+        .file("/schema/b.def", include_bytes!("../files/schema/b.def"))
+        .file("/schema/c.def", include_bytes!("../files/schema/c.def"))
+        .file("/common.inc", include_bytes!("../files/common.inc"))
+        .file("/README", include_bytes!("../files/README"));
+    let v1 = v0.file("/schema/b.def", b"struct beta\nfield one\nfield two\n");
+    let v2 = v1.file("/common.inc", b"id u64\nversion u32\n");
+    let v3 = v2.file("/README", b"Still not read by any run.\n");
+    let v4 = v3.file("/schema/d.def", b"struct delta\n");
+    let v5 = v4.file("/schema/b.def", include_bytes!("../files/schema/b.def"));
+    let v6 = v5.file("/schema/a.h", b"// hand-written\n");
+    let v7 = v6.remove("/schema/a.h");
+    let v8 = v7.file("/schema/b.def", b"struct beta\nfail\n");
+    let v9 = v8.file("/schema/b.def", b"struct beta\nfield one\nfield two\n");
+    let v10 = v9.file("/schema/b.def", b"struct beta\nfail\n");
+    let v11 = v10.remove("/schema/b.def");
+    let input = Timeline::new(&[
+        ("the input", v0),
+        ("edit schema/b.def (only its run read it)", v1),
+        ("edit common.inc (a.def and c.def include it)", v2),
+        ("edit README (no run read it; it's in the output)", v3),
+        ("add schema/d.def", v4),
+        ("put back the first schema/b.def (a run with those reads is cached)", v5),
+        ("add schema/a.h to the input (a.def's run writes it: a conflict)", v6),
+        ("remove it again", v7),
+        ("make schema/b.def fail", v8),
+        ("fix schema/b.def (as edited before: cached)", v9),
+        ("make it fail again (the failed run is cached too)", v10),
+        ("remove schema/b.def (its run isn't asked for any more)", v11),
+    ]);
 
     // One run of gen per .def file; what each reads (its .def, the files
     // it includes) and writes is seen from the run.
@@ -45,109 +71,45 @@ fn setup(k: &mut Kernel) {
         });
     });
 
-    k.exit_code(step); // the output; the driver reads its tree
-    let script: &'static Script = alloc_script(Script { input, step, n: Cell::new(0) });
-    k.when_exit_code(move |_| script.next());
-}
-
-fn alloc_script(s: Script) -> &'static Script {
-    extern crate alloc;
-    alloc::boxed::Box::leak(alloc::boxed::Box::new(s))
-}
-
-/// Edits the input one step at a time, each time the step has settled
-/// (its exit code is known).
-struct Script {
-    input: &'static Source,
-    step: &'static purebin_map::Map,
-    n: Cell<usize>,
-}
-
-impl Script {
-    /// The output tree: its files and sizes.
-    fn show(&self) {
-        let out = self.step.reader().tree().mount();
-        for path in purebin_map::files(out) {
-            let size = out.lookup(&path.as_bytes()[1..]).map(|n| out.stat(n).size).unwrap_or(0);
-            println!("   {path} ({size} bytes)");
-        }
-    }
-
-    fn print_file(&self, path: &str) {
-        let out = self.step.reader().tree().mount();
-        let text = out.lookup(&path.as_bytes()[1..]).ok().and_then(|n| out.contents(n)).unwrap_or(b"(missing)\n");
-        println!("   {path}:");
-        for line in core::str::from_utf8(text).unwrap_or("?").lines() {
-            println!("     {line}");
-        }
-    }
-}
-
-impl Script {
-    /// The step settled: report, then edit the input or end.
-    fn next(&self) -> Next {
-        let s = self.step;
-        let n = self.n.get();
-        self.n.set(n + 1);
-        println!("   [gen ran {}x, {} cache hits, published {}x]", s.runs(), s.hits(), s.publishes());
-        let input = self.input;
+    // The output: the step's status, observed for each version of the
+    // input: what ran, what came from the cache, parts of the tree.
+    k.exit_code(purebin::exit_code::steps(step, input.len(), move |n, _| {
+        println!("   [gen ran {}x, {} cache hits, published {}x]", step.runs(), step.hits(), step.publishes());
         match n {
             0 => {
-                self.show();
-                self.print_file("/schema/a.h");
-                println!("-- edit schema/b.def (only its run read it)");
-                input.file("/schema/b.def", b"struct beta\nfield one\nfield two\n");
+                show(step);
+                print_file(step, "/schema/a.h");
             }
-            1 => {
-                self.print_file("/schema/b.count");
-                println!("-- edit common.inc (a.def and c.def include it)");
-                input.file("/common.inc", b"id u64\nversion u32\n");
-            }
-            2 => {
-                self.print_file("/schema/c.h");
-                println!("-- edit README (no run read it; it's in the output)");
-                input.file("/README", b"Still not read by any run.\n");
-            }
-            3 => {
-                println!("-- add schema/d.def");
-                input.file("/schema/d.def", b"struct delta\n");
-            }
-            4 => {
-                self.show();
-                println!("-- put back the first schema/b.def (a run with those reads is cached)");
-                input.file("/schema/b.def", include_bytes!("../files/schema/b.def"));
-            }
-            5 => {
-                self.print_file("/schema/b.count");
-                println!("-- add schema/a.h to the input (a.def's run writes it: a conflict)");
-                input.file("/schema/a.h", b"// hand-written\n");
-            }
-            6 => {
-                println!("-- remove it again");
-                input.remove("/schema/a.h");
-            }
-            7 => {
-                println!("-- make schema/b.def fail");
-                input.file("/schema/b.def", b"struct beta\nfail\n");
-            }
-            8 => {
-                println!("-- fix schema/b.def (as edited before: cached)");
-                input.file("/schema/b.def", b"struct beta\nfield one\nfield two\n");
-            }
-            9 => {
-                println!("-- make it fail again (the failed run is cached too)");
-                input.file("/schema/b.def", b"struct beta\nfail\n");
-            }
-            10 => {
-                println!("-- remove schema/b.def (its run isn't asked for any more)");
-                input.remove("/schema/b.def");
-            }
-            _ => {
-                self.show();
+            1 | 5 => print_file(step, "/schema/b.count"),
+            2 => print_file(step, "/schema/c.h"),
+            4 => show(step),
+            11 => {
+                show(step);
                 println!("-- done");
-                return Next::Exit;
             }
+            _ => {}
         }
-        Next::Again
+        if n + 1 < input.len() {
+            println!("-- {}", input.label(n + 1));
+            input.go_to(n + 1);
+        }
+    }));
+}
+
+/// The output tree: its files and sizes.
+fn show(step: &'static purebin_map::Map) {
+    let out = step.reader().tree().mount();
+    for path in purebin_map::files(out) {
+        let size = out.lookup(&path.as_bytes()[1..]).map(|n| out.stat(n).size).unwrap_or(0);
+        println!("   {path} ({size} bytes)");
+    }
+}
+
+fn print_file(step: &'static purebin_map::Map, path: &str) {
+    let out = step.reader().tree().mount();
+    let text = out.lookup(&path.as_bytes()[1..]).ok().and_then(|n| out.contents(n)).unwrap_or(b"(missing)\n");
+    println!("   {path}:");
+    for line in core::str::from_utf8(text).unwrap_or("?").lines() {
+        println!("     {line}");
     }
 }
