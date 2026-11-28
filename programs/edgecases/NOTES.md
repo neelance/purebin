@@ -24,7 +24,8 @@ file, an epoll timeout with unrelated eventfd writes going on (checked to
 fail when restarts reset the timeout), `MAP_FIXED_NOREPLACE`, `brk` shrink
 then grow, `writev`/`readv` with a bad second buffer, negative
 `pread`/`pwrite` offsets, bad fd plus bad buffer, `F_SETFL O_APPEND`,
-`pwrite` on an `O_APPEND` fd, trailing slashes, over-long paths and names,
+`pwrite` on an `O_APPEND` fd, trailing slashes, over-long paths and names, paths over 255 bytes made of
+shorter names,
 `st_nlink` after unlink; directories: `mkdir`, `stat`, `EISDIR`/`ENOTDIR`
 cases, listing and `rewinddir`, `getdents64` with a too-small buffer,
 `rmdir` of a non-empty directory and of a file, `unlink` of a directory;

@@ -20,6 +20,11 @@ create with trailing slash: EISDIR
 stat with trailing slash: ENOTDIR
 open 5000-byte path: ENAMETOOLONG
 open 300-byte name: ENAMETOOLONG
+mkdir at 803 bytes: ok
+create at 809 bytes: ok
+read back: deep
+stat: ok, size 5
+create 255-byte name: ok
 st_nlink before/after unlink while open: 1/0
 mkdir: ok, again: EEXIST
 mkdir d/sub: ok

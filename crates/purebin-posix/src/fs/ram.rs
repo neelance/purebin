@@ -52,7 +52,7 @@ enum Data {
 }
 
 /// A file or directory (see the [module docs](self)).
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct File {
     path: Path,
     data: Data,
@@ -129,7 +129,7 @@ impl File {
 pub struct Table {
     files: Vec<Option<File>>,
     /// The linked entries by path: lookups don't scan `files`.
-    index: BTreeMap<Vec<u8>, usize>,
+    index: BTreeMap<Rc<[u8]>, usize>,
     /// Free slots in `files` (dropped entries), reused first.
     free: Vec<usize>,
     /// Set when an operation failed because of a kernel limit rather than
@@ -165,7 +165,7 @@ impl Table {
 
     /// A table of `files`, indexed.
     fn of(files: Vec<Option<File>>) -> Self {
-        let index = files.iter().enumerate().filter_map(|(i, f)| f.as_ref().filter(|f| f.linked).map(|f| (f.path().to_vec(), i))).collect();
+        let index = files.iter().enumerate().filter_map(|(i, f)| f.as_ref().filter(|f| f.linked).map(|f| (f.path.shared(), i))).collect();
         let free = files.iter().enumerate().filter(|(_, f)| f.is_none()).map(|(i, _)| i).collect();
         Table { files, index, free, limit: None, max: None, version: 0 }
     }
@@ -273,7 +273,7 @@ impl Table {
     /// Stores `file` (linked) in a free slot; its index.
     fn put(&mut self, file: File) -> usize {
         self.version += 1;
-        let path = file.path().to_vec();
+        let path = file.path.shared();
         let slot = match self.free.pop() {
             Some(slot) => {
                 self.files[slot] = Some(file);
@@ -331,7 +331,7 @@ impl Table {
 
     fn remove(&mut self, idx: usize) {
         self.version += 1;
-        let path = self.file(idx).path().to_vec();
+        let path = self.file(idx).path.shared();
         self.index.remove(&path);
         let f = self.file_mut(idx);
         f.linked = false;
@@ -436,10 +436,10 @@ impl Table {
         }
         self.make_parents(&target)?;
         self.version += 1;
-        let old = self.file(idx).path().to_vec();
+        let old = self.file(idx).path.shared();
         self.index.remove(&old);
+        self.index.insert(target.shared(), idx);
         self.file_mut(idx).path = target;
-        self.index.insert(target.as_bytes().to_vec(), idx);
         Ok(())
     }
 
@@ -533,10 +533,8 @@ pub struct Ram {
 
 /// `f` as an entry of a copy: its bytes shared until written (as
 /// embedded files are), not open.
-fn copied(mut f: File) -> File {
-    f.data = Data::Embedded(f.data());
-    f.open = 0;
-    f
+fn copied(f: &File) -> File {
+    File { data: Data::Embedded(f.data()), open: 0, ..f.clone() }
 }
 
 impl Ram {
@@ -556,7 +554,7 @@ impl Ram {
         let files = t
             .files
             .iter()
-            .map(|f| f.filter(|f| f.linked).map(copied)) // valid for good: `src` never changes again
+            .map(|f| f.as_ref().filter(|f| f.linked).map(copied)) // valid for good: `src` never changes again
             .collect();
         Box::leak(Box::new(Ram { table: RefCell::new(Table::of(files)), dev: super::next_dev(), view: Default::default(), base: None }))
     }
@@ -608,7 +606,7 @@ impl Ram {
         }
         t.limit = None;
         for f in base.table.borrow().files.iter().skip(1).flatten().filter(|f| f.linked) {
-            t.put(copied(*f));
+            t.put(copied(f));
         }
     }
 

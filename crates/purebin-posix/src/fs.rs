@@ -277,43 +277,51 @@ pub fn next_dev() -> u64 {
     NEXT.fetch_add(1, core::sync::atomic::Ordering::Relaxed)
 }
 
-/// Longest path, after normalization, without the leading `/`.
-pub const MAX_PATH: usize = 255;
+/// Longest name (one component of a path), as on Linux.
+pub const MAX_NAME: usize = 255;
+
+/// Longest path, after normalization, without the leading `/` (Linux's
+/// `PATH_MAX`, 4096, counts the `/` and the NUL).
+pub const MAX_PATH: usize = 4094;
 
 /// A normalized path: no leading `/`, no `.` segments or repeated slashes,
 /// `..` resolved. `/data/x.txt` and `data//./x.txt` are both `data/x.txt`.
-#[derive(Clone, Copy)]
-pub struct Path {
-    buf: [u8; MAX_PATH],
-    len: usize,
-}
+/// Its bytes are stored once, at their length, and shared by clones (a
+/// `Ram` entry and its index, every copy of a `Ram`'s table).
+#[derive(Clone)]
+pub struct Path(Rc<[u8]>);
 
 impl Path {
+    /// `path` normalized; `ENAMETOOLONG` for a name over [`MAX_NAME`]
+    /// bytes or a result over [`MAX_PATH`].
     pub fn parse(path: &[u8]) -> Result<Path, Errno> {
-        let mut p = Path { buf: [0; MAX_PATH], len: 0 };
+        let mut p: Vec<u8> = Vec::with_capacity(path.len());
         for seg in path.split(|&b| b == b'/') {
             match seg {
                 b"" | b"." => {}
-                b".." => p.len = p.as_bytes().iter().rposition(|&b| b == b'/').unwrap_or(0),
+                b".." => p.truncate(p.iter().rposition(|&b| b == b'/').unwrap_or(0)),
                 _ => {
-                    let sep = if p.len > 0 { 1 } else { 0 };
-                    if p.len + sep + seg.len() > MAX_PATH {
+                    if seg.len() > MAX_NAME || p.len() + 1 + seg.len() > MAX_PATH {
                         return Err(Errno::ENAMETOOLONG);
                     }
-                    if sep == 1 {
-                        p.buf[p.len] = b'/';
+                    if !p.is_empty() {
+                        p.push(b'/');
                     }
-                    p.buf[p.len + sep..p.len + sep + seg.len()].copy_from_slice(seg);
-                    p.len += sep + seg.len();
+                    p.extend_from_slice(seg);
                 }
             }
         }
-        Ok(p)
+        Ok(Path(Rc::from(p)))
     }
 
     /// The normalized path without the leading `/` (empty for `/` itself).
     pub fn as_bytes(&self) -> &[u8] {
-        &self.buf[..self.len]
+        &self.0
+    }
+
+    /// Its bytes, shared.
+    pub(crate) fn shared(&self) -> Rc<[u8]> {
+        self.0.clone()
     }
 }
 
@@ -585,10 +593,10 @@ impl Files {
                 _ => drop(above.mkdir(rel.as_bytes())),
             }
         }
-        self.mounts.borrow_mut().push(Mount { at, fs });
         if fs.kind() != Kind::Fixed {
             self.tracked.borrow_mut().push(Reads::new(fs, latest, at.as_bytes()));
         }
+        self.mounts.borrow_mut().push(Mount { at, fs });
         self
     }
 
@@ -693,9 +701,9 @@ impl Files {
                 let at = m.at.as_bytes();
                 at.is_empty() || p == at || (p.starts_with(at) && p[at.len()] == b'/')
             })
-            .max_by_key(|m| m.at.len)
+            .max_by_key(|m| m.at.as_bytes().len())
             .expect("the root is always mounted");
-        Ok((m.fs, Path::parse(&p[m.at.len..])?))
+        Ok((m.fs, Path::parse(&p[m.at.as_bytes().len()..])?))
     }
 
     /// Resolves `path` (absolute, or relative to `/`) one component at a

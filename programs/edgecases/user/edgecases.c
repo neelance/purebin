@@ -243,6 +243,33 @@ static void path_checks(void) {
     longname[0] = 'b';
     memset(longname + 1, 'b', 300);
     printf("open 300-byte name: %s\n", res(open(longname, O_WRONLY | O_CREAT, 0644)));
+    // Paths longer than 255 bytes whose names are each at most 255.
+    static char deep[1024];
+    char seg[256];
+    memset(seg, 'c', 200);
+    seg[200] = 0;
+    strcpy(deep, seg);
+    for (int i = 0; i < 3; i++) {
+        mkdir(deep, 0755);
+        strcat(deep, "/");
+        strcat(deep, seg);
+    }
+    printf("mkdir at %zu bytes: %s\n", strlen(deep), res(mkdir(deep, 0755)));
+    strcat(deep, "/f.txt");
+    f = open(deep, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    printf("create at %zu bytes: %s\n", strlen(deep), res(f));
+    write(f, "deep\n", 5);
+    close(f);
+    char back[8] = {0};
+    f = open(deep, O_RDONLY);
+    read(f, back, sizeof back - 1);
+    close(f);
+    printf("read back: %s", back);
+    printf("stat: %s, size %ld\n", res(stat(deep, &st)), (long)st.st_size);
+    memset(seg, 'd', 255);
+    seg[255] = 0;
+    printf("create 255-byte name: %s\n", res(f = open(seg, O_WRONLY | O_CREAT, 0644)));
+    close(f);
 
     f = open("gone.txt", O_RDWR | O_CREAT | O_TRUNC, 0644);
     fstat(f, &st);

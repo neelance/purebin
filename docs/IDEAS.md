@@ -10,10 +10,6 @@ Reference paths are relative to the upstream repositories:
 
 ## Files and descriptors
 
-- **Per-component path limit.** Linux limits each path component to 255
-  bytes and the whole path to 4096; our `fs::MAX_PATH` (255) limits the
-  whole normalized path, because `Path` is stored inline in every `File`.
-  A long but valid path gets `ENAMETOOLONG`. Size: S, but costs RAM per file.
 - **`FileSystem::contents` lends `&'static` bytes** that `Ram` frees on
   unlink or truncate (code hashing them after that reads freed memory):
   a borrow tied to the file system, or bytes kept alive by an `Rc`.
