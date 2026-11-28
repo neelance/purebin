@@ -109,7 +109,7 @@ impl Kernel {
     /// code is known and nothing more can happen, the kernel exits with
     /// it, also while a server or a rule it doesn't depend on still runs
     /// or watches. A test that advances in phases says so in its code
-    /// ([`exit_code::steps`](crate::exit_code::steps)). Said once.
+    /// (`purebin_timeline::steps`). Said once.
     pub fn exit_code(&mut self, code: &'static dyn crate::exit_code::ExitCode) {
         assert!(self.result.is_none(), "exit_code: the kernel has one exit code; merge several (purebin::exit_code)");
         self.goals.push(code, "goals");

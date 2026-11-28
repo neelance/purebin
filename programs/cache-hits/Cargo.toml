@@ -7,3 +7,4 @@ edition = "2024"
 purebin = { path = "../../crates/purebin" }
 purebin-posix = { path = "../../crates/purebin-posix" }
 purebin-host = { path = "../../crates/purebin-host" }
+purebin-timeline = { path = "../../crates/purebin-timeline" }

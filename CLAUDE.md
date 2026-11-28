@@ -38,9 +38,7 @@ To write a kernel for a program, read `README.md` first.
     `fs/var.rs`: `Var`, a variable holding trees (a `Source`, an `Output`,
     a map's result, a checkout), of which `Files::mount` gives each run
     the tree it holds when the run starts; `fs/source.rs`: `Source`, a tree
-    the harness edits; `fs/timeline.rs`: `Timeline`, versions of a tree
-    declared up front, moved on (`next`) by an `exit_code::steps` node
-    observing what depends on them; `fs/read_only.rs`:
+    the harness edits; `fs/read_only.rs`:
     embedded files in place; `fs/reads.rs`: read tracking,
     of the inputs (by kind: `FileSystem::kind`, `Kind::Fixed`/`Named`/`Tracked`,
     tracked unless a file system says otherwise; `files.inputs()`);
@@ -94,7 +92,10 @@ To write a kernel for a program, read `README.md` first.
     a commit, branch or tag: resolved and shallow-cloned by git from the
     Nix store, run as processes with only its HTTPS helper on the
     network; cached by commit), `purebin-map` (a tool run per item of an
-    input tree, each run cached, outputs merged into the input).
+    input tree, each run cached, outputs merged into the input),
+    `purebin-timeline` (a test in phases, on the public graph only:
+    `Timeline`, versions of a tree declared up front, moved on (`next`)
+    by a `steps` node observing what depends on them; `then`).
   - `purebin-all`: depends on every crate (for `cargo doc`); checks that
     every entry of `ready_list.rs` names a real handler (`xtask test`
     builds it).
@@ -236,10 +237,10 @@ every `.purebin_*` section once per kernel (`Records`).
   hooks run (the Nix store unpacking what was fetched), else, the exit
   code being known, the kernel exits with it (whatever still serves or
   watches); and the CPU spins until the next deadline or poll. A test
-  that advances in phases is a node too: `exit_code::steps(source, n,
+  that advances in phases is a node too: `purebin_timeline::steps(source, n,
   next)` observes its source n times, `next` reporting and moving an
   input on (a `Timeline` of versions) or rerunning a program
-  (`exit_code::then` for one report). A client of a server in the same `Net` waits for it through
+  (`then` for one report). A client of a server in the same `Net` waits for it through
   `sockets.connects_to(net.serving(port, rule))`; `p.rerun()` runs an
   ended program again through the graph.
   The scheduler (`thread::pick`) is the one place that decides to go on,

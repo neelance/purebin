@@ -282,7 +282,7 @@ fn setup(k: &mut Kernel) {
     let show: &'static Show = alloc::boxed::Box::leak(alloc::boxed::Box::new(Show { git: git_p, root, repo, stopped: core::cell::Cell::new(false) }));
     // The output: git's status, observed for the clone and each command
     // after it: each run starts once the last one's status is known.
-    k.exit_code(purebin::exit_code::steps(git_p, STEPS.len() + 1, move |n, _| show.ran(n)));
+    k.exit_code(purebin_timeline::steps(git_p, STEPS.len() + 1, move |n, _| show.ran(n)));
 }
 
 fn leak(s: alloc::string::String) -> &'static str {

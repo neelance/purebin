@@ -12,7 +12,8 @@ extern crate alloc;
 
 mod scenario;
 
-use purebin_posix::fs::{Timeline, Tree};
+use purebin_posix::fs::Tree;
+use purebin_timeline::Timeline;
 use purebin::{Kernel, Program, println};
 use purebin_posix as sys;
 use purebin_posix::rerun::Rule;
@@ -69,7 +70,7 @@ fn setup(k: &mut Kernel) {
     sockets.connects_to(s.net.serving(8080, Some(s.server_rule)));
     sockets.connects_to(s.net.serving(purebin_dashboard_files::PORT, None));
     let last = 10;
-    k.exit_code(purebin::exit_code::steps(fetch, app.len(), move |step, _| {
+    k.exit_code(purebin_timeline::steps(fetch, app.len(), move |step, _| {
         if step == last {
             println!("-- done");
             return;

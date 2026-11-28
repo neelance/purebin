@@ -8,7 +8,7 @@ its `.def` file and the files its `include` lines name, and writes
 run's output into the input and publishes the result.
 
 The input is a `Timeline` of versions, each the last one with one edit.
-The step is observed for each (`exit_code::steps`): once it has settled
+The step is observed for each (`purebin_timeline::steps`): once it has settled
 for a version, the harness prints what ran, what came from the action
 cache and how often a tree was published, then moves the input on:
 

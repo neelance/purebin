@@ -16,6 +16,7 @@ pub use purebin_map as map;
 pub use purebin_net as net;
 pub use purebin_node as node;
 pub use purebin_posix as posix;
+pub use purebin_timeline as timeline;
 
 use purebin::{Handler, nr};
 

@@ -77,7 +77,7 @@ fn setup(k: &mut Kernel) {
     b.after(a); // its record is there before this one decides
     c.after(b); // its record is there before this one decides
     let ran = purebin::exit_code::first_failure(&[a, b, c]);
-    k.exit_code(purebin::exit_code::then(ran, move |_| {
+    k.exit_code(purebin_timeline::then(ran, move |_| {
         let text = b_out.tree().read("result.txt").unwrap_or(b"(nothing)\n");
         println!("b's output:");
         for line in core::str::from_utf8(text).unwrap_or("?").lines() {

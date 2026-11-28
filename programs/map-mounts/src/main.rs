@@ -11,7 +11,8 @@ extern crate alloc;
 
 use purebin::{Kernel, println};
 use purebin_posix as sys;
-use sys::fs::{Source, Timeline, Tree};
+use sys::fs::{Source, Tree};
+use purebin_timeline::Timeline;
 
 purebin::entry!(setup);
 
@@ -44,7 +45,7 @@ fn setup(k: &mut Kernel) {
     });
     // The output: the step's status, observed for each version of the
     // config: a.h as published, then the next version.
-    k.exit_code(purebin::exit_code::steps(step, config.len(), move |n, _| {
+    k.exit_code(purebin_timeline::steps(step, config.len(), move |n, _| {
         let out = step.reader().tree().mount();
         let text = out.lookup(b"a.h").ok().and_then(|n| out.contents(n)).unwrap_or(b"(missing)\n");
         println!("[gen ran {}x, published {}x] a.h:", step.runs(), step.publishes());

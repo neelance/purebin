@@ -8,7 +8,8 @@
 #![no_main]
 
 
-use purebin_posix::fs::{Timeline, Tree};
+use purebin_posix::fs::Tree;
+use purebin_timeline::Timeline;
 use purebin::{Kernel, println};
 use purebin_posix as sys;
 
@@ -73,7 +74,7 @@ fn setup(k: &mut Kernel) {
 
     // The output: the step's status, observed for each version of the
     // input: what ran, what came from the cache, parts of the tree.
-    k.exit_code(purebin::exit_code::steps(step, input.len(), move |n, _| {
+    k.exit_code(purebin_timeline::steps(step, input.len(), move |n, _| {
         println!("   [gen ran {}x, {} cache hits, published {}x]", step.runs(), step.hits(), step.publishes());
         match n {
             0 => {

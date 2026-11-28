@@ -1,0 +1,9 @@
+[package]
+name = "purebin-timeline"
+version = "0.1.0"
+edition = "2024"
+description = "A test in phases: versions of an input (Timeline), observed step by step (steps, then)"
+
+[dependencies]
+purebin = { path = "../purebin" }
+purebin-posix = { path = "../purebin-posix" }

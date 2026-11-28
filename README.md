@@ -408,7 +408,7 @@ wc]))`). Where to read on:
 | start programs (`posix_spawn`, `fork`, `execve`) | `sys::spawn` (the harness decides each exec) | `programs/spawn`, `programs/git-clone` |
 | pass a tree from one program to the next | `sys::fs::Output`, `files.output` | `programs/devserver` |
 | an input the harness builds, edited while a program runs | `sys::fs::Source` | `programs/trees`, `programs/reads` |
-| versions of an input, one after another (a test of what reruns) | `sys::fs::Timeline`, `exit_code::steps` | `programs/devserver`, `programs/codegen` |
+| versions of an input, one after another (a test of what reruns) | `purebin_timeline::Timeline`, `purebin_timeline::steps` | `programs/devserver`, `programs/codegen` |
 | read a host directory | `purebin_host::Host`, `host_dir!` | `programs/hostfs` |
 | run again when inputs change | `sys::rerun::when_changed` | `programs/devserver` (its server) |
 | reuse results across boots | `purebin_host::cache` (`cache.action`) | `programs/cache-hits` |
@@ -416,7 +416,7 @@ wc]))`). Where to read on:
 | a program from the Nix store | `purebin_fetch::nix` | `programs/nix-hello` |
 | a git repository's tree | `purebin_git::Git` | `programs/git-tree` |
 | a file pinned by hash | `purebin_fetch::download` | |
-| report once the output is known | `purebin::exit_code::then` | `programs/nix-hello` |
+| report once the output is known | `purebin_timeline::then` | `programs/nix-hello` |
 | watch it live | `purebin_dashboard`, `purebin_dashboard_files` | `programs/devserver-host` |
 
 Work runs on demand: a value (an output, a map's tree, a checkout, a

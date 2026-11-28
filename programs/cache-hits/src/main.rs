@@ -10,7 +10,8 @@ use purebin::{Kernel, Program, println};
 use purebin_host::cache::Cache;
 use purebin_posix::rerun::Action;
 use purebin_posix as sys;
-use sys::fs::{Files, Output, Publish, Ram, Timeline, Tree};
+use sys::fs::{Files, Output, Publish, Ram, Tree};
+use purebin_timeline::Timeline;
 
 purebin::entry!(setup);
 
@@ -69,7 +70,7 @@ fn setup(k: &mut Kernel) {
     // /src. For the second, a and b decide again (the code is unknown
     // until they have); c ran once.
     let ran = purebin::exit_code::first_failure(&[a, b, c]);
-    k.exit_code(purebin::exit_code::steps(ran, src.len(), move |step, _| {
+    k.exit_code(purebin_timeline::steps(ran, src.len(), move |step, _| {
         match src.next(step) {
             Some(label) => println!("-- {label}"),
             None => println!("a: ran {}x, {} cache hits; b: ran {}x, {} cache hits", a.runs(), a.hits(), b.runs(), b.hits()),

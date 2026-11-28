@@ -69,7 +69,7 @@ fn setup(k: &mut Kernel) {
     // of /src: the reader's read counts as the parent's (they share one
     // read set), so a rule or a cache key would hold it.
     let reads = ns.get().inputs()[0];
-    k.exit_code(purebin::exit_code::then(parent, move |_| {
+    k.exit_code(purebin_timeline::then(parent, move |_| {
         println!("-- the program's reads of /src:");
         for line in reads.lines() {
             println!("{line}");

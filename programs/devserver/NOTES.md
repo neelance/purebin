@@ -31,9 +31,9 @@ setup is in `src/scenario.rs`, shared with `programs/devserver-host`
   `zig cc`) is an HTTP client in the same `Net`: it gets
   `http://127.0.0.1:8080/` and prints the status line and body.
 
-The app is a `sys::fs::Timeline`: its versions are declared up front,
+The app is a `purebin_timeline::Timeline`: its versions are declared up front,
 each a tree made from the last by one edit, and the timeline holds one
-at a time. `fetch` observes each (`exit_code::steps(fetch, ...)`): it
+at a time. `fetch` observes each (`purebin_timeline::steps(fetch, ...)`): it
 connects to `net.serving(8080, server_rule)`, so it runs only once the
 server serves the version the timeline holds (npm done, the server
 restarted if what it read changed, listening). After each run the

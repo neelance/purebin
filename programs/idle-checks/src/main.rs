@@ -47,7 +47,7 @@ fn setup(k: &mut Kernel) {
     // The output: p's status; once known, its reads checked again as a
     // rule watching it would (each check is `Reads::changed`): 30 times
     // with nothing changed, then after an edit.
-    k.exit_code(purebin::exit_code::then(p, move |_| {
+    k.exit_code(purebin_timeline::then(p, move |_| {
         let unchanged = (0..30).filter(|_| reads.changed().is_none()).count();
         println!("-- {unchanged} checks with nothing changed: re-read {}x", reads.rechecks());
         println!("-- edit /src/in.txt");
