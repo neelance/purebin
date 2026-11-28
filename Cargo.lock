@@ -902,6 +902,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "trees"
+version = "0.1.0"
+dependencies = [
+ "purebin",
+ "purebin-posix",
+]
+
+[[package]]
 name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

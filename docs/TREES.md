@@ -1,6 +1,6 @@
 # Trees as values (design)
 
-Status: design, not started. Goal: a value changing under a running
+Status: step 1 done (`sys::fs::Tree`, `programs/trees`); steps 2 to 5 left. Goal: a value changing under a running
 program can't be expressed. The bug it prevents is the one
 `programs/map-snapshot` checks (a map published a new tree into a reader
 that was still reading the old one); that test is this design's

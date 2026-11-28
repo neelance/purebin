@@ -1,0 +1,362 @@
+//! [`Tree`]: an immutable tree of files, directories and links, as a
+//! value (`docs/TREES.md`). Nothing changes a tree: an update returns a
+//! new one that shares every directory and file it didn't touch, so a
+//! clone is O(1) and an update O(depth).
+//!
+//! ```ignore
+//! let t1 = sys::fs::Tree::empty().file("/src/a.txt", b"alpha\n");
+//! let t2 = t1.file("/src/b.txt", b"beta\n");   // t1 is as it was
+//! assert!(t1.hash() != t2.hash());
+//! files.mount("/data", t2.mount());             // read-only, for a program
+//! ```
+//!
+//! A tree's [`hash`](Tree::hash) is a SHA-256 over its contents (a
+//! Merkle tree: each directory's over its sorted entries), computed when
+//! first asked and kept in each node: equal contents, equal hash, however
+//! they were built.
+//!
+//! Shortcut: file contents are `&'static` bytes (embedded, or leaked
+//! when copied in from elsewhere), as a `Ram`'s are; freeing them with
+//! their last tree comes later.
+
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
+use alloc::rc::Rc;
+use alloc::vec::Vec;
+use core::cell::{OnceCell, RefCell};
+
+use super::{Access, FileSystem, Path, put_dirents, DT_DIR, DT_LNK, DT_REG};
+use crate::fd::{OpenFile, S_IFDIR, S_IFLNK, S_IFREG, Stat, copy_at};
+use purebin::hash::{Sha256, sha256};
+use purebin::syscall::Errno;
+
+/// An immutable tree of files, directories and links: an update returns
+/// a new tree sharing everything it didn't touch; cloning shares it.
+#[derive(Clone)]
+pub struct Tree(Rc<Dir>);
+
+#[derive(Default)]
+struct Dir {
+    entries: BTreeMap<Rc<[u8]>, Entry>,
+    hash: OnceCell<[u8; 32]>,
+}
+
+struct File {
+    bytes: &'static [u8],
+    exec: bool,
+    hash: OnceCell<[u8; 32]>,
+}
+
+#[derive(Clone)]
+enum Entry {
+    Dir(Rc<Dir>),
+    File(Rc<File>),
+    Link(&'static [u8]),
+}
+
+/// What is at a path of a [`Tree`] ([`Tree::get`]).
+pub enum Item<'a> {
+    Dir,
+    File { bytes: &'a [u8], exec: bool },
+    Link(&'a [u8]),
+}
+
+impl Entry {
+    fn hash(&self) -> [u8; 32] {
+        match self {
+            Entry::Dir(d) => d.hash(),
+            Entry::File(f) => *f.hash.get_or_init(|| {
+                let mut h = Sha256::new();
+                h.update(if f.exec { b"fx\0" } else { b"f-\0" });
+                h.update(&sha256(f.bytes));
+                h.finish()
+            }),
+            Entry::Link(t) => {
+                let mut h = Sha256::new();
+                h.update(b"l\0");
+                h.update(t);
+                h.finish()
+            }
+        }
+    }
+
+    fn same(&self, other: &Entry) -> bool {
+        match (self, other) {
+            (Entry::Dir(a), Entry::Dir(b)) => Rc::ptr_eq(a, b),
+            (Entry::File(a), Entry::File(b)) => Rc::ptr_eq(a, b),
+            (Entry::Link(a), Entry::Link(b)) => core::ptr::eq(*a, *b),
+            _ => false,
+        }
+    }
+}
+
+impl Dir {
+    fn hash(&self) -> [u8; 32] {
+        *self.hash.get_or_init(|| {
+            let mut h = Sha256::new();
+            h.update(b"d\0");
+            for (name, e) in &self.entries {
+                h.update(name);
+                h.update(b"\0");
+                h.update(&e.hash());
+            }
+            h.finish()
+        })
+    }
+}
+
+/// `path`'s components, normalized; panics on a bad path (a harness's).
+fn components(path: &[u8]) -> Vec<Rc<[u8]>> {
+    let p = Path::parse(path).unwrap_or_else(|_| panic!("tree: path too long"));
+    p.as_bytes().split(|&b| b == b'/').filter(|c| !c.is_empty()).map(Rc::from).collect()
+}
+
+/// `dir` with `entry` at `path` (`None`: removed), directories made as
+/// needed: the directories along the path are new, everything else shared.
+fn put(dir: &Dir, path: &[Rc<[u8]>], entry: Option<Entry>) -> Dir {
+    let mut entries = dir.entries.clone();
+    match path {
+        [] => unreachable!("tree: the root itself"),
+        [name] => match entry {
+            Some(e) => drop(entries.insert(name.clone(), e)),
+            None => drop(entries.remove(name)),
+        },
+        [name, rest @ ..] => {
+            let empty = Dir::default();
+            let sub = match entries.get(name) {
+                Some(Entry::Dir(d)) => put(d, rest, entry),
+                _ if entry.is_none() => return Dir { entries, hash: OnceCell::new() }, // nothing to remove
+                _ => put(&empty, rest, entry),
+            };
+            entries.insert(name.clone(), Entry::Dir(Rc::new(sub)));
+        }
+    }
+    Dir { entries, hash: OnceCell::new() }
+}
+
+impl Tree {
+    /// A tree with nothing in it.
+    pub fn empty() -> Tree {
+        Tree(Rc::new(Dir::default()))
+    }
+
+    fn with(&self, path: &str, entry: Option<Entry>) -> Tree {
+        let parts = components(path.as_bytes());
+        assert!(!parts.is_empty(), "tree: {path} is the root");
+        Tree(Rc::new(put(&self.0, &parts, entry)))
+    }
+
+    /// This tree with a file at `path` holding `bytes` (mode 0644);
+    /// directories on the way are made.
+    pub fn file(&self, path: &str, bytes: &'static [u8]) -> Tree {
+        self.with(path, Some(Entry::File(Rc::new(File { bytes, exec: false, hash: OnceCell::new() }))))
+    }
+
+    /// As [`file`](Self::file), executable (mode 0755).
+    pub fn executable(&self, path: &str, bytes: &'static [u8]) -> Tree {
+        self.with(path, Some(Entry::File(Rc::new(File { bytes, exec: true, hash: OnceCell::new() }))))
+    }
+
+    /// This tree with an empty directory at `path` (what was there goes).
+    pub fn dir(&self, path: &str) -> Tree {
+        self.with(path, Some(Entry::Dir(Rc::new(Dir::default()))))
+    }
+
+    /// This tree with a symbolic link at `path` to `target`.
+    pub fn symlink(&self, path: &str, target: &'static [u8]) -> Tree {
+        self.with(path, Some(Entry::Link(target)))
+    }
+
+    /// This tree without what is at `path` (a directory with everything
+    /// in it).
+    pub fn remove(&self, path: &str) -> Tree {
+        self.with(path, None)
+    }
+
+    fn entry(&self, path: &[u8]) -> Option<Entry> {
+        let mut cur = Entry::Dir(self.0.clone());
+        for name in components(path) {
+            let Entry::Dir(d) = cur else { return None };
+            cur = d.entries.get(&name)?.clone();
+        }
+        Some(cur)
+    }
+
+    /// What is at `path` (links aren't followed).
+    pub fn get(&self, path: &str) -> Option<Item<'static>> {
+        Some(match self.entry(path.as_bytes())? {
+            Entry::Dir(_) => Item::Dir,
+            Entry::File(f) => Item::File { bytes: f.bytes, exec: f.exec },
+            Entry::Link(t) => Item::Link(t),
+        })
+    }
+
+    /// True if both trees hold the same node at `path`: shared, not a copy
+    /// (an update shares what it didn't touch).
+    pub fn same_node(&self, other: &Tree, path: &str) -> bool {
+        match (self.entry(path.as_bytes()), other.entry(path.as_bytes())) {
+            (Some(a), Some(b)) => a.same(&b),
+            _ => false,
+        }
+    }
+
+    /// A SHA-256 over its contents (each directory's over its sorted
+    /// entries; kept in each node once computed): equal contents, equal
+    /// hash, however the trees were built.
+    pub fn hash(&self) -> [u8; 32] {
+        self.0.hash()
+    }
+
+    /// Everything in `fs` as a tree: files (executable if any `x` bit is
+    /// set), directories, links.
+    pub fn from_fs(fs: &'static dyn FileSystem) -> Tree {
+        let mut t = Tree::empty();
+        for (path, node) in super::walk(fs, b"") {
+            let path = core::str::from_utf8(&path).unwrap_or_else(|_| panic!("tree: a path that isn't UTF-8"));
+            let st = fs.stat(node);
+            t = match st.mode & 0o170000 {
+                S_IFDIR => t.dir(path),
+                S_IFLNK => t.symlink(path, fs.readlink(node).unwrap_or(b"")),
+                _ => {
+                    let bytes = fs.contents(node).or_else(|| super::read_all(fs, node).ok().map(purebin::leak)).unwrap_or(b"");
+                    if st.mode & 0o111 != 0 { t.executable(path, bytes) } else { t.file(path, bytes) }
+                }
+            };
+        }
+        t
+    }
+
+    /// A read-only file system showing this tree, to mount in a program's
+    /// [`Files`](super::Files). It never changes.
+    pub fn mount(&self) -> &'static dyn FileSystem {
+        Box::leak(Box::new(TreeFs { dev: super::next_dev(), nodes: RefCell::new(alloc::vec![(Entry::Dir(self.0.clone()), 0)]), index: RefCell::default() }))
+    }
+}
+
+/// A tree as a file system ([`Tree::mount`]): a node is an entry reached
+/// from a parent by a name, numbered as first looked up.
+struct TreeFs {
+    dev: u64,
+    /// Each node's entry and its parent's node; node 0 is the root.
+    nodes: RefCell<Vec<(Entry, usize)>>,
+    index: RefCell<BTreeMap<(usize, Rc<[u8]>), usize>>,
+}
+
+impl TreeFs {
+    /// The node of `name` in directory `parent` (`entry`).
+    fn node(&self, parent: usize, name: &Rc<[u8]>, entry: &Entry) -> usize {
+        if let Some(&n) = self.index.borrow().get(&(parent, name.clone())) {
+            return n;
+        }
+        let mut nodes = self.nodes.borrow_mut();
+        nodes.push((entry.clone(), parent));
+        let n = nodes.len() - 1;
+        self.index.borrow_mut().insert((parent, name.clone()), n);
+        n
+    }
+
+    fn entry(&self, node: usize) -> Entry {
+        self.nodes.borrow()[node].0.clone()
+    }
+
+    fn stat_node(&self, node: usize) -> Stat {
+        let t = crate::time::BOOT_EPOCH as i64;
+        let (mode, size, nlink) = match self.entry(node) {
+            Entry::Dir(_) => (S_IFDIR | 0o555, 4096, 2),
+            Entry::File(f) => (S_IFREG | if f.exec { 0o555 } else { 0o444 }, f.bytes.len(), 1),
+            Entry::Link(target) => (S_IFLNK | 0o777, target.len(), 1),
+        };
+        Stat { dev: self.dev, ino: node as u64 + 10, mode, nlink, size: size as i64, blksize: 4096, blocks: size.div_ceil(512) as i64, atime: t, mtime: t, ctime: t, ..Stat::default() }
+    }
+}
+
+impl FileSystem for TreeFs {
+    fn lookup(&self, path: &[u8]) -> Result<usize, Errno> {
+        let mut cur = 0;
+        for name in path.split(|&b| b == b'/').filter(|c| !c.is_empty()) {
+            let Entry::Dir(d) = self.entry(cur) else { return Err(Errno::ENOTDIR) };
+            let name: Rc<[u8]> = Rc::from(name);
+            let child = d.entries.get(&name).ok_or(Errno::ENOENT)?.clone();
+            cur = self.node(cur, &name, &child);
+        }
+        Ok(cur)
+    }
+    fn stat(&self, node: usize) -> Stat {
+        self.stat_node(node)
+    }
+    fn open(&'static self, node: usize, access: Access) -> Result<Rc<dyn OpenFile>, Errno> {
+        if access.write {
+            return Err(Errno::EROFS);
+        }
+        Ok(Rc::new(TreeFile { fs: self, node }))
+    }
+    fn contents(&self, node: usize) -> Option<&'static [u8]> {
+        match self.entry(node) {
+            Entry::File(f) => Some(f.bytes),
+            _ => None,
+        }
+    }
+    fn read_only(&self) -> bool {
+        true
+    }
+    /// It never changes.
+    fn version(&self) -> Option<u64> {
+        Some(0)
+    }
+    fn readlink(&self, node: usize) -> Option<&'static [u8]> {
+        match self.entry(node) {
+            Entry::Link(t) => Some(t),
+            _ => None,
+        }
+    }
+    fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {
+        let Entry::Dir(d) = self.entry(node) else { return Vec::new() };
+        d.entries.iter().map(|(name, e)| (name.to_vec(), self.node(node, name, e))).collect()
+    }
+}
+
+/// An open file or directory of a [`TreeFs`].
+struct TreeFile {
+    fs: &'static TreeFs,
+    node: usize,
+}
+
+impl OpenFile for TreeFile {
+    fn read(&self, buf: &mut [u8], off: usize) -> Result<usize, Errno> {
+        match self.fs.contents(self.node) {
+            Some(d) => Ok(copy_at(d, off, buf)),
+            None => Err(Errno::EISDIR),
+        }
+    }
+    fn seekable(&self) -> bool {
+        true
+    }
+    fn stat(&self) -> Stat {
+        self.fs.stat_node(self.node)
+    }
+    /// Positions: 0 is `.`, 1 is `..`, then the entries by name.
+    fn getdents(&self, out: &mut [u8], pos: usize) -> Result<(usize, usize), Errno> {
+        let Entry::Dir(d) = self.fs.entry(self.node) else { return Err(Errno::ENOTDIR) };
+        let parent = self.fs.nodes.borrow()[self.node].1;
+        let children: Vec<(Rc<[u8]>, usize, u8)> = d
+            .entries
+            .iter()
+            .map(|(name, e)| {
+                let dtype = match e {
+                    Entry::Dir(_) => DT_DIR,
+                    Entry::File(_) => DT_REG,
+                    Entry::Link(_) => DT_LNK,
+                };
+                (name.clone(), self.fs.node(self.node, name, e), dtype)
+            })
+            .collect();
+        put_dirents(out, pos, |pos| match pos {
+            0 => Some((self.node as u64 + 10, DT_DIR, &b"."[..], 1)),
+            1 => Some((parent as u64 + 10, DT_DIR, &b".."[..], 2)),
+            _ => children.get(pos - 2).map(|(name, n, dtype)| (*n as u64 + 10, *dtype, &name[..], pos + 1)),
+        })
+    }
+    fn fixed_contents(&self) -> Option<&'static [u8]> {
+        self.fs.contents(self.node)
+    }
+}
