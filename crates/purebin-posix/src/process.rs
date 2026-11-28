@@ -8,9 +8,8 @@ pub use purebin::process::PID;
 
 handler! {
     /// `exit_group(status)`: ends the calling program (all its threads)
-    /// with `status` (low 8 bits). The status of the program the harness
-    /// named last with `k.once` becomes the kernel's exit code, and so
-    /// xtask's. Also fine for `exit` in a single-threaded program; with
+    /// with `status` (low 8 bits): the kernel's exit code, and so xtask's,
+    /// if the harness says so (`k.exit_code(p)`). Also fine for `exit` in a single-threaded program; with
     /// threads, use [`sys::thread::exit_thread`](crate::thread::exit_thread) for `exit`.
     pub fn exit(_ctx, status: i32) -> SysResult {
         purebin::kernel::end_current_program((status & 0xff) as u32);

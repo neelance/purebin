@@ -120,11 +120,11 @@ program needs its contents.
 
 | Code | Meaning |
 |---|---|
-| program's own | the program named with `k.once` called `exit`/`exit_group` (the last one named, with several) |
+| program's own | what `k.exit_code` names: a program's exit status, or several merged |
 | 101 | kernel panic or kernel fault (a bug in the kernel or a handler) |
 | 102 | STOP: unimplemented syscall |
 | 103 | DEADLOCK: every thread blocked without a timeout (each one's wait is printed) |
-| 104 | that program's run was aborted: the kernel couldn't give it an input (`Program::abort`) |
+| 104 | a run the exit code comes from was aborted: the kernel couldn't give it an input (`Program::abort`) |
 | 128 + signal | the program crashed: 132 illegal instruction, 133 `BRK`, 135 bus error, 139 segfault |
 
 A crash prints the decoded fault ("data abort (write), translation fault at
@@ -177,7 +177,7 @@ fn setup(k: &mut Kernel) {
         IOCTL      => |_ctx, _args| Err(Errno::ENOTTY),     // custom closure
         UMASK      => my_umask,                             // custom fn (below)
     });
-    k.once(p);                                              // what to compute: p's run
+    k.exit_code(p);                                         // the output: p's exit status
 }
 
 purebin::handler! {
@@ -188,12 +188,15 @@ purebin::handler! {
 }
 ```
 
-- **Say what to compute.** A program runs only when something needs it:
-  `k.once(p)` names its run as the kernel's goal (its exit status is the
-  kernel's exit code; with several, the last one named), `k.serve(p)` a
-  program that runs for what it does (a server). A program a rule or a
-  cached action drives isn't named: the action starts it. A kernel with
-  programs and no goal panics at boot.
+- **Say what to compute.** A program runs only when something needs it.
+  The kernel's output is its exit code: `k.exit_code(p)` says it's p's
+  exit status, which makes p's run the goal. Several programs that don't
+  depend on each other need their codes merged:
+  `purebin::exit_code::last(&[a, b])` (a shell pipeline's),
+  `first_failure`, or `merge` with a function of your own. `k.serve(p)`
+  names a program that runs for what it does (a server). A program a
+  rule or a cached action drives isn't named: the action starts it. A
+  kernel with programs and no goal panics at boot.
 - `p` is the program's handle: its syscall table, environment (`p.env`),
   stack size (`p.stack_size`, 8 MiB by default) and `p.permissive()`
   (every missing syscall returns `-ENOSYS`, logged, instead of stopping:
@@ -394,9 +397,9 @@ let files = sys::fs::Files::new(fds, root); // also how the kernel finds the loa
 A kernel can run several programs, each with its own address space,
 syscall table and descriptors (`k.program` again, its own `Fds`), side by
 side as threads on the one CPU. They share only what their handlers
-share. Name every program that must run: a pipeline names both ends
-(`k.once(lua); k.once(wc)`), and the kernel exits with the last one's
-status. Where to read on:
+share. Every program that must run is part of the exit code: a pipeline
+merges both ends' (`k.exit_code(purebin::exit_code::last(&[lua,
+wc]))`). Where to read on:
 
 | To | Use | Example |
 |---|---|---|

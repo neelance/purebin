@@ -54,7 +54,7 @@ fn setup(k: &mut Kernel) {
         EXIT_GROUP      => sys::process::exit,
     });
 
-    k.once(reader);
+    k.exit_code(reader);
     let script: &'static Script = alloc::boxed::Box::leak(alloc::boxed::Box::new(Script { input, reader, edited: Cell::new(false) }));
     k.when_settled(move || script.settled()); // once nothing else has anything to do
 }

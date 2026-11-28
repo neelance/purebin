@@ -92,5 +92,5 @@ fn setup(k: &mut Kernel) {
         EXIT_GROUP        => sys::process::exit,
     });
     poll.register_epoll(p); // epoll_create1, epoll_ctl, epoll_pwait
-    k.once(p);
+    k.exit_code(p);
 }

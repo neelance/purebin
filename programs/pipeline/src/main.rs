@@ -55,6 +55,5 @@ fn setup(k: &mut Kernel) {
         WRITEV          => wc_fds.writev(),
         EXIT_GROUP      => sys::process::exit,
     });
-    k.once(lua);
-    k.once(wc);
+    k.exit_code(purebin::exit_code::last(&[lua, wc])); // both run; wc's status, as a shell's
 }

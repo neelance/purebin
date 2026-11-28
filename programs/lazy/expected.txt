@@ -1,2 +1,3 @@
 hello from the goal
+fails ran
 map: gen ran 0x; hello's store path here: false

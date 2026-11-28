@@ -232,7 +232,7 @@ Reported and not fixed (small, or needing the structure above):
 
 ## Scheduling
 
-- **`k.watch(p)`**: `k.once` and `k.serve` name a program's run;
+- **`k.watch(p)`**: `k.exit_code` and `k.serve` name programs to run;
   watching (run again when what it read changed) is still said with
   `rerun::when_changed(p, files)`. A `k.watch(p)` taking the inputs from
   the program's `Files` would put all goal kinds on the kernel.

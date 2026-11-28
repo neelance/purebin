@@ -23,5 +23,5 @@ fn setup(k: &mut Kernel) {
         MUNMAP            => sys::mem::munmap,
         EXIT_GROUP        => sys::process::exit,
     });
-    k.once(p);
+    k.exit_code(p);
 }

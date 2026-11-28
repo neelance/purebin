@@ -34,5 +34,5 @@ fn setup(k: &mut Kernel) {
     // What Node itself needs: the loader, memory, threads, clocks, libuv's
     // event loop, stdio (purebin_node::Node::register; nothing outside the kernel).
     node.register(p, fds, files, poll, pipes);
-    k.once(p);
+    k.exit_code(p);
 }

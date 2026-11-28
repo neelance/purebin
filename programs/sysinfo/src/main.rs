@@ -26,5 +26,5 @@ fn setup(k: &mut Kernel) {
         GETGID          => sys::process::getuid_root,
         EXIT_GROUP      => sys::process::exit,
     });
-    k.once(p);
+    k.exit_code(p);
 }

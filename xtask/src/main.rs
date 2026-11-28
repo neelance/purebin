@@ -1141,7 +1141,7 @@ fn new(name: &str, binary: &Path) -> ExitCode {
              purebin::syscalls!(p, {{\n        \
              // WRITE => sys::console::write,\n    \
              }});\n    \
-             k.once(p); // what to compute: the program's run, once\n}}\n"
+             k.exit_code(p); // the kernel's output: the program's exit status\n}}\n"
         )),
         ("NOTES.md", format!(
             "# {name}\n\nKernel for `bin/{bin_name}`.\n\n\

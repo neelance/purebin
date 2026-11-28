@@ -204,14 +204,14 @@ pub(crate) fn start_all() -> ! {
     crate::kernel::check_goals();
     let mut first = None;
     for p in crate::kernel::programs() {
-        let (index, pid, goal) = {
+        let (index, pid) = {
             let mut s = p.state();
             s.space = mmu::new_space();
-            (s.index, s.pid, s.goal)
+            (s.index, s.pid)
         };
-        // A goal waiting for nothing starts now; the scheduler starts the
-        // others when they're needed and their inputs are current.
-        if !goal || !p.signals_ready() {
+        // What the goals need starts now if what it waits for is current;
+        // the scheduler starts the rest when it is.
+        if !crate::kernel::needed(p) || !p.signals_ready() {
             continue;
         }
         p.state().held = false;

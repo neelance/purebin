@@ -39,5 +39,5 @@ fn setup(k: &mut Kernel) {
         GETDENTS64        => fds.getdents64(),
         SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
     });
-    k.once(p);
+    k.exit_code(p);
 }

@@ -56,5 +56,5 @@ fn setup(k: &mut Kernel) {
         "/usr/bin/writer" => e.run(writer),
         _ => e.refuse(Errno::ENOENT),
     });
-    k.once(parent);
+    k.exit_code(parent);
 }

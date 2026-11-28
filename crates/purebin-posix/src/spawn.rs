@@ -20,7 +20,7 @@
 //!     "child" => e.run(child),
 //!     _ => e.refuse(Errno::ENOENT),
 //! });
-//! k.once(parent);
+//! k.exit_code(parent);
 //! ```
 //!
 //! - **The setup function** of a template gives each of its processes its
@@ -197,7 +197,7 @@ impl Processes {
     }
 
     /// A program made in setup, like [`Kernel::program`] (named as a goal
-    /// the same way: `k.once(p)`), whose
+    /// the same way: `k.exit_code(p)`), whose
     /// template's `setup` gives its syscall table (here and in children it
     /// starts with `vfork`) from a descriptor table made for it.
     pub fn program(&'static self, k: &mut Kernel, elf: &'static [u8], argv: &'static [&'static str], setup: impl Fn(&'static Program, &'static Fds) + 'static) -> &'static Program {

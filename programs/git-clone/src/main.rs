@@ -282,7 +282,7 @@ fn setup(k: &mut Kernel) {
     let show: &'static Show = alloc::boxed::Box::leak(alloc::boxed::Box::new(Show { git: git_p, root, repo, net, step: core::cell::Cell::new(0) }));
     k.when_settled(move || show.settled()); // once nothing else has anything to do
     git_p.start_after(show);
-    k.once(git_p);
+    k.exit_code(git_p);
 }
 
 fn leak(s: alloc::string::String) -> &'static str {

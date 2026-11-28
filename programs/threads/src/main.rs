@@ -35,5 +35,5 @@ fn setup(k: &mut Kernel) {
         SCHED_YIELD     => sys::thread::sched_yield,
         NANOSLEEP       => sys::thread::nanosleep,
     });
-    k.once(p);
+    k.exit_code(p);
 }

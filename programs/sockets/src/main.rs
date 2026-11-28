@@ -46,5 +46,5 @@ fn setup(k: &mut Kernel) {
         RECVFROM        => sockets.recvfrom(),
     });
     poll.register_epoll(p); // epoll_create1, epoll_ctl, epoll_pwait
-    k.once(p);
+    k.exit_code(p);
 }

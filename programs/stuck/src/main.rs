@@ -33,5 +33,5 @@ fn setup(k: &mut Kernel) {
         PIPE2             => pipes.pipe2(),
         EXIT_GROUP        => sys::process::exit,
     });
-    k.once(p);
+    k.exit_code(p);
 }

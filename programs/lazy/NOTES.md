@@ -1,10 +1,13 @@
 # lazy
 
-One plain program (Lua printing a line) is the kernel's goal
-(`k.once(p)`): it runs. Next to it, a map
-(`purebin_map`, codegen's `gen` over one `.def` file) whose tree no
-program mounts, and a Nix store path (GNU hello) no program mounts.
-Nothing needs either (evaluation pulls: `purebin::kernel::Node`): the map doesn't run its
-tool, and the store path isn't fetched.
+Two Lua programs make the kernel's exit code
+(`k.exit_code(exit_code::first_failure(&[hello, fails]))`: the second
+exits with 3, so the kernel does). Next to them, nothing anyone needs:
+a third Lua program nobody names, a map (`purebin_map`, codegen's `gen`
+over one `.def` file) whose tree no program mounts, and a Nix store
+path (GNU hello) no program mounts. None of them runs (evaluation
+pulls: `purebin::kernel::Node`): the third program never starts, the
+map doesn't run its tool, and the store path isn't fetched. The driver
+reports once both programs ended; the kernel then exits on its own.
 
 `bin/lua` is `programs/lua`'s, `bin/gen` `programs/codegen`'s (links).

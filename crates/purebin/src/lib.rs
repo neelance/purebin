@@ -31,7 +31,7 @@
 //!
 //! A program crate configures a [`Kernel`] in its setup function: the
 //! [`Program`] to run, that program's syscall handlers, and what to
-//! compute ([`Kernel::once`]).
+//! compute: its exit code ([`Kernel::exit_code`]).
 //!
 //! ```ignore
 //! purebin::entry!(setup);
@@ -42,7 +42,7 @@
 //!         WRITE      => sys::console::write,
 //!         EXIT_GROUP => sys::process::exit,
 //!     });
-//!     k.once(p); // what to compute: p's run, once
+//!     k.exit_code(p); // the kernel's output: p's exit status
 //! }
 //! ```
 //!
@@ -60,6 +60,7 @@ pub mod clock;
 pub mod arch;
 mod boot;
 pub mod console;
+pub mod exit_code;
 pub mod hash;
 pub mod heap;
 pub mod irq;

@@ -22,11 +22,10 @@ pub struct Kernel {
     free: Table<&'static Program>,
     /// Called when the kernel is settled ([`Kernel::when_settled`]).
     drivers: Table<&'static dyn Fn() -> bool>,
-    /// What the harness wants computed ([`Kernel::once`], [`goal`]).
+    /// What the harness wants computed ([`Kernel::exit_code`], [`Kernel::serve`], [`goal`]).
     goals: Table<&'static dyn Node>,
-    /// The program whose status is the kernel's exit code: the last one
-    /// named with [`Kernel::once`].
-    result: Option<&'static Program>,
+    /// Where the kernel's exit code comes from ([`Kernel::exit_code`]).
+    result: Option<&'static dyn crate::exit_code::ExitCode>,
 }
 
 /// A list that grows while `setup` adds to it and is frozen after (see
@@ -117,21 +116,21 @@ impl Kernel {
         self.drivers.push(d, "drivers");
     }
 
-    /// The harness wants `p`'s run, once: it starts when what it waits for
-    /// is current (at boot if nothing), and the kernel's exit code is its
-    /// status, for the last program named this way (an aborted run: 104).
-    /// Programs joined by a pipe are named together (`lua | wc`: both).
-    pub fn once(&mut self, p: &'static Program) {
-        self.serve(p);
-        self.result = Some(p);
+    /// The kernel's output: its exit code comes from `code`, a program's
+    /// exit status or several merged ([`exit_code`](crate::exit_code)).
+    /// That is the kernel's goal: the programs it names run (each when
+    /// what it waits for is current: at boot if nothing), and the kernel
+    /// exits with the code once nothing can run any more. Said once.
+    pub fn exit_code(&mut self, code: &'static dyn crate::exit_code::ExitCode) {
+        assert!(self.result.is_none(), "exit_code: the kernel has one exit code; merge several (purebin::exit_code)");
+        self.goals.push(code, "goals");
+        self.result = Some(code);
     }
 
     /// The harness wants `p` running for what it does (a server, a
-    /// program a test talks to): a goal like [`once`](Self::once), whose
-    /// status isn't the kernel's exit code.
+    /// program a test talks to): a goal that gives no exit code.
     pub fn serve(&mut self, p: &'static Program) {
-        p.state().goal = true;
-        self.goals.push(p as &'static dyn Node, "goals");
+        self.goals.push(p, "goals");
     }
 
     /// Adds a program: an AArch64 Linux ELF (static or dynamically linked)
@@ -141,9 +140,10 @@ impl Kernel {
     /// syscall table; they run side by side (threads on the one CPU), and
     /// talk only through what their handlers share (e.g. a pipe in their
     /// descriptor tables, a file system). A program runs only when
-    /// something needs it: the harness names it as a goal
-    /// ([`once`](Self::once), [`serve`](Self::serve)), or code starts it
-    /// (a rule, a fetcher: [`Program::start`]).
+    /// something needs it: the kernel's exit code comes from it
+    /// ([`exit_code`](Self::exit_code)), the harness serves it
+    /// ([`serve`](Self::serve)), or code starts it (a rule, a fetcher:
+    /// [`Program::start`]).
     ///
     /// The short form of a [`Template`] (binary, name, environment) plus
     /// its first process (the returned [`Program`], with its own syscall
@@ -219,6 +219,17 @@ impl Kernel {
 }
 
 /// Uninitialized memory for a `T` from the page allocator (never freed).
+/// `value` moved into memory of its own from the page allocator, for good
+/// (so the core needs no heap).
+pub(crate) fn leak_in_frames<T: 'static>(value: T) -> &'static T {
+    let p = alloc_frames::<T>("a value");
+    // SAFETY: fresh memory, big enough and page-aligned, never freed.
+    unsafe {
+        p.write(value);
+        &*p
+    }
+}
+
 fn alloc_frames<T>(what: &str) -> *mut T {
     let addr = crate::mmu::alloc_contiguous(core::mem::size_of::<T>()).unwrap_or_else(|| panic!("out of memory for {what}"));
     addr as *mut T
@@ -417,8 +428,6 @@ pub(crate) struct ProgramState {
     /// Not started yet: waits for a goal to need it, or code to start it,
     /// and for what it waits for ([`Program::start_after`]).
     pub(crate) held: bool,
-    /// Named as a goal ([`Kernel::once`], [`Kernel::serve`]).
-    pub(crate) goal: bool,
     /// What it waits for before each start ([`Program::start_after`]).
     pub(crate) after: [Option<&'static dyn Node>; MAX_AFTER],
     /// Code mapped from files, for reports (see [`process::Addr`](crate::process::Addr)).
@@ -452,7 +461,6 @@ impl ProgramState {
             addr_of_mut!((*s).exited).write(None);
             addr_of_mut!((*s).aborted).write(None);
             addr_of_mut!((*s).held).write(false);
-            addr_of_mut!((*s).goal).write(false);
             addr_of_mut!((*s).after).write([None; MAX_AFTER]);
             crate::process::Modules::init(addr_of_mut!((*s).modules));
             addr_of_mut!((*s).cwd).write(&[]);
@@ -885,8 +893,7 @@ impl core::fmt::Display for LastProgram {
 /// exited): its threads are gone, and subsystems let go of what it held (its
 /// descriptors close, so a pipe it wrote to reaches end of file). Whether
 /// the kernel then exits is decided by the scheduler, when no thread can
-/// run (`thread::pick`): with the status of the program named last with
-/// [`Kernel::once`].
+/// run (`thread::pick`): with its exit code ([`Kernel::exit_code`]).
 #[doc(hidden)]
 pub fn end_current_program(status: u32) {
     let p = current_program();
@@ -931,32 +938,32 @@ pub(crate) fn hooks(p: &Program) -> impl Iterator<Item = &'static dyn Subsystem>
 }
 
 /// Panics at boot if the harness made programs but named nothing to
-/// compute: no goal ([`Kernel::once`], [`Kernel::serve`], [`goal`]) and no
-/// driver, so nothing would ever run.
+/// compute: no exit code ([`Kernel::exit_code`]), no goal
+/// ([`Kernel::serve`], [`goal`]) and no driver, so nothing would ever run.
 pub(crate) fn check_goals() {
     let k = get();
     assert!(
         k.setup_programs == 0 || k.goals.len > 0 || k.drivers.len > 0,
-        "no goal: say what to compute, e.g. k.once(p) for a program's run"
+        "no goal: say what to compute, e.g. k.exit_code(p) for a program's exit status"
     );
 }
 
-/// The kernel's exit status once nothing can run any more: the status of
-/// the program named last with [`Kernel::once`] (`None`: it never ran);
-/// 0 without one.
+/// The kernel's exit status once nothing can run any more: its exit code
+/// ([`Kernel::exit_code`]; `None`: not known, a program never ran); 0
+/// without one.
 pub(crate) fn final_status() -> Option<u32> {
-    match get().result {
-        None => Some(0),
-        Some(p) => p.ended().map(|e| match e {
-            Ended::Exited(status) => status,
-            Ended::Aborted(_) => EXIT_ABORTED,
-        }),
-    }
+    get().result.map_or(Some(0), |c| c.status())
 }
 
-/// The kernel's exit code when the run of the program named last with
-/// [`Kernel::once`] was aborted ([`Program::abort`]) and nothing started
-/// it again.
+/// True if the goals need `p` (at boot: it starts if its inputs are
+/// current).
+pub(crate) fn needed(p: &'static Program) -> bool {
+    Needed::walk().has(p)
+}
+
+/// A program's exit code when its run was aborted ([`Program::abort`])
+/// and nothing started it again: the kernel's, if its exit code comes
+/// from that program.
 pub const EXIT_ABORTED: u32 = 104;
 
 /// The names of the programs still waiting to start, for reports.
@@ -1127,9 +1134,9 @@ pub(crate) fn poll_devices_if_due() {
 ///
 /// The model is a lazy language's. *Leaves* change only from outside (a
 /// harness's edits, the host, a fetch); *results* are functions of their
-/// inputs (an action, a map). **Evaluation pulls**: a goal (a program
-/// the harness names, [`Kernel::once`] and [`Kernel::serve`]; a node,
-/// [`goal`]) needs what it mounts or waits for,
+/// inputs (an action, a map). **Evaluation pulls**: a goal (the
+/// kernel's exit code, [`Kernel::exit_code`]; a served program,
+/// [`Kernel::serve`]; a node, [`goal`]) needs what it mounts or waits for,
 /// and what no goal reaches is never evaluated (an unused map doesn't
 /// run, an unmounted store path isn't fetched: `programs/lazy`).
 /// **Changes only invalidate**: each file system has a version, and a
@@ -1182,7 +1189,7 @@ impl Node for Program {
 
 /// Makes `node` a goal: it's kept current (a rerun rule; a value harness
 /// code reads outside a mount, e.g. a test's driver). Programs are made
-/// goals with [`Kernel::once`] and [`Kernel::serve`].
+/// goals through [`Kernel::exit_code`] and [`Kernel::serve`].
 pub fn goal(node: &'static dyn Node) {
     get().goals.grow(node);
 }

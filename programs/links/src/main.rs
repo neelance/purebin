@@ -40,5 +40,5 @@ fn setup(k: &mut Kernel) {
         GETDENTS64        => fds.getdents64(),
         WRITE             => fds.write(),
     });
-    k.once(p);
+    k.exit_code(p);
 }

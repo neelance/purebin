@@ -22,5 +22,5 @@ fn setup(k: &mut Kernel) {
         BRK               => sys::mem::brk,
         EXIT_GROUP        => sys::process::exit,
     });
-    k.once(p);
+    k.exit_code(p);
 }
