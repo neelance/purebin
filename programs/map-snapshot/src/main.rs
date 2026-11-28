@@ -1,14 +1,13 @@
 //! Kernel for a program that reads a map's published tree while the map
-//! publishes a new one: its run must see one tree. See NOTES.md.
+//! publishes a new one: its run must see one tree. The input changes in
+//! the reader's own `nanosleep`, between its two reads. See NOTES.md.
 
 #![no_std]
 #![no_main]
 
 extern crate alloc;
 
-use core::cell::Cell;
-
-use purebin::{Kernel, Program, println};
+use purebin::{Kernel, println};
 use purebin_posix as sys;
 use sys::fs::{Files, Ram};
 
@@ -43,6 +42,19 @@ fn setup(k: &mut Kernel) {
     let fds = sys::fd::Fds::new(reader);
     let files = Files::new(fds, Ram::new());
     files.mount("/gen", step.reader()); // it starts after the first publish
+    // While it sleeps between its two reads: both .def files change, so
+    // the map runs gen again and publishes a new tree during the run.
+    let sleep = move |ctx: &mut purebin::syscall::Ctx, args: [u64; 6]| {
+        println!("-- a.def and b.def edited while the reader sleeps");
+        input.file("/a.def", b"struct one\n");
+        input.file("/b.def", b"struct two\n");
+        sys::thread::nanosleep(ctx, args)
+    };
+    // At its exit: the map had published the new tree before then.
+    let exit = move |ctx: &mut purebin::syscall::Ctx, args: [u64; 6]| {
+        println!("map published {}x before the reader exited", step.publishes());
+        sys::process::exit(ctx, args)
+    };
     purebin::syscalls!(reader, {
         SET_TID_ADDRESS => sys::process::set_tid_address,
         OPENAT          => files.openat(),
@@ -50,39 +62,8 @@ fn setup(k: &mut Kernel) {
         CLOSE           => fds.close(),
         WRITEV          => fds.writev(),
         IOCTL           => sys::console::ioctl_not_a_tty,
-        NANOSLEEP       => sys::thread::nanosleep,
-        EXIT_GROUP      => sys::process::exit,
+        NANOSLEEP       => sleep,
+        EXIT_GROUP      => exit,
     });
-
     k.exit_code(reader);
-    let script: &'static Script = alloc::boxed::Box::leak(alloc::boxed::Box::new(Script { input, reader, edited: Cell::new(false) }));
-    k.when_settled(move || script.settled()); // once nothing else has anything to do
-}
-
-/// Edits the input while the reader sleeps (the map runs gen again and
-/// publishes), then ends the kernel once the reader is done.
-struct Script {
-    input: &'static Ram,
-    reader: &'static Program,
-    edited: Cell<bool>,
-}
-
-impl Script {
-    /// Called when the kernel is settled ([`Kernel::when_settled`]): true if it did something.
-    fn settled(&self) -> bool {
-        if self.reader.is_waiting() {
-            return false;
-        }
-        if self.reader.ended().is_some() {
-            println!("-- done");
-            purebin::exit(0);
-        }
-        if self.edited.replace(true) {
-            return false;
-        }
-        println!("-- a.def and b.def edited (the map publishes again)");
-        self.input.file("/a.def", b"struct one\n");
-        self.input.file("/b.def", b"struct two\n");
-        true
-    }
 }
