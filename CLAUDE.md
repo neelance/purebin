@@ -62,7 +62,8 @@ To write a kernel for a program, read `README.md` first.
     virtio-net + smoltcp, `host_port!`, `outbound!`).
   - `purebin-host`: `p9` (the 9P2000.L client), `Host` (a host directory
     over 9P, `host_dir!`), `cache` (an action cache on the host: outputs
-    reused when reads match, `host_cache!`).
+    reused when reads match, a run with the same key in flight waited
+    for, records kept in memory, `host_cache!`).
   - `purebin-dashboard`: the dashboard program (`bin/dashboard`, Rust
     std, built by `user/build.sh`; its page `dashboard.html`): re-runs,
     each rule's last run (`Rule::last_run`), links, read from

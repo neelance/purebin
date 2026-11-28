@@ -55,9 +55,16 @@
 //! it isn't stored, and it is tried again after a backoff. Every write goes to a temporary name first
 //! and is renamed into place, so readers never see half a file.
 //!
+//! Records are kept in memory once read or stored, with their trees once
+//! a hit needs them: a lookup that finds a record it has already seen
+//! doesn't go to the host (a map asks for every run whenever its input
+//! changes); one that doesn't lists the directory again, for records of
+//! earlier boots or other kernels.
+//!
 //! Shortcuts: the kernel image hash changes with every rebuild of the
 //! kernel, so a harness change misses for every action; nothing is ever
-//! removed from the cache; a cached tree is copied into RAM.
+//! removed from the cache, nor from its memory; a cached tree is copied
+//! into RAM.
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -114,6 +121,14 @@ pub struct Cache {
     temp: Cell<u64>,
     /// Each key's run in flight (by action directory).
     flights: RefCell<BTreeMap<Vec<u8>, &'static Flight>>,
+    /// The records seen in each action directory, by name.
+    known: RefCell<BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, Known>>>,
+}
+
+/// A record in memory, with its tree once a hit read it.
+struct Known {
+    record: Record,
+    tree: Option<&'static Ram>,
 }
 
 /// Connects to the cache directory. Panics if QEMU doesn't share it (the
@@ -125,7 +140,7 @@ pub fn open(rec: &'static HostCache) -> &'static Cache {
     for dir in [&b"blobs"[..], b"trees", b"actions", b"downloads"] {
         client.mkdir(b"", dir).expect("cache: can't make its directories");
     }
-    Box::leak(Box::new(Cache { client: RefCell::new(client), identity, temp: Cell::new(0), flights: RefCell::default() }))
+    Box::leak(Box::new(Cache { client: RefCell::new(client), identity, temp: Cell::new(0), flights: RefCell::default(), known: RefCell::default() }))
 }
 
 #[doc(hidden)]
@@ -155,7 +170,7 @@ impl Cache {
     /// `env`, and the kernel image (the cache's identity) and the kernel
     /// arguments given at boot ([`keyed`](purebin::kernel_args::keyed)):
     /// everything that says what the action does but its inputs, whose
-    /// reads a record must also match ([`Key::lookup`]). For code that
+    /// reads a record must also match ([`Key::decide`]). For code that
     /// caches runs ([`Cache::action`], `purebin_map`).
     pub fn key(&'static self, name: &str, argv: &[&str], env: &[&str]) -> Key {
         let mut id = Vec::new();
@@ -170,31 +185,47 @@ impl Cache {
             id.extend_from_slice(arg.as_bytes());
             id.push(0);
         }
-        let dir = self.action_dir(&id);
-        let flight = *self.flights.borrow_mut().entry(dir.clone()).or_insert_with(|| Box::leak(Box::new(Flight { runner: Cell::new(None) })));
+        let dir = format!("actions/{}", hex(&sha256(&[&self.identity[..], b"\0", &id].concat()))).into_bytes();
+        // The first key for the directory this boot makes it.
+        let flight = *self.flights.borrow_mut().entry(dir.clone()).or_insert_with(|| {
+            self.client.borrow_mut().mkdir(b"actions", &dir[8..]).expect("cache: can't make an action directory");
+            Box::leak(Box::new(Flight { runner: Cell::new(None) }))
+        });
         Key { cache: self, dir, flight }
-    }
-
-    /// The directory of the action named `name` (`actions/<hash>`, made
-    /// if it isn't there): its records.
-    fn action_dir(&self, name: &[u8]) -> Vec<u8> {
-        let dir = format!("actions/{}", hex(&sha256(&[&self.identity[..], b"\0", name].concat())));
-        self.client.borrow_mut().mkdir(b"actions", &dir.as_bytes()[8..]).expect("cache: can't make an action directory");
-        dir.into_bytes()
     }
 
     /// A record in action directory `dir` whose read sets hold now (one
     /// per `reads`), with its output tree (one whose tree can't be read
     /// is skipped).
     fn find_record(&self, dir: &[u8], reads: &[&Reads]) -> Option<(Record, &'static Ram)> {
-        let names = self.client.borrow_mut().list(dir).ok()?;
-        for name in names.iter().filter(|n| !n.starts_with(b".")) {
-            let Ok(bytes) = self.client.borrow_mut().read_file(&[dir, b"/", name].concat()) else { continue };
-            let Some(record) = Record::parse(&bytes) else { continue };
-            if record.reads.len() == reads.len() && reads.iter().zip(&record.reads).all(|(r, e)| r.matches(e))
-                && let Some(tree) = self.get_tree(&record.tree)
-            {
-                return Some((record, tree));
+        let holds = |r: &Record| r.reads.len() == reads.len() && reads.iter().zip(&r.reads).all(|(r, e)| r.matches(e));
+        // The records in memory first; then any the host has that aren't.
+        let mut fresh = Vec::new();
+        for pass in 0..2 {
+            if pass == 1 {
+                let names = self.client.borrow_mut().list(dir).ok()?;
+                let mut known = self.known.borrow_mut();
+                let known = known.entry(dir.to_vec()).or_default();
+                let new: Vec<Vec<u8>> = names.into_iter().filter(|n| !n.starts_with(b".") && !known.contains_key(n)).collect();
+                for name in new {
+                    let Ok(bytes) = self.client.borrow_mut().read_file(&[dir, b"/", &name].concat()) else { continue };
+                    let Some(record) = Record::parse(&bytes) else { continue };
+                    known.insert(name.clone(), Known { record, tree: None });
+                    fresh.push(name);
+                }
+            }
+            let mut known = self.known.borrow_mut();
+            let Some(known) = known.get_mut(dir) else { continue };
+            for (_, k) in known.iter_mut().filter(|(n, _)| pass == 0 || fresh.contains(*n)) {
+                if !holds(&k.record) {
+                    continue;
+                }
+                if k.tree.is_none() {
+                    k.tree = self.get_tree(&k.record.tree);
+                }
+                if let Some(tree) = k.tree {
+                    return Some((k.record.clone(), tree));
+                }
             }
         }
         None
@@ -236,8 +267,12 @@ impl Cache {
     /// exported read sets, the exit status and terminal output.
     fn store_record(&self, dir: &[u8], output: &'static dyn FileSystem, reads: &[Vec<u8>], status: u32, terminal: &[u8]) -> Result<(), purebin::Errno> {
         let tree = hex(&self.put_tree(output)?).into_bytes();
-        let bytes = Record { tree, reads: reads.to_vec(), status, terminal: terminal.to_vec() }.bytes();
-        self.put(dir, hex(&sha256(&bytes)).as_bytes(), &bytes)
+        let record = Record { tree, reads: reads.to_vec(), status, terminal: terminal.to_vec() };
+        let bytes = record.bytes();
+        let name = hex(&sha256(&bytes)).into_bytes();
+        self.put(dir, &name, &bytes)?;
+        self.known.borrow_mut().entry(dir.to_vec()).or_default().insert(name, Known { record, tree: None });
+        Ok(())
     }
 
     /// Writes `data` as `dir/name` unless it's there: a temporary name,
@@ -375,6 +410,7 @@ impl Memo for Memoized {
 }
 
 /// What runs of an action are looked up and stored under ([`Cache::key`]).
+#[derive(Clone)]
 pub struct Key {
     cache: &'static Cache,
     /// `actions/<hash>`: its records.
@@ -430,7 +466,7 @@ impl Key {
 
     /// A stored run whose read sets (one per `reads`, in the order they
     /// were stored) all hold now, with its output tree.
-    pub fn lookup(&self, reads: &[&Reads]) -> Option<(Record, &'static Ram)> {
+    fn lookup(&self, reads: &[&Reads]) -> Option<(Record, &'static Ram)> {
         self.cache.find_record(&self.dir, reads)
     }
 
@@ -449,6 +485,7 @@ impl Key {
 /// A stored run: its output tree (hash, hex), read sets, exit status and
 /// terminal output.
 #[doc(hidden)]
+#[derive(Clone)]
 pub struct Record {
     pub tree: Vec<u8>,
     pub reads: Vec<Vec<u8>>,

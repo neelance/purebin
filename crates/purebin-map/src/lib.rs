@@ -27,16 +27,18 @@
 //! **A run** sees the input tree read-only at `/` (its reads are tracked,
 //! [`Reads`]) and writes into `/out`, a fresh empty tree of its own. Runs
 //! don't see each other's output, so their order doesn't matter; all
-//! pending runs start at once (programs on the one CPU, interleaved). A
-//! run whose arguments were seen before and whose recorded reads still
-//! hold isn't run again. Otherwise the action cache
-//! ([`purebin_host::cache`](purebin_host::cache)) is asked for a record of
-//! a run with the same arguments whose reads hold (also from an earlier
-//! boot); only then does the tool run, and its output and reads are
+//! pending runs start at once (programs on the one CPU, interleaved).
+//! Whenever an input changes, the map asks the action cache
+//! ([`purebin_host::cache`]) about every run the mapping says: a record of
+//! a run with the same arguments whose reads hold (from this boot, from
+//! memory, or an earlier one) is its result; a run with the same key in
+//! flight is waited for; else the tool runs, and its output and reads are
 //! stored, whatever its exit status (a failure is a result: a hit on it
-//! fails again without running the tool). A run the kernel aborts
-//! ([`Program::abort`]) fails without being stored; it's tried again when
-//! an input changes.
+//! fails again without running the tool). The map keeps no runs of its
+//! own beyond the ones going: an input that changed while a run went
+//! makes the cache miss when it's asked again, and the run goes again. A
+//! run the kernel aborts ([`Program::abort`]) fails without being stored;
+//! it's tried again when an input changes.
 //!
 //! **The output tree**: once every run has its output, the input and all
 //! `/out` trees are merged (directories may be shared; a path written by
@@ -62,8 +64,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
+
 use purebin::kernel::{EXIT_ABORTED, Ended, Kernel, Node, Program, Subsystem, Template};
-use purebin_host::cache::{Cache, Key};
+use purebin_host::cache::{Answer, Cache, Key};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{FileSystem, Files, Item, Mounted, Ram, Reads, Tree, Var, walk};
 
@@ -113,34 +116,28 @@ struct Worker {
     reads: Vec<&'static Reads>,
     /// The tree behind its `/out`.
     out: &'static Ram,
-    /// The run it does (its id).
-    run: u64,
+    /// The run it does, and what it's stored under.
+    argv: Vec<String>,
+    key: Key,
 }
 
 enum State {
-    /// To be looked up in the cache, then run.
-    Pending,
+    /// To ask the cache about: a hit, a wait, or a run.
+    Asking,
+    /// A run with its key is in flight elsewhere: ask again once this
+    /// node is current.
+    Waiting(&'static dyn Node),
     /// A worker runs it.
     Running,
-    /// Its exit status (an abort's: [`EXIT_ABORTED`]), output, and what
-    /// it read (one set per input).
-    Ended(u32, Tree, Vec<Vec<u8>>),
+    /// Its exit status (an abort's: [`EXIT_ABORTED`]) and output.
+    Ended(u32, Tree),
 }
 
+/// A run the mapping asks for (by its arguments, in [`Map`]'s `runs`).
 struct Run {
-    id: u64,
-    argv: &'static [&'static str],
     /// What it's looked up and stored under in the cache.
     key: Key,
     state: State,
-    /// The mapping still asks for it.
-    wanted: bool,
-}
-
-impl Run {
-    fn label(&self) -> String {
-        self.argv.join(" ")
-    }
 }
 
 /// A mapped build step (see the [module docs](self)).
@@ -152,8 +149,10 @@ pub struct Map {
     mapping: Box<dyn Fn(&dyn FileSystem, &mut Runs)>,
     tool: RefCell<Option<Tool>>,
     workers: RefCell<Vec<Worker>>,
-    runs: RefCell<Vec<Run>>,
-    next_id: Cell<u64>,
+    /// The runs the mapping asks for now, by arguments.
+    runs: RefCell<BTreeMap<Vec<String>, Run>>,
+    /// Itself, as the node that runs what it claims.
+    me: Cell<Option<&'static Map>>,
     /// The inputs' trees' hashes as last mapped.
     seen: RefCell<Option<Vec<[u8; 32]>>>,
     /// Something changed since the last publish (or failure report).
@@ -180,7 +179,7 @@ impl Map {
             tool: RefCell::new(None),
             workers: RefCell::default(),
             runs: RefCell::default(),
-            next_id: Cell::new(0),
+            me: Cell::new(None),
             seen: RefCell::new(None),
             dirty: Cell::new(false),
             merged: RefCell::new(Tree::empty()),
@@ -189,6 +188,7 @@ impl Map {
             publishes: Cell::new(0),
             failed: Cell::new(false),
         }));
+        map.me.set(Some(map));
         map.add_input("/", input);
         purebin::kernel::register_subsystem(map);
         map
@@ -221,15 +221,6 @@ impl Map {
         self
     }
 
-    /// The first input whose reads in `exported` (one set per input) would
-    /// be different now: its path.
-    fn changed(&self, exported: &[Vec<u8>]) -> Option<Vec<u8>> {
-        self.inputs.borrow().iter().zip(exported).find_map(|(input, reads)| {
-            input.check.load(reads);
-            input.check.changed()
-        })
-    }
-
     /// The inputs' trees' hashes now.
     fn hashes(&self) -> Vec<[u8; 32]> {
         self.inputs.borrow().iter().map(|i| i.var.tree().hash()).collect()
@@ -248,7 +239,9 @@ impl Map {
         self.ran.get()
     }
 
-    /// How often a run's output came from the action cache.
+    /// How often the action cache answered for a run: also one whose reads
+    /// still held when an input changed, and each run that ran, once
+    /// stored.
     pub fn hits(&self) -> u32 {
         self.hits.get()
     }
@@ -259,7 +252,7 @@ impl Map {
     }
 
     fn all_ended(&self) -> bool {
-        self.runs.borrow().iter().all(|r| matches!(r.state, State::Ended(..)))
+        self.runs.borrow().values().all(|r| matches!(r.state, State::Ended(..)))
     }
 
     /// True when nothing is left to do for the inputs as they are now:
@@ -269,105 +262,101 @@ impl Map {
     }
 
     /// A worker's run ended: it exited with a status (a result, stored
-    /// whatever the status, as `sys::run` says), or the kernel aborted it
-    /// (not a result: not stored; tried again when an input changes).
+    /// whatever the status, as `sys::run` says; the cache is asked again,
+    /// and misses if an input it read changed meanwhile), or the kernel
+    /// aborted it (not a result: not stored; tried again when an input
+    /// changes).
     fn finish(&self, w: &Worker, ended: Ended) {
-        let mut runs = self.runs.borrow_mut();
-        let Some(i) = runs.iter().position(|r| r.id == w.run) else { return };
-        let label = runs[i].label();
-        // Any exit is a result (stored), an abort isn't (`Key::store`).
-        if let Err(e) = runs[i].key.store(ended, w.out, &w.reads, b"") {
+        let label = w.argv.join(" ");
+        let stored = w.key.store(ended, w.out, &w.reads, b"");
+        if let Err(e) = stored {
             purebin::klog!("map {}: storing `{label}` in the cache failed: errno {}", self.name, e.0);
         }
-        let reads: Vec<Vec<u8>> = w.reads.iter().map(|r| r.export()).collect();
-        let status = match ended {
-            Ended::Exited(status) => status,
+        let mut runs = self.runs.borrow_mut();
+        let Some(run) = runs.get_mut(&w.argv) else { return }; // not asked for any more
+        run.state = match ended {
+            Ended::Exited(_) if stored.is_ok() => State::Asking,
+            Ended::Exited(status) => State::Ended(status, Tree::from_fs(w.out)),
             Ended::Aborted(why) => {
                 purebin::klog!("map {}: `{label}` aborted: {why}", self.name);
-                EXIT_ABORTED
+                State::Ended(EXIT_ABORTED, Tree::empty())
             }
         };
-        // An input changed while it ran (in what it read): again.
-        runs[i].state = match self.changed(&reads) {
-            Some(_) => State::Pending,
-            None => State::Ended(status, Tree::from_fs(w.out), reads),
-        };
-        if !runs[i].wanted {
-            runs.remove(i);
-        }
-        self.dirty.set(true);
     }
 
-    /// Maps the input again: runs it no longer asks for go, new ones come,
-    /// ones whose reads changed run again.
+    /// Maps the input again: the runs it asks for, each to be asked about
+    /// (one with a worker going is that worker's).
     fn remap(&self) {
         let mut asked = Runs::default();
         (self.mapping)(self.inputs.borrow()[0].now, &mut asked);
-        let mut runs = self.runs.borrow_mut();
-        for r in runs.iter_mut() {
-            r.wanted = false;
-        }
-        for argv in asked.argvs {
-            if let Some(r) = runs.iter_mut().find(|r| r.argv.iter().eq(argv.iter())) {
-                r.wanted = true;
-                if let State::Ended(_, _, reads) = &r.state
-                    && let Some(path) = self.changed(reads)
-                {
-                    purebin::klog!("map {}: {} changed: `{}` again", self.name, String::from_utf8_lossy(&path), r.label());
-                    r.state = State::Pending;
-                }
-                continue;
-            }
-            let id = self.next_id.get();
-            self.next_id.set(id + 1);
-            let argv = leak_strs(&argv);
-            let env = self.tool.borrow().as_ref().map_or(&[][..], |t| t.template.environment());
-            let key = self.cache.key(&format!("map\0{}", self.name), argv, env);
-            runs.push(Run { id, argv, key, state: State::Pending, wanted: true });
-        }
-        // Runs not asked for go (a running one once it's done).
-        runs.retain(|r| r.wanted || matches!(r.state, State::Running));
+        let env = self.tool.borrow().as_ref().map_or(&[][..], |t| t.template.environment());
+        let workers = self.workers.borrow();
+        let runs = asked.argvs.into_iter().map(|argv| {
+            let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
+            let key = self.cache.key(&format!("map\0{}", self.name), &refs, env);
+            let state = if workers.iter().any(|w| w.argv == argv) { State::Running } else { State::Asking };
+            (argv, Run { key, state })
+        });
+        *self.runs.borrow_mut() = runs.collect();
         self.dirty.set(true);
     }
 
-    /// Pending runs: from the cache, or started. True if one was.
-    fn start_pending(&self) -> bool {
+    /// Asks the cache about runs to ask about (or done waiting): a hit, a
+    /// wait, or a worker started. True if one was.
+    fn ask(&self) -> bool {
         let mut acted = false;
-        let mut runs = self.runs.borrow_mut();
-        for r in runs.iter_mut().filter(|r| r.wanted && matches!(r.state, State::Pending)) {
-            acted = true;
-            let checks: Vec<&Reads> = self.inputs.borrow().iter().map(|i| i.check).collect();
-            if let Some((record, tree)) = r.key.lookup(&checks) {
-                purebin::klog!("map {}: cache hit for `{}` (exit {})", self.name, r.label(), record.status);
-                self.hits.set(self.hits.get() + 1);
-                r.state = State::Ended(record.status, Tree::from_fs(tree), record.reads);
-                continue;
+        let me: &'static dyn Node = self.me.get().expect("map: itself");
+        let checks: Vec<&Reads> = self.inputs.borrow().iter().map(|i| i.check).collect();
+        for (argv, r) in self.runs.borrow_mut().iter_mut() {
+            match r.state {
+                State::Asking => {}
+                State::Waiting(run) if run.current() => {}
+                _ => continue,
             }
-            let tool = self.tool.borrow();
-            let tool = tool.as_ref().unwrap_or_else(|| panic!("map {}: no tool (Map::tool)", self.name));
-            purebin::klog!("map {}: running `{}`", self.name, r.label());
-            let out = Ram::new();
-            let mut reads = None;
-            let program = tool.template.spawn(r.argv, |p| {
-                let fds = Fds::new(p);
-                let inputs = self.inputs.borrow();
-                // The run's own tree of the input: it can't change under it.
-                let files = Files::new(fds, purebin_posix::fs::bound_now(inputs[0].var));
-                files.mount("/out", out);
-                for i in &inputs[1..] {
-                    files.mount(i.at, i.var);
+            acted = true;
+            let label = argv.join(" ");
+            match r.key.decide(&checks, me) {
+                Answer::Hit(record, tree) => {
+                    self.hits.set(self.hits.get() + 1);
+                    r.state = State::Ended(record.status, Tree::from_fs(tree));
                 }
-                let tracked = files.inputs(); // the input (its root), then the others
-                (tool.setup)(p, fds, files);
-                assert!(files.inputs().len() == tracked.len(), "map {}: the tool's setup mounted an input: mount it with Map::mount (its reads must be in the runs' keys)", self.name);
-                reads = Some(tracked);
-            });
-            let reads = reads.expect("map: spawn ran the setup");
-            self.workers.borrow_mut().push(Worker { program, reads, out, run: r.id });
-            r.state = State::Running;
-            self.ran.set(self.ran.get() + 1);
+                Answer::Wait(run) => {
+                    purebin::klog!("map {}: `{label}` is in flight: waiting for it", self.name);
+                    r.state = State::Waiting(run);
+                }
+                Answer::Run => {
+                    purebin::klog!("map {}: running `{label}`", self.name);
+                    self.workers.borrow_mut().push(self.spawn(argv, r.key.clone()));
+                    r.state = State::Running;
+                    self.ran.set(self.ran.get() + 1);
+                }
+            }
         }
         acted
+    }
+
+    /// A worker for the run `argv`: a process of the tool, the input at
+    /// `/` (the tree it holds now), its output at `/out`, the other inputs.
+    fn spawn(&self, argv: &[String], key: Key) -> Worker {
+        let tool = self.tool.borrow();
+        let tool = tool.as_ref().unwrap_or_else(|| panic!("map {}: no tool (Map::tool)", self.name));
+        let out = Ram::new();
+        let mut reads = None;
+        let program = tool.template.spawn(leak_strs(argv), |p| {
+            let fds = Fds::new(p);
+            let inputs = self.inputs.borrow();
+            // The run's own tree of the input: it can't change under it.
+            let files = Files::new(fds, purebin_posix::fs::bound_now(inputs[0].var));
+            files.mount("/out", out);
+            for i in &inputs[1..] {
+                files.mount(i.at, i.var);
+            }
+            let tracked = files.inputs(); // the input (its root), then the others
+            (tool.setup)(p, fds, files);
+            assert!(files.inputs().len() == tracked.len(), "map {}: the tool's setup mounted an input: mount it with Map::mount (its reads must be in the runs' keys)", self.name);
+            reads = Some(tracked);
+        });
+        Worker { program, reads: reads.expect("map: spawn ran the setup"), out, argv: argv.to_vec(), key }
     }
 
     /// Every run ended: the input and their outputs merged and published;
@@ -375,22 +364,24 @@ impl Map {
     fn publish(&self) {
         self.dirty.set(false);
         let runs = self.runs.borrow();
-        let mut order: Vec<&Run> = runs.iter().filter(|r| r.wanted).collect();
-        order.sort_by(|a, b| a.argv.cmp(b.argv));
-        let failed: Vec<String> = order
+        let failed: Vec<String> = runs
             .iter()
-            .filter_map(|r| match r.state {
-                State::Ended(status, ..) if status != 0 => Some(format!("`{}` (exit {status})", r.label())),
+            .filter_map(|(argv, r)| match r.state {
+                State::Ended(status, _) if status != 0 => Some(format!("`{}` (exit {status})", argv.join(" "))),
                 _ => None,
             })
             .collect();
-        let result = if failed.is_empty() { merge(self.inputs.borrow()[0].var.tree(), &order) } else { Err(format!("{} failed", failed.join(", "))) };
+        let outputs = runs.iter().filter_map(|(argv, r)| match &r.state {
+            State::Ended(_, out) => Some((argv.join(" "), out)),
+            _ => None,
+        });
+        let result = if failed.is_empty() { merge(self.inputs.borrow()[0].var.tree(), outputs) } else { Err(format!("{} failed", failed.join(", "))) };
         match result {
             Ok(tree) => {
                 *self.merged.borrow_mut() = tree;
                 self.publishes.set(self.publishes.get() + 1);
                 self.failed.set(false);
-                purebin::klog!("map {}: published ({} runs)", self.name, order.len());
+                purebin::klog!("map {}: published ({} runs)", self.name, runs.len());
             }
             Err(why) => {
                 purebin::klog!("map {}: not published: {why}", self.name);
@@ -403,13 +394,12 @@ impl Map {
 /// `input` with each run's output added; a path written twice (by two
 /// runs, or by a run and the input) is a conflict. Directories may be
 /// shared.
-fn merge(input: Tree, runs: &[&Run]) -> Result<Tree, String> {
+fn merge<'a>(input: Tree, outputs: impl Iterator<Item = (String, &'a Tree)>) -> Result<Tree, String> {
     let mut merged = input;
     // Who wrote each file and link (the input's aren't in it).
     let mut owners: BTreeMap<String, String> = BTreeMap::new();
-    for r in runs {
-        let State::Ended(_, out, _) = &r.state else { continue };
-        let who = format!("`{}`", r.label());
+    for (label, out) in outputs {
+        let who = format!("`{label}`");
         for (path, item) in out.walk() {
             let there = merged.get(&path);
             let owner = || owners.get(&path).cloned().unwrap_or_else(|| "the input".into());
@@ -443,16 +433,22 @@ impl Node for Map {
         self.publishes.get() > 0 && self.settled()
     }
 
-    /// Its inputs (variables: a source, another map).
+    /// Its inputs (variables: a source, another map), and runs in flight
+    /// elsewhere that it waits for.
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         for i in self.inputs.borrow().iter() {
             each(i.var);
         }
+        for r in self.runs.borrow().values() {
+            if let State::Waiting(run) = r.state {
+                each(run);
+            }
+        }
     }
 
     /// Needed: finish ended runs, map the inputs again if they changed,
-    /// start pending runs (or take them from the cache), publish once all
-    /// ended.
+    /// ask the cache about runs (a hit, a wait, or a worker started),
+    /// publish once all ended.
     fn advance(&self) -> bool {
         let mut acted = false;
         let done: Vec<Worker> = {
@@ -472,7 +468,7 @@ impl Node for Map {
             self.remap();
             acted = true;
         }
-        acted |= self.start_pending();
+        acted |= self.ask();
         if self.dirty.get() && self.all_ended() {
             self.publish();
             acted = true;
@@ -482,7 +478,7 @@ impl Node for Map {
 
     /// Work for the inputs as they were last seen.
     fn waits_outside(&self) -> bool {
-        self.dirty.get() || self.runs.borrow().iter().any(|r| matches!(r.state, State::Pending))
+        self.dirty.get() || self.runs.borrow().values().any(|r| matches!(r.state, State::Asking | State::Waiting(_)))
     }
 }
 
