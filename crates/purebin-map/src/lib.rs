@@ -69,7 +69,7 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
 
-use purebin::kernel::{EXIT_ABORTED, Ended, Kernel, Node, Program, Subsystem, Template};
+use purebin::kernel::{EXIT_ABORTED, Ended, Kernel, Node, Program, Step, Subsystem, Template};
 use purebin_host::cache::{Answer, Cache, Key};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{FileSystem, Files, Item, Mounted, Ram, Reads, Tree, Var, walk};
@@ -140,9 +140,9 @@ impl Node for Worker {
 
     /// The run ended: stored (any exit is a result, an abort isn't:
     /// `Key::store`), its claim ended, its process released.
-    fn advance(&self) -> bool {
-        let Some((program, label, key)) = self.run.borrow().clone() else { return false };
-        let Some(ended) = program.ended() else { return false };
+    fn advance(&self) -> Step {
+        let Some((program, label, key)) = self.run.borrow().clone() else { return Step::Waits };
+        let Some(ended) = program.ended() else { return Step::Waits };
         if let Err(e) = key.store(ended, self.out, &self.reads, b"") {
             purebin::klog!("map {}: storing `{label}` in the cache failed: errno {}", self.map, e.0);
         }
@@ -158,7 +158,7 @@ impl Node for Worker {
         *self.run.borrow_mut() = None;
         program.release();
         *self.done.borrow_mut() = Some(done);
-        true
+        Step::Moved
     }
 }
 
@@ -473,7 +473,7 @@ impl Node for Map {
 
     /// Needed: a new evaluation if the inputs changed, the runs moved on,
     /// the result once every run ended.
-    fn advance(&self) -> bool {
+    fn advance(&self) -> Step {
         let mut acted = false;
         if self.seen.borrow().as_ref() != Some(&self.hashes()) {
             self.evaluate();
@@ -484,7 +484,7 @@ impl Node for Map {
             self.conclude();
             acted = true;
         }
-        acted
+        if acted { Step::Moved } else { Step::Waits }
     }
 }
 
@@ -524,7 +524,7 @@ impl Subsystem for Map {
     fn idle(&self) -> bool {
         let ended: Vec<&'static Worker> = self.workers.borrow().iter().copied().filter(|w| w.run.borrow().as_ref().is_some_and(|(p, ..)| p.ended().is_some())).collect();
         for w in &ended {
-            w.advance();
+            let _ = w.advance();
         }
         !ended.is_empty()
     }

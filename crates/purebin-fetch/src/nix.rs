@@ -377,13 +377,11 @@ impl Node for Closure {
     fn current(&self) -> bool {
         self.state.get() == Phase::Done
     }
-    /// Needed: fetch it (the store does the work, `Nix`'s idle).
-    fn advance(&self) -> bool {
+    /// Needed: fetch it (the store does the work, `Nix`'s idle, while it
+    /// waits for the downloads).
+    fn advance(&self) -> purebin::Step {
         self.fetch();
-        false
-    }
-    fn waits_outside(&self) -> bool {
-        !self.current() && !self.failed()
+        if self.failed() { purebin::Step::Waits } else { purebin::Step::WaitsOutside }
     }
 }
 

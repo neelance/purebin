@@ -1250,17 +1250,27 @@ pub trait Node {
     /// passed to `each`.
     fn inputs(&self, _each: &mut dyn FnMut(&'static dyn Node)) {}
     /// It's needed (a goal reaches it), its inputs are current and it
-    /// isn't: make progress (fetch, decide, run the producer). True if it
-    /// did something. Called again on each pass until it's current.
-    fn advance(&self) -> bool {
-        false
+    /// isn't: make progress (fetch, decide, run the producer), and say
+    /// what happened ([`Step`]). Called again on each pass until it's
+    /// current.
+    fn advance(&self) -> Step {
+        Step::Waits
     }
-    /// While needed: it waits for something outside the kernel (the
-    /// network, the host; a change of an input the harness or the host
-    /// makes, for a rule that keeps watching), so the kernel stays up.
-    fn waits_outside(&self) -> bool {
-        false
-    }
+}
+
+/// What a node's [`advance`](Node::advance) did.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Step {
+    /// Something changed (a run started or ended, a decision, a result):
+    /// the scheduler looks at the graph again.
+    Moved,
+    /// Nothing to do now: it waits for a thread (its program running) or
+    /// another node.
+    Waits,
+    /// Nothing to do now: it waits for something outside the kernel (the
+    /// network, a DNS answer, the host), so the kernel stays up while
+    /// nothing else moves instead of reporting a deadlock.
+    WaitsOutside,
 }
 
 /// A program as a value of the graph: current once it has started (a
@@ -1273,9 +1283,9 @@ impl Node for Program {
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         Program::inputs(self, each);
     }
-    fn advance(&self) -> bool {
+    fn advance(&self) -> Step {
         self.start();
-        true
+        Step::Moved
     }
 }
 
@@ -1349,7 +1359,20 @@ fn inputs_current(node: &dyn Node) -> bool {
 /// first's cache hit). True if something was done.
 fn schedule() -> bool {
     let needed = Needed::walk();
-    needed.iter().any(|node| !node.current() && inputs_current(node) && node.advance())
+    let mut outside = false;
+    let moved = needed.iter().filter(|node| !node.current() && inputs_current(*node)).any(|node| match node.advance() {
+        Step::Moved => true,
+        Step::Waits => false,
+        Step::WaitsOutside => {
+            outside = true;
+            false
+        }
+    });
+    // A pass that moved nothing asked every node that could move.
+    if !moved {
+        WAITS_OUTSIDE.store(outside, core::sync::atomic::Ordering::Relaxed);
+    }
+    moved
 }
 
 /// How often idle subsystems are asked again while the CPU has nothing to do.
@@ -1395,10 +1418,15 @@ fn exit_code_known() -> bool {
 
 /// True if a subsystem keeps the kernel running (see
 /// [`Subsystem::keeps_alive`]), or a needed node waits for something
-/// outside ([`Node::waits_outside`]).
+/// outside (the last scheduler pass that moved nothing:
+/// [`Step::WaitsOutside`]).
 pub(crate) fn kept_alive() -> bool {
-    subsystems().any(|s| s.keeps_alive()) || Needed::walk().iter().any(|n| n.waits_outside())
+    subsystems().any(|s| s.keeps_alive()) || WAITS_OUTSIDE.load(core::sync::atomic::Ordering::Relaxed)
 }
+
+/// A node said [`Step::WaitsOutside`] in the last scheduler pass that
+/// moved nothing.
+static WAITS_OUTSIDE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// Makes `s` one of `p`'s own subsystem instances (its `Fds`, its
 /// `Files`): only `p`'s hooks reach it, and it goes with a process

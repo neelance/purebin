@@ -172,14 +172,17 @@ impl Node for Checkout {
     fn current(&self) -> bool {
         self.done()
     }
-    /// Needed: git works on it from now on (`Git`, a goal node, does the work).
-    fn advance(&self) -> bool {
-        !self.demanded.replace(true)
-    }
-    /// git resolves or clones it (store paths, DNS, the remote): the
-    /// kernel stays up.
-    fn waits_outside(&self) -> bool {
-        !self.done() && !self.failed()
+    /// Needed: git works on it from now on (`Git`, a goal node, does the
+    /// work: it resolves or clones it from the store paths, DNS, the
+    /// remote, so the kernel stays up).
+    fn advance(&self) -> purebin::Step {
+        if !self.demanded.replace(true) {
+            purebin::Step::Moved
+        } else if self.failed() {
+            purebin::Step::Waits
+        } else {
+            purebin::Step::WaitsOutside
+        }
     }
 }
 
@@ -560,14 +563,14 @@ impl Node for Git {
 
     /// A run ended: take its result. Else the first checkout that isn't
     /// done takes its next step.
-    fn advance(&self) -> bool {
+    fn advance(&self) -> purebin::Step {
         if self.running.borrow().is_some() {
-            let Some(ended) = self.git.ended() else { return false };
+            let Some(ended) = self.git.ended() else { return purebin::Step::Waits };
             let run = self.running.borrow_mut().take().unwrap();
             self.finished(run, ended);
-            return true;
+            return purebin::Step::Moved;
         }
-        self.next().is_some_and(|c| self.step(c))
+        if self.next().is_some_and(|c| self.step(c)) { purebin::Step::Moved } else { purebin::Step::Waits }
     }
 }
 

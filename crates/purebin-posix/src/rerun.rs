@@ -31,7 +31,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use purebin::kernel::{Ended, Node, Program, Subsystem};
+use purebin::kernel::{Ended, Node, Program, Step, Subsystem};
 use crate::fs::{Files, Reads};
 use crate::run::{Run, State, TERMINAL_KEPT};
 
@@ -194,10 +194,10 @@ impl Node for Action {
     /// Needed, its inputs current: answer from the memo, or run the
     /// program; once the run ended, store it; while it runs, start it
     /// again if what it read changed.
-    fn advance(&self) -> bool {
+    fn advance(&self) -> Step {
         let p = self.program;
         match self.phase.get() {
-            Phase::Done => false,
+            Phase::Done => Step::Waits,
             Phase::Decide => {
                 self.waiting.set(None);
                 if let Some(memo) = self.memo {
@@ -205,7 +205,7 @@ impl Node for Action {
                         Decision::Wait(run) => {
                             purebin::klog!("[{}] a run of {} is in flight: waiting for it", p.name(), memo.name());
                             self.waiting.set(Some(run));
-                            return true;
+                            return Step::Moved;
                         }
                         Decision::Hit(status, terminal) => {
                             purebin::klog!("[{}] cache hit for {}: not running it", p.name(), memo.name());
@@ -216,7 +216,7 @@ impl Node for Action {
                             self.aborts.set((0, 0));
                             self.hits.set(self.hits.get() + 1);
                             self.phase.set(Phase::Done);
-                            return true;
+                            return Step::Moved;
                         }
                         Decision::Run => purebin::klog!("[{}] cache miss for {}: running it", p.name(), memo.name()),
                     }
@@ -224,7 +224,7 @@ impl Node for Action {
                 self.ran.set(self.ran.get() + 1);
                 self.phase.set(Phase::Running);
                 p.restart();
-                true
+                Step::Moved
             }
             Phase::Running => match p.ended() {
                 Some(ended) => {
@@ -233,23 +233,18 @@ impl Node for Action {
                     }
                     // An abort isn't a result: retried after a backoff.
                     self.phase.set(Phase::Done);
-                    true
+                    Step::Moved
                 }
                 None if self.due() => {
                     self.ran.set(self.ran.get() + 1);
                     p.restart();
-                    true
+                    Step::Moved
                 }
-                None => false,
+                None => Step::Waits,
             },
         }
     }
 
-    /// What the program read may change from outside (a host directory,
-    /// the harness): it then runs again. The kernel watches until stopped.
-    fn waits_outside(&self) -> bool {
-        true
-    }
 }
 
 /// Its program's last run's status (restored from the cache, or run),
@@ -270,6 +265,12 @@ impl purebin::exit_code::ExitCode for Action {
 }
 
 impl Subsystem for Action {
+    /// Its last run was aborted: it's retried after a backoff, so the
+    /// kernel stays up meanwhile.
+    fn keeps_alive(&self) -> bool {
+        matches!(self.last.borrow().state, State::Aborted(_))
+    }
+
     fn run_starting(&self, p: &'static Program) {
         if self.is(p) {
             *self.last.borrow_mut() = Run::new(State::Running, self.next_cause.take());

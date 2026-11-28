@@ -134,8 +134,8 @@ impl<F: Fn(usize, u32)> Node for Steps<F> {
     }
     /// The source's status is known for this step: report, then the next
     /// step or done.
-    fn advance(&self) -> bool {
-        let Some(status) = self.source.status() else { return false };
+    fn advance(&self) -> purebin::Step {
+        let Some(status) = self.source.status() else { return purebin::Step::Waits };
         let step = self.step.get();
         (self.next)(step, status);
         if step + 1 < self.count {
@@ -143,7 +143,7 @@ impl<F: Fn(usize, u32)> Node for Steps<F> {
         } else {
             self.done.set(Some(status));
         }
-        true
+        purebin::Step::Moved
     }
 }
 

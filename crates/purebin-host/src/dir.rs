@@ -96,12 +96,14 @@ impl Host {
             .unwrap_or_else(|| panic!("host directory {} is not shared (run the kernel with xtask)", dir.path()));
         let mut by_path = BTreeMap::new();
         by_path.insert(Vec::new(), 0);
-        Box::leak(Box::new(Host {
+        let host: &'static Host = Box::leak(Box::new(Host {
             client: RefCell::new(client),
             nodes: RefCell::new(alloc::vec![Vec::new()]),
             by_path: RefCell::new(by_path),
             dev: purebin_posix::fs::next_dev(),
-        }))
+        }));
+        purebin::kernel::register_subsystem(host);
+        host
     }
 
     /// The node number for `path` (normalized), assigned on first use.
@@ -262,5 +264,14 @@ impl OpenFile for HostFile {
 
     fn path(&self) -> Option<Vec<u8>> {
         Some(self.fs.path(self.node))
+    }
+}
+
+/// Its files can change from outside (the host's): a rule that read them
+/// runs again then, so the kernel stays up while it waits (when its exit
+/// code isn't known yet: it exits once it is).
+impl purebin::kernel::Subsystem for Host {
+    fn keeps_alive(&self) -> bool {
+        true
     }
 }

@@ -253,8 +253,11 @@ every `.purebin_*` section once per kernel (`Records`).
   It goes on while a thread waits for the host (`ctx.block_for_host`:
   e.g. a connection bridged to the host; epoll asks its descriptors,
   `OpenFile::readied_by_host`) or a subsystem expects work from outside
-  (`keeps_alive()`: ports reachable from the host; a needed node's `waits_outside()`: actions, a download waiting
-  for DNS). A wait another thread must end uses plain `ctx.block`.
+  (`keeps_alive()`: ports reachable from the host, a host directory, an
+  action retrying an aborted run) or a node's last `advance` said so
+  (`Step::WaitsOutside`: a download waiting for DNS, a store path or a
+  checkout being fetched; `Moved` and `Waits` are the other answers). A
+  wait another thread must end uses plain `ctx.block`.
 - Threads switch after a syscall handler returns or at the timer's
   interrupt (`thread::schedule_if_needed` swaps the trap frame): when the
   thread blocked, yielded or exited, or ran for `thread::SLICE_NS` (10 ms)

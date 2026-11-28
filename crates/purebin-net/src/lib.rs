@@ -944,8 +944,8 @@ impl purebin::kernel::Node for Hosts {
         self.net.outbound_resolved()
     }
     /// Waits for QEMU's DNS.
-    fn waits_outside(&self) -> bool {
-        !self.current()
+    fn advance(&self) -> purebin::Step {
+        purebin::Step::WaitsOutside
     }
 }
 

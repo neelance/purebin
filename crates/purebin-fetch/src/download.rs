@@ -451,30 +451,28 @@ impl Node for Downloads {
         !self.running.get() && self.missing() == 0
     }
 
-    /// Files wait for a run: for the names of the fetcher's hosts (DNS),
-    /// or for the round in which every layer has asked.
-    fn waits_outside(&self) -> bool {
-        !self.running.get() && self.missing() > 0
-    }
-
     /// A run ended: check and store what it fetched. Files missing (and
-    /// asked for in a pass without new ones): start a run.
-    fn advance(&self) -> bool {
+    /// asked for in a pass without new ones): start a run. Files wait for
+    /// a run outside the kernel: for the names of the fetcher's hosts
+    /// (DNS), for the fetcher's store paths, or for the round in which
+    /// every layer has asked (the store's idle work asks for more).
+    fn advance(&self) -> purebin::Step {
+        use purebin::Step::{Moved, Waits, WaitsOutside};
         if self.running.get() {
-            let Some(ended) = self.fetcher.ended() else { return false };
+            let Some(ended) = self.fetcher.ended() else { return Waits };
             self.finish_run(ended);
-            return true;
+            return Moved;
         }
         let missing = self.missing();
         if missing == 0 {
-            return false;
+            return Waits;
         }
         if missing != self.seen.get() {
             self.seen.set(missing); // more may be asked for this round
-            return false;
+            return WaitsOutside;
         }
         if !self.net.outbound_resolved() {
-            return false;
+            return WaitsOutside;
         }
         // The fetcher itself comes from the store (the cache), loaded now
         // that a download needs it.
@@ -487,13 +485,13 @@ impl Node for Downloads {
             for f in self.queue.borrow_mut().drain(..) {
                 *f.state.borrow_mut() = State::Failed;
             }
-            return true;
+            return Moved;
         }
         if !closures.iter().all(|c| c.current()) {
-            return false;
+            return WaitsOutside;
         }
         self.start_run();
-        true
+        Moved
     }
 }
 
