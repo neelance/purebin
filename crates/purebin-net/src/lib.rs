@@ -979,7 +979,7 @@ impl purebin_posix::fs::FileSystem for Hosts {
 /// Its program needs the ports it connects to served.
 impl purebin::kernel::Subsystem for Sockets {
     fn inputs(&self, program: &Program, each: &mut dyn FnMut(&'static dyn purebin::kernel::Node)) {
-        if core::ptr::eq(self.fds.program(), program) {
+        if self.fds.is_for(program) {
             for s in self.needs.borrow().iter() {
                 each(*s);
             }

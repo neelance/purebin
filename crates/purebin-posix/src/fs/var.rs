@@ -86,15 +86,6 @@ read_only_through!(Bound, self => self.get(), {
     }
 });
 
-/// `var`'s tree as it is now, as a file system that won't change and
-/// whose reads are tracked as the variable's ([`Var::kind`]): for a
-/// process given one tree of it (a map's run, its input at `/`).
-pub fn bound_now(var: &'static dyn Var) -> &'static dyn FileSystem {
-    let b = Bound::new(var);
-    b.bind();
-    b
-}
-
 /// A [`Var`]'s current tree at each look: what read tracking compares a
 /// run's reads with, and what a live mount shows.
 pub(super) struct Latest {

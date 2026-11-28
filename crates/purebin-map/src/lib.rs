@@ -115,16 +115,19 @@ struct Input {
 
 /// A process running the tool for one run, as a node: it holds the run's
 /// claim in the cache, and is current once the run is stored (its process
-/// released).
+/// released). One per image of the tool (a process's descriptors, files
+/// and output, made once and reused: `Template::spawn`), for each run of
+/// a process with that image.
 struct Worker {
     map: &'static str,
-    label: String,
-    program: &'static Program,
-    /// Its reads, one set per input (until stored).
-    reads: RefCell<Vec<&'static Reads>>,
-    /// The tree behind its `/out`.
+    /// Its image's descriptor table (whose process it runs).
+    fds: &'static Fds,
+    /// Its image's reads, one set per input.
+    reads: Vec<&'static Reads>,
+    /// The layer behind its `/out`, emptied at each start.
     out: &'static Ram,
-    key: Key,
+    /// This run's process, arguments and key (none between runs).
+    run: RefCell<Option<(&'static Program, String, Key)>>,
     /// Once it's stored: the run's exit status (an abort's:
     /// [`EXIT_ABORTED`]) and output.
     done: RefCell<Option<(u32, Tree)>>,
@@ -138,18 +141,21 @@ impl Node for Worker {
     /// The run ended: stored (any exit is a result, an abort isn't:
     /// `Key::store`), its claim ended, its process released.
     fn advance(&self) -> bool {
-        let Some(ended) = self.program.ended() else { return false };
-        if let Err(e) = self.key.store(ended, self.out, &self.reads.take(), b"") {
-            purebin::klog!("map {}: storing `{}` in the cache failed: errno {}", self.map, self.label, e.0);
+        let Some((program, label, key)) = self.run.borrow().clone() else { return false };
+        let Some(ended) = program.ended() else { return false };
+        if let Err(e) = key.store(ended, self.out, &self.reads, b"") {
+            purebin::klog!("map {}: storing `{label}` in the cache failed: errno {}", self.map, e.0);
         }
         let done = match ended {
-            Ended::Exited(status) => (status, Tree::from_fs(self.out)),
+            // Copied: the layer is emptied for the image's next run.
+            Ended::Exited(status) => (status, Tree::copied_from(self.out)),
             Ended::Aborted(why) => {
-                purebin::klog!("map {}: `{}` aborted: {why}", self.map, self.label);
+                purebin::klog!("map {}: `{label}` aborted: {why}", self.map);
                 (EXIT_ABORTED, Tree::empty())
             }
         };
-        self.program.release();
+        *self.run.borrow_mut() = None;
+        program.release();
         *self.done.borrow_mut() = Some(done);
         true
     }
@@ -186,8 +192,7 @@ pub struct Map {
     seen: RefCell<Option<Vec<[u8; 32]>>>,
     /// The evaluation's runs, by arguments.
     runs: RefCell<BTreeMap<Vec<String>, Run>>,
-    /// Its workers not stored yet, of any evaluation (one no evaluation
-    /// asks for any more is stored when idle).
+    /// Its workers, one per image of the tool.
     workers: RefCell<Vec<&'static Worker>>,
     /// The evaluation's result, once every run ended: the merged tree, or
     /// why there is none.
@@ -359,25 +364,33 @@ impl Map {
     fn spawn(&self, argv: &[String], label: String, key: Key) -> &'static Worker {
         let tool = self.tool.borrow();
         let tool = tool.as_ref().unwrap_or_else(|| panic!("map {}: no tool (Map::tool)", self.name));
-        let out = Ram::new();
-        let mut reads = None;
-        let program = tool.template.spawn(leak_strs(argv), |p| {
+        let set_up = |p: &'static Program| {
             let fds = Fds::new(p);
             let inputs = self.inputs.borrow();
-            // The run's own tree of the input: it can't change under it.
-            let files = Files::new(fds, purebin_posix::fs::bound_now(inputs[0].var));
+            // The run's own tree of the input (bound at each start): it
+            // can't change under it.
+            let files = Files::new(fds, inputs[0].var);
+            let out = Ram::new().view();
             files.mount("/out", out);
             for i in &inputs[1..] {
                 files.mount(i.at, i.var);
             }
-            let tracked = files.inputs(); // the input (its root), then the others
+            let reads = files.inputs(); // the input (its root), then the others
             (tool.setup)(p, fds, files);
-            assert!(files.inputs().len() == tracked.len(), "map {}: the tool's setup mounted an input: mount it with Map::mount (its reads must be in the runs' keys)", self.name);
-            reads = Some(tracked);
+            assert!(files.inputs().len() == reads.len(), "map {}: the tool's setup mounted an input: mount it with Map::mount (its reads must be in the runs' keys)", self.name);
+            let done = RefCell::new(None);
+            self.workers.borrow_mut().push(Box::leak(Box::new(Worker { map: self.name, fds, reads, out, run: RefCell::new(None), done })));
+        };
+        let mut started = None;
+        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+        let program = tool.template.spawn(&argv, set_up, |p| {
+            let w = *self.workers.borrow().iter().find(|w| w.fds.is_for(p)).expect("map: the image's worker");
+            w.out.refill(); // what the last run wrote is copied in its tree
+            *w.done.borrow_mut() = None;
+            started = Some(w);
         });
-        let reads = RefCell::new(reads.expect("map: spawn ran the setup"));
-        let w: &'static Worker = Box::leak(Box::new(Worker { map: self.name, label, program, reads, out, key, done: RefCell::new(None) }));
-        self.workers.borrow_mut().push(w);
+        let w = started.expect("map: the run started");
+        *w.run.borrow_mut() = Some((program, label, key));
         w
     }
 
@@ -434,12 +447,6 @@ fn merge<'a>(input: Tree, outputs: impl Iterator<Item = (String, &'a Tree)>) -> 
         }
     }
     Ok(merged)
-}
-
-/// `argv` with a lifetime as long as the run (the program keeps it).
-fn leak_strs(argv: &[String]) -> &'static [&'static str] {
-    let v: Vec<&'static str> = argv.iter().map(|a| purebin::leak_str(a.as_bytes())).collect();
-    Box::leak(v.into_boxed_slice())
 }
 
 impl Node for Map {
@@ -515,11 +522,10 @@ impl Subsystem for Map {
     /// Stores the runs of workers that ended (those an evaluation waits
     /// for are stored through the graph).
     fn idle(&self) -> bool {
-        let ended: Vec<&'static Worker> = self.workers.borrow().iter().copied().filter(|w| !w.current() && w.program.ended().is_some()).collect();
+        let ended: Vec<&'static Worker> = self.workers.borrow().iter().copied().filter(|w| w.run.borrow().as_ref().is_some_and(|(p, ..)| p.ended().is_some())).collect();
         for w in &ended {
             w.advance();
         }
-        self.workers.borrow_mut().retain(|w| !w.current());
         !ended.is_empty()
     }
 

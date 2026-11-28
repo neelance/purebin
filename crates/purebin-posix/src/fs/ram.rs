@@ -607,8 +607,12 @@ impl Ram {
     }
 
     /// A layer's new run: its entries go (files still open stay usable
-    /// until closed), and the base's are copied in.
-    pub(super) fn refill(&self) {
+    /// until closed; then their RAM is freed: copy what the last run wrote
+    /// first, [`Tree::copied_from`](super::Tree::copied_from)), and the
+    /// base's are copied in. [`Files`](super::Files) does this for its
+    /// root at each run; for another layer (a pooled image's output) its
+    /// owner does.
+    pub fn refill(&self) {
         let Some(base) = self.base else { return };
         let mut t = self.table.borrow_mut();
         for idx in 1..t.files.len() {

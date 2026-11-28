@@ -201,7 +201,7 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
     // (which may use it too).
     let program = kernel::current_program();
     let template = program.template();
-    let handler = program.state().syscalls.get(nr).copied().flatten();
+    let handler = program.state().image().syscalls.get(nr).copied().flatten();
     let permissive = {
         let mut k = template.state();
         if handler.is_some() {

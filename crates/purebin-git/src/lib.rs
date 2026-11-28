@@ -402,12 +402,12 @@ impl Git {
 
     /// Starts git with `argv`, its stdout into `/out/stdout`.
     fn start(&self, argv: Vec<String>, run: Run) {
-        let argv: Vec<&'static str> = argv.iter().map(|a| leak_str(a.as_bytes())).collect();
+        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
         self.out.file("/stdout", b"");
         let node = self.out.lookup(b"stdout").expect("git: /out/stdout");
         let file = self.out.open(node, Access { read: false, write: true }).expect("git: /out/stdout");
         self.fds.get().expect("git: its descriptors").stdout(Open::new(file, O_WRONLY));
-        self.git.set_argv(Box::leak(argv.into_boxed_slice()));
+        self.git.set_argv(&argv);
         *self.running.borrow_mut() = Some(run);
         self.git.restart();
     }

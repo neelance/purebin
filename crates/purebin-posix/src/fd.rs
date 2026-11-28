@@ -265,8 +265,8 @@ pub struct Fds {
     table: RefCell<Vec<Option<Entry>>>,
     /// What fd 0 reads ([`stdin`](Fds::stdin)), restored on a restart.
     stdin_data: Cell<&'static [u8]>,
-    /// The program it's for.
-    program: &'static purebin::Program,
+    /// Its process (none while its image waits in the pool).
+    program: Cell<Option<&'static purebin::Program>>,
     /// What fd 1 writes to, if not the console ([`stdout`](Fds::stdout)),
     /// restored on a restart.
     stdout_file: RefCell<Option<Rc<Open>>>,
@@ -276,32 +276,36 @@ pub struct Fds {
 }
 
 impl Fds {
-    /// A table for `program` (a child, or an image after `execve`) with
+    /// Makes this table (a child's, or an image's after `execve`) hold
     /// the same open files as `from` at the same numbers (shared: offsets
     /// and flags, as on Linux); with `exec`, without the `O_CLOEXEC` ones.
     /// See [`sys::spawn`](crate::spawn).
-    pub fn inherit(from: &Fds, program: &'static purebin::Program, exec: bool) -> &'static Fds {
+    pub fn inherit_from(&self, from: &Fds, exec: bool) {
         let table: Vec<Option<Entry>> = from.table.borrow().iter().map(|e| e.clone().filter(|e| !(exec && e.cloexec))).collect();
-        let fds = Fds::new(program);
-        *fds.table.borrow_mut() = table;
-        fds.stdin_data.set(from.stdin_data.get());
-        *fds.stdout_file.borrow_mut() = from.stdout_file.borrow().clone();
-        fds.inherited.set(true);
-        fds
+        let old = core::mem::replace(&mut *self.table.borrow_mut(), table);
+        drop(old); // outside the borrow: dropping a file may run code
+        self.stdin_data.set(from.stdin_data.get());
+        *self.stdout_file.borrow_mut() = from.stdout_file.borrow().clone();
+        self.inherited.set(true);
     }
 
     /// A new table with stdin (empty: reads give end of file) at fd 0,
     /// stdout (the UART, QEMU stdout) at 1 and stderr (QEMU stderr) at 2,
     /// for `program`. It lives for the rest of the run.
     pub fn new(program: &'static purebin::Program) -> &'static Fds {
-        let fds = Box::leak(Box::new(Fds { table: RefCell::new(stdio(&[], None)), stdin_data: Cell::new(&[]), program, stdout_file: RefCell::new(None), inherited: Cell::new(false) }));
+        let fds = Box::leak(Box::new(Fds { table: RefCell::new(stdio(&[], None)), stdin_data: Cell::new(&[]), program: Cell::new(Some(program)), stdout_file: RefCell::new(None), inherited: Cell::new(false) }));
         purebin::kernel::register_subsystem_for(program, fds);
         fds
     }
 
     /// The program it's for.
     pub fn program(&self) -> &'static purebin::Program {
-        self.program
+        self.program.get().expect("sys::fd::Fds: its image waits in the pool (no process)")
+    }
+
+    /// True if it's `program`'s table.
+    pub fn is_for(&self, program: &purebin::Program) -> bool {
+        self.program.get().is_some_and(|p| core::ptr::eq(p, program))
     }
 
     /// Makes `fd` refer to `file`, closing what was there: wires a program's
@@ -315,7 +319,7 @@ impl Fds {
     /// Another program using this table is a kernel configuration mistake.
     fn check(&self) {
         if let Some(p) = purebin::kernel::try_current_program() {
-            assert!(core::ptr::eq(p, self.program), "{} uses {}'s sys::fd::Fds: create one per program", p.name(), self.program.name());
+            assert!(self.is_for(p), "{} uses another program's sys::fd::Fds: create one per program", p.name());
         }
     }
 
@@ -398,13 +402,21 @@ impl Fds {
     }
 }
 
+impl Fds {
+    /// Closes every descriptor.
+    fn close_all(&self) {
+        let old = core::mem::take(&mut *self.table.borrow_mut());
+        drop(old); // outside the borrow: dropping a file may run code
+    }
+}
+
 impl purebin::kernel::Subsystem for Fds {
     /// Its program exited: close every descriptor, as Linux does (so a
     /// pipe's reader sees end of file). The next run gets stdin (from the
     /// start), stdout and stderr again; files wired with [`set`](Fds::set)
     /// (pipes) are not restored. The first run has the table as set up.
     fn program_exited(&self, _program: &'static purebin::Program) {
-        self.released();
+        self.close_all();
         if !self.inherited.get() {
             let stdout = self.stdout_file.borrow().clone();
             *self.table.borrow_mut() = stdio(self.stdin_data.get(), stdout);
@@ -412,10 +424,22 @@ impl purebin::kernel::Subsystem for Fds {
     }
 
     /// Its process's image was replaced (`execve`: what the new table
-    /// inherited stays open there) or released: close every descriptor.
+    /// inherited stays open there) or released: close every descriptor;
+    /// it has no process until its image is taken again.
     fn released(&self) {
-        let old = core::mem::take(&mut *self.table.borrow_mut());
-        drop(old); // outside the borrow: dropping a file may run code
+        self.close_all();
+        self.program.set(None);
+    }
+
+    /// Its image is another process's now: a table as set up (stdin,
+    /// stdout and stderr; [`inherit_from`](Fds::inherit_from) for a
+    /// child's).
+    fn attached(&self, program: &'static purebin::Program) {
+        self.program.set(Some(program));
+        self.inherited.set(false);
+        let stdout = self.stdout_file.borrow().clone();
+        let old = core::mem::replace(&mut *self.table.borrow_mut(), stdio(self.stdin_data.get(), stdout));
+        drop(old);
     }
 }
 

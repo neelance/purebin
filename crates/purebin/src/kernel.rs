@@ -67,17 +67,11 @@ impl<T: Copy> Table<T> {
         self.len - 1
     }
 
-    /// Empties it (its memory is kept for reuse).
-    fn clear(&mut self) {
-        self.len = 0;
-    }
-
-    /// Empties it and gives its memory back.
-    fn free(&mut self) {
-        if self.cap > 0 {
-            crate::mmu::free_contiguous(self.ptr as usize, self.cap * core::mem::size_of::<T>());
-        }
-        *self = Table::new();
+    /// Takes the last entry out.
+    fn pop(&mut self) -> Option<T> {
+        let last = self.get(self.len.checked_sub(1)?)?;
+        self.len -= 1;
+        Some(last)
     }
 
     pub(crate) fn get(&self, i: usize) -> Option<T> {
@@ -373,6 +367,8 @@ pub(crate) struct TemplateState {
     pub(crate) stack_size: usize,
     /// Position in the kernel's template list.
     pub(crate) index: usize,
+    /// Images its processes let go of, for the next ones ([`Image`]).
+    pub(crate) pool: Table<*mut Image>,
 }
 
 impl TemplateState {
@@ -397,17 +393,90 @@ impl TemplateState {
             addr_of_mut!((*s).permissive).write(false);
             addr_of_mut!((*s).stack_size).write(8 << 20);
             addr_of_mut!((*s).index).write(0);
+            addr_of_mut!((*s).pool).write(Table::new());
         }
     }
 }
 
 
-pub(crate) struct ProgramState {
-    pub(crate) argv: &'static [&'static str],
+/// A template's setup, applied once: the syscall table it registered and
+/// the subsystem instances it made (a process's `Fds`, its `Files`). A
+/// process has one; when it's released or execs, its image goes back to
+/// its template's pool, and the next process of that template gets it
+/// instead of being set up again: its instances take on the new process
+/// ([`Subsystem::attached`]). So processes made at run time cost nothing
+/// once a template has as many images as it had processes at once.
+pub(crate) struct Image {
     pub(crate) syscalls: [Option<Registered>; nr::MAX + 1],
-    /// Subsystem instances made for it at run time ([`Template::spawn`]):
-    /// its hooks reach them, and they go with it ([`Program::release`]).
+    /// Its subsystem instances: its process's hooks reach them.
     pub(crate) own: Table<&'static dyn Subsystem>,
+    /// Made for a process at run time: back to the pool when that process
+    /// lets go of it (a harness program's first image isn't: its
+    /// instances are the program's, also after an `execve`).
+    pooled: bool,
+}
+
+impl Image {
+    /// A new empty image, from the page allocator (never freed: pooled).
+    fn alloc(pooled: bool) -> *mut Image {
+        let i = alloc_frames::<Image>("an image");
+        // SAFETY: fresh memory of the right size; every field written.
+        unsafe {
+            for nr in 0..=nr::MAX {
+                addr_of_mut!((*i).syscalls[nr]).write(None);
+            }
+            addr_of_mut!((*i).own).write(Table::new());
+            addr_of_mut!((*i).pooled).write(pooled);
+        }
+        i
+    }
+}
+
+/// Strings a process owns: copied for it at run time (a spawn's or an
+/// `execve`'s arguments and environment, a working directory), freed when
+/// it's released or they're replaced. A harness's `&'static` strings
+/// aren't copied.
+#[derive(Default)]
+pub(crate) struct Owned {
+    argv: Strings,
+    envp: Strings,
+    cwd: alloc::boxed::Box<[u8]>,
+}
+
+/// A list of strings and the slice of them handed out. Only kept: they
+/// own the bytes the handed-out slice points into.
+#[derive(Default)]
+#[allow(dead_code)]
+struct Strings {
+    strings: alloc::vec::Vec<alloc::boxed::Box<str>>,
+    list: alloc::boxed::Box<[&'static str]>,
+}
+
+impl Strings {
+    /// A copy of `items`, and the list as the process's state keeps it.
+    fn of(items: &[&str]) -> (Strings, &'static [&'static str]) {
+        let strings: alloc::vec::Vec<alloc::boxed::Box<str>> = items.iter().map(|s| (*s).into()).collect();
+        // SAFETY: each string's bytes are on the heap and don't move when
+        // the `Vec` does; they live as long as this `Strings`, which the
+        // process's state keeps while it hands the list out (until it's
+        // released, or the list replaced).
+        let list: alloc::boxed::Box<[&'static str]> = strings.iter().map(|s| unsafe { &*(&**s as *const str) }).collect();
+        let out = unsafe { &*(&*list as *const [&'static str]) };
+        (Strings { strings, list }, out)
+    }
+}
+
+pub(crate) struct ProgramState {
+    /// Its arguments: the harness's, or its own copy ([`Owned`]).
+    pub(crate) argv: &'static [&'static str],
+    /// The strings it owns (see [`Owned`]). Dropped by hand
+    /// ([`Program::release`]): `ProgramState` has no drop glue, so a
+    /// kernel that never copies a string doesn't link the heap (a
+    /// program's vtables would reach it).
+    owned: core::mem::ManuallyDrop<Owned>,
+    /// Its image: syscall table and subsystem instances (null while
+    /// released).
+    image: *mut Image,
     /// Made at run time by [`Template::spawn`].
     pub(crate) spawned: bool,
     /// Released ([`Program::release`]): not a program any more until reused.
@@ -436,6 +505,14 @@ pub(crate) struct ProgramState {
 }
 
 impl ProgramState {
+    /// Its image (it has one while it isn't released).
+    pub(crate) fn image(&mut self) -> &mut Image {
+        assert!(!self.image.is_null(), "a released process has no image");
+        // SAFETY: an image belongs to one process at a time, and this
+        // borrow is tied to the state's guard.
+        unsafe { &mut *self.image }
+    }
+
     /// Writes a fresh state at `s`, field by field (see `TemplateState::init`).
     ///
     /// # Safety
@@ -443,10 +520,8 @@ impl ProgramState {
     unsafe fn init(s: *mut ProgramState) {
         unsafe {
             addr_of_mut!((*s).argv).write(&[]);
-            for nr in 0..=nr::MAX {
-                addr_of_mut!((*s).syscalls[nr]).write(None);
-            }
-            addr_of_mut!((*s).own).write(Table::new());
+            addr_of_mut!((*s).owned).write(core::mem::ManuallyDrop::new(Owned::default()));
+            addr_of_mut!((*s).image).write(core::ptr::null_mut());
             addr_of_mut!((*s).spawned).write(false);
             addr_of_mut!((*s).released).write(false);
             addr_of_mut!((*s).envp).write(None);
@@ -547,14 +622,14 @@ impl Program {
     pub fn syscall<F: HandlerFn>(&self, nr: usize, handler: F) -> &Self {
         assert!(nr <= nr::MAX, "syscall number {nr} out of range");
         let (index, old) = {
-            let s = self.state();
-            (s.index, s.syscalls[nr].map(|r| r.name))
+            let mut s = self.state();
+            (s.index, s.image().syscalls[nr].map(|r| r.name))
         };
         if let Some(old) = old {
             panic!("{}syscall {} is registered twice (already: {old})", LabelOf(index), nr::name(nr).unwrap_or("?"));
         }
         let r = registered(handler);
-        self.state().syscalls[nr] = Some(r);
+        self.state().image().syscalls[nr] = Some(r);
         self.template.get().state().handlers[nr] = Some(r.name);
         self
     }
@@ -654,39 +729,82 @@ impl Program {
             ProgramState::init(addr_of_mut!((*p).state.value) as *mut ProgramState);
             addr_of_mut!((*p).state.in_use).write(Cell::new(false));
             addr_of_mut!((*p).template).write(Cell::new(template));
-            &*p
+            let p: &'static Program = &*p;
+            p.state().image = Image::alloc(false);
+            p
         }
     }
 
     /// Gives back a process made by [`Template::spawn`] once it has exited
-    /// (and its status was read): its address space and the subsystem
-    /// instances made for it go, and its memory and slot are reused by
-    /// the next spawn. Don't use the handle after this.
+    /// (and its status was read): its address space goes, its image
+    /// (syscall table, subsystem instances) goes back to its template's
+    /// pool, and its memory and slot are reused by the next spawn. Don't
+    /// use the handle after this.
     pub fn release(&'static self) {
         let space = {
             let mut s = self.state();
             assert!(s.spawned && !s.released, "release: only a process from Template::spawn, once");
             assert!(matches!(s.life, Life::Ended(_)), "release: the process hasn't exited");
             s.released = true;
-            let old = s.own.as_slice().to_vec();
-            s.own.free(); // a reused process starts with a new one
+            s.argv = &[];
+            s.envp = None;
+            s.cwd = &[];
+            // SAFETY: not used again: a reused process gets a new one.
+            unsafe { core::mem::ManuallyDrop::drop(&mut s.owned) };
+            s.owned = core::mem::ManuallyDrop::new(Owned::default());
             let space = core::mem::replace(&mut s.space, usize::MAX);
-            ((!core::mem::take(&mut s.shares_space)).then_some(space), old)
+            (!core::mem::take(&mut s.shares_space)).then_some(space)
         };
-        let (space, old) = space;
-        for sub in old {
-            sub.released();
-        }
+        self.let_go_of_image(self.template());
         if let Some(space) = space {
             crate::mmu::free_space(space);
         }
         get().free.grow(self);
     }
 
+    /// Gives its image back (released, or `execve`d to another): its
+    /// instances let go of what they hold, and it goes to `template`'s
+    /// pool (one made at run time).
+    fn let_go_of_image(&self, template: &'static Template) {
+        let image = core::mem::replace(&mut self.state().image, core::ptr::null_mut());
+        // SAFETY: the image was this process's, and no one else's.
+        let img = unsafe { &mut *image };
+        for sub in img.own.as_slice().to_vec() {
+            sub.released();
+        }
+        if img.pooled {
+            template.state().pool.grow(image);
+        }
+    }
+
+    /// Gives it an image of `template`: one from the pool (its instances
+    /// take on this process: [`Subsystem::attached`]), else a new one that
+    /// `set_up` fills (syscall table, subsystem instances).
+    fn take_image(&'static self, template: &'static Template, set_up_image: impl FnOnce(&'static Program)) {
+        let pooled = template.state().pool.pop();
+        match pooled {
+            Some(image) => {
+                self.state().image = image;
+                // SAFETY: from the pool: no process has it.
+                let own = unsafe { (*image).own.as_slice().to_vec() };
+                for sub in own {
+                    sub.attached(self);
+                }
+            }
+            None => {
+                self.state().image = Image::alloc(true);
+                set_up(set_up_image, self);
+            }
+        }
+    }
+
     /// Sets the arguments of its next start (e.g. a tool run with
-    /// different arguments each time, [`purebin_map`](crate::sys::map)).
-    pub fn set_argv(&self, argv: &'static [&'static str]) -> &Self {
-        self.state().argv = argv;
+    /// different arguments each time): copied, its own until replaced.
+    pub fn set_argv(&self, argv: &[&str]) -> &Self {
+        let (strings, list) = Strings::of(argv);
+        let mut s = self.state();
+        s.argv = list;
+        s.owned.argv = strings; // the old copy goes
         self
     }
 
@@ -895,10 +1013,10 @@ fn end_program(p: &'static Program) {
 /// made for it ([`Template::spawn`]), then the registered ones.
 pub(crate) fn hooks(p: &Program) -> impl Iterator<Item = &'static dyn Subsystem> {
     let own: &[&'static dyn Subsystem] = match p.try_state() {
-        // SAFETY: a process's own table changes only while it's set up
-        // (spawn) or released, never while its hooks run.
-        Some(s) => unsafe { core::slice::from_raw_parts(s.own.as_slice().as_ptr(), s.own.len) },
-        None => &[],
+        // SAFETY: an image's table changes only while it's set up, never
+        // while its hooks run.
+        Some(s) if !s.image.is_null() => unsafe { core::slice::from_raw_parts((*s.image).own.as_slice().as_ptr(), (*s.image).own.len) },
+        _ => &[],
     };
     own.iter().copied().chain(subsystems())
 }
@@ -1022,12 +1140,19 @@ pub trait Subsystem {
     fn at_exit(&self) {}
     /// A program exited: let go of what it held (e.g. close its descriptors).
     fn program_exited(&self, _program: &'static Program) {}
-    /// This instance, made for one process ([`register_subsystem_for`]),
-    /// is let go: the process's image was replaced (`execve`; after the new
-    /// image's setup, so its instances could inherit from this one) or the
-    /// process was released ([`Program::release`]). Let go of what it
-    /// holds. Not an exit: an `execve`'s process and run go on.
+    /// This instance, made for one process's image
+    /// ([`register_subsystem_for`]), is let go: the process's image was
+    /// replaced (`execve`; after the new image's start, so its instances
+    /// could inherit from this one) or the process was released
+    /// ([`Program::release`]). Let go of what it holds: the image waits in
+    /// its template's pool for another process. Not an exit: an
+    /// `execve`'s process and run go on.
     fn released(&self) {}
+    /// This instance's image, set up for an earlier process of its
+    /// template, now belongs to `program` (a new process, or one after
+    /// `execve`): take it on as if made for it (its process, a fresh
+    /// run's state). Called before the process starts.
+    fn attached(&self, _program: &'static Program) {}
     /// Passes to `each` the nodes `program` needs (one of this
     /// instance's processes): its inputs in the graph. `Files` answers
     /// with the values the program mounted.
@@ -1260,13 +1385,13 @@ pub(crate) fn kept_alive() -> bool {
 /// ([`Program::release`]). Subsystems for one program do this when they
 /// are created.
 pub fn register_subsystem_for(p: &'static Program, s: &'static dyn Subsystem) {
-    p.state().own.grow(s);
+    p.state().image().own.grow(s);
 }
 
 /// Every subsystem instance: the registered ones, then each program's own
 /// (for the summary and the exit).
 pub(crate) fn all_subsystems() -> impl Iterator<Item = &'static dyn Subsystem> {
-    subsystems().chain(programs().flat_map(|p| hooks(p).take(p.try_state().map_or(0, |s| s.own.len))))
+    subsystems().chain(programs().flat_map(|p| hooks(p).take(p.try_state().filter(|s| !s.image.is_null()).map_or(0, |s| unsafe { (*s.image).own.len }))))
 }
 
 /// Lets the core call `s` (see [`Subsystem`]). Subsystems do this when
@@ -1276,7 +1401,7 @@ pub fn register_subsystem(s: &'static dyn Subsystem) {
     // SAFETY: one CPU, and the kernel never runs concurrently with itself.
     match unsafe { SETTING_UP } {
         Some(p) if k.subsystems.frozen => {
-            p.state().own.grow(s);
+            p.state().image().own.grow(s);
         }
         _ => {
             k.subsystems.push(s, "subsystems");
@@ -1306,23 +1431,27 @@ fn set_up(setup: impl FnOnce(&'static Program), p: &'static Program) {
 }
 
 impl Template {
-    /// Makes a process of this template with `argv` and starts it:
-    /// `setup` gives it its syscall table (`p.syscall(...)`), and the
-    /// subsystem instances it makes meanwhile (its `Fds`, its `Files`)
-    /// are the process's own: its hooks reach them, and they go with it.
-    /// For kernel code (e.g. [`purebin_map`](crate::sys::map)), after setup;
-    /// read how it ended ([`ended`](Program::ended)), then
-    /// [`release`](Program::release) it.
-    pub fn spawn(&'static self, argv: &'static [&'static str], setup: impl FnOnce(&'static Program)) -> &'static Program {
+    /// Makes a process of this template with `argv` and starts it. Its
+    /// image (syscall table and subsystem instances) is one an earlier
+    /// process of the template let go of, or, if there's none, a new one
+    /// `set_up_image` fills: it registers the syscall table
+    /// (`p.syscall(...)`), and the subsystem instances it makes meanwhile
+    /// (its `Fds`, its `Files`) are the image's: the process's hooks reach
+    /// them. `start` runs either way, before the process starts (e.g. its
+    /// descriptors become a copy of its parent's). For kernel code (e.g.
+    /// [`purebin_map`](crate::sys::map)), after setup; read how it ended
+    /// ([`ended`](Program::ended)), then [`release`](Program::release) it.
+    pub fn spawn(&'static self, argv: &[&str], set_up_image: impl FnOnce(&'static Program), start: impl FnOnce(&'static Program)) -> &'static Program {
         let (p, index, pid) = self.new_process(argv);
-        set_up(setup, p);
+        p.take_image(self, set_up_image);
+        start(p);
         p.launch(index, pid);
         p
     }
 
     /// A process of this template (fresh, or a released one reused), not
     /// started: the process, its index and pid.
-    fn new_process(&'static self, argv: &'static [&'static str]) -> (&'static Program, usize, u64) {
+    fn new_process(&'static self, argv: &[&str]) -> (&'static Program, usize, u64) {
         let k = get();
         let reused = k.free.len.checked_sub(1).and_then(|i| k.free.get(i));
         let (p, index) = match reused {
@@ -1343,7 +1472,9 @@ impl Template {
         let pid = crate::thread::new_tid();
         {
             let mut s = p.state();
-            s.argv = argv;
+            let (strings, list) = Strings::of(argv);
+            s.argv = list;
+            s.owned.argv = strings;
             s.index = index;
             s.pid = pid;
             s.spawned = true;
@@ -1357,27 +1488,28 @@ impl Program {
     /// A child process that runs in this program's address space, as a
     /// thread would (`clone` with `CLONE_VM | CLONE_VFORK`), until it
     /// [`exec`](Self::exec)s or exits: same template, a thread starting
-    /// with `frame` and the caller's FP/SIMD registers and TLS. `setup`
-    /// gives it its syscall table (subsystem instances made meanwhile are
-    /// its own, as in [`Template::spawn`]). Called from a handler of this
-    /// program; release the child once it exited.
-    pub fn fork_vm(&'static self, frame: crate::trap::TrapFrame, setup: impl FnOnce(&'static Program)) -> &'static Program {
-        self.child(frame, false, setup)
+    /// with `frame` and the caller's FP/SIMD registers and TLS. Its image
+    /// as in [`Template::spawn`] (`set_up_image` if the pool has none,
+    /// `start` either way). Called from a handler of this program; release
+    /// the child once it exited.
+    pub fn fork_vm(&'static self, frame: crate::trap::TrapFrame, set_up_image: impl FnOnce(&'static Program), start: impl FnOnce(&'static Program)) -> &'static Program {
+        self.child(frame, false, set_up_image, start)
     }
 
     /// A child process with a copy of this one's memory (`fork`): as
     /// [`fork_vm`](Self::fork_vm), but in its own address space
     /// ([`mmu::copy_space`](crate::mmu::copy_space): private pages copied
     /// at once), and the caller doesn't wait. Release it once it exited.
-    pub fn fork(&'static self, frame: crate::trap::TrapFrame, setup: impl FnOnce(&'static Program)) -> &'static Program {
-        self.child(frame, true, setup)
+    pub fn fork(&'static self, frame: crate::trap::TrapFrame, set_up_image: impl FnOnce(&'static Program), start: impl FnOnce(&'static Program)) -> &'static Program {
+        self.child(frame, true, set_up_image, start)
     }
 
-    fn child(&'static self, frame: crate::trap::TrapFrame, copy: bool, setup: impl FnOnce(&'static Program)) -> &'static Program {
+    fn child(&'static self, frame: crate::trap::TrapFrame, copy: bool, set_up_image: impl FnOnce(&'static Program), start: impl FnOnce(&'static Program)) -> &'static Program {
         let (argv, info, space, envp, cwd) = {
             let s = self.state();
             (s.argv, s.process, s.space, s.envp, s.cwd)
         };
+        // Its own copies: the parent may exec or go while it runs.
         let (child, index, pid) = self.template().new_process(argv);
         let space = if copy { crate::mmu::copy_space(space) } else { space };
         {
@@ -1385,14 +1517,21 @@ impl Program {
             s.process = info;
             s.space = space;
             s.shares_space = !copy;
-            s.envp = envp;
-            s.cwd = cwd;
+            if let Some(envp) = envp {
+                let (strings, list) = Strings::of(envp);
+                s.envp = Some(list);
+                s.owned.envp = strings;
+            }
+            s.owned.cwd = cwd.into();
+            // SAFETY: owned by the child's state, as `Strings::of`.
+            s.cwd = unsafe { &*(&*s.owned.cwd as *const [u8]) };
         }
         if copy {
             let modules = self.state().modules.clone();
             child.state().modules = modules;
         }
-        set_up(setup, child);
+        child.take_image(self.template(), set_up_image);
+        start(child);
         crate::thread::spawn_into(index, pid, frame);
         for sub in hooks(child) {
             sub.program_started(child);
@@ -1402,38 +1541,41 @@ impl Program {
 
     /// Replaces the image of the calling program (`execve`): its threads
     /// end, it gets `template` (binary, name, counters), `argv` and `envp`,
-    /// a fresh address space, and a new syscall table from `setup`
-    /// (subsystem instances made meanwhile are its own; the old ones are
-    /// no longer reached by its hooks: let go of what they hold). Same pid.
+    /// a fresh address space, and an image of `template` as in
+    /// [`Template::spawn`] (`set_up_image` if the pool has none, `start`
+    /// either way). The old image's instances are let go of after `start`
+    /// (they're no longer reached by its hooks; `start` may take from
+    /// them), and the image goes back to its template's pool. Same pid.
     /// Called from one of its own handlers (the calling thread doesn't
     /// continue).
-    pub fn exec(&'static self, template: &'static Template, argv: &'static [&'static str], envp: &'static [&'static str], setup: impl FnOnce(&'static Program)) {
+    pub fn exec(&'static self, template: &'static Template, argv: &[&str], envp: &[&str], set_up_image: impl FnOnce(&'static Program), start: impl FnOnce(&'static Program)) {
         let (index, pid) = {
             let s = self.state();
             (s.index, s.pid)
         };
         crate::thread::end_program(index);
+        let old_template = self.template();
         let old = {
             let mut s = self.state();
-            for nr in 0..=nr::MAX {
-                s.syscalls[nr] = None;
-            }
-            let old = s.own.as_slice().to_vec();
-            s.own.clear();
+            let (argv_strings, argv) = Strings::of(argv);
+            let (envp_strings, envp) = Strings::of(envp);
             s.argv = argv;
             s.envp = Some(envp);
+            s.owned.argv = argv_strings; // the old image's go
+            s.owned.envp = envp_strings;
             if core::mem::take(&mut s.shares_space) {
                 s.space = usize::MAX; // the parent's: not freed
             }
-            old
+            core::mem::replace(&mut s.image, core::ptr::null_mut())
         };
         self.template.set(template);
-        set_up(setup, self);
+        self.take_image(template, set_up_image);
+        start(self);
         // The old image's instances go, once the new ones took what they
         // inherit (descriptors without `O_CLOEXEC`).
-        for sub in old {
-            sub.released();
-        }
+        let new = core::mem::replace(&mut self.state().image, old);
+        self.let_go_of_image(old_template);
+        self.state().image = new;
         self.launch(index, pid);
     }
 
@@ -1450,7 +1592,9 @@ impl Program {
         self.state().pid
     }
 
-    /// Its arguments (as of its last start or exec).
+    /// Its arguments (as of its last start or exec). Copied ones (a
+    /// spawn's, an exec's, [`set_argv`](Self::set_argv)'s) are its own:
+    /// use them before it's released, execs or gets new ones.
     pub fn argv(&self) -> &'static [&'static str] {
         self.state().argv
     }
@@ -1473,9 +1617,14 @@ impl Program {
         self.state().cwd
     }
 
-    /// Sets its working directory (see [`cwd`](Self::cwd)).
-    pub fn set_cwd(&self, cwd: &'static [u8]) {
-        self.state().cwd = cwd;
+    /// Sets its working directory (see [`cwd`](Self::cwd)): copied, its
+    /// own until replaced.
+    pub fn set_cwd(&self, cwd: &[u8]) {
+        let mut s = self.state();
+        s.owned.cwd = cwd.into();
+        // SAFETY: owned by its state until replaced or released (as
+        // `Strings::of`).
+        s.cwd = unsafe { &*(&*s.owned.cwd as *const [u8]) };
     }
 }
 

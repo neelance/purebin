@@ -78,7 +78,7 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 
 use purebin::kernel::{Ended, Kernel, Program, Subsystem, Template};
-use purebin::leak_str;
+use alloc::string::String;
 use crate::fd::Fds;
 use purebin::syscall::{Ctx, Errno};
 use purebin::thread::OnWake;
@@ -89,11 +89,11 @@ type OnExec = Rc<dyn Fn(&Exec) -> Decision>;
 
 /// An `execve` the harness decides (see the [module docs](self)).
 pub struct Exec {
-    path: &'static str,
+    path: String,
     /// `path` from the root (a relative one joined to the working directory).
-    full: &'static str,
-    argv: &'static [&'static str],
-    envp: &'static [&'static str],
+    full: String,
+    argv: Vec<String>,
+    envp: Vec<String>,
 }
 
 /// What the exec handler decided.
@@ -101,7 +101,7 @@ pub enum Decision {
     /// Replace the image with a process of this template.
     Run(&'static Template),
     /// The same, with these arguments instead (argv[0] included).
-    RunAs(&'static Template, &'static [&'static str]),
+    RunAs(&'static Template, Vec<String>),
     /// `execve` fails with this errno (`ENOENT` makes `execvp` try the
     /// next `PATH` directory).
     Refuse(Errno),
@@ -109,26 +109,26 @@ pub enum Decision {
 
 impl Exec {
     /// The path as the program gave it.
-    pub fn path(&self) -> &'static str {
-        self.path
+    pub fn path(&self) -> &str {
+        &self.path
     }
     /// The path from the root: a relative path (git runs hooks as
     /// `.git/hooks/post-commit`) joined to the working directory.
-    pub fn full_path(&self) -> &'static str {
-        self.full
+    pub fn full_path(&self) -> &str {
+        &self.full
     }
     /// The path's last component (`git-remote-https` for
     /// `/usr/libexec/git-core/git-remote-https`).
-    pub fn name(&self) -> &'static str {
-        self.path.rsplit('/').next().unwrap_or(self.path)
+    pub fn name(&self) -> &str {
+        self.path.rsplit('/').next().unwrap_or(&self.path)
     }
     /// The arguments (argv[0] included).
-    pub fn argv(&self) -> &'static [&'static str] {
-        self.argv
+    pub fn argv(&self) -> Vec<&str> {
+        self.argv.iter().map(String::as_str).collect()
     }
     /// The environment, `KEY=value` each.
-    pub fn env(&self) -> &'static [&'static str] {
-        self.envp
+    pub fn env(&self) -> Vec<&str> {
+        self.envp.iter().map(String::as_str).collect()
     }
     /// Runs `template` (made by [`Processes::template`] or
     /// [`Processes::program`]) with this argv and environment.
@@ -139,8 +139,7 @@ impl Exec {
     /// included): a script by its interpreter, `sh /path/to/script args`
     /// (see [`script`](Self::script)).
     pub fn run_as(&self, template: &'static Template, argv: &[&str]) -> Decision {
-        let argv: Vec<&'static str> = argv.iter().map(|a| leak_str(a.as_bytes())).collect();
-        Decision::RunAs(template, Box::leak(argv.into_boxed_slice()))
+        Decision::RunAs(template, argv.iter().map(|a| String::from(*a)).collect())
     }
     /// The interpreter a script names on its `#!` line (`/bin/sh`), read
     /// with `contents` (the file at a path from the root, e.g. through the
@@ -148,17 +147,16 @@ impl Exec {
     /// anything else (a binary). As Linux does it, but the harness then
     /// decides what runs: `e.script(sh, interpreter)`.
     pub fn interpreter(&self, contents: impl Fn(&str) -> Option<&'static [u8]>) -> Option<&'static str> {
-        let data = contents(self.full)?;
+        let data = contents(&self.full)?;
         let line = data.strip_prefix(b"#!")?;
         let line = &line[..line.iter().position(|&b| b == b'\n').unwrap_or(line.len())];
-        let interp = core::str::from_utf8(line).ok()?.split_whitespace().next()?;
-        Some(leak_str(interp.as_bytes()))
+        core::str::from_utf8(line).ok()?.split_whitespace().next()
     }
     /// Runs the script at this path with `interpreter` (`sh`): argv
     /// `[name, path, args...]`, as the kernel does for a `#!` line.
     pub fn script(&self, interpreter: &'static Template, name: &str) -> Decision {
-        let mut argv: Vec<&str> = alloc::vec![name, self.path];
-        argv.extend(self.argv.iter().skip(1));
+        let mut argv: Vec<&str> = alloc::vec![name, &self.path];
+        argv.extend(self.argv.iter().skip(1).map(String::as_str));
         self.run_as(interpreter, &argv)
     }
     /// Fails with `errno`.
@@ -175,7 +173,6 @@ struct Kind {
 
 struct Proc {
     program: &'static Program,
-    fds: &'static Fds,
     parent: Option<&'static Program>,
     /// A `vfork` child that hasn't exec'd or exited: its parent waits.
     vfork: bool,
@@ -186,12 +183,15 @@ struct Proc {
 pub struct Processes {
     kinds: RefCell<Vec<Kind>>,
     procs: RefCell<Vec<Proc>>,
+    /// Every descriptor table a setup made (one per image: a pooled
+    /// image's is reused with it).
+    tables: RefCell<Vec<&'static Fds>>,
 }
 
 impl Processes {
     /// A new registry. Lives for the rest of the run.
     pub fn new() -> &'static Processes {
-        let p: &'static Processes = Box::leak(Box::new(Processes { kinds: RefCell::default(), procs: RefCell::default() }));
+        let p: &'static Processes = Box::leak(Box::new(Processes { kinds: RefCell::default(), procs: RefCell::default(), tables: RefCell::default() }));
         purebin::kernel::register_subsystem(p);
         p
     }
@@ -215,8 +215,9 @@ impl Processes {
     fn add_program(&'static self, p: &'static Program, setup: impl Fn(&'static Program, &'static Fds) + 'static) -> &'static Program {
         let fds = Fds::new(p);
         setup(p, fds);
+        self.tables.borrow_mut().push(fds);
         self.kinds.borrow_mut().push(Kind { template: p.template(), setup: Rc::new(setup), on_exec: None });
-        self.procs.borrow_mut().push(Proc { program: p, fds, parent: None, vfork: false });
+        self.procs.borrow_mut().push(Proc { program: p, parent: None, vfork: false });
         p
     }
 
@@ -249,8 +250,18 @@ impl Processes {
         self.kinds.borrow().iter().find(|k| core::ptr::eq(k.template, template)).map(|k| k.setup.clone())
     }
 
-    fn fds_of(&self, p: &Program) -> Option<&'static Fds> {
-        self.procs.borrow().iter().find(|q| core::ptr::eq(q.program, p)).map(|q| q.fds)
+    /// `p`'s descriptor table (other than `not`: the old one, during an
+    /// `execve`).
+    fn fds_of(&self, p: &Program, not: Option<&Fds>) -> Option<&'static Fds> {
+        self.tables.borrow().iter().copied().find(|f| f.is_for(p) && !not.is_some_and(|n| core::ptr::eq(*f, n)))
+    }
+
+    /// An image for a process of `setup`'s template: a descriptor table
+    /// and the syscall table `setup` makes with it.
+    fn set_up_image(&self, p: &'static Program, setup: &Setup) {
+        let fds = Fds::new(p);
+        setup(p, fds);
+        self.tables.borrow_mut().push(fds);
     }
 }
 
@@ -275,17 +286,17 @@ const WNOHANG: u32 = 1;
 const SIGKILL: u32 = 9;
 
 /// Reads a NULL-terminated array of C strings (argv, envp).
-fn strings(ctx: &Ctx, at: UserPtr<u64>) -> Result<&'static [&'static str], Errno> {
+fn strings(ctx: &Ctx, at: UserPtr<u64>) -> Result<Vec<String>, Errno> {
     let mut out = Vec::new();
     if at.is_null() {
-        return Ok(&[]);
+        return Ok(out);
     }
     for i in 0..4096 {
         let p = at.add(i).read(ctx)?;
         if p == 0 {
-            return Ok(Box::leak(out.into_boxed_slice()));
+            return Ok(out);
         }
-        out.push(leak_str(UserPtr::<u8>::new(p).cstr(ctx, 128 << 10)?));
+        out.push(String::from_utf8_lossy(UserPtr::<u8>::new(p).cstr(ctx, 128 << 10)?).into_owned());
     }
     Err(Errno::E2BIG)
 }
@@ -315,7 +326,7 @@ pub mod handlers {
                 return Err(ctx.unsupported(Errno::EINVAL, format_args!("clone flags {flags:#x} for a child process (fork, or vfork: CLONE_VM | CLONE_VFORK)")));
             }
             let parent = ctx.program();
-            let (Some(setup), Some(pfds)) = (this.setup_of(parent.template()), this.fds_of(parent)) else {
+            let (Some(setup), Some(pfds)) = (this.setup_of(parent.template()), this.fds_of(parent, None)) else {
                 return Err(ctx.unsupported(Errno::ENOSYS, format_args!("a child of a program not made by sys::spawn::Processes")));
             };
             let mut frame = *ctx.frame;
@@ -323,13 +334,9 @@ pub mod handlers {
             if stack != 0 {
                 frame.sp = stack;
             }
-            let mut child_fds = None;
-            let make = |c: &'static Program| {
-                let fds = Fds::inherit(pfds, c, false);
-                setup(c, fds);
-                child_fds = Some(fds);
-            };
-            let child = if vfork { parent.fork_vm(frame, make) } else { parent.fork(frame, make) };
+            let set_up = |c: &'static Program| this.set_up_image(c, &setup);
+            let start = |c: &'static Program| this.fds_of(c, None).expect("the child's table").inherit_from(pfds, false);
+            let child = if vfork { parent.fork_vm(frame, set_up, start) } else { parent.fork(frame, set_up, start) };
             let pid = child.pid();
             // glibc's fork: the child's tid in its own memory, cleared when
             // it ends; the parent's copy, if asked for.
@@ -342,7 +349,7 @@ pub mod handlers {
             if flags & CLONE_PARENT_SETTID != 0 && !parent_tid.is_null() {
                 parent_tid.write(ctx, pid as u32)?;
             }
-            this.procs.borrow_mut().push(Proc { program: child, fds: child_fds.expect("the child's setup ran"), parent: Some(parent), vfork });
+            this.procs.borrow_mut().push(Proc { program: child, parent: Some(parent), vfork });
             if vfork {
                 ctx.block(vfork_key(child), None, OnWake::Return(pid));
             }
@@ -356,29 +363,30 @@ pub mod handlers {
         /// replaced (same pid; descriptors without `O_CLOEXEC` stay) and a
         /// `vfork` parent goes on; on "refuse", that errno.
         pub fn execve(this: &Processes, ctx, path: UserPtr<u8>, argv: UserPtr<u64>, envp: UserPtr<u64>) -> SysResult {
-            let path = leak_str(path.cstr(ctx, 4096)?);
+            let path = String::from_utf8_lossy(path.cstr(ctx, 4096)?).into_owned();
             let full = if path.starts_with('/') {
-                path
+                path.clone()
             } else {
                 let cwd = ctx.program().cwd();
-                leak_str(&[&b"/"[..], cwd, if cwd.is_empty() { b"" } else { b"/" }, path.strip_prefix("./").unwrap_or(path).as_bytes()].concat())
+                String::from_utf8_lossy(&[&b"/"[..], cwd, if cwd.is_empty() { b"" } else { b"/" }, path.strip_prefix("./").unwrap_or(&path).as_bytes()].concat()).into_owned()
             };
             let e = Exec { path, full, argv: strings(ctx, argv)?, envp: strings(ctx, envp)? };
+            let path = &e.path;
             let me = ctx.program();
             let on_exec = this.kinds.borrow().iter().find(|k| core::ptr::eq(k.template, me.template())).and_then(|k| k.on_exec.clone());
             let decision = match on_exec {
                 Some(f) => f(&e),
                 None => Decision::Refuse(Errno::EACCES),
             };
-            let (template, argv) = match decision {
+            let (template, run_as) = match decision {
                 Decision::Refuse(err) => {
                     purebin::klog!("{}exec {path}: refused ({})", purebin::kernel::Label, purebin::syscall::errno_name(err));
                     return Err(err);
                 }
-                Decision::Run(t) => (t, e.argv),
-                Decision::RunAs(t, argv) => (t, argv),
+                Decision::Run(t) => (t, None),
+                Decision::RunAs(t, argv) => (t, Some(argv)),
             };
-            let (Some(setup), Some(old)) = (this.setup_of(template), this.fds_of(me)) else {
+            let (Some(setup), Some(old)) = (this.setup_of(template), this.fds_of(me, None)) else {
                 return Err(ctx.unsupported(Errno::ENOEXEC, format_args!("exec {path}: a template or program not made by sys::spawn::Processes")));
             };
             // Its binary, as the caller's files have it (the new image's
@@ -386,17 +394,12 @@ pub mod handlers {
             if template.binary_for(me).is_none() {
                 return Err(Errno::ENOENT);
             }
-            purebin::klog!("{}exec {path} {:?}: runs {}{}", purebin::kernel::Label, e.argv.get(1..).unwrap_or(&[]), template.name(), if core::ptr::eq(argv, e.argv) { alloc::string::String::new() } else { alloc::format!(" as {argv:?}") });
-            let mut new_fds = None;
-            me.exec(template, argv, e.envp, |p| {
-                let fds = Fds::inherit(old, p, true);
-                setup(p, fds);
-                new_fds = Some(fds);
-            });
+            purebin::klog!("{}exec {path} {:?}: runs {}{}", purebin::kernel::Label, e.argv.get(1..).unwrap_or(&[]), template.name(), run_as.as_ref().map_or(String::new(), |a| alloc::format!(" as {a:?}")));
+            let argv: Vec<&str> = run_as.as_ref().unwrap_or(&e.argv).iter().map(String::as_str).collect();
+            me.exec(template, &argv, &e.env(), |p| this.set_up_image(p, &setup), |p| this.fds_of(p, Some(old)).expect("the new image's table").inherit_from(old, true));
             let vfork_parent = {
                 let mut procs = this.procs.borrow_mut();
                 let q = procs.iter_mut().find(|q| core::ptr::eq(q.program, me)).expect("a known process");
-                q.fds = new_fds.expect("exec ran the setup");
                 core::mem::take(&mut q.vfork)
             };
             if vfork_parent {

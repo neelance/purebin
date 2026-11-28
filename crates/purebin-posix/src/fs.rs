@@ -79,7 +79,7 @@ pub use reads::Reads;
 pub use source::Source;
 pub use output::{Output, Publish};
 pub use tree::{Item, Tree, TreeBuilder};
-pub use var::{Var, bound_now};
+pub use var::Var;
 
 /// What [`Files::mount`] takes: a file system, or a variable holding
 /// trees ([`Var`]: a [`Source`], an [`Output`], a map's result, a
@@ -536,14 +536,23 @@ pub struct Walked {
 }
 
 impl Files {
-    /// The path syscalls over `root`, mounted at `/`; `openat` puts what it
-    /// opens into `fds`. Lives for the rest of the run. Also tells the
+    /// The path syscalls over `root` (a file system, or a variable: each
+    /// run is given its tree as with [`mount`](Self::mount)), mounted at
+    /// `/`; `openat` puts what it opens into `fds`. Lives for the rest of
+    /// the run. Also tells the
     /// kernel where to find a dynamic loader (`PT_INTERP`), and adds the
     /// exports and the missing-system-files line to the exit. A [`Ram`]
     /// root is the base: the program sees its run's layer, a fresh copy
     /// of it at each run ([`Ram::view`]). Processes it starts share all
     /// of it through a [`Namespace`].
-    pub fn new(fds: &'static Fds, root: &'static dyn FileSystem) -> &'static Files {
+    pub fn new(fds: &'static Fds, root: impl Into<Mounted>) -> &'static Files {
+        let (root, latest, var, bound): (&'static dyn FileSystem, &'static dyn FileSystem, _, _) = match root.into() {
+            Mounted::Fs(fs) => (fs, fs, None, None),
+            Mounted::Var(var) => {
+                let b = var::Bound::new(var);
+                (b, var::Latest::new(var), Some(var), Some(b))
+            }
+        };
         let layer = root.as_root();
         let root: &'static dyn FileSystem = layer.map_or(root, |l| l);
         let mounts = RefCell::new(alloc::vec![Mount { at: Path::parse(b"").unwrap(), fs: root }]);
@@ -560,8 +569,14 @@ impl Files {
             needs: RefCell::default(),
         }));
         purebin::kernel::register_subsystem_for(fds.program(), files);
+        if let (Some(var), Some(b)) = (var, bound) {
+            files.bound.borrow_mut().push(b);
+            if purebin::kernel::setting_up().is_none() {
+                files.needs.borrow_mut().push(var);
+            }
+        }
         if root.kind() != Kind::Fixed {
-            files.tracked.borrow_mut().push(Reads::new(root, root, None, b""));
+            files.tracked.borrow_mut().push(Reads::new(root, latest, var, b""));
         }
         files
     }
@@ -570,9 +585,9 @@ impl Files {
     /// uses these files too: its reads count as the program's, it sees the
     /// same snapshots.
     fn attach(&'static self, fds: &'static Fds) -> &'static Self {
-        let mut all = self.fds.borrow_mut();
-        all.retain(|f| !core::ptr::eq(f.program(), fds.program())); // an `execve`, or a reused process
-        all.push(fds);
+        // Each image's table, once: a pooled image comes back with it (its
+        // process set), and one released has none.
+        self.fds.borrow_mut().push(fds);
         let p = fds.program();
         if p.is_spawned() {
             // Its loader looks for `PT_INTERP` among its own subsystems.
@@ -589,7 +604,7 @@ impl Files {
     fn fds(&self, ctx: &Ctx) -> &'static Fds {
         let me = ctx.program();
         let all = self.fds.borrow();
-        *all.iter().find(|f| core::ptr::eq(f.program(), me)).expect("a process of these files (Namespace::files)")
+        *all.iter().find(|f| f.is_for(me)).expect("a process of these files (Namespace::files)")
     }
 
     /// What `newfstatat` and `statx` describe: `path` (relative to `dirfd`,
@@ -923,7 +938,7 @@ impl purebin::kernel::Subsystem for Loader {
 impl purebin::kernel::Subsystem for Files {
     /// Its program needs the values it mounted at setup.
     fn inputs(&self, program: &purebin::Program, each: &mut dyn FnMut(&'static dyn Node)) {
-        if core::ptr::eq(self.fds.borrow()[0].program(), program) {
+        if self.fds.borrow()[0].is_for(program) {
             for n in self.needs.borrow().iter() {
                 each(*n);
             }
@@ -945,6 +960,15 @@ impl purebin::kernel::Subsystem for Files {
         }
         for out in self.outputs.borrow().iter() {
             out.start_run();
+        }
+    }
+
+    /// Its image is another process's now (a pooled image: the map's
+    /// runs): if these are that process's own files (not a namespace's
+    /// it shares), start afresh as for a run.
+    fn attached(&self, program: &'static purebin::Program) {
+        if self.fds.borrow()[0].is_for(program) {
+            self.run_starting(program);
         }
     }
 
@@ -1049,7 +1073,7 @@ pub mod handlers {
             if w.fs.stat(node).mode & 0o170000 != crate::fd::S_IFDIR {
                 return Err(Errno::ENOTDIR);
             }
-            ctx.program().set_cwd(Box::leak(w.full.as_bytes().to_vec().into_boxed_slice()));
+            ctx.program().set_cwd(w.full.as_bytes());
             Ok(0)
         }
     }

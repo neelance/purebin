@@ -228,9 +228,20 @@ impl Tree {
         Tree::from_fs_at(fs, b"")
     }
 
+    /// Everything in `fs` as a tree, file contents copied: for a file
+    /// system that will be emptied and reused (a layer's
+    /// [`refill`](super::Ram::refill)).
+    pub fn copied_from(fs: &'static dyn FileSystem) -> Tree {
+        Tree::build(fs, b"", true)
+    }
+
     /// Everything under directory `dir` of `fs` as a tree (its root is
     /// `dir`).
     pub fn from_fs_at(fs: &'static dyn FileSystem, dir: &[u8]) -> Tree {
+        Tree::build(fs, dir, false)
+    }
+
+    fn build(fs: &'static dyn FileSystem, dir: &[u8], copy: bool) -> Tree {
         let mut b = TreeBuilder::new();
         for (path, node) in super::walk(fs, dir) {
             let path = core::str::from_utf8(&path).unwrap_or_else(|_| panic!("tree: a path that isn't UTF-8"));
@@ -239,7 +250,7 @@ impl Tree {
                 S_IFDIR => b.dir(path),
                 S_IFLNK => b.symlink(path, fs.readlink(node).unwrap_or(b"")),
                 _ => {
-                    let bytes = fs.contents(node).or_else(|| super::read_all(fs, node).ok().map(purebin::leak)).unwrap_or(b"");
+                    let bytes = fs.contents(node).filter(|_| !copy).or_else(|| super::read_all(fs, node).ok().map(purebin::leak)).unwrap_or(b"");
                     b.file(path, bytes, st.mode & 0o111 != 0)
                 }
             }
