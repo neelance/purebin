@@ -50,7 +50,7 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
 use purebin::hash::{sha256, sha512};
-use purebin::{leak, leak_str};
+use purebin::leak_str;
 use purebin::kernel::{Ended, Kernel, Program, Node};
 use purebin_host::cache::{Cache, hex};
 use purebin_posix::fs::{FileSystem, Ram};
@@ -390,7 +390,7 @@ impl Downloads {
             q => purebin::klog!("download: fetching {} files", q.len()),
         }
         drop(queue);
-        self.root.file("/in/list", leak(list.into_bytes()));
+        self.root.file_bytes("/in/list", purebin::Bytes::copy_of(list.as_bytes()).expect("download: RAM for the list"), false);
         self.running.set(true);
         self.seen.set(0);
         self.fetcher.restart();

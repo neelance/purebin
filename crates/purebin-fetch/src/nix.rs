@@ -645,7 +645,7 @@ fn unpack(nar: Vec<u8>, at: &str) -> Result<Tree, &'static str> {
     for e in entries {
         match e {
             Entry::Dir(at) => tree.dir(&at),
-            Entry::File { at, exec, .. } => tree.file(&at, contents.slice(files.next().expect("a range per file")), exec),
+            Entry::File { at, exec, .. } => tree.file_bytes(&at, contents.slice(files.next().expect("a range per file")), exec),
             Entry::Symlink(at, target) => tree.symlink(&at, &target),
         }
     }

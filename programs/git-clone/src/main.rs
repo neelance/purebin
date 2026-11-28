@@ -336,8 +336,9 @@ impl Show {
             println!("git clone exited with {status}");
             let repo = self.repo;
             let show = |path: &str| {
-                let data = sys::fs::Var::tree(repo).read(path).unwrap_or(purebin::Bytes::from_static(b"(missing)\n"));
-                println!("repo/{path}: {}", core::str::from_utf8(&data).unwrap_or("?").trim_end());
+                let data = sys::fs::Var::tree(repo).read(path);
+                let data = data.as_deref().unwrap_or(b"(missing)\n");
+                println!("repo/{path}: {}", core::str::from_utf8(data).unwrap_or("?").trim_end());
             };
             show(".git/HEAD");
             show(".git/shallow");
@@ -346,7 +347,7 @@ impl Show {
             // What the hook wrote (gone when git starts again: a fresh root).
             let ran = self.root.view(); // what the run wrote
             if let Ok(node) = ran.lookup(b"tmp/hook.txt") {
-                print!("{}", core::str::from_utf8(ran.contents(node).unwrap_or(purebin::Bytes::EMPTY).as_slice()).unwrap_or("?"));
+                print!("{}", ran.contents(node).as_deref().map_or("", |d| core::str::from_utf8(d).unwrap_or("?")));
             }
             println!("-> exit {status}");
         }

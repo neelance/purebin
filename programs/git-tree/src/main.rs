@@ -41,8 +41,9 @@ fn setup(k: &mut Kernel) {
         for path in purebin_map::files(tree) {
             let node = tree.lookup(&path.as_bytes()[1..]).unwrap();
             println!("  {path} ({} bytes)", tree.stat(node).size);
-            let text = tree.contents(node).unwrap_or(purebin::Bytes::EMPTY);
-            for line in core::str::from_utf8(text.as_slice()).unwrap_or("?").lines() {
+            let text = tree.contents(node);
+            let text = text.as_deref().unwrap_or(b"");
+            for line in core::str::from_utf8(text).unwrap_or("?").lines() {
                 println!("    {line}");
             }
         }

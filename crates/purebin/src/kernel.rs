@@ -874,6 +874,8 @@ impl Program {
     /// no rule does, the kernel exits with [`EXIT_ABORTED`]. Callable from a
     /// handler (also one of its own: the calling thread doesn't continue)
     /// or a subsystem. Does nothing if no run goes on.
+    /// `why` is a fixed text (details go to the kernel log): the run's
+    /// record keeps it for as long as it's kept.
     pub fn abort(&'static self, why: &'static str) {
         if !self.is_running() {
             return;

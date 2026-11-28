@@ -32,6 +32,7 @@
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::rc::Rc;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
@@ -46,7 +47,7 @@ struct Connection {
     conn: KernelConn,
     request: Vec<u8>,
     /// The file it asked for, while it's fetched, and its URL.
-    waiting: Option<(Rc<Fetch>, &'static str)>,
+    waiting: Option<(Rc<Fetch>, String)>,
     response: Vec<u8>,
     answered: bool,
 }
@@ -118,12 +119,12 @@ impl Mirror {
             c.response = response("404 Not Found", "text/plain", b"not served by the mirror\n");
             return;
         }
-        let url = purebin::leak_str(format!("{}{path}", self.upstream).as_bytes());
+        let url = format!("{}{path}", self.upstream);
         let key = match snapshot {
             None => sha256(format!("mirror\0{url}").as_bytes()),
             Some(label) => sha256(format!("mirror snapshot\0{label}\0{url}").as_bytes()),
         };
-        let fetch = self.downloads.file(url, Hash::Checked { key, check: |_| true, what: "a mirrored file" });
+        let fetch = self.downloads.file(&url, Hash::Checked { key, check: |_| true, what: "a mirrored file" });
         if fetch.done() {
             self.hits.set(self.hits.get() + 1);
         } else {
@@ -157,7 +158,8 @@ impl Subsystem for Mirror {
                 let Some(data) = f.take() else {
                     // Not the program's input: its run ends here.
                     if let Some(p) = c.conn.client() {
-                        p.abort(purebin::leak_str(format!("the mirror couldn't fetch {url}").as_bytes()));
+                        purebin::klog!("mirror: {url} couldn't be fetched");
+                        p.abort("the mirror couldn't fetch a file it asked for");
                     }
                     c.conn.close();
                     return false;

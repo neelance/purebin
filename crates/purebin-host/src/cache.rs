@@ -369,7 +369,7 @@ impl Cache {
             block.write_at(at, data);
         }
         for ((p, exec, data), &at) in files.iter().zip(&at) {
-            tree.file(p, block.slice(at..at + data.len()), *exec);
+            tree.file_bytes(p, block.slice(at..at + data.len()), *exec);
         }
         Some(tree.finish())
     }

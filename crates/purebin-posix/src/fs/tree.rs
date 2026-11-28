@@ -249,7 +249,7 @@ impl Tree {
                 S_IFLNK => b.symlink(path, &fs.readlink(node).unwrap_or_else(|| Rc::from(&b""[..]))),
                 _ => {
                     let bytes = fs.contents(node).or_else(|| super::read_all(fs, node).ok().and_then(|d| Bytes::copy_of(&d))).unwrap_or(Bytes::EMPTY);
-                    b.file(path, bytes, st.mode & 0o111 != 0)
+                    b.file_bytes(path, bytes, st.mode & 0o111 != 0)
                 }
             }
         }
@@ -373,8 +373,8 @@ impl TreeBuilder {
         }
     }
 
-    /// A file at `path` holding `bytes`.
-    pub fn file(&mut self, path: &str, bytes: Bytes, exec: bool) {
+    /// A file at `path` holding `bytes` (shared), mode 0755 if `exec`.
+    pub fn file_bytes(&mut self, path: &str, bytes: Bytes, exec: bool) {
         self.put(path, Some(Build::Done(Entry::File(Rc::new(File { bytes, exec, hash: OnceCell::new() })))));
     }
 
@@ -539,7 +539,7 @@ impl OpenFile for TreeFile {
             _ => children.get(pos - 2).map(|(name, n, dtype)| (*n as u64 + 10, *dtype, &name[..], pos + 1)),
         })
     }
-    fn fixed_contents(&self) -> Option<Bytes> {
+    fn contents(&self) -> Option<Bytes> {
         match self.view.entry(self.node) {
             Entry::File(f) => Some(f.bytes.clone()),
             _ => None,

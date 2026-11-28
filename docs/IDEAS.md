@@ -135,7 +135,8 @@ Reference paths are relative to the upstream repositories:
   after every change. Needs a copy (or copy-on-write) of the writer's
   tree, since the producer keeps writing into it.
 - **Leaks**: what's made at run time is freed (`programs/leaks`,
-  `programs/leaks-outputs` check it). What lives for the run by design:
+  `programs/leaks-outputs` check it; the mirror and the downloads, which
+  need the network, by reading the code). What lives for the run by design:
   what setup makes (`Ram::new`, `Tree::mount`, subsystems, `Box::leak` in
   constructors), and a template's pooled images (as many as it had
   processes at once). Not freed yet: the cache's in-memory records

@@ -569,12 +569,10 @@ impl Ram {
         let _ = self.table.borrow_mut().mkdir(path);
     }
 
-    /// A layer's new run: its entries go (files still open stay usable
-    /// until closed; bytes a tree or a mapping holds stay with it), and
-    /// the base's are copied in. [`Files`](super::Files) does this for its
-    /// root at each run; for another layer (a pooled image's output) its
-    /// owner does.
-    pub fn refill(&self) {
+    /// A layer's new run ([`Files`](super::Files) for its root): its
+    /// entries go (files still open stay usable until closed; bytes a tree
+    /// or a mapping holds stay with it), and the base's are copied in.
+    pub(super) fn refill(&self) {
         let Some(base) = self.base else { return };
         self.clear();
         let mut t = self.table.borrow_mut();
@@ -851,7 +849,7 @@ impl OpenFile for RamFile {
     /// The contents as they are: a later write copies the file (the
     /// handle shares them), leaving these bytes (and a mapping of them)
     /// unchanged.
-    fn fixed_contents(&self) -> Option<Bytes> {
+    fn contents(&self) -> Option<Bytes> {
         Some(self.fs.table.borrow().file(self.file).bytes())
     }
 

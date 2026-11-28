@@ -459,7 +459,7 @@ impl Git {
                 // Shared: git's next run starts an empty layer, the tree
                 // keeps the bytes.
                 _ => {
-                    tree.file(&rel, root.contents(node).unwrap_or(purebin::Bytes::EMPTY), root.stat(node).mode & 0o111 != 0);
+                    tree.file_bytes(&rel, root.contents(node).unwrap_or(purebin::Bytes::EMPTY), root.stat(node).mode & 0o111 != 0);
                 }
             }
         }

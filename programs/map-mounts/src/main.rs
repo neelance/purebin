@@ -60,9 +60,10 @@ fn setup(k: &mut Kernel) {
     k.exit_code(purebin_timeline::steps(step, config.len(), move |n, _| {
         let view = step.reader().tree().view();
         let out: &dyn purebin_posix::fs::FileSystem = &view;
-        let text = out.lookup(b"a.h").ok().and_then(|n| out.contents(n)).unwrap_or(purebin::Bytes::from_static(b"(missing)\n"));
+        let text = out.lookup(b"a.h").ok().and_then(|n| out.contents(n));
+        let text = text.as_deref().unwrap_or(b"(missing)\n");
         println!("[gen ran {}x, published {}x] a.h:", step.runs(), step.publishes());
-        for line in core::str::from_utf8(text.as_slice()).unwrap_or("?").lines().skip(1) {
+        for line in core::str::from_utf8(text).unwrap_or("?").lines().skip(1) {
             println!("  {line}");
         }
         if let Some(label) = config.next(n) {

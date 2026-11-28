@@ -124,7 +124,7 @@ struct Worker {
     fds: &'static Fds,
     /// Its image's reads, one set per input.
     reads: Vec<&'static Reads>,
-    /// The layer behind its `/out`, emptied at each start.
+    /// The tree behind its `/out`, emptied at each start.
     out: &'static Ram,
     /// This run's process, arguments and key (none between runs).
     run: RefCell<Option<(&'static Program, String, Key)>>,
@@ -371,7 +371,7 @@ impl Map {
             // The run's own tree of the input (bound at each start): it
             // can't change under it.
             let files = Files::new(fds, inputs[0].var);
-            let out = Ram::new().view();
+            let out = Ram::new();
             files.mount("/out", out);
             for i in &inputs[1..] {
                 files.mount(i.at, i.var);
@@ -386,7 +386,7 @@ impl Map {
         let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
         let program = tool.template.spawn(&argv, set_up, |p| {
             let w = *self.workers.borrow().iter().find(|w| w.fds.is_for(p)).expect("map: the image's worker");
-            w.out.refill(); // what the last run wrote is copied in its tree
+            w.out.clear(); // what the last run wrote stays with its tree
             *w.done.borrow_mut() = None;
             started = Some(w);
         });

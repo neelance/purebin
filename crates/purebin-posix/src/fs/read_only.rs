@@ -371,7 +371,7 @@ impl OpenFile for ReadOnlyFile {
         Some(self.fs.nodes.borrow()[self.node].path.clone())
     }
 
-    fn fixed_contents(&self) -> Option<purebin::Bytes> {
+    fn contents(&self) -> Option<purebin::Bytes> {
         self.fs.contents(self.node)
     }
 }
