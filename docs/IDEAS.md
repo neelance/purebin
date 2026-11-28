@@ -1,8 +1,7 @@
 # Ideas for later
 
-Improvements we decided not to make yet, mostly from comparing purebin with
-Fuchsia Starnix and gVisor (2026-11-22). The bugs that comparison found are
-fixed and tested in `programs/edgecases`. These ideas add code, so do each
+Improvements we decided not to make yet, many from comparing purebin with
+Fuchsia Starnix and gVisor (2026-11-22). These ideas add code, so do each
 one when a program needs it, not before.
 
 Reference paths are relative to the upstream repositories:
@@ -15,6 +14,9 @@ Reference paths are relative to the upstream repositories:
   bytes and the whole path to 4096; our `fs::MAX_PATH` (255) limits the
   whole normalized path, because `Path` is stored inline in every `File`.
   A long but valid path gets `ENAMETOOLONG`. Size: S, but costs RAM per file.
+- **`FileSystem::contents` lends `&'static` bytes** that `Ram` frees on
+  unlink or truncate (code hashing them after that reads freed memory):
+  a borrow tied to the file system, or bytes kept alive by an `Rc`.
 - **Reading strings from user memory a page at a time** instead of checking
   every byte (`Ctx::user_cstr`; Starnix `mm/memory_accessor.rs`). Speed only.
 
@@ -55,9 +57,12 @@ Reference paths are relative to the upstream repositories:
   both copies; bench-lua's growing tables pay ~3× the final size.
   - S: if the region is the last one allocated, just extend it (with or
     without `MREMAP_MAYMOVE`).
-  - M: an `mmu::move_pages` that relinks page-table entries. This needs TLB
-    invalidation (`tlbi vmalle1; dsb ish; isb`): `mmu::sync` has none
-    because we never unmap today.
+  - M: an `mmu::move_pages` that relinks page-table entries, with a TLB
+    invalidation per moved page (as `mmu`'s copy-on-write does).
+- **Contiguous memory**: `Ram` file contents need physically contiguous
+  runs (`mmu::alloc_contiguous`, from the never-used part of RAM); pages
+  freed one by one (`munmap`) don't help them. Files in page-sized pieces
+  would use any free page.
 
 ## Threads and blocking
 
@@ -77,7 +82,8 @@ Reference paths are relative to the upstream repositories:
   `SA_SIGINFO|SA_ONSTACK|SA_RESTORER|SA_RESTART`. It checks it runs on its
   signal stack, and it decides nil-deref from `SEGV_MAPERR` and
   `fault_addr < 0x1000` (Go's `runtime/signal_unix.go`, `signal_arm64.go`).
-  Size: M.
+  It would also let the fetcher drop `OPENSSL_armcap` (OpenSSL probes
+  CPU features by catching `SIGILL`). Size: M.
 - **Report more than one CPU** (`sched_getaffinity`).
   Go sizes its thread pool from the CPU count, so with one
   CPU esbuild ran all its goroutines on one OS thread: the thread support
@@ -90,23 +96,9 @@ Reference paths are relative to the upstream repositories:
   again after any readiness change anywhere (one global counter), a few
   more reports than Linux. A counter per open file would be exact
   (gVisor `sentry/vfs/epoll.go`). Size: S.
-- **`clock_nanosleep`**, including `TIMER_ABSTIME`, which fits our
-  absolute-deadline model directly. musl uses it for clocks other than
-  relative `CLOCK_REALTIME`. Size: S.
 - **`ctx.block_until_ready(key, deadline)`**: a named shorthand for
   `OnWake::Restart`, now that restarts keep their deadline. It would be the
   one documented way to write a blocking read or poll. Size: S.
-
-## Kernel robustness
-
-- **A guard page below the kernel stack.** (Done: the one kernel stack
-  is 256 KiB with a guard page.) The kernel stack was 64 KiB
-  (`linker.ld`) with nothing below it but kernel data: an overflow
-  silently overwrote the frame allocator's counter, so page tables were
-  handed out again (found when a ~30 KB struct was built on the stack;
-  QEMU's `-d int` showed the endless faults). Leaving the page below the
-  stack unmapped would turn this into a fault at the overflowing access.
-  Size: S.
 
 ## Node and npm
 
@@ -130,14 +122,13 @@ Reference paths are relative to the upstream repositories:
   could refuse a program whose writable mounts (other than its root,
   fresh at each run) are neither its output nor tracked (today the
   harness has to remember).
-  Similarly, a mirror without an in-kernel RAM cache reads each blob
-  over 9P per request: a rerun of npm (its cache gone) costs ~80 ms per
-  package more than one with npm's cache kept.
+- **A RAM cache in the mirror**: without one, it reads each blob over 9P
+  per request: a rerun of npm (its cache gone) costs ~80 ms per package
+  more than one with npm's cache kept.
 - **More errnos in the summary**: its bitmask names errnos below 63 only
   (`EAFNOSUPPORT` shows as "other").
 - **`/proc/self/maps`, `/proc/meminfo`**: Node looks for them and works
   without; a generated file system could provide them.
-- **Demangling C++ names** in xtask's symbolizer (they're shown mangled).
 
 ## Several programs
 
@@ -152,14 +143,17 @@ Reference paths are relative to the upstream repositories:
   producer's tree when it goes idle (a type checker in watch mode), or
   after every change. Needs a copy (or copy-on-write) of the writer's
   tree, since the producer keeps writing into it.
+- **Map outputs merged without a copy**: each publish of a `purebin_map`
+  step copies the input and every output into a new tree; a merged view
+  would make big inputs cheap. (Its workers interleave on the one CPU:
+  more workers help only tools that wait.)
 - **Freeing snapshots**: retired `Output` trees are never freed (a
   consumer may still have files open in them); free one once no
   descriptor refers to it.
-- **Cheaper change checks for host directories**: other file systems
-  have a version (`FileSystem::version`), a host directory has none and
-  is re-read on every check; 9P's qid version could serve.
-- **Interrupt-driven waiting**: the CPU spins while idle (no interrupts);
-  a timer interrupt or WFI would let the host rest.
+- **Resting while idle**: with nothing to run, the CPU spins until the
+  next deadline or poll; `wfi` with the timer armed for that deadline
+  would let the host rest (devices are polled, so a network kernel
+  would still wake every millisecond).
 
 ## Action cache
 
@@ -174,38 +168,11 @@ Reference paths are relative to the upstream repositories:
 - **Lazy trees**: a hit copies the whole tree into RAM; a file system
   reading blobs on demand would make big trees cheap.
 
-## Downloads
-
-- **Contiguous memory**: `Ram` file contents need physically contiguous
-  runs (`mmu::alloc_contiguous`, from the never-used part of RAM); pages
-  freed one by one (`munmap`) don't help them. Files in page-sized pieces
-  would use any free page.
-- **The fetcher's UDP sockets**: curl's resolver (c-ares) opens three UDP
-  sockets at startup, reported UNSUPPORTED; curl then uses the kernel's
-  addresses (`resolve` lines), so nothing is lost.
-- **Signals for OpenSSL's CPU probing**: the fetcher gets
-  `OPENSSL_armcap` (the features `AT_HWCAP` promises) because OpenSSL
-  would try instructions and catch `SIGILL`.
-- **Mapped steps on several CPUs**: `purebin_map` runs its workers
-  interleaved on the one CPU, so CPU-bound tools gain nothing from more
-  workers; with several CPUs they would run truly at once. Also: the
-  input is fingerprinted (all contents hashed) at every idle check, and
-  copied into every published tree; a generation counter on `Ram` and a
-  merged view instead of a copy would make both cheap.
-- **Retrying downloads**: a file the fetcher didn't get is logged and
-  given up for that request (npm then fails on its own); the next request
-  for it tries again. A dev server could retry on its own once the
-  network is back.
-- **`FileSystem::contents` lends `&'static` bytes** that `Ram` frees on
-  unlink or truncate: the npm cache made from a lockfile (since replaced
-  by the mirror) hashed freed memory once.
-  A borrow tied to the file system, or bytes kept alive by an `Rc`.
-
-- **Failed outbound connections** show up as end of file, not
-  `ECONNREFUSED`/`ETIMEDOUT`.
 
 ## Networking
 
+- **Failed outbound connections** (to destinations outside the kernel)
+  show up as end of file, not `ECONNREFUSED`/`ETIMEDOUT`.
 - **Host requests in tests**: `devserver-host` is checked by hand with
   `curl`; xtask could make requests to forwarded ports while a test runs.
 - **Keep the listening socket across a restart**: a host connection that
@@ -229,8 +196,6 @@ Reference paths are relative to the upstream repositories:
   interrupt a blocked syscall, and we deliver none.
 - PI futexes, `FUTEX_WAKE_OP`, futex hash buckets; VMA trees; dentry trees,
   mounts, permissions; RCU fd tables: built for many processes and cores.
-- Computing `AT_HWCAP` from ID registers: a fixed subset behaves the same
-  emulated and with `--accel`.
 
 ## Simpler structure (second comparison, 2026-11-23)
 
@@ -282,7 +247,8 @@ Reported and not fixed (small, or needing the structure above):
 - **Host directories once for all readers.** A host directory has no
   version (no change notification over 9P), so each reader re-reads
   what it read; checking each path once per pass for all readers would
-  cost less with many rules over one directory.
+  cost less with many rules over one directory. 9P's qid version could
+  serve as a version per file.
 - **The abort backoff in the scheduler**: today each `Action` keeps its
   own (`RETRY_*`); a failed or aborted value could be retried by the
   scheduler for every node kind.
