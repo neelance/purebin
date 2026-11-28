@@ -17,8 +17,10 @@
 //!
 //! File contents are [`Bytes`]: embedded, or frames shared with whoever
 //! else holds them (the `Ram` a run wrote them in, a program mapping
-//! them), freed with the last. Shortcut: link targets are `&'static`
-//! (leaked when copied in).
+//! them), freed with the last. A tree is looked at through a view
+//! ([`Tree::view`], a [`TreeFs`]): a variable makes one per tree it shows
+//! and frees it once the next is shown and the kernel is idle. Shortcut:
+//! link targets are `&'static` (leaked when copied in).
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -286,9 +288,18 @@ impl Tree {
     }
 
     /// A read-only file system showing this tree, to mount in a program's
-    /// [`Files`](super::Files). It never changes.
+    /// [`Files`](super::Files) at setup: it lives for the rest of the run
+    /// (a variable's trees are shown through views that go with them:
+    /// mount the variable instead). It never changes.
     pub fn mount(&self) -> &'static dyn FileSystem {
-        Box::leak(Box::new(TreeFs { dev: super::next_dev(), nodes: RefCell::new(alloc::vec![(Entry::Dir(self.0.clone()), 0)]), index: RefCell::default() }))
+        Box::leak(Box::new(self.view()))
+    }
+
+    /// This tree as a file system of its own, freed when dropped (to look
+    /// at it: `lookup`, `contents`, [`walk`](super::walk)). Files opened
+    /// from it stay readable after it goes.
+    pub fn view(&self) -> TreeFs {
+        TreeFs(Rc::new(View { dev: super::next_dev(), nodes: RefCell::new(alloc::vec![(Entry::Dir(self.0.clone()), 0)]), index: RefCell::default() }))
     }
 }
 
@@ -401,16 +412,19 @@ impl TreeBuilder {
     }
 }
 
-/// A tree as a file system ([`Tree::mount`]): a node is an entry reached
-/// from a parent by a name, numbered as first looked up.
-struct TreeFs {
+/// A tree as a file system ([`Tree::view`]): a node is an entry reached
+/// from a parent by a name, numbered as first looked up. Its open files
+/// share its state, so they outlive it.
+pub struct TreeFs(Rc<View>);
+
+struct View {
     dev: u64,
     /// Each node's entry and its parent's node; node 0 is the root.
     nodes: RefCell<Vec<(Entry, usize)>>,
     index: RefCell<BTreeMap<(usize, Rc<[u8]>), usize>>,
 }
 
-impl TreeFs {
+impl View {
     /// The node of `name` in directory `parent` (`entry`).
     fn node(&self, parent: usize, name: &Rc<[u8]>, entry: &Entry) -> usize {
         if let Some(&n) = self.index.borrow().get(&(parent, name.clone())) {
@@ -443,24 +457,24 @@ impl FileSystem for TreeFs {
     fn lookup(&self, path: &[u8]) -> Result<usize, Errno> {
         let mut cur = 0;
         for name in path.split(|&b| b == b'/').filter(|c| !c.is_empty()) {
-            let Entry::Dir(d) = self.entry(cur) else { return Err(Errno::ENOTDIR) };
+            let Entry::Dir(d) = self.0.entry(cur) else { return Err(Errno::ENOTDIR) };
             let name: Rc<[u8]> = Rc::from(name);
             let child = d.entries.get(&name).ok_or(Errno::ENOENT)?.clone();
-            cur = self.node(cur, &name, &child);
+            cur = self.0.node(cur, &name, &child);
         }
         Ok(cur)
     }
     fn stat(&self, node: usize) -> Stat {
-        self.stat_node(node)
+        self.0.stat_node(node)
     }
     fn open(&'static self, node: usize, access: Access) -> Result<Rc<dyn OpenFile>, Errno> {
         if access.write {
             return Err(Errno::EROFS);
         }
-        Ok(Rc::new(TreeFile { fs: self, node }))
+        Ok(Rc::new(TreeFile { view: self.0.clone(), node }))
     }
     fn contents(&self, node: usize) -> Option<Bytes> {
-        match self.entry(node) {
+        match self.0.entry(node) {
             Entry::File(f) => Some(f.bytes.clone()),
             _ => None,
         }
@@ -474,26 +488,26 @@ impl FileSystem for TreeFs {
         super::Kind::Fixed
     }
     fn readlink(&self, node: usize) -> Option<&'static [u8]> {
-        match self.entry(node) {
+        match self.0.entry(node) {
             Entry::Link(t) => Some(t),
             _ => None,
         }
     }
     fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {
-        let Entry::Dir(d) = self.entry(node) else { return Vec::new() };
-        d.entries.iter().map(|(name, e)| (name.to_vec(), self.node(node, name, e))).collect()
+        let Entry::Dir(d) = self.0.entry(node) else { return Vec::new() };
+        d.entries.iter().map(|(name, e)| (name.to_vec(), self.0.node(node, name, e))).collect()
     }
 }
 
 /// An open file or directory of a [`TreeFs`].
 struct TreeFile {
-    fs: &'static TreeFs,
+    view: Rc<View>,
     node: usize,
 }
 
 impl OpenFile for TreeFile {
     fn read(&self, buf: &mut [u8], off: usize) -> Result<usize, Errno> {
-        match self.fs.entry(self.node) {
+        match self.view.entry(self.node) {
             Entry::File(f) => Ok(copy_at(f.bytes.as_slice(), off, buf)),
             _ => Err(Errno::EISDIR),
         }
@@ -502,12 +516,12 @@ impl OpenFile for TreeFile {
         true
     }
     fn stat(&self) -> Stat {
-        self.fs.stat_node(self.node)
+        self.view.stat_node(self.node)
     }
     /// Positions: 0 is `.`, 1 is `..`, then the entries by name.
     fn getdents(&self, out: &mut [u8], pos: usize) -> Result<(usize, usize), Errno> {
-        let Entry::Dir(d) = self.fs.entry(self.node) else { return Err(Errno::ENOTDIR) };
-        let parent = self.fs.nodes.borrow()[self.node].1;
+        let Entry::Dir(d) = self.view.entry(self.node) else { return Err(Errno::ENOTDIR) };
+        let parent = self.view.nodes.borrow()[self.node].1;
         let children: Vec<(Rc<[u8]>, usize, u8)> = d
             .entries
             .iter()
@@ -517,7 +531,7 @@ impl OpenFile for TreeFile {
                     Entry::File(_) => DT_REG,
                     Entry::Link(_) => DT_LNK,
                 };
-                (name.clone(), self.fs.node(self.node, name, e), dtype)
+                (name.clone(), self.view.node(self.node, name, e), dtype)
             })
             .collect();
         put_dirents(out, pos, |pos| match pos {
@@ -527,6 +541,9 @@ impl OpenFile for TreeFile {
         })
     }
     fn fixed_contents(&self) -> Option<Bytes> {
-        self.fs.contents(self.node)
+        match self.view.entry(self.node) {
+            Entry::File(f) => Some(f.bytes.clone()),
+            _ => None,
+        }
     }
 }

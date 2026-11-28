@@ -13,6 +13,10 @@ replaces the tree, whose bytes then have no holder and are freed. Before,
 each run made a new `Ram` and every tree's bytes were `&'static`: +22 KiB
 of RAM and +1.3 KiB of heap per run.
 
-Not checked here: a variable's views (a `TreeFs` per tree shown; nothing
-mounts this output), link targets (see `docs/IDEAS.md`, "What still
+It also mounts `/in`, a `Source` the harness changes before each run:
+each run's view of it (a `TreeFs`) and the source's latest one are
+replaced every time, and the old ones are freed once the kernel is idle
+(`kernel::at_idle`). Leaking them instead shows +944 heap bytes per run.
+
+Not checked here: link targets (see `docs/IDEAS.md`, "What still
 leaks").

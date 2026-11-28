@@ -2,7 +2,7 @@
 //! [`Program`]s it runs (each a process of a [`Template`]).
 
 use core::cell::{Cell, UnsafeCell};
-use core::ptr::addr_of_mut;
+use core::ptr::{addr_of, addr_of_mut};
 
 use crate::nr;
 use crate::process::ProcessInfo;
@@ -1360,7 +1360,27 @@ pub const IDLE_POLL_NS: u64 = 100_000_000;
 /// else, the exit code being known, exits with it. True if something was
 /// done.
 pub(crate) fn idle() -> bool {
+    // SAFETY: one CPU; hooks are only added, never removed.
+    for hook in unsafe { (*addr_of!(IDLE_HOOKS)).iter().flatten() } {
+        hook();
+    }
     schedule() || subsystems().any(|s| s.idle()) || exit_code_known()
+}
+
+/// Code run whenever the kernel is idle (see [`at_idle`]).
+static mut IDLE_HOOKS: [Option<fn()>; 4] = [None; 4];
+
+/// Runs `hook` whenever no thread can run, before the scheduler's step:
+/// nothing is in flight then (no handler, no node advancing), so what it
+/// frees can't be in use (e.g. views of trees replaced meanwhile, which a
+/// handler may still have been reading). Once per hook; at most four.
+pub fn at_idle(hook: fn()) {
+    // SAFETY: one CPU, and the kernel never runs concurrently with itself.
+    let hooks = unsafe { &mut *addr_of_mut!(IDLE_HOOKS) };
+    if hooks.iter().flatten().any(|h| core::ptr::fn_addr_eq(*h, hook)) {
+        return;
+    }
+    *hooks.iter_mut().find(|h| h.is_none()).expect("at_idle: at most four hooks") = Some(hook);
 }
 
 /// The exit code is known and nothing more can happen: the kernel's output

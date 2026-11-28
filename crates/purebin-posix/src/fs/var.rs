@@ -37,15 +37,40 @@ pub trait Var: Node {
     }
 }
 
-/// A tree shown as a file system, made once per tree held.
+/// A tree shown as a file system, made once per tree held. Replaced by
+/// the next, it's retired: freed when the kernel is next idle ([`retire`]).
 struct Shown {
     tree: Tree,
-    fs: &'static dyn FileSystem,
+    fs: Box<super::TreeFs>,
 }
 
 impl Shown {
     fn of(tree: Tree) -> Shown {
-        Shown { fs: tree.mount(), tree }
+        Shown { fs: Box::new(tree.view()), tree }
+    }
+
+    /// Its file system, for as long as it's shown or retired (callers use
+    /// it within a syscall or a node's step, never across an idle point).
+    fn fs(&self) -> &'static dyn FileSystem {
+        // SAFETY: the box isn't freed before the kernel is idle (`retire`),
+        // and no caller keeps the reference past that.
+        unsafe { &*(&*self.fs as *const super::TreeFs) }
+    }
+}
+
+/// Views replaced since the kernel was last idle.
+struct Retired(RefCell<Vec<Shown>>);
+
+// SAFETY: one CPU, and the kernel never runs concurrently with itself.
+unsafe impl Sync for Retired {}
+
+static RETIRED: Retired = Retired(RefCell::new(Vec::new()));
+
+/// `old` is no longer shown: freed once nothing can be using it.
+fn retire(old: Option<Shown>) {
+    if let Some(old) = old {
+        RETIRED.0.borrow_mut().push(old);
+        purebin::kernel::at_idle(|| drop(core::mem::take(&mut *RETIRED.0.borrow_mut())));
     }
 }
 
@@ -66,7 +91,7 @@ impl Bound {
         let tree = self.var.tree();
         let same = self.run.borrow().as_ref().is_some_and(|s| s.tree.is(&tree));
         if !same {
-            *self.run.borrow_mut() = Some(Shown::of(tree));
+            retire(self.run.borrow_mut().replace(Shown::of(tree)));
         }
     }
 
@@ -76,7 +101,7 @@ impl Bound {
         if self.run.borrow().is_none() {
             self.bind();
         }
-        self.run.borrow().as_ref().expect("bound").fs
+        self.run.borrow().as_ref().expect("bound").fs()
     }
 }
 
@@ -102,9 +127,9 @@ impl Latest {
         let tree = self.var.tree();
         let same = self.shown.borrow().as_ref().is_some_and(|s| s.tree.is(&tree));
         if !same {
-            *self.shown.borrow_mut() = Some(Shown::of(tree));
+            retire(self.shown.borrow_mut().replace(Shown::of(tree)));
         }
-        self.shown.borrow().as_ref().expect("shown").fs
+        self.shown.borrow().as_ref().expect("shown").fs()
     }
 }
 

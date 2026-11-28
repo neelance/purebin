@@ -1,8 +1,9 @@
-//! Kernel that checks published trees don't leak: `writer` writes 20 KiB
-//! to `/out`, an output published as a tree after each run, and runs 100
-//! times. The kernel's memory (heap bytes, RAM in use) after the 100th
-//! run must equal that after the 10th: each new tree replaces the last,
-//! whose bytes go. See NOTES.md.
+//! Kernel that checks trees don't leak: `writer` writes 20 KiB to `/out`,
+//! an output published as a tree after each run, and runs 100 times, with
+//! `/in`, a source the harness changes before each run. The kernel's
+//! memory (heap bytes, RAM in use) after the 100th run must equal that
+//! after the 10th: each new tree replaces the last, whose bytes go, and
+//! each view of a tree shown goes once the next one is. See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -13,7 +14,7 @@ use core::cell::Cell;
 
 use purebin::{Kernel, println};
 use purebin_posix as sys;
-use sys::fs::{Files, Output, Publish, Ram, Var};
+use sys::fs::{Files, Output, Publish, Ram, Source, Var};
 
 purebin::entry!(setup);
 
@@ -28,6 +29,11 @@ fn setup(k: &mut Kernel) {
     let files = Files::new(fds, Ram::new());
     let out = Output::new(Publish::Exit);
     files.output("/out", out);
+    // An input that changes before every run: the run's view of it and
+    // the latest one are replaced each time.
+    let input = Source::new();
+    input.file("/n", b"even");
+    files.mount("/in", input);
     purebin::syscalls!(p, {
         SET_TID_ADDRESS => sys::process::set_tid_address,
         OPENAT          => files.openat(),
@@ -48,6 +54,7 @@ fn setup(k: &mut Kernel) {
             }
             _ => {}
         }
+        input.file("/n", if n % 2 == 0 { b"odd" } else { b"even" });
         p.rerun();
     }));
 }

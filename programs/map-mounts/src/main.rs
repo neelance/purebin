@@ -58,7 +58,8 @@ fn setup(k: &mut Kernel) {
     // The output: the step's status, observed for each version of the
     // config: a.h as published, then the next version.
     k.exit_code(purebin_timeline::steps(step, config.len(), move |n, _| {
-        let out = step.reader().tree().mount();
+        let view = step.reader().tree().view();
+        let out: &dyn purebin_posix::fs::FileSystem = &view;
         let text = out.lookup(b"a.h").ok().and_then(|n| out.contents(n)).unwrap_or(purebin::Bytes::from_static(b"(missing)\n"));
         println!("[gen ran {}x, published {}x] a.h:", step.runs(), step.publishes());
         for line in core::str::from_utf8(text.as_slice()).unwrap_or("?").lines().skip(1) {

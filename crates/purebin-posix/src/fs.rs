@@ -78,7 +78,7 @@ pub use generated::Generated;
 pub use reads::Reads;
 pub use source::Source;
 pub use output::{Output, Publish};
-pub use tree::{Item, Tree, TreeBuilder};
+pub use tree::{Item, Tree, TreeBuilder, TreeFs};
 pub use var::Var;
 
 /// What [`Files::mount`] takes: a file system, or a variable holding
