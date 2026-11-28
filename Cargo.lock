@@ -873,6 +873,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "stuck-rule"
+version = "0.1.0"
+dependencies = [
+ "purebin",
+ "purebin-posix",
+]
+
+[[package]]
 name = "syn"
 version = "2.0.119"
 source = "registry+https://github.com/rust-lang/crates.io-index"
