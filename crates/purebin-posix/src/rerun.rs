@@ -19,7 +19,8 @@
 //!
 //! A cached action (`purebin_host::cache`) is the same [`Action`], with
 //! a [`Memo`]: before running, a stored run whose reads hold takes its
-//! place.
+//! place, and while a run with the same key is in flight (another
+//! action's), it waits for that run's result.
 //!
 //! Shortcut: changes are noticed only while the CPU is idle, when the
 //! scheduler takes a step (cheaply: an input still holding the same tree
@@ -49,13 +50,25 @@ fn now_ms() -> u64 {
 pub trait Memo {
     /// What its runs are stored as (for the log and the summary).
     fn name(&self) -> &str;
-    /// A stored run of `program` whose read sets (one per `reads`) all
-    /// hold now: it takes the run's place (the reads are loaded, its
-    /// output published as the run would have). Its exit status and
-    /// terminal output.
-    fn lookup(&self, program: &'static Program, reads: &[&'static Reads]) -> Option<(u32, Vec<u8>)>;
-    /// Stores the run that `ended` (an abort isn't a result).
+    /// What to do instead of, or before, running `program` with read sets
+    /// `reads` (one per input).
+    fn decide(&self, program: &'static Program, reads: &[&'static Reads]) -> Decision;
+    /// Stores the run that `ended` (an abort isn't a result), and ends
+    /// its claim.
     fn store(&self, program: &'static Program, ended: Ended, reads: &[&'static Reads], terminal: &[u8]);
+}
+
+/// A [`Memo`]'s answer to an action about to decide.
+pub enum Decision {
+    /// A stored run whose read sets all hold now takes the run's place
+    /// (the reads are loaded, its output published as the run would
+    /// have): its exit status and terminal output.
+    Hit(u32, Vec<u8>),
+    /// A run with the same key is in flight: decide again once this node
+    /// is current (that run stored).
+    Wait(&'static dyn Node),
+    /// Run it: the run is claimed until it's stored.
+    Run,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -87,8 +100,8 @@ pub struct Action {
     next_cause: RefCell<Option<(Vec<u8>, u64)>>,
     /// Aborted runs in a row, and when the last ended (ms since boot).
     aborts: Cell<(u32, u64)>,
-    /// Actions it decides after ([`after`](Action::after)).
-    after: RefCell<Vec<&'static dyn Node>>,
+    /// A run in flight it waits for ([`Decision::Wait`]).
+    waiting: Cell<Option<&'static dyn Node>>,
 }
 
 /// Runs `program` and runs it again whenever what it read of its inputs
@@ -107,18 +120,9 @@ impl Action {
     /// through its output). The action starts the program, not the
     /// kernel. Lives for the rest of the run.
     pub fn new(program: &'static Program, files: &Files, memo: Option<&'static dyn Memo>) -> &'static Action {
-        let action: &'static Action = Box::leak(Box::new(Action { program, reads: files.inputs(), memo, phase: Cell::new(Phase::Decide), ran: Cell::new(0), hits: Cell::new(0), last: RefCell::new(Run::new(State::Waiting, None)), next_cause: RefCell::default(), aborts: Cell::new((0, 0)), after: RefCell::default() }));
+        let action: &'static Action = Box::leak(Box::new(Action { program, reads: files.inputs(), memo, phase: Cell::new(Phase::Decide), ran: Cell::new(0), hits: Cell::new(0), last: RefCell::new(Run::new(State::Waiting, None)), next_cause: RefCell::default(), aborts: Cell::new((0, 0)), waiting: Cell::new(None) }));
         purebin::kernel::register_subsystem(action); // its program's hooks, its summary line
         action
-    }
-
-    /// Decides only after `first` is current (its run stored): an order
-    /// between two actions sharing a cache, with no data passed. Without
-    /// it, two independent actions could decide at the same time, both
-    /// missing what the other would store.
-    pub fn after(&'static self, first: &'static Action) -> &'static Action {
-        self.after.borrow_mut().push(first);
-        self
     }
 
     /// How often the program ran (memo misses).
@@ -179,11 +183,11 @@ impl Node for Action {
     }
 
     /// What its program needs: its mounts' values, what it waits for;
-    /// and the actions it decides after.
+    /// and a run in flight it waits for.
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         self.program.inputs(each);
-        for n in self.after.borrow().iter() {
-            each(*n);
+        if let Some(n) = self.waiting.get() {
+            each(n);
         }
     }
 
@@ -195,19 +199,27 @@ impl Node for Action {
         match self.phase.get() {
             Phase::Done => false,
             Phase::Decide => {
+                self.waiting.set(None);
                 if let Some(memo) = self.memo {
-                    if let Some((status, terminal)) = memo.lookup(p, &self.reads) {
-                        purebin::klog!("[{}] cache hit for {}: not running it", p.name(), memo.name());
-                        let mut run = Run::new(State::Exited(status), self.next_cause.take());
-                        run.terminal = terminal;
-                        run.cached = true;
-                        *self.last.borrow_mut() = run;
-                        self.aborts.set((0, 0));
-                        self.hits.set(self.hits.get() + 1);
-                        self.phase.set(Phase::Done);
-                        return true;
+                    match memo.decide(p, &self.reads) {
+                        Decision::Wait(run) => {
+                            purebin::klog!("[{}] a run of {} is in flight: waiting for it", p.name(), memo.name());
+                            self.waiting.set(Some(run));
+                            return true;
+                        }
+                        Decision::Hit(status, terminal) => {
+                            purebin::klog!("[{}] cache hit for {}: not running it", p.name(), memo.name());
+                            let mut run = Run::new(State::Exited(status), self.next_cause.take());
+                            run.terminal = terminal;
+                            run.cached = true;
+                            *self.last.borrow_mut() = run;
+                            self.aborts.set((0, 0));
+                            self.hits.set(self.hits.get() + 1);
+                            self.phase.set(Phase::Done);
+                            return true;
+                        }
+                        Decision::Run => purebin::klog!("[{}] cache miss for {}: running it", p.name(), memo.name()),
                     }
-                    purebin::klog!("[{}] cache miss for {}: running it", p.name(), memo.name());
                 }
                 self.ran.set(self.ran.get() + 1);
                 self.phase.set(Phase::Running);

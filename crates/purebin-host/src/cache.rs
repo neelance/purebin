@@ -36,7 +36,7 @@
 //! back; `actions` stays fresh per test.
 //!
 //! A cached action ([`Cache::action`]) is a node of the scheduler's graph
-//! ([`Node`](purebin::kernel::Node)): its program isn't a goal and runs only when the
+//! ([`Node`]): its program isn't a goal and runs only when the
 //! action starts it. Whenever it has to decide (when its output is first
 //! needed, and whenever what the program read changed), once the
 //! program's inputs are current, it looks for a record whose read set still holds: a hit publishes the
@@ -46,7 +46,11 @@
 //! the program, and once it exits, its output tree, reads, exit status and
 //! terminal output are stored, whatever the status (a failing test is a
 //! result). A hit publishes the recorded tree when the output's rule says
-//! so for the recorded status ([`Output::publishes_on`]). A run the kernel
+//! so for the recorded status ([`Output::publishes_on`]). While a run is in
+//! flight, another asker with the same key (same name, arguments and
+//! environment) waits for it to be stored, then looks again: a hit if its
+//! reads hold, else a run of its own ([`Key::decide`]); two askers never
+//! both miss what one of them is about to store. A run the kernel
 //! aborted ([`Program::abort`]: an input it couldn't give) isn't a result:
 //! it isn't stored, and it is tried again after a backoff. Every write goes to a temporary name first
 //! and is renamed into place, so readers never see half a file.
@@ -56,14 +60,15 @@
 //! removed from the cache; a cached tree is copied into RAM.
 
 use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use purebin::kernel::{Ended, Program};
+use purebin::kernel::{Ended, Node, Program};
 use crate::p9::Client;
-use purebin_posix::rerun::{Action, Memo};
+use purebin_posix::rerun::{Action, Decision, Memo};
 use purebin_posix::fd::{S_IFDIR, S_IFLNK};
 use purebin_posix::fs::{FileSystem, Files, Output, Ram, Reads};
 use purebin::hash::sha256;
@@ -107,6 +112,8 @@ pub struct Cache {
     /// The kernel image's hash (hex), from xtask.
     identity: Vec<u8>,
     temp: Cell<u64>,
+    /// Each key's run in flight (by action directory).
+    flights: RefCell<BTreeMap<Vec<u8>, &'static Flight>>,
 }
 
 /// Connects to the cache directory. Panics if QEMU doesn't share it (the
@@ -118,7 +125,7 @@ pub fn open(rec: &'static HostCache) -> &'static Cache {
     for dir in [&b"blobs"[..], b"trees", b"actions", b"downloads"] {
         client.mkdir(b"", dir).expect("cache: can't make its directories");
     }
-    Box::leak(Box::new(Cache { client: RefCell::new(client), identity, temp: Cell::new(0) }))
+    Box::leak(Box::new(Cache { client: RefCell::new(client), identity, temp: Cell::new(0), flights: RefCell::default() }))
 }
 
 #[doc(hidden)]
@@ -136,9 +143,10 @@ impl Cache {
     /// key could hold them.
     pub fn action(&'static self, name: &'static str, program: &'static Program, files: &Files, output: &'static Output) -> &'static Action {
         assert!(!files.has_made_at_open(), "cache.action({name}): a mount's files are made at each open (Generated); no cache key can hold them");
-        let memo: &'static Memoized = Box::leak(Box::new(Memoized { cache: self, name, output, key: RefCell::new(None) }));
+        let memo: &'static Memoized = Box::leak(Box::new(Memoized { cache: self, name, output, key: RefCell::new(None), action: Cell::new(None) }));
         // Not a goal: it runs when its output is needed.
         let action = Action::new(program, files, Some(memo));
+        memo.action.set(Some(action));
         output.produced_by(action);
         action
     }
@@ -162,7 +170,9 @@ impl Cache {
             id.extend_from_slice(arg.as_bytes());
             id.push(0);
         }
-        Key { cache: self, dir: self.action_dir(&id) }
+        let dir = self.action_dir(&id);
+        let flight = *self.flights.borrow_mut().entry(dir.clone()).or_insert_with(|| Box::leak(Box::new(Flight { runner: Cell::new(None) })));
+        Key { cache: self, dir, flight }
     }
 
     /// The directory of the action named `name` (`actions/<hash>`, made
@@ -322,6 +332,8 @@ struct Memoized {
     output: &'static Output,
     /// The key of the current run (made when it decides: argv may change).
     key: RefCell<Option<Key>>,
+    /// The action it remembers (what runs a run it claims).
+    action: Cell<Option<&'static Action>>,
 }
 
 impl Memo for Memoized {
@@ -329,21 +341,26 @@ impl Memo for Memoized {
         self.name
     }
 
-    /// A stored run with the program's argv and environment whose reads
-    /// hold: its reads are loaded, its tree published (per the output's
-    /// rule for its status).
-    fn lookup(&self, program: &'static Program, reads: &[&'static Reads]) -> Option<(u32, Vec<u8>)> {
+    /// Under the program's argv and environment ([`Key::decide`]); on a
+    /// hit, the record's reads are loaded and its tree published (per the
+    /// output's rule for its status).
+    fn decide(&self, program: &'static Program, reads: &[&'static Reads]) -> Decision {
         let key = self.cache.key(self.name, program.argv(), program.environment());
-        let hit = key.lookup(reads);
+        let runner = self.action.get().expect("cache: the memo's action");
+        let answer = key.decide(reads, runner);
         *self.key.borrow_mut() = Some(key);
-        let (record, tree) = hit?;
+        let (record, tree) = match answer {
+            Answer::Hit(record, tree) => (record, tree),
+            Answer::Wait(run) => return Decision::Wait(run),
+            Answer::Run => return Decision::Run,
+        };
         for (r, e) in reads.iter().zip(&record.reads) {
             r.load(e);
         }
         if self.output.publishes_on(record.status) {
             self.output.publish_tree(tree);
         }
-        Some((record.status, record.terminal))
+        Decision::Hit(record.status, record.terminal)
     }
 
     fn store(&self, program: &'static Program, ended: Ended, reads: &[&'static Reads], terminal: &[u8]) {
@@ -362,9 +379,55 @@ pub struct Key {
     cache: &'static Cache,
     /// `actions/<hash>`: its records.
     dir: Vec<u8>,
+    /// Its run in flight, shared by every key with this directory.
+    flight: &'static Flight,
+}
+
+/// A key's run in flight, as a node: current while there is none, so
+/// waiting for it is having it as an input. Its input is the node running
+/// it (a waiter makes that needed: it will store the run).
+struct Flight {
+    runner: Cell<Option<&'static dyn Node>>,
+}
+
+impl Node for Flight {
+    fn current(&self) -> bool {
+        self.runner.get().is_none()
+    }
+    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
+        if let Some(n) = self.runner.get() {
+            each(n);
+        }
+    }
+}
+
+/// What to do about a run ([`Key::decide`]).
+pub enum Answer {
+    /// A stored run whose read sets hold now, with its output tree.
+    Hit(Record, &'static Ram),
+    /// A run with this key is in flight: ask again once this node is
+    /// current (that run stored).
+    Wait(&'static dyn Node),
+    /// Run it: the key is claimed for `runner` until the run is stored
+    /// ([`Key::store`]).
+    Run,
 }
 
 impl Key {
+    /// A stored run whose read sets hold now; else, if a run with this
+    /// key is in flight, wait for it; else run it (claimed for `runner`,
+    /// the node that will store it).
+    pub fn decide(&self, reads: &[&Reads], runner: &'static dyn Node) -> Answer {
+        if let Some((record, tree)) = self.lookup(reads) {
+            return Answer::Hit(record, tree);
+        }
+        if self.flight.runner.get().is_some() {
+            return Answer::Wait(self.flight);
+        }
+        self.flight.runner.set(Some(runner));
+        Answer::Run
+    }
+
     /// A stored run whose read sets (one per `reads`, in the order they
     /// were stored) all hold now, with its output tree.
     pub fn lookup(&self, reads: &[&Reads]) -> Option<(Record, &'static Ram)> {
@@ -373,8 +436,10 @@ impl Key {
 
     /// Stores a run that `ended`: an exit, whatever its status, is a
     /// result (the tree in `output`, its reads, its terminal output); an
-    /// abort isn't, and stores nothing.
+    /// abort isn't, and stores nothing. Either way the key's claim
+    /// ([`decide`](Self::decide)) ends.
     pub fn store(&self, ended: Ended, output: &'static dyn FileSystem, reads: &[&Reads], terminal: &[u8]) -> Result<(), purebin::Errno> {
+        self.flight.runner.set(None);
         let Ended::Exited(status) = ended else { return Ok(()) };
         let exported: Vec<Vec<u8>> = reads.iter().map(|r| r.export()).collect();
         self.cache.store_record(&self.dir, output, &exported, status, terminal)

@@ -54,7 +54,6 @@ fn setup(k: &mut Kernel) {
     let (a, _) = echo(k, cache, "a", &["lua", "/script.lua", "one"]);
     let (b, b_out) = echo(k, cache, "b", &["lua", "/script.lua", "two"]);
     // The output: both actions' statuses (their outputs, read below).
-    b.after(a); // its record is there before this one decides
     let ran = purebin::exit_code::first_failure(&[a, b]);
     k.exit_code(purebin_timeline::then(ran, move |_| {
         let said = b_out.tree().read("said.txt").unwrap_or(b"(nothing)\n");

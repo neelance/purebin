@@ -1,6 +1,6 @@
 //! Kernel for a cached action whose program never ran: `b` is the same
-//! action as `a` with the same inputs, so its first decision is a cache
-//! hit. Another program (`c`) starting a run must not touch `b`'s read
+//! action as `a` with the same inputs, so its first decision waits for
+//! `a`'s run in flight and is then a cache hit. Another program (`c`) starting a run must not touch `b`'s read
 //! sets, or an edit of their input wouldn't reach `b`. See NOTES.md.
 
 #![no_std]
@@ -46,9 +46,33 @@ fn lua(k: &mut Kernel, name: &'static str, script: &'static [u8], src: &'static 
     (p, files)
 }
 
-/// The same cached action "copy": `/src/in.txt` to `/out/copy.txt`.
+/// The same cached action "copy": `/src/in.txt` to `/out/copy.txt`, after
+/// a 50 ms sleep (`bin/copy`, from `user/copy.c`): the scheduler takes steps
+/// while a run of it is in flight.
 fn copy(k: &mut Kernel, cache: &'static Cache, name: &'static str, src: &'static Timeline) -> (&'static Action, &'static Output) {
-    let (p, files) = lua(k, name, include_bytes!("../files/copy.lua"), src);
+    let p = k.program(purebin::include_aligned!("../bin/copy"), &["copy"]);
+    p.named(name);
+    let fds = sys::fd::Fds::new(p);
+    let files = Files::new(fds, Ram::new());
+    files.mount("/src", src);
+    purebin::syscalls!(p, {
+        SET_TID_ADDRESS => sys::process::set_tid_address,
+        SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
+        CLOCK_NANOSLEEP => sys::thread::clock_nanosleep,
+        NANOSLEEP       => sys::thread::nanosleep,
+        BRK             => sys::mem::brk,
+        MMAP            => sys::mem::mmap,
+        MUNMAP          => sys::mem::munmap,
+        OPENAT          => files.openat(),
+        READ            => fds.read(),
+        READV           => fds.readv(),
+        WRITE           => fds.write(),
+        WRITEV          => fds.writev(),
+        LSEEK           => fds.lseek(),
+        CLOSE           => fds.close(),
+        IOCTL           => sys::console::ioctl_not_a_tty,
+        EXIT_GROUP      => sys::process::exit,
+    });
     let out = Output::new(Publish::Exit);
     files.output("/out", out);
     (cache.action("copy", p, files, out), out)
@@ -59,10 +83,10 @@ fn setup(k: &mut Kernel) {
     // Two versions of /src: the first, then /in.txt edited.
     let v0 = Tree::empty().file("/in.txt", b"one\n");
     let src = Timeline::new(&[("the first", v0.clone()), ("/src/in.txt edited", v0.file("/in.txt", b"two\n"))]);
-    // a runs (a miss) and stores; b decides after a: a hit.
+    // a runs (a miss) and stores; b, the same action, waits for a's run
+    // in flight: a hit.
     let (a, _) = copy(k, cache, "a", src);
     let (b, b_out) = copy(k, cache, "b", src);
-    b.after(a);
     // c starts a run of its own once b published (it mounts b's output).
     let (c, c_files) = lua(k, "c", include_bytes!("../files/show.lua"), src);
     c_files.mount("/b", b_out);

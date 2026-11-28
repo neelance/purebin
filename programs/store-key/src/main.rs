@@ -68,7 +68,6 @@ fn setup(k: &mut Kernel) {
     let (a, _) = version(k, cache, nix, "a", NPM_26);
     let (b, b_out) = version(k, cache, nix, "b", NPM_24);
     // The output: both actions' statuses (b's output read below).
-    b.after(a); // its record is there before this one decides
     let ran = purebin::exit_code::first_failure(&[a, b]);
     k.exit_code(purebin_timeline::then(ran, move |_| {
         let text = sys::fs::Var::tree(b_out).read("result.txt").unwrap_or(b"(nothing)\n");

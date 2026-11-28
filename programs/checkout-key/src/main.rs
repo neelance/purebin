@@ -74,8 +74,6 @@ fn setup(k: &mut Kernel) {
     let (b, b_out) = show(k, cache, "b", test);
     let (c, _) = show(k, cache, "c", branch);
     // The output: the three actions' statuses (b's output read below).
-    b.after(a); // its record is there before this one decides
-    c.after(b); // its record is there before this one decides
     let ran = purebin::exit_code::first_failure(&[a, b, c]);
     k.exit_code(purebin_timeline::then(ran, move |_| {
         let text = b_out.tree().read("result.txt").unwrap_or(b"(nothing)\n");
