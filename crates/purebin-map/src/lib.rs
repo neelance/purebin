@@ -133,32 +133,37 @@ struct Worker {
     done: RefCell<Option<(u32, Tree)>>,
 }
 
-impl Node for Worker {
-    fn current(&self) -> bool {
-        self.done.borrow().is_some()
-    }
-
-    /// The run ended: stored (any exit is a result, an abort isn't:
-    /// `Key::store`), its claim ended, its process released.
-    fn advance(&self) -> Step {
-        let Some((program, label, key)) = self.run.borrow().clone() else { return Step::Waits };
-        let Some(ended) = program.ended() else { return Step::Waits };
+impl Worker {
+    /// Its run's `program` exited: the run is stored (any exit is a
+    /// result, an abort isn't: `Key::store`), which ends its claim; the
+    /// process is released once the kernel is idle. On the exit itself,
+    /// whether or not anything still needs the run (an evaluation that no
+    /// longer asks for it).
+    fn finish(&self, program: &'static Program) {
+        let Some((_, label, key)) = self.run.borrow_mut().take() else { return };
+        let ended = program.ended().expect("an exited run");
         if let Err(e) = key.store(ended, self.out, &self.reads, b"") {
             purebin::klog!("map {}: storing `{label}` in the cache failed: errno {}", self.map, e.0);
         }
         let done = match ended {
-            // Its bytes shared: the layer lets go of them at the image's
-            // next run, the tree keeps them.
+            // Its bytes shared: the tree keeps them when the image's next
+            // run empties its output.
             Ended::Exited(status) => (status, Tree::from_fs(self.out)),
             Ended::Aborted(why) => {
                 purebin::klog!("map {}: `{label}` aborted: {why}", self.map);
                 (EXIT_ABORTED, Tree::empty())
             }
         };
-        *self.run.borrow_mut() = None;
-        program.release();
+        program.release_when_idle();
         *self.done.borrow_mut() = Some(done);
-        Step::Moved
+    }
+}
+
+/// Current once its run is stored (it ends on its program's exit, not
+/// through the graph: [`Worker::finish`]).
+impl Node for Worker {
+    fn current(&self) -> bool {
+        self.done.borrow().is_some()
     }
 }
 
@@ -519,14 +524,12 @@ impl purebin::exit_code::ExitCode for Map {
 }
 
 impl Subsystem for Map {
-    /// Stores the runs of workers that ended (those an evaluation waits
-    /// for are stored through the graph).
-    fn idle(&self) -> bool {
-        let ended: Vec<&'static Worker> = self.workers.borrow().iter().copied().filter(|w| w.run.borrow().as_ref().is_some_and(|(p, ..)| p.ended().is_some())).collect();
-        for w in &ended {
-            let _ = w.advance();
+    /// A worker's program exited: its run is stored (`Worker::finish`).
+    fn program_exited(&self, program: &'static Program) {
+        let worker = self.workers.borrow().iter().copied().find(|w| w.run.borrow().as_ref().is_some_and(|(p, ..)| core::ptr::eq(*p, program)));
+        if let Some(w) = worker {
+            w.finish(program);
         }
-        !ended.is_empty()
     }
 
     fn summary(&self) {

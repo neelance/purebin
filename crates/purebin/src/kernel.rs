@@ -20,6 +20,9 @@ pub struct Kernel {
     setup_programs: usize,
     /// Released processes, for reuse by the next [`Template::spawn`].
     free: Table<&'static Program>,
+    /// Processes to release once the kernel is idle
+    /// ([`Program::release_when_idle`]).
+    releasing: Table<&'static Program>,
     /// What the harness wants computed ([`Kernel::exit_code`], [`Kernel::serve`], [`goal`]).
     goals: Table<&'static dyn Node>,
     /// Where the kernel's exit code comes from ([`Kernel::exit_code`]).
@@ -100,7 +103,7 @@ pub(crate) fn freeze() {
 
 impl Kernel {
     const fn new() -> Self {
-        Kernel { templates: Table::new(), programs: Table::new(), subsystems: Table::new(), setup_programs: 0, free: Table::new(), goals: Table::new(), result: None }
+        Kernel { templates: Table::new(), programs: Table::new(), subsystems: Table::new(), setup_programs: 0, free: Table::new(), releasing: Table::new(), goals: Table::new(), result: None }
     }
 
 
@@ -760,6 +763,21 @@ impl Program {
             crate::mmu::free_space(space);
         }
         get().free.grow(self);
+    }
+
+    /// [`release`](Self::release)s it once the kernel is next idle: for a
+    /// process that just exited, from its own exit's hooks
+    /// ([`Subsystem::program_exited`]), which still use it meanwhile.
+    pub fn release_when_idle(&'static self) {
+        assert!(matches!(self.state().life, Life::Ended(_)), "release_when_idle: the process hasn't exited");
+        get().releasing.grow(self);
+        // A hook only kernels that release this way link (`release` uses
+        // the heap).
+        at_idle(|| {
+            while let Some(p) = get().releasing.pop() {
+                p.release();
+            }
+        });
     }
 
     /// Gives its image back (released, or `execve`d to another): its
