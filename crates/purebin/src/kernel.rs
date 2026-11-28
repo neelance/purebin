@@ -72,6 +72,14 @@ impl<T: Copy> Table<T> {
         self.len = 0;
     }
 
+    /// Empties it and gives its memory back.
+    fn free(&mut self) {
+        if self.cap > 0 {
+            crate::mmu::free_contiguous(self.ptr as usize, self.cap * core::mem::size_of::<T>());
+        }
+        *self = Table::new();
+    }
+
     pub(crate) fn get(&self, i: usize) -> Option<T> {
         self.as_slice().get(i).copied()
     }
@@ -661,7 +669,7 @@ impl Program {
             assert!(matches!(s.life, Life::Ended(_)), "release: the process hasn't exited");
             s.released = true;
             let old = s.own.as_slice().to_vec();
-            s.own.clear();
+            s.own.free(); // a reused process starts with a new one
             let space = core::mem::replace(&mut s.space, usize::MAX);
             ((!core::mem::take(&mut s.shares_space)).then_some(space), old)
         };
