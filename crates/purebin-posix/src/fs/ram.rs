@@ -21,7 +21,9 @@
 //! Used as a program's root ([`Files::new`](super::Files::new)), the
 //! harness's `Ram` is the base: the program sees and writes its run's
 //! layer ([`Ram::view`]), a copy of the base that each run starts
-//! afresh.
+//! afresh. A copy, not an overlay: entries share their bytes until
+//! written, so there are no whiteouts or merged listings (an overlay
+//! was tried first: 298 lines; the copy is a few dozen).
 //! What should carry over is an input of its own: an
 //! [`Output`](super::Output) the next run starts from.
 //!

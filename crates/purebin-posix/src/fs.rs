@@ -21,6 +21,15 @@
 //! and rename. [`Ram`] is writable; [`ReadOnly`] serves embedded files
 //! without copying them.
 //!
+//! Between runs, **trees are values** and **a run writes only into a
+//! layer of its own**: what changes over time (a [`Source`], an
+//! [`Output`], a host directory) is mounted as one snapshot per run
+//! ([`Files::mount`]), read-only; a program's root is its run's layer
+//! ([`Ram::view`]), dropped at the next run; what should outlive a run is
+//! an output at a path ([`Files::output`]). So an action can't write its
+//! own input, nothing harness code holds is freed under it, and a
+//! program never sees a tree change halfway through a run.
+//!
 //! Paths are resolved one component at a time, following symbolic links
 //! (in any file system, across mounts), as Linux does ([`Files::walk`]).
 //!
@@ -102,7 +111,7 @@ impl Access {
 }
 
 /// How a file system's contents are fixed, which says what a cache key
-/// needs of it ([`FileSystem::kind`]; see `docs/TREES.md`).
+/// needs of it ([`FileSystem::kind`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     /// Fixed by the kernel image (embedded files, the harness's own

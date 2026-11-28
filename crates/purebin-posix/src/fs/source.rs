@@ -1,7 +1,7 @@
 //! [`Source`]: a tree the harness builds and edits, which programs see as
 //! one snapshot per run; and the per-run view [`Files::mount`] gives a
 //! program of anything that changes over time (a `Source`, an output's
-//! reader). See `docs/TREES.md`.
+//! reader).
 //!
 //! ```ignore
 //! let app = sys::fs::Source::new();

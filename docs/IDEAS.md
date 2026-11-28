@@ -117,8 +117,12 @@ Reference paths are relative to the upstream repositories:
   lockfile doesn't pin but writes no lockfile (`/app` is read-only for
   npm). Publishing the lockfile npm would write needs a writable,
   per-run `/app` (and read tracking that ignores what the run wrote
-  itself); in `devserver-host` `/app` is a host directory, which can't
-  be copied per run cheaply (`docs/TREES.md`, open questions).
+  itself). The lockfile would be an output of one file (a tree with one
+  file: outputs keep one kind of value). In `devserver-host` `/app` is
+  a host directory, which can't be snapshotted cheaply over 9P.
+  Proposal: no snapshot; if a tracked read changes during the run, the
+  run is stale (not stored) and starts again, as actions already do
+  when an input changes mid-run.
 - **The npm mirror's open points**: the mirror doesn't check
   what it caches (npm does), and a cold install fetches in rounds as
   npm asks (the lockfile cache fetched everything in one curl run).

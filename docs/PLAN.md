@@ -648,14 +648,14 @@ fn setup(k: &mut Kernel) {
   restored from the cache (npm doesn't run). Checked by hand: a mirror
   pointed at a missing path aborted npm's runs and retried them. Code:
   +83 lines (16,691 to 16,774; 15 of them the test's new steps).
-- Design: `docs/TREES.md`. The writable file system does four jobs
+- Design: trees and runs (since in `sys::fs`'s docs). The writable file system does four jobs
   (input, scratch, output, state for the next run), each with its own
   rule, and the bugs were between them (an action could write its own
   input). Instead: trees are values; a run sees inputs (snapshots, read
   only) and writes one private layer; outputs are paths of the layer's
   view; the next run continues by mounting an output as an input;
   inputs are pinned or tracked by kind of source. Five migration steps.
-- `docs/TREES.md` step 1: `sys::fs::Source` (a tree the harness builds;
+- Trees, step 1: `sys::fs::Source` (a tree the harness builds;
   programs can't write it) and per-run views: `Files::mount` gives a
   program one snapshot per run of anything that changes (a `Source`, an
   output's reader), read-only; `Reads` compare with the latest state.
@@ -663,7 +663,7 @@ fn setup(k: &mut Kernel) {
   `Source`, which closes the hole where npm could write its own input.
   Code: +125 lines (95 of them `fs/source.rs`); later steps remove the
   root reset, `start_from` and the writer.
-- `docs/TREES.md` step 2: a program's root is a layer, a fresh copy of
+- Trees, step 2: a program's root is a layer, a fresh copy of
   the harness's `Ram` for each run (`Ram::view`; entries share bytes
   until written). Replaces the root reset (setup log, replay). The
   harness reads what a run wrote in `root.view()` (git-clone's hook
@@ -671,21 +671,21 @@ fn setup(k: &mut Kernel) {
   an overlay over the base (whiteouts, merged listings): 298 lines; the
   copy needs none of it. Checked with real fetches and a real clone
   (cache keys changed for one run). Code: -9 lines.
-- `docs/TREES.md` step 3: `files.output(path, out)`. The program whose
+- Trees, step 3: `files.output(path, out)`. The program whose
   `Files` has an output is its producer; `Output::new(publish)` takes
   no program, and `new_later`/`produced_by` are gone. Processes it
   starts write the same tree, but only the program's own exit ends the
   run (`Program::is_spawned`). `Files` starts and ends the output's
   runs. An output path under an input (npm's lockfile) waits for step
   5. Code: +2 lines.
-- `docs/TREES.md` step 4: inputs are tracked by kind. A `Source`, an
+- Trees, step 4: inputs are tracked by kind. A `Source`, an
   output's reader, a host directory and `purebin-map`'s input are
   `tracked`; `Files` records the reads of each such mount
   (`files.inputs()`). `files.track` is gone: rules take a program's
   `Files` (`rerun::when_changed(p, files)`, `cache.action(name, p,
   files, out)`), so a harness can't forget an input, and a cached action
   refuses a `Generated` mount. Code: +43 lines.
-- `docs/TREES.md` step 5: npm may install packages the lockfile doesn't
+- Trees, step 5: npm may install packages the lockfile doesn't
   pin. The mirror serves other paths than tarballs from a snapshot
   labelled in code (`Mirror::snapshot(label)`: cached by label and URL,
   frozen when first fetched); `node.npm_registry_unpinned(label)`. The
@@ -776,7 +776,7 @@ fn setup(k: &mut Kernel) {
   layer's base itself) and `latest` (`Reads` is given what a per-run
   view shows). `as_root` returns the layer as a `Ram`. The source's own
   answers (`tracked`, `made_at_open`, `snapshot`) stay on the trait, by
-  design (TREES step 4). Code: +8 lines (estimated -15 to -25: the
+  design (trees, step 4). Code: +8 lines (estimated -15 to -25: the
   typed references `Files` now holds cost about what the hooks did).
 - Subsystem instances belong to their program from construction.
   `Fds::new(p)` (every harness changed) puts the table, and `Files` on
@@ -1079,3 +1079,7 @@ fn setup(k: &mut Kernel) {
   catching bugs the other doesn't) moved into xtask's module docs, the
   in-guest benchmark results into `programs/bench*/NOTES.md`; the rest
   was a snapshot of 8 tests and the default's history, which is here.
+- `docs/TREES.md` went: its five steps were done and the code's docs
+  describe them. The model's reasons moved into `sys::fs`'s module
+  docs, why the layer is a copy into `ram.rs`, the host directory and
+  one-file output points into `IDEAS.md`'s lockfile entry.
