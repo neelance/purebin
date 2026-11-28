@@ -30,7 +30,7 @@ fn setup(k: &mut Kernel) {
     });
     // The config: an input of every run besides the map's own.
     step.mount("/config", config);
-    step.tool(k, purebin::include_aligned!("../bin/gen"), 1, move |p, fds, files| {
+    step.tool(k, purebin::include_aligned!("../bin/gen"), move |p, fds, files| {
         purebin::syscalls!(p, {
             SET_TID_ADDRESS => sys::process::set_tid_address,
             OPENAT          => files.openat(),

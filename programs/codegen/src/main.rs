@@ -58,7 +58,7 @@ fn setup(k: &mut Kernel) {
             runs.run(&["gen", path]);
         }
     });
-    step.tool(k, purebin::include_aligned!("../bin/gen"), 2, |p, fds, files| {
+    step.tool(k, purebin::include_aligned!("../bin/gen"), |p, fds, files| {
         purebin::syscalls!(p, {
             SET_TID_ADDRESS => sys::process::set_tid_address,
             OPENAT          => files.openat(),

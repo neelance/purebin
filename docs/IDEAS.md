@@ -137,10 +137,6 @@ Reference paths are relative to the upstream repositories:
   producer's tree when it goes idle (a type checker in watch mode), or
   after every change. Needs a copy (or copy-on-write) of the writer's
   tree, since the producer keeps writing into it.
-- **Map outputs merged without a copy**: each publish of a `purebin_map`
-  step copies the input and every output into a new tree; a merged view
-  would make big inputs cheap. (Its workers interleave on the one CPU:
-  more workers help only tools that wait.)
 - **Freeing trees**: a `Tree`'s nodes are reference-counted, but a
   tree's mounted views are leaked and file contents are `&'static`
   (embedded, or leaked when copied in), so a retired output's bytes stay.

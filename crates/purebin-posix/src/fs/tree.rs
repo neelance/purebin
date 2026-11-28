@@ -22,6 +22,7 @@
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{OnceCell, RefCell};
 
@@ -244,6 +245,27 @@ impl Tree {
             }
         }
         b.finish()
+    }
+
+    /// Everything in it, parents before what's in them: each path
+    /// (absolute) and what is there.
+    pub fn walk(&self) -> Vec<(String, Item<'static>)> {
+        fn go(d: &Dir, at: &str, out: &mut Vec<(String, Item<'static>)>) {
+            for (name, e) in &d.entries {
+                let path = alloc::format!("{at}/{}", core::str::from_utf8(name).unwrap_or("?"));
+                match e {
+                    Entry::Dir(sub) => {
+                        out.push((path.clone(), Item::Dir));
+                        go(sub, &path, out);
+                    }
+                    Entry::File(f) => out.push((path, Item::File { bytes: f.bytes, exec: f.exec })),
+                    Entry::Link(t) => out.push((path, Item::Link(t))),
+                }
+            }
+        }
+        let mut out = Vec::new();
+        go(&self.0, "", &mut out);
+        out
     }
 
     /// The directory at `path` as a tree of its own, if there is one
