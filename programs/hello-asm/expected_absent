@@ -1,6 +1,6 @@
 # Symbols this kernel must not contain (checked by `cargo xtask test`):
 # it registers only `write` and `exit_group`, so no other subsystem may be
-# linked in. See docs/SUBSYSTEMS.md.
+# linked in (see purebin_posix's docs).
 purebin_posix::fd::
 purebin_posix::fs::
 purebin_posix::poll::

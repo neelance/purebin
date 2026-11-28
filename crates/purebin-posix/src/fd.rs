@@ -22,8 +22,11 @@
 //! never creates one doesn't contain this module; programs that only print
 //! can use [`sys::console`](crate::console).
 //!
-//! Shortcuts: one process, so no close-on-exec takes effect (the flag is
-//! kept and reported); at most [`MAX_FDS`] descriptors.
+//! A process's table starts as a copy of its parent's
+//! ([`sys::spawn`](crate::spawn)); `execve` drops the close-on-exec
+//! descriptors.
+//!
+//! Shortcut: at most [`MAX_FDS`] descriptors.
 
 use alloc::boxed::Box;
 use alloc::rc::Rc;

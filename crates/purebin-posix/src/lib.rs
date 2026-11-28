@@ -10,6 +10,18 @@
 //! (see [`fd`], [`fs`], [`poll`]). A kernel only contains the subsystems it
 //! creates.
 //!
+//! Why instances, not module singletons: what a handler depends on shows
+//! where it's registered, using a handler *is* using its subsystem (there's
+//! nothing to forget to enable), and two programs can have separate
+//! namespaces. Bind handlers to an instance, never to one process's table:
+//! each process gets its own table from its setup function.
+//!
+//! Each module uses only the core and the modules before it: [`console`]
+//! and [`mem`], then [`fd`], then [`fs`], [`poll`], [`pipe`] and the rest. The
+//! core never names a subsystem, and `fd` never names `fs`: so `fstat` is
+//! a descriptor call in `fd`, and `mmap` of a file is `fd`'s, calling
+//! `mem`'s anonymous one.
+//!
 //! Each handler documents its shortcuts. When one doesn't fit your program,
 //! replace the function on that line with your own (a `fn` or a closure).
 

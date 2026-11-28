@@ -59,7 +59,9 @@ pub type Handler = fn(&mut Ctx, [u64; 6]) -> SysResult;
 /// What [`Kernel::syscall`](crate::Kernel::syscall) accepts: a `fn` or a
 /// closure that is `Copy` and captures at most 16 bytes, e.g. a `&'static`
 /// subsystem instance. Subsystems' methods like `fds.read()` return one.
-/// (A trait alias: implemented for every such closure.)
+/// (A trait alias: implemented for every such closure.) Not a wrapper
+/// type: a separate `Bound` type with `impl IntoHandler` broke closure
+/// type inference in every kernel.
 pub trait HandlerFn: Fn(&mut Ctx, [u64; 6]) -> SysResult + Copy + 'static {}
 impl<F: Fn(&mut Ctx, [u64; 6]) -> SysResult + Copy + 'static> HandlerFn for F {}
 

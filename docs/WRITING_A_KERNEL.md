@@ -582,7 +582,7 @@ instance's methods return the handlers. Dependencies are passed explicitly.
   `dup`), and with it the offset, as on Linux.
 - The ready-made list and stop reports show bound handlers as `fds.read()`
   etc., with the line that creates the instance ("needs: ..."), so name the
-  instances `fds`, `files` and `poll`. Design: `docs/SUBSYSTEMS.md`.
+  instances `fds`, `files` and `poll`. Why instances: `purebin_posix`'s docs.
 
 ## Ready-made handlers
 

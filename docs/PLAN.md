@@ -209,7 +209,7 @@ fn setup(k: &mut Kernel) {
   and libdl from Fedora; expected output from Linux). Reports name the
   library for an address (`(libc.so.6+0x9f770)`) and xtask symbolizes it;
   `xtask new` lists the loader and needed libraries.
-- Next: subsystems and a syscall table per program (`docs/SUBSYSTEMS.md`). File descriptors
+- Next: subsystems and a syscall table per program (since done; the reasons are in `purebin_posix`'s docs). File descriptors
   and file systems become subsystem instances that handlers are bound to,
   dropped by the linker when unused; later, several programs per kernel,
   each with its own syscall table.
@@ -1088,3 +1088,8 @@ fn setup(k: &mut Kernel) {
   versions, early cutoff, effects at the edges) moved onto `Node`'s
   docs; goal kinds, host directories checked once for all readers, the
   backoff in the scheduler and durability into `IDEAS.md`.
+- `docs/SUBSYSTEMS.md` went: its eight steps were done and its examples
+  showed an API long gone. Why instances and not singletons, and the
+  layer rule moved into `purebin_posix`'s docs, why handlers are plain
+  closures into `HandlerFn`'s. `fd.rs` still said close-on-exec never
+  takes effect (one process); fixed.

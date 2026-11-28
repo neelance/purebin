@@ -1055,7 +1055,7 @@ fn check_no_fp(kernel: &Path) -> Result<Option<String>, String> {
 /// starts a comment), e.g. `purebin_posix::poll::`. The kernel must contain
 /// no symbol whose demangled name contains one (also as a trait impl's
 /// type, `<purebin_posix::fd::Fds as ...>::read`, or a generic argument): what a kernel doesn't use must not be
-/// linked in (see docs/SUBSYSTEMS.md).
+/// linked in (a subsystem is in a kernel only if it creates one).
 fn check_absent(dir: &Path, kernel: &Path) -> Result<Option<String>, String> {
     let Ok(list) = std::fs::read_to_string(dir.join("expected_absent")) else { return Ok(None) };
     let prefixes: Vec<&str> =
