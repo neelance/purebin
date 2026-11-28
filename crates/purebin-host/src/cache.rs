@@ -36,7 +36,7 @@
 //! back; `actions` stays fresh per test.
 //!
 //! A cached action ([`Cache::action`]) is a node of the scheduler's graph
-//! (`docs/DEMAND.md`): its program isn't a goal and runs only when the
+//! ([`Node`](purebin::kernel::Node)): its program isn't a goal and runs only when the
 //! action starts it. Whenever it has to decide (when its output is first
 //! needed, and whenever what the program read changed), once the
 //! program's inputs are current, it looks for a record whose read set still holds: a hit publishes the
@@ -137,7 +137,7 @@ impl Cache {
     pub fn action(&'static self, name: &'static str, program: &'static Program, files: &Files, output: &'static Output) -> &'static Action {
         assert!(!files.has_made_at_open(), "cache.action({name}): a mount's files are made at each open (Generated); no cache key can hold them");
         let memo: &'static Memoized = Box::leak(Box::new(Memoized { cache: self, name, output, key: RefCell::new(None) }));
-        // Not a goal: it runs when its output is needed (`docs/DEMAND.md`).
+        // Not a goal: it runs when its output is needed.
         let action = Action::new(program, files, Some(memo));
         output.produced_by(action);
         action

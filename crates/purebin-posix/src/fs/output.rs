@@ -83,7 +83,7 @@ impl Output {
     }
 
     /// `producer` makes it when it's demanded (a cached action: its
-    /// program runs only then, `docs/DEMAND.md`).
+    /// program runs only then, see [`Node`](purebin::kernel::Node)).
     pub fn produced_by(&self, producer: &'static dyn Node) -> &Self {
         self.producer.set(Some(producer));
         self

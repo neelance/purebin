@@ -453,7 +453,7 @@ sys::rerun::when_changed(server, server_files);          // of /app and node_mod
   can wait, the first too: the kernel then idles at boot until one
   starts). `p.start_later()`: code starts it
   (`p.restart()`, e.g. a fetcher run when there's something to fetch).
-- Work runs on demand (`docs/DEMAND.md`): every program that produces
+- Work runs on demand (the model: `purebin::Node`'s docs): every program that produces
   no value is a goal, and what it waits for or mounts is demanded at
   boot. A cached action's program, a map, a checkout or a store path
   acts only when demanded: by a program that mounts its result, or by

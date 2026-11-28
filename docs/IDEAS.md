@@ -271,6 +271,24 @@ Reported and not fixed (small, or needing the structure above):
 - Pipes take as much of a write as fits; Linux works in pages, so a
   non-blocking write may get `EAGAIN` there where we write a few bytes.
 
+## Scheduling
+
+- **Goal kinds.** `Once` (a plain program), `Watch` (what
+  `rerun::when_changed` does: run again whenever what it read is out of
+  date and current again) and `Serve` (the same for a program that
+  doesn't end: restarted on a new version of what it read) would name
+  what a harness wants, e.g. for the devserver:
+  `server_files.mount("/app/node_modules", deps); k.goal(server).serve();`.
+- **Host directories once for all readers.** A host directory has no
+  version (no change notification over 9P), so each reader re-reads
+  what it read; checking each path once per pass for all readers would
+  cost less with many rules over one directory.
+- **The abort backoff in the scheduler**: today each `Action` keeps its
+  own (`RETRY_*`); a failed or aborted value could be retried by the
+  scheduler for every node kind.
+- **Durability** (Salsa's): skip verifying groups of inputs that rarely
+  change (the store, embedded files) when only others moved.
+
 ## Processes
 
 - **Cached exec answers.** Waits for a program that execs pure children

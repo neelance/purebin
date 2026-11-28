@@ -972,7 +972,7 @@ fn setup(k: &mut Kernel) {
   closes its table there; the hand-written `close_all` in `sys::spawn`
   went. Code: +16 lines (estimated ~+5: copying the old list out of the
   state and calling it after the setup) (from a code review).
-- Design: `docs/DEMAND.md`, running on demand. Today work is pushed:
+- Design: running on demand (since in `kernel::Node`'s docs). Today work is pushed:
   everything runs at boot and again whenever something it read changed,
   decided by six polling loops coordinated by start signals and
   registration order (the source of several bugs this review fixed).
@@ -981,7 +981,7 @@ fn setup(k: &mut Kernel) {
   recorded reads instead of triggering runs; one scheduler evaluates
   the goals. Four steps; the first (dependencies from mounts, so
   `start_after` next to a mount goes) is worth doing on its own.
-- `docs/DEMAND.md` step 1, dependencies from mounts: a value produced at
+- Running on demand, step 1, dependencies from mounts: a value produced at
   run time says what makes it ready (`FileSystem::ready_signal`: an
   `Output` itself, a map's reader and a checkout's tree through
   `Swap::ready_when`, a store path's tree its closure), and
@@ -993,7 +993,7 @@ fn setup(k: &mut Kernel) {
   `git-clone`, `Node::program`). Only at setup: a process made at run
   time (a map's run, a spawned child) starts when it's made. Code: +38
   lines (from the design).
-- `docs/DEMAND.md` step 2, lazy producers: `StartSignal::demand`. A
+- Running on demand, step 2, lazy producers: `StartSignal::demand`. A
   program is a goal unless it produces a value (`Program::on_demand`:
   a cached action's program); at boot the kernel demands what goals
   wait for and mount. Demand flows: an `Output` to its producer
@@ -1008,7 +1008,7 @@ fn setup(k: &mut Kernel) {
   path was fetched). Demand is sticky: once needed, a producer stays
   needed (step 3 and 4 refine that). Code: +118 lines in the crates,
   plus a line or two per driver.
-- `docs/DEMAND.md` step 3, invalidation from leaves, with versions
+- Running on demand, step 3, invalidation from leaves, with versions
   instead of the reverse edges the design first had: a file system says
   a version that grows with every change (`FileSystem::version`: `Ram`
   counts its mutations, `Source` its edits, `Output` its publishes,
@@ -1020,7 +1020,7 @@ fn setup(k: &mut Kernel) {
   idle checks with nothing changed re-read the program's reads 30
   times; now once). The polling loops stay until step 4, at the cost of
   a comparison per input. Code: +91 lines.
-- `docs/DEMAND.md` step 4, drivers: `Kernel::when_settled(f)`, called
+- Running on demand, step 4, drivers: `Kernel::when_settled(f)`, called
   when the kernel is settled (no thread can run, no program can start,
   no subsystem has anything to do), whatever the registration order.
   The twelve test drivers that relied on being registered last moved
@@ -1029,7 +1029,7 @@ fn setup(k: &mut Kernel) {
   (failed as a subsystem: it acted before the rule restarted the
   parent). The rest of step 4 (one scheduler, goal kinds) is left until
   something needs it: the loops are already demand-gated and cheap.
-- `docs/DEMAND.md` step 4, the graph and the scheduler: `kernel::Node`
+- Running on demand, step 4, the graph and the scheduler: `kernel::Node`
   (`current`, `inputs`, `advance`, `waits_outside`) replaces
   `StartSignal`. Goals are nodes made goals (`kernel::goal`: rerun
   rules, what drivers read) and every non-producer program (what it
@@ -1083,3 +1083,8 @@ fn setup(k: &mut Kernel) {
   describe them. The model's reasons moved into `sys::fs`'s module
   docs, why the layer is a copy into `ram.rs`, the host directory and
   one-file output points into `IDEAS.md`'s lockfile entry.
+- `docs/DEMAND.md` went: its steps were built and `kernel.rs` documents
+  the scheduler. The model (leaves and results, pulling, invalidation by
+  versions, early cutoff, effects at the edges) moved onto `Node`'s
+  docs; goal kinds, host directories checked once for all readers, the
+  backoff in the scheduler and durability into `IDEAS.md`.

@@ -687,7 +687,7 @@ impl Program {
     /// while one isn't. Waiting programs don't keep the kernel running: it
     /// exits when every started program has exited (unless a subsystem
     /// keeps it alive). What a goal program waits for is needed: the
-    /// scheduler makes it current (`docs/DEMAND.md`).
+    /// scheduler makes it current ([`Node`]).
     pub fn start_after(&self, signal: &'static dyn Node) -> &Self {
         let mut s = self.state();
         s.held = true;
@@ -1100,10 +1100,27 @@ pub(crate) fn poll_devices_if_due() {
     }
 }
 
-/// A node of the graph the scheduler evaluates (`docs/DEMAND.md`): a
-/// value (an output, a map's tree, a checkout, a store path) or a rule.
-/// Programs wait for nodes before each start ([`Program::start_after`],
-/// and the values they mount); goals pull what they need through them.
+/// A node of the graph the scheduler evaluates: a value (an output, a
+/// map's tree, a checkout, a store path) or a rule. Programs wait for
+/// nodes before each start ([`Program::start_after`], and the values they
+/// mount); goals pull what they need through them.
+///
+/// The model is a lazy language's. *Leaves* change only from outside (a
+/// harness's edits, the host, a fetch); *results* are functions of their
+/// inputs (an action, a map). **Evaluation pulls**: a goal ([`goal`], or
+/// a program that produces no value) needs what it mounts or waits for,
+/// and what no goal reaches is never evaluated (an unused map doesn't
+/// run, an unmounted store path isn't fetched: `programs/lazy`).
+/// **Changes only invalidate**: each file system has a version, and a
+/// run is out of date when a version it read moved *and* re-reading what
+/// it saw finds a difference; checked on demand, as Salsa does with
+/// revisions, not by marks pushed along reverse edges (that stays pull
+/// based). **Early cutoff** comes from reads comparing contents: a result
+/// recomputed to the same bytes changes nothing a consumer read.
+/// **Effects stay at the edges**: a server, a program that prints, the
+/// fetchers are goals or behind leaves, never values a run depends on; a
+/// value's function is an action, pure enough exactly when it's
+/// cacheable.
 pub trait Node {
     /// Its value is there and up to date: a program waiting for it may
     /// start, a node needing it may advance. E.g. a repository's checkout

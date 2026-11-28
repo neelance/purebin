@@ -68,7 +68,7 @@ enum Phase {
     Done,
 }
 
-/// A program kept current (`docs/DEMAND.md`): run when needed, again when
+/// A program kept current (a [`Node`]): run when needed, again when
 /// what it read changed (also while it still runs: a server restarts),
 /// answered from a [`Memo`] when it has one (a cached action,
 /// `purebin_host::cache`).

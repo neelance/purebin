@@ -6,9 +6,6 @@ binary (static, or dynamically linked with its libraries as files). See
 `docs/IDEAS.md` for improvements deferred until a program needs them.
 `docs/SUBSYSTEMS.md` is the planned redesign of files and descriptors
 (subsystem instances, bound handlers, a syscall table per program).
-`docs/DEMAND.md` is the planned redesign of when things run: values
-computed only when a goal needs them, changes invalidating instead of
-triggering, one scheduler instead of a polling loop per rule.
 To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
 
 ## Layout
@@ -225,7 +222,7 @@ every `.purebin_*` section once per kernel (`Records`).
 - When no thread can run, the scheduler takes one step: it advances the
   first needed node of the graph that isn't current while its inputs are
   (`kernel::Node`: actions (rerun rules, cached actions), maps, checkouts, store
-  paths; `docs/DEMAND.md`), or starts the waiting goal programs whose
+  paths; the model: `Node`'s docs), or starts the waiting goal programs whose
   inputs are all current; else subsystems' `idle()` hooks run (the
   fetchers, git), else, the kernel being settled, the
   harness's drivers (`k.when_settled`: test scripts; registration order

@@ -1,7 +1,7 @@
 //! Kernel with work nobody needs: one plain program (a goal: it runs),
 //! a map whose tree nobody mounts, and a store path nobody mounts. Only
 //! the goal runs; the map doesn't run its tool and the store path isn't
-//! fetched (`docs/DEMAND.md`, step 2). See NOTES.md.
+//! fetched (`purebin::kernel::Node`). See NOTES.md.
 
 #![no_std]
 #![no_main]
