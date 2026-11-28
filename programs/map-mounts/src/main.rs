@@ -13,12 +13,12 @@ use core::cell::Cell;
 
 use purebin::{Kernel, println};
 use purebin_posix as sys;
-use sys::fs::{Ram, Source};
+use sys::fs::Source;
 
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let input = Ram::new();
+    let input = Source::new();
     input.file("/a.def", b"struct alpha\ninclude config/x.inc\n");
     let config = Source::new();
     config.file("/x.inc", b"field one\n");

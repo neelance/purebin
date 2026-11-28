@@ -438,9 +438,10 @@ impl FileSystem for TreeFs {
     fn read_only(&self) -> bool {
         true
     }
-    /// It never changes.
-    fn version(&self) -> Option<u64> {
-        Some(0)
+    /// It never changes: what the harness built is in the kernel image,
+    /// and a variable's tree is shown through a view that says its kind.
+    fn kind(&self) -> super::Kind {
+        super::Kind::Fixed
     }
     fn readlink(&self, node: usize) -> Option<&'static [u8]> {
         match self.entry(node) {

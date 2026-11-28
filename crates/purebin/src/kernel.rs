@@ -1098,9 +1098,9 @@ pub(crate) fn poll_devices_if_due() {
 /// [`Kernel::serve`]; a node, [`goal`]) needs what it mounts or waits for,
 /// and what no goal reaches is never evaluated (an unused map doesn't
 /// run, an unmounted store path isn't fetched: `programs/lazy`).
-/// **Changes only invalidate**: each file system has a version, and a
-/// run is out of date when a version it read moved *and* re-reading what
-/// it saw finds a difference; checked on demand, as Salsa does with
+/// **Changes only invalidate**: what changes is a variable holding
+/// immutable trees, and a run is out of date when a variable it read
+/// holds another tree *and* re-reading what it saw finds a difference; checked on demand, as Salsa does with
 /// revisions, not by marks pushed along reverse edges (that stays pull
 /// based). **Early cutoff** comes from reads comparing contents: a result
 /// recomputed to the same bytes changes nothing a consumer read.

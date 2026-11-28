@@ -9,14 +9,14 @@
 
 use core::cell::Cell;
 
-use purebin_posix::fs::{FileSystem, Ram};
+use purebin_posix::fs::Source;
 use purebin::{Kernel, println};
 use purebin_posix as sys;
 
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let input = Ram::new();
+    let input = Source::new();
     input.file("/schema/a.def", include_bytes!("../files/schema/a.def"));
     input.file("/schema/b.def", include_bytes!("../files/schema/b.def"));
     input.file("/schema/c.def", include_bytes!("../files/schema/c.def"));
@@ -58,7 +58,7 @@ fn alloc_script(s: Script) -> &'static Script {
 /// Edits the input one step at a time, each time the step has settled
 /// (registered after it, so it acts only when the step has nothing to do).
 struct Script {
-    input: &'static Ram,
+    input: &'static Source,
     step: &'static purebin_map::Map,
     n: Cell<usize>,
 }
@@ -127,7 +127,7 @@ impl Script {
             }
             6 => {
                 println!("-- remove it again");
-                let _ = FileSystem::unlink(input, b"schema/a.h");
+                input.remove("/schema/a.h");
             }
             7 => {
                 println!("-- make schema/b.def fail");
@@ -143,7 +143,7 @@ impl Script {
             }
             10 => {
                 println!("-- remove schema/b.def (its run isn't asked for any more)");
-                let _ = FileSystem::unlink(input, b"schema/b.def");
+                input.remove("/schema/b.def");
             }
             _ => {
                 self.show();

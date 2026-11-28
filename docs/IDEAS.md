@@ -234,11 +234,11 @@ Reported and not fixed (small, or needing the structure above):
   watching (run again when what it read changed) is still said with
   `rerun::when_changed(p, files)`. A `k.watch(p)` taking the inputs from
   the program's `Files` would put all goal kinds on the kernel.
-- **Host directories once for all readers.** A host directory has no
-  version (no change notification over 9P), so each reader re-reads
-  what it read; checking each path once per pass for all readers would
-  cost less with many rules over one directory. 9P's qid version could
-  serve as a version per file.
+- **Host directories once for all readers.** A host directory isn't a
+  variable of trees (no change notification over 9P), so each reader
+  re-reads what it read; checking each path once per pass for all
+  readers would cost less with many rules over one directory. 9P's qid
+  version could tell a changed file without reading it.
 - **The abort backoff in the scheduler**: today each `Action` keeps its
   own (`RETRY_*`); a failed or aborted value could be retried by the
   scheduler for every node kind.

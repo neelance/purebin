@@ -1,6 +1,6 @@
 # Trees as values (design)
 
-Status: steps 1 to 3 done (`sys::fs::Tree`, `programs/trees`; `sys::fs::Var`, runs bind trees; store paths as trees); steps 4 and 5 left. Goal: a value changing under a running
+Status: done (2026-11-28): `sys::fs::Tree`, `sys::fs::Var`, runs given their variables' trees, store paths as trees, change detection by tree identity; step 4 settled without a change. Goal: a value changing under a running
 program can't be expressed. The bug it prevents is the one
 `programs/map-snapshot` checks (a map published a new tree into a reader
 that was still reading the old one); that test is this design's
@@ -138,10 +138,8 @@ changes which runs share hits.
   bound tree's lifetime: a run holds its trees, so a borrow for the run
   is enough. This also closes the IDEAS entry about `Ram` freeing bytes
   it lent.
-- **Big layers.** npm writes ~5,000 files into its cache per run. Path
-  copying per write is O(depth) allocations; batching (a mutable
-  directory map private to the run, frozen into a `Tree` at the end)
-  may be needed. Measure first.
+- **Big layers.** Settled for now: runs write in a `Ram`, frozen into a
+  tree at the end (step 4).
 - **Renaming a directory** (UNSUPPORTED in `Ram`) becomes cheap: move
   one entry. Worth doing on the way.
 - **Host directories** stay live. A snapshot over 9P would need a copy;
@@ -162,9 +160,20 @@ with its code size in the commit message.
    unchanged.
 3. **Stores**: a closure's tree replaces `StoreDir` and `ClosureStore`;
    `Nix`'s shared store becomes where those trees' entries come from.
-4. **Outputs and layers**: a run's output and its root are trees being
-   built; `Ram::view`, `refill` and `copy_of` go. Measure npm's run
-   (RAM, time) before and after.
+4. **Outputs and layers**: settled without a change (2026-11-28). A run
+   keeps writing in a `Ram` (its root layer, an output being written, a
+   map run's `/out`), frozen into a `Tree` when it publishes; the first
+   option above. Measured first: publishing devserver's `node_modules`
+   (`Tree::from_fs`) took 38 µs, git-clone's repository 0-1 µs; starting
+   a git command's run from the last repository (`Ram::from_tree`) 1-3
+   µs; refilling a root layer for a new run 0-12 µs (1-14 entries).
+   Runs take tens to hundreds of milliseconds, the big trees (Node, npm,
+   git) are store trees, shared since step 3, and the bug class is
+   closed already: what a run writes is private to it. A layer written
+   as a tree would be the overlay rejected for the root layer before
+   (298 lines), or every harness's root changed from a `Ram` to a `Tree`
+   (58 places), for no measurable gain. To revisit when a program writes
+   a big output or root: with that program as the measurement.
 5. **Change detection by identity**: `FileSystem::version` and the
    version counters go; `Reads` compares only when a bound tree's
    identity moved. `programs/idle-checks` must show the same recheck

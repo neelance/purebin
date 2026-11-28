@@ -9,12 +9,12 @@ extern crate alloc;
 
 use purebin::{Kernel, println};
 use purebin_posix as sys;
-use sys::fs::{Files, Ram};
+use sys::fs::{Files, Ram, Source};
 
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let input = Ram::new();
+    let input = Source::new();
     input.file("/a.def", b"struct alpha\n");
     input.file("/b.def", b"struct beta\n");
     let cache = purebin_host::cache::open(purebin_host::host_cache!());

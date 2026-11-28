@@ -14,7 +14,7 @@
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
-use core::cell::{Cell, RefCell};
+use core::cell::RefCell;
 
 use super::{Access, FileSystem, Kind, Tree};
 use crate::fd::{OpenFile, Stat};
@@ -78,27 +78,30 @@ impl Bound {
 }
 
 read_only_through!(Bound, self => self.get(), {
-    /// The run's tree never changes.
-    fn version(&self) -> Option<u64> {
-        Some(0)
-    }
     fn kind(&self) -> Kind {
         self.var.kind()
     }
 });
+
+/// `var`'s tree as it is now, as a file system that won't change and
+/// whose reads are tracked as the variable's ([`Var::kind`]): for a
+/// process given one tree of it (a map's run, its input at `/`).
+pub fn bound_now(var: &'static dyn Var) -> &'static dyn FileSystem {
+    let b = Bound::new(var);
+    b.bind();
+    b
+}
 
 /// A [`Var`]'s current tree at each look: what read tracking compares a
 /// run's reads with, and what a live mount shows.
 pub(super) struct Latest {
     var: &'static dyn Var,
     shown: RefCell<Option<Shown>>,
-    /// How many different trees it has shown.
-    changes: Cell<u64>,
 }
 
 impl Latest {
     pub(super) fn new(var: &'static dyn Var) -> &'static Latest {
-        Box::leak(Box::new(Latest { var, shown: RefCell::new(None), changes: Cell::new(0) }))
+        Box::leak(Box::new(Latest { var, shown: RefCell::new(None) }))
     }
 
     fn get(&self) -> &'static dyn FileSystem {
@@ -106,18 +109,12 @@ impl Latest {
         let same = self.shown.borrow().as_ref().is_some_and(|s| s.tree.is(&tree));
         if !same {
             *self.shown.borrow_mut() = Some(Shown::of(tree));
-            self.changes.set(self.changes.get() + 1);
         }
         self.shown.borrow().as_ref().expect("shown").fs
     }
 }
 
 read_only_through!(Latest, self => self.get(), {
-    /// The trees it has shown: it moves when the variable holds another.
-    fn version(&self) -> Option<u64> {
-        self.get();
-        Some(self.changes.get())
-    }
     fn kind(&self) -> Kind {
         self.var.kind()
     }

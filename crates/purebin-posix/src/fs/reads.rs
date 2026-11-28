@@ -30,10 +30,11 @@
 //!
 //! Track file systems the program only reads (a [`Host`](super::Host)
 //! directory, a published output): its own writes would count as changes.
-//! [`changed`](Reads::changed) re-reads what was observed only when the
-//! file system's [`version`](FileSystem::version) moved since it last
-//! found everything as observed (always, for one without a version: a
-//! host directory).
+//! For a variable ([`Var`](super::Var): a source, an output), [`changed`](Reads::changed)
+//! re-reads what was observed only when it holds another tree than the
+//! one in which it last found everything as observed: an unchanged tree
+//! can't differ. Anything else (a host directory) is re-read at each
+//! check.
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -77,9 +78,10 @@ pub struct Reads {
     /// How often [`changed`](Reads::changed) compared every path with
     /// the file system (for tests and the summary).
     rechecks: core::cell::Cell<u32>,
-    /// The file system's version ([`FileSystem::version`]) when every
-    /// path was last found as observed: until it changes, nothing did.
-    verified: core::cell::Cell<Option<u64>>,
+    /// The variable it reads, if it's one ([`Var`](super::Var)): its
+    /// tree when everything was last found as observed.
+    var: Option<&'static dyn super::Var>,
+    verified: RefCell<Option<super::Tree>>,
 }
 
 /// The entry holding a [`Kind::Named`] file system's identity (no path
@@ -88,12 +90,12 @@ const NAMED: &[u8] = b"\0named";
 
 impl Reads {
     #[doc(hidden)]
-    pub fn new(fs: &'static dyn FileSystem, latest: &'static dyn FileSystem, at: &[u8]) -> &'static Reads {
+    pub fn new(fs: &'static dyn FileSystem, latest: &'static dyn FileSystem, var: Option<&'static dyn super::Var>, at: &[u8]) -> &'static Reads {
         let named = match fs.kind() {
             Kind::Named(id) => Some(id),
             _ => None,
         };
-        let reads: &'static Reads = Box::leak(Box::new(Reads { fs, latest, at: at.to_vec(), seen: RefCell::default(), inconsistent: RefCell::default(), named, rechecks: core::cell::Cell::new(0), verified: core::cell::Cell::new(None) }));
+        let reads: &'static Reads = Box::leak(Box::new(Reads { fs, latest, at: at.to_vec(), seen: RefCell::default(), inconsistent: RefCell::default(), named, rechecks: core::cell::Cell::new(0), var, verified: RefCell::new(None) }));
         reads.clear();
         reads
     }
@@ -168,16 +170,19 @@ impl Reads {
         if let Some(p) = self.inconsistent.borrow().clone() {
             return Some(self.full(&p));
         }
-        // Nothing changed since everything was last found as observed.
-        let version = self.latest.version();
-        if version.is_some() && version == self.verified.get() {
+        // A variable still holding the tree in which everything was last
+        // found as observed: nothing can differ.
+        let tree = self.var.map(|v| v.tree());
+        if let (Some(t), Some(v)) = (&tree, &*self.verified.borrow())
+            && t.is(v)
+        {
             return None;
         }
         self.rechecks.set(self.rechecks.get() + 1);
         let seen = self.seen.borrow().clone();
         let changed = seen.into_iter().find(|(path, was)| self.observe(path, was) != *was).map(|(path, _)| self.full(&path));
         if changed.is_none() {
-            self.verified.set(version);
+            *self.verified.borrow_mut() = tree;
         }
         changed
     }
@@ -202,7 +207,7 @@ impl Reads {
             seen.insert(NAMED.to_vec(), Seen { link: Some(id.as_bytes().to_vec()), ..Seen::default() });
         }
         *self.inconsistent.borrow_mut() = None;
-        self.verified.set(None);
+        *self.verified.borrow_mut() = None;
     }
 
     /// One line per path seen, sorted: the path (as the program saw it), then

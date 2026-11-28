@@ -22,7 +22,8 @@
 //! place.
 //!
 //! Shortcut: changes are noticed only while the CPU is idle, when the
-//! scheduler takes a step (cheaply: versions first, `Reads::changed`).
+//! scheduler takes a step (cheaply: an input still holding the same tree
+//! isn't re-read, `Reads::changed`).
 
 use alloc::boxed::Box;
 use alloc::string::String;

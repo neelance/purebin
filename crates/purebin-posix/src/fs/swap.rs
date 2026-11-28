@@ -17,13 +17,11 @@ pub struct Swap<T: ?Sized + 'static> {
     fs: Cell<&'static T>,
     write: bool,
     kind: Kind,
-    /// How often [`set`](Swap::set) swapped in a tree.
-    sets: Cell<u64>,
 }
 
 impl<T: ?Sized + FileSystem> Swap<T> {
     fn new(fs: &'static T, write: bool, kind: Kind) -> &'static Swap<T> {
-        Box::leak(Box::new(Swap { fs: Cell::new(fs), write, kind, sets: Cell::new(0) }))
+        Box::leak(Box::new(Swap { fs: Cell::new(fs), write, kind }))
     }
 
     /// Programs may write it (the tree shown at the time): a run's own
@@ -45,7 +43,6 @@ impl<T: ?Sized + FileSystem> Swap<T> {
 
     /// Shows `fs` from now on.
     pub fn set(&self, fs: &'static T) {
-        self.sets.set(self.sets.get() + 1);
         self.fs.set(fs);
     }
 
@@ -97,10 +94,6 @@ impl<T: ?Sized + FileSystem> FileSystem for Swap<T> {
     }
     fn kind(&self) -> Kind {
         self.kind
-    }
-    /// Its swaps and its tree's changes (both only grow).
-    fn version(&self) -> Option<u64> {
-        Some(self.sets.get() + self.get().version()?)
     }
     fn readlink(&self, node: usize) -> Option<&'static [u8]> {
         self.get().readlink(node)

@@ -81,7 +81,7 @@ pub use source::Source;
 pub use swap::Swap;
 pub use output::{Output, Publish};
 pub use tree::{Item, Tree, TreeBuilder};
-pub use var::Var;
+pub use var::{Var, bound_now};
 
 /// What [`Files::mount`] takes: a file system, or a variable holding
 /// trees ([`Var`]: a [`Source`], an [`Output`], a map's result, a
@@ -99,6 +99,14 @@ impl Mounted {
         match self {
             Mounted::Fs(fs) => fs,
             Mounted::Var(var) => var::Latest::new(var),
+        }
+    }
+
+    /// The variable, if it's one.
+    pub fn var(self) -> Option<&'static dyn Var> {
+        match self {
+            Mounted::Fs(_) => None,
+            Mounted::Var(var) => Some(var),
         }
     }
 
@@ -223,13 +231,6 @@ pub trait FileSystem {
     /// program that mounts it at setup ([`Files::mount`]) starts only once
     /// it is: it's one of the program's [inputs](purebin::Program::inputs).
     fn ready_signal(&'static self) -> Option<&'static dyn Node> {
-        None
-    }
-    /// A number that changes whenever what it shows may have changed
-    /// (it only grows): read tracking compares it before re-reading
-    /// anything ([`Reads::changed`]). `None`: unknown, so every check
-    /// re-reads (a host directory, files made at each open).
-    fn version(&self) -> Option<u64> {
         None
     }
     /// What a cache key needs of it ([`Kind`]). Tracked unless it says
@@ -562,7 +563,7 @@ impl Files {
         }));
         purebin::kernel::register_subsystem_for(fds.program(), files);
         if root.kind() != Kind::Fixed {
-            files.tracked.borrow_mut().push(Reads::new(root, root, b""));
+            files.tracked.borrow_mut().push(Reads::new(root, root, None, b""));
         }
         files
     }
@@ -620,7 +621,8 @@ impl Files {
     /// a closure's store, `/etc/hosts`), is depending on it: at setup, the
     /// program starts once it's there.
     pub fn mount(&self, at: &str, m: impl Into<Mounted>) -> &Self {
-        let (signal, fs, latest): (Option<&'static dyn Node>, &'static dyn FileSystem, &'static dyn FileSystem) = match m.into() {
+        let m = m.into();
+        let (signal, fs, latest): (Option<&'static dyn Node>, &'static dyn FileSystem, &'static dyn FileSystem) = match m {
             Mounted::Fs(fs) => (fs.ready_signal(), fs, fs),
             Mounted::Var(var) => {
                 let bound = var::Bound::new(var);
@@ -633,7 +635,7 @@ impl Files {
         {
             self.needs.borrow_mut().push(signal); // an input of its program (at setup: the first)
         }
-        self.add_mount(at, fs, latest)
+        self.add_mount(at, fs, latest, m.var())
     }
 
     /// Puts output `out` at `at`: each run of this program writes a tree
@@ -650,13 +652,14 @@ impl Files {
     /// current state (the file tree program), not to compute from its
     /// inputs.
     pub fn mount_live(&self, at: &str, m: impl Into<Mounted>) -> &Self {
-        let fs = m.into().latest();
-        self.add_mount(at, fs, fs)
+        let m = m.into();
+        let fs = m.latest();
+        self.add_mount(at, fs, fs, m.var())
     }
 
     /// Mounts `fs` (a per-run view of `latest`, or `latest` itself) at
     /// `at`, making the directory in the file system above.
-    fn add_mount(&self, at: &str, fs: &'static dyn FileSystem, latest: &'static dyn FileSystem) -> &Self {
+    fn add_mount(&self, at: &str, fs: &'static dyn FileSystem, latest: &'static dyn FileSystem, var: Option<&'static dyn Var>) -> &Self {
         assert!(at.starts_with('/'), "mount point must be absolute: {at}");
         let at = Path::parse(at.as_bytes()).expect("mount point too long");
         if let Ok((above, rel)) = self.mount_of(at.as_bytes()) {
@@ -666,7 +669,7 @@ impl Files {
             }
         }
         if fs.kind() != Kind::Fixed {
-            self.tracked.borrow_mut().push(Reads::new(fs, latest, at.as_bytes()));
+            self.tracked.borrow_mut().push(Reads::new(fs, latest, var, at.as_bytes()));
         }
         self.mounts.borrow_mut().push(Mount { at, fs });
         self

@@ -13,7 +13,7 @@ use core::cell::Cell;
 
 use purebin::{Kernel, Program, Node, println};
 use purebin_posix as sys;
-use sys::fs::{Files, Ram};
+use sys::fs::{Files, Ram, Source};
 
 purebin::entry!(setup);
 
@@ -28,7 +28,7 @@ fn setup(k: &mut Kernel) {
     k.exit_code(purebin::exit_code::first_failure(&[hello, fails]));
 
     // A map whose tree nobody mounts.
-    let input = Ram::new();
+    let input = Source::new();
     input.file("/a.def", b"struct alpha\n");
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
     let step = purebin_map::Map::new(cache, "gen", input, |tree, runs| {

@@ -2,7 +2,7 @@
 //! `Source` under a rerun rule, then the kernel stays idle while nothing
 //! changes, then the file is edited. The rule must re-read what the
 //! program read once to start, and again only after the edit: not on
-//! every idle check (versions: `FileSystem::version`). See NOTES.md.
+//! every idle check (the source holds the same tree). See NOTES.md.
 
 #![no_std]
 #![no_main]

@@ -157,8 +157,10 @@ impl Run {
 pub struct Map {
     cache: &'static Cache,
     name: &'static str,
-    /// The input, read-only: what the mapping and the runs see.
-    input: &'static Swap<dyn FileSystem>,
+    /// The input: a file system, or a variable each run is given the tree
+    /// of; and what it shows now (what the mapping sees).
+    input: purebin_posix::fs::Mounted,
+    input_now: &'static dyn FileSystem,
     /// The tool's other inputs ([`mount`](Map::mount)).
     /// Each with what it shows now (for the map's own checks).
     mounts: RefCell<Vec<(&'static str, purebin_posix::fs::Mounted, &'static dyn FileSystem)>>,
@@ -175,9 +177,9 @@ pub struct Map {
     next_id: Cell<u64>,
     /// The input as last mapped.
     seen: Cell<Option<[u8; 32]>>,
-    /// The inputs' versions then ([`FileSystem::version`]): while they're
-    /// the same, nothing is fingerprinted again.
-    seen_versions: RefCell<Option<Vec<u64>>>,
+    /// The inputs' trees then, if they are all variables: while they hold
+    /// the same trees, nothing is fingerprinted again.
+    seen_trees: RefCell<Option<Vec<purebin_posix::fs::Tree>>>,
     /// Something changed since the last publish (or failure report).
     dirty: Cell<bool>,
     /// The published tree (empty before the first publish).
@@ -191,23 +193,25 @@ impl Map {
     /// A step named `name` (its runs' cache records are under that name)
     /// over `input`, whose runs `mapping` says. Give it its tool with
     /// [`tool`](Self::tool). Lives for the rest of the run.
-    pub fn new(cache: &'static Cache, name: &'static str, input: &'static dyn FileSystem, mapping: impl Fn(&dyn FileSystem, &mut Runs) + 'static) -> &'static Map {
+    pub fn new(cache: &'static Cache, name: &'static str, input: impl Into<purebin_posix::fs::Mounted>, mapping: impl Fn(&dyn FileSystem, &mut Runs) + 'static) -> &'static Map {
+        let input = input.into();
         let needs = RefCell::new(input.ready_signal().into_iter().collect());
-        let input = Swap::input(input);
+        let input_now = input.latest();
         let map: &'static Map = Box::leak(Box::new(Map {
             cache,
             name,
             input,
+            input_now,
             mounts: RefCell::default(),
             needs,
-            checks: RefCell::new(alloc::vec![Reads::new(input, input, b"")]),
+            checks: RefCell::new(alloc::vec![Reads::new(input_now, input_now, input.var(), b"")]),
             mapping: Box::new(mapping),
             tool: RefCell::new(None),
             workers: RefCell::default(),
             runs: RefCell::default(),
             next_id: Cell::new(0),
             seen: Cell::new(None),
-            seen_versions: RefCell::new(None),
+            seen_trees: RefCell::new(None),
             dirty: Cell::new(false),
             merged: RefCell::new(purebin_posix::fs::Tree::empty()),
             ran: Cell::new(0),
@@ -240,7 +244,7 @@ impl Map {
         let fs = m.latest();
         self.mounts.borrow_mut().push((at, m, fs));
         self.needs.borrow_mut().extend(m.ready_signal());
-        self.checks.borrow_mut().push(Reads::new(fs, fs, at.trim_start_matches('/').as_bytes()));
+        self.checks.borrow_mut().push(Reads::new(fs, fs, m.var(), at.trim_start_matches('/').as_bytes()));
         self
     }
 
@@ -253,30 +257,33 @@ impl Map {
         })
     }
 
-    /// The versions of the input and the other inputs, if they all have
-    /// one.
-    fn versions(&self) -> Option<Vec<u64>> {
-        let mut v = alloc::vec![self.input.version()?];
-        for (_, _, fs) in self.mounts.borrow().iter() {
-            v.push(fs.version()?);
+    /// The trees of the input and the other inputs, if they are all
+    /// variables.
+    fn trees(&self) -> Option<Vec<purebin_posix::fs::Tree>> {
+        let mut v = alloc::vec![self.input.var()?.tree()];
+        for (_, m, _) in self.mounts.borrow().iter() {
+            v.push(m.var()?.tree());
         }
         Some(v)
     }
 
-    /// The inputs' versions now, and what they look like if that may
-    /// differ from when they were last mapped (`None`: their versions say
-    /// it can't).
-    fn look(&self) -> (Option<Vec<u64>>, Option<[u8; 32]>) {
-        let versions = self.versions();
-        if versions.is_some() && *self.seen_versions.borrow() == versions {
-            return (versions, None);
+    /// The inputs' trees now, and what they look like if that may differ
+    /// from when they were last mapped (`None`: they hold the same trees).
+    fn look(&self) -> (Option<Vec<purebin_posix::fs::Tree>>, Option<[u8; 32]>) {
+        let trees = self.trees();
+        let same = match (&trees, &*self.seen_trees.borrow()) {
+            (Some(now), Some(then)) => now.len() == then.len() && now.iter().zip(then).all(|(a, b)| a.is(b)),
+            _ => false,
+        };
+        if same {
+            return (trees, None);
         }
-        (versions, Some(self.fingerprint()))
+        (trees, Some(self.fingerprint()))
     }
 
     /// What the input and the other inputs look like now.
     fn fingerprint(&self) -> [u8; 32] {
-        let mut all = fingerprint(self.input).to_vec();
+        let mut all = fingerprint(self.input_now).to_vec();
         for (_, _, fs) in self.mounts.borrow().iter() {
             all.extend_from_slice(&fingerprint(*fs));
         }
@@ -350,7 +357,7 @@ impl Map {
     /// ones whose reads changed run again.
     fn remap(&self) {
         let mut asked = Runs::default();
-        (self.mapping)(self.input, &mut asked);
+        (self.mapping)(self.input_now, &mut asked);
         let mut runs = self.runs.borrow_mut();
         for r in runs.iter_mut() {
             r.wanted = false;
@@ -408,7 +415,12 @@ impl Map {
             let mut reads = None;
             let program = tool.template.spawn(r.argv, |p| {
                 let fds = Fds::new(p);
-                let files = Files::new(fds, self.input);
+                // The run's own tree of a variable input: it can't change under it.
+                let root = match self.input {
+                    purebin_posix::fs::Mounted::Var(var) => purebin_posix::fs::bound_now(var),
+                    purebin_posix::fs::Mounted::Fs(fs) => fs,
+                };
+                let files = Files::new(fds, root);
                 files.mount("/out", Swap::<dyn FileSystem>::writable(out));
                 for (at, m, _) in self.mounts.borrow().iter() {
                     files.mount(at, *m);
@@ -477,7 +489,7 @@ impl Map {
             }
             Ok(())
         };
-        let mut result = add(self.input, "the input", true);
+        let mut result = add(self.input_now, "the input", true);
         let mut order: Vec<&Run> = runs.iter().filter(|r| r.wanted).collect();
         order.sort_by(|a, b| a.argv.cmp(b.argv));
         for r in order {
@@ -536,13 +548,13 @@ impl Node for Map {
             w.program.release();
             acted = true;
         }
-        if let (versions, Some(now)) = self.look() {
+        if let (trees, Some(now)) = self.look() {
             if self.seen.get() != Some(now) {
                 self.seen.set(Some(now));
                 self.remap();
                 acted = true;
             }
-            *self.seen_versions.borrow_mut() = versions;
+            *self.seen_trees.borrow_mut() = trees;
         }
         acted |= self.start_pending();
         if self.dirty.get() && self.runs.borrow().iter().all(|r| matches!(r.state, State::Done(..) | State::Failed(..))) {
