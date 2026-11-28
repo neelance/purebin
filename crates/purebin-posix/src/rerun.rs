@@ -222,6 +222,23 @@ impl Node for Action {
     }
 }
 
+/// Its program's last run's status (restored from the cache, or run),
+/// known while the action is current: an input it read changing makes it
+/// unknown until the action has decided again. An aborted run's is
+/// [`EXIT_ABORTED`](purebin::kernel::EXIT_ABORTED).
+impl purebin::exit_code::ExitCode for Action {
+    fn status(&self) -> Option<u32> {
+        if !self.current() {
+            return None;
+        }
+        match self.last.borrow().state {
+            State::Exited(status) => Some(status),
+            State::Aborted(_) => Some(purebin::kernel::EXIT_ABORTED),
+            State::Waiting | State::Running => None,
+        }
+    }
+}
+
 impl Subsystem for Action {
     fn run_starting(&self, p: &'static Program) {
         if self.is(p) {

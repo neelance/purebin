@@ -187,6 +187,8 @@ pub struct Map {
     ran: Cell<u32>,
     hits: Cell<u32>,
     publishes: Cell<u32>,
+    /// The last result wasn't published (a run failed, or a conflict).
+    failed: Cell<bool>,
 }
 
 impl Map {
@@ -217,6 +219,7 @@ impl Map {
             ran: Cell::new(0),
             hits: Cell::new(0),
             publishes: Cell::new(0),
+            failed: Cell::new(false),
         }));
         purebin::kernel::register_subsystem(map);
         map
@@ -453,6 +456,7 @@ impl Map {
             .collect();
         if !failed.is_empty() {
             purebin::klog!("map {}: not published: {} failed", self.name, failed.join(", "));
+            self.failed.set(true);
             return;
         }
         let merged = Ram::new();
@@ -502,10 +506,12 @@ impl Map {
         }
         if let Err(conflict) = result {
             purebin::klog!("map {}: not published: conflict at {conflict}", self.name);
+            self.failed.set(true);
             return;
         }
         *self.merged.borrow_mut() = purebin_posix::fs::Tree::from_fs(merged);
         self.publishes.set(self.publishes.get() + 1);
+        self.failed.set(false);
         purebin::klog!("map {}: published ({} runs)", self.name, runs.len());
         drop(runs);
     }
@@ -577,6 +583,15 @@ impl Node for Map {
 impl purebin_posix::fs::Var for Map {
     fn tree(&self) -> purebin_posix::fs::Tree {
         self.merged.borrow().clone()
+    }
+}
+
+/// Known once it's [settled](Map::settled) for its inputs as they are: 0
+/// if its result was published, 1 if not (a run failed, or a conflict:
+/// logged; readers keep the last good tree).
+impl purebin::exit_code::ExitCode for Map {
+    fn status(&self) -> Option<u32> {
+        self.settled().then(|| u32::from(self.failed.get()))
     }
 }
 

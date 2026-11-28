@@ -8,7 +8,7 @@
 
 use core::cell::Cell;
 
-use purebin::{Kernel, Program, println};
+use purebin::{Kernel, Next, Program, println};
 use purebin_host::cache::Cache;
 use purebin_posix::rerun::Action;
 use purebin_posix as sys;
@@ -65,36 +65,19 @@ fn setup(k: &mut Kernel) {
     // c starts a run of its own once b published (it mounts b's output).
     let (c, c_files) = lua(k, "c", include_bytes!("../files/show.lua"), src);
     c_files.mount("/b", b_out);
-    // b's output is demanded by c, which mounts it; a's by the driver.
-    a.demand();
-    k.exit_code(c);
-    let script: &'static Script = alloc::boxed::Box::leak(alloc::boxed::Box::new(Script { src, a, b, c, edited: Cell::new(false) }));
-    k.when_settled(move || script.settled()); // once nothing else has anything to do
+    // The output: a's, b's and c's statuses. After the edit, a and b
+    // decide again (the code is unknown until they have).
+    k.exit_code(purebin::exit_code::first_failure(&[a, b, c]));
+    let edited = Cell::new(false);
+    k.when_exit_code(move |_| {
+        if !edited.replace(true) {
+            println!("-- /src/in.txt edited");
+            src.file("/in.txt", b"two\n");
+            return Next::Again;
+        }
+        println!("a: ran {}x, {} cache hits; b: ran {}x, {} cache hits", a.runs(), a.hits(), b.runs(), b.hits());
+        Next::Exit
+    });
 }
 
 extern crate alloc;
-
-/// Edits the input once c has run, then reports how a and b ran.
-struct Script {
-    src: &'static Source,
-    a: &'static Action,
-    b: &'static Action,
-    c: &'static Program,
-    edited: Cell<bool>,
-}
-
-impl Script {
-    /// Called when the kernel is settled ([`Kernel::when_settled`]): true if it did something.
-    fn settled(&self) -> bool {
-        if self.c.ended().is_none() {
-            return false;
-        }
-        if !self.edited.replace(true) {
-            println!("-- /src/in.txt edited");
-            self.src.file("/in.txt", b"two\n");
-            return true;
-        }
-        println!("a: ran {}x, {} cache hits; b: ran {}x, {} cache hits", self.a.runs(), self.a.hits(), self.b.runs(), self.b.hits());
-        purebin::exit(0);
-    }
-}

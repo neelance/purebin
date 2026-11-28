@@ -9,9 +9,7 @@
 
 extern crate alloc;
 
-use core::cell::Cell;
-
-use purebin::{Kernel, Program, Node, println};
+use purebin::{Kernel, Next, Node, Program, println};
 use purebin_posix as sys;
 use sys::fs::{Files, Ram, Source};
 
@@ -55,28 +53,11 @@ fn setup(k: &mut Kernel) {
     downloads.allow(purebin_net::outbound!("cache.nixos.org", 443));
     let closure = downloads.nix().closure(HELLO);
 
-    let report: &'static Report = alloc::boxed::Box::leak(alloc::boxed::Box::new(Report { goals: [hello, fails], step, hello: closure, reported: Cell::new(false) }));
-    k.when_settled(move || report.settled()); // once nothing else has anything to do
-}
-
-/// Once the goal has ended and nothing else acts: what ran.
-struct Report {
-    goals: [&'static Program; 2],
-    step: &'static purebin_map::Map,
-    hello: &'static purebin_fetch::nix::Closure,
-    reported: Cell<bool>,
-}
-
-impl Report {
-    /// Called when the kernel is settled ([`Kernel::when_settled`]): true if it did something.
-    /// Reports once; then the kernel exits on its own, with the goal's code.
-    fn settled(&self) -> bool {
-        if self.goals.iter().any(|p| p.ended().is_none()) || self.reported.replace(true) {
-            return false;
-        }
-        println!("map: gen ran {}x; hello's store path here: {}", self.step.runs(), self.hello.current());
-        false
-    }
+    // Once both programs ended: what ran; the kernel exits with the code.
+    k.when_exit_code(move |_| {
+        println!("map: gen ran {}x; hello's store path here: {}", step.runs(), closure.current());
+        Next::Exit
+    });
 }
 
 /// Lua running `script` (at `path`).

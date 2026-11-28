@@ -10,7 +10,7 @@
 use core::cell::Cell;
 
 use purebin_posix::fs::Source;
-use purebin::{Kernel, println};
+use purebin::{Kernel, Next, println};
 use purebin_posix as sys;
 
 purebin::entry!(setup);
@@ -45,9 +45,9 @@ fn setup(k: &mut Kernel) {
         });
     });
 
-    step.demand(); // the driver reads its tree (not a mount)
+    k.exit_code(step); // the output; the driver reads its tree
     let script: &'static Script = alloc_script(Script { input, step, n: Cell::new(0) });
-    k.when_settled(move || script.settled()); // once nothing else has anything to do
+    k.when_exit_code(move |_| script.next());
 }
 
 fn alloc_script(s: Script) -> &'static Script {
@@ -56,7 +56,7 @@ fn alloc_script(s: Script) -> &'static Script {
 }
 
 /// Edits the input one step at a time, each time the step has settled
-/// (registered after it, so it acts only when the step has nothing to do).
+/// (its exit code is known).
 struct Script {
     input: &'static Source,
     step: &'static purebin_map::Map,
@@ -84,12 +84,9 @@ impl Script {
 }
 
 impl Script {
-    /// Called when the kernel is settled ([`Kernel::when_settled`]): true if it did something.
-    fn settled(&self) -> bool {
+    /// The step settled: report, then edit the input or end.
+    fn next(&self) -> Next {
         let s = self.step;
-        if !s.settled() {
-            return false;
-        }
         let n = self.n.get();
         self.n.set(n + 1);
         println!("   [gen ran {}x, {} cache hits, published {}x]", s.runs(), s.hits(), s.publishes());
@@ -148,9 +145,9 @@ impl Script {
             _ => {
                 self.show();
                 println!("-- done");
-                purebin::exit(0);
+                return Next::Exit;
             }
         }
-        true
+        Next::Again
     }
 }

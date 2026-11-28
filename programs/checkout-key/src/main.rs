@@ -11,7 +11,7 @@
 
 extern crate alloc;
 
-use purebin::{Kernel, Node, println};
+use purebin::{Kernel, Next, println};
 use purebin_host::cache::Cache;
 use purebin_posix::rerun::Action;
 use purebin_posix as sys;
@@ -73,36 +73,17 @@ fn setup(k: &mut Kernel) {
     let (a, _) = show(k, cache, "a", master);
     let (b, b_out) = show(k, cache, "b", test);
     let (c, _) = show(k, cache, "c", branch);
-    // The driver reads their outputs (not a mount): it demands them.
-    for x in [a, b, c] {
-        x.demand();
-    }
-    let report: &'static Report = alloc::boxed::Box::leak(alloc::boxed::Box::new(Report { a, b, c, b_out }));
-    k.when_settled(move || report.settled()); // once nothing else has anything to do
-}
-
-/// Once both actions are done: what b's output says, and how each ran.
-struct Report {
-    a: &'static Action,
-    b: &'static Action,
-    c: &'static Action,
-    b_out: &'static Output,
-}
-
-impl Report {
-    /// Called when the kernel is settled ([`Kernel::when_settled`]): true if it did something.
-    fn settled(&self) -> bool {
-        if [self.a, self.b, self.c].iter().any(|x| x.runs() + x.hits() == 0) || !self.b_out.current() {
-            return false;
-        }
-        let text = self.b_out.tree().read("result.txt").unwrap_or(b"(nothing)\n");
+    // The output: the three actions' statuses (b's output read below).
+    k.exit_code(purebin::exit_code::first_failure(&[a, b, c]));
+    k.when_exit_code(move |_| {
+        let text = b_out.tree().read("result.txt").unwrap_or(b"(nothing)\n");
         println!("b's output:");
         for line in core::str::from_utf8(text).unwrap_or("?").lines() {
             println!("{line}");
         }
-        for (name, x) in [("a", self.a), ("b", self.b), ("c", self.c)] {
+        for (name, x) in [("a", a), ("b", b), ("c", c)] {
             println!("{name}: ran {}x, {} cache hits", x.runs(), x.hits());
         }
-        purebin::exit(0);
-    }
+        Next::Exit
+    });
 }

@@ -161,6 +161,19 @@ impl From<&'static Checkout> for purebin_posix::fs::Mounted {
     }
 }
 
+/// 0 once its tree is here, 1 if it can't be had (logged).
+impl purebin::exit_code::ExitCode for Checkout {
+    fn status(&self) -> Option<u32> {
+        if self.done() {
+            Some(0)
+        } else if self.failed() {
+            Some(1)
+        } else {
+            None
+        }
+    }
+}
+
 impl Node for Checkout {
     fn current(&self) -> bool {
         self.done()

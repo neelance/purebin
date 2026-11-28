@@ -9,9 +9,8 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
-use core::cell::Cell;
 
-use purebin::{Kernel, println};
+use purebin::{Kernel, Next, println};
 use purebin_posix as sys;
 
 purebin::entry!(setup);
@@ -59,14 +58,11 @@ fn setup(k: &mut Kernel) {
     k.exit_code(p);
     // Once it ran: what its /nix/store held (only hello's closure, not the
     // fetcher's curl, which the same downloads' store has too).
-    let reported = Cell::new(false);
-    k.when_settled(move || {
-        if p.ended().is_some() && !reported.replace(true) {
-            let names: Vec<_> = sys::fs::walk(store.tree().mount(), b"").into_iter().map(|(path, _)| path).filter(|path| !path.contains(&b'/')).collect();
-            for name in names {
-                println!("/nix/store/{}", core::str::from_utf8(&name[33..]).unwrap_or("?"));
-            }
+    k.when_exit_code(move |_| {
+        let names: Vec<_> = sys::fs::walk(store.tree().mount(), b"").into_iter().map(|(path, _)| path).filter(|path| !path.contains(&b'/')).collect();
+        for name in names {
+            println!("/nix/store/{}", core::str::from_utf8(&name[33..]).unwrap_or("?"));
         }
-        false
+        Next::Exit
     });
 }

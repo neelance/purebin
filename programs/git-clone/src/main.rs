@@ -19,7 +19,7 @@ use purebin_posix::fd::Fds;
 use purebin_posix::fs::{FileSystem, Files, Output, Publish, Ram};
 use purebin_net::{Net, Sockets};
 use purebin::syscall::Errno;
-use purebin::{Kernel, Program, print, println};
+use purebin::{Kernel, Next, Program, print, println};
 use purebin_posix as sys;
 
 purebin::entry!(setup);
@@ -280,8 +280,8 @@ fn setup(k: &mut Kernel) {
     });
 
     let show: &'static Show = alloc::boxed::Box::leak(alloc::boxed::Box::new(Show { git: git_p, root, repo, step: core::cell::Cell::new(0) }));
-    k.when_settled(move || show.settled()); // once nothing else has anything to do
-    k.exit_code(git_p);
+    k.exit_code(git_p); // the output: each command's status
+    k.when_exit_code(move |_| show.next());
 }
 
 fn leak(s: alloc::string::String) -> &'static str {
@@ -317,15 +317,15 @@ const STEPS: &[&[&str]] = &[
 ];
 
 impl Show {
-    /// Called when the kernel is settled ([`Kernel::when_settled`]): true if it did something.
-    fn settled(&self) -> bool {
+    /// A command ended: report, then start the next or end.
+    fn next(&self) -> Next {
         let status = match self.git.ended() {
-            None => return false,
             Some(purebin::Ended::Exited(status)) => status,
             Some(purebin::Ended::Aborted(why)) => {
                 println!("git was aborted: {why}");
-                purebin::exit(1);
+                return Next::Exit; // its code: 104
             }
+            None => unreachable!("the exit code is known"),
         };
         let n = self.step.get();
         if n == 0 {
@@ -347,12 +347,12 @@ impl Show {
             println!("-> exit {status}");
         }
         if n == STEPS.len() {
-            purebin::exit(0);
+            return Next::Exit;
         }
         println!("$ {}", STEPS[n].join(" "));
         self.step.set(n + 1);
         self.git.set_argv(STEPS[n]);
         self.git.restart();
-        true
+        Next::Again
     }
 }

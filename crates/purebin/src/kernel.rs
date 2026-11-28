@@ -26,6 +26,18 @@ pub struct Kernel {
     goals: Table<&'static dyn Node>,
     /// Where the kernel's exit code comes from ([`Kernel::exit_code`]).
     result: Option<&'static dyn crate::exit_code::ExitCode>,
+    /// Called whenever the exit code is known ([`Kernel::when_exit_code`]).
+    on_exit_code: Option<&'static dyn Fn(u32) -> Next>,
+}
+
+/// What a driver ([`Kernel::when_exit_code`]) wants next.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Next {
+    /// It changed an input: call it again once the exit code is known
+    /// again (at once, if what it changed didn't touch it).
+    Again,
+    /// The kernel exits with the exit code.
+    Exit,
 }
 
 /// A list that grows while `setup` adds to it and is frozen after (see
@@ -101,7 +113,7 @@ pub(crate) fn freeze() {
 
 impl Kernel {
     const fn new() -> Self {
-        Kernel { templates: Table::new(), programs: Table::new(), subsystems: Table::new(), setup_programs: 0, free: Table::new(), drivers: Table::new(), goals: Table::new(), result: None }
+        Kernel { templates: Table::new(), programs: Table::new(), subsystems: Table::new(), setup_programs: 0, free: Table::new(), drivers: Table::new(), goals: Table::new(), result: None, on_exit_code: None }
     }
 
     /// Calls `driver` whenever the kernel is settled: no thread can run,
@@ -114,6 +126,18 @@ impl Kernel {
     pub fn when_settled(&mut self, driver: impl Fn() -> bool + 'static) {
         let d: &'static dyn Fn() -> bool = alloc::boxed::Box::leak(alloc::boxed::Box::new(driver));
         self.drivers.push(d, "drivers");
+    }
+
+    /// Calls `driver` with the kernel's exit code whenever it's known
+    /// ([`exit_code`](Self::exit_code)) and nothing more can happen without
+    /// a change from outside: for harness code that advances in phases (a
+    /// test: look, print, edit an input, wait for the output again). What
+    /// the code depends on is computed first, whatever it waits for
+    /// (fetches, names, runs); what it doesn't depend on (a server, a
+    /// dashboard) doesn't hold the driver up. Said once.
+    pub fn when_exit_code(&mut self, driver: impl Fn(u32) -> Next + 'static) {
+        assert!(self.on_exit_code.is_none(), "when_exit_code: one driver per kernel");
+        self.on_exit_code = Some(alloc::boxed::Box::leak(alloc::boxed::Box::new(driver)));
     }
 
     /// The kernel's output: its exit code comes from `code`, a program's
@@ -902,7 +926,7 @@ pub(crate) fn hooks(p: &Program) -> impl Iterator<Item = &'static dyn Subsystem>
 pub(crate) fn check_goals() {
     let k = get();
     assert!(
-        k.setup_programs == 0 || k.goals.len > 0 || k.drivers.len > 0,
+        k.setup_programs == 0 || k.goals.len > 0 || k.drivers.len > 0 || k.on_exit_code.is_some(),
         "no goal: say what to compute, e.g. k.exit_code(p) for a program's exit status"
     );
 }
@@ -1225,7 +1249,18 @@ pub const IDLE_POLL_NS: u64 = 100_000_000;
 /// else, the kernel being settled, calls the drivers
 /// ([`Kernel::when_settled`]). True if something was done.
 pub(crate) fn idle() -> bool {
-    schedule() || subsystems().any(|s| s.idle()) || get().drivers.as_slice().iter().copied().any(|d| d())
+    schedule() || subsystems().any(|s| s.idle()) || get().drivers.as_slice().iter().copied().any(|d| d()) || exit_code_known()
+}
+
+/// The exit code is known and there's a driver for it: calls it. True if
+/// it changed something.
+fn exit_code_known() -> bool {
+    let k = get();
+    let (Some(driver), Some(code)) = (k.on_exit_code, k.result.and_then(|c| c.status())) else { return false };
+    match driver(code) {
+        Next::Again => true,
+        Next::Exit => crate::exit(code),
+    }
 }
 
 /// True if a subsystem keeps the kernel running (see

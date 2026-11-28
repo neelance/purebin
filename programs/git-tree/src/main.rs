@@ -8,7 +8,7 @@
 
 extern crate alloc;
 
-use purebin::{Kernel, println};
+use purebin::{Kernel, Next, println};
 
 purebin::entry!(setup);
 
@@ -28,9 +28,9 @@ fn setup(k: &mut Kernel) {
     let git = purebin_git::Git::new(k, purebin_fetch::nix::Nix::new(downloads), net, purebin_posix::host_entropy!());
     git.allow(purebin_net::outbound!("github.com", 443));
     let src = git.checkout(URL, rev);
-    src.demand(); // the driver reads the tree (not a mount)
+    k.exit_code(src); // the output; the driver reads its tree
     let show: &'static Show = alloc::boxed::Box::leak(alloc::boxed::Box::new(Show { src }));
-    k.when_settled(move || show.settled()); // once nothing else has anything to do
+    k.when_exit_code(move |_| show.next());
 }
 
 /// Prints the checkout once it's there, then ends the kernel.
@@ -39,14 +39,11 @@ struct Show {
 }
 
 impl Show {
-    /// Called when the kernel is settled ([`Kernel::when_settled`]): true if it did something.
-    fn settled(&self) -> bool {
+    /// The step settled: report, then edit the input or end.
+    fn next(&self) -> Next {
         if self.src.failed() {
             println!("{URL}: the checkout failed");
-            purebin::exit(1);
-        }
-        if !self.src.done() {
-            return false;
+            return Next::Exit; // its code: 1
         }
         println!("{URL} at {}", self.src.commit().unwrap_or_default());
         let tree = purebin_posix::fs::Var::tree(self.src).mount();
@@ -57,6 +54,6 @@ impl Show {
                 println!("    {line}");
             }
         }
-        purebin::exit(0);
+        Next::Exit
     }
 }

@@ -11,11 +11,12 @@ extern crate alloc;
 use core::cell::Cell;
 
 use purebin::syscall::Errno;
-use purebin::{Kernel, Program, println};
+use purebin::{Kernel, Next, Program};
+use purebin::println;
 use purebin_posix as sys;
 use sys::fd::Fds;
 use sys::fs::{Files, Namespace, Ram, Source};
-use sys::rerun::{Action, Rule};
+use sys::rerun::Rule;
 
 purebin::entry!(setup);
 
@@ -68,32 +69,18 @@ fn setup(k: &mut Kernel) {
         _ => e.refuse(Errno::ENOENT),
     });
 
-    // The driver comes first, the rule after: the driver must still act
-    // only once the kernel is settled (the rule has nothing to do).
-    let script: &'static Script = alloc::boxed::Box::leak(alloc::boxed::Box::new(Script { src, parent, rule: Cell::new(None), edited: Cell::new(false) }));
-    k.when_settled(move || script.settled());
-    script.rule.set(Some(sys::rerun::when_changed(parent, ns.get())));
-}
-
-/// Edits the input once the parent has run, then reports the restarts.
-struct Script {
-    src: &'static Source,
-    parent: &'static Program,
-    rule: Cell<Option<&'static Action>>,
-    edited: Cell<bool>,
-}
-
-impl Script {
-    fn settled(&self) -> bool {
-        if self.parent.ended().is_none() {
-            return false;
-        }
-        if !self.edited.replace(true) {
+    // The output: the rule's status, unknown again after the edit until
+    // the parent has run again.
+    let rule = sys::rerun::when_changed(parent, ns.get());
+    k.exit_code(rule);
+    let edited = Cell::new(false);
+    k.when_exit_code(move |_| {
+        if !edited.replace(true) {
             println!("-- /src/in.txt edited");
-            self.src.file("/in.txt", b"two\n");
-            return true;
+            src.file("/in.txt", b"two\n");
+            return Next::Again;
         }
-        println!("parent restarted {}x", self.rule.get().map_or(0, |r| r.restarts()));
-        purebin::exit(0);
-    }
+        println!("parent restarted {}x", rule.restarts());
+        Next::Exit
+    });
 }

@@ -11,9 +11,9 @@ extern crate alloc;
 
 use core::cell::Cell;
 
-use purebin::{Kernel, Program, println};
+use purebin::{Kernel, Next, println};
 use purebin_posix as sys;
-use sys::fs::{Files, Ram, Reads, Source};
+use sys::fs::{Files, Ram, Source};
 
 purebin::entry!(setup);
 
@@ -46,39 +46,25 @@ fn setup(k: &mut Kernel) {
         EXIT_GROUP        => sys::process::exit,
     });
     let reads = files.inputs()[0];
-    sys::rerun::when_changed(p, files);
-    let script: &'static Script = alloc::boxed::Box::leak(alloc::boxed::Box::new(Script { p, src, reads, ticks: Cell::new(0) }));
-    k.when_settled(move || script.settled()); // once nothing else has anything to do
-}
-
-/// Counts idle checks while nothing changes, then edits, then reports.
-struct Script {
-    p: &'static Program,
-    src: &'static Source,
-    reads: &'static Reads,
-    ticks: Cell<u32>,
-}
-
-impl Script {
-    /// Called when the kernel is settled ([`Kernel::when_settled`]): true if it did something.
-    fn settled(&self) -> bool {
-        if self.p.ended().is_none() {
-            return false;
-        }
-        let n = self.ticks.get() + 1;
-        self.ticks.set(n);
+    // The output: the rule's status. While nothing changes, each call
+    // asks again at once: the rule checks its reads each time.
+    k.exit_code(sys::rerun::when_changed(p, files));
+    let ticks = Cell::new(0u32);
+    k.when_exit_code(move |_| {
+        let n = ticks.get() + 1;
+        ticks.set(n);
         match n {
-            1..30 => true, // the rule checks again each time
+            1..30 => Next::Again,
             30 => {
-                println!("-- 30 idle checks with nothing changed: re-read {}x", self.reads.rechecks());
+                println!("-- 30 idle checks with nothing changed: re-read {}x", reads.rechecks());
                 println!("-- edit /src/in.txt");
-                self.src.file("/in.txt", b"two\n");
-                true
+                src.file("/in.txt", b"two\n");
+                Next::Again
             }
             _ => {
-                println!("-- re-read {}x in all", self.reads.rechecks());
-                purebin::exit(0);
+                println!("-- re-read {}x in all", reads.rechecks());
+                Next::Exit
             }
         }
-    }
+    });
 }

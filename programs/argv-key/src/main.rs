@@ -8,7 +8,7 @@
 
 extern crate alloc;
 
-use purebin::{Kernel, Node, println};
+use purebin::{Kernel, Next, println};
 use purebin_host::cache::Cache;
 use purebin_posix::rerun::Action;
 use purebin_posix as sys;
@@ -54,28 +54,12 @@ fn setup(k: &mut Kernel) {
     let (a, _) = echo(k, cache, "a", &["lua", "/script.lua", "one"]);
     let (b, b_out) = echo(k, cache, "b", &["lua", "/script.lua", "two"]);
     // The driver reads both outputs (not a mount): it demands them.
-    a.demand();
-    b.demand();
-    let report: &'static Report = alloc::boxed::Box::leak(alloc::boxed::Box::new(Report { a, b, b_out }));
-    k.when_settled(move || report.settled()); // once nothing else has anything to do
-}
-
-/// Once both actions are done: what b's output says, and how each ran.
-struct Report {
-    a: &'static Action,
-    b: &'static Action,
-    b_out: &'static Output,
-}
-
-impl Report {
-    /// Called when the kernel is settled ([`Kernel::when_settled`]): true if it did something.
-    fn settled(&self) -> bool {
-        if self.a.runs() + self.a.hits() == 0 || self.b.runs() + self.b.hits() == 0 || !self.b_out.current() {
-            return false;
-        }
-        let said = self.b_out.tree().read("said.txt").unwrap_or(b"(nothing)\n");
+    // The output: both actions' statuses (their outputs, read below).
+    k.exit_code(purebin::exit_code::first_failure(&[a, b]));
+    k.when_exit_code(move |_| {
+        let said = b_out.tree().read("said.txt").unwrap_or(b"(nothing)\n");
         println!("b said: {}", core::str::from_utf8(said).unwrap_or("?").trim_end());
-        println!("a: ran {}x, {} cache hits; b: ran {}x, {} cache hits", self.a.runs(), self.a.hits(), self.b.runs(), self.b.hits());
-        purebin::exit(0);
-    }
+        println!("a: ran {}x, {} cache hits; b: ran {}x, {} cache hits", a.runs(), a.hits(), b.runs(), b.hits());
+        Next::Exit
+    });
 }

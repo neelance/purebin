@@ -11,7 +11,7 @@ extern crate alloc;
 
 use core::cell::Cell;
 
-use purebin::{Kernel, println};
+use purebin::{Kernel, Next, println};
 use purebin_posix as sys;
 use sys::fs::Source;
 
@@ -43,9 +43,9 @@ fn setup(k: &mut Kernel) {
             EXIT_GROUP      => sys::process::exit,
         });
     });
-    step.demand(); // the driver reads its tree (not a mount)
+    k.exit_code(step); // the output; the driver reads its tree
     let script: &'static Script = alloc::boxed::Box::leak(alloc::boxed::Box::new(Script { config, step, n: Cell::new(0) }));
-    k.when_settled(move || script.settled()); // once nothing else has anything to do
+    k.when_exit_code(move |_| script.next());
 }
 
 /// Shows a.h each time the step settles; edits /config/x.inc once.
@@ -56,11 +56,8 @@ struct Script {
 }
 
 impl Script {
-    /// Called when the kernel is settled ([`Kernel::when_settled`]): true if it did something.
-    fn settled(&self) -> bool {
-        if !self.step.settled() {
-            return false;
-        }
+    /// The step settled: report, then edit the input or end.
+    fn next(&self) -> Next {
         let out = self.step.reader().tree().mount();
         let text = out.lookup(b"a.h").ok().and_then(|n| out.contents(n)).unwrap_or(b"(missing)\n");
         println!("[gen ran {}x, published {}x] a.h:", self.step.runs(), self.step.publishes());
@@ -72,8 +69,8 @@ impl Script {
         if n == 0 {
             println!("-- edit /config/x.inc");
             self.config.file("/x.inc", b"field two\n");
-            return true;
+            return Next::Again;
         }
-        purebin::exit(0);
+        Next::Exit
     }
 }
