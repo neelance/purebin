@@ -1,5 +1,5 @@
 //! [`Tree`]: an immutable tree of files, directories and links, as a
-//! value (`docs/TREES.md`). Nothing changes a tree: an update returns a
+//! value. Nothing changes a tree: an update returns a
 //! new one that shares every directory and file it didn't touch, so a
 //! clone is O(1) and an update O(depth).
 //!

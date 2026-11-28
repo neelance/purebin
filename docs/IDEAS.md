@@ -141,9 +141,12 @@ Reference paths are relative to the upstream repositories:
   step copies the input and every output into a new tree; a merged view
   would make big inputs cheap. (Its workers interleave on the one CPU:
   more workers help only tools that wait.)
-- **Freeing snapshots**: retired `Output` trees are never freed (a
-  consumer may still have files open in them); free one once no
-  descriptor refers to it.
+- **Freeing trees**: a `Tree`'s nodes are reference-counted, but a
+  tree's mounted views are leaked and file contents are `&'static`
+  (embedded, or leaked when copied in), so a retired output's bytes stay.
+  Contents owned by their tree (an `Rc<[u8]>`) freed with its last
+  holder need `contents()` to lend bytes for a run's lifetime instead
+  (the entry above on `contents`).
 - **Resting while idle**: with nothing to run, the CPU spins until the
   next deadline or poll; `wfi` with the timer armed for that deadline
   would let the host rest (devices are polled, so a network kernel
@@ -151,6 +154,13 @@ Reference paths are relative to the upstream repositories:
 
 ## Action cache
 
+- **Keys from tree hashes**: a `Tree`'s hash (each directory's over its
+  sorted entries) could name it in the cache if its encoding matched
+  `trees/<sha256>`'s manifest; then a cached action over a tree with a
+  known hash (a store path's, a checkout's) could be keyed by that hash
+  instead of its reads, and comparing reads could skip a directory
+  whose hash is unchanged. It changes which runs share hits: decide
+  with a program that needs it.
 - **A portable identity**: the kernel image's hash misses after every
   rebuild and differs between machines (build paths); hashing what each
   action uses (binaries, embedded trees, argv, env, handler names) at

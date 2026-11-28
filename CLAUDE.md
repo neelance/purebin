@@ -7,8 +7,6 @@ goal and the principles: the `purebin` crate's docs
 deferred until a program needs them. History is the git log: each
 commit message says what changed and why, with its code size (lines)
 against the estimate.
-`docs/TREES.md` is the design of files as values (done): immutable
-trees, variables holding them, a run given its inputs' trees.
 To write a kernel for a program, read `README.md` first.
 
 ## Layout

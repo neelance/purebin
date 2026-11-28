@@ -27,6 +27,18 @@
 //! What should carry over is an input of its own: an
 //! [`Output`](super::Output) the next run starts from.
 //!
+//! Why runs write in a `Ram` and not in a [`Tree`](super::Tree) updated
+//! per write: what a run writes is private to it (its root layer, an
+//! output being written, a map run's `/out`), so a `Ram` there can't
+//! change under anyone else; it's frozen into a tree when published
+//! ([`Tree::from_fs`](super::Tree::from_fs)). Measured (2026-11-28): publishing devserver's
+//! `node_modules` 38 µs, git-clone's repository 0-1 µs, starting a git
+//! command from the last repository ([`Ram::from_tree`]) 1-3 µs, a root
+//! layer's refill 0-12 µs, next to runs of tens to hundreds of ms.
+//! Writing trees instead would take an overlay (the one rejected above)
+//! or every harness's root as a `Tree`. Revisit when a program writes a
+//! big output or root, with it as the measurement.
+//!
 //! Shortcuts: every file is mode
 //! 0644 (but [`Ram::executable`]'s and [`Ram::program`]'s, 0755), every directory 0755, all owned by root; directories can't be
 //! renamed.

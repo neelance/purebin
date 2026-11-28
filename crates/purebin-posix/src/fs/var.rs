@@ -1,13 +1,16 @@
 //! [`Var`]: something that changes over time as a variable holding a
 //! [`Tree`]: a [`Source`](super::Source), an [`Output`](super::Output), a
-//! map's result, a checkout. It replaces its tree, never edits it
-//! (`docs/TREES.md`).
+//! map's result, a checkout. It replaces its tree, never edits it.
 //!
 //! A program mounting one ([`Files::mount`](super::Files::mount)) is
 //! given, for each run, the tree the variable holds when the run starts:
 //! a publish during the run replaces the variable's tree, while the run
 //! keeps reading the one it was given. A value can't change under a
-//! running program, whatever the variable is. Mounting one live (a
+//! running program, whatever the variable is. (The graph decides when a
+//! run starts, not what it sees afterwards: the scheduler goes on while
+//! the program blocks, and a producer may publish then. Per-run stability
+//! used to be opt-in per file system, and a map's reader once missed it:
+//! `programs/map-snapshot` checks this.) Mounting one live (a
 //! viewer: [`Files::mount_live`](super::Files::mount_live)) shows its
 //! current tree at each look instead.
 
