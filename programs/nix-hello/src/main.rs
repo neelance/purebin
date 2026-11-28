@@ -6,7 +6,12 @@
 #![no_std]
 #![no_main]
 
-use purebin::Kernel;
+extern crate alloc;
+
+use alloc::vec::Vec;
+use core::cell::Cell;
+
+use purebin::{Kernel, println};
 use purebin_posix as sys;
 
 purebin::entry!(setup);
@@ -22,13 +27,14 @@ fn setup(k: &mut Kernel) {
     let hello = nix.closure(HELLO);
 
     let p = k.program_at(hello.file("bin/hello"), &["hello", "--greeting=Hello from the Nix store!"]);
-    p.start_after(hello);
 
-    // The store, where its loader (PT_INTERP) and glibc are, by full path.
+    // Its closure at /nix/store, where its loader (PT_INTERP) and glibc
+    // are, by full path: a value, so p starts once it's here.
     let root = sys::fs::Ram::new();
     let fds = sys::fd::Fds::new(p);
     let files = sys::fs::Files::new(fds, root);
-    files.mount("/nix/store", nix.store());
+    let store = hello.store();
+    files.mount("/nix/store", store);
     purebin::syscalls!(p, {
         BRK             => sys::mem::brk,
         MMAP            => fds.mmap(),
@@ -51,4 +57,16 @@ fn setup(k: &mut Kernel) {
         EXIT_GROUP      => sys::process::exit,
     });
     k.exit_code(p);
+    // Once it ran: what its /nix/store held (only hello's closure, not the
+    // fetcher's curl, which the same downloads' store has too).
+    let reported = Cell::new(false);
+    k.when_settled(move || {
+        if p.ended().is_some() && !reported.replace(true) {
+            let names: Vec<_> = sys::fs::walk(store, b"").into_iter().map(|(path, _)| path).filter(|path| !path.contains(&b'/')).collect();
+            for name in names {
+                println!("/nix/store/{}", core::str::from_utf8(&name[33..]).unwrap_or("?"));
+            }
+        }
+        false
+    });
 }

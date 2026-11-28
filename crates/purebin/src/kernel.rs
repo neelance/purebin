@@ -156,8 +156,8 @@ impl Kernel {
     /// As [`program`](Self::program), with the binary at `path` in the
     /// program's own files (e.g. a store path its `Files` mounts), looked
     /// up whenever it starts: a run whose binary isn't there is aborted.
-    /// A binary that arrives later (a download) is waited for like any
-    /// input: [`Program::start_after`] what brings it.
+    /// A binary that arrives later (a store path) is waited for like any
+    /// input: mount what brings it (a closure's store).
     pub fn program_at(&mut self, path: &'static str, argv: &'static [&'static str]) -> &'static Program {
         self.new_program(Binary::Path(path), argv)
     }
@@ -394,7 +394,7 @@ impl TemplateState {
     }
 }
 
-/// How many signals a program may wait for ([`Program::start_after`]).
+/// How many inputs a program may need ([`Program::needs`]).
 const MAX_AFTER: usize = 32;
 
 pub(crate) struct ProgramState {
@@ -426,9 +426,9 @@ pub(crate) struct ProgramState {
     /// exit status.
     pub(crate) aborted: Option<&'static str>,
     /// Not started yet: waits for a goal to need it, or code to start it,
-    /// and for what it waits for ([`Program::start_after`]).
+    /// and for what it waits for ([`Program::needs`]).
     pub(crate) held: bool,
-    /// What it waits for before each start ([`Program::start_after`]).
+    /// What it waits for before each start ([`Program::needs`]).
     pub(crate) after: [Option<&'static dyn Node>; MAX_AFTER],
     /// Code mapped from files, for reports (see [`process::Addr`](crate::process::Addr)).
     pub(crate) modules: crate::process::Modules,
@@ -710,28 +710,27 @@ impl Program {
         self
     }
 
-    /// Starts the program only once `signal` (and any other it waits for)
-    /// is [`current`](Node::current) (e.g. [`sys::fs::Output`](crate::sys::fs::Output)
-    /// when it first publishes: a server that needs `node_modules` waits
-    /// for `npm ci`). Every later start (a rule restarting it) waits too
-    /// while one isn't. What a goal program waits for is needed: the
-    /// scheduler makes it current ([`Node`]).
-    pub fn start_after(&self, signal: &'static dyn Node) -> &Self {
+    /// Its runs need `node`: an input of the program in the graph. It
+    /// starts only once `node` (and every other it needs) is
+    /// [`current`](Node::current), and if the program is needed, so is
+    /// `node`. Mounting a value says this by itself ([`Files::mount`](crate::sys::fs::Files::mount):
+    /// a server mounting `node_modules` needs npm's output); this is for
+    /// what a program needs without mounting it (a harness's own node).
+    pub fn needs(&self, node: &'static dyn Node) -> &Self {
         let mut s = self.state();
-        s.held = true;
-        let slot = s.after.iter().position(|a| a.is_none()).expect("start_after: at most MAX_AFTER (32) signals");
-        s.after[slot] = Some(signal);
+        let slot = s.after.iter().position(|a| a.is_none()).expect("needs: at most MAX_AFTER (32) inputs");
+        s.after[slot] = Some(node);
         drop(s);
         self
     }
 
-    /// True if every node it waits for ([`start_after`](Self::start_after)) is current.
+    /// True if every node it waits for ([`needs`](Self::needs)) is current.
     pub(crate) fn signals_ready(&self) -> bool {
         let after = self.state().after;
         after.into_iter().flatten().all(|s| s.current())
     }
 
-    /// Passes each node it waits for ([`start_after`](Self::start_after),
+    /// Passes each node it waits for ([`needs`](Self::needs),
     /// the values it mounts) to `each`: a producer's inputs are its
     /// program's.
     pub fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
@@ -742,7 +741,7 @@ impl Program {
     }
 
     /// True while the program waits to be started: not needed yet, or
-    /// waiting for what it waits for ([`start_after`](Self::start_after)).
+    /// waiting for what it waits for ([`needs`](Self::needs)).
     pub fn is_waiting(&self) -> bool {
         self.state().held
     }
@@ -1129,7 +1128,7 @@ pub(crate) fn poll_devices_if_due() {
 
 /// A node of the graph the scheduler evaluates: a value (an output, a
 /// map's tree, a checkout, a store path) or a rule. Programs wait for
-/// nodes before each start ([`Program::start_after`], and the values they
+/// nodes before each start ([`Program::needs`], and the values they
 /// mount); goals pull what they need through them.
 ///
 /// The model is a lazy language's. *Leaves* change only from outside (a
@@ -1262,7 +1261,7 @@ fn schedule() -> bool {
 pub const IDLE_POLL_NS: u64 = 100_000_000;
 
 /// While no thread can run: starts the waiting programs whose signals
-/// are all ready ([`Program::start_after`]), else asks the subsystems to
+/// are all ready ([`Program::needs`]), else asks the subsystems to
 /// act (see [`Subsystem::idle`]), else, the kernel being settled, calls
 /// the drivers ([`Kernel::when_settled`]). True if something was done.
 pub(crate) fn idle() -> bool {

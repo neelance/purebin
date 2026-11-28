@@ -161,7 +161,6 @@ pub struct Downloads {
     net: &'static Net,
     /// The fetcher's files.
     root: &'static Ram,
-    files: &'static purebin_posix::fs::Files,
     fetcher: &'static Program,
     sockets: &'static Sockets,
     /// Files missing from the cache, and those of the run going on.
@@ -269,7 +268,6 @@ impl Downloads {
             cache,
             net,
             root,
-            files,
             fetcher: p,
             sockets,
             queue: RefCell::default(),
@@ -281,8 +279,9 @@ impl Downloads {
         purebin::kernel::register_subsystem(d);
         let nix = d.nix();
         let [curl_rec, cacert_rec] = curl_paths;
-        let curl = nix.closure_from_cache(curl_rec.path());
-        d.curl.set(Some([curl, nix.closure_from_cache(cacert_rec.path())]));
+        let (curl, cacert) = (nix.closure_from_cache(curl_rec.path()), nix.closure_from_cache(cacert_rec.path()));
+        d.curl.set(Some([curl, cacert]));
+        files.mount("/nix/store", nix.store_of(&[curl, cacert])); // its binary and CA bundle
         d
     }
 
@@ -294,7 +293,6 @@ impl Downloads {
         }
         let n = crate::nix::Nix::create(self);
         self.nix.set(Some(n));
-        self.files.mount("/nix/store", n.store());
         n
     }
 

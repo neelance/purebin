@@ -59,7 +59,7 @@ fn setup(k: &mut Kernel) {
     root.executable("/hooks/post-commit", b"#!/bin/sh\necho \"post-commit hook: $(git log -1 --format=%s)\" > /tmp/hook.txt\n");
     root.dir("/tmp");
     root.file("/etc/passwd", b"root:x:0:0:root:/root:/bin/sh\n");
-    let store = nix.store();
+    let store = nix.store_of(&[git, bash, coreutils, sed, grep, cacert, gettext]); // git starts once all are here
     // The repositories: what each command leaves is the next one's
     // input. A command's tree starts as a copy of the last good one and
     // is published when git exits with 0 (the clone starts empty).
@@ -276,12 +276,9 @@ fn setup(k: &mut Kernel) {
         _ => decide(e),
     });
 
-    for c in [git, bash, coreutils, sed, grep, cacert, gettext] {
-        git_p.start_after(c);
-    }
     let show: &'static Show = alloc::boxed::Box::leak(alloc::boxed::Box::new(Show { git: git_p, root, repo, net, step: core::cell::Cell::new(0) }));
     k.when_settled(move || show.settled()); // once nothing else has anything to do
-    git_p.start_after(show);
+    git_p.needs(show); // the names it connects to, written by the driver
     k.exit_code(git_p);
 }
 

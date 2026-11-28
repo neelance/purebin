@@ -205,7 +205,7 @@ impl Git {
         root.dir("/root").dir("/tmp");
         let out = Ram::new();
         root.file("/root/.gitconfig", b"[init]\n\ttemplateDir =\n[advice]\n\tdetachedHead = false\n");
-        let store = nix.store();
+        let store = nix.store_of(&[git, cacert]);
         // One namespace for git and the processes it starts.
         let ns = purebin_posix::fs::Namespace::new(root, move |files| {
             files.mount("/out", out);

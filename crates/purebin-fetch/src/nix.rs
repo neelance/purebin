@@ -8,8 +8,8 @@
 //! let nix = purebin_fetch::nix::Nix::new(downloads);
 //! let hello = nix.closure("/nix/store/hwrycgha80xa6n743pfqa3s1wn4bakx7-hello-2.12.3");
 //! let p = k.program_at(hello.file("bin/hello"), &["hello"]); // a file of the top store path
-//! p.start_after(hello);                       // once the whole closure is here
-//! files.mount("/nix/store", nix.store());     // read-only; its loader and libraries are there
+//! files.mount("/nix/store", hello.store());   // its closure, read-only: its loader and libraries;
+//!                                             // p starts once it's all here
 //! ```
 //!
 //! **The pin** is the store path: its name holds a hash of how it was
@@ -144,10 +144,17 @@ impl Nix {
         nix
     }
 
-    /// The store: every store path fetched, at `/<hash>-<name>`. Mount it
-    /// at `/nix/store` (store paths name each other there). Read-only.
-    pub fn store(&self) -> &'static dyn FileSystem {
-        self.store
+    /// The store paths of `closures` (each with everything it references)
+    /// as one read-only tree, at `/<hash>-<name>`: mount it at
+    /// `/nix/store`, where store paths name each other. A value: it's there
+    /// once every closure is, so a program mounting it starts then, and
+    /// it holds nothing else (not another program's store paths).
+    pub fn store_of(&'static self, closures: &[&'static Closure]) -> &'static dyn FileSystem {
+        assert!(!closures.is_empty(), "nix: store_of needs a closure");
+        let mut tops: Vec<&str> = closures.iter().map(|c| &*c.top).collect();
+        tops.sort();
+        let identity = leak_str(tops.join("+").as_bytes());
+        Box::leak(Box::new(ClosureStore { store: self.store, closures: closures.to_vec(), identity, members: RefCell::new(None) }))
     }
 
     /// The closure of `path` (`/nix/store/<hash>-<name>`), fetched when
@@ -282,6 +289,20 @@ impl Nix {
         true
     }
 
+    /// The store paths closure `top` reaches (the ones known so far).
+    fn members(&self, top: &str, out: &mut Vec<String>) {
+        let mut todo = alloc::vec![String::from(top)];
+        while let Some(base) = todo.pop() {
+            if out.contains(&base) {
+                continue;
+            }
+            if let Some(info) = self.path(&base).and_then(|p| p.info.borrow().as_ref().map(|i| i.references.clone())) {
+                todo.extend(info);
+            }
+            out.push(base);
+        }
+    }
+
     /// The closure's state: `Done` once every store path it reaches is
     /// here, `Failed` if one can't be had.
     fn closure_state(&self, top: &str) -> Phase {
@@ -320,9 +341,15 @@ impl Closure {
         self.state.get() == Phase::Failed
     }
 
+    /// Its store paths as a tree to mount at `/nix/store`
+    /// ([`Nix::store_of`] for several closures).
+    pub fn store(&'static self) -> &'static dyn FileSystem {
+        self.nix.store_of(&[self])
+    }
+
     /// The file `path` of the top store path (`bin/hello`), by its full
     /// path: a program's binary ([`Kernel::program_at`](purebin::Kernel::program_at),
-    /// with the store mounted at `/nix/store`).
+    /// with its [`store`](Self::store) mounted at `/nix/store`).
     pub fn file(&self, path: &str) -> &'static str {
         purebin::leak_str(format!("/nix/store/{}/{}", self.top, path.trim_start_matches('/')).as_bytes())
     }
@@ -340,8 +367,8 @@ impl Closure {
     }
 }
 
-/// Programs that need the closure (its loader, libraries) start once it's
-/// all here: `p.start_after(closure)`.
+/// Here once every store path it reaches is; a program mounting its
+/// [`store`](Closure::store) or a [`tree`](Closure::tree) of it needs it.
 impl Node for Closure {
     fn current(&self) -> bool {
         self.state.get() == Phase::Done
@@ -425,6 +452,86 @@ impl FileSystem for StoreDir {
     }
     fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {
         self.store.children(node)
+    }
+}
+
+/// Closures' store paths as one tree ([`Nix::store_of`]): the store,
+/// showing only them. Nodes are the store's own.
+struct ClosureStore {
+    store: &'static Swap<Ram>,
+    closures: Vec<&'static Closure>,
+    /// The closures' top store paths, sorted, joined by `+`: what reads
+    /// of it are relative to (its kind, `Named`).
+    identity: &'static str,
+    /// Its store path basenames, once every closure is here.
+    members: RefCell<Option<Vec<String>>>,
+}
+
+impl ClosureStore {
+    /// True if `name` (`<hash>-<name>`) is one of its store paths: none
+    /// until all its closures are here.
+    fn has(&self, name: &[u8]) -> bool {
+        if self.members.borrow().is_none() {
+            if !self.current() {
+                return false;
+            }
+            let mut all = Vec::new();
+            for c in &self.closures {
+                c.nix.members(&c.top, &mut all);
+            }
+            *self.members.borrow_mut() = Some(all);
+        }
+        self.members.borrow().as_ref().is_some_and(|m| m.iter().any(|b| b.as_bytes() == name))
+    }
+}
+
+impl Node for ClosureStore {
+    fn current(&self) -> bool {
+        self.closures.iter().all(|c| c.current())
+    }
+    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
+        for c in &self.closures {
+            each(*c);
+        }
+    }
+}
+
+impl FileSystem for ClosureStore {
+    fn lookup(&self, path: &[u8]) -> Result<usize, purebin::syscall::Errno> {
+        let first = path.split(|&b| b == b'/').next().unwrap_or(b"");
+        if !path.is_empty() && !self.has(first) {
+            return Err(purebin::syscall::Errno::ENOENT);
+        }
+        self.store.lookup(path)
+    }
+    fn stat(&self, node: usize) -> purebin_posix::fd::Stat {
+        self.store.stat(node)
+    }
+    fn open(&'static self, node: usize, access: purebin_posix::fs::Access) -> Result<Rc<dyn purebin_posix::fd::OpenFile>, purebin::syscall::Errno> {
+        self.store.open(node, access)
+    }
+    fn contents(&self, node: usize) -> Option<&'static [u8]> {
+        self.store.contents(node)
+    }
+    fn read_only(&self) -> bool {
+        true
+    }
+    fn kind(&self) -> purebin_posix::fs::Kind {
+        purebin_posix::fs::Kind::Named(self.identity)
+    }
+    fn ready_signal(&'static self) -> Option<&'static dyn Node> {
+        Some(self)
+    }
+    /// It changes once: when it's all here.
+    fn version(&self) -> Option<u64> {
+        Some(self.current() as u64)
+    }
+    fn readlink(&self, node: usize) -> Option<&'static [u8]> {
+        self.store.readlink(node)
+    }
+    fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {
+        let all = self.store.children(node);
+        if self.store.lookup(b"") == Ok(node) { all.into_iter().filter(|(name, _)| self.has(name)).collect() } else { all }
     }
 }
 

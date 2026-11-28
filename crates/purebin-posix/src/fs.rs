@@ -157,7 +157,7 @@ pub trait FileSystem {
     /// For a value produced while the kernel runs (an output, a map's
     /// tree, a checkout, a store path's tree): what says it's there. A
     /// program that mounts it at setup ([`Files::mount`]) starts only once
-    /// it is, as with [`Program::start_after`](purebin::Program::start_after).
+    /// it is: the program [needs](purebin::Program::needs) it.
     fn ready_signal(&'static self) -> Option<&'static dyn Node> {
         None
     }
@@ -556,7 +556,7 @@ impl Files {
         if let Some(signal) = fs.ready_signal()
             && purebin::kernel::setting_up().is_none()
         {
-            self.fds.borrow()[0].program().start_after(signal); // its program's (at setup: the first)
+            self.fds.borrow()[0].program().needs(signal); // its program's (at setup: the first)
         }
         if fs.snapshot().is_none() {
             return self.mount_live(at, fs);

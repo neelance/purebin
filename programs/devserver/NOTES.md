@@ -19,7 +19,7 @@ setup is in `src/scenario.rs`, shared with `programs/devserver-host`
   sockets reach the mirror and nothing else. It writes `/app/node_modules` into an
   `Output` published when npm exits with 0. It re-runs when what it read
   of `/app` changed (`package.json`, `package-lock.json`).
-- The server waits for npm (`server.start_after(deps)`): it starts once
+- The server waits for npm (it mounts `deps`, so it needs it): it starts once
   the first tree is published. It has sockets in the scenario's
   `purebin_net::Net` (npm's are in the registry's). It sees the last published
   `node_modules` read-only, and restarts when anything it read changed, in `/app` or in

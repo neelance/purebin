@@ -93,17 +93,16 @@ impl Node {
         Node { version, downloads, nix, node: nix.closure(version.node), npm: nix.closure(version.npm) }
     }
 
-    /// A program running Node with `argv` (it starts once Node and npm
-    /// are there).
+    /// A program running Node with `argv`; give it the store with
+    /// [`mount`](Self::mount) (it starts once Node and npm are there).
     pub fn program(&self, k: &mut Kernel, argv: &'static [&'static str]) -> &'static Program {
-        let p = k.program_at(self.exe(), argv);
-        p.start_after(self.node).start_after(self.npm);
-        p
+        k.program_at(self.exe(), argv)
     }
 
-    /// The store: mount it at `/nix/store` (or use [`mount`](Self::mount)).
+    /// Node's and npm's store paths: mount them at `/nix/store` (or use
+    /// [`mount`](Self::mount)).
     pub fn store(&self) -> &'static dyn FileSystem {
-        self.nix.store()
+        self.nix.store_of(&[self.node, self.npm])
     }
 
     /// Where the binary is, by full path (`/proc/self/exe` links there:
