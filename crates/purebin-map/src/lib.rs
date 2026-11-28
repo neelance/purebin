@@ -36,15 +36,16 @@
 //! **The output tree**: once every run has its output, the input and all
 //! `/out` trees are merged (directories may be shared; a path written by
 //! two runs, or by a run and the input, is a conflict) and published as a
-//! snapshot: [`reader`](Map::reader) shows it read-only, programs that
-//! mount it start (they wait for the first publish). A conflict or a failed run
+//! [`Tree`](purebin_posix::fs::Tree): [`reader`](Map::reader) is the map
+//! as a variable holding it, and programs that mount it start once it's
+//! published, each run given the tree published when it started. A conflict or a failed run
 //! publishes nothing: readers keep the last good tree, the kernel goes on,
 //! and the next change of the input tries again. Steps that depend on each
 //! other's outputs are several `Map`s, one's reader the next one's input.
 //!
 //! Shortcuts: the input is compared with how it was (paths, kinds, content
 //! hashes) whenever the kernel is idle, and copied for every published
-//! tree; snapshots are never freed; the cache key is the kernel identity,
+//! tree; the cache key is the kernel identity,
 //! the step's name and the run's arguments (a harness change misses).
 
 #![no_std]
@@ -159,7 +160,8 @@ pub struct Map {
     /// The input, read-only: what the mapping and the runs see.
     input: &'static Swap<dyn FileSystem>,
     /// The tool's other inputs ([`mount`](Map::mount)).
-    mounts: RefCell<Vec<(&'static str, &'static dyn FileSystem)>>,
+    /// Each with what it shows now (for the map's own checks).
+    mounts: RefCell<Vec<(&'static str, purebin_posix::fs::Mounted, &'static dyn FileSystem)>>,
     /// What says each input is there (the input's, the mounts'): its
     /// inputs in the graph.
     needs: RefCell<Vec<&'static dyn Node>>,
@@ -178,7 +180,8 @@ pub struct Map {
     seen_versions: RefCell<Option<Vec<u64>>>,
     /// Something changed since the last publish (or failure report).
     dirty: Cell<bool>,
-    merged: &'static Swap<Ram>,
+    /// The published tree (empty before the first publish).
+    merged: RefCell<purebin_posix::fs::Tree>,
     ran: Cell<u32>,
     hits: Cell<u32>,
     publishes: Cell<u32>,
@@ -206,12 +209,11 @@ impl Map {
             seen: Cell::new(None),
             seen_versions: RefCell::new(None),
             dirty: Cell::new(false),
-            merged: Swap::published(Ram::new()),
+            merged: RefCell::new(purebin_posix::fs::Tree::empty()),
             ran: Cell::new(0),
             hits: Cell::new(0),
             publishes: Cell::new(0),
         }));
-        map.merged.ready_when(map); // a program mounting the reader starts after the first publish
         purebin::kernel::register_subsystem(map);
         map
     }
@@ -232,10 +234,12 @@ impl Map {
     /// besides the map's own, whose reads are part of each run's cache key
     /// and whose changes run it again. A tool's setup mustn't mount inputs
     /// itself (the map couldn't check them; it panics).
-    pub fn mount(&'static self, at: &'static str, fs: &'static dyn FileSystem) -> &'static Map {
+    pub fn mount(&'static self, at: &'static str, m: impl Into<purebin_posix::fs::Mounted>) -> &'static Map {
         assert!(at.starts_with('/'), "map {}: mount point must be absolute: {at}", self.name);
-        self.mounts.borrow_mut().push((at, fs));
-        self.needs.borrow_mut().extend(fs.ready_signal());
+        let m = m.into();
+        let fs = m.latest();
+        self.mounts.borrow_mut().push((at, m, fs));
+        self.needs.borrow_mut().extend(m.ready_signal());
         self.checks.borrow_mut().push(Reads::new(fs, fs, at.trim_start_matches('/').as_bytes()));
         self
     }
@@ -253,7 +257,7 @@ impl Map {
     /// one.
     fn versions(&self) -> Option<Vec<u64>> {
         let mut v = alloc::vec![self.input.version()?];
-        for (_, fs) in self.mounts.borrow().iter() {
+        for (_, _, fs) in self.mounts.borrow().iter() {
             v.push(fs.version()?);
         }
         Some(v)
@@ -273,7 +277,7 @@ impl Map {
     /// What the input and the other inputs look like now.
     fn fingerprint(&self) -> [u8; 32] {
         let mut all = fingerprint(self.input).to_vec();
-        for (_, fs) in self.mounts.borrow().iter() {
+        for (_, _, fs) in self.mounts.borrow().iter() {
             all.extend_from_slice(&fingerprint(*fs));
         }
         sha256(&all)
@@ -283,8 +287,8 @@ impl Map {
     /// until the first publish). Mounted with `files.mount`, a program's
     /// run sees one published tree throughout, also when a new one is
     /// published meanwhile.
-    pub fn reader(&self) -> &'static dyn FileSystem {
-        self.merged
+    pub fn reader(&'static self) -> &'static dyn purebin_posix::fs::Var {
+        self
     }
 
     /// How often the tool ran (cache misses).
@@ -406,8 +410,8 @@ impl Map {
                 let fds = Fds::new(p);
                 let files = Files::new(fds, self.input);
                 files.mount("/out", Swap::<dyn FileSystem>::writable(out));
-                for (at, fs) in self.mounts.borrow().iter() {
-                    files.mount(at, *fs);
+                for (at, m, _) in self.mounts.borrow().iter() {
+                    files.mount(at, *m);
                 }
                 let inputs = files.inputs(); // the input (its root), then the others
                 (tool.setup)(p, fds, files);
@@ -488,7 +492,7 @@ impl Map {
             purebin::klog!("map {}: not published: conflict at {conflict}", self.name);
             return;
         }
-        self.merged.set(merged);
+        *self.merged.borrow_mut() = purebin_posix::fs::Tree::from_fs(merged);
         self.publishes.set(self.publishes.get() + 1);
         purebin::klog!("map {}: published ({} runs)", self.name, runs.len());
         drop(runs);
@@ -553,6 +557,14 @@ impl Node for Map {
     /// kernel running.
     fn waits_outside(&self) -> bool {
         self.dirty.get() || self.runs.borrow().iter().any(|r| matches!(r.state, State::Pending))
+    }
+}
+
+/// Its result: the input with every run's output merged in, as published
+/// (a program mounting it starts after the first publish).
+impl purebin_posix::fs::Var for Map {
+    fn tree(&self) -> purebin_posix::fs::Tree {
+        self.merged.borrow().clone()
     }
 }
 

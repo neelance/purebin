@@ -66,7 +66,7 @@ struct Script {
 impl Script {
     /// The output tree: its files and sizes.
     fn show(&self) {
-        let out = self.step.reader();
+        let out = self.step.reader().tree().mount();
         for path in purebin_map::files(out) {
             let size = out.lookup(&path.as_bytes()[1..]).map(|n| out.stat(n).size).unwrap_or(0);
             println!("   {path} ({size} bytes)");
@@ -74,7 +74,7 @@ impl Script {
     }
 
     fn print_file(&self, path: &str) {
-        let out = self.step.reader();
+        let out = self.step.reader().tree().mount();
         let text = out.lookup(&path.as_bytes()[1..]).ok().and_then(|n| out.contents(n)).unwrap_or(b"(missing)\n");
         println!("   {path}:");
         for line in core::str::from_utf8(text).unwrap_or("?").lines() {

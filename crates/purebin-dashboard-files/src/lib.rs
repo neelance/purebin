@@ -25,7 +25,7 @@ use purebin::{Kernel, Program};
 use purebin_net::{Net, Sockets};
 use purebin_posix as sys;
 use purebin_posix::fd::Fds;
-use purebin_posix::fs::{FileSystem, Files, Ram};
+use purebin_posix::fs::{Files, Ram};
 
 /// The file tree's port in its network namespace.
 pub const PORT: u16 = 7001;
@@ -82,9 +82,10 @@ pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static FileTree {
 }
 
 impl FileTree {
-    /// Shows file system `fs` (read-only) as the top-level directory `at`
-    /// (e.g. `"/node_modules"`).
-    pub fn show(&self, at: &'static str, fs: &'static dyn FileSystem) -> &Self {
+    /// Shows a file system or a variable (an output, a map's result:
+    /// its current tree) read-only as the top-level directory `at` (e.g.
+    /// `"/node_modules"`).
+    pub fn show(&self, at: &'static str, fs: impl Into<purebin_posix::fs::Mounted>) -> &Self {
         assert!(at.starts_with('/') && at.len() > 1 && !at[1..].contains('/'), "files: show a tree at a top-level path like \"/name\": {at}");
         let path: &'static str = purebin::leak_str(format!("/srv{at}").as_bytes());
         self.root.dir(path);

@@ -545,18 +545,27 @@ impl Ram {
         Box::leak(Box::new(Ram { table: RefCell::new(Table::new()), dev: super::next_dev(), view: Default::default(), base: None }))
     }
 
-    /// A copy of `src` that shares its files' bytes until it writes them
-    /// (copy on write, like embedded files): cheap for a big tree. `src`
-    /// must never change again (a published [`Output`](super::Output)
-    /// tree: read-only, never freed).
-    pub fn copy_of(src: &Ram) -> &'static Ram {
-        let t = src.table.borrow();
-        let files = t
-            .files
-            .iter()
-            .map(|f| f.as_ref().filter(|f| f.linked).map(copied)) // valid for good: `src` never changes again
-            .collect();
-        Box::leak(Box::new(Ram { table: RefCell::new(Table::of(files)), dev: super::next_dev(), view: Default::default(), base: None }))
+
+    /// A new `Ram` holding `tree`'s files (sharing their bytes until
+    /// written): a tree to write on (an output's run that starts from
+    /// another's published tree). Lives for the rest of the run.
+    pub fn from_tree(tree: &super::Tree) -> &'static Ram {
+        use crate::fd::{S_IFDIR, S_IFLNK};
+        let ram = Ram::new();
+        let fs = tree.mount();
+        for (path, node) in super::walk(fs, b"") {
+            let at = purebin::leak_str(&[b"/", &path[..]].concat());
+            let st = fs.stat(node);
+            match st.mode & 0o170000 {
+                S_IFDIR => drop(ram.dir(at)),
+                S_IFLNK => drop(ram.symlink(at, purebin::leak_str(fs.readlink(node).unwrap_or(b"")))),
+                _ => {
+                    let data = fs.contents(node).unwrap_or(b"");
+                    if st.mode & 0o111 != 0 { ram.executable(at, data) } else { ram.file(at, data) };
+                }
+            }
+        }
+        ram
     }
 
     /// This file system as its programs see it, used as their root

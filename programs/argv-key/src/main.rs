@@ -12,7 +12,8 @@ use purebin::{Kernel, Node, println};
 use purebin_host::cache::Cache;
 use purebin_posix::rerun::Action;
 use purebin_posix as sys;
-use sys::fs::{FileSystem, Files, Output, Publish, Ram};
+use purebin_posix::fs::Var;
+use sys::fs::{Files, Output, Publish, Ram};
 
 purebin::entry!(setup);
 
@@ -72,7 +73,7 @@ impl Report {
         if self.a.runs() + self.a.hits() == 0 || self.b.runs() + self.b.hits() == 0 || !self.b_out.current() {
             return false;
         }
-        let said = self.b_out.lookup(b"said.txt").ok().and_then(|n| self.b_out.contents(n)).unwrap_or(b"(nothing)\n");
+        let said = self.b_out.tree().read("said.txt").unwrap_or(b"(nothing)\n");
         println!("b said: {}", core::str::from_utf8(said).unwrap_or("?").trim_end());
         println!("a: ran {}x, {} cache hits; b: ran {}x, {} cache hits", self.a.runs(), self.a.hits(), self.b.runs(), self.b.hits());
         purebin::exit(0);

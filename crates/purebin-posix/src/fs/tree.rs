@@ -191,6 +191,20 @@ impl Tree {
         })
     }
 
+    /// The contents of the file at `path`, if there is one (links aren't
+    /// followed).
+    pub fn read(&self, path: &str) -> Option<&'static [u8]> {
+        match self.get(path)? {
+            Item::File { bytes, .. } => Some(bytes),
+            _ => None,
+        }
+    }
+
+    /// True if it is `other` (the same root, not equal contents).
+    pub fn is(&self, other: &Tree) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+
     /// True if both trees hold the same node at `path`: shared, not a copy
     /// (an update shares what it didn't touch).
     pub fn same_node(&self, other: &Tree, path: &str) -> bool {
@@ -262,8 +276,9 @@ impl TreeFs {
     fn stat_node(&self, node: usize) -> Stat {
         let t = crate::time::BOOT_EPOCH as i64;
         let (mode, size, nlink) = match self.entry(node) {
-            Entry::Dir(_) => (S_IFDIR | 0o555, 4096, 2),
-            Entry::File(f) => (S_IFREG | if f.exec { 0o555 } else { 0o444 }, f.bytes.len(), 1),
+            // As a `Ram` says (writes fail with `EROFS` all the same).
+            Entry::Dir(_) => (S_IFDIR | 0o755, 4096, 2),
+            Entry::File(f) => (S_IFREG | if f.exec { 0o755 } else { 0o644 }, f.bytes.len(), 1),
             Entry::Link(target) => (S_IFLNK | 0o777, target.len(), 1),
         };
         Stat { dev: self.dev, ino: node as u64 + 10, mode, nlink, size: size as i64, blksize: 4096, blocks: size.div_ceil(512) as i64, atime: t, mtime: t, ctime: t, ..Stat::default() }

@@ -22,8 +22,9 @@
 //! without copying them.
 //!
 //! Between runs, **trees are values** and **a run writes only into a
-//! layer of its own**: what changes over time (a [`Source`], an
-//! [`Output`], a host directory) is mounted as one snapshot per run
+//! layer of its own**: what changes over time is a variable holding
+//! immutable trees ([`Var`]: a [`Source`], an [`Output`], a map's result),
+//! and a run is given the tree it holds when the run starts
 //! ([`Files::mount`]), read-only; a program's root is its run's layer
 //! ([`Ram::view`]), dropped at the next run; what should outlive a run is
 //! an output at a path ([`Files::output`]). So an action can't write its
@@ -69,6 +70,7 @@ mod reads;
 mod source;
 mod swap;
 mod tree;
+mod var;
 
 pub use ram::{File, Ram, RamFile, Table};
 pub use read_only::ReadOnly;
@@ -79,6 +81,66 @@ pub use source::Source;
 pub use swap::Swap;
 pub use output::{Output, Publish};
 pub use tree::{Item, Tree};
+pub use var::Var;
+
+/// What [`Files::mount`] takes: a file system, or a variable holding
+/// trees ([`Var`]: a [`Source`], an [`Output`], a map's result, a
+/// checkout), of which each run is given the tree it holds then.
+#[derive(Clone, Copy)]
+pub enum Mounted {
+    Fs(&'static dyn FileSystem),
+    Var(&'static dyn Var),
+}
+
+impl Mounted {
+    /// What it shows now, at each look: a variable's current tree (for
+    /// code that compares inputs as they are, not a run's).
+    pub fn latest(self) -> &'static dyn FileSystem {
+        match self {
+            Mounted::Fs(fs) => fs,
+            Mounted::Var(var) => var::Latest::new(var),
+        }
+    }
+
+    /// What says it's there: a variable is a node; a file system may have
+    /// one ([`FileSystem::ready_signal`]).
+    pub fn ready_signal(self) -> Option<&'static dyn Node> {
+        match self {
+            Mounted::Fs(fs) => fs.ready_signal(),
+            Mounted::Var(var) => Some(var),
+        }
+    }
+}
+
+impl<T: FileSystem + 'static> From<&'static T> for Mounted {
+    fn from(fs: &'static T) -> Mounted {
+        Mounted::Fs(fs)
+    }
+}
+
+impl From<&'static dyn FileSystem> for Mounted {
+    fn from(fs: &'static dyn FileSystem) -> Mounted {
+        Mounted::Fs(fs)
+    }
+}
+
+impl From<&'static dyn Var> for Mounted {
+    fn from(var: &'static dyn Var) -> Mounted {
+        Mounted::Var(var)
+    }
+}
+
+impl From<&'static Source> for Mounted {
+    fn from(var: &'static Source) -> Mounted {
+        Mounted::Var(var)
+    }
+}
+
+impl From<&'static Output> for Mounted {
+    fn from(var: &'static Output) -> Mounted {
+        Mounted::Var(var)
+    }
+}
 
 use alloc::boxed::Box;
 use alloc::rc::Rc;
@@ -180,12 +242,6 @@ pub trait FileSystem {
     /// cache key can hold.
     fn made_at_open(&self) -> bool {
         false
-    }
-    /// For something that changes over time (a [`Source`], an
-    /// [`Output`]): how it is now, as a file system that won't change.
-    /// Mounted with [`Files::mount`], a program sees one snapshot per run.
-    fn snapshot(&self) -> Option<&'static dyn FileSystem> {
-        None
     }
     /// Creates a directory (`EEXIST` if anything is there).
     fn mkdir(&self, _path: &[u8]) -> Result<usize, Errno> {
@@ -416,8 +472,9 @@ pub struct Files {
     outputs: RefCell<Vec<&'static Output>>,
     /// The root's layer, if the root is a [`Ram`] ([`Ram::view`]).
     layer: Option<&'static Ram>,
-    /// The per-run views it mounted ([`mount`](Files::mount)).
-    per_run: RefCell<Vec<&'static source::PerRun>>,
+    /// What each run is given of the variables it mounted
+    /// ([`mount`](Files::mount)).
+    bound: RefCell<Vec<&'static var::Bound>>,
     /// The values its program mounted at setup, its inputs in the
     /// kernel's graph ([`FileSystem::ready_signal`]).
     needs: RefCell<Vec<&'static dyn Node>>,
@@ -500,7 +557,7 @@ impl Files {
             tracked: RefCell::default(),
             outputs: RefCell::default(),
             layer,
-            per_run: RefCell::default(),
+            bound: RefCell::default(),
             needs: RefCell::default(),
         }));
         purebin::kernel::register_subsystem_for(fds.program(), files);
@@ -551,25 +608,32 @@ impl Files {
         Ok(st)
     }
 
-    /// Mounts `fs` at `at` (absolute). The directory is created in the file
-    /// system above, if it can be, so listings there show it. Something
-    /// that changes ([`snapshot`](FileSystem::snapshot): a [`Source`], an
-    /// [`Output`]) is seen as one snapshot per run, read-only. Mounting a
-    /// value that isn't there yet ([`ready_signal`](FileSystem::ready_signal):
-    /// an output not yet published, a map's tree, a checkout) is
-    /// depending on it: at setup, the program starts once it's there.
-    pub fn mount(&self, at: &str, fs: &'static dyn FileSystem) -> &Self {
-        if let Some(signal) = fs.ready_signal()
+    /// Mounts a file system or a variable at `at` (absolute). The
+    /// directory is created in the file system above, if it can be, so
+    /// listings there show it.
+    ///
+    /// A variable holding trees ([`Var`]: a [`Source`], an [`Output`], a
+    /// map's result, a checkout) is an input whose tree is fixed for each
+    /// run: a run is given the tree the variable holds when it starts, and
+    /// keeps it while the variable takes new ones. Mounting a variable, or
+    /// a file system that isn't there yet ([`ready_signal`](FileSystem::ready_signal):
+    /// a closure's store, `/etc/hosts`), is depending on it: at setup, the
+    /// program starts once it's there.
+    pub fn mount(&self, at: &str, m: impl Into<Mounted>) -> &Self {
+        let (signal, fs, latest): (Option<&'static dyn Node>, &'static dyn FileSystem, &'static dyn FileSystem) = match m.into() {
+            Mounted::Fs(fs) => (fs.ready_signal(), fs, fs),
+            Mounted::Var(var) => {
+                let bound = var::Bound::new(var);
+                self.bound.borrow_mut().push(bound);
+                (Some(var), bound, var::Latest::new(var))
+            }
+        };
+        if let Some(signal) = signal
             && purebin::kernel::setting_up().is_none()
         {
             self.needs.borrow_mut().push(signal); // an input of its program (at setup: the first)
         }
-        if fs.snapshot().is_none() {
-            return self.mount_live(at, fs);
-        }
-        let view = source::PerRun::new(fs);
-        self.per_run.borrow_mut().push(view);
-        self.add_mount(at, view, fs)
+        self.add_mount(at, fs, latest)
     }
 
     /// Puts output `out` at `at`: each run of this program writes a tree
@@ -581,10 +645,12 @@ impl Files {
         self.mount_live(at, out.writer())
     }
 
-    /// Mounts `fs` at `at` as it is, also while it changes: for a program
-    /// whose job is to show the current state (the file tree program),
-    /// not to compute from its inputs.
-    pub fn mount_live(&self, at: &str, fs: &'static dyn FileSystem) -> &Self {
+    /// Mounts a file system or a variable at `at` as it is at each look,
+    /// also while it changes: for a program whose job is to show the
+    /// current state (the file tree program), not to compute from its
+    /// inputs.
+    pub fn mount_live(&self, at: &str, m: impl Into<Mounted>) -> &Self {
+        let fs = m.into().latest();
         self.add_mount(at, fs, fs)
     }
 
@@ -870,8 +936,8 @@ impl purebin::kernel::Subsystem for Files {
         if let Some(layer) = self.layer {
             layer.refill();
         }
-        for view in self.per_run.borrow().iter() {
-            view.new_run();
+        for b in self.bound.borrow().iter() {
+            b.bind(); // the run is given the trees its variables hold now
         }
         for r in self.tracked.borrow().iter() {
             r.clear(); // a new run records afresh

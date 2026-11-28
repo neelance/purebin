@@ -35,16 +35,19 @@ To write a kernel for a program, read `README.md` first.
     sockets use too), `fs` mounts and paths (`Namespace`: one `Files` for a program and
     the processes it starts; `fs/ram.rs`: writable files
     in RAM, `Ram::program` entries for exec lookups; a program with a `Ram`
-    root sees `root.view()`, a fresh copy of it for each run; `fs/source.rs`: `Source`,
-    a tree the harness builds, and the per-run snapshot `Files::mount`
-    gives of anything that changes; `fs/read_only.rs`:
+    root sees `root.view()`, a fresh copy of it for each run; `fs/tree.rs`: `Tree`,
+    an immutable tree (shared updates, a Merkle hash, `tree.mount()`);
+    `fs/var.rs`: `Var`, a variable holding trees (a `Source`, an `Output`,
+    a map's result, a checkout), of which `Files::mount` gives each run
+    the tree it holds when the run starts; `fs/source.rs`: `Source`, a tree
+    the harness edits; `fs/read_only.rs`:
     embedded files in place; `fs/reads.rs`: read tracking,
     of the inputs (by kind: `FileSystem::kind`, `Kind::Fixed`/`Named`/`Tracked`,
     tracked unless a file system says otherwise; `files.inputs()`);
-    `fs/output.rs`: trees published as snapshots, or each run
+    `fs/output.rs`: a run's tree, published as a `Tree`, or each run
     starting from one (`start_from`);
-    `fs/swap.rs`: `Swap`, a tree shown through another that code swaps:
-    an output's run, a download once unpacked, a map's published tree;
+    `fs/swap.rs`: `Swap`, a file system shown through another that code
+    swaps: an output's run, the Nix store as it grows;
     `fs/dev.rs`: `/dev/null` and `/dev/zero`; `fs/generated.rs`: files
     made by the kernel at each open, like `/proc`), `poll` eventfd/epoll,
     `spawn` (`Processes`: posix_spawn/vfork children, fork (memory copied

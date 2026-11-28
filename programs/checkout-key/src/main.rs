@@ -15,7 +15,8 @@ use purebin::{Kernel, Node, println};
 use purebin_host::cache::Cache;
 use purebin_posix::rerun::Action;
 use purebin_posix as sys;
-use sys::fs::{FileSystem, Files, Output, Publish, Ram};
+use purebin_posix::fs::Var;
+use sys::fs::{Files, Output, Publish, Ram};
 
 purebin::entry!(setup);
 
@@ -30,7 +31,7 @@ fn show(k: &mut Kernel, cache: &'static Cache, name: &'static str, checkout: &'s
     root.file("/script.lua", include_bytes!("../files/show.lua"));
     let fds = sys::fd::Fds::new(p);
     let files = Files::new(fds, root);
-    files.mount("/src", checkout.tree());
+    files.mount("/src", checkout);
     let out = Output::new(Publish::Exit);
     files.output("/out", out);
     purebin::syscalls!(p, {
@@ -94,8 +95,7 @@ impl Report {
         if [self.a, self.b, self.c].iter().any(|x| x.runs() + x.hits() == 0) || !self.b_out.current() {
             return false;
         }
-        let tree = self.b_out;
-        let text = tree.lookup(b"result.txt").ok().and_then(|n| tree.contents(n)).unwrap_or(b"(nothing)\n");
+        let text = self.b_out.tree().read("result.txt").unwrap_or(b"(nothing)\n");
         println!("b's output:");
         for line in core::str::from_utf8(text).unwrap_or("?").lines() {
             println!("{line}");

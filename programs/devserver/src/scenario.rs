@@ -27,7 +27,7 @@
 //! mirror's cache instead.
 
 use purebin_posix::fd::Fds;
-use purebin_posix::fs::{FileSystem, Files, Output, Publish};
+use purebin_posix::fs::{Files, Output, Publish};
 use purebin_dashboard::Dashboard;
 use purebin_dashboard_files::FileTree;
 use purebin_net::Net;
@@ -71,7 +71,8 @@ pub enum Lockfile {
 }
 
 /// Sets up npm and the server on the app directory `app`, in network `net`.
-pub fn setup(k: &mut Kernel, app: &'static dyn FileSystem, cache: &'static Cache, node: &purebin_node::Node, net: &'static Net, lockfile: Lockfile) -> Scenario {
+pub fn setup(k: &mut Kernel, app: impl Into<sys::fs::Mounted>, cache: &'static Cache, node: &purebin_node::Node, net: &'static Net, lockfile: Lockfile) -> Scenario {
+    let app = app.into();
     // npm's registry: a mirror of registry.npmjs.org in a `Net` of npm's
     // own (the kernel fetches and caches what npm asks for).
     let (registry, command): (_, &'static [&'static str]) = match lockfile {

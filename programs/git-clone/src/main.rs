@@ -330,8 +330,7 @@ impl Show {
             println!("git clone exited with {status}");
             let repo = self.repo;
             let show = |path: &str| {
-                let node = repo.lookup(path.as_bytes()).ok();
-                let data = node.and_then(|n| repo.contents(n)).unwrap_or(b"(missing)\n");
+                let data = sys::fs::Var::tree(repo).read(path).unwrap_or(b"(missing)\n");
                 println!("repo/{path}: {}", core::str::from_utf8(data).unwrap_or("?").trim_end());
             };
             show(".git/HEAD");

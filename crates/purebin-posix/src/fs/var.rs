@@ -1,0 +1,113 @@
+//! [`Var`]: something that changes over time as a variable holding a
+//! [`Tree`]: a [`Source`](super::Source), an [`Output`](super::Output), a
+//! map's result, a checkout. It replaces its tree, never edits it
+//! (`docs/TREES.md`).
+//!
+//! A program mounting one ([`Files::mount`](super::Files::mount)) is
+//! given, for each run, the tree the variable holds when the run starts:
+//! a publish during the run replaces the variable's tree, while the run
+//! keeps reading the one it was given. A value can't change under a
+//! running program, whatever the variable is. Mounting one live (a
+//! viewer: [`Files::mount_live`](super::Files::mount_live)) shows its
+//! current tree at each look instead.
+
+use alloc::boxed::Box;
+use alloc::rc::Rc;
+use alloc::vec::Vec;
+use core::cell::{Cell, RefCell};
+
+use super::{Access, FileSystem, Tree};
+use crate::fd::{OpenFile, Stat};
+use purebin::kernel::Node;
+use purebin::syscall::Errno;
+
+/// A variable holding a tree: it replaces its tree, never edits it, and a
+/// program mounting it is given one tree per run. As a node of the
+/// kernel's graph, it's current when its tree is up to date.
+pub trait Var: Node {
+    /// The tree it holds now.
+    fn tree(&self) -> Tree;
+}
+
+/// A tree shown as a file system, made once per tree held.
+struct Shown {
+    tree: Tree,
+    fs: &'static dyn FileSystem,
+}
+
+impl Shown {
+    fn of(tree: Tree) -> Shown {
+        Shown { fs: tree.mount(), tree }
+    }
+}
+
+/// What one run of a program sees of a mounted [`Var`]: the tree it held
+/// when the run started ([`bind`](Bound::bind)).
+pub(super) struct Bound {
+    var: &'static dyn Var,
+    run: RefCell<Option<Shown>>,
+}
+
+impl Bound {
+    pub(super) fn new(var: &'static dyn Var) -> &'static Bound {
+        Box::leak(Box::new(Bound { var, run: RefCell::new(None) }))
+    }
+
+    /// A run starts: it sees the variable's tree as it is now.
+    pub(super) fn bind(&self) {
+        let tree = self.var.tree();
+        let same = self.run.borrow().as_ref().is_some_and(|s| s.tree.is(&tree));
+        if !same {
+            *self.run.borrow_mut() = Some(Shown::of(tree));
+        }
+    }
+
+    /// This run's tree (bound now if no run started yet: harness code
+    /// looking before the first run).
+    fn get(&self) -> &'static dyn FileSystem {
+        if self.run.borrow().is_none() {
+            self.bind();
+        }
+        self.run.borrow().as_ref().expect("bound").fs
+    }
+}
+
+read_only_through!(Bound, self => self.get(), {
+    /// The run's tree never changes.
+    fn version(&self) -> Option<u64> {
+        Some(0)
+    }
+});
+
+/// A [`Var`]'s current tree at each look: what read tracking compares a
+/// run's reads with, and what a live mount shows.
+pub(super) struct Latest {
+    var: &'static dyn Var,
+    shown: RefCell<Option<Shown>>,
+    /// How many different trees it has shown.
+    changes: Cell<u64>,
+}
+
+impl Latest {
+    pub(super) fn new(var: &'static dyn Var) -> &'static Latest {
+        Box::leak(Box::new(Latest { var, shown: RefCell::new(None), changes: Cell::new(0) }))
+    }
+
+    fn get(&self) -> &'static dyn FileSystem {
+        let tree = self.var.tree();
+        let same = self.shown.borrow().as_ref().is_some_and(|s| s.tree.is(&tree));
+        if !same {
+            *self.shown.borrow_mut() = Some(Shown::of(tree));
+            self.changes.set(self.changes.get() + 1);
+        }
+        self.shown.borrow().as_ref().expect("shown").fs
+    }
+}
+
+read_only_through!(Latest, self => self.get(), {
+    /// The trees it has shown: it moves when the variable holds another.
+    fn version(&self) -> Option<u64> {
+        self.get();
+        Some(self.changes.get())
+    }
+});

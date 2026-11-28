@@ -10,7 +10,7 @@
 //! git.allow(purebin_net::outbound!("github.com", 443));            // where git may connect
 //! let rev = purebin::kernel_arg!("rev", tracked).unwrap_or("main"); // not part of the kernel image; reaches actions only through the tree
 //! let src = git.checkout("https://github.com/owner/repo", rev);
-//! files.mount("/src", src.tree());                              // read-only, tracked; p starts once it's here
+//! files.mount("/src", src);                                     // read-only, tracked; p starts once it's here
 //! ```
 //!
 //! **Resolving**: a full commit id (40 hex digits) is used as it is: with
@@ -67,7 +67,7 @@ use purebin::kernel::{Ended, Kernel, Program, Node};
 use purebin_host::cache::{Cache, hex};
 use purebin::{leak, leak_str};
 use purebin_posix::fd::{Fds, O_WRONLY, Open, S_IFDIR, S_IFLNK};
-use purebin_posix::fs::{Access, FileSystem, Files, Ram, Swap};
+use purebin_posix::fs::{Access, FileSystem, Files, Ram};
 use purebin_net::{HostOutbound, Net, Sockets};
 use purebin_fetch::nix::{Closure, Nix};
 use purebin_posix::random::HostEntropy;
@@ -100,7 +100,7 @@ pub struct Checkout {
     /// Its number: the clone's directory (`/repo<n>`).
     n: usize,
     commit: RefCell<Option<String>>,
-    tree: &'static Swap<Ram>,
+    tree: RefCell<purebin_posix::fs::Tree>,
     phase: Cell<Phase>,
     /// Its tree is needed ([`demand`](Node::demand)): before, git
     /// doesn't work on it.
@@ -112,14 +112,6 @@ impl Checkout {
     /// mount (a test's driver).
     pub fn demand(&'static self) {
         purebin::kernel::goal(self);
-    }
-
-    /// The checkout's files, read-only (empty until it's here). A tracked
-    /// input: the commit may come from a branch or a kernel argument,
-    /// neither part of the kernel image, so a cache key holds what was
-    /// read of it.
-    pub fn tree(&self) -> &'static dyn FileSystem {
-        self.tree
     }
 
     /// The commit id the revision resolved to, once known.
@@ -148,8 +140,24 @@ impl Checkout {
     }
 
     fn finish(&self, tree: &'static Ram) {
-        self.tree.set(tree);
+        *self.tree.borrow_mut() = purebin_posix::fs::Tree::from_fs(tree);
         self.phase.set(Phase::Done);
+    }
+}
+
+/// The checkout's files (empty until it's here): mount the checkout
+/// itself (`files.mount("/src", checkout)`). A tracked input: the commit
+/// may come from a branch or a kernel argument, neither part of the
+/// kernel image, so a cache key holds what was read of it.
+impl purebin_posix::fs::Var for Checkout {
+    fn tree(&self) -> purebin_posix::fs::Tree {
+        self.tree.borrow().clone()
+    }
+}
+
+impl From<&'static Checkout> for purebin_posix::fs::Mounted {
+    fn from(c: &'static Checkout) -> Self {
+        purebin_posix::fs::Mounted::Var(c)
     }
 }
 
@@ -377,11 +385,10 @@ impl Git {
             rev,
             n,
             commit: RefCell::new(None),
-            tree: Swap::published(Ram::new()),
+            tree: RefCell::new(purebin_posix::fs::Tree::empty()),
             phase: Cell::new(Phase::Queued),
             demanded: Cell::new(false),
         }));
-        c.tree.ready_when(c); // a program mounting the tree starts once it's here
         self.checkouts.borrow_mut().push(c);
         c
     }

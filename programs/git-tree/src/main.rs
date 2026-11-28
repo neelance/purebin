@@ -49,7 +49,7 @@ impl Show {
             return false;
         }
         println!("{URL} at {}", self.src.commit().unwrap_or_default());
-        let tree = self.src.tree();
+        let tree = purebin_posix::fs::Var::tree(self.src).mount();
         for path in purebin_map::files(tree) {
             let node = tree.lookup(&path.as_bytes()[1..]).unwrap();
             println!("  {path} ({} bytes)", tree.stat(node).size);

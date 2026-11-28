@@ -61,7 +61,7 @@ impl Script {
         if !self.step.settled() {
             return false;
         }
-        let out = self.step.reader();
+        let out = self.step.reader().tree().mount();
         let text = out.lookup(b"a.h").ok().and_then(|n| out.contents(n)).unwrap_or(b"(missing)\n");
         println!("[gen ran {}x, published {}x] a.h:", self.step.runs(), self.step.publishes());
         for line in core::str::from_utf8(text).unwrap_or("?").lines().skip(1) {

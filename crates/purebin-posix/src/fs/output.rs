@@ -1,5 +1,5 @@
-//! [`Output`]: a tree one program produces and others consume, as
-//! immutable snapshots.
+//! [`Output`]: a tree one program produces and others consume: a
+//! variable ([`Var`]) holding the last published [`Tree`].
 //!
 //! ```ignore
 //! let deps = sys::fs::Output::new(sys::fs::Publish::Exit);
@@ -22,25 +22,21 @@
 //! ([`Files::mount`](super::Files::mount)) waits for it: the server starts
 //! the first time `deps` publishes (at the next idle moment).
 //!
-//! A consumer that mounts the output sees the tree published when its run
-//! started, for the whole run (a per-run view: [`Files::mount`](super::Files::mount)).
+//! A consumer that mounts the output is given the tree published when its
+//! run started, for the whole run ([`Files::mount`](super::Files::mount)).
 //! Its [`Reads`](super::Reads) compare that with the latest published
 //! tree: with [`rerun::when_changed`](crate::rerun::when_changed), a
 //! consumer is restarted only if the files it read differ in the new
-//! snapshot.
+//! tree.
 //!
-//! Shortcut: snapshots are never freed (a retired one may still be open in
-//! a consumer); fine for trees of a few MB.
+//! Shortcut: a run's tree is written in a `Ram` and copied into a tree
+//! when published (and back into a `Ram` for a run that starts from it).
 
 use alloc::boxed::Box;
-use alloc::rc::Rc;
-use alloc::vec::Vec;
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
 
-use super::{Access, FileSystem, Ram, Swap};
+use super::{FileSystem, Ram, Swap, Tree, Var};
 use purebin::kernel::{Program, Node};
-use crate::fd::{OpenFile, Stat};
-use purebin::syscall::Errno;
 
 /// When an [`Output`]'s producer has finished a tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,8 +47,8 @@ pub enum Publish {
     Exit,
 }
 
-/// A produced tree (see the [module docs](self)). As a file system, it's
-/// the consumers' view: the last published tree, read-only.
+/// A produced tree: the producer's run writes it, consumers mount the
+/// output as a variable holding the last published tree.
 pub struct Output {
     publish: Publish,
     /// The tree the producer writes in its current run (its view).
@@ -61,7 +57,7 @@ pub struct Output {
     /// (else empty).
     start: Cell<Option<&'static Output>>,
     /// The tree consumers see.
-    published: Cell<&'static Ram>,
+    published: RefCell<Tree>,
     publishes: Cell<u32>,
     /// What produces it when demanded ([`produced_by`](Output::produced_by)).
     producer: Cell<Option<&'static dyn Node>>,
@@ -76,7 +72,7 @@ impl Output {
             publish,
             writing: Swap::writable(Ram::new()),
             start: Cell::new(None),
-            published: Cell::new(Ram::new()),
+            published: RefCell::new(Tree::empty()),
             publishes: Cell::new(0),
             producer: Cell::new(None),
         }))
@@ -115,7 +111,7 @@ impl Output {
     /// The producer starts a run: a fresh tree.
     pub(super) fn start_run(&self) {
         self.writing.set(match self.start.get() {
-            Some(input) => Ram::copy_of(input.published.get()),
+            Some(input) => Ram::from_tree(&input.published.borrow()),
             None => Ram::new(),
         });
     }
@@ -126,18 +122,18 @@ impl Output {
         if let Some(purebin::Ended::Exited(status)) = p.ended()
             && self.publishes_on(status)
         {
-            self.publish(self.writing.get(), p.name());
+            self.publish(Tree::from_fs(self.writing.get()), p.name());
         }
     }
 
     /// Publishes `tree` as if the producer had written it (from the cache:
     /// the producer didn't run). Consumers see it like any new snapshot.
-    pub fn publish_tree(&self, tree: &'static Ram) {
-        self.publish(tree, "cache");
+    pub fn publish_tree(&self, tree: &'static dyn FileSystem) {
+        self.publish(Tree::from_fs(tree), "cache");
     }
 
-    fn publish(&self, tree: &'static Ram, by: &str) {
-        self.published.set(tree);
+    fn publish(&self, tree: Tree, by: &str) {
+        *self.published.borrow_mut() = tree;
         self.publishes.set(self.publishes.get() + 1);
         purebin::klog!("[{by}] output published (snapshot {})", self.publishes.get());
     }
@@ -171,18 +167,11 @@ impl Node for Output {
     }
 }
 
-// The consumers' view: changes with each publish, so a consumer sees the
-// tree published when its run started (`Files::mount`), an input.
-read_only_through!(Output, self => self.published.get(), {
-    /// A consumer starts once it was published.
-    fn ready_signal(&'static self) -> Option<&'static dyn purebin::kernel::Node> {
-        Some(self)
+/// The consumers' side: the last published tree (empty before the
+/// first publish). A consumer's run is given the one published when it
+/// started.
+impl Var for Output {
+    fn tree(&self) -> Tree {
+        self.published.borrow().clone()
     }
-    /// Its publishes: the published tree changes only then.
-    fn version(&self) -> Option<u64> {
-        Some(self.publishes.get() as u64)
-    }
-    fn snapshot(&self) -> Option<&'static dyn FileSystem> {
-        Some(self.published.get())
-    }
-});
+}
