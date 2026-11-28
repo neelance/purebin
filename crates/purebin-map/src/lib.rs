@@ -479,11 +479,6 @@ impl Node for Map {
         }
         acted
     }
-
-    /// An evaluation without its result yet.
-    fn waits_outside(&self) -> bool {
-        self.result.borrow().is_none()
-    }
 }
 
 /// There's a tree for the inputs as they are (every run ended, merged
