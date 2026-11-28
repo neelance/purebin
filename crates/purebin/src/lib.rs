@@ -8,7 +8,7 @@
 //! scaffold a kernel (`cargo xtask new`), run it, read the report where
 //! it stops at the first unimplemented syscall, implement or fake that
 //! call (a ready-made handler or a few lines), repeat until the output
-//! matches (`docs/WRITING_A_KERNEL.md`).
+//! matches (the repository's `README.md`).
 //!
 //! **Code, not configuration.** A kernel is configured by its harness's
 //! code and only by it: no config file, no manifest, no xtask options

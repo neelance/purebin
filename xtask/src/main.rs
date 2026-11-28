@@ -1106,7 +1106,7 @@ fn new(name: &str, binary: &Path) -> ExitCode {
             let mut out = String::from(
                 "    // Dynamically linked: copy the dynamic loader and the libraries below\n    \
                  // (and the ones they need) from an arm64 Linux system into bin/lib/,\n    \
-                 // at the paths that system has them (see docs/WRITING_A_KERNEL.md).\n",
+                 // at the paths that system has them (see README.md).\n",
             );
             let file_name = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
             out += "    // let root = sys::fs::ReadOnly::new();\n";
@@ -1168,7 +1168,7 @@ fn new(name: &str, binary: &Path) -> ExitCode {
     println!("  programs/{name}/user/          the binary's source and build script");
     println!("  programs/{name}/files/         data files the program reads (root.file)");
     println!("  programs/{name}/expected_files/ files the program must write (files.export)");
-    println!("guide: docs/WRITING_A_KERNEL.md");
+    println!("guide: README.md");
     ExitCode::SUCCESS
 }
 

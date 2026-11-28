@@ -1,0 +1,427 @@
+# purebin
+
+Tiny per-program kernels (Rust, AArch64, QEMU `virt`) that each run one
+Linux binary: static, or dynamically linked with its libraries as files.
+You don't implement Linux; you implement exactly the syscalls this binary
+makes, with whatever shortcuts are safe for it. The goal and the
+principles ("Code, not configuration"): the `purebin` crate's docs
+(`crates/purebin/src/lib.rs`).
+
+A kernel is defined by its **harness**: `programs/<name>/src/main.rs`,
+the Rust code (`setup`) that says which programs run, which syscalls each
+one may make and how they are answered, which files exist, and how the
+programs are wired together. Like an LLM's harness, it decides what the
+program can see and do. Everything about a kernel is in its harness.
+
+Needs (Homebrew): rustup, qemu, zig (to build C test programs). Details
+on the repository's layout and channels: `CLAUDE.md`; deferred
+improvements: `docs/IDEAS.md`. `cargo doc` in `crates/purebin-all`
+builds the docs of every crate: most of what a harness uses is
+explained there.
+
+## The loop
+
+```bash
+cargo xtask new <name> path/to/binary   # scaffolds programs/<name>/
+cargo xtask run <name>                  # stops at the first missing syscall
+# add the handler it suggests to programs/<name>/src/main.rs, run again, repeat
+```
+
+Tip: start `setup` from the closest existing program's `src/main.rs` (C,
+Rust, file reading, SQLite...) instead of from empty; it saves several runs.
+
+A stop looks like this:
+
+```
+[kernel] STOP: unimplemented syscall mmap#222(0x0, 0x1f000, 0x3, 0x22, -1, 0x0)
+[kernel]   at pc 0x1016bc0 <mmap+0xa0>, lr(x30) 0x1016550 <heap.PageAllocator.map+0xbc>
+[kernel]   ready-made handler: p.syscall(nr::MMAP, sys::mem::mmap);
+```
+
+- `name#number(args)` shows only the syscall's real arguments. Paths and
+  `write` buffers are shown in quotes; other pointers are shown as addresses.
+- `xtask` adds `<function+offset>` to addresses using the binary's symbol
+  table (Rust and C++ names are demangled). `lr` is usually the caller of
+  the libc wrapper: it tells you *why* the program makes this call. Keep
+  symbols in binaries (strip debug info only).
+- **Output may be missing at a stop.** stdout is never a terminal here, so
+  libc buffers it: lines the program printed but hadn't flushed yet are
+  lost when the kernel stops. Use `cargo xtask trace <name>` to see the
+  actual `write` calls.
+
+`cargo xtask trace <name>` logs every syscall with its result. Traces of
+big runtimes are long (Go: ~700 calls); `--only=futex,clone,epoll_pwait`
+keeps just those syscalls' lines (with their `woken`/`timed out` lines)
+and everything that isn't a trace line.
+
+`run`, `trace` and `test` use the Mac's hypervisor where there is one;
+`--emulate` emulates the CPU (instruction tracing, a second check: see
+xtask's docs).
+
+### When the program prints an error instead of stopping
+
+A handler that *exists* can still return an error, and the program may
+report it in its own words (SQLite: "disk I/O error", esbuild: "Could not
+resolve"). Check, in order:
+
+1. `[kernel] UNSUPPORTED: ...` lines on stderr. Ready-made handlers print
+   one when the program asks for something they deliberately don't do
+   (an unknown `fcntl` command). Write a custom handler for that case.
+2. The syscall summary at exit (below): which syscalls failed, with which
+   errnos, and which system files (`/proc/...`, `/etc/...`) the program
+   looked up that the kernel doesn't provide. Many failures are normal
+   probes (Go reads `/proc/self/cgroup`); look for one that fits the error.
+3. `cargo xtask trace <name>` (`--only=openat,newfstatat` to narrow it):
+   look for negative results (`= -2 (ENOENT)`) just before the error.
+
+### Testing it
+
+```bash
+# programs/<name>/expected.txt   exact stdout
+# programs/<name>/expected_exit  exit code, if not 0
+cargo xtask test <name>          # or every program: cargo xtask test
+```
+
+- `programs/<name>/expected_absent` lists symbol prefixes the kernel must
+  not contain (one per line, `#` comments), e.g. `purebin_posix::poll::`:
+  a kernel doesn't carry subsystems it doesn't create (`programs/hello-asm`).
+- Files the program writes live in guest RAM. `files.export("/out/report.txt")`
+  copies one to the host at exit (straight out of guest RAM over QMP: 100
+  MiB in about half a second), into `target/purebin-files/<name>/`;
+  `xtask test` compares each file of `programs/<name>/expected_files/` with
+  the export at the same path. `files.export_tree(dir)` sends a whole tree
+  plus a listing (`programs/npm-install`). A kernel with exports waits for
+  xtask to copy them: run it through `cargo xtask`, not plain QEMU.
+- Write every shortcut down in `programs/<name>/NOTES.md`, so a later
+  change to the binary doesn't silently break an assumption.
+
+### The syscall summary
+
+Every run ends with a summary on stderr: each syscall the program made,
+how often, and which handler answered it, i.e. which shortcuts the result
+depends on.
+
+```
+[kernel] syscall summary: 192 calls of 19 kinds, 22 failed, 0 UNSUPPORTED
+[kernel]   fcntl                  43  fds.fcntl() (F_DUPFD, close-on-exec kept, ...)
+[kernel]   newfstatat             38  files.newfstatat() (files 0644, ...)  [20 failed: ENOENT]
+[kernel]   mprotect               24  sys::ignore (does nothing: all pages stay read/write/execute)
+[kernel]   registered but never called: lseek write readv
+[kernel]   system files looked up but not provided (add them to a file system if needed): /etc/passwd
+```
+
+Use it to write NOTES.md (every handler listed is a behavior the program
+relies on) and to find a kernel limitation behind an error message.
+"Never called" doesn't mean "never needed": error paths or other inputs
+may use them. Provide a missing system file with `root.file` if the
+program needs its contents.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| program's own | the program called `exit`/`exit_group` (the last program added, with several) |
+| 101 | kernel panic or kernel fault (a bug in the kernel or a handler) |
+| 102 | STOP: unimplemented syscall |
+| 103 | DEADLOCK: every thread blocked without a timeout (each one's wait is printed) |
+| 104 | the last program's run was aborted: the kernel couldn't give it an input (`Program::abort`) |
+| 128 + signal | the program crashed: 132 illegal instruction, 133 `BRK`, 135 bus error, 139 segfault |
+
+A crash prints the decoded fault ("data abort (write), translation fault at
+level 2"), the fault address, pc (with function name), sp and all
+registers. To see the instructions: `llvm-objdump -d --start-address=<pc>
+bin/<file>` (in `$(rustc --print sysroot)/lib/rustlib/<host>/bin/`).
+
+## The setup function
+
+The library is split into crates; a kernel depends on the ones it uses,
+so its `Cargo.toml` shows what it can do at all (no `purebin-net`, no
+network code):
+
+| Crate | What |
+|---|---|
+| `purebin` | the core: `Kernel`, programs and templates, memory, traps, threads, the syscall table, reports, the scheduler |
+| `purebin-posix` | files, descriptors, pipes, poll, memory, processes, threads, time, `spawn`, `rerun` |
+| `purebin-net` | TCP between programs; ports from the host, outbound destinations |
+| `purebin-host` | host directories over 9P (`host_dir!`), the action cache (`cache`) |
+| `purebin-fetch` | `download` (files pinned by hash), `nix` (store paths), `mirror` |
+| `purebin-node` | Node and npm from the Nix store (`Node::v22`, `v24`, `v26`), a registry mirror for npm |
+| `purebin-git`, `purebin-map` | a repository's tree; a tool run per item of a tree |
+| `purebin-dashboard`, `purebin-dashboard-files` | the dashboard and file tree programs |
+
+Harnesses write `use purebin_posix as sys;`, the other crates by name.
+
+```rust
+use purebin::{Errno, Kernel};
+use purebin_posix as sys;
+
+purebin::entry!(setup);
+
+fn setup(k: &mut Kernel) {
+    let p = k.program(purebin::include_aligned!("../bin/hello"), &["hello"]); // ELF, argv
+    p.env(&["HOME=/"]);                                     // optional
+
+    // Subsystems, only if the program needs them (see "Subsystems" below).
+    let root = sys::fs::Ram::new();                         // a file system in RAM
+    root.file("/data/in.txt", include_bytes!("../files/in.txt"));
+    let fds = sys::fd::Fds::new(p);                         // stdin, stdout, stderr
+    fds.stdin(include_bytes!("../files/input.txt"));        // optional (or b"...")
+    let files = sys::fs::Files::new(fds, root);             // paths; root at /
+
+    purebin::syscalls!(p, {                                 // the syscall table
+        OPENAT     => files.openat(),                       // ready-made, bound
+        READ       => fds.read(),
+        WRITE      => fds.write(),
+        EXIT_GROUP => sys::process::exit,                   // ready-made, plain
+        MPROTECT   => sys::ignore,                          // shortcut: returns 0
+        IOCTL      => |_ctx, _args| Err(Errno::ENOTTY),     // custom closure
+        UMASK      => my_umask,                             // custom fn (below)
+    });
+}
+
+purebin::handler! {
+    /// `umask(mask)`: shortcut, every file is 0644 so the mask never matters.
+    fn my_umask(_ctx, _mask: u32) -> SysResult {
+        Ok(0o022)
+    }
+}
+```
+
+- `p` is the program's handle: its syscall table, environment (`p.env`),
+  stack size (`p.stack_size`, 8 MiB by default) and `p.permissive()`
+  (every missing syscall returns `-ENOSYS`, logged, instead of stopping:
+  to see how far a program gets; don't ship it).
+- One line per syscall, `nr::` implied (`p.syscall(nr::READ, fds.read())`
+  is the same). To replace a ready-made handler, change the function on
+  its line. Registering a syscall twice panics at boot. Helpers that set
+  up a kind of program are plain functions taking `p`.
+- Custom handlers, three forms:
+  - **`handler!` (preferred):** typed arguments taken from x0, x1, ... in
+    order (trailing ones can be left out): `u64`, `usize`, `i64`, `u32`,
+    `i32`, `FdNum`, `UserPtr<T>` (a checked pointer: `.read(ctx)`,
+    `.write(ctx, v)`, for `u8` also `.bytes(ctx, len)`, `.cstr(ctx,
+    max)`). See `purebin::args`, and `crates/purebin-posix/src/` for many
+    examples.
+  - A plain `fn(ctx: &mut Ctx, args: [u64; 6]) -> SysResult`.
+  - A closure for one-liners. It may capture up to 16 bytes of `Copy`
+    data, typically a subsystem instance: `move |ctx, args| my_read(fds,
+    ctx, args)`.
+- Return `Ok(value)` or `Err(Errno::...)`; the program sees `-errno`
+  (`Errno(n)` for any Linux number). Return values follow the *raw*
+  syscall, not the libc wrapper (raw `getcwd` returns the length).
+- `Ctx` reads and writes program memory safely (`user_bytes`,
+  `user_bytes_mut`, `user_cstr`, `read_user`, `write_user`: `EFAULT` for
+  unmapped addresses); `ctx.program()` is the program making the call.
+- Your own kind of descriptor (a fake device, a generated `/proc` file)
+  is a type implementing `sys::fd::OpenFile`, installed by a custom
+  handler with `fds.install(...)`; see `sys::fd`'s docs.
+- A handler never waits: it calls `ctx.block(key, deadline, on_wake)`
+  and returns, and another handler `thread::wake(key, n)`s it; see
+  `purebin::thread`.
+
+## Subsystems
+
+Handlers that need state (open files, paths, epoll instances) belong to a
+*subsystem instance*, created in `setup`; its methods return the
+handlers. A kernel only contains the subsystems it creates.
+
+| Instance | Created with | Handlers |
+|---|---|---|
+| file descriptors | `let fds = sys::fd::Fds::new(p);` | `fds.read()`, `write`, `readv`, `writev`, `pread64`, `pwrite64`, `lseek`, `close`, `dup`, `dup3`, `fcntl`, `fstat`, `ftruncate`, `getdents64`, `fsync`, `mmap` (files too) |
+| files by path | `let files = sys::fs::Files::new(fds, root);` | `files.openat()`, `newfstatat`, `statx`, `faccessat`, `mkdirat`, `unlinkat`, `renameat`, `symlinkat`, `readlinkat`, ... |
+| eventfd, epoll | `let poll = sys::poll::Poll::new(fds);` | `poll.eventfd2()`, `poll.register_epoll(p)`, `ppoll`, `pselect6` |
+
+- A program that only prints needs none: `sys::console::write` and
+  `writev` know fds 1 and 2 by number. Use `fds.write()` once the program
+  opens files, reads stdin, or redirects fd 1 (`dup2`).
+- Name the instances `fds`, `files` and `poll`: stop reports suggest
+  bound handlers by those names, with the line that creates the instance.
+- Root file systems: `sys::fs::Ram` (writable, in RAM; embedded files
+  copied on first write; as a program's root, each run starts from a
+  fresh copy), `ReadOnly`
+  (embedded files in place; `ReadOnly::from_tar` for a whole tree),
+  `files.mount(path, fs)` for more, `sys::fs::Dev` for `/dev/null`. Parent
+  directories of `root.file` paths exist; give a program other
+  directories it expects with `root.dir`. See `sys::fs`'s docs.
+- Time: the wall clock is 2026-01-01 00:00:00 UTC plus uptime, and there
+  is no time zone (local time is UTC unless `TZ` is set), so output with
+  dates is the same every run. `AT_RANDOM` is fixed too.
+
+## Ready-made handlers
+
+The list, each with its shortcut in one line, is `ALL` in
+[`crates/purebin/src/ready_list.rs`](crates/purebin/src/ready_list.rs),
+grouped by topic. Read it when planning a kernel. The same note appears
+in stop reports under each suggested handler, and in the summary. One
+handler can serve several syscalls (`sys::ignore` for `MUNMAP`,
+`MPROTECT`, `MADVISE`, ...).
+
+Typical sets (see `programs/*/src/main.rs`):
+
+- **Static musl C:** `SET_TID_ADDRESS`, `IOCTL`, `WRITEV`, `EXIT_GROUP`, plus
+  `BRK`/`MMAP`/`MUNMAP` if it allocates.
+- **Dynamically linked glibc C:** the loader needs `BRK`, `MMAP`,
+  `OPENAT`, `READ`, `FSTAT`, `CLOSE`, `FACCESSAT` (`/etc/ld.so.preload`),
+  `MPROTECT` and `MUNMAP` (both `sys::ignore`); glibc's startup adds
+  `SET_TID_ADDRESS`, `SET_ROBUST_LIST`, `RSEQ`, `PRLIMIT64`, `GETRANDOM`;
+  then `WRITE`, `EXIT_GROUP` (`programs/hello-glibc`).
+- **glibc threads:** the glibc set plus `CLONE3` (`sys::thread::clone3`),
+  `FUTEX`, `EXIT` (→ `sys::thread::exit_thread`), `GETTID`,
+  `RT_SIGACTION`, `RT_SIGPROCMASK`, `MADVISE` (`programs/cpp-threads`).
+- **Node.js:** the glibc threads set plus clocks, identity (`CAPGET` →
+  `sys::process::capget_none`, uids, `GETPID`, `READLINKAT` for
+  `/proc/self/exe`, `GETCWD`, `UNAME`, `SYSINFO`), libuv's event loop
+  (`EPOLL_*`, `EVENTFD2`, `PIPE2`, `IO_URING_SETUP` → `sys::unavailable`),
+  `PRCTL`, `FCNTL`, `IOCTL`. `purebin_node`'s `node.register` adds what
+  Node itself needs (`programs/node`).
+- **npm:** the Node set plus `STATX`, `MKDIRAT`, `PWRITEV`, `RENAMEAT`,
+  `GETPPID`, `SOCKET`; `npm install` adds `GETDENTS64`, `PREAD64`,
+  `NEWFSTATAT`, `SYMLINKAT`, `FCHMODAT` (ignored), `UMASK`, `GETRUSAGE`,
+  `SCHED_GETAFFINITY` (`programs/npm`, `programs/npm-install`).
+- **Reading files (musl stdio):** `OPENAT`, `READ`, `READV`, `LSEEK`, `CLOSE`.
+- **Writing files (musl):** `OPENAT`, `WRITE`, `READ`, `LSEEK`, `CLOSE`,
+  plus what the program does to them: `PWRITE64`/`PREAD64`, `FTRUNCATE`,
+  `NEWFSTATAT`, `RENAMEAT`, `UNLINKAT`; `fopen("a")` adds `FCNTL`
+  (`programs/files`).
+- **SQLite:** the C set plus `OPENAT`, `FACCESSAT`, `FSTAT`, `NEWFSTATAT`,
+  `FCNTL` (locks), `PREAD64`, `READ`, `READV`, `LSEEK`, `CLOSE`,
+  `GETPID`, `GETUID`, `GETEUID`, `CLOCK_GETTIME`, `RT_SIGACTION`,
+  `RT_SIGPROCMASK` (`programs/sqlite3`); writing adds `PWRITE64`, `FSYNC`,
+  `UNLINKAT`, `FCHOWN`, `MREMAP` (`programs/sqlite3-rw`).
+- **Directories:** `OPENAT`, `GETDENTS64`, `NEWFSTATAT`, `MKDIRAT`,
+  `UNLINKAT` (`AT_REMOVEDIR`), `CLOSE`, `LSEEK` for `rewinddir`; zig's
+  musl `opendir` asks for the CPU count (`SCHED_GETAFFINITY`).
+- **Rust std (musl):** `SET_TID_ADDRESS`, `PPOLL`, `RT_SIGACTION`,
+  `RT_SIGPROCMASK`, `SIGALTSTACK`, `BRK`, `MMAP`, `MUNMAP`, `MPROTECT`,
+  `WRITE`, `EXIT_GROUP`; `GETRANDOM` for HashMap, `CLOCK_GETTIME` for
+  `Instant`, `GETTID` if it panics. Files add `OPENAT`, `FCNTL`, `FSTAT`,
+  `NEWFSTATAT`, `READ`, `CLOSE`.
+- **musl pthreads:** the C set plus `MMAP`, `MPROTECT`, `MUNMAP`,
+  `RT_SIGPROCMASK`, `CLONE`, `FUTEX`, `EXIT` (→
+  `sys::thread::exit_thread`), `NANOSLEEP`/`SCHED_YIELD` if it sleeps or
+  yields (`programs/threads`).
+- **Go (static, `CGO_ENABLED=0`):** `SCHED_GETAFFINITY`, `OPENAT`, `READ`,
+  `CLOSE`, `FCNTL`, `PRLIMIT64`, `MMAP`, `MUNMAP`, `MADVISE`, `PRCTL`,
+  `RT_SIGACTION`, `RT_SIGPROCMASK`, `SIGALTSTACK`, `CLONE`, `GETTID`,
+  `FUTEX`, `NANOSLEEP`, `CLOCK_GETTIME`, `WRITE`, `EXIT_GROUP`; timers add
+  `EPOLL_CREATE1`, `EVENTFD2`, `EPOLL_CTL`, `EPOLL_PWAIT`; contention adds
+  `SCHED_YIELD`, `TGKILL`, `GETPID`, `EXIT` (`programs/gostuff`). Go's `os`
+  registers every fd with epoll (files get `EPERM`, as on Linux);
+  `programs/esbuild` adds directory listing. The trace starts with ~190
+  `mmap`/`prctl`/`munmap` calls: Go tries address hints above our 39-bit
+  address space and falls back. Harmless.
+
+If a handler would be useful to other programs, add it to the library:
+
+1. a documented `pub fn` in `crates/purebin-posix/src/`, written with
+   `handler!` (say what shortcut it takes);
+2. an `r!(nr::..., module::handler, "note")` entry in `ALL` in
+   `crates/purebin/src/ready_list.rs`, so stop reports suggest it (and a
+   line in the typical sets above, if it belongs to one);
+3. for cases it deliberately doesn't handle (a kernel limitation, not a
+   program mistake): `return Err(ctx.unsupported(Errno::EINVAL,
+   format_args!("...")))`, so the refusal shows up as `UNSUPPORTED`
+   instead of a silent error.
+
+## Choosing a shortcut
+
+Prefer the smallest behavior that keeps *this* program correct:
+
+- A syscall whose result the program ignores: return `Ok(0)`.
+- A query with a fixed answer (uid, terminal size): return a constant.
+- Something the program can live without (signals, `madvise`): `Ok(0)`,
+  or an error the program handles (check with `trace`).
+- Anything the output depends on: implement it properly.
+
+## Getting a binary
+
+- C: `zig cc -target aarch64-linux-musl -static -O2 -o out prog.c`, then
+  `llvm-objcopy --strip-debug out` (`programs/hello-c/user/build.sh`).
+  zig's musl mallocs with `mmap` only and asks for the CPU count.
+- Rust: a standalone Cargo project in `user/` with its own `[workspace]`,
+  `target = "aarch64-unknown-linux-musl"` and `linker = "rust-lld"`
+  (`programs/hello-rust/user/`).
+- Go: `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath
+  -ldflags=-w` (drops DWARF, keeps symbols; `programs/esbuild/user/build.sh`).
+- Existing C projects: `programs/lua/user/build.sh` (a pinned download,
+  built with zig). Assembly: `programs/hello-asm/user/build.sh`.
+- Binaries are committed with the program and embedded with
+  `purebin::include_aligned!`. Large is fine (esbuild is 11 MiB): pages
+  are mapped in place, shared and copied on write. Too big to commit
+  (Node): from the Nix store (`purebin_fetch::nix`, `purebin_node`),
+  fetched and cached by the kernel.
+- Keep the source and build script in `programs/<name>/user/`, data files
+  in `programs/<name>/files/`. Don't stage anything in a new directory
+  under `programs/` before `xtask new`: every directory there must be a
+  crate, or every cargo command fails.
+
+## Dynamically linked programs
+
+A binary with a `PT_INTERP` runs as on Linux: the kernel loads the program
+and the dynamic loader it names, which opens and maps the shared libraries
+itself. So the loader and every library are files, at the paths a real
+system has them:
+
+```rust
+let root = sys::fs::ReadOnly::new(); // or Ram, if the program writes files
+root.file("/lib/ld-linux-aarch64.so.1", purebin::include_aligned!("../bin/lib/ld-linux-aarch64.so.1"));
+root.file("/lib64/libc.so.6", purebin::include_aligned!("../bin/lib/libc.so.6"));
+let fds = sys::fd::Fds::new(p);
+let files = sys::fs::Files::new(fds, root); // also how the kernel finds the loader
+```
+
+- `xtask new` writes these lines (commented out) for the loader and the
+  direct dependencies. A missing indirect one shows as "error while
+  loading shared libraries" (exit 127).
+- Copy the loader and libraries from one arm64 Linux system, all from the
+  same glibc (Fedora: `/lib64`, Debian: `/lib/aarch64-linux-gnu`).
+  `zig cc -target aarch64-linux-gnu.2.28` builds a binary for an older
+  glibc (`programs/hello-glibc/user/build.sh`). Programs from the Nix
+  store name their loader and libraries by store path: nothing to set up
+  (`programs/nix-hello`).
+- Reports name the file for addresses in a library
+  (`pc 0x200017f770 (libc.so.6+0x9f770) <__ptmalloc_init+0x48>`).
+
+## Several programs, and what connects them
+
+A kernel can run several programs, each with its own address space,
+syscall table and descriptors (`k.program` again, its own `Fds`), side by
+side as threads on the one CPU. They share only what their handlers
+share. The kernel exits when every program has exited, with the last
+one's status. Where to read on:
+
+| To | Use | Example |
+|---|---|---|
+| pipe one program into another | `sys::pipe::new()`, `fds.set(1, w)` | `programs/pipeline` |
+| connect over TCP, or from the Mac | `purebin_net` (`Net`, `Sockets`, `host_port!`) | `programs/sockets`, `programs/devserver-host` |
+| start programs (`posix_spawn`, `fork`, `execve`) | `sys::spawn` (the harness decides each exec) | `programs/spawn`, `programs/git-clone` |
+| pass a tree from one program to the next | `sys::fs::Output`, `files.output` | `programs/devserver` |
+| edit an input from the harness | `sys::fs::Source` | `programs/devserver` |
+| read a host directory | `purebin_host::Host`, `host_dir!` | `programs/hostfs` |
+| run again when inputs change | `sys::rerun::when_changed` | `programs/reads`, `programs/restart` |
+| reuse results across boots | `purebin_host::cache` (`cache.action`) | `programs/cache-hits` |
+| run a tool per item of a tree | `purebin_map::Map` | `programs/codegen` |
+| a program from the Nix store | `purebin_fetch::nix` | `programs/nix-hello` |
+| a git repository's tree | `purebin_git::Git` | `programs/git-tree` |
+| a file pinned by hash | `purebin_fetch::download` | |
+| advance a test in phases | `k.when_settled` (a driver) | `programs/codegen` |
+| watch it live | `purebin_dashboard`, `purebin_dashboard_files` | `programs/devserver-host` |
+
+Work runs on demand: a value (an output, a map's tree, a checkout, a
+store path) is made only when a program that runs mounts it, and a
+program that mounts one starts once it's there. The model is in
+`purebin::Node`'s docs. The dev-server scenario shows most of it at once:
+
+```rust
+let deps = sys::fs::Output::new(sys::fs::Publish::Exit);
+npm_files.mount("/app", app);                            // app: a Source the harness edits
+npm_files.output("/app/node_modules", deps);             // each npm run writes a fresh tree
+cache.action("npm-ci", npm, npm_files, deps);            // npm runs only on a cache miss
+server_files.mount("/app", app);
+server_files.mount("/app/node_modules", deps);           // starts once deps is there
+sys::rerun::when_changed(server, server_files);          // restarts when what it read changed
+```
+
+Only what a program actually read counts: an edit to a file nobody read
+restarts nothing, and a tree recomputed to the same bytes restarts no
+consumer.

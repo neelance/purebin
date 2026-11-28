@@ -7,7 +7,7 @@ goal and the principles: the `purebin` crate's docs
 deferred until a program needs them. History is the git log: each
 commit message says what changed and why, with its code size (lines)
 against the estimate.
-To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
+To write a kernel for a program, read `README.md` first.
 
 ## Layout
 
