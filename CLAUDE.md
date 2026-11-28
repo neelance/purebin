@@ -24,7 +24,9 @@ To write a kernel for a program, read `README.md` first.
     of goes back to its template's pool for the next one, its instances
     taking it on: `Subsystem::attached`); the `Subsystem` hooks), thread
     (threads on the one CPU: switching, block/wake, deadlock report),
-    clock, ready (the ready-made handler list as strings:
+    clock, bytes (`Bytes`: file contents, embedded or counted page
+    frames, freed with their last holder; a page mapped from them holds
+    it: `mmu::hold_frame`), ready (the ready-made handler list as strings:
     `ready_list.rs`), nr (syscall numbers), hash (SHA-256: the CPU's
     instructions, else the `sha2` crate), simd (`simd::with`: kernel code
     using FP/SIMD registers), virtio (glue for the `virtio-drivers` crate:
@@ -44,7 +46,7 @@ To write a kernel for a program, read `README.md` first.
     embedded files in place; `fs/reads.rs`: read tracking,
     of the inputs (by kind: `FileSystem::kind`, `Kind::Fixed`/`Named`/`Tracked`,
     tracked unless a file system says otherwise; `files.inputs()`);
-    `fs/output.rs`: a run's tree, written in a `Ram` swapped in per run,
+    `fs/output.rs`: a run's tree, written in one `Ram` emptied per run,
     published as a `Tree`, or each run starting from one (`start_from`);
     `fs/dev.rs`: `/dev/null` and `/dev/zero`; `fs/generated.rs`: files
     made by the kernel at each open, like `/proc`), `poll` eventfd/epoll,

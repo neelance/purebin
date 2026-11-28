@@ -60,6 +60,14 @@ pub struct ReadOnly {
 }
 
 impl ReadOnly {
+    /// The embedded bytes of file `node` (`None`: not a file).
+    fn data(&self, node: usize) -> Option<&'static [u8]> {
+        match self.nodes.borrow()[node].kind {
+            Kind::File(d) => Some(d),
+            Kind::Dir(_) | Kind::Link(_) => None,
+        }
+    }
+
     /// An empty file system (just its root directory). Lives for the rest
     /// of the run.
     pub fn new() -> &'static ReadOnly {
@@ -206,7 +214,7 @@ impl ReadOnly {
                 b'1' => {
                     // A hard link: the same contents under another name.
                     let target = link.strip_prefix(b"./").unwrap_or(link);
-                    let contents = fs.lookup(Path::parse(target).map(|p| p.as_bytes().to_vec()).unwrap_or_default().as_slice()).ok().and_then(|n| fs.contents(n));
+                    let contents = fs.lookup(Path::parse(target).map(|p| p.as_bytes().to_vec()).unwrap_or_default().as_slice()).ok().and_then(|n| fs.data(n));
                     if let Some(d) = contents {
                         fs.put(rel, Kind::File(d), perm);
                     }
@@ -294,11 +302,8 @@ impl FileSystem for ReadOnly {
         Ok(Rc::new(ReadOnlyFile { fs: self, node }))
     }
 
-    fn contents(&self, node: usize) -> Option<&'static [u8]> {
-        match self.nodes.borrow()[node].kind {
-            Kind::File(d) => Some(d),
-            Kind::Dir(_) | Kind::Link(_) => None,
-        }
+    fn contents(&self, node: usize) -> Option<purebin::Bytes> {
+        self.data(node).map(purebin::Bytes::from_static)
     }
 
     fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {
@@ -329,7 +334,7 @@ struct ReadOnlyFile {
 
 impl OpenFile for ReadOnlyFile {
     fn read(&self, buf: &mut [u8], off: usize) -> Result<usize, Errno> {
-        match self.fs.contents(self.node) {
+        match self.fs.data(self.node) {
             Some(d) => Ok(copy_at(d, off, buf)),
             None => Err(Errno::EISDIR),
         }
@@ -366,7 +371,7 @@ impl OpenFile for ReadOnlyFile {
         Some(self.fs.nodes.borrow()[self.node].path.clone())
     }
 
-    fn fixed_contents(&self) -> Option<&'static [u8]> {
+    fn fixed_contents(&self) -> Option<purebin::Bytes> {
         self.fs.contents(self.node)
     }
 }

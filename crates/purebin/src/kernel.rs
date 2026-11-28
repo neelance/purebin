@@ -543,14 +543,14 @@ impl Template {
         self.state().envp
     }
 
-    /// Its binary for process `p` (an ELF file in memory that stays): the
-    /// embedded one, or the file at its path in `p`'s files (through its
+    /// Its binary for process `p` (the pages a process maps from it hold
+    /// them): the embedded one, or the file at its path in `p`'s files (through its
     /// subsystems, [`Subsystem::file`]). `None` (logged): not there.
     #[doc(hidden)]
-    pub fn binary_for(&self, p: &Program) -> Option<&'static [u8]> {
+    pub fn binary_for(&self, p: &Program) -> Option<crate::Bytes> {
         let binary = self.state().binary;
         match binary {
-            Binary::Elf(elf) => Some(elf),
+            Binary::Elf(elf) => Some(crate::Bytes::from_static(elf)),
             Binary::Path(path) => {
                 let elf = hooks(p).find_map(|s| s.file(path.as_bytes()));
                 if elf.is_none() {
@@ -705,7 +705,7 @@ impl Program {
             return;
         };
         switch_program(index);
-        let frame = crate::process::load_program(self, elf);
+        let frame = crate::process::load_program(self, &elf);
         crate::thread::spawn_main(frame, index, pid);
         for sub in hooks(self) {
             sub.program_started(self);
@@ -1131,7 +1131,7 @@ fn handler_name<F>() -> &'static str {
 pub trait Subsystem {
     /// The contents of the file at `path`, if this subsystem has it. The
     /// ELF loader finds a program's dynamic loader (`PT_INTERP`) this way.
-    fn file(&self, _path: &[u8]) -> Option<&'static [u8]> {
+    fn file(&self, _path: &[u8]) -> Option<crate::Bytes> {
         None
     }
     /// Extra lines at the end of the syscall summary.

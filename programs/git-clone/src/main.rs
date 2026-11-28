@@ -245,7 +245,7 @@ fn setup(k: &mut Kernel) {
     // shell and the tools its scripts name. A script runs with bash when
     // its #! line names bash or /bin/sh. Only git starts the HTTPS helper.
     let git_core = leak(format!("{GIT}/libexec/git-core/"));
-    let contents = move |path: &str| -> Option<&'static [u8]> {
+    let contents = move |path: &str| -> Option<purebin::Bytes> {
         match path.strip_prefix("/nix/store/") {
             Some(rel) => store.tree().read(rel),
             None => {
@@ -258,7 +258,7 @@ fn setup(k: &mut Kernel) {
     let decide = move |e: &sys::spawn::Exec| {
         let p = e.full_path();
         if let Some(interp) = e.interpreter(contents) {
-            return if interp == bash_sh || interp == "/bin/sh" { e.script(sh, interp) } else { e.refuse(Errno::ENOENT) };
+            return if interp == bash_sh || interp == "/bin/sh" { e.script(sh, &interp) } else { e.refuse(Errno::ENOENT) };
         }
         match p {
             _ if p == format!("{git_core}git-remote-https") => e.run(remote),
@@ -336,8 +336,8 @@ impl Show {
             println!("git clone exited with {status}");
             let repo = self.repo;
             let show = |path: &str| {
-                let data = sys::fs::Var::tree(repo).read(path).unwrap_or(b"(missing)\n");
-                println!("repo/{path}: {}", core::str::from_utf8(data).unwrap_or("?").trim_end());
+                let data = sys::fs::Var::tree(repo).read(path).unwrap_or(purebin::Bytes::from_static(b"(missing)\n"));
+                println!("repo/{path}: {}", core::str::from_utf8(&data).unwrap_or("?").trim_end());
             };
             show(".git/HEAD");
             show(".git/shallow");
@@ -346,7 +346,7 @@ impl Show {
             // What the hook wrote (gone when git starts again: a fresh root).
             let ran = self.root.view(); // what the run wrote
             if let Ok(node) = ran.lookup(b"tmp/hook.txt") {
-                print!("{}", core::str::from_utf8(ran.contents(node).unwrap_or(b"")).unwrap_or("?"));
+                print!("{}", core::str::from_utf8(ran.contents(node).unwrap_or(purebin::Bytes::EMPTY).as_slice()).unwrap_or("?"));
             }
             println!("-> exit {status}");
         }

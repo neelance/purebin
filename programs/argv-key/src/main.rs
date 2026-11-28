@@ -56,8 +56,8 @@ fn setup(k: &mut Kernel) {
     // The output: both actions' statuses (their outputs, read below).
     let ran = purebin::exit_code::first_failure(&[a, b]);
     k.exit_code(purebin_timeline::then(ran, move |_| {
-        let said = b_out.tree().read("said.txt").unwrap_or(b"(nothing)\n");
-        println!("b said: {}", core::str::from_utf8(said).unwrap_or("?").trim_end());
+        let said = b_out.tree().read("said.txt").unwrap_or(purebin::Bytes::from_static(b"(nothing)\n"));
+        println!("b said: {}", core::str::from_utf8(&said).unwrap_or("?").trim_end());
         println!("a: ran {}x, {} cache hits; b: ran {}x, {} cache hits", a.runs(), a.hits(), b.runs(), b.hits());
     }));
 }

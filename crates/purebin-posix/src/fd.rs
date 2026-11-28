@@ -111,10 +111,11 @@ pub trait OpenFile: core::any::Any {
     fn path(&self) -> Option<Vec<u8>> {
         None
     }
-    /// Its contents, if they are bytes that never change (embedded in the
-    /// kernel image): `mmap` then maps page-aligned ones directly instead
-    /// of copying them (copy-on-write).
-    fn fixed_contents(&self) -> Option<&'static [u8]> {
+    /// Its contents as they are now, if it has them in memory: `mmap`
+    /// then maps page-aligned ones directly instead of copying them
+    /// (copy-on-write; the mapping holds them, and the file copies its
+    /// bytes before a later write).
+    fn fixed_contents(&self) -> Option<purebin::Bytes> {
         None
     }
 }
@@ -771,13 +772,13 @@ pub mod handlers {
             let at = map_anonymous(ctx, addr, len, prot, flags)?;
             // Only what the file has: pages past its end stay untouched.
             let n = (st.size as usize).saturating_sub(offset as usize).min(len);
-            // Whole pages of embedded, page-aligned contents are mapped in
+            // Whole pages of page-aligned contents in memory are mapped in
             // place (copy-on-write); the rest is copied.
             let mut copied_from = 0;
-            if let Some(data) = f.file.fixed_contents().filter(|d| d.as_ptr() as usize % purebin::mmu::PAGE_SIZE == 0) {
+            if let Some(data) = f.file.fixed_contents().filter(|d| d.frame_at(0).is_some()) {
                 let whole = n / purebin::mmu::PAGE_SIZE * purebin::mmu::PAGE_SIZE;
                 for p in (0..whole).step_by(purebin::mmu::PAGE_SIZE) {
-                    purebin::mmu::map_user_shared(at + p, data.as_ptr() as usize + offset as usize + p);
+                    purebin::mmu::map_user_shared(at + p, data.frame_at(offset as usize + p).expect("a page of the file"));
                 }
                 purebin::mmu::sync();
                 copied_from = whole;

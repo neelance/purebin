@@ -76,9 +76,9 @@ fn setup(k: &mut Kernel) {
     // The output: the three actions' statuses (b's output read below).
     let ran = purebin::exit_code::first_failure(&[a, b, c]);
     k.exit_code(purebin_timeline::then(ran, move |_| {
-        let text = b_out.tree().read("result.txt").unwrap_or(b"(nothing)\n");
+        let text = b_out.tree().read("result.txt").unwrap_or(purebin::Bytes::from_static(b"(nothing)\n"));
         println!("b's output:");
-        for line in core::str::from_utf8(text).unwrap_or("?").lines() {
+        for line in core::str::from_utf8(&text).unwrap_or("?").lines() {
             println!("{line}");
         }
         for (name, x) in [("a", a), ("b", b), ("c", c)] {

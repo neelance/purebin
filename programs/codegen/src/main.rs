@@ -107,9 +107,9 @@ fn show(step: &'static purebin_map::Map) {
 
 fn print_file(step: &'static purebin_map::Map, path: &str) {
     let out = step.reader().tree().mount();
-    let text = out.lookup(&path.as_bytes()[1..]).ok().and_then(|n| out.contents(n)).unwrap_or(b"(missing)\n");
+    let text = out.lookup(&path.as_bytes()[1..]).ok().and_then(|n| out.contents(n)).unwrap_or(purebin::Bytes::from_static(b"(missing)\n"));
     println!("   {path}:");
-    for line in core::str::from_utf8(text).unwrap_or("?").lines() {
+    for line in core::str::from_utf8(text.as_slice()).unwrap_or("?").lines() {
         println!("     {line}");
     }
 }

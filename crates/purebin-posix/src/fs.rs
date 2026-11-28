@@ -51,7 +51,7 @@ macro_rules! read_only_through {
                 if access.write { return Err(Errno::EROFS) }
                 $base.open(node, access)
             }
-            fn contents(&$s, node: usize) -> Option<&'static [u8]> { $base.contents(node) }
+            fn contents(&$s, node: usize) -> Option<purebin::Bytes> { $base.contents(node) }
             fn read_only(&$s) -> bool { true }
             fn readlink(&$s, node: usize) -> Option<&'static [u8]> { $base.readlink(node) }
             fn children(&$s, node: usize) -> Vec<(Vec<u8>, usize)> { $base.children(node) }
@@ -154,6 +154,7 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 
 use purebin::args::{FdNum, UserPtr};
+use purebin::Bytes;
 use purebin::handler;
 use crate::fd::{Fds, O_ACCMODE, O_CLOEXEC, Open, OpenFile, S_IFDIR, S_IFLNK, Stat};
 use purebin::kernel::Node;
@@ -211,9 +212,10 @@ pub trait FileSystem {
     fn stat(&self, node: usize) -> Stat;
     /// Opens `node` for the descriptor table.
     fn open(&'static self, node: usize, access: Access) -> Result<Rc<dyn OpenFile>, Errno>;
-    /// The bytes of file `node` (the ELF loader reads `PT_INTERP` this way;
-    /// exports too). `None` for a directory.
-    fn contents(&self, node: usize) -> Option<&'static [u8]>;
+    /// The bytes of file `node`, as a handle that keeps them as they are
+    /// (the ELF loader reads `PT_INTERP` this way; trees and exports too).
+    /// `None` for a directory, or a file made at each open.
+    fn contents(&self, node: usize) -> Option<Bytes>;
     /// Creates an empty file (the caller checked nothing is there).
     fn create(&self, _path: &[u8]) -> Result<usize, Errno> {
         Err(Errno::EROFS)
@@ -413,11 +415,18 @@ pub fn walk(fs: &dyn FileSystem, dir: &[u8]) -> Vec<(Vec<u8>, usize)> {
     out
 }
 
+/// Announces `data` as exported file `path` (the host copies it from RAM
+/// after the exit): kept for good, the kernel exits after this.
+fn export(path: &str, data: Option<Bytes>) {
+    purebin::console::export_file(path, data.as_ref().map(Bytes::as_slice));
+    core::mem::forget(data);
+}
+
 /// The whole contents of file `node` of `fs`: in place if it has them,
 /// else read.
 pub fn read_all(fs: &'static dyn FileSystem, node: usize) -> Result<Vec<u8>, Errno> {
     if let Some(d) = fs.contents(node) {
-        return Ok(d.to_vec());
+        return Ok(d.as_slice().to_vec());
     }
     let f = fs.open(node, Access::READ)?;
     let mut out = Vec::new();
@@ -763,7 +772,7 @@ impl Files {
                     let mut full = alloc::string::String::from(dir);
                     full.push('/');
                     full.push_str(core::str::from_utf8(&path).unwrap_or("?"));
-                    purebin::console::export_file(&full, fs.contents(child));
+                    export(&full, fs.contents(child));
                 }
                 lines.push(line);
             }
@@ -930,7 +939,7 @@ impl Files {
 struct Loader(&'static Files);
 
 impl purebin::kernel::Subsystem for Loader {
-    fn file(&self, path: &[u8]) -> Option<&'static [u8]> {
+    fn file(&self, path: &[u8]) -> Option<Bytes> {
         purebin::kernel::Subsystem::file(self.0, path)
     }
 }
@@ -982,7 +991,7 @@ impl purebin::kernel::Subsystem for Files {
         }
     }
 
-    fn file(&self, path: &[u8]) -> Option<&'static [u8]> {
+    fn file(&self, path: &[u8]) -> Option<Bytes> {
         let (fs, node) = self.lookup(path).ok()?;
         fs.contents(node)
     }
@@ -1001,8 +1010,7 @@ impl purebin::kernel::Subsystem for Files {
 
     fn at_exit(&self) {
         for path in self.exports.borrow().iter() {
-            let data = self.lookup(path.as_bytes()).ok().and_then(|(fs, node)| fs.contents(node));
-            purebin::console::export_file(path, data);
+            export(path, self.lookup(path.as_bytes()).ok().and_then(|(fs, node)| fs.contents(node)));
         }
         for dir in self.trees.borrow().iter() {
             self.send_tree(dir);

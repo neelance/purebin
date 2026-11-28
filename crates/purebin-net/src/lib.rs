@@ -965,7 +965,7 @@ impl purebin_posix::fs::FileSystem for Hosts {
         }
         self.file.open(node, access)
     }
-    fn contents(&self, node: usize) -> Option<&'static [u8]> {
+    fn contents(&self, node: usize) -> Option<purebin::Bytes> {
         self.file.contents(node)
     }
     fn read_only(&self) -> bool {

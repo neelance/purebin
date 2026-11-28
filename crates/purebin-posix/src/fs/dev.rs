@@ -44,7 +44,7 @@ impl FileSystem for Dev {
     fn open(&'static self, node: usize, _access: Access) -> Result<Rc<dyn OpenFile>, Errno> {
         Ok(Rc::new(DevFile(node)))
     }
-    fn contents(&self, _node: usize) -> Option<&'static [u8]> {
+    fn contents(&self, _node: usize) -> Option<purebin::Bytes> {
         None
     }
     /// `O_TRUNC` on a device does nothing, as on Linux (`> /dev/null`).

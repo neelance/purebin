@@ -338,22 +338,36 @@ impl Cache {
     fn get_tree(&self, hash: &[u8]) -> Option<&'static Ram> {
         let manifest = self.get_blob(b"trees", hash)?;
         let ram = Ram::new();
-        let leak = purebin::leak_str;
+        let path = |p: &[u8]| alloc::string::String::from_utf8_lossy(&[b"/", p].concat()).into_owned();
+        // The files' contents, packed into one block of frames (each ELF
+        // file on a page of its own: mappable), each file holding its part.
+        let mut files = Vec::new();
         for line in manifest.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
             let f: Vec<&[u8]> = line.splitn(4, |&b| b == b'\t').collect();
             match f[..] {
-                [b"d", path] => {
-                    ram.dir(leak(&[b"/", path].concat()));
-                }
-                [b"l", target, path] => {
-                    ram.symlink(leak(&[b"/", path].concat()), leak(target));
-                }
-                [b"f", _mode, blob, path] => {
-                    let data = self.get_blob(b"blobs", blob)?;
-                    ram.file(leak(&[b"/", path].concat()), Box::leak(data.into_boxed_slice()));
+                [b"d", p] => drop(ram.dir(&path(p))),
+                [b"l", target, p] => drop(ram.symlink(&path(p), purebin::leak_str(target))),
+                [b"f", mode, blob, p] => {
+                    let exec = core::str::from_utf8(mode).ok().and_then(|m| u32::from_str_radix(m, 8).ok()).is_some_and(|m| m & 0o111 != 0);
+                    files.push((path(p), exec, self.get_blob(b"blobs", blob)?));
                 }
                 _ => return None,
             }
+        }
+        let page = purebin::mmu::PAGE_SIZE;
+        let mut size: usize = 0;
+        let mut at = Vec::with_capacity(files.len());
+        for (_, _, data) in &files {
+            size = if data.starts_with(b"\x7fELF") { size.next_multiple_of(page) } else { size.next_multiple_of(8) };
+            at.push(size);
+            size += data.len();
+        }
+        let mut block = if size == 0 { purebin::Bytes::EMPTY } else { purebin::Bytes::alloc(size)? };
+        for ((_, _, data), &at) in files.iter().zip(&at) {
+            block.write_at(at, data);
+        }
+        for ((p, exec, data), &at) in files.iter().zip(&at) {
+            ram.file_bytes(p, block.slice(at..at + data.len()), *exec);
         }
         Some(ram)
     }

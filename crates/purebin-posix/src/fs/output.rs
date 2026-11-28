@@ -75,7 +75,7 @@ impl Output {
     pub fn new(publish: Publish) -> &'static Output {
         Box::leak(Box::new(Output {
             publish,
-            writing: Box::leak(Box::new(Writer(Cell::new(Ram::new())))),
+            writing: Box::leak(Box::new(Writer(Ram::new()))),
             start: Cell::new(None),
             published: RefCell::new(Tree::empty()),
             publishes: Cell::new(0),
@@ -113,12 +113,16 @@ impl Output {
         self.writing.get()
     }
 
-    /// The producer starts a run: a fresh tree.
+    /// The producer starts a run: a fresh tree, written in the same `Ram`
+    /// emptied (the last run's files stay with the tree published from
+    /// them, which shares their bytes).
     pub(super) fn start_run(&self) {
-        self.writing.set(match self.start.get() {
-            Some(input) => Ram::from_tree(&input.published.borrow()),
-            None => Ram::new(),
-        });
+        let ram = self.writing.get();
+        ram.clear();
+        if let Some(input) = self.start.get() {
+            let tree = input.published.borrow().clone();
+            ram.fill_from(&tree);
+        }
     }
 
     /// The producer's run `p` ended: its tree is published if the rule
@@ -182,16 +186,14 @@ impl Var for Output {
     }
 }
 
-/// What the producer's runs write: each run's `Ram`, swapped in when the
-/// run starts, under one mount ([`Files::output`](super::Files::output)).
-struct Writer(Cell<&'static Ram>);
+/// What the producer's runs write ([`Files::output`](super::Files::output)):
+/// one `Ram`, emptied when a run starts, seen as the run's own output (not
+/// an input: [`Kind::Fixed`]).
+struct Writer(&'static Ram);
 
 impl Writer {
     fn get(&self) -> &'static Ram {
-        self.0.get()
-    }
-    fn set(&self, ram: &'static Ram) {
-        self.0.set(ram);
+        self.0
     }
 }
 
@@ -205,7 +207,7 @@ impl FileSystem for Writer {
     fn open(&'static self, node: usize, access: Access) -> Result<Rc<dyn OpenFile>, Errno> {
         self.get().open(node, access)
     }
-    fn contents(&self, node: usize) -> Option<&'static [u8]> {
+    fn contents(&self, node: usize) -> Option<purebin::Bytes> {
         self.get().contents(node)
     }
     fn create(&self, path: &[u8]) -> Result<usize, Errno> {

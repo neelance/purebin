@@ -15,9 +15,10 @@
 //! first asked and kept in each node: equal contents, equal hash, however
 //! they were built.
 //!
-//! Shortcut: file contents are `&'static` bytes (embedded, or leaked
-//! when copied in from elsewhere), as a `Ram`'s are; freeing them with
-//! their last tree comes later.
+//! File contents are [`Bytes`]: embedded, or frames shared with whoever
+//! else holds them (the `Ram` a run wrote them in, a program mapping
+//! them), freed with the last. Shortcut: link targets are `&'static`
+//! (leaked when copied in).
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -28,6 +29,7 @@ use core::cell::{OnceCell, RefCell};
 
 use super::{Access, FileSystem, Path, put_dirents, DT_DIR, DT_LNK, DT_REG};
 use crate::fd::{OpenFile, S_IFDIR, S_IFLNK, S_IFREG, Stat, copy_at};
+use purebin::Bytes;
 use purebin::hash::{Sha256, sha256};
 use purebin::syscall::Errno;
 
@@ -43,7 +45,7 @@ struct Dir {
 }
 
 struct File {
-    bytes: &'static [u8],
+    bytes: Bytes,
     exec: bool,
     hash: OnceCell<[u8; 32]>,
 }
@@ -56,10 +58,10 @@ enum Entry {
 }
 
 /// What is at a path of a [`Tree`] ([`Tree::get`]).
-pub enum Item<'a> {
+pub enum Item {
     Dir,
-    File { bytes: &'a [u8], exec: bool },
-    Link(&'a [u8]),
+    File { bytes: Bytes, exec: bool },
+    Link(&'static [u8]),
 }
 
 impl Entry {
@@ -69,7 +71,7 @@ impl Entry {
             Entry::File(f) => *f.hash.get_or_init(|| {
                 let mut h = Sha256::new();
                 h.update(if f.exec { b"fx\0" } else { b"f-\0" });
-                h.update(&sha256(f.bytes));
+                h.update(&sha256(f.bytes.as_slice()));
                 h.finish()
             }),
             Entry::Link(t) => {
@@ -150,12 +152,18 @@ impl Tree {
     /// This tree with a file at `path` holding `bytes` (mode 0644);
     /// directories on the way are made.
     pub fn file(&self, path: &str, bytes: &'static [u8]) -> Tree {
-        self.with(path, Some(Entry::File(Rc::new(File { bytes, exec: false, hash: OnceCell::new() }))))
+        self.file_bytes(path, Bytes::from_static(bytes), false)
+    }
+
+    /// This tree with a file at `path` holding `bytes` (shared), mode 0755
+    /// if `exec`.
+    pub fn file_bytes(&self, path: &str, bytes: Bytes, exec: bool) -> Tree {
+        self.with(path, Some(Entry::File(Rc::new(File { bytes, exec, hash: OnceCell::new() }))))
     }
 
     /// As [`file`](Self::file), executable (mode 0755).
     pub fn executable(&self, path: &str, bytes: &'static [u8]) -> Tree {
-        self.with(path, Some(Entry::File(Rc::new(File { bytes, exec: true, hash: OnceCell::new() }))))
+        self.file_bytes(path, Bytes::from_static(bytes), true)
     }
 
     /// This tree with an empty directory at `path` (what was there goes).
@@ -184,17 +192,17 @@ impl Tree {
     }
 
     /// What is at `path` (links aren't followed).
-    pub fn get(&self, path: &str) -> Option<Item<'static>> {
+    pub fn get(&self, path: &str) -> Option<Item> {
         Some(match self.entry(path.as_bytes())? {
             Entry::Dir(_) => Item::Dir,
-            Entry::File(f) => Item::File { bytes: f.bytes, exec: f.exec },
+            Entry::File(f) => Item::File { bytes: f.bytes.clone(), exec: f.exec },
             Entry::Link(t) => Item::Link(t),
         })
     }
 
     /// The contents of the file at `path`, if there is one (links aren't
     /// followed).
-    pub fn read(&self, path: &str) -> Option<&'static [u8]> {
+    pub fn read(&self, path: &str) -> Option<Bytes> {
         match self.get(path)? {
             Item::File { bytes, .. } => Some(bytes),
             _ => None,
@@ -228,20 +236,9 @@ impl Tree {
         Tree::from_fs_at(fs, b"")
     }
 
-    /// Everything in `fs` as a tree, file contents copied: for a file
-    /// system that will be emptied and reused (a layer's
-    /// [`refill`](super::Ram::refill)).
-    pub fn copied_from(fs: &'static dyn FileSystem) -> Tree {
-        Tree::build(fs, b"", true)
-    }
-
     /// Everything under directory `dir` of `fs` as a tree (its root is
-    /// `dir`).
+    /// `dir`): the files' bytes shared, not copied.
     pub fn from_fs_at(fs: &'static dyn FileSystem, dir: &[u8]) -> Tree {
-        Tree::build(fs, dir, false)
-    }
-
-    fn build(fs: &'static dyn FileSystem, dir: &[u8], copy: bool) -> Tree {
         let mut b = TreeBuilder::new();
         for (path, node) in super::walk(fs, dir) {
             let path = core::str::from_utf8(&path).unwrap_or_else(|_| panic!("tree: a path that isn't UTF-8"));
@@ -250,7 +247,7 @@ impl Tree {
                 S_IFDIR => b.dir(path),
                 S_IFLNK => b.symlink(path, fs.readlink(node).unwrap_or(b"")),
                 _ => {
-                    let bytes = fs.contents(node).filter(|_| !copy).or_else(|| super::read_all(fs, node).ok().map(purebin::leak)).unwrap_or(b"");
+                    let bytes = fs.contents(node).or_else(|| super::read_all(fs, node).ok().and_then(|d| Bytes::copy_of(&d))).unwrap_or(Bytes::EMPTY);
                     b.file(path, bytes, st.mode & 0o111 != 0)
                 }
             }
@@ -260,8 +257,8 @@ impl Tree {
 
     /// Everything in it, parents before what's in them: each path
     /// (absolute) and what is there.
-    pub fn walk(&self) -> Vec<(String, Item<'static>)> {
-        fn go(d: &Dir, at: &str, out: &mut Vec<(String, Item<'static>)>) {
+    pub fn walk(&self) -> Vec<(String, Item)> {
+        fn go(d: &Dir, at: &str, out: &mut Vec<(String, Item)>) {
             for (name, e) in &d.entries {
                 let path = alloc::format!("{at}/{}", core::str::from_utf8(name).unwrap_or("?"));
                 match e {
@@ -269,7 +266,7 @@ impl Tree {
                         out.push((path.clone(), Item::Dir));
                         go(sub, &path, out);
                     }
-                    Entry::File(f) => out.push((path, Item::File { bytes: f.bytes, exec: f.exec })),
+                    Entry::File(f) => out.push((path, Item::File { bytes: f.bytes.clone(), exec: f.exec })),
                     Entry::Link(t) => out.push((path, Item::Link(t))),
                 }
             }
@@ -367,7 +364,7 @@ impl TreeBuilder {
     }
 
     /// A file at `path` holding `bytes`.
-    pub fn file(&mut self, path: &str, bytes: &'static [u8], exec: bool) {
+    pub fn file(&mut self, path: &str, bytes: Bytes, exec: bool) {
         self.put(path, Some(Build::Done(Entry::File(Rc::new(File { bytes, exec, hash: OnceCell::new() })))));
     }
 
@@ -462,9 +459,9 @@ impl FileSystem for TreeFs {
         }
         Ok(Rc::new(TreeFile { fs: self, node }))
     }
-    fn contents(&self, node: usize) -> Option<&'static [u8]> {
+    fn contents(&self, node: usize) -> Option<Bytes> {
         match self.entry(node) {
-            Entry::File(f) => Some(f.bytes),
+            Entry::File(f) => Some(f.bytes.clone()),
             _ => None,
         }
     }
@@ -496,9 +493,9 @@ struct TreeFile {
 
 impl OpenFile for TreeFile {
     fn read(&self, buf: &mut [u8], off: usize) -> Result<usize, Errno> {
-        match self.fs.contents(self.node) {
-            Some(d) => Ok(copy_at(d, off, buf)),
-            None => Err(Errno::EISDIR),
+        match self.fs.entry(self.node) {
+            Entry::File(f) => Ok(copy_at(f.bytes.as_slice(), off, buf)),
+            _ => Err(Errno::EISDIR),
         }
     }
     fn seekable(&self) -> bool {
@@ -529,7 +526,7 @@ impl OpenFile for TreeFile {
             _ => children.get(pos - 2).map(|(name, n, dtype)| (*n as u64 + 10, *dtype, &name[..], pos + 1)),
         })
     }
-    fn fixed_contents(&self) -> Option<&'static [u8]> {
+    fn fixed_contents(&self) -> Option<Bytes> {
         self.fs.contents(self.node)
     }
 }

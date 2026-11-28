@@ -52,6 +52,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, OnceCell, RefCell};
 
+use purebin::Bytes;
 use purebin::hash::sha256;
 use purebin::kernel::{Node, Subsystem};
 use purebin_host::cache::hex;
@@ -604,11 +605,13 @@ fn base64(s: &str) -> Option<Vec<u8>> {
 /// Unpacks a NAR (Nix's archive format) into a tree, at `at`: its root is
 /// the store path itself (a directory, a file or a link).
 ///
-/// File contents are copied once into memory of their own, laid out so
-/// that every ELF file (binary, shared library) starts on a page: the ELF
-/// loader and `mmap` then map its pages in place, one copy shared by every
-/// program (as Linux's page cache does). Other files are packed. The NAR
-/// is freed (its RAM goes back to the heap, for the next one).
+/// File contents are copied once into one block of frames ([`Bytes`]),
+/// laid out so that every ELF file (binary, shared library) starts on a
+/// page: the ELF loader and `mmap` then map its pages in place, one copy
+/// shared by every program (as Linux's page cache does). Other files are
+/// packed. Each file holds its part of the block; the block goes with the
+/// last tree holding one. The NAR is freed (its RAM goes back to the heap,
+/// for the next one).
 fn unpack(nar: Vec<u8>, at: &str) -> Result<Tree, &'static str> {
     let mut entries = Vec::new();
     {
@@ -628,38 +631,24 @@ fn unpack(nar: Vec<u8>, at: &str) -> Result<Tree, &'static str> {
             size += data.len();
         }
     }
-    let contents: &'static mut [u8] = if size == 0 {
-        &mut []
-    } else {
-        // Whole pages: the heap gives those page-aligned.
-        let layout = core::alloc::Layout::from_size_align(size.next_multiple_of(page), page).map_err(|_| "too large")?;
-        let ptr = unsafe { alloc::alloc::alloc(layout) };
-        if ptr.is_null() {
-            alloc::alloc::handle_alloc_error(layout);
-        }
-        unsafe { core::slice::from_raw_parts_mut(ptr, size) }
-    };
+    let mut contents = if size == 0 { Bytes::EMPTY } else { Bytes::alloc(size).ok_or("out of memory for its contents")? };
     let mut offsets = offsets.into_iter();
     let mut files = Vec::with_capacity(entries.len());
     for e in &entries {
         if let Entry::File { data, .. } = e {
             let at = offsets.next().expect("an offset per file");
-            contents[at..at + data.len()].copy_from_slice(&nar[data.clone()]);
+            contents.write_at(at, &nar[data.clone()]);
             files.push(at..at + data.len());
         }
     }
     drop(nar);
-    let contents: &'static [u8] = contents;
     let mut files = files.into_iter();
     let mut tree = TreeBuilder::new();
     for e in entries {
         match e {
-            Entry::Dir(at) => tree.dir(at),
-            Entry::File { at, exec, .. } => {
-                let data = &contents[files.next().expect("a range per file")];
-                tree.file(at, data, exec);
-            }
-            Entry::Symlink(at, target) => tree.symlink(at, target.as_bytes()),
+            Entry::Dir(at) => tree.dir(&at),
+            Entry::File { at, exec, .. } => tree.file(&at, contents.slice(files.next().expect("a range per file")), exec),
+            Entry::Symlink(at, target) => tree.symlink(&at, target.as_bytes()),
         }
     }
     Ok(tree.finish())
@@ -667,10 +656,10 @@ fn unpack(nar: Vec<u8>, at: &str) -> Result<Tree, &'static str> {
 
 /// A NAR entry, in order (a directory before what's in it).
 enum Entry {
-    Dir(&'static str),
+    Dir(String),
     /// `data`: where its contents are in the NAR.
-    File { at: &'static str, exec: bool, data: core::ops::Range<usize> },
-    Symlink(&'static str, &'static str),
+    File { at: String, exec: bool, data: core::ops::Range<usize> },
+    Symlink(String, &'static str),
 }
 
 struct NarReader<'a> {
@@ -718,15 +707,15 @@ impl<'a> NarReader<'a> {
                     return Err("a file without contents");
                 }
                 let data = self.range()?;
-                self.entries.push(Entry::File { at: leak_str(at.as_bytes()), exec, data });
+                self.entries.push(Entry::File { at: String::from(at), exec, data });
             }
             b"symlink" => {
                 self.expect(b"target")?;
                 let target = self.string()?;
-                self.entries.push(Entry::Symlink(leak_str(at.as_bytes()), leak_str(target)));
+                self.entries.push(Entry::Symlink(String::from(at), leak_str(target)));
             }
             b"directory" => {
-                self.entries.push(Entry::Dir(leak_str(at.as_bytes())));
+                self.entries.push(Entry::Dir(String::from(at)));
                 loop {
                     match self.string()? {
                         b")" => break,

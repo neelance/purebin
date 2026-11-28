@@ -70,7 +70,7 @@ impl FileSystem for Generated {
         };
         Ok(Rc::new(Snapshot { fs: self, node, bytes }))
     }
-    fn contents(&self, _node: usize) -> Option<&'static [u8]> {
+    fn contents(&self, _node: usize) -> Option<purebin::Bytes> {
         None
     }
     fn read_only(&self) -> bool {

@@ -65,7 +65,7 @@ use core::cell::{Cell, RefCell};
 use purebin::hash::sha256;
 use purebin::kernel::{Ended, Kernel, Program, Node};
 use purebin_host::cache::{Cache, hex};
-use purebin::{leak, leak_str};
+use purebin::leak_str;
 use purebin_posix::fd::{Fds, O_WRONLY, Open, S_IFDIR, S_IFLNK};
 use purebin_posix::fs::{Access, FileSystem, Files, Ram};
 use purebin_net::{HostOutbound, Net, Sockets};
@@ -414,8 +414,8 @@ impl Git {
 
     /// What git wrote to its stdout.
     fn stdout(&self) -> String {
-        let data = self.out.lookup(b"stdout").ok().and_then(|n| self.out.contents(n)).unwrap_or(b"");
-        String::from_utf8_lossy(data).into_owned()
+        let data = self.out.lookup(b"stdout").ok().and_then(|n| self.out.contents(n)).unwrap_or(purebin::Bytes::EMPTY);
+        String::from_utf8_lossy(&data).into_owned()
     }
 
     /// `rev`'s commit in `git ls-remote` output: lines `<id>\t<ref>`; an
@@ -436,7 +436,7 @@ impl Git {
     fn take_clone(&self, c: &Checkout, commit: &str) -> Result<&'static Ram, String> {
         let root = self.root.view(); // what git wrote
         let dir = format!("repo{}", c.n);
-        let head = root.lookup(format!("{dir}/.git/HEAD").as_bytes()).ok().and_then(|n| root.contents(n)).unwrap_or(b"");
+        let head = root.lookup(format!("{dir}/.git/HEAD").as_bytes()).ok().and_then(|n| root.contents(n)).unwrap_or(purebin::Bytes::EMPTY);
         if head.trim_ascii() != commit.as_bytes() {
             return Err(format!("the clone's HEAD is {:?}, not {commit}", String::from_utf8_lossy(head.trim_ascii())));
         }
@@ -445,17 +445,18 @@ impl Git {
             if path == b".git" || path.starts_with(b".git/") {
                 continue;
             }
-            let rel = leak_str(&[b"/", &path[..]].concat()); // inside the tree
+            let rel = String::from_utf8_lossy(&[b"/", &path[..]].concat()).into_owned(); // inside the tree
             match root.stat(node).mode & 0o170000 {
                 S_IFDIR => {
-                    tree.dir(rel);
+                    tree.dir(&rel);
                 }
                 S_IFLNK => {
-                    tree.symlink(rel, leak_str(root.readlink(node).unwrap_or(b"")));
+                    tree.symlink(&rel, leak_str(root.readlink(node).unwrap_or(b"")));
                 }
-                // A copy: git's next run starts an empty layer.
+                // Shared: git's next run starts an empty layer, the tree
+                // keeps the bytes.
                 _ => {
-                    tree.file(rel, leak(root.contents(node).unwrap_or(b"").to_vec()));
+                    tree.file_bytes(&rel, root.contents(node).unwrap_or(purebin::Bytes::EMPTY), false);
                 }
             }
         }

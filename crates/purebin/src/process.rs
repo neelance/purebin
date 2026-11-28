@@ -107,19 +107,21 @@ struct Loaded {
     phdr: usize,
     phnum: usize,
     /// The `PT_INTERP` path (the dynamic loader), without its NUL.
-    interp: Option<&'static [u8]>,
+    interp: Option<crate::Bytes>,
 }
 
 /// Maps one `PT_LOAD` segment: file bytes `offset..offset+filesz` at
-/// `start`, zeros up to `end`. If the ELF is page-aligned in the kernel
-/// image (`purebin::include_aligned!`), every page that lies entirely in
-/// the file's bytes is mapped to the embedded bytes themselves, shared and
-/// copy-on-write (as Linux maps a file's pages); only pages with `.bss` in
-/// them, or past the file's end, get RAM of their own and a copy.
-fn map_segment(elf: &'static [u8], start: usize, offset: usize, filesz: usize, end: usize) {
+/// `start`, zeros up to `end`. If the ELF's bytes are page-aligned
+/// (`purebin::include_aligned!`, a file in frames: [`Bytes::frame_at`](crate::Bytes::frame_at)),
+/// every page that lies entirely in the file's bytes is mapped to those
+/// bytes themselves, shared and copy-on-write (as Linux maps a file's
+/// pages; the mapping holds them); only pages with `.bss` in them, or past
+/// the file's end, get RAM of their own and a copy.
+fn map_segment(file: &crate::Bytes, start: usize, offset: usize, filesz: usize, end: usize) {
+    let elf = file.as_slice();
     // ELF lays segments out so that offset and address agree modulo the
     // page size: page `p` of the segment holds file bytes from `file_page`.
-    let shareable = elf.as_ptr() as usize % PAGE_SIZE == 0 && offset % PAGE_SIZE == start % PAGE_SIZE;
+    let shareable = file.frame_at(0).is_some() && offset % PAGE_SIZE == start % PAGE_SIZE;
     let file_end = start + filesz;
     let mut page = align_down(start, PAGE_SIZE);
     while page < end {
@@ -127,7 +129,7 @@ fn map_segment(elf: &'static [u8], start: usize, offset: usize, filesz: usize, e
         let file_page = (offset + page).wrapping_sub(start);
         let whole = page + PAGE_SIZE <= file_end && file_page.wrapping_add(PAGE_SIZE) <= elf.len();
         if shareable && whole && !mmu::is_user_mapped(page) {
-            mmu::map_user_shared(page, elf.as_ptr() as usize + file_page);
+            mmu::map_user_shared(page, file.frame_at(file_page).expect("a page of the file"));
         } else {
             mmu::map_user_page(page);
             mmu::sync();
@@ -146,7 +148,8 @@ fn map_segment(elf: &'static [u8], start: usize, offset: usize, filesz: usize, e
 
 /// Copies `elf`'s `PT_LOAD` segments into user memory, `bias` added to their
 /// addresses. `what` names the file in panic messages.
-fn load(elf: &'static [u8], bias: usize, what: &str) -> Loaded {
+fn load(file: &crate::Bytes, bias: usize, what: &str) -> Loaded {
+    let elf = file.as_slice();
     assert!(elf.len() >= 64 && &elf[0..4] == b"\x7fELF", "{what} is not an ELF file");
     assert!(elf[4] == 2 && elf[5] == 1, "{what} is not a 64-bit little-endian ELF");
     assert!(u16_at(elf, 18) == 183, "{what} is not an AArch64 ELF (e_machine {})", u16_at(elf, 18));
@@ -175,15 +178,15 @@ fn load(elf: &'static [u8], bias: usize, what: &str) -> Loaded {
         match p.kind {
             PT_INTERP => {
                 assert!(p.offset + p.filesz <= elf.len() && p.filesz > 0, "{what}: bad PT_INTERP");
-                let path = &elf[p.offset..p.offset + p.filesz];
-                interp = Some(path.strip_suffix(&[0]).unwrap_or(path));
+                let nul = elf[p.offset + p.filesz - 1] == 0;
+                interp = Some(file.slice(p.offset..p.offset + p.filesz - usize::from(nul)));
             }
             PT_PHDR => phdr_addr = Some(p.vaddr + bias),
             PT_LOAD => {
                 assert!(p.offset + p.filesz <= elf.len() && p.filesz <= p.memsz, "{what}: bad PT_LOAD segment {i}");
                 let start = p.vaddr + bias;
                 let seg_end = start + p.memsz;
-                map_segment(elf, start, p.offset, p.filesz, seg_end);
+                map_segment(file, start, p.offset, p.filesz, seg_end);
                 end = end.max(align_up(seg_end, PAGE_SIZE));
                 lowest = lowest.min(start);
                 // The program headers usually live inside the first segment.
@@ -203,7 +206,8 @@ fn load(elf: &'static [u8], bias: usize, what: &str) -> Loaded {
 /// program names its dynamic loader in `PT_INTERP`; a subsystem must
 /// provide that file (`sys::fs::Files` does), and the kernel loads it too
 /// and starts there, as Linux does.
-pub(crate) fn load_program(p: &'static crate::Program, elf: &'static [u8]) -> TrapFrame {
+pub(crate) fn load_program(p: &'static crate::Program, file: &crate::Bytes) -> TrapFrame {
+    let elf = file.as_slice();
     let (argv, own_envp) = {
         let s = p.state();
         (s.argv, s.envp)
@@ -218,7 +222,7 @@ pub(crate) fn load_program(p: &'static crate::Program, elf: &'static [u8]) -> Tr
         Some(t) => panic!("unsupported ELF type {t} (need an executable)"),
         None => panic!("program is not an ELF file"),
     };
-    let program = load(elf, bias, "program");
+    let program = load(file, bias, "program");
     let entry = program.entry;
     let image_end = program.end;
     // With several programs, reports name each one's own code too.
@@ -231,6 +235,7 @@ pub(crate) fn load_program(p: &'static crate::Program, elf: &'static [u8]) -> Tr
     let (start_pc, interp_base) = match program.interp {
         None => (entry, 0),
         Some(path) => {
+            let path = path.as_slice();
             let name = core::str::from_utf8(path).unwrap_or("?");
             let Some(ld) = crate::kernel::hooks(p).find_map(|s| s.file(path)) else {
                 panic!(
@@ -238,8 +243,8 @@ pub(crate) fn load_program(p: &'static crate::Program, elf: &'static [u8]) -> Tr
                      dynamic loader at {name} (and the shared libraries it needs)"
                 );
             };
-            assert!(ld.len() >= 18 && u16_at(ld, 16) == 3, "dynamic loader {name} is not a shared object (ET_DYN)");
-            let loaded = load(ld, INTERP_BASE, name);
+            assert!(ld.len() >= 18 && u16_at(ld.as_slice(), 16) == 3, "dynamic loader {name} is not a shared object (ET_DYN)");
+            let loaded = load(&ld, INTERP_BASE, name);
             add_module(path, INTERP_BASE, INTERP_BASE, loaded.end);
             (loaded.entry, INTERP_BASE)
         }

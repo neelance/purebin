@@ -56,6 +56,7 @@
 extern crate alloc;
 
 pub mod args;
+pub mod bytes;
 pub mod clock;
 pub mod arch;
 mod boot;
@@ -80,6 +81,7 @@ pub mod virtio;
 
 pub use kernel::{Ended, Kernel, Node, Program, StateRef, Subsystem, Template, register_subsystem};
 pub use args::{FdNum, UserPtr};
+pub use bytes::Bytes;
 pub use syscall::{Ctx, Errno, Handler, HandlerFn, SysResult};
 
 /// Exit code used when the kernel itself panics or faults.

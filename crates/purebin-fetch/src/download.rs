@@ -413,7 +413,7 @@ impl Downloads {
             let path = format!("out/{i}");
             // A copy: the fetcher's next run starts an empty layer.
             let ran = self.root.view(); // what the fetcher wrote
-            let data = ran.lookup(path.as_bytes()).ok().and_then(|n| ran.contents(n)).map(|d| d.to_vec());
+            let data = ran.lookup(path.as_bytes()).ok().and_then(|n| ran.contents(n)).map(|d| d.as_slice().to_vec());
             let ok = match &data {
                 Some(d) if f.hash.matches(d) => true,
                 Some(d) => {

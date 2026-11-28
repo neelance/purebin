@@ -147,8 +147,9 @@ impl Node for Worker {
             purebin::klog!("map {}: storing `{label}` in the cache failed: errno {}", self.map, e.0);
         }
         let done = match ended {
-            // Copied: the layer is emptied for the image's next run.
-            Ended::Exited(status) => (status, Tree::copied_from(self.out)),
+            // Its bytes shared: the layer lets go of them at the image's
+            // next run, the tree keeps them.
+            Ended::Exited(status) => (status, Tree::from_fs(self.out)),
             Ended::Aborted(why) => {
                 purebin::klog!("map {}: `{label}` aborted: {why}", self.map);
                 (EXIT_ABORTED, Tree::empty())
@@ -439,8 +440,7 @@ fn merge<'a>(input: Tree, outputs: impl Iterator<Item = (String, &'a Tree)>) -> 
                 (Item::Dir, Some(_)) => return Err(format!("conflict at {path}: a directory from {who}, a file from {}", owner())),
                 (_, Some(Item::Dir)) => return Err(format!("conflict at {path}: a file from {who}, a directory from another")),
                 (_, Some(_)) => return Err(format!("conflict at {path}: from {} and from {who}", owner())),
-                (Item::File { bytes, exec: false }, None) => merged = merged.file(&path, bytes),
-                (Item::File { bytes, exec: true }, None) => merged = merged.executable(&path, bytes),
+                (Item::File { bytes, exec }, None) => merged = merged.file_bytes(&path, bytes, exec),
                 (Item::Link(target), None) => merged = merged.symlink(&path, target),
             }
             owners.insert(path, who.clone());

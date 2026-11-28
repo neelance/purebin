@@ -41,7 +41,7 @@ fn setup(k: &mut Kernel) {
     // Between the run's two reads of /src/a.txt: a new tree.
     let edit = move |_ctx: &mut purebin::syscall::Ctx, _args: [u64; 6]| -> purebin::syscall::SysResult {
         src.file("/a.txt", b"two\n");
-        println!("-- /src/a.txt edited: the source now says {}", core::str::from_utf8(src.tree().read("/a.txt").unwrap_or(b"?")).unwrap_or("?").trim_end());
+        println!("-- /src/a.txt edited: the source now says {}", core::str::from_utf8(&src.tree().read("/a.txt").unwrap_or(purebin::Bytes::from_static(b"?"))).unwrap_or("?").trim_end());
         Err(purebin::syscall::Errno::ENOENT)
     };
     purebin::syscalls!(p, {

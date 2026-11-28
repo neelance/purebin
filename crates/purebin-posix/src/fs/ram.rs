@@ -13,8 +13,11 @@
 //! descriptor's offset is then the position in its listing
 //! ([`read_dir`](Table::read_dir)).
 //!
-//! File contents are freed when a file is gone (unlinked and closed) and
-//! when a growing file moves to a bigger buffer. Lookups go through an
+//! File contents are [`Bytes`](purebin::Bytes): a file lets go of them
+//! when it's gone (unlinked and closed) or moves to a bigger buffer, and
+//! they're freed with their last holder (a tree published from the file,
+//! a program mapping them, a layer's copy). A write to bytes someone else
+//! holds copies them first, so a holder's bytes never change. Lookups go through an
 //! index by path (a Nix closure is tens of thousands of entries, and Node
 //! looks up thousands of paths per run); new entries reuse free slots.
 //!
@@ -51,23 +54,18 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 
 use super::{Access, FileSystem, Path, names_directory};
-use purebin::mmu;
+use purebin::{Bytes, mmu};
 use crate::fd::{OpenFile, S_IFDIR, S_IFLNK, S_IFREG, Stat, copy_at};
 use purebin::syscall::{Ctx, Errno};
-
-#[derive(Clone, Copy)]
-enum Data {
-    /// Compiled into the kernel; copied to RAM on the first write.
-    Embedded(&'static [u8]),
-    /// `cap` bytes of RAM at `addr`, the first `len` in use.
-    Ram { addr: usize, len: usize, cap: usize },
-}
 
 /// A file or directory (see the [module docs](self)).
 #[derive(Clone)]
 pub struct File {
     path: Path,
-    data: Data,
+    /// Its contents: embedded bytes, or frames it may share (a layer's
+    /// copy, a published tree, a program's mapping); written in place
+    /// only when nobody else holds them, else copied first.
+    data: Bytes,
     /// False once unlinked; the slot is freed when the last descriptor closes.
     linked: bool,
     open: u32,
@@ -86,25 +84,19 @@ impl File {
         self.path.as_bytes()
     }
 
-    /// The current contents. Valid until the file is next written.
-    pub fn data(&self) -> &'static [u8] {
-        match self.data {
-            Data::Embedded(d) => d,
-            Data::Ram { len: 0, .. } => &[],
-            Data::Ram { addr, len, .. } => unsafe { core::slice::from_raw_parts(addr as *const u8, len) },
-        }
+    /// The current contents.
+    pub fn data(&self) -> &[u8] {
+        self.data.as_slice()
+    }
+
+    /// The current contents as a handle: they stay as they are (a later
+    /// write copies).
+    pub fn bytes(&self) -> Bytes {
+        self.data.clone()
     }
 
     pub fn len(&self) -> usize {
-        self.data().len()
-    }
-
-    /// The contents if they are still the embedded bytes (never written).
-    pub fn embedded(&self) -> Option<&'static [u8]> {
-        match self.data {
-            Data::Embedded(d) => Some(d),
-            Data::Ram { .. } => None,
-        }
+        self.data.len()
     }
 
     /// False once unlinked (the file lives on while descriptors are open).
@@ -161,7 +153,7 @@ impl Table {
         // The root directory (empty normalized path).
         let files = vec![Some(File {
             path: Path::parse(b"").unwrap(),
-            data: Data::Ram { addr: 0, len: 0, cap: 0 },
+            data: Bytes::EMPTY,
             linked: true,
             open: 0,
             dir: true,
@@ -179,7 +171,7 @@ impl Table {
         Table { files, index, free, limit: None, max: None }
     }
 
-    fn add_file(&mut self, path: &'static str, data: &'static [u8]) {
+    fn add_file(&mut self, path: &str, data: Bytes) {
         assert!(path.starts_with('/'), "file path must be absolute: {path}");
         // A file already there is replaced (open ones keep their contents).
         if self.lookup(path.as_bytes()).is_ok_and(|f| !self.file(f).is_dir()) {
@@ -187,7 +179,7 @@ impl Table {
         }
         let idx = self.create(path.as_bytes()).expect("Ram::file: path too long or under a file");
         let f = self.file_mut(idx);
-        f.data = Data::Embedded(data);
+        f.data = data;
         f.mtime = crate::time::BOOT_EPOCH;
     }
 
@@ -274,7 +266,7 @@ impl Table {
     /// Adds an entry at `p` after making sure its parent directories exist.
     fn add_entry(&mut self, p: Path, dir: bool, link: Option<&'static [u8]>) -> Result<usize, Errno> {
         self.make_parents(&p)?;
-        let data = Data::Ram { addr: 0, len: 0, cap: 0 };
+        let data = Bytes::EMPTY;
         Ok(self.put(File { path: p, data, linked: true, open: 0, dir, link, mtime: now(), exec: false }))
     }
 
@@ -346,14 +338,9 @@ impl Table {
         }
     }
 
-    /// Frees entry `idx` and its RAM buffer (an unlinked file nobody has
-    /// open any more).
+    /// Frees entry `idx` and lets go of its contents (an unlinked file
+    /// nobody has open any more).
     fn drop_entry(&mut self, idx: usize) {
-        if let Some(File { data: Data::Ram { addr, cap, .. }, .. }) = self.files[idx]
-            && cap > 0
-        {
-            mmu::free_contiguous(addr, cap);
-        }
         self.files[idx] = None;
         self.free.push(idx);
     }
@@ -399,10 +386,8 @@ impl Table {
             return Err(Errno::EISDIR);
         }
         f.mtime = now();
-        if let Data::Embedded(d) = f.data
-            && len <= d.len()
-        {
-            f.data = Data::Embedded(&d[..len]); // no copy needed
+        if len <= f.data.len() && f.data.is_shared() {
+            f.data = f.data.slice(0..len); // no copy needed
             return Ok(());
         }
         self.set_len(idx, len)
@@ -457,65 +442,55 @@ impl Table {
         let end = offset.checked_add(bytes.len()).ok_or(Errno::EINVAL)?;
         let len = self.file(idx).len().max(end);
         self.set_len(idx, len)?;
-        if let Data::Ram { addr, .. } = self.file(idx).data {
-            unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), (addr + offset) as *mut u8, bytes.len()) };
-        }
+        self.file_mut(idx).data.write_at(offset, bytes);
         self.file_mut(idx).mtime = now();
         Ok(())
     }
 
-    /// Makes file `idx` a RAM file of exactly `len` bytes: copies embedded
-    /// data, grows the buffer (doubling), and zeroes newly exposed bytes.
+    /// Makes file `idx`'s contents its own (copied if anyone else holds
+    /// them) and exactly `len` bytes: grows the buffer (doubling) and
+    /// zeroes newly exposed bytes.
     fn set_len(&mut self, idx: usize, len: usize) -> Result<(), Errno> {
-        let (addr, cur, cap) = match self.file(idx).data {
-            Data::Ram { addr, len: cur, cap } if len <= cap => (addr, cur, cap),
-            _ => self.grow(idx, len)?,
-        };
-        if len > cur {
-            unsafe { core::ptr::write_bytes((addr + cur) as *mut u8, 0, len - cur) };
+        let f = self.file(idx);
+        if f.data.is_shared() || len > f.data.capacity() {
+            self.grow(idx, len)?;
         }
-        self.file_mut(idx).data = Data::Ram { addr, len, cap };
+        self.file_mut(idx).data.set_len(len);
         Ok(())
     }
 
-    /// Gives file `idx` a RAM buffer of at least `len` bytes, keeping its
-    /// contents (up to `len`). Prefers doubling the capacity. Returns the
-    /// buffer's address, the length of the kept contents, and the capacity.
-    fn grow(&mut self, idx: usize, len: usize) -> Result<(usize, usize, usize), Errno> {
-        let data = self.file(idx).data;
-        let old = self.file(idx).data();
-        let old_cap = match data {
-            Data::Ram { cap, .. } => cap,
-            Data::Embedded(_) => 0,
+    /// Gives file `idx` contents of its own with room for at least `len`
+    /// bytes, keeping what it has (up to `len`). Prefers doubling the
+    /// capacity; grows in place when it can.
+    fn grow(&mut self, idx: usize, len: usize) -> Result<(), Errno> {
+        let shared = self.file(idx).data.is_shared();
+        let old_cap = if shared { 0 } else { self.file(idx).data.capacity() };
+        // Under its limit, if it has one (its own contents only).
+        let used: usize = match self.max {
+            Some(_) => self.files.iter().flatten().filter(|f| !f.data.is_shared()).map(|f| f.data.capacity()).sum(),
+            None => 0,
         };
-        // Under its limit, if it has one (the contents' buffers only).
-        let used: usize = self.files.iter().flatten().map(|f| if let Data::Ram { cap, .. } = f.data { cap } else { 0 }).sum();
         let fits = |t: usize| self.max.is_none_or(|max| used - old_cap + mmu::align_up(t, mmu::PAGE_SIZE) <= max);
         let targets: Vec<usize> = [len.max(old_cap * 2).max(4096), len.max(4096)].into_iter().filter(|&t| fits(t)).collect();
         if targets.is_empty() {
             return Err(self.hit_limit("out of RAM for file contents (its file system's limit, Ram::ram_limit)"));
         }
         // The newest allocation can grow in place: no copy, nothing wasted.
-        if let Data::Ram { addr, len: cur, cap } = data
-            && cap > 0
-        {
+        if !shared {
             for &t in &targets {
-                if mmu::extend_contiguous(addr, cap, t) {
-                    return Ok((addr, cur, mmu::align_up(t, mmu::PAGE_SIZE)));
+                if self.file_mut(idx).data.extend(t) {
+                    return Ok(());
                 }
             }
         }
-        // Otherwise copy to a new buffer and free the old one.
+        // Otherwise a copy in a new buffer (the old one goes with its
+        // last holder).
         for &t in &targets {
-            if let Some(addr) = mmu::alloc_contiguous(t) {
-                let keep = old.len().min(len);
-                unsafe { core::ptr::copy_nonoverlapping(old.as_ptr(), addr as *mut u8, keep) };
-                if let Data::Ram { addr: old_addr, cap, .. } = data
-                    && cap > 0
-                {
-                    mmu::free_contiguous(old_addr, cap);
-                }
-                return Ok((addr, keep, mmu::align_up(t, mmu::PAGE_SIZE)));
+            if let Some(mut new) = Bytes::alloc(t) {
+                let old = &self.file(idx).data;
+                new.write_at(0, &old.as_slice()[..old.len().min(len)]);
+                self.file_mut(idx).data = new;
+                return Ok(());
             }
         }
         Err(self.hit_limit("out of RAM for file contents"))
@@ -534,10 +509,9 @@ pub struct Ram {
     base: Option<&'static Ram>,
 }
 
-/// `f` as an entry of a copy: its bytes shared until written (as
-/// embedded files are), not open.
+/// `f` as an entry of a copy: its bytes shared until written, not open.
 fn copied(f: &File) -> File {
-    File { data: Data::Embedded(f.data()), open: 0, ..f.clone() }
+    File { open: 0, ..f.clone() }
 }
 
 impl Ram {
@@ -553,22 +527,20 @@ impl Ram {
     /// written): a tree to write on (an output's run that starts from
     /// another's published tree). Lives for the rest of the run.
     pub fn from_tree(tree: &super::Tree) -> &'static Ram {
-        use crate::fd::{S_IFDIR, S_IFLNK};
         let ram = Ram::new();
-        let fs = tree.mount();
-        for (path, node) in super::walk(fs, b"") {
-            let at = purebin::leak_str(&[b"/", &path[..]].concat());
-            let st = fs.stat(node);
-            match st.mode & 0o170000 {
-                S_IFDIR => drop(ram.dir(at)),
-                S_IFLNK => drop(ram.symlink(at, purebin::leak_str(fs.readlink(node).unwrap_or(b"")))),
-                _ => {
-                    let data = fs.contents(node).unwrap_or(b"");
-                    if st.mode & 0o111 != 0 { ram.executable(at, data) } else { ram.file(at, data) };
-                }
+        ram.fill_from(tree);
+        ram
+    }
+
+    /// Adds `tree`'s files (sharing their bytes until written).
+    pub fn fill_from(&self, tree: &super::Tree) {
+        for (path, item) in tree.walk() {
+            match item {
+                super::Item::Dir => drop(self.dir(&path)),
+                super::Item::Link(target) => drop(self.symlink(&path, core::str::from_utf8(target).unwrap_or("?"))),
+                super::Item::File { bytes, exec } => drop(self.file_bytes(&path, bytes, exec)),
             }
         }
-        ram
     }
 
     /// This file system as its programs see it, used as their root
@@ -607,13 +579,23 @@ impl Ram {
     }
 
     /// A layer's new run: its entries go (files still open stay usable
-    /// until closed; then their RAM is freed: copy what the last run wrote
-    /// first, [`Tree::copied_from`](super::Tree::copied_from)), and the
-    /// base's are copied in. [`Files`](super::Files) does this for its
+    /// until closed; bytes a tree or a mapping holds stay with it), and
+    /// the base's are copied in. [`Files`](super::Files) does this for its
     /// root at each run; for another layer (a pooled image's output) its
     /// owner does.
     pub fn refill(&self) {
         let Some(base) = self.base else { return };
+        self.clear();
+        let mut t = self.table.borrow_mut();
+        for f in base.table.borrow().files.iter().skip(1).flatten().filter(|f| f.linked) {
+            t.put(copied(f));
+        }
+    }
+
+    /// Removes every entry but the root (files still open stay usable
+    /// until closed; bytes a tree or a mapping holds stay with it): the
+    /// same `Ram` written afresh (an output's next run).
+    pub fn clear(&self) {
         let mut t = self.table.borrow_mut();
         for idx in 1..t.files.len() {
             if t.files[idx].as_ref().is_some_and(|f| f.linked) {
@@ -621,9 +603,6 @@ impl Ram {
             }
         }
         t.limit = None;
-        for f in base.table.borrow().files.iter().skip(1).flatten().filter(|f| f.linked) {
-            t.put(copied(f));
-        }
     }
 
     /// Adds a file at `path` (absolute within this file system, e.g.
@@ -631,8 +610,19 @@ impl Ram {
     /// kernel (copied to RAM on its first write), replacing a file already
     /// there (descriptors open on it keep its contents). Creates missing
     /// parent directories.
-    pub fn file(&self, path: &'static str, data: &'static [u8]) -> &Self {
-        self.table.borrow_mut().add_file(path, data);
+    pub fn file(&self, path: &str, data: &'static [u8]) -> &Self {
+        self.table.borrow_mut().add_file(path, Bytes::from_static(data));
+        self
+    }
+
+    /// As [`file`](Self::file), with contents `data` (sharing them until
+    /// written).
+    pub fn file_bytes(&self, path: &str, data: Bytes, exec: bool) -> &Self {
+        let mut t = self.table.borrow_mut();
+        t.add_file(path, data);
+        let idx = t.lookup(path.as_bytes()).expect("just added");
+        t.file_mut(idx).exec = exec;
+        drop(t);
         self
     }
 
@@ -647,20 +637,15 @@ impl Ram {
 
     /// As [`file`](Self::file), with mode 0755 (a script, a binary from a
     /// package: programs check the bit before they run it).
-    pub fn executable(&self, path: &'static str, data: &'static [u8]) -> &Self {
-        let mut t = self.table.borrow_mut();
-        t.add_file(path, data);
-        let idx = t.lookup(path.as_bytes()).expect("just added");
-        t.file_mut(idx).exec = true;
-        drop(t);
-        self
+    pub fn executable(&self, path: &str, data: &'static [u8]) -> &Self {
+        self.file_bytes(path, Bytes::from_static(data), true)
     }
 
     /// Adds an empty directory at `path` (absolute within this file
     /// system), and missing parents: for programs that write into a
     /// directory they expect to exist (creating a file under a missing
     /// directory is `ENOENT`, as on Linux).
-    pub fn dir(&self, path: &'static str) -> &Self {
+    pub fn dir(&self, path: &str) -> &Self {
         assert!(path.starts_with('/'), "directory path must be absolute: {path}");
         let mut t = self.table.borrow_mut();
         match t.mkdir(path.as_bytes()) {
@@ -674,7 +659,7 @@ impl Ram {
     /// Adds a symbolic link at `path` (absolute within this file system) to
     /// `target` (any path; it may dangle), creating missing parent
     /// directories.
-    pub fn symlink(&self, path: &'static str, target: &'static str) -> &Self {
+    pub fn symlink(&self, path: &str, target: &'static str) -> &Self {
         assert!(path.starts_with('/'), "link path must be absolute: {path}");
         let mut t = self.table.borrow_mut();
         let p = Path::parse(path.as_bytes()).expect("Ram::symlink: path too long");
@@ -734,10 +719,10 @@ impl FileSystem for Ram {
     fn open(&'static self, node: usize, _access: Access) -> Result<Rc<dyn OpenFile>, Errno> {
         Ok(Rc::new(RamFile::open(self, node)))
     }
-    fn contents(&self, node: usize) -> Option<&'static [u8]> {
+    fn contents(&self, node: usize) -> Option<Bytes> {
         let t = self.table.borrow();
         let f = t.file(node);
-        (!f.is_dir()).then(|| f.data())
+        (!f.is_dir()).then(|| f.bytes())
     }
     fn create(&self, path: &[u8]) -> Result<usize, Errno> {
         self.table.borrow_mut().create(path)
@@ -872,10 +857,11 @@ impl OpenFile for RamFile {
         })
     }
 
-    /// Embedded contents not written yet: a later write copies the file to
-    /// RAM, leaving these bytes (and a mapping of them) unchanged.
-    fn fixed_contents(&self) -> Option<&'static [u8]> {
-        self.fs.table.borrow().file(self.file).embedded()
+    /// The contents as they are: a later write copies the file (the
+    /// handle shares them), leaving these bytes (and a mapping of them)
+    /// unchanged.
+    fn fixed_contents(&self) -> Option<Bytes> {
+        Some(self.fs.table.borrow().file(self.file).bytes())
     }
 
     fn path(&self) -> Option<Vec<u8>> {

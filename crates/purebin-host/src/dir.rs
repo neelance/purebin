@@ -201,7 +201,7 @@ impl FileSystem for Host {
         Ok(Rc::new(HostFile { fs: self, node, stat, contents }))
     }
 
-    fn contents(&self, _node: usize) -> Option<&'static [u8]> {
+    fn contents(&self, _node: usize) -> Option<purebin::Bytes> {
         None
     }
 

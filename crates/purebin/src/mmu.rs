@@ -181,6 +181,70 @@ pub fn extend_contiguous(addr: usize, old_size: usize, new_size: usize) -> bool 
     true
 }
 
+/// How many holders each frame of RAM after the kernel image has, for
+/// frames that are shared: file contents ([`Bytes`](crate::Bytes): each
+/// handle holds every frame of its block) and their pages mapped into
+/// programs (each mapping holds one). Zero for a frame nobody counts (page
+/// tables, a program's private pages, the heap). Made when first needed,
+/// so a kernel that never shares a frame doesn't have it.
+static COUNTS: AtomicUsize = AtomicUsize::new(0);
+
+/// The first frame after the kernel image (the kernel image's frames are
+/// never counted or freed).
+fn first_counted() -> usize {
+    align_up(&raw const __kernel_end as usize, PAGE_SIZE)
+}
+
+/// The count of `frame`, if it's one that can be counted.
+fn count_of(frame: usize) -> Option<&'static mut u16> {
+    if frame < first_counted() || frame >= RAM_START + RAM_SIZE {
+        return None;
+    }
+    let mut table = COUNTS.load(Ordering::Relaxed);
+    if table == 0 {
+        let bytes = (RAM_SIZE / PAGE_SIZE) * core::mem::size_of::<u16>();
+        table = take_run(align_up(bytes, PAGE_SIZE)).or_else(|| bump(align_up(bytes, PAGE_SIZE))).expect("out of memory for the frame counts");
+        unsafe { ptr::write_bytes(table as *mut u8, 0, bytes) };
+        COUNTS.store(table, Ordering::Relaxed);
+    }
+    // SAFETY: one CPU; the table has an entry per frame of RAM.
+    Some(unsafe { &mut *(table as *mut u16).add((frame - RAM_START) / PAGE_SIZE) })
+}
+
+/// Adds a holder to `frame` (a frame of the kernel image: nothing to do).
+pub fn hold_frame(frame: usize) {
+    if let Some(c) = count_of(frame) {
+        *c = c.checked_add(1).expect("a frame with 65535 holders");
+    }
+}
+
+/// Takes a holder from `frame`; its count after (a frame of the kernel
+/// image: `u16::MAX`, never freed). The caller frees it at zero.
+pub fn unhold_frame(frame: usize) -> u16 {
+    match count_of(frame) {
+        Some(c) => {
+            *c = c.checked_sub(1).expect("a frame let go of more often than held");
+            *c
+        }
+        None => u16::MAX,
+    }
+}
+
+/// Holders of `frame` (`u16::MAX` for the kernel image's).
+pub fn holders(frame: usize) -> u16 {
+    count_of(frame).map_or(u16::MAX, |c| *c)
+}
+
+/// A page mapping `pa` went (unmapped, copied on write, its address space
+/// freed): a private page is freed, a shared one loses a holder and is
+/// freed with its last.
+fn drop_page(entry: u64, shared: bool) {
+    let frame = (entry & ADDR_MASK) as usize;
+    if !shared || unhold_frame(frame) == 0 {
+        free_frame(frame);
+    }
+}
+
 /// Bytes of physical memory still available: never used, plus freed.
 pub fn free_memory() -> usize {
     let next = NEXT_FRAME.load(Ordering::Relaxed);
@@ -357,8 +421,8 @@ pub fn free_space(idx: usize) {
             let l3 = (e2 & ADDR_MASK) as usize;
             for k in 0..512 {
                 let e3 = table(l3)[k];
-                if e3 & VALID != 0 && e3 & SHARED == 0 {
-                    free_frame((e3 & ADDR_MASK) as usize);
+                if e3 & VALID != 0 {
+                    drop_page(e3, e3 & SHARED != 0);
                 }
             }
             free_frame(l3);
@@ -398,6 +462,7 @@ pub fn copy_space(src: usize) -> usize {
                     continue;
                 }
                 table(new_l3)[k] = if e3 & SHARED != 0 {
+                    hold_frame((e3 & ADDR_MASK) as usize);
                     e3
                 } else {
                     let frame = alloc_frame();
@@ -510,13 +575,17 @@ pub fn map_user_page(va: usize) {
 }
 
 /// Maps user page `va` (page-aligned) to the physical frame `pa`, shared
-/// and read-only: the frame holds data embedded in the kernel image (a
-/// program's code, a library) that must never change. The first write to
-/// the page, by the program or the kernel, gives it a private copy
-/// ([`make_writable`]). Replaces whatever `va` mapped before. Callers must
-/// [`sync`] afterwards, as with [`map_user_page`] (`map_user_range` does).
+/// and read-only: the frame holds file contents that must never change (a
+/// program's code, a library): embedded in the kernel image, or a frame
+/// of [`Bytes`](crate::Bytes), which the mapping holds until it goes. The
+/// first write to the page, by the program or the kernel, gives it a
+/// private copy ([`make_writable`]). Replaces whatever `va` mapped before.
+/// Callers must [`sync`] afterwards, as with [`map_user_page`]
+/// (`map_user_range` does).
 pub fn map_user_shared(va: usize, pa: usize) {
     assert!(va % PAGE_SIZE == 0 && pa % PAGE_SIZE == 0 && is_user_va(va), "bad shared mapping {va:#x} -> {pa:#x}");
+    assert!(holders(pa) > 0, "a shared mapping of a frame nobody holds ({pa:#x})");
+    hold_frame(pa);
     set_pte(va, pa as u64 | USER_PAGE | AP_RO | SHARED);
     SHARED_PAGES.fetch_add(1, Ordering::Relaxed);
 }
@@ -527,8 +596,8 @@ pub static SHARED_PAGES: AtomicUsize = AtomicUsize::new(0);
 pub static COPIED_PAGES: AtomicUsize = AtomicUsize::new(0);
 
 /// Writes the level-3 entry for `va`, invalidating the TLB entry if
-/// something was mapped there before. A private page it replaces is freed
-/// (shared pages belong to the kernel image).
+/// something was mapped there before. A page it replaces goes
+/// ([`drop_page`]).
 fn set_pte(va: usize, entry: u64) {
     let l1 = L1_TABLE.load(Ordering::Relaxed);
     let l2 = next_table(l1, index(va, 1));
@@ -538,9 +607,7 @@ fn set_pte(va: usize, entry: u64) {
     *slot = entry;
     if old & VALID != 0 {
         unsafe { asm!("dsb ishst", "tlbi vaae1, {}", "dsb ish", "isb", in(reg) (va >> 12) as u64, options(nostack)) };
-        if old & SHARED == 0 {
-            free_frame((old & ADDR_MASK) as usize);
-        }
+        drop_page(old, old & SHARED != 0);
     }
 }
 
@@ -578,9 +645,7 @@ pub fn unmap_range(start: usize, end: usize) -> usize {
         let old = core::mem::replace(slot, 0);
         if old & VALID != 0 {
             unsafe { asm!("dsb ishst", "tlbi vaae1, {}", "dsb ish", "isb", in(reg) (va >> 12) as u64, options(nostack)) };
-            if old & SHARED == 0 {
-                free_frame((old & ADDR_MASK) as usize);
-            }
+            drop_page(old, old & SHARED != 0);
             freed += 1;
         }
         va += PAGE_SIZE;

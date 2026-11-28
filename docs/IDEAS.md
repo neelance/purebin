@@ -10,9 +10,6 @@ Reference paths are relative to the upstream repositories:
 
 ## Files and descriptors
 
-- **`FileSystem::contents` lends `&'static` bytes** that `Ram` frees on
-  unlink or truncate (code hashing them after that reads freed memory):
-  a borrow tied to the file system, or bytes kept alive by an `Rc`.
 - **Reading strings from user memory a page at a time** instead of checking
   every byte (`Ctx::user_cstr`; Starnix `mm/memory_accessor.rs`). Speed only.
 
@@ -137,12 +134,14 @@ Reference paths are relative to the upstream repositories:
   producer's tree when it goes idle (a type checker in watch mode), or
   after every change. Needs a copy (or copy-on-write) of the writer's
   tree, since the producer keeps writing into it.
-- **Freeing trees**: a `Tree`'s nodes are reference-counted, but a
-  tree's mounted views are leaked and file contents are `&'static`
-  (embedded, or leaked when copied in), so a retired output's bytes stay.
-  Contents owned by their tree (an `Rc<[u8]>`) freed with its last
-  holder need `contents()` to lend bytes for a run's lifetime instead
-  (the entry above on `contents`).
+- **What still leaks**: a tree's mounted views (`Tree::mount`, a
+  `TreeFs` per tree a variable shows: one per version of an input or an
+  output), link targets (`&'static`, leaked when copied in), a `Ram` per
+  cached tree or git checkout taken (`Ram::new` is `&'static`), and a host
+  directory's link targets per `readlink`. Each is bounded by what a
+  kernel computes, not by how often it runs, except the views (per
+  version) and `readlink`. `programs/leaks` and `programs/leaks-outputs`
+  check what's fixed.
 - **Resting while idle**: with nothing to run, the CPU spins until the
   next deadline or poll; `wfi` with the timer armed for that deadline
   would let the host rest (devices are polled, so a network kernel

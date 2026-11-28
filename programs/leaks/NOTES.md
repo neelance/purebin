@@ -16,5 +16,4 @@ child: the vfork child's and the exec'd image's), the parent's setup
 running again for each child (a `Pipes`), and the strings `execve` copied
 (path, argv, envp), all leaked.
 
-What it doesn't cover: trees' file contents and the map's outputs (their
-bytes are still `&'static`: `docs/IDEAS.md`, "Freeing trees").
+Trees' file contents (a published output's): `programs/leaks-outputs`.

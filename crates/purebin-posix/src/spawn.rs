@@ -146,11 +146,11 @@ impl Exec {
     /// harness's file systems; a link isn't followed: `None`); `None` for
     /// anything else (a binary). As Linux does it, but the harness then
     /// decides what runs: `e.script(sh, interpreter)`.
-    pub fn interpreter(&self, contents: impl Fn(&str) -> Option<&'static [u8]>) -> Option<&'static str> {
+    pub fn interpreter(&self, contents: impl Fn(&str) -> Option<purebin::Bytes>) -> Option<String> {
         let data = contents(&self.full)?;
-        let line = data.strip_prefix(b"#!")?;
+        let line = data.as_slice().strip_prefix(b"#!")?;
         let line = &line[..line.iter().position(|&b| b == b'\n').unwrap_or(line.len())];
-        core::str::from_utf8(line).ok()?.split_whitespace().next()
+        Some(String::from(core::str::from_utf8(line).ok()?.split_whitespace().next()?))
     }
     /// Runs the script at this path with `interpreter` (`sh`): argv
     /// `[name, path, args...]`, as the kernel does for a `#!` line.
