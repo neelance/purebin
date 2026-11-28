@@ -62,7 +62,7 @@ fn setup(k: &mut Kernel) {
     let reported = Cell::new(false);
     k.when_settled(move || {
         if p.ended().is_some() && !reported.replace(true) {
-            let names: Vec<_> = sys::fs::walk(store, b"").into_iter().map(|(path, _)| path).filter(|path| !path.contains(&b'/')).collect();
+            let names: Vec<_> = sys::fs::walk(store.tree().mount(), b"").into_iter().map(|(path, _)| path).filter(|path| !path.contains(&b'/')).collect();
             for name in names {
                 println!("/nix/store/{}", core::str::from_utf8(&name[33..]).unwrap_or("?"));
             }

@@ -23,9 +23,11 @@
 //! then its NAR, compressed (`URL`, `Compression`), as a download pinned
 //! by the narinfo's `FileHash` ([`purebin_fetch::download`](crate::download)).
 //! The NAR is decompressed (zstd, or none), checked against `NarHash` and
-//! `NarSize`, and unpacked into the store, at `/<hash>-<name>`. The
+//! `NarSize`, and unpacked into a [`Tree`] of its own, at `/<hash>-<name>`. The
 //! narinfo's references are fetched the same way, until the closure is
-//! complete.
+//! complete. A closure's store ([`Closure::store`], [`Nix::store_of`]) is
+//! then one tree holding its store paths' trees, shared: a variable a
+//! program mounts at `/nix/store`, whose reads are recorded by name.
 //!
 //! **Caching**: narinfos (checked again when read back) are kept in the
 //! cache like other downloads, and each NAR decompressed, as a blob named
@@ -48,14 +50,14 @@ use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::{Cell, RefCell};
+use core::cell::{Cell, OnceCell, RefCell};
 
 use purebin::hash::sha256;
 use purebin::kernel::{Node, Subsystem};
 use purebin_host::cache::hex;
 use crate::download::{Downloads, Fetch, Hash};
 use purebin::leak_str;
-use purebin_posix::fs::{FileSystem, Ram, Swap};
+use purebin_posix::fs::{Kind, Tree, TreeBuilder, Var};
 
 /// A store path a kernel needs in its cache before it boots (the
 /// fetcher's own closure, which it can't fetch): a record in
@@ -106,6 +108,8 @@ struct StorePath {
     phase: Cell<Phase>,
     fetch: RefCell<Option<Rc<Fetch>>>,
     info: RefCell<Option<NarInfo>>,
+    /// Its files once unpacked: a tree whose root holds `base`.
+    tree: RefCell<Option<Tree>>,
 }
 
 /// A closure asked for ([`Nix::closure`]): a store path and everything it
@@ -123,7 +127,6 @@ pub struct Closure {
 /// Store paths from the binary cache (see the [module docs](self)).
 pub struct Nix {
     downloads: &'static Downloads,
-    store: &'static Swap<Ram>,
     paths: RefCell<Vec<Rc<StorePath>>>,
     closures: RefCell<Vec<&'static Closure>>,
 }
@@ -138,8 +141,7 @@ impl Nix {
 
     /// A new store for `downloads` (see [`Downloads::nix`]).
     pub(crate) fn create(downloads: &'static Downloads) -> &'static Nix {
-        let later = Swap::named(Ram::new());
-        let nix: &'static Nix = Box::leak(Box::new(Nix { downloads, store: later, paths: RefCell::default(), closures: RefCell::default() }));
+        let nix: &'static Nix = Box::leak(Box::new(Nix { downloads, paths: RefCell::default(), closures: RefCell::default() }));
         purebin::kernel::register_subsystem(nix);
         nix
     }
@@ -149,12 +151,12 @@ impl Nix {
     /// `/nix/store`, where store paths name each other. A value: it's there
     /// once every closure is, so a program mounting it starts then, and
     /// it holds nothing else (not another program's store paths).
-    pub fn store_of(&'static self, closures: &[&'static Closure]) -> &'static dyn FileSystem {
+    pub fn store_of(&'static self, closures: &[&'static Closure]) -> &'static dyn Var {
         assert!(!closures.is_empty(), "nix: store_of needs a closure");
         let mut tops: Vec<&str> = closures.iter().map(|c| &*c.top).collect();
         tops.sort();
         let identity = leak_str(tops.join("+").as_bytes());
-        Box::leak(Box::new(ClosureStore { store: self.store, closures: closures.to_vec(), identity, members: RefCell::new(None) }))
+        Box::leak(Box::new(ClosureStore { closures: closures.to_vec(), identity, tree: OnceCell::new() }))
     }
 
     /// The closure of `path` (`/nix/store/<hash>-<name>`), fetched when
@@ -195,7 +197,7 @@ impl Nix {
         let url = format!("{CACHE_URL}/{}.narinfo", &base[..32]);
         let key = sha256(url.as_bytes());
         let fetch = self.file(&url, Hash::Checked { key, check: |d| NarInfo::parse(d).is_some_and(|i| i.signed()), what: "trusted signature" }, cache_only);
-        self.paths.borrow_mut().push(Rc::new(StorePath { base: base.into(), cache_only, phase: Cell::new(Phase::Info), fetch: RefCell::new(Some(fetch)), info: RefCell::new(None) }));
+        self.paths.borrow_mut().push(Rc::new(StorePath { base: base.into(), cache_only, phase: Cell::new(Phase::Info), fetch: RefCell::new(Some(fetch)), info: RefCell::new(None), tree: RefCell::new(None) }));
     }
 
     /// A file from the downloads, or only from their cache.
@@ -275,8 +277,9 @@ impl Nix {
     /// Unpacks store path `p`'s NAR (checked) into the store.
     fn unpack_nar(&self, p: &StorePath, nar: Vec<u8>) -> bool {
         let size = nar.len();
-        if let Err(why) = unpack(nar, &format!("/{}", p.base), self.store.get()) {
-            return self.fail(p, &format!("its NAR is malformed: {why}"));
+        match unpack(nar, &format!("/{}", p.base)) {
+            Ok(tree) => *p.tree.borrow_mut() = Some(tree),
+            Err(why) => return self.fail(p, &format!("its NAR is malformed: {why}")),
         }
         purebin::klog!("nix: {} ({} KB)", p.base, size >> 10);
         p.phase.set(Phase::Done);
@@ -343,7 +346,7 @@ impl Closure {
 
     /// Its store paths as a tree to mount at `/nix/store`
     /// ([`Nix::store_of`] for several closures).
-    pub fn store(&'static self) -> &'static dyn FileSystem {
+    pub fn store(&'static self) -> &'static dyn Var {
         self.nix.store_of(&[self])
     }
 
@@ -355,10 +358,10 @@ impl Closure {
     }
 
     /// The directory `path` of the top store path (`lib/node_modules/npm`)
-    /// as a read-only file system of its own (empty until it's here): to
-    /// mount where a program expects it.
-    pub fn tree(&'static self, path: &str) -> &'static dyn FileSystem {
-        Box::leak(Box::new(StoreDir { store: self.nix.store, closure: self, prefix: purebin::leak_str(format!("{}/{}", self.top, path.trim_matches('/')).as_bytes()) }))
+    /// as a tree of its own (empty until the closure is here): to mount
+    /// where a program expects it.
+    pub fn tree(&'static self, path: &str) -> &'static dyn Var {
+        Box::leak(Box::new(StoreDir { closure: self, prefix: purebin::leak_str(format!("{}/{}", self.top, path.trim_matches('/')).as_bytes()), tree: OnceCell::new() }))
     }
 
     /// The top store path, `/nix/store/<hash>-<name>`.
@@ -411,78 +414,50 @@ impl Subsystem for Nix {
     }
 }
 
-/// A directory in the store as a file system ([`Closure::tree`]): paths
-/// are looked up under its prefix; nodes are the store's own.
+/// A directory of a closure's top store path as a tree
+/// ([`Closure::tree`]), once the closure is here.
 struct StoreDir {
-    store: &'static Swap<Ram>,
-    /// Whose tree it is: it's there once the closure is.
     closure: &'static Closure,
     /// `<hash>-<name>/<dir>`: also its identity, as its paths don't name
     /// the store path.
     prefix: &'static str,
+    tree: OnceCell<Tree>,
 }
 
-impl FileSystem for StoreDir {
-    fn lookup(&self, path: &[u8]) -> Result<usize, purebin::syscall::Errno> {
-        if path.is_empty() { self.store.lookup(self.prefix.as_bytes()) } else { self.store.lookup(&[self.prefix.as_bytes(), b"/", path].concat()) }
+impl Node for StoreDir {
+    fn current(&self) -> bool {
+        self.closure.current()
     }
-    fn stat(&self, node: usize) -> purebin_posix::fd::Stat {
-        self.store.stat(node)
-    }
-    fn open(&'static self, node: usize, access: purebin_posix::fs::Access) -> Result<Rc<dyn purebin_posix::fd::OpenFile>, purebin::syscall::Errno> {
-        self.store.open(node, access)
-    }
-    fn contents(&self, node: usize) -> Option<&'static [u8]> {
-        self.store.contents(node)
-    }
-    fn read_only(&self) -> bool {
-        true
-    }
-    fn kind(&self) -> purebin_posix::fs::Kind {
-        purebin_posix::fs::Kind::Named(self.prefix)
-    }
-    fn ready_signal(&'static self) -> Option<&'static dyn Node> {
-        Some(self.closure)
-    }
-    fn version(&self) -> Option<u64> {
-        self.store.version()
-    }
-    fn readlink(&self, node: usize) -> Option<&'static [u8]> {
-        self.store.readlink(node)
-    }
-    fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {
-        self.store.children(node)
+    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
+        each(self.closure);
     }
 }
 
-/// Closures' store paths as one tree ([`Nix::store_of`]): the store,
-/// showing only them. Nodes are the store's own.
+impl Var for StoreDir {
+    fn tree(&self) -> Tree {
+        if !self.current() {
+            return Tree::empty();
+        }
+        self.tree
+            .get_or_init(|| {
+                let top = self.closure.nix.path(&self.closure.top).and_then(|p| p.tree.borrow().clone());
+                top.and_then(|t| t.subtree(self.prefix)).unwrap_or_else(Tree::empty)
+            })
+            .clone()
+    }
+    fn kind(&self) -> Kind {
+        Kind::Named(self.prefix)
+    }
+}
+
+/// Closures' store paths as one tree ([`Nix::store_of`]), made once they
+/// are all here: each store path's tree, shared.
 struct ClosureStore {
-    store: &'static Swap<Ram>,
     closures: Vec<&'static Closure>,
     /// The closures' top store paths, sorted, joined by `+`: what reads
     /// of it are relative to (its kind, `Named`).
     identity: &'static str,
-    /// Its store path basenames, once every closure is here.
-    members: RefCell<Option<Vec<String>>>,
-}
-
-impl ClosureStore {
-    /// True if `name` (`<hash>-<name>`) is one of its store paths: none
-    /// until all its closures are here.
-    fn has(&self, name: &[u8]) -> bool {
-        if self.members.borrow().is_none() {
-            if !self.current() {
-                return false;
-            }
-            let mut all = Vec::new();
-            for c in &self.closures {
-                c.nix.members(&c.top, &mut all);
-            }
-            *self.members.borrow_mut() = Some(all);
-        }
-        self.members.borrow().as_ref().is_some_and(|m| m.iter().any(|b| b.as_bytes() == name))
-    }
+    tree: OnceCell<Tree>,
 }
 
 impl Node for ClosureStore {
@@ -496,42 +471,29 @@ impl Node for ClosureStore {
     }
 }
 
-impl FileSystem for ClosureStore {
-    fn lookup(&self, path: &[u8]) -> Result<usize, purebin::syscall::Errno> {
-        let first = path.split(|&b| b == b'/').next().unwrap_or(b"");
-        if !path.is_empty() && !self.has(first) {
-            return Err(purebin::syscall::Errno::ENOENT);
+impl Var for ClosureStore {
+    fn tree(&self) -> Tree {
+        if !self.current() {
+            return Tree::empty();
         }
-        self.store.lookup(path)
+        self.tree
+            .get_or_init(|| {
+                let mut members = Vec::new();
+                for c in &self.closures {
+                    c.nix.members(&c.top, &mut members);
+                }
+                let mut b = TreeBuilder::new();
+                for base in &members {
+                    if let Some(t) = self.closures[0].nix.path(base).and_then(|p| p.tree.borrow().clone()) {
+                        b.merge(&t);
+                    }
+                }
+                b.finish()
+            })
+            .clone()
     }
-    fn stat(&self, node: usize) -> purebin_posix::fd::Stat {
-        self.store.stat(node)
-    }
-    fn open(&'static self, node: usize, access: purebin_posix::fs::Access) -> Result<Rc<dyn purebin_posix::fd::OpenFile>, purebin::syscall::Errno> {
-        self.store.open(node, access)
-    }
-    fn contents(&self, node: usize) -> Option<&'static [u8]> {
-        self.store.contents(node)
-    }
-    fn read_only(&self) -> bool {
-        true
-    }
-    fn kind(&self) -> purebin_posix::fs::Kind {
-        purebin_posix::fs::Kind::Named(self.identity)
-    }
-    fn ready_signal(&'static self) -> Option<&'static dyn Node> {
-        Some(self)
-    }
-    /// It changes once: when it's all here.
-    fn version(&self) -> Option<u64> {
-        Some(self.current() as u64)
-    }
-    fn readlink(&self, node: usize) -> Option<&'static [u8]> {
-        self.store.readlink(node)
-    }
-    fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {
-        let all = self.store.children(node);
-        if self.store.lookup(b"") == Ok(node) { all.into_iter().filter(|(name, _)| self.has(name)).collect() } else { all }
+    fn kind(&self) -> Kind {
+        Kind::Named(self.identity)
     }
 }
 
@@ -639,7 +601,7 @@ fn base64(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Unpacks a NAR (Nix's archive format) into `ram` at `at`: its root is
+/// Unpacks a NAR (Nix's archive format) into a tree, at `at`: its root is
 /// the store path itself (a directory, a file or a link).
 ///
 /// File contents are copied once into memory of their own, laid out so
@@ -647,7 +609,7 @@ fn base64(s: &str) -> Option<Vec<u8>> {
 /// loader and `mmap` then map its pages in place, one copy shared by every
 /// program (as Linux's page cache does). Other files are packed. The NAR
 /// is freed (its RAM goes back to the heap, for the next one).
-fn unpack(nar: Vec<u8>, at: &str, ram: &'static Ram) -> Result<(), &'static str> {
+fn unpack(nar: Vec<u8>, at: &str) -> Result<Tree, &'static str> {
     let mut entries = Vec::new();
     {
         let mut r = NarReader { nar: &nar, pos: 0, entries: &mut entries };
@@ -689,21 +651,18 @@ fn unpack(nar: Vec<u8>, at: &str, ram: &'static Ram) -> Result<(), &'static str>
     drop(nar);
     let contents: &'static [u8] = contents;
     let mut files = files.into_iter();
+    let mut tree = TreeBuilder::new();
     for e in entries {
         match e {
-            Entry::Dir(at) => {
-                ram.dir(at);
-            }
+            Entry::Dir(at) => tree.dir(at),
             Entry::File { at, exec, .. } => {
                 let data = &contents[files.next().expect("a range per file")];
-                if exec { ram.executable(at, data) } else { ram.file(at, data) };
+                tree.file(at, data, exec);
             }
-            Entry::Symlink(at, target) => {
-                ram.symlink(at, target);
-            }
+            Entry::Symlink(at, target) => tree.symlink(at, target.as_bytes()),
         }
     }
-    Ok(())
+    Ok(tree.finish())
 }
 
 /// A NAR entry, in order (a directory before what's in it).

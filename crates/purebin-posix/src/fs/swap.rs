@@ -1,5 +1,5 @@
 //! [`Swap`]: a file system shown through another, which code can swap
-//! for a new one (an output's tree for each run, the store as it grows).
+//! for a new one (an output's tree for each run, a map's input).
 //! What changes and is read by programs as a value is a [`Var`](super::Var)
 //! instead: a run is given one tree.
 
@@ -36,12 +36,6 @@ impl<T: ?Sized + FileSystem> Swap<T> {
     /// it changes as the kernel runs.
     pub fn input(fs: &'static T) -> &'static Swap<T> {
         Swap::new(fs, false, Kind::Tracked)
-    }
-
-    /// Read-only, and content-addressed ([`Kind::Named`]: the Nix store,
-    /// whose paths name their contents): reads are recorded by name.
-    pub fn named(fs: &'static T) -> &'static Swap<T> {
-        Swap::new(fs, false, Kind::Named(""))
     }
 
     /// The tree it shows now.

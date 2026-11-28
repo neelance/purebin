@@ -47,7 +47,7 @@ To write a kernel for a program, read `README.md` first.
     `fs/output.rs`: a run's tree, published as a `Tree`, or each run
     starting from one (`start_from`);
     `fs/swap.rs`: `Swap`, a file system shown through another that code
-    swaps: an output's run, the Nix store as it grows;
+    swaps: an output's run, a map's input;
     `fs/dev.rs`: `/dev/null` and `/dev/zero`; `fs/generated.rs`: files
     made by the kernel at each open, like `/proc`), `poll` eventfd/epoll,
     `spawn` (`Processes`: posix_spawn/vfork children, fork (memory copied
@@ -81,7 +81,9 @@ To write a kernel for a program, read `README.md` first.
     the kernel, cached),
     `nix` (store paths and their closures from cache.nixos.org: narinfo
     signatures checked, `.nar.zst` pinned by the narinfo's hash, unpacked
-    into a store tree, ELF files page-aligned), `mirror` (an HTTPS
+    into a `Tree` per store path, ELF files page-aligned; a closure's
+    store, `closure.store()`/`nix.store_of`, is a variable holding its
+    store paths' trees), `mirror` (an HTTPS
     server's immutable files over plain HTTP in a `Net`, served by the
     kernel, fetched by the downloads and cached by URL).
   - `purebin-node` (Node and its npm from the Nix store, pinned per

@@ -80,7 +80,7 @@ pub use reads::Reads;
 pub use source::Source;
 pub use swap::Swap;
 pub use output::{Output, Publish};
-pub use tree::{Item, Tree};
+pub use tree::{Item, Tree, TreeBuilder};
 pub use var::Var;
 
 /// What [`Files::mount`] takes: a file system, or a variable holding

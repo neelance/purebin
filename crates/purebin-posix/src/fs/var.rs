@@ -16,7 +16,7 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use super::{Access, FileSystem, Tree};
+use super::{Access, FileSystem, Kind, Tree};
 use crate::fd::{OpenFile, Stat};
 use purebin::kernel::Node;
 use purebin::syscall::Errno;
@@ -27,6 +27,11 @@ use purebin::syscall::Errno;
 pub trait Var: Node {
     /// The tree it holds now.
     fn tree(&self) -> Tree;
+    /// What a cache key needs of a run's reads of it ([`Kind`]): tracked,
+    /// unless its trees name themselves (a closure's store paths).
+    fn kind(&self) -> Kind {
+        Kind::Tracked
+    }
 }
 
 /// A tree shown as a file system, made once per tree held.
@@ -77,6 +82,9 @@ read_only_through!(Bound, self => self.get(), {
     fn version(&self) -> Option<u64> {
         Some(0)
     }
+    fn kind(&self) -> Kind {
+        self.var.kind()
+    }
 });
 
 /// A [`Var`]'s current tree at each look: what read tracking compares a
@@ -109,5 +117,8 @@ read_only_through!(Latest, self => self.get(), {
     fn version(&self) -> Option<u64> {
         self.get();
         Some(self.changes.get())
+    }
+    fn kind(&self) -> Kind {
+        self.var.kind()
     }
 });

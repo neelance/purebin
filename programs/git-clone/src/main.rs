@@ -246,11 +246,13 @@ fn setup(k: &mut Kernel) {
     // its #! line names bash or /bin/sh. Only git starts the HTTPS helper.
     let git_core = leak(format!("{GIT}/libexec/git-core/"));
     let contents = move |path: &str| -> Option<&'static [u8]> {
-        let (fs, rel): (&dyn FileSystem, &str) = match path.strip_prefix("/nix/store/") {
-            Some(rel) => (store, rel),
-            None => (root, path.strip_prefix('/')?),
-        };
-        fs.lookup(rel.as_bytes()).ok().and_then(|n| fs.contents(n))
+        match path.strip_prefix("/nix/store/") {
+            Some(rel) => store.tree().read(rel),
+            None => {
+                let rel = path.strip_prefix('/')?;
+                root.lookup(rel.as_bytes()).ok().and_then(|n| root.contents(n))
+            }
+        }
     };
     let bash_sh = leak(format!("{BASH}/bin/sh"));
     let decide = move |e: &sys::spawn::Exec| {

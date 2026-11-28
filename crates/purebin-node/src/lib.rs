@@ -30,7 +30,7 @@ extern crate alloc;
 use purebin::{Kernel, Program};
 use purebin_posix as sys;
 use purebin_posix::fd::Fds;
-use purebin_posix::fs::{FileSystem, Files, Ram};
+use purebin_posix::fs::{Files, Ram};
 use purebin_posix::pipe::Pipes;
 use purebin_posix::poll::Poll;
 
@@ -101,7 +101,7 @@ impl Node {
 
     /// Node's and npm's store paths: mount them at `/nix/store` (or use
     /// [`mount`](Self::mount)).
-    pub fn store(&self) -> &'static dyn FileSystem {
+    pub fn store(&self) -> &'static dyn purebin_posix::fs::Var {
         self.nix.store_of(&[self.node, self.npm])
     }
 
@@ -199,7 +199,7 @@ impl Node {
     }
 
     /// npm's files (`lib/node_modules/npm`), read-only.
-    pub fn npm(&self) -> &'static dyn FileSystem {
+    pub fn npm(&self) -> &'static dyn purebin_posix::fs::Var {
         self.npm.tree("lib/node_modules/npm")
     }
 

@@ -224,26 +224,150 @@ impl Tree {
     /// Everything in `fs` as a tree: files (executable if any `x` bit is
     /// set), directories, links.
     pub fn from_fs(fs: &'static dyn FileSystem) -> Tree {
-        let mut t = Tree::empty();
-        for (path, node) in super::walk(fs, b"") {
+        Tree::from_fs_at(fs, b"")
+    }
+
+    /// Everything under directory `dir` of `fs` as a tree (its root is
+    /// `dir`).
+    pub fn from_fs_at(fs: &'static dyn FileSystem, dir: &[u8]) -> Tree {
+        let mut b = TreeBuilder::new();
+        for (path, node) in super::walk(fs, dir) {
             let path = core::str::from_utf8(&path).unwrap_or_else(|_| panic!("tree: a path that isn't UTF-8"));
             let st = fs.stat(node);
-            t = match st.mode & 0o170000 {
-                S_IFDIR => t.dir(path),
-                S_IFLNK => t.symlink(path, fs.readlink(node).unwrap_or(b"")),
+            match st.mode & 0o170000 {
+                S_IFDIR => b.dir(path),
+                S_IFLNK => b.symlink(path, fs.readlink(node).unwrap_or(b"")),
                 _ => {
                     let bytes = fs.contents(node).or_else(|| super::read_all(fs, node).ok().map(purebin::leak)).unwrap_or(b"");
-                    if st.mode & 0o111 != 0 { t.executable(path, bytes) } else { t.file(path, bytes) }
+                    b.file(path, bytes, st.mode & 0o111 != 0)
                 }
-            };
+            }
         }
-        t
+        b.finish()
+    }
+
+    /// The directory at `path` as a tree of its own, if there is one
+    /// (shared, not copied).
+    pub fn subtree(&self, path: &str) -> Option<Tree> {
+        match self.entry(path.as_bytes())? {
+            Entry::Dir(d) => Some(Tree(d)),
+            _ => None,
+        }
     }
 
     /// A read-only file system showing this tree, to mount in a program's
     /// [`Files`](super::Files). It never changes.
     pub fn mount(&self) -> &'static dyn FileSystem {
         Box::leak(Box::new(TreeFs { dev: super::next_dev(), nodes: RefCell::new(alloc::vec![(Entry::Dir(self.0.clone()), 0)]), index: RefCell::default() }))
+    }
+}
+
+/// Builds a tree with many entries at once (a store path, a run's
+/// output): directories are mutable while it builds, so adding an entry
+/// doesn't copy its directory, and [`finish`](Self::finish) freezes them.
+#[derive(Default)]
+pub struct TreeBuilder {
+    root: BuildDir,
+}
+
+#[derive(Default)]
+struct BuildDir {
+    entries: BTreeMap<Rc<[u8]>, Build>,
+}
+
+enum Build {
+    Dir(BuildDir),
+    Done(Entry),
+}
+
+impl BuildDir {
+    /// The directory `name` in it, made if missing (a frozen one, from a
+    /// [`merge`](TreeBuilder::merge), is opened up: its entries shared).
+    fn sub(&mut self, name: &Rc<[u8]>) -> &mut BuildDir {
+        let slot = self.entries.entry(name.clone()).or_insert_with(|| Build::Dir(BuildDir::default()));
+        if let Build::Done(e) = slot {
+            let opened = match e {
+                Entry::Dir(d) => BuildDir { entries: d.entries.iter().map(|(n, e)| (n.clone(), Build::Done(e.clone()))).collect() },
+                _ => BuildDir::default(), // a file in the way: replaced
+            };
+            *slot = Build::Dir(opened);
+        }
+        match slot {
+            Build::Dir(d) => d,
+            Build::Done(_) => unreachable!(),
+        }
+    }
+
+    fn freeze(self) -> Rc<Dir> {
+        let entries = self
+            .entries
+            .into_iter()
+            .map(|(n, b)| {
+                let e = match b {
+                    Build::Dir(d) => Entry::Dir(d.freeze()),
+                    Build::Done(e) => e,
+                };
+                (n, e)
+            })
+            .collect();
+        Rc::new(Dir { entries, hash: OnceCell::new() })
+    }
+}
+
+impl TreeBuilder {
+    pub fn new() -> TreeBuilder {
+        TreeBuilder::default()
+    }
+
+    /// Where `path`'s last component goes, its parents made.
+    fn put(&mut self, path: &str, b: Option<Build>) {
+        let parts = components(path.as_bytes());
+        let Some((last, dirs)) = parts.split_last() else { return };
+        let mut d = &mut self.root;
+        for name in dirs {
+            d = d.sub(name);
+        }
+        match b {
+            Some(b) => drop(d.entries.insert(last.clone(), b)),
+            None => drop(d.sub(last)), // a directory: kept if there
+        }
+    }
+
+    /// A file at `path` holding `bytes`.
+    pub fn file(&mut self, path: &str, bytes: &'static [u8], exec: bool) {
+        self.put(path, Some(Build::Done(Entry::File(Rc::new(File { bytes, exec, hash: OnceCell::new() })))));
+    }
+
+    /// A directory at `path` (kept, with what's in it, if there is one).
+    pub fn dir(&mut self, path: &str) {
+        self.put(path, None);
+    }
+
+    /// A symbolic link at `path` to `target`.
+    pub fn symlink(&mut self, path: &str, target: &'static [u8]) {
+        self.put(path, Some(Build::Done(Entry::Link(target))));
+    }
+
+    /// Everything at the top of `tree` at the top of this one, shared
+    /// (directories of the same name are merged).
+    pub fn merge(&mut self, tree: &Tree) {
+        for (name, e) in &tree.0.entries {
+            match (e, self.root.entries.get(name)) {
+                (Entry::Dir(_), Some(_)) => {
+                    let sub = self.root.sub(name);
+                    if let Entry::Dir(d) = e {
+                        for (n, e) in &d.entries {
+                            sub.entries.insert(n.clone(), Build::Done(e.clone()));
+                        }
+                    }
+                }
+                _ => drop(self.root.entries.insert(name.clone(), Build::Done(e.clone()))),
+            }
+        }
+    }
+
+    pub fn finish(self) -> Tree {
+        Tree(self.root.freeze())
     }
 }
 

@@ -1,6 +1,6 @@
 # Trees as values (design)
 
-Status: steps 1 and 2 done (`sys::fs::Tree`, `programs/trees`; `sys::fs::Var`, runs bind trees); steps 3 to 5 left. Goal: a value changing under a running
+Status: steps 1 to 3 done (`sys::fs::Tree`, `programs/trees`; `sys::fs::Var`, runs bind trees; store paths as trees); steps 4 and 5 left. Goal: a value changing under a running
 program can't be expressed. The bug it prevents is the one
 `programs/map-snapshot` checks (a map published a new tree into a reader
 that was still reading the old one); that test is this design's
