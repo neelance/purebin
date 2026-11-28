@@ -67,7 +67,6 @@ fn setup(k: &mut Kernel) {
     let nix = downloads.nix();
     let (a, _) = version(k, cache, nix, "a", NPM_26);
     let (b, b_out) = version(k, cache, nix, "b", NPM_24);
-    // The driver reads both outputs (not a mount): it demands them.
     // The output: both actions' statuses (b's output read below).
     k.exit_code(purebin::exit_code::first_failure(&[a, b]));
     k.when_exit_code(move |_| {

@@ -154,13 +154,15 @@ Reference paths are relative to the upstream repositories:
 
 ## Action cache
 
-- **Keys from tree hashes**: a `Tree`'s hash (each directory's over its
-  sorted entries) could name it in the cache if its encoding matched
-  `trees/<sha256>`'s manifest; then a cached action over a tree with a
-  known hash (a store path's, a checkout's) could be keyed by that hash
-  instead of its reads, and comparing reads could skip a directory
-  whose hash is unchanged. It changes which runs share hits: decide
-  with a program that needs it.
+- **Skipping unchanged directories when checking reads**: a `Tree`'s
+  hash (each directory's over its sorted entries) says whether anything
+  under a directory changed. Remembering the hashes of the directories
+  a run read would let checking its reads skip one whose hash is the
+  same, instead of comparing its recorded reads one by one; the key
+  stays the reads. Worth it for a big tree that changed elsewhere.
+  (Keying an action by a tree's hash instead of its reads was
+  considered and dropped: coarser, any change anywhere misses, and for
+  store paths names already key as precisely.)
 - **A portable identity**: the kernel image's hash misses after every
   rebuild and differs between machines (build paths); hashing what each
   action uses (binaries, embedded trees, argv, env, handler names) at

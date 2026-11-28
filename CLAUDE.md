@@ -42,10 +42,8 @@ To write a kernel for a program, read `README.md` first.
     embedded files in place; `fs/reads.rs`: read tracking,
     of the inputs (by kind: `FileSystem::kind`, `Kind::Fixed`/`Named`/`Tracked`,
     tracked unless a file system says otherwise; `files.inputs()`);
-    `fs/output.rs`: a run's tree, published as a `Tree`, or each run
-    starting from one (`start_from`);
-    `fs/swap.rs`: `Swap`, a file system shown through another that code
-    swaps: an output's run, a map's input;
+    `fs/output.rs`: a run's tree, written in a `Ram` swapped in per run,
+    published as a `Tree`, or each run starting from one (`start_from`);
     `fs/dev.rs`: `/dev/null` and `/dev/zero`; `fs/generated.rs`: files
     made by the kernel at each open, like `/proc`), `poll` eventfd/epoll,
     `spawn` (`Processes`: posix_spawn/vfork children, fork (memory copied

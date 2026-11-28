@@ -152,8 +152,8 @@ impl Kernel {
     /// descriptor tables, a file system). A program runs only when
     /// something needs it: the kernel's exit code comes from it
     /// ([`exit_code`](Self::exit_code)), the harness serves it
-    /// ([`serve`](Self::serve)), or code starts it (a rule, a fetcher:
-    /// [`Program::start`]).
+    /// ([`serve`](Self::serve)), or a node starts it (a rule, a fetcher:
+    /// [`Program::restart`] in its `advance`).
     ///
     /// The short form of a [`Template`] (binary, name, environment) plus
     /// its first process (the returned [`Program`], with its own syscall
@@ -713,9 +713,10 @@ impl Program {
         }
     }
 
-    /// True while the program has never started: nothing needed it yet,
-    /// or what it needs isn't there ([`inputs`](Self::inputs)).
-    pub fn is_waiting(&self) -> bool {
+    /// True while the program has never started (or was put back to wait,
+    /// [`rerun`](Self::rerun)): nothing needed it yet, or what it needs
+    /// isn't there ([`inputs`](Self::inputs)).
+    fn is_waiting(&self) -> bool {
         self.state().life == Life::Waiting
     }
 
@@ -730,11 +731,9 @@ impl Program {
         self.state().life = Life::Waiting;
     }
 
-    /// Starts a waiting program; does nothing if it has started already.
-    /// The scheduler starts what goals need; a node's
-    /// [`advance`](Node::advance) starts its own program (a rule's, a
-    /// fetcher's), as may a handler.
-    pub fn start(&self) {
+    /// Starts a waiting program (the scheduler, when a goal needs it);
+    /// does nothing if it has started already.
+    fn start(&self) {
         if self.is_waiting() {
             crate::klog!("[{}] starting", self.name());
             self.restart();
@@ -1046,11 +1045,12 @@ pub trait Subsystem {
     /// instance's processes): its inputs in the graph. `Files` answers
     /// with the values the program mounted.
     fn inputs(&self, _program: &Program, _each: &mut dyn FnMut(&'static dyn Node)) {}
-    /// A program started a run ([`Program::start`], [`Program::restart`]):
+    /// A program started a run (the scheduler started it, or
+    /// [`Program::restart`]):
     /// its binary is loaded, its main thread made.
     fn program_started(&self, _program: &'static Program) {}
-    /// A program is about to start a run of its own ([`Program::start`],
-    /// [`Program::restart`]: the first or again). Its
+    /// A program is about to start a run of its own (the first, or again:
+    /// [`Program::restart`]). Its
     /// last run has ended, its binary isn't loaded yet. Not for a spawned
     /// process or an `execve` (the same run goes on). E.g. its root file
     /// system is put back as set up.

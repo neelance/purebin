@@ -110,12 +110,6 @@ impl Action {
         action
     }
 
-    /// Makes it a goal: for harness code that reads its output outside a
-    /// mount (a test's driver).
-    pub fn demand(&'static self) {
-        purebin::kernel::goal(self);
-    }
-
     /// How often the program ran (memo misses).
     pub fn runs(&self) -> u32 {
         self.ran.get()

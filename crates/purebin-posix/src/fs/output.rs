@@ -35,7 +35,12 @@
 use alloc::boxed::Box;
 use core::cell::{Cell, RefCell};
 
-use super::{FileSystem, Ram, Swap, Tree, Var};
+use alloc::rc::Rc;
+use alloc::vec::Vec;
+
+use super::{Access, FileSystem, Kind, Ram, Tree, Var};
+use crate::fd::{OpenFile, Stat};
+use purebin::syscall::{Ctx, Errno};
 use purebin::kernel::{Program, Node};
 
 /// When an [`Output`]'s producer has finished a tree.
@@ -52,7 +57,7 @@ pub enum Publish {
 pub struct Output {
     publish: Publish,
     /// The tree the producer writes in its current run (its view).
-    writing: &'static Swap<Ram>,
+    writing: &'static Writer,
     /// Each run's tree starts as a copy of this output's published tree
     /// (else empty).
     start: Cell<Option<&'static Output>>,
@@ -70,7 +75,7 @@ impl Output {
     pub fn new(publish: Publish) -> &'static Output {
         Box::leak(Box::new(Output {
             publish,
-            writing: Swap::writable(Ram::new()),
+            writing: Box::leak(Box::new(Writer(Cell::new(Ram::new())))),
             start: Cell::new(None),
             published: RefCell::new(Tree::empty()),
             publishes: Cell::new(0),
@@ -127,7 +132,7 @@ impl Output {
     }
 
     /// Publishes `tree` as if the producer had written it (from the cache:
-    /// the producer didn't run). Consumers see it like any new snapshot.
+    /// the producer didn't run). Consumers see it like any new tree.
     pub fn publish_tree(&self, tree: &'static dyn FileSystem) {
         self.publish(Tree::from_fs(tree), "cache");
     }
@@ -135,7 +140,7 @@ impl Output {
     fn publish(&self, tree: Tree, by: &str) {
         *self.published.borrow_mut() = tree;
         self.publishes.set(self.publishes.get() + 1);
-        purebin::klog!("[{by}] output published (snapshot {})", self.publishes.get());
+        purebin::klog!("[{by}] output published (tree {})", self.publishes.get());
     }
 
     /// How many trees were published so far.
@@ -174,5 +179,70 @@ impl Node for Output {
 impl Var for Output {
     fn tree(&self) -> Tree {
         self.published.borrow().clone()
+    }
+}
+
+/// What the producer's runs write: each run's `Ram`, swapped in when the
+/// run starts, under one mount ([`Files::output`](super::Files::output)).
+struct Writer(Cell<&'static Ram>);
+
+impl Writer {
+    fn get(&self) -> &'static Ram {
+        self.0.get()
+    }
+    fn set(&self, ram: &'static Ram) {
+        self.0.set(ram);
+    }
+}
+
+impl FileSystem for Writer {
+    fn lookup(&self, path: &[u8]) -> Result<usize, Errno> {
+        self.get().lookup(path)
+    }
+    fn stat(&self, node: usize) -> Stat {
+        FileSystem::stat(self.get(), node)
+    }
+    fn open(&'static self, node: usize, access: Access) -> Result<Rc<dyn OpenFile>, Errno> {
+        self.get().open(node, access)
+    }
+    fn contents(&self, node: usize) -> Option<&'static [u8]> {
+        self.get().contents(node)
+    }
+    fn create(&self, path: &[u8]) -> Result<usize, Errno> {
+        self.get().create(path)
+    }
+    fn mkdir(&self, path: &[u8]) -> Result<usize, Errno> {
+        FileSystem::mkdir(self.get(), path)
+    }
+    fn unlink(&self, path: &[u8]) -> Result<(), Errno> {
+        FileSystem::unlink(self.get(), path)
+    }
+    fn rmdir(&self, path: &[u8]) -> Result<(), Errno> {
+        FileSystem::rmdir(self.get(), path)
+    }
+    fn rename(&self, ctx: &mut Ctx, from: &[u8], to: &[u8]) -> Result<(), Errno> {
+        self.get().rename(ctx, from, to)
+    }
+    fn truncate(&self, node: usize, len: usize) -> Result<(), Errno> {
+        FileSystem::truncate(self.get(), node, len)
+    }
+    fn take_limit(&self) -> Option<&'static str> {
+        self.get().take_limit()
+    }
+    fn read_only(&self) -> bool {
+        false
+    }
+    /// A run's own output, not an input.
+    fn kind(&self) -> Kind {
+        Kind::Fixed
+    }
+    fn readlink(&self, node: usize) -> Option<&'static [u8]> {
+        self.get().readlink(node)
+    }
+    fn symlink(&self, path: &[u8], target: &'static [u8]) -> Result<usize, Errno> {
+        FileSystem::symlink(self.get(), path, target)
+    }
+    fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {
+        self.get().children(node)
     }
 }

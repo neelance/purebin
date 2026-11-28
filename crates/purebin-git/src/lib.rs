@@ -102,18 +102,12 @@ pub struct Checkout {
     commit: RefCell<Option<String>>,
     tree: RefCell<purebin_posix::fs::Tree>,
     phase: Cell<Phase>,
-    /// Its tree is needed ([`demand`](Node::demand)): before, git
+    /// Its tree is needed (a goal reaches it): before, git
     /// doesn't work on it.
     demanded: Cell<bool>,
 }
 
 impl Checkout {
-    /// Makes its tree a goal: for harness code that reads it outside a
-    /// mount (a test's driver).
-    pub fn demand(&'static self) {
-        purebin::kernel::goal(self);
-    }
-
     /// The commit id the revision resolved to, once known.
     pub fn commit(&self) -> Option<String> {
         self.commit.borrow().clone()

@@ -64,7 +64,7 @@ use purebin::kernel::{Ended, Kernel, Program, Node, Subsystem, Template};
 use purebin_host::cache::{Cache, Key};
 use purebin::{leak, leak_str};
 use purebin_posix::fd::{Fds, S_IFDIR, S_IFLNK};
-use purebin_posix::fs::{FileSystem, Files, Ram, Reads, Swap, read_all, walk};
+use purebin_posix::fs::{FileSystem, Files, Ram, Reads, read_all, walk};
 
 /// The runs a mapping asks for.
 #[derive(Default)]
@@ -318,7 +318,7 @@ impl Map {
 
     /// True when nothing is left to do for the input as it is now: every
     /// run is done or failed, and the result is published or reported.
-    pub fn settled(&self) -> bool {
+    fn settled(&self) -> bool {
         self.seen.get().is_some()
             && self.look().1.is_none_or(|now| self.seen.get() == Some(now))
             && !self.dirty.get()
@@ -424,7 +424,7 @@ impl Map {
                     purebin_posix::fs::Mounted::Fs(fs) => fs,
                 };
                 let files = Files::new(fds, root);
-                files.mount("/out", Swap::<dyn FileSystem>::writable(out));
+                files.mount("/out", out);
                 for (at, m, _) in self.mounts.borrow().iter() {
                     files.mount(at, *m);
                 }
@@ -586,20 +586,13 @@ impl purebin_posix::fs::Var for Map {
     }
 }
 
-/// Known once it's [settled](Map::settled) for its inputs as they are: 0
+/// Known once it has settled (every run done or failed, the result
+/// published or reported) for its inputs as they are: 0
 /// if its result was published, 1 if not (a run failed, or a conflict:
 /// logged; readers keep the last good tree).
 impl purebin::exit_code::ExitCode for Map {
     fn status(&self) -> Option<u32> {
         self.settled().then(|| u32::from(self.failed.get()))
-    }
-}
-
-impl Map {
-    /// Makes its tree a goal: for harness code that reads it outside a
-    /// mount ([`reader`](Map::reader) in a test's driver).
-    pub fn demand(&'static self) {
-        purebin::kernel::goal(self);
     }
 }
 

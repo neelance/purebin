@@ -53,7 +53,6 @@ fn setup(k: &mut Kernel) {
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
     let (a, _) = echo(k, cache, "a", &["lua", "/script.lua", "one"]);
     let (b, b_out) = echo(k, cache, "b", &["lua", "/script.lua", "two"]);
-    // The driver reads both outputs (not a mount): it demands them.
     // The output: both actions' statuses (their outputs, read below).
     k.exit_code(purebin::exit_code::first_failure(&[a, b]));
     k.when_exit_code(move |_| {

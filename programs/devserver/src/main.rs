@@ -1,7 +1,8 @@
 //! Kernel for the dev-server scenario, as a test: npm installs the app's
 //! dependencies and a Node server runs (see `scenario.rs`); the app lives
-//! in RAM, and an editor in the harness changes it step by step whenever
-//! everything has settled. Which edits restart what is the test. See
+//! in RAM, and an editor in the harness changes it step by step, each
+//! time a client has fetched from the server serving the last change.
+//! Which edits restart what is the test. See
 //! NOTES.md.
 
 #![no_std]

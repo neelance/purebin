@@ -66,6 +66,6 @@ extern "C" fn __purebin_kmain() -> ! {
         p.state().space = crate::mmu::new_space();
     }
     // The scheduler starts what the goals need, as at any other time:
-    // programs start one way only (`Program::start`).
+    // a program starts when a node needs it.
     crate::trap::enter_user(crate::thread::first_runnable())
 }
