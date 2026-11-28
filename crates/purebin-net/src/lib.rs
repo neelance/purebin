@@ -240,6 +240,14 @@ impl Net {
         self.outbound.borrow().iter().all(|o| o.ips.is_some())
     }
 
+    /// `/etc/hosts` as a value: one read-only file with the allowed
+    /// hosts' addresses, there once every name resolved (QEMU's DNS, at
+    /// boot). Mount it at `/etc/hosts`: the program starts once the names
+    /// are known.
+    pub fn hosts(&'static self) -> &'static dyn purebin_posix::fs::FileSystem {
+        Box::leak(Box::new(Hosts { net: self, file: purebin_posix::fs::Ram::new(), filled: Cell::new(false) }))
+    }
+
     /// `/etc/hosts` lines for the allowed hosts that resolved.
     pub fn hosts_file(&self) -> Vec<u8> {
         let mut out = Vec::new();
@@ -865,5 +873,64 @@ impl KernelConn {
     #[doc(hidden)]
     pub fn close(&self) {
         self.stream.shutdown_write();
+    }
+}
+
+/// `/etc/hosts` as a file system whose root is the file ([`Net::hosts`]),
+/// kept in a `Ram` of its own once the names resolved.
+struct Hosts {
+    net: &'static Net,
+    file: &'static purebin_posix::fs::Ram,
+    filled: Cell<bool>,
+}
+
+impl Hosts {
+    /// The file's node, once the names resolved.
+    fn node(&self) -> Result<usize, Errno> {
+        if !self.filled.get() {
+            if !self.net.outbound_resolved() {
+                return Err(Errno::ENOENT);
+            }
+            self.file.file("/hosts", purebin::leak(self.net.hosts_file()));
+            self.filled.set(true);
+        }
+        purebin_posix::fs::FileSystem::lookup(self.file, b"hosts")
+    }
+}
+
+impl purebin::kernel::Node for Hosts {
+    fn current(&self) -> bool {
+        self.net.outbound_resolved()
+    }
+    /// Waits for QEMU's DNS.
+    fn waits_outside(&self) -> bool {
+        !self.current()
+    }
+}
+
+impl purebin_posix::fs::FileSystem for Hosts {
+    fn lookup(&self, path: &[u8]) -> Result<usize, Errno> {
+        if !path.is_empty() {
+            return Err(Errno::ENOTDIR);
+        }
+        self.node()
+    }
+    fn stat(&self, node: usize) -> Stat {
+        self.file.stat(node)
+    }
+    fn open(&'static self, node: usize, access: purebin_posix::fs::Access) -> Result<Rc<dyn OpenFile>, Errno> {
+        if access.write {
+            return Err(Errno::EROFS);
+        }
+        self.file.open(node, access)
+    }
+    fn contents(&self, node: usize) -> Option<&'static [u8]> {
+        self.file.contents(node)
+    }
+    fn read_only(&self) -> bool {
+        true
+    }
+    fn ready_signal(&'static self) -> Option<&'static dyn purebin::kernel::Node> {
+        Some(self)
     }
 }

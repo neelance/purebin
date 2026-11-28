@@ -19,7 +19,7 @@ use purebin_posix::fd::Fds;
 use purebin_posix::fs::{FileSystem, Files, Output, Publish, Ram};
 use purebin_net::{Net, Sockets};
 use purebin::syscall::Errno;
-use purebin::{Kernel, Program, Node, print, println};
+use purebin::{Kernel, Program, print, println};
 use purebin_posix as sys;
 
 purebin::entry!(setup);
@@ -70,6 +70,7 @@ fn setup(k: &mut Kernel) {
     let ns = sys::fs::Namespace::new(root, move |files| {
         files.mount("/dev", sys::fs::Dev::new());
         files.mount("/nix/store", store);
+        files.mount("/etc/hosts", net.hosts()); // git starts once GitHub's address is known
         files.output("/repo", repo);
         files.output("/copy", copy);
     });
@@ -276,9 +277,8 @@ fn setup(k: &mut Kernel) {
         _ => decide(e),
     });
 
-    let show: &'static Show = alloc::boxed::Box::leak(alloc::boxed::Box::new(Show { git: git_p, root, repo, net, step: core::cell::Cell::new(0) }));
+    let show: &'static Show = alloc::boxed::Box::leak(alloc::boxed::Box::new(Show { git: git_p, root, repo, step: core::cell::Cell::new(0) }));
     k.when_settled(move || show.settled()); // once nothing else has anything to do
-    git_p.needs(show); // the names it connects to, written by the driver
     k.exit_code(git_p);
 }
 
@@ -286,14 +286,12 @@ fn leak(s: alloc::string::String) -> &'static str {
     alloc::boxed::Box::leak(s.into_boxed_str())
 }
 
-/// Starts git once GitHub's address is known (`/etc/hosts`); prints the
-/// clone once git exited.
+/// Prints what each command did, and starts the next.
 struct Show {
     git: &'static Program,
     root: &'static Ram,
     /// The repository as the last command left it.
     repo: &'static Output,
-    net: &'static Net,
     /// The command running: 0 the clone, then `STEPS[n - 1]`.
     step: core::cell::Cell<usize>,
 }
@@ -315,29 +313,6 @@ const STEPS: &[&[&str]] = &[
     &["git", "-C", "/copy", "log", "--oneline"],
     &["git", "-C", "/repo", "fetch", "-q", "--depth", "1", "origin"],
 ];
-
-impl Node for Show {
-    fn current(&self) -> bool {
-        self.hosts_written()
-    }
-    /// git waits (its store paths, the names): the kernel stays up.
-    fn waits_outside(&self) -> bool {
-        self.git.is_waiting()
-    }
-}
-
-impl Show {
-    /// Writes `/etc/hosts` once the names resolved; true then.
-    fn hosts_written(&self) -> bool {
-        if !self.net.outbound_resolved() {
-            return false;
-        }
-        if self.root.lookup(b"etc/hosts").is_err() {
-            self.root.file("/etc/hosts", leak(alloc::string::String::from_utf8(self.net.hosts_file()).unwrap_or_default()).as_bytes());
-        }
-        true
-    }
-}
 
 impl Show {
     /// Called when the kernel is settled ([`Kernel::when_settled`]): true if it did something.

@@ -394,8 +394,6 @@ impl TemplateState {
     }
 }
 
-/// How many inputs a program may need ([`Program::needs`]).
-const MAX_AFTER: usize = 32;
 
 pub(crate) struct ProgramState {
     pub(crate) argv: &'static [&'static str],
@@ -426,10 +424,8 @@ pub(crate) struct ProgramState {
     /// exit status.
     pub(crate) aborted: Option<&'static str>,
     /// Not started yet: waits for a goal to need it, or code to start it,
-    /// and for what it waits for ([`Program::needs`]).
+    /// and for what it needs ([`Program::inputs`]).
     pub(crate) held: bool,
-    /// What it waits for before each start ([`Program::needs`]).
-    pub(crate) after: [Option<&'static dyn Node>; MAX_AFTER],
     /// Code mapped from files, for reports (see [`process::Addr`](crate::process::Addr)).
     pub(crate) modules: crate::process::Modules,
     /// Its working directory (normalized, no leading `/`), as `chdir` left
@@ -461,7 +457,6 @@ impl ProgramState {
             addr_of_mut!((*s).exited).write(None);
             addr_of_mut!((*s).aborted).write(None);
             addr_of_mut!((*s).held).write(false);
-            addr_of_mut!((*s).after).write([None; MAX_AFTER]);
             crate::process::Modules::init(addr_of_mut!((*s).modules));
             addr_of_mut!((*s).cwd).write(&[]);
         }
@@ -606,7 +601,7 @@ impl Program {
         };
         let me: &'static Program = get().programs.get(index).expect("not one of this kernel's programs");
         // What it waits for isn't ready: it starts when it is (`idle`).
-        if !self.signals_ready() {
+        if !me.inputs_current() {
             if self.is_running() {
                 end_program(me); // the run going on ends now
             }
@@ -710,38 +705,25 @@ impl Program {
         self
     }
 
-    /// Its runs need `node`: an input of the program in the graph. It
-    /// starts only once `node` (and every other it needs) is
-    /// [`current`](Node::current), and if the program is needed, so is
-    /// `node`. Mounting a value says this by itself ([`Files::mount`](crate::sys::fs::Files::mount):
-    /// a server mounting `node_modules` needs npm's output); this is for
-    /// what a program needs without mounting it (a harness's own node).
-    pub fn needs(&self, node: &'static dyn Node) -> &Self {
-        let mut s = self.state();
-        let slot = s.after.iter().position(|a| a.is_none()).expect("needs: at most MAX_AFTER (32) inputs");
-        s.after[slot] = Some(node);
-        drop(s);
-        self
+
+    /// True if every node it needs is current.
+    fn inputs_current(&self) -> bool {
+        let mut all = true;
+        self.inputs(&mut |n| all &= n.current());
+        all
     }
 
-    /// True if every node it waits for ([`needs`](Self::needs)) is current.
-    fn signals_ready(&self) -> bool {
-        let after = self.state().after;
-        after.into_iter().flatten().all(|s| s.current())
-    }
-
-    /// Passes each node it waits for ([`needs`](Self::needs),
-    /// the values it mounts) to `each`: a producer's inputs are its
+    /// Passes each node it needs to `each`: the values it mounts (its
+    /// subsystems say, [`Subsystem::inputs`]). A producer's inputs are its
     /// program's.
     pub fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
-        let after = self.state().after;
-        for n in after.into_iter().flatten() {
-            each(n);
+        for s in hooks(self) {
+            s.inputs(self, each);
         }
     }
 
     /// True while the program waits to be started: not needed yet, or
-    /// waiting for what it waits for ([`needs`](Self::needs)).
+    /// waiting for what it waits for ([`inputs`](Self::inputs)).
     pub fn is_waiting(&self) -> bool {
         self.state().held
     }
@@ -1062,6 +1044,10 @@ pub trait Subsystem {
     /// process was released ([`Program::release`]). Let go of what it
     /// holds. Not an exit: an `execve`'s process and run go on.
     fn released(&self) {}
+    /// Passes to `each` the nodes `program` needs (one of this
+    /// instance's processes): its inputs in the graph. `Files` answers
+    /// with the values the program mounted.
+    fn inputs(&self, _program: &Program, _each: &mut dyn FnMut(&'static dyn Node)) {}
     /// A program started a run ([`Program::start`], [`Program::restart`]):
     /// its binary is loaded, its main thread made.
     fn program_started(&self, _program: &'static Program) {}
@@ -1125,7 +1111,7 @@ pub(crate) fn poll_devices_if_due() {
 
 /// A node of the graph the scheduler evaluates: a value (an output, a
 /// map's tree, a checkout, a store path) or a rule. Programs wait for
-/// nodes before each start ([`Program::needs`], and the values they
+/// nodes before each start ([`Program::inputs`], and the values they
 /// mount); goals pull what they need through them.
 ///
 /// The model is a lazy language's. *Leaves* change only from outside (a

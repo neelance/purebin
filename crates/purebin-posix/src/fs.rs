@@ -157,7 +157,7 @@ pub trait FileSystem {
     /// For a value produced while the kernel runs (an output, a map's
     /// tree, a checkout, a store path's tree): what says it's there. A
     /// program that mounts it at setup ([`Files::mount`]) starts only once
-    /// it is: the program [needs](purebin::Program::needs) it.
+    /// it is: it's one of the program's [inputs](purebin::Program::inputs).
     fn ready_signal(&'static self) -> Option<&'static dyn Node> {
         None
     }
@@ -416,6 +416,9 @@ pub struct Files {
     layer: Option<&'static Ram>,
     /// The per-run views it mounted ([`mount`](Files::mount)).
     per_run: RefCell<Vec<&'static source::PerRun>>,
+    /// The values its program mounted at setup, its inputs in the
+    /// kernel's graph ([`FileSystem::ready_signal`]).
+    needs: RefCell<Vec<&'static dyn Node>>,
 }
 
 /// One [`Files`] for a program and the processes it starts
@@ -496,6 +499,7 @@ impl Files {
             outputs: RefCell::default(),
             layer,
             per_run: RefCell::default(),
+            needs: RefCell::default(),
         }));
         purebin::kernel::register_subsystem_for(fds.program(), files);
         if root.kind() != Kind::Fixed {
@@ -556,7 +560,7 @@ impl Files {
         if let Some(signal) = fs.ready_signal()
             && purebin::kernel::setting_up().is_none()
         {
-            self.fds.borrow()[0].program().needs(signal); // its program's (at setup: the first)
+            self.needs.borrow_mut().push(signal); // an input of its program (at setup: the first)
         }
         if fs.snapshot().is_none() {
             return self.mount_live(at, fs);
@@ -848,6 +852,15 @@ impl purebin::kernel::Subsystem for Loader {
 }
 
 impl purebin::kernel::Subsystem for Files {
+    /// Its program needs the values it mounted at setup.
+    fn inputs(&self, program: &purebin::Program, each: &mut dyn FnMut(&'static dyn Node)) {
+        if core::ptr::eq(self.fds.borrow()[0].program(), program) {
+            for n in self.needs.borrow().iter() {
+                each(*n);
+            }
+        }
+    }
+
     /// Its program starts another run: the root as set up (nothing the
     /// last run wrote there is an input of this one). Mounted file systems
     /// stay: they are shared, or outputs with their own rules.

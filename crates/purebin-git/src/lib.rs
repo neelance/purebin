@@ -211,6 +211,7 @@ impl Git {
             files.mount("/out", out);
             files.mount("/dev", purebin_posix::fs::Dev::new());
             files.mount("/nix/store", store);
+            files.mount("/etc/hosts", net.hosts()); // the hosts it may reach, resolved at boot
         });
         let outbound: &'static RefCell<Vec<&'static HostOutbound>> = Box::leak(Box::default());
         let procs = purebin_posix::spawn::Processes::new();
@@ -388,7 +389,6 @@ impl Git {
     /// Starts git with `argv`, its stdout into `/out/stdout`.
     fn start(&self, argv: Vec<String>, run: Run) {
         let argv: Vec<&'static str> = argv.iter().map(|a| leak_str(a.as_bytes())).collect();
-        self.root.file("/etc/hosts", leak(self.net.hosts_file()));
         self.out.file("/stdout", b"");
         let node = self.out.lookup(b"stdout").expect("git: /out/stdout");
         let file = self.out.open(node, Access { read: false, write: true }).expect("git: /out/stdout");

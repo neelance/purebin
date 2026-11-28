@@ -282,6 +282,7 @@ impl Downloads {
         let (curl, cacert) = (nix.closure_from_cache(curl_rec.path()), nix.closure_from_cache(cacert_rec.path()));
         d.curl.set(Some([curl, cacert]));
         files.mount("/nix/store", nix.store_of(&[curl, cacert])); // its binary and CA bundle
+        files.mount("/etc/hosts", net.hosts()); // the hosts it may reach, resolved at boot
         d
     }
 
@@ -389,7 +390,6 @@ impl Downloads {
             q => purebin::klog!("download: fetching {} files", q.len()),
         }
         drop(queue);
-        self.root.file("/etc/hosts", leak(self.net.hosts_file()));
         self.root.file("/in/list", leak(list.into_bytes()));
         self.running.set(true);
         self.seen.set(0);
