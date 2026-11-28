@@ -3,7 +3,7 @@
 Kernel for Node.js 26.13.1 from nixpkgs (`nodejs-slim_26`,
 aarch64-linux, dynamically linked against glibc from the Nix store):
 `node -e "console.log(...)"`, with V8's JIT and its background threads.
-The first step towards `npm install` (see `docs/PLAN.md`).
+The first step towards `npm install`.
 
 `expected.txt` is the output of the same Node version (the official
 `linux-arm64` build, which this kernel ran before) on a real Linux kernel

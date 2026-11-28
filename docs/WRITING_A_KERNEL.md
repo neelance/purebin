@@ -9,7 +9,7 @@ the Rust code (`setup`) that says which programs run, which syscalls each
 one may make and how they are answered, which files exist, and how the
 programs are wired together. Like an LLM's harness, it decides what the
 program can see and do. Everything about a kernel is in its harness
-("Code, not configuration" in `PLAN.md`).
+("Code, not configuration" in the `purebin` crate's docs).
 
 ## The loop
 

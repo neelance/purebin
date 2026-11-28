@@ -1,9 +1,12 @@
 # purebin
 
 Tiny per-program kernels (Rust, AArch64, QEMU `virt`) that each run one Linux
-binary (static, or dynamically linked with its libraries as files). See
-`docs/PLAN.md` for the goal, decisions and milestone status, and
-`docs/IDEAS.md` for improvements deferred until a program needs them.
+binary (static, or dynamically linked with its libraries as files). The
+goal and the principles: the `purebin` crate's docs
+(`crates/purebin/src/lib.rs`). `docs/IDEAS.md` holds improvements
+deferred until a program needs them. History is the git log: each
+commit message says what changed and why, with its code size (lines)
+against the estimate.
 To write a kernel for a program, read `docs/WRITING_A_KERNEL.md` first.
 
 ## Layout
@@ -189,7 +192,7 @@ every `.purebin_*` section once per kernel (`Records`).
   code (`setup`). Don't add config files or xtask options that change what a
   kernel does (inputs, arguments, handlers, memory); improve the library API
   instead. xtask options only choose how to run (`--emulate`, `trace --only`).
-  See "Code, not configuration" in `docs/PLAN.md`.
+  See the `purebin` crate's docs.
 
 ## Gotchas
 

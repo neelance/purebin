@@ -988,6 +988,10 @@ fn trampoline<F: HandlerFn>(data: &[usize; HANDLER_DATA / 8], ctx: &mut Ctx, arg
 ///     EXIT_GROUP => sys::process::exit,
 /// });
 /// ```
+///
+/// Helpers that register several handlers stay plain functions taking
+/// `p` (`sockets.register(p)`): a table type with `replace`/`extend` was
+/// tried and dropped.
 #[macro_export]
 macro_rules! syscalls {
     ($p:expr, { $($name:ident => $handler:expr),* $(,)? }) => {{

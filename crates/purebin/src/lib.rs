@@ -1,5 +1,34 @@
 //! purebin: building blocks for tiny single-program kernels on QEMU `virt` (AArch64).
 //!
+//! **The goal**: run a specific Linux binary on a small kernel of its own,
+//! not a Linux clone. purebin is a library of the pieces such a kernel
+//! needs; each program's kernel crate (its *harness*, `src/main.rs`)
+//! implements only the syscalls that program makes, with whatever
+//! shortcuts are safe for it. The user is an AI agent, in a tight loop:
+//! scaffold a kernel (`cargo xtask new`), run it, read the report where
+//! it stops at the first unimplemented syscall, implement or fake that
+//! call (a ready-made handler or a few lines), repeat until the output
+//! matches (`docs/WRITING_A_KERNEL.md`).
+//!
+//! **Code, not configuration.** A kernel is configured by its harness's
+//! code and only by it: no config file, no manifest, no xtask options
+//! that change what a kernel does (inputs, arguments, environment,
+//! memory, handlers). Code already gives all the flexibility needed,
+//! which is why purebin is a library; a configuration format would be a
+//! second, weaker language next to Rust, covering the anticipated cases
+//! and then growing options until it is a bad programming language. So:
+//! - running a program on other input means another kernel (change or
+//!   copy its crate): that's the point of per-program kernels;
+//! - when something is awkward to say, improve the library's API (a
+//!   helper, a builder method), not xtask;
+//! - xtask options choose *how* to run a kernel (`--emulate`,
+//!   `--release`, `trace --only=...`), never *what* it does.
+//!
+//! One exception, named and narrow: [kernel arguments](kernel_args), for
+//! inputs that must not change the kernel image (a git revision: a new
+//! image per commit would miss every cached action). The harness declares
+//! each one and decides what its value means.
+//!
 //! A program crate configures a [`Kernel`] in its setup function: the
 //! [`Program`] to run and that program's syscall handlers.
 //!
