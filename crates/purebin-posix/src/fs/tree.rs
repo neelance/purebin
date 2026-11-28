@@ -19,8 +19,7 @@
 //! else holds them (the `Ram` a run wrote them in, a program mapping
 //! them), freed with the last. A tree is looked at through a view
 //! ([`Tree::view`], a [`TreeFs`]): a variable makes one per tree it shows
-//! and frees it once the next is shown and the kernel is idle. Shortcut:
-//! link targets are `&'static` (leaked when copied in).
+//! and frees it once the next is shown and the kernel is idle.
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -56,14 +55,14 @@ struct File {
 enum Entry {
     Dir(Rc<Dir>),
     File(Rc<File>),
-    Link(&'static [u8]),
+    Link(Rc<[u8]>),
 }
 
 /// What is at a path of a [`Tree`] ([`Tree::get`]).
 pub enum Item {
     Dir,
     File { bytes: Bytes, exec: bool },
-    Link(&'static [u8]),
+    Link(Rc<[u8]>),
 }
 
 impl Entry {
@@ -89,7 +88,7 @@ impl Entry {
         match (self, other) {
             (Entry::Dir(a), Entry::Dir(b)) => Rc::ptr_eq(a, b),
             (Entry::File(a), Entry::File(b)) => Rc::ptr_eq(a, b),
-            (Entry::Link(a), Entry::Link(b)) => core::ptr::eq(*a, *b),
+            (Entry::Link(a), Entry::Link(b)) => Rc::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -174,8 +173,8 @@ impl Tree {
     }
 
     /// This tree with a symbolic link at `path` to `target`.
-    pub fn symlink(&self, path: &str, target: &'static [u8]) -> Tree {
-        self.with(path, Some(Entry::Link(target)))
+    pub fn symlink(&self, path: &str, target: &[u8]) -> Tree {
+        self.with(path, Some(Entry::Link(Rc::from(target))))
     }
 
     /// This tree without what is at `path` (a directory with everything
@@ -198,7 +197,7 @@ impl Tree {
         Some(match self.entry(path.as_bytes())? {
             Entry::Dir(_) => Item::Dir,
             Entry::File(f) => Item::File { bytes: f.bytes.clone(), exec: f.exec },
-            Entry::Link(t) => Item::Link(t),
+            Entry::Link(t) => Item::Link(t.clone()),
         })
     }
 
@@ -247,7 +246,7 @@ impl Tree {
             let st = fs.stat(node);
             match st.mode & 0o170000 {
                 S_IFDIR => b.dir(path),
-                S_IFLNK => b.symlink(path, fs.readlink(node).unwrap_or(b"")),
+                S_IFLNK => b.symlink(path, &fs.readlink(node).unwrap_or_else(|| Rc::from(&b""[..]))),
                 _ => {
                     let bytes = fs.contents(node).or_else(|| super::read_all(fs, node).ok().and_then(|d| Bytes::copy_of(&d))).unwrap_or(Bytes::EMPTY);
                     b.file(path, bytes, st.mode & 0o111 != 0)
@@ -269,7 +268,7 @@ impl Tree {
                         go(sub, &path, out);
                     }
                     Entry::File(f) => out.push((path, Item::File { bytes: f.bytes.clone(), exec: f.exec })),
-                    Entry::Link(t) => out.push((path, Item::Link(t))),
+                    Entry::Link(t) => out.push((path, Item::Link(t.clone()))),
                 }
             }
         }
@@ -385,8 +384,8 @@ impl TreeBuilder {
     }
 
     /// A symbolic link at `path` to `target`.
-    pub fn symlink(&mut self, path: &str, target: &'static [u8]) {
-        self.put(path, Some(Build::Done(Entry::Link(target))));
+    pub fn symlink(&mut self, path: &str, target: &[u8]) {
+        self.put(path, Some(Build::Done(Entry::Link(Rc::from(target)))));
     }
 
     /// Everything at the top of `tree` at the top of this one, shared
@@ -487,7 +486,7 @@ impl FileSystem for TreeFs {
     fn kind(&self) -> super::Kind {
         super::Kind::Fixed
     }
-    fn readlink(&self, node: usize) -> Option<&'static [u8]> {
+    fn readlink(&self, node: usize) -> Option<Rc<[u8]>> {
         match self.0.entry(node) {
             Entry::Link(t) => Some(t),
             _ => None,

@@ -441,7 +441,7 @@ fn merge<'a>(input: Tree, outputs: impl Iterator<Item = (String, &'a Tree)>) -> 
                 (_, Some(Item::Dir)) => return Err(format!("conflict at {path}: a file from {who}, a directory from another")),
                 (_, Some(_)) => return Err(format!("conflict at {path}: from {} and from {who}", owner())),
                 (Item::File { bytes, exec }, None) => merged = merged.file_bytes(&path, bytes, exec),
-                (Item::Link(target), None) => merged = merged.symlink(&path, target),
+                (Item::Link(target), None) => merged = merged.symlink(&path, &target),
             }
             owners.insert(path, who.clone());
         }

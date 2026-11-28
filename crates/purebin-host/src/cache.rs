@@ -67,6 +67,7 @@
 //! into RAM.
 
 use alloc::boxed::Box;
+use alloc::rc::Rc;
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
@@ -318,7 +319,7 @@ impl Cache {
             let st = fs.stat(node);
             lines.push(match st.mode & 0o170000 {
                 S_IFDIR => [&b"d\t"[..], &path].concat(),
-                S_IFLNK => [&b"l\t"[..], fs.readlink(node).unwrap_or(b""), b"\t", &path].concat(),
+                S_IFLNK => [&b"l\t"[..], &fs.readlink(node).unwrap_or_else(|| Rc::from(&b""[..])), b"\t", &path].concat(),
                 _ => {
                     let blob = self.put_blob(b"blobs", &purebin_posix::fs::read_all(fs, node)?)?;
                     format!("f\t{:o}\t{}\t", st.mode & 0o7777, hex(&blob)).into_bytes().into_iter().chain(path).collect()
@@ -346,7 +347,7 @@ impl Cache {
             let f: Vec<&[u8]> = line.splitn(4, |&b| b == b'\t').collect();
             match f[..] {
                 [b"d", p] => drop(ram.dir(&path(p))),
-                [b"l", target, p] => drop(ram.symlink(&path(p), purebin::leak_str(target))),
+                [b"l", target, p] => drop(ram.symlink(&path(p), core::str::from_utf8(target).unwrap_or("?"))),
                 [b"f", mode, blob, p] => {
                     let exec = core::str::from_utf8(mode).ok().and_then(|m| u32::from_str_radix(m, 8).ok()).is_some_and(|m| m & 0o111 != 0);
                     files.push((path(p), exec, self.get_blob(b"blobs", blob)?));

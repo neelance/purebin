@@ -84,9 +84,6 @@ pub struct Host {
     /// Each node's path (normalized), numbered in the order first looked up.
     nodes: RefCell<Vec<Vec<u8>>>,
     by_path: RefCell<BTreeMap<Vec<u8>, usize>>,
-    /// Link targets handed out (`readlink` returns `'static` bytes), kept
-    /// so asking again for an unchanged link doesn't use more memory.
-    links: RefCell<BTreeMap<usize, &'static [u8]>>,
     dev: u64,
 }
 
@@ -103,7 +100,6 @@ impl Host {
             client: RefCell::new(client),
             nodes: RefCell::new(alloc::vec![Vec::new()]),
             by_path: RefCell::new(by_path),
-            links: RefCell::new(BTreeMap::new()),
             dev: purebin_posix::fs::next_dev(),
         }))
     }
@@ -209,18 +205,10 @@ impl FileSystem for Host {
         true
     }
 
-    fn readlink(&self, node: usize) -> Option<&'static [u8]> {
+    fn readlink(&self, node: usize) -> Option<Rc<[u8]>> {
         let path = self.path(node);
         let target = self.client.borrow_mut().with(&path, |c, fid| c.readlink(fid)).ok()?;
-        let mut links = self.links.borrow_mut();
-        match links.get(&node) {
-            Some(&old) if old == target.as_slice() => Some(old),
-            _ => {
-                let leaked: &'static [u8] = Box::leak(target.into_boxed_slice());
-                links.insert(node, leaked);
-                Some(leaked)
-            }
-        }
+        Some(Rc::from(target))
     }
 
     fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {

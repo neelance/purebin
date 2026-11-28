@@ -238,10 +238,10 @@ impl FileSystem for Writer {
     fn kind(&self) -> Kind {
         Kind::Fixed
     }
-    fn readlink(&self, node: usize) -> Option<&'static [u8]> {
+    fn readlink(&self, node: usize) -> Option<Rc<[u8]>> {
         self.get().readlink(node)
     }
-    fn symlink(&self, path: &[u8], target: &'static [u8]) -> Result<usize, Errno> {
+    fn symlink(&self, path: &[u8], target: &[u8]) -> Result<usize, Errno> {
         FileSystem::symlink(self.get(), path, target)
     }
     fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {

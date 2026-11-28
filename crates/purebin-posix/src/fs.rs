@@ -53,7 +53,7 @@ macro_rules! read_only_through {
             }
             fn contents(&$s, node: usize) -> Option<purebin::Bytes> { $base.contents(node) }
             fn read_only(&$s) -> bool { true }
-            fn readlink(&$s, node: usize) -> Option<&'static [u8]> { $base.readlink(node) }
+            fn readlink(&$s, node: usize) -> Option<Rc<[u8]>> { $base.readlink(node) }
             fn children(&$s, node: usize) -> Vec<(Vec<u8>, usize)> { $base.children(node) }
             $($extra)*
         }
@@ -273,12 +273,12 @@ pub trait FileSystem {
         false
     }
     /// The target of symbolic link `node`; `None` if it isn't one.
-    fn readlink(&self, _node: usize) -> Option<&'static [u8]> {
+    fn readlink(&self, _node: usize) -> Option<Rc<[u8]>> {
         None
     }
     /// Creates a symbolic link at `path` to `target` (the caller checked
     /// nothing is there and the parent directory exists).
-    fn symlink(&self, _path: &[u8], _target: &'static [u8]) -> Result<usize, Errno> {
+    fn symlink(&self, _path: &[u8], _target: &[u8]) -> Result<usize, Errno> {
         Err(Errno::EROFS)
     }
     /// The entries of directory `node` (names and nodes, without `.` and
@@ -760,7 +760,7 @@ impl Files {
                     line.extend_from_slice(b"l ");
                     line.extend_from_slice(&path);
                     line.extend_from_slice(b" -> ");
-                    line.extend_from_slice(target);
+                    line.extend_from_slice(&target);
                 } else if is_dir(&st) {
                     line.extend_from_slice(b"d ");
                     line.extend_from_slice(&path);
@@ -874,9 +874,9 @@ impl Files {
                 if links > MAX_LINKS {
                     return Err(ELOOP);
                 }
-                let target = fs.readlink(node).unwrap_or(b"");
+                let target = fs.readlink(node).unwrap_or_else(|| Rc::from(&b""[..]));
                 if let Some(r) = reads {
-                    r.read_link(rel.as_bytes(), target);
+                    r.read_link(rel.as_bytes(), &target);
                 }
                 if target.is_empty() {
                     return Err(Errno::ENOENT);
@@ -884,7 +884,7 @@ impl Files {
                 if target.starts_with(b"/") {
                     cur.clear();
                 }
-                todo.extend(comps(target));
+                todo.extend(comps(&target));
                 continue;
             }
             if !todo.is_empty() && !is_dir(&st) {
@@ -1329,7 +1329,6 @@ pub mod handlers {
             if w.node.is_some() {
                 return Err(Errno::EEXIST);
             }
-            let t: &'static [u8] = Box::leak(t.to_vec().into_boxed_slice());
             w.fs.symlink(w.rel.as_bytes(), t).map_err(|e| limit_error(ctx, w.fs, e))?;
             Ok(0)
         }
@@ -1346,7 +1345,7 @@ pub mod handlers {
             let (fs, node, rel) = this.lookup_rel(path_arg(ctx, dirfd, path)?, false)?;
             let target = fs.readlink(node).ok_or(Errno::EINVAL)?;
             if let Some(r) = this.reads(fs) {
-                r.read_link(rel.as_bytes(), target);
+                r.read_link(rel.as_bytes(), &target);
             }
             let n = target.len().min(size);
             buf.bytes_mut(ctx, n)?.copy_from_slice(&target[..n]);

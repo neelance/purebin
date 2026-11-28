@@ -71,7 +71,7 @@ pub struct File {
     open: u32,
     dir: bool,
     /// A symbolic link's target (then it has no data).
-    link: Option<&'static [u8]>,
+    link: Option<Rc<[u8]>>,
     /// Last modification, in seconds since the Unix epoch.
     pub mtime: u64,
     /// Mode 0755: a program's entry ([`Ram::program`]).
@@ -106,8 +106,8 @@ impl File {
 
     /// True for a directory (its data is always empty).
     /// The target, for a symbolic link.
-    pub fn link(&self) -> Option<&'static [u8]> {
-        self.link
+    pub fn link(&self) -> Option<Rc<[u8]>> {
+        self.link.clone()
     }
 
     pub fn is_dir(&self) -> bool {
@@ -229,12 +229,12 @@ impl Table {
     }
 
     /// Creates a symbolic link at `path` (which must not exist yet) to `target`.
-    pub fn symlink(&mut self, path: &[u8], target: &'static [u8]) -> Result<usize, Errno> {
+    pub fn symlink(&mut self, path: &[u8], target: &[u8]) -> Result<usize, Errno> {
         let p = Path::parse(path)?;
         if p.as_bytes().is_empty() || self.find(p.as_bytes()).is_some() {
             return Err(Errno::EEXIST);
         }
-        self.add_entry(p, false, Some(target))
+        self.add_entry(p, false, Some(Rc::from(target)))
     }
 
     /// Creates a directory at `path` (`EEXIST` if anything is there), and any
@@ -264,7 +264,7 @@ impl Table {
     }
 
     /// Adds an entry at `p` after making sure its parent directories exist.
-    fn add_entry(&mut self, p: Path, dir: bool, link: Option<&'static [u8]>) -> Result<usize, Errno> {
+    fn add_entry(&mut self, p: Path, dir: bool, link: Option<Rc<[u8]>>) -> Result<usize, Errno> {
         self.make_parents(&p)?;
         let data = Bytes::EMPTY;
         Ok(self.put(File { path: p, data, linked: true, open: 0, dir, link, mtime: now(), exec: false }))
@@ -537,7 +537,7 @@ impl Ram {
         for (path, item) in tree.walk() {
             match item {
                 super::Item::Dir => drop(self.dir(&path)),
-                super::Item::Link(target) => drop(self.symlink(&path, core::str::from_utf8(target).unwrap_or("?"))),
+                super::Item::Link(target) => drop(self.symlink(&path, core::str::from_utf8(&target).unwrap_or("?"))),
                 super::Item::File { bytes, exec } => drop(self.file_bytes(&path, bytes, exec)),
             }
         }
@@ -659,7 +659,7 @@ impl Ram {
     /// Adds a symbolic link at `path` (absolute within this file system) to
     /// `target` (any path; it may dangle), creating missing parent
     /// directories.
-    pub fn symlink(&self, path: &str, target: &'static str) -> &Self {
+    pub fn symlink(&self, path: &str, target: &str) -> &Self {
         assert!(path.starts_with('/'), "link path must be absolute: {path}");
         let mut t = self.table.borrow_mut();
         let p = Path::parse(path.as_bytes()).expect("Ram::symlink: path too long");
@@ -676,7 +676,7 @@ impl Ram {
 
     fn stat_entry(&self, index: usize, file: &File) -> Stat {
         // Linux reports directories as 4096 bytes on ext4.
-        let size = match file.link {
+        let size = match &file.link {
             Some(target) => target.len(),
             None if file.is_dir() => 4096,
             None => file.len(),
@@ -685,7 +685,7 @@ impl Ram {
         Stat {
             dev: self.dev,
             ino: index as u64 + 10,
-            mode: match file.link {
+            mode: match &file.link {
                 Some(_) => S_IFLNK | 0o777,
                 None if file.is_dir() => S_IFDIR | 0o755,
                 None if file.exec => S_IFREG | 0o755,
@@ -752,7 +752,7 @@ impl FileSystem for Ram {
     fn truncate(&self, node: usize, len: usize) -> Result<(), Errno> {
         self.table.borrow_mut().truncate(node, len)
     }
-    fn readlink(&self, node: usize) -> Option<&'static [u8]> {
+    fn readlink(&self, node: usize) -> Option<Rc<[u8]>> {
         self.table.borrow().file(node).link()
     }
     fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {
@@ -765,7 +765,7 @@ impl FileSystem for Ram {
         }
         out
     }
-    fn symlink(&self, path: &[u8], target: &'static [u8]) -> Result<usize, Errno> {
+    fn symlink(&self, path: &[u8], target: &[u8]) -> Result<usize, Errno> {
         self.table.borrow_mut().symlink(path, target)
     }
     fn take_limit(&self) -> Option<&'static str> {

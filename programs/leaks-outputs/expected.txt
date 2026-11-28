@@ -1,1 +1,1 @@
-90 more runs (/data: 20480 bytes): the heap grew by 0 bytes, RAM by 0 bytes
+90 more runs (/data: 20480 bytes, /link -> data): the heap grew by 0 bytes, RAM by 0 bytes

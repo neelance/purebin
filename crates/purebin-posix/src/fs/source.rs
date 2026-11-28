@@ -50,7 +50,7 @@ impl Source {
     }
 
     /// Adds a symbolic link at `path` to `target`.
-    pub fn symlink(&self, path: &'static str, target: &'static str) -> &Self {
+    pub fn symlink(&self, path: &str, target: &str) -> &Self {
         self.edit(|t| t.symlink(path, target.as_bytes()))
     }
 }

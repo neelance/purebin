@@ -648,7 +648,7 @@ fn unpack(nar: Vec<u8>, at: &str) -> Result<Tree, &'static str> {
         match e {
             Entry::Dir(at) => tree.dir(&at),
             Entry::File { at, exec, .. } => tree.file(&at, contents.slice(files.next().expect("a range per file")), exec),
-            Entry::Symlink(at, target) => tree.symlink(&at, target.as_bytes()),
+            Entry::Symlink(at, target) => tree.symlink(&at, &target),
         }
     }
     Ok(tree.finish())
@@ -659,7 +659,7 @@ enum Entry {
     Dir(String),
     /// `data`: where its contents are in the NAR.
     File { at: String, exec: bool, data: core::ops::Range<usize> },
-    Symlink(String, &'static str),
+    Symlink(String, Vec<u8>),
 }
 
 struct NarReader<'a> {
@@ -712,7 +712,7 @@ impl<'a> NarReader<'a> {
             b"symlink" => {
                 self.expect(b"target")?;
                 let target = self.string()?;
-                self.entries.push(Entry::Symlink(String::from(at), leak_str(target)));
+                self.entries.push(Entry::Symlink(String::from(at), target.to_vec()));
             }
             b"directory" => {
                 self.entries.push(Entry::Dir(String::from(at)));

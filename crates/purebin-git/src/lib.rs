@@ -451,7 +451,7 @@ impl Git {
                     tree.dir(&rel);
                 }
                 S_IFLNK => {
-                    tree.symlink(&rel, leak_str(root.readlink(node).unwrap_or(b"")));
+                    tree.symlink(&rel, root.readlink(node).as_deref().and_then(|t| core::str::from_utf8(t).ok()).unwrap_or(""));
                 }
                 // Shared: git's next run starts an empty layer, the tree
                 // keeps the bytes.

@@ -18,5 +18,6 @@ each run's view of it (a `TreeFs`) and the source's latest one are
 replaced every time, and the old ones are freed once the kernel is idle
 (`kernel::at_idle`). Leaking them instead shows +944 heap bytes per run.
 
-Not checked here: link targets (see `docs/IDEAS.md`, "What still
-leaks").
+Each run also makes a link, `/out/link` (`symlinkat`): link targets are
+`Rc<[u8]>`, owned by the `Ram` and the trees that hold them (they were
+leaked `&'static` bytes: +16 heap bytes per run).

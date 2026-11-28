@@ -314,9 +314,9 @@ impl FileSystem for ReadOnly {
         }
     }
 
-    fn readlink(&self, node: usize) -> Option<&'static [u8]> {
+    fn readlink(&self, node: usize) -> Option<Rc<[u8]>> {
         match self.nodes.borrow()[node].kind {
-            Kind::Link(t) => Some(t),
+            Kind::Link(t) => Some(Rc::from(t)),
             _ => None,
         }
     }

@@ -39,17 +39,22 @@ fn setup(k: &mut Kernel) {
         OPENAT          => files.openat(),
         WRITE           => fds.write(),
         CLOSE           => fds.close(),
+        SYMLINKAT       => files.symlinkat(),
         EXIT_GROUP      => sys::process::exit,
     });
     let first: &'static Cell<(usize, usize)> = alloc::boxed::Box::leak(alloc::boxed::Box::new(Cell::new((0, 0))));
     k.exit_code(purebin_timeline::steps(p, 100, move |n, _| {
         let size = out.tree().read("/data").map_or(0, |d| d.len());
+        let link = match out.tree().get("/link") {
+            Some(sys::fs::Item::Link(t)) => alloc::string::String::from_utf8_lossy(&t).into_owned(),
+            _ => alloc::string::String::from("(none)"),
+        };
         match n {
             9 => first.set(in_use()),
             99 => {
                 let (heap, ram) = first.get();
                 let now = in_use();
-                println!("90 more runs (/data: {size} bytes): the heap grew by {} bytes, RAM by {} bytes", now.0 as isize - heap as isize, now.1 as isize - ram as isize);
+                println!("90 more runs (/data: {size} bytes, /link -> {link}): the heap grew by {} bytes, RAM by {} bytes", now.0 as isize - heap as isize, now.1 as isize - ram as isize);
                 return;
             }
             _ => {}
