@@ -1,13 +1,14 @@
-//! Kernel for `sys::fs::Tree`: updates leave the old tree as it was and
-//! share what they didn't touch, hashes follow contents, and a program
-//! reads a tree mounted read-only. See NOTES.md.
+//! Kernel for `sys::fs::Tree` and `Var`: updates leave the old tree as it
+//! was and share what they didn't touch, hashes follow contents, a
+//! program reads a tree mounted read-only, and a variable edited during a
+//! run doesn't change what that run sees. See NOTES.md.
 
 #![no_std]
 #![no_main]
 
 use purebin::{Kernel, println};
 use purebin_posix as sys;
-use sys::fs::{Files, Ram, Tree};
+use sys::fs::{Files, Ram, Source, Tree, Var};
 
 purebin::entry!(setup);
 
@@ -33,6 +34,16 @@ fn setup(k: &mut Kernel) {
     let fds = sys::fd::Fds::new(p);
     let files = Files::new(fds, root);
     files.mount("/data", view);
+    // A variable: the run is given its tree as the run starts.
+    let src = Source::new();
+    src.file("/a.txt", b"one\n");
+    files.mount("/src", src);
+    // Between the run's two reads of /src/a.txt: a new tree.
+    let edit = move |_ctx: &mut purebin::syscall::Ctx, _args: [u64; 6]| -> purebin::syscall::SysResult {
+        src.file("/a.txt", b"two\n");
+        println!("-- /src/a.txt edited: the source now says {}", core::str::from_utf8(src.tree().read("/a.txt").unwrap_or(b"?")).unwrap_or("?").trim_end());
+        Err(purebin::syscall::Errno::ENOENT)
+    };
     purebin::syscalls!(p, {
         SET_TID_ADDRESS   => sys::process::set_tid_address,
         SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
@@ -50,6 +61,7 @@ fn setup(k: &mut Kernel) {
         RT_SIGACTION      => sys::signal::rt_sigaction_ignore,
         RT_SIGPROCMASK    => sys::signal::rt_sigprocmask_ignore,
         IOCTL             => sys::console::ioctl_not_a_tty,
+        UNLINKAT          => edit,
         EXIT_GROUP        => sys::process::exit,
     });
     k.exit_code(p);

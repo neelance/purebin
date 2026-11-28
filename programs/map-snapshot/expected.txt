@@ -1,4 +1,0 @@
-/gen/a.h: // STRUCT ALPHA
--- a.def and b.def edited while the reader sleeps
-/gen/b.h: // STRUCT BETA
-map published 2x before the reader exited

@@ -9,4 +9,12 @@ hash; a `Ram` copied into a tree (`Tree::from_fs`) and a tree's mounted
 view read back hash as the tree. Then Lua (`programs/lua`'s binary)
 reads files and a link of the tree mounted at `/data`.
 
+Last, a variable changing during a run: a `Source` mounted at `/src`.
+Lua reads `/src/a.txt`, calls `os.remove` (an `unlinkat` whose handler,
+the harness's, edits the source and fails with `ENOENT`), and reads it
+again. Both reads must say `one`: the run keeps the tree it was given
+when it started (`Files::mount` of a `Var`), while the source already
+says `two`. (This was `programs/map-snapshot`, with a map, a C reader
+and a sleep; any variable shows it.)
+
 No shortcuts beyond `programs/lua`'s.

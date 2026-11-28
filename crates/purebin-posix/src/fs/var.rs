@@ -10,7 +10,7 @@
 //! run starts, not what it sees afterwards: the scheduler goes on while
 //! the program blocks, and a producer may publish then. Per-run stability
 //! used to be opt-in per file system, and a map's reader once missed it:
-//! `programs/map-snapshot` checks this.) Mounting one live (a
+//! `programs/trees` checks this.) Mounting one live (a
 //! viewer: [`Files::mount_live`](super::Files::mount_live)) shows its
 //! current tree at each look instead.
 

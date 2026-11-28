@@ -10,3 +10,6 @@ t2's mounted view, read back, hashes as t2: true
 /data/src/b.txt: beta
 /data/link: alpha
 /data/src/c.txt: missing
+/src/a.txt: one
+-- /src/a.txt edited: the source now says two
+/src/a.txt: one
