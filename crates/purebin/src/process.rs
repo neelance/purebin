@@ -2,7 +2,7 @@
 
 use crate::klog;
 use crate::mmu::{self, PAGE_SIZE, align_down, align_up};
-use crate::trap::{self, TrapFrame};
+use crate::trap::TrapFrame;
 
 /// The first program's process id (also its main thread's id); later
 /// programs get the next free ids.
@@ -196,49 +196,6 @@ fn load(elf: &'static [u8], bias: usize, what: &str) -> Loaded {
     }
     let phdr = phdr_addr.unwrap_or_else(|| panic!("{what}: program headers are not inside any loaded segment"));
     Loaded { entry: u64_at(elf, 24) + bias, start: lowest, end, phdr, phnum, interp }
-}
-
-/// Starts every program: gives each its address space, loads it, and makes
-/// a main thread for each but the first, which then runs.
-pub(crate) fn start_all() -> ! {
-    crate::kernel::check_goals();
-    let mut first = None;
-    for p in crate::kernel::programs() {
-        let (index, pid) = {
-            let mut s = p.state();
-            s.space = mmu::new_space();
-            (s.index, s.pid)
-        };
-        // What the goals need starts now if what it waits for is current;
-        // the scheduler starts the rest when it is.
-        if !crate::kernel::needed(p) || !p.signals_ready() {
-            continue;
-        }
-        p.state().held = false;
-        for sub in crate::kernel::hooks(p) {
-            sub.run_starting(p);
-        }
-        let Some(elf) = p.template().binary_for(p) else {
-            p.abort("its binary isn't in its files");
-            continue;
-        };
-        crate::kernel::switch_program(index);
-        let frame = load_program(p, elf);
-        if index == 0 {
-            first = Some(frame);
-        } else {
-            crate::thread::spawn_main(frame, index, pid);
-        }
-    }
-    match first {
-        Some(frame) => {
-            crate::kernel::switch_program(0);
-            trap::enter_user(frame)
-        }
-        // The first program waits (what it needs isn't there): run whatever
-        // can run, once something can (idle subsystems may start programs).
-        None => trap::enter_user(crate::thread::first_runnable()),
-    }
 }
 
 /// Loads program `p` into the current address space (its own) and builds

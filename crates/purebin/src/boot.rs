@@ -58,8 +58,14 @@ extern "C" fn __purebin_kmain() -> ! {
     crate::kernel::freeze();
     // Without programs of its own, a kernel may still run processes its
     // subsystems make (Template::spawn, e.g. purebin_map).
-    match (k.programs.get(0), k.subsystems.get(0)) {
-        (None, None) => crate::exit(0),
-        _ => crate::process::start_all(),
+    if k.programs.get(0).is_none() && k.subsystems.get(0).is_none() {
+        crate::exit(0);
     }
+    crate::kernel::check_goals();
+    for p in crate::kernel::programs() {
+        p.state().space = crate::mmu::new_space();
+    }
+    // The scheduler starts what the goals need, as at any other time:
+    // programs start one way only (`Program::start`).
+    crate::trap::enter_user(crate::thread::first_runnable())
 }

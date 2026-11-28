@@ -725,7 +725,7 @@ impl Program {
     }
 
     /// True if every node it waits for ([`needs`](Self::needs)) is current.
-    pub(crate) fn signals_ready(&self) -> bool {
+    fn signals_ready(&self) -> bool {
         let after = self.state().after;
         after.into_iter().flatten().all(|s| s.current())
     }
@@ -954,11 +954,6 @@ pub(crate) fn final_status() -> Option<u32> {
     get().result.map_or(Some(0), |c| c.status())
 }
 
-/// True if the goals need `p` (at boot: it starts if its inputs are
-/// current).
-pub(crate) fn needed(p: &'static Program) -> bool {
-    Needed::walk().has(p)
-}
 
 /// A program's exit code when its run was aborted ([`Program::abort`])
 /// and nothing started it again: the kernel's, if its exit code comes
@@ -1066,10 +1061,11 @@ pub trait Subsystem {
     /// process was released ([`Program::release`]). Let go of what it
     /// holds. Not an exit: an `execve`'s process and run go on.
     fn released(&self) {}
-    /// A program was restarted ([`Program::restart`]): set it up again.
+    /// A program started a run ([`Program::start`], [`Program::restart`]):
+    /// its binary is loaded, its main thread made.
     fn program_started(&self, _program: &'static Program) {}
-    /// A program is about to start a run of its own: at boot, or
-    /// ([`Program::restart`], [`Program::start`] after waiting) again. Its
+    /// A program is about to start a run of its own ([`Program::start`],
+    /// [`Program::restart`]: the first or again). Its
     /// last run has ended, its binary isn't loaded yet. Not for a spawned
     /// process or an `execve` (the same run goes on). E.g. its root file
     /// system is put back as set up.

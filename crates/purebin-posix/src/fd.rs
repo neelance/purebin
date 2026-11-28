@@ -399,9 +399,16 @@ impl Fds {
 }
 
 impl purebin::kernel::Subsystem for Fds {
-    /// Its program exited: close every descriptor, as Linux does.
+    /// Its program exited: close every descriptor, as Linux does (so a
+    /// pipe's reader sees end of file). The next run gets stdin (from the
+    /// start), stdout and stderr again; files wired with [`set`](Fds::set)
+    /// (pipes) are not restored. The first run has the table as set up.
     fn program_exited(&self, _program: &'static purebin::Program) {
         self.released();
+        if !self.inherited.get() {
+            let stdout = self.stdout_file.borrow().clone();
+            *self.table.borrow_mut() = stdio(self.stdin_data.get(), stdout);
+        }
     }
 
     /// Its process's image was replaced (`execve`: what the new table
@@ -409,16 +416,6 @@ impl purebin::kernel::Subsystem for Fds {
     fn released(&self) {
         let old = core::mem::take(&mut *self.table.borrow_mut());
         drop(old); // outside the borrow: dropping a file may run code
-    }
-
-    /// Its program restarts: stdin (from the start), stdout and stderr
-    /// again. Files wired with [`set`](Fds::set) (pipes) are not restored:
-    /// they were closed when the program ended (so readers saw end of file).
-    fn program_started(&self, _program: &'static purebin::Program) {
-        if !self.inherited.get() {
-            let stdout = self.stdout_file.borrow().clone();
-            *self.table.borrow_mut() = stdio(self.stdin_data.get(), stdout);
-        }
     }
 }
 
