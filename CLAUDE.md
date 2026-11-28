@@ -233,10 +233,13 @@ every `.purebin_*` section once per kernel (`Records`).
   `k.serve(p)`; the model: `Node`'s docs);
   the fetchers (downloads, git) are goal nodes too, starting their
   programs when something waits for them; else subsystems' `idle()`
-  hooks run (the Nix store unpacking what was fetched), else, the kernel
-  being settled, the
-  harness's drivers (`k.when_settled`: test scripts; registration order
-  doesn't matter), and the CPU spins until the next deadline or poll.
+  hooks run (the Nix store unpacking what was fetched), else, the exit
+  code being known, the harness's driver (`k.when_exit_code`: a test
+  script, called with the code; it edits an input and waits for the code
+  again, or ends the kernel), and the CPU spins until the next deadline
+  or poll. A client of a server in the same `Net` waits for it through
+  `sockets.connects_to(net.serving(port, rule))`; `p.rerun()` runs an
+  ended program again through the graph.
   The scheduler (`thread::pick`) is the one place that decides to go on,
   exit (no thread left: with its exit code, `k.exit_code`) or report a deadlock.
   It goes on while a thread waits for the host (`ctx.block_for_host`:

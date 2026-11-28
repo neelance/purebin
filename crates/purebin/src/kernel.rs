@@ -20,8 +20,6 @@ pub struct Kernel {
     setup_programs: usize,
     /// Released processes, for reuse by the next [`Template::spawn`].
     free: Table<&'static Program>,
-    /// Called when the kernel is settled ([`Kernel::when_settled`]).
-    drivers: Table<&'static dyn Fn() -> bool>,
     /// What the harness wants computed ([`Kernel::exit_code`], [`Kernel::serve`], [`goal`]).
     goals: Table<&'static dyn Node>,
     /// Where the kernel's exit code comes from ([`Kernel::exit_code`]).
@@ -108,25 +106,13 @@ pub(crate) fn freeze() {
     k.programs.frozen = true;
     k.setup_programs = k.programs.len;
     k.subsystems.frozen = true;
-    k.drivers.frozen = true;
 }
 
 impl Kernel {
     const fn new() -> Self {
-        Kernel { templates: Table::new(), programs: Table::new(), subsystems: Table::new(), setup_programs: 0, free: Table::new(), drivers: Table::new(), goals: Table::new(), result: None, on_exit_code: None }
+        Kernel { templates: Table::new(), programs: Table::new(), subsystems: Table::new(), setup_programs: 0, free: Table::new(), goals: Table::new(), result: None, on_exit_code: None }
     }
 
-    /// Calls `driver` whenever the kernel is settled: no thread can run,
-    /// no waiting program can start, and no subsystem has anything to do
-    /// (every [`Subsystem::idle`] said so), whatever order they were
-    /// registered in. For harness code that advances in phases (a test:
-    /// check, print, edit an input; or `purebin::exit`). True if it did
-    /// something (the kernel looks again at once); false: it's called
-    /// again when the kernel is next settled.
-    pub fn when_settled(&mut self, driver: impl Fn() -> bool + 'static) {
-        let d: &'static dyn Fn() -> bool = alloc::boxed::Box::leak(alloc::boxed::Box::new(driver));
-        self.drivers.push(d, "drivers");
-    }
 
     /// Calls `driver` with the kernel's exit code whenever it's known
     /// ([`exit_code`](Self::exit_code)) and nothing more can happen without
@@ -733,6 +719,17 @@ impl Program {
         self.state().life == Life::Waiting
     }
 
+    /// Runs an ended program again through the graph: it waits until it's
+    /// needed and what it needs is current, as before its first start (a
+    /// client to run again once its server is back up). Ends a run going
+    /// on first.
+    pub fn rerun(&'static self) {
+        if self.is_running() {
+            end_program(self);
+        }
+        self.state().life = Life::Waiting;
+    }
+
     /// Starts a waiting program; does nothing if it has started already.
     /// The scheduler starts what goals need; a node's
     /// [`advance`](Node::advance) starts its own program (a rule's, a
@@ -926,7 +923,7 @@ pub(crate) fn hooks(p: &Program) -> impl Iterator<Item = &'static dyn Subsystem>
 pub(crate) fn check_goals() {
     let k = get();
     assert!(
-        k.setup_programs == 0 || k.goals.len > 0 || k.drivers.len > 0 || k.on_exit_code.is_some(),
+        k.setup_programs == 0 || k.goals.len > 0 || k.on_exit_code.is_some(),
         "no goal: say what to compute, e.g. k.exit_code(p) for a program's exit status"
     );
 }
@@ -1246,10 +1243,10 @@ pub const IDLE_POLL_NS: u64 = 100_000_000;
 
 /// While no thread can run: one step of the scheduler (which starts every
 /// program), else asks the subsystems to act (see [`Subsystem::idle`]),
-/// else, the kernel being settled, calls the drivers
-/// ([`Kernel::when_settled`]). True if something was done.
+/// else, the exit code being known, calls the driver
+/// ([`Kernel::when_exit_code`]). True if something was done.
 pub(crate) fn idle() -> bool {
-    schedule() || subsystems().any(|s| s.idle()) || get().drivers.as_slice().iter().copied().any(|d| d()) || exit_code_known()
+    schedule() || subsystems().any(|s| s.idle()) || exit_code_known()
 }
 
 /// The exit code is known and there's a driver for it: calls it. True if

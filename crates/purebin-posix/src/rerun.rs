@@ -149,6 +149,15 @@ impl Action {
         retry
     }
 
+    /// True while its program runs on inputs that are current and haven't
+    /// changed since the run started: a server serving what it should
+    /// (`purebin_net::Net::serving`).
+    pub fn up_to_date(&self) -> bool {
+        let mut inputs = true;
+        self.program.inputs(&mut |n| inputs &= n.current());
+        inputs && self.program.is_running() && self.reads.iter().all(|r| r.changed().is_none())
+    }
+
     fn is(&self, p: &Program) -> bool {
         core::ptr::eq(p, self.program)
     }

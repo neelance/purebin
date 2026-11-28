@@ -240,6 +240,15 @@ impl Net {
         self.outbound.borrow().iter().all(|o| o.ips.is_some())
     }
 
+    /// Port `port` served, as a node of the kernel's graph: current while
+    /// something listens there and, if `rule` runs the server, while that
+    /// rule's program runs on current, unchanged inputs (not between an
+    /// input's change and the new server listening). A client that
+    /// [connects to](Sockets::connects_to) it waits for it.
+    pub fn serving(&'static self, port: u16, rule: Option<&'static purebin_posix::rerun::Action>) -> &'static Serving {
+        Box::leak(Box::new(Serving { net: self, port, rule }))
+    }
+
     /// `/etc/hosts` as a value: one read-only file with the allowed
     /// hosts' addresses, there once every name resolved (QEMU's DNS, at
     /// boot). Mount it at `/etc/hosts`: the program starts once the names
@@ -472,12 +481,14 @@ pub struct Sockets {
     fds: &'static Fds,
     /// Destinations outside the VM this program may connect to.
     outbound: RefCell<Vec<&'static HostOutbound>>,
+    /// Ports in its `Net` its program needs served ([`connects_to`](Sockets::connects_to)).
+    needs: RefCell<Vec<&'static Serving>>,
 }
 
 impl Sockets {
     /// Lives for the rest of the run.
     pub fn new(net: &'static Net, fds: &'static Fds) -> &'static Sockets {
-        Box::leak(Box::new(Sockets { net, fds, outbound: RefCell::default() }))
+        Box::leak(Box::new(Sockets { net, fds, outbound: RefCell::default(), needs: RefCell::default() }))
     }
 
     /// Lets this program connect to `dest` (a host name and port, declared
@@ -489,6 +500,17 @@ impl Sockets {
     pub fn allow_outbound(&self, dest: &'static HostOutbound) -> &Self {
         self.net.want_outbound(dest);
         self.outbound.borrow_mut().push(dest);
+        self
+    }
+
+    /// Its program's runs connect to `port` (a server in the same `Net`):
+    /// an input of the program, which starts (or [runs again](purebin::Program::rerun))
+    /// only while the port is served.
+    pub fn connects_to(&'static self, port: &'static Serving) -> &'static Self {
+        if self.needs.borrow().is_empty() {
+            purebin::kernel::register_subsystem_for(self.fds.program(), self);
+        }
+        self.needs.borrow_mut().push(port);
         self
     }
 
@@ -876,6 +898,25 @@ impl KernelConn {
     }
 }
 
+/// A port served ([`Net::serving`]).
+pub struct Serving {
+    net: &'static Net,
+    port: u16,
+    rule: Option<&'static purebin_posix::rerun::Action>,
+}
+
+impl purebin::kernel::Node for Serving {
+    fn current(&self) -> bool {
+        self.net.port(self.port).is_some_and(|p| p.listening.get()) && self.rule.is_none_or(|r| r.up_to_date())
+    }
+    /// The rule running the server: a change of what it read restarts it.
+    fn inputs(&self, each: &mut dyn FnMut(&'static dyn purebin::kernel::Node)) {
+        if let Some(r) = self.rule {
+            each(r);
+        }
+    }
+}
+
 /// `/etc/hosts` as a file system whose root is the file ([`Net::hosts`]),
 /// kept in a `Ram` of its own once the names resolved.
 struct Hosts {
@@ -932,5 +973,16 @@ impl purebin_posix::fs::FileSystem for Hosts {
     }
     fn ready_signal(&'static self) -> Option<&'static dyn purebin::kernel::Node> {
         Some(self)
+    }
+}
+
+/// Its program needs the ports it connects to served.
+impl purebin::kernel::Subsystem for Sockets {
+    fn inputs(&self, program: &Program, each: &mut dyn FnMut(&'static dyn purebin::kernel::Node)) {
+        if core::ptr::eq(self.fds.program(), program) {
+            for s in self.needs.borrow().iter() {
+                each(*s);
+            }
+        }
     }
 }

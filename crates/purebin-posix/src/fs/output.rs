@@ -153,9 +153,10 @@ impl Output {
 }
 
 impl Node for Output {
-    /// Once it has published.
+    /// Once it has published, and while its producer (if one runs on
+    /// demand) is current: not while the producer decides or runs again.
     fn current(&self) -> bool {
-        self.publishes() > 0
+        self.publishes() > 0 && self.producer.get().is_none_or(|p| p.current())
     }
 
     /// Its producer, if one runs on demand (a cached action): needing the
