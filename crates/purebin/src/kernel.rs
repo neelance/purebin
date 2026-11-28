@@ -1146,9 +1146,11 @@ impl Node for Program {
     }
 }
 
-/// Makes `node` a goal: it's kept current (a rerun rule; a value harness
-/// code reads outside a mount). Programs are made
-/// goals through [`Kernel::exit_code`] and [`Kernel::serve`].
+/// Makes `node` a goal: it's kept current whatever the exit code needs.
+/// For library nodes that must stay current on their own: a rule
+/// (`rerun::when_changed`), the downloads and git, which serve whoever
+/// asks. Harnesses name their goals with [`Kernel::exit_code`] and
+/// [`Kernel::serve`].
 pub fn goal(node: &'static dyn Node) {
     get().goals.grow(node);
 }

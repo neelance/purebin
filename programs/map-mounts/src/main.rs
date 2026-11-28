@@ -51,9 +51,8 @@ fn setup(k: &mut Kernel) {
         for line in core::str::from_utf8(text).unwrap_or("?").lines().skip(1) {
             println!("  {line}");
         }
-        if n + 1 < config.len() {
-            println!("-- {}", config.label(n + 1));
-            config.go_to(n + 1);
+        if let Some(label) = config.next(n) {
+            println!("-- {label}");
         }
     }));
 }

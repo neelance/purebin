@@ -1,37 +1,40 @@
 //! [`Timeline`]: versions of a tree, one after another, as a variable
-//! ([`Var`]); and the node that steps through them, each version once a
-//! program has observed it ([`Timeline::observed_by`]).
+//! ([`Var`]), moved on by the node observing what depends on it
+//! ([`exit_code::steps`](purebin::exit_code::steps)).
 //!
 //! ```ignore
 //! let v0 = Tree::empty().file("/server.js", SERVER_JS);
 //! let v1 = v0.file("/lib/greet.js", NEW_GREET_JS);
 //! let app = sys::fs::Timeline::new(&[("the app", v0), ("edit lib/greet.js", v1)]);
 //! server_files.mount("/app", app);           // the server sees one version, then the next
-//! k.exit_code(app.observed_by(fetch, move |step, status, next| { /* report */ }));
+//! k.exit_code(exit_code::steps(fetch, app.len(), move |step, status| {
+//!     /* report */
+//!     if let Some(label) = app.next(step) {  // the next version
+//!         println!("-- {label}");
+//!         fetch.rerun();                     // a program observes it again
+//!     }
+//! }));
 //! ```
 //!
 //! A test of how programs react to a change (a server restarting, a rule
-//! running again) declares the versions up front, as values, instead of
-//! editing an input from a callback. The one thing that changes over time
-//! is which version the timeline holds, and only its observer node moves
-//! it: once the observer program has run against version *n* (its status
-//! known), the node reports, moves the timeline to version *n* + 1, and
-//! puts the observer back to waiting ([`Program::rerun`]): the scheduler
+//! running again, a map's runs) declares the versions up front, as values,
+//! instead of editing an input from a callback. The one thing that changes
+//! over time is which version the timeline holds, and only the observing
+//! node moves it ([`next`](Timeline::next)): once what it observes is
+//! known for version *n*. A program observing it is put back to waiting
+//! ([`Program::rerun`](purebin::Program::rerun)), and the scheduler
 //! starts it again once what it needs is current for the new version (a
-//! server serving it). After the last version, its status is the
-//! observer's: the kernel's exit code.
+//! server serving it); a map or an action notices the change itself.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::cell::Cell;
 
 use super::{Tree, Var};
-use purebin::Program;
-use purebin::exit_code::ExitCode;
 use purebin::kernel::Node;
 
-/// Versions of a tree, one at a time, as a variable: the observer node
-/// ([`observed_by`](Timeline::observed_by)) moves it to the next.
+/// Versions of a tree, one at a time, as a variable: the node observing
+/// what depends on it moves it to the next ([`next`](Timeline::next)).
 pub struct Timeline {
     versions: Vec<(&'static str, Tree)>,
     at: Cell<usize>,
@@ -50,34 +53,13 @@ impl Timeline {
         self.versions.len()
     }
 
-    /// The label of version `step`.
-    pub fn label(&self, step: usize) -> &'static str {
-        self.versions[step].0
-    }
-
-    /// Holds version `step` from now on: programs mounting it see it from
+    /// Moves on from version `step` to the next, if there is one: its
+    /// label. Programs mounting the timeline see the new version from
     /// their next run on, rules notice what changed.
-    pub fn go_to(&self, step: usize) {
-        assert!(step < self.versions.len(), "timeline: no version {step}");
-        self.at.set(step);
-    }
-
-    /// The node that steps through the versions as program `observer`
-    /// observes them ([`exit_code::steps`](purebin::exit_code::steps)):
-    /// after each of its runs, `report(step, status, next)` with the
-    /// version's index, the run's status and the next version's label
-    /// (`None` after the last); then the next version, and the program
-    /// again. Its status, once the last version was observed, is the
-    /// program's.
-    pub fn observed_by(&'static self, observer: &'static Program, report: impl Fn(usize, u32, Option<&'static str>) + 'static) -> &'static dyn ExitCode {
-        purebin::exit_code::steps(observer, self.len(), move |step, status| {
-            let next = (step + 1 < self.len()).then(|| self.label(step + 1));
-            report(step, status, next);
-            if next.is_some() {
-                self.go_to(step + 1);
-                observer.rerun();
-            }
-        })
+    pub fn next(&self, step: usize) -> Option<&'static str> {
+        let (label, _) = self.versions.get(step + 1)?;
+        self.at.set(step + 1);
+        Some(label)
     }
 }
 

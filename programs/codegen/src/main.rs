@@ -89,9 +89,8 @@ fn setup(k: &mut Kernel) {
             }
             _ => {}
         }
-        if n + 1 < input.len() {
-            println!("-- {}", input.label(n + 1));
-            input.go_to(n + 1);
+        if let Some(label) = input.next(n) {
+            println!("-- {label}");
         }
     }));
 }

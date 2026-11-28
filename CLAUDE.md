@@ -39,8 +39,8 @@ To write a kernel for a program, read `README.md` first.
     a map's result, a checkout), of which `Files::mount` gives each run
     the tree it holds when the run starts; `fs/source.rs`: `Source`, a tree
     the harness edits; `fs/timeline.rs`: `Timeline`, versions of a tree
-    declared up front, stepped through as a program observes each
-    (`observed_by`); `fs/read_only.rs`:
+    declared up front, moved on (`next`) by an `exit_code::steps` node
+    observing what depends on them; `fs/read_only.rs`:
     embedded files in place; `fs/reads.rs`: read tracking,
     of the inputs (by kind: `FileSystem::kind`, `Kind::Fixed`/`Named`/`Tracked`,
     tracked unless a file system says otherwise; `files.inputs()`);

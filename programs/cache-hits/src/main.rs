@@ -70,11 +70,9 @@ fn setup(k: &mut Kernel) {
     // until they have); c ran once.
     let ran = purebin::exit_code::first_failure(&[a, b, c]);
     k.exit_code(purebin::exit_code::steps(ran, src.len(), move |step, _| {
-        if step + 1 < src.len() {
-            println!("-- {}", src.label(step + 1));
-            src.go_to(step + 1);
-        } else {
-            println!("a: ran {}x, {} cache hits; b: ran {}x, {} cache hits", a.runs(), a.hits(), b.runs(), b.hits());
+        match src.next(step) {
+            Some(label) => println!("-- {label}"),
+            None => println!("a: ran {}x, {} cache hits; b: ran {}x, {} cache hits", a.runs(), a.hits(), b.runs(), b.hits()),
         }
     }));
 }

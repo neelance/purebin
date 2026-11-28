@@ -407,15 +407,16 @@ wc]))`). Where to read on:
 | connect over TCP, or from the Mac | `purebin_net` (`Net`, `Sockets`, `host_port!`) | `programs/sockets`, `programs/devserver-host` |
 | start programs (`posix_spawn`, `fork`, `execve`) | `sys::spawn` (the harness decides each exec) | `programs/spawn`, `programs/git-clone` |
 | pass a tree from one program to the next | `sys::fs::Output`, `files.output` | `programs/devserver` |
-| edit an input from the harness | `sys::fs::Source` | `programs/devserver` |
+| an input the harness builds, edited while a program runs | `sys::fs::Source` | `programs/trees`, `programs/reads` |
+| versions of an input, one after another (a test of what reruns) | `sys::fs::Timeline`, `exit_code::steps` | `programs/devserver`, `programs/codegen` |
 | read a host directory | `purebin_host::Host`, `host_dir!` | `programs/hostfs` |
-| run again when inputs change | `sys::rerun::when_changed` | `programs/reads`, `programs/restart` |
+| run again when inputs change | `sys::rerun::when_changed` | `programs/devserver` (its server) |
 | reuse results across boots | `purebin_host::cache` (`cache.action`) | `programs/cache-hits` |
 | run a tool per item of a tree | `purebin_map::Map` | `programs/codegen` |
 | a program from the Nix store | `purebin_fetch::nix` | `programs/nix-hello` |
 | a git repository's tree | `purebin_git::Git` | `programs/git-tree` |
 | a file pinned by hash | `purebin_fetch::download` | |
-| advance a test in phases | `purebin::exit_code::steps` over a `sys::fs::Timeline` of input versions (`then` for one report) | `programs/codegen`, `programs/devserver` |
+| report once the output is known | `purebin::exit_code::then` | `programs/nix-hello` |
 | watch it live | `purebin_dashboard`, `purebin_dashboard_files` | `programs/devserver-host` |
 
 Work runs on demand: a value (an output, a map's tree, a checkout, a
@@ -425,7 +426,7 @@ program that mounts one starts once it's there. The model is in
 
 ```rust
 let deps = sys::fs::Output::new(sys::fs::Publish::Exit);
-npm_files.mount("/app", app);                            // app: a Source the harness edits
+npm_files.mount("/app", app);                            // app: a Timeline of versions (or a host directory)
 npm_files.output("/app/node_modules", deps);             // each npm run writes a fresh tree
 cache.action("npm-ci", npm, npm_files, deps);            // npm runs only on a cache miss
 server_files.mount("/app", app);

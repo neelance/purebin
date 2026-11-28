@@ -69,7 +69,7 @@ fn setup(k: &mut Kernel) {
     sockets.connects_to(s.net.serving(8080, Some(s.server_rule)));
     sockets.connects_to(s.net.serving(purebin_dashboard_files::PORT, None));
     let last = 10;
-    k.exit_code(app.observed_by(fetch, move |step, _status, next| {
+    k.exit_code(purebin::exit_code::steps(fetch, app.len(), move |step, _| {
         if step == last {
             println!("-- done");
             return;
@@ -87,11 +87,12 @@ fn setup(k: &mut Kernel) {
             if npm.cached { " from the cache" } else { "" },
             s.server_rule.restarts() + 1
         );
-        if let Some(next) = next {
+        if let Some(next) = app.next(step) {
             println!("-- {next}");
             if next == FILE_TREE {
                 fetch.set_argv(&["fetch", "7001", "/api/files?path=/node_modules/is-odd"]);
             }
+            fetch.rerun(); // it runs again once the server serves the next version
         }
     }));
 }

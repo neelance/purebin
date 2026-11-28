@@ -33,12 +33,12 @@ setup is in `src/scenario.rs`, shared with `programs/devserver-host`
 
 The app is a `sys::fs::Timeline`: its versions are declared up front,
 each a tree made from the last by one edit, and the timeline holds one
-at a time. `fetch` observes each (`app.observed_by(fetch, ...)`): it
+at a time. `fetch` observes each (`exit_code::steps(fetch, ...)`): it
 connects to `net.serving(8080, server_rule)`, so it runs only once the
 server serves the version the timeline holds (npm done, the server
 restarted if what it read changed, listening). After each run the
-observer prints the run counts, moves the timeline to the next version
-and runs `fetch` again (`rerun`). The edits, version by version:
+harness prints the run counts, moves the timeline to the next version
+(`app.next(step)`) and runs `fetch` again (`rerun`). The edits, version by version:
 
 1. `lib/greet.js` (read by the server): the server restarts.
 2. `README.md` (read by nobody): nothing restarts.
