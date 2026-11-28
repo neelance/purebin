@@ -68,6 +68,7 @@ mod ram;
 pub mod read_only;
 mod reads;
 mod source;
+mod timeline;
 mod tree;
 mod var;
 
@@ -78,6 +79,7 @@ pub use generated::Generated;
 pub use reads::Reads;
 pub use source::Source;
 pub use output::{Output, Publish};
+pub use timeline::Timeline;
 pub use tree::{Item, Tree, TreeBuilder};
 pub use var::{Var, bound_now};
 
@@ -138,6 +140,12 @@ impl From<&'static dyn Var> for Mounted {
 
 impl From<&'static Source> for Mounted {
     fn from(var: &'static Source) -> Mounted {
+        Mounted::Var(var)
+    }
+}
+
+impl From<&'static Timeline> for Mounted {
+    fn from(var: &'static Timeline) -> Mounted {
         Mounted::Var(var)
     }
 }

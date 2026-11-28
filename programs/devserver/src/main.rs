@@ -1,8 +1,8 @@
 //! Kernel for the dev-server scenario, as a test: npm installs the app's
-//! dependencies and a Node server runs (see `scenario.rs`); the app lives
-//! in RAM, and an editor in the harness changes it step by step, each
-//! time a client has fetched from the server serving the last change.
-//! Which edits restart what is the test. See
+//! dependencies and a Node server runs (see `scenario.rs`); the app is a
+//! timeline of versions, each an edit of the last, stepped through as a
+//! client fetches from the server serving each one. Which edits restart
+//! what is the test. See
 //! NOTES.md.
 
 #![no_std]
@@ -12,63 +12,68 @@ extern crate alloc;
 
 mod scenario;
 
-use core::cell::Cell;
-
-use purebin_posix::fs::Source;
-use purebin::{Kernel, Next, Program, println};
+use purebin_posix::fs::{Timeline, Tree};
+use purebin::{Kernel, Program, println};
 use purebin_posix as sys;
 use purebin_posix::rerun::Rule;
 
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let app = Source::new();
-    app.file("/package.json", include_bytes!("../app/package.json"));
-    app.file("/package-lock.json", include_bytes!("../app/package-lock.json"));
-    app.file("/server.js", include_bytes!("../app/server.js"));
-    app.file("/lib/greet.js", include_bytes!("../app/lib/greet.js"));
-    app.file("/README.md", include_bytes!("../app/README.md"));
+    // The app's versions, one after another: each a tree made from the
+    // last one by one edit (labelled: what changed, and what should
+    // happen). They're values, declared here; the timeline holds one at a
+    // time.
+    let v0 = Tree::empty()
+        .file("/package.json", include_bytes!("../app/package.json"))
+        .file("/package-lock.json", include_bytes!("../app/package-lock.json"))
+        .file("/server.js", include_bytes!("../app/server.js"))
+        .file("/lib/greet.js", include_bytes!("../app/lib/greet.js"))
+        .file("/README.md", include_bytes!("../app/README.md"));
+    let v1 = v0.file("/lib/greet.js", include_bytes!("../edits/greet.js"));
+    let v2 = v1.file("/README.md", include_bytes!("../edits/README.md"));
+    let v3 = v2.file("/package-lock.json", include_bytes!("../edits/package-lock-reformatted.json"));
+    let v4 = v3.file("/package.json", include_bytes!("../edits/package.json")).file("/package-lock.json", include_bytes!("../edits/package-lock.json"));
+    let v5 = v4.file("/server.js", include_bytes!("../edits/server.js"));
+    let v6 = v5
+        .file("/package.json", include_bytes!("../app/package.json"))
+        .file("/package-lock.json", include_bytes!("../app/package-lock.json"))
+        .file("/server.js", include_bytes!("../app/server.js"));
+    let v7 = v6.file("/package.json", include_bytes!("../edits/package-unpinned.json"));
+    let v8 = v7.file("/package.json", include_bytes!("../app/package.json"));
+    let v9 = v8.file("/package.json", include_bytes!("../edits/package-unpinned.json"));
+    let app = Timeline::new(&[
+        ("the app", v0),
+        ("edit lib/greet.js (the server read it)", v1),
+        ("edit README.md (nobody read it)", v2),
+        ("reformat package-lock.json (npm read it; it installs the same files)", v3),
+        ("add semver to package.json and package-lock.json (npm read them)", v4),
+        ("edit server.js to use semver", v5),
+        ("put back the first package.json, package-lock.json and server.js (npm's first run read them)", v6),
+        ("add semver to package.json only (the lockfile doesn't pin it: npm fails)", v7),
+        ("put back package.json (a cache hit)", v8),
+        ("the same package.json without semver pinned again (the failure from the cache)", v9.clone()),
+        (FILE_TREE, v9),
+    ]);
     // Node and npm from nodejs.org (the first time; then from the cache).
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
     let net = purebin_net::Net::new();
     let node = purebin_node::Node::v26(purebin_fetch::download::Downloads::new(k, cache, net, purebin_posix::host_entropy!()));
     let s = scenario::setup(k, app, cache, &node, net, scenario::Lockfile::Complete);
 
-    // A client in the server's network: GET / once the server serves the
-    // app as it is (its rule up to date, listening), again after every
-    // edit; at the end, the file tree program's view of a directory. Its
-    // exit code is the output the editor waits for.
-    let fetch = fetch_program(k, s.net, &["fetch"]);
-    fetch.0.connects_to(s.net.serving(8080, Some(s.server_rule)));
-    fetch.0.connects_to(s.net.serving(purebin_dashboard_files::PORT, None));
-    let fetch = fetch.1;
-    k.exit_code(fetch);
-
-    let editor: &'static Editor = alloc_editor(Editor { app, s, fetch, finishing: Cell::new(false), step: Cell::new(0) });
-    k.when_exit_code(move |_| editor.next());
-}
-
-/// Each time the client has fetched: reports, edits the app one step,
-/// and runs the client again (through the graph: once the server serves
-/// the edit).
-struct Editor {
-    app: &'static Source,
-    s: scenario::Scenario,
-    fetch: &'static Program,
-    /// The edits are done: the file tree's view was fetched last.
-    finishing: Cell<bool>,
-    step: Cell<usize>,
-}
-
-impl Editor {
-    fn next(&self) -> Next {
-        if self.finishing.get() {
+    // The observer: a client in the server's network, GET / once the
+    // server serves the version the timeline holds (its rule up to date,
+    // listening); for the last version, the file tree program's view of a
+    // directory.
+    let (sockets, fetch) = fetch_program(k, s.net, &["fetch"]);
+    sockets.connects_to(s.net.serving(8080, Some(s.server_rule)));
+    sockets.connects_to(s.net.serving(purebin_dashboard_files::PORT, None));
+    let last = 10;
+    k.exit_code(app.observed_by(fetch, move |step, _status, next| {
+        if step == last {
             println!("-- done");
-            return Next::Exit;
+            return;
         }
-        let s = &self.s;
-        let step = self.step.get();
-        self.step.set(step + 1);
         let npm = s.npm_rule.last_run();
         let npm_last = match npm.state {
             purebin_posix::run::State::Exited(code) => code,
@@ -82,56 +87,18 @@ impl Editor {
             if npm.cached { " from the cache" } else { "" },
             s.server_rule.restarts() + 1
         );
-        match step {
-            0 => {
-                println!("-- edit lib/greet.js (the server read it)");
-                self.app.file("/lib/greet.js", include_bytes!("../edits/greet.js"));
-            }
-            1 => {
-                println!("-- edit README.md (nobody read it)");
-                self.app.file("/README.md", include_bytes!("../edits/README.md"));
-            }
-            2 => {
-                println!("-- reformat package-lock.json (npm read it; it installs the same files)");
-                self.app.file("/package-lock.json", include_bytes!("../edits/package-lock-reformatted.json"));
-            }
-            3 => {
-                println!("-- add semver to package.json and package-lock.json (npm read them)");
-                self.app.file("/package.json", include_bytes!("../edits/package.json"));
-                self.app.file("/package-lock.json", include_bytes!("../edits/package-lock.json"));
-            }
-            4 => {
-                println!("-- edit server.js to use semver");
-                self.app.file("/server.js", include_bytes!("../edits/server.js"));
-            }
-            5 => {
-                println!("-- put back the first package.json, package-lock.json and server.js (npm's first run read them)");
-                self.app.file("/package.json", include_bytes!("../app/package.json"));
-                self.app.file("/package-lock.json", include_bytes!("../app/package-lock.json"));
-                self.app.file("/server.js", include_bytes!("../app/server.js"));
-            }
-            6 => {
-                println!("-- add semver to package.json only (the lockfile doesn't pin it: npm fails)");
-                self.app.file("/package.json", include_bytes!("../edits/package-unpinned.json"));
-            }
-            7 => {
-                println!("-- put back package.json (a cache hit)");
-                self.app.file("/package.json", include_bytes!("../app/package.json"));
-            }
-            8 => {
-                println!("-- the same package.json without semver pinned again (the failure from the cache)");
-                self.app.file("/package.json", include_bytes!("../edits/package-unpinned.json"));
-            }
-            _ => {
-                println!("-- the file tree's view of /node_modules/is-odd");
-                self.finishing.set(true);
-                self.fetch.set_argv(&["fetch", "7001", "/api/files?path=/node_modules/is-odd"]);
+        if let Some(next) = next {
+            println!("-- {next}");
+            if next == FILE_TREE {
+                fetch.set_argv(&["fetch", "7001", "/api/files?path=/node_modules/is-odd"]);
             }
         }
-        self.fetch.rerun();
-        Next::Again
-    }
+    }));
 }
+
+/// The last version: the app unchanged, the client asking the file tree
+/// program instead.
+const FILE_TREE: &str = "the file tree's view of /node_modules/is-odd";
 
 /// An HTTP client program (`bin/fetch`) in network `net`, and its sockets.
 fn fetch_program(k: &mut Kernel, net: &'static purebin_net::Net, argv: &'static [&'static str]) -> (&'static purebin_net::Sockets, &'static Program) {
@@ -150,6 +117,3 @@ fn fetch_program(k: &mut Kernel, net: &'static purebin_net::Net, argv: &'static 
     (sockets, p)
 }
 
-fn alloc_editor(e: Editor) -> &'static Editor {
-    alloc::boxed::Box::leak(alloc::boxed::Box::new(e))
-}

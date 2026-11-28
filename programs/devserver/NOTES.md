@@ -31,11 +31,14 @@ setup is in `src/scenario.rs`, shared with `programs/devserver-host`
   `zig cc`) is an HTTP client in the same `Net`: it gets
   `http://127.0.0.1:8080/` and prints the status line and body.
 
-The harness's editor (a `Subsystem` registered after the rerun rules)
-acts whenever the kernel is idle with npm done (not waiting for
-packages either), the server up and the client not running: first it runs `fetch` (so the output shows what the
-server answers now), the next time it prints the run counts and makes
-the next edit:
+The app is a `sys::fs::Timeline`: its versions are declared up front,
+each a tree made from the last by one edit, and the timeline holds one
+at a time. `fetch` observes each (`app.observed_by(fetch, ...)`): it
+connects to `net.serving(8080, server_rule)`, so it runs only once the
+server serves the version the timeline holds (npm done, the server
+restarted if what it read changed, listening). After each run the
+observer prints the run counts, moves the timeline to the next version
+and runs `fetch` again (`rerun`). The edits, version by version:
 
 1. `lib/greet.js` (read by the server): the server restarts.
 2. `README.md` (read by nobody): nothing restarts.
@@ -56,7 +59,8 @@ test sees misses first and one hit; `xtask run` keeps
 `target/purebin-cache`, and a second boot of the same kernel has npm
 skip every run (4 hits).
 
-At the end, a second client fetches the file tree program's view of
+For the last version (the app unchanged), the same client fetches the
+file tree program's view of
 `/node_modules/is-odd` (`purebin_dashboard_files`, port 7001 in the same
 `Net`), a listing of the published tree. Each server run prints `server:
 listening on port 8080`, so restarts show on stdout too. `expected.txt` is this kernel's own output; ~10 s emulated
@@ -67,4 +71,4 @@ listening on port 8080`, so restarts show on stdout too. `expected.txt` is this 
 All of `programs/npm-install`'s (the same syscall table for both
 programs), plus the library's for outputs and re-runs (`sys::rerun`,
 `sys::fs::Output`): changes are noticed only while the CPU is idle, by
-re-reading what was read; retired snapshots are never freed.
+re-reading what was read (unless the input holds the same tree).

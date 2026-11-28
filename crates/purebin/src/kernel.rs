@@ -129,8 +129,11 @@ impl Kernel {
     /// The kernel's output: its exit code comes from `code`, a program's
     /// exit status or several merged ([`exit_code`](crate::exit_code)).
     /// That is the kernel's goal: the programs it names run (each when
-    /// what it waits for is current: at boot if nothing), and the kernel
-    /// exits with the code once nothing can run any more. Said once.
+    /// what it waits for is current: at boot if nothing), and once the
+    /// code is known and nothing more can happen, the kernel exits with
+    /// it, also while a server or a rule it doesn't depend on still runs
+    /// or watches (a driver may change an input first,
+    /// [`when_exit_code`](Self::when_exit_code)). Said once.
     pub fn exit_code(&mut self, code: &'static dyn crate::exit_code::ExitCode) {
         assert!(self.result.is_none(), "exit_code: the kernel has one exit code; merge several (purebin::exit_code)");
         self.goals.push(code, "goals");
@@ -1249,12 +1252,14 @@ pub(crate) fn idle() -> bool {
     schedule() || subsystems().any(|s| s.idle()) || exit_code_known()
 }
 
-/// The exit code is known and there's a driver for it: calls it. True if
-/// it changed something.
+/// The exit code is known and nothing more can happen: the kernel's output
+/// is there, so it exits with it, whatever else still runs or watches (a
+/// server, a rule), unless a driver changes an input first. True if the
+/// driver did.
 fn exit_code_known() -> bool {
     let k = get();
-    let (Some(driver), Some(code)) = (k.on_exit_code, k.result.and_then(|c| c.status())) else { return false };
-    match driver(code) {
+    let Some(code) = k.result.and_then(|c| c.status()) else { return false };
+    match k.on_exit_code.map_or(Next::Exit, |driver| driver(code)) {
         Next::Again => true,
         Next::Exit => crate::exit(code),
     }

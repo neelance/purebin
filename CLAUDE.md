@@ -38,7 +38,9 @@ To write a kernel for a program, read `README.md` first.
     `fs/var.rs`: `Var`, a variable holding trees (a `Source`, an `Output`,
     a map's result, a checkout), of which `Files::mount` gives each run
     the tree it holds when the run starts; `fs/source.rs`: `Source`, a tree
-    the harness edits; `fs/read_only.rs`:
+    the harness edits; `fs/timeline.rs`: `Timeline`, versions of a tree
+    declared up front, stepped through as a program observes each
+    (`observed_by`); `fs/read_only.rs`:
     embedded files in place; `fs/reads.rs`: read tracking,
     of the inputs (by kind: `FileSystem::kind`, `Kind::Fixed`/`Named`/`Tracked`,
     tracked unless a file system says otherwise; `files.inputs()`);
@@ -232,10 +234,10 @@ every `.purebin_*` section once per kernel (`Records`).
   the fetchers (downloads, git) are goal nodes too, starting their
   programs when something waits for them; else subsystems' `idle()`
   hooks run (the Nix store unpacking what was fetched), else, the exit
-  code being known, the harness's driver (`k.when_exit_code`: a test
-  script, called with the code; it edits an input and waits for the code
-  again, or ends the kernel), and the CPU spins until the next deadline
-  or poll. A client of a server in the same `Net` waits for it through
+  code being known, the kernel exits with it (whatever still serves or
+  watches), unless the harness's driver (`k.when_exit_code`: a test
+  script called with the code) edits an input and waits for the code
+  again; and the CPU spins until the next deadline or poll. A client of a server in the same `Net` waits for it through
   `sockets.connects_to(net.serving(port, rule))`; `p.rerun()` runs an
   ended program again through the graph.
   The scheduler (`thread::pick`) is the one place that decides to go on,
