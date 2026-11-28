@@ -262,7 +262,8 @@ pub(crate) fn display_name(name: &str) -> Line {
     let mut line = Line::new();
     let bound = name.strip_suffix("::{{closure}}");
     let mut parts = bound.unwrap_or("").rsplit("::");
-    match (parts.next(), parts.next()) {
+    // A method of an inherent impl ends `<impl path::Type>::method`.
+    match (parts.next(), parts.next().map(|ty| ty.trim_end_matches('>'))) {
         (Some(method), Some(ty)) if ty.starts_with(|c: char| c.is_ascii_uppercase()) => {
             for c in ty.chars() {
                 let _ = line.write_char(c.to_ascii_lowercase());
