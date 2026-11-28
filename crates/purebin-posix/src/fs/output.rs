@@ -137,8 +137,8 @@ impl Output {
 
     /// Publishes `tree` as if the producer had written it (from the cache:
     /// the producer didn't run). Consumers see it like any new tree.
-    pub fn publish_tree(&self, tree: &'static dyn FileSystem) {
-        self.publish(Tree::from_fs(tree), "cache");
+    pub fn publish_tree(&self, tree: Tree) {
+        self.publish(tree, "cache");
     }
 
     fn publish(&self, tree: Tree, by: &str) {

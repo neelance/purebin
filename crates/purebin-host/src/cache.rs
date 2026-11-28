@@ -78,7 +78,7 @@ use purebin::kernel::{Ended, Node, Program};
 use crate::p9::Client;
 use purebin_posix::rerun::{Action, Decision, Memo};
 use purebin_posix::fd::{S_IFDIR, S_IFLNK};
-use purebin_posix::fs::{FileSystem, Files, Output, Ram, Reads};
+use purebin_posix::fs::{FileSystem, Files, Output, Reads, Tree, TreeBuilder};
 use purebin::hash::sha256;
 
 /// The kernel uses the cache, declared by [`host_cache!`](purebin::host_cache):
@@ -129,7 +129,7 @@ pub struct Cache {
 /// A record in memory, with its tree once a hit read it.
 struct Known {
     record: Record,
-    tree: Option<&'static Ram>,
+    tree: Option<Tree>,
 }
 
 /// Connects to the cache directory. Panics if QEMU doesn't share it (the
@@ -198,7 +198,7 @@ impl Cache {
     /// A record in action directory `dir` whose read sets hold now (one
     /// per `reads`), with its output tree (one whose tree can't be read
     /// is skipped).
-    fn find_record(&self, dir: &[u8], reads: &[&Reads]) -> Option<(Record, &'static Ram)> {
+    fn find_record(&self, dir: &[u8], reads: &[&Reads]) -> Option<(Record, Tree)> {
         let holds = |r: &Record| r.reads.len() == reads.len() && reads.iter().zip(&r.reads).all(|(r, e)| r.matches(e));
         // The records in memory first; then any the host has that aren't.
         let mut fresh = Vec::new();
@@ -224,8 +224,8 @@ impl Cache {
                 if k.tree.is_none() {
                     k.tree = self.get_tree(&k.record.tree);
                 }
-                if let Some(tree) = k.tree {
-                    return Some((k.record.clone(), tree));
+                if let Some(tree) = &k.tree {
+                    return Some((k.record.clone(), tree.clone()));
                 }
             }
         }
@@ -247,13 +247,13 @@ impl Cache {
 
     /// The tree stored under `key` ([`put_named_tree`](Self::put_named_tree)).
     #[doc(hidden)]
-    pub fn named_tree(&self, key: &[u8]) -> Option<&'static Ram> {
+    pub fn named_tree(&self, key: &[u8]) -> Option<Tree> {
         self.get_tree(&self.named(key, "tree ")?)
     }
 
     /// Stores the tree in `fs`, under `key` in `downloads`.
     #[doc(hidden)]
-    pub fn put_named_tree(&self, key: &[u8], fs: &'static dyn FileSystem) -> Result<(), purebin::Errno> {
+    pub fn put_named_tree(&self, key: &[u8], fs: &dyn FileSystem) -> Result<(), purebin::Errno> {
         let tree = self.put_tree(fs)?;
         self.put(b"downloads", key, format!("tree {}\n", hex(&tree)).as_bytes())
     }
@@ -313,7 +313,7 @@ impl Cache {
     /// Stores the tree in `fs` (its files as blobs, the manifest in
     /// `trees`); the manifest's hash.
     #[doc(hidden)]
-    pub fn put_tree(&self, fs: &'static dyn FileSystem) -> Result<[u8; 32], purebin::Errno> {
+    pub fn put_tree(&self, fs: &dyn FileSystem) -> Result<[u8; 32], purebin::Errno> {
         let mut lines: Vec<Vec<u8>> = Vec::new();
         for (path, node) in purebin_posix::fs::walk(fs, b"") {
             let st = fs.stat(node);
@@ -321,7 +321,8 @@ impl Cache {
                 S_IFDIR => [&b"d\t"[..], &path].concat(),
                 S_IFLNK => [&b"l\t"[..], &fs.readlink(node).unwrap_or_else(|| Rc::from(&b""[..])), b"\t", &path].concat(),
                 _ => {
-                    let blob = self.put_blob(b"blobs", &purebin_posix::fs::read_all(fs, node)?)?;
+                    // Trees and outputs have their files' bytes in memory.
+                    let blob = self.put_blob(b"blobs", &fs.contents(node).ok_or(purebin::Errno::EIO)?)?;
                     format!("f\t{:o}\t{}\t", st.mode & 0o7777, hex(&blob)).into_bytes().into_iter().chain(path).collect()
                 }
             });
@@ -336,9 +337,9 @@ impl Cache {
     }
 
     /// The tree with manifest hash `hash` (hex), copied into a new `Ram`.
-    fn get_tree(&self, hash: &[u8]) -> Option<&'static Ram> {
+    fn get_tree(&self, hash: &[u8]) -> Option<Tree> {
         let manifest = self.get_blob(b"trees", hash)?;
-        let ram = Ram::new();
+        let mut tree = TreeBuilder::new();
         let path = |p: &[u8]| alloc::string::String::from_utf8_lossy(&[b"/", p].concat()).into_owned();
         // The files' contents, packed into one block of frames (each ELF
         // file on a page of its own: mappable), each file holding its part.
@@ -346,8 +347,8 @@ impl Cache {
         for line in manifest.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
             let f: Vec<&[u8]> = line.splitn(4, |&b| b == b'\t').collect();
             match f[..] {
-                [b"d", p] => drop(ram.dir(&path(p))),
-                [b"l", target, p] => drop(ram.symlink(&path(p), core::str::from_utf8(target).unwrap_or("?"))),
+                [b"d", p] => tree.dir(&path(p)),
+                [b"l", target, p] => tree.symlink(&path(p), target),
                 [b"f", mode, blob, p] => {
                     let exec = core::str::from_utf8(mode).ok().and_then(|m| u32::from_str_radix(m, 8).ok()).is_some_and(|m| m & 0o111 != 0);
                     files.push((path(p), exec, self.get_blob(b"blobs", blob)?));
@@ -368,9 +369,9 @@ impl Cache {
             block.write_at(at, data);
         }
         for ((p, exec, data), &at) in files.iter().zip(&at) {
-            ram.file_bytes(p, block.slice(at..at + data.len()), *exec);
+            tree.file(p, block.slice(at..at + data.len()), *exec);
         }
-        Some(ram)
+        Some(tree.finish())
     }
 }
 
@@ -454,7 +455,7 @@ impl Node for Flight {
 /// What to do about a run ([`Key::decide`]).
 pub enum Answer {
     /// A stored run whose read sets hold now, with its output tree.
-    Hit(Record, &'static Ram),
+    Hit(Record, Tree),
     /// A run with this key is in flight: ask again once this node is
     /// current (that run stored).
     Wait(&'static dyn Node),
@@ -480,7 +481,7 @@ impl Key {
 
     /// A stored run whose read sets (one per `reads`, in the order they
     /// were stored) all hold now, with its output tree.
-    fn lookup(&self, reads: &[&Reads]) -> Option<(Record, &'static Ram)> {
+    fn lookup(&self, reads: &[&Reads]) -> Option<(Record, Tree)> {
         self.cache.find_record(&self.dir, reads)
     }
 

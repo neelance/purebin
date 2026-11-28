@@ -345,7 +345,7 @@ impl Map {
             r.state = match answer {
                 Answer::Hit(record, tree) => {
                     self.hits.set(self.hits.get() + 1);
-                    State::Ended(record.status, Tree::from_fs(tree))
+                    State::Ended(record.status, tree)
                 }
                 Answer::Wait(run) => {
                     purebin::klog!("map {}: `{label}` is in flight: waiting for it", self.name);

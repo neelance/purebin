@@ -133,8 +133,8 @@ impl Checkout {
         self.phase.set(Phase::Failed);
     }
 
-    fn finish(&self, tree: &'static Ram) {
-        *self.tree.borrow_mut() = purebin_posix::fs::Tree::from_fs(tree);
+    fn finish(&self, tree: purebin_posix::fs::Tree) {
+        *self.tree.borrow_mut() = tree;
         self.phase.set(Phase::Done);
     }
 }
@@ -427,20 +427,20 @@ impl Git {
     }
 
     /// The commit's tree from the cache.
-    fn from_cache(&self, commit: &str) -> Option<&'static Ram> {
+    fn from_cache(&self, commit: &str) -> Option<purebin_posix::fs::Tree> {
         self.cache.named_tree(&Checkout::key(commit))
     }
 
     /// The clone in `/repo<n>` as a tree without `.git`, if its `HEAD` is
     /// `commit`.
-    fn take_clone(&self, c: &Checkout, commit: &str) -> Result<&'static Ram, String> {
+    fn take_clone(&self, c: &Checkout, commit: &str) -> Result<purebin_posix::fs::Tree, String> {
         let root = self.root.view(); // what git wrote
         let dir = format!("repo{}", c.n);
         let head = root.lookup(format!("{dir}/.git/HEAD").as_bytes()).ok().and_then(|n| root.contents(n)).unwrap_or(purebin::Bytes::EMPTY);
         if head.trim_ascii() != commit.as_bytes() {
             return Err(format!("the clone's HEAD is {:?}, not {commit}", String::from_utf8_lossy(head.trim_ascii())));
         }
-        let tree = Ram::new();
+        let mut tree = purebin_posix::fs::TreeBuilder::new();
         for (path, node) in purebin_posix::fs::walk(root, dir.as_bytes()) {
             if path == b".git" || path.starts_with(b".git/") {
                 continue;
@@ -451,16 +451,16 @@ impl Git {
                     tree.dir(&rel);
                 }
                 S_IFLNK => {
-                    tree.symlink(&rel, root.readlink(node).as_deref().and_then(|t| core::str::from_utf8(t).ok()).unwrap_or(""));
+                    tree.symlink(&rel, &root.readlink(node).unwrap_or_else(|| alloc::rc::Rc::from(&b""[..])));
                 }
                 // Shared: git's next run starts an empty layer, the tree
                 // keeps the bytes.
                 _ => {
-                    tree.file_bytes(&rel, root.contents(node).unwrap_or(purebin::Bytes::EMPTY), false);
+                    tree.file(&rel, root.contents(node).unwrap_or(purebin::Bytes::EMPTY), root.stat(node).mode & 0o111 != 0);
                 }
             }
         }
-        Ok(tree)
+        Ok(tree.finish())
     }
 
     /// The next step of checkout `c`. True if something happened.
@@ -537,7 +537,7 @@ impl Git {
                 let commit = c.commit().expect("git: a commit");
                 match self.take_clone(c, &commit) {
                     Ok(tree) => {
-                        let stored = self.cache.put_named_tree(&Checkout::key(&commit), tree);
+                        let stored = self.cache.put_named_tree(&Checkout::key(&commit), &tree.view());
                         if let Err(e) = stored {
                             purebin::klog!("git: storing {commit} in the cache failed: errno {}", e.0);
                         }

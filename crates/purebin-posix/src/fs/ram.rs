@@ -36,7 +36,7 @@
 //! change under anyone else; it's frozen into a tree when published
 //! ([`Tree::from_fs`](super::Tree::from_fs)). Measured (2026-11-28): publishing devserver's
 //! `node_modules` 38 µs, git-clone's repository 0-1 µs, starting a git
-//! command from the last repository ([`Ram::from_tree`]) 1-3 µs, a root
+//! command from the last repository ([`Ram::fill_from`]) 1-3 µs, a root
 //! layer's refill 0-12 µs, next to runs of tens to hundreds of ms.
 //! Writing trees instead would take an overlay (the one rejected above)
 //! or every harness's root as a `Tree`. Revisit when a program writes a
@@ -522,15 +522,6 @@ impl Ram {
         Box::leak(Box::new(Ram { table: RefCell::new(Table::new()), dev: super::next_dev(), view: Default::default(), base: None }))
     }
 
-
-    /// A new `Ram` holding `tree`'s files (sharing their bytes until
-    /// written): a tree to write on (an output's run that starts from
-    /// another's published tree). Lives for the rest of the run.
-    pub fn from_tree(tree: &super::Tree) -> &'static Ram {
-        let ram = Ram::new();
-        ram.fill_from(tree);
-        ram
-    }
 
     /// Adds `tree`'s files (sharing their bytes until written).
     pub fn fill_from(&self, tree: &super::Tree) {

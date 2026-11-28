@@ -134,10 +134,12 @@ Reference paths are relative to the upstream repositories:
   producer's tree when it goes idle (a type checker in watch mode), or
   after every change. Needs a copy (or copy-on-write) of the writer's
   tree, since the producer keeps writing into it.
-- **What still leaks**: a `Ram` per cached tree or git checkout taken
-  (`Ram::new` is `&'static`) and a tree mounted with `Tree::mount` (meant
-  for setup): both bounded by what a kernel computes, not by how often it
-  runs. `programs/leaks` and `programs/leaks-outputs` check what's fixed.
+- **Leaks**: what's made at run time is freed (`programs/leaks`,
+  `programs/leaks-outputs` check it). What lives for the run by design:
+  what setup makes (`Ram::new`, `Tree::mount`, subsystems, `Box::leak` in
+  constructors), and a template's pooled images (as many as it had
+  processes at once). Not freed yet: the cache's in-memory records
+  (every record read or stored this boot).
 - **Resting while idle**: with nothing to run, the CPU spins until the
   next deadline or poll; `wfi` with the timer armed for that deadline
   would let the host rest (devices are polled, so a network kernel
