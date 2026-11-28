@@ -2,7 +2,8 @@
 //! own: `gen` includes `/config/x.inc`, a `Source` the harness edits
 //! (given to every run with `Map::mount`). An
 //! edit must bring a new run (and the cache key must hold what was read
-//! there). See NOTES.md.
+//! there); so must an edit of the map's input while a run goes. See
+//! NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -30,6 +31,17 @@ fn setup(k: &mut Kernel) {
     });
     // The config: an input of every run besides the map's own.
     step.mount("/config", config);
+    // The first run's input changes while it runs (after its reads, at
+    // its mkdirat of /out): its stored result answers nothing current, so
+    // it runs again before anything is published.
+    let edited: &'static core::cell::Cell<bool> = alloc::boxed::Box::leak(alloc::boxed::Box::new(core::cell::Cell::new(false)));
+    let edit = move |_ctx: &mut purebin::syscall::Ctx, _args: [u64; 6]| -> purebin::syscall::SysResult {
+        if !edited.replace(true) {
+            input.file("/a.def", b"struct alpha\nfield zero\ninclude config/x.inc\n");
+            println!("-- /a.def edited while gen ran");
+        }
+        Err(purebin::syscall::Errno::EEXIST) // /out is there
+    };
     step.tool(k, purebin::include_aligned!("../bin/gen"), move |p, fds, files| {
         purebin::syscalls!(p, {
             SET_TID_ADDRESS => sys::process::set_tid_address,
@@ -38,7 +50,7 @@ fn setup(k: &mut Kernel) {
             WRITE           => fds.write(),
             WRITEV          => fds.writev(),
             CLOSE           => fds.close(),
-            MKDIRAT         => files.mkdirat(),
+            MKDIRAT         => edit,
             IOCTL           => sys::console::ioctl_not_a_tty,
             EXIT_GROUP      => sys::process::exit,
         });

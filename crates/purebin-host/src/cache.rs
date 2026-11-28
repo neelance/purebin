@@ -381,8 +381,7 @@ impl Memo for Memoized {
     /// output's rule for its status).
     fn decide(&self, program: &'static Program, reads: &[&'static Reads]) -> Decision {
         let key = self.cache.key(self.name, program.argv(), program.environment());
-        let runner = self.action.get().expect("cache: the memo's action");
-        let answer = key.decide(reads, runner);
+        let answer = key.decide(reads, || self.action.get().expect("cache: the memo's action"));
         *self.key.borrow_mut() = Some(key);
         let (record, tree) = match answer {
             Answer::Hit(record, tree) => (record, tree),
@@ -444,23 +443,23 @@ pub enum Answer {
     /// A run with this key is in flight: ask again once this node is
     /// current (that run stored).
     Wait(&'static dyn Node),
-    /// Run it: the key is claimed for `runner` until the run is stored
-    /// ([`Key::store`]).
+    /// The run started (`start`): the key is claimed for it until it's
+    /// stored ([`Key::store`]).
     Run,
 }
 
 impl Key {
     /// A stored run whose read sets hold now; else, if a run with this
-    /// key is in flight, wait for it; else run it (claimed for `runner`,
-    /// the node that will store it).
-    pub fn decide(&self, reads: &[&Reads], runner: &'static dyn Node) -> Answer {
+    /// key is in flight, wait for it; else `start` starts one: the node
+    /// that will store it, which holds the claim.
+    pub fn decide(&self, reads: &[&Reads], start: impl FnOnce() -> &'static dyn Node) -> Answer {
         if let Some((record, tree)) = self.lookup(reads) {
             return Answer::Hit(record, tree);
         }
         if self.flight.runner.get().is_some() {
             return Answer::Wait(self.flight);
         }
-        self.flight.runner.set(Some(runner));
+        self.flight.runner.set(Some(start()));
         Answer::Run
     }
 
