@@ -79,7 +79,7 @@ use crate::p9::Client;
 use purebin_posix::rerun::{Action, Decision, Memo};
 use purebin_posix::fd::{S_IFDIR, S_IFLNK};
 use purebin_posix::fs::{FileSystem, Files, Output, Reads, Tree, TreeBuilder};
-use purebin::hash::sha256;
+use purebin::hash::{hex, sha256};
 
 /// The kernel uses the cache, declared by [`host_cache!`](purebin::host_cache):
 /// the record xtask finds in the kernel image. The key (from the
@@ -142,11 +142,6 @@ pub fn open(rec: &'static HostCache) -> &'static Cache {
         client.mkdir(b"", dir).expect("cache: can't make its directories");
     }
     Box::leak(Box::new(Cache { client: RefCell::new(client), identity, temp: Cell::new(0), flights: RefCell::default(), known: RefCell::default() }))
-}
-
-#[doc(hidden)]
-pub fn hex(h: &[u8]) -> String {
-    h.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 impl Cache {
@@ -355,20 +350,9 @@ impl Cache {
                 _ => return None,
             }
         }
-        let page = purebin::mmu::PAGE_SIZE;
-        let mut size: usize = 0;
-        let mut at = Vec::with_capacity(files.len());
-        for (_, _, data) in &files {
-            size = if data.starts_with(b"\x7fELF") { size.next_multiple_of(page) } else { size.next_multiple_of(8) };
-            at.push(size);
-            size += data.len();
-        }
-        let mut block = if size == 0 { purebin::Bytes::EMPTY } else { purebin::Bytes::alloc(size)? };
-        for ((_, _, data), &at) in files.iter().zip(&at) {
-            block.write_at(at, data);
-        }
-        for ((p, exec, data), &at) in files.iter().zip(&at) {
-            tree.file_bytes(p, block.slice(at..at + data.len()), *exec);
+        let packed = purebin::Bytes::pack(&files.iter().map(|(_, _, data)| &data[..]).collect::<Vec<_>>())?;
+        for ((p, exec, _), bytes) in files.iter().zip(packed) {
+            tree.file_bytes(p, bytes, *exec);
         }
         Some(tree.finish())
     }

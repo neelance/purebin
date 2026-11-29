@@ -276,12 +276,7 @@ fn wait_key(parent: &Program) -> u64 {
     parent as *const Program as u64 + 1
 }
 
-const CLONE_VM: u64 = 0x100;
-const CLONE_VFORK: u64 = 0x4000;
-const CLONE_THREAD: u64 = 0x10000;
-const CLONE_PARENT_SETTID: u64 = 0x100000;
-const CLONE_CHILD_CLEARTID: u64 = 0x200000;
-const CLONE_CHILD_SETTID: u64 = 0x1000000;
+use crate::thread::{CLONE_CHILD_CLEARTID, CLONE_CHILD_SETTID, CLONE_PARENT_SETTID, CLONE_THREAD, CLONE_VFORK, CLONE_VM};
 const WNOHANG: u32 = 1;
 /// A wait status: killed by signal 9.
 const SIGKILL: u32 = 9;
@@ -330,11 +325,7 @@ pub mod handlers {
             let (Some(setup), Some(pfds)) = (this.setup_of(parent.template()), this.fds_of(parent, None)) else {
                 return Err(ctx.unsupported(Errno::ENOSYS, format_args!("a child of a program not made by sys::spawn::Processes")));
             };
-            let mut frame = *ctx.frame;
-            frame.x[0] = 0;
-            if stack != 0 {
-                frame.sp = stack;
-            }
+            let frame = crate::thread::child_frame(ctx, stack);
             let set_up = |c: &'static Program| this.set_up_image(c, &setup);
             let start = |c: &'static Program| this.fds_of(c, None).expect("the child's table").inherit_from(pfds, false);
             let child = if vfork { parent.fork_vm(frame, set_up, start) } else { parent.fork(frame, set_up, start) };

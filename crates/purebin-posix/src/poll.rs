@@ -39,11 +39,10 @@ use core::cell::{Cell, RefCell};
 
 use purebin::args::{FdNum, UserPtr};
 use purebin::handler;
-use crate::fd::{EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, O_RDWR, Open, OpenFile, Stat, new_anon_inode, ready_key};
+use crate::fd::{EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, O_RDWR, Open, OpenFile, Stat, block_until_ready, new_anon_inode};
 use crate::console::PollFd;
 use crate::time::{Timespec, deadline_after, timespec_ns, uptime_ns};
 use purebin::syscall::{Ctx, Errno};
-use purebin::thread::OnWake;
 
 
 /// `struct epoll_event` on AArch64 (not packed): events, padding, data.
@@ -187,11 +186,8 @@ pub mod handlers {
                 return Ok(n as u64);
             }
             let deadline = (timeout_ms > 0).then(|| uptime_ns() + timeout_ms as u64 * 1_000_000);
-            if list.iter().any(|i| this.fds.get(i.fd).is_ok_and(|f| f.file.readied_by_host())) {
-                ctx.block_for_host(ready_key(), deadline, OnWake::Restart);
-            } else {
-                ctx.block(ready_key(), deadline, OnWake::Restart);
-            }
+            let host = list.iter().any(|i| this.fds.get(i.fd).is_ok_and(|f| f.file.readied_by_host()));
+            block_until_ready(ctx, deadline, host);
             Ok(0)
         }
     }
@@ -237,11 +233,7 @@ pub mod handlers {
                 }
                 Some(uptime_ns().saturating_add(ns))
             };
-            if host {
-                ctx.block_for_host(ready_key(), deadline, OnWake::Restart);
-            } else {
-                ctx.block(ready_key(), deadline, OnWake::Restart);
-            }
+            block_until_ready(ctx, deadline, host);
             Ok(0)
         }
     }
@@ -286,11 +278,7 @@ pub mod handlers {
                 Some(deadline_after(timeout.read(ctx)?)?)
             };
             if n == 0 && deadline.is_none_or(|d| d > uptime_ns()) {
-                if host {
-                    ctx.block_for_host(ready_key(), deadline, OnWake::Restart);
-                } else {
-                    ctx.block(ready_key(), deadline, OnWake::Restart);
-                }
+                block_until_ready(ctx, deadline, host);
                 return Ok(0);
             }
             for i in 0..words {

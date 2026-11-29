@@ -64,7 +64,8 @@ use core::cell::{Cell, RefCell};
 
 use purebin::hash::sha256;
 use purebin::kernel::{Ended, Kernel, Program, Node};
-use purebin_host::cache::{Cache, hex};
+use purebin::hash::hex;
+use purebin_host::cache::Cache;
 use purebin::leak_str;
 use purebin_posix::fd::{Fds, O_WRONLY, Open};
 use purebin_posix::fs::{Access, FileSystem, Files, Ram};

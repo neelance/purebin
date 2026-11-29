@@ -651,27 +651,16 @@ impl Ram {
             None if file.is_dir() => 4096,
             None => file.len(),
         };
-        let t = file.mtime as i64;
-        Stat {
-            dev: self.dev,
-            ino: index as u64 + 10,
-            mode: match &file.link {
-                Some(_) => S_IFLNK | 0o777,
-                None if file.is_dir() => S_IFDIR | 0o755,
-                None if file.exec => S_IFREG | 0o755,
-                None => S_IFREG | 0o644,
-            },
-            // 0 once unlinked (still open). Shortcut: directories say 2,
-            // without counting subdirectories.
-            nlink: if file.is_dir() { 2 * file.is_linked() as u32 } else { file.is_linked() as u32 },
-            size: size as i64,
-            blksize: 4096,
-            blocks: size.div_ceil(512) as i64,
-            atime: t,
-            mtime: t,
-            ctime: t,
-            ..Stat::default()
-        }
+        let mode = match &file.link {
+            Some(_) => S_IFLNK | 0o777,
+            None if file.is_dir() => S_IFDIR | 0o755,
+            None if file.exec => S_IFREG | 0o755,
+            None => S_IFREG | 0o644,
+        };
+        // 0 once unlinked (still open). Shortcut: directories say 2,
+        // without counting subdirectories.
+        let nlink = if file.is_dir() { 2 * file.is_linked() as u32 } else { file.is_linked() as u32 };
+        Stat::node(self.dev, index, mode, nlink, size, file.mtime)
     }
 }
 

@@ -245,12 +245,19 @@ pub fn wait_ready(ctx: &mut Ctx, nonblock: bool, host: bool) -> Result<usize, Er
     if nonblock {
         return Err(Errno::EAGAIN);
     }
-    if host {
-        ctx.block_for_host(ready_key(), None, OnWake::Restart);
-    } else {
-        ctx.block(ready_key(), None, OnWake::Restart);
-    }
+    block_until_ready(ctx, None, host);
     Ok(0)
+}
+
+/// Blocks the thread until a descriptor's readiness changes
+/// ([`ready_key`]) or `deadline`, then runs the syscall again. `host`:
+/// only the host can end the wait ([`Ctx::block_for_host`]).
+pub fn block_until_ready(ctx: &mut Ctx, deadline: Option<u64>, host: bool) {
+    if host {
+        ctx.block_for_host(ready_key(), deadline, OnWake::Restart);
+    } else {
+        ctx.block(ready_key(), deadline, OnWake::Restart);
+    }
 }
 
 #[derive(Clone)]
@@ -823,6 +830,16 @@ pub struct Stat {
     pub unused: [u32; 2],
 }
 const _: () = assert!(core::mem::size_of::<Stat>() == 128);
+
+impl Stat {
+    /// Node `node` of a file system on device `dev` (inode `node + 10`),
+    /// owned by root, `size` bytes, last changed at `time` (seconds since
+    /// 1970).
+    pub fn node(dev: u64, node: usize, mode: u32, nlink: u32, size: usize, time: u64) -> Stat {
+        let t = time as i64;
+        Stat { dev, ino: node as u64 + 10, mode, nlink, size: size as i64, blksize: 4096, blocks: size.div_ceil(512) as i64, atime: t, mtime: t, ctime: t, ..Stat::default() }
+    }
+}
 
 pub const S_IFREG: u32 = 0o100000;
 pub const S_IFDIR: u32 = 0o040000;

@@ -55,7 +55,7 @@ use core::cell::{Cell, OnceCell, RefCell};
 use purebin::Bytes;
 use purebin::hash::sha256;
 use purebin::kernel::{Node, Subsystem};
-use purebin_host::cache::hex;
+use purebin::hash::hex;
 use crate::download::{Downloads, Fetch, Hash};
 use purebin::leak_str;
 use purebin_posix::fs::{Kind, Tree, TreeBuilder, Var};
@@ -605,35 +605,15 @@ fn unpack(nar: Vec<u8>, at: &str) -> Result<Tree, &'static str> {
         r.expect(b"nix-archive-1")?;
         r.node(at)?;
     }
-    // The layout: an offset per file.
-    let page = purebin::mmu::PAGE_SIZE;
-    let mut size: usize = 0;
-    let mut offsets = Vec::with_capacity(entries.len());
-    for e in &entries {
-        if let Entry::File { data, .. } = e {
-            let data = &nar[data.clone()];
-            size = if data.starts_with(b"\x7fELF") { size.next_multiple_of(page) } else { size.next_multiple_of(8) };
-            offsets.push(size);
-            size += data.len();
-        }
-    }
-    let mut contents = if size == 0 { Bytes::EMPTY } else { Bytes::alloc(size).ok_or("out of memory for its contents")? };
-    let mut offsets = offsets.into_iter();
-    let mut files = Vec::with_capacity(entries.len());
-    for e in &entries {
-        if let Entry::File { data, .. } = e {
-            let at = offsets.next().expect("an offset per file");
-            contents.write_at(at, &nar[data.clone()]);
-            files.push(at..at + data.len());
-        }
-    }
+    let parts: Vec<&[u8]> = entries.iter().filter_map(|e| if let Entry::File { data, .. } = e { Some(&nar[data.clone()]) } else { None }).collect();
+    let mut files = Bytes::pack(&parts).ok_or("out of memory for its contents")?.into_iter();
+    drop(parts);
     drop(nar);
-    let mut files = files.into_iter();
     let mut tree = TreeBuilder::new();
     for e in entries {
         match e {
             Entry::Dir(at) => tree.dir(&at),
-            Entry::File { at, exec, .. } => tree.file_bytes(&at, contents.slice(files.next().expect("a range per file")), exec),
+            Entry::File { at, exec, .. } => tree.file_bytes(&at, files.next().expect("a part per file"), exec),
             Entry::Symlink(at, target) => tree.symlink(&at, &target),
         }
     }

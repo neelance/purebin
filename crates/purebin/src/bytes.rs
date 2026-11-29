@@ -10,6 +10,8 @@
 //! a Nix store path, a cached tree); a handle holds every frame its range
 //! touches.
 
+use alloc::vec::Vec;
+
 use crate::mmu::{self, PAGE_SIZE, align_down, align_up};
 
 /// File contents with an owner (see the [module docs](self)).
@@ -47,6 +49,26 @@ impl Bytes {
         let mut b = Bytes::alloc(data.len())?;
         b.write_at(0, data);
         Some(b)
+    }
+
+    /// Copies of `parts` in one block of frames, each part's `Bytes`
+    /// holding its piece (the block goes with the last). Every ELF file
+    /// (`\x7fELF`: a binary, a shared library) starts on a page, so its
+    /// pages can be mapped in place; other parts are packed (8-byte
+    /// aligned). `None` if the RAM isn't there.
+    pub fn pack(parts: &[&[u8]]) -> Option<Vec<Bytes>> {
+        let mut size: usize = 0;
+        let mut at = Vec::with_capacity(parts.len());
+        for data in parts {
+            size = size.next_multiple_of(if data.starts_with(b"\x7fELF") { PAGE_SIZE } else { 8 });
+            at.push(size);
+            size += data.len();
+        }
+        let mut block = if size == 0 { Bytes::EMPTY } else { Bytes::alloc(size)? };
+        for (data, &at) in parts.iter().zip(&at) {
+            block.write_at(at, data);
+        }
+        Some(parts.iter().zip(at).map(|(data, at)| block.slice(at..at + data.len())).collect())
     }
 
     /// The bytes `range` of these (sharing their frames).

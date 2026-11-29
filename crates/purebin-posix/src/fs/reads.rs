@@ -267,7 +267,7 @@ impl Reads {
             }
             out.push(b'\t');
             match s.contents {
-                Some(h) => out.extend_from_slice(hex(&h).as_bytes()),
+                Some(h) => out.extend_from_slice(purebin::hash::hex(&h).as_bytes()),
                 None => out.push(b'-'),
             }
             out.push(b'\t');
@@ -363,10 +363,6 @@ fn listing_hash(fs: &dyn FileSystem, node: usize) -> [u8; 32] {
         all.push(0);
     }
     sha256(&all)
-}
-
-fn hex(h: &[u8; 32]) -> alloc::string::String {
-    h.iter().map(|b| alloc::format!("{b:02x}")).collect()
 }
 
 /// Reads [`Reads::export`]'s text back; `None` if it's malformed.

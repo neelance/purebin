@@ -5,7 +5,7 @@
 
 use purebin::args::UserPtr;
 use purebin::handler;
-use purebin::syscall::Errno;
+use purebin::syscall::{Errno, SysResult};
 pub use purebin::clock::{BOOT_EPOCH, uptime_ns};
 use core::arch::asm;
 
@@ -30,13 +30,7 @@ pub fn deadline_after(t: Timespec) -> Result<u64, Errno> {
 handler! {
     /// `clock_gettime(clockid, tp)` for the standard clocks.
     pub fn clock_gettime(ctx, clock: i32, tp: UserPtr<Timespec>) -> SysResult {
-        let ns = match clock {
-            0 | 5 => BOOT_EPOCH * 1_000_000_000 + uptime_ns(), // REALTIME, REALTIME_COARSE
-            1 | 2 | 3 | 4 | 6 | 7 => uptime_ns(),              // MONOTONIC*, *CPUTIME, BOOTTIME
-            _ => return Err(Errno::EINVAL),
-        };
-        tp.write(ctx, [ns / 1_000_000_000, ns % 1_000_000_000])?;
-        Ok(0)
+        get_time(ctx, clock, tp, false)
     }
 }
 
@@ -44,14 +38,42 @@ handler! {
     /// `gettimeofday(tv, tz)`: the wall clock (as `CLOCK_REALTIME`) in
     /// seconds and microseconds. The time zone, if asked for, is UTC.
     pub fn gettimeofday(ctx, tv: UserPtr<Timespec>, tz: UserPtr<[i32; 2]>) -> SysResult {
-        let ns = BOOT_EPOCH * 1_000_000_000 + uptime_ns();
-        if !tv.is_null() {
-            tv.write(ctx, [ns / 1_000_000_000, ns % 1_000_000_000 / 1000])?;
-        }
-        if !tz.is_null() {
-            tz.write(ctx, [0, 0])?;
-        }
-        Ok(0)
+        time_of_day(ctx, tv, tz, false)
+    }
+}
+
+/// `clock_gettime`, `CLOCK_REALTIME` from the host if `host`.
+fn get_time(ctx: &mut purebin::Ctx, clock: i32, tp: UserPtr<Timespec>, host: bool) -> SysResult {
+    let ns = match clock {
+        0 | 5 => realtime_ns(ctx, host),        // REALTIME, REALTIME_COARSE
+        1 | 2 | 3 | 4 | 6 | 7 => uptime_ns(), // MONOTONIC*, *CPUTIME, BOOTTIME
+        _ => return Err(Errno::EINVAL),
+    };
+    tp.write(ctx, [ns / 1_000_000_000, ns % 1_000_000_000])?;
+    Ok(0)
+}
+
+/// `gettimeofday`, from the host if `host`.
+fn time_of_day(ctx: &mut purebin::Ctx, tv: UserPtr<Timespec>, tz: UserPtr<[i32; 2]>, host: bool) -> SysResult {
+    let ns = realtime_ns(ctx, host);
+    if !tv.is_null() {
+        tv.write(ctx, [ns / 1_000_000_000, ns % 1_000_000_000 / 1000])?;
+    }
+    if !tz.is_null() {
+        tz.write(ctx, [0, 0])?;
+    }
+    Ok(0)
+}
+
+/// `CLOCK_REALTIME` now (ns since 1970): the host's real time if `host`
+/// (the program then reads it: [`realtime_base_ns`]), else from
+/// [`BOOT_EPOCH`].
+fn realtime_ns(ctx: &mut purebin::Ctx, host: bool) -> u64 {
+    if host {
+        ctx.process().host_clock = true;
+        host_unix_ns()
+    } else {
+        BOOT_EPOCH * 1_000_000_000 + uptime_ns()
     }
 }
 
@@ -97,16 +119,7 @@ handler! {
     /// a TLS certificate's validity). Grant it only to those: other
     /// programs' output shouldn't depend on when they ran.
     pub fn clock_gettime_host(ctx, clock: i32, tp: UserPtr<Timespec>) -> SysResult {
-        let ns = match clock {
-            0 | 5 => {
-                ctx.process().host_clock = true;
-                host_unix_ns() // REALTIME, REALTIME_COARSE
-            }
-            1 | 2 | 3 | 4 | 6 | 7 => uptime_ns(),    // MONOTONIC*, *CPUTIME, BOOTTIME
-            _ => return Err(Errno::EINVAL),
-        };
-        tp.write(ctx, [ns / 1_000_000_000, ns % 1_000_000_000])?;
-        Ok(0)
+        get_time(ctx, clock, tp, true)
     }
 }
 
@@ -114,14 +127,6 @@ handler! {
     /// `gettimeofday(tv, tz)` on the host's real time (as
     /// `clock_gettime_host`: certificate dates); time zone UTC.
     pub fn gettimeofday_host(ctx, tv: UserPtr<Timespec>, tz: UserPtr<[i32; 2]>) -> SysResult {
-        ctx.process().host_clock = true;
-        let ns = host_unix_ns();
-        if !tv.is_null() {
-            tv.write(ctx, [ns / 1_000_000_000, ns % 1_000_000_000 / 1000])?;
-        }
-        if !tz.is_null() {
-            tz.write(ctx, [0, 0])?;
-        }
-        Ok(0)
+        time_of_day(ctx, tv, tz, true)
     }
 }

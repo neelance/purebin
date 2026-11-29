@@ -211,3 +211,9 @@ __purebin_sha256_k:
 .text
 "#
 );
+
+/// `h` as lowercase hex digits (a hash's usual name).
+pub fn hex(h: &[u8]) -> alloc::string::String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    h.iter().flat_map(|b| [DIGITS[(b >> 4) as usize] as char, DIGITS[(b & 15) as usize] as char]).collect()
+}

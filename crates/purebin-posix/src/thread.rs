@@ -8,12 +8,13 @@ use purebin::syscall::Errno;
 use crate::time::{Timespec, deadline_after, timespec_ns};
 use purebin::thread::{self, OnWake};
 
-const CLONE_VM: u64 = 0x100;
+pub(crate) const CLONE_VM: u64 = 0x100;
+pub(crate) const CLONE_VFORK: u64 = 0x4000;
 const CLONE_SETTLS: u64 = 0x80000;
-const CLONE_PARENT_SETTID: u64 = 0x100000;
-const CLONE_CHILD_CLEARTID: u64 = 0x200000;
-const CLONE_CHILD_SETTID: u64 = 0x1000000;
-const CLONE_THREAD: u64 = 0x10000;
+pub(crate) const CLONE_PARENT_SETTID: u64 = 0x100000;
+pub(crate) const CLONE_CHILD_CLEARTID: u64 = 0x200000;
+pub(crate) const CLONE_CHILD_SETTID: u64 = 0x1000000;
+pub(crate) const CLONE_THREAD: u64 = 0x10000;
 /// Ignored by Linux since 2.6; musl still passes it.
 const CLONE_DETACHED: u64 = 0x400000;
 /// Flags a thread may share with its creator; all of them are implied here
@@ -71,6 +72,17 @@ handler! {
     }
 }
 
+/// A new thread's or child's registers: the caller's, with x0 = 0 (what
+/// `clone` returns there) and sp = `stack` (if not 0).
+pub(crate) fn child_frame(ctx: &purebin::Ctx, stack: u64) -> purebin::trap::TrapFrame {
+    let mut frame = *ctx.frame;
+    frame.x[0] = 0;
+    if stack != 0 {
+        frame.sp = stack;
+    }
+    frame
+}
+
 /// What `clone` and `clone3` share: a new thread with the caller's
 /// registers, x0 = 0, and sp = `stack` (if not 0).
 pub(crate) fn spawn_thread(ctx: &mut purebin::Ctx, flags: u64, stack: u64, parent_tid: UserPtr<u32>, tls: u64, child_tid: UserPtr<u32>) -> purebin::SysResult {
@@ -81,11 +93,7 @@ pub(crate) fn spawn_thread(ctx: &mut purebin::Ctx, flags: u64, stack: u64, paren
     if unknown != 0 {
         return Err(ctx.unsupported(Errno::EINVAL, format_args!("clone flags {unknown:#x}")));
     }
-    let mut frame = *ctx.frame;
-    frame.x[0] = 0;
-    if stack != 0 {
-        frame.sp = stack;
-    }
+    let frame = child_frame(ctx, stack);
     let tls = (flags & CLONE_SETTLS != 0).then_some(tls);
     let ctid = if flags & CLONE_CHILD_CLEARTID != 0 { child_tid.addr() } else { 0 };
     let Some(tid) = thread::spawn(frame, tls, ctid) else {

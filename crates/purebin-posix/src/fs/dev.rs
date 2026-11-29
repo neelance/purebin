@@ -5,7 +5,7 @@
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 
-use super::{Access, DT_CHR, DT_DIR, FileSystem, put_dirents};
+use super::{Access, DT_CHR, FileSystem, put_listing};
 use crate::fd::{OpenFile, S_IFCHR, S_IFDIR, Stat};
 use purebin::syscall::{Ctx, Errno};
 
@@ -83,11 +83,7 @@ impl OpenFile for DevFile {
         if self.0 != 0 {
             return Err(Errno::ENOTDIR);
         }
-        put_dirents(out, pos, |i| match i {
-            0 => Some((1, DT_DIR, &b"."[..], 1)),
-            1 => Some((1, DT_DIR, &b".."[..], 2)),
-            _ => ENTRIES.get(i - 2).map(|e| (e.1 as u64 + 1, DT_CHR, e.0, i + 1)),
-        })
+        put_listing(out, pos, 1, 1, |i| ENTRIES.get(i).map(|e| (e.1 as u64 + 1, DT_CHR, e.0)))
     }
     /// Always ready, as on Linux.
     fn readiness(&self) -> Option<u32> {

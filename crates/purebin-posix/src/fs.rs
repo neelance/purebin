@@ -322,6 +322,18 @@ pub fn put_dirents<'a>(out: &mut [u8], mut pos: usize, entry: impl Fn(usize) -> 
     Ok((n, pos))
 }
 
+/// One `getdents64` call over a directory listed as `.` (inode `dot`),
+/// `..` (inode `dotdot`), then its children: `child(i)` is the `i`th
+/// (inode, `DT_*` type, name), `None` past the end. As [`put_dirents`],
+/// at positions 0 and 1 for `.` and `..`, `i + 2` for child `i`.
+pub fn put_listing<'a>(out: &mut [u8], pos: usize, dot: u64, dotdot: u64, child: impl Fn(usize) -> Option<(u64, u8, &'a [u8])>) -> Result<(usize, usize), Errno> {
+    put_dirents(out, pos, |pos| match pos {
+        0 => Some((dot, DT_DIR, &b"."[..], 1)),
+        1 => Some((dotdot, DT_DIR, &b".."[..], 2)),
+        _ => child(pos - 2).map(|(ino, dtype, name)| (ino, dtype, name, pos + 1)),
+    })
+}
+
 /// A new `st_dev` for a file system instance.
 pub fn next_dev() -> u64 {
     static NEXT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);

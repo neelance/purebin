@@ -131,25 +131,11 @@ impl ReadOnly {
     }
 
     fn stat_node(&self, n: usize) -> Stat {
-        let nodes = self.nodes.borrow();
-        let t = crate::time::BOOT_EPOCH as i64;
-        let (mode, size, nlink) = match &nodes[n].kind {
+        let (mode, size, nlink) = match &self.nodes.borrow()[n].kind {
             Kind::File(d) => (S_IFREG | 0o444, d.len(), 1),
             Kind::Dir(_) => (S_IFDIR | 0o555, 4096, 2),
         };
-        Stat {
-            dev: self.dev,
-            ino: n as u64 + 10,
-            mode,
-            nlink,
-            size: size as i64,
-            blksize: 4096,
-            blocks: size.div_ceil(512) as i64,
-            atime: t,
-            mtime: t,
-            ctime: t,
-            ..Stat::default()
-        }
+        Stat::node(self.dev, n, mode, nlink, size, crate::time::BOOT_EPOCH)
     }
 }
 
@@ -220,21 +206,17 @@ impl OpenFile for ReadOnlyFile {
         self.fs.stat_node(self.node)
     }
 
-    /// Positions: 0 is `.`, 1 is `..`, then the children.
     fn getdents(&self, out: &mut [u8], pos: usize) -> Result<(usize, usize), Errno> {
         let nodes = self.fs.nodes.borrow();
         let Kind::Dir(children) = &nodes[self.node].kind else { return Err(Errno::ENOTDIR) };
-        super::put_dirents(out, pos, |pos| {
-            let (entry, name): (usize, &[u8]) = match pos {
-                0 => (self.node, b"."),
-                1 => (nodes[self.node].parent, b".."),
-                _ => children.get(pos - 2).map(|&c| (c, nodes[c].name()))?,
-            };
-            let dtype = match nodes[entry].kind {
+        let ino = |n: usize| n as u64 + 10;
+        super::put_listing(out, pos, ino(self.node), ino(nodes[self.node].parent), |i| {
+            let c = *children.get(i)?;
+            let dtype = match nodes[c].kind {
                 Kind::Dir(_) => super::DT_DIR,
                 Kind::File(_) => super::DT_REG,
             };
-            Some((entry as u64 + 10, dtype, name, pos + 1))
+            Some((ino(c), dtype, nodes[c].name()))
         })
     }
 

@@ -17,7 +17,7 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use super::{Access, DT_DIR, DT_REG, FileSystem, put_dirents};
+use super::{Access, DT_REG, FileSystem, put_listing};
 use crate::fd::{OpenFile, S_IFDIR, S_IFREG, Stat};
 use purebin::syscall::Errno;
 
@@ -115,10 +115,6 @@ impl OpenFile for Snapshot {
             return Err(Errno::ENOTDIR);
         }
         let files = self.fs.files.borrow();
-        put_dirents(out, pos, |i| match i {
-            0 => Some((1, DT_DIR, &b"."[..], 1)),
-            1 => Some((1, DT_DIR, &b".."[..], 2)),
-            _ => files.get(i - 2).map(|f| (i as u64, DT_REG, f.0.as_bytes(), i + 1)),
-        })
+        put_listing(out, pos, 1, 1, |i| files.get(i).map(|f| (i as u64 + 2, DT_REG, f.0.as_bytes())))
     }
 }

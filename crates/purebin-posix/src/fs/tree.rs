@@ -28,7 +28,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{OnceCell, RefCell};
 
-use super::{Access, FileSystem, Path, put_dirents, DT_DIR, DT_LNK, DT_REG};
+use super::{Access, FileSystem, Path, put_listing, DT_DIR, DT_LNK, DT_REG};
 use crate::fd::{OpenFile, S_IFDIR, S_IFLNK, S_IFREG, Stat, copy_at};
 use purebin::Bytes;
 use purebin::hash::{Sha256, sha256};
@@ -439,14 +439,13 @@ impl View {
     }
 
     fn stat_node(&self, node: usize) -> Stat {
-        let t = crate::time::BOOT_EPOCH as i64;
         let (mode, size, nlink) = match self.entry(node) {
             // As a `Ram` says (writes fail with `EROFS` all the same).
             Entry::Dir(_) => (S_IFDIR | 0o755, 4096, 2),
             Entry::File(f) => (S_IFREG | if f.exec { 0o755 } else { 0o644 }, f.bytes.len(), 1),
             Entry::Link(target) => (S_IFLNK | 0o777, target.len(), 1),
         };
-        Stat { dev: self.dev, ino: node as u64 + 10, mode, nlink, size: size as i64, blksize: 4096, blocks: size.div_ceil(512) as i64, atime: t, mtime: t, ctime: t, ..Stat::default() }
+        Stat::node(self.dev, node, mode, nlink, size, crate::time::BOOT_EPOCH)
     }
 }
 
@@ -531,11 +530,7 @@ impl OpenFile for TreeFile {
                 (name.clone(), self.view.node(self.node, name, e), dtype)
             })
             .collect();
-        put_dirents(out, pos, |pos| match pos {
-            0 => Some((self.node as u64 + 10, DT_DIR, &b"."[..], 1)),
-            1 => Some((parent as u64 + 10, DT_DIR, &b".."[..], 2)),
-            _ => children.get(pos - 2).map(|(name, n, dtype)| (*n as u64 + 10, *dtype, &name[..], pos + 1)),
-        })
+        put_listing(out, pos, self.node as u64 + 10, parent as u64 + 10, |i| children.get(i).map(|(name, n, dtype)| (*n as u64 + 10, *dtype, &name[..])))
     }
     fn contents(&self) -> Option<Bytes> {
         match self.view.entry(self.node) {

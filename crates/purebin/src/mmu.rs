@@ -238,9 +238,9 @@ pub fn holders(frame: usize) -> u16 {
 /// A page mapping `pa` went (unmapped, copied on write, its address space
 /// freed): a private page is freed, a shared one loses a holder and is
 /// freed with its last.
-fn drop_page(entry: u64, shared: bool) {
+fn drop_page(entry: u64) {
     let frame = (entry & ADDR_MASK) as usize;
-    if !shared || unhold_frame(frame) == 0 {
+    if entry & SHARED == 0 || unhold_frame(frame) == 0 {
         free_frame(frame);
     }
 }
@@ -422,7 +422,7 @@ pub fn free_space(idx: usize) {
             for k in 0..512 {
                 let e3 = table(l3)[k];
                 if e3 & VALID != 0 {
-                    drop_page(e3, e3 & SHARED != 0);
+                    drop_page(e3);
                 }
             }
             free_frame(l3);
@@ -477,7 +477,8 @@ pub fn copy_space(src: usize) -> usize {
     idx
 }
 
-/// Loads `l1` into TTBR0 (for [`free_space`]: the kernel-only table).
+/// Loads `l1` into TTBR0. No ASIDs: forgets the old table's
+/// translations and any instructions cached for its addresses.
 fn switch_to_table(l1: usize) {
     L1_TABLE.store(l1, Ordering::Relaxed);
     unsafe {
@@ -503,24 +504,8 @@ pub fn switch_space(idx: usize) {
     if L1_TABLE.load(Ordering::Relaxed) == l1 {
         return;
     }
-    L1_TABLE.store(l1, Ordering::Relaxed);
-    unsafe {
-        CURRENT_SPACE = idx;
-        // No ASIDs: forget the old program's translations and any
-        // instructions cached for its addresses.
-        asm!(
-            "dsb ishst",
-            "msr ttbr0_el1, {}",
-            "isb",
-            "tlbi vmalle1",
-            "dsb ish",
-            "ic iallu",
-            "dsb ish",
-            "isb",
-            in(reg) l1,
-            options(nostack),
-        );
-    }
+    unsafe { CURRENT_SPACE = idx };
+    switch_to_table(l1);
 }
 
 /// Writes `value` at user address `va` of address space `space` (another
@@ -606,7 +591,7 @@ fn set_pte(va: usize, entry: u64) {
     *slot = entry;
     if old & VALID != 0 {
         unsafe { asm!("dsb ishst", "tlbi vaae1, {}", "dsb ish", "isb", in(reg) (va >> 12) as u64, options(nostack)) };
-        drop_page(old, old & SHARED != 0);
+        drop_page(old);
     }
 }
 
@@ -644,7 +629,7 @@ pub fn unmap_range(start: usize, end: usize) -> usize {
         let old = core::mem::replace(slot, 0);
         if old & VALID != 0 {
             unsafe { asm!("dsb ishst", "tlbi vaae1, {}", "dsb ish", "isb", in(reg) (va >> 12) as u64, options(nostack)) };
-            drop_page(old, old & SHARED != 0);
+            drop_page(old);
             freed += 1;
         }
         va += PAGE_SIZE;
@@ -788,21 +773,7 @@ pub fn fault_in_range(va: usize, len: usize) {
 
 /// True if the page containing `va` is mapped for the program.
 pub fn is_user_mapped(va: usize) -> bool {
-    if !is_user_va(va) {
-        return false;
-    }
-    let mut t = L1_TABLE.load(Ordering::Relaxed);
-    for level in 1..=3 {
-        let entry = table(t)[index(va, level)];
-        if entry & VALID == 0 || entry & TABLE_OR_PAGE == 0 {
-            return false;
-        }
-        if level == 3 {
-            return entry & AP_EL0 != 0;
-        }
-        t = (entry & ADDR_MASK) as usize;
-    }
-    false
+    pte(va).is_some_and(|e| e & AP_EL0 != 0)
 }
 
 /// True if every byte of `va..va+len` is mapped for the program.
@@ -829,32 +800,28 @@ pub fn sync() {
 /// Writes `start..end` from the data cache back to RAM, so that an observer
 /// reading physical memory directly (the host, via QEMU) sees it.
 pub fn clean_dcache(start: usize, end: usize) {
-    if start >= end {
-        return; // an empty range (an empty slice's pointer is dangling)
-    }
-    let ctr: u64;
-    unsafe { asm!("mrs {}, ctr_el0", out(reg) ctr, options(nomem, nostack)) };
-    let line = 4usize << ((ctr >> 16) & 0xf);
-    let mut a = align_down(start, line);
-    while a < end {
-        unsafe { asm!("dc cvac, {}", in(reg) a, options(nostack)) };
-        a += line;
-    }
+    each_dcache_line(start, end, |a| unsafe { asm!("dc cvac, {}", in(reg) a, options(nostack)) });
     unsafe { asm!("dsb sy", options(nostack)) };
 }
 
 /// Makes freshly written code in `start..end` visible to instruction fetch.
 pub fn sync_icache(start: usize, end: usize) {
+    each_dcache_line(start, end, |a| unsafe { asm!("dc cvau, {}", in(reg) a, options(nostack)) });
+    unsafe { asm!("dsb ish", "ic iallu", "dsb ish", "isb", options(nostack)) };
+}
+
+/// Calls `op` with each data-cache line's address in `start..end` (none
+/// for an empty range: an empty slice's pointer is dangling).
+fn each_dcache_line(start: usize, end: usize, op: impl Fn(usize)) {
     if start >= end {
-        return; // an empty range (an empty slice's pointer is dangling)
+        return;
     }
     let ctr: u64;
     unsafe { asm!("mrs {}, ctr_el0", out(reg) ctr, options(nomem, nostack)) };
     let line = 4usize << ((ctr >> 16) & 0xf);
     let mut a = align_down(start, line);
     while a < end {
-        unsafe { asm!("dc cvau, {}", in(reg) a, options(nostack)) };
+        op(a);
         a += line;
     }
-    unsafe { asm!("dsb ish", "ic iallu", "dsb ish", "isb", options(nostack)) };
 }
