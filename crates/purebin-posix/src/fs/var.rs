@@ -38,7 +38,8 @@ pub trait Var: Node {
 }
 
 /// A tree shown as a file system, made once per tree held. Replaced by
-/// the next, it's retired: freed when the kernel is next idle ([`retire`]).
+/// the next, it's retired: freed when the kernel is next idle
+/// ([`drop_when_idle`](crate::idle::drop_when_idle)).
 struct Shown {
     tree: Tree,
     fs: Box<super::TreeFs>,
@@ -58,19 +59,10 @@ impl Shown {
     }
 }
 
-/// Views replaced since the kernel was last idle.
-struct Retired(RefCell<Vec<Shown>>);
-
-// SAFETY: one CPU, and the kernel never runs concurrently with itself.
-unsafe impl Sync for Retired {}
-
-static RETIRED: Retired = Retired(RefCell::new(Vec::new()));
-
 /// `old` is no longer shown: freed once nothing can be using it.
 fn retire(old: Option<Shown>) {
     if let Some(old) = old {
-        RETIRED.0.borrow_mut().push(old);
-        purebin::kernel::at_idle(|| drop(core::mem::take(&mut *RETIRED.0.borrow_mut())));
+        crate::idle::drop_when_idle(Box::new(old));
     }
 }
 
