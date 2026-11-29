@@ -1,4 +1,4 @@
-//! Kernel for two jobs of one tool whose runs share a pooled process
+//! Kernel for two runs of one tool executed in one pooled process
 //! image: the result of one must not become the other's. See NOTES.md.
 
 #![no_std]
@@ -33,7 +33,7 @@ fn setup(k: &mut Kernel) {
             EXIT_GROUP      => sys::process::exit,
         });
     });
-    // The map keeps its jobs in order (by arguments, then inputs), and the
+    // The map keeps its runs in order (by arguments, then inputs), and the
     // scheduler advances the first one that can go:
     // - slow (300 ms) and quick (50 ms) run at once; quick ends first;
     // - then on_quick runs (its input is quick), in quick's released image;

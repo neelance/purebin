@@ -1,7 +1,6 @@
 //! Values freed once the kernel is idle ([`drop_when_idle`]): for things
 //! the scheduler or a handler may still hold a reference to in the step
-//! that replaced them (a variable's view of a tree, a map's job no
-//! evaluation asks for any more). Nothing keeps such a reference across
+//! that replaced them (a variable's view of a tree). Nothing keeps such a reference across
 //! an idle point: a scheduler pass walks the graph anew, a handler
 //! returns before the kernel is idle.
 

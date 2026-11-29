@@ -139,8 +139,8 @@ Reference paths are relative to the upstream repositories:
   need the network, by reading the code). What lives for the run by design:
   what setup makes (`Ram::new`, `Tree::mount`, subsystems, `Box::leak` in
   constructors), and a template's pooled images (as many as it had
-  processes at once), and a map tool's jobs (one small struct per
-  distinct arguments and inputs ever asked for; a job no evaluation uses
+  processes at once), and a map tool's runs (one small struct per
+  distinct arguments and inputs ever asked for; a run no evaluation uses
   lets go of its output tree). Not freed yet: the cache's in-memory
   records (every record read or stored this boot).
 - **Resting while idle**: with nothing to run, the CPU spins until the
