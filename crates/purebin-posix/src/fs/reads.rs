@@ -278,13 +278,6 @@ impl Reads {
         out
     }
 
-    /// True if the file system looks now as `exported` (from
-    /// [`export`](Self::export)) says, in every way it observed.
-    #[doc(hidden)]
-    pub fn matches(&self, exported: &[u8]) -> bool {
-        holds(self.latest, Some(self.latest), self.latest.kind(), exported)
-    }
-
     /// True if `var`'s tree, as it is now, looks as `exported` (one read
     /// set) says: a recorded run's reads checked against an input without
     /// mounting it.
@@ -298,16 +291,6 @@ impl Reads {
     #[doc(hidden)]
     pub fn hold_on(fs: &'static dyn FileSystem, exported: &[u8]) -> bool {
         holds(fs, Some(fs), fs.kind(), exported)
-    }
-
-    /// Takes `exported`'s observations as this run's (after a cache hit:
-    /// the program didn't run, but its outputs depend on these).
-    #[doc(hidden)]
-    pub fn load(&self, exported: &[u8]) {
-        self.clear();
-        if let Some(seen) = parse(exported) {
-            self.seen.borrow_mut().extend(seen);
-        }
     }
 
 }

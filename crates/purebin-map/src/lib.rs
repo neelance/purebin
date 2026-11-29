@@ -80,7 +80,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use purebin_posix::run::{In, Outcome, Run, RunRef, Tool};
+use purebin_posix::run::{In, Outcome, Run, Tool};
 use purebin::kernel::{Node, Step, Subsystem};
 use purebin_posix::fs::{Item, Tree, Var};
 
@@ -99,16 +99,16 @@ impl Graph {
     /// per mount point of the tool (a variable, or a run's output): the
     /// tool's one run for them ([`Tool`] keeps it). Asking twice for the
     /// same is one run.
-    pub fn run(&mut self, tool: &'static Tool, argv: &[&str], inputs: &[In]) -> RunRef {
+    pub fn run(&mut self, tool: &'static Tool, argv: &[&str], inputs: &[In]) -> &'static Run {
         let id: Id = (tool as *const Tool as usize, argv.iter().map(|a| String::from(*a)).collect(), inputs.iter().map(|i| i.id()).collect());
         let run = *self.runs.entry(id).or_insert_with(|| tool.run(argv, inputs));
-        RunRef(run)
+        run
     }
 
     /// Merges `run`'s output into the map's result.
-    pub fn merge(&mut self, run: RunRef) {
-        if !self.merged.iter().any(|r| core::ptr::eq(*r, run.0)) {
-            self.merged.push(run.0);
+    pub fn merge(&mut self, run: &'static Run) {
+        if !self.merged.iter().any(|r| core::ptr::eq(*r, run)) {
+            self.merged.push(run);
         }
     }
 }

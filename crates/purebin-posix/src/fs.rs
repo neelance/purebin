@@ -710,11 +710,6 @@ impl Files {
         self.tracked.borrow().clone()
     }
 
-    /// True if a mount's files are made at each open ([`Generated`]).
-    pub fn has_made_at_open(&self) -> bool {
-        self.mounts.borrow().iter().any(|m| m.fs.made_at_open())
-    }
-
     /// The reads to record for `fs`, if it is tracked.
     fn reads(&self, fs: &dyn FileSystem) -> Option<&'static Reads> {
         self.tracked.borrow().iter().copied().find(|r| r.is_for(fs))

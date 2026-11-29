@@ -45,8 +45,8 @@ fn now_ms() -> u64 {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Phase {
-    /// Run the program.
-    Decide,
+    /// Start the program (again).
+    Start,
     /// The program runs.
     Running,
     /// Up to date (or its run was aborted): watching what it read (and the
@@ -84,7 +84,7 @@ impl Action {
     /// The action starts the program, not the kernel. Lives for the rest
     /// of the run.
     pub fn new(program: &'static Program, files: &Files) -> &'static Action {
-        let action: &'static Action = Box::leak(Box::new(Action { program, reads: files.inputs(), phase: Cell::new(Phase::Decide), ran: Cell::new(0), last: RefCell::new(Execution::new(State::Waiting, None)), next_cause: RefCell::default(), aborts: Cell::new((0, 0)) }));
+        let action: &'static Action = Box::leak(Box::new(Action { program, reads: files.inputs(), phase: Cell::new(Phase::Start), ran: Cell::new(0), last: RefCell::new(Execution::new(State::Waiting, None)), next_cause: RefCell::default(), aborts: Cell::new((0, 0)) }));
         purebin::kernel::register_subsystem(action); // its program's hooks, its summary line
         action
     }
@@ -152,7 +152,7 @@ impl Node for Action {
     /// change makes it run again.
     fn current(&self) -> bool {
         if self.phase.get() == Phase::Done && self.due() {
-            self.phase.set(Phase::Decide);
+            self.phase.set(Phase::Start);
         }
         self.phase.get() == Phase::Done
     }
@@ -169,7 +169,7 @@ impl Node for Action {
         let p = self.program;
         match self.phase.get() {
             Phase::Done => Step::Waits,
-            Phase::Decide => {
+            Phase::Start => {
                 self.ran.set(self.ran.get() + 1);
                 self.phase.set(Phase::Running);
                 p.restart();

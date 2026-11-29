@@ -35,6 +35,12 @@ pub trait Var: Node {
     fn kind(&self) -> Kind {
         Kind::Tracked
     }
+    /// The run it is, if it's one (an input that is another run follows
+    /// that run's result, not only its last good tree).
+    #[doc(hidden)]
+    fn as_run(&self) -> Option<&crate::run::Run> {
+        None
+    }
 }
 
 /// A tree shown as a file system, made once per tree held. Replaced by

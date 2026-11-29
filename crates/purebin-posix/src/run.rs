@@ -168,7 +168,7 @@ impl Pointed {
     fn point(self, input: In) {
         match (self, input) {
             (Pointed::Fs(s), In::Fs(fs)) => s.0.set(fs),
-            (Pointed::Var(s), In::Var(_) | In::Run(_)) => s.0.set(input.var()),
+            (Pointed::Var(s), In::Var(v)) => s.0.set(v),
             _ => panic!("tool: a run's input is a live file system where another run's is a variable"),
         }
     }
@@ -287,6 +287,10 @@ impl Tool {
     /// another run); its status is an exit code.
     pub fn run(&'static self, argv: &[&str], inputs: &[In]) -> &'static Run {
         assert!(inputs.len() == self.points.len(), "tool {}: {} inputs for {} mount points", self.name, inputs.len(), self.points.len());
+        for (input, at) in inputs.iter().zip(&self.points) {
+            // What a record holds can't hold files made at each open.
+            assert!(!matches!(input, In::Fs(fs) if fs.made_at_open()), "tool {}: the input at {at} makes its files at each open (Generated): no record can hold them", self.name);
+        }
         let id = (argv.iter().map(|a| String::from(*a)).collect::<Vec<_>>(), inputs.iter().map(|i| i.id()).collect::<Vec<_>>());
         if let Some(run) = self.runs.borrow().get(&id) {
             return run;
@@ -447,12 +451,12 @@ impl Node for Worker {
     }
 }
 
-/// An input of a run (at one of its tool's mount points): a variable, or
-/// another run's output ([`RunRef`]).
+/// An input of a run (at one of its tool's mount points): a variable
+/// (another run among them: its output, and its result is followed), or a
+/// live file system.
 #[derive(Clone, Copy)]
 pub enum In {
     Var(&'static dyn Var),
-    Run(RunRef),
     /// A live file system (a host directory): what an execution read of
     /// it is checked again to notice a change (it holds no tree).
     Fs(&'static dyn FileSystem),
@@ -462,7 +466,6 @@ impl In {
     fn var(self) -> &'static dyn Var {
         match self {
             In::Var(v) => v,
-            In::Run(r) => r.0,
             In::Fs(_) => unreachable!("a live file system isn't a variable"),
         }
     }
@@ -472,7 +475,6 @@ impl In {
     pub fn id(self) -> usize {
         match self {
             In::Var(v) => v as *const dyn Var as *const () as usize,
-            In::Run(r) => r.0 as *const Run as usize,
             In::Fs(fs) => fs as *const dyn FileSystem as *const () as usize,
         }
     }
@@ -501,18 +503,7 @@ impl<T: Var + 'static> From<&'static T> for In {
     }
 }
 
-impl From<RunRef> for In {
-    fn from(r: RunRef) -> In {
-        In::Run(r)
-    }
-}
 
-/// A run a mapping asked for (`purebin_map::Graph::run`): an
-/// input of another, or merged into the map's result. (A wrapper, not the
-/// run itself: a run is also a variable, and `.into()` turns a variable
-/// into an input of its own kind.)
-#[derive(Clone, Copy)]
-pub struct RunRef(#[doc(hidden)] pub &'static Run);
 
 enum State {
     /// Not asked yet: its first `advance` asks the engine (a hit, a wait,
@@ -702,8 +693,7 @@ impl Run {
     /// though its last good output stays).
     fn hashes(&self) -> Vec<[u8; 32]> {
         self.inputs.iter().map(|i| match i {
-            In::Var(v) => v.tree().hash(),
-            In::Run(r) => r.0.result_hash(),
+            In::Var(v) => v.as_run().map_or_else(|| v.tree().hash(), Run::result_hash),
             In::Fs(_) => [0; 32], // its reads are checked instead (`live_holds`)
         }).collect()
     }
@@ -721,13 +711,14 @@ impl Run {
 
     /// Why it can't be executed: an input run that failed.
     fn failed_input(&self) -> Option<String> {
-        self.inputs.iter().find_map(|i| match i {
-            In::Run(r) => match r.0.outcome()? {
+        self.inputs.iter().find_map(|i| {
+            let In::Var(v) = i else { return None };
+            let r = v.as_run()?;
+            match r.outcome()? {
                 Outcome::Ran(0, _) => None,
-                Outcome::Ran(status, _) => Some(format!("`{}` failed (exit {status})", r.0.label())),
+                Outcome::Ran(status, _) => Some(format!("`{}` failed (exit {status})", r.label())),
                 Outcome::Skipped(why) => Some(why),
-            },
-            In::Var(_) | In::Fs(_) => None,
+            }
         })
     }
 
@@ -793,7 +784,6 @@ impl Node for Run {
         for i in &self.inputs {
             match *i {
                 In::Var(v) => each(v),
-                In::Run(r) => each(r.0),
                 In::Fs(_) => {}
             }
         }
@@ -831,6 +821,9 @@ impl Node for Run {
 impl Var for Run {
     fn tree(&self) -> Tree {
         self.good.borrow().clone()
+    }
+    fn as_run(&self) -> Option<&Run> {
+        Some(self)
     }
 }
 

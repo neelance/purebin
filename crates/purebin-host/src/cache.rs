@@ -20,7 +20,7 @@
 //! - `trees/<sha256>`: a tree's manifest (`d`, `f` with mode and blob, `l`
 //!   with target, one line per path, sorted; no times);
 //! - `actions/<sha256 of identity and key>/<sha256>`: one record per
-//!   stored execution ([`Record`]) of a run's key (its tool, arguments,
+//!   stored execution (`Record`) of a run's key (its tool, arguments,
 //!   environment): its output tree, its read sets ([`Reads`]: paths, kinds,
 //!   sizes, content hashes, misses; one per input), its exit status and
 //!   terminal output;
@@ -67,7 +67,7 @@ use core::cell::{Cell, RefCell};
 
 use purebin::kernel::{Ended, Node};
 use crate::p9::Client;
-use purebin_posix::run::{Answer as RunAnswer, Engine, RunKey};
+use purebin_posix::run::{Answer, Engine, RunKey};
 use purebin_posix::fd::{S_IFDIR, S_IFLNK};
 use purebin_posix::fs::{FileSystem, Reads, Tree, TreeBuilder};
 use purebin::hash::{hex, sha256};
@@ -142,20 +142,15 @@ impl Cache {
         purebin_posix::run::use_engine(self);
     }
 
-    fn run_key(&'static self, key: &RunKey) -> Key {
-        let argv: Vec<&str> = key.argv.iter().map(String::as_str).collect();
-        self.key(&key.name, &argv, key.env)
-    }
-
-    /// The key of a run of the action `name` with `argv` and environment
-    /// `env`, and the kernel image (the cache's identity) and the kernel
-    /// arguments given at boot ([`keyed`](purebin::kernel_args::keyed)):
-    /// everything that says what the action does but its inputs, whose
-    /// reads a record must also match ([`Key::decide`]): what the engine
-    /// of runs keys them by.
-    pub fn key(&'static self, name: &str, argv: &[&str], env: &[&str]) -> Key {
+    /// The key of `run` (its tool's name, arguments and environment), and
+    /// the kernel image (the cache's identity) and the kernel arguments
+    /// given at boot ([`keyed`](purebin::kernel_args::keyed)): everything
+    /// that says what the run does but its inputs, whose reads a record
+    /// must also match ([`Key::decide`]).
+    fn key(&'static self, run: &RunKey) -> Key {
         let mut id = Vec::new();
-        for part in [&[name][..], argv, env] {
+        let argv: Vec<&str> = run.argv.iter().map(String::as_str).collect();
+        for part in [&[&run.name[..]][..], &argv, run.env] {
             for s in part {
                 id.extend_from_slice(s.as_bytes());
                 id.push(0);
@@ -347,21 +342,16 @@ impl Cache {
 /// answered from a stored execution whose reads hold, or waits for one
 /// with its key in flight.
 impl Engine for Cache {
-    fn decide(&'static self, key: &RunKey, holds: &dyn Fn(&[Vec<u8>]) -> bool, start: &mut dyn FnMut() -> &'static dyn Node) -> RunAnswer {
-        match self.run_key(key).decide(holds, start) {
-            Answer::Hit(record, tree) => RunAnswer::Hit(record.status, tree, record.terminal, record.reads),
-            Answer::Wait(flight) => RunAnswer::Wait(flight),
-            Answer::Run => RunAnswer::Execute,
-        }
+    fn decide(&'static self, key: &RunKey, holds: &dyn Fn(&[Vec<u8>]) -> bool, start: &mut dyn FnMut() -> &'static dyn Node) -> Answer {
+        self.key(key).decide(holds, start)
     }
     fn store(&'static self, key: &RunKey, ended: Ended, output: &'static dyn FileSystem, reads: &[&Reads], terminal: &[u8]) -> Result<(), purebin::Errno> {
-        self.run_key(key).store(ended, output, reads, terminal)
+        self.key(key).store(ended, output, reads, terminal)
     }
 }
 
-/// What runs of an action are looked up and stored under ([`Cache::key`]).
-#[derive(Clone)]
-pub struct Key {
+/// What a run's executions are looked up and stored under ([`Cache::key`]).
+struct Key {
     cache: &'static Cache,
     /// `actions/<hash>`: its records.
     dir: Vec<u8>,
@@ -387,39 +377,27 @@ impl Node for Flight {
     }
 }
 
-/// What to do about a run ([`Key::decide`]).
-pub enum Answer {
-    /// A stored run whose read sets hold now, with its output tree.
-    Hit(Record, Tree),
-    /// A run with this key is in flight: ask again once this node is
-    /// current (that run stored).
-    Wait(&'static dyn Node),
-    /// The run started (`start`): the key is claimed for it until it's
-    /// stored ([`Key::store`]).
-    Run,
-}
-
 impl Key {
-    /// A stored run whose read sets hold now (`holds`: true for a
-    /// record's, one per input, in the order they were stored); else, if a
-    /// run with this key is in flight, wait for it; else `start` starts
+    /// A stored execution whose read sets hold now (`holds`: true for a
+    /// record's, one per input, in the order they were stored); else, if
+    /// one with this key is in flight, wait for it; else `start` starts
     /// one: the node that will store it, which holds the claim.
-    pub fn decide(&self, holds: impl Fn(&[Vec<u8>]) -> bool, start: impl FnOnce() -> &'static dyn Node) -> Answer {
-        if let Some((record, tree)) = self.cache.find_record(&self.dir, &holds) {
-            return Answer::Hit(record, tree);
+    fn decide(&self, holds: &dyn Fn(&[Vec<u8>]) -> bool, start: &mut dyn FnMut() -> &'static dyn Node) -> Answer {
+        if let Some((record, tree)) = self.cache.find_record(&self.dir, holds) {
+            return Answer::Hit(record.status, tree, record.terminal, record.reads);
         }
         if self.flight.runner.get().is_some() {
             return Answer::Wait(self.flight);
         }
         self.flight.runner.set(Some(start()));
-        Answer::Run
+        Answer::Execute
     }
 
     /// Stores a run that `ended`: an exit, whatever its status, is a
     /// result (the tree in `output`, its reads, its terminal output); an
     /// abort isn't, and stores nothing. Either way the key's claim
     /// ([`decide`](Self::decide)) ends.
-    pub fn store(&self, ended: Ended, output: &'static dyn FileSystem, reads: &[&Reads], terminal: &[u8]) -> Result<(), purebin::Errno> {
+    fn store(&self, ended: Ended, output: &'static dyn FileSystem, reads: &[&Reads], terminal: &[u8]) -> Result<(), purebin::Errno> {
         self.flight.runner.set(None);
         let Ended::Exited(status) = ended else { return Ok(()) };
         let exported: Vec<Vec<u8>> = reads.iter().map(|r| r.export()).collect();
@@ -427,15 +405,14 @@ impl Key {
     }
 }
 
-/// A stored run: its output tree (hash, hex), read sets, exit status and
-/// terminal output.
-#[doc(hidden)]
+/// A stored execution: its output tree (hash, hex), read sets, exit
+/// status and terminal output.
 #[derive(Clone)]
-pub struct Record {
-    pub tree: Vec<u8>,
-    pub reads: Vec<Vec<u8>>,
-    pub status: u32,
-    pub terminal: Vec<u8>,
+struct Record {
+    tree: Vec<u8>,
+    reads: Vec<Vec<u8>>,
+    status: u32,
+    terminal: Vec<u8>,
 }
 
 impl Record {
