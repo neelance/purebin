@@ -113,7 +113,7 @@ impl Bytes {
     pub fn is_shared(&self) -> bool {
         match self.0 {
             Repr::Static(_) => true,
-            Repr::Frames { addr, cap, .. } => frames(addr, cap.max(1)).any(|f| mmu::holders(f) != 1),
+            Repr::Frames { addr, cap, .. } => frames(addr, cap).any(|f| mmu::holders(f) != 1),
         }
     }
 
@@ -180,7 +180,7 @@ impl Clone for Bytes {
         match self.0 {
             Repr::Static(b) => Bytes(Repr::Static(b)),
             Repr::Frames { addr, len, cap } => {
-                hold(addr, cap.max(len));
+                hold(addr, cap);
                 Bytes(Repr::Frames { addr, len, cap })
             }
         }
@@ -191,8 +191,8 @@ impl Drop for Bytes {
     /// Lets go of its frames: those left without a holder are freed, as
     /// one block when it was the whole of it.
     fn drop(&mut self) {
-        let Repr::Frames { addr, len, cap } = self.0 else { return };
-        let (start, end) = (align_down(addr, PAGE_SIZE), align_up(addr + cap.max(len).max(1), PAGE_SIZE));
+        let Repr::Frames { addr, cap, .. } = self.0 else { return };
+        let (start, end) = (align_down(addr, PAGE_SIZE), align_up(addr + cap.max(1), PAGE_SIZE));
         let mut all = true;
         for f in (start..end).step_by(PAGE_SIZE) {
             all &= mmu::unhold_frame(f) == 0;

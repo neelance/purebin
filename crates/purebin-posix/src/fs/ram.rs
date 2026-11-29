@@ -637,9 +637,7 @@ impl Ram {
     pub fn symlink(&self, path: &str, target: &str) -> &Self {
         assert!(path.starts_with('/'), "link path must be absolute: {path}");
         let mut t = self.table.borrow_mut();
-        let p = Path::parse(path.as_bytes()).expect("Ram::symlink: path too long");
-        t.make_parents(&p).expect("Ram::symlink: a parent is a file");
-        t.symlink(path.as_bytes(), target.as_bytes()).expect("Ram::symlink: path exists");
+        t.symlink(path.as_bytes(), target.as_bytes()).expect("Ram::symlink: path too long or exists, or a parent is a file");
         drop(t);
         self
     }
@@ -748,15 +746,6 @@ impl RamFile {
     fn table(&self) -> core::cell::RefMut<'_, Table> {
         self.fs.table.borrow_mut()
     }
-
-    /// A write failed. One that hit a kernel limit (out of RAM) isn't the
-    /// program's: its run is aborted ([`Program::abort`](purebin::Program::abort)).
-    fn limit_error(&self, ctx: &mut Ctx, e: Errno) -> Errno {
-        if let Some(why) = self.fs.take_limit() {
-            ctx.program().abort(why);
-        }
-        e
-    }
 }
 
 impl Drop for RamFile {
@@ -772,7 +761,7 @@ impl OpenFile for RamFile {
 
     fn write(&self, ctx: &mut Ctx, buf: &[u8], off: usize) -> Result<usize, Errno> {
         let r = self.table().write_at(self.file, off, buf);
-        r.map_err(|e| self.limit_error(ctx, e))?;
+        r.map_err(|e| super::limit_error(ctx, self.fs, e))?;
         Ok(buf.len())
     }
 
@@ -786,7 +775,7 @@ impl OpenFile for RamFile {
 
     fn truncate(&self, ctx: &mut Ctx, len: usize) -> Result<(), Errno> {
         let r = self.table().truncate(self.file, len);
-        r.map_err(|e| self.limit_error(ctx, e))
+        r.map_err(|e| super::limit_error(ctx, self.fs, e))
     }
 
     /// Records start with `.` and `..`, then entries in creation order.

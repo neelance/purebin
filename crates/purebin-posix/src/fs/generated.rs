@@ -18,7 +18,7 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 
 use super::{Access, DT_REG, FileSystem, put_listing};
-use crate::fd::{OpenFile, S_IFDIR, S_IFREG, Stat};
+use crate::fd::{OpenFile, S_IFDIR, S_IFREG, Stat, copy_at};
 use purebin::syscall::Errno;
 
 /// The generated files (see `fs/generated.rs`'s module docs).
@@ -99,10 +99,7 @@ impl OpenFile for Snapshot {
         if self.node == 0 {
             return Err(Errno::EISDIR);
         }
-        let rest = self.bytes.get(off..).unwrap_or(&[]);
-        let n = rest.len().min(buf.len());
-        buf[..n].copy_from_slice(&rest[..n]);
-        Ok(n)
+        Ok(copy_at(&self.bytes, off, buf))
     }
     fn seekable(&self) -> bool {
         true

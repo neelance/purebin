@@ -99,7 +99,7 @@ fn given() -> &'static [(&'static str, &'static str)] {
             return g;
         }
         let text = fw_cfg::file(b"opt/purebin/args").unwrap_or_default();
-        let text: &'static str = alloc::boxed::Box::leak(String::from_utf8_lossy(&text).into_owned().into_boxed_str());
+        let text = crate::leak_str(&text);
         let pairs: Vec<(&'static str, &'static str)> = text.lines().filter_map(|l| l.split_once('=')).collect();
         let g: &'static [(&'static str, &'static str)] = alloc::boxed::Box::leak(pairs.into_boxed_slice());
         GIVEN = Some(g);

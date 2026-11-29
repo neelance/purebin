@@ -274,7 +274,7 @@ pub(crate) fn load_program(p: &'static crate::Program, file: &crate::Bytes) -> T
         mmap_next: MMAP_BASE,
         host_clock: false,
     };
-    crate::kernel::current_program().state().process = info;
+    p.state().process = info;
 
     let mut stack = StackWriter { sp: STACK_TOP };
     let random = stack.push_bytes(&AT_RANDOM_BYTES);

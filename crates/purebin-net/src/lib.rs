@@ -652,33 +652,24 @@ pub mod handlers {
             let s = this.sock(fd)?;
             let to = Addr::parse(addr.bytes(ctx, len as usize)?)?;
             let mut state = s.state.borrow_mut();
-            let bound = match &mut *state {
+            // Its bound port, taken once the connection is made.
+            let bound = |state: &mut State| match state {
                 State::Fresh(bound) => bound.take(),
-                State::Listening(_) | State::Connected(..) => return Err(Errno::EISCONN),
+                _ => None,
             };
+            if !matches!(*state, State::Fresh(_)) {
+                return Err(Errno::EISCONN);
+            }
             if !to.is_local() {
                 // Outside the VM: only to an allowed destination.
-                let host = this.net.host.get().filter(|_| this.allows(to));
-                let Some(host) = host else {
-                    *state = State::Fresh(bound);
-                    return Err(Errno::ENETUNREACH);
-                };
-                let mine = match host.connect(to) {
-                    Ok(m) => m,
-                    Err(e) => {
-                        *state = State::Fresh(bound);
-                        return Err(e);
-                    }
-                };
-                *state = State::Connected(mine, bound);
+                let host = this.net.host.get().filter(|_| this.allows(to)).ok_or(Errno::ENETUNREACH)?;
+                let mine = host.connect(to)?;
+                *state = State::Connected(mine, bound(&mut state));
                 return Ok(0);
             }
-            let Some(listener) = this.net.port(to.port).filter(|p| p.listening.get()) else {
-                *state = State::Fresh(bound);
-                return Err(Errno::ECONNREFUSED);
-            };
+            let listener = this.net.port(to.port).filter(|p| p.listening.get()).ok_or(Errno::ECONNREFUSED)?;
             // Our address: the bound one, or 127.0.0.1 and a free port.
-            let bound = match bound {
+            let bound = match bound(&mut state) {
                 Some(p) => p,
                 None => this.net.bind(Addr { ip: Addr::LOOPBACK, port: 0 })?,
             };

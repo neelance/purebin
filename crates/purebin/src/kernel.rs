@@ -1517,10 +1517,8 @@ impl Template {
     /// started: the process, its index and pid.
     fn new_process(&'static self, argv: &[&str]) -> (&'static Program, usize, u64) {
         let k = get();
-        let reused = k.free.len.checked_sub(1).and_then(|i| k.free.get(i));
-        let (p, index) = match reused {
+        let (p, index) = match k.free.pop() {
             Some(p) => {
-                k.free.len -= 1;
                 let index = p.state().index;
                 // SAFETY: a released program: nothing uses its state now.
                 unsafe { ProgramState::init(p.state.value.get()) };
