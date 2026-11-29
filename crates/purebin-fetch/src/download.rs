@@ -8,7 +8,7 @@
 //! ```
 //!
 //! The unit is a pinned file, [`Downloads::file`]`(url, hash)`
-//! ([`Hash::Sha256`] or [`Hash::Sha512`]; or [`Hash::Checked`], a file
+//! ([`Hash::Sha256`], or [`Hash::Checked`], a file
 //! the layer checks itself, e.g. by a signature): the layers built on it ask for
 //! files and use them once they're [`done`](Fetch::done):
 //! [`nix`](crate::nix) (store paths),
@@ -49,7 +49,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use purebin::hash::{sha256, sha512};
+use purebin::hash::sha256;
 use purebin::leak_str;
 use purebin::kernel::{Ended, Kernel, Program, Node};
 use purebin_host::cache::{Cache, hex};
@@ -61,7 +61,6 @@ use purebin_posix::random::HostEntropy;
 #[derive(Clone, Copy)]
 pub enum Hash {
     Sha256([u8; 32]),
-    Sha512([u8; 64]),
     /// Not pinned: `check` says whether it's right (a signed Nix narinfo,
     /// [`purebin_fetch::nix`](crate::nix)). Cached under `key` (e.g. the
     /// SHA-256 of its URL), and checked again when read back.
@@ -82,7 +81,6 @@ impl Hash {
     fn matches(&self, data: &[u8]) -> bool {
         match self {
             Hash::Sha256(h) => sha256(data) == *h,
-            Hash::Sha512(h) => sha512(data) == *h,
             Hash::Checked { check, .. } => check(data),
         }
     }
@@ -90,7 +88,6 @@ impl Hash {
     fn name(&self) -> &'static str {
         match self {
             Hash::Sha256(_) => "SHA-256",
-            Hash::Sha512(_) => "SHA-512",
             Hash::Checked { what, .. } => what,
         }
     }
@@ -100,7 +97,6 @@ impl Hash {
     fn record(&self) -> Option<Vec<u8>> {
         match self {
             Hash::Sha256(_) => None,
-            Hash::Sha512(h) => Some(hex(&sha256(format!("file\0sha512\0{}", hex(h)).as_bytes())).into_bytes()),
             Hash::Checked { key, .. } => Some(hex(&sha256(format!("file\0checked\0{}", hex(key)).as_bytes())).into_bytes()),
         }
     }
@@ -124,10 +120,6 @@ enum State {
 }
 
 impl Fetch {
-    pub fn url(&self) -> &str {
-        &self.url
-    }
-
     /// True once it's here, or couldn't be had.
     pub fn done(&self) -> bool {
         !matches!(*self.state.borrow(), State::Missing | State::Running(_))

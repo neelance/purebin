@@ -21,7 +21,7 @@ extern crate alloc;
 use alloc::boxed::Box;
 use alloc::format;
 
-use purebin::{Kernel, Program};
+use purebin::Kernel;
 use purebin_net::{Net, Sockets};
 use purebin_posix as sys;
 use purebin_posix::fd::Fds;
@@ -32,7 +32,6 @@ pub const PORT: u16 = 7001;
 
 /// The file tree program (see the [module docs](self)).
 pub struct FileTree {
-    program: &'static Program,
     net: &'static Net,
     root: &'static Ram,
     files: &'static Files,
@@ -78,7 +77,7 @@ pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static FileTree {
         READ              => fds.read(),
         READLINKAT        => files.readlinkat(),
     });
-    Box::leak(Box::new(FileTree { program: p, net, root, files }))
+    Box::leak(Box::new(FileTree { net, root, files }))
 }
 
 impl FileTree {
@@ -100,8 +99,4 @@ impl FileTree {
         self
     }
 
-    /// The program (e.g. to name or restart it).
-    pub fn program(&self) -> &'static Program {
-        self.program
-    }
 }

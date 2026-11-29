@@ -115,12 +115,6 @@ impl Tool {
         self.ran.get()
     }
 
-    /// How often the action cache answered for a job (also one whose
-    /// reads still held when an input changed).
-    pub fn hits(&self) -> u32 {
-        self.hits.get()
-    }
-
     /// A job running this tool with `argv` (argv[0] included) on `inputs`
     /// (one per mount point). Owned by whoever asked for it.
     pub(crate) fn job(&'static self, argv: Vec<String>, inputs: Vec<In>) -> Box<Job> {

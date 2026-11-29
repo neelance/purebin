@@ -38,7 +38,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use purebin::{Kernel, Program};
+use purebin::Kernel;
 use purebin_net::{Net, Sockets};
 use purebin_posix as sys;
 use purebin_posix::fd::Fds;
@@ -49,7 +49,6 @@ use serde::Serialize;
 
 /// The dashboard (see the [module docs](self)).
 pub struct Dashboard {
-    program: &'static Program,
     net: &'static Net,
     rules: RefCell<Vec<&'static dyn Rule>>,
     links: RefCell<Vec<(&'static str, u16)>>,
@@ -67,7 +66,6 @@ pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static Dashboard {
     p.named("dashboard");
     k.serve(p); // runs for as long as the kernel does
     let dash: &'static Dashboard = Box::leak(Box::new(Dashboard {
-        program: p,
         net,
         rules: RefCell::default(),
         links: RefCell::default(),
@@ -118,10 +116,6 @@ impl Dashboard {
         self
     }
 
-    /// The program (e.g. to name or restart it).
-    pub fn program(&self) -> &'static Program {
-        self.program
-    }
 
     /// Shows rule `rule` (an [`Action`](sys::rerun::Action): a rerun rule
     /// or a cached action): its program, restarts, last trigger, reads, and the

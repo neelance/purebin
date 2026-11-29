@@ -134,7 +134,6 @@ struct Threads {
     running_since: u64,
     /// More than one thread has existed (trace lines then show thread ids).
     multi: bool,
-    initialized: bool,
 }
 
 static mut THREADS: Threads = Threads {
@@ -145,19 +144,20 @@ static mut THREADS: Threads = Threads {
     reschedule: false,
     running_since: 0,
     multi: false,
-    initialized: false,
 };
+
+/// At boot: slot 0 is the first program's main thread, which always
+/// exists. (Set here, not in the static, which then stays in `.bss`.)
+pub(crate) fn init() {
+    let t = threads();
+    t.slots[0].tid = crate::process::PID;
+    t.slots[0].state = State::Runnable;
+}
 
 #[allow(static_mut_refs)]
 fn threads() -> &'static mut Threads {
     // Single core; only used from the kernel, which never runs concurrently.
-    let t = unsafe { &mut THREADS };
-    if !t.initialized {
-        t.initialized = true;
-        t.slots[0].tid = crate::process::PID;
-        t.slots[0].state = State::Runnable;
-    }
-    t
+    unsafe { &mut THREADS }
 }
 
 /// The running thread's id (1 for the main thread).
@@ -405,8 +405,7 @@ pub(crate) fn end_program(program: usize) {
 /// Called after every syscall handler: a restarted syscall that didn't block
 /// again is done, so its saved deadline no longer applies.
 pub(crate) fn syscall_done() {
-    // Avoid initializing the table for single-threaded programs.
-    let t = unsafe { &mut *core::ptr::addr_of_mut!(THREADS) };
+    let t = threads();
     if t.multi {
         t.slots[t.current].restart_deadline = None;
     }
@@ -417,8 +416,7 @@ pub(crate) fn syscall_done() {
 /// [`schedule_if_needed`] (a packet that readies its descriptor) changes
 /// them there (`resume`: restart or return value) and isn't overwritten.
 pub(crate) fn save_blocked(frame: &TrapFrame) {
-    // Avoid initializing the table for single-threaded programs.
-    let t = unsafe { &mut *core::ptr::addr_of_mut!(THREADS) };
+    let t = threads();
     if !t.multi || t.slots[t.current].state != State::Blocked {
         return;
     }
@@ -463,8 +461,7 @@ pub(crate) fn preempt(frame: &mut TrapFrame) {
 /// thread's deadline if that comes first. A single thread is never
 /// interrupted.
 fn arm_timer() {
-    // Avoid initializing the table for single-threaded programs.
-    let t = unsafe { &*core::ptr::addr_of!(THREADS) };
+    let t = threads();
     if !t.multi {
         return;
     }
@@ -474,8 +471,7 @@ fn arm_timer() {
 }
 
 fn switch_if_needed(frame: &mut TrapFrame) {
-    // Avoid initializing the table for single-threaded programs.
-    let t = unsafe { &mut *core::ptr::addr_of_mut!(THREADS) };
+    let t = threads();
     if !t.reschedule && t.multi {
         // Its slice is up and another thread could run: round-robin.
         let now = crate::clock::uptime_ns();

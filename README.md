@@ -248,8 +248,7 @@ handlers. A kernel only contains the subsystems it creates.
   bound handlers by those names, with the line that creates the instance.
 - Root file systems: `sys::fs::Ram` (writable, in RAM; embedded files
   copied on first write; as a program's root, each run starts from a
-  fresh copy), `ReadOnly`
-  (embedded files in place; `ReadOnly::from_tar` for a whole tree),
+  fresh copy), `ReadOnly` (embedded files in place),
   `files.mount(path, fs)` for more, `sys::fs::Dev` for `/dev/null`. Parent
   directories of `root.file` paths exist; give a program other
   directories it expects with `root.dir`. See `sys::fs`'s docs.

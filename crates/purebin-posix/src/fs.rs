@@ -71,7 +71,7 @@ mod source;
 mod tree;
 mod var;
 
-pub use ram::{File, Ram, RamFile, Table};
+pub use ram::Ram;
 pub use read_only::ReadOnly;
 pub use dev::Dev;
 pub use generated::Generated;
@@ -104,15 +104,6 @@ impl Mounted {
     pub fn var(self) -> Option<&'static dyn Var> {
         match self {
             Mounted::Fs(_) => None,
-            Mounted::Var(var) => Some(var),
-        }
-    }
-
-    /// What says it's there: a variable is a node; a file system may have
-    /// one ([`FileSystem::ready_signal`]).
-    pub fn ready_signal(self) -> Option<&'static dyn Node> {
-        match self {
-            Mounted::Fs(fs) => fs.ready_signal(),
             Mounted::Var(var) => Some(var),
         }
     }
@@ -263,8 +254,9 @@ pub trait FileSystem {
     fn truncate(&self, _node: usize, _len: usize) -> Result<(), Errno> {
         Err(Errno::EROFS)
     }
-    /// Why the last failed call failed, if it was a kernel limit (e.g. out
-    /// of RAM) rather than the program's doing: the run is aborted.
+    /// Why the last failed write or truncate failed, if it was a kernel
+    /// limit (e.g. out of RAM) rather than the program's doing: the run is
+    /// aborted.
     fn take_limit(&self) -> Option<&'static str> {
         None
     }
@@ -1135,7 +1127,7 @@ pub mod handlers {
                     if names_directory(p) {
                         return Err(Errno::EISDIR);
                     }
-                    let node = w.fs.create(w.rel.as_bytes()).map_err(|e| limit_error(ctx, w.fs, e))?;
+                    let node = w.fs.create(w.rel.as_bytes())?;
                     (w.fs, node)
                 }
                 None => {
@@ -1214,7 +1206,7 @@ pub mod handlers {
         /// flags)`: existing files are readable and writable (the program
         /// runs as root), except on a read-only file system (`W_OK`:
         /// `EROFS`); `X_OK` is fine for directories and files with an
-        /// execute bit (`Ram::program`'s entries), else `EACCES`; missing
+        /// execute bit (`Ram::executable`'s files), else `EACCES`; missing
         /// files are `ENOENT`.
         pub fn faccessat(this: &Files, ctx, dirfd: FdNum, path: UserPtr<u8>, mode: u32) -> SysResult {
             const X_OK: u32 = 1;
@@ -1282,7 +1274,7 @@ pub mod handlers {
             if w.node.is_some() {
                 return Err(Errno::EEXIST);
             }
-            w.fs.mkdir(w.rel.as_bytes()).map_err(|e| limit_error(ctx, w.fs, e))?;
+            w.fs.mkdir(w.rel.as_bytes())?;
             Ok(0)
         }
     }
@@ -1338,7 +1330,7 @@ pub mod handlers {
             if w.node.is_some() {
                 return Err(Errno::EEXIST);
             }
-            w.fs.symlink(w.rel.as_bytes(), t).map_err(|e| limit_error(ctx, w.fs, e))?;
+            w.fs.symlink(w.rel.as_bytes(), t)?;
             Ok(0)
         }
     }

@@ -364,11 +364,6 @@ impl Closure {
     pub fn tree(&'static self, path: &str) -> &'static dyn Var {
         Box::leak(Box::new(StoreDir { closure: self, prefix: purebin::leak_str(format!("{}/{}", self.top, path.trim_matches('/')).as_bytes()), tree: OnceCell::new() }))
     }
-
-    /// The top store path, `/nix/store/<hash>-<name>`.
-    pub fn path(&self) -> String {
-        format!("/nix/store/{}", self.top)
-    }
 }
 
 /// Here once every store path it reaches is; a program mounting its

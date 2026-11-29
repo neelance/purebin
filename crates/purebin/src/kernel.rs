@@ -721,9 +721,6 @@ impl Program {
         switch_program(index);
         let frame = crate::process::load_program(self, &elf);
         crate::thread::spawn_main(frame, index, pid);
-        for sub in hooks(self) {
-            sub.program_started(self);
-        }
         // Back to the caller's address space, if it was another program.
         if let Some(c) = caller.filter(|&c| c != index && get().programs.get(c).is_some_and(|p| p.try_state().is_some_and(|s| s.life == Life::Running && !s.released))) {
             switch_program(c);
@@ -1145,14 +1142,7 @@ fn registered<F: HandlerFn>(handler: F) -> Registered {
     let mut data = [0usize; HANDLER_DATA / 8];
     // SAFETY: `F` fits (checked above), and `trampoline::<F>` reads it back as `F`.
     unsafe { core::ptr::write(data.as_mut_ptr() as *mut F, handler) };
-    Registered { call: trampoline::<F>, data, name: handler_name::<F>() }
-}
-
-/// `purebin_posix::console::write` → `sys::console::write`; closures keep
-/// their path (shown as written: see `syscall::display_name`).
-fn handler_name<F>() -> &'static str {
-    let name = core::any::type_name::<F>();
-    name.strip_prefix("purebin::").unwrap_or(name)
+    Registered { call: trampoline::<F>, data, name: core::any::type_name::<F>() }
 }
 
 /// How a subsystem instance (e.g. `sys::fs::Files`) takes part in work
@@ -1188,10 +1178,6 @@ pub trait Subsystem {
     /// instance's processes): its inputs in the graph. `Files` answers
     /// with the values the program mounted.
     fn inputs(&self, _program: &Program, _each: &mut dyn FnMut(&'static dyn Node)) {}
-    /// A program started a run (the scheduler started it, or
-    /// [`Program::restart`]):
-    /// its binary is loaded, its main thread made.
-    fn program_started(&self, _program: &'static Program) {}
     /// A program is about to start a run of its own (the first, or again:
     /// [`Program::restart`]). Its
     /// last run has ended, its binary isn't loaded yet. Not for a spawned
@@ -1611,9 +1597,6 @@ impl Program {
         child.take_image(self.template(), set_up_image);
         start(child);
         crate::thread::spawn_into(index, pid, frame);
-        for sub in hooks(child) {
-            sub.program_started(child);
-        }
         child
     }
 
@@ -1681,11 +1664,6 @@ impl Program {
     pub fn environment(&self) -> &'static [&'static str] {
         let own = self.state().envp;
         own.unwrap_or_else(|| self.template().environment())
-    }
-
-    /// Its index among all programs (stays the same across restarts).
-    pub fn index(&self) -> usize {
-        self.state().index
     }
 
     /// Its working directory, without the leading `/` (empty: the root).

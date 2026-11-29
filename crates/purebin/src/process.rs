@@ -51,8 +51,6 @@ const AT_EXECFN: u64 = 31;
 /// Facts about the loaded program, available to syscall handlers.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ProcessInfo {
-    /// Added to every ELF virtual address (0 for non-PIE executables).
-    pub load_bias: usize,
     /// Entry point (with bias).
     pub entry: usize,
     /// End of the highest loaded segment, page-aligned: the initial program break.
@@ -74,7 +72,7 @@ pub struct ProcessInfo {
 
 impl ProcessInfo {
     /// Before a program is loaded.
-    pub(crate) const EMPTY: ProcessInfo = ProcessInfo { load_bias: 0, entry: 0, image_end: 0, stack_bottom: 0, brk_end: 0, brk: 0, mmap_next: 0, host_clock: false };
+    pub(crate) const EMPTY: ProcessInfo = ProcessInfo { entry: 0, image_end: 0, stack_bottom: 0, brk_end: 0, brk: 0, mmap_next: 0, host_clock: false };
 }
 
 fn u16_at(b: &[u8], off: usize) -> u16 {
@@ -268,7 +266,6 @@ pub(crate) fn load_program(p: &'static crate::Program, file: &crate::Bytes) -> T
     assert!(image_end == brk_end || mmu::reserve_lazy(image_end, brk_end), "brk range doesn't fit in the address space");
 
     let info = ProcessInfo {
-        load_bias: bias,
         entry,
         image_end,
         stack_bottom,

@@ -62,8 +62,9 @@
 //! handler sees every attempt (with the full path, [`Exec::full_path`])
 //! and refuses the wrong ones with `ENOENT`, so plain `execvp` needs no
 //! files. For programs that `stat` or `access(X_OK)` first (git looks in
-//! its exec path), [`Ram::program`](crate::fs::Ram::program) shows a
-//! path as an executable entry.
+//! its exec path), an empty
+//! [`Ram::executable`](crate::fs::Ram::executable) file shows a path as
+//! one: what an `execve` of it runs is still the exec handler's decision.
 //!
 //! Shortcuts: no signals
 //! (`SIGCHLD` isn't sent, a child's exit signal is ignored; no `kill` of

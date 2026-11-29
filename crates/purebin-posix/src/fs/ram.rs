@@ -43,7 +43,7 @@
 //! big output or root, with it as the measurement.
 //!
 //! Shortcuts: every file is mode
-//! 0644 (but [`Ram::executable`]'s and [`Ram::program`]'s, 0755), every directory 0755, all owned by root; directories can't be
+//! 0644 (but [`Ram::executable`]'s, 0755), every directory 0755, all owned by root; directories can't be
 //! renamed.
 
 use alloc::boxed::Box;
@@ -74,7 +74,7 @@ pub struct File {
     link: Option<Rc<[u8]>>,
     /// Last modification, in seconds since the Unix epoch.
     pub mtime: u64,
-    /// Mode 0755: a program's entry ([`Ram::program`]).
+    /// Mode 0755 ([`Ram::executable`]).
     exec: bool,
 }
 
@@ -181,11 +181,6 @@ impl Table {
         let f = self.file_mut(idx);
         f.data = data;
         f.mtime = crate::time::BOOT_EPOCH;
-    }
-
-    /// Sets file `idx`'s executable bit (mode 0755 or 0644).
-    pub fn set_exec(&mut self, idx: usize, exec: bool) {
-        self.file_mut(idx).exec = exec;
     }
 
     /// Why the last failed operation failed, if it was a kernel limit (out
@@ -615,15 +610,6 @@ impl Ram {
         self
     }
 
-    /// Adds an empty executable file (mode 0755) at `path`: where a
-    /// program expects a program it starts (git looks for
-    /// `git-remote-https` in its exec path before it runs it). The entry
-    /// isn't the binary: what an `execve` of it runs is the exec
-    /// handler's decision (`sys::spawn`).
-    pub fn program(&self, path: &'static str) -> &Self {
-        self.executable(path, b"")
-    }
-
     /// As [`file`](Self::file), with mode 0755 (a script, a binary from a
     /// package: programs check the bit before they run it).
     pub fn executable(&self, path: &str, data: &'static [u8]) -> &Self {
@@ -656,11 +642,6 @@ impl Ram {
         t.symlink(path.as_bytes(), target.as_bytes()).expect("Ram::symlink: path exists");
         drop(t);
         self
-    }
-
-    /// The entries, for custom handlers that need more than [`FileSystem`].
-    pub fn table(&self) -> core::cell::RefMut<'_, Table> {
-        self.table.borrow_mut()
     }
 
     fn stat_entry(&self, index: usize, file: &File) -> Stat {

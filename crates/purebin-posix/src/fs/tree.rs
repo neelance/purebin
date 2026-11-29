@@ -162,11 +162,6 @@ impl Tree {
         self.with(path, Some(Entry::File(Rc::new(File { bytes, exec, hash: OnceCell::new() }))))
     }
 
-    /// As [`file`](Self::file), executable (mode 0755).
-    pub fn executable(&self, path: &str, bytes: &'static [u8]) -> Tree {
-        self.file_bytes(path, Bytes::from_static(bytes), true)
-    }
-
     /// This tree with an empty directory at `path` (what was there goes).
     pub fn dir(&self, path: &str) -> Tree {
         self.with(path, Some(Entry::Dir(Rc::new(Dir::default()))))
