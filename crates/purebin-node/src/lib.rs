@@ -90,7 +90,6 @@ impl Node {
     /// `version`'s Node and npm store paths from `downloads`, which may
     /// then reach cache.nixos.org.
     pub fn download(downloads: &'static purebin_fetch::download::Downloads, version: &'static Version) -> Node {
-        downloads.allow(purebin_net::outbound!("cache.nixos.org", 443));
         let nix = downloads.nix();
         let exe = purebin::leak_str(alloc::format!("{}/bin/node", version.node).as_bytes());
         Node { exe, downloads, nix, node: nix.closure(version.node), npm: nix.closure(version.npm) }
@@ -111,7 +110,7 @@ impl Node {
     }
 
     /// Registers what Node itself needs of program `p`, on these
-    /// instances: the dynamic loader, memory, glibc's startup and threads,
+    /// instances (and its own epoll and pipes): the dynamic loader, memory, glibc's startup and threads,
     /// clocks, who it is, libuv's event loop (epoll, eventfd, pipes), and
     /// stdio. Nothing that reaches outside the kernel: randomness is
     /// deterministic, the clock starts at boot, there are no sockets, and
@@ -119,7 +118,8 @@ impl Node {
     /// program needs beyond that (npm: directories, renames; a server:
     /// `sockets.register(p)`), one line each.
     #[track_caller]
-    pub fn register(&self, p: &Program, fds: &'static Fds, files: &'static Files, poll: &'static Poll, pipes: &'static Pipes) {
+    pub fn register(&self, p: &Program, fds: &'static Fds, files: &'static Files) {
+        let (poll, pipes) = (Poll::new(fds), Pipes::new(fds));
         // The dynamic loader: open, read and map each library.
         purebin::syscalls!(p, {
             BRK             => sys::mem::brk,

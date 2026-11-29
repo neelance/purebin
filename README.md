@@ -146,7 +146,8 @@ network code):
 | `purebin-host` | host directories over 9P (`host_dir!`), the action cache (`cache`) |
 | `purebin-fetch` | `download` (files pinned by hash), `nix` (store paths), `mirror` |
 | `purebin-node` | Node and npm from the Nix store (`Node::v22`, `v24`, `v26`), a registry mirror for npm |
-| `purebin-git`, `purebin-map` | a repository's tree; a tool run per item of a tree |
+| `purebin-git`, `purebin-map` | a repository's tree (and git's syscall tables, `syscalls`); a tool run per item of a tree |
+| `purebin-lua` | Lua 5.4 (the test programs' scripts) and its syscall table |
 | `purebin-dashboard`, `purebin-dashboard-files` | the dashboard and file tree programs |
 
 Harnesses write `use purebin_posix as sys;`, the other crates by name.

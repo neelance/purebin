@@ -5,8 +5,7 @@
 #![no_std]
 #![no_main]
 
-#[allow(unused_imports)]
-use purebin::{Ctx, Errno, Kernel, SysResult, nr};
+use purebin::Kernel;
 use purebin_posix as sys;
 
 
@@ -28,11 +27,9 @@ fn setup(k: &mut Kernel) {
     let fds = sys::fd::Fds::new(p);
     let files = sys::fs::Files::new(fds, root);
     node.mount(root, files); // the store (Node, its loader and libraries), /proc/self/exe
-    let poll = sys::poll::Poll::new(fds);
-    let pipes = sys::pipe::Pipes::new(fds);
 
     // What Node itself needs: the loader, memory, threads, clocks, libuv's
     // event loop, stdio (purebin_node::Node::register; nothing outside the kernel).
-    node.register(p, fds, files, poll, pipes);
+    node.register(p, fds, files);
     k.exit_code(p);
 }

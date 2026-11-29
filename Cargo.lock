@@ -16,6 +16,7 @@ version = "0.1.0"
 dependencies = [
  "purebin",
  "purebin-host",
+ "purebin-lua",
  "purebin-posix",
  "purebin-timeline",
 ]
@@ -33,6 +34,7 @@ name = "bench-lua"
 version = "0.1.0"
 dependencies = [
  "purebin",
+ "purebin-lua",
  "purebin-posix",
 ]
 
@@ -69,6 +71,7 @@ version = "0.1.0"
 dependencies = [
  "purebin",
  "purebin-host",
+ "purebin-lua",
  "purebin-posix",
  "purebin-timeline",
 ]
@@ -87,6 +90,7 @@ dependencies = [
  "purebin-fetch",
  "purebin-git",
  "purebin-host",
+ "purebin-lua",
  "purebin-net",
  "purebin-posix",
  "purebin-timeline",
@@ -271,6 +275,7 @@ version = "0.1.0"
 dependencies = [
  "purebin",
  "purebin-fetch",
+ "purebin-git",
  "purebin-host",
  "purebin-net",
  "purebin-posix",
@@ -388,6 +393,7 @@ name = "idle-checks"
 version = "0.1.0"
 dependencies = [
  "purebin",
+ "purebin-lua",
  "purebin-posix",
  "purebin-timeline",
 ]
@@ -405,6 +411,7 @@ dependencies = [
  "purebin",
  "purebin-fetch",
  "purebin-host",
+ "purebin-lua",
  "purebin-map",
  "purebin-net",
  "purebin-posix",
@@ -477,6 +484,7 @@ version = "0.1.0"
 dependencies = [
  "purebin",
  "purebin-host",
+ "purebin-lua",
  "purebin-map",
  "purebin-posix",
  "purebin-timeline",
@@ -599,6 +607,7 @@ dependencies = [
  "purebin-fetch",
  "purebin-git",
  "purebin-host",
+ "purebin-lua",
  "purebin-map",
  "purebin-net",
  "purebin-node",
@@ -656,6 +665,14 @@ dependencies = [
  "purebin",
  "purebin-posix",
  "virtio-drivers",
+]
+
+[[package]]
+name = "purebin-lua"
+version = "0.1.0"
+dependencies = [
+ "purebin",
+ "purebin-posix",
 ]
 
 [[package]]
@@ -879,6 +896,7 @@ dependencies = [
  "purebin",
  "purebin-fetch",
  "purebin-host",
+ "purebin-lua",
  "purebin-net",
  "purebin-posix",
  "purebin-timeline",
@@ -963,6 +981,7 @@ name = "trees"
 version = "0.1.0"
 dependencies = [
  "purebin",
+ "purebin-lua",
  "purebin-posix",
 ]
 

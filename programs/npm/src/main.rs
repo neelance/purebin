@@ -4,8 +4,7 @@
 #![no_std]
 #![no_main]
 
-#[allow(unused_imports)]
-use purebin::{Ctx, Errno, Kernel, SysResult, nr};
+use purebin::Kernel;
 use purebin_posix as sys;
 
 
@@ -29,12 +28,10 @@ fn setup(k: &mut Kernel) {
     let files = sys::fs::Files::new(fds, root);
     node.mount(root, files); // the store (Node, its loader and libraries), /proc/self/exe
     files.mount("/usr/lib/node_modules/npm", node.npm());
-    let poll = sys::poll::Poll::new(fds);
-    let pipes = sys::pipe::Pipes::new(fds);
 
     // What Node itself needs: the loader, memory, threads, clocks, libuv's
     // event loop, stdio (purebin_node::Node::register; nothing outside the kernel).
-    node.register(p, fds, files, poll, pipes);
+    node.register(p, fds, files);
     purebin::syscalls!(p, {
         PREAD64         => fds.pread64(), // npm 10 and 11.19 (Node 22, 24); not npm 11.20
 

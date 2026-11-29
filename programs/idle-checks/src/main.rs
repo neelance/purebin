@@ -18,31 +18,13 @@ purebin::entry!(setup);
 fn setup(k: &mut Kernel) {
     let src = Source::new();
     src.file("/in.txt", b"one\n");
-    let p = k.program(purebin::include_aligned!("../bin/lua"), &["lua", "/read.lua"]);
+    let p = purebin_lua::program(k, &["lua", "/read.lua"]);
     let root = Ram::new();
     root.file("/read.lua", include_bytes!("../files/read.lua"));
     let fds = sys::fd::Fds::new(p);
     let files = Files::new(fds, root);
     files.mount("/src", src);
-    purebin::syscalls!(p, {
-        SET_TID_ADDRESS   => sys::process::set_tid_address,
-        SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
-        CLOCK_GETTIME     => sys::time::clock_gettime,
-        MMAP              => sys::mem::mmap,
-        MREMAP            => sys::mem::mremap_copy,
-        MUNMAP            => sys::mem::munmap,
-        OPENAT            => files.openat(),
-        READ              => fds.read(),
-        READV             => fds.readv(),
-        WRITE             => fds.write(),
-        WRITEV            => fds.writev(),
-        LSEEK             => fds.lseek(),
-        CLOSE             => fds.close(),
-        RT_SIGACTION      => sys::signal::rt_sigaction_ignore,
-        RT_SIGPROCMASK    => sys::signal::rt_sigprocmask_ignore,
-        IOCTL             => sys::console::ioctl_not_a_tty,
-        EXIT_GROUP        => sys::process::exit,
-    });
+    purebin_lua::register(p, fds, files);
     let reads = files.inputs()[0];
     // The output: p's status; once known, its reads checked again as a
     // rule watching it would (each check is `Reads::changed`): 30 times

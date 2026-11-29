@@ -88,14 +88,16 @@ To write a kernel for a program, read `README.md` first.
     kernel, fetched by the downloads and cached by URL).
   - `purebin-node` (Node and its npm from the Nix store, pinned per
     version: `Node::v22`, `v24`, `v26`; `node.mount(root, files)` gives a program the
-    store and `/proc/self/exe`; `node.register(p, fds, files, poll,
-    pipes)` the syscalls Node itself needs (nothing outside the kernel);
+    store and `/proc/self/exe`; `node.register(p, fds, files)`
+    the syscalls Node itself needs (nothing outside the kernel);
     `npm_registry()`: a mirror of registry.npmjs.org's tarballs for npm,
     `purebin_fetch::mirror`; `npm_registry_unpinned(label)`: also the
     package metadata, frozen under a label, for `npm install`), `purebin-git` (a repository's tree at
     a commit, branch or tag: resolved and shallow-cloned by git from the
     Nix store, run as processes with only its HTTPS helper on the
-    network; cached by commit), `purebin-map` (a tool run per item of an
+    network; cached by commit; `syscalls`: git's and the helper's
+    tables), `purebin-lua` (the Lua binary of `programs/lua` and its
+    syscall table, `register`: the test programs' scripts), `purebin-map` (a tool run per item of an
     input tree, each run cached, outputs merged into the input: a graph of
     runs per item, `Tool`s and a `Graph` whose jobs take variables or other
     jobs' outputs, the merged ones' outputs in the result),

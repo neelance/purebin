@@ -4,7 +4,6 @@
 //!
 //! ```ignore
 //! let downloads = purebin_fetch::download::Downloads::new(k, cache, net, purebin_posix::host_entropy!());
-//! downloads.allow(purebin_net::outbound!("cache.nixos.org", 443));  // git's store paths
 //! let nix = downloads.nix();
 //! let git = purebin_git::Git::new(k, nix, net, purebin_posix::host_entropy!());
 //! git.allow(purebin_net::outbound!("github.com", 443));            // where git may connect
@@ -68,11 +67,13 @@ use purebin::hash::hex;
 use purebin_host::cache::Cache;
 use purebin::leak_str;
 use purebin_posix::fd::{Fds, O_WRONLY, Open};
-use purebin_posix::fs::{Access, FileSystem, Files, Ram};
+use purebin_posix::fs::{Access, FileSystem, Ram};
 use purebin_net::{HostOutbound, Net, Sockets};
 use purebin_fetch::nix::{Closure, Nix};
 use purebin_posix::random::HostEntropy;
 use purebin::syscall::Errno;
+
+pub mod syscalls;
 
 /// The fetcher: nixpkgs' gitMinimal 2.56.0 for aarch64-linux (Hydra build
 /// 352370942).
@@ -234,99 +235,14 @@ impl Git {
         });
         let outbound: &'static RefCell<Vec<&'static HostOutbound>> = Box::leak(Box::default());
         let procs = purebin_posix::spawn::Processes::new();
-        use purebin_posix as sys;
-
-        // What both get: memory, files, descriptors, ids.
-        let common = move |p: &'static Program, fds: &'static Fds, files: &'static Files| {
-            purebin::syscalls!(p, {
-                SET_TID_ADDRESS => sys::process::set_tid_address,
-                SET_ROBUST_LIST => sys::thread::set_robust_list,
-                RSEQ            => sys::thread::rseq_unavailable,
-                PRLIMIT64       => sys::process::prlimit64,
-                BRK             => sys::mem::brk,
-                MMAP            => fds.mmap(), // the loader maps the libraries
-                MUNMAP          => sys::mem::munmap,
-                MREMAP          => sys::mem::mremap_copy,
-                MPROTECT        => sys::ignore,
-                MADVISE         => sys::ignore,
-                RT_SIGACTION    => sys::signal::rt_sigaction_ignore,
-                RT_SIGPROCMASK  => sys::signal::rt_sigprocmask_ignore,
-                GETPID          => sys::process::getpid,
-                GETPPID         => procs.getppid(),
-                GETUID          => sys::process::getuid_root,
-                GETEUID         => sys::process::getuid_root,
-                GETGID          => sys::process::getuid_root,
-                GETEGID         => sys::process::getuid_root,
-                UNAME           => sys::process::uname,
-                IOCTL           => sys::console::ioctl_not_a_tty,
-                OPENAT          => files.openat(),
-                NEWFSTATAT      => files.newfstatat(),
-                STATX           => files.statx(),
-                FACCESSAT       => files.faccessat(),
-                FACCESSAT2      => files.faccessat(),
-                MKDIRAT         => files.mkdirat(),
-                UNLINKAT        => files.unlinkat(),
-                RENAMEAT        => files.renameat(),
-                RENAMEAT2       => files.renameat(),
-                LINKAT          => files.linkat(),
-                SYMLINKAT       => files.symlinkat(),
-                READLINKAT      => files.readlinkat(),
-                FCHMODAT        => files.fchownat_fchmodat_ignore(),
-                GETCWD          => files.getcwd(),
-                CHDIR           => files.chdir(),
-                READ            => fds.read(),
-                READV           => fds.readv(),
-                WRITE           => fds.write(),
-                WRITEV          => fds.writev(),
-                PREAD64         => fds.pread64(),
-                LSEEK           => fds.lseek(),
-                FCNTL           => fds.fcntl(),
-                FSTAT           => fds.fstat(),
-                GETDENTS64      => fds.getdents64(),
-                CLOSE           => fds.close(),
-                DUP             => fds.dup(),
-                DUP3            => fds.dup3(),
-                FTRUNCATE       => fds.ftruncate(),
-                FSYNC           => sys::ignore,
-                FUTEX           => sys::thread::futex,
-                EXIT            => sys::thread::exit_thread,
-                GETTID          => sys::thread::gettid,
-                EXIT_GROUP      => sys::process::exit,
-            });
-        };
-
         // git-remote-https: HTTPS to the allowed hosts (only).
         let remote = procs.template_at(k, "git-remote-https", git.file("libexec/git-core/git-remote-http"), move |p, fds| {
-            let files = ns.files(fds);
-            common(p, fds, files);
+            syscalls::common(p, fds, ns.files(fds), procs);
             let sockets = Sockets::new(net, fds);
             for dest in outbound.borrow().iter() {
                 sockets.allow_outbound(dest);
             }
-            let entropy = sys::random::Entropy::open(entropy);
-            let poll = sys::poll::Poll::new(fds);
-            purebin::syscalls!(p, {
-                CLOCK_GETTIME   => sys::time::clock_gettime_host, // certificate dates
-                GETTIMEOFDAY    => sys::time::gettimeofday_host,
-                GETRANDOM       => entropy.getrandom(),           // TLS keys
-                SOCKET          => sockets.socket(),
-                CONNECT         => sockets.connect(),
-                SHUTDOWN        => sockets.shutdown(),
-                SENDTO          => sockets.sendto(),
-                RECVFROM        => sockets.recvfrom(),
-                SETSOCKOPT      => sockets.setsockopt(),
-                GETSOCKOPT      => sockets.getsockopt(),
-                GETSOCKNAME     => sockets.getsockname(),
-                GETPEERNAME     => sockets.getpeername(),
-                PPOLL           => poll.ppoll(),
-                PSELECT6        => poll.pselect6(),
-                EVENTFD2        => poll.eventfd2(),
-                EPOLL_CREATE1   => poll.epoll_create1(),
-                EPOLL_CTL       => poll.epoll_ctl(),
-                EPOLL_PWAIT     => poll.epoll_pwait(),
-                CLONE           => sys::thread::clone, // threads only
-                CLONE3          => sys::thread::clone3,
-            });
+            syscalls::remote(p, fds, sockets, entropy);
         });
 
         // git: its files, pipes to its children, git again and the HTTPS
@@ -334,25 +250,8 @@ impl Git {
         let fds_cell: &'static Cell<Option<&'static Fds>> = Box::leak(Box::new(Cell::new(None)));
         let p = procs.program_at(k, git.file("bin/git"), &["git"], move |p, fds| {
             fds_cell.set(Some(fds));
-            common(p, fds, ns.files(fds));
-            let pipes = sys::pipe::Pipes::new(fds);
-            let poll = sys::poll::Poll::new(fds);
-            purebin::syscalls!(p, {
-                CLOCK_GETTIME   => sys::time::clock_gettime,
-                GETTIMEOFDAY    => sys::time::gettimeofday,
-                GETRANDOM       => sys::random::getrandom_deterministic, // temporary file names
-                SOCKET          => sys::unavailable, // glibc asks nscd first
-                PIPE2           => pipes.pipe2(),
-                PPOLL           => poll.ppoll(),
-                CLONE           => procs.clone(),
-                CLONE3          => sys::unavailable, // glibc then uses clone
-                EXECVE          => procs.execve(),
-                WAIT4           => procs.wait4(),
-                SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
-                SYSINFO         => sys::process::sysinfo,
-                MEMBARRIER      => sys::ignore, // one CPU: every barrier holds already
-                SETITIMER       => sys::ignore, // the progress display's timer (no signals: never fires)
-            });
+            syscalls::common(p, fds, ns.files(fds), procs);
+            syscalls::git(p, fds, procs);
         });
         p.named("git");
         p.env(Box::leak(alloc::vec!["HOME=/root", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", leak_str(format!("SSL_CERT_FILE={CACERT}/etc/ssl/certs/ca-bundle.crt").as_bytes())].into_boxed_slice()));

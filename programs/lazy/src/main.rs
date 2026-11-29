@@ -50,7 +50,6 @@ fn setup(k: &mut Kernel) {
 
     // A store path nobody mounts.
     let downloads = purebin_fetch::download::Downloads::new(k, cache, purebin_net::Net::new(), purebin_posix::host_entropy!());
-    downloads.allow(purebin_net::outbound!("cache.nixos.org", 443));
     let closure = downloads.nix().closure(HELLO);
 
     // The output: both programs' codes merged; once known, a report of
@@ -64,29 +63,11 @@ fn setup(k: &mut Kernel) {
 /// Lua running `script` (at `path`).
 fn lua(k: &mut Kernel, path: &'static str, script: &'static [u8]) -> &'static Program {
     let argv: &'static [&'static str] = alloc::boxed::Box::leak(alloc::boxed::Box::new(["lua", path]));
-    let p = k.program(purebin::include_aligned!("../bin/lua"), argv);
+    let p = purebin_lua::program(k, argv);
     let root = Ram::new();
     root.file(path, script);
     let fds = sys::fd::Fds::new(p);
     let files = Files::new(fds, root);
-    purebin::syscalls!(p, {
-        SET_TID_ADDRESS   => sys::process::set_tid_address,
-        SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
-        CLOCK_GETTIME     => sys::time::clock_gettime,
-        MMAP              => sys::mem::mmap,
-        MREMAP            => sys::mem::mremap_copy,
-        MUNMAP            => sys::mem::munmap,
-        OPENAT            => files.openat(),
-        READ              => fds.read(),
-        READV             => fds.readv(),
-        WRITE             => fds.write(),
-        WRITEV            => fds.writev(),
-        LSEEK             => fds.lseek(),
-        CLOSE             => fds.close(),
-        RT_SIGACTION      => sys::signal::rt_sigaction_ignore,
-        RT_SIGPROCMASK    => sys::signal::rt_sigprocmask_ignore,
-        IOCTL             => sys::console::ioctl_not_a_tty,
-        EXIT_GROUP        => sys::process::exit,
-    });
+    purebin_lua::register(p, fds, files);
     p
 }

@@ -31,8 +31,6 @@ use purebin_posix::fs::{Files, Output, Publish};
 use purebin_dashboard::Dashboard;
 use purebin_dashboard_files::FileTree;
 use purebin_net::Net;
-use purebin_posix::pipe::Pipes;
-use purebin_posix::poll::Poll;
 use purebin_host::cache::Cache;
 use purebin_posix::rerun::Action;
 
@@ -139,13 +137,11 @@ pub fn setup(k: &mut Kernel, app: impl Into<sys::fs::Mounted>, cache: &'static C
 const ENV: &[&str] = &["HOME=/root", "PATH=/usr/bin"];
 
 /// What a Node program gets of its own (as in `programs/npm-install`): a
-/// root in RAM with the Nix store (Node, glibc, its libraries), descriptors,
-/// epoll, pipes.
+/// root in RAM with the Nix store (Node, glibc, its libraries) and
+/// descriptors.
 struct NodeEnv {
     files: &'static Files,
     fds: &'static Fds,
-    poll: &'static Poll,
-    pipes: &'static Pipes,
 }
 
 impl NodeEnv {
@@ -156,14 +152,14 @@ impl NodeEnv {
         let fds = sys::fd::Fds::new(p);
         let files = sys::fs::Files::new(fds, root);
         node.mount(root, files); // the store (Node, its loader and libraries), /proc/self/exe
-        NodeEnv { files, fds, poll: sys::poll::Poll::new(fds), pipes: sys::pipe::Pipes::new(fds) }
+        NodeEnv { files, fds }
     }
 
     /// Registers what every Node program needs of program `p`, on these
     /// files and descriptors. Not sockets: each program decides.
     fn register(&self, node: &purebin_node::Node, p: &'static Program) {
-        let NodeEnv { files, fds, poll, pipes } = *self;
-        node.register(p, fds, files, poll, pipes); // what Node itself needs
+        let NodeEnv { files, fds } = *self;
+        node.register(p, fds, files); // what Node itself needs
         purebin::syscalls!(p, {
             // Who am I.
             GETGROUPS         => sys::process::getgroups_none,

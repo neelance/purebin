@@ -1130,7 +1130,7 @@ fn new(name: &str, binary: &Path) -> ExitCode {
         ("src/main.rs", format!(
             "//! Kernel for `{bin_name}`. See NOTES.md for the shortcuts taken.\n\n\
              #![no_std]\n#![no_main]\n\n\
-             #[allow(unused_imports)]\nuse purebin::{{Ctx, Errno, Kernel, SysResult, nr}};\n\
+             use purebin::Kernel;\n\
              #[allow(unused_imports)]\nuse purebin_posix as sys;\n\n\
              purebin::entry!(setup);\n\n\
              fn setup(k: &mut Kernel) {{\n    \

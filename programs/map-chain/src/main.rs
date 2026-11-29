@@ -50,26 +50,8 @@ fn setup(k: &mut Kernel) {
             EXIT_GROUP      => sys::process::exit,
         });
     });
-    let size = Tool::new(k, cache, "size", purebin::include_aligned!("../bin/lua"), &["/", "/tool"], |p, fds, files| {
-        purebin::syscalls!(p, {
-            SET_TID_ADDRESS   => sys::process::set_tid_address,
-            SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
-            CLOCK_GETTIME     => sys::time::clock_gettime,
-            MMAP              => sys::mem::mmap,
-            MREMAP            => sys::mem::mremap_copy,
-            MUNMAP            => sys::mem::munmap,
-            OPENAT            => files.openat(),
-            READ              => fds.read(),
-            READV             => fds.readv(),
-            WRITE             => fds.write(),
-            WRITEV            => fds.writev(),
-            LSEEK             => fds.lseek(),
-            CLOSE             => fds.close(),
-            RT_SIGACTION      => sys::signal::rt_sigaction_ignore,
-            RT_SIGPROCMASK    => sys::signal::rt_sigprocmask_ignore,
-            IOCTL             => sys::console::ioctl_not_a_tty,
-            EXIT_GROUP        => sys::process::exit,
-        });
+    let size = Tool::new(k, cache, "size", purebin_lua::binary(), &["/", "/tool"], |p, fds, files| {
+        purebin_lua::register(p, fds, files);
     });
     let script = Source::new();
     script.file("/size.lua", include_bytes!("../files/size.lua"));

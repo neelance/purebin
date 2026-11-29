@@ -25,7 +25,7 @@ const URL: &str = "https://github.com/octocat/Hello-World";
 /// The cached action "show" over `tree` (at `/src`: it starts once the
 /// checkout is there).
 fn show(k: &mut Kernel, cache: &'static Cache, name: &'static str, checkout: &'static purebin_git::Checkout) -> (&'static Action, &'static Output) {
-    let p = k.program(purebin::include_aligned!("../bin/lua"), &["lua", "/script.lua"]);
+    let p = purebin_lua::program(k, &["lua", "/script.lua"]);
     p.named(name);
     let root = Ram::new();
     root.file("/script.lua", include_bytes!("../files/show.lua"));
@@ -34,25 +34,7 @@ fn show(k: &mut Kernel, cache: &'static Cache, name: &'static str, checkout: &'s
     files.mount("/src", checkout);
     let out = Output::new(Publish::Exit);
     files.output("/out", out);
-    purebin::syscalls!(p, {
-        SET_TID_ADDRESS   => sys::process::set_tid_address,
-        SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
-        CLOCK_GETTIME     => sys::time::clock_gettime,
-        MMAP              => sys::mem::mmap,
-        MREMAP            => sys::mem::mremap_copy,
-        MUNMAP            => sys::mem::munmap,
-        OPENAT            => files.openat(),
-        READ              => fds.read(),
-        READV             => fds.readv(),
-        WRITE             => fds.write(),
-        WRITEV            => fds.writev(),
-        LSEEK             => fds.lseek(),
-        CLOSE             => fds.close(),
-        RT_SIGACTION      => sys::signal::rt_sigaction_ignore,
-        RT_SIGPROCMASK    => sys::signal::rt_sigprocmask_ignore,
-        IOCTL             => sys::console::ioctl_not_a_tty,
-        EXIT_GROUP        => sys::process::exit,
-    });
+    purebin_lua::register(p, fds, files);
     (cache.action("show", p, files, out), out)
 }
 
@@ -60,7 +42,6 @@ fn setup(k: &mut Kernel) {
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
     let net = purebin_net::Net::new();
     let downloads = purebin_fetch::download::Downloads::new(k, cache, net, purebin_posix::host_entropy!());
-    downloads.allow(purebin_net::outbound!("cache.nixos.org", 443));
     let git = purebin_git::Git::new(k, downloads.nix(), net, purebin_posix::host_entropy!());
     git.allow(purebin_net::outbound!("github.com", 443));
     // master: README only; the `test` branch's commit adds CONTRIBUTING.md.

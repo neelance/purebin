@@ -270,7 +270,7 @@ impl Downloads {
             curl: Cell::new(None),
         }));
         purebin::kernel::goal(d); // the scheduler starts its fetcher
-        let nix = d.nix();
+        let nix = d.nix_store();
         let [curl_rec, cacert_rec] = curl_paths;
         let (curl, cacert) = (nix.closure_from_cache(curl_rec.path()), nix.closure_from_cache(cacert_rec.path()));
         d.curl.set(Some([curl, cacert]));
@@ -279,11 +279,19 @@ impl Downloads {
         d
     }
 
-    /// Its store of Nix store paths ([`purebin_fetch::nix`](crate::nix);
-    /// the downloads must allow `cache.nixos.org`): one per `Downloads`,
-    /// shared by everything that uses it. Its fetcher, curl, comes from
-    /// it, and harnesses get programs from it.
+    /// Its store of Nix store paths ([`purebin_fetch::nix`](crate::nix)),
+    /// for harnesses to get programs from: the downloads may then reach
+    /// `cache.nixos.org`. One per `Downloads`, shared by everything that
+    /// uses it.
     pub fn nix(&'static self) -> &'static crate::nix::Nix {
+        self.allow(purebin_net::outbound!("cache.nixos.org", 443));
+        self.nix_store()
+    }
+
+    /// The store without reaching cache.nixos.org: what the fetcher's own
+    /// store paths (curl, its CA bundle) come from, from the cache only.
+    /// A kernel that never calls [`nix`](Self::nix) can't reach it.
+    fn nix_store(&'static self) -> &'static crate::nix::Nix {
         if let Some(n) = self.nix.get() {
             return n;
         }

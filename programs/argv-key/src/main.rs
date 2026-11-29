@@ -19,7 +19,7 @@ purebin::entry!(setup);
 
 /// The cached action "echo": Lua writing `word` into `/out/said.txt`.
 fn echo(k: &mut Kernel, cache: &'static Cache, name: &'static str, argv: &'static [&'static str]) -> (&'static Action, &'static Output) {
-    let p = k.program(purebin::include_aligned!("../bin/lua"), argv);
+    let p = purebin_lua::program(k, argv);
     p.named(name);
     let root = Ram::new();
     root.file("/script.lua", include_bytes!("../files/echo.lua"));
@@ -27,25 +27,7 @@ fn echo(k: &mut Kernel, cache: &'static Cache, name: &'static str, argv: &'stati
     let files = Files::new(fds, root);
     let out = Output::new(Publish::Exit);
     files.output("/out", out);
-    purebin::syscalls!(p, {
-        SET_TID_ADDRESS   => sys::process::set_tid_address,
-        SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
-        CLOCK_GETTIME     => sys::time::clock_gettime,
-        MMAP              => sys::mem::mmap,
-        MREMAP            => sys::mem::mremap_copy,
-        MUNMAP            => sys::mem::munmap,
-        OPENAT            => files.openat(),
-        READ              => fds.read(),
-        READV             => fds.readv(),
-        WRITE             => fds.write(),
-        WRITEV            => fds.writev(),
-        LSEEK             => fds.lseek(),
-        CLOSE             => fds.close(),
-        RT_SIGACTION      => sys::signal::rt_sigaction_ignore,
-        RT_SIGPROCMASK    => sys::signal::rt_sigprocmask_ignore,
-        IOCTL             => sys::console::ioctl_not_a_tty,
-        EXIT_GROUP        => sys::process::exit,
-    });
+    purebin_lua::register(p, fds, files);
     (cache.action("echo", p, files, out), out)
 }
 

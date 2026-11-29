@@ -28,7 +28,7 @@ fn setup(k: &mut Kernel) {
     let view = t2.mount();
     println!("t2's mounted view, read back, hashes as t2: {}", Tree::from_fs(view).hash() == t2.hash());
 
-    let p = k.program(purebin::include_aligned!("../bin/lua"), &["lua", "/show.lua"]);
+    let p = purebin_lua::program(k, &["lua", "/show.lua"]);
     let root = Ram::new();
     root.file("/show.lua", include_bytes!("../files/show.lua"));
     let fds = sys::fd::Fds::new(p);
@@ -44,25 +44,9 @@ fn setup(k: &mut Kernel) {
         println!("-- /src/a.txt edited: the source now says {}", src.tree().read("/a.txt").as_deref().map_or("?", |d| core::str::from_utf8(d).unwrap_or("?")).trim_end());
         Err(purebin::syscall::Errno::ENOENT)
     };
+    purebin_lua::register(p, fds, files);
     purebin::syscalls!(p, {
-        SET_TID_ADDRESS   => sys::process::set_tid_address,
-        SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
-        CLOCK_GETTIME     => sys::time::clock_gettime,
-        MMAP              => sys::mem::mmap,
-        MREMAP            => sys::mem::mremap_copy,
-        MUNMAP            => sys::mem::munmap,
-        OPENAT            => files.openat(),
-        READ              => fds.read(),
-        READV             => fds.readv(),
-        WRITE             => fds.write(),
-        WRITEV            => fds.writev(),
-        LSEEK             => fds.lseek(),
-        CLOSE             => fds.close(),
-        RT_SIGACTION      => sys::signal::rt_sigaction_ignore,
-        RT_SIGPROCMASK    => sys::signal::rt_sigprocmask_ignore,
-        IOCTL             => sys::console::ioctl_not_a_tty,
         UNLINKAT          => edit,
-        EXIT_GROUP        => sys::process::exit,
     });
     k.exit_code(p);
 }

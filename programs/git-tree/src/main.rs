@@ -24,7 +24,6 @@ fn setup(k: &mut Kernel) {
     // git comes from the Nix binary cache, when a checkout needs it.
     let net = purebin_net::Net::new();
     let downloads = purebin_fetch::download::Downloads::new(k, cache, net, purebin_posix::host_entropy!());
-    downloads.allow(purebin_net::outbound!("cache.nixos.org", 443));
     let git = purebin_git::Git::new(k, downloads.nix(), net, purebin_posix::host_entropy!());
     git.allow(purebin_net::outbound!("github.com", 443));
     let src = git.checkout(URL, rev);

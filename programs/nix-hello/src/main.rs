@@ -21,7 +21,6 @@ const HELLO: &str = "/nix/store/hwrycgha80xa6n743pfqa3s1wn4bakx7-hello-2.12.3";
 fn setup(k: &mut Kernel) {
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
     let downloads = purebin_fetch::download::Downloads::new(k, cache, purebin_net::Net::new(), purebin_posix::host_entropy!());
-    downloads.allow(purebin_net::outbound!("cache.nixos.org", 443));
     let nix = downloads.nix();
     let hello = nix.closure(HELLO);
 

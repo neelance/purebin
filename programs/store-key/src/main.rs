@@ -25,7 +25,7 @@ purebin::entry!(setup);
 /// `/src`.
 fn version(k: &mut Kernel, cache: &'static Cache, nix: &'static Nix, name: &'static str, npm: &str) -> (&'static Action, &'static Output) {
     let closure = nix.closure(npm);
-    let p = k.program(purebin::include_aligned!("../bin/lua"), &["lua", "/script.lua"]);
+    let p = purebin_lua::program(k, &["lua", "/script.lua"]);
     p.named(name);
     let root = Ram::new();
     root.file("/script.lua", include_bytes!("../files/version.lua"));
@@ -34,25 +34,7 @@ fn version(k: &mut Kernel, cache: &'static Cache, nix: &'static Nix, name: &'sta
     files.mount("/src", closure.tree("lib/node_modules/npm"));
     let out = Output::new(Publish::Exit);
     files.output("/out", out);
-    purebin::syscalls!(p, {
-        SET_TID_ADDRESS   => sys::process::set_tid_address,
-        SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
-        CLOCK_GETTIME     => sys::time::clock_gettime,
-        MMAP              => sys::mem::mmap,
-        MREMAP            => sys::mem::mremap_copy,
-        MUNMAP            => sys::mem::munmap,
-        OPENAT            => files.openat(),
-        READ              => fds.read(),
-        READV             => fds.readv(),
-        WRITE             => fds.write(),
-        WRITEV            => fds.writev(),
-        LSEEK             => fds.lseek(),
-        CLOSE             => fds.close(),
-        RT_SIGACTION      => sys::signal::rt_sigaction_ignore,
-        RT_SIGPROCMASK    => sys::signal::rt_sigprocmask_ignore,
-        IOCTL             => sys::console::ioctl_not_a_tty,
-        EXIT_GROUP        => sys::process::exit,
-    });
+    purebin_lua::register(p, fds, files);
     (cache.action("version", p, files, out), out)
 }
 
@@ -63,7 +45,6 @@ const NPM_24: &str = "/nix/store/mzmsjj454wk6pgc9slwdz9hqxjmavbcq-nodejs-slim-24
 fn setup(k: &mut Kernel) {
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
     let downloads = purebin_fetch::download::Downloads::new(k, cache, purebin_net::Net::new(), purebin_posix::host_entropy!());
-    downloads.allow(purebin_net::outbound!("cache.nixos.org", 443));
     let nix = downloads.nix();
     let (a, _) = version(k, cache, nix, "a", NPM_26);
     let (b, b_out) = version(k, cache, nix, "b", NPM_24);
