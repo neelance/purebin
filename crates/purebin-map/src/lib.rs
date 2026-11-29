@@ -100,8 +100,7 @@ impl Graph {
     /// tool's one run for them ([`Tool`] keeps it). Asking twice for the
     /// same is one run.
     pub fn run(&mut self, tool: &'static Tool, argv: &[&str], inputs: &[In]) -> RunRef {
-        let argv: Vec<String> = argv.iter().map(|a| String::from(*a)).collect();
-        let id: Id = (tool as *const Tool as usize, argv.clone(), inputs.iter().map(|i| i.id()).collect());
+        let id: Id = (tool as *const Tool as usize, argv.iter().map(|a| String::from(*a)).collect(), inputs.iter().map(|i| i.id()).collect());
         let run = *self.runs.entry(id).or_insert_with(|| tool.run(argv, inputs));
         RunRef(run)
     }
