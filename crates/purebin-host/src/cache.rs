@@ -312,8 +312,7 @@ impl Cache {
 
     /// Stores the tree in `fs` (its files as blobs, the manifest in
     /// `trees`); the manifest's hash.
-    #[doc(hidden)]
-    pub fn put_tree(&self, fs: &dyn FileSystem) -> Result<[u8; 32], purebin::Errno> {
+    fn put_tree(&self, fs: &dyn FileSystem) -> Result<[u8; 32], purebin::Errno> {
         let mut lines: Vec<Vec<u8>> = Vec::new();
         for (path, node) in purebin_posix::fs::walk(fs, b"") {
             let st = fs.stat(node);

@@ -20,7 +20,7 @@
 //! (one HTML file with a little JavaScript, no external assets) asks for
 //! `/api/state`, that file, once a second.
 //!
-//! Each program is shown as its rule's last run ([`Rule::last_run`]: one
+//! Each program is shown as its rule's last run ([`Action::last_run`]: one
 //! that happened, or one restored from the action cache): its state, what
 //! started it, its terminal output. Nothing else about it is asked for.
 //!
@@ -43,14 +43,14 @@ use purebin_net::{Net, Sockets};
 use purebin_posix as sys;
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Generated, Ram};
-use purebin_posix::rerun::Rule;
+use purebin_posix::rerun::Action;
 use purebin_posix::run::State as RunState;
 use serde::Serialize;
 
 /// The dashboard (see the [module docs](self)).
 pub struct Dashboard {
     net: &'static Net,
-    rules: RefCell<Vec<&'static dyn Rule>>,
+    rules: RefCell<Vec<&'static Action>>,
     links: RefCell<Vec<(&'static str, u16)>>,
 }
 
@@ -117,10 +117,10 @@ impl Dashboard {
     }
 
 
-    /// Shows rule `rule` (an [`Action`](sys::rerun::Action): a rerun rule
+    /// Shows action `rule` (a rerun rule
     /// or a cached action): its program, restarts, last trigger, reads, and the
     /// terminal output of the program's last run.
-    pub fn rerun(&self, rule: &'static dyn Rule) -> &Self {
+    pub fn rerun(&self, rule: &'static Action) -> &Self {
         self.rules.borrow_mut().push(rule);
         self
     }

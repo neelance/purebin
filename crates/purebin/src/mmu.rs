@@ -580,8 +580,7 @@ pub fn map_user_page(va: usize) {
 /// of [`Bytes`](crate::Bytes), which the mapping holds until it goes. The
 /// first write to the page, by the program or the kernel, gives it a
 /// private copy ([`make_writable`]). Replaces whatever `va` mapped before.
-/// Callers must [`sync`] afterwards, as with [`map_user_page`]
-/// (`map_user_range` does).
+/// Callers must [`sync`] afterwards, as with [`map_user_page`].
 pub fn map_user_shared(va: usize, pa: usize) {
     assert!(va % PAGE_SIZE == 0 && pa % PAGE_SIZE == 0 && is_user_va(va), "bad shared mapping {va:#x} -> {pa:#x}");
     assert!(holders(pa) > 0, "a shared mapping of a frame nobody holds ({pa:#x})");
@@ -707,16 +706,6 @@ pub fn copy_on_write(va: usize) -> bool {
 pub fn replace_with_zero_page(va: usize) {
     let page = align_down(va, PAGE_SIZE);
     set_pte(page, alloc_frame() as u64 | USER_PAGE);
-}
-
-/// Maps every page overlapping `start..end`.
-pub fn map_user_range(start: usize, end: usize) {
-    let mut va = align_down(start, PAGE_SIZE);
-    while va < end {
-        map_user_page(va);
-        va += PAGE_SIZE;
-    }
-    sync();
 }
 
 /// Demand-zero regions: user address ranges that are reserved but get their

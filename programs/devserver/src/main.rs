@@ -16,7 +16,6 @@ use purebin_posix::fs::Tree;
 use purebin_timeline::Timeline;
 use purebin::{Kernel, Program, println};
 use purebin_posix as sys;
-use purebin_posix::rerun::Rule;
 
 purebin::entry!(setup);
 
@@ -86,7 +85,7 @@ fn setup(k: &mut Kernel) {
             s.npm_rule.hits(),
             s.deps.publishes(),
             if npm.cached { " from the cache" } else { "" },
-            s.server_rule.restarts() + 1
+            s.server_rule.runs()
         );
         if let Some(next) = app.next(step) {
             println!("-- {next}");

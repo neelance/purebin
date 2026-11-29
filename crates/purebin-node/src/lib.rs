@@ -62,7 +62,9 @@ pub const V26: Version = Version {
 
 /// Node and npm from the store (see the [crate docs](crate)).
 pub struct Node {
-    version: &'static Version,
+    /// The binary by full path (`/proc/self/exe` links there: Node asks
+    /// for its own path, `process.execPath`).
+    exe: &'static str,
     downloads: &'static purebin_fetch::download::Downloads,
     nix: &'static purebin_fetch::nix::Nix,
     node: &'static purebin_fetch::nix::Closure,
@@ -90,33 +92,22 @@ impl Node {
     pub fn download(downloads: &'static purebin_fetch::download::Downloads, version: &'static Version) -> Node {
         downloads.allow(purebin_net::outbound!("cache.nixos.org", 443));
         let nix = purebin_fetch::nix::Nix::new(downloads);
-        Node { version, downloads, nix, node: nix.closure(version.node), npm: nix.closure(version.npm) }
+        let exe = purebin::leak_str(alloc::format!("{}/bin/node", version.node).as_bytes());
+        Node { exe, downloads, nix, node: nix.closure(version.node), npm: nix.closure(version.npm) }
     }
 
     /// A program running Node with `argv`; give it the store with
     /// [`mount`](Self::mount) (it starts once Node and npm are there).
     pub fn program(&self, k: &mut Kernel, argv: &'static [&'static str]) -> &'static Program {
-        k.program_at(self.exe(), argv)
-    }
-
-    /// Node's and npm's store paths: mount them at `/nix/store` (or use
-    /// [`mount`](Self::mount)).
-    pub fn store(&self) -> &'static dyn purebin_posix::fs::Var {
-        self.nix.store_of(&[self.node, self.npm])
-    }
-
-    /// Where the binary is, by full path (`/proc/self/exe` links there:
-    /// Node asks for its own path, `process.execPath`).
-    pub fn exe(&self) -> &'static str {
-        purebin::leak_str(alloc::format!("{}/bin/node", self.version.node).as_bytes())
+        k.program_at(self.exe, argv)
     }
 
     /// What every Node program's files need: the store at `/nix/store`
     /// (Node, its loader and libraries, by full path) and `/proc/self/exe`
     /// in `root`.
     pub fn mount(&self, root: &'static Ram, files: &'static Files) {
-        root.symlink("/proc/self/exe", self.exe());
-        files.mount("/nix/store", self.store());
+        root.symlink("/proc/self/exe", self.exe);
+        files.mount("/nix/store", self.nix.store_of(&[self.node, self.npm]));
     }
 
     /// Registers what Node itself needs of program `p`, on these

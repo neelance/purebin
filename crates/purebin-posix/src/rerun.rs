@@ -135,6 +135,32 @@ impl Action {
         self.hits.get()
     }
 
+    /// The program it runs.
+    pub fn program(&self) -> &'static Program {
+        self.program
+    }
+
+    /// How often it restarted the program.
+    pub fn restarts(&self) -> u32 {
+        self.ran.get().saturating_sub(1)
+    }
+
+    /// The program's last run: one that happened, or one restored from
+    /// the action cache.
+    pub fn last_run(&self) -> Run {
+        self.last.borrow().clone()
+    }
+
+    /// What the program read.
+    pub fn reads(&self) -> &[&'static Reads] {
+        &self.reads
+    }
+
+    /// A line about it for the dashboard: its cache hits, if it has a memo.
+    pub fn note(&self) -> Option<String> {
+        self.memo.map(|_| alloc::format!("cache: {} hits, ran {} times", self.hits.get(), self.ran.get()))
+    }
+
     fn name(&self) -> &str {
         self.memo.map_or("rerun", |m| m.name())
     }
@@ -310,42 +336,5 @@ impl Subsystem for Action {
     fn summary(&self) {
         let paths: usize = self.reads.iter().map(|r| r.len()).sum();
         purebin::klog!("  {} {}: ran {} times, {} cache hits; last run read {paths} paths", self.name(), self.program.name(), self.ran.get(), self.hits.get());
-    }
-}
-
-/// A rule that (re)runs a program, as the dashboard
-/// ([`purebin_dashboard`](purebin_dashboard)) shows it: an [`Action`],
-/// with a memo or not.
-pub trait Rule {
-    /// The program it runs.
-    fn program(&self) -> &'static Program;
-    /// How often it restarted the program.
-    fn restarts(&self) -> u32;
-    /// The program's last run: one that happened, or one restored from
-    /// the action cache.
-    fn last_run(&self) -> Run;
-    /// What the program read.
-    fn reads(&self) -> &[&'static Reads];
-    /// A line about it (e.g. cache hits).
-    fn note(&self) -> Option<String> {
-        None
-    }
-}
-
-impl Rule for Action {
-    fn program(&self) -> &'static Program {
-        self.program
-    }
-    fn restarts(&self) -> u32 {
-        self.ran.get().saturating_sub(1)
-    }
-    fn last_run(&self) -> Run {
-        self.last.borrow().clone()
-    }
-    fn reads(&self) -> &[&'static Reads] {
-        &self.reads
-    }
-    fn note(&self) -> Option<String> {
-        self.memo.map(|_| alloc::format!("cache: {} hits, ran {} times", self.hits.get(), self.ran.get()))
     }
 }
