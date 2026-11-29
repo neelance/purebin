@@ -1,0 +1,69 @@
+//! The engine of runs (see the [module docs](super)): what decides
+//! whether a run needs an execution, and keeps what one produced.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use purebin::kernel::{Ended, Node};
+use purebin::syscall::Errno;
+use crate::fs::{FileSystem, Reads, Tree};
+
+/// What a run is looked up and stored under: its tool's name, arguments
+/// and environment (the engine adds what else says what the run does,
+/// such as the kernel's identity). Its inputs are checked separately.
+pub struct RunKey {
+    pub name: String,
+    pub argv: Vec<String>,
+    pub env: &'static [&'static str],
+}
+
+/// An engine's answer to a run about to decide ([`Engine::decide`]).
+pub enum Answer {
+    /// A stored execution whose reads hold now: its exit status, output
+    /// tree, terminal output and read sets (one per input).
+    Hit(u32, Tree, Vec<u8>, Vec<Vec<u8>>),
+    /// An execution with the same key is in flight: decide again once
+    /// this node is current (that execution stored).
+    Wait(&'static dyn Node),
+    /// The execution started (`start`).
+    Execute,
+}
+
+/// What decides whether a run needs an execution, and keeps what one
+/// produced (see the [module docs](super)).
+pub trait Engine {
+    /// A stored execution of `key` whose read sets hold now (`holds`:
+    /// true for a record's, one set per input, in order); else, if one
+    /// with this key is in flight, wait for it; else `start` starts one
+    /// (the node that will store it).
+    fn decide(&'static self, key: &RunKey, holds: &dyn Fn(&[Vec<u8>]) -> bool, start: &mut dyn FnMut() -> &'static dyn Node) -> Answer;
+    /// Stores an execution of `key` that `ended` (an abort isn't a
+    /// result), with its output, reads and terminal output; ends its claim.
+    fn store(&'static self, key: &RunKey, ended: Ended, output: &'static dyn FileSystem, reads: &[&Reads], terminal: &[u8]) -> Result<(), Errno>;
+}
+
+/// The plain engine: every run is executed, nothing is kept.
+struct Plain;
+
+impl Engine for Plain {
+    fn decide(&'static self, _key: &RunKey, _holds: &dyn Fn(&[Vec<u8>]) -> bool, start: &mut dyn FnMut() -> &'static dyn Node) -> Answer {
+        start();
+        Answer::Execute
+    }
+    fn store(&'static self, _key: &RunKey, _ended: Ended, _output: &'static dyn FileSystem, _reads: &[&Reads], _terminal: &[u8]) -> Result<(), Errno> {
+        Ok(())
+    }
+}
+
+static mut ENGINE: &'static dyn Engine = &Plain;
+
+/// Runs are decided by `engine` from now on (at setup: for every run).
+pub fn use_engine(engine: &'static dyn Engine) {
+    // SAFETY: one CPU; the kernel never runs concurrently with itself.
+    unsafe { ENGINE = engine };
+}
+
+pub(super) fn engine() -> &'static dyn Engine {
+    // SAFETY: as in use_engine.
+    unsafe { ENGINE }
+}

@@ -1,0 +1,383 @@
+//! Tools and their executions (see the [module docs](super)): a tool's
+//! template and setup, the pooled workers executing its runs, and the
+//! slots a worker's mount points show (pointed at each execution's
+//! inputs).
+
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::rc::Rc;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::cell::{Cell, RefCell};
+
+use purebin::kernel::{EXIT_ABORTED, Ended, Kernel, Node, Program, Template};
+use purebin::syscall::Errno;
+use crate::execution::{Execution, State as ExecutionState};
+use crate::fd::{Fds, OpenFile, Stat};
+use crate::fs::{Access, FileSystem, Files, Mounted, Ram, Reads, Tree, Var};
+use super::engine::{RunKey, engine};
+use super::{In, Run, State};
+
+/// A variable that stands for another, switched per execution: a pooled
+/// image mounts these, and each execution points them at its run's inputs.
+struct Slot(Cell<&'static dyn Var>);
+
+impl Slot {
+    fn new(var: &'static dyn Var) -> &'static Slot {
+        Box::leak(Box::new(Slot(Cell::new(var))))
+    }
+}
+
+impl Node for Slot {
+    fn current(&self) -> bool {
+        self.0.get().current()
+    }
+}
+
+impl Var for Slot {
+    fn tree(&self) -> Tree {
+        self.0.get().tree()
+    }
+    fn kind(&self) -> crate::fs::Kind {
+        self.0.get().kind()
+    }
+}
+
+/// A file system that stands for another, switched per execution: a
+/// live input (a host directory) at a pooled image's mount point.
+struct FsSlot(Cell<&'static dyn FileSystem>);
+
+impl FileSystem for FsSlot {
+    fn lookup(&self, path: &[u8]) -> Result<usize, Errno> {
+        self.0.get().lookup(path)
+    }
+    fn stat(&self, node: usize) -> Stat {
+        self.0.get().stat(node)
+    }
+    fn open(&'static self, node: usize, access: Access) -> Result<Rc<dyn OpenFile>, Errno> {
+        if access.write {
+            return Err(Errno::EROFS);
+        }
+        self.0.get().open(node, access)
+    }
+    fn contents(&self, node: usize) -> Option<purebin::Bytes> {
+        self.0.get().contents(node)
+    }
+    fn read_only(&self) -> bool {
+        true
+    }
+    fn readlink(&self, node: usize) -> Option<Rc<[u8]>> {
+        self.0.get().readlink(node)
+    }
+    fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {
+        self.0.get().children(node)
+    }
+    fn kind(&self) -> crate::fs::Kind {
+        self.0.get().kind()
+    }
+}
+
+/// What a pooled image mounts at one point: a slot for a variable, or for
+/// a live file system.
+#[derive(Clone, Copy)]
+enum Pointed {
+    Var(&'static Slot),
+    Fs(&'static FsSlot),
+}
+
+impl Pointed {
+    fn new(input: In) -> Pointed {
+        match input {
+            In::Fs(fs) => Pointed::Fs(Box::leak(Box::new(FsSlot(Cell::new(fs))))),
+            _ => Pointed::Var(Slot::new(input.var())),
+        }
+    }
+
+    /// Points it at `input` (of the same kind: a tool's runs have the same
+    /// kinds of inputs at each point).
+    fn point(self, input: In) {
+        match (self, input) {
+            (Pointed::Fs(s), In::Fs(fs)) => s.0.set(fs),
+            (Pointed::Var(s), In::Var(v)) => s.0.set(v),
+            _ => panic!("tool: a run's input is a live file system where another run's is a variable"),
+        }
+    }
+
+    fn mounted(self) -> Mounted {
+        match self {
+            Pointed::Var(s) => Mounted::Var(s),
+            Pointed::Fs(s) => Mounted::Fs(s),
+        }
+    }
+}
+
+/// A tool (see the [module docs](super)): a template and the harness's
+/// setup for each of its processes, the points where every execution
+/// mounts its inputs, its workers (one per image of the template), its
+/// runs, and how they went. Lives for the rest of the boot.
+pub struct Tool {
+    pub(super) name: &'static str,
+    template: &'static Template,
+    setup: Box<dyn Fn(&'static Program, &'static Fds, &'static Files)>,
+    /// Where each execution mounts its inputs (`/` first, or a scratch
+    /// root).
+    points: Vec<&'static str>,
+    /// Without an input at `/`: the scratch root's base (each execution
+    /// starts from a copy; empty if none).
+    scratch: Cell<Option<&'static Ram>>,
+    /// Where an execution's output is mounted (`/out` unless set).
+    output_at: Cell<&'static str>,
+    workers: RefCell<Vec<&'static Worker>>,
+    /// Its runs, one per arguments and inputs (their identities), each
+    /// made when first asked for and kept for the rest of the boot.
+    runs: RefCell<BTreeMap<(Vec<String>, Vec<usize>), &'static Run>>,
+    pub(super) ran: Cell<u32>,
+    pub(super) hits: Cell<u32>,
+}
+
+impl Tool {
+    /// A tool named `name` (its runs' records are under that name):
+    /// `elf` (a template named after it), each execution a process of its
+    /// own with its inputs at `mounts` (absolute: one input per point,
+    /// [`run`](Self::run)), its output at `/out`
+    /// ([`output_at`](Self::output_at)); `setup` gives each its syscall
+    /// table. Without `/` among the mount points, an execution's root is a
+    /// scratch tree it may write, fresh at each execution and not an input
+    /// ([`scratch_root`](Self::scratch_root)).
+    pub fn new(k: &mut Kernel, name: &'static str, elf: &'static [u8], mounts: &[&'static str], setup: impl Fn(&'static Program, &'static Fds, &'static Files) + 'static) -> &'static Tool {
+        Tool::of(k.template(name, elf), mounts, setup)
+    }
+
+    /// As [`new`](Self::new), the binary at `path` in each execution's
+    /// files (a store path's, among its inputs).
+    pub fn at(k: &mut Kernel, name: &'static str, path: &'static str, mounts: &[&'static str], setup: impl Fn(&'static Program, &'static Fds, &'static Files) + 'static) -> &'static Tool {
+        Tool::of(k.template_at(name, path), mounts, setup)
+    }
+
+    fn of(template: &'static Template, mounts: &[&'static str], setup: impl Fn(&'static Program, &'static Fds, &'static Files) + 'static) -> &'static Tool {
+        let name = template.name();
+        assert!(mounts.iter().skip(1).all(|at| *at != "/"), "tool {name}: / is the first mount point, or none");
+        for at in mounts {
+            assert!(at.starts_with('/'), "tool {name}: mount point must be absolute: {at}");
+        }
+        let points = mounts.to_vec();
+        let tool: &'static Tool = Box::leak(Box::new(Tool {
+            name,
+            template,
+            setup: Box::new(setup),
+            points,
+            scratch: Cell::new(None),
+            output_at: Cell::new("/out"),
+            workers: RefCell::default(),
+            runs: RefCell::default(),
+            ran: Cell::new(0),
+            hits: Cell::new(0),
+        }));
+        purebin::kernel::register_subsystem(tool);
+        tool
+    }
+
+    /// Without an input at `/`: each execution's root starts as a copy of
+    /// `base` (its directories, a `/proc/self/exe` link), which it may
+    /// write; what it writes there is gone at the next. At setup.
+    pub fn scratch_root(&'static self, base: &'static Ram) -> &'static Tool {
+        assert!(self.points.first() != Some(&"/"), "tool {}: its root is an input", self.name);
+        self.scratch.set(Some(base));
+        self
+    }
+
+    /// Mounts each execution's output at `at` (instead of `/out`: where the
+    /// program writes it). At setup.
+    pub fn output_at(&'static self, at: &'static str) -> &'static Tool {
+        assert!(at.starts_with('/') && at != "/", "tool {}: output mount point must be absolute, not /: {at}", self.name);
+        self.output_at.set(at);
+        self
+    }
+
+    /// Its executions start with environment `envp` (part of a run's key).
+    /// At setup.
+    pub fn env(&'static self, envp: &'static [&'static str]) -> &'static Tool {
+        self.template.set_environment(envp);
+        self
+    }
+
+    /// How often it executed (cache misses).
+    pub fn runs(&self) -> u32 {
+        self.ran.get()
+    }
+
+    /// How often a stored execution was a run's result.
+    pub fn hits(&self) -> u32 {
+        self.hits.get()
+    }
+
+    /// Its run with `argv` (`argv[0]` included) on `inputs` (one per mount
+    /// point): made on the first ask, the same one after. A node and a
+    /// variable holding its last good output (mount it, or give it to
+    /// another run); its status is an exit code.
+    pub fn run(&'static self, argv: &[&str], inputs: &[In]) -> &'static Run {
+        assert!(inputs.len() == self.points.len(), "tool {}: {} inputs for {} mount points", self.name, inputs.len(), self.points.len());
+        for (input, at) in inputs.iter().zip(&self.points) {
+            // What a record holds can't hold files made at each open.
+            assert!(!matches!(input, In::Fs(fs) if fs.made_at_open()), "tool {}: the input at {at} makes its files at each open (Generated): no record can hold them", self.name);
+        }
+        let id = (argv.iter().map(|a| String::from(*a)).collect::<Vec<_>>(), inputs.iter().map(|i| i.id()).collect::<Vec<_>>());
+        if let Some(run) = self.runs.borrow().get(&id) {
+            return run;
+        }
+        let key = RunKey { name: format!("tool\0{}", self.name), argv: id.0.clone(), env: self.template.environment() };
+        let run: &'static Run = Box::leak(Box::new(Run {
+            tool: self,
+            argv: id.0.clone(),
+            inputs: inputs.to_vec(),
+            key,
+            state: RefCell::new(State::Asking),
+            seen: RefCell::new(None),
+            users: Cell::new(0),
+            me: core::cell::OnceCell::new(),
+            executions: Cell::new(0),
+            hits: Cell::new(0),
+            goods: Cell::new(0),
+            good: RefCell::new(Tree::empty()),
+            last: RefCell::new(Execution::new(ExecutionState::Waiting, None)),
+            last_reads: RefCell::default(),
+            read: RefCell::new(alloc::vec![None; inputs.len()]),
+        }));
+        let _ = run.me.set(run);
+        self.runs.borrow_mut().insert(id, run);
+        run
+    }
+
+    /// A worker executing `run`: a process of the tool with its arguments,
+    /// `inputs` at the mount points (the trees they hold now), its output
+    /// at its output mount point.
+    pub(super) fn spawn(&'static self, run: &'static Run, inputs: &[In]) -> &'static Worker {
+        let template = self.template;
+        let set_up = |p: &'static Program| {
+            let fds = Fds::new(p);
+            let points = &self.points;
+            let slots: Vec<Pointed> = inputs.iter().map(|i| Pointed::new(*i)).collect();
+            // The execution's own trees of its inputs (bound at each start):
+            // they can't change under it. A scratch root is a fresh copy of
+            // its base at each start (not an input).
+            let root_input = points.first() == Some(&"/");
+            let files = if root_input { Files::new(fds, slots[0].mounted()) } else { Files::new(fds, self.scratch.get().unwrap_or_else(Ram::new)) };
+            for (at, slot) in points.iter().zip(&slots).skip(usize::from(root_input)) {
+                files.mount(at, slot.mounted());
+            }
+            let out = Ram::new();
+            files.mount(self.output_at.get(), out);
+            let reads = files.inputs(); // one set per mount point, in order
+            (self.setup)(p, fds, files);
+            assert!(files.inputs().len() == reads.len(), "tool {}: its setup mounted an input: give it to its runs (its reads must be in their keys)", self.name);
+            self.workers.borrow_mut().push(Box::leak(Box::new(Worker { tool: self.name, fds, files, slots, reads, out, execution: RefCell::new(None) })));
+        };
+        let mut started = None;
+        let argv: Vec<&str> = run.argv.iter().map(String::as_str).collect();
+        let program = template.spawn(&argv, set_up, |p| {
+            let w = *self.workers.borrow().iter().find(|w| w.fds.is_for(p)).expect("tool: the image's worker");
+            for (slot, input) in w.slots.iter().zip(inputs) {
+                slot.point(*input);
+            }
+            w.files.bind_inputs(); // this run's inputs, not the last one's
+            w.out.clear(); // what the last execution wrote stays with its tree
+            started = Some(w);
+        });
+        let w = started.expect("tool: the execution started");
+        *w.execution.borrow_mut() = Some((program, run));
+        *run.last.borrow_mut() = Execution::new(ExecutionState::Running, None);
+        w
+    }
+}
+
+impl Tool {
+    /// The worker whose execution `program` is.
+    fn worker_of(&self, program: &Program) -> Option<&'static Worker> {
+        self.workers.borrow().iter().copied().find(|w| w.execution.borrow().as_ref().is_some_and(|(p, _)| core::ptr::eq(*p, program)))
+    }
+}
+
+impl purebin::kernel::Subsystem for Tool {
+    fn summary(&self) {
+        purebin::klog!("  tool {}: ran {} times, {} cache hits", self.name, self.ran.get(), self.hits.get());
+    }
+
+    /// A worker's program exited: its execution is stored (`Worker::finish`).
+    fn program_exited(&self, program: &'static Program) {
+        if let Some(w) = self.worker_of(program) {
+            w.finish(program);
+        }
+    }
+
+    /// An execution's terminal output: its run's last execution's.
+    fn program_wrote(&self, program: &'static Program, bytes: &[u8]) {
+        let run = self.worker_of(program).and_then(|w| w.execution.borrow().map(|(_, run)| run));
+        if let Some(run) = run {
+            run.wrote(bytes);
+        }
+    }
+}
+
+/// A process executing the tool for one run, as a node: it holds the
+/// run's claim with the engine, and is current between executions (once one
+/// is stored and its result given to its run). One per image of the tool
+/// (a process's descriptors, files, slots and output, made once and
+/// reused: `Template::spawn`), for each execution in that image.
+pub(super) struct Worker {
+    tool: &'static str,
+    /// Its image's descriptor table (whose process it runs).
+    fds: &'static Fds,
+    files: &'static Files,
+    /// What its mount points show: pointed at each execution's run's inputs.
+    slots: Vec<Pointed>,
+    /// Its image's reads, one set per mount point.
+    reads: Vec<&'static Reads>,
+    /// The tree behind its `/out`, emptied at each start.
+    out: &'static Ram,
+    /// This execution's process and run (none between executions).
+    execution: RefCell<Option<(&'static Program, &'static Run)>>,
+}
+
+impl Worker {
+    /// Its execution's `program` exited: it's stored (any exit is a
+    /// result, an abort isn't: [`Engine::store`]), which ends the run's claim,
+    /// and the run has its result at once (the image's next execution may
+    /// start before the run is advanced again); the process is released
+    /// once the kernel is idle. On the exit itself, whether or not anything
+    /// still needs the run (one no evaluation uses any more).
+    fn finish(&'static self, program: &'static Program) {
+        let Some((_, run)) = self.execution.borrow_mut().take() else { return };
+        let label = run.label();
+        let ended = program.ended().expect("an exited execution");
+        let terminal = run.last.borrow().terminal.clone();
+        if let Err(e) = engine().store(&run.key, ended, self.out, &self.reads, &terminal) {
+            purebin::klog!("tool {}: storing `{label}` failed: errno {}", self.tool, e.0);
+        }
+        let done = match ended {
+            // Its bytes shared: the tree keeps them when the image's next
+            // execution empties its output.
+            Ended::Exited(status) => (status, Tree::from_fs(self.out)),
+            Ended::Aborted(why) => {
+                purebin::klog!("tool {}: `{label}` aborted: {why}", self.tool);
+                (EXIT_ABORTED, Tree::empty())
+            }
+        };
+        program.release_when_idle();
+        *run.last_reads.borrow_mut() = self.reads.iter().flat_map(|r| r.lines()).collect();
+        run.read(self.reads.iter().map(|r| r.export()).collect());
+        run.last.borrow_mut().state = match ended {
+            Ended::Exited(status) => ExecutionState::Exited(status),
+            Ended::Aborted(why) => ExecutionState::Aborted(why),
+        };
+        run.ran(self, done);
+    }
+}
+
+/// Current between executions: one ends on its program's exit, not
+/// through the graph ([`Worker::finish`]).
+impl Node for Worker {
+    fn current(&self) -> bool {
+        self.execution.borrow().is_none()
+    }
+}
