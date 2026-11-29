@@ -13,7 +13,8 @@ programs, not an application.
 - `files/gen.lua` writes about 100 KB, more than a pipe holds (64 KiB), so
   lua blocks on a full pipe, wc runs, and they take turns.
 - lua exits first; its descriptors close, so wc reads end of file, prints
-  and exits. wc was added last, so its exit code is the kernel's.
+  and exits. The kernel's exit code is wc's, as a shell pipeline's
+  status (`purebin::exit_code::last(&[lua, wc])`).
 
 `expected.txt` is the output of the same pipeline on Linux (7.1, arm64, a
 Podman VM), identical over two runs:

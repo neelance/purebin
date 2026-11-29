@@ -42,7 +42,7 @@ fn setup(k: &mut Kernel) {
     });
 
     // wc reads the pipe until lua has exited (end of file) and prints
-    // to the console. It is added last, so its exit code is the kernel's.
+    // to the console. Its exit code is the kernel's (`exit_code::last`).
     let wc = k.program(purebin::include_aligned!("../bin/wc"), &["wc"]);
     let wc_fds = sys::fd::Fds::new(wc);
     wc_fds.set(0, r);
