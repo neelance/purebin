@@ -25,7 +25,8 @@ file system.
 - `fchown` (SQLite gives the journal the database's owner when running as
   root) does nothing: every file belongs to root.
 - `fsync` does nothing: files are in RAM, there is nothing to make durable.
-- `munmap` ignored; `mremap` grows by copying; memory is never freed.
+- `mremap` grows by copying (the old pages are freed); `munmap` frees the
+  pages' RAM, but the addresses are never reused.
 - No directories: `/data/new.db` is created without a `/data` directory.
 - No `HOME`: the shell warns on stderr that it can't read `~/.sqliterc`.
 

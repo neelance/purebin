@@ -11,7 +11,7 @@
 //! A thread runs until it blocks ([`Ctx::block`](crate::Ctx::block)),
 //! yields ([`Ctx::yield_now`](crate::Ctx::yield_now)) or exits, or until it
 //! has run for [`SLICE_NS`] while another thread is runnable: then it gives
-//! way at its next syscall, or when the timer interrupts it ([`preempt`]:
+//! way at its next syscall, or when the timer interrupts it (`preempt`:
 //! always armed while a program runs, for the end of the slice or a
 //! sleeping thread's deadline; it also polls devices during a long
 //! computation). So a program busy with syscalls that

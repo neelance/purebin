@@ -8,7 +8,7 @@ seeks, reads the whole file, reads a line from stdin and opens a missing file.
 
 - Files are the two embedded ones (the script only reads them); there are no
   directories.
-- `munmap` does nothing; memory is never freed.
+- `munmap` frees the pages' RAM, but the addresses are never reused.
 - Signals are ignored (lua.c only installs a SIGINT handler).
 - `clock_gettime` starts at 2026-01-01; Lua only uses it to seed `math.random`,
   which the script doesn't use.

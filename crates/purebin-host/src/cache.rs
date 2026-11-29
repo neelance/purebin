@@ -8,7 +8,7 @@
 //! cache.action("npm-ci", npm, npm_files, deps);   // instead of rerun::when_changed
 //! ```
 //!
-//! [`host_cache!`](purebin::host_cache) says the kernel uses the cache;
+//! [`host_cache!`](crate::host_cache) says the kernel uses the cache;
 //! xtask then shares its cache directory (`target/purebin-cache`; a fresh
 //! empty one for each `xtask test`) writable over 9P, and writes the
 //! kernel's identity there: a hash of the kernel image, which contains
@@ -25,7 +25,7 @@
 //!   terminal output;
 //! - `downloads/<key>`: something fetched, by a key its fetcher makes
 //!   ([`Cache::named_blob`], [`Cache::named_tree`]): `blob <sha256>` (a
-//!   [downloaded](purebin_fetch::download) file pinned by a hash other
+//!   downloaded (`purebin_fetch::download`) file pinned by a hash other
 //!   than SHA-256; a SHA-256 file is the blob itself) or `tree <sha256>`
 //!   (a git commit's checkout, `purebin_git`).
 //!
@@ -81,7 +81,7 @@ use purebin_posix::fd::{S_IFDIR, S_IFLNK};
 use purebin_posix::fs::{FileSystem, Files, Output, Reads, Tree, TreeBuilder};
 use purebin::hash::{hex, sha256};
 
-/// The kernel uses the cache, declared by [`host_cache!`](purebin::host_cache):
+/// The kernel uses the cache, declared by [`host_cache!`](crate::host_cache):
 /// the record xtask finds in the kernel image. The key (from the
 /// declaring source file) names the file in which xtask writes the
 /// kernel's identity.

@@ -44,5 +44,5 @@ The timing lines allow wide margins (>= 20 ms and < 1 s; >= 50 ms and
 
 - `rt_sigprocmask` is ignored (no signals are ever delivered).
 - `mprotect` is ignored: thread stack guard pages are not enforced.
-- `munmap` does nothing; memory is never freed.
+- `munmap` frees the pages' RAM, but the addresses are never reused.
 - `ioctl` fails with `ENOTTY` (stdout is not a terminal).

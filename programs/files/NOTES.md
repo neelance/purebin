@@ -25,8 +25,8 @@ host, `root/out/` must exist first; the kernel has no directories.)
 ## Shortcuts taken
 
 - Library file system shortcuts (see `crates/purebin-posix/src/fs.rs`): no directories
-  (`/tmp_a.txt` etc. need no parent directory), memory never freed.
-- `munmap` ignored.
+  (`/tmp_a.txt` etc. need no parent directory).
+- `munmap` frees the pages' RAM, but the addresses are never reused.
 
 ## Where the binary comes from
 

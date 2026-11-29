@@ -34,8 +34,8 @@
 //! Paths are resolved one component at a time, following symbolic links
 //! (in any file system, across mounts), as Linux does ([`Files::walk`]).
 //!
-//! Shortcuts: relative paths resolve against `/`, paths relative to a
-//! directory fd are UNSUPPORTED; a mount point's directory is created in
+//! Shortcuts: relative paths resolve against the current directory
+//! (`chdir`), paths relative to another directory fd are UNSUPPORTED; a mount point's directory is created in
 //! the file system above it (if it can), and listings of that file system
 //! don't show what is mounted below.
 

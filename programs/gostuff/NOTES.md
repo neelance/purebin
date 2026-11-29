@@ -22,8 +22,9 @@ natively on macOS.
 
 ## Shortcuts taken
 
-- `munmap` does nothing (memory is never freed). The program touches only a
-  few MiB; the unmapped ranges are failed address-hint reservations.
+- `munmap` frees the pages' RAM, but the addresses are never reused. The
+  program touches only a few MiB; the unmapped ranges are failed
+  address-hint reservations.
 - `madvise` does nothing: Go uses it for huge-page hints and
   `MADV_DONTNEED` on freed spans, and always re-zeroes reused memory itself.
 - `prctl` does nothing: Go only names its mappings (`PR_SET_VMA`), which is

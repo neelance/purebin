@@ -1,5 +1,5 @@
 //! The kernel's channel to the host: log lines, the program's stderr, and the
-//! exit code. Everything goes to the second UART ([`uart::KERNEL`]), which
+//! exit code. Everything goes to the second UART ([`uart::KERNEL`](crate::uart::KERNEL)), which
 //! QEMU writes to its stderr. This works the same with CPU emulation and with
 //! hardware acceleration (where Arm semihosting is not available).
 //!

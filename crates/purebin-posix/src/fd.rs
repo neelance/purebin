@@ -680,8 +680,8 @@ pub mod handlers {
         /// `fcntl(fd, cmd, arg)` for a single process:
         /// - `F_DUPFD`/`F_DUPFD_CLOEXEC`: like `dup`, at the lowest free
         ///   descriptor `>= arg`.
-        /// - `F_GETFD`/`F_SETFD`: the close-on-exec flag (kept, but there is
-        ///   no `exec`).
+        /// - `F_GETFD`/`F_SETFD`: the close-on-exec flag (`execve` closes
+        ///   those descriptors: [`Fds::inherit_from`]).
         /// - `F_GETFL`: the access mode plus `O_APPEND`/`O_NONBLOCK`.
         /// - `F_SETFL`: turns `O_APPEND` and `O_NONBLOCK` on or off (files
         ///   never block anyway). As on Linux, the access mode and creation

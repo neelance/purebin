@@ -28,7 +28,7 @@ for writing, creating, `mkdir`, `unlink`, `rmdir`, `rename` within it
 
 ## Shortcuts taken
 
-- `munmap` does nothing (memory is never freed).
+- `munmap` frees the pages' RAM, but the addresses are never reused.
 
 ## Where the binary comes from
 

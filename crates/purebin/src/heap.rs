@@ -1,6 +1,6 @@
 //! The kernel heap: lets kernel code use `alloc` (`Box`, `Rc`, `Vec`,
 //! `String`) for its own data. Program memory is separate (see
-//! [`mmu`] and [`sys::mem`](crate::sys::mem)).
+//! [`mmu`] and `purebin_posix::mem`).
 //!
 //! - Small blocks (up to 2 KiB) come in power-of-two size classes from 16
 //!   bytes, carved from 64 KiB chunks of RAM. Freed blocks go on a list per

@@ -8,7 +8,8 @@ printf, argv, an environment variable, malloc/free, and `brk` directly.
 - `ioctl` always fails with `ENOTTY` (stdout is never a terminal; the only
   ioctl is musl's `TIOCGWINSZ` check, which then picks full buffering).
 - `sched_getaffinity` reports a single CPU.
-- `munmap` does nothing; memory is never freed. The program allocates < 1 MiB.
+- `munmap` frees the pages' RAM, but the addresses are never reused. The
+  program allocates < 1 MiB.
 
 ## Things worth knowing
 

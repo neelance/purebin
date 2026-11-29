@@ -12,7 +12,8 @@ Kernel for `bin/sqlite3` (SQLite 3.54.1 shell), run as
   its (absent) journal files.
 - `/data` is not a directory in the fs (`newfstatat("/data")` → `ENOENT`);
   SQLite's path canonicalisation tolerates it and only needs the file.
-- `MUNMAP` is ignored (memory never freed; 128 MiB is plenty for a 20 KiB db).
+- `munmap` frees the pages' RAM, but the addresses are never reused (a
+  20 KiB db needs little).
 - No `HOME`: the shell prints a warning to stderr and skips `~/.sqliterc`.
 - Signals are never delivered; the shell only installs SIGINT/SIGPIPE handlers.
 - All ready-made handler shortcuts apply (uid 0, pid 1, one CPU, clock at

@@ -11,7 +11,8 @@ using args/env, HashMap, a ~4 MiB Vec, `Instant`, floats, and a caught panic
   stack overflows; with these shortcuts a stack overflow is reported by the
   kernel as a crash instead of Rust's "stack overflow" message.
 - `mprotect` is ignored: the guard page below Rust's signal stack isn't enforced.
-- `munmap` is ignored: memory is never freed (the program needs ~5 MiB).
+- `munmap` frees the pages' RAM, but the addresses are never reused (the
+  program needs ~5 MiB).
 - `ppoll` reports fds 0-2 as open and not ready (Rust's startup check).
 - `getrandom` is deterministic, so HashMap seeds are the same on every run.
 - `clock_gettime` counts from boot; only elapsed time matters here.

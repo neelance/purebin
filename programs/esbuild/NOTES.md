@@ -26,8 +26,8 @@ writes them in the project folder.
 - **Signals are never delivered** (`rt_sigaction`, `rt_sigprocmask`,
   `sigaltstack` accepted and ignored). Go only needs them for preemption
   (dropped, `tgkill_drop_sigurg`) and crash handling.
-- **Memory is never freed** (`munmap`, `madvise` ignored). One bundle run
-  uses a few MiB.
+- **Addresses are never reused** (`munmap` frees the pages' RAM;
+  `madvise` is ignored). One bundle run uses a few MiB.
 - **Nothing is a terminal** (`ioctl` → `ENOTTY`): esbuild checks stdin and
   stderr for colors and for reading stdin; neither applies.
 - **Files are 0644, directories 0755, all root's** (`fstat`, `newfstatat`).

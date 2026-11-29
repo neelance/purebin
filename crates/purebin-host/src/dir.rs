@@ -8,7 +8,7 @@
 //! files.mount("/app", app);
 //! ```
 //!
-//! [`host_dir!`](purebin::host_dir) declares the directory in the harness:
+//! [`host_dir!`](crate::host_dir) declares the directory in the harness:
 //! its path (relative to the current file) goes into a section of the
 //! kernel image (`.purebin_host_dirs`), and xtask reads it from there to
 //! share the directory with QEMU. Nothing else decides what a kernel sees
@@ -40,7 +40,7 @@ use purebin_posix::fd::{OpenFile, S_IFDIR, S_IFLNK, Stat, copy_at};
 use purebin::syscall::Errno;
 use crate::p9::{Attr, Client, DirEntry};
 
-/// A host directory declared by [`host_dir!`](purebin::host_dir): the record
+/// A host directory declared by [`host_dir!`](crate::host_dir): the record
 /// xtask finds in the kernel image. The source file that declared it
 /// (`file!()`), the path relative to that file's directory (256 bytes
 /// each, NUL-padded), then the 9P mount tag (32 bytes, derived from both).
@@ -78,7 +78,7 @@ macro_rules! host_dir {
     }};
 }
 
-/// A host directory (see the [module docs](self)).
+/// A host directory (see `dir.rs`'s module docs).
 pub struct Host {
     client: RefCell<Client>,
     /// Each node's path (normalized), numbered in the order first looked up.
@@ -89,7 +89,7 @@ pub struct Host {
 
 impl Host {
     /// Connects to the host directory `dir` (declared with
-    /// [`host_dir!`](purebin::host_dir)). Panics if QEMU doesn't share it,
+    /// [`host_dir!`](crate::host_dir)). Panics if QEMU doesn't share it,
     /// e.g. the kernel wasn't started by xtask.
     pub fn new(dir: &'static HostDir) -> &'static Host {
         let client = crate::p9::Client::connect(dir.tag())

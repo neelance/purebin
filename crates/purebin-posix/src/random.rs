@@ -2,7 +2,7 @@
 //! same "random" bytes on every run, so test output (e.g. HashMap order)
 //! is stable. Programs that need real randomness (cryptographic keys: a
 //! TLS client) get it from [`Entropy`]: QEMU's `virtio-rng` device,
-//! declared with [`host_entropy!`](purebin::host_entropy).
+//! declared with [`host_entropy!`](crate::host_entropy).
 
 use purebin::args::UserPtr;
 use purebin::handler;
@@ -33,7 +33,7 @@ handler! {
 }
 
 /// The kernel uses the host's entropy, declared by
-/// [`host_entropy!`](purebin::host_entropy): xtask adds a `virtio-rng` device.
+/// [`host_entropy!`](crate::host_entropy): xtask adds a `virtio-rng` device.
 #[repr(C)]
 pub struct HostEntropy(u8);
 

@@ -16,7 +16,8 @@ stdio prints nothing.
 - `rt_sigprocmask` is ignored (musl blocks signals around `clone`; none are
   ever delivered).
 - `mprotect` is ignored: thread stack guard pages are not enforced.
-- `munmap` does nothing; memory is never freed (4 thread stacks, ~32 KiB used).
+- `munmap` frees the pages' RAM, but the addresses are never reused (4
+  thread stacks, ~32 KiB used).
 - `ioctl` fails with `ENOTTY` (stdout is not a terminal).
 
 ## Things worth knowing

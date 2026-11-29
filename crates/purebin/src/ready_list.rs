@@ -61,7 +61,7 @@
     r!(nr::PRCTL, purebin_posix::ignore, "does nothing: thread names (PR_SET_NAME), mapping names (PR_SET_VMA), ... aren't kept"),
     // Process and threads.
     r!(nr::EXIT, purebin_posix::thread::exit_thread, "ends the calling thread; the last one ends the program"),
-    r!(nr::EXIT_GROUP, purebin_posix::process::exit, "ends the program; the kernel exits once all programs have (with the last one's status)"),
+    r!(nr::EXIT_GROUP, purebin_posix::process::exit, "ends the program with its status; the kernel's exit code is its goals' (k.exit_code)"),
     r!(nr::GETPID, purebin_posix::process::getpid, "the program's pid (1 for the first)"),
     r!(nr::GETTID, purebin_posix::thread::gettid, "the calling thread's id (main thread: 1)"),
     r!(nr::GETRUSAGE, purebin_posix::process::getrusage, "CPU time = time since boot, max RSS = RAM used, rest 0"),
@@ -87,7 +87,7 @@
     r!(nr::SCHED_GETPARAM, purebin_posix::process::sched_getparam_other, "priority 0 (SCHED_OTHER)"),
     r!(nr::SCHED_GETSCHEDULER, purebin_posix::process::sched_getscheduler_other, "SCHED_OTHER"),
     r!(nr::CLONE, purebin_posix::thread::clone, "threads only (CLONE_VM | CLONE_THREAD), no fork; one CPU, 10 ms slices"),
-    b!(nr::CLONE, procs.clone(), purebin_posix::spawn::Processes, PROCS, "threads, and vfork children (posix_spawn); no fork"),
+    b!(nr::CLONE, procs.clone(), purebin_posix::spawn::Processes, PROCS, "threads, vfork children (posix_spawn) and fork (memory copied at once)"),
     b!(nr::EXECVE, procs.execve(), purebin_posix::spawn::Processes, PROCS, "decided by the template's exec handler (procs.on_exec)"),
     b!(nr::WAIT4, procs.wait4(), purebin_posix::spawn::Processes, PROCS, "exit codes; WNOHANG; no process groups; rusage zeroed"),
     b!(nr::GETPPID, procs.getppid(), purebin_posix::spawn::Processes, PROCS, "the parent's pid; 0 at boot"),

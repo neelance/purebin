@@ -1,4 +1,4 @@
-//! Threads, futexes and sleeping (see [`thread`](purebin::thread) for how
+//! Threads, futexes and sleeping (see [`purebin::thread`] for how
 //! threads are scheduled). For programs that start threads: Go's runtime,
 //! Rust `std::thread`, musl `pthread_create`.
 

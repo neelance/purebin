@@ -21,7 +21,7 @@
 //! returns at once; the listener's `accept4` takes the other end. A
 //! socket is an open file like a pipe: `read`/`write` (and `readv`,
 //! `writev`), `epoll`, `fcntl(O_NONBLOCK)`, `close` work through
-//! [`Fds`](purebin_posix::fd::Fds). Addresses: `127.0.0.0/8` and `0.0.0.0`
+//! [`Fds`]. Addresses: `127.0.0.0/8` and `0.0.0.0`
 //! are local (anything else: `EADDRNOTAVAIL` for `bind`, `ENETUNREACH` for
 //! `connect`); ports are per `Net`, whichever local address was bound.
 //! Connecting to a port nobody listens on is `ECONNREFUSED`, binding a
@@ -32,12 +32,12 @@
 //! Connections from the host: `net.reachable_from_host(purebin_net::host_port!(8080))`
 //! makes port 8080 of this `Net` reachable at the kernel's own address
 //! on a network only the host reaches (vmnet, through vmnet-helper; a
-//! virtio-net device and a TCP/IP stack in the kernel: see [`host`]). The
+//! virtio-net device and a TCP/IP stack in the kernel: see `host.rs`). The
 //! declaration goes into the kernel image (`.purebin_host_ports`); xtask
 //! reads it, starts vmnet-helper on a free subnet, names the address
 //! `<program>.local` and prints the URL (`http://devserver-host.local:8080/`). Nothing goes out that way. A program
 //! accepts a host connection like one from another program (its peer is
-//! the host, 10.77.<n>.1).
+//! the host, `10.77.<n>.1`).
 //!
 //! Shortcuts: `AF_INET`/`SOCK_STREAM` only (`AF_INET6`, `AF_UNIX`,
 //! netlink: `EAFNOSUPPORT`; datagrams UNSUPPORTED); socket options are
@@ -166,7 +166,7 @@ macro_rules! host_port {
 }
 
 /// A host a program may connect to, declared by
-/// [`outbound!`](purebin::outbound): the record xtask finds in the kernel
+/// [`outbound!`](crate::outbound): the record xtask finds in the kernel
 /// image (it then lets the VM reach the network at all).
 #[repr(C)]
 pub struct HostOutbound {
@@ -268,13 +268,13 @@ impl Net {
         out
     }
 
-    /// True if host `host`'s name resolved to `ip`.
     /// The addresses `host` resolved to (empty if it didn't, or isn't allowed).
     #[doc(hidden)]
     pub fn ips_of(&self, host: &str) -> Vec<[u8; 4]> {
         self.outbound.borrow().iter().filter(|o| o.host == host).flat_map(|o| o.ips.iter().flatten().copied()).collect()
     }
 
+    /// True if host `host`'s name resolved to `ip`.
     fn resolves_to(&self, host: &str, ip: [u8; 4]) -> bool {
         self.outbound.borrow().iter().any(|o| o.host == host && o.ips.as_ref().is_some_and(|ips| ips.contains(&ip)))
     }
@@ -492,7 +492,7 @@ impl Sockets {
     }
 
     /// Lets this program connect to `dest` (a host name and port, declared
-    /// with [`outbound!`](purebin::outbound)) outside the VM, and nowhere
+    /// with [`outbound!`](crate::outbound)) outside the VM, and nowhere
     /// else outside. The kernel resolves the name itself; the `Net`'s
     /// [`hosts_file`](Net::hosts_file) has the result, for the program's
     /// `/etc/hosts`. Panics without a network device (start the kernel

@@ -25,7 +25,7 @@ The listing is printed sorted (Linux lists in hash order).
 
 ## Shortcuts taken
 
-- `munmap` does nothing (memory is never freed).
+- `munmap` frees the pages' RAM, but the addresses are never reused.
 
 ## Where the binary comes from
 

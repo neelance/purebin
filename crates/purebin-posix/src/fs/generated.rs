@@ -21,7 +21,7 @@ use super::{Access, DT_REG, FileSystem, put_listing};
 use crate::fd::{OpenFile, S_IFDIR, S_IFREG, Stat};
 use purebin::syscall::Errno;
 
-/// The generated files (see the [module docs](self)).
+/// The generated files (see `fs/generated.rs`'s module docs).
 pub struct Generated {
     dev: u64,
     /// Name and maker; node `i + 1` is entry `i`, node 0 the directory.

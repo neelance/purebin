@@ -23,7 +23,7 @@
 //! `EFD_NONBLOCK`).
 //!
 //! Edge-triggered watches (`EPOLLET`, as tokio and mio use them) are
-//! reported once per readiness change anywhere ([`readiness_generation`]):
+//! reported once per readiness change anywhere ([`readiness_generation`](crate::fd::readiness_generation)):
 //! after a report, again only once some descriptor's readiness changed (a
 //! few more reports than Linux, never fewer). `EPOLLONESHOT` disables a
 //! watch after one report until `EPOLL_CTL_MOD`.

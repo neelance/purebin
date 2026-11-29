@@ -29,7 +29,7 @@
 //! is that commit. Checkouts of one `Git` run one after another.
 //!
 //! **The fetcher**: git ([`GIT`], with nixpkgs' CA bundle [`CACERT`]),
-//! fetched by [`purebin_fetch::nix`](purebin_fetch::nix) when a checkout needs it, as
+//! fetched by [`purebin_fetch::nix`] when a checkout needs it, as
 //! processes ([`sys::spawn`](purebin_posix::spawn)): git with its files (a
 //! repository per checkout) and pipes, starting git again (`index-pack`,
 //! `rev-list`) and `git-remote-https`, the only one with sockets (to the

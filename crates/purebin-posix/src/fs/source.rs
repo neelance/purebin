@@ -21,7 +21,7 @@ use core::cell::RefCell;
 use super::{Tree, Var};
 use purebin::kernel::Node;
 
-/// A tree the harness builds (see the [module docs](self)). Programs
+/// A tree the harness builds (see `fs/source.rs`'s module docs). Programs
 /// can't write it.
 pub struct Source {
     tree: RefCell<Tree>,

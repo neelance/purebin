@@ -16,10 +16,9 @@ podman machine ssh 'd=$(mktemp -d) && cd $d && cat > ./hello-glibc && chmod +x .
 
 ## Shortcuts taken
 
-- `mprotect` and `munmap` are ignored: all pages stay RWX and memory is
-  never freed. The loader reserves each library's span, maps the segments
-  over it, then unmaps the slack and write-protects RELRO; none of that
-  matters here.
+- `mprotect` is ignored: all pages stay RWX. The loader reserves each
+  library's span, maps the segments over it, then unmaps the slack
+  (`munmap` frees its RAM) and write-protects RELRO, which isn't enforced.
 - `rseq` fails with `ENOSYS`, and `set_robust_list` only checks its length
   (one thread, no robust mutexes).
 - `getrandom` is deterministic (glibc's malloc seeds its tcache with it).

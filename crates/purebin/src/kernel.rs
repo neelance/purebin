@@ -139,7 +139,7 @@ impl Kernel {
     }
 
     /// Adds a program: an AArch64 Linux ELF (static or dynamically linked)
-    /// and its argv (argv[0] is the program name). Returns its handle: its
+    /// and its argv (`argv[0]` is the program name). Returns its handle: its
     /// syscall handlers, environment and stack size are set on it
     /// (`p.syscall(...)`). Each program has its own address space and
     /// syscall table; they run side by side (threads on the one CPU), and
@@ -187,7 +187,7 @@ impl Kernel {
     }
 
     /// A template for processes that kernel code makes at run time
-    /// ([`Template::spawn`], e.g. [`purebin_map`](crate::sys::map)'s runs):
+    /// ([`Template::spawn`], e.g. `purebin_map`'s runs):
     /// `elf`, named `name` in reports and the summary.
     pub fn template(&mut self, name: &'static str, elf: &'static [u8]) -> &'static Template {
         let t = self.new_template(name);
@@ -224,7 +224,6 @@ impl Kernel {
     }
 }
 
-/// Uninitialized memory for a `T` from the page allocator (never freed).
 /// `value` moved into memory of its own from the page allocator, for good
 /// (so the core needs no heap).
 pub(crate) fn leak_in_frames<T: 'static>(value: T) -> &'static T {
@@ -236,6 +235,7 @@ pub(crate) fn leak_in_frames<T: 'static>(value: T) -> &'static T {
     }
 }
 
+/// Uninitialized memory for a `T` from the page allocator (never freed).
 fn alloc_frames<T>(what: &str) -> *mut T {
     let addr = crate::mmu::alloc_contiguous(core::mem::size_of::<T>()).unwrap_or_else(|| panic!("out of memory for {what}"));
     addr as *mut T
@@ -366,7 +366,7 @@ pub(crate) enum Binary {
 
 pub(crate) struct TemplateState {
     pub(crate) binary: Binary,
-    /// argv[0]'s file name of its first program, or set by [`Program::named`].
+    /// `argv[0]`'s file name of its first program, or set by [`Program::named`].
     pub(crate) name: &'static str,
     pub(crate) envp: &'static [&'static str],
     /// The handler registered per syscall number (its name), by any of its processes.
@@ -622,12 +622,12 @@ impl Program {
         self
     }
 
-    /// Installs the handler for syscall number `nr` (see [`nr`](crate::nr))
+    /// Installs the handler for syscall number `nr` (see [`crate::nr`])
     /// in this process's own table. A syscall registered twice is a mistake: it
     /// panics at boot, naming the syscall and the harness line. Use a ready-made
-    /// handler from [`sys`](crate::sys): a plain one (e.g.
+    /// handler from `purebin_posix` (`sys`): a plain one (e.g.
     /// `sys::console::write`) or one bound to a subsystem instance (e.g.
-    /// `fds.read()`, see [`sys::fd`](crate::sys::fd)); your own `fn` (plain
+    /// `fds.read()`, see `sys::fd`); your own `fn` (plain
     /// or defined with [`handler!`](crate::handler)), or a closure. A
     /// closure may capture up to 16 bytes of `Copy` data, such as a
     /// `&'static` subsystem instance: `move |ctx, args| my_read(fds, ctx,
@@ -657,7 +657,7 @@ impl Program {
     }
 
     /// Names the program in reports, e.g. `npm` for `node .../npm-cli.js`
-    /// (default: argv[0]'s file name): its template's name, for every
+    /// (default: `argv[0]`'s file name): its template's name, for every
     /// process of it.
     pub fn named(&self, name: &'static str) -> &Self {
         self.template.get().state().name = name;
@@ -912,13 +912,13 @@ impl Program {
     }
 
     /// The program's name in reports (`[npm] ...`): its template's, set
-    /// with [`named`](Self::named), else argv[0] without its directory.
+    /// with [`named`](Self::named), else `argv[0]` without its directory.
     pub fn name(&self) -> &'static str {
         // Used in reports (also inside a panic): never panics itself.
         self.template.get().name()
     }
 
-    /// argv[0] without its directory (the binary's file name, for code
+    /// `argv[0]` without its directory (the binary's file name, for code
     /// addresses in reports).
     pub(crate) fn binary_name(&self) -> &'static str {
         let a0 = self.try_state().and_then(|s| s.argv.first().copied()).unwrap_or("?");
@@ -1503,7 +1503,7 @@ impl Template {
     /// (its `Fds`, its `Files`) are the image's: the process's hooks reach
     /// them. `start` runs either way, before the process starts (e.g. its
     /// descriptors become a copy of its parent's). For kernel code (e.g.
-    /// [`purebin_map`](crate::sys::map)), after setup; read how it ended
+    /// `purebin_map`), after setup; read how it ended
     /// ([`ended`](Program::ended)), then [`release`](Program::release) it.
     pub fn spawn(&'static self, argv: &[&str], set_up_image: impl FnOnce(&'static Program), start: impl FnOnce(&'static Program)) -> &'static Program {
         let (p, index, pid) = self.new_process(argv);

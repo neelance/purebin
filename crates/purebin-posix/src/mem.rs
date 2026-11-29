@@ -78,8 +78,8 @@ handler! {
         }
         if addr < current {
             // Shrinking: Linux unmaps the whole pages past the new break, so
-            // growing again gives zeroed pages. We keep the pages (memory is
-            // never freed) but zero the ones that were touched.
+            // growing again gives zeroed pages. We keep the pages (the break
+            // range stays reserved) but zero the ones that were touched.
             zero_pages(ctx, align_up(addr, PAGE_SIZE), align_up(current, PAGE_SIZE))?;
         }
         ctx.process().brk = addr;
@@ -90,7 +90,7 @@ handler! {
 /// Places a new anonymous mapping of `len` bytes, as `mmap` does: at `addr`
 /// with `MAP_FIXED` (replacing what was there, zeroed) or
 /// `MAP_FIXED_NOREPLACE` (`EEXIST` if anything is there), otherwise where
-/// [`alloc_range`] puts it. Demand-zero. `ENOMEM` unless it fits in free RAM
+/// `alloc_range` puts it. Demand-zero. `ENOMEM` unless it fits in free RAM
 /// (`PROT_NONE` mappings are free). Returns the address.
 pub fn map_anonymous(ctx: &mut purebin::Ctx, addr: usize, len: usize, prot: u32, flags: u32) -> Result<usize, Errno> {
     if len == 0 {

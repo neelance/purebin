@@ -115,7 +115,7 @@ impl Tool {
         self.ran.get()
     }
 
-    /// A job running this tool with `argv` (argv[0] included) on `inputs`
+    /// A job running this tool with `argv` (`argv[0]` included) on `inputs`
     /// (one per mount point). Owned by whoever asked for it.
     pub(crate) fn job(&'static self, argv: Vec<String>, inputs: Vec<In>) -> Box<Job> {
         assert!(inputs.len() == self.points.len(), "tool {}: {} inputs for {} mount points", self.name, inputs.len(), self.points.len());

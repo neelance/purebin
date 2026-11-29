@@ -62,7 +62,7 @@ struct Seen {
 }
 
 /// The reads of one program from one file system (see the
-/// [module docs](self)).
+/// module docs, `fs/reads.rs`).
 pub struct Reads {
     fs: &'static dyn FileSystem,
     /// Where changes are looked for: what `fs` is a per-run view of, or `fs`.

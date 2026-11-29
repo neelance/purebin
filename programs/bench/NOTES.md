@@ -14,7 +14,8 @@ No `expected.txt`: the output is timings, so this isn't part of `xtask test`.
 
 ## Shortcuts taken
 
-- Standard musl C set; `munmap` ignored (memory never freed).
+- Standard musl C set; `munmap` frees the pages' RAM, but the addresses
+  are never reused.
 
 ## Where the binary comes from
 

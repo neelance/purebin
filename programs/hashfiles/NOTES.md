@@ -16,9 +16,10 @@ exits with 1 because the last one doesn't exist.
 - **`fstat` / `newfstatat`:** ready-made; only `st_size` matters here
   (`fs::read` uses it as a capacity hint, `fs::metadata().len()` is printed).
   Mode and timestamps are never looked at.
-- **Memory:** `munmap` and `mprotect` do nothing (memory is never freed or
-  protected). The program maps well under 1 MiB in total (largest: ~200 KiB
-  for the SHA-256 message copy of `blob.bin`), so never reusing it is fine.
+- **Memory:** `mprotect` does nothing (nothing is protected); `munmap`
+  frees the pages' RAM, but the addresses are never reused. The program
+  maps well under 1 MiB in total (largest: ~200 KiB for the SHA-256
+  message copy of `blob.bin`).
 - **Rust std startup:** `ppoll` (fds 0-2 reported open), `rt_sigaction`,
   `rt_sigprocmask`, `sigaltstack` (signals never delivered) — all ready-made
   shortcuts; the program doesn't depend on any of them.

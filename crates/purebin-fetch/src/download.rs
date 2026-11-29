@@ -14,7 +14,7 @@
 //! [`nix`](crate::nix) (store paths),
 //! [`mirror`](crate::mirror) (a file per URL a client asks for).
 //!
-//! A file is looked up in the cache ([`purebin_host::cache`](purebin_host::cache))
+//! A file is looked up in the cache ([`purebin_host::cache`])
 //! when it's asked for: a SHA-256 file is the blob of that name; another
 //! hash has a record `downloads/<key>` naming its blob. What isn't there
 //! is fetched: every file missing at that point goes into one run of the

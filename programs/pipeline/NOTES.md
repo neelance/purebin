@@ -25,7 +25,7 @@ COPYFILE_DISABLE=1 tar --no-xattrs -chf - bin/lua bin/wc files/gen.lua | podman 
 
 ## Shortcuts taken
 
-- lua: `munmap` does nothing (memory is never freed); the rest as in
-  `programs/lua`.
+- lua: as in `programs/lua` (`munmap` frees the pages' RAM, but the
+  addresses are never reused).
 - The pipe returns a short count when a write only partly fits (Linux
   would block until it all fit); musl's stdio writes the rest.

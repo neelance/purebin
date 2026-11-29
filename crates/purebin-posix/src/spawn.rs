@@ -101,7 +101,7 @@ pub struct Exec {
 pub enum Decision {
     /// Replace the image with a process of this template.
     Run(&'static Template),
-    /// The same, with these arguments instead (argv[0] included).
+    /// The same, with these arguments instead (`argv[0]` included).
     RunAs(&'static Template, Vec<String>),
     /// `execve` fails with this errno (`ENOENT` makes `execvp` try the
     /// next `PATH` directory).
@@ -123,7 +123,7 @@ impl Exec {
     pub fn name(&self) -> &str {
         self.path.rsplit('/').next().unwrap_or(&self.path)
     }
-    /// The arguments (argv[0] included).
+    /// The arguments (`argv[0]` included).
     pub fn argv(&self) -> Vec<&str> {
         self.argv.iter().map(String::as_str).collect()
     }
@@ -136,7 +136,7 @@ impl Exec {
     pub fn run(&self, template: &'static Template) -> Decision {
         Decision::Run(template)
     }
-    /// Runs `template` with `argv` instead of the program's (argv[0]
+    /// Runs `template` with `argv` instead of the program's (`argv[0]`
     /// included): a script by its interpreter, `sh /path/to/script args`
     /// (see [`script`](Self::script)).
     pub fn run_as(&self, template: &'static Template, argv: &[&str]) -> Decision {

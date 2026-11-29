@@ -15,7 +15,7 @@ No `expected.txt`: the output is timings, so this isn't part of `xtask test`.
 
 - Same as `programs/lua`, plus `mremap` (`sys::mem::mremap_copy`): Lua's
   large tables grow via realloc, which musl does with `mremap`. Growing
-  copies into a new region; the old one is never freed.
+  copies into a new region and frees the old one's pages.
 
 ## Where the binary comes from
 

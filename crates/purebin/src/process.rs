@@ -58,7 +58,7 @@ pub struct ProcessInfo {
     /// Lowest mapped stack address.
     pub stack_bottom: usize,
     /// How far the program break may grow (exclusive): `image_end` plus
-    /// [`BRK_MAX`](BRK_MAX), or less if the kernel's
+    /// [`BRK_MAX`], or less if the kernel's
     /// device or RAM region comes first.
     pub brk_end: usize,
     /// Current program break (starts at `image_end`).

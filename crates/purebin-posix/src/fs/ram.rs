@@ -58,7 +58,7 @@ use purebin::{Bytes, mmu};
 use crate::fd::{OpenFile, S_IFDIR, S_IFLNK, S_IFREG, Stat, copy_at};
 use purebin::syscall::{Ctx, Errno};
 
-/// A file or directory (see the [module docs](self)).
+/// A file or directory (see `fs/ram.rs`'s module docs).
 #[derive(Clone)]
 pub struct File {
     path: Path,
@@ -104,12 +104,12 @@ impl File {
         self.linked
     }
 
-    /// True for a directory (its data is always empty).
     /// The target, for a symbolic link.
     pub fn link(&self) -> Option<Rc<[u8]>> {
         self.link.clone()
     }
 
+    /// True for a directory (its data is always empty).
     pub fn is_dir(&self) -> bool {
         self.dir
     }
@@ -492,7 +492,7 @@ impl Table {
     }
 }
 
-/// A writable in-memory file system (see the [module docs](self)).
+/// A writable in-memory file system (see `fs/ram.rs`'s module docs).
 pub struct Ram {
     table: RefCell<Table>,
     /// `st_dev` of its files: unique per file system instance.

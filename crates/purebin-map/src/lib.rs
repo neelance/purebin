@@ -46,7 +46,7 @@
 //! for, then asked about again; else the tool runs, and its output and
 //! reads are stored, whatever its exit status (a failure is a result: a
 //! hit on it fails again without running the tool). A run the kernel
-//! aborts ([`Program::abort`]) fails without being stored. A run whose
+//! aborts ([`Program::abort`](purebin::Program::abort)) fails without being stored. A run whose
 //! input is another run that failed doesn't run. A run whose input
 //! recomputes to the same tree is a cache hit: it doesn't run again.
 //!

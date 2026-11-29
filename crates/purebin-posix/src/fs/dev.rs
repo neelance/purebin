@@ -9,7 +9,7 @@ use super::{Access, DT_CHR, FileSystem, put_listing};
 use crate::fd::{OpenFile, S_IFCHR, S_IFDIR, Stat};
 use purebin::syscall::{Ctx, Errno};
 
-/// The device files (see the [module docs](self)).
+/// The device files (see `fs/dev.rs`'s module docs).
 pub struct Dev;
 
 /// Its entries: name, node, device number (major << 8 | minor).

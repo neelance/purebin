@@ -11,11 +11,13 @@ The first step towards `npm install`.
 
 ## What it takes
 
-- Memory: the binary is 150 MB (114 MB of segments). It is embedded with
-  `include_aligned!`, so its pages are mapped in place: 29,429 pages shared,
-  70 copied on write; ~6 MiB of RAM beyond the kernel image.
-- The program break stops below the device region at 128 MiB (the image
-  ends at 113 MB); glibc's malloc then uses mmap.
+- Memory: Node, glibc and its libraries come from the Nix store
+  (`purebin_node`), unpacked into RAM with every ELF file on a page of its
+  own, so their pages are mapped in place: one run showed 36,566 pages
+  shared, 617 copied on write. The store's files are most of the ~600 MiB
+  the kernel uses.
+- The program break grows up to 64 MiB past the image; glibc's malloc
+  then uses mmap.
 - Threads: libuv's pool and V8's workers (glibc `clone3`), taking turns
   on the one CPU in 10 ms slices (the timer preempts).
 - libuv's event loop: epoll, an eventfd, `pipe2` pipes (non-blocking).
@@ -41,8 +43,8 @@ So the kernels no longer pass `--single-threaded` (a V8 flag that makes V8
 compile and collect garbage on the main thread); outputs match Linux
 with and without it. Natively on the Mac the same loop takes 117 ms and
 459 ms. An allocation-heavy script
-(300,000 objects through `JSON.stringify`) used 177 MiB of RAM with the
-never-freeing `munmap`: V8 reuses its own pages enough at this size.
+(300,000 objects through `JSON.stringify`) used 177 MiB of RAM, measured
+when `munmap` didn't free yet: V8 reuses its own pages enough at this size.
 
 ## Shortcuts taken
 
@@ -50,10 +52,11 @@ never-freeing `munmap`: V8 reuses its own pages enough at this size.
   back to epoll and its thread pool.
 - `capget`: no capabilities, and real = effective ids, so Node trusts its
   environment variables (`sys::process::capget_none`).
-- `/proc/self/exe` is a symbolic link to `/usr/bin/node` in the read-only
-  root (`process.execPath`); the binary itself isn't there.
-- `mprotect`, `munmap`, `madvise`, `prctl` are ignored: all pages stay
-  accessible, memory is never freed, thread names aren't kept.
+- `/proc/self/exe` is a symbolic link to the binary in the store
+  (`process.execPath`, `Node::mount`).
+- `mprotect`, `madvise`, `prctl` are ignored: all pages stay accessible,
+  thread names aren't kept. `munmap` frees the pages' RAM, but the
+  addresses are never reused.
 - `rseq` fails with `ENOSYS`; signals are never delivered.
 - Node looks for `/proc/self/maps`, `/proc/self/cgroup`, `/proc/meminfo`,
   `/proc/version_signature` and `/etc/ssl/openssl.cnf`, and works without
