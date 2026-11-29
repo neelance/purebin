@@ -99,18 +99,15 @@ fn setup(k: &mut Kernel) {
 
 /// The output tree: its files and sizes.
 fn show(step: &'static purebin_map::Map) {
-    let view = step.reader().tree().view();
-    let out: &dyn purebin_posix::fs::FileSystem = &view;
-    for path in purebin_map::files(out) {
-        let size = out.lookup(&path.as_bytes()[1..]).map(|n| out.stat(n).size).unwrap_or(0);
+    let out = step.reader().tree();
+    for path in purebin_map::files(&out) {
+        let size = out.read(&path).map_or(0, |d| d.len());
         println!("   {path} ({size} bytes)");
     }
 }
 
 fn print_file(step: &'static purebin_map::Map, path: &str) {
-    let view = step.reader().tree().view();
-    let out: &dyn purebin_posix::fs::FileSystem = &view;
-    let text = out.lookup(&path.as_bytes()[1..]).ok().and_then(|n| out.contents(n));
+    let text = step.reader().tree().read(path);
     let text = text.as_deref().unwrap_or(b"(missing)\n");
     println!("   {path}:");
     for line in core::str::from_utf8(text).unwrap_or("?").lines() {

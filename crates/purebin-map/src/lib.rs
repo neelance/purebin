@@ -81,7 +81,7 @@ use job::{Job, Outcome};
 pub use job::{In, JobRef, Tool};
 use purebin::hash::sha256;
 use purebin::kernel::{Node, Step, Subsystem};
-use purebin_posix::fs::{FileSystem, Item, Mounted, Tree, Var, walk};
+use purebin_posix::fs::{Item, Tree, Var};
 
 /// What identifies a job: its tool, arguments and inputs.
 type Id = (usize, Vec<String>, Vec<usize>);
@@ -119,19 +119,17 @@ impl Graph<'_> {
     }
 }
 
-/// The paths of the regular files in `fs` (absolute, sorted): for
+/// The paths of the regular files in `tree` (absolute, sorted): for
 /// mappings.
-pub fn files(fs: &dyn FileSystem) -> Vec<String> {
-    walk(fs, b"").into_iter().filter(|(_, node)| fs.stat(*node).mode & 0o170000 == 0o100000).map(|(p, _)| format!("/{}", String::from_utf8_lossy(&p))).collect()
+pub fn files(tree: &Tree) -> Vec<String> {
+    tree.walk().into_iter().filter(|(_, item)| matches!(item, Item::File { .. })).map(|(path, _)| path).collect()
 }
 
 /// A mapped build step (see the [module docs](self)).
 pub struct Map {
     name: &'static str,
     input: &'static dyn Var,
-    /// What the input shows now (for the mapping).
-    input_now: &'static dyn FileSystem,
-    mapping: Box<dyn Fn(&dyn FileSystem, &mut Graph)>,
+    mapping: Box<dyn Fn(&Tree, &mut Graph)>,
     /// The input's tree's hash the evaluation is for.
     seen: Cell<Option<[u8; 32]>>,
     /// The evaluation's jobs (one asked for again is kept; one that isn't
@@ -163,11 +161,10 @@ impl Map {
     /// jobs of [`Tool`]s ([`Graph`]), a job's output another's input, the
     /// outputs it merges merged into `input` for the result. Lives for the
     /// rest of the run.
-    pub fn new(name: &'static str, input: &'static dyn Var, mapping: impl Fn(&dyn FileSystem, &mut Graph) + 'static) -> &'static Map {
+    pub fn new(name: &'static str, input: &'static dyn Var, mapping: impl Fn(&Tree, &mut Graph) + 'static) -> &'static Map {
         let map: &'static Map = Box::leak(Box::new(Map {
             name,
             input,
-            input_now: Mounted::Var(input).latest(),
             mapping: Box::new(mapping),
             seen: Cell::new(None),
             jobs: RefCell::default(),
@@ -223,7 +220,7 @@ impl Map {
         self.seen.set(Some(self.input.tree().hash()));
         let mut old = core::mem::take(&mut *self.jobs.borrow_mut());
         let mut g = Graph { old: &mut old, jobs: BTreeMap::new(), merged: Vec::new() };
-        (self.mapping)(self.input_now, &mut g);
+        (self.mapping)(&self.input.tree(), &mut g);
         let (jobs, merged) = (g.jobs, g.merged);
         *self.jobs.borrow_mut() = jobs;
         *self.merged.borrow_mut() = merged;

@@ -127,7 +127,7 @@ impl Tool {
         assert!(inputs.len() == self.points.len(), "tool {}: {} inputs for {} mount points", self.name, inputs.len(), self.points.len());
         let env = self.template.environment();
         let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
-        let key = self.cache.key(&format!("map\0{}", self.name), &refs, env);
+        let key = self.cache.key(&format!("tool\0{}", self.name), &refs, env);
         Box::new(Job { tool: self, argv, inputs, key, state: RefCell::new(State::Asking), seen: RefCell::new(None) })
     }
 
@@ -218,14 +218,14 @@ impl Worker {
         let Some((_, label, key)) = self.run.borrow_mut().take() else { return };
         let ended = program.ended().expect("an exited run");
         if let Err(e) = key.store(ended, self.out, &self.reads, b"") {
-            purebin::klog!("map {}: storing `{label}` in the cache failed: errno {}", self.tool, e.0);
+            purebin::klog!("tool {}: storing `{label}` in the cache failed: errno {}", self.tool, e.0);
         }
         let done = match ended {
             // Its bytes shared: the tree keeps them when the image's next
             // run empties its output.
             Ended::Exited(status) => (status, Tree::from_fs(self.out)),
             Ended::Aborted(why) => {
-                purebin::klog!("map {}: `{label}` aborted: {why}", self.tool);
+                purebin::klog!("tool {}: `{label}` aborted: {why}", self.tool);
                 (EXIT_ABORTED, Tree::empty())
             }
         };
@@ -377,7 +377,7 @@ impl Job {
         let checks: Vec<&Reads> = self.tool.points.iter().map(|p| p.check).collect();
         let mut started = None;
         let answer = self.key.decide(&checks, || {
-            purebin::klog!("map {}: running `{label}`", self.tool.name);
+            purebin::klog!("tool {}: running `{label}`", self.tool.name);
             let w = self.tool.spawn(&self.argv, &inputs, label.clone(), self.key.clone());
             started = Some(w);
             w
@@ -388,7 +388,7 @@ impl Job {
                 State::Ended(record.status, tree)
             }
             Answer::Wait(run) => {
-                purebin::klog!("map {}: `{label}` is in flight: waiting for it", self.tool.name);
+                purebin::klog!("tool {}: `{label}` is in flight: waiting for it", self.tool.name);
                 State::Waiting(run)
             }
             Answer::Run => {

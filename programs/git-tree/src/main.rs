@@ -36,13 +36,11 @@ fn setup(k: &mut Kernel) {
             return;
         }
         println!("{URL} at {}", src.commit().unwrap_or_default());
-        let view = purebin_posix::fs::Var::tree(src).view();
-        let tree: &dyn purebin_posix::fs::FileSystem = &view;
-        for path in purebin_map::files(tree) {
-            let node = tree.lookup(&path.as_bytes()[1..]).unwrap();
-            println!("  {path} ({} bytes)", tree.stat(node).size);
-            let text = tree.contents(node);
+        let tree = purebin_posix::fs::Var::tree(src);
+        for path in purebin_map::files(&tree) {
+            let text = tree.read(&path);
             let text = text.as_deref().unwrap_or(b"");
+            println!("  {path} ({} bytes)", text.len());
             for line in core::str::from_utf8(text).unwrap_or("?").lines() {
                 println!("    {line}");
             }
