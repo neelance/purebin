@@ -52,9 +52,15 @@ To write a kernel for a program, read `README.md` first.
     made by the kernel at each open, like `/proc`), `poll` eventfd/epoll,
     `spawn` (`Processes`: posix_spawn/vfork children, fork (memory copied
     at once), `execve` decided by the template's exec handler, `wait4`),
-    `rerun` (`Action`: a program kept current, run again when its reads
-    changed, answered from a `Memo` when it has one (a cached action); an action keeps its program's last execution, or the one the
-    cache restored, and the retry backoff of aborted runs),
+    `run` (`Tool` and `Run`: a tool with arguments and inputs (variables,
+    other runs, live file systems), a node and a variable holding its last
+    good output, decided by the engine the harness picked once (plain:
+    always executed; the action cache: `cache.use_for_runs()`); a result
+    stands while what it read holds; a tool may have a scratch root and
+    its output elsewhere than `/out`; pooled executions, each giving its
+    run its result at exit), `rerun` (`Action`: a program kept current, run
+    again when its reads changed: a server; it keeps its program's last
+    execution and the retry backoff of aborted runs),
     `execution` (`Execution`: one execution of a program, its state (exited with a status,
     or aborted: `Program::abort`, the kernel couldn't give it an input),
     terminal output and cause),
@@ -64,9 +70,10 @@ To write a kernel for a program, read `README.md` first.
     `Sockets` per program; `host.rs`: ports reachable from the host,
     virtio-net + smoltcp, `host_port!`, `outbound!`).
   - `purebin-host`: `p9` (the 9P2000.L client), `Host` (a host directory
-    over 9P, `host_dir!`), `cache` (an action cache on the host: outputs
-    reused when reads match, a run with the same key in flight waited
-    for, records kept in memory, `host_cache!`).
+    over 9P, `host_dir!`), `cache` (an action cache on the host, the engine
+    of runs a harness picks: results reused when reads match, an
+    execution with the same key in flight waited for, records kept in
+    memory, `host_cache!`).
   - `purebin-dashboard`: the dashboard program (`bin/dashboard`, Rust
     std, built by `user/build.sh`; its page `dashboard.html`): re-runs,
     each action's last execution (`Action::last_execution`), links, read from
@@ -98,12 +105,9 @@ To write a kernel for a program, read `README.md` first.
     network; cached by commit; `syscalls`: git's and the helper's
     tables), `purebin-lua` (the Lua binary of `programs/lua` and its
     syscall table, `register`: the test programs' scripts), `purebin-map` (a tool run per item of an
-    input tree, each run cached, outputs merged into the input: a graph of
-    runs per item, `Tool`s and a `Graph` whose runs take variables or other
-    runs' outputs, the merged ones' outputs in the result; a tool keeps its
-    runs (`Run`: the tool with its arguments and inputs, a node holding its
-    exit status and output tree), one per arguments and inputs, and an
-    execution gives its run its result when it ends),
+    input tree, the outputs merged into the input: a `Graph` of runs
+    (`sys::run`) per item whose inputs are variables or other runs'
+    outputs, the merged ones' outputs in the result),
     `purebin-timeline` (a test in phases, on the public graph only:
     `Timeline`, versions of a tree declared up front, moved on (`next`)
     by a `steps` node observing what depends on them; `then`).
@@ -241,7 +245,7 @@ every `.purebin_*` section once per kernel (`Records`).
   interrupts.
 - When no thread can run, the scheduler takes one step: it advances the
   first needed node of the graph that isn't current while its inputs are
-  (`kernel::Node`: actions (rerun rules, cached actions), maps, checkouts, store
+  (`kernel::Node`: actions (rerun rules), runs (a tool's), maps, checkouts, store
   paths, and programs; the goals: the kernel's exit code, `k.exit_code(p)`
   or several programs' merged (`purebin::exit_code`), and servers,
   `k.serve(p)`; the model: `Node`'s docs);

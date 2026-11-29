@@ -1,11 +1,11 @@
-//! An action cache on the host: an action's output is reused, also in a
-//! later boot, when everything it read is still the same.
+//! An action cache on the host: a run's result (`purebin_posix::run`) is
+//! reused, also in a later boot, when everything it read is still the
+//! same.
 //!
 //! ```ignore
 //! let cache = purebin_host::cache::open(purebin_host::host_cache!());
-//! let deps = sys::fs::Output::new(Publish::Exit);
-//! npm_files.output("/app/node_modules", deps);
-//! cache.action("npm-ci", npm, npm_files, deps);   // instead of rerun::when_changed
+//! cache.use_for_runs();                           // the engine of every run
+//! let deps = npm.run(&argv, &[store.into(), app.into()]);   // executed only on a miss
 //! ```
 //!
 //! [`host_cache!`](crate::host_cache) says the kernel uses the cache;
@@ -19,9 +19,10 @@
 //! - `blobs/<sha256>`: file contents;
 //! - `trees/<sha256>`: a tree's manifest (`d`, `f` with mode and blob, `l`
 //!   with target, one line per path, sorted; no times);
-//! - `actions/<sha256 of identity and action name>/<sha256>`: one record
-//!   per stored run ([`Record`]): its output tree, its read set ([`Reads`]:
-//!   paths, kinds, sizes, content hashes, misses), its exit status and
+//! - `actions/<sha256 of identity and key>/<sha256>`: one record per
+//!   stored execution ([`Record`]) of a run's key (its tool, arguments,
+//!   environment): its output tree, its read sets ([`Reads`]: paths, kinds,
+//!   sizes, content hashes, misses; one per input), its exit status and
 //!   terminal output;
 //! - `downloads/<key>`: something fetched, by a key its fetcher makes
 //!   ([`Cache::named_blob`], [`Cache::named_tree`]): `blob <sha256>` (a
@@ -35,25 +36,15 @@
 //! with them from `target/purebin-cache` (hard links) and takes new ones
 //! back; `actions` stays fresh per test.
 //!
-//! A cached action ([`Cache::action`]) is a node of the scheduler's graph
-//! ([`Node`]): its program isn't a goal and runs only when the
-//! action starts it. Whenever it has to decide (when its output is first
-//! needed, and whenever what the program read changed), once the
-//! program's inputs are current, it looks for a record whose read set still holds: a hit publishes the
-//! recorded tree into the output and the program doesn't run (its read set
-//! becomes the record's, so later changes are still noticed, and its last
-//! run, as the dashboard shows it, is the record's); a miss runs
-//! the program, and once it exits, its output tree, reads, exit status and
-//! terminal output are stored, whatever the status (a failing test is a
-//! result). A hit publishes the recorded tree when the output's rule says
-//! so for the recorded status ([`Output::publishes_on`]). While a run is in
-//! flight, another asker with the same key (same name, arguments and
-//! environment) waits for it to be stored, then looks again: a hit if its
-//! reads hold, else a run of its own ([`Key::decide`]); two askers never
-//! both miss what one of them is about to store. A run the kernel
-//! aborted ([`Program::abort`]: an input it couldn't give) isn't a result:
-//! it isn't stored, and it is tried again after a backoff. Every write goes to a temporary name first
-//! and is renamed into place, so readers never see half a file.
+//! As the engine of runs ([`Cache::use_for_runs`]), a run asks it
+//! whenever its inputs changed in a way its result read: a stored
+//! execution with the same key whose read sets hold now is the result
+//! (no execution); an execution with the same key in flight (another
+//! run's) is waited for, then asked again; else the run is executed and
+//! stored, whatever its exit status. A failure is a result too: a hit on
+//! it fails again without executing. An aborted execution isn't stored.
+//! Every write goes to a temporary name first and is renamed into place,
+//! so readers never see half a file.
 //!
 //! Records are kept in memory once read or stored, with their trees once
 //! a hit needs them: a lookup that finds a record it has already seen
@@ -74,12 +65,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use purebin::kernel::{Ended, Node, Program};
+use purebin::kernel::{Ended, Node};
 use crate::p9::Client;
-use purebin_posix::rerun::{Action, Decision, Memo};
 use purebin_posix::run::{Answer as RunAnswer, Engine, RunKey};
 use purebin_posix::fd::{S_IFDIR, S_IFLNK};
-use purebin_posix::fs::{FileSystem, Files, Output, Reads, Tree, TreeBuilder};
+use purebin_posix::fs::{FileSystem, Reads, Tree, TreeBuilder};
 use purebin::hash::{hex, sha256};
 
 /// The kernel uses the cache, declared by [`host_cache!`](crate::host_cache):
@@ -146,23 +136,6 @@ pub fn open(rec: &'static HostCache) -> &'static Cache {
 }
 
 impl Cache {
-    /// Runs `program` as a cached action named `name` (see the
-    /// [module docs](self)): its key is what it read of its inputs (the
-    /// tracked mounts of `files`, its `Files`: mount them first), `output`
-    /// what it publishes. Replaces a [`rerun::when_changed`](purebin_posix::rerun::when_changed)
-    /// rule for the program: it also runs it again when its reads change.
-    /// Panics if a mount's files are made at each open (`Generated`): no
-    /// key could hold them.
-    pub fn action(&'static self, name: &'static str, program: &'static Program, files: &Files, output: &'static Output) -> &'static Action {
-        assert!(!files.has_made_at_open(), "cache.action({name}): a mount's files are made at each open (Generated); no cache key can hold them");
-        let memo: &'static Memoized = Box::leak(Box::new(Memoized { cache: self, name, output, key: RefCell::new(None), action: Cell::new(None) }));
-        // Not a goal: it runs when its output is needed.
-        let action = Action::new(program, files, Some(memo));
-        memo.action.set(Some(action));
-        output.produced_by(action);
-        action
-    }
-
     /// Decides every run from now on ([`purebin_posix::run`]): the
     /// harness picks the cache as the engine once, at setup.
     pub fn use_for_runs(&'static self) {
@@ -178,8 +151,8 @@ impl Cache {
     /// `env`, and the kernel image (the cache's identity) and the kernel
     /// arguments given at boot ([`keyed`](purebin::kernel_args::keyed)):
     /// everything that says what the action does but its inputs, whose
-    /// reads a record must also match ([`Key::decide`]). For code that
-    /// caches runs ([`Cache::action`], `purebin_map`).
+    /// reads a record must also match ([`Key::decide`]): what the engine
+    /// of runs keys them by.
     pub fn key(&'static self, name: &str, argv: &[&str], env: &[&str]) -> Key {
         let mut id = Vec::new();
         for part in [&[name][..], argv, env] {
@@ -367,56 +340,6 @@ impl Cache {
             tree.file_bytes(p, bytes, *exec);
         }
         Some(tree.finish())
-    }
-}
-
-/// A cached action's memory ([`Cache::action`]): its runs, under the
-/// action's key, and its output.
-struct Memoized {
-    cache: &'static Cache,
-    name: &'static str,
-    output: &'static Output,
-    /// The key of the current run (made when it decides: argv may change).
-    key: RefCell<Option<Key>>,
-    /// The action it remembers (what runs a run it claims).
-    action: Cell<Option<&'static Action>>,
-}
-
-impl Memo for Memoized {
-    fn name(&self) -> &str {
-        self.name
-    }
-
-    /// Under the program's argv and environment ([`Key::decide`]); on a
-    /// hit, the record's reads are loaded and its tree published (per the
-    /// output's rule for its status).
-    fn decide(&self, program: &'static Program, reads: &[&'static Reads]) -> Decision {
-        let key = self.cache.key(self.name, program.argv(), program.environment());
-        let holds = |sets: &[Vec<u8>]| sets.len() == reads.len() && reads.iter().zip(sets).all(|(r, e)| r.matches(e));
-        let answer = key.decide(holds, || self.action.get().expect("cache: the memo's action"));
-        *self.key.borrow_mut() = Some(key);
-        let (record, tree) = match answer {
-            Answer::Hit(record, tree) => (record, tree),
-            Answer::Wait(run) => return Decision::Wait(run),
-            Answer::Run => return Decision::Run,
-        };
-        for (r, e) in reads.iter().zip(&record.reads) {
-            r.load(e);
-        }
-        if self.output.publishes_on(record.status) {
-            self.output.publish_tree(tree);
-        }
-        Decision::Hit(record.status, record.terminal)
-    }
-
-    fn store(&self, program: &'static Program, ended: Ended, reads: &[&'static Reads], terminal: &[u8]) {
-        let key = self.key.borrow();
-        let key = key.as_ref().expect("cache: a key for the run");
-        match (ended, key.store(ended, self.output.written(), reads, terminal)) {
-            (Ended::Aborted(_), _) => {}
-            (Ended::Exited(status), Ok(())) => purebin::klog!("[{}] stored in the cache as {} (exit {status})", program.name(), self.name),
-            (_, Err(e)) => purebin::klog!("[{}] storing in the cache failed: errno {}", program.name(), e.0),
-        }
     }
 }
 

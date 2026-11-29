@@ -1,6 +1,6 @@
 //! Kernel arguments: named values given when the kernel is started, for
 //! inputs that must not change the kernel image (a git commit to check
-//! out: a new image would miss every cached action).
+//! out: a new image would miss every cached run).
 //!
 //! ```ignore
 //! let rev = purebin::kernel_arg!("rev").unwrap_or("master");
@@ -54,7 +54,7 @@ impl KernelArg {
     }
 
     /// As [`get`](Self::get), for an argument declared `tracked`: left out
-    /// of cached actions' keys ([`keyed`]).
+    /// of cached runs' keys ([`keyed`]).
     pub fn get_tracked(&'static self) -> Option<&'static str> {
         // SAFETY: one CPU, and the kernel never runs concurrently with itself.
         unsafe { (*core::ptr::addr_of_mut!(TRACKED)).push(self.name()) };
@@ -65,7 +65,7 @@ impl KernelArg {
 /// Arguments declared `tracked` (as their code ran).
 static mut TRACKED: Vec<&'static str> = Vec::new();
 
-/// The arguments given at boot that are part of cached actions' keys: all
+/// The arguments given at boot that are part of cached runs' keys: all
 /// but those declared `tracked`, as `name=value`, sorted.
 pub fn keyed() -> Vec<String> {
     // SAFETY: as for TRACKED.
@@ -77,7 +77,7 @@ pub fn keyed() -> Vec<String> {
 
 /// Declares a kernel argument named `$name` and returns its value
 /// (`Option<&'static str>`: `None` if it wasn't given). Its value is part
-/// of every cached action's key, unless declared `kernel_arg!("rev",
+/// of every cached run's key, unless declared `kernel_arg!("rev",
 /// tracked)`: it reaches actions only through tracked inputs. See
 /// [`kernel_args`](crate::kernel_args).
 #[macro_export]

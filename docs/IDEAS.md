@@ -111,10 +111,10 @@ Reference paths are relative to the upstream repositories:
 - **The npm mirror's open points**: the mirror doesn't check
   what it caches (npm does), and a cold install fetches in rounds as
   npm asks (the lockfile cache fetched everything in one curl run).
-- **Writable file systems a cached action doesn't track**: `cache.action`
-  could refuse a program whose writable mounts (other than its root,
-  fresh at each run) are neither its output nor tracked (today the
-  harness has to remember).
+- **Writable file systems a run doesn't track**: a tool could refuse a
+  setup that mounts a writable file system (its scratch root and output
+  aside) that isn't tracked (today it only refuses tracked inputs mounted
+  in its setup).
 - **A RAM cache in the mirror**: without one, it reads each blob over 9P
   per request: a rerun of npm (its cache gone) costs ~80 ms per package
   more than one with npm's cache kept.

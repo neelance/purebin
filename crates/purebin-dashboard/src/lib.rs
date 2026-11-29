@@ -172,7 +172,7 @@ impl Dashboard {
                     output = format!("[{} bytes before this not kept]\n{output}", run.dropped);
                 }
                 let (program, restarts, note, reads) = match r {
-                    Shown::Action(a) => (a.program().name(), a.restarts(), a.note(), a.reads().iter().flat_map(|reads| reads.lines()).collect()),
+                    Shown::Action(a) => (a.program().name(), a.restarts(), None, a.reads().iter().flat_map(|reads| reads.lines()).collect()),
                     Shown::Run(r) => (r.tool_name(), r.executions().saturating_sub(1), Some(format!("cache: {} hits, ran {} times", r.hits(), r.executions())), r.last_reads()),
                 };
                 RuleView {

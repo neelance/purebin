@@ -50,14 +50,16 @@ harness prints the run counts, moves the timeline to the next version
    (module resolution looks for a package scope).
 5. `server.js` uses semver: the server restarts and finds it.
 6. The first `package.json`, `package-lock.json` and `server.js` come
-   back: npm's reads match its first run, so the action cache publishes
-   that run's tree and npm doesn't run (a cache hit); the server restarts.
+   back: npm's reads match its first execution, so the action cache has
+   that execution's tree as the run's result and npm isn't executed (a
+   cache hit); the server restarts.
 
-npm is a cached action (`purebin_host::cache`): each run that publishes is stored
-with what it read. `xtask test` gives every run an empty cache, so the
-test sees misses first and one hit; `xtask run` keeps
-`target/purebin-cache`, and a second boot of the same kernel has npm
-skip every run (4 hits).
+npm is a run of the tool `npm` (`sys::run`, the action cache its engine):
+each execution is stored with what it read; an edit of a file it never
+read leaves its result standing (no cache lookup). `xtask test` gives
+every run an empty cache, so the test sees misses first and the hits
+the expected output counts; `xtask run` keeps `target/purebin-cache`,
+and a second boot of the same kernel finds every execution there.
 
 For the last version (the app unchanged), the same client fetches the
 file tree program's view of

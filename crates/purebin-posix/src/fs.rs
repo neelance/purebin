@@ -705,7 +705,7 @@ impl Files {
     /// not [`Kind::Fixed`]), one set per mount, in mount
     /// order: which paths exist and as what, what files and listings it
     /// opened (content hashes), which links it followed. See [`Reads`].
-    /// Rules take them from here (`rerun::when_changed`, `cache.action`).
+    /// Rules take them from here (`rerun::when_changed`).
     pub fn inputs(&self) -> Vec<&'static Reads> {
         self.tracked.borrow().clone()
     }

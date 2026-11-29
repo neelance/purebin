@@ -60,8 +60,6 @@ pub struct Output {
     /// The tree consumers see.
     published: RefCell<Tree>,
     publishes: Cell<u32>,
-    /// What produces it when demanded ([`produced_by`](Output::produced_by)).
-    producer: Cell<Option<&'static dyn Node>>,
 }
 
 impl Output {
@@ -75,15 +73,7 @@ impl Output {
             continues: Cell::new(false),
             published: RefCell::new(Tree::empty()),
             publishes: Cell::new(0),
-            producer: Cell::new(None),
         }))
-    }
-
-    /// `producer` makes it when it's demanded (a cached action: its
-    /// program runs only then, see [`Node`](purebin::kernel::Node)).
-    pub fn produced_by(&self, producer: &'static dyn Node) -> &Self {
-        self.producer.set(Some(producer));
-        self
     }
 
     /// Each run of the producer starts with a copy of the last published
@@ -97,9 +87,8 @@ impl Output {
         self
     }
 
-    /// The tree the producer writes: the last run's (published or not:
-    /// the action cache stores it with the run's status), and what
-    /// [`Files::output`](super::Files::output) mounts.
+    /// The tree the producer writes (the last run's, published or not),
+    /// and what [`Files::output`](super::Files::output) mounts.
     pub fn written(&self) -> &'static dyn FileSystem {
         self.writing
     }
@@ -119,51 +108,26 @@ impl Output {
     /// says so for its status.
     pub(super) fn end_run(&self, p: &Program) {
         if let Some(purebin::Ended::Exited(status)) = p.ended()
-            && self.publishes_on(status)
+            && match self.publish {
+                Publish::Exit => status == 0,
+            }
         {
-            self.publish(Tree::from_fs(self.writing), p.name());
+            *self.published.borrow_mut() = Tree::from_fs(self.writing);
+            self.publishes.set(self.publishes.get() + 1);
+            purebin::klog!("[{}] output published (tree {})", p.name(), self.publishes.get());
         }
-    }
-
-    /// Publishes `tree` as if the producer had written it (from the cache:
-    /// the producer didn't run). Consumers see it like any new tree.
-    pub fn publish_tree(&self, tree: Tree) {
-        self.publish(tree, "cache");
-    }
-
-    fn publish(&self, tree: Tree, by: &str) {
-        *self.published.borrow_mut() = tree;
-        self.publishes.set(self.publishes.get() + 1);
-        purebin::klog!("[{by}] output published (tree {})", self.publishes.get());
     }
 
     /// How many trees were published so far.
     pub fn publishes(&self) -> u32 {
         self.publishes.get()
     }
-
-    /// True if a run that exited with `status` publishes its tree (per
-    /// the [`Publish`] rule): for a run restored from the action cache.
-    pub fn publishes_on(&self, status: u32) -> bool {
-        match self.publish {
-            Publish::Exit => status == 0,
-        }
-    }
 }
 
 impl Node for Output {
-    /// Once it has published, and while its producer (if one runs on
-    /// demand) is current: not while the producer decides or runs again.
+    /// Once it has published (its producer, a goal, runs anyway).
     fn current(&self) -> bool {
-        self.publishes() > 0 && self.producer.get().is_none_or(|p| p.current())
-    }
-
-    /// Its producer, if one runs on demand (a cached action): needing the
-    /// output needs it. A goal writing it runs anyway.
-    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
-        if let Some(p) = self.producer.get() {
-            each(p);
-        }
+        self.publishes() > 0
     }
 }
 

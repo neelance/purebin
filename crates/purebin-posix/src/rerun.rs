@@ -17,17 +17,16 @@
 //! an input) is started again after a backoff (5 s, doubling up to a
 //! minute: [`RETRY_FIRST_MS`], [`RETRY_MAX_MS`]).
 //!
-//! A cached action (`purebin_host::cache`) is the same [`Action`], with
-//! a [`Memo`]: before running, a stored run whose reads hold takes its
-//! place, and while a run with the same key is in flight (another
-//! action's), it waits for that run's result.
+//! A program that produces a tree from its inputs is a run of a tool
+//! instead ([`crate::run`]): decided by the engine the harness picked
+//! (the action cache answers it from a stored execution). An action is
+//! for what isn't a run: a server, a program kept running.
 //!
 //! Shortcut: changes are noticed only while the CPU is idle, when the
 //! scheduler takes a step (cheaply: an input still holding the same tree
 //! isn't re-read, `Reads::changed`).
 
 use alloc::boxed::Box;
-use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
@@ -44,36 +43,9 @@ fn now_ms() -> u64 {
     purebin::clock::uptime_ns() / 1_000_000
 }
 
-/// Where runs of an action are remembered (the action cache,
-/// `purebin_host::cache`): a run whose reads still hold takes the place
-/// of running the program.
-pub trait Memo {
-    /// What its runs are stored as (for the log and the summary).
-    fn name(&self) -> &str;
-    /// What to do instead of, or before, running `program` with read sets
-    /// `reads` (one per input).
-    fn decide(&self, program: &'static Program, reads: &[&'static Reads]) -> Decision;
-    /// Stores the run that `ended` (an abort isn't a result), and ends
-    /// its claim.
-    fn store(&self, program: &'static Program, ended: Ended, reads: &[&'static Reads], terminal: &[u8]);
-}
-
-/// A [`Memo`]'s answer to an action about to decide.
-pub enum Decision {
-    /// A stored run whose read sets all hold now takes the run's place
-    /// (the reads are loaded, its output published as the run would
-    /// have): its exit status and terminal output.
-    Hit(u32, Vec<u8>),
-    /// A run with the same key is in flight: decide again once this node
-    /// is current (that run stored).
-    Wait(&'static dyn Node),
-    /// Run it: the run is claimed until it's stored.
-    Run,
-}
-
 #[derive(Clone, Copy, PartialEq)]
 enum Phase {
-    /// Answer from the memo, or run the program.
+    /// Run the program.
     Decide,
     /// The program runs.
     Running,
@@ -83,56 +55,43 @@ enum Phase {
 }
 
 /// A program kept current (a [`Node`]): run when needed, again when
-/// what it read changed (also while it still runs: a server restarts),
-/// answered from a [`Memo`] when it has one (a cached action,
-/// `purebin_host::cache`).
+/// what it read changed (also while it still runs: a server restarts).
 pub struct Action {
     program: &'static Program,
     reads: Vec<&'static Reads>,
-    memo: Option<&'static dyn Memo>,
     phase: Cell<Phase>,
     ran: Cell<u32>,
-    hits: Cell<u32>,
-    /// Its last execution: one that happened, or one a memo restored (kept
-    /// current through the program's hooks).
+    /// Its last execution (kept current through the program's hooks).
     last: RefCell<Execution>,
     /// What starts the next run: the path that changed ([`due`](Self::due)).
     next_cause: RefCell<Option<(Vec<u8>, u64)>>,
     /// Aborted runs in a row, and when the last ended (ms since boot).
     aborts: Cell<(u32, u64)>,
-    /// A run in flight it waits for ([`Decision::Wait`]).
-    waiting: Cell<Option<&'static dyn Node>>,
 }
 
 /// Runs `program` and runs it again whenever what it read of its inputs
 /// changed: the tracked mounts of `files`, its `Files` ([`Files::inputs`];
 /// mount them first). A goal: it's kept current from boot.
 pub fn when_changed(program: &'static Program, files: &Files) -> &'static Action {
-    let action = Action::new(program, files, None);
+    let action = Action::new(program, files);
     purebin::kernel::goal(action);
     action
 }
 
 impl Action {
-    /// `program` as an action over the tracked mounts of `files`,
-    /// remembered by `memo` if any. Not a goal: something must need it
-    /// ([`when_changed`] makes one a goal; a cached action is needed
-    /// through its output). The action starts the program, not the
-    /// kernel. Lives for the rest of the run.
-    pub fn new(program: &'static Program, files: &Files, memo: Option<&'static dyn Memo>) -> &'static Action {
-        let action: &'static Action = Box::leak(Box::new(Action { program, reads: files.inputs(), memo, phase: Cell::new(Phase::Decide), ran: Cell::new(0), hits: Cell::new(0), last: RefCell::new(Execution::new(State::Waiting, None)), next_cause: RefCell::default(), aborts: Cell::new((0, 0)), waiting: Cell::new(None) }));
+    /// `program` as an action over the tracked mounts of `files`. Not a
+    /// goal: something must need it ([`when_changed`] makes one a goal).
+    /// The action starts the program, not the kernel. Lives for the rest
+    /// of the run.
+    pub fn new(program: &'static Program, files: &Files) -> &'static Action {
+        let action: &'static Action = Box::leak(Box::new(Action { program, reads: files.inputs(), phase: Cell::new(Phase::Decide), ran: Cell::new(0), last: RefCell::new(Execution::new(State::Waiting, None)), next_cause: RefCell::default(), aborts: Cell::new((0, 0)) }));
         purebin::kernel::register_subsystem(action); // its program's hooks, its summary line
         action
     }
 
-    /// How often the program ran (memo misses).
+    /// How often the program ran.
     pub fn runs(&self) -> u32 {
         self.ran.get()
-    }
-
-    /// How often a stored run took a run's place.
-    pub fn hits(&self) -> u32 {
-        self.hits.get()
     }
 
     /// The program it runs.
@@ -145,8 +104,7 @@ impl Action {
         self.ran.get().saturating_sub(1)
     }
 
-    /// The program's last execution: one that happened, or one restored from
-    /// the action cache.
+    /// The program's last execution.
     pub fn last_execution(&self) -> Execution {
         self.last.borrow().clone()
     }
@@ -154,15 +112,6 @@ impl Action {
     /// What the program read.
     pub fn reads(&self) -> &[&'static Reads] {
         &self.reads
-    }
-
-    /// A line about it for the dashboard: its cache hits, if it has a memo.
-    pub fn note(&self) -> Option<String> {
-        self.memo.map(|_| alloc::format!("cache: {} hits, ran {} times", self.hits.get(), self.ran.get()))
-    }
-
-    fn name(&self) -> &str {
-        self.memo.map_or("rerun", |m| m.name())
     }
 
     /// True if the program should run again: a path it read changed (the
@@ -199,8 +148,8 @@ impl Action {
 }
 
 impl Node for Action {
-    /// It decided (a memo's run, or a run that ended) and nothing that run
-    /// read changed since. Noticing a change makes it decide again.
+    /// Its run ended, and nothing that run read changed since. Noticing a
+    /// change makes it run again.
     fn current(&self) -> bool {
         if self.phase.get() == Phase::Done && self.due() {
             self.phase.set(Phase::Decide);
@@ -208,55 +157,26 @@ impl Node for Action {
         self.phase.get() == Phase::Done
     }
 
-    /// What its program needs: its mounts' values, what it waits for;
-    /// and a run in flight it waits for.
+    /// What its program needs: its mounts' values, what it waits for.
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         self.program.inputs(each);
-        if let Some(n) = self.waiting.get() {
-            each(n);
-        }
     }
 
-    /// Needed, its inputs current: answer from the memo, or run the
-    /// program; once the run ended, store it; while it runs, start it
-    /// again if what it read changed.
+    /// Needed, its inputs current: run the program; once the run ended,
+    /// watch what it read; while it runs, start it again if what it read
+    /// changed.
     fn advance(&self) -> Step {
         let p = self.program;
         match self.phase.get() {
             Phase::Done => Step::Waits,
             Phase::Decide => {
-                self.waiting.set(None);
-                if let Some(memo) = self.memo {
-                    match memo.decide(p, &self.reads) {
-                        Decision::Wait(run) => {
-                            purebin::klog!("[{}] a run of {} is in flight: waiting for it", p.name(), memo.name());
-                            self.waiting.set(Some(run));
-                            return Step::Moved;
-                        }
-                        Decision::Hit(status, terminal) => {
-                            purebin::klog!("[{}] cache hit for {}: not running it", p.name(), memo.name());
-                            let mut run = Execution::new(State::Exited(status), self.next_cause.take());
-                            run.terminal = terminal;
-                            run.cached = true;
-                            *self.last.borrow_mut() = run;
-                            self.aborts.set((0, 0));
-                            self.hits.set(self.hits.get() + 1);
-                            self.phase.set(Phase::Done);
-                            return Step::Moved;
-                        }
-                        Decision::Run => purebin::klog!("[{}] cache miss for {}: running it", p.name(), memo.name()),
-                    }
-                }
                 self.ran.set(self.ran.get() + 1);
                 self.phase.set(Phase::Running);
                 p.restart();
                 Step::Moved
             }
             Phase::Running => match p.ended() {
-                Some(ended) => {
-                    if let Some(memo) = self.memo {
-                        memo.store(p, ended, &self.reads, &self.last.borrow().terminal);
-                    }
+                Some(_) => {
                     // An abort isn't a result: retried after a backoff.
                     self.phase.set(Phase::Done);
                     Step::Moved
@@ -273,8 +193,7 @@ impl Node for Action {
 
 }
 
-/// Its program's last run's status (restored from the cache, or run),
-/// known while the action is current: an input it read changing makes it
+/// Its program's last run's status, known while the action is current: an input it read changing makes it
 /// unknown until the action has decided again. An aborted run's is
 /// [`EXIT_ABORTED`](purebin::kernel::EXIT_ABORTED).
 impl purebin::exit_code::ExitCode for Action {
@@ -335,6 +254,6 @@ impl Subsystem for Action {
 
     fn summary(&self) {
         let paths: usize = self.reads.iter().map(|r| r.len()).sum();
-        purebin::klog!("  {} {}: ran {} times, {} cache hits; last run read {paths} paths", self.name(), self.program.name(), self.ran.get(), self.hits.get());
+        purebin::klog!("  rerun {}: ran {} times; last run read {paths} paths", self.program.name(), self.ran.get());
     }
 }

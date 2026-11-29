@@ -26,7 +26,7 @@
 //!
 //! One exception, named and narrow: [kernel arguments](kernel_args), for
 //! inputs that must not change the kernel image (a git revision: a new
-//! image per commit would miss every cached action). The harness declares
+//! image per commit would miss every cached run). The harness declares
 //! each one and decides what its value means.
 //!
 //! A program crate configures a [`Kernel`] in its setup function: the

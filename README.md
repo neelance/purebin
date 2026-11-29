@@ -197,8 +197,9 @@ purebin::handler! {
   `purebin::exit_code::last(&[a, b])` (a shell pipeline's),
   `first_failure`, or `merge` with a function of your own. `k.serve(p)`
   names a program that runs for what it does (a server). A program a
-  rule or a cached action drives isn't named: the action starts it. A
-  kernel with programs and no goal panics at boot.
+  rule drives isn't named: the action starts it; nor is a tool's run
+  (`tool.run`), which is a node of its own. A kernel with programs and no
+  goal panics at boot.
 - `p` is the program's handle: its syscall table, environment (`p.env`),
   stack size (`p.stack_size`, 8 MiB by default) and `p.permissive()`
   (every missing syscall returns `-ENOSYS`, logged, instead of stopping:
@@ -407,12 +408,13 @@ wc]))`). Where to read on:
 | pipe one program into another | `sys::pipe::new()`, `fds.set(1, w)` | `programs/pipeline` |
 | connect over TCP, or from the Mac | `purebin_net` (`Net`, `Sockets`, `host_port!`) | `programs/sockets`, `programs/devserver-host` |
 | start programs (`posix_spawn`, `fork`, `execve`) | `sys::spawn` (the harness decides each exec) | `programs/spawn`, `programs/git-clone` |
-| pass a tree from one program to the next | `sys::fs::Output`, `files.output` | `programs/devserver` |
+| a program that makes a tree from its inputs (a build step) | `sys::run::Tool`, `tool.run`: a run, mounted by the next | `programs/devserver` (npm), `programs/argv-key` |
+| pass a tree from one program to the next (no tool) | `sys::fs::Output`, `files.output` | `programs/git-clone` |
 | an input the harness builds, edited while a program runs | `sys::fs::Source` | `programs/trees`, `programs/reads` |
 | versions of an input, one after another (a test of what reruns) | `purebin_timeline::Timeline`, `purebin_timeline::steps` | `programs/devserver`, `programs/codegen` |
 | read a host directory | `purebin_host::Host`, `host_dir!` | `programs/hostfs` |
 | run again when inputs change | `sys::rerun::when_changed` | `programs/devserver` (its server) |
-| reuse results across boots | `purebin_host::cache` (`cache.action`) | `programs/cache-hits` |
+| reuse results across boots | `purebin_host::cache` (`cache.use_for_runs()`: the engine of every run) | `programs/cache-hits` |
 | run a tool per item of a tree | `purebin_map::Map` | `programs/codegen` |
 | a chain of runs per item (one's output another's input) | `purebin_map::Map`, `Tool`, `Graph` | `programs/map-chain` |
 | a program from the Nix store | `purebin_fetch::nix` | `programs/nix-hello` |
@@ -427,12 +429,12 @@ program that mounts one starts once it's there. The model is in
 `purebin::Node`'s docs. The dev-server scenario shows most of it at once:
 
 ```rust
-let deps = sys::fs::Output::new(sys::fs::Publish::Exit);
-npm_files.mount("/app", app);                            // app: a Timeline of versions (or a host directory)
-npm_files.output("/app/node_modules", deps);             // each npm run writes a fresh tree
-cache.action("npm-ci", npm, npm_files, deps);            // npm runs only on a cache miss
+cache.use_for_runs();                                    // runs answered from the cache when they can be
+let npm = Tool::at(k, "npm", node.exe(), &["/nix/store", "/usr/lib/node_modules/npm", "/app"], setup);
+npm.scratch_root(scratch).output_at("/app/node_modules"); // its output: node_modules
+let deps = npm.run(&argv, &[node.store().into(), node.npm().into(), app.into()]); // app: a Timeline (or a host directory)
 server_files.mount("/app", app);
-server_files.mount("/app/node_modules", deps);           // starts once deps is there
+server_files.mount("/app/node_modules", deps);           // starts once deps has its result
 sys::rerun::when_changed(server, server_files);          // restarts when what it read changed
 ```
 
