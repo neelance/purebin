@@ -24,7 +24,9 @@ use purebin::kernel::{EXIT_ABORTED, Ended, Kernel, Node, Program, Step, Template
 use purebin::syscall::Errno;
 use crate::execution::{Execution, State as ExecutionState, TERMINAL_KEPT};
 use crate::fd::Fds;
-use crate::fs::{FileSystem, Files, Mounted, Ram, Reads, Tree, Var};
+use crate::fd::{OpenFile, Stat};
+use crate::fs::{Access, FileSystem, Files, Mounted, Ram, Reads, Tree, Var};
+use alloc::rc::Rc;
 
 /// What a run is looked up and stored under: its tool's name, arguments
 /// and environment (the engine adds what else says what the run does,
@@ -38,8 +40,8 @@ pub struct RunKey {
 /// An engine's answer to a run about to decide ([`Engine::decide`]).
 pub enum Answer {
     /// A stored execution whose reads hold now: its exit status, output
-    /// tree and terminal output.
-    Hit(u32, Tree, Vec<u8>),
+    /// tree, terminal output and read sets (one per input).
+    Hit(u32, Tree, Vec<u8>, Vec<Vec<u8>>),
     /// An execution with the same key is in flight: decide again once
     /// this node is current (that execution stored).
     Wait(&'static dyn Node),
@@ -111,6 +113,74 @@ impl Var for Slot {
     }
 }
 
+/// A file system that stands for another, switched per execution: a
+/// live input (a host directory) at a pooled image's mount point.
+struct FsSlot(Cell<&'static dyn FileSystem>);
+
+impl FileSystem for FsSlot {
+    fn lookup(&self, path: &[u8]) -> Result<usize, Errno> {
+        self.0.get().lookup(path)
+    }
+    fn stat(&self, node: usize) -> Stat {
+        self.0.get().stat(node)
+    }
+    fn open(&'static self, node: usize, access: Access) -> Result<Rc<dyn OpenFile>, Errno> {
+        if access.write {
+            return Err(Errno::EROFS);
+        }
+        self.0.get().open(node, access)
+    }
+    fn contents(&self, node: usize) -> Option<purebin::Bytes> {
+        self.0.get().contents(node)
+    }
+    fn read_only(&self) -> bool {
+        true
+    }
+    fn readlink(&self, node: usize) -> Option<Rc<[u8]>> {
+        self.0.get().readlink(node)
+    }
+    fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {
+        self.0.get().children(node)
+    }
+    fn kind(&self) -> crate::fs::Kind {
+        self.0.get().kind()
+    }
+}
+
+/// What a pooled image mounts at one point: a slot for a variable, or for
+/// a live file system.
+#[derive(Clone, Copy)]
+enum Pointed {
+    Var(&'static Slot),
+    Fs(&'static FsSlot),
+}
+
+impl Pointed {
+    fn new(input: In) -> Pointed {
+        match input {
+            In::Fs(fs) => Pointed::Fs(Box::leak(Box::new(FsSlot(Cell::new(fs))))),
+            _ => Pointed::Var(Slot::new(input.var())),
+        }
+    }
+
+    /// Points it at `input` (of the same kind: a tool's runs have the same
+    /// kinds of inputs at each point).
+    fn point(self, input: In) {
+        match (self, input) {
+            (Pointed::Fs(s), In::Fs(fs)) => s.0.set(fs),
+            (Pointed::Var(s), In::Var(_) | In::Run(_)) => s.0.set(input.var()),
+            _ => panic!("tool: a run's input is a live file system where another run's is a variable"),
+        }
+    }
+
+    fn mounted(self) -> Mounted {
+        match self {
+            Pointed::Var(s) => Mounted::Var(s),
+            Pointed::Fs(s) => Mounted::Fs(s),
+        }
+    }
+}
+
 /// A tool (see the [module docs](self)): a template and the harness's
 /// setup for each of its processes, the points where every execution
 /// mounts its inputs, its workers (one per image of the template), its
@@ -145,6 +215,17 @@ impl Tool {
     /// scratch tree it may write, fresh at each execution and not an input
     /// ([`scratch_root`](Self::scratch_root)).
     pub fn new(k: &mut Kernel, name: &'static str, elf: &'static [u8], mounts: &[&'static str], setup: impl Fn(&'static Program, &'static Fds, &'static Files) + 'static) -> &'static Tool {
+        Tool::of(k.template(name, elf), mounts, setup)
+    }
+
+    /// As [`new`](Self::new), the binary at `path` in each execution's
+    /// files (a store path's, among its inputs).
+    pub fn at(k: &mut Kernel, name: &'static str, path: &'static str, mounts: &[&'static str], setup: impl Fn(&'static Program, &'static Fds, &'static Files) + 'static) -> &'static Tool {
+        Tool::of(k.template_at(name, path), mounts, setup)
+    }
+
+    fn of(template: &'static Template, mounts: &[&'static str], setup: impl Fn(&'static Program, &'static Fds, &'static Files) + 'static) -> &'static Tool {
+        let name = template.name();
         assert!(mounts.iter().skip(1).all(|at| *at != "/"), "tool {name}: / is the first mount point, or none");
         for at in mounts {
             assert!(at.starts_with('/'), "tool {name}: mount point must be absolute: {at}");
@@ -152,7 +233,7 @@ impl Tool {
         let points = mounts.to_vec();
         let tool: &'static Tool = Box::leak(Box::new(Tool {
             name,
-            template: k.template(name, elf),
+            template,
             setup: Box::new(setup),
             points,
             scratch: Cell::new(None),
@@ -180,6 +261,13 @@ impl Tool {
     pub fn output_at(&'static self, at: &'static str) -> &'static Tool {
         assert!(at.starts_with('/') && at != "/", "tool {}: output mount point must be absolute, not /: {at}", self.name);
         self.output_at.set(at);
+        self
+    }
+
+    /// Its executions start with environment `envp` (part of a run's key).
+    /// At setup.
+    pub fn env(&'static self, envp: &'static [&'static str]) -> &'static Tool {
+        self.template.set_environment(envp);
         self
     }
 
@@ -215,9 +303,11 @@ impl Tool {
             me: core::cell::OnceCell::new(),
             executions: Cell::new(0),
             hits: Cell::new(0),
+            goods: Cell::new(0),
             good: RefCell::new(Tree::empty()),
             last: RefCell::new(Execution::new(ExecutionState::Waiting, None)),
             last_reads: RefCell::default(),
+            read: RefCell::new(alloc::vec![None; inputs.len()]),
         }));
         let _ = run.me.set(run);
         self.runs.borrow_mut().insert(id, run);
@@ -227,19 +317,19 @@ impl Tool {
     /// A worker executing `run`: a process of the tool with its arguments,
     /// `inputs` at the mount points (the trees they hold now), its output
     /// at its output mount point.
-    fn spawn(&'static self, run: &'static Run, inputs: &[&'static dyn Var]) -> &'static Worker {
+    fn spawn(&'static self, run: &'static Run, inputs: &[In]) -> &'static Worker {
         let template = self.template;
         let set_up = |p: &'static Program| {
             let fds = Fds::new(p);
             let points = &self.points;
-            let slots: Vec<&'static Slot> = inputs.iter().map(|v| Slot::new(*v)).collect();
+            let slots: Vec<Pointed> = inputs.iter().map(|i| Pointed::new(*i)).collect();
             // The execution's own trees of its inputs (bound at each start):
             // they can't change under it. A scratch root is a fresh copy of
             // its base at each start (not an input).
             let root_input = points.first() == Some(&"/");
-            let files = if root_input { Files::new(fds, slots[0] as &'static dyn Var) } else { Files::new(fds, self.scratch.get().unwrap_or_else(Ram::new)) };
+            let files = if root_input { Files::new(fds, slots[0].mounted()) } else { Files::new(fds, self.scratch.get().unwrap_or_else(Ram::new)) };
             for (at, slot) in points.iter().zip(&slots).skip(usize::from(root_input)) {
-                files.mount(at, *slot as &'static dyn Var);
+                files.mount(at, slot.mounted());
             }
             let out = Ram::new();
             files.mount(self.output_at.get(), out);
@@ -252,8 +342,8 @@ impl Tool {
         let argv: Vec<&str> = run.argv.iter().map(String::as_str).collect();
         let program = template.spawn(&argv, set_up, |p| {
             let w = *self.workers.borrow().iter().find(|w| w.fds.is_for(p)).expect("tool: the image's worker");
-            for (slot, var) in w.slots.iter().zip(inputs) {
-                slot.0.set(*var);
+            for (slot, input) in w.slots.iter().zip(inputs) {
+                slot.point(*input);
             }
             w.files.bind_inputs(); // this run's inputs, not the last one's
             w.out.clear(); // what the last execution wrote stays with its tree
@@ -305,7 +395,7 @@ struct Worker {
     fds: &'static Fds,
     files: &'static Files,
     /// What its mount points show: pointed at each execution's run's inputs.
-    slots: Vec<&'static Slot>,
+    slots: Vec<Pointed>,
     /// Its image's reads, one set per mount point.
     reads: Vec<&'static Reads>,
     /// The tree behind its `/out`, emptied at each start.
@@ -340,6 +430,7 @@ impl Worker {
         };
         program.release_when_idle();
         *run.last_reads.borrow_mut() = self.reads.iter().flat_map(|r| r.lines()).collect();
+        run.read(self.reads.iter().map(|r| r.export()).collect());
         run.last.borrow_mut().state = match ended {
             Ended::Exited(status) => ExecutionState::Exited(status),
             Ended::Aborted(why) => ExecutionState::Aborted(why),
@@ -362,6 +453,9 @@ impl Node for Worker {
 pub enum In {
     Var(&'static dyn Var),
     Run(RunRef),
+    /// A live file system (a host directory): what an execution read of
+    /// it is checked again to notice a change (it holds no tree).
+    Fs(&'static dyn FileSystem),
 }
 
 impl In {
@@ -369,6 +463,7 @@ impl In {
         match self {
             In::Var(v) => v,
             In::Run(r) => r.0,
+            In::Fs(_) => unreachable!("a live file system isn't a variable"),
         }
     }
 
@@ -378,6 +473,17 @@ impl In {
         match self {
             In::Var(v) => v as *const dyn Var as *const () as usize,
             In::Run(r) => r.0 as *const Run as usize,
+            In::Fs(fs) => fs as *const dyn FileSystem as *const () as usize,
+        }
+    }
+}
+
+/// What a program mounts: a variable, or a file system (live).
+impl From<Mounted> for In {
+    fn from(m: Mounted) -> In {
+        match m {
+            Mounted::Var(v) => In::Var(v),
+            Mounted::Fs(fs) => In::Fs(fs),
         }
     }
 }
@@ -452,12 +558,18 @@ pub struct Run {
     /// How often it was executed, and answered from a stored execution.
     executions: Cell<u32>,
     hits: Cell<u32>,
+    /// How often it had a good output (exit status 0).
+    goods: Cell<u32>,
     /// Its last good output (exit status 0): what it holds as a variable.
     good: RefCell<Tree>,
     /// Its last execution (one that happened, or one the engine had kept).
     last: RefCell<Execution>,
     /// What its last execution read (for showing it: the dashboard).
     last_reads: RefCell<Vec<String>>,
+    /// What its result read of each input, as exported read sets: an
+    /// input that changed elsewhere leaves the result as it is; a live
+    /// input's ([`In::Fs`]) are checked again to notice a change.
+    read: RefCell<Vec<Option<Vec<u8>>>>,
 }
 
 impl Run {
@@ -488,8 +600,34 @@ impl Run {
     fn ended(&self, status: u32, out: Tree) {
         if status == 0 {
             *self.good.borrow_mut() = out.clone();
+            self.goods.set(self.goods.get() + 1);
         }
         *self.state.borrow_mut() = State::Ended(status, out);
+    }
+
+    /// What its result read: `sets`, one per input (exported).
+    fn read(&self, sets: Vec<Vec<u8>>) {
+        *self.read.borrow_mut() = sets.into_iter().map(Some).collect();
+    }
+
+    /// True if what its result read of each live input is still so.
+    fn live_holds(&self) -> bool {
+        self.inputs.iter().zip(self.read.borrow().iter()).all(|(input, seen)| match (input, seen) {
+            (In::Fs(fs), Some(set)) => Reads::hold_on(*fs, set),
+            (In::Fs(_), None) => false,
+            _ => true,
+        })
+    }
+
+    /// True if what its result read of every input is still so (and no
+    /// input run failed): the result stands for the inputs as they are.
+    fn still_holds(&self) -> bool {
+        self.failed_input().is_none()
+            && self.inputs.iter().zip(self.read.borrow().iter()).all(|(input, seen)| match (input, seen) {
+                (In::Fs(fs), Some(set)) => Reads::hold_on(*fs, set),
+                (_, Some(set)) => Reads::hold_in(input.var(), set),
+                (_, None) => false,
+            })
     }
 
     /// Its execution wrote `bytes` to the terminal (the end is kept).
@@ -511,6 +649,12 @@ impl Run {
     /// How often a stored execution was its result.
     pub fn hits(&self) -> u32 {
         self.hits.get()
+    }
+
+    /// How often it had a good output (exit status 0), from an execution
+    /// or the engine: what readers of it saw change (or not).
+    pub fn publishes(&self) -> u32 {
+        self.goods.get()
     }
 
     /// Its last execution: one that happened, or one the engine had kept
@@ -560,6 +704,7 @@ impl Run {
         self.inputs.iter().map(|i| match i {
             In::Var(v) => v.tree().hash(),
             In::Run(r) => r.0.result_hash(),
+            In::Fs(_) => [0; 32], // its reads are checked instead (`live_holds`)
         }).collect()
     }
 
@@ -582,7 +727,7 @@ impl Run {
                 Outcome::Ran(status, _) => Some(format!("`{}` failed (exit {status})", r.0.label())),
                 Outcome::Skipped(why) => Some(why),
             },
-            In::Var(_) => None,
+            In::Var(_) | In::Fs(_) => None,
         })
     }
 
@@ -594,19 +739,26 @@ impl Run {
             return;
         }
         let label = self.label();
-        let inputs: Vec<&'static dyn Var> = self.inputs.iter().map(|i| i.var()).collect();
+        let inputs = &self.inputs;
         // A record holds if what it read of each input is still so.
-        let holds = |sets: &[Vec<u8>]| sets.len() == inputs.len() && inputs.iter().zip(sets).all(|(var, set)| Reads::hold_in(*var, set));
+        let holds = |sets: &[Vec<u8>]| {
+            sets.len() == inputs.len()
+                && inputs.iter().zip(sets).all(|(input, set)| match input {
+                    In::Fs(fs) => Reads::hold_on(*fs, set),
+                    _ => Reads::hold_in(input.var(), set),
+                })
+        };
         let mut started = None;
         let answer = engine().decide(&self.key, &holds, &mut || {
             purebin::klog!("tool {}: running `{label}`", self.tool.name);
             let me = *self.me.get().expect("a run knows itself");
-            let w = self.tool.spawn(me, &inputs);
+            let w = self.tool.spawn(me, inputs);
             started = Some(w);
             w
         });
         let state = match answer {
-            Answer::Hit(status, tree, terminal) => {
+            Answer::Hit(status, tree, terminal, reads) => {
+                self.read(reads);
                 self.tool.hits.set(self.tool.hits.get() + 1);
                 self.hits.set(self.hits.get() + 1);
                 let mut last = Execution::new(ExecutionState::Exited(status), None);
@@ -633,7 +785,7 @@ impl Run {
 
 impl Node for Run {
     fn current(&self) -> bool {
-        matches!(*self.state.borrow(), State::Ended(..) | State::Skipped(_)) && self.seen.borrow().as_ref() == Some(&self.hashes())
+        matches!(*self.state.borrow(), State::Ended(..) | State::Skipped(_)) && self.seen.borrow().as_ref() == Some(&self.hashes()) && self.live_holds()
     }
 
     /// Its inputs (variables, other runs), and the execution it waits for.
@@ -642,6 +794,7 @@ impl Node for Run {
             match *i {
                 In::Var(v) => each(v),
                 In::Run(r) => each(r.0),
+                In::Fs(_) => {}
             }
         }
         match *self.state.borrow() {
@@ -651,14 +804,17 @@ impl Node for Run {
         }
     }
 
-    /// Its inputs changed: ask the engine again. A wait is over: ask
-    /// again. (An execution gives it its result when it ends:
-    /// `Worker::finish`.)
+    /// Its inputs changed: if what its result read is still so, it
+    /// stands; else ask the engine again. A wait is over: ask again. (An
+    /// execution gives it its result when it ends: `Worker::finish`.)
     fn advance(&self) -> Step {
         let now = Some(self.hashes());
-        if *self.seen.borrow() != now {
+        if *self.seen.borrow() != now || (matches!(*self.state.borrow(), State::Ended(..)) && !self.live_holds()) {
+            let stands = matches!(*self.state.borrow(), State::Ended(..)) && self.still_holds();
             *self.seen.borrow_mut() = now;
-            self.ask();
+            if !stands {
+                self.ask();
+            }
             return Step::Moved;
         }
         if !matches!(*self.state.borrow(), State::Waiting(flight) if flight.current()) {

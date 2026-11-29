@@ -44,13 +44,20 @@ use purebin_posix as sys;
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Generated, Ram};
 use purebin_posix::rerun::Action;
+use purebin_posix::run::Run;
 use purebin_posix::execution::State as ExecutionState;
 use serde::Serialize;
+
+/// What the dashboard shows of one step: a server's rule, or a run.
+enum Shown {
+    Action(&'static Action),
+    Run(&'static Run),
+}
 
 /// The dashboard (see the [module docs](self)).
 pub struct Dashboard {
     net: &'static Net,
-    rules: RefCell<Vec<&'static Action>>,
+    rules: RefCell<Vec<Shown>>,
     links: RefCell<Vec<(&'static str, u16)>>,
 }
 
@@ -117,11 +124,19 @@ impl Dashboard {
     }
 
 
-    /// Shows action `rule` (a rerun rule
-    /// or a cached action): its program, restarts, last trigger, reads, and the
-    /// terminal output of the program's last run.
+    /// Shows action `rule` (a rerun rule: a server): its program,
+    /// restarts, last trigger, reads, and the terminal output of the
+    /// program's last execution.
     pub fn rerun(&self, rule: &'static Action) -> &Self {
-        self.rules.borrow_mut().push(rule);
+        self.rules.borrow_mut().push(Shown::Action(rule));
+        self
+    }
+
+    /// Shows `run` (a tool's run, such as npm's install): its executions
+    /// and cache hits, what its last execution read, and the terminal
+    /// output of its last execution (one the cache had, too).
+    pub fn run(&self, run: &'static Run) -> &Self {
+        self.rules.borrow_mut().push(Shown::Run(run));
         self
     }
 
@@ -139,7 +154,10 @@ impl Dashboard {
             .borrow()
             .iter()
             .map(|r| {
-                let run = r.last_execution();
+                let run = match r {
+                    Shown::Action(a) => a.last_execution(),
+                    Shown::Run(r) => r.last_execution(),
+                };
                 let mut status = match run.state {
                     ExecutionState::Waiting => String::from("waiting"),
                     ExecutionState::Running => String::from("running"),
@@ -153,13 +171,17 @@ impl Dashboard {
                 if run.dropped > 0 {
                     output = format!("[{} bytes before this not kept]\n{output}", run.dropped);
                 }
+                let (program, restarts, note, reads) = match r {
+                    Shown::Action(a) => (a.program().name(), a.restarts(), a.note(), a.reads().iter().flat_map(|reads| reads.lines()).collect()),
+                    Shown::Run(r) => (r.tool_name(), r.executions().saturating_sub(1), Some(format!("cache: {} hits, ran {} times", r.hits(), r.executions())), r.last_reads()),
+                };
                 RuleView {
-                    program: r.program().name(),
+                    program,
                     status,
-                    restarts: r.restarts(),
-                    note: r.note(),
+                    restarts,
+                    note,
                     last_restart: run.cause.map(|(path, at_ms)| Restart { path: text(&path), at_ms }),
-                    reads: r.reads().iter().flat_map(|reads| reads.lines()).collect(),
+                    reads,
                     output,
                 }
             })

@@ -61,6 +61,7 @@ pub const V26: Version = Version {
 };
 
 /// Node and npm from the store (see the [crate docs](crate)).
+#[derive(Clone, Copy)]
 pub struct Node {
     /// The binary by full path (`/proc/self/exe` links there: Node asks
     /// for its own path, `process.execPath`).
@@ -112,9 +113,23 @@ impl Node {
         (fds, files)
     }
 
+    /// Node's and npm's store paths, as one variable: for a tool's run,
+    /// an input at `/nix/store` (a program gets them with
+    /// [`files`](Self::files)).
+    pub fn store(&self) -> &'static dyn purebin_posix::fs::Var {
+        self.nix.store_of(&[self.node, self.npm])
+    }
+
+    /// The binary, by full path: what a tool runs ([`purebin_posix::run::Tool::at`])
+    /// and what `/proc/self/exe` links to (Node asks for its own path,
+    /// `process.execPath`).
+    pub fn exe(&self) -> &'static str {
+        self.exe
+    }
+
     fn mount(&self, root: &'static Ram, files: &'static Files) {
         root.symlink("/proc/self/exe", self.exe);
-        files.mount("/nix/store", self.nix.store_of(&[self.node, self.npm]));
+        files.mount("/nix/store", self.store());
     }
 
     /// Registers what Node itself needs of program `p`, on these

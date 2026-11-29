@@ -426,7 +426,7 @@ impl Memo for Memoized {
 impl Engine for Cache {
     fn decide(&'static self, key: &RunKey, holds: &dyn Fn(&[Vec<u8>]) -> bool, start: &mut dyn FnMut() -> &'static dyn Node) -> RunAnswer {
         match self.run_key(key).decide(holds, start) {
-            Answer::Hit(record, tree) => RunAnswer::Hit(record.status, tree, record.terminal),
+            Answer::Hit(record, tree) => RunAnswer::Hit(record.status, tree, record.terminal, record.reads),
             Answer::Wait(flight) => RunAnswer::Wait(flight),
             Answer::Run => RunAnswer::Execute,
         }

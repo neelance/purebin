@@ -74,16 +74,16 @@ fn setup(k: &mut Kernel) {
             println!("-- done");
             return;
         }
-        let npm = s.npm_rule.last_execution();
+        let npm = s.npm.last_execution();
         let npm_last = match npm.state {
             purebin_posix::execution::State::Exited(code) => code,
             _ => 999, // not a run that ended
         };
         println!(
             "   [npm ran {}x, {} cache hits, {} published, last exit {npm_last}{}; server ran {}x]",
-            s.npm_rule.runs(),
-            s.npm_rule.hits(),
-            s.deps.publishes(),
+            s.npm.executions(),
+            s.npm.hits(),
+            s.npm.publishes(),
             if npm.cached { " from the cache" } else { "" },
             s.server_rule.runs()
         );

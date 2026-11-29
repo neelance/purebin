@@ -558,6 +558,11 @@ impl Template {
         self.state().envp
     }
 
+    /// Sets the environment its processes start with.
+    pub fn set_environment(&self, envp: &'static [&'static str]) {
+        self.state().envp = envp;
+    }
+
     /// Its binary for process `p` (the pages a process maps from it hold
     /// them): the embedded one, or the file at its path in `p`'s files (through its
     /// subsystems, [`Subsystem::file`]). `None` (logged): not there.

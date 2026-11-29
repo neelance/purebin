@@ -293,6 +293,13 @@ impl Reads {
         holds(&var.tree().view(), None, var.kind(), exported)
     }
 
+    /// True if `fs`, as it is now, looks as `exported` says (a live file
+    /// system: a host directory).
+    #[doc(hidden)]
+    pub fn hold_on(fs: &'static dyn FileSystem, exported: &[u8]) -> bool {
+        holds(fs, Some(fs), fs.kind(), exported)
+    }
+
     /// Takes `exported`'s observations as this run's (after a cache hit:
     /// the program didn't run, but its outputs depend on these).
     #[doc(hidden)]
