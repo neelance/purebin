@@ -12,7 +12,7 @@ use purebin_posix as sys;
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let downloads = purebin_fetch::download::Downloads::new(k, purebin_host::cache::open(purebin_host::host_cache!()), purebin_net::Net::new(), purebin_posix::host_entropy!());
+    let downloads = purebin_fetch::download::Downloads::new(k, purebin_host::cache::open(purebin_host::host_cache!()), purebin_net::Net::new());
     let node = purebin_node::Node::v26(downloads);
     let p = node.program(
         k,
@@ -24,9 +24,7 @@ fn setup(k: &mut Kernel) {
     // Files: the Nix store (Node, glibc's loader and its libraries, by
     // full path; mapped in place) under an empty root.
     let root = sys::fs::Ram::new();
-    let fds = sys::fd::Fds::new(p);
-    let files = sys::fs::Files::new(fds, root);
-    node.mount(root, files); // the store (Node, its loader and libraries), /proc/self/exe
+    let (fds, files) = node.files(p, root); // and the store (Node, its loader and libraries), /proc/self/exe
 
     // What Node itself needs: the loader, memory, threads, clocks, libuv's
     // event loop, stdio (purebin_node::Node::register; nothing outside the kernel).

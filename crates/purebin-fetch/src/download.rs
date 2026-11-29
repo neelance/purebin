@@ -2,7 +2,7 @@
 //! a restricted program (curl), checked by the kernel, cached.
 //!
 //! ```ignore
-//! let downloads = purebin_fetch::download::Downloads::new(k, cache, net, purebin_posix::host_entropy!());
+//! let downloads = purebin_fetch::download::Downloads::new(k, cache, net);
 //! downloads.allow(purebin_net::outbound!("example.org", 443));        // where curl may connect
 //! let f = downloads.file(URL, Hash::sha256_hex(SHA256));              // a pinned file
 //! ```
@@ -56,7 +56,6 @@ use purebin::hash::hex;
 use purebin_host::cache::Cache;
 use purebin_posix::fs::{FileSystem, Ram};
 use purebin_net::{HostOutbound, Net, Sockets};
-use purebin_posix::random::HostEntropy;
 
 /// What a downloaded file must hash to.
 #[derive(Clone, Copy)]
@@ -176,10 +175,11 @@ pub const CACERT: &str = "/nix/store/j21c6l74ch4fdzpl25lsywm0wy95s9gr-nss-cacert
 
 impl Downloads {
     /// Downloads with files in `cache`, fetched over `net` (by a program
-    /// named `download`) with real randomness for TLS (`entropy`:
-    /// `purebin_posix::host_entropy!()`, written in the harness, so only kernels
-    /// that download get the device). Lives for the rest of the run.
-    pub fn new(k: &mut Kernel, cache: &'static Cache, net: &'static Net, entropy: &'static HostEntropy) -> &'static Downloads {
+    /// named `download`) with real randomness for TLS (a kernel that
+    /// downloads gets the random-number device:
+    /// [`host_entropy!`](purebin_posix::host_entropy)). Lives for the rest
+    /// of the run.
+    pub fn new(k: &mut Kernel, cache: &'static Cache, net: &'static Net) -> &'static Downloads {
         // The fetcher's store paths: xtask puts their closures into the
         // cache before boot (it can't fetch itself).
         let curl_paths = purebin::record!(".purebin_nix_prefetch", [crate::nix::NixPrefetch; 2], [crate::nix::NixPrefetch::new(CURL), crate::nix::NixPrefetch::new(CACERT)]);
@@ -197,7 +197,7 @@ impl Downloads {
         let fds = purebin_posix::fd::Fds::new(p);
         let files = purebin_posix::fs::Files::new(fds, root);
         let sockets = Sockets::new(net, fds);
-        let entropy = purebin_posix::random::Entropy::open(entropy);
+        let entropy = purebin_posix::random::Entropy::open(purebin_posix::host_entropy!());
         let poll = purebin_posix::poll::Poll::new(fds);
         use purebin_posix as sys;
         purebin::syscalls!(p, {

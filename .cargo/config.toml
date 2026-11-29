@@ -5,4 +5,4 @@ xtask = "run --quiet --package xtask --"
 # Crates that pick a SIMD backend by runtime CPU detection get their
 # software one; `cargo xtask test` checks every kernel for FP/SIMD code.
 [target.aarch64-unknown-none-softfloat]
-rustflags = ['--cfg', 'sha2_backend="soft"']
+rustflags = ['--cfg', 'sha2_backend="soft"', '-C', 'link-arg=-Tlinker.ld']

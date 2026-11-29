@@ -41,7 +41,7 @@ fn setup(k: &mut Kernel) {
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
     // One network: the downloads' and git-remote-https' connections.
     let net = Net::new();
-    let downloads = purebin_fetch::download::Downloads::new(k, cache, net, purebin_posix::host_entropy!());
+    let downloads = purebin_fetch::download::Downloads::new(k, cache, net);
     let nix = downloads.nix();
     let (git, bash, coreutils, sed, grep, cacert) = (nix.closure(GIT), nix.closure(BASH), nix.closure(COREUTILS), nix.closure(SED), nix.closure(GREP), nix.closure(CACERT));
     let gettext = nix.closure(GETTEXT);

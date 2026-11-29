@@ -3,9 +3,9 @@
 //! shallow clone, cached by commit.
 //!
 //! ```ignore
-//! let downloads = purebin_fetch::download::Downloads::new(k, cache, net, purebin_posix::host_entropy!());
+//! let downloads = purebin_fetch::download::Downloads::new(k, cache, net);
 //! let nix = downloads.nix();
-//! let git = purebin_git::Git::new(k, nix, net, purebin_posix::host_entropy!());
+//! let git = purebin_git::Git::new(k, nix, net);
 //! git.allow(purebin_net::outbound!("github.com", 443));            // where git may connect
 //! let rev = purebin::kernel_arg!("rev", tracked).unwrap_or("main"); // not part of the kernel image; reaches actions only through the tree
 //! let src = git.checkout("https://github.com/owner/repo", rev);
@@ -70,7 +70,6 @@ use purebin_posix::fd::{Fds, O_WRONLY, Open};
 use purebin_posix::fs::{Access, FileSystem, Ram};
 use purebin_net::{HostOutbound, Net, Sockets};
 use purebin_fetch::nix::{Closure, Nix};
-use purebin_posix::random::HostEntropy;
 use purebin::syscall::Errno;
 
 pub mod syscalls;
@@ -215,10 +214,12 @@ pub struct Git {
 
 impl Git {
     /// Checkouts with trees in the cache, fetched over `net` by git from
-    /// `nix`'s store (whose downloads must allow `cache.nixos.org`), with
-    /// real randomness for TLS (`entropy`: `purebin_posix::host_entropy!()`,
-    /// written in the harness). Lives for the rest of the run.
-    pub fn new(k: &mut Kernel, nix: &'static Nix, net: &'static Net, entropy: &'static HostEntropy) -> &'static Git {
+    /// `nix`'s store (`downloads.nix()`), with real randomness for TLS (a
+    /// kernel with git gets the random-number device:
+    /// [`host_entropy!`](purebin_posix::host_entropy)). Lives for the rest
+    /// of the run.
+    pub fn new(k: &mut Kernel, nix: &'static Nix, net: &'static Net) -> &'static Git {
+        let entropy = purebin_posix::host_entropy!();
         let cache = nix.cache();
         let (git, cacert) = (nix.closure(GIT), nix.closure(CACERT));
         let root = Ram::new();

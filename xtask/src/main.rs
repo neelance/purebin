@@ -1130,14 +1130,12 @@ fn new(name: &str, binary: &Path) -> ExitCode {
         }
     };
 
-    let files: [(&str, String); 4] = [
+    let files: [(&str, String); 3] = [
         ("Cargo.toml", format!(
             "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
              [dependencies]\npurebin = {{ path = \"../../crates/purebin\" }}\n\
              purebin-posix = {{ path = \"../../crates/purebin-posix\" }}\n"
         )),
-        ("build.rs", "fn main() {\n    let script = std::env::var(\"DEP_PUREBIN_LINKER_SCRIPT\").unwrap();\n    \
-             println!(\"cargo:rustc-link-arg=-T{script}\");\n}\n".into()),
         ("src/main.rs", format!(
             "//! Kernel for `{bin_name}`. See NOTES.md for the shortcuts taken.\n\n\
              #![no_std]\n#![no_main]\n\n\

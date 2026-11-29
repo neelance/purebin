@@ -6,13 +6,13 @@
 //! kernel).
 //!
 //! ```ignore
-//! let downloads = purebin_fetch::download::Downloads::new(k, purebin_host::cache::open(purebin_host::host_cache!()), purebin_net::Net::new(), purebin_posix::host_entropy!());
+//! let downloads = purebin_fetch::download::Downloads::new(k, purebin_host::cache::open(purebin_host::host_cache!()), purebin_net::Net::new());
 //! let node = purebin_node::Node::v26(downloads);
 //! let p = node.program(k, &["node", "-e", "..."]);       // gets bin/node
 //! let root = purebin_posix::fs::Ram::new();
-//! let files = purebin_posix::fs::Files::new(fds, root);
-//! node.mount(root, files);                               // the store, /proc/self/exe
+//! let (fds, files) = node.files(p, root);                // with the store, /proc/self/exe
 //! files.mount("/usr/lib/node_modules/npm", node.npm());  // npm's files
+//! node.register(p, fds, files);                          // what Node needs
 //! ```
 //!
 //! All three come from one nixpkgs evaluation (Hydra eval 1831804 of
@@ -96,15 +96,23 @@ impl Node {
     }
 
     /// A program running Node with `argv`; give it the store with
-    /// [`mount`](Self::mount) (it starts once Node and npm are there).
+    /// [`files`](Self::files) (it starts once Node and npm are there).
     pub fn program(&self, k: &mut Kernel, argv: &'static [&'static str]) -> &'static Program {
         k.program_at(self.exe, argv)
     }
 
-    /// What every Node program's files need: the store at `/nix/store`
-    /// (Node, its loader and libraries, by full path) and `/proc/self/exe`
-    /// in `root`.
-    pub fn mount(&self, root: &'static Ram, files: &'static Files) {
+    /// Program `p`'s descriptors and files over `root` (what the harness
+    /// put there), with what every Node program needs: the store at
+    /// `/nix/store` (Node, its loader and libraries, by full path) and
+    /// `/proc/self/exe` in `root`.
+    pub fn files(&self, p: &'static Program, root: &'static Ram) -> (&'static Fds, &'static Files) {
+        let fds = Fds::new(p);
+        let files = Files::new(fds, root);
+        self.mount(root, files);
+        (fds, files)
+    }
+
+    fn mount(&self, root: &'static Ram, files: &'static Files) {
         root.symlink("/proc/self/exe", self.exe);
         files.mount("/nix/store", self.nix.store_of(&[self.node, self.npm]));
     }

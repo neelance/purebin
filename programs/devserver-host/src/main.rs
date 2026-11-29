@@ -35,7 +35,7 @@ fn setup(k: &mut Kernel) {
 
     // Node from the Nix binary cache: the fetcher may connect to
     // cache.nixos.org:443; the kernel checks signatures and hashes.
-    let node = purebin_node::Node::v26(purebin_fetch::download::Downloads::new(k, cache, net, purebin_posix::host_entropy!()));
+    let node = purebin_node::Node::v26(purebin_fetch::download::Downloads::new(k, cache, net));
 
     let app = purebin_host::Host::new(purebin_host::host_dir!("../../devserver/app"));
     // npm may also install packages the lockfile doesn't pin, resolved

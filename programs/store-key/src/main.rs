@@ -44,7 +44,7 @@ const NPM_24: &str = "/nix/store/mzmsjj454wk6pgc9slwdz9hqxjmavbcq-nodejs-slim-24
 
 fn setup(k: &mut Kernel) {
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
-    let downloads = purebin_fetch::download::Downloads::new(k, cache, purebin_net::Net::new(), purebin_posix::host_entropy!());
+    let downloads = purebin_fetch::download::Downloads::new(k, cache, purebin_net::Net::new());
     let nix = downloads.nix();
     let (a, _) = version(k, cache, nix, "a", NPM_26);
     let (b, b_out) = version(k, cache, nix, "b", NPM_24);

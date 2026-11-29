@@ -12,7 +12,7 @@ purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     // Node and npm from nodejs.org (the first time; then from the cache).
-    let downloads = purebin_fetch::download::Downloads::new(k, purebin_host::cache::open(purebin_host::host_cache!()), purebin_net::Net::new(), purebin_posix::host_entropy!());
+    let downloads = purebin_fetch::download::Downloads::new(k, purebin_host::cache::open(purebin_host::host_cache!()), purebin_net::Net::new());
     let node = purebin_node::Node::v26(downloads);
     let p = node.program(
         k,
@@ -24,9 +24,7 @@ fn setup(k: &mut Kernel) {
     // glibc's loader, its libraries) and npm's ~2,000 files.
     let root = sys::fs::Ram::new();
     root.dir("/root");
-    let fds = sys::fd::Fds::new(p);
-    let files = sys::fs::Files::new(fds, root);
-    node.mount(root, files); // the store (Node, its loader and libraries), /proc/self/exe
+    let (fds, files) = node.files(p, root); // and the store (Node, its loader and libraries), /proc/self/exe
     files.mount("/usr/lib/node_modules/npm", node.npm());
 
     // What Node itself needs: the loader, memory, threads, clocks, libuv's

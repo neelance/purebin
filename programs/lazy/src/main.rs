@@ -49,7 +49,7 @@ fn setup(k: &mut Kernel) {
     });
 
     // A store path nobody mounts.
-    let downloads = purebin_fetch::download::Downloads::new(k, cache, purebin_net::Net::new(), purebin_posix::host_entropy!());
+    let downloads = purebin_fetch::download::Downloads::new(k, cache, purebin_net::Net::new());
     let closure = downloads.nix().closure(HELLO);
 
     // The output: both programs' codes merged; once known, a report of

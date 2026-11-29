@@ -87,8 +87,8 @@ To write a kernel for a program, read `README.md` first.
     server's immutable files over plain HTTP in a `Net`, served by the
     kernel, fetched by the downloads and cached by URL).
   - `purebin-node` (Node and its npm from the Nix store, pinned per
-    version: `Node::v22`, `v24`, `v26`; `node.mount(root, files)` gives a program the
-    store and `/proc/self/exe`; `node.register(p, fds, files)`
+    version: `Node::v22`, `v24`, `v26`; `node.files(p, root)` gives a program its descriptors and
+    files with the store and `/proc/self/exe`; `node.register(p, fds, files)`
     the syscalls Node itself needs (nothing outside the kernel);
     `npm_registry()`: a mirror of registry.npmjs.org's tarballs for npm,
     `purebin_fetch::mirror`; `npm_registry_unpinned(label)`: also the
@@ -133,6 +133,8 @@ aarch64-unknown-linux-musl (Rust test programs). rustup is keg-only: prefix with
   (instruction tracing, a second check), `--accel` insists on HVF (what
   each mode offers: xtask's module docs). The suite: ~6 s accelerated, ~32 s emulated
   (the longest test, `git-clone`, ~4 s, mostly GitHub).
+- `--release` (run/trace/test): builds with the release profile (the
+  default is debug, which the suite's timings above are for).
 - `--fp-save-always` (run/trace/test): a diagnostic build that saves the programs'
   FP/SIMD registers on every trap (see Gotchas). `programs/bench*` have no expected.txt: benchmarks, not tests.
 

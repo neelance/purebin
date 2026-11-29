@@ -58,7 +58,7 @@ fn setup(k: &mut Kernel) {
     // Node and npm from nodejs.org (the first time; then from the cache).
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
     let net = purebin_net::Net::new();
-    let node = purebin_node::Node::v26(purebin_fetch::download::Downloads::new(k, cache, net, purebin_posix::host_entropy!()));
+    let node = purebin_node::Node::v26(purebin_fetch::download::Downloads::new(k, cache, net));
     let s = scenario::setup(k, app, cache, &node, net, scenario::Lockfile::Complete);
 
     // The observer: a client in the server's network, GET / once the
