@@ -79,7 +79,6 @@ use core::cell::{Cell, RefCell};
 
 use job::{Job, Outcome};
 pub use job::{In, JobRef, Tool};
-use purebin::hash::sha256;
 use purebin::kernel::{Node, Step, Subsystem};
 use purebin_posix::fs::{Item, Tree, Var};
 
@@ -132,9 +131,17 @@ pub struct Map {
     merged: RefCell<Vec<&'static Job>>,
     /// The result, and what of the merged jobs it was made from.
     result: RefCell<Option<Result<Tree, String>>>,
-    made_from: RefCell<Vec<[u8; 32]>>,
+    made_from: RefCell<Vec<Made>>,
     publishes: Cell<u32>,
     reader: core::cell::OnceCell<&'static Reader>,
+}
+
+/// What became of a merged job, as a result is made from it: its exit
+/// status and output tree (its hash), or why it didn't run.
+#[derive(PartialEq)]
+enum Made {
+    Ran(u32, [u8; 32]),
+    Skipped(String),
 }
 
 /// A map's tree as a variable ([`Map::reader`]): current while the map has
@@ -182,11 +189,11 @@ impl Map {
         self.seen.get() == Some(self.input.tree().hash())
     }
 
-    /// What became of the merged jobs (each current), as hashes.
-    fn outcomes(&self) -> Option<Vec<[u8; 32]>> {
+    /// What became of the merged jobs (each current).
+    fn outcomes(&self) -> Option<Vec<Made>> {
         self.merged.borrow().iter().map(|j| match j.outcome()? {
-            Outcome::Ran(status, out) => Some(sha256(&[&status.to_le_bytes()[..], &out.hash()].concat())),
-            Outcome::Skipped(why) => Some(sha256(why.as_bytes())),
+            Outcome::Ran(status, out) => Some(Made::Ran(status, out.hash())),
+            Outcome::Skipped(why) => Some(Made::Skipped(why)),
         }).collect()
     }
 
