@@ -88,27 +88,21 @@ type Id = (usize, Vec<String>, Vec<usize>);
 
 /// The runs a mapping asks for ([`Map::new`]): jobs of any tools, each
 /// an input of others or merged into the result.
-pub struct Graph<'a> {
-    /// The last evaluation's jobs: one asked for again is taken from here.
-    old: &'a mut BTreeMap<Id, Box<Job>>,
-    jobs: BTreeMap<Id, Box<Job>>,
+pub struct Graph {
+    jobs: BTreeMap<Id, &'static Job>,
     merged: Vec<&'static Job>,
 }
 
-impl Graph<'_> {
+impl Graph {
     /// A run of `tool` with `argv` (`argv[0]` included) and `inputs`, one
-    /// per mount point of the tool (a variable, or a job's output). Asking
-    /// twice for the same is one run.
+    /// per mount point of the tool (a variable, or a job's output): the
+    /// tool's one job for them ([`Tool`] keeps it). Asking twice for the
+    /// same is one run.
     pub fn run(&mut self, tool: &'static Tool, argv: &[&str], inputs: &[In]) -> JobRef {
         let argv: Vec<String> = argv.iter().map(|a| String::from(*a)).collect();
         let id: Id = (tool as *const Tool as usize, argv.clone(), inputs.iter().map(|i| i.id()).collect());
-        if let Some(job) = self.jobs.get(&id) {
-            return JobRef(node(job));
-        }
-        let job = self.old.remove(&id).unwrap_or_else(|| tool.job(argv, inputs.to_vec()));
-        let r = JobRef(node(&job));
-        self.jobs.insert(id, job);
-        r
+        let job = *self.jobs.entry(id).or_insert_with(|| tool.job(argv, inputs));
+        JobRef(job)
     }
 
     /// Merges `job`'s output into the map's result.
@@ -132,9 +126,9 @@ pub struct Map {
     mapping: Box<dyn Fn(&Tree, &mut Graph)>,
     /// The input's tree's hash the evaluation is for.
     seen: Cell<Option<[u8; 32]>>,
-    /// The evaluation's jobs (one asked for again is kept; one that isn't
-    /// is freed once the kernel is idle), and those merged, in order.
-    jobs: RefCell<BTreeMap<Id, Box<Job>>>,
+    /// The evaluation's jobs (in order: the scheduler advances the first
+    /// that can go), and those merged.
+    jobs: RefCell<BTreeMap<Id, &'static Job>>,
     merged: RefCell<Vec<&'static Job>>,
     /// The result, and what of the merged jobs it was made from.
     result: RefCell<Option<Result<Tree, String>>>,
@@ -146,15 +140,6 @@ pub struct Map {
 /// A map's tree as a variable ([`Map::reader`]): current while the map has
 /// one for the inputs as they are.
 struct Reader(&'static Map);
-
-/// A job the map owns, as the graph sees it.
-fn node(job: &Job) -> &'static Job {
-    // SAFETY: a job is freed only when the kernel is idle, after the map
-    // let go of it (`drop_when_idle`); the scheduler keeps no node across
-    // an idle point, and a job that's another's input is asked for with
-    // it (an evaluation keeps both or neither).
-    unsafe { &*(job as *const Job) }
-}
 
 impl Map {
     /// A step named `name` over `input` whose `mapping` says its runs:
@@ -206,18 +191,26 @@ impl Map {
     }
 
     /// A new evaluation, for the input as it is now: the jobs the mapping
-    /// says (one asked for again is the same job).
+    /// says (one asked for again is the same job, its result kept; one no
+    /// evaluation uses lets go of its output).
     fn evaluate(&self) {
         self.seen.set(Some(self.input.tree().hash()));
-        let mut old = core::mem::take(&mut *self.jobs.borrow_mut());
-        let mut g = Graph { old: &mut old, jobs: BTreeMap::new(), merged: Vec::new() };
+        let mut g = Graph { jobs: BTreeMap::new(), merged: Vec::new() };
         (self.mapping)(&self.input.tree(), &mut g);
-        let (jobs, merged) = (g.jobs, g.merged);
-        *self.jobs.borrow_mut() = jobs;
-        *self.merged.borrow_mut() = merged;
-        for (_, job) in old {
-            purebin_posix::idle::drop_when_idle(job);
+        let old = core::mem::replace(&mut *self.jobs.borrow_mut(), g.jobs);
+        let jobs = self.jobs.borrow();
+        for (id, job) in jobs.iter() {
+            if !old.contains_key(id) {
+                job.used();
+            }
         }
+        for (id, job) in old {
+            if !jobs.contains_key(&id) {
+                job.unused();
+            }
+        }
+        drop(jobs);
+        *self.merged.borrow_mut() = g.merged;
         *self.result.borrow_mut() = None;
     }
 
@@ -292,7 +285,7 @@ impl Node for Map {
         each(self.input);
         if self.evaluated() {
             for job in self.jobs.borrow().values() {
-                each(node(job));
+                each(*job);
             }
         }
     }

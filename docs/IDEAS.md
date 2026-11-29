@@ -139,8 +139,10 @@ Reference paths are relative to the upstream repositories:
   need the network, by reading the code). What lives for the run by design:
   what setup makes (`Ram::new`, `Tree::mount`, subsystems, `Box::leak` in
   constructors), and a template's pooled images (as many as it had
-  processes at once). Not freed yet: the cache's in-memory records
-  (every record read or stored this boot).
+  processes at once), and a map tool's jobs (one small struct per
+  distinct arguments and inputs ever asked for; a job no evaluation uses
+  lets go of its output tree). Not freed yet: the cache's in-memory
+  records (every record read or stored this boot).
 - **Resting while idle**: with nothing to run, the CPU spins until the
   next deadline or poll; `wfi` with the timer armed for that deadline
   would let the host rest (devices are polled, so a network kernel

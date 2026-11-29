@@ -5,6 +5,7 @@
 //! output tree, for its inputs as they are).
 
 use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -74,6 +75,9 @@ pub struct Tool {
     setup: Box<dyn Fn(&'static Program, &'static Fds, &'static Files)>,
     points: Vec<Point>,
     workers: RefCell<Vec<&'static Worker>>,
+    /// Its jobs, one per arguments and inputs (their identities), each
+    /// made when first asked for and kept for the rest of the run.
+    jobs: RefCell<BTreeMap<(Vec<String>, Vec<usize>), &'static Job>>,
     ran: Cell<u32>,
     hits: Cell<u32>,
 }
@@ -103,6 +107,7 @@ impl Tool {
             setup: Box::new(setup),
             points,
             workers: RefCell::default(),
+            jobs: RefCell::default(),
             ran: Cell::new(0),
             hits: Cell::new(0),
         }));
@@ -115,14 +120,28 @@ impl Tool {
         self.ran.get()
     }
 
-    /// A job running this tool with `argv` (`argv[0]` included) on `inputs`
-    /// (one per mount point). Owned by whoever asked for it.
-    pub(crate) fn job(&'static self, argv: Vec<String>, inputs: Vec<In>) -> Box<Job> {
+    /// Its job running it with `argv` (`argv[0]` included) on `inputs`
+    /// (one per mount point): made on the first ask, the same one after.
+    pub(crate) fn job(&'static self, argv: Vec<String>, inputs: &[In]) -> &'static Job {
         assert!(inputs.len() == self.points.len(), "tool {}: {} inputs for {} mount points", self.name, inputs.len(), self.points.len());
+        let id = (argv, inputs.iter().map(|i| i.id()).collect::<Vec<_>>());
+        if let Some(job) = self.jobs.borrow().get(&id) {
+            return job;
+        }
         let env = self.template.environment();
-        let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
+        let refs: Vec<&str> = id.0.iter().map(String::as_str).collect();
         let key = self.cache.key(&format!("tool\0{}", self.name), &refs, env);
-        Box::new(Job { tool: self, argv, inputs, key, state: RefCell::new(State::Asking), seen: RefCell::new(None) })
+        let job: &'static Job = Box::leak(Box::new(Job {
+            tool: self,
+            argv: id.0.clone(),
+            inputs: inputs.to_vec(),
+            key,
+            state: RefCell::new(State::Asking),
+            seen: RefCell::new(None),
+            users: Cell::new(0),
+        }));
+        self.jobs.borrow_mut().insert(id, job);
+        job
     }
 
     /// A worker for a run: a process of the tool with `argv`, `inputs` at
@@ -281,7 +300,9 @@ impl From<JobRef> for In {
 }
 
 /// A job a mapping asked for ([`Graph::run`](crate::Graph::run)): an
-/// input of another, or merged into the map's result.
+/// input of another, or merged into the map's result. (A wrapper, not the
+/// job itself: a job is also a variable, and `.into()` turns a variable
+/// into an input of its own kind.)
 #[derive(Clone, Copy)]
 pub struct JobRef(pub(crate) &'static Job);
 
@@ -320,6 +341,9 @@ pub(crate) struct Job {
     state: RefCell<State>,
     /// The inputs' hashes its state is for.
     seen: RefCell<Option<Vec<[u8; 32]>>>,
+    /// How many maps' evaluations use it: with none, it lets go of its
+    /// output (asked for again, it asks the cache again).
+    users: Cell<u32>,
 }
 
 impl Job {
@@ -332,6 +356,21 @@ impl Job {
             State::Ended(status, out) => Some(Outcome::Ran(*status, out.clone())),
             State::Skipped(why) => Some(Outcome::Skipped(why.clone())),
             _ => None,
+        }
+    }
+
+    /// An evaluation uses it.
+    pub(crate) fn used(&self) {
+        self.users.set(self.users.get() + 1);
+    }
+
+    /// An evaluation no longer uses it: with no other, its result goes
+    /// (a run in flight still ends and is stored).
+    pub(crate) fn unused(&self) {
+        self.users.set(self.users.get() - 1);
+        if self.users.get() == 0 && matches!(*self.state.borrow(), State::Ended(..) | State::Skipped(_)) {
+            *self.state.borrow_mut() = State::Asking;
+            *self.seen.borrow_mut() = None;
         }
     }
 
