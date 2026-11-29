@@ -28,7 +28,8 @@ fn setup(k: &mut Kernel) {
     let input = Source::new();
     input.file("/a.def", b"struct alpha\n");
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
-    let generate = purebin_map::Tool::new(k, cache, "gen", purebin::include_aligned!("../bin/gen"), &["/"], |p, fds, files| {
+    cache.use_for_runs(); // every run answered from the cache when it can be
+    let generate = sys::run::Tool::new(k, "gen", purebin::include_aligned!("../bin/gen"), &["/"], |p, fds, files| {
         purebin::syscalls!(p, {
             SET_TID_ADDRESS => sys::process::set_tid_address,
             OPENAT          => files.openat(),

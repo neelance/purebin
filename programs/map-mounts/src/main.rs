@@ -24,6 +24,7 @@ fn setup(k: &mut Kernel) {
     let c0 = Tree::empty().file("/x.inc", b"field one\n");
     let config = Timeline::new(&[("the first", c0.clone()), ("edit /config/x.inc", c0.file("/x.inc", b"field two\n"))]);
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
+    cache.use_for_runs(); // every run answered from the cache when it can be
     // The first run's input changes while it runs (after its reads, at
     // its mkdirat of /out): its stored result answers nothing current, so
     // it runs again before anything is published.
@@ -35,7 +36,7 @@ fn setup(k: &mut Kernel) {
         }
         Err(purebin::syscall::Errno::EEXIST) // /out is there
     };
-    let generate = purebin_map::Tool::new(k, cache, "gen", purebin::include_aligned!("../bin/gen"), &["/", "/config"], move |p, fds, files| {
+    let generate = sys::run::Tool::new(k, "gen", purebin::include_aligned!("../bin/gen"), &["/", "/config"], move |p, fds, files| {
         purebin::syscalls!(p, {
             SET_TID_ADDRESS => sys::process::set_tid_address,
             OPENAT          => files.openat(),

@@ -77,6 +77,7 @@ use core::cell::{Cell, RefCell};
 use purebin::kernel::{Ended, Node, Program};
 use crate::p9::Client;
 use purebin_posix::rerun::{Action, Decision, Memo};
+use purebin_posix::run::{Answer as RunAnswer, Engine, RunKey};
 use purebin_posix::fd::{S_IFDIR, S_IFLNK};
 use purebin_posix::fs::{FileSystem, Files, Output, Reads, Tree, TreeBuilder};
 use purebin::hash::{hex, sha256};
@@ -160,6 +161,17 @@ impl Cache {
         memo.action.set(Some(action));
         output.produced_by(action);
         action
+    }
+
+    /// Decides every run from now on ([`purebin_posix::run`]): the
+    /// harness picks the cache as the engine once, at setup.
+    pub fn use_for_runs(&'static self) {
+        purebin_posix::run::use_engine(self);
+    }
+
+    fn run_key(&'static self, key: &RunKey) -> Key {
+        let argv: Vec<&str> = key.argv.iter().map(String::as_str).collect();
+        self.key(&key.name, &argv, key.env)
     }
 
     /// The key of a run of the action `name` with `argv` and environment
@@ -405,6 +417,22 @@ impl Memo for Memoized {
             (Ended::Exited(status), Ok(())) => purebin::klog!("[{}] stored in the cache as {} (exit {status})", program.name(), self.name),
             (_, Err(e)) => purebin::klog!("[{}] storing in the cache failed: errno {}", program.name(), e.0),
         }
+    }
+}
+
+/// The cache as the engine of runs ([`purebin_posix::run`]): a run is
+/// answered from a stored execution whose reads hold, or waits for one
+/// with its key in flight.
+impl Engine for Cache {
+    fn decide(&'static self, key: &RunKey, holds: &dyn Fn(&[Vec<u8>]) -> bool, start: &mut dyn FnMut() -> &'static dyn Node) -> RunAnswer {
+        match self.run_key(key).decide(holds, start) {
+            Answer::Hit(record, tree) => RunAnswer::Hit(record.status, tree),
+            Answer::Wait(flight) => RunAnswer::Wait(flight),
+            Answer::Run => RunAnswer::Execute,
+        }
+    }
+    fn store(&'static self, key: &RunKey, ended: Ended, output: &'static dyn FileSystem, reads: &[&Reads], terminal: &[u8]) -> Result<(), purebin::Errno> {
+        self.run_key(key).store(ended, output, reads, terminal)
     }
 }
 

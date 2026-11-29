@@ -7,4 +7,3 @@ description = "A tool run per item of an input tree, each run cached"
 [dependencies]
 purebin = { path = "../purebin" }
 purebin-posix = { path = "../purebin-posix" }
-purebin-host = { path = "../purebin-host" }

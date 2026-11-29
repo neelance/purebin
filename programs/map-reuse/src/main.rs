@@ -5,7 +5,8 @@
 #![no_main]
 
 use purebin::{Kernel, println};
-use purebin_map::{Map, Tool};
+use purebin_map::Map;
+use purebin_posix::run::Tool;
 use purebin_posix as sys;
 use sys::fs::Source;
 
@@ -15,7 +16,8 @@ fn setup(k: &mut Kernel) {
     let input = Source::new();
     input.file("/a.txt", b"from a\n").file("/b.txt", b"from b\n");
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
-    let copy = Tool::new(k, cache, "slowcopy", purebin::include_aligned!("../bin/slowcopy"), &["/"], |p, fds, files| {
+    cache.use_for_runs(); // every run answered from the cache when it can be
+    let copy = Tool::new(k, "slowcopy", purebin::include_aligned!("../bin/slowcopy"), &["/"], |p, fds, files| {
         purebin::syscalls!(p, {
             SET_TID_ADDRESS => sys::process::set_tid_address,
             NANOSLEEP       => sys::thread::nanosleep,

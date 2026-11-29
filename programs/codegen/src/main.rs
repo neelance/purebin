@@ -53,7 +53,8 @@ fn setup(k: &mut Kernel) {
     // One run of gen per .def file; what each reads (its .def, the files
     // it includes) and writes is seen from the run.
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
-    let generate = purebin_map::Tool::new(k, cache, "codegen", purebin::include_aligned!("../bin/gen"), &["/"], |p, fds, files| {
+    cache.use_for_runs(); // every run answered from the cache when it can be
+    let generate = sys::run::Tool::new(k, "codegen", purebin::include_aligned!("../bin/gen"), &["/"], |p, fds, files| {
         purebin::syscalls!(p, {
             SET_TID_ADDRESS => sys::process::set_tid_address,
             OPENAT          => files.openat(),

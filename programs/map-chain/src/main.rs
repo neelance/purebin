@@ -10,7 +10,8 @@
 extern crate alloc;
 
 use purebin::{Kernel, println};
-use purebin_map::{Map, Tool, files};
+use purebin_map::{Map, files};
+use purebin_posix::run::Tool;
 use purebin_posix as sys;
 use purebin_timeline::Timeline;
 use sys::fs::{Source, Tree};
@@ -36,8 +37,9 @@ fn setup(k: &mut Kernel) {
         ("put back b.def (both from the cache)", v5),
     ]);
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
+    cache.use_for_runs(); // every run answered from the cache when it can be
 
-    let generate = Tool::new(k, cache, "gen", purebin::include_aligned!("../bin/gen"), &["/"], |p, fds, files| {
+    let generate = Tool::new(k, "gen", purebin::include_aligned!("../bin/gen"), &["/"], |p, fds, files| {
         purebin::syscalls!(p, {
             SET_TID_ADDRESS => sys::process::set_tid_address,
             OPENAT          => files.openat(),
@@ -50,7 +52,7 @@ fn setup(k: &mut Kernel) {
             EXIT_GROUP      => sys::process::exit,
         });
     });
-    let size = Tool::new(k, cache, "size", purebin_lua::binary(), &["/", "/tool"], |p, fds, files| {
+    let size = Tool::new(k, "size", purebin_lua::binary(), &["/", "/tool"], |p, fds, files| {
         purebin_lua::register(p, fds, files);
     });
     let script = Source::new();

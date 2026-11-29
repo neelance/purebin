@@ -1,10 +1,11 @@
 //! A mapped build step: tools run per item of an input tree, each run
-//! cached on its own, the outputs a mapping merges merged into the input
+//! decided on its own, the outputs a mapping merges merged into the input
 //! for the output tree. A run's output may be another's input: a chain of
 //! runs per item.
 //!
 //! ```ignore
-//! let generate = Tool::new(k, cache, "gen", GEN, &["/"], |p, fds, files| {
+//! cache.use_for_runs();                      // runs answered from the action cache (else always executed)
+//! let generate = sys::run::Tool::new(k, "gen", GEN, &["/"], |p, fds, files| {
 //!     purebin::syscalls!(p, { OPENAT => files.openat(), READ => fds.read(), /* ... */ });
 //! });
 //! let step = Map::new("codegen", input, move |tree, g| {
@@ -19,7 +20,7 @@
 //! A chain per item: a second tool whose input is the first one's output.
 //!
 //! ```ignore
-//! let size = Tool::new(k, cache, "size", LUA, &["/", "/tool"], |p, fds, files| { /* ... */ });
+//! let size = Tool::new(k, "size", LUA, &["/", "/tool"], |p, fds, files| { /* ... */ });
 //! let a = g.run(generate, &["gen", path], &[input.into()]);
 //! let b = g.run(size, &["lua", "/tool/size.lua", &h], &[a.into(), script.into()]);
 //! g.merge(b);                                // only b's output goes into the result
@@ -28,7 +29,8 @@
 //! **The inputs** are variables ([`Var`]: a `Source`, a timeline, another
 //! map's reader). The map's own (its mapping looks at it) is merged with
 //! the outputs; each run mounts its own inputs at its tool's mount points
-//! ([`Tool::new`]). A change is a different tree (by content hash).
+//! ([`Tool::new`], `purebin_posix::run`). A change is a different tree (by
+//! content hash).
 //!
 //! **The mapping** (a function in the harness) looks at the map's input
 //! tree and says which runs there are, each by its tool, arguments and
@@ -36,18 +38,19 @@
 //! again whenever the map's input changes. A run asked for again (the same
 //! tool, arguments and inputs) is the same one: its result stays.
 //!
-//! **A run** is its tool with its arguments and inputs; an execution is
-//! a process doing it, which sees the inputs read-only (its reads are
-//! tracked, [`Reads`](purebin_posix::fs::Reads)) and writes into `/out`, a
-//! fresh empty tree of its own. Executions that don't depend on each other
-//! go at once (programs on the one CPU, interleaved). Whenever a run's
-//! inputs change, the action cache ([`purebin_host::cache`]) is asked
-//! about it: a record with the same arguments whose reads hold (from this
-//! boot or an earlier one) is its result; an execution with the same key
-//! in flight is waited for, then asked about again; else the tool
-//! executes, and its output and reads are stored, whatever its exit status
-//! (a failure is a result: a hit on it fails again without executing the
-//! tool). An execution the kernel aborts
+//! **A run** ([`Run`]: `purebin_posix::run`) is its tool with its
+//! arguments and inputs; an execution is a process doing it, which sees
+//! the inputs read-only (its reads are tracked,
+//! [`Reads`](purebin_posix::fs::Reads)) and writes into `/out`, a fresh
+//! empty tree of its own. Executions that don't depend on each other go at
+//! once (programs on the one CPU, interleaved). Whenever a run's inputs
+//! change, the engine the harness picked is asked about it: with the
+//! action cache (`purebin_host::cache`), a record with the same arguments
+//! whose reads hold (from this boot or an earlier one) is its result; an
+//! execution with the same key in flight is waited for, then asked about
+//! again; else the tool executes, and its output and reads are stored,
+//! whatever its exit status (a failure is a result: a hit on it fails
+//! again without executing the tool). An execution the kernel aborts
 //! ([`Program::abort`](purebin::Program::abort)) fails without being
 //! stored. A run whose input is another run that failed isn't executed. A
 //! run whose input recomputes to the same tree is a cache hit.
@@ -70,8 +73,6 @@
 
 extern crate alloc;
 
-mod run;
-
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -79,8 +80,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use run::{Run, Outcome};
-pub use run::{In, RunRef, Tool};
+use purebin_posix::run::{In, Outcome, Run, RunRef, Tool};
 use purebin::kernel::{Node, Step, Subsystem};
 use purebin_posix::fs::{Item, Tree, Var};
 

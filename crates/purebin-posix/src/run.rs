@@ -1,9 +1,17 @@
 //! A tool and its runs as nodes: [`Tool`] (a template, the harness's setup
 //! for its processes, the points where each execution mounts its inputs,
-//! its pooled workers) and runs (a tool with given arguments and inputs: the
-//! cache asked, the tool executed or waited for, its exit status and output
-//! tree, for its inputs as they are). An execution is a process doing a
-//! run; a run may need none (a cache hit).
+//! its pooled workers) and [`Run`]s (a tool with given arguments and
+//! inputs: the engine asked, the tool executed or waited for, its exit
+//! status and output tree, for its inputs as they are). An execution is a
+//! process doing a run; a run may need none (a cache hit).
+//!
+//! **The engine** decides whether a run needs an execution: the plain one
+//! (the default) always executes; the action cache
+//! (`purebin_host::cache`, picked once in setup with `cache.use_for_runs()`)
+//! answers from a stored execution whose reads hold, or waits for one with
+//! the same key in flight. Runs are deterministic by the harness's design:
+//! a run's exit status and output tree depend only on its inputs (the
+//! terminal output isn't part of the result).
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -13,9 +21,69 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
 use purebin::kernel::{EXIT_ABORTED, Ended, Kernel, Node, Program, Step, Template};
-use purebin_host::cache::{Answer, Cache, Key};
-use purebin_posix::fd::Fds;
-use purebin_posix::fs::{Files, Ram, Reads, Tree, Var};
+use purebin::syscall::Errno;
+use crate::fd::Fds;
+use crate::fs::{FileSystem, Files, Ram, Reads, Tree, Var};
+
+/// What a run is looked up and stored under: its tool's name, arguments
+/// and environment (the engine adds what else says what the run does,
+/// such as the kernel's identity). Its inputs are checked separately.
+pub struct RunKey {
+    pub name: String,
+    pub argv: Vec<String>,
+    pub env: &'static [&'static str],
+}
+
+/// An engine's answer to a run about to decide ([`Engine::decide`]).
+pub enum Answer {
+    /// A stored execution whose reads hold now: its exit status and
+    /// output tree.
+    Hit(u32, Tree),
+    /// An execution with the same key is in flight: decide again once
+    /// this node is current (that execution stored).
+    Wait(&'static dyn Node),
+    /// The execution started (`start`).
+    Execute,
+}
+
+/// What decides whether a run needs an execution, and keeps what one
+/// produced (see the [module docs](self)).
+pub trait Engine {
+    /// A stored execution of `key` whose read sets hold now (`holds`:
+    /// true for a record's, one set per input, in order); else, if one
+    /// with this key is in flight, wait for it; else `start` starts one
+    /// (the node that will store it).
+    fn decide(&'static self, key: &RunKey, holds: &dyn Fn(&[Vec<u8>]) -> bool, start: &mut dyn FnMut() -> &'static dyn Node) -> Answer;
+    /// Stores an execution of `key` that `ended` (an abort isn't a
+    /// result), with its output, reads and terminal output; ends its claim.
+    fn store(&'static self, key: &RunKey, ended: Ended, output: &'static dyn FileSystem, reads: &[&Reads], terminal: &[u8]) -> Result<(), Errno>;
+}
+
+/// The plain engine: every run is executed, nothing is kept.
+struct Plain;
+
+impl Engine for Plain {
+    fn decide(&'static self, _key: &RunKey, _holds: &dyn Fn(&[Vec<u8>]) -> bool, start: &mut dyn FnMut() -> &'static dyn Node) -> Answer {
+        start();
+        Answer::Execute
+    }
+    fn store(&'static self, _key: &RunKey, _ended: Ended, _output: &'static dyn FileSystem, _reads: &[&Reads], _terminal: &[u8]) -> Result<(), Errno> {
+        Ok(())
+    }
+}
+
+static mut ENGINE: &'static dyn Engine = &Plain;
+
+/// Runs are decided by `engine` from now on (at setup: for every run).
+pub fn use_engine(engine: &'static dyn Engine) {
+    // SAFETY: one CPU; the kernel never runs concurrently with itself.
+    unsafe { ENGINE = engine };
+}
+
+fn engine() -> &'static dyn Engine {
+    // SAFETY: as in use_engine.
+    unsafe { ENGINE }
+}
 
 /// A variable that stands for another, switched per execution: a pooled
 /// image mounts these, and each execution points them at its run's inputs.
@@ -37,7 +105,7 @@ impl Var for Slot {
     fn tree(&self) -> Tree {
         self.0.get().tree()
     }
-    fn kind(&self) -> purebin_posix::fs::Kind {
+    fn kind(&self) -> crate::fs::Kind {
         self.0.get().kind()
     }
 }
@@ -48,7 +116,6 @@ impl Var for Slot {
 /// template), its runs, and how they went. Lives for the rest of the boot.
 pub struct Tool {
     name: &'static str,
-    cache: &'static Cache,
     template: &'static Template,
     setup: Box<dyn Fn(&'static Program, &'static Fds, &'static Files)>,
     /// Where each execution mounts its inputs (`/` first).
@@ -62,12 +129,12 @@ pub struct Tool {
 }
 
 impl Tool {
-    /// A tool named `name` (its runs' cache records are under that name):
+    /// A tool named `name` (its runs' records are under that name):
     /// `elf` (a template named after it), each execution a process of its
     /// own with its inputs at `mounts` (absolute, `/` first: one input per
-    /// point, [`Graph::run`](crate::Graph::run)), its output at `/out`;
+    /// point, `purebin_map::Graph::run`), its output at `/out`;
     /// `setup` gives each its syscall table.
-    pub fn new(k: &mut Kernel, cache: &'static Cache, name: &'static str, elf: &'static [u8], mounts: &[&'static str], setup: impl Fn(&'static Program, &'static Fds, &'static Files) + 'static) -> &'static Tool {
+    pub fn new(k: &mut Kernel, name: &'static str, elf: &'static [u8], mounts: &[&'static str], setup: impl Fn(&'static Program, &'static Fds, &'static Files) + 'static) -> &'static Tool {
         assert!(mounts.first() == Some(&"/"), "tool {name}: its first mount point is /");
         for at in mounts {
             assert!(at.starts_with('/'), "tool {name}: mount point must be absolute: {at}");
@@ -75,7 +142,6 @@ impl Tool {
         let points = mounts.to_vec();
         let tool: &'static Tool = Box::leak(Box::new(Tool {
             name,
-            cache,
             template: k.template(name, elf),
             setup: Box::new(setup),
             points,
@@ -95,15 +161,14 @@ impl Tool {
 
     /// Its run with `argv` (`argv[0]` included) on `inputs` (one per mount
     /// point): made on the first ask, the same one after.
-    pub(crate) fn run(&'static self, argv: Vec<String>, inputs: &[In]) -> &'static Run {
+    #[doc(hidden)]
+    pub fn run(&'static self, argv: Vec<String>, inputs: &[In]) -> &'static Run {
         assert!(inputs.len() == self.points.len(), "tool {}: {} inputs for {} mount points", self.name, inputs.len(), self.points.len());
         let id = (argv, inputs.iter().map(|i| i.id()).collect::<Vec<_>>());
         if let Some(run) = self.runs.borrow().get(&id) {
             return run;
         }
-        let env = self.template.environment();
-        let refs: Vec<&str> = id.0.iter().map(String::as_str).collect();
-        let key = self.cache.key(&format!("tool\0{}", self.name), &refs, env);
+        let key = RunKey { name: format!("tool\0{}", self.name), argv: id.0.clone(), env: self.template.environment() };
         let run: &'static Run = Box::leak(Box::new(Run {
             tool: self,
             argv: id.0.clone(),
@@ -173,7 +238,7 @@ impl purebin::kernel::Subsystem for Tool {
 }
 
 /// A process executing the tool for one run, as a node: it holds the
-/// run's claim in the cache, and is current between executions (once one
+/// run's claim with the engine, and is current between executions (once one
 /// is stored and its result given to its run). One per image of the tool
 /// (a process's descriptors, files, slots and output, made once and
 /// reused: `Template::spawn`), for each execution in that image.
@@ -194,17 +259,17 @@ struct Worker {
 
 impl Worker {
     /// Its execution's `program` exited: it's stored (any exit is a
-    /// result, an abort isn't: `Key::store`), which ends the run's claim,
+    /// result, an abort isn't: [`Engine::store`]), which ends the run's claim,
     /// and the run has its result at once (the image's next execution may
     /// start before the run is advanced again); the process is released
     /// once the kernel is idle. On the exit itself, whether or not anything
     /// still needs the run (one no evaluation uses any more).
     fn finish(&'static self, program: &'static Program) {
         let Some((_, run)) = self.execution.borrow_mut().take() else { return };
-        let (label, key) = (run.label(), &run.key);
+        let label = run.label();
         let ended = program.ended().expect("an exited execution");
-        if let Err(e) = key.store(ended, self.out, &self.reads, b"") {
-            purebin::klog!("tool {}: storing `{label}` in the cache failed: errno {}", self.tool, e.0);
+        if let Err(e) = engine().store(&run.key, ended, self.out, &self.reads, b"") {
+            purebin::klog!("tool {}: storing `{label}` failed: errno {}", self.tool, e.0);
         }
         let done = match ended {
             // Its bytes shared: the tree keeps them when the image's next
@@ -245,7 +310,8 @@ impl In {
     }
 
     /// What it is (its identity, for reusing a run asked for again).
-    pub(crate) fn id(self) -> usize {
+    #[doc(hidden)]
+    pub fn id(self) -> usize {
         match self {
             In::Var(v) => v as *const dyn Var as *const () as usize,
             In::Run(r) => r.0 as *const Run as usize,
@@ -272,15 +338,15 @@ impl From<RunRef> for In {
     }
 }
 
-/// A run a mapping asked for ([`Graph::run`](crate::Graph::run)): an
+/// A run a mapping asked for (`purebin_map::Graph::run`): an
 /// input of another, or merged into the map's result. (A wrapper, not the
 /// run itself: a run is also a variable, and `.into()` turns a variable
 /// into an input of its own kind.)
 #[derive(Clone, Copy)]
-pub struct RunRef(pub(crate) &'static Run);
+pub struct RunRef(#[doc(hidden)] pub &'static Run);
 
 enum State {
-    /// Not asked yet: its first `advance` asks the cache (a hit, a wait,
+    /// Not asked yet: its first `advance` asks the engine (a hit, a wait,
     /// or an execution).
     Asking,
     /// An execution with its key is in flight (a worker, for these inputs
@@ -295,27 +361,28 @@ enum State {
 }
 
 /// What became of a run (once it's current).
-pub(crate) enum Outcome {
+#[doc(hidden)]
+pub enum Outcome {
     Ran(u32, Tree),
     Skipped(String),
 }
 
 /// A tool with given arguments and inputs, as a node: current once it has
 /// its exit status and output for its inputs as they are. When they
-/// change, it asks the cache again (a hit if what it read still holds),
+/// change, it asks the engine again (a hit if what it read still holds),
 /// and the tool executes only on a miss. If an input is a run that failed,
 /// it isn't executed.
-pub(crate) struct Run {
+pub struct Run {
     tool: &'static Tool,
     argv: Vec<String>,
     inputs: Vec<In>,
-    /// What it's looked up and stored under in the cache.
-    key: Key,
+    /// What the engine looks it up and stores it under.
+    key: RunKey,
     state: RefCell<State>,
     /// The inputs' hashes its state is for.
     seen: RefCell<Option<Vec<[u8; 32]>>>,
     /// How many maps' evaluations use it: with none, it lets go of its
-    /// output (asked for again, it asks the cache again).
+    /// output (asked for again, it asks the engine again).
     users: Cell<u32>,
     /// Itself, for the execution that gives it its result ([`Worker::finish`]).
     me: core::cell::OnceCell<&'static Run>,
@@ -323,7 +390,8 @@ pub(crate) struct Run {
 
 impl Run {
     /// What became of it, once it's current.
-    pub(crate) fn outcome(&self) -> Option<Outcome> {
+    #[doc(hidden)]
+    pub fn outcome(&self) -> Option<Outcome> {
         if !self.current() {
             return None;
         }
@@ -344,13 +412,15 @@ impl Run {
     }
 
     /// An evaluation uses it.
-    pub(crate) fn used(&self) {
+    #[doc(hidden)]
+    pub fn used(&self) {
         self.users.set(self.users.get() + 1);
     }
 
     /// An evaluation no longer uses it: with no other, its result goes
     /// (an execution in flight still ends and is stored).
-    pub(crate) fn unused(&self) {
+    #[doc(hidden)]
+    pub fn unused(&self) {
         self.users.set(self.users.get() - 1);
         if self.users.get() == 0 && matches!(*self.state.borrow(), State::Ended(..) | State::Skipped(_)) {
             *self.state.borrow_mut() = State::Asking;
@@ -358,7 +428,8 @@ impl Run {
         }
     }
 
-    pub(crate) fn label(&self) -> String {
+    /// Its arguments, as a command line (for messages).
+    pub fn label(&self) -> String {
         self.argv.join(" ")
     }
 
@@ -379,8 +450,8 @@ impl Run {
         })
     }
 
-    /// Asks the cache: its result, an execution in flight to wait for, or
-    /// a worker started.
+    /// Asks the engine: its result, an execution in flight to wait for,
+    /// or a worker started.
     fn ask(&self) {
         if let Some(why) = self.failed_input() {
             *self.state.borrow_mut() = State::Skipped(why);
@@ -391,7 +462,7 @@ impl Run {
         // A record holds if what it read of each input is still so.
         let holds = |sets: &[Vec<u8>]| sets.len() == inputs.len() && inputs.iter().zip(sets).all(|(var, set)| Reads::hold_in(*var, set));
         let mut started = None;
-        let answer = self.key.decide(holds, || {
+        let answer = engine().decide(&self.key, &holds, &mut || {
             purebin::klog!("tool {}: running `{label}`", self.tool.name);
             let me = *self.me.get().expect("a run knows itself");
             let w = self.tool.spawn(me, &inputs);
@@ -399,15 +470,15 @@ impl Run {
             w
         });
         *self.state.borrow_mut() = match answer {
-            Answer::Hit(record, tree) => {
+            Answer::Hit(status, tree) => {
                 self.tool.hits.set(self.tool.hits.get() + 1);
-                State::Ended(record.status, tree)
+                State::Ended(status, tree)
             }
             Answer::Wait(flight) => {
                 purebin::klog!("tool {}: `{label}` is in flight: waiting for it", self.tool.name);
                 State::Waiting(flight)
             }
-            Answer::Run => {
+            Answer::Execute => {
                 self.tool.ran.set(self.tool.ran.get() + 1);
                 State::Running(started.expect("tool: the execution started"))
             }
@@ -435,9 +506,9 @@ impl Node for Run {
         }
     }
 
-    /// Its inputs changed: ask the cache again. A wait is over: ask
+    /// Its inputs changed: ask the engine again. A wait is over: ask
     /// again. (An execution gives it its result when it ends:
-    /// [`Worker::finish`].)
+    /// `Worker::finish`.)
     fn advance(&self) -> Step {
         let now = Some(self.hashes());
         if *self.seen.borrow() != now {
