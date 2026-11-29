@@ -100,7 +100,9 @@ To write a kernel for a program, read `README.md` first.
     syscall table, `register`: the test programs' scripts), `purebin-map` (a tool run per item of an
     input tree, each run cached, outputs merged into the input: a graph of
     runs per item, `Tool`s and a `Graph` whose jobs take variables or other
-    jobs' outputs, the merged ones' outputs in the result),
+    jobs' outputs, the merged ones' outputs in the result; a tool keeps its
+    jobs, one per arguments and inputs, and a run gives its job its result
+    when it ends),
     `purebin-timeline` (a test in phases, on the public graph only:
     `Timeline`, versions of a tree declared up front, moved on (`next`)
     by a `steps` node observing what depends on them; `then`).
