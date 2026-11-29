@@ -47,8 +47,6 @@ use purebin::hash::{Sha256, sha256};
 use crate::fd::{OpenFile, S_IFDIR, S_IFLNK, Stat};
 use purebin::syscall::Errno;
 
-const S_IFMT: u32 = 0o170000;
-
 /// What was seen of one path (`None`: not observed that way).
 #[derive(Clone, Default, PartialEq)]
 struct Seen {
@@ -143,7 +141,7 @@ impl Reads {
 
     /// A `stat` of `path`.
     pub(super) fn stated(&self, path: &[u8], st: &Stat) {
-        if self.named.is_some() && st.mode & S_IFMT != S_IFDIR {
+        if self.named.is_some() && st.file_type() != S_IFDIR {
             return; // its name says it
         }
         self.note(path, (st.mode, st.size), |s| &mut s.meta);
@@ -151,7 +149,7 @@ impl Reads {
 
     /// `path` opened as `file` (node `node`).
     pub(super) fn opened(&self, path: &[u8], node: usize, file: &Rc<dyn OpenFile>) {
-        let dir = file.stat().mode & S_IFMT == S_IFDIR;
+        let dir = file.stat().file_type() == S_IFDIR;
         if self.named.is_some() && !dir {
             return; // its name says it
         }
@@ -319,7 +317,7 @@ impl Reads {
             now.meta = Some((st.mode, st.size));
         }
         if was.contents.is_some() {
-            now.contents = if st.mode & S_IFMT == S_IFDIR {
+            now.contents = if st.file_type() == S_IFDIR {
                 Some(listing_hash(fs, node))
             } else {
                 fs.open(node, Access::READ).ok().map(|f| contents_hash(&*f))
@@ -336,7 +334,7 @@ impl Reads {
 /// aren't about the path itself.
 fn kind_of(fs: &dyn FileSystem, result: Result<usize, Errno>) -> Option<u32> {
     match result {
-        Ok(node) => Some(fs.stat(node).mode & S_IFMT),
+        Ok(node) => Some(fs.stat(node).file_type()),
         Err(Errno::ENOENT | Errno::ENOTDIR) => Some(0),
         Err(_) => None,
     }

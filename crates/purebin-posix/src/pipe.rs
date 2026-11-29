@@ -33,14 +33,12 @@ use core::cell::{Cell, RefCell};
 
 use purebin::args::UserPtr;
 use purebin::handler;
-use crate::fd::{EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, O_RDONLY, O_WRONLY, Open, OpenFile, Stat};
+use crate::fd::{EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, O_RDONLY, O_WRONLY, Open, OpenFile, S_IFIFO, Stat};
 use purebin::syscall::{Ctx, Errno};
 
 /// How many bytes a pipe holds before writers block (Linux's default).
 pub const CAPACITY: usize = 64 << 10;
 
-pub(crate) const EPIPE: Errno = Errno(32);
-const S_IFIFO: u32 = 0o010000;
 
 /// A one-way byte channel: a pipe, or one direction of a connection
 /// ([`purebin_net`](purebin_net)). Readers and writers don't block here:
@@ -96,7 +94,7 @@ impl Chan {
             return Ok(0);
         }
         if !self.writing.get() || !self.reading.get() {
-            return Err(EPIPE);
+            return Err(Errno::EPIPE);
         }
         let mut buf = self.buf.borrow_mut();
         let n = data.len().min(self.capacity - buf.len());

@@ -159,7 +159,6 @@ const O_EXCL: u32 = 0o200;
 const O_TRUNC: u32 = 0o1000;
 const O_DIRECTORY: u32 = 0o40000; // AArch64 value
 const PATH_MAX: usize = 4096;
-const EXDEV: Errno = Errno(18);
 
 /// How a file is opened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -444,16 +443,15 @@ pub fn read_all(fs: &'static dyn FileSystem, node: usize) -> Result<Vec<u8>, Err
 }
 
 fn is_dir(st: &Stat) -> bool {
-    st.mode & 0o170000 == S_IFDIR
+    st.file_type() == S_IFDIR
 }
 
 fn is_link(st: &Stat) -> bool {
-    st.mode & 0o170000 == S_IFLNK
+    st.file_type() == S_IFLNK
 }
 
 /// How many symbolic links one lookup may follow (Linux's limit).
 const MAX_LINKS: usize = 40;
-const ELOOP: Errno = Errno(40);
 
 /// System locations a Linux program may look in, which exist here only if
 /// a file system provides them.
@@ -878,7 +876,7 @@ impl Files {
             if is_link(&st) && (!todo.is_empty() || follow_last) {
                 links += 1;
                 if links > MAX_LINKS {
-                    return Err(ELOOP);
+                    return Err(Errno::ELOOP);
                 }
                 let target = fs.readlink(node).unwrap_or_else(|| Rc::from(&b""[..]));
                 if let Some(r) = reads {
@@ -1084,7 +1082,7 @@ pub mod handlers {
         pub fn chdir(this: &Files, ctx, path: UserPtr<u8>) -> SysResult {
             let w = this.walk(path_arg(ctx, FdNum::AT_FDCWD, path)?, true)?;
             let node = w.node.ok_or(Errno::ENOENT)?;
-            if w.fs.stat(node).mode & 0o170000 != crate::fd::S_IFDIR {
+            if w.fs.stat(node).file_type() != crate::fd::S_IFDIR {
                 return Err(Errno::ENOTDIR);
             }
             ctx.program().set_cwd(w.full.as_bytes());
@@ -1142,7 +1140,7 @@ pub mod handlers {
             };
             let st = fs.stat(node);
             if is_link(&st) {
-                return Err(ELOOP); // O_NOFOLLOW on a link
+                return Err(Errno::ELOOP); // O_NOFOLLOW on a link
             }
             let is_dir = is_dir(&st);
             if flags & O_DIRECTORY != 0 && !is_dir {
@@ -1305,7 +1303,7 @@ pub mod handlers {
             let Some(node) = wf.node else { return Err(Errno::ENOENT) };
             let wt = this.walk(to, false)?;
             if !core::ptr::addr_eq(wf.fs, wt.fs) {
-                return Err(EXDEV);
+                return Err(Errno::EXDEV);
             }
             // A mount's root (also `/`) can't move or be replaced.
             if wf.rel.as_bytes().is_empty() || wt.rel.as_bytes().is_empty() {

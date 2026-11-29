@@ -16,38 +16,37 @@ pub const EXIT_UNIMPLEMENTED: u32 = 102;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Errno(pub u32);
 
-#[allow(missing_docs)]
-impl Errno {
-    pub const EPERM: Errno = Errno(1);
-    pub const ENOENT: Errno = Errno(2);
-    pub const EINTR: Errno = Errno(4);
-    pub const EIO: Errno = Errno(5);
-    pub const E2BIG: Errno = Errno(7);
-    pub const ENOEXEC: Errno = Errno(8);
-    pub const EBADF: Errno = Errno(9);
-    pub const ECHILD: Errno = Errno(10);
-    pub const EAGAIN: Errno = Errno(11);
-    pub const ENOMEM: Errno = Errno(12);
-    pub const EACCES: Errno = Errno(13);
-    pub const EFAULT: Errno = Errno(14);
-    pub const EBUSY: Errno = Errno(16);
-    pub const EEXIST: Errno = Errno(17);
-    pub const ENODEV: Errno = Errno(19);
-    pub const ENOTDIR: Errno = Errno(20);
-    pub const EISDIR: Errno = Errno(21);
-    pub const EINVAL: Errno = Errno(22);
-    pub const EMFILE: Errno = Errno(24);
-    pub const ENOTTY: Errno = Errno(25);
-    pub const ENOSPC: Errno = Errno(28);
-    pub const ESPIPE: Errno = Errno(29);
-    pub const EROFS: Errno = Errno(30);
-    pub const ERANGE: Errno = Errno(34);
-    pub const ENAMETOOLONG: Errno = Errno(36);
-    pub const ENOSYS: Errno = Errno(38);
-    pub const ENOTEMPTY: Errno = Errno(39);
-    pub const EAFNOSUPPORT: Errno = Errno(97);
-    pub const ENETUNREACH: Errno = Errno(101);
-    pub const ETIMEDOUT: Errno = Errno(110);
+/// The Linux error numbers the kernel knows: `Errno::NAME` and
+/// [`errno_name`], from one list.
+macro_rules! errnos {
+    ($($name:ident = $n:literal),* $(,)?) => {
+        #[allow(missing_docs)]
+        impl Errno {
+            $(pub const $name: Errno = Errno($n);)*
+        }
+
+        /// `e`'s name (`"ENOENT"`), or `"?"`.
+        #[doc(hidden)]
+        pub fn errno_name(e: Errno) -> &'static str {
+            match e.0 {
+                $($n => stringify!($name),)*
+                _ => "?",
+            }
+        }
+    };
+}
+
+errnos! {
+    EPERM = 1, ENOENT = 2, ESRCH = 3, EINTR = 4, EIO = 5, ENXIO = 6, E2BIG = 7, ENOEXEC = 8,
+    EBADF = 9, ECHILD = 10, EAGAIN = 11, ENOMEM = 12, EACCES = 13, EFAULT = 14, EBUSY = 16,
+    EEXIST = 17, EXDEV = 18, ENODEV = 19, ENOTDIR = 20, EISDIR = 21, EINVAL = 22, ENFILE = 23,
+    EMFILE = 24, ENOTTY = 25, ETXTBSY = 26, EFBIG = 27, ENOSPC = 28, ESPIPE = 29, EROFS = 30,
+    EMLINK = 31, EPIPE = 32, ERANGE = 34, ENAMETOOLONG = 36, ENOSYS = 38, ENOTEMPTY = 39,
+    ELOOP = 40, ENODATA = 61, EPROTO = 71, EOVERFLOW = 75, ENOTSOCK = 88, EMSGSIZE = 90,
+    ENOPROTOOPT = 92, EPROTONOSUPPORT = 93, EOPNOTSUPP = 95, EAFNOSUPPORT = 97, EADDRINUSE = 98,
+    EADDRNOTAVAIL = 99, ENETDOWN = 100, ENETUNREACH = 101, ECONNABORTED = 103, ECONNRESET = 104,
+    ENOBUFS = 105, EISCONN = 106, ENOTCONN = 107, ESHUTDOWN = 108, ETIMEDOUT = 110,
+    ECONNREFUSED = 111, EHOSTUNREACH = 113, EALREADY = 114, EINPROGRESS = 115, ECANCELED = 125,
 }
 
 /// What a handler returns: `Ok(value)` goes to x0 as is, `Err(e)` as `-e`.
@@ -483,23 +482,6 @@ fn preview(line: &mut Line, ptr: u64, limit: usize) {
     let _ = write!(line, "{}\"", if n == MAX && limit > MAX { "..." } else { "" });
 }
 
-#[doc(hidden)]
-pub fn errno_name(e: Errno) -> &'static str {
-    match e.0 {
-        1 => "EPERM", 2 => "ENOENT", 4 => "EINTR", 5 => "EIO", 9 => "EBADF", 11 => "EAGAIN",
-        12 => "ENOMEM", 13 => "EACCES", 14 => "EFAULT", 16 => "EBUSY", 17 => "EEXIST", 18 => "EXDEV", 19 => "ENODEV", 20 => "ENOTDIR",
-        21 => "EISDIR", 22 => "EINVAL", 24 => "EMFILE", 25 => "ENOTTY", 28 => "ENOSPC", 29 => "ESPIPE", 30 => "EROFS",
-        32 => "EPIPE", 34 => "ERANGE", 36 => "ENAMETOOLONG", 38 => "ENOSYS", 39 => "ENOTEMPTY", 40 => "ELOOP",
-        3 => "ESRCH", 6 => "ENXIO", 7 => "E2BIG", 8 => "ENOEXEC", 10 => "ECHILD", 23 => "ENFILE", 26 => "ETXTBSY",
-        27 => "EFBIG", 31 => "EMLINK", 61 => "ENODATA", 71 => "EPROTO", 75 => "EOVERFLOW",
-        88 => "ENOTSOCK", 90 => "EMSGSIZE", 92 => "ENOPROTOOPT", 93 => "EPROTONOSUPPORT", 95 => "EOPNOTSUPP",
-        97 => "EAFNOSUPPORT", 98 => "EADDRINUSE", 99 => "EADDRNOTAVAIL", 100 => "ENETDOWN", 101 => "ENETUNREACH",
-        103 => "ECONNABORTED", 104 => "ECONNRESET", 105 => "ENOBUFS", 106 => "EISCONN", 107 => "ENOTCONN",
-        108 => "ESHUTDOWN", 110 => "ETIMEDOUT", 111 => "ECONNREFUSED", 113 => "EHOSTUNREACH", 114 => "EALREADY",
-        115 => "EINPROGRESS", 125 => "ECANCELED",
-        _ => "?",
-    }
-}
 
 struct Upper<'a>(&'a str);
 

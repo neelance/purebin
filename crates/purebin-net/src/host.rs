@@ -154,12 +154,7 @@ fn own_address() -> Option<([u8; 6], [u8; 4], u8)> {
             }
             Some(("address", a)) => {
                 let (ip, prefix) = a.split_once('/')?;
-                let mut out = [0u8; 4];
-                let mut parts = ip.split('.');
-                for b in out.iter_mut() {
-                    *b = parts.next()?.parse().ok()?;
-                }
-                addr = Some((out, prefix.parse().ok()?));
+                addr = Some((ip.parse::<core::net::Ipv4Addr>().ok()?.octets(), prefix.parse().ok()?));
             }
             _ => {}
         }
@@ -404,7 +399,7 @@ impl HostNet {
             result => {
                 let ips: Vec<[u8; 4]> = result.into_iter().flatten().map(|a| match a { IpAddress::Ipv4(ip) => ip.octets() }).collect();
                 match ips.first() {
-                    Some(ip) => purebin::klog!("network: {} is {}.{}.{}.{}", out[i].host, ip[0], ip[1], ip[2], ip[3]),
+                    Some(ip) => purebin::klog!("network: {} is {}", out[i].host, core::net::Ipv4Addr::from(*ip)),
                     None => purebin::klog!("network: {} didn't resolve", out[i].host),
                 }
                 out[i].ips = Some(ips);
@@ -461,7 +456,7 @@ impl Subsystem for HostNet {
     fn summary(&self) {
         let inner = self.inner.borrow();
         let to = match &inner.own {
-            Some(l) => alloc::format!(" to {}.{}.{}.{}", l.ip[0], l.ip[1], l.ip[2], l.ip[3]),
+            Some(l) => alloc::format!(" to {}", core::net::Ipv4Addr::from(l.ip)),
             None => alloc::string::String::new(),
         };
         purebin::klog!("  host network: {} connections{to} (ports {:?}), {} made outbound", inner.accepted, inner.ports, inner.outbound);

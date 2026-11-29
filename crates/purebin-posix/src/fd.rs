@@ -766,8 +766,7 @@ pub mod handlers {
                 return Err(Errno::EACCES); // write-only
             }
             let st = f.file.stat();
-            const S_IFMT: u32 = 0o170000;
-            if st.mode & S_IFMT != S_IFREG {
+            if st.file_type() != S_IFREG {
                 return Err(Errno::ENODEV);
             }
             if len == 0 || offset as usize % purebin::mmu::PAGE_SIZE != 0 {
@@ -832,6 +831,11 @@ pub struct Stat {
 const _: () = assert!(core::mem::size_of::<Stat>() == 128);
 
 impl Stat {
+    /// The file type (`S_IFREG`, `S_IFDIR`, ...): the mode's [`S_IFMT`] bits.
+    pub fn file_type(&self) -> u32 {
+        self.mode & S_IFMT
+    }
+
     /// Node `node` of a file system on device `dev` (inode `node + 10`),
     /// owned by root, `size` bytes, last changed at `time` (seconds since
     /// 1970).
@@ -841,10 +845,14 @@ impl Stat {
     }
 }
 
+/// The file type bits of a mode ([`Stat::file_type`]), and the types.
+pub const S_IFMT: u32 = 0o170000;
 pub const S_IFREG: u32 = 0o100000;
 pub const S_IFDIR: u32 = 0o040000;
 pub const S_IFCHR: u32 = 0o020000;
 pub const S_IFLNK: u32 = 0o120000;
+pub const S_IFIFO: u32 = 0o010000;
+pub const S_IFSOCK: u32 = 0o140000;
 
 /// stdin, stdout and stderr look like a terminal's character device.
 fn tty_stat(ino: u64) -> Stat {

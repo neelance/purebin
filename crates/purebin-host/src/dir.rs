@@ -36,7 +36,7 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 
 use purebin_posix::fs::{Access, FileSystem};
-use purebin_posix::fd::{OpenFile, S_IFDIR, S_IFLNK, Stat, copy_at};
+use purebin_posix::fd::{OpenFile, S_IFDIR, S_IFLNK, S_IFMT, Stat, copy_at};
 use purebin::syscall::Errno;
 use crate::p9::{Attr, Client, DirEntry};
 
@@ -136,7 +136,7 @@ impl Host {
             dev: self.dev,
             ino: a.qid.1,
             // Links are 0777 on Linux whatever the host says (0755 on macOS).
-            mode: if a.mode & 0o170000 == S_IFLNK { S_IFLNK | 0o777 } else { a.mode },
+            mode: if a.mode & S_IFMT == S_IFLNK { S_IFLNK | 0o777 } else { a.mode },
             nlink: a.nlink as u32,
             size: a.size as i64,
             blksize: 4096,
@@ -186,7 +186,7 @@ impl FileSystem for Host {
         let path = self.path(node);
         let (attr, data) = self.client.borrow_mut().with(&path, |c, fid| {
             let attr = c.getattr(fid)?;
-            if attr.mode & 0o170000 == S_IFDIR {
+            if attr.mode & S_IFMT == S_IFDIR {
                 return Ok((attr, None));
             }
             Ok((attr, Some(c.read_all(fid)?)))

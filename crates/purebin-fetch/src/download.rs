@@ -380,7 +380,7 @@ impl Downloads {
         hosts.dedup();
         let mut list = String::new();
         for (host, port) in hosts {
-            let ips: Vec<String> = self.net.ips_of(host).iter().map(|ip| format!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3])).collect();
+            let ips: Vec<String> = self.net.ips_of(host).iter().map(|&ip| format!("{}", core::net::Ipv4Addr::from(ip))).collect();
             if !ips.is_empty() {
                 list += &format!("resolve = \"{host}:{port}:{}\"\n", ips.join(","));
             }

@@ -539,6 +539,25 @@ fn next_table(parent: usize, idx: usize) -> usize {
     }
 }
 
+/// The level-3 table for `va`, made (with its level-2 table) if missing.
+fn l3_table_made(va: usize) -> usize {
+    let l1 = L1_TABLE.load(Ordering::Relaxed);
+    next_table(next_table(l1, index(va, 1)), index(va, 2))
+}
+
+/// The level-3 table for `va`, if its tables exist.
+fn l3_table(va: usize) -> Option<usize> {
+    let mut t = L1_TABLE.load(Ordering::Relaxed);
+    for level in 1..=2 {
+        let e = table(t)[index(va, level)];
+        if e & VALID == 0 || e & TABLE_OR_PAGE == 0 {
+            return None;
+        }
+        t = (e & ADDR_MASK) as usize;
+    }
+    Some(t)
+}
+
 fn is_user_va(va: usize) -> bool {
     va < VA_LIMIT && !KERNEL_REGION.contains(&va) && !DEVICE_REGION.contains(&va)
 }
@@ -550,10 +569,7 @@ fn is_user_va(va: usize) -> bool {
 pub fn map_user_page(va: usize) {
     let va = align_down(va, PAGE_SIZE);
     assert!(is_user_va(va), "cannot map user page at {va:#x}: reserved for the kernel or out of range");
-    let l1 = L1_TABLE.load(Ordering::Relaxed);
-    let l2 = next_table(l1, index(va, 1));
-    let l3 = next_table(l2, index(va, 2));
-    let entry = &mut table(l3)[index(va, 3)];
+    let entry = &mut table(l3_table_made(va))[index(va, 3)];
     if *entry & VALID == 0 {
         *entry = alloc_frame() as u64 | USER_PAGE;
     }
@@ -583,10 +599,7 @@ pub static COPIED_PAGES: AtomicUsize = AtomicUsize::new(0);
 /// something was mapped there before. A page it replaces goes
 /// ([`drop_page`]).
 fn set_pte(va: usize, entry: u64) {
-    let l1 = L1_TABLE.load(Ordering::Relaxed);
-    let l2 = next_table(l1, index(va, 1));
-    let l3 = next_table(l2, index(va, 2));
-    let slot = &mut table(l3)[index(va, 3)];
+    let slot = &mut table(l3_table_made(va))[index(va, 3)];
     let old = *slot;
     *slot = entry;
     if old & VALID != 0 {
@@ -608,20 +621,7 @@ pub fn unmap_range(start: usize, end: usize) -> usize {
             va += PAGE_SIZE;
             continue;
         }
-        // The level-3 table for `va`, if there is one.
-        let mut t = L1_TABLE.load(Ordering::Relaxed);
-        let mut l3 = None;
-        for level in 1..=2 {
-            let e = table(t)[index(va, level)];
-            if e & VALID == 0 || e & TABLE_OR_PAGE == 0 {
-                break;
-            }
-            t = (e & ADDR_MASK) as usize;
-            if level == 2 {
-                l3 = Some(t);
-            }
-        }
-        let Some(l3) = l3 else {
+        let Some(l3) = l3_table(va) else {
             va = align_down(va, BLOCK) + BLOCK;
             continue;
         };
@@ -642,18 +642,8 @@ fn pte(va: usize) -> Option<u64> {
     if !is_user_va(va) {
         return None;
     }
-    let mut t = L1_TABLE.load(Ordering::Relaxed);
-    for level in 1..=3 {
-        let entry = table(t)[index(va, level)];
-        if entry & VALID == 0 || entry & TABLE_OR_PAGE == 0 {
-            return None;
-        }
-        if level == 3 {
-            return Some(entry);
-        }
-        t = (entry & ADDR_MASK) as usize;
-    }
-    None
+    let entry = table(l3_table(va)?)[index(va, 3)];
+    (entry & VALID != 0 && entry & TABLE_OR_PAGE != 0).then_some(entry)
 }
 
 /// True if the page holding `va` is a shared (copy-on-write) page.

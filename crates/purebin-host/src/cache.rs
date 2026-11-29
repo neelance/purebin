@@ -311,7 +311,7 @@ impl Cache {
         let mut lines: Vec<Vec<u8>> = Vec::new();
         for (path, node) in purebin_posix::fs::walk(fs, b"") {
             let st = fs.stat(node);
-            lines.push(match st.mode & 0o170000 {
+            lines.push(match st.file_type() {
                 S_IFDIR => [&b"d\t"[..], &path].concat(),
                 S_IFLNK => [&b"l\t"[..], &fs.readlink(node).unwrap_or_else(|| Rc::from(&b""[..])), b"\t", &path].concat(),
                 _ => {

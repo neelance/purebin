@@ -59,7 +59,7 @@ use core::cell::{Cell, OnceCell, RefCell};
 use purebin::args::{FdNum, UserPtr};
 use purebin::handler;
 use purebin::Program;
-use purebin_posix::fd::{EPOLLHUP, EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, O_RDWR, Open, OpenFile, Stat, wait_ready};
+use purebin_posix::fd::{EPOLLHUP, EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, O_RDWR, Open, OpenFile, S_IFSOCK, Stat, wait_ready};
 use purebin_posix::pipe::Chan;
 use purebin::syscall::{Ctx, Errno};
 
@@ -70,7 +70,6 @@ const AF_INET: u16 = 2;
 const SOCK_STREAM: u32 = 1;
 const SOCK_NONBLOCK: u32 = O_NONBLOCK;
 const SOCK_CLOEXEC: u32 = O_CLOEXEC;
-const S_IFSOCK: u32 = 0o140000;
 const EPOLLRDHUP: u32 = 0x2000;
 const MSG_DONTWAIT: u32 = 0x40;
 const MSG_NOSIGNAL: u32 = 0x4000;
@@ -79,16 +78,6 @@ const SO_TYPE: u32 = 3;
 const SO_ERROR: u32 = 4;
 const SO_ACCEPTCONN: u32 = 30;
 const IPPROTO_TCP: u32 = 6;
-
-const ENOTSOCK: Errno = Errno(88);
-const ENOPROTOOPT: Errno = Errno(92);
-const EPROTONOSUPPORT: Errno = Errno(93);
-const EADDRINUSE: Errno = Errno(98);
-const EADDRNOTAVAIL: Errno = Errno(99);
-const ENETUNREACH: Errno = Errno(101);
-const EISCONN: Errno = Errno(106);
-const ENOTCONN: Errno = Errno(107);
-const ECONNREFUSED: Errno = Errno(111);
 
 /// An IPv4 address and port.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -262,7 +251,7 @@ impl Net {
         let mut out = Vec::new();
         for o in self.outbound.borrow().iter() {
             for ip in o.ips.iter().flatten() {
-                out.extend_from_slice(alloc::format!("{}.{}.{}.{} {}\n", ip[0], ip[1], ip[2], ip[3], o.host).as_bytes());
+                out.extend_from_slice(alloc::format!("{} {}\n", core::net::Ipv4Addr::from(*ip), o.host).as_bytes());
             }
         }
         out
@@ -304,12 +293,12 @@ impl Net {
     /// Binds `addr` (port 0: a free one).
     fn bind(&'static self, mut addr: Addr) -> Result<Rc<Port>, Errno> {
         if !addr.is_local() {
-            return Err(EADDRNOTAVAIL);
+            return Err(Errno::EADDRNOTAVAIL);
         }
         if addr.port == 0 {
-            addr.port = self.free_port().ok_or(EADDRINUSE)?;
+            addr.port = self.free_port().ok_or(Errno::EADDRINUSE)?;
         } else if self.port(addr.port).is_some() {
-            return Err(EADDRINUSE);
+            return Err(Errno::EADDRINUSE);
         }
         let port = Rc::new(Port { net: self, addr, listening: Cell::new(false), queue: RefCell::new(VecDeque::new()) });
         self.ports.borrow_mut().insert(addr.port, Rc::downgrade(&port));
@@ -437,7 +426,7 @@ impl Socket {
     fn with_stream<T>(&self, f: impl FnOnce(&Stream) -> Result<T, Errno>) -> Result<T, Errno> {
         match &*self.state.borrow() {
             State::Connected(s, _) => f(s),
-            _ => Err(ENOTCONN),
+            _ => Err(Errno::ENOTCONN),
         }
     }
 }
@@ -552,7 +541,7 @@ impl Sockets {
     /// The socket behind `fd` and its open file (with `O_NONBLOCK`).
     fn sock_open(&self, fd: FdNum) -> Result<(Rc<Open>, Rc<Socket>), Errno> {
         let open = self.fds.get(fd.raw())?;
-        let s = (open.file.clone() as Rc<dyn core::any::Any>).downcast::<Socket>().map_err(|_| ENOTSOCK)?;
+        let s = (open.file.clone() as Rc<dyn core::any::Any>).downcast::<Socket>().map_err(|_| Errno::ENOTSOCK)?;
         Ok((open, s))
     }
 }
@@ -585,10 +574,10 @@ pub mod handlers {
             }
             let kind = typ & !(SOCK_NONBLOCK | SOCK_CLOEXEC);
             if kind != SOCK_STREAM {
-                return Err(ctx.unsupported(EPROTONOSUPPORT, format_args!("socket type {kind} (only SOCK_STREAM)")));
+                return Err(ctx.unsupported(Errno::EPROTONOSUPPORT, format_args!("socket type {kind} (only SOCK_STREAM)")));
             }
             if protocol != 0 && protocol != IPPROTO_TCP {
-                return Err(EPROTONOSUPPORT);
+                return Err(Errno::EPROTONOSUPPORT);
             }
             this.fds.install(Socket::open(State::Fresh(None), typ), typ & SOCK_CLOEXEC != 0)
         }
@@ -665,14 +654,14 @@ pub mod handlers {
             let mut state = s.state.borrow_mut();
             let bound = match &mut *state {
                 State::Fresh(bound) => bound.take(),
-                State::Listening(_) | State::Connected(..) => return Err(EISCONN),
+                State::Listening(_) | State::Connected(..) => return Err(Errno::EISCONN),
             };
             if !to.is_local() {
                 // Outside the VM: only to an allowed destination.
                 let host = this.net.host.get().filter(|_| this.allows(to));
                 let Some(host) = host else {
                     *state = State::Fresh(bound);
-                    return Err(ENETUNREACH);
+                    return Err(Errno::ENETUNREACH);
                 };
                 let mine = match host.connect(to) {
                     Ok(m) => m,
@@ -686,7 +675,7 @@ pub mod handlers {
             }
             let Some(listener) = this.net.port(to.port).filter(|p| p.listening.get()) else {
                 *state = State::Fresh(bound);
-                return Err(ECONNREFUSED);
+                return Err(Errno::ECONNREFUSED);
             };
             // Our address: the bound one, or 127.0.0.1 and a free port.
             let bound = match bound {
@@ -742,7 +731,7 @@ pub mod handlers {
         pub fn setsockopt(this: &Sockets, ctx, fd: FdNum, level: u32, name: u32, value: UserPtr<u8>, len: u32) -> SysResult {
             let s = this.sock(fd)?;
             if level != SOL_SOCKET && level != IPPROTO_TCP {
-                return Err(ctx.unsupported(ENOPROTOOPT, format_args!("setsockopt level {level} option {name}")));
+                return Err(ctx.unsupported(Errno::ENOPROTOOPT, format_args!("setsockopt level {level} option {name}")));
             }
             let v = value.bytes(ctx, (len as usize).min(64))?.to_vec();
             s.options.borrow_mut().insert((level, name), v);
@@ -757,7 +746,7 @@ pub mod handlers {
         pub fn getsockopt(this: &Sockets, ctx, fd: FdNum, level: u32, name: u32, value: UserPtr<u8>, len: UserPtr<u32>) -> SysResult {
             let s = this.sock(fd)?;
             if level != SOL_SOCKET && level != IPPROTO_TCP {
-                return Err(ctx.unsupported(ENOPROTOOPT, format_args!("getsockopt level {level} option {name}")));
+                return Err(ctx.unsupported(Errno::ENOPROTOOPT, format_args!("getsockopt level {level} option {name}")));
             }
             let int = |v: u32| v.to_le_bytes().to_vec();
             let v = match (level, name) {
@@ -804,7 +793,7 @@ pub mod handlers {
                 return Err(ctx.unsupported(Errno::EINVAL, format_args!("sendto flags {flags:#x}")));
             }
             if !addr.is_null() {
-                return Err(EISCONN);
+                return Err(Errno::EISCONN);
             }
             let data = buf.bytes(ctx, len)?;
             match s.with_stream(|st| st.send.send(data)) {

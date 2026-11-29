@@ -242,7 +242,7 @@ impl Tree {
             let path = String::from_utf8_lossy(&path);
             let path = &*path;
             let st = fs.stat(node);
-            match st.mode & 0o170000 {
+            match st.file_type() {
                 S_IFDIR => b.dir(path),
                 S_IFLNK => b.symlink(path, &fs.readlink(node).unwrap_or_else(|| Rc::from(&b""[..]))),
                 _ => {
