@@ -1,0 +1,21 @@
+   [gen ran 2x, size ran 2x, published 1x, exit 0]
+   /a.size: 61 bytes, first field ONE
+   /b.size: 60 bytes, first field TWO
+-- edit b.def (its gen and its size run again)
+   [gen ran 3x, size ran 3x, published 2x, exit 0]
+   /a.size: 61 bytes, first field ONE
+   /b.size: 75 bytes, first field TWO
+-- edit README (no run read it; it's in the output)
+   [gen ran 3x, size ran 3x, published 3x, exit 0]
+   /a.size: 61 bytes, first field ONE
+   /b.size: 75 bytes, first field TWO
+-- uppercase a.def (gen runs again, writes the same a.h: its size doesn't)
+   [gen ran 4x, size ran 3x, published 4x, exit 0]
+   /a.size: 61 bytes, first field ONE
+   /b.size: 75 bytes, first field TWO
+-- make b.def fail (its gen fails: its size isn't run)
+   [gen ran 5x, size ran 3x, published 4x, exit 1]
+-- put back b.def (both from the cache)
+   [gen ran 5x, size ran 3x, published 5x, exit 0]
+   /a.size: 61 bytes, first field ONE
+   /b.size: 75 bytes, first field TWO

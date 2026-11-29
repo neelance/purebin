@@ -472,6 +472,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "map-chain"
+version = "0.1.0"
+dependencies = [
+ "purebin",
+ "purebin-host",
+ "purebin-map",
+ "purebin-posix",
+ "purebin-timeline",
+]
+
+[[package]]
 name = "map-mounts"
 version = "0.1.0"
 dependencies = [

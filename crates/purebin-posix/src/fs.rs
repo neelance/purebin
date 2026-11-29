@@ -660,6 +660,15 @@ impl Files {
         self.add_mount(at, fs, latest, m.var())
     }
 
+    /// Binds every mounted variable again (each run is given the trees
+    /// they hold now): for the owner of a pooled image that pointed the
+    /// variables it mounted at another run's inputs before a start.
+    pub fn bind_inputs(&self) {
+        for b in self.bound.borrow().iter() {
+            b.bind();
+        }
+    }
+
     /// Puts output `out` at `at`: each run of this program writes a tree
     /// there, published when the run ends per the output's rule (see
     /// [`Output`]). Processes it starts write there too (a
