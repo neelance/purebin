@@ -193,8 +193,8 @@ impl Cache {
     /// A record in action directory `dir` whose read sets hold now (one
     /// per `reads`), with its output tree (one whose tree can't be read
     /// is skipped).
-    fn find_record(&self, dir: &[u8], reads: &[&Reads]) -> Option<(Record, Tree)> {
-        let holds = |r: &Record| r.reads.len() == reads.len() && reads.iter().zip(&r.reads).all(|(r, e)| r.matches(e));
+    fn find_record(&self, dir: &[u8], holds: &dyn Fn(&[Vec<u8>]) -> bool) -> Option<(Record, Tree)> {
+        let holds = |r: &Record| holds(&r.reads);
         // The records in memory first; then any the host has that aren't.
         let mut fresh = Vec::new();
         for pass in 0..2 {
@@ -380,7 +380,8 @@ impl Memo for Memoized {
     /// output's rule for its status).
     fn decide(&self, program: &'static Program, reads: &[&'static Reads]) -> Decision {
         let key = self.cache.key(self.name, program.argv(), program.environment());
-        let answer = key.decide(reads, || self.action.get().expect("cache: the memo's action"));
+        let holds = |sets: &[Vec<u8>]| sets.len() == reads.len() && reads.iter().zip(sets).all(|(r, e)| r.matches(e));
+        let answer = key.decide(holds, || self.action.get().expect("cache: the memo's action"));
         *self.key.borrow_mut() = Some(key);
         let (record, tree) = match answer {
             Answer::Hit(record, tree) => (record, tree),
@@ -448,11 +449,12 @@ pub enum Answer {
 }
 
 impl Key {
-    /// A stored run whose read sets hold now; else, if a run with this
-    /// key is in flight, wait for it; else `start` starts one: the node
-    /// that will store it, which holds the claim.
-    pub fn decide(&self, reads: &[&Reads], start: impl FnOnce() -> &'static dyn Node) -> Answer {
-        if let Some((record, tree)) = self.lookup(reads) {
+    /// A stored run whose read sets hold now (`holds`: true for a
+    /// record's, one per input, in the order they were stored); else, if a
+    /// run with this key is in flight, wait for it; else `start` starts
+    /// one: the node that will store it, which holds the claim.
+    pub fn decide(&self, holds: impl Fn(&[Vec<u8>]) -> bool, start: impl FnOnce() -> &'static dyn Node) -> Answer {
+        if let Some((record, tree)) = self.cache.find_record(&self.dir, &holds) {
             return Answer::Hit(record, tree);
         }
         if self.flight.runner.get().is_some() {
@@ -460,12 +462,6 @@ impl Key {
         }
         self.flight.runner.set(Some(start()));
         Answer::Run
-    }
-
-    /// A stored run whose read sets (one per `reads`, in the order they
-    /// were stored) all hold now, with its output tree.
-    fn lookup(&self, reads: &[&Reads]) -> Option<(Record, Tree)> {
-        self.cache.find_record(&self.dir, reads)
     }
 
     /// Stores a run that `ended`: an exit, whatever its status, is a

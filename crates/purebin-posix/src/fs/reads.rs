@@ -178,7 +178,7 @@ impl Reads {
         }
         self.rechecks.set(self.rechecks.get() + 1);
         let seen = self.seen.borrow().clone();
-        let changed = seen.into_iter().find(|(path, was)| self.observe(path, was) != *was).map(|(path, _)| self.full(&path));
+        let changed = seen.into_iter().find(|(path, was)| observe(self.latest, Some(self.latest), self.latest.kind(), path, was) != *was).map(|(path, _)| self.full(&path));
         if changed.is_none() {
             *self.verified.borrow_mut() = tree;
         }
@@ -282,7 +282,15 @@ impl Reads {
     /// [`export`](Self::export)) says, in every way it observed.
     #[doc(hidden)]
     pub fn matches(&self, exported: &[u8]) -> bool {
-        parse(exported).is_some_and(|seen| seen.iter().all(|(path, was)| self.observe(path, was) == *was))
+        holds(self.latest, Some(self.latest), self.latest.kind(), exported)
+    }
+
+    /// True if `var`'s tree, as it is now, looks as `exported` (one read
+    /// set) says: a recorded run's reads checked against an input without
+    /// mounting it.
+    #[doc(hidden)]
+    pub fn hold_in(var: &dyn super::Var, exported: &[u8]) -> bool {
+        holds(&var.tree().view(), None, var.kind(), exported)
     }
 
     /// Takes `exported`'s observations as this run's (after a cache hit:
@@ -295,39 +303,49 @@ impl Reads {
         }
     }
 
-    /// `path` as the file system has it now, in the ways `was` observed it
-    /// (for a per-run view: as its source has it now).
-    fn observe(&self, path: &[u8], was: &Seen) -> Seen {
-        let fs = self.latest;
-        if path == NAMED {
-            let id = match fs.kind() {
-                Kind::Named(id) => Some(id.as_bytes().to_vec()),
-                _ => None,
-            };
-            return Seen { link: id, ..Seen::default() };
-        }
-        let node = fs.lookup(path);
-        let mut now = Seen::default();
-        if was.kind.is_some() {
-            now.kind = kind_of(fs, node);
-        }
-        let Ok(node) = node else { return now };
-        let st = fs.stat(node);
-        if was.meta.is_some() {
-            now.meta = Some((st.mode, st.size));
-        }
-        if was.contents.is_some() {
-            now.contents = if st.file_type() == S_IFDIR {
-                Some(listing_hash(fs, node))
-            } else {
-                fs.open(node, Access::READ).ok().map(|f| contents_hash(&*f))
-            };
-        }
-        if was.link.is_some() {
-            now.link = fs.readlink(node).map(|t| t.to_vec());
-        }
-        now
+}
+
+/// True if `fs` (of kind `kind`) looks as `exported` says, in every way
+/// it was observed. `lasting`: `fs` itself, if it lives for the run (its
+/// files can be opened, for one without [`contents`](FileSystem::contents)).
+fn holds(fs: &dyn FileSystem, lasting: Option<&'static dyn FileSystem>, kind: Kind, exported: &[u8]) -> bool {
+    parse(exported).is_some_and(|seen| seen.iter().all(|(path, was)| observe(fs, lasting, kind, path, was) == *was))
+}
+
+/// `path` as `fs` (of kind `kind`) has it now, in the ways `was` observed
+/// it (`lasting`: as for [`holds`]).
+fn observe(fs: &dyn FileSystem, lasting: Option<&'static dyn FileSystem>, kind: Kind, path: &[u8], was: &Seen) -> Seen {
+    if path == NAMED {
+        let id = match kind {
+            Kind::Named(id) => Some(id.as_bytes().to_vec()),
+            _ => None,
+        };
+        return Seen { link: id, ..Seen::default() };
     }
+    let node = fs.lookup(path);
+    let mut now = Seen::default();
+    if was.kind.is_some() {
+        now.kind = kind_of(fs, node);
+    }
+    let Ok(node) = node else { return now };
+    let st = fs.stat(node);
+    if was.meta.is_some() {
+        now.meta = Some((st.mode, st.size));
+    }
+    if was.contents.is_some() {
+        now.contents = if st.file_type() == S_IFDIR {
+            Some(listing_hash(fs, node))
+        } else {
+            match fs.contents(node) {
+                Some(bytes) => Some(purebin::hash::sha256(&bytes)),
+                None => lasting.and_then(|fs| fs.open(node, Access::READ).ok()).map(|f| contents_hash(&*f)),
+            }
+        };
+    }
+    if was.link.is_some() {
+        now.link = fs.readlink(node).map(|t| t.to_vec());
+    }
+    now
 }
 
 /// What a lookup result says about a path's kind; `None` for errors that

@@ -14,7 +14,7 @@ use core::cell::{Cell, RefCell};
 use purebin::kernel::{EXIT_ABORTED, Ended, Kernel, Node, Program, Step, Template};
 use purebin_host::cache::{Answer, Cache, Key};
 use purebin_posix::fd::Fds;
-use purebin_posix::fs::{Files, Mounted, Ram, Reads, Tree, Var};
+use purebin_posix::fs::{Files, Ram, Reads, Tree, Var};
 
 /// A variable that stands for another, switched per run: a pooled image
 /// mounts these, and each run points them at its job's inputs.
@@ -41,29 +41,6 @@ impl Var for Slot {
     }
 }
 
-/// Nothing: what a slot holds before its first run.
-struct Nothing;
-
-impl Node for Nothing {
-    fn current(&self) -> bool {
-        true
-    }
-}
-
-impl Var for Nothing {
-    fn tree(&self) -> Tree {
-        Tree::empty()
-    }
-}
-
-/// A mount point of the tool's runs, and what checks a recorded run's
-/// reads there (through a slot pointed at the asking job's input).
-struct Point {
-    at: &'static str,
-    slot: &'static Slot,
-    check: &'static Reads,
-}
-
 /// A tool run per job (see the [crate docs](crate)): a template and the
 /// harness's setup for each of its processes, the points where every run
 /// mounts its inputs (`/` first), its workers (one per image of the
@@ -73,7 +50,8 @@ pub struct Tool {
     cache: &'static Cache,
     template: &'static Template,
     setup: Box<dyn Fn(&'static Program, &'static Fds, &'static Files)>,
-    points: Vec<Point>,
+    /// Where each run mounts its inputs (`/` first).
+    points: Vec<&'static str>,
     workers: RefCell<Vec<&'static Worker>>,
     /// Its jobs, one per arguments and inputs (their identities), each
     /// made when first asked for and kept for the rest of the run.
@@ -90,16 +68,10 @@ impl Tool {
     /// `setup` gives each its syscall table.
     pub fn new(k: &mut Kernel, cache: &'static Cache, name: &'static str, elf: &'static [u8], mounts: &[&'static str], setup: impl Fn(&'static Program, &'static Fds, &'static Files) + 'static) -> &'static Tool {
         assert!(mounts.first() == Some(&"/"), "tool {name}: its first mount point is /");
-        let points = mounts
-            .iter()
-            .map(|at| {
-                assert!(at.starts_with('/'), "tool {name}: mount point must be absolute: {at}");
-                let slot = Slot::new(&Nothing);
-                let latest = Mounted::Var(slot).latest();
-                let check = Reads::new(latest, latest, Some(slot), at.trim_start_matches('/').as_bytes());
-                Point { at, slot, check }
-            })
-            .collect();
+        for at in mounts {
+            assert!(at.starts_with('/'), "tool {name}: mount point must be absolute: {at}");
+        }
+        let points = mounts.to_vec();
         let tool: &'static Tool = Box::leak(Box::new(Tool {
             name,
             cache,
@@ -159,8 +131,8 @@ impl Tool {
             let files = Files::new(fds, slots[0] as &'static dyn Var);
             let out = Ram::new();
             files.mount("/out", out);
-            for (point, slot) in points.iter().zip(&slots).skip(1) {
-                files.mount(point.at, *slot as &'static dyn Var);
+            for (at, slot) in points.iter().zip(&slots).skip(1) {
+                files.mount(at, *slot as &'static dyn Var);
             }
             let reads = files.inputs(); // one set per mount point, in order
             (self.setup)(p, fds, files);
@@ -414,13 +386,10 @@ impl Job {
         }
         let label = self.label();
         let inputs: Vec<&'static dyn Var> = self.inputs.iter().map(|i| i.var()).collect();
-        // The checks look at this job's inputs.
-        for (point, var) in self.tool.points.iter().zip(&inputs) {
-            point.slot.0.set(*var);
-        }
-        let checks: Vec<&Reads> = self.tool.points.iter().map(|p| p.check).collect();
+        // A record holds if what it read of each input is still so.
+        let holds = |sets: &[Vec<u8>]| sets.len() == inputs.len() && inputs.iter().zip(sets).all(|(var, set)| Reads::hold_in(*var, set));
         let mut started = None;
-        let answer = self.key.decide(&checks, || {
+        let answer = self.key.decide(holds, || {
             purebin::klog!("tool {}: running `{label}`", self.tool.name);
             let me = *self.me.get().expect("a job knows itself");
             let w = self.tool.spawn(me, &inputs);
