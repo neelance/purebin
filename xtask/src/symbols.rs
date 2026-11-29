@@ -31,11 +31,11 @@ pub struct Symbols {
 }
 
 impl Symbols {
-    /// Symbols of `kernel` and of the binary in `programs/<name>/bin/` (the
+    /// Symbols of `kernel` (its ELF image) and of the binary in `programs/<name>/bin/` (the
     /// first file there). Addresses the kernel reports as `(libc.so.6+0x1234)`
     /// are looked up in the file of that name anywhere under `programs/<name>/`.
-    pub fn new(kernel: &Path, program_dir: &Path) -> Symbols {
-        let kernel = std::fs::read(kernel).ok().and_then(|elf| Table::parse(&elf, 0));
+    pub fn new(kernel: &[u8], program_dir: &Path) -> Symbols {
+        let kernel = Table::parse(kernel, 0);
         let program = (|| {
             let mut files: Vec<_> = std::fs::read_dir(program_dir.join("bin"))
                 .ok()?

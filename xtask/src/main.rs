@@ -53,20 +53,15 @@ const TEST_TIMEOUT_ONLINE: Duration = Duration::from_secs(600);
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // An unknown flag (a typo like `--acel`) would otherwise be ignored.
-    if let Some(bad) = args.iter().find(|a| a.starts_with("--") && !matches!(a.as_str(), "--release" | "--accel" | "--emulate" | "--fp-save-always") && !a.starts_with("--only=")) {
-        eprintln!("unknown option `{bad}` (known: --release, --accel, --emulate, --fp-save-always, --only=... for trace)");
+    if let Some(bad) = args.iter().find(|a| a.starts_with("--") && !FLAGS.contains(&a.as_str()) && !a.starts_with("--only=")) {
+        eprintln!("unknown option `{bad}` (known: {}, --only=... for trace)", FLAGS.join(", "));
         return ExitCode::from(2);
     }
-    if args.iter().any(|a| a == "--accel") && args.iter().any(|a| a == "--emulate") {
+    let has = |flag: &str| args.iter().any(|a| a == flag);
+    if has("--accel") && has("--emulate") {
         eprintln!("--accel and --emulate: choose one");
         return ExitCode::from(2);
     }
-    // QEMU and vmnet-helper stop with xtask, whatever signal stops it.
-    stop::install();
-    let release = args.iter().any(|a| a == "--release");
-    let accel = args.iter().any(|a| a == "--accel") || (!args.iter().any(|a| a == "--emulate") && hypervisor());
-    ACCEL.store(accel, std::sync::atomic::Ordering::Relaxed);
-    FP_SAVE_ALWAYS.store(args.iter().any(|a| a == "--fp-save-always"), std::sync::atomic::Ordering::Relaxed);
     let rest: Vec<&str> = args.iter().map(String::as_str).filter(|a| !a.starts_with("--")).collect();
     // `name=value` after the program: kernel arguments (`purebin::kernel_arg!`).
     let (rest, kargs): (Vec<&str>, Vec<&str>) = rest.into_iter().partition(|a| !a.contains('='));
@@ -74,25 +69,53 @@ fn main() -> ExitCode {
         eprintln!("kernel arguments (name=value) are for run and trace");
         return ExitCode::from(2);
     }
-    KERNEL_ARGS.set(kargs.iter().map(|a| a.to_string()).collect()).unwrap();
+    // QEMU and vmnet-helper stop with xtask, whatever signal stops it.
+    stop::install();
+    let opts = Options {
+        release: has("--release"),
+        accel: has("--accel") || (!has("--emulate") && hypervisor()),
+        fp_save_always: has("--fp-save-always"),
+        only: args.iter().find_map(|a| a.strip_prefix("--only=")).map(|l| l.split(',').map(str::to_string).collect()),
+        kernel_args: kargs.iter().map(|a| a.to_string()).collect(),
+    };
     match rest.as_slice() {
         ["new", name, binary] => new(name, Path::new(binary)),
-        ["run", name] => run(name, release, false, None),
-        ["trace", name] => {
-            let only = args.iter().find_map(|a| a.strip_prefix("--only=")).map(|l| l.split(',').map(str::to_string).collect());
-            run(name, release, true, only)
-        }
-        ["test", names @ ..] => test(names, release),
+        ["run", name] => run(name, false, &opts),
+        ["trace", name] => run(name, true, &opts),
+        ["test", names @ ..] => test(names, &opts),
         _ => {
+            let flags = "[--release] [--accel|--emulate] [--fp-save-always]";
             eprintln!(
                 "usage: cargo xtask new <program> <linux-binary>\n       \
-                 cargo xtask run <program> [name=value...] [--release] [--accel|--emulate] [--fp-save-always]\n       \
-                 cargo xtask trace <program> [name=value...] [--release] [--accel|--emulate] [--fp-save-always] [--only=futex,clone,...]\n       \
-                 cargo xtask test [program...] [--release] [--accel|--emulate] [--fp-save-always]"
+                 cargo xtask run <program> [name=value...] {flags}\n       \
+                 cargo xtask trace <program> [name=value...] {flags} [--only=futex,clone,...]\n       \
+                 cargo xtask test [program...] {flags}"
             );
             ExitCode::from(2)
         }
     }
+}
+
+/// The flags that choose how to build and run a kernel (never what it
+/// does: CLAUDE.md, "Code, not configuration"). `--only=` (trace) besides.
+const FLAGS: [&str; 4] = ["--release", "--accel", "--emulate", "--fp-save-always"];
+
+/// The command line's choices ([`FLAGS`], kernel arguments).
+struct Options {
+    /// `--release`: the release profile.
+    release: bool,
+    /// Use the host hypervisor instead of CPU emulation: where there is
+    /// one, unless `--emulate`; always with `--accel`.
+    accel: bool,
+    /// `--fp-save-always`: build the kernel to save the programs' FP/SIMD
+    /// registers on every trap (`purebin::simd`), a diagnostic: if a crash
+    /// goes away with it, kernel code clobbering them is the suspect.
+    fp_save_always: bool,
+    /// `trace --only=a,b`: the syscalls whose trace lines are shown.
+    only: Option<Vec<String>>,
+    /// `name=value` arguments for the kernel (`purebin::kernel_arg!`),
+    /// from `run` and `trace`.
+    kernel_args: Vec<String>,
 }
 
 fn root() -> PathBuf {
@@ -100,17 +123,17 @@ fn root() -> PathBuf {
 }
 
 /// Builds a program kernel and returns the path to its ELF.
-fn build(name: &str, release: bool, trace: bool) -> Result<PathBuf, String> {
+fn build(name: &str, trace: bool, opts: &Options) -> Result<PathBuf, String> {
     let mut cmd = Command::new(std::env::var("CARGO").unwrap_or("cargo".into()));
     cmd.current_dir(root()).args(["build", "--quiet", "--package", name, "--target", TARGET]);
-    if release {
+    if opts.release {
         cmd.arg("--release");
     }
     let mut features = Vec::new();
     if trace {
         features.push("purebin/trace");
     }
-    if FP_SAVE_ALWAYS.load(std::sync::atomic::Ordering::Relaxed) {
+    if opts.fp_save_always {
         features.push("purebin/fp_every_trap");
     }
     if !features.is_empty() {
@@ -120,17 +143,9 @@ fn build(name: &str, release: bool, trace: bool) -> Result<PathBuf, String> {
     if !ok {
         return Err(format!("build of `{name}` failed"));
     }
-    let profile = if release { "release" } else { "debug" };
+    let profile = if opts.release { "release" } else { "debug" };
     Ok(root().join("target").join(TARGET).join(profile).join(name))
 }
-
-/// `name=value` arguments for the kernel (`purebin::kernel_arg!`), from
-/// `run` and `trace`.
-static KERNEL_ARGS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-
-/// Use the host hypervisor instead of CPU emulation: where there is one,
-/// unless `--emulate`; always with `--accel`.
-static ACCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// True if QEMU can use the host's hypervisor: macOS on Apple Silicon with
 /// the Hypervisor framework available (`sysctl kern.hv_support`). Linux
@@ -140,16 +155,12 @@ fn hypervisor() -> bool {
         && Command::new("sysctl").args(["-n", "kern.hv_support"]).output().is_ok_and(|o| o.stdout.trim_ascii() == b"1")
 }
 
-/// Set by `--fp-save-always`: build the kernel to save the programs' FP/SIMD
-/// registers on every trap (`purebin::simd`), a diagnostic: if a crash goes
-/// away with it, kernel code clobbering them is the suspect.
-static FP_SAVE_ALWAYS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 /// QEMU command: first UART on stdout (program output), second UART on stderr
 /// (kernel log, program stderr, file announcements, and the exit marker).
-fn qemu(kernel: &Path, records: &Records, cache_dir: &Path, tmp: &Path) -> Result<(Command, Option<Vmnet>), String> {
+fn qemu(records: &Records, cache_dir: &Path, tmp: &Path, opts: &Options) -> Result<(Command, Option<Vmnet>), String> {
+    let kernel = &records.path;
     let mut cmd = Command::new("qemu-system-aarch64");
-    if ACCEL.load(std::sync::atomic::Ordering::Relaxed) {
+    if opts.accel {
         cmd.args(["-accel", "hvf", "-cpu", "host"]);
     } else {
         cmd.args(["-cpu", "cortex-a72"]);
@@ -161,7 +172,7 @@ fn qemu(kernel: &Path, records: &Records, cache_dir: &Path, tmp: &Path) -> Resul
         .arg("-kernel")
         .arg(kernel);
     let declared = kernel_arg_names(records);
-    let given = KERNEL_ARGS.get().map(Vec::as_slice).unwrap_or(&[]);
+    let given = &opts.kernel_args;
     for a in given {
         let name = &a[..a.find('=').unwrap()];
         if !declared.iter().any(|d| d == name) {
@@ -356,7 +367,10 @@ fn free_subnet() -> Result<(u8, PathBuf), String> {
 /// `outbound!`, ...): fixed-size records in `.purebin_*` sections, one
 /// section per kind (`crates/purebin/linker.ld`). Read once per kernel.
 struct Records {
-    /// The image (its hash is the kernel's identity).
+    /// The kernel's file.
+    path: PathBuf,
+    /// The image (its hash is the kernel's identity), for every check of
+    /// it: read once.
     elf: Vec<u8>,
     sections: BTreeMap<String, Vec<u8>>,
 }
@@ -374,7 +388,7 @@ impl Records {
                 sections.insert(name.to_string(), data.to_vec());
             }
         }
-        Ok(Records { elf, sections })
+        Ok(Records { path: kernel.to_path_buf(), elf, sections })
     }
 
     /// True if the kernel declares any record of section `name`.
@@ -488,8 +502,8 @@ fn traced_syscall(line: &str) -> Option<&str> {
     (!name.is_empty() && (is_call || is_resume)).then_some(name)
 }
 
-fn run(name: &str, release: bool, trace: bool, only: Option<Vec<String>>) -> ExitCode {
-    let kernel = match build(name, release, trace) {
+fn run(name: &str, trace: bool, opts: &Options) -> ExitCode {
+    let kernel = match build(name, trace, opts).and_then(|k| Records::read(&k)) {
         Ok(k) => k,
         Err(e) => return fail(&e),
     };
@@ -499,11 +513,11 @@ fn run(name: &str, release: bool, trace: bool, only: Option<Vec<String>>) -> Exi
         Ok(None) => {}
         Err(e) => eprintln!("[xtask] {e}"),
     }
-    let symbols = symbols::Symbols::new(&kernel, &root().join("programs").join(name));
+    let symbols = symbols::Symbols::new(&kernel.elf, &root().join("programs").join(name));
     // Forward the kernel log, adding function names to addresses.
-    let boot = boot(&kernel, false, None, |text| {
+    let boot = boot(&kernel, false, None, opts, |text| {
         // `trace --only=...`: drop trace lines of other syscalls.
-        if let (Some(only), Some(call)) = (&only, traced_syscall(&text))
+        if let (Some(only), Some(call)) = (&opts.only, traced_syscall(&text))
             && !only.iter().any(|o| o == call)
         {
             return;
@@ -574,16 +588,15 @@ impl Drop for TempDir {
 /// Exported files: the kernel announces where each one is in guest memory,
 /// writes its exit marker and waits. We then copy the bytes out over QMP
 /// (`pmemsave`) and quit QEMU (see `purebin::console::FILE_MARKER`).
-fn boot(kernel: &Path, capture: bool, timeout: Option<Duration>, mut on_line: impl FnMut(String)) -> Result<Boot, String> {
+fn boot(records: &Records, capture: bool, timeout: Option<Duration>, opts: &Options, mut on_line: impl FnMut(String)) -> Result<Boot, String> {
     let tmp = TempDir::new()?;
     let socket = tmp.0.join("qmp.sock");
     // The action cache: the project's for `run`, a fresh one for each test
     // (a test's output mustn't depend on earlier runs).
     let shared_cache = root().join("target").join("purebin-cache");
-    let records = Records::read(kernel)?;
-    nix_prefetch(&records, &shared_cache)?;
+    nix_prefetch(records, &shared_cache)?;
     let cache_dir = if capture { tmp.0.join("cache") } else { shared_cache.clone() };
-    let (mut cmd, _vmnet) = qemu(kernel, &records, &cache_dir, &tmp.0)?;
+    let (mut cmd, _vmnet) = qemu(records, &cache_dir, &tmp.0, opts)?;
     // A test's cache starts with the content-addressed part of the
     // project's (blobs, trees, downloads: Node's download isn't fetched
     // again for each test); new content goes back after the boot.
@@ -882,7 +895,7 @@ fn describe_difference(guest: &str, expected: &[u8], actual: &[u8], saved_in: &P
     msg
 }
 
-fn test(names: &[&str], release: bool) -> ExitCode {
+fn test(names: &[&str], opts: &Options) -> ExitCode {
     let names: Vec<String> = if names.is_empty() {
         let mut all: Vec<String> = std::fs::read_dir(root().join("programs"))
             .unwrap()
@@ -909,7 +922,7 @@ fn test(names: &[&str], release: bool) -> ExitCode {
 
     // Every kernel first, one after another (cargo would make parallel
     // builds wait for each other anyway).
-    let kernels: Vec<Result<PathBuf, String>> = names.iter().map(|n| build(n, release, false)).collect();
+    let kernels: Vec<Result<PathBuf, String>> = names.iter().map(|n| build(n, false, opts)).collect();
     // Then up to TEST_JOBS boots at once: each test has its own QEMU,
     // temp dir and cache. Results are printed in the names' order, each as
     // soon as the ones before it are known.
@@ -922,7 +935,7 @@ fn test(names: &[&str], release: bool) -> ExitCode {
             s.spawn(|| loop {
                 let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let Some(name) = names.get(i) else { break };
-                let result = kernels[i].clone().and_then(|kernel| test_one(name, &kernel));
+                let result = kernels[i].clone().and_then(|kernel| test_one(name, &kernel, opts));
                 let mut r = results.lock().unwrap();
                 r.0[i] = Some(result);
                 while let Some(Some(result)) = r.0.get(r.1) {
@@ -947,7 +960,7 @@ fn test(names: &[&str], release: bool) -> ExitCode {
 /// How many tests boot at once, at most (and no more than the host's CPUs).
 const TEST_JOBS: usize = 8;
 
-fn test_one(name: &str, kernel: &Path) -> Result<(), String> {
+fn test_one(name: &str, kernel: &Path, opts: &Options) -> Result<(), String> {
     let dir = root().join("programs").join(name);
     let expected = std::fs::read(dir.join("expected.txt")).map_err(|e| format!("expected.txt: {e}"))?;
     let expected_exit: i32 = match std::fs::read_to_string(dir.join("expected_exit")) {
@@ -955,11 +968,11 @@ fn test_one(name: &str, kernel: &Path) -> Result<(), String> {
         Err(_) => 0,
     };
 
-    let kernel = kernel.to_path_buf();
-    let symbols = symbols::Symbols::new(&kernel, &dir);
+    let kernel = Records::read(kernel)?;
+    let symbols = symbols::Symbols::new(&kernel.elf, &dir);
     let mut stderr = String::new();
-    let timeout = if outbound_hosts(&Records::read(&kernel)?).is_empty() { TEST_TIMEOUT } else { TEST_TIMEOUT_ONLINE };
-    let boot = boot(&kernel, true, Some(timeout), |text| {
+    let timeout = if outbound_hosts(&kernel).is_empty() { TEST_TIMEOUT } else { TEST_TIMEOUT_ONLINE };
+    let boot = boot(&kernel, true, Some(timeout), opts, |text| {
         stderr += &symbols.annotate(&text);
         stderr += "\n";
     })?;
@@ -1012,10 +1025,9 @@ const FP_ALLOWED: &[&str] = &["__purebin_fp_save", "__purebin_fp_load", "__pureb
 /// backend enabled by runtime CPU detection). Scans the kernel's code for
 /// instructions of the FP/SIMD encoding groups: data processing (op0 =
 /// `x111`) and loads/stores of vector registers (op0 = `x1x0` with V = 1).
-fn check_no_fp(kernel: &Path) -> Result<Option<String>, String> {
+fn check_no_fp(kernel: &Records) -> Result<Option<String>, String> {
     use object::{Object, ObjectSection, ObjectSymbol, SectionKind, SymbolKind};
-    let elf = std::fs::read(kernel).map_err(|e| format!("{}: {e}", kernel.display()))?;
-    let file = object::File::parse(&*elf).map_err(|e| format!("{}: {e}", kernel.display()))?;
+    let file = object::File::parse(&*kernel.elf).map_err(|e| format!("{}: {e}", kernel.path.display()))?;
     let mut funcs: Vec<(u64, &str)> = file
         .symbols()
         .filter(|s| matches!(s.kind(), SymbolKind::Text | SymbolKind::Unknown) && s.is_definition())
@@ -1056,13 +1068,12 @@ fn check_no_fp(kernel: &Path) -> Result<Option<String>, String> {
 /// no symbol whose demangled name contains one (also as a trait impl's
 /// type, `<purebin_posix::fd::Fds as ...>::read`, or a generic argument): what a kernel doesn't use must not be
 /// linked in (a subsystem is in a kernel only if it creates one).
-fn check_absent(dir: &Path, kernel: &Path) -> Result<Option<String>, String> {
+fn check_absent(dir: &Path, kernel: &Records) -> Result<Option<String>, String> {
     let Ok(list) = std::fs::read_to_string(dir.join("expected_absent")) else { return Ok(None) };
     let prefixes: Vec<&str> =
         list.lines().map(|l| l.split('#').next().unwrap().trim()).filter(|l| !l.is_empty()).collect();
-    let elf = std::fs::read(kernel).map_err(|e| format!("{}: {e}", kernel.display()))?;
     let mut found: Vec<String> =
-        symbols::all_names(&elf).into_iter().filter(|n| prefixes.iter().any(|p| n.contains(p))).collect();
+        symbols::all_names(&kernel.elf).into_iter().filter(|n| prefixes.iter().any(|p| n.contains(p))).collect();
     found.sort();
     found.dedup();
     if found.is_empty() {
@@ -1182,47 +1193,28 @@ struct Dynamic {
 /// Checks that `elf` is an AArch64 Linux executable; for a dynamically
 /// linked one, returns what it needs.
 fn check_elf(elf: &[u8]) -> Result<Option<Dynamic>, String> {
-    if elf.len() < 64 || &elf[..4] != b"\x7fELF" {
-        return Err("not an ELF file".into());
+    use object::elf::{DT_NEEDED, EM_AARCH64, ET_DYN, ET_EXEC};
+    use object::read::elf::{ElfFile64, FileHeader, ProgramHeader};
+    use object::{Endianness, Object};
+    let file = ElfFile64::<Endianness>::parse(elf).map_err(|e| format!("not a 64-bit ELF file ({e})"))?;
+    let (header, endian) = (file.elf_header(), file.endian());
+    if !file.is_little_endian() {
+        return Err("not a little-endian ELF".into());
     }
-    if elf[4] != 2 || elf[5] != 1 {
-        return Err("not a 64-bit little-endian ELF".into());
+    if header.e_machine(endian) != EM_AARCH64 {
+        return Err(format!("not AArch64 (e_machine {})", header.e_machine(endian)));
     }
-    let u16_at = |o: usize| u16::from_le_bytes([elf[o], elf[o + 1]]);
-    let u32_at = |o: usize| elf.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
-    let u64_at = |o: usize| elf.get(o..o + 8).map(|b| u64::from_le_bytes(b.try_into().unwrap()) as usize);
-    if u16_at(18) != 183 {
-        return Err(format!("not AArch64 (e_machine {})", u16_at(18)));
-    }
-    if !matches!(u16_at(16), 2 | 3) {
+    if !matches!(header.e_type(endian), ET_EXEC | ET_DYN) {
         return Err("not an executable (ET_EXEC or ET_DYN)".into());
     }
-    let cstr = |o: usize| {
-        let s = elf.get(o..).unwrap_or(&[]);
-        String::from_utf8_lossy(&s[..s.iter().position(|&b| b == 0).unwrap_or(s.len())]).into_owned()
-    };
-    let phoff = u64_at(32).unwrap_or(0);
-    let phdrs: Vec<usize> = (0..u16_at(56) as usize).map(|i| phoff + i * 56).collect();
-    let Some(interp) = phdrs.iter().find(|&&o| u32_at(o) == Some(3)) else { return Ok(None) };
-    let interp = cstr(u64_at(interp + 8).unwrap_or(0));
-    // DT_NEEDED entries are offsets into the string table at DT_STRTAB, a
-    // virtual address; PT_LOAD segments map it back to a file offset.
-    let to_offset = |va: usize| {
-        phdrs.iter().filter(|&&o| u32_at(o) == Some(1)).find_map(|&o| {
-            let (off, vaddr, filesz) = (u64_at(o + 8)?, u64_at(o + 16)?, u64_at(o + 32)?);
-            (vaddr <= va && va < vaddr + filesz).then(|| va - vaddr + off)
-        })
-    };
-    let mut needed = Vec::new();
-    if let Some(&dynamic) = phdrs.iter().find(|&&o| u32_at(o) == Some(2)) {
-        let (off, size) = (u64_at(dynamic + 8).unwrap_or(0), u64_at(dynamic + 32).unwrap_or(0));
-        let entries: Vec<(usize, usize)> =
-            (off..off + size).step_by(16).map_while(|e| Some((u64_at(e)?, u64_at(e + 8)?))).collect();
-        if let Some(strtab) = entries.iter().find(|e| e.0 == 5).and_then(|e| to_offset(e.1)) {
-            needed = entries.iter().filter(|e| e.0 == 1).map(|e| cstr(strtab + e.1)).collect();
-        }
-    }
-    Ok(Some(Dynamic { interp, needed }))
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    let interp = file.elf_program_headers().iter().find_map(|ph| ph.interpreter(endian, elf).transpose());
+    let Some(interp) = interp.transpose().map_err(|e| e.to_string())? else { return Ok(None) };
+    // The libraries: DT_NEEDED entries of the dynamic section (none
+    // listed if the binary has no section headers: only a hint for `new`).
+    let table = file.elf_dynamic_table().map_err(|e| e.to_string())?;
+    let needed = table.iter().filter(|d| d.tag == DT_NEEDED).filter_map(|d| table.string(d).ok()).map(text).collect();
+    Ok(Some(Dynamic { interp: text(interp), needed }))
 }
 
 fn indent(s: &str) -> String {
