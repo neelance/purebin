@@ -139,14 +139,16 @@ impl Tool {
             state: RefCell::new(State::Asking),
             seen: RefCell::new(None),
             users: Cell::new(0),
+            me: core::cell::OnceCell::new(),
         }));
+        let _ = job.me.set(job);
         self.jobs.borrow_mut().insert(id, job);
         job
     }
 
     /// A worker for a run: a process of the tool with `argv`, `inputs` at
     /// the mount points (the trees they hold now), its output at `/out`.
-    fn spawn(&'static self, argv: &[String], inputs: &[&'static dyn Var], label: String, key: Key) -> &'static Worker {
+    fn spawn(&'static self, job: &'static Job, inputs: &[&'static dyn Var]) -> &'static Worker {
         let template = self.template;
         let set_up = |p: &'static Program| {
             let fds = Fds::new(p);
@@ -163,11 +165,10 @@ impl Tool {
             let reads = files.inputs(); // one set per mount point, in order
             (self.setup)(p, fds, files);
             assert!(files.inputs().len() == reads.len(), "tool {}: its setup mounted an input: give it to its runs (its reads must be in their keys)", self.name);
-            let done = RefCell::new(None);
-            self.workers.borrow_mut().push(Box::leak(Box::new(Worker { tool: self.name, fds, files, slots, reads, out, run: RefCell::new(None), done })));
+            self.workers.borrow_mut().push(Box::leak(Box::new(Worker { tool: self.name, fds, files, slots, reads, out, run: RefCell::new(None) })));
         };
         let mut started = None;
-        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+        let argv: Vec<&str> = job.argv.iter().map(String::as_str).collect();
         let program = template.spawn(&argv, set_up, |p| {
             let w = *self.workers.borrow().iter().find(|w| w.fds.is_for(p)).expect("tool: the image's worker");
             for (slot, var) in w.slots.iter().zip(inputs) {
@@ -175,11 +176,10 @@ impl Tool {
             }
             w.files.bind_inputs(); // this run's inputs, not the last one's
             w.out.clear(); // what the last run wrote stays with its tree
-            *w.done.borrow_mut() = None;
             started = Some(w);
         });
         let w = started.expect("tool: the run started");
-        *w.run.borrow_mut() = Some((program, label, key));
+        *w.run.borrow_mut() = Some((program, job));
         w
     }
 }
@@ -191,7 +191,7 @@ impl purebin::kernel::Subsystem for Tool {
 
     /// A worker's program exited: its run is stored (`Worker::finish`).
     fn program_exited(&self, program: &'static Program) {
-        let worker = self.workers.borrow().iter().copied().find(|w| w.run.borrow().as_ref().is_some_and(|(p, ..)| core::ptr::eq(*p, program)));
+        let worker = self.workers.borrow().iter().copied().find(|w| w.run.borrow().as_ref().is_some_and(|(p, _)| core::ptr::eq(*p, program)));
         if let Some(w) = worker {
             w.finish(program);
         }
@@ -199,10 +199,10 @@ impl purebin::kernel::Subsystem for Tool {
 }
 
 /// A process running the tool for one run, as a node: it holds the run's
-/// claim in the cache, and is current once the run is stored (its process
-/// released). One per image of the tool (a process's descriptors, files,
-/// slots and output, made once and reused: `Template::spawn`), for each
-/// run of a process with that image.
+/// claim in the cache, and is current between runs (once a run is stored
+/// and its result given to its job). One per image of the tool (a
+/// process's descriptors, files, slots and output, made once and reused:
+/// `Template::spawn`), for each run of a process with that image.
 struct Worker {
     tool: &'static str,
     /// Its image's descriptor table (whose process it runs).
@@ -214,21 +214,20 @@ struct Worker {
     reads: Vec<&'static Reads>,
     /// The tree behind its `/out`, emptied at each start.
     out: &'static Ram,
-    /// This run's process, arguments and key (none between runs).
-    run: RefCell<Option<(&'static Program, String, Key)>>,
-    /// Once it's stored: the run's exit status (an abort's:
-    /// [`EXIT_ABORTED`]) and output.
-    done: RefCell<Option<(u32, Tree)>>,
+    /// This run's process and job (none between runs).
+    run: RefCell<Option<(&'static Program, &'static Job)>>,
 }
 
 impl Worker {
     /// Its run's `program` exited: the run is stored (any exit is a
-    /// result, an abort isn't: `Key::store`), which ends its claim; the
-    /// process is released once the kernel is idle. On the exit itself,
-    /// whether or not anything still needs the run (a job no evaluation
-    /// asks for any more).
-    fn finish(&self, program: &'static Program) {
-        let Some((_, label, key)) = self.run.borrow_mut().take() else { return };
+    /// result, an abort isn't: `Key::store`), which ends its claim, and its
+    /// job has its result at once (the image's next run may start before
+    /// the job is advanced again); the process is released once the kernel
+    /// is idle. On the exit itself, whether or not anything still needs the
+    /// run (a job no evaluation uses any more).
+    fn finish(&'static self, program: &'static Program) {
+        let Some((_, job)) = self.run.borrow_mut().take() else { return };
+        let (label, key) = (job.label(), &job.key);
         let ended = program.ended().expect("an exited run");
         if let Err(e) = key.store(ended, self.out, &self.reads, b"") {
             purebin::klog!("tool {}: storing `{label}` in the cache failed: errno {}", self.tool, e.0);
@@ -243,15 +242,15 @@ impl Worker {
             }
         };
         program.release_when_idle();
-        *self.done.borrow_mut() = Some(done);
+        job.ran(self, done);
     }
 }
 
-/// Current once its run is stored (it ends on its program's exit, not
-/// through the graph: [`Worker::finish`]).
+/// Current between runs: a run ends on its program's exit, not through
+/// the graph ([`Worker::finish`]).
 impl Node for Worker {
     fn current(&self) -> bool {
-        self.done.borrow().is_some()
+        self.run.borrow().is_none()
     }
 }
 
@@ -344,6 +343,8 @@ pub(crate) struct Job {
     /// How many maps' evaluations use it: with none, it lets go of its
     /// output (asked for again, it asks the cache again).
     users: Cell<u32>,
+    /// Itself, for the run that gives it its result ([`Worker::finish`]).
+    me: core::cell::OnceCell<&'static Job>,
 }
 
 impl Job {
@@ -356,6 +357,15 @@ impl Job {
             State::Ended(status, out) => Some(Outcome::Ran(*status, out.clone())),
             State::Skipped(why) => Some(Outcome::Skipped(why.clone())),
             _ => None,
+        }
+    }
+
+    /// Its run in `worker` ended with `result` (exit status, output): its
+    /// result, unless it has asked again since (its inputs changed).
+    fn ran(&self, worker: &'static Worker, result: (u32, Tree)) {
+        let mine = matches!(*self.state.borrow(), State::Running(w) if core::ptr::eq(w, worker));
+        if mine {
+            *self.state.borrow_mut() = State::Ended(result.0, result.1);
         }
     }
 
@@ -412,7 +422,8 @@ impl Job {
         let mut started = None;
         let answer = self.key.decide(&checks, || {
             purebin::klog!("tool {}: running `{label}`", self.tool.name);
-            let w = self.tool.spawn(&self.argv, &inputs, label.clone(), self.key.clone());
+            let me = *self.me.get().expect("a job knows itself");
+            let w = self.tool.spawn(me, &inputs);
             started = Some(w);
             w
         });
@@ -453,9 +464,8 @@ impl Node for Job {
         }
     }
 
-    /// Its inputs changed: ask the cache again. Its worker's run is
-    /// stored: its result (for the inputs it ran on: a change since asks
-    /// again first). A wait is over: ask again.
+    /// Its inputs changed: ask the cache again. A wait is over: ask
+    /// again. (A run gives it its result when it ends: [`Worker::finish`].)
     fn advance(&self) -> Step {
         let now = Some(self.hashes());
         if *self.seen.borrow() != now {
@@ -463,15 +473,10 @@ impl Node for Job {
             self.ask();
             return Step::Moved;
         }
-        let state = match &*self.state.borrow() {
-            State::Running(w) if w.current() => Some(w.done.borrow().clone().expect("tool: a stored run")),
-            State::Waiting(run) if run.current() => None,
-            _ => return Step::Waits,
-        };
-        match state {
-            Some((status, out)) => *self.state.borrow_mut() = State::Ended(status, out),
-            None => self.ask(),
+        if !matches!(*self.state.borrow(), State::Waiting(run) if run.current()) {
+            return Step::Waits;
         }
+        self.ask();
         Step::Moved
     }
 }
