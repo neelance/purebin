@@ -96,7 +96,7 @@ impl Mounted {
     pub fn latest(self) -> &'static dyn FileSystem {
         match self {
             Mounted::Fs(fs) => fs,
-            Mounted::Var(var) => var::Latest::new(var),
+            Mounted::Var(var) => var::Shows::latest(var),
         }
     }
 
@@ -474,7 +474,7 @@ pub struct Files {
     layer: Cell<Option<&'static Ram>>,
     /// What each run is given of the variables it mounted
     /// ([`mount`](Files::mount)).
-    bound: RefCell<Vec<&'static var::Bound>>,
+    bound: RefCell<Vec<&'static var::Shows>>,
     /// The values its program mounted at setup, its inputs in the
     /// kernel's graph ([`FileSystem::ready_signal`]).
     needs: RefCell<Vec<&'static dyn Node>>,
@@ -624,9 +624,9 @@ impl Files {
         let (signal, mut fs, latest): (Option<&'static dyn Node>, &'static dyn FileSystem, &'static dyn FileSystem) = match m {
             Mounted::Fs(fs) => (fs.ready_signal(), fs, fs),
             Mounted::Var(var) => {
-                let bound = var::Bound::new(var);
+                let bound = var::Shows::bound(var);
                 self.bound.borrow_mut().push(bound);
-                (Some(var), bound, var::Latest::new(var))
+                (Some(var), bound, var::Shows::latest(var))
             }
         };
         if let Some(signal) = signal
@@ -658,7 +658,7 @@ impl Files {
     /// [`Namespace`]); only the program's own exit ends the run.
     pub fn output(&self, at: &str, out: &'static Output) -> &Self {
         self.outputs.borrow_mut().push(out);
-        self.mount_live(at, out.writer())
+        self.mount_live(at, out.written())
     }
 
     /// Mounts a file system or a variable at `at` as it is at each look,

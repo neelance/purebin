@@ -17,7 +17,7 @@ use purebin_posix::fs::{Files, Mounted, Ram, Reads, Tree, Var};
 
 /// A variable that stands for another, switched per run: a pooled image
 /// mounts these, and each run points them at its job's inputs.
-pub(crate) struct Slot(Cell<&'static dyn Var>);
+struct Slot(Cell<&'static dyn Var>);
 
 impl Slot {
     fn new(var: &'static dyn Var) -> &'static Slot {
@@ -68,7 +68,7 @@ struct Point {
 /// mounts its inputs (`/` first), its workers (one per image of the
 /// template), and how its runs went. Lives for the rest of the run.
 pub struct Tool {
-    pub(crate) name: &'static str,
+    name: &'static str,
     cache: &'static Cache,
     template: &'static Template,
     setup: Box<dyn Fn(&'static Program, &'static Fds, &'static Files)>,
@@ -143,14 +143,14 @@ impl Tool {
             }
             let reads = files.inputs(); // one set per mount point, in order
             (self.setup)(p, fds, files);
-            assert!(files.inputs().len() == reads.len(), "map {}: the tool's setup mounted an input: give it to its runs (its reads must be in their keys)", self.name);
+            assert!(files.inputs().len() == reads.len(), "tool {}: its setup mounted an input: give it to its runs (its reads must be in their keys)", self.name);
             let done = RefCell::new(None);
             self.workers.borrow_mut().push(Box::leak(Box::new(Worker { tool: self.name, fds, files, slots, reads, out, run: RefCell::new(None), done })));
         };
         let mut started = None;
         let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
         let program = template.spawn(&argv, set_up, |p| {
-            let w = *self.workers.borrow().iter().find(|w| w.fds.is_for(p)).expect("map: the image's worker");
+            let w = *self.workers.borrow().iter().find(|w| w.fds.is_for(p)).expect("tool: the image's worker");
             for (slot, var) in w.slots.iter().zip(inputs) {
                 slot.0.set(*var);
             }
@@ -159,7 +159,7 @@ impl Tool {
             *w.done.borrow_mut() = None;
             started = Some(w);
         });
-        let w = started.expect("map: the run started");
+        let w = started.expect("tool: the run started");
         *w.run.borrow_mut() = Some((program, label, key));
         w
     }
@@ -286,7 +286,8 @@ impl From<JobRef> for In {
 pub struct JobRef(pub(crate) &'static Job);
 
 enum State {
-    /// To ask the cache about: a hit, a wait, or a run.
+    /// Not asked yet: its first `advance` asks the cache (a hit, a wait,
+    /// or a run).
     Asking,
     /// A run with its key is in flight (a worker, for these inputs or
     /// earlier ones, or another asker's): ask again once it's current.
@@ -312,8 +313,8 @@ pub(crate) enum Outcome {
 /// failed, it doesn't run.
 pub(crate) struct Job {
     tool: &'static Tool,
-    pub(crate) argv: Vec<String>,
-    pub(crate) inputs: Vec<In>,
+    argv: Vec<String>,
+    inputs: Vec<In>,
     /// What it's looked up and stored under in the cache.
     key: Key,
     state: RefCell<State>,
@@ -387,7 +388,7 @@ impl Job {
             }
             Answer::Run => {
                 self.tool.ran.set(self.tool.ran.get() + 1);
-                State::Running(started.expect("map: the run started"))
+                State::Running(started.expect("tool: the run started"))
             }
         };
     }
@@ -424,9 +425,8 @@ impl Node for Job {
             return Step::Moved;
         }
         let state = match &*self.state.borrow() {
-            State::Running(w) if w.current() => Some(w.done.borrow().clone().expect("map: a stored run")),
+            State::Running(w) if w.current() => Some(w.done.borrow().clone().expect("tool: a stored run")),
             State::Waiting(run) if run.current() => None,
-            State::Asking => None,
             _ => return Step::Waits,
         };
         match state {

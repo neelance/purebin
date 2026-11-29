@@ -5,7 +5,7 @@
 //! ```ignore
 //! let downloads = purebin_fetch::download::Downloads::new(k, cache, net, purebin_posix::host_entropy!());
 //! downloads.allow(purebin_net::outbound!("cache.nixos.org", 443));  // git's store paths
-//! let nix = purebin_fetch::nix::Nix::new(downloads);
+//! let nix = downloads.nix();
 //! let git = purebin_git::Git::new(k, nix, net, purebin_posix::host_entropy!());
 //! git.allow(purebin_net::outbound!("github.com", 443));            // where git may connect
 //! let rev = purebin::kernel_arg!("rev", tracked).unwrap_or("main"); // not part of the kernel image; reaches actions only through the tree
@@ -66,7 +66,7 @@ use purebin::hash::sha256;
 use purebin::kernel::{Ended, Kernel, Program, Node};
 use purebin_host::cache::{Cache, hex};
 use purebin::leak_str;
-use purebin_posix::fd::{Fds, O_WRONLY, Open, S_IFDIR, S_IFLNK};
+use purebin_posix::fd::{Fds, O_WRONLY, Open};
 use purebin_posix::fs::{Access, FileSystem, Files, Ram};
 use purebin_net::{HostOutbound, Net, Sockets};
 use purebin_fetch::nix::{Closure, Nix};
@@ -443,27 +443,9 @@ impl Git {
         if head.trim_ascii() != commit.as_bytes() {
             return Err(format!("the clone's HEAD is {:?}, not {commit}", String::from_utf8_lossy(head.trim_ascii())));
         }
-        let mut tree = purebin_posix::fs::TreeBuilder::new();
-        for (path, node) in purebin_posix::fs::walk(root, dir.as_bytes()) {
-            if path == b".git" || path.starts_with(b".git/") {
-                continue;
-            }
-            let rel = String::from_utf8_lossy(&[b"/", &path[..]].concat()).into_owned(); // inside the tree
-            match root.stat(node).mode & 0o170000 {
-                S_IFDIR => {
-                    tree.dir(&rel);
-                }
-                S_IFLNK => {
-                    tree.symlink(&rel, &root.readlink(node).unwrap_or_else(|| alloc::rc::Rc::from(&b""[..])));
-                }
-                // Shared: git's next run starts an empty layer, the tree
-                // keeps the bytes.
-                _ => {
-                    tree.file_bytes(&rel, root.contents(node).unwrap_or(purebin::Bytes::EMPTY), root.stat(node).mode & 0o111 != 0);
-                }
-            }
-        }
-        Ok(tree.finish())
+        // The bytes are shared: git's next run starts an empty layer, the
+        // tree keeps them.
+        Ok(purebin_posix::fs::Tree::from_fs_at(root, dir.as_bytes()).remove("/.git"))
     }
 
     /// The next step of checkout `c`. True if something happened.

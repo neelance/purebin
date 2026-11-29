@@ -10,8 +10,8 @@
 //! The producer is the program whose [`Files`](super::Files) has the
 //! output at a path ([`Files::output`](super::Files::output)): each of its
 //! runs writes there into a fresh, empty tree, or one that starts as a
-//! copy of another output's last published tree ([`start_from`](Output::start_from):
-//! for a command that changes its input, like `git commit`); nobody else
+//! copy of its last published tree ([`continues`](Output::continues):
+//! for commands that change it, like `git commit`); nobody else
 //! sees it. Processes the program starts write the same tree (their
 //! `Files` have the output too), but only the program's own exit ends the
 //! run. When the run is done
@@ -35,12 +35,7 @@
 use alloc::boxed::Box;
 use core::cell::{Cell, RefCell};
 
-use alloc::rc::Rc;
-use alloc::vec::Vec;
-
-use super::{Access, FileSystem, Kind, Ram, Tree, Var};
-use crate::fd::{OpenFile, Stat};
-use purebin::syscall::{Ctx, Errno};
+use super::{FileSystem, Ram, Tree, Var};
 use purebin::kernel::{Program, Node};
 
 /// When an [`Output`]'s producer has finished a tree.
@@ -56,11 +51,12 @@ pub enum Publish {
 /// output as a variable holding the last published tree.
 pub struct Output {
     publish: Publish,
-    /// The tree the producer writes in its current run (its view).
-    writing: &'static Writer,
-    /// Each run's tree starts as a copy of this output's published tree
-    /// (else empty).
-    start: Cell<Option<&'static Output>>,
+    /// The tree the producer writes in its current run (its view): one
+    /// `Ram`, emptied when a run starts, the run's own output (not an
+    /// input: a `Ram` is [`Kind::Fixed`](super::Kind::Fixed)).
+    writing: &'static Ram,
+    /// Each run's tree starts as a copy of the published tree (else empty).
+    continues: Cell<bool>,
     /// The tree consumers see.
     published: RefCell<Tree>,
     publishes: Cell<u32>,
@@ -75,8 +71,8 @@ impl Output {
     pub fn new(publish: Publish) -> &'static Output {
         Box::leak(Box::new(Output {
             publish,
-            writing: Box::leak(Box::new(Writer(Ram::new()))),
-            start: Cell::new(None),
+            writing: Ram::new(),
+            continues: Cell::new(false),
             published: RefCell::new(Tree::empty()),
             publishes: Cell::new(0),
             producer: Cell::new(None),
@@ -90,38 +86,32 @@ impl Output {
         self
     }
 
-    /// Each run of the producer starts with a copy of `input`'s last
-    /// published tree (empty before its first publish) instead of an
-    /// empty one: the output of a command that changes its input. The
-    /// copy shares the files' bytes until the producer writes them, and
-    /// `input` stays as it was (a failed run changes nothing). `input`
-    /// may be this output: each run continues from the last good one
-    /// (commands on one repository, one after another).
-    pub fn start_from(&'static self, input: &'static Output) -> &'static Output {
-        self.start.set(Some(input));
+    /// Each run of the producer starts with a copy of the last published
+    /// tree (empty before the first publish) instead of an empty one: it
+    /// continues from the last good run (commands on one repository, one
+    /// after another). The copy shares the files' bytes until the
+    /// producer writes them, and the published tree stays as it was (a
+    /// failed run changes nothing).
+    pub fn continues(&'static self) -> &'static Output {
+        self.continues.set(true);
         self
     }
 
-    /// The producer's view ([`Files::output`](super::Files::output) mounts it).
-    pub(super) fn writer(&self) -> &'static dyn FileSystem {
-        self.writing
-    }
-
-    /// The tree the last run wrote (published or not: the action cache
-    /// stores it with the run's status).
+    /// The tree the producer writes: the last run's (published or not:
+    /// the action cache stores it with the run's status), and what
+    /// [`Files::output`](super::Files::output) mounts.
     pub fn written(&self) -> &'static dyn FileSystem {
-        self.writing.get()
+        self.writing
     }
 
     /// The producer starts a run: a fresh tree, written in the same `Ram`
     /// emptied (the last run's files stay with the tree published from
     /// them, which shares their bytes).
     pub(super) fn start_run(&self) {
-        let ram = self.writing.get();
-        ram.clear();
-        if let Some(input) = self.start.get() {
-            let tree = input.published.borrow().clone();
-            ram.fill_from(&tree);
+        self.writing.clear();
+        if self.continues.get() {
+            let tree = self.published.borrow().clone();
+            self.writing.fill_from(&tree);
         }
     }
 
@@ -131,7 +121,7 @@ impl Output {
         if let Some(purebin::Ended::Exited(status)) = p.ended()
             && self.publishes_on(status)
         {
-            self.publish(Tree::from_fs(self.writing.get()), p.name());
+            self.publish(Tree::from_fs(self.writing), p.name());
         }
     }
 
@@ -183,68 +173,5 @@ impl Node for Output {
 impl Var for Output {
     fn tree(&self) -> Tree {
         self.published.borrow().clone()
-    }
-}
-
-/// What the producer's runs write ([`Files::output`](super::Files::output)):
-/// one `Ram`, emptied when a run starts, seen as the run's own output (not
-/// an input: [`Kind::Fixed`]).
-struct Writer(&'static Ram);
-
-impl Writer {
-    fn get(&self) -> &'static Ram {
-        self.0
-    }
-}
-
-impl FileSystem for Writer {
-    fn lookup(&self, path: &[u8]) -> Result<usize, Errno> {
-        self.get().lookup(path)
-    }
-    fn stat(&self, node: usize) -> Stat {
-        FileSystem::stat(self.get(), node)
-    }
-    fn open(&'static self, node: usize, access: Access) -> Result<Rc<dyn OpenFile>, Errno> {
-        self.get().open(node, access)
-    }
-    fn contents(&self, node: usize) -> Option<purebin::Bytes> {
-        self.get().contents(node)
-    }
-    fn create(&self, path: &[u8]) -> Result<usize, Errno> {
-        self.get().create(path)
-    }
-    fn mkdir(&self, path: &[u8]) -> Result<usize, Errno> {
-        FileSystem::mkdir(self.get(), path)
-    }
-    fn unlink(&self, path: &[u8]) -> Result<(), Errno> {
-        FileSystem::unlink(self.get(), path)
-    }
-    fn rmdir(&self, path: &[u8]) -> Result<(), Errno> {
-        FileSystem::rmdir(self.get(), path)
-    }
-    fn rename(&self, ctx: &mut Ctx, from: &[u8], to: &[u8]) -> Result<(), Errno> {
-        self.get().rename(ctx, from, to)
-    }
-    fn truncate(&self, node: usize, len: usize) -> Result<(), Errno> {
-        FileSystem::truncate(self.get(), node, len)
-    }
-    fn take_limit(&self) -> Option<&'static str> {
-        self.get().take_limit()
-    }
-    fn read_only(&self) -> bool {
-        false
-    }
-    /// A run's own output, not an input.
-    fn kind(&self) -> Kind {
-        Kind::Fixed
-    }
-    fn readlink(&self, node: usize) -> Option<Rc<[u8]>> {
-        self.get().readlink(node)
-    }
-    fn symlink(&self, path: &[u8], target: &[u8]) -> Result<usize, Errno> {
-        FileSystem::symlink(self.get(), path, target)
-    }
-    fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {
-        self.get().children(node)
     }
 }

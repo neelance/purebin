@@ -5,7 +5,7 @@
 //! ```ignore
 //! let downloads = purebin_fetch::download::Downloads::new(k, cache, net, purebin_posix::host_entropy!());
 //! downloads.allow(purebin_net::outbound!("cache.nixos.org", 443));
-//! let nix = purebin_fetch::nix::Nix::new(downloads);
+//! let nix = downloads.nix();
 //! let hello = nix.closure("/nix/store/hwrycgha80xa6n743pfqa3s1wn4bakx7-hello-2.12.3");
 //! let p = k.program_at(hello.file("bin/hello"), &["hello"]); // a file of the top store path
 //! files.mount("/nix/store", hello.store());   // its closure, read-only: its loader and libraries;
@@ -133,13 +133,6 @@ pub struct Nix {
 }
 
 impl Nix {
-    /// The store paths of `downloads` (which must allow
-    /// `cache.nixos.org`): one store per `Downloads`, shared by everything
-    /// that uses it (its own fetcher, curl, is in it too).
-    pub fn new(downloads: &'static Downloads) -> &'static Nix {
-        downloads.nix()
-    }
-
     /// A new store for `downloads` (see [`Downloads::nix`]).
     pub(crate) fn create(downloads: &'static Downloads) -> &'static Nix {
         let nix: &'static Nix = Box::leak(Box::new(Nix { downloads, paths: RefCell::default(), closures: RefCell::default() }));

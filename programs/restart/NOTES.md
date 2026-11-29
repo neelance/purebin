@@ -6,7 +6,7 @@ restarts the program each time: its threads end, its descriptors close,
 its address space and memory are freed, and the binary starts again as a
 fresh process with the same syscall table. The script counts its runs in
 `/state/count.txt`: `/state` is an output each run starts from (a copy
-of the last run's, `Output::start_from`; the root itself is put back as
+of the last run's, `Output::continues`; the root itself is put back as
 set up at each run). The handler ends the run with its status first
 (`sys::process::exit`), so the output is published, then restarts it.
 Each run allocates about a megabyte.

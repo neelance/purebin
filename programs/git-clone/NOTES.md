@@ -58,7 +58,7 @@ and exit status.
 - Fixed author and committer dates (`GIT_*_DATE`): the same commit ids
   every run.
 - **The repositories** (`/repo`, `/copy`) are outputs (`sys::fs::Output`)
-  each command starts from (`start_from` itself): a copy of what the last
+  each command continues (`Output::continues`): a copy of what the last
   successful command left, published when git exits with 0. The root
   starts fresh at each command (as every program's), so nothing else
   carries over. The hook is in `/hooks` (`core.hooksPath` in

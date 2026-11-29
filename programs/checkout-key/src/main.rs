@@ -61,7 +61,7 @@ fn setup(k: &mut Kernel) {
     let net = purebin_net::Net::new();
     let downloads = purebin_fetch::download::Downloads::new(k, cache, net, purebin_posix::host_entropy!());
     downloads.allow(purebin_net::outbound!("cache.nixos.org", 443));
-    let git = purebin_git::Git::new(k, purebin_fetch::nix::Nix::new(downloads), net, purebin_posix::host_entropy!());
+    let git = purebin_git::Git::new(k, downloads.nix(), net, purebin_posix::host_entropy!());
     git.allow(purebin_net::outbound!("github.com", 443));
     // master: README only; the `test` branch's commit adds CONTRIBUTING.md.
     let master = git.checkout(URL, "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d");

@@ -233,11 +233,14 @@ impl Tree {
     }
 
     /// Everything under directory `dir` of `fs` as a tree (its root is
-    /// `dir`): the files' bytes shared, not copied.
+    /// `dir`): the files' bytes shared, not copied. A name that isn't
+    /// UTF-8 has its bad bytes replaced (U+FFFD): the files may come from
+    /// outside (a cloned repository).
     pub fn from_fs_at(fs: &'static dyn FileSystem, dir: &[u8]) -> Tree {
         let mut b = TreeBuilder::new();
         for (path, node) in super::walk(fs, dir) {
-            let path = core::str::from_utf8(&path).unwrap_or_else(|_| panic!("tree: a path that isn't UTF-8"));
+            let path = String::from_utf8_lossy(&path);
+            let path = &*path;
             let st = fs.stat(node);
             match st.mode & 0o170000 {
                 S_IFDIR => b.dir(path),

@@ -278,8 +278,10 @@ impl Downloads {
         d
     }
 
-    /// Its store ([`purebin_fetch::nix`](crate::nix)): its fetcher comes from
-    /// it, and harnesses get programs from it (`Nix::new(downloads)`).
+    /// Its store of Nix store paths ([`purebin_fetch::nix`](crate::nix);
+    /// the downloads must allow `cache.nixos.org`): one per `Downloads`,
+    /// shared by everything that uses it. Its fetcher, curl, comes from
+    /// it, and harnesses get programs from it.
     pub fn nix(&'static self) -> &'static crate::nix::Nix {
         if let Some(n) = self.nix.get() {
             return n;

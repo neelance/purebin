@@ -91,7 +91,7 @@ impl Node {
     /// then reach cache.nixos.org.
     pub fn download(downloads: &'static purebin_fetch::download::Downloads, version: &'static Version) -> Node {
         downloads.allow(purebin_net::outbound!("cache.nixos.org", 443));
-        let nix = purebin_fetch::nix::Nix::new(downloads);
+        let nix = downloads.nix();
         let exe = purebin::leak_str(alloc::format!("{}/bin/node", version.node).as_bytes());
         Node { exe, downloads, nix, node: nix.closure(version.node), npm: nix.closure(version.npm) }
     }

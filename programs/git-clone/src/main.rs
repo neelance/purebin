@@ -43,7 +43,7 @@ fn setup(k: &mut Kernel) {
     let net = Net::new();
     let downloads = purebin_fetch::download::Downloads::new(k, cache, net, purebin_posix::host_entropy!());
     downloads.allow(purebin_net::outbound!("cache.nixos.org", 443));
-    let nix = purebin_fetch::nix::Nix::new(downloads);
+    let nix = downloads.nix();
     let (git, bash, coreutils, sed, grep, cacert) = (nix.closure(GIT), nix.closure(BASH), nix.closure(COREUTILS), nix.closure(SED), nix.closure(GREP), nix.closure(CACERT));
     let gettext = nix.closure(GETTEXT);
 
@@ -64,8 +64,8 @@ fn setup(k: &mut Kernel) {
     // input. A command's tree starts as a copy of the last good one and
     // is published when git exits with 0 (the clone starts empty).
     let (repo, copy) = (Output::new(Publish::Exit), Output::new(Publish::Exit));
-    repo.start_from(repo);
-    copy.start_from(copy);
+    repo.continues();
+    copy.continues();
     // One namespace for git and every process it starts.
     let ns = sys::fs::Namespace::new(root, move |files| {
         files.mount("/dev", sys::fs::Dev::new());

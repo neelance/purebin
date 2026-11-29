@@ -22,7 +22,7 @@ fn setup(k: &mut Kernel) {
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
     let downloads = purebin_fetch::download::Downloads::new(k, cache, purebin_net::Net::new(), purebin_posix::host_entropy!());
     downloads.allow(purebin_net::outbound!("cache.nixos.org", 443));
-    let nix = purebin_fetch::nix::Nix::new(downloads);
+    let nix = downloads.nix();
     let hello = nix.closure(HELLO);
 
     let p = k.program_at(hello.file("bin/hello"), &["hello", "--greeting=Hello from the Nix store!"]);

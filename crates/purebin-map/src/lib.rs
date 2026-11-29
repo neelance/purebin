@@ -205,15 +205,6 @@ impl Map {
         }).collect()
     }
 
-    /// True if the evaluation is for the input as it is, every job is
-    /// current, and the result was made from the merged jobs as they are.
-    fn settled(&self) -> bool {
-        self.evaluated()
-            && self.result.borrow().is_some()
-            && self.jobs.borrow().values().all(|j| j.current())
-            && self.outcomes().as_ref() == Some(&*self.made_from.borrow())
-    }
-
     /// A new evaluation, for the input as it is now: the jobs the mapping
     /// says (one asked for again is the same job).
     fn evaluate(&self) {
@@ -289,7 +280,10 @@ impl Node for Map {
     /// jobs as they are (a tree or none: its reader is current only with
     /// a tree).
     fn current(&self) -> bool {
-        self.settled()
+        self.evaluated()
+            && self.result.borrow().is_some()
+            && self.jobs.borrow().values().all(|j| j.current())
+            && self.outcomes().as_ref() == Some(&*self.made_from.borrow())
     }
 
     /// Its input, and, once the evaluation is for it, its jobs (so it
@@ -319,7 +313,7 @@ impl Node for Map {
 /// without a conflict). A program mounting it starts then.
 impl Node for Reader {
     fn current(&self) -> bool {
-        self.0.settled() && matches!(*self.0.result.borrow(), Some(Ok(_)))
+        self.0.current() && matches!(*self.0.result.borrow(), Some(Ok(_)))
     }
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         each(self.0);
@@ -341,7 +335,7 @@ impl Var for Reader {
 /// for a tree, 1 for none (a run failed, or a conflict: logged).
 impl purebin::exit_code::ExitCode for Map {
     fn status(&self) -> Option<u32> {
-        self.settled().then(|| u32::from(matches!(*self.result.borrow(), Some(Err(_)))))
+        self.current().then(|| u32::from(matches!(*self.result.borrow(), Some(Err(_)))))
     }
 }
 

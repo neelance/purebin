@@ -52,7 +52,7 @@ fn setup(k: &mut Kernel) {
     // The count: what a run leaves in /state is the next run's input
     // (each starts with a copy of the last good one).
     let state = sys::fs::Output::new(sys::fs::Publish::Exit);
-    state.start_from(state);
+    state.continues();
     files.output("/state", state);
     purebin::syscalls!(p, {
         SET_TID_ADDRESS   => sys::process::set_tid_address,

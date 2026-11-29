@@ -66,66 +66,48 @@ fn retire(old: Option<Shown>) {
     }
 }
 
-/// What one run of a program sees of a mounted [`Var`]: the tree it held
-/// when the run started ([`bind`](Bound::bind)).
-pub(super) struct Bound {
+/// A mounted [`Var`] as a file system: what one run of a program sees,
+/// the tree it held when the run started ([`bound`](Shows::bound),
+/// [`bind`](Shows::bind)), or its current tree at each look
+/// ([`latest`](Shows::latest): what read tracking compares a run's reads
+/// with, and what a live mount shows).
+pub(super) struct Shows {
     var: &'static dyn Var,
-    run: RefCell<Option<Shown>>,
-}
-
-impl Bound {
-    pub(super) fn new(var: &'static dyn Var) -> &'static Bound {
-        Box::leak(Box::new(Bound { var, run: RefCell::new(None) }))
-    }
-
-    /// A run starts: it sees the variable's tree as it is now.
-    pub(super) fn bind(&self) {
-        let tree = self.var.tree();
-        let same = self.run.borrow().as_ref().is_some_and(|s| s.tree.is(&tree));
-        if !same {
-            retire(self.run.borrow_mut().replace(Shown::of(tree)));
-        }
-    }
-
-    /// This run's tree (bound now if no run started yet: harness code
-    /// looking before the first run).
-    fn get(&self) -> &'static dyn FileSystem {
-        if self.run.borrow().is_none() {
-            self.bind();
-        }
-        self.run.borrow().as_ref().expect("bound").fs()
-    }
-}
-
-read_only_through!(Bound, self => self.get(), {
-    fn kind(&self) -> Kind {
-        self.var.kind()
-    }
-});
-
-/// A [`Var`]'s current tree at each look: what read tracking compares a
-/// run's reads with, and what a live mount shows.
-pub(super) struct Latest {
-    var: &'static dyn Var,
+    /// Looks again at every access, not only when bound.
+    live: bool,
     shown: RefCell<Option<Shown>>,
 }
 
-impl Latest {
-    pub(super) fn new(var: &'static dyn Var) -> &'static Latest {
-        Box::leak(Box::new(Latest { var, shown: RefCell::new(None) }))
+impl Shows {
+    pub(super) fn bound(var: &'static dyn Var) -> &'static Shows {
+        Box::leak(Box::new(Shows { var, live: false, shown: RefCell::new(None) }))
     }
 
-    fn get(&self) -> &'static dyn FileSystem {
+    pub(super) fn latest(var: &'static dyn Var) -> &'static Shows {
+        Box::leak(Box::new(Shows { var, live: true, shown: RefCell::new(None) }))
+    }
+
+    /// A run starts (or, live, a look): it sees the variable's tree as it
+    /// is now.
+    pub(super) fn bind(&self) {
         let tree = self.var.tree();
         let same = self.shown.borrow().as_ref().is_some_and(|s| s.tree.is(&tree));
         if !same {
             retire(self.shown.borrow_mut().replace(Shown::of(tree)));
         }
+    }
+
+    /// The tree shown (bound now if no run started yet: harness code
+    /// looking before the first run).
+    fn get(&self) -> &'static dyn FileSystem {
+        if self.live || self.shown.borrow().is_none() {
+            self.bind();
+        }
         self.shown.borrow().as_ref().expect("shown").fs()
     }
 }
 
-read_only_through!(Latest, self => self.get(), {
+read_only_through!(Shows, self => self.get(), {
     fn kind(&self) -> Kind {
         self.var.kind()
     }
