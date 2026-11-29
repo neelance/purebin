@@ -1,0 +1,41 @@
+//! Kernel whose graph has more nodes than one pass of the scheduler used
+//! to hold (256): `hello`'s exit status observed through 300 nested
+//! reports (`purebin_timeline::then`), each a node needing the one below.
+//! See NOTES.md.
+
+#![no_std]
+#![no_main]
+
+use core::cell::Cell;
+
+use purebin::{Kernel, println};
+use purebin_posix as sys;
+
+purebin::entry!(setup);
+
+/// How many reports stack on the program's status.
+const DEPTH: usize = 300;
+
+static REPORTS: Reports = Reports(Cell::new(0));
+
+struct Reports(Cell<usize>);
+// SAFETY: one CPU.
+unsafe impl Sync for Reports {}
+
+fn setup(k: &mut Kernel) {
+    let p = k.program(purebin::include_aligned!("../bin/hello"), &["hello"]);
+    purebin::syscalls!(p, {
+        WRITE      => sys::console::write,
+        EXIT_GROUP => sys::process::exit,
+    });
+    let mut code: &'static dyn purebin::exit_code::ExitCode = p;
+    for i in 0..DEPTH {
+        code = purebin_timeline::then(code, move |status| {
+            REPORTS.0.set(REPORTS.0.get() + 1);
+            if i == DEPTH - 1 {
+                println!("{} reports of exit status {status}", REPORTS.0.get());
+            }
+        });
+    }
+    k.exit_code(code);
+}

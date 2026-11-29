@@ -23,6 +23,9 @@ pub struct Kernel {
     /// Processes to release once the kernel is idle
     /// ([`Program::release_when_idle`]).
     releasing: Table<&'static Program>,
+    /// The scheduler's last pass's needed nodes: its table, reused
+    /// (`Needed`).
+    needed: Table<&'static dyn Node>,
     /// What the harness wants computed ([`Kernel::exit_code`], [`Kernel::serve`], [`goal`]).
     goals: Table<&'static dyn Node>,
     /// Where the kernel's exit code comes from ([`Kernel::exit_code`]).
@@ -81,6 +84,14 @@ impl<T: Copy> Table<T> {
         self.as_slice().get(i).copied()
     }
 
+    fn as_mut_slice(&mut self) -> &mut [T] {
+        if self.len == 0 {
+            return &mut [];
+        }
+        // SAFETY: `len` initialized entries, borrowed mutably once.
+        unsafe { core::slice::from_raw_parts_mut(self.ptr, self.len) }
+    }
+
     pub(crate) fn as_slice(&self) -> &[T] {
         if self.len == 0 {
             return &[];
@@ -103,7 +114,7 @@ pub(crate) fn freeze() {
 
 impl Kernel {
     const fn new() -> Self {
-        Kernel { templates: Table::new(), programs: Table::new(), subsystems: Table::new(), setup_programs: 0, free: Table::new(), releasing: Table::new(), goals: Table::new(), result: None }
+        Kernel { templates: Table::new(), programs: Table::new(), subsystems: Table::new(), setup_programs: 0, free: Table::new(), releasing: Table::new(), needed: Table::new(), goals: Table::new(), result: None }
     }
 
 
@@ -1318,21 +1329,19 @@ pub fn goal(node: &'static dyn Node) {
     get().goals.grow(node);
 }
 
-/// The most nodes a pass of the scheduler walks.
-const MAX_NODES: usize = 256;
-
-/// The nodes the goals need, each once, inputs before what needs them:
-/// in a fixed table (no heap: every kernel runs the scheduler).
-struct Needed {
-    nodes: [Option<&'static dyn Node>; MAX_NODES],
-    len: usize,
-}
+/// The nodes the goals need, each once, inputs before what needs them: a
+/// table from the page allocator (no heap: every kernel runs the
+/// scheduler), as long as the graph is, kept in the kernel between passes
+/// so a pass doesn't allocate.
+struct Needed(Table<&'static dyn Node>);
 
 impl Needed {
     /// Every node the goals reach, from the goals in the order they were
     /// named.
     fn walk() -> Needed {
-        let mut n = Needed { nodes: [None; MAX_NODES], len: 0 };
+        let mut table = core::mem::replace(&mut get().needed, Table::new());
+        table.len = 0;
+        let mut n = Needed(table);
         for g in get().goals.as_slice() {
             n.visit(*g);
         }
@@ -1340,7 +1349,7 @@ impl Needed {
     }
 
     fn has(&self, node: &dyn Node) -> bool {
-        self.nodes[..self.len].iter().flatten().any(|m| core::ptr::addr_eq(*m as *const dyn Node, node as *const dyn Node))
+        self.0.as_slice().iter().any(|m| core::ptr::addr_eq(*m as *const dyn Node, node as *const dyn Node))
     }
 
     fn visit(&mut self, node: &'static dyn Node) {
@@ -1348,19 +1357,20 @@ impl Needed {
             return;
         }
         // Marked before its inputs (a cycle ends here), placed after them.
-        let at = self.len;
-        assert!(at < MAX_NODES, "scheduler: more than {MAX_NODES} nodes");
-        self.nodes[at] = Some(node);
-        self.len += 1;
+        let at = self.0.grow(node);
         node.inputs(&mut |i| self.visit(i));
-        // Move it behind its inputs.
-        let me = self.nodes[at].take();
-        self.nodes.copy_within(at + 1..self.len, at);
-        self.nodes[self.len - 1] = me;
+        self.0.as_mut_slice()[at..].rotate_left(1);
     }
 
     fn iter(&self) -> impl Iterator<Item = &'static dyn Node> + '_ {
-        self.nodes[..self.len].iter().flatten().copied()
+        self.0.as_slice().iter().copied()
+    }
+}
+
+/// Its table goes back to the kernel for the next pass.
+impl Drop for Needed {
+    fn drop(&mut self) {
+        get().needed = core::mem::replace(&mut self.0, Table::new());
     }
 }
 
