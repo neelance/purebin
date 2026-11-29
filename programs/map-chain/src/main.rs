@@ -13,7 +13,7 @@ use purebin::{Kernel, println};
 use purebin_map::{Map, Tool, files};
 use purebin_posix as sys;
 use purebin_timeline::Timeline;
-use sys::fs::{Source, Tree, Var};
+use sys::fs::{Source, Tree};
 
 purebin::entry!(setup);
 
@@ -73,16 +73,14 @@ fn setup(k: &mut Kernel) {
     });
     let script = Source::new();
     script.file("/size.lua", include_bytes!("../files/size.lua"));
-    let input_var: &'static dyn Var = input;
-    let script_var: &'static dyn Var = script;
 
     // Per .def: gen on the input, then size on gen's output; only the
     // sizes are merged.
-    let step = Map::build("chain", input, move |tree, g| {
+    let step = Map::new("chain", input, move |tree, g| {
         for path in files(tree).iter().filter(|p| p.ends_with(".def")) {
-            let a = g.run(generate, &["gen", path], &[input_var.into()]);
+            let a = g.run(generate, &["gen", path], &[input.into()]);
             let h = alloc::format!("{}.h", path.trim_end_matches(".def"));
-            let b = g.run(size, &["lua", "/tool/size.lua", &h], &[a.into(), script_var.into()]);
+            let b = g.run(size, &["lua", "/tool/size.lua", &h], &[a.into(), script.into()]);
             g.merge(b);
         }
     });

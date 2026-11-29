@@ -1,6 +1,6 @@
 # map-chain
 
-A map whose runs are a chain per item (`Map::build`): for each `.def`
+A map whose runs are a chain per item (`Map::new` with two `Tool`s): for each `.def`
 file, `gen` (codegen's tool, `bin/gen` links to it) writes a `.h`, then a
 Lua step (`files/size.lua`, `bin/lua` links to `programs/lua`'s) mounts
 gen's output at `/` and the script at `/tool`, and writes `<name>.size`

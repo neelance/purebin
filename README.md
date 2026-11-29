@@ -413,7 +413,7 @@ wc]))`). Where to read on:
 | run again when inputs change | `sys::rerun::when_changed` | `programs/devserver` (its server) |
 | reuse results across boots | `purebin_host::cache` (`cache.action`) | `programs/cache-hits` |
 | run a tool per item of a tree | `purebin_map::Map` | `programs/codegen` |
-| a chain of runs per item (one's output another's input) | `purebin_map::Map::build`, `Tool`, `Graph` | `programs/map-chain` |
+| a chain of runs per item (one's output another's input) | `purebin_map::Map`, `Tool`, `Graph` | `programs/map-chain` |
 | a program from the Nix store | `purebin_fetch::nix` | `programs/nix-hello` |
 | a git repository's tree | `purebin_git::Git` | `programs/git-tree` |
 | a file pinned by hash | `purebin_fetch::download` | |

@@ -28,12 +28,7 @@ fn setup(k: &mut Kernel) {
     let input = Source::new();
     input.file("/a.def", b"struct alpha\n");
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
-    let step = purebin_map::Map::new(cache, "gen", input, |tree, runs| {
-        for path in purebin_map::files(tree).iter().filter(|p| p.ends_with(".def")) {
-            runs.run(&["gen", path]);
-        }
-    });
-    step.tool(k, purebin::include_aligned!("../bin/gen"), |p, fds, files| {
+    let generate = purebin_map::Tool::new(k, cache, "gen", purebin::include_aligned!("../bin/gen"), &["/"], |p, fds, files| {
         purebin::syscalls!(p, {
             SET_TID_ADDRESS => sys::process::set_tid_address,
             OPENAT          => files.openat(),
@@ -46,6 +41,12 @@ fn setup(k: &mut Kernel) {
             EXIT_GROUP      => sys::process::exit,
         });
     });
+    let _step = purebin_map::Map::new("gen", input, move |tree, g| {
+        for path in purebin_map::files(tree).iter().filter(|p| p.ends_with(".def")) {
+            let run = g.run(generate, &["gen", path], &[input.into()]);
+            g.merge(run);
+        }
+    });
 
     // A store path nobody mounts.
     let downloads = purebin_fetch::download::Downloads::new(k, cache, purebin_net::Net::new(), purebin_posix::host_entropy!());
@@ -56,7 +57,7 @@ fn setup(k: &mut Kernel) {
     // what ran.
     let ran = purebin::exit_code::first_failure(&[hello, fails]);
     k.exit_code(purebin_timeline::then(ran, move |_| {
-        println!("map: gen ran {}x; hello's store path here: {}", step.runs(), closure.current());
+        println!("map: gen ran {}x; hello's store path here: {}", generate.runs(), closure.current());
     }));
 }
 

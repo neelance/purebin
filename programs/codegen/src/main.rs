@@ -53,12 +53,7 @@ fn setup(k: &mut Kernel) {
     // One run of gen per .def file; what each reads (its .def, the files
     // it includes) and writes is seen from the run.
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
-    let step = purebin_map::Map::new(cache, "codegen", input, |tree, runs| {
-        for path in purebin_map::files(tree).iter().filter(|p| p.ends_with(".def")) {
-            runs.run(&["gen", path]);
-        }
-    });
-    step.tool(k, purebin::include_aligned!("../bin/gen"), |p, fds, files| {
+    let generate = purebin_map::Tool::new(k, cache, "codegen", purebin::include_aligned!("../bin/gen"), &["/"], |p, fds, files| {
         purebin::syscalls!(p, {
             SET_TID_ADDRESS => sys::process::set_tid_address,
             OPENAT          => files.openat(),
@@ -71,11 +66,17 @@ fn setup(k: &mut Kernel) {
             EXIT_GROUP      => sys::process::exit,
         });
     });
+    let step = purebin_map::Map::new("codegen", input, move |tree, g| {
+        for path in purebin_map::files(tree).iter().filter(|p| p.ends_with(".def")) {
+            let run = g.run(generate, &["gen", path], &[input.into()]);
+            g.merge(run);
+        }
+    });
 
     // The output: the step's status, observed for each version of the
     // input: what ran, what came from the cache, parts of the tree.
     k.exit_code(purebin_timeline::steps(step, input.len(), move |n, _| {
-        println!("   [gen ran {}x, published {}x]", step.runs(), step.publishes());
+        println!("   [gen ran {}x, published {}x]", generate.runs(), step.publishes());
         match n {
             0 => {
                 show(step);

@@ -97,10 +97,9 @@ To write a kernel for a program, read `README.md` first.
     a commit, branch or tag: resolved and shallow-cloned by git from the
     Nix store, run as processes with only its HTTPS helper on the
     network; cached by commit), `purebin-map` (a tool run per item of an
-    input tree, each run cached, outputs merged into the input; or, with
-    `Map::build`, a graph of runs per item: `Tool`s, a `Graph` whose jobs
-    take variables or other jobs' outputs, the merged ones' outputs in the
-    result),
+    input tree, each run cached, outputs merged into the input: a graph of
+    runs per item, `Tool`s and a `Graph` whose jobs take variables or other
+    jobs' outputs, the merged ones' outputs in the result),
     `purebin-timeline` (a test in phases, on the public graph only:
     `Timeline`, versions of a tree declared up front, moved on (`next`)
     by a `steps` node observing what depends on them; `then`).

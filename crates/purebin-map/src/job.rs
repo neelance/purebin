@@ -70,9 +70,9 @@ struct Point {
 pub struct Tool {
     pub(crate) name: &'static str,
     cache: &'static Cache,
-    template: Cell<Option<&'static Template>>,
-    setup: RefCell<Option<Box<dyn Fn(&'static Program, &'static Fds, &'static Files)>>>,
-    points: RefCell<Vec<Point>>,
+    template: &'static Template,
+    setup: Box<dyn Fn(&'static Program, &'static Fds, &'static Files)>,
+    points: Vec<Point>,
     workers: RefCell<Vec<&'static Worker>>,
     ran: Cell<u32>,
     hits: Cell<u32>,
@@ -86,44 +86,28 @@ impl Tool {
     /// `setup` gives each its syscall table.
     pub fn new(k: &mut Kernel, cache: &'static Cache, name: &'static str, elf: &'static [u8], mounts: &[&'static str], setup: impl Fn(&'static Program, &'static Fds, &'static Files) + 'static) -> &'static Tool {
         assert!(mounts.first() == Some(&"/"), "tool {name}: its first mount point is /");
-        let tool = Tool::bare(cache, name);
-        for at in mounts {
-            tool.add_point(at);
-        }
-        tool.set(k.template(name, elf), Box::new(setup));
-        tool
-    }
-
-    /// A tool without its binary yet ([`set`](Self::set)) or mount points.
-    pub(crate) fn bare(cache: &'static Cache, name: &'static str) -> &'static Tool {
+        let points = mounts
+            .iter()
+            .map(|at| {
+                assert!(at.starts_with('/'), "tool {name}: mount point must be absolute: {at}");
+                let slot = Slot::new(&Nothing);
+                let latest = Mounted::Var(slot).latest();
+                let check = Reads::new(latest, latest, Some(slot), at.trim_start_matches('/').as_bytes());
+                Point { at, slot, check }
+            })
+            .collect();
         let tool: &'static Tool = Box::leak(Box::new(Tool {
             name,
             cache,
-            template: Cell::new(None),
-            setup: RefCell::new(None),
-            points: RefCell::default(),
+            template: k.template(name, elf),
+            setup: Box::new(setup),
+            points,
             workers: RefCell::default(),
             ran: Cell::new(0),
             hits: Cell::new(0),
         }));
         purebin::kernel::register_subsystem(tool);
         tool
-    }
-
-    /// Its template and the setup of each of its processes.
-    pub(crate) fn set(&self, template: &'static Template, setup: Box<dyn Fn(&'static Program, &'static Fds, &'static Files)>) {
-        assert!(self.template.get().is_none(), "tool {}: one binary", self.name);
-        self.template.set(Some(template));
-        *self.setup.borrow_mut() = Some(setup);
-    }
-
-    /// Every run mounts an input at `at`.
-    pub(crate) fn add_point(&self, at: &'static str) {
-        assert!(self.workers.borrow().is_empty(), "tool {}: mount points come before its first run", self.name);
-        let slot = Slot::new(&Nothing);
-        let latest = Mounted::Var(slot).latest();
-        let check = Reads::new(latest, latest, Some(slot), at.trim_start_matches('/').as_bytes());
-        self.points.borrow_mut().push(Point { at, slot, check });
     }
 
     /// How often it ran (cache misses).
@@ -140,8 +124,8 @@ impl Tool {
     /// A job running this tool with `argv` (argv[0] included) on `inputs`
     /// (one per mount point). Owned by whoever asked for it.
     pub(crate) fn job(&'static self, argv: Vec<String>, inputs: Vec<In>) -> Box<Job> {
-        assert!(inputs.len() == self.points.borrow().len(), "tool {}: {} inputs for {} mount points", self.name, inputs.len(), self.points.borrow().len());
-        let env = self.template.get().map_or(&[][..], |t| t.environment());
+        assert!(inputs.len() == self.points.len(), "tool {}: {} inputs for {} mount points", self.name, inputs.len(), self.points.len());
+        let env = self.template.environment();
         let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
         let key = self.cache.key(&format!("map\0{}", self.name), &refs, env);
         Box::new(Job { tool: self, argv, inputs, key, state: RefCell::new(State::Asking), seen: RefCell::new(None) })
@@ -150,10 +134,10 @@ impl Tool {
     /// A worker for a run: a process of the tool with `argv`, `inputs` at
     /// the mount points (the trees they hold now), its output at `/out`.
     fn spawn(&'static self, argv: &[String], inputs: &[&'static dyn Var], label: String, key: Key) -> &'static Worker {
-        let template = self.template.get().unwrap_or_else(|| panic!("map {}: no tool (Map::tool)", self.name));
+        let template = self.template;
         let set_up = |p: &'static Program| {
             let fds = Fds::new(p);
-            let points = self.points.borrow();
+            let points = &self.points;
             let slots: Vec<&'static Slot> = inputs.iter().map(|v| Slot::new(*v)).collect();
             // The run's own trees of its inputs (bound at each start):
             // they can't change under it.
@@ -164,7 +148,7 @@ impl Tool {
                 files.mount(point.at, *slot as &'static dyn Var);
             }
             let reads = files.inputs(); // one set per mount point, in order
-            (self.setup.borrow().as_ref().expect("map: the tool's setup"))(p, fds, files);
+            (self.setup)(p, fds, files);
             assert!(files.inputs().len() == reads.len(), "map {}: the tool's setup mounted an input: give it to its runs (its reads must be in their keys)", self.name);
             let done = RefCell::new(None);
             self.workers.borrow_mut().push(Box::leak(Box::new(Worker { tool: self.name, fds, files, slots, reads, out, run: RefCell::new(None), done })));
@@ -188,6 +172,10 @@ impl Tool {
 }
 
 impl purebin::kernel::Subsystem for Tool {
+    fn summary(&self) {
+        purebin::klog!("  tool {}: ran {} times, {} cache hits", self.name, self.ran.get(), self.hits.get());
+    }
+
     /// A worker's program exited: its run is stored (`Worker::finish`).
     fn program_exited(&self, program: &'static Program) {
         let worker = self.workers.borrow().iter().copied().find(|w| w.run.borrow().as_ref().is_some_and(|(p, ..)| core::ptr::eq(*p, program)));
@@ -285,6 +273,13 @@ impl From<&'static dyn Var> for In {
     }
 }
 
+/// A variable (a `Source`, a timeline, a map's reader).
+impl<T: Var + 'static> From<&'static T> for In {
+    fn from(v: &'static T) -> In {
+        In::Var(v)
+    }
+}
+
 impl From<JobRef> for In {
     fn from(j: JobRef) -> In {
         In::Job(j)
@@ -376,12 +371,10 @@ impl Job {
         let label = self.label();
         let inputs: Vec<&'static dyn Var> = self.inputs.iter().map(|i| i.var()).collect();
         // The checks look at this job's inputs.
-        let points = self.tool.points.borrow();
-        for (point, var) in points.iter().zip(&inputs) {
+        for (point, var) in self.tool.points.iter().zip(&inputs) {
             point.slot.0.set(*var);
         }
-        let checks: Vec<&Reads> = points.iter().map(|p| p.check).collect();
-        drop(points);
+        let checks: Vec<&Reads> = self.tool.points.iter().map(|p| p.check).collect();
         let mut started = None;
         let answer = self.key.decide(&checks, || {
             purebin::klog!("map {}: running `{label}`", self.tool.name);

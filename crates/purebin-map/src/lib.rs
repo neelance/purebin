@@ -1,39 +1,34 @@
-//! A mapped build step: a tool run many times over an input tree, each run
-//! cached on its own, all outputs merged into the input for the output
-//! tree. Or, more generally, a small graph of runs per item: a run's
-//! output another's input, the last one's merged.
+//! A mapped build step: tools run per item of an input tree, each run
+//! cached on its own, the outputs a mapping merges merged into the input
+//! for the output tree. A run's output may be another's input: a chain of
+//! runs per item.
 //!
 //! ```ignore
-//! let step = purebin_map::Map::new(cache, "codegen", input, |tree, runs| {
-//!     for path in purebin_map::files(tree).iter().filter(|p| p.ends_with(".def")) {
-//!         runs.run(&["gen", path]);          // just the arguments
-//!     }
-//! });
-//! step.tool(k, purebin::include_aligned!("../bin/gen"), |p, fds, files| {
+//! let generate = Tool::new(k, cache, "gen", GEN, &["/"], |p, fds, files| {
 //!     purebin::syscalls!(p, { OPENAT => files.openat(), READ => fds.read(), /* ... */ });
 //! });
-//! files.mount("/site", step.reader());       // input + every run's output, read-only; starts once published
-//! ```
-//!
-//! A chain per item ([`Map::build`], [`Tool`], [`Graph`]):
-//!
-//! ```ignore
-//! let generate = Tool::new(k, cache, "gen", GEN, &["/"], |p, fds, files| { /* ... */ });
-//! let size = Tool::new(k, cache, "size", LUA, &["/", "/tool"], |p, fds, files| { /* ... */ });
-//! let step = Map::build("chain", input, move |tree, g| {
+//! let step = Map::new("codegen", input, move |tree, g| {
 //!     for path in purebin_map::files(tree).iter().filter(|p| p.ends_with(".def")) {
-//!         let a = g.run(generate, &["gen", path], &[input.into()]);
-//!         let b = g.run(size, &["lua", "/tool/size.lua", &h(path)], &[a.into(), script.into()]);
-//!         g.merge(b);                        // only b's output goes into the result
+//!         let run = g.run(generate, &["gen", path], &[input.into()]);
+//!         g.merge(run);
 //!     }
 //! });
+//! files.mount("/site", step.reader());       // input + the merged outputs, read-only; starts once published
+//! ```
+//!
+//! A chain per item: a second tool whose input is the first one's output.
+//!
+//! ```ignore
+//! let size = Tool::new(k, cache, "size", LUA, &["/", "/tool"], |p, fds, files| { /* ... */ });
+//! let a = g.run(generate, &["gen", path], &[input.into()]);
+//! let b = g.run(size, &["lua", "/tool/size.lua", &h], &[a.into(), script.into()]);
+//! g.merge(b);                                // only b's output goes into the result
 //! ```
 //!
 //! **The inputs** are variables ([`Var`]: a `Source`, a timeline, another
 //! map's reader). The map's own (its mapping looks at it) is merged with
 //! the outputs; each run mounts its own inputs at its tool's mount points
-//! (with [`Map::new`], the map's input at `/` and the others given with
-//! [`mount`](Map::mount)). A change is a different tree (by content hash).
+//! ([`Tool::new`]). A change is a different tree (by content hash).
 //!
 //! **The mapping** (a function in the harness) looks at the map's input
 //! tree and says which runs there are, each by its tool, arguments and
@@ -85,32 +80,13 @@ use core::cell::{Cell, RefCell};
 use job::{Job, Outcome};
 pub use job::{In, JobRef, Tool};
 use purebin::hash::sha256;
-use purebin::kernel::{Kernel, Node, Program, Step, Subsystem};
-use purebin_host::cache::Cache;
-use purebin_posix::fd::Fds;
-use purebin_posix::fs::{FileSystem, Files, Item, Mounted, Tree, Var, walk};
-
-/// The runs a mapping asks for ([`Map::new`]: its one tool's).
-#[derive(Default)]
-pub struct Runs {
-    argvs: Vec<Vec<String>>,
-}
-
-impl Runs {
-    /// A run of the tool with `argv` (argv[0] included). Asking twice for
-    /// the same arguments is one run.
-    pub fn run(&mut self, argv: &[&str]) {
-        let argv: Vec<String> = argv.iter().map(|a| String::from(*a)).collect();
-        if !self.argvs.contains(&argv) {
-            self.argvs.push(argv);
-        }
-    }
-}
+use purebin::kernel::{Node, Step, Subsystem};
+use purebin_posix::fs::{FileSystem, Item, Mounted, Tree, Var, walk};
 
 /// What identifies a job: its tool, arguments and inputs.
 type Id = (usize, Vec<String>, Vec<usize>);
 
-/// The runs a mapping asks for ([`Map::build`]): jobs of any tools, each
+/// The runs a mapping asks for ([`Map::new`]): jobs of any tools, each
 /// an input of others or merged into the result.
 pub struct Graph<'a> {
     /// The last evaluation's jobs: one asked for again is taken from here.
@@ -149,25 +125,13 @@ pub fn files(fs: &dyn FileSystem) -> Vec<String> {
     walk(fs, b"").into_iter().filter(|(_, node)| fs.stat(*node).mode & 0o170000 == 0o100000).map(|(p, _)| format!("/{}", String::from_utf8_lossy(&p))).collect()
 }
 
-/// How a map says its runs.
-enum Mapping {
-    /// One tool, by arguments ([`Map::new`]).
-    Runs(Box<dyn Fn(&dyn FileSystem, &mut Runs)>),
-    /// Jobs of any tools ([`Map::build`]).
-    Graph(Box<dyn Fn(&dyn FileSystem, &mut Graph)>),
-}
-
 /// A mapped build step (see the [module docs](self)).
 pub struct Map {
     name: &'static str,
     input: &'static dyn Var,
     /// What the input shows now (for the mapping).
     input_now: &'static dyn FileSystem,
-    mapping: Mapping,
-    /// [`Map::new`]'s tool, and the inputs its runs mount besides the
-    /// map's own.
-    tool: Option<&'static Tool>,
-    mounts: RefCell<Vec<&'static dyn Var>>,
+    mapping: Box<dyn Fn(&dyn FileSystem, &mut Graph)>,
     /// The input's tree's hash the evaluation is for.
     seen: Cell<Option<[u8; 32]>>,
     /// The evaluation's jobs (one asked for again is kept; one that isn't
@@ -195,32 +159,16 @@ fn node(job: &Job) -> &'static Job {
 }
 
 impl Map {
-    /// A step named `name` (its runs' cache records are under that name)
-    /// over `input`: one tool ([`tool`](Self::tool)), its runs by the
-    /// arguments `mapping` says, each with `input` at `/` (and the
-    /// [`mount`](Self::mount)s), every run's output merged. Lives for the
+    /// A step named `name` over `input` whose `mapping` says its runs:
+    /// jobs of [`Tool`]s ([`Graph`]), a job's output another's input, the
+    /// outputs it merges merged into `input` for the result. Lives for the
     /// rest of the run.
-    pub fn new(cache: &'static Cache, name: &'static str, input: &'static dyn Var, mapping: impl Fn(&dyn FileSystem, &mut Runs) + 'static) -> &'static Map {
-        let tool = Tool::bare(cache, name);
-        tool.add_point("/");
-        Map::make(name, input, Mapping::Runs(Box::new(mapping)), Some(tool))
-    }
-
-    /// A step named `name` over `input` whose `mapping` builds its runs:
-    /// jobs of any [`Tool`]s, a job's output another's input, the outputs
-    /// it merges ([`Graph`]) merged into `input` for the result.
-    pub fn build(name: &'static str, input: &'static dyn Var, mapping: impl Fn(&dyn FileSystem, &mut Graph) + 'static) -> &'static Map {
-        Map::make(name, input, Mapping::Graph(Box::new(mapping)), None)
-    }
-
-    fn make(name: &'static str, input: &'static dyn Var, mapping: Mapping, tool: Option<&'static Tool>) -> &'static Map {
+    pub fn new(name: &'static str, input: &'static dyn Var, mapping: impl Fn(&dyn FileSystem, &mut Graph) + 'static) -> &'static Map {
         let map: &'static Map = Box::leak(Box::new(Map {
             name,
             input,
             input_now: Mounted::Var(input).latest(),
-            mapping,
-            tool,
-            mounts: RefCell::default(),
+            mapping: Box::new(mapping),
             seen: Cell::new(None),
             jobs: RefCell::default(),
             merged: RefCell::default(),
@@ -234,48 +182,12 @@ impl Map {
         map
     }
 
-    fn own_tool(&self) -> &'static Tool {
-        self.tool.unwrap_or_else(|| panic!("map {}: a map with a tool of its own (Map::new)", self.name))
-    }
-
-    /// The tool ([`Map::new`]): `elf` (a template named after the step).
-    /// Each run is a process of its own, made when it starts and released
-    /// when it's stored, with its own descriptors and files (the input at
-    /// `/`, its output at `/out`); `setup` gives each its syscall table.
-    pub fn tool(&'static self, k: &mut Kernel, elf: &'static [u8], setup: impl Fn(&'static Program, &'static Fds, &'static Files) + 'static) -> &'static Map {
-        self.own_tool().set(k.template(self.name, elf), Box::new(setup));
-        self
-    }
-
-    /// Gives every run `var` at `at` too (absolute; [`Map::new`]),
-    /// read-only: an input besides the map's own, whose reads are part of
-    /// each run's cache key and whose changes run it again. A tool's setup
-    /// mustn't mount inputs itself (the map couldn't check them; it
-    /// panics).
-    pub fn mount(&'static self, at: &'static str, var: &'static dyn Var) -> &'static Map {
-        assert!(at.starts_with('/') && at != "/", "map {}: mount point must be absolute, not /: {at}", self.name);
-        self.own_tool().add_point(at);
-        self.mounts.borrow_mut().push(var);
-        self
-    }
-
     /// The output tree: the input and every merged run's output,
     /// read-only, for the inputs as they are (current then). Mounted with
     /// `files.mount`, a program's run sees one published tree throughout,
     /// also when a new one is published meanwhile.
     pub fn reader(&'static self) -> &'static dyn Var {
         *self.reader.get().expect("map: its reader")
-    }
-
-    /// How often its tool ran (cache misses; [`Map::new`]).
-    pub fn runs(&self) -> u32 {
-        self.tool.map_or(0, |t| t.runs())
-    }
-
-    /// How often the action cache answered for a run of its tool (also
-    /// one whose reads still held when an input changed; [`Map::new`]).
-    pub fn hits(&self) -> u32 {
-        self.tool.map_or(0, |t| t.hits())
     }
 
     /// How often an output tree was published.
@@ -311,20 +223,7 @@ impl Map {
         self.seen.set(Some(self.input.tree().hash()));
         let mut old = core::mem::take(&mut *self.jobs.borrow_mut());
         let mut g = Graph { old: &mut old, jobs: BTreeMap::new(), merged: Vec::new() };
-        match &self.mapping {
-            Mapping::Graph(f) => f(self.input_now, &mut g),
-            Mapping::Runs(f) => {
-                let mut runs = Runs::default();
-                f(self.input_now, &mut runs);
-                let tool = self.own_tool();
-                let inputs: Vec<In> = core::iter::once(In::Var(self.input)).chain(self.mounts.borrow().iter().map(|v| In::Var(*v))).collect();
-                for argv in runs.argvs {
-                    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-                    let job = g.run(tool, &argv, &inputs);
-                    g.merge(job);
-                }
-            }
-        }
+        (self.mapping)(self.input_now, &mut g);
         let (jobs, merged) = (g.jobs, g.merged);
         *self.jobs.borrow_mut() = jobs;
         *self.merged.borrow_mut() = merged;
@@ -451,9 +350,6 @@ impl purebin::exit_code::ExitCode for Map {
 
 impl Subsystem for Map {
     fn summary(&self) {
-        match self.tool {
-            Some(t) => purebin::klog!("  map {}: ran {} times, {} cache hits, published {} times", self.name, t.runs(), t.hits(), self.publishes.get()),
-            None => purebin::klog!("  map {}: published {} times", self.name, self.publishes.get()),
-        }
+        purebin::klog!("  map {}: published {} times", self.name, self.publishes.get());
     }
 }
