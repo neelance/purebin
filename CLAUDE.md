@@ -53,9 +53,9 @@ To write a kernel for a program, read `README.md` first.
     `spawn` (`Processes`: posix_spawn/vfork children, fork (memory copied
     at once), `execve` decided by the template's exec handler, `wait4`),
     `rerun` (`Action`: a program kept current, run again when its reads
-    changed, answered from a `Memo` when it has one (a cached action); an action keeps its program's last run, or the one the
+    changed, answered from a `Memo` when it has one (a cached action); an action keeps its program's last execution, or the one the
     cache restored, and the retry backoff of aborted runs),
-    `run` (`Run`: one run of a program, its state (exited with a status,
+    `execution` (`Execution`: one execution of a program, its state (exited with a status,
     or aborted: `Program::abort`, the kernel couldn't give it an input),
     terminal output and cause),
     `console` for fd 1/2 without a table, mem, process, thread, time,
@@ -69,7 +69,7 @@ To write a kernel for a program, read `README.md` first.
     for, records kept in memory, `host_cache!`).
   - `purebin-dashboard`: the dashboard program (`bin/dashboard`, Rust
     std, built by `user/build.sh`; its page `dashboard.html`): re-runs,
-    each action's last run (`Action::last_run`), links, read from
+    each action's last execution (`Action::last_execution`), links, read from
     `/state/state.json` (a `sys::fs::Generated`
     file made at each open). Its `user/` crate's library (`http`) is the
     small HTTP server of the dashboard's programs.

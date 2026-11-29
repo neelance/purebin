@@ -20,7 +20,7 @@
 //! (one HTML file with a little JavaScript, no external assets) asks for
 //! `/api/state`, that file, once a second.
 //!
-//! Each program is shown as its rule's last run ([`Action::last_run`]: one
+//! Each program is shown as its rule's last run ([`Action::last_execution`]: one
 //! that happened, or one restored from the action cache): its state, what
 //! started it, its terminal output. Nothing else about it is asked for.
 //!
@@ -44,7 +44,7 @@ use purebin_posix as sys;
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Generated, Ram};
 use purebin_posix::rerun::Action;
-use purebin_posix::run::State as RunState;
+use purebin_posix::execution::State as ExecutionState;
 use serde::Serialize;
 
 /// The dashboard (see the [module docs](self)).
@@ -139,12 +139,12 @@ impl Dashboard {
             .borrow()
             .iter()
             .map(|r| {
-                let run = r.last_run();
+                let run = r.last_execution();
                 let mut status = match run.state {
-                    RunState::Waiting => String::from("waiting"),
-                    RunState::Running => String::from("running"),
-                    RunState::Exited(code) => format!("exited ({code})"),
-                    RunState::Aborted(why) => format!("aborted: {why} (retried)"),
+                    ExecutionState::Waiting => String::from("waiting"),
+                    ExecutionState::Running => String::from("running"),
+                    ExecutionState::Exited(code) => format!("exited ({code})"),
+                    ExecutionState::Aborted(why) => format!("aborted: {why} (retried)"),
                 };
                 if run.cached {
                     status += ", from the cache";

@@ -1,13 +1,13 @@
-//! [`Run`]: one run of a program, everything rules and the dashboard show
-//! of it. An [`Action`](crate::rerun::Action) keeps its program's last run
-//! current as it runs.
+//! [`Execution`]: one execution of a program, everything rules and the
+//! dashboard show of it. An [`Action`](crate::rerun::Action) keeps its
+//! program's last execution current as it runs.
 //!
-//! A run is either one that happened (its state, its terminal output,
-//! what started it) or one the action cache restored instead of running
-//! the program. Both are the same value, so whatever shows the last run
-//! shows a cache hit like a run.
+//! An execution is either one that happened (its state, its terminal
+//! output, what started it) or one the action cache restored instead of
+//! running the program. Both are the same value, so whatever shows the
+//! last execution shows a cache hit like one that ran.
 //!
-//! A run ends in one of two ways: it exits with a status, its result
+//! An execution ends in one of two ways: it exits with a status, its result
 //! (whatever the status: a failing test is a result too), or the kernel
 //! aborts it ([`Program::abort`](purebin::Program::abort)) because it
 //! couldn't give the run an input. An aborted run isn't a result: actions
@@ -15,7 +15,7 @@
 
 use alloc::vec::Vec;
 
-/// Where a run is.
+/// Where an execution is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
     /// The program hasn't started yet.
@@ -26,12 +26,12 @@ pub enum State {
     Aborted(&'static str),
 }
 
-/// How much of a run's terminal output is kept (its end).
+/// How much of an execution's terminal output is kept (its end).
 pub const TERMINAL_KEPT: usize = 64 << 10;
 
-/// One run of a program (see the [module docs](self)).
+/// One execution of a program (see the [module docs](self)).
 #[derive(Clone)]
-pub struct Run {
+pub struct Execution {
     pub state: State,
     /// What it wrote to the console (stdout and stderr): the last
     /// [`TERMINAL_KEPT`] bytes.
@@ -45,8 +45,8 @@ pub struct Run {
     pub cached: bool,
 }
 
-impl Run {
-    pub(crate) fn new(state: State, cause: Option<(Vec<u8>, u64)>) -> Run {
-        Run { state, terminal: Vec::new(), dropped: 0, cause, cached: false }
+impl Execution {
+    pub(crate) fn new(state: State, cause: Option<(Vec<u8>, u64)>) -> Execution {
+        Execution { state, terminal: Vec::new(), dropped: 0, cause, cached: false }
     }
 }

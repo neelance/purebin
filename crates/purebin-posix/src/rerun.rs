@@ -33,7 +33,7 @@ use core::cell::{Cell, RefCell};
 
 use purebin::kernel::{Ended, Node, Program, Step, Subsystem};
 use crate::fs::{Files, Reads};
-use crate::run::{Run, State, TERMINAL_KEPT};
+use crate::execution::{Execution, State, TERMINAL_KEPT};
 
 /// The first retry after an aborted run (ms); it doubles up to [`RETRY_MAX_MS`].
 pub const RETRY_FIRST_MS: u64 = 5_000;
@@ -93,9 +93,9 @@ pub struct Action {
     phase: Cell<Phase>,
     ran: Cell<u32>,
     hits: Cell<u32>,
-    /// Its last run: one that happened, or one a memo restored (kept
+    /// Its last execution: one that happened, or one a memo restored (kept
     /// current through the program's hooks).
-    last: RefCell<Run>,
+    last: RefCell<Execution>,
     /// What starts the next run: the path that changed ([`due`](Self::due)).
     next_cause: RefCell<Option<(Vec<u8>, u64)>>,
     /// Aborted runs in a row, and when the last ended (ms since boot).
@@ -120,7 +120,7 @@ impl Action {
     /// through its output). The action starts the program, not the
     /// kernel. Lives for the rest of the run.
     pub fn new(program: &'static Program, files: &Files, memo: Option<&'static dyn Memo>) -> &'static Action {
-        let action: &'static Action = Box::leak(Box::new(Action { program, reads: files.inputs(), memo, phase: Cell::new(Phase::Decide), ran: Cell::new(0), hits: Cell::new(0), last: RefCell::new(Run::new(State::Waiting, None)), next_cause: RefCell::default(), aborts: Cell::new((0, 0)), waiting: Cell::new(None) }));
+        let action: &'static Action = Box::leak(Box::new(Action { program, reads: files.inputs(), memo, phase: Cell::new(Phase::Decide), ran: Cell::new(0), hits: Cell::new(0), last: RefCell::new(Execution::new(State::Waiting, None)), next_cause: RefCell::default(), aborts: Cell::new((0, 0)), waiting: Cell::new(None) }));
         purebin::kernel::register_subsystem(action); // its program's hooks, its summary line
         action
     }
@@ -145,9 +145,9 @@ impl Action {
         self.ran.get().saturating_sub(1)
     }
 
-    /// The program's last run: one that happened, or one restored from
+    /// The program's last execution: one that happened, or one restored from
     /// the action cache.
-    pub fn last_run(&self) -> Run {
+    pub fn last_execution(&self) -> Execution {
         self.last.borrow().clone()
     }
 
@@ -235,7 +235,7 @@ impl Node for Action {
                         }
                         Decision::Hit(status, terminal) => {
                             purebin::klog!("[{}] cache hit for {}: not running it", p.name(), memo.name());
-                            let mut run = Run::new(State::Exited(status), self.next_cause.take());
+                            let mut run = Execution::new(State::Exited(status), self.next_cause.take());
                             run.terminal = terminal;
                             run.cached = true;
                             *self.last.borrow_mut() = run;
@@ -299,7 +299,7 @@ impl Subsystem for Action {
 
     fn run_starting(&self, p: &'static Program) {
         if self.is(p) {
-            *self.last.borrow_mut() = Run::new(State::Running, self.next_cause.take());
+            *self.last.borrow_mut() = Execution::new(State::Running, self.next_cause.take());
         }
     }
 
