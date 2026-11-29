@@ -39,9 +39,9 @@ use core::cell::{Cell, RefCell};
 
 use purebin::args::{FdNum, UserPtr};
 use purebin::handler;
-use crate::fd::{EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, O_RDWR, Open, OpenFile, Stat, anon_stat, ready_key};
+use crate::fd::{EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, O_RDWR, Open, OpenFile, Stat, new_anon_inode, ready_key};
 use crate::console::PollFd;
-use crate::time::{Timespec, uptime_ns};
+use crate::time::{Timespec, deadline_after, timespec_ns, uptime_ns};
 use purebin::syscall::{Ctx, Errno};
 use purebin::thread::OnWake;
 
@@ -94,7 +94,7 @@ pub mod handlers {
             if flags & EFD_SEMAPHORE != 0 {
                 return Err(ctx.unsupported(Errno::EINVAL, format_args!("EFD_SEMAPHORE")));
             }
-            let file = Rc::new(EventFd { count: Cell::new(initval as u64), stat: anon_stat() });
+            let file = Rc::new(EventFd { count: Cell::new(initval as u64), stat: new_anon_inode(0o600) });
             this.fds.install(Open::new(file, O_RDWR | flags & O_NONBLOCK), flags & O_CLOEXEC != 0)
         }
     }
@@ -102,7 +102,7 @@ pub mod handlers {
     handler! {
         /// `epoll_create1(flags)`: a new, empty epoll instance.
         pub fn epoll_create1(this: &Poll, _ctx, flags: u32) -> SysResult {
-            let file = Rc::new(Epoll { interests: RefCell::new(Vec::new()), stat: anon_stat() });
+            let file = Rc::new(Epoll { interests: RefCell::new(Vec::new()), stat: new_anon_inode(0o600) });
             this.fds.install(Open::new(file, O_RDWR), flags & O_CLOEXEC != 0)
         }
     }
@@ -231,14 +231,11 @@ pub mod handlers {
             let deadline = if timeout.is_null() {
                 None
             } else {
-                let [sec, nsec] = timeout.read(ctx)?;
-                if (sec as i64) < 0 || nsec >= 1_000_000_000 {
-                    return Err(Errno::EINVAL);
-                }
-                if sec == 0 && nsec == 0 {
+                let ns = timespec_ns(timeout.read(ctx)?)?;
+                if ns == 0 {
                     return Ok(0);
                 }
-                Some(uptime_ns().saturating_add(sec.saturating_mul(1_000_000_000)).saturating_add(nsec))
+                Some(uptime_ns().saturating_add(ns))
             };
             if host {
                 ctx.block_for_host(ready_key(), deadline, OnWake::Restart);
@@ -286,11 +283,7 @@ pub mod handlers {
             let deadline = if timeout.is_null() {
                 None
             } else {
-                let [sec, nsec] = timeout.read(ctx)?;
-                if (sec as i64) < 0 || nsec >= 1_000_000_000 {
-                    return Err(Errno::EINVAL);
-                }
-                Some(uptime_ns().saturating_add(sec.saturating_mul(1_000_000_000)).saturating_add(nsec))
+                Some(deadline_after(timeout.read(ctx)?)?)
             };
             if n == 0 && deadline.is_none_or(|d| d > uptime_ns()) {
                 if host {

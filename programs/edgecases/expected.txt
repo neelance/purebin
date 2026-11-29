@@ -70,3 +70,4 @@ zero-length write without a reader: ok, one byte: EPIPE
 F_SETFL O_APPEND|O_NONBLOCK on a file: rdwr yes append yes nonblock yes; write lands at the end, offset 4
 write to O_RDONLY: EBADF, read from O_WRONLY: EBADF, ftruncate O_RDONLY: EINVAL
 blocking eventfd read: 8 bytes, value 5
+clock_nanosleep TIMER_ABSTIME, negative seconds: EINVAL, negative nanoseconds: EINVAL

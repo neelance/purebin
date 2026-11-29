@@ -142,7 +142,7 @@ impl From<&'static Output> for Mounted {
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 
 use purebin::args::{FdNum, UserPtr};
 use purebin::Bytes;
@@ -471,7 +471,7 @@ pub struct Files {
     /// What its program's runs write ([`output`](Files::output)).
     outputs: RefCell<Vec<&'static Output>>,
     /// The root's layer, if the root is a [`Ram`] ([`Ram::view`]).
-    layer: Option<&'static Ram>,
+    layer: Cell<Option<&'static Ram>>,
     /// What each run is given of the variables it mounted
     /// ([`mount`](Files::mount)).
     bound: RefCell<Vec<&'static var::Bound>>,
@@ -547,38 +547,20 @@ impl Files {
     /// of it at each run ([`Ram::view`]). Processes it starts share all
     /// of it through a [`Namespace`].
     pub fn new(fds: &'static Fds, root: impl Into<Mounted>) -> &'static Files {
-        let (root, latest, var, bound): (&'static dyn FileSystem, &'static dyn FileSystem, _, _) = match root.into() {
-            Mounted::Fs(fs) => (fs, fs, None, None),
-            Mounted::Var(var) => {
-                let b = var::Bound::new(var);
-                (b, var::Latest::new(var), Some(var), Some(b))
-            }
-        };
-        let layer = root.as_root();
-        let root: &'static dyn FileSystem = layer.map_or(root, |l| l);
-        let mounts = RefCell::new(alloc::vec![Mount { at: Path::parse(b"").unwrap(), fs: root }]);
         let files = Box::leak(Box::new(Files {
             fds: RefCell::new(alloc::vec![fds]),
-            mounts,
+            mounts: RefCell::default(),
             exports: RefCell::default(),
             trees: RefCell::default(),
             missing: RefCell::default(),
             tracked: RefCell::default(),
             outputs: RefCell::default(),
-            layer,
+            layer: Cell::new(None),
             bound: RefCell::default(),
             needs: RefCell::default(),
         }));
         purebin::kernel::register_subsystem_for(fds.program(), files);
-        if let (Some(var), Some(b)) = (var, bound) {
-            files.bound.borrow_mut().push(b);
-            if purebin::kernel::setting_up().is_none() {
-                files.needs.borrow_mut().push(var);
-            }
-        }
-        if root.kind() != Kind::Fixed {
-            files.tracked.borrow_mut().push(Reads::new(root, latest, var, b""));
-        }
+        files.mount("/", root);
         files
     }
 
@@ -634,9 +616,12 @@ impl Files {
     /// a file system that isn't there yet ([`ready_signal`](FileSystem::ready_signal):
     /// a closure's store, `/etc/hosts`), is depending on it: at setup, the
     /// program starts once it's there.
+    ///
+    /// The root, `/`, is mounted first, by [`Files::new`]; a [`Ram`] there
+    /// is the base of a layer per run ([`Ram::view`]).
     pub fn mount(&self, at: &str, m: impl Into<Mounted>) -> &Self {
         let m = m.into();
-        let (signal, fs, latest): (Option<&'static dyn Node>, &'static dyn FileSystem, &'static dyn FileSystem) = match m {
+        let (signal, mut fs, latest): (Option<&'static dyn Node>, &'static dyn FileSystem, &'static dyn FileSystem) = match m {
             Mounted::Fs(fs) => (fs.ready_signal(), fs, fs),
             Mounted::Var(var) => {
                 let bound = var::Bound::new(var);
@@ -648,6 +633,12 @@ impl Files {
             && purebin::kernel::setting_up().is_none()
         {
             self.needs.borrow_mut().push(signal); // an input of its program (at setup: the first)
+        }
+        let root = self.mounts.borrow().is_empty();
+        assert_eq!(root, at == "/", "Files::new mounts the root, first: {at}");
+        if root && let Some(layer) = fs.as_root() {
+            self.layer.set(Some(layer));
+            fs = layer;
         }
         self.add_mount(at, fs, latest, m.var())
     }
@@ -685,8 +676,10 @@ impl Files {
     fn add_mount(&self, at: &str, fs: &'static dyn FileSystem, latest: &'static dyn FileSystem, var: Option<&'static dyn Var>) -> &Self {
         assert!(at.starts_with('/'), "mount point must be absolute: {at}");
         let at = Path::parse(at.as_bytes()).expect("mount point too long");
-        if let Ok((above, rel)) = self.mount_of(at.as_bytes()) {
-            match self.layer {
+        if self.mounts.borrow().is_empty() {
+            // The root: nothing above it.
+        } else if let Ok((above, rel)) = self.mount_of(at.as_bytes()) {
+            match self.layer.get() {
                 Some(l) if core::ptr::addr_eq(above as *const dyn FileSystem, l as *const Ram) => l.mount_point(rel.as_bytes()),
                 _ => drop(above.mkdir(rel.as_bytes())),
             }
@@ -959,7 +952,7 @@ impl purebin::kernel::Subsystem for Files {
     /// last run wrote there is an input of this one). Mounted file systems
     /// stay: they are shared, or outputs with their own rules.
     fn run_starting(&self, _program: &'static purebin::Program) {
-        if let Some(layer) = self.layer {
+        if let Some(layer) = self.layer.get() {
             layer.refill();
         }
         for b in self.bound.borrow().iter() {

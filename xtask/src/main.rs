@@ -174,7 +174,7 @@ fn qemu(kernel: &Path, records: &Records, cache_dir: &Path, tmp: &Path) -> Resul
     }
     if !given.is_empty() {
         // The kernel reads them from fw_cfg (`purebin::kernel_args`).
-        let file = std::env::temp_dir().join(format!("purebin-args-{}", std::process::id()));
+        let file = tmp.join("args");
         std::fs::write(&file, given.iter().map(|a| format!("{a}\n")).collect::<String>()).map_err(|e| format!("{}: {e}", file.display()))?;
         let path = file.display().to_string().replace(',', ",,");
         cmd.arg("-fw_cfg").arg(format!("name=opt/purebin/args,file={path}"));

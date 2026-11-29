@@ -172,6 +172,7 @@ impl Kernel {
         let template = self.new_template(argv.first().map_or("?", |a0| a0.rsplit('/').next().unwrap_or(a0)));
         // SAFETY: setup runs alone (one CPU).
         let p = unsafe { Program::alloc(template) };
+        p.state().image = Image::alloc(false); // its own, for its instances (setup's)
         template.state().binary = binary;
 
         let pid = if index == 0 { crate::process::PID } else { crate::thread::new_tid() };
@@ -727,7 +728,8 @@ impl Program {
         }
     }
 
-    /// Memory for a program of `template`, fresh.
+    /// Memory for a program of `template`, fresh, without an image yet
+    /// (a harness program gets its own, a spawned one `take_image`'s).
     ///
     /// # Safety
     /// Only while no other code uses the kernel (one CPU).
@@ -740,9 +742,7 @@ impl Program {
             ProgramState::init(addr_of_mut!((*p).state.value) as *mut ProgramState);
             addr_of_mut!((*p).state.in_use).write(Cell::new(false));
             addr_of_mut!((*p).template).write(Cell::new(template));
-            let p: &'static Program = &*p;
-            p.state().image = Image::alloc(false);
-            p
+            &*p
         }
     }
 

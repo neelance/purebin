@@ -78,7 +78,10 @@ int main(void) {
     int srv = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     struct stat st;
     fstat(srv, &st);
-    printf("socket: fd %d, a socket: %s\n", srv, S_ISSOCK(st.st_mode) ? "yes" : "no");
+    struct stat st2;
+    fstat(srv, &st2);
+    printf("socket: fd %d, a socket: %s, same inode at each fstat: %s\n", srv, S_ISSOCK(st.st_mode) ? "yes" : "no",
+           st.st_ino == st2.st_ino ? "yes" : "no");
     show_addr("unbound getsockname", srv, 0);
     int one = 1;
     result("setsockopt SO_REUSEADDR", setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one));

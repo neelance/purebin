@@ -8,8 +8,8 @@
 //! Programs run with them unmasked (their `PSTATE` has `I` clear). A timer
 //! that fires while the kernel runs waits until it returns to the program.
 //!
-//! The timer is armed only while there is something to preempt for: more
-//! than one thread ([`thread::arm_timer`](crate::thread)).
+//! The timer is armed whenever a program runs, for the end of its time
+//! slice or a sleeping thread's deadline ([`thread::arm_timer`](crate::thread)).
 
 use core::arch::asm;
 

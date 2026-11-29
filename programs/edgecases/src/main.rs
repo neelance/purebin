@@ -41,6 +41,7 @@ fn setup(k: &mut Kernel) {
         FUTEX             => sys::thread::futex,
         EXIT              => sys::thread::exit_thread,
         NANOSLEEP         => sys::thread::nanosleep,
+        CLOCK_NANOSLEEP   => sys::thread::clock_nanosleep,
         CLOCK_GETTIME     => sys::time::clock_gettime,
 
         // epoll and eventfd.

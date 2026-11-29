@@ -418,12 +418,14 @@ struct Socket {
     state: RefCell<State>,
     /// Options set with `setsockopt`: (level, name) → value bytes.
     options: RefCell<BTreeMap<(u32, u32), Vec<u8>>>,
+    /// Its inode, for `fstat`.
+    stat: Stat,
 }
 
 impl Socket {
     /// A new socket's open file; `flags`: `SOCK_NONBLOCK`.
     fn open(state: State, flags: u32) -> Rc<Open> {
-        let s = Rc::new(Socket { state: RefCell::new(state), options: RefCell::default() });
+        let s = Rc::new(Socket { state: RefCell::new(state), options: RefCell::default(), stat: purebin_posix::fd::new_anon_inode(S_IFSOCK | 0o777) });
         Open::new(s, O_RDWR | flags & SOCK_NONBLOCK)
     }
 
@@ -450,9 +452,7 @@ impl OpenFile for Socket {
     }
 
     fn stat(&self) -> Stat {
-        let mut st = purebin_posix::fd::anon_stat();
-        st.mode = S_IFSOCK | 0o777;
-        st
+        self.stat
     }
 
     fn readied_by_host(&self) -> bool {

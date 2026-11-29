@@ -463,6 +463,15 @@ static void open_file_checks(void) {
     close(efd_blocking);
 }
 
+// clock_nanosleep returns the error (not -1 and errno). A negative time
+// is EINVAL also when it's absolute (it's before boot, not far ahead).
+static void time_checks(void) {
+    struct timespec neg_sec = {-1, 0}, neg_nsec = {0, -1};
+    printf("clock_nanosleep TIMER_ABSTIME, negative seconds: %s, negative nanoseconds: %s\n",
+           err(clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &neg_sec, NULL)),
+           err(clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &neg_nsec, NULL)));
+}
+
 int main(void) {
     cond_broadcast();
     futex_bitset();
@@ -474,5 +483,6 @@ int main(void) {
     fd_checks();
     more_checks();
     open_file_checks();
+    time_checks();
     return 0;
 }

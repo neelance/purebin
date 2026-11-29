@@ -263,8 +263,9 @@ every `.purebin_*` section once per kernel (`Records`).
   interrupt (`thread::schedule_if_needed` swaps the trap frame): when the
   thread blocked, yielded or exited, or ran for `thread::SLICE_NS` (10 ms)
   while another is runnable. The timer (`irq.rs`: GICv3, xtask asks for
-  it, and the virtual timer) is armed only while there's more than one
-  thread, and interrupts only programs: the kernel runs with interrupts
+  it, and the virtual timer) is armed whenever a program runs (also
+  with one thread: it polls devices during a long computation), and
+  interrupts only programs: the kernel runs with interrupts
   masked, so its code is never preempted. Handlers never wait, they call
   `ctx.block(...)`.
   Open files don't block at all: they return `EAGAIN`, and the descriptor

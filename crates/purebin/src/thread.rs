@@ -12,8 +12,9 @@
 //! yields ([`Ctx::yield_now`](crate::Ctx::yield_now)) or exits, or until it
 //! has run for [`SLICE_NS`] while another thread is runnable: then it gives
 //! way at its next syscall, or when the timer interrupts it ([`preempt`]:
-//! armed whenever there's more than one thread, for the end of the slice
-//! or a sleeping thread's deadline). So a program busy with syscalls that
+//! always armed while a program runs, for the end of the slice or a
+//! sleeping thread's deadline; it also polls devices during a long
+//! computation). So a program busy with syscalls that
 //! never block (npm installing) doesn't keep a woken server from
 //! answering, and a thread computing without syscalls doesn't starve the
 //! others (V8's compiler threads, a spinning lock). When every thread
@@ -24,9 +25,9 @@
 //! exits if no thread is left, else reports a deadlock and exits with
 //! [`EXIT_DEADLOCK`] (`pick`, the one place this is decided).
 //!
-//! Single-threaded programs never notice any of this: the main thread is
-//! thread id 1 (= the pid), and nothing is saved or switched until a second
-//! thread exists.
+//! A program's main thread has its pid as thread id. Single-threaded
+//! programs take the same path (the timer included): most kernels run
+//! more than one thread, and one path is the one the tests exercise.
 
 use core::arch::{asm, global_asm};
 use core::sync::atomic::Ordering::Relaxed;
@@ -132,8 +133,6 @@ struct Threads {
     reschedule: bool,
     /// When the running thread got the CPU (for [`SLICE_NS`]).
     running_since: u64,
-    /// More than one thread has existed (trace lines then show thread ids).
-    multi: bool,
 }
 
 static mut THREADS: Threads = Threads {
@@ -143,16 +142,7 @@ static mut THREADS: Threads = Threads {
     seq: 0,
     reschedule: false,
     running_since: 0,
-    multi: false,
 };
-
-/// At boot: slot 0 is the first program's main thread, which always
-/// exists. (Set here, not in the static, which then stays in `.bss`.)
-pub(crate) fn init() {
-    let t = threads();
-    t.slots[0].tid = crate::process::PID;
-    t.slots[0].state = State::Runnable;
-}
 
 #[allow(static_mut_refs)]
 fn threads() -> &'static mut Threads {
@@ -164,11 +154,6 @@ fn threads() -> &'static mut Threads {
 pub fn current_tid() -> u64 {
     let t = threads();
     t.slots[t.current].tid
-}
-
-/// True once the program has created a second thread.
-pub fn is_multithreaded() -> bool {
-    threads().multi
 }
 
 /// Number of threads alive.
@@ -189,7 +174,6 @@ fn free_slot(t: &Threads) -> Option<usize> {
 fn new_thread(program: usize, tid: u64, frame: TrapFrame) -> Option<&'static mut Thread> {
     let t = threads();
     let slot = free_slot(t)?;
-    t.multi = true;
     let s = &mut t.slots[slot];
     *s = Thread { tid, program, state: State::Runnable, frame, ..EMPTY };
     Some(s)
@@ -202,23 +186,20 @@ pub fn new_tid() -> u64 {
     t.next_tid - 1
 }
 
-/// Creates the main thread of program `program` (not the first one, whose
-/// main thread always exists): it starts with registers `frame`, zeroed
-/// FP/SIMD registers and TLS, and runs once the running thread blocks,
-/// yields or exits.
-/// At boot, when the first program doesn't start yet: frees its implicit
-/// main thread (slot 0) and waits, as the scheduler does when idle, until
-/// a thread can run; returns that thread's registers to enter it.
+/// At boot, with no thread yet: waits, as the scheduler does when idle,
+/// until a thread can run (the graph starts the programs the goals
+/// need); returns that thread's registers to enter it.
 pub(crate) fn first_runnable() -> TrapFrame {
     let t = threads();
-    t.slots[0].state = State::Free;
-    t.multi = true;
     let next = pick(0);
     t.current = next;
     crate::kernel::switch_program(t.slots[next].program);
     t.slots[next].frame
 }
 
+/// Creates the main thread of program `program` (index), id `tid`: it
+/// starts with registers `frame`, zeroed FP/SIMD registers and TLS, and
+/// runs once the running thread blocks, yields or exits.
 pub(crate) fn spawn_main(frame: TrapFrame, program: usize, tid: u64) {
     new_thread(program, tid, frame).expect("too many threads (MAX_THREADS)");
 }
@@ -283,10 +264,7 @@ pub(crate) fn current_blocked() -> bool {
 
 /// Lets other runnable threads run before the current one continues.
 pub fn yield_now() {
-    let t = threads();
-    if t.multi {
-        t.reschedule = true;
-    }
+    threads().reschedule = true;
 }
 
 /// True if `s` waits on `key` as seen from the running thread: a key that
@@ -406,9 +384,7 @@ pub(crate) fn end_program(program: usize) {
 /// again is done, so its saved deadline no longer applies.
 pub(crate) fn syscall_done() {
     let t = threads();
-    if t.multi {
-        t.slots[t.current].restart_deadline = None;
-    }
+    t.slots[t.current].restart_deadline = None;
 }
 
 /// Called after a syscall handler, before devices are polled: a thread that
@@ -417,7 +393,7 @@ pub(crate) fn syscall_done() {
 /// them there (`resume`: restart or return value) and isn't overwritten.
 pub(crate) fn save_blocked(frame: &TrapFrame) {
     let t = threads();
-    if !t.multi || t.slots[t.current].state != State::Blocked {
+    if t.slots[t.current].state != State::Blocked {
         return;
     }
     let s = &mut t.slots[t.current];
@@ -456,15 +432,10 @@ pub(crate) fn preempt(frame: &mut TrapFrame) {
     schedule_if_needed(frame);
 }
 
-/// Arms the timer for the next preemption point while there is more than
-/// one thread: the end of the running thread's slice, or a sleeping
-/// thread's deadline if that comes first. A single thread is never
-/// interrupted.
+/// Arms the timer for the next preemption point: the end of the running
+/// thread's slice, or a sleeping thread's deadline if that comes first.
 fn arm_timer() {
     let t = threads();
-    if !t.multi {
-        return;
-    }
     let slice_end = t.running_since + SLICE_NS;
     let deadlines = t.slots.iter().filter(|s| s.state == State::Blocked).filter_map(|s| s.wait.and_then(|w| w.deadline));
     crate::irq::timer_at(deadlines.fold(slice_end, u64::min));
@@ -472,7 +443,7 @@ fn arm_timer() {
 
 fn switch_if_needed(frame: &mut TrapFrame) {
     let t = threads();
-    if !t.reschedule && t.multi {
+    if !t.reschedule {
         // Its slice is up and another thread could run: round-robin.
         let now = crate::clock::uptime_ns();
         if now >= t.running_since + SLICE_NS {

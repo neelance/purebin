@@ -834,12 +834,14 @@ fn tty_stat(ino: u64) -> Stat {
     Stat { dev: 1, ino, mode: S_IFCHR | 0o620, nlink: 1, rdev: 0x8800, blksize: 4096, ..Stat::default() }
 }
 
-/// An anonymous inode (eventfd, epoll): neither a file nor a terminal.
-/// Each call gives a new inode number.
-pub fn anon_stat() -> Stat {
+/// A new anonymous inode (a pipe, a socket, an eventfd, an epoll):
+/// neither a file nor a terminal, with mode `mode`. Each call is another
+/// inode (number): make it with the object and keep it, so every `fstat`
+/// of the object sees the same one.
+pub fn new_anon_inode(mode: u32) -> Stat {
     static NEXT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1000);
     let ino = NEXT.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-    Stat { dev: 2, ino, mode: 0o600, nlink: 1, blksize: 4096, ..Stat::default() }
+    Stat { dev: 2, ino, mode, nlink: 1, blksize: 4096, ..Stat::default() }
 }
 
 /// Copies `data[pos..]` into `buf`; returns the number of bytes copied.

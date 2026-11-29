@@ -12,6 +12,21 @@ use core::arch::asm;
 /// `struct timespec { i64 tv_sec; i64 tv_nsec; }`
 pub type Timespec = [u64; 2];
 
+/// `t` in nanoseconds (a timeout, or a time on a clock); `EINVAL` if
+/// it's negative or its nanoseconds aren't below a second.
+pub fn timespec_ns(t: Timespec) -> Result<u64, Errno> {
+    let (sec, nsec) = (t[0] as i64, t[1] as i64);
+    if sec < 0 || !(0..1_000_000_000).contains(&nsec) {
+        return Err(Errno::EINVAL);
+    }
+    Ok((sec as u64).saturating_mul(1_000_000_000).saturating_add(nsec as u64))
+}
+
+/// A relative timeout `t` as a deadline in ns since boot.
+pub fn deadline_after(t: Timespec) -> Result<u64, Errno> {
+    Ok(uptime_ns().saturating_add(timespec_ns(t)?))
+}
+
 handler! {
     /// `clock_gettime(clockid, tp)` for the standard clocks.
     pub fn clock_gettime(ctx, clock: i32, tp: UserPtr<Timespec>) -> SysResult {

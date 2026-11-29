@@ -145,8 +145,7 @@ pub fn new() -> (Rc<Open>, Rc<Open>) {
 
 /// A new pipe's ends, with `flags` (`O_NONBLOCK`) on both.
 fn ends(flags: u32) -> (Rc<Open>, Rc<Open>) {
-    let mut stat = crate::fd::anon_stat();
-    stat.mode = S_IFIFO | 0o600;
+    let stat = crate::fd::new_anon_inode(S_IFIFO | 0o600);
     let chan = Chan::new(CAPACITY);
     (Open::new(Rc::new(ReadEnd(chan.clone(), stat)), O_RDONLY | flags), Open::new(Rc::new(WriteEnd(chan, stat)), O_WRONLY | flags))
 }

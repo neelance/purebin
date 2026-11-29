@@ -1,4 +1,4 @@
-socket: fd 3, a socket: yes
+socket: fd 3, a socket: yes, same inode at each fstat: yes
 unbound getsockname: 0.0.0.0:0 (len 16)
 setsockopt SO_REUSEADDR: ok
 SO_REUSEADDR: 1, SO_TYPE: 1, SO_ERROR: 0, SO_ACCEPTCONN: 0

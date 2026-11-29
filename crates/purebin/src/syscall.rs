@@ -234,9 +234,7 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
         let call = call.as_ref().unwrap().as_str();
         let mut tid = Line::new();
         let _ = write!(tid, "{}", kernel::Label);
-        if crate::thread::is_multithreaded() {
-            let _ = write!(tid, "[t{}] ", crate::thread::current_tid());
-        }
+        let _ = write!(tid, "[t{}] ", crate::thread::current_tid());
         let tid = tid.as_str();
         match result {
             _ if crate::thread::current_blocked() => klog!("{tid}{call} blocks"),

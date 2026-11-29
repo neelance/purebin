@@ -5,7 +5,7 @@
 use purebin::args::UserPtr;
 use purebin::handler;
 use purebin::syscall::Errno;
-use crate::time::{Timespec, uptime_ns};
+use crate::time::{Timespec, deadline_after, timespec_ns};
 use purebin::thread::{self, OnWake};
 
 const CLONE_VM: u64 = 0x100;
@@ -20,15 +20,7 @@ const CLONE_DETACHED: u64 = 0x400000;
 /// (one address space, one file table, one set of signal handlers).
 const CLONE_SHARED: u64 = CLONE_VM | 0x200 | 0x400 | 0x800 | CLONE_THREAD | 0x40000; // FS FILES SIGHAND SYSVSEM
 
-/// Relative timeout → absolute deadline in ns since boot.
-fn deadline_after(t: Timespec) -> Result<u64, Errno> {
-    let (sec, nsec) = (t[0] as i64, t[1] as i64);
-    if sec < 0 || !(0..1_000_000_000).contains(&nsec) {
-        return Err(Errno::EINVAL);
-    }
-    let ns = (sec as u64).saturating_mul(1_000_000_000).saturating_add(nsec as u64);
-    Ok(uptime_ns().saturating_add(ns))
-}
+
 
 handler! {
     /// `clone(flags, stack, parent_tid, tls, child_tid)` for threads only
@@ -130,11 +122,7 @@ handler! {
 /// [`realtime_base_ns`](crate::time::realtime_base_ns)), otherwise on
 /// `CLOCK_MONOTONIC` (= time since boot).
 fn deadline_at(ctx: &mut purebin::Ctx, t: Timespec, realtime: bool) -> Result<u64, Errno> {
-    let (sec, nsec) = (t[0] as i64, t[1] as i64);
-    if sec < 0 || !(0..1_000_000_000).contains(&nsec) {
-        return Err(Errno::EINVAL);
-    }
-    let ns = (sec as u64).saturating_mul(1_000_000_000).saturating_add(nsec as u64);
+    let ns = timespec_ns(t)?;
     let epoch = if realtime { crate::time::realtime_base_ns(ctx.process().host_clock) } else { 0 };
     Ok(ns.saturating_sub(epoch))
 }
@@ -224,23 +212,13 @@ handler! {
     /// reads it). Never interrupted, so `rem` is untouched.
     pub fn clock_nanosleep(ctx, clock: i32, flags: u32, req: UserPtr<Timespec>) -> SysResult {
         const TIMER_ABSTIME: u32 = 1;
-        let t = req.read(ctx)?;
-        let deadline = if flags & TIMER_ABSTIME == 0 {
-            deadline_after(t)?
-        } else {
-            if t[1] >= 1_000_000_000 {
-                return Err(Errno::EINVAL);
-            }
-            let at = t[0].saturating_mul(1_000_000_000).saturating_add(t[1]);
-            match clock {
-                0 => at.saturating_sub(crate::time::realtime_base_ns(ctx.process().host_clock)),
-                1 | 7 => at,
-                _ => return Err(Errno::EINVAL),
-            }
+        let realtime = match clock {
+            0 => true,
+            1 | 7 => false,
+            _ => return Err(Errno::EINVAL),
         };
-        if !matches!(clock, 0 | 1 | 7) {
-            return Err(Errno::EINVAL);
-        }
+        let t = req.read(ctx)?;
+        let deadline = if flags & TIMER_ABSTIME == 0 { deadline_after(t)? } else { deadline_at(ctx, t, realtime)? };
         ctx.block(0, Some(deadline), OnWake::Return(0));
         Ok(0)
     }
