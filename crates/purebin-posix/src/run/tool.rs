@@ -5,7 +5,6 @@
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
-use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -122,7 +121,7 @@ pub struct Tool {
     setup: Box<dyn Fn(&'static Program, &'static Fds, &'static Files)>,
     /// Where each execution mounts its inputs (`/` first, or a scratch
     /// root).
-    points: Vec<&'static str>,
+    pub(super) points: Vec<&'static str>,
     /// Without an input at `/`: the scratch root's base (each execution
     /// starts from a copy; empty if none).
     scratch: Cell<Option<&'static Ram>>,
@@ -132,8 +131,6 @@ pub struct Tool {
     /// Its runs, one per arguments and inputs (their identities), each
     /// made when first asked for and kept for the rest of the boot.
     runs: RefCell<BTreeMap<(Vec<String>, Vec<usize>), &'static Run>>,
-    pub(super) ran: Cell<u32>,
-    pub(super) hits: Cell<u32>,
 }
 
 impl Tool {
@@ -171,8 +168,6 @@ impl Tool {
             output_at: Cell::new("/out"),
             workers: RefCell::default(),
             runs: RefCell::default(),
-            ran: Cell::new(0),
-            hits: Cell::new(0),
         }));
         purebin::kernel::register_subsystem(tool);
         tool
@@ -204,12 +199,12 @@ impl Tool {
 
     /// How often it executed (cache misses).
     pub fn runs(&self) -> u32 {
-        self.ran.get()
+        self.runs.borrow().values().map(|r| r.executions()).sum()
     }
 
     /// How often a stored execution was a run's result.
     pub fn hits(&self) -> u32 {
-        self.hits.get()
+        self.runs.borrow().values().map(|r| r.hits()).sum()
     }
 
     /// Its run with `argv` (`argv[0]` included) on `inputs` (one per mount
@@ -226,7 +221,7 @@ impl Tool {
         if let Some(run) = self.runs.borrow().get(&id) {
             return run;
         }
-        let key = RunKey { name: format!("tool\0{}", self.name), argv: id.0.clone(), env: self.template.environment() };
+        let key = RunKey { name: String::from(self.name), argv: id.0.clone(), env: self.template.environment() };
         let run: &'static Run = Box::leak(Box::new(Run {
             tool: self,
             argv: id.0.clone(),
@@ -241,7 +236,6 @@ impl Tool {
             goods: Cell::new(0),
             good: RefCell::new(Tree::empty()),
             last: RefCell::new(Execution::new(ExecutionState::Waiting, None)),
-            last_reads: RefCell::default(),
             read: RefCell::new(alloc::vec![None; inputs.len()]),
         }));
         let _ = run.me.set(run);
@@ -300,7 +294,7 @@ impl Tool {
 
 impl purebin::kernel::Subsystem for Tool {
     fn summary(&self) {
-        purebin::klog!("  tool {}: ran {} times, {} cache hits", self.name, self.ran.get(), self.hits.get());
+        purebin::klog!("  tool {}: ran {} times, {} cache hits", self.name, self.runs(), self.hits());
     }
 
     /// A worker's program exited: its execution is stored (`Worker::finish`).
@@ -364,7 +358,6 @@ impl Worker {
             }
         };
         program.release_when_idle();
-        *run.last_reads.borrow_mut() = self.reads.iter().flat_map(|r| r.lines()).collect();
         run.read(self.reads.iter().map(|r| r.export()).collect());
         run.last.borrow_mut().state = match ended {
             Ended::Exited(status) => ExecutionState::Exited(status),

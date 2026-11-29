@@ -101,15 +101,7 @@ impl Reads {
     /// `path` (within the file system) as the program sees it: absolute,
     /// with the mount point.
     fn full(&self, path: &[u8]) -> Vec<u8> {
-        let mut p = alloc::vec![b'/'];
-        p.extend_from_slice(&self.at);
-        if !path.is_empty() {
-            if !self.at.is_empty() {
-                p.push(b'/');
-            }
-            p.extend_from_slice(path);
-        }
-        p
+        full(&self.at, path)
     }
 
     /// True if these are the reads from `fs` (as mounted).
@@ -212,42 +204,22 @@ impl Reads {
     /// what was seen: `missing`, `file`/`dir`/`link`, `mode 100644 size 12`,
     /// `sha256 0123abcd` (first 4 bytes), `-> target`.
     pub fn lines(&self) -> Vec<alloc::string::String> {
-        use alloc::format;
-        use alloc::string::String;
-        self.seen
-            .borrow()
-            .iter()
-            .filter(|(path, _)| path.as_slice() != NAMED)
-            .map(|(path, s)| {
-                let mut line = String::from_utf8_lossy(&self.full(path)).into_owned();
-                match s.kind {
-                    Some(0) => line.push_str(" missing"),
-                    Some(k) => line.push_str(match k {
-                        S_IFDIR => " dir",
-                        S_IFLNK => " link",
-                        _ => " file",
-                    }),
-                    None => {}
-                }
-                if let Some((mode, size)) = s.meta {
-                    line.push_str(&format!(" mode {mode:o} size {size}"));
-                }
-                if let Some(h) = s.contents {
-                    line.push_str(&format!(" sha256 {:02x}{:02x}{:02x}{:02x}", h[0], h[1], h[2], h[3]));
-                }
-                if let Some(t) = &s.link {
-                    line.push_str(" -> ");
-                    line.push_str(core::str::from_utf8(t).unwrap_or("?"));
-                }
-                line
-            })
-            .collect()
+        lines(&self.at, &self.seen.borrow())
+    }
+
+    /// As [`lines`](Self::lines), for `exported` (one read set, from
+    /// [`export`](Self::export)) of a file system mounted at `at`: what a
+    /// stored result read.
+    #[doc(hidden)]
+    pub fn lines_of(at: &str, exported: &[u8]) -> Vec<alloc::string::String> {
+        parse(exported).map_or_else(Vec::new, |seen| lines(at.trim_matches('/').as_bytes(), &seen))
     }
 
     /// The observations as text, one line per path, sorted: the path
     /// (within the file system), then kind, mode and size, content hash,
     /// link target, separated by tabs (`-`: not observed). For the cache:
-    /// [`matches`](Self::matches) and [`load`](Self::load) read it back.
+    /// [`hold_in`](Self::hold_in) and [`hold_on`](Self::hold_on) check it
+    /// against an input again.
     #[doc(hidden)]
     pub fn export(&self) -> Vec<u8> {
         let mut out = Vec::new();
@@ -402,4 +374,52 @@ fn parse(text: &[u8]) -> Option<BTreeMap<Vec<u8>, Seen>> {
         seen.insert(path.to_vec(), s);
     }
     Some(seen)
+}
+
+/// The lines of [`Reads::lines`] for observations `seen` at mount point
+/// `at` (no leading `/`).
+fn lines(at: &[u8], seen: &BTreeMap<Vec<u8>, Seen>) -> Vec<alloc::string::String> {
+    use alloc::format;
+    use alloc::string::String;
+    seen
+        .iter()
+        .filter(|(path, _)| path.as_slice() != NAMED)
+        .map(|(path, s)| {
+            let mut line = String::from_utf8_lossy(&full(at, path)).into_owned();
+            match s.kind {
+                Some(0) => line.push_str(" missing"),
+                Some(k) => line.push_str(match k {
+                    S_IFDIR => " dir",
+                    S_IFLNK => " link",
+                    _ => " file",
+                }),
+                None => {}
+            }
+            if let Some((mode, size)) = s.meta {
+                line.push_str(&format!(" mode {mode:o} size {size}"));
+            }
+            if let Some(h) = s.contents {
+                line.push_str(&format!(" sha256 {:02x}{:02x}{:02x}{:02x}", h[0], h[1], h[2], h[3]));
+            }
+            if let Some(t) = &s.link {
+                line.push_str(" -> ");
+                line.push_str(core::str::from_utf8(t).unwrap_or("?"));
+            }
+            line
+        })
+        .collect()
+}
+
+/// `path` (within a file system mounted at `at`) as the program sees it:
+/// absolute, with the mount point.
+fn full(at: &[u8], path: &[u8]) -> Vec<u8> {
+    let mut p = alloc::vec![b'/'];
+    p.extend_from_slice(at);
+    if !path.is_empty() {
+        if !at.is_empty() {
+            p.push(b'/');
+        }
+        p.extend_from_slice(path);
+    }
+    p
 }

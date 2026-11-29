@@ -130,9 +130,10 @@ Reference paths are relative to the upstream repositories:
 
 ## Outputs and re-runs
 
-- **`Publish::Idle` and `Publish::Each`**: publish a background
-  producer's tree when it goes idle (a type checker in watch mode), or
-  after every change. Needs a copy (or copy-on-write) of the writer's
+- **Outputs published while running**: an `Output` publishes when its
+  producer exits with status 0; a background producer could publish when
+  it goes idle (a type checker in watch mode), or after every change (a
+  rule to pass to `Output::new`). Needs a copy (or copy-on-write) of the writer's
   tree, since the producer keeps writing into it.
 - **Leaks**: what's made at run time is freed (`programs/leaks`,
   `programs/leaks-outputs` check it; the mirror and the downloads, which

@@ -134,8 +134,6 @@ pub struct Run {
     good: RefCell<Tree>,
     /// Its last execution (one that happened, or one the engine had kept).
     last: RefCell<Execution>,
-    /// What its last execution read (for showing it: the dashboard).
-    last_reads: RefCell<Vec<String>>,
     /// What its result read of each input, as exported read sets: an
     /// input that changed elsewhere leaves the result as it is; a live
     /// input's ([`In::Fs`]) are checked again to notice a change.
@@ -233,10 +231,11 @@ impl Run {
         self.last.borrow().clone()
     }
 
-    /// What its last execution read, one line per observation (none for a
-    /// stored one).
+    /// What its result read (an execution's, or the stored one the engine
+    /// had), one line per observation, with its mount point.
     pub fn last_reads(&self) -> Vec<String> {
-        self.last_reads.borrow().clone()
+        let read = self.read.borrow();
+        self.tool.points.iter().zip(read.iter()).filter_map(|(at, set)| set.as_ref().map(|set| Reads::lines_of(at, set))).flatten().collect()
     }
 
     /// Its tool's name.
@@ -329,13 +328,11 @@ impl Run {
         let state = match answer {
             Answer::Hit(status, tree, terminal, reads) => {
                 self.read(reads);
-                self.tool.hits.set(self.tool.hits.get() + 1);
                 self.hits.set(self.hits.get() + 1);
                 let mut last = Execution::new(ExecutionState::Exited(status), None);
                 last.terminal = terminal;
                 last.cached = true;
                 *self.last.borrow_mut() = last;
-                *self.last_reads.borrow_mut() = Vec::new();
                 self.ended(status, tree);
                 return;
             }
@@ -344,7 +341,6 @@ impl Run {
                 State::Waiting(flight)
             }
             Answer::Execute => {
-                self.tool.ran.set(self.tool.ran.get() + 1);
                 self.executions.set(self.executions.get() + 1);
                 State::Running(started.expect("tool: the execution started"))
             }

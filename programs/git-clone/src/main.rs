@@ -16,7 +16,7 @@ extern crate alloc;
 use alloc::format;
 
 use purebin_posix::fd::Fds;
-use purebin_posix::fs::{FileSystem, Files, Output, Publish, Ram};
+use purebin_posix::fs::{FileSystem, Files, Output, Ram};
 use purebin_net::{Net, Sockets};
 use purebin::syscall::Errno;
 use purebin::{Kernel, Program, print, println};
@@ -62,7 +62,7 @@ fn setup(k: &mut Kernel) {
     // The repositories: what each command leaves is the next one's
     // input. A command's tree starts as a copy of the last good one and
     // is published when git exits with 0 (the clone starts empty).
-    let (repo, copy) = (Output::new(Publish::Exit), Output::new(Publish::Exit));
+    let (repo, copy) = (Output::new(), Output::new());
     repo.continues();
     copy.continues();
     // One namespace for git and every process it starts.

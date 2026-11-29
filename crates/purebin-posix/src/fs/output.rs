@@ -2,10 +2,15 @@
 //! variable ([`Var`]) holding the last published [`Tree`].
 //!
 //! ```ignore
-//! let deps = sys::fs::Output::new(sys::fs::Publish::Exit);
-//! npm_files.output("/app/node_modules", deps);              // npm's run writes here
-//! server_files.mount("/app/node_modules", deps);           // the server reads the last published tree
+//! let repo = sys::fs::Output::new().continues();          // each command continues from the last good tree
+//! git_files.output("/repo", repo);                         // git's runs write here
+//! show_files.mount("/repo", repo);                         // another program reads the last published tree
 //! ```
+//!
+//! A program that makes a tree from its inputs and nothing else (a build
+//! step) is better a tool's run ([`crate::run`]): it can be answered from
+//! the action cache. An output is for a program kept as a program (one
+//! that starts others, a test's main program).
 //!
 //! The producer is the program whose [`Files`](super::Files) has the
 //! output at a path ([`Files::output`](super::Files::output)): each of its
@@ -14,8 +19,9 @@
 //! for commands that change it, like `git commit`); nobody else
 //! sees it. Processes the program starts write the same tree (their
 //! `Files` have the output too), but only the program's own exit ends the
-//! run. When the run is done
-//! (per its [`Publish`] rule), that tree becomes the published one: the
+//! run. When the run ends with exit status 0, that tree becomes the
+//! published one (a failed run publishes nothing: consumers keep the last
+//! good tree): the
 //! output, mounted by a consumer, shows it from then on, read-only, and
 //! consumers never see a half-written tree. Before the first publish it
 //! is an empty directory, but a program that mounts it at setup
@@ -38,19 +44,9 @@ use core::cell::{Cell, RefCell};
 use super::{FileSystem, Ram, Tree, Var};
 use purebin::kernel::{Program, Node};
 
-/// When an [`Output`]'s producer has finished a tree.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Publish {
-    /// When the producer exits with status 0 (a build step, `npm ci`). A
-    /// failed run publishes nothing: consumers keep the last good tree.
-    Exit,
-}
-
 /// A produced tree: the producer's run writes it, consumers mount the
 /// output as a variable holding the last published tree.
 pub struct Output {
-    publish: Publish,
     /// The tree the producer writes in its current run (its view): one
     /// `Ram`, emptied when a run starts, the run's own output (not an
     /// input: a `Ram` is [`Kind::Fixed`](super::Kind::Fixed)).
@@ -64,11 +60,11 @@ pub struct Output {
 
 impl Output {
     /// A tree a program writes at a path of its namespace
-    /// ([`Files::output`](super::Files::output)), published per `publish`.
+    /// ([`Files::output`](super::Files::output)), published when a run of it
+    /// exits with status 0.
     /// Lives for the rest of the run.
-    pub fn new(publish: Publish) -> &'static Output {
+    pub fn new() -> &'static Output {
         Box::leak(Box::new(Output {
-            publish,
             writing: Ram::new(),
             continues: Cell::new(false),
             published: RefCell::new(Tree::empty()),
@@ -104,14 +100,10 @@ impl Output {
         }
     }
 
-    /// The producer's run `p` ended: its tree is published if the rule
-    /// says so for its status.
+    /// The producer's run `p` ended: its tree is published if it exited
+    /// with status 0.
     pub(super) fn end_run(&self, p: &Program) {
-        if let Some(purebin::Ended::Exited(status)) = p.ended()
-            && match self.publish {
-                Publish::Exit => status == 0,
-            }
-        {
+        if let Some(purebin::Ended::Exited(0)) = p.ended() {
             *self.published.borrow_mut() = Tree::from_fs(self.writing);
             self.publishes.set(self.publishes.get() + 1);
             purebin::klog!("[{}] output published (tree {})", p.name(), self.publishes.get());

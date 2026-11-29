@@ -83,7 +83,7 @@ impl Action {
     /// goal: something must need it ([`when_changed`] makes one a goal).
     /// The action starts the program, not the kernel. Lives for the rest
     /// of the run.
-    pub fn new(program: &'static Program, files: &Files) -> &'static Action {
+    fn new(program: &'static Program, files: &Files) -> &'static Action {
         let action: &'static Action = Box::leak(Box::new(Action { program, reads: files.inputs(), phase: Cell::new(Phase::Start), ran: Cell::new(0), last: RefCell::new(Execution::new(State::Waiting, None)), next_cause: RefCell::default(), aborts: Cell::new((0, 0)) }));
         purebin::kernel::register_subsystem(action); // its program's hooks, its summary line
         action
