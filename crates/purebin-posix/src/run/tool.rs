@@ -127,6 +127,8 @@ pub struct Tool {
     scratch: Cell<Option<&'static Ram>>,
     /// Where an execution's output is mounted (`/out` unless set).
     output_at: Cell<&'static str>,
+    /// After an aborted execution: the first wait and the longest (ms).
+    pub(super) retry: Cell<(u64, u64)>,
     workers: RefCell<Vec<&'static Worker>>,
     /// Its runs, one per arguments and inputs (their identities), each
     /// made when first asked for and kept for the rest of the boot.
@@ -166,6 +168,7 @@ impl Tool {
             points,
             scratch: Cell::new(None),
             output_at: Cell::new("/out"),
+            retry: Cell::new((super::RETRY_FIRST_MS, super::RETRY_MAX_MS)),
             workers: RefCell::default(),
             runs: RefCell::default(),
         }));
@@ -194,6 +197,17 @@ impl Tool {
     /// At setup.
     pub fn env(&'static self, envp: &'static [&'static str]) -> &'static Tool {
         self.template.set_environment(envp);
+        self
+    }
+
+    /// After an execution the kernel aborted (it couldn't give it an
+    /// input), its run executes again `first_ms` later, the wait doubling
+    /// with each abort in a row up to `max_ms` (by default 5 s, up to a
+    /// minute: [`RETRY_FIRST_MS`](super::RETRY_FIRST_MS),
+    /// [`RETRY_MAX_MS`](super::RETRY_MAX_MS)). At setup.
+    pub fn retry_backoff(&'static self, first_ms: u64, max_ms: u64) -> &'static Tool {
+        assert!(first_ms > 0 && first_ms <= max_ms, "tool {}: retry backoff of {first_ms} ms up to {max_ms} ms", self.name);
+        self.retry.set((first_ms, max_ms));
         self
     }
 

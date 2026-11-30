@@ -32,16 +32,16 @@ use crate::fs::{FileSystem, Mounted, Reads, Tree, Var};
 use engine::engine;
 use tool::Worker;
 
-/// The first retry after an aborted execution (ms); it doubles up to
-/// [`RETRY_MAX_MS`].
+/// The first retry after an aborted execution (ms), unless the tool says
+/// otherwise ([`Tool::retry_backoff`]); it doubles up to [`RETRY_MAX_MS`].
 pub const RETRY_FIRST_MS: u64 = 5_000;
-/// The longest wait before a retry (ms).
+/// The longest wait before a retry (ms), by default.
 pub const RETRY_MAX_MS: u64 = 60_000;
 
 /// How long after the `n`th abort in a row (from 1) the next attempt is
-/// due (ms).
-pub(crate) fn retry_wait(n: u32) -> u64 {
-    (RETRY_FIRST_MS << n.saturating_sub(1).min(8)).min(RETRY_MAX_MS)
+/// due (ms): `first`, doubling up to `max`.
+fn retry_wait(n: u32, (first, max): (u64, u64)) -> u64 {
+    (first << n.saturating_sub(1).min(8)).min(max)
 }
 
 /// Milliseconds since boot.
@@ -265,11 +265,12 @@ impl Run {
         self.aborts.get().0 > 0 && matches!(*self.state.borrow(), State::Ended(..))
     }
 
-    /// True if it's aborted and the backoff is over: 5 s after the first
-    /// abort in a row, doubling up to a minute.
+    /// True if it's aborted and the backoff is over: its tool's first wait
+    /// after the first abort in a row (5 s by default), doubling up to its
+    /// longest (a minute).
     fn retry_due(&self) -> bool {
         let (n, at) = self.aborts.get();
-        self.aborted() && now_ms() >= at + retry_wait(n)
+        self.aborted() && now_ms() >= at + retry_wait(n, self.tool.retry.get())
     }
 
     /// How often it had a good output (exit status 0), from an execution

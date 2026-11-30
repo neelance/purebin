@@ -1,1 +1,1 @@
-writer: executed 2x, the last aborted: true; status 104
+writer: executed 3x, the last aborted: true; waited 150 ms or more: true; status 104
