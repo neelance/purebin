@@ -139,6 +139,11 @@ Reference paths are relative to the upstream repositories:
 
 ## Outputs and re-runs
 
+- **A failure output.** An output is ready only after a success; what a
+  failed execution wrote (a test runner's report, a compiler's partial
+  output) is dropped. A second output of a run, ready whatever the
+  status, would let a consumer show why it failed. Not built: no harness
+  needs it yet.
 - **Outputs published while running**: an `Output` publishes when its
   producer exits with status 0; a background producer could publish when
   it goes idle (a type checker in watch mode), or after every change (a

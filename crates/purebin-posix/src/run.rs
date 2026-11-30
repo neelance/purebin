@@ -5,6 +5,17 @@
 //! status and output tree, for its inputs as they are). An execution is a
 //! process doing a run; a run may need none (a cache hit).
 //!
+//! **Two outputs**: a run's exit status ([`ExitCode`](purebin::exit_code::ExitCode)),
+//! known once it has finished whatever the status, and its output tree
+//! ([`Run::output`]), ready only after a success. A consumer of a failed
+//! run's output (another run, a program mounting it) waits until a change
+//! makes that run succeed; one that would rather go on with the last good
+//! tree takes [`last_ready`](crate::fs::last_ready) of it. Exit codes that
+//! combine others report a failure at once
+//! ([`first_failure`](purebin::exit_code::first_failure), a map's), and a
+//! kernel that can't reach its exit code behind a failure names it and
+//! exits with 105.
+//!
 //! **The engine** decides whether a run needs an execution: the plain one
 //! (the default) always executes; the action cache
 //! (`purebin_host::cache`, picked once in setup with `cache.use_for_runs()`)

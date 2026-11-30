@@ -194,7 +194,12 @@ purebin::handler! {
   exit status, which makes p's run the goal. Several programs that don't
   depend on each other need their codes merged:
   `purebin::exit_code::last(&[a, b])` (a shell pipeline's),
-  `first_failure`, or `merge` with a function of your own. `k.serve(p)`
+  `first_failure` (known as soon as one failed), or `merge` with a
+  function of your own. An output (a tool's run's, a program's
+  `Output`) is ready only after a success: what consumes a failed one
+  waits, so name the producer in the exit code too
+  (`first_failure(&[build, p])`) to have its failure as the result; else
+  the kernel stops with 105 and names it. `k.serve(p)`
   names a program (or a tool's run) that runs for what it does (a
   server). A kernel with programs and no goal panics at boot.
 - `p` is the program's handle: its syscall table, environment (`p.env`),

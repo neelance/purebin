@@ -47,7 +47,10 @@ To write a kernel for a program, read `README.md` first.
     of the inputs (by kind: `FileSystem::kind`, `Kind::Fixed`/`Named`/`Tracked`,
     tracked unless a file system says otherwise; `files.inputs()`);
     `fs/output.rs`: a run's tree, written in one `Ram` emptied per run,
-    published as a `Tree`, or each run starting from the last one (`continues`);
+    published as a `Tree` on exit 0 (ready only then: after a failure or
+    during the next run consumers wait), or each run starting from the
+    last one (`continues`); `fs::last_ready(var)`: the last value a
+    variable had while ready;
     `fs/dev.rs`: `/dev/null` and `/dev/zero`; `fs/generated.rs`: files
     made by the kernel at each open, like `/proc`), `poll` eventfd/epoll,
     `spawn` (`Processes`: posix_spawn/vfork children, fork (memory copied
@@ -277,7 +280,9 @@ every `.purebin_*` section once per kernel (`Records`).
   `sockets.connects_to(net.serving(port, Some(server_run)))`; `p.rerun()` runs an
   ended program again through the graph.
   The scheduler (`thread::pick`) is the one place that decides to go on,
-  exit (no thread left: with its exit code, `k.exit_code`) or report a deadlock.
+  exit (no thread left: with its exit code, `k.exit_code`), report a
+  deadlock, or, when the exit code waits behind a failure (an output whose
+  producer failed is never ready), name the failures and exit with 105.
   It goes on while a thread waits for the host (`ctx.block_for_host`:
   e.g. a connection bridged to the host; epoll asks its descriptors,
   `OpenFile::readied_by_host`) or a subsystem expects work from outside
