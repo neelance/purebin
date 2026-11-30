@@ -20,7 +20,7 @@
 //! sees it. Processes the program starts write the same tree (their
 //! `Files` have the output too), but only the program's own exit ends the
 //! run. When the run ends with exit status 0, that tree becomes the
-//! published one, and the output is ready (current) until the producer's
+//! published one, and the output is ready until the producer's
 //! next run starts. A failed run publishes nothing, and the output isn't
 //! ready until a run succeeds: consumers wait (one that would rather go on
 //! with the last good tree takes [`last_ready`](super::last_ready) of it). The
@@ -144,7 +144,7 @@ impl Node for Output {
     /// While its producer's latest run exited with 0 (and no new one is
     /// going on): after a failure a consumer waits (or takes
     /// [`last_ready`](super::last_ready) of it).
-    fn current(&self) -> bool {
+    fn ready(&self) -> bool {
         self.latest.get() == Latest::Published
     }
     /// Its producer's latest run failed: nothing published.

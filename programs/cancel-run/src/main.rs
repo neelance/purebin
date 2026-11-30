@@ -50,16 +50,16 @@ fn join(k: &mut Kernel) -> &'static Tool {
 /// Moves `src` to its next version once `run`'s first execution has read
 /// `a.txt` (it said so) and sleeps: an edit while it executes. A goal.
 /// Notes whether the execution runs on its inputs as they are
-/// (`executes_current`) before and right after the edit.
+/// (`execution_ready`) before and right after the edit.
 struct EditWhileRunning {
     run: &'static Run,
     src: &'static Timeline,
     done: Cell<bool>,
-    current: Cell<(bool, bool)>,
+    ready: Cell<(bool, bool)>,
 }
 
 impl Node for EditWhileRunning {
-    fn current(&self) -> bool {
+    fn ready(&self) -> bool {
         self.done.get()
     }
     fn advance(&self) -> Step {
@@ -67,9 +67,9 @@ impl Node for EditWhileRunning {
         if e.state != State::Running || !e.terminal.windows(6).any(|w| w == b"read a") {
             return Step::Waits;
         }
-        let before = self.run.executes_current();
+        let before = self.run.execution_ready();
         self.src.next(0);
-        self.current.set((before, self.run.executes_current()));
+        self.ready.set((before, self.run.execution_ready()));
         self.done.set(true);
         Step::Moved
     }
@@ -81,7 +81,7 @@ fn setup(k: &mut Kernel) {
     let unread = Timeline::new(&[("the first", v0.clone()), ("b.txt edited", v0.file("/b.txt", b"b2\n"))]);
     let tool = join(k);
     let runs = [(tool.run(&["join"], &[read.into()]), read, "a.txt (read) edited"), (tool.run(&["join"], &[unread.into()]), unread, "b.txt (not read yet) edited")];
-    let edits = runs.map(|(run, src, _)| -> &'static EditWhileRunning { alloc::boxed::Box::leak(alloc::boxed::Box::new(EditWhileRunning { run, src, done: Cell::new(false), current: Cell::new((false, false)) })) });
+    let edits = runs.map(|(run, src, _)| -> &'static EditWhileRunning { alloc::boxed::Box::leak(alloc::boxed::Box::new(EditWhileRunning { run, src, done: Cell::new(false), ready: Cell::new((false, false)) })) });
     for e in edits {
         purebin::kernel::goal(e);
     }
@@ -89,8 +89,8 @@ fn setup(k: &mut Kernel) {
     k.exit_code(purebin_timeline::then(both, move |_| {
         for ((run, _, edit), e) in runs.iter().zip(edits) {
             let out = run.output().tree().read("/out.txt").map(|b| alloc::string::String::from_utf8_lossy(&b[..]).replace('\n', " ")).unwrap_or_default();
-            let (before, after) = e.current.get();
-            println!("{edit}: executing current before the edit {before}, after {after}; executed {}x, {} cancelled; out.txt: {}", run.executions(), run.cancels(), out.trim_end());
+            let (before, after) = e.ready.get();
+            println!("{edit}: execution ready before the edit {before}, after {after}; executed {}x, {} cancelled; out.txt: {}", run.executions(), run.cancels(), out.trim_end());
         }
     }));
 }

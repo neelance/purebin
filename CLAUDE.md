@@ -67,7 +67,7 @@ To write a kernel for a program, read `README.md` first.
     alone: fetched only if the run must execute), and an execution is cancelled (the
     run executed again) once something it has read changed; an aborted
     one is retried after a backoff; a server is a run whose execution
-    doesn't end (`k.serve(run)`, `Run::executes_current`); a tool may
+    doesn't end (`k.serve(run)`, `Run::execution_ready`); a tool may
     have a scratch root and its output elsewhere than `/out`; pooled
     executions, each giving its run its result at exit; `run::execution`:
     `Execution`, one execution of a run, its state (exited with a status,
@@ -263,7 +263,7 @@ every `.purebin_*` section once per kernel (`Records`).
   program polling in a loop mustn't starve its own packets): there are no
   interrupts.
 - When no thread can run, the scheduler takes one step: it advances the
-  first needed node of the graph that isn't current while its inputs are
+  first needed node of the graph that isn't ready while its inputs are
   (`kernel::Node`: runs (a tool's), maps, checkouts, store
   paths, and programs; the goals: the kernel's exit code, `k.exit_code(p)`
   or several programs' merged (`purebin::exit_code`), and servers,

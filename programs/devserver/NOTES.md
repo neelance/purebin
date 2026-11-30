@@ -37,7 +37,7 @@ at a time. `fetch` observes each (`purebin_timeline::steps(fetch, ...)`): it
 connects to `net.serving(8080, Some(server))`, so it runs only once the
 server serves the version the timeline holds (npm done, the server's
 execution cancelled and started again if what it read changed,
-listening: `Run::executes_current`). After each run the
+listening: `Run::execution_ready`). After each run the
 harness prints the run counts, moves the timeline to the next version
 (`app.next(step)`) and runs `fetch` again (`rerun`). The edits, version by version:
 

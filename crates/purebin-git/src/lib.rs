@@ -170,7 +170,7 @@ impl purebin::exit_code::ExitCode for Checkout {
 }
 
 impl Node for Checkout {
-    fn current(&self) -> bool {
+    fn ready(&self) -> bool {
         self.done()
     }
     /// Needed: git works on it from now on (`Git`, a goal node, does the
@@ -392,7 +392,7 @@ impl Git {
         for c in self.closures {
             c.fetch();
         }
-        self.closures.iter().all(|c| c.current()) && self.net.outbound_resolved()
+        self.closures.iter().all(|c| c.ready()) && self.net.outbound_resolved()
     }
 
     /// git's `run` ended.
@@ -437,10 +437,10 @@ impl Git {
     }
 }
 
-/// git's work is a goal of the kernel's graph, current while no checkout
+/// git's work is a goal of the kernel's graph, ready while no checkout
 /// waits for it: the scheduler runs git (one command at a time).
 impl Node for Git {
-    fn current(&self) -> bool {
+    fn ready(&self) -> bool {
         self.running.borrow().is_none() && self.next().is_none()
     }
 

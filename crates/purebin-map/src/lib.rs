@@ -60,7 +60,7 @@
 //! merged runs' `/out` trees are merged (directories may be shared; a path
 //! written by two runs, or by a run and the input, is a conflict) and
 //! published as a [`Tree`]: [`reader`](Map::reader) is the map as a
-//! variable holding it, current while it holds the tree for the inputs as
+//! variable holding it, ready while it holds the tree for the inputs as
 //! they are; programs that mount it start then, each run given the tree
 //! published when it started. A conflict or a failed run is a result too,
 //! without a tree: the map's exit code is 1, its readers wait for the next
@@ -146,7 +146,7 @@ enum Made {
     Failed(String, u32),
 }
 
-/// A map's tree as a variable ([`Map::reader`]): current while the map has
+/// A map's tree as a variable ([`Map::reader`]): ready while the map has
 /// one for the inputs as they are.
 struct Reader(&'static Map);
 
@@ -174,7 +174,7 @@ impl Map {
     }
 
     /// The output tree: the input and every merged run's output,
-    /// read-only, for the inputs as they are (current then). Mounted with
+    /// read-only, for the inputs as they are (ready then). Mounted with
     /// `files.mount`, a program's run sees one published tree throughout,
     /// also when a new one is published meanwhile.
     pub fn reader(&'static self) -> &'static dyn Var {
@@ -191,7 +191,7 @@ impl Map {
         self.seen.get() == Some(self.input.tree().hash())
     }
 
-    /// The runs of its graph that failed (each current, a nonzero status):
+    /// The runs of its graph that failed (each ready, a nonzero status):
     /// a run behind one waits for its output, so the map can't wait for
     /// every run, and has its result (no tree) as soon as one failed.
     fn failures(&self) -> Vec<Made> {
@@ -199,7 +199,7 @@ impl Map {
     }
 
     /// What its result is made from as things are: the failures, if any;
-    /// else the merged runs' outcomes, once each is current.
+    /// else the merged runs' outcomes, once each is ready.
     fn outcomes(&self) -> Option<Vec<Made>> {
         let failures = self.failures();
         if !failures.is_empty() {
@@ -254,7 +254,7 @@ impl Map {
             Err(why) => purebin::klog!("map {}: no tree: {why}", self.name),
         }
         drop(merged);
-        *self.made_from.borrow_mut() = self.outcomes().expect("map: every merged run current");
+        *self.made_from.borrow_mut() = self.outcomes().expect("map: every merged run ready");
         *self.result.borrow_mut() = Some(result);
     }
 }
@@ -288,12 +288,12 @@ fn merge<'a>(input: Tree, outputs: impl Iterator<Item = (String, &'a Tree)>) -> 
 
 impl Node for Map {
     /// The evaluation for the input as it is has its result, made from its
-    /// runs as they are (a tree, every run current; or none, while the runs
-    /// that failed are the same: its reader is current only with a tree).
-    fn current(&self) -> bool {
+    /// runs as they are (a tree, every run ready; or none, while the runs
+    /// that failed are the same: its reader is ready only with a tree).
+    fn ready(&self) -> bool {
         self.evaluated()
             && match &*self.result.borrow() {
-                Some(Ok(_)) => self.runs.borrow().values().all(|r| r.current()),
+                Some(Ok(_)) => self.runs.borrow().values().all(|r| r.ready()),
                 Some(Err(_)) => true,
                 None => false,
             }
@@ -317,7 +317,7 @@ impl Node for Map {
     }
 
     /// Needed: a new evaluation if the input changed, else (every run
-    /// current: its inputs) the result.
+    /// ready: its inputs) the result.
     fn advance(&self) -> Step {
         if !self.evaluated() {
             self.evaluate();
@@ -331,15 +331,15 @@ impl Node for Map {
 /// There's a tree for the inputs as they are (every run ended, merged
 /// without a conflict). A program mounting it starts then.
 impl Node for Reader {
-    fn current(&self) -> bool {
-        self.0.current() && matches!(*self.0.result.borrow(), Some(Ok(_)))
+    fn ready(&self) -> bool {
+        self.0.ready() && matches!(*self.0.result.borrow(), Some(Ok(_)))
     }
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         each(self.0);
     }
     /// The map's evaluation has no tree (a run failed, a conflict).
     fn failed(&self, report: &mut dyn FnMut(core::fmt::Arguments)) {
-        if self.0.current()
+        if self.0.ready()
             && let Some(Err(why)) = &*self.0.result.borrow()
         {
             report(format_args!("map {}: no tree: {why}", self.0.name));
@@ -362,7 +362,7 @@ impl Var for Reader {
 /// for a tree, 1 for none (a run failed, or a conflict: logged).
 impl purebin::exit_code::ExitCode for Map {
     fn status(&self) -> Option<u32> {
-        self.current().then(|| u32::from(matches!(*self.result.borrow(), Some(Err(_)))))
+        self.ready().then(|| u32::from(matches!(*self.result.borrow(), Some(Err(_)))))
     }
 }
 

@@ -29,7 +29,7 @@
 //! node moves it ([`next`](Timeline::next)): once what it observes is
 //! known for version *n*. A program observing it is put back to waiting
 //! ([`Program::rerun`](purebin::Program::rerun)), and the scheduler starts it again once what it
-//! needs is current for the new version (a server serving it); a map or a
+//! needs is ready for the new version (a server serving it); a map or a
 //! tool's run notices the change itself.
 //!
 //! Built on the public graph only ([`Node`], [`ExitCode`], [`Var`]): no
@@ -79,7 +79,7 @@ impl Timeline {
 
 /// Always there: it holds a version.
 impl Node for Timeline {
-    fn current(&self) -> bool {
+    fn ready(&self) -> bool {
         true
     }
 }
@@ -126,7 +126,7 @@ struct Steps<F> {
 }
 
 impl<F: Fn(usize, u32)> Node for Steps<F> {
-    fn current(&self) -> bool {
+    fn ready(&self) -> bool {
         self.done.get().is_some()
     }
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {

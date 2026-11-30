@@ -28,7 +28,7 @@ pub enum Answer {
     /// tree, terminal output and read sets (one per input).
     Hit(u32, Tree, Vec<u8>, Vec<Vec<u8>>),
     /// An execution with the same key is in flight: decide again once
-    /// this node is current (that execution stored).
+    /// this node is ready (that execution stored).
     Wait(&'static dyn Node),
     /// The execution started (`start`).
     Execute,

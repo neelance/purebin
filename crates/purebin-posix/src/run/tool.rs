@@ -29,8 +29,8 @@ impl Slot {
 }
 
 impl Node for Slot {
-    fn current(&self) -> bool {
-        self.0.get().current()
+    fn ready(&self) -> bool {
+        self.0.get().ready()
     }
 }
 
@@ -363,7 +363,7 @@ impl purebin::kernel::Subsystem for Tool {
 }
 
 /// A process executing the tool for one run, as a node: it holds the
-/// run's claim with the engine, and is current between executions (once one
+/// run's claim with the engine, and is ready between executions (once one
 /// is stored and its result given to its run). One per image of the tool
 /// (a process's descriptors, files, slots and output, made once and
 /// reused: `Template::spawn`), for each execution in that image.
@@ -445,10 +445,10 @@ impl Worker {
 /// Why a cancelled execution ended.
 const CANCELLED: &str = "cancelled: an input it read changed";
 
-/// Current between executions: one ends on its program's exit, not
+/// Ready between executions: one ends on its program's exit, not
 /// through the graph ([`Worker::finish`]).
 impl Node for Worker {
-    fn current(&self) -> bool {
+    fn ready(&self) -> bool {
         self.execution.borrow().is_none()
     }
 }

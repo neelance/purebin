@@ -121,7 +121,7 @@ impl Kernel {
     /// The kernel's output: its exit code comes from `code`, a program's
     /// exit status or several merged ([`exit_code`](crate::exit_code)).
     /// That is the kernel's goal: the programs it names run (each when
-    /// what it waits for is current: at boot if nothing), and once the
+    /// what it waits for is ready: at boot if nothing), and once the
     /// code is known and nothing more can happen, the kernel exits with
     /// it, also while a server or a run it doesn't depend on still runs
     /// or watches. A test that advances in phases says so in its code
@@ -132,7 +132,7 @@ impl Kernel {
         self.result = Some(code);
     }
 
-    /// The harness wants `node` kept current for what it does (a server:
+    /// The harness wants `node` kept ready for what it does (a server:
     /// a program, or a tool's run whose execution doesn't end; a program
     /// a test talks to): a goal that gives no exit code.
     pub fn serve(&mut self, node: &'static dyn Node) {
@@ -689,7 +689,7 @@ impl Program {
     /// as set up, so what a run wrote there isn't the next one's input).
     /// Callable from a handler, also one of this program's own (the calling
     /// thread then doesn't continue). It doesn't wait for the program's
-    /// inputs: the scheduler starts programs only once they're current
+    /// inputs: the scheduler starts programs only once they're ready
     /// (a node's `advance`), and so should other callers.
     pub fn restart(&self) {
         let (index, pid) = {
@@ -858,7 +858,7 @@ impl Program {
     }
 
     /// Runs an ended program again through the graph: it waits until it's
-    /// needed and what it needs is current, as before its first start (a
+    /// needed and what it needs is ready, as before its first start (a
     /// client to run again once its server is back up). Ends a run going
     /// on first.
     pub fn rerun(&'static self) {
@@ -1271,18 +1271,18 @@ pub trait Node {
     /// Its value is there and up to date: a program waiting for it may
     /// start, a node needing it may advance. E.g. a repository's checkout
     /// once it is done (`purebin_git`).
-    fn current(&self) -> bool;
-    /// What must be current before it can advance (its inputs): each
+    fn ready(&self) -> bool;
+    /// What must be ready before it can advance (its inputs): each
     /// passed to `each`.
     fn inputs(&self, _each: &mut dyn FnMut(&'static dyn Node)) {}
-    /// It's needed (a goal reaches it), its inputs are current and it
+    /// It's needed (a goal reaches it), its inputs are ready and it
     /// isn't: make progress (fetch, decide, run the producer), and say
     /// what happened ([`Step`]). Called again on each pass until it's
-    /// current.
+    /// ready.
     fn advance(&self) -> Step {
         Step::Waits
     }
-    /// Why it won't become current without a change of its inputs (a
+    /// Why it won't become ready without a change of its inputs (a
     /// failure: a run's output after it failed), told to `report`; nothing
     /// if it will, or is. The kernel names these when it can't go on
     /// (exit code [`EXIT_BEHIND_FAILURE`](crate::thread::EXIT_BEHIND_FAILURE)).
@@ -1304,11 +1304,11 @@ pub enum Step {
     WaitsOutside,
 }
 
-/// A program as a value of the graph: current once it has started (a
+/// A program as a value of the graph: ready once it has started (a
 /// goal's run is wanted once; `rerun` puts it back to wait), its inputs what it
 /// waits for, advanced by starting it.
 impl Node for Program {
-    fn current(&self) -> bool {
+    fn ready(&self) -> bool {
         !self.is_waiting()
     }
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
@@ -1320,8 +1320,8 @@ impl Node for Program {
     }
 }
 
-/// Makes `node` a goal: it's kept current whatever the exit code needs.
-/// For library nodes that must stay current on their own: the
+/// Makes `node` a goal: it's kept ready whatever the exit code needs.
+/// For library nodes that must stay ready on their own: the
 /// downloads and git, which serve whoever asks. Harnesses name their goals with [`Kernel::exit_code`] and
 /// [`Kernel::serve`].
 pub fn goal(node: &'static dyn Node) {
@@ -1382,15 +1382,15 @@ pub(crate) fn failures(each: &mut dyn FnMut(core::fmt::Arguments)) {
     }
 }
 
-/// True if every input of `node` is current.
-fn inputs_current(node: &dyn Node) -> bool {
+/// True if every input of `node` is ready.
+fn inputs_ready(node: &dyn Node) -> bool {
     let mut all = true;
-    node.inputs(&mut |i| all &= i.current());
+    node.inputs(&mut |i| all &= i.ready());
     all
 }
 
 /// One step of the scheduler: the first needed node (inputs first) that
-/// isn't current while its inputs are and makes progress (a goal program
+/// isn't ready while its inputs are and makes progress (a goal program
 /// starts, a run executes or is answered from the cache). One step at a
 /// time: what it did (a run stored, a tree published) is there for the
 /// next decision (two runs with the same key: the second is the first's
@@ -1398,7 +1398,7 @@ fn inputs_current(node: &dyn Node) -> bool {
 fn schedule() -> bool {
     let needed = Needed::walk();
     let mut outside = false;
-    let moved = needed.iter().filter(|node| !node.current() && inputs_current(*node)).any(|node| match node.advance() {
+    let moved = needed.iter().filter(|node| !node.ready() && inputs_ready(*node)).any(|node| match node.advance() {
         Step::Moved => true,
         Step::Waits => false,
         Step::WaitsOutside => {

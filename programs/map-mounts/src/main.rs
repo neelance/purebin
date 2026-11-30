@@ -26,7 +26,7 @@ fn setup(k: &mut Kernel) {
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
     cache.use_for_runs(); // every run answered from the cache when it can be
     // The first run's input changes while it runs (after its reads, at
-    // its mkdirat of /out): its stored result answers nothing current, so
+    // its mkdirat of /out): its result is stale before it is stored, so
     // it runs again before anything is published.
     let edited: &'static core::cell::Cell<bool> = alloc::boxed::Box::leak(alloc::boxed::Box::new(core::cell::Cell::new(false)));
     let edit = move |_ctx: &mut purebin::syscall::Ctx, _args: [u64; 6]| -> purebin::syscall::SysResult {

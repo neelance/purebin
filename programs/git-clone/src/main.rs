@@ -259,6 +259,6 @@ impl Show {
         }
         println!("$ {}", STEPS[n].join(" "));
         self.git.set_argv(STEPS[n]);
-        self.git.rerun(); // the scheduler starts it, once its inputs are current
+        self.git.rerun(); // the scheduler starts it, once its inputs are ready
     }
 }

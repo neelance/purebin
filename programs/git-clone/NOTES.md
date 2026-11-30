@@ -33,7 +33,7 @@ and exit status.
   process calls; the tools have files only.
 - **Names**: the kernel resolves github.com at boot
   (`Net::want_outbound`) and git starts once `/etc/hosts` is there (`net.hosts()`, mounted:
-  a value, current once the names resolved).
+  a value, ready once the names resolved).
   One `Net` for the downloads and the helper (one network card).
 - **The working directory** is inherited (`git -C /repo` then its
   children start in `/repo`).

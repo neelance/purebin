@@ -446,11 +446,11 @@ impl Downloads {
     }
 }
 
-/// The downloads are a goal of the kernel's graph, current while nothing
+/// The downloads are a goal of the kernel's graph, ready while nothing
 /// is missing: the scheduler runs the fetcher when files are (one run for
 /// all of them, once every layer has asked).
 impl Node for Downloads {
-    fn current(&self) -> bool {
+    fn ready(&self) -> bool {
         !self.running.get() && self.missing() == 0
     }
 
@@ -490,7 +490,7 @@ impl Node for Downloads {
             }
             return Moved;
         }
-        if !closures.iter().all(|c| c.current()) {
+        if !closures.iter().all(|c| c.ready()) {
             return WaitsOutside;
         }
         self.start_run();

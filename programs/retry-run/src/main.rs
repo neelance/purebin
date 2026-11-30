@@ -23,7 +23,7 @@ purebin::entry!(setup);
 struct Thrice(&'static Run);
 
 impl Node for Thrice {
-    fn current(&self) -> bool {
+    fn ready(&self) -> bool {
         self.0.executions() >= 3 && self.0.status().is_some()
     }
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
@@ -33,7 +33,7 @@ impl Node for Thrice {
 
 impl ExitCode for Thrice {
     fn status(&self) -> Option<u32> {
-        if self.current() { self.0.status() } else { None }
+        if self.ready() { self.0.status() } else { None }
     }
 }
 

@@ -229,10 +229,10 @@ impl Net {
         self.outbound.borrow().iter().all(|o| o.ips.is_some())
     }
 
-    /// Port `port` served, as a node of the kernel's graph: current while
+    /// Port `port` served, as a node of the kernel's graph: ready while
     /// something listens there and, if `server` is the tool's run that
     /// serves it, while its execution runs on its inputs as they are
-    /// ([`Run::executes_current`](purebin_posix::run::Run::executes_current):
+    /// ([`Run::execution_ready`](purebin_posix::run::Run::execution_ready):
     /// not between an input's change and the new execution listening). A
     /// client that [connects to](Sockets::connects_to) it waits for it.
     pub fn serving(&'static self, port: u16, server: Option<&'static purebin_posix::run::Run>) -> &'static Serving {
@@ -887,8 +887,8 @@ pub struct Serving {
 }
 
 impl purebin::kernel::Node for Serving {
-    fn current(&self) -> bool {
-        self.net.port(self.port).is_some_and(|p| p.listening.get()) && self.server.is_none_or(|r| r.executes_current())
+    fn ready(&self) -> bool {
+        self.net.port(self.port).is_some_and(|p| p.listening.get()) && self.server.is_none_or(|r| r.execution_ready())
     }
     /// The run serving it: needed while a client waits (a change of what
     /// it read cancels its execution and starts another).
@@ -922,7 +922,7 @@ impl Hosts {
 }
 
 impl purebin::kernel::Node for Hosts {
-    fn current(&self) -> bool {
+    fn ready(&self) -> bool {
         self.net.outbound_resolved()
     }
     /// Waits for QEMU's DNS.

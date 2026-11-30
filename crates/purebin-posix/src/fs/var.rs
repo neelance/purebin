@@ -26,7 +26,7 @@ use purebin::syscall::Errno;
 
 /// A variable holding a tree: it replaces its tree, never edits it, and a
 /// program mounting it is given one tree per run. As a node of the
-/// kernel's graph, it's current when its tree is up to date.
+/// kernel's graph, it's ready when its tree is the value to use.
 pub trait Var: Node {
     /// The tree it holds now.
     fn tree(&self) -> Tree;
@@ -134,14 +134,14 @@ pub fn last_ready(input: &'static dyn Var) -> &'static LastReady {
 impl LastReady {
     /// Takes the input's tree if it's ready.
     fn refresh(&self) {
-        if self.input.current() {
+        if self.input.ready() {
             *self.last.borrow_mut() = Some(self.input.tree());
         }
     }
 }
 
 impl Node for LastReady {
-    fn current(&self) -> bool {
+    fn ready(&self) -> bool {
         self.refresh();
         self.last.borrow().is_some()
     }

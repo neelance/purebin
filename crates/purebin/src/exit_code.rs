@@ -46,7 +46,7 @@ struct Merge {
 }
 
 impl Node for Merge {
-    fn current(&self) -> bool {
+    fn ready(&self) -> bool {
         self.codes.iter().flatten().all(|c| c.status().is_some())
     }
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
@@ -104,7 +104,7 @@ struct FirstFailure {
 }
 
 impl Node for FirstFailure {
-    fn current(&self) -> bool {
+    fn ready(&self) -> bool {
         self.status().is_some()
     }
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {

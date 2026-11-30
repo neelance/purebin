@@ -1,6 +1,6 @@
 //! [`Execution`]: one execution of a tool's run, everything the
 //! dashboard shows of it. A [`Run`](super::Run) keeps its last
-//! execution current as it runs.
+//! execution up to date as it runs.
 //!
 //! An execution is either one that happened (its state, its terminal
 //! output, what started it) or one the action cache restored instead of

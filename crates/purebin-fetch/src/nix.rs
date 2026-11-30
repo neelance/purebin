@@ -361,7 +361,7 @@ impl Closure {
 /// Here once every store path it reaches is; a program mounting its
 /// [`store`](Closure::store) or a [`tree`](Closure::tree) of it needs it.
 impl Node for Closure {
-    fn current(&self) -> bool {
+    fn ready(&self) -> bool {
         self.state.get() == Phase::Done
     }
     /// Needed: fetch it (the store does the work, `Nix`'s idle, while it
@@ -411,8 +411,8 @@ struct StoreDir {
 }
 
 impl Node for StoreDir {
-    fn current(&self) -> bool {
-        self.closure.current()
+    fn ready(&self) -> bool {
+        self.closure.ready()
     }
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         each(self.closure);
@@ -421,7 +421,7 @@ impl Node for StoreDir {
 
 impl Var for StoreDir {
     fn tree(&self) -> Tree {
-        if !self.current() {
+        if !self.ready() {
             return Tree::empty();
         }
         self.tree
@@ -447,8 +447,8 @@ struct ClosureStore {
 }
 
 impl Node for ClosureStore {
-    fn current(&self) -> bool {
-        self.closures.iter().all(|c| c.current())
+    fn ready(&self) -> bool {
+        self.closures.iter().all(|c| c.ready())
     }
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         for c in &self.closures {
@@ -459,7 +459,7 @@ impl Node for ClosureStore {
 
 impl Var for ClosureStore {
     fn tree(&self) -> Tree {
-        if !self.current() {
+        if !self.ready() {
             return Tree::empty();
         }
         self.tree

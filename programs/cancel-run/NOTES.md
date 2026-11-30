@@ -17,7 +17,7 @@ then, so the scheduler takes steps while the execution is in flight.
 
 The plain engine (no cache): every decision executes.
 
-The harness also notes `Run::executes_current` (what `Net::serving`
+The harness also notes `Run::execution_ready` (what `Net::serving`
 asks of a server's run) right before and after each edit: true, then
 false once a file the execution read changed; still true after an edit
 of a file it hasn't read.

@@ -57,7 +57,7 @@ impl Source {
 
 /// Always there.
 impl Node for Source {
-    fn current(&self) -> bool {
+    fn ready(&self) -> bool {
         true
     }
 }

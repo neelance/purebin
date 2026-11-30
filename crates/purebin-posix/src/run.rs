@@ -147,7 +147,7 @@ enum State {
     /// or an execution).
     Asking,
     /// An execution with its key is in flight (a worker, for these inputs
-    /// or earlier ones, or another run's): ask again once it's current.
+    /// or earlier ones, or another run's): ask again once it's ready.
     Waiting(&'static dyn Node),
     /// Nothing stored holds: it must execute, once its content-addressed
     /// inputs' trees are here (only now are they its inputs: fetched).
@@ -158,7 +158,7 @@ enum State {
     Ended(u32, Tree),
 }
 
-/// A tool with given arguments and inputs, as a node: current once its
+/// A tool with given arguments and inputs, as a node: ready once its
 /// inputs are and it has its exit status and output for them; its output
 /// ([`output`](Run::output)) only after a success. When they
 /// change, it asks the engine again (a hit if what it read still holds),
@@ -208,10 +208,10 @@ pub struct Run {
 }
 
 impl Run {
-    /// Its exit status and output, once it's current.
+    /// Its exit status and output, once it's ready.
     #[doc(hidden)]
     pub fn outcome(&self) -> Option<(u32, Tree)> {
-        if !self.current() {
+        if !self.ready() {
             return None;
         }
         match &*self.state.borrow() {
@@ -268,7 +268,7 @@ impl Run {
     /// only after a success: behind a failure it isn't).
     fn inputs_ready(&self) -> bool {
         let mut all = true;
-        Node::inputs(self, &mut |n| all &= n.current());
+        Node::inputs(self, &mut |n| all &= n.ready());
         all
     }
 
@@ -339,7 +339,7 @@ impl Run {
     /// inputs as they are, as far as it has read them (what it read is
     /// still so): a server serving what it should, not one about to be
     /// cancelled.
-    pub fn executes_current(&self) -> bool {
+    pub fn execution_ready(&self) -> bool {
         matches!(*self.state.borrow(), State::Running(w) if w.changed().is_none())
     }
 
@@ -411,7 +411,7 @@ impl Run {
         };
         // It can execute only with its content-addressed inputs here; until
         // then the engine only says whether something stored holds.
-        let here = inputs.iter().filter(|i| i.named().is_some()).all(|i| i.var().current());
+        let here = inputs.iter().filter(|i| i.named().is_some()).all(|i| i.var().ready());
         let answer = engine().decide(&self.key, &holds, here.then_some(&mut start as &mut dyn FnMut() -> &'static dyn Node));
         let state = match answer {
             Answer::Hit(status, tree, terminal, reads) => {
@@ -442,7 +442,7 @@ impl Run {
 }
 
 impl Node for Run {
-    fn current(&self) -> bool {
+    fn ready(&self) -> bool {
         matches!(*self.state.borrow(), State::Ended(..))
             && self.seen.borrow().as_ref() == Some(&self.hashes())
             && self.live_holds()
@@ -507,8 +507,8 @@ impl Node for Run {
             return Step::Moved;
         }
         // A wait is over, or its inputs' trees are here (advanced only once
-        // its inputs, now with them, are current): ask again.
-        if !matches!(*self.state.borrow(), State::Waiting(flight) if flight.current()) && !matches!(*self.state.borrow(), State::Fetching) {
+        // its inputs, now with them, are ready): ask again.
+        if !matches!(*self.state.borrow(), State::Waiting(flight) if flight.ready()) && !matches!(*self.state.borrow(), State::Fetching) {
             return Step::Waits;
         }
         self.ask();
@@ -522,8 +522,8 @@ pub struct RunOutput(&'static Run);
 /// Ready once its run is, with exit status 0: after a failure (or while
 /// the run decides or executes again) a consumer waits.
 impl Node for RunOutput {
-    fn current(&self) -> bool {
-        self.0.current() && matches!(*self.0.state.borrow(), State::Ended(0, _))
+    fn ready(&self) -> bool {
+        self.0.ready() && matches!(*self.0.state.borrow(), State::Ended(0, _))
     }
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         each(self.0);

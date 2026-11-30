@@ -368,7 +368,7 @@ struct Key {
     flight: &'static Flight,
 }
 
-/// A key's run in flight, as a node: current while there is none, so
+/// A key's run in flight, as a node: ready while there is none, so
 /// waiting for it is having it as an input. Its input is the node running
 /// it (a waiter makes that needed: it will store the run).
 struct Flight {
@@ -376,7 +376,7 @@ struct Flight {
 }
 
 impl Node for Flight {
-    fn current(&self) -> bool {
+    fn ready(&self) -> bool {
         self.runner.get().is_none()
     }
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
