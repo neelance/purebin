@@ -12,7 +12,6 @@ pub use purebin_fetch as fetch;
 pub use purebin_dashboard_files as dashboard_files;
 pub use purebin_git as git;
 pub use purebin_host as host;
-pub use purebin_lua as lua;
 pub use purebin_map as map;
 pub use purebin_net as net;
 pub use purebin_node as node;

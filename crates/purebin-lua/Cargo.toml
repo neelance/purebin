@@ -1,9 +1,0 @@
-[package]
-name = "purebin-lua"
-version = "0.1.0"
-edition = "2024"
-description = "Lua 5.4 (a static musl binary) and the syscalls it needs"
-
-[dependencies]
-purebin = { path = "../purebin" }
-purebin-posix = { path = "../purebin-posix" }

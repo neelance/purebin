@@ -29,12 +29,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "bench-lua"
+name = "bench-node"
 version = "0.1.0"
 dependencies = [
  "purebin",
- "purebin-lua",
+ "purebin-fetch",
+ "purebin-host",
+ "purebin-net",
+ "purebin-node",
  "purebin-posix",
+ "purebin-timeline",
 ]
 
 [[package]]
@@ -630,7 +634,6 @@ dependencies = [
  "purebin-fetch",
  "purebin-git",
  "purebin-host",
- "purebin-lua",
  "purebin-map",
  "purebin-net",
  "purebin-node",
@@ -688,14 +691,6 @@ dependencies = [
  "purebin",
  "purebin-posix",
  "virtio-drivers",
-]
-
-[[package]]
-name = "purebin-lua"
-version = "0.1.0"
-dependencies = [
- "purebin",
- "purebin-posix",
 ]
 
 [[package]]

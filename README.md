@@ -147,7 +147,6 @@ network code):
 | `purebin-fetch` | `download` (files pinned by hash), `nix` (store paths), `mirror` |
 | `purebin-node` | Node and npm from the Nix store (`Node::v22`, `v24`, `v26`), a registry mirror for npm |
 | `purebin-git`, `purebin-map` | a repository's tree (and git's syscall tables, `syscalls`); a tool run per item of a tree |
-| `purebin-lua` | Lua 5.4 and its syscall table (`programs/bench-lua`) |
 | `purebin-timeline` | a test in phases: versions of a tree, moved on by what observes them (`steps`, `then`) |
 | `purebin-dashboard`, `purebin-dashboard-files` | the dashboard and file tree programs |
 

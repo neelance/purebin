@@ -105,8 +105,7 @@ To write a kernel for a program, read `README.md` first.
     a commit, branch or tag: resolved and shallow-cloned by git from the
     Nix store, run as processes with only its HTTPS helper on the
     network; cached by commit; `syscalls`: git's and the helper's
-    tables), `purebin-lua` (the Lua binary of `programs/lua` and its
-    syscall table, `register`: `programs/bench-lua`'s; the tests use C), `purebin-map` (a tool run per item of an
+    tables), `purebin-map` (a tool run per item of an
     input tree, the outputs merged into the input: a `Graph` of runs
     (`sys::run`) per item whose inputs are variables or other runs'
     outputs, the merged ones' outputs in the result),

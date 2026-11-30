@@ -14,6 +14,5 @@ purebin-dashboard-files = { path = "../purebin-dashboard-files" }
 purebin-fetch = { path = "../purebin-fetch" }
 purebin-node = { path = "../purebin-node" }
 purebin-git = { path = "../purebin-git" }
-purebin-lua = { path = "../purebin-lua" }
 purebin-map = { path = "../purebin-map" }
 purebin-timeline = { path = "../purebin-timeline" }
