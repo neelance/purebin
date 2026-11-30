@@ -313,7 +313,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "go-build"
+name = "gostuff"
 version = "0.1.0"
 dependencies = [
  "purebin",
@@ -322,14 +322,6 @@ dependencies = [
  "purebin-net",
  "purebin-posix",
  "purebin-timeline",
-]
-
-[[package]]
-name = "gostuff"
-version = "0.1.0"
-dependencies = [
- "purebin",
- "purebin-posix",
 ]
 
 [[package]]
