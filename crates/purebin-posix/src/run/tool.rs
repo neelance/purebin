@@ -234,6 +234,7 @@ impl Tool {
             executions: Cell::new(0),
             cancels: Cell::new(0),
             next_cause: RefCell::default(),
+            aborts: Cell::new((0, 0)),
             hits: Cell::new(0),
             goods: Cell::new(0),
             good: RefCell::new(Tree::empty()),
@@ -297,6 +298,12 @@ impl Tool {
 impl purebin::kernel::Subsystem for Tool {
     fn summary(&self) {
         purebin::klog!("  tool {}: ran {} times, {} cache hits", self.name, self.runs(), self.hits());
+    }
+
+    /// A run of it was aborted: it's tried again after a backoff, so the
+    /// kernel stays up meanwhile.
+    fn keeps_alive(&self) -> bool {
+        self.runs.borrow().values().any(|r| r.aborted())
     }
 
     /// A worker's program exited: its execution is stored (`Worker::finish`).

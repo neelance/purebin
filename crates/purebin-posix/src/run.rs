@@ -30,6 +30,23 @@ use crate::fs::{FileSystem, Mounted, Reads, Tree, Var};
 use engine::engine;
 use tool::Worker;
 
+/// The first retry after an aborted execution (ms); it doubles up to
+/// [`RETRY_MAX_MS`].
+pub const RETRY_FIRST_MS: u64 = 5_000;
+/// The longest wait before a retry (ms).
+pub const RETRY_MAX_MS: u64 = 60_000;
+
+/// How long after the `n`th abort in a row (from 1) the next attempt is
+/// due (ms).
+pub(crate) fn retry_wait(n: u32) -> u64 {
+    (RETRY_FIRST_MS << n.saturating_sub(1).min(8)).min(RETRY_MAX_MS)
+}
+
+/// Milliseconds since boot.
+pub(crate) fn now_ms() -> u64 {
+    purebin::clock::uptime_ns() / 1_000_000
+}
+
 /// An input of a run (at one of its tool's mount points): a variable
 /// (another run among them: its output, and its result is followed), or a
 /// live file system.
@@ -110,7 +127,8 @@ pub enum Outcome {
 /// its exit status and output for its inputs as they are. When they
 /// change, it asks the engine again (a hit if what it read still holds),
 /// and the tool executes only on a miss; an execution in flight is
-/// cancelled if something it has read changed. If an input is a run that
+/// cancelled if something it has read changed, and one the kernel
+/// aborted is tried again after a backoff. If an input is a run that
 /// failed, it isn't executed.
 pub struct Run {
     tool: &'static Tool,
@@ -133,6 +151,9 @@ pub struct Run {
     /// What starts the next execution: the path whose change cancelled
     /// the last one, and when (ms since boot).
     next_cause: RefCell<Option<(Vec<u8>, u64)>>,
+    /// Aborted executions in a row, and when the last ended (ms since
+    /// boot): the next attempt is due after a backoff ([`retry_wait`]).
+    aborts: Cell<(u32, u64)>,
     hits: Cell<u32>,
     /// How often it had a good output (exit status 0).
     goods: Cell<u32>,
@@ -172,6 +193,8 @@ impl Run {
     /// Its result: exit status `status`, output `out` (its good output if
     /// it succeeded).
     fn ended(&self, status: u32, out: Tree) {
+        let aborted = matches!(self.last.borrow().state, ExecutionState::Aborted(_));
+        self.aborts.set(if aborted { (self.aborts.get().0 + 1, now_ms()) } else { (0, 0) });
         if status == 0 {
             *self.good.borrow_mut() = out.clone();
             self.goods.set(self.goods.get() + 1);
@@ -229,6 +252,20 @@ impl Run {
     /// changed while it ran (each was followed by another).
     pub fn cancels(&self) -> u32 {
         self.cancels.get()
+    }
+
+    /// True if its result is an aborted execution's (the kernel couldn't
+    /// give it an input: not a result of its inputs), which is tried again
+    /// after a backoff.
+    fn aborted(&self) -> bool {
+        self.aborts.get().0 > 0 && matches!(*self.state.borrow(), State::Ended(..))
+    }
+
+    /// True if it's aborted and the backoff is over: 5 s after the first
+    /// abort in a row, doubling up to a minute.
+    fn retry_due(&self) -> bool {
+        let (n, at) = self.aborts.get();
+        self.aborted() && now_ms() >= at + retry_wait(n)
     }
 
     /// How often it had a good output (exit status 0), from an execution
@@ -363,7 +400,7 @@ impl Run {
 
 impl Node for Run {
     fn current(&self) -> bool {
-        matches!(*self.state.borrow(), State::Ended(..) | State::Skipped(_)) && self.seen.borrow().as_ref() == Some(&self.hashes()) && self.live_holds()
+        matches!(*self.state.borrow(), State::Ended(..) | State::Skipped(_)) && self.seen.borrow().as_ref() == Some(&self.hashes()) && self.live_holds() && !self.retry_due()
     }
 
     /// Its inputs (variables, other runs), and the execution it waits for.
@@ -398,7 +435,7 @@ impl Node for Run {
             let live = self.inputs.iter().any(|i| matches!(i, In::Fs(_)));
             let Some(path) = (*self.seen.borrow() != now || live).then(|| w.changed()).flatten() else { return Step::Waits };
             purebin::klog!("tool {}: {} changed: cancelling `{}`", self.tool.name, core::str::from_utf8(&path).unwrap_or("?"), self.label());
-            *self.next_cause.borrow_mut() = Some((path, purebin::clock::uptime_ns() / 1_000_000));
+            *self.next_cause.borrow_mut() = Some((path, now_ms()));
             self.cancels.set(self.cancels.get() + 1);
             w.cancel(&self.key);
             *self.seen.borrow_mut() = now;
@@ -411,6 +448,11 @@ impl Node for Run {
             if !stands {
                 self.ask();
             }
+            return Step::Moved;
+        }
+        if self.retry_due() {
+            purebin::klog!("tool {}: retrying `{}` (aborted)", self.tool.name, self.label());
+            self.ask();
             return Step::Moved;
         }
         if !matches!(*self.state.borrow(), State::Waiting(flight) if flight.current()) {

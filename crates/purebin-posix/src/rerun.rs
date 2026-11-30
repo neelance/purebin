@@ -34,14 +34,8 @@ use purebin::kernel::{Ended, Node, Program, Step, Subsystem};
 use crate::fs::{Files, Reads};
 use crate::execution::{Execution, State, TERMINAL_KEPT};
 
-/// The first retry after an aborted run (ms); it doubles up to [`RETRY_MAX_MS`].
-pub const RETRY_FIRST_MS: u64 = 5_000;
-/// The longest wait before a retry (ms).
-pub const RETRY_MAX_MS: u64 = 60_000;
-
-fn now_ms() -> u64 {
-    purebin::clock::uptime_ns() / 1_000_000
-}
+pub use crate::run::{RETRY_FIRST_MS, RETRY_MAX_MS};
+use crate::run::{now_ms, retry_wait};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Phase {
@@ -125,8 +119,7 @@ impl Action {
             return true;
         }
         let (n, at) = self.aborts.get();
-        let wait = (RETRY_FIRST_MS << n.saturating_sub(1).min(8)).min(RETRY_MAX_MS);
-        let retry = matches!(self.last.borrow().state, State::Aborted(_)) && now_ms() >= at + wait;
+        let retry = matches!(self.last.borrow().state, State::Aborted(_)) && now_ms() >= at + retry_wait(n);
         if retry {
             purebin::klog!("[{}] retrying the aborted run", self.program.name());
         }

@@ -208,8 +208,8 @@ every `.purebin_*` section once per kernel (`Records`).
   guest RAM over a QMP socket (`pmemsave`) and quits QEMU.
 - `purebin::exit(code)` → QEMU exit code. Kernel panic 101, unimplemented
   syscall 102, deadlock 103, a run aborted 104
-  (`Program::abort`: the kernel couldn't give it an input; rules retry
-  it instead), program crash 128 + signal.
+  (`Program::abort`: the kernel couldn't give it an input; rules and
+  runs retry it after a backoff), program crash 128 + signal.
 
 ## Principles
 
@@ -268,7 +268,7 @@ every `.purebin_*` section once per kernel (`Records`).
   e.g. a connection bridged to the host; epoll asks its descriptors,
   `OpenFile::readied_by_host`) or a subsystem expects work from outside
   (`keeps_alive()`: ports reachable from the host, a host directory, an
-  action retrying an aborted run) or a node's last `advance` said so
+  action or a tool's run retrying an aborted execution) or a node's last `advance` said so
   (`Step::WaitsOutside`: a download waiting for DNS, a store path or a
   checkout being fetched; `Moved` and `Waits` are the other answers). A
   wait another thread must end uses plain `ctx.block`.
