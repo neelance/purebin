@@ -20,12 +20,16 @@ pub struct RunKey {
     /// The tool's label, standing for what the kernel gives its processes
     /// (else the kernel image does).
     pub identity: Option<&'static str>,
+    /// The SHA-256 of the tool's binary, if it's embedded (one at a path
+    /// is read through an input: a store path's, by its name).
+    pub binary: Option<[u8; 32]>,
 }
 
 /// An engine's answer to a run about to decide ([`Engine::decide`]).
 pub enum Answer {
     /// A stored execution whose reads hold now: its exit status, output
-    /// tree, terminal output and read sets (one per input).
+    /// tree, terminal output and read sets (one per input, then the
+    /// scratch root's if it has one: [`Tool::scratch_root`](super::Tool::scratch_root)).
     Hit(u32, Tree, Vec<u8>, Vec<Vec<u8>>),
     /// An execution with the same key is in flight: decide again once
     /// this node is ready (that execution stored).
@@ -41,7 +45,8 @@ pub enum Answer {
 /// produced (see the [module docs](super)).
 pub trait Engine {
     /// A stored execution of `key` whose read sets hold now (`holds`:
-    /// true for a record's, one set per input, in order); else, if one
+    /// true for a record's, one set per input, in order, then the scratch
+    /// root's); else, if one
     /// with this key is in flight, wait for it; else `start` starts one
     /// (the node that will store it, which holds the claim), or without
     /// a `start`, [`Answer::Miss`] (no claim).

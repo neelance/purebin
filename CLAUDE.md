@@ -46,8 +46,9 @@ To write a kernel for a program, read `README.md` first.
     the tree it holds when the run starts; `fs/source.rs`: `Source`, a tree
     the harness edits; `fs/read_only.rs`:
     embedded files in place; `fs/reads.rs`: read tracking,
-    of the inputs (by kind: `FileSystem::kind`, `Kind::Fixed`/`Named`/`Tracked`,
-    tracked unless a file system says otherwise; `files.inputs()`);
+    of the inputs: the root and every mount under the layer, by kind
+    (`FileSystem::kind`: `Kind::Named` by name, else `Tracked`, by
+    content; `files.inputs()`, the root's first);
     `fs/output.rs`: a run's tree, written in one `Ram` emptied per run,
     published as a `Tree` on exit 0 (ready only then: after a failure or
     during the next run consumers wait), or each run starting from the

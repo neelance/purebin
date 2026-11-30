@@ -185,10 +185,6 @@ impl Access {
 /// needs of it ([`FileSystem::kind`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
-    /// Fixed by the kernel image (embedded files, the harness's own
-    /// files), or not an input (a run's own root and outputs). Every
-    /// cache key holds the image: nothing to record.
-    Fixed,
     /// Content-addressed: a path names its contents (the Nix store, at
     /// `/<hash>-<name>`), so which paths were read is enough: reads are
     /// recorded by name only, and with this identity (what the paths are
@@ -488,7 +484,8 @@ pub struct Files {
     trees: RefCell<Vec<&'static str>>,
     /// Missing system paths that lookups asked for, for the summary.
     missing: RefCell<Vec<Vec<u8>>>,
-    /// The reads of its inputs, one per mount that isn't [`Kind::Fixed`]
+    /// The reads of its inputs, one per mount under the layer (the root,
+    /// variables, read-only file systems)
     /// ([`inputs`](Files::inputs)).
     tracked: RefCell<Vec<&'static Reads>>,
     /// What its program's runs write ([`output`](Files::output)).
@@ -728,19 +725,21 @@ impl Files {
         } else if let Ok((above, rel, _)) = self.mount_at(at.as_bytes()) {
             let _ = above.mkdir(rel.as_bytes());
         }
-        if fs.kind() != Kind::Fixed {
-            self.tracked.borrow_mut().push(Reads::new(fs, latest, var, at.as_bytes()));
-        }
+        // Under the layer: an input, whose reads are recorded. Written in
+        // place (a writable file system, one made at each open): not one.
         let root = self.mounts.borrow().is_empty();
         let overlaid = root || (fs.read_only() && !fs.made_at_open());
+        if overlaid {
+            self.tracked.borrow_mut().push(Reads::new(fs, latest, var, at.as_bytes()));
+        }
         let read_only = read_only || matches!(fs.kind(), Kind::Named(_));
         self.mounts.borrow_mut().push(Mount { at, fs, under: Under { overlaid, read_only } });
         self
     }
 
-    /// What the program read of its inputs (mounts that are
-    /// not [`Kind::Fixed`]), one set per mount, in mount
-    /// order: which paths exist and as what, what files and listings it
+    /// What the program read of its inputs (the root and the mounts
+    /// under its layer: not what it wrote), one set per mount, in mount
+    /// order (the root's first): which paths exist and as what, what files and listings it
     /// opened (content hashes), which links it followed. See [`Reads`].
     /// A tool's executions take them from here.
     pub fn inputs(&self) -> Vec<&'static Reads> {

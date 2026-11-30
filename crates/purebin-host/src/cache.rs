@@ -12,8 +12,9 @@
 //! xtask then shares its cache directory (`target/purebin-cache`; a fresh
 //! empty one for each `xtask test`) writable over 9P, and writes the
 //! kernel's identity there: a hash of the kernel image, which contains
-//! everything that isn't tracked as a read (binaries, embedded trees,
-//! argv, the syscall tables, purebin itself).
+//! everything that isn't tracked as a read (the syscall tables, purebin
+//! itself; embedded binaries and argv are in the key too, the
+//! harness's trees and files are read).
 //!
 //! The directory, content-addressed and never overwritten in place:
 //! - `blobs/<sha256>`: file contents;
@@ -158,6 +159,11 @@ impl Cache {
                 id.extend_from_slice(s.as_bytes());
                 id.push(0);
             }
+            id.push(0);
+        }
+        if let Some(binary) = run.binary {
+            id.extend_from_slice(b"binary\0");
+            id.extend_from_slice(hex(&binary).as_bytes());
             id.push(0);
         }
         for arg in purebin::kernel_args::keyed() {

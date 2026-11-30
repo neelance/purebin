@@ -125,6 +125,9 @@ pub struct Tool {
     /// Without an input at `/`: the scratch root's base (each execution
     /// writes in its layer over it; empty if none).
     scratch: Cell<Option<&'static Ram>>,
+    /// Its binary's SHA-256, if it's embedded ([`new`](Self::new)): in its
+    /// runs' keys.
+    binary: Cell<Option<[u8; 32]>>,
     /// Where an execution's output is mounted (`/out` unless set).
     output_at: Cell<&'static str>,
     /// What its runs' records are keyed by instead of the kernel image
@@ -148,7 +151,9 @@ impl Tool {
     /// scratch tree it may write, fresh at each execution and not an input
     /// ([`scratch_root`](Self::scratch_root)).
     pub fn new(k: &mut Kernel, name: &'static str, elf: &'static [u8], mounts: &[&'static str], setup: impl Fn(&'static Program, &'static Fds, &'static Files) + 'static) -> &'static Tool {
-        Tool::of(k.template(name, elf), mounts, setup)
+        let tool = Tool::of(k.template(name, elf), mounts, setup);
+        tool.binary.set(Some(purebin::hash::sha256(elf))); // in its runs' keys
+        tool
     }
 
     /// As [`new`](Self::new), the binary at `path` in each execution's
@@ -170,6 +175,7 @@ impl Tool {
             setup: Box::new(setup),
             points,
             scratch: Cell::new(None),
+            binary: Cell::new(None),
             output_at: Cell::new("/out"),
             identity: Cell::new(None),
             retry: Cell::new((super::RETRY_FIRST_MS, super::RETRY_MAX_MS)),
@@ -187,6 +193,19 @@ impl Tool {
         assert!(self.points.first() != Some(&"/"), "tool {}: its root is an input", self.name);
         self.scratch.set(Some(base));
         self
+    }
+
+    /// Its executions' root when none of its inputs is at `/`: the scratch
+    /// root's base (an empty one unless [`scratch_root`](Self::scratch_root)
+    /// gave one). An input too: its reads are recorded, after the inputs'.
+    pub(super) fn scratch_base(&self) -> Option<&'static Ram> {
+        if self.points.first() == Some(&"/") {
+            return None;
+        }
+        if self.scratch.get().is_none() {
+            self.scratch.set(Some(Ram::new()));
+        }
+        self.scratch.get()
     }
 
     /// Mounts each execution's output at `at` (instead of `/out`: where the
@@ -222,8 +241,9 @@ impl Tool {
     /// `xtask test`s (`labelled/`), so a build step happens once. The label
     /// stands for what its read sets can't see: this tool's syscall table
     /// and how the library's handlers behave for it; change it when those
-    /// change in a way that matters. Its binary and inputs are in the read
-    /// sets already (a store path by its name). At setup, before its runs.
+    /// change in a way that matters. Its inputs and its scratch root are in
+    /// the read sets (a store path by its name), an embedded binary's hash
+    /// in the key. At setup, before its runs.
     pub fn identity(&'static self, label: &'static str) -> &'static Tool {
         assert!(self.runs.borrow().is_empty(), "tool {}: identity before its runs", self.name);
         self.identity.set(Some(label));
@@ -260,7 +280,7 @@ impl Tool {
         if let Some(run) = self.runs.borrow().get(&id) {
             return run;
         }
-        let key = RunKey { name: String::from(self.name), argv: id.0.clone(), env: self.template.environment(), identity: self.identity.get() };
+        let key = RunKey { name: String::from(self.name), argv: id.0.clone(), env: self.template.environment(), identity: self.identity.get(), binary: self.binary.get() };
         let run: &'static Run = Box::leak(Box::new(Run {
             tool: self,
             argv: id.0.clone(),
@@ -300,13 +320,19 @@ impl Tool {
             // into its layer, empty at each start (a scratch root's base,
             // like its inputs, stays as it is).
             let root_input = points.first() == Some(&"/");
-            let files = if root_input { Files::new(fds, slots[0].mounted()) } else { Files::new(fds, self.scratch.get().unwrap_or_else(Ram::new)) };
+            let files = if root_input { Files::new(fds, slots[0].mounted()) } else { Files::new(fds, self.scratch_base().expect("a scratch root")) };
             for (at, slot) in points.iter().zip(&slots).skip(usize::from(root_input)) {
                 files.mount(at, slot.mounted());
             }
             let out = Ram::new();
             files.mount(self.output_at.get(), out);
-            let reads = files.inputs(); // one set per mount point, in order
+            // One set per mount point, in order, then the scratch root's
+            // (mounted first).
+            let mut reads = files.inputs();
+            if !root_input {
+                let root = reads.remove(0);
+                reads.push(root);
+            }
             (self.setup)(p, fds, files);
             assert!(files.inputs().len() == reads.len(), "tool {}: its setup mounted an input: give it to its runs (its reads must be in their keys)", self.name);
             self.workers.borrow_mut().push(Box::leak(Box::new(Worker { tool: self.name, fds, files, slots, reads, out, execution: RefCell::new(None) })));

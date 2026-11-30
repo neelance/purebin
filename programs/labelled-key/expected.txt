@@ -1,0 +1,4 @@
+a (the first): status Some(0), out: one
+b (the same): status Some(0), out: one
+c (another /etc/conf.txt): status Some(0), out: two
+d (another binary): status Some(0), out: v2 one

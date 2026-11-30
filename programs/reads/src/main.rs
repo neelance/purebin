@@ -84,7 +84,7 @@ fn setup(k: &mut Kernel) {
     let fds = sys::fd::Fds::new(p);
     let files = sys::fs::Files::new(fds, root);
     files.mount("/src", src); // a Source: an input, its reads recorded
-    let reads = files.inputs()[0];
+    let reads = files.inputs()[1]; // [0]: the root's
 
     purebin::syscalls!(p, {
         SET_TID_ADDRESS   => sys::process::set_tid_address,

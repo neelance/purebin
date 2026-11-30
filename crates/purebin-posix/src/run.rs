@@ -351,7 +351,8 @@ impl Run {
             return w.read_lines();
         }
         let read = self.read.borrow();
-        self.tool.points.iter().zip(read.iter()).filter_map(|(at, set)| set.as_ref().map(|set| Reads::lines_of(at, set))).flatten().collect()
+        let root = self.tool.scratch_base().map(|_| "/");
+        self.tool.points.iter().copied().chain(root).zip(read.iter()).filter_map(|(at, set)| set.as_ref().map(|set| Reads::lines_of(at, set))).flatten().collect()
     }
 
     /// Its tool's name.
@@ -399,8 +400,15 @@ impl Run {
     fn ask(&self) {
         let label = self.label();
         let inputs = &self.inputs;
-        // A record holds if what it read of each input is still so.
-        let holds = |sets: &[Vec<u8>]| sets.len() == inputs.len() && inputs.iter().zip(sets).all(|(input, set)| input.holds(set));
+        // A record holds if what it read of each input is still so, and of
+        // the scratch root (the harness's: a labelled tool's records are
+        // kept across kernels).
+        let root = self.tool.scratch_base();
+        let holds = |sets: &[Vec<u8>]| {
+            sets.len() == inputs.len() + usize::from(root.is_some())
+                && inputs.iter().zip(sets).all(|(input, set)| input.holds(set))
+                && root.is_none_or(|root| Reads::hold_on(root, &sets[inputs.len()]))
+        };
         let mut started = None;
         let mut start = || {
             purebin::klog!("tool {}: running `{label}`", self.tool.name);

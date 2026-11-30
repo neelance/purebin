@@ -4,7 +4,7 @@
 //! ```ignore
 //! let app = purebin_host::Host::new(purebin_host::host_dir!("../app"));
 //! files.mount("/app", app);           // an input: its reads are recorded
-//! let reads = files.inputs()[0];      // what `files`' program sees of `app`
+//! let reads = files.inputs()[1];      // what `files`' program sees of `app` ([0]: of its root)
 //! // later, e.g. in a handler or when idle:
 //! if let Some(path) = reads.changed() { ... }
 //! ```

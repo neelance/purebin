@@ -50,7 +50,8 @@ use purebin::kernel::{Program, Node};
 pub struct Output {
     /// The tree the producer writes in its current run (its view): one
     /// `Ram`, emptied when a run starts, the run's own output (not an
-    /// input: a `Ram` is [`Kind::Fixed`](super::Kind::Fixed)).
+    /// input: a writable file system is written in place, not under the
+    /// layer, and its reads aren't recorded).
     writing: &'static Ram,
     /// Each run's tree starts as a copy of the published tree (else empty).
     continues: Cell<bool>,

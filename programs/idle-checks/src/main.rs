@@ -24,7 +24,7 @@ fn setup(k: &mut Kernel) {
     let files = Files::new(fds, Ram::new());
     files.mount("/src", src);
     c_syscalls(p, fds, files);
-    let reads = files.inputs()[0];
+    let reads = files.inputs()[1]; // [0]: the root's
     // The output: p's status; once known, its reads checked again as a
     // rule watching it would (each check is `Reads::changed`): 30 times
     // with nothing changed, then after an edit.

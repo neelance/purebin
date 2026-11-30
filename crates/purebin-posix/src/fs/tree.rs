@@ -478,11 +478,6 @@ impl FileSystem for TreeFs {
     fn read_only(&self) -> bool {
         true
     }
-    /// It never changes: what the harness built is in the kernel image,
-    /// and a variable's tree is shown through a view that says its kind.
-    fn kind(&self) -> super::Kind {
-        super::Kind::Fixed
-    }
     fn readlink(&self, node: usize) -> Option<Rc<[u8]>> {
         match self.0.entry(node) {
             Entry::Link(t) => Some(t),
