@@ -369,26 +369,27 @@ Prefer the smallest behavior that keeps *this* program correct:
 
 A binary with a `PT_INTERP` runs as on Linux: the kernel loads the program
 and the dynamic loader it names, which opens and maps the shared libraries
-itself. So the loader and every library are files, at the paths a real
-system has them:
+itself. So the loader and every library are files. glibc comes from the
+Nix store (a pinned store path, fetched and checked by the kernel): its
+closure at `/nix/store`, where its loader looks for the libraries, and
+its `lib/` at `/lib`, where a binary built elsewhere names the loader:
 
 ```rust
-let root = sys::fs::ReadOnly::new(); // or Ram, if the program writes files
-root.file("/lib/ld-linux-aarch64.so.1", purebin::include_aligned!("../bin/lib/ld-linux-aarch64.so.1"));
-root.file("/lib64/libc.so.6", purebin::include_aligned!("../bin/lib/libc.so.6"));
+let glibc = downloads.nix().closure(GLIBC);   // GLIBC: a pinned store path
 let fds = sys::fd::Fds::new(p);
-let files = sys::fs::Files::new(fds, root); // also how the kernel finds the loader
+let files = sys::fs::Files::new(fds, sys::fs::Ram::new()); // also how the kernel finds the loader
+files.mount("/nix/store", glibc.store());
+files.mount("/lib", glibc.tree("lib"));       // /lib/ld-linux-aarch64.so.1
 ```
 
-- `xtask new` writes these lines (commented out) for the loader and the
-  direct dependencies. A missing indirect one shows as "error while
-  loading shared libraries" (exit 127).
-- Copy the loader and libraries from one arm64 Linux system, all from the
-  same glibc (Fedora: `/lib64`, Debian: `/lib/aarch64-linux-gnu`).
-  `zig cc -target aarch64-linux-gnu.2.28` builds a binary for an older
-  glibc (`programs/hello-glibc/user/build.sh`). Programs from the Nix
-  store name their loader and libraries by store path: nothing to set up
-  (`programs/nix-hello`).
+- `xtask new` writes these lines (commented out). A library glibc hasn't
+  shows as "error while loading shared libraries" (exit 127): take it
+  from its store path too.
+- `zig cc -target aarch64-linux-gnu.2.28` builds a binary for an older
+  glibc, which runs with any newer one (`programs/hello-glibc`,
+  `programs/cpp-threads`). Programs from the Nix store name their loader
+  and libraries by store path: only `/nix/store` to mount
+  (`programs/nix-hello`, `programs/sqlite3`).
 - Reports name the file for addresses in a library
   (`pc 0x200017f770 (libc.so.6+0x9f770) <__ptmalloc_init+0x48>`).
 

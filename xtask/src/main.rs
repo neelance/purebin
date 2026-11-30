@@ -1110,31 +1110,43 @@ fn new(name: &str, binary: &Path) -> ExitCode {
     };
     let bin_name = binary.file_name().unwrap().to_string_lossy().into_owned();
     // A dynamically linked program needs its dynamic loader and libraries as
-    // files. They come from a Linux system, so the lines start commented out.
+    // files: glibc from the Nix store, whose store path the harness pins, so
+    // the lines start commented out.
     let dynamic_lines = match &dynamic {
         None => String::new(),
-        Some(d) => {
-            let mut out = String::from(
-                "    // Dynamically linked: copy the dynamic loader and the libraries below\n    \
-                 // (and the ones they need) from an arm64 Linux system into bin/lib/,\n    \
-                 // at the paths that system has them (see README.md).\n",
-            );
-            let file_name = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
-            out += "    // let root = sys::fs::ReadOnly::new();\n";
-            out += &format!("    // root.file(\"{}\", purebin::include_aligned!(\"../bin/lib/{}\"));\n", d.interp, file_name(&d.interp));
-            for lib in &d.needed {
-                out += &format!("    // root.file(\"/lib64/{lib}\", purebin::include_aligned!(\"../bin/lib/{lib}\"));\n");
-            }
-            out += "    // let fds = sys::fd::Fds::new(p);\n    // let files = sys::fs::Files::new(fds, root);\n";
-            out
-        }
+        Some(d) => format!(
+            "    // Dynamically linked: loader {}, needs {}.\n    \
+             // glibc from the Nix store (see README.md): its closure at /nix/store,\n    \
+             // where its loader finds the libraries, and its lib/ at /lib, where\n    \
+             // the program names the loader. GLIBC: a pinned store path\n    \
+             // (programs/hello-glibc's).\n    \
+             // Libraries glibc hasn't: from their store paths too.\n    \
+             // let cache = purebin_host::cache::open(purebin_host::host_cache!());\n    \
+             // let downloads = purebin_fetch::download::Downloads::new(k, cache, purebin_net::Net::new());\n    \
+             // let glibc = downloads.nix().closure(GLIBC);\n    \
+             // let fds = sys::fd::Fds::new(p);\n    \
+             // let files = sys::fs::Files::new(fds, sys::fs::Ram::new());\n    \
+             // files.mount(\"/nix/store\", glibc.store());\n    \
+             // files.mount(\"/lib\", glibc.tree(\"lib\"));\n",
+            d.interp,
+            d.needed.join(", "),
+        ),
+    };
+    // What those lines use.
+    let dynamic_deps = if dynamic.is_some() {
+        "purebin-fetch = { path = \"../../crates/purebin-fetch\" }\n\
+         purebin-host = { path = \"../../crates/purebin-host\" }\n\
+         purebin-net = { path = \"../../crates/purebin-net\" }\n"
+    } else {
+        ""
     };
 
     let files: [(&str, String); 3] = [
         ("Cargo.toml", format!(
             "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
              [dependencies]\npurebin = {{ path = \"../../crates/purebin\" }}\n\
-             purebin-posix = {{ path = \"../../crates/purebin-posix\" }}\n"
+             purebin-posix = {{ path = \"../../crates/purebin-posix\" }}\n\
+             {dynamic_deps}"
         )),
         ("src/main.rs", format!(
             "//! Kernel for `{bin_name}`. See NOTES.md for the shortcuts taken.\n\n\

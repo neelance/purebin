@@ -1,15 +1,15 @@
 # cpp-threads
 
-Kernel for `bin/cpp-threads`: a dynamically linked C++ program (glibc 2.43
-from Fedora, LLVM's libc++ linked in by zig) using `std::thread`,
+Kernel for `bin/cpp-threads`: a dynamically linked C++ program (nixpkgs'
+glibc 2.44 from the Nix store, LLVM's libc++ linked in by zig) using `std::thread`,
 `std::mutex`, `std::condition_variable`, an exception carried from one
 thread to another (`std::exception_ptr`) and `thread_local`. A stepping
 stone to Node: glibc's own thread creation (`clone3`), TLS set up by its
 dynamic loader, C++ unwinding.
 
 `expected.txt` is the output of the same binary on a real Linux kernel
-(7.1, arm64, a Podman VM with 9 CPUs), identical over three runs; the
-output doesn't depend on timing:
+(7.1, arm64, a Podman VM with 9 CPUs, Fedora's glibc 2.43), identical
+over three runs; the output doesn't depend on timing:
 
 ```bash
 podman machine start   # if it isn't running; `podman machine stop` afterwards
@@ -38,8 +38,6 @@ podman machine ssh 'd=$(mktemp -d) && cd $d && cat > ./cpp-threads && chmod +x .
 ## Where the binaries come from
 
 - `bin/cpp-threads`: `user/build.sh` (`zig c++ -target aarch64-linux-gnu.2.28`).
-- `bin/lib/libpthread.so.0`: copied from the Podman VM
-  (`glibc-2.43-8.fc44.aarch64`, SHA-256
-  `0f71d137cbe5d41e372151ddc35936a954cabe5137a842815ad1563c7b8035ce`).
-  The loader, `libc.so.6` and `libdl.so.2` are links to
-  `programs/hello-glibc/bin/lib/` (same glibc).
+- glibc: nixpkgs' store path, pinned as in `programs/hello-glibc` (its
+  closure at `/nix/store`, its `lib/` at `/lib` for the program's
+  `PT_INTERP`).

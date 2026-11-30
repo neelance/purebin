@@ -1,6 +1,6 @@
 // Dynamically linked C test program (glibc): the kernel loads the dynamic
 #define _GNU_SOURCE
-// loader, which loads libc.so.6 and libm.so.6 from the in-memory files.
+// loader, which loads libc.so.6 and libm.so.6 from the files it is given.
 #include <dlfcn.h>
 #include <math.h>
 #include <stdio.h>
