@@ -13,7 +13,7 @@ output (it mounts `b`) and shows what it got. Then the harness edits
 `/src/in.txt`: `a` is executed again (a miss), and `b` must notice the
 edit too and get a second hit.
 
-The bug this caught when `b` was a cached action: a program's `Fds` and
+The bug this caught (when `b` was still a cached program, not a run): a program's `Fds` and
 `Files` used to learn their program at its first syscall. `b` never
 makes one, so its `Files` took `c`'s start for its own and cleared
 `b`'s read sets; the edit then never reached `b` (1 cache hit instead

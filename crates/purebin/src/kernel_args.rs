@@ -13,11 +13,11 @@
 //! `opt/purebin/args`, one `name=value` line each, which the kernel reads
 //! over MMIO. What a value means is the harness's code. The values given
 //! aren't part of the kernel's identity, but they are part of every cached
-//! action's key (`purebin_host::cache`), as they may change what an
-//! action does: unless declared `tracked`, `kernel_arg!("rev", tracked)`,
-//! for a value that reaches actions only through tracked inputs (a git
-//! checkout's tree, whose reads are in the key): then actions are shared
-//! across its values. `xtask test` passes none: a harness's default is
+//! run's key (`purebin_host::cache`), as they may change what a run
+//! does: unless declared `tracked`, `kernel_arg!("rev", tracked)`, for a
+//! value that reaches runs only through tracked inputs (a git checkout's
+//! tree, whose reads are in the key): then cached runs are shared across
+//! its values. `xtask test` passes none: a harness's default is
 //! what its test checks.
 
 use alloc::string::String;
@@ -78,7 +78,7 @@ pub fn keyed() -> Vec<String> {
 /// Declares a kernel argument named `$name` and returns its value
 /// (`Option<&'static str>`: `None` if it wasn't given). Its value is part
 /// of every cached run's key, unless declared `kernel_arg!("rev",
-/// tracked)`: it reaches actions only through tracked inputs. See
+/// tracked)`: it reaches runs only through tracked inputs. See
 /// [`kernel_args`](crate::kernel_args).
 #[macro_export]
 macro_rules! kernel_arg {

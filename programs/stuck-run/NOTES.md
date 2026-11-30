@@ -10,8 +10,3 @@ What it checks: the kernel reports the deadlock and exits with 103
 `advance` (it would cancel the execution if something it read changed,
 but nothing outside the kernel can change a `Source`); only a live input
 (a host directory) or an aborted run's retry keep the kernel up.
-
-(It was `stuck-rule`, a rule over the same program, until rules were
-merged into runs: a rule used to say it waited for something outside
-the kernel whenever it was needed, so a stuck kernel with a rule spun
-forever.)

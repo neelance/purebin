@@ -29,12 +29,12 @@
 <h1>purebin <span id="uptime"></span> <span id="links"></span></h1>
 
 <table>
-  <thead><tr><th>Program</th><th>Status</th><th>Restarts</th><th>Last restart</th></tr></thead>
-  <tbody id="rules"></tbody>
+  <thead><tr><th>Run</th><th>Status</th><th>Executions</th><th>Last cause</th></tr></thead>
+  <tbody id="runs"></tbody>
 </table>
 
 <script>
-const open = new Set(); // programs whose read lists are open
+const open = new Set(); // runs whose read lists are open
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 // Terminal escape sequences (colors, cursor moves) aren't shown.
@@ -52,17 +52,17 @@ async function refreshState() {
   for (const el of document.querySelectorAll('pre.output')) {
     scroll[el.dataset.output] = el.scrollHeight - el.scrollTop - el.clientHeight < 4 ? 'end' : el.scrollTop;
   }
-  document.getElementById('rules').innerHTML = s.rules.map((r) => `
+  document.getElementById('runs').innerHTML = s.runs.map((r) => `
     <tr>
-      <td>${esc(r.program)}</td>
-      <td>${esc(r.status)}${r.note ? `<br><span class="muted">${esc(r.note)}</span>` : ''}</td>
-      <td>${r.restarts}</td>
-      <td>${r.last_restart ? `<span class="path">${esc(r.last_restart.path)}</span> changed, ${ago(s.uptime_ms, r.last_restart.at_ms)}` : '–'}</td>
+      <td>${esc(r.tool)}</td>
+      <td>${esc(r.status)}<br><span class="muted">${esc(r.note)}</span></td>
+      <td>${r.executions}</td>
+      <td>${r.cause ? `<span class="path">${esc(r.cause.path)}</span> changed, ${ago(s.uptime_ms, r.cause.at_ms)}` : '–'}</td>
     </tr>
     <tr><td colspan="4">
-      <div class="label">Last run's terminal output</div>
-      <pre class="output" data-output="${esc(r.program)}">${r.output ? esc(plain(r.output)) : '<span class="muted">(nothing)</span>'}</pre>
-      <details data-program="${esc(r.program)}" ${open.has(r.program) ? 'open' : ''}>
+      <div class="label">Last execution's terminal output</div>
+      <pre class="output" data-output="${esc(r.tool)}">${r.output ? esc(plain(r.output)) : '<span class="muted">(nothing)</span>'}</pre>
+      <details data-run="${esc(r.tool)}" ${open.has(r.tool) ? 'open' : ''}>
         <summary>${r.reads.length} paths read</summary>
         <pre>${esc(r.reads.join('\n'))}</pre>
       </details>
@@ -74,7 +74,7 @@ async function refreshState() {
 }
 
 document.addEventListener('toggle', (e) => {
-  const p = e.target.dataset && e.target.dataset.program;
+  const p = e.target.dataset && e.target.dataset.run;
   if (p) e.target.open ? open.add(p) : open.delete(p);
 }, true);
 

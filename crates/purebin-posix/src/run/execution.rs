@@ -1,5 +1,5 @@
 //! [`Execution`]: one execution of a tool's run, everything the
-//! dashboard shows of it. A [`Run`](crate::run::Run) keeps its last
+//! dashboard shows of it. A [`Run`](super::Run) keeps its last
 //! execution current as it runs.
 //!
 //! An execution is either one that happened (its state, its terminal
@@ -29,7 +29,7 @@ pub enum State {
 /// How much of an execution's terminal output is kept (its end).
 pub const TERMINAL_KEPT: usize = 64 << 10;
 
-/// One execution of a program (see the [module docs](self)).
+/// One execution of a run (see the [module docs](self)).
 #[derive(Clone)]
 pub struct Execution {
     pub state: State,

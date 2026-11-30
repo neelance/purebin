@@ -1,5 +1,5 @@
-//! A web dashboard: tools' runs and re-run rules (what each read, what
-//! made it run again, the terminal output of its last execution), and
+//! A web dashboard: tools' runs (what each read, what made it execute
+//! again, the terminal output of its last execution), and
 //! links to other pages in the same `Net`, such as the file tree
 //! (`purebin_dashboard_files`).
 //!
@@ -44,7 +44,7 @@ use purebin_posix as sys;
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Generated, Ram};
 use purebin_posix::run::Run;
-use purebin_posix::execution::State as ExecutionState;
+use purebin_posix::run::execution::State as ExecutionState;
 use serde::Serialize;
 
 /// The dashboard (see the [module docs](self)).
@@ -135,7 +135,7 @@ impl Dashboard {
 
     /// `/state/state.json` (the page's `/api/state`): the runs and links.
     fn state(&self) -> Vec<u8> {
-        let rules = self
+        let runs = self
             .runs
             .borrow()
             .iter()
@@ -154,19 +154,19 @@ impl Dashboard {
                 if run.dropped > 0 {
                     output = format!("[{} bytes before this not kept]\n{output}", run.dropped);
                 }
-                RuleView {
-                    program: r.tool_name(),
+                RunView {
+                    tool: r.tool_name(),
                     status,
-                    restarts: r.executions().saturating_sub(1),
-                    note: format!("cache: {} hits, ran {} times", r.hits(), r.executions()),
-                    last_restart: run.cause.map(|(path, at_ms)| Restart { path: text(&path), at_ms }),
+                    executions: r.executions(),
+                    note: format!("{} cache hits, {} cancelled", r.hits(), r.cancels()),
+                    cause: run.cause.map(|(path, at_ms)| Cause { path: text(&path), at_ms }),
                     reads: r.last_reads(),
                     output,
                 }
             })
             .collect();
         let links = self.links.borrow().iter().map(|&(label, port)| Link { label, port }).collect();
-        json(&State { uptime_ms: purebin_posix::time::uptime_ns() / 1_000_000, rules, links })
+        json(&State { uptime_ms: purebin_posix::time::uptime_ns() / 1_000_000, runs, links })
     }
 
 }
@@ -177,7 +177,7 @@ impl Dashboard {
 #[derive(Serialize)]
 struct State {
     uptime_ms: u64,
-    rules: Vec<RuleView>,
+    runs: Vec<RunView>,
     links: Vec<Link>,
 }
 
@@ -189,24 +189,25 @@ struct Link {
 }
 
 #[derive(Serialize)]
-struct RuleView {
+struct RunView {
     /// Its tool's name.
-    program: &'static str,
-    /// `running`, `waiting` or `exited (code)`.
+    tool: &'static str,
+    /// `running`, `waiting`, `exited (code)` or `aborted: why (retried)`.
     status: String,
-    /// Executions after the first.
-    restarts: u32,
-    /// Cache hits and executions.
+    executions: u32,
+    /// Cache hits and cancelled executions.
     note: String,
-    last_restart: Option<Restart>,
-    /// What the program read, a line per path.
+    /// What made the last execution start: the path whose change
+    /// cancelled the one before.
+    cause: Option<Cause>,
+    /// What its last execution read (so far), a line per path.
     reads: Vec<String>,
-    /// The last run's terminal output (stdout and stderr).
+    /// The last execution's terminal output (stdout and stderr).
     output: String,
 }
 
 #[derive(Serialize)]
-struct Restart {
+struct Cause {
     path: String,
     at_ms: u64,
 }

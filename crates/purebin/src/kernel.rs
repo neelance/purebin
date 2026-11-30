@@ -1252,7 +1252,7 @@ pub(crate) fn poll_devices_if_due() {
 ///
 /// The model is a lazy language's. *Leaves* change only from outside (a
 /// harness's edits, the host, a fetch); *results* are functions of their
-/// inputs (an action, a map). **Evaluation pulls**: a goal (the
+/// inputs (a tool's run, a map). **Evaluation pulls**: a goal (the
 /// kernel's exit code, [`Kernel::exit_code`]; a served program,
 /// [`Kernel::serve`]; a node, [`goal`]) needs what it mounts or waits for,
 /// and what no goal reaches is never evaluated (an unused map doesn't
@@ -1265,7 +1265,7 @@ pub(crate) fn poll_devices_if_due() {
 /// recomputed to the same bytes changes nothing a consumer read.
 /// **Effects stay at the edges**: a server, a program that prints, the
 /// fetchers are goals or behind leaves, never values a run depends on; a
-/// value's function is an action, pure enough exactly when it's
+/// value's function is a tool's run, pure enough exactly when it's
 /// cacheable.
 pub trait Node {
     /// Its value is there and up to date: a program waiting for it may
@@ -1377,10 +1377,10 @@ fn inputs_current(node: &dyn Node) -> bool {
 
 /// One step of the scheduler: the first needed node (inputs first) that
 /// isn't current while its inputs are and makes progress (a goal program
-/// starts, an action runs or is answered from its cache). One step at a
+/// starts, a run executes or is answered from the cache). One step at a
 /// time: what it did (a run stored, a tree published) is there for the
-/// next decision (two actions with the same key: the second is the
-/// first's cache hit). True if something was done.
+/// next decision (two runs with the same key: the second is the first's
+/// cache hit). True if something was done.
 fn schedule() -> bool {
     let needed = Needed::walk();
     let mut outside = false;

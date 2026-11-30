@@ -27,7 +27,7 @@
 //! and a run is given the tree it holds when the run starts
 //! ([`Files::mount`]), read-only; a program's root is its run's layer
 //! ([`Ram::view`]), dropped at the next run; what should outlive a run is
-//! an output at a path ([`Files::output`]). So an action can't write its
+//! an output at a path ([`Files::output`]). So a run can't write its
 //! own input, nothing harness code holds is freed under it, and a
 //! program never sees a tree change halfway through a run.
 //!

@@ -409,7 +409,7 @@ fn field(b: &[u8]) -> String {
 
 /// If the kernel uses the action cache (`purebin::host_cache!`): makes
 /// `cache_dir` and writes the kernel's identity there (`kernels/<key>`: the
-/// SHA-256 of the kernel image, which holds everything an action doesn't
+/// SHA-256 of the kernel image, which holds everything a run doesn't
 /// track as a read). True if it does.
 fn uses_cache(records: &Records, cache_dir: &Path) -> Result<bool, String> {
     use sha2::{Digest, Sha256};

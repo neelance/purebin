@@ -76,7 +76,7 @@ fn setup(k: &mut Kernel) {
         }
         let npm = s.npm.last_execution();
         let npm_last = match npm.state {
-            purebin_posix::execution::State::Exited(code) => code,
+            purebin_posix::run::execution::State::Exited(code) => code,
             _ => 999, // not a run that ended
         };
         println!(

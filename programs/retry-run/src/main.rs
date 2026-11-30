@@ -59,7 +59,7 @@ fn setup(k: &mut Kernel) {
     let run = tool.run(&["writer"], &[]);
     let twice: &'static Twice = alloc::boxed::Box::leak(alloc::boxed::Box::new(Twice(run)));
     k.exit_code(purebin_timeline::then(twice, move |status| {
-        let aborted = matches!(run.last_execution().state, sys::execution::State::Aborted(_));
+        let aborted = matches!(run.last_execution().state, sys::run::execution::State::Aborted(_));
         println!("writer: executed {}x, the last aborted: {aborted}; status {status}", run.executions());
     }));
 }

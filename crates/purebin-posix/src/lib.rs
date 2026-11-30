@@ -30,7 +30,6 @@
 extern crate alloc;
 
 pub mod console;
-pub mod execution;
 pub mod fd;
 pub mod fs;
 pub mod idle;

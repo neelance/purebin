@@ -62,8 +62,8 @@ To write a kernel for a program, read `README.md` first.
     one is retried after a backoff; a server is a run whose execution
     doesn't end (`k.serve(run)`, `Run::executes_current`); a tool may
     have a scratch root and its output elsewhere than `/out`; pooled
-    executions, each giving its run its result at exit),
-    `execution` (`Execution`: one execution of a tool's run, its state (exited with a status,
+    executions, each giving its run its result at exit; `run::execution`:
+    `Execution`, one execution of a run, its state (exited with a status,
     or aborted: `Program::abort`, the kernel couldn't give it an input),
     terminal output and cause),
     `console` for fd 1/2 without a table, mem, process, thread, time,

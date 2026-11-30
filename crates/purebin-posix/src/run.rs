@@ -14,6 +14,7 @@
 //! terminal output isn't part of the result).
 
 mod engine;
+pub mod execution;
 mod tool;
 
 pub use engine::{Answer, Engine, RunKey, use_engine};
@@ -26,7 +27,7 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
 use purebin::kernel::{Node, Step};
-use crate::execution::{Execution, State as ExecutionState, TERMINAL_KEPT};
+use execution::{Execution, State as ExecutionState, TERMINAL_KEPT};
 use crate::fs::{FileSystem, Mounted, Reads, Tree, Var};
 use engine::engine;
 use tool::Worker;
