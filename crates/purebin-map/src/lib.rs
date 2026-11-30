@@ -52,8 +52,9 @@
 //! whatever its exit status (a failure is a result: a hit on it fails
 //! again without executing the tool). An execution the kernel aborts
 //! ([`Program::abort`](purebin::Program::abort)) fails without being
-//! stored. A run whose input is another run that failed isn't executed. A
-//! run whose input recomputes to the same tree is a cache hit.
+//! stored. A run whose input is another run that failed waits (that
+//! output isn't ready); the map's result is known as soon as a run
+//! failed. A run whose input recomputes to the same tree is a cache hit.
 //!
 //! **Its result**: once every run has its result, the map's input and the
 //! merged runs' `/out` trees are merged (directories may be shared; a path
@@ -80,7 +81,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use purebin_posix::run::{In, Outcome, Run, Tool};
+use purebin_posix::run::{In, Run, Tool};
 use purebin::kernel::{Node, Step, Subsystem};
 use purebin_posix::fs::{Item, Tree, Var};
 
@@ -137,12 +138,12 @@ pub struct Map {
     reader: core::cell::OnceCell<&'static Reader>,
 }
 
-/// What became of a merged run, as a result is made from it: its exit
-/// status and output tree (its hash), or why it didn't run.
+/// What a result was made from: each merged run's exit status and
+/// output tree (its hash), or the runs that failed (label, status).
 #[derive(PartialEq)]
 enum Made {
     Ran(u32, [u8; 32]),
-    Skipped(String),
+    Failed(String, u32),
 }
 
 /// A map's tree as a variable ([`Map::reader`]): current while the map has
@@ -190,12 +191,21 @@ impl Map {
         self.seen.get() == Some(self.input.tree().hash())
     }
 
-    /// What became of the merged runs (each current).
+    /// The runs of its graph that failed (each current, a nonzero status):
+    /// a run behind one waits for its output, so the map can't wait for
+    /// every run, and has its result (no tree) as soon as one failed.
+    fn failures(&self) -> Vec<Made> {
+        self.runs.borrow().values().filter_map(|r| r.outcome().filter(|(status, _)| *status != 0).map(|(status, _)| Made::Failed(r.label(), status))).collect()
+    }
+
+    /// What its result is made from as things are: the failures, if any;
+    /// else the merged runs' outcomes, once each is current.
     fn outcomes(&self) -> Option<Vec<Made>> {
-        self.merged.borrow().iter().map(|r| match r.outcome()? {
-            Outcome::Ran(status, out) => Some(Made::Ran(status, out.hash())),
-            Outcome::Skipped(why) => Some(Made::Skipped(why)),
-        }).collect()
+        let failures = self.failures();
+        if !failures.is_empty() {
+            return Some(failures);
+        }
+        self.merged.borrow().iter().map(|r| r.outcome().map(|(status, out)| Made::Ran(status, out.hash()))).collect()
     }
 
     /// A new evaluation, for the input as it is now: the runs the mapping
@@ -222,20 +232,20 @@ impl Map {
         *self.result.borrow_mut() = None;
     }
 
-    /// Every run has its result: the input and the merged runs' outputs
-    /// merged, or why not (a failed run, one not run, a conflict).
+    /// Every merged run has its result, or a run failed: the input and the
+    /// merged runs' outputs merged, or why not (failed runs, a conflict).
     fn conclude(&self) {
         let merged = self.merged.borrow();
-        let mut outputs = Vec::new();
-        let mut failed = Vec::new();
-        for r in merged.iter() {
-            match r.outcome().expect("map: a run with its result") {
-                Outcome::Ran(0, out) => outputs.push((r.label(), out)),
-                Outcome::Ran(status, _) => failed.push(format!("`{}` failed (exit {status})", r.label())),
-                Outcome::Skipped(why) => failed.push(format!("`{}` not run: {why}", r.label())),
-            }
-        }
-        let result = if failed.is_empty() { merge(self.input.tree(), outputs.iter().map(|(label, out)| (label.clone(), out))) } else { Err(failed.join(", ")) };
+        let failed: Vec<String> = self.failures().into_iter().map(|f| match f {
+            Made::Failed(label, status) => format!("`{label}` failed (exit {status})"),
+            Made::Ran(..) => unreachable!(),
+        }).collect();
+        let result = if failed.is_empty() {
+            let outputs: Vec<(String, Tree)> = merged.iter().map(|r| (r.label(), r.outcome().expect("map: a run with its result").1)).collect();
+            merge(self.input.tree(), outputs.iter().map(|(label, out)| (label.clone(), out)))
+        } else {
+            Err(failed.join(", "))
+        };
         match &result {
             Ok(_) => {
                 self.publishes.set(self.publishes.get() + 1);
@@ -278,22 +288,30 @@ fn merge<'a>(input: Tree, outputs: impl Iterator<Item = (String, &'a Tree)>) -> 
 
 impl Node for Map {
     /// The evaluation for the input as it is has its result, made from its
-    /// runs as they are (a tree or none: its reader is current only with
-    /// a tree).
+    /// runs as they are (a tree, every run current; or none, while the runs
+    /// that failed are the same: its reader is current only with a tree).
     fn current(&self) -> bool {
         self.evaluated()
-            && self.result.borrow().is_some()
-            && self.runs.borrow().values().all(|r| r.current())
+            && match &*self.result.borrow() {
+                Some(Ok(_)) => self.runs.borrow().values().all(|r| r.current()),
+                Some(Err(_)) => true,
+                None => false,
+            }
             && self.outcomes().as_ref() == Some(&*self.made_from.borrow())
     }
 
     /// Its input, and, once the evaluation is for it, its runs (so it
-    /// evaluates again before any run asks again).
+    /// evaluates again before any run asks again); once one failed, only
+    /// the failed ones (the rest may wait behind them: its result is
+    /// known).
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         each(self.input);
         if self.evaluated() {
+            let failed = !self.failures().is_empty();
             for run in self.runs.borrow().values() {
-                each(*run);
+                if !failed || run.outcome().is_some_and(|(status, _)| status != 0) {
+                    each(*run);
+                }
             }
         }
     }

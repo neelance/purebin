@@ -23,7 +23,7 @@ mod tool;
 pub use engine::{Answer, Engine, RunKey, use_engine};
 pub use tool::Tool;
 
-use alloc::format;
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
@@ -52,7 +52,7 @@ pub(crate) fn now_ms() -> u64 {
 }
 
 /// An input of a run (at one of its tool's mount points): a variable
-/// (another run among them: its output, and its result is followed), or a
+/// (another run's output among them, ready only after a success), or a
 /// live file system.
 #[derive(Clone, Copy)]
 pub enum In {
@@ -76,7 +76,7 @@ impl In {
     /// tree only to execute.
     fn named(self) -> Option<&'static str> {
         match self {
-            In::Var(v) if v.as_run().is_none() => match v.kind() {
+            In::Var(v) => match v.kind() {
                 Kind::Named(id) => Some(id),
                 _ => None,
             },
@@ -145,26 +145,18 @@ enum State {
     Running(&'static Worker),
     /// Its exit status (an abort's: [`EXIT_ABORTED`](purebin::kernel::EXIT_ABORTED)) and output.
     Ended(u32, Tree),
-    /// Not executed: a run it takes its input from failed (why).
-    Skipped(String),
 }
 
-/// What became of a run (once it's current).
-#[doc(hidden)]
-pub enum Outcome {
-    Ran(u32, Tree),
-    Skipped(String),
-}
-
-/// A tool with given arguments and inputs, as a node: current once it has
-/// its exit status and output for its inputs as they are. When they
+/// A tool with given arguments and inputs, as a node: current once its
+/// inputs are and it has its exit status and output for them; its output
+/// ([`output`](Run::output)) only after a success. When they
 /// change, it asks the engine again (a hit if what it read still holds),
 /// and the tool executes only on a miss (then its content-addressed
 /// inputs are fetched first: until then they count by identity); an
 /// execution in flight is
 /// cancelled if something it has read changed, and one the kernel
-/// aborted is tried again after a backoff. If an input is a run that
-/// failed, it isn't executed.
+/// aborted is tried again after a backoff. Behind a run that failed (its
+/// output not ready) it waits, until a change makes that one succeed.
 pub struct Run {
     tool: &'static Tool,
     argv: Vec<String>,
@@ -179,6 +171,8 @@ pub struct Run {
     users: Cell<u32>,
     /// Itself, for the execution that gives it its result (`Worker::finish`).
     me: core::cell::OnceCell<&'static Run>,
+    /// Its output as a variable ([`output`](Self::output)).
+    output: core::cell::OnceCell<&'static RunOutput>,
     /// How often it was executed, and answered from a stored execution.
     executions: Cell<u32>,
     /// How often an execution was cancelled (what it read changed).
@@ -203,17 +197,25 @@ pub struct Run {
 }
 
 impl Run {
-    /// What became of it, once it's current.
+    /// Its exit status and output, once it's current.
     #[doc(hidden)]
-    pub fn outcome(&self) -> Option<Outcome> {
+    pub fn outcome(&self) -> Option<(u32, Tree)> {
         if !self.current() {
             return None;
         }
         match &*self.state.borrow() {
-            State::Ended(status, out) => Some(Outcome::Ran(*status, out.clone())),
-            State::Skipped(why) => Some(Outcome::Skipped(why.clone())),
+            State::Ended(status, out) => Some((*status, out.clone())),
             _ => None,
         }
+    }
+
+    /// Its output as a variable: ready only once the run is, with exit
+    /// status 0 (a consumer of a failed run's output waits; one that
+    /// would rather have the last good output takes
+    /// [`last_ready`](crate::fs::last_ready) of this). What `run.into()`
+    /// gives as an input or a mount.
+    pub fn output(&'static self) -> &'static RunOutput {
+        self.output.get_or_init(|| Box::leak(Box::new(RunOutput(self))))
     }
 
     /// Its execution in `worker` ended with `result` (exit status, output):
@@ -251,11 +253,18 @@ impl Run {
         })
     }
 
+    /// True if every input it lists is ready (an input run's output is
+    /// only after a success: behind a failure it isn't).
+    fn inputs_ready(&self) -> bool {
+        let mut all = true;
+        Node::inputs(self, &mut |n| all &= n.current());
+        all
+    }
+
     /// True if what its result read of every input is still so (and no
     /// input run failed): the result stands for the inputs as they are.
     fn still_holds(&self) -> bool {
-        self.failed_input().is_none()
-            && self.inputs.iter().zip(self.read.borrow().iter()).all(|(input, seen)| match (input, seen) {
+        self.inputs.iter().zip(self.read.borrow().iter()).all(|(input, seen)| match (input, seen) {
                 (_, Some(set)) => input.holds(set),
                 (_, None) => false,
             })
@@ -350,7 +359,7 @@ impl Run {
     #[doc(hidden)]
     pub fn unused(&self) {
         self.users.set(self.users.get() - 1);
-        if self.users.get() == 0 && matches!(*self.state.borrow(), State::Ended(..) | State::Skipped(_)) {
+        if self.users.get() == 0 && matches!(*self.state.borrow(), State::Ended(..)) {
             *self.state.borrow_mut() = State::Asking;
             *self.seen.borrow_mut() = None;
             *self.good.borrow_mut() = Tree::empty();
@@ -369,42 +378,14 @@ impl Run {
         self.inputs.iter().map(|i| match (i, i.named()) {
             // Its identity, not its tree: fetching it changes nothing.
             (_, Some(id)) => purebin::hash::sha256(id.as_bytes()),
-            (In::Var(v), None) => v.as_run().map_or_else(|| v.tree().hash(), Run::result_hash),
+            (In::Var(v), None) => v.tree().hash(),
             (In::Fs(_), None) => [0; 32], // its reads are checked instead (`live_holds`)
         }).collect()
-    }
-
-    /// What its result is, as a hash: its output tree's for a success,
-    /// else of its status and output (or why it wasn't executed).
-    fn result_hash(&self) -> [u8; 32] {
-        match &*self.state.borrow() {
-            State::Ended(0, out) => out.hash(),
-            State::Ended(status, out) => purebin::hash::sha256(&[&status.to_le_bytes()[..], &out.hash()].concat()),
-            State::Skipped(why) => purebin::hash::sha256(why.as_bytes()),
-            _ => [0; 32],
-        }
-    }
-
-    /// Why it can't be executed: an input run that failed.
-    fn failed_input(&self) -> Option<String> {
-        self.inputs.iter().find_map(|i| {
-            let In::Var(v) = i else { return None };
-            let r = v.as_run()?;
-            match r.outcome()? {
-                Outcome::Ran(0, _) => None,
-                Outcome::Ran(status, _) => Some(format!("`{}` failed (exit {status})", r.label())),
-                Outcome::Skipped(why) => Some(why),
-            }
-        })
     }
 
     /// Asks the engine: its result, an execution in flight to wait for,
     /// or a worker started.
     fn ask(&self) {
-        if let Some(why) = self.failed_input() {
-            *self.state.borrow_mut() = State::Skipped(why);
-            return;
-        }
         let label = self.label();
         let inputs = &self.inputs;
         // A record holds if what it read of each input is still so.
@@ -451,7 +432,11 @@ impl Run {
 
 impl Node for Run {
     fn current(&self) -> bool {
-        matches!(*self.state.borrow(), State::Ended(..) | State::Skipped(_)) && self.seen.borrow().as_ref() == Some(&self.hashes()) && self.live_holds() && !self.retry_due()
+        matches!(*self.state.borrow(), State::Ended(..))
+            && self.seen.borrow().as_ref() == Some(&self.hashes())
+            && self.live_holds()
+            && !self.retry_due()
+            && self.inputs_ready()
     }
 
     /// Its inputs (variables, other runs), and the execution it waits for.
@@ -520,33 +505,53 @@ impl Node for Run {
     }
 }
 
-/// Its last good output (empty until it has one): an input of another
-/// run, or mounted by a program. A failed execution leaves the last good
-/// one in place. As an input of another run, its result is followed: a
-/// failure makes that run skipped (else [`last_ready`](crate::fs::last_ready)).
-impl Var for Run {
-    fn tree(&self) -> Tree {
-        self.good.borrow().clone()
+/// A run's output as a variable ([`Run::output`]).
+pub struct RunOutput(&'static Run);
+
+/// Ready once its run is, with exit status 0: after a failure (or while
+/// the run decides or executes again) a consumer waits.
+impl Node for RunOutput {
+    fn current(&self) -> bool {
+        self.0.current() && matches!(*self.0.state.borrow(), State::Ended(0, _))
     }
-    fn as_run(&self) -> Option<&Run> {
-        Some(self)
+    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
+        each(self.0);
     }
 }
 
+/// The run's last good output (empty until it has one; what it shows
+/// while not ready isn't for consumers: they wait).
+impl Var for RunOutput {
+    fn tree(&self) -> Tree {
+        self.0.good.borrow().clone()
+    }
+}
+
+impl From<&'static RunOutput> for Mounted {
+    fn from(v: &'static RunOutput) -> Mounted {
+        Mounted::Var(v)
+    }
+}
+
+/// A run's output: mounted, it's waited for until the run succeeded.
 impl From<&'static Run> for Mounted {
     fn from(run: &'static Run) -> Mounted {
-        Mounted::Var(run)
+        Mounted::Var(run.output())
     }
 }
 
-/// Known once it has its result for its inputs as they are: its exit
-/// status (1 if it wasn't executed: an input run failed; an aborted
-/// execution's is [`EXIT_ABORTED`](purebin::kernel::EXIT_ABORTED)).
+/// A run's output as another run's input.
+impl From<&'static Run> for In {
+    fn from(run: &'static Run) -> In {
+        In::Var(run.output())
+    }
+}
+
+/// Known once it has its result for its inputs as they are (which needs
+/// its inputs ready: behind a failed run it waits too): its exit status
+/// (an aborted execution's is [`EXIT_ABORTED`](purebin::kernel::EXIT_ABORTED)).
 impl purebin::exit_code::ExitCode for Run {
     fn status(&self) -> Option<u32> {
-        match self.outcome()? {
-            Outcome::Ran(status, _) => Some(status),
-            Outcome::Skipped(_) => Some(1),
-        }
+        self.outcome().map(|(status, _)| status)
     }
 }

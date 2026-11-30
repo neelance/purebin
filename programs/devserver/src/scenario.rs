@@ -122,7 +122,7 @@ pub fn setup(k: &mut Kernel, app: impl Into<sys::fs::Mounted>, cache: &'static C
         purebin_net::Sockets::new(net, fds).register(p);
     });
     server_tool.env(ENV).scratch_root(scratch);
-    let server = server_tool.run(&["node", "/app/server.js"], &[node.store().into(), app.into(), sys::fs::last_ready(npm).into()]);
+    let server = server_tool.run(&["node", "/app/server.js"], &[node.store().into(), app.into(), sys::fs::last_ready(npm.output()).into()]);
     k.serve(server);
 
     // A dashboard: what each program read, why it restarted, what its

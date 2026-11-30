@@ -7,7 +7,7 @@
 //! ```ignore
 //! k.exit_code(p);                                         // p's exit status
 //! k.exit_code(purebin::exit_code::last(&[gen, wc]));      // both run; wc's status (a shell pipeline)
-//! k.exit_code(purebin::exit_code::first_failure(&[a, b])); // both run; 0, or the first failure
+//! k.exit_code(purebin::exit_code::first_failure(&[a, b])); // 0 once both are; known at the first failure
 //! k.exit_code(purebin::exit_code::merge(&[a, b], |codes| codes.iter().copied().max().unwrap()));
 //! ```
 //!
@@ -85,8 +85,45 @@ pub fn last(codes: &[&'static dyn ExitCode]) -> &'static dyn ExitCode {
     merge(codes, |c| c[c.len() - 1])
 }
 
-/// Every one of `codes` is computed; the code is 0 if all are, else the
-/// first one that isn't (in order).
+/// 0 once every one of `codes` is 0; known as soon as one isn't, which
+/// is then the code (the first such in order, of those known): what
+/// waits behind a failure (a consumer of a failed run's output) never
+/// becomes known, and needn't be.
 pub fn first_failure(codes: &[&'static dyn ExitCode]) -> &'static dyn ExitCode {
-    merge(codes, |c| c.iter().copied().find(|&c| c != 0).unwrap_or(0))
+    assert!(!codes.is_empty() && codes.len() <= MAX, "exit_code::first_failure: 1 to {MAX} sources");
+    let mut all = [None; MAX];
+    for (slot, c) in all.iter_mut().zip(codes) {
+        *slot = Some(*c);
+    }
+    crate::kernel::leak_in_frames(FirstFailure { codes: all })
+}
+
+/// Sources' codes: 0, or the first failure, known as soon as one is.
+struct FirstFailure {
+    codes: [Option<&'static dyn ExitCode>; MAX],
+}
+
+impl Node for FirstFailure {
+    fn current(&self) -> bool {
+        self.status().is_some()
+    }
+    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
+        for c in self.codes.iter().flatten() {
+            each(*c);
+        }
+    }
+}
+
+impl ExitCode for FirstFailure {
+    fn status(&self) -> Option<u32> {
+        let mut all_zero = true;
+        for c in self.codes.iter().flatten() {
+            match c.status() {
+                Some(0) => {}
+                Some(code) => return Some(code),
+                None => all_zero = false,
+            }
+        }
+        all_zero.then_some(0)
+    }
 }

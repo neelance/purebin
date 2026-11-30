@@ -1,9 +1,9 @@
-//! Kernel for a run's last good output as an input. `check` copies
-//! `/in.txt` of a timeline, failing when it says "fail"; two runs copy
-//! check's output on: `strict` takes check itself (its result: when check
-//! fails, strict isn't executed), `lenient` takes `last_ready(check)` (the
-//! tree check's last success left: a failure changes nothing for it, so
-//! it isn't executed again and keeps its output). See NOTES.md.
+//! Kernel for an input's last good value. `check` copies `/in.txt` of a
+//! timeline, failing when it says "fail"; two runs copy check's output
+//! on: `strict` takes it (ready only after a success: when check fails,
+//! strict waits), `lenient` takes `last_ready` of it (the last value it
+//! had while ready: a failure changes nothing for it, so it isn't
+//! executed again and keeps its output). See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -20,8 +20,8 @@ use sys::run::{Run, Tool};
 purebin::entry!(setup);
 
 /// What `run`'s output says (`/in.txt`), and how often it executed.
-fn show(name: &str, run: &Run) {
-    let out = run.tree().read("/in.txt").map(|b| alloc::string::String::from_utf8_lossy(&b[..]).trim_end().into()).unwrap_or(alloc::string::String::from("-"));
+fn show(name: &str, run: &'static Run) {
+    let out = run.output().tree().read("/in.txt").map(|b| alloc::string::String::from_utf8_lossy(&b[..]).trim_end().into()).unwrap_or(alloc::string::String::from("-"));
     println!("   {name}: status {:?}, executed {}x, output {out}", run.status(), run.executions());
 }
 
@@ -33,8 +33,10 @@ fn setup(k: &mut Kernel) {
     let argv = &["copy", "/in.txt"];
     let check = copy.run(argv, &[input.into()]);
     let strict = copy.run(argv, &[check.into()]);
-    let lenient = copy.run(argv, &[sys::fs::last_ready(check).into()]);
-    let all = purebin::exit_code::merge(&[check, strict, lenient], |_| 0);
+    let lenient = copy.run(argv, &[sys::fs::last_ready(check.output()).into()]);
+    // Known once all three succeeded, or as soon as one failed (strict
+    // then waits: its status stays unknown).
+    let all = purebin::exit_code::first_failure(&[check, strict, lenient]);
     k.exit_code(purebin_timeline::steps(all, input.len(), move |step, _| {
         show("check", check);
         show("strict", strict);

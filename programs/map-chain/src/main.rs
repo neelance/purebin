@@ -33,8 +33,8 @@ fn setup(k: &mut Kernel) {
         ("edit b.def (its gen and its size run again)", v1),
         ("edit README (no run read it; it's in the output)", v2),
         ("uppercase a.def (gen runs again, writes the same a.h: its size doesn't)", v3),
-        ("make b.def fail (its gen fails: its size isn't run)", v4),
-        ("put back b.def (both from the cache)", v5),
+        ("make b.def fail (its gen fails: its size waits)", v4),
+        ("put back b.def (gen from the cache; size's result stands)", v5),
     ]);
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
     cache.use_for_runs(); // every run answered from the cache when it can be

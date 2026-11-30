@@ -88,7 +88,7 @@ fn setup(k: &mut Kernel) {
     let both = purebin::exit_code::first_failure(&[runs[0].0, runs[1].0]);
     k.exit_code(purebin_timeline::then(both, move |_| {
         for ((run, _, edit), e) in runs.iter().zip(edits) {
-            let out = run.tree().read("/out.txt").map(|b| alloc::string::String::from_utf8_lossy(&b[..]).replace('\n', " ")).unwrap_or_default();
+            let out = run.output().tree().read("/out.txt").map(|b| alloc::string::String::from_utf8_lossy(&b[..]).replace('\n', " ")).unwrap_or_default();
             let (before, after) = e.current.get();
             println!("{edit}: executing current before the edit {before}, after {after}; executed {}x, {} cancelled; out.txt: {}", run.executions(), run.cancels(), out.trim_end());
         }
