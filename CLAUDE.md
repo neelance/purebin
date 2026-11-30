@@ -71,7 +71,11 @@ To write a kernel for a program, read `README.md` first.
     run executed again) once something it has read changed; an aborted
     one is retried after a backoff; a server is a run whose execution
     doesn't end (`k.serve(run)`, `Run::execution_ready`); a tool may
-    have a scratch root and its output elsewhere than `/out`; pooled
+    have a root (`tool.root(base)`) when no input is at `/`; an
+    execution writes in its layer, which starts with an empty `/out`
+    (the result, by convention); its output is what `tool.keep(filter)`
+    keeps of its view at exit (default `fs::written_except_tmp`;
+    `fs::written_under`), `run.output().at("/out")` a directory of it; pooled
     executions, each giving its run its result at exit; `run::execution`:
     `Execution`, one execution of a run, its state (exited with a status,
     or aborted: `Program::abort`, the kernel couldn't give it an input),

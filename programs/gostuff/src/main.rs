@@ -77,7 +77,8 @@ fn setup(k: &mut Kernel) {
     });
     // Its records are keyed by this label, not by the kernel image: a
     // build stands for later boots and other kernels.
-    go_tool.env(ENV).scratch_root(scratch).identity("go build 1");
+    // Its output: the binary in /out (not Go's build cache in its root).
+    go_tool.env(ENV).root(scratch).keep(sys::fs::written_under(&["/out"])).identity("go build 2");
     let child = move |p: &'static Program, fds: &'static Fds| go_syscalls(p, fds, files_now.get().expect("a go execution").share(fds), procs);
     procs.adopt(go_tool.template(), child); // its vfork children, until they exec
     // The tools it execs: the compiler, assembler and linker.
@@ -104,7 +105,7 @@ fn setup(k: &mut Kernel) {
     // path syscalls over them, and eventfd/epoll.
     let fds = Fds::new(p);
     let files = Files::new(fds, sys::fs::Ram::new());
-    files.mount("/build", build);
+    files.mount("/build", build.output().at("/out"));
     let poll = sys::poll::Poll::new(fds);
 
     // Go runtime startup: CPU count (GOMAXPROCS = 1), huge-page size and

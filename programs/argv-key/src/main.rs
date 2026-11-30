@@ -26,7 +26,7 @@ fn setup(k: &mut Kernel) {
     // The output: both runs' statuses (b's output, read below).
     let ran = purebin::exit_code::first_failure(&[a, b]);
     k.exit_code(purebin_timeline::then(ran, move |_| {
-        let said = b.output().tree().read("said.txt");
+        let said = b.output().tree().read("/out/said.txt");
         let said = said.as_deref().unwrap_or(b"(nothing)\n");
         println!("b said: {}", core::str::from_utf8(said).unwrap_or("?").trim_end());
         println!("a: ran {}x, {} cache hits; b: ran {}x, {} cache hits", a.executions(), a.hits(), b.executions(), b.hits());

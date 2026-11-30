@@ -1,6 +1,6 @@
 //! Kernel for a run whose executions the kernel aborts: the tool
 //! "writer" (`programs/aborted-child`'s `bin/writer`) writes 1 MiB to
-//! `/tmp/big` in a scratch root that may hold 256 KiB, so its execution
+//! `/tmp/big` in a root (`Tool::root`) that may hold 256 KiB, so its execution
 //! is aborted (out of RAM: not a result of its inputs). Its status is
 //! known at once (104), and the run is executed again after a backoff
 //! (the tool's: 50 ms, then 100 ms) without any input changing. The exit
@@ -56,7 +56,7 @@ fn setup(k: &mut Kernel) {
             EXIT_GROUP      => sys::process::exit,
         });
     });
-    tool.scratch_root(scratch).retry_backoff(50, 1_000);
+    tool.root(scratch).retry_backoff(50, 1_000);
     let run = tool.run(&["writer"], &[]);
     let thrice: &'static Thrice = alloc::boxed::Box::leak(alloc::boxed::Box::new(Thrice(run)));
     let start = purebin::clock::uptime_ns();

@@ -256,8 +256,8 @@ impl Cache {
 
     /// Stores a run in run directory `dir`: the tree in `output`, the
     /// exported read sets, the exit status and terminal output.
-    fn store_record(&self, dir: &[u8], output: &'static dyn FileSystem, reads: &[Vec<u8>], status: u32, terminal: &[u8]) -> Result<(), purebin::Errno> {
-        let tree = hex(&self.put_tree(output)?).into_bytes();
+    fn store_record(&self, dir: &[u8], output: &Tree, reads: &[Vec<u8>], status: u32, terminal: &[u8]) -> Result<(), purebin::Errno> {
+        let tree = hex(&self.put_tree(&output.view())?).into_bytes();
         let record = Record { tree, reads: reads.to_vec(), status, terminal: terminal.to_vec() };
         let bytes = record.bytes();
         let name = hex(&sha256(&bytes)).into_bytes();
@@ -360,7 +360,7 @@ impl Engine for Cache {
     fn decide(&'static self, key: &RunKey, holds: &dyn Fn(&[Vec<u8>]) -> bool, start: Option<&mut dyn FnMut() -> &'static dyn Node>) -> Answer {
         self.key(key).decide(holds, start)
     }
-    fn store(&'static self, key: &RunKey, ended: Ended, output: &'static dyn FileSystem, reads: &[&Reads], terminal: &[u8]) -> Result<(), purebin::Errno> {
+    fn store(&'static self, key: &RunKey, ended: Ended, output: &Tree, reads: &[&Reads], terminal: &[u8]) -> Result<(), purebin::Errno> {
         self.key(key).store(ended, output, reads, terminal)
     }
 }
@@ -414,7 +414,7 @@ impl Key {
     /// result (the tree in `output`, its reads, its terminal output); an
     /// abort isn't, and stores nothing. Either way the key's claim
     /// ([`decide`](Self::decide)) ends.
-    fn store(&self, ended: Ended, output: &'static dyn FileSystem, reads: &[&Reads], terminal: &[u8]) -> Result<(), purebin::Errno> {
+    fn store(&self, ended: Ended, output: &Tree, reads: &[&Reads], terminal: &[u8]) -> Result<(), purebin::Errno> {
         self.flight.runner.set(None);
         let Ended::Exited(status) = ended else { return Ok(()) };
         let exported: Vec<Vec<u8>> = reads.iter().map(|r| r.export()).collect();

@@ -269,7 +269,7 @@ impl Reads {
     }
 
     /// True if `fs`, as it is now, looks as `exported` says (a file system
-    /// that isn't a variable's tree: a tool's scratch root).
+    /// that isn't a variable's tree: a tool's root).
     #[doc(hidden)]
     pub fn hold_on(fs: &'static dyn FileSystem, exported: &[u8]) -> bool {
         holds(fs, Some(fs), fs.kind(), exported)

@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 
 use purebin::kernel::{Ended, Node};
 use purebin::syscall::Errno;
-use crate::fs::{FileSystem, Reads, Tree};
+use crate::fs::{Reads, Tree};
 
 /// What a run is looked up and stored under: its tool's name, arguments
 /// and environment (the engine adds what else says what the run does,
@@ -29,7 +29,7 @@ pub struct RunKey {
 pub enum Answer {
     /// A stored execution whose reads hold now: its exit status, output
     /// tree, terminal output and read sets (one per input, then the
-    /// scratch root's if it has one: [`Tool::scratch_root`](super::Tool::scratch_root)).
+    /// tool's root's if it isn't an input: [`Tool::root`](super::Tool::root)).
     Hit(u32, Tree, Vec<u8>, Vec<Vec<u8>>),
     /// An execution with the same key is in flight: decide again once
     /// this node is ready (that execution stored).
@@ -45,15 +45,15 @@ pub enum Answer {
 /// produced (see the [module docs](super)).
 pub trait Engine {
     /// A stored execution of `key` whose read sets hold now (`holds`:
-    /// true for a record's, one set per input, in order, then the scratch
-    /// root's); else, if one
+    /// true for a record's, one set per input, in order, then the
+    /// tool's root's); else, if one
     /// with this key is in flight, wait for it; else `start` starts one
     /// (the node that will store it, which holds the claim), or without
     /// a `start`, [`Answer::Miss`] (no claim).
     fn decide(&'static self, key: &RunKey, holds: &dyn Fn(&[Vec<u8>]) -> bool, start: Option<&mut dyn FnMut() -> &'static dyn Node>) -> Answer;
     /// Stores an execution of `key` that `ended` (an abort isn't a
     /// result), with its output, reads and terminal output; ends its claim.
-    fn store(&'static self, key: &RunKey, ended: Ended, output: &'static dyn FileSystem, reads: &[&Reads], terminal: &[u8]) -> Result<(), Errno>;
+    fn store(&'static self, key: &RunKey, ended: Ended, output: &Tree, reads: &[&Reads], terminal: &[u8]) -> Result<(), Errno>;
 }
 
 /// The plain engine: every run is executed, nothing is kept.
@@ -69,7 +69,7 @@ impl Engine for Plain {
             None => Answer::Miss,
         }
     }
-    fn store(&'static self, _key: &RunKey, _ended: Ended, _output: &'static dyn FileSystem, _reads: &[&Reads], _terminal: &[u8]) -> Result<(), Errno> {
+    fn store(&'static self, _key: &RunKey, _ended: Ended, _output: &Tree, _reads: &[&Reads], _terminal: &[u8]) -> Result<(), Errno> {
         Ok(())
     }
 }

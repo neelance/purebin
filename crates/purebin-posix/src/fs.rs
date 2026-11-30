@@ -75,6 +75,7 @@ mod tree;
 mod var;
 
 pub use ram::Ram;
+pub use overlay::{OutputEntry, written_except_tmp, written_under};
 use overlay::{Resolved, Under};
 pub use read_only::ReadOnly;
 pub use dev::Dev;
@@ -84,7 +85,7 @@ pub use snapshot::Snapshot;
 pub use source::Source;
 pub use output::Output;
 pub use tree::{Item, Tree, TreeBuilder, TreeFs};
-pub use var::{LastReady, Var, last_ready};
+pub use var::{LastReady, Subtree, Var, at, last_ready};
 
 /// What [`Files::mount`] takes: a file system, or a variable holding
 /// trees ([`Var`]: a [`Source`], an [`Output`], a map's result, a
@@ -135,6 +136,12 @@ impl From<&'static dyn Var> for Mounted {
 impl From<&'static LastReady> for Mounted {
     fn from(v: &'static LastReady) -> Mounted {
         Mounted::Var(v)
+    }
+}
+
+impl From<&'static Subtree> for Mounted {
+    fn from(var: &'static Subtree) -> Mounted {
+        Mounted::Var(var)
     }
 }
 
@@ -508,6 +515,8 @@ pub struct Files {
     /// The values its program mounted at setup, its inputs in the
     /// kernel's graph ([`FileSystem::ready_signal`]).
     needs: RefCell<Vec<&'static dyn Node>>,
+    /// Directories its layer starts each run with ([`fresh_dir`](Files::fresh_dir)).
+    fresh: RefCell<Vec<&'static str>>,
 }
 
 /// One [`Files`] for a program and the processes it starts
@@ -590,6 +599,7 @@ impl Files {
             layer: Cell::new(None),
             bound: RefCell::default(),
             needs: RefCell::default(),
+            fresh: RefCell::default(),
         }));
         purebin::kernel::register_subsystem_for(fds.program(), files);
         files.mount("/", root);
@@ -702,6 +712,16 @@ impl Files {
         for b in self.bound.borrow().iter() {
             b.bind();
         }
+    }
+
+    /// Each run's layer starts with an empty directory at `at` (absolute;
+    /// its parent there already): where the program writes its result by
+    /// convention (a tool's `/out`). Made by the run: in its output.
+    pub fn fresh_dir(&self, at: &'static str) -> &Self {
+        assert!(at.starts_with('/') && at.len() > 1, "fresh_dir: an absolute path, not /: {at}");
+        self.fresh.borrow_mut().push(at);
+        let _ = self.layer().mkdir(&at.as_bytes()[1..]); // this run's
+        self
     }
 
     /// Puts output `out` at `at`: each run of this program writes a tree
@@ -1002,6 +1022,9 @@ impl purebin::kernel::Subsystem for Files {
     fn run_starting(&self, _program: &'static purebin::Program) {
         if let Some(layer) = self.layer.get() {
             layer.clear(); // what the last run wrote is gone
+            for at in self.fresh.borrow().iter() {
+                let _ = layer.mkdir(&at.as_bytes()[1..]);
+            }
         }
         for b in self.bound.borrow().iter() {
             b.bind(); // the run is given the trees its variables hold now

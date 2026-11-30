@@ -606,6 +606,12 @@ impl Ram {
         t.put(File { path: p, data: Bytes::EMPTY, linked: true, open: 0, dir: false, link: None, mtime: now(), exec: false, whiteout: true, opaque: false, origin: None });
     }
 
+    /// True if this layer's entry `node` was made by the run (not copied
+    /// up from below).
+    pub(super) fn made(&self, node: usize) -> bool {
+        self.table.borrow().file(node).origin.is_none()
+    }
+
     /// True if directory `node` hides what's below it.
     pub(super) fn is_opaque(&self, node: usize) -> bool {
         self.table.borrow().file(node).opaque

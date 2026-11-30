@@ -17,17 +17,48 @@
 //! below leaves a whiteout; a directory's listing merges the layer's
 //! entries with those below that it doesn't cover. Below never changes.
 //!
+//! A run's output is taken from the program's view when it ends
+//! ([`Files::output_tree`]): a filter says, path by path, what of it to keep
+//! (by default what the run wrote, but under `/tmp`:
+//! [`written_except_tmp`]); what's deleted is simply not there, so an
+//! output tree never has whiteouts.
+//!
 //! Shortcuts: renaming a directory that has entries below is `EXDEV`
 //! (as overlayfs without `redirect_dir`: programs copy instead); a
 //! merged listing is taken when the directory is opened.
 
 use alloc::rc::Rc;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::ram::{CopyUp, Layered};
-use super::{Access, FileSystem, Files, Path, Ram, Walked, is_dir, is_link};
+use super::{Access, FileSystem, Files, Path, Ram, Tree, TreeBuilder, Walked, is_dir, is_link};
 use crate::fd::{OpenFile, Stat};
 use purebin::syscall::{Ctx, Errno};
+
+/// What the output filter is asked about a path of the program's view
+/// ([`Files::output_tree`]).
+#[derive(Clone, Copy, Debug)]
+pub struct OutputEntry {
+    /// The run made or changed it; for a directory, made it or anything
+    /// in it.
+    pub written: bool,
+    pub dir: bool,
+}
+
+/// The default output filter: what the run wrote, but under `/tmp`.
+pub fn written_except_tmp(path: &[u8], e: OutputEntry) -> bool {
+    e.written && path != b"/tmp" && !path.starts_with(b"/tmp/")
+}
+
+/// An output filter: what the run wrote under `dirs` (absolute), and the
+/// directories on the way there.
+pub fn written_under(dirs: &'static [&'static str]) -> impl Fn(&[u8], OutputEntry) -> bool + 'static {
+    move |path, e| {
+        let within = |outer: &[u8], inner: &[u8]| inner == outer || inner.starts_with(outer) && inner.get(outer.len()) == Some(&b'/');
+        e.written && dirs.iter().any(|d| within(d.as_bytes(), path) || e.dir && within(path, d.as_bytes()))
+    }
+}
 
 /// How a mount is under the layer ([`Files::mount`]).
 #[derive(Clone, Copy)]
@@ -247,6 +278,90 @@ impl Files {
             }
         }
         Ok(out)
+    }
+
+    /// The program's view as an output: what `keep` keeps of it, path by
+    /// path (see [`OutputEntry`]; a directory it doesn't keep goes with
+    /// everything in it; asked about a directory as if unwritten, its
+    /// false means nothing unwritten in it is kept). A directory the run made is kept even if empty,
+    /// any other only with something in it, or whole if `keep` keeps it
+    /// and the run wrote nothing in it (shared, not copied). Only what's
+    /// under the layer: what's written in place isn't (`/dev`). Not a
+    /// read of the inputs.
+    pub fn output_tree(&self, keep: &dyn Fn(&[u8], OutputEntry) -> bool) -> Tree {
+        let mut b = TreeBuilder::new();
+        self.collect(b"", keep, &mut b);
+        b.finish()
+    }
+
+    /// What `keep` keeps in directory `dir` (normalized) into `b`; true
+    /// if anything. What's below the layer there is looked at only if
+    /// `keep` keeps the directory as if the run hadn't written it: else it
+    /// can't keep anything unwritten in it (and a snapshot below isn't
+    /// listed for nothing).
+    fn collect(&self, dir: &[u8], keep: &dyn Fn(&[u8], OutputEntry) -> bool, b: &mut TreeBuilder) -> bool {
+        let layer = self.layer();
+        let mut any = false;
+        let below = keep(&[&b"/"[..], dir].concat(), OutputEntry { written: false, dir: true });
+        for (name, fs, node) in self.entries(dir, below) {
+            let p = join(dir, &name);
+            let Ok((mounted, rel, under)) = self.mount_at(&p) else { continue };
+            if !under.overlaid {
+                continue; // written in place
+            }
+            let abs = [&b"/"[..], &p].concat();
+            let at = String::from_utf8_lossy(&abs);
+            let layered = match layer.at(&p) {
+                Layered::Entry(n) => Some(n),
+                _ => None,
+            };
+            let st = fs.stat(node);
+            if !keep(&abs, OutputEntry { written: layered.is_some(), dir: is_dir(&st) }) {
+                continue;
+            }
+            if is_dir(&st) {
+                if layered.is_none() && !self.mounts.borrow().iter().any(|m| m.at.as_bytes().starts_with(&p) && m.at.as_bytes().get(p.len()) == Some(&b'/')) {
+                    b.tree(&at, Tree::from_fs_at(mounted, rel.as_bytes())); // nothing written in it
+                    any = true;
+                    continue;
+                }
+                let made = layered.is_some_and(|n| layer.made(n));
+                let below = self.collect(&p, keep, b);
+                if made && !below {
+                    b.dir(&at);
+                }
+                any |= made || below;
+            } else if let Some(target) = fs.readlink(node) {
+                b.symlink(&at, &target);
+                any = true;
+            } else {
+                let bytes = fs.contents(node).or_else(|| super::read_all(fs, node).ok().and_then(|d| purebin::Bytes::copy_of(&d))).unwrap_or(purebin::Bytes::EMPTY);
+                b.file_bytes(&at, bytes, st.mode & 0o111 != 0);
+                any = true;
+            }
+        }
+        any
+    }
+
+    /// The entries of directory `p` (normalized) in the program's view,
+    /// as [`listing`](Self::listing), without recording reads; with
+    /// `below`, also those below the layer.
+    fn entries(&self, p: &[u8], below: bool) -> Vec<(Vec<u8>, &'static dyn FileSystem, usize)> {
+        let layer = self.layer();
+        let mut out: Vec<(Vec<u8>, &'static dyn FileSystem, usize)> = Vec::new();
+        let mut through = below;
+        if let Layered::Entry(node) = layer.at(p) {
+            out.extend(layer.children(node).into_iter().map(|(name, c)| (name, layer as &'static dyn FileSystem, c)));
+            through &= !layer.is_opaque(node);
+        }
+        if through && let Some((fs, node, _)) = self.below(p).filter(|(fs, n, _)| is_dir(&fs.stat(*n))) {
+            for (name, c) in fs.children(node) {
+                if matches!(layer.at(&join(p, &name)), Layered::Absent) {
+                    out.push((name, fs, c));
+                }
+            }
+        }
+        out
     }
 
     /// For a layer's directory (`node` at `p`), the directory below it

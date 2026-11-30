@@ -12,7 +12,7 @@ use core::cell::{Cell, RefCell};
 use purebin::kernel::{EXIT_ABORTED, Ended, Kernel, Node, Program, Template};
 use super::execution::{Execution, State as ExecutionState};
 use crate::fd::Fds;
-use crate::fs::{Files, Mounted, Ram, Reads, Tree, Var};
+use crate::fs::{Files, Mounted, OutputEntry, Ram, Reads, Tree, Var};
 use super::engine::{RunKey, engine};
 use super::{In, Run, State};
 
@@ -69,17 +69,17 @@ pub struct Tool {
     pub(super) name: &'static str,
     template: &'static Template,
     setup: Box<dyn Fn(&'static Program, &'static Fds, &'static Files)>,
-    /// Where each execution mounts its inputs (`/` first, or a scratch
-    /// root).
+    /// Where each execution mounts its inputs (`/` first, or none there:
+    /// its root is [`root`](Self::root)'s).
     pub(super) points: Vec<&'static str>,
-    /// Without an input at `/`: the scratch root's base (each execution
-    /// writes in its layer over it; empty if none).
-    scratch: Cell<Option<&'static Ram>>,
+    /// Without an input at `/`: its executions' root (each writes in its
+    /// layer over it; empty if none given).
+    root: Cell<Option<&'static Ram>>,
+    /// What of an execution's view its output keeps ([`keep`](Self::keep)).
+    keep: Cell<&'static dyn Fn(&[u8], OutputEntry) -> bool>,
     /// Its binary's SHA-256, if it's embedded ([`new`](Self::new)): in its
     /// runs' keys.
     binary: Cell<Option<[u8; 32]>>,
-    /// Where an execution's output is mounted (`/out` unless set).
-    output_at: Cell<&'static str>,
     /// What its runs' records are keyed by instead of the kernel image
     /// ([`identity`](Self::identity)).
     identity: Cell<Option<&'static str>>,
@@ -95,11 +95,13 @@ impl Tool {
     /// A tool named `name` (its runs' records are under that name):
     /// `elf` (a template named after it), each execution a process of its
     /// own with its inputs at `mounts` (absolute: one input per point,
-    /// [`run`](Self::run)), its output at `/out`
-    /// ([`output_at`](Self::output_at)); `setup` gives each its syscall
-    /// table. Without `/` among the mount points, an execution's root is a
-    /// scratch tree it may write, fresh at each execution and not an input
-    /// ([`scratch_root`](Self::scratch_root)).
+    /// [`run`](Self::run)); `setup` gives each its syscall table. Without
+    /// `/` among the mount points, an execution's root is
+    /// [`root`](Self::root)'s (empty unless given). Whatever an execution
+    /// writes goes into its layer, which starts with an empty `/out` (where
+    /// its programs write their result, by convention); its output is what
+    /// [`keep`](Self::keep) keeps of its view when it ends (by default what
+    /// it wrote, but under `/tmp`).
     pub fn new(k: &mut Kernel, name: &'static str, elf: &'static [u8], mounts: &[&'static str], setup: impl Fn(&'static Program, &'static Fds, &'static Files) + 'static) -> &'static Tool {
         let tool = Tool::of(k.template(name, elf), mounts, setup);
         tool.binary.set(Some(purebin::hash::sha256(elf))); // in its runs' keys
@@ -124,9 +126,9 @@ impl Tool {
             template,
             setup: Box::new(setup),
             points,
-            scratch: Cell::new(None),
+            root: Cell::new(None),
+            keep: Cell::new(&crate::fs::written_except_tmp),
             binary: Cell::new(None),
-            output_at: Cell::new("/out"),
             identity: Cell::new(None),
             retry: Cell::new((super::RETRY_FIRST_MS, super::RETRY_MAX_MS)),
             workers: RefCell::default(),
@@ -136,33 +138,38 @@ impl Tool {
         tool
     }
 
-    /// Without an input at `/`: each execution's root is `base` (its
+    /// Without an input at `/`: each execution's root is `root` (its
     /// directories, a `/proc/self/exe` link), which it may write: into its
-    /// layer, gone at the next. At setup.
-    pub fn scratch_root(&'static self, base: &'static Ram) -> &'static Tool {
+    /// layer, gone at the next. An input too: its reads are recorded,
+    /// after the inputs'. At setup.
+    pub fn root(&'static self, root: &'static Ram) -> &'static Tool {
         assert!(self.points.first() != Some(&"/"), "tool {}: its root is an input", self.name);
-        self.scratch.set(Some(base));
+        self.root.set(Some(root));
         self
     }
 
-    /// Its executions' root when none of its inputs is at `/`: the scratch
-    /// root's base (an empty one unless [`scratch_root`](Self::scratch_root)
-    /// gave one). An input too: its reads are recorded, after the inputs'.
-    pub(super) fn scratch_base(&self) -> Option<&'static Ram> {
+    /// Its executions' root when none of its inputs is at `/` (an empty
+    /// one unless [`root`](Self::root) gave one).
+    pub(super) fn root_base(&self) -> Option<&'static Ram> {
         if self.points.first() == Some(&"/") {
             return None;
         }
-        if self.scratch.get().is_none() {
-            self.scratch.set(Some(Ram::new()));
+        if self.root.get().is_none() {
+            self.root.set(Some(Ram::new()));
         }
-        self.scratch.get()
+        self.root.get()
     }
 
-    /// Mounts each execution's output at `at` (instead of `/out`: where the
-    /// program writes it). At setup.
-    pub fn output_at(&'static self, at: &'static str) -> &'static Tool {
-        assert!(at.starts_with('/') && at != "/", "tool {}: output mount point must be absolute, not /: {at}", self.name);
-        self.output_at.set(at);
+    /// What of an execution's view, when it ends, its output keeps:
+    /// `filter` says for each path (absolute) and what is there
+    /// ([`OutputEntry`]: written by the run or not, a directory or not);
+    /// a directory it doesn't keep goes with everything in it. By default
+    /// what the execution wrote, but under `/tmp`
+    /// ([`written_except_tmp`](crate::fs::written_except_tmp)); e.g.
+    /// [`written_under`](crate::fs::written_under)`(&["/out"])` for a tool
+    /// whose programs keep caches elsewhere. At setup.
+    pub fn keep(&'static self, filter: impl Fn(&[u8], OutputEntry) -> bool + 'static) -> &'static Tool {
+        self.keep.set(Box::leak(Box::new(filter)));
         self
     }
 
@@ -191,7 +198,7 @@ impl Tool {
     /// `xtask test`s (`labelled/`), so a build step happens once. The label
     /// stands for what its read sets can't see: this tool's syscall table
     /// and how the library's handlers behave for it; change it when those
-    /// change in a way that matters. Its inputs and its scratch root are in
+    /// change in a way that matters. Its inputs and its root are in
     /// the read sets (a store path by its name), an embedded binary's hash
     /// in the key. At setup, before its runs.
     pub fn identity(&'static self, label: &'static str) -> &'static Tool {
@@ -263,17 +270,16 @@ impl Tool {
             let slots: Vec<Pointed> = inputs.iter().map(|i| Pointed::new(*i)).collect();
             // The execution's own trees of its inputs (bound at each start):
             // they can't change under it. What an execution writes goes
-            // into its layer, empty at each start (a scratch root's base,
+            // into its layer, empty at each start (its root's base,
             // like its inputs, stays as it is).
             let root_input = points.first() == Some(&"/");
-            let files = if root_input { Files::new(fds, slots[0].mounted()) } else { Files::new(fds, self.scratch_base().expect("a scratch root")) };
+            let files = if root_input { Files::new(fds, slots[0].mounted()) } else { Files::new(fds, self.root_base().expect("a root")) };
             for (at, slot) in points.iter().zip(&slots).skip(usize::from(root_input)) {
                 files.mount(at, slot.mounted());
             }
-            let out = Ram::new();
-            files.mount(self.output_at.get(), out);
-            // One set per mount point, in order, then the scratch root's
-            // (mounted first).
+            files.fresh_dir("/out"); // where its result goes, by convention
+            // One set per mount point, in order, then the root's (mounted
+            // first) if it isn't an input.
             let mut reads = files.inputs();
             if !root_input {
                 let root = reads.remove(0);
@@ -281,7 +287,7 @@ impl Tool {
             }
             (self.setup)(p, fds, files);
             assert!(files.inputs().len() == reads.len(), "tool {}: its setup mounted an input: give it to its runs (its reads must be in their keys)", self.name);
-            self.workers.borrow_mut().push(Box::leak(Box::new(Worker { tool: self.name, fds, files, slots, reads, out, execution: RefCell::new(None) })));
+            self.workers.borrow_mut().push(Box::leak(Box::new(Worker { tool: self.name, fds, files, slots, reads, keep: self.keep.get(), execution: RefCell::new(None) })));
         };
         let mut started = None;
         let argv: Vec<&str> = run.argv.iter().map(String::as_str).collect();
@@ -291,7 +297,6 @@ impl Tool {
                 slot.point(*input);
             }
             w.files.bind_inputs(); // this run's inputs, not the last one's
-            w.out.clear(); // what the last execution wrote stays with its tree
             started = Some(w);
         });
         let w = started.expect("tool: the execution started");
@@ -349,8 +354,8 @@ pub(super) struct Worker {
     slots: Vec<Pointed>,
     /// Its image's reads, one set per mount point.
     reads: Vec<&'static Reads>,
-    /// The tree behind its `/out`, emptied at each start.
-    out: &'static Ram,
+    /// What of an execution's view its output keeps.
+    keep: &'static dyn Fn(&[u8], OutputEntry) -> bool,
     /// This execution's process and run (none between executions).
     execution: RefCell<Option<(&'static Program, &'static Run)>>,
 }
@@ -367,13 +372,14 @@ impl Worker {
         let label = run.label();
         let ended = program.ended().expect("an exited execution");
         let terminal = run.last.borrow().terminal.clone();
-        if let Err(e) = engine().store(&run.key, ended, self.out, &self.reads, &terminal) {
+        // Its bytes shared: the tree keeps them when the image's next
+        // execution empties its layer.
+        let output = if matches!(ended, Ended::Exited(_)) { self.files.output_tree(self.keep) } else { Tree::empty() };
+        if let Err(e) = engine().store(&run.key, ended, &output, &self.reads, &terminal) {
             purebin::klog!("tool {}: storing `{label}` failed: errno {}", self.tool, e.0);
         }
         let done = match ended {
-            // Its bytes shared: the tree keeps them when the image's next
-            // execution empties its output.
-            Ended::Exited(status) => (status, Tree::from_fs(self.out)),
+            Ended::Exited(status) => (status, output),
             Ended::Aborted(why) => {
                 purebin::klog!("tool {}: `{label}` aborted: {why}", self.tool);
                 (EXIT_ABORTED, Tree::empty())
@@ -407,7 +413,7 @@ impl Worker {
     pub(super) fn cancel(&'static self, key: &RunKey) {
         let Some((program, _)) = self.execution.borrow_mut().take() else { return };
         // An abort is no result: the engine only ends the claim.
-        if let Err(e) = engine().store(key, Ended::Aborted(CANCELLED), self.out, &self.reads, &[]) {
+        if let Err(e) = engine().store(key, Ended::Aborted(CANCELLED), &Tree::empty(), &self.reads, &[]) {
             purebin::klog!("tool {}: ending a cancelled execution's claim failed: errno {}", self.tool, e.0);
         }
         program.abort(CANCELLED);

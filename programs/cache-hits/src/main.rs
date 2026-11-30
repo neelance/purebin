@@ -67,7 +67,7 @@ fn setup(k: &mut Kernel) {
     let b = copy(k).run(&["copy"], &[src.into()]);
     // c starts a run of its own once b has its output (it mounts it).
     let (c, c_files) = show(k, src);
-    c_files.mount("/b", b);
+    c_files.mount("/b", b.output().at("/out"));
     // The output: a's, b's and c's statuses, observed for each version of
     // /src. For the second, a and b decide again (the code is unknown
     // until they have); c ran once.

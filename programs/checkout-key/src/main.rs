@@ -42,7 +42,7 @@ fn setup(k: &mut Kernel) {
     // The output: the three runs' statuses (b's output read below).
     let ran = purebin::exit_code::first_failure(&[a, b, c]);
     k.exit_code(purebin_timeline::then(ran, move |_| {
-        let text = b.output().tree().read("result.txt");
+        let text = b.output().tree().read("/out/result.txt");
         let text = text.as_deref().unwrap_or(b"(nothing)\n");
         println!("b's output:");
         for line in core::str::from_utf8(text).unwrap_or("?").lines() {

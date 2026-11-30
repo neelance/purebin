@@ -1,9 +1,9 @@
 //! Kernel for a labelled tool's key: records of a tool keyed by a label
 //! (`Tool::identity`) stand for any kernel, so what the kernel image
-//! held for it must be in them: its scratch root (the harness's files)
+//! held for it must be in them: its root (`Tool::root`) (the harness's files)
 //! and its embedded binary. Four tools of one name and label, as four
 //! kernels would have them: `a` executes; `b`, the same, waits for it and
-//! hits; `c` has another `/etc/conf.txt` in its scratch root and `d`
+//! hits; `c` has another `/etc/conf.txt` in its root (`Tool::root`) and `d`
 //! another binary (which writes "v2 " first): both miss. Labelled records
 //! are kept across tests, so whether a run executed or hit depends on
 //! earlier ones: the output is each run's result, which a record of
@@ -21,12 +21,12 @@ use sys::run::{Run, Tool};
 purebin::entry!(setup);
 
 /// The tool "conf" (`elf`: copies `/etc/conf.txt` to `/out/conf.txt`)
-/// with `conf` in its scratch root, labelled "conf 1"; its run.
+/// with `conf` in its root (`Tool::root`), labelled "conf 2"; its run.
 fn conf(k: &mut Kernel, elf: &'static [u8], conf: &'static [u8]) -> &'static Run {
     let scratch = Ram::new();
     scratch.file("/etc/conf.txt", conf);
     let tool = Tool::new(k, "conf", elf, &[], c_syscalls);
-    tool.scratch_root(scratch).identity("conf 1");
+    tool.root(scratch).identity("conf 2");
     tool.run(&["conf"], &[])
 }
 
@@ -41,7 +41,7 @@ fn setup(k: &mut Kernel) {
     let all = purebin::exit_code::first_failure(&[a, b, c, d]);
     k.exit_code(purebin_timeline::then(all, move |_| {
         for (name, run, what) in [("a", a, "the first"), ("b", b, "the same"), ("c", c, "another /etc/conf.txt"), ("d", d, "another binary")] {
-            let out = run.output().tree().read("/conf.txt").map(|b| alloc::string::String::from_utf8_lossy(&b[..]).trim_end().into()).unwrap_or(alloc::string::String::from("-"));
+            let out = run.output().tree().read("/out/conf.txt").map(|b| alloc::string::String::from_utf8_lossy(&b[..]).trim_end().into()).unwrap_or(alloc::string::String::from("-"));
             println!("{name} ({what}): status {:?}, out: {out}", run.status());
         }
     }));

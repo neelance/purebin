@@ -1,7 +1,7 @@
 # retry-run
 
 A run of the tool "writer" (`programs/aborted-child`'s `bin/writer`:
-writes 1 MiB to `/tmp/big`) whose scratch root may hold 256 KiB
+writes 1 MiB to `/tmp/big`) whose root (`Tool::root`) may hold 256 KiB
 (`Ram::ram_limit`): the write past it fails as when RAM runs out, so the
 kernel aborts the execution (`Program::abort`). An abort isn't a result
 of the run's inputs: the run's status is known at once (104,

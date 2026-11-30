@@ -48,8 +48,8 @@ fn setup(k: &mut Kernel) {
     let step = Map::new("reuse", input, move |_, g| {
         let slow = g.run(copy, &["slowcopy", "1", "300", "/a.txt", "/x.txt"], &[input.into()]);
         let quick = g.run(copy, &["slowcopy", "2", "50", "/b.txt", "/x.txt"], &[input.into()]);
-        let on_slow = g.run(copy, &["slowcopy", "3", "400", "/x.txt", "/y.txt"], &[slow.into()]);
-        let on_quick = g.run(copy, &["slowcopy", "3", "400", "/x.txt", "/y.txt"], &[quick.into()]);
+        let on_slow = g.run(copy, &["slowcopy", "3", "400", "/x.txt", "/y.txt"], &[slow.output().at("/out").into()]);
+        let on_quick = g.run(copy, &["slowcopy", "3", "400", "/x.txt", "/y.txt"], &[quick.output().at("/out").into()]);
         let _ = on_slow;
         g.merge(on_quick);
     });

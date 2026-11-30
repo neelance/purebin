@@ -506,6 +506,11 @@ impl TreeBuilder {
         self.put(path, None);
     }
 
+    /// `tree` at `path` (a directory: shared, not copied).
+    pub fn tree(&mut self, path: &str, tree: Tree) {
+        self.put(path, Some(Build::Done(Entry::Dir(tree.0))));
+    }
+
     /// A symbolic link at `path` to `target`.
     pub fn symlink(&mut self, path: &str, target: &[u8]) {
         self.put(path, Some(Build::Done(Entry::Link(Rc::from(target)))));

@@ -41,8 +41,8 @@
 //! **A run** ([`Run`]: `purebin_posix::run`) is its tool with its
 //! arguments and inputs; an execution is a process doing it, which sees
 //! the inputs read-only (its reads are tracked,
-//! [`Reads`](purebin_posix::fs::Reads)) and writes into `/out`, a fresh
-//! empty tree of its own. Executions that don't depend on each other go at
+//! [`Reads`](purebin_posix::fs::Reads)) and writes into a layer of its
+//! own, its result into `/out`, empty at its start. Executions that don't depend on each other go at
 //! once (programs on the one CPU, interleaved). Whenever a run's inputs
 //! change, the engine the harness picked is asked about it: with the
 //! action cache (`purebin_host::cache`), a record with the same arguments
@@ -241,7 +241,8 @@ impl Map {
             Made::Ran(..) => unreachable!(),
         }).collect();
         let result = if failed.is_empty() {
-            let outputs: Vec<(String, Tree)> = merged.iter().map(|r| (r.label(), r.outcome().expect("map: a run with its result").1)).collect();
+            // What each wrote into `/out`.
+            let outputs: Vec<(String, Tree)> = merged.iter().map(|r| (r.label(), r.outcome().expect("map: a run with its result").1.subtree("/out").unwrap_or_else(Tree::empty))).collect();
             merge(self.input.tree(), outputs.iter().map(|(label, out)| (label.clone(), out)))
         } else {
             Err(failed.join(", "))

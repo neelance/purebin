@@ -324,7 +324,7 @@ impl Run {
             return w.read_lines();
         }
         let read = self.read.borrow();
-        let root = self.tool.scratch_base().map(|_| "/");
+        let root = self.tool.root_base().map(|_| "/");
         self.tool.points.iter().copied().chain(root).zip(read.iter()).filter_map(|(at, set)| set.as_ref().map(|set| Reads::lines_of(at, set))).flatten().collect()
     }
 
@@ -373,9 +373,9 @@ impl Run {
         let label = self.label();
         let inputs = &self.inputs;
         // A record holds if what it read of each input is still so, and of
-        // the scratch root (the harness's: a labelled tool's records are
+        // the tool's root (the harness's: a labelled tool's records are
         // kept across kernels).
-        let root = self.tool.scratch_base();
+        let root = self.tool.root_base();
         let holds = |sets: &[Vec<u8>]| {
             sets.len() == inputs.len() + usize::from(root.is_some())
                 && inputs.iter().zip(sets).all(|(input, set)| input.holds(set))
@@ -511,6 +511,15 @@ impl Node for RunOutput {
         if let Some((status, _)) = self.0.outcome().filter(|(status, _)| *status != 0) {
             report(format_args!("`{}` ({}) failed (exit {status})", self.0.label(), self.0.tool.name));
         }
+    }
+}
+
+impl RunOutput {
+    /// The directory at `path` (absolute) of the output, as a variable
+    /// ([`fs::at`](crate::fs::at)): `/out`, where a tool's programs
+    /// write their result by convention.
+    pub fn at(&'static self, path: &'static str) -> &'static crate::fs::Subtree {
+        crate::fs::at(self, path)
     }
 }
 

@@ -22,9 +22,10 @@
 //! `node_modules` never reaches the app directory itself: it is mounted
 //! over `/app/node_modules` in each program's own namespace.
 //!
-//! Each execution starts with a fresh scratch root (a tool's): npm's cache
-//! (`/tmp/npm-cache`) and anything else it wrote outside its output are
-//! gone at the next, so a run depends only on what it reads of its inputs
+//! Each execution writes in a layer of its own: npm's cache
+//! (`/tmp/npm-cache`) and anything else it wrote outside its output
+//! (`tool.keep(written_under(&["/app/node_modules"]))`) are gone at the
+//! next, so a run depends only on what it reads of its inputs
 //! (the store, npm, `/app`: what the action cache keys it by). Packages
 //! come from the mirror's cache instead.
 
@@ -95,8 +96,9 @@ pub fn setup(k: &mut Kernel, app: impl Into<sys::fs::Mounted>, cache: &'static C
         "--loglevel=error", // its errors and summary, on the dashboard
     ]);
     // npm: a tool with Node's binary from the store; its inputs the store,
-    // npm itself and the app; a scratch root (its cache and logs, gone at
-    // the next execution); its output node_modules.
+    // npm itself and the app; a root of its own (its cache and logs, in
+    // its layer: gone at the next execution); its output what it wrote in
+    // /app/node_modules.
     let scratch = sys::fs::Ram::new();
     scratch.dir("/root").dir("/tmp").symlink("/proc/self/exe", node.exe());
     let npm_tool = Tool::at(k, "npm", node.exe(), &["/nix/store", "/usr/lib/node_modules/npm", "/app"], move |p, fds, files| {
@@ -106,7 +108,7 @@ pub fn setup(k: &mut Kernel, app: impl Into<sys::fs::Mounted>, cache: &'static C
         // Sockets in the registry's `Net`, where only the mirror is.
         purebin_net::Sockets::new(registry, fds).register(p);
     });
-    npm_tool.env(ENV).scratch_root(scratch).output_at("/app/node_modules");
+    npm_tool.env(ENV).root(scratch).keep(sys::fs::written_under(&["/app/node_modules"]));
     // Executed only if the cache has no execution with the same inputs
     // (what it read of them); else the recorded node_modules is its result.
     let npm = npm_tool.run(&argv, &[node.store().into(), node.npm().into(), app.into()]);
@@ -121,8 +123,9 @@ pub fn setup(k: &mut Kernel, app: impl Into<sys::fs::Mounted>, cache: &'static C
         register(&node, p, fds, files);
         purebin_net::Sockets::new(net, fds).register(p);
     });
-    server_tool.env(ENV).scratch_root(scratch);
-    let server = server_tool.run(&["node", "/app/server.js"], &[node.store().into(), app.into(), sys::fs::last_ready(npm.output()).into()]);
+    server_tool.env(ENV).root(scratch);
+    let node_modules = npm.output().at("/app/node_modules");
+    let server = server_tool.run(&["node", "/app/server.js"], &[node.store().into(), app.into(), sys::fs::last_ready(node_modules).into()]);
     k.serve(server);
 
     // A dashboard: what each program read, why it restarted, what its
@@ -131,7 +134,7 @@ pub fn setup(k: &mut Kernel, app: impl Into<sys::fs::Mounted>, cache: &'static C
     let dashboard = purebin_dashboard::serve(k, net);
     dashboard.run(npm).run(server);
     let files = purebin_dashboard_files::serve(k, net);
-    files.show("/app", app).show("/node_modules", npm);
+    files.show("/app", app).show("/node_modules", node_modules);
     dashboard.link("Files", purebin_dashboard_files::PORT);
 
     Scenario { npm, server, net, dashboard, files }

@@ -443,10 +443,11 @@ program that mounts one starts once it's there. The model is in
 ```rust
 cache.use_for_runs();                                    // runs answered from the cache when they can be
 let npm = Tool::at(k, "npm", node.exe(), &["/nix/store", "/usr/lib/node_modules/npm", "/app"], setup);
-npm.scratch_root(scratch).output_at("/app/node_modules"); // its output: node_modules
+npm.root(scratch).keep(sys::fs::written_under(&["/app/node_modules"])); // its output: what it wrote there
 let deps = npm.run(&argv, &[node.store().into(), node.npm().into(), app.into()]); // app: a Timeline (or a host directory)
+let node_modules = deps.output().at("/app/node_modules");  // that directory, as a variable
 let server_tool = Tool::at(k, "server", node.exe(), &["/nix/store", "/app", "/app/node_modules"], setup);
-let server = server_tool.run(&["node", "/app/server.js"], &[node.store().into(), app.into(), sys::fs::last_ready(deps).into()]);
+let server = server_tool.run(&["node", "/app/server.js"], &[node.store().into(), app.into(), sys::fs::last_ready(node_modules).into()]);
 k.serve(server);                                         // starts once deps has its result; restarts when what it read changed
 ```
 

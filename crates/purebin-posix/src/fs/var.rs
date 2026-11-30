@@ -159,3 +159,39 @@ impl Var for LastReady {
         self.input.kind()
     }
 }
+
+/// The directory at `path` of what `var` holds, as a variable of its own
+/// ([`at`]): a run's output's `/out`, `npm`'s `node_modules`.
+pub struct Subtree {
+    var: &'static dyn Var,
+    path: &'static str,
+    /// What it holds while `var` has nothing at `path` (one tree, so it
+    /// stays the same value).
+    empty: Tree,
+}
+
+/// The directory at `path` (absolute) of what `var` holds, as a variable:
+/// ready when `var` is, empty while it has nothing there. Lives for the
+/// rest of the run.
+pub fn at(var: &'static dyn Var, path: &'static str) -> &'static Subtree {
+    assert!(path.starts_with('/'), "fs::at: an absolute path: {path}");
+    Box::leak(Box::new(Subtree { var, path, empty: Tree::empty() }))
+}
+
+impl Node for Subtree {
+    fn ready(&self) -> bool {
+        self.var.ready()
+    }
+    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
+        each(self.var);
+    }
+}
+
+impl Var for Subtree {
+    fn tree(&self) -> Tree {
+        self.var.tree().subtree(self.path).unwrap_or_else(|| self.empty.clone())
+    }
+    fn kind(&self) -> Kind {
+        self.var.kind()
+    }
+}

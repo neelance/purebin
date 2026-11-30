@@ -623,6 +623,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "outputs"
+version = "0.1.0"
+dependencies = [
+ "purebin",
+ "purebin-posix",
+ "purebin-timeline",
+]
+
+[[package]]
 name = "overlay"
 version = "0.1.0"
 dependencies = [

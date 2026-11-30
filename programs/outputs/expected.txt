@@ -1,0 +1,18 @@
+written, but /tmp (the default) (status Some(0)):
+  /a.txt: "a\nand more\n"
+  /empty/
+  /out/
+  /out/result.txt: "result\n"
+everything (status Some(0)):
+  /a.txt: "a\nand more\n"
+  /empty/
+  /keep/
+  /keep/c.txt: "c\n"
+  /out/
+  /out/result.txt: "result\n"
+  /tmp/
+  /tmp/scratch.txt: "scratch\n"
+written under /out (status Some(0)):
+  /out/
+  /out/result.txt: "result\n"
+/out alone: ["/result.txt"]

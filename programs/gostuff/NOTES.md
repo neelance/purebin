@@ -64,12 +64,12 @@ it with Go from the Nix store, once (see "How it's built").
   the standard library's source).
 - **The build** is a tool's run (`sys::run::Tool`): `go -C /src build -o
   /out/gostuff .` on the store at `/nix/store` and the source at `/src`,
-  in a scratch root (`/tmp`: `HOME`, `GOCACHE`, `GOPATH`, gone after the
+  in a root (`Tool::root`) (`/tmp`: `HOME`, `GOCACHE`, `GOPATH`, gone after the
   run). Its environment: `GOTOOLCHAIN=local`, `GOPROXY=off` (nothing is
   downloaded), `CGO_ENABLED=0`, `GOFLAGS=-trimpath -buildvcs=false`,
   `GOROOT` (the go binary is trimmed: it can't find it itself), `GOGC=25`
   (the compiler's heap). Telemetry is off through its config file in the
-  scratch root (else the go command maps counter files and starts a
+  root (`Tool::root`) (else the go command maps counter files and starts a
   sidecar).
 - **Its tools**: the go command starts `compile`, `asm` and `link` from
   GOROOT's `pkg/tool/linux_arm64/` with vfork and `execve` (112 of them
@@ -93,7 +93,7 @@ At least 608 MiB of the 1 GiB stayed free at each exec; 383 MiB in use
 at the end.
 
 **The build happens once.** The go tool's runs are keyed by a label
-(`tool.identity("go build 1")`) instead of the kernel image, and the
+(`tool.identity("go build 2")`; 2 since its output is its layer's `/out`) instead of the kernel image, and the
 cache keeps such records across `xtask test`s (`labelled/`): the first
 test builds, later ones (and other kernels with the same tool, argv and
 environment) take the binary from the cache, also after the harness
