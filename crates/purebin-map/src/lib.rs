@@ -20,9 +20,9 @@
 //! A chain per item: a second tool whose input is the first one's output.
 //!
 //! ```ignore
-//! let size = Tool::new(k, "size", LUA, &["/", "/tool"], |p, fds, files| { /* ... */ });
+//! let size = Tool::new(k, "size", SIZE, &["/"], |p, fds, files| { /* ... */ });
 //! let a = g.run(generate, &["gen", path], &[input.into()]);
-//! let b = g.run(size, &["lua", "/tool/size.lua", &h], &[a.into(), script.into()]);
+//! let b = g.run(size, &["size", &h], &[a.into()]);
 //! g.merge(b);                                // only b's output goes into the result
 //! ```
 //!

@@ -1,6 +1,0 @@
-The kernel loads one program and nothing else.
-Each program gets the system calls it needs, and the kernel
-stops at the first call that has no handler yet.
-A handler can be honest, or it can take a shortcut,
-as long as the program cannot tell the difference.
-The files live in memory, and the memory never moves.

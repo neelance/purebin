@@ -47,8 +47,8 @@ Reference paths are relative to the upstream repositories:
   move, it moves page mappings instead of copying data (`sentry/mm/syscalls.go`
   "Handle in-place growing", `movePMAsLocked`). Ours always maps a new region
   and copies, which faults in every untouched page of the old one and keeps
-  both copies; Lua's growing tables (`programs/lua`) paid ~3× the final
-  size.
+  both copies: a program growing a large array by `realloc` pays ~3×
+  its final size (measured with Lua's tables).
   - S: if the region is the last one allocated, just extend it (with or
     without `MREMAP_MAYMOVE`).
   - M: an `mmu::move_pages` that relinks page-table entries, with a TLB

@@ -6,7 +6,7 @@
 //!
 //! ```ignore
 //! k.exit_code(p);                                         // p's exit status
-//! k.exit_code(purebin::exit_code::last(&[lua, wc]));      // both run; wc's status (a shell pipeline)
+//! k.exit_code(purebin::exit_code::last(&[gen, wc]));      // both run; wc's status (a shell pipeline)
 //! k.exit_code(purebin::exit_code::first_failure(&[a, b])); // both run; 0, or the first failure
 //! k.exit_code(purebin::exit_code::merge(&[a, b], |codes| codes.iter().copied().max().unwrap()));
 //! ```
