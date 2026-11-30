@@ -7,4 +7,4 @@ arguments do, so a run's key holds argv (and the environment): `b` is
 executed instead of taking `a`'s record. Kernel arguments that reach a
 run's argv (not part of the kernel image) are covered the same way.
 
-Rebuild `bin/echo` with `user/build.sh` (zig).
+`bin/echo` is built by `user/build.sh` (zig; xtask runs it when the source changed).

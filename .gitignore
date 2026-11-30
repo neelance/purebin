@@ -1,1 +1,5 @@
 target/
+# Program binaries, built from user/ by xtask (links to another program's
+# binary are in the repository: `git add -f` a new one).
+programs/*/bin/*
+crates/*/bin/*

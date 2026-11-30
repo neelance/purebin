@@ -22,4 +22,4 @@ Shortcuts (see `sys::spawn`): no signals (no `SIGCHLD`); `rt_sigprocmask`
 is accepted and ignored; the child's descriptor table and `Files` (none
 here) are made by its template's setup.
 
-Rebuild the binaries with `user/build.sh` (zig).
+The binaries are built by `user/build.sh` (zig; xtask runs it when the source changed).

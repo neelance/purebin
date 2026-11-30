@@ -22,7 +22,7 @@ explained there.
 ## The loop
 
 ```bash
-cargo xtask new <name> path/to/binary   # scaffolds programs/<name>/
+cargo xtask new <name> path/to/prog.c   # scaffolds programs/<name>/ (and builds it)
 cargo xtask run <name>                  # stops at the first missing syscall
 # add the handler it suggests to programs/<name>/src/main.rs, run again, repeat
 ```
@@ -357,11 +357,14 @@ Prefer the smallest behavior that keeps *this* program correct:
   closure (`purebin_fetch::nix`: `programs/nix-hello`, `programs/sqlite3`,
   `programs/esbuild`).
 - Assembly: `programs/hello-asm/user/build.sh`.
-- Binaries are committed with the program and embedded with
-  `purebin::include_aligned!`. Large is fine (hello-rust is 0.6 MiB): pages
-  are mapped in place, shared and copied on write. Too big to commit
-  (Node): from the Nix store (`purebin_fetch::nix`, `purebin_node`),
-  fetched and cached by the kernel.
+- Binaries aren't committed: `user/build.sh` builds `bin/` from the
+  source in `user/`, and `xtask run/trace/test` runs it whenever the
+  source changed (a stamp in `bin/`; about 2 s for all of them from
+  scratch). They're embedded with `purebin::include_aligned!("../bin/x")`.
+  Large is fine: pages are mapped in place, shared and copied on write.
+  Other programs come from the Nix store (`purebin_fetch::nix`,
+  `purebin_node`), fetched and cached by the kernel. A link in `bin/` to
+  another program's binary is committed (`git add -f`: `bin/` is ignored).
 - Keep the source and build script in `programs/<name>/user/`, data files
   in `programs/<name>/files/`. Don't stage anything in a new directory
   under `programs/` before `xtask new`: every directory there must be a

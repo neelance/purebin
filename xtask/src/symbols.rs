@@ -41,6 +41,7 @@ impl Symbols {
                 .ok()?
                 .filter_map(|e| e.ok())
                 .filter(|e| std::fs::metadata(e.path()).is_ok_and(|m| m.is_file())) // links too
+                .filter(|e| !e.file_name().to_string_lossy().starts_with('.')) // the build stamp
                 .collect();
             files.sort_by_key(|e| e.file_name());
             let elf = std::fs::read(files.first()?.path()).ok()?;

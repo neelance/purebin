@@ -8,4 +8,4 @@ changed: only the first re-reads what the program read (re-hashes the
 file); the others see the source still holding the same tree. After an
 edit, the next check re-reads and finds `/src/in.txt` changed: 2 in all.
 
-Rebuild `bin/read` with `user/build.sh` (zig).
+`bin/read` is built by `user/build.sh` (zig; xtask runs it when the source changed).

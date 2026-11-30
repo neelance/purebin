@@ -1,5 +1,5 @@
 //! Host-side tool. Usage:
-//!   cargo xtask new <program> <linux-binary>  scaffold programs/<program>/
+//!   cargo xtask new <program> <source.c>     scaffold programs/<program>/
 //!   cargo xtask run <program> [--release]     build and boot interactively
 //!   cargo xtask trace <program> [--release]   same, logging every syscall
 //!       [--only=futex,clone]                  ... or only these syscalls
@@ -25,6 +25,10 @@
 //! (required for them; macOS 26+, no root), named `<program>.local` while
 //! it runs (`local_name.rs`), and each port is there under its own number.
 //!
+//! Before building kernels, `run`, `trace` and `test` build the binaries
+//! programs run from their source where it changed (`user/build.sh` into
+//! `bin/`, which isn't in the repository: `user_bins.rs`).
+//!
 //! A program lives in `programs/<name>/`. `test` compares the UART output with
 //! `expected.txt`, the exit code with `expected_exit` (default 0), and each
 //! file under `expected_files/` with the file the kernel exported at that
@@ -36,6 +40,7 @@ mod local_name;
 mod stop;
 mod qmp;
 mod symbols;
+mod user_bins;
 
 use kernel_stream::Event;
 use std::collections::BTreeMap;
@@ -79,14 +84,14 @@ fn main() -> ExitCode {
         kernel_args: kargs.iter().map(|a| a.to_string()).collect(),
     };
     match rest.as_slice() {
-        ["new", name, binary] => new(name, Path::new(binary)),
+        ["new", name, source] => new(name, Path::new(source)),
         ["run", name] => run(name, false, &opts),
         ["trace", name] => run(name, true, &opts),
         ["test", names @ ..] => test(names, &opts),
         _ => {
             let flags = "[--release] [--accel|--emulate] [--fp-save-always]";
             eprintln!(
-                "usage: cargo xtask new <program> <linux-binary>\n       \
+                "usage: cargo xtask new <program> <source.c>\n       \
                  cargo xtask run <program> [name=value...] {flags}\n       \
                  cargo xtask trace <program> [name=value...] {flags} [--only=futex,clone,...]\n       \
                  cargo xtask test [program...] {flags}"
@@ -503,6 +508,9 @@ fn traced_syscall(line: &str) -> Option<&str> {
 }
 
 fn run(name: &str, trace: bool, opts: &Options) -> ExitCode {
+    if let Err(e) = user_bins::build_all(&root()) {
+        return fail(&e);
+    }
     let kernel = match build(name, trace, opts).and_then(|k| Records::read(&k)) {
         Ok(k) => k,
         Err(e) => return fail(&e),
@@ -921,6 +929,12 @@ fn test(names: &[&str], opts: &Options) -> ExitCode {
         names.iter().map(|s| s.to_string()).collect()
     };
 
+    // The programs' binaries (not in the repository) from their source.
+    if let Err(e) = user_bins::build_all(&root()) {
+        println!("FAIL {e}");
+        return ExitCode::FAILURE;
+    }
+
     // The ready-made handler list (`purebin::ready`) names real handlers.
     let checked = Command::new(std::env::var("CARGO").unwrap_or("cargo".into()))
         .current_dir(root())
@@ -1101,7 +1115,7 @@ fn check_absent(dir: &Path, kernel: &Records) -> Result<Option<String>, String> 
     )))
 }
 
-fn new(name: &str, binary: &Path) -> ExitCode {
+fn new(name: &str, source: &Path) -> ExitCode {
     let valid = !name.is_empty()
         && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
         && name.starts_with(|c: char| c.is_ascii_lowercase());
@@ -1110,9 +1124,31 @@ fn new(name: &str, binary: &Path) -> ExitCode {
     }
     let dir = root().join("programs").join(name);
     if dir.exists() {
-        return fail(&format!("{} already exists", dir.display()));
+        return fail(&format!("programs/{name} already exists"));
     }
-    let elf = match std::fs::read(binary) {
+    // The binary is built from its source (`bin/` isn't in the repository).
+    if source.extension().is_none_or(|e| e != "c") {
+        return fail("give a C source (.c); for other languages write programs/<name>/user/ with a build.sh, and take existing programs from the Nix store (see README.md)");
+    }
+    let c_source = match std::fs::read(source) {
+        Ok(b) => b,
+        Err(e) => return fail(&format!("{}: {e}", source.display())),
+    };
+    let bin_name = source.file_stem().unwrap().to_string_lossy().into_owned();
+    let made = (|| -> std::io::Result<()> {
+        std::fs::create_dir_all(dir.join("user"))?;
+        std::fs::write(dir.join("user").join(format!("{bin_name}.c")), &c_source)?;
+        std::fs::write(dir.join("user/build.sh"), C_BUILD_SH)?;
+        Ok(())
+    })();
+    if let Err(e) = made {
+        return fail(&e.to_string());
+    }
+    if let Err(e) = user_bins::build_all(&root()) {
+        return fail(&e);
+    }
+    let binary = dir.join("bin").join(&bin_name);
+    let elf = match std::fs::read(&binary) {
         Ok(b) => b,
         Err(e) => return fail(&format!("{}: {e}", binary.display())),
     };
@@ -1120,7 +1156,6 @@ fn new(name: &str, binary: &Path) -> ExitCode {
         Ok(d) => d,
         Err(e) => return fail(&format!("{}: {e}", binary.display())),
     };
-    let bin_name = binary.file_name().unwrap().to_string_lossy().into_owned();
     // A dynamically linked program needs its dynamic loader and libraries as
     // files: glibc from the Nix store, whose store path the harness pins, so
     // the lines start commented out.
@@ -1179,27 +1214,25 @@ fn new(name: &str, binary: &Path) -> ExitCode {
         ("NOTES.md", format!(
             "# {name}\n\nKernel for `bin/{bin_name}`.\n\n\
              ## Shortcuts taken\n\n- (none yet)\n\n\
-             ## Where the binary comes from\n\n- (how it was built, or where it was downloaded)\n"
+             ## Where the binary comes from\n\n`user/{bin_name}.c`, built by `user/build.sh` (zig; xtask runs it\n\
+             when the source changed: `bin/` isn't in the repository).\n"
         )),
     ];
     let result = (|| -> std::io::Result<()> {
         std::fs::create_dir_all(dir.join("src"))?;
-        std::fs::create_dir_all(dir.join("bin"))?;
         for (path, content) in &files {
             std::fs::write(dir.join(path), content)?;
         }
-        std::fs::write(dir.join("bin").join(&bin_name), &elf)?;
         Ok(())
     })();
     if let Err(e) = result {
         return fail(&e.to_string());
     }
-    println!("created programs/{name}/ with src/main.rs, bin/{bin_name}, NOTES.md");
+    println!("created programs/{name}/ with src/main.rs, user/{bin_name}.c and build.sh (built: bin/{bin_name}), NOTES.md");
     println!("next: cargo xtask run {name}   (stops at the first unimplemented syscall)");
     println!("also add, as needed:");
     println!("  programs/{name}/expected.txt   exact stdout, for `cargo xtask test`");
     println!("  programs/{name}/expected_exit  exit code, if not 0");
-    println!("  programs/{name}/user/          the binary's source and build script");
     println!("  programs/{name}/files/         data files the program reads (root.file)");
     println!("  programs/{name}/expected_files/ files the program must write (files.export)");
     println!("guide: README.md");
@@ -1247,3 +1280,19 @@ fn fail(msg: &str) -> ExitCode {
     eprintln!("xtask: {msg}");
     ExitCode::FAILURE
 }
+
+/// `xtask new`'s build script: every `*.c` in `user/` into `bin/<name>`,
+/// a static AArch64 Linux binary (musl), with zig.
+const C_BUILD_SH: &str = r#"#!/bin/sh
+# Builds bin/<name> from each <name>.c here as a static AArch64 Linux
+# binary (musl) using zig, then strips debug info but keeps symbols.
+# Needs zig and rustc on PATH. (Can't run on macOS: it makes raw Linux syscalls.)
+set -e
+cd "$(dirname "$0")"
+BIN="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin"
+for c in *.c; do
+    out="../bin/${c%.c}"
+    zig cc -target aarch64-linux-musl -static -O2 -o "$out" "$c"
+    "$BIN/llvm-objcopy" --strip-debug "$out"
+done
+"#;

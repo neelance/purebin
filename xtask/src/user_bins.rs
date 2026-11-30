@@ -1,0 +1,117 @@
+//! The binaries programs run, built from their source: they aren't in
+//! the repository. Each program (`programs/<name>/`) or crate
+//! (`crates/<name>/`) with a build script, `user/build.sh`, gets its
+//! `bin/` from it. A stamp there (`bin/.built`) holds a hash of the files
+//! under `user/` (but `target/`) the last build was made from; a build
+//! script runs again when they changed, or when the stamp is missing (a
+//! fresh checkout). Out-of-date ones build side by side.
+//!
+//! Links in `bin/` to another program's binary (`programs/lazy/bin/gen`
+//! to codegen's) are in the repository; every out-of-date `user/` is built
+//! before any kernel, so what they point at is there.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// The stamp: a hash of the sources the binaries in `bin/` were built from.
+const STAMP: &str = ".built";
+
+/// Builds every `bin/` whose sources changed since it was built.
+pub fn build_all(root: &Path) -> Result<(), String> {
+    let mut stale = Vec::new();
+    for parent in ["programs", "crates"] {
+        let Ok(entries) = std::fs::read_dir(root.join(parent)) else { continue };
+        for e in entries.flatten() {
+            let dir = e.path();
+            if !dir.join("user/build.sh").is_file() {
+                continue;
+            }
+            let hash = sources_hash(&dir.join("user"));
+            if std::fs::read_to_string(dir.join("bin").join(STAMP)).ok().as_deref() != Some(hash.as_str()) {
+                stale.push((dir, hash));
+            }
+        }
+    }
+    if stale.is_empty() {
+        return Ok(());
+    }
+    stale.sort();
+    let names: Vec<String> = stale.iter().map(|(d, _)| relative(root, d)).collect();
+    eprintln!("[xtask] building {} program binar{} from source: {}", stale.len(), if stale.len() == 1 { "y" } else { "ies" }, names.join(", "));
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let queue = std::sync::Mutex::new(stale.into_iter());
+    let failures = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| {
+                loop {
+                    let Some((dir, hash)) = queue.lock().unwrap().next() else { return };
+                    if let Err(e) = build_one(&dir, &hash) {
+                        failures.lock().unwrap().push(format!("{}: {e}", relative(root, &dir)));
+                    }
+                }
+            });
+        }
+    });
+    let failures = failures.into_inner().unwrap();
+    if failures.is_empty() { Ok(()) } else { Err(format!("building program binaries failed:\n{}", failures.join("\n"))) }
+}
+
+/// Runs `dir/user/build.sh`, then writes the stamp.
+fn build_one(dir: &Path, hash: &str) -> Result<(), String> {
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).map_err(|e| e.to_string())?;
+    let mut cmd = Command::new("sh");
+    cmd.arg(dir.join("user/build.sh"));
+    // A build script's cargo works on its own project (`user/`, its own
+    // workspace and target), not xtask's.
+    for (k, _) in std::env::vars() {
+        if k.starts_with("CARGO_") && k != "CARGO_HOME" {
+            cmd.env_remove(&k);
+        }
+    }
+    let out = cmd.output().map_err(|e| format!("could not run user/build.sh: {e}"))?;
+    if !out.status.success() {
+        let text = String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned();
+        let tail: Vec<&str> = text.lines().rev().take(20).collect::<Vec<_>>().into_iter().rev().collect();
+        return Err(format!("user/build.sh failed ({}):\n  {}", out.status, tail.join("\n  ")));
+    }
+    std::fs::write(bin.join(STAMP), hash).map_err(|e| e.to_string())
+}
+
+/// A hash of the files under `user` (their paths and contents), without
+/// build outputs (`target/`) and hidden files.
+fn sources_hash(user: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let mut files = Vec::new();
+    collect(user, user, &mut files);
+    files.sort();
+    let mut h = Sha256::new();
+    for (rel, path) in files {
+        h.update(rel.as_bytes());
+        h.update([0]);
+        h.update(std::fs::read(&path).unwrap_or_default());
+        h.update([0]);
+    }
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn collect(base: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') && name != ".cargo" || name == "target" {
+            continue;
+        }
+        let path = e.path();
+        if path.is_dir() {
+            collect(base, &path, out);
+        } else {
+            out.push((path.strip_prefix(base).unwrap().to_string_lossy().into_owned(), path));
+        }
+    }
+}
+
+fn relative(root: &Path, p: &Path) -> String {
+    p.strip_prefix(root).unwrap_or(p).display().to_string()
+}

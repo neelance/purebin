@@ -119,8 +119,10 @@ To write a kernel for a program, read `README.md` first.
     every entry of `ready_list.rs` names a real handler (`xtask test`
     builds it).
 - `programs/<name>/` — one kernel crate per program (scaffold with `xtask new`):
-  `src/main.rs` (the **harness**: the kernel's definition, its `setup`), `bin/` (the Linux binary), `expected.txt`, optional
-  `expected_exit`, `NOTES.md` (shortcuts taken), optional `user/` (binary source),
+  `src/main.rs` (the **harness**: the kernel's definition, its `setup`), `bin/` (the Linux binary: not
+  in the repository, built from `user/` by its `build.sh`, which xtask runs when the source
+  changed; a link there to another program's binary is committed), `expected.txt`, optional
+  `expected_exit`, `NOTES.md` (shortcuts taken), `user/` (the binary's source and build script),
   optional `files/` (data files embedded with `root.file`), optional
   `expected_files/` (files the program must have written, checked via `files.export`),
   optional `expected_absent` (symbol prefixes the kernel must not link, e.g.
@@ -129,11 +131,13 @@ To write a kernel for a program, read `README.md` first.
 
 ## Commands
 
-Tools (Homebrew): rustup, qemu, zig (builds C test programs). Rust targets
+Tools (Homebrew): rustup, qemu, zig (builds C test programs; xtask builds
+every program's binary from source before kernels), and Xcode's clang
+(`hello-asm`). Rust targets
 (from rust-toolchain.toml): aarch64-unknown-none-softfloat (kernels),
 aarch64-unknown-linux-musl (Rust test programs). rustup is keg-only: prefix with `export PATH=/opt/homebrew/opt/rustup/bin:$PATH` if `cargo` is missing.
 
-- `cargo xtask new <program> <binary>` — scaffold a program kernel
+- `cargo xtask new <program> <source.c>` — scaffold a program kernel (its `user/`, built)
 - `cargo xtask run <program>` — build and boot in QEMU (exit code = kernel's exit code)
 - `cargo xtask trace <program> [--only=futex,clone]` — same, logging every syscall (or just those)
   (`run`, `trace` and `test` add `<function+off>` to `pc`/`lr` addresses in kernel reports)

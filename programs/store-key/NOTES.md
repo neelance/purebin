@@ -11,4 +11,4 @@ record. As when a harness picks the version with a kernel argument,
 which isn't part of the kernel image.
 
 Needs cache.nixos.org the first time (then the store paths are cached).
-Rebuild `bin/version` with `user/build.sh` (zig).
+`bin/version` is built by `user/build.sh` (zig; xtask runs it when the source changed).

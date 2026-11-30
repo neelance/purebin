@@ -17,4 +17,4 @@ when it started (`Files::mount` of a `Var`), while the source already
 says `two`. (This was `programs/map-snapshot`, with a map, a C reader
 and a sleep; any variable shows it.)
 
-Rebuild `bin/show` with `user/build.sh` (zig).
+`bin/show` is built by `user/build.sh` (zig; xtask runs it when the source changed).
