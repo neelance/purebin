@@ -127,6 +127,9 @@ pub struct Tool {
     scratch: Cell<Option<&'static Ram>>,
     /// Where an execution's output is mounted (`/out` unless set).
     output_at: Cell<&'static str>,
+    /// What its runs' records are keyed by instead of the kernel image
+    /// ([`identity`](Self::identity)).
+    identity: Cell<Option<&'static str>>,
     /// After an aborted execution: the first wait and the longest (ms).
     pub(super) retry: Cell<(u64, u64)>,
     workers: RefCell<Vec<&'static Worker>>,
@@ -168,6 +171,7 @@ impl Tool {
             points,
             scratch: Cell::new(None),
             output_at: Cell::new("/out"),
+            identity: Cell::new(None),
             retry: Cell::new((super::RETRY_FIRST_MS, super::RETRY_MAX_MS)),
             workers: RefCell::default(),
             runs: RefCell::default(),
@@ -211,6 +215,21 @@ impl Tool {
         self
     }
 
+    /// Its runs' records are keyed by `label` instead of by the kernel image
+    /// (what the engine keys runs by by default: everything the kernel
+    /// gives a process). A record then stands for other kernels too, and
+    /// for later boots: the action cache keeps such records across
+    /// `xtask test`s (`labelled/`), so a build step happens once. The label
+    /// stands for what its read sets can't see: this tool's syscall table
+    /// and how the library's handlers behave for it; change it when those
+    /// change in a way that matters. Its binary and inputs are in the read
+    /// sets already (a store path by its name). At setup, before its runs.
+    pub fn identity(&'static self, label: &'static str) -> &'static Tool {
+        assert!(self.runs.borrow().is_empty(), "tool {}: identity before its runs", self.name);
+        self.identity.set(Some(label));
+        self
+    }
+
     /// Its template: what its processes are (e.g. to decide their
     /// `execve`s: [`Processes::adopt`](crate::spawn::Processes::adopt)).
     pub fn template(&self) -> &'static Template {
@@ -241,7 +260,7 @@ impl Tool {
         if let Some(run) = self.runs.borrow().get(&id) {
             return run;
         }
-        let key = RunKey { name: String::from(self.name), argv: id.0.clone(), env: self.template.environment() };
+        let key = RunKey { name: String::from(self.name), argv: id.0.clone(), env: self.template.environment(), identity: self.identity.get() };
         let run: &'static Run = Box::leak(Box::new(Run {
             tool: self,
             argv: id.0.clone(),

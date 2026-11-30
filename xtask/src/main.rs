@@ -599,7 +599,8 @@ fn boot(records: &Records, capture: bool, timeout: Option<Duration>, opts: &Opti
     let (mut cmd, _vmnet) = qemu(records, &cache_dir, &tmp.0, opts)?;
     // A test's cache starts with the content-addressed part of the
     // project's (blobs, trees, downloads: Node's download isn't fetched
-    // again for each test); new content goes back after the boot.
+    // again for each test; labelled records: a build step happens once);
+    // new content goes back after the boot.
     let share_content = capture && cache_dir.exists();
     if share_content {
         link_content(&shared_cache, &cache_dir);
@@ -676,25 +677,36 @@ fn boot(records: &Records, capture: bool, timeout: Option<Duration>, opts: &Opti
 }
 
 /// Hard-links (or copies, across file systems) the files of the action
-/// cache that don't depend on the kernel (`blobs`, `trees`, `downloads`:
-/// named by their content or by what they were made from, never changed in
-/// place) from cache directory `from` into `to`, where they're missing.
-/// The kernel checks blobs and trees when it reads them.
+/// cache that don't depend on the kernel image (`blobs`, `trees`,
+/// `downloads`, and `labelled`'s records, a directory per key: named by
+/// their content or by what they were made from, never changed in place)
+/// from cache directory `from` into `to`, where they're missing. The
+/// kernel checks blobs and trees when it reads them.
 fn link_content(from: &Path, to: &Path) {
     for dir in ["blobs", "trees", "downloads"] {
-        let Ok(entries) = std::fs::read_dir(from.join(dir)) else { continue };
-        let _ = std::fs::create_dir_all(to.join(dir));
-        for e in entries.flatten() {
-            let name = e.file_name();
-            if name.to_string_lossy().starts_with('.') || !e.file_type().is_ok_and(|t| t.is_file()) {
-                continue; // a temporary file
-            }
-            let dest = to.join(dir).join(&name);
-            if !dest.exists() && std::fs::hard_link(e.path(), &dest).is_err() {
-                let tmp = to.join(dir).join(temp_name());
-                if std::fs::copy(e.path(), &tmp).is_ok() {
-                    let _ = std::fs::rename(&tmp, &dest);
-                }
+        link_files(&from.join(dir), &to.join(dir));
+    }
+    let Ok(keys) = std::fs::read_dir(from.join("labelled")) else { return };
+    for k in keys.flatten().filter(|k| k.file_type().is_ok_and(|t| t.is_dir())) {
+        link_files(&k.path(), &to.join("labelled").join(k.file_name()));
+    }
+}
+
+/// The files of directory `from` into `to` (made if missing), where
+/// they're missing there: hard-linked, else copied.
+fn link_files(from: &Path, to: &Path) {
+    let Ok(entries) = std::fs::read_dir(from) else { return };
+    let _ = std::fs::create_dir_all(to);
+    for e in entries.flatten() {
+        let name = e.file_name();
+        if name.to_string_lossy().starts_with('.') || !e.file_type().is_ok_and(|t| t.is_file()) {
+            continue; // a temporary file
+        }
+        let dest = to.join(&name);
+        if !dest.exists() && std::fs::hard_link(e.path(), &dest).is_err() {
+            let tmp = to.join(temp_name());
+            if std::fs::copy(e.path(), &tmp).is_ok() {
+                let _ = std::fs::rename(&tmp, &dest);
             }
         }
     }

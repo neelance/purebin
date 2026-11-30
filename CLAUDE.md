@@ -58,7 +58,8 @@ To write a kernel for a program, read `README.md` first.
     other runs: their results, or `run.last_good()`, their last good
     output only; live file systems), a node and a variable holding its
     last good output, decided by the engine the harness picked once (plain:
-    always executed; the action cache: `cache.use_for_runs()`); a result
+    always executed; the action cache: `cache.use_for_runs()`; its records
+    keyed by the kernel image, or by a tool's label, `tool.identity`); a result
     stands while what it read holds, and an execution is cancelled (the
     run executed again) once something it has read changed; an aborted
     one is retried after a backoff; a server is a run whose execution
@@ -141,9 +142,10 @@ aarch64-unknown-linux-musl (Rust test programs). rustup is keg-only: prefix with
 - run/trace/test use the Mac's hypervisor (HVF) where there is one (Apple
   Silicon), else they emulate the CPU. `--emulate` asks for emulation
   (instruction tracing, a second check), `--accel` insists on HVF (what
-  each mode offers: xtask's module docs). The suite: ~20 s accelerated, ~4 min emulated
-  (the longest test, `go-build`, ~18 s accelerated and ~4 min emulated: Go
-  from the Nix store builds a program; the next, `git-clone`, ~4 s).
+  each mode offers: xtask's module docs). The suite: ~20 s accelerated, ~1¾ min emulated
+  (the longest test, `go-build`: Go from the Nix store builds a program,
+  ~18 s accelerated and ~4 min emulated the first time, then from the
+  cache ~9 s and ~1¾ min, mostly unpacking Go; the next, `git-clone`, ~4 s).
 - `--release` (run/trace/test): builds with the release profile (the
   default is debug, which the suite's timings above are for).
 - `--fp-save-always` (run/trace/test): a diagnostic build that saves the programs'
@@ -188,8 +190,10 @@ every `.purebin_*` section once per kernel (`Records`).
   a fresh temp dir per `xtask test`, so tests never depend on earlier runs)
   and writes the kernel image's SHA-256 to `kernels/<key>` in it. A test's
   cache starts with the content-addressed part of `target/purebin-cache`
-  (`blobs`, `trees`, `downloads`, hard-linked), and new content goes back:
-  Node is downloaded once, not per test.
+  (`blobs`, `trees`, `downloads`, and `labelled`: runs of a tool keyed by
+  a label instead of the kernel image, `tool.identity(label)`;
+  hard-linked), and new content goes back: Node is downloaded once, and
+  go-build's build happens once, not per test.
 - Ports reachable from the Mac (`host_port!`): records in
   `.purebin_host_ports`. They need vmnet-helper (Homebrew tap
   `nirs/vmnet-helper`, macOS 26+, no root; xtask fails without it, with

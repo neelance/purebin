@@ -34,9 +34,23 @@ built. The output is gostuff's, then the build's exit status.
 |---|---|---|
 | boot to the go command (fetch from the cache, unpack and check 280 MB) | 7.9 s | 123 s |
 | the build (112 tool runs) and gostuff | 9.6 s | 112 s |
+| the whole test, the build from the cache | 9.3 s | 105 s |
 
 At least 608 MiB of the 1 GiB stayed free at each exec; 383 MiB in use
-at the end. Nothing is cached between boots yet: every run builds.
+at the end.
+
+**The build happens once.** The go tool's runs are keyed by a label
+(`tool.identity("go build 1")`) instead of the kernel image, and the
+cache keeps such records across `xtask test`s (`labelled/`): the first
+test builds, later ones (and other kernels with the same tool, argv and
+environment: gostuff's, next) take the binary from the cache, also
+after the harness changed. The kernel log says which ("go-build: 1
+executions, 0 cache hits" or "0 executions, 1 cache hits"); the output
+is the same. Go's closure is still fetched and unpacked to check the
+record's reads (its store path by name), which is what's left of the
+time. Bump the label when what the kernel gives the go command or its
+tools changes in a way that matters (its syscall tables, handlers it
+relies on): a record from before would otherwise stand.
 
 ## What the kernel needed
 

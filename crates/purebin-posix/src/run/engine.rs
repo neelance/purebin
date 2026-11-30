@@ -10,11 +10,16 @@ use crate::fs::{FileSystem, Reads, Tree};
 
 /// What a run is looked up and stored under: its tool's name, arguments
 /// and environment (the engine adds what else says what the run does,
-/// such as the kernel's identity). Its inputs are checked separately.
+/// such as the kernel's identity, or the tool's label instead:
+/// [`Tool::identity`](super::Tool::identity)). Its inputs are checked
+/// separately.
 pub struct RunKey {
     pub name: String,
     pub argv: Vec<String>,
     pub env: &'static [&'static str],
+    /// The tool's label, standing for what the kernel gives its processes
+    /// (else the kernel image does).
+    pub identity: Option<&'static str>,
 }
 
 /// An engine's answer to a run about to decide ([`Engine::decide`]).

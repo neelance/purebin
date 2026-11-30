@@ -50,6 +50,7 @@ const ENV: &[&str] = &[
 
 fn setup(k: &mut Kernel) {
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
+    cache.use_for_runs(); // the build answered from the cache when it can be
     let downloads = purebin_fetch::download::Downloads::new(k, cache, purebin_net::Net::new());
     let go = downloads.nix().closure(GO);
     // The source: gostuff's.
@@ -72,7 +73,9 @@ fn setup(k: &mut Kernel) {
         procs.started(p, fds);
         go_syscalls(p, fds, files, procs);
     });
-    go_tool.env(ENV).scratch_root(scratch);
+    // Its records are keyed by this label, not by the kernel image: a
+    // build stands for later boots and other kernels (gostuff's).
+    go_tool.env(ENV).scratch_root(scratch).identity("go build 1");
     let child = move |p: &'static Program, fds: &'static Fds| go_syscalls(p, fds, files_now.get().expect("a go execution").share(fds), procs);
     procs.adopt(go_tool.template(), child); // its vfork children, until they exec
     // The tools it execs: the compiler, assembler and linker.
@@ -99,6 +102,8 @@ fn setup(k: &mut Kernel) {
     files.mount("/build", build);
     gostuff_syscalls(p, fds, files);
     k.exit_code(purebin_timeline::then(p, move |_| {
+        // Executed or from the cache (the kernel log says which): the same.
+        purebin::klog!("go-build: {} executions, {} cache hits", build.executions(), build.hits());
         println!("built by go: exit {}", purebin::exit_code::ExitCode::status(build).unwrap_or(999));
     }));
 }

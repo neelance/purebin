@@ -24,6 +24,9 @@
 //!   environment): its output tree, its read sets ([`Reads`]: paths, kinds,
 //!   sizes, content hashes, misses; one per input), its exit status and
 //!   terminal output;
+//! - `labelled/<sha256 of label and key>/<sha256>`: the same, for a tool
+//!   keyed by a label of its own instead of the kernel image
+//!   (`Tool::identity`);
 //! - `downloads/<key>`: something fetched, by a key its fetcher makes
 //!   ([`Cache::named_blob`], [`Cache::named_tree`]): `blob <sha256>` (a
 //!   downloaded (`purebin_fetch::download`) file pinned by a hash other
@@ -31,10 +34,10 @@
 //!   (a git commit's checkout, `purebin_git`).
 //!
 //! Blobs and trees are checked when read: one whose content doesn't hash
-//! to its name counts as missing. `blobs`, `trees` and `downloads` don't
-//! depend on the kernel, so `xtask test` fills each test's fresh cache
-//! with them from `target/purebin-cache` (hard links) and takes new ones
-//! back; `runs` stays fresh per test.
+//! to its name counts as missing. `blobs`, `trees`, `downloads` and
+//! `labelled` don't depend on the kernel image, so `xtask test` fills each
+//! test's fresh cache with them from `target/purebin-cache` (hard links)
+//! and takes new ones back; `runs` stays fresh per test.
 //!
 //! As the engine of runs ([`Cache::use_for_runs`]), a run asks it
 //! whenever its inputs changed in a way its result read: a stored
@@ -129,7 +132,7 @@ pub fn open(rec: &'static HostCache) -> &'static Cache {
     let mut client = Client::connect(TAG).expect("the action cache isn't shared (run the kernel with xtask)");
     let mut identity = client.read_file(&[b"kernels/", rec.key()].concat()).expect("cache: no kernel identity from xtask");
     identity.retain(|b| b.is_ascii_hexdigit());
-    for dir in [&b"blobs"[..], b"trees", b"runs", b"downloads"] {
+    for dir in [&b"blobs"[..], b"trees", b"runs", b"labelled", b"downloads"] {
         client.mkdir(b"", dir).expect("cache: can't make its directories");
     }
     Box::leak(Box::new(Cache { client: RefCell::new(client), identity, temp: Cell::new(0), flights: RefCell::default(), known: RefCell::default() }))
@@ -161,10 +164,16 @@ impl Cache {
             id.extend_from_slice(arg.as_bytes());
             id.push(0);
         }
-        let dir = format!("runs/{}", hex(&sha256(&[&self.identity[..], b"\0", &id].concat()))).into_bytes();
+        // A labelled tool's records stand for any kernel: keyed by its
+        // label instead of the kernel image, kept across tests.
+        let (parent, identity) = match run.identity {
+            Some(label) => ("labelled", [b"label\0", label.as_bytes()].concat()),
+            None => ("runs", self.identity.clone()),
+        };
+        let dir = format!("{parent}/{}", hex(&sha256(&[&identity[..], b"\0", &id].concat()))).into_bytes();
         // The first key for the directory this boot makes it.
         let flight = *self.flights.borrow_mut().entry(dir.clone()).or_insert_with(|| {
-            self.client.borrow_mut().mkdir(b"runs", &dir[5..]).expect("cache: can't make a run directory");
+            self.client.borrow_mut().mkdir(parent.as_bytes(), &dir[parent.len() + 1..]).expect("cache: can't make a run directory");
             Box::leak(Box::new(Flight { runner: Cell::new(None) }))
         });
         Key { cache: self, dir, flight }
