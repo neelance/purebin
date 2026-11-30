@@ -183,7 +183,9 @@ pub enum Kind {
     /// Content-addressed: a path names its contents (the Nix store, at
     /// `/<hash>-<name>`), so which paths were read is enough: reads are
     /// recorded by name only, and with this identity (what the paths are
-    /// relative to: a store path, for a tree inside one).
+    /// relative to: a store path, for a tree inside one). A record of such
+    /// reads holds when the identity is the same, which is known before
+    /// the tree is fetched (`Reads::hold_named`).
     Named(&'static str),
     /// Changes while the kernel runs, or between boots (a [`Source`], an
     /// output's reader, a host directory, a git checkout): every read is

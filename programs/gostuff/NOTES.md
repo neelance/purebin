@@ -87,7 +87,7 @@ it with Go from the Nix store, once (see "How it's built").
 |---|---|---|
 | boot to the go command (fetch from the cache, unpack and check 280 MB) | 7.9 s | 123 s |
 | the build (112 tool runs) and gostuff | 9.6 s | 112 s |
-| the whole test, the build from the cache | 1.9 s | 6.9 s |
+| the whole test, the build from the cache | 1.4 s | 1.6 s |
 
 At least 608 MiB of the 1 GiB stayed free at each exec; 383 MiB in use
 at the end.
@@ -98,9 +98,11 @@ cache keeps such records across `xtask test`s (`labelled/`): the first
 test builds, later ones (and other kernels with the same tool, argv and
 environment) take the binary from the cache, also after the harness
 changed. The kernel log says which ("gostuff: built 1x, 0 cache hits"
-or "built 0x, 1 cache hits"); the output is the same. Go's closure is
-still read from the cache and unpacked to check the record's reads (its
-store path by name): ~0.3 s accelerated. Bump the label when what the kernel gives the go command or its
+or "built 0x, 1 cache hits"); the output is the same. On a hit Go's
+closure isn't fetched at all: the record's reads of the store hold by
+its identity (the pinned store path), and only a run that must execute
+fetches its store inputs (the kernel then uses 9 MiB instead of 383).
+Bump the label when what the kernel gives the go command or its
 tools changes in a way that matters (its syscall tables, handlers it
 relies on): a record from before would otherwise stand.
 

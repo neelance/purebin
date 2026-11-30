@@ -315,13 +315,15 @@ Reported and not fixed (small, or needing the structure above):
   by level today (a fetcher run per level).
 - **xz-compressed NARs** (older store paths), and binary caches other
   than cache.nixos.org (their keys in the harness).
-- **A store path ready without its NAR.** Each boot reads the cached
-  decompressed NAR, checks `NarHash` over all of it and unpacks it: for
-  Go (234 MB) ~0.3 s accelerated, even when gostuff's build comes from
-  the cache and Go never runs (it was ~8 s and ~2 min emulated until
-  `Bytes::pack` stopped checking the whole block per file). Two directions: keep an unpacked store path in the cache as a
-  tree (`trees/`, blobs per file; checked per file as read, or once
-  against its own hash recorded when it was first unpacked), so a boot
-  maps files instead of decompressing; or let a cached run's record be
-  checked without the closure unpacked, since a store path's reads are
-  by name (`Kind::Named`), and fetch it only if the run must execute.
+- **A store path ready without its NAR.** A boot that needs a store
+  path reads the cached decompressed NAR, checks `NarHash` over all of it
+  and unpacks it (Go, 234 MB: ~0.3 s accelerated). A run the cache
+  answers no longer fetches it at all (its reads hold by identity), so
+  this matters only where a program runs from the store. Keeping an
+  unpacked store path in the cache as a tree (`trees/`, blobs per file;
+  checked per file as read, or once against its own hash recorded when it
+  was first unpacked) would let a boot map files instead of decompressing.
+- **Identities that must be resolved.** A run decides with a store
+  path's identity, known at setup. A git checkout of a branch knows its
+  commit only after `ls-remote`: as an input whose identity is a node of
+  its own, a run over an unmoved branch could hit without cloning.

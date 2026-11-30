@@ -258,6 +258,15 @@ impl Reads {
         holds(&var.tree().view(), None, var.kind(), exported)
     }
 
+    /// True if `exported` (one read set of a content-addressed input,
+    /// [`Kind::Named`]) was recorded relative to `identity`: then every
+    /// path it read is as it was, since the identity names the contents.
+    /// Needs no tree: answered before the input is fetched.
+    #[doc(hidden)]
+    pub fn hold_named(identity: &str, exported: &[u8]) -> bool {
+        parse(exported).is_some_and(|seen| seen.get(NAMED).and_then(|s| s.link.as_deref()) == Some(identity.as_bytes()))
+    }
+
     /// True if `fs`, as it is now, looks as `exported` says (a live file
     /// system: a host directory).
     #[doc(hidden)]

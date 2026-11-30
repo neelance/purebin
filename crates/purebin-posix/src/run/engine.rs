@@ -32,6 +32,9 @@ pub enum Answer {
     Wait(&'static dyn Node),
     /// The execution started (`start`).
     Execute,
+    /// Nothing stored holds and nothing is in flight, and no `start` was
+    /// given: the run must execute (once its inputs' contents are here).
+    Miss,
 }
 
 /// What decides whether a run needs an execution, and keeps what one
@@ -40,8 +43,9 @@ pub trait Engine {
     /// A stored execution of `key` whose read sets hold now (`holds`:
     /// true for a record's, one set per input, in order); else, if one
     /// with this key is in flight, wait for it; else `start` starts one
-    /// (the node that will store it).
-    fn decide(&'static self, key: &RunKey, holds: &dyn Fn(&[Vec<u8>]) -> bool, start: &mut dyn FnMut() -> &'static dyn Node) -> Answer;
+    /// (the node that will store it, which holds the claim), or without
+    /// a `start`, [`Answer::Miss`] (no claim).
+    fn decide(&'static self, key: &RunKey, holds: &dyn Fn(&[Vec<u8>]) -> bool, start: Option<&mut dyn FnMut() -> &'static dyn Node>) -> Answer;
     /// Stores an execution of `key` that `ended` (an abort isn't a
     /// result), with its output, reads and terminal output; ends its claim.
     fn store(&'static self, key: &RunKey, ended: Ended, output: &'static dyn FileSystem, reads: &[&Reads], terminal: &[u8]) -> Result<(), Errno>;
@@ -51,9 +55,14 @@ pub trait Engine {
 struct Plain;
 
 impl Engine for Plain {
-    fn decide(&'static self, _key: &RunKey, _holds: &dyn Fn(&[Vec<u8>]) -> bool, start: &mut dyn FnMut() -> &'static dyn Node) -> Answer {
-        start();
-        Answer::Execute
+    fn decide(&'static self, _key: &RunKey, _holds: &dyn Fn(&[Vec<u8>]) -> bool, start: Option<&mut dyn FnMut() -> &'static dyn Node>) -> Answer {
+        match start {
+            Some(start) => {
+                start();
+                Answer::Execute
+            }
+            None => Answer::Miss,
+        }
     }
     fn store(&'static self, _key: &RunKey, _ended: Ended, _output: &'static dyn FileSystem, _reads: &[&Reads], _terminal: &[u8]) -> Result<(), Errno> {
         Ok(())

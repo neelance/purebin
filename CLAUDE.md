@@ -60,7 +60,8 @@ To write a kernel for a program, read `README.md` first.
     last good output, decided by the engine the harness picked once (plain:
     always executed; the action cache: `cache.use_for_runs()`; its records
     keyed by the kernel image, or by a tool's label, `tool.identity`); a result
-    stands while what it read holds, and an execution is cancelled (the
+    stands while what it read holds (a store path's reads by its identity
+    alone: fetched only if the run must execute), and an execution is cancelled (the
     run executed again) once something it has read changed; an aborted
     one is retried after a backoff; a server is a run whose execution
     doesn't end (`k.serve(run)`, `Run::executes_current`); a tool may

@@ -351,7 +351,7 @@ impl Cache {
 /// answered from a stored execution whose reads hold, or waits for one
 /// with its key in flight.
 impl Engine for Cache {
-    fn decide(&'static self, key: &RunKey, holds: &dyn Fn(&[Vec<u8>]) -> bool, start: &mut dyn FnMut() -> &'static dyn Node) -> Answer {
+    fn decide(&'static self, key: &RunKey, holds: &dyn Fn(&[Vec<u8>]) -> bool, start: Option<&mut dyn FnMut() -> &'static dyn Node>) -> Answer {
         self.key(key).decide(holds, start)
     }
     fn store(&'static self, key: &RunKey, ended: Ended, output: &'static dyn FileSystem, reads: &[&Reads], terminal: &[u8]) -> Result<(), purebin::Errno> {
@@ -390,14 +390,16 @@ impl Key {
     /// A stored execution whose read sets hold now (`holds`: true for a
     /// record's, one per input, in the order they were stored); else, if
     /// one with this key is in flight, wait for it; else `start` starts
-    /// one: the node that will store it, which holds the claim.
-    fn decide(&self, holds: &dyn Fn(&[Vec<u8>]) -> bool, start: &mut dyn FnMut() -> &'static dyn Node) -> Answer {
+    /// one: the node that will store it, which holds the claim (without
+    /// a `start`: a miss, no claim).
+    fn decide(&self, holds: &dyn Fn(&[Vec<u8>]) -> bool, start: Option<&mut dyn FnMut() -> &'static dyn Node>) -> Answer {
         if let Some((record, tree)) = self.cache.find_record(&self.dir, holds) {
             return Answer::Hit(record.status, tree, record.terminal, record.reads);
         }
         if self.flight.runner.get().is_some() {
             return Answer::Wait(self.flight);
         }
+        let Some(start) = start else { return Answer::Miss };
         self.flight.runner.set(Some(start()));
         Answer::Execute
     }
