@@ -54,10 +54,12 @@ pub fn written_except_tmp(path: &[u8], e: OutputEntry) -> bool {
 /// An output filter: what the run wrote under `dirs` (absolute), and the
 /// directories on the way there.
 pub fn written_under(dirs: &'static [&'static str]) -> impl Fn(&[u8], OutputEntry) -> bool + 'static {
-    move |path, e| {
-        let within = |outer: &[u8], inner: &[u8]| inner == outer || inner.starts_with(outer) && inner.get(outer.len()) == Some(&b'/');
-        e.written && dirs.iter().any(|d| within(d.as_bytes(), path) || e.dir && within(path, d.as_bytes()))
-    }
+    move |path, e| e.written && dirs.iter().any(|d| within(d.as_bytes(), path) || e.dir && within(path, d.as_bytes()))
+}
+
+/// True if absolute path `inner` is `outer` or under it.
+pub(super) fn within(outer: &[u8], inner: &[u8]) -> bool {
+    outer == b"/" || inner == outer || inner.starts_with(outer) && inner.get(outer.len()) == Some(&b'/')
 }
 
 /// How a mount is under the layer ([`Files::mount`]).

@@ -29,14 +29,13 @@
 //! [`Output`](super::Output) the next run starts from.
 //!
 //! Why runs write in a `Ram` and not in a [`Tree`](super::Tree) updated
-//! per write: what a run writes is private to it (its root layer, an
-//! output being written, a map run's `/out`), so a `Ram` there can't
-//! change under anyone else; it's frozen into a tree when published
-//! ([`Tree::from_fs`](super::Tree::from_fs)). Measured (2026-11-28): publishing devserver's
-//! `node_modules` 38 µs, git-clone's repository 0-1 µs, starting a git
-//! command from the last repository ([`Ram::fill_from`]) 1-3 µs, next to
-//! runs of tens to hundreds of ms. Revisit when a program writes a big
-//! output, with it as the measurement.
+//! per write: what a run writes is private to it (its layer), so a `Ram`
+//! there can't change under anyone else; its output is frozen into a
+//! tree when the run ends ([`Files::output_tree`](super::Files::output_tree)).
+//! Measured (2026-11-28, freezing a `Ram`): devserver's `node_modules`
+//! 38 µs, git-clone's repository 0-1 µs, next to runs of tens to
+//! hundreds of ms. Revisit when a program writes a big output, with it as
+//! the measurement.
 //!
 //! Shortcuts: every file is mode
 //! 0644 (but [`Ram::executable`]'s, 0755), every directory 0755, all owned by root; directories can't be
@@ -553,18 +552,6 @@ impl Ram {
     /// [`Files::mount`](super::Files::mount).
     pub fn new() -> &'static Ram {
         Box::leak(Box::new(Ram { table: RefCell::new(Table::new()), dev: super::next_dev(), view: Default::default(), base: None }))
-    }
-
-
-    /// Adds `tree`'s files (sharing their bytes until written).
-    pub fn fill_from(&self, tree: &super::Tree) {
-        for (path, item) in tree.walk() {
-            match item {
-                super::Item::Dir => drop(self.dir(&path)),
-                super::Item::Link(target) => drop(self.symlink(&path, core::str::from_utf8(&target).unwrap_or("?"))),
-                super::Item::File { bytes, exec } => drop(self.file_bytes(&path, bytes, exec)),
-            }
-        }
     }
 
     /// What its programs write, used as their root

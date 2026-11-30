@@ -504,7 +504,7 @@ pub struct Files {
     /// ([`inputs`](Files::inputs)).
     tracked: RefCell<Vec<&'static Reads>>,
     /// What its program's runs write ([`output`](Files::output)).
-    outputs: RefCell<Vec<&'static Output>>,
+    outputs: RefCell<Vec<(&'static str, &'static Output)>>,
     /// The layer its runs write in, over the root and the mounts it
     /// covers (`fs/overlay.rs`): a [`Ram`] root's [`view`](Ram::view), else
     /// one of its own.
@@ -662,9 +662,9 @@ impl Files {
     ///
     /// What the program writes there goes into its layer (`fs/overlay.rs`),
     /// never into what's mounted: that's so for a read-only file system or
-    /// a variable (and the root). A writable file system (a [`Ram`], an
-    /// output being written, `/dev`) or one made at each open (`/proc`)
-    /// is written in place.
+    /// a variable (and the root). A writable file system mounted (a
+    /// [`Ram`], `/dev`) or one made at each open (`/proc`) is written in
+    /// place.
     ///
     /// The root, `/`, is mounted first, by [`Files::new`]; a [`Ram`]
     /// there has the layer ([`Ram::view`]).
@@ -725,12 +725,21 @@ impl Files {
     }
 
     /// Puts output `out` at `at`: each run of this program writes a tree
-    /// there, published when the run ends with exit status 0 (see
-    /// [`Output`]). Processes it starts write there too (a
+    /// there, in its layer, published when the run ends with exit status
+    /// 0 (see [`Output`]). Processes it starts write there too (a
     /// [`Namespace`]); only the program's own exit ends the run.
-    pub fn output(&self, at: &str, out: &'static Output) -> &Self {
-        self.outputs.borrow_mut().push(out);
-        self.mount_live(at, out.written())
+    pub fn output(&self, at: &'static str, out: &'static Output) -> &Self {
+        self.outputs.borrow_mut().push((at, out));
+        if out.continued() {
+            // The last published tree, an input the run writes over (not
+            // one it waits for: it's its own).
+            let published = out.published();
+            let bound = var::Shows::bound(published);
+            self.bound.borrow_mut().push(bound);
+            self.add_mount(at, bound, var::Shows::latest(published), Some(published), false)
+        } else {
+            self.fresh_dir(at)
+        }
     }
 
     /// Mounts a file system or a variable at `at` as it is at each look,
@@ -1032,7 +1041,7 @@ impl purebin::kernel::Subsystem for Files {
         for r in self.tracked.borrow().iter() {
             r.clear(); // a new run records afresh
         }
-        for out in self.outputs.borrow().iter() {
+        for (_, out) in self.outputs.borrow().iter() {
             out.start_run();
         }
     }
@@ -1050,8 +1059,12 @@ impl purebin::kernel::Subsystem for Files {
     /// are published (if it exited with 0).
     fn program_exited(&self, program: &'static purebin::Program) {
         if !program.is_spawned() {
-            for out in self.outputs.borrow().iter() {
-                out.end_run(program);
+            for &(at, out) in self.outputs.borrow().iter() {
+                // What is at `at` in its view: what it wrote there, or
+                // with `continues` all of it.
+                let all = out.continued();
+                let keep = move |path: &[u8], e: OutputEntry| (all || e.written) && overlay::within(at.as_bytes(), path) || e.dir && overlay::within(path, at.as_bytes());
+                out.end_run(program, || self.output_tree(&keep).subtree(at).unwrap_or_else(Tree::empty));
             }
         }
     }

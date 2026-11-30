@@ -14,13 +14,14 @@
 //!
 //! The producer is the program whose [`Files`](super::Files) has the
 //! output at a path ([`Files::output`](super::Files::output)): each of its
-//! runs writes there into a fresh, empty tree, or one that starts as a
-//! copy of its last published tree ([`continues`](Output::continues):
-//! for commands that change it, like `git commit`); nobody else
-//! sees it. Processes the program starts write the same tree (their
-//! `Files` have the output too), but only the program's own exit ends the
-//! run. When the run ends with exit status 0, that tree becomes the
-//! published one, and the output is ready until the producer's
+//! runs writes there, in its layer (`fs/overlay.rs`), into an empty
+//! directory, or over its last published tree ([`continues`](Output::continues):
+//! for commands that change it, like `git commit`; mounted there as the
+//! run's input); nobody else sees it. Processes the program starts write
+//! the same layer, but only the program's own exit ends the run. When
+//! the run ends with exit status 0, what is at the path in its view
+//! (what it wrote there, or with `continues` all of it, what it deleted
+//! gone) becomes the published tree, and the output is ready until the producer's
 //! next run starts. A failed run publishes nothing, and the output isn't
 //! ready until a run succeeds: consumers wait (one that would rather go on
 //! with the last good tree takes [`last_ready`](super::last_ready) of it). The
@@ -35,25 +36,19 @@
 //! Its [`Reads`](super::Reads) compare that with the latest published
 //! tree: a tool's run taking the output as an input is executed again
 //! only if the files it read differ in the new tree.
-//!
-//! Shortcut: a run's tree is written in a `Ram` and copied into a tree
-//! when published (and back into a `Ram` for a run that starts from it).
+
 
 use alloc::boxed::Box;
 use core::cell::{Cell, RefCell};
 
-use super::{FileSystem, Ram, Tree, Var};
+use super::{Tree, Var};
 use purebin::kernel::{Program, Node};
 
 /// A produced tree: the producer's run writes it, consumers mount the
 /// output as a variable holding the last published tree.
 pub struct Output {
-    /// The tree the producer writes in its current run (its view): one
-    /// `Ram`, emptied when a run starts, the run's own output (not an
-    /// input: a writable file system is written in place, not under the
-    /// layer, and its reads aren't recorded).
-    writing: &'static Ram,
-    /// Each run's tree starts as a copy of the published tree (else empty).
+    /// Each run writes over the published tree (else into an empty
+    /// directory).
     continues: Cell<bool>,
     /// The tree consumers see.
     published: RefCell<Tree>,
@@ -82,7 +77,6 @@ impl Output {
     /// Lives for the rest of the run.
     pub fn new() -> &'static Output {
         Box::leak(Box::new(Output {
-            writing: Ram::new(),
             continues: Cell::new(false),
             published: RefCell::new(Tree::empty()),
             publishes: Cell::new(0),
@@ -90,41 +84,40 @@ impl Output {
         }))
     }
 
-    /// Each run of the producer starts with a copy of the last published
-    /// tree (empty before the first publish) instead of an empty one: it
-    /// continues from the last good run (commands on one repository, one
-    /// after another). The copy shares the files' bytes until the
-    /// producer writes them, and the published tree stays as it was (a
-    /// failed run changes nothing).
+    /// Each run of the producer starts from the last published tree
+    /// (empty before the first publish), mounted at its path as an input
+    /// it writes over: it continues from the last good run (commands on
+    /// one repository, one after another). The published tree stays as
+    /// it was (a failed run changes nothing). Before
+    /// [`Files::output`](super::Files::output).
     pub fn continues(&'static self) -> &'static Output {
         self.continues.set(true);
         self
     }
 
-    /// The tree the producer writes (the last run's, published or not),
-    /// and what [`Files::output`](super::Files::output) mounts.
-    pub fn written(&self) -> &'static dyn FileSystem {
-        self.writing
+    pub(super) fn continued(&self) -> bool {
+        self.continues.get()
     }
 
-    /// The producer starts a run: a fresh tree, written in the same `Ram`
-    /// emptied (the last run's files stay with the tree published from
-    /// them, which shares their bytes).
+    /// The published tree as a variable that's always there (empty
+    /// before the first publish): what a `continues` producer's runs
+    /// start from. Not the output itself, which isn't ready during a run
+    /// (the producer would wait for itself).
+    pub(super) fn published(&'static self) -> &'static Published {
+        Box::leak(Box::new(Published(self)))
+    }
+
+    /// The producer starts a run: not ready until it ends with 0.
     pub(super) fn start_run(&self) {
         self.latest.set(Latest::Pending);
-        self.writing.clear();
-        if self.continues.get() {
-            let tree = self.published.borrow().clone();
-            self.writing.fill_from(&tree);
-        }
     }
 
-    /// The producer's run `p` ended: its tree is published if it exited
-    /// with status 0.
-    pub(super) fn end_run(&self, p: &Program) {
+    /// The producer's run `p` ended: `tree` (what is at the output's path
+    /// in its view) is published if it exited with status 0.
+    pub(super) fn end_run(&self, p: &Program, tree: impl FnOnce() -> Tree) {
         match p.ended() {
             Some(purebin::Ended::Exited(0)) => {
-                *self.published.borrow_mut() = Tree::from_fs(self.writing);
+                *self.published.borrow_mut() = tree();
                 self.publishes.set(self.publishes.get() + 1);
                 self.latest.set(Latest::Published);
                 purebin::klog!("[{}] output published (tree {})", p.name(), self.publishes.get());
@@ -162,5 +155,20 @@ impl Node for Output {
 impl Var for Output {
     fn tree(&self) -> Tree {
         self.published.borrow().clone()
+    }
+}
+
+/// An output's published tree, always there ([`Output::published`]).
+pub(super) struct Published(&'static Output);
+
+impl Node for Published {
+    fn ready(&self) -> bool {
+        true
+    }
+}
+
+impl Var for Published {
+    fn tree(&self) -> Tree {
+        self.0.published.borrow().clone()
     }
 }

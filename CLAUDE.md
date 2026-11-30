@@ -49,10 +49,10 @@ To write a kernel for a program, read `README.md` first.
     of the inputs: the root and every mount under the layer, by kind
     (`FileSystem::kind`: `Kind::Named` by name, else `Tracked`, by
     content; `files.inputs()`, the root's first);
-    `fs/output.rs`: a run's tree, written in one `Ram` emptied per run,
+    `fs/output.rs`: what a program's run wrote at a path (in its layer),
     published as a `Tree` on exit 0 (ready only then: after a failure or
-    during the next run consumers wait), or each run starting from the
-    last one (`continues`); `fs::last_ready(var)`: the last value a
+    during the next run consumers wait), or each run writing over the
+    last one, mounted there (`continues`); `fs::last_ready(var)`: the last value a
     variable had while ready;
     `fs/dev.rs`: `/dev/null` and `/dev/zero`; `fs/generated.rs`: files
     made by the kernel at each open, like `/proc`), `poll` eventfd/epoll,
