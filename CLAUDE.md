@@ -62,7 +62,7 @@ To write a kernel for a program, read `README.md` first.
     `procs.started(p, fds)` in its setup, `files.share(fds)` for them),
     `run` (`Tool` and `Run`: a tool with arguments and inputs (variables,
     other runs: their results, or `fs::last_ready(var)`, the last value
-    a variable had while ready; live file systems), a node and a variable holding its
+    a variable had while ready; a host directory's snapshots), a node and a variable holding its
     last good output, decided by the engine the harness picked once (plain:
     always executed; the action cache: `cache.use_for_runs()`; its records
     keyed by the kernel image, or by a tool's label, `tool.identity`); a result
@@ -82,7 +82,9 @@ To write a kernel for a program, read `README.md` first.
     `Sockets` per program; `host.rs`: ports reachable from the host,
     virtio-net + smoltcp, `host_port!`, `outbound!`).
   - `purebin-host`: `p9` (the 9P2000.L client), `Host` (a host directory
-    over 9P, `host_dir!`), `cache` (an action cache on the host, the engine
+    over 9P, `host_dir!`, as a variable of snapshots: `sys::fs::Snapshot`,
+    `fs/snapshot.rs`: a tree taken on demand, replaced once something it
+    took changed), `cache` (an action cache on the host, the engine
     of runs a harness picks: results reused when reads match, an
     execution with the same key in flight waited for, records kept in
     memory, `host_cache!`).

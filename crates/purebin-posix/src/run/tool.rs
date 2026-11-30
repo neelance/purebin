@@ -5,16 +5,14 @@
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
-use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
 use purebin::kernel::{EXIT_ABORTED, Ended, Kernel, Node, Program, Template};
-use purebin::syscall::Errno;
 use super::execution::{Execution, State as ExecutionState};
-use crate::fd::{Fds, OpenFile, Stat};
-use crate::fs::{Access, FileSystem, Files, Mounted, Ram, Reads, Tree, Var};
+use crate::fd::Fds;
+use crate::fs::{Files, Mounted, Ram, Reads, Tree, Var};
 use super::engine::{RunKey, engine};
 use super::{In, Run, State};
 
@@ -43,71 +41,23 @@ impl Var for Slot {
     }
 }
 
-/// A file system that stands for another, switched per execution: a
-/// live input (a host directory) at a pooled image's mount point.
-struct FsSlot(Cell<&'static dyn FileSystem>);
-
-impl FileSystem for FsSlot {
-    fn lookup(&self, path: &[u8]) -> Result<usize, Errno> {
-        self.0.get().lookup(path)
-    }
-    fn stat(&self, node: usize) -> Stat {
-        self.0.get().stat(node)
-    }
-    fn open(&'static self, node: usize, access: Access) -> Result<Rc<dyn OpenFile>, Errno> {
-        if access.write {
-            return Err(Errno::EROFS);
-        }
-        self.0.get().open(node, access)
-    }
-    fn contents(&self, node: usize) -> Option<purebin::Bytes> {
-        self.0.get().contents(node)
-    }
-    fn read_only(&self) -> bool {
-        true
-    }
-    fn readlink(&self, node: usize) -> Option<Rc<[u8]>> {
-        self.0.get().readlink(node)
-    }
-    fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {
-        self.0.get().children(node)
-    }
-    fn kind(&self) -> crate::fs::Kind {
-        self.0.get().kind()
-    }
-}
-
-/// What a pooled image mounts at one point: a slot for a variable, or for
-/// a live file system.
+/// What a pooled image mounts at one point: a slot pointed at each
+/// execution's run's input.
 #[derive(Clone, Copy)]
-enum Pointed {
-    Var(&'static Slot),
-    Fs(&'static FsSlot),
-}
+struct Pointed(&'static Slot);
 
 impl Pointed {
     fn new(input: In) -> Pointed {
-        match input {
-            In::Fs(fs) => Pointed::Fs(Box::leak(Box::new(FsSlot(Cell::new(fs))))),
-            _ => Pointed::Var(Slot::new(input.var())),
-        }
+        Pointed(Slot::new(input.var()))
     }
 
-    /// Points it at `input` (of the same kind: a tool's runs have the same
-    /// kinds of inputs at each point).
+    /// Points it at `input`.
     fn point(self, input: In) {
-        match (self, input) {
-            (Pointed::Fs(s), In::Fs(fs)) => s.0.set(fs),
-            (Pointed::Var(s), In::Var(v)) => s.0.set(v),
-            _ => panic!("tool: a run's input is a live file system where another run's is a variable"),
-        }
+        self.0.0.set(input.var());
     }
 
     fn mounted(self) -> Mounted {
-        match self {
-            Pointed::Var(s) => Mounted::Var(s),
-            Pointed::Fs(s) => Mounted::Fs(s),
-        }
+        Mounted::Var(self.0)
     }
 }
 
@@ -272,10 +222,6 @@ impl Tool {
     /// another run); its status is an exit code.
     pub fn run(&'static self, argv: &[&str], inputs: &[In]) -> &'static Run {
         assert!(inputs.len() == self.points.len(), "tool {}: {} inputs for {} mount points", self.name, inputs.len(), self.points.len());
-        for (input, at) in inputs.iter().zip(&self.points) {
-            // What a record holds can't hold files made at each open.
-            assert!(!matches!(input, In::Fs(fs) if fs.made_at_open()), "tool {}: the input at {at} makes its files at each open (Generated): no record can hold them", self.name);
-        }
         let id = (argv.iter().map(|a| String::from(*a)).collect::<Vec<_>>(), inputs.iter().map(|i| i.id()).collect::<Vec<_>>());
         if let Some(run) = self.runs.borrow().get(&id) {
             return run;

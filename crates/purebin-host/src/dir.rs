@@ -1,12 +1,17 @@
-//! [`Host`]: a directory on the host machine, read live over 9P
-//! (9P2000.L on a virtio-mmio transport: QEMU's `virtio-9p-device` with
-//! its `local` backend, read-only). The transport is `virtio-drivers`'
-//! `VirtIO9p`; the 9P2000.L client is here.
+//! [`Host`]: a directory on the host machine, over 9P (9P2000.L on a
+//! virtio-mmio transport: QEMU's `virtio-9p-device` with its `local`
+//! backend, read-only). The transport is `virtio-drivers`' `VirtIO9p`;
+//! the 9P2000.L client is here.
 //!
 //! ```ignore
 //! let app = purebin_host::Host::new(purebin_host::host_dir!("../../../example/app"));
-//! files.mount("/app", app);
+//! files.mount("/app", app);                // or a tool's run's input
 //! ```
+//!
+//! Programs see it as a variable holding snapshots of it
+//! ([`Snapshot`]): each taken on demand, the same for every look, and
+//! replaced when something taken changed on the host (checked while the
+//! kernel polls and when a program exits).
 //!
 //! [`host_dir!`](crate::host_dir) declares the directory in the harness:
 //! its path (relative to the current file) goes into a section of the
@@ -14,20 +19,16 @@
 //! share the directory with QEMU. Nothing else decides what a kernel sees
 //! of the host.
 //!
-//! Nothing is cached: every lookup, stat, open and listing asks the host,
-//! so a program sees edits made while it runs. Opening a file reads all of
-//! it into kernel RAM (a snapshot its descriptor reads from); opening a
-//! directory reads its whole listing.
+//! [`Host`] itself caches nothing: every lookup, stat, open and listing
+//! asks the host (the snapshot keeps what it took).
 //!
-//! Deterministic projections of host metadata: owner and group are root,
-//! all times are 2026-01-01 (as on the other file systems: a program
-//! should depend on contents, not on when they were written), listings are
-//! sorted by name, links have mode 0777 (as on Linux). Other modes, sizes
-//! and inode numbers are the host's.
+//! Programs see what a tree shows: files 0644 (0755 if any `x` bit is
+//! set on the host), directories 0755, links 0777, owned by root, all
+//! times 2026-01-01 (a program should depend on contents, not on when they
+//! were written), listings sorted by name; sizes are the host's.
 //!
-//! Shortcuts: read-only (writes fail with `EROFS`); requests are
-//! synchronous (the CPU waits for the host, no other thread runs); files
-//! can't be `mmap`ped in place (they're copied, like any non-embedded file).
+//! Shortcuts: requests are synchronous (the CPU waits for the host, no
+//! other thread runs); a snapshot's files are copied into RAM when taken.
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -35,7 +36,7 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use purebin_posix::fs::{Access, FileSystem};
+use purebin_posix::fs::{Access, FileSystem, Snapshot};
 use purebin_posix::fd::{OpenFile, S_IFDIR, S_IFLNK, S_IFMT, Stat, copy_at};
 use purebin::syscall::Errno;
 use crate::p9::{Attr, Client, DirEntry};
@@ -88,10 +89,15 @@ pub struct Host {
 }
 
 impl Host {
-    /// Connects to the host directory `dir` (declared with
-    /// [`host_dir!`](crate::host_dir)). Panics if QEMU doesn't share it,
-    /// e.g. the kernel wasn't started by xtask.
-    pub fn new(dir: &'static HostDir) -> &'static Host {
+    /// The host directory `dir` (declared with [`host_dir!`](crate::host_dir))
+    /// as a variable holding snapshots of it. Panics if QEMU doesn't share
+    /// it, e.g. the kernel wasn't started by xtask.
+    pub fn new(dir: &'static HostDir) -> &'static Snapshot {
+        Snapshot::of(Host::connect(dir))
+    }
+
+    /// The host directory `dir` itself, read live.
+    fn connect(dir: &'static HostDir) -> &'static Host {
         let client = crate::p9::Client::connect(dir.tag())
             .unwrap_or_else(|| panic!("host directory {} is not shared (run the kernel with xtask)", dir.path()));
         let mut by_path = BTreeMap::new();
@@ -102,7 +108,6 @@ impl Host {
             by_path: RefCell::new(by_path),
             dev: purebin_posix::fs::next_dev(),
         }));
-        purebin::kernel::register_subsystem(host);
         host
     }
 
@@ -267,11 +272,3 @@ impl OpenFile for HostFile {
     }
 }
 
-/// Its files can change from outside (the host's): a tool's run that
-/// read them executes again then, so the kernel stays up while it waits (when its exit
-/// code isn't known yet: it exits once it is).
-impl purebin::kernel::Subsystem for Host {
-    fn keeps_alive(&self) -> bool {
-        true
-    }
-}

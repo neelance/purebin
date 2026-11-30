@@ -69,6 +69,7 @@ mod ram;
 #[doc(hidden)]
 pub mod read_only;
 mod reads;
+mod snapshot;
 mod source;
 mod tree;
 mod var;
@@ -79,6 +80,7 @@ pub use read_only::ReadOnly;
 pub use dev::Dev;
 pub use generated::Generated;
 pub use reads::Reads;
+pub use snapshot::Snapshot;
 pub use source::Source;
 pub use output::Output;
 pub use tree::{Item, Tree, TreeBuilder, TreeFs};
@@ -133,6 +135,12 @@ impl From<&'static dyn Var> for Mounted {
 impl From<&'static LastReady> for Mounted {
     fn from(v: &'static LastReady) -> Mounted {
         Mounted::Var(v)
+    }
+}
+
+impl From<&'static Snapshot> for Mounted {
+    fn from(var: &'static Snapshot) -> Mounted {
+        Mounted::Var(var)
     }
 }
 
@@ -193,7 +201,7 @@ pub enum Kind {
     /// the tree is fetched (`Reads::hold_named`).
     Named(&'static str),
     /// Changes while the kernel runs, or between boots (a [`Source`], an
-    /// output's reader, a host directory, a git checkout): every read is
+    /// output's reader, a host directory's snapshots, a git checkout): every read is
     /// recorded with what it saw ([`Files::inputs`]), so a run notices
     /// a change and a cache key holds what was read.
     Tracked,

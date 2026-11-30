@@ -41,7 +41,7 @@ use core::cell::{Cell, RefCell};
 
 use purebin::kernel::{Node, Step};
 use execution::{Execution, State as ExecutionState, TERMINAL_KEPT};
-use crate::fs::{FileSystem, Kind, Mounted, Reads, Tree, Var};
+use crate::fs::{Kind, Mounted, Reads, Tree, Var};
 use engine::engine;
 use tool::Worker;
 
@@ -63,22 +63,14 @@ pub(crate) fn now_ms() -> u64 {
 }
 
 /// An input of a run (at one of its tool's mount points): a variable
-/// (another run's output among them, ready only after a success), or a
-/// live file system.
+/// (another run's output among them, ready only after a success; a host
+/// directory's snapshots).
 #[derive(Clone, Copy)]
-pub enum In {
-    Var(&'static dyn Var),
-    /// A live file system (a host directory): what an execution read of
-    /// it is checked again to notice a change (it holds no tree).
-    Fs(&'static dyn FileSystem),
-}
+pub struct In(&'static dyn Var);
 
 impl In {
     fn var(self) -> &'static dyn Var {
-        match self {
-            In::Var(v) => v,
-            In::Fs(_) => unreachable!("a live file system isn't a variable"),
-        }
+        self.0
     }
 
     /// Its identity, if it's content-addressed ([`Kind::Named`]: a store
@@ -86,11 +78,8 @@ impl In {
     /// reads are relative to. A run decides with it alone and needs the
     /// tree only to execute.
     fn named(self) -> Option<&'static str> {
-        match self {
-            In::Var(v) => match v.kind() {
-                Kind::Named(id) => Some(id),
-                _ => None,
-            },
+        match self.0.kind() {
+            Kind::Named(id) => Some(id),
             _ => None,
         }
     }
@@ -98,49 +87,43 @@ impl In {
     /// True if what was read of it (`set`, exported) is still so: a
     /// content-addressed input's by its identity, others path by path.
     fn holds(self, set: &[u8]) -> bool {
-        match self {
-            In::Fs(fs) => Reads::hold_on(fs, set),
-            _ => match self.named() {
-                Some(id) => Reads::hold_named(id, set),
-                None => Reads::hold_in(self.var(), set),
-            },
+        match self.named() {
+            Some(id) => Reads::hold_named(id, set),
+            None => Reads::hold_in(self.0, set),
         }
     }
 
     /// What it is (its identity, for reusing a run asked for again).
     #[doc(hidden)]
     pub fn id(self) -> usize {
-        match self {
-            In::Var(v) => v as *const dyn Var as *const () as usize,
-            In::Fs(fs) => fs as *const dyn FileSystem as *const () as usize,
-        }
+        self.0 as *const dyn Var as *const () as usize
     }
 }
 
-/// What a program mounts: a variable, or a file system (live).
+/// What a program mounts, if it's a variable: a run's inputs are (a file
+/// system isn't one: a tree's is, [`Tree`]; a changing one's snapshots
+/// are, [`Snapshot`](crate::fs::Snapshot)).
 impl From<Mounted> for In {
     fn from(m: Mounted) -> In {
-        match m {
-            Mounted::Var(v) => In::Var(v),
-            Mounted::Fs(fs) => In::Fs(fs),
+        match m.var() {
+            Some(v) => In(v),
+            None => panic!("a run's input is a variable (a tree, a run's output, a host directory's snapshots), not a file system"),
         }
     }
 }
 
 impl From<&'static dyn Var> for In {
     fn from(v: &'static dyn Var) -> In {
-        In::Var(v)
+        In(v)
     }
 }
 
 /// A variable (a `Source`, a timeline, a map's reader).
 impl<T: Var + 'static> From<&'static T> for In {
     fn from(v: &'static T) -> In {
-        In::Var(v)
+        In(v)
     }
 }
-
-
 
 enum State {
     /// Not asked yet: its first `advance` asks the engine (a hit, a wait,
@@ -202,8 +185,7 @@ pub struct Run {
     /// Its last execution (one that happened, or one the engine had kept).
     last: RefCell<Execution>,
     /// What its result read of each input, as exported read sets: an
-    /// input that changed elsewhere leaves the result as it is; a live
-    /// input's ([`In::Fs`]) are checked again to notice a change.
+    /// input that changed elsewhere leaves the result as it is.
     read: RefCell<Vec<Option<Vec<u8>>>>,
 }
 
@@ -253,15 +235,6 @@ impl Run {
     /// What its result read: `sets`, one per input (exported).
     fn read(&self, sets: Vec<Vec<u8>>) {
         *self.read.borrow_mut() = sets.into_iter().map(Some).collect();
-    }
-
-    /// True if what its result read of each live input is still so.
-    fn live_holds(&self) -> bool {
-        self.inputs.iter().zip(self.read.borrow().iter()).all(|(input, seen)| match (input, seen) {
-            (In::Fs(fs), Some(set)) => Reads::hold_on(*fs, set),
-            (In::Fs(_), None) => false,
-            _ => true,
-        })
     }
 
     /// True if every input it lists is ready (an input run's output is
@@ -387,11 +360,10 @@ impl Run {
     /// run's result (its status and output, which a failure changes even
     /// though its last good output stays).
     fn hashes(&self) -> Vec<[u8; 32]> {
-        self.inputs.iter().map(|i| match (i, i.named()) {
+        self.inputs.iter().map(|i| match i.named() {
             // Its identity, not its tree: fetching it changes nothing.
-            (_, Some(id)) => purebin::hash::sha256(id.as_bytes()),
-            (In::Var(v), None) => v.tree().hash(),
-            (In::Fs(_), None) => [0; 32], // its reads are checked instead (`live_holds`)
+            Some(id) => purebin::hash::sha256(id.as_bytes()),
+            None => i.var().tree().hash(),
         }).collect()
     }
 
@@ -453,7 +425,6 @@ impl Node for Run {
     fn ready(&self) -> bool {
         matches!(*self.state.borrow(), State::Ended(..))
             && self.seen.borrow().as_ref() == Some(&self.hashes())
-            && self.live_holds()
             && !self.retry_due()
             && self.inputs_ready()
     }
@@ -466,7 +437,7 @@ impl Node for Run {
         let contents = matches!(*self.state.borrow(), State::Fetching | State::Running(_));
         for i in &self.inputs {
             match *i {
-                In::Var(v) if contents || i.named().is_none() => each(v),
+                In(v) if contents || i.named().is_none() => each(v),
                 _ => {}
             }
         }
@@ -491,8 +462,7 @@ impl Node for Run {
             _ => None,
         };
         if let Some(w) = running {
-            let live = self.inputs.iter().any(|i| matches!(i, In::Fs(_)));
-            let Some(path) = (*self.seen.borrow() != now || live).then(|| w.changed()).flatten() else { return Step::Waits };
+            let Some(path) = (*self.seen.borrow() != now).then(|| w.changed()).flatten() else { return Step::Waits };
             purebin::klog!("tool {}: {} changed: cancelling `{}`", self.tool.name, core::str::from_utf8(&path).unwrap_or("?"), self.label());
             *self.next_cause.borrow_mut() = Some((path, now_ms()));
             self.cancels.set(self.cancels.get() + 1);
@@ -501,7 +471,7 @@ impl Node for Run {
             self.ask();
             return Step::Moved;
         }
-        if *self.seen.borrow() != now || (matches!(*self.state.borrow(), State::Ended(..)) && !self.live_holds()) {
+        if *self.seen.borrow() != now {
             let stands = matches!(*self.state.borrow(), State::Ended(..)) && self.still_holds();
             *self.seen.borrow_mut() = now;
             if !stands {
@@ -568,7 +538,7 @@ impl From<&'static Run> for Mounted {
 /// A run's output as another run's input.
 impl From<&'static Run> for In {
     fn from(run: &'static Run) -> In {
-        In::Var(run.output())
+        In(run.output())
     }
 }
 

@@ -113,10 +113,7 @@ Reference paths are relative to the upstream repositories:
   per-run `/app` (and read tracking that ignores what the run wrote
   itself). The lockfile would be an output of one file (a tree with one
   file: outputs keep one kind of value). In `devserver-host` `/app` is
-  a host directory, which can't be snapshotted cheaply over 9P.
-  Proposal: no snapshot; if a tracked read changes during the run, the
-  run is stale (not stored) and starts again, as actions already do
-  when an input changes mid-run.
+  a host directory's snapshots, taken on demand.
 - **The npm mirror's open points**: the mirror doesn't check
   what it caches (npm does), and a cold install fetches in rounds as
   npm asks (the lockfile cache fetched everything in one curl run).
@@ -253,11 +250,11 @@ Reported and not fixed (small, or needing the structure above):
 
 ## Scheduling
 
-- **Host directories once for all readers.** A host directory isn't a
-  variable of trees (no change notification over 9P), so each reader
-  re-reads what it read; checking each path once per pass for all
-  readers would cost less with many runs over one directory. 9P's qid
-  version could tell a changed file without reading it.
+- **Cheaper snapshot checks.** A host directory's snapshot is checked
+  by reading again what it took (every file's contents, every 100 ms
+  while the kernel polls): 9P's qid version could tell a changed file
+  without reading it, and a host-side watcher (FSEvents, through xtask)
+  could say when to check at all.
 - **The abort backoff in the scheduler**: today `Run` keeps its own
   (`RETRY_*`); a failed or aborted value could be retried by the
   scheduler for every node kind (the fetchers have their own).

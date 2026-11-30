@@ -28,13 +28,14 @@
 //! run already differ (it changed while the program ran), that path
 //! counts as changed.
 //!
-//! Track file systems the program only reads (a [`Host`](super::Host)
-//! directory, a published output): its own writes would count as changes.
-//! For a variable ([`Var`](super::Var): a source, an output), [`changed`](Reads::changed)
+//! Track file systems the program only reads (what's under its layer):
+//! its own writes would count as changes. For a variable ([`Var`](super::Var):
+//! a source, an output, a host directory's snapshots), [`changed`](Reads::changed)
 //! re-reads what was observed only when it holds another tree than the
 //! one in which it last found everything as observed: an unchanged tree
-//! can't differ. Anything else (a host directory) is re-read at each
-//! check.
+//! can't differ. Anything else (a root, a read-only file system; what a
+//! [`Snapshot`](super::Snapshot) took of its file system) is re-read at
+//! each check.
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -267,8 +268,8 @@ impl Reads {
         parse(exported).is_some_and(|seen| seen.get(NAMED).and_then(|s| s.link.as_deref()) == Some(identity.as_bytes()))
     }
 
-    /// True if `fs`, as it is now, looks as `exported` says (a live file
-    /// system: a host directory).
+    /// True if `fs`, as it is now, looks as `exported` says (a file system
+    /// that isn't a variable's tree: a tool's scratch root).
     #[doc(hidden)]
     pub fn hold_on(fs: &'static dyn FileSystem, exported: &[u8]) -> bool {
         holds(fs, Some(fs), fs.kind(), exported)
