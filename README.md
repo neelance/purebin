@@ -252,8 +252,9 @@ handlers. A kernel only contains the subsystems it creates.
 - Name the instances `fds`, `files` and `poll`: stop reports suggest
   bound handlers by those names, with the line that creates the instance.
 - Root file systems: `sys::fs::Ram` (writable, in RAM; embedded files
-  copied on first write; as a program's root, each run starts from a
-  fresh copy), `ReadOnly` (embedded files in place),
+  copied on first write; a program writes in a layer over its root and
+  mounts, empty at each run's start), `ReadOnly` (embedded files in place),
+  `files.mount_read_only(path, fs)` where writes must fail (`EROFS`),
   `files.mount(path, fs)` for more, `sys::fs::Dev` for `/dev/null`. Parent
   directories of `root.file` paths exist; give a program other
   directories it expects with `root.dir`. See `sys::fs`'s docs.

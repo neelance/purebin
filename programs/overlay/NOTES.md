@@ -1,0 +1,19 @@
+# overlay
+
+`bin/overlay` (C, musl, `user/overlay.c`) changes its inputs: it appends
+to a file of the variable's tree at `/in`, deletes a file and makes it
+again, deletes a directory and makes it again (empty: nothing of the one
+below shows through), renames a file, maps one shared and writes the
+mapping, and tries to write the read-only mount at `/store`. It prints
+what it sees after each change. Everything goes into its layer
+(`fs/overlay.rs`): the second run (`again`) sees the inputs as they were
+and nothing of the first run's files.
+
+The expected output is the kernel's, not Linux's; on Linux the same
+would need an overlayfs over the input (without `redirect_dir`: renaming
+a directory with entries below is `EXDEV` there too).
+
+## Where the binary comes from
+
+`user/overlay.c`, built by xtask with zig when it changed (`bin/`
+isn't in the repository).

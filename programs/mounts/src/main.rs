@@ -22,7 +22,7 @@ fn setup(k: &mut Kernel) {
     let ro = sys::fs::ReadOnly::new();
     ro.file("/data.txt", b"read-only data");
     ro.file("/sub/x.txt", b"x");
-    files.mount("/ro", ro);
+    files.mount_read_only("/ro", ro);
 
     // Static musl C.
     purebin::syscalls!(p, {

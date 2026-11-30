@@ -36,8 +36,10 @@ To write a kernel for a program, read `README.md` first.
     flags, offset, blocking), `pipe` (and `Chan`, the byte channel
     sockets use too), `fs` mounts and paths (`Namespace`: one `Files` for a program and
     the processes it starts; `fs/ram.rs`: writable files
-    in RAM; a program with a `Ram`
-    root sees `root.view()`, a fresh copy of it for each run; `fs/tree.rs`: `Tree`,
+    in RAM; `fs/overlay.rs`: the layer a program writes in, over its
+    root and mounts (whiteouts, copy-up), empty at each run's start
+    (`root.view()` for a `Ram` root; `files.mount_read_only` where writes
+    fail, a Nix store always); `fs/tree.rs`: `Tree`,
     an immutable tree (shared updates, a Merkle hash, `tree.mount()`);
     `fs/var.rs`: `Var`, a variable holding trees (a `Source`, an `Output`,
     a map's result, a checkout), of which `Files::mount` gives each run

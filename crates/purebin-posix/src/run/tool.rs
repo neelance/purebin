@@ -123,7 +123,7 @@ pub struct Tool {
     /// root).
     pub(super) points: Vec<&'static str>,
     /// Without an input at `/`: the scratch root's base (each execution
-    /// starts from a copy; empty if none).
+    /// writes in its layer over it; empty if none).
     scratch: Cell<Option<&'static Ram>>,
     /// Where an execution's output is mounted (`/out` unless set).
     output_at: Cell<&'static str>,
@@ -180,9 +180,9 @@ impl Tool {
         tool
     }
 
-    /// Without an input at `/`: each execution's root starts as a copy of
-    /// `base` (its directories, a `/proc/self/exe` link), which it may
-    /// write; what it writes there is gone at the next. At setup.
+    /// Without an input at `/`: each execution's root is `base` (its
+    /// directories, a `/proc/self/exe` link), which it may write: into its
+    /// layer, gone at the next. At setup.
     pub fn scratch_root(&'static self, base: &'static Ram) -> &'static Tool {
         assert!(self.points.first() != Some(&"/"), "tool {}: its root is an input", self.name);
         self.scratch.set(Some(base));
@@ -296,8 +296,9 @@ impl Tool {
             let points = &self.points;
             let slots: Vec<Pointed> = inputs.iter().map(|i| Pointed::new(*i)).collect();
             // The execution's own trees of its inputs (bound at each start):
-            // they can't change under it. A scratch root is a fresh copy of
-            // its base at each start (not an input).
+            // they can't change under it. What an execution writes goes
+            // into its layer, empty at each start (a scratch root's base,
+            // like its inputs, stays as it is).
             let root_input = points.first() == Some(&"/");
             let files = if root_input { Files::new(fds, slots[0].mounted()) } else { Files::new(fds, self.scratch.get().unwrap_or_else(Ram::new)) };
             for (at, slot) in points.iter().zip(&slots).skip(usize::from(root_input)) {

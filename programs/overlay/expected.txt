@@ -1,0 +1,42 @@
+the inputs
+  ls /: etc in store tmp
+  ls /in: a.txt b.txt c.txt dir e.txt sub
+a file written in place (copied up)
+  same st_dev and st_ino: yes
+  /in/a.txt: "one
+one more"
+a file deleted, then made again
+  unlink: ok
+  /in/b.txt: ENOENT
+  ls /in: a.txt c.txt dir e.txt sub
+  /in/b.txt: "a new b"
+a directory deleted, then made again (empty)
+  rmdir with a file in it: ENOTEMPTY
+  unlink dir/x.txt: ok, rmdir: ok
+  mkdir: ok
+  ls /in/dir:
+  /in/dir/x.txt: ENOENT
+renames
+  c.txt -> d.txt: ok
+  /in/c.txt: ENOENT
+  /in/d.txt: "three"
+  a directory with entries below: EXDEV
+  into a new directory: ok
+  ls /in/sub:
+  ls /in/new: y.txt
+a file mapped shared and written
+  /in/e.txt: "Five"
+the read-only mount
+  /store/s.txt: "stored"
+  write /store/s.txt: EROFS
+  mkdir: EROFS, unlink: EROFS
+the root
+  /etc/greeting: "bye"
+  ls /in: a.txt b.txt d.txt dir e.txt new sub
+the next run: an empty layer, the inputs as they were
+  /tmp/run1.txt: ENOENT
+  /in/a.txt: "one"
+  /in/b.txt: "two"
+  /in/dir/x.txt: "x"
+  /etc/greeting: "hello"
+  ls /in: a.txt b.txt c.txt dir e.txt sub

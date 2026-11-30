@@ -22,11 +22,9 @@
 //! looks up thousands of paths per run); new entries reuse free slots.
 //!
 //! Used as a program's root ([`Files::new`](super::Files::new)), the
-//! harness's `Ram` is the base: the program sees and writes its run's
-//! layer ([`Ram::view`]), a copy of the base that each run starts
-//! afresh. A copy, not an overlay: entries share their bytes until
-//! written, so there are no whiteouts or merged listings (an overlay
-//! was tried first: 298 lines; the copy is a few dozen).
+//! harness's `Ram` stays as it is: the program writes in a layer over
+//! it and its mounts (`fs/overlay.rs`), another `Ram` ([`Ram::view`],
+//! with whiteouts for what it deleted below), empty at each run's start.
 //! What should carry over is an input of its own: an
 //! [`Output`](super::Output) the next run starts from.
 //!
@@ -36,11 +34,9 @@
 //! change under anyone else; it's frozen into a tree when published
 //! ([`Tree::from_fs`](super::Tree::from_fs)). Measured (2026-11-28): publishing devserver's
 //! `node_modules` 38 µs, git-clone's repository 0-1 µs, starting a git
-//! command from the last repository ([`Ram::fill_from`]) 1-3 µs, a root
-//! layer's refill 0-12 µs, next to runs of tens to hundreds of ms.
-//! Writing trees instead would take an overlay (the one rejected above)
-//! or every harness's root as a `Tree`. Revisit when a program writes a
-//! big output or root, with it as the measurement.
+//! command from the last repository ([`Ram::fill_from`]) 1-3 µs, next to
+//! runs of tens to hundreds of ms. Revisit when a program writes a big
+//! output, with it as the measurement.
 //!
 //! Shortcuts: every file is mode
 //! 0644 (but [`Ram::executable`]'s, 0755), every directory 0755, all owned by root; directories can't be
@@ -76,6 +72,15 @@ pub struct File {
     pub mtime: u64,
     /// Mode 0755 ([`Ram::executable`]).
     exec: bool,
+    /// A layer's mark that the path below it is deleted: not an entry a
+    /// program sees ([`Files`](super::Files)' overlay).
+    whiteout: bool,
+    /// A layer's directory that hides the one below it (made where a
+    /// whiteout was): nothing below shows through.
+    opaque: bool,
+    /// A layer's copy of an entry below it: the `st_dev` and `st_ino` it
+    /// keeps (a program that compares them sees the same file).
+    origin: Option<(u64, u64)>,
 }
 
 impl File {
@@ -119,7 +124,7 @@ impl File {
     fn is_child_of(&self, dir: &[u8]) -> bool {
         let p = self.path();
         let parent = p.iter().rposition(|&b| b == b'/').map_or(&p[..0], |i| &p[..i]);
-        self.linked && !p.is_empty() && parent == dir
+        self.linked && !self.whiteout && !p.is_empty() && parent == dir
     }
 
     /// The last path component (the name in its directory).
@@ -160,6 +165,9 @@ impl Table {
             link: None,
             mtime: crate::time::BOOT_EPOCH,
             exec: false,
+            whiteout: false,
+            opaque: false,
+            origin: None,
         })];
         Table::of(files)
     }
@@ -194,8 +202,14 @@ impl Table {
         Errno::ENOSPC
     }
 
-    fn find(&self, p: &[u8]) -> Option<usize> {
+    /// The entry at normalized path `p`, a whiteout too.
+    fn find_any(&self, p: &[u8]) -> Option<usize> {
         self.index.get(p).copied()
+    }
+
+    /// The entry at normalized path `p` (not a whiteout).
+    fn find(&self, p: &[u8]) -> Option<usize> {
+        self.find_any(p).filter(|&i| !self.file(i).whiteout)
     }
 
     /// Index of the file or directory at `path` (absolute, or relative to
@@ -262,12 +276,15 @@ impl Table {
     fn add_entry(&mut self, p: Path, dir: bool, link: Option<Rc<[u8]>>) -> Result<usize, Errno> {
         self.make_parents(&p)?;
         let data = Bytes::EMPTY;
-        Ok(self.put(File { path: p, data, linked: true, open: 0, dir, link, mtime: now(), exec: false }))
+        Ok(self.put(File { path: p, data, linked: true, open: 0, dir, link, mtime: now(), exec: false, whiteout: false, opaque: false, origin: None }))
     }
 
     /// Stores `file` (linked) in a free slot; its index.
     fn put(&mut self, file: File) -> usize {
         let path = file.path.shared();
+        if let Some(whiteout) = self.find_any(&path) {
+            self.remove(whiteout); // a new entry where a layer had a whiteout
+        }
         let slot = match self.free.pop() {
             Some(slot) => {
                 self.files[slot] = Some(file);
@@ -318,6 +335,12 @@ impl Table {
         }
         if !self.is_empty_dir(idx) {
             return Err(Errno::ENOTEMPTY);
+        }
+        // A layer's whiteouts in it go with it.
+        let under = [self.file(idx).path(), b"/"].concat();
+        let marks: Vec<usize> = self.index.range::<[u8], _>((core::ops::Bound::Included(&under[..]), core::ops::Bound::Unbounded)).take_while(|(k, _)| k.starts_with(&under)).map(|(_, &i)| i).filter(|&i| self.file(i).whiteout).collect();
+        for m in marks {
+            self.remove(m);
         }
         self.remove(idx);
         Ok(())
@@ -420,6 +443,9 @@ impl Table {
             Ok(existing) if existing != idx => self.unlink(to)?,
             _ => {}
         }
+        if let Some(whiteout) = self.find_any(target.as_bytes()) {
+            self.remove(whiteout);
+        }
         self.make_parents(&target)?;
         let old = self.file(idx).path.shared();
         self.index.remove(&old);
@@ -497,16 +523,28 @@ pub struct Ram {
     table: RefCell<Table>,
     /// `st_dev` of its files: unique per file system instance.
     dev: u64,
-    /// How its programs see it as their root: a layer, a fresh copy of it
-    /// for each run ([`view`](Ram::view)).
+    /// The layer its programs write in, with it as their root
+    /// ([`view`](Ram::view)).
     view: core::cell::OnceCell<&'static Ram>,
     /// For a layer: what each run starts as a copy of.
     base: Option<&'static Ram>,
 }
 
-/// `f` as an entry of a copy: its bytes shared until written, not open.
-fn copied(f: &File) -> File {
-    File { open: 0, ..f.clone() }
+/// What a layer has at a path ([`Ram::at`]).
+pub(super) enum Layered {
+    /// An entry of its own (made or copied up by the run).
+    Entry(usize),
+    /// A whiteout: the path below is deleted.
+    Whiteout,
+    /// Nothing: the path below shows through (unless [`hidden`](Ram::hidden)).
+    Absent,
+}
+
+/// What a layer copies up from below ([`Ram::copy_up`]).
+pub(super) enum CopyUp {
+    Dir,
+    File { data: Bytes, exec: bool },
+    Link(Rc<[u8]>),
 }
 
 impl Ram {
@@ -529,18 +567,68 @@ impl Ram {
         }
     }
 
-    /// This file system as its programs see it, used as their root
-    /// ([`Files::new`](super::Files::new)): the run's layer, which starts
-    /// each run as a copy of it (sharing the bytes until written), so
-    /// what a run writes never reaches it and is gone at the next run.
-    /// The harness reads what a run wrote here, until the next run starts.
+    /// What its programs write, used as their root
+    /// ([`Files::new`](super::Files::new)): the run's layer over this
+    /// file system and the others mounted, empty at each run's start, so
+    /// what a run writes never reaches what's below and is gone at the
+    /// next run. The harness reads what a run wrote here (only that),
+    /// until the next run starts.
     pub fn view(&'static self) -> &'static Ram {
         self.view.get_or_init(|| {
             let layer: &'static Ram = Box::leak(Box::new(Ram { table: RefCell::new(Table::new()), dev: super::next_dev(), view: Default::default(), base: Some(self) }));
             layer.table.borrow_mut().max = self.table.borrow().max;
-            layer.refill();
             layer
         })
+    }
+
+    /// What this layer has at `path` (normalized).
+    pub(super) fn at(&self, path: &[u8]) -> Layered {
+        let t = self.table.borrow();
+        match t.find_any(path) {
+            Some(i) if t.file(i).whiteout => Layered::Whiteout,
+            Some(i) => Layered::Entry(i),
+            None => Layered::Absent,
+        }
+    }
+
+    /// True if a directory of this layer above `path` (normalized) hides
+    /// what's below it: an opaque one, made where a whiteout was.
+    pub(super) fn hidden(&self, path: &[u8]) -> bool {
+        let t = self.table.borrow();
+        path.iter().enumerate().filter(|&(_, &b)| b == b'/').any(|(i, _)| t.find(&path[..i]).is_some_and(|d| t.file(d).opaque))
+    }
+
+    /// Marks `path` (normalized) deleted: what's below doesn't show
+    /// through any more. Its parent directories must be here already.
+    pub(super) fn whiteout(&self, path: &[u8]) {
+        let mut t = self.table.borrow_mut();
+        let p = Path::parse(path).expect("a walked path");
+        t.put(File { path: p, data: Bytes::EMPTY, linked: true, open: 0, dir: false, link: None, mtime: now(), exec: false, whiteout: true, opaque: false, origin: None });
+    }
+
+    /// True if directory `node` hides what's below it.
+    pub(super) fn is_opaque(&self, node: usize) -> bool {
+        self.table.borrow().file(node).opaque
+    }
+
+    /// Makes directory `node` hide what's below it.
+    pub(super) fn set_opaque(&self, node: usize) {
+        self.table.borrow_mut().file_mut(node).opaque = true;
+    }
+
+    /// Copies an entry from below up to `path` (normalized; its parent
+    /// directories must be here already), keeping its identity
+    /// (`origin`: `st_dev`, `st_ino`) and time; a file shares its bytes
+    /// until written.
+    pub(super) fn copy_up(&self, path: &[u8], item: CopyUp, origin: (u64, u64), mtime: u64) -> usize {
+        let mut t = self.table.borrow_mut();
+        let p = Path::parse(path).expect("a walked path");
+        let (data, dir, link, exec) = match item {
+            CopyUp::Dir => (Bytes::EMPTY, true, None, false),
+            CopyUp::File { data, exec } => (data, false, None, exec),
+            CopyUp::Link(target) => (Bytes::EMPTY, false, Some(target), false),
+        };
+        t.put(File { path: p, data, linked: true, open: 0, dir, link, mtime, exec, whiteout: false, opaque: false, origin: Some(origin) })
     }
 
     /// Limits the RAM its files' contents may take (and its runs' layer's,
@@ -553,27 +641,6 @@ impl Ram {
             layer.table.borrow_mut().max = Some(bytes);
         }
         self
-    }
-
-    /// A mount point at `path`: a directory here and, for a layer, in its
-    /// base (which each run's copy starts from).
-    pub(super) fn mount_point(&self, path: &[u8]) {
-        if let Some(base) = self.base {
-            base.mount_point(path);
-        }
-        let _ = self.table.borrow_mut().mkdir(path);
-    }
-
-    /// A layer's new run ([`Files`](super::Files) for its root): its
-    /// entries go (files still open stay usable until closed; bytes a tree
-    /// or a mapping holds stay with it), and the base's are copied in.
-    pub(super) fn refill(&self) {
-        let Some(base) = self.base else { return };
-        self.clear();
-        let mut t = self.table.borrow_mut();
-        for f in base.table.borrow().files.iter().skip(1).flatten().filter(|f| f.linked) {
-            t.put(copied(f));
-        }
     }
 
     /// Removes every entry but the root (files still open stay usable
@@ -658,7 +725,11 @@ impl Ram {
         // 0 once unlinked (still open). Shortcut: directories say 2,
         // without counting subdirectories.
         let nlink = if file.is_dir() { 2 * file.is_linked() as u32 } else { file.is_linked() as u32 };
-        Stat::node(self.dev, index, mode, nlink, size, file.mtime)
+        let mut st = Stat::node(self.dev, index, mode, nlink, size, file.mtime);
+        if let Some((dev, ino)) = file.origin {
+            (st.dev, st.ino) = (dev, ino);
+        }
+        st
     }
 }
 
@@ -688,7 +759,7 @@ impl FileSystem for Ram {
         self.table.borrow_mut().mkdir(path)
     }
     fn as_root(&'static self) -> Option<&'static Ram> {
-        Some(if self.base.is_some() { self } else { self.view() })
+        self.base.is_none().then(|| self.view())
     }
     fn unlink(&self, path: &[u8]) -> Result<(), Errno> {
         self.table.borrow_mut().unlink(path)
@@ -801,7 +872,7 @@ impl OpenFile for RamFile {
                 super::DT_REG
             };
             // The inode number as stat reports it.
-            Some((entry as u64 + 10, dtype, name, next))
+            Some((f.origin.map_or(entry as u64 + 10, |o| o.1), dtype, name, next))
         })
     }
 

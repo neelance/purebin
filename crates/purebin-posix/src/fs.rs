@@ -25,9 +25,10 @@
 //! layer of its own**: what changes over time is a variable holding
 //! immutable trees ([`Var`]: a [`Source`], an [`Output`], a map's result),
 //! and a run is given the tree it holds when the run starts
-//! ([`Files::mount`]), read-only; a program's root is its run's layer
-//! ([`Ram::view`]), dropped at the next run; what should outlive a run is
-//! an output at a path ([`Files::output`]). So a run can't write its
+//! ([`Files::mount`]); what a run writes goes into its layer over the
+//! root and the mounts (`fs/overlay.rs`), never into them, and is
+//! dropped at the next run; what should outlive a run is an output at a
+//! path ([`Files::output`]). So a run can't write its
 //! own input, nothing harness code holds is freed under it, and a
 //! program never sees a tree change halfway through a run.
 //!
@@ -63,6 +64,7 @@ macro_rules! read_only_through {
 mod dev;
 mod generated;
 mod output;
+mod overlay;
 mod ram;
 #[doc(hidden)]
 pub mod read_only;
@@ -72,6 +74,7 @@ mod tree;
 mod var;
 
 pub use ram::Ram;
+use overlay::{Resolved, Under};
 pub use read_only::ReadOnly;
 pub use dev::Dev;
 pub use generated::Generated;
@@ -219,9 +222,9 @@ pub trait FileSystem {
     fn create(&self, _path: &[u8]) -> Result<usize, Errno> {
         Err(Errno::EROFS)
     }
-    /// What a program sees of it as its root ([`Files::new`]), if not
-    /// itself: for a [`Ram`], its [`view`](Ram::view), a layer that starts
-    /// each run as a copy of the base.
+    /// The layer a program with it as its root writes in ([`Files::new`]),
+    /// if it has one: a [`Ram`]'s [`view`](Ram::view) (the harness reads
+    /// what a run wrote there).
     fn as_root(&'static self) -> Option<&'static Ram> {
         None
     }
@@ -470,6 +473,7 @@ const MAX_MISSING: usize = 8;
 struct Mount {
     at: Path,
     fs: &'static dyn FileSystem,
+    under: Under,
 }
 
 /// The mount table and the path syscalls of a program and of the processes
@@ -489,7 +493,9 @@ pub struct Files {
     tracked: RefCell<Vec<&'static Reads>>,
     /// What its program's runs write ([`output`](Files::output)).
     outputs: RefCell<Vec<&'static Output>>,
-    /// The root's layer, if the root is a [`Ram`] ([`Ram::view`]).
+    /// The layer its runs write in, over the root and the mounts it
+    /// covers (`fs/overlay.rs`): a [`Ram`] root's [`view`](Ram::view), else
+    /// one of its own.
     layer: Cell<Option<&'static Ram>>,
     /// What each run is given of the variables it mounted
     /// ([`mount`](Files::mount)).
@@ -553,6 +559,7 @@ pub struct Walked {
     pub node: Option<usize>,
     pub rel: Path,
     pub full: Path,
+    under: Under,
 }
 
 impl Files {
@@ -561,10 +568,11 @@ impl Files {
     /// `/`; `openat` puts what it opens into `fds`. Lives for the rest of
     /// the run. Also tells the
     /// kernel where to find a dynamic loader (`PT_INTERP`), and adds the
-    /// exports and the missing-system-files line to the exit. A [`Ram`]
-    /// root is the base: the program sees its run's layer, a fresh copy
-    /// of it at each run ([`Ram::view`]). Processes it starts share all
-    /// of it through a [`Namespace`].
+    /// exports and the missing-system-files line to the exit. The
+    /// program writes in a layer over the root and its mounts, empty at
+    /// each run's start (`fs/overlay.rs`): a [`Ram`] root's
+    /// [`view`](Ram::view), else one of its own. Processes it starts share
+    /// all of it through a [`Namespace`].
     pub fn new(fds: &'static Fds, root: impl Into<Mounted>) -> &'static Files {
         let files = Box::leak(Box::new(Files {
             fds: RefCell::new(alloc::vec![fds]),
@@ -637,11 +645,31 @@ impl Files {
     /// a closure's store, `/etc/hosts`), is depending on it: at setup, the
     /// program starts once it's there.
     ///
-    /// The root, `/`, is mounted first, by [`Files::new`]; a [`Ram`] there
-    /// is the base of a layer per run ([`Ram::view`]).
+    /// What the program writes there goes into its layer (`fs/overlay.rs`),
+    /// never into what's mounted: that's so for a read-only file system or
+    /// a variable (and the root). A writable file system (a [`Ram`], an
+    /// output being written, `/dev`) or one made at each open (`/proc`)
+    /// is written in place.
+    ///
+    /// The root, `/`, is mounted first, by [`Files::new`]; a [`Ram`]
+    /// there has the layer ([`Ram::view`]).
     pub fn mount(&self, at: &str, m: impl Into<Mounted>) -> &Self {
+        self.mount_with(at, m, false)
+    }
+
+    /// Mounts as [`mount`](Self::mount), but nothing can be written there
+    /// (`EROFS`), as on Linux for a read-only mount. A content-addressed
+    /// file system ([`Kind::Named`]: a Nix store, whose paths name their
+    /// contents) is always mounted so: programs see the store they were
+    /// built for (Python doesn't write `__pycache__` into it), and nothing
+    /// can hold other contents under a store path's name.
+    pub fn mount_read_only(&self, at: &str, m: impl Into<Mounted>) -> &Self {
+        self.mount_with(at, m, true)
+    }
+
+    fn mount_with(&self, at: &str, m: impl Into<Mounted>, read_only: bool) -> &Self {
         let m = m.into();
-        let (signal, mut fs, latest): (Option<&'static dyn Node>, &'static dyn FileSystem, &'static dyn FileSystem) = match m {
+        let (signal, fs, latest): (Option<&'static dyn Node>, &'static dyn FileSystem, &'static dyn FileSystem) = match m {
             Mounted::Fs(fs) => (fs.ready_signal(), fs, fs),
             Mounted::Var(var) => {
                 let bound = var::Shows::bound(var);
@@ -656,11 +684,10 @@ impl Files {
         }
         let root = self.mounts.borrow().is_empty();
         assert_eq!(root, at == "/", "Files::new mounts the root, first: {at}");
-        if root && let Some(layer) = fs.as_root() {
-            self.layer.set(Some(layer));
-            fs = layer;
+        if root {
+            self.layer.set(Some(fs.as_root().unwrap_or_else(Ram::new)));
         }
-        self.add_mount(at, fs, latest, m.var())
+        self.add_mount(at, fs, latest, m.var(), read_only)
     }
 
     /// Binds every mounted variable again (each run is given the trees
@@ -688,26 +715,26 @@ impl Files {
     pub fn mount_live(&self, at: &str, m: impl Into<Mounted>) -> &Self {
         let m = m.into();
         let fs = m.latest();
-        self.add_mount(at, fs, fs, m.var())
+        self.add_mount(at, fs, fs, m.var(), false)
     }
 
     /// Mounts `fs` (a per-run view of `latest`, or `latest` itself) at
     /// `at`, making the directory in the file system above.
-    fn add_mount(&self, at: &str, fs: &'static dyn FileSystem, latest: &'static dyn FileSystem, var: Option<&'static dyn Var>) -> &Self {
+    fn add_mount(&self, at: &str, fs: &'static dyn FileSystem, latest: &'static dyn FileSystem, var: Option<&'static dyn Var>, read_only: bool) -> &Self {
         assert!(at.starts_with('/'), "mount point must be absolute: {at}");
         let at = Path::parse(at.as_bytes()).expect("mount point too long");
         if self.mounts.borrow().is_empty() {
             // The root: nothing above it.
-        } else if let Ok((above, rel)) = self.mount_of(at.as_bytes()) {
-            match self.layer.get() {
-                Some(l) if core::ptr::addr_eq(above as *const dyn FileSystem, l as *const Ram) => l.mount_point(rel.as_bytes()),
-                _ => drop(above.mkdir(rel.as_bytes())),
-            }
+        } else if let Ok((above, rel, _)) = self.mount_at(at.as_bytes()) {
+            let _ = above.mkdir(rel.as_bytes());
         }
         if fs.kind() != Kind::Fixed {
             self.tracked.borrow_mut().push(Reads::new(fs, latest, var, at.as_bytes()));
         }
-        self.mounts.borrow_mut().push(Mount { at, fs });
+        let root = self.mounts.borrow().is_empty();
+        let overlaid = root || (fs.read_only() && !fs.made_at_open());
+        let read_only = read_only || matches!(fs.kind(), Kind::Named(_));
+        self.mounts.borrow_mut().push(Mount { at, fs, under: Under { overlaid, read_only } });
         self
     }
 
@@ -756,8 +783,9 @@ impl Files {
                 abs.push(b'/');
                 abs.extend_from_slice(&rel);
             }
-            let Ok((fs, node)) = self.lookup(&abs) else { continue };
-            for (name, child) in fs.children(node) {
+            let Ok(w) = self.walk(&abs, true) else { continue };
+            let Ok(entries) = self.listing(w.full.as_bytes()) else { continue };
+            for (name, fs, child) in entries {
                 let mut path = rel.clone();
                 if !path.is_empty() {
                     path.push(b'/');
@@ -798,8 +826,9 @@ impl Files {
     }
 
     /// The file system mounted at the longest prefix of `p` (a resolved,
-    /// normalized path without links), and the rest of `p` within it.
-    fn mount_of(&self, p: &[u8]) -> Result<(&'static dyn FileSystem, Path), Errno> {
+    /// normalized path without links), the rest of `p` within it, and how
+    /// it's under the layer.
+    fn mount_at(&self, p: &[u8]) -> Result<(&'static dyn FileSystem, Path, Under), Errno> {
         let mounts = self.mounts.borrow();
         let m = mounts
             .iter()
@@ -809,7 +838,12 @@ impl Files {
             })
             .max_by_key(|m| m.at.as_bytes().len())
             .expect("the root is always mounted");
-        Ok((m.fs, Path::parse(&p[m.at.as_bytes().len()..])?))
+        Ok((m.fs, Path::parse(&p[m.at.as_bytes().len()..])?, m.under))
+    }
+
+    /// True if a file system is mounted at `p` (normalized).
+    fn is_mount_point(&self, p: &[u8]) -> bool {
+        self.mounts.borrow().iter().any(|m| m.at.as_bytes() == p)
     }
 
     /// Resolves `path` (absolute, or relative to `/`) one component at a
@@ -836,16 +870,12 @@ impl Files {
         let mut links = 0;
         loop {
             let Some(c) = todo.pop() else {
-                let (fs, rel) = self.mount_of(&cur)?;
-                let node = fs.lookup(rel.as_bytes());
-                if let Some(r) = self.reads(fs) {
-                    r.looked_up(rel.as_bytes(), node);
-                }
-                let node = node?;
-                if dir_hint && !is_dir(&fs.stat(node)) {
+                let r = self.resolve(&cur)?;
+                let node = r.node?;
+                if dir_hint && !is_dir(&r.fs.stat(node)) {
                     return Err(Errno::ENOTDIR);
                 }
-                return Ok(Walked { fs, node: Some(node), rel, full: Path::parse(&cur)? });
+                return Ok(Walked { fs: r.fs, node: Some(node), rel: r.rel, full: Path::parse(&cur)?, under: r.under });
             };
             if c == b".." {
                 cur.truncate(cur.iter().rposition(|&b| b == b'/').unwrap_or(0));
@@ -859,16 +889,12 @@ impl Files {
             if next.len() > MAX_PATH {
                 return Err(Errno::ENAMETOOLONG);
             }
-            let (fs, rel) = self.mount_of(&next)?;
+            let Resolved { fs, rel, node, under } = self.resolve(&next)?;
             let reads = self.reads(fs);
-            let node = fs.lookup(rel.as_bytes());
-            if let Some(r) = reads {
-                r.looked_up(rel.as_bytes(), node);
-            }
             let node = match node {
                 Ok(node) => node,
                 Err(Errno::ENOENT) if todo.is_empty() => {
-                    return Ok(Walked { fs, node: None, rel, full: Path::parse(&next)? });
+                    return Ok(Walked { fs, node: None, rel, full: Path::parse(&next)?, under });
                 }
                 Err(e) => {
                     if e == Errno::ENOENT {
@@ -963,12 +989,12 @@ impl purebin::kernel::Subsystem for Files {
         }
     }
 
-    /// Its program starts another run: the root as set up (nothing the
-    /// last run wrote there is an input of this one). Mounted file systems
+    /// Its program starts another run: an empty layer (nothing the last
+    /// run wrote is an input of this one). Mounted file systems
     /// stay: they are shared, or outputs (each emptied or continued).
     fn run_starting(&self, _program: &'static purebin::Program) {
         if let Some(layer) = self.layer.get() {
-            layer.refill();
+            layer.clear(); // what the last run wrote is gone
         }
         for b in self.bound.borrow().iter() {
             b.bind(); // the run is given the trees its variables hold now
@@ -1148,8 +1174,9 @@ pub mod handlers {
                     if names_directory(p) {
                         return Err(Errno::EISDIR);
                     }
-                    let node = w.fs.create(w.rel.as_bytes())?;
-                    (w.fs, node)
+                    let (fs, rel) = this.writable(&w)?;
+                    let node = fs.create(rel.as_bytes()).map_err(|e| limit_error(ctx, fs, e))?;
+                    (fs, node)
                 }
                 None => {
                     this.note_if_system_path(w.full.as_bytes());
@@ -1167,11 +1194,24 @@ pub mod handlers {
             if is_dir && (access.write || flags & O_CREAT != 0) {
                 return Err(Errno::EISDIR);
             }
-            if flags & O_TRUNC != 0 && access.write {
+            let truncates = flags & O_TRUNC != 0 && access.write;
+            let (fs, node) = if access.write {
+                // What it read of the file below, unless it starts empty.
+                if !truncates && let Some(r) = this.reads(fs) {
+                    r.opened(w.rel.as_bytes(), node, &fs.open(node, Access::READ)?);
+                }
+                this.for_write(&w, node)?
+            } else {
+                (fs, node)
+            };
+            if truncates {
                 fs.truncate(node, 0).map_err(|e| limit_error(ctx, fs, e))?;
             }
-            let file = fs.open(node, access)?;
-            if let Some(r) = this.reads(fs) {
+            let file = match is_dir.then(|| this.open_dir(&w, node)).transpose()?.flatten() {
+                Some(listing) => listing,
+                None => fs.open(node, access)?,
+            };
+            if !access.write && let Some(r) = this.reads(fs) {
                 r.opened(w.rel.as_bytes(), node, &file);
             }
             let open = Open::new(file, flags);
@@ -1234,10 +1274,12 @@ pub mod handlers {
         pub fn faccessat(this: &Files, ctx, dirfd: FdNum, path: UserPtr<u8>, mode: u32) -> SysResult {
             const X_OK: u32 = 1;
             const W_OK: u32 = 2;
-            let (fs, node) = this.lookup(&path_arg(this, ctx, dirfd, path)?)?;
+            let w = this.walk(&path_arg(this, ctx, dirfd, path)?, true)?;
+            let (fs, node) = (w.fs, w.node.ok_or(Errno::ENOENT)?);
+            let read_only = w.under.read_only || !w.under.overlaid && fs.read_only();
             if mode & X_OK != 0 && !is_dir(&fs.stat(node)) && fs.stat(node).mode & 0o111 == 0 {
                 Err(Errno::EACCES)
-            } else if mode & W_OK != 0 && fs.read_only() {
+            } else if mode & W_OK != 0 && read_only {
                 Err(Errno::EROFS)
             } else {
                 Ok(0)
@@ -1251,10 +1293,12 @@ pub mod handlers {
             if length < 0 {
                 return Err(Errno::EINVAL);
             }
-            let (fs, node) = this.lookup(&path_arg(this, ctx, FdNum::AT_FDCWD, path)?)?;
-            if is_dir(&fs.stat(node)) {
+            let w = this.walk(&path_arg(this, ctx, FdNum::AT_FDCWD, path)?, true)?;
+            let node = w.node.ok_or(Errno::ENOENT)?;
+            if is_dir(&w.fs.stat(node)) {
                 return Err(Errno::EISDIR);
             }
+            let (fs, node) = this.for_write(&w, node)?;
             fs.truncate(node, length as usize).map_err(|e| limit_error(ctx, fs, e))?;
             Ok(0)
         }
@@ -1274,15 +1318,15 @@ pub mod handlers {
                 if !dir {
                     return Err(Errno::ENOTDIR);
                 }
-                if w.rel.as_bytes().is_empty() {
+                if w.rel.as_bytes().is_empty() || this.is_mount_point(w.full.as_bytes()) {
                     return Err(Errno::EBUSY);
                 }
-                w.fs.rmdir(w.rel.as_bytes())?;
+                this.remove(&w, true)?;
             } else {
                 if dir {
                     return Err(Errno::EISDIR);
                 }
-                w.fs.unlink(w.rel.as_bytes())?;
+                this.remove(&w, false)?;
             }
             Ok(0)
         }
@@ -1297,7 +1341,7 @@ pub mod handlers {
             if w.node.is_some() {
                 return Err(Errno::EEXIST);
             }
-            w.fs.mkdir(w.rel.as_bytes())?;
+            this.mkdir_at(&w)?;
             Ok(0)
         }
     }
@@ -1322,11 +1366,8 @@ pub mod handlers {
             let wf = this.walk(from, false)?;
             let Some(node) = wf.node else { return Err(Errno::ENOENT) };
             let wt = this.walk(to, false)?;
-            if !core::ptr::addr_eq(wf.fs, wt.fs) {
-                return Err(Errno::EXDEV);
-            }
             // A mount's root (also `/`) can't move or be replaced.
-            if wf.rel.as_bytes().is_empty() || wt.rel.as_bytes().is_empty() {
+            if [&wf, &wt].iter().any(|w| w.full.as_bytes().is_empty() || this.is_mount_point(w.full.as_bytes())) {
                 return Err(Errno::EBUSY);
             }
             if flags & RENAME_NOREPLACE != 0 && wt.node.is_some() {
@@ -1335,7 +1376,7 @@ pub mod handlers {
             if names_directory(to) && !is_dir(&wf.fs.stat(node)) {
                 return Err(Errno::ENOTDIR);
             }
-            wf.fs.rename(ctx, wf.rel.as_bytes(), wt.rel.as_bytes())?;
+            this.rename(ctx, &wf, &wt)?;
             Ok(0)
         }
     }
@@ -1353,7 +1394,8 @@ pub mod handlers {
             if w.node.is_some() {
                 return Err(Errno::EEXIST);
             }
-            w.fs.symlink(w.rel.as_bytes(), t)?;
+            let (fs, rel) = this.writable(&w)?;
+            fs.symlink(rel.as_bytes(), t)?;
             Ok(0)
         }
     }

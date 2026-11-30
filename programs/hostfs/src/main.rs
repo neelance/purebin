@@ -16,7 +16,7 @@ fn setup(k: &mut Kernel) {
     let root = sys::fs::Ram::new();
     let fds = sys::fd::Fds::new(p);
     let files = sys::fs::Files::new(fds, root);
-    files.mount("/app", purebin_host::Host::new(purebin_host::host_dir!("../share")));
+    files.mount_read_only("/app", purebin_host::Host::new(purebin_host::host_dir!("../share")));
 
     purebin::syscalls!(p, {
         SET_TID_ADDRESS   => sys::process::set_tid_address,
