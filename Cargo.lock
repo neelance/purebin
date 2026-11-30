@@ -890,6 +890,9 @@ name = "sqlite3"
 version = "0.1.0"
 dependencies = [
  "purebin",
+ "purebin-fetch",
+ "purebin-host",
+ "purebin-net",
  "purebin-posix",
 ]
 
@@ -898,6 +901,9 @@ name = "sqlite3-rw"
 version = "0.1.0"
 dependencies = [
  "purebin",
+ "purebin-fetch",
+ "purebin-host",
+ "purebin-net",
  "purebin-posix",
 ]
 

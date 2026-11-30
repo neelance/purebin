@@ -1,6 +1,7 @@
 # sqlite3-rw
 
-Kernel for the SQLite 3.54.1 shell (same binary as `programs/sqlite3`)
+Kernel for nixpkgs' SQLite 3.54.0 shell (the same store path as
+`programs/sqlite3`)
 creating and writing a new database: `sqlite3 /data/new.db` with
 `files/script.sql` on stdin. It inserts 2000 rows in a transaction, creates
 an index, updates, deletes, queries, and runs `PRAGMA integrity_check`. The
@@ -28,9 +29,11 @@ file system.
 - `mremap` grows by copying (the old pages are freed); `munmap` frees the
   pages' RAM, but the addresses are never reused.
 - No directories: `/data/new.db` is created without a `/data` directory.
-- No `HOME`: the shell warns on stderr that it can't read `~/.sqliterc`.
+- `fdatasync` does nothing too.
+- No `HOME`: the shell warns on stderr that it can't read `~/.sqliterc`
+  (glibc's nscd lookup over a Unix socket is refused first).
+- `mprotect` does nothing; `getrandom` is deterministic.
 
 ## Where the binary comes from
 
-`bin/sqlite3` is a copy of `programs/sqlite3/bin/sqlite3` (see
-`programs/sqlite3/user/build.sh`).
+The Nix store, as in `programs/sqlite3` (the same pinned store path).

@@ -352,8 +352,9 @@ Prefer the smallest behavior that keeps *this* program correct:
   (`programs/hello-rust/user/`).
 - Go: `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath
   -ldflags=-w` (drops DWARF, keeps symbols; `programs/esbuild/user/build.sh`).
-- Existing C projects: `programs/sqlite3/user/build.sh` (a pinned
-  download, checked, built with zig). Assembly: `programs/hello-asm/user/build.sh`.
+- Existing programs: from the Nix store, a pinned store path and its
+  closure (`purebin_fetch::nix`: `programs/nix-hello`, `programs/sqlite3`).
+- Assembly: `programs/hello-asm/user/build.sh`.
 - Binaries are committed with the program and embedded with
   `purebin::include_aligned!`. Large is fine (esbuild is 11 MiB): pages
   are mapped in place, shared and copied on write. Too big to commit
