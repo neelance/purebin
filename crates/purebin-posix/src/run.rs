@@ -283,9 +283,21 @@ impl Run {
         self.last.borrow().clone()
     }
 
+    /// True while an execution of it runs that was started from its
+    /// inputs as they are, as far as it has read them (what it read is
+    /// still so): a server serving what it should, not one about to be
+    /// cancelled.
+    pub fn executes_current(&self) -> bool {
+        matches!(*self.state.borrow(), State::Running(w) if w.changed().is_none())
+    }
+
     /// What its result read (an execution's, or the stored one the engine
-    /// had), one line per observation, with its mount point.
+    /// had), one line per observation, with its mount point; while it
+    /// executes, what the execution has read so far.
     pub fn last_reads(&self) -> Vec<String> {
+        if let State::Running(w) = *self.state.borrow() {
+            return w.read_lines();
+        }
         let read = self.read.borrow();
         self.tool.points.iter().zip(read.iter()).filter_map(|(at, set)| set.as_ref().map(|set| Reads::lines_of(at, set))).flatten().collect()
     }

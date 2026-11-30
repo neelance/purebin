@@ -230,12 +230,13 @@ impl Net {
     }
 
     /// Port `port` served, as a node of the kernel's graph: current while
-    /// something listens there and, if `rule` runs the server, while that
-    /// rule's program runs on current, unchanged inputs (not between an
-    /// input's change and the new server listening). A client that
-    /// [connects to](Sockets::connects_to) it waits for it.
-    pub fn serving(&'static self, port: u16, rule: Option<&'static purebin_posix::rerun::Action>) -> &'static Serving {
-        Box::leak(Box::new(Serving { net: self, port, rule }))
+    /// something listens there and, if `server` is the tool's run that
+    /// serves it, while its execution runs on its inputs as they are
+    /// ([`Run::executes_current`](purebin_posix::run::Run::executes_current):
+    /// not between an input's change and the new execution listening). A
+    /// client that [connects to](Sockets::connects_to) it waits for it.
+    pub fn serving(&'static self, port: u16, server: Option<&'static purebin_posix::run::Run>) -> &'static Serving {
+        Box::leak(Box::new(Serving { net: self, port, server }))
     }
 
     /// `/etc/hosts` as a value: one read-only file with the allowed
@@ -882,16 +883,17 @@ impl KernelConn {
 pub struct Serving {
     net: &'static Net,
     port: u16,
-    rule: Option<&'static purebin_posix::rerun::Action>,
+    server: Option<&'static purebin_posix::run::Run>,
 }
 
 impl purebin::kernel::Node for Serving {
     fn current(&self) -> bool {
-        self.net.port(self.port).is_some_and(|p| p.listening.get()) && self.rule.is_none_or(|r| r.up_to_date())
+        self.net.port(self.port).is_some_and(|p| p.listening.get()) && self.server.is_none_or(|r| r.executes_current())
     }
-    /// The rule running the server: a change of what it read restarts it.
+    /// The run serving it: needed while a client waits (a change of what
+    /// it read cancels its execution and starts another).
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn purebin::kernel::Node)) {
-        if let Some(r) = self.rule {
+        if let Some(r) = self.server {
             each(r);
         }
     }

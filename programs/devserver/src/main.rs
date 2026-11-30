@@ -62,11 +62,11 @@ fn setup(k: &mut Kernel) {
     let s = scenario::setup(k, app, cache, &node, net, scenario::Lockfile::Complete);
 
     // The observer: a client in the server's network, GET / once the
-    // server serves the version the timeline holds (its rule up to date,
+    // server serves the version the timeline holds (its execution on it,
     // listening); for the last version, the file tree program's view of a
     // directory.
     let (sockets, fetch) = fetch_program(k, s.net, &["fetch"]);
-    sockets.connects_to(s.net.serving(8080, Some(s.server_rule)));
+    sockets.connects_to(s.net.serving(8080, Some(s.server)));
     sockets.connects_to(s.net.serving(purebin_dashboard_files::PORT, None));
     let last = 10;
     k.exit_code(purebin_timeline::steps(fetch, app.len(), move |step, _| {
@@ -85,7 +85,7 @@ fn setup(k: &mut Kernel) {
             s.npm.hits(),
             s.npm.publishes(),
             if npm.cached { " from the cache" } else { "" },
-            s.server_rule.runs()
+            s.server.executions()
         );
         if let Some(next) = app.next(step) {
             println!("-- {next}");

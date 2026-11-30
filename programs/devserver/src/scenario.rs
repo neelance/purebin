@@ -11,11 +11,13 @@
 //!   (again) whenever what it read of `/app` changed (in practice
 //!   `package.json` and `package-lock.json`), unless the action cache has
 //!   an execution with the same reads, whose tree is then its result.
-//! - `node /app/server.js` sees the last published `node_modules`,
-//!   read-only. It starts once npm has published the first time, and
-//!   serves HTTP on port 8080 of the scenario's [`Net`](purebin_net::Net)
-//!   (npm's `socket` fails: no network). It restarts whenever a file it read changed: in `/app`, or
-//!   in `node_modules` after npm published a new tree.
+//! - `node /app/server.js`, a run of the tool `server` whose execution
+//!   doesn't end, sees npm's last good `node_modules` (`npm.last_good()`:
+//!   a failed install leaves it serving the last one), read-only. It
+//!   starts once npm has its result the first time, and serves HTTP on
+//!   port 8080 of the scenario's [`Net`](purebin_net::Net). Its execution
+//!   is cancelled and started again whenever a file it read changed: in
+//!   `/app`, or in `node_modules` once npm installed a new tree.
 //!
 //! `node_modules` never reaches the app directory itself: it is mounted
 //! over `/app/node_modules` in each program's own namespace.
@@ -33,17 +35,15 @@ use purebin_dashboard::Dashboard;
 use purebin_dashboard_files::FileTree;
 use purebin_net::Net;
 use purebin_host::cache::Cache;
-use purebin_posix::rerun::Action;
 
 use purebin::{Kernel, Program};
 use purebin_posix as sys;
 
-/// npm's run (its output: `node_modules`), the server and its rule.
+/// npm's run (its output: `node_modules`) and the server's.
 #[allow(dead_code)] // devserver-host only sets it up
 pub struct Scenario {
     pub npm: &'static Run,
-    pub server: &'static Program,
-    pub server_rule: &'static Action,
+    pub server: &'static Run,
     /// The server's network namespace.
     pub net: &'static Net,
     /// The dashboard, on port 7000 in `net` (`purebin_dashboard::PORT`).
@@ -111,50 +111,33 @@ pub fn setup(k: &mut Kernel, app: impl Into<sys::fs::Mounted>, cache: &'static C
     // (what it read of them); else the recorded node_modules is its result.
     let npm = npm_tool.run(&argv, &[node.store().into(), node.npm().into(), app.into()]);
 
-    let server = node.program(k, &["node", "/app/server.js"]);
-    server.named("server").env(ENV);
-    let server_env = NodeEnv::new(&node, server);
-    register(&node, server, server_env.fds, server_env.files);
-    // The server: sockets in the scenario's network namespace.
-    purebin_net::Sockets::new(net, server_env.fds).register(server);
-    let server_files = server_env.files;
-    server_files.mount("/app", app);
-    // It starts once npm's run has its result (node_modules) the first time.
-    server_files.mount("/app/node_modules", npm);
-    let server_rule = sys::rerun::when_changed(server, server_files);
+    // The server: a tool too, on the store, the app and npm's last good
+    // node_modules (a failed install changes nothing for it); its sockets
+    // in the scenario's network namespace. It starts once npm has its
+    // result the first time.
+    let scratch = sys::fs::Ram::new();
+    scratch.dir("/root").dir("/tmp").symlink("/proc/self/exe", node.exe());
+    let server_tool = Tool::at(k, "server", node.exe(), &["/nix/store", "/app", "/app/node_modules"], move |p, fds, files| {
+        register(&node, p, fds, files);
+        purebin_net::Sockets::new(net, fds).register(p);
+    });
+    server_tool.env(ENV).scratch_root(scratch);
+    let server = server_tool.run(&["node", "/app/server.js"], &[node.store().into(), app.into(), npm.last_good().into()]);
+    k.serve(server);
 
     // A dashboard: what each program read, why it restarted, what its
     // last run printed; and a program showing the app and the published
     // node_modules, live, linked from it.
     let dashboard = purebin_dashboard::serve(k, net);
-    dashboard.run(npm).rerun(server_rule);
+    dashboard.run(npm).run(server);
     let files = purebin_dashboard_files::serve(k, net);
     files.show("/app", app).show("/node_modules", npm);
     dashboard.link("Files", purebin_dashboard_files::PORT);
 
-    Scenario { npm, server, server_rule, net, dashboard, files }
+    Scenario { npm, server, net, dashboard, files }
 }
 
 const ENV: &[&str] = &["HOME=/root", "PATH=/usr/bin"];
-
-/// What a Node program gets of its own (as in `programs/npm-install`): a
-/// root in RAM with the Nix store (Node, glibc, its libraries) and
-/// descriptors.
-struct NodeEnv {
-    files: &'static Files,
-    fds: &'static Fds,
-}
-
-impl NodeEnv {
-    fn new(node: &purebin_node::Node, p: &'static Program) -> NodeEnv {
-        let root = sys::fs::Ram::new();
-        root.dir("/root");
-        root.dir("/tmp");
-        let (fds, files) = node.files(p, root); // and the store, /proc/self/exe
-        NodeEnv { files, fds }
-    }
-
-}
 
 /// Registers what every Node program here needs of program `p`, on these
 /// files and descriptors. Not sockets: each program decides.

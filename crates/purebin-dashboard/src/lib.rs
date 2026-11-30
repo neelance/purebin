@@ -1,13 +1,13 @@
-//! A web dashboard: the programs of the re-run rules (what each read,
-//! what made it restart, the terminal output of its last run), and links
-//! to other pages in the same `Net`, such as the file tree
+//! A web dashboard: tools' runs and re-run rules (what each read, what
+//! made it run again, the terminal output of its last execution), and
+//! links to other pages in the same `Net`, such as the file tree
 //! (`purebin_dashboard_files`).
 //!
 //! ```ignore
 //! let dash = purebin_dashboard::serve(k, net);        // a program, port 7000 in `net`
-//! dash.rerun(npm_rule).rerun(server_rule);
+//! dash.run(npm).run(server);
 //! let tree = purebin_dashboard_files::serve(k, net);  // a program, port 7001
-//! tree.show("/node_modules", deps);          // browsable, read-only
+//! tree.show("/node_modules", npm);          // browsable, read-only
 //! dash.link("Files", purebin_dashboard_files::PORT);
 //! dash.reachable_from_host();                           // reachable from the Mac (xtask prints where)
 //! tree.reachable_from_host();

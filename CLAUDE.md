@@ -261,7 +261,7 @@ every `.purebin_*` section once per kernel (`Records`).
   next)` observes its source n times, `next` reporting and moving an
   input on (a `Timeline` of versions) or rerunning a program
   (`then` for one report). A client of a server in the same `Net` waits for it through
-  `sockets.connects_to(net.serving(port, rule))`; `p.rerun()` runs an
+  `sockets.connects_to(net.serving(port, Some(server_run)))`; `p.rerun()` runs an
   ended program again through the graph.
   The scheduler (`thread::pick`) is the one place that decides to go on,
   exit (no thread left: with its exit code, `k.exit_code`) or report a deadlock.

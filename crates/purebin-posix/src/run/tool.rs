@@ -382,6 +382,12 @@ impl Worker {
         self.reads.iter().find_map(|r| r.changed())
     }
 
+    /// What its execution has read so far, one line per observation,
+    /// with its mount point.
+    pub(super) fn read_lines(&self) -> Vec<String> {
+        self.reads.iter().flat_map(|r| r.lines()).collect()
+    }
+
     /// Ends its execution without a result (its run's inputs changed
     /// under it): nothing is stored, the engine's claim ends, and the run
     /// isn't given the end. The process is released once the kernel is

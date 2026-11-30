@@ -132,10 +132,11 @@ impl Kernel {
         self.result = Some(code);
     }
 
-    /// The harness wants `p` running for what it does (a server, a
-    /// program a test talks to): a goal that gives no exit code.
-    pub fn serve(&mut self, p: &'static Program) {
-        self.goals.push(p, "goals");
+    /// The harness wants `node` kept current for what it does (a server:
+    /// a program, or a tool's run whose execution doesn't end; a program
+    /// a test talks to): a goal that gives no exit code.
+    pub fn serve(&mut self, node: &'static dyn Node) {
+        self.goals.push(node, "goals");
     }
 
     /// Adds a program: an AArch64 Linux ELF (static or dynamically linked)

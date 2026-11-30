@@ -196,9 +196,8 @@ purebin::handler! {
   depend on each other need their codes merged:
   `purebin::exit_code::last(&[a, b])` (a shell pipeline's),
   `first_failure`, or `merge` with a function of your own. `k.serve(p)`
-  names a program that runs for what it does (a server). A program a
-  rule drives isn't named: the action starts it; nor is a tool's run
-  (`tool.run`), which is a node of its own. A kernel with programs and no
+  names a program (or a tool's run) that runs for what it does (a
+  server). A program a rule drives isn't named: the action starts it. A kernel with programs and no
   goal panics at boot.
 - `p` is the program's handle: its syscall table, environment (`p.env`),
   stack size (`p.stack_size`, 8 MiB by default) and `p.permissive()`
