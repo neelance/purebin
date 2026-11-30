@@ -1,0 +1,2 @@
+a.txt (read) edited: executed 2x, 1 cancelled; out.txt: a2 b1
+b.txt (not read yet) edited: executed 2x, 0 cancelled; out.txt: a1 b2

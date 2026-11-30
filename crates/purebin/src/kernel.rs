@@ -900,11 +900,13 @@ impl Program {
     /// Ends the run going on without an exit status, because the kernel
     /// couldn't give it an input it asked for (a download failed, RAM ran
     /// out): anything after that would be a result of the failure, not of
-    /// its inputs. Its threads end and subsystems let go of what it held,
-    /// as at an exit; `ended()` says why. A rule may start it again. If
-    /// no rule does, the kernel exits with [`EXIT_ABORTED`]. Callable from a
-    /// handler (also one of its own: the calling thread doesn't continue)
-    /// or a subsystem. Does nothing if no run goes on.
+    /// its inputs. Also when whoever started it no longer wants its result
+    /// (a tool's run cancelling an execution whose inputs changed). Its
+    /// threads end and subsystems let go of what it held, as at an exit;
+    /// `ended()` says why. A rule may start it again. If no rule does, the
+    /// kernel exits with [`EXIT_ABORTED`]. Callable from a handler (also
+    /// one of its own: the calling thread doesn't continue), a subsystem
+    /// or a node. Does nothing if no run goes on.
     /// `why` is a fixed text (details go to the kernel log): the run's
     /// record keeps it for as long as it's kept.
     pub fn abort(&'static self, why: &'static str) {

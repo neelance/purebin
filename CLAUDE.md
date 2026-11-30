@@ -56,7 +56,9 @@ To write a kernel for a program, read `README.md` first.
     other runs, live file systems), a node and a variable holding its last
     good output, decided by the engine the harness picked once (plain:
     always executed; the action cache: `cache.use_for_runs()`); a result
-    stands while what it read holds; a tool may have a scratch root and
+    stands while what it read holds, and an execution is cancelled (the
+    run executed again) once something it has read changed; a tool may
+    have a scratch root and
     its output elsewhere than `/out`; pooled executions, each giving its
     run its result at exit), `rerun` (`Action`: a program kept current, run
     again when its reads changed: a server; it keeps its program's last

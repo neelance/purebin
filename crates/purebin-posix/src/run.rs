@@ -109,8 +109,9 @@ pub enum Outcome {
 /// A tool with given arguments and inputs, as a node: current once it has
 /// its exit status and output for its inputs as they are. When they
 /// change, it asks the engine again (a hit if what it read still holds),
-/// and the tool executes only on a miss. If an input is a run that failed,
-/// it isn't executed.
+/// and the tool executes only on a miss; an execution in flight is
+/// cancelled if something it has read changed. If an input is a run that
+/// failed, it isn't executed.
 pub struct Run {
     tool: &'static Tool,
     argv: Vec<String>,
@@ -127,6 +128,11 @@ pub struct Run {
     me: core::cell::OnceCell<&'static Run>,
     /// How often it was executed, and answered from a stored execution.
     executions: Cell<u32>,
+    /// How often an execution was cancelled (what it read changed).
+    cancels: Cell<u32>,
+    /// What starts the next execution: the path whose change cancelled
+    /// the last one, and when (ms since boot).
+    next_cause: RefCell<Option<(Vec<u8>, u64)>>,
     hits: Cell<u32>,
     /// How often it had a good output (exit status 0).
     goods: Cell<u32>,
@@ -217,6 +223,12 @@ impl Run {
     /// How often a stored execution was its result.
     pub fn hits(&self) -> u32 {
         self.hits.get()
+    }
+
+    /// How often an execution was cancelled: something it had read
+    /// changed while it ran (each was followed by another).
+    pub fn cancels(&self) -> u32 {
+        self.cancels.get()
     }
 
     /// How often it had a good output (exit status 0), from an execution
@@ -362,18 +374,37 @@ impl Node for Run {
                 In::Fs(_) => {}
             }
         }
-        match *self.state.borrow() {
-            State::Waiting(flight) => each(flight),
-            State::Running(w) => each(w),
-            _ => {}
+        // Not the execution it runs: a change of its inputs is looked at
+        // while it runs (`advance`).
+        if let State::Waiting(flight) = *self.state.borrow() {
+            each(flight);
         }
     }
 
     /// Its inputs changed: if what its result read is still so, it
-    /// stands; else ask the engine again. A wait is over: ask again. (An
-    /// execution gives it its result when it ends: `Worker::finish`.)
+    /// stands; else ask the engine again. While it executes, the
+    /// execution is cancelled only if something it has read changed
+    /// (else it goes on: what it reads later is from the inputs it
+    /// started with, and its result is checked against the inputs as they
+    /// are once it ends). A wait is over: ask again. (An execution gives
+    /// it its result when it ends: `Worker::finish`.)
     fn advance(&self) -> Step {
         let now = Some(self.hashes());
+        let running = match *self.state.borrow() {
+            State::Running(w) => Some(w),
+            _ => None,
+        };
+        if let Some(w) = running {
+            let live = self.inputs.iter().any(|i| matches!(i, In::Fs(_)));
+            let Some(path) = (*self.seen.borrow() != now || live).then(|| w.changed()).flatten() else { return Step::Waits };
+            purebin::klog!("tool {}: {} changed: cancelling `{}`", self.tool.name, core::str::from_utf8(&path).unwrap_or("?"), self.label());
+            *self.next_cause.borrow_mut() = Some((path, purebin::clock::uptime_ns() / 1_000_000));
+            self.cancels.set(self.cancels.get() + 1);
+            w.cancel(&self.key);
+            *self.seen.borrow_mut() = now;
+            self.ask();
+            return Step::Moved;
+        }
         if *self.seen.borrow() != now || (matches!(*self.state.borrow(), State::Ended(..)) && !self.live_holds()) {
             let stands = matches!(*self.state.borrow(), State::Ended(..)) && self.still_holds();
             *self.seen.borrow_mut() = now;

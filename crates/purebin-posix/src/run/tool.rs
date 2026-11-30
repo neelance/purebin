@@ -232,6 +232,8 @@ impl Tool {
             users: Cell::new(0),
             me: core::cell::OnceCell::new(),
             executions: Cell::new(0),
+            cancels: Cell::new(0),
+            next_cause: RefCell::default(),
             hits: Cell::new(0),
             goods: Cell::new(0),
             good: RefCell::new(Tree::empty()),
@@ -280,7 +282,7 @@ impl Tool {
         });
         let w = started.expect("tool: the execution started");
         *w.execution.borrow_mut() = Some((program, run));
-        *run.last.borrow_mut() = Execution::new(ExecutionState::Running, None);
+        *run.last.borrow_mut() = Execution::new(ExecutionState::Running, run.next_cause.take());
         w
     }
 }
@@ -365,7 +367,30 @@ impl Worker {
         };
         run.ran(self, done);
     }
+
+    /// The first path its execution read that would look different now
+    /// (with its mount point); `None` if all it read so far still holds.
+    pub(super) fn changed(&self) -> Option<Vec<u8>> {
+        self.reads.iter().find_map(|r| r.changed())
+    }
+
+    /// Ends its execution without a result (its run's inputs changed
+    /// under it): nothing is stored, the engine's claim ends, and the run
+    /// isn't given the end. The process is released once the kernel is
+    /// idle.
+    pub(super) fn cancel(&'static self, key: &RunKey) {
+        let Some((program, _)) = self.execution.borrow_mut().take() else { return };
+        // An abort is no result: the engine only ends the claim.
+        if let Err(e) = engine().store(key, Ended::Aborted(CANCELLED), self.out, &self.reads, &[]) {
+            purebin::klog!("tool {}: ending a cancelled execution's claim failed: errno {}", self.tool, e.0);
+        }
+        program.abort(CANCELLED);
+        program.release_when_idle();
+    }
 }
+
+/// Why a cancelled execution ended.
+const CANCELLED: &str = "cancelled: an input it read changed";
 
 /// Current between executions: one ends on its program's exit, not
 /// through the graph ([`Worker::finish`]).

@@ -77,6 +77,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cancel-run"
+version = "0.1.0"
+dependencies = [
+ "purebin",
+ "purebin-posix",
+ "purebin-timeline",
+]
+
+[[package]]
 name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"

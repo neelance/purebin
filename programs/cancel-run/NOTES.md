@@ -1,0 +1,18 @@
+# cancel-run
+
+Two runs of the tool "join" (`bin/join`, from `user/join.c`: reads
+`/src/a.txt`, says so on stderr, sleeps 50 ms, reads `/src/b.txt`,
+writes both to `/out/out.txt`), each on a `Timeline` of its own. A goal
+of the harness (`EditWhileRunning`) moves each timeline on while that
+run's first execution sleeps (it has said "read a"): the kernel is idle
+then, so the scheduler takes steps while the execution is in flight.
+
+- `a.txt` edited (it read it): the execution is cancelled (its program
+  aborted, nothing stored, the engine's claim ended) and the run executes
+  again on the new source: `a2 b1`, 2 executions, 1 cancelled.
+- `b.txt` edited (not read yet): the execution goes on. It reads `b.txt`
+  from the source it started with (`b1`), so its result doesn't hold for
+  the source as it is; the run executes again once it ended: `a1 b2`, 2
+  executions, none cancelled.
+
+The plain engine (no cache): every decision executes.

@@ -1,0 +1,91 @@
+//! Kernel for runs whose inputs change while they execute. Two runs of
+//! the tool "join" (`bin/join`: reads `/src/a.txt`, sleeps 50 ms, reads
+//! `/src/b.txt`, writes both to `/out/out.txt`), each on a source of its
+//! own. While each sleeps, the harness edits its source: for one the file
+//! it has read (`a.txt`): its execution is cancelled and the run executes
+//! again; for the other the file it hasn't read yet (`b.txt`): its
+//! execution goes on (reading `b.txt` as it was when it started), and once
+//! it ended its result doesn't hold for the source as it is, so the run
+//! executes again. See NOTES.md.
+
+#![no_std]
+#![no_main]
+
+use core::cell::Cell;
+
+use purebin::kernel::{Node, Step};
+use purebin::{Kernel, println};
+use purebin_posix as sys;
+use purebin_timeline::Timeline;
+use sys::execution::State;
+use sys::fs::{Tree, Var};
+use sys::run::{Run, Tool};
+
+purebin::entry!(setup);
+
+/// The tool "join"; its root is a scratch tree.
+fn join(k: &mut Kernel) -> &'static Tool {
+    Tool::new(k, "join", purebin::include_aligned!("../bin/join"), &["/src"], |p, fds, files| {
+        purebin::syscalls!(p, {
+            SET_TID_ADDRESS => sys::process::set_tid_address,
+            SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
+            CLOCK_NANOSLEEP => sys::thread::clock_nanosleep,
+            NANOSLEEP       => sys::thread::nanosleep,
+            BRK             => sys::mem::brk,
+            MMAP            => sys::mem::mmap,
+            MUNMAP          => sys::mem::munmap,
+            OPENAT          => files.openat(),
+            READ            => fds.read(),
+            READV           => fds.readv(),
+            WRITE           => fds.write(),
+            WRITEV          => fds.writev(),
+            LSEEK           => fds.lseek(),
+            CLOSE           => fds.close(),
+            IOCTL           => sys::console::ioctl_not_a_tty,
+            EXIT_GROUP      => sys::process::exit,
+        });
+    })
+}
+
+/// Moves `src` to its next version once `run`'s first execution has read
+/// `a.txt` (it said so) and sleeps: an edit while it executes. A goal.
+struct EditWhileRunning {
+    run: &'static Run,
+    src: &'static Timeline,
+    done: Cell<bool>,
+}
+
+impl Node for EditWhileRunning {
+    fn current(&self) -> bool {
+        self.done.get()
+    }
+    fn advance(&self) -> Step {
+        let e = self.run.last_execution();
+        if e.state != State::Running || !e.terminal.windows(6).any(|w| w == b"read a") {
+            return Step::Waits;
+        }
+        self.src.next(0);
+        self.done.set(true);
+        Step::Moved
+    }
+}
+
+fn setup(k: &mut Kernel) {
+    let v0 = Tree::empty().file("/a.txt", b"a1\n").file("/b.txt", b"b1\n");
+    let read = Timeline::new(&[("the first", v0.clone()), ("a.txt edited", v0.file("/a.txt", b"a2\n"))]);
+    let unread = Timeline::new(&[("the first", v0.clone()), ("b.txt edited", v0.file("/b.txt", b"b2\n"))]);
+    let tool = join(k);
+    let runs = [(tool.run(&["join"], &[read.into()]), read, "a.txt (read) edited"), (tool.run(&["join"], &[unread.into()]), unread, "b.txt (not read yet) edited")];
+    for (run, src, _) in runs {
+        purebin::kernel::goal(alloc::boxed::Box::leak(alloc::boxed::Box::new(EditWhileRunning { run, src, done: Cell::new(false) })));
+    }
+    let both = purebin::exit_code::first_failure(&[runs[0].0, runs[1].0]);
+    k.exit_code(purebin_timeline::then(both, move |_| {
+        for (run, _, edit) in runs {
+            let out = run.tree().read("/out.txt").map(|b| alloc::string::String::from_utf8_lossy(&b[..]).replace('\n', " ")).unwrap_or_default();
+            println!("{edit}: executed {}x, {} cancelled; out.txt: {}", run.executions(), run.cancels(), out.trim_end());
+        }
+    }));
+}
+
+extern crate alloc;
