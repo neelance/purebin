@@ -18,13 +18,12 @@ purebin::entry!(setup);
 fn setup(k: &mut Kernel) {
     let src = Source::new();
     src.file("/in.txt", b"one\n");
-    let p = purebin_lua::program(k, &["lua", "/read.lua"]);
-    let root = Ram::new();
-    root.file("/read.lua", include_bytes!("../files/read.lua"));
+    // `user/read.c`: prints /src/in.txt.
+    let p = k.program(purebin::include_aligned!("../bin/read"), &["read"]);
     let fds = sys::fd::Fds::new(p);
-    let files = Files::new(fds, root);
+    let files = Files::new(fds, Ram::new());
     files.mount("/src", src);
-    purebin_lua::register(p, fds, files);
+    c_syscalls(p, fds, files);
     let reads = files.inputs()[0];
     // The output: p's status; once known, its reads checked again as a
     // rule watching it would (each check is `Reads::changed`): 30 times
@@ -37,4 +36,20 @@ fn setup(k: &mut Kernel) {
         let changed = reads.changed().map(|p| alloc::string::String::from_utf8_lossy(&p).into_owned()).unwrap_or_default();
         println!("-- the next check: {changed} changed; re-read {}x in all", reads.rechecks());
     }));
+}
+
+/// What the C program here (musl, stdio) calls, of process `p`.
+fn c_syscalls(p: &purebin::Program, fds: &'static sys::fd::Fds, files: &'static sys::fs::Files) {
+    purebin::syscalls!(p, {
+        SET_TID_ADDRESS => sys::process::set_tid_address,
+        SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
+        IOCTL           => sys::console::ioctl_not_a_tty,
+        OPENAT          => files.openat(),
+        READV           => fds.readv(),
+        WRITEV          => fds.writev(),
+        CLOSE           => fds.close(),
+        MMAP            => sys::mem::mmap,
+        MUNMAP          => sys::mem::munmap,
+        EXIT_GROUP      => sys::process::exit,
+    });
 }

@@ -5,7 +5,6 @@ edition = "2024"
 
 [dependencies]
 purebin = { path = "../../crates/purebin" }
-purebin-lua = { path = "../../crates/purebin-lua" }
 purebin-fetch = { path = "../../crates/purebin-fetch" }
 purebin-host = { path = "../../crates/purebin-host" }
 purebin-map = { path = "../../crates/purebin-map" }

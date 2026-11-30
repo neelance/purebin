@@ -1,7 +1,7 @@
 # last-good
 
-Three runs of the tool "copy" (Lua, `files/copy.lua`: copies `/in.txt`
-to `/out/in.txt`, exits 1 if it says "fail"). `check` copies a
+Three runs of the tool "copy" (`user/copy.c`: copies `/in.txt` to
+`/out/in.txt`, exits 1 if it says "fail"). `check` copies a
 timeline's `/in.txt`; `strict` and `lenient` copy check's output on.
 
 - `strict` takes `check` (a run as an input: its result is followed).

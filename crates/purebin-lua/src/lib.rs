@@ -1,6 +1,5 @@
 //! Lua 5.4.7, the interpreter built by `programs/lua/user/build.sh` (a
-//! static musl binary), and what it needs: the test programs' scripting
-//! language.
+//! static musl binary), and what it needs (`programs/bench-lua`).
 //!
 //! ```ignore
 //! let p = purebin_lua::program(k, &["lua", "/script.lua"]);

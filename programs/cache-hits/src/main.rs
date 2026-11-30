@@ -17,16 +17,15 @@ use purebin_timeline::Timeline;
 
 purebin::entry!(setup);
 
-/// A Lua program running `script`, with `/src` from `src`; its `Files`.
-fn lua(k: &mut Kernel, name: &'static str, script: &'static [u8], src: &'static Timeline) -> (&'static Program, &'static Files) {
-    let p = purebin_lua::program(k, &["lua", "/script.lua"]);
-    p.named(name);
-    let root = Ram::new();
-    root.file("/script.lua", script);
+/// Program `c` (`user/show.c`: shows what `/b/copy.txt` says), with
+/// `/src` from `src`; its `Files`.
+fn show(k: &mut Kernel, src: &'static Timeline) -> (&'static Program, &'static Files) {
+    let p = k.program(purebin::include_aligned!("../bin/show"), &["show"]);
+    p.named("c");
     let fds = sys::fd::Fds::new(p);
-    let files = Files::new(fds, root);
+    let files = Files::new(fds, Ram::new());
     files.mount("/src", src);
-    purebin_lua::register(p, fds, files);
+    c_syscalls(p, fds, files);
     (p, files)
 }
 
@@ -67,7 +66,7 @@ fn setup(k: &mut Kernel) {
     let a = copy(k).run(&["copy"], &[src.into()]);
     let b = copy(k).run(&["copy"], &[src.into()]);
     // c starts a run of its own once b has its output (it mounts it).
-    let (c, c_files) = lua(k, "c", include_bytes!("../files/show.lua"), src);
+    let (c, c_files) = show(k, src);
     c_files.mount("/b", b);
     // The output: a's, b's and c's statuses, observed for each version of
     // /src. For the second, a and b decide again (the code is unknown
@@ -82,3 +81,19 @@ fn setup(k: &mut Kernel) {
 }
 
 extern crate alloc;
+
+/// What the C program here (musl, stdio) calls, of process `p`.
+fn c_syscalls(p: &purebin::Program, fds: &'static sys::fd::Fds, files: &'static sys::fs::Files) {
+    purebin::syscalls!(p, {
+        SET_TID_ADDRESS => sys::process::set_tid_address,
+        SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
+        IOCTL           => sys::console::ioctl_not_a_tty,
+        OPENAT          => files.openat(),
+        READV           => fds.readv(),
+        WRITEV          => fds.writev(),
+        CLOSE           => fds.close(),
+        MMAP            => sys::mem::mmap,
+        MUNMAP          => sys::mem::munmap,
+        EXIT_GROUP      => sys::process::exit,
+    });
+}

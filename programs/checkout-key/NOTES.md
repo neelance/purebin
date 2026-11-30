@@ -2,9 +2,9 @@
 
 Two checkouts of octocat/Hello-World by commit: master (`7fd1a60b`, a
 README) and the `test` branch's commit (`b3cbd5bb`, a README and a
-CONTRIBUTING.md). The tool `show` (Lua, `files/show.lua`: the first line
-of each file into `/out/result.txt`) has a run over each tree at
-`/src`.
+CONTRIBUTING.md). The tool `show` (`user/show.c`: the first line of
+each file into `/out/result.txt`, "missing" if absent) has a run over
+each tree at `/src`.
 
 A commit given at boot (`kernel_arg!`) or resolved from a branch isn't
 part of the kernel image, so a run's record must hold what it read of
@@ -18,4 +18,4 @@ the branch (an empty tree: a miss): then it's `a`'s cache hit.
 
 Needs github.com: the branch is resolved at every boot (the trees are
 cached after the first time).
-`bin/lua` is `programs/lua`'s (a link).
+Rebuild `bin/show` with `user/build.sh` (zig).

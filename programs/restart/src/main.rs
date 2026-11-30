@@ -1,5 +1,5 @@
-//! Kernel for restarting a program in the kernel (`Program::restart`): Lua
-//! runs a script 20 times; each exit restarts it as a fresh process, and
+//! Kernel for restarting a program in the kernel (`Program::restart`): a C
+//! program runs 20 times; each exit restarts it as a fresh process, and
 //! memory must not grow from run to run. See NOTES.md.
 
 #![no_std]
@@ -43,11 +43,10 @@ purebin::handler! {
 }
 
 fn setup(k: &mut Kernel) {
-    let p = k.program(purebin::include_aligned!("../bin/lua"), &["lua", "/run.lua"]);
-    let root = sys::fs::Ram::new();
-    root.file("/run.lua", include_bytes!("../files/run.lua"));
+    // `user/run.c`: counts its runs in /state, allocates about a megabyte.
+    let p = k.program(purebin::include_aligned!("../bin/run"), &["run"]);
     let fds = sys::fd::Fds::new(p);
-    let files = sys::fs::Files::new(fds, root);
+    let files = sys::fs::Files::new(fds, sys::fs::Ram::new());
 
     // The count: what a run leaves in /state is the next run's input
     // (each starts with a copy of the last good one).
@@ -57,19 +56,12 @@ fn setup(k: &mut Kernel) {
     purebin::syscalls!(p, {
         SET_TID_ADDRESS   => sys::process::set_tid_address,
         SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
-        CLOCK_GETTIME     => sys::time::clock_gettime,
         MMAP              => sys::mem::mmap,
-        MREMAP            => sys::mem::mremap_copy,
         MUNMAP            => sys::mem::munmap,
         OPENAT            => files.openat(),
         READ              => fds.read(),
-        READV             => fds.readv(),
-        WRITE             => fds.write(),
         WRITEV            => fds.writev(),
-        LSEEK             => fds.lseek(),
         CLOSE             => fds.close(),
-        RT_SIGACTION      => sys::signal::rt_sigaction_ignore,
-        RT_SIGPROCMASK    => sys::signal::rt_sigprocmask_ignore,
         IOCTL             => sys::console::ioctl_not_a_tty,
         EXIT_GROUP        => exit_and_restart,
     });

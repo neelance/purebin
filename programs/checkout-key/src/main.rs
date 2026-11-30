@@ -11,7 +11,8 @@
 extern crate alloc;
 
 use purebin::{Kernel, println};
-use purebin_posix::fs::{Source, Var};
+use purebin_posix as sys;
+use purebin_posix::fs::Var;
 use purebin_posix::run::Tool;
 
 purebin::entry!(setup);
@@ -32,14 +33,12 @@ fn setup(k: &mut Kernel) {
     // commit). The run must decide once the tree is there, not before:
     // then it's a's cache hit.
     let branch = git.checkout(URL, "master");
-    // "show": the files of the tree at `/src` (it starts once the checkout
-    // is there), its script at `/`.
-    let script = Source::new();
-    script.file("/script.lua", include_bytes!("../files/show.lua"));
-    let show = Tool::new(k, "show", purebin_lua::binary(), &["/", "/src"], |p, fds, files| purebin_lua::register(p, fds, files));
-    let a = show.run(&["lua", "/script.lua"], &[script.into(), master.into()]);
-    let b = show.run(&["lua", "/script.lua"], &[script.into(), test.into()]);
-    let c = show.run(&["lua", "/script.lua"], &[script.into(), branch.into()]);
+    // "show" (`user/show.c`): the files of the tree at `/src` (it starts
+    // once the checkout is there); its root a scratch tree.
+    let show = Tool::new(k, "show", purebin::include_aligned!("../bin/show"), &["/src"], c_syscalls);
+    let a = show.run(&["show"], &[master.into()]);
+    let b = show.run(&["show"], &[test.into()]);
+    let c = show.run(&["show"], &[branch.into()]);
     // The output: the three runs' statuses (b's output read below).
     let ran = purebin::exit_code::first_failure(&[a, b, c]);
     k.exit_code(purebin_timeline::then(ran, move |_| {
@@ -53,4 +52,20 @@ fn setup(k: &mut Kernel) {
             println!("{name}: ran {}x, {} cache hits", x.executions(), x.hits());
         }
     }));
+}
+
+/// What the C program here (musl, stdio) calls, of process `p`.
+fn c_syscalls(p: &purebin::Program, fds: &'static sys::fd::Fds, files: &'static sys::fs::Files) {
+    purebin::syscalls!(p, {
+        SET_TID_ADDRESS => sys::process::set_tid_address,
+        SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
+        IOCTL           => sys::console::ioctl_not_a_tty,
+        OPENAT          => files.openat(),
+        READ            => fds.read(),
+        WRITEV          => fds.writev(),
+        CLOSE           => fds.close(),
+        MMAP            => sys::mem::mmap,
+        MUNMAP          => sys::mem::munmap,
+        EXIT_GROUP      => sys::process::exit,
+    });
 }

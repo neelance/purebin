@@ -14,7 +14,7 @@ use purebin::exit_code::ExitCode;
 use purebin::{Kernel, println};
 use purebin_posix as sys;
 use purebin_timeline::Timeline;
-use sys::fs::{Source, Tree, Var};
+use sys::fs::{Tree, Var};
 use sys::run::{Run, Tool};
 
 purebin::entry!(setup);
@@ -28,15 +28,12 @@ fn show(name: &str, run: &Run) {
 fn setup(k: &mut Kernel) {
     let v0 = Tree::empty().file("/in.txt", b"one\n");
     let input = Timeline::new(&[("the input", v0.clone()), ("make check fail", v0.file("/in.txt", b"fail\n")), ("a new input", v0.file("/in.txt", b"two\n"))]);
-    let copy = Tool::new(k, "copy", purebin_lua::binary(), &["/", "/tool"], |p, fds, files| {
-        purebin_lua::register(p, fds, files);
-    });
-    let script = Source::new();
-    script.file("/copy.lua", include_bytes!("../files/copy.lua"));
-    let argv = &["lua", "/tool/copy.lua", "/in.txt"];
-    let check = copy.run(argv, &[input.into(), script.into()]);
-    let strict = copy.run(argv, &[check.into(), script.into()]);
-    let lenient = copy.run(argv, &[check.last_good().into(), script.into()]);
+    // "copy" (`user/copy.c`): its input at `/`.
+    let copy = Tool::new(k, "copy", purebin::include_aligned!("../bin/copy"), &["/"], c_syscalls);
+    let argv = &["copy", "/in.txt"];
+    let check = copy.run(argv, &[input.into()]);
+    let strict = copy.run(argv, &[check.into()]);
+    let lenient = copy.run(argv, &[check.last_good().into()]);
     let all = purebin::exit_code::merge(&[check, strict, lenient], |_| 0);
     k.exit_code(purebin_timeline::steps(all, input.len(), move |step, _| {
         show("check", check);
@@ -46,4 +43,20 @@ fn setup(k: &mut Kernel) {
             println!("-- {label}");
         }
     }));
+}
+
+/// What the C program here (musl, stdio) calls, of process `p`.
+fn c_syscalls(p: &purebin::Program, fds: &'static sys::fd::Fds, files: &'static sys::fs::Files) {
+    purebin::syscalls!(p, {
+        SET_TID_ADDRESS => sys::process::set_tid_address,
+        SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
+        IOCTL           => sys::console::ioctl_not_a_tty,
+        OPENAT          => files.openat(),
+        READV           => fds.readv(),
+        WRITEV          => fds.writev(),
+        CLOSE           => fds.close(),
+        MMAP            => sys::mem::mmap,
+        MUNMAP          => sys::mem::munmap,
+        EXIT_GROUP      => sys::process::exit,
+    });
 }

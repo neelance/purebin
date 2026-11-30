@@ -11,7 +11,7 @@ extern crate alloc;
 
 use purebin::{Kernel, Node, Program, println};
 use purebin_posix as sys;
-use sys::fs::{Files, Ram, Source};
+use sys::fs::Source;
 
 purebin::entry!(setup);
 
@@ -20,9 +20,9 @@ const HELLO: &str = "/nix/store/hwrycgha80xa6n743pfqa3s1wn4bakx7-hello-2.12.3";
 fn setup(k: &mut Kernel) {
     // The goal: two programs whose exit codes make the kernel's, merged
     // (the first failure: 3), and one nobody names, which never runs.
-    let hello = lua(k, "/hello.lua", include_bytes!("../files/hello.lua"));
-    let fails = lua(k, "/fails.lua", include_bytes!("../files/fails.lua"));
-    let _unnamed = lua(k, "/unnamed.lua", include_bytes!("../files/unnamed.lua"));
+    let hello = say(k, &["say", "hello from the goal"]);
+    let fails = say(k, &["say", "fails ran", "3"]);
+    let _unnamed = say(k, &["say", "unnamed ran"]);
 
     // A map whose tree nobody mounts.
     let input = Source::new();
@@ -61,14 +61,17 @@ fn setup(k: &mut Kernel) {
     }));
 }
 
-/// Lua running `script` (at `path`).
-fn lua(k: &mut Kernel, path: &'static str, script: &'static [u8]) -> &'static Program {
-    let argv: &'static [&'static str] = alloc::boxed::Box::leak(alloc::boxed::Box::new(["lua", path]));
-    let p = purebin_lua::program(k, argv);
-    let root = Ram::new();
-    root.file(path, script);
+/// `user/say.c` with `argv`: prints its first argument, exits with its
+/// second (0 if none).
+fn say(k: &mut Kernel, argv: &'static [&'static str]) -> &'static Program {
+    let p = k.program(purebin::include_aligned!("../bin/say"), argv);
     let fds = sys::fd::Fds::new(p);
-    let files = Files::new(fds, root);
-    purebin_lua::register(p, fds, files);
+    purebin::syscalls!(p, {
+        SET_TID_ADDRESS => sys::process::set_tid_address,
+        IOCTL           => sys::console::ioctl_not_a_tty,
+        WRITEV          => fds.writev(),
+        EXIT_GROUP      => sys::process::exit,
+    });
     p
 }
+

@@ -13,7 +13,7 @@ extern crate alloc;
 
 use purebin::{Kernel, println};
 use purebin_posix as sys;
-use sys::fs::{Source, Var};
+use sys::fs::Var;
 use sys::run::Tool;
 
 purebin::entry!(setup);
@@ -27,14 +27,13 @@ fn setup(k: &mut Kernel) {
     cache.use_for_runs();
     let downloads = purebin_fetch::download::Downloads::new(k, cache, purebin_net::Net::new());
     let nix = downloads.nix();
-    // "version": npm's version from `/src/package.json` (npm's tree there,
-    // `lib/node_modules/npm` of its store path), its script at `/`.
-    let script = Source::new();
-    script.file("/script.lua", include_bytes!("../files/version.lua"));
-    let version = Tool::new(k, "version", purebin_lua::binary(), &["/", "/src"], |p, fds, files| purebin_lua::register(p, fds, files));
+    // "version" (`user/version.c`): npm's version from
+    // `/src/package.json` (npm's tree there, `lib/node_modules/npm` of its
+    // store path); its root a scratch tree.
+    let version = Tool::new(k, "version", purebin::include_aligned!("../bin/version"), &["/src"], c_syscalls);
     let src = |npm| nix.closure(npm).tree("lib/node_modules/npm");
-    let a = version.run(&["lua", "/script.lua"], &[script.into(), src(NPM_26).into()]);
-    let b = version.run(&["lua", "/script.lua"], &[script.into(), src(NPM_24).into()]);
+    let a = version.run(&["version"], &[src(NPM_26).into()]);
+    let b = version.run(&["version"], &[src(NPM_24).into()]);
     // The output: both runs' statuses (b's output, read below).
     let ran = purebin::exit_code::first_failure(&[a, b]);
     k.exit_code(purebin_timeline::then(ran, move |_| {
@@ -43,4 +42,21 @@ fn setup(k: &mut Kernel) {
         println!("b's output: {}", core::str::from_utf8(text).unwrap_or("?").trim_end());
         println!("a: ran {}x, {} cache hits; b: ran {}x, {} cache hits", a.executions(), a.hits(), b.executions(), b.hits());
     }));
+}
+
+/// What the C program here (musl, stdio) calls, of process `p`.
+fn c_syscalls(p: &purebin::Program, fds: &'static sys::fd::Fds, files: &'static sys::fs::Files) {
+    purebin::syscalls!(p, {
+        SET_TID_ADDRESS => sys::process::set_tid_address,
+        SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
+        IOCTL           => sys::console::ioctl_not_a_tty,
+        OPENAT          => files.openat(),
+        READ            => fds.read(),
+        WRITEV          => fds.writev(),
+        LSEEK           => fds.lseek(),
+        CLOSE           => fds.close(),
+        MMAP            => sys::mem::mmap,
+        MUNMAP          => sys::mem::munmap,
+        EXIT_GROUP      => sys::process::exit,
+    });
 }

@@ -147,7 +147,7 @@ network code):
 | `purebin-fetch` | `download` (files pinned by hash), `nix` (store paths), `mirror` |
 | `purebin-node` | Node and npm from the Nix store (`Node::v22`, `v24`, `v26`), a registry mirror for npm |
 | `purebin-git`, `purebin-map` | a repository's tree (and git's syscall tables, `syscalls`); a tool run per item of a tree |
-| `purebin-lua` | Lua 5.4 (the test programs' scripts) and its syscall table |
+| `purebin-lua` | Lua 5.4 and its syscall table (`programs/bench-lua`) |
 | `purebin-timeline` | a test in phases: versions of a tree, moved on by what observes them (`steps`, `then`) |
 | `purebin-dashboard`, `purebin-dashboard-files` | the dashboard and file tree programs |
 
@@ -398,7 +398,7 @@ A kernel can run several programs, each with its own address space,
 syscall table and descriptors (`k.program` again, its own `Fds`), side by
 side as threads on the one CPU. They share only what their handlers
 share. Every program that must run is part of the exit code: a pipeline
-merges both ends' (`k.exit_code(purebin::exit_code::last(&[lua,
+merges both ends' (`k.exit_code(purebin::exit_code::last(&[gen,
 wc]))`). Where to read on:
 
 | To | Use | Example |

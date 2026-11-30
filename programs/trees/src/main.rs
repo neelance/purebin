@@ -28,11 +28,10 @@ fn setup(k: &mut Kernel) {
     let view = t2.mount();
     println!("t2's mounted view, read back, hashes as t2: {}", Tree::from_fs(view).hash() == t2.hash());
 
-    let p = purebin_lua::program(k, &["lua", "/show.lua"]);
-    let root = Ram::new();
-    root.file("/show.lua", include_bytes!("../files/show.lua"));
+    // `user/show.c`: prints files of /data, then /src/a.txt twice.
+    let p = k.program(purebin::include_aligned!("../bin/show"), &["show"]);
     let fds = sys::fd::Fds::new(p);
-    let files = Files::new(fds, root);
+    let files = Files::new(fds, Ram::new());
     files.mount("/data", view);
     // A variable: the run is given its tree as the run starts.
     let src = Source::new();
@@ -44,9 +43,24 @@ fn setup(k: &mut Kernel) {
         println!("-- /src/a.txt edited: the source now says {}", src.tree().read("/a.txt").as_deref().map_or("?", |d| core::str::from_utf8(d).unwrap_or("?")).trim_end());
         Err(purebin::syscall::Errno::ENOENT)
     };
-    purebin_lua::register(p, fds, files);
+    c_syscalls(p, fds, files);
     purebin::syscalls!(p, {
         UNLINKAT          => edit,
     });
     k.exit_code(p);
+}
+
+/// What the C program here (musl, stdio) calls, of process `p`.
+fn c_syscalls(p: &purebin::Program, fds: &'static sys::fd::Fds, files: &'static sys::fs::Files) {
+    purebin::syscalls!(p, {
+        SET_TID_ADDRESS => sys::process::set_tid_address,
+        SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
+        OPENAT          => files.openat(),
+        READV           => fds.readv(),
+        WRITEV          => fds.writev(),
+        CLOSE           => fds.close(),
+        MMAP            => sys::mem::mmap,
+        MUNMAP          => sys::mem::munmap,
+        EXIT_GROUP      => sys::process::exit,
+    });
 }

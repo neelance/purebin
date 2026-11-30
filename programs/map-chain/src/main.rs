@@ -1,5 +1,5 @@
 //! Kernel for a map whose runs are a chain per item: `gen` turns each
-//! `.def` into a `.h` (codegen's tool), then a Lua step (`size.lua`) reads
+//! `.def` into a `.h` (codegen's tool), then a C step (`size`) reads
 //! that `.h` from gen's output and writes `<name>.size`; only the sizes
 //! are merged into the result. The input is a timeline of edits; which
 //! runs go again is the test. See NOTES.md.
@@ -14,7 +14,7 @@ use purebin_map::{Map, files};
 use purebin_posix::run::Tool;
 use purebin_posix as sys;
 use purebin_timeline::Timeline;
-use sys::fs::{Source, Tree};
+use sys::fs::Tree;
 
 purebin::entry!(setup);
 
@@ -52,11 +52,8 @@ fn setup(k: &mut Kernel) {
             EXIT_GROUP      => sys::process::exit,
         });
     });
-    let size = Tool::new(k, "size", purebin_lua::binary(), &["/", "/tool"], |p, fds, files| {
-        purebin_lua::register(p, fds, files);
-    });
-    let script = Source::new();
-    script.file("/size.lua", include_bytes!("../files/size.lua"));
+    // "size" (`user/size.c`): gen's output at `/`.
+    let size = Tool::new(k, "size", purebin::include_aligned!("../bin/size"), &["/"], c_syscalls);
 
     // Per .def: gen on the input, then size on gen's output; only the
     // sizes are merged.
@@ -64,7 +61,7 @@ fn setup(k: &mut Kernel) {
         for path in files(tree).iter().filter(|p| p.ends_with(".def")) {
             let a = g.run(generate, &["gen", path], &[input.into()]);
             let h = alloc::format!("{}.h", path.trim_end_matches(".def"));
-            let b = g.run(size, &["lua", "/tool/size.lua", &h], &[a.into(), script.into()]);
+            let b = g.run(size, &["size", &h], &[a.into()]);
             g.merge(b);
         }
     });
@@ -83,4 +80,20 @@ fn setup(k: &mut Kernel) {
             println!("-- {label}");
         }
     }));
+}
+
+/// What the C program here (musl, stdio) calls, of process `p`.
+fn c_syscalls(p: &purebin::Program, fds: &'static sys::fd::Fds, files: &'static sys::fs::Files) {
+    purebin::syscalls!(p, {
+        SET_TID_ADDRESS => sys::process::set_tid_address,
+        SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
+        IOCTL           => sys::console::ioctl_not_a_tty,
+        OPENAT          => files.openat(),
+        READV           => fds.readv(),
+        WRITEV          => fds.writev(),
+        CLOSE           => fds.close(),
+        MMAP            => sys::mem::mmap,
+        MUNMAP          => sys::mem::munmap,
+        EXIT_GROUP      => sys::process::exit,
+    });
 }

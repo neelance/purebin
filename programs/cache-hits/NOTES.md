@@ -8,8 +8,8 @@ same arguments and inputs would be one run). `a` is executed first (a
 miss); `b` decides while `a`'s execution is in flight (the sleep makes
 the kernel idle), waits for it to be stored, then finds `a`'s record and
 takes its result without an execution (a hit). Without the wait, `b`
-would miss too and execute. `c`, a program, starts once `b` has its
-output (it mounts `b`) and shows what it got. Then the harness edits
+would miss too and execute. `c`, a program (`user/show.c`), starts once
+`b` has its output (it mounts `b`) and shows what it got. Then the harness edits
 `/src/in.txt`: `a` is executed again (a miss), and `b` must notice the
 edit too and get a second hit.
 
@@ -20,6 +20,6 @@ makes one, so its `Files` took `c`'s start for its own and cleared
 of 2). Subsystem instances belong to their program from construction
 (`Fds::new(p)`).
 
-`bin/lua` links to `programs/lua/bin/lua`; `bin/copy` is built from
-`user/copy.c` by `user/build.sh` (zig). `expected.txt` was written by
+`bin/copy` and `bin/show` are built from `user/copy.c` and
+`user/show.c` by `user/build.sh` (zig). `expected.txt` was written by
 hand.
