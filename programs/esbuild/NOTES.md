@@ -1,6 +1,7 @@
 # esbuild
 
-Kernel for `bin/esbuild`: the esbuild bundler (v0.28.2, Go), bundling the
+Kernel for nixpkgs' esbuild bundler (v0.27.2, Go, from the Nix store),
+bundling the
 small TypeScript project in `files/` (TypeScript with an enum and an
 interface, a directory import `./components` → `index.ts`, a JSON import,
 and a CommonJS package found through `node_modules/tiny-format/package.json`).
@@ -8,8 +9,11 @@ and a CommonJS package found through `node_modules/tiny-format/package.json`).
 argv: `esbuild src/main.ts --bundle --format=esm --outfile=out/bundle.js
 --metafile=out/meta.json --log-level=warning`, no environment, cwd `/`.
 stdout is empty and the exit code 0; the real check is `expected_files/`:
-`/out/bundle.js` and `/out/meta.json`, byte for byte as esbuild-macOS
-writes them in the project folder.
+`/out/bundle.js` and `/out/meta.json`, byte for byte. They were written by
+esbuild 0.28.2 on macOS in the project folder; with 0.27.2 they are this
+kernel's output, which differs from 0.28.2's only in the `__commonJS`
+helper (0.28 added a try/catch to it: 52 bytes) and the size `meta.json`
+reports for the bundle. 0.27.2's own output on macOS wasn't compared.
 
 ## Shortcuts taken
 
@@ -23,6 +27,10 @@ writes them in the project folder.
 - **Parent directories are created on demand** (`mkdirat`, file creation;
   Linux would give `ENOENT`). esbuild uses `os.MkdirAll`, which creates
   parents itself first, so it never relies on this.
+- **`mprotect` is ignored** (all pages read/write/execute: glibc's loader
+  protects RELRO and guard pages).
+- `getrandom` is deterministic; `rseq` is unavailable; `set_robust_list`
+  only checks its length (glibc's start).
 - **Signals are never delivered** (`rt_sigaction`, `rt_sigprocmask`,
   `sigaltstack` accepted and ignored). Go only needs them for preemption
   (dropped, `tgkill_drop_sigurg`) and crash handling.
@@ -36,10 +44,14 @@ writes them in the project folder.
   (relative paths in `meta.json` are relative to the cwd).
 - Not called in a normal run but registered for Go under contention:
   `sched_yield`, `tgkill`, `getpid`, `exit`; `epoll_pwait` (no timers fire
-  before exit).
+  before exit). Threads start through glibc (`pthread_create`, `clone3`):
+  nixpkgs builds esbuild with cgo.
 
 ## Where the binary comes from
 
-`user/build.sh`: `go install github.com/evanw/esbuild/cmd/esbuild@v0.28.2`
-with `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 -trimpath -ldflags=-w` (DWARF
-dropped, symbols kept for crash reports). 11 MiB.
+The Nix store: the harness pins nixpkgs' esbuild
+(`/nix/store/4hb2gd628bhwjnl9ch773ajmxp5pq155-esbuild-0.27.2`, Hydra's
+`nixpkgs:unstable:esbuild.aarch64-linux`, build 354486687), dynamically
+linked against glibc. `purebin_fetch::nix` fetches its closure (esbuild,
+glibc and what it needs, tzdata, mailcap, iana-etc) with every
+signature and hash checked; it's mounted at `/nix/store`.

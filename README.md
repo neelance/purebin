@@ -350,13 +350,15 @@ Prefer the smallest behavior that keeps *this* program correct:
 - Rust: a standalone Cargo project in `user/` with its own `[workspace]`,
   `target = "aarch64-unknown-linux-musl"` and `linker = "rust-lld"`
   (`programs/hello-rust/user/`).
-- Go: `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath
-  -ldflags=-w` (drops DWARF, keeps symbols; `programs/esbuild/user/build.sh`).
+- Go: `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath`
+  (`programs/gostuff/user/build.sh`; `-ldflags=-w` drops DWARF and keeps
+  symbols).
 - Existing programs: from the Nix store, a pinned store path and its
-  closure (`purebin_fetch::nix`: `programs/nix-hello`, `programs/sqlite3`).
+  closure (`purebin_fetch::nix`: `programs/nix-hello`, `programs/sqlite3`,
+  `programs/esbuild`).
 - Assembly: `programs/hello-asm/user/build.sh`.
 - Binaries are committed with the program and embedded with
-  `purebin::include_aligned!`. Large is fine (esbuild is 11 MiB): pages
+  `purebin::include_aligned!`. Large is fine (gostuff is 2.5 MiB): pages
   are mapped in place, shared and copied on write. Too big to commit
   (Node): from the Nix store (`purebin_fetch::nix`, `purebin_node`),
   fetched and cached by the kernel.

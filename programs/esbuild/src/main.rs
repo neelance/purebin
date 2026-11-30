@@ -1,4 +1,4 @@
-//! Kernel for `esbuild` (v0.28.2, Go), bundling a small TypeScript project
+//! Kernel for nixpkgs' `esbuild` (v0.27.2, Go, from the Nix store), bundling a small TypeScript project
 //! from `files/` into `/out/bundle.js` and `/out/meta.json`. See NOTES.md for
 //! the shortcuts taken.
 
@@ -8,11 +8,18 @@
 use purebin::Kernel;
 use purebin_posix as sys;
 
+/// nixpkgs' esbuild, from Hydra's `nixpkgs:unstable:esbuild.aarch64-linux`
+/// (build 354486687).
+const ESBUILD: &str = "/nix/store/4hb2gd628bhwjnl9ch773ajmxp5pq155-esbuild-0.27.2";
+
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.program(
-        purebin::include_aligned!("../bin/esbuild"),
+    let cache = purebin_host::cache::open(purebin_host::host_cache!());
+    let downloads = purebin_fetch::download::Downloads::new(k, cache, purebin_net::Net::new());
+    let esbuild = downloads.nix().closure(ESBUILD);
+    let p = k.program_at(
+        esbuild.file("bin/esbuild"),
         &[
             "esbuild",
             "src/main.ts",
@@ -31,6 +38,8 @@ fn setup(k: &mut Kernel) {
     let fds = sys::fd::Fds::new(p);
     let files = sys::fs::Files::new(fds, root);
     let poll = sys::poll::Poll::new(fds);
+    // Its closure (glibc, if it links it) at /nix/store.
+    files.mount("/nix/store", esbuild.store());
 
     // The project to bundle, at the same paths under `/`.
     root.file("/src/main.ts", include_bytes!("../files/src/main.ts"));
@@ -42,15 +51,25 @@ fn setup(k: &mut Kernel) {
     files.export("/out/bundle.js");
     files.export("/out/meta.json");
 
-    // Go runtime startup: CPU count (GOMAXPROCS = 1), std fd checks
-    // (F_GETFL), rlimit for os.
+    // glibc's loader and start (nixpkgs builds esbuild with cgo: it's
+    // linked against glibc): the libraries mapped from the store.
     purebin::syscalls!(p, {
+        BRK               => sys::mem::brk,
+        FACCESSAT         => files.faccessat(),
+        SET_TID_ADDRESS   => sys::process::set_tid_address,
+        SET_ROBUST_LIST   => sys::thread::set_robust_list,
+        RSEQ              => sys::thread::rseq_unavailable,
+        GETRANDOM         => sys::random::getrandom_deterministic,
+        // Go runtime startup: CPU count (GOMAXPROCS = 1), std fd checks
+        // (F_GETFL), rlimit for os.
         SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
         FCNTL             => fds.fcntl(),
         PRLIMIT64         => sys::process::prlimit64,
-        // Memory: demand-zero mmap (Go unmaps after failed address hints;
-        // madvise only returns memory to the OS).
-        MMAP              => sys::mem::mmap,
+        // Memory: mmap (the libraries from files, Go's heap demand-zero; Go
+        // unmaps after failed address hints; madvise only returns memory to
+        // the OS); mprotect ignored (every page is accessible).
+        MMAP              => fds.mmap(),
+        MPROTECT          => sys::ignore,
         MUNMAP            => sys::mem::munmap,
         MADVISE           => sys::ignore,
         // Signals: Go installs handlers for every signal; none is ever delivered.
@@ -61,7 +80,7 @@ fn setup(k: &mut Kernel) {
         // Threads (sysmon and spare Ms), futexes, the network poller (Go
         // registers every opened fd with epoll; files and directories get EPERM,
         // as on Linux).
-        CLONE             => sys::thread::clone,
+        CLONE3            => sys::thread::clone3, // glibc's pthread_create (cgo)
         GETTID            => sys::thread::gettid,
         FUTEX             => sys::thread::futex,
         NANOSLEEP         => sys::thread::nanosleep,

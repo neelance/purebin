@@ -271,6 +271,9 @@ name = "esbuild"
 version = "0.1.0"
 dependencies = [
  "purebin",
+ "purebin-fetch",
+ "purebin-host",
+ "purebin-net",
  "purebin-posix",
 ]
 
