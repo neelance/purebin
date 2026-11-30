@@ -59,10 +59,10 @@ fn setup(k: &mut Kernel) {
         GETTID          => sys::thread::gettid,
         RT_SIGACTION    => sys::signal::rt_sigaction_ignore,
         RT_SIGPROCMASK  => sys::signal::rt_sigprocmask_ignore,
-        // Shortcut: glibc installs each thread stack's guard page with
-        // madvise(MADV_GUARD_INSTALL = 0x66); not enforced (as with mprotect,
-        // all pages are accessible).
-        MADVISE         => sys::ignore,
+        // glibc installs each thread stack's guard page with
+        // madvise(MADV_GUARD_INSTALL = 0x66): not enforced (shortcut: as with
+        // mprotect, all pages are accessible); MADV_DONTNEED frees pages.
+        MADVISE         => sys::mem::madvise,
 
         WRITE           => fds.write(),
         EXIT_GROUP      => sys::process::exit,

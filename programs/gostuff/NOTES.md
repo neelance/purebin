@@ -25,8 +25,10 @@ natively on macOS.
 - `munmap` frees the pages' RAM, but the addresses are never reused. The
   program touches only a few MiB; the unmapped ranges are failed
   address-hint reservations.
-- `madvise` does nothing: Go uses it for huge-page hints and
-  `MADV_DONTNEED` on freed spans, and always re-zeroes reused memory itself.
+- `madvise` (`sys::mem::madvise`): `MADV_DONTNEED` frees the pages, which
+  read as zero again (Go's scavenger reuses them as zeroed: ignoring it
+  corrupted a longer-running Go program, the go command in
+  `programs/go-build`); huge-page hints do nothing.
 - `prctl` does nothing: Go only names its mappings (`PR_SET_VMA`), which is
   cosmetic (`/proc/self/maps`).
 - Signals: `rt_sigaction`, `rt_sigprocmask`, `sigaltstack` are accepted and

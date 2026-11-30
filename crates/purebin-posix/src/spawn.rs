@@ -234,6 +234,25 @@ impl Processes {
         self.add_template(k.template_at(name, path), setup)
     }
 
+    /// A template made elsewhere (a tool's, [`Tool::template`](crate::run::Tool::template)),
+    /// whose processes start children through this registry: `setup`
+    /// gives the syscall table of their `vfork` children (until they
+    /// exec). Each of its processes says it [`started`](Self::started).
+    pub fn adopt(&'static self, template: &'static Template, setup: impl Fn(&'static Program, &'static Fds) + 'static) -> &'static Template {
+        self.add_template(template, setup)
+    }
+
+    /// Process `p` of an [adopted](Self::adopt) template, with descriptor
+    /// table `fds`, was set up (from its setup: a tool's process): its
+    /// children inherit from that table.
+    pub fn started(&'static self, p: &'static Program, fds: &'static Fds) {
+        self.tables.borrow_mut().push(fds);
+        let mut procs = self.procs.borrow_mut();
+        if !procs.iter().any(|q| core::ptr::eq(q.program, p)) {
+            procs.push(Proc { program: p, parent: None, vfork: false });
+        }
+    }
+
     fn add_template(&'static self, t: &'static Template, setup: impl Fn(&'static Program, &'static Fds) + 'static) -> &'static Template {
         self.kinds.borrow_mut().push(Kind { template: t, setup: Rc::new(setup), on_exec: None });
         t

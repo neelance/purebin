@@ -76,7 +76,8 @@ static FREE_RUNS: AtomicUsize = AtomicUsize::new(0);
 static FREE_RUN_BYTES: AtomicUsize = AtomicUsize::new(0);
 
 /// Returns a zeroed 4 KiB physical frame (identity-mapped, so also its
-/// kernel VA): a freed one if there is one, else the next never-used one.
+/// kernel VA): a freed one if there is one, else the next never-used one,
+/// else one off a freed run ([`free_contiguous`]).
 pub fn alloc_frame() -> usize {
     let free = FREE_FRAMES.load(Ordering::Relaxed);
     let frame = if free != 0 {
@@ -84,7 +85,7 @@ pub fn alloc_frame() -> usize {
         FREE_FRAME_COUNT.store(FREE_FRAME_COUNT.load(Ordering::Relaxed) - 1, Ordering::Relaxed);
         free
     } else {
-        bump(PAGE_SIZE).unwrap_or_else(|| panic!("out of physical memory ({} MiB RAM)", RAM_SIZE >> 20))
+        bump(PAGE_SIZE).or_else(|| take_run(PAGE_SIZE)).unwrap_or_else(|| panic!("out of physical memory ({} MiB RAM)", RAM_SIZE >> 20))
     };
     unsafe { ptr::write_bytes(frame as *mut u8, 0, PAGE_SIZE) };
     frame

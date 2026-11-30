@@ -5,12 +5,15 @@
 //! - Small blocks (up to 2 KiB) come in power-of-two size classes from 16
 //!   bytes, carved from 64 KiB chunks of RAM. Freed blocks go on a list per
 //!   class and are reused; a block is aligned to its size.
-//! - Larger blocks are whole pages from [`mmu::alloc_contiguous`]. Freed
-//!   ones go on one list and are reused first-fit, splitting a larger one.
+//! - Larger blocks are whole pages from [`mmu::alloc_contiguous`], given
+//!   back to it when freed ([`mmu::free_contiguous`]: reused first-fit for
+//!   the next contiguous block, or page by page for programs). A
+//!   decompressed store path's NAR (hundreds of MB) is RAM again once
+//!   unpacked.
 //!
-//! Shortcuts: RAM the heap took is never given back to the frame
-//! allocator, freed neighbors are not merged, and alignments above 4 KiB
-//! fail. Running out of RAM panics ("memory allocation of N bytes failed").
+//! Shortcuts: chunks of small blocks are never given back, freed
+//! neighbors are not merged, and alignments above 4 KiB fail. Running out
+//! of RAM panics ("memory allocation of N bytes failed").
 //!
 //! Like everything else, the heap is only linked into a kernel that uses
 //! it: nothing in the core allocates.
@@ -32,18 +35,11 @@ struct FreeBlock {
     next: *mut FreeBlock,
 }
 
-/// A free run of pages.
-struct FreePages {
-    next: *mut FreePages,
-    size: usize,
-}
-
 struct State {
     free: [*mut FreeBlock; CLASSES],
     /// The rest of the current chunk, where new small blocks come from.
     bump: usize,
     bump_end: usize,
-    pages: *mut FreePages,
     in_use: usize,
     reserved: usize,
 }
@@ -58,13 +54,13 @@ static HEAP: Heap = Heap(UnsafeCell::new(State {
     free: [ptr::null_mut(); CLASSES],
     bump: 0,
     bump_end: 0,
-    pages: ptr::null_mut(),
     in_use: 0,
     reserved: 0,
 }));
 
 /// How much the heap holds: bytes in live allocations (rounded up to their
-/// size class or to pages) and bytes of RAM it has taken in total.
+/// size class or to pages) and bytes of RAM it holds (its small-block
+/// chunks and its live page blocks).
 #[derive(Clone, Copy, Debug)]
 pub struct Stats {
     pub in_use: usize,
@@ -109,22 +105,6 @@ impl State {
     }
 
     fn alloc_pages(&mut self, size: usize) -> *mut u8 {
-        // First fit; the rest of a larger run goes back on the list.
-        let mut link: *mut *mut FreePages = &mut self.pages;
-        unsafe {
-            while !(*link).is_null() {
-                let run = *link;
-                if (*run).size >= size {
-                    *link = (*run).next;
-                    if (*run).size > size {
-                        self.free_pages(run as usize + size, (*run).size - size);
-                    }
-                    self.in_use += size;
-                    return run.cast();
-                }
-                link = &mut (*run).next;
-            }
-        }
         let Some(addr) = mmu::alloc_contiguous(size) else { return ptr::null_mut() };
         self.reserved += size;
         self.in_use += size;
@@ -132,9 +112,9 @@ impl State {
     }
 
     fn free_pages(&mut self, addr: usize, size: usize) {
-        let run = addr as *mut FreePages;
-        unsafe { run.write(FreePages { next: self.pages, size }) };
-        self.pages = run;
+        mmu::free_contiguous(addr, size);
+        self.reserved -= size;
+        self.in_use -= size;
     }
 }
 
@@ -157,11 +137,7 @@ unsafe impl GlobalAlloc for Heap {
                 s.free[c] = block;
                 s.in_use -= MIN_BLOCK << c;
             }
-            None => {
-                let size = pages(layout);
-                s.free_pages(p as usize, size);
-                s.in_use -= size;
-            }
+            None => s.free_pages(p as usize, pages(layout)),
         }
     }
 

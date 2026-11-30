@@ -213,7 +213,7 @@ impl Downloads {
             MREMAP          => sys::mem::mremap_copy,
             BRK             => sys::mem::brk,
             MPROTECT        => sys::ignore,
-            MADVISE         => sys::ignore,
+            MADVISE         => sys::mem::madvise,
             CLOCK_GETTIME   => sys::time::clock_gettime_host, // certificate dates
             GETTIMEOFDAY    => sys::time::gettimeofday_host,
             GETRANDOM       => entropy.getrandom(),           // TLS keys

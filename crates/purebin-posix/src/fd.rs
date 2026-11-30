@@ -127,13 +127,26 @@ pub struct Open {
     pub file: Rc<dyn OpenFile>,
     flags: Cell<u32>,
     pos: Cell<usize>,
+    /// The absolute path it was opened at (`openat`): a directory's is
+    /// what paths relative to it start from.
+    opened_at: RefCell<Option<Rc<[u8]>>>,
 }
 
 impl Open {
     /// `file` opened with `flags`: an access mode ([`O_RDONLY`], ...) plus
     /// `O_APPEND`/`O_NONBLOCK` (other bits are dropped).
     pub fn new(file: Rc<dyn OpenFile>, flags: u32) -> Rc<Open> {
-        Rc::new(Open { file, flags: Cell::new(flags & (O_ACCMODE | O_APPEND | O_NONBLOCK)), pos: Cell::new(0) })
+        Rc::new(Open { file, flags: Cell::new(flags & (O_ACCMODE | O_APPEND | O_NONBLOCK)), pos: Cell::new(0), opened_at: RefCell::new(None) })
+    }
+
+    /// Records the absolute path it was opened at.
+    pub fn set_opened_at(&self, path: &[u8]) {
+        *self.opened_at.borrow_mut() = Some(Rc::from(path));
+    }
+
+    /// The absolute path it was opened at, if it was opened by path.
+    pub fn opened_at(&self) -> Option<Rc<[u8]>> {
+        self.opened_at.borrow().clone()
     }
 
     /// The status flags (`F_GETFL`).
@@ -281,6 +294,10 @@ pub struct Fds {
     /// Copied from another table ([`inherit`](Fds::inherit)): a start
     /// doesn't reset it to stdin, stdout and stderr.
     inherited: Cell<bool>,
+    /// Its process's shared writable file mappings ([`handlers::mmap`]):
+    /// where, how long, the file and the offset; written back by
+    /// [`handlers::munmap`] and [`handlers::msync`].
+    shared: RefCell<Vec<(usize, usize, Rc<Open>, usize)>>,
 }
 
 impl Fds {
@@ -301,7 +318,7 @@ impl Fds {
     /// stdout (the UART, QEMU stdout) at 1 and stderr (QEMU stderr) at 2,
     /// for `program`. It lives for the rest of the run.
     pub fn new(program: &'static purebin::Program) -> &'static Fds {
-        let fds = Box::leak(Box::new(Fds { table: RefCell::new(stdio(&[], None)), stdin_data: Cell::new(&[]), program: Cell::new(Some(program)), stdout_file: RefCell::new(None), inherited: Cell::new(false) }));
+        let fds = Box::leak(Box::new(Fds { table: RefCell::new(stdio(&[], None)), stdin_data: Cell::new(&[]), program: Cell::new(Some(program)), stdout_file: RefCell::new(None), inherited: Cell::new(false), shared: RefCell::default() }));
         purebin::kernel::register_subsystem_for(program, fds);
         fds
     }
@@ -424,6 +441,7 @@ impl purebin::kernel::Subsystem for Fds {
     /// start), stdout and stderr again; files wired with [`set`](Fds::set)
     /// (pipes) are not restored. The first run has the table as set up.
     fn program_exited(&self, _program: &'static purebin::Program) {
+        self.shared.borrow_mut().clear(); // not written back: its memory is gone
         self.close_all();
         if !self.inherited.get() {
             let stdout = self.stdout_file.borrow().clone();
@@ -444,6 +462,7 @@ impl purebin::kernel::Subsystem for Fds {
     /// child's).
     fn attached(&self, program: &'static purebin::Program) {
         self.program.set(Some(program));
+        self.shared.borrow_mut().clear();
         self.inherited.set(false);
         let stdout = self.stdout_file.borrow().clone();
         let old = core::mem::replace(&mut *self.table.borrow_mut(), stdio(self.stdin_data.get(), stdout));
@@ -627,6 +646,17 @@ pub mod handlers {
     }
 
     handler! {
+        /// `flock(fd, op)`: checks that `fd` is open; the lock is always
+        /// granted. Shortcut, as with `fcntl`'s locks: one program and the
+        /// processes it starts hold them (the go command locks its build
+        /// cache), and nothing else could take them.
+        pub fn flock(this: &Fds, _ctx, fd: FdNum, _op: u32) -> SysResult {
+            this.get(fd.raw())?;
+            Ok(0)
+        }
+    }
+
+    handler! {
         /// `fchown(fd, owner, group)` and `fchmod(fd, mode)`: checks `fd` and
         /// does nothing. Shortcut: every file is owned by root with mode 0644.
         pub fn fchown_fchmod_ignore(this: &Fds, _ctx, fd: FdNum) -> SysResult {
@@ -750,8 +780,11 @@ pub mod handlers {
         /// bytes from `offset`; the rest of the last page stays zero, as on
         /// Linux. Later writes to the file don't show up in the mapping, nor
         /// the other way round: exactly a private mapping (`MAP_PRIVATE`).
-        /// `MAP_SHARED` is accepted read-only and UNSUPPORTED with
-        /// `PROT_WRITE`. Code mapped from a file (`PROT_EXEC`, e.g. a shared
+        /// `MAP_SHARED` read-only is the same. `MAP_SHARED` with
+        /// `PROT_WRITE` (a file open for reading and writing) is a copy too,
+        /// written back to the file by [`munmap`] and [`msync`] (shortcut: not at exit, and other
+        /// processes' writes don't show up meanwhile; Go's linker writes its
+        /// output this way and unmaps it before closing). Code mapped from a file (`PROT_EXEC`, e.g. a shared
         /// library) is named in reports by the file's name.
         pub fn mmap(this: &Fds, ctx, addr: usize, len: usize, prot: u32, flags: u32, fd: FdNum, offset: u64) -> SysResult {
             use crate::mem::{MAP_ANONYMOUS, map_anonymous};
@@ -772,10 +805,14 @@ pub mod handlers {
             if len == 0 || offset as usize % purebin::mmu::PAGE_SIZE != 0 {
                 return Err(Errno::EINVAL);
             }
-            if flags & MAP_SHARED != 0 && prot & PROT_WRITE != 0 {
-                return Err(ctx.unsupported(Errno::ENODEV, format_args!("shared writable file mapping (fd {})", fd.0)));
+            let shared = flags & MAP_SHARED != 0 && prot & PROT_WRITE != 0;
+            if shared && f.flags() & O_ACCMODE != O_RDWR {
+                return Err(Errno::EACCES);
             }
-            let at = map_anonymous(ctx, addr, len, prot, flags)?;
+            let at = map_anonymous(ctx, addr, len, prot, flags & !MAP_SHARED)?;
+            if shared {
+                this.shared.borrow_mut().push((at, len, f.clone(), offset as usize));
+            }
             // Only what the file has: pages past its end stay untouched.
             let n = (st.size as usize).saturating_sub(offset as usize).min(len);
             // Whole pages of page-aligned contents in memory are mapped in
@@ -801,6 +838,46 @@ pub mod handlers {
             }
             Ok(at as u64)
         }
+    }
+
+    handler! {
+        /// `munmap(addr, len)`: as [`sys::mem::munmap`](crate::mem::munmap),
+        /// first writing shared writable file mappings in the range back to
+        /// their files ([`mmap`]).
+        pub fn munmap(this: &Fds, ctx, addr: usize, len: usize) -> SysResult {
+            this.write_back(ctx, addr, len, true)?;
+            crate::mem::munmap(ctx, [addr as u64, len as u64, 0, 0, 0, 0])
+        }
+    }
+
+    handler! {
+        /// `msync(addr, len, flags)`: writes shared writable file mappings in
+        /// the range back to their files ([`mmap`]); nothing else to do
+        /// (files are in RAM).
+        pub fn msync(this: &Fds, ctx, addr: usize, len: usize, _flags: u32) -> SysResult {
+            this.write_back(ctx, addr, len, false)?;
+            Ok(0)
+        }
+    }
+}
+
+impl Fds {
+    /// Writes the parts of shared writable file mappings within
+    /// `addr..addr+len` back to their files (up to each file's size: past
+    /// its end Linux has no page); with `forget`, they stop being mapped.
+    fn write_back(&self, ctx: &mut Ctx, addr: usize, len: usize, forget: bool) -> Result<(), Errno> {
+        let end = addr.checked_add(len).ok_or(Errno::EINVAL)?;
+        let maps: Vec<_> = self.shared.borrow().iter().filter(|m| m.0 < end && addr < m.0 + m.1).cloned().collect();
+        for (at, n, file, off) in maps {
+            let (from, to) = (at.max(addr), (at + n).min(end));
+            let size = (file.file.stat().size as usize).saturating_sub(off + (from - at));
+            let bytes: Vec<u8> = UserPtr::<u8>::new(from as u64).bytes(ctx, (to - from).min(size))?.to_vec();
+            file.write_at(ctx, &bytes, off + (from - at))?;
+        }
+        if forget {
+            self.shared.borrow_mut().retain(|m| !(m.0 >= addr && m.0 + m.1 <= end));
+        }
+        Ok(())
     }
 }
 

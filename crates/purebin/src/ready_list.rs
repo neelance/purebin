@@ -27,6 +27,7 @@
     b!(nr::GETDENTS64, fds.getdents64(), purebin_posix::fd::Fds, FDS, "lists ., .. and entries in creation order"),
     b!(nr::FSYNC, fds.fsync(), purebin_posix::fd::Fds, FDS, "nothing to flush (files are in RAM)"),
     b!(nr::FDATASYNC, fds.fsync(), purebin_posix::fd::Fds, FDS, "nothing to flush (files are in RAM)"),
+    b!(nr::FLOCK, fds.flock(), purebin_posix::fd::Fds, FDS, "always granted (one program and its processes)"),
     b!(nr::FCHOWN, fds.fchown_fchmod_ignore(), purebin_posix::fd::Fds, FDS, "does nothing (all files root's, 0644)"),
     b!(nr::FCHMOD, fds.fchown_fchmod_ignore(), purebin_posix::fd::Fds, FDS, "does nothing (all files root's, 0644)"),
     // Files by path (in-memory files and directories).
@@ -51,12 +52,15 @@
     // Memory (demand-zero; addresses never reused).
     r!(nr::BRK, purebin_posix::mem::brk, "grows up to 64 MiB past the image; shrinking zeroes the released pages"),
     r!(nr::MMAP, purebin_posix::mem::mmap, "anonymous only (files: fds.mmap()); address hints ignored; MAP_FIXED_NOREPLACE → EEXIST if in use"),
-    b!(nr::MMAP, fds.mmap(), purebin_posix::fd::Fds, FDS, "anonymous memory and files (private: page-aligned embedded contents mapped in place, copy-on-write, else copied in); address hints ignored"),
+    b!(nr::MMAP, fds.mmap(), purebin_posix::fd::Fds, FDS, "anonymous memory and files (private: page-aligned embedded contents mapped in place, copy-on-write, else copied in; shared writable: a copy written back by fds.munmap()/msync()); address hints ignored"),
     r!(nr::MREMAP, purebin_posix::mem::mremap_copy, "grow = new region + copy (old one kept); shrink = same address"),
     r!(nr::MUNMAP, purebin_posix::mem::munmap, "frees the pages' RAM; the addresses aren't reused (touching them gives zero pages)"),
+    b!(nr::MUNMAP, fds.munmap(), purebin_posix::fd::Fds, FDS, "as sys::mem::munmap, writing shared writable file mappings (fds.mmap()) back first"),
+    b!(nr::MSYNC, fds.msync(), purebin_posix::fd::Fds, FDS, "writes shared writable file mappings (fds.mmap()) back"),
     r!(nr::MPROTECT, purebin_posix::ignore, "does nothing: all pages stay read/write/execute"),
-    r!(nr::MADVISE, purebin_posix::ignore, "does nothing"),
+    r!(nr::MADVISE, purebin_posix::mem::madvise, "MADV_DONTNEED and MADV_FREE free the pages (zero again); other advice does nothing"),
     r!(nr::SOCKET, purebin_posix::no_sockets, "EAFNOSUPPORT: no networking (getifaddrs reports no interfaces)"),
+    r!(nr::PIDFD_OPEN, purebin_posix::unavailable, "ENOSYS: no pidfds (Go's os/exec falls back to wait4)"),
     r!(nr::IO_URING_SETUP, purebin_posix::unavailable, "ENOSYS: no io_uring (libuv falls back to epoll and its thread pool)"),
     r!(nr::PRCTL, purebin_posix::ignore, "does nothing: thread names (PR_SET_NAME), mapping names (PR_SET_VMA), ... aren't kept"),
     // Process and threads.

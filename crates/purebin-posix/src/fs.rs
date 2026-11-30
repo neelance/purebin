@@ -139,6 +139,7 @@ impl From<&'static Output> for Mounted {
     }
 }
 
+use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -521,7 +522,7 @@ impl Namespace {
     /// shared with every later one.
     pub fn files(&self, fds: &'static Fds) -> &'static Files {
         if let Some(files) = self.files.get() {
-            return files.attach(fds);
+            return files.share(fds);
         }
         let files = Files::new(fds, self.root);
         (self.mounts)(files);
@@ -576,8 +577,9 @@ impl Files {
 
     /// The process with descriptor table `fds` (one its program started)
     /// uses these files too: its reads count as the program's, it sees the
-    /// same snapshots.
-    fn attach(&'static self, fds: &'static Fds) -> &'static Self {
+    /// same snapshots. A [`Namespace`] does it for each process; a tool's
+    /// process gives its files to its children with it.
+    pub fn share(&'static self, fds: &'static Fds) -> &'static Self {
         // Each image's table, once: a pooled image comes back with it (its
         // process set), and one released has none.
         self.fds.borrow_mut().push(fds);
@@ -607,7 +609,7 @@ impl Files {
         if flags & AT_EMPTY_PATH != 0 && path.cstr(ctx, PATH_MAX)?.is_empty() {
             return Ok(self.fds(ctx).get(dirfd.raw())?.file.stat());
         }
-        let (fs, node, rel) = self.lookup_rel(path_arg(ctx, dirfd, path)?, flags & AT_SYMLINK_NOFOLLOW == 0)?;
+        let (fs, node, rel) = self.lookup_rel(&path_arg(self, ctx, dirfd, path)?, flags & AT_SYMLINK_NOFOLLOW == 0)?;
         let st = fs.stat(node);
         if let Some(r) = self.reads(fs) {
             r.stated(rel.as_bytes(), &st);
@@ -1028,17 +1030,30 @@ fn limit_error(ctx: &mut Ctx, fs: &dyn FileSystem, e: Errno) -> Errno {
 }
 
 
-/// Reads the path argument. Only absolute paths and paths relative to the
-/// current directory are supported (not relative to another directory fd).
-fn path_arg(ctx: &mut Ctx, dirfd: FdNum, path: UserPtr<u8>) -> Result<&'static [u8], Errno> {
+/// Reads the path argument: absolute, relative to the current directory
+/// (`AT_FDCWD`), or relative to directory `dirfd` (joined to the path it
+/// was opened at).
+fn path_arg(files: &Files, ctx: &mut Ctx, dirfd: FdNum, path: UserPtr<u8>) -> Result<Cow<'static, [u8]>, Errno> {
     let p = path.cstr(ctx, PATH_MAX)?;
     if p.is_empty() {
         return Err(Errno::ENOENT);
     }
-    if !p.starts_with(b"/") && dirfd != FdNum::AT_FDCWD {
-        return Err(ctx.unsupported(Errno::ENOTDIR, format_args!("paths relative to a directory fd")));
+    if p.starts_with(b"/") || dirfd == FdNum::AT_FDCWD {
+        return Ok(Cow::Borrowed(p));
     }
-    Ok(p)
+    let dir = files.fds(ctx).get(dirfd.raw())?;
+    if !is_dir(&dir.file.stat()) {
+        return Err(Errno::ENOTDIR);
+    }
+    let Some(at) = dir.opened_at() else {
+        return Err(ctx.unsupported(Errno::ENOTDIR, format_args!("a path relative to a directory fd not opened by path")));
+    };
+    let mut full = at.to_vec();
+    if !full.ends_with(b"/") {
+        full.push(b'/');
+    }
+    full.extend_from_slice(p);
+    Ok(Cow::Owned(full))
 }
 
 handler! {
@@ -1063,8 +1078,8 @@ pub mod handlers {
         /// (FAT) says, after `ENOENT` (no source) and `EEXIST` (the target
         /// exists). Programs fall back to copying or renaming (git).
         pub fn linkat(this: &Files, ctx, olddirfd: FdNum, oldpath: UserPtr<u8>, newdirfd: FdNum, newpath: UserPtr<u8>) -> SysResult {
-            this.lookup_with(path_arg(ctx, olddirfd, oldpath)?, false)?;
-            if this.walk(path_arg(ctx, newdirfd, newpath)?, false)?.node.is_some() {
+            this.lookup_with(&path_arg(this, ctx, olddirfd, oldpath)?, false)?;
+            if this.walk(&path_arg(this, ctx, newdirfd, newpath)?, false)?.node.is_some() {
                 return Err(Errno::EEXIST);
             }
             Err(Errno::EPERM)
@@ -1075,7 +1090,7 @@ pub mod handlers {
         /// `chdir(path)`: relative paths start at `path` from now on (until
         /// the program restarts); its children and an `execve` start there.
         pub fn chdir(this: &Files, ctx, path: UserPtr<u8>) -> SysResult {
-            let w = this.walk(path_arg(ctx, FdNum::AT_FDCWD, path)?, true)?;
+            let w = this.walk(&path_arg(this, ctx, FdNum::AT_FDCWD, path)?, true)?;
             let node = w.node.ok_or(Errno::ENOENT)?;
             if w.fs.stat(node).file_type() != crate::fd::S_IFDIR {
                 return Err(Errno::ENOTDIR);
@@ -1108,7 +1123,7 @@ pub mod handlers {
         /// `O_EXCL`, `O_TRUNC`, `O_APPEND`, `O_DIRECTORY`, `O_CLOEXEC`;
         /// other flags are accepted and ignored. `mode` is ignored.
         pub fn openat(this: &Files, ctx, dirfd: FdNum, path: UserPtr<u8>, flags: u32) -> SysResult {
-            let p = path_arg(ctx, dirfd, path)?;
+            let p = &*path_arg(this, ctx, dirfd, path)?;
             let access = match flags & O_ACCMODE {
                 0 => Access::READ,
                 1 => Access { read: false, write: true },
@@ -1151,7 +1166,9 @@ pub mod handlers {
             if let Some(r) = this.reads(fs) {
                 r.opened(w.rel.as_bytes(), node, &file);
             }
-            this.fds(ctx).install(Open::new(file, flags), flags & O_CLOEXEC != 0)
+            let open = Open::new(file, flags);
+            open.set_opened_at(w.full.as_bytes());
+            this.fds(ctx).install(open, flags & O_CLOEXEC != 0)
         }
     }
 
@@ -1209,7 +1226,7 @@ pub mod handlers {
         pub fn faccessat(this: &Files, ctx, dirfd: FdNum, path: UserPtr<u8>, mode: u32) -> SysResult {
             const X_OK: u32 = 1;
             const W_OK: u32 = 2;
-            let (fs, node) = this.lookup(path_arg(ctx, dirfd, path)?)?;
+            let (fs, node) = this.lookup(&path_arg(this, ctx, dirfd, path)?)?;
             if mode & X_OK != 0 && !is_dir(&fs.stat(node)) && fs.stat(node).mode & 0o111 == 0 {
                 Err(Errno::EACCES)
             } else if mode & W_OK != 0 && fs.read_only() {
@@ -1226,7 +1243,7 @@ pub mod handlers {
             if length < 0 {
                 return Err(Errno::EINVAL);
             }
-            let (fs, node) = this.lookup(path_arg(ctx, FdNum::AT_FDCWD, path)?)?;
+            let (fs, node) = this.lookup(&path_arg(this, ctx, FdNum::AT_FDCWD, path)?)?;
             if is_dir(&fs.stat(node)) {
                 return Err(Errno::EISDIR);
             }
@@ -1241,7 +1258,7 @@ pub mod handlers {
         /// closed), or with `AT_REMOVEDIR` an empty directory. A mount point
         /// (or `/`) is `EBUSY`.
         pub fn unlinkat(this: &Files, ctx, dirfd: FdNum, path: UserPtr<u8>, flags: u32) -> SysResult {
-            let p = path_arg(ctx, dirfd, path)?;
+            let p = &*path_arg(this, ctx, dirfd, path)?;
             let w = this.walk(p, false)?;
             let Some(node) = w.node else { return Err(Errno::ENOENT) };
             let dir = is_dir(&w.fs.stat(node));
@@ -1268,7 +1285,7 @@ pub mod handlers {
         /// anything (a link too) is at `path`, `ENOENT` if its parent is
         /// missing. `mode` is ignored.
         pub fn mkdirat(this: &Files, ctx, dirfd: FdNum, path: UserPtr<u8>) -> SysResult {
-            let w = this.walk(path_arg(ctx, dirfd, path)?, false)?;
+            let w = this.walk(&path_arg(this, ctx, dirfd, path)?, false)?;
             if w.node.is_some() {
                 return Err(Errno::EEXIST);
             }
@@ -1292,8 +1309,8 @@ pub mod handlers {
             if flags & !RENAME_NOREPLACE != 0 {
                 return Err(ctx.unsupported(Errno::EINVAL, format_args!("rename flags {flags:#x}")));
             }
-            let from = path_arg(ctx, olddirfd, oldpath)?;
-            let to = path_arg(ctx, newdirfd, newpath)?;
+            let from = &*path_arg(this, ctx, olddirfd, oldpath)?;
+            let to = &*path_arg(this, ctx, newdirfd, newpath)?;
             let wf = this.walk(from, false)?;
             let Some(node) = wf.node else { return Err(Errno::ENOENT) };
             let wt = this.walk(to, false)?;
@@ -1324,7 +1341,7 @@ pub mod handlers {
             if t.is_empty() {
                 return Err(Errno::ENOENT);
             }
-            let w = this.walk(path_arg(ctx, newdirfd, linkpath)?, false)?;
+            let w = this.walk(&path_arg(this, ctx, newdirfd, linkpath)?, false)?;
             if w.node.is_some() {
                 return Err(Errno::EEXIST);
             }
@@ -1341,7 +1358,7 @@ pub mod handlers {
             if (size as isize) <= 0 {
                 return Err(Errno::EINVAL);
             }
-            let (fs, node, rel) = this.lookup_rel(path_arg(ctx, dirfd, path)?, false)?;
+            let (fs, node, rel) = this.lookup_rel(&path_arg(this, ctx, dirfd, path)?, false)?;
             let target = fs.readlink(node).ok_or(Errno::EINVAL)?;
             if let Some(r) = this.reads(fs) {
                 r.read_link(rel.as_bytes(), &target);
@@ -1357,7 +1374,7 @@ pub mod handlers {
         /// checks that the file exists and does nothing. Shortcut: every file
         /// is owned by root with mode 0644.
         pub fn fchownat_fchmodat_ignore(this: &Files, ctx, dirfd: FdNum, path: UserPtr<u8>) -> SysResult {
-            this.lookup(path_arg(ctx, dirfd, path)?)?;
+            this.lookup(&path_arg(this, ctx, dirfd, path)?)?;
             Ok(0)
         }
     }

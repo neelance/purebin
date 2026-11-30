@@ -71,7 +71,7 @@ fn setup(k: &mut Kernel) {
         MMAP              => fds.mmap(),
         MPROTECT          => sys::ignore,
         MUNMAP            => sys::mem::munmap,
-        MADVISE           => sys::ignore,
+        MADVISE           => sys::mem::madvise, // Go's scavenger: MADV_DONTNEED
         // Signals: Go installs handlers for every signal; none is ever delivered.
         RT_SIGACTION      => sys::signal::rt_sigaction_ignore,
         RT_SIGPROCMASK    => sys::signal::rt_sigprocmask_ignore,

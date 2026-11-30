@@ -51,7 +51,9 @@ To write a kernel for a program, read `README.md` first.
     `fs/dev.rs`: `/dev/null` and `/dev/zero`; `fs/generated.rs`: files
     made by the kernel at each open, like `/proc`), `poll` eventfd/epoll,
     `spawn` (`Processes`: posix_spawn/vfork children, fork (memory copied
-    at once), `execve` decided by the template's exec handler, `wait4`),
+    at once), `execve` decided by the template's exec handler, `wait4`; a
+    tool's processes start children too: `procs.adopt(tool.template(), ..)`,
+    `procs.started(p, fds)` in its setup, `files.share(fds)` for them),
     `run` (`Tool` and `Run`: a tool with arguments and inputs (variables,
     other runs: their results, or `run.last_good()`, their last good
     output only; live file systems), a node and a variable holding its
@@ -139,8 +141,9 @@ aarch64-unknown-linux-musl (Rust test programs). rustup is keg-only: prefix with
 - run/trace/test use the Mac's hypervisor (HVF) where there is one (Apple
   Silicon), else they emulate the CPU. `--emulate` asks for emulation
   (instruction tracing, a second check), `--accel` insists on HVF (what
-  each mode offers: xtask's module docs). The suite: ~6 s accelerated, ~32 s emulated
-  (the longest test, `git-clone`, ~4 s, mostly GitHub).
+  each mode offers: xtask's module docs). The suite: ~20 s accelerated, ~4 min emulated
+  (the longest test, `go-build`, ~18 s accelerated and ~4 min emulated: Go
+  from the Nix store builds a program; the next, `git-clone`, ~4 s).
 - `--release` (run/trace/test): builds with the release profile (the
   default is debug, which the suite's timings above are for).
 - `--fp-save-always` (run/trace/test): a diagnostic build that saves the programs'

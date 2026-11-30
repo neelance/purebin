@@ -32,8 +32,9 @@ fn setup(k: &mut Kernel) {
         MMAP              => sys::mem::mmap,
         // Go unmaps after failed address hints.
         MUNMAP            => sys::mem::munmap,
-        // Shortcut: madvise hints (huge pages, MADV_DONTNEED) change nothing Go relies on.
-        MADVISE           => sys::ignore,
+        // Go's scavenger frees memory with MADV_DONTNEED and reuses it as
+        // zeroed; huge-page hints do nothing.
+        MADVISE           => sys::mem::madvise,
         // Shortcut: prctl(PR_SET_VMA) only names mappings for /proc.
         PRCTL             => sys::ignore,
 

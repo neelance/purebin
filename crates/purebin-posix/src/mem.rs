@@ -63,6 +63,30 @@ handler! {
     }
 }
 
+/// `madvise` advice that drops pages.
+const MADV_DONTNEED: u32 = 4;
+const MADV_FREE: u32 = 8;
+
+handler! {
+    /// `madvise(addr, len, advice)`: `MADV_DONTNEED` and `MADV_FREE` free
+    /// the pages of the range that were touched, which read as zero again
+    /// (as for anonymous memory on Linux: Go's scavenger releases memory
+    /// this way and then reuses it as zeroed). Other advice (hints, guard
+    /// pages) does nothing. Shortcut: a file mapping (`fds.mmap()`, a
+    /// copy) reads as zero after `MADV_DONTNEED`, where Linux gives the
+    /// file's bytes again.
+    pub fn madvise(_ctx, addr: usize, len: usize, advice: u32) -> SysResult {
+        if addr % PAGE_SIZE != 0 {
+            return Err(Errno::EINVAL);
+        }
+        if advice == MADV_DONTNEED || advice == MADV_FREE {
+            let end = addr.checked_add(len).ok_or(Errno::EINVAL)?;
+            mmu::unmap_range(addr, align_up(end, PAGE_SIZE));
+        }
+        Ok(0)
+    }
+}
+
 handler! {
     /// `brk(addr)`: returns the new break, or the current one if `addr` is 0
     /// or not allowed. The break may grow up to [`BRK_MAX`] past the image

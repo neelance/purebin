@@ -156,8 +156,9 @@ impl Node {
             // Shortcut: all pages stay accessible (shared ones are copied on write).
             MPROTECT        => sys::ignore,
             MUNMAP          => sys::mem::munmap,
-            // Shortcut: guard pages (MADV_GUARD_INSTALL) and other hints change nothing here.
-            MADVISE         => sys::ignore,
+            // MADV_DONTNEED frees pages (zero again); shortcut: guard pages
+            // (MADV_GUARD_INSTALL) and other hints do nothing.
+            MADVISE         => sys::mem::madvise,
 
             // glibc's startup and threads (V8's platform workers, libuv's pool).
             SET_TID_ADDRESS => sys::process::set_tid_address,

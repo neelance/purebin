@@ -279,16 +279,17 @@ pub(crate) fn load_program(p: &'static crate::Program, file: &crate::Bytes) -> T
     let mut stack = StackWriter { sp: STACK_TOP };
     let random = stack.push_bytes(&AT_RANDOM_BYTES);
     let platform = stack.push_cstr("aarch64");
-    let mut argv_ptrs = [0usize; 64];
-    let mut envp_ptrs = [0usize; 64];
-    assert!(argv.len() <= 64 && envp.len() <= 64, "at most 64 argv and 64 envp entries");
-    for (i, a) in argv.iter().enumerate().rev() {
-        argv_ptrs[i] = stack.push_cstr(a);
+    // The strings back to back, the first lowest: each one's address is the
+    // last one's plus its length and NUL (written below, no table).
+    for a in argv.iter().rev() {
+        stack.push_cstr(a);
     }
-    for (i, e) in envp.iter().enumerate().rev() {
-        envp_ptrs[i] = stack.push_cstr(e);
+    let argv_at = stack.sp;
+    for e in envp.iter().rev() {
+        stack.push_cstr(e);
     }
-    let execfn = argv_ptrs.first().copied().filter(|_| !argv.is_empty()).unwrap_or(0);
+    let envp_at = stack.sp;
+    let execfn = if argv.is_empty() { 0 } else { argv_at };
 
     let (hwcap, hwcap2) = crate::arch::hwcaps(); // what this CPU has
     let auxv: [(u64, u64); 19] = [
@@ -323,9 +324,17 @@ pub(crate) fn load_program(p: &'static crate::Program, file: &crate::Bytes) -> T
         w = w.add(1);
     };
     push(argv.len() as u64);
-    argv_ptrs[..argv.len()].iter().for_each(|&p| push(p as u64));
+    let mut at = argv_at;
+    for a in argv {
+        push(at as u64);
+        at += a.len() + 1;
+    }
     push(0);
-    envp_ptrs[..envp.len()].iter().for_each(|&p| push(p as u64));
+    let mut at = envp_at;
+    for e in envp {
+        push(at as u64);
+        at += e.len() + 1;
+    }
     push(0);
     for (k, v) in auxv {
         push(k);

@@ -18,9 +18,10 @@ podman machine ssh 'd=$(mktemp -d) && cd $d && cat > ./cpp-threads && chmod +x .
 
 ## Shortcuts taken
 
-- `mprotect` and `madvise` are ignored: glibc protects thread stack guard
-  pages (`mprotect`, and `madvise(MADV_GUARD_INSTALL)` in recent
-  versions); here all pages stay accessible. `munmap` frees the pages'
+- `mprotect` and guard pages are ignored: glibc protects thread stack
+  guard pages (`mprotect`, and `madvise(MADV_GUARD_INSTALL)` in recent
+  versions); here all pages stay accessible (`sys::mem::madvise` only
+  frees pages for `MADV_DONTNEED`/`MADV_FREE`). `munmap` frees the pages'
   RAM, but the addresses are never reused (glibc frees cached stacks).
 - Signals are never delivered: glibc's `pthread_create` installs a
   handler (for cancellation) and blocks all signals around `clone3`.

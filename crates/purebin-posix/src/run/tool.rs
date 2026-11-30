@@ -211,6 +211,12 @@ impl Tool {
         self
     }
 
+    /// Its template: what its processes are (e.g. to decide their
+    /// `execve`s: [`Processes::adopt`](crate::spawn::Processes::adopt)).
+    pub fn template(&self) -> &'static Template {
+        self.template
+    }
+
     /// How often it executed (cache misses).
     pub fn runs(&self) -> u32 {
         self.runs.borrow().values().map(|r| r.executions()).sum()

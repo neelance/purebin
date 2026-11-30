@@ -23,7 +23,7 @@ pub fn common(p: &'static Program, fds: &'static Fds, files: &'static Files, pro
         MUNMAP          => sys::mem::munmap,
         MREMAP          => sys::mem::mremap_copy,
         MPROTECT        => sys::ignore,
-        MADVISE         => sys::ignore,
+        MADVISE         => sys::mem::madvise,
         RT_SIGACTION    => sys::signal::rt_sigaction_ignore,
         RT_SIGPROCMASK  => sys::signal::rt_sigprocmask_ignore,
         GETPID          => sys::process::getpid,
