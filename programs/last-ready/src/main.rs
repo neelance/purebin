@@ -1,7 +1,7 @@
 //! Kernel for a run's last good output as an input. `check` copies
 //! `/in.txt` of a timeline, failing when it says "fail"; two runs copy
 //! check's output on: `strict` takes check itself (its result: when check
-//! fails, strict isn't executed), `lenient` takes `check.last_good()` (the
+//! fails, strict isn't executed), `lenient` takes `last_ready(check)` (the
 //! tree check's last success left: a failure changes nothing for it, so
 //! it isn't executed again and keeps its output). See NOTES.md.
 
@@ -33,7 +33,7 @@ fn setup(k: &mut Kernel) {
     let argv = &["copy", "/in.txt"];
     let check = copy.run(argv, &[input.into()]);
     let strict = copy.run(argv, &[check.into()]);
-    let lenient = copy.run(argv, &[check.last_good().into()]);
+    let lenient = copy.run(argv, &[sys::fs::last_ready(check).into()]);
     let all = purebin::exit_code::merge(&[check, strict, lenient], |_| 0);
     k.exit_code(purebin_timeline::steps(all, input.len(), move |step, _| {
         show("check", check);

@@ -79,7 +79,7 @@ pub use reads::Reads;
 pub use source::Source;
 pub use output::Output;
 pub use tree::{Item, Tree, TreeBuilder, TreeFs};
-pub use var::Var;
+pub use var::{LastReady, Var, last_ready};
 
 /// What [`Files::mount`] takes: a file system, or a variable holding
 /// trees ([`Var`]: a [`Source`], an [`Output`], a map's result, a
@@ -124,6 +124,12 @@ impl From<&'static dyn FileSystem> for Mounted {
 impl From<&'static dyn Var> for Mounted {
     fn from(var: &'static dyn Var) -> Mounted {
         Mounted::Var(var)
+    }
+}
+
+impl From<&'static LastReady> for Mounted {
+    fn from(v: &'static LastReady) -> Mounted {
+        Mounted::Var(v)
     }
 }
 

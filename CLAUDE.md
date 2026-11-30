@@ -55,8 +55,8 @@ To write a kernel for a program, read `README.md` first.
     tool's processes start children too: `procs.adopt(tool.template(), ..)`,
     `procs.started(p, fds)` in its setup, `files.share(fds)` for them),
     `run` (`Tool` and `Run`: a tool with arguments and inputs (variables,
-    other runs: their results, or `run.last_good()`, their last good
-    output only; live file systems), a node and a variable holding its
+    other runs: their results, or `fs::last_ready(var)`, the last value
+    a variable had while ready; live file systems), a node and a variable holding its
     last good output, decided by the engine the harness picked once (plain:
     always executed; the action cache: `cache.use_for_runs()`; its records
     keyed by the kernel image, or by a tool's label, `tool.identity`); a result

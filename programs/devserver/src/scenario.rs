@@ -12,7 +12,7 @@
 //!   `package.json` and `package-lock.json`), unless the action cache has
 //!   an execution with the same reads, whose tree is then its result.
 //! - `node /app/server.js`, a run of the tool `server` whose execution
-//!   doesn't end, sees npm's last good `node_modules` (`npm.last_good()`:
+//!   doesn't end, sees npm's last good `node_modules` (`last_ready(npm)`:
 //!   a failed install leaves it serving the last one), read-only. It
 //!   starts once npm has its result the first time, and serves HTTP on
 //!   port 8080 of the scenario's [`Net`](purebin_net::Net). Its execution
@@ -122,7 +122,7 @@ pub fn setup(k: &mut Kernel, app: impl Into<sys::fs::Mounted>, cache: &'static C
         purebin_net::Sockets::new(net, fds).register(p);
     });
     server_tool.env(ENV).scratch_root(scratch);
-    let server = server_tool.run(&["node", "/app/server.js"], &[node.store().into(), app.into(), npm.last_good().into()]);
+    let server = server_tool.run(&["node", "/app/server.js"], &[node.store().into(), app.into(), sys::fs::last_ready(npm).into()]);
     k.serve(server);
 
     // A dashboard: what each program read, why it restarted, what its

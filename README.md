@@ -419,7 +419,7 @@ wc]))`). Where to read on:
 | versions of an input, one after another (a test of what reruns) | `purebin_timeline::Timeline`, `purebin_timeline::steps` | `programs/devserver`, `programs/codegen` |
 | read a host directory | `purebin_host::Host`, `host_dir!` | `programs/hostfs` |
 | a server, restarted when what it read changed | `tool.run` named with `k.serve`; `net.serving(port, Some(run))` for its clients | `programs/devserver` (its server) |
-| keep a run's input when that run fails | `run.last_good()` | `programs/last-good`, `programs/devserver` |
+| keep an input's last good value when it fails | `sys::fs::last_ready(var)` | `programs/last-ready`, `programs/devserver` |
 | reuse results across boots | `purebin_host::cache` (`cache.use_for_runs()`: the engine of every run) | `programs/cache-hits` |
 | run a tool per item of a tree | `purebin_map::Map` | `programs/codegen` |
 | a chain of runs per item (one's output another's input) | `purebin_map::Map`, `Tool`, `Graph` | `programs/map-chain` |
@@ -440,7 +440,7 @@ let npm = Tool::at(k, "npm", node.exe(), &["/nix/store", "/usr/lib/node_modules/
 npm.scratch_root(scratch).output_at("/app/node_modules"); // its output: node_modules
 let deps = npm.run(&argv, &[node.store().into(), node.npm().into(), app.into()]); // app: a Timeline (or a host directory)
 let server_tool = Tool::at(k, "server", node.exe(), &["/nix/store", "/app", "/app/node_modules"], setup);
-let server = server_tool.run(&["node", "/app/server.js"], &[node.store().into(), app.into(), deps.last_good().into()]);
+let server = server_tool.run(&["node", "/app/server.js"], &[node.store().into(), app.into(), sys::fs::last_ready(deps).into()]);
 k.serve(server);                                         // starts once deps has its result; restarts when what it read changed
 ```
 

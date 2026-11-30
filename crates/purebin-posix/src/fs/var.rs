@@ -118,3 +118,50 @@ read_only_through!(Shows, self => self.get(), {
         self.var.kind()
     }
 });
+
+/// A variable that keeps the last value its input had while ready
+/// ([`last_ready`]): ready once the input has been, and from then on.
+pub struct LastReady {
+    input: &'static dyn Var,
+    /// The input's tree when it was last seen ready.
+    last: RefCell<Option<Tree>>,
+}
+
+/// `input`'s value while it's ready, else the last value it had while
+/// ready: a consumer that would rather go on with the last good tree than
+/// wait (a server on the last `node_modules` that installed, while npm
+/// fails or runs again). Ready once `input` has been ready. Its input
+/// stays an input: what produces it is still advanced. Lives for the rest
+/// of the run.
+pub fn last_ready(input: &'static dyn Var) -> &'static LastReady {
+    Box::leak(Box::new(LastReady { input, last: RefCell::new(None) }))
+}
+
+impl LastReady {
+    /// Takes the input's tree if it's ready.
+    fn refresh(&self) {
+        if self.input.current() {
+            *self.last.borrow_mut() = Some(self.input.tree());
+        }
+    }
+}
+
+impl Node for LastReady {
+    fn current(&self) -> bool {
+        self.refresh();
+        self.last.borrow().is_some()
+    }
+    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
+        each(self.input);
+    }
+}
+
+impl Var for LastReady {
+    fn tree(&self) -> Tree {
+        self.refresh();
+        self.last.borrow().clone().unwrap_or_else(Tree::empty)
+    }
+    fn kind(&self) -> Kind {
+        self.input.kind()
+    }
+}
