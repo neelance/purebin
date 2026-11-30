@@ -19,6 +19,7 @@ mod tool;
 pub use engine::{Answer, Engine, RunKey, use_engine};
 pub use tool::Tool;
 
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -144,6 +145,8 @@ pub struct Run {
     users: Cell<u32>,
     /// Itself, for the execution that gives it its result (`Worker::finish`).
     me: core::cell::OnceCell<&'static Run>,
+    /// Its last good output as a variable of its own ([`last_good`](Self::last_good)).
+    last_good: core::cell::OnceCell<&'static LastGood>,
     /// How often it was executed, and answered from a stored execution.
     executions: Cell<u32>,
     /// How often an execution was cancelled (what it read changed).
@@ -285,6 +288,15 @@ impl Run {
     pub fn last_reads(&self) -> Vec<String> {
         let read = self.read.borrow();
         self.tool.points.iter().zip(read.iter()).filter_map(|(at, set)| set.as_ref().map(|set| Reads::lines_of(at, set))).flatten().collect()
+    }
+
+    /// Its last good output as an input that doesn't follow its result:
+    /// a run taking it (a server on the last `node_modules` that
+    /// installed) is neither skipped when this run fails nor executed
+    /// again, since the tree it holds stays. Current when this run is.
+    /// The same variable each time (a run's identity is its inputs').
+    pub fn last_good(&'static self) -> &'static LastGood {
+        self.last_good.get_or_init(|| Box::leak(Box::new(LastGood(self))))
     }
 
     /// Its tool's name.
@@ -463,9 +475,36 @@ impl Node for Run {
     }
 }
 
+/// A run's last good output, not its result ([`Run::last_good`]).
+pub struct LastGood(&'static Run);
+
+impl Node for LastGood {
+    fn current(&self) -> bool {
+        self.0.current()
+    }
+    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
+        each(self.0);
+    }
+}
+
+/// The run's last good output; not a run (`as_run`: its failures aren't
+/// followed).
+impl Var for LastGood {
+    fn tree(&self) -> Tree {
+        self.0.tree()
+    }
+}
+
+impl From<&'static LastGood> for Mounted {
+    fn from(v: &'static LastGood) -> Mounted {
+        Mounted::Var(v)
+    }
+}
+
 /// Its last good output (empty until it has one): an input of another
 /// run, or mounted by a program. A failed execution leaves the last good
-/// one in place.
+/// one in place. As an input of another run, its result is followed: a
+/// failure makes that run skipped (else [`last_good`](Run::last_good)).
 impl Var for Run {
     fn tree(&self) -> Tree {
         self.good.borrow().clone()

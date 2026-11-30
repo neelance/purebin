@@ -231,6 +231,7 @@ impl Tool {
             seen: RefCell::new(None),
             users: Cell::new(0),
             me: core::cell::OnceCell::new(),
+            last_good: core::cell::OnceCell::new(),
             executions: Cell::new(0),
             cancels: Cell::new(0),
             next_cause: RefCell::default(),

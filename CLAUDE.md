@@ -53,8 +53,9 @@ To write a kernel for a program, read `README.md` first.
     `spawn` (`Processes`: posix_spawn/vfork children, fork (memory copied
     at once), `execve` decided by the template's exec handler, `wait4`),
     `run` (`Tool` and `Run`: a tool with arguments and inputs (variables,
-    other runs, live file systems), a node and a variable holding its last
-    good output, decided by the engine the harness picked once (plain:
+    other runs: their results, or `run.last_good()`, their last good
+    output only; live file systems), a node and a variable holding its
+    last good output, decided by the engine the harness picked once (plain:
     always executed; the action cache: `cache.use_for_runs()`); a result
     stands while what it read holds, and an execution is cancelled (the
     run executed again) once something it has read changed; a tool may

@@ -1,0 +1,11 @@
+   check: status Some(0), executed 1x, output one
+   strict: status Some(0), executed 1x, output one
+   lenient: status Some(0), executed 1x, output one
+-- make check fail
+   check: status Some(1), executed 2x, output one
+   strict: status Some(1), executed 1x, output one
+   lenient: status Some(0), executed 1x, output one
+-- a new input
+   check: status Some(0), executed 3x, output two
+   strict: status Some(0), executed 2x, output two
+   lenient: status Some(0), executed 2x, output two
