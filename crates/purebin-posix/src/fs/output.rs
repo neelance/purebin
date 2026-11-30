@@ -20,8 +20,10 @@
 //! sees it. Processes the program starts write the same tree (their
 //! `Files` have the output too), but only the program's own exit ends the
 //! run. When the run ends with exit status 0, that tree becomes the
-//! published one (a failed run publishes nothing: consumers keep the last
-//! good tree): the
+//! published one, and the output is ready (current) until the producer's
+//! next run starts. A failed run publishes nothing, and the output isn't
+//! ready until a run succeeds: consumers wait (one that would rather go on
+//! with the last good tree takes [`last_ready`](super::last_ready) of it). The
 //! output, mounted by a consumer, shows it from then on, read-only, and
 //! consumers never see a half-written tree. Before the first publish it
 //! is an empty directory, but a program that mounts it at setup
@@ -55,6 +57,21 @@ pub struct Output {
     /// The tree consumers see.
     published: RefCell<Tree>,
     publishes: Cell<u32>,
+    /// Where the producer's latest run is: ready only after a success.
+    latest: Cell<Latest>,
+}
+
+/// The producer's latest run, as consumers of its output see it.
+#[derive(Clone, Copy, PartialEq)]
+enum Latest {
+    /// None yet, or one going on: not ready.
+    Pending,
+    /// Exited with status 0: its tree is published, ready.
+    Published,
+    /// Ended otherwise (the producer's name, its status; an abort's is
+    /// [`EXIT_ABORTED`](purebin::kernel::EXIT_ABORTED)): not ready until a
+    /// run succeeds.
+    Failed(&'static str, u32),
 }
 
 impl Output {
@@ -68,6 +85,7 @@ impl Output {
             continues: Cell::new(false),
             published: RefCell::new(Tree::empty()),
             publishes: Cell::new(0),
+            latest: Cell::new(Latest::Pending),
         }))
     }
 
@@ -92,6 +110,7 @@ impl Output {
     /// emptied (the last run's files stay with the tree published from
     /// them, which shares their bytes).
     pub(super) fn start_run(&self) {
+        self.latest.set(Latest::Pending);
         self.writing.clear();
         if self.continues.get() {
             let tree = self.published.borrow().clone();
@@ -102,10 +121,16 @@ impl Output {
     /// The producer's run `p` ended: its tree is published if it exited
     /// with status 0.
     pub(super) fn end_run(&self, p: &Program) {
-        if let Some(purebin::Ended::Exited(0)) = p.ended() {
-            *self.published.borrow_mut() = Tree::from_fs(self.writing);
-            self.publishes.set(self.publishes.get() + 1);
-            purebin::klog!("[{}] output published (tree {})", p.name(), self.publishes.get());
+        match p.ended() {
+            Some(purebin::Ended::Exited(0)) => {
+                *self.published.borrow_mut() = Tree::from_fs(self.writing);
+                self.publishes.set(self.publishes.get() + 1);
+                self.latest.set(Latest::Published);
+                purebin::klog!("[{}] output published (tree {})", p.name(), self.publishes.get());
+            }
+            Some(purebin::Ended::Exited(status)) => self.latest.set(Latest::Failed(p.name(), status)),
+            Some(purebin::Ended::Aborted(_)) => self.latest.set(Latest::Failed(p.name(), purebin::kernel::EXIT_ABORTED)),
+            None => {}
         }
     }
 
@@ -116,15 +141,23 @@ impl Output {
 }
 
 impl Node for Output {
-    /// Once it has published (its producer, a goal, runs anyway).
+    /// While its producer's latest run exited with 0 (and no new one is
+    /// going on): after a failure a consumer waits (or takes
+    /// [`last_ready`](super::last_ready) of it).
     fn current(&self) -> bool {
-        self.publishes() > 0
+        self.latest.get() == Latest::Published
+    }
+    /// Its producer's latest run failed: nothing published.
+    fn failed(&self, report: &mut dyn FnMut(core::fmt::Arguments)) {
+        if let Latest::Failed(name, status) = self.latest.get() {
+            report(format_args!("[{name}] its output: the run failed (exit {status}), nothing published"));
+        }
     }
 }
 
 /// The consumers' side: the last published tree (empty before the
-/// first publish). A consumer's run is given the one published when it
-/// started.
+/// first publish; consumers wait while it isn't ready). A consumer's run
+/// is given the one published when it started.
 impl Var for Output {
     fn tree(&self) -> Tree {
         self.published.borrow().clone()
