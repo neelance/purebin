@@ -186,7 +186,7 @@ pub enum Kind {
     Named(&'static str),
     /// Changes while the kernel runs, or between boots (a [`Source`], an
     /// output's reader, a host directory, a git checkout): every read is
-    /// recorded with what it saw ([`Files::inputs`]), so a rule notices
+    /// recorded with what it saw ([`Files::inputs`]), so a run notices
     /// a change and a cache key holds what was read.
     Tracked,
 }
@@ -492,8 +492,8 @@ pub struct Files {
 
 /// One [`Files`] for a program and the processes it starts
 /// ([`sys::spawn`](crate::spawn)): the same mounts, snapshots, reads and
-/// outputs, so what a child reads counts as the program's (a rule reruns
-/// it, the action cache keys it). Each process keeps its own descriptors
+/// outputs, so what a child reads counts as the program's (a tool's run
+/// executes again when it changed, the action cache keys it). Each process keeps its own descriptors
 /// and working directory.
 ///
 /// ```ignore
@@ -528,8 +528,8 @@ impl Namespace {
         self.files.get_or_init(|| files)
     }
 
-    /// The files, once the program's setup made them (for a rule:
-    /// `rerun::when_changed(p, ns.get())`).
+    /// The files, once the program's setup made them (e.g. to look at
+    /// what the program read: `ns.get().inputs()`).
     pub fn get(&self) -> &'static Files {
         self.files.get().expect("Namespace::get: no process has its files yet")
     }
@@ -663,7 +663,7 @@ impl Files {
     }
 
     /// Puts output `out` at `at`: each run of this program writes a tree
-    /// there, published when the run ends per the output's rule (see
+    /// there, published when the run ends with exit status 0 (see
     /// [`Output`]). Processes it starts write there too (a
     /// [`Namespace`]); only the program's own exit ends the run.
     pub fn output(&self, at: &str, out: &'static Output) -> &Self {
@@ -705,7 +705,7 @@ impl Files {
     /// not [`Kind::Fixed`]), one set per mount, in mount
     /// order: which paths exist and as what, what files and listings it
     /// opened (content hashes), which links it followed. See [`Reads`].
-    /// Rules take them from here (`rerun::when_changed`).
+    /// A tool's executions take them from here.
     pub fn inputs(&self) -> Vec<&'static Reads> {
         self.tracked.borrow().clone()
     }
@@ -955,7 +955,7 @@ impl purebin::kernel::Subsystem for Files {
 
     /// Its program starts another run: the root as set up (nothing the
     /// last run wrote there is an input of this one). Mounted file systems
-    /// stay: they are shared, or outputs with their own rules.
+    /// stay: they are shared, or outputs (each emptied or continued).
     fn run_starting(&self, _program: &'static purebin::Program) {
         if let Some(layer) = self.layer.get() {
             layer.refill();
@@ -981,7 +981,7 @@ impl purebin::kernel::Subsystem for Files {
     }
 
     /// Its program's run ended (not a process it started): its outputs
-    /// are published, per their rules.
+    /// are published (if it exited with 0).
     fn program_exited(&self, program: &'static purebin::Program) {
         if !program.is_spawned() {
             for out in self.outputs.borrow().iter() {

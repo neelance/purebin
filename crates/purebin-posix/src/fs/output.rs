@@ -25,15 +25,14 @@
 //! output, mounted by a consumer, shows it from then on, read-only, and
 //! consumers never see a half-written tree. Before the first publish it
 //! is an empty directory, but a program that mounts it at setup
-//! ([`Files::mount`](super::Files::mount)) waits for it: the server starts
-//! the first time `deps` publishes (at the next idle moment).
+//! ([`Files::mount`](super::Files::mount)) waits for it: it starts the
+//! first time the output publishes (at the next idle moment).
 //!
 //! A consumer that mounts the output is given the tree published when its
 //! run started, for the whole run ([`Files::mount`](super::Files::mount)).
 //! Its [`Reads`](super::Reads) compare that with the latest published
-//! tree: with [`rerun::when_changed`](crate::rerun::when_changed), a
-//! consumer is restarted only if the files it read differ in the new
-//! tree.
+//! tree: a tool's run taking the output as an input is executed again
+//! only if the files it read differ in the new tree.
 //!
 //! Shortcut: a run's tree is written in a `Ram` and copied into a tree
 //! when published (and back into a `Ram` for a run that starts from it).

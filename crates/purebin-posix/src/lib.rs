@@ -39,7 +39,6 @@ pub mod pipe;
 pub mod poll;
 pub mod process;
 pub mod random;
-pub mod rerun;
 pub mod run;
 pub mod signal;
 pub mod spawn;

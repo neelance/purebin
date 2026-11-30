@@ -19,7 +19,7 @@
 //! - `blobs/<sha256>`: file contents;
 //! - `trees/<sha256>`: a tree's manifest (`d`, `f` with mode and blob, `l`
 //!   with target, one line per path, sorted; no times);
-//! - `actions/<sha256 of identity and key>/<sha256>`: one record per
+//! - `runs/<sha256 of identity and key>/<sha256>`: one record per
 //!   stored execution (`Record`) of a run's key (its tool, arguments,
 //!   environment): its output tree, its read sets ([`Reads`]: paths, kinds,
 //!   sizes, content hashes, misses; one per input), its exit status and
@@ -34,7 +34,7 @@
 //! to its name counts as missing. `blobs`, `trees` and `downloads` don't
 //! depend on the kernel, so `xtask test` fills each test's fresh cache
 //! with them from `target/purebin-cache` (hard links) and takes new ones
-//! back; `actions` stays fresh per test.
+//! back; `runs` stays fresh per test.
 //!
 //! As the engine of runs ([`Cache::use_for_runs`]), a run asks it
 //! whenever its inputs changed in a way its result read: a stored
@@ -111,9 +111,9 @@ pub struct Cache {
     /// The kernel image's hash (hex), from xtask.
     identity: Vec<u8>,
     temp: Cell<u64>,
-    /// Each key's run in flight (by action directory).
+    /// Each key's run in flight (by run directory).
     flights: RefCell<BTreeMap<Vec<u8>, &'static Flight>>,
-    /// The records seen in each action directory, by name.
+    /// The records seen in each run directory, by name.
     known: RefCell<BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, Known>>>,
 }
 
@@ -129,7 +129,7 @@ pub fn open(rec: &'static HostCache) -> &'static Cache {
     let mut client = Client::connect(TAG).expect("the action cache isn't shared (run the kernel with xtask)");
     let mut identity = client.read_file(&[b"kernels/", rec.key()].concat()).expect("cache: no kernel identity from xtask");
     identity.retain(|b| b.is_ascii_hexdigit());
-    for dir in [&b"blobs"[..], b"trees", b"actions", b"downloads"] {
+    for dir in [&b"blobs"[..], b"trees", b"runs", b"downloads"] {
         client.mkdir(b"", dir).expect("cache: can't make its directories");
     }
     Box::leak(Box::new(Cache { client: RefCell::new(client), identity, temp: Cell::new(0), flights: RefCell::default(), known: RefCell::default() }))
@@ -161,16 +161,16 @@ impl Cache {
             id.extend_from_slice(arg.as_bytes());
             id.push(0);
         }
-        let dir = format!("actions/{}", hex(&sha256(&[&self.identity[..], b"\0", &id].concat()))).into_bytes();
+        let dir = format!("runs/{}", hex(&sha256(&[&self.identity[..], b"\0", &id].concat()))).into_bytes();
         // The first key for the directory this boot makes it.
         let flight = *self.flights.borrow_mut().entry(dir.clone()).or_insert_with(|| {
-            self.client.borrow_mut().mkdir(b"actions", &dir[8..]).expect("cache: can't make an action directory");
+            self.client.borrow_mut().mkdir(b"runs", &dir[5..]).expect("cache: can't make a run directory");
             Box::leak(Box::new(Flight { runner: Cell::new(None) }))
         });
         Key { cache: self, dir, flight }
     }
 
-    /// A record in action directory `dir` whose read sets hold now (one
+    /// A record in run directory `dir` whose read sets hold now (one
     /// per `reads`), with its output tree (one whose tree can't be read
     /// is skipped).
     fn find_record(&self, dir: &[u8], holds: &dyn Fn(&[Vec<u8>]) -> bool) -> Option<(Record, Tree)> {
@@ -239,7 +239,7 @@ impl Cache {
         Some(record.strip_prefix(kind.as_bytes())?.trim_ascii().to_vec())
     }
 
-    /// Stores a run in action directory `dir`: the tree in `output`, the
+    /// Stores a run in run directory `dir`: the tree in `output`, the
     /// exported read sets, the exit status and terminal output.
     fn store_record(&self, dir: &[u8], output: &'static dyn FileSystem, reads: &[Vec<u8>], status: u32, terminal: &[u8]) -> Result<(), purebin::Errno> {
         let tree = hex(&self.put_tree(output)?).into_bytes();
@@ -353,7 +353,7 @@ impl Engine for Cache {
 /// What a run's executions are looked up and stored under ([`Cache::key`]).
 struct Key {
     cache: &'static Cache,
-    /// `actions/<hash>`: its records.
+    /// `runs/<hash>`: its records.
     dir: Vec<u8>,
     /// Its run in flight, shared by every key with this directory.
     flight: &'static Flight,

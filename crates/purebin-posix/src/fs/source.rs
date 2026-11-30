@@ -12,7 +12,7 @@
 //! A run is given the tree the source holds when it starts, and keeps it.
 //! Read tracking ([`Files::inputs`](super::Files::inputs)) records what
 //! the run saw and compares it with the source as it is now, so an edit
-//! still starts a rule's next run. Processes a program starts see the
+//! still makes a tool's run execute again. Processes a program starts see the
 //! same tree if they share its files ([`Namespace`](super::Namespace)).
 
 use alloc::boxed::Box;

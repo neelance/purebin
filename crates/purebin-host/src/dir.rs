@@ -267,8 +267,8 @@ impl OpenFile for HostFile {
     }
 }
 
-/// Its files can change from outside (the host's): a rule that read them
-/// runs again then, so the kernel stays up while it waits (when its exit
+/// Its files can change from outside (the host's): a tool's run that
+/// read them executes again then, so the kernel stays up while it waits (when its exit
 /// code isn't known yet: it exits once it is).
 impl purebin::kernel::Subsystem for Host {
     fn keeps_alive(&self) -> bool {

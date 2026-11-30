@@ -239,18 +239,14 @@ Reported and not fixed (small, or needing the structure above):
 
 ## Scheduling
 
-- **`k.watch(p)`**: `k.exit_code` and `k.serve` name programs to run;
-  watching (run again when what it read changed) is still said with
-  `rerun::when_changed(p, files)`. A `k.watch(p)` taking the inputs from
-  the program's `Files` would put all goal kinds on the kernel.
 - **Host directories once for all readers.** A host directory isn't a
   variable of trees (no change notification over 9P), so each reader
   re-reads what it read; checking each path once per pass for all
-  readers would cost less with many rules over one directory. 9P's qid
+  readers would cost less with many runs over one directory. 9P's qid
   version could tell a changed file without reading it.
-- **The abort backoff in the scheduler**: today each `Action` keeps its
-  own (`RETRY_*`); a failed or aborted value could be retried by the
-  scheduler for every node kind.
+- **The abort backoff in the scheduler**: today `Run` keeps its own
+  (`RETRY_*`); a failed or aborted value could be retried by the
+  scheduler for every node kind (the fetchers have their own).
 - **Durability** (Salsa's): skip verifying groups of inputs that rarely
   change (the store, embedded files) when only others moved.
 

@@ -1,6 +1,6 @@
-//! [`Execution`]: one execution of a program, everything rules and the
-//! dashboard show of it. An [`Action`](crate::rerun::Action) keeps its
-//! program's last execution current as it runs.
+//! [`Execution`]: one execution of a tool's run, everything the
+//! dashboard shows of it. A [`Run`](crate::run::Run) keeps its last
+//! execution current as it runs.
 //!
 //! An execution is either one that happened (its state, its terminal
 //! output, what started it) or one the action cache restored instead of
@@ -10,9 +10,8 @@
 //! An execution ends in one of two ways: it exits with a status, its result
 //! (whatever the status: a failing test is a result too), or the kernel
 //! aborts it ([`Program::abort`](purebin::Program::abort)) because it
-//! couldn't give the run an input. An aborted run isn't a result: actions
-//! and runs start it again after a backoff (5 s, doubling up to a
-//! minute).
+//! couldn't give the run an input. An aborted run isn't a result: the run
+//! executes again after a backoff (5 s, doubling up to a minute).
 
 use alloc::vec::Vec;
 

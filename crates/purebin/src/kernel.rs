@@ -123,7 +123,7 @@ impl Kernel {
     /// That is the kernel's goal: the programs it names run (each when
     /// what it waits for is current: at boot if nothing), and once the
     /// code is known and nothing more can happen, the kernel exits with
-    /// it, also while a server or a rule it doesn't depend on still runs
+    /// it, also while a server or a run it doesn't depend on still runs
     /// or watches. A test that advances in phases says so in its code
     /// (`purebin_timeline::steps`). Said once.
     pub fn exit_code(&mut self, code: &'static dyn crate::exit_code::ExitCode) {
@@ -148,7 +148,7 @@ impl Kernel {
     /// descriptor tables, a file system). A program runs only when
     /// something needs it: the kernel's exit code comes from it
     /// ([`exit_code`](Self::exit_code)), the harness serves it
-    /// ([`serve`](Self::serve)), or a node starts it (a rule, a fetcher:
+    /// ([`serve`](Self::serve)), or a node starts it (a fetcher:
     /// [`Program::restart`] in its `advance`).
     ///
     /// The short form of a [`Template`] (binary, name, environment) plus
@@ -904,8 +904,9 @@ impl Program {
     /// its inputs. Also when whoever started it no longer wants its result
     /// (a tool's run cancelling an execution whose inputs changed). Its
     /// threads end and subsystems let go of what it held, as at an exit;
-    /// `ended()` says why. A rule may start it again. If no rule does, the
-    /// kernel exits with [`EXIT_ABORTED`]. Callable from a handler (also
+    /// `ended()` says why. A tool's run executes again after a backoff; a
+    /// program whose status is the exit code makes the kernel exit with
+    /// [`EXIT_ABORTED`]. Callable from a handler (also
     /// one of its own: the calling thread doesn't continue), a subsystem
     /// or a node. Does nothing if no run goes on.
     /// `why` is a fixed text (details go to the kernel log): the run's
@@ -1245,7 +1246,7 @@ pub(crate) fn poll_devices_if_due() {
 }
 
 /// A node of the graph the scheduler evaluates: a value (an output, a
-/// map's tree, a checkout, a store path) or a rule. Programs wait for
+/// tool's run, a map's tree, a checkout, a store path) or a program. Programs wait for
 /// nodes before each start ([`Program::inputs`], and the values they
 /// mount); goals pull what they need through them.
 ///
@@ -1299,7 +1300,7 @@ pub enum Step {
 }
 
 /// A program as a value of the graph: current once it has started (a
-/// goal's run is wanted once; a rule starts it again), its inputs what it
+/// goal's run is wanted once; `rerun` puts it back to wait), its inputs what it
 /// waits for, advanced by starting it.
 impl Node for Program {
     fn current(&self) -> bool {
@@ -1315,9 +1316,8 @@ impl Node for Program {
 }
 
 /// Makes `node` a goal: it's kept current whatever the exit code needs.
-/// For library nodes that must stay current on their own: a rule
-/// (`rerun::when_changed`), the downloads and git, which serve whoever
-/// asks. Harnesses name their goals with [`Kernel::exit_code`] and
+/// For library nodes that must stay current on their own: the
+/// downloads and git, which serve whoever asks. Harnesses name their goals with [`Kernel::exit_code`] and
 /// [`Kernel::serve`].
 pub fn goal(node: &'static dyn Node) {
     get().goals.grow(node);
@@ -1432,7 +1432,7 @@ pub fn at_idle(hook: fn()) {
 
 /// The exit code is known and nothing more can happen: the kernel's output
 /// is there, so it exits with it, whatever else still runs or watches (a
-/// server, a rule).
+/// server, a run watching its inputs).
 fn exit_code_known() -> bool {
     match get().result.and_then(|c| c.status()) {
         Some(code) => crate::exit(code),

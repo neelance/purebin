@@ -20,7 +20,7 @@
 //! (one HTML file with a little JavaScript, no external assets) asks for
 //! `/api/state`, that file, once a second.
 //!
-//! Each program is shown as its rule's last run ([`Action::last_execution`]: one
+//! Each run is shown with its last execution ([`Run::last_execution`]: one
 //! that happened, or one restored from the action cache): its state, what
 //! started it, its terminal output. Nothing else about it is asked for.
 //!
@@ -43,21 +43,14 @@ use purebin_net::{Net, Sockets};
 use purebin_posix as sys;
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Generated, Ram};
-use purebin_posix::rerun::Action;
 use purebin_posix::run::Run;
 use purebin_posix::execution::State as ExecutionState;
 use serde::Serialize;
 
-/// What the dashboard shows of one step: a server's rule, or a run.
-enum Shown {
-    Action(&'static Action),
-    Run(&'static Run),
-}
-
 /// The dashboard (see the [module docs](self)).
 pub struct Dashboard {
     net: &'static Net,
-    rules: RefCell<Vec<Shown>>,
+    runs: RefCell<Vec<&'static Run>>,
     links: RefCell<Vec<(&'static str, u16)>>,
 }
 
@@ -65,7 +58,7 @@ pub struct Dashboard {
 pub const PORT: u16 = 7000;
 
 /// Starts the dashboard program on [`PORT`] in `net`, showing nothing
-/// until [`Dashboard::rerun`] and the rest. To open it in a browser:
+/// until [`Dashboard::run`] and the rest. To open it in a browser:
 /// [`reachable_from_host`](Dashboard::reachable_from_host).
 pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static Dashboard {
     const _: () = assert!(PORT == 7000); // the argument below
@@ -74,7 +67,7 @@ pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static Dashboard {
     k.serve(p); // runs for as long as the kernel does
     let dash: &'static Dashboard = Box::leak(Box::new(Dashboard {
         net,
-        rules: RefCell::default(),
+        runs: RefCell::default(),
         links: RefCell::default(),
     }));
     // All it sees: its state, made at each open.
@@ -124,19 +117,12 @@ impl Dashboard {
     }
 
 
-    /// Shows action `rule` (a rerun rule: a server): its program,
-    /// restarts, last trigger, reads, and the terminal output of the
-    /// program's last execution.
-    pub fn rerun(&self, rule: &'static Action) -> &Self {
-        self.rules.borrow_mut().push(Shown::Action(rule));
-        self
-    }
-
-    /// Shows `run` (a tool's run, such as npm's install): its executions
-    /// and cache hits, what its last execution read, and the terminal
-    /// output of its last execution (one the cache had, too).
+    /// Shows `run` (a tool's run: npm's install, a server): its
+    /// executions and cache hits, what made it run again, what its last
+    /// execution read (so far, while it runs), and its terminal output
+    /// (one the cache had, too).
     pub fn run(&self, run: &'static Run) -> &Self {
-        self.rules.borrow_mut().push(Shown::Run(run));
+        self.runs.borrow_mut().push(run);
         self
     }
 
@@ -147,17 +133,14 @@ impl Dashboard {
         self
     }
 
-    /// `/state/state.json` (the page's `/api/state`): the rules and links.
+    /// `/state/state.json` (the page's `/api/state`): the runs and links.
     fn state(&self) -> Vec<u8> {
         let rules = self
-            .rules
+            .runs
             .borrow()
             .iter()
             .map(|r| {
-                let run = match r {
-                    Shown::Action(a) => a.last_execution(),
-                    Shown::Run(r) => r.last_execution(),
-                };
+                let run = r.last_execution();
                 let mut status = match run.state {
                     ExecutionState::Waiting => String::from("waiting"),
                     ExecutionState::Running => String::from("running"),
@@ -171,17 +154,13 @@ impl Dashboard {
                 if run.dropped > 0 {
                     output = format!("[{} bytes before this not kept]\n{output}", run.dropped);
                 }
-                let (program, restarts, note, reads) = match r {
-                    Shown::Action(a) => (a.program().name(), a.restarts(), None, a.reads().iter().flat_map(|reads| reads.lines()).collect()),
-                    Shown::Run(r) => (r.tool_name(), r.executions().saturating_sub(1), Some(format!("cache: {} hits, ran {} times", r.hits(), r.executions())), r.last_reads()),
-                };
                 RuleView {
-                    program,
+                    program: r.tool_name(),
                     status,
-                    restarts,
-                    note,
+                    restarts: r.executions().saturating_sub(1),
+                    note: format!("cache: {} hits, ran {} times", r.hits(), r.executions()),
                     last_restart: run.cause.map(|(path, at_ms)| Restart { path: text(&path), at_ms }),
-                    reads,
+                    reads: r.last_reads(),
                     output,
                 }
             })
@@ -211,11 +190,14 @@ struct Link {
 
 #[derive(Serialize)]
 struct RuleView {
+    /// Its tool's name.
     program: &'static str,
     /// `running`, `waiting` or `exited (code)`.
     status: String,
+    /// Executions after the first.
     restarts: u32,
-    note: Option<String>,
+    /// Cache hits and executions.
+    note: String,
     last_restart: Option<Restart>,
     /// What the program read, a line per path.
     reads: Vec<String>,

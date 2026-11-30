@@ -141,7 +141,7 @@ network code):
 | Crate | What |
 |---|---|
 | `purebin` | the core: `Kernel`, programs and templates, memory, traps, threads, the syscall table, reports, the scheduler |
-| `purebin-posix` | files, descriptors, pipes, poll, memory, processes, threads, time, `spawn`, `rerun` |
+| `purebin-posix` | files, descriptors, pipes, poll, memory, processes, threads, time, `spawn`, `run` |
 | `purebin-net` | TCP between programs; ports from the host, outbound destinations |
 | `purebin-host` | host directories over 9P (`host_dir!`), the action cache (`cache`) |
 | `purebin-fetch` | `download` (files pinned by hash), `nix` (store paths), `mirror` |
@@ -197,8 +197,7 @@ purebin::handler! {
   `purebin::exit_code::last(&[a, b])` (a shell pipeline's),
   `first_failure`, or `merge` with a function of your own. `k.serve(p)`
   names a program (or a tool's run) that runs for what it does (a
-  server). A program a rule drives isn't named: the action starts it. A kernel with programs and no
-  goal panics at boot.
+  server). A kernel with programs and no goal panics at boot.
 - `p` is the program's handle: its syscall table, environment (`p.env`),
   stack size (`p.stack_size`, 8 MiB by default) and `p.permissive()`
   (every missing syscall returns `-ENOSYS`, logged, instead of stopping:
@@ -412,7 +411,8 @@ wc]))`). Where to read on:
 | an input the harness builds, edited while a program runs | `sys::fs::Source` | `programs/trees`, `programs/reads` |
 | versions of an input, one after another (a test of what reruns) | `purebin_timeline::Timeline`, `purebin_timeline::steps` | `programs/devserver`, `programs/codegen` |
 | read a host directory | `purebin_host::Host`, `host_dir!` | `programs/hostfs` |
-| run again when inputs change | `sys::rerun::when_changed` | `programs/devserver` (its server) |
+| a server, restarted when what it read changed | `tool.run` named with `k.serve`; `net.serving(port, Some(run))` for its clients | `programs/devserver` (its server) |
+| keep a run's input when that run fails | `run.last_good()` | `programs/last-good`, `programs/devserver` |
 | reuse results across boots | `purebin_host::cache` (`cache.use_for_runs()`: the engine of every run) | `programs/cache-hits` |
 | run a tool per item of a tree | `purebin_map::Map` | `programs/codegen` |
 | a chain of runs per item (one's output another's input) | `purebin_map::Map`, `Tool`, `Graph` | `programs/map-chain` |
@@ -432,9 +432,9 @@ cache.use_for_runs();                                    // runs answered from t
 let npm = Tool::at(k, "npm", node.exe(), &["/nix/store", "/usr/lib/node_modules/npm", "/app"], setup);
 npm.scratch_root(scratch).output_at("/app/node_modules"); // its output: node_modules
 let deps = npm.run(&argv, &[node.store().into(), node.npm().into(), app.into()]); // app: a Timeline (or a host directory)
-server_files.mount("/app", app);
-server_files.mount("/app/node_modules", deps);           // starts once deps has its result
-sys::rerun::when_changed(server, server_files);          // restarts when what it read changed
+let server_tool = Tool::at(k, "server", node.exe(), &["/nix/store", "/app", "/app/node_modules"], setup);
+let server = server_tool.run(&["node", "/app/server.js"], &[node.store().into(), app.into(), deps.last_good().into()]);
+k.serve(server);                                         // starts once deps has its result; restarts when what it read changed
 ```
 
 Only what a program actually read counts: an edit to a file nobody read

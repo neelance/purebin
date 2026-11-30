@@ -58,13 +58,12 @@ To write a kernel for a program, read `README.md` first.
     last good output, decided by the engine the harness picked once (plain:
     always executed; the action cache: `cache.use_for_runs()`); a result
     stands while what it read holds, and an execution is cancelled (the
-    run executed again) once something it has read changed; a tool may
-    have a scratch root and
-    its output elsewhere than `/out`; pooled executions, each giving its
-    run its result at exit), `rerun` (`Action`: a program kept current, run
-    again when its reads changed: a server; it keeps its program's last
-    execution and the retry backoff of aborted runs),
-    `execution` (`Execution`: one execution of a program, its state (exited with a status,
+    run executed again) once something it has read changed; an aborted
+    one is retried after a backoff; a server is a run whose execution
+    doesn't end (`k.serve(run)`, `Run::executes_current`); a tool may
+    have a scratch root and its output elsewhere than `/out`; pooled
+    executions, each giving its run its result at exit),
+    `execution` (`Execution`: one execution of a tool's run, its state (exited with a status,
     or aborted: `Program::abort`, the kernel couldn't give it an input),
     terminal output and cause),
     `console` for fd 1/2 without a table, mem, process, thread, time,
@@ -78,8 +77,8 @@ To write a kernel for a program, read `README.md` first.
     execution with the same key in flight waited for, records kept in
     memory, `host_cache!`).
   - `purebin-dashboard`: the dashboard program (`bin/dashboard`, Rust
-    std, built by `user/build.sh`; its page `dashboard.html`): re-runs,
-    each action's last execution (`Action::last_execution`), links, read from
+    std, built by `user/build.sh`; its page `dashboard.html`): runs,
+    each one's last execution (`Run::last_execution`), links, read from
     `/state/state.json` (a `sys::fs::Generated`
     file made at each open). Its `user/` crate's library (`http`) is the
     small HTTP server of the dashboard's programs.
@@ -209,8 +208,8 @@ every `.purebin_*` section once per kernel (`Records`).
   guest RAM over a QMP socket (`pmemsave`) and quits QEMU.
 - `purebin::exit(code)` → QEMU exit code. Kernel panic 101, unimplemented
   syscall 102, deadlock 103, a run aborted 104
-  (`Program::abort`: the kernel couldn't give it an input; rules and
-  runs retry it after a backoff), program crash 128 + signal.
+  (`Program::abort`: the kernel couldn't give it an input; a tool's run
+  retries it after a backoff), program crash 128 + signal.
 
 ## Principles
 
@@ -248,10 +247,10 @@ every `.purebin_*` section once per kernel (`Records`).
   interrupts.
 - When no thread can run, the scheduler takes one step: it advances the
   first needed node of the graph that isn't current while its inputs are
-  (`kernel::Node`: actions (rerun rules), runs (a tool's), maps, checkouts, store
+  (`kernel::Node`: runs (a tool's), maps, checkouts, store
   paths, and programs; the goals: the kernel's exit code, `k.exit_code(p)`
   or several programs' merged (`purebin::exit_code`), and servers,
-  `k.serve(p)`; the model: `Node`'s docs);
+  `k.serve(p)` (a program or a run); the model: `Node`'s docs);
   the fetchers (downloads, git) are goal nodes too, starting their
   programs when something waits for them; else subsystems' `idle()`
   hooks run (the Nix store unpacking what was fetched), else, the exit
@@ -269,7 +268,7 @@ every `.purebin_*` section once per kernel (`Records`).
   e.g. a connection bridged to the host; epoll asks its descriptors,
   `OpenFile::readied_by_host`) or a subsystem expects work from outside
   (`keeps_alive()`: ports reachable from the host, a host directory, an
-  action or a tool's run retrying an aborted execution) or a node's last `advance` said so
+  tool's run retrying an aborted execution) or a node's last `advance` said so
   (`Step::WaitsOutside`: a download waiting for DNS, a store path or a
   checkout being fetched; `Moved` and `Waits` are the other answers). A
   wait another thread must end uses plain `ctx.block`.

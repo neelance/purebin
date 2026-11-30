@@ -22,15 +22,15 @@
 //! }));
 //! ```
 //!
-//! A test of how programs react to a change (a server restarting, a rule
-//! running again, a map's runs) declares the versions up front, as values,
+//! A test of how programs react to a change (a server restarting, a run
+//! executing again, a map's runs) declares the versions up front, as values,
 //! instead of editing an input from a callback. The one thing that changes
 //! over time is which version the timeline holds, and only the observing
 //! node moves it ([`next`](Timeline::next)): once what it observes is
 //! known for version *n*. A program observing it is put back to waiting
 //! ([`Program::rerun`](purebin::Program::rerun)), and the scheduler starts it again once what it
-//! needs is current for the new version (a server serving it); a map or an
-//! action notices the change itself.
+//! needs is current for the new version (a server serving it); a map or a
+//! tool's run notices the change itself.
 //!
 //! Built on the public graph only ([`Node`], [`ExitCode`], [`Var`]): no
 //! kernel internals.
@@ -69,7 +69,7 @@ impl Timeline {
 
     /// Moves on from version `step` to the next, if there is one: its
     /// label. Programs mounting the timeline see the new version from
-    /// their next run on, rules notice what changed.
+    /// their next run on, tools' runs notice what changed.
     pub fn next(&self, step: usize) -> Option<&'static str> {
         let (label, _) = self.versions.get(step + 1)?;
         self.at.set(step + 1);

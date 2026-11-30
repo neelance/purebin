@@ -949,7 +949,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "stuck-rule"
+name = "stuck-run"
 version = "0.1.0"
 dependencies = [
  "purebin",
