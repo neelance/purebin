@@ -21,5 +21,5 @@ of 2). Subsystem instances belong to their program from construction
 (`Fds::new(p)`).
 
 `bin/copy` and `bin/show` are built from `user/copy.c` and
-`user/show.c` by `user/build.sh` (zig). `expected.txt` was written by
+`user/show.c` by xtask (zig). `expected.txt` was written by
 hand.

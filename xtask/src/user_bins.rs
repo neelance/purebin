@@ -1,7 +1,10 @@
 //! The binaries programs run, built from their source: they aren't in
 //! the repository. Each program (`programs/<name>/`) or crate
 //! (`crates/<name>/`) with a build script, `user/build.sh`, gets its
-//! `bin/` from it. A stamp there (`bin/.built`) holds a hash of the files
+//! `bin/` from it; without one, each C file `user/<name>.c` becomes
+//! `bin/<name>`, a static AArch64 Linux binary (musl): `zig cc -target
+//! aarch64-linux-musl -static -O2`, debug info stripped (symbols kept, for
+//! reports). A stamp there (`bin/.built`) holds a hash of the files
 //! under `user/` (but `target/`) the last build was made from; a build
 //! script runs again when they changed, or when the stamp is missing (a
 //! fresh checkout). Out-of-date ones build side by side.
@@ -23,7 +26,7 @@ pub fn build_all(root: &Path) -> Result<(), String> {
         let Ok(entries) = std::fs::read_dir(root.join(parent)) else { continue };
         for e in entries.flatten() {
             let dir = e.path();
-            if !dir.join("user/build.sh").is_file() {
+            if !dir.join("user/build.sh").is_file() && c_sources(&dir.join("user")).is_empty() {
                 continue;
             }
             let hash = sources_hash(&dir.join("user"));
@@ -57,10 +60,14 @@ pub fn build_all(root: &Path) -> Result<(), String> {
     if failures.is_empty() { Ok(()) } else { Err(format!("building program binaries failed:\n{}", failures.join("\n"))) }
 }
 
-/// Runs `dir/user/build.sh`, then writes the stamp.
+/// Runs `dir/user/build.sh` (or builds its C files), then writes the stamp.
 fn build_one(dir: &Path, hash: &str) -> Result<(), String> {
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).map_err(|e| e.to_string())?;
+    if !dir.join("user/build.sh").is_file() {
+        build_c(dir)?;
+        return std::fs::write(bin.join(STAMP), hash).map_err(|e| e.to_string());
+    }
     let mut cmd = Command::new("sh");
     cmd.arg(dir.join("user/build.sh"));
     // A build script's cargo works on its own project (`user/`, its own
@@ -77,6 +84,45 @@ fn build_one(dir: &Path, hash: &str) -> Result<(), String> {
         return Err(format!("user/build.sh failed ({}):\n  {}", out.status, tail.join("\n  ")));
     }
     std::fs::write(bin.join(STAMP), hash).map_err(|e| e.to_string())
+}
+
+/// The C files in `user` (`<name>.c`), sorted.
+fn c_sources(user: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(user).map_or_else(|_| Vec::new(), |d| d.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "c")).collect());
+    files.sort();
+    files
+}
+
+/// Each `dir/user/<name>.c` into `dir/bin/<name>`: zig's musl, static,
+/// debug info stripped with Rust's `llvm-objcopy`.
+fn build_c(dir: &Path) -> Result<(), String> {
+    let objcopy = rust_tool("llvm-objcopy")?;
+    for c in c_sources(&dir.join("user")) {
+        let out = dir.join("bin").join(c.file_stem().unwrap());
+        run(Command::new("zig").args(["cc", "-target", "aarch64-linux-musl", "-static", "-O2", "-o"]).arg(&out).arg(&c))?;
+        run(Command::new(&objcopy).arg("--strip-debug").arg(&out))?;
+    }
+    Ok(())
+}
+
+/// Rust's copy of an LLVM tool (`llvm-objcopy`), in its sysroot.
+fn rust_tool(name: &str) -> Result<PathBuf, String> {
+    let text = |args: &[&str]| -> Result<String, String> {
+        let out = Command::new("rustc").args(args).output().map_err(|e| format!("rustc: {e}"))?;
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let sysroot = text(&["--print", "sysroot"])?;
+    let host = text(&["-vV"])?.lines().find_map(|l| l.strip_prefix("host: ").map(str::to_string)).ok_or("rustc -vV: no host")?;
+    Ok(Path::new(sysroot.trim()).join("lib/rustlib").join(host).join("bin").join(name))
+}
+
+/// Runs `cmd`; its output if it fails.
+fn run(cmd: &mut Command) -> Result<(), String> {
+    let out = cmd.output().map_err(|e| format!("{:?}: {e}", cmd.get_program()))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    Err(format!("{:?} failed ({}):\n  {}", cmd.get_program(), out.status, String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).trim_end().replace('\n', "\n  ")))
 }
 
 /// A hash of the files under `user` (their paths and contents), without

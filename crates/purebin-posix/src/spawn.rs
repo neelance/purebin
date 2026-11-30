@@ -405,7 +405,14 @@ pub mod handlers {
             if template.binary_for(me).is_none() {
                 return Err(Errno::ENOENT);
             }
-            purebin::klog!("{}exec {path} {:?}: runs {}{}", purebin::kernel::Label, e.argv.get(1..).unwrap_or(&[]), template.name(), run_as.as_ref().map_or(String::new(), |a| alloc::format!(" as {a:?}")));
+            // The first arguments (a compiler's file list can be hundreds).
+            const SHOWN: usize = 6;
+            let args = e.argv.get(1..).unwrap_or(&[]);
+            let more = match args.len().saturating_sub(SHOWN) {
+                0 => String::new(),
+                n => alloc::format!(" (+{n} more)"),
+            };
+            purebin::klog!("{}exec {path} {:?}{more}: runs {}{}", purebin::kernel::Label, &args[..args.len().min(SHOWN)], template.name(), run_as.as_ref().map_or(String::new(), |a| alloc::format!(" as {a:?}")));
             let argv: Vec<&str> = run_as.as_ref().unwrap_or(&e.argv).iter().map(String::as_str).collect();
             me.exec(template, &argv, &e.env(), |p| this.set_up_image(p, &setup), |p| this.fds_of(p, Some(old)).expect("the new image's table").inherit_from(old, true));
             let vfork_parent = {

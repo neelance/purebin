@@ -30,4 +30,4 @@ host, `root/out/` must exist first; the kernel has no directories.)
 
 ## Where the binary comes from
 
-`user/build.sh` (zig, musl, static).
+`user/files.c`, built by xtask (zig, musl, static).

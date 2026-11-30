@@ -1,6 +1,6 @@
 # leaks-outputs
 
-`bin/writer` (from `user/writer.c`, built by `user/build.sh` with zig)
+`bin/writer` (from `user/writer.c`, built by xtask with zig)
 writes 20 KiB to `/out/data` and exits; `/out` is an `Output` published
 as a tree after each run, and the harness reruns the program 100 times
 (`purebin_timeline::steps`). The kernel's memory (heap bytes in use, RAM

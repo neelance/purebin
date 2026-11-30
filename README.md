@@ -345,7 +345,8 @@ Prefer the smallest behavior that keeps *this* program correct:
 ## Getting a binary
 
 - C: `zig cc -target aarch64-linux-musl -static -O2 -o out prog.c`, then
-  `llvm-objcopy --strip-debug out` (`programs/hello-c/user/build.sh`).
+  `llvm-objcopy --strip-debug out`: what xtask does for every `user/*.c`
+  with no build script (`programs/hello-c`).
   zig's musl mallocs with `mmap` only and asks for the CPU count.
 - Rust: a standalone Cargo project in `user/` with its own `[workspace]`,
   `target = "aarch64-unknown-linux-musl"` and `linker = "rust-lld"`
@@ -357,8 +358,8 @@ Prefer the smallest behavior that keeps *this* program correct:
   closure (`purebin_fetch::nix`: `programs/nix-hello`, `programs/sqlite3`,
   `programs/esbuild`).
 - Assembly: `programs/hello-asm/user/build.sh`.
-- Binaries aren't committed: `user/build.sh` builds `bin/` from the
-  source in `user/`, and `xtask run/trace/test` runs it whenever the
+- Binaries aren't committed: xtask builds `bin/` from the source in
+  `user/` (C files by itself, anything else by `user/build.sh`), and `xtask run/trace/test` runs it whenever the
   source changed (a stamp in `bin/`; about 2 s for all of them from
   scratch). They're embedded with `purebin::include_aligned!("../bin/x")`.
   Large is fine: pages are mapped in place, shared and copied on write.

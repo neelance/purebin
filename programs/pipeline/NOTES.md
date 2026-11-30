@@ -6,7 +6,7 @@ pipe (`sys::pipe::new`, wired with `fds.set`). It tests running several
 programs, not an application.
 
 - `bin/gen` and `bin/wc` are `user/gen.c` and `user/wc.c` (zig, static
-  musl, `user/build.sh`). wc counts lines, words and
+  musl, built by xtask). wc counts lines, words and
   bytes on stdin and prints an FNV-1a hash of them, so the output shows
   the data arrived complete and in order.
 - gen writes about 100 KB, more than a pipe holds (64 KiB), so it

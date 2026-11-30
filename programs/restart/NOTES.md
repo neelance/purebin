@@ -16,7 +16,7 @@ end must be within 256 KiB of what it was after the first restart. (With
 frames not freed, it says "no"; without freeing address spaces at all,
 the slots run out after 8 runs.)
 
-`bin/run` is built by `user/build.sh` (zig). `expected.txt` was written by
+`bin/run` is built by xtask from `user/run.c` (zig). `expected.txt` was written by
 hand: each line is a fact the kernel must keep.
 
 ## Shortcuts taken

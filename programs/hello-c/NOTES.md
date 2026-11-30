@@ -20,6 +20,6 @@ printf, argv, an environment variable, malloc/free, and `brk` directly.
 
 ## Where the binary comes from
 
-`user/hello.c`, built with `user/build.sh` (needs `zig` and `rustc` on PATH):
+`user/hello.c`, built by xtask (needs `zig` and `rustc` on PATH):
 `zig cc -target aarch64-linux-musl -static -O2`, then `llvm-objcopy --strip-debug`
 (musl's debug info is ~1.4 MB; symbols are kept for crash reports).

@@ -12,4 +12,4 @@ the reader opened. A rule or a cache key over the parent holds the
 child's read, so an edit of `in.txt` would run it again (a child's
 reads lost would give a stale cache hit).
 
-The binaries are built by `user/build.sh` (zig; xtask runs it when the source changed).
+The binaries are built by xtask from `user/*.c` (zig) when they change.

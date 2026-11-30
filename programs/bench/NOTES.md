@@ -19,4 +19,4 @@ No `expected.txt`: the output is timings, so this isn't part of `xtask test`.
 
 ## Where the binary comes from
 
-`user/bench.c`, built with `user/build.sh` (zig, musl, static).
+`user/bench.c`, built by xtask (zig, musl, static).

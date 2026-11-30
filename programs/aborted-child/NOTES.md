@@ -9,4 +9,4 @@ so it aborts the writer's run (`Program::abort`). The parent must still
 learn that its child ended: `waitpid` reports it killed by signal 9, as
 Linux reports a process the kernel killed.
 
-The binaries are built by `user/build.sh` (zig; xtask runs it when the source changed).
+The binaries are built by xtask from `user/*.c` (zig) when they change.

@@ -18,4 +18,4 @@ the branch (an empty tree: a miss): then it's `a`'s cache hit.
 
 Needs github.com: the branch is resolved at every boot (the trees are
 cached after the first time).
-`bin/show` is built by `user/build.sh` (zig; xtask runs it when the source changed).
+`bin/show` is built by xtask from `user/show.c` (zig) when it changes.

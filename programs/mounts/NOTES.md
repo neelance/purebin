@@ -32,4 +32,4 @@ for writing, creating, `mkdir`, `unlink`, `rmdir`, `rename` within it
 
 ## Where the binary comes from
 
-`user/build.sh` (zig, static musl).
+`user/mounts.c`, built by xtask (zig, static musl).

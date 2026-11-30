@@ -31,4 +31,4 @@ stdio prints nothing.
 
 ## Where the binary comes from
 
-`user/threads.c`, built with `user/build.sh` (needs `zig` and `rustc`).
+`user/threads.c`, built by xtask (needs `zig` and `rustc`).

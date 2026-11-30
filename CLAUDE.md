@@ -120,7 +120,7 @@ To write a kernel for a program, read `README.md` first.
     builds it).
 - `programs/<name>/` — one kernel crate per program (scaffold with `xtask new`):
   `src/main.rs` (the **harness**: the kernel's definition, its `setup`), `bin/` (the Linux binary: not
-  in the repository, built from `user/` by its `build.sh`, which xtask runs when the source
+  in the repository, built from `user/` by xtask (C files by itself, else `user/build.sh`) when the source
   changed; a link there to another program's binary is committed), `expected.txt`, optional
   `expected_exit`, `NOTES.md` (shortcuts taken), `user/` (the binary's source and build script),
   optional `files/` (data files embedded with `root.file`), optional

@@ -13,4 +13,4 @@ map doesn't run its tool, and the store path isn't fetched. A report
 then exits with their merged code.
 
 `bin/gen` is `programs/codegen`'s (a link); `bin/say` is built by
-`user/build.sh` (zig).
+xtask from `user/say.c` (zig).

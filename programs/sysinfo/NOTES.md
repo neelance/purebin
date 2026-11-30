@@ -28,5 +28,5 @@ Kernel for `bin/sysinfo`: prints uname fields, cwd, the local date, pid/uid/gid.
 
 ## Where the binary comes from
 
-- `user/build.sh` builds `bin/sysinfo` from `user/sysinfo.c` with
+- xtask builds `bin/sysinfo` from `user/sysinfo.c` with
   `zig cc -target aarch64-linux-musl -static -O2`, then strips debug info.

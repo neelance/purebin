@@ -29,4 +29,4 @@ The listing is printed sorted (Linux lists in hash order).
 
 ## Where the binary comes from
 
-`user/build.sh` (zig, static musl).
+`user/links.c`, built by xtask (zig, static musl).

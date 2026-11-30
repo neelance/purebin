@@ -26,7 +26,7 @@
 //! it runs (`local_name.rs`), and each port is there under its own number.
 //!
 //! Before building kernels, `run`, `trace` and `test` build the binaries
-//! programs run from their source where it changed (`user/build.sh` into
+//! programs run from their source where it changed (`user/` into
 //! `bin/`, which isn't in the repository: `user_bins.rs`).
 //!
 //! A program lives in `programs/<name>/`. `test` compares the UART output with
@@ -1138,7 +1138,6 @@ fn new(name: &str, source: &Path) -> ExitCode {
     let made = (|| -> std::io::Result<()> {
         std::fs::create_dir_all(dir.join("user"))?;
         std::fs::write(dir.join("user").join(format!("{bin_name}.c")), &c_source)?;
-        std::fs::write(dir.join("user/build.sh"), C_BUILD_SH)?;
         Ok(())
     })();
     if let Err(e) = made {
@@ -1214,8 +1213,8 @@ fn new(name: &str, source: &Path) -> ExitCode {
         ("NOTES.md", format!(
             "# {name}\n\nKernel for `bin/{bin_name}`.\n\n\
              ## Shortcuts taken\n\n- (none yet)\n\n\
-             ## Where the binary comes from\n\n`user/{bin_name}.c`, built by `user/build.sh` (zig; xtask runs it\n\
-             when the source changed: `bin/` isn't in the repository).\n"
+             ## Where the binary comes from\n\n`user/{bin_name}.c`, built by xtask with zig when it changed (`bin/`\n\
+             isn't in the repository).\n"
         )),
     ];
     let result = (|| -> std::io::Result<()> {
@@ -1228,7 +1227,7 @@ fn new(name: &str, source: &Path) -> ExitCode {
     if let Err(e) = result {
         return fail(&e.to_string());
     }
-    println!("created programs/{name}/ with src/main.rs, user/{bin_name}.c and build.sh (built: bin/{bin_name}), NOTES.md");
+    println!("created programs/{name}/ with src/main.rs, user/{bin_name}.c (built: bin/{bin_name}), NOTES.md");
     println!("next: cargo xtask run {name}   (stops at the first unimplemented syscall)");
     println!("also add, as needed:");
     println!("  programs/{name}/expected.txt   exact stdout, for `cargo xtask test`");
@@ -1280,19 +1279,3 @@ fn fail(msg: &str) -> ExitCode {
     eprintln!("xtask: {msg}");
     ExitCode::FAILURE
 }
-
-/// `xtask new`'s build script: every `*.c` in `user/` into `bin/<name>`,
-/// a static AArch64 Linux binary (musl), with zig.
-const C_BUILD_SH: &str = r#"#!/bin/sh
-# Builds bin/<name> from each <name>.c here as a static AArch64 Linux
-# binary (musl) using zig, then strips debug info but keeps symbols.
-# Needs zig and rustc on PATH. (Can't run on macOS: it makes raw Linux syscalls.)
-set -e
-cd "$(dirname "$0")"
-BIN="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin"
-for c in *.c; do
-    out="../bin/${c%.c}"
-    zig cc -target aarch64-linux-musl -static -O2 -o "$out" "$c"
-    "$BIN/llvm-objcopy" --strip-debug "$out"
-done
-"#;

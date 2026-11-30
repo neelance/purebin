@@ -307,3 +307,13 @@ Reported and not fixed (small, or needing the structure above):
   by level today (a fetcher run per level).
 - **xz-compressed NARs** (older store paths), and binary caches other
   than cache.nixos.org (their keys in the harness).
+- **A store path ready without its NAR.** Each boot decompresses (or
+  reads the cached decompressed NAR), checks `NarHash` over all of it and
+  unpacks it: for Go (234 MB) that's ~8 s accelerated and ~2 min
+  emulated, even when gostuff's build comes from the cache and Go never
+  runs. Two directions: keep an unpacked store path in the cache as a
+  tree (`trees/`, blobs per file; checked per file as read, or once
+  against its own hash recorded when it was first unpacked), so a boot
+  maps files instead of decompressing; or let a cached run's record be
+  checked without the closure unpacked, since a store path's reads are
+  by name (`Kind::Named`), and fetch it only if the run must execute.
