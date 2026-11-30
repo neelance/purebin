@@ -23,7 +23,10 @@
 //! and no subsystem expecting work from outside
 //! ([`Subsystem::keeps_alive`](crate::Subsystem::keeps_alive)), the kernel
 //! exits if no thread is left, else reports a deadlock and exits with
-//! [`EXIT_DEADLOCK`] (`pick`, the one place this is decided).
+//! [`EXIT_DEADLOCK`] (`pick`, the one place this is decided). With no
+//! thread left and the exit code unknown because what it needs waits
+//! behind a failure, it names the failures and exits with
+//! [`EXIT_BEHIND_FAILURE`].
 //!
 //! A program's main thread has its pid as thread id. Single-threaded
 //! programs take the same path (the timer included): most kernels run
@@ -39,6 +42,10 @@ use crate::trap::TrapFrame;
 pub const MAX_THREADS: usize = 32;
 /// Exit code when every thread is blocked and nothing can wake any of them.
 pub const EXIT_DEADLOCK: u32 = 103;
+/// Exit code when nothing can run and the exit code isn't known because
+/// something it needs waits behind a failure (a program mounting a failed
+/// run's output): the failures are reported ([`Node::failed`](crate::kernel::Node::failed)).
+pub const EXIT_BEHIND_FAILURE: u32 = 105;
 /// How long a thread runs before giving way to another runnable one (at
 /// its next syscall).
 pub const SLICE_NS: u64 = 10_000_000;
@@ -552,6 +559,13 @@ fn finish() -> ! {
     if t.slots.iter().all(|s| s.state == State::Free) {
         if let Some(status) = crate::kernel::final_status() {
             crate::exit(status);
+        }
+        let mut behind = false;
+        crate::kernel::failures(&mut |_| behind = true);
+        if behind {
+            klog!("STOPPED behind a failure: no thread is left, and nothing can start {}; what failed:", crate::kernel::Waiting);
+            crate::kernel::failures(&mut |why| klog!("  {why}"));
+            crate::exit(EXIT_BEHIND_FAILURE)
         }
         klog!("DEADLOCK: no thread is left, and nothing can start {}", crate::kernel::Waiting);
         crate::exit(EXIT_DEADLOCK)

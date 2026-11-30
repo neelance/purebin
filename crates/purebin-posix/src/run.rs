@@ -517,6 +517,12 @@ impl Node for RunOutput {
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         each(self.0);
     }
+    /// Its run failed (for its inputs as they are).
+    fn failed(&self, report: &mut dyn FnMut(core::fmt::Arguments)) {
+        if let Some((status, _)) = self.0.outcome().filter(|(status, _)| *status != 0) {
+            report(format_args!("`{}` ({}) failed (exit {status})", self.0.label(), self.0.tool.name));
+        }
+    }
 }
 
 /// The run's last good output (empty until it has one; what it shows

@@ -337,6 +337,14 @@ impl Node for Reader {
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         each(self.0);
     }
+    /// The map's evaluation has no tree (a run failed, a conflict).
+    fn failed(&self, report: &mut dyn FnMut(core::fmt::Arguments)) {
+        if self.0.current()
+            && let Some(Err(why)) = &*self.0.result.borrow()
+        {
+            report(format_args!("map {}: no tree: {why}", self.0.name));
+        }
+    }
 }
 
 /// The input with every merged run's output in it (empty while there is

@@ -1282,6 +1282,11 @@ pub trait Node {
     fn advance(&self) -> Step {
         Step::Waits
     }
+    /// Why it won't become current without a change of its inputs (a
+    /// failure: a run's output after it failed), told to `report`; nothing
+    /// if it will, or is. The kernel names these when it can't go on
+    /// (exit code [`EXIT_BEHIND_FAILURE`](crate::thread::EXIT_BEHIND_FAILURE)).
+    fn failed(&self, _report: &mut dyn FnMut(core::fmt::Arguments)) {}
 }
 
 /// What a node's [`advance`](Node::advance) did.
@@ -1365,6 +1370,15 @@ impl Needed {
 impl Drop for Needed {
     fn drop(&mut self) {
         get().needed = core::mem::replace(&mut self.0, Table::new());
+    }
+}
+
+/// Tells `each` why each node the goals need failed ([`Node::failed`]):
+/// what keeps the goals from being reached.
+pub(crate) fn failures(each: &mut dyn FnMut(core::fmt::Arguments)) {
+    let needed = Needed::walk();
+    for node in needed.iter() {
+        node.failed(each);
     }
 }
 

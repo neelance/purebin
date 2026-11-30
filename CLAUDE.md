@@ -221,7 +221,9 @@ every `.purebin_*` section once per kernel (`Records`).
 - `purebin::exit(code)` → QEMU exit code. Kernel panic 101, unimplemented
   syscall 102, deadlock 103, a run aborted 104
   (`Program::abort`: the kernel couldn't give it an input; a tool's run
-  retries it after a backoff), program crash 128 + signal.
+  retries it after a backoff), stopped behind a failure 105 (nothing can
+  run and the exit code waits for an output whose producer failed: the
+  failures are named, `Node::failed`), program crash 128 + signal.
 
 ## Principles
 
