@@ -64,9 +64,20 @@ impl Bytes {
             at.push(size);
             size += data.len();
         }
-        let mut block = if size == 0 { Bytes::EMPTY } else { Bytes::alloc(size)? };
+        if size == 0 {
+            return Some(parts.iter().map(|_| Bytes::EMPTY).collect());
+        }
+        // One length for the whole block (one check that nobody else holds
+        // it), then plain copies: `write_at` per part would check every
+        // frame of the block again for each (Go's store path: 13,535 files
+        // in 228 MB took 7 s).
+        let mut block = Bytes::alloc(size)?;
+        block.set_len(size);
+        let Repr::Frames { addr, .. } = block.0 else { unreachable!() };
         for (data, &at) in parts.iter().zip(&at) {
-            block.write_at(at, data);
+            // SAFETY: `at + data.len() <= size`, the block's length; the block
+            // is new, so nobody else holds its frames.
+            unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), (addr + at) as *mut u8, data.len()) };
         }
         Some(parts.iter().zip(at).map(|(data, at)| block.slice(at..at + data.len())).collect())
     }

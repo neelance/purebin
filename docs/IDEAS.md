@@ -25,6 +25,14 @@ Reference paths are relative to the upstream repositories:
 
 ## Memory
 
+- **A write to a big file checks every page.** `Bytes::set_len` asserts
+  that nobody else holds the bytes (`is_shared`: every frame's holders),
+  and a `Ram` file checks it too to decide copy-on-write: each write to
+  a file costs its size in pages, so a file written in many small chunks
+  is quadratic. Checking only the pages the write touches would do for
+  the assertion; copy-on-write needs to know whether any page is held
+  (a mapping, a tree), which a per-file count of outside holders could
+  answer at once.
 - **A small region table instead of the demand-zero list.** `mmu.rs`'s
   `LazyRegions` can only merge ranges. A fixed array of
   `(start, end, kind)` with a split helper and an `is_free(range)` query
@@ -307,11 +315,11 @@ Reported and not fixed (small, or needing the structure above):
   by level today (a fetcher run per level).
 - **xz-compressed NARs** (older store paths), and binary caches other
   than cache.nixos.org (their keys in the harness).
-- **A store path ready without its NAR.** Each boot decompresses (or
-  reads the cached decompressed NAR), checks `NarHash` over all of it and
-  unpacks it: for Go (234 MB) that's ~8 s accelerated and ~2 min
-  emulated, even when gostuff's build comes from the cache and Go never
-  runs. Two directions: keep an unpacked store path in the cache as a
+- **A store path ready without its NAR.** Each boot reads the cached
+  decompressed NAR, checks `NarHash` over all of it and unpacks it: for
+  Go (234 MB) ~0.3 s accelerated, even when gostuff's build comes from
+  the cache and Go never runs (it was ~8 s and ~2 min emulated until
+  `Bytes::pack` stopped checking the whole block per file). Two directions: keep an unpacked store path in the cache as a
   tree (`trees/`, blobs per file; checked per file as read, or once
   against its own hash recorded when it was first unpacked), so a boot
   maps files instead of decompressing; or let a cached run's record be
