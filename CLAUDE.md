@@ -35,11 +35,15 @@ To write a kernel for a program, read `README.md` first.
     handlers and subsystems with bound handlers: `fd` descriptors (`Open`:
     flags, offset, blocking), `pipe` (and `Chan`, the byte channel
     sockets use too), `fs` mounts and paths (`Namespace`: one `Files` for a program and
-    the processes it starts; `fs/ram.rs`: writable files
-    in RAM; `fs/overlay.rs`: the layer a program writes in, over its
-    root and mounts (whiteouts, copy-up), empty at each run's start
-    (`root.view()` for a `Ram` root; `files.mount_read_only` where writes
-    fail, a Nix store always); `fs/tree.rs`: `Tree`,
+    the processes it starts; a program's root and mounts are trees
+    (`Tree::empty().file(..)`) or variables; `fs/overlay.rs`: the layer
+    a program writes in, over its root and mounts (whiteouts, copy-up,
+    mount points' directories), empty at each run's start
+    (`files.written()`: what a run wrote; `files.ram_limit`;
+    `files.mount_read_only` where writes fail, a Nix store always);
+    `fs/ram.rs`: the layer's writable files in RAM (`Ram`, doc-hidden:
+    also git's `/out` and tests' file systems written in place);
+    `fs/tree.rs`: `Tree`,
     an immutable tree (shared updates, a Merkle hash, `tree.mount()`);
     `fs/var.rs`: `Var`, a variable holding trees (a `Source`, an `Output`,
     a map's result, a checkout), of which `Files::mount` gives each run

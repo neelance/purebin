@@ -16,7 +16,7 @@ extern crate alloc;
 use alloc::format;
 
 use purebin_posix::fd::Fds;
-use purebin_posix::fs::{FileSystem, Files, Output, Ram};
+use purebin_posix::fs::{Files, Output, Tree};
 use purebin_net::{Net, Sockets};
 use purebin::syscall::Errno;
 use purebin::{Kernel, Program, print, println};
@@ -49,15 +49,15 @@ fn setup(k: &mut Kernel) {
     // The files every process sees: the store (binaries name their
     // loader, libraries and tools there), git's configuration, the
     // repositories. The root starts fresh at each command.
-    let root = Ram::new();
+    let root = Tree::empty();
     // An identity (the reflog names one; else git guesses it from
     // /etc/passwd and a DNS lookup of the host name), no automatic
     // maintenance, hooks from /hooks.
-    root.file("/root/.gitconfig", b"[user]\n\tname = Ada\n\temail = ada@example.com\n[init]\n\ttemplateDir =\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\thooksPath = /hooks\n");
+    let root = root.file("/root/.gitconfig", b"[user]\n\tname = Ada\n\temail = ada@example.com\n[init]\n\ttemplateDir =\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\thooksPath = /hooks\n");
     // A hook (git runs it with the shell: see the exec handler).
-    root.executable("/hooks/post-commit", b"#!/bin/sh\necho \"post-commit hook: $(git log -1 --format=%s)\" > /tmp/hook.txt\n");
-    root.dir("/tmp");
-    root.file("/etc/passwd", b"root:x:0:0:root:/root:/bin/sh\n");
+    let root = root.executable("/hooks/post-commit", b"#!/bin/sh\necho \"post-commit hook: $(git log -1 --format=%s)\" > /tmp/hook.txt\n");
+    let root = root.dir("/tmp");
+    let root = root.file("/etc/passwd", b"root:x:0:0:root:/root:/bin/sh\n");
     let store = nix.store_of(&[git, bash, coreutils, sed, grep, cacert, gettext]); // git starts once all are here
     // The repositories: what each command leaves is the next one's
     // input. A command's tree starts as a copy of the last good one and
@@ -66,7 +66,8 @@ fn setup(k: &mut Kernel) {
     repo.continues();
     copy.continues();
     // One namespace for git and every process it starts.
-    let ns = sys::fs::Namespace::new(root, move |files| {
+    let root: &'static Tree = alloc::boxed::Box::leak(alloc::boxed::Box::new(root)); // the exec handler reads it
+    let ns = sys::fs::Namespace::new(root.clone(), move |files| {
         files.mount("/dev", sys::fs::Dev::new());
         files.mount("/nix/store", store);
         files.mount("/etc/hosts", net.hosts()); // git starts once GitHub's address is known
@@ -152,8 +153,7 @@ fn setup(k: &mut Kernel) {
         match path.strip_prefix("/nix/store/") {
             Some(rel) => store.tree().read(rel),
             None => {
-                let rel = path.strip_prefix('/')?;
-                root.lookup(rel.as_bytes()).ok().and_then(|n| root.contents(n))
+                root.read(path)
             }
         }
     };
@@ -182,7 +182,7 @@ fn setup(k: &mut Kernel) {
         _ => decide(e),
     });
 
-    let show: &'static Show = alloc::boxed::Box::leak(alloc::boxed::Box::new(Show { git: git_p, root, repo, stopped: core::cell::Cell::new(false) }));
+    let show: &'static Show = alloc::boxed::Box::leak(alloc::boxed::Box::new(Show { git: git_p, ns, repo, stopped: core::cell::Cell::new(false) }));
     // The output: git's status, observed for the clone and each command
     // after it: each run starts once the last one's status is known.
     k.exit_code(purebin_timeline::steps(git_p, STEPS.len() + 1, move |n, _| show.ran(n)));
@@ -195,7 +195,8 @@ fn leak(s: alloc::string::String) -> &'static str {
 /// Prints what each command did, and starts the next.
 struct Show {
     git: &'static Program,
-    root: &'static Ram,
+    /// git's files (what a run wrote).
+    ns: &'static sys::fs::Namespace,
     /// The repository as the last command left it.
     repo: &'static Output,
     /// A run was aborted: no more commands.
@@ -248,9 +249,8 @@ impl Show {
             show("README");
         } else {
             // What the hook wrote (gone when git starts again: a fresh root).
-            let ran = self.root.view(); // what the run wrote
-            if let Ok(node) = ran.lookup(b"tmp/hook.txt") {
-                print!("{}", ran.contents(node).as_deref().map_or("", |d| core::str::from_utf8(d).unwrap_or("?")));
+            if let Some(hook) = self.ns.get().written().read("/tmp/hook.txt") {
+                print!("{}", core::str::from_utf8(&hook).unwrap_or("?"));
             }
             println!("-> exit {status}");
         }

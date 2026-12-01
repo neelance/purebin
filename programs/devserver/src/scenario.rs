@@ -99,8 +99,7 @@ pub fn setup(k: &mut Kernel, app: impl Into<sys::fs::Mounted>, cache: &'static C
     // npm itself and the app; a root of its own (its cache and logs, in
     // its layer: gone at the next execution); its output what it wrote in
     // /app/node_modules.
-    let scratch = sys::fs::Ram::new();
-    scratch.dir("/root").dir("/tmp").symlink("/proc/self/exe", node.exe());
+    let scratch = sys::fs::Tree::empty().dir("/root").dir("/tmp").symlink("/proc/self/exe", node.exe());
     let npm_tool = Tool::at(k, "npm", node.exe(), &["/nix/store", "/usr/lib/node_modules/npm", "/app"], move |p, fds, files| {
         register(&node, p, fds, files);
         // Its summary ("added 2 packages in 774ms") isn't the kernel's output.
@@ -117,8 +116,7 @@ pub fn setup(k: &mut Kernel, app: impl Into<sys::fs::Mounted>, cache: &'static C
     // node_modules (a failed install changes nothing for it); its sockets
     // in the scenario's network namespace. It starts once npm has its
     // result the first time.
-    let scratch = sys::fs::Ram::new();
-    scratch.dir("/root").dir("/tmp").symlink("/proc/self/exe", node.exe());
+    let scratch = sys::fs::Tree::empty().dir("/root").dir("/tmp").symlink("/proc/self/exe", node.exe());
     let server_tool = Tool::at(k, "server", node.exe(), &["/nix/store", "/app", "/app/node_modules"], move |p, fds, files| {
         register(&node, p, fds, files);
         purebin_net::Sockets::new(net, fds).register(p);

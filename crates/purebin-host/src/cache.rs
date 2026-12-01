@@ -325,7 +325,7 @@ impl Cache {
         self.put_blob(b"trees", &manifest)
     }
 
-    /// The tree with manifest hash `hash` (hex), copied into a new `Ram`.
+    /// The tree with manifest hash `hash` (hex).
     fn get_tree(&self, hash: &[u8]) -> Option<Tree> {
         let manifest = self.get_blob(b"trees", hash)?;
         let mut tree = TreeBuilder::new();

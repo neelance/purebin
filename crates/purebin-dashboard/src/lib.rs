@@ -42,7 +42,7 @@ use purebin::Kernel;
 use purebin_net::{Net, Sockets};
 use purebin_posix as sys;
 use purebin_posix::fd::Fds;
-use purebin_posix::fs::{Files, Generated, Ram};
+use purebin_posix::fs::{Files, Generated, Tree};
 use purebin_posix::run::Run;
 use purebin_posix::run::execution::State as ExecutionState;
 use serde::Serialize;
@@ -73,9 +73,8 @@ pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static Dashboard {
     // All it sees: its state, made at each open.
     let state = Generated::new();
     state.file("state.json", move || dash.state());
-    let root = Ram::new();
     let fds = Fds::new(p);
-    let files = Files::new(fds, root);
+    let files = Files::new(fds, Tree::empty());
     files.mount("/state", state);
     Sockets::new(net, fds).register(p);
     purebin::syscalls!(p, {

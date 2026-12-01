@@ -22,8 +22,7 @@ fn setup(k: &mut Kernel) {
 
     // Files: a writable root with a home directory, the Nix store (Node,
     // glibc's loader, its libraries) and npm's ~2,000 files.
-    let root = sys::fs::Ram::new();
-    root.dir("/root");
+    let root = sys::fs::Tree::empty().dir("/root");
     let (fds, files) = node.files(p, root); // and the store (Node, its loader and libraries), /proc/self/exe
     files.mount("/usr/lib/node_modules/npm", node.npm());
 

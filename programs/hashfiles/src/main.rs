@@ -14,13 +14,14 @@ fn setup(k: &mut Kernel) {
         &["hashfiles", "/data/hello.txt", "/data/blob.bin", "/data/missing.bin"],
     );
 
-    // Files (a writable file system in RAM at /), file descriptors (stdin,
-    // stdout, stderr, open files) and the path syscalls over them.
-    let root = sys::fs::Ram::new();
+    // Files (a tree at /, which the program writes over in its layer),
+    // file descriptors (stdin, stdout, stderr, open files) and the path
+    // syscalls over them.
+    let root = sys::fs::Tree::empty()
+        .file("/data/hello.txt", include_bytes!("../files/hello.txt"))
+        .file("/data/blob.bin", include_bytes!("../files/blob.bin"));
     let fds = sys::fd::Fds::new(p);
     let files = sys::fs::Files::new(fds, root);
-    root.file("/data/hello.txt", include_bytes!("../files/hello.txt"));
-    root.file("/data/blob.bin", include_bytes!("../files/blob.bin"));
 
     // Rust std startup (musl).
     purebin::syscalls!(p, {

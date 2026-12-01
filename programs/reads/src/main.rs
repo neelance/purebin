@@ -9,7 +9,7 @@
 #[allow(unused_imports)]
 use purebin::{Ctx, Errno, Kernel, SysResult, nr, println};
 use purebin_posix as sys;
-use sys::fs::{Ram, Reads, Source};
+use sys::fs::{Reads, Source, Tree};
 
 purebin::entry!(setup);
 
@@ -72,7 +72,7 @@ purebin::handler! {
 fn setup(k: &mut Kernel) {
     let p = k.program(purebin::include_aligned!("../bin/reads"), &["reads"]);
 
-    let root = Ram::new();
+    let root = Tree::empty();
     let src = Source::new();
     src.file("/a.js", b"console.log('a')\n");
     src.file("/b.js", b"console.log('b')\n");

@@ -244,7 +244,7 @@ impl Net {
     /// boot). Mount it at `/etc/hosts`: the program starts once the names
     /// are known.
     pub fn hosts(&'static self) -> &'static dyn purebin_posix::fs::FileSystem {
-        Box::leak(Box::new(Hosts { net: self, file: purebin_posix::fs::Ram::new(), filled: Cell::new(false) }))
+        Box::leak(Box::new(Hosts { net: self, file: core::cell::OnceCell::new() }))
     }
 
     /// `/etc/hosts` lines for the allowed hosts that resolved.
@@ -900,24 +900,27 @@ impl purebin::kernel::Node for Serving {
 }
 
 /// `/etc/hosts` as a file system whose root is the file ([`Net::hosts`]),
-/// kept in a `Ram` of its own once the names resolved.
+/// a tree of its own (the file, at `/hosts`) once the names resolved.
 struct Hosts {
     net: &'static Net,
-    file: &'static purebin_posix::fs::Ram,
-    filled: Cell<bool>,
+    file: core::cell::OnceCell<&'static dyn purebin_posix::fs::FileSystem>,
 }
 
 impl Hosts {
+    /// The tree holding the file, once the names resolved.
+    fn tree(&self) -> Result<&'static dyn purebin_posix::fs::FileSystem, Errno> {
+        if let Some(fs) = self.file.get() {
+            return Ok(*fs);
+        }
+        if !self.net.outbound_resolved() {
+            return Err(Errno::ENOENT);
+        }
+        Ok(*self.file.get_or_init(|| purebin_posix::fs::Tree::empty().file("/hosts", purebin::leak(self.net.hosts_file())).mount()))
+    }
+
     /// The file's node, once the names resolved.
     fn node(&self) -> Result<usize, Errno> {
-        if !self.filled.get() {
-            if !self.net.outbound_resolved() {
-                return Err(Errno::ENOENT);
-            }
-            self.file.file("/hosts", purebin::leak(self.net.hosts_file()));
-            self.filled.set(true);
-        }
-        purebin_posix::fs::FileSystem::lookup(self.file, b"hosts")
+        self.tree()?.lookup(b"hosts")
     }
 }
 
@@ -939,16 +942,16 @@ impl purebin_posix::fs::FileSystem for Hosts {
         self.node()
     }
     fn stat(&self, node: usize) -> Stat {
-        self.file.stat(node)
+        self.tree().expect("a node of it").stat(node)
     }
     fn open(&'static self, node: usize, access: purebin_posix::fs::Access) -> Result<Rc<dyn OpenFile>, Errno> {
         if access.write {
             return Err(Errno::EROFS);
         }
-        self.file.open(node, access)
+        self.tree()?.open(node, access)
     }
     fn contents(&self, node: usize) -> Option<purebin::Bytes> {
-        self.file.contents(node)
+        self.tree().ok()?.contents(node)
     }
     fn read_only(&self) -> bool {
         true

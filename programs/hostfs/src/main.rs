@@ -13,7 +13,7 @@ fn setup(k: &mut Kernel) {
     let p = k.program(purebin::include_aligned!("../bin/hostfs"), &["hostfs"]);
 
     // `/` in RAM, the host directory at /app.
-    let root = sys::fs::Ram::new();
+    let root = sys::fs::Tree::empty();
     let fds = sys::fd::Fds::new(p);
     let files = sys::fs::Files::new(fds, root);
     files.mount_read_only("/app", purebin_host::Host::new(purebin_host::host_dir!("../share")));

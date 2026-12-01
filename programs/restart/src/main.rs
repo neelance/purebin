@@ -46,7 +46,7 @@ fn setup(k: &mut Kernel) {
     // `user/run.c`: counts its runs in /state, allocates about a megabyte.
     let p = k.program(purebin::include_aligned!("../bin/run"), &["run"]);
     let fds = sys::fd::Fds::new(p);
-    let files = sys::fs::Files::new(fds, sys::fs::Ram::new());
+    let files = sys::fs::Files::new(fds, sys::fs::Tree::empty());
 
     // The count: what a run leaves in /state is the next run's input
     // (each starts with a copy of the last good one).

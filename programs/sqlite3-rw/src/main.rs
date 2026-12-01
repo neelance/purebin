@@ -21,11 +21,12 @@ fn setup(k: &mut Kernel) {
     let sqlite = downloads.nix().closure(SQLITE);
     let p = k.program_at(sqlite.file("bin/sqlite3"), &["sqlite3", "/data/new.db"]);
 
-    // Files (a writable file system in RAM at /), file descriptors (stdin,
-    // stdout, stderr, open files) and the path syscalls over them.
-    let root = sys::fs::Ram::new();
+    // Files (a tree at /, which the program writes over in its layer),
+    // file descriptors (stdin, stdout, stderr, open files) and the path
+    // syscalls over them.
+    let root = sys::fs::Tree::empty();
     // The database is created in /data, which must exist.
-    root.dir("/data");
+    let root = root.dir("/data");
     let fds = sys::fd::Fds::new(p);
     let files = sys::fs::Files::new(fds, root);
     // Its closure at /nix/store, where its loader (PT_INTERP), glibc and

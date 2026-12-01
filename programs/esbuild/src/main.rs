@@ -31,23 +31,23 @@ fn setup(k: &mut Kernel) {
         ],
     );
 
-    // Files (a writable file system in RAM at /), file descriptors (stdin,
+    // Files (the project to bundle, at the same paths under `/`: a tree
+    // the program writes over in its layer), file descriptors (stdin,
     // stdout, stderr, open files), the path syscalls over them, and
     // eventfd/epoll.
-    let root = sys::fs::Ram::new();
+    let root = sys::fs::Tree::empty()
+        .file("/src/main.ts", include_bytes!("../files/src/main.ts"))
+        .file("/src/components/index.ts", include_bytes!("../files/src/components/index.ts"))
+        .file("/src/components/shout.ts", include_bytes!("../files/src/components/shout.ts"))
+        .file("/src/data/config.json", include_bytes!("../files/src/data/config.json"))
+        .file("/node_modules/tiny-format/package.json", include_bytes!("../files/node_modules/tiny-format/package.json"))
+        .file("/node_modules/tiny-format/lib/index.js", include_bytes!("../files/node_modules/tiny-format/lib/index.js"));
     let fds = sys::fd::Fds::new(p);
     let files = sys::fs::Files::new(fds, root);
     let poll = sys::poll::Poll::new(fds);
     // Its closure (glibc, if it links it) at /nix/store.
     files.mount("/nix/store", esbuild.store());
 
-    // The project to bundle, at the same paths under `/`.
-    root.file("/src/main.ts", include_bytes!("../files/src/main.ts"));
-    root.file("/src/components/index.ts", include_bytes!("../files/src/components/index.ts"));
-    root.file("/src/components/shout.ts", include_bytes!("../files/src/components/shout.ts"));
-    root.file("/src/data/config.json", include_bytes!("../files/src/data/config.json"));
-    root.file("/node_modules/tiny-format/package.json", include_bytes!("../files/node_modules/tiny-format/package.json"));
-    root.file("/node_modules/tiny-format/lib/index.js", include_bytes!("../files/node_modules/tiny-format/lib/index.js"));
     files.export("/out/bundle.js");
     files.export("/out/meta.json");
 

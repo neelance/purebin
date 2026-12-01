@@ -14,7 +14,7 @@ use core::cell::Cell;
 
 use purebin::{Kernel, println};
 use purebin_posix as sys;
-use sys::fs::{Files, Output, Ram, Source, Var};
+use sys::fs::{Files, Output, Source, Tree, Var};
 
 purebin::entry!(setup);
 
@@ -26,7 +26,7 @@ fn in_use() -> (usize, usize) {
 fn setup(k: &mut Kernel) {
     let p = k.program(purebin::include_aligned!("../bin/writer"), &["writer"]);
     let fds = sys::fd::Fds::new(p);
-    let files = Files::new(fds, Ram::new());
+    let files = Files::new(fds, Tree::empty());
     let out = Output::new();
     files.output("/out", out);
     // An input that changes before every run: the run's view of it and

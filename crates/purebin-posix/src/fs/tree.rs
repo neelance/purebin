@@ -23,7 +23,7 @@
 //! [`hash`](Tree::hash) names the snapshot instead.
 //!
 //! File contents are [`Bytes`]: embedded, or frames shared with whoever
-//! else holds them (the `Ram` a run wrote them in, a program mapping
+//! else holds them (the layer a run wrote them in, a program mapping
 //! them), freed with the last. A tree is looked at through a view
 //! ([`Tree::view`], a [`TreeFs`]): a variable makes one per tree it shows
 //! and frees it once the next is shown and the kernel is idle.
@@ -287,14 +287,20 @@ impl Tree {
         self.with(path, Some(Entry::File(Rc::new(File::of(bytes, exec)))))
     }
 
+    /// As [`file`](Self::file), mode 0755 (a script, a binary: programs
+    /// check the bit before they run it).
+    pub fn executable(&self, path: &str, bytes: &'static [u8]) -> Tree {
+        self.file_bytes(path, Bytes::from_static(bytes), true)
+    }
+
     /// This tree with an empty directory at `path` (what was there goes).
     pub fn dir(&self, path: &str) -> Tree {
         self.with(path, Some(Entry::Dir(Rc::new(Dir::default()))))
     }
 
     /// This tree with a symbolic link at `path` to `target`.
-    pub fn symlink(&self, path: &str, target: &[u8]) -> Tree {
-        self.with(path, Some(Entry::Link(Rc::from(target))))
+    pub fn symlink(&self, path: &str, target: impl AsRef<[u8]>) -> Tree {
+        self.with(path, Some(Entry::Link(Rc::from(target.as_ref()))))
     }
 
     /// This tree without what is at `path` (a directory with everything

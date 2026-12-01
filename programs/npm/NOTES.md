@@ -5,8 +5,8 @@ npm output) running on Node.js 26.13.1 from nixpkgs (see
 `programs/node`). Node, npm's ~2,000 files and their libraries come from
 the Nix binary cache (`purebin_node`, the first time, then
 from the cache); the store is mounted at `/nix/store`, npm read-only at
-`/usr/lib/node_modules/npm`; the root is a writable `Ram` (Node writes
-its compile cache to `/tmp`).
+`/usr/lib/node_modules/npm`; the root is a tree it writes over in its layer
+(Node writes its compile cache to `/tmp`).
 
 `expected.txt` is the output on Linux (7.1, arm64, a Podman VM) of the
 same npm version with the official Node build, which this kernel ran

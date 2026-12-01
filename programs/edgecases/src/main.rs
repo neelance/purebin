@@ -13,10 +13,10 @@ purebin::entry!(setup);
 fn setup(k: &mut Kernel) {
     let p = k.program(purebin::include_aligned!("../bin/edgecases"), &["edgecases"]);
 
-    // Files (a writable file system in RAM at /), file descriptors (stdin,
-    // stdout, stderr, open files), the path syscalls over them, and
-    // eventfd/epoll.
-    let root = sys::fs::Ram::new();
+    // Files (a tree at /, which the program writes over in its layer),
+    // file descriptors (stdin, stdout, stderr, open files), the path
+    // syscalls over them, and eventfd/epoll.
+    let root = sys::fs::Tree::empty();
     let fds = sys::fd::Fds::new(p);
     let files = sys::fs::Files::new(fds, root);
     let poll = sys::poll::Poll::new(fds);

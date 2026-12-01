@@ -32,7 +32,7 @@ fn setup(k: &mut Kernel) {
     let made = fail.run(&["fail"], &[]);
     let p = k.program(purebin::include_aligned!("../bin/show"), &["show"]);
     let fds = sys::fd::Fds::new(p);
-    let files = sys::fs::Files::new(fds, sys::fs::Ram::new());
+    let files = sys::fs::Files::new(fds, sys::fs::Tree::empty());
     files.mount("/made", made.output().at("/out")); // its output: ready only after a success
     purebin::syscalls!(p, {
         SET_TID_ADDRESS   => sys::process::set_tid_address,

@@ -44,6 +44,16 @@ impl Source {
         self.edit(|t| t.file(path, data))
     }
 
+    /// Adds an empty directory at `path` (what was there goes).
+    pub fn dir(&self, path: &str) -> &Self {
+        self.edit(|t| t.dir(path))
+    }
+
+    /// Holds `tree` from now on.
+    pub fn set(&self, tree: Tree) -> &Self {
+        self.edit(|_| tree)
+    }
+
     /// Removes the file or link at `path`.
     pub fn remove(&self, path: &'static str) -> &Self {
         self.edit(|t| t.remove(path))
@@ -51,7 +61,7 @@ impl Source {
 
     /// Adds a symbolic link at `path` to `target`.
     pub fn symlink(&self, path: &str, target: &str) -> &Self {
-        self.edit(|t| t.symlink(path, target.as_bytes()))
+        self.edit(|t| t.symlink(path, target))
     }
 }
 

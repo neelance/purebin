@@ -63,7 +63,7 @@
 //! and refuses the wrong ones with `ENOENT`, so plain `execvp` needs no
 //! files. For programs that `stat` or `access(X_OK)` first (git looks in
 //! its exec path), an empty
-//! [`Ram::executable`](crate::fs::Ram::executable) file shows a path as
+//! [`Tree::executable`](crate::fs::Tree::executable) file shows a path as
 //! one: what an `execve` of it runs is still the exec handler's decision.
 //!
 //! Shortcuts: no signals

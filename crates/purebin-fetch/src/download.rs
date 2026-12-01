@@ -54,7 +54,7 @@ use purebin::leak_str;
 use purebin::kernel::{Ended, Kernel, Program, Node};
 use purebin::hash::hex;
 use purebin_host::cache::Cache;
-use purebin_posix::fs::{FileSystem, Ram};
+use purebin_posix::fs::{Files, Source, Tree};
 use purebin_net::{HostOutbound, Net, Sockets};
 
 /// What a downloaded file must hash to.
@@ -151,8 +151,10 @@ const ARGV: &[&str] = &[
 pub struct Downloads {
     cache: &'static Cache,
     net: &'static Net,
-    /// The fetcher's files.
-    root: &'static Ram,
+    /// What the fetcher is to fetch (`/in/list`), set before each run.
+    input: &'static Source,
+    /// The fetcher's files (what it wrote: `/out/<i>`).
+    files: &'static Files,
     fetcher: &'static Program,
     sockets: &'static Sockets,
     /// Files missing from the cache, and those of the run going on.
@@ -183,9 +185,8 @@ impl Downloads {
         // The fetcher's store paths: xtask puts their closures into the
         // cache before boot (it can't fetch itself).
         let curl_paths = purebin::record!(".purebin_nix_prefetch", [crate::nix::NixPrefetch; 2], [crate::nix::NixPrefetch::new(CURL), crate::nix::NixPrefetch::new(CACERT)]);
-        let root = Ram::new();
-        root.dir("/out").dir("/etc").dir("/in");
-        root.file("/etc/passwd", b"root:x:0:0:root:/root:/bin/sh\n");
+        let root = Tree::empty().dir("/out").file("/etc/passwd", b"root:x:0:0:root:/root:/bin/sh\n");
+        let input = Source::new();
         // Its binary: curl from its store (mounted below).
         let p = k.program_at(leak_str(format!("{CURL}/bin/curl").as_bytes()), ARGV);
         p.named("download");
@@ -195,7 +196,8 @@ impl Downloads {
         let armcap = leak_str(format!("OPENSSL_armcap={:#x}", openssl_armcap(purebin::arch::hwcaps().0)).as_bytes());
         p.env(Box::leak(alloc::vec![armcap, leak_str(format!("SSL_CERT_FILE={CACERT}/etc/ssl/certs/ca-bundle.crt").as_bytes())].into_boxed_slice()));
         let fds = purebin_posix::fd::Fds::new(p);
-        let files = purebin_posix::fs::Files::new(fds, root);
+        let files = Files::new(fds, root);
+        files.mount("/in", input);
         let sockets = Sockets::new(net, fds);
         let entropy = purebin_posix::random::Entropy::open(purebin_posix::host_entropy!());
         let poll = purebin_posix::poll::Poll::new(fds);
@@ -260,7 +262,8 @@ impl Downloads {
         let d: &'static Downloads = Box::leak(Box::new(Downloads {
             cache,
             net,
-            root,
+            input,
+            files,
             fetcher: p,
             sockets,
             queue: RefCell::default(),
@@ -393,7 +396,7 @@ impl Downloads {
             q => purebin::klog!("download: fetching {} files", q.len()),
         }
         drop(queue);
-        self.root.file_bytes("/in/list", purebin::Bytes::copy_of(list.as_bytes()).expect("download: RAM for the list"), false);
+        self.input.set(Tree::empty().file_bytes("/list", purebin::Bytes::copy_of(list.as_bytes()).expect("download: RAM for the list"), false));
         self.running.set(true);
         self.seen.set(0);
         self.fetcher.restart();
@@ -411,12 +414,11 @@ impl Downloads {
         }
         let (mut got, mut bytes, mut failed) = (0, 0, 0);
         let queue: Vec<Rc<Fetch>> = self.queue.borrow().clone();
+        let ran = self.files.written(); // what the fetcher wrote
         for f in queue {
             let State::Running(i) = *f.state.borrow() else { continue };
-            let path = format!("out/{i}");
             // A copy: the fetcher's next run starts an empty layer.
-            let ran = self.root.view(); // what the fetcher wrote
-            let data = ran.lookup(path.as_bytes()).ok().and_then(|n| ran.contents(n)).map(|d| d.as_slice().to_vec());
+            let data = ran.read(&format!("/out/{i}")).map(|d| d.as_slice().to_vec());
             let ok = match &data {
                 Some(d) if f.hash.matches(d) => true,
                 Some(d) => {

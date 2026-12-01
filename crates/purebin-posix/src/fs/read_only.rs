@@ -10,7 +10,7 @@
 //! ```
 //!
 //! Paths given to [`file`](ReadOnly::file) are absolute within the file
-//! system (as for [`Ram`](super::Ram)); missing parent directories are
+//! system (as for a [`Tree`](super::Tree)); missing parent directories are
 //! created. Files are mode 0444 and directories 0555, all owned by root,
 //! all dated 2026-01-01. Listings are in the order files were added.
 

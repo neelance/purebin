@@ -25,7 +25,7 @@ use purebin::Kernel;
 use purebin_net::{Net, Sockets};
 use purebin_posix as sys;
 use purebin_posix::fd::Fds;
-use purebin_posix::fs::{Files, Ram};
+use purebin_posix::fs::{Files, Tree};
 
 /// The file tree's port in its network namespace.
 pub const PORT: u16 = 7001;
@@ -33,7 +33,6 @@ pub const PORT: u16 = 7001;
 /// The file tree program (see the [module docs](self)).
 pub struct FileTree {
     net: &'static Net,
-    root: &'static Ram,
     files: &'static Files,
 }
 
@@ -44,10 +43,8 @@ pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static FileTree {
     let p = k.program(purebin::include_aligned!("../bin/files"), &["files", "7001"]);
     p.named("files");
     k.serve(p); // runs for as long as the kernel does
-    let root = Ram::new();
-    root.dir("/srv");
     let fds = Fds::new(p);
-    let files = Files::new(fds, root);
+    let files = Files::new(fds, Tree::empty().dir("/srv"));
     Sockets::new(net, fds).register(p);
     purebin::syscalls!(p, {
         // Rust's runtime and musl: memory, the main thread, signals.
@@ -77,7 +74,7 @@ pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static FileTree {
         READ              => fds.read(),
         READLINKAT        => files.readlinkat(),
     });
-    Box::leak(Box::new(FileTree { net, root, files }))
+    Box::leak(Box::new(FileTree { net, files }))
 }
 
 impl FileTree {
@@ -87,8 +84,7 @@ impl FileTree {
     pub fn show(&self, at: &'static str, fs: impl Into<purebin_posix::fs::Mounted>) -> &Self {
         assert!(at.starts_with('/') && at.len() > 1 && !at[1..].contains('/'), "files: show a tree at a top-level path like \"/name\": {at}");
         let path: &'static str = purebin::leak_str(format!("/srv{at}").as_bytes());
-        self.root.dir(path);
-        self.files.mount_live(path, fs); // the current state, not a run's snapshot
+        self.files.mount_live(path, fs); // its directory in /srv: in the program's layer // the current state, not a run's snapshot
         self
     }
 

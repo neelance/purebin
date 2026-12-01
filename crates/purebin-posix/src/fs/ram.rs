@@ -1,10 +1,14 @@
-//! [`Ram`]: a writable file system in kernel RAM, the usual root.
+//! [`Ram`]: a writable file system in kernel RAM: the layer a program
+//! writes in (`fs/overlay.rs`, over its root and mounts, which are
+//! trees), with whiteouts for what it deleted below; also, for the few
+//! that need one, a file system mounted to be written in place (git's
+//! `/out`, a test's file system changing from outside). Harnesses give
+//! programs trees ([`Tree`](super::Tree)), so it's `#[doc(hidden)]`.
 //!
-//! `root.file(path, data)` adds a file whose initial contents are compiled
-//! into the kernel; it is copied into RAM on its first write (the embedded
-//! bytes never change). Programs can also create, write, truncate, rename
-//! and unlink files. An unlinked file stays usable through descriptors that
-//! are still open, as on Linux.
+//! Programs create, write, truncate, rename and unlink files. A file
+//! added by the kernel (`file`) keeps bytes compiled into the kernel
+//! until its first write. An unlinked file stays usable through
+//! descriptors that are still open, as on Linux.
 //!
 //! Directories are entries in the same table (`File::is_dir`). The root
 //! always exists; `root.file` and creating a file or directory create any
@@ -21,13 +25,6 @@
 //! index by path (a Nix closure is tens of thousands of entries, and Node
 //! looks up thousands of paths per run); new entries reuse free slots.
 //!
-//! Used as a program's root ([`Files::new`](super::Files::new)), the
-//! harness's `Ram` stays as it is: the program writes in a layer over
-//! it and its mounts (`fs/overlay.rs`), another `Ram` ([`Ram::view`],
-//! with whiteouts for what it deleted below), empty at each run's start.
-//! What should carry over is an input of its own: an
-//! [`Output`](super::Output) the next run starts from.
-//!
 //! Why runs write in a `Ram` and not in a [`Tree`](super::Tree) updated
 //! per write: what a run writes is private to it (its layer), so a `Ram`
 //! there can't change under anyone else; its output is frozen into a
@@ -38,7 +35,7 @@
 //! the measurement.
 //!
 //! Shortcuts: every file is mode
-//! 0644 (but [`Ram::executable`]'s, 0755), every directory 0755, all owned by root; directories can't be
+//! 0644 (but executables', 0755), every directory 0755, all owned by root; directories can't be
 //! renamed.
 
 use alloc::boxed::Box;
@@ -522,11 +519,6 @@ pub struct Ram {
     table: RefCell<Table>,
     /// `st_dev` of its files: unique per file system instance.
     dev: u64,
-    /// The layer its programs write in, with it as their root
-    /// ([`view`](Ram::view)).
-    view: core::cell::OnceCell<&'static Ram>,
-    /// For a layer: what each run starts as a copy of.
-    base: Option<&'static Ram>,
 }
 
 /// What a layer has at a path ([`Ram::at`]).
@@ -551,21 +543,25 @@ impl Ram {
     /// of the run; mount it with [`Files::new`](super::Files::new) or
     /// [`Files::mount`](super::Files::mount).
     pub fn new() -> &'static Ram {
-        Box::leak(Box::new(Ram { table: RefCell::new(Table::new()), dev: super::next_dev(), view: Default::default(), base: None }))
+        Box::leak(Box::new(Ram { table: RefCell::new(Table::new()), dev: super::next_dev() }))
     }
 
-    /// What its programs write, used as their root
-    /// ([`Files::new`](super::Files::new)): the run's layer over this
-    /// file system and the others mounted, empty at each run's start, so
-    /// what a run writes never reaches what's below and is gone at the
-    /// next run. The harness reads what a run wrote here (only that),
-    /// until the next run starts.
-    pub fn view(&'static self) -> &'static Ram {
-        self.view.get_or_init(|| {
-            let layer: &'static Ram = Box::leak(Box::new(Ram { table: RefCell::new(Table::new()), dev: super::next_dev(), view: Default::default(), base: Some(self) }));
-            layer.table.borrow_mut().max = self.table.borrow().max;
-            layer
-        })
+    /// Makes the missing directories above `path` (normalized), where a
+    /// file system is mounted, as a layer's directories that aren't the
+    /// run's doing (as if copied up: not [`made`](Self::made)), so the
+    /// mount can be reached (listings show it: `Files::listing`).
+    pub(super) fn mount_point(&self, path: &[u8]) {
+        let mut t = self.table.borrow_mut();
+        let ends = path.iter().enumerate().filter(|&(_, &b)| b == b'/').map(|(i, _)| i);
+        for end in ends {
+            if t.find_any(&path[..end]).is_some() {
+                continue;
+            }
+            let Ok(p) = Path::parse(&path[..end]) else { return };
+            let idx = t.put(File { path: p, data: Bytes::EMPTY, linked: true, open: 0, dir: true, link: None, mtime: now(), exec: false, whiteout: false, opaque: false, origin: None });
+            let st = self.stat_entry(idx, t.file(idx));
+            t.file_mut(idx).origin = Some((st.dev, st.ino));
+        }
     }
 
     /// What this layer has at `path` (normalized).
@@ -624,16 +620,10 @@ impl Ram {
         t.put(File { path: p, data, linked: true, open: 0, dir, link, mtime, exec, whiteout: false, opaque: false, origin: Some(origin) })
     }
 
-    /// Limits the RAM its files' contents may take (and its runs' layer's,
-    /// [`view`](Self::view)) to `bytes`: a write past it fails as when
-    /// RAM runs out (`ENOSPC`, and the run is aborted). For tests of what
-    /// happens then.
-    pub fn ram_limit(&self, bytes: usize) -> &Self {
+    /// Limits the RAM its files' contents may take to `bytes`
+    /// ([`Files::ram_limit`](super::Files::ram_limit)).
+    pub(super) fn ram_limit(&self, bytes: usize) {
         self.table.borrow_mut().max = Some(bytes);
-        if let Some(layer) = self.view.get() {
-            layer.table.borrow_mut().max = Some(bytes);
-        }
-        self
     }
 
     /// Removes every entry but the root (files still open stay usable
@@ -668,12 +658,6 @@ impl Ram {
         t.file_mut(idx).exec = exec;
         drop(t);
         self
-    }
-
-    /// As [`file`](Self::file), with mode 0755 (a script, a binary from a
-    /// package: programs check the bit before they run it).
-    pub fn executable(&self, path: &str, data: &'static [u8]) -> &Self {
-        self.file_bytes(path, Bytes::from_static(data), true)
     }
 
     /// Adds an empty directory at `path` (absolute within this file
@@ -747,9 +731,6 @@ impl FileSystem for Ram {
     }
     fn mkdir(&self, path: &[u8]) -> Result<usize, Errno> {
         self.table.borrow_mut().mkdir(path)
-    }
-    fn as_root(&'static self) -> Option<&'static Ram> {
-        self.base.is_none().then(|| self.view())
     }
     fn unlink(&self, path: &[u8]) -> Result<(), Errno> {
         self.table.borrow_mut().unlink(path)

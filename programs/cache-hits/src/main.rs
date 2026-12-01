@@ -11,7 +11,7 @@
 
 use purebin::{Kernel, Program, println};
 use purebin_posix as sys;
-use sys::fs::{Files, Ram, Tree};
+use sys::fs::{Files, Tree};
 use sys::run::Tool;
 use purebin_timeline::Timeline;
 
@@ -23,7 +23,7 @@ fn show(k: &mut Kernel, src: &'static Timeline) -> (&'static Program, &'static F
     let p = k.program(purebin::include_aligned!("../bin/show"), &["show"]);
     p.named("c");
     let fds = sys::fd::Fds::new(p);
-    let files = Files::new(fds, Ram::new());
+    let files = Files::new(fds, Tree::empty());
     files.mount("/src", src);
     c_syscalls(p, fds, files);
     (p, files)

@@ -279,7 +279,26 @@ impl Files {
                 }
             }
         }
+        self.add_mounts(p, &mut out);
         Ok(out)
+    }
+
+    /// Adds to the entries `out` of directory `p` (normalized) what's
+    /// mounted right under it, in place of what has its name.
+    fn add_mounts(&self, p: &[u8], out: &mut Vec<(Vec<u8>, &'static dyn FileSystem, usize)>) {
+        for m in self.mounts.borrow().iter() {
+            let at = m.at.as_bytes();
+            let Some(name) = (match at.iter().rposition(|&b| b == b'/') {
+                Some(i) if &at[..i] == p => Some(&at[i + 1..]),
+                None if p.is_empty() && !at.is_empty() => Some(at),
+                _ => None,
+            }) else {
+                continue;
+            };
+            let Ok(node) = m.fs.lookup(b"") else { continue };
+            out.retain(|(n, ..)| n != name);
+            out.push((name.to_vec(), m.fs, node));
+        }
     }
 
     /// The program's view as an output: what `keep` keeps of it, path by
@@ -362,6 +381,9 @@ impl Files {
                     out.push((name, fs, c));
                 }
             }
+        }
+        if below {
+            self.add_mounts(p, &mut out);
         }
         out
     }

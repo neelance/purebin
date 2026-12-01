@@ -2,11 +2,12 @@
 //! (`openat`, `newfstatat`, `mkdirat`, `unlinkat`, `renameat`, ...).
 //!
 //! ```ignore
-//! let root = sys::fs::Ram::new();                 // writable, in kernel RAM
-//! root.file("/data/in.txt", include_bytes!("../files/in.txt"));
+//! let root = sys::fs::Tree::empty()              // a tree: a value
+//!     .file("/data/in.txt", include_bytes!("../files/in.txt"))
+//!     .dir("/tmp");
 //! let fds = sys::fd::Fds::new(p);
 //! let files = sys::fs::Files::new(fds, root);     // `root` mounted at `/`
-//! files.mount("/mnt", sys::fs::Ram::new());       // more file systems
+//! files.mount("/src", src);                       // more: trees, variables
 //! files.export("/out/report.txt");                // sent to the host at exit
 //! p.syscall(nr::OPENAT, files.openat());
 //! p.syscall(nr::READ, fds.read());                // reading is a descriptor call
@@ -18,7 +19,9 @@
 //! files the program looked for but didn't find (listed in the summary). A
 //! file system implements [`FileSystem`]: lookup, stat, open (into an
 //! [`OpenFile`] for the descriptor table) and, if writable, create, remove
-//! and rename. [`Ram`] is writable; [`ReadOnly`] serves embedded files
+//! and rename. A program's root and mounts are trees ([`Tree`]), or
+//! variables holding them; it writes in its layer over them, a writable
+//! file system in RAM (`fs/ram.rs`). [`ReadOnly`] serves embedded files
 //! without copying them.
 //!
 //! Between runs, **trees are values** and **a run writes only into a
@@ -36,9 +39,10 @@
 //! (in any file system, across mounts), as Linux does ([`Files::walk`]).
 //!
 //! Shortcuts: relative paths resolve against the current directory
-//! (`chdir`), paths relative to another directory fd are UNSUPPORTED; a mount point's directory is created in
-//! the file system above it (if it can), and listings of that file system
-//! don't show what is mounted below.
+//! (`chdir`), paths relative to another directory fd are UNSUPPORTED; a
+//! mount point needs no directory in what's above it: the directories on
+//! the way are made in the layer (as if there below, at each run's start),
+//! and a listing shows what's mounted under it.
 
 /// `FileSystem` for a read-only window on another file system (`$base`,
 /// from `$s`): reads go there, writes fail with `EROFS`; `$extra` adds
@@ -74,6 +78,7 @@ mod source;
 mod tree;
 mod var;
 
+#[doc(hidden)]
 pub use ram::Ram;
 pub use overlay::{OutputEntry, written_except_tmp, written_under};
 use overlay::{Resolved, Under};
@@ -124,6 +129,14 @@ impl<T: FileSystem + 'static> From<&'static T> for Mounted {
 impl From<&'static dyn FileSystem> for Mounted {
     fn from(fs: &'static dyn FileSystem) -> Mounted {
         Mounted::Fs(fs)
+    }
+}
+
+/// A tree that never changes (the harness's: a root, a tool's root):
+/// mounted as its [`mount`](Tree::mount).
+impl From<Tree> for Mounted {
+    fn from(tree: Tree) -> Mounted {
+        Mounted::Fs(tree.mount())
     }
 }
 
@@ -232,12 +245,6 @@ pub trait FileSystem {
     /// Creates an empty file (the caller checked nothing is there).
     fn create(&self, _path: &[u8]) -> Result<usize, Errno> {
         Err(Errno::EROFS)
-    }
-    /// The layer a program with it as its root writes in ([`Files::new`]),
-    /// if it has one: a [`Ram`]'s [`view`](Ram::view) (the harness reads
-    /// what a run wrote there).
-    fn as_root(&'static self) -> Option<&'static Ram> {
-        None
     }
     /// For a value produced while the kernel runs (an output, a map's
     /// tree, a checkout, a store path's tree): what says it's there. A
@@ -485,6 +492,9 @@ struct Mount {
     at: Path,
     fs: &'static dyn FileSystem,
     under: Under,
+    /// Its directory (and those above it) is in the layer, remade at each
+    /// run: the mount above it is under the layer.
+    point_in_layer: bool,
 }
 
 /// The mount table and the path syscalls of a program and of the processes
@@ -506,8 +516,7 @@ pub struct Files {
     /// What its program's runs write ([`output`](Files::output)).
     outputs: RefCell<Vec<(&'static str, &'static Output)>>,
     /// The layer its runs write in, over the root and the mounts it
-    /// covers (`fs/overlay.rs`): a [`Ram`] root's [`view`](Ram::view), else
-    /// one of its own.
+    /// covers (`fs/overlay.rs`).
     layer: Cell<Option<&'static Ram>>,
     /// What each run is given of the variables it mounted
     /// ([`mount`](Files::mount)).
@@ -533,7 +542,7 @@ pub struct Files {
 /// let files = ns.files(fds);
 /// ```
 pub struct Namespace {
-    root: &'static dyn FileSystem,
+    root: Mounted,
     mounts: Box<dyn Fn(&'static Files)>,
     files: core::cell::OnceCell<&'static Files>,
 }
@@ -541,8 +550,8 @@ pub struct Namespace {
 impl Namespace {
     /// Files over `root`, with what `mounts` mounts. Lives for the rest of
     /// the run.
-    pub fn new(root: &'static dyn FileSystem, mounts: impl Fn(&'static Files) + 'static) -> &'static Namespace {
-        Box::leak(Box::new(Namespace { root, mounts: Box::new(mounts), files: Default::default() }))
+    pub fn new(root: impl Into<Mounted>, mounts: impl Fn(&'static Files) + 'static) -> &'static Namespace {
+        Box::leak(Box::new(Namespace { root: root.into(), mounts: Box::new(mounts), files: Default::default() }))
     }
 
     /// The files of the process with descriptor table `fds`: made for the
@@ -584,8 +593,8 @@ impl Files {
     /// kernel where to find a dynamic loader (`PT_INTERP`), and adds the
     /// exports and the missing-system-files line to the exit. The
     /// program writes in a layer over the root and its mounts, empty at
-    /// each run's start (`fs/overlay.rs`): a [`Ram`] root's
-    /// [`view`](Ram::view), else one of its own. Processes it starts share
+    /// each run's start (`fs/overlay.rs`); [`written`](Self::written) is
+    /// what a run wrote there. Processes it starts share
     /// all of it through a [`Namespace`].
     pub fn new(fds: &'static Fds, root: impl Into<Mounted>) -> &'static Files {
         let files = Box::leak(Box::new(Files {
@@ -662,12 +671,10 @@ impl Files {
     ///
     /// What the program writes there goes into its layer (`fs/overlay.rs`),
     /// never into what's mounted: that's so for a read-only file system or
-    /// a variable (and the root). A writable file system mounted (a
-    /// [`Ram`], `/dev`) or one made at each open (`/proc`) is written in
-    /// place.
+    /// a variable (and the root). A writable file system mounted
+    /// (`/dev`) or one made at each open (`/proc`) is written in place.
     ///
-    /// The root, `/`, is mounted first, by [`Files::new`]; a [`Ram`]
-    /// there has the layer ([`Ram::view`]).
+    /// The root, `/`, is mounted first, by [`Files::new`].
     pub fn mount(&self, at: &str, m: impl Into<Mounted>) -> &Self {
         self.mount_with(at, m, false)
     }
@@ -700,7 +707,7 @@ impl Files {
         let root = self.mounts.borrow().is_empty();
         assert_eq!(root, at == "/", "Files::new mounts the root, first: {at}");
         if root {
-            self.layer.set(Some(fs.as_root().unwrap_or_else(Ram::new)));
+            self.layer.set(Some(Ram::new()));
         }
         self.add_mount(at, fs, latest, m.var(), read_only)
     }
@@ -722,6 +729,22 @@ impl Files {
         self.fresh.borrow_mut().push(at);
         let _ = self.layer().mkdir(&at.as_bytes()[1..]); // this run's
         self
+    }
+
+    /// Limits the RAM what a run writes (its layer) may take to `bytes`:
+    /// a write past it fails as when RAM runs out (`ENOSPC`, and the run
+    /// is aborted). For tests of what happens then.
+    pub fn ram_limit(&self, bytes: usize) -> &Self {
+        self.layer().ram_limit(bytes);
+        self
+    }
+
+    /// What the last run wrote (or this one so far) where it's under the
+    /// layer, as a tree: what it made or changed, not what it deleted. For
+    /// the harness and the kernel's own programs to read a result from
+    /// (another program's input is an [`Output`] or a tool's run's).
+    pub fn written(&self) -> Tree {
+        self.output_tree(&|_, e| e.written)
     }
 
     /// Puts output `out` at `at`: each run of this program writes a tree
@@ -757,10 +780,18 @@ impl Files {
     fn add_mount(&self, at: &str, fs: &'static dyn FileSystem, latest: &'static dyn FileSystem, var: Option<&'static dyn Var>, read_only: bool) -> &Self {
         assert!(at.starts_with('/'), "mount point must be absolute: {at}");
         let at = Path::parse(at.as_bytes()).expect("mount point too long");
+        // Its directory, so the directories above show it: in the layer if
+        // the mount above is under it, else made there (if it can).
+        let mut point_in_layer = false;
         if self.mounts.borrow().is_empty() {
             // The root: nothing above it.
-        } else if let Ok((above, rel, _)) = self.mount_at(at.as_bytes()) {
-            let _ = above.mkdir(rel.as_bytes());
+        } else if let Ok((above, rel, under)) = self.mount_at(at.as_bytes()) {
+            if under.overlaid {
+                self.layer().mount_point(at.as_bytes());
+                point_in_layer = true;
+            } else {
+                let _ = above.mkdir(rel.as_bytes());
+            }
         }
         // Under the layer: an input, whose reads are recorded. Written in
         // place (a writable file system, one made at each open): not one.
@@ -770,7 +801,7 @@ impl Files {
             self.tracked.borrow_mut().push(Reads::new(fs, latest, var, at.as_bytes()));
         }
         let read_only = read_only || matches!(fs.kind(), Kind::Named(_));
-        self.mounts.borrow_mut().push(Mount { at, fs, under: Under { overlaid, read_only } });
+        self.mounts.borrow_mut().push(Mount { at, fs, under: Under { overlaid, read_only }, point_in_layer });
         self
     }
 
@@ -1031,6 +1062,9 @@ impl purebin::kernel::Subsystem for Files {
     fn run_starting(&self, _program: &'static purebin::Program) {
         if let Some(layer) = self.layer.get() {
             layer.clear(); // what the last run wrote is gone
+            for m in self.mounts.borrow().iter().filter(|m| m.point_in_layer) {
+                layer.mount_point(m.at.as_bytes());
+            }
             for at in self.fresh.borrow().iter() {
                 let _ = layer.mkdir(&at.as_bytes()[1..]);
             }
@@ -1312,7 +1346,7 @@ pub mod handlers {
         /// flags)`: existing files are readable and writable (the program
         /// runs as root), except on a read-only file system (`W_OK`:
         /// `EROFS`); `X_OK` is fine for directories and files with an
-        /// execute bit (`Ram::executable`'s files), else `EACCES`; missing
+        /// execute bit (a tree's [`executable`](Tree::executable) files), else `EACCES`; missing
         /// files are `ENOENT`.
         pub fn faccessat(this: &Files, ctx, dirfd: FdNum, path: UserPtr<u8>, mode: u32) -> SysResult {
             const X_OK: u32 = 1;
@@ -1395,7 +1429,7 @@ pub mod handlers {
         /// points to), replacing any file at the new path.
         /// `RENAME_NOREPLACE` is honored; across mounts is `EXDEV`, a
         /// mount's root `EBUSY`;
-        /// `RENAME_EXCHANGE` (and, in `Ram`, renaming a directory) are
+        /// `RENAME_EXCHANGE` (and renaming a directory) are
         /// UNSUPPORTED.
         pub fn renameat(this: &Files, ctx, olddirfd: FdNum, oldpath: UserPtr<u8>, newdirfd: FdNum, newpath: UserPtr<u8>, flags: u32) -> SysResult {
             const RENAME_NOREPLACE: u32 = 1;

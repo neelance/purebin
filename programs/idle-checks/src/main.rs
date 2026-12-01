@@ -11,7 +11,7 @@ extern crate alloc;
 
 use purebin::{Kernel, println};
 use purebin_posix as sys;
-use sys::fs::{Files, Ram, Source};
+use sys::fs::{Files, Source, Tree};
 
 purebin::entry!(setup);
 
@@ -21,7 +21,7 @@ fn setup(k: &mut Kernel) {
     // `user/read.c`: prints /src/in.txt.
     let p = k.program(purebin::include_aligned!("../bin/read"), &["read"]);
     let fds = sys::fd::Fds::new(p);
-    let files = Files::new(fds, Ram::new());
+    let files = Files::new(fds, Tree::empty());
     files.mount("/src", src);
     c_syscalls(p, fds, files);
     let reads = files.inputs()[1]; // [0]: the root's

@@ -7,8 +7,8 @@ as a tree after each run, and the harness reruns the program 100 times
 in use) after the 100th run must equal that after the 10th.
 
 What it checks: file contents are `Bytes` (counted page frames). A
-published tree shares the bytes the run wrote in the output's `Ram`; the
-next run empties that `Ram` (the tree keeps them), and the next publish
+published tree shares the bytes the run wrote in its layer (a `Ram`); the
+next run empties the layer (the tree keeps them), and the next publish
 replaces the tree, whose bytes then have no holder and are freed. Before,
 each run made a new `Ram` and every tree's bytes were `&'static`: +22 KiB
 of RAM and +1.3 KiB of heap per run.

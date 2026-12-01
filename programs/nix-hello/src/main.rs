@@ -28,7 +28,7 @@ fn setup(k: &mut Kernel) {
 
     // Its closure at /nix/store, where its loader (PT_INTERP) and glibc
     // are, by full path: a value, so p starts once it's here.
-    let root = sys::fs::Ram::new();
+    let root = sys::fs::Tree::empty();
     let fds = sys::fd::Fds::new(p);
     let files = sys::fs::Files::new(fds, root);
     let store = hello.store();

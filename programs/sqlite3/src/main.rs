@@ -21,15 +21,15 @@ fn setup(k: &mut Kernel) {
     let sqlite = downloads.nix().closure(SQLITE);
     let p = k.program_at(sqlite.file("bin/sqlite3"), &["sqlite3", "-readonly", "/data/app.db"]);
 
-    // Files (a writable file system in RAM at /), file descriptors (stdin,
-    // stdout, stderr, open files) and the path syscalls over them.
-    let root = sys::fs::Ram::new();
+    // Files (a tree at /, which the program writes over in its layer),
+    // file descriptors (stdin, stdout, stderr, open files) and the path
+    // syscalls over them.
+    let root = sys::fs::Tree::empty().file("/data/app.db", include_bytes!("../files/app.db"));
     let fds = sys::fd::Fds::new(p);
     let files = sys::fs::Files::new(fds, root);
     // Its closure at /nix/store, where its loader (PT_INTERP), glibc and
     // zlib are, by full path: a value, so p starts once it's here.
     files.mount("/nix/store", sqlite.store());
-    root.file("/data/app.db", include_bytes!("../files/app.db"));
     fds.stdin(include_bytes!("../files/queries.sql"));
 
     purebin::syscalls!(p, {

@@ -13,9 +13,9 @@ purebin::entry!(setup);
 fn setup(k: &mut Kernel) {
     let p = k.program(purebin::include_aligned!("../bin/mounts"), &["mounts"]);
 
-    // Three file systems: the root, another writable one at /mnt, and a
+    // Three file systems: the root (a tree), a writable one at /mnt (written in place), and a
     // read-only one at /ro.
-    let root = sys::fs::Ram::new();
+    let root = sys::fs::Tree::empty();
     let fds = sys::fd::Fds::new(p);
     let files = sys::fs::Files::new(fds, root);
     files.mount("/mnt", sys::fs::Ram::new());

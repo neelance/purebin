@@ -23,8 +23,7 @@ fn setup(k: &mut Kernel) {
         .file("/dir/x.txt", b"x\n")
         .file("/e.txt", b"five\n")
         .file("/sub/y.txt", b"y\n");
-    let root = sys::fs::Ram::new();
-    root.file("/etc/greeting", b"hello\n").dir("/tmp");
+    let root = sys::fs::Tree::empty().file("/etc/greeting", b"hello\n").dir("/tmp");
     let fds = sys::fd::Fds::new(p);
     let files = sys::fs::Files::new(fds, root);
     files.mount("/in", Timeline::new(&[("the input", input)]));

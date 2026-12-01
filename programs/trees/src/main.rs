@@ -31,7 +31,7 @@ fn setup(k: &mut Kernel) {
     // `user/show.c`: prints files of /data, then /src/a.txt twice.
     let p = k.program(purebin::include_aligned!("../bin/show"), &["show"]);
     let fds = sys::fd::Fds::new(p);
-    let files = Files::new(fds, Ram::new());
+    let files = Files::new(fds, Tree::empty());
     files.mount("/data", view);
     // A variable: the run is given its tree as the run starts.
     let src = Source::new();

@@ -14,7 +14,7 @@ use purebin::exit_code::ExitCode;
 use purebin::kernel::Node;
 use purebin::{Kernel, println};
 use purebin_posix as sys;
-use sys::fs::Ram;
+use sys::fs::Tree;
 use sys::run::{Run, Tool};
 
 purebin::entry!(setup);
@@ -38,10 +38,8 @@ impl ExitCode for Thrice {
 }
 
 fn setup(k: &mut Kernel) {
-    let scratch = Ram::new();
-    scratch.dir("/tmp");
-    scratch.ram_limit(256 << 10); // the writer wants 1 MiB
     let tool = Tool::new(k, "writer", purebin::include_aligned!("../bin/writer"), &[], |p, fds, files| {
+        files.ram_limit(256 << 10); // the writer wants 1 MiB
         purebin::syscalls!(p, {
             SET_TID_ADDRESS => sys::process::set_tid_address,
             SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
@@ -56,7 +54,7 @@ fn setup(k: &mut Kernel) {
             EXIT_GROUP      => sys::process::exit,
         });
     });
-    tool.root(scratch).retry_backoff(50, 1_000);
+    tool.root(Tree::empty().dir("/tmp")).retry_backoff(50, 1_000);
     let run = tool.run(&["writer"], &[]);
     let thrice: &'static Thrice = alloc::boxed::Box::leak(alloc::boxed::Box::new(Thrice(run)));
     let start = purebin::clock::uptime_ns();

@@ -17,8 +17,7 @@ fn setup(k: &mut Kernel) {
     let p = node.program(k, &["node", "/bench.js"]);
     // The script under an empty root, with the store (Node, its loader and
     // libraries) and /proc/self/exe.
-    let root = sys::fs::Ram::new();
-    root.file("/bench.js", include_bytes!("../files/bench.js"));
+    let root = sys::fs::Tree::empty().file("/bench.js", include_bytes!("../files/bench.js"));
     let (fds, files) = node.files(p, root);
     node.register(p, fds, files);
     // Running a script file: Node looks it up as a module.

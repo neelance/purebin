@@ -64,11 +64,10 @@ fn setup(k: &mut Kernel) {
     // (one execution at a time: the files of the one going on).
     let procs = Processes::new();
     let files_now: &'static Cell<Option<&'static Files>> = Box::leak(Box::new(Cell::new(None)));
-    let scratch = sys::fs::Ram::new();
-    scratch.dir("/tmp");
+    let scratch = sys::fs::Tree::empty().dir("/tmp");
     // Telemetry off (else the go command maps counter files shared and
     // starts a sidecar process).
-    scratch.file("/tmp/.config/go/telemetry/mode", b"off");
+    let scratch = scratch.file("/tmp/.config/go/telemetry/mode", b"off");
     let go_tool = Tool::at(k, "go", go.file("bin/go"), &["/nix/store", "/src"], move |p, fds, files| {
         files.mount("/dev", sys::fs::Dev::new()); // /dev/null
         files_now.set(Some(files));
@@ -100,11 +99,11 @@ fn setup(k: &mut Kernel) {
 
     // The binary it built, run: it starts once the build has its result.
     let p = k.program_at("/build/gostuff", &["gostuff"]);
-    // Files (a writable file system in RAM at /, the build's output at
-    // /build), file descriptors (stdin, stdout, stderr, open files), the
-    // path syscalls over them, and eventfd/epoll.
+    // Files (a tree at /, written over in the program's layer; the
+    // build's output at /build), file descriptors (stdin, stdout, stderr,
+    // open files), the path syscalls over them, and eventfd/epoll.
     let fds = Fds::new(p);
-    let files = Files::new(fds, sys::fs::Ram::new());
+    let files = Files::new(fds, sys::fs::Tree::empty());
     files.mount("/build", build.output().at("/out"));
     let poll = sys::poll::Poll::new(fds);
 

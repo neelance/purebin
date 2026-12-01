@@ -40,7 +40,7 @@ macro_rules! b {
 }
 
 const FDS: &str = "let fds = purebin_posix::fd::Fds::new(p);";
-const FILES: &str = "let files = purebin_posix::fs::Files::new(fds, root);  // root: purebin_posix::fs::Ram::new()";
+const FILES: &str = "let files = purebin_posix::fs::Files::new(fds, root);  // root: purebin_posix::fs::Tree::empty()";
 const POLL: &str = "let poll = purebin_posix::poll::Poll::new(fds);";
 #[allow(dead_code)]
 const PIPES: &str = "let pipes = purebin_posix::pipe::Pipes::new(fds);";

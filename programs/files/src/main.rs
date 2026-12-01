@@ -11,14 +11,13 @@ purebin::entry!(setup);
 fn setup(k: &mut Kernel) {
     let p = k.program(purebin::include_aligned!("../bin/files"), &["files", "/"]);
 
-    // Files (a writable file system in RAM at /), file descriptors (stdin,
-    // stdout, stderr, open files) and the path syscalls over them.
-    let root = sys::fs::Ram::new();
+    // Files (a tree at /, which the program writes over in its layer),
+    // file descriptors (stdin, stdout, stderr, open files) and the path
+    // syscalls over them. The program writes its report into /out, which
+    // it expects to exist.
+    let root = sys::fs::Tree::empty().dir("/out").file("/data/in.txt", include_bytes!("../files/in.txt"));
     let fds = sys::fd::Fds::new(p);
     let files = sys::fs::Files::new(fds, root);
-    // The program writes its report into /out, which it expects to exist.
-    root.dir("/out");
-    root.file("/data/in.txt", include_bytes!("../files/in.txt"));
     // Compared with expected_files/ by `cargo xtask test`.
     files.export("/data/in.txt");
     files.export("/out/report.txt");

@@ -15,7 +15,7 @@
 use purebin::exit_code::ExitCode;
 use purebin::{Kernel, println};
 use purebin_posix as sys;
-use sys::fs::{Ram, Var};
+use sys::fs::{Tree, Var};
 use sys::run::{Run, Tool};
 
 purebin::entry!(setup);
@@ -23,8 +23,7 @@ purebin::entry!(setup);
 /// The tool "conf" (`elf`: copies `/etc/conf.txt` to `/out/conf.txt`)
 /// with `conf` in its root (`Tool::root`), labelled "conf 2"; its run.
 fn conf(k: &mut Kernel, elf: &'static [u8], conf: &'static [u8]) -> &'static Run {
-    let scratch = Ram::new();
-    scratch.file("/etc/conf.txt", conf);
+    let scratch = Tree::empty().file("/etc/conf.txt", conf);
     let tool = Tool::new(k, "conf", elf, &[], c_syscalls);
     tool.root(scratch).identity("conf 2");
     tool.run(&["conf"], &[])

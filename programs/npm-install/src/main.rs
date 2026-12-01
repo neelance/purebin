@@ -20,11 +20,10 @@ fn setup(k: &mut Kernel) {
 
     // Files: a writable root with a home directory, the Nix store (Node,
     // glibc's loader, its libraries) and npm's ~2,000 files.
-    let root = sys::fs::Ram::new();
-    root.dir("/root");
+    let root = sys::fs::Tree::empty().dir("/root");
     // The project (npm's cache and logs go to /tmp).
-    root.file("/proj/package.json", include_bytes!("../files/package.json"));
-    root.file("/proj/package-lock.json", include_bytes!("../files/package-lock.json"));
+    let root = root.file("/proj/package.json", include_bytes!("../files/package.json"));
+    let root = root.file("/proj/package-lock.json", include_bytes!("../files/package-lock.json"));
     // npm's registry: a mirror of registry.npmjs.org's tarballs, in a `Net`
     // of its own (from the host cache, or fetched by the kernel; the
     // fetcher is made before npm, whose exit code is the kernel's).

@@ -1,5 +1,5 @@
 //! Kernel for a child the kernel aborts: `writer` writes more than its
-//! file system may hold (`Ram::ram_limit`), so its run is aborted; its
+//! file system may hold (`Files::ram_limit`), so its run is aborted; its
 //! parent, waiting in `waitpid`, must learn it ended (killed, as on Linux
 //! when the kernel kills a process). See NOTES.md.
 
@@ -10,16 +10,15 @@ use purebin::syscall::Errno;
 use purebin::{Kernel, Program};
 use purebin_posix as sys;
 use sys::fd::Fds;
-use sys::fs::{Files, Namespace, Ram};
+use sys::fs::{Files, Namespace, Tree};
 
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     let procs = sys::spawn::Processes::new();
-    let root = Ram::new();
-    root.dir("/tmp");
-    root.ram_limit(256 << 10); // the writer wants 1 MiB
-    let ns = Namespace::new(root, |_| {});
+    let ns = Namespace::new(Tree::empty().dir("/tmp"), |files| {
+        files.ram_limit(256 << 10); // the writer wants 1 MiB
+    });
     // What both get: their files, stdio, exit.
     let common = move |p: &'static Program, fds: &'static Fds, files: &'static Files| {
         purebin::syscalls!(p, {

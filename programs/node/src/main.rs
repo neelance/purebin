@@ -23,7 +23,7 @@ fn setup(k: &mut Kernel) {
 
     // Files: the Nix store (Node, glibc's loader and its libraries, by
     // full path; mapped in place) under an empty root.
-    let root = sys::fs::Ram::new();
+    let root = sys::fs::Tree::empty();
     let (fds, files) = node.files(p, root); // and the store (Node, its loader and libraries), /proc/self/exe
 
     // What Node itself needs: the loader, memory, threads, clocks, libuv's

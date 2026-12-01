@@ -25,7 +25,7 @@ fn setup(k: &mut Kernel) {
     let downloads = purebin_fetch::download::Downloads::new(k, cache, purebin_net::Net::new());
     let glibc = downloads.nix().closure(GLIBC);
     let fds = sys::fd::Fds::new(p);
-    let files = sys::fs::Files::new(fds, sys::fs::Ram::new());
+    let files = sys::fs::Files::new(fds, sys::fs::Tree::empty());
     files.mount("/nix/store", glibc.store());
     files.mount("/lib", glibc.tree("lib"));
 

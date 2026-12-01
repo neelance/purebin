@@ -163,8 +163,8 @@ fn setup(k: &mut Kernel) {
     p.env(&["HOME=/"]);                                     // optional
 
     // Subsystems, only if the program needs them (see "Subsystems" below).
-    let root = sys::fs::Ram::new();                         // a file system in RAM
-    root.file("/data/in.txt", include_bytes!("../files/in.txt"));
+    let root = sys::fs::Tree::empty()                       // the files at /: a tree
+        .file("/data/in.txt", include_bytes!("../files/in.txt"));
     let fds = sys::fd::Fds::new(p);                         // stdin, stdout, stderr
     fds.stdin(include_bytes!("../files/input.txt"));        // optional (or b"...")
     let files = sys::fs::Files::new(fds, root);             // paths; root at /
@@ -251,13 +251,15 @@ handlers. A kernel only contains the subsystems it creates.
   opens files, reads stdin, or redirects fd 1 (`dup2`).
 - Name the instances `fds`, `files` and `poll`: stop reports suggest
   bound handlers by those names, with the line that creates the instance.
-- Root file systems: `sys::fs::Ram` (writable, in RAM; embedded files
-  copied on first write; a program writes in a layer over its root and
-  mounts, empty at each run's start), `ReadOnly` (embedded files in place),
+- Files: the root is a tree, `sys::fs::Tree::empty().file(..).dir(..)`
+  (a value; embedded files copied on first write: a program writes in a
+  layer over its root and mounts, empty at each run's start, read back
+  with `files.written()`), `files.mount(path, tree_or_var)` for more,
   `files.mount_read_only(path, fs)` where writes must fail (`EROFS`),
-  `files.mount(path, fs)` for more, `sys::fs::Dev` for `/dev/null`. Parent
-  directories of `root.file` paths exist; give a program other
-  directories it expects with `root.dir`. See `sys::fs`'s docs.
+  `sys::fs::Dev` for `/dev/null`, `files.ram_limit(bytes)` to cap what a
+  run writes. Parent directories of `.file` paths exist; give a program
+  other directories it expects with `.dir`, and executables with
+  `.executable`. See `sys::fs`'s docs.
 - Time: the wall clock is 2026-01-01 00:00:00 UTC plus uptime, and there
   is no time zone (local time is UTC unless `TZ` is set), so output with
   dates is the same every run. `AT_RANDOM` is fixed too.
@@ -389,7 +391,7 @@ its `lib/` at `/lib`, where a binary built elsewhere names the loader:
 ```rust
 let glibc = downloads.nix().closure(GLIBC);   // GLIBC: a pinned store path
 let fds = sys::fd::Fds::new(p);
-let files = sys::fs::Files::new(fds, sys::fs::Ram::new()); // also how the kernel finds the loader
+let files = sys::fs::Files::new(fds, sys::fs::Tree::empty()); // also how the kernel finds the loader
 files.mount("/nix/store", glibc.store());
 files.mount("/lib", glibc.tree("lib"));       // /lib/ld-linux-aarch64.so.1
 ```

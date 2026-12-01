@@ -7,7 +7,7 @@ through a file, a directory (and `..` after it), a chain, a loop
 target), relative `../` and absolute targets, trailing slashes, `mkdir`
 over a link, renaming and unlinking a link (not its target), `rmdir` of a
 link, and `d_type` in listings. It tests the library (`sys::fs::Files`
-path resolution, links in `Ram`), not an application. Links across mount
+path resolution, links in the layer and in trees), not an application. Links across mount
 points are checked in `programs/mounts`.
 
 Each line prints what happened, so `expected.txt` is the output of the

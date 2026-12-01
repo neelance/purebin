@@ -12,7 +12,7 @@ use purebin::syscall::Errno;
 use purebin::{Kernel, Program, println};
 use purebin_posix as sys;
 use sys::fd::Fds;
-use sys::fs::{Files, Namespace, Ram, Source};
+use sys::fs::{Files, Namespace, Source, Tree};
 
 purebin::entry!(setup);
 
@@ -21,7 +21,7 @@ fn setup(k: &mut Kernel) {
     let src = Source::new();
     src.file("/in.txt", b"one\n");
     // One namespace for the parent and the reader.
-    let ns = Namespace::new(Ram::new(), move |files| {
+    let ns = Namespace::new(Tree::empty(), move |files| {
         files.mount("/src", src);
     });
     // What both get: their files, stdio, exit.

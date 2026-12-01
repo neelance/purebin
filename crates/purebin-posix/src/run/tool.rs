@@ -12,7 +12,7 @@ use core::cell::{Cell, RefCell};
 use purebin::kernel::{EXIT_ABORTED, Ended, Kernel, Node, Program, Template};
 use super::execution::{Execution, State as ExecutionState};
 use crate::fd::Fds;
-use crate::fs::{Files, Mounted, OutputEntry, Ram, Reads, Tree, Var};
+use crate::fs::{FileSystem, Files, Mounted, OutputEntry, Reads, Tree, Var};
 use super::engine::{RunKey, engine};
 use super::{In, Run, State};
 
@@ -74,7 +74,7 @@ pub struct Tool {
     pub(super) points: Vec<&'static str>,
     /// Without an input at `/`: its executions' root (each writes in its
     /// layer over it; empty if none given).
-    root: Cell<Option<&'static Ram>>,
+    root: Cell<Option<&'static dyn FileSystem>>,
     /// What of an execution's view its output keeps ([`keep`](Self::keep)).
     keep: Cell<&'static dyn Fn(&[u8], OutputEntry) -> bool>,
     /// Its binary's SHA-256, if it's embedded ([`new`](Self::new)): in its
@@ -142,20 +142,20 @@ impl Tool {
     /// directories, a `/proc/self/exe` link), which it may write: into its
     /// layer, gone at the next. An input too: its reads are recorded,
     /// after the inputs'. At setup.
-    pub fn root(&'static self, root: &'static Ram) -> &'static Tool {
+    pub fn root(&'static self, root: Tree) -> &'static Tool {
         assert!(self.points.first() != Some(&"/"), "tool {}: its root is an input", self.name);
-        self.root.set(Some(root));
+        self.root.set(Some(root.mount()));
         self
     }
 
     /// Its executions' root when none of its inputs is at `/` (an empty
     /// one unless [`root`](Self::root) gave one).
-    pub(super) fn root_base(&self) -> Option<&'static Ram> {
+    pub(super) fn root_base(&self) -> Option<&'static dyn FileSystem> {
         if self.points.first() == Some(&"/") {
             return None;
         }
         if self.root.get().is_none() {
-            self.root.set(Some(Ram::new()));
+            self.root.set(Some(Tree::empty().mount()));
         }
         self.root.get()
     }

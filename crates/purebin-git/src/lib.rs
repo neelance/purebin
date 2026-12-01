@@ -67,7 +67,7 @@ use purebin::hash::hex;
 use purebin_host::cache::Cache;
 use purebin::leak_str;
 use purebin_posix::fd::{Fds, O_WRONLY, Open};
-use purebin_posix::fs::{Access, FileSystem, Ram};
+use purebin_posix::fs::{Access, FileSystem, Namespace, Ram, Tree};
 use purebin_net::{HostOutbound, Net, Sockets};
 use purebin_fetch::nix::{Closure, Nix};
 use purebin::syscall::Errno;
@@ -197,9 +197,11 @@ enum Run {
 pub struct Git {
     cache: &'static Cache,
     net: &'static Net,
-    root: &'static Ram,
-    /// `/out`: git's stdout, made by the kernel before each run (not in
-    /// the root, which starts fresh at each run).
+    /// git's files (what a run wrote: the clone).
+    ns: &'static Namespace,
+    /// `/out`: git's stdout, made by the kernel before each run, so
+    /// written in place (not in git's layer, which starts empty at each
+    /// run).
     out: &'static Ram,
     /// git's descriptor table (its stdout goes to `/out/stdout`).
     fds: &'static Cell<Option<&'static Fds>>,
@@ -222,10 +224,8 @@ impl Git {
         let entropy = purebin_posix::host_entropy!();
         let cache = nix.cache();
         let (git, cacert) = (nix.closure(GIT), nix.closure(CACERT));
-        let root = Ram::new();
-        root.dir("/root").dir("/tmp");
+        let root = Tree::empty().dir("/tmp").file("/root/.gitconfig", b"[init]\n\ttemplateDir =\n[advice]\n\tdetachedHead = false\n");
         let out = Ram::new();
-        root.file("/root/.gitconfig", b"[init]\n\ttemplateDir =\n[advice]\n\tdetachedHead = false\n");
         let store = nix.store_of(&[git, cacert]);
         // One namespace for git and the processes it starts.
         let ns = purebin_posix::fs::Namespace::new(root, move |files| {
@@ -266,7 +266,7 @@ impl Git {
         let git: &'static Git = Box::leak(Box::new(Git {
             cache,
             net,
-            root,
+            ns,
             out,
             fds: fds_cell,
             outbound,
@@ -338,15 +338,15 @@ impl Git {
     /// The clone in `/repo<n>` as a tree without `.git`, if its `HEAD` is
     /// `commit`.
     fn take_clone(&self, c: &Checkout, commit: &str) -> Result<purebin_posix::fs::Tree, String> {
-        let root = self.root.view(); // what git wrote
-        let dir = format!("repo{}", c.n);
-        let head = root.lookup(format!("{dir}/.git/HEAD").as_bytes()).ok().and_then(|n| root.contents(n)).unwrap_or(purebin::Bytes::EMPTY);
+        let wrote = self.ns.get().written();
+        let dir = format!("/repo{}", c.n);
+        let head = wrote.read(&format!("{dir}/.git/HEAD")).unwrap_or(purebin::Bytes::EMPTY);
         if head.trim_ascii() != commit.as_bytes() {
             return Err(format!("the clone's HEAD is {:?}, not {commit}", String::from_utf8_lossy(head.trim_ascii())));
         }
         // The bytes are shared: git's next run starts an empty layer, the
         // tree keeps them.
-        Ok(purebin_posix::fs::Tree::from_fs_at(root, dir.as_bytes()).remove("/.git"))
+        Ok(wrote.subtree(&dir).unwrap_or_else(Tree::empty).remove("/.git"))
     }
 
     /// The next step of checkout `c`. True if something happened.
