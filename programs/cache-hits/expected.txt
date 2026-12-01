@@ -1,5 +1,14 @@
+== a run in flight, then its input edited
 copied: one
 b published: one
 -- /src/in.txt edited
 copied: two
 a: ran 2x, 0 cache hits; b: ran 0x, 2 cache hits
+== runs that differ only in their arguments
+b said: two
+a: ran 1x, 0 cache hits; b: ran 1x, 0 cache hits
+== a labelled tool's key
+a (the first): status Some(0), out: one
+b (the same): status Some(0), out: one
+c (another /etc/conf.txt): status Some(0), out: two
+d (another binary): status Some(0), out: v2 one

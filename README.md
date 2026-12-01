@@ -422,7 +422,7 @@ wc]))`). Where to read on:
 | pipe one program into another | `sys::pipe::new()`, `fds.set(1, w)` | `programs/pipeline` |
 | connect over TCP, or from the Mac | `purebin_net` (`Net`, `Sockets`, `host_port!`) | `programs/sockets`, `programs/devserver-host` |
 | start programs (`posix_spawn`, `fork`, `execve`) | `sys::spawn` (the harness decides each exec) | `programs/spawn`, `programs/git-clone` |
-| a program that makes a tree from its inputs (a build step) | `sys::run::Tool`, `tool.run`: a run, mounted by the next | `programs/devserver` (npm), `programs/argv-key` |
+| a program that makes a tree from its inputs (a build step) | `sys::run::Tool`, `tool.run`: a run, mounted by the next | `programs/devserver` (npm), `programs/cache-hits` |
 | commands that change a tree one after another | a chain of runs, each one's input the last one's output (`sys::fs::under`) | `programs/git-clone` |
 | an input the harness builds, edited while a program runs | `sys::fs::Source` | `programs/trees`, `programs/reads` |
 | versions of an input, one after another (a test of what reruns) | `purebin_timeline::Timeline`, `purebin_timeline::steps` | `programs/devserver`, `programs/codegen` |
