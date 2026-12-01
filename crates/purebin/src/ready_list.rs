@@ -53,7 +53,7 @@
     r!(nr::BRK, purebin_posix::mem::brk, "grows up to 64 MiB past the image; shrinking zeroes the released pages"),
     r!(nr::MMAP, purebin_posix::mem::mmap, "anonymous only (files: fds.mmap()); address hints ignored; MAP_FIXED_NOREPLACE → EEXIST if in use"),
     b!(nr::MMAP, fds.mmap(), purebin_posix::fd::Fds, FDS, "anonymous memory and files (private: page-aligned embedded contents mapped in place, copy-on-write, else copied in; shared writable: a copy written back by fds.munmap()/msync()); address hints ignored"),
-    r!(nr::MREMAP, purebin_posix::mem::mremap_copy, "grow = new region + copy (old one kept); shrink = same address"),
+    r!(nr::MREMAP, purebin_posix::mem::mremap_copy, "grow = new region + copy (the old pages freed); shrink = same address"),
     r!(nr::MUNMAP, purebin_posix::mem::munmap, "frees the pages' RAM; the addresses aren't reused (touching them gives zero pages)"),
     b!(nr::MUNMAP, fds.munmap(), purebin_posix::fd::Fds, FDS, "as sys::mem::munmap, writing shared writable file mappings (fds.mmap()) back first"),
     b!(nr::MSYNC, fds.msync(), purebin_posix::fd::Fds, FDS, "writes shared writable file mappings (fds.mmap()) back"),

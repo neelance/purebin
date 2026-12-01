@@ -82,6 +82,7 @@ pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static Dashboard {
         BRK               => sys::mem::brk,
         MMAP              => sys::mem::mmap,
         MUNMAP            => sys::mem::munmap,
+        MREMAP            => sys::mem::mremap_copy, // realloc of a large response
         MPROTECT          => sys::ignore,
         SET_TID_ADDRESS   => sys::process::set_tid_address,
         RT_SIGACTION      => sys::signal::rt_sigaction_ignore,
