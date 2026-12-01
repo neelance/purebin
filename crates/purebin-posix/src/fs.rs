@@ -195,15 +195,17 @@ impl Access {
 
 /// How a file system's contents are fixed, which says what a cache key
 /// needs of it ([`Var::kind`]).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Kind {
     /// Content-addressed: a path names its contents (the Nix store, at
     /// `/<hash>-<name>`), so which paths were read is enough: reads are
     /// recorded by name only, and with this identity (what the paths are
     /// relative to: a store path, for a tree inside one). A record of such
     /// reads holds when the identity is the same, which is known before
-    /// the tree is fetched (`Reads::hold_named`).
-    Named(&'static str),
+    /// the tree is fetched (`Reads::hold_named`). The identity may change
+    /// (the world, what a server serves): each run records the one it
+    /// started with.
+    Named(Rc<str>),
     /// Changes while the kernel runs, or between boots (a [`Source`], an
     /// output's reader, a host directory's snapshots, a git checkout): every read is
     /// recorded with what it saw ([`Files::inputs`]), so a run notices

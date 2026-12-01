@@ -56,7 +56,6 @@ use purebin::hash::sha256;
 use purebin::kernel::{Node, Subsystem};
 use purebin::hash::hex;
 use crate::download::{Downloads, Fetch, Hash};
-use purebin::leak_str;
 use purebin_posix::fs::{Kind, Tree, TreeBuilder, Var};
 
 /// A store path a kernel needs in its cache before it boots (the
@@ -148,7 +147,7 @@ impl Nix {
         assert!(!closures.is_empty(), "nix: store_of needs a closure");
         let mut tops: Vec<&str> = closures.iter().map(|c| &*c.top).collect();
         tops.sort();
-        let identity = leak_str(tops.join("+").as_bytes());
+        let identity = Rc::from(tops.join("+"));
         Box::leak(Box::new(ClosureStore { closures: closures.to_vec(), identity, tree: OnceCell::new() }))
     }
 
@@ -354,7 +353,7 @@ impl Closure {
     /// as a tree of its own (empty until the closure is here): to mount
     /// where a program expects it.
     pub fn tree(&'static self, path: &str) -> &'static dyn Var {
-        Box::leak(Box::new(StoreDir { closure: self, prefix: purebin::leak_str(format!("{}/{}", self.top, path.trim_matches('/')).as_bytes()), tree: OnceCell::new() }))
+        Box::leak(Box::new(StoreDir { closure: self, prefix: Rc::from(format!("{}/{}", self.top, path.trim_matches('/'))), tree: OnceCell::new() }))
     }
 }
 
@@ -406,7 +405,7 @@ struct StoreDir {
     closure: &'static Closure,
     /// `<hash>-<name>/<dir>`: also its identity, as its paths don't name
     /// the store path.
-    prefix: &'static str,
+    prefix: Rc<str>,
     tree: OnceCell<Tree>,
 }
 
@@ -427,12 +426,12 @@ impl Var for StoreDir {
         self.tree
             .get_or_init(|| {
                 let top = self.closure.nix.path(&self.closure.top).and_then(|p| p.tree.borrow().clone());
-                top.and_then(|t| t.subtree(self.prefix)).unwrap_or_else(Tree::empty)
+                top.and_then(|t| t.subtree(&self.prefix)).unwrap_or_else(Tree::empty)
             })
             .clone()
     }
     fn kind(&self) -> Kind {
-        Kind::Named(self.prefix)
+        Kind::Named(self.prefix.clone())
     }
 }
 
@@ -442,7 +441,7 @@ struct ClosureStore {
     closures: Vec<&'static Closure>,
     /// The closures' top store paths, sorted, joined by `+`: what reads
     /// of it are relative to (its kind, `Named`).
-    identity: &'static str,
+    identity: Rc<str>,
     tree: OnceCell<Tree>,
 }
 
@@ -479,7 +478,7 @@ impl Var for ClosureStore {
             .clone()
     }
     fn kind(&self) -> Kind {
-        Kind::Named(self.identity)
+        Kind::Named(self.identity.clone())
     }
 }
 

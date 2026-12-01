@@ -73,7 +73,7 @@ pub struct Reads {
     inconsistent: RefCell<Option<Vec<u8>>>,
     /// For a [`Kind::Named`] file system: its identity (recorded as the
     /// entry [`NAMED`]); only names are recorded.
-    named: Option<&'static str>,
+    named: bool,
     /// How often [`changed`](Reads::changed) compared every path with
     /// the file system (for tests and the summary).
     rechecks: core::cell::Cell<u32>,
@@ -90,10 +90,7 @@ const NAMED: &[u8] = b"\0named";
 impl Reads {
     #[doc(hidden)]
     pub fn new(fs: &'static dyn FileSystem, latest: &'static dyn FileSystem, var: Option<&'static dyn super::Var>, at: &[u8]) -> &'static Reads {
-        let named = match var.map_or(Kind::Tracked, |v| v.kind()) {
-            Kind::Named(id) => Some(id),
-            _ => None,
-        };
+        let named = var.is_some_and(|v| matches!(v.kind(), Kind::Named(_)));
         let reads: &'static Reads = Box::leak(Box::new(Reads { fs, latest, at: at.to_vec(), seen: RefCell::default(), inconsistent: RefCell::default(), named, rechecks: core::cell::Cell::new(0), var, verified: RefCell::new(None) }));
         reads.clear();
         reads
@@ -134,7 +131,7 @@ impl Reads {
 
     /// A `stat` of `path`.
     pub(super) fn stated(&self, path: &[u8], st: &Stat) {
-        if self.named.is_some() && st.file_type() != S_IFDIR {
+        if self.named && st.file_type() != S_IFDIR {
             return; // its name says it
         }
         self.note(path, (st.mode, st.size), |s| &mut s.meta);
@@ -143,7 +140,7 @@ impl Reads {
     /// `path` opened as `file` (node `node`).
     pub(super) fn opened(&self, path: &[u8], node: usize, file: &Rc<dyn OpenFile>) {
         let dir = file.stat().file_type() == S_IFDIR;
-        if self.named.is_some() && !dir {
+        if self.named && !dir {
             return; // its name says it
         }
         let hash = if dir { listing_hash(self.fs, node) } else { contents_hash(&**file) };
@@ -171,7 +168,7 @@ impl Reads {
         }
         self.rechecks.set(self.rechecks.get() + 1);
         let seen = self.seen.borrow().clone();
-        let changed = seen.into_iter().find(|(path, was)| observe(self.latest, Some(self.latest), self.var.map_or(Kind::Tracked, |v| v.kind()), path, was) != *was).map(|(path, _)| self.full(&path));
+        let changed = seen.into_iter().find(|(path, was)| observe(self.latest, Some(self.latest), &self.var.map_or(Kind::Tracked, |v| v.kind()), path, was) != *was).map(|(path, _)| self.full(&path));
         if changed.is_none() {
             *self.verified.borrow_mut() = tree;
         }
@@ -187,14 +184,15 @@ impl Reads {
 
     /// How many paths were seen.
     pub fn len(&self) -> usize {
-        self.seen.borrow().len() - usize::from(self.named.is_some())
+        self.seen.borrow().len() - usize::from(self.named)
     }
 
     /// Forgets everything (for a new run of the program).
     pub fn clear(&self) {
         let mut seen = self.seen.borrow_mut();
         seen.clear();
-        if let Some(id) = self.named {
+        // The identity this run starts with.
+        if let Some(Kind::Named(id)) = self.var.map(|v| v.kind()) {
             seen.insert(NAMED.to_vec(), Seen { link: Some(id.as_bytes().to_vec()), ..Seen::default() });
         }
         *self.inconsistent.borrow_mut() = None;
@@ -273,12 +271,12 @@ impl Reads {
 /// it was observed. `lasting`: `fs` itself, if it lives for the run (its
 /// files can be opened, for one without [`contents`](FileSystem::contents)).
 fn holds(fs: &dyn FileSystem, lasting: Option<&'static dyn FileSystem>, kind: Kind, exported: &[u8]) -> bool {
-    parse(exported).is_some_and(|seen| seen.iter().all(|(path, was)| observe(fs, lasting, kind, path, was) == *was))
+    parse(exported).is_some_and(|seen| seen.iter().all(|(path, was)| observe(fs, lasting, &kind, path, was) == *was))
 }
 
 /// `path` as `fs` (of kind `kind`) has it now, in the ways `was` observed
 /// it (`lasting`: as for [`holds`]).
-fn observe(fs: &dyn FileSystem, lasting: Option<&'static dyn FileSystem>, kind: Kind, path: &[u8], was: &Seen) -> Seen {
+fn observe(fs: &dyn FileSystem, lasting: Option<&'static dyn FileSystem>, kind: &Kind, path: &[u8], was: &Seen) -> Seen {
     if path == NAMED {
         let id = match kind {
             Kind::Named(id) => Some(id.as_bytes().to_vec()),

@@ -76,7 +76,7 @@ impl In {
     /// path, a directory in one): known before it's fetched, and what its
     /// reads are relative to. A run decides with it alone and needs the
     /// tree only to execute.
-    fn named(self) -> Option<&'static str> {
+    fn named(self) -> Option<alloc::rc::Rc<str>> {
         match self.0.kind() {
             Kind::Named(id) => Some(id),
             _ => None,
@@ -87,7 +87,7 @@ impl In {
     /// content-addressed input's by its identity, others path by path.
     fn holds(self, set: &[u8]) -> bool {
         match self.named() {
-            Some(id) => Reads::hold_named(id, set),
+            Some(id) => Reads::hold_named(&id, set),
             None => Reads::hold_in(self.0, set),
         }
     }
