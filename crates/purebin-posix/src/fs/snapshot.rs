@@ -102,7 +102,7 @@ impl purebin::kernel::Subsystem for Snapshot {
         crate::run::now_ms() >= self.checked.get() + CHECK_MS && self.check()
     }
 
-    fn program_exited(&self, _program: &'static purebin::Program) {
+    fn process_exited(&self, _program: &'static purebin::Process) {
         self.check();
     }
 

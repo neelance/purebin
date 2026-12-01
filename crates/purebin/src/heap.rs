@@ -1,5 +1,5 @@
 //! The kernel heap: lets kernel code use `alloc` (`Box`, `Rc`, `Vec`,
-//! `String`) for its own data. Program memory is separate (see
+//! `String`) for its own data. Process memory is separate (see
 //! [`mmu`] and `purebin_posix::mem`).
 //!
 //! - Small blocks (up to 2 KiB) come in power-of-two size classes from 16

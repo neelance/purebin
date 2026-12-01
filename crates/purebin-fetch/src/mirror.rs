@@ -22,7 +22,7 @@
 //!
 //! A file the mirror can't fetch (the network, the server) is an input
 //! the kernel couldn't give: the run of the program that asked is aborted
-//! ([`Program::abort`](purebin::Program::abort)), not answered, and a
+//! ([`Process::abort`](purebin::Process::abort)), not answered, and a
 //! rule starts it again later.
 //!
 //! Shortcuts: GET only, one request per connection (`Connection: close`);

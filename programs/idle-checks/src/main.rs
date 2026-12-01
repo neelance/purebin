@@ -39,7 +39,7 @@ fn setup(k: &mut Kernel) {
 }
 
 /// What the C program here (musl, stdio) calls, of process `p`.
-fn c_syscalls(p: &purebin::Program, fds: &'static sys::fd::Fds, files: &'static sys::fs::Files) {
+fn c_syscalls(p: &purebin::Process, fds: &'static sys::fd::Fds, files: &'static sys::fs::Files) {
     purebin::syscalls!(p, {
         SET_TID_ADDRESS => sys::process::set_tid_address,
         SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,

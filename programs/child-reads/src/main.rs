@@ -9,7 +9,7 @@
 extern crate alloc;
 
 use purebin::syscall::Errno;
-use purebin::{Kernel, Program, println};
+use purebin::{Kernel, Process, println};
 use purebin_posix as sys;
 use sys::fd::Fds;
 use sys::fs::{Files, Source, Tree};
@@ -21,7 +21,7 @@ fn setup(k: &mut Kernel) {
     let src = Source::new();
     src.file("/in.txt", b"one\n");
     // What both get: their files, stdio, exit.
-    let common = move |p: &'static Program, fds: &'static Fds, files: &'static Files| {
+    let common = move |p: &'static Process, fds: &'static Fds, files: &'static Files| {
         purebin::syscalls!(p, {
             SET_TID_ADDRESS => sys::process::set_tid_address,
             GETPID          => sys::process::getpid,

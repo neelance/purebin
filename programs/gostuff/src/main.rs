@@ -15,7 +15,7 @@ use alloc::format;
 use alloc::vec::Vec;
 
 use purebin::syscall::Errno;
-use purebin::{Kernel, Program};
+use purebin::{Kernel, Process};
 use purebin_posix as sys;
 use sys::fd::Fds;
 use sys::fs::{Files, Source};
@@ -154,7 +154,7 @@ fn setup(k: &mut Kernel) {
 /// What every Go program here needs of process `p` (the go command and
 /// its tools): Go's runtime (CPU count, rlimits, memory, signals, threads,
 /// its timer) and reading files.
-fn go_runtime(p: &'static Program, fds: &'static Fds, files: &'static Files) {
+fn go_runtime(p: &'static Process, fds: &'static Fds, files: &'static Files) {
     let poll = sys::poll::Poll::new(fds);
     poll.register_epoll(p); // epoll_create1, epoll_ctl, epoll_pwait
     purebin::syscalls!(p, {
@@ -192,7 +192,7 @@ fn go_runtime(p: &'static Program, fds: &'static Fds, files: &'static Files) {
 
 /// The go command (and its vfork children, until they exec): Go's runtime,
 /// starting its tools, and its work and cache directories.
-fn go_syscalls(p: &'static Program, fds: &'static Fds, files: &'static Files, procs: &'static Processes) {
+fn go_syscalls(p: &'static Process, fds: &'static Fds, files: &'static Files, procs: &'static Processes) {
     go_runtime(p, fds, files);
     let pipes = sys::pipe::Pipes::new(fds); // the tools' output, to the go command
     purebin::syscalls!(p, {
@@ -227,7 +227,7 @@ fn go_syscalls(p: &'static Program, fds: &'static Fds, files: &'static Files, pr
 
 /// The compiler, assembler and linker: Go's runtime and its threads, and
 /// the linker's output (removed first, sized, mapped shared).
-fn tool_syscalls(p: &'static Program, fds: &'static Fds, files: &'static Files) {
+fn tool_syscalls(p: &'static Process, fds: &'static Fds, files: &'static Files) {
     go_runtime(p, fds, files);
     purebin::syscalls!(p, {
         CLONE             => sys::thread::clone, // threads only

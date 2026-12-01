@@ -16,7 +16,7 @@
 //! depends on (b mounts what a's action produces) needn't be named: b
 //! needs it.
 
-use crate::kernel::{Ended, Node, Program};
+use crate::kernel::{Ended, Node, Process};
 
 /// A source of the kernel's exit code: a node whose status is known once
 /// it's done (see the [module docs](self)).
@@ -27,7 +27,7 @@ pub trait ExitCode: Node {
 
 /// A program's exit status once its run ended;
 /// [`EXIT_ABORTED`](crate::kernel::EXIT_ABORTED) for an aborted run.
-impl ExitCode for Program {
+impl ExitCode for Process {
     fn status(&self) -> Option<u32> {
         self.ended().map(|e| match e {
             Ended::Exited(status) => status,

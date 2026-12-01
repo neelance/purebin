@@ -936,7 +936,7 @@ impl purebin::kernel::Subsystem for Loader {
 
 impl purebin::kernel::Subsystem for Files {
     /// Its program needs the values it mounted at setup.
-    fn inputs(&self, program: &purebin::Program, each: &mut dyn FnMut(&'static dyn Node)) {
+    fn inputs(&self, program: &purebin::Process, each: &mut dyn FnMut(&'static dyn Node)) {
         if self.fds.borrow()[0].is_for(program) {
             for n in self.needs.borrow().iter() {
                 each(*n);
@@ -947,7 +947,7 @@ impl purebin::kernel::Subsystem for Files {
     /// Its program starts another run: an empty layer (nothing the last
     /// run wrote is an input of this one); its variables give the trees
     /// they hold now.
-    fn run_starting(&self, _program: &'static purebin::Program) {
+    fn run_starting(&self, _program: &'static purebin::Process) {
         if let Some(layer) = self.layer.get() {
             layer.clear(); // what the last run wrote is gone
             for m in self.mounts.borrow().iter().filter(|m| m.point_in_layer) {
@@ -968,7 +968,7 @@ impl purebin::kernel::Subsystem for Files {
     /// Its image is another process's now (a pooled image: the map's
     /// runs): if these are that process's own files (not a namespace's
     /// it shares), start afresh as for a run.
-    fn attached(&self, program: &'static purebin::Program) {
+    fn attached(&self, program: &'static purebin::Process) {
         if self.fds.borrow()[0].is_for(program) {
             self.run_starting(program);
         }
@@ -1003,7 +1003,7 @@ impl purebin::kernel::Subsystem for Files {
 
 /// Turns a file system error into the handler's error. One that came
 /// from a kernel limit (out of RAM) isn't the program's: its run is
-/// aborted ([`Program::abort`](purebin::Program::abort)).
+/// aborted ([`Process::abort`](purebin::Process::abort)).
 fn limit_error(ctx: &mut Ctx, layer: &Ram, e: Errno) -> Errno {
     if let Some(why) = layer.take_limit() {
         ctx.program().abort(why);

@@ -73,7 +73,7 @@ impl Poll {
     /// the others). `eventfd2`, `ppoll` and `pselect6` stay separate
     /// lines: programs use them without epoll.
     #[track_caller]
-    pub fn register_epoll(&'static self, p: &purebin::Program) {
+    pub fn register_epoll(&'static self, p: &purebin::Process) {
         purebin::syscalls!(p, {
             EPOLL_CREATE1 => self.epoll_create1(),
             EPOLL_CTL     => self.epoll_ctl(),

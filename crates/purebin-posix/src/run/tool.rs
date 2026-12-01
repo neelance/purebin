@@ -9,7 +9,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use purebin::kernel::{EXIT_ABORTED, Ended, Kernel, Node, Program, Template};
+use purebin::kernel::{EXIT_ABORTED, Ended, Kernel, Node, Process, Template};
 use super::execution::{Execution, State as ExecutionState};
 use crate::fd::Fds;
 use crate::fs::{Files, Mounted, OutputEntry, Reads, Tree, Var};
@@ -68,7 +68,7 @@ impl Pointed {
 pub struct Tool {
     pub(super) name: &'static str,
     template: &'static Template,
-    setup: Box<dyn Fn(&'static Program, &'static Fds, &'static Files)>,
+    setup: Box<dyn Fn(&'static Process, &'static Fds, &'static Files)>,
     /// Where each execution mounts its inputs (`/` first, or none there:
     /// its root is [`root`](Self::root)'s).
     pub(super) points: Vec<&'static str>,
@@ -106,7 +106,7 @@ impl Tool {
     /// its programs write their result, by convention); its output is what
     /// [`keep`](Self::keep) keeps of its view when it ends (by default what
     /// it wrote, but under `/tmp`).
-    pub fn new(k: &mut Kernel, name: &'static str, elf: &'static [u8], mounts: &[&'static str], setup: impl Fn(&'static Program, &'static Fds, &'static Files) + 'static) -> &'static Tool {
+    pub fn new(k: &mut Kernel, name: &'static str, elf: &'static [u8], mounts: &[&'static str], setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static) -> &'static Tool {
         let tool = Tool::of(k.template(name, elf), mounts, setup);
         tool.binary.set(Some(purebin::hash::sha256(elf))); // in its runs' keys
         tool
@@ -114,11 +114,11 @@ impl Tool {
 
     /// As [`new`](Self::new), the binary at `path` in each execution's
     /// files (a store path's, among its inputs).
-    pub fn at(k: &mut Kernel, name: &'static str, path: &'static str, mounts: &[&'static str], setup: impl Fn(&'static Program, &'static Fds, &'static Files) + 'static) -> &'static Tool {
+    pub fn at(k: &mut Kernel, name: &'static str, path: &'static str, mounts: &[&'static str], setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static) -> &'static Tool {
         Tool::of(k.template_at(name, path), mounts, setup)
     }
 
-    fn of(template: &'static Template, mounts: &[&'static str], setup: impl Fn(&'static Program, &'static Fds, &'static Files) + 'static) -> &'static Tool {
+    fn of(template: &'static Template, mounts: &[&'static str], setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static) -> &'static Tool {
         let name = template.name();
         assert!(mounts.iter().skip(1).all(|at| *at != "/"), "tool {name}: / is the first mount point, or none");
         for at in mounts {
@@ -290,7 +290,7 @@ impl Tool {
     /// at its output mount point.
     pub(super) fn spawn(&'static self, run: &'static Run, inputs: &[In]) -> &'static Worker {
         let template = self.template;
-        let set_up = |p: &'static Program| {
+        let set_up = |p: &'static Process| {
             let fds = Fds::new(p);
             let points = &self.points;
             let slots: Vec<Pointed> = inputs.iter().map(|i| Pointed::new(*i)).collect();
@@ -341,7 +341,7 @@ impl Tool {
 
 impl Tool {
     /// The worker whose execution `program` is.
-    fn worker_of(&self, program: &Program) -> Option<&'static Worker> {
+    fn worker_of(&self, program: &Process) -> Option<&'static Worker> {
         self.workers.borrow().iter().copied().find(|w| w.execution.borrow().as_ref().is_some_and(|(p, _)| core::ptr::eq(*p, program)))
     }
 }
@@ -358,14 +358,14 @@ impl purebin::kernel::Subsystem for Tool {
     }
 
     /// A worker's program exited: its execution is stored (`Worker::finish`).
-    fn program_exited(&self, program: &'static Program) {
+    fn process_exited(&self, program: &'static Process) {
         if let Some(w) = self.worker_of(program) {
             w.finish(program);
         }
     }
 
     /// An execution's terminal output: its run's last execution's.
-    fn program_wrote(&self, program: &'static Program, bytes: &[u8]) {
+    fn process_wrote(&self, program: &'static Process, bytes: &[u8]) {
         let run = self.worker_of(program).and_then(|w| w.execution.borrow().map(|(_, run)| run));
         if let Some(run) = run {
             run.wrote(bytes);
@@ -390,7 +390,7 @@ pub(super) struct Worker {
     /// What of an execution's view its output keeps.
     keep: &'static dyn Fn(&[u8], OutputEntry) -> bool,
     /// This execution's process and run (none between executions).
-    execution: RefCell<Option<(&'static Program, &'static Run)>>,
+    execution: RefCell<Option<(&'static Process, &'static Run)>>,
 }
 
 impl Worker {
@@ -400,7 +400,7 @@ impl Worker {
     /// start before the run is advanced again); the process is released
     /// once the kernel is idle. On the exit itself, whether or not anything
     /// still needs the run (one no evaluation uses any more).
-    fn finish(&'static self, program: &'static Program) {
+    fn finish(&'static self, program: &'static Process) {
         let Some((_, run)) = self.execution.borrow_mut().take() else { return };
         let label = run.label();
         let ended = program.ended().expect("an exited execution");

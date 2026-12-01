@@ -287,7 +287,7 @@ pub struct Fds {
     /// What fd 0 reads ([`stdin`](Fds::stdin)), restored on a restart.
     stdin_data: Cell<&'static [u8]>,
     /// Its process (none while its image waits in the pool).
-    program: Cell<Option<&'static purebin::Program>>,
+    program: Cell<Option<&'static purebin::Process>>,
     /// What fd 1 writes to, if not the console ([`stdout`](Fds::stdout)),
     /// restored on a restart.
     stdout_file: RefCell<Option<Rc<Open>>>,
@@ -317,19 +317,19 @@ impl Fds {
     /// A new table with stdin (empty: reads give end of file) at fd 0,
     /// stdout (the UART, QEMU stdout) at 1 and stderr (QEMU stderr) at 2,
     /// for `program`. It lives for the rest of the run.
-    pub fn new(program: &'static purebin::Program) -> &'static Fds {
+    pub fn new(program: &'static purebin::Process) -> &'static Fds {
         let fds = Box::leak(Box::new(Fds { table: RefCell::new(stdio(&[], None)), stdin_data: Cell::new(&[]), program: Cell::new(Some(program)), stdout_file: RefCell::new(None), inherited: Cell::new(false), shared: RefCell::default() }));
         purebin::kernel::register_subsystem_for(program, fds);
         fds
     }
 
     /// The program it's for.
-    pub fn program(&self) -> &'static purebin::Program {
+    pub fn program(&self) -> &'static purebin::Process {
         self.program.get().expect("sys::fd::Fds: its image waits in the pool (no process)")
     }
 
     /// True if it's `program`'s table.
-    pub fn is_for(&self, program: &purebin::Program) -> bool {
+    pub fn is_for(&self, program: &purebin::Process) -> bool {
         self.program.get().is_some_and(|p| core::ptr::eq(p, program))
     }
 
@@ -369,7 +369,7 @@ impl Fds {
 
     /// fd 1 writes to stderr (the kernel log, QEMU stderr): a program's
     /// chatter that isn't the kernel's output (`npm`'s summary). Still the
-    /// program's terminal output ([`Subsystem::program_wrote`](purebin::kernel::Subsystem::program_wrote)).
+    /// program's terminal output ([`Subsystem::process_wrote`](purebin::kernel::Subsystem::process_wrote)).
     pub fn stdout_to_stderr(&self) -> &Self {
         self.stdout(Open::new(Rc::new(Stderr), O_WRONLY))
     }
@@ -440,7 +440,7 @@ impl purebin::kernel::Subsystem for Fds {
     /// pipe's reader sees end of file). The next run gets stdin (from the
     /// start), stdout and stderr again; files wired with [`set`](Fds::set)
     /// (pipes) are not restored. The first run has the table as set up.
-    fn program_exited(&self, _program: &'static purebin::Program) {
+    fn process_exited(&self, _program: &'static purebin::Process) {
         self.shared.borrow_mut().clear(); // not written back: its memory is gone
         self.close_all();
         if !self.inherited.get() {
@@ -460,7 +460,7 @@ impl purebin::kernel::Subsystem for Fds {
     /// Its image is another process's now: a table as set up (stdin,
     /// stdout and stderr; [`inherit_from`](Fds::inherit_from) for a
     /// child's).
-    fn attached(&self, program: &'static purebin::Program) {
+    fn attached(&self, program: &'static purebin::Process) {
         self.program.set(Some(program));
         self.shared.borrow_mut().clear();
         self.inherited.set(false);

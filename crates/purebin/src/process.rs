@@ -204,7 +204,7 @@ fn load(file: &crate::Bytes, bias: usize, what: &str) -> Loaded {
 /// program names its dynamic loader in `PT_INTERP`; a subsystem must
 /// provide that file (`sys::fs::Files` does), and the kernel loads it too
 /// and starts there, as Linux does.
-pub(crate) fn load_program(p: &'static crate::Program, file: &crate::Bytes) -> TrapFrame {
+pub(crate) fn load_program(p: &'static crate::Process, file: &crate::Bytes) -> TrapFrame {
     let elf = file.as_slice();
     let (argv, own_envp) = {
         let s = p.state();

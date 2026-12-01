@@ -3,7 +3,7 @@
 A run of the tool "writer" (`programs/aborted-child`'s `bin/writer`:
 writes 1 MiB to `/tmp/big`) whose layer (over `Tool::root`) may hold 256
 KiB (`Files::ram_limit`, in the tool's setup): the write past it fails as when RAM runs out, so the
-kernel aborts the execution (`Program::abort`). An abort isn't a result
+kernel aborts the execution (`Process::abort`). An abort isn't a result
 of the run's inputs: the run's status is known at once (104,
 `EXIT_ABORTED`), and it's executed again after a backoff without any
 input changing; its tool keeps the kernel up meanwhile (`keeps_alive`).

@@ -9,7 +9,7 @@
 #![no_std]
 #![no_main]
 
-use purebin::{Kernel, Program, println};
+use purebin::{Kernel, Process, println};
 use purebin_posix as sys;
 use sys::fs::{Files, Tree};
 use sys::run::Tool;
@@ -17,9 +17,9 @@ use purebin_timeline::Timeline;
 
 purebin::entry!(setup);
 
-/// Program `c` (`user/show.c`: shows what `/b/copy.txt` says), with
+/// Process `c` (`user/show.c`: shows what `/b/copy.txt` says), with
 /// `/src` from `src`; its `Files`.
-fn show(k: &mut Kernel, src: &'static Timeline) -> (&'static Program, &'static Files) {
+fn show(k: &mut Kernel, src: &'static Timeline) -> (&'static Process, &'static Files) {
     let p = k.program(purebin::include_aligned!("../bin/show"), &["show"]);
     p.named("c");
     let fds = sys::fd::Fds::new(p);
@@ -83,7 +83,7 @@ fn setup(k: &mut Kernel) {
 extern crate alloc;
 
 /// What the C program here (musl, stdio) calls, of process `p`.
-fn c_syscalls(p: &purebin::Program, fds: &'static sys::fd::Fds, files: &'static sys::fs::Files) {
+fn c_syscalls(p: &purebin::Process, fds: &'static sys::fd::Fds, files: &'static sys::fs::Files) {
     purebin::syscalls!(p, {
         SET_TID_ADDRESS => sys::process::set_tid_address,
         SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,

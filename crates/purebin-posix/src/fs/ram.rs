@@ -188,7 +188,7 @@ impl Table {
     }
 
     /// Why the last failed operation failed, if it was a kernel limit (out
-    /// of RAM). Clears it. Handlers abort the run (`Program::abort`).
+    /// of RAM). Clears it. Handlers abort the run (`Process::abort`).
     pub fn take_limit(&mut self) -> Option<&'static str> {
         self.limit.take()
     }

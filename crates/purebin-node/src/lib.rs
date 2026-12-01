@@ -27,7 +27,7 @@
 
 extern crate alloc;
 
-use purebin::{Kernel, Program};
+use purebin::{Kernel, Process};
 use purebin_posix as sys;
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree};
@@ -98,15 +98,15 @@ impl Node {
 
     /// A program running Node with `argv`; give it the store with
     /// [`files`](Self::files) (it starts once Node and npm are there).
-    pub fn program(&self, k: &mut Kernel, argv: &'static [&'static str]) -> &'static Program {
+    pub fn program(&self, k: &mut Kernel, argv: &'static [&'static str]) -> &'static Process {
         k.program_at(self.exe, argv)
     }
 
-    /// Program `p`'s descriptors and files over `root` (what the harness
+    /// Process `p`'s descriptors and files over `root` (what the harness
     /// put there), with what every Node program needs: the store at
     /// `/nix/store` (Node, its loader and libraries, by full path) and
     /// `/proc/self/exe` in `root`.
-    pub fn files(&self, p: &'static Program, root: Tree) -> (&'static Fds, &'static Files) {
+    pub fn files(&self, p: &'static Process, root: Tree) -> (&'static Fds, &'static Files) {
         let fds = Fds::new(p);
         let files = Files::new(fds, self.with_exe(root));
         files.mount("/nix/store", self.store());
@@ -142,7 +142,7 @@ impl Node {
     /// program needs beyond that (npm: directories, renames; a server:
     /// `sockets.register(p)`), one line each.
     #[track_caller]
-    pub fn register(&self, p: &Program, fds: &'static Fds, files: &'static Files) {
+    pub fn register(&self, p: &Process, fds: &'static Fds, files: &'static Files) {
         let (poll, pipes) = (Poll::new(fds), Pipes::new(fds));
         // The dynamic loader: open, read and map each library.
         purebin::syscalls!(p, {

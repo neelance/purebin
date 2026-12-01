@@ -37,7 +37,7 @@ use purebin_dashboard_files::FileTree;
 use purebin_net::Net;
 use purebin_host::cache::Cache;
 
-use purebin::{Kernel, Program};
+use purebin::{Kernel, Process};
 use purebin_posix as sys;
 
 /// npm's run (its output: `node_modules`) and the server's.
@@ -142,7 +142,7 @@ const ENV: &[&str] = &["HOME=/root", "PATH=/usr/bin"];
 
 /// Registers what every Node program here needs of program `p`, on these
 /// files and descriptors. Not sockets: each program decides.
-fn register(node: &purebin_node::Node, p: &'static Program, fds: &'static Fds, files: &'static Files) {
+fn register(node: &purebin_node::Node, p: &'static Process, fds: &'static Fds, files: &'static Files) {
     node.register(p, fds, files); // what Node itself needs
     purebin::syscalls!(p, {
         // Who am I.

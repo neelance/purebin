@@ -2,7 +2,7 @@
 //! [`Git`](crate::Git) gives them: for a harness that runs git itself
 //! (`programs/git-clone`), adding what its other programs need.
 
-use purebin::Program;
+use purebin::Process;
 use purebin_net::Sockets;
 use purebin_posix as sys;
 use purebin_posix::fd::Fds;
@@ -12,7 +12,7 @@ use purebin_posix::spawn::Processes;
 
 /// What git and its helper both get: memory, files, descriptors, ids,
 /// threads' basics.
-pub fn common(p: &'static Program, fds: &'static Fds, files: &'static Files, procs: &'static Processes) {
+pub fn common(p: &'static Process, fds: &'static Fds, files: &'static Files, procs: &'static Processes) {
     purebin::syscalls!(p, {
         SET_TID_ADDRESS => sys::process::set_tid_address,
         SET_ROBUST_LIST => sys::thread::set_robust_list,
@@ -73,7 +73,7 @@ pub fn common(p: &'static Program, fds: &'static Fds, files: &'static Files, pro
 /// git-remote-https on top of [`common`]: HTTPS through `sockets` (to the
 /// hosts the caller allowed it), the host's clock (certificate dates) and
 /// real randomness (TLS keys), threads.
-pub fn remote(p: &'static Program, fds: &'static Fds, sockets: &'static Sockets, entropy: &'static HostEntropy) {
+pub fn remote(p: &'static Process, fds: &'static Fds, sockets: &'static Sockets, entropy: &'static HostEntropy) {
     let entropy = sys::random::Entropy::open(entropy);
     let poll = sys::poll::Poll::new(fds);
     purebin::syscalls!(p, {
@@ -101,7 +101,7 @@ pub fn remote(p: &'static Program, fds: &'static Fds, sockets: &'static Sockets,
 /// git on top of [`common`]: the deterministic clock and randomness
 /// (temporary file names), and the programs it starts through `procs`
 /// (pipes, fork/exec, waiting); no network.
-pub fn git(p: &'static Program, fds: &'static Fds, procs: &'static Processes) {
+pub fn git(p: &'static Process, fds: &'static Fds, procs: &'static Processes) {
     let pipes = sys::pipe::Pipes::new(fds);
     let poll = sys::poll::Poll::new(fds);
     purebin::syscalls!(p, {

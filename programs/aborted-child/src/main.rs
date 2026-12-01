@@ -7,7 +7,7 @@
 #![no_main]
 
 use purebin::syscall::Errno;
-use purebin::{Kernel, Program};
+use purebin::{Kernel, Process};
 use purebin_posix as sys;
 use sys::fd::Fds;
 use sys::fs::{Files, Tree};
@@ -17,7 +17,7 @@ purebin::entry!(setup);
 fn setup(k: &mut Kernel) {
     let procs = sys::spawn::Processes::new();
     // What both get: their files, stdio, exit.
-    let common = move |p: &'static Program, fds: &'static Fds, files: &'static Files| {
+    let common = move |p: &'static Process, fds: &'static Fds, files: &'static Files| {
         purebin::syscalls!(p, {
             SET_TID_ADDRESS => sys::process::set_tid_address,
             GETPID          => sys::process::getpid,

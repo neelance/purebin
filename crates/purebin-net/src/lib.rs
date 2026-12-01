@@ -60,7 +60,7 @@ use core::cell::{Cell, OnceCell, RefCell};
 
 use purebin::args::{FdNum, UserPtr};
 use purebin::handler;
-use purebin::Program;
+use purebin::Process;
 use purebin_posix::fd::{EPOLLHUP, EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, O_RDWR, Open, OpenFile, S_IFSOCK, Stat, wait_ready};
 use purebin_posix::pipe::Chan;
 use purebin::syscall::{Ctx, Errno};
@@ -329,7 +329,7 @@ struct Port {
     listening: Cell<bool>,
     /// Accepted ends of new connections, with the peer's address and the
     /// program that connected (none from the host).
-    queue: RefCell<VecDeque<(Stream, Addr, Option<&'static Program>)>>,
+    queue: RefCell<VecDeque<(Stream, Addr, Option<&'static Process>)>>,
 }
 
 impl Drop for Port {
@@ -505,7 +505,7 @@ impl Sockets {
     /// `shutdown`, `sendto`, `recvfrom`. Reading and writing go through
     /// the descriptor table (`fds.read()`, ...), registered separately.
     #[track_caller]
-    pub fn register(&'static self, p: &purebin::Program) {
+    pub fn register(&'static self, p: &purebin::Process) {
         purebin::syscalls!(p, {
             SOCKET      => self.socket(),
             BIND        => self.bind(),
@@ -824,13 +824,13 @@ impl KernelListener {
 #[doc(hidden)]
 pub struct KernelConn {
     stream: Stream,
-    client: Option<&'static Program>,
+    client: Option<&'static Process>,
 }
 
 impl KernelConn {
     /// The program that connected (none for a connection from the host).
     #[doc(hidden)]
-    pub fn client(&self) -> Option<&'static Program> {
+    pub fn client(&self) -> Option<&'static Process> {
         self.client
     }
 

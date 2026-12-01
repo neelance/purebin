@@ -228,7 +228,7 @@ pub fn spawn(frame: TrapFrame, tls: Option<u64>, clear_child_tid: u64) -> Option
 
 /// Creates the first thread of program `program` (index), id `tid`, which
 /// runs in the caller's address space: registers `frame`, the caller's
-/// FP/SIMD registers and TLS (a `vfork` child, `kernel::Program::fork_vm`).
+/// FP/SIMD registers and TLS (a `vfork` child, `kernel::Process::fork_vm`).
 pub(crate) fn spawn_into(program: usize, tid: u64, frame: TrapFrame) {
     let s = new_thread(program, tid, frame).expect("too many threads (MAX_THREADS)");
     crate::simd::save_program(&mut s.fp);

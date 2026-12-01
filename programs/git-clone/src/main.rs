@@ -18,7 +18,7 @@ use alloc::vec::Vec;
 
 use purebin::exit_code::ExitCode;
 use purebin::syscall::Errno;
-use purebin::{Kernel, Program, print, println};
+use purebin::{Kernel, Process, print, println};
 use purebin_net::{Net, Sockets};
 use purebin_posix as sys;
 use purebin_posix::fd::Fds;
@@ -74,7 +74,7 @@ fn setup(k: &mut Kernel) {
     // What every program here gets: git's own base (memory, its files,
     // descriptors, ids: purebin_git::syscalls), and what bash and the
     // tools ask for besides.
-    let common = move |p: &'static Program, fds: &'static Fds, files: &'static Files| {
+    let common = move |p: &'static Process, fds: &'static Fds, files: &'static Files| {
         purebin_git::syscalls::common(p, fds, files, procs);
         purebin::syscalls!(p, {
             GETRESUID       => sys::process::getresuid_root,
@@ -89,7 +89,7 @@ fn setup(k: &mut Kernel) {
     };
     // The deterministic clock and randomness (temporary file names), for
     // the tools.
-    let local = move |p: &'static Program| {
+    let local = move |p: &'static Process| {
         purebin::syscalls!(p, {
             SOCKET          => sys::unavailable, // glibc asks nscd first, then reads /etc/passwd
             CLOCK_GETTIME   => sys::time::clock_gettime,
@@ -107,7 +107,7 @@ fn setup(k: &mut Kernel) {
     });
     // git's message helper for its scripts, and the tools the scripts
     // name: no network, no processes of their own.
-    let tool = move |p: &'static Program, fds: &'static Fds, files: &'static Files| {
+    let tool = move |p: &'static Process, fds: &'static Fds, files: &'static Files| {
         common(p, fds, files);
         local(p);
     };

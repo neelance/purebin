@@ -9,7 +9,7 @@
 //!
 //! An execution ends in one of two ways: it exits with a status, its result
 //! (whatever the status: a failing test is a result too), or the kernel
-//! aborts it ([`Program::abort`](purebin::Program::abort)) because it
+//! aborts it ([`Process::abort`](purebin::Process::abort)) because it
 //! couldn't give the run an input. An aborted run isn't a result: the run
 //! executes again after a backoff (5 s, doubling up to a minute).
 

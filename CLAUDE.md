@@ -19,7 +19,7 @@ To write a kernel for a program, read `README.md` first.
     code modules for reports), syscall (dispatch, stop reports, trace, exit
     summary), args (typed arguments, `handler!`), heap (kernel `alloc`),
     kernel (`Kernel`, `Template`: binary, name, environment, summary
-    counters; `Program`: a process of a template, with its image (syscall
+    counters; `Process`: a process of a template (it runs once), with its image (syscall
     table and subsystem instances; one a process made at run time lets go
     of goes back to its template's pool for the next one, its instances
     taking it on: `Subsystem::attached`); the `Subsystem` hooks), thread
@@ -89,7 +89,7 @@ To write a kernel for a program, read `README.md` first.
     more than their files (a branch's resolution); pooled
     executions, each giving its run its result at exit; `run::execution`:
     `Execution`, one execution of a run, its state (exited with a status,
-    or aborted: `Program::abort`, the kernel couldn't give it an input),
+    or aborted: `Process::abort`, the kernel couldn't give it an input),
     terminal output and cause),
     `console` for fd 1/2 without a table, mem, process, thread, time,
     signal, random (`host_entropy!`).
@@ -244,7 +244,7 @@ every `.purebin_*` section once per kernel (`Records`).
   guest RAM over a QMP socket (`pmemsave`) and quits QEMU.
 - `purebin::exit(code)` → QEMU exit code. Kernel panic 101, unimplemented
   syscall 102, deadlock 103, a run aborted 104
-  (`Program::abort`: the kernel couldn't give it an input; a tool's run
+  (`Process::abort`: the kernel couldn't give it an input; a tool's run
   retries it after a backoff), stopped behind a failure 105 (nothing can
   run and the exit code waits for an output whose producer failed: the
   failures are named, `Node::failed`), program crash 128 + signal.
@@ -275,7 +275,7 @@ every `.purebin_*` section once per kernel (`Records`).
   test) builds kernels that save them on every trap instead: if a crash
   goes away with it, suspect a clobbered register. Thread switches
   save/restore them (`simd::save_program`/`load_program`).
-- A program's or template's state (`Program::state()`,
+- A program's or template's state (`Process::state()`,
   `Template::state()`, `ctx.process()`) is a guard
   that panics if taken twice at once (two `&mut` would be undefined
   behavior): keep it in a short scope, never across calls back into the
@@ -344,7 +344,7 @@ every `.purebin_*` section once per kernel (`Records`).
   It has an unmapped guard page below it (`mmu::init`): an overflow
   faults with "KERNEL STACK OVERFLOW" instead of overwriting statics. Don't
   build big structs on them (debug builds copy them several times);
-  initialize in place instead (see `ProgramState::init`). Exceptions taken
+  initialize in place instead (see `ProcessState::init`). Exceptions taken
   in the kernel run on a small emergency stack (they're always fatal).
 - Every directory under `programs/` must be a crate (`programs/.cargo` is
   excluded); a stray folder there breaks all cargo commands.

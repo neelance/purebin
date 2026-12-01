@@ -27,7 +27,7 @@ fn setup(k: &mut Kernel) {
         // Shortcut: guard pages are not enforced (all pages are RWX).
         MPROTECT        => sys::ignore,
 
-        // Program features: output, HashMap seed, Instant, panic message.
+        // Process features: output, HashMap seed, Instant, panic message.
         WRITE           => sys::console::write,
         GETRANDOM       => sys::random::getrandom_deterministic,
         CLOCK_GETTIME   => sys::time::clock_gettime,

@@ -9,7 +9,7 @@
 
 extern crate alloc;
 
-use purebin::{Kernel, Node, Program, println};
+use purebin::{Kernel, Node, Process, println};
 use purebin_posix as sys;
 use sys::fs::Source;
 
@@ -63,7 +63,7 @@ fn setup(k: &mut Kernel) {
 
 /// `user/say.c` with `argv`: prints its first argument, exits with its
 /// second (0 if none).
-fn say(k: &mut Kernel, argv: &'static [&'static str]) -> &'static Program {
+fn say(k: &mut Kernel, argv: &'static [&'static str]) -> &'static Process {
     let p = k.program(purebin::include_aligned!("../bin/say"), argv);
     let fds = sys::fd::Fds::new(p);
     purebin::syscalls!(p, {

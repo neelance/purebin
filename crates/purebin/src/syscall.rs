@@ -55,7 +55,7 @@ pub type SysResult = Result<u64, Errno>;
 /// A syscall handler: gets the context and the six argument registers x0..x5.
 pub type Handler = fn(&mut Ctx, [u64; 6]) -> SysResult;
 
-/// What [`Program::syscall`](crate::Program::syscall) accepts: a `fn` or a
+/// What [`Process::syscall`](crate::Process::syscall) accepts: a `fn` or a
 /// closure that is `Copy` and captures at most 16 bytes, e.g. a `&'static`
 /// subsystem instance. Subsystems' methods like `fds.read()` return one.
 /// (A trait alias: implemented for every such closure.) Not a wrapper
@@ -74,7 +74,7 @@ pub struct Ctx<'a> {
 
 impl Ctx<'_> {
     /// The program making the syscall (e.g. for a handler that restarts it).
-    pub fn program(&self) -> &'static crate::Program {
+    pub fn program(&self) -> &'static crate::Process {
         crate::kernel::current_program()
     }
 

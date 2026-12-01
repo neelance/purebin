@@ -40,7 +40,7 @@
 //! from its inputs too.
 //!
 //! A program crate configures a [`Kernel`] in its setup function: the
-//! [`Program`] to run, that program's syscall handlers, and what to
+//! [`Process`] to run, that program's syscall handlers, and what to
 //! compute: its exit code ([`Kernel::exit_code`]).
 //!
 //! ```ignore
@@ -89,7 +89,7 @@ pub mod trap;
 pub mod uart;
 pub mod virtio;
 
-pub use kernel::{Ended, Kernel, Node, Program, StateRef, Step, Subsystem, Template, register_subsystem};
+pub use kernel::{Ended, Kernel, Node, Process, StateRef, Step, Subsystem, Template, register_subsystem};
 pub use args::{FdNum, UserPtr};
 pub use bytes::Bytes;
 pub use syscall::{Ctx, Errno, Handler, HandlerFn, SysResult};
