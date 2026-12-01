@@ -85,6 +85,8 @@ pub struct Tool {
     identity: Cell<Option<&'static str>>,
     /// Where an execution's stdout goes in its layer ([`stdout_to`](Self::stdout_to)).
     stdout_to: Cell<Option<&'static str>>,
+    /// Mount points whose inputs can't be written ([`read_only`](Self::read_only)).
+    read_only: RefCell<Vec<&'static str>>,
     /// After an aborted execution: the first wait and the longest (ms).
     pub(super) retry: Cell<(u64, u64)>,
     workers: RefCell<Vec<&'static Worker>>,
@@ -133,6 +135,7 @@ impl Tool {
             binary: Cell::new(None),
             identity: Cell::new(None),
             stdout_to: Cell::new(None),
+            read_only: RefCell::default(),
             retry: Cell::new((super::RETRY_FIRST_MS, super::RETRY_MAX_MS)),
             workers: RefCell::default(),
             runs: RefCell::default(),
@@ -207,6 +210,15 @@ impl Tool {
     pub fn identity(&'static self, label: &'static str) -> &'static Tool {
         assert!(self.runs.borrow().is_empty(), "tool {}: identity before its runs", self.name);
         self.identity.set(Some(label));
+        self
+    }
+
+    /// Its input at mount point `at` is mounted read-only (writes fail
+    /// with `EROFS`, as on a read-only mount: [`Files::mount_read_only`]).
+    /// At setup.
+    pub fn read_only(&'static self, at: &'static str) -> &'static Tool {
+        assert!(self.points.contains(&at), "tool {}: {at} isn't one of its mount points", self.name);
+        self.read_only.borrow_mut().push(at);
         self
     }
 
@@ -288,7 +300,11 @@ impl Tool {
             let root_input = points.first() == Some(&"/");
             let files = if root_input { Files::new(fds, slots[0].mounted()) } else { Files::new(fds, Mounted::Var(self.root_base().expect("a root"))) };
             for (at, slot) in points.iter().zip(&slots).skip(usize::from(root_input)) {
-                files.mount(at, slot.mounted());
+                if self.read_only.borrow().contains(at) {
+                    files.mount_read_only(at, slot.mounted());
+                } else {
+                    files.mount(at, slot.mounted());
+                }
             }
             files.fresh_dir("/out"); // where its result goes, by convention
             // One set per mount point, in order, then the root's (mounted

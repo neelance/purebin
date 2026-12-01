@@ -18,4 +18,4 @@ run 17, 20000 strings
 run 18, 20000 strings
 run 19, 20000 strings
 run 20, 20000 strings
-memory kept across 18 reruns: yes
+memory kept across 18 runs: yes

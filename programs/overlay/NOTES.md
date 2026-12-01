@@ -1,13 +1,15 @@
 # overlay
 
-`bin/overlay` (C, musl, `user/overlay.c`) changes its inputs: it appends
-to a file of the variable's tree at `/in`, deletes a file and makes it
+`bin/overlay` (C, musl, `user/overlay.c`), a tool, changes its inputs:
+it appends to a file of the tree at `/in`, deletes a file and makes it
 again, deletes a directory and makes it again (empty: nothing of the one
 below shows through), renames a file, maps one shared and writes the
 mapping, and tries to write the read-only mount at `/store`. It prints
 what it sees after each change. Everything goes into its layer
-(`fs/overlay.rs`): the second run (`again`) sees the inputs as they were
-and nothing of the first run's files.
+(`fs/overlay.rs`): the second run (`again`, after the first:
+`purebin_timeline::sequence`) sees the inputs as they were and nothing
+of the first run's files. `/store` is mounted read-only
+(`tool.read_only`); every execution's root has `/out`.
 
 The expected output is the kernel's, not Linux's; on Linux the same
 would need an overlayfs over the input (without `redirect_dir`: renaming
