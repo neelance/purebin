@@ -12,7 +12,7 @@ use core::cell::{Cell, RefCell};
 use purebin::kernel::{EXIT_ABORTED, Ended, Kernel, Node, Program, Template};
 use super::execution::{Execution, State as ExecutionState};
 use crate::fd::Fds;
-use crate::fs::{FileSystem, Files, Mounted, OutputEntry, Reads, Tree, Var};
+use crate::fs::{Files, Mounted, OutputEntry, Reads, Tree, Var};
 use super::engine::{RunKey, engine};
 use super::{In, Run, State};
 
@@ -74,7 +74,7 @@ pub struct Tool {
     pub(super) points: Vec<&'static str>,
     /// Without an input at `/`: its executions' root (each writes in its
     /// layer over it; empty if none given).
-    root: Cell<Option<&'static dyn FileSystem>>,
+    root: Cell<Option<&'static dyn Var>>,
     /// What of an execution's view its output keeps ([`keep`](Self::keep)).
     keep: Cell<&'static dyn Fn(&[u8], OutputEntry) -> bool>,
     /// Its binary's SHA-256, if it's embedded ([`new`](Self::new)): in its
@@ -144,18 +144,18 @@ impl Tool {
     /// after the inputs'. At setup.
     pub fn root(&'static self, root: Tree) -> &'static Tool {
         assert!(self.points.first() != Some(&"/"), "tool {}: its root is an input", self.name);
-        self.root.set(Some(root.mount()));
+        self.root.set(Some(root.var()));
         self
     }
 
     /// Its executions' root when none of its inputs is at `/` (an empty
     /// one unless [`root`](Self::root) gave one).
-    pub(super) fn root_base(&self) -> Option<&'static dyn FileSystem> {
+    pub(super) fn root_base(&self) -> Option<&'static dyn Var> {
         if self.points.first() == Some(&"/") {
             return None;
         }
         if self.root.get().is_none() {
-            self.root.set(Some(Tree::empty().mount()));
+            self.root.set(Some(Tree::empty().var()));
         }
         self.root.get()
     }
@@ -273,7 +273,7 @@ impl Tool {
             // into its layer, empty at each start (its root's base,
             // like its inputs, stays as it is).
             let root_input = points.first() == Some(&"/");
-            let files = if root_input { Files::new(fds, slots[0].mounted()) } else { Files::new(fds, self.root_base().expect("a root")) };
+            let files = if root_input { Files::new(fds, slots[0].mounted()) } else { Files::new(fds, Mounted::Var(self.root_base().expect("a root"))) };
             for (at, slot) in points.iter().zip(&slots).skip(usize::from(root_input)) {
                 files.mount(at, slot.mounted());
             }

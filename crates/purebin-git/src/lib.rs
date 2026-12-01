@@ -227,12 +227,12 @@ impl Git {
         let root = Tree::empty().dir("/tmp").file("/root/.gitconfig", b"[init]\n\ttemplateDir =\n[advice]\n\tdetachedHead = false\n");
         let out = Ram::new();
         let store = nix.store_of(&[git, cacert]);
-        // One namespace for git and the processes it starts.
-        let ns = purebin_posix::fs::Namespace::new(root, move |files| {
+        // One namespace for git and the processes it starts, its root
+        // with /etc/hosts (the hosts it may reach, resolved at boot).
+        let ns = purebin_posix::fs::Namespace::new(net.with_hosts(root), move |files| {
             files.mount("/out", out);
             files.mount("/dev", purebin_posix::fs::Dev::new());
             files.mount("/nix/store", store);
-            files.mount("/etc/hosts", net.hosts()); // the hosts it may reach, resolved at boot
         });
         let outbound: &'static RefCell<Vec<&'static HostOutbound>> = Box::leak(Box::default());
         let procs = purebin_posix::spawn::Processes::new();

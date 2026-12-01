@@ -65,12 +65,12 @@ fn setup(k: &mut Kernel) {
     let (repo, copy) = (Output::new(), Output::new());
     repo.continues();
     copy.continues();
-    // One namespace for git and every process it starts.
+    // One namespace for git and every process it starts, its root with
+    // /etc/hosts: git starts once GitHub's address is known.
     let root: &'static Tree = alloc::boxed::Box::leak(alloc::boxed::Box::new(root)); // the exec handler reads it
-    let ns = sys::fs::Namespace::new(root.clone(), move |files| {
+    let ns = sys::fs::Namespace::new(net.with_hosts(root.clone()), move |files| {
         files.mount("/dev", sys::fs::Dev::new());
         files.mount("/nix/store", store);
-        files.mount("/etc/hosts", net.hosts()); // git starts once GitHub's address is known
         files.output("/repo", repo);
         files.output("/copy", copy);
     });

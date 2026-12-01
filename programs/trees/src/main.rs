@@ -6,6 +6,8 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
 use purebin::{Kernel, println};
 use purebin_posix as sys;
 use sys::fs::{Files, Ram, Source, Tree, Var};
@@ -25,14 +27,14 @@ fn setup(k: &mut Kernel) {
     let ram = Ram::new();
     ram.file("/src/a.txt", b"alpha\n").file("/src/b.txt", b"beta\n").file("/doc/readme", b"read me\n").symlink("/link", "src/a.txt");
     println!("a Ram with t2's files hashes as t2: {}", Tree::from_fs(ram).hash() == t2.hash());
-    let view = t2.mount();
-    println!("t2's mounted view, read back, hashes as t2: {}", Tree::from_fs(view).hash() == t2.hash());
+    let view: &'static sys::fs::TreeFs = alloc::boxed::Box::leak(alloc::boxed::Box::new(t2.view()));
+    println!("t2's view, read back, hashes as t2: {}", Tree::from_fs(view).hash() == t2.hash());
 
     // `user/show.c`: prints files of /data, then /src/a.txt twice.
     let p = k.program(purebin::include_aligned!("../bin/show"), &["show"]);
     let fds = sys::fd::Fds::new(p);
     let files = Files::new(fds, Tree::empty());
-    files.mount("/data", view);
+    files.mount("/data", t2.clone());
     // A variable: the run is given its tree as the run starts.
     let src = Source::new();
     src.file("/a.txt", b"one\n");

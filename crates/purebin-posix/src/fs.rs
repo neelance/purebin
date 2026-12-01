@@ -19,10 +19,11 @@
 //! files the program looked for but didn't find (listed in the summary). A
 //! file system implements [`FileSystem`]: lookup, stat, open (into an
 //! [`OpenFile`] for the descriptor table) and, if writable, create, remove
-//! and rename. A program's root and mounts are trees ([`Tree`]), or
-//! variables holding them; it writes in its layer over them, a writable
-//! file system in RAM (`fs/ram.rs`). [`ReadOnly`] serves embedded files
-//! without copying them.
+//! and rename. A program's inputs, its root and what's mounted, are
+//! variables holding trees ([`Var`], a [`Tree`] one that always holds
+//! it); it writes in its layer over them, a writable file system in RAM
+//! (`fs/ram.rs`). Other file systems mounted aren't inputs: written in
+//! place, or made at each open (`/dev`, `/proc`).
 //!
 //! Between runs, **trees are values** and **a run writes only into a
 //! layer of its own**: what changes over time is a variable holding
@@ -70,8 +71,6 @@ mod generated;
 mod output;
 mod overlay;
 mod ram;
-#[doc(hidden)]
-pub mod read_only;
 mod reads;
 mod snapshot;
 mod source;
@@ -82,7 +81,6 @@ mod var;
 pub use ram::Ram;
 pub use overlay::{OutputEntry, written_except_tmp, written_under};
 use overlay::{Resolved, Under};
-pub use read_only::ReadOnly;
 pub use dev::Dev;
 pub use generated::Generated;
 pub use reads::Reads;
@@ -92,9 +90,11 @@ pub use output::Output;
 pub use tree::{Item, Tree, TreeBuilder, TreeFs};
 pub use var::{LastReady, Subtree, Var, at, last_ready};
 
-/// What [`Files::mount`] takes: a file system, or a variable holding
-/// trees ([`Var`]: a [`Source`], an [`Output`], a map's result, a
-/// checkout), of which each run is given the tree it holds then.
+/// What [`Files::mount`] takes: an input, a variable holding trees
+/// ([`Var`]: a [`Tree`], a [`Source`], an [`Output`], a map's result, a
+/// checkout), of which each run is given the tree it holds then; or a
+/// file system the program writes in place or that makes its files at
+/// each open (`/dev`, `/proc`): not an input.
 #[derive(Clone, Copy)]
 pub enum Mounted {
     Fs(&'static dyn FileSystem),
@@ -132,11 +132,10 @@ impl From<&'static dyn FileSystem> for Mounted {
     }
 }
 
-/// A tree that never changes (the harness's: a root, a tool's root):
-/// mounted as its [`mount`](Tree::mount).
+/// A tree: a variable that always holds it ([`Tree::var`]).
 impl From<Tree> for Mounted {
     fn from(tree: Tree) -> Mounted {
-        Mounted::Fs(tree.mount())
+        Mounted::Var(tree.var())
     }
 }
 
@@ -210,7 +209,7 @@ impl Access {
 }
 
 /// How a file system's contents are fixed, which says what a cache key
-/// needs of it ([`FileSystem::kind`]).
+/// needs of it ([`Var::kind`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     /// Content-addressed: a path names its contents (the Nix store, at
@@ -245,24 +244,6 @@ pub trait FileSystem {
     /// Creates an empty file (the caller checked nothing is there).
     fn create(&self, _path: &[u8]) -> Result<usize, Errno> {
         Err(Errno::EROFS)
-    }
-    /// For a value produced while the kernel runs (an output, a map's
-    /// tree, a checkout, a store path's tree): what says it's there. A
-    /// program that mounts it at setup ([`Files::mount`]) starts only once
-    /// it is: it's one of the program's [inputs](purebin::Program::inputs).
-    fn ready_signal(&'static self) -> Option<&'static dyn Node> {
-        None
-    }
-    /// What a cache key needs of it ([`Kind`]). Tracked unless it says
-    /// otherwise: a file system that forgets costs some hashing, never a
-    /// wrong cache hit.
-    fn kind(&self) -> Kind {
-        Kind::Tracked
-    }
-    /// Its files are made at each open ([`Generated`]): not an input a
-    /// cache key can hold.
-    fn made_at_open(&self) -> bool {
-        false
     }
     /// Creates a directory (`EEXIST` if anything is there).
     fn mkdir(&self, _path: &[u8]) -> Result<usize, Errno> {
@@ -521,8 +502,8 @@ pub struct Files {
     /// What each run is given of the variables it mounted
     /// ([`mount`](Files::mount)).
     bound: RefCell<Vec<&'static var::Shows>>,
-    /// The values its program mounted at setup, its inputs in the
-    /// kernel's graph ([`FileSystem::ready_signal`]).
+    /// The variables its program mounted at setup, its inputs in the
+    /// kernel's graph.
     needs: RefCell<Vec<&'static dyn Node>>,
     /// Directories its layer starts each run with ([`fresh_dir`](Files::fresh_dir)).
     fresh: RefCell<Vec<&'static str>>,
@@ -657,24 +638,22 @@ impl Files {
         Ok(st)
     }
 
-    /// Mounts a file system or a variable at `at` (absolute). The
-    /// directory is created in the file system above, if it can be, so
-    /// listings there show it.
+    /// Mounts an input or a file system at `at` (absolute); listings of
+    /// the directory above show it.
     ///
-    /// A variable holding trees ([`Var`]: a [`Source`], an [`Output`], a
-    /// map's result, a checkout) is an input whose tree is fixed for each
-    /// run: a run is given the tree the variable holds when it starts, and
-    /// keeps it while the variable takes new ones. Mounting a variable, or
-    /// a file system that isn't there yet ([`ready_signal`](FileSystem::ready_signal):
-    /// a closure's store, `/etc/hosts`), is depending on it: at setup, the
-    /// program starts once it's there.
+    /// An input is a variable holding trees ([`Var`]: a [`Tree`], a
+    /// [`Source`], an [`Output`], a map's result, a checkout), whose tree
+    /// is fixed for each run: a run is given the tree the variable holds
+    /// when it starts, and keeps it while the variable takes new ones.
+    /// Mounting one is depending on it: at setup, the program starts once
+    /// it's ready (a closure's store, once fetched). What the program
+    /// writes there goes into its layer (`fs/overlay.rs`), never into the
+    /// input, and its reads are recorded ([`inputs`](Self::inputs)).
     ///
-    /// What the program writes there goes into its layer (`fs/overlay.rs`),
-    /// never into what's mounted: that's so for a read-only file system or
-    /// a variable (and the root). A writable file system mounted
-    /// (`/dev`) or one made at each open (`/proc`) is written in place.
+    /// A file system mounted (`/dev`, `/proc`) isn't an input: it's
+    /// written in place, or makes its files at each open.
     ///
-    /// The root, `/`, is mounted first, by [`Files::new`].
+    /// The root, `/`, is mounted first, by [`Files::new`]: an input.
     pub fn mount(&self, at: &str, m: impl Into<Mounted>) -> &Self {
         self.mount_with(at, m, false)
     }
@@ -691,21 +670,20 @@ impl Files {
 
     fn mount_with(&self, at: &str, m: impl Into<Mounted>, read_only: bool) -> &Self {
         let m = m.into();
-        let (signal, fs, latest): (Option<&'static dyn Node>, &'static dyn FileSystem, &'static dyn FileSystem) = match m {
-            Mounted::Fs(fs) => (fs.ready_signal(), fs, fs),
+        let (fs, latest): (&'static dyn FileSystem, &'static dyn FileSystem) = match m {
+            Mounted::Fs(fs) => (fs, fs),
             Mounted::Var(var) => {
                 let bound = var::Shows::bound(var);
                 self.bound.borrow_mut().push(bound);
-                (Some(var), bound, var::Shows::latest(var))
+                if purebin::kernel::setting_up().is_none() {
+                    self.needs.borrow_mut().push(var); // an input of its program (at setup: the first)
+                }
+                (bound, var::Shows::latest(var))
             }
         };
-        if let Some(signal) = signal
-            && purebin::kernel::setting_up().is_none()
-        {
-            self.needs.borrow_mut().push(signal); // an input of its program (at setup: the first)
-        }
         let root = self.mounts.borrow().is_empty();
         assert_eq!(root, at == "/", "Files::new mounts the root, first: {at}");
+        assert!(!root || m.var().is_some(), "Files::new: the root is an input (a tree or a variable)");
         if root {
             self.layer.set(Some(Ram::new()));
         }
@@ -793,14 +771,13 @@ impl Files {
                 let _ = above.mkdir(rel.as_bytes());
             }
         }
-        // Under the layer: an input, whose reads are recorded. Written in
-        // place (a writable file system, one made at each open): not one.
-        let root = self.mounts.borrow().is_empty();
-        let overlaid = root || (fs.read_only() && !fs.made_at_open());
+        // Under the layer: an input, whose reads are recorded. A file
+        // system (written in place, made at each open): not one.
+        let overlaid = var.is_some();
         if overlaid {
             self.tracked.borrow_mut().push(Reads::new(fs, latest, var, at.as_bytes()));
         }
-        let read_only = read_only || matches!(fs.kind(), Kind::Named(_));
+        let read_only = read_only || var.is_some_and(|v| matches!(v.kind(), Kind::Named(_)));
         self.mounts.borrow_mut().push(Mount { at, fs, under: Under { overlaid, read_only }, point_in_layer });
         self
     }

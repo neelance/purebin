@@ -219,9 +219,6 @@ mode, offset, `O_APPEND`, `O_NONBLOCK` and blocking for every kind of
 file; files return `EAGAIN`) and one byte channel for pipes and sockets
 (`sys::pipe::Chan`). Left, each a simplification of its own:
 
-- **`ReadOnly` as a frozen `Ram`**: `Ram` already serves embedded bytes in
-  place; `ReadOnly` keeps a second node table, open-file type and listing
-  (~250 lines). Size: M.
 - **One-component lookups**: `lookup(dir, name)` with entries stored as
   {parent, name} would make renaming a directory easy and make `Host`'s
   9P walks linear in the depth (today each lookup walks from the root).

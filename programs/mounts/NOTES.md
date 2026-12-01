@@ -2,8 +2,9 @@
 
 Kernel for `bin/mounts`: a static C program (musl, `zig cc`) that checks
 path behavior across a mount point. The kernel mounts a writable file
-system at `/mnt` (a `Ram`, written in place, not in the layer) and a `ReadOnly` one at `/ro` (`files.mount`). It tests the library's `sys::fs::Files`,
-not a real application.
+system at `/mnt` (a `Ram`, written in place, not in the layer) and a
+tree at `/ro` (`files.mount_read_only`). It tests the library's
+`sys::fs::Files`, not a real application.
 
 Each line prints what happened, so `expected.txt` is the output of the
 same binary on a real Linux kernel (7.1, arm64, a Podman VM) with a tmpfs

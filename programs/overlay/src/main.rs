@@ -27,7 +27,7 @@ fn setup(k: &mut Kernel) {
     let fds = sys::fd::Fds::new(p);
     let files = sys::fs::Files::new(fds, root);
     files.mount("/in", Timeline::new(&[("the input", input)]));
-    files.mount_read_only("/store", Tree::empty().file("/s.txt", b"stored\n").mount());
+    files.mount_read_only("/store", Tree::empty().file("/s.txt", b"stored\n"));
 
     purebin::syscalls!(p, {
         SET_TID_ADDRESS   => sys::process::set_tid_address,

@@ -100,9 +100,15 @@ impl In {
     }
 }
 
-/// What a program mounts, if it's a variable: a run's inputs are (a file
-/// system isn't one: a tree's is, [`Tree`]; a changing one's snapshots
-/// are, [`Snapshot`](crate::fs::Snapshot)).
+/// A tree: a variable that always holds it.
+impl From<crate::fs::Tree> for In {
+    fn from(tree: crate::fs::Tree) -> In {
+        In(tree.var())
+    }
+}
+
+/// What a program mounts, if it's an input (a variable): a run's inputs
+/// are; a file system mounted (`/dev`) isn't one.
 impl From<Mounted> for In {
     fn from(m: Mounted) -> In {
         match m.var() {
@@ -379,7 +385,7 @@ impl Run {
         let holds = |sets: &[Vec<u8>]| {
             sets.len() == inputs.len() + usize::from(root.is_some())
                 && inputs.iter().zip(sets).all(|(input, set)| input.holds(set))
-                && root.is_none_or(|root| Reads::hold_on(root, &sets[inputs.len()]))
+                && root.is_none_or(|root| Reads::hold_in(root, &sets[inputs.len()]))
         };
         let mut started = None;
         let mut start = || {

@@ -44,14 +44,16 @@ To write a kernel for a program, read `README.md` first.
     `fs/ram.rs`: the layer's writable files in RAM (`Ram`, doc-hidden:
     also git's `/out` and tests' file systems written in place);
     `fs/tree.rs`: `Tree`,
-    an immutable tree (shared updates, a Merkle hash, `tree.mount()`);
+    an immutable tree (shared updates, a Merkle hash);
     `fs/var.rs`: `Var`, a variable holding trees (a `Source`, an `Output`,
-    a map's result, a checkout), of which `Files::mount` gives each run
-    the tree it holds when the run starts; `fs/source.rs`: `Source`, a tree
-    the harness edits; `fs/read_only.rs`:
-    embedded files in place; `fs/reads.rs`: read tracking,
+    a map's result, a checkout; a `Tree` mounted is one that always
+    holds it, `tree.var()`): every input is one, of which `Files::mount`
+    gives each run the tree it holds when the run starts (a file system
+    mounted, `/dev`, `/proc`, isn't an input: written in place or made
+    at each open); `fs/source.rs`: `Source`, a tree
+    the harness edits; `fs/reads.rs`: read tracking,
     of the inputs: the root and every mount under the layer, by kind
-    (`FileSystem::kind`: `Kind::Named` by name, else `Tracked`, by
+    (`Var::kind`: `Kind::Named` by name, else `Tracked`, by
     content; `files.inputs()`, the root's first);
     `fs/output.rs`: what a program's run wrote at a path (in its layer),
     published as a `Tree` on exit 0 (ready only then: after a failure or

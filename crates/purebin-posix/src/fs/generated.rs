@@ -76,9 +76,6 @@ impl FileSystem for Generated {
     fn read_only(&self) -> bool {
         true
     }
-    fn made_at_open(&self) -> bool {
-        true
-    }
     fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {
         if node != 0 {
             return Vec::new();

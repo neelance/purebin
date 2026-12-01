@@ -19,10 +19,7 @@ fn setup(k: &mut Kernel) {
     let fds = sys::fd::Fds::new(p);
     let files = sys::fs::Files::new(fds, root);
     files.mount("/mnt", sys::fs::Ram::new());
-    let ro = sys::fs::ReadOnly::new();
-    ro.file("/data.txt", b"read-only data");
-    ro.file("/sub/x.txt", b"x");
-    files.mount_read_only("/ro", ro);
+    files.mount_read_only("/ro", sys::fs::Tree::empty().file("/data.txt", b"read-only data").file("/sub/x.txt", b"x"));
 
     // Static musl C.
     purebin::syscalls!(p, {

@@ -107,11 +107,33 @@ impl Shows {
     }
 }
 
-read_only_through!(Shows, self => self.get(), {
-    fn kind(&self) -> Kind {
-        self.var.kind()
+read_only_through!(Shows, self => self.get(), {});
+
+/// A variable that always holds the same tree (the harness's: a root, a
+/// tool's root, any tree mounted): mounted, a tree is one.
+pub(super) struct Constant(pub(super) Tree);
+
+/// Always there.
+impl Node for Constant {
+    fn ready(&self) -> bool {
+        true
     }
-});
+}
+
+impl Var for Constant {
+    fn tree(&self) -> Tree {
+        self.0.clone()
+    }
+}
+
+impl Tree {
+    /// This tree as a variable that always holds it: how it's mounted
+    /// ([`Files::mount`](super::Files::mount)) or given to a run. Lives
+    /// for the rest of the run.
+    pub fn var(self) -> &'static dyn Var {
+        Box::leak(Box::new(Constant(self)))
+    }
+}
 
 /// A variable that keeps the last value its input had while ready
 /// ([`last_ready`]): ready once the input has been, and from then on.

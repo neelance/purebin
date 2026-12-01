@@ -239,12 +239,11 @@ impl Net {
         Box::leak(Box::new(Serving { net: self, port, server }))
     }
 
-    /// `/etc/hosts` as a value: one read-only file with the allowed
-    /// hosts' addresses, there once every name resolved (QEMU's DNS, at
-    /// boot). Mount it at `/etc/hosts`: the program starts once the names
-    /// are known.
-    pub fn hosts(&'static self) -> &'static dyn purebin_posix::fs::FileSystem {
-        Box::leak(Box::new(Hosts { net: self, file: core::cell::OnceCell::new() }))
+    /// `root` with `/etc/hosts` (the allowed hosts' addresses), as a
+    /// variable: ready once every name resolved (QEMU's DNS, at boot).
+    /// A program's root: it starts once the names are known.
+    pub fn with_hosts(&'static self, root: purebin_posix::fs::Tree) -> &'static dyn purebin_posix::fs::Var {
+        Box::leak(Box::new(WithHosts { net: self, root, tree: core::cell::OnceCell::new() }))
     }
 
     /// `/etc/hosts` lines for the allowed hosts that resolved.
@@ -899,32 +898,14 @@ impl purebin::kernel::Node for Serving {
     }
 }
 
-/// `/etc/hosts` as a file system whose root is the file ([`Net::hosts`]),
-/// a tree of its own (the file, at `/hosts`) once the names resolved.
-struct Hosts {
+/// A root with `/etc/hosts` once the names resolved ([`Net::with_hosts`]).
+struct WithHosts {
     net: &'static Net,
-    file: core::cell::OnceCell<&'static dyn purebin_posix::fs::FileSystem>,
+    root: purebin_posix::fs::Tree,
+    tree: core::cell::OnceCell<purebin_posix::fs::Tree>,
 }
 
-impl Hosts {
-    /// The tree holding the file, once the names resolved.
-    fn tree(&self) -> Result<&'static dyn purebin_posix::fs::FileSystem, Errno> {
-        if let Some(fs) = self.file.get() {
-            return Ok(*fs);
-        }
-        if !self.net.outbound_resolved() {
-            return Err(Errno::ENOENT);
-        }
-        Ok(*self.file.get_or_init(|| purebin_posix::fs::Tree::empty().file("/hosts", purebin::leak(self.net.hosts_file())).mount()))
-    }
-
-    /// The file's node, once the names resolved.
-    fn node(&self) -> Result<usize, Errno> {
-        self.tree()?.lookup(b"hosts")
-    }
-}
-
-impl purebin::kernel::Node for Hosts {
+impl purebin::kernel::Node for WithHosts {
     fn ready(&self) -> bool {
         self.net.outbound_resolved()
     }
@@ -934,30 +915,13 @@ impl purebin::kernel::Node for Hosts {
     }
 }
 
-impl purebin_posix::fs::FileSystem for Hosts {
-    fn lookup(&self, path: &[u8]) -> Result<usize, Errno> {
-        if !path.is_empty() {
-            return Err(Errno::ENOTDIR);
+/// The root alone until the names resolved.
+impl purebin_posix::fs::Var for WithHosts {
+    fn tree(&self) -> purebin_posix::fs::Tree {
+        if !self.net.outbound_resolved() {
+            return self.root.clone();
         }
-        self.node()
-    }
-    fn stat(&self, node: usize) -> Stat {
-        self.tree().expect("a node of it").stat(node)
-    }
-    fn open(&'static self, node: usize, access: purebin_posix::fs::Access) -> Result<Rc<dyn OpenFile>, Errno> {
-        if access.write {
-            return Err(Errno::EROFS);
-        }
-        self.tree()?.open(node, access)
-    }
-    fn contents(&self, node: usize) -> Option<purebin::Bytes> {
-        self.tree().ok()?.contents(node)
-    }
-    fn read_only(&self) -> bool {
-        true
-    }
-    fn ready_signal(&'static self) -> Option<&'static dyn purebin::kernel::Node> {
-        Some(self)
+        self.tree.get_or_init(|| self.root.file("/etc/hosts", purebin::leak(self.net.hosts_file()))).clone()
     }
 }
 

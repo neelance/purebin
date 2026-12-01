@@ -90,7 +90,7 @@ const NAMED: &[u8] = b"\0named";
 impl Reads {
     #[doc(hidden)]
     pub fn new(fs: &'static dyn FileSystem, latest: &'static dyn FileSystem, var: Option<&'static dyn super::Var>, at: &[u8]) -> &'static Reads {
-        let named = match fs.kind() {
+        let named = match var.map_or(Kind::Tracked, |v| v.kind()) {
             Kind::Named(id) => Some(id),
             _ => None,
         };
@@ -171,7 +171,7 @@ impl Reads {
         }
         self.rechecks.set(self.rechecks.get() + 1);
         let seen = self.seen.borrow().clone();
-        let changed = seen.into_iter().find(|(path, was)| observe(self.latest, Some(self.latest), self.latest.kind(), path, was) != *was).map(|(path, _)| self.full(&path));
+        let changed = seen.into_iter().find(|(path, was)| observe(self.latest, Some(self.latest), self.var.map_or(Kind::Tracked, |v| v.kind()), path, was) != *was).map(|(path, _)| self.full(&path));
         if changed.is_none() {
             *self.verified.borrow_mut() = tree;
         }
@@ -219,8 +219,7 @@ impl Reads {
     /// The observations as text, one line per path, sorted: the path
     /// (within the file system), then kind, mode and size, content hash,
     /// link target, separated by tabs (`-`: not observed). For the cache:
-    /// [`hold_in`](Self::hold_in) and [`hold_on`](Self::hold_on) check it
-    /// against an input again.
+    /// [`hold_in`](Self::hold_in) checks it against an input again.
     #[doc(hidden)]
     pub fn export(&self) -> Vec<u8> {
         let mut out = Vec::new();
@@ -266,13 +265,6 @@ impl Reads {
     #[doc(hidden)]
     pub fn hold_named(identity: &str, exported: &[u8]) -> bool {
         parse(exported).is_some_and(|seen| seen.get(NAMED).and_then(|s| s.link.as_deref()) == Some(identity.as_bytes()))
-    }
-
-    /// True if `fs`, as it is now, looks as `exported` says (a file system
-    /// that isn't a variable's tree: a tool's root).
-    #[doc(hidden)]
-    pub fn hold_on(fs: &'static dyn FileSystem, exported: &[u8]) -> bool {
-        holds(fs, Some(fs), fs.kind(), exported)
     }
 
 }

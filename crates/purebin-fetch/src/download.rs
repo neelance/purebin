@@ -196,7 +196,7 @@ impl Downloads {
         let armcap = leak_str(format!("OPENSSL_armcap={:#x}", openssl_armcap(purebin::arch::hwcaps().0)).as_bytes());
         p.env(Box::leak(alloc::vec![armcap, leak_str(format!("SSL_CERT_FILE={CACERT}/etc/ssl/certs/ca-bundle.crt").as_bytes())].into_boxed_slice()));
         let fds = purebin_posix::fd::Fds::new(p);
-        let files = Files::new(fds, root);
+        let files = Files::new(fds, net.with_hosts(root)); // the hosts it may reach, resolved at boot
         files.mount("/in", input);
         let sockets = Sockets::new(net, fds);
         let entropy = purebin_posix::random::Entropy::open(purebin_posix::host_entropy!());
@@ -278,7 +278,6 @@ impl Downloads {
         let (curl, cacert) = (nix.closure_from_cache(curl_rec.path()), nix.closure_from_cache(cacert_rec.path()));
         d.curl.set(Some([curl, cacert]));
         files.mount("/nix/store", nix.store_of(&[curl, cacert])); // its binary and CA bundle
-        files.mount("/etc/hosts", net.hosts()); // the hosts it may reach, resolved at boot
         d
     }
 

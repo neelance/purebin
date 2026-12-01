@@ -7,7 +7,7 @@
 //! let t1 = sys::fs::Tree::empty().file("/src/a.txt", b"alpha\n");
 //! let t2 = t1.file("/src/b.txt", b"beta\n");   // t1 is as it was
 //! assert!(t1.hash() != t2.hash());
-//! files.mount("/data", t2.mount());             // read-only, for a program
+//! files.mount("/data", t2);                     // an input of a program
 //! ```
 //!
 //! A tree's [`hash`](Tree::hash) is a SHA-256 over its contents (a
@@ -29,7 +29,6 @@
 //! and frees it once the next is shown and the kernel is idle.
 
 use alloc::borrow::Cow;
-use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -413,14 +412,6 @@ impl Tree {
             Entry::Dir(d) => Some(Tree(d)),
             _ => None,
         }
-    }
-
-    /// A read-only file system showing this tree, to mount in a program's
-    /// [`Files`](super::Files) at setup: it lives for the rest of the run
-    /// (a variable's trees are shown through views that go with them:
-    /// mount the variable instead). It never changes.
-    pub fn mount(&self) -> &'static dyn FileSystem {
-        Box::leak(Box::new(self.view()))
     }
 
     /// This tree as a file system of its own, freed when dropped (to look
