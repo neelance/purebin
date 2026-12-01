@@ -1,5 +1,5 @@
 //! A test that advances in phases: the phases are data (versions of an
-//! input, a program's runs), and one node moves from one to the next, once
+//! input, a tool's runs), and one node moves from one to the next, once
 //! the last one's result is known.
 //!
 //! - [`Timeline`]: versions of a tree, one after another, as a variable
@@ -14,11 +14,11 @@
 //! let v1 = v0.file("/lib/greet.js", NEW_GREET_JS);
 //! let app = purebin_timeline::Timeline::new(&[("the app", v0), ("edit lib/greet.js", v1)]);
 //! server_files.mount("/app", app);           // the server sees one version, then the next
-//! k.exit_code(purebin_timeline::steps(fetch, app.len(), move |step, status| {
+//! let get = fetch.run(&["fetch"], &[net.serving(8080, server).into()]); // executes again when what's served changes
+//! k.exit_code(purebin_timeline::steps(get, app.len(), move |step, status| {
 //!     /* report */
 //!     if let Some(label) = app.next(step) {  // the next version
 //!         println!("-- {label}");
-//!         fetch.rerun();                     // a program observes it again
 //!     }
 //! }));
 //! ```
@@ -28,10 +28,9 @@
 //! instead of editing an input from a callback. The one thing that changes
 //! over time is which version the timeline holds, and only the observing
 //! node moves it ([`next`](Timeline::next)): once what it observes is
-//! known for version *n*. A program observing it is put back to waiting
-//! ([`Program::rerun`](purebin::Program::rerun)), and the scheduler starts it again once what it
-//! needs is ready for the new version (a server serving it); a map or a
-//! tool's run notices the change itself.
+//! known for version *n*. What observes it notices the change itself: a
+//! tool's run whose inputs changed decides again (and executes once what
+//! it needs is ready for the new version), a map's runs too.
 //!
 //! Built on the public graph only ([`Node`], [`ExitCode`], [`Var`]): no
 //! kernel internals.
@@ -100,9 +99,8 @@ impl From<&'static Timeline> for Mounted {
 /// `source` observed `count` times, one after another: each time its
 /// status is known, `next(step, status)` (step 0, 1, ...) reports what it
 /// shows and, unless it was the last step, changes what `source` depends
-/// on for the next (moves a timeline on, sets a program's next arguments
-/// and [reruns](purebin::Program::rerun) it), which makes its status unknown until
-/// it's computed again. Its own status, after the last step, is
+/// on for the next (moves a timeline on), which makes its status unknown
+/// until it's computed again. Its own status, after the last step, is
 /// `source`'s. If `next` changes nothing `source` depends on, the next
 /// step is observed at once.
 pub fn steps(source: &'static dyn ExitCode, count: usize, next: impl Fn(usize, u32) + 'static) -> &'static dyn ExitCode {

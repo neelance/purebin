@@ -293,17 +293,20 @@ every `.purebin_*` section once per kernel (`Records`).
   paths, and programs; the goals: the kernel's exit code, `k.exit_code(p)`
   or several programs' merged (`purebin::exit_code`), and servers,
   `k.serve(p)` (a program or a run); the model: `Node`'s docs);
-  the fetchers (downloads, git) are goal nodes too, starting their
-  programs when something waits for them; else subsystems' `idle()`
+  the fetchers (downloads, git) are goal nodes too, needing their
+  runs when something waits for them; else subsystems' `idle()`
   hooks run (the Nix store unpacking what was fetched), else, the exit
   code being known, the kernel exits with it (whatever still serves or
   watches); and the CPU spins until the next deadline or poll. A test
   that advances in phases is a node too: `purebin_timeline::steps(source, n,
   next)` observes its source n times, `next` reporting and moving an
-  input on (a `Timeline` of versions) or rerunning a program
-  (`then` for one report). A client of a server in the same `Net` waits for it through
-  `sockets.connects_to(net.serving(port, Some(server_run)))`; `p.rerun()` runs an
-  ended program again through the graph.
+  input on (a `Timeline` of versions) (`then` for one report);
+  `purebin_timeline::sequence(sources, report)` observes sources one
+  after another, each needed only once the last was reported (a tool's
+  runs with different arguments). A program runs once. A client of a
+  server in the same `Net` is a run whose input is
+  `net.serving(port, server)`: what's served, named by the server's
+  identity (`Run::identity`; `purebin_net::Server`).
   The scheduler (`thread::pick`) is the one place that decides to go on,
   exit (no thread left: with its exit code, `k.exit_code`), report a
   deadlock, or, when the exit code waits behind a failure (an output whose

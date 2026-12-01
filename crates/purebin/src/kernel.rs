@@ -148,8 +148,9 @@ impl Kernel {
     /// descriptor tables, a file system). A program runs only when
     /// something needs it: the kernel's exit code comes from it
     /// ([`exit_code`](Self::exit_code)), the harness serves it
-    /// ([`serve`](Self::serve)), or a node needs it (a tool's run, a
-    /// test's next step: [`Program::rerun`]).
+    /// ([`serve`](Self::serve)), or a node needs it. It runs once: a
+    /// program to run again with other arguments is a tool's run each
+    /// time (`purebin_posix::run`).
     ///
     /// The short form of a [`Template`] (binary, name, environment) plus
     /// its first process (the returned [`Program`], with its own syscall
@@ -680,25 +681,20 @@ impl Program {
 }
 
 impl Program {
-    /// Starts the program again from the beginning, as a new process with
-    /// the same syscall table: its threads end, subsystems let go of what
-    /// it held (its descriptors close), its address space and memory are
-    /// freed, and the binary is loaded into a fresh address space with a new
-    /// main thread (same pid). Subsystems prepare the new run first
-    /// ([`Subsystem::run_starting`]: e.g. its root file system is put back
-    /// as set up, so what a run wrote there isn't the next one's input).
-    /// The scheduler's, once the program is needed and its inputs are
-    /// ready ([`rerun`](Self::rerun) to run one again).
-    fn restart(&self) {
+    /// Starts a waiting program (the scheduler, once a goal needs it and
+    /// its inputs are ready); does nothing if it has started already. Its
+    /// binary is loaded into a fresh address space with a main thread.
+    /// Subsystems prepare the run first ([`Subsystem::run_starting`]).
+    fn start(&self) {
+        if !self.is_waiting() {
+            return;
+        }
+        crate::klog!("[{}] starting", self.name());
         let (index, pid) = {
             let s = self.state();
             (s.index, s.pid)
         };
         let me: &'static Program = get().programs.get(index).expect("not one of this kernel's programs");
-        // Ends the run that is going on; one that exited already ended.
-        if self.is_running() {
-            end_program(me);
-        }
         me.state().cwd = &[]; // a run starts at the root
         for sub in hooks(me) {
             sub.run_starting(me);
@@ -828,16 +824,6 @@ impl Program {
         }
     }
 
-    /// Sets the arguments of its next start (e.g. a tool run with
-    /// different arguments each time): copied, its own until replaced.
-    pub fn set_argv(&self, argv: &[&str]) -> &Self {
-        let (strings, list) = Strings::of(argv);
-        let mut s = self.state();
-        s.argv = list;
-        s.owned.argv = strings; // the old copy goes
-        self
-    }
-
 
     /// Passes each node it needs to `each`: the values it mounts (its
     /// subsystems say, [`Subsystem::inputs`]). A producer's inputs are its
@@ -848,36 +834,14 @@ impl Program {
         }
     }
 
-    /// True while the program has never started (or was put back to wait,
-    /// [`rerun`](Self::rerun)): nothing needed it yet, or what it needs
-    /// isn't there ([`inputs`](Self::inputs)).
+    /// True while the program hasn't started: nothing needed it yet, or
+    /// what it needs isn't there ([`inputs`](Self::inputs)).
     fn is_waiting(&self) -> bool {
         self.state().life == Life::Waiting
     }
 
-    /// Runs an ended program again through the graph: it waits until it's
-    /// needed and what it needs is ready, as before its first start (a
-    /// client to run again once its server is back up). Ends a run going
-    /// on first.
-    pub fn rerun(&'static self) {
-        if self.is_running() {
-            end_program(self);
-        }
-        self.state().life = Life::Waiting;
-    }
-
-    /// Starts a waiting program (the scheduler, when a goal needs it);
-    /// does nothing if it has started already.
-    fn start(&self) {
-        if self.is_waiting() {
-            crate::klog!("[{}] starting", self.name());
-            self.restart();
-        }
-    }
-
-    /// How its last run ended, if it did (and it wasn't started again
-    /// since): it exited, or the kernel aborted it. `None` while it runs
-    /// or waits to start.
+    /// How its run ended, if it did: it exited, or the kernel aborted it.
+    /// `None` while it runs or waits to start.
     pub fn ended(&self) -> Option<Ended> {
         match self.state().life {
             Life::Ended(e) => Some(e),
@@ -1185,11 +1149,9 @@ pub trait Subsystem {
     /// instance's processes): its inputs in the graph. `Files` answers
     /// with the values the program mounted.
     fn inputs(&self, _program: &Program, _each: &mut dyn FnMut(&'static dyn Node)) {}
-    /// A program is about to start a run of its own (the first, or again:
-    /// [`Program::rerun`]). Its
-    /// last run has ended, its binary isn't loaded yet. Not for a spawned
-    /// process or an `execve` (the same run goes on). E.g. its root file
-    /// system is put back as set up.
+    /// A program is about to start its run: its binary isn't loaded yet.
+    /// Not for a spawned process or an `execve` (the same run goes on); a
+    /// pooled image's next execution is [`attached`](Self::attached).
     fn run_starting(&self, _program: &'static Program) {}
     /// `program` wrote `bytes` to the console (its stdout or stderr):
     /// its terminal output ([`wrote_to_console`]).
@@ -1302,9 +1264,8 @@ pub enum Step {
     WaitsOutside,
 }
 
-/// A program as a value of the graph: ready once it has started (a
-/// goal's run is wanted once; `rerun` puts it back to wait), its inputs what it
-/// waits for, advanced by starting it.
+/// A program as a value of the graph: ready once it has started (it runs
+/// once), its inputs what it waits for, advanced by starting it.
 impl Node for Program {
     fn ready(&self) -> bool {
         !self.is_waiting()
@@ -1671,9 +1632,8 @@ impl Program {
         self.state().pid
     }
 
-    /// Its arguments (as of its last start or exec). Copied ones (a
-    /// spawn's, an exec's, [`set_argv`](Self::set_argv)'s) are its own:
-    /// use them before it's released, execs or gets new ones.
+    /// Its arguments (as of its start or exec). Copied ones (a spawn's, an
+    /// exec's) are its own: use them before it's released or execs.
     pub fn argv(&self) -> &'static [&'static str] {
         self.state().argv
     }
