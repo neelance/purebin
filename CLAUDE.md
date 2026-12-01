@@ -20,9 +20,11 @@ To write a kernel for a program, read `README.md` first.
     summary), args (typed arguments, `handler!`), heap (kernel `alloc`),
     kernel (`Kernel`, `Program`: binary, name, environment, summary
     counters; `Process`: a process of a program (it runs once), with its image (syscall
-    table and subsystem instances; one a process made at run time lets go
-    of goes back to its program's pool for the next one, its instances
-    taking it on: `Subsystem::attached`); the `Subsystem` hooks), thread
+    table and subsystem instances; nothing set up is freed, so what a
+    process made at run time lets go of is reused: its image by the next
+    process of its program, its instances taking it on
+    (`Subsystem::attached`), its slot by the next process, with a new
+    pid); the `Subsystem` hooks), thread
     (threads on the one CPU: switching, block/wake, deadlock report),
     clock, bytes (`Bytes`: file contents, embedded or counted page
     frames, freed with their last holder; a page mapped from them holds

@@ -306,11 +306,14 @@ pub struct Program {
 /// threads, pid and exit status. Made by [`Kernel::process`] (it runs
 /// once, started when needed), or at run time (a child, a tool's
 /// execution); lives for the rest of the run, so handles can be kept and
-/// used together (`&'static Process`, methods take `&self`). A process
-/// made at run time that's let go of ([`release`](Process::release)) is
-/// reused for the next one of its program: a tool's pooled image runs
-/// one execution after another in the same `Process` (same pid), each a
-/// fresh address space and main thread.
+/// used together (`&'static Process`, methods take `&self`). Nothing set
+/// up is ever freed (handlers hold their instances as `&'static`), so
+/// what a process made at run time leaves when it's let go of
+/// ([`release`](Process::release)) is reused: its slot by the next
+/// process made (of any program, with a new pid), its image (syscall
+/// table and subsystem instances, [`Subsystem::attached`]) by the next
+/// process of its program. Memory then grows only to the most processes
+/// that existed at once. A tool's executions are such processes.
 pub struct Process {
     template: Cell<&'static Program>,
     state: Guarded<ProcessState>,
