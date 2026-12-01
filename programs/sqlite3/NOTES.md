@@ -1,18 +1,44 @@
 # sqlite3
 
 Kernel for nixpkgs' SQLite 3.54.0 shell (aarch64-linux, glibc, from
-cache.nixos.org), run as `sqlite3 -readonly /data/app.db` with
-`files/queries.sql` on stdin, no env.
+cache.nixos.org), run twice, one after the other
+(`purebin_timeline::sequence`), each a process with files of its own
+and the same syscall table, no env:
+
+1. `sqlite3 -readonly /data/app.db` with `files/queries.sql` on stdin:
+   queries on the embedded database.
+2. `sqlite3 /data/new.db` with `files/script.sql` on stdin: it creates a
+   new database, inserts 2000 rows in a transaction, creates an index,
+   updates, deletes, queries, and runs `PRAGMA integrity_check`. The
+   database (~400 KB) and its rollback journal (`/data/new.db-journal`,
+   created and deleted on every commit) live in the process's layer.
+
+## How the expected output was made
+
+The first part: the kernel's output, checked by hand. The second: the
+Mac's own `sqlite3` (3.54.0) on the same script:
+
+```bash
+sqlite3 new.db < files/script.sql
+```
+
+It matches exactly, including `PRAGMA page_count` (100), so the database
+pages SQLite wrote through our kernel have the same layout as on a real
+file system.
 
 ## Shortcuts taken
 
 - `fcntl` locks (`F_SETLK`/`F_SETLKW`) are always granted (`fds.fcntl()`).
-  Safe: single process, single thread, and the database is opened read-only.
+  Safe: one process at a time, single thread.
+- `fchown` (SQLite gives the journal the database's owner when running as
+  root) does nothing: every file belongs to root. `fsync` and `fdatasync`
+  do nothing: files are in RAM, there is nothing to make durable.
+- `mremap` grows by copying (the old pages are freed).
 - `faccessat` (`sys::fs::faccessat`): embedded files exist and are readable,
   anything else is `ENOENT`. Safe: SQLite only checks for the database and
   its (absent) journal files.
-- `/data` is not a directory in the fs (`newfstatat("/data")` → `ENOENT`);
-  SQLite's path canonicalisation tolerates it and only needs the file.
+- The first run's `/data` is only the database's parent (made with it);
+  the second's is an empty directory.
 - `munmap` frees the pages' RAM, but the addresses are never reused (a
   20 KiB db needs little).
 - No `HOME`: the shell asks glibc for the user's entry (glibc tries nscd
@@ -32,7 +58,8 @@ Hydra's `nixpkgs:unstable:sqlite.aarch64-linux`, build 354663314);
 `purebin_fetch::nix` fetches its closure (it, glibc, zlib) with every
 signature and hash checked, and the program sees it at `/nix/store`,
 where its loader and libraries are by full path. `files/app.db` and
-`files/queries.sql` are the database and stdin.
+`files/queries.sql` are the first run's database and stdin,
+`files/script.sql` the second's stdin.
 
 ## History
 

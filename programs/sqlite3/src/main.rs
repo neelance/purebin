@@ -1,11 +1,15 @@
 //! Kernel for nixpkgs' `sqlite3` shell (glibc), fetched from
-//! cache.nixos.org with its closure (`purebin_fetch::nix`). See NOTES.md
-//! for the shortcuts taken.
+//! cache.nixos.org with its closure (`purebin_fetch::nix`), run twice, one
+//! after the other: read-only queries on an embedded database, then a
+//! script that creates and writes a new database. See NOTES.md for the
+//! shortcuts taken.
 
 #![no_std]
 #![no_main]
 
 use purebin::Kernel;
+use purebin::exit_code::ExitCode;
+use purebin_fetch::nix::Closure;
 use purebin_posix as sys;
 
 /// nixpkgs' sqlite (the shell's output), from Hydra's
@@ -19,18 +23,24 @@ fn setup(k: &mut Kernel) {
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
     let downloads = purebin_fetch::download::Downloads::new(k, cache, purebin_net::Net::new());
     let sqlite = downloads.nix().closure(SQLITE);
-    let p = k.process_at(sqlite.file("bin/sqlite3"), &["sqlite3", "-readonly", "/data/app.db"]);
+    // Queries on the embedded database, opened read-only.
+    let read = shell(k, sqlite, &["sqlite3", "-readonly", "/data/app.db"], sys::fs::Tree::empty().file("/data/app.db", include_bytes!("../files/app.db")), include_bytes!("../files/queries.sql"));
+    // A new database (in /data, which must exist) and its rollback journal.
+    let write = shell(k, sqlite, &["sqlite3", "/data/new.db"], sys::fs::Tree::empty().dir("/data"), include_bytes!("../files/script.sql"));
+    // One after the other: the second starts once the first ended.
+    k.exit_code(purebin_timeline::sequence(&[read as &'static dyn ExitCode, write], |_, _| {}));
+}
 
-    // Files (a tree at /, which the program writes over in its layer),
-    // file descriptors (stdin, stdout, stderr, open files) and the path
-    // syscalls over them.
-    let root = sys::fs::Tree::empty().file("/data/app.db", include_bytes!("../files/app.db"));
+/// The shell with `argv`, its files `root` (which it writes over in its
+/// layer) and the closure at /nix/store, `stdin` on fd 0.
+fn shell(k: &mut Kernel, sqlite: &'static Closure, argv: &'static [&'static str], root: sys::fs::Tree, stdin: &'static [u8]) -> &'static purebin::Process {
+    let p = k.process_at(sqlite.file("bin/sqlite3"), argv);
     let fds = sys::fd::Fds::new(p);
     let files = sys::fs::Files::new(fds, root);
     // Its closure at /nix/store, where its loader (PT_INTERP), glibc and
     // zlib are, by full path: a value, so p starts once it's here.
     files.mount("/nix/store", sqlite.store());
-    fds.stdin(include_bytes!("../files/queries.sql"));
+    fds.stdin(stdin);
 
     purebin::syscalls!(p, {
         // Startup: glibc's loader maps the libraries from the store
@@ -58,18 +68,26 @@ fn setup(k: &mut Kernel) {
         MMAP              => fds.mmap(),
         MPROTECT          => sys::ignore,
         MUNMAP            => sys::mem::munmap,
+        MREMAP            => sys::mem::mremap_copy,
 
-        // The database file and stdin. Shortcut: fcntl locks are always granted
-        // (single process, read-only database).
+        // The database, its rollback journal and stdin. Shortcuts: fcntl
+        // locks are always granted (single process); fchown does nothing
+        // (all files are root's); fsync and fdatasync do nothing (files
+        // are in RAM).
         OPENAT            => files.openat(),
         FACCESSAT         => files.faccessat(),
         FSTAT             => fds.fstat(),
         NEWFSTATAT        => files.newfstatat(),
         FCNTL             => fds.fcntl(),
+        FCHOWN            => fds.fchown_fchmod_ignore(),
         READ              => fds.read(),
         READV             => fds.readv(),
         PREAD64           => fds.pread64(),
+        PWRITE64          => fds.pwrite64(),
         LSEEK             => fds.lseek(),
+        FSYNC             => fds.fsync(),
+        FDATASYNC         => fds.fsync(),
+        UNLINKAT          => files.unlinkat(),
         CLOSE             => fds.close(),
 
         // Output.
@@ -78,5 +96,5 @@ fn setup(k: &mut Kernel) {
         WRITEV            => fds.writev(),
         EXIT_GROUP        => sys::process::exit,
     });
-    k.exit_code(p);
+    p
 }

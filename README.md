@@ -305,7 +305,7 @@ Typical sets (see `programs/*/src/main.rs`):
   `FCNTL` (locks), `PREAD64`, `READ`, `READV`, `LSEEK`, `CLOSE`,
   `GETPID`, `GETUID`, `GETEUID`, `CLOCK_GETTIME`, `RT_SIGACTION`,
   `RT_SIGPROCMASK` (`programs/sqlite3`); writing adds `PWRITE64`, `FSYNC`,
-  `UNLINKAT`, `FCHOWN`, `MREMAP` (`programs/sqlite3-rw`).
+  `UNLINKAT`, `FCHOWN`, `MREMAP` (`programs/sqlite3`).
 - **Directories:** `OPENAT`, `GETDENTS64`, `NEWFSTATAT`, `MKDIRAT`,
   `UNLINKAT` (`AT_REMOVEDIR`), `CLOSE`, `LSEEK` for `rewinddir`; zig's
   musl `opendir` asks for the CPU count (`SCHED_GETAFFINITY`).

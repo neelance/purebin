@@ -797,15 +797,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "restart"
-version = "0.1.0"
-dependencies = [
- "purebin",
- "purebin-posix",
- "purebin-timeline",
-]
-
-[[package]]
 name = "retry-run"
 version = "0.1.0"
 dependencies = [
@@ -953,17 +944,7 @@ dependencies = [
  "purebin-host",
  "purebin-net",
  "purebin-posix",
-]
-
-[[package]]
-name = "sqlite3-rw"
-version = "0.1.0"
-dependencies = [
- "purebin",
- "purebin-fetch",
- "purebin-host",
- "purebin-net",
- "purebin-posix",
+ "purebin-timeline",
 ]
 
 [[package]]
