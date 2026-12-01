@@ -13,8 +13,10 @@ The revision is a kernel argument (`purebin::kernel_arg!("rev")`), not
 part of the kernel image, so every revision runs the same kernel. A
 commit id needs no network once its tree is in the cache
 (`target/purebin-cache/downloads`), and then git isn't even fetched; a
-branch or tag is resolved with `git ls-remote` every time, then looked
-up by its commit. The fetcher is git from the Nix store (`purebin_git`,
+branch or tag is resolved with `git ls-remote` as of the world
+(`git.resolve(.., sys::run::world())`: the boot time, so at every boot,
+unless `world=` is given, which takes an earlier boot's answer from the
+cache), then looked up by its commit. The fetcher is git from the Nix store (`purebin_git`,
 `purebin_fetch::nix`): only its HTTPS helper may reach the network, github.com:443
 only.
 

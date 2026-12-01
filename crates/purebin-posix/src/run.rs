@@ -30,9 +30,11 @@
 mod engine;
 pub mod execution;
 mod tool;
+mod world;
 
 pub use engine::{Answer, Engine, RunKey, use_engine};
 pub use tool::Tool;
+pub use world::{World, world};
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -397,7 +399,7 @@ impl Run {
         // It can execute only with its content-addressed inputs here; until
         // then the engine only says whether something stored holds.
         let here = inputs.iter().filter(|i| i.named().is_some()).all(|i| i.var().ready());
-        let answer = self.tool.engine().decide(&self.key, &holds, here.then_some(&mut start as &mut dyn FnMut() -> &'static dyn Node));
+        let answer = engine::engine().decide(&self.key, &holds, here.then_some(&mut start as &mut dyn FnMut() -> &'static dyn Node));
         let state = match answer {
             Answer::Hit(status, tree, terminal, reads) => {
                 self.read(reads);

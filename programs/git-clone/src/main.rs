@@ -130,7 +130,7 @@ fn setup(k: &mut Kernel) {
     // repositories as the last command left them; no network of its
     // own. What a run leaves is the repositories, whole (the next
     // command's input), and the hook's note.
-    let git_tool = Tool::at(k, "git", git.file("bin/git"), &["/", "/nix/store", "/repo", "/copy"], move |p, fds, files| {
+    let git_tool = Tool::at(k, "git", git.file("bin/git"), &["/", "/nix/store", "/repo", "/copy", "/world"], move |p, fds, files| {
         files.mount("/dev", sys::fs::Dev::new());
         procs.started(p, fds, files);
         common(p, fds, files);
@@ -187,9 +187,11 @@ fn setup(k: &mut Kernel) {
     });
 
     // The commands, a chain of runs: each one's repositories are the
-    // last one's output (the clone starts from empty ones). A command
-    // that fails stops the chain: the next waits for an output that
-    // never comes.
+    // last one's output (the clone starts from empty ones), and the world
+    // an input (the clone and the fetch read the remote as it is now). A
+    // command that fails stops the chain: the next waits for an output
+    // that never comes.
+    let world = sys::run::world();
     let empty: &'static dyn sys::fs::Var = Tree::empty().var();
     let mut runs: Vec<&'static Run> = Vec::new();
     for argv in core::iter::once(CLONE).chain(STEPS.iter().copied()) {
@@ -197,7 +199,7 @@ fn setup(k: &mut Kernel) {
             None => (empty.into(), empty.into()),
             Some(last) => (last.output().at("/repo").into(), last.output().at("/copy").into()),
         };
-        runs.push(git_tool.run(argv, &[root_var.into(), store.into(), repo, copy]));
+        runs.push(git_tool.run(argv, &[root_var.into(), store.into(), repo, copy, world.into()]));
     }
     // The output: each command's status, observed one after another (the
     // next is needed only once the last one is reported).

@@ -707,6 +707,18 @@ impl Ram {
     pub(super) fn truncate(&self, node: usize, len: usize) -> Result<(), Errno> {
         self.table.borrow_mut().truncate(node, len)
     }
+    /// Appends `bytes` to the file at `path` (made, with its parents, if
+    /// it isn't there).
+    pub(super) fn append(&self, path: &[u8], bytes: &[u8]) -> Result<(), Errno> {
+        let mut t = self.table.borrow_mut();
+        let idx = match t.lookup(path) {
+            Ok(idx) => idx,
+            Err(_) => t.create(path)?,
+        };
+        let end = t.file(idx).len();
+        t.write_at(idx, end, bytes)
+    }
+
     /// Creates a symbolic link at `path` to `target` (the caller checked
     /// nothing is there and the parent directory exists).
     pub(super) fn make_link(&self, path: &[u8], target: &[u8]) -> Result<usize, Errno> {

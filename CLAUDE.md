@@ -51,7 +51,7 @@ To write a kernel for a program, read `README.md` first.
     gives each run the tree it holds when the run starts (a file system
     mounted, `/dev`, `/proc`, isn't an input: nothing can be created in
     it, its files are devices or made at each open; programs write only
-    in their layer; `sys::fd::Capture`: a stdout the kernel reads); `fs/source.rs`: `Source`, a tree
+    in their layer); `fs/source.rs`: `Source`, a tree
     the harness edits; `fs/reads.rs`: read tracking,
     of the inputs: the root and every mount under the layer, by kind
     (`Var::kind`: `Kind::Named` by name, else `Tracked`, by
@@ -82,7 +82,11 @@ To write a kernel for a program, read `README.md` first.
     execution writes in its layer, which starts with an empty `/out`
     (the result, by convention); its output is what `tool.keep(filter)`
     keeps of its view at exit (default `fs::written_except_tmp`;
-    `fs::written_under`), `run.output().at("/out")` a directory of it; pooled
+    `fs::written_under`, `fs::under`; `tool.stdout_to(path)`: its stdout
+    a file of it), `run.output().at("/out")` a directory of it;
+    `run::world()`: the world's state, one value per kernel (kernel
+    argument `world=`, else the boot time), an input of runs that depend on
+    more than their files (a branch's resolution); pooled
     executions, each giving its run its result at exit; `run::execution`:
     `Execution`, one execution of a run, its state (exited with a status,
     or aborted: `Program::abort`, the kernel couldn't give it an input),
@@ -125,7 +129,8 @@ To write a kernel for a program, read `README.md` first.
     `npm_registry()`: a mirror of registry.npmjs.org's tarballs for npm,
     `purebin_fetch::mirror`; `npm_registry_unpinned(label)`: also the
     package metadata, frozen under a label, for `npm install`), `purebin-git` (a repository's tree at
-    a commit, branch or tag: resolved and shallow-cloned by git from the
+    a commit (`git.checkout`), or a branch or tag resolved as of the
+    world (`git.resolve(url, name, world)`); shallow-cloned by git from the
     Nix store, run as processes with only its HTTPS helper on the
     network; cached by commit; `syscalls`: git's and the helper's
     tables), `purebin-map` (a tool run per item of an

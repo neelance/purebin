@@ -607,6 +607,14 @@ impl Files {
         }
     }
 
+    /// A file for writing only that appends to `path` (absolute) in the
+    /// layer of the run going on when it's written, made there by the
+    /// first write: a tool's stdout in its output ([`Tool::stdout_to`](crate::run::Tool::stdout_to)).
+    pub fn appender(&'static self, path: &'static str) -> Rc<dyn OpenFile> {
+        assert!(path.starts_with('/'), "appender: an absolute path: {path}");
+        Rc::new(Appender { files: self, path: Path::parse(path.as_bytes()).expect("appender: a path"), stat: crate::fd::new_anon_inode(crate::fd::S_IFREG | 0o644) })
+    }
+
     /// Each run's layer starts with an empty directory at `at` (absolute;
     /// its parent there already): where the program writes its result by
     /// convention (a tool's `/out`). Made by the run: in its output.
@@ -897,6 +905,27 @@ impl Files {
 
 /// A process's view of the [`Files`] it shares with its program, for the
 /// loader ([`Subsystem::file`](purebin::kernel::Subsystem::file)).
+/// A file appending to a path in the current run's layer ([`Files::appender`]).
+struct Appender {
+    files: &'static Files,
+    path: Path,
+    stat: Stat,
+}
+
+impl OpenFile for Appender {
+    fn write(&self, ctx: &mut Ctx, buf: &[u8], _off: usize) -> Result<usize, Errno> {
+        let layer = self.files.layer();
+        layer.append(self.path.as_bytes(), buf).map_err(|e| limit_error(ctx, layer, e))?;
+        Ok(buf.len())
+    }
+    fn stat(&self) -> Stat {
+        self.stat
+    }
+    fn readiness(&self) -> Option<u32> {
+        Some(crate::fd::EPOLLOUT)
+    }
+}
+
 struct Loader(&'static Files);
 
 impl purebin::kernel::Subsystem for Loader {

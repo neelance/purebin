@@ -26,7 +26,13 @@ fn setup(k: &mut Kernel) {
     let downloads = purebin_fetch::download::Downloads::new(k, cache, net);
     let git = purebin_git::Git::new(k, downloads.nix(), net);
     git.allow(purebin_net::outbound!("github.com", 443));
-    let src = git.checkout(URL, rev);
+    // A commit as it is; a name (a branch, a tag) resolved on the remote
+    // as of the world (the boot time unless `world=` is given).
+    let src = if rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit()) {
+        git.checkout(URL, rev)
+    } else {
+        git.checkout(URL, git.resolve(URL, rev, purebin_posix::run::world()))
+    };
     // The output: the checkout's status (1 if it can't be had); once
     // known, its tree.
     k.exit_code(purebin_timeline::then(src, move |_| {

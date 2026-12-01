@@ -21,8 +21,8 @@
 //! of the fetcher (`download`, curl with `--parallel`, at most 15
 //! connections per host, as npm), which starts once the kernel has
 //! resolved the names of the allowed hosts. The fetcher is a tool with
-//! one run, always executed (never answered from the action cache), and
-//! executed again whenever its list changes. Its files: `/in/list`, a curl config naming what to
+//! one run, executed again whenever its list changes (what it fetches is
+//! pinned, so it's computed from the list, like any run). Its files: `/in/list`, a curl config naming what to
 //! download (`url = "..."`, `output = "/out/<n>"`) and where its hosts
 //! are (`resolve = "host:port:ip"`: the kernel's answers, so curl needs no
 //! DNS), `/out` for what it writes (its output), `/etc/hosts` with the
@@ -196,8 +196,9 @@ impl Downloads {
         let input = Source::new();
         let outbound: &'static Outbound = Box::leak(Box::default());
         let entropy = purebin_posix::random::Entropy::open(purebin_posix::host_entropy!());
-        // Its binary: curl from its store (an input). Its runs fetch from
-        // the network: always executed (the kernel checks what they get).
+        // Its binary: curl from its store (an input). What a run fetches is
+        // pinned (the kernel checks it), so a run is computed from its
+        // list: one the action cache has is answered from it.
         let tool = Tool::at(k, "download", leak_str(format!("{CURL}/bin/curl").as_bytes()), &["/", "/nix/store", "/in"], move |p, fds, files| {
             let sockets = Sockets::new(net, fds);
             outbound.add(sockets);
@@ -266,7 +267,7 @@ impl Downloads {
         // And the CA bundle.
         let armcap = leak_str(format!("OPENSSL_armcap={:#x}", openssl_armcap(purebin::arch::hwcaps().0)).as_bytes());
         tool.env(Box::leak(alloc::vec![armcap, leak_str(format!("SSL_CERT_FILE={CACERT}/etc/ssl/certs/ca-bundle.crt").as_bytes())].into_boxed_slice()));
-        tool.always_executed().keep(purebin_posix::fs::written_under(&["/out"]));
+        tool.keep(purebin_posix::fs::written_under(&["/out"]));
         let d: &'static Downloads = Box::leak(Box::new(Downloads {
             cache,
             net,

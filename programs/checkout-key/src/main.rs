@@ -2,7 +2,8 @@
 //! commits of one repository (one has a file the other hasn't). A commit
 //! isn't part of the kernel image when it's given at boot or resolved from
 //! a branch, so the cache key must hold what a run read of the tree: the second run must not be the first one's cache
-//! hit. A third run over the branch master (resolved by git at boot) is
+//! hit. A third run over the branch master (resolved by git as of the
+//! world, by default the boot time) is
 //! the first one's cache hit, once its tree is there. See NOTES.md.
 
 #![no_std]
@@ -29,10 +30,10 @@ fn setup(k: &mut Kernel) {
     // master: README only; the `test` branch's commit adds CONTRIBUTING.md.
     let master = git.checkout(URL, "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d");
     let test = git.checkout(URL, "b3cbd5bbd7e81436d2eee04537ea2b4c0cad4cdf");
-    // The branch master: git resolves it at every boot (to master's
-    // commit). The run must decide once the tree is there, not before:
-    // then it's a's cache hit.
-    let branch = git.checkout(URL, "master");
+    // The branch master, resolved as of the world (by default the boot
+    // time: at every boot), to master's commit. The run must decide once
+    // the tree is there, not before: then it's a's cache hit.
+    let branch = git.checkout(URL, git.resolve(URL, "master", sys::run::world()));
     // "show" (`user/show.c`): the files of the tree at `/src` (it starts
     // once the checkout is there); its root a scratch tree.
     let show = Tool::new(k, "show", purebin::include_aligned!("../bin/show"), &["/src"], c_syscalls);
