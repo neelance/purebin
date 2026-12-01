@@ -15,10 +15,8 @@ extern crate alloc;
 
 use alloc::format;
 use alloc::vec::Vec;
-use core::cell::Cell;
 
 use purebin::exit_code::ExitCode;
-use purebin::kernel::Node;
 use purebin::syscall::Errno;
 use purebin::{Kernel, Program, print, println};
 use purebin_net::{Net, Sockets};
@@ -203,8 +201,8 @@ fn setup(k: &mut Kernel) {
     }
     // The output: each command's status, observed one after another (the
     // next is needed only once the last one is reported).
-    let current: &'static Current = alloc::boxed::Box::leak(alloc::boxed::Box::new(Current { runs, at: Cell::new(0) }));
-    k.exit_code(purebin_timeline::steps(current, STEPS.len() + 1, move |n, status| current.report(n, status)));
+    let sources: Vec<&'static dyn ExitCode> = runs.iter().map(|&r| r as &'static dyn ExitCode).collect();
+    k.exit_code(purebin_timeline::sequence(&sources, move |n, status| report(runs[n], n, status)));
 }
 
 fn leak(s: alloc::string::String) -> &'static str {
@@ -232,48 +230,25 @@ const STEPS: &[&[&str]] = &[
     &["git", "-C", "/repo", "fetch", "-q", "--depth", "1", "origin"],
 ];
 
-/// The command being observed, one after another: its run's status.
-struct Current {
-    runs: Vec<&'static Run>,
-    at: Cell<usize>,
-}
-
-impl Current {
-    /// Command `n` ended with `status`: report, then go on to the next.
-    fn report(&self, n: usize, status: u32) {
-        let out = self.runs[n].outcome().map(|(_, tree)| tree).unwrap_or_else(Tree::empty);
-        if n == 0 {
-            println!("git clone exited with {status}");
-            for path in [".git/HEAD", ".git/shallow", "README"] {
-                let data = out.read(&format!("/repo/{path}"));
-                let data = data.as_deref().unwrap_or(b"(missing)\n");
-                println!("repo/{path}: {}", core::str::from_utf8(data).unwrap_or("?").trim_end());
-            }
-        } else {
-            // What the hook wrote.
-            if let Some(hook) = out.read("/tmp/hook.txt") {
-                print!("{}", core::str::from_utf8(&hook).unwrap_or("?"));
-            }
-            println!("-> exit {status}");
+/// Command `n` (its run `run`) ended with `status`: report, then
+/// announce the next.
+fn report(run: &'static Run, n: usize, status: u32) {
+    let out = run.outcome().map(|(_, tree)| tree).unwrap_or_else(Tree::empty);
+    if n == 0 {
+        println!("git clone exited with {status}");
+        for path in [".git/HEAD", ".git/shallow", "README"] {
+            let data = out.read(&format!("/repo/{path}"));
+            let data = data.as_deref().unwrap_or(b"(missing)\n");
+            println!("repo/{path}: {}", core::str::from_utf8(data).unwrap_or("?").trim_end());
         }
-        if let Some(next) = STEPS.get(n) {
-            println!("$ {}", next.join(" "));
-            self.at.set(n + 1);
+    } else {
+        // What the hook wrote.
+        if let Some(hook) = out.read("/tmp/hook.txt") {
+            print!("{}", core::str::from_utf8(&hook).unwrap_or("?"));
         }
+        println!("-> exit {status}");
     }
-}
-
-impl Node for Current {
-    fn ready(&self) -> bool {
-        self.status().is_some()
-    }
-    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
-        each(self.runs[self.at.get()]);
-    }
-}
-
-impl ExitCode for Current {
-    fn status(&self) -> Option<u32> {
-        self.runs[self.at.get()].status()
+    if let Some(next) = STEPS.get(n) {
+        println!("$ {}", next.join(" "));
     }
 }

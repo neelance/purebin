@@ -5,8 +5,9 @@
 //! - [`Timeline`]: versions of a tree, one after another, as a variable
 //!   ([`Var`]): mounted like any other.
 //! - [`steps`]: what depends on it observed once per version, a report
-//!   each time, and the move to the next (or a program's next arguments
-//!   and a [rerun](purebin::Program::rerun)). [`then`]: one report.
+//!   each time, and the move to the next. [`then`]: one report.
+//! - [`sequence`]: sources (a tool's runs) observed one after another,
+//!   each started only once the one before it was reported.
 //!
 //! ```ignore
 //! let v0 = Tree::empty().file("/server.js", SERVER_JS);
@@ -113,6 +114,44 @@ pub fn steps(source: &'static dyn ExitCode, count: usize, next: impl Fn(usize, u
 /// what it shows ([`steps`] with one step).
 pub fn then(source: &'static dyn ExitCode, then: impl Fn(u32) + 'static) -> &'static dyn ExitCode {
     steps(source, 1, move |_, status| then(status))
+}
+
+/// `sources` observed one after another: each is needed (so started)
+/// only once the one before it was reported, `report(i, status)` for
+/// source `i`; its status, after the last report, is the last source's.
+/// For runs that must happen in order (one each, with its own arguments:
+/// a program's runs as a tool's), each one's result reported before the
+/// next starts.
+pub fn sequence(sources: &[&'static dyn ExitCode], report: impl Fn(usize, u32) + 'static) -> &'static dyn ExitCode {
+    assert!(!sources.is_empty(), "sequence: at least one source");
+    let current: &'static Current = Box::leak(Box::new(Current { sources: sources.to_vec(), at: Cell::new(0) }));
+    steps(current, sources.len(), move |i, status| {
+        report(i, status);
+        if i + 1 < current.sources.len() {
+            current.at.set(i + 1);
+        }
+    })
+}
+
+/// The source of a [`sequence`] being observed.
+struct Current {
+    sources: Vec<&'static dyn ExitCode>,
+    at: Cell<usize>,
+}
+
+impl Node for Current {
+    fn ready(&self) -> bool {
+        self.status().is_some()
+    }
+    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
+        each(self.sources[self.at.get()]);
+    }
+}
+
+impl ExitCode for Current {
+    fn status(&self) -> Option<u32> {
+        self.sources[self.at.get()].status()
+    }
 }
 
 /// A source observed step by step ([`steps`]).
