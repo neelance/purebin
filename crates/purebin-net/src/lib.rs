@@ -51,6 +51,8 @@
 extern crate alloc;
 
 use alloc::boxed::Box;
+use alloc::format;
+use alloc::string::String;
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
@@ -229,13 +231,15 @@ impl Net {
         self.outbound.borrow().iter().all(|o| o.ips.is_some())
     }
 
-    /// Port `port` served, as a node of the kernel's graph: ready while
-    /// something listens there and, if `server` is the tool's run that
-    /// serves it, while its execution runs on its inputs as they are
-    /// ([`Run::execution_ready`](purebin_posix::run::Run::execution_ready):
-    /// not between an input's change and the new execution listening). A
-    /// client that [connects to](Sockets::connects_to) it waits for it.
-    pub fn serving(&'static self, port: u16, server: Option<&'static purebin_posix::run::Run>) -> &'static Serving {
+    /// What port `port` serves, as an input of a client's run: ready while
+    /// something listens there and `server` serves (a tool's run: while
+    /// its execution runs on its inputs as they are, not between an
+    /// input's change and the new execution listening); its identity is
+    /// `server`'s ([`Server::identity`]), so the client's run executes
+    /// again when what's served changes, and its result stands (also from
+    /// the action cache) while it doesn't. Its tree is empty: the client
+    /// reads the port, not files.
+    pub fn serving(&'static self, port: u16, server: &'static dyn Server) -> &'static Serving {
         Box::leak(Box::new(Serving { net: self, port, server }))
     }
 
@@ -470,14 +474,12 @@ pub struct Sockets {
     fds: &'static Fds,
     /// Destinations outside the VM this program may connect to.
     outbound: RefCell<Vec<&'static HostOutbound>>,
-    /// Ports in its `Net` its program needs served ([`connects_to`](Sockets::connects_to)).
-    needs: RefCell<Vec<&'static Serving>>,
 }
 
 impl Sockets {
     /// Lives for the rest of the run.
     pub fn new(net: &'static Net, fds: &'static Fds) -> &'static Sockets {
-        Box::leak(Box::new(Sockets { net, fds, outbound: RefCell::default(), needs: RefCell::default() }))
+        Box::leak(Box::new(Sockets { net, fds, outbound: RefCell::default() }))
     }
 
     /// Lets this program connect to `dest` (a host name and port, declared
@@ -489,17 +491,6 @@ impl Sockets {
     pub fn allow_outbound(&self, dest: &'static HostOutbound) -> &Self {
         self.net.want_outbound(dest);
         self.outbound.borrow_mut().push(dest);
-        self
-    }
-
-    /// Its program's runs connect to `port` (a server in the same `Net`):
-    /// an input of the program, which starts (or [runs again](purebin::Program::rerun))
-    /// only while the port is served.
-    pub fn connects_to(&'static self, port: &'static Serving) -> &'static Self {
-        if self.needs.borrow().is_empty() {
-            purebin::kernel::register_subsystem_for(self.fds.program(), self);
-        }
-        self.needs.borrow_mut().push(port);
         self
     }
 
@@ -878,23 +869,71 @@ impl KernelConn {
     }
 }
 
+/// What serves a port ([`Net::serving`]): a tool's run, or a program
+/// that says what it serves (the file tree program).
+pub trait Server {
+    /// True while it serves its current state (a run: its execution is
+    /// the one for its inputs as they are).
+    fn serving(&self) -> bool;
+    /// What it serves: the same exactly when its answers are (a run: its
+    /// [`identity`](purebin_posix::run::Run::identity)). `None` while it
+    /// can't be known.
+    fn identity(&self) -> Option<String>;
+    /// The node to advance while a client waits (a run), if any.
+    fn node(&'static self) -> Option<&'static dyn purebin::kernel::Node> {
+        None
+    }
+}
+
+/// A tool's run: serves while its execution is current; it is what it
+/// serves.
+impl Server for purebin_posix::run::Run {
+    fn serving(&self) -> bool {
+        self.execution_ready()
+    }
+    fn identity(&self) -> Option<String> {
+        purebin_posix::run::Run::identity(self)
+    }
+    fn node(&'static self) -> Option<&'static dyn purebin::kernel::Node> {
+        Some(self)
+    }
+}
+
 /// A port served ([`Net::serving`]).
 pub struct Serving {
     net: &'static Net,
     port: u16,
-    server: Option<&'static purebin_posix::run::Run>,
+    server: &'static dyn Server,
 }
 
 impl purebin::kernel::Node for Serving {
     fn ready(&self) -> bool {
-        self.net.port(self.port).is_some_and(|p| p.listening.get()) && self.server.is_none_or(|r| r.execution_ready())
+        self.net.port(self.port).is_some_and(|p| p.listening.get()) && self.server.serving()
     }
-    /// The run serving it: needed while a client waits (a change of what
-    /// it read cancels its execution and starts another).
+    /// The server: needed while a client waits (a run's change of what it
+    /// read cancels its execution and starts another).
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn purebin::kernel::Node)) {
-        if let Some(r) = self.server {
-            each(r);
+        if let Some(n) = self.server.node() {
+            each(n);
         }
+    }
+}
+
+impl From<&'static Serving> for purebin_posix::fs::Mounted {
+    fn from(s: &'static Serving) -> Self {
+        purebin_posix::fs::Mounted::Var(s)
+    }
+}
+
+/// An empty tree named by what's served: a client's run depends on it
+/// as a whole.
+impl purebin_posix::fs::Var for Serving {
+    fn tree(&self) -> purebin_posix::fs::Tree {
+        purebin_posix::fs::Tree::empty()
+    }
+    fn kind(&self) -> purebin_posix::fs::Kind {
+        let id = self.server.identity().unwrap_or_else(|| String::from("unknown"));
+        purebin_posix::fs::Kind::Named(alloc::rc::Rc::from(format!("serving {} {id}", self.port)))
     }
 }
 
@@ -925,13 +964,3 @@ impl purebin_posix::fs::Var for WithHosts {
     }
 }
 
-/// Its program needs the ports it connects to served.
-impl purebin::kernel::Subsystem for Sockets {
-    fn inputs(&self, program: &Program, each: &mut dyn FnMut(&'static dyn purebin::kernel::Node)) {
-        if self.fds.is_for(program) {
-            for s in self.needs.borrow().iter() {
-                each(*s);
-            }
-        }
-    }
-}

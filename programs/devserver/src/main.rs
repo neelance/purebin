@@ -65,9 +65,10 @@ fn setup(k: &mut Kernel) {
     // server serves the version the timeline holds (its execution on it,
     // listening); for the last version, the file tree program's view of a
     // directory.
-    let (sockets, fetch) = fetch_program(k, s.net, &["fetch"]);
-    sockets.connects_to(s.net.serving(8080, Some(s.server)));
-    sockets.connects_to(s.net.serving(purebin_dashboard_files::PORT, None));
+    let (files, fetch) = fetch_program(k, s.net, &["fetch"]);
+    // What it observes: inputs it waits for (it starts once they're ready).
+    files.mount("/serving/8080", s.net.serving(8080, s.server));
+    files.mount("/serving/files", s.net.serving(purebin_dashboard_files::PORT, s.files));
     let last = 10;
     k.exit_code(purebin_timeline::steps(fetch, app.len(), move |step, _| {
         if step == last {
@@ -101,12 +102,12 @@ fn setup(k: &mut Kernel) {
 /// program instead.
 const FILE_TREE: &str = "the file tree's view of /node_modules/is-odd";
 
-/// An HTTP client program (`bin/fetch`) in network `net`, and its sockets.
-fn fetch_program(k: &mut Kernel, net: &'static purebin_net::Net, argv: &'static [&'static str]) -> (&'static purebin_net::Sockets, &'static Program) {
+/// An HTTP client program (`bin/fetch`) in network `net`, and its files.
+fn fetch_program(k: &mut Kernel, net: &'static purebin_net::Net, argv: &'static [&'static str]) -> (&'static sys::fs::Files, &'static Program) {
     let p = k.program(purebin::include_aligned!("../bin/fetch"), argv);
     let fds = sys::fd::Fds::new(p);
-    let sockets = purebin_net::Sockets::new(net, fds);
-    sockets.register(p);
+    let files = sys::fs::Files::new(fds, Tree::empty());
+    purebin_net::Sockets::new(net, fds).register(p);
     purebin::syscalls!(p, {
         SET_TID_ADDRESS => sys::process::set_tid_address,
         IOCTL           => sys::console::ioctl_not_a_tty,
@@ -115,6 +116,6 @@ fn fetch_program(k: &mut Kernel, net: &'static purebin_net::Net, argv: &'static 
         READ            => fds.read(),
         EXIT_GROUP      => sys::process::exit,
     });
-    (sockets, p)
+    (files, p)
 }
 

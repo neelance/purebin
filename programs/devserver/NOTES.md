@@ -34,7 +34,7 @@ setup is in `src/scenario.rs`, shared with `programs/devserver-host`
 The app is a `purebin_timeline::Timeline`: its versions are declared up front,
 each a tree made from the last by one edit, and the timeline holds one
 at a time. `fetch` observes each (`purebin_timeline::steps(fetch, ...)`): it
-connects to `net.serving(8080, Some(server))`, so it runs only once the
+mounts `net.serving(8080, server)` (an input), so it runs only once the
 server serves the version the timeline holds (npm done, the server's
 execution cancelled and started again if what it read changed,
 listening: `Run::execution_ready`). After each run the

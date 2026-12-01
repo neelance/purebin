@@ -20,6 +20,9 @@ extern crate alloc;
 
 use alloc::boxed::Box;
 use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::cell::RefCell;
 
 use purebin::Kernel;
 use purebin_net::{Net, Sockets};
@@ -34,6 +37,8 @@ pub const PORT: u16 = 7001;
 pub struct FileTree {
     net: &'static Net,
     files: &'static Files,
+    /// What it shows, at each path: what it serves is a function of it.
+    shown: RefCell<Vec<(&'static str, purebin_posix::fs::Mounted)>>,
 }
 
 /// Starts the file tree program on [`PORT`] in `net`, showing nothing
@@ -74,7 +79,7 @@ pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static FileTree {
         READ              => fds.read(),
         READLINKAT        => files.readlinkat(),
     });
-    Box::leak(Box::new(FileTree { net, files }))
+    Box::leak(Box::new(FileTree { net, files, shown: RefCell::default() }))
 }
 
 impl FileTree {
@@ -84,6 +89,8 @@ impl FileTree {
     pub fn show(&self, at: &'static str, fs: impl Into<purebin_posix::fs::Mounted>) -> &Self {
         assert!(at.starts_with('/') && at.len() > 1 && !at[1..].contains('/'), "files: show a tree at a top-level path like \"/name\": {at}");
         let path: &'static str = purebin::leak_str(format!("/srv{at}").as_bytes());
+        let fs = fs.into();
+        self.shown.borrow_mut().push((at, fs));
         self.files.mount_live(path, fs); // the current state, not a run's snapshot
         self
     }
@@ -95,4 +102,24 @@ impl FileTree {
         self
     }
 
+}
+
+/// It serves the trees it shows: its answers change exactly when one of
+/// them does (a file system shown that isn't a variable counts by which
+/// one it is). A client's run takes `net.serving(PORT, tree)`.
+impl purebin_net::Server for FileTree {
+    fn serving(&self) -> bool {
+        true
+    }
+    fn identity(&self) -> Option<String> {
+        let mut text = String::from("files");
+        for (at, m) in self.shown.borrow().iter() {
+            let hash = match *m {
+                purebin_posix::fs::Mounted::Var(v) => purebin::hash::hex(&v.tree().hash()),
+                purebin_posix::fs::Mounted::Fs(fs) => format!("fs {:p}", fs as *const dyn purebin_posix::fs::FileSystem as *const ()),
+            };
+            text += &format!(" {at}={hash}");
+        }
+        Some(text)
+    }
 }

@@ -323,6 +323,27 @@ impl Run {
         matches!(*self.state.borrow(), State::Running(w) if w.changed().is_none())
     }
 
+    /// What it is a function of, as text: its key (tool, arguments,
+    /// environment, label, binary) and its inputs as they are now (their
+    /// hashes, or identities). Two runs with the same identity give the same
+    /// result (a server serves the same answers: [`purebin_net`]'s
+    /// `Serving`). `None` while an input isn't ready.
+    pub fn identity(&self) -> Option<String> {
+        if !self.inputs_ready() {
+            return None;
+        }
+        let k = &self.key;
+        let mut text = alloc::format!("{}\0{}\0{}\0{:?}\0", k.name, k.argv.join("\0"), k.env.join("\0"), k.identity);
+        if let Some(b) = k.binary {
+            text += &purebin::hash::hex(&b);
+        }
+        for h in self.hashes() {
+            text.push('\0');
+            text += &purebin::hash::hex(&h);
+        }
+        Some(purebin::hash::hex(&purebin::hash::sha256(text.as_bytes())))
+    }
+
     /// What its result read (an execution's, or the stored one the engine
     /// had), one line per observation, with its mount point; while it
     /// executes, what the execution has read so far.
