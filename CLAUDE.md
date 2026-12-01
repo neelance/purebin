@@ -18,10 +18,10 @@ To write a kernel for a program, read `README.md` first.
     `AT_HWCAP`/`AT_HWCAP2` from the CPU's ID registers (`arch::hwcaps`),
     code modules for reports), syscall (dispatch, stop reports, trace, exit
     summary), args (typed arguments, `handler!`), heap (kernel `alloc`),
-    kernel (`Kernel`, `Template`: binary, name, environment, summary
-    counters; `Process`: a process of a template (it runs once), with its image (syscall
+    kernel (`Kernel`, `Program`: binary, name, environment, summary
+    counters; `Process`: a process of a program (it runs once), with its image (syscall
     table and subsystem instances; one a process made at run time lets go
-    of goes back to its template's pool for the next one, its instances
+    of goes back to its program's pool for the next one, its instances
     taking it on: `Subsystem::attached`); the `Subsystem` hooks), thread
     (threads on the one CPU: switching, block/wake, deadlock report),
     clock, bytes (`Bytes`: file contents, embedded or counted page
@@ -62,10 +62,10 @@ To write a kernel for a program, read `README.md` first.
     `fs/dev.rs`: `/dev/null` and `/dev/zero`; `fs/generated.rs`: files
     made by the kernel at each open, like `/proc`), `poll` eventfd/epoll,
     `spawn` (`Processes`: posix_spawn/vfork children, fork (memory copied
-    at once), `execve` decided by the template's exec handler, `wait4`; a
+    at once), `execve` decided by the program's exec handler, `wait4`; a
     child's files are its parent's, every setup gets `(p, fds, files)`;
-    the first process: `procs.program(p, root, setup)`, or a tool's:
-    `procs.adopt(tool.template(), ..)`, `procs.started(p, fds, files)`
+    the first process: `procs.process(p, root, setup)`, or a tool's:
+    `procs.adopt(tool.program(), ..)`, `procs.started(p, fds, files)`
     in its setup),
     `run` (`Tool` and `Run`: a tool with arguments and inputs (variables,
     other runs: their results, or `fs::last_ready(var)`, the last value
@@ -275,8 +275,8 @@ every `.purebin_*` section once per kernel (`Records`).
   test) builds kernels that save them on every trap instead: if a crash
   goes away with it, suspect a clobbered register. Thread switches
   save/restore them (`simd::save_program`/`load_program`).
-- A program's or template's state (`Process::state()`,
-  `Template::state()`, `ctx.process()`) is a guard
+- A process's or program's state (`Process::state()`,
+  `Program::state()`, `ctx.process()`) is a guard
   that panics if taken twice at once (two `&mut` would be undefined
   behavior): keep it in a short scope, never across calls back into the
   kernel or a handler. Reports use `try_state()` and skip instead.

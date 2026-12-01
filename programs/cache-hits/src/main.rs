@@ -20,7 +20,7 @@ purebin::entry!(setup);
 /// Process `c` (`user/show.c`: shows what `/b/copy.txt` says), with
 /// `/src` from `src`; its `Files`.
 fn show(k: &mut Kernel, src: &'static Timeline) -> (&'static Process, &'static Files) {
-    let p = k.program(purebin::include_aligned!("../bin/show"), &["show"]);
+    let p = k.process(purebin::include_aligned!("../bin/show"), &["show"]);
     p.named("c");
     let fds = sys::fd::Fds::new(p);
     let files = Files::new(fds, Tree::empty());

@@ -15,7 +15,7 @@ const GLIBC: &str = "/nix/store/kv7zvami754wva4ddszyy5p5dnzxa9jd-glibc-2.44-57";
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.program(purebin::include_aligned!("../bin/hello-glibc"), &["./hello-glibc", "one", "two words"]);
+    let p = k.process(purebin::include_aligned!("../bin/hello-glibc"), &["./hello-glibc", "one", "two words"]);
     p.env(&["GREETING=hi there"]);
 
     // Files: glibc from the Nix store (its closure at /nix/store, where

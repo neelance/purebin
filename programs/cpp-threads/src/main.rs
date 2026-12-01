@@ -15,7 +15,7 @@ const GLIBC: &str = "/nix/store/kv7zvami754wva4ddszyy5p5dnzxa9jd-glibc-2.44-57";
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.program(purebin::include_aligned!("../bin/cpp-threads"), &["cpp-threads"]);
+    let p = k.process(purebin::include_aligned!("../bin/cpp-threads"), &["cpp-threads"]);
 
     // Files: glibc from the Nix store (its closure at /nix/store, where
     // its loader looks for the libraries), and its lib/ at /lib, where the

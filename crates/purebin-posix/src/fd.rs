@@ -324,7 +324,7 @@ impl Fds {
     }
 
     /// The program it's for.
-    pub fn program(&self) -> &'static purebin::Process {
+    pub fn process(&self) -> &'static purebin::Process {
         self.program.get().expect("sys::fd::Fds: its image waits in the pool (no process)")
     }
 

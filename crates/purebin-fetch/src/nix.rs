@@ -6,7 +6,7 @@
 //! let downloads = purebin_fetch::download::Downloads::new(k, cache, net);
 //! let nix = downloads.nix();
 //! let hello = nix.closure("/nix/store/hwrycgha80xa6n743pfqa3s1wn4bakx7-hello-2.12.3");
-//! let p = k.program_at(hello.file("bin/hello"), &["hello"]); // a file of the top store path
+//! let p = k.process_at(hello.file("bin/hello"), &["hello"]); // a file of the top store path
 //! files.mount("/nix/store", hello.store());   // its closure, read-only: its loader and libraries;
 //!                                             // p starts once it's all here
 //! ```
@@ -343,7 +343,7 @@ impl Closure {
     }
 
     /// The file `path` of the top store path (`bin/hello`), by its full
-    /// path: a program's binary ([`Kernel::program_at`](purebin::Kernel::program_at),
+    /// path: a program's binary ([`Kernel::process_at`](purebin::Kernel::process_at),
     /// with its [`store`](Self::store) mounted at `/nix/store`).
     pub fn file(&self, path: &str) -> &'static str {
         purebin::leak_str(format!("/nix/store/{}/{}", self.top, path.trim_start_matches('/')).as_bytes())

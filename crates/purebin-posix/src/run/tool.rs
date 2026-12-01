@@ -1,5 +1,5 @@
 //! Tools and their executions (see the [module docs](super)): a tool's
-//! template and setup, the pooled workers executing its runs, and the
+//! program and setup, the pooled workers executing its runs, and the
 //! slots a worker's mount points show (pointed at each execution's
 //! inputs).
 
@@ -9,7 +9,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use purebin::kernel::{EXIT_ABORTED, Ended, Kernel, Node, Process, Template};
+use purebin::kernel::{EXIT_ABORTED, Ended, Kernel, Node, Process, Program};
 use super::execution::{Execution, State as ExecutionState};
 use crate::fd::Fds;
 use crate::fs::{Files, Mounted, OutputEntry, Reads, Tree, Var};
@@ -61,13 +61,13 @@ impl Pointed {
     }
 }
 
-/// A tool (see the [module docs](super)): a template and the harness's
+/// A tool (see the [module docs](super)): a program and the harness's
 /// setup for each of its processes, the points where every execution
-/// mounts its inputs, its workers (one per image of the template), its
+/// mounts its inputs, its workers (one per image of the program), its
 /// runs, and how they went. Lives for the rest of the boot.
 pub struct Tool {
     pub(super) name: &'static str,
-    template: &'static Template,
+    template: &'static Program,
     setup: Box<dyn Fn(&'static Process, &'static Fds, &'static Files)>,
     /// Where each execution mounts its inputs (`/` first, or none there:
     /// its root is [`root`](Self::root)'s).
@@ -97,7 +97,7 @@ pub struct Tool {
 
 impl Tool {
     /// A tool named `name` (its runs' records are under that name):
-    /// `elf` (a template named after it), each execution a process of its
+    /// `elf` (a program named after it), each execution a process of its
     /// own with its inputs at `mounts` (absolute: one input per point,
     /// [`run`](Self::run)); `setup` gives each its syscall table. Without
     /// `/` among the mount points, an execution's root is
@@ -107,7 +107,7 @@ impl Tool {
     /// [`keep`](Self::keep) keeps of its view when it ends (by default what
     /// it wrote, but under `/tmp`).
     pub fn new(k: &mut Kernel, name: &'static str, elf: &'static [u8], mounts: &[&'static str], setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static) -> &'static Tool {
-        let tool = Tool::of(k.template(name, elf), mounts, setup);
+        let tool = Tool::of(k.program(name, elf), mounts, setup);
         tool.binary.set(Some(purebin::hash::sha256(elf))); // in its runs' keys
         tool
     }
@@ -115,10 +115,10 @@ impl Tool {
     /// As [`new`](Self::new), the binary at `path` in each execution's
     /// files (a store path's, among its inputs).
     pub fn at(k: &mut Kernel, name: &'static str, path: &'static str, mounts: &[&'static str], setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static) -> &'static Tool {
-        Tool::of(k.template_at(name, path), mounts, setup)
+        Tool::of(k.program_at(name, path), mounts, setup)
     }
 
-    fn of(template: &'static Template, mounts: &[&'static str], setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static) -> &'static Tool {
+    fn of(template: &'static Program, mounts: &[&'static str], setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static) -> &'static Tool {
         let name = template.name();
         assert!(mounts.iter().skip(1).all(|at| *at != "/"), "tool {name}: / is the first mount point, or none");
         for at in mounts {
@@ -232,9 +232,9 @@ impl Tool {
         self
     }
 
-    /// Its template: what its processes are (e.g. to decide their
+    /// Its program: what its processes are (e.g. to decide their
     /// `execve`s: [`Processes::adopt`](crate::spawn::Processes::adopt)).
-    pub fn template(&self) -> &'static Template {
+    pub fn program(&self) -> &'static Program {
         self.template
     }
 
@@ -377,7 +377,7 @@ impl purebin::kernel::Subsystem for Tool {
 /// run's claim with the engine, and is ready between executions (once one
 /// is stored and its result given to its run). One per image of the tool
 /// (a process's descriptors, files, slots and output, made once and
-/// reused: `Template::spawn`), for each execution in that image.
+/// reused: `Program::spawn`), for each execution in that image.
 pub(super) struct Worker {
     tool: &'static str,
     /// Its image's descriptor table (whose process it runs).

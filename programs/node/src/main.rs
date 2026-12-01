@@ -14,7 +14,7 @@ purebin::entry!(setup);
 fn setup(k: &mut Kernel) {
     let downloads = purebin_fetch::download::Downloads::new(k, purebin_host::cache::open(purebin_host::host_cache!()), purebin_net::Net::new());
     let node = purebin_node::Node::v26(downloads);
-    let p = node.program(
+    let p = node.process(
         k,
         // V8 compiles and collects garbage on background threads, which
         // run in time slices (the timer preempts the main thread).

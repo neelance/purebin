@@ -146,7 +146,7 @@ Reference paths are relative to the upstream repositories:
   `programs/leaks-outputs` check it; the mirror and the downloads, which
   need the network, by reading the code). What lives for the run by design:
   what setup makes (`Ram::new`, `Tree::mount`, subsystems, `Box::leak` in
-  constructors), and a template's pooled images (as many as it had
+  constructors), and a program's pooled images (as many as it had
   processes at once), and a map tool's runs (one small struct per
   distinct arguments and inputs ever asked for; a run no evaluation uses
   lets go of its output tree). Not freed yet: the cache's in-memory
@@ -262,11 +262,11 @@ Reported and not fixed (small, or needing the structure above):
     work as for a child that ran). On a miss it runs and is recorded.
   - The action is the exec'd process and everything it starts (gcc's
     cc1, as, ld: one action); the outermost cached exec is the action.
-  - Key: the template (name, hash of its binary), argv, environment and
+  - Key: the program (name, hash of its binary), argv, environment and
     working directory. Unlike `cache::Key`, perhaps not the kernel
     image: any harness change would miss every exec, and the binary
     and argv say more about a compiler run. To decide: the image (or
-    the template's syscall table) guards against a harness giving the
+    the program's syscall table) guards against a harness giving the
     same binary different behavior with the same reads.
   - Record (several per key): the reads (`files.inputs()`, minus paths
     written before being read); the writes per tracked file system (a
@@ -280,7 +280,7 @@ Reported and not fixed (small, or needing the structure above):
     untracked host directory: handlers would mark themselves); writing
     a file system that isn't tracked.
   - The harness says `cached` because whether a step is pure is its
-    knowledge, as its permissions are; the checks catch a template that
+    knowledge, as its permissions are; the checks catch a program that
     isn't, they don't make one that is.
   - First version: records never removed; writes captured at the
     `Files` layer (`openat` for writing, `mkdirat`, `unlinkat`,

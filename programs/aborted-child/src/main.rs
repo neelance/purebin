@@ -34,10 +34,10 @@ fn setup(k: &mut Kernel) {
             EXIT_GROUP      => sys::process::exit,
         });
     };
-    let writer = procs.template(k, "writer", purebin::include_aligned!("../bin/writer"), common);
+    let writer = procs.program(k, "writer", purebin::include_aligned!("../bin/writer"), common);
     // The parent and the writer it starts: one file system.
-    let parent = k.program(purebin::include_aligned!("../bin/parent"), &["parent"]);
-    let files = procs.program(parent, Tree::empty().dir("/tmp"), move |p, fds, files| {
+    let parent = k.process(purebin::include_aligned!("../bin/parent"), &["parent"]);
+    let files = procs.process(parent, Tree::empty().dir("/tmp"), move |p, fds, files| {
         common(p, fds, files);
         purebin::syscalls!(p, {
             RT_SIGPROCMASK  => sys::signal::rt_sigprocmask_ignore,
@@ -49,7 +49,7 @@ fn setup(k: &mut Kernel) {
         });
     });
     files.ram_limit(256 << 10); // the writer wants 1 MiB
-    procs.on_exec(parent.template(), move |e| match e.path() {
+    procs.on_exec(parent.program(), move |e| match e.path() {
         "/usr/bin/writer" => e.run(writer),
         _ => e.refuse(Errno::ENOENT),
     });

@@ -23,7 +23,7 @@ struct Reports(Cell<usize>);
 unsafe impl Sync for Reports {}
 
 fn setup(k: &mut Kernel) {
-    let p = k.program(purebin::include_aligned!("../bin/hello"), &["hello"]);
+    let p = k.process(purebin::include_aligned!("../bin/hello"), &["hello"]);
     purebin::syscalls!(p, {
         WRITE      => sys::console::write,
         EXIT_GROUP => sys::process::exit,

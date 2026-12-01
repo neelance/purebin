@@ -24,7 +24,7 @@ fn setup(k: &mut Kernel) {
     let nix = downloads.nix();
     let hello = nix.closure(HELLO);
 
-    let p = k.program_at(hello.file("bin/hello"), &["hello", "--greeting=Hello from the Nix store!"]);
+    let p = k.process_at(hello.file("bin/hello"), &["hello", "--greeting=Hello from the Nix store!"]);
 
     // Its closure at /nix/store, where its loader (PT_INTERP) and glibc
     // are, by full path: a value, so p starts once it's here.

@@ -11,7 +11,7 @@ use purebin_posix as sys;
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.program(purebin::include_aligned!("../bin/edgecases"), &["edgecases"]);
+    let p = k.process(purebin::include_aligned!("../bin/edgecases"), &["edgecases"]);
 
     // Files (a tree at /, which the program writes over in its layer),
     // file descriptors (stdin, stdout, stderr, open files), the path

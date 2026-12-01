@@ -13,7 +13,7 @@ use purebin_posix as sys;
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.program(purebin::include_aligned!("../bin/stuck"), &["stuck"]);
+    let p = k.process(purebin::include_aligned!("../bin/stuck"), &["stuck"]);
     let root = sys::fs::Tree::empty().dir("/out");
     let fds = sys::fd::Fds::new(p);
     let files = sys::fs::Files::new(fds, root);

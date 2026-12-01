@@ -140,7 +140,7 @@ network code):
 
 | Crate | What |
 |---|---|
-| `purebin` | the core: `Kernel`, programs and templates, memory, traps, threads, the syscall table, reports, the scheduler |
+| `purebin` | the core: `Kernel`, programs and processes, memory, traps, threads, the syscall table, reports, the scheduler |
 | `purebin-posix` | files, descriptors, pipes, poll, memory, processes, threads, time, `spawn`, `run` |
 | `purebin-net` | TCP between programs; ports from the host, outbound destinations |
 | `purebin-host` | host directories over 9P (`host_dir!`), the action cache (`cache`) |
@@ -159,7 +159,7 @@ use purebin_posix as sys;
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.program(purebin::include_aligned!("../bin/hello"), &["hello"]); // ELF, argv
+    let p = k.process(purebin::include_aligned!("../bin/hello"), &["hello"]); // ELF, argv
     p.env(&["HOME=/"]);                                     // optional
 
     // Subsystems, only if the program needs them (see "Subsystems" below).
@@ -226,7 +226,7 @@ purebin::handler! {
   syscall, not the libc wrapper (raw `getcwd` returns the length).
 - `Ctx` reads and writes program memory safely (`user_bytes`,
   `user_bytes_mut`, `user_cstr`, `read_user`, `write_user`: `EFAULT` for
-  unmapped addresses); `ctx.program()` is the program making the call.
+  unmapped addresses); `ctx.caller()` is the process making the call.
 - Your own kind of descriptor (a fake device, a generated `/proc` file)
   is a type implementing `sys::fd::OpenFile`, installed by a custom
   handler with `fds.install(...)`; see `sys::fd`'s docs.

@@ -211,7 +211,7 @@ pub(crate) fn load_program(p: &'static crate::Process, file: &crate::Bytes) -> T
         (s.argv, s.envp)
     };
     let (envp, stack_size) = {
-        let t = p.template().state();
+        let t = p.program().state();
         (own_envp.unwrap_or(t.envp), t.stack_size)
     };
     let bias = match elf.get(16..18).map(|b| u16::from_le_bytes([b[0], b[1]])) {

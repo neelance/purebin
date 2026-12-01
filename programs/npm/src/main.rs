@@ -14,7 +14,7 @@ fn setup(k: &mut Kernel) {
     // Node and npm from nodejs.org (the first time; then from the cache).
     let downloads = purebin_fetch::download::Downloads::new(k, purebin_host::cache::open(purebin_host::host_cache!()), purebin_net::Net::new());
     let node = purebin_node::Node::v26(downloads);
-    let p = node.program(
+    let p = node.process(
         k,
         &["node", "/usr/lib/node_modules/npm/bin/npm-cli.js", "--version"],
     );

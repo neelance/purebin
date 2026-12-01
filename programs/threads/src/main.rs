@@ -10,7 +10,7 @@ use purebin_posix as sys;
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.program(purebin::include_aligned!("../bin/threads"), &["threads"]);
+    let p = k.process(purebin::include_aligned!("../bin/threads"), &["threads"]);
 
     // Static musl C.
     purebin::syscalls!(p, {

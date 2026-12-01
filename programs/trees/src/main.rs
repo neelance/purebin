@@ -28,7 +28,7 @@ fn setup(k: &mut Kernel) {
     println!("t2's view, read back, hashes as t2: {}", Tree::from_fs(view).hash() == t2.hash());
 
     // `user/show.c`: prints files of /data, then /src/a.txt twice.
-    let p = k.program(purebin::include_aligned!("../bin/show"), &["show"]);
+    let p = k.process(purebin::include_aligned!("../bin/show"), &["show"]);
     let fds = sys::fd::Fds::new(p);
     let files = Files::new(fds, Tree::empty());
     files.mount("/data", t2.clone());

@@ -9,7 +9,7 @@ use purebin_posix as sys;
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.program(
+    let p = k.process(
         purebin::include_aligned!("../bin/hashfiles"),
         &["hashfiles", "/data/hello.txt", "/data/blob.bin", "/data/missing.bin"],
     );

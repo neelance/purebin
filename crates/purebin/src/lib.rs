@@ -47,7 +47,7 @@
 //! purebin::entry!(setup);
 //!
 //! fn setup(k: &mut Kernel) {
-//!     let p = k.program(include_bytes!("../bin/hello"), &["hello"]);
+//!     let p = k.process(include_bytes!("../bin/hello"), &["hello"]);
 //!     purebin::syscalls!(p, {
 //!         WRITE      => sys::console::write,
 //!         EXIT_GROUP => sys::process::exit,
@@ -89,7 +89,7 @@ pub mod trap;
 pub mod uart;
 pub mod virtio;
 
-pub use kernel::{Ended, Kernel, Node, Process, StateRef, Step, Subsystem, Template, register_subsystem};
+pub use kernel::{Ended, Kernel, Node, Process, StateRef, Step, Subsystem, Program, register_subsystem};
 pub use args::{FdNum, UserPtr};
 pub use bytes::Bytes;
 pub use syscall::{Ctx, Errno, Handler, HandlerFn, SysResult};
@@ -118,7 +118,7 @@ pub fn exit(code: u32) -> ! {
 /// them into RAM, so a big program isn't in memory twice.
 ///
 /// ```ignore
-/// let p = k.program(purebin::include_aligned!("../bin/node"), &["node"]);
+/// let p = k.process(purebin::include_aligned!("../bin/node"), &["node"]);
 /// ```
 #[macro_export]
 macro_rules! include_aligned {

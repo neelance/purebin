@@ -27,7 +27,7 @@ and exit status.
   line names bash's `sh` or `/bin/sh` (git's scripts, the hook) runs with
   bash (`e.interpreter`, `e.script`). git's scripts also expect
   coreutils, sed and grep on `PATH`.
-- **Permissions per template**: only `git-remote-https` has sockets (to
+- **Permissions per program**: only `git-remote-https` has sockets (to
   github.com:443 only), real randomness (TLS keys) and the host's clock
   (certificate dates); git and the shell have the files, pipes and the
   process calls; the tools have files only.

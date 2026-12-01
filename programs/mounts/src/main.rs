@@ -11,7 +11,7 @@ use purebin_posix as sys;
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.program(purebin::include_aligned!("../bin/mounts"), &["mounts"]);
+    let p = k.process(purebin::include_aligned!("../bin/mounts"), &["mounts"]);
 
     // Three trees: the root, another at /mnt (both written in the
     // program's layer), and a read-only one at /ro.

@@ -19,7 +19,7 @@ fn setup(k: &mut Kernel) {
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
     let downloads = purebin_fetch::download::Downloads::new(k, cache, purebin_net::Net::new());
     let sqlite = downloads.nix().closure(SQLITE);
-    let p = k.program_at(sqlite.file("bin/sqlite3"), &["sqlite3", "-readonly", "/data/app.db"]);
+    let p = k.process_at(sqlite.file("bin/sqlite3"), &["sqlite3", "-readonly", "/data/app.db"]);
 
     // Files (a tree at /, which the program writes over in its layer),
     // file descriptors (stdin, stdout, stderr, open files) and the path

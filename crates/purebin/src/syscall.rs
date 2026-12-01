@@ -73,8 +73,8 @@ pub struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
-    /// The program making the syscall (e.g. for a handler that restarts it).
-    pub fn program(&self) -> &'static crate::Process {
+    /// The process making the syscall.
+    pub fn caller(&self) -> &'static crate::Process {
         crate::kernel::current_program()
     }
 
@@ -89,7 +89,7 @@ impl Ctx<'_> {
         let args = [self.frame.x[0], self.frame.x[1], self.frame.x[2], self.frame.x[3], self.frame.x[4], self.frame.x[5]];
         klog!("{}UNSUPPORTED: {} at pc {}, lr(x30) {}", kernel::Label, describe(self.nr, &args).as_str(), Addr(self.frame.pc - 4), Addr(self.frame.x[30]));
         klog!("  {what}; returning -{} ({}). Write a custom handler if the program needs this.", err.0, errno_name(err));
-        if let Some(n) = kernel::current_program().template().state().unsupported.get_mut(self.nr) {
+        if let Some(n) = kernel::current_program().program().state().unsupported.get_mut(self.nr) {
             *n += 1;
         }
         err
@@ -196,10 +196,10 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
     let nr = frame.x[8] as usize;
     let args = [frame.x[0], frame.x[1], frame.x[2], frame.x[3], frame.x[4], frame.x[5]];
     let pc = frame.pc - 4; // ELR points after the SVC
-    // The template's state is borrowed briefly, never across the handler
+    // The program's state is borrowed briefly, never across the handler
     // (which may use it too).
     let program = kernel::current_program();
-    let template = program.template();
+    let template = program.program();
     let handler = program.state().image().syscalls.get(nr).copied().flatten();
     let permissive = {
         let mut k = template.state();
@@ -292,8 +292,8 @@ pub(crate) fn print_summary() {
     }
 }
 
-/// The summary lines for one template (all its programs' calls).
-fn print_template_summary(template: &'static crate::Template) {
+/// The summary lines for one program (all its processes' calls).
+fn print_template_summary(template: &'static crate::Program) {
     let program_name = template.name();
     // A report, maybe after a panic that left the state borrowed: skip
     // rather than panic again.

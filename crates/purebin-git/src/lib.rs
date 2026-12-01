@@ -293,7 +293,7 @@ impl Git {
         let outbound: &'static RefCell<Vec<&'static HostOutbound>> = Box::leak(Box::default());
         let procs = purebin_posix::spawn::Processes::new();
         // git-remote-https: HTTPS to the allowed hosts (only).
-        let remote = procs.template_at(k, "git-remote-https", git.file("libexec/git-core/git-remote-http"), move |p, fds, files| {
+        let remote = procs.program_at(k, "git-remote-https", git.file("libexec/git-core/git-remote-http"), move |p, fds, files| {
             syscalls::common(p, fds, files, procs);
             let sockets = Sockets::new(net, fds);
             for dest in outbound.borrow().iter() {
@@ -314,7 +314,7 @@ impl Git {
         });
         tool.env(Box::leak(alloc::vec!["HOME=/root", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", leak_str(format!("SSL_CERT_FILE={CACERT}/etc/ssl/certs/ca-bundle.crt").as_bytes())].into_boxed_slice()));
         tool.stdout_to("/out/stdout").keep(purebin_posix::fs::written_under(&["/repo", "/out"])).identity("purebin-git 1");
-        let git_t = tool.template();
+        let git_t = tool.program();
         // Its children until they exec: git again.
         procs.adopt(git_t, move |p, fds, files| {
             syscalls::common(p, fds, files, procs);

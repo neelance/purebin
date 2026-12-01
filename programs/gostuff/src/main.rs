@@ -73,16 +73,16 @@ fn setup(k: &mut Kernel) {
     // build stands for later boots and other kernels.
     // Its output: the binary in /out (not Go's build cache in its root).
     go_tool.env(ENV).root(scratch).keep(sys::fs::written_under(&["/out"])).identity("go build 2");
-    procs.adopt(go_tool.template(), move |p, fds, files| go_syscalls(p, fds, files, procs)); // its vfork children, until they exec
+    procs.adopt(go_tool.program(), move |p, fds, files| go_syscalls(p, fds, files, procs)); // its vfork children, until they exec
     // The tools it execs: the compiler, assembler and linker.
     let tools: Vec<_> = ["compile", "asm", "link"]
         .into_iter()
         .map(|name| {
             let path = go.file(&format!("{TOOLS}/{name}"));
-            (path, procs.template_at(k, name, path, tool_syscalls))
+            (path, procs.program_at(k, name, path, tool_syscalls))
         })
         .collect();
-    procs.on_exec(go_tool.template(), move |e| match tools.iter().find(|(path, _)| *path == e.full_path()) {
+    procs.on_exec(go_tool.program(), move |e| match tools.iter().find(|(path, _)| *path == e.full_path()) {
         Some((_, t)) => e.run(t),
         None => {
             purebin::klog!("gostuff: refused exec of {}", e.full_path());
@@ -92,7 +92,7 @@ fn setup(k: &mut Kernel) {
     let build = go_tool.run(&["go", "-C", "/src", "build", "-o", "/out/gostuff", "."], &[go.store().into(), src.into()]);
 
     // The binary it built, run: it starts once the build has its result.
-    let p = k.program_at("/build/gostuff", &["gostuff"]);
+    let p = k.process_at("/build/gostuff", &["gostuff"]);
     // Files (a tree at /, written over in the program's layer; the
     // build's output at /build), file descriptors (stdin, stdout, stderr,
     // open files), the path syscalls over them, and eventfd/epoll.

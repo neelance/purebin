@@ -41,11 +41,11 @@ fn setup(k: &mut Kernel) {
         });
     };
 
-    let reader = procs.template(k, "reader", purebin::include_aligned!("../bin/reader"), common);
+    let reader = procs.program(k, "reader", purebin::include_aligned!("../bin/reader"), common);
 
     // The parent and the reader it starts: one file system.
-    let parent = k.program(purebin::include_aligned!("../bin/parent"), &["parent"]);
-    let files = procs.program(parent, Tree::empty(), move |p, fds, files| {
+    let parent = k.process(purebin::include_aligned!("../bin/parent"), &["parent"]);
+    let files = procs.process(parent, Tree::empty(), move |p, fds, files| {
         common(p, fds, files);
         purebin::syscalls!(p, {
             RT_SIGPROCMASK  => sys::signal::rt_sigprocmask_ignore,
@@ -57,7 +57,7 @@ fn setup(k: &mut Kernel) {
         });
     });
     files.mount("/src", src);
-    procs.on_exec(parent.template(), move |e| match e.path() {
+    procs.on_exec(parent.program(), move |e| match e.path() {
         "/usr/bin/reader" => e.run(reader),
         _ => e.refuse(Errno::ENOENT),
     });

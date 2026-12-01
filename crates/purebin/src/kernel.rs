@@ -1,5 +1,5 @@
 //! The `Kernel` a program crate configures in its setup function, and the
-//! [`Process`]s it runs (each a process of a [`Template`]).
+//! [`Process`]s it runs (each a process of a [`Program`]).
 
 use core::cell::{Cell, UnsafeCell};
 use core::ptr::{addr_of, addr_of_mut};
@@ -12,13 +12,13 @@ use crate::syscall::{Ctx, HandlerFn, SysResult};
 /// [`entry!`](crate::entry)): which program it runs, and the subsystems
 /// that take part outside syscalls.
 pub struct Kernel {
-    pub(crate) templates: Table<&'static Template>,
+    pub(crate) templates: Table<&'static Program>,
     pub(crate) programs: Table<&'static Process>,
     /// Subsystem instances that asked to be called outside syscalls.
     pub(crate) subsystems: Table<&'static dyn Subsystem>,
     /// How many programs `setup` made (the last one's status is the kernel's).
     setup_programs: usize,
-    /// Released processes, for reuse by the next [`Template::spawn`].
+    /// Released processes, for reuse by the next [`Program::spawn`].
     free: Table<&'static Process>,
     /// Processes to release once the kernel is idle
     /// ([`Process::release_when_idle`]).
@@ -152,11 +152,11 @@ impl Kernel {
     /// program to run again with other arguments is a tool's run each
     /// time (`purebin_posix::run`).
     ///
-    /// The short form of a [`Template`] (binary, name, environment) plus
+    /// The short form of a [`Program`] (binary, name, environment) plus
     /// its first process (the returned [`Process`], with its own syscall
     /// table): `env`, `named`, `permissive` and `stack_size` made on the
-    /// program go to its template.
-    pub fn program(&mut self, elf: &'static [u8], argv: &'static [&'static str]) -> &'static Process {
+    /// process go to its program.
+    pub fn process(&mut self, elf: &'static [u8], argv: &'static [&'static str]) -> &'static Process {
         self.new_program(Binary::Elf(elf), argv)
     }
 
@@ -165,7 +165,7 @@ impl Kernel {
     /// up whenever it starts: a run whose binary isn't there is aborted.
     /// A binary that arrives later (a store path) is waited for like any
     /// input: mount what brings it (a closure's store).
-    pub fn program_at(&mut self, path: &'static str, argv: &'static [&'static str]) -> &'static Process {
+    pub fn process_at(&mut self, path: &'static str, argv: &'static [&'static str]) -> &'static Process {
         self.new_program(Binary::Path(path), argv)
     }
 
@@ -188,32 +188,32 @@ impl Kernel {
         p
     }
 
-    /// A template for processes that kernel code makes at run time
-    /// ([`Template::spawn`], e.g. `purebin_map`'s runs):
+    /// A program for processes that kernel code makes at run time
+    /// ([`Program::spawn`], e.g. `purebin_map`'s runs):
     /// `elf`, named `name` in reports and the summary.
-    pub fn template(&mut self, name: &'static str, elf: &'static [u8]) -> &'static Template {
+    pub fn program(&mut self, name: &'static str, elf: &'static [u8]) -> &'static Program {
         let t = self.new_template(name);
         t.state().binary = Binary::Elf(elf);
         t
     }
 
-    /// As [`template`](Self::template), with the binary at `path` in each
+    /// As [`program`](Self::program), with the binary at `path` in each
     /// process's files (see [`program_at`](Self::program_at)).
-    pub fn template_at(&mut self, name: &'static str, path: &'static str) -> &'static Template {
+    pub fn program_at(&mut self, name: &'static str, path: &'static str) -> &'static Program {
         let t = self.new_template(name);
         t.state().binary = Binary::Path(path);
         t
     }
 
-    /// A new template named `name`.
-    fn new_template(&mut self, name: &'static str) -> &'static Template {
+    /// A new program named `name`.
+    fn new_template(&mut self, name: &'static str) -> &'static Program {
         let index = self.templates.len;
         // From the page allocator, so the heap stays out of kernels that
         // don't use it. SAFETY: fresh memory of the right size, never
         // freed; every field is written before use.
-        let t: &'static Template = unsafe {
-            let t = alloc_frames::<Template>("a template");
-            TemplateState::init(addr_of_mut!((*t).state.value) as *mut TemplateState);
+        let t: &'static Program = unsafe {
+            let t = alloc_frames::<Program>("a template");
+            ProgramState::init(addr_of_mut!((*t).state.value) as *mut ProgramState);
             addr_of_mut!((*t).state.in_use).write(Cell::new(false));
             &*t
         };
@@ -289,30 +289,30 @@ pub enum Ended {
 }
 
 /// What processes are made from: a binary, an environment and a name,
-/// with the counters behind the syscall summary (which is per template).
+/// with the counters behind the syscall summary (which is per program).
 /// Each process has its own syscall table (its handlers are bound to its
-/// own subsystem instances, e.g. its `Fds`); the template records which
-/// handler answered each syscall, for the summary. The rule: a template
+/// own subsystem instances, e.g. its `Fds`); the program records which
+/// handler answered each syscall, for the summary. The rule: a program
 /// holds what every process of it shares (binary, name, default
 /// environment, `permissive`, stack size), a process what each start may
 /// change (argv, the environment `execve` gives, its syscall table). Made
-/// in `setup` (by [`Kernel::program`], or [`Kernel::template`] for
+/// in `setup` (by [`Kernel::process`], or [`Kernel::program`] for
 /// processes made later) and fixed after. Spawn and exec: `purebin_posix::spawn`.
-pub struct Template {
-    state: Guarded<TemplateState>,
+pub struct Program {
+    state: Guarded<ProgramState>,
 }
 
-/// A process made from a [`Template`]: its arguments, address space,
-/// threads, pid and exit status. Made by [`Kernel::program`] (it runs
+/// A process made from a [`Program`]: its arguments, address space,
+/// threads, pid and exit status. Made by [`Kernel::process`] (it runs
 /// once, started when needed), or at run time (a child, a tool's
 /// execution); lives for the rest of the run, so handles can be kept and
 /// used together (`&'static Process`, methods take `&self`). A process
 /// made at run time that's let go of ([`release`](Process::release)) is
-/// reused for the next one of its template: a tool's pooled image runs
+/// reused for the next one of its program: a tool's pooled image runs
 /// one execution after another in the same `Process` (same pid), each a
 /// fresh address space and main thread.
 pub struct Process {
-    template: Cell<&'static Template>,
+    template: Cell<&'static Program>,
     state: Guarded<ProcessState>,
 }
 
@@ -359,10 +359,10 @@ impl<T: ?Sized> Drop for StateRef<'_, T> {
 }
 
 // Single core, and the kernel never runs concurrently with itself.
-unsafe impl Sync for Template {}
+unsafe impl Sync for Program {}
 unsafe impl Sync for Process {}
 
-/// A template's binary: in the kernel image, or at a path in its
+/// A program's binary: in the kernel image, or at a path in its
 /// processes' files.
 #[derive(Clone, Copy)]
 pub(crate) enum Binary {
@@ -370,7 +370,7 @@ pub(crate) enum Binary {
     Path(&'static str),
 }
 
-pub(crate) struct TemplateState {
+pub(crate) struct ProgramState {
     pub(crate) binary: Binary,
     /// `argv[0]`'s file name of its first program, or set by [`Process::named`].
     pub(crate) name: &'static str,
@@ -386,20 +386,20 @@ pub(crate) struct TemplateState {
     pub(crate) failed_errnos: [u64; nr::MAX + 1],
     pub(crate) permissive: bool,
     pub(crate) stack_size: usize,
-    /// Position in the kernel's template list.
+    /// Position in the kernel's program list.
     pub(crate) index: usize,
     /// Images its processes let go of, for the next ones ([`Image`]).
     pub(crate) pool: Table<*mut Image>,
 }
 
-impl TemplateState {
+impl ProgramState {
     /// Writes a fresh state at `s`, field by field: the state is ~30 KB,
     /// too big to build on the kernel stack (a debug build makes several
     /// temporary copies) and then move.
     ///
     /// # Safety
-    /// `s` must be valid for writes of a `TemplateState`.
-    unsafe fn init(s: *mut TemplateState) {
+    /// `s` must be valid for writes of a `ProgramState`.
+    unsafe fn init(s: *mut ProgramState) {
         unsafe {
             addr_of_mut!((*s).binary).write(Binary::Elf(&[]));
             addr_of_mut!((*s).name).write("?");
@@ -420,13 +420,13 @@ impl TemplateState {
 }
 
 
-/// A template's setup, applied once: the syscall table it registered and
+/// A program's setup, applied once: the syscall table it registered and
 /// the subsystem instances it made (a process's `Fds`, its `Files`). A
 /// process has one; when it's released or execs, its image goes back to
-/// its template's pool, and the next process of that template gets it
+/// its program's pool, and the next process of that program gets it
 /// instead of being set up again: its instances take on the new process
 /// ([`Subsystem::attached`]). So processes made at run time cost nothing
-/// once a template has as many images as it had processes at once.
+/// once a program has as many images as it had processes at once.
 pub(crate) struct Image {
     pub(crate) syscalls: [Option<Registered>; nr::MAX + 1],
     /// Its subsystem instances: its process's hooks reach them.
@@ -498,18 +498,18 @@ pub(crate) struct ProcessState {
     /// Its image: syscall table and subsystem instances (null while
     /// released).
     image: *mut Image,
-    /// Made at run time by [`Template::spawn`].
+    /// Made at run time by [`Program::spawn`].
     pub(crate) spawned: bool,
     /// Released ([`Process::release`]): not a program any more until reused.
     pub(crate) released: bool,
-    /// Its environment if not its template's (given to `execve`).
+    /// Its environment if not its program's (given to `execve`).
     pub(crate) envp: Option<&'static [&'static str]>,
     /// Runs in its parent's address space ([`Process::fork_vm`]) until it
     /// execs: the space isn't its to free.
     pub(crate) shares_space: bool,
     /// Facts about the loaded program (valid once it runs).
     pub(crate) process: ProcessInfo,
-    /// Position in the kernel's program list.
+    /// Position in the kernel's process list.
     pub(crate) index: usize,
     /// Its process id (the main thread's id).
     pub(crate) pid: u64,
@@ -534,7 +534,7 @@ impl ProcessState {
         unsafe { &mut *self.image }
     }
 
-    /// Writes a fresh state at `s`, field by field (see `TemplateState::init`).
+    /// Writes a fresh state at `s`, field by field (see `ProgramState::init`).
     ///
     /// # Safety
     /// `s` must be valid for writes of a `ProcessState`.
@@ -558,7 +558,7 @@ impl ProcessState {
     }
 }
 
-impl Template {
+impl Program {
     /// The environment its processes start with ([`Process::env`]).
     pub fn environment(&self) -> &'static [&'static str] {
         self.state().envp
@@ -587,14 +587,14 @@ impl Template {
         }
     }
 
-    /// The template's state, exclusively while the guard lives (keep it short).
+    /// The program's state, exclusively while the guard lives (keep it short).
     #[track_caller]
-    pub(crate) fn state(&self) -> StateRef<'_, TemplateState> {
+    pub(crate) fn state(&self) -> StateRef<'_, ProgramState> {
         self.state.borrow("a template's state")
     }
 
     /// Like [`state`](Self::state), but `None` if it's in use (for reports).
-    pub(crate) fn try_state(&self) -> Option<StateRef<'_, TemplateState>> {
+    pub(crate) fn try_state(&self) -> Option<StateRef<'_, ProgramState>> {
         self.state.try_borrow()
     }
 
@@ -619,13 +619,13 @@ impl Process {
         self.state.try_borrow()
     }
 
-    /// The template it was made from (its binary, name and default
+    /// The program it was made from (its binary, name and default
     /// environment; not its syscall table, which is the process's own).
-    pub fn template(&self) -> &'static Template {
+    pub fn program(&self) -> &'static Program {
         self.template.get()
     }
 
-    /// Environment variables, as `"KEY=value"` strings, on its template:
+    /// Environment variables, as `"KEY=value"` strings, on its program:
     /// every process of it starts with them unless `execve` gives others.
     /// Default: none.
     pub fn env(&self, envp: &'static [&'static str]) -> &Self {
@@ -661,21 +661,21 @@ impl Process {
     }
 
     /// Unknown syscalls return `-ENOSYS` (and are logged) instead of
-    /// stopping the kernel: on its template, for every process of it.
+    /// stopping the kernel: on its program, for every process of it.
     pub fn permissive(&self) -> &Self {
         self.template.get().state().permissive = true;
         self
     }
 
     /// Names the program in reports, e.g. `npm` for `node .../npm-cli.js`
-    /// (default: `argv[0]`'s file name): its template's name, for every
+    /// (default: `argv[0]`'s file name): its program's name, for every
     /// process of it.
     pub fn named(&self, name: &'static str) -> &Self {
         self.template.get().state().name = name;
         self
     }
 
-    /// Size of the program's stack, on its template (for every process of
+    /// Size of the program's stack, on its program (for every process of
     /// it). Default: 8 MiB, like Linux's usual `ulimit -s`. Demand-zero, so
     /// only the pages the program touches use RAM.
     pub fn stack_size(&self, bytes: usize) -> &Self {
@@ -719,7 +719,7 @@ impl Process {
             s.life = Life::Running;
             s.modules = crate::process::Modules::new();
         }
-        let Some(elf) = self.template().binary_for(self) else {
+        let Some(elf) = self.program().binary_for(self) else {
             self.abort("its binary isn't in its files");
             return;
         };
@@ -732,12 +732,12 @@ impl Process {
         }
     }
 
-    /// Memory for a program of `template`, fresh, without an image yet
+    /// Memory for a process of `program`, fresh, without an image yet
     /// (a harness program gets its own, a spawned one `take_image`'s).
     ///
     /// # Safety
     /// Only while no other code uses the kernel (one CPU).
-    unsafe fn alloc(template: &'static Template) -> &'static Process {
+    unsafe fn alloc(template: &'static Program) -> &'static Process {
         // From the page allocator, so the heap stays out of kernels that
         // don't use it. Never freed (released ones are reused); every
         // field is written before use.
@@ -750,15 +750,15 @@ impl Process {
         }
     }
 
-    /// Gives back a process made by [`Template::spawn`] once it has exited
+    /// Gives back a process made by [`Program::spawn`] once it has exited
     /// (and its status was read): its address space goes, its image
-    /// (syscall table, subsystem instances) goes back to its template's
+    /// (syscall table, subsystem instances) goes back to its program's
     /// pool, and its memory and slot are reused by the next spawn. Don't
     /// use the handle after this.
     pub fn release(&'static self) {
         let space = {
             let mut s = self.state();
-            assert!(s.spawned && !s.released, "release: only a process from Template::spawn, once");
+            assert!(s.spawned && !s.released, "release: only a process from Program::spawn, once");
             assert!(matches!(s.life, Life::Ended(_)), "release: the process hasn't exited");
             s.released = true;
             s.argv = &[];
@@ -770,7 +770,7 @@ impl Process {
             let space = core::mem::replace(&mut s.space, usize::MAX);
             (!core::mem::take(&mut s.shares_space)).then_some(space)
         };
-        self.let_go_of_image(self.template());
+        self.let_go_of_image(self.program());
         if let Some(space) = space {
             crate::mmu::free_space(space);
         }
@@ -793,9 +793,9 @@ impl Process {
     }
 
     /// Gives its image back (released, or `execve`d to another): its
-    /// instances let go of what they hold, and it goes to `template`'s
+    /// instances let go of what they hold, and it goes to `program`'s
     /// pool (one made at run time).
-    fn let_go_of_image(&self, template: &'static Template) {
+    fn let_go_of_image(&self, template: &'static Program) {
         let image = core::mem::replace(&mut self.state().image, core::ptr::null_mut());
         // SAFETY: the image was this process's, and no one else's.
         let img = unsafe { &mut *image };
@@ -807,10 +807,10 @@ impl Process {
         }
     }
 
-    /// Gives it an image of `template`: one from the pool (its instances
+    /// Gives it an image of `program`: one from the pool (its instances
     /// take on this process: [`Subsystem::attached`]), else a new one that
     /// `set_up` fills (syscall table, subsystem instances).
-    fn take_image(&'static self, template: &'static Template, set_up_image: impl FnOnce(&'static Process)) {
+    fn take_image(&'static self, template: &'static Program, set_up_image: impl FnOnce(&'static Process)) {
         let pooled = template.state().pool.pop();
         match pooled {
             Some(image) => {
@@ -854,7 +854,7 @@ impl Process {
     }
 
     /// True if it was made at run time (a process another program started:
-    /// fork, `posix_spawn`; or kernel code: [`Template::spawn`]).
+    /// fork, `posix_spawn`; or kernel code: [`Program::spawn`]).
     pub fn is_spawned(&self) -> bool {
         self.state().spawned
     }
@@ -886,7 +886,7 @@ impl Process {
         end_program(self);
     }
 
-    /// The program's name in reports (`[npm] ...`): its template's, set
+    /// The process's name in reports (`[npm] ...`): its program's, set
     /// with [`named`](Self::named), else `argv[0]` without its directory.
     pub fn name(&self) -> &'static str {
         // Used in reports (also inside a panic): never panics itself.
@@ -922,8 +922,8 @@ pub(crate) fn programs() -> impl Iterator<Item = &'static Process> {
     get().programs.as_slice().iter().copied().filter(|p| p.try_state().is_none_or(|s| !s.released))
 }
 
-/// The templates, in the order they were made.
-pub(crate) fn templates() -> impl Iterator<Item = &'static Template> {
+/// The programs, in the order they were made.
+pub(crate) fn templates() -> impl Iterator<Item = &'static Program> {
     get().templates.as_slice().iter().copied()
 }
 
@@ -1013,7 +1013,7 @@ fn end_program(p: &'static Process) {
 }
 
 /// The subsystems whose hooks a program's start and end reach: the ones
-/// made for it ([`Template::spawn`]), then the registered ones.
+/// made for it ([`Program::spawn`]), then the registered ones.
 pub(crate) fn hooks(p: &Process) -> impl Iterator<Item = &'static dyn Subsystem> {
     let own: &[&'static dyn Subsystem] = match p.try_state() {
         // SAFETY: an image's table changes only while it's set up, never
@@ -1141,11 +1141,11 @@ pub trait Subsystem {
     /// replaced (`execve`; after the new image's start, so its instances
     /// could inherit from this one) or the process was released
     /// ([`Process::release`]). Let go of what it holds: the image waits in
-    /// its template's pool for another process. Not an exit: an
+    /// its program's pool for another process. Not an exit: an
     /// `execve`'s process and run go on.
     fn released(&self) {}
     /// This instance's image, set up for an earlier process of its
-    /// template, now belongs to `program` (a new process, or one after
+    /// program, now belongs to `program` (a new process, or one after
     /// `execve`): take it on as if made for it (its process, a fresh
     /// run's state). Called before the process starts.
     fn attached(&self, _program: &'static Process) {}
@@ -1458,7 +1458,7 @@ pub fn register_subsystem(s: &'static dyn Subsystem) {
     }
 }
 
-/// The process [`Template::spawn`] sets up: subsystem instances made now
+/// The process [`Program::spawn`] sets up: subsystem instances made now
 /// are its own.
 static mut SETTING_UP: Option<&'static Process> = None;
 
@@ -1479,10 +1479,10 @@ fn set_up(setup: impl FnOnce(&'static Process), p: &'static Process) {
     unsafe { SETTING_UP = None };
 }
 
-impl Template {
-    /// Makes a process of this template with `argv` and starts it. Its
+impl Program {
+    /// Makes a process of this program with `argv` and starts it. Its
     /// image (syscall table and subsystem instances) is one an earlier
-    /// process of the template let go of, or, if there's none, a new one
+    /// process of the program let go of, or, if there's none, a new one
     /// `set_up_image` fills: it registers the syscall table
     /// (`p.syscall(...)`), and the subsystem instances it makes meanwhile
     /// (its `Fds`, its `Files`) are the image's: the process's hooks reach
@@ -1498,7 +1498,7 @@ impl Template {
         p
     }
 
-    /// A process of this template (fresh, or a released one reused), not
+    /// A process of this program (fresh, or a released one reused), not
     /// started: the process, its index and pid.
     fn new_process(&'static self, argv: &[&str]) -> (&'static Process, usize, u64) {
         let k = get();
@@ -1534,9 +1534,9 @@ impl Template {
 impl Process {
     /// A child process that runs in this program's address space, as a
     /// thread would (`clone` with `CLONE_VM | CLONE_VFORK`), until it
-    /// [`exec`](Self::exec)s or exits: same template, a thread starting
+    /// [`exec`](Self::exec)s or exits: same program, a thread starting
     /// with `frame` and the caller's FP/SIMD registers and TLS. Its image
-    /// as in [`Template::spawn`] (`set_up_image` if the pool has none,
+    /// as in [`Program::spawn`] (`set_up_image` if the pool has none,
     /// `start` either way). Called from a handler of this program; release
     /// the child once it exited.
     pub fn fork_vm(&'static self, frame: crate::trap::TrapFrame, set_up_image: impl FnOnce(&'static Process), start: impl FnOnce(&'static Process)) -> &'static Process {
@@ -1557,7 +1557,7 @@ impl Process {
             (s.argv, s.process, s.space, s.envp, s.cwd)
         };
         // Its own copies: the parent may exec or go while it runs.
-        let (child, index, pid) = self.template().new_process(argv);
+        let (child, index, pid) = self.program().new_process(argv);
         let space = if copy { crate::mmu::copy_space(space) } else { space };
         {
             let mut s = child.state();
@@ -1577,28 +1577,28 @@ impl Process {
             let modules = self.state().modules.clone();
             child.state().modules = modules;
         }
-        child.take_image(self.template(), set_up_image);
+        child.take_image(self.program(), set_up_image);
         start(child);
         crate::thread::spawn_into(index, pid, frame);
         child
     }
 
     /// Replaces the image of the calling program (`execve`): its threads
-    /// end, it gets `template` (binary, name, counters), `argv` and `envp`,
-    /// a fresh address space, and an image of `template` as in
-    /// [`Template::spawn`] (`set_up_image` if the pool has none, `start`
+    /// end, it gets `program` (binary, name, counters), `argv` and `envp`,
+    /// a fresh address space, and an image of `program` as in
+    /// [`Program::spawn`] (`set_up_image` if the pool has none, `start`
     /// either way). The old image's instances are let go of after `start`
     /// (they're no longer reached by its hooks; `start` may take from
-    /// them), and the image goes back to its template's pool. Same pid.
+    /// them), and the image goes back to its program's pool. Same pid.
     /// Called from one of its own handlers (the calling thread doesn't
     /// continue).
-    pub fn exec(&'static self, template: &'static Template, argv: &[&str], envp: &[&str], set_up_image: impl FnOnce(&'static Process), start: impl FnOnce(&'static Process)) {
+    pub fn exec(&'static self, template: &'static Program, argv: &[&str], envp: &[&str], set_up_image: impl FnOnce(&'static Process), start: impl FnOnce(&'static Process)) {
         let (index, pid) = {
             let s = self.state();
             (s.index, s.pid)
         };
         crate::thread::end_program(index);
-        let old_template = self.template();
+        let old_template = self.program();
         let old = {
             let mut s = self.state();
             let (argv_strings, argv) = Strings::of(argv);
@@ -1642,10 +1642,10 @@ impl Process {
         self.state().argv
     }
 
-    /// Its environment: the one `execve` gave it, else its template's.
+    /// Its environment: the one `execve` gave it, else its program's.
     pub fn environment(&self) -> &'static [&'static str] {
         let own = self.state().envp;
-        own.unwrap_or_else(|| self.template().environment())
+        own.unwrap_or_else(|| self.program().environment())
     }
 
     /// Its working directory, without the leading `/` (empty: the root).

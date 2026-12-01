@@ -9,7 +9,7 @@ use purebin_posix as sys;
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.program(purebin::include_aligned!("../bin/bench"), &["bench"]);
+    let p = k.process(purebin::include_aligned!("../bin/bench"), &["bench"]);
 
     purebin::syscalls!(p, {
         SET_TID_ADDRESS   => sys::process::set_tid_address,

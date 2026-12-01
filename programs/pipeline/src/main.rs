@@ -15,7 +15,7 @@ fn setup(k: &mut Kernel) {
     let (r, w) = sys::pipe::new();
 
     // gen (`user/gen.c`) writes ~100 KB, more than the pipe holds.
-    let gen_ = k.program(purebin::include_aligned!("../bin/gen"), &["gen"]);
+    let gen_ = k.process(purebin::include_aligned!("../bin/gen"), &["gen"]);
     let gen_fds = sys::fd::Fds::new(gen_);
     gen_fds.set(1, w);
     purebin::syscalls!(gen_, {
@@ -27,7 +27,7 @@ fn setup(k: &mut Kernel) {
 
     // wc reads the pipe until gen has exited (end of file) and prints
     // to the console. Its exit code is the kernel's (`exit_code::last`).
-    let wc = k.program(purebin::include_aligned!("../bin/wc"), &["wc"]);
+    let wc = k.process(purebin::include_aligned!("../bin/wc"), &["wc"]);
     let wc_fds = sys::fd::Fds::new(wc);
     wc_fds.set(0, r);
 

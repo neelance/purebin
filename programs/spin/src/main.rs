@@ -11,7 +11,7 @@ use purebin_posix as sys;
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.program(purebin::include_aligned!("../bin/spin"), &["spin"]);
+    let p = k.process(purebin::include_aligned!("../bin/spin"), &["spin"]);
     // Static musl C with pthreads.
     purebin::syscalls!(p, {
         SET_TID_ADDRESS => sys::process::set_tid_address,

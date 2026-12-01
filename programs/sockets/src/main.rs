@@ -10,7 +10,7 @@ use purebin_posix as sys;
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.program(purebin::include_aligned!("../bin/sockets"), &["sockets"]);
+    let p = k.process(purebin::include_aligned!("../bin/sockets"), &["sockets"]);
 
     let fds = sys::fd::Fds::new(p);
     let poll = sys::poll::Poll::new(fds);

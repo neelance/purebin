@@ -497,7 +497,7 @@ impl Files {
             needs: RefCell::default(),
             fresh: RefCell::default(),
         }));
-        purebin::kernel::register_subsystem_for(fds.program(), files);
+        purebin::kernel::register_subsystem_for(fds.process(), files);
         files.mount("/", root);
         files
     }
@@ -510,7 +510,7 @@ impl Files {
         // Each image's table, once: a pooled image comes back with it (its
         // process set), and one released has none.
         self.fds.borrow_mut().push(fds);
-        let p = fds.program();
+        let p = fds.process();
         if p.is_spawned() {
             // Its loader looks for `PT_INTERP` among its own subsystems.
             purebin::kernel::register_subsystem_for(p, Box::leak(Box::new(Loader(self))));
@@ -524,7 +524,7 @@ impl Files {
 
     /// The calling process's descriptor table.
     fn fds(&self, ctx: &Ctx) -> &'static Fds {
-        let me = ctx.program();
+        let me = ctx.caller();
         let all = self.fds.borrow();
         *all.iter().find(|f| f.is_for(me)).expect("a process of these files (Files::share)")
     }
@@ -1006,7 +1006,7 @@ impl purebin::kernel::Subsystem for Files {
 /// aborted ([`Process::abort`](purebin::Process::abort)).
 fn limit_error(ctx: &mut Ctx, layer: &Ram, e: Errno) -> Errno {
     if let Some(why) = layer.take_limit() {
-        ctx.program().abort(why);
+        ctx.caller().abort(why);
     }
     e
 }
@@ -1077,7 +1077,7 @@ pub mod handlers {
             if w.fs.stat(node).file_type() != crate::fd::S_IFDIR {
                 return Err(Errno::ENOTDIR);
             }
-            ctx.program().set_cwd(w.full.as_bytes());
+            ctx.caller().set_cwd(w.full.as_bytes());
             Ok(0)
         }
     }
@@ -1086,7 +1086,7 @@ pub mod handlers {
         /// `getcwd(buf, size)`: the current directory (see `chdir`). Returns
         /// the length including the NUL, like the raw Linux syscall.
         pub fn getcwd(this: &Files, ctx, buf: UserPtr<u8>, size: usize) -> SysResult {
-            let cwd = [&b"/"[..], ctx.program().cwd(), b"\0"].concat();
+            let cwd = [&b"/"[..], ctx.caller().cwd(), b"\0"].concat();
             if size < cwd.len() {
                 return Err(Errno::ERANGE);
             }

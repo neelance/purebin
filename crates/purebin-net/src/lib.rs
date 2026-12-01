@@ -673,7 +673,7 @@ pub mod handlers {
                 remote.ip = Addr::LOOPBACK;
             }
             let (mine, theirs) = Stream::pair(local, remote);
-            listener.queue.borrow_mut().push_back((theirs, local, Some(ctx.program())));
+            listener.queue.borrow_mut().push_back((theirs, local, Some(ctx.caller())));
             purebin_posix::fd::readiness_changed();
             *state = State::Connected(mine, Some(bound));
             Ok(0)

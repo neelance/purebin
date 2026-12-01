@@ -1,4 +1,4 @@
-//! A tool and its runs as nodes: [`Tool`] (a template, the harness's setup
+//! A tool and its runs as nodes: [`Tool`] (a program, the harness's setup
 //! for its processes, the points where each execution mounts its inputs,
 //! its pooled workers) and [`Run`]s (a tool with given arguments and
 //! inputs: the engine asked, the tool executed or waited for, its exit

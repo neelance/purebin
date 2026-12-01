@@ -1201,7 +1201,7 @@ fn new(name: &str, source: &Path) -> ExitCode {
              #[allow(unused_imports)]\nuse purebin_posix as sys;\n\n\
              purebin::entry!(setup);\n\n\
              fn setup(k: &mut Kernel) {{\n    \
-             let p = k.program(purebin::include_aligned!(\"../bin/{bin_name}\"), &[\"{bin_name}\"]);\n\
+             let p = k.process(purebin::include_aligned!(\"../bin/{bin_name}\"), &[\"{bin_name}\"]);\n\
              {dynamic_lines}    \
              // `cargo xtask run {name}` stops at the first syscall without a handler\n    \
              // and suggests one. Register handlers here, one per line:\n    \

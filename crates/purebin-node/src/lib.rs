@@ -8,7 +8,7 @@
 //! ```ignore
 //! let downloads = purebin_fetch::download::Downloads::new(k, purebin_host::cache::open(purebin_host::host_cache!()), purebin_net::Net::new());
 //! let node = purebin_node::Node::v26(downloads);
-//! let p = node.program(k, &["node", "-e", "..."]);       // gets bin/node
+//! let p = node.process(k, &["node", "-e", "..."]);       // gets bin/node
 //! let root = purebin_posix::fs::Tree::empty().dir("/tmp");
 //! let (fds, files) = node.files(p, root);                // with the store, /proc/self/exe
 //! files.mount("/usr/lib/node_modules/npm", node.npm());  // npm's files
@@ -98,8 +98,8 @@ impl Node {
 
     /// A program running Node with `argv`; give it the store with
     /// [`files`](Self::files) (it starts once Node and npm are there).
-    pub fn program(&self, k: &mut Kernel, argv: &'static [&'static str]) -> &'static Process {
-        k.program_at(self.exe, argv)
+    pub fn process(&self, k: &mut Kernel, argv: &'static [&'static str]) -> &'static Process {
+        k.process_at(self.exe, argv)
     }
 
     /// Process `p`'s descriptors and files over `root` (what the harness

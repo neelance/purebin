@@ -75,7 +75,7 @@ it with Go from the Nix store, once (see "How it's built").
   GOROOT's `pkg/tool/linux_arm64/` with vfork and `execve` (112 of them
   for this program: the standard library packages it imports, then the
   link). `sys::spawn::Processes` decides those execs (`on_exec` on the
-  tool's template, adopted with `Processes::adopt`; each go process says
+  tool's program, adopted with `Processes::adopt`; each go process says
   it `started`); the tools share the go process's files
   (`Files::share`). The go command and the tools have tables of their
   own (`go_syscalls`, `tool_syscalls`, both on `go_runtime`).

@@ -2,11 +2,11 @@
 
 `bin/spawner` (from `user/spawner.c`, built by xtask with zig)
 starts itself as a child 100 times (`posix_spawn`: vfork, then `execve`
-into the `child` template), waiting for each. After the 10th and the
+into the `child` program), waiting for each. After the 10th and the
 100th it calls `sync()`, which the harness answers by measuring the
 kernel's memory: heap bytes in use (`purebin::heap::stats`) and RAM in use
 (`mmu::free_memory`). The second measurement must equal the first: a
-process made at run time costs nothing once its template's images
+process made at run time costs nothing once its program's images
 (syscall table, `Fds`, ...) are pooled, and its argv, environment and
 working directory are its own and go with it.
 

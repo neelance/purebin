@@ -99,7 +99,7 @@ fn setup(k: &mut Kernel) {
     };
 
     // git-remote-https: HTTPS to GitHub (only).
-    let remote = procs.template_at(k, "git-remote-https", git.file("libexec/git-core/git-remote-http"), move |p, fds, files| {
+    let remote = procs.program_at(k, "git-remote-https", git.file("libexec/git-core/git-remote-http"), move |p, fds, files| {
         common(p, fds, files);
         let sockets = Sockets::new(net, fds);
         sockets.allow_outbound(github);
@@ -111,15 +111,15 @@ fn setup(k: &mut Kernel) {
         common(p, fds, files);
         local(p);
     };
-    let envsubst = procs.template_at(k, "git-sh-i18n--envsubst", git.file("libexec/git-core/git-sh-i18n--envsubst"), tool);
-    let coreutils_t = procs.template_at(k, "coreutils", coreutils.file("bin/coreutils"), tool);
-    let sed_t = procs.template_at(k, "sed", sed.file("bin/sed"), tool);
-    let grep_t = procs.template_at(k, "grep", grep.file("bin/grep"), tool);
-    let gettext_t = procs.template_at(k, "gettext", gettext.file("bin/gettext"), tool);
-    let gettext_envsubst = procs.template_at(k, "envsubst", gettext.file("bin/envsubst"), tool);
+    let envsubst = procs.program_at(k, "git-sh-i18n--envsubst", git.file("libexec/git-core/git-sh-i18n--envsubst"), tool);
+    let coreutils_t = procs.program_at(k, "coreutils", coreutils.file("bin/coreutils"), tool);
+    let sed_t = procs.program_at(k, "sed", sed.file("bin/sed"), tool);
+    let grep_t = procs.program_at(k, "grep", grep.file("bin/grep"), tool);
+    let gettext_t = procs.program_at(k, "gettext", gettext.file("bin/gettext"), tool);
+    let gettext_envsubst = procs.program_at(k, "envsubst", gettext.file("bin/envsubst"), tool);
     // bash: git runs aliases, hooks, its scripts and the local transport
     // with it.
-    let sh = procs.template_at(k, "sh", bash.file("bin/bash"), move |p, fds, files| {
+    let sh = procs.program_at(k, "sh", bash.file("bin/bash"), move |p, fds, files| {
         common(p, fds, files);
         purebin_git::syscalls::git(p, fds, procs); // as git: the clock, fork/exec
     });
@@ -142,7 +142,7 @@ fn setup(k: &mut Kernel) {
     let path = leak(format!("PATH={COREUTILS}/bin:{SED}/bin:{GREP}/bin"));
     let env = alloc::vec!["HOME=/root", path, "GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_DATE=2026-01-01T12:00:00Z", "GIT_COMMITTER_DATE=2026-01-01T12:00:00Z", leak(format!("SSL_CERT_FILE={CACERT}/etc/ssl/certs/ca-bundle.crt"))];
     git_tool.env(alloc::boxed::Box::leak(env.into_boxed_slice()));
-    let git_t = git_tool.template();
+    let git_t = git_tool.program();
     // Its processes' children (until they exec): git again.
     procs.adopt(git_t, move |p, fds, files| {
         common(p, fds, files);

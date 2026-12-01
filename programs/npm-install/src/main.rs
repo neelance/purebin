@@ -28,7 +28,7 @@ fn setup(k: &mut Kernel) {
     // of its own (from the host cache, or fetched by the kernel; the
     // fetcher is made before npm, whose exit code is the kernel's).
     let registry = node.npm_registry();
-    let p = node.program(
+    let p = node.process(
         k,
         &[
             "node",

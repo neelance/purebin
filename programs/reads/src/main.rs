@@ -70,7 +70,7 @@ purebin::handler! {
 }
 
 fn setup(k: &mut Kernel) {
-    let p = k.program(purebin::include_aligned!("../bin/reads"), &["reads"]);
+    let p = k.process(purebin::include_aligned!("../bin/reads"), &["reads"]);
 
     let root = Tree::empty();
     let src = Source::new();

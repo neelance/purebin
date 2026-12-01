@@ -15,11 +15,11 @@ of the parent's memory, changes a variable in it and execs `bin/child`; the
 parent, which goes on at once, still sees its own value.
 
 Which program an `execve` runs is the harness's decision (`procs.on_exec`
-on the parent's template): `/usr/bin/child` runs the `child` template;
+on the parent's program): `/usr/bin/child` runs the `child` program;
 nothing is looked up in a file system (there is none here).
 
 Shortcuts (see `sys::spawn`): no signals (no `SIGCHLD`); `rt_sigprocmask`
 is accepted and ignored; the child's descriptor table and `Files` (none
-here) are made by its template's setup.
+here) are made by its program's setup.
 
 The binaries are built by xtask from `user/*.c` (zig) when they change.

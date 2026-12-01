@@ -10,7 +10,7 @@ use purebin_posix as sys;
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.program(purebin::include_aligned!("../bin/hostfs"), &["hostfs"]);
+    let p = k.process(purebin::include_aligned!("../bin/hostfs"), &["hostfs"]);
 
     // `/` in RAM, the host directory at /app.
     let root = sys::fs::Tree::empty();

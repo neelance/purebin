@@ -57,7 +57,7 @@ extern "C" fn __purebin_kmain() -> ! {
     unsafe { __purebin_setup(k) };
     crate::kernel::freeze();
     // Without programs of its own, a kernel may still run processes its
-    // subsystems make (Template::spawn, e.g. purebin_map).
+    // subsystems make (Program::spawn, e.g. purebin_map).
     if k.programs.get(0).is_none() && k.subsystems.get(0).is_none() {
         crate::exit(0);
     }

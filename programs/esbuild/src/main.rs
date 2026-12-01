@@ -18,7 +18,7 @@ fn setup(k: &mut Kernel) {
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
     let downloads = purebin_fetch::download::Downloads::new(k, cache, purebin_net::Net::new());
     let esbuild = downloads.nix().closure(ESBUILD);
-    let p = k.program_at(
+    let p = k.process_at(
         esbuild.file("bin/esbuild"),
         &[
             "esbuild",

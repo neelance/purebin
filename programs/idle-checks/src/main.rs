@@ -19,7 +19,7 @@ fn setup(k: &mut Kernel) {
     let src = Source::new();
     src.file("/in.txt", b"one\n");
     // `user/read.c`: prints /src/in.txt.
-    let p = k.program(purebin::include_aligned!("../bin/read"), &["read"]);
+    let p = k.process(purebin::include_aligned!("../bin/read"), &["read"]);
     let fds = sys::fd::Fds::new(p);
     let files = Files::new(fds, Tree::empty());
     files.mount("/src", src);

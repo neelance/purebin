@@ -44,7 +44,7 @@ const FILES: &str = "let files = purebin_posix::fs::Files::new(fds, root);  // r
 const POLL: &str = "let poll = purebin_posix::poll::Poll::new(fds);";
 #[allow(dead_code)]
 const PIPES: &str = "let pipes = purebin_posix::pipe::Pipes::new(fds);";
-const PROCS: &str = "let procs = purebin_posix::spawn::Processes::new();  // programs from procs.program(...), see purebin_posix::spawn";
+const PROCS: &str = "let procs = purebin_posix::spawn::Processes::new();  // programs from procs.process(...), see purebin_posix::spawn";
 const ENTROPY: &str = "let entropy = purebin_posix::random::Entropy::open(purebin_posix::host_entropy!());";
 const SOCKETS: &str = "let sockets = purebin_net::Sockets::new(net, fds);  // net: purebin_net::Net::new()";
 

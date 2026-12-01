@@ -64,7 +64,7 @@ fn setup(k: &mut Kernel) {
 /// `user/say.c` with `argv`: prints its first argument, exits with its
 /// second (0 if none).
 fn say(k: &mut Kernel, argv: &'static [&'static str]) -> &'static Process {
-    let p = k.program(purebin::include_aligned!("../bin/say"), argv);
+    let p = k.process(purebin::include_aligned!("../bin/say"), argv);
     let fds = sys::fd::Fds::new(p);
     purebin::syscalls!(p, {
         SET_TID_ADDRESS => sys::process::set_tid_address,
