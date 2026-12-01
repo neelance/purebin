@@ -251,6 +251,10 @@ every `.purebin_*` section once per kernel (`Records`).
   kernel does (inputs, arguments, handlers, memory); improve the library API
   instead. xtask options only choose how to run (`--emulate`, `trace --only`).
   See the `purebin` crate's docs.
+- **Computed or observed.** A run's result is computed from its inputs
+  (reusable from the cache); a test's main output is observed, not
+  computed (executed every time). A result that depends on more than its
+  files names that state as an input. See the `purebin` crate's docs.
 
 ## Gotchas
 

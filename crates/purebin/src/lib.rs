@@ -29,6 +29,16 @@
 //! image per commit would miss every cached run). The harness declares
 //! each one and decides what its value means.
 //!
+//! **Computed or observed.** A tool's run is computed: its result is a
+//! function of its inputs (its tool, arguments and what it read of its
+//! input trees), so the same inputs may be answered with a stored result
+//! (the action cache). A test's main output is observed, not computed:
+//! what the program prints when it runs, now, is the point, so it
+//! executes every time and is never answered from a record. A result
+//! that depends on more than its files (the network, a server's state)
+//! names that state as an input, so whether it may be reused follows
+//! from its inputs too.
+//!
 //! A program crate configures a [`Kernel`] in its setup function: the
 //! [`Program`] to run, that program's syscall handlers, and what to
 //! compute: its exit code ([`Kernel::exit_code`]).
