@@ -15,6 +15,7 @@
 /src/meta.txt file mode 100644 size 13
 /src/missing.js missing
 /src/none missing
+-- 30 checks with nothing changed: re-read 1x
 -- edits:
 nothing: unchanged
 a file never read: unchanged
@@ -27,4 +28,5 @@ a file in the way of a missing path: changed /src/none
 a stat-only file, new size: changed /src/meta.txt
 a followed link, new target: changed /src/link
 everything back: unchanged
+-- re-read 11x in all
 after clear: unchanged

@@ -1,4 +1,0 @@
-one
--- 30 checks with nothing changed: re-read 1x
--- edit /src/in.txt
--- the next check: /src/in.txt changed; re-read 2x in all

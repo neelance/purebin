@@ -1,7 +1,8 @@
 //! Kernel for read tracking (`Files::inputs`, `sys::fs::Reads`): a program
 //! reads part of a tracked file system; at its exit the harness prints
-//! what was recorded, edits the file system and checks which edits count
-//! as changes. See NOTES.md.
+//! what was recorded, checks the reads again with nothing changed (only
+//! the first check re-reads), edits the file system and checks which
+//! edits count as changes. See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -29,6 +30,12 @@ purebin::handler! {
         for line in reads.lines() {
             println!("{line}");
         }
+        // The cost of watching: checked again as a rule watching it would,
+        // 30 times with nothing changed. Only the first compares what was
+        // read with the source (re-reads it); the others see the tree it
+        // verified.
+        let unchanged = (0..30).filter(|_| reads.changed().is_none()).count();
+        println!("-- {unchanged} checks with nothing changed: re-read {}x", reads.rechecks());
         println!("-- edits:");
         check(reads, "nothing");
         src.remove("/unused.js");
@@ -63,6 +70,8 @@ purebin::handler! {
         src.remove("/link");
         src.symlink("/link", "b.js");
         check(reads, "everything back");
+        // Once per check after an edit, and the first.
+        println!("-- re-read {}x in all", reads.rechecks());
         reads.clear();
         check(reads, "after clear");
         sys::process::exit(ctx, [status as u64, 0, 0, 0, 0, 0])
