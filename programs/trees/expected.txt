@@ -4,7 +4,6 @@ t2 has its own /src: true
 built in another order, same hash: true
 t1 and t2 hash differently: true
 t2 without b.txt hashes as t1: true
-a Ram with t2's files hashes as t2: true
 t2's view, read back, hashes as t2: true
 /data/src/a.txt: alpha
 /data/src/b.txt: beta

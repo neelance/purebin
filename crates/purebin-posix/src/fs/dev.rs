@@ -44,10 +44,6 @@ impl FileSystem for Dev {
     fn contents(&self, _node: usize) -> Option<purebin::Bytes> {
         None
     }
-    /// `O_TRUNC` on a device does nothing, as on Linux (`> /dev/null`).
-    fn truncate(&self, node: usize, _len: usize) -> Result<(), Errno> {
-        if node == 0 { Err(Errno::EISDIR) } else { Ok(()) }
-    }
     fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {
         if node != 0 {
             return Vec::new();

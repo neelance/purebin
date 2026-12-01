@@ -5,9 +5,8 @@ harness builds trees and prints what must hold: an update makes a new
 tree and leaves the old one as it was, sharing what it didn't touch
 (`same_node`) and copying the path it changed; equal contents hash
 equally whatever order they were built in, and a change changes the
-hash; a `Ram` copied into a tree (`Tree::from_fs`) and a tree's
-view (`Tree::view`) read back hash as the tree. Then a C program (`user/show.c`)
-reads files and a link of the tree mounted at `/data`.
+hash; a tree's view (`Tree::view`) read back (`Tree::from_fs`) hashes
+as the tree. Then a C program (`user/show.c`) reads files and a link of the tree mounted at `/data`.
 
 Last, a variable changing during a run: a `Source` mounted at `/src`.
 It reads `/src/a.txt`, calls `unlink` (an `unlinkat` whose handler,

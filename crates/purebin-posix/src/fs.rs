@@ -80,7 +80,7 @@ mod var;
 #[doc(hidden)]
 pub use ram::Ram;
 pub use overlay::{OutputEntry, written_except_tmp, written_under};
-use overlay::{Resolved, Under};
+use overlay::{Resolved, Under, Written};
 pub use dev::Dev;
 pub use generated::Generated;
 pub use reads::Reads;
@@ -93,8 +93,8 @@ pub use var::{LastReady, Subtree, Var, at, last_ready};
 /// What [`Files::mount`] takes: an input, a variable holding trees
 /// ([`Var`]: a [`Tree`], a [`Source`], an [`Output`], a map's result, a
 /// checkout), of which each run is given the tree it holds then; or a
-/// file system the program writes in place or that makes its files at
-/// each open (`/dev`, `/proc`): not an input.
+/// file system of devices or of files made at each open (`/dev`,
+/// `/proc`): not an input.
 #[derive(Clone, Copy)]
 pub enum Mounted {
     Fs(&'static dyn FileSystem),
@@ -232,35 +232,6 @@ pub trait FileSystem {
     /// (the ELF loader reads `PT_INTERP` this way; trees and exports too).
     /// `None` for a directory, or a file made at each open.
     fn contents(&self, node: usize) -> Option<Bytes>;
-    /// Creates an empty file (the caller checked nothing is there).
-    fn create(&self, _path: &[u8]) -> Result<usize, Errno> {
-        Err(Errno::EROFS)
-    }
-    /// Creates a directory (`EEXIST` if anything is there).
-    fn mkdir(&self, _path: &[u8]) -> Result<usize, Errno> {
-        Err(Errno::EROFS)
-    }
-    /// Removes a file (`EISDIR` for a directory).
-    fn unlink(&self, _path: &[u8]) -> Result<(), Errno> {
-        Err(Errno::EROFS)
-    }
-    /// Removes an empty directory.
-    fn rmdir(&self, _path: &[u8]) -> Result<(), Errno> {
-        Err(Errno::EROFS)
-    }
-    /// Renames a file, replacing any file at `to`.
-    fn rename(&self, _ctx: &mut Ctx, _from: &[u8], _to: &[u8]) -> Result<(), Errno> {
-        Err(Errno::EROFS)
-    }
-    fn truncate(&self, _node: usize, _len: usize) -> Result<(), Errno> {
-        Err(Errno::EROFS)
-    }
-    /// Why the last failed write or truncate failed, if it was a kernel
-    /// limit (e.g. out of RAM) rather than the program's doing: the run is
-    /// aborted.
-    fn take_limit(&self) -> Option<&'static str> {
-        None
-    }
     /// True if nothing in it can be written (`access(W_OK)` says `EROFS`).
     fn read_only(&self) -> bool {
         false
@@ -268,11 +239,6 @@ pub trait FileSystem {
     /// The target of symbolic link `node`; `None` if it isn't one.
     fn readlink(&self, _node: usize) -> Option<Rc<[u8]>> {
         None
-    }
-    /// Creates a symbolic link at `path` to `target` (the caller checked
-    /// nothing is there and the parent directory exists).
-    fn symlink(&self, _path: &[u8], _target: &[u8]) -> Result<usize, Errno> {
-        Err(Errno::EROFS)
     }
     /// The entries of directory `node` (names and nodes, without `.` and
     /// `..`), for the kernel's own use (exporting a tree at exit).
@@ -643,8 +609,10 @@ impl Files {
     /// writes there goes into its layer (`fs/overlay.rs`), never into the
     /// input, and its reads are recorded ([`inputs`](Self::inputs)).
     ///
-    /// A file system mounted (`/dev`, `/proc`) isn't an input: it's
-    /// written in place, or makes its files at each open.
+    /// A file system mounted (`/dev`, `/proc`) isn't an input: its files
+    /// are devices or made at each open, and nothing can be created,
+    /// removed or renamed in it (`EROFS`): a program writes only in its
+    /// layer.
     ///
     /// The root, `/`, is mounted first, by [`Files::new`]: an input.
     pub fn mount(&self, at: &str, m: impl Into<Mounted>) -> &Self {
@@ -757,18 +725,15 @@ impl Files {
     fn add_mount(&self, at: &str, fs: &'static dyn FileSystem, latest: &'static dyn FileSystem, shows: Option<&'static var::Shows>, var: Option<&'static dyn Var>, read_only: bool) -> &Self {
         assert!(at.starts_with('/'), "mount point must be absolute: {at}");
         let at = Path::parse(at.as_bytes()).expect("mount point too long");
-        // Its directory, so the directories above show it: in the layer if
-        // the mount above is under it, else made there (if it can).
+        // The directories above it, so it can be reached: in the layer, if
+        // the mount above is under it (not in `/dev`: no mounts there).
         let mut point_in_layer = false;
-        if self.mounts.borrow().is_empty() {
-            // The root: nothing above it.
-        } else if let Ok((above, rel, under)) = self.mount_at(at.as_bytes()) {
-            if under.overlaid {
-                self.layer().mount_point(at.as_bytes());
-                point_in_layer = true;
-            } else {
-                let _ = above.mkdir(rel.as_bytes());
-            }
+        if !self.mounts.borrow().is_empty()
+            && let Ok((_, _, under)) = self.mount_at(at.as_bytes())
+            && under.overlaid
+        {
+            self.layer().mount_point(at.as_bytes());
+            point_in_layer = true;
         }
         // Under the layer: an input, whose reads are recorded. A file
         // system (written in place, made at each open): not one.
@@ -1105,8 +1070,8 @@ impl purebin::kernel::Subsystem for Files {
 /// Turns a file system error into the handler's error. One that came
 /// from a kernel limit (out of RAM) isn't the program's: its run is
 /// aborted ([`Program::abort`](purebin::Program::abort)).
-fn limit_error(ctx: &mut Ctx, fs: &dyn FileSystem, e: Errno) -> Errno {
-    if let Some(why) = fs.take_limit() {
+fn limit_error(ctx: &mut Ctx, layer: &Ram, e: Errno) -> Errno {
+    if let Some(why) = layer.take_limit() {
         ctx.program().abort(why);
     }
     e
@@ -1223,9 +1188,10 @@ pub mod handlers {
                     if names_directory(p) {
                         return Err(Errno::EISDIR);
                     }
-                    let (fs, rel) = this.writable(&w)?;
-                    let node = fs.create(rel.as_bytes()).map_err(|e| limit_error(ctx, fs, e))?;
-                    (fs, node)
+                    let p = this.writable(&w)?;
+                    let layer = this.layer();
+                    let node = layer.create(p.as_bytes()).map_err(|e| limit_error(ctx, layer, e))?;
+                    (layer as &'static dyn FileSystem, node)
                 }
                 None => {
                     this.note_if_system_path(w.full.as_bytes());
@@ -1249,13 +1215,20 @@ pub mod handlers {
                 if !truncates && let Some(r) = this.reads(fs) {
                     r.opened(w.rel.as_bytes(), node, &fs.open(node, Access::READ)?);
                 }
-                this.for_write(&w, node)?
+                match this.for_write(&w, node)? {
+                    Written::Layer(node) => {
+                        if truncates {
+                            let layer = this.layer();
+                            layer.truncate(node, 0).map_err(|e| limit_error(ctx, layer, e))?;
+                        }
+                        (this.layer() as &'static dyn FileSystem, node)
+                    }
+                    // `O_TRUNC` on a device does nothing, as on Linux (`> /dev/null`).
+                    Written::InPlace(fs, node) => (fs, node),
+                }
             } else {
                 (fs, node)
             };
-            if truncates {
-                fs.truncate(node, 0).map_err(|e| limit_error(ctx, fs, e))?;
-            }
             let file = match is_dir.then(|| this.open_dir(&w, node)).transpose()?.flatten() {
                 Some(listing) => listing,
                 None => fs.open(node, access)?,
@@ -1347,8 +1320,9 @@ pub mod handlers {
             if is_dir(&w.fs.stat(node)) {
                 return Err(Errno::EISDIR);
             }
-            let (fs, node) = this.for_write(&w, node)?;
-            fs.truncate(node, length as usize).map_err(|e| limit_error(ctx, fs, e))?;
+            let Written::Layer(node) = this.for_write(&w, node)? else { return Err(Errno::EINVAL) }; // a device
+            let layer = this.layer();
+            layer.truncate(node, length as usize).map_err(|e| limit_error(ctx, layer, e))?;
             Ok(0)
         }
     }
@@ -1443,8 +1417,8 @@ pub mod handlers {
             if w.node.is_some() {
                 return Err(Errno::EEXIST);
             }
-            let (fs, rel) = this.writable(&w)?;
-            fs.symlink(rel.as_bytes(), t)?;
+            let p = this.writable(&w)?;
+            this.layer().make_link(p.as_bytes(), t)?;
             Ok(0)
         }
     }

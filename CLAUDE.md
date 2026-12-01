@@ -42,15 +42,16 @@ To write a kernel for a program, read `README.md` first.
     (`files.written()`: what a run wrote; `files.ram_limit`;
     `files.mount_read_only` where writes fail, a Nix store always);
     `fs/ram.rs`: the layer's writable files in RAM (`Ram`, doc-hidden:
-    also git's `/out` and tests' file systems written in place);
+    the only file system anything is written in);
     `fs/tree.rs`: `Tree`,
     an immutable tree (shared updates, a Merkle hash);
     `fs/var.rs`: `Var`, a variable holding trees (a `Source`, an `Output`,
     a map's result, a checkout; a `Tree` mounted is one that always
     holds it, `tree.var()`): every input is one, of which `Files::mount`
     gives each run the tree it holds when the run starts (a file system
-    mounted, `/dev`, `/proc`, isn't an input: written in place or made
-    at each open); `fs/source.rs`: `Source`, a tree
+    mounted, `/dev`, `/proc`, isn't an input: nothing can be created in
+    it, its files are devices or made at each open; programs write only
+    in their layer; `sys::fd::Capture`: a stdout the kernel reads); `fs/source.rs`: `Source`, a tree
     the harness edits; `fs/reads.rs`: read tracking,
     of the inputs: the root and every mount under the layer, by kind
     (`Var::kind`: `Kind::Named` by name, else `Tracked`, by

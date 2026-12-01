@@ -1016,6 +1016,42 @@ impl OpenFile for Stdout {
     }
 }
 
+/// What a program writes to it is kept for the kernel to read (a
+/// program's stdout the kernel parses: `git ls-remote`'s refs), as a
+/// pipe nobody reads from: give it as fd 1 with [`Fds::stdout`].
+pub struct Capture {
+    bytes: RefCell<Vec<u8>>,
+    stat: Stat,
+}
+
+impl Capture {
+    pub fn new() -> Rc<Capture> {
+        Rc::new(Capture { bytes: RefCell::default(), stat: new_anon_inode(S_IFIFO | 0o600) })
+    }
+
+    /// What was written to it since it was made or last cleared.
+    pub fn bytes(&self) -> Vec<u8> {
+        self.bytes.borrow().clone()
+    }
+
+    pub fn clear(&self) {
+        self.bytes.borrow_mut().clear();
+    }
+}
+
+impl OpenFile for Capture {
+    fn write(&self, _ctx: &mut Ctx, buf: &[u8], _off: usize) -> Result<usize, Errno> {
+        self.bytes.borrow_mut().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn stat(&self) -> Stat {
+        self.stat
+    }
+    fn readiness(&self) -> Option<u32> {
+        Some(EPOLLOUT)
+    }
+}
+
 /// fd 2: the second UART (QEMU stderr).
 struct Stderr;
 

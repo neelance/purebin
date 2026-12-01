@@ -62,6 +62,14 @@ pub(super) fn within(outer: &[u8], inner: &[u8]) -> bool {
     outer == b"/" || inner == outer || inner.starts_with(outer) && inner.get(outer.len()) == Some(&b'/')
 }
 
+/// What a write to an existing file changes ([`Files::for_write`]).
+pub(super) enum Written {
+    /// The layer's node.
+    Layer(usize),
+    /// A file of a file system written in place (`/dev/null`).
+    InPlace(&'static dyn FileSystem, usize),
+}
+
 /// How a mount is under the layer ([`Files::mount`]).
 #[derive(Clone, Copy)]
 pub(super) struct Under {
@@ -165,38 +173,39 @@ impl Files {
         Ok(self.layer().copy_up(p, item, (st.dev, st.ino), st.mtime as u64))
     }
 
-    /// Where a new entry at walked path `w` goes: the layer (its parent
-    /// directories copied up), or the file system mounted there if the
-    /// layer doesn't cover it.
-    pub(super) fn writable(&self, w: &Walked) -> Result<(&'static dyn FileSystem, Path), Errno> {
+    /// Where a new entry at walked path `w` goes: its path in the layer
+    /// (its parent directories copied up). Nothing new goes into a file
+    /// system mounted that isn't under the layer (`/dev`): `EROFS`.
+    pub(super) fn writable(&self, w: &Walked) -> Result<Path, Errno> {
+        if w.under.read_only || !w.under.overlaid {
+            return Err(Errno::EROFS);
+        }
+        self.copy_up_parents(w.full.as_bytes());
+        Ok(w.full.clone())
+    }
+
+    /// The file system and node to write for `node` at walked path `w`:
+    /// the layer's (copied up from below first), or, not under the
+    /// layer, the file itself (`/dev/null`: [`Written::InPlace`]).
+    pub(super) fn for_write(&self, w: &Walked, node: usize) -> Result<Written, Errno> {
         if w.under.read_only {
             return Err(Errno::EROFS);
         }
         if !w.under.overlaid {
-            return Ok((w.fs, w.rel.clone()));
+            return Ok(Written::InPlace(w.fs, node));
         }
-        self.copy_up_parents(w.full.as_bytes());
-        Ok((self.layer(), w.full.clone()))
-    }
-
-    /// The file system and node to change for `node` at walked path `w`:
-    /// below, it's copied up first.
-    pub(super) fn for_write(&self, w: &Walked, node: usize) -> Result<(&'static dyn FileSystem, usize), Errno> {
-        if w.under.read_only {
-            return Err(Errno::EROFS);
+        if self.is_layer(w.fs) {
+            return Ok(Written::Layer(node));
         }
-        if !w.under.overlaid || self.is_layer(w.fs) {
-            return Ok((w.fs, node));
-        }
-        Ok((self.layer(), self.copy_up(w.full.as_bytes())?))
+        Ok(Written::Layer(self.copy_up(w.full.as_bytes())?))
     }
 
     /// Makes a directory at walked path `w` (nothing there); opaque where
     /// a whiteout was.
     pub(super) fn mkdir_at(&self, w: &Walked) -> Result<(), Errno> {
         let was_deleted = w.under.overlaid && matches!(self.layer().at(w.full.as_bytes()), Layered::Whiteout);
-        let (fs, rel) = self.writable(w)?;
-        let node = fs.mkdir(rel.as_bytes())?;
+        let p = self.writable(w)?;
+        let node = self.layer().mkdir(p.as_bytes())?;
         if was_deleted {
             self.layer().set_opaque(node);
         }
@@ -206,11 +215,8 @@ impl Files {
     /// Removes the file (or with `dir` the empty directory) at walked
     /// path `w`: from the layer, and a whiteout if there's one below.
     pub(super) fn remove(&self, w: &Walked, dir: bool) -> Result<(), Errno> {
-        if w.under.read_only {
+        if w.under.read_only || !w.under.overlaid {
             return Err(Errno::EROFS);
-        }
-        if !w.under.overlaid {
-            return if dir { w.fs.rmdir(w.rel.as_bytes()) } else { w.fs.unlink(w.rel.as_bytes()) };
         }
         let p = w.full.as_bytes();
         if dir && !self.listing(p)?.is_empty() {
@@ -228,17 +234,16 @@ impl Files {
         Ok(())
     }
 
-    /// Renames walked path `from` (it exists) to walked path `to`.
+    /// Renames walked path `from` (it exists) to walked path `to`: within
+    /// one mount (across mounts is `EXDEV`, as on Linux, even though both
+    /// are written in the one layer).
     pub(super) fn rename(&self, ctx: &mut Ctx, from: &Walked, to: &Walked) -> Result<(), Errno> {
-        if from.under.read_only || to.under.read_only {
-            // Across mounts is EXDEV first, as on Linux.
-            let mount = |w: &Walked| self.mount_at(w.full.as_bytes()).map(|(fs, ..)| fs as *const dyn FileSystem);
-            return Err(if core::ptr::addr_eq(mount(from)?, mount(to)?) { Errno::EROFS } else { Errno::EXDEV });
+        let mount = |w: &Walked| self.mount_at(w.full.as_bytes()).map(|(fs, ..)| fs as *const dyn FileSystem);
+        if !core::ptr::addr_eq(mount(from)?, mount(to)?) {
+            return Err(Errno::EXDEV);
         }
-        match (from.under.overlaid, to.under.overlaid) {
-            (false, false) if core::ptr::addr_eq(from.fs, to.fs) => return from.fs.rename(ctx, from.rel.as_bytes(), to.rel.as_bytes()),
-            (true, true) => {}
-            _ => return Err(Errno::EXDEV),
+        if from.under.read_only || !from.under.overlaid {
+            return Err(Errno::EROFS);
         }
         let (f, t) = (from.full.as_bytes(), to.full.as_bytes());
         if f == t {

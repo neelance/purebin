@@ -1,5 +1,5 @@
-//! Kernel for `mounts`: path behavior across a mount point (a second `Ram`
-//! file system at `/mnt`). Expected output comes from Linux with a tmpfs at
+//! Kernel for `mounts`: path behavior across a mount point (a second
+//! tree at `/mnt`). Expected output comes from Linux with a tmpfs at
 //! `./mnt`. See NOTES.md.
 
 #![no_std]
@@ -13,12 +13,11 @@ purebin::entry!(setup);
 fn setup(k: &mut Kernel) {
     let p = k.program(purebin::include_aligned!("../bin/mounts"), &["mounts"]);
 
-    // Three file systems: the root (a tree), a writable one at /mnt (written in place), and a
-    // read-only one at /ro.
-    let root = sys::fs::Tree::empty();
+    // Three trees: the root, another at /mnt (both written in the
+    // program's layer), and a read-only one at /ro.
     let fds = sys::fd::Fds::new(p);
-    let files = sys::fs::Files::new(fds, root);
-    files.mount("/mnt", sys::fs::Ram::new());
+    let files = sys::fs::Files::new(fds, sys::fs::Tree::empty());
+    files.mount("/mnt", sys::fs::Tree::empty());
     files.mount_read_only("/ro", sys::fs::Tree::empty().file("/data.txt", b"read-only data").file("/sub/x.txt", b"x"));
 
     // Static musl C.

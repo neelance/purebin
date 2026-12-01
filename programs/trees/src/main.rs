@@ -10,7 +10,7 @@ extern crate alloc;
 
 use purebin::{Kernel, println};
 use purebin_posix as sys;
-use sys::fs::{Files, Ram, Source, Tree, Var};
+use sys::fs::{Files, Source, Tree, Var};
 
 purebin::entry!(setup);
 
@@ -24,9 +24,6 @@ fn setup(k: &mut Kernel) {
     println!("built in another order, same hash: {}", t2.hash() == t3.hash());
     println!("t1 and t2 hash differently: {}", t1.hash() != t2.hash());
     println!("t2 without b.txt hashes as t1: {}", t2.remove("/src/b.txt").remove("/link").hash() == t1.hash());
-    let ram = Ram::new();
-    ram.file("/src/a.txt", b"alpha\n").file("/src/b.txt", b"beta\n").file("/doc/readme", b"read me\n").symlink("/link", "src/a.txt");
-    println!("a Ram with t2's files hashes as t2: {}", Tree::from_fs(ram).hash() == t2.hash());
     let view: &'static sys::fs::TreeFs = alloc::boxed::Box::leak(alloc::boxed::Box::new(t2.view()));
     println!("t2's view, read back, hashes as t2: {}", Tree::from_fs(view).hash() == t2.hash());
 

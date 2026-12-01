@@ -1,9 +1,9 @@
 //! [`Ram`]: a writable file system in kernel RAM: the layer a program
-//! writes in (`fs/overlay.rs`, over its root and mounts, which are
-//! trees), with whiteouts for what it deleted below; also, for the few
-//! that need one, a file system mounted to be written in place (git's
-//! `/out`, a test's file system changing from outside). Harnesses give
-//! programs trees ([`Tree`](super::Tree)), so it's `#[doc(hidden)]`.
+//! writes in (`fs/overlay.rs`, over its inputs, which are trees), with
+//! whiteouts for what it deleted below. It's the only file system
+//! anything is written in. `#[doc(hidden)]`: harnesses give programs
+//! trees; a test uses one as a file system changing from outside
+//! (`programs/snapshots`, as a host directory does).
 //!
 //! Programs create, write, truncate, rename and unlink files. A file
 //! added by the kernel (`file`) keeps bytes compiled into the kernel
@@ -628,8 +628,8 @@ impl Ram {
 
     /// Removes every entry but the root (files still open stay usable
     /// until closed; bytes a tree or a mapping holds stay with it): the
-    /// same `Ram` written afresh (an output's next run).
-    pub fn clear(&self) {
+    /// layer of the next run.
+    pub(super) fn clear(&self) {
         let mut t = self.table.borrow_mut();
         for idx in 1..t.files.len() {
             if t.files[idx].as_ref().is_some_and(|f| f.linked) {
@@ -643,46 +643,10 @@ impl Ram {
     /// `"/data/words.txt"`), with initial contents `data` compiled into the
     /// kernel (copied to RAM on its first write), replacing a file already
     /// there (descriptors open on it keep its contents). Creates missing
-    /// parent directories.
+    /// parent directories. For tests: a file system changing from outside
+    /// (`programs/snapshots`).
     pub fn file(&self, path: &str, data: &'static [u8]) -> &Self {
         self.table.borrow_mut().add_file(path, Bytes::from_static(data));
-        self
-    }
-
-    /// As [`file`](Self::file), with contents `data` (sharing them until
-    /// written).
-    pub fn file_bytes(&self, path: &str, data: Bytes, exec: bool) -> &Self {
-        let mut t = self.table.borrow_mut();
-        t.add_file(path, data);
-        let idx = t.lookup(path.as_bytes()).expect("just added");
-        t.file_mut(idx).exec = exec;
-        drop(t);
-        self
-    }
-
-    /// Adds an empty directory at `path` (absolute within this file
-    /// system), and missing parents: for programs that write into a
-    /// directory they expect to exist (creating a file under a missing
-    /// directory is `ENOENT`, as on Linux).
-    pub fn dir(&self, path: &str) -> &Self {
-        assert!(path.starts_with('/'), "directory path must be absolute: {path}");
-        let mut t = self.table.borrow_mut();
-        match t.mkdir(path.as_bytes()) {
-            Ok(_) | Err(Errno::EEXIST) => {}
-            Err(e) => panic!("Ram::dir({path}): {e:?}"),
-        }
-        drop(t);
-        self
-    }
-
-    /// Adds a symbolic link at `path` (absolute within this file system) to
-    /// `target` (any path; it may dangle), creating missing parent
-    /// directories.
-    pub fn symlink(&self, path: &str, target: &str) -> &Self {
-        assert!(path.starts_with('/'), "link path must be absolute: {path}");
-        let mut t = self.table.borrow_mut();
-        t.symlink(path.as_bytes(), target.as_bytes()).expect("Ram::symlink: path too long or exists, or a parent is a file");
-        drop(t);
         self
     }
 
@@ -710,6 +674,52 @@ impl Ram {
     }
 }
 
+/// What only a [`Ram`] does (the layer: `fs/overlay.rs` decides where
+/// a write goes); paths are normalized, within it.
+impl Ram {
+    /// Creates an empty file (the caller checked nothing is there).
+    pub(super) fn create(&self, path: &[u8]) -> Result<usize, Errno> {
+        self.table.borrow_mut().create(path)
+    }
+    /// Creates a directory (`EEXIST` if anything is there).
+    pub(super) fn mkdir(&self, path: &[u8]) -> Result<usize, Errno> {
+        self.table.borrow_mut().mkdir(path)
+    }
+    /// Removes a file (`EISDIR` for a directory).
+    pub(super) fn unlink(&self, path: &[u8]) -> Result<(), Errno> {
+        self.table.borrow_mut().unlink(path)
+    }
+    /// Removes an empty directory.
+    pub(super) fn rmdir(&self, path: &[u8]) -> Result<(), Errno> {
+        self.table.borrow_mut().rmdir(path)
+    }
+    /// Renames a file, replacing any file at `to`. Renaming a directory
+    /// is UNSUPPORTED.
+    pub(super) fn rename(&self, ctx: &mut Ctx, from: &[u8], to: &[u8]) -> Result<(), Errno> {
+        let mut t = self.table.borrow_mut();
+        if let Ok(f) = t.lookup(from)
+            && t.file(f).is_dir()
+        {
+            return Err(ctx.unsupported(Errno::EINVAL, format_args!("renaming a directory")));
+        }
+        t.rename(from, to)
+    }
+    pub(super) fn truncate(&self, node: usize, len: usize) -> Result<(), Errno> {
+        self.table.borrow_mut().truncate(node, len)
+    }
+    /// Creates a symbolic link at `path` to `target` (the caller checked
+    /// nothing is there and the parent directory exists).
+    pub(super) fn make_link(&self, path: &[u8], target: &[u8]) -> Result<usize, Errno> {
+        self.table.borrow_mut().symlink(path, target)
+    }
+    /// Why the last failed write or truncate failed, if it was a kernel
+    /// limit (e.g. out of RAM) rather than the program's doing: the run is
+    /// aborted.
+    pub(super) fn take_limit(&self) -> Option<&'static str> {
+        self.table.borrow_mut().take_limit()
+    }
+}
+
 impl FileSystem for Ram {
     fn lookup(&self, path: &[u8]) -> Result<usize, Errno> {
         self.table.borrow().lookup(path)
@@ -726,31 +736,6 @@ impl FileSystem for Ram {
         let f = t.file(node);
         (!f.is_dir()).then(|| f.bytes())
     }
-    fn create(&self, path: &[u8]) -> Result<usize, Errno> {
-        self.table.borrow_mut().create(path)
-    }
-    fn mkdir(&self, path: &[u8]) -> Result<usize, Errno> {
-        self.table.borrow_mut().mkdir(path)
-    }
-    fn unlink(&self, path: &[u8]) -> Result<(), Errno> {
-        self.table.borrow_mut().unlink(path)
-    }
-    fn rmdir(&self, path: &[u8]) -> Result<(), Errno> {
-        self.table.borrow_mut().rmdir(path)
-    }
-    /// Renaming a directory is UNSUPPORTED.
-    fn rename(&self, ctx: &mut Ctx, from: &[u8], to: &[u8]) -> Result<(), Errno> {
-        let mut t = self.table.borrow_mut();
-        if let Ok(f) = t.lookup(from)
-            && t.file(f).is_dir()
-        {
-            return Err(ctx.unsupported(Errno::EINVAL, format_args!("renaming a directory")));
-        }
-        t.rename(from, to)
-    }
-    fn truncate(&self, node: usize, len: usize) -> Result<(), Errno> {
-        self.table.borrow_mut().truncate(node, len)
-    }
     fn readlink(&self, node: usize) -> Option<Rc<[u8]>> {
         self.table.borrow().file(node).link()
     }
@@ -763,12 +748,6 @@ impl FileSystem for Ram {
             pos = next;
         }
         out
-    }
-    fn symlink(&self, path: &[u8], target: &[u8]) -> Result<usize, Errno> {
-        self.table.borrow_mut().symlink(path, target)
-    }
-    fn take_limit(&self) -> Option<&'static str> {
-        self.table.borrow_mut().take_limit()
     }
 }
 

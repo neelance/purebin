@@ -56,6 +56,7 @@
 extern crate alloc;
 
 use alloc::boxed::Box;
+use alloc::rc::Rc;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -67,7 +68,7 @@ use purebin::hash::hex;
 use purebin_host::cache::Cache;
 use purebin::leak_str;
 use purebin_posix::fd::{Fds, O_WRONLY, Open};
-use purebin_posix::fs::{Access, FileSystem, Namespace, Ram, Tree};
+use purebin_posix::fs::{Namespace, Tree};
 use purebin_net::{HostOutbound, Net, Sockets};
 use purebin_fetch::nix::{Closure, Nix};
 use purebin::syscall::Errno;
@@ -199,11 +200,9 @@ pub struct Git {
     net: &'static Net,
     /// git's files (what a run wrote: the clone).
     ns: &'static Namespace,
-    /// `/out`: git's stdout, made by the kernel before each run, so
-    /// written in place (not in git's layer, which starts empty at each
-    /// run).
-    out: &'static Ram,
-    /// git's descriptor table (its stdout goes to `/out/stdout`).
+    /// git's stdout, kept for the kernel to read (`ls-remote`'s refs).
+    out: Rc<purebin_posix::fd::Capture>,
+    /// git's descriptor table (its stdout goes to `out`).
     fds: &'static Cell<Option<&'static Fds>>,
     /// Where `git-remote-https` may connect.
     outbound: &'static RefCell<Vec<&'static HostOutbound>>,
@@ -225,12 +224,11 @@ impl Git {
         let cache = nix.cache();
         let (git, cacert) = (nix.closure(GIT), nix.closure(CACERT));
         let root = Tree::empty().dir("/tmp").file("/root/.gitconfig", b"[init]\n\ttemplateDir =\n[advice]\n\tdetachedHead = false\n");
-        let out = Ram::new();
+        let out = purebin_posix::fd::Capture::new();
         let store = nix.store_of(&[git, cacert]);
         // One namespace for git and the processes it starts, its root
         // with /etc/hosts (the hosts it may reach, resolved at boot).
         let ns = purebin_posix::fs::Namespace::new(net.with_hosts(root), move |files| {
-            files.mount("/out", out);
             files.mount("/dev", purebin_posix::fs::Dev::new());
             files.mount("/nix/store", store);
         });
@@ -304,13 +302,11 @@ impl Git {
         c
     }
 
-    /// Starts git with `argv`, its stdout into `/out/stdout`.
+    /// Starts git with `argv`, its stdout into `out`.
     fn start(&self, argv: Vec<String>, run: Run) {
         let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-        self.out.file("/stdout", b"");
-        let node = self.out.lookup(b"stdout").expect("git: /out/stdout");
-        let file = self.out.open(node, Access { read: false, write: true }).expect("git: /out/stdout");
-        self.fds.get().expect("git: its descriptors").stdout(Open::new(file, O_WRONLY));
+        self.out.clear();
+        self.fds.get().expect("git: its descriptors").stdout(Open::new(self.out.clone(), O_WRONLY));
         self.git.set_argv(&argv);
         *self.running.borrow_mut() = Some(run);
         self.git.restart();
@@ -318,8 +314,7 @@ impl Git {
 
     /// What git wrote to its stdout.
     fn stdout(&self) -> String {
-        let data = self.out.lookup(b"stdout").ok().and_then(|n| self.out.contents(n)).unwrap_or(purebin::Bytes::EMPTY);
-        String::from_utf8_lossy(&data).into_owned()
+        String::from_utf8_lossy(&self.out.bytes()).into_owned()
     }
 
     /// `rev`'s commit in `git ls-remote` output: lines `<id>\t<ref>`; an
