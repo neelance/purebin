@@ -13,7 +13,7 @@
 //! Read tracking ([`Files::inputs`](super::Files::inputs)) records what
 //! the run saw and compares it with the source as it is now, so an edit
 //! still makes a tool's run execute again. Processes a program starts see the
-//! same tree if they share its files ([`Namespace`](super::Namespace)).
+//! same tree: they share its files ([`sys::spawn`](crate::spawn)).
 
 use alloc::boxed::Box;
 use core::cell::RefCell;

@@ -11,10 +11,8 @@
 
 extern crate alloc;
 
-use alloc::boxed::Box;
 use alloc::format;
 use alloc::vec::Vec;
-use core::cell::Cell;
 
 use purebin::syscall::Errno;
 use purebin::{Kernel, Program};
@@ -60,32 +58,28 @@ fn setup(k: &mut Kernel) {
     src.file("/main.go", include_bytes!("../user/main.go"));
     src.file("/go.mod", include_bytes!("../user/go.mod"));
 
-    // The go command, a tool; the processes it starts share its files
-    // (one execution at a time: the files of the one going on).
+    // The go command, a tool; the processes it starts share its files.
     let procs = Processes::new();
-    let files_now: &'static Cell<Option<&'static Files>> = Box::leak(Box::new(Cell::new(None)));
     let scratch = sys::fs::Tree::empty().dir("/tmp");
     // Telemetry off (else the go command maps counter files shared and
     // starts a sidecar process).
     let scratch = scratch.file("/tmp/.config/go/telemetry/mode", b"off");
     let go_tool = Tool::at(k, "go", go.file("bin/go"), &["/nix/store", "/src"], move |p, fds, files| {
         files.mount("/dev", sys::fs::Dev::new()); // /dev/null
-        files_now.set(Some(files));
-        procs.started(p, fds);
+        procs.started(p, fds, files);
         go_syscalls(p, fds, files, procs);
     });
     // Its records are keyed by this label, not by the kernel image: a
     // build stands for later boots and other kernels.
     // Its output: the binary in /out (not Go's build cache in its root).
     go_tool.env(ENV).root(scratch).keep(sys::fs::written_under(&["/out"])).identity("go build 2");
-    let child = move |p: &'static Program, fds: &'static Fds| go_syscalls(p, fds, files_now.get().expect("a go execution").share(fds), procs);
-    procs.adopt(go_tool.template(), child); // its vfork children, until they exec
+    procs.adopt(go_tool.template(), move |p, fds, files| go_syscalls(p, fds, files, procs)); // its vfork children, until they exec
     // The tools it execs: the compiler, assembler and linker.
     let tools: Vec<_> = ["compile", "asm", "link"]
         .into_iter()
         .map(|name| {
             let path = go.file(&format!("{TOOLS}/{name}"));
-            (path, procs.template_at(k, name, path, move |p, fds| tool_syscalls(p, fds, files_now.get().expect("a go execution").share(fds))))
+            (path, procs.template_at(k, name, path, tool_syscalls))
         })
         .collect();
     procs.on_exec(go_tool.template(), move |e| match tools.iter().find(|(path, _)| *path == e.full_path()) {

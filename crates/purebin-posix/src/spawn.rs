@@ -7,15 +7,17 @@
 //!
 //! ```ignore
 //! let procs = sys::spawn::Processes::new();
-//! let child = procs.template(k, "child", CHILD_ELF, |p, fds| {
-//!     purebin::syscalls!(p, { WRITE => fds.write(), EXIT_GROUP => sys::process::exit });
+//! let child = procs.template(k, "child", CHILD_ELF, |p, fds, files| {
+//!     purebin::syscalls!(p, { OPENAT => files.openat(), WRITE => fds.write(), EXIT_GROUP => sys::process::exit });
 //! });
-//! let parent = procs.program(k, PARENT_ELF, &["parent"], |p, fds| {
+//! let parent = k.program(PARENT_ELF, &["parent"]);
+//! let files = procs.program(parent, root, |p, fds, files| {
 //!     purebin::syscalls!(p, {
 //!         CLONE => procs.clone(), EXECVE => procs.execve(), WAIT4 => procs.wait4(),
-//!         READ => fds.read(), /* ... */
+//!         READ => fds.read(), OPENAT => files.openat(), /* ... */
 //!     });
 //! });
+//! files.mount("/src", src); // what every process it starts sees too
 //! procs.on_exec(parent.template(), move |e| match e.name() {
 //!     "child" => e.run(child),
 //!     _ => e.refuse(Errno::ENOENT),
@@ -25,11 +27,15 @@
 //!
 //! - **The setup function** of a template gives each of its processes its
 //!   syscall table, bound to a descriptor table made for that process
-//!   (`fds`); subsystem instances it makes are the process's own. Files
-//!   are usually the program's, shared ([`Namespace`](crate::fs::Namespace):
-//!   `ns.files(fds)`). It runs for a program in `setup`, for a `vfork` child (with the
+//!   (`fds`) and to its files; subsystem instances it makes are the
+//!   process's own. It runs for a program in `setup`, for a `vfork` child (with the
 //!   parent's setup, as the child runs the parent's code until it execs)
 //!   and for every `execve` into the template.
+//! - **Files**: a child's are its parent's, shared (the same mounts and
+//!   layer; its reads count as the program's: [`Files::share`]), as
+//!   on Linux; `execve` keeps them. The first process's are made with it
+//!   ([`Processes::program`]), or are a tool's execution's
+//!   ([`Processes::started`]).
 //! - **Descriptors**: a child's table is a copy of its parent's (the same
 //!   open files: offsets shared); `execve` drops the `O_CLOEXEC` ones.
 //! - **The working directory**: a child starts in its parent's, an
@@ -81,11 +87,12 @@ use core::cell::RefCell;
 use purebin::kernel::{Ended, Kernel, Program, Subsystem, Template};
 use alloc::string::String;
 use crate::fd::Fds;
+use crate::fs::{Files, Mounted};
 use purebin::syscall::{Ctx, Errno};
 use purebin::thread::OnWake;
 use purebin::{UserPtr, handler};
 
-type Setup = Rc<dyn Fn(&'static Program, &'static Fds)>;
+type Setup = Rc<dyn Fn(&'static Program, &'static Fds, &'static Files)>;
 type OnExec = Rc<dyn Fn(&Exec) -> Decision>;
 
 /// An `execve` the harness decides (see the [module docs](self)).
@@ -175,6 +182,8 @@ struct Kind {
 struct Proc {
     program: &'static Program,
     parent: Option<&'static Program>,
+    /// Its files (its parent's, shared).
+    files: &'static Files,
     /// A `vfork` child that hasn't exec'd or exited: its parent waits.
     vfork: bool,
 }
@@ -197,40 +206,30 @@ impl Processes {
         p
     }
 
-    /// A program made in setup, like [`Kernel::program`] (named as a goal
-    /// the same way: `k.exit_code(p)`), whose
-    /// template's `setup` gives its syscall table (here and in children it
-    /// starts with `vfork`) from a descriptor table made for it.
-    pub fn program(&'static self, k: &mut Kernel, elf: &'static [u8], argv: &'static [&'static str], setup: impl Fn(&'static Program, &'static Fds) + 'static) -> &'static Program {
-        let p = k.program(elf, argv);
-        self.add_program(p, setup)
-    }
-
-    /// As [`program`](Self::program), with the binary at `path` in the
-    /// program's files ([`Kernel::program_at`]: e.g. a Nix store path).
-    pub fn program_at(&'static self, k: &mut Kernel, path: &'static str, argv: &'static [&'static str], setup: impl Fn(&'static Program, &'static Fds) + 'static) -> &'static Program {
-        let p = k.program_at(path, argv);
-        self.add_program(p, setup)
-    }
-
-    fn add_program(&'static self, p: &'static Program, setup: impl Fn(&'static Program, &'static Fds) + 'static) -> &'static Program {
+    /// Program `p` (made with [`Kernel::program`] or `program_at`) as the
+    /// first of a tree of processes: its files over `root` (the processes
+    /// it starts share them: mount more on what this returns), and its
+    /// template's `setup` gives its syscall table (here and in children
+    /// it starts with `vfork`).
+    pub fn program(&'static self, p: &'static Program, root: impl Into<Mounted>, setup: impl Fn(&'static Program, &'static Fds, &'static Files) + 'static) -> &'static Files {
         let fds = Fds::new(p);
-        setup(p, fds);
+        let files = Files::new(fds, root);
+        setup(p, fds, files);
         self.tables.borrow_mut().push(fds);
         self.kinds.borrow_mut().push(Kind { template: p.template(), setup: Rc::new(setup), on_exec: None });
-        self.procs.borrow_mut().push(Proc { program: p, parent: None, vfork: false });
-        p
+        self.procs.borrow_mut().push(Proc { program: p, parent: None, files, vfork: false });
+        files
     }
 
     /// A template named `name` for `elf`, run when an exec handler says so.
-    pub fn template(&'static self, k: &mut Kernel, name: &'static str, elf: &'static [u8], setup: impl Fn(&'static Program, &'static Fds) + 'static) -> &'static Template {
+    pub fn template(&'static self, k: &mut Kernel, name: &'static str, elf: &'static [u8], setup: impl Fn(&'static Program, &'static Fds, &'static Files) + 'static) -> &'static Template {
         self.add_template(k.template(name, elf), setup)
     }
 
     /// As [`template`](Self::template), with the binary at `path` in each
     /// process's files ([`Kernel::template_at`]). An `execve` into it
     /// fails with `ENOENT` if the caller's files don't have it.
-    pub fn template_at(&'static self, k: &mut Kernel, name: &'static str, path: &'static str, setup: impl Fn(&'static Program, &'static Fds) + 'static) -> &'static Template {
+    pub fn template_at(&'static self, k: &mut Kernel, name: &'static str, path: &'static str, setup: impl Fn(&'static Program, &'static Fds, &'static Files) + 'static) -> &'static Template {
         self.add_template(k.template_at(name, path), setup)
     }
 
@@ -238,22 +237,29 @@ impl Processes {
     /// whose processes start children through this registry: `setup`
     /// gives the syscall table of their `vfork` children (until they
     /// exec). Each of its processes says it [`started`](Self::started).
-    pub fn adopt(&'static self, template: &'static Template, setup: impl Fn(&'static Program, &'static Fds) + 'static) -> &'static Template {
+    pub fn adopt(&'static self, template: &'static Template, setup: impl Fn(&'static Program, &'static Fds, &'static Files) + 'static) -> &'static Template {
         self.add_template(template, setup)
     }
 
     /// Process `p` of an [adopted](Self::adopt) template, with descriptor
-    /// table `fds`, was set up (from its setup: a tool's process): its
-    /// children inherit from that table.
-    pub fn started(&'static self, p: &'static Program, fds: &'static Fds) {
+    /// table `fds` and `files`, was set up (from its setup: a tool's
+    /// process): its children inherit from that table, and share these
+    /// files (its execution's).
+    pub fn started(&'static self, p: &'static Program, fds: &'static Fds, files: &'static Files) {
         self.tables.borrow_mut().push(fds);
         let mut procs = self.procs.borrow_mut();
-        if !procs.iter().any(|q| core::ptr::eq(q.program, p)) {
-            procs.push(Proc { program: p, parent: None, vfork: false });
+        match procs.iter_mut().find(|q| core::ptr::eq(q.program, p)) {
+            Some(q) => q.files = files,
+            None => procs.push(Proc { program: p, parent: None, files, vfork: false }),
         }
     }
 
-    fn add_template(&'static self, t: &'static Template, setup: impl Fn(&'static Program, &'static Fds) + 'static) -> &'static Template {
+    /// `p`'s files.
+    fn files_of(&self, p: &Program) -> Option<&'static Files> {
+        self.procs.borrow().iter().find(|q| core::ptr::eq(q.program, p)).map(|q| q.files)
+    }
+
+    fn add_template(&'static self, t: &'static Template, setup: impl Fn(&'static Program, &'static Fds, &'static Files) + 'static) -> &'static Template {
         self.kinds.borrow_mut().push(Kind { template: t, setup: Rc::new(setup), on_exec: None });
         t
     }
@@ -276,11 +282,12 @@ impl Processes {
         self.tables.borrow().iter().copied().find(|f| f.is_for(p) && !not.is_some_and(|n| core::ptr::eq(*f, n)))
     }
 
-    /// An image for a process of `setup`'s template: a descriptor table
-    /// and the syscall table `setup` makes with it.
-    fn set_up_image(&self, p: &'static Program, setup: &Setup) {
+    /// An image for a process of `setup`'s template: a descriptor table,
+    /// `files` shared with it, and the syscall table `setup` makes with
+    /// them.
+    fn set_up_image(&self, p: &'static Program, setup: &Setup, files: &'static Files) {
         let fds = Fds::new(p);
-        setup(p, fds);
+        setup(p, fds, files.share(fds));
         self.tables.borrow_mut().push(fds);
     }
 }
@@ -341,11 +348,11 @@ pub mod handlers {
                 return Err(ctx.unsupported(Errno::EINVAL, format_args!("clone flags {flags:#x} for a child process (fork, or vfork: CLONE_VM | CLONE_VFORK)")));
             }
             let parent = ctx.program();
-            let (Some(setup), Some(pfds)) = (this.setup_of(parent.template()), this.fds_of(parent, None)) else {
+            let (Some(setup), Some(pfds), Some(files)) = (this.setup_of(parent.template()), this.fds_of(parent, None), this.files_of(parent)) else {
                 return Err(ctx.unsupported(Errno::ENOSYS, format_args!("a child of a program not made by sys::spawn::Processes")));
             };
             let frame = crate::thread::child_frame(ctx, stack);
-            let set_up = |c: &'static Program| this.set_up_image(c, &setup);
+            let set_up = |c: &'static Program| this.set_up_image(c, &setup, files);
             let start = |c: &'static Program| this.fds_of(c, None).expect("the child's table").inherit_from(pfds, false);
             let child = if vfork { parent.fork_vm(frame, set_up, start) } else { parent.fork(frame, set_up, start) };
             let pid = child.pid();
@@ -360,7 +367,7 @@ pub mod handlers {
             if flags & CLONE_PARENT_SETTID != 0 && !parent_tid.is_null() {
                 parent_tid.write(ctx, pid as u32)?;
             }
-            this.procs.borrow_mut().push(Proc { program: child, parent: Some(parent), vfork });
+            this.procs.borrow_mut().push(Proc { program: child, parent: Some(parent), files, vfork });
             if vfork {
                 ctx.block(vfork_key(child), None, OnWake::Return(pid));
             }
@@ -397,7 +404,7 @@ pub mod handlers {
                 Decision::Run(t) => (t, None),
                 Decision::RunAs(t, argv) => (t, Some(argv)),
             };
-            let (Some(setup), Some(old)) = (this.setup_of(template), this.fds_of(me, None)) else {
+            let (Some(setup), Some(old), Some(files)) = (this.setup_of(template), this.fds_of(me, None), this.files_of(me)) else {
                 return Err(ctx.unsupported(Errno::ENOEXEC, format_args!("exec {path}: a template or program not made by sys::spawn::Processes")));
             };
             // Its binary, as the caller's files have it (the new image's
@@ -414,7 +421,7 @@ pub mod handlers {
             };
             purebin::klog!("{}exec {path} {:?}{more}: runs {}{}", purebin::kernel::Label, &args[..args.len().min(SHOWN)], template.name(), run_as.as_ref().map_or(String::new(), |a| alloc::format!(" as {a:?}")));
             let argv: Vec<&str> = run_as.as_ref().unwrap_or(&e.argv).iter().map(String::as_str).collect();
-            me.exec(template, &argv, &e.env(), |p| this.set_up_image(p, &setup), |p| this.fds_of(p, Some(old)).expect("the new image's table").inherit_from(old, true));
+            me.exec(template, &argv, &e.env(), |p| this.set_up_image(p, &setup, files), |p| this.fds_of(p, Some(old)).expect("the new image's table").inherit_from(old, true));
             let vfork_parent = {
                 let mut procs = this.procs.borrow_mut();
                 let q = procs.iter_mut().find(|q| core::ptr::eq(q.program, me)).expect("a known process");

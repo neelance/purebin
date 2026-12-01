@@ -68,7 +68,7 @@ use purebin::hash::hex;
 use purebin_host::cache::Cache;
 use purebin::leak_str;
 use purebin_posix::fd::{Fds, O_WRONLY, Open};
-use purebin_posix::fs::{Namespace, Tree};
+use purebin_posix::fs::{Files, Tree};
 use purebin_net::{HostOutbound, Net, Sockets};
 use purebin_fetch::nix::{Closure, Nix};
 use purebin::syscall::Errno;
@@ -199,7 +199,7 @@ pub struct Git {
     cache: &'static Cache,
     net: &'static Net,
     /// git's files (what a run wrote: the clone).
-    ns: &'static Namespace,
+    files: &'static Files,
     /// git's stdout, kept for the kernel to read (`ls-remote`'s refs).
     out: Rc<purebin_posix::fd::Capture>,
     /// git's descriptor table (its stdout goes to `out`).
@@ -226,17 +226,11 @@ impl Git {
         let root = Tree::empty().dir("/tmp").file("/root/.gitconfig", b"[init]\n\ttemplateDir =\n[advice]\n\tdetachedHead = false\n");
         let out = purebin_posix::fd::Capture::new();
         let store = nix.store_of(&[git, cacert]);
-        // One namespace for git and the processes it starts, its root
-        // with /etc/hosts (the hosts it may reach, resolved at boot).
-        let ns = purebin_posix::fs::Namespace::new(net.with_hosts(root), move |files| {
-            files.mount("/dev", purebin_posix::fs::Dev::new());
-            files.mount("/nix/store", store);
-        });
         let outbound: &'static RefCell<Vec<&'static HostOutbound>> = Box::leak(Box::default());
         let procs = purebin_posix::spawn::Processes::new();
         // git-remote-https: HTTPS to the allowed hosts (only).
-        let remote = procs.template_at(k, "git-remote-https", git.file("libexec/git-core/git-remote-http"), move |p, fds| {
-            syscalls::common(p, fds, ns.files(fds), procs);
+        let remote = procs.template_at(k, "git-remote-https", git.file("libexec/git-core/git-remote-http"), move |p, fds, files| {
+            syscalls::common(p, fds, files, procs);
             let sockets = Sockets::new(net, fds);
             for dest in outbound.borrow().iter() {
                 sockets.allow_outbound(dest);
@@ -247,11 +241,16 @@ impl Git {
         // git: its files, pipes to its children, git again and the HTTPS
         // helper as children; no network.
         let fds_cell: &'static Cell<Option<&'static Fds>> = Box::leak(Box::new(Cell::new(None)));
-        let p = procs.program_at(k, git.file("bin/git"), &["git"], move |p, fds| {
+        let p = k.program_at(git.file("bin/git"), &["git"]);
+        // Its files, which the processes it starts share: its root with
+        // /etc/hosts (the hosts it may reach, resolved at boot).
+        let files = procs.program(p, net.with_hosts(root), move |p, fds, files| {
             fds_cell.set(Some(fds));
-            syscalls::common(p, fds, ns.files(fds), procs);
+            syscalls::common(p, fds, files, procs);
             syscalls::git(p, fds, procs);
         });
+        files.mount("/dev", purebin_posix::fs::Dev::new());
+        files.mount("/nix/store", store);
         p.named("git");
         p.env(Box::leak(alloc::vec!["HOME=/root", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", leak_str(format!("SSL_CERT_FILE={CACERT}/etc/ssl/certs/ca-bundle.crt").as_bytes())].into_boxed_slice()));
         let git_t = p.template();
@@ -264,7 +263,7 @@ impl Git {
         let git: &'static Git = Box::leak(Box::new(Git {
             cache,
             net,
-            ns,
+            files,
             out,
             fds: fds_cell,
             outbound,
@@ -333,7 +332,7 @@ impl Git {
     /// The clone in `/repo<n>` as a tree without `.git`, if its `HEAD` is
     /// `commit`.
     fn take_clone(&self, c: &Checkout, commit: &str) -> Result<purebin_posix::fs::Tree, String> {
-        let wrote = self.ns.get().written();
+        let wrote = self.files.written();
         let dir = format!("/repo{}", c.n);
         let head = wrote.read(&format!("{dir}/.git/HEAD")).unwrap_or(purebin::Bytes::EMPTY);
         if head.trim_ascii() != commit.as_bytes() {

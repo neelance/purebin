@@ -72,10 +72,6 @@ fn setup(k: &mut Kernel) {
     net.want_outbound(github); // resolved at boot: /etc/hosts
     let entropy = purebin_posix::host_entropy!();
     let procs = sys::spawn::Processes::new();
-    // The files of the command going on (one at a time), which the
-    // processes git starts share.
-    let files_now: &'static Cell<Option<&'static Files>> = alloc::boxed::Box::leak(alloc::boxed::Box::new(Cell::new(None)));
-    let files_of = move |fds: &'static Fds| files_now.get().expect("a git command").share(fds);
 
     // What every program here gets: git's own base (memory, its files,
     // descriptors, ids: purebin_git::syscalls), and what bash and the
@@ -105,16 +101,16 @@ fn setup(k: &mut Kernel) {
     };
 
     // git-remote-https: HTTPS to GitHub (only).
-    let remote = procs.template_at(k, "git-remote-https", git.file("libexec/git-core/git-remote-http"), move |p, fds| {
-        common(p, fds, files_of(fds));
+    let remote = procs.template_at(k, "git-remote-https", git.file("libexec/git-core/git-remote-http"), move |p, fds, files| {
+        common(p, fds, files);
         let sockets = Sockets::new(net, fds);
         sockets.allow_outbound(github);
         purebin_git::syscalls::remote(p, fds, sockets, entropy);
     });
     // git's message helper for its scripts, and the tools the scripts
     // name: no network, no processes of their own.
-    let tool = move |p: &'static Program, fds: &'static Fds| {
-        common(p, fds, files_of(fds));
+    let tool = move |p: &'static Program, fds: &'static Fds, files: &'static Files| {
+        common(p, fds, files);
         local(p);
     };
     let envsubst = procs.template_at(k, "git-sh-i18n--envsubst", git.file("libexec/git-core/git-sh-i18n--envsubst"), tool);
@@ -125,8 +121,8 @@ fn setup(k: &mut Kernel) {
     let gettext_envsubst = procs.template_at(k, "envsubst", gettext.file("bin/envsubst"), tool);
     // bash: git runs aliases, hooks, its scripts and the local transport
     // with it.
-    let sh = procs.template_at(k, "sh", bash.file("bin/bash"), move |p, fds| {
-        common(p, fds, files_of(fds));
+    let sh = procs.template_at(k, "sh", bash.file("bin/bash"), move |p, fds, files| {
+        common(p, fds, files);
         purebin_git::syscalls::git(p, fds, procs); // as git: the clock, fork/exec
     });
 
@@ -136,8 +132,7 @@ fn setup(k: &mut Kernel) {
     // command's input), and the hook's note.
     let git_tool = Tool::at(k, "git", git.file("bin/git"), &["/", "/nix/store", "/repo", "/copy"], move |p, fds, files| {
         files.mount("/dev", sys::fs::Dev::new());
-        files_now.set(Some(files));
-        procs.started(p, fds);
+        procs.started(p, fds, files);
         common(p, fds, files);
         purebin_git::syscalls::git(p, fds, procs);
     });
@@ -151,8 +146,8 @@ fn setup(k: &mut Kernel) {
     git_tool.env(alloc::boxed::Box::leak(env.into_boxed_slice()));
     let git_t = git_tool.template();
     // Its processes' children (until they exec): git again.
-    procs.adopt(git_t, move |p, fds| {
-        common(p, fds, files_of(fds));
+    procs.adopt(git_t, move |p, fds, files| {
+        common(p, fds, files);
         purebin_git::syscalls::git(p, fds, procs);
     });
 

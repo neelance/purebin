@@ -10,15 +10,12 @@ use purebin::syscall::Errno;
 use purebin::{Kernel, Program};
 use purebin_posix as sys;
 use sys::fd::Fds;
-use sys::fs::{Files, Namespace, Tree};
+use sys::fs::{Files, Tree};
 
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     let procs = sys::spawn::Processes::new();
-    let ns = Namespace::new(Tree::empty().dir("/tmp"), |files| {
-        files.ram_limit(256 << 10); // the writer wants 1 MiB
-    });
     // What both get: their files, stdio, exit.
     let common = move |p: &'static Program, fds: &'static Fds, files: &'static Files| {
         purebin::syscalls!(p, {
@@ -37,11 +34,11 @@ fn setup(k: &mut Kernel) {
             EXIT_GROUP      => sys::process::exit,
         });
     };
-    let writer = procs.template(k, "writer", purebin::include_aligned!("../bin/writer"), move |p, fds| {
-        common(p, fds, ns.files(fds));
-    });
-    let parent = procs.program(k, purebin::include_aligned!("../bin/parent"), &["parent"], move |p, fds| {
-        common(p, fds, ns.files(fds));
+    let writer = procs.template(k, "writer", purebin::include_aligned!("../bin/writer"), common);
+    // The parent and the writer it starts: one file system.
+    let parent = k.program(purebin::include_aligned!("../bin/parent"), &["parent"]);
+    let files = procs.program(parent, Tree::empty().dir("/tmp"), move |p, fds, files| {
+        common(p, fds, files);
         purebin::syscalls!(p, {
             RT_SIGPROCMASK  => sys::signal::rt_sigprocmask_ignore,
             PIPE2           => sys::pipe::Pipes::new(fds).pipe2(),
@@ -51,6 +48,7 @@ fn setup(k: &mut Kernel) {
             WAIT4           => procs.wait4(),
         });
     });
+    files.ram_limit(256 << 10); // the writer wants 1 MiB
     procs.on_exec(parent.template(), move |e| match e.path() {
         "/usr/bin/writer" => e.run(writer),
         _ => e.refuse(Errno::ENOENT),

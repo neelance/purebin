@@ -17,7 +17,7 @@ purebin::entry!(setup);
 fn setup(k: &mut Kernel) {
     let procs = sys::spawn::Processes::new();
 
-    let child = procs.template(k, "child", purebin::include_aligned!("../bin/child"), |p, fds| {
+    let child = procs.template(k, "child", purebin::include_aligned!("../bin/child"), |p, fds, _files| {
         purebin::syscalls!(p, {
             SET_TID_ADDRESS => sys::process::set_tid_address,
             GETPID          => sys::process::getpid,
@@ -28,7 +28,8 @@ fn setup(k: &mut Kernel) {
         });
     });
 
-    let parent = procs.program(k, purebin::include_aligned!("../bin/parent"), &["parent"], move |p, fds| {
+    let parent = k.program(purebin::include_aligned!("../bin/parent"), &["parent"]);
+    procs.program(parent, sys::fs::Tree::empty(), move |p, fds, _files| {
         purebin::syscalls!(p, {
             SET_TID_ADDRESS => sys::process::set_tid_address,
             GETPID          => sys::process::getpid,

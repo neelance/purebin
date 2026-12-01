@@ -24,7 +24,7 @@ fn in_use() -> (usize, usize) {
 fn setup(k: &mut Kernel) {
     let procs = sys::spawn::Processes::new();
     let elf = purebin::include_aligned!("../bin/spawner");
-    let child = procs.template(k, "child", elf, |p, _fds| {
+    let child = procs.template(k, "child", elf, |p, _fds, _files| {
         purebin::syscalls!(p, {
             SET_TID_ADDRESS => sys::process::set_tid_address,
             EXIT_GROUP      => sys::process::exit,
@@ -42,7 +42,8 @@ fn setup(k: &mut Kernel) {
         }
         Ok(0)
     };
-    let parent = procs.program(k, elf, &["spawner"], move |p, fds| {
+    let parent = k.program(elf, &["spawner"]);
+    procs.program(parent, sys::fs::Tree::empty(), move |p, fds, _files| {
         purebin::syscalls!(p, {
             SET_TID_ADDRESS => sys::process::set_tid_address,
             RT_SIGPROCMASK  => sys::signal::rt_sigprocmask_ignore,

@@ -34,8 +34,8 @@ To write a kernel for a program, read `README.md` first.
   - `purebin-posix` (harnesses: `use purebin_posix as sys;`): plain
     handlers and subsystems with bound handlers: `fd` descriptors (`Open`:
     flags, offset, blocking), `pipe` (and `Chan`, the byte channel
-    sockets use too), `fs` mounts and paths (`Namespace`: one `Files` for a program and
-    the processes it starts; a program's root and mounts are trees
+    sockets use too), `fs` mounts and paths (one `Files` for a program and the
+    processes it starts; a program's root and mounts are trees
     (`Tree::empty().file(..)`) or variables; `fs/overlay.rs`: the layer
     a program writes in, over its root and mounts (whiteouts, copy-up,
     mount points' directories), empty at each run's start
@@ -63,8 +63,10 @@ To write a kernel for a program, read `README.md` first.
     made by the kernel at each open, like `/proc`), `poll` eventfd/epoll,
     `spawn` (`Processes`: posix_spawn/vfork children, fork (memory copied
     at once), `execve` decided by the template's exec handler, `wait4`; a
-    tool's processes start children too: `procs.adopt(tool.template(), ..)`,
-    `procs.started(p, fds)` in its setup, `files.share(fds)` for them),
+    child's files are its parent's, every setup gets `(p, fds, files)`;
+    the first process: `procs.program(p, root, setup)`, or a tool's:
+    `procs.adopt(tool.template(), ..)`, `procs.started(p, fds, files)`
+    in its setup),
     `run` (`Tool` and `Run`: a tool with arguments and inputs (variables,
     other runs: their results, or `fs::last_ready(var)`, the last value
     a variable had while ready; a host directory's snapshots), a node and a variable holding its

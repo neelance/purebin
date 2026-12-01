@@ -5,7 +5,8 @@
 reader opens `in.txt` relative to the directory it inherited and prints it.
 The parent reads nothing of `/src` itself.
 
-Both share one `Namespace`, so one read set. Once the parent has
+The reader shares its parent's files (a child's are its parent's), so
+one read set. Once the parent has
 exited, the harness prints what the program read of `/src`: the
 directory (the parent's `chdir`) and `in.txt` with its hash, which only
 the reader opened. A rule or a cache key over the parent holds the

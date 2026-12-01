@@ -432,7 +432,8 @@ struct Mount {
 }
 
 /// The mount table and the path syscalls of a program and of the processes
-/// it starts that share them ([`Namespace`]); each process opens files
+/// it starts that share them ([`sys::spawn`](crate::spawn): a child's
+/// are its parent's); each process opens files
 /// into its own descriptor table (see the [module docs](self)).
 pub struct Files {
     /// The descriptor table of each process using it (the program's first;
@@ -459,51 +460,6 @@ pub struct Files {
     fresh: RefCell<Vec<&'static str>>,
 }
 
-/// One [`Files`] for a program and the processes it starts
-/// ([`sys::spawn`](crate::spawn)): the same mounts, snapshots, reads and
-/// layer, so what a child reads counts as the program's (a tool's run
-/// executes again when it changed, the action cache keys it). Each process keeps its own descriptors
-/// and working directory.
-///
-/// ```ignore
-/// let ns = sys::fs::Namespace::new(root, |files| {
-///     files.mount("/src", src);
-/// });
-/// // in each setup closure (the program's and its templates'):
-/// let files = ns.files(fds);
-/// ```
-pub struct Namespace {
-    root: Mounted,
-    mounts: Box<dyn Fn(&'static Files)>,
-    files: core::cell::OnceCell<&'static Files>,
-}
-
-impl Namespace {
-    /// Files over `root`, with what `mounts` mounts. Lives for the rest of
-    /// the run.
-    pub fn new(root: impl Into<Mounted>, mounts: impl Fn(&'static Files) + 'static) -> &'static Namespace {
-        Box::leak(Box::new(Namespace { root: root.into(), mounts: Box::new(mounts), files: Default::default() }))
-    }
-
-    /// The files of the process with descriptor table `fds`: made for the
-    /// first one (the program, which owns them: its runs reset them), and
-    /// shared with every later one.
-    pub fn files(&self, fds: &'static Fds) -> &'static Files {
-        if let Some(files) = self.files.get() {
-            return files.share(fds);
-        }
-        let files = Files::new(fds, self.root);
-        (self.mounts)(files);
-        self.files.get_or_init(|| files)
-    }
-
-    /// The files, once the program's setup made them (e.g. to look at
-    /// what the program read: `ns.get().inputs()`).
-    pub fn get(&self) -> &'static Files {
-        self.files.get().expect("Namespace::get: no process has its files yet")
-    }
-}
-
 /// Where a path leads (after following symbolic links): the file system,
 /// the node if it exists (`None`: the last component is missing but its
 /// directory exists), the path within the file system, and the whole
@@ -526,7 +482,7 @@ impl Files {
     /// program writes in a layer over the root and its mounts, empty at
     /// each run's start (`fs/overlay.rs`); [`written`](Self::written) is
     /// what a run wrote there. Processes it starts share
-    /// all of it through a [`Namespace`].
+    /// all of it ([`sys::spawn`](crate::spawn)).
     pub fn new(fds: &'static Fds, root: impl Into<Mounted>) -> &'static Files {
         let files = Box::leak(Box::new(Files {
             fds: RefCell::new(alloc::vec![fds]),
@@ -547,8 +503,8 @@ impl Files {
 
     /// The process with descriptor table `fds` (one its program started)
     /// uses these files too: its reads count as the program's, it sees the
-    /// same snapshots. A [`Namespace`] does it for each process; a tool's
-    /// process gives its files to its children with it.
+    /// same snapshots ([`sys::spawn`](crate::spawn) does it for each
+    /// child).
     pub fn share(&'static self, fds: &'static Fds) -> &'static Self {
         // Each image's table, once: a pooled image comes back with it (its
         // process set), and one released has none.
@@ -569,7 +525,7 @@ impl Files {
     fn fds(&self, ctx: &Ctx) -> &'static Fds {
         let me = ctx.program();
         let all = self.fds.borrow();
-        *all.iter().find(|f| f.is_for(me)).expect("a process of these files (Namespace::files)")
+        *all.iter().find(|f| f.is_for(me)).expect("a process of these files (Files::share)")
     }
 
     /// What `newfstatat` and `statx` describe: `path` (relative to `dirfd`,

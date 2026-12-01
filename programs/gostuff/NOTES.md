@@ -130,7 +130,7 @@ relies on): a record from before would otherwise stand.
 - `utimensat` does nothing (file times aren't kept; the go command marks
   cache entries used); `fchmodat` does nothing.
 - The build cache's lock is always granted (one go command).
-- One execution at a time: the tools take the files of the go command
-  whose execution is going on (`files_now`).
+- The tools share the files of the go command that started them (a
+  child's are its parent's).
 - Not called in a normal run but registered for Go under contention:
   `sched_yield`, `exit`.
