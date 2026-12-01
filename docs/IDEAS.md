@@ -137,10 +137,10 @@ Reference paths are relative to the upstream repositories:
   output) is dropped. A second output of a run, ready whatever the
   status, would let a consumer show why it failed. Not built: no harness
   needs it yet.
-- **Outputs published while running**: an `Output` publishes when its
-  producer exits with status 0; a background producer could publish when
+- **Outputs published while running**: a run's output is its layer at
+  exit 0; a server's execution (one that doesn't end) could publish when
   it goes idle (a type checker in watch mode), or after every change (a
-  rule to pass to `Output::new`). Needs a copy (or copy-on-write) of the writer's
+  rule on the tool). Needs a copy (or copy-on-write) of the writer's
   tree, since the producer keeps writing into it.
 - **Leaks**: what's made at run time is freed (`programs/leaks`,
   `programs/leaks-outputs` check it; the mirror and the downloads, which

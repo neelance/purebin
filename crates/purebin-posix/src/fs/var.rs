@@ -1,5 +1,5 @@
 //! [`Var`]: something that changes over time as a variable holding a
-//! [`Tree`]: a [`Source`](super::Source), an [`Output`](super::Output), a
+//! [`Tree`]: a [`Source`](super::Source), a run's output, a
 //! map's result, a checkout. It replaces its tree, never edits it.
 //!
 //! A program mounting one ([`Files::mount`](super::Files::mount)) is

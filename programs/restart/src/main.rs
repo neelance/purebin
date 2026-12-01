@@ -5,6 +5,8 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
 use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 #[allow(unused_imports)]
@@ -27,9 +29,10 @@ purebin::handler! {
             FREE_AFTER_FIRST.store(purebin::mmu::free_memory(), Relaxed);
         }
         if run < RUNS {
-            // The run ends with its status (so `/state` is published),
-            // then starts again.
+            // The run ends with its status, then starts again, told its
+            // number.
             sys::process::exit(ctx, [status as u64, 0, 0, 0, 0, 0])?;
+            ctx.program().set_argv(&["run", &alloc::format!("{}", run + 1)]);
             ctx.program().restart();
             return Ok(0);
         }
@@ -43,25 +46,16 @@ purebin::handler! {
 }
 
 fn setup(k: &mut Kernel) {
-    // `user/run.c`: counts its runs in /state, allocates about a megabyte.
+    // `user/run.c`: prints its run number (its argument), allocates about
+    // a megabyte.
     let p = k.program(purebin::include_aligned!("../bin/run"), &["run"]);
     let fds = sys::fd::Fds::new(p);
-    let files = sys::fs::Files::new(fds, sys::fs::Tree::empty());
-
-    // The count: what a run leaves in /state is the next run's input
-    // (each starts with a copy of the last good one).
-    let state = sys::fs::Output::new();
-    state.continues();
-    files.output("/state", state);
     purebin::syscalls!(p, {
         SET_TID_ADDRESS   => sys::process::set_tid_address,
         SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
         MMAP              => sys::mem::mmap,
         MUNMAP            => sys::mem::munmap,
-        OPENAT            => files.openat(),
-        READ              => fds.read(),
         WRITEV            => fds.writev(),
-        CLOSE             => fds.close(),
         IOCTL             => sys::console::ioctl_not_a_tty,
         EXIT_GROUP        => exit_and_restart,
     });

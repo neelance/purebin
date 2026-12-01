@@ -45,7 +45,7 @@ To write a kernel for a program, read `README.md` first.
     the only file system anything is written in);
     `fs/tree.rs`: `Tree`,
     an immutable tree (shared updates, a Merkle hash);
-    `fs/var.rs`: `Var`, a variable holding trees (a `Source`, an `Output`,
+    `fs/var.rs`: `Var`, a variable holding trees (a `Source`, a run's output,
     a map's result, a checkout; a `Tree` mounted is one that always
     holds it, `tree.var()`): every input is one, of which `Files::mount`
     gives each run the tree it holds when the run starts (a file system
@@ -56,10 +56,8 @@ To write a kernel for a program, read `README.md` first.
     of the inputs: the root and every mount under the layer, by kind
     (`Var::kind`: `Kind::Named` by name, else `Tracked`, by
     content; `files.inputs()`, the root's first);
-    `fs/output.rs`: what a program's run wrote at a path (in its layer),
-    published as a `Tree` on exit 0 (ready only then: after a failure or
-    during the next run consumers wait), or each run writing over the
-    last one, mounted there (`continues`); `fs::last_ready(var)`: the last value a
+    trees come only from runs (`run`: a tool's run's output, its layer at
+    exit 0 filtered by `tool.keep`); `fs::last_ready(var)`: the last value a
     variable had while ready;
     `fs/dev.rs`: `/dev/null` and `/dev/zero`; `fs/generated.rs`: files
     made by the kernel at each open, like `/proc`), `poll` eventfd/epoll,

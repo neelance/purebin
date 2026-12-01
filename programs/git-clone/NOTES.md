@@ -57,15 +57,18 @@ and exit status.
   maintenance (`maintenance run` and `gc` are run explicitly).
 - Fixed author and committer dates (`GIT_*_DATE`): the same commit ids
   every run.
-- **The repositories** (`/repo`, `/copy`) are outputs (`sys::fs::Output`)
-  each command continues (`Output::continues`): a copy of what the last
-  successful command left, published when git exits with 0. The root
-  starts fresh at each command (as every program's), so nothing else
-  carries over. The hook is in `/hooks` (`core.hooksPath` in
+- **Each command is a run** of the tool `git`, a chain: its inputs at
+  `/repo` and `/copy` are the last command's output there (the clone's,
+  empty trees), and its output is the repositories, whole
+  (`sys::fs::under`), and the hook's note. Each writes in a layer of its
+  own, so nothing else carries over. A failed command stops the chain:
+  the next waits for an output that never comes (the kernel exits with
+  105, naming it). The next command is needed, so started, only once the
+  last one was reported. The hook is in `/hooks` (`core.hooksPath` in
   `~/.gitconfig`), not in the clone: the harness doesn't change a
-  published tree.
+  command's output.
 - The hook writes to `/tmp/hook.txt` (git sends hooks' stdout to
-  stderr), which the harness prints.
+  stderr), kept in the commit's output, which the harness prints.
 - The store is in RAM (166 MB); a boot reads each store path's NAR from
   the cache (kept decompressed) and unpacks it: one copy of the files,
   ELF files page-aligned, so every process maps the same pages of libc

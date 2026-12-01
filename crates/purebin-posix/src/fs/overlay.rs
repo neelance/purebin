@@ -57,6 +57,15 @@ pub fn written_under(dirs: &'static [&'static str]) -> impl Fn(&[u8], OutputEntr
     move |path, e| e.written && dirs.iter().any(|d| within(d.as_bytes(), path) || e.dir && within(path, d.as_bytes()))
 }
 
+/// A tool's output filter ([`Tool::keep`](crate::run::Tool::keep)):
+/// everything under `dirs` in its view, written or not (what it read of
+/// its input there included). For runs that change a tree a step at a
+/// time, each one's input there the last one's output (commands on one
+/// repository).
+pub fn under(dirs: &'static [&'static str]) -> impl Fn(&[u8], OutputEntry) -> bool + 'static {
+    move |path, e| dirs.iter().any(|d| within(d.as_bytes(), path) || e.dir && within(path, d.as_bytes()))
+}
+
 /// True if absolute path `inner` is `outer` or under it.
 pub(super) fn within(outer: &[u8], inner: &[u8]) -> bool {
     outer == b"/" || inner == outer || inner.starts_with(outer) && inner.get(outer.len()) == Some(&b'/')

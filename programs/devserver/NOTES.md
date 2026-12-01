@@ -16,8 +16,8 @@ setup is in `src/scenario.rs`, shared with `programs/devserver-host`
   from the host cache, or fetched from registry.npmjs.org by the
   downloads' curl, then cached by URL. npm checks their integrity
   against the lockfile; package metadata isn't served (404). npm's
-  sockets reach the mirror and nothing else. It writes `/app/node_modules` into an
-  `Output` published when npm exits with 0. It re-runs when what it read
+  sockets reach the mirror and nothing else. What it writes in
+  `/app/node_modules` is its run's output, ready when npm exits with 0. It re-runs when what it read
   of `/app` changed (`package.json`, `package-lock.json`).
 - The server waits for npm (it mounts `deps`, so it needs it): it starts once
   the first tree is published. It has sockets in the scenario's

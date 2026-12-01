@@ -195,8 +195,8 @@ purebin::handler! {
   depend on each other need their codes merged:
   `purebin::exit_code::last(&[a, b])` (a shell pipeline's),
   `first_failure` (known as soon as one failed), or `merge` with a
-  function of your own. An output (a tool's run's, a program's
-  `Output`) is ready only after a success: what consumes a failed one
+  function of your own. A tool's run's output is ready only after a
+  success: what consumes a failed one
   waits, so name the producer in the exit code too
   (`first_failure(&[build, p])`) to have its failure as the result; else
   the kernel stops with 105 and names it. `k.serve(p)`
@@ -422,7 +422,7 @@ wc]))`). Where to read on:
 | connect over TCP, or from the Mac | `purebin_net` (`Net`, `Sockets`, `host_port!`) | `programs/sockets`, `programs/devserver-host` |
 | start programs (`posix_spawn`, `fork`, `execve`) | `sys::spawn` (the harness decides each exec) | `programs/spawn`, `programs/git-clone` |
 | a program that makes a tree from its inputs (a build step) | `sys::run::Tool`, `tool.run`: a run, mounted by the next | `programs/devserver` (npm), `programs/argv-key` |
-| pass a tree from one program to the next (no tool) | `sys::fs::Output`, `files.output` | `programs/git-clone` |
+| commands that change a tree one after another | a chain of runs, each one's input the last one's output (`sys::fs::under`) | `programs/git-clone` |
 | an input the harness builds, edited while a program runs | `sys::fs::Source` | `programs/trees`, `programs/reads` |
 | versions of an input, one after another (a test of what reruns) | `purebin_timeline::Timeline`, `purebin_timeline::steps` | `programs/devserver`, `programs/codegen` |
 | read a host directory | `purebin_host::Host`, `host_dir!` | `programs/hostfs` |

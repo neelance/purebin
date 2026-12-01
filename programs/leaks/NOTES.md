@@ -16,4 +16,4 @@ child: the vfork child's and the exec'd image's), the parent's setup
 running again for each child (a `Pipes`), and the strings `execve` copied
 (path, argv, envp), all leaked.
 
-Trees' file contents (a published output's): `programs/leaks-outputs`.
+Trees' file contents (a run's output's): `programs/leaks-outputs`.

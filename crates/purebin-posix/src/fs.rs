@@ -22,17 +22,18 @@
 //! and rename. A program's inputs, its root and what's mounted, are
 //! variables holding trees ([`Var`], a [`Tree`] one that always holds
 //! it); it writes in its layer over them, a writable file system in RAM
-//! (`fs/ram.rs`). Other file systems mounted aren't inputs: written in
-//! place, or made at each open (`/dev`, `/proc`).
+//! (`fs/ram.rs`). Other file systems mounted aren't inputs: devices, or
+//! files made at each open (`/dev`, `/proc`).
 //!
 //! Between runs, **trees are values** and **a run writes only into a
 //! layer of its own**: what changes over time is a variable holding
-//! immutable trees ([`Var`]: a [`Source`], an [`Output`], a map's result),
+//! immutable trees ([`Var`]: a [`Source`], a run's output, a map's result),
 //! and a run is given the tree it holds when the run starts
 //! ([`Files::mount`]); what a run writes goes into its layer over the
 //! root and the mounts (`fs/overlay.rs`), never into them, and is
-//! dropped at the next run; what should outlive a run is an output at a
-//! path ([`Files::output`]). So a run can't write its
+//! dropped at the next run; what should outlive a run is a tool's run's
+//! output ([`crate::run`]: what its layer holds at exit 0, filtered). So
+//! a run can't write its
 //! own input, nothing harness code holds is freed under it, and a
 //! program never sees a tree change halfway through a run.
 //!
@@ -68,7 +69,6 @@ macro_rules! read_only_through {
 
 mod dev;
 mod generated;
-mod output;
 mod overlay;
 mod ram;
 mod reads;
@@ -79,19 +79,18 @@ mod var;
 
 #[doc(hidden)]
 pub use ram::Ram;
-pub use overlay::{OutputEntry, written_except_tmp, written_under};
+pub use overlay::{OutputEntry, under, written_except_tmp, written_under};
 use overlay::{Resolved, Under, Written};
 pub use dev::Dev;
 pub use generated::Generated;
 pub use reads::Reads;
 pub use snapshot::Snapshot;
 pub use source::Source;
-pub use output::Output;
 pub use tree::{Item, Tree, TreeBuilder, TreeFs};
 pub use var::{LastReady, Subtree, Var, at, last_ready};
 
 /// What [`Files::mount`] takes: an input, a variable holding trees
-/// ([`Var`]: a [`Tree`], a [`Source`], an [`Output`], a map's result, a
+/// ([`Var`]: a [`Tree`], a [`Source`], a run's output, a map's result, a
 /// checkout), of which each run is given the tree it holds then; or a
 /// file system of devices or of files made at each open (`/dev`,
 /// `/proc`): not an input.
@@ -160,11 +159,6 @@ impl From<&'static Source> for Mounted {
     }
 }
 
-impl From<&'static Output> for Mounted {
-    fn from(var: &'static Output) -> Mounted {
-        Mounted::Var(var)
-    }
-}
 
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
@@ -449,12 +443,9 @@ pub struct Files {
     trees: RefCell<Vec<&'static str>>,
     /// Missing system paths that lookups asked for, for the summary.
     missing: RefCell<Vec<Vec<u8>>>,
-    /// The reads of its inputs, one per mount under the layer (the root,
-    /// variables, read-only file systems)
-    /// ([`inputs`](Files::inputs)).
+    /// The reads of its inputs, one per mount under the layer (the root
+    /// and the variables mounted) ([`inputs`](Files::inputs)).
     tracked: RefCell<Vec<&'static Reads>>,
-    /// What its program's runs write ([`output`](Files::output)).
-    outputs: RefCell<Vec<(&'static str, &'static Output)>>,
     /// The layer its runs write in, over the root and the mounts it
     /// covers (`fs/overlay.rs`).
     layer: Cell<Option<&'static Ram>>,
@@ -470,7 +461,7 @@ pub struct Files {
 
 /// One [`Files`] for a program and the processes it starts
 /// ([`sys::spawn`](crate::spawn)): the same mounts, snapshots, reads and
-/// outputs, so what a child reads counts as the program's (a tool's run
+/// layer, so what a child reads counts as the program's (a tool's run
 /// executes again when it changed, the action cache keys it). Each process keeps its own descriptors
 /// and working directory.
 ///
@@ -544,7 +535,6 @@ impl Files {
             trees: RefCell::default(),
             missing: RefCell::default(),
             tracked: RefCell::default(),
-            outputs: RefCell::default(),
             layer: Cell::new(None),
             bound: RefCell::default(),
             needs: RefCell::default(),
@@ -601,7 +591,7 @@ impl Files {
     /// the directory above show it.
     ///
     /// An input is a variable holding trees ([`Var`]: a [`Tree`], a
-    /// [`Source`], an [`Output`], a map's result, a checkout), whose tree
+    /// [`Source`], a run's output, a map's result, a checkout), whose tree
     /// is fixed for each run: a run is given the tree the variable holds
     /// when it starts, and keeps it while the variable takes new ones.
     /// Mounting one is depending on it: at setup, the program starts once
@@ -681,27 +671,9 @@ impl Files {
     /// What the last run wrote (or this one so far) where it's under the
     /// layer, as a tree: what it made or changed, not what it deleted. For
     /// the harness and the kernel's own programs to read a result from
-    /// (another program's input is an [`Output`] or a tool's run's).
+    /// (another program's input is a tool's run's output).
     pub fn written(&self) -> Tree {
         self.output_tree(&|_, e| e.written)
-    }
-
-    /// Puts output `out` at `at`: each run of this program writes a tree
-    /// there, in its layer, published when the run ends with exit status
-    /// 0 (see [`Output`]). Processes it starts write there too (a
-    /// [`Namespace`]); only the program's own exit ends the run.
-    pub fn output(&self, at: &'static str, out: &'static Output) -> &Self {
-        self.outputs.borrow_mut().push((at, out));
-        if out.continued() {
-            // The last published tree, an input the run writes over (not
-            // one it waits for: it's its own).
-            let published = out.published();
-            let bound = var::Shows::bound(published);
-            self.bound.borrow_mut().push(bound);
-            self.add_mount(at, bound, var::Shows::latest(published), Some(bound), Some(published), false)
-        } else {
-            self.fresh_dir(at)
-        }
     }
 
     /// Mounts a file system or a variable at `at` as it is at each look,
@@ -994,8 +966,8 @@ impl purebin::kernel::Subsystem for Files {
     }
 
     /// Its program starts another run: an empty layer (nothing the last
-    /// run wrote is an input of this one). Mounted file systems
-    /// stay: they are shared, or outputs (each emptied or continued).
+    /// run wrote is an input of this one); its variables give the trees
+    /// they hold now.
     fn run_starting(&self, _program: &'static purebin::Program) {
         if let Some(layer) = self.layer.get() {
             layer.clear(); // what the last run wrote is gone
@@ -1012,9 +984,6 @@ impl purebin::kernel::Subsystem for Files {
         for r in self.tracked.borrow().iter() {
             r.clear(); // a new run records afresh
         }
-        for (_, out) in self.outputs.borrow().iter() {
-            out.start_run();
-        }
     }
 
     /// Its image is another process's now (a pooled image: the map's
@@ -1023,20 +992,6 @@ impl purebin::kernel::Subsystem for Files {
     fn attached(&self, program: &'static purebin::Program) {
         if self.fds.borrow()[0].is_for(program) {
             self.run_starting(program);
-        }
-    }
-
-    /// Its program's run ended (not a process it started): its outputs
-    /// are published (if it exited with 0).
-    fn program_exited(&self, program: &'static purebin::Program) {
-        if !program.is_spawned() {
-            for &(at, out) in self.outputs.borrow().iter() {
-                // What is at `at` in its view: what it wrote there, or
-                // with `continues` all of it.
-                let all = out.continued();
-                let keep = move |path: &[u8], e: OutputEntry| (all || e.written) && overlay::within(at.as_bytes(), path) || e.dir && overlay::within(path, at.as_bytes());
-                out.end_run(program, || self.output_tree(&keep).subtree(at).unwrap_or_else(Tree::empty));
-            }
         }
     }
 

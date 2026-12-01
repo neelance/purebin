@@ -14,13 +14,18 @@
 extern crate alloc;
 
 use alloc::format;
+use alloc::vec::Vec;
+use core::cell::Cell;
 
-use purebin_posix::fd::Fds;
-use purebin_posix::fs::{Files, Output, Tree};
-use purebin_net::{Net, Sockets};
+use purebin::exit_code::ExitCode;
+use purebin::kernel::Node;
 use purebin::syscall::Errno;
 use purebin::{Kernel, Program, print, println};
+use purebin_net::{Net, Sockets};
 use purebin_posix as sys;
+use purebin_posix::fd::Fds;
+use purebin_posix::fs::{Files, Tree};
+use purebin_posix::run::{In, Run, Tool};
 
 purebin::entry!(setup);
 
@@ -48,7 +53,7 @@ fn setup(k: &mut Kernel) {
 
     // The files every process sees: the store (binaries name their
     // loader, libraries and tools there), git's configuration, the
-    // repositories. The root starts fresh at each command.
+    // repositories. Each command writes in a layer of its own.
     let root = Tree::empty();
     // An identity (the reflog names one; else git guesses it from
     // /etc/passwd and a DNS lookup of the host name), no automatic
@@ -59,26 +64,18 @@ fn setup(k: &mut Kernel) {
     let root = root.dir("/tmp");
     let root = root.file("/etc/passwd", b"root:x:0:0:root:/root:/bin/sh\n");
     let store = nix.store_of(&[git, bash, coreutils, sed, grep, cacert, gettext]); // git starts once all are here
-    // The repositories: what each command leaves is the next one's
-    // input. A command's tree starts as a copy of the last good one and
-    // is published when git exits with 0 (the clone starts empty).
-    let (repo, copy) = (Output::new(), Output::new());
-    repo.continues();
-    copy.continues();
-    // One namespace for git and every process it starts, its root with
-    // /etc/hosts: git starts once GitHub's address is known.
+    // The root with /etc/hosts: git starts once GitHub's address is known.
     let root: &'static Tree = alloc::boxed::Box::leak(alloc::boxed::Box::new(root)); // the exec handler reads it
-    let ns = sys::fs::Namespace::new(net.with_hosts(root.clone()), move |files| {
-        files.mount("/dev", sys::fs::Dev::new());
-        files.mount("/nix/store", store);
-        files.output("/repo", repo);
-        files.output("/copy", copy);
-    });
+    let root_var = net.with_hosts(root.clone());
 
     let github = purebin_net::outbound!("github.com", 443);
     net.want_outbound(github); // resolved at boot: /etc/hosts
     let entropy = purebin_posix::host_entropy!();
     let procs = sys::spawn::Processes::new();
+    // The files of the command going on (one at a time), which the
+    // processes git starts share.
+    let files_now: &'static Cell<Option<&'static Files>> = alloc::boxed::Box::leak(alloc::boxed::Box::new(Cell::new(None)));
+    let files_of = move |fds: &'static Fds| files_now.get().expect("a git command").share(fds);
 
     // What every program here gets: git's own base (memory, its files,
     // descriptors, ids: purebin_git::syscalls), and what bash and the
@@ -109,7 +106,7 @@ fn setup(k: &mut Kernel) {
 
     // git-remote-https: HTTPS to GitHub (only).
     let remote = procs.template_at(k, "git-remote-https", git.file("libexec/git-core/git-remote-http"), move |p, fds| {
-        common(p, fds, ns.files(fds));
+        common(p, fds, files_of(fds));
         let sockets = Sockets::new(net, fds);
         sockets.allow_outbound(github);
         purebin_git::syscalls::remote(p, fds, sockets, entropy);
@@ -117,7 +114,7 @@ fn setup(k: &mut Kernel) {
     // git's message helper for its scripts, and the tools the scripts
     // name: no network, no processes of their own.
     let tool = move |p: &'static Program, fds: &'static Fds| {
-        common(p, fds, ns.files(fds));
+        common(p, fds, files_of(fds));
         local(p);
     };
     let envsubst = procs.template_at(k, "git-sh-i18n--envsubst", git.file("libexec/git-core/git-sh-i18n--envsubst"), tool);
@@ -129,21 +126,35 @@ fn setup(k: &mut Kernel) {
     // bash: git runs aliases, hooks, its scripts and the local transport
     // with it.
     let sh = procs.template_at(k, "sh", bash.file("bin/bash"), move |p, fds| {
-        common(p, fds, ns.files(fds));
+        common(p, fds, files_of(fds));
         purebin_git::syscalls::git(p, fds, procs); // as git: the clock, fork/exec
     });
 
-    // git: its files and the programs it starts; no network.
-    let git_p = procs.program_at(k, git.file("bin/git"), &["git", "clone", "--depth", "1", URL, "/repo"], move |p, fds| {
-        common(p, fds, ns.files(fds));
+    // git, a tool: each command a run on the root, the store and the
+    // repositories as the last command left them; no network of its
+    // own. What a run leaves is the repositories, whole (the next
+    // command's input), and the hook's note.
+    let git_tool = Tool::at(k, "git", git.file("bin/git"), &["/", "/nix/store", "/repo", "/copy"], move |p, fds, files| {
+        files.mount("/dev", sys::fs::Dev::new());
+        files_now.set(Some(files));
+        procs.started(p, fds);
+        common(p, fds, files);
         purebin_git::syscalls::git(p, fds, procs);
     });
+    let hook_note = sys::fs::written_under(&["/tmp/hook.txt"]);
+    let repos = sys::fs::under(&["/repo", "/copy"]);
+    git_tool.keep(move |path, e| repos(path, e) || hook_note(path, e));
     // Fixed dates: the same commit ids every run. The CA bundle for curl.
     // git's scripts expect coreutils, sed and grep on PATH (as on any system).
     let path = leak(format!("PATH={COREUTILS}/bin:{SED}/bin:{GREP}/bin"));
     let env = alloc::vec!["HOME=/root", path, "GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_DATE=2026-01-01T12:00:00Z", "GIT_COMMITTER_DATE=2026-01-01T12:00:00Z", leak(format!("SSL_CERT_FILE={CACERT}/etc/ssl/certs/ca-bundle.crt"))];
-    git_p.env(alloc::boxed::Box::leak(env.into_boxed_slice()));
-    let git_t = git_p.template();
+    git_tool.env(alloc::boxed::Box::leak(env.into_boxed_slice()));
+    let git_t = git_tool.template();
+    // Its processes' children (until they exec): git again.
+    procs.adopt(git_t, move |p, fds| {
+        common(p, fds, files_of(fds));
+        purebin_git::syscalls::git(p, fds, procs);
+    });
 
     // Who may start what, by store path: git's commands, its helpers, the
     // shell and the tools its scripts name. A script runs with bash when
@@ -152,9 +163,7 @@ fn setup(k: &mut Kernel) {
     let contents = move |path: &str| -> Option<purebin::Bytes> {
         match path.strip_prefix("/nix/store/") {
             Some(rel) => store.tree().read(rel),
-            None => {
-                root.read(path)
-            }
+            None => root.read(path),
         }
     };
     let bash_sh = leak(format!("{BASH}/bin/sh"));
@@ -182,26 +191,31 @@ fn setup(k: &mut Kernel) {
         _ => decide(e),
     });
 
-    let show: &'static Show = alloc::boxed::Box::leak(alloc::boxed::Box::new(Show { git: git_p, ns, repo, stopped: core::cell::Cell::new(false) }));
-    // The output: git's status, observed for the clone and each command
-    // after it: each run starts once the last one's status is known.
-    k.exit_code(purebin_timeline::steps(git_p, STEPS.len() + 1, move |n, _| show.ran(n)));
+    // The commands, a chain of runs: each one's repositories are the
+    // last one's output (the clone starts from empty ones). A command
+    // that fails stops the chain: the next waits for an output that
+    // never comes.
+    let empty: &'static dyn sys::fs::Var = Tree::empty().var();
+    let mut runs: Vec<&'static Run> = Vec::new();
+    for argv in core::iter::once(CLONE).chain(STEPS.iter().copied()) {
+        let (repo, copy): (In, In) = match runs.last() {
+            None => (empty.into(), empty.into()),
+            Some(last) => (last.output().at("/repo").into(), last.output().at("/copy").into()),
+        };
+        runs.push(git_tool.run(argv, &[root_var.into(), store.into(), repo, copy]));
+    }
+    // The output: each command's status, observed one after another (the
+    // next is needed only once the last one is reported).
+    let current: &'static Current = alloc::boxed::Box::leak(alloc::boxed::Box::new(Current { runs, at: Cell::new(0) }));
+    k.exit_code(purebin_timeline::steps(current, STEPS.len() + 1, move |n, status| current.report(n, status)));
 }
 
 fn leak(s: alloc::string::String) -> &'static str {
     alloc::boxed::Box::leak(s.into_boxed_str())
 }
 
-/// Prints what each command did, and starts the next.
-struct Show {
-    git: &'static Program,
-    /// git's files (what a run wrote).
-    ns: &'static sys::fs::Namespace,
-    /// The repository as the last command left it.
-    repo: &'static Output,
-    /// A run was aborted: no more commands.
-    stopped: core::cell::Cell<bool>,
-}
+/// The clone: the first command.
+const CLONE: &[&str] = &["git", "clone", "--depth", "1", URL, "/repo"];
 
 /// Everyday commands after the clone (a survey: each one's exit status).
 const STEPS: &[&[&str]] = &[
@@ -221,44 +235,48 @@ const STEPS: &[&[&str]] = &[
     &["git", "-C", "/repo", "fetch", "-q", "--depth", "1", "origin"],
 ];
 
-impl Show {
-    /// A command ended: report, then start the next or end.
-    fn ran(&self, n: usize) {
-        if self.stopped.get() {
-            return; // aborted before: no more commands
-        }
-        let status = match self.git.ended() {
-            Some(purebin::Ended::Exited(status)) => status,
-            Some(purebin::Ended::Aborted(why)) => {
-                println!("git was aborted: {why}");
-                self.stopped.set(true); // the code stays 104
-                return;
-            }
-            None => unreachable!("its status is known"),
-        };
+/// The command being observed, one after another: its run's status.
+struct Current {
+    runs: Vec<&'static Run>,
+    at: Cell<usize>,
+}
+
+impl Current {
+    /// Command `n` ended with `status`: report, then go on to the next.
+    fn report(&self, n: usize, status: u32) {
+        let out = self.runs[n].outcome().map(|(_, tree)| tree).unwrap_or_else(Tree::empty);
         if n == 0 {
             println!("git clone exited with {status}");
-            let repo = self.repo;
-            let show = |path: &str| {
-                let data = sys::fs::Var::tree(repo).read(path);
+            for path in [".git/HEAD", ".git/shallow", "README"] {
+                let data = out.read(&format!("/repo/{path}"));
                 let data = data.as_deref().unwrap_or(b"(missing)\n");
                 println!("repo/{path}: {}", core::str::from_utf8(data).unwrap_or("?").trim_end());
-            };
-            show(".git/HEAD");
-            show(".git/shallow");
-            show("README");
+            }
         } else {
-            // What the hook wrote (gone when git starts again: a fresh root).
-            if let Some(hook) = self.ns.get().written().read("/tmp/hook.txt") {
+            // What the hook wrote.
+            if let Some(hook) = out.read("/tmp/hook.txt") {
                 print!("{}", core::str::from_utf8(&hook).unwrap_or("?"));
             }
             println!("-> exit {status}");
         }
-        if n == STEPS.len() {
-            return;
+        if let Some(next) = STEPS.get(n) {
+            println!("$ {}", next.join(" "));
+            self.at.set(n + 1);
         }
-        println!("$ {}", STEPS[n].join(" "));
-        self.git.set_argv(STEPS[n]);
-        self.git.rerun(); // the scheduler starts it, once its inputs are ready
+    }
+}
+
+impl Node for Current {
+    fn ready(&self) -> bool {
+        self.status().is_some()
+    }
+    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
+        each(self.runs[self.at.get()]);
+    }
+}
+
+impl ExitCode for Current {
+    fn status(&self) -> Option<u32> {
+        self.runs[self.at.get()].status()
     }
 }
