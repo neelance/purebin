@@ -480,8 +480,7 @@ impl Files {
     /// kernel where to find a dynamic loader (`PT_INTERP`), and adds the
     /// exports and the missing-system-files line to the exit. The
     /// program writes in a layer over the root and its mounts, empty at
-    /// each run's start (`fs/overlay.rs`); [`written`](Self::written) is
-    /// what a run wrote there. Processes it starts share
+    /// each run's start (`fs/overlay.rs`). Processes it starts share
     /// all of it ([`sys::spawn`](crate::spawn)).
     pub fn new(fds: &'static Fds, root: impl Into<Mounted>) -> &'static Files {
         let files = Box::leak(Box::new(Files {
@@ -624,13 +623,6 @@ impl Files {
         self
     }
 
-    /// What the last run wrote (or this one so far) where it's under the
-    /// layer, as a tree: what it made or changed, not what it deleted. For
-    /// the harness and the kernel's own programs to read a result from
-    /// (another program's input is a tool's run's output).
-    pub fn written(&self) -> Tree {
-        self.output_tree(&|_, e| e.written)
-    }
 
     /// Mounts a file system or a variable at `at` as it is at each look,
     /// also while it changes: for a program whose job is to show the

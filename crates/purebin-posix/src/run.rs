@@ -42,7 +42,6 @@ use core::cell::{Cell, RefCell};
 use purebin::kernel::{Node, Step};
 use execution::{Execution, State as ExecutionState, TERMINAL_KEPT};
 use crate::fs::{Kind, Mounted, Reads, Tree, Var};
-use engine::engine;
 use tool::Worker;
 
 /// The first retry after an aborted execution (ms), unless the tool says
@@ -398,7 +397,7 @@ impl Run {
         // It can execute only with its content-addressed inputs here; until
         // then the engine only says whether something stored holds.
         let here = inputs.iter().filter(|i| i.named().is_some()).all(|i| i.var().ready());
-        let answer = engine().decide(&self.key, &holds, here.then_some(&mut start as &mut dyn FnMut() -> &'static dyn Node));
+        let answer = self.tool.engine().decide(&self.key, &holds, here.then_some(&mut start as &mut dyn FnMut() -> &'static dyn Node));
         let state = match answer {
             Answer::Hit(status, tree, terminal, reads) => {
                 self.read(reads);

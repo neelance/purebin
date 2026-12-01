@@ -83,6 +83,8 @@ pub struct Tool {
     /// What its runs' records are keyed by instead of the kernel image
     /// ([`identity`](Self::identity)).
     identity: Cell<Option<&'static str>>,
+    /// Never answered from the engine's records ([`always_executed`](Self::always_executed)).
+    always: Cell<bool>,
     /// After an aborted execution: the first wait and the longest (ms).
     pub(super) retry: Cell<(u64, u64)>,
     workers: RefCell<Vec<&'static Worker>>,
@@ -130,6 +132,7 @@ impl Tool {
             keep: Cell::new(&crate::fs::written_except_tmp),
             binary: Cell::new(None),
             identity: Cell::new(None),
+            always: Cell::new(false),
             retry: Cell::new((super::RETRY_FIRST_MS, super::RETRY_MAX_MS)),
             workers: RefCell::default(),
             runs: RefCell::default(),
@@ -205,6 +208,22 @@ impl Tool {
         assert!(self.runs.borrow().is_empty(), "tool {}: identity before its runs", self.name);
         self.identity.set(Some(label));
         self
+    }
+
+    /// Its runs are always executed, never answered from what the
+    /// engine the harness picked keeps (the action cache), nor kept there:
+    /// a tool whose result depends on more than its reads (the network:
+    /// the kernel's fetchers, which check what they get themselves). At
+    /// setup, before its runs.
+    pub fn always_executed(&'static self) -> &'static Tool {
+        assert!(self.runs.borrow().is_empty(), "tool {}: always_executed before its runs", self.name);
+        self.always.set(true);
+        self
+    }
+
+    /// The engine that decides its runs.
+    pub(super) fn engine(&self) -> &'static dyn super::engine::Engine {
+        if self.always.get() { super::engine::plain() } else { engine() }
     }
 
     /// Its template: what its processes are (e.g. to decide their
@@ -375,7 +394,7 @@ impl Worker {
         // Its bytes shared: the tree keeps them when the image's next
         // execution empties its layer.
         let output = if matches!(ended, Ended::Exited(_)) { self.files.output_tree(self.keep) } else { Tree::empty() };
-        if let Err(e) = engine().store(&run.key, ended, &output, &self.reads, &terminal) {
+        if let Err(e) = run.tool.engine().store(&run.key, ended, &output, &self.reads, &terminal) {
             purebin::klog!("tool {}: storing `{label}` failed: errno {}", self.tool, e.0);
         }
         let done = match ended {
@@ -411,9 +430,9 @@ impl Worker {
     /// isn't given the end. The process is released once the kernel is
     /// idle.
     pub(super) fn cancel(&'static self, key: &RunKey) {
-        let Some((program, _)) = self.execution.borrow_mut().take() else { return };
+        let Some((program, run)) = self.execution.borrow_mut().take() else { return };
         // An abort is no result: the engine only ends the claim.
-        if let Err(e) = engine().store(key, Ended::Aborted(CANCELLED), &Tree::empty(), &self.reads, &[]) {
+        if let Err(e) = run.tool.engine().store(key, Ended::Aborted(CANCELLED), &Tree::empty(), &self.reads, &[]) {
             purebin::klog!("tool {}: ending a cancelled execution's claim failed: errno {}", self.tool, e.0);
         }
         program.abort(CANCELLED);

@@ -22,16 +22,18 @@
 //! <sha256>`, the action cache's tree format) keyed by the commit id only,
 //! so every kernel and every checkout of the same commit shares it.
 //!
-//! **Fetching**: `git clone --depth 1 --revision <commit> <url>`, into
-//! the fetcher's own files; the checkout without `.git` is the tree. git
+//! **Fetching**: `git clone --depth 1 --revision <commit> <url> /repo`,
+//! a run of the tool `git` (always executed, never from the action
+//! cache: it reads the network); its output's `/repo` without `.git` is
+//! the tree. git
 //! checks every object against its id while it indexes the pack, so the
 //! commit id pins the content; the kernel checks that the clone's `HEAD`
 //! is that commit. Checkouts of one `Git` run one after another.
 //!
 //! **The fetcher**: git ([`GIT`], with nixpkgs' CA bundle [`CACERT`]),
 //! fetched by [`purebin_fetch::nix`] when a checkout needs it, as
-//! processes ([`sys::spawn`](purebin_posix::spawn)): git with its files (a
-//! repository per checkout) and pipes, starting git again (`index-pack`,
+//! processes ([`sys::spawn`](purebin_posix::spawn)): git with its files
+//! (each command's layer) and pipes, starting git again (`index-pack`,
 //! `rev-list`) and `git-remote-https`, the only one with sockets (to the
 //! hosts the harness allows, [`Git::allow`]), the host clock (certificate
 //! dates) and real randomness (TLS keys).
@@ -63,12 +65,13 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
 use purebin::hash::sha256;
-use purebin::kernel::{Ended, Kernel, Program, Node};
+use purebin::kernel::{Kernel, Node};
 use purebin::hash::hex;
 use purebin_host::cache::Cache;
 use purebin::leak_str;
-use purebin_posix::fd::{Fds, O_WRONLY, Open};
-use purebin_posix::fs::{Files, Tree};
+use purebin_posix::fd::{O_WRONLY, Open};
+use purebin_posix::fs::{Tree, Var};
+use purebin_posix::run::{Run, Tool};
 use purebin_net::{HostOutbound, Net, Sockets};
 use purebin_fetch::nix::{Closure, Nix};
 use purebin::syscall::Errno;
@@ -99,8 +102,6 @@ enum Phase {
 pub struct Checkout {
     url: &'static str,
     rev: &'static str,
-    /// Its number: the clone's directory (`/repo<n>`).
-    n: usize,
     commit: RefCell<Option<String>>,
     tree: RefCell<purebin_posix::fs::Tree>,
     phase: Cell<Phase>,
@@ -188,8 +189,8 @@ impl Node for Checkout {
     }
 }
 
-/// git's run: what it does.
-enum Run {
+/// What a run of git does.
+enum Command {
     Refs(&'static Checkout),
     Clone(&'static Checkout),
 }
@@ -198,19 +199,21 @@ enum Run {
 pub struct Git {
     cache: &'static Cache,
     net: &'static Net,
-    /// git's files (what a run wrote: the clone).
-    files: &'static Files,
-    /// git's stdout, kept for the kernel to read (`ls-remote`'s refs).
+    /// git, a tool: each command a run (always executed: it fetches),
+    /// on its root and its store; its output, the clone at `/repo`.
+    tool: &'static Tool,
+    root: &'static dyn Var,
+    store: &'static dyn Var,
+    /// git's stdout, kept for the kernel to read (`ls-remote`'s refs):
+    /// one command at a time, emptied before each.
     out: Rc<purebin_posix::fd::Capture>,
-    /// git's descriptor table (its stdout goes to `out`).
-    fds: &'static Cell<Option<&'static Fds>>,
     /// Where `git-remote-https` may connect.
     outbound: &'static RefCell<Vec<&'static HostOutbound>>,
-    git: &'static Program,
     /// git's and the CA bundle's closures (fetched on first need).
     closures: [&'static Closure; 2],
     checkouts: RefCell<Vec<&'static Checkout>>,
-    running: RefCell<Option<Run>>,
+    /// The command going on, and its run.
+    running: RefCell<Option<(Command, &'static Run)>>,
 }
 
 impl Git {
@@ -239,21 +242,23 @@ impl Git {
         });
 
         // git: its files, pipes to its children, git again and the HTTPS
-        // helper as children; no network.
-        let fds_cell: &'static Cell<Option<&'static Fds>> = Box::leak(Box::new(Cell::new(None)));
-        let p = k.program_at(git.file("bin/git"), &["git"]);
-        // Its files, which the processes it starts share: its root with
-        // /etc/hosts (the hosts it may reach, resolved at boot).
-        let files = procs.program(p, net.with_hosts(root), move |p, fds, files| {
-            fds_cell.set(Some(fds));
+        // helper as children; no network. Its stdout: `out`.
+        let stdout = out.clone();
+        let tool = Tool::at(k, "git", git.file("bin/git"), &["/", "/nix/store"], move |p, fds, files| {
+            files.mount("/dev", purebin_posix::fs::Dev::new());
+            procs.started(p, fds, files);
+            fds.stdout(Open::new(stdout.clone(), O_WRONLY));
             syscalls::common(p, fds, files, procs);
             syscalls::git(p, fds, procs);
         });
-        files.mount("/dev", purebin_posix::fs::Dev::new());
-        files.mount("/nix/store", store);
-        p.named("git");
-        p.env(Box::leak(alloc::vec!["HOME=/root", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", leak_str(format!("SSL_CERT_FILE={CACERT}/etc/ssl/certs/ca-bundle.crt").as_bytes())].into_boxed_slice()));
-        let git_t = p.template();
+        tool.env(Box::leak(alloc::vec!["HOME=/root", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", leak_str(format!("SSL_CERT_FILE={CACERT}/etc/ssl/certs/ca-bundle.crt").as_bytes())].into_boxed_slice()));
+        tool.always_executed().keep(purebin_posix::fs::written_under(&["/repo"]));
+        let git_t = tool.template();
+        // Its children until they exec: git again.
+        procs.adopt(git_t, move |p, fds, files| {
+            syscalls::common(p, fds, files, procs);
+            syscalls::git(p, fds, procs);
+        });
         let git_core: &'static str = leak_str(format!("{GIT}/libexec/git-core/").as_bytes());
         procs.on_exec(git_t, move |e| match e.full_path() {
             path if path == format!("{git_core}git-remote-https") => e.run(remote),
@@ -263,11 +268,13 @@ impl Git {
         let git: &'static Git = Box::leak(Box::new(Git {
             cache,
             net,
-            files,
+            tool,
+            // Its root with /etc/hosts (the hosts it may reach, resolved
+            // at boot).
+            root: net.with_hosts(root),
+            store,
             out,
-            fds: fds_cell,
             outbound,
-            git: p,
             closures: [git, cacert],
             checkouts: RefCell::default(),
             running: RefCell::new(None),
@@ -287,11 +294,9 @@ impl Git {
     /// id, `HEAD`, a branch, a tag or a full ref name. Lives for the rest
     /// of the run.
     pub fn checkout(&'static self, url: &'static str, rev: &'static str) -> &'static Checkout {
-        let n = self.checkouts.borrow().len();
         let c: &'static Checkout = Box::leak(Box::new(Checkout {
             url,
             rev,
-            n,
             commit: RefCell::new(None),
             tree: RefCell::new(purebin_posix::fs::Tree::empty()),
             phase: Cell::new(Phase::Queued),
@@ -301,14 +306,11 @@ impl Git {
         c
     }
 
-    /// Starts git with `argv`, its stdout into `out`.
-    fn start(&self, argv: Vec<String>, run: Run) {
-        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    /// Runs git with `argv` (its stdout into `out`): needed from now on.
+    fn start(&self, argv: &[&str], command: Command) {
         self.out.clear();
-        self.fds.get().expect("git: its descriptors").stdout(Open::new(self.out.clone(), O_WRONLY));
-        self.git.set_argv(&argv);
-        *self.running.borrow_mut() = Some(run);
-        self.git.restart();
+        let run = self.tool.run(argv, &[self.root.into(), self.store.into()]);
+        *self.running.borrow_mut() = Some((command, run));
     }
 
     /// What git wrote to its stdout.
@@ -329,18 +331,14 @@ impl Git {
         self.cache.named_tree(&Checkout::key(commit))
     }
 
-    /// The clone in `/repo<n>` as a tree without `.git`, if its `HEAD` is
-    /// `commit`.
-    fn take_clone(&self, c: &Checkout, commit: &str) -> Result<purebin_posix::fs::Tree, String> {
-        let wrote = self.files.written();
-        let dir = format!("/repo{}", c.n);
-        let head = wrote.read(&format!("{dir}/.git/HEAD")).unwrap_or(purebin::Bytes::EMPTY);
+    /// The clone at `/repo` in `out` (a clone's output) as a tree without
+    /// `.git`, if its `HEAD` is `commit`.
+    fn take_clone(out: &Tree, commit: &str) -> Result<Tree, String> {
+        let head = out.read("/repo/.git/HEAD").unwrap_or(purebin::Bytes::EMPTY);
         if head.trim_ascii() != commit.as_bytes() {
             return Err(format!("the clone's HEAD is {:?}, not {commit}", String::from_utf8_lossy(head.trim_ascii())));
         }
-        // The bytes are shared: git's next run starts an empty layer, the
-        // tree keeps them.
-        Ok(wrote.subtree(&dir).unwrap_or_else(Tree::empty).remove("/.git"))
+        Ok(out.subtree("/repo").unwrap_or_else(Tree::empty).remove("/.git"))
     }
 
     /// The next step of checkout `c`. True if something happened.
@@ -356,7 +354,7 @@ impl Git {
                     return false;
                 }
                 purebin::klog!("git: resolving {} at {}", c.url, c.rev);
-                self.start(["git", "ls-remote", c.url].map(String::from).into(), Run::Refs(c));
+                self.start(&["git", "ls-remote", c.url], Command::Refs(c));
                 c.phase.set(Phase::Resolving);
                 true
             }
@@ -371,8 +369,7 @@ impl Git {
                     return false;
                 }
                 purebin::klog!("git: cloning {} at {commit}", c.url);
-                let dir = format!("/repo{}", c.n);
-                self.start(["git", "clone", "-q", "--depth", "1", "--revision", &commit, c.url, &dir].map(String::from).into(), Run::Clone(c));
+                self.start(&["git", "clone", "-q", "--depth", "1", "--revision", &commit, c.url, "/repo"], Command::Clone(c));
                 c.phase.set(Phase::Cloning);
                 true
             }
@@ -389,15 +386,10 @@ impl Git {
         self.closures.iter().all(|c| c.ready()) && self.net.outbound_resolved()
     }
 
-    /// git's `run` ended.
-    fn finished(&self, run: Run, ended: Ended) {
-        let status = match (ended, &run) {
-            (Ended::Exited(status), _) => status,
-            // Not git's doing (e.g. out of RAM): the checkout fails, the next goes on.
-            (Ended::Aborted(why), &(Run::Refs(c) | Run::Clone(c))) => return c.fail(&format!("git's run was aborted: {why}")),
-        };
-        match run {
-            Run::Refs(c) => {
+    /// git's run for `command` has its result: its exit status and output.
+    fn finished(&self, command: Command, status: u32, out: Tree) {
+        match command {
+            Command::Refs(c) => {
                 if status != 0 {
                     return c.fail(&format!("listing the remote's refs failed (exit {status})"));
                 }
@@ -410,12 +402,12 @@ impl Git {
                     None => c.fail("no such branch, tag or ref on the remote"),
                 }
             }
-            Run::Clone(c) => {
+            Command::Clone(c) => {
                 if status != 0 {
                     return c.fail(&format!("the clone failed (exit {status})"));
                 }
                 let commit = c.commit().expect("git: a commit");
-                match self.take_clone(c, &commit) {
+                match Self::take_clone(&out, &commit) {
                     Ok(tree) => {
                         let stored = self.cache.put_named_tree(&Checkout::key(&commit), &tree.view());
                         if let Err(e) = stored {
@@ -438,14 +430,25 @@ impl Node for Git {
         self.running.borrow().is_none() && self.next().is_none()
     }
 
-    /// A run ended: take its result. Else the first checkout that isn't
+    /// Its command's run, while one goes on.
+    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
+        if let Some((_, run)) = &*self.running.borrow() {
+            each(*run);
+        }
+    }
+
+    /// A run has its result: take it. Else the first checkout that isn't
     /// done takes its next step.
     fn advance(&self) -> purebin::Step {
-        if self.running.borrow().is_some() {
-            let Some(ended) = self.git.ended() else { return purebin::Step::Waits };
-            let run = self.running.borrow_mut().take().unwrap();
-            self.finished(run, ended);
-            return purebin::Step::Moved;
+        let outcome = self.running.borrow().as_ref().map(|(_, run)| run.outcome());
+        match outcome {
+            Some(None) => return purebin::Step::Waits,
+            Some(Some((status, out))) => {
+                let (command, _) = self.running.borrow_mut().take().unwrap();
+                self.finished(command, status, out);
+                return purebin::Step::Moved;
+            }
+            None => {}
         }
         if self.next().is_some_and(|c| self.step(c)) { purebin::Step::Moved } else { purebin::Step::Waits }
     }

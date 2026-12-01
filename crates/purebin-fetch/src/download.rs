@@ -17,14 +17,18 @@
 //! A file is looked up in the cache ([`purebin_host::cache`])
 //! when it's asked for: a SHA-256 file is the blob of that name; another
 //! hash has a record `downloads/<key>` naming its blob. What isn't there
-//! is fetched: every file missing at that point goes into one run of the
-//! fetcher (`download`, curl with `--parallel`, at most 15 connections per
-//! host, as npm), which starts once the kernel has resolved the names of
-//! the allowed hosts. Its files: `/in/list`, a curl config naming what to
+//! is fetched: every file missing at that point goes into one execution
+//! of the fetcher (`download`, curl with `--parallel`, at most 15
+//! connections per host, as npm), which starts once the kernel has
+//! resolved the names of the allowed hosts. The fetcher is a tool with
+//! one run, always executed (never answered from the action cache), and
+//! executed again whenever its list changes. Its files: `/in/list`, a curl config naming what to
 //! download (`url = "..."`, `output = "/out/<n>"`) and where its hosts
 //! are (`resolve = "host:port:ip"`: the kernel's answers, so curl needs no
-//! DNS), `/out` for what it writes, `/etc/hosts` with the same addresses.
-//! Files asked for while it runs go into the next run.
+//! DNS), `/out` for what it writes (its output), `/etc/hosts` with the
+//! same addresses. Files asked for while it runs go into the next
+//! execution. An execution the kernel aborts (out of RAM) is retried
+//! after a backoff, as for any run.
 //!
 //! The fetcher is untrusted: what it writes is used only if it matches the
 //! pinned hash; then it's stored in the cache. A file it didn't get, or got
@@ -51,10 +55,11 @@ use core::cell::{Cell, RefCell};
 
 use purebin::hash::sha256;
 use purebin::leak_str;
-use purebin::kernel::{Ended, Kernel, Program, Node};
+use purebin::kernel::{Kernel, Node};
 use purebin::hash::hex;
 use purebin_host::cache::Cache;
-use purebin_posix::fs::{Files, Source, Tree};
+use purebin_posix::fs::{Source, Tree};
+use purebin_posix::run::{Run, Tool};
 use purebin_net::{HostOutbound, Net, Sockets};
 
 /// What a downloaded file must hash to.
@@ -153,10 +158,12 @@ pub struct Downloads {
     net: &'static Net,
     /// What the fetcher is to fetch (`/in/list`), set before each run.
     input: &'static Source,
-    /// The fetcher's files (what it wrote: `/out/<i>`).
-    files: &'static Files,
-    fetcher: &'static Program,
-    sockets: &'static Sockets,
+    /// The fetcher (a tool) and its run (made once its store is known),
+    /// executed again whenever the list changes; its output: `/out/<i>`.
+    tool: &'static Tool,
+    run: Cell<Option<&'static Run>>,
+    /// Where it may connect, and its processes' sockets.
+    outbound: &'static Outbound,
     /// Files missing from the cache, and those of the run going on.
     queue: RefCell<Vec<Rc<Fetch>>>,
     running: Cell<bool>,
@@ -187,85 +194,86 @@ impl Downloads {
         let curl_paths = purebin::record!(".purebin_nix_prefetch", [crate::nix::NixPrefetch; 2], [crate::nix::NixPrefetch::new(CURL), crate::nix::NixPrefetch::new(CACERT)]);
         let root = Tree::empty().dir("/out").file("/etc/passwd", b"root:x:0:0:root:/root:/bin/sh\n");
         let input = Source::new();
-        // Its binary: curl from its store (mounted below).
-        let p = k.program_at(leak_str(format!("{CURL}/bin/curl").as_bytes()), ARGV);
-        p.named("download");
+        let outbound: &'static Outbound = Box::leak(Box::default());
+        let entropy = purebin_posix::random::Entropy::open(purebin_posix::host_entropy!());
+        // Its binary: curl from its store (an input). Its runs fetch from
+        // the network: always executed (the kernel checks what they get).
+        let tool = Tool::at(k, "download", leak_str(format!("{CURL}/bin/curl").as_bytes()), &["/", "/nix/store", "/in"], move |p, fds, files| {
+            let sockets = Sockets::new(net, fds);
+            outbound.add(sockets);
+            let poll = purebin_posix::poll::Poll::new(fds);
+            use purebin_posix as sys;
+            purebin::syscalls!(p, {
+                SET_TID_ADDRESS => sys::process::set_tid_address,
+                SET_ROBUST_LIST => sys::thread::set_robust_list,
+                RSEQ            => sys::thread::rseq_unavailable,
+                PRLIMIT64       => sys::process::prlimit64,
+                IOCTL           => sys::console::ioctl_not_a_tty,
+                RT_SIGACTION    => sys::signal::rt_sigaction_ignore,
+                RT_SIGPROCMASK  => sys::signal::rt_sigprocmask_ignore,
+                MMAP            => fds.mmap(), // the loader maps the libraries
+                MUNMAP          => sys::mem::munmap,
+                MREMAP          => sys::mem::mremap_copy,
+                BRK             => sys::mem::brk,
+                MPROTECT        => sys::ignore,
+                MADVISE         => sys::mem::madvise,
+                CLOCK_GETTIME   => sys::time::clock_gettime_host, // certificate dates
+                GETTIMEOFDAY    => sys::time::gettimeofday_host,
+                GETRANDOM       => entropy.getrandom(),           // TLS keys
+                OPENAT          => files.openat(),
+                NEWFSTATAT      => files.newfstatat(),
+                FACCESSAT       => files.faccessat(),
+                READLINKAT      => files.readlinkat(),
+                CLOSE           => fds.close(),
+                FCNTL           => fds.fcntl(),
+                FSTAT           => fds.fstat(),
+                LSEEK           => fds.lseek(),
+                PREAD64         => fds.pread64(),
+                READ            => fds.read(),
+                WRITE           => fds.write(),
+                WRITEV          => fds.writev(),
+                SOCKET          => sockets.socket(),
+                CONNECT         => sockets.connect(),
+                SENDTO          => sockets.sendto(),
+                RECVFROM        => sockets.recvfrom(),
+                SETSOCKOPT      => sockets.setsockopt(),
+                GETSOCKOPT      => sockets.getsockopt(), // SO_ERROR after a connect
+                GETSOCKNAME     => sockets.getsockname(),
+                GETPEERNAME     => sockets.getpeername(),
+                // Waiting on its sockets, an eventfd to wake itself, who am I.
+                PPOLL           => poll.ppoll(),
+                PSELECT6        => poll.pselect6(),
+                EVENTFD2        => poll.eventfd2(),
+                EPOLL_CREATE1   => poll.epoll_create1(),
+                EPOLL_CTL       => poll.epoll_ctl(),
+                EPOLL_PWAIT     => poll.epoll_pwait(),
+                CLONE           => sys::thread::clone, // threads only
+                CLONE3          => sys::thread::clone3,
+                FUTEX           => sys::thread::futex,
+                EXIT            => sys::thread::exit_thread,
+                GETTID          => sys::thread::gettid,
+                GETPID          => sys::process::getpid,
+                UNAME           => sys::process::uname,
+                GETUID          => sys::process::getuid_root,
+                GETEUID         => sys::process::getuid_root,
+                GETGID          => sys::process::getuid_root,
+                GETEGID         => sys::process::getuid_root,
+                EXIT_GROUP      => sys::process::exit,
+            });
+        });
         // OpenSSL would probe the CPU by trying instructions and catching
         // SIGILL (no signals here): it's told what AT_HWCAP says instead.
         // And the CA bundle.
         let armcap = leak_str(format!("OPENSSL_armcap={:#x}", openssl_armcap(purebin::arch::hwcaps().0)).as_bytes());
-        p.env(Box::leak(alloc::vec![armcap, leak_str(format!("SSL_CERT_FILE={CACERT}/etc/ssl/certs/ca-bundle.crt").as_bytes())].into_boxed_slice()));
-        let fds = purebin_posix::fd::Fds::new(p);
-        let files = Files::new(fds, net.with_hosts(root)); // the hosts it may reach, resolved at boot
-        files.mount("/in", input);
-        let sockets = Sockets::new(net, fds);
-        let entropy = purebin_posix::random::Entropy::open(purebin_posix::host_entropy!());
-        let poll = purebin_posix::poll::Poll::new(fds);
-        use purebin_posix as sys;
-        purebin::syscalls!(p, {
-            SET_TID_ADDRESS => sys::process::set_tid_address,
-            SET_ROBUST_LIST => sys::thread::set_robust_list,
-            RSEQ            => sys::thread::rseq_unavailable,
-            PRLIMIT64       => sys::process::prlimit64,
-            IOCTL           => sys::console::ioctl_not_a_tty,
-            RT_SIGACTION    => sys::signal::rt_sigaction_ignore,
-            RT_SIGPROCMASK  => sys::signal::rt_sigprocmask_ignore,
-            MMAP            => fds.mmap(), // the loader maps the libraries
-            MUNMAP          => sys::mem::munmap,
-            MREMAP          => sys::mem::mremap_copy,
-            BRK             => sys::mem::brk,
-            MPROTECT        => sys::ignore,
-            MADVISE         => sys::mem::madvise,
-            CLOCK_GETTIME   => sys::time::clock_gettime_host, // certificate dates
-            GETTIMEOFDAY    => sys::time::gettimeofday_host,
-            GETRANDOM       => entropy.getrandom(),           // TLS keys
-            OPENAT          => files.openat(),
-            NEWFSTATAT      => files.newfstatat(),
-            FACCESSAT       => files.faccessat(),
-            READLINKAT      => files.readlinkat(),
-            CLOSE           => fds.close(),
-            FCNTL           => fds.fcntl(),
-            FSTAT           => fds.fstat(),
-            LSEEK           => fds.lseek(),
-            PREAD64         => fds.pread64(),
-            READ            => fds.read(),
-            WRITE           => fds.write(),
-            WRITEV          => fds.writev(),
-            SOCKET          => sockets.socket(),
-            CONNECT         => sockets.connect(),
-            SENDTO          => sockets.sendto(),
-            RECVFROM        => sockets.recvfrom(),
-            SETSOCKOPT      => sockets.setsockopt(),
-            GETSOCKOPT      => sockets.getsockopt(), // SO_ERROR after a connect
-            GETSOCKNAME     => sockets.getsockname(),
-            GETPEERNAME     => sockets.getpeername(),
-            // Waiting on its sockets, an eventfd to wake itself, who am I.
-            PPOLL           => poll.ppoll(),
-            PSELECT6        => poll.pselect6(),
-            EVENTFD2        => poll.eventfd2(),
-            EPOLL_CREATE1   => poll.epoll_create1(),
-            EPOLL_CTL       => poll.epoll_ctl(),
-            EPOLL_PWAIT     => poll.epoll_pwait(),
-            CLONE           => sys::thread::clone, // threads only
-            CLONE3          => sys::thread::clone3,
-            FUTEX           => sys::thread::futex,
-            EXIT            => sys::thread::exit_thread,
-            GETTID          => sys::thread::gettid,
-            GETPID          => sys::process::getpid,
-            UNAME           => sys::process::uname,
-            GETUID          => sys::process::getuid_root,
-            GETEUID         => sys::process::getuid_root,
-            GETGID          => sys::process::getuid_root,
-            GETEGID         => sys::process::getuid_root,
-            EXIT_GROUP      => sys::process::exit,
-        });
+        tool.env(Box::leak(alloc::vec![armcap, leak_str(format!("SSL_CERT_FILE={CACERT}/etc/ssl/certs/ca-bundle.crt").as_bytes())].into_boxed_slice()));
+        tool.always_executed().keep(purebin_posix::fs::written_under(&["/out"]));
         let d: &'static Downloads = Box::leak(Box::new(Downloads {
             cache,
             net,
             input,
-            files,
-            fetcher: p,
-            sockets,
+            tool,
+            run: Cell::new(None),
+            outbound,
             queue: RefCell::default(),
             running: Cell::new(false),
             seen: Cell::new(0),
@@ -277,7 +285,10 @@ impl Downloads {
         let [curl_rec, cacert_rec] = curl_paths;
         let (curl, cacert) = (nix.closure_from_cache(curl_rec.path()), nix.closure_from_cache(cacert_rec.path()));
         d.curl.set(Some([curl, cacert]));
-        files.mount("/nix/store", nix.store_of(&[curl, cacert])); // its binary and CA bundle
+        // Its run: its root with /etc/hosts (the hosts it may reach,
+        // resolved at boot), its binary and CA bundle, the list.
+        let root = net.with_hosts(root);
+        d.run.set(Some(d.tool.run(ARGV, &[root.into(), nix.store_of(&[curl, cacert]).into(), input.into()])));
         d
     }
 
@@ -323,7 +334,7 @@ impl Downloads {
 
     /// The fetcher may connect to `dest` (and to nothing else outside).
     pub fn allow(&self, dest: &'static HostOutbound) -> &Self {
-        self.sockets.allow_outbound(dest);
+        self.outbound.allow(dest);
         self
     }
 
@@ -395,25 +406,25 @@ impl Downloads {
             q => purebin::klog!("download: fetching {} files", q.len()),
         }
         drop(queue);
+        // A new list: the run executes again (it reads it).
         self.input.set(Tree::empty().file_bytes("/list", purebin::Bytes::copy_of(list.as_bytes()).expect("download: RAM for the list"), false));
         self.running.set(true);
         self.seen.set(0);
-        self.fetcher.restart();
     }
 
-    /// The run ended: checks and stores what the fetcher wrote.
-    fn finish_run(&self, ended: Ended) {
+    fn run(&self) -> &'static Run {
+        self.run.get().expect("download: its run")
+    }
+
+    /// The run has its result: checks and stores what the fetcher wrote
+    /// (whatever its status: what it got whole is kept, the rest fails).
+    fn finish_run(&self, status: u32, ran: Tree) {
         self.running.set(false);
-        // Aborted (e.g. out of RAM): what it wrote whole is still checked
-        // and kept; the rest fails, as when curl fails.
-        match ended {
-            Ended::Exited(0) => {}
-            Ended::Exited(status) => purebin::klog!("download: the fetcher exited with {status}"),
-            Ended::Aborted(why) => purebin::klog!("download: the fetcher was aborted: {why}"),
+        if status != 0 {
+            purebin::klog!("download: the fetcher exited with {status}");
         }
         let (mut got, mut bytes, mut failed) = (0, 0, 0);
         let queue: Vec<Rc<Fetch>> = self.queue.borrow().clone();
-        let ran = self.files.written(); // what the fetcher wrote
         for f in queue {
             let State::Running(i) = *f.state.borrow() else { continue };
             // A copy: the fetcher's next run starts an empty layer.
@@ -455,6 +466,13 @@ impl Node for Downloads {
         !self.running.get() && self.missing() == 0
     }
 
+    /// Its run, while it fetches.
+    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
+        if self.running.get() {
+            each(self.run());
+        }
+    }
+
     /// A run ended: check and store what it fetched. Files missing (and
     /// asked for in a pass without new ones): start a run. Files wait for
     /// a run outside the kernel: for the names of the fetcher's hosts
@@ -463,8 +481,8 @@ impl Node for Downloads {
     fn advance(&self) -> purebin::Step {
         use purebin::Step::{Moved, Waits, WaitsOutside};
         if self.running.get() {
-            let Some(ended) = self.fetcher.ended() else { return Waits };
-            self.finish_run(ended);
+            let Some((status, ran)) = self.run().outcome() else { return Waits };
+            self.finish_run(status, ran);
             return Moved;
         }
         let missing = self.missing();
@@ -496,6 +514,30 @@ impl Node for Downloads {
         }
         self.start_run();
         Moved
+    }
+}
+
+/// Where the fetcher may connect ([`Downloads::allow`]), given to each of
+/// its processes' sockets, also those made before.
+#[derive(Default)]
+struct Outbound {
+    dests: RefCell<Vec<&'static HostOutbound>>,
+    sockets: RefCell<Vec<&'static Sockets>>,
+}
+
+impl Outbound {
+    fn allow(&self, dest: &'static HostOutbound) {
+        self.dests.borrow_mut().push(dest);
+        for s in self.sockets.borrow().iter() {
+            s.allow_outbound(dest);
+        }
+    }
+
+    fn add(&self, sockets: &'static Sockets) {
+        for d in self.dests.borrow().iter() {
+            sockets.allow_outbound(d);
+        }
+        self.sockets.borrow_mut().push(sockets);
     }
 }
 

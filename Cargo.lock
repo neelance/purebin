@@ -802,6 +802,7 @@ version = "0.1.0"
 dependencies = [
  "purebin",
  "purebin-posix",
+ "purebin-timeline",
 ]
 
 [[package]]

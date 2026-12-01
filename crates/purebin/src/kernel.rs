@@ -148,8 +148,8 @@ impl Kernel {
     /// descriptor tables, a file system). A program runs only when
     /// something needs it: the kernel's exit code comes from it
     /// ([`exit_code`](Self::exit_code)), the harness serves it
-    /// ([`serve`](Self::serve)), or a node starts it (a fetcher:
-    /// [`Program::restart`] in its `advance`).
+    /// ([`serve`](Self::serve)), or a node needs it (a tool's run, a
+    /// test's next step: [`Program::rerun`]).
     ///
     /// The short form of a [`Template`] (binary, name, environment) plus
     /// its first process (the returned [`Program`], with its own syscall
@@ -687,11 +687,9 @@ impl Program {
     /// main thread (same pid). Subsystems prepare the new run first
     /// ([`Subsystem::run_starting`]: e.g. its root file system is put back
     /// as set up, so what a run wrote there isn't the next one's input).
-    /// Callable from a handler, also one of this program's own (the calling
-    /// thread then doesn't continue). It doesn't wait for the program's
-    /// inputs: the scheduler starts programs only once they're ready
-    /// (a node's `advance`), and so should other callers.
-    pub fn restart(&self) {
+    /// The scheduler's, once the program is needed and its inputs are
+    /// ready ([`rerun`](Self::rerun) to run one again).
+    fn restart(&self) {
         let (index, pid) = {
             let s = self.state();
             (s.index, s.pid)
@@ -1188,7 +1186,7 @@ pub trait Subsystem {
     /// with the values the program mounted.
     fn inputs(&self, _program: &Program, _each: &mut dyn FnMut(&'static dyn Node)) {}
     /// A program is about to start a run of its own (the first, or again:
-    /// [`Program::restart`]). Its
+    /// [`Program::rerun`]). Its
     /// last run has ended, its binary isn't loaded yet. Not for a spawned
     /// process or an `execve` (the same run goes on). E.g. its root file
     /// system is put back as set up.

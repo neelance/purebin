@@ -39,7 +39,7 @@ To write a kernel for a program, read `README.md` first.
     (`Tree::empty().file(..)`) or variables; `fs/overlay.rs`: the layer
     a program writes in, over its root and mounts (whiteouts, copy-up,
     mount points' directories), empty at each run's start
-    (`files.written()`: what a run wrote; `files.ram_limit`;
+    (`files.ram_limit`;
     `files.mount_read_only` where writes fail, a Nix store always);
     `fs/ram.rs`: the layer's writable files in RAM (`Ram`, doc-hidden:
     the only file system anything is written in);

@@ -76,6 +76,11 @@ impl Engine for Plain {
 
 static mut ENGINE: &'static dyn Engine = &Plain;
 
+/// The plain engine (a tool's runs always executed: [`Tool::always_executed`](super::Tool::always_executed)).
+pub(super) fn plain() -> &'static dyn Engine {
+    &Plain
+}
+
 /// Runs are decided by `engine` from now on (at setup: for every run).
 pub fn use_engine(engine: &'static dyn Engine) {
     // SAFETY: one CPU; the kernel never runs concurrently with itself.

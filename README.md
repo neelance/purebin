@@ -253,8 +253,9 @@ handlers. A kernel only contains the subsystems it creates.
   bound handlers by those names, with the line that creates the instance.
 - Files: the root is a tree, `sys::fs::Tree::empty().file(..).dir(..)`
   (a value; embedded files copied on first write: a program writes in a
-  layer over its root and mounts, empty at each run's start, read back
-  with `files.written()`), `files.mount(path, tree_or_var)` for more,
+  layer over its root and mounts, empty at each run's start; what others
+  use comes from a tool's run, its output), `files.mount(path,
+  tree_or_var)` for more,
   `files.mount_read_only(path, fs)` where writes must fail (`EROFS`),
   `sys::fs::Dev` for `/dev/null`, `files.ram_limit(bytes)` to cap what a
   run writes. Parent directories of `.file` paths exist; give a program
