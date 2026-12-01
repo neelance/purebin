@@ -295,7 +295,7 @@ Typical sets (see `programs/*/src/main.rs`):
 - **npm:** the Node set plus `STATX`, `MKDIRAT`, `PWRITEV`, `RENAMEAT`,
   `GETPPID`, `SOCKET`; `npm install` adds `GETDENTS64`, `PREAD64`,
   `NEWFSTATAT`, `SYMLINKAT`, `FCHMODAT` (ignored), `UMASK`, `GETRUSAGE`,
-  `SCHED_GETAFFINITY` (`programs/npm`, `programs/npm-install`).
+  `SCHED_GETAFFINITY` (`programs/node`, `programs/npm-install`).
 - **Reading files (musl stdio):** `OPENAT`, `READ`, `READV`, `LSEEK`, `CLOSE`.
 - **Writing files (musl):** `OPENAT`, `WRITE`, `READ`, `LSEEK`, `CLOSE`,
   plus what the program does to them: `PWRITE64`/`PREAD64`, `FTRUNCATE`,

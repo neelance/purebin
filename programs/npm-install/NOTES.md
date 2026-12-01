@@ -40,7 +40,7 @@ included).
 
 ## Shortcuts taken
 
-All of `programs/npm`'s, plus:
+All of `programs/node`'s npm process's, plus:
 
 - `fchmodat` does nothing: npm marks `semver/bin/semver.js` executable;
   modes aren't kept (and the comparison is of contents and types).

@@ -1,33 +1,55 @@
 //! Kernel for `node`: the official Node.js build (dynamically linked, glibc)
-//! running `node -e ...` (with V8's JIT and its background threads). Node is
-//! from the Nix binary cache the first time (`purebin_node`). See NOTES.md.
+//! running `node -e ...` (with V8's JIT and its background threads), then
+//! npm's `npm --version` on it. Node and npm are from the Nix binary cache
+//! the first time (`purebin_node`). See NOTES.md.
 
 #![no_std]
 #![no_main]
 
 use purebin::Kernel;
+use purebin::exit_code::ExitCode;
 use purebin_posix as sys;
-
 
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     let downloads = purebin_fetch::download::Downloads::new(k, purebin_host::cache::open(purebin_host::host_cache!()), purebin_net::Net::new());
     let node = purebin_node::Node::v26(downloads);
-    let p = node.process(
-        k,
-        // V8 compiles and collects garbage on background threads, which
-        // run in time slices (the timer preempts the main thread).
-        &["node", "-e", "console.log(\"Hello from Node\", process.version, 6 * 7)"],
-    );
 
+    // `node -e`: V8 compiles and collects garbage on background threads,
+    // which run in time slices (the timer preempts the main thread).
+    let e = node.process(k, &["node", "-e", "console.log(\"Hello from Node\", process.version, 6 * 7)"]);
     // Files: the Nix store (Node, glibc's loader and its libraries, by
-    // full path; mapped in place) under an empty root.
-    let root = sys::fs::Tree::empty();
-    let (fds, files) = node.files(p, root); // and the store (Node, its loader and libraries), /proc/self/exe
-
+    // full path; mapped in place) and /proc/self/exe under an empty root.
+    let (fds, files) = node.files(e, sys::fs::Tree::empty());
     // What Node itself needs: the loader, memory, threads, clocks, libuv's
     // event loop, stdio (purebin_node::Node::register; nothing outside the kernel).
-    node.register(p, fds, files);
-    k.exit_code(p);
+    node.register(e, fds, files);
+
+    // `npm --version`: npm's ~2,000 files at /usr/lib/node_modules/npm, a
+    // home directory.
+    let npm = node.process(k, &["node", "/usr/lib/node_modules/npm/bin/npm-cli.js", "--version"]);
+    npm.env(&["HOME=/root", "PATH=/usr/bin"]);
+    let (fds, files) = node.files(npm, sys::fs::Tree::empty().dir("/root"));
+    files.mount("/usr/lib/node_modules/npm", node.npm());
+    node.register(npm, fds, files);
+    purebin::syscalls!(npm, {
+        PREAD64         => fds.pread64(), // npm 10 and 11.19 (Node 22, 24); not npm 11.20
+
+        // Who am I: npm asks for its groups.
+        GETGROUPS       => sys::process::getgroups_none,
+
+        // npm itself: module resolution (statx on many candidate paths), Node's
+        // compile cache in /tmp (written with pwritev, then renamed into place),
+        // process.ppid, and os.networkInterfaces() (no networking here).
+        STATX           => files.statx(),
+        MKDIRAT         => files.mkdirat(),
+        PWRITEV         => fds.pwritev(),
+        RENAMEAT        => files.renameat(),
+        GETPPID         => sys::process::getppid,
+        SOCKET          => sys::no_sockets,
+    });
+
+    // One after the other: npm starts once `node -e` ended.
+    k.exit_code(purebin_timeline::sequence(&[e as &'static dyn ExitCode, npm], |_, _| {}));
 }

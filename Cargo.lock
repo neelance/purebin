@@ -587,18 +587,7 @@ dependencies = [
  "purebin-net",
  "purebin-node",
  "purebin-posix",
-]
-
-[[package]]
-name = "npm"
-version = "0.1.0"
-dependencies = [
- "purebin",
- "purebin-fetch",
- "purebin-host",
- "purebin-net",
- "purebin-node",
- "purebin-posix",
+ "purebin-timeline",
 ]
 
 [[package]]

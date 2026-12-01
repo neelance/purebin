@@ -2,12 +2,17 @@
 
 Kernel for Node.js 26.13.1 from nixpkgs (`nodejs-slim_26`,
 aarch64-linux, dynamically linked against glibc from the Nix store):
-`node -e "console.log(...)"`, with V8's JIT and its background threads.
-The first step towards `npm install`.
+`node -e "console.log(...)"`, with V8's JIT and its background threads;
+then, once it ended (`purebin_timeline::sequence`), `npm --version` on
+it: npm 11.20.0 (the same nixpkgs' npm output), its ~2,000 files
+read-only at `/usr/lib/node_modules/npm`, a root with `/root` it writes
+over in its layer (Node writes its compile cache to `/tmp`). The first
+steps towards `npm install`.
 
-`expected.txt` is the output of the same Node version (the official
-`linux-arm64` build, which this kernel ran before) on a real Linux kernel
-(7.1, arm64, Fedora CoreOS 44 in a Podman VM).
+`expected.txt` is the output of the same Node and npm versions (the
+official `linux-arm64` build, which this kernel ran before) on a real
+Linux kernel (7.1, arm64, Fedora CoreOS 44 in a Podman VM), one after
+the other.
 
 ## What it takes
 
@@ -61,11 +66,15 @@ when `munmap` didn't free yet: V8 reuses its own pages enough at this size.
 - Node looks for `/proc/self/maps`, `/proc/self/cgroup`, `/proc/meminfo`,
   `/proc/version_signature` and `/etc/ssl/openssl.cnf`, and works without
   them (see the summary).
+- npm's process also gets: `socket` fails with `EAFNOSUPPORT`
+  (`sys::no_sockets`): no networking; `os.networkInterfaces()` sees none,
+  and `npm --version` needs no network. `getppid` is 0 (no parent).
+  `HOME=/root` and `PATH=/usr/bin` are its whole environment.
 
 ## Where the binaries come from
 
 - Node and its whole closure (glibc, libstdc++, ICU, OpenSSL, ...; and
-  npm for the other kernels) come from the Nix binary cache: two store
+  npm) come from the Nix binary cache: two store
   paths pinned in `crates/purebin-node` (`V26`; `V22` and `V24` work too:
   `Node::v22(downloads)`; shared by all Node kernels;
   `purebin_fetch::nix`), every narinfo's signature and NAR's hash checked, fetched
