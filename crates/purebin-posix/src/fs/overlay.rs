@@ -306,7 +306,8 @@ impl Files {
     /// everything in it; asked about a directory as if unwritten, its
     /// false means nothing unwritten in it is kept). A directory the run made is kept even if empty,
     /// any other only with something in it, or whole if `keep` keeps it
-    /// and the run wrote nothing in it (shared, not copied). Only what's
+    /// and the run wrote nothing in it (the input's subtree, shared: not
+    /// walked, nothing read of a snapshot below). Only what's
     /// under the layer: what's written in place isn't (`/dev`). Not a
     /// read of the inputs.
     pub fn output_tree(&self, keep: &dyn Fn(&[u8], OutputEntry) -> bool) -> Tree {
@@ -326,7 +327,7 @@ impl Files {
         let below = keep(&[&b"/"[..], dir].concat(), OutputEntry { written: false, dir: true });
         for (name, fs, node) in self.entries(dir, below) {
             let p = join(dir, &name);
-            let Ok((mounted, rel, under)) = self.mount_at(&p) else { continue };
+            let Ok((_, _, under)) = self.mount_at(&p) else { continue };
             if !under.overlaid {
                 continue; // written in place
             }
@@ -342,8 +343,11 @@ impl Files {
             }
             if is_dir(&st) {
                 if layered.is_none() && !self.mounts.borrow().iter().any(|m| m.at.as_bytes().starts_with(&p) && m.at.as_bytes().get(p.len()) == Some(&b'/')) {
-                    b.tree(&at, Tree::from_fs_at(mounted, rel.as_bytes())); // nothing written in it
-                    any = true;
+                    // Nothing written in it: the input's, shared.
+                    if let Some(t) = self.input_tree(&p) {
+                        b.tree(&at, t);
+                        any = true;
+                    }
                     continue;
                 }
                 let made = layered.is_some_and(|n| layer.made(n));

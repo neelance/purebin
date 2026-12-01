@@ -102,15 +102,6 @@ pub enum Mounted {
 }
 
 impl Mounted {
-    /// What it shows now, at each look: a variable's current tree (for
-    /// code that compares inputs as they are, not a run's).
-    pub fn latest(self) -> &'static dyn FileSystem {
-        match self {
-            Mounted::Fs(fs) => fs,
-            Mounted::Var(var) => var::Shows::latest(var),
-        }
-    }
-
     /// The variable, if it's one.
     pub fn var(self) -> Option<&'static dyn Var> {
         match self {
@@ -476,6 +467,8 @@ struct Mount {
     /// Its directory (and those above it) is in the layer, remade at each
     /// run: the mount above it is under the layer.
     point_in_layer: bool,
+    /// An input's trees as the run sees them (`fs`, or what it shows).
+    shows: Option<&'static var::Shows>,
 }
 
 /// The mount table and the path syscalls of a program and of the processes
@@ -670,15 +663,15 @@ impl Files {
 
     fn mount_with(&self, at: &str, m: impl Into<Mounted>, read_only: bool) -> &Self {
         let m = m.into();
-        let (fs, latest): (&'static dyn FileSystem, &'static dyn FileSystem) = match m {
-            Mounted::Fs(fs) => (fs, fs),
+        let (fs, latest, shows): (&'static dyn FileSystem, &'static dyn FileSystem, _) = match m {
+            Mounted::Fs(fs) => (fs, fs, None),
             Mounted::Var(var) => {
                 let bound = var::Shows::bound(var);
                 self.bound.borrow_mut().push(bound);
                 if purebin::kernel::setting_up().is_none() {
                     self.needs.borrow_mut().push(var); // an input of its program (at setup: the first)
                 }
-                (bound, var::Shows::latest(var))
+                (bound as &'static dyn FileSystem, var::Shows::latest(var) as &'static dyn FileSystem, Some(bound))
             }
         };
         let root = self.mounts.borrow().is_empty();
@@ -687,7 +680,7 @@ impl Files {
         if root {
             self.layer.set(Some(Ram::new()));
         }
-        self.add_mount(at, fs, latest, m.var(), read_only)
+        self.add_mount(at, fs, latest, shows, m.var(), read_only)
     }
 
     /// Binds every mounted variable again (each run is given the trees
@@ -737,7 +730,7 @@ impl Files {
             let published = out.published();
             let bound = var::Shows::bound(published);
             self.bound.borrow_mut().push(bound);
-            self.add_mount(at, bound, var::Shows::latest(published), Some(published), false)
+            self.add_mount(at, bound, var::Shows::latest(published), Some(bound), Some(published), false)
         } else {
             self.fresh_dir(at)
         }
@@ -749,13 +742,19 @@ impl Files {
     /// inputs.
     pub fn mount_live(&self, at: &str, m: impl Into<Mounted>) -> &Self {
         let m = m.into();
-        let fs = m.latest();
-        self.add_mount(at, fs, fs, m.var(), false)
+        let (fs, shows) = match m {
+            Mounted::Fs(fs) => (fs, None),
+            Mounted::Var(var) => {
+                let latest = var::Shows::latest(var);
+                (latest as &'static dyn FileSystem, Some(latest))
+            }
+        };
+        self.add_mount(at, fs, fs, shows, m.var(), false)
     }
 
     /// Mounts `fs` (a per-run view of `latest`, or `latest` itself) at
     /// `at`, making the directory in the file system above.
-    fn add_mount(&self, at: &str, fs: &'static dyn FileSystem, latest: &'static dyn FileSystem, var: Option<&'static dyn Var>, read_only: bool) -> &Self {
+    fn add_mount(&self, at: &str, fs: &'static dyn FileSystem, latest: &'static dyn FileSystem, shows: Option<&'static var::Shows>, var: Option<&'static dyn Var>, read_only: bool) -> &Self {
         assert!(at.starts_with('/'), "mount point must be absolute: {at}");
         let at = Path::parse(at.as_bytes()).expect("mount point too long");
         // Its directory, so the directories above show it: in the layer if
@@ -778,7 +777,7 @@ impl Files {
             self.tracked.borrow_mut().push(Reads::new(fs, latest, var, at.as_bytes()));
         }
         let read_only = read_only || var.is_some_and(|v| matches!(v.kind(), Kind::Named(_)));
-        self.mounts.borrow_mut().push(Mount { at, fs, under: Under { overlaid, read_only }, point_in_layer });
+        self.mounts.borrow_mut().push(Mount { at, fs, under: Under { overlaid, read_only }, point_in_layer, shows });
         self
     }
 
@@ -817,46 +816,26 @@ impl Files {
         self
     }
 
-    /// Exports the tree under `dir` (see [`export_tree`](Self::export_tree)).
+    /// Exports the tree under `dir` (see [`export_tree`](Self::export_tree)):
+    /// the program's view there (where links lead) as a tree.
     fn send_tree(&self, dir: &str) {
+        let tree = self.walk(dir.as_bytes(), true).ok().and_then(|w| {
+            let at = [&b"/"[..], w.full.as_bytes()].concat();
+            let view = self.output_tree(&|p, _| overlay::within(&at, p) || overlay::within(p, &at));
+            view.subtree(core::str::from_utf8(&at).ok()?)
+        });
         let mut lines: Vec<Vec<u8>> = Vec::new();
-        let mut todo: Vec<Vec<u8>> = alloc::vec![Vec::new()]; // relative paths of directories
-        while let Some(rel) = todo.pop() {
-            let mut abs = dir.as_bytes().to_vec();
-            if !rel.is_empty() {
-                abs.push(b'/');
-                abs.extend_from_slice(&rel);
-            }
-            let Ok(w) = self.walk(&abs, true) else { continue };
-            let Ok(entries) = self.listing(w.full.as_bytes()) else { continue };
-            for (name, fs, child) in entries {
-                let mut path = rel.clone();
-                if !path.is_empty() {
-                    path.push(b'/');
+        for (path, item) in tree.unwrap_or_else(Tree::empty).walk() {
+            let rel = &path[1..];
+            lines.push(match item {
+                Item::Dir => alloc::format!("d {rel}").into_bytes(),
+                Item::Link(target) => [alloc::format!("l {rel} -> ").as_bytes(), &target].concat(),
+                Item::File { bytes, .. } => {
+                    let line = alloc::format!("f {rel} {}", bytes.len()).into_bytes();
+                    export(&alloc::format!("{dir}/{rel}"), Some(bytes));
+                    line
                 }
-                path.extend_from_slice(&name);
-                let st = fs.stat(child);
-                let mut line = Vec::new();
-                if let Some(target) = fs.readlink(child) {
-                    line.extend_from_slice(b"l ");
-                    line.extend_from_slice(&path);
-                    line.extend_from_slice(b" -> ");
-                    line.extend_from_slice(&target);
-                } else if is_dir(&st) {
-                    line.extend_from_slice(b"d ");
-                    line.extend_from_slice(&path);
-                    todo.push(path.clone());
-                } else {
-                    line.extend_from_slice(b"f ");
-                    line.extend_from_slice(&path);
-                    line.extend_from_slice(alloc::format!(" {}", st.size).as_bytes());
-                    let mut full = alloc::string::String::from(dir);
-                    full.push('/');
-                    full.push_str(core::str::from_utf8(&path).unwrap_or("?"));
-                    export(&full, fs.contents(child));
-                }
-                lines.push(line);
-            }
+            });
         }
         lines.sort();
         let mut listing = Vec::new();
@@ -873,6 +852,12 @@ impl Files {
     /// normalized path without links), the rest of `p` within it, and how
     /// it's under the layer.
     fn mount_at(&self, p: &[u8]) -> Result<(&'static dyn FileSystem, Path, Under), Errno> {
+        self.with_mount_at(p, |m| Ok((m.fs, Path::parse(&p[m.at.as_bytes().len()..])?, m.under)))
+    }
+
+    /// `f` of the mount `p` (normalized) is in: the longest mount point
+    /// that is `p` or above it.
+    fn with_mount_at<R>(&self, p: &[u8], f: impl FnOnce(&Mount) -> R) -> R {
         let mounts = self.mounts.borrow();
         let m = mounts
             .iter()
@@ -882,7 +867,17 @@ impl Files {
             })
             .max_by_key(|m| m.at.as_bytes().len())
             .expect("the root is always mounted");
-        Ok((m.fs, Path::parse(&p[m.at.as_bytes().len()..])?, m.under))
+        f(m)
+    }
+
+    /// The directory at `p` (normalized) as the run's input has it, if
+    /// `p` is in an input: a subtree of the tree the run was given
+    /// (shared, not copied; what the run wrote isn't in it).
+    fn input_tree(&self, p: &[u8]) -> Option<Tree> {
+        self.with_mount_at(p, |m| {
+            let rel = core::str::from_utf8(&p[m.at.as_bytes().len()..]).ok()?;
+            m.shows?.tree().subtree(rel)
+        })
     }
 
     /// True if a file system is mounted at `p` (normalized).

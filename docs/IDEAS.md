@@ -223,10 +223,6 @@ file; files return `EAGAIN`) and one byte channel for pipes and sockets
   {parent, name} would make renaming a directory easy and make `Host`'s
   9P walks linear in the depth (today each lookup walks from the root).
   Size: M-L.
-- **`send_tree` on `sys::fs::walk`**: it walks a program's files through
-  its mount table (mounts below the exported directory included), so it
-  can't use the one-file-system `walk` that `put_tree`, `purebin-map` and
-  git's `take_clone` share. A walk over `Files` would cover it. Size: S.
 - **Memory**: one primitive for kernel access to user memory
   (`mmu::user_slice`) used by the trap path, `Ctx`, the thread-exit tid
   write and the stack writer; user slices borrowed from `Ctx` instead of

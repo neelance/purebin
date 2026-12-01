@@ -357,18 +357,11 @@ impl Tree {
     }
 
     /// Everything in `fs` as a tree: files (executable if any `x` bit is
-    /// set), directories, links.
+    /// set), directories, links; the files' bytes shared, not copied. A
+    /// name that isn't UTF-8 has its bad bytes replaced (U+FFFD).
     pub fn from_fs(fs: &'static dyn FileSystem) -> Tree {
-        Tree::from_fs_at(fs, b"")
-    }
-
-    /// Everything under directory `dir` of `fs` as a tree (its root is
-    /// `dir`): the files' bytes shared, not copied. A name that isn't
-    /// UTF-8 has its bad bytes replaced (U+FFFD): the files may come from
-    /// outside (a cloned repository).
-    pub fn from_fs_at(fs: &'static dyn FileSystem, dir: &[u8]) -> Tree {
         let mut b = TreeBuilder::new();
-        for (path, node) in super::walk(fs, dir) {
+        for (path, node) in super::walk(fs, b"") {
             let path = String::from_utf8_lossy(&path);
             let path = &*path;
             let st = fs.stat(node);

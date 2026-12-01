@@ -97,6 +97,14 @@ impl Shows {
         }
     }
 
+    /// The tree it shows (as [`get`](Self::get)).
+    pub(super) fn tree(&self) -> Tree {
+        if self.live || self.shown.borrow().is_none() {
+            self.bind();
+        }
+        self.shown.borrow().as_ref().expect("shown").tree.clone()
+    }
+
     /// The tree shown (bound now if no run started yet: harness code
     /// looking before the first run).
     fn get(&self) -> &'static dyn FileSystem {
