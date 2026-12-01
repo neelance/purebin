@@ -278,6 +278,7 @@ impl Tool {
             good: RefCell::new(Tree::empty()),
             last: RefCell::new(Execution::new(ExecutionState::Waiting, None)),
             read: RefCell::new(alloc::vec![None; inputs.len()]),
+            started_with: RefCell::default(),
         }));
         let _ = run.me.set(run);
         self.runs.borrow_mut().insert(id, run);

@@ -194,6 +194,9 @@ pub struct Run {
     /// What its result read of each input, as exported read sets: an
     /// input that changed elsewhere leaves the result as it is.
     read: RefCell<Vec<Option<Vec<u8>>>>,
+    /// Its inputs' hashes when its execution going on (or the last one)
+    /// started: what that execution is a function of ([`identity`](Run::identity)).
+    started_with: RefCell<Vec<[u8; 32]>>,
 }
 
 impl Run {
@@ -323,21 +326,25 @@ impl Run {
         matches!(*self.state.borrow(), State::Running(w) if w.changed().is_none())
     }
 
-    /// What it is a function of, as text: its key (tool, arguments,
-    /// environment, label, binary) and its inputs as they are now (their
-    /// hashes, or identities). Two runs with the same identity give the same
-    /// result (a server serves the same answers: [`purebin_net`]'s
-    /// `Serving`). `None` while an input isn't ready.
+    /// What it is a function of, as a hash: its key (tool, arguments,
+    /// environment, label, binary) and its inputs (their hashes, or
+    /// identities): while it executes, those its execution started with
+    /// (an input changed in a way the execution didn't read leaves it as
+    /// it is, and so its identity), else as they are now. The same
+    /// identity, the same result (a server serves the same answers:
+    /// `purebin_net`'s `Serving`). `None` while an input isn't ready.
     pub fn identity(&self) -> Option<String> {
-        if !self.inputs_ready() {
+        let running = matches!(*self.state.borrow(), State::Running(_));
+        if !running && !self.inputs_ready() {
             return None;
         }
+        let hashes = if running { self.started_with.borrow().clone() } else { self.hashes() };
         let k = &self.key;
         let mut text = alloc::format!("{}\0{}\0{}\0{:?}\0", k.name, k.argv.join("\0"), k.env.join("\0"), k.identity);
         if let Some(b) = k.binary {
             text += &purebin::hash::hex(&b);
         }
-        for h in self.hashes() {
+        for h in hashes {
             text.push('\0');
             text += &purebin::hash::hex(&h);
         }
@@ -413,6 +420,7 @@ impl Run {
         let mut start = || {
             purebin::klog!("tool {}: running `{label}`", self.tool.name);
             let me = *self.me.get().expect("a run knows itself");
+            *self.started_with.borrow_mut() = self.hashes();
             let w = self.tool.spawn(me, inputs);
             started = Some(w);
             w as &'static dyn Node

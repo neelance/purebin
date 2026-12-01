@@ -1,7 +1,8 @@
 //! Kernel for the dev-server scenario, as a test: npm installs the app's
 //! dependencies and a Node server runs (see `scenario.rs`); the app is a
 //! timeline of versions, each an edit of the last, stepped through as a
-//! client fetches from the server serving each one. Which edits restart
+//! client's run fetches from the server serving each one (its input:
+//! what's served). Which edits restart
 //! what is the test. See
 //! NOTES.md.
 
@@ -14,7 +15,12 @@ mod scenario;
 
 use purebin_posix::fs::Tree;
 use purebin_timeline::Timeline;
-use purebin::{Kernel, Program, println};
+use alloc::string::String;
+
+use purebin::exit_code::ExitCode;
+use purebin::kernel::Node;
+use purebin::{Kernel, print, println};
+use purebin_posix::run::{Run, Tool};
 use purebin_posix as sys;
 
 purebin::entry!(setup);
@@ -61,61 +67,89 @@ fn setup(k: &mut Kernel) {
     let node = purebin_node::Node::v26(purebin_fetch::download::Downloads::new(k, cache, net));
     let s = scenario::setup(k, app, cache, &node, net, scenario::Lockfile::Complete);
 
-    // The observer: a client in the server's network, GET / once the
-    // server serves the version the timeline holds (its execution on it,
-    // listening); for the last version, the file tree program's view of a
-    // directory.
-    let (files, fetch) = fetch_program(k, s.net, &["fetch"]);
-    // What it observes: inputs it waits for (it starts once they're ready).
-    files.mount("/serving/8080", s.net.serving(8080, s.server));
-    files.mount("/serving/files", s.net.serving(purebin_dashboard_files::PORT, s.files));
-    let last = 10;
-    k.exit_code(purebin_timeline::steps(fetch, app.len(), move |step, _| {
-        if step == last {
-            println!("-- done");
-            return;
-        }
+    // The observer: a client in the server's network (`fetch`, a tool),
+    // GET / ; for the last version, the file tree program's view of a
+    // directory. Its response (its stdout) is its output; its input is
+    // what the port serves (`net.serving`), so it executes again only
+    // when that changes, and is answered from the cache when it's what
+    // was served before.
+    let fetch = Tool::new(k, "fetch", purebin::include_aligned!("../bin/fetch"), &["/serving"], move |p, fds, _files| {
+        purebin_net::Sockets::new(s.net, fds).register(p);
+        purebin::syscalls!(p, {
+            SET_TID_ADDRESS => sys::process::set_tid_address,
+            IOCTL           => sys::console::ioctl_not_a_tty,
+            WRITE           => fds.write(),
+            WRITEV          => fds.writev(),
+            READ            => fds.read(),
+            EXIT_GROUP      => sys::process::exit,
+        });
+    });
+    fetch.stdout_to("/out/response");
+    let serving = s.net.serving(8080, s.server);
+    let get = fetch.run(&["fetch"], &[serving.into()]);
+    let tree = fetch.run(&["fetch", "7001", "/api/files?path=/node_modules/is-odd"], &[s.net.serving(purebin_dashboard_files::PORT, s.files).into()]);
+    // Each version observed once the client has its answer and the server
+    // serves it (a cached answer doesn't wait for the server; the test
+    // does: what restarts is what it shows).
+    let observed: &'static Observed = alloc::boxed::Box::leak(alloc::boxed::Box::new(Observed { run: get, serving }));
+    let last = app.len() - 1;
+    let versions = purebin_timeline::steps(observed, last, move |step, _| {
+        print!("{}", response(get));
         let npm = s.npm.last_execution();
         let npm_last = match npm.state {
             purebin_posix::run::execution::State::Exited(code) => code,
             _ => 999, // not a run that ended
         };
         println!(
-            "   [npm ran {}x, {} cache hits, {} published, last exit {npm_last}{}; server ran {}x]",
+            "   [npm ran {}x, {} cache hits, {} published, last exit {npm_last}{}; server ran {}x; fetch ran {}x]",
             s.npm.executions(),
             s.npm.hits(),
             s.npm.publishes(),
             if npm.cached { " from the cache" } else { "" },
-            s.server.executions()
+            s.server.executions(),
+            get.executions(),
         );
         if let Some(next) = app.next(step) {
             println!("-- {next}");
-            if next == FILE_TREE {
-                fetch.set_argv(&["fetch", "7001", "/api/files?path=/node_modules/is-odd"]);
-            }
-            fetch.rerun(); // it runs again once the server serves the next version
+        }
+    });
+    k.exit_code(purebin_timeline::sequence(&[versions, tree], move |i, _| {
+        if i == 1 {
+            print!("{}", response(tree));
+            println!("-- done");
         }
     }));
+}
+
+/// What `run` (a `fetch`) printed: its output's `/out/response`.
+fn response(run: &'static Run) -> String {
+    let out = run.outcome().map(|(_, t)| t).unwrap_or_else(Tree::empty);
+    String::from_utf8_lossy(&out.read("/out/response").unwrap_or(purebin::Bytes::EMPTY)).into_owned()
+}
+
+/// A client's answer for the version being observed: its run's status
+/// once it has its result and the server serves (see `setup`).
+struct Observed {
+    run: &'static Run,
+    serving: &'static purebin_net::Serving,
+}
+
+impl Node for Observed {
+    fn ready(&self) -> bool {
+        self.status().is_some()
+    }
+    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
+        each(self.run);
+        each(self.serving);
+    }
+}
+
+impl ExitCode for Observed {
+    fn status(&self) -> Option<u32> {
+        if self.serving.ready() { self.run.status() } else { None }
+    }
 }
 
 /// The last version: the app unchanged, the client asking the file tree
 /// program instead.
 const FILE_TREE: &str = "the file tree's view of /node_modules/is-odd";
-
-/// An HTTP client program (`bin/fetch`) in network `net`, and its files.
-fn fetch_program(k: &mut Kernel, net: &'static purebin_net::Net, argv: &'static [&'static str]) -> (&'static sys::fs::Files, &'static Program) {
-    let p = k.program(purebin::include_aligned!("../bin/fetch"), argv);
-    let fds = sys::fd::Fds::new(p);
-    let files = sys::fs::Files::new(fds, Tree::empty());
-    purebin_net::Sockets::new(net, fds).register(p);
-    purebin::syscalls!(p, {
-        SET_TID_ADDRESS => sys::process::set_tid_address,
-        IOCTL           => sys::console::ioctl_not_a_tty,
-        WRITE           => fds.write(),
-        WRITEV          => fds.writev(),
-        READ            => fds.read(),
-        EXIT_GROUP      => sys::process::exit,
-    });
-    (files, p)
-}
-

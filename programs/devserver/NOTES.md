@@ -28,18 +28,27 @@ setup is in `src/scenario.rs`, shared with `programs/devserver-host`
   own namespace: it never appears in the app directory.
 
 - `fetch` (`bin/fetch`, a static C program from `user/fetch.c`, musl,
-  `zig cc`) is an HTTP client in the same `Net`: it gets
-  `http://127.0.0.1:8080/` and prints the status line and body.
+  `zig cc`) is an HTTP client in the same `Net`, a tool: it gets
+  `http://127.0.0.1:8080/` and prints the status line and body, its
+  stdout its output (`tool.stdout_to("/out/response")`). Its input is
+  `net.serving(8080, server)`: what the server serves, named by the
+  server's identity (its key and the inputs its execution started
+  with), so the client executes again only when that changes, and is
+  answered from the cache when the server serves a state it served
+  before.
 
 The app is a `purebin_timeline::Timeline`: its versions are declared up front,
 each a tree made from the last by one edit, and the timeline holds one
-at a time. `fetch` observes each (`purebin_timeline::steps(fetch, ...)`): it
-mounts `net.serving(8080, server)` (an input), so it runs only once the
-server serves the version the timeline holds (npm done, the server's
-execution cancelled and started again if what it read changed,
-listening: `Run::execution_ready`). After each run the
-harness prints the run counts, moves the timeline to the next version
-(`app.next(step)`) and runs `fetch` again (`rerun`). The edits, version by version:
+at a time. Each version is observed (`purebin_timeline::steps`) once the
+client has its answer and the server serves the version the timeline
+holds (npm done, the server's execution cancelled and started again if
+what it read changed, listening): a cached answer doesn't wait for the
+server, the observation does. The harness prints the client's response
+(from its output), the run counts (`fetch ran Nx`: how often the client
+executed), and moves the timeline to the next version (`app.next(step)`).
+The last version is observed by a second run of the client, against the
+file tree program (`net.serving(7001, files)`), after the others
+(`purebin_timeline::sequence`). The edits, version by version:
 
 1. `lib/greet.js` (read by the server): the server restarts.
 2. `README.md` (read by nobody): nothing restarts.
