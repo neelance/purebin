@@ -42,8 +42,9 @@ each a tree made from the last by one edit, and the timeline holds one
 at a time. Each version is observed (`purebin_timeline::steps`) once the
 client has its answer and the server serves the version the timeline
 holds (npm done, the server's execution cancelled and started again if
-what it read changed, listening): a cached answer doesn't wait for the
-server, the observation does. The harness prints the client's response
+what it read changed, listening): a standing or cached answer doesn't
+wait for the server or npm (the server's answer may not change while npm
+runs), the observation does. The harness prints the client's response
 (from its output), the run counts (`fetch ran Nx`: how often the client
 executed), and moves the timeline to the next version (`app.next(step)`).
 The last version is observed by a second run of the client, against the

@@ -88,10 +88,11 @@ fn setup(k: &mut Kernel) {
     let serving = s.net.serving(8080, s.server);
     let get = fetch.run(&["fetch"], &[serving.into()]);
     let tree = fetch.run(&["fetch", "7001", "/api/files?path=/node_modules/is-odd"], &[s.net.serving(purebin_dashboard_files::PORT, s.files).into()]);
-    // Each version observed once the client has its answer and the server
-    // serves it (a cached answer doesn't wait for the server; the test
-    // does: what restarts is what it shows).
-    let observed: &'static Observed = alloc::boxed::Box::leak(alloc::boxed::Box::new(Observed { run: get, serving }));
+    // Each version observed once the client has its answer, the server
+    // serves, and npm has its result for it: a standing or cached answer
+    // doesn't wait for either (the server's answer may not change while
+    // npm runs), the test does: what restarts is what it shows.
+    let observed: &'static Observed = alloc::boxed::Box::leak(alloc::boxed::Box::new(Observed { run: get, serving, npm: s.npm }));
     let last = app.len() - 1;
     let versions = purebin_timeline::steps(observed, last, move |step, _| {
         print!("{}", response(get));
@@ -128,10 +129,12 @@ fn response(run: &'static Run) -> String {
 }
 
 /// A client's answer for the version being observed: its run's status
-/// once it has its result and the server serves (see `setup`).
+/// once it has its result, the server serves and npm has its result (see
+/// `setup`).
 struct Observed {
     run: &'static Run,
     serving: &'static purebin_net::Serving,
+    npm: &'static Run,
 }
 
 impl Node for Observed {
@@ -141,12 +144,13 @@ impl Node for Observed {
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         each(self.run);
         each(self.serving);
+        each(self.npm);
     }
 }
 
 impl ExitCode for Observed {
     fn status(&self) -> Option<u32> {
-        if self.serving.ready() { self.run.status() } else { None }
+        if self.serving.ready() && self.npm.status().is_some() { self.run.status() } else { None }
     }
 }
 
