@@ -4,7 +4,7 @@
 //! clone is O(1) and an update O(depth).
 //!
 //! ```ignore
-//! let t1 = sys::fs::Tree::empty().file("/src/a.txt", b"alpha\n");
+//! let t1 = purebin_posix::fs::Tree::empty().file("/src/a.txt", b"alpha\n");
 //! let t2 = t1.file("/src/b.txt", b"beta\n");   // t1 is as it was
 //! assert!(t1.hash() != t2.hash());
 //! files.mount("/data", t2);                     // an input of a program

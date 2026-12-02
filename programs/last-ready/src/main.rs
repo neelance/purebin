@@ -10,12 +10,11 @@
 
 extern crate alloc;
 
-use sys::graph::ExitCode;
+use purebin_posix::graph::ExitCode;
 use purebin::{Kernel, println};
-use purebin_posix as sys;
 use purebin_timeline::Timeline;
-use sys::fs::{Tree, Var};
-use sys::run::{Run, Tool};
+use purebin_posix::fs::{Tree, Var};
+use purebin_posix::run::{Run, Tool};
 
 purebin::entry!(setup);
 
@@ -34,11 +33,11 @@ fn setup(k: &mut Kernel) {
     let check = copy.run(argv, &[input.into()]);
     let checked = check.output().at("/out");
     let strict = copy.run(argv, &[checked.into()]);
-    let lenient = copy.run(argv, &[sys::fs::last_ready(checked).into()]);
+    let lenient = copy.run(argv, &[purebin_posix::fs::last_ready(checked).into()]);
     // Known once all three succeeded, or as soon as one failed (strict
     // then waits: its status stays unknown).
-    let all = sys::graph::first_failure(&[check, strict, lenient]);
-    k.exit_code(sys::evaluate(purebin_timeline::steps(all, input.len(), move |step, _| {
+    let all = purebin_posix::graph::first_failure(&[check, strict, lenient]);
+    k.exit_code(purebin_posix::evaluate(purebin_timeline::steps(all, input.len(), move |step, _| {
         show("check", check);
         show("strict", strict);
         show("lenient", lenient);
@@ -49,17 +48,17 @@ fn setup(k: &mut Kernel) {
 }
 
 /// What the C program here (musl, stdio) calls, of process `p`.
-fn c_syscalls(p: &purebin::Process, fds: &'static sys::fd::Fds, files: &'static sys::fs::Files) {
+fn c_syscalls(p: &purebin::Process, fds: &'static purebin_posix::fd::Fds, files: &'static purebin_posix::fs::Files) {
     purebin::syscalls!(p, {
-        SET_TID_ADDRESS => sys::process::set_tid_address,
-        SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
-        IOCTL           => sys::console::ioctl_not_a_tty,
+        SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
+        SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
+        IOCTL           => purebin_posix::console::ioctl_not_a_tty,
         OPENAT          => files.openat(),
         READV           => fds.readv(),
         WRITEV          => fds.writev(),
         CLOSE           => fds.close(),
-        MMAP            => sys::mem::mmap,
-        MUNMAP          => sys::mem::munmap,
-        EXIT_GROUP      => sys::process::exit,
+        MMAP            => purebin_posix::mem::mmap,
+        MUNMAP          => purebin_posix::mem::munmap,
+        EXIT_GROUP      => purebin_posix::process::exit,
     });
 }

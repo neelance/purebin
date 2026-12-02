@@ -7,8 +7,7 @@
 use purebin::{Kernel, println};
 use purebin_map::Map;
 use purebin_posix::run::Tool;
-use purebin_posix as sys;
-use sys::fs::Source;
+use purebin_posix::fs::Source;
 
 purebin::entry!(setup);
 
@@ -19,11 +18,11 @@ fn setup(k: &mut Kernel) {
     cache.use_for_runs(); // every run answered from the cache when it can be
     let copy = Tool::new(k, "slowcopy", purebin::include_aligned!("../bin/slowcopy"), &["/"], |p, fds, files| {
         purebin::syscalls!(p, {
-            SET_TID_ADDRESS => sys::process::set_tid_address,
-            NANOSLEEP       => sys::thread::nanosleep,
-            SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
-            MMAP            => sys::mem::mmap,
-            MUNMAP          => sys::mem::munmap,
+            SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
+            NANOSLEEP       => purebin_posix::thread::nanosleep,
+            SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
+            MMAP            => purebin_posix::mem::mmap,
+            MUNMAP          => purebin_posix::mem::munmap,
             OPENAT          => files.openat(),
             READ            => fds.read(),
             READV           => fds.readv(),
@@ -31,8 +30,8 @@ fn setup(k: &mut Kernel) {
             WRITEV          => fds.writev(),
             LSEEK           => fds.lseek(),
             CLOSE           => fds.close(),
-            IOCTL           => sys::console::ioctl_not_a_tty,
-            EXIT_GROUP      => sys::process::exit,
+            IOCTL           => purebin_posix::console::ioctl_not_a_tty,
+            EXIT_GROUP      => purebin_posix::process::exit,
         });
     });
     // The map keeps its runs in order (by arguments, then inputs), and the
@@ -53,7 +52,7 @@ fn setup(k: &mut Kernel) {
         let _ = on_slow;
         g.merge(on_quick);
     });
-    k.exit_code(purebin::exit_code::phases(&[sys::evaluate(step)], move |_, _| {
+    k.exit_code(purebin::exit_code::phases(&[purebin_posix::evaluate(step)], move |_, _| {
         let y = step.reader().tree().read("/y.txt");
         println!("y.txt: {}", y.as_deref().map_or("(none)", |b| core::str::from_utf8(b).unwrap_or("?")).trim_end());
         println!("slowcopy ran {}x", copy.runs());

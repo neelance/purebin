@@ -26,7 +26,6 @@ use core::cell::RefCell;
 
 use purebin_machine::Kernel;
 use purebin_net::{Net, Sockets};
-use purebin_posix as sys;
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree};
 
@@ -53,17 +52,17 @@ pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static FileTree {
     Sockets::new(net, fds).register(p);
     purebin_machine::syscalls!(p, {
         // Rust's runtime and musl: memory, the main thread, signals.
-        BRK               => sys::mem::brk,
-        MMAP              => sys::mem::mmap,
-        MUNMAP            => sys::mem::munmap,
-        MREMAP            => sys::mem::mremap_copy, // realloc of a large response
-        MPROTECT          => sys::ignore,
-        SET_TID_ADDRESS   => sys::process::set_tid_address,
-        RT_SIGACTION      => sys::signal::rt_sigaction_ignore,
-        RT_SIGPROCMASK    => sys::signal::rt_sigprocmask_ignore,
-        SIGALTSTACK       => sys::signal::sigaltstack_ignore,
-        PPOLL             => sys::console::ppoll_none_ready, // std checks stdin/out/err are open
-        EXIT_GROUP        => sys::process::exit,
+        BRK               => purebin_posix::mem::brk,
+        MMAP              => purebin_posix::mem::mmap,
+        MUNMAP            => purebin_posix::mem::munmap,
+        MREMAP            => purebin_posix::mem::mremap_copy, // realloc of a large response
+        MPROTECT          => purebin_posix::ignore,
+        SET_TID_ADDRESS   => purebin_posix::process::set_tid_address,
+        RT_SIGACTION      => purebin_posix::signal::rt_sigaction_ignore,
+        RT_SIGPROCMASK    => purebin_posix::signal::rt_sigprocmask_ignore,
+        SIGALTSTACK       => purebin_posix::signal::sigaltstack_ignore,
+        PPOLL             => purebin_posix::console::ppoll_none_ready, // std checks stdin/out/err are open
+        EXIT_GROUP        => purebin_posix::process::exit,
 
         // Connections are closed after each response; a panic message goes
         // to stderr.

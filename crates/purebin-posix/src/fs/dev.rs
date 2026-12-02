@@ -1,6 +1,6 @@
 //! [`Dev`]: the device files programs expect in `/dev`: `null` (reads end
 //! at once, writes are dropped) and `zero` (reads give zeros, writes are
-//! dropped). Mount it: `files.mount("/dev", sys::fs::Dev::new())`.
+//! dropped). Mount it: `files.mount("/dev", purebin_posix::fs::Dev::new())`.
 
 use alloc::rc::Rc;
 use alloc::vec::Vec;

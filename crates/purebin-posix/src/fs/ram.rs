@@ -144,7 +144,7 @@ pub struct Table {
     max: Option<usize>,
 }
 
-/// Current wall-clock time in seconds (see [`sys::time`](crate::time)).
+/// Current wall-clock time in seconds (see [`purebin_posix::time`](crate::time)).
 fn now() -> u64 {
     crate::time::BOOT_EPOCH + crate::time::uptime_ns() / 1_000_000_000
 }

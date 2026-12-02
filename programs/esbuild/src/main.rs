@@ -6,7 +6,6 @@
 #![no_main]
 
 use purebin::Kernel;
-use purebin_posix as sys;
 use purebin_posix::run::Tool;
 
 /// nixpkgs' esbuild, from Hydra's `nixpkgs:unstable:esbuild.aarch64-linux`
@@ -24,7 +23,7 @@ fn setup(k: &mut Kernel) {
     // glibc if it links it, at /nix/store: an input), file descriptors
     // (stdin, stdout, stderr, open files), the path syscalls over them,
     // and eventfd/epoll.
-    let root = sys::fs::Tree::empty()
+    let root = purebin_posix::fs::Tree::empty()
         .file("/src/main.ts", include_bytes!("../files/src/main.ts"))
         .file("/src/components/index.ts", include_bytes!("../files/src/components/index.ts"))
         .file("/src/components/shout.ts", include_bytes!("../files/src/components/shout.ts"))
@@ -32,46 +31,46 @@ fn setup(k: &mut Kernel) {
         .file("/node_modules/tiny-format/package.json", include_bytes!("../files/node_modules/tiny-format/package.json"))
         .file("/node_modules/tiny-format/lib/index.js", include_bytes!("../files/node_modules/tiny-format/lib/index.js"));
     let tool = Tool::at(k, "esbuild", esbuild.file("bin/esbuild"), &["/nix/store"], move |p, fds, files| {
-        let poll = sys::poll::Poll::new(fds);
+        let poll = purebin_posix::poll::Poll::new(fds);
         // glibc's loader and start (nixpkgs builds esbuild with cgo: it's
         // linked against glibc): the libraries mapped from the store.
         purebin::syscalls!(p, {
-            BRK               => sys::mem::brk,
+            BRK               => purebin_posix::mem::brk,
             FACCESSAT         => files.faccessat(),
-            SET_TID_ADDRESS   => sys::process::set_tid_address,
-            SET_ROBUST_LIST   => sys::thread::set_robust_list,
-            RSEQ              => sys::thread::rseq_unavailable,
-            GETRANDOM         => sys::random::getrandom_deterministic,
+            SET_TID_ADDRESS   => purebin_posix::process::set_tid_address,
+            SET_ROBUST_LIST   => purebin_posix::thread::set_robust_list,
+            RSEQ              => purebin_posix::thread::rseq_unavailable,
+            GETRANDOM         => purebin_posix::random::getrandom_deterministic,
             // Go runtime startup: CPU count (GOMAXPROCS = 1), std fd checks
             // (F_GETFL), rlimit for os.
-            SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
+            SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
             FCNTL             => fds.fcntl(),
-            PRLIMIT64         => sys::process::prlimit64,
+            PRLIMIT64         => purebin_posix::process::prlimit64,
             // Memory: mmap (the libraries from files, Go's heap demand-zero; Go
             // unmaps after failed address hints; madvise only returns memory to
             // the OS); mprotect ignored (every page is accessible).
             MMAP              => fds.mmap(),
-            MPROTECT          => sys::ignore,
-            MUNMAP            => sys::mem::munmap,
-            MADVISE           => sys::mem::madvise, // Go's scavenger: MADV_DONTNEED
+            MPROTECT          => purebin_posix::ignore,
+            MUNMAP            => purebin_posix::mem::munmap,
+            MADVISE           => purebin_posix::mem::madvise, // Go's scavenger: MADV_DONTNEED
             // Signals: Go installs handlers for every signal; none is ever delivered.
-            RT_SIGACTION      => sys::signal::rt_sigaction_ignore,
-            RT_SIGPROCMASK    => sys::signal::rt_sigprocmask_ignore,
-            SIGALTSTACK       => sys::signal::sigaltstack_ignore,
+            RT_SIGACTION      => purebin_posix::signal::rt_sigaction_ignore,
+            RT_SIGPROCMASK    => purebin_posix::signal::rt_sigprocmask_ignore,
+            SIGALTSTACK       => purebin_posix::signal::sigaltstack_ignore,
 
             // Threads (sysmon and spare Ms), futexes, the network poller (Go
             // registers every opened fd with epoll; files and directories get EPERM,
             // as on Linux).
-            CLONE3            => sys::thread::clone3, // glibc's pthread_create (cgo)
-            GETTID            => sys::thread::gettid,
-            FUTEX             => sys::thread::futex,
-            NANOSLEEP         => sys::thread::nanosleep,
-            CLOCK_GETTIME     => sys::time::clock_gettime,
+            CLONE3            => purebin_posix::thread::clone3, // glibc's pthread_create (cgo)
+            GETTID            => purebin_posix::thread::gettid,
+            FUTEX             => purebin_posix::thread::futex,
+            NANOSLEEP         => purebin_posix::thread::nanosleep,
+            CLOCK_GETTIME     => purebin_posix::time::clock_gettime,
             // Not called in a normal run; Go uses them under contention / to preempt.
-            SCHED_YIELD       => sys::thread::sched_yield,
-            TGKILL            => sys::thread::tgkill_drop_sigurg,
-            GETPID            => sys::process::getpid,
-            EXIT              => sys::thread::exit_thread,
+            SCHED_YIELD       => purebin_posix::thread::sched_yield,
+            TGKILL            => purebin_posix::thread::tgkill_drop_sigurg,
+            GETPID            => purebin_posix::process::getpid,
+            EXIT              => purebin_posix::thread::exit_thread,
             EVENTFD2          => poll.eventfd2(),
 
             // Files and directories. esbuild resolves imports by listing directories
@@ -83,13 +82,13 @@ fn setup(k: &mut Kernel) {
             CLOSE             => fds.close(),
             FSTAT             => fds.fstat(),
             NEWFSTATAT        => files.newfstatat(),
-            GETCWD            => sys::fs::getcwd, // "/": relative paths start there
+            GETCWD            => purebin_posix::fs::getcwd, // "/": relative paths start there
             GETDENTS64        => fds.getdents64(),
             MKDIRAT           => files.mkdirat(),
 
             // esbuild checks whether stdin/stderr are terminals (colors, stdin input).
-            IOCTL             => sys::console::ioctl_not_a_tty,
-            EXIT_GROUP        => sys::process::exit,
+            IOCTL             => purebin_posix::console::ioctl_not_a_tty,
+            EXIT_GROUP        => purebin_posix::process::exit,
         });
         poll.register_epoll(p); // epoll_create1, epoll_ctl, epoll_pwait
     });
@@ -108,9 +107,9 @@ fn setup(k: &mut Kernel) {
     );
     // Its status; once known, the bundle and its metafile (its output),
     // sent to the host.
-    k.exit_code(purebin::exit_code::phases(&[sys::evaluate(run)], move |_, _| {
-        let out = sys::fs::Var::tree(run.output());
-        sys::fs::export_from(&out, "/out/bundle.js");
-        sys::fs::export_from(&out, "/out/meta.json");
+    k.exit_code(purebin::exit_code::phases(&[purebin_posix::evaluate(run)], move |_, _| {
+        let out = purebin_posix::fs::Var::tree(run.output());
+        purebin_posix::fs::export_from(&out, "/out/bundle.js");
+        purebin_posix::fs::export_from(&out, "/out/meta.json");
     }));
 }

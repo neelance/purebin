@@ -23,9 +23,9 @@ stdio prints nothing.
 ## Things worth knowing
 
 - musl's `pthread_create` passes `CLONE_DETACHED`, which Linux ignores;
-  `sys::thread::clone` accepts it.
+  `purebin_posix::thread::clone` accepts it.
 - `pthread_join` waits on the thread's `CLONE_CHILD_CLEARTID` word with
-  `futex`; `sys::thread::exit_thread` zeroes and wakes it.
+  `futex`; `purebin_posix::thread::exit_thread` zeroes and wakes it.
 - The program can't run on macOS (raw Linux syscall numbers in inline asm);
   the expected output is fixed by construction.
 

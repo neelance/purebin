@@ -8,30 +8,29 @@
 
 use purebin::syscall::Errno;
 use purebin::{Kernel, Process};
-use purebin_posix as sys;
-use sys::fd::Fds;
-use sys::fs::{Files, Tree};
+use purebin_posix::fd::Fds;
+use purebin_posix::fs::{Files, Tree};
 
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let procs = sys::spawn::Processes::new();
+    let procs = purebin_posix::spawn::Processes::new();
     // What both get: their files, stdio, exit.
     let common = move |p: &'static Process, fds: &'static Fds, files: &'static Files| {
         purebin::syscalls!(p, {
-            SET_TID_ADDRESS => sys::process::set_tid_address,
-            GETPID          => sys::process::getpid,
-            IOCTL           => sys::console::ioctl_not_a_tty,
+            SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
+            GETPID          => purebin_posix::process::getpid,
+            IOCTL           => purebin_posix::console::ioctl_not_a_tty,
             OPENAT          => files.openat(),
             READ            => fds.read(),
             WRITE           => fds.write(),
             WRITEV          => fds.writev(),
             CLOSE           => fds.close(),
-            SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
-            MMAP            => sys::mem::mmap,
-            MUNMAP          => sys::mem::munmap,
-            BRK             => sys::mem::brk,
-            EXIT_GROUP      => sys::process::exit,
+            SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
+            MMAP            => purebin_posix::mem::mmap,
+            MUNMAP          => purebin_posix::mem::munmap,
+            BRK             => purebin_posix::mem::brk,
+            EXIT_GROUP      => purebin_posix::process::exit,
         });
     };
     let writer = procs.program(k, "writer", purebin::include_aligned!("../bin/writer"), common);
@@ -40,8 +39,8 @@ fn setup(k: &mut Kernel) {
     let files = procs.process(parent, Tree::empty().dir("/tmp"), move |p, fds, files| {
         common(p, fds, files);
         purebin::syscalls!(p, {
-            RT_SIGPROCMASK  => sys::signal::rt_sigprocmask_ignore,
-            PIPE2           => sys::pipe::Pipes::new(fds).pipe2(),
+            RT_SIGPROCMASK  => purebin_posix::signal::rt_sigprocmask_ignore,
+            PIPE2           => purebin_posix::pipe::Pipes::new(fds).pipe2(),
             FCNTL           => fds.fcntl(),
             CLONE           => procs.clone(),
             EXECVE          => procs.execve(),

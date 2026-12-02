@@ -34,7 +34,7 @@ file system.
   root) does nothing: every file belongs to root. `fsync` and `fdatasync`
   do nothing: files are in RAM, there is nothing to make durable.
 - `mremap` grows by copying (the old pages are freed).
-- `faccessat` (`sys::fs::faccessat`): embedded files exist and are readable,
+- `faccessat` (`purebin_posix::fs::faccessat`): embedded files exist and are readable,
   anything else is `ENOENT`. Safe: SQLite only checks for the database and
   its (absent) journal files.
 - The first run's `/data` is only the database's parent (made with it);
@@ -42,7 +42,7 @@ file system.
 - `munmap` frees the pages' RAM, but the addresses are never reused (a
   20 KiB db needs little).
 - No `HOME`: the shell asks glibc for the user's entry (glibc tries nscd
-  over a Unix socket: refused, `sys::no_sockets`), prints a warning to
+  over a Unix socket: refused, `purebin_posix::no_sockets`), prints a warning to
   stderr and skips `~/.sqliterc`.
 - `mprotect` does nothing (every page is read/write/execute).
 - `getrandom` is deterministic.

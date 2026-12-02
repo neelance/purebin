@@ -4,7 +4,6 @@
 #![no_main]
 
 use purebin::Kernel;
-use purebin_posix as sys;
 
 purebin::entry!(setup);
 
@@ -17,25 +16,25 @@ fn setup(k: &mut Kernel) {
     // Files (a tree at /, which the program writes over in its layer),
     // file descriptors (stdin, stdout, stderr, open files) and the path
     // syscalls over them.
-    let root = sys::fs::Tree::empty()
+    let root = purebin_posix::fs::Tree::empty()
         .file("/data/hello.txt", include_bytes!("../files/hello.txt"))
         .file("/data/blob.bin", include_bytes!("../files/blob.bin"));
-    let fds = sys::fd::Fds::new(p);
-    let files = sys::fs::Files::new(fds, root);
+    let fds = purebin_posix::fd::Fds::new(p);
+    let files = purebin_posix::fs::Files::new(fds, root);
 
     // Rust std startup (musl).
     purebin::syscalls!(p, {
-        SET_TID_ADDRESS => sys::process::set_tid_address,
-        PPOLL           => sys::console::ppoll_none_ready,
-        RT_SIGACTION    => sys::signal::rt_sigaction_ignore,
-        RT_SIGPROCMASK  => sys::signal::rt_sigprocmask_ignore,
-        SIGALTSTACK     => sys::signal::sigaltstack_ignore,
+        SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
+        PPOLL           => purebin_posix::console::ppoll_none_ready,
+        RT_SIGACTION    => purebin_posix::signal::rt_sigaction_ignore,
+        RT_SIGPROCMASK  => purebin_posix::signal::rt_sigprocmask_ignore,
+        SIGALTSTACK     => purebin_posix::signal::sigaltstack_ignore,
 
         // Memory.
-        BRK             => sys::mem::brk,
-        MMAP            => sys::mem::mmap,
-        MUNMAP          => sys::mem::munmap,
-        MPROTECT        => sys::ignore,
+        BRK             => purebin_posix::mem::brk,
+        MMAP            => purebin_posix::mem::mmap,
+        MUNMAP          => purebin_posix::mem::munmap,
+        MPROTECT        => purebin_posix::ignore,
 
         // Files.
         OPENAT          => files.openat(),
@@ -47,7 +46,7 @@ fn setup(k: &mut Kernel) {
 
         // Output.
         WRITE           => fds.write(),
-        EXIT_GROUP      => sys::process::exit,
+        EXIT_GROUP      => purebin_posix::process::exit,
     });
     k.exit_code(p);
 }

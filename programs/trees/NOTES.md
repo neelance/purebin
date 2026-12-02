@@ -1,6 +1,6 @@
 # trees
 
-`sys::fs::Tree`, the immutable tree value. The
+`purebin_posix::fs::Tree`, the immutable tree value. The
 harness builds trees and prints what must hold: an update makes a new
 tree and leaves the old one as it was, sharing what it didn't touch
 (`same_node`) and copying the path it changed; equal contents hash

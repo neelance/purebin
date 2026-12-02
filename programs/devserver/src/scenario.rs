@@ -38,7 +38,6 @@ use purebin_net::Net;
 use purebin_host::cache::Cache;
 
 use purebin::{Kernel, Process};
-use purebin_posix as sys;
 
 /// npm's run (its output: `node_modules`) and the server's.
 #[allow(dead_code)] // devserver-host only sets it up
@@ -69,7 +68,7 @@ pub enum Lockfile {
 }
 
 /// Sets up npm and the server on the app directory `app`, in network `net`.
-pub fn setup(k: &mut Kernel, app: impl Into<sys::fs::Mounted>, cache: &'static Cache, node: &purebin_node::Node, net: &'static Net, lockfile: Lockfile) -> Scenario {
+pub fn setup(k: &mut Kernel, app: impl Into<purebin_posix::fs::Mounted>, cache: &'static Cache, node: &purebin_node::Node, net: &'static Net, lockfile: Lockfile) -> Scenario {
     let app = app.into();
     let node = *node;
     cache.use_for_runs(); // runs (npm's) answered from the cache when they can be
@@ -99,7 +98,7 @@ pub fn setup(k: &mut Kernel, app: impl Into<sys::fs::Mounted>, cache: &'static C
     // npm itself and the app; a root of its own (its cache and logs, in
     // its layer: gone at the next execution); its output what it wrote in
     // /app/node_modules.
-    let scratch = sys::fs::Tree::empty().dir("/root").dir("/tmp").symlink("/proc/self/exe", node.exe());
+    let scratch = purebin_posix::fs::Tree::empty().dir("/root").dir("/tmp").symlink("/proc/self/exe", node.exe());
     let npm_tool = Tool::at(k, "npm", node.exe(), &["/nix/store", "/usr/lib/node_modules/npm", "/app"], move |p, fds, files| {
         register(&node, p, fds, files);
         // Its summary ("added 2 packages in 774ms") isn't the kernel's output.
@@ -107,7 +106,7 @@ pub fn setup(k: &mut Kernel, app: impl Into<sys::fs::Mounted>, cache: &'static C
         // Sockets in the registry's `Net`, where only the mirror is.
         purebin_net::Sockets::new(registry, fds).register(p);
     });
-    npm_tool.env(ENV).root(scratch).keep(sys::fs::written_under(&["/app/node_modules"]));
+    npm_tool.env(ENV).root(scratch).keep(purebin_posix::fs::written_under(&["/app/node_modules"]));
     // Executed only if the cache has no execution with the same inputs
     // (what it read of them); else the recorded node_modules is its result.
     let npm = npm_tool.run(&argv, &[node.store().into(), node.npm().into(), app.into()]);
@@ -116,15 +115,15 @@ pub fn setup(k: &mut Kernel, app: impl Into<sys::fs::Mounted>, cache: &'static C
     // node_modules (a failed install changes nothing for it); its sockets
     // in the scenario's network namespace. It starts once npm has its
     // result the first time.
-    let scratch = sys::fs::Tree::empty().dir("/root").dir("/tmp").symlink("/proc/self/exe", node.exe());
+    let scratch = purebin_posix::fs::Tree::empty().dir("/root").dir("/tmp").symlink("/proc/self/exe", node.exe());
     let server_tool = Tool::at(k, "server", node.exe(), &["/nix/store", "/app", "/app/node_modules"], move |p, fds, files| {
         register(&node, p, fds, files);
         purebin_net::Sockets::new(net, fds).register(p);
     });
     server_tool.env(ENV).root(scratch);
     let node_modules = npm.output().at("/app/node_modules");
-    let server = server_tool.run(&["node", "/app/server.js"], &[node.store().into(), app.into(), sys::fs::last_ready(node_modules).into()]);
-    k.serve(sys::evaluate(server));
+    let server = server_tool.run(&["node", "/app/server.js"], &[node.store().into(), app.into(), purebin_posix::fs::last_ready(node_modules).into()]);
+    k.serve(purebin_posix::evaluate(server));
 
     // A dashboard: what each program read, why it restarted, what its
     // last run printed; and a program showing the app and the published
@@ -146,14 +145,14 @@ fn register(node: &purebin_node::Node, p: &'static Process, fds: &'static Fds, f
     node.register(p, fds, files); // what Node itself needs
     purebin::syscalls!(p, {
         // Who am I.
-        GETGROUPS         => sys::process::getgroups_none,
+        GETGROUPS         => purebin_posix::process::getgroups_none,
 
         // Module resolution, Node's compile cache, process info.
         STATX             => files.statx(),
         MKDIRAT           => files.mkdirat(),
         PWRITEV           => fds.pwritev(),
         RENAMEAT          => files.renameat(),
-        GETPPID           => sys::process::getppid,
+        GETPPID           => purebin_posix::process::getppid,
 
         // npm ci: the cache, extracting packages, links, removing the old tree.
         GETDENTS64        => fds.getdents64(),
@@ -162,7 +161,7 @@ fn register(node: &purebin_node::Node, p: &'static Process, fds: &'static Fds, f
         UNLINKAT          => files.unlinkat(),
         // Shortcut: modes aren't kept (npm marks bin scripts executable).
         FCHMODAT          => files.fchownat_fchmodat_ignore(),
-        UMASK             => sys::process::umask,
-        GETRUSAGE         => sys::process::getrusage,
+        UMASK             => purebin_posix::process::umask,
+        GETRUSAGE         => purebin_posix::process::getrusage,
     });
 }

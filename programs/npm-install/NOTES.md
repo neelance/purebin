@@ -21,7 +21,7 @@ resulting `node_modules` tree is compared with Linux's, file by file.
   --no-update-notifier --silent` (silent: its summary line has a
   duration; without `--no-update-notifier` npm asks for its own
   metadata).
-- `sys::fs::export_tree_from(out, "/proj/node_modules")` (`out`: the
+- `purebin_posix::fs::export_tree_from(out, "/proj/node_modules")` (`out`: the
   run's output) sends every file and a listing
   of the tree (types, sizes, link targets); `expected_files/` holds Linux's
   files and the same listing made with `find` (command in

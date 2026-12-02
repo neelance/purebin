@@ -7,7 +7,6 @@
 #![no_main]
 
 use purebin::Kernel;
-use purebin_posix as sys;
 use purebin_posix::run::Tool;
 
 purebin::entry!(setup);
@@ -24,7 +23,7 @@ fn setup(k: &mut Kernel) {
     // memory, threads, clocks, libuv's event loop, stdio
     // (purebin_node::Node::register; nothing outside the kernel).
     let node_tool = Tool::at(k, "node", node.exe(), &["/nix/store"], move |p, fds, files| node.register(p, fds, files));
-    node_tool.root(node.with_exe(sys::fs::Tree::empty()));
+    node_tool.root(node.with_exe(purebin_posix::fs::Tree::empty()));
     let e = node_tool.run(&["node", "-e", "console.log(\"Hello from Node\", process.version, 6 * 7)"], &[node.store().into()]);
 
     // `npm --version`: npm's ~2,000 files at /usr/lib/node_modules/npm, a
@@ -35,7 +34,7 @@ fn setup(k: &mut Kernel) {
             PREAD64         => fds.pread64(), // npm 10 and 11.19 (Node 22, 24); not npm 11.20
 
             // Who am I: npm asks for its groups.
-            GETGROUPS       => sys::process::getgroups_none,
+            GETGROUPS       => purebin_posix::process::getgroups_none,
 
             // npm itself: module resolution (statx on many candidate paths), Node's
             // compile cache in /tmp (written with pwritev, then renamed into place),
@@ -44,13 +43,13 @@ fn setup(k: &mut Kernel) {
             MKDIRAT         => files.mkdirat(),
             PWRITEV         => fds.pwritev(),
             RENAMEAT        => files.renameat(),
-            GETPPID         => sys::process::getppid,
-            SOCKET          => sys::no_sockets,
+            GETPPID         => purebin_posix::process::getppid,
+            SOCKET          => purebin_posix::no_sockets,
         });
     });
-    npm_tool.root(node.with_exe(sys::fs::Tree::empty().dir("/root"))).env(&["HOME=/root", "PATH=/usr/bin"]);
+    npm_tool.root(node.with_exe(purebin_posix::fs::Tree::empty().dir("/root"))).env(&["HOME=/root", "PATH=/usr/bin"]);
     let npm = npm_tool.run(&["node", "/usr/lib/node_modules/npm/bin/npm-cli.js", "--version"], &[node.store().into(), node.npm().into()]);
 
     // One after the other: npm starts once `node -e` ended.
-    k.exit_code(purebin::exit_code::phases(&[sys::evaluate(e), sys::evaluate(npm)], |_, _| {}));
+    k.exit_code(purebin::exit_code::phases(&[purebin_posix::evaluate(e), purebin_posix::evaluate(npm)], |_, _| {}));
 }

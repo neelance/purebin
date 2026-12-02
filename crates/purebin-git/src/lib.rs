@@ -7,7 +7,7 @@
 //! let nix = downloads.nix();
 //! let git = purebin_git::Git::new(k, nix, net);
 //! git.allow(purebin_net::outbound!("github.com", 443));            // where git may connect
-//! let main = git.resolve(URL, "main", sys::run::world());          // the branch, as of the world state
+//! let main = git.resolve(URL, "main", purebin_posix::run::world());          // the branch, as of the world state
 //! let src = git.checkout(URL, main);                                // or a commit id: git.checkout(URL, "7fd1a60...")
 //! let run = tool.run(&["make"], &[src.into()]);                // read-only, tracked; executes once it's here
 //! ```
@@ -36,7 +36,7 @@
 //!
 //! **The fetcher**: git ([`GIT`], with nixpkgs' CA bundle [`CACERT`]),
 //! fetched by [`purebin_fetch::nix`] when a checkout needs it, as
-//! processes ([`sys::spawn`](purebin_posix::spawn)): git with its files
+//! processes ([`purebin_posix::spawn`]): git with its files
 //! (each command's layer) and pipes, starting git again (`index-pack`,
 //! `rev-list`) and `git-remote-https`, the only one with sockets (to the
 //! hosts the harness allows, [`Git::allow`]), the host clock (certificate

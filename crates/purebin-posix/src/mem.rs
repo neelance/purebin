@@ -11,7 +11,7 @@
 //!   grows again).
 //! - All pages are read/write/execute, so `mprotect` can be ignored too.
 //! - [`mmap`] is anonymous memory only; mapping a file needs a descriptor
-//!   table: `fds.mmap()` ([`sys::fd`](crate::fd)), which copies the
+//!   table: `fds.mmap()` ([`purebin_posix::fd`](crate::fd)), which copies the
 //!   file's bytes into memory from [`map_anonymous`].
 
 use purebin_machine::mmu::{self, PAGE_SIZE, align_up};

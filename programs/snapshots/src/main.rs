@@ -1,5 +1,5 @@
 //! Kernel for a file system that changes from outside, seen through
-//! snapshots (`sys::fs::Snapshot`, what a host directory is): a `Ram`
+//! snapshots (`purebin_posix::fs::Snapshot`, what a host directory is): a `Ram`
 //! the harness edits stands for the host's. Two runs of a tool copy
 //! `/a.txt` and `/b.txt` of the snapshots. Each edit is followed by a
 //! check: an edit of a file a run read makes a new snapshot and only that
@@ -13,9 +13,8 @@ extern crate alloc;
 
 use alloc::string::String;
 use purebin::{Kernel, println};
-use purebin_posix as sys;
-use sys::fs::{Ram, Snapshot, Var};
-use sys::run::{Run, Tool};
+use purebin_posix::fs::{Ram, Snapshot, Var};
+use purebin_posix::run::{Run, Tool};
 
 purebin::entry!(setup);
 
@@ -32,8 +31,8 @@ fn setup(k: &mut Kernel) {
     let copy = Tool::new(k, "copy", purebin::include_aligned!("../bin/copy"), &["/"], c_syscalls);
     let a = copy.run(&["copy", "/a.txt"], &[snap.into()]);
     let b = copy.run(&["copy", "/b.txt"], &[snap.into()]);
-    let all = sys::graph::first_failure(&[a, b]);
-    k.exit_code(sys::evaluate(purebin_timeline::steps(all, 4, move |step, _| {
+    let all = purebin_posix::graph::first_failure(&[a, b]);
+    k.exit_code(purebin_posix::evaluate(purebin_timeline::steps(all, 4, move |step, _| {
         println!("   a: {} (executed {}x), b: {} (executed {}x); snapshots taken: {}", out(a), a.executions(), out(b), b.executions(), snap.snapshots());
         let edit = match step {
             0 => {
@@ -55,17 +54,17 @@ fn setup(k: &mut Kernel) {
 }
 
 /// What the C program here (musl, stdio) calls, of process `p`.
-fn c_syscalls(p: &'static purebin::Process, fds: &'static sys::fd::Fds, files: &'static sys::fs::Files) {
+fn c_syscalls(p: &'static purebin::Process, fds: &'static purebin_posix::fd::Fds, files: &'static purebin_posix::fs::Files) {
     purebin::syscalls!(p, {
-        SET_TID_ADDRESS   => sys::process::set_tid_address,
-        SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
-        IOCTL             => sys::console::ioctl_not_a_tty,
+        SET_TID_ADDRESS   => purebin_posix::process::set_tid_address,
+        SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
+        IOCTL             => purebin_posix::console::ioctl_not_a_tty,
         OPENAT            => files.openat(),
         READV             => fds.readv(),
         WRITEV            => fds.writev(),
         CLOSE             => fds.close(),
-        MMAP              => sys::mem::mmap,
-        MUNMAP            => sys::mem::munmap,
-        EXIT_GROUP        => sys::process::exit,
+        MMAP              => purebin_posix::mem::mmap,
+        MUNMAP            => purebin_posix::mem::munmap,
+        EXIT_GROUP        => purebin_posix::process::exit,
     });
 }

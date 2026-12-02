@@ -10,22 +10,21 @@ extern crate alloc;
 
 use purebin::syscall::Errno;
 use purebin::{Kernel, Process, println};
-use purebin_posix as sys;
-use sys::fd::Fds;
-use sys::fs::{Files, Source, Tree};
+use purebin_posix::fd::Fds;
+use purebin_posix::fs::{Files, Source, Tree};
 
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let procs = sys::spawn::Processes::new();
+    let procs = purebin_posix::spawn::Processes::new();
     let src = Source::new();
     src.file("/in.txt", b"one\n");
     // What both get: their files, stdio, exit.
     let common = move |p: &'static Process, fds: &'static Fds, files: &'static Files| {
         purebin::syscalls!(p, {
-            SET_TID_ADDRESS => sys::process::set_tid_address,
-            GETPID          => sys::process::getpid,
-            IOCTL           => sys::console::ioctl_not_a_tty,
+            SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
+            GETPID          => purebin_posix::process::getpid,
+            IOCTL           => purebin_posix::console::ioctl_not_a_tty,
             OPENAT          => files.openat(),
             CHDIR           => files.chdir(),
             READ            => fds.read(),
@@ -33,11 +32,11 @@ fn setup(k: &mut Kernel) {
             WRITEV          => fds.writev(),
             CLOSE           => fds.close(),
             LSEEK           => fds.lseek(),
-            SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
-            MMAP            => sys::mem::mmap,
-            MUNMAP          => sys::mem::munmap,
-            BRK             => sys::mem::brk,
-            EXIT_GROUP      => sys::process::exit,
+            SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
+            MMAP            => purebin_posix::mem::mmap,
+            MUNMAP          => purebin_posix::mem::munmap,
+            BRK             => purebin_posix::mem::brk,
+            EXIT_GROUP      => purebin_posix::process::exit,
         });
     };
 
@@ -48,8 +47,8 @@ fn setup(k: &mut Kernel) {
     let files = procs.process(parent, Tree::empty(), move |p, fds, files| {
         common(p, fds, files);
         purebin::syscalls!(p, {
-            RT_SIGPROCMASK  => sys::signal::rt_sigprocmask_ignore,
-            PIPE2           => sys::pipe::Pipes::new(fds).pipe2(),
+            RT_SIGPROCMASK  => purebin_posix::signal::rt_sigprocmask_ignore,
+            PIPE2           => purebin_posix::pipe::Pipes::new(fds).pipe2(),
             FCNTL           => fds.fcntl(),
             CLONE           => procs.clone(),
             EXECVE          => procs.execve(),

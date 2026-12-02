@@ -42,7 +42,7 @@ To write a kernel for a program, read `README.md` first.
     subsystem (the `Subsystem` hooks, registration, polling devices),
     goals (exit sources begun at boot, the idle loop: subsystems act,
     else the exit code is asked for), exit_code (`ExitSource`: a process,
-    or a graph through `sys::evaluate`; `phases`), thread
+    or a graph through `purebin_posix::evaluate`; `phases`), thread
     (threads on the one CPU: switching, block/wake, deadlock report),
     clock, bytes (`Bytes`: file contents, embedded or counted page
     frames, freed with their last holder; a page mapped from them holds
@@ -51,10 +51,10 @@ To write a kernel for a program, read `README.md` first.
     instructions, else the `sha2` crate), simd (`simd::with`: kernel code
     using FP/SIMD registers), virtio (glue for the `virtio-drivers` crate:
     DMA, finding devices), console/uart.
-  - `purebin-posix` (harnesses: `use purebin_posix as sys;`): plain
+  - `purebin-posix`: plain
     handlers and subsystems with bound handlers: `graph` (the graph's
     evaluator as a subsystem: `Node`, `Step`, `ExitCode`, `goal`,
-    `sys::evaluate(code)` an `ExitSource`, `merge`, `first_failure`),
+    `purebin_posix::evaluate(code)` an `ExitSource`, `merge`, `first_failure`),
     `fd` descriptors (`Open`:
     flags, offset, blocking), `pipe` (and `Chan`, the byte channel
     sockets use too), `fs` mounts and paths (one `Files` for a program and the
@@ -100,7 +100,7 @@ To write a kernel for a program, read `README.md` first.
     alone: fetched only if the run must execute), and an execution is cancelled (the
     run executed again) once something it has read changed; an aborted
     one is retried after a backoff; a server is a run whose execution
-    doesn't end (`k.serve(sys::evaluate(run))`, `Run::execution_ready`); a tool may
+    doesn't end (`k.serve(purebin_posix::evaluate(run))`, `Run::execution_ready`); a tool may
     have a root (`tool.root(base)`) when no input is at `/`; an
     execution writes in its layer, which starts with an empty `/out`
     (the result, by convention); its output is what `tool.keep(filter)`
@@ -120,7 +120,7 @@ To write a kernel for a program, read `README.md` first.
     `Sockets` per program; `host.rs`: ports reachable from the host,
     virtio-net + smoltcp, `host_port!`, `outbound!`).
   - `purebin-host`: `p9` (the 9P2000.L client), `Host` (a host directory
-    over 9P, `host_dir!`, as a variable of snapshots: `sys::fs::Snapshot`,
+    over 9P, `host_dir!`, as a variable of snapshots: `purebin_posix::fs::Snapshot`,
     `fs/snapshot.rs`: a tree taken on demand, replaced once something it
     took changed), `cache` (an action cache on the host, the engine
     of runs a harness picks: results reused when reads match, an
@@ -129,7 +129,7 @@ To write a kernel for a program, read `README.md` first.
   - `purebin-dashboard`: the dashboard program (`bin/dashboard`, Rust
     std, built by `user/build.sh`; its page `dashboard.html`): runs,
     each one's last execution (`Run::last_execution`), links, read from
-    `/state/state.json` (a `sys::fs::Generated`
+    `/state/state.json` (a `purebin_posix::fs::Generated`
     file made at each open). Its `user/` crate's library (`http`) is the
     small HTTP server of the dashboard's programs.
   - `purebin-dashboard-files`: the file tree program the dashboard links
@@ -159,7 +159,7 @@ To write a kernel for a program, read `README.md` first.
     network; cached by commit; `syscalls`: git's and the helper's
     tables), `purebin-map` (a tool run per item of an
     input tree, the outputs merged into the input: a `Graph` of runs
-    (`sys::run`) per item whose inputs are variables or other runs'
+    (`purebin_posix::run`) per item whose inputs are variables or other runs'
     outputs, the merged ones' outputs in the result),
     `purebin-timeline` (a test in phases, on the public graph only:
     `Timeline`, versions of a tree declared up front, moved on (`next`)
@@ -220,7 +220,7 @@ every `.purebin_*` section once per kernel (`Records`).
 
 - Program fd 1 and `println!` → UART → QEMU stdout (what tests compare).
 - Program fd 2 and `klog!` → second UART → QEMU stderr (`crates/purebin-machine/src/console.rs`).
-  (Through `sys::console::write`, or `sys::fd`'s `Stdout`/`Stderr` open files.)
+  (Through `purebin_posix::console::write`, or `purebin_posix::fd`'s `Stdout`/`Stderr` open files.)
   The kernel exits by writing an exit marker line there and powering off
   (PSCI); xtask turns the marker into its exit code. No semihosting, so the
   same kernel runs emulated and accelerated.
@@ -316,15 +316,15 @@ every `.purebin_*` section once per kernel (`Records`).
   interrupts.
 - When no thread can run, the subsystems act (`Subsystem::idle`, in
   registration order, the first that acts ends the round); the graph's
-  evaluator (`sys::graph`, a subsystem) takes one step: it advances the
+  evaluator (`purebin_posix::graph`, a subsystem) takes one step: it advances the
   first needed node of the graph that isn't ready while its inputs are
-  (`sys::graph::Node`: runs (a tool's), maps, checkouts and store
+  (`purebin_posix::graph::Node`: runs (a tool's), maps, checkouts and store
   paths; not processes); the kernel's exit code and its servers come
   from an `ExitSource` (`k.exit_code(s)`, `k.serve(s)`, begun at boot):
   a process (started at boot: what it mounts must be ready then; a
   program that waits for the graph is a tool's run), or a graph,
-  `sys::evaluate(code)` (its node a goal; several runs' codes
-  merged: `sys::graph::first_failure`, `merge`); sources one after another, each
+  `purebin_posix::evaluate(code)` (its node a goal; several runs' codes
+  merged: `purebin_posix::graph::first_failure`, `merge`); sources one after another, each
   begun once the last is known and reported: `exit_code::phases` (one
   phase: a report); the model: `purebin_graph`'s docs; the walk, the
   step and the goals are that crate's, the evaluator's subsystem
@@ -362,7 +362,7 @@ every `.purebin_*` section once per kernel (`Records`).
   masked, so its code is never preempted. Handlers never wait, they call
   `ctx.block(...)`.
   Open files don't block at all: they return `EAGAIN`, and the descriptor
-  layer (`sys::fd::Open::or_wait`) blocks on `ready_key()` unless
+  layer (`purebin_posix::fd::Open::or_wait`) blocks on `ready_key()` unless
   `O_NONBLOCK`; whatever changes a file's readiness wakes `ready_key()`.
 - An address space per program (`mmu::new_space`/`switch_space`); the kernel
   runs in the trapping program's and reads user memory through user VAs,

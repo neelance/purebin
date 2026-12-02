@@ -1,9 +1,9 @@
 //! Pipes: a buffer with a read end and a write end, each an open file in
-//! a descriptor table ([`sys::fd`](crate::fd)), made by a program with
+//! a descriptor table ([`purebin_posix::fd`](crate::fd)), made by a program with
 //! `pipe2` (`pipes.pipe2()`, from a [`Pipes`] bound to its descriptor
 //! table). Processes connected by a pipe are a parent that made it and
 //! the children it starts with its ends as their stdin or stdout
-//! ([`sys::spawn`](crate::spawn); `programs/spawn`: a child's stdout,
+//! ([`purebin_posix::spawn`](crate::spawn); `programs/spawn`: a child's stdout,
 //! read by its parent).
 //!
 //! As on Linux: reading an empty pipe blocks until data comes, or returns

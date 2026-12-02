@@ -4,7 +4,7 @@ Kernel for `bin/mounts`: a static C program (musl, `zig cc`) that checks
 path behavior across a mount point. The kernel mounts a tree at `/mnt`
 (written in the program's layer, like the root) and one at `/ro`
 (`files.mount_read_only`). It tests the library's
-`sys::fs::Files`, not a real application.
+`purebin_posix::fs::Files`, not a real application.
 
 Each line prints what happened, so `expected.txt` is the output of the
 same binary on a real Linux kernel (7.1, arm64, a Podman VM) with a tmpfs

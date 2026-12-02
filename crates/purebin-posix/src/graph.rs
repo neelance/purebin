@@ -4,8 +4,8 @@
 //! idle, and a graph's code as the kernel's exit code ([`evaluate`]).
 //!
 //! ```ignore
-//! k.exit_code(sys::evaluate(tool.run(&["make"], &[src.into()])));  // a run's code
-//! k.exit_code(sys::evaluate(sys::graph::first_failure(&[a, b])));   // 0 once both are
+//! k.exit_code(purebin_posix::evaluate(tool.run(&["make"], &[src.into()])));  // a run's code
+//! k.exit_code(purebin_posix::evaluate(purebin_posix::graph::first_failure(&[a, b])));   // 0 once both are
 //! ```
 //!
 //! The machine knows none of this: it asks its subsystems to act while

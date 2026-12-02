@@ -2,7 +2,7 @@
 //! GitHub repository over HTTPS, then everyday commands in the clone
 //! (commit with a hook, an alias, fsck, gc, maintenance, submodule, a
 //! local clone, fetch). git starts other programs with fork and exec
-//! (`sys::spawn`): git itself, its HTTPS helper, its shell scripts (bash)
+//! (`purebin_posix::spawn`): git itself, its HTTPS helper, its shell scripts (bash)
 //! and the tools they name (coreutils, sed, grep). What each exec runs is
 //! decided here, by store path; only the HTTPS helper may reach the
 //! network. Everything comes from the Nix binary cache (`purebin_fetch::nix`): one
@@ -20,7 +20,6 @@ use purebin::exit_code::ExitSource;
 use purebin::syscall::Errno;
 use purebin::{Kernel, Process, print, println};
 use purebin_net::{Net, Sockets};
-use purebin_posix as sys;
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree};
 use purebin_posix::run::{In, Run, Tool};
@@ -69,7 +68,7 @@ fn setup(k: &mut Kernel) {
     let github = purebin_net::outbound!("github.com", 443);
     net.want_outbound(github); // resolved at boot: /etc/hosts
     let entropy = purebin_posix::host_entropy!();
-    let procs = sys::spawn::Processes::new();
+    let procs = purebin_posix::spawn::Processes::new();
 
     // What every program here gets: git's own base (memory, its files,
     // descriptors, ids: purebin_git::syscalls), and what bash and the
@@ -77,24 +76,24 @@ fn setup(k: &mut Kernel) {
     let common = move |p: &'static Process, fds: &'static Fds, files: &'static Files| {
         purebin_git::syscalls::common(p, fds, files, procs);
         purebin::syscalls!(p, {
-            GETRESUID       => sys::process::getresuid_root,
-            GETRESGID       => sys::process::getresuid_root,
-            UMASK           => sys::process::umask,
-            GETPGID         => sys::process::getpgid_own,
-            SETPGID         => sys::process::setpgid_ignore,
-            GETRUSAGE       => sys::process::getrusage,
-            SIGALTSTACK     => sys::signal::sigaltstack_ignore,
-            PRCTL           => sys::ignore, // a process's name (coreutils)
+            GETRESUID       => purebin_posix::process::getresuid_root,
+            GETRESGID       => purebin_posix::process::getresuid_root,
+            UMASK           => purebin_posix::process::umask,
+            GETPGID         => purebin_posix::process::getpgid_own,
+            SETPGID         => purebin_posix::process::setpgid_ignore,
+            GETRUSAGE       => purebin_posix::process::getrusage,
+            SIGALTSTACK     => purebin_posix::signal::sigaltstack_ignore,
+            PRCTL           => purebin_posix::ignore, // a process's name (coreutils)
         });
     };
     // The deterministic clock and randomness (temporary file names), for
     // the tools.
     let local = move |p: &'static Process| {
         purebin::syscalls!(p, {
-            SOCKET          => sys::unavailable, // glibc asks nscd first, then reads /etc/passwd
-            CLOCK_GETTIME   => sys::time::clock_gettime,
-            GETTIMEOFDAY    => sys::time::gettimeofday,
-            GETRANDOM       => sys::random::getrandom_deterministic,
+            SOCKET          => purebin_posix::unavailable, // glibc asks nscd first, then reads /etc/passwd
+            CLOCK_GETTIME   => purebin_posix::time::clock_gettime,
+            GETTIMEOFDAY    => purebin_posix::time::gettimeofday,
+            GETRANDOM       => purebin_posix::random::getrandom_deterministic,
         });
     };
 
@@ -129,13 +128,13 @@ fn setup(k: &mut Kernel) {
     // own. What a run leaves is the repositories, whole (the next
     // command's input), and the hook's note.
     let git_tool = Tool::at(k, "git", git.file("bin/git"), &["/", "/nix/store", "/repo", "/copy", "/world"], move |p, fds, files| {
-        files.mount("/dev", sys::fs::Dev::new());
+        files.mount("/dev", purebin_posix::fs::Dev::new());
         procs.started(p, fds, files);
         common(p, fds, files);
         purebin_git::syscalls::git(p, fds, procs);
     });
-    let hook_note = sys::fs::written_under(&["/tmp/hook.txt"]);
-    let repos = sys::fs::under(&["/repo", "/copy"]);
+    let hook_note = purebin_posix::fs::written_under(&["/tmp/hook.txt"]);
+    let repos = purebin_posix::fs::under(&["/repo", "/copy"]);
     git_tool.keep(move |path, e| repos(path, e) || hook_note(path, e));
     // Fixed dates: the same commit ids every run. The CA bundle for curl.
     // git's scripts expect coreutils, sed and grep on PATH (as on any system).
@@ -160,7 +159,7 @@ fn setup(k: &mut Kernel) {
         }
     };
     let bash_sh = leak(format!("{BASH}/bin/sh"));
-    let decide = move |e: &sys::spawn::Exec| {
+    let decide = move |e: &purebin_posix::spawn::Exec| {
         let p = e.full_path();
         if let Some(interp) = e.interpreter(contents) {
             return if interp == bash_sh || interp == "/bin/sh" { e.script(sh, &interp) } else { e.refuse(Errno::ENOENT) };
@@ -189,8 +188,8 @@ fn setup(k: &mut Kernel) {
     // an input (the clone and the fetch read the remote as it is now). A
     // command that fails stops the chain: the next waits for an output
     // that never comes.
-    let world = sys::run::world();
-    let empty: &'static dyn sys::fs::Var = Tree::empty().var();
+    let world = purebin_posix::run::world();
+    let empty: &'static dyn purebin_posix::fs::Var = Tree::empty().var();
     let mut runs: Vec<&'static Run> = Vec::new();
     for argv in core::iter::once(CLONE).chain(STEPS.iter().copied()) {
         let (repo, copy): (In, In) = match runs.last() {
@@ -201,7 +200,7 @@ fn setup(k: &mut Kernel) {
     }
     // The output: each command's status, observed one after another (the
     // next is needed only once the last one is reported).
-    let phases: Vec<&'static dyn ExitSource> = runs.iter().map(|&r| sys::evaluate(r) as &'static dyn ExitSource).collect();
+    let phases: Vec<&'static dyn ExitSource> = runs.iter().map(|&r| purebin_posix::evaluate(r) as &'static dyn ExitSource).collect();
     k.exit_code(purebin::exit_code::phases(&phases, move |n, status| report(runs[n], n, status)));
 }
 

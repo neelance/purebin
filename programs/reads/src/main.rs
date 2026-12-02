@@ -1,4 +1,4 @@
-//! Kernel for read tracking (`Files::inputs`, `sys::fs::Reads`): a program
+//! Kernel for read tracking (`Files::inputs`, `purebin_posix::fs::Reads`): a program
 //! reads part of a tracked file system; at its exit the harness prints
 //! what was recorded, checks the reads again with nothing changed (only
 //! the first check re-reads), edits the file system and checks which
@@ -9,8 +9,7 @@
 
 #[allow(unused_imports)]
 use purebin::{Ctx, Errno, Kernel, SysResult, nr, println};
-use purebin_posix as sys;
-use sys::fs::{Reads, Source, Tree};
+use purebin_posix::fs::{Reads, Source, Tree};
 
 purebin::entry!(setup);
 
@@ -74,7 +73,7 @@ purebin::handler! {
         println!("-- re-read {}x in all", reads.rechecks());
         reads.clear();
         check(reads, "after clear");
-        sys::process::exit(ctx, [status as u64, 0, 0, 0, 0, 0])
+        purebin_posix::process::exit(ctx, [status as u64, 0, 0, 0, 0, 0])
     }
 }
 
@@ -90,14 +89,14 @@ fn setup(k: &mut Kernel) {
     src.file("/lib/c.js", b"console.log('c')\n");
     src.file("/lib/d.js", b"console.log('d')\n");
     src.symlink("/link", "b.js");
-    let fds = sys::fd::Fds::new(p);
-    let files = sys::fs::Files::new(fds, root);
+    let fds = purebin_posix::fd::Fds::new(p);
+    let files = purebin_posix::fs::Files::new(fds, root);
     files.mount("/src", src); // a Source: an input, its reads recorded
     let reads = files.inputs()[1]; // [0]: the root's
 
     purebin::syscalls!(p, {
-        SET_TID_ADDRESS   => sys::process::set_tid_address,
-        IOCTL             => sys::console::ioctl_not_a_tty,
+        SET_TID_ADDRESS   => purebin_posix::process::set_tid_address,
+        IOCTL             => purebin_posix::console::ioctl_not_a_tty,
         OPENAT            => files.openat(),
         CLOSE             => fds.close(),
         READ              => fds.read(),
@@ -106,9 +105,9 @@ fn setup(k: &mut Kernel) {
         FACCESSAT         => files.faccessat(),
         FCNTL             => fds.fcntl(),
         GETDENTS64        => fds.getdents64(),
-        MMAP              => sys::mem::mmap,
-        MUNMAP            => sys::mem::munmap,
-        SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
+        MMAP              => purebin_posix::mem::mmap,
+        MUNMAP            => purebin_posix::mem::munmap,
+        SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
     });
     let edits: &'static (&'static Reads, &'static Source) = alloc_pair(reads, src);
     purebin::syscalls!(p, {

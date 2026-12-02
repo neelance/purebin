@@ -6,7 +6,6 @@
 #![no_main]
 
 use purebin::Kernel;
-use purebin_posix as sys;
 
 purebin::entry!(setup);
 
@@ -16,38 +15,38 @@ fn setup(k: &mut Kernel) {
     // Files (a tree at /, which the program writes over in its layer),
     // file descriptors (stdin, stdout, stderr, open files), the path
     // syscalls over them, and eventfd/epoll.
-    let root = sys::fs::Tree::empty();
-    let fds = sys::fd::Fds::new(p);
-    let files = sys::fs::Files::new(fds, root);
-    let poll = sys::poll::Poll::new(fds);
-    let pipes = sys::pipe::Pipes::new(fds);
+    let root = purebin_posix::fs::Tree::empty();
+    let fds = purebin_posix::fd::Fds::new(p);
+    let files = purebin_posix::fs::Files::new(fds, root);
+    let poll = purebin_posix::poll::Poll::new(fds);
+    let pipes = purebin_posix::pipe::Pipes::new(fds);
 
     // Static musl C.
     purebin::syscalls!(p, {
-        SET_TID_ADDRESS   => sys::process::set_tid_address,
-        IOCTL             => sys::console::ioctl_not_a_tty,
-        EXIT_GROUP        => sys::process::exit,
+        SET_TID_ADDRESS   => purebin_posix::process::set_tid_address,
+        IOCTL             => purebin_posix::console::ioctl_not_a_tty,
+        EXIT_GROUP        => purebin_posix::process::exit,
 
         // Threads: pthread_create/join, mutex, condition variable, usleep.
-        MMAP              => sys::mem::mmap,
+        MMAP              => purebin_posix::mem::mmap,
         // Shortcut: guard pages are not enforced (all pages are RWX).
-        MPROTECT          => sys::ignore,
-        MUNMAP            => sys::mem::munmap,
+        MPROTECT          => purebin_posix::ignore,
+        MUNMAP            => purebin_posix::mem::munmap,
         // Shortcut: no signal is ever delivered.
-        RT_SIGPROCMASK    => sys::signal::rt_sigprocmask_ignore,
-        RT_SIGACTION      => sys::signal::rt_sigaction_ignore,
-        CLONE             => sys::thread::clone,
-        FUTEX             => sys::thread::futex,
-        EXIT              => sys::thread::exit_thread,
-        NANOSLEEP         => sys::thread::nanosleep,
-        CLOCK_NANOSLEEP   => sys::thread::clock_nanosleep,
-        CLOCK_GETTIME     => sys::time::clock_gettime,
+        RT_SIGPROCMASK    => purebin_posix::signal::rt_sigprocmask_ignore,
+        RT_SIGACTION      => purebin_posix::signal::rt_sigaction_ignore,
+        CLONE             => purebin_posix::thread::clone,
+        FUTEX             => purebin_posix::thread::futex,
+        EXIT              => purebin_posix::thread::exit_thread,
+        NANOSLEEP         => purebin_posix::thread::nanosleep,
+        CLOCK_NANOSLEEP   => purebin_posix::thread::clock_nanosleep,
+        CLOCK_GETTIME     => purebin_posix::time::clock_gettime,
 
         // epoll and eventfd.
         EVENTFD2          => poll.eventfd2(),
 
         // Memory.
-        BRK               => sys::mem::brk,
+        BRK               => purebin_posix::mem::brk,
 
         // Files.
         OPENAT            => files.openat(),
@@ -71,7 +70,7 @@ fn setup(k: &mut Kernel) {
         PIPE2             => pipes.pipe2(),
         FTRUNCATE         => fds.ftruncate(),
         // zig's malloc (first used by opendir) asks for the CPU count.
-        SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
+        SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
     });
     poll.register_epoll(p); // epoll_create1, epoll_ctl, epoll_pwait
     k.exit_code(p);

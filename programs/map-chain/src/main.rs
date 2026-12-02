@@ -12,9 +12,8 @@ extern crate alloc;
 use purebin::{Kernel, println};
 use purebin_map::{Map, files};
 use purebin_posix::run::Tool;
-use purebin_posix as sys;
 use purebin_timeline::Timeline;
-use sys::fs::Tree;
+use purebin_posix::fs::Tree;
 
 purebin::entry!(setup);
 
@@ -41,15 +40,15 @@ fn setup(k: &mut Kernel) {
 
     let generate = Tool::new(k, "gen", purebin::include_aligned!("../bin/gen"), &["/"], |p, fds, files| {
         purebin::syscalls!(p, {
-            SET_TID_ADDRESS => sys::process::set_tid_address,
+            SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
             OPENAT          => files.openat(),
             READ            => fds.read(),
             WRITE           => fds.write(),
             WRITEV          => fds.writev(),
             CLOSE           => fds.close(),
             MKDIRAT         => files.mkdirat(),
-            IOCTL           => sys::console::ioctl_not_a_tty,
-            EXIT_GROUP      => sys::process::exit,
+            IOCTL           => purebin_posix::console::ioctl_not_a_tty,
+            EXIT_GROUP      => purebin_posix::process::exit,
         });
     });
     // "size" (`user/size.c`): gen's output at `/`.
@@ -66,11 +65,11 @@ fn setup(k: &mut Kernel) {
         }
     });
 
-    k.exit_code(sys::evaluate(purebin_timeline::steps(step, input.len(), move |n, status| {
+    k.exit_code(purebin_posix::evaluate(purebin_timeline::steps(step, input.len(), move |n, status| {
         println!("   [gen ran {}x, size ran {}x, published {}x, exit {status}]", generate.runs(), size.runs(), step.publishes());
         let out = step.reader().tree();
         for (path, item) in out.walk() {
-            if let sys::fs::Item::File { bytes, .. } = item
+            if let purebin_posix::fs::Item::File { bytes, .. } = item
                 && path.ends_with(".size")
             {
                 println!("   {path}: {}", core::str::from_utf8(&bytes).unwrap_or("?").trim_end());
@@ -83,17 +82,17 @@ fn setup(k: &mut Kernel) {
 }
 
 /// What the C program here (musl, stdio) calls, of process `p`.
-fn c_syscalls(p: &purebin::Process, fds: &'static sys::fd::Fds, files: &'static sys::fs::Files) {
+fn c_syscalls(p: &purebin::Process, fds: &'static purebin_posix::fd::Fds, files: &'static purebin_posix::fs::Files) {
     purebin::syscalls!(p, {
-        SET_TID_ADDRESS => sys::process::set_tid_address,
-        SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
-        IOCTL           => sys::console::ioctl_not_a_tty,
+        SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
+        SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
+        IOCTL           => purebin_posix::console::ioctl_not_a_tty,
         OPENAT          => files.openat(),
         READV           => fds.readv(),
         WRITEV          => fds.writev(),
         CLOSE           => fds.close(),
-        MMAP            => sys::mem::mmap,
-        MUNMAP          => sys::mem::munmap,
-        EXIT_GROUP      => sys::process::exit,
+        MMAP            => purebin_posix::mem::mmap,
+        MUNMAP          => purebin_posix::mem::munmap,
+        EXIT_GROUP      => purebin_posix::process::exit,
     });
 }

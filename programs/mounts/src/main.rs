@@ -6,7 +6,6 @@
 #![no_main]
 
 use purebin::Kernel;
-use purebin_posix as sys;
 
 purebin::entry!(setup);
 
@@ -15,16 +14,16 @@ fn setup(k: &mut Kernel) {
 
     // Three trees: the root, another at /mnt (both written in the
     // program's layer), and a read-only one at /ro.
-    let fds = sys::fd::Fds::new(p);
-    let files = sys::fs::Files::new(fds, sys::fs::Tree::empty());
-    files.mount("/mnt", sys::fs::Tree::empty());
-    files.mount_read_only("/ro", sys::fs::Tree::empty().file("/data.txt", b"read-only data").file("/sub/x.txt", b"x"));
+    let fds = purebin_posix::fd::Fds::new(p);
+    let files = purebin_posix::fs::Files::new(fds, purebin_posix::fs::Tree::empty());
+    files.mount("/mnt", purebin_posix::fs::Tree::empty());
+    files.mount_read_only("/ro", purebin_posix::fs::Tree::empty().file("/data.txt", b"read-only data").file("/sub/x.txt", b"x"));
 
     // Static musl C.
     purebin::syscalls!(p, {
-        SET_TID_ADDRESS   => sys::process::set_tid_address,
-        IOCTL             => sys::console::ioctl_not_a_tty,
-        EXIT_GROUP        => sys::process::exit,
+        SET_TID_ADDRESS   => purebin_posix::process::set_tid_address,
+        IOCTL             => purebin_posix::console::ioctl_not_a_tty,
+        EXIT_GROUP        => purebin_posix::process::exit,
 
         // Files by path.
         OPENAT            => files.openat(),
@@ -48,9 +47,9 @@ fn setup(k: &mut Kernel) {
         FCNTL             => fds.fcntl(),
 
         // zig's malloc (opendir allocates): CPU count, then mmap.
-        SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
-        MMAP              => sys::mem::mmap,
-        MUNMAP            => sys::mem::munmap,
+        SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
+        MMAP              => purebin_posix::mem::mmap,
+        MUNMAP            => purebin_posix::mem::munmap,
     });
     k.exit_code(p);
 }

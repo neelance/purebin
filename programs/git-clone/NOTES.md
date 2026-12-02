@@ -19,7 +19,7 @@ and exit status.
   signature and NAR's hash checked, and cached; plus nixpkgs' CA bundle.
   The binaries name their loader, libraries and tools by store path, so
   the store mounted at `/nix/store` is all the setup there is.
-- **Processes** (`sys::spawn`): git forks (glibc's `fork`:
+- **Processes** (`purebin_posix::spawn`): git forks (glibc's `fork`:
   `CLONE_CHILD_SETTID`/`CLONE_CHILD_CLEARTID`) and execs, by store path:
   git's commands (links to `git`), `git-remote-https`, git's message
   helper, bash, coreutils (one multi-call binary), sed, grep, gettext's
@@ -60,7 +60,7 @@ and exit status.
 - **Each command is a run** of the tool `git`, a chain: its inputs at
   `/repo` and `/copy` are the last command's output there (the clone's,
   empty trees), and its output is the repositories, whole
-  (`sys::fs::under`), and the hook's note. Each writes in a layer of its
+  (`purebin_posix::fs::under`), and the hook's note. Each writes in a layer of its
   own, so nothing else carries over. A failed command stops the chain:
   the next waits for an output that never comes (the kernel exits with
   105, naming it). The next command is needed, so started, only once the

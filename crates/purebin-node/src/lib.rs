@@ -30,7 +30,6 @@
 extern crate alloc;
 
 use purebin_machine::Process;
-use purebin_posix as sys;
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree};
 use purebin_posix::pipe::Pipes;
@@ -130,7 +129,7 @@ impl Node {
         let (poll, pipes) = (Poll::new(fds), Pipes::new(fds));
         // The dynamic loader: open, read and map each library.
         purebin_machine::syscalls!(p, {
-            BRK             => sys::mem::brk,
+            BRK             => purebin_posix::mem::brk,
             MMAP            => fds.mmap(), // anonymous memory and file mappings
             OPENAT          => files.openat(),
             NEWFSTATAT      => files.newfstatat(), // the loader looks at its libraries
@@ -139,61 +138,61 @@ impl Node {
             CLOSE           => fds.close(),
             FACCESSAT       => files.faccessat(),
             // Shortcut: all pages stay accessible (shared ones are copied on write).
-            MPROTECT        => sys::ignore,
-            MUNMAP          => sys::mem::munmap,
+            MPROTECT        => purebin_posix::ignore,
+            MUNMAP          => purebin_posix::mem::munmap,
             // MADV_DONTNEED frees pages (zero again); shortcut: guard pages
             // (MADV_GUARD_INSTALL) and other hints do nothing.
-            MADVISE         => sys::mem::madvise,
+            MADVISE         => purebin_posix::mem::madvise,
 
             // glibc's startup and threads (V8's platform workers, libuv's pool).
-            SET_TID_ADDRESS => sys::process::set_tid_address,
-            SET_ROBUST_LIST => sys::thread::set_robust_list,
-            RSEQ            => sys::thread::rseq_unavailable,
-            PRLIMIT64       => sys::process::prlimit64,
-            GETRANDOM       => sys::random::getrandom_deterministic,
-            CLONE3          => sys::thread::clone3,
-            FUTEX           => sys::thread::futex,
-            EXIT            => sys::thread::exit_thread,
-            GETTID          => sys::thread::gettid,
-            GETPID          => sys::process::getpid,
+            SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
+            SET_ROBUST_LIST => purebin_posix::thread::set_robust_list,
+            RSEQ            => purebin_posix::thread::rseq_unavailable,
+            PRLIMIT64       => purebin_posix::process::prlimit64,
+            GETRANDOM       => purebin_posix::random::getrandom_deterministic,
+            CLONE3          => purebin_posix::thread::clone3,
+            FUTEX           => purebin_posix::thread::futex,
+            EXIT            => purebin_posix::thread::exit_thread,
+            GETTID          => purebin_posix::thread::gettid,
+            GETPID          => purebin_posix::process::getpid,
             // How its threads are scheduled (glibc's pthread_getschedparam).
-            SCHED_GETPARAM  => sys::process::sched_getparam_other,
-            SCHED_GETSCHEDULER => sys::process::sched_getscheduler_other,
-            SCHED_YIELD     => sys::thread::sched_yield, // V8's threads, waiting
-            SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu, // how many threads to make
+            SCHED_GETPARAM  => purebin_posix::process::sched_getparam_other,
+            SCHED_GETSCHEDULER => purebin_posix::process::sched_getscheduler_other,
+            SCHED_YIELD     => purebin_posix::thread::sched_yield, // V8's threads, waiting
+            SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu, // how many threads to make
             // Shortcut: thread names (pthread_setname_np) aren't kept.
-            PRCTL           => sys::ignore,
-            RT_SIGACTION    => sys::signal::rt_sigaction_ignore,
-            RT_SIGPROCMASK  => sys::signal::rt_sigprocmask_ignore,
+            PRCTL           => purebin_posix::ignore,
+            RT_SIGACTION    => purebin_posix::signal::rt_sigaction_ignore,
+            RT_SIGPROCMASK  => purebin_posix::signal::rt_sigprocmask_ignore,
 
             // Clocks (libuv's hrtime, Date).
-            CLOCK_GETTIME   => sys::time::clock_gettime,
-            CLOCK_GETRES    => sys::time::clock_getres,
-            GETTIMEOFDAY    => sys::time::gettimeofday,
+            CLOCK_GETTIME   => purebin_posix::time::clock_gettime,
+            CLOCK_GETRES    => purebin_posix::time::clock_getres,
+            GETTIMEOFDAY    => purebin_posix::time::gettimeofday,
 
             // Who am I: environment variables are trusted only without privileges
             // (no capabilities, real = effective ids); Node's path and directory.
-            CAPGET          => sys::process::capget_none,
-            GETUID          => sys::process::getuid_root,
-            GETEUID         => sys::process::getuid_root,
-            GETGID          => sys::process::getuid_root,
-            GETEGID         => sys::process::getuid_root,
+            CAPGET          => purebin_posix::process::capget_none,
+            GETUID          => purebin_posix::process::getuid_root,
+            GETEUID         => purebin_posix::process::getuid_root,
+            GETGID          => purebin_posix::process::getuid_root,
+            GETEGID         => purebin_posix::process::getuid_root,
             READLINKAT      => files.readlinkat(),
-            GETCWD          => sys::fs::getcwd,
-            UNAME           => sys::process::uname,
-            SYSINFO         => sys::process::sysinfo,
+            GETCWD          => purebin_posix::fs::getcwd,
+            UNAME           => purebin_posix::process::uname,
+            SYSINFO         => purebin_posix::process::sysinfo,
 
             // libuv's event loop: epoll, an eventfd and pipes for wake-ups;
             // without io_uring it uses epoll and its thread pool.
             EVENTFD2        => poll.eventfd2(),
             PIPE2           => pipes.pipe2(),
-            IO_URING_SETUP  => sys::unavailable,
+            IO_URING_SETUP  => purebin_posix::unavailable,
 
             // Output: stdio checks (not a terminal, so stdout is written synchronously).
             FCNTL           => fds.fcntl(),
-            IOCTL           => sys::console::ioctl_not_a_tty,
+            IOCTL           => purebin_posix::console::ioctl_not_a_tty,
             WRITE           => fds.write(),
-            EXIT_GROUP      => sys::process::exit,
+            EXIT_GROUP      => purebin_posix::process::exit,
         });
         poll.register_epoll(p);
     }

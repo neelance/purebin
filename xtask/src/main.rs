@@ -755,7 +755,7 @@ fn nix_prefetch(records: &Records, cache: &Path) -> Result<(), String> {
             continue;
         }
         // The narinfo: a file the kernel checks by its signature, cached
-        // under a record named from its URL (`sys::download::Hash::Checked`).
+        // under a record named from its URL (`purebin_fetch::download::Hash::Checked`).
         let url = format!("https://cache.nixos.org/{}.narinfo", &base[..32]);
         let key = hex(&Sha256::digest(url.as_bytes()));
         let record = downloads.join(hex(&Sha256::digest(format!("file\0checked\0{key}").as_bytes())));
@@ -1188,8 +1188,8 @@ fn new(name: &str, source: &Path) -> ExitCode {
              // let cache = purebin_host::cache::open(purebin_host::host_cache!());\n    \
              // let downloads = purebin_fetch::download::Downloads::new(k, cache, purebin_net::Net::new());\n    \
              // let glibc = downloads.nix().closure(GLIBC);\n    \
-             // let fds = sys::fd::Fds::new(p);\n    \
-             // let files = sys::fs::Files::new(fds, sys::fs::Ram::new());\n    \
+             // let fds = purebin_posix::fd::Fds::new(p);\n    \
+             // let files = purebin_posix::fs::Files::new(fds, purebin_posix::fs::Ram::new());\n    \
              // files.mount(\"/nix/store\", glibc.store());\n    \
              // files.mount(\"/lib\", glibc.tree(\"lib\"));\n",
             d.interp,
@@ -1216,7 +1216,7 @@ fn new(name: &str, source: &Path) -> ExitCode {
             "//! Kernel for `{bin_name}`. See NOTES.md for the shortcuts taken.\n\n\
              #![no_std]\n#![no_main]\n\n\
              use purebin::Kernel;\n\
-             #[allow(unused_imports)]\nuse purebin_posix as sys;\n\n\
+             \n\
              purebin::entry!(setup);\n\n\
              fn setup(k: &mut Kernel) {{\n    \
              let p = k.process(purebin::include_aligned!(\"../bin/{bin_name}\"), &[\"{bin_name}\"]);\n\
@@ -1224,7 +1224,7 @@ fn new(name: &str, source: &Path) -> ExitCode {
              // `cargo xtask run {name}` stops at the first syscall without a handler\n    \
              // and suggests one. Register handlers here, one per line:\n    \
              purebin::syscalls!(p, {{\n        \
-             // WRITE => sys::console::write,\n    \
+             // WRITE => purebin_posix::console::write,\n    \
              }});\n    \
              k.exit_code(p); // the kernel's output: the program's exit status\n}}\n"
         )),

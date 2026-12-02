@@ -1,7 +1,7 @@
 # snapshots
 
 A file system that changes from outside, seen through snapshots
-(`sys::fs::Snapshot`: what `purebin_host::Host::new` gives for a host
+(`purebin_posix::fs::Snapshot`: what `purebin_host::Host::new` gives for a host
 directory). A `Ram` the harness edits stands for the host's directory,
 so the test needs no host and is deterministic: after each edit the
 harness checks the snapshot at once (`snap.check()`), where a host

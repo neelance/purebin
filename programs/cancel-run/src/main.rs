@@ -14,12 +14,11 @@
 use core::cell::Cell;
 
 use purebin::{Kernel, println};
-use purebin_posix as sys;
-use sys::graph::{Node, Step};
+use purebin_posix::graph::{Node, Step};
 use purebin_timeline::Timeline;
-use sys::run::execution::State;
-use sys::fs::{Tree, Var};
-use sys::run::{Run, Tool};
+use purebin_posix::run::execution::State;
+use purebin_posix::fs::{Tree, Var};
+use purebin_posix::run::{Run, Tool};
 
 purebin::entry!(setup);
 
@@ -27,13 +26,13 @@ purebin::entry!(setup);
 fn join(k: &mut Kernel) -> &'static Tool {
     Tool::new(k, "join", purebin::include_aligned!("../bin/join"), &["/src"], |p, fds, files| {
         purebin::syscalls!(p, {
-            SET_TID_ADDRESS => sys::process::set_tid_address,
-            SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
-            CLOCK_NANOSLEEP => sys::thread::clock_nanosleep,
-            NANOSLEEP       => sys::thread::nanosleep,
-            BRK             => sys::mem::brk,
-            MMAP            => sys::mem::mmap,
-            MUNMAP          => sys::mem::munmap,
+            SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
+            SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
+            CLOCK_NANOSLEEP => purebin_posix::thread::clock_nanosleep,
+            NANOSLEEP       => purebin_posix::thread::nanosleep,
+            BRK             => purebin_posix::mem::brk,
+            MMAP            => purebin_posix::mem::mmap,
+            MUNMAP          => purebin_posix::mem::munmap,
             OPENAT          => files.openat(),
             READ            => fds.read(),
             READV           => fds.readv(),
@@ -41,8 +40,8 @@ fn join(k: &mut Kernel) -> &'static Tool {
             WRITEV          => fds.writev(),
             LSEEK           => fds.lseek(),
             CLOSE           => fds.close(),
-            IOCTL           => sys::console::ioctl_not_a_tty,
-            EXIT_GROUP      => sys::process::exit,
+            IOCTL           => purebin_posix::console::ioctl_not_a_tty,
+            EXIT_GROUP      => purebin_posix::process::exit,
         });
     })
 }
@@ -83,10 +82,10 @@ fn setup(k: &mut Kernel) {
     let runs = [(tool.run(&["join"], &[read.into()]), read, "a.txt (read) edited"), (tool.run(&["join"], &[unread.into()]), unread, "b.txt (not read yet) edited")];
     let edits = runs.map(|(run, src, _)| -> &'static EditWhileRunning { alloc::boxed::Box::leak(alloc::boxed::Box::new(EditWhileRunning { run, src, done: Cell::new(false), ready: Cell::new((false, false)) })) });
     for e in edits {
-        sys::graph::goal(e);
+        purebin_posix::graph::goal(e);
     }
-    let both = sys::graph::first_failure(&[runs[0].0, runs[1].0]);
-    k.exit_code(purebin::exit_code::phases(&[sys::evaluate(both)], move |_, _| {
+    let both = purebin_posix::graph::first_failure(&[runs[0].0, runs[1].0]);
+    k.exit_code(purebin::exit_code::phases(&[purebin_posix::evaluate(both)], move |_, _| {
         for ((run, _, edit), e) in runs.iter().zip(edits) {
             let out = run.output().tree().read("/out/out.txt").map(|b| alloc::string::String::from_utf8_lossy(&b[..]).replace('\n', " ")).unwrap_or_default();
             let (before, after) = e.ready.get();

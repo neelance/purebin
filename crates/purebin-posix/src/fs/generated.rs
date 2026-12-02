@@ -4,7 +4,7 @@
 //! file reads:
 //!
 //! ```ignore
-//! let state = sys::fs::Generated::new();
+//! let state = purebin_posix::fs::Generated::new();
 //! state.file("state.json", move || my_state_as_json());
 //! files.mount("/state", state);
 //! ```

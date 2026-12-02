@@ -11,7 +11,6 @@
 use purebin_posix::fs::Tree;
 use purebin_timeline::Timeline;
 use purebin::{Kernel, println};
-use purebin_posix as sys;
 
 purebin::entry!(setup);
 
@@ -54,17 +53,17 @@ fn setup(k: &mut Kernel) {
     // it includes) and writes is seen from the run.
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
     cache.use_for_runs(); // every run answered from the cache when it can be
-    let generate = sys::run::Tool::new(k, "codegen", purebin::include_aligned!("../bin/gen"), &["/"], |p, fds, files| {
+    let generate = purebin_posix::run::Tool::new(k, "codegen", purebin::include_aligned!("../bin/gen"), &["/"], |p, fds, files| {
         purebin::syscalls!(p, {
-            SET_TID_ADDRESS => sys::process::set_tid_address,
+            SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
             OPENAT          => files.openat(),
             READ            => fds.read(),
             WRITE           => fds.write(),
             WRITEV          => fds.writev(),
             CLOSE           => fds.close(),
             MKDIRAT         => files.mkdirat(),
-            IOCTL           => sys::console::ioctl_not_a_tty, // stderr, for an error message
-            EXIT_GROUP      => sys::process::exit,
+            IOCTL           => purebin_posix::console::ioctl_not_a_tty, // stderr, for an error message
+            EXIT_GROUP      => purebin_posix::process::exit,
         });
     });
     let step = purebin_map::Map::new("codegen", input, move |tree, g| {
@@ -76,7 +75,7 @@ fn setup(k: &mut Kernel) {
 
     // The output: the step's status, observed for each version of the
     // input: what ran, what came from the cache, parts of the tree.
-    k.exit_code(sys::evaluate(purebin_timeline::steps(step, input.len(), move |n, _| {
+    k.exit_code(purebin_posix::evaluate(purebin_timeline::steps(step, input.len(), move |n, _| {
         println!("   [gen ran {}x, published {}x]", generate.runs(), step.publishes());
         match n {
             0 => {

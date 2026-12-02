@@ -2,7 +2,7 @@
 //! QEMU stdout) and fd 2 is stderr (the second UART, QEMU stderr), known by
 //! number; every other fd is `EBADF`. For programs that only print. A
 //! program that opens files, reads stdin, or redirects fd 1 (`dup2`) needs
-//! [`sys::fd`](crate::fd) instead, whose handlers also write to the
+//! [`purebin_posix::fd`](crate::fd) instead, whose handlers also write to the
 //! console.
 //!
 //! Also here: stubs that don't need a table (`ioctl`, `ppoll`).

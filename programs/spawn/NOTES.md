@@ -18,7 +18,7 @@ Which program an `execve` runs is the harness's decision (`procs.on_exec`
 on the parent's program): `/usr/bin/child` runs the `child` program;
 nothing is looked up in a file system (there is none here).
 
-Shortcuts (see `sys::spawn`): no signals (no `SIGCHLD`); `rt_sigprocmask`
+Shortcuts (see `purebin_posix::spawn`): no signals (no `SIGCHLD`); `rt_sigprocmask`
 is accepted and ignored; the child's descriptor table and `Files` (none
 here) are made by its program's setup.
 

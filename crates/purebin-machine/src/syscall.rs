@@ -496,7 +496,7 @@ pub(crate) const HANDLER_DATA: usize = 16;
 
 /// A registered handler: its captured bytes, the function that turns them
 /// back into the handler and calls it, and its name (e.g.
-/// `sys::console::write`, `fds.read()`).
+/// `purebin_posix::console::write`, `fds.read()`).
 #[derive(Clone, Copy)]
 pub(crate) struct Registered {
     pub(crate) call: fn(&[usize; HANDLER_DATA / 8], &mut Ctx, [u64; 6]) -> SysResult,
@@ -518,8 +518,8 @@ pub(crate) fn trampoline<F: HandlerFn>(data: &[usize; HANDLER_DATA / 8], ctx: &m
 /// ```ignore
 /// purebin::syscalls!(p, {
 ///     READ       => fds.read(),
-///     MPROTECT   => sys::ignore,        // Shortcut: all pages stay RWX
-///     EXIT_GROUP => sys::process::exit,
+///     MPROTECT   => purebin_posix::ignore,        // Shortcut: all pages stay RWX
+///     EXIT_GROUP => purebin_posix::process::exit,
 /// });
 /// ```
 ///

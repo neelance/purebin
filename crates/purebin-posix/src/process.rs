@@ -8,7 +8,7 @@ handler! {
     /// `exit_group(status)`: ends the calling program (all its threads)
     /// with `status` (low 8 bits): the kernel's exit code, and so xtask's,
     /// if the harness says so (`k.exit_code(p)`). Also fine for `exit` in a single-threaded program; with
-    /// threads, use [`sys::thread::exit_thread`](crate::thread::exit_thread) for `exit`.
+    /// threads, use [`purebin_posix::thread::exit_thread`](crate::thread::exit_thread) for `exit`.
     pub fn exit(_ctx, status: i32) -> SysResult {
         purebin_machine::process::end_current_process((status & 0xff) as u32);
         Ok(0)
@@ -18,7 +18,7 @@ handler! {
 handler! {
     /// `set_tid_address(tidptr)`: returns the thread id and remembers
     /// `tidptr`, which is zeroed and futex-woken when the thread exits (see
-    /// [`sys::thread`](crate::thread)).
+    /// [`purebin_posix::thread`](crate::thread)).
     pub fn set_tid_address(ctx, tidptr: u64) -> SysResult {
         purebin_machine::thread::set_clear_child_tid(tidptr);
         Ok(ctx.tid())
@@ -58,7 +58,7 @@ handler! {
 handler! {
     /// `getpid()`: the calling program's pid ([`PID`](purebin_machine::process::PID) for the first). (Also
     /// right for `gettid()` in a single-threaded program; see
-    /// [`sys::thread::gettid`](crate::thread::gettid).)
+    /// [`purebin_posix::thread::gettid`](crate::thread::gettid).)
     pub fn getpid(_ctx) -> SysResult {
         Ok(purebin_machine::process::current_process().pid())
     }

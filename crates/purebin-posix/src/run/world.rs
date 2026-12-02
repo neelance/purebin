@@ -26,7 +26,7 @@ impl World {
 /// kernel, as an input.
 ///
 /// ```ignore
-/// let master = git.resolve(URL, "master", sys::run::world()); // the remote's master, as of the world
+/// let master = git.resolve(URL, "master", purebin_posix::run::world()); // the remote's master, as of the world
 /// ```
 ///
 /// A run whose result depends on more than its files (where a remote's

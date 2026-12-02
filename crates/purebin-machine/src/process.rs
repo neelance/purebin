@@ -263,9 +263,9 @@ impl Process {
     /// Installs the handler for syscall number `nr` (see [`crate::nr`])
     /// in this process's own table. A syscall registered twice is a mistake: it
     /// panics at boot, naming the syscall and the harness line. Use a ready-made
-    /// handler from `purebin_posix` (`sys`): a plain one (e.g.
-    /// `sys::console::write`) or one bound to a subsystem instance (e.g.
-    /// `fds.read()`, see `sys::fd`); your own `fn` (plain
+    /// handler from `purebin_posix`: a plain one (e.g.
+    /// `purebin_posix::console::write`) or one bound to a subsystem instance (e.g.
+    /// `fds.read()`, see `purebin_posix::fd`); your own `fn` (plain
     /// or defined with [`handler!`](crate::handler)), or a closure. A
     /// closure may capture up to 16 bytes of `Copy` data, such as a
     /// `&'static` subsystem instance: `move |ctx, args| my_read(fds, ctx,

@@ -8,7 +8,6 @@
 #![no_main]
 
 use purebin::Kernel;
-use purebin_posix as sys;
 use purebin_posix::run::Tool;
 
 
@@ -21,7 +20,7 @@ fn setup(k: &mut Kernel) {
 
     // Files: a writable root with a home directory, the Nix store (Node,
     // glibc's loader, its libraries) and npm's ~2,000 files.
-    let root = sys::fs::Tree::empty().dir("/root");
+    let root = purebin_posix::fs::Tree::empty().dir("/root");
     // The project (npm's cache and logs go to /tmp).
     let root = root.file("/proj/package.json", include_bytes!("../files/package.json"));
     let root = root.file("/proj/package-lock.json", include_bytes!("../files/package-lock.json"));
@@ -40,7 +39,7 @@ fn setup(k: &mut Kernel) {
         purebin_net::Sockets::new(registry, fds).register(p);
         purebin::syscalls!(p, {
             // Who am I: npm asks for its groups.
-            GETGROUPS         => sys::process::getgroups_none,
+            GETGROUPS         => purebin_posix::process::getgroups_none,
 
             // npm itself: module resolution (statx on many candidate paths), Node's
             // compile cache in /tmp (written with pwritev, then renamed into place),
@@ -52,7 +51,7 @@ fn setup(k: &mut Kernel) {
             // A failed install removes what it extracted (e.g. a package the
             // kernel couldn't fetch: npm reports it isn't cached).
             UNLINKAT          => files.unlinkat(),
-            GETPPID           => sys::process::getppid,
+            GETPPID           => purebin_posix::process::getppid,
 
             // npm install: its cache in /tmp (pread64, listing directories),
             // extracting the packages into /proj/node_modules, linking
@@ -62,8 +61,8 @@ fn setup(k: &mut Kernel) {
             SYMLINKAT         => files.symlinkat(),
             // Shortcut: modes aren't kept (npm marks bin scripts executable).
             FCHMODAT          => files.fchownat_fchmodat_ignore(),
-            UMASK             => sys::process::umask,
-            GETRUSAGE         => sys::process::getrusage,
+            UMASK             => purebin_posix::process::umask,
+            GETRUSAGE         => purebin_posix::process::getrusage,
         });
     });
     tool.root(node.with_exe(root)).env(&["HOME=/root", "PATH=/usr/bin"]);
@@ -89,9 +88,9 @@ fn setup(k: &mut Kernel) {
     );
     // Its status; once known, what npm installed (its output), compared
     // with programs/npm-install/expected_files/.
-    k.exit_code(purebin::exit_code::phases(&[sys::evaluate(run)], move |_, _| {
-        let out = sys::fs::Var::tree(run.output());
-        sys::fs::export_tree_from(&out, "/proj/node_modules");
-        sys::fs::export_from(&out, "/proj/package-lock.json");
+    k.exit_code(purebin::exit_code::phases(&[purebin_posix::evaluate(run)], move |_, _| {
+        let out = purebin_posix::fs::Var::tree(run.output());
+        purebin_posix::fs::export_tree_from(&out, "/proj/node_modules");
+        purebin_posix::fs::export_from(&out, "/proj/package-lock.json");
     }));
 }

@@ -8,27 +8,26 @@
 #![no_main]
 
 use purebin::Kernel;
-use purebin_posix as sys;
-use sys::run::Tool;
+use purebin_posix::run::Tool;
 
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     let tool = Tool::new(k, "stuck", purebin::include_aligned!("../bin/stuck"), &["/src"], |p, fds, files| {
-        let pipes = sys::pipe::Pipes::new(fds);
+        let pipes = purebin_posix::pipe::Pipes::new(fds);
         purebin::syscalls!(p, {
-            SET_TID_ADDRESS   => sys::process::set_tid_address,
-            IOCTL             => sys::console::ioctl_not_a_tty,
+            SET_TID_ADDRESS   => purebin_posix::process::set_tid_address,
+            IOCTL             => purebin_posix::console::ioctl_not_a_tty,
             OPENAT            => files.openat(),
             CLOSE             => fds.close(),
             WRITE             => fds.write(),
             WRITEV            => fds.writev(),
             READ              => fds.read(),
             PIPE2             => pipes.pipe2(),
-            EXIT_GROUP        => sys::process::exit,
+            EXIT_GROUP        => purebin_posix::process::exit,
         });
     });
-    let src = sys::fs::Source::new();
+    let src = purebin_posix::fs::Source::new();
     src.file("/input.txt", b"one\n");
-    k.exit_code(sys::evaluate(tool.run(&["stuck"], &[src.into()])));
+    k.exit_code(purebin_posix::evaluate(tool.run(&["stuck"], &[src.into()])));
 }

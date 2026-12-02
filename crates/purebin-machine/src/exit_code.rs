@@ -6,17 +6,17 @@
 //!
 //! ```ignore
 //! k.exit_code(p);                                                  // p's exit status
-//! k.exit_code(sys::evaluate(tool.run(&["make"], &[src.into()])));  // a graph's code
-//! k.exit_code(sys::evaluate(sys::graph::first_failure(&[a, b])));   // 0 once both are; known at the first failure
+//! k.exit_code(purebin_posix::evaluate(tool.run(&["make"], &[src.into()])));  // a graph's code
+//! k.exit_code(purebin_posix::evaluate(purebin_posix::graph::first_failure(&[a, b])));   // 0 once both are; known at the first failure
 //! k.exit_code(purebin::exit_code::phases(&[p], |_, status| { /* report */ })); // p's status, after a report
-//! k.exit_code(purebin::exit_code::phases(&[sys::evaluate(read), sys::evaluate(write)], |i, status| ..)); // one after the other
+//! k.exit_code(purebin::exit_code::phases(&[purebin_posix::evaluate(read), purebin_posix::evaluate(write)], |i, status| ..)); // one after the other
 //! ```
 //!
 //! A process and a graph meet only here: a process isn't a node of the
 //! graph. It starts when begun (at boot, or when its phase comes:
 //! [`phases`]), so what it mounts must be ready then; a program that
 //! waits for what the graph computes is a tool's run, and several runs
-//! whose codes merge are a graph (`sys::graph::merge`, `first_failure`): there
+//! whose codes merge are a graph (`purebin_posix::graph::merge`, `first_failure`): there
 //! is no implicit rule.
 
 use core::cell::Cell;

@@ -11,8 +11,7 @@
 extern crate alloc;
 
 use purebin::{Kernel, println};
-use purebin_posix as sys;
-use sys::fs::{Source, Tree};
+use purebin_posix::fs::{Source, Tree};
 use purebin_timeline::Timeline;
 
 purebin::entry!(setup);
@@ -36,17 +35,17 @@ fn setup(k: &mut Kernel) {
         }
         Err(purebin::syscall::Errno::EEXIST) // /out is there
     };
-    let generate = sys::run::Tool::new(k, "gen", purebin::include_aligned!("../bin/gen"), &["/", "/config"], move |p, fds, files| {
+    let generate = purebin_posix::run::Tool::new(k, "gen", purebin::include_aligned!("../bin/gen"), &["/", "/config"], move |p, fds, files| {
         purebin::syscalls!(p, {
-            SET_TID_ADDRESS => sys::process::set_tid_address,
+            SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
             OPENAT          => files.openat(),
             READ            => fds.read(),
             WRITE           => fds.write(),
             WRITEV          => fds.writev(),
             CLOSE           => fds.close(),
             MKDIRAT         => edit,
-            IOCTL           => sys::console::ioctl_not_a_tty,
-            EXIT_GROUP      => sys::process::exit,
+            IOCTL           => purebin_posix::console::ioctl_not_a_tty,
+            EXIT_GROUP      => purebin_posix::process::exit,
         });
     });
     // The config: an input of every run besides the map's own, at
@@ -59,7 +58,7 @@ fn setup(k: &mut Kernel) {
     });
     // The output: the step's status, observed for each version of the
     // config: a.h as published, then the next version.
-    k.exit_code(sys::evaluate(purebin_timeline::steps(step, config.len(), move |n, _| {
+    k.exit_code(purebin_posix::evaluate(purebin_timeline::steps(step, config.len(), move |n, _| {
         let text = step.reader().tree().read("/a.h");
         let text = text.as_deref().unwrap_or(b"(missing)\n");
         println!("[gen ran {}x, published {}x] a.h:", generate.runs(), step.publishes());

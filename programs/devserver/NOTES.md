@@ -65,7 +65,7 @@ file tree program (`net.serving(7001, files)`), after the others
    that execution's tree as the run's result and npm isn't executed (a
    cache hit); the server restarts.
 
-npm is a run of the tool `npm` (`sys::run`, the action cache its engine):
+npm is a run of the tool `npm` (`purebin_posix::run`, the action cache its engine):
 each execution is stored with what it read; an edit of a file it never
 read leaves its result standing (no cache lookup). `xtask test` gives
 every run an empty cache, so the test sees misses first and the hits
@@ -82,6 +82,6 @@ listening on port 8080`, so restarts show on stdout too. `expected.txt` is this 
 ## Shortcuts taken
 
 All of `programs/npm-install`'s (the same syscall table for both
-programs), plus the library's for runs (`sys::run`): changes are
+programs), plus the library's for runs (`purebin_posix::run`): changes are
 noticed only while the CPU is idle, by re-reading what was read (unless
 the input holds the same tree).

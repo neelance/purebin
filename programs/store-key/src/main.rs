@@ -12,9 +12,8 @@
 extern crate alloc;
 
 use purebin::{Kernel, println};
-use purebin_posix as sys;
-use sys::fs::Var;
-use sys::run::Tool;
+use purebin_posix::fs::Var;
+use purebin_posix::run::Tool;
 
 purebin::entry!(setup);
 
@@ -35,8 +34,8 @@ fn setup(k: &mut Kernel) {
     let a = version.run(&["version"], &[src(NPM_26).into()]);
     let b = version.run(&["version"], &[src(NPM_24).into()]);
     // The output: both runs' statuses (b's output, read below).
-    let ran = sys::graph::first_failure(&[a, b]);
-    k.exit_code(purebin::exit_code::phases(&[sys::evaluate(ran)], move |_, _| {
+    let ran = purebin_posix::graph::first_failure(&[a, b]);
+    k.exit_code(purebin::exit_code::phases(&[purebin_posix::evaluate(ran)], move |_, _| {
         let text = b.output().tree().read("/out/result.txt");
         let text = text.as_deref().unwrap_or(b"(nothing)\n");
         println!("b's output: {}", core::str::from_utf8(text).unwrap_or("?").trim_end());
@@ -45,18 +44,18 @@ fn setup(k: &mut Kernel) {
 }
 
 /// What the C program here (musl, stdio) calls, of process `p`.
-fn c_syscalls(p: &purebin::Process, fds: &'static sys::fd::Fds, files: &'static sys::fs::Files) {
+fn c_syscalls(p: &purebin::Process, fds: &'static purebin_posix::fd::Fds, files: &'static purebin_posix::fs::Files) {
     purebin::syscalls!(p, {
-        SET_TID_ADDRESS => sys::process::set_tid_address,
-        SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
-        IOCTL           => sys::console::ioctl_not_a_tty,
+        SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
+        SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
+        IOCTL           => purebin_posix::console::ioctl_not_a_tty,
         OPENAT          => files.openat(),
         READ            => fds.read(),
         WRITEV          => fds.writev(),
         LSEEK           => fds.lseek(),
         CLOSE           => fds.close(),
-        MMAP            => sys::mem::mmap,
-        MUNMAP          => sys::mem::munmap,
-        EXIT_GROUP      => sys::process::exit,
+        MMAP            => purebin_posix::mem::mmap,
+        MUNMAP          => purebin_posix::mem::munmap,
+        EXIT_GROUP      => purebin_posix::process::exit,
     });
 }

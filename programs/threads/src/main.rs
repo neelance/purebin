@@ -5,7 +5,6 @@
 #![no_main]
 
 use purebin::Kernel;
-use purebin_posix as sys;
 
 purebin::entry!(setup);
 
@@ -14,25 +13,25 @@ fn setup(k: &mut Kernel) {
 
     // Static musl C.
     purebin::syscalls!(p, {
-        SET_TID_ADDRESS => sys::process::set_tid_address,
-        IOCTL           => sys::console::ioctl_not_a_tty,
-        WRITEV          => sys::console::writev,
-        EXIT_GROUP      => sys::process::exit,
+        SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
+        IOCTL           => purebin_posix::console::ioctl_not_a_tty,
+        WRITEV          => purebin_posix::console::writev,
+        EXIT_GROUP      => purebin_posix::process::exit,
 
         // pthread_create: thread stack with a guard page, signals blocked around clone.
-        MMAP            => sys::mem::mmap,
+        MMAP            => purebin_posix::mem::mmap,
         // Shortcut: guard pages are not enforced (all pages are RWX).
-        MPROTECT        => sys::ignore,
-        MUNMAP          => sys::mem::munmap,
+        MPROTECT        => purebin_posix::ignore,
+        MUNMAP          => purebin_posix::mem::munmap,
         // Shortcut: no signal is ever delivered.
-        RT_SIGPROCMASK  => sys::signal::rt_sigprocmask_ignore,
-        CLONE           => sys::thread::clone,
+        RT_SIGPROCMASK  => purebin_posix::signal::rt_sigprocmask_ignore,
+        CLONE           => purebin_posix::thread::clone,
 
         // Mutex, condition variable, join, thread exit, the test's yields and sleep.
-        FUTEX           => sys::thread::futex,
-        EXIT            => sys::thread::exit_thread,
-        SCHED_YIELD     => sys::thread::sched_yield,
-        NANOSLEEP       => sys::thread::nanosleep,
+        FUTEX           => purebin_posix::thread::futex,
+        EXIT            => purebin_posix::thread::exit_thread,
+        SCHED_YIELD     => purebin_posix::thread::sched_yield,
+        NANOSLEEP       => purebin_posix::thread::nanosleep,
     });
     k.exit_code(p);
 }

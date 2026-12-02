@@ -4,7 +4,6 @@
 
 use purebin_machine::Process;
 use purebin_net::Sockets;
-use purebin_posix as sys;
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::Files;
 use purebin_posix::random::HostEntropy;
@@ -14,26 +13,26 @@ use purebin_posix::spawn::Processes;
 /// threads' basics.
 pub fn common(p: &'static Process, fds: &'static Fds, files: &'static Files, procs: &'static Processes) {
     purebin_machine::syscalls!(p, {
-        SET_TID_ADDRESS => sys::process::set_tid_address,
-        SET_ROBUST_LIST => sys::thread::set_robust_list,
-        RSEQ            => sys::thread::rseq_unavailable,
-        PRLIMIT64       => sys::process::prlimit64,
-        BRK             => sys::mem::brk,
+        SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
+        SET_ROBUST_LIST => purebin_posix::thread::set_robust_list,
+        RSEQ            => purebin_posix::thread::rseq_unavailable,
+        PRLIMIT64       => purebin_posix::process::prlimit64,
+        BRK             => purebin_posix::mem::brk,
         MMAP            => fds.mmap(), // the loader maps the libraries
-        MUNMAP          => sys::mem::munmap,
-        MREMAP          => sys::mem::mremap_copy,
-        MPROTECT        => sys::ignore,
-        MADVISE         => sys::mem::madvise,
-        RT_SIGACTION    => sys::signal::rt_sigaction_ignore,
-        RT_SIGPROCMASK  => sys::signal::rt_sigprocmask_ignore,
-        GETPID          => sys::process::getpid,
+        MUNMAP          => purebin_posix::mem::munmap,
+        MREMAP          => purebin_posix::mem::mremap_copy,
+        MPROTECT        => purebin_posix::ignore,
+        MADVISE         => purebin_posix::mem::madvise,
+        RT_SIGACTION    => purebin_posix::signal::rt_sigaction_ignore,
+        RT_SIGPROCMASK  => purebin_posix::signal::rt_sigprocmask_ignore,
+        GETPID          => purebin_posix::process::getpid,
         GETPPID         => procs.getppid(),
-        GETUID          => sys::process::getuid_root,
-        GETEUID         => sys::process::getuid_root,
-        GETGID          => sys::process::getuid_root,
-        GETEGID         => sys::process::getuid_root,
-        UNAME           => sys::process::uname,
-        IOCTL           => sys::console::ioctl_not_a_tty,
+        GETUID          => purebin_posix::process::getuid_root,
+        GETEUID         => purebin_posix::process::getuid_root,
+        GETGID          => purebin_posix::process::getuid_root,
+        GETEGID         => purebin_posix::process::getuid_root,
+        UNAME           => purebin_posix::process::uname,
+        IOCTL           => purebin_posix::console::ioctl_not_a_tty,
         OPENAT          => files.openat(),
         NEWFSTATAT      => files.newfstatat(),
         STATX           => files.statx(),
@@ -62,11 +61,11 @@ pub fn common(p: &'static Process, fds: &'static Fds, files: &'static Files, pro
         DUP             => fds.dup(),
         DUP3            => fds.dup3(),
         FTRUNCATE       => fds.ftruncate(),
-        FSYNC           => sys::ignore,
-        FUTEX           => sys::thread::futex,
-        EXIT            => sys::thread::exit_thread,
-        GETTID          => sys::thread::gettid,
-        EXIT_GROUP      => sys::process::exit,
+        FSYNC           => purebin_posix::ignore,
+        FUTEX           => purebin_posix::thread::futex,
+        EXIT            => purebin_posix::thread::exit_thread,
+        GETTID          => purebin_posix::thread::gettid,
+        EXIT_GROUP      => purebin_posix::process::exit,
     });
 }
 
@@ -74,11 +73,11 @@ pub fn common(p: &'static Process, fds: &'static Fds, files: &'static Files, pro
 /// hosts the caller allowed it), the host's clock (certificate dates) and
 /// real randomness (TLS keys), threads.
 pub fn remote(p: &'static Process, fds: &'static Fds, sockets: &'static Sockets, entropy: &'static HostEntropy) {
-    let entropy = sys::random::Entropy::open(entropy);
-    let poll = sys::poll::Poll::new(fds);
+    let entropy = purebin_posix::random::Entropy::open(entropy);
+    let poll = purebin_posix::poll::Poll::new(fds);
     purebin_machine::syscalls!(p, {
-        CLOCK_GETTIME   => sys::time::clock_gettime_host, // certificate dates
-        GETTIMEOFDAY    => sys::time::gettimeofday_host,
+        CLOCK_GETTIME   => purebin_posix::time::clock_gettime_host, // certificate dates
+        GETTIMEOFDAY    => purebin_posix::time::gettimeofday_host,
         GETRANDOM       => entropy.getrandom(),           // TLS keys
         SOCKET          => sockets.socket(),
         CONNECT         => sockets.connect(),
@@ -92,8 +91,8 @@ pub fn remote(p: &'static Process, fds: &'static Fds, sockets: &'static Sockets,
         PPOLL           => poll.ppoll(),
         PSELECT6        => poll.pselect6(),
         EVENTFD2        => poll.eventfd2(),
-        CLONE           => sys::thread::clone, // threads only
-        CLONE3          => sys::thread::clone3,
+        CLONE           => purebin_posix::thread::clone, // threads only
+        CLONE3          => purebin_posix::thread::clone3,
     });
     poll.register_epoll(p); // epoll_create1, epoll_ctl, epoll_pwait
 }
@@ -102,23 +101,23 @@ pub fn remote(p: &'static Process, fds: &'static Fds, sockets: &'static Sockets,
 /// (temporary file names), and the programs it starts through `procs`
 /// (pipes, fork/exec, waiting); no network.
 pub fn git(p: &'static Process, fds: &'static Fds, procs: &'static Processes) {
-    let pipes = sys::pipe::Pipes::new(fds);
-    let poll = sys::poll::Poll::new(fds);
+    let pipes = purebin_posix::pipe::Pipes::new(fds);
+    let poll = purebin_posix::poll::Poll::new(fds);
     purebin_machine::syscalls!(p, {
-        CLOCK_GETTIME   => sys::time::clock_gettime,
-        GETTIMEOFDAY    => sys::time::gettimeofday,
-        GETRANDOM       => sys::random::getrandom_deterministic, // temporary file names
-        SOCKET          => sys::unavailable, // glibc asks nscd first
+        CLOCK_GETTIME   => purebin_posix::time::clock_gettime,
+        GETTIMEOFDAY    => purebin_posix::time::gettimeofday,
+        GETRANDOM       => purebin_posix::random::getrandom_deterministic, // temporary file names
+        SOCKET          => purebin_posix::unavailable, // glibc asks nscd first
         PIPE2           => pipes.pipe2(),
         PPOLL           => poll.ppoll(),
         PSELECT6        => poll.pselect6(),
         CLONE           => procs.clone(),
-        CLONE3          => sys::unavailable, // glibc then uses clone
+        CLONE3          => purebin_posix::unavailable, // glibc then uses clone
         EXECVE          => procs.execve(),
         WAIT4           => procs.wait4(),
-        SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
-        SYSINFO         => sys::process::sysinfo,
-        MEMBARRIER      => sys::ignore, // one CPU: every barrier holds already
-        SETITIMER       => sys::ignore, // the progress display's timer (no signals: never fires)
+        SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
+        SYSINFO         => purebin_posix::process::sysinfo,
+        MEMBARRIER      => purebin_posix::ignore, // one CPU: every barrier holds already
+        SETITIMER       => purebin_posix::ignore, // the progress display's timer (no signals: never fires)
     });
 }

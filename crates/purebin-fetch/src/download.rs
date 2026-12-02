@@ -204,23 +204,22 @@ impl Downloads {
             let sockets = Sockets::new(net, fds);
             outbound.add(sockets);
             let poll = purebin_posix::poll::Poll::new(fds);
-            use purebin_posix as sys;
             purebin_machine::syscalls!(p, {
-                SET_TID_ADDRESS => sys::process::set_tid_address,
-                SET_ROBUST_LIST => sys::thread::set_robust_list,
-                RSEQ            => sys::thread::rseq_unavailable,
-                PRLIMIT64       => sys::process::prlimit64,
-                IOCTL           => sys::console::ioctl_not_a_tty,
-                RT_SIGACTION    => sys::signal::rt_sigaction_ignore,
-                RT_SIGPROCMASK  => sys::signal::rt_sigprocmask_ignore,
+                SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
+                SET_ROBUST_LIST => purebin_posix::thread::set_robust_list,
+                RSEQ            => purebin_posix::thread::rseq_unavailable,
+                PRLIMIT64       => purebin_posix::process::prlimit64,
+                IOCTL           => purebin_posix::console::ioctl_not_a_tty,
+                RT_SIGACTION    => purebin_posix::signal::rt_sigaction_ignore,
+                RT_SIGPROCMASK  => purebin_posix::signal::rt_sigprocmask_ignore,
                 MMAP            => fds.mmap(), // the loader maps the libraries
-                MUNMAP          => sys::mem::munmap,
-                MREMAP          => sys::mem::mremap_copy,
-                BRK             => sys::mem::brk,
-                MPROTECT        => sys::ignore,
-                MADVISE         => sys::mem::madvise,
-                CLOCK_GETTIME   => sys::time::clock_gettime_host, // certificate dates
-                GETTIMEOFDAY    => sys::time::gettimeofday_host,
+                MUNMAP          => purebin_posix::mem::munmap,
+                MREMAP          => purebin_posix::mem::mremap_copy,
+                BRK             => purebin_posix::mem::brk,
+                MPROTECT        => purebin_posix::ignore,
+                MADVISE         => purebin_posix::mem::madvise,
+                CLOCK_GETTIME   => purebin_posix::time::clock_gettime_host, // certificate dates
+                GETTIMEOFDAY    => purebin_posix::time::gettimeofday_host,
                 GETRANDOM       => entropy.getrandom(),           // TLS keys
                 OPENAT          => files.openat(),
                 NEWFSTATAT      => files.newfstatat(),
@@ -249,18 +248,18 @@ impl Downloads {
                 EPOLL_CREATE1   => poll.epoll_create1(),
                 EPOLL_CTL       => poll.epoll_ctl(),
                 EPOLL_PWAIT     => poll.epoll_pwait(),
-                CLONE           => sys::thread::clone, // threads only
-                CLONE3          => sys::thread::clone3,
-                FUTEX           => sys::thread::futex,
-                EXIT            => sys::thread::exit_thread,
-                GETTID          => sys::thread::gettid,
-                GETPID          => sys::process::getpid,
-                UNAME           => sys::process::uname,
-                GETUID          => sys::process::getuid_root,
-                GETEUID         => sys::process::getuid_root,
-                GETGID          => sys::process::getuid_root,
-                GETEGID         => sys::process::getuid_root,
-                EXIT_GROUP      => sys::process::exit,
+                CLONE           => purebin_posix::thread::clone, // threads only
+                CLONE3          => purebin_posix::thread::clone3,
+                FUTEX           => purebin_posix::thread::futex,
+                EXIT            => purebin_posix::thread::exit_thread,
+                GETTID          => purebin_posix::thread::gettid,
+                GETPID          => purebin_posix::process::getpid,
+                UNAME           => purebin_posix::process::uname,
+                GETUID          => purebin_posix::process::getuid_root,
+                GETEUID         => purebin_posix::process::getuid_root,
+                GETGID          => purebin_posix::process::getuid_root,
+                GETEGID         => purebin_posix::process::getuid_root,
+                EXIT_GROUP      => purebin_posix::process::exit,
             });
         });
         // OpenSSL would probe the CPU by trying instructions and catching

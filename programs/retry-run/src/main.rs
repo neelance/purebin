@@ -10,12 +10,11 @@
 #![no_std]
 #![no_main]
 
-use sys::graph::ExitCode;
-use sys::graph::Node;
+use purebin_posix::graph::ExitCode;
+use purebin_posix::graph::Node;
 use purebin::{Kernel, println};
-use purebin_posix as sys;
-use sys::fs::Tree;
-use sys::run::{Run, Tool};
+use purebin_posix::fs::Tree;
+use purebin_posix::run::{Run, Tool};
 
 purebin::entry!(setup);
 
@@ -41,27 +40,27 @@ fn setup(k: &mut Kernel) {
     let tool = Tool::new(k, "writer", purebin::include_aligned!("../bin/writer"), &[], |p, fds, files| {
         files.ram_limit(256 << 10); // the writer wants 1 MiB
         purebin::syscalls!(p, {
-            SET_TID_ADDRESS => sys::process::set_tid_address,
-            SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
-            IOCTL           => sys::console::ioctl_not_a_tty,
+            SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
+            SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
+            IOCTL           => purebin_posix::console::ioctl_not_a_tty,
             OPENAT          => files.openat(),
             WRITE           => fds.write(),
             WRITEV          => fds.writev(),
             CLOSE           => fds.close(),
-            MMAP            => sys::mem::mmap,
-            MUNMAP          => sys::mem::munmap,
-            BRK             => sys::mem::brk,
-            EXIT_GROUP      => sys::process::exit,
+            MMAP            => purebin_posix::mem::mmap,
+            MUNMAP          => purebin_posix::mem::munmap,
+            BRK             => purebin_posix::mem::brk,
+            EXIT_GROUP      => purebin_posix::process::exit,
         });
     });
     tool.root(Tree::empty().dir("/tmp")).retry_backoff(50, 1_000);
     let run = tool.run(&["writer"], &[]);
     let thrice: &'static Thrice = alloc::boxed::Box::leak(alloc::boxed::Box::new(Thrice(run)));
     let start = purebin::clock::uptime_ns();
-    k.exit_code(purebin::exit_code::phases(&[sys::evaluate(thrice)], move |_, status| {
+    k.exit_code(purebin::exit_code::phases(&[purebin_posix::evaluate(thrice)], move |_, status| {
         // Two waits, 50 and 100 ms: at least 150 ms in all.
         let waited = (purebin::clock::uptime_ns() - start) / 1_000_000 >= 150;
-        let aborted = matches!(run.last_execution().state, sys::run::execution::State::Aborted(_));
+        let aborted = matches!(run.last_execution().state, purebin_posix::run::execution::State::Aborted(_));
         println!("writer: executed {}x, the last aborted: {aborted}; waited 150 ms or more: {waited}; status {status}", run.executions());
     }));
 }

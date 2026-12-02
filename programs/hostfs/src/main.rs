@@ -5,7 +5,6 @@
 #![no_main]
 
 use purebin::Kernel;
-use purebin_posix as sys;
 
 purebin::entry!(setup);
 
@@ -13,19 +12,19 @@ fn setup(k: &mut Kernel) {
     let p = k.process(purebin::include_aligned!("../bin/hostfs"), &["hostfs"]);
 
     // `/` in RAM, the host directory at /app.
-    let root = sys::fs::Tree::empty();
-    let fds = sys::fd::Fds::new(p);
-    let files = sys::fs::Files::new(fds, root);
+    let root = purebin_posix::fs::Tree::empty();
+    let fds = purebin_posix::fd::Fds::new(p);
+    let files = purebin_posix::fs::Files::new(fds, root);
     files.mount_read_only("/app", purebin_host::Host::new(purebin_host::host_dir!("../share")));
 
     purebin::syscalls!(p, {
-        SET_TID_ADDRESS   => sys::process::set_tid_address,
-        IOCTL             => sys::console::ioctl_not_a_tty,
-        EXIT_GROUP        => sys::process::exit,
+        SET_TID_ADDRESS   => purebin_posix::process::set_tid_address,
+        IOCTL             => purebin_posix::console::ioctl_not_a_tty,
+        EXIT_GROUP        => purebin_posix::process::exit,
         READLINKAT        => files.readlinkat(),
         OPENAT            => files.openat(),
         CLOSE             => fds.close(),
-        WRITEV            => sys::console::writev,
+        WRITEV            => purebin_posix::console::writev,
         READ              => fds.read(),
         LSEEK             => fds.lseek(),
         NEWFSTATAT        => files.newfstatat(),
@@ -33,10 +32,10 @@ fn setup(k: &mut Kernel) {
         MKDIRAT           => files.mkdirat(),
         UNLINKAT          => files.unlinkat(),
         FCNTL             => fds.fcntl(),
-        MMAP              => sys::mem::mmap,
-        MUNMAP            => sys::mem::munmap,
+        MMAP              => purebin_posix::mem::mmap,
+        MUNMAP            => purebin_posix::mem::munmap,
         GETDENTS64        => fds.getdents64(),
-        SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
+        SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
     });
     k.exit_code(p);
 }

@@ -8,9 +8,8 @@
 #![no_main]
 
 use purebin::Kernel;
-use purebin_posix as sys;
-use sys::fs::Tree;
-use sys::run::Tool;
+use purebin_posix::fs::Tree;
+use purebin_posix::run::Tool;
 
 purebin::entry!(setup);
 
@@ -27,10 +26,10 @@ fn setup(k: &mut Kernel) {
     // tree it writes over.
     let tool = Tool::new(k, "overlay", purebin::include_aligned!("../bin/overlay"), &["/in", "/store"], |p, fds, files| {
         purebin::syscalls!(p, {
-            SET_TID_ADDRESS   => sys::process::set_tid_address,
-            IOCTL             => sys::console::ioctl_not_a_tty,
-            EXIT_GROUP        => sys::process::exit,
-            SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
+            SET_TID_ADDRESS   => purebin_posix::process::set_tid_address,
+            IOCTL             => purebin_posix::console::ioctl_not_a_tty,
+            EXIT_GROUP        => purebin_posix::process::exit,
+            SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
             OPENAT            => files.openat(),
             NEWFSTATAT        => files.newfstatat(),
             RENAMEAT          => files.renameat(),
@@ -53,5 +52,5 @@ fn setup(k: &mut Kernel) {
     let inputs = [input.into(), store.into()];
     let first = tool.run(&["overlay"], &inputs);
     let again = tool.run(&["overlay", "again"], &inputs);
-    k.exit_code(purebin::exit_code::phases(&[sys::evaluate(first), sys::evaluate(again)], |_, _| {}));
+    k.exit_code(purebin::exit_code::phases(&[purebin_posix::evaluate(first), purebin_posix::evaluate(again)], |_, _| {}));
 }

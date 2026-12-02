@@ -9,7 +9,6 @@
 use core::cell::Cell;
 
 use purebin::{Kernel, println};
-use purebin_posix as sys;
 
 purebin::entry!(setup);
 
@@ -23,13 +22,13 @@ struct Reports(Cell<usize>);
 unsafe impl Sync for Reports {}
 
 fn setup(k: &mut Kernel) {
-    let hello = sys::run::Tool::new(k, "hello", purebin::include_aligned!("../bin/hello"), &[], |p, _, _| {
+    let hello = purebin_posix::run::Tool::new(k, "hello", purebin::include_aligned!("../bin/hello"), &[], |p, _, _| {
         purebin::syscalls!(p, {
-            WRITE      => sys::console::write,
-            EXIT_GROUP => sys::process::exit,
+            WRITE      => purebin_posix::console::write,
+            EXIT_GROUP => purebin_posix::process::exit,
         });
     });
-    let mut code: &'static dyn sys::graph::ExitCode = hello.run(&["hello"], &[]);
+    let mut code: &'static dyn purebin_posix::graph::ExitCode = hello.run(&["hello"], &[]);
     for i in 0..DEPTH {
         code = purebin_timeline::steps(code, 1, move |_, status| {
             REPORTS.0.set(REPORTS.0.get() + 1);
@@ -38,5 +37,5 @@ fn setup(k: &mut Kernel) {
             }
         });
     }
-    k.exit_code(sys::evaluate(code));
+    k.exit_code(purebin_posix::evaluate(code));
 }

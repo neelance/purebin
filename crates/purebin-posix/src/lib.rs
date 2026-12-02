@@ -1,12 +1,12 @@
 //! Ready-made syscall handlers: plain functions you register one by one.
 //!
 //! ```ignore
-//! p.syscall(nr::WRITE, sys::console::write);
-//! p.syscall(nr::MPROTECT, sys::ignore); // shortcut visible at the call site
+//! p.syscall(nr::WRITE, purebin_posix::console::write);
+//! p.syscall(nr::MPROTECT, purebin_posix::ignore); // shortcut visible at the call site
 //! ```
 //!
 //! Handlers that need state belong to a subsystem instance and are bound to
-//! it: `let fds = sys::fd::Fds::new(p);` then `p.syscall(nr::READ, fds.read())`
+//! it: `let fds = purebin_posix::fd::Fds::new(p);` then `p.syscall(nr::READ, fds.read())`
 //! (see [`fd`], [`fs`], [`poll`]). A kernel only contains the subsystems it
 //! creates.
 //!

@@ -20,7 +20,7 @@ podman machine ssh 'd=$(mktemp -d) && cd $d && cat > ./cpp-threads && chmod +x .
 
 - `mprotect` and guard pages are ignored: glibc protects thread stack
   guard pages (`mprotect`, and `madvise(MADV_GUARD_INSTALL)` in recent
-  versions); here all pages stay accessible (`sys::mem::madvise` only
+  versions); here all pages stay accessible (`purebin_posix::mem::madvise` only
   frees pages for `MADV_DONTNEED`/`MADV_FREE`). `munmap` frees the pages'
   RAM, but the addresses are never reused (glibc frees cached stacks).
 - Signals are never delivered: glibc's `pthread_create` installs a
@@ -33,7 +33,7 @@ podman machine ssh 'd=$(mktemp -d) && cd $d && cat > ./cpp-threads && chmod +x .
   workers are shorter than a slice, so they mostly run one after another
   (8 threads, 4 `futex` calls). The test checks that the
   results are right, not contention.
-- glibc 2.34+ creates threads with `clone3` (`sys::thread::clone3`); it
+- glibc 2.34+ creates threads with `clone3` (`purebin_posix::thread::clone3`); it
   would fall back to `clone` on `ENOSYS`.
 
 ## Where the binaries come from

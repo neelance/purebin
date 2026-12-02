@@ -13,7 +13,7 @@ it with Go from the Nix store, once (see "How it's built").
   a spare M. With one CPU (`sched_getaffinity`), GOMAXPROCS is 1, so every
   goroutine runs on one thread; the others sleep in `futex`/`nanosleep`.
   Threads are switched at blocking syscalls and in 10 ms slices by the
-  timer (`sys::thread`, see the guide's Threads section).
+  timer (`purebin_posix::thread`, see the guide's Threads section).
 - **The timer** is Go's network poller: `epoll_create1` + an `eventfd`, then
   `epoll_pwait` with a 15 ms timeout while every goroutine waits.
 - **Memory.** Go reserves ~600 MiB of address space up front (`PROT_NONE`)
@@ -26,7 +26,7 @@ it with Go from the Nix store, once (see "How it's built").
 - `munmap` frees the pages' RAM, but the addresses are never reused. The
   program touches only a few MiB; the unmapped ranges are failed
   address-hint reservations.
-- `madvise` (`sys::mem::madvise`): `MADV_DONTNEED` frees the pages, which
+- `madvise` (`purebin_posix::mem::madvise`): `MADV_DONTNEED` frees the pages, which
   read as zero again (Go's scavenger reuses them as zeroed: ignoring it
   corrupted the go command that builds this program); huge-page hints do
   nothing.
@@ -62,7 +62,7 @@ it with Go from the Nix store, once (see "How it's built").
   Hydra's `nixpkgs:unstable:go.aarch64-linux`, build 354496167), fetched
   with its closure by `purebin_fetch::nix` (234 MB unpacked: GOROOT holds
   the standard library's source).
-- **The build** is a tool's run (`sys::run::Tool`): `go -C /src build -o
+- **The build** is a tool's run (`purebin_posix::run::Tool`): `go -C /src build -o
   /out/gostuff .` on the store at `/nix/store` and the source at `/src`,
   in a root (`Tool::root`) (`/tmp`: `HOME`, `GOCACHE`, `GOPATH`, gone after the
   run). Its environment: `GOTOOLCHAIN=local`, `GOPROXY=off` (nothing is
@@ -74,7 +74,7 @@ it with Go from the Nix store, once (see "How it's built").
 - **Its tools**: the go command starts `compile`, `asm` and `link` from
   GOROOT's `pkg/tool/linux_arm64/` with vfork and `execve` (112 of them
   for this program: the standard library packages it imports, then the
-  link). `sys::spawn::Processes` decides those execs (`on_exec` on the
+  link). `purebin_posix::spawn::Processes` decides those execs (`on_exec` on the
   tool's program, adopted with `Processes::adopt`; each go process says
   it `started`); the tools share the go process's files
   (`Files::share`). The go command and the tools have tables of their
@@ -110,7 +110,7 @@ relies on): a record from before would otherwise stand.
 
 - `madvise(MADV_DONTNEED)` that frees pages (Go's scavenger reuses them
   as zeroed; ignoring it corrupted the go command's heap):
-  `sys::mem::madvise`, now in every table that had `madvise` ignored.
+  `purebin_posix::mem::madvise`, now in every table that had `madvise` ignored.
 - The heap giving freed page blocks back, and program pages taken from
   freed runs: a decompressed NAR (234 MB here) stayed the heap's
   forever, leaving 215 MiB for programs.

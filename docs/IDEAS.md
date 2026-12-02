@@ -105,7 +105,7 @@ Reference paths are relative to the upstream repositories:
 ## Node and npm
 
 - **npm with install scripts** (packages that run `node-gyp` or shell
-  scripts) need spawn/exec in npm's kernel (`sys::spawn`).
+  scripts) need spawn/exec in npm's kernel (`purebin_posix::spawn`).
 - **npm's updated lockfile as an output**: with
   `Lockfile::Unpinned`, `npm install --no-save` installs what the
   lockfile doesn't pin but writes no lockfile (`/app` is read-only for
@@ -210,10 +210,10 @@ Reference paths are relative to the upstream repositories:
 ## Simpler structure (second comparison, 2026-11-23)
 
 The second comparison with Starnix and gVisor asked what would make
-purebin simpler. Done: the descriptor layer (`sys::fd::Open`: access
+purebin simpler. Done: the descriptor layer (`purebin_posix::fd::Open`: access
 mode, offset, `O_APPEND`, `O_NONBLOCK` and blocking for every kind of
 file; files return `EAGAIN`) and one byte channel for pipes and sockets
-(`sys::pipe::Chan`). Left, each a simplification of its own:
+(`purebin_posix::pipe::Chan`). Left, each a simplification of its own:
 
 - **One-component lookups**: `lookup(dir, name)` with entries stored as
   {parent, name} would make renaming a directory easy and make `Host`'s

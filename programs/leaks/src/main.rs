@@ -12,7 +12,6 @@ use core::cell::Cell;
 
 use purebin::syscall::Errno;
 use purebin::{Kernel, println};
-use purebin_posix as sys;
 
 purebin::entry!(setup);
 
@@ -22,12 +21,12 @@ fn in_use() -> (usize, usize) {
 }
 
 fn setup(k: &mut Kernel) {
-    let procs = sys::spawn::Processes::new();
+    let procs = purebin_posix::spawn::Processes::new();
     let elf = purebin::include_aligned!("../bin/spawner");
     let child = procs.program(k, "child", elf, |p, _fds, _files| {
         purebin::syscalls!(p, {
-            SET_TID_ADDRESS => sys::process::set_tid_address,
-            EXIT_GROUP      => sys::process::exit,
+            SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
+            EXIT_GROUP      => purebin_posix::process::exit,
         });
     });
     // sync(): after the 10th child, then after the 100th.
@@ -43,23 +42,23 @@ fn setup(k: &mut Kernel) {
         Ok(0)
     };
     let parent = k.process(elf, &["spawner"]);
-    procs.process(parent, sys::fs::Tree::empty(), move |p, fds, _files| {
+    procs.process(parent, purebin_posix::fs::Tree::empty(), move |p, fds, _files| {
         purebin::syscalls!(p, {
-            SET_TID_ADDRESS => sys::process::set_tid_address,
-            RT_SIGPROCMASK  => sys::signal::rt_sigprocmask_ignore,
-            PIPE2           => sys::pipe::Pipes::new(fds).pipe2(),
+            SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
+            RT_SIGPROCMASK  => purebin_posix::signal::rt_sigprocmask_ignore,
+            PIPE2           => purebin_posix::pipe::Pipes::new(fds).pipe2(),
             READ            => fds.read(),
             WRITE           => fds.write(),
             DUP3            => fds.dup3(),
             FCNTL           => fds.fcntl(),
-            MMAP            => sys::mem::mmap,
-            MUNMAP          => sys::mem::munmap,
+            MMAP            => purebin_posix::mem::mmap,
+            MUNMAP          => purebin_posix::mem::munmap,
             CLONE           => procs.clone(),
             EXECVE          => procs.execve(),
             WAIT4           => procs.wait4(),
             CLOSE           => fds.close(),
             SYNC            => measure,
-            EXIT_GROUP      => sys::process::exit,
+            EXIT_GROUP      => purebin_posix::process::exit,
         });
     });
     procs.on_exec(parent.program(), move |e| match e.path() {

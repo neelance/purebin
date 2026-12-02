@@ -1,4 +1,4 @@
-//! [`Subsystem`]: how a subsystem instance (e.g. `sys::fs::Files`) takes
+//! [`Subsystem`]: how a subsystem instance (e.g. `purebin_posix::fs::Files`) takes
 //! part outside syscalls, its registration (the kernel's, or one
 //! process's image's), and polling devices.
 
@@ -17,7 +17,7 @@ pub(crate) fn hooks(p: &Process) -> impl Iterator<Item = &'static dyn Subsystem>
     own.iter().copied().chain(subsystems())
 }
 
-/// How a subsystem instance (e.g. `sys::fs::Files`) takes part in work
+/// How a subsystem instance (e.g. `purebin_posix::fs::Files`) takes part in work
 /// outside syscalls. The core knows subsystems only through this; every
 /// method has a default that does nothing. Register with
 /// [`register_subsystem`].

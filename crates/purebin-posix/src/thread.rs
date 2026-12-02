@@ -111,7 +111,7 @@ pub(crate) fn spawn_thread(ctx: &mut purebin_machine::Ctx, flags: u64, stack: u6
 handler! {
     /// `exit(status)`: ends the calling thread. Its `CLONE_CHILD_CLEARTID`
     /// word is zeroed and futex-woken. The last thread to exit ends the
-    /// program with its status. (`exit_group` is [`sys::process::exit`](crate::process::exit).)
+    /// program with its status. (`exit_group` is [`purebin_posix::process::exit`](crate::process::exit).)
     pub fn exit_thread(_ctx, status: i32) -> SysResult {
         thread::exit_current((status & 0xff) as u32);
         Ok(0)

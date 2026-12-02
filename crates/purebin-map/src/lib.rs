@@ -5,7 +5,7 @@
 //!
 //! ```ignore
 //! cache.use_for_runs();                      // runs answered from the action cache (else always executed)
-//! let generate = sys::run::Tool::new(k, "gen", GEN, &["/"], |p, fds, files| {
+//! let generate = purebin_posix::run::Tool::new(k, "gen", GEN, &["/"], |p, fds, files| {
 //!     purebin_machine::syscalls!(p, { OPENAT => files.openat(), READ => fds.read(), /* ... */ });
 //! });
 //! let step = Map::new("codegen", input, move |tree, g| {

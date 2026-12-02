@@ -7,8 +7,7 @@
 #![no_main]
 
 use purebin::Kernel;
-use purebin_posix as sys;
-use sys::run::Tool;
+use purebin_posix::run::Tool;
 
 purebin::entry!(setup);
 
@@ -24,10 +23,10 @@ fn setup(k: &mut Kernel) {
             STATX => files.statx(),
         });
     });
-    tool.root(node.with_exe(sys::fs::Tree::empty().file("/bench.js", include_bytes!("../files/bench.js"))));
+    tool.root(node.with_exe(purebin_posix::fs::Tree::empty().file("/bench.js", include_bytes!("../files/bench.js"))));
     // The second run once the first ended, so they don't share the CPU:
     // the same script with V8's interpreter only.
     let jit = tool.run(&["node", "/bench.js"], &[node.store().into()]);
     let jitless = tool.run(&["node", "--jitless", "/bench.js"], &[node.store().into()]);
-    k.exit_code(purebin::exit_code::phases(&[sys::evaluate(jit), sys::evaluate(jitless)], |_, _| {}));
+    k.exit_code(purebin::exit_code::phases(&[purebin_posix::evaluate(jit), purebin_posix::evaluate(jitless)], |_, _| {}));
 }

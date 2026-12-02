@@ -1,4 +1,4 @@
-//! Kernel for a program that starts another (`sys::spawn`): `bin/parent`
+//! Kernel for a program that starts another (`purebin_posix::spawn`): `bin/parent`
 //! calls `posix_spawn` (vfork, then `execve`) with the child's stdout on a
 //! pipe, reads it and waits for the child. Which program an `execve`
 //! starts is decided here, by the parent's exec handler, not by a file
@@ -10,45 +10,44 @@
 
 use purebin::syscall::Errno;
 use purebin::Kernel;
-use purebin_posix as sys;
 
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let procs = sys::spawn::Processes::new();
+    let procs = purebin_posix::spawn::Processes::new();
 
     let child = procs.program(k, "child", purebin::include_aligned!("../bin/child"), |p, fds, _files| {
         purebin::syscalls!(p, {
-            SET_TID_ADDRESS => sys::process::set_tid_address,
-            GETPID          => sys::process::getpid,
+            SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
+            GETPID          => purebin_posix::process::getpid,
             GETPPID         => procs.getppid(),
-            IOCTL           => sys::console::ioctl_not_a_tty,
+            IOCTL           => purebin_posix::console::ioctl_not_a_tty,
             WRITEV          => fds.writev(),
-            EXIT_GROUP      => sys::process::exit,
+            EXIT_GROUP      => purebin_posix::process::exit,
         });
     });
 
     let parent = k.process(purebin::include_aligned!("../bin/parent"), &["parent"]);
-    procs.process(parent, sys::fs::Tree::empty(), move |p, fds, _files| {
+    procs.process(parent, purebin_posix::fs::Tree::empty(), move |p, fds, _files| {
         purebin::syscalls!(p, {
-            SET_TID_ADDRESS => sys::process::set_tid_address,
-            GETPID          => sys::process::getpid,
-            IOCTL           => sys::console::ioctl_not_a_tty,
-            PIPE2           => sys::pipe::Pipes::new(fds).pipe2(),
+            SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
+            GETPID          => purebin_posix::process::getpid,
+            IOCTL           => purebin_posix::console::ioctl_not_a_tty,
+            PIPE2           => purebin_posix::pipe::Pipes::new(fds).pipe2(),
             READ            => fds.read(),
             WRITEV          => fds.writev(),
             WRITE           => fds.write(),
             CLOSE           => fds.close(),
             DUP3            => fds.dup3(),
             FCNTL           => fds.fcntl(),
-            RT_SIGPROCMASK  => sys::signal::rt_sigprocmask_ignore,
-            SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
-            MMAP            => sys::mem::mmap,
-            MUNMAP          => sys::mem::munmap,
+            RT_SIGPROCMASK  => purebin_posix::signal::rt_sigprocmask_ignore,
+            SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
+            MMAP            => purebin_posix::mem::mmap,
+            MUNMAP          => purebin_posix::mem::munmap,
             CLONE           => procs.clone(),
             EXECVE          => procs.execve(),
             WAIT4           => procs.wait4(),
-            EXIT_GROUP      => sys::process::exit,
+            EXIT_GROUP      => purebin_posix::process::exit,
         });
     });
 

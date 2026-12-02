@@ -6,9 +6,9 @@
 //! syscall table.
 //!
 //! ```ignore
-//! let procs = sys::spawn::Processes::new();
+//! let procs = purebin_posix::spawn::Processes::new();
 //! let child = procs.program(k, "child", CHILD_ELF, |p, fds, files| {
-//!     purebin_machine::syscalls!(p, { OPENAT => files.openat(), WRITE => fds.write(), EXIT_GROUP => sys::process::exit });
+//!     purebin_machine::syscalls!(p, { OPENAT => files.openat(), WRITE => fds.write(), EXIT_GROUP => purebin_posix::process::exit });
 //! });
 //! let parent = k.process(PARENT_ELF, &["parent"]);
 //! let files = procs.process(parent, root, |p, fds, files| {
@@ -330,7 +330,7 @@ pub mod handlers {
 
     handler! {
         /// `clone(flags, stack, parent_tid, tls, child_tid)`: threads
-        /// (`CLONE_THREAD`) as [`sys::thread::clone`](crate::thread::clone);
+        /// (`CLONE_THREAD`) as [`purebin_posix::thread::clone`](crate::thread::clone);
         /// `CLONE_VM | CLONE_VFORK` makes a child process that runs in the
         /// caller's memory on `stack` until it execs or exits, while the
         /// caller waits; returns its pid. Without `CLONE_VM` (`fork`), the
@@ -349,7 +349,7 @@ pub mod handlers {
             }
             let parent = ctx.caller();
             let (Some(setup), Some(pfds), Some(files)) = (this.setup_of(parent.program()), this.fds_of(parent, None), this.files_of(parent)) else {
-                return Err(ctx.unsupported(Errno::ENOSYS, format_args!("a child of a program not made by sys::spawn::Processes")));
+                return Err(ctx.unsupported(Errno::ENOSYS, format_args!("a child of a program not made by purebin_posix::spawn::Processes")));
             };
             let frame = crate::thread::child_frame(ctx, stack);
             let set_up = |c: &'static Process| this.set_up_image(c, &setup, files);
@@ -405,7 +405,7 @@ pub mod handlers {
                 Decision::RunAs(t, argv) => (t, Some(argv)),
             };
             let (Some(setup), Some(old), Some(files)) = (this.setup_of(program), this.fds_of(me, None), this.files_of(me)) else {
-                return Err(ctx.unsupported(Errno::ENOEXEC, format_args!("exec {path}: a program or program not made by sys::spawn::Processes")));
+                return Err(ctx.unsupported(Errno::ENOEXEC, format_args!("exec {path}: a program or program not made by purebin_posix::spawn::Processes")));
             };
             // Its binary, as the caller's files have it (the new image's
             // setup decides; mostly the same files): else nothing changes.

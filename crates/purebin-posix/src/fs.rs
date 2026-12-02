@@ -2,11 +2,11 @@
 //! (`openat`, `newfstatat`, `mkdirat`, `unlinkat`, `renameat`, ...).
 //!
 //! ```ignore
-//! let root = sys::fs::Tree::empty()              // a tree: a value
+//! let root = purebin_posix::fs::Tree::empty()              // a tree: a value
 //!     .file("/data/in.txt", include_bytes!("../files/in.txt"))
 //!     .dir("/tmp");
-//! let fds = sys::fd::Fds::new(p);
-//! let files = sys::fs::Files::new(fds, root);     // `root` mounted at `/`
+//! let fds = purebin_posix::fd::Fds::new(p);
+//! let files = purebin_posix::fs::Files::new(fds, root);     // `root` mounted at `/`
 //! files.mount("/src", src);                       // more: trees, variables
 //! files.export("/out/report.txt");                // sent to the host at exit
 //! p.syscall(nr::OPENAT, files.openat());
@@ -476,7 +476,7 @@ struct Mount {
 }
 
 /// The mount table and the path syscalls of a program and of the processes
-/// it starts that share them ([`sys::spawn`](crate::spawn): a child's
+/// it starts that share them ([`purebin_posix::spawn`](crate::spawn): a child's
 /// are its parent's); each process opens files
 /// into its own descriptor table (see the [module docs](self)).
 pub struct Files {
@@ -525,7 +525,7 @@ impl Files {
     /// exports and the missing-system-files line to the exit. The
     /// program writes in a layer over the root and its mounts, empty at
     /// each run's start (`fs/overlay.rs`). Processes it starts share
-    /// all of it ([`sys::spawn`](crate::spawn)).
+    /// all of it ([`purebin_posix::spawn`](crate::spawn)).
     pub fn new(fds: &'static Fds, root: impl Into<Mounted>) -> &'static Files {
         let files = Box::leak(Box::new(Files {
             fds: RefCell::new(alloc::vec![fds]),
@@ -546,7 +546,7 @@ impl Files {
 
     /// The process with descriptor table `fds` (one its program started)
     /// uses these files too: its reads count as the program's, it sees the
-    /// same snapshots ([`sys::spawn`](crate::spawn) does it for each
+    /// same snapshots ([`purebin_posix::spawn`](crate::spawn) does it for each
     /// child).
     pub fn share(&'static self, fds: &'static Fds) -> &'static Self {
         // Each image's table, once: a pooled image comes back with it (its

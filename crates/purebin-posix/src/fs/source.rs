@@ -2,7 +2,7 @@
 //! one tree per run: a variable ([`Var`]) whose edits make new trees.
 //!
 //! ```ignore
-//! let app = sys::fs::Source::new();
+//! let app = purebin_posix::fs::Source::new();
 //! app.file("/package.json", include_bytes!("../app/package.json"));
 //! files.mount("/app", app);            // read-only; fixed for each run
 //! // later (the harness): a new tree, for the next run
@@ -13,7 +13,7 @@
 //! Read tracking ([`Files::inputs`](super::Files::inputs)) records what
 //! the run saw and compares it with the source as it is now, so an edit
 //! still makes a tool's run execute again. Processes a program starts see the
-//! same tree: they share its files ([`sys::spawn`](crate::spawn)).
+//! same tree: they share its files ([`purebin_posix::spawn`](crate::spawn)).
 
 use alloc::boxed::Box;
 use core::cell::RefCell;

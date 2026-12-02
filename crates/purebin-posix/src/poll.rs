@@ -3,14 +3,14 @@
 //! even in programs without network I/O: its timers rely on it).
 //!
 //! ```ignore
-//! let fds = sys::fd::Fds::new(p);
-//! let poll = sys::poll::Poll::new(fds);
+//! let fds = purebin_posix::fd::Fds::new(p);
+//! let poll = purebin_posix::poll::Poll::new(fds);
 //! p.syscall(nr::EVENTFD2, poll.eventfd2());
 //! p.syscall(nr::EPOLL_PWAIT, poll.epoll_pwait());
 //! ```
 //!
 //! Eventfds and epoll instances are open files in the descriptor table
-//! ([`sys::fd`](crate::fd)), so `read`, `write` and `close` on them
+//! ([`purebin_posix::fd`](crate::fd)), so `read`, `write` and `close` on them
 //! are `fds`' handlers.
 //!
 //! Readiness comes from each open file ([`OpenFile::readiness`]): an

@@ -54,10 +54,10 @@ when `munmap` didn't free yet: V8 reuses its own pages enough at this size.
 
 ## Shortcuts taken
 
-- `io_uring_setup` fails with `ENOSYS` (`sys::unavailable`): libuv falls
+- `io_uring_setup` fails with `ENOSYS` (`purebin_posix::unavailable`): libuv falls
   back to epoll and its thread pool.
 - `capget`: no capabilities, and real = effective ids, so Node trusts its
-  environment variables (`sys::process::capget_none`).
+  environment variables (`purebin_posix::process::capget_none`).
 - `/proc/self/exe` is a symbolic link to the binary in the store
   (`process.execPath`, `Node::mount`).
 - `mprotect`, `madvise`, `prctl` are ignored: all pages stay accessible,
@@ -68,7 +68,7 @@ when `munmap` didn't free yet: V8 reuses its own pages enough at this size.
   `/proc/version_signature` and `/etc/ssl/openssl.cnf`, and works without
   them (see the summary).
 - npm's process also gets: `socket` fails with `EAFNOSUPPORT`
-  (`sys::no_sockets`): no networking; `os.networkInterfaces()` sees none,
+  (`purebin_posix::no_sockets`): no networking; `os.networkInterfaces()` sees none,
   and `npm --version` needs no network. `getppid` is 0 (no parent).
   `HOME=/root` and `PATH=/usr/bin` are its whole environment.
 

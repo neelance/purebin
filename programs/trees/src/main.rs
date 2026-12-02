@@ -1,4 +1,4 @@
-//! Kernel for `sys::fs::Tree` and `Var`: updates leave the old tree as it
+//! Kernel for `purebin_posix::fs::Tree` and `Var`: updates leave the old tree as it
 //! was and share what they didn't touch, hashes follow contents, a
 //! program reads a tree mounted read-only, and a variable edited during a
 //! run doesn't change what that run sees. See NOTES.md.
@@ -9,8 +9,7 @@
 extern crate alloc;
 
 use purebin::{Kernel, println};
-use purebin_posix as sys;
-use sys::fs::{Files, Source, Tree, Var};
+use purebin_posix::fs::{Files, Source, Tree, Var};
 
 purebin::entry!(setup);
 
@@ -24,12 +23,12 @@ fn setup(k: &mut Kernel) {
     println!("built in another order, same hash: {}", t2.hash() == t3.hash());
     println!("t1 and t2 hash differently: {}", t1.hash() != t2.hash());
     println!("t2 without b.txt hashes as t1: {}", t2.remove("/src/b.txt").remove("/link").hash() == t1.hash());
-    let view: &'static sys::fs::TreeFs = alloc::boxed::Box::leak(alloc::boxed::Box::new(t2.view()));
+    let view: &'static purebin_posix::fs::TreeFs = alloc::boxed::Box::leak(alloc::boxed::Box::new(t2.view()));
     println!("t2's view, read back, hashes as t2: {}", Tree::from_fs(view).hash() == t2.hash());
 
     // `user/show.c`: prints files of /data, then /src/a.txt twice.
     let p = k.process(purebin::include_aligned!("../bin/show"), &["show"]);
-    let fds = sys::fd::Fds::new(p);
+    let fds = purebin_posix::fd::Fds::new(p);
     let files = Files::new(fds, Tree::empty());
     files.mount("/data", t2.clone());
     // A variable: the run is given its tree as the run starts.
@@ -50,16 +49,16 @@ fn setup(k: &mut Kernel) {
 }
 
 /// What the C program here (musl, stdio) calls, of process `p`.
-fn c_syscalls(p: &purebin::Process, fds: &'static sys::fd::Fds, files: &'static sys::fs::Files) {
+fn c_syscalls(p: &purebin::Process, fds: &'static purebin_posix::fd::Fds, files: &'static purebin_posix::fs::Files) {
     purebin::syscalls!(p, {
-        SET_TID_ADDRESS => sys::process::set_tid_address,
-        SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
+        SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
+        SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
         OPENAT          => files.openat(),
         READV           => fds.readv(),
         WRITEV          => fds.writev(),
         CLOSE           => fds.close(),
-        MMAP            => sys::mem::mmap,
-        MUNMAP          => sys::mem::munmap,
-        EXIT_GROUP      => sys::process::exit,
+        MMAP            => purebin_posix::mem::mmap,
+        MUNMAP          => purebin_posix::mem::munmap,
+        EXIT_GROUP      => purebin_posix::process::exit,
     });
 }

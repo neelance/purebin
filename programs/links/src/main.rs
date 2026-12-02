@@ -5,7 +5,6 @@
 #![no_main]
 
 use purebin::Kernel;
-use purebin_posix as sys;
 
 purebin::entry!(setup);
 
@@ -14,28 +13,28 @@ fn setup(k: &mut Kernel) {
 
     // Files (a tree at /, which the program writes over in its layer),
     // file descriptors and the path syscalls over them.
-    let root = sys::fs::Tree::empty();
-    let fds = sys::fd::Fds::new(p);
-    let files = sys::fs::Files::new(fds, root);
+    let root = purebin_posix::fs::Tree::empty();
+    let fds = purebin_posix::fd::Fds::new(p);
+    let files = purebin_posix::fs::Files::new(fds, root);
 
     purebin::syscalls!(p, {
-        SET_TID_ADDRESS   => sys::process::set_tid_address,
-        IOCTL             => sys::console::ioctl_not_a_tty,
-        EXIT_GROUP        => sys::process::exit,
+        SET_TID_ADDRESS   => purebin_posix::process::set_tid_address,
+        IOCTL             => purebin_posix::console::ioctl_not_a_tty,
+        EXIT_GROUP        => purebin_posix::process::exit,
         SYMLINKAT         => files.symlinkat(),
         READLINKAT        => files.readlinkat(),
         OPENAT            => files.openat(),
         CLOSE             => fds.close(),
-        WRITEV            => sys::console::writev,
+        WRITEV            => purebin_posix::console::writev,
         READ              => fds.read(),
         NEWFSTATAT        => files.newfstatat(),
         MKDIRAT           => files.mkdirat(),
         RENAMEAT          => files.renameat(),
         UNLINKAT          => files.unlinkat(),
         FCNTL             => fds.fcntl(),
-        SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
-        MMAP              => sys::mem::mmap,
-        MUNMAP            => sys::mem::munmap,
+        SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
+        MMAP              => purebin_posix::mem::mmap,
+        MUNMAP            => purebin_posix::mem::munmap,
         GETDENTS64        => fds.getdents64(),
         WRITE             => fds.write(),
     });

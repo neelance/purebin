@@ -10,40 +10,39 @@
 #![no_main]
 
 use purebin::Kernel;
-use purebin_posix as sys;
-use sys::run::Tool;
+use purebin_posix::run::Tool;
 
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     let fail = Tool::new(k, "fail", purebin::include_aligned!("../bin/fail"), &[], |p, fds, files| {
         purebin::syscalls!(p, {
-            SET_TID_ADDRESS   => sys::process::set_tid_address,
-            SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
-            IOCTL             => sys::console::ioctl_not_a_tty,
+            SET_TID_ADDRESS   => purebin_posix::process::set_tid_address,
+            SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
+            IOCTL             => purebin_posix::console::ioctl_not_a_tty,
             OPENAT            => files.openat(),
             WRITEV            => fds.writev(),
             CLOSE             => fds.close(),
-            MMAP              => sys::mem::mmap,
-            MUNMAP            => sys::mem::munmap,
-            EXIT_GROUP        => sys::process::exit,
+            MMAP              => purebin_posix::mem::mmap,
+            MUNMAP            => purebin_posix::mem::munmap,
+            EXIT_GROUP        => purebin_posix::process::exit,
         });
     });
     let made = fail.run(&["fail"], &[]);
     let show = Tool::new(k, "show", purebin::include_aligned!("../bin/show"), &["/made"], |p, fds, files| {
         purebin::syscalls!(p, {
-            SET_TID_ADDRESS   => sys::process::set_tid_address,
-            SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
-            IOCTL             => sys::console::ioctl_not_a_tty,
+            SET_TID_ADDRESS   => purebin_posix::process::set_tid_address,
+            SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
+            IOCTL             => purebin_posix::console::ioctl_not_a_tty,
             OPENAT            => files.openat(),
             READV             => fds.readv(),
             WRITEV            => fds.writev(),
             CLOSE             => fds.close(),
-            MMAP              => sys::mem::mmap,
-            MUNMAP            => sys::mem::munmap,
-            EXIT_GROUP        => sys::process::exit,
+            MMAP              => purebin_posix::mem::mmap,
+            MUNMAP            => purebin_posix::mem::munmap,
+            EXIT_GROUP        => purebin_posix::process::exit,
         });
     });
     let shown = show.run(&["show"], &[made.output().at("/out").into()]); // its output: ready only after a success
-    k.exit_code(sys::evaluate(shown));
+    k.exit_code(purebin_posix::evaluate(shown));
 }

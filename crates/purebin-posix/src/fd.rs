@@ -3,27 +3,27 @@
 //! `lseek`, `fcntl`, `dup`, `mmap` of a file, ...).
 //!
 //! ```ignore
-//! let fds = sys::fd::Fds::new(p);        // stdin, stdout, stderr at 0, 1, 2
+//! let fds = purebin_posix::fd::Fds::new(p);        // stdin, stdout, stderr at 0, 1, 2
 //! fds.stdin(b"input");                  // what fd 0 reads (default: nothing)
 //! p.syscall(nr::READ, fds.read());
 //! p.syscall(nr::WRITE, fds.write());
 //! ```
 //!
 //! What a descriptor refers to is an [`OpenFile`]: stdin and the console
-//! (here), files ([`sys::fs`](crate::fs)), eventfds and epoll
-//! instances ([`sys::poll`](crate::poll)), or your own type. Several
+//! (here), files ([`purebin_posix::fs`](crate::fs)), eventfds and epoll
+//! instances ([`purebin_posix::poll`](crate::poll)), or your own type. Several
 //! descriptors can share one open file (after `dup`), and with it the
 //! offset, as on Linux.
 //!
 //! [`Fds`] is a subsystem instance: its handlers are bound to it
 //! (`fds.read()` returns a closure that captures it), other subsystems take it as a
-//! dependency (`sys::fs::Files::new(fds, root)`), and custom handlers can use its
+//! dependency (`purebin_posix::fs::Files::new(fds, root)`), and custom handlers can use its
 //! methods ([`get`](Fds::get), [`install`](Fds::install), [`remove`](Fds::remove)). A kernel that
 //! never creates one doesn't contain this module; programs that only print
-//! can use [`sys::console`](crate::console).
+//! can use [`purebin_posix::console`](crate::console).
 //!
 //! A process's table starts as a copy of its parent's
-//! ([`sys::spawn`](crate::spawn)); `execve` drops the close-on-exec
+//! ([`purebin_posix::spawn`](crate::spawn)); `execve` drops the close-on-exec
 //! descriptors.
 //!
 //! Shortcut: at most [`MAX_FDS`] descriptors.
@@ -304,7 +304,7 @@ impl Fds {
     /// Makes this table (a child's, or an image's after `execve`) hold
     /// the same open files as `from` at the same numbers (shared: offsets
     /// and flags, as on Linux); with `exec`, without the `O_CLOEXEC` ones.
-    /// See [`sys::spawn`](crate::spawn).
+    /// See [`purebin_posix::spawn`](crate::spawn).
     pub fn inherit_from(&self, from: &Fds, exec: bool) {
         let table: Vec<Option<Entry>> = from.table.borrow().iter().map(|e| e.clone().filter(|e| !(exec && e.cloexec))).collect();
         let old = core::mem::replace(&mut *self.table.borrow_mut(), table);
@@ -325,7 +325,7 @@ impl Fds {
 
     /// The program it's for.
     pub fn process(&self) -> &'static purebin_machine::Process {
-        self.program.get().expect("sys::fd::Fds: its image waits in the pool (no process)")
+        self.program.get().expect("purebin_posix::fd::Fds: its image waits in the pool (no process)")
     }
 
     /// True if it's `program`'s table.
@@ -336,7 +336,7 @@ impl Fds {
     /// Another program using this table is a kernel configuration mistake.
     fn check(&self) {
         if let Some(p) = purebin_machine::process::try_current_process() {
-            assert!(self.is_for(p), "{} uses another program's sys::fd::Fds: create one per program", p.name());
+            assert!(self.is_for(p), "{} uses another program's purebin_posix::fd::Fds: create one per program", p.name());
         }
     }
 
@@ -767,7 +767,7 @@ pub mod handlers {
 
     handler! {
         /// `mmap(addr, len, prot, flags, fd, offset)`: anonymous memory (as
-        /// [`sys::mem::mmap`](crate::mem::mmap)), or a copy of a file's
+        /// [`purebin_posix::mem::mmap`](crate::mem::mmap)), or a copy of a file's
         /// bytes from `offset`; the rest of the last page stays zero, as on
         /// Linux. Later writes to the file don't show up in the mapping, nor
         /// the other way round: exactly a private mapping (`MAP_PRIVATE`).
@@ -832,7 +832,7 @@ pub mod handlers {
     }
 
     handler! {
-        /// `munmap(addr, len)`: as [`sys::mem::munmap`](crate::mem::munmap),
+        /// `munmap(addr, len)`: as [`purebin_posix::mem::munmap`](crate::mem::munmap),
         /// first writing shared writable file mappings in the range back to
         /// their files ([`mmap`]).
         pub fn munmap(this: &Fds, ctx, addr: usize, len: usize) -> SysResult {

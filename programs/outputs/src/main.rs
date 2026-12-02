@@ -11,11 +11,10 @@
 
 extern crate alloc;
 
-use sys::graph::ExitCode;
+use purebin_posix::graph::ExitCode;
 use purebin::{Kernel, println};
-use purebin_posix as sys;
-use sys::fs::{Item, OutputEntry, Tree, Var};
-use sys::run::{Run, Tool};
+use purebin_posix::fs::{Item, OutputEntry, Tree, Var};
+use purebin_posix::run::{Run, Tool};
 
 purebin::entry!(setup);
 
@@ -40,9 +39,9 @@ fn setup(k: &mut Kernel) {
     all.keep(|_: &[u8], _: OutputEntry| true);
     let all = all.run(&["change"], &[input.into()]);
     let out = tool(k);
-    out.keep(sys::fs::written_under(&["/out"]));
+    out.keep(purebin_posix::fs::written_under(&["/out"]));
     let out = out.run(&["change"], &[input.into()]);
-    k.exit_code(purebin::exit_code::phases(&[sys::evaluate(sys::graph::first_failure(&[written, all, out]))], move |_, _| {
+    k.exit_code(purebin::exit_code::phases(&[purebin_posix::evaluate(purebin_posix::graph::first_failure(&[written, all, out]))], move |_, _| {
         show("written, but /tmp (the default)", written);
         show("everything", all);
         show("written under /out", out);
@@ -51,15 +50,15 @@ fn setup(k: &mut Kernel) {
 }
 
 /// What the C program here (musl) calls, of process `p`.
-fn c_syscalls(p: &'static purebin::Process, fds: &'static sys::fd::Fds, files: &'static sys::fs::Files) {
+fn c_syscalls(p: &'static purebin::Process, fds: &'static purebin_posix::fd::Fds, files: &'static purebin_posix::fs::Files) {
     purebin::syscalls!(p, {
-        SET_TID_ADDRESS   => sys::process::set_tid_address,
-        IOCTL             => sys::console::ioctl_not_a_tty,
+        SET_TID_ADDRESS   => purebin_posix::process::set_tid_address,
+        IOCTL             => purebin_posix::console::ioctl_not_a_tty,
         OPENAT            => files.openat(),
         UNLINKAT          => files.unlinkat(),
         MKDIRAT           => files.mkdirat(),
         WRITE             => fds.write(),
         CLOSE             => fds.close(),
-        EXIT_GROUP        => sys::process::exit,
+        EXIT_GROUP        => purebin_posix::process::exit,
     });
 }

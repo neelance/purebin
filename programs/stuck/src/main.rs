@@ -8,29 +8,28 @@
 #![no_main]
 
 use purebin::Kernel;
-use purebin_posix as sys;
 
 purebin::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     let p = k.process(purebin::include_aligned!("../bin/stuck"), &["stuck"]);
-    let root = sys::fs::Tree::empty().dir("/out");
-    let fds = sys::fd::Fds::new(p);
-    let files = sys::fs::Files::new(fds, root);
-    let pipes = sys::pipe::Pipes::new(fds);
+    let root = purebin_posix::fs::Tree::empty().dir("/out");
+    let fds = purebin_posix::fd::Fds::new(p);
+    let files = purebin_posix::fs::Files::new(fds, root);
+    let pipes = purebin_posix::pipe::Pipes::new(fds);
     files.export("/out/empty");
     files.export("/out/never");
     files.export_tree("/out/missing");
     purebin::syscalls!(p, {
-        SET_TID_ADDRESS   => sys::process::set_tid_address,
-        IOCTL             => sys::console::ioctl_not_a_tty,
+        SET_TID_ADDRESS   => purebin_posix::process::set_tid_address,
+        IOCTL             => purebin_posix::console::ioctl_not_a_tty,
         OPENAT            => files.openat(),
         CLOSE             => fds.close(),
         WRITE             => fds.write(),
         WRITEV            => fds.writev(),
         READ              => fds.read(),
         PIPE2             => pipes.pipe2(),
-        EXIT_GROUP        => sys::process::exit,
+        EXIT_GROUP        => purebin_posix::process::exit,
     });
     k.exit_code(p);
 }

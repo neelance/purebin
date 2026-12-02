@@ -2,7 +2,7 @@
 //! directory) as a variable holding trees, each a snapshot of it.
 //!
 //! ```ignore
-//! let app = sys::fs::Snapshot::of(host_fs);   // purebin_host::Host::new does this
+//! let app = purebin_posix::fs::Snapshot::of(host_fs);   // purebin_host::Host::new does this
 //! files.mount("/app", app);                   // or a tool's run's input
 //! ```
 //!

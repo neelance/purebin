@@ -55,7 +55,7 @@
     b!(nr::MMAP, fds.mmap(), purebin_posix::fd::Fds, FDS, "anonymous memory and files (private: page-aligned embedded contents mapped in place, copy-on-write, else copied in; shared writable: a copy written back by fds.munmap()/msync()); address hints ignored"),
     r!(nr::MREMAP, purebin_posix::mem::mremap_copy, "grow = new region + copy (the old pages freed); shrink = same address"),
     r!(nr::MUNMAP, purebin_posix::mem::munmap, "frees the pages' RAM; the addresses aren't reused (touching them gives zero pages)"),
-    b!(nr::MUNMAP, fds.munmap(), purebin_posix::fd::Fds, FDS, "as sys::mem::munmap, writing shared writable file mappings (fds.mmap()) back first"),
+    b!(nr::MUNMAP, fds.munmap(), purebin_posix::fd::Fds, FDS, "as purebin_posix::mem::munmap, writing shared writable file mappings (fds.mmap()) back first"),
     b!(nr::MSYNC, fds.msync(), purebin_posix::fd::Fds, FDS, "writes shared writable file mappings (fds.mmap()) back"),
     r!(nr::MPROTECT, purebin_posix::ignore, "does nothing: all pages stay read/write/execute"),
     r!(nr::MADVISE, purebin_posix::mem::madvise, "MADV_DONTNEED and MADV_FREE free the pages (zero again); other advice does nothing"),

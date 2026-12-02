@@ -17,11 +17,10 @@ use purebin_posix::fs::Tree;
 use purebin_timeline::Timeline;
 use alloc::string::String;
 
-use sys::graph::ExitCode;
-use sys::graph::Node;
+use purebin_posix::graph::ExitCode;
+use purebin_posix::graph::Node;
 use purebin::{Kernel, print, println};
 use purebin_posix::run::{Run, Tool};
-use purebin_posix as sys;
 
 purebin::entry!(setup);
 
@@ -76,12 +75,12 @@ fn setup(k: &mut Kernel) {
     let fetch = Tool::new(k, "fetch", purebin::include_aligned!("../bin/fetch"), &["/serving"], move |p, fds, _files| {
         purebin_net::Sockets::new(s.net, fds).register(p);
         purebin::syscalls!(p, {
-            SET_TID_ADDRESS => sys::process::set_tid_address,
-            IOCTL           => sys::console::ioctl_not_a_tty,
+            SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
+            IOCTL           => purebin_posix::console::ioctl_not_a_tty,
             WRITE           => fds.write(),
             WRITEV          => fds.writev(),
             READ            => fds.read(),
-            EXIT_GROUP      => sys::process::exit,
+            EXIT_GROUP      => purebin_posix::process::exit,
         });
     });
     fetch.stdout_to("/out/response");
@@ -114,7 +113,7 @@ fn setup(k: &mut Kernel) {
             println!("-- {next}");
         }
     });
-    k.exit_code(purebin::exit_code::phases(&[sys::evaluate(versions), sys::evaluate(tree)], move |i, _| {
+    k.exit_code(purebin::exit_code::phases(&[purebin_posix::evaluate(versions), purebin_posix::evaluate(tree)], move |i, _| {
         if i == 1 {
             print!("{}", response(tree));
             println!("-- done");

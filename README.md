@@ -35,7 +35,7 @@ A stop looks like this:
 ```
 [kernel] STOP: unimplemented syscall mmap#222(0x0, 0x1f000, 0x3, 0x22, -1, 0x0)
 [kernel]   at pc 0x1016bc0 <mmap+0xa0>, lr(x30) 0x1016550 <heap.PageAllocator.map+0xbc>
-[kernel]   ready-made handler: p.syscall(nr::MMAP, sys::mem::mmap);
+[kernel]   ready-made handler: p.syscall(nr::MMAP, purebin_posix::mem::mmap);
 ```
 
 - `name#number(args)` shows only the syscall's real arguments. Paths and
@@ -105,7 +105,7 @@ depends on.
 [kernel] syscall summary: 192 calls of 19 kinds, 22 failed, 0 UNSUPPORTED
 [kernel]   fcntl                  43  fds.fcntl() (F_DUPFD, close-on-exec kept, ...)
 [kernel]   newfstatat             38  files.newfstatat() (files 0644, ...)  [20 failed: ENOENT]
-[kernel]   mprotect               24  sys::ignore (does nothing: all pages stay read/write/execute)
+[kernel]   mprotect               24  purebin_posix::ignore (does nothing: all pages stay read/write/execute)
 [kernel]   registered but never called: lseek write readv
 [kernel]   system files looked up but not provided (add them to a file system if needed): /etc/passwd
 ```
@@ -120,7 +120,7 @@ program needs its contents.
 
 | Code | Meaning |
 |---|---|
-| program's own | what `k.exit_code` names: a process's exit status, or a graph's code (`sys::evaluate`) |
+| program's own | what `k.exit_code` names: a process's exit status, or a graph's code (`purebin_posix::evaluate`) |
 | 101 | kernel panic or kernel fault (a bug in the kernel or a handler) |
 | 102 | STOP: unimplemented syscall |
 | 103 | DEADLOCK: every thread blocked without a timeout (each one's wait is printed) |
@@ -143,7 +143,7 @@ network code):
 | `purebin-graph` | the graph a kernel evaluates (`Node`, `ExitCode`), its scheduler's step and goals (`Evaluator`); tested on the host |
 | `purebin` | the facade harnesses use: the project's docs, and `purebin-machine` re-exported |
 | `purebin-machine` | the machine: `Kernel`, programs and processes, memory, traps, threads, the syscall table, reports, the exit sources and the idle loop |
-| `purebin-posix` | the graph's evaluator (`graph`, `sys::evaluate`), files, descriptors, pipes, poll, memory, processes, threads, time, `spawn`, `run` |
+| `purebin-posix` | the graph's evaluator (`graph`, `purebin_posix::evaluate`), files, descriptors, pipes, poll, memory, processes, threads, time, `spawn`, `run` |
 | `purebin-net` | TCP between programs; ports from the host, outbound destinations |
 | `purebin-host` | host directories over 9P (`host_dir!`), the action cache (`cache`) |
 | `purebin-fetch` | `download` (files pinned by hash), `nix` (store paths), `mirror` |
@@ -152,11 +152,10 @@ network code):
 | `purebin-timeline` | a test in phases: versions of a tree, moved on by what observes them (`steps`) |
 | `purebin-dashboard`, `purebin-dashboard-files` | the dashboard and file tree programs |
 
-Harnesses write `use purebin_posix as sys;`, the other crates by name.
+Harnesses name every crate by its name (`purebin_posix::fs::Tree`).
 
 ```rust
 use purebin::{Errno, Kernel};
-use purebin_posix as sys;
 
 purebin::entry!(setup);
 
@@ -165,18 +164,18 @@ fn setup(k: &mut Kernel) {
     p.env(&["HOME=/"]);                                     // optional
 
     // Subsystems, only if the program needs them (see "Subsystems" below).
-    let root = sys::fs::Tree::empty()                       // the files at /: a tree
+    let root = purebin_posix::fs::Tree::empty()                       // the files at /: a tree
         .file("/data/in.txt", include_bytes!("../files/in.txt"));
-    let fds = sys::fd::Fds::new(p);                         // stdin, stdout, stderr
+    let fds = purebin_posix::fd::Fds::new(p);                         // stdin, stdout, stderr
     fds.stdin(include_bytes!("../files/input.txt"));        // optional (or b"...")
-    let files = sys::fs::Files::new(fds, root);             // paths; root at /
+    let files = purebin_posix::fs::Files::new(fds, root);             // paths; root at /
 
     purebin::syscalls!(p, {                                 // the syscall table
         OPENAT     => files.openat(),                       // ready-made, bound
         READ       => fds.read(),
         WRITE      => fds.write(),
-        EXIT_GROUP => sys::process::exit,                   // ready-made, plain
-        MPROTECT   => sys::ignore,                          // shortcut: returns 0
+        EXIT_GROUP => purebin_posix::process::exit,                   // ready-made, plain
+        MPROTECT   => purebin_posix::ignore,                          // shortcut: returns 0
         IOCTL      => |_ctx, _args| Err(Errno::ENOTTY),     // custom closure
         UMASK      => my_umask,                             // custom fn (below)
     });
@@ -194,11 +193,11 @@ purebin::handler! {
 - **Say what to compute.** The kernel's output is its exit code, from
   one source: `k.exit_code(p)`, a process's exit status (it starts at
   boot, so what it mounts must be ready then: trees, a host directory),
-  or `k.exit_code(sys::evaluate(code))`, a graph's (a tool's run,
+  or `k.exit_code(purebin_posix::evaluate(code))`, a graph's (a tool's run,
   several merged). A program that waits for what the graph computes (a
   Nix store path, another run's output) is a tool's run
-  (`sys::run::Tool`), and so are several programs whose codes merge:
-  `sys::graph::first_failure(&[a, b])` (known as soon as one
+  (`purebin_posix::run::Tool`), and so are several programs whose codes merge:
+  `purebin_posix::graph::first_failure(&[a, b])` (known as soon as one
   failed), or `merge` with a function of your own. A run's output is
   ready only after a success: what consumes a failed one waits, so name
   the producer in the exit code too (`first_failure(&[build, run])`) to
@@ -235,8 +234,8 @@ purebin::handler! {
   `user_bytes_mut`, `user_cstr`, `read_user`, `write_user`: `EFAULT` for
   unmapped addresses); `ctx.caller()` is the process making the call.
 - Your own kind of descriptor (a fake device, a generated `/proc` file)
-  is a type implementing `sys::fd::OpenFile`, installed by a custom
-  handler with `fds.install(...)`; see `sys::fd`'s docs.
+  is a type implementing `purebin_posix::fd::OpenFile`, installed by a custom
+  handler with `fds.install(...)`; see `purebin_posix::fd`'s docs.
 - A handler never waits: it calls `ctx.block(key, deadline, on_wake)`
   and returns, and another handler `thread::wake(key, n)`s it; see
   `purebin::thread`.
@@ -249,25 +248,25 @@ handlers. A kernel only contains the subsystems it creates.
 
 | Instance | Created with | Handlers |
 |---|---|---|
-| file descriptors | `let fds = sys::fd::Fds::new(p);` | `fds.read()`, `write`, `readv`, `writev`, `pread64`, `pwrite64`, `lseek`, `close`, `dup`, `dup3`, `fcntl`, `fstat`, `ftruncate`, `getdents64`, `fsync`, `mmap` (files too) |
-| files by path | `let files = sys::fs::Files::new(fds, root);` | `files.openat()`, `newfstatat`, `statx`, `faccessat`, `mkdirat`, `unlinkat`, `renameat`, `symlinkat`, `readlinkat`, ... |
-| eventfd, epoll | `let poll = sys::poll::Poll::new(fds);` | `poll.eventfd2()`, `poll.register_epoll(p)`, `ppoll`, `pselect6` |
+| file descriptors | `let fds = purebin_posix::fd::Fds::new(p);` | `fds.read()`, `write`, `readv`, `writev`, `pread64`, `pwrite64`, `lseek`, `close`, `dup`, `dup3`, `fcntl`, `fstat`, `ftruncate`, `getdents64`, `fsync`, `mmap` (files too) |
+| files by path | `let files = purebin_posix::fs::Files::new(fds, root);` | `files.openat()`, `newfstatat`, `statx`, `faccessat`, `mkdirat`, `unlinkat`, `renameat`, `symlinkat`, `readlinkat`, ... |
+| eventfd, epoll | `let poll = purebin_posix::poll::Poll::new(fds);` | `poll.eventfd2()`, `poll.register_epoll(p)`, `ppoll`, `pselect6` |
 
-- A program that only prints needs none: `sys::console::write` and
+- A program that only prints needs none: `purebin_posix::console::write` and
   `writev` know fds 1 and 2 by number. Use `fds.write()` once the program
   opens files, reads stdin, or redirects fd 1 (`dup2`).
 - Name the instances `fds`, `files` and `poll`: stop reports suggest
   bound handlers by those names, with the line that creates the instance.
-- Files: the root is a tree, `sys::fs::Tree::empty().file(..).dir(..)`
+- Files: the root is a tree, `purebin_posix::fs::Tree::empty().file(..).dir(..)`
   (a value; embedded files copied on first write: a program writes in a
   layer over its root and mounts, empty at each run's start; what others
   use comes from a tool's run, its output), `files.mount(path,
   tree_or_var)` for more,
   `files.mount_read_only(path, fs)` where writes must fail (`EROFS`),
-  `sys::fs::Dev` for `/dev/null`, `files.ram_limit(bytes)` to cap what a
+  `purebin_posix::fs::Dev` for `/dev/null`, `files.ram_limit(bytes)` to cap what a
   run writes. Parent directories of `.file` paths exist; give a program
   other directories it expects with `.dir`, and executables with
-  `.executable`. See `sys::fs`'s docs.
+  `.executable`. See `purebin_posix::fs`'s docs.
 - Time: the wall clock is 2026-01-01 00:00:00 UTC plus uptime, and there
   is no time zone (local time is UTC unless `TZ` is set), so output with
   dates is the same every run. `AT_RANDOM` is fixed too.
@@ -278,7 +277,7 @@ The list, each with its shortcut in one line, is `ALL` in
 [`crates/purebin-machine/src/ready_list.rs`](crates/purebin-machine/src/ready_list.rs),
 grouped by topic. Read it when planning a kernel. The same note appears
 in stop reports under each suggested handler, and in the summary. One
-handler can serve several syscalls (`sys::ignore` for `MUNMAP`,
+handler can serve several syscalls (`purebin_posix::ignore` for `MUNMAP`,
 `MPROTECT`, `MADVISE`, ...).
 
 Typical sets (see `programs/*/src/main.rs`):
@@ -287,16 +286,16 @@ Typical sets (see `programs/*/src/main.rs`):
   `BRK`/`MMAP`/`MUNMAP` if it allocates.
 - **Dynamically linked glibc C:** the loader needs `BRK`, `MMAP`,
   `OPENAT`, `READ`, `FSTAT`, `CLOSE`, `FACCESSAT` (`/etc/ld.so.preload`),
-  `MPROTECT` and `MUNMAP` (both `sys::ignore`); glibc's startup adds
+  `MPROTECT` and `MUNMAP` (both `purebin_posix::ignore`); glibc's startup adds
   `SET_TID_ADDRESS`, `SET_ROBUST_LIST`, `RSEQ`, `PRLIMIT64`, `GETRANDOM`;
   then `WRITE`, `EXIT_GROUP` (`programs/hello-glibc`).
-- **glibc threads:** the glibc set plus `CLONE3` (`sys::thread::clone3`),
-  `FUTEX`, `EXIT` (→ `sys::thread::exit_thread`), `GETTID`,
+- **glibc threads:** the glibc set plus `CLONE3` (`purebin_posix::thread::clone3`),
+  `FUTEX`, `EXIT` (→ `purebin_posix::thread::exit_thread`), `GETTID`,
   `RT_SIGACTION`, `RT_SIGPROCMASK`, `MADVISE` (`programs/cpp-threads`).
 - **Node.js:** the glibc threads set plus clocks, identity (`CAPGET` →
-  `sys::process::capget_none`, uids, `GETPID`, `READLINKAT` for
+  `purebin_posix::process::capget_none`, uids, `GETPID`, `READLINKAT` for
   `/proc/self/exe`, `GETCWD`, `UNAME`, `SYSINFO`), libuv's event loop
-  (`EPOLL_*`, `EVENTFD2`, `PIPE2`, `IO_URING_SETUP` → `sys::unavailable`),
+  (`EPOLL_*`, `EVENTFD2`, `PIPE2`, `IO_URING_SETUP` → `purebin_posix::unavailable`),
   `PRCTL`, `FCNTL`, `IOCTL`. `purebin_node`'s `node.register` adds what
   Node itself needs (`programs/node`).
 - **npm:** the Node set plus `STATX`, `MKDIRAT`, `PWRITEV`, `RENAMEAT`,
@@ -323,7 +322,7 @@ Typical sets (see `programs/*/src/main.rs`):
   `NEWFSTATAT`, `READ`, `CLOSE`.
 - **musl pthreads:** the C set plus `MMAP`, `MPROTECT`, `MUNMAP`,
   `RT_SIGPROCMASK`, `CLONE`, `FUTEX`, `EXIT` (→
-  `sys::thread::exit_thread`), `NANOSLEEP`/`SCHED_YIELD` if it sleeps or
+  `purebin_posix::thread::exit_thread`), `NANOSLEEP`/`SCHED_YIELD` if it sleeps or
   yields (`programs/threads`).
 - **Go (static, `CGO_ENABLED=0`):** `SCHED_GETAFFINITY`, `OPENAT`, `READ`,
   `CLOSE`, `FCNTL`, `PRLIMIT64`, `MMAP`, `MUNMAP`, `MADVISE`, `PRCTL`,
@@ -398,8 +397,8 @@ its `lib/` at `/lib`, where a binary built elsewhere names the loader:
 
 ```rust
 let glibc = downloads.nix().closure(GLIBC);   // GLIBC: a pinned store path
-let fds = sys::fd::Fds::new(p);
-let files = sys::fs::Files::new(fds, sys::fs::Tree::empty()); // also how the kernel finds the loader
+let fds = purebin_posix::fd::Fds::new(p);
+let files = purebin_posix::fs::Files::new(fds, purebin_posix::fs::Tree::empty()); // also how the kernel finds the loader
 files.mount("/nix/store", glibc.store());
 files.mount("/lib", glibc.tree("lib"));       // /lib/ld-linux-aarch64.so.1
 ```
@@ -421,21 +420,21 @@ A kernel can run several programs, each with its own address space,
 syscall table and descriptors (`k.program` again, its own `Fds`), side by
 side as threads on the one CPU. They share only what their handlers
 share. Programs whose codes all count are tool runs, merged in one
-evaluated graph (`sys::graph::first_failure(&[a, b])`, `merge`).
+evaluated graph (`purebin_posix::graph::first_failure(&[a, b])`, `merge`).
 Where to read on:
 
 | To | Use | Example |
 |---|---|---|
-| pipe one program into another | a parent that makes the pipe (`pipe2`) and starts its children with its ends as their stdin and stdout (`sys::spawn`) | `programs/spawn` (a child's stdout, read by its parent) |
+| pipe one program into another | a parent that makes the pipe (`pipe2`) and starts its children with its ends as their stdin and stdout (`purebin_posix::spawn`) | `programs/spawn` (a child's stdout, read by its parent) |
 | connect over TCP, or from the Mac | `purebin_net` (`Net`, `Sockets`, `host_port!`) | `programs/sockets`, `programs/devserver-host` |
-| start programs (`posix_spawn`, `fork`, `execve`) | `sys::spawn` (the harness decides each exec) | `programs/spawn`, `programs/git-clone` |
-| a program that makes a tree from its inputs (a build step) | `sys::run::Tool`, `tool.run`: a run, mounted by the next | `programs/devserver` (npm), `programs/cache-hits` |
-| commands that change a tree one after another | a chain of runs, each one's input the last one's output (`sys::fs::under`) | `programs/git-clone` |
-| an input the harness builds, edited while a program runs | `sys::fs::Source` | `programs/trees`, `programs/reads` |
+| start programs (`posix_spawn`, `fork`, `execve`) | `purebin_posix::spawn` (the harness decides each exec) | `programs/spawn`, `programs/git-clone` |
+| a program that makes a tree from its inputs (a build step) | `purebin_posix::run::Tool`, `tool.run`: a run, mounted by the next | `programs/devserver` (npm), `programs/cache-hits` |
+| commands that change a tree one after another | a chain of runs, each one's input the last one's output (`purebin_posix::fs::under`) | `programs/git-clone` |
+| an input the harness builds, edited while a program runs | `purebin_posix::fs::Source` | `programs/trees`, `programs/reads` |
 | versions of an input, one after another (a test of what reruns) | `purebin_timeline::Timeline`, `purebin_timeline::steps` | `programs/devserver`, `programs/codegen` |
 | read a host directory | `purebin_host::Host`, `host_dir!` | `programs/hostfs` |
 | a server, restarted when what it read changed | `tool.run` named with `k.serve`; `net.serving(port, run)`, an input of its clients' runs | `programs/devserver` (its server) |
-| keep an input's last good value when it fails | `sys::fs::last_ready(var)` | `programs/last-ready`, `programs/devserver` |
+| keep an input's last good value when it fails | `purebin_posix::fs::last_ready(var)` | `programs/last-ready`, `programs/devserver` |
 | reuse results across boots | `purebin_host::cache` (`cache.use_for_runs()`: the engine of every run) | `programs/cache-hits` |
 | run a tool per item of a tree | `purebin_map::Map` | `programs/codegen` |
 | a chain of runs per item (one's output another's input) | `purebin_map::Map`, `Tool`, `Graph` | `programs/map-chain` |
@@ -453,12 +452,12 @@ that mounts one executes once it's there. The model is in
 ```rust
 cache.use_for_runs();                                    // runs answered from the cache when they can be
 let npm = Tool::at(k, "npm", node.exe(), &["/nix/store", "/usr/lib/node_modules/npm", "/app"], setup);
-npm.root(scratch).keep(sys::fs::written_under(&["/app/node_modules"])); // its output: what it wrote there
+npm.root(scratch).keep(purebin_posix::fs::written_under(&["/app/node_modules"])); // its output: what it wrote there
 let deps = npm.run(&argv, &[node.store().into(), node.npm().into(), app.into()]); // app: a Timeline (or a host directory)
 let node_modules = deps.output().at("/app/node_modules");  // that directory, as a variable
 let server_tool = Tool::at(k, "server", node.exe(), &["/nix/store", "/app", "/app/node_modules"], setup);
-let server = server_tool.run(&["node", "/app/server.js"], &[node.store().into(), app.into(), sys::fs::last_ready(node_modules).into()]);
-k.serve(sys::evaluate(server));                          // starts once deps has its result; restarts when what it read changed
+let server = server_tool.run(&["node", "/app/server.js"], &[node.store().into(), app.into(), purebin_posix::fs::last_ready(node_modules).into()]);
+k.serve(purebin_posix::evaluate(server));                          // starts once deps has its result; restarts when what it read changed
 ```
 
 Only what a program actually read counts: an edit to a file nobody read

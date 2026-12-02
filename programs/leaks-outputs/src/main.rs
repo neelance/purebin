@@ -14,9 +14,8 @@ extern crate alloc;
 use core::cell::Cell;
 
 use purebin::{Kernel, println};
-use purebin_posix as sys;
-use sys::fs::{Source, Var};
-use sys::run::Tool;
+use purebin_posix::fs::{Source, Var};
+use purebin_posix::run::Tool;
 
 purebin::entry!(setup);
 
@@ -32,22 +31,22 @@ fn setup(k: &mut Kernel) {
     input.file("/n", b"even");
     let writer = Tool::new(k, "writer", purebin::include_aligned!("../bin/writer"), &["/in"], |p, fds, files| {
         purebin::syscalls!(p, {
-            SET_TID_ADDRESS => sys::process::set_tid_address,
+            SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
             OPENAT          => files.openat(),
             READ            => fds.read(),
             WRITE           => fds.write(),
             CLOSE           => fds.close(),
             SYMLINKAT       => files.symlinkat(),
-            EXIT_GROUP      => sys::process::exit,
+            EXIT_GROUP      => purebin_posix::process::exit,
         });
     });
     let run = writer.run(&["writer"], &[input.into()]);
     let out = run.output().at("/out");
     let first: &'static Cell<(usize, usize)> = alloc::boxed::Box::leak(alloc::boxed::Box::new(Cell::new((0, 0))));
-    k.exit_code(sys::evaluate(purebin_timeline::steps(run, 100, move |n, _| {
+    k.exit_code(purebin_posix::evaluate(purebin_timeline::steps(run, 100, move |n, _| {
         let size = out.tree().read("/data").map_or(0, |d| d.len());
         let link = match out.tree().get("/link") {
-            Some(sys::fs::Item::Link(t)) => alloc::string::String::from_utf8_lossy(&t).into_owned(),
+            Some(purebin_posix::fs::Item::Link(t)) => alloc::string::String::from_utf8_lossy(&t).into_owned(),
             _ => alloc::string::String::from("(none)"),
         };
         match n {

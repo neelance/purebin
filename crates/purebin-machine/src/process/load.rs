@@ -202,7 +202,7 @@ fn load(file: &crate::Bytes, bias: usize, what: &str) -> Loaded {
 /// Loads program `p` into the current address space (its own) and builds
 /// its stack; returns the registers it starts with. A dynamically linked
 /// program names its dynamic loader in `PT_INTERP`; a subsystem must
-/// provide that file (`sys::fs::Files` does), and the kernel loads it too
+/// provide that file (`purebin_posix::fs::Files` does), and the kernel loads it too
 /// and starts there, as Linux does.
 pub(crate) fn load_program(p: &'static crate::Process, file: &crate::Bytes) -> TrapFrame {
     let elf = file.as_slice();
@@ -237,7 +237,7 @@ pub(crate) fn load_program(p: &'static crate::Process, file: &crate::Bytes) -> T
             let name = core::str::from_utf8(path).unwrap_or("?");
             let Some(ld) = crate::subsystem::hooks(p).find_map(|s| s.file(path)) else {
                 panic!(
-                    "program is dynamically linked: it needs a file system (sys::fs::Files) with its \
+                    "program is dynamically linked: it needs a file system (purebin_posix::fs::Files) with its \
                      dynamic loader at {name} (and the shared libraries it needs)"
                 );
             };
