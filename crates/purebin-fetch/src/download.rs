@@ -194,12 +194,12 @@ impl Downloads {
             let sockets = Sockets::new(net, fds);
             outbound.add(sockets);
             let poll = purebin_posix::poll::Poll::new(fds);
+            purebin_posix::process::startup(p);
+            purebin_posix::fd::io(p, fds);
             purebin_machine::syscalls!(p, {
-                SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
                 SET_ROBUST_LIST => purebin_posix::thread::set_robust_list,
                 RSEQ            => purebin_posix::thread::rseq_unavailable,
                 PRLIMIT64       => purebin_posix::process::prlimit64,
-                IOCTL           => purebin_posix::console::ioctl_not_a_tty,
                 RT_SIGACTION    => purebin_posix::signal::rt_sigaction_ignore,
                 RT_SIGPROCMASK  => purebin_posix::signal::rt_sigprocmask_ignore,
                 MMAP            => fds.mmap(), // the loader maps the libraries
@@ -215,14 +215,9 @@ impl Downloads {
                 NEWFSTATAT      => files.newfstatat(),
                 FACCESSAT       => files.faccessat(),
                 READLINKAT      => files.readlinkat(),
-                CLOSE           => fds.close(),
                 FCNTL           => fds.fcntl(),
                 FSTAT           => fds.fstat(),
-                LSEEK           => fds.lseek(),
                 PREAD64         => fds.pread64(),
-                READ            => fds.read(),
-                WRITE           => fds.write(),
-                WRITEV          => fds.writev(),
                 SOCKET          => sockets.socket(),
                 CONNECT         => sockets.connect(),
                 SENDTO          => sockets.sendto(),
@@ -249,7 +244,6 @@ impl Downloads {
                 GETEUID         => purebin_posix::process::getuid_root,
                 GETGID          => purebin_posix::process::getuid_root,
                 GETEGID         => purebin_posix::process::getuid_root,
-                EXIT_GROUP      => purebin_posix::process::exit,
             });
         });
         // OpenSSL would probe the CPU by trying instructions and catching

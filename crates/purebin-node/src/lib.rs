@@ -127,15 +127,15 @@ impl Node {
     #[track_caller]
     pub fn register(&self, p: &Process, fds: &'static Fds, files: &'static Files) {
         let (poll, pipes) = (Poll::new(fds), Pipes::new(fds));
+        purebin_posix::process::startup(p);
+        purebin_posix::fd::io(p, fds);
         // The dynamic loader: open, read and map each library.
         purebin_machine::syscalls!(p, {
             BRK             => purebin_posix::mem::brk,
             MMAP            => fds.mmap(), // anonymous memory and file mappings
             OPENAT          => files.openat(),
             NEWFSTATAT      => files.newfstatat(), // the loader looks at its libraries
-            READ            => fds.read(),
             FSTAT           => fds.fstat(),
-            CLOSE           => fds.close(),
             FACCESSAT       => files.faccessat(),
             // Shortcut: all pages stay accessible (shared ones are copied on write).
             MPROTECT        => purebin_posix::ignore,
@@ -145,7 +145,6 @@ impl Node {
             MADVISE         => purebin_posix::mem::madvise,
 
             // glibc's startup and threads (V8's platform workers, libuv's pool).
-            SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
             SET_ROBUST_LIST => purebin_posix::thread::set_robust_list,
             RSEQ            => purebin_posix::thread::rseq_unavailable,
             PRLIMIT64       => purebin_posix::process::prlimit64,
@@ -159,7 +158,6 @@ impl Node {
             SCHED_GETPARAM  => purebin_posix::process::sched_getparam_other,
             SCHED_GETSCHEDULER => purebin_posix::process::sched_getscheduler_other,
             SCHED_YIELD     => purebin_posix::thread::sched_yield, // V8's threads, waiting
-            SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu, // how many threads to make
             // Shortcut: thread names (pthread_setname_np) aren't kept.
             PRCTL           => purebin_posix::ignore,
             RT_SIGACTION    => purebin_posix::signal::rt_sigaction_ignore,
@@ -190,9 +188,6 @@ impl Node {
 
             // Output: stdio checks (not a terminal, so stdout is written synchronously).
             FCNTL           => fds.fcntl(),
-            IOCTL           => purebin_posix::console::ioctl_not_a_tty,
-            WRITE           => fds.write(),
-            EXIT_GROUP      => purebin_posix::process::exit,
         });
         poll.register_epoll(p);
     }

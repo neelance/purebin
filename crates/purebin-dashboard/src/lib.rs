@@ -76,30 +76,24 @@ pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static Dashboard {
     let files = Files::new(fds, Tree::empty());
     files.mount("/state", state);
     Sockets::new(net, fds).register(p);
+    purebin_posix::process::startup(p);
+    purebin_posix::mem::heap(p);
+    purebin_posix::fd::io(p, fds);
     purebin_machine::syscalls!(p, {
-        // Rust's runtime and musl: memory, the main thread, signals.
-        BRK               => purebin_posix::mem::brk,
-        MMAP              => purebin_posix::mem::mmap,
-        MUNMAP            => purebin_posix::mem::munmap,
-        MREMAP            => purebin_posix::mem::mremap_copy, // realloc of a large response
-        MPROTECT          => purebin_posix::ignore,
-        SET_TID_ADDRESS   => purebin_posix::process::set_tid_address,
-        RT_SIGACTION      => purebin_posix::signal::rt_sigaction_ignore,
-        RT_SIGPROCMASK    => purebin_posix::signal::rt_sigprocmask_ignore,
-        SIGALTSTACK       => purebin_posix::signal::sigaltstack_ignore,
-        PPOLL             => purebin_posix::console::ppoll_none_ready, // std checks stdin/out/err are open
-        EXIT_GROUP        => purebin_posix::process::exit,
+        // Rust's runtime and musl: memory, signals.
+        MREMAP         => purebin_posix::mem::mremap_copy, // realloc of a large response
+        MPROTECT       => purebin_posix::ignore,
+        RT_SIGACTION   => purebin_posix::signal::rt_sigaction_ignore,
+        RT_SIGPROCMASK => purebin_posix::signal::rt_sigprocmask_ignore,
+        SIGALTSTACK    => purebin_posix::signal::sigaltstack_ignore,
+        PPOLL          => purebin_posix::console::ppoll_none_ready, // std checks stdin/out/err are open
 
         // Connections are closed after each response; a panic message goes
         // to stderr.
-        CLOSE             => fds.close(),
-        FCNTL             => fds.fcntl(),
-        WRITE             => fds.write(),
-        WRITEV            => fds.writev(),
+        FCNTL          => fds.fcntl(),
 
         // Its state file.
-        OPENAT            => files.openat(),
-        READ              => fds.read(),
+        OPENAT         => files.openat(),
     });
     dash
 }

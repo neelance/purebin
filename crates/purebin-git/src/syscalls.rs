@@ -12,8 +12,9 @@ use purebin_posix::spawn::Processes;
 /// What git and its helper both get: memory, files, descriptors, ids,
 /// threads' basics.
 pub fn common(p: &'static Process, fds: &'static Fds, files: &'static Files, procs: &'static Processes) {
+    purebin_posix::process::startup(p);
+    purebin_posix::fd::io(p, fds);
     purebin_machine::syscalls!(p, {
-        SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
         SET_ROBUST_LIST => purebin_posix::thread::set_robust_list,
         RSEQ            => purebin_posix::thread::rseq_unavailable,
         PRLIMIT64       => purebin_posix::process::prlimit64,
@@ -32,7 +33,6 @@ pub fn common(p: &'static Process, fds: &'static Fds, files: &'static Files, pro
         GETGID          => purebin_posix::process::getuid_root,
         GETEGID         => purebin_posix::process::getuid_root,
         UNAME           => purebin_posix::process::uname,
-        IOCTL           => purebin_posix::console::ioctl_not_a_tty,
         OPENAT          => files.openat(),
         NEWFSTATAT      => files.newfstatat(),
         STATX           => files.statx(),
@@ -48,16 +48,10 @@ pub fn common(p: &'static Process, fds: &'static Fds, files: &'static Files, pro
         FCHMODAT        => files.fchownat_fchmodat_ignore(),
         GETCWD          => files.getcwd(),
         CHDIR           => files.chdir(),
-        READ            => fds.read(),
-        READV           => fds.readv(),
-        WRITE           => fds.write(),
-        WRITEV          => fds.writev(),
         PREAD64         => fds.pread64(),
-        LSEEK           => fds.lseek(),
         FCNTL           => fds.fcntl(),
         FSTAT           => fds.fstat(),
         GETDENTS64      => fds.getdents64(),
-        CLOSE           => fds.close(),
         DUP             => fds.dup(),
         DUP3            => fds.dup3(),
         FTRUNCATE       => fds.ftruncate(),
@@ -65,7 +59,6 @@ pub fn common(p: &'static Process, fds: &'static Fds, files: &'static Files, pro
         FUTEX           => purebin_posix::thread::futex,
         EXIT            => purebin_posix::thread::exit_thread,
         GETTID          => purebin_posix::thread::gettid,
-        EXIT_GROUP      => purebin_posix::process::exit,
     });
 }
 
@@ -115,7 +108,6 @@ pub fn git(p: &'static Process, fds: &'static Fds, procs: &'static Processes) {
         CLONE3          => purebin_posix::unavailable, // glibc then uses clone
         EXECVE          => procs.execve(),
         WAIT4           => procs.wait4(),
-        SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
         SYSINFO         => purebin_posix::process::sysinfo,
         MEMBARRIER      => purebin_posix::ignore, // one CPU: every barrier holds already
         SETITIMER       => purebin_posix::ignore, // the progress display's timer (no signals: never fires)
