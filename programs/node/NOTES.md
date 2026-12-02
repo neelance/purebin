@@ -59,7 +59,7 @@ when `munmap` didn't free yet: V8 reuses its own pages enough at this size.
 - `capget`: no capabilities, and real = effective ids, so Node trusts its
   environment variables (`purebin_posix::process::capget_none`).
 - `/proc/self/exe` is a symbolic link to the binary in the store
-  (`process.execPath`, `Node::mount`).
+  (`process.execPath`, `Node::with_exe`).
 - `mprotect`, `madvise`, `prctl` are ignored: all pages stay accessible,
   thread names aren't kept. `munmap` frees the pages' RAM, but the
   addresses are never reused.
@@ -67,7 +67,7 @@ when `munmap` didn't free yet: V8 reuses its own pages enough at this size.
 - Node looks for `/proc/self/maps`, `/proc/self/cgroup`, `/proc/meminfo`,
   `/proc/version_signature` and `/etc/ssl/openssl.cnf`, and works without
   them (see the summary).
-- npm's process also gets: `socket` fails with `EAFNOSUPPORT`
+- npm is `Node::npm_tool` without a registry. Its process also gets: `socket` fails with `EAFNOSUPPORT`
   (`purebin_posix::no_sockets`): no networking; `os.networkInterfaces()` sees none,
   and `npm --version` needs no network. `getppid` is 0 (no parent).
   `HOME=/root` and `PATH=/usr/bin` are its whole environment.

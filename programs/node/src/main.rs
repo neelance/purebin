@@ -27,28 +27,8 @@ fn setup(k: &mut Kernel) {
     let e = node_tool.run(&["node", "-e", "console.log(\"Hello from Node\", process.version, 6 * 7)"], &[node.store().into()]);
 
     // `npm --version`: npm's ~2,000 files at /usr/lib/node_modules/npm, a
-    // home directory.
-    let npm_tool = Tool::at(k, "npm", node.exe(), &["/nix/store", "/usr/lib/node_modules/npm"], move |p, fds, files| {
-        node.register(p, fds, files);
-        purebin_machine::syscalls!(p, {
-            PREAD64         => fds.pread64(), // npm 10 and 11.19 (Node 22, 24); not npm 11.20
-
-            // Who am I: npm asks for its groups.
-            GETGROUPS       => purebin_posix::process::getgroups_none,
-
-            // npm itself: module resolution (statx on many candidate paths), Node's
-            // compile cache in /tmp (written with pwritev, then renamed into place),
-            // process.ppid, and os.networkInterfaces() (no networking here).
-            STATX           => files.statx(),
-            MKDIRAT         => files.mkdirat(),
-            PWRITEV         => fds.pwritev(),
-            RENAMEAT        => files.renameat(),
-            GETPPID         => purebin_posix::process::getppid,
-            SOCKET          => purebin_posix::no_sockets,
-        });
-    });
-    npm_tool.root(node.with_exe(purebin_posix::fs::Tree::empty().dir("/root"))).env(&["HOME=/root", "PATH=/usr/bin"]);
-    let npm = npm_tool.run(&["node", "/usr/lib/node_modules/npm/bin/npm-cli.js", "--version"], &[node.store().into(), node.npm().into()]);
+    // home directory, no sockets (purebin_node::Node::npm_tool).
+    let npm = node.npm_tool(k, None, &[], |_, _, _| {}).run(&["--version"], &[]);
 
     // One after the other: npm starts once `node -e` ended.
     k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(e), purebin_posix::evaluate(npm)], |_, _| {}));

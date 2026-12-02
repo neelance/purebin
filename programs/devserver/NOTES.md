@@ -81,7 +81,7 @@ listening on port 8080`, so restarts show on stdout too. `expected.txt` is this 
 
 ## Shortcuts taken
 
-All of `programs/npm-install`'s (the same syscall table for both
-programs), plus the library's for runs (`purebin_posix::run`): changes are
+All of `programs/npm-install`'s (npm is `Node::npm_tool` in both; the
+server has Node's table alone), plus the library's for runs (`purebin_posix::run`): changes are
 noticed only while the CPU is idle, by re-reading what was read (unless
 the input holds the same tree).

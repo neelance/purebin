@@ -9,12 +9,15 @@
 //! let downloads = purebin_fetch::download::Downloads::new(k, purebin_host::cache::open(purebin_host::host_cache!()), purebin_net::Net::new());
 //! let node = purebin_node::Node::v26(downloads);
 //! // Node as a tool: the store (Node, its loader and libraries) its input
-//! // at /nix/store; npm's files at /usr/lib/node_modules/npm.
-//! let npm = Tool::at(k, "npm", node.exe(), &["/nix/store", "/usr/lib/node_modules/npm"], move |p, fds, files| {
+//! // at /nix/store, /proc/self/exe in its root.
+//! let tool = Tool::at(k, "node", node.exe(), &["/nix/store"], move |p, fds, files| {
 //!     node.register(p, fds, files);                      // what Node needs
 //! });
-//! npm.root(node.with_exe(Tree::empty().dir("/root")));   // /proc/self/exe
-//! let run = npm.run(&["node", "/usr/lib/node_modules/npm/bin/npm-cli.js", "--version"], &[node.store().into(), node.npm().into()]);
+//! tool.root(node.with_exe(Tree::empty()));
+//! let run = tool.run(&["node", "-e", "console.log(6 * 7)"], &[node.store().into()]);
+//! // npm: a tool with its project at /app, its packages from a mirror.
+//! let npm = node.npm_tool(k, Some(node.npm_registry()), &["/app"], |_, _, _| {});
+//! let deps = npm.run(&["ci", "--prefix", "/app"], &[app.into()]);
 //! ```
 //!
 //! All three come from one nixpkgs evaluation (Hydra eval 1831804 of
@@ -29,11 +32,12 @@
 
 extern crate alloc;
 
-use purebin_machine::Process;
+use purebin_machine::{Kernel, Process};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree};
 use purebin_posix::pipe::Pipes;
 use purebin_posix::poll::Poll;
+use purebin_posix::run::{In, Run, Tool};
 
 /// A Node version: its store paths in nixpkgs.
 pub struct Version {
@@ -118,12 +122,12 @@ impl Node {
 
     /// Registers what Node itself needs of program `p`, on these
     /// instances (and its own epoll and pipes): the dynamic loader, memory, glibc's startup and threads,
-    /// clocks, who it is, libuv's event loop (epoll, eventfd, pipes), and
-    /// stdio. Nothing that reaches outside the kernel: randomness is
+    /// clocks, who it is, its script and modules, libuv's event loop
+    /// (epoll, eventfd, pipes), and stdio. Nothing that reaches outside the kernel: randomness is
     /// deterministic, the clock starts at boot, there are no sockets, and
     /// the files are what `files` has mounted. The harness adds what its
-    /// program needs beyond that (npm: directories, renames; a server:
-    /// `sockets.register(p)`), one line each.
+    /// program needs beyond that (a server: `sockets.register(p)`; npm:
+    /// [`npm_tool`](Self::npm_tool)).
     #[track_caller]
     pub fn register(&self, p: &Process, fds: &'static Fds, files: &'static Files) {
         let (poll, pipes) = (Poll::new(fds), Pipes::new(fds));
@@ -163,6 +167,8 @@ impl Node {
             GETGID          => purebin_posix::process::getuid_root,
             GETEGID         => purebin_posix::process::getuid_root,
             READLINKAT      => files.readlinkat(),
+            // Its script and the modules it requires (statx on each candidate path).
+            STATX           => files.statx(),
             GETCWD          => purebin_posix::fs::getcwd,
             UNAME           => purebin_posix::process::uname,
             SYSINFO         => purebin_posix::process::sysinfo,
@@ -179,15 +185,64 @@ impl Node {
         poll.register_epoll(p);
     }
 
+    /// npm as a tool (named `npm`): Node's binary on the store (an input at
+    /// `/nix/store`), npm's files (at `/usr/lib/node_modules/npm`), then
+    /// the caller's inputs at `project` (absolute mount points: its project,
+    /// written over in its layer). Its root has a home directory (`/root`),
+    /// `/tmp` (npm's cache and logs: in its layer, gone at the next
+    /// execution) and `/proc/self/exe`; its environment `HOME` and `PATH`.
+    /// Its syscall table: [`register`](Self::register) and what npm adds
+    /// (directories, links, renames: in its own files), sockets in
+    /// `registry` ([`npm_registry`](Self::npm_registry)) or none; `setup`
+    /// adds the harness's own lines (e.g. `fds.stdout_to_stderr()`). Its
+    /// runs: [`Npm::run`]. The [`Tool`] is `npm.tool` (e.g. its `keep`).
+    pub fn npm_tool(&self, k: &mut Kernel, registry: Option<&'static purebin_net::Net>, project: &[&'static str], setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static) -> Npm {
+        let node = *self;
+        let mut mounts = alloc::vec!["/nix/store", NPM_DIR];
+        mounts.extend_from_slice(project);
+        let tool = Tool::at(k, "npm", self.exe, &mounts, move |p, fds, files| {
+            node.register(p, fds, files);
+            match registry {
+                Some(net) => purebin_net::Sockets::new(net, fds).register(p),
+                None => purebin_machine::syscalls!(p, { SOCKET => purebin_posix::no_sockets }),
+            }
+            purebin_machine::syscalls!(p, {
+                // Who am I: npm asks for its groups.
+                GETGROUPS         => purebin_posix::process::getgroups_none,
+
+                // Node's compile cache in /tmp (written with pwritev, then
+                // renamed into place), process.ppid.
+                MKDIRAT           => files.mkdirat(),
+                PWRITEV           => fds.pwritev(),
+                RENAMEAT          => files.renameat(),
+                GETPPID           => purebin_posix::process::getppid,
+
+                // Installing: its cache (pread64, listing directories),
+                // extracting packages, linking bin scripts, removing what a
+                // failed install extracted, timing and resource reports.
+                GETDENTS64        => fds.getdents64(),
+                PREAD64           => fds.pread64(),
+                SYMLINKAT         => files.symlinkat(),
+                UNLINKAT          => files.unlinkat(),
+                // Shortcut: modes aren't kept (npm marks bin scripts executable).
+                FCHMODAT          => files.fchownat_fchmodat_ignore(),
+                UMASK             => purebin_posix::process::umask,
+                GETRUSAGE         => purebin_posix::process::getrusage,
+            });
+            setup(p, fds, files);
+        });
+        tool.root(self.with_exe(Tree::empty().dir("/root").dir("/tmp"))).env(&["HOME=/root", "PATH=/usr/bin"]);
+        Npm { tool, node, registry: registry.is_some() }
+    }
+
     /// npm's files (`lib/node_modules/npm`), read-only.
     pub fn npm(&self) -> &'static dyn purebin_posix::fs::Var {
         self.npm.tree("lib/node_modules/npm")
     }
 
     /// A mirror of registry.npmjs.org's package tarballs, in a `Net` of its
-    /// own ([`purebin_fetch::mirror`]): give npm sockets in it
-    /// (`purebin_net::Sockets::new(net, fds).register(npm)`) and
-    /// `--registry` [`NPM_REGISTRY`]. npm fetches what the lockfile pins
+    /// own ([`purebin_fetch::mirror`]): npm's registry
+    /// ([`npm_tool`](Self::npm_tool)). npm fetches what the lockfile pins
     /// itself (checking each tarball's integrity); the kernel caches each
     /// by URL. Package metadata isn't served (it changes over time): npm
     /// needs a complete lockfile (`npm ci`).
@@ -219,3 +274,33 @@ impl Node {
 
 /// Where npm finds [`Node::npm_registry`]: `--registry` this.
 pub const NPM_REGISTRY: &str = "http://127.0.0.1:4873/";
+
+/// Where npm's files are in its tool's executions.
+const NPM_DIR: &str = "/usr/lib/node_modules/npm";
+
+/// npm as a tool ([`Node::npm_tool`]).
+#[derive(Clone, Copy)]
+pub struct Npm {
+    pub tool: &'static Tool,
+    node: Node,
+    /// Whether it has a registry (`--registry`).
+    registry: bool,
+}
+
+impl Npm {
+    /// Its run of `npm <args>` on `project` (one input per project mount
+    /// point), with the flags every run gets: the registry (if it has
+    /// one), its cache and logs under `/tmp`, no audit, funding messages
+    /// or update check (which would ask the registry for npm itself).
+    pub fn run(&self, args: &[&str], project: &[In]) -> &'static Run {
+        let mut argv = alloc::vec!["node", "/usr/lib/node_modules/npm/bin/npm-cli.js"];
+        argv.extend_from_slice(args);
+        if self.registry {
+            argv.extend_from_slice(&["--registry", NPM_REGISTRY]);
+        }
+        argv.extend_from_slice(&["--cache", "/tmp/npm-cache", "--logs-dir", "/tmp/npm-logs", "--no-audit", "--no-fund", "--no-update-notifier"]);
+        let mut inputs = alloc::vec![self.node.store().into(), self.node.npm().into()];
+        inputs.extend_from_slice(project);
+        self.tool.run(&argv, &inputs)
+    }
+}

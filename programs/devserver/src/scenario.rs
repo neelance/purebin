@@ -29,15 +29,13 @@
 //! (the store, npm, `/app`: what the action cache keys it by). Packages
 //! come from the mirror's cache instead.
 
-use purebin_posix::fd::Fds;
-use purebin_posix::fs::Files;
 use purebin_posix::run::{Run, Tool};
 use purebin_dashboard::Dashboard;
 use purebin_dashboard_files::FileTree;
 use purebin_net::Net;
 use purebin_host::cache::Cache;
 
-use purebin_machine::{Kernel, Process};
+use purebin_machine::Kernel;
 
 /// npm's run (its output: `node_modules`) and the server's.
 #[allow(dead_code)] // devserver-host only sets it up
@@ -78,49 +76,30 @@ pub fn setup(k: &mut Kernel, app: impl Into<purebin_posix::fs::Mounted>, cache: 
         Lockfile::Complete => (node.npm_registry(), &["ci"]),
         Lockfile::Unpinned(label) => (node.npm_registry_unpinned(label), &["install", "--no-save"]),
     };
-    let mut argv = alloc::vec!["node", "/usr/lib/node_modules/npm/bin/npm-cli.js"];
-    argv.extend_from_slice(command);
-    argv.extend_from_slice(&[
-        "--registry",
-        purebin_node::NPM_REGISTRY,
-        "--prefix",
-        "/app",
-        "--cache",
-        "/tmp/npm-cache",
-        "--logs-dir",
-        "/tmp/npm-logs",
-        "--no-audit",
-        "--no-fund",
-        "--no-update-notifier",
-        "--loglevel=error", // its errors and summary, on the dashboard
-    ]);
+    let mut args = alloc::vec::Vec::from(command);
+    args.extend_from_slice(&["--prefix", "/app", "--loglevel=error"]); // its errors and summary, on the dashboard
     // npm: a tool with Node's binary from the store; its inputs the store,
     // npm itself and the app; a root of its own (its cache and logs, in
     // its layer: gone at the next execution); its output what it wrote in
     // /app/node_modules.
-    let scratch = purebin_posix::fs::Tree::empty().dir("/root").dir("/tmp").symlink("/proc/self/exe", node.exe());
-    let npm_tool = Tool::at(k, "npm", node.exe(), &["/nix/store", "/usr/lib/node_modules/npm", "/app"], move |p, fds, files| {
-        register(&node, p, fds, files);
+    let npm_tool = node.npm_tool(k, Some(registry), &["/app"], |_, fds, _| {
         // Its summary ("added 2 packages in 774ms") isn't the kernel's output.
         fds.stdout_to_stderr();
-        // Sockets in the registry's `Net`, where only the mirror is.
-        purebin_net::Sockets::new(registry, fds).register(p);
     });
-    npm_tool.env(ENV).root(scratch).keep(purebin_posix::fs::written_under(&["/app/node_modules"]));
+    npm_tool.tool.keep(purebin_posix::fs::written_under(&["/app/node_modules"]));
     // Executed only if the cache has no execution with the same inputs
     // (what it read of them); else the recorded node_modules is its result.
-    let npm = npm_tool.run(&argv, &[node.store().into(), node.npm().into(), app.into()]);
+    let npm = npm_tool.run(&args, &[app.into()]);
 
     // The server: a tool too, on the store, the app and npm's last good
     // node_modules (a failed install changes nothing for it); its sockets
     // in the scenario's network namespace. It starts once npm has its
     // result the first time.
-    let scratch = purebin_posix::fs::Tree::empty().dir("/root").dir("/tmp").symlink("/proc/self/exe", node.exe());
     let server_tool = Tool::at(k, "server", node.exe(), &["/nix/store", "/app", "/app/node_modules"], move |p, fds, files| {
-        register(&node, p, fds, files);
+        node.register(p, fds, files); // what Node itself needs (its script, modules)
         purebin_net::Sockets::new(net, fds).register(p);
     });
-    server_tool.env(ENV).root(scratch);
+    server_tool.env(&["HOME=/root", "PATH=/usr/bin"]).root(node.with_exe(purebin_posix::fs::Tree::empty().dir("/root").dir("/tmp")));
     let node_modules = npm.output().at("/app/node_modules");
     let server = server_tool.run(&["node", "/app/server.js"], &[node.store().into(), app.into(), purebin_posix::fs::last_ready(node_modules).into()]);
     k.serve(purebin_posix::evaluate(server));
@@ -135,33 +114,4 @@ pub fn setup(k: &mut Kernel, app: impl Into<purebin_posix::fs::Mounted>, cache: 
     dashboard.link("Files", purebin_dashboard_files::PORT);
 
     Scenario { npm, server, net, dashboard, files }
-}
-
-const ENV: &[&str] = &["HOME=/root", "PATH=/usr/bin"];
-
-/// Registers what every Node program here needs of program `p`, on these
-/// files and descriptors. Not sockets: each program decides.
-fn register(node: &purebin_node::Node, p: &'static Process, fds: &'static Fds, files: &'static Files) {
-    node.register(p, fds, files); // what Node itself needs
-    purebin_machine::syscalls!(p, {
-        // Who am I.
-        GETGROUPS         => purebin_posix::process::getgroups_none,
-
-        // Module resolution, Node's compile cache, process info.
-        STATX             => files.statx(),
-        MKDIRAT           => files.mkdirat(),
-        PWRITEV           => fds.pwritev(),
-        RENAMEAT          => files.renameat(),
-        GETPPID           => purebin_posix::process::getppid,
-
-        // npm ci: the cache, extracting packages, links, removing the old tree.
-        GETDENTS64        => fds.getdents64(),
-        PREAD64           => fds.pread64(),
-        SYMLINKAT         => files.symlinkat(),
-        UNLINKAT          => files.unlinkat(),
-        // Shortcut: modes aren't kept (npm marks bin scripts executable).
-        FCHMODAT          => files.fchownat_fchmodat_ignore(),
-        UMASK             => purebin_posix::process::umask,
-        GETRUSAGE         => purebin_posix::process::getrusage,
-    });
 }

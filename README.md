@@ -305,14 +305,16 @@ Typical sets (see `programs/*/src/main.rs`):
   `RT_SIGACTION`, `RT_SIGPROCMASK`, `MADVISE` (`programs/cpp-threads`).
 - **Node.js:** the glibc threads set plus clocks, identity (`CAPGET` →
   `purebin_posix::process::capget_none`, uids, `GETPID`, `READLINKAT` for
-  `/proc/self/exe`, `GETCWD`, `UNAME`, `SYSINFO`), libuv's event loop
+  `/proc/self/exe`, `GETCWD`, `UNAME`, `SYSINFO`), `STATX` (its script
+  and modules), libuv's event loop
   (`EPOLL_*`, `EVENTFD2`, `PIPE2`, `IO_URING_SETUP` → `purebin_posix::unavailable`),
   `PRCTL`, `FCNTL`, `IOCTL`. `purebin_node`'s `node.register` adds what
   Node itself needs (`programs/node`).
-- **npm:** the Node set plus `STATX`, `MKDIRAT`, `PWRITEV`, `RENAMEAT`,
-  `GETPPID`, `SOCKET`; `npm install` adds `GETDENTS64`, `PREAD64`,
-  `NEWFSTATAT`, `SYMLINKAT`, `FCHMODAT` (ignored), `UMASK`, `GETRUSAGE`,
-  `SCHED_GETAFFINITY` (`programs/node`, `programs/npm-install`).
+- **npm:** `node.npm_tool` (its table, root, environment and flags): the
+  Node set plus `GETGROUPS`, `MKDIRAT`, `PWRITEV`, `RENAMEAT`, `GETPPID`,
+  sockets in its registry (or none); installing adds `GETDENTS64`,
+  `PREAD64`, `SYMLINKAT`, `UNLINKAT`, `FCHMODAT` (ignored), `UMASK`,
+  `GETRUSAGE` (`programs/node`, `programs/npm-install`).
 - **Reading files (musl stdio):** `OPENAT`, `READ`, `READV`, `LSEEK`, `CLOSE`.
 - **Writing files (musl):** `OPENAT`, `WRITE`, `READ`, `LSEEK`, `CLOSE`,
   plus what the program does to them: `PWRITE64`/`PREAD64`, `FTRUNCATE`,
@@ -466,9 +468,9 @@ that mounts one executes once it's there. The model is in
 
 ```rust
 cache.use_for_runs();                                    // runs answered from the cache when they can be
-let npm = Tool::at(k, "npm", node.exe(), &["/nix/store", "/usr/lib/node_modules/npm", "/app"], setup);
-npm.root(scratch).keep(purebin_posix::fs::written_under(&["/app/node_modules"])); // its output: what it wrote there
-let deps = npm.run(&argv, &[node.store().into(), node.npm().into(), app.into()]); // app: a Timeline (or a host directory)
+let npm = node.npm_tool(k, Some(node.npm_registry()), &["/app"], |_, _, _| {}); // npm's tool, its project at /app
+npm.tool.keep(purebin_posix::fs::written_under(&["/app/node_modules"])); // its output: what it wrote there
+let deps = npm.run(&["ci", "--prefix", "/app"], &[app.into()]); // app: a Timeline (or a host directory)
 let node_modules = deps.output().at("/app/node_modules");  // that directory, as a variable
 let server_tool = Tool::at(k, "server", node.exe(), &["/nix/store", "/app", "/app/node_modules"], setup);
 let server = server_tool.run(&["node", "/app/server.js"], &[node.store().into(), app.into(), purebin_posix::fs::last_ready(node_modules).into()]);
