@@ -6,8 +6,6 @@
 #![no_std]
 #![no_main]
 
-extern crate alloc;
-
 use purebin_machine::syscall::Errno;
 use purebin_machine::{Kernel, Process, println};
 use purebin_posix::fd::Fds;

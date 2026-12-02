@@ -10,16 +10,8 @@ use purebin_graph::Node;
 
 /// The world's state for this boot ([`world`]).
 pub struct World {
-    value: String,
-    /// An empty tree named by the value.
+    /// An empty tree named by its value.
     tree: Tree,
-}
-
-impl World {
-    /// Its value: the kernel argument `world`, or the boot time.
-    pub fn value(&self) -> &str {
-        &self.value
-    }
 }
 
 /// The state of the world outside the kernel, one value for the whole
@@ -57,7 +49,7 @@ pub fn world() -> &'static World {
             }
         };
         let tree = Tree::empty().named(format!("world {value}"));
-        Box::leak(Box::new(World { value, tree }))
+        Box::leak(Box::new(World { tree }))
     })
 }
 

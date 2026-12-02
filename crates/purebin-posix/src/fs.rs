@@ -46,27 +46,6 @@
 //! the way are made in the layer (as if there below, at each run's start),
 //! and a listing shows what's mounted under it.
 
-/// `FileSystem` for a read-only window on another file system (`$base`,
-/// from `$s`): reads go there, writes fail with `EROFS`; `$extra` adds
-/// methods.
-macro_rules! read_only_through {
-    ($t:ty, $s:ident => $base:expr, { $($extra:tt)* }) => {
-        impl FileSystem for $t {
-            fn lookup(&$s, path: &[u8]) -> Result<usize, Errno> { $base.lookup(path) }
-            fn stat(&$s, node: usize) -> Stat { $base.stat(node) }
-            fn open(&'static $s, node: usize, access: Access) -> Result<Rc<dyn OpenFile>, Errno> {
-                if access.write { return Err(Errno::EROFS) }
-                $base.open(node, access)
-            }
-            fn contents(&$s, node: usize) -> Option<purebin_machine::Bytes> { $base.contents(node) }
-            fn read_only(&$s) -> bool { true }
-            fn readlink(&$s, node: usize) -> Option<Rc<[u8]>> { $base.readlink(node) }
-            fn children(&$s, node: usize) -> Vec<(Vec<u8>, usize)> { $base.children(node) }
-            $($extra)*
-        }
-    };
-}
-
 mod dev;
 mod generated;
 mod overlay;
@@ -338,18 +317,12 @@ pub fn names_directory(path: &[u8]) -> bool {
     path.len() > 1 && (path.ends_with(b"/") || path.ends_with(b"/."))
 }
 
-/// Every entry under directory `dir` of `fs` (`b""`: its root), sorted:
-/// its path relative to `dir`, and its node.
-pub fn walk(fs: &dyn FileSystem, dir: &[u8]) -> Vec<(Vec<u8>, usize)> {
+/// Every entry of `fs`, sorted: its path and its node.
+pub fn walk(fs: &dyn FileSystem) -> Vec<(Vec<u8>, usize)> {
     let mut out = Vec::new();
     let mut todo: Vec<Vec<u8>> = alloc::vec![Vec::new()];
     while let Some(rel) = todo.pop() {
-        let at = match (dir.is_empty(), rel.is_empty()) {
-            (_, true) => dir.to_vec(),
-            (true, false) => rel.clone(),
-            (false, false) => [dir, b"/", &rel].concat(),
-        };
-        let Ok(node) = fs.lookup(&at) else { continue };
+        let Ok(node) = fs.lookup(&rel) else { continue };
         for (name, child) in fs.children(node) {
             let path = if rel.is_empty() { name } else { [&rel[..], b"/", &name[..]].concat() };
             if is_dir(&fs.stat(child)) {

@@ -6,8 +6,6 @@
 #![no_std]
 #![no_main]
 
-extern crate alloc;
-
 use purebin_machine::{Kernel, println};
 
 purebin_machine::entry!(setup);

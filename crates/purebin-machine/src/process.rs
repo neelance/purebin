@@ -739,12 +739,6 @@ impl Process {
         self.state().pid
     }
 
-    /// Its arguments (as of its start or exec). Copied ones (a spawn's, an
-    /// exec's) are its own: use them before it's released or execs.
-    pub fn argv(&self) -> &'static [&'static str] {
-        self.state().argv
-    }
-
     /// Its environment: the one `execve` gave it, else its program's.
     pub fn environment(&self) -> &'static [&'static str] {
         let own = self.state().envp;

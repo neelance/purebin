@@ -305,7 +305,7 @@ impl Cache {
     /// `trees`); the manifest's hash.
     fn put_tree(&self, fs: &dyn FileSystem) -> Result<[u8; 32], purebin_machine::Errno> {
         let mut lines: Vec<Vec<u8>> = Vec::new();
-        for (path, node) in purebin_posix::fs::walk(fs, b"") {
+        for (path, node) in purebin_posix::fs::walk(fs) {
             let st = fs.stat(node);
             lines.push(match st.file_type() {
                 S_IFDIR => [&b"d\t"[..], &path].concat(),

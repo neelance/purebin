@@ -9,8 +9,6 @@
 #![no_std]
 #![no_main]
 
-extern crate alloc;
-
 use purebin_machine::{Kernel, println};
 use purebin_posix::fs::Var;
 use purebin_posix::run::Tool;

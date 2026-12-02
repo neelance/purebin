@@ -18,8 +18,6 @@ pub struct Kernel {
     pub(crate) processes: Table<&'static Process>,
     /// Subsystem instances that asked to be called outside syscalls.
     pub(crate) subsystems: Table<&'static dyn Subsystem>,
-    /// How many processes `setup` made.
-    pub(crate) setup_processes: usize,
     /// Released processes, for reuse by the next [`Program::spawn`].
     pub(crate) free: Table<&'static Process>,
     /// Processes to release once the kernel is idle
@@ -100,13 +98,12 @@ pub(crate) fn freeze() {
     let k = get();
     k.programs.frozen = true;
     k.processes.frozen = true;
-    k.setup_processes = k.processes.len;
     k.subsystems.frozen = true;
 }
 
 impl Kernel {
     pub(crate) const fn new() -> Self {
-        Kernel { programs: Table::new(), processes: Table::new(), subsystems: Table::new(), setup_processes: 0, free: Table::new(), releasing: Table::new(), jobs: Table::new(), result: None }
+        Kernel { programs: Table::new(), processes: Table::new(), subsystems: Table::new(), free: Table::new(), releasing: Table::new(), jobs: Table::new(), result: None }
     }
 
 
@@ -196,7 +193,6 @@ impl Kernel {
 
     /// A new program named `name`.
     fn new_program(&mut self, name: &'static str) -> &'static Program {
-        let index = self.programs.len;
         // From the page allocator, so the heap stays out of kernels that
         // don't use it. SAFETY: fresh memory of the right size, never
         // freed; every field is written before use.
@@ -208,7 +204,6 @@ impl Kernel {
         };
         let mut s = t.state();
         s.name = name;
-        s.index = index;
         drop(s);
         self.programs.push(t, "programs");
         t

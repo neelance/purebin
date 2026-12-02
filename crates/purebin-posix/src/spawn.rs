@@ -130,10 +130,6 @@ impl Exec {
     pub fn name(&self) -> &str {
         self.path.rsplit('/').next().unwrap_or(&self.path)
     }
-    /// The arguments (`argv[0]` included).
-    pub fn argv(&self) -> Vec<&str> {
-        self.argv.iter().map(String::as_str).collect()
-    }
     /// The environment, `KEY=value` each.
     pub fn env(&self) -> Vec<&str> {
         self.envp.iter().map(String::as_str).collect()

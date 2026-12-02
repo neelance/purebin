@@ -260,9 +260,7 @@ fn evaluator_remembers_waiting_outside() {
     let a = node("a", l, &[]);
     a.answer.set(Step::WaitsOutside);
     let e: Evaluator<Vec<&'static dyn Node>> = Evaluator::new(Vec::new(), Vec::new());
-    assert!(!e.has_goals());
     e.goal(a);
-    assert!(e.has_goals());
     assert_eq!(e.step(), Step::WaitsOutside);
     assert!(e.waits_outside());
     // A step that moves keeps what the last one that didn't said.

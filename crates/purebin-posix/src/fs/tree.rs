@@ -410,7 +410,7 @@ impl Tree {
     /// name that isn't UTF-8 has its bad bytes replaced (U+FFFD).
     pub fn from_fs(fs: &'static dyn FileSystem) -> Tree {
         let mut b = TreeBuilder::new();
-        for (path, node) in super::walk(fs, b"") {
+        for (path, node) in super::walk(fs) {
             let path = String::from_utf8_lossy(&path);
             let path = &*path;
             let st = fs.stat(node);

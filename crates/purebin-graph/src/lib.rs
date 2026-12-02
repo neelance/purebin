@@ -257,11 +257,6 @@ impl<L: NodeList + Default> Evaluator<L> {
         self.goals.borrow_mut().push(node);
     }
 
-    /// True if something was made a goal.
-    pub fn has_goals(&self) -> bool {
-        !self.goals.borrow_mut().as_mut_slice().is_empty()
-    }
-
     /// The nodes the goals need, into the reused list (like [`walk`]; a
     /// goal made meanwhile is walked too); `f` with them; the list kept for
     /// the next pass.

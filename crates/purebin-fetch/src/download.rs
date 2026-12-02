@@ -4,7 +4,7 @@
 //! ```ignore
 //! let downloads = purebin_fetch::download::Downloads::new(k, cache, net);
 //! downloads.allow(purebin_net::outbound!("example.org", 443));        // where curl may connect
-//! let f = downloads.file(URL, Hash::sha256_hex(SHA256));              // a pinned file
+//! let f = downloads.file(URL, Hash::Sha256(SHA256));                  // a pinned file ([u8; 32])
 //! ```
 //!
 //! The unit is a pinned file, [`Downloads::file`]`(url, hash)`
@@ -74,16 +74,6 @@ pub enum Hash {
 }
 
 impl Hash {
-    /// A SHA-256 written as 64 hex digits; panics otherwise.
-    pub fn sha256_hex(s: &str) -> Hash {
-        let mut h = [0u8; 32];
-        assert!(s.len() == 64, "download: a SHA-256 is 64 hex digits");
-        for (i, b) in h.iter_mut().enumerate() {
-            *b = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).expect("download: a SHA-256 is hex");
-        }
-        Hash::Sha256(h)
-    }
-
     fn matches(&self, data: &[u8]) -> bool {
         match self {
             Hash::Sha256(h) => sha256(data) == *h,

@@ -110,7 +110,33 @@ impl Shows {
     }
 }
 
-read_only_through!(Shows, self => self.get(), {});
+/// The tree shown: reads go there, writes fail with `EROFS`.
+impl FileSystem for Shows {
+    fn lookup(&self, path: &[u8]) -> Result<usize, Errno> {
+        self.get().lookup(path)
+    }
+    fn stat(&self, node: usize) -> Stat {
+        self.get().stat(node)
+    }
+    fn open(&'static self, node: usize, access: Access) -> Result<Rc<dyn OpenFile>, Errno> {
+        if access.write {
+            return Err(Errno::EROFS);
+        }
+        self.get().open(node, access)
+    }
+    fn contents(&self, node: usize) -> Option<purebin_machine::Bytes> {
+        self.get().contents(node)
+    }
+    fn read_only(&self) -> bool {
+        true
+    }
+    fn readlink(&self, node: usize) -> Option<Rc<[u8]>> {
+        self.get().readlink(node)
+    }
+    fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {
+        self.get().children(node)
+    }
+}
 
 /// A variable that always holds the same tree (the harness's: a root, a
 /// tool's root, any tree mounted): mounted, a tree is one.

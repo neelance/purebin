@@ -200,11 +200,6 @@ impl Reads {
         self.rechecks.get()
     }
 
-    /// How many paths were seen.
-    pub fn len(&self) -> usize {
-        self.seen.borrow().len()
-    }
-
     /// Forgets everything (for a new run of the program).
     pub fn clear(&self) {
         self.seen.borrow_mut().clear();

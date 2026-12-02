@@ -715,7 +715,6 @@ name = "purebin-node"
 version = "0.1.0"
 dependencies = [
  "purebin-fetch",
- "purebin-host",
  "purebin-machine",
  "purebin-net",
  "purebin-posix",
@@ -735,7 +734,6 @@ name = "purebin-timeline"
 version = "0.1.0"
 dependencies = [
  "purebin-graph",
- "purebin-machine",
  "purebin-posix",
 ]
 
