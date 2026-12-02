@@ -151,7 +151,7 @@ To write a kernel for a program, read `README.md` first.
   - `purebin-all`: depends on every crate (for `cargo doc`); checks that
     every entry of `ready_list.rs` names a real handler (`xtask test`
     builds it).
-- `programs/<name>/` — one kernel crate per program (scaffold with `xtask new`):
+- `programs/<name>/` — one crate per program (scaffold with `xtask new`):
   `src/main.rs` (the **harness**: the kernel's definition, its `setup`), `bin/` (the Linux binary: not
   in the repository, built from `user/` by xtask (C files by itself, else `user/build.sh`) when the source
   changed; a link there to another program's binary is committed), `expected.txt`, optional

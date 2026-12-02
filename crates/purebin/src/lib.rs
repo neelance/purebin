@@ -2,13 +2,14 @@
 //!
 //! **The goal**: run a specific Linux binary on a small kernel of its own,
 //! not a Linux clone. purebin is a library of the pieces such a kernel
-//! needs; each program's kernel crate (its *harness*, `src/main.rs`)
-//! implements only the syscalls that program makes, with whatever
-//! shortcuts are safe for it. The user is an AI agent, in a tight loop:
-//! scaffold a kernel (`cargo xtask new`), run it, read the report where
-//! it stops at the first unimplemented syscall, implement or fake that
-//! call (a ready-made handler or a few lines), repeat until the output
-//! matches (the repository's `README.md`).
+//! needs; each program's *harness* (`programs/<name>/src/main.rs`, the
+//! kernel's definition) implements only the syscalls that program
+//! makes, with whatever shortcuts are safe for it. The user is an AI
+//! agent, in a tight loop: scaffold a kernel (`cargo xtask new`), run
+//! it, read the report where it stops at the first unimplemented
+//! syscall, implement or fake that call (a ready-made handler or a few
+//! lines), repeat until the output matches (the repository's
+//! `README.md`).
 //!
 //! **Code, not configuration.** A kernel is configured by its harness's
 //! code and only by it: no config file, no manifest, no xtask options
