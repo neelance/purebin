@@ -140,14 +140,15 @@ network code):
 
 | Crate | What |
 |---|---|
-| `purebin` | the core: `Kernel`, programs and processes, memory, traps, threads, the syscall table, reports, the scheduler |
+| `purebin-graph` | the graph a kernel evaluates (`Node`, `ExitCode`) and its scheduler's step; tested on the host |
+| `purebin` | the core: `Kernel`, programs and processes, memory, traps, threads, the syscall table, reports, the goals and the idle loop |
 | `purebin-posix` | files, descriptors, pipes, poll, memory, processes, threads, time, `spawn`, `run` |
 | `purebin-net` | TCP between programs; ports from the host, outbound destinations |
 | `purebin-host` | host directories over 9P (`host_dir!`), the action cache (`cache`) |
 | `purebin-fetch` | `download` (files pinned by hash), `nix` (store paths), `mirror` |
 | `purebin-node` | Node and npm from the Nix store (`Node::v22`, `v24`, `v26`), a registry mirror for npm |
 | `purebin-git`, `purebin-map` | a repository's tree (and git's syscall tables, `syscalls`); a tool run per item of a tree |
-| `purebin-timeline` | a test in phases: versions of a tree, moved on by what observes them (`steps`, `then`) |
+| `purebin-timeline` | a test in phases: versions of a tree, moved on by what observes them (`steps`, `then`, `sequence`) |
 | `purebin-dashboard`, `purebin-dashboard-files` | the dashboard and file tree programs |
 
 Harnesses write `use purebin_posix as sys;`, the other crates by name.

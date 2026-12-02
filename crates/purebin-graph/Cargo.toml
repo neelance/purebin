@@ -1,0 +1,8 @@
+[package]
+name = "purebin-graph"
+version = "0.1.0"
+edition = "2024"
+
+# No dependencies: the graph and its scheduler's step, as data and
+# functions, tested on the host (`cargo test -p purebin-graph`).
+[dependencies]

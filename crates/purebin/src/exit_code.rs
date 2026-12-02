@@ -15,14 +15,9 @@
 //! depends on (b mounts what a's action produces) needn't be named: b
 //! needs it.
 
-use crate::kernel::{Ended, Node, Process};
-
-/// A source of the kernel's exit code: a node whose status is known once
-/// it's done (see the [module docs](self)).
-pub trait ExitCode: Node {
-    /// The code, once known.
-    fn status(&self) -> Option<u32>;
-}
+use crate::kernel::{Ended, Process};
+pub use purebin_graph::ExitCode;
+use purebin_graph::{FirstFailure, Merge};
 
 /// A program's exit status once its run ended;
 /// [`EXIT_ABORTED`](crate::kernel::EXIT_ABORTED) for an aborted run.
@@ -35,88 +30,16 @@ impl ExitCode for Process {
     }
 }
 
-/// The most sources one merge takes.
-const MAX: usize = 32;
-
-/// Several sources' codes, merged once all are known.
-struct Merge {
-    codes: [Option<&'static dyn ExitCode>; MAX],
-    merge: fn(&[u32]) -> u32,
-}
-
-impl Node for Merge {
-    fn ready(&self) -> bool {
-        self.codes.iter().flatten().all(|c| c.status().is_some())
-    }
-    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
-        for c in self.codes.iter().flatten() {
-            each(*c);
-        }
-    }
-}
-
-impl ExitCode for Merge {
-    fn status(&self) -> Option<u32> {
-        let mut all = [0; MAX];
-        let mut n = 0;
-        for c in self.codes.iter().flatten() {
-            all[n] = c.status()?;
-            n += 1;
-        }
-        Some((self.merge)(&all[..n]))
-    }
-}
-
 /// Every one of `codes` is computed; the kernel's code is `merge` of
-/// theirs, in order.
+/// theirs, in order ([`purebin_graph::Merge`]).
 pub fn merge(codes: &[&'static dyn ExitCode], merge: fn(&[u32]) -> u32) -> &'static dyn ExitCode {
-    assert!(!codes.is_empty() && codes.len() <= MAX, "exit_code::merge: 1 to {MAX} sources");
-    let mut all = [None; MAX];
-    for (slot, c) in all.iter_mut().zip(codes) {
-        *slot = Some(*c);
-    }
-    crate::kernel::leak_in_frames(Merge { codes: all, merge })
+    crate::kernel::leak_in_frames(Merge::new(codes, merge))
 }
 
 /// 0 once every one of `codes` is 0; known as soon as one isn't, which
 /// is then the code (the first such in order, of those known): what
 /// waits behind a failure (a consumer of a failed run's output) never
-/// becomes known, and needn't be.
+/// becomes known, and needn't be ([`purebin_graph::FirstFailure`]).
 pub fn first_failure(codes: &[&'static dyn ExitCode]) -> &'static dyn ExitCode {
-    assert!(!codes.is_empty() && codes.len() <= MAX, "exit_code::first_failure: 1 to {MAX} sources");
-    let mut all = [None; MAX];
-    for (slot, c) in all.iter_mut().zip(codes) {
-        *slot = Some(*c);
-    }
-    crate::kernel::leak_in_frames(FirstFailure { codes: all })
-}
-
-/// Sources' codes: 0, or the first failure, known as soon as one is.
-struct FirstFailure {
-    codes: [Option<&'static dyn ExitCode>; MAX],
-}
-
-impl Node for FirstFailure {
-    fn ready(&self) -> bool {
-        self.status().is_some()
-    }
-    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
-        for c in self.codes.iter().flatten() {
-            each(*c);
-        }
-    }
-}
-
-impl ExitCode for FirstFailure {
-    fn status(&self) -> Option<u32> {
-        let mut all_zero = true;
-        for c in self.codes.iter().flatten() {
-            match c.status() {
-                Some(0) => {}
-                Some(code) => return Some(code),
-                None => all_zero = false,
-            }
-        }
-        all_zero.then_some(0)
-    }
+    crate::kernel::leak_in_frames(FirstFailure::new(codes))
 }

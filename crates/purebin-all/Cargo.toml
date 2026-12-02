@@ -6,6 +6,7 @@ description = "Every purebin crate, and a compile-time check of the ready-made h
 
 [dependencies]
 purebin = { path = "../purebin" }
+purebin-graph = { path = "../purebin-graph" }
 purebin-posix = { path = "../purebin-posix" }
 purebin-net = { path = "../purebin-net" }
 purebin-host = { path = "../purebin-host" }

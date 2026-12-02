@@ -1,0 +1,255 @@
+//! The graph's rules, on the host (`cargo test -p purebin-graph`).
+
+use super::*;
+use std::cell::{Cell, RefCell};
+use std::string::String;
+use std::vec::Vec;
+
+impl NodeList for Vec<&'static dyn Node> {
+    fn clear(&mut self) {
+        Vec::clear(self);
+    }
+    fn push(&mut self, node: &'static dyn Node) -> usize {
+        Vec::push(self, node);
+        self.len() - 1
+    }
+    fn as_mut_slice(&mut self) -> &mut [&'static dyn Node] {
+        self
+    }
+}
+
+/// A node for tests: ready when told, or once advanced (if `moves`);
+/// records each advance in `log`.
+struct T {
+    name: &'static str,
+    inputs: RefCell<Vec<&'static dyn Node>>,
+    ready: Cell<bool>,
+    /// What its `advance` answers (a `Moved` makes it ready).
+    answer: Cell<Step>,
+    log: &'static RefCell<Vec<&'static str>>,
+}
+
+fn log() -> &'static RefCell<Vec<&'static str>> {
+    Box::leak(Box::default())
+}
+
+fn node(name: &'static str, log: &'static RefCell<Vec<&'static str>>, inputs: &[&'static T]) -> &'static T {
+    let inputs = inputs.iter().map(|&t| t as &'static dyn Node).collect();
+    Box::leak(Box::new(T { name, inputs: RefCell::new(inputs), ready: Cell::new(false), answer: Cell::new(Step::Moved), log }))
+}
+
+impl Node for T {
+    fn ready(&self) -> bool {
+        self.ready.get()
+    }
+    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
+        for i in self.inputs.borrow().iter() {
+            each(*i);
+        }
+    }
+    fn advance(&self) -> Step {
+        self.log.borrow_mut().push(self.name);
+        let answer = self.answer.get();
+        if answer == Step::Moved {
+            self.ready.set(true);
+        }
+        answer
+    }
+    fn failed(&self, report: &mut dyn FnMut(core::fmt::Arguments)) {
+        if self.answer.get() == Step::Waits && !self.ready.get() {
+            report(format_args!("{} failed", self.name));
+        }
+    }
+}
+
+/// The names of the nodes `goals` reach, as walked.
+fn walked(goals: &[&'static dyn Node]) -> Vec<&'static str> {
+    let mut list: Vec<&'static dyn Node> = Vec::new();
+    walk(goals, &mut list);
+    list.iter().map(|n| name_of(*n)).collect()
+}
+
+/// A test node's name (every node in these tests is a `T`).
+fn name_of(n: &'static dyn Node) -> &'static str {
+    // SAFETY: only `T`s are made here.
+    unsafe { &*(n as *const dyn Node as *const T) }.name
+}
+
+/// Walks and steps until nothing moves; how many steps moved.
+fn evaluate(goals: &[&'static dyn Node]) -> usize {
+    let mut list: Vec<&'static dyn Node> = Vec::new();
+    let mut moved = 0;
+    loop {
+        walk(goals, &mut list);
+        if step(&list) != Step::Moved {
+            return moved;
+        }
+        moved += 1;
+    }
+}
+
+#[test]
+fn walk_lists_inputs_before_what_needs_them() {
+    let l = log();
+    let a = node("a", l, &[]);
+    let b = node("b", l, &[a]);
+    let c = node("c", l, &[b]);
+    assert_eq!(walked(&[c]), ["a", "b", "c"]);
+}
+
+#[test]
+fn walk_lists_a_shared_input_once() {
+    let l = log();
+    let a = node("a", l, &[]);
+    let b = node("b", l, &[a]);
+    let c = node("c", l, &[a]);
+    let d = node("d", l, &[b, c]);
+    assert_eq!(walked(&[d]), ["a", "b", "c", "d"]);
+}
+
+#[test]
+fn walk_leaves_out_what_no_goal_reaches() {
+    let l = log();
+    let a = node("a", l, &[]);
+    let unused = node("unused", l, &[a]);
+    let b = node("b", l, &[a]);
+    let _ = unused;
+    assert_eq!(walked(&[b]), ["a", "b"]);
+}
+
+#[test]
+fn walk_follows_the_goals_order() {
+    let l = log();
+    let a = node("a", l, &[]);
+    let b = node("b", l, &[]);
+    assert_eq!(walked(&[b, a]), ["b", "a"]);
+}
+
+#[test]
+fn walk_ends_a_cycle() {
+    let l = log();
+    let a = node("a", l, &[]);
+    let b = node("b", l, &[a]);
+    a.inputs.borrow_mut().push(b);
+    assert_eq!(walked(&[b]), ["a", "b"]);
+}
+
+#[test]
+fn step_advances_the_first_node_whose_inputs_are_ready() {
+    let l = log();
+    let a = node("a", l, &[]);
+    let b = node("b", l, &[a]);
+    let c = node("c", l, &[]);
+    let mut list: Vec<&'static dyn Node> = Vec::new();
+    walk(&[b, c], &mut list);
+    assert_eq!(step(&list), Step::Moved);
+    // a (b's input) first; b waits for it, c for its turn.
+    assert_eq!(*l.borrow(), ["a"]);
+}
+
+#[test]
+fn step_skips_ready_nodes_and_those_whose_inputs_arent() {
+    let l = log();
+    let a = node("a", l, &[]);
+    a.answer.set(Step::Waits);
+    let b = node("b", l, &[a]);
+    let c = node("c", l, &[]);
+    c.ready.set(true);
+    let d = node("d", l, &[]);
+    let mut list: Vec<&'static dyn Node> = Vec::new();
+    walk(&[b, c, d], &mut list);
+    assert_eq!(step(&list), Step::Moved);
+    // a was asked (it waits), b not (its input isn't ready), c not (ready), d moved.
+    assert_eq!(*l.borrow(), ["a", "d"]);
+}
+
+#[test]
+fn step_waits_outside_only_if_nothing_moved() {
+    let l = log();
+    let a = node("a", l, &[]);
+    a.answer.set(Step::WaitsOutside);
+    let b = node("b", l, &[]);
+    b.answer.set(Step::Waits);
+    let mut list: Vec<&'static dyn Node> = Vec::new();
+    walk(&[a, b], &mut list);
+    assert_eq!(step(&list), Step::WaitsOutside);
+    b.answer.set(Step::Moved);
+    assert_eq!(step(&list), Step::Moved);
+    a.answer.set(Step::Waits);
+    assert_eq!(step(&list), Step::Waits);
+}
+
+#[test]
+fn evaluation_advances_each_node_once_inputs_first() {
+    let l = log();
+    let a = node("a", l, &[]);
+    let b = node("b", l, &[a]);
+    let c = node("c", l, &[a]);
+    let d = node("d", l, &[b, c]);
+    assert_eq!(evaluate(&[d]), 4);
+    assert_eq!(*l.borrow(), ["a", "b", "c", "d"]);
+    assert!(d.ready());
+}
+
+/// An exit code for tests: known when set.
+struct Code(Cell<Option<u32>>);
+
+impl Node for Code {
+    fn ready(&self) -> bool {
+        self.0.get().is_some()
+    }
+}
+
+impl ExitCode for Code {
+    fn status(&self) -> Option<u32> {
+        self.0.get()
+    }
+}
+
+fn code() -> &'static Code {
+    Box::leak(Box::new(Code(Cell::new(None))))
+}
+
+#[test]
+fn first_failure_is_known_at_the_first_failure() {
+    let (a, b) = (code(), code());
+    let f = FirstFailure::new(&[a, b]);
+    assert_eq!(f.status(), None);
+    a.0.set(Some(0));
+    assert_eq!(f.status(), None); // b unknown yet
+    b.0.set(Some(3));
+    assert_eq!(f.status(), Some(3));
+    // Known at a failure even while another is unknown.
+    let (c, d) = (code(), code());
+    c.0.set(Some(2));
+    assert_eq!(FirstFailure::new(&[d, c]).status(), Some(2));
+    // All 0: 0.
+    let e = code();
+    e.0.set(Some(0));
+    assert_eq!(FirstFailure::new(&[a, e]).status(), Some(0));
+}
+
+#[test]
+fn merge_waits_for_every_code() {
+    let (a, b) = (code(), code());
+    let m = Merge::new(&[a, b], |c| c.iter().copied().max().unwrap());
+    a.0.set(Some(4));
+    assert_eq!(m.status(), None);
+    assert!(!m.ready());
+    b.0.set(Some(1));
+    assert_eq!(m.status(), Some(4));
+    assert!(m.ready());
+}
+
+#[test]
+fn failures_names_what_failed() {
+    let l = log();
+    let a = node("a", l, &[]);
+    a.answer.set(Step::Waits);
+    let b = node("b", l, &[]);
+    let mut list: Vec<&'static dyn Node> = Vec::new();
+    walk(&[a, b], &mut list);
+    let mut said: Vec<String> = Vec::new();
+    failures(&list, &mut |why| said.push(why.to_string()));
+    assert_eq!(said, ["a failed"]);
+}

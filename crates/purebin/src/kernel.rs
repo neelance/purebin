@@ -1212,64 +1212,8 @@ pub(crate) fn poll_devices_if_due() {
     }
 }
 
-/// A node of the graph the scheduler evaluates: a value (an output, a
-/// tool's run, a map's tree, a checkout, a store path) or a program. Programs wait for
-/// nodes before each start ([`Process::inputs`], and the values they
-/// mount); goals pull what they need through them.
-///
-/// The model is a lazy language's. *Leaves* change only from outside (a
-/// harness's edits, the host, a fetch); *results* are functions of their
-/// inputs (a tool's run, a map). **Evaluation pulls**: a goal (the
-/// kernel's exit code, [`Kernel::exit_code`]; a served program,
-/// [`Kernel::serve`]; a node, [`goal`]) needs what it mounts or waits for,
-/// and what no goal reaches is never evaluated (an unused map doesn't
-/// run, an unmounted store path isn't fetched: `programs/lazy`).
-/// **Changes only invalidate**: what changes is a variable holding
-/// immutable trees, and a run is out of date when a variable it read
-/// holds another tree *and* re-reading what it saw finds a difference; checked on demand, as Salsa does with
-/// revisions, not by marks pushed along reverse edges (that stays pull
-/// based). **Early cutoff** comes from reads comparing contents: a result
-/// recomputed to the same bytes changes nothing a consumer read.
-/// **Effects stay at the edges**: a server, a program that prints, the
-/// fetchers are goals or behind leaves, never values a run depends on; a
-/// value's function is a tool's run, pure enough exactly when it's
-/// cacheable.
-pub trait Node {
-    /// Its value is there and up to date: a program waiting for it may
-    /// start, a node needing it may advance. E.g. a repository's checkout
-    /// once it is done (`purebin_git`).
-    fn ready(&self) -> bool;
-    /// What must be ready before it can advance (its inputs): each
-    /// passed to `each`.
-    fn inputs(&self, _each: &mut dyn FnMut(&'static dyn Node)) {}
-    /// It's needed (a goal reaches it), its inputs are ready and it
-    /// isn't: make progress (fetch, decide, run the producer), and say
-    /// what happened ([`Step`]). Called again on each pass until it's
-    /// ready.
-    fn advance(&self) -> Step {
-        Step::Waits
-    }
-    /// Why it won't become ready without a change of its inputs (a
-    /// failure: a run's output after it failed), told to `report`; nothing
-    /// if it will, or is. The kernel names these when it can't go on
-    /// (exit code [`EXIT_BEHIND_FAILURE`](crate::thread::EXIT_BEHIND_FAILURE)).
-    fn failed(&self, _report: &mut dyn FnMut(core::fmt::Arguments)) {}
-}
-
-/// What a node's [`advance`](Node::advance) did.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Step {
-    /// Something changed (a run started or ended, a decision, a result):
-    /// the scheduler looks at the graph again.
-    Moved,
-    /// Nothing to do now: it waits for a thread (its program running) or
-    /// another node.
-    Waits,
-    /// Nothing to do now: it waits for something outside the kernel (the
-    /// network, a DNS answer, the host), so the kernel stays up while
-    /// nothing else moves instead of reporting a deadlock.
-    WaitsOutside,
-}
+/// The graph's nodes and steps (`purebin_graph`, re-exported here).
+pub use purebin_graph::{Node, Step};
 
 /// A program as a value of the graph: ready once it has started (it runs
 /// once), its inputs what it waits for, advanced by starting it.
@@ -1294,41 +1238,31 @@ pub fn goal(node: &'static dyn Node) {
     get().goals.grow(node);
 }
 
-/// The nodes the goals need, each once, inputs before what needs them: a
-/// table from the page allocator (no heap: every kernel runs the
-/// scheduler), as long as the graph is, kept in the kernel between passes
-/// so a pass doesn't allocate.
+/// The kernel's tables hold the nodes the goals need ([`purebin_graph::walk`]).
+impl purebin_graph::NodeList for Table<&'static dyn Node> {
+    fn clear(&mut self) {
+        self.len = 0;
+    }
+    fn push(&mut self, node: &'static dyn Node) -> usize {
+        self.grow(node)
+    }
+    fn as_mut_slice(&mut self) -> &mut [&'static dyn Node] {
+        Table::as_mut_slice(self)
+    }
+}
+
+/// The nodes the goals need, each once, inputs before what needs them
+/// ([`purebin_graph::walk`]): a table from the page allocator (no heap:
+/// every kernel runs the scheduler), as long as the graph is, kept in the
+/// kernel between passes so a pass doesn't allocate (and out of it during
+/// a pass: a node advancing may walk again).
 struct Needed(Table<&'static dyn Node>);
 
 impl Needed {
-    /// Every node the goals reach, from the goals in the order they were
-    /// named.
     fn walk() -> Needed {
         let mut table = core::mem::replace(&mut get().needed, Table::new());
-        table.len = 0;
-        let mut n = Needed(table);
-        for g in get().goals.as_slice() {
-            n.visit(*g);
-        }
-        n
-    }
-
-    fn has(&self, node: &dyn Node) -> bool {
-        self.0.as_slice().iter().any(|m| core::ptr::addr_eq(*m as *const dyn Node, node as *const dyn Node))
-    }
-
-    fn visit(&mut self, node: &'static dyn Node) {
-        if self.has(node) {
-            return;
-        }
-        // Marked before its inputs (a cycle ends here), placed after them.
-        let at = self.0.grow(node);
-        node.inputs(&mut |i| self.visit(i));
-        self.0.as_mut_slice()[at..].rotate_left(1);
-    }
-
-    fn iter(&self) -> impl Iterator<Item = &'static dyn Node> + '_ {
-        self.0.as_slice().iter().copied()
+        purebin_graph::walk(get().goals.as_slice(), &mut table);
+        Needed(table)
     }
 }
 
@@ -1343,40 +1277,21 @@ impl Drop for Needed {
 /// what keeps the goals from being reached.
 pub(crate) fn failures(each: &mut dyn FnMut(core::fmt::Arguments)) {
     let needed = Needed::walk();
-    for node in needed.iter() {
-        node.failed(each);
-    }
+    purebin_graph::failures(needed.0.as_slice(), each);
 }
 
-/// True if every input of `node` is ready.
-fn inputs_ready(node: &dyn Node) -> bool {
-    let mut all = true;
-    node.inputs(&mut |i| all &= i.ready());
-    all
-}
-
-/// One step of the scheduler: the first needed node (inputs first) that
-/// isn't ready while its inputs are and makes progress (a goal program
-/// starts, a run executes or is answered from the cache). One step at a
-/// time: what it did (a run stored, a tree published) is there for the
-/// next decision (two runs with the same key: the second is the first's
-/// cache hit). True if something was done.
+/// One step of the scheduler ([`purebin_graph::step`]): the first needed
+/// node that isn't ready while its inputs are and makes progress (a goal
+/// program starts, a run executes or is answered from the cache). True if
+/// something was done.
 fn schedule() -> bool {
     let needed = Needed::walk();
-    let mut outside = false;
-    let moved = needed.iter().filter(|node| !node.ready() && inputs_ready(*node)).any(|node| match node.advance() {
-        Step::Moved => true,
-        Step::Waits => false,
-        Step::WaitsOutside => {
-            outside = true;
-            false
-        }
-    });
+    let step = purebin_graph::step(needed.0.as_slice());
     // A pass that moved nothing asked every node that could move.
-    if !moved {
-        WAITS_OUTSIDE.store(outside, core::sync::atomic::Ordering::Relaxed);
+    if step != Step::Moved {
+        WAITS_OUTSIDE.store(step == Step::WaitsOutside, core::sync::atomic::Ordering::Relaxed);
     }
-    moved
+    step == Step::Moved
 }
 
 /// How often idle subsystems are asked again while the CPU has nothing to do.

@@ -13,6 +13,12 @@ To write a kernel for a program, read `README.md` first.
 
 - `crates/` — the `no_std` library, one crate per layer (each depends
   only on the ones above it; a kernel depends on what it uses):
+  - `purebin-graph` (no dependencies, below the core): the graph a kernel
+    evaluates and its scheduler's step: `Node`, `Step`, `ExitCode` (and
+    `Merge`, `FirstFailure`), `walk` (the nodes the goals need, inputs
+    first, into a list the caller gives: no heap), `step`, `failures`.
+    Tested on the host (`cargo test -p purebin-graph`; `xtask test` runs
+    it). The core re-exports its types and implements `Node` for `Process`.
   - `purebin` (core): boot, mmu (page tables), trap (vectors, fault
     reports), process (ELF loader, dynamic loader, initial stack with
     `AT_HWCAP`/`AT_HWCAP2` from the CPU's ID registers (`arch::hwcaps`),
@@ -169,7 +175,8 @@ aarch64-unknown-linux-musl (Rust test programs). rustup is keg-only: prefix with
 - `cargo xtask trace <program> [--only=futex,clone]` — same, logging every syscall (or just those)
   (`run`, `trace` and `test` add `<function+off>` to `pc`/`lr` addresses in kernel reports)
 - `cargo xtask test [program...]` — build, boot, compare stdout/exit code with expectations
-  (builds every kernel first, then boots up to 8 at once; results in name order)
+  (runs `purebin-graph`'s host tests, builds every kernel, then boots up to 8 at once;
+  results in name order). `cargo test -p purebin-graph`: just the graph's tests.
 - run/trace/test use the Mac's hypervisor (HVF) where there is one (Apple
   Silicon), else they emulate the CPU. `--emulate` asks for emulation
   (instruction tracing, a second check), `--accel` insists on HVF (what
@@ -291,10 +298,12 @@ every `.purebin_*` section once per kernel (`Records`).
   interrupts.
 - When no thread can run, the scheduler takes one step: it advances the
   first needed node of the graph that isn't ready while its inputs are
-  (`kernel::Node`: runs (a tool's), maps, checkouts, store
+  (`purebin_graph::Node`, re-exported as `purebin::Node`: runs (a tool's), maps, checkouts, store
   paths, and programs; the goals: the kernel's exit code, `k.exit_code(p)`
   or several programs' merged (`purebin::exit_code`), and servers,
-  `k.serve(p)` (a program or a run); the model: `Node`'s docs);
+  `k.serve(p)` (a program or a run); the model: `purebin_graph`'s docs;
+  the walk and the step are that crate's, the goals and the idle loop
+  the core's);
   the fetchers (downloads, git) are goal nodes too, needing their
   runs when something waits for them; else subsystems' `idle()`
   hooks run (the Nix store unpacking what was fetched), else, the exit

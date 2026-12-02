@@ -613,6 +613,7 @@ dependencies = [
 name = "purebin"
 version = "0.1.0"
 dependencies = [
+ "purebin-graph",
  "sha2",
  "virtio-drivers",
 ]
@@ -626,6 +627,7 @@ dependencies = [
  "purebin-dashboard-files",
  "purebin-fetch",
  "purebin-git",
+ "purebin-graph",
  "purebin-host",
  "purebin-map",
  "purebin-net",
@@ -676,6 +678,10 @@ dependencies = [
  "purebin-net",
  "purebin-posix",
 ]
+
+[[package]]
+name = "purebin-graph"
+version = "0.1.0"
 
 [[package]]
 name = "purebin-host"

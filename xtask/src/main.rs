@@ -4,6 +4,7 @@
 //!   cargo xtask trace <program> [--release]   same, logging every syscall
 //!       [--only=futex,clone]                  ... or only these syscalls
 //!   cargo xtask test [program...]             build, boot, compare with expectations
+//!                                             (and purebin-graph's host tests)
 //!                                             (up to 8 boots at once)
 //!
 //! QEMU runs the kernel with the host's hypervisor (macOS on Apple Silicon:
@@ -944,6 +945,23 @@ fn test(names: &[&str], opts: &Options) -> ExitCode {
     if !checked {
         println!("FAIL purebin-all: the ready-made handler list (crates/purebin/src/ready_list.rs) names a handler that doesn't exist");
         return ExitCode::FAILURE;
+    }
+
+    // The graph's rules, on the host (no QEMU: `purebin_graph`'s tests).
+    let graph = Command::new(std::env::var("CARGO").unwrap_or("cargo".into()))
+        .current_dir(root())
+        .args(["test", "--quiet", "--package", "purebin-graph"])
+        .output();
+    match graph {
+        Ok(out) if out.status.success() => {}
+        Ok(out) => {
+            println!("FAIL purebin-graph (cargo test -p purebin-graph)\n{}", indent(&String::from_utf8_lossy(&out.stdout)));
+            return ExitCode::FAILURE;
+        }
+        Err(e) => {
+            println!("FAIL purebin-graph: cargo test: {e}");
+            return ExitCode::FAILURE;
+        }
     }
 
     // Every kernel first, one after another (cargo would make parallel
