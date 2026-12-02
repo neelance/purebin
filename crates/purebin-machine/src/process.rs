@@ -580,19 +580,6 @@ impl core::fmt::Display for Label {
     }
 }
 
-/// The name of the process that ran last, for reports about the kernel
-/// itself (`none` before any process was added).
-pub(crate) struct LastProcess;
-
-impl core::fmt::Display for LastProcess {
-    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
-        match try_current_process() {
-            Some(p) => f.write_str(p.name()),
-            None => f.write_str("none"),
-        }
-    }
-}
-
 /// The calling process ends with `status` (`exit_group`, or its last thread
 /// exited): its threads are gone, and subsystems let go of what it held (its
 /// descriptors close, so a pipe it wrote to reaches end of file). Whether

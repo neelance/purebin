@@ -266,7 +266,7 @@ fn report_fault(what: &str, esr: u64, far: u64, f: &TrapFrame) -> u32 {
     let in_kernel = what == "KERNEL FAULT";
     if in_kernel {
         klog!("{what}: {}", Esr(esr));
-        klog!("  (last program to run: {})", crate::process::LastProcess);
+        klog!("  (last program to run: {})", crate::process::try_current_process().map_or("none", |p| p.name()));
     } else {
         klog!("{}{what}: {}", crate::process::Label, Esr(esr));
     }
