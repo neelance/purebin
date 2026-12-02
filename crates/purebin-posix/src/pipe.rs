@@ -1,12 +1,10 @@
-//! Pipes: a buffer with a read end and a write end, each an open file for
-//! a descriptor table ([`sys::fd`](crate::fd)). Connecting two
-//! programs is wiring in `setup`:
-//!
-//! ```ignore
-//! let (r, w) = sys::pipe::new();
-//! fds_a.set(1, w); // a's stdout feeds...
-//! fds_b.set(0, r); // ...b's stdin
-//! ```
+//! Pipes: a buffer with a read end and a write end, each an open file in
+//! a descriptor table ([`sys::fd`](crate::fd)), made by a program with
+//! `pipe2` (`pipes.pipe2()`, from a [`Pipes`] bound to its descriptor
+//! table). Processes connected by a pipe are a parent that made it and
+//! the children it starts with its ends as their stdin or stdout
+//! ([`sys::spawn`](crate::spawn); `programs/spawn`: a child's stdout,
+//! read by its parent).
 //!
 //! As on Linux: reading an empty pipe blocks until data comes, or returns
 //! 0 (end of file) once no write end is open; writing blocks while the
@@ -17,9 +15,7 @@
 //! left; the write end `EPOLLOUT` with room and `EPOLLERR` once no reader
 //! is left.
 //!
-//! A program can make pipes itself with `pipe2` (`pipes.pipe2()`, from a
-//! [`Pipes`] bound to its descriptor table). With `O_NONBLOCK` (from
-//! `pipe2` or `fcntl(F_SETFL)`), a read of an empty pipe and a write to a
+//! With `O_NONBLOCK` (from `pipe2` or `fcntl(F_SETFL)`), a read of an empty pipe and a write to a
 //! full one fail with `EAGAIN` instead of blocking.
 //!
 //! Shortcuts: a blocking write that only partly fits returns a short count
@@ -133,12 +129,6 @@ impl Chan {
         }
         r
     }
-}
-
-/// A new pipe: its read end and its write end. Put them in descriptor
-/// tables with [`Fds::set`](crate::fd::Fds::set) (or `install`).
-pub fn new() -> (Rc<Open>, Rc<Open>) {
-    ends(0)
 }
 
 /// A new pipe's ends, with `flags` (`O_NONBLOCK`) on both.

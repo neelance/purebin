@@ -333,14 +333,6 @@ impl Fds {
         self.program.get().is_some_and(|p| core::ptr::eq(p, program))
     }
 
-    /// Makes `fd` refer to `file`, closing what was there: wires a program's
-    /// descriptors in `setup`, e.g. `fds.set(1, writer)` for a pipe
-    /// ([`sys::pipe::new`](crate::pipe::new)).
-    pub fn set(&self, fd: usize, file: Rc<Open>) -> &Self {
-        self.replace(fd, file, false).expect("fd number too large (MAX_FDS)");
-        self
-    }
-
     /// Another program using this table is a kernel configuration mistake.
     fn check(&self) {
         if let Some(p) = purebin::kernel::try_current_program() {
@@ -437,9 +429,8 @@ impl Fds {
 
 impl purebin::kernel::Subsystem for Fds {
     /// Its program exited: close every descriptor, as Linux does (so a
-    /// pipe's reader sees end of file). The next run gets stdin (from the
-    /// start), stdout and stderr again; files wired with [`set`](Fds::set)
-    /// (pipes) are not restored. The first run has the table as set up.
+    /// pipe's reader sees end of file). The next process of a pooled
+    /// image gets stdin (from the start), stdout and stderr again.
     fn process_exited(&self, _program: &'static purebin::Process) {
         self.shared.borrow_mut().clear(); // not written back: its memory is gone
         self.close_all();

@@ -193,9 +193,8 @@ purebin::handler! {
   The kernel's output is its exit code: `k.exit_code(p)` says it's p's
   exit status, which makes p's run the goal. Several programs that don't
   depend on each other need their codes merged:
-  `purebin::exit_code::last(&[a, b])` (a shell pipeline's),
-  `first_failure` (known as soon as one failed), or `merge` with a
-  function of your own. A tool's run's output is ready only after a
+  `purebin::exit_code::first_failure(&[a, b])` (known as soon as one
+  failed), or `merge` with a function of your own. A tool's run's output is ready only after a
   success: what consumes a failed one
   waits, so name the producer in the exit code too
   (`first_failure(&[build, p])`) to have its failure as the result; else
@@ -413,13 +412,12 @@ files.mount("/lib", glibc.tree("lib"));       // /lib/ld-linux-aarch64.so.1
 A kernel can run several programs, each with its own address space,
 syscall table and descriptors (`k.program` again, its own `Fds`), side by
 side as threads on the one CPU. They share only what their handlers
-share. Every program that must run is part of the exit code: a pipeline
-merges both ends' (`k.exit_code(purebin::exit_code::last(&[gen,
-wc]))`). Where to read on:
+share. Every program that must run is part of the exit code
+(`purebin::exit_code::first_failure(&[a, b])`, `merge`). Where to read on:
 
 | To | Use | Example |
 |---|---|---|
-| pipe one program into another | `sys::pipe::new()`, `fds.set(1, w)` | `programs/pipeline` |
+| pipe one program into another | a parent that makes the pipe (`pipe2`) and starts its children with its ends as their stdin and stdout (`sys::spawn`) | `programs/spawn` (a child's stdout, read by its parent) |
 | connect over TCP, or from the Mac | `purebin_net` (`Net`, `Sockets`, `host_port!`) | `programs/sockets`, `programs/devserver-host` |
 | start programs (`posix_spawn`, `fork`, `execve`) | `sys::spawn` (the harness decides each exec) | `programs/spawn`, `programs/git-clone` |
 | a program that makes a tree from its inputs (a build step) | `sys::run::Tool`, `tool.run`: a run, mounted by the next | `programs/devserver` (npm), `programs/cache-hits` |

@@ -6,7 +6,6 @@
 //!
 //! ```ignore
 //! k.exit_code(p);                                         // p's exit status
-//! k.exit_code(purebin::exit_code::last(&[gen, wc]));      // both run; wc's status (a shell pipeline)
 //! k.exit_code(purebin::exit_code::first_failure(&[a, b])); // 0 once both are; known at the first failure
 //! k.exit_code(purebin::exit_code::merge(&[a, b], |codes| codes.iter().copied().max().unwrap()));
 //! ```
@@ -77,12 +76,6 @@ pub fn merge(codes: &[&'static dyn ExitCode], merge: fn(&[u32]) -> u32) -> &'sta
         *slot = Some(*c);
     }
     crate::kernel::leak_in_frames(Merge { codes: all, merge })
-}
-
-/// Every one of `codes` is computed; the code is the last one's, as a
-/// shell pipeline's status.
-pub fn last(codes: &[&'static dyn ExitCode]) -> &'static dyn ExitCode {
-    merge(codes, |c| c[c.len() - 1])
 }
 
 /// 0 once every one of `codes` is 0; known as soon as one isn't, which
