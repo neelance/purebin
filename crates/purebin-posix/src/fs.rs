@@ -975,8 +975,14 @@ impl purebin_machine::subsystem::Subsystem for Files {
         }
     }
 
+    /// A binary the kernel loads for the program (its own, its dynamic
+    /// loader, one it execs): read as the program would, so a tracked
+    /// input records its contents (unless its tree identifies it).
     fn file(&self, path: &[u8]) -> Option<Bytes> {
-        let (fs, node) = self.lookup(path).ok()?;
+        let (fs, node, rel) = self.lookup_rel(path, true).ok()?;
+        if let Some(r) = self.reads(fs) {
+            r.opened(rel.as_bytes(), node, &fs.open(node, Access::READ).ok()?);
+        }
         fs.contents(node)
     }
 
