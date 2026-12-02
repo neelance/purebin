@@ -44,7 +44,7 @@ use alloc::vec::Vec;
 use core::cell::Cell;
 
 use purebin_machine::exit_code::ExitCode;
-use purebin_machine::kernel::Node;
+use purebin_machine::goals::Node;
 use purebin_posix::fs::{Mounted, Tree, Var};
 
 /// Versions of a tree, one at a time, as a variable: the node observing

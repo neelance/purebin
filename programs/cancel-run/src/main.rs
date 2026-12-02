@@ -13,7 +13,7 @@
 
 use core::cell::Cell;
 
-use purebin::kernel::{Node, Step};
+use purebin::{Node, Step};
 use purebin::{Kernel, println};
 use purebin_posix as sys;
 use purebin_timeline::Timeline;
@@ -83,7 +83,7 @@ fn setup(k: &mut Kernel) {
     let runs = [(tool.run(&["join"], &[read.into()]), read, "a.txt (read) edited"), (tool.run(&["join"], &[unread.into()]), unread, "b.txt (not read yet) edited")];
     let edits = runs.map(|(run, src, _)| -> &'static EditWhileRunning { alloc::boxed::Box::leak(alloc::boxed::Box::new(EditWhileRunning { run, src, done: Cell::new(false), ready: Cell::new((false, false)) })) });
     for e in edits {
-        purebin::kernel::goal(e);
+        purebin::goals::goal(e);
     }
     let both = purebin::exit_code::first_failure(&[runs[0].0, runs[1].0]);
     k.exit_code(purebin_timeline::then(both, move |_| {

@@ -18,7 +18,7 @@ fn console_write(fd: FdNum, bytes: &[u8]) -> Result<usize, Errno> {
         2 => purebin_machine::console::write_stderr(bytes),
         _ => return Err(Errno::EBADF),
     }
-    purebin_machine::kernel::wrote_to_console(bytes);
+    purebin_machine::process::wrote_to_console(bytes);
     Ok(bytes.len())
 }
 

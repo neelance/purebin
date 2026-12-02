@@ -1,455 +1,779 @@
-//! Loading the program: ELF segments, initial stack, and the jump to EL0.
+//! [`Process`]: a process of a [`Program`], which runs once: its
+//! arguments, address space, threads, image and how its run ended; the
+//! current process; processes made at run time (spawn, fork, `execve`).
+//! [`load`]: the ELF and dynamic loaders and the initial stack.
 
-use crate::klog;
-use crate::mmu::{self, PAGE_SIZE, align_down, align_up};
-use crate::trap::TrapFrame;
+use core::cell::{Cell, UnsafeCell};
+use core::ptr::addr_of_mut;
 
-/// The first program's process id (also its main thread's id); later
-/// programs get the next free ids.
-pub const PID: u64 = 1;
+use crate::kernel::{alloc_frames, get};
+use crate::nr;
+use crate::program::{Image, Program};
+use crate::goals::{Node, at_idle};
+use crate::subsystem::{hooks, set_up};
+use crate::syscall::{HandlerFn, registered};
 
-/// How far the program break may grow past the end of the image.
-pub const BRK_MAX: usize = 64 << 20;
-/// Where anonymous mappings without `MAP_FIXED` are placed, growing upwards.
-pub const MMAP_BASE: usize = 0x20_0000_0000;
+pub mod load;
+pub use load::{Addr, BRK_MAX, INTERP_BASE, MMAP_BASE, PID, PIE_BASE, ProcessInfo, STACK_TOP, add_module};
+pub(crate) use load::{Modules, load_program};
 
-/// Load address for position-independent (static-pie) executables.
-pub const PIE_BASE: usize = 0x10_0000_0000;
-/// Load address for the dynamic loader of a dynamically linked program
-/// (between the program and the anonymous mappings at `MMAP_BASE`).
-pub const INTERP_BASE: usize = 0x18_0000_0000;
-/// Top of the program's stack (exclusive).
-pub const STACK_TOP: usize = 0x7f_ffff_f000;
-
-/// Shortcut: AT_RANDOM bytes are fixed so runs are reproducible.
-const AT_RANDOM_BYTES: [u8; 16] = *b"purebin-not-rand";
-
-const PT_LOAD: u32 = 1;
-const PT_INTERP: u32 = 3;
-const PT_PHDR: u32 = 6;
-
-const AT_NULL: u64 = 0;
-const AT_PHDR: u64 = 3;
-const AT_PHENT: u64 = 4;
-const AT_PHNUM: u64 = 5;
-const AT_PAGESZ: u64 = 6;
-const AT_BASE: u64 = 7;
-const AT_FLAGS: u64 = 8;
-const AT_ENTRY: u64 = 9;
-const AT_UID: u64 = 11;
-const AT_EUID: u64 = 12;
-const AT_GID: u64 = 13;
-const AT_EGID: u64 = 14;
-const AT_PLATFORM: u64 = 15;
-const AT_HWCAP: u64 = 16;
-const AT_CLKTCK: u64 = 17;
-const AT_SECURE: u64 = 23;
-const AT_RANDOM: u64 = 25;
-const AT_HWCAP2: u64 = 26;
-const AT_EXECFN: u64 = 31;
-
-/// Facts about the loaded program, available to syscall handlers.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct ProcessInfo {
-    /// Entry point (with bias).
-    pub entry: usize,
-    /// End of the highest loaded segment, page-aligned: the initial program break.
-    pub image_end: usize,
-    /// Lowest mapped stack address.
-    pub stack_bottom: usize,
-    /// How far the program break may grow (exclusive): `image_end` plus
-    /// [`BRK_MAX`], or less if the kernel's
-    /// device or RAM region comes first.
-    pub brk_end: usize,
-    /// Current program break (starts at `image_end`).
-    pub brk: usize,
-    /// Next address for an anonymous `mmap` without `MAP_FIXED`.
-    pub mmap_next: usize,
-    /// The program read the host's real time (`clock_gettime_host`):
-    /// absolute `CLOCK_REALTIME` timeouts are on that clock too.
-    pub host_clock: bool,
+/// A value behind a borrow flag: [`StateRef`] gives exclusive access, and
+/// a second borrow at once panics (or, with `try_borrow`, gives `None`).
+pub(crate) struct Guarded<T> {
+    pub(crate) value: UnsafeCell<T>,
+    pub(crate) in_use: Cell<bool>,
 }
 
-impl ProcessInfo {
-    /// Before a program is loaded.
-    pub(crate) const EMPTY: ProcessInfo = ProcessInfo { entry: 0, image_end: 0, stack_bottom: 0, brk_end: 0, brk: 0, mmap_next: 0, host_clock: false };
-}
-
-fn u16_at(b: &[u8], off: usize) -> u16 {
-    u16::from_le_bytes(b[off..off + 2].try_into().unwrap())
-}
-fn u32_at(b: &[u8], off: usize) -> u32 {
-    u32::from_le_bytes(b[off..off + 4].try_into().unwrap())
-}
-fn u64_at(b: &[u8], off: usize) -> usize {
-    u64::from_le_bytes(b[off..off + 8].try_into().unwrap()) as usize
-}
-
-struct Phdr {
-    kind: u32,
-    offset: usize,
-    vaddr: usize,
-    filesz: usize,
-    memsz: usize,
-}
-
-/// What [`load`] put in memory.
-struct Loaded {
-    /// Entry point (with bias).
-    entry: usize,
-    /// Start of the lowest segment.
-    start: usize,
-    /// End of the highest segment, page-aligned.
-    end: usize,
-    /// Address of the program headers, and their count.
-    phdr: usize,
-    phnum: usize,
-    /// The `PT_INTERP` path (the dynamic loader), without its NUL.
-    interp: Option<crate::Bytes>,
-}
-
-/// Maps one `PT_LOAD` segment: file bytes `offset..offset+filesz` at
-/// `start`, zeros up to `end`. If the ELF's bytes are page-aligned
-/// (`purebin::include_aligned!`, a file in frames: [`Bytes::frame_at`](crate::Bytes::frame_at)),
-/// every page that lies entirely in the file's bytes is mapped to those
-/// bytes themselves, shared and copy-on-write (as Linux maps a file's
-/// pages; the mapping holds them); only pages with `.bss` in them, or past
-/// the file's end, get RAM of their own and a copy.
-fn map_segment(file: &crate::Bytes, start: usize, offset: usize, filesz: usize, end: usize) {
-    let elf = file.as_slice();
-    // ELF lays segments out so that offset and address agree modulo the
-    // page size: page `p` of the segment holds file bytes from `file_page`.
-    let shareable = file.frame_at(0).is_some() && offset % PAGE_SIZE == start % PAGE_SIZE;
-    let file_end = start + filesz;
-    let mut page = align_down(start, PAGE_SIZE);
-    while page < end {
-        // Offset of `page` in the file (wraps only if not shareable).
-        let file_page = (offset + page).wrapping_sub(start);
-        let whole = page + PAGE_SIZE <= file_end && file_page.wrapping_add(PAGE_SIZE) <= elf.len();
-        if shareable && whole && !mmu::is_user_mapped(page) {
-            mmu::map_user_shared(page, file.frame_at(file_page).expect("a page of the file"));
-        } else {
-            mmu::map_user_page(page);
-            mmu::sync();
-            mmu::make_writable(page, PAGE_SIZE);
-            let (from, to) = (page.max(start), (page + PAGE_SIZE).min(file_end));
-            if from < to {
-                let src = &elf[offset + (from - start)..offset + (to - start)];
-                unsafe { core::ptr::copy_nonoverlapping(src.as_ptr(), from as *mut u8, src.len()) };
-            }
+impl<T> Guarded<T> {
+    #[track_caller]
+    pub(crate) fn borrow(&self, what: &str) -> StateRef<'_, T> {
+        if self.in_use.replace(true) {
+            panic!("{what} was borrowed twice at once (kernel bug)");
         }
-        page += PAGE_SIZE;
+        StateRef { in_use: &self.in_use, value: self.value.get(), _borrow: core::marker::PhantomData }
     }
-    mmu::sync();
-    mmu::sync_icache(start, file_end);
+
+    pub(crate) fn try_borrow(&self) -> Option<StateRef<'_, T>> {
+        if self.in_use.replace(true) {
+            return None;
+        }
+        Some(StateRef { in_use: &self.in_use, value: self.value.get(), _borrow: core::marker::PhantomData })
+    }
 }
 
-/// Copies `elf`'s `PT_LOAD` segments into user memory, `bias` added to their
-/// addresses. `what` names the file in panic messages.
-fn load(file: &crate::Bytes, bias: usize, what: &str) -> Loaded {
-    let elf = file.as_slice();
-    assert!(elf.len() >= 64 && &elf[0..4] == b"\x7fELF", "{what} is not an ELF file");
-    assert!(elf[4] == 2 && elf[5] == 1, "{what} is not a 64-bit little-endian ELF");
-    assert!(u16_at(elf, 18) == 183, "{what} is not an AArch64 ELF (e_machine {})", u16_at(elf, 18));
-    let phoff = u64_at(elf, 32);
-    let phentsize = u16_at(elf, 54) as usize;
-    let phnum = u16_at(elf, 56) as usize;
-    assert!(phentsize == 56 && phoff + phnum * phentsize <= elf.len(), "{what}: bad program header table");
-
-    let phdr = |i: usize| {
-        let o = phoff + i * phentsize;
-        Phdr {
-            kind: u32_at(elf, o),
-            offset: u64_at(elf, o + 8),
-            vaddr: u64_at(elf, o + 16),
-            filesz: u64_at(elf, o + 32),
-            memsz: u64_at(elf, o + 40),
-        }
-    };
-
-    let mut end = 0;
-    let mut lowest = usize::MAX;
-    let mut phdr_addr = None;
-    let mut interp = None;
-    for i in 0..phnum {
-        let p = phdr(i);
-        match p.kind {
-            PT_INTERP => {
-                assert!(p.offset + p.filesz <= elf.len() && p.filesz > 0, "{what}: bad PT_INTERP");
-                let nul = elf[p.offset + p.filesz - 1] == 0;
-                interp = Some(file.slice(p.offset..p.offset + p.filesz - usize::from(nul)));
-            }
-            PT_PHDR => phdr_addr = Some(p.vaddr + bias),
-            PT_LOAD => {
-                assert!(p.offset + p.filesz <= elf.len() && p.filesz <= p.memsz, "{what}: bad PT_LOAD segment {i}");
-                let start = p.vaddr + bias;
-                let seg_end = start + p.memsz;
-                map_segment(file, start, p.offset, p.filesz, seg_end);
-                end = end.max(align_up(seg_end, PAGE_SIZE));
-                lowest = lowest.min(start);
-                // The program headers usually live inside the first segment.
-                if phdr_addr.is_none() && p.offset <= phoff && phoff < p.offset + p.filesz {
-                    phdr_addr = Some(start + (phoff - p.offset));
-                }
-            }
-            _ => {}
-        }
-    }
-    let phdr = phdr_addr.unwrap_or_else(|| panic!("{what}: program headers are not inside any loaded segment"));
-    Loaded { entry: u64_at(elf, 24) + bias, start: lowest, end, phdr, phnum, interp }
+/// Where a process's run is: `Waiting → Running → Ended`, and from
+/// `Ended` to `Running` again when it's restarted.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Life {
+    /// Never started: waits for a goal to need it, or code to start it.
+    Waiting,
+    Running,
+    Ended(Ended),
 }
 
-/// Loads program `p` into the current address space (its own) and builds
-/// its stack; returns the registers it starts with. A dynamically linked
-/// program names its dynamic loader in `PT_INTERP`; a subsystem must
-/// provide that file (`sys::fs::Files` does), and the kernel loads it too
-/// and starts there, as Linux does.
-pub(crate) fn load_program(p: &'static crate::Process, file: &crate::Bytes) -> TrapFrame {
-    let elf = file.as_slice();
-    let (argv, own_envp) = {
-        let s = p.state();
-        (s.argv, s.envp)
-    };
-    let (envp, stack_size) = {
-        let t = p.program().state();
-        (own_envp.unwrap_or(t.envp), t.stack_size)
-    };
-    let bias = match elf.get(16..18).map(|b| u16::from_le_bytes([b[0], b[1]])) {
-        Some(2) => 0,        // ET_EXEC
-        Some(3) => PIE_BASE, // ET_DYN (position-independent)
-        Some(t) => panic!("unsupported ELF type {t} (need an executable)"),
-        None => panic!("program is not an ELF file"),
-    };
-    let program = load(file, bias, "program");
-    let entry = program.entry;
-    let image_end = program.end;
-    // With several programs, reports name each one's own code too.
-    if crate::kernel::several_programs() {
-        add_module(p.binary_name().as_bytes(), bias, program.start, image_end);
-    }
-
-    // The dynamic loader, if any: the program starts in it, and it finds the
-    // program through AT_PHDR/AT_ENTRY and itself through AT_BASE.
-    let (start_pc, interp_base) = match program.interp {
-        None => (entry, 0),
-        Some(path) => {
-            let path = path.as_slice();
-            let name = core::str::from_utf8(path).unwrap_or("?");
-            let Some(ld) = crate::kernel::hooks(p).find_map(|s| s.file(path)) else {
-                panic!(
-                    "program is dynamically linked: it needs a file system (sys::fs::Files) with its \
-                     dynamic loader at {name} (and the shared libraries it needs)"
-                );
-            };
-            assert!(ld.len() >= 18 && u16_at(ld.as_slice(), 16) == 3, "dynamic loader {name} is not a shared object (ET_DYN)");
-            let loaded = load(&ld, INTERP_BASE, name);
-            add_module(path, INTERP_BASE, INTERP_BASE, loaded.end);
-            (loaded.entry, INTERP_BASE)
-        }
-    };
-    let phdr_addr = program.phdr;
-    let phnum = program.phnum;
-    let phentsize = 56;
-
-    // Demand-zero: pages get RAM when first touched, so a large stack is free.
-    let stack_bottom = STACK_TOP - align_up(stack_size, PAGE_SIZE);
-    assert!(mmu::reserve_lazy(stack_bottom, STACK_TOP), "stack doesn't fit in the address space");
-    // The program break's whole range, likewise (`brk` only moves a marker).
-    // It stops short of the kernel's regions (a big image ends close to the
-    // device region at 128 MiB); malloc then uses mmap.
-    let mut brk_end = image_end + BRK_MAX;
-    for r in [mmu::DEVICE_REGION, mmu::KERNEL_REGION] {
-        if image_end <= r.start && brk_end > r.start {
-            brk_end = r.start;
-        }
-    }
-    assert!(image_end == brk_end || mmu::reserve_lazy(image_end, brk_end), "brk range doesn't fit in the address space");
-
-    let info = ProcessInfo {
-        entry,
-        image_end,
-        stack_bottom,
-        brk_end,
-        brk: image_end,
-        mmap_next: MMAP_BASE,
-        host_clock: false,
-    };
-    p.state().process = info;
-
-    let mut stack = StackWriter { sp: STACK_TOP };
-    let random = stack.push_bytes(&AT_RANDOM_BYTES);
-    let platform = stack.push_cstr("aarch64");
-    // The strings back to back, the first lowest: each one's address is the
-    // last one's plus its length and NUL (written below, no table).
-    for a in argv.iter().rev() {
-        stack.push_cstr(a);
-    }
-    let argv_at = stack.sp;
-    for e in envp.iter().rev() {
-        stack.push_cstr(e);
-    }
-    let envp_at = stack.sp;
-    let execfn = if argv.is_empty() { 0 } else { argv_at };
-
-    let (hwcap, hwcap2) = crate::arch::hwcaps(); // what this CPU has
-    let auxv: [(u64, u64); 19] = [
-        (AT_PHDR, phdr_addr as u64),
-        (AT_PHENT, phentsize as u64),
-        (AT_PHNUM, phnum as u64),
-        (AT_PAGESZ, PAGE_SIZE as u64),
-        (AT_BASE, interp_base as u64),
-        (AT_FLAGS, 0),
-        (AT_ENTRY, entry as u64),
-        (AT_UID, 0),
-        (AT_EUID, 0),
-        (AT_GID, 0),
-        (AT_EGID, 0),
-        (AT_PLATFORM, platform as u64),
-        (AT_HWCAP, hwcap),
-        (AT_CLKTCK, 100),
-        (AT_SECURE, 0),
-        (AT_RANDOM, random as u64),
-        (AT_HWCAP2, hwcap2),
-        (AT_EXECFN, execfn as u64),
-        (AT_NULL, 0),
-    ];
-
-    // argc, argv..., NULL, envp..., NULL, auxv pairs; sp must be 16-byte aligned.
-    let words = 1 + argv.len() + 1 + envp.len() + 1 + 2 * auxv.len();
-    let sp = align_down(stack.sp - words * 8, 16);
-    mmu::fault_in_range(sp, stack.sp - sp);
-    let mut w = sp as *mut u64;
-    let mut push = |v: u64| unsafe {
-        w.write(v);
-        w = w.add(1);
-    };
-    push(argv.len() as u64);
-    let mut at = argv_at;
-    for a in argv {
-        push(at as u64);
-        at += a.len() + 1;
-    }
-    push(0);
-    let mut at = envp_at;
-    for e in envp {
-        push(at as u64);
-        at += e.len() + 1;
-    }
-    push(0);
-    for (k, v) in auxv {
-        push(k);
-        push(v);
-    }
-
-    if crate::syscall::TRACE {
-        klog!(
-            "{}loaded program: entry {entry:#x}, image end {image_end:#x}, stack {stack_bottom:#x}..{STACK_TOP:#x}, {} pages shared, {} KiB RAM free",
-            crate::kernel::Label,
-            mmu::SHARED_PAGES.load(core::sync::atomic::Ordering::Relaxed),
-            mmu::free_memory() >> 10
-        );
-    }
-
-    // Linux enters with all registers zero (x0 = 0 means "no rtld fini").
-    TrapFrame { sp: sp as u64, pc: start_pc as u64, ..TrapFrame::default() }
+/// How a process's run ended ([`Process::ended`]). Code waiting for a run
+/// matches both: a run the kernel aborts never exits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    /// It exited with this status: its result, whatever the status.
+    Exited(u32),
+    /// The kernel aborted it ([`Process::abort`]): it couldn't give the
+    /// run an input. Not a result.
+    Aborted(&'static str),
 }
 
-/// Code loaded from files other than the program: the dynamic loader and
-/// executable file mappings (shared libraries). Reports name these instead
-/// of a bare address, e.g. `pc 0x2000123456 (libc.so.6+0x23456)`.
-#[derive(Clone)]
-struct Module {
-    /// Address of file offset 0, and the end of the code mapped so far.
-    base: usize,
-    end: usize,
-    name: [u8; 48],
-    name_len: usize,
+/// A process made from a [`Program`]: its arguments, address space,
+/// threads, pid and exit status. Made by [`Kernel::process`](crate::Kernel::process) (it runs
+/// once, started when needed), or at run time (a child, a tool's
+/// execution); lives for the rest of the run, so handles can be kept and
+/// used together (`&'static Process`, methods take `&self`). Nothing set
+/// up is ever freed (handlers hold their instances as `&'static`), so
+/// what a process made at run time leaves when it's let go of
+/// ([`release`](Process::release)) is reused: its slot by the next
+/// process made (of any program, with a new pid), its image (syscall
+/// table and subsystem instances, [`Subsystem::attached`](crate::Subsystem::attached)) by the next
+/// process of its program. Memory then grows only to the most processes
+/// that existed at once. A tool's executions are such processes.
+pub struct Process {
+    pub(crate) program: Cell<&'static Program>,
+    pub(crate) state: Guarded<ProcessState>,
 }
 
-const MAX_MODULES: usize = 32;
+/// Exclusive access to (part of) a process's or program's state (e.g. from
+/// [`Ctx::process`](crate::Ctx::process)): like `RefCell`'s `RefMut`. While one exists,
+/// another `state()` of the same one panics: two `&mut` to the same
+/// state at once would be undefined behavior, even on one core.
+pub struct StateRef<'a, T: ?Sized> {
+    pub(crate) in_use: &'a Cell<bool>,
+    pub(crate) value: *mut T,
+    _borrow: core::marker::PhantomData<&'a mut T>,
+}
 
-/// A program's modules (each program has its own address space, so its own
-/// addresses).
-#[derive(Clone)]
-pub(crate) struct Modules([Option<Module>; MAX_MODULES]);
+impl<'a, T: ?Sized> StateRef<'a, T> {
+    /// Narrows the borrow to a part of the state (still exclusive).
+    pub fn map<U: ?Sized>(self, f: impl FnOnce(&mut T) -> &mut U) -> StateRef<'a, U> {
+        let in_use = self.in_use;
+        // SAFETY: `self` is the only access to the state while it lives.
+        let value = f(unsafe { &mut *self.value }) as *mut U;
+        core::mem::forget(self); // the flag stays set for the new borrow
+        StateRef { in_use, value, _borrow: core::marker::PhantomData }
+    }
+}
 
-impl Modules {
-    pub(crate) const fn new() -> Self {
-        Modules([const { None }; MAX_MODULES])
+impl<T: ?Sized> core::ops::Deref for StateRef<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        // SAFETY: exclusive while `self` lives (the in-use flag).
+        unsafe { &*self.value }
+    }
+}
+
+impl<T: ?Sized> core::ops::DerefMut for StateRef<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: exclusive while `self` lives (the in-use flag).
+        unsafe { &mut *self.value }
+    }
+}
+
+impl<T: ?Sized> Drop for StateRef<'_, T> {
+    fn drop(&mut self) {
+        self.in_use.set(false);
+    }
+}
+
+// Single core, and the kernel never runs concurrently with itself.
+
+unsafe impl Sync for Process {}
+
+/// Strings a process owns: copied for it at run time (a spawn's or an
+/// `execve`'s arguments and environment, a working directory), freed when
+/// it's released or they're replaced. A harness's `&'static` strings
+/// aren't copied.
+#[derive(Default)]
+pub(crate) struct Owned {
+    pub(crate) argv: Strings,
+    pub(crate) envp: Strings,
+    pub(crate) cwd: alloc::boxed::Box<[u8]>,
+}
+
+/// A list of strings and the slice of them handed out. Only kept: they
+/// own the bytes the handed-out slice points into.
+#[derive(Default)]
+#[allow(dead_code)]
+pub(crate) struct Strings {
+    strings: alloc::vec::Vec<alloc::boxed::Box<str>>,
+    list: alloc::boxed::Box<[&'static str]>,
+}
+
+impl Strings {
+    /// A copy of `items`, and the list as the process's state keeps it.
+    pub(crate) fn of(items: &[&str]) -> (Strings, &'static [&'static str]) {
+        let strings: alloc::vec::Vec<alloc::boxed::Box<str>> = items.iter().map(|s| (*s).into()).collect();
+        // SAFETY: each string's bytes are on the heap and don't move when
+        // the `Vec` does; they live as long as this `Strings`, which the
+        // process's state keeps while it hands the list out (until it's
+        // released, or the list replaced).
+        let list: alloc::boxed::Box<[&'static str]> = strings.iter().map(|s| unsafe { &*(&**s as *const str) }).collect();
+        let out = unsafe { &*(&*list as *const [&'static str]) };
+        (Strings { strings, list }, out)
+    }
+}
+
+pub(crate) struct ProcessState {
+    /// Its arguments: the harness's, or its own copy ([`Owned`]).
+    pub(crate) argv: &'static [&'static str],
+    /// The strings it owns (see [`Owned`]). Dropped by hand
+    /// ([`Process::release`]): `ProcessState` has no drop glue, so a
+    /// kernel that never copies a string doesn't link the heap (a
+    /// program's vtables would reach it).
+    pub(crate) owned: core::mem::ManuallyDrop<Owned>,
+    /// Its image: syscall table and subsystem instances (null while
+    /// released).
+    pub(crate) image: *mut Image,
+    /// Made at run time by [`Program::spawn`].
+    pub(crate) spawned: bool,
+    /// Released ([`Process::release`]): not a process any more until reused.
+    pub(crate) released: bool,
+    /// Its environment if not its program's (given to `execve`).
+    pub(crate) envp: Option<&'static [&'static str]>,
+    /// Runs in its parent's address space ([`Process::fork_vm`]) until it
+    /// execs: the space isn't its to free.
+    pub(crate) shares_space: bool,
+    /// Facts about the loaded program (valid once it runs).
+    pub(crate) process: ProcessInfo,
+    /// Position in the kernel's process list.
+    pub(crate) index: usize,
+    /// Its process id (the main thread's id).
+    pub(crate) pid: u64,
+    /// Its address space ([`mmu::new_space`](crate::mmu::new_space)).
+    pub(crate) space: usize,
+    /// Where its run is.
+    pub(crate) life: Life,
+    /// Code mapped from files, for reports (see [`process::Addr`](crate::process::Addr)).
+    pub(crate) modules: crate::process::Modules,
+    /// Its working directory (normalized, no leading `/`), as `chdir` left
+    /// it: a child starts there ([`fork`](Process::fork)), an `execve`
+    /// keeps it. `Files` made in the process's setup start there.
+    pub(crate) cwd: &'static [u8],
+}
+
+impl ProcessState {
+    /// Its image (it has one while it isn't released).
+    pub(crate) fn image(&mut self) -> &mut Image {
+        assert!(!self.image.is_null(), "a released process has no image");
+        // SAFETY: an image belongs to one process at a time, and this
+        // borrow is tied to the state's guard.
+        unsafe { &mut *self.image }
     }
 
-    /// Writes an empty table at `m` in place.
+    /// Writes a fresh state at `s`, field by field (see `ProgramState::init`).
     ///
     /// # Safety
-    /// `m` must be valid for writes of a `Modules`.
-    pub(crate) unsafe fn init(m: *mut Modules) {
-        for i in 0..MAX_MODULES {
-            unsafe { core::ptr::addr_of_mut!((*m).0[i]).write(None) };
+    /// `s` must be valid for writes of a `ProcessState`.
+    pub(crate) unsafe fn init(s: *mut ProcessState) {
+        unsafe {
+            addr_of_mut!((*s).argv).write(&[]);
+            addr_of_mut!((*s).owned).write(core::mem::ManuallyDrop::new(Owned::default()));
+            addr_of_mut!((*s).image).write(core::ptr::null_mut());
+            addr_of_mut!((*s).spawned).write(false);
+            addr_of_mut!((*s).released).write(false);
+            addr_of_mut!((*s).envp).write(None);
+            addr_of_mut!((*s).shares_space).write(false);
+            addr_of_mut!((*s).process).write(ProcessInfo::EMPTY);
+            addr_of_mut!((*s).index).write(0);
+            addr_of_mut!((*s).pid).write(0);
+            addr_of_mut!((*s).space).write(0);
+            addr_of_mut!((*s).life).write(Life::Running); // a process made at run time runs at once
+            crate::process::Modules::init(addr_of_mut!((*s).modules));
+            addr_of_mut!((*s).cwd).write(&[]);
         }
     }
 }
 
-/// The current program's modules (none before a program exists, or while
-/// its state is in use: reports then just leave them out).
-fn modules() -> Option<crate::kernel::StateRef<'static, [Option<Module>; MAX_MODULES]>> {
-    crate::kernel::try_current_program()?.try_state().map(|s| s.map(|s| &mut s.modules.0))
+impl Process {
+    /// The process's state, exclusively while the guard lives. Keep it
+    /// short: taking it again before the guard is dropped (e.g. by calling
+    /// something that needs the state) panics.
+    #[track_caller]
+    pub(crate) fn state(&self) -> StateRef<'_, ProcessState> {
+        self.state.borrow("a process's state")
+    }
+
+    /// Like [`state`](Self::state), but `None` instead of a panic if the
+    /// state is in use: for reports, which may run inside a panic.
+    pub(crate) fn try_state(&self) -> Option<StateRef<'_, ProcessState>> {
+        self.state.try_borrow()
+    }
+
+    /// The program it was made from (its binary, name and default
+    /// environment; not its syscall table, which is the process's own).
+    pub fn program(&self) -> &'static Program {
+        self.program.get()
+    }
+
+    /// Environment variables, as `"KEY=value"` strings, on its program:
+    /// every process of it starts with them unless `execve` gives others.
+    /// Default: none.
+    pub fn env(&self, envp: &'static [&'static str]) -> &Self {
+        self.program.get().state().envp = envp;
+        self
+    }
+
+    /// Installs the handler for syscall number `nr` (see [`crate::nr`])
+    /// in this process's own table. A syscall registered twice is a mistake: it
+    /// panics at boot, naming the syscall and the harness line. Use a ready-made
+    /// handler from `purebin_posix` (`sys`): a plain one (e.g.
+    /// `sys::console::write`) or one bound to a subsystem instance (e.g.
+    /// `fds.read()`, see `sys::fd`); your own `fn` (plain
+    /// or defined with [`handler!`](crate::handler)), or a closure. A
+    /// closure may capture up to 16 bytes of `Copy` data, such as a
+    /// `&'static` subsystem instance: `move |ctx, args| my_read(fds, ctx,
+    /// args)`. The handler's name is recorded for the syscall summary.
+    /// Several at once: [`syscalls!`](crate::syscalls).
+    #[track_caller]
+    pub fn syscall<F: HandlerFn>(&self, nr: usize, handler: F) -> &Self {
+        assert!(nr <= nr::MAX, "syscall number {nr} out of range");
+        let (index, old) = {
+            let mut s = self.state();
+            (s.index, s.image().syscalls[nr].map(|r| r.name))
+        };
+        if let Some(old) = old {
+            panic!("{}syscall {} is registered twice (already: {old})", LabelOf(index), nr::name(nr).unwrap_or("?"));
+        }
+        let r = registered(handler);
+        self.state().image().syscalls[nr] = Some(r);
+        self.program.get().state().handlers[nr] = Some(r.name);
+        self
+    }
+
+    /// Unknown syscalls return `-ENOSYS` (and are logged) instead of
+    /// stopping the kernel: on its program, for every process of it.
+    pub fn permissive(&self) -> &Self {
+        self.program.get().state().permissive = true;
+        self
+    }
+
+    /// Names the program in reports, e.g. `npm` for `node .../npm-cli.js`
+    /// (default: `argv[0]`'s file name): its program's name, for every
+    /// process of it.
+    pub fn named(&self, name: &'static str) -> &Self {
+        self.program.get().state().name = name;
+        self
+    }
+
+    /// Size of the program's stack, on its program (for every process of
+    /// it). Default: 8 MiB, like Linux's usual `ulimit -s`. Demand-zero, so
+    /// only the pages the program touches use RAM.
+    pub fn stack_size(&self, bytes: usize) -> &Self {
+        self.program.get().state().stack_size = bytes;
+        self
+    }
 }
 
-/// Records that `start..end` holds code from file `path` (its last
-/// component is kept), with file offset 0 at `base`. Mappings of the same
-/// file at the same base are merged.
-#[doc(hidden)]
-pub fn add_module(path: &[u8], base: usize, start: usize, end: usize) {
-    let name = path.rsplit(|&b| b == b'/').next().unwrap_or(path);
-    let n = name.len().min(48);
-    let Some(mut table) = modules() else { return };
-    for m in table.iter_mut().flatten() {
-        if m.base == base && &m.name[..m.name_len] == &name[..n] {
-            m.end = m.end.max(end);
+impl Process {
+    /// Starts a waiting process (the scheduler, once a goal needs it and
+    /// its inputs are ready); does nothing if it has started already. Its
+    /// binary is loaded into a fresh address space with a main thread.
+    /// Subsystems prepare the run first ([`Subsystem::run_starting`]).
+    pub(crate) fn start(&self) {
+        if !self.is_waiting() {
             return;
         }
-    }
-    if let Some(slot) = table.iter_mut().find(|m| m.is_none()) {
-        let mut buf = [0; 48];
-        buf[..n].copy_from_slice(&name[..n]);
-        *slot = Some(Module { base, end: end.max(start), name: buf, name_len: n });
-    }
-}
-
-/// An address for a report: `0x2000123456`, followed by
-/// ` (libc.so.6+0x23456)` if it is in a module (see [`add_module`]).
-/// `cargo xtask` adds the function name from that file's symbols.
-pub struct Addr(pub u64);
-
-impl core::fmt::Display for Addr {
-    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
-        write!(f, "{:#x}", self.0)?;
-        let a = self.0 as usize;
-        let Some(table) = modules() else { return Ok(()) };
-        let found = table.iter().flatten().filter(|m| m.base <= a && a < m.end).max_by_key(|m| m.base);
-        if let Some(m) = found {
-            let name = core::str::from_utf8(&m.name[..m.name_len]).unwrap_or("?");
-            write!(f, " ({name}+{:#x})", a - m.base)?;
+        crate::klog!("[{}] starting", self.name());
+        let (index, pid) = {
+            let s = self.state();
+            (s.index, s.pid)
+        };
+        let me: &'static Process = get().processes.get(index).expect("not one of this kernel's processes");
+        me.state().cwd = &[]; // a run starts at the root
+        for sub in hooks(me) {
+            sub.run_starting(me);
         }
-        Ok(())
+        me.launch(index, pid);
+    }
+
+    /// Loads the binary into a fresh address space and starts its main
+    /// thread (tid `pid`); then back to the caller's address space.
+    pub(crate) fn launch(&'static self, index: usize, pid: u64) {
+        let caller = try_current_process().map(|p| p.state().index);
+        {
+            let mut s = self.state();
+            if s.space != usize::MAX {
+                crate::mmu::free_space(s.space);
+            }
+            s.space = crate::mmu::new_space();
+            s.life = Life::Running;
+            s.modules = crate::process::Modules::new();
+        }
+        let Some(elf) = self.program().binary_for(self) else {
+            self.abort("its binary isn't in its files");
+            return;
+        };
+        switch_process(index);
+        let frame = crate::process::load_program(self, &elf);
+        crate::thread::spawn_main(frame, index, pid);
+        // Back to the caller's address space, if it was another process.
+        if let Some(c) = caller.filter(|&c| c != index && get().processes.get(c).is_some_and(|p| p.try_state().is_some_and(|s| s.life == Life::Running && !s.released))) {
+            switch_process(c);
+        }
+    }
+
+    /// Memory for a process of `program`, fresh, without an image yet
+    /// (a harness's process gets its own, a spawned one `take_image`'s).
+    ///
+    /// # Safety
+    /// Only while no other code uses the kernel (one CPU).
+    pub(crate) unsafe fn alloc(program: &'static Program) -> &'static Process {
+        // From the page allocator, so the heap stays out of kernels that
+        // don't use it. Never freed (released ones are reused); every
+        // field is written before use.
+        unsafe {
+            let p = alloc_frames::<Process>("a process");
+            ProcessState::init(addr_of_mut!((*p).state.value) as *mut ProcessState);
+            addr_of_mut!((*p).state.in_use).write(Cell::new(false));
+            addr_of_mut!((*p).program).write(Cell::new(program));
+            &*p
+        }
+    }
+
+    /// Gives back a process made by [`Program::spawn`] once it has exited
+    /// (and its status was read): its address space goes, its image
+    /// (syscall table, subsystem instances) goes back to its program's
+    /// pool, and its memory and slot are reused by the next spawn. Don't
+    /// use the handle after this.
+    pub fn release(&'static self) {
+        let space = {
+            let mut s = self.state();
+            assert!(s.spawned && !s.released, "release: only a process from Program::spawn, once");
+            assert!(matches!(s.life, Life::Ended(_)), "release: the process hasn't exited");
+            s.released = true;
+            s.argv = &[];
+            s.envp = None;
+            s.cwd = &[];
+            // SAFETY: not used again: a reused process gets a new one.
+            unsafe { core::mem::ManuallyDrop::drop(&mut s.owned) };
+            s.owned = core::mem::ManuallyDrop::new(Owned::default());
+            let space = core::mem::replace(&mut s.space, usize::MAX);
+            (!core::mem::take(&mut s.shares_space)).then_some(space)
+        };
+        self.let_go_of_image(self.program());
+        if let Some(space) = space {
+            crate::mmu::free_space(space);
+        }
+        get().free.grow(self);
+    }
+
+    /// [`release`](Self::release)s it once the kernel is next idle: for a
+    /// process that just exited, from its own exit's hooks
+    /// ([`Subsystem::process_exited`](crate::Subsystem::process_exited)), which still use it meanwhile.
+    pub fn release_when_idle(&'static self) {
+        assert!(matches!(self.state().life, Life::Ended(_)), "release_when_idle: the process hasn't exited");
+        get().releasing.grow(self);
+        // A hook only kernels that release this way link (`release` uses
+        // the heap).
+        at_idle(|| {
+            while let Some(p) = get().releasing.pop() {
+                p.release();
+            }
+        });
+    }
+
+    /// Gives its image back (released, or `execve`d to another): its
+    /// instances let go of what they hold, and it goes to `program`'s
+    /// pool (one made at run time).
+    fn let_go_of_image(&self, program: &'static Program) {
+        let image = core::mem::replace(&mut self.state().image, core::ptr::null_mut());
+        // SAFETY: the image was this process's, and no one else's.
+        let img = unsafe { &mut *image };
+        for sub in img.own.as_slice().to_vec() {
+            sub.released();
+        }
+        if img.pooled {
+            program.state().pool.grow(image);
+        }
+    }
+
+    /// Gives it an image of `program`: one from the pool (its instances
+    /// take on this process: [`Subsystem::attached`](crate::Subsystem::attached)), else a new one that
+    /// `set_up` fills (syscall table, subsystem instances).
+    pub(crate) fn take_image(&'static self, program: &'static Program, set_up_image: impl FnOnce(&'static Process)) {
+        let pooled = program.state().pool.pop();
+        match pooled {
+            Some(image) => {
+                self.state().image = image;
+                // SAFETY: from the pool: no process has it.
+                let own = unsafe { (*image).own.as_slice().to_vec() };
+                for sub in own {
+                    sub.attached(self);
+                }
+            }
+            None => {
+                self.state().image = Image::alloc(true);
+                set_up(set_up_image, self);
+            }
+        }
+    }
+
+
+    /// Passes each node it needs to `each`: the values it mounts (its
+    /// subsystems say, [`Subsystem::inputs`](crate::Subsystem::inputs)). A producer's inputs are its
+    /// program's.
+    pub fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
+        for s in hooks(self) {
+            s.inputs(self, each);
+        }
+    }
+
+    /// True while the process hasn't started: nothing needed it yet, or
+    /// what it needs isn't there ([`inputs`](Self::inputs)).
+    pub(crate) fn is_waiting(&self) -> bool {
+        self.state().life == Life::Waiting
+    }
+
+    /// How its run ended, if it did: it exited, or the kernel aborted it.
+    /// `None` while it runs or waits to start.
+    pub fn ended(&self) -> Option<Ended> {
+        match self.state().life {
+            Life::Ended(e) => Some(e),
+            Life::Waiting | Life::Running => None,
+        }
+    }
+
+    /// True if it was made at run time (a process another process started:
+    /// fork, `posix_spawn`; or kernel code: [`Program::spawn`]).
+    pub fn is_spawned(&self) -> bool {
+        self.state().spawned
+    }
+
+    /// True while a run goes on: started, and not exited or aborted.
+    pub fn is_running(&self) -> bool {
+        self.state().life == Life::Running
+    }
+
+    /// Ends the run going on without an exit status, because the kernel
+    /// couldn't give it an input it asked for (a download failed, RAM ran
+    /// out): anything after that would be a result of the failure, not of
+    /// its inputs. Also when whoever started it no longer wants its result
+    /// (a tool's run cancelling an execution whose inputs changed). Its
+    /// threads end and subsystems let go of what it held, as at an exit;
+    /// `ended()` says why. A tool's run executes again after a backoff; a
+    /// program whose status is the exit code makes the kernel exit with
+    /// [`EXIT_ABORTED`]. Callable from a handler (also
+    /// one of its own: the calling thread doesn't continue), a subsystem
+    /// or a node. Does nothing if no run goes on.
+    /// `why` is a fixed text (details go to the kernel log): the run's
+    /// record keeps it for as long as it's kept.
+    pub fn abort(&'static self, why: &'static str) {
+        if !self.is_running() {
+            return;
+        }
+        crate::klog!("[{}] run aborted: {why}", self.name());
+        self.state().life = Life::Ended(Ended::Aborted(why));
+        end_process(self);
+    }
+
+    /// The process's name in reports (`[npm] ...`): its program's, set
+    /// with [`named`](Self::named), else `argv[0]` without its directory.
+    pub fn name(&self) -> &'static str {
+        // Used in reports (also inside a panic): never panics itself.
+        self.program.get().name()
+    }
+
+    /// `argv[0]` without its directory (the binary's file name, for code
+    /// addresses in reports).
+    pub(crate) fn binary_name(&self) -> &'static str {
+        let a0 = self.try_state().and_then(|s| s.argv.first().copied()).unwrap_or("?");
+        a0.rsplit('/').next().unwrap_or(a0)
     }
 }
 
-/// Pushes data downwards from the top of the user stack.
-struct StackWriter {
-    sp: usize,
+/// Index of the process whose code runs (or ran last); set at start and by
+/// thread switches.
+static mut CURRENT: usize = 0;
+
+/// The process the calling thread belongs to.
+#[doc(hidden)]
+pub fn current_process() -> &'static Process {
+    get().processes.get(unsafe { CURRENT }).expect("no process is running")
 }
 
-impl StackWriter {
-    fn push_bytes(&mut self, bytes: &[u8]) -> usize {
-        self.sp -= bytes.len();
-        mmu::fault_in_range(self.sp, bytes.len());
-        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), self.sp as *mut u8, bytes.len()) };
-        self.sp
+/// The current process, if any has been added.
+#[doc(hidden)]
+pub fn try_current_process() -> Option<&'static Process> {
+    get().processes.get(unsafe { CURRENT })
+}
+
+/// The processes (not released), in the order they were added.
+pub(crate) fn processes() -> impl Iterator<Item = &'static Process> {
+    get().processes.as_slice().iter().copied().filter(|p| p.try_state().is_none_or(|s| !s.released))
+}
+
+/// The programs, in the order they were made.
+pub(crate) fn programs() -> impl Iterator<Item = &'static Program> {
+    get().programs.as_slice().iter().copied()
+}
+
+/// True if the kernel has more than one process: reports then name them.
+pub(crate) fn several_processes() -> bool {
+    get().processes.len > 1
+}
+
+/// Switches to process `index`: its address space, and what
+/// [`current_process`] returns. Called at start and by thread switches.
+pub(crate) fn switch_process(index: usize) {
+    let p = get().processes.get(index).expect("no such process");
+    unsafe { CURRENT = index };
+    crate::mmu::switch_space(p.state().space);
+}
+
+/// `"[name] "` for report lines about process `index` when several
+/// processes run, else `""`.
+pub(crate) struct LabelOf(pub usize);
+
+impl core::fmt::Display for LabelOf {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        match get().processes.get(self.0) {
+            Some(p) if several_processes() => write!(f, "[{}] ", p.name()),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// `"[name] "` for report lines when several processes run, else `""`.
+#[doc(hidden)]
+pub struct Label;
+
+impl core::fmt::Display for Label {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        if several_processes() { write!(f, "[{}] ", current_process().name()) } else { Ok(()) }
+    }
+}
+
+/// The name of the process that ran last, for reports about the kernel
+/// itself (`none` before any process was added).
+pub(crate) struct LastProcess;
+
+impl core::fmt::Display for LastProcess {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        match try_current_process() {
+            Some(p) => f.write_str(p.name()),
+            None => f.write_str("none"),
+        }
+    }
+}
+
+/// The calling process ends with `status` (`exit_group`, or its last thread
+/// exited): its threads are gone, and subsystems let go of what it held (its
+/// descriptors close, so a pipe it wrote to reaches end of file). Whether
+/// the kernel then exits is decided by the scheduler, when no thread can
+/// run (`thread::pick`): with its exit code ([`Kernel::exit_code`]).
+#[doc(hidden)]
+pub fn end_current_process(status: u32) {
+    let p = current_process();
+    crate::klog!("{}program exited with code {status}", Label);
+    p.state().life = Life::Ended(Ended::Exited(status));
+    end_process(p);
+}
+
+/// The calling process wrote `bytes` to the console: tells the
+/// subsystems ([`Subsystem::process_wrote`](crate::Subsystem::process_wrote)). Called by the console
+/// handlers (`purebin_posix::console`, `purebin_posix::fd`'s stdout and
+/// stderr), not for the kernel's own log.
+pub fn wrote_to_console(bytes: &[u8]) {
+    if let Some(p) = try_current_process()
+        && !bytes.is_empty()
+    {
+        for s in hooks(p) {
+            s.process_wrote(p, bytes);
+        }
+    }
+}
+
+/// Ends `p`'s run: its threads, then what subsystems hold for it.
+fn end_process(p: &'static Process) {
+    let index = p.state().index;
+    crate::thread::end_process(index);
+    for s in hooks(p) {
+        s.process_exited(p);
+    }
+}
+
+/// A process's exit code when its run was aborted ([`Process::abort`])
+/// and nothing started it again: the kernel's, if its exit code comes
+/// from that process.
+pub const EXIT_ABORTED: u32 = 104;
+
+impl Process {
+    /// A child process that runs in this process's address space, as a
+    /// thread would (`clone` with `CLONE_VM | CLONE_VFORK`), until it
+    /// [`exec`](Self::exec)s or exits: same program, a thread starting
+    /// with `frame` and the caller's FP/SIMD registers and TLS. Its image
+    /// as in [`Program::spawn`] (`set_up_image` if the pool has none,
+    /// `start` either way). Called from a handler of this process; release
+    /// the child once it exited.
+    pub fn fork_vm(&'static self, frame: crate::trap::TrapFrame, set_up_image: impl FnOnce(&'static Process), start: impl FnOnce(&'static Process)) -> &'static Process {
+        self.child(frame, false, set_up_image, start)
     }
 
-    fn push_cstr(&mut self, s: &str) -> usize {
-        self.push_bytes(&[0]);
-        self.push_bytes(s.as_bytes())
+    /// A child process with a copy of this one's memory (`fork`): as
+    /// [`fork_vm`](Self::fork_vm), but in its own address space
+    /// ([`mmu::copy_space`](crate::mmu::copy_space): private pages copied
+    /// at once), and the caller doesn't wait. Release it once it exited.
+    pub fn fork(&'static self, frame: crate::trap::TrapFrame, set_up_image: impl FnOnce(&'static Process), start: impl FnOnce(&'static Process)) -> &'static Process {
+        self.child(frame, true, set_up_image, start)
+    }
+
+    fn child(&'static self, frame: crate::trap::TrapFrame, copy: bool, set_up_image: impl FnOnce(&'static Process), start: impl FnOnce(&'static Process)) -> &'static Process {
+        let (argv, info, space, envp, cwd) = {
+            let s = self.state();
+            (s.argv, s.process, s.space, s.envp, s.cwd)
+        };
+        // Its own copies: the parent may exec or go while it runs.
+        let (child, index, pid) = self.program().new_process(argv);
+        let space = if copy { crate::mmu::copy_space(space) } else { space };
+        {
+            let mut s = child.state();
+            s.process = info;
+            s.space = space;
+            s.shares_space = !copy;
+            if let Some(envp) = envp {
+                let (strings, list) = Strings::of(envp);
+                s.envp = Some(list);
+                s.owned.envp = strings;
+            }
+            s.owned.cwd = cwd.into();
+            // SAFETY: owned by the child's state, as `Strings::of`.
+            s.cwd = unsafe { &*(&*s.owned.cwd as *const [u8]) };
+        }
+        if copy {
+            let modules = self.state().modules.clone();
+            child.state().modules = modules;
+        }
+        child.take_image(self.program(), set_up_image);
+        start(child);
+        crate::thread::spawn_into(index, pid, frame);
+        child
+    }
+
+    /// Replaces the image of the calling process (`execve`): its threads
+    /// end, it gets `program` (binary, name, counters), `argv` and `envp`,
+    /// a fresh address space, and an image of `program` as in
+    /// [`Program::spawn`] (`set_up_image` if the pool has none, `start`
+    /// either way). The old image's instances are let go of after `start`
+    /// (they're no longer reached by its hooks; `start` may take from
+    /// them), and the image goes back to its program's pool. Same pid.
+    /// Called from one of its own handlers (the calling thread doesn't
+    /// continue).
+    pub fn exec(&'static self, program: &'static Program, argv: &[&str], envp: &[&str], set_up_image: impl FnOnce(&'static Process), start: impl FnOnce(&'static Process)) {
+        let (index, pid) = {
+            let s = self.state();
+            (s.index, s.pid)
+        };
+        crate::thread::end_process(index);
+        let old_program = self.program();
+        let old = {
+            let mut s = self.state();
+            let (argv_strings, argv) = Strings::of(argv);
+            let (envp_strings, envp) = Strings::of(envp);
+            s.argv = argv;
+            s.envp = Some(envp);
+            s.owned.argv = argv_strings; // the old image's go
+            s.owned.envp = envp_strings;
+            if core::mem::take(&mut s.shares_space) {
+                s.space = usize::MAX; // the parent's: not freed
+            }
+            core::mem::replace(&mut s.image, core::ptr::null_mut())
+        };
+        self.program.set(program);
+        self.take_image(program, set_up_image);
+        start(self);
+        // The old image's instances go, once the new ones took what they
+        // inherit (descriptors without `O_CLOEXEC`).
+        let new = core::mem::replace(&mut self.state().image, old);
+        self.let_go_of_image(old_program);
+        self.state().image = new;
+        self.launch(index, pid);
+    }
+
+    /// Writes `value` at `addr` in its memory (`CLONE_CHILD_SETTID`);
+    /// false if that isn't mapped.
+    #[doc(hidden)]
+    pub fn write_user_u32(&self, addr: u64, value: u32) -> bool {
+        let space = self.state().space;
+        crate::mmu::write_user_u32(space, addr as usize, value)
+    }
+
+    /// Its process id.
+    pub fn pid(&self) -> u64 {
+        self.state().pid
+    }
+
+    /// Its arguments (as of its start or exec). Copied ones (a spawn's, an
+    /// exec's) are its own: use them before it's released or execs.
+    pub fn argv(&self) -> &'static [&'static str] {
+        self.state().argv
+    }
+
+    /// Its environment: the one `execve` gave it, else its program's.
+    pub fn environment(&self) -> &'static [&'static str] {
+        let own = self.state().envp;
+        own.unwrap_or_else(|| self.program().environment())
+    }
+
+    /// Its working directory, without the leading `/` (empty: the root).
+    /// `files.chdir()` sets it; a run starts at the root, a child in its
+    /// parent's, an `execve` keeps it.
+    pub fn cwd(&self) -> &'static [u8] {
+        self.state().cwd
+    }
+
+    /// Sets its working directory (see [`cwd`](Self::cwd)): copied, its
+    /// own until replaced.
+    pub fn set_cwd(&self, cwd: &[u8]) {
+        let mut s = self.state();
+        s.owned.cwd = cwd.into();
+        // SAFETY: owned by its state until replaced or released (as
+        // `Strings::of`).
+        s.cwd = unsafe { &*(&*s.owned.cwd as *const [u8]) };
     }
 }

@@ -69,7 +69,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use purebin_machine::kernel::{Ended, Node};
+use purebin_machine::{Ended, Node};
 use crate::p9::Client;
 use purebin_posix::run::{Answer, Engine, RunKey};
 use purebin_posix::fd::{S_IFDIR, S_IFLNK};

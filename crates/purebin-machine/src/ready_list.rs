@@ -92,7 +92,7 @@
     r!(nr::SCHED_GETSCHEDULER, purebin_posix::process::sched_getscheduler_other, "SCHED_OTHER"),
     r!(nr::CLONE, purebin_posix::thread::clone, "threads only (CLONE_VM | CLONE_THREAD), no fork; one CPU, 10 ms slices"),
     b!(nr::CLONE, procs.clone(), purebin_posix::spawn::Processes, PROCS, "threads, vfork children (posix_spawn) and fork (memory copied at once)"),
-    b!(nr::EXECVE, procs.execve(), purebin_posix::spawn::Processes, PROCS, "decided by the template's exec handler (procs.on_exec)"),
+    b!(nr::EXECVE, procs.execve(), purebin_posix::spawn::Processes, PROCS, "decided by the program's exec handler (procs.on_exec)"),
     b!(nr::WAIT4, procs.wait4(), purebin_posix::spawn::Processes, PROCS, "exit codes; WNOHANG; no process groups; rusage zeroed"),
     b!(nr::GETPPID, procs.getppid(), purebin_posix::spawn::Processes, PROCS, "the parent's pid; 0 at boot"),
     r!(nr::CLONE3, purebin_posix::thread::clone3, "like clone (threads only), arguments in struct clone_args; glibc 2.34+ pthread_create"),

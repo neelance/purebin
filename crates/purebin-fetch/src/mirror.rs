@@ -37,7 +37,7 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
 use purebin_machine::hash::sha256;
-use purebin_machine::kernel::Subsystem;
+use purebin_machine::subsystem::Subsystem;
 use purebin_net::{KernelConn, KernelListener, Net};
 
 use crate::download::{Downloads, Fetch, Hash};
@@ -84,7 +84,7 @@ impl Mirror {
             fetched: Cell::new(0),
             refused: Cell::new(0),
         }));
-        purebin_machine::kernel::register_subsystem(m);
+        purebin_machine::subsystem::register_subsystem(m);
         m
     }
 

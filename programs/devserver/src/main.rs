@@ -18,7 +18,7 @@ use purebin_timeline::Timeline;
 use alloc::string::String;
 
 use purebin::exit_code::ExitCode;
-use purebin::kernel::Node;
+use purebin::goals::Node;
 use purebin::{Kernel, print, println};
 use purebin_posix::run::{Run, Tool};
 use purebin_posix as sys;

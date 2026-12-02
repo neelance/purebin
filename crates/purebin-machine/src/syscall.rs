@@ -4,7 +4,7 @@ use core::fmt::{self, Write};
 
 use crate::process::Addr;
 use crate::trap::{Line, TrapFrame};
-use crate::{kernel, klog, mmu, nr};
+use crate::{klog, mmu, nr, process, subsystem};
 
 /// Build with the `trace` feature (`cargo xtask trace`) to log every syscall.
 pub const TRACE: bool = cfg!(feature = "trace");
@@ -75,7 +75,7 @@ pub struct Ctx<'a> {
 impl Ctx<'_> {
     /// The process making the syscall.
     pub fn caller(&self) -> &'static crate::Process {
-        crate::kernel::current_program()
+        crate::process::current_process()
     }
 
     /// For a case the handler deliberately doesn't support (a kernel
@@ -87,9 +87,9 @@ impl Ctx<'_> {
     /// `ctx.unsupported(Errno::EINVAL, format_args!("command {cmd}"))`
     pub fn unsupported(&self, err: Errno, what: fmt::Arguments) -> Errno {
         let args = [self.frame.x[0], self.frame.x[1], self.frame.x[2], self.frame.x[3], self.frame.x[4], self.frame.x[5]];
-        klog!("{}UNSUPPORTED: {} at pc {}, lr(x30) {}", kernel::Label, describe(self.nr, &args).as_str(), Addr(self.frame.pc - 4), Addr(self.frame.x[30]));
+        klog!("{}UNSUPPORTED: {} at pc {}, lr(x30) {}", process::Label, describe(self.nr, &args).as_str(), Addr(self.frame.pc - 4), Addr(self.frame.x[30]));
         klog!("  {what}; returning -{} ({}). Write a custom handler if the program needs this.", err.0, errno_name(err));
-        if let Some(n) = kernel::current_program().program().state().unsupported.get_mut(self.nr) {
+        if let Some(n) = process::current_process().program().state().unsupported.get_mut(self.nr) {
             *n += 1;
         }
         err
@@ -186,8 +186,8 @@ impl Ctx<'_> {
 
     /// Facts about the loaded program, exclusively while the returned
     /// guard lives (don't keep it across other calls into the kernel).
-    pub fn process(&mut self) -> crate::kernel::StateRef<'static, crate::process::ProcessInfo> {
-        kernel::current_program().state().map(|s| &mut s.process)
+    pub fn process(&mut self) -> crate::process::StateRef<'static, crate::process::ProcessInfo> {
+        process::current_process().state().map(|s| &mut s.process)
     }
 
 }
@@ -198,11 +198,11 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
     let pc = frame.pc - 4; // ELR points after the SVC
     // The program's state is borrowed briefly, never across the handler
     // (which may use it too).
-    let program = kernel::current_program();
-    let template = program.program();
-    let handler = program.state().image().syscalls.get(nr).copied().flatten();
+    let p = process::current_process();
+    let program = p.program();
+    let handler = p.state().image().syscalls.get(nr).copied().flatten();
     let permissive = {
-        let mut k = template.state();
+        let mut k = program.state();
         if handler.is_some() {
             k.calls[nr] += 1;
         }
@@ -214,7 +214,7 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
     let result = match handler {
         Some(h) => (h.call)(&h.data, &mut Ctx { frame: &mut *frame, nr }, args),
         None if permissive => {
-            klog!("{}unimplemented syscall {}, returning -ENOSYS (pc {})", kernel::Label, call.as_ref().unwrap().as_str(), Addr(pc));
+            klog!("{}unimplemented syscall {}, returning -ENOSYS (pc {})", process::Label, call.as_ref().unwrap().as_str(), Addr(pc));
             Err(Errno::ENOSYS)
         }
         None => stop(nr, call.as_ref().unwrap(), pc, frame.x[30]),
@@ -224,7 +224,7 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
         && handler.is_some()
         && !crate::thread::current_blocked()
     {
-        let mut k = template.state();
+        let mut k = program.state();
         k.failed[nr] += 1;
         k.failed_errnos[nr] |= 1 << e.0.min(63);
     }
@@ -232,7 +232,7 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
     if TRACE {
         let call = call.as_ref().unwrap().as_str();
         let mut tid = Line::new();
-        let _ = write!(tid, "{}", kernel::Label);
+        let _ = write!(tid, "{}", process::Label);
         let _ = write!(tid, "[t{}] ", crate::thread::current_tid());
         let tid = tid.as_str();
         match result {
@@ -247,7 +247,7 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
     };
     crate::thread::syscall_done();
     crate::thread::save_blocked(frame);
-    kernel::poll_devices_if_due();
+    subsystem::poll_devices_if_due();
     crate::thread::schedule_if_needed(frame);
 }
 
@@ -277,27 +277,27 @@ pub(crate) fn display_name(name: &str) -> Line {
 /// Prints which syscalls the program made, how often, and which handler (and
 /// so which shortcut) answered them. Called once when the kernel exits.
 pub(crate) fn print_summary() {
-    for template in kernel::templates() {
-        print_template_summary(template);
+    for program in process::programs() {
+        print_program_summary(program);
     }
-    if kernel::programs().next().is_some() {
+    if process::processes().next().is_some() {
         use core::sync::atomic::Ordering::Relaxed;
         let used = (mmu::RAM_SIZE - mmu::free_memory()) >> 20;
         let (shared, copied) = (mmu::SHARED_PAGES.load(Relaxed), mmu::COPIED_PAGES.load(Relaxed));
         klog!("  memory: {used} MiB of {} MiB RAM used (kernel image included); {shared} pages shared with embedded binaries, {copied} of them copied on write", mmu::RAM_SIZE >> 20);
         klog!("  kernel stack: peak {} KiB of {} KiB", crate::trap::stack_peak() >> 10, crate::trap::stack_size() >> 10);
     }
-    for s in kernel::all_subsystems() {
+    for s in subsystem::all_subsystems() {
         s.summary();
     }
 }
 
 /// The summary lines for one program (all its processes' calls).
-fn print_template_summary(template: &'static crate::Program) {
-    let program_name = template.name();
+fn print_program_summary(program: &'static crate::Program) {
+    let program_name = program.name();
     // A report, maybe after a panic that left the state borrowed: skip
     // rather than panic again.
-    let Some(k) = template.try_state() else {
+    let Some(k) = program.try_state() else {
         klog!("syscall summary of {program_name}: not available (the program's state is in use)");
         return;
     };
@@ -308,7 +308,7 @@ fn print_template_summary(template: &'static crate::Program) {
     let kinds = k.calls.iter().filter(|&&n| n > 0).count();
     let unsupported: u32 = k.unsupported.iter().sum();
     let failed: u32 = k.failed.iter().sum();
-    if kernel::several_programs() {
+    if process::several_processes() {
         klog!("syscall summary of {}: {total} calls of {kinds} kinds, {failed} failed, {unsupported} UNSUPPORTED", program_name);
     } else {
         klog!("syscall summary: {total} calls of {kinds} kinds, {failed} failed, {unsupported} UNSUPPORTED");
@@ -355,7 +355,7 @@ fn print_template_summary(template: &'static crate::Program) {
 }
 
 fn stop(nr: usize, call: &Line, pc: u64, lr: u64) -> ! {
-    klog!("{}STOP: unimplemented syscall {}", kernel::Label, call.as_str());
+    klog!("{}STOP: unimplemented syscall {}", process::Label, call.as_str());
     klog!("  at pc {}, lr(x30) {}", Addr(pc), Addr(lr));
     match nr::name(nr) {
         Some(name) => {
@@ -489,4 +489,62 @@ impl fmt::Display for Upper<'_> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         self.0.chars().try_for_each(|c| f.write_char(c.to_ascii_uppercase()))
     }
+}
+
+/// Bytes a registered handler may capture.
+pub(crate) const HANDLER_DATA: usize = 16;
+
+/// A registered handler: its captured bytes, the function that turns them
+/// back into the handler and calls it, and its name (e.g.
+/// `sys::console::write`, `fds.read()`).
+#[derive(Clone, Copy)]
+pub(crate) struct Registered {
+    pub(crate) call: fn(&[usize; HANDLER_DATA / 8], &mut Ctx, [u64; 6]) -> SysResult,
+    pub(crate) data: [usize; HANDLER_DATA / 8],
+    pub(crate) name: &'static str,
+}
+
+/// Calls the handler `F` stored in `data` by [`Kernel::syscall`].
+pub(crate) fn trampoline<F: HandlerFn>(data: &[usize; HANDLER_DATA / 8], ctx: &mut Ctx, args: [u64; 6]) -> SysResult {
+    // SAFETY: `data` holds an `F` (written in `Kernel::syscall`); `F: Copy`,
+    // so reading it out leaves nothing to drop.
+    let f: F = unsafe { core::ptr::read(data.as_ptr() as *const F) };
+    f(ctx, args)
+}
+
+/// Registers several syscalls of program `p`, one line each (`nr::`
+/// implied); the same as a `p.syscall(...)` per line:
+///
+/// ```ignore
+/// purebin::syscalls!(p, {
+///     READ       => fds.read(),
+///     MPROTECT   => sys::ignore,        // Shortcut: all pages stay RWX
+///     EXIT_GROUP => sys::process::exit,
+/// });
+/// ```
+///
+/// Helpers that register several handlers stay plain functions taking
+/// `p` (`sockets.register(p)`): a table type with `replace`/`extend` was
+/// tried and dropped.
+#[macro_export]
+macro_rules! syscalls {
+    ($p:expr, { $($name:ident => $handler:expr),* $(,)? }) => {{
+        let p: &$crate::Process = $p;
+        $( p.syscall($crate::nr::$name, $handler); )*
+    }};
+}
+
+/// `handler` as a table entry: its captured bytes, the function that calls
+/// it, its name.
+pub(crate) fn registered<F: HandlerFn>(handler: F) -> Registered {
+    const {
+        assert!(
+            core::mem::size_of::<F>() <= HANDLER_DATA && core::mem::align_of::<F>() <= 8,
+            "a syscall handler may capture at most 16 bytes (e.g. two &'static references)"
+        )
+    };
+    let mut data = [0usize; HANDLER_DATA / 8];
+    // SAFETY: `F` fits (checked above), and `trampoline::<F>` reads it back as `F`.
+    unsafe { core::ptr::write(data.as_mut_ptr() as *mut F, handler) };
+    Registered { call: trampoline::<F>, data, name: core::any::type_name::<F>() }
 }

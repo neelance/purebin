@@ -82,7 +82,7 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
 use purebin_posix::run::{In, Run, Tool};
-use purebin_machine::kernel::{Node, Step, Subsystem};
+use purebin_machine::{Node, Step, Subsystem};
 use purebin_posix::fs::{Item, Tree, Var};
 
 /// What identifies a run: its tool, arguments and inputs.
@@ -169,7 +169,7 @@ impl Map {
             reader: core::cell::OnceCell::new(),
         }));
         let _ = map.reader.set(Box::leak(Box::new(Reader(map))));
-        purebin_machine::kernel::register_subsystem(map);
+        purebin_machine::subsystem::register_subsystem(map);
         map
     }
 

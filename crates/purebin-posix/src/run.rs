@@ -41,7 +41,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use purebin_machine::kernel::{Node, Step};
+use purebin_machine::{Node, Step};
 use execution::{Execution, State as ExecutionState, TERMINAL_KEPT};
 use crate::fs::{Kind, Mounted, Reads, Tree, Var};
 use tool::Worker;
@@ -144,7 +144,7 @@ enum State {
     Fetching,
     /// A worker executes it.
     Running(&'static Worker),
-    /// Its exit status (an abort's: [`EXIT_ABORTED`](purebin_machine::kernel::EXIT_ABORTED)) and output.
+    /// Its exit status (an abort's: [`EXIT_ABORTED`](purebin_machine::process::EXIT_ABORTED)) and output.
     Ended(u32, Tree),
 }
 
@@ -589,7 +589,7 @@ impl From<&'static Run> for In {
 
 /// Known once it has its result for its inputs as they are (which needs
 /// its inputs ready: behind a failed run it waits too): its exit status
-/// (an aborted execution's is [`EXIT_ABORTED`](purebin_machine::kernel::EXIT_ABORTED)).
+/// (an aborted execution's is [`EXIT_ABORTED`](purebin_machine::process::EXIT_ABORTED)).
 impl purebin_machine::exit_code::ExitCode for Run {
     fn status(&self) -> Option<u32> {
         self.outcome().map(|(status, _)| status)

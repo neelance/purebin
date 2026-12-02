@@ -55,7 +55,7 @@ use core::cell::{Cell, RefCell};
 
 use purebin_machine::hash::sha256;
 use purebin_machine::leak_str;
-use purebin_machine::kernel::{Kernel, Node};
+use purebin_machine::{Kernel, Node};
 use purebin_machine::hash::hex;
 use purebin_host::cache::Cache;
 use purebin_posix::fs::{Source, Tree};
@@ -281,7 +281,7 @@ impl Downloads {
             nix: Cell::new(None),
             curl: Cell::new(None),
         }));
-        purebin_machine::kernel::goal(d); // the scheduler starts its fetcher
+        purebin_machine::goals::goal(d); // the scheduler starts its fetcher
         let nix = d.nix_store();
         let [curl_rec, cacert_rec] = curl_paths;
         let (curl, cacert) = (nix.closure_from_cache(curl_rec.path()), nix.closure_from_cache(cacert_rec.path()));

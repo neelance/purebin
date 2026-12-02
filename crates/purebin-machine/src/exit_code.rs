@@ -15,17 +15,17 @@
 //! depends on (b mounts what a's action produces) needn't be named: b
 //! needs it.
 
-use crate::kernel::{Ended, Process};
+use crate::process::{Ended, Process};
 pub use purebin_graph::ExitCode;
 use purebin_graph::{FirstFailure, Merge};
 
 /// A program's exit status once its run ended;
-/// [`EXIT_ABORTED`](crate::kernel::EXIT_ABORTED) for an aborted run.
+/// [`EXIT_ABORTED`](crate::process::EXIT_ABORTED) for an aborted run.
 impl ExitCode for Process {
     fn status(&self) -> Option<u32> {
         self.ended().map(|e| match e {
             Ended::Exited(status) => status,
-            Ended::Aborted(_) => crate::kernel::EXIT_ABORTED,
+            Ended::Aborted(_) => crate::process::EXIT_ABORTED,
         })
     }
 }

@@ -11,7 +11,7 @@
 #![no_main]
 
 use purebin::exit_code::ExitCode;
-use purebin::kernel::Node;
+use purebin::goals::Node;
 use purebin::{Kernel, println};
 use purebin_posix as sys;
 use sys::fs::Tree;

@@ -266,9 +266,9 @@ fn report_fault(what: &str, esr: u64, far: u64, f: &TrapFrame) -> u32 {
     let in_kernel = what == "KERNEL FAULT";
     if in_kernel {
         klog!("{what}: {}", Esr(esr));
-        klog!("  (last program to run: {})", crate::kernel::LastProgram);
+        klog!("  (last program to run: {})", crate::process::LastProcess);
     } else {
-        klog!("{}{what}: {}", crate::kernel::Label, Esr(esr));
+        klog!("{}{what}: {}", crate::process::Label, Esr(esr));
     }
     let is_abort = matches!(ec, 0x20 | 0x21 | 0x24 | 0x25);
     if is_abort {

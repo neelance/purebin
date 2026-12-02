@@ -2,7 +2,7 @@
 //! kernel's (merged: the first failure), a program nobody names, a map
 //! whose tree nobody mounts, and a store path nobody mounts. Only the
 //! two run; the map doesn't run its tool and the store path isn't
-//! fetched (`purebin::kernel::Node`). See NOTES.md.
+//! fetched (`purebin::goals::Node`). See NOTES.md.
 
 #![no_std]
 #![no_main]

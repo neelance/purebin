@@ -24,17 +24,21 @@ To write a kernel for a program, read `README.md` first.
     on `purebin-machine` itself (their macros reach it through
     `$crate::__machine`).
   - `purebin-machine` (the machine processes run on): boot, mmu (page tables), trap (vectors, fault
-    reports), process (ELF loader, dynamic loader, initial stack with
-    `AT_HWCAP`/`AT_HWCAP2` from the CPU's ID registers (`arch::hwcaps`),
-    code modules for reports), syscall (dispatch, stop reports, trace, exit
-    summary), args (typed arguments, `handler!`), heap (kernel `alloc`),
-    kernel (`Kernel`, `Program`: binary, name, environment, summary
-    counters; `Process`: a process of a program (it runs once), with its image (syscall
-    table and subsystem instances; nothing set up is freed, so what a
-    process made at run time lets go of is reused: its image by the next
-    process of its program, its instances taking it on
-    (`Subsystem::attached`), its slot by the next process, with a new
-    pid); the `Subsystem` hooks), thread
+    reports), syscall (dispatch, handler registration, `syscalls!`, stop
+    reports, trace, exit summary), args (typed arguments, `handler!`),
+    heap (kernel `alloc`), kernel (`Kernel`: what `setup` configures, its
+    tables from the page allocator), program (`Program`: binary, name,
+    environment, summary counters, the pool of images its processes let
+    go of), process (`Process`: a process of a program (it runs once),
+    with its image (syscall table and subsystem instances; nothing set up
+    is freed, so what a process made at run time lets go of is reused:
+    its image by the next process of its program, its instances taking it
+    on (`Subsystem::attached`), its slot by the next process, with a new
+    pid); spawn, fork, `execve`; the current process; `process::load`: ELF
+    loader, dynamic loader, initial stack with `AT_HWCAP`/`AT_HWCAP2` from
+    the CPU's ID registers (`arch::hwcaps`), code modules for reports),
+    subsystem (the `Subsystem` hooks, registration, polling devices),
+    goals (the goals, the scheduler's step, the idle loop), thread
     (threads on the one CPU: switching, block/wake, deadlock report),
     clock, bytes (`Bytes`: file contents, embedded or counted page
     frames, freed with their last holder; a page mapped from them holds
@@ -297,7 +301,7 @@ every `.purebin_*` section once per kernel (`Records`).
   dropping a transport resets the device (use `virtio::devices`, which
   reads the registers raw, and `Slot::transport` once).
 - Devices are polled (`Subsystem::poll`) while no thread can run, and at
-  most every millisecond after a syscall (`kernel::poll_devices_if_due`: a
+  most every millisecond after a syscall (`subsystem::poll_devices_if_due`: a
   program polling in a loop mustn't starve its own packets): there are no
   interrupts.
 - When no thread can run, the scheduler takes one step: it advances the
@@ -367,5 +371,5 @@ every `.purebin_*` section once per kernel (`Records`).
   strings only: a function pointer there would link that handler into
   every kernel. `crates/purebin-all` includes it to check the paths.
 - Items one crate needs from another but harnesses shouldn't use are
-  `#[doc(hidden)] pub` (e.g. `kernel::current_program`).
+  `#[doc(hidden)] pub` (e.g. `process::current_process`).
 - `nr.rs` is generated from musl's and strace's syscall tables; don't hand-edit numbers.

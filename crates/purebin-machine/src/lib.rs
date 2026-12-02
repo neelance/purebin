@@ -25,21 +25,28 @@ pub mod exit_code;
 pub mod hash;
 pub mod heap;
 pub mod irq;
+pub mod goals;
 pub mod kernel;
 pub mod kernel_args;
 pub mod mmu;
 pub mod nr;
 pub mod process;
+pub mod program;
 pub mod ready;
 pub mod record;
 pub mod simd;
+pub mod subsystem;
 pub mod syscall;
 pub mod thread;
 pub mod trap;
 pub mod uart;
 pub mod virtio;
 
-pub use kernel::{Ended, Kernel, Node, Process, StateRef, Step, Subsystem, Program, register_subsystem};
+pub use goals::{Node, Step};
+pub use kernel::Kernel;
+pub use process::{Ended, Process, StateRef};
+pub use program::Program;
+pub use subsystem::{Subsystem, register_subsystem};
 pub use args::{FdNum, UserPtr};
 pub use bytes::Bytes;
 pub use syscall::{Ctx, Errno, Handler, HandlerFn, SysResult};
@@ -55,7 +62,7 @@ pub fn exit(code: u32) -> ! {
     if !EXITING.load(Ordering::Relaxed) {
         EXITING.store(true, Ordering::Relaxed);
         syscall::print_summary();
-        for s in kernel::all_subsystems() {
+        for s in subsystem::all_subsystems() {
             s.at_exit();
         }
     }

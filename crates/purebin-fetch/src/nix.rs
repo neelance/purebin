@@ -53,7 +53,7 @@ use core::cell::{Cell, OnceCell, RefCell};
 
 use purebin_machine::Bytes;
 use purebin_machine::hash::sha256;
-use purebin_machine::kernel::{Node, Subsystem};
+use purebin_machine::{Node, Subsystem};
 use purebin_machine::hash::hex;
 use crate::download::{Downloads, Fetch, Hash};
 use purebin_posix::fs::{Kind, Tree, TreeBuilder, Var};
@@ -134,7 +134,7 @@ impl Nix {
     /// A new store for `downloads` (see [`Downloads::nix`]).
     pub(crate) fn create(downloads: &'static Downloads) -> &'static Nix {
         let nix: &'static Nix = Box::leak(Box::new(Nix { downloads, paths: RefCell::default(), closures: RefCell::default() }));
-        purebin_machine::kernel::register_subsystem(nix);
+        purebin_machine::subsystem::register_subsystem(nix);
         nix
     }
 

@@ -7,7 +7,7 @@ use alloc::string::String;
 use core::cell::OnceCell;
 
 use crate::fs::{Kind, Tree, Var};
-use purebin_machine::kernel::Node;
+use purebin_machine::goals::Node;
 
 /// The world's state for this boot ([`world`]).
 pub struct World {

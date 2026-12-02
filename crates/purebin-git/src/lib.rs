@@ -68,7 +68,7 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
 use purebin_machine::hash::sha256;
-use purebin_machine::kernel::{Kernel, Node};
+use purebin_machine::{Kernel, Node};
 use purebin_machine::hash::hex;
 use purebin_host::cache::Cache;
 use purebin_machine::leak_str;
@@ -339,7 +339,7 @@ impl Git {
             checkouts: RefCell::default(),
             running: RefCell::new(None),
         }));
-        purebin_machine::kernel::goal(git); // the scheduler runs git
+        purebin_machine::goals::goal(git); // the scheduler runs git
         git
     }
 

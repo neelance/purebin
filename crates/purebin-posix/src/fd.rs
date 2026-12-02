@@ -319,7 +319,7 @@ impl Fds {
     /// for `program`. It lives for the rest of the run.
     pub fn new(program: &'static purebin_machine::Process) -> &'static Fds {
         let fds = Box::leak(Box::new(Fds { table: RefCell::new(stdio(&[], None)), stdin_data: Cell::new(&[]), program: Cell::new(Some(program)), stdout_file: RefCell::new(None), inherited: Cell::new(false), shared: RefCell::default() }));
-        purebin_machine::kernel::register_subsystem_for(program, fds);
+        purebin_machine::subsystem::register_subsystem_for(program, fds);
         fds
     }
 
@@ -335,7 +335,7 @@ impl Fds {
 
     /// Another program using this table is a kernel configuration mistake.
     fn check(&self) {
-        if let Some(p) = purebin_machine::kernel::try_current_program() {
+        if let Some(p) = purebin_machine::process::try_current_process() {
             assert!(self.is_for(p), "{} uses another program's sys::fd::Fds: create one per program", p.name());
         }
     }
@@ -361,7 +361,7 @@ impl Fds {
 
     /// fd 1 writes to stderr (the kernel log, QEMU stderr): a program's
     /// chatter that isn't the kernel's output (`npm`'s summary). Still the
-    /// program's terminal output ([`Subsystem::process_wrote`](purebin_machine::kernel::Subsystem::process_wrote)).
+    /// program's terminal output ([`Subsystem::process_wrote`](purebin_machine::subsystem::Subsystem::process_wrote)).
     pub fn stdout_to_stderr(&self) -> &Self {
         self.stdout(Open::new(Rc::new(Stderr), O_WRONLY))
     }
@@ -427,7 +427,7 @@ impl Fds {
     }
 }
 
-impl purebin_machine::kernel::Subsystem for Fds {
+impl purebin_machine::subsystem::Subsystem for Fds {
     /// Its program exited: close every descriptor, as Linux does (so a
     /// pipe's reader sees end of file). The next process of a pooled
     /// image gets stdin (from the start), stdout and stderr again.
@@ -996,7 +996,7 @@ struct Stdout;
 impl OpenFile for Stdout {
     fn write(&self, _ctx: &mut Ctx, buf: &[u8], _off: usize) -> Result<usize, Errno> {
         purebin_machine::uart::write_bytes(buf);
-        purebin_machine::kernel::wrote_to_console(buf);
+        purebin_machine::process::wrote_to_console(buf);
         Ok(buf.len())
     }
     fn stat(&self) -> Stat {
@@ -1013,7 +1013,7 @@ struct Stderr;
 impl OpenFile for Stderr {
     fn write(&self, _ctx: &mut Ctx, buf: &[u8], _off: usize) -> Result<usize, Errno> {
         purebin_machine::console::write_stderr(buf);
-        purebin_machine::kernel::wrote_to_console(buf);
+        purebin_machine::process::wrote_to_console(buf);
         Ok(buf.len())
     }
     fn stat(&self) -> Stat {

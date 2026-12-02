@@ -4,7 +4,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use purebin_machine::kernel::{Ended, Node};
+use purebin_machine::{Ended, Node};
 use purebin_machine::syscall::Errno;
 use crate::fs::{Reads, Tree};
 

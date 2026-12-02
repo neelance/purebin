@@ -170,7 +170,7 @@ use purebin_machine::args::{FdNum, UserPtr};
 use purebin_machine::Bytes;
 use purebin_machine::handler;
 use crate::fd::{Fds, O_ACCMODE, O_CLOEXEC, Open, OpenFile, S_IFDIR, S_IFLNK, Stat};
-use purebin_machine::kernel::Node;
+use purebin_machine::goals::Node;
 use purebin_machine::syscall::{Ctx, Errno};
 
 const AT_EMPTY_PATH: u32 = 0x1000;
@@ -497,7 +497,7 @@ impl Files {
             needs: RefCell::default(),
             fresh: RefCell::default(),
         }));
-        purebin_machine::kernel::register_subsystem_for(fds.process(), files);
+        purebin_machine::subsystem::register_subsystem_for(fds.process(), files);
         files.mount("/", root);
         files
     }
@@ -513,11 +513,11 @@ impl Files {
         let p = fds.process();
         if p.is_spawned() {
             // Its loader looks for `PT_INTERP` among its own subsystems.
-            purebin_machine::kernel::register_subsystem_for(p, Box::leak(Box::new(Loader(self))));
+            purebin_machine::subsystem::register_subsystem_for(p, Box::leak(Box::new(Loader(self))));
         } else {
             // The program after an `execve` (which dropped its own): its
             // runs reset these files.
-            purebin_machine::kernel::register_subsystem_for(p, self);
+            purebin_machine::subsystem::register_subsystem_for(p, self);
         }
         self
     }
@@ -583,7 +583,7 @@ impl Files {
             Mounted::Var(var) => {
                 let bound = var::Shows::bound(var);
                 self.bound.borrow_mut().push(bound);
-                if purebin_machine::kernel::setting_up().is_none() {
+                if purebin_machine::subsystem::setting_up().is_none() {
                     self.needs.borrow_mut().push(var); // an input of its program (at setup: the first)
                 }
                 (bound as &'static dyn FileSystem, var::Shows::latest(var) as &'static dyn FileSystem, Some(bound))
@@ -798,7 +798,7 @@ impl Files {
         let mut todo = comps(path); // a stack: the next component is last
         if !path.starts_with(b"/") {
             // Relative: from the calling process's current directory.
-            todo.extend(comps(purebin_machine::kernel::try_current_program().map_or(&[][..], |p| p.cwd())));
+            todo.extend(comps(purebin_machine::process::try_current_process().map_or(&[][..], |p| p.cwd())));
         }
         let mut cur: Vec<u8> = Vec::new();
         let mut links = 0;
@@ -904,7 +904,7 @@ impl Files {
 }
 
 /// A process's view of the [`Files`] it shares with its program, for the
-/// loader ([`Subsystem::file`](purebin_machine::kernel::Subsystem::file)).
+/// loader ([`Subsystem::file`](purebin_machine::subsystem::Subsystem::file)).
 /// A file appending to a path in the current run's layer ([`Files::appender`]).
 struct Appender {
     files: &'static Files,
@@ -928,13 +928,13 @@ impl OpenFile for Appender {
 
 struct Loader(&'static Files);
 
-impl purebin_machine::kernel::Subsystem for Loader {
+impl purebin_machine::subsystem::Subsystem for Loader {
     fn file(&self, path: &[u8]) -> Option<Bytes> {
-        purebin_machine::kernel::Subsystem::file(self.0, path)
+        purebin_machine::subsystem::Subsystem::file(self.0, path)
     }
 }
 
-impl purebin_machine::kernel::Subsystem for Files {
+impl purebin_machine::subsystem::Subsystem for Files {
     /// Its program needs the values it mounted at setup.
     fn inputs(&self, program: &purebin_machine::Process, each: &mut dyn FnMut(&'static dyn Node)) {
         if self.fds.borrow()[0].is_for(program) {

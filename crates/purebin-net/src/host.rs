@@ -31,7 +31,7 @@ use virtio_drivers::transport::DeviceType;
 use virtio_drivers::transport::mmio::MmioTransport;
 
 use super::{Addr, CAPACITY, Net, Stream};
-use purebin_machine::kernel::Subsystem;
+use purebin_machine::subsystem::Subsystem;
 
 /// The guest's address on QEMU's user-mode network, and its gateway.
 const GUEST_IP: [u8; 4] = [10, 0, 2, 15];
@@ -342,7 +342,7 @@ impl HostNet {
             net,
             inner: RefCell::new(Inner { user, own, ports: Vec::new(), accepted: 0, outbound: 0, dns: None, queries: Vec::new(), next_local_port: 49152 }),
         }));
-        purebin_machine::kernel::register_subsystem(host);
+        purebin_machine::subsystem::register_subsystem(host);
         host
     }
 

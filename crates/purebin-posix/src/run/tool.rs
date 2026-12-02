@@ -9,7 +9,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use purebin_machine::kernel::{EXIT_ABORTED, Ended, Kernel, Node, Process, Program};
+use purebin_machine::process::EXIT_ABORTED;
+use purebin_machine::{Ended, Kernel, Node, Process, Program};
 use super::execution::{Execution, State as ExecutionState};
 use crate::fd::Fds;
 use crate::fs::{Files, Mounted, OutputEntry, Reads, Tree, Var};
@@ -140,7 +141,7 @@ impl Tool {
             workers: RefCell::default(),
             runs: RefCell::default(),
         }));
-        purebin_machine::kernel::register_subsystem(tool);
+        purebin_machine::subsystem::register_subsystem(tool);
         tool
     }
 
@@ -346,7 +347,7 @@ impl Tool {
     }
 }
 
-impl purebin_machine::kernel::Subsystem for Tool {
+impl purebin_machine::subsystem::Subsystem for Tool {
     fn summary(&self) {
         purebin_machine::klog!("  tool {}: ran {} times, {} cache hits", self.name, self.runs(), self.hits());
     }
