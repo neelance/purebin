@@ -29,8 +29,8 @@ fn setup(k: &mut Kernel) {
     // store path); its root a scratch tree.
     let version = Tool::new(k, "/bin/version", &["/src"], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().executable("/version", purebin_machine::include_aligned!("../bin/version")));
     let src = |npm| nix.closure(npm).tree("lib/node_modules/npm");
-    let a = version.run(&["version"], &[src(NPM_26).into()]);
-    let b = version.run(&["version"], &[src(NPM_24).into()]);
+    let a = version.run(&[], &[src(NPM_26).into()]);
+    let b = version.run(&[], &[src(NPM_24).into()]);
     // The output: both runs' statuses (b's output, read below).
     let ran = purebin_posix::graph::first_failure(&[a, b]);
     k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(ran)], move |_, _| {

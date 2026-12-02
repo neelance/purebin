@@ -29,8 +29,8 @@ fn setup(k: &mut Kernel) {
     outside.file("/a.txt", b"a1\n").file("/b.txt", b"b1\n");
     let snap = Snapshot::of(outside);
     let copy = Tool::new(k, "/bin/copy", &["/"], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().executable("/copy", purebin_machine::include_aligned!("../bin/copy")));
-    let a = copy.run(&["copy", "/a.txt"], &[snap.into()]);
-    let b = copy.run(&["copy", "/b.txt"], &[snap.into()]);
+    let a = copy.run(&["/a.txt"], &[snap.into()]);
+    let b = copy.run(&["/b.txt"], &[snap.into()]);
     let all = purebin_posix::graph::first_failure(&[a, b]);
     k.exit_code(purebin_posix::evaluate(purebin_timeline::steps(all, 4, move |step, _| {
         println!("   a: {} (executed {}x), b: {} (executed {}x); snapshots taken: {}", out(a), a.executions(), out(b), b.executions(), snap.snapshots());

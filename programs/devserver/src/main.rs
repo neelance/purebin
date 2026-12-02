@@ -79,8 +79,8 @@ fn setup(k: &mut Kernel) {
     }).files("/bin", purebin_posix::fs::Tree::empty().executable("/fetch", purebin_machine::include_aligned!("../bin/fetch")));
     fetch.stdout_to("/out/response");
     let serving = s.net.serving(8080, s.server);
-    let get = fetch.run(&["fetch"], &[serving.into()]);
-    let tree = fetch.run(&["fetch", "7001", "/api/files?path=/node_modules/is-odd"], &[s.net.serving(purebin_dashboard_files::PORT, s.files).into()]);
+    let get = fetch.run(&[], &[serving.into()]);
+    let tree = fetch.run(&["7001", "/api/files?path=/node_modules/is-odd"], &[s.net.serving(purebin_dashboard_files::PORT, s.files).into()]);
     // Each version observed once the client has its answer, the server
     // serves, and npm has its result for it: a standing or cached answer
     // doesn't wait for either (the server's answer may not change while

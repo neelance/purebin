@@ -23,7 +23,7 @@ fn setup(k: &mut Kernel) {
             OPENAT => files.openat(),
         });
     }).files("/bin", purebin_posix::fs::Tree::empty().executable("/fail", purebin_machine::include_aligned!("../bin/fail")));
-    let made = fail.run(&["fail"], &[]);
+    let made = fail.run(&[], &[]);
     let show = Tool::new(k, "/bin/show", &["/made"], |p, fds, files| {
         purebin_posix::process::startup(p);
         purebin_posix::mem::heap(p);
@@ -32,6 +32,6 @@ fn setup(k: &mut Kernel) {
             OPENAT => files.openat(),
         });
     }).files("/bin", purebin_posix::fs::Tree::empty().executable("/show", purebin_machine::include_aligned!("../bin/show")));
-    let shown = show.run(&["show"], &[made.output().at("/out").into()]); // its output: ready only after a success
+    let shown = show.run(&[], &[made.output().at("/out").into()]); // its output: ready only after a success
     k.exit_code(purebin_posix::evaluate(shown));
 }

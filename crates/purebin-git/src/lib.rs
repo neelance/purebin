@@ -9,7 +9,7 @@
 //! git.allow(purebin_net::outbound!("github.com", 443));            // where git may connect
 //! let main = git.resolve(URL, "main", purebin_posix::run::world());          // the branch, as of the world state
 //! let src = git.checkout(URL, main);                                // or a commit id: git.checkout(URL, "7fd1a60...")
-//! let run = tool.run(&["make"], &[src.into()]);                // read-only, tracked; executes once it's here
+//! let run = tool.run(&[], &[src.into()]);                // read-only, tracked; executes once it's here
 //! ```
 //!
 //! **Revisions**: a checkout takes a full commit id (40 hex digits): with
@@ -376,7 +376,7 @@ impl Git {
     /// and boots). Give it to [`checkout`](Self::checkout). Lives for the
     /// rest of the run.
     pub fn resolve(&'static self, url: &'static str, name: &'static str, world: impl Into<In>) -> &'static Resolved {
-        let run = self.tool.run(&["git", "ls-remote", url, name], &[self.root.into(), self.store.into(), world.into()]);
+        let run = self.tool.run(&["ls-remote", url, name], &[self.root.into(), self.store.into(), world.into()]);
         Box::leak(Box::new(Resolved { url, name, run }))
     }
 
@@ -433,7 +433,7 @@ impl Git {
                     return true;
                 }
                 purebin_machine::klog!("git: cloning {} at {commit}", c.url);
-                let run = self.tool.run(&["git", "clone", "-q", "--depth", "1", "--revision", &commit, c.url, "/repo"], &[self.root.into(), self.store.into(), self.no_world.into()]);
+                let run = self.tool.run(&["clone", "-q", "--depth", "1", "--revision", &commit, c.url, "/repo"], &[self.root.into(), self.store.into(), self.no_world.into()]);
                 *self.running.borrow_mut() = Some((c, run));
                 c.phase.set(Phase::Cloning);
                 true

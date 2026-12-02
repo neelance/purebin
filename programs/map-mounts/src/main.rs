@@ -47,7 +47,7 @@ fn setup(k: &mut Kernel) {
     // /config.
     let step = purebin_map::Map::new("gen", input, move |tree, g| {
         for path in purebin_map::files(tree).iter().filter(|p| p.ends_with(".def")) {
-            let run = g.run(generate, &["gen", path], &[input.into(), config.into()]);
+            let run = g.run(generate, &[path], &[input.into(), config.into()]);
             g.merge(run);
         }
     });

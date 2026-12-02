@@ -101,7 +101,7 @@ pub fn setup(k: &mut Kernel, app: impl Into<purebin_posix::fs::Mounted>, cache: 
     });
     server_tool.env(&["HOME=/root", "PATH=/usr/bin"]).root(node.with_exe(purebin_posix::fs::Tree::empty().dir("/root").dir("/tmp")));
     let node_modules = npm.output().at("/app/node_modules");
-    let server = server_tool.run(&["node", "/app/server.js"], &[node.store().into(), app.into(), purebin_posix::fs::last_ready(node_modules).into()]);
+    let server = server_tool.run(&["/app/server.js"], &[node.store().into(), app.into(), purebin_posix::fs::last_ready(node_modules).into()]);
     k.serve(purebin_posix::evaluate(server));
 
     // A dashboard: what each program read, why it restarted, what its

@@ -14,7 +14,7 @@
 //!     node.register(p, fds, files);                      // what Node needs
 //! });
 //! tool.root(node.with_exe(Tree::empty()));
-//! let run = tool.run(&["node", "-e", "console.log(6 * 7)"], &[node.store().into()]);
+//! let run = tool.run(&["-e", "console.log(6 * 7)"], &[node.store().into()]);
 //! // npm: a tool with its project at /app, its packages from a mirror.
 //! let npm = node.npm_tool(k, Some(node.npm_registry()), &["/app"], |_, _, _| {});
 //! let deps = npm.run(&["ci", "--prefix", "/app"], &[app.into()]);
@@ -293,7 +293,7 @@ impl Npm {
     /// one), its cache and logs under `/tmp`, no audit, funding messages
     /// or update check (which would ask the registry for npm itself).
     pub fn run(&self, args: &[&str], project: &[In]) -> &'static Run {
-        let mut argv = alloc::vec!["node", "/usr/lib/node_modules/npm/bin/npm-cli.js"];
+        let mut argv = alloc::vec!["/usr/lib/node_modules/npm/bin/npm-cli.js"];
         argv.extend_from_slice(args);
         if self.registry {
             argv.extend_from_slice(&["--registry", NPM_REGISTRY]);

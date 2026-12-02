@@ -53,9 +53,9 @@ fn setup(k: &mut Kernel) {
     // sizes are merged.
     let step = Map::new("chain", input, move |tree, g| {
         for path in files(tree).iter().filter(|p| p.ends_with(".def")) {
-            let a = g.run(generate, &["gen", path], &[input.into()]);
+            let a = g.run(generate, &[path], &[input.into()]);
             let h = alloc::format!("{}.h", path.trim_end_matches(".def"));
-            let b = g.run(size, &["size", &h], &[a.output().at("/out").into()]);
+            let b = g.run(size, &[&h], &[a.output().at("/out").into()]);
             g.merge(b);
         }
     });

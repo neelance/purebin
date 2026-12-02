@@ -63,7 +63,7 @@ fn setup(k: &mut Kernel) {
     }).files("/bin", purebin_posix::fs::Tree::empty().executable("/codegen", purebin_machine::include_aligned!("../bin/gen")));
     let step = purebin_map::Map::new("codegen", input, move |tree, g| {
         for path in purebin_map::files(tree).iter().filter(|p| p.ends_with(".def")) {
-            let run = g.run(generate, &["gen", path], &[input.into()]);
+            let run = g.run(generate, &[path], &[input.into()]);
             g.merge(run);
         }
     });

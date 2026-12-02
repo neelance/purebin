@@ -88,7 +88,7 @@ fn setup(k: &mut Kernel) {
             e.refuse(Errno::ENOENT)
         }
     });
-    let build = go_tool.run(&["go", "-C", "/src", "build", "-o", "/out/gostuff", "."], &[go.store().into(), src.into()]);
+    let build = go_tool.run(&["-C", "/src", "build", "-o", "/out/gostuff", "."], &[go.store().into(), src.into()]);
 
     // The binary it built, run: a tool whose input is the build's output
     // at /build (it executes once the build has its result). Files (a
@@ -138,7 +138,7 @@ fn setup(k: &mut Kernel) {
         });
         poll.register_epoll(p); // epoll_create1, epoll_ctl, epoll_pwait
     });
-    let run = gostuff.run(&["gostuff"], &[build.output().at("/out").into()]);
+    let run = gostuff.run(&[], &[build.output().at("/out").into()]);
     // The output is gostuff's; the kernel log says whether the build ran.
     k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(run)], move |_, _| {
         purebin_machine::klog!("gostuff: built {}x, {} cache hits", build.executions(), build.hits());

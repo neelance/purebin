@@ -30,6 +30,6 @@ fn setup(k: &mut Kernel) {
         });
     }).files("/bin", purebin_posix::fs::Tree::empty().executable("/hello-glibc", purebin_machine::include_aligned!("../bin/hello-glibc")));
     tool.env(&["GREETING=hi there"]);
-    let run = tool.run(&["./hello-glibc", "one", "two words"], &[glibc.store().into(), glibc.tree("lib").into()]);
+    let run = tool.run(&["one", "two words"], &[glibc.store().into(), glibc.tree("lib").into()]);
     k.exit_code(purebin_posix::evaluate(run));
 }

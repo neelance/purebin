@@ -43,7 +43,7 @@ fn setup(k: &mut Kernel) {
     // Once more, to see what's left of the first run: the second
     // execution starts with an empty layer.
     let inputs = [input.into(), store.into()];
-    let first = tool.run(&["overlay"], &inputs);
-    let again = tool.run(&["overlay", "again"], &inputs);
+    let first = tool.run(&[], &inputs);
+    let again = tool.run(&["again"], &inputs);
     k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(first), purebin_posix::evaluate(again)], |_, _| {}));
 }

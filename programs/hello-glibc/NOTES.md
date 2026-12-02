@@ -11,12 +11,13 @@ path for the libraries, so the last line says where `printf` came from:
 `/nix/store/…-glibc-2.44-57/lib/libc.so.6`.
 
 `expected.txt` is the output of the same binary on a real Linux kernel
-(7.1, arm64, Fedora 44 in a Podman VM), except that last line (there
+(7.1, arm64, Fedora 44 in a Podman VM), run by its name (argv[0]
+`hello-glibc`, as a tool's runs get it), except that last line (there
 `/lib64/libc.so.6`, Fedora's glibc):
 
 ```bash
 podman machine start   # if it isn't running; `podman machine stop` afterwards
-podman machine ssh 'd=$(mktemp -d) && cd $d && cat > ./hello-glibc && chmod +x ./hello-glibc && GREETING="hi there" ./hello-glibc one "two words"; cd / && rm -rf $d' < bin/hello-glibc
+podman machine ssh 'd=$(mktemp -d) && cd $d && cat > ./hello-glibc && chmod +x ./hello-glibc && PATH=$d:$PATH GREETING="hi there" hello-glibc one "two words"; cd / && rm -rf $d' < bin/hello-glibc
 ```
 
 ## Shortcuts taken

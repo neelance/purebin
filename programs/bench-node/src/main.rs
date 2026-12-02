@@ -20,7 +20,7 @@ fn setup(k: &mut Kernel) {
     tool.root(node.with_exe(purebin_posix::fs::Tree::empty().file("/bench.js", include_bytes!("../files/bench.js"))));
     // The second run once the first ended, so they don't share the CPU:
     // the same script with V8's interpreter only.
-    let jit = tool.run(&["node", "/bench.js"], &[node.store().into()]);
-    let jitless = tool.run(&["node", "--jitless", "/bench.js"], &[node.store().into()]);
+    let jit = tool.run(&["/bench.js"], &[node.store().into()]);
+    let jitless = tool.run(&["--jitless", "/bench.js"], &[node.store().into()]);
     k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(jit), purebin_posix::evaluate(jitless)], |_, _| {}));
 }

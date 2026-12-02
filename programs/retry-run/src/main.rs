@@ -47,7 +47,7 @@ fn setup(k: &mut Kernel) {
         });
     }).files("/bin", purebin_posix::fs::Tree::empty().executable("/writer", purebin_machine::include_aligned!("../bin/writer")));
     tool.root(Tree::empty().dir("/tmp")).retry_backoff(50, 1_000);
-    let run = tool.run(&["writer"], &[]);
+    let run = tool.run(&[], &[]);
     let thrice: &'static Thrice = alloc::boxed::Box::leak(alloc::boxed::Box::new(Thrice(run)));
     let start = purebin_machine::clock::uptime_ns();
     k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(thrice)], move |_, status| {

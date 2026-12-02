@@ -29,11 +29,11 @@ fn setup(k: &mut Kernel) {
     let input = Timeline::new(&[("the input", v0.clone()), ("make check fail", v0.file("/in.txt", b"fail\n")), ("a new input", v0.file("/in.txt", b"two\n"))]);
     // "copy" (`user/copy.c`): its input at `/`.
     let copy = Tool::new(k, "/bin/copy", &["/"], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().executable("/copy", purebin_machine::include_aligned!("../bin/copy")));
-    let argv = &["copy", "/in.txt"];
-    let check = copy.run(argv, &[input.into()]);
+    let args = &["/in.txt"];
+    let check = copy.run(args, &[input.into()]);
     let checked = check.output().at("/out");
-    let strict = copy.run(argv, &[checked.into()]);
-    let lenient = copy.run(argv, &[purebin_posix::fs::last_ready(checked).into()]);
+    let strict = copy.run(args, &[checked.into()]);
+    let lenient = copy.run(args, &[purebin_posix::fs::last_ready(checked).into()]);
     // Known once all three succeeded, or as soon as one failed (strict
     // then waits: its status stays unknown).
     let all = purebin_posix::graph::first_failure(&[check, strict, lenient]);

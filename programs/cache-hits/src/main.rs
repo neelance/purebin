@@ -61,10 +61,10 @@ fn hits(k: &mut Kernel) -> &'static dyn ExitCode {
     let src = Timeline::new(&[("the first", v0.clone()), ("/src/in.txt edited", v0.file("/in.txt", b"two\n"))]);
     // a and b each execute: another tool's records aren't theirs, even
     // with the same binary, arguments and inputs (its setup could differ).
-    let a = copy(k).run(&["copy"], &[src.into()]);
-    let b = copy(k).run(&["copy"], &[src.into()]);
+    let a = copy(k).run(&[], &[src.into()]);
+    let b = copy(k).run(&[], &[src.into()]);
     // c, a run of its own, executes once b has its output (it mounts it).
-    let c = show(k).run(&["show"], &[src.into(), b.output().at("/out").into()]);
+    let c = show(k).run(&[], &[src.into(), b.output().at("/out").into()]);
     // a's, b's and c's statuses, observed for each version of /src. For
     // the second, a and b decide again (the code is unknown until they
     // have), and c executes again with b's new output.
@@ -75,10 +75,10 @@ fn hits(k: &mut Kernel) -> &'static dyn ExitCode {
     })
 }
 
-/// The tool `c` (`user/show.c`: shows what `/b/copy.txt` says), with
+/// The tool `show` (`user/show.c`: shows what `/b/copy.txt` says), with
 /// `/src` and `/b` its inputs.
 fn show(k: &mut Kernel) -> &'static Tool {
-    Tool::new(k, "/bin/c", &["/src", "/b"], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().executable("/c", purebin_machine::include_aligned!("../bin/show")))
+    Tool::new(k, "/bin/show", &["/src", "/b"], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().executable("/show", purebin_machine::include_aligned!("../bin/show")))
 }
 
 /// The tool "copy": `/src/in.txt` to `/out/copy.txt`, after a 50 ms sleep
@@ -93,8 +93,8 @@ fn copy(k: &mut Kernel) -> &'static Tool {
 /// and `two`; their report.
 fn argv(k: &mut Kernel) -> (&'static dyn ExitCode, impl Fn() + 'static) {
     let echo = Tool::new(k, "/bin/echo", &[], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().executable("/echo", purebin_machine::include_aligned!("../bin/echo")));
-    let a = echo.run(&["echo", "one"], &[]);
-    let b = echo.run(&["echo", "two"], &[]);
+    let a = echo.run(&["one"], &[]);
+    let b = echo.run(&["two"], &[]);
     // Both runs' statuses; b's output.
     let ran = purebin_posix::graph::first_failure(&[a, b]);
     (ran, move || {
@@ -126,7 +126,7 @@ fn labelled(k: &mut Kernel) -> (&'static dyn ExitCode, impl Fn() + 'static) {
 fn conf(k: &mut Kernel, elf: &'static [u8], conf: &'static [u8]) -> &'static Run {
     let tool = Tool::new(k, "/bin/conf", &[], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().executable("/conf", elf));
     tool.root(Tree::empty().file("/etc/conf.txt", conf)).identity("conf 2");
-    tool.run(&["conf"], &[])
+    tool.run(&[], &[])
 }
 
 /// What the C programs here (musl, stdio) call, of process `p`.

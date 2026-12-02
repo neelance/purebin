@@ -34,13 +34,13 @@ fn setup(k: &mut Kernel) {
     let input = Tree::empty().file("/a.txt", b"a\n").file("/b.txt", b"b\n").file("/keep/c.txt", b"c\n").dir("/tmp").dir("/out");
     let input = purebin_timeline::Timeline::new(&[("the input", input)]);
     let tool = |k: &mut Kernel| Tool::new(k, "/bin/change", &["/"], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().executable("/change", purebin_machine::include_aligned!("../bin/change")));
-    let written = tool(k).run(&["change"], &[input.into()]);
+    let written = tool(k).run(&[], &[input.into()]);
     let all = tool(k);
     all.keep(|_: &[u8], _: OutputEntry| true);
-    let all = all.run(&["change"], &[input.into()]);
+    let all = all.run(&[], &[input.into()]);
     let out = tool(k);
     out.keep(purebin_posix::fs::written_under(&["/out"]));
-    let out = out.run(&["change"], &[input.into()]);
+    let out = out.run(&[], &[input.into()]);
     k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(purebin_posix::graph::first_failure(&[written, all, out]))], move |_, _| {
         show("written, but /tmp (the default)", written);
         show("everything", all);

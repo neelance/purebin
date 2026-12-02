@@ -35,7 +35,7 @@ fn setup(k: &mut Kernel) {
         });
     });
     let store = hello.store();
-    let run = tool.run(&["hello", "--greeting=Hello from the Nix store!"], &[store.into()]);
+    let run = tool.run(&["--greeting=Hello from the Nix store!"], &[store.into()]);
     // The output: the run's status; once known, what its /nix/store held (only
     // hello's closure, not the fetcher's curl, which the same downloads'
     // store has too).

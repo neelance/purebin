@@ -24,7 +24,7 @@ fn setup(k: &mut Kernel) {
     // (purebin_node::Node::register; nothing outside the kernel).
     let node_tool = Tool::new(k, node.exe(), &["/nix/store"], move |p, fds, files| node.register(p, fds, files));
     node_tool.root(node.with_exe(purebin_posix::fs::Tree::empty()));
-    let e = node_tool.run(&["node", "-e", "console.log(\"Hello from Node\", process.version, 6 * 7)"], &[node.store().into()]);
+    let e = node_tool.run(&["-e", "console.log(\"Hello from Node\", process.version, 6 * 7)"], &[node.store().into()]);
 
     // `npm --version`: npm's ~2,000 files at /usr/lib/node_modules/npm, a
     // home directory, no sockets (purebin_node::Node::npm_tool).

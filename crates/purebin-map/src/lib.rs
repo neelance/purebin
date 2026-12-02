@@ -10,19 +10,19 @@
 //! }).files("/bin", purebin_posix::fs::Tree::empty().executable("/gen", GEN));
 //! let step = Map::new("codegen", input, move |tree, g| {
 //!     for path in purebin_map::files(tree).iter().filter(|p| p.ends_with(".def")) {
-//!         let run = g.run(generate, &["gen", path], &[input.into()]);
+//!         let run = g.run(generate, &[path], &[input.into()]);
 //!         g.merge(run);
 //!     }
 //! });
-//! let site = serve.run(&["serve"], &[step.reader().into()]); // input + the merged outputs, read-only; executes once published
+//! let site = serve.run(&[], &[step.reader().into()]); // input + the merged outputs, read-only; executes once published
 //! ```
 //!
 //! A chain per item: a second tool whose input is the first one's output.
 //!
 //! ```ignore
 //! let size = Tool::new(k, "/bin/size", &["/"], |p, fds, files| { /* ... */ }).files("/bin", purebin_posix::fs::Tree::empty().executable("/size", SIZE));
-//! let a = g.run(generate, &["gen", path], &[input.into()]);
-//! let b = g.run(size, &["size", &h], &[a.into()]);
+//! let a = g.run(generate, &[path], &[input.into()]);
+//! let b = g.run(size, &[&h], &[a.into()]);
 //! g.merge(b);                                // only b's output goes into the result
 //! ```
 //!
@@ -96,13 +96,13 @@ pub struct Graph {
 }
 
 impl Graph {
-    /// A run of `tool` with `argv` (`argv[0]` included) and `inputs`, one
+    /// A run of `tool` with arguments `args` ([`Tool::run`]) and `inputs`, one
     /// per mount point of the tool (a variable, or a run's output): the
     /// tool's one run for them ([`Tool`] keeps it). Asking twice for the
     /// same is one run.
-    pub fn run(&mut self, tool: &'static Tool, argv: &[&str], inputs: &[In]) -> &'static Run {
-        let id: Id = (tool as *const Tool as usize, argv.iter().map(|a| String::from(*a)).collect(), inputs.iter().map(|i| i.id()).collect());
-        let run = *self.runs.entry(id).or_insert_with(|| tool.run(argv, inputs));
+    pub fn run(&mut self, tool: &'static Tool, args: &[&str], inputs: &[In]) -> &'static Run {
+        let id: Id = (tool as *const Tool as usize, args.iter().map(|a| String::from(*a)).collect(), inputs.iter().map(|i| i.id()).collect());
+        let run = *self.runs.entry(id).or_insert_with(|| tool.run(args, inputs));
         run
     }
 

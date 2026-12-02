@@ -34,9 +34,9 @@ fn setup(k: &mut Kernel) {
     // "show" (`user/show.c`): the files of the tree at `/src` (it starts
     // once the checkout is there); its root a scratch tree.
     let show = Tool::new(k, "/bin/show", &["/src"], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().executable("/show", purebin_machine::include_aligned!("../bin/show")));
-    let a = show.run(&["show"], &[master.into()]);
-    let b = show.run(&["show"], &[test.into()]);
-    let c = show.run(&["show"], &[branch.into()]);
+    let a = show.run(&[], &[master.into()]);
+    let b = show.run(&[], &[test.into()]);
+    let c = show.run(&[], &[branch.into()]);
     // The output: the three runs' statuses (b's output read below).
     let ran = purebin_posix::graph::first_failure(&[a, b, c]);
     k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(ran)], move |_, _| {

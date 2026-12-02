@@ -292,13 +292,16 @@ impl Tool {
         self.runs.borrow().values().map(|r| r.hits()).sum()
     }
 
-    /// Its run with `argv` (`argv[0]` included) on `inputs` (one per mount
-    /// point): made on the first ask, the same one after. A node and a
-    /// variable holding its last good output (mount it, or give it to
-    /// another run); its status is an exit code.
-    pub fn run(&'static self, argv: &[&str], inputs: &[In]) -> &'static Run {
+    /// Its run with arguments `args` (`argv[0]` is the binary's file name,
+    /// as a shell gives it: a multi-call binary is run through a link of
+    /// the name it needs) on `inputs` (one per mount point): made on the
+    /// first ask, the same one after. A node and a variable holding its
+    /// last good output (mount it, or give it to another run); its status
+    /// is an exit code.
+    pub fn run(&'static self, args: &[&str], inputs: &[In]) -> &'static Run {
         assert!(inputs.len() == self.points.len(), "tool {}: {} inputs for {} mount points", self.name, inputs.len(), self.points.len());
-        let id = (argv.iter().map(|a| String::from(*a)).collect::<Vec<_>>(), inputs.iter().map(|i| i.id()).collect::<Vec<_>>());
+        let argv: Vec<String> = core::iter::once(self.name).chain(args.iter().copied()).map(String::from).collect();
+        let id = (argv, inputs.iter().map(|i| i.id()).collect::<Vec<_>>());
         if let Some(run) = self.runs.borrow().get(&id) {
             return run;
         }

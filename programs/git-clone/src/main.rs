@@ -191,12 +191,12 @@ fn setup(k: &mut Kernel) {
     let world = purebin_posix::run::world();
     let empty: &'static dyn purebin_posix::fs::Var = Tree::empty().var();
     let mut runs: Vec<&'static Run> = Vec::new();
-    for argv in core::iter::once(CLONE).chain(STEPS.iter().copied()) {
+    for args in core::iter::once(CLONE).chain(STEPS.iter().copied()) {
         let (repo, copy): (In, In) = match runs.last() {
             None => (empty.into(), empty.into()),
             Some(last) => (last.output().at("/repo").into(), last.output().at("/copy").into()),
         };
-        runs.push(git_tool.run(argv, &[root_var.into(), store.into(), repo, copy, world.into()]));
+        runs.push(git_tool.run(args, &[root_var.into(), store.into(), repo, copy, world.into()]));
     }
     // The output: each command's status, observed one after another (the
     // next is needed only once the last one is reported).
@@ -209,24 +209,24 @@ fn leak(s: alloc::string::String) -> &'static str {
 }
 
 /// The clone: the first command.
-const CLONE: &[&str] = &["git", "clone", "--depth", "1", URL, "/repo"];
+const CLONE: &[&str] = &["clone", "--depth", "1", URL, "/repo"];
 
 /// Everyday commands after the clone (a survey: each one's exit status).
 const STEPS: &[&[&str]] = &[
-    &["git", "-C", "/repo", "log", "--oneline", "-1"],
-    &["git", "-C", "/repo", "status", "--short", "--branch"],
-    &["git", "-C", "/repo", "describe", "--always"],
-    &["git", "-C", "/repo", "checkout", "-q", "-b", "work"],
-    &["git", "-C", "/repo", "commit", "-q", "--allow-empty", "-m", "Empty commit"], // runs the post-commit hook
-    &["git", "-C", "/repo", "config", "alias.hello", "!echo hello from an alias in $(pwd)"],
-    &["git", "-C", "/repo", "hello"],
-    &["git", "-C", "/repo", "fsck", "--no-progress"],
-    &["git", "-C", "/repo", "gc", "-q"],
-    &["git", "-C", "/repo", "maintenance", "run"],
-    &["git", "-C", "/repo", "submodule", "status"],
-    &["git", "clone", "-q", "/repo", "/copy"],
-    &["git", "-C", "/copy", "log", "--oneline"],
-    &["git", "-C", "/repo", "fetch", "-q", "--depth", "1", "origin"],
+    &["-C", "/repo", "log", "--oneline", "-1"],
+    &["-C", "/repo", "status", "--short", "--branch"],
+    &["-C", "/repo", "describe", "--always"],
+    &["-C", "/repo", "checkout", "-q", "-b", "work"],
+    &["-C", "/repo", "commit", "-q", "--allow-empty", "-m", "Empty commit"], // runs the post-commit hook
+    &["-C", "/repo", "config", "alias.hello", "!echo hello from an alias in $(pwd)"],
+    &["-C", "/repo", "hello"],
+    &["-C", "/repo", "fsck", "--no-progress"],
+    &["-C", "/repo", "gc", "-q"],
+    &["-C", "/repo", "maintenance", "run"],
+    &["-C", "/repo", "submodule", "status"],
+    &["clone", "-q", "/repo", "/copy"],
+    &["-C", "/copy", "log", "--oneline"],
+    &["-C", "/repo", "fetch", "-q", "--depth", "1", "origin"],
 ];
 
 /// Command `n` (its run `run`) ended with `status`: report, then
@@ -248,6 +248,6 @@ fn report(run: &'static Run, n: usize, status: u32) {
         println!("-> exit {status}");
     }
     if let Some(next) = STEPS.get(n) {
-        println!("$ {}", next.join(" "));
+        println!("$ git {}", next.join(" "));
     }
 }

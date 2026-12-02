@@ -24,5 +24,5 @@ fn setup(k: &mut Kernel) {
     }).files("/bin", purebin_posix::fs::Tree::empty().executable("/stuck", purebin_machine::include_aligned!("../bin/stuck")));
     let src = purebin_posix::fs::Source::new();
     src.file("/input.txt", b"one\n");
-    k.exit_code(purebin_posix::evaluate(tool.run(&["stuck"], &[src.into()])));
+    k.exit_code(purebin_posix::evaluate(tool.run(&[], &[src.into()])));
 }

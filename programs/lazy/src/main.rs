@@ -20,9 +20,9 @@ fn setup(k: &mut Kernel) {
     // kernel's, merged (the first failure: 3), and one nobody needs,
     // which never executes.
     let say = say(k);
-    let hello = say.run(&["say", "hello from the goal"], &[]);
-    let fails = say.run(&["say", "fails ran", "3"], &[]);
-    let _unneeded = say.run(&["say", "unneeded ran"], &[]);
+    let hello = say.run(&["hello from the goal"], &[]);
+    let fails = say.run(&["fails ran", "3"], &[]);
+    let _unneeded = say.run(&["unneeded ran"], &[]);
 
     // A map whose tree nobody mounts.
     let input = Source::new();
@@ -39,7 +39,7 @@ fn setup(k: &mut Kernel) {
     }).files("/bin", purebin_posix::fs::Tree::empty().executable("/gen", purebin_machine::include_aligned!("../bin/gen")));
     let _step = purebin_map::Map::new("gen", input, move |tree, g| {
         for path in purebin_map::files(tree).iter().filter(|p| p.ends_with(".def")) {
-            let run = g.run(generate, &["gen", path], &[input.into()]);
+            let run = g.run(generate, &[path], &[input.into()]);
             g.merge(run);
         }
     });

@@ -1,5 +1,5 @@
 Hello from C (glibc, dynamically linked)!
-argv[0] = ./hello-glibc
+argv[0] = hello-glibc
 argv[1] = one
 argv[2] = two words
 GREETING = hi there

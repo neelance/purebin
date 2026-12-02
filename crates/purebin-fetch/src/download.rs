@@ -137,7 +137,7 @@ impl Fetch {
 
 /// The fetcher's arguments: everything in `/in/list`, in parallel.
 const ARGV: &[&str] = &[
-    "curl", "--fail", "--silent", "--show-error", "--location",
+    "--fail", "--silent", "--show-error", "--location",
     // At most 15 connections to a host at once (as npm: maxsockets).
     "--parallel", "--parallel-max-host", "15",
     "--config", "/in/list",

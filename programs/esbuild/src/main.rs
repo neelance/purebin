@@ -75,7 +75,6 @@ fn setup(k: &mut Kernel) {
     tool.root(root);
     let run = tool.run(
         &[
-            "esbuild",
             "src/main.ts",
             "--bundle",
             "--format=esm",
