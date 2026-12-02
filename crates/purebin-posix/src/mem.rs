@@ -19,8 +19,6 @@ use purebin_machine::args::{FdNum, UserPtr};
 use purebin_machine::handler;
 use purebin_machine::syscall::Errno;
 
-pub use purebin_machine::process::{BRK_MAX, MMAP_BASE};
-
 const MAP_FIXED: u32 = 0x10;
 pub const MAP_ANONYMOUS: u32 = 0x20;
 const MAP_FIXED_NOREPLACE: u32 = 0x10_0000;
@@ -89,7 +87,7 @@ handler! {
 
 handler! {
     /// `brk(addr)`: returns the new break, or the current one if `addr` is 0
-    /// or not allowed. The break may grow up to [`BRK_MAX`] past the image
+    /// or not allowed. The break may grow up to [`BRK_MAX`](purebin_machine::process::BRK_MAX) past the image
     /// (less if the kernel's regions come first: `ProcessInfo::brk_end`);
     /// that whole range is demand-zero memory from the start.
     pub fn brk(ctx, addr: usize) -> SysResult {

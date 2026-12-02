@@ -4,8 +4,6 @@ use purebin_machine::args::UserPtr;
 use purebin_machine::handler;
 use purebin_machine::syscall::Errno;
 
-pub use purebin_machine::process::PID;
-
 handler! {
     /// `exit_group(status)`: ends the calling program (all its threads)
     /// with `status` (low 8 bits): the kernel's exit code, and so xtask's,
@@ -58,7 +56,7 @@ handler! {
 }
 
 handler! {
-    /// `getpid()`: the calling program's pid ([`PID`] for the first). (Also
+    /// `getpid()`: the calling program's pid ([`PID`](purebin_machine::process::PID) for the first). (Also
     /// right for `gettid()` in a single-threaded program; see
     /// [`sys::thread::gettid`](crate::thread::gettid).)
     pub fn getpid(_ctx) -> SysResult {
