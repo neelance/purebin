@@ -5,11 +5,11 @@
 //! instead, so it documents itself and can't mix up a pointer and a length:
 //!
 //! ```ignore
-//! purebin::handler! {
+//! purebin_machine::handler! {
 //!     /// `write(fd, buf, count)`
 //!     pub fn write(ctx, fd: FdNum, buf: UserPtr<u8>, count: usize) -> SysResult {
 //!         if fd.0 != 1 { return Err(Errno::EBADF); }
-//!         purebin::uart::write_bytes(buf.bytes(ctx, count)?);
+//!         purebin_machine::uart::write_bytes(buf.bytes(ctx, count)?);
 //!         Ok(count as u64)
 //!     }
 //! }

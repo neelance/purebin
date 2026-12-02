@@ -16,15 +16,15 @@ extern crate alloc;
 use alloc::format;
 use alloc::vec::Vec;
 
-use purebin::exit_code::ExitSource;
-use purebin::syscall::Errno;
-use purebin::{Kernel, Process, print, println};
+use purebin_machine::exit_code::ExitSource;
+use purebin_machine::syscall::Errno;
+use purebin_machine::{Kernel, Process, print, println};
 use purebin_net::{Net, Sockets};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree};
 use purebin_posix::run::{In, Run, Tool};
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 const URL: &str = "https://github.com/octocat/Hello-World";
 
@@ -75,7 +75,7 @@ fn setup(k: &mut Kernel) {
     // tools ask for besides.
     let common = move |p: &'static Process, fds: &'static Fds, files: &'static Files| {
         purebin_git::syscalls::common(p, fds, files, procs);
-        purebin::syscalls!(p, {
+        purebin_machine::syscalls!(p, {
             GETRESUID       => purebin_posix::process::getresuid_root,
             GETRESGID       => purebin_posix::process::getresuid_root,
             UMASK           => purebin_posix::process::umask,
@@ -89,7 +89,7 @@ fn setup(k: &mut Kernel) {
     // The deterministic clock and randomness (temporary file names), for
     // the tools.
     let local = move |p: &'static Process| {
-        purebin::syscalls!(p, {
+        purebin_machine::syscalls!(p, {
             SOCKET          => purebin_posix::unavailable, // glibc asks nscd first, then reads /etc/passwd
             CLOCK_GETTIME   => purebin_posix::time::clock_gettime,
             GETTIMEOFDAY    => purebin_posix::time::gettimeofday,
@@ -152,7 +152,7 @@ fn setup(k: &mut Kernel) {
     // shell and the tools its scripts name. A script runs with bash when
     // its #! line names bash or /bin/sh. Only git starts the HTTPS helper.
     let git_core = leak(format!("{GIT}/libexec/git-core/"));
-    let contents = move |path: &str| -> Option<purebin::Bytes> {
+    let contents = move |path: &str| -> Option<purebin_machine::Bytes> {
         match path.strip_prefix("/nix/store/") {
             Some(rel) => store.tree().read(rel),
             None => root.read(path),
@@ -201,7 +201,7 @@ fn setup(k: &mut Kernel) {
     // The output: each command's status, observed one after another (the
     // next is needed only once the last one is reported).
     let phases: Vec<&'static dyn ExitSource> = runs.iter().map(|&r| purebin_posix::evaluate(r) as &'static dyn ExitSource).collect();
-    k.exit_code(purebin::exit_code::phases(&phases, move |n, status| report(runs[n], n, status)));
+    k.exit_code(purebin_machine::exit_code::phases(&phases, move |n, status| report(runs[n], n, status)));
 }
 
 fn leak(s: alloc::string::String) -> &'static str {

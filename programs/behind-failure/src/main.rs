@@ -9,14 +9,14 @@
 #![no_std]
 #![no_main]
 
-use purebin::Kernel;
+use purebin_machine::Kernel;
 use purebin_posix::run::Tool;
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let fail = Tool::new(k, "fail", purebin::include_aligned!("../bin/fail"), &[], |p, fds, files| {
-        purebin::syscalls!(p, {
+    let fail = Tool::new(k, "fail", purebin_machine::include_aligned!("../bin/fail"), &[], |p, fds, files| {
+        purebin_machine::syscalls!(p, {
             SET_TID_ADDRESS   => purebin_posix::process::set_tid_address,
             SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
             IOCTL             => purebin_posix::console::ioctl_not_a_tty,
@@ -29,8 +29,8 @@ fn setup(k: &mut Kernel) {
         });
     });
     let made = fail.run(&["fail"], &[]);
-    let show = Tool::new(k, "show", purebin::include_aligned!("../bin/show"), &["/made"], |p, fds, files| {
-        purebin::syscalls!(p, {
+    let show = Tool::new(k, "show", purebin_machine::include_aligned!("../bin/show"), &["/made"], |p, fds, files| {
+        purebin_machine::syscalls!(p, {
             SET_TID_ADDRESS   => purebin_posix::process::set_tid_address,
             SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
             IOCTL             => purebin_posix::console::ioctl_not_a_tty,

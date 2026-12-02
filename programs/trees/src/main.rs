@@ -8,10 +8,10 @@
 
 extern crate alloc;
 
-use purebin::{Kernel, println};
+use purebin_machine::{Kernel, println};
 use purebin_posix::fs::{Files, Source, Tree, Var};
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     let t1 = Tree::empty().file("/src/a.txt", b"alpha\n").file("/doc/readme", b"read me\n");
@@ -27,7 +27,7 @@ fn setup(k: &mut Kernel) {
     println!("t2's view, read back, hashes as t2: {}", Tree::from_fs(view).hash() == t2.hash());
 
     // `user/show.c`: prints files of /data, then /src/a.txt twice.
-    let p = k.process(purebin::include_aligned!("../bin/show"), &["show"]);
+    let p = k.process(purebin_machine::include_aligned!("../bin/show"), &["show"]);
     let fds = purebin_posix::fd::Fds::new(p);
     let files = Files::new(fds, Tree::empty());
     files.mount("/data", t2.clone());
@@ -36,21 +36,21 @@ fn setup(k: &mut Kernel) {
     src.file("/a.txt", b"one\n");
     files.mount("/src", src);
     // Between the run's two reads of /src/a.txt: a new tree.
-    let edit = move |_ctx: &mut purebin::syscall::Ctx, _args: [u64; 6]| -> purebin::syscall::SysResult {
+    let edit = move |_ctx: &mut purebin_machine::syscall::Ctx, _args: [u64; 6]| -> purebin_machine::syscall::SysResult {
         src.file("/a.txt", b"two\n");
         println!("-- /src/a.txt edited: the source now says {}", src.tree().read("/a.txt").as_deref().map_or("?", |d| core::str::from_utf8(d).unwrap_or("?")).trim_end());
-        Err(purebin::syscall::Errno::ENOENT)
+        Err(purebin_machine::syscall::Errno::ENOENT)
     };
     c_syscalls(p, fds, files);
-    purebin::syscalls!(p, {
+    purebin_machine::syscalls!(p, {
         UNLINKAT          => edit,
     });
     k.exit_code(p);
 }
 
 /// What the C program here (musl, stdio) calls, of process `p`.
-fn c_syscalls(p: &purebin::Process, fds: &'static purebin_posix::fd::Fds, files: &'static purebin_posix::fs::Files) {
-    purebin::syscalls!(p, {
+fn c_syscalls(p: &purebin_machine::Process, fds: &'static purebin_posix::fd::Fds, files: &'static purebin_posix::fs::Files) {
+    purebin_machine::syscalls!(p, {
         SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
         SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
         OPENAT          => files.openat(),

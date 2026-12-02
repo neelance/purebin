@@ -6,10 +6,10 @@
 #![no_std]
 #![no_main]
 
-use purebin::Kernel;
+use purebin_machine::Kernel;
 use purebin_posix::run::Tool;
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     let downloads = purebin_fetch::download::Downloads::new(k, purebin_host::cache::open(purebin_host::host_cache!()), purebin_net::Net::new());
@@ -30,7 +30,7 @@ fn setup(k: &mut Kernel) {
     // home directory.
     let npm_tool = Tool::at(k, "npm", node.exe(), &["/nix/store", "/usr/lib/node_modules/npm"], move |p, fds, files| {
         node.register(p, fds, files);
-        purebin::syscalls!(p, {
+        purebin_machine::syscalls!(p, {
             PREAD64         => fds.pread64(), // npm 10 and 11.19 (Node 22, 24); not npm 11.20
 
             // Who am I: npm asks for its groups.
@@ -51,5 +51,5 @@ fn setup(k: &mut Kernel) {
     let npm = npm_tool.run(&["node", "/usr/lib/node_modules/npm/bin/npm-cli.js", "--version"], &[node.store().into(), node.npm().into()]);
 
     // One after the other: npm starts once `node -e` ended.
-    k.exit_code(purebin::exit_code::phases(&[purebin_posix::evaluate(e), purebin_posix::evaluate(npm)], |_, _| {}));
+    k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(e), purebin_posix::evaluate(npm)], |_, _| {}));
 }

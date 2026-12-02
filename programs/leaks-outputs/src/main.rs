@@ -13,15 +13,15 @@ extern crate alloc;
 
 use core::cell::Cell;
 
-use purebin::{Kernel, println};
+use purebin_machine::{Kernel, println};
 use purebin_posix::fs::{Source, Var};
 use purebin_posix::run::Tool;
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 /// Heap bytes and RAM bytes in use.
 fn in_use() -> (usize, usize) {
-    (purebin::heap::stats().in_use, purebin::mmu::RAM_SIZE - purebin::mmu::free_memory())
+    (purebin_machine::heap::stats().in_use, purebin_machine::mmu::RAM_SIZE - purebin_machine::mmu::free_memory())
 }
 
 fn setup(k: &mut Kernel) {
@@ -29,8 +29,8 @@ fn setup(k: &mut Kernel) {
     // and the latest one are replaced each time.
     let input = Source::new();
     input.file("/n", b"even");
-    let writer = Tool::new(k, "writer", purebin::include_aligned!("../bin/writer"), &["/in"], |p, fds, files| {
-        purebin::syscalls!(p, {
+    let writer = Tool::new(k, "writer", purebin_machine::include_aligned!("../bin/writer"), &["/in"], |p, fds, files| {
+        purebin_machine::syscalls!(p, {
             SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
             OPENAT          => files.openat(),
             READ            => fds.read(),

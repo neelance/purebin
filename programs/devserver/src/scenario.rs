@@ -37,7 +37,7 @@ use purebin_dashboard_files::FileTree;
 use purebin_net::Net;
 use purebin_host::cache::Cache;
 
-use purebin::{Kernel, Process};
+use purebin_machine::{Kernel, Process};
 
 /// npm's run (its output: `node_modules`) and the server's.
 #[allow(dead_code)] // devserver-host only sets it up
@@ -143,7 +143,7 @@ const ENV: &[&str] = &["HOME=/root", "PATH=/usr/bin"];
 /// files and descriptors. Not sockets: each program decides.
 fn register(node: &purebin_node::Node, p: &'static Process, fds: &'static Fds, files: &'static Files) {
     node.register(p, fds, files); // what Node itself needs
-    purebin::syscalls!(p, {
+    purebin_machine::syscalls!(p, {
         // Who am I.
         GETGROUPS         => purebin_posix::process::getgroups_none,
 

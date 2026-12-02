@@ -4,7 +4,7 @@ Kernel for git (nixpkgs' gitMinimal 2.56.0, aarch64-linux, glibc):
 `git clone --depth 1 https://github.com/octocat/Hello-World /repo` (the
 repository `programs/git-tree` checks out), then everyday commands
 in the clone, one after another (runs of the tool `git` in
-`purebin::exit_code::phases`: once a command's status is known, the
+`purebin_machine::exit_code::phases`: once a command's status is known, the
 harness reports it and the next run is needed): `log`, `status`, `describe`, `checkout -b`,
 `commit` (with a `post-commit` hook), an alias (`!echo ...`, run by the
 shell), `fsck`, `gc`, `maintenance run`, `submodule status` (a shell

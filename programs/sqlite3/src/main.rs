@@ -7,7 +7,7 @@
 #![no_std]
 #![no_main]
 
-use purebin::Kernel;
+use purebin_machine::Kernel;
 use purebin_fetch::nix::Closure;
 use purebin_posix::run::{Run, Tool};
 
@@ -16,7 +16,7 @@ use purebin_posix::run::{Run, Tool};
 /// glibc and zlib.
 const SQLITE: &str = "/nix/store/i6fk2nqxjy27jdsbz6k3z7h2wzmx4181-sqlite-3.54.0-bin";
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
@@ -27,7 +27,7 @@ fn setup(k: &mut Kernel) {
     // A new database (in /data, which must exist) and its rollback journal.
     let write = shell(k, "sqlite3-write", sqlite, &["sqlite3", "/data/new.db"], purebin_posix::fs::Tree::empty().dir("/data"), include_bytes!("../files/script.sql"));
     // One after the other: the second starts once the first ended.
-    k.exit_code(purebin::exit_code::phases(&[purebin_posix::evaluate(read), purebin_posix::evaluate(write)], |_, _| {}));
+    k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(read), purebin_posix::evaluate(write)], |_, _| {}));
 }
 
 /// The shell's run (a tool named `name`) with `argv`, its files `root`
@@ -39,7 +39,7 @@ fn shell(k: &mut Kernel, name: &'static str, sqlite: &'static Closure, argv: &[&
     let tool = Tool::at(k, name, sqlite.file("bin/sqlite3"), &["/nix/store"], move |p, fds, files| {
         fds.stdin(stdin);
 
-        purebin::syscalls!(p, {
+        purebin_machine::syscalls!(p, {
             // Startup: glibc's loader maps the libraries from the store
             // (mmap of files), glibc sets up its thread and allocator.
             SET_TID_ADDRESS   => purebin_posix::process::set_tid_address,

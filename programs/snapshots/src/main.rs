@@ -12,11 +12,11 @@
 extern crate alloc;
 
 use alloc::string::String;
-use purebin::{Kernel, println};
+use purebin_machine::{Kernel, println};
 use purebin_posix::fs::{Ram, Snapshot, Var};
 use purebin_posix::run::{Run, Tool};
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 /// What `run`'s output says.
 fn out(run: &'static Run) -> String {
@@ -28,7 +28,7 @@ fn setup(k: &mut Kernel) {
     let outside = Ram::new();
     outside.file("/a.txt", b"a1\n").file("/b.txt", b"b1\n");
     let snap = Snapshot::of(outside);
-    let copy = Tool::new(k, "copy", purebin::include_aligned!("../bin/copy"), &["/"], c_syscalls);
+    let copy = Tool::new(k, "copy", purebin_machine::include_aligned!("../bin/copy"), &["/"], c_syscalls);
     let a = copy.run(&["copy", "/a.txt"], &[snap.into()]);
     let b = copy.run(&["copy", "/b.txt"], &[snap.into()]);
     let all = purebin_posix::graph::first_failure(&[a, b]);
@@ -54,8 +54,8 @@ fn setup(k: &mut Kernel) {
 }
 
 /// What the C program here (musl, stdio) calls, of process `p`.
-fn c_syscalls(p: &'static purebin::Process, fds: &'static purebin_posix::fd::Fds, files: &'static purebin_posix::fs::Files) {
-    purebin::syscalls!(p, {
+fn c_syscalls(p: &'static purebin_machine::Process, fds: &'static purebin_posix::fd::Fds, files: &'static purebin_posix::fs::Files) {
+    purebin_machine::syscalls!(p, {
         SET_TID_ADDRESS   => purebin_posix::process::set_tid_address,
         SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
         IOCTL             => purebin_posix::console::ioctl_not_a_tty,

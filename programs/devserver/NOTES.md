@@ -49,7 +49,7 @@ runs), the observation does. The harness prints the client's response
 executed), and moves the timeline to the next version (`app.next(step)`).
 The last version is observed by a second run of the client, against the
 file tree program (`net.serving(7001, files)`), after the others
-(`purebin::exit_code::phases`). The edits, version by version:
+(`purebin_machine::exit_code::phases`). The edits, version by version:
 
 1. `lib/greet.js` (read by the server): the server restarts.
 2. `README.md` (read by nobody): nothing restarts.

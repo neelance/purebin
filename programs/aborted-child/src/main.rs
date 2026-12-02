@@ -6,18 +6,18 @@
 #![no_std]
 #![no_main]
 
-use purebin::syscall::Errno;
-use purebin::{Kernel, Process};
+use purebin_machine::syscall::Errno;
+use purebin_machine::{Kernel, Process};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree};
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     let procs = purebin_posix::spawn::Processes::new();
     // What both get: their files, stdio, exit.
     let common = move |p: &'static Process, fds: &'static Fds, files: &'static Files| {
-        purebin::syscalls!(p, {
+        purebin_machine::syscalls!(p, {
             SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
             GETPID          => purebin_posix::process::getpid,
             IOCTL           => purebin_posix::console::ioctl_not_a_tty,
@@ -33,12 +33,12 @@ fn setup(k: &mut Kernel) {
             EXIT_GROUP      => purebin_posix::process::exit,
         });
     };
-    let writer = procs.program(k, "writer", purebin::include_aligned!("../bin/writer"), common);
+    let writer = procs.program(k, "writer", purebin_machine::include_aligned!("../bin/writer"), common);
     // The parent and the writer it starts: one file system.
-    let parent = k.process(purebin::include_aligned!("../bin/parent"), &["parent"]);
+    let parent = k.process(purebin_machine::include_aligned!("../bin/parent"), &["parent"]);
     let files = procs.process(parent, Tree::empty().dir("/tmp"), move |p, fds, files| {
         common(p, fds, files);
-        purebin::syscalls!(p, {
+        purebin_machine::syscalls!(p, {
             RT_SIGPROCMASK  => purebin_posix::signal::rt_sigprocmask_ignore,
             PIPE2           => purebin_posix::pipe::Pipes::new(fds).pipe2(),
             FCNTL           => fds.fcntl(),

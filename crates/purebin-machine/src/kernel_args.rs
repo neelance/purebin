@@ -3,8 +3,8 @@
 //! out: a new image would miss every cached run).
 //!
 //! ```ignore
-//! let rev = purebin::kernel_arg!("rev").unwrap_or("master");
-//! let rev = purebin::kernel_arg!("rev", tracked).unwrap_or("master"); // see below
+//! let rev = purebin_machine::kernel_arg!("rev").unwrap_or("master");
+//! let rev = purebin_machine::kernel_arg!("rev", tracked).unwrap_or("master"); // see below
 //! ```
 //!
 //! `cargo xtask run <program> rev=main` passes them; xtask accepts only

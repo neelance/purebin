@@ -4,12 +4,12 @@
 #![no_std]
 #![no_main]
 
-use purebin::Kernel;
+use purebin_machine::Kernel;
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.process(purebin::include_aligned!("../bin/links"), &["links"]);
+    let p = k.process(purebin_machine::include_aligned!("../bin/links"), &["links"]);
 
     // Files (a tree at /, which the program writes over in its layer),
     // file descriptors and the path syscalls over them.
@@ -17,7 +17,7 @@ fn setup(k: &mut Kernel) {
     let fds = purebin_posix::fd::Fds::new(p);
     let files = purebin_posix::fs::Files::new(fds, root);
 
-    purebin::syscalls!(p, {
+    purebin_machine::syscalls!(p, {
         SET_TID_ADDRESS   => purebin_posix::process::set_tid_address,
         IOCTL             => purebin_posix::console::ioctl_not_a_tty,
         EXIT_GROUP        => purebin_posix::process::exit,

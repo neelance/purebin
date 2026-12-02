@@ -1,5 +1,5 @@
 //! Kernel for the action cache's keys and hits: three parts, one after
-//! another (`purebin::exit_code::phases`), each with its own tools. See
+//! another (`purebin_machine::exit_code::phases`), each with its own tools. See
 //! NOTES.md.
 //!
 //! 1. A run that was never executed: `b` is a run of the tool "copy" with
@@ -29,12 +29,12 @@
 extern crate alloc;
 
 use purebin_graph::ExitCode;
-use purebin::{Kernel, Process, println};
+use purebin_machine::{Kernel, Process, println};
 use purebin_timeline::Timeline;
 use purebin_posix::fs::{Files, Tree, Var};
 use purebin_posix::run::{Run, Tool};
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
@@ -44,7 +44,7 @@ fn setup(k: &mut Kernel) {
     let (argv, argv_report) = argv(k);
     let (labelled, labelled_report) = labelled(k);
     // Each part's report once it's done, before the next starts.
-    k.exit_code(purebin::exit_code::phases(&[purebin_posix::evaluate(hits), purebin_posix::evaluate(argv), purebin_posix::evaluate(labelled)], move |part, _| match part {
+    k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(hits), purebin_posix::evaluate(argv), purebin_posix::evaluate(labelled)], move |part, _| match part {
         0 => println!("== runs that differ only in their arguments"),
         1 => {
             argv_report();
@@ -79,21 +79,21 @@ fn hits(k: &mut Kernel) -> &'static dyn ExitCode {
 /// The tool `c` (`user/show.c`: shows what `/b/copy.txt` says), with
 /// `/src` and `/b` its inputs.
 fn show(k: &mut Kernel) -> &'static Tool {
-    Tool::new(k, "c", purebin::include_aligned!("../bin/show"), &["/src", "/b"], c_syscalls)
+    Tool::new(k, "c", purebin_machine::include_aligned!("../bin/show"), &["/src", "/b"], c_syscalls)
 }
 
 /// The tool "copy": `/src/in.txt` to `/out/copy.txt`, after a 50 ms sleep
 /// (`bin/copy`, from `user/copy.c`): the scheduler takes steps while an
 /// execution of it is in flight. Its root is a scratch tree.
 fn copy(k: &mut Kernel) -> &'static Tool {
-    Tool::new(k, "copy", purebin::include_aligned!("../bin/copy"), &["/src"], c_syscalls)
+    Tool::new(k, "copy", purebin_machine::include_aligned!("../bin/copy"), &["/src"], c_syscalls)
 }
 
 /// Part 2: runs of the tool "echo" (`user/echo.c`: its argument into
 /// `/out/said.txt`; no inputs, its root a scratch tree) with argv `one`
 /// and `two`; their report.
 fn argv(k: &mut Kernel) -> (&'static dyn ExitCode, impl Fn() + 'static) {
-    let echo = Tool::new(k, "echo", purebin::include_aligned!("../bin/echo"), &[], c_syscalls);
+    let echo = Tool::new(k, "echo", purebin_machine::include_aligned!("../bin/echo"), &[], c_syscalls);
     let a = echo.run(&["echo", "one"], &[]);
     let b = echo.run(&["echo", "two"], &[]);
     // Both runs' statuses; b's output.
@@ -108,11 +108,11 @@ fn argv(k: &mut Kernel) -> (&'static dyn ExitCode, impl Fn() + 'static) {
 
 /// Part 3: four labelled tools "conf"; their report.
 fn labelled(k: &mut Kernel) -> (&'static dyn ExitCode, impl Fn() + 'static) {
-    let elf = purebin::include_aligned!("../bin/conf");
+    let elf = purebin_machine::include_aligned!("../bin/conf");
     let a = conf(k, elf, b"one\n");
     let b = conf(k, elf, b"one\n");
     let c = conf(k, elf, b"two\n");
-    let d = conf(k, purebin::include_aligned!("../bin/conf2"), b"one\n");
+    let d = conf(k, purebin_machine::include_aligned!("../bin/conf2"), b"one\n");
     let all = purebin_posix::graph::first_failure(&[a, b, c, d]);
     (all, move || {
         for (name, run, what) in [("a", a, "the first"), ("b", b, "the same"), ("c", c, "another /etc/conf.txt"), ("d", d, "another binary")] {
@@ -132,7 +132,7 @@ fn conf(k: &mut Kernel, elf: &'static [u8], conf: &'static [u8]) -> &'static Run
 
 /// What the C programs here (musl, stdio) call, of process `p`.
 fn c_syscalls(p: &'static Process, fds: &'static purebin_posix::fd::Fds, files: &'static Files) {
-    purebin::syscalls!(p, {
+    purebin_machine::syscalls!(p, {
         SET_TID_ADDRESS   => purebin_posix::process::set_tid_address,
         SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
         CLOCK_NANOSLEEP   => purebin_posix::thread::clock_nanosleep,

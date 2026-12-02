@@ -7,12 +7,12 @@
 #![no_std]
 #![no_main]
 
-use purebin::Kernel;
+use purebin_machine::Kernel;
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.process(purebin::include_aligned!("../bin/stuck"), &["stuck"]);
+    let p = k.process(purebin_machine::include_aligned!("../bin/stuck"), &["stuck"]);
     let root = purebin_posix::fs::Tree::empty().dir("/out");
     let fds = purebin_posix::fd::Fds::new(p);
     let files = purebin_posix::fs::Files::new(fds, root);
@@ -20,7 +20,7 @@ fn setup(k: &mut Kernel) {
     files.export("/out/empty");
     files.export("/out/never");
     files.export_tree("/out/missing");
-    purebin::syscalls!(p, {
+    purebin_machine::syscalls!(p, {
         SET_TID_ADDRESS   => purebin_posix::process::set_tid_address,
         IOCTL             => purebin_posix::console::ioctl_not_a_tty,
         OPENAT            => files.openat(),

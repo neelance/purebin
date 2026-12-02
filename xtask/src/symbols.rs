@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use object::{Object, ObjectSegment, ObjectSymbol, SymbolKind};
 
-/// Must match `purebin::process::PIE_BASE`.
+/// Must match `purebin_machine::process::PIE_BASE`.
 const PIE_BASE: u64 = 0x10_0000_0000;
 
 /// The functions of one ELF file.

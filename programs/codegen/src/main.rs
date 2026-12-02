@@ -10,9 +10,9 @@
 
 use purebin_posix::fs::Tree;
 use purebin_timeline::Timeline;
-use purebin::{Kernel, println};
+use purebin_machine::{Kernel, println};
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     // The input's versions, one after another: each the last one with one
@@ -53,8 +53,8 @@ fn setup(k: &mut Kernel) {
     // it includes) and writes is seen from the run.
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
     cache.use_for_runs(); // every run answered from the cache when it can be
-    let generate = purebin_posix::run::Tool::new(k, "codegen", purebin::include_aligned!("../bin/gen"), &["/"], |p, fds, files| {
-        purebin::syscalls!(p, {
+    let generate = purebin_posix::run::Tool::new(k, "codegen", purebin_machine::include_aligned!("../bin/gen"), &["/"], |p, fds, files| {
+        purebin_machine::syscalls!(p, {
             SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
             OPENAT          => files.openat(),
             READ            => fds.read(),

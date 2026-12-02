@@ -8,16 +8,16 @@
 #![no_std]
 #![no_main]
 
-use purebin::syscall::Errno;
-use purebin::Kernel;
+use purebin_machine::syscall::Errno;
+use purebin_machine::Kernel;
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     let procs = purebin_posix::spawn::Processes::new();
 
-    let child = procs.program(k, "child", purebin::include_aligned!("../bin/child"), |p, fds, _files| {
-        purebin::syscalls!(p, {
+    let child = procs.program(k, "child", purebin_machine::include_aligned!("../bin/child"), |p, fds, _files| {
+        purebin_machine::syscalls!(p, {
             SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
             GETPID          => purebin_posix::process::getpid,
             GETPPID         => procs.getppid(),
@@ -27,9 +27,9 @@ fn setup(k: &mut Kernel) {
         });
     });
 
-    let parent = k.process(purebin::include_aligned!("../bin/parent"), &["parent"]);
+    let parent = k.process(purebin_machine::include_aligned!("../bin/parent"), &["parent"]);
     procs.process(parent, purebin_posix::fs::Tree::empty(), move |p, fds, _files| {
-        purebin::syscalls!(p, {
+        purebin_machine::syscalls!(p, {
             SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
             GETPID          => purebin_posix::process::getpid,
             IOCTL           => purebin_posix::console::ioctl_not_a_tty,

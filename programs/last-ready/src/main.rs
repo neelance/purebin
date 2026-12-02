@@ -11,12 +11,12 @@
 extern crate alloc;
 
 use purebin_graph::ExitCode;
-use purebin::{Kernel, println};
+use purebin_machine::{Kernel, println};
 use purebin_timeline::Timeline;
 use purebin_posix::fs::{Tree, Var};
 use purebin_posix::run::{Run, Tool};
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 /// What `run`'s output says (`/in.txt`), and how often it executed.
 fn show(name: &str, run: &'static Run) {
@@ -28,7 +28,7 @@ fn setup(k: &mut Kernel) {
     let v0 = Tree::empty().file("/in.txt", b"one\n");
     let input = Timeline::new(&[("the input", v0.clone()), ("make check fail", v0.file("/in.txt", b"fail\n")), ("a new input", v0.file("/in.txt", b"two\n"))]);
     // "copy" (`user/copy.c`): its input at `/`.
-    let copy = Tool::new(k, "copy", purebin::include_aligned!("../bin/copy"), &["/"], c_syscalls);
+    let copy = Tool::new(k, "copy", purebin_machine::include_aligned!("../bin/copy"), &["/"], c_syscalls);
     let argv = &["copy", "/in.txt"];
     let check = copy.run(argv, &[input.into()]);
     let checked = check.output().at("/out");
@@ -48,8 +48,8 @@ fn setup(k: &mut Kernel) {
 }
 
 /// What the C program here (musl, stdio) calls, of process `p`.
-fn c_syscalls(p: &purebin::Process, fds: &'static purebin_posix::fd::Fds, files: &'static purebin_posix::fs::Files) {
-    purebin::syscalls!(p, {
+fn c_syscalls(p: &purebin_machine::Process, fds: &'static purebin_posix::fd::Fds, files: &'static purebin_posix::fs::Files) {
+    purebin_machine::syscalls!(p, {
         SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
         SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
         IOCTL           => purebin_posix::console::ioctl_not_a_tty,

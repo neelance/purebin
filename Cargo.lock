@@ -6,7 +6,7 @@ version = 4
 name = "aborted-child"
 version = "0.1.0"
 dependencies = [
- "purebin",
+ "purebin-machine",
  "purebin-posix",
 ]
 
@@ -14,7 +14,7 @@ dependencies = [
 name = "behind-failure"
 version = "0.1.0"
 dependencies = [
- "purebin",
+ "purebin-machine",
  "purebin-posix",
 ]
 
@@ -22,7 +22,7 @@ dependencies = [
 name = "bench"
 version = "0.1.0"
 dependencies = [
- "purebin",
+ "purebin-machine",
  "purebin-posix",
 ]
 
@@ -30,9 +30,9 @@ dependencies = [
 name = "bench-node"
 version = "0.1.0"
 dependencies = [
- "purebin",
  "purebin-fetch",
  "purebin-host",
+ "purebin-machine",
  "purebin-net",
  "purebin-node",
  "purebin-posix",
@@ -69,9 +69,9 @@ checksum = "1fd0f2584146f6f2ef48085050886acf353beff7305ebd1ae69500e27c67f64b"
 name = "cache-hits"
 version = "0.1.0"
 dependencies = [
- "purebin",
  "purebin-graph",
  "purebin-host",
+ "purebin-machine",
  "purebin-posix",
  "purebin-timeline",
 ]
@@ -80,8 +80,8 @@ dependencies = [
 name = "cancel-run"
 version = "0.1.0"
 dependencies = [
- "purebin",
  "purebin-graph",
+ "purebin-machine",
  "purebin-posix",
  "purebin-timeline",
 ]
@@ -96,10 +96,10 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 name = "checkout-key"
 version = "0.1.0"
 dependencies = [
- "purebin",
  "purebin-fetch",
  "purebin-git",
  "purebin-host",
+ "purebin-machine",
  "purebin-net",
  "purebin-posix",
 ]
@@ -108,7 +108,7 @@ dependencies = [
 name = "child-reads"
 version = "0.1.0"
 dependencies = [
- "purebin",
+ "purebin-machine",
  "purebin-posix",
 ]
 
@@ -116,8 +116,8 @@ dependencies = [
 name = "codegen"
 version = "0.1.0"
 dependencies = [
- "purebin",
  "purebin-host",
+ "purebin-machine",
  "purebin-map",
  "purebin-posix",
  "purebin-timeline",
@@ -133,9 +133,9 @@ checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 name = "cpp-threads"
 version = "0.1.0"
 dependencies = [
- "purebin",
  "purebin-fetch",
  "purebin-host",
+ "purebin-machine",
  "purebin-net",
  "purebin-posix",
 ]
@@ -202,12 +202,12 @@ dependencies = [
 name = "devserver"
 version = "0.1.0"
 dependencies = [
- "purebin",
  "purebin-dashboard",
  "purebin-dashboard-files",
  "purebin-fetch",
  "purebin-graph",
  "purebin-host",
+ "purebin-machine",
  "purebin-net",
  "purebin-node",
  "purebin-posix",
@@ -218,11 +218,11 @@ dependencies = [
 name = "devserver-host"
 version = "0.1.0"
 dependencies = [
- "purebin",
  "purebin-dashboard",
  "purebin-dashboard-files",
  "purebin-fetch",
  "purebin-host",
+ "purebin-machine",
  "purebin-net",
  "purebin-node",
  "purebin-posix",
@@ -249,7 +249,7 @@ checksum = "9547879431a90e352a35863a54416d92898a787b9af09e6ae2e09a96bd78be80"
 name = "edgecases"
 version = "0.1.0"
 dependencies = [
- "purebin",
+ "purebin-machine",
  "purebin-posix",
 ]
 
@@ -268,9 +268,9 @@ dependencies = [
 name = "esbuild"
 version = "0.1.0"
 dependencies = [
- "purebin",
  "purebin-fetch",
  "purebin-host",
+ "purebin-machine",
  "purebin-net",
  "purebin-posix",
 ]
@@ -279,7 +279,7 @@ dependencies = [
 name = "files"
 version = "0.1.0"
 dependencies = [
- "purebin",
+ "purebin-machine",
  "purebin-posix",
 ]
 
@@ -287,10 +287,10 @@ dependencies = [
 name = "git-clone"
 version = "0.1.0"
 dependencies = [
- "purebin",
  "purebin-fetch",
  "purebin-git",
  "purebin-host",
+ "purebin-machine",
  "purebin-net",
  "purebin-posix",
 ]
@@ -299,10 +299,10 @@ dependencies = [
 name = "git-tree"
 version = "0.1.0"
 dependencies = [
- "purebin",
  "purebin-fetch",
  "purebin-git",
  "purebin-host",
+ "purebin-machine",
  "purebin-map",
  "purebin-net",
  "purebin-posix",
@@ -312,9 +312,9 @@ dependencies = [
 name = "gostuff"
 version = "0.1.0"
 dependencies = [
- "purebin",
  "purebin-fetch",
  "purebin-host",
+ "purebin-machine",
  "purebin-net",
  "purebin-posix",
 ]
@@ -332,7 +332,7 @@ dependencies = [
 name = "hashfiles"
 version = "0.1.0"
 dependencies = [
- "purebin",
+ "purebin-machine",
  "purebin-posix",
 ]
 
@@ -340,7 +340,7 @@ dependencies = [
 name = "heap"
 version = "0.1.0"
 dependencies = [
- "purebin",
+ "purebin-machine",
 ]
 
 [[package]]
@@ -357,7 +357,7 @@ dependencies = [
 name = "hello-asm"
 version = "0.1.0"
 dependencies = [
- "purebin",
+ "purebin-machine",
  "purebin-posix",
 ]
 
@@ -365,7 +365,7 @@ dependencies = [
 name = "hello-c"
 version = "0.1.0"
 dependencies = [
- "purebin",
+ "purebin-machine",
  "purebin-posix",
 ]
 
@@ -373,9 +373,9 @@ dependencies = [
 name = "hello-glibc"
 version = "0.1.0"
 dependencies = [
- "purebin",
  "purebin-fetch",
  "purebin-host",
+ "purebin-machine",
  "purebin-net",
  "purebin-posix",
 ]
@@ -384,7 +384,7 @@ dependencies = [
 name = "hello-rust"
 version = "0.1.0"
 dependencies = [
- "purebin",
+ "purebin-machine",
  "purebin-posix",
 ]
 
@@ -392,8 +392,8 @@ dependencies = [
 name = "hostfs"
 version = "0.1.0"
 dependencies = [
- "purebin",
  "purebin-host",
+ "purebin-machine",
  "purebin-posix",
 ]
 
@@ -416,8 +416,8 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 name = "last-ready"
 version = "0.1.0"
 dependencies = [
- "purebin",
  "purebin-graph",
+ "purebin-machine",
  "purebin-posix",
  "purebin-timeline",
 ]
@@ -426,10 +426,10 @@ dependencies = [
 name = "lazy"
 version = "0.1.0"
 dependencies = [
- "purebin",
  "purebin-fetch",
  "purebin-graph",
  "purebin-host",
+ "purebin-machine",
  "purebin-map",
  "purebin-net",
  "purebin-posix",
@@ -439,7 +439,7 @@ dependencies = [
 name = "leaks"
 version = "0.1.0"
 dependencies = [
- "purebin",
+ "purebin-machine",
  "purebin-posix",
 ]
 
@@ -447,7 +447,7 @@ dependencies = [
 name = "leaks-outputs"
 version = "0.1.0"
 dependencies = [
- "purebin",
+ "purebin-machine",
  "purebin-posix",
  "purebin-timeline",
 ]
@@ -462,7 +462,7 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 name = "links"
 version = "0.1.0"
 dependencies = [
- "purebin",
+ "purebin-machine",
  "purebin-posix",
 ]
 
@@ -482,8 +482,8 @@ checksum = "0ca88d725a0a943b096803bd34e73a4437208b6077654cc4ecb2947a5f91618d"
 name = "many-nodes"
 version = "0.1.0"
 dependencies = [
- "purebin",
  "purebin-graph",
+ "purebin-machine",
  "purebin-posix",
  "purebin-timeline",
 ]
@@ -492,8 +492,8 @@ dependencies = [
 name = "map-chain"
 version = "0.1.0"
 dependencies = [
- "purebin",
  "purebin-host",
+ "purebin-machine",
  "purebin-map",
  "purebin-posix",
  "purebin-timeline",
@@ -503,8 +503,8 @@ dependencies = [
 name = "map-mounts"
 version = "0.1.0"
 dependencies = [
- "purebin",
  "purebin-host",
+ "purebin-machine",
  "purebin-map",
  "purebin-posix",
  "purebin-timeline",
@@ -514,8 +514,8 @@ dependencies = [
 name = "map-reuse"
 version = "0.1.0"
 dependencies = [
- "purebin",
  "purebin-host",
+ "purebin-machine",
  "purebin-map",
  "purebin-posix",
 ]
@@ -530,7 +530,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 name = "mounts"
 version = "0.1.0"
 dependencies = [
- "purebin",
+ "purebin-machine",
  "purebin-posix",
 ]
 
@@ -538,9 +538,9 @@ dependencies = [
 name = "nix-hello"
 version = "0.1.0"
 dependencies = [
- "purebin",
  "purebin-fetch",
  "purebin-host",
+ "purebin-machine",
  "purebin-net",
  "purebin-posix",
 ]
@@ -549,9 +549,9 @@ dependencies = [
 name = "node"
 version = "0.1.0"
 dependencies = [
- "purebin",
  "purebin-fetch",
  "purebin-host",
+ "purebin-machine",
  "purebin-net",
  "purebin-node",
  "purebin-posix",
@@ -561,9 +561,9 @@ dependencies = [
 name = "npm-install"
 version = "0.1.0"
 dependencies = [
- "purebin",
  "purebin-fetch",
  "purebin-host",
+ "purebin-machine",
  "purebin-net",
  "purebin-node",
  "purebin-posix",
@@ -582,8 +582,8 @@ dependencies = [
 name = "outputs"
 version = "0.1.0"
 dependencies = [
- "purebin",
  "purebin-graph",
+ "purebin-machine",
  "purebin-posix",
  "purebin-timeline",
 ]
@@ -592,7 +592,7 @@ dependencies = [
 name = "overlay"
 version = "0.1.0"
 dependencies = [
- "purebin",
+ "purebin-machine",
  "purebin-posix",
 ]
 
@@ -606,17 +606,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "purebin"
-version = "0.1.0"
-dependencies = [
- "purebin-machine",
-]
-
-[[package]]
 name = "purebin-all"
 version = "0.1.0"
 dependencies = [
- "purebin",
  "purebin-dashboard",
  "purebin-dashboard-files",
  "purebin-fetch",
@@ -760,7 +752,7 @@ dependencies = [
 name = "reads"
 version = "0.1.0"
 dependencies = [
- "purebin",
+ "purebin-machine",
  "purebin-posix",
 ]
 
@@ -768,8 +760,8 @@ dependencies = [
 name = "retry-run"
 version = "0.1.0"
 dependencies = [
- "purebin",
  "purebin-graph",
+ "purebin-machine",
  "purebin-posix",
 ]
 
@@ -852,7 +844,7 @@ dependencies = [
 name = "smoke"
 version = "0.1.0"
 dependencies = [
- "purebin",
+ "purebin-machine",
 ]
 
 [[package]]
@@ -873,7 +865,7 @@ dependencies = [
 name = "snapshots"
 version = "0.1.0"
 dependencies = [
- "purebin",
+ "purebin-machine",
  "purebin-posix",
  "purebin-timeline",
 ]
@@ -882,7 +874,7 @@ dependencies = [
 name = "sockets"
 version = "0.1.0"
 dependencies = [
- "purebin",
+ "purebin-machine",
  "purebin-net",
  "purebin-posix",
 ]
@@ -891,7 +883,7 @@ dependencies = [
 name = "spawn"
 version = "0.1.0"
 dependencies = [
- "purebin",
+ "purebin-machine",
  "purebin-posix",
 ]
 
@@ -899,7 +891,7 @@ dependencies = [
 name = "spin"
 version = "0.1.0"
 dependencies = [
- "purebin",
+ "purebin-machine",
  "purebin-posix",
 ]
 
@@ -907,9 +899,9 @@ dependencies = [
 name = "sqlite3"
 version = "0.1.0"
 dependencies = [
- "purebin",
  "purebin-fetch",
  "purebin-host",
+ "purebin-machine",
  "purebin-net",
  "purebin-posix",
 ]
@@ -924,9 +916,9 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 name = "store-key"
 version = "0.1.0"
 dependencies = [
- "purebin",
  "purebin-fetch",
  "purebin-host",
+ "purebin-machine",
  "purebin-net",
  "purebin-posix",
 ]
@@ -935,7 +927,7 @@ dependencies = [
 name = "stuck"
 version = "0.1.0"
 dependencies = [
- "purebin",
+ "purebin-machine",
  "purebin-posix",
 ]
 
@@ -943,7 +935,7 @@ dependencies = [
 name = "stuck-run"
 version = "0.1.0"
 dependencies = [
- "purebin",
+ "purebin-machine",
  "purebin-posix",
 ]
 
@@ -973,7 +965,7 @@ dependencies = [
 name = "sysinfo"
 version = "0.1.0"
 dependencies = [
- "purebin",
+ "purebin-machine",
  "purebin-posix",
 ]
 
@@ -1001,7 +993,7 @@ dependencies = [
 name = "threads"
 version = "0.1.0"
 dependencies = [
- "purebin",
+ "purebin-machine",
  "purebin-posix",
 ]
 
@@ -1009,7 +1001,7 @@ dependencies = [
 name = "trees"
 version = "0.1.0"
 dependencies = [
- "purebin",
+ "purebin-machine",
  "purebin-posix",
 ]
 

@@ -10,28 +10,28 @@ extern crate alloc;
 
 use core::cell::Cell;
 
-use purebin::syscall::Errno;
-use purebin::{Kernel, println};
+use purebin_machine::syscall::Errno;
+use purebin_machine::{Kernel, println};
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 /// Heap bytes and RAM bytes in use.
 fn in_use() -> (usize, usize) {
-    (purebin::heap::stats().in_use, purebin::mmu::RAM_SIZE - purebin::mmu::free_memory())
+    (purebin_machine::heap::stats().in_use, purebin_machine::mmu::RAM_SIZE - purebin_machine::mmu::free_memory())
 }
 
 fn setup(k: &mut Kernel) {
     let procs = purebin_posix::spawn::Processes::new();
-    let elf = purebin::include_aligned!("../bin/spawner");
+    let elf = purebin_machine::include_aligned!("../bin/spawner");
     let child = procs.program(k, "child", elf, |p, _fds, _files| {
-        purebin::syscalls!(p, {
+        purebin_machine::syscalls!(p, {
             SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
             EXIT_GROUP      => purebin_posix::process::exit,
         });
     });
     // sync(): after the 10th child, then after the 100th.
     let first: &'static Cell<Option<(usize, usize)>> = alloc::boxed::Box::leak(alloc::boxed::Box::new(Cell::new(None)));
-    let measure = move |_ctx: &mut purebin::syscall::Ctx, _args: [u64; 6]| -> purebin::syscall::SysResult {
+    let measure = move |_ctx: &mut purebin_machine::syscall::Ctx, _args: [u64; 6]| -> purebin_machine::syscall::SysResult {
         let now = in_use();
         match first.get() {
             None => first.set(Some(now)),
@@ -43,7 +43,7 @@ fn setup(k: &mut Kernel) {
     };
     let parent = k.process(elf, &["spawner"]);
     procs.process(parent, purebin_posix::fs::Tree::empty(), move |p, fds, _files| {
-        purebin::syscalls!(p, {
+        purebin_machine::syscalls!(p, {
             SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
             RT_SIGPROCMASK  => purebin_posix::signal::rt_sigprocmask_ignore,
             PIPE2           => purebin_posix::pipe::Pipes::new(fds).pipe2(),

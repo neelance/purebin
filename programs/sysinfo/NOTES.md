@@ -24,7 +24,7 @@ Kernel for `bin/sysinfo`: prints uname fields, cwd, the local date, pid/uid/gid.
 ## Library changes made for this program
 
 - Added `purebin_posix::process::uname`, `purebin_posix::process::getuid_root` (also for
-  `GETEUID`/`GETGID`/`GETEGID`) and `purebin_posix::fs::getcwd`, all in `purebin::ready::ALL`.
+  `GETEUID`/`GETGID`/`GETEGID`) and `purebin_posix::fs::getcwd`, all in `purebin_machine::ready::ALL`.
 
 ## Where the binary comes from
 

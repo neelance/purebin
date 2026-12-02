@@ -7,15 +7,15 @@
 #![no_std]
 #![no_main]
 
-use purebin::Kernel;
+use purebin_machine::Kernel;
 use purebin_posix::run::Tool;
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let tool = Tool::new(k, "stuck", purebin::include_aligned!("../bin/stuck"), &["/src"], |p, fds, files| {
+    let tool = Tool::new(k, "stuck", purebin_machine::include_aligned!("../bin/stuck"), &["/src"], |p, fds, files| {
         let pipes = purebin_posix::pipe::Pipes::new(fds);
-        purebin::syscalls!(p, {
+        purebin_machine::syscalls!(p, {
             SET_TID_ADDRESS   => purebin_posix::process::set_tid_address,
             IOCTL             => purebin_posix::console::ioctl_not_a_tty,
             OPENAT            => files.openat(),

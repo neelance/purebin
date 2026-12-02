@@ -8,9 +8,9 @@
 
 use core::cell::Cell;
 
-use purebin::{Kernel, println};
+use purebin_machine::{Kernel, println};
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 /// How many reports stack on the run's status.
 const DEPTH: usize = 300;
@@ -22,8 +22,8 @@ struct Reports(Cell<usize>);
 unsafe impl Sync for Reports {}
 
 fn setup(k: &mut Kernel) {
-    let hello = purebin_posix::run::Tool::new(k, "hello", purebin::include_aligned!("../bin/hello"), &[], |p, _, _| {
-        purebin::syscalls!(p, {
+    let hello = purebin_posix::run::Tool::new(k, "hello", purebin_machine::include_aligned!("../bin/hello"), &[], |p, _, _| {
+        purebin_machine::syscalls!(p, {
             WRITE      => purebin_posix::console::write,
             EXIT_GROUP => purebin_posix::process::exit,
         });

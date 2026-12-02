@@ -1,4 +1,4 @@
-//! Test of the kernel heap (`purebin::heap`): runs no Linux program, only
+//! Test of the kernel heap (`purebin_machine::heap`): runs no Linux program, only
 //! kernel code in `setup` that allocates, frees and reuses memory. See NOTES.md.
 
 #![no_std]
@@ -12,9 +12,9 @@ use alloc::rc::{Rc, Weak};
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::alloc::Layout;
-use purebin::{Kernel, heap, println};
+use purebin_machine::{Kernel, heap, println};
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 fn setup(_k: &mut Kernel) {
     let base = heap::stats().in_use;
@@ -76,5 +76,5 @@ fn setup(_k: &mut Kernel) {
 
     let st = heap::stats();
     println!("all freed: {}", st.in_use == base);
-    purebin::klog!("heap: {} bytes in use, {} KiB taken from RAM", st.in_use, st.reserved >> 10);
+    purebin_machine::klog!("heap: {} bytes in use, {} KiB taken from RAM", st.in_use, st.reserved >> 10);
 }

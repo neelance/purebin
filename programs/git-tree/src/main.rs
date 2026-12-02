@@ -8,9 +8,9 @@
 
 extern crate alloc;
 
-use purebin::{Kernel, println};
+use purebin_machine::{Kernel, println};
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 const URL: &str = "https://github.com/octocat/Hello-World";
 
@@ -19,7 +19,7 @@ fn setup(k: &mut Kernel) {
     // cached runs only through the checkout's tree, a tracked input whose
     // reads are in their records: `tracked`, so every commit shares this
     // kernel's cached runs.
-    let rev = purebin::kernel_arg!("rev", tracked).unwrap_or("7fd1a60b01f91b314f59955a4e4d4e80d8edf11d");
+    let rev = purebin_machine::kernel_arg!("rev", tracked).unwrap_or("7fd1a60b01f91b314f59955a4e4d4e80d8edf11d");
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
     // git comes from the Nix binary cache, when a checkout needs it.
     let net = purebin_net::Net::new();
@@ -35,7 +35,7 @@ fn setup(k: &mut Kernel) {
     };
     // The output: the checkout's status (1 if it can't be had); once
     // known, its tree.
-    k.exit_code(purebin::exit_code::phases(&[purebin_posix::evaluate(src)], move |_, _| {
+    k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(src)], move |_, _| {
         if src.failed() {
             println!("{URL}: the checkout failed");
             return;

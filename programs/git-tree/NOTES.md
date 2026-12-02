@@ -9,7 +9,7 @@ cargo xtask run git-tree rev=master      # a branch: resolved on the remote ever
 cargo xtask run git-tree rev=test        # another branch (another commit)
 ```
 
-The revision is a kernel argument (`purebin::kernel_arg!("rev")`), not
+The revision is a kernel argument (`purebin_machine::kernel_arg!("rev")`), not
 part of the kernel image, so every revision runs the same kernel. A
 commit id needs no network once its tree is in the cache
 (`target/purebin-cache/downloads`), and then git isn't even fetched; a

@@ -3,13 +3,13 @@
 #![no_std]
 #![no_main]
 
-use purebin::Kernel;
+use purebin_machine::Kernel;
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     let p = k.process(
-        purebin::include_aligned!("../bin/hashfiles"),
+        purebin_machine::include_aligned!("../bin/hashfiles"),
         &["hashfiles", "/data/hello.txt", "/data/blob.bin", "/data/missing.bin"],
     );
 
@@ -23,7 +23,7 @@ fn setup(k: &mut Kernel) {
     let files = purebin_posix::fs::Files::new(fds, root);
 
     // Rust std startup (musl).
-    purebin::syscalls!(p, {
+    purebin_machine::syscalls!(p, {
         SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
         PPOLL           => purebin_posix::console::ppoll_none_ready,
         RT_SIGACTION    => purebin_posix::signal::rt_sigaction_ignore,

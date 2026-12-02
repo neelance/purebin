@@ -9,7 +9,7 @@
 //! A process isn't a node: the graph and processes meet only at the
 //! kernel's exit code, which a process gives or a graph evaluated
 //! (`purebin_posix::evaluate`), or several one after another
-//! (`purebin::exit_code::phases`). Tested on the host:
+//! (`purebin_machine::exit_code::phases`). Tested on the host:
 //! `cargo test -p purebin-graph`.
 //!
 //! The model is a lazy language's. *Leaves* change only from outside (a

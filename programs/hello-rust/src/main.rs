@@ -3,16 +3,16 @@
 #![no_std]
 #![no_main]
 
-use purebin::Kernel;
+use purebin_machine::Kernel;
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.process(purebin::include_aligned!("../bin/hello"), &["hello", "one", "two words"]);
+    let p = k.process(purebin_machine::include_aligned!("../bin/hello"), &["hello", "one", "two words"]);
     p.env(&["GREETING=hi there"]);
 
     // Startup: musl TLS, Rust's stdio check, SIGPIPE, stack-overflow handler.
-    purebin::syscalls!(p, {
+    purebin_machine::syscalls!(p, {
         SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
         PPOLL           => purebin_posix::console::ppoll_none_ready,
         RT_SIGACTION    => purebin_posix::signal::rt_sigaction_ignore,

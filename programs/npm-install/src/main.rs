@@ -7,11 +7,11 @@
 #![no_std]
 #![no_main]
 
-use purebin::Kernel;
+use purebin_machine::Kernel;
 use purebin_posix::run::Tool;
 
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     // Node and npm from nodejs.org (the first time; then from the cache).
@@ -37,7 +37,7 @@ fn setup(k: &mut Kernel) {
         node.register(p, fds, files);
         // Sockets in the registry's `Net`: the mirror and nothing else.
         purebin_net::Sockets::new(registry, fds).register(p);
-        purebin::syscalls!(p, {
+        purebin_machine::syscalls!(p, {
             // Who am I: npm asks for its groups.
             GETGROUPS         => purebin_posix::process::getgroups_none,
 
@@ -88,7 +88,7 @@ fn setup(k: &mut Kernel) {
     );
     // Its status; once known, what npm installed (its output), compared
     // with programs/npm-install/expected_files/.
-    k.exit_code(purebin::exit_code::phases(&[purebin_posix::evaluate(run)], move |_, _| {
+    k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(run)], move |_, _| {
         let out = purebin_posix::fs::Var::tree(run.output());
         purebin_posix::fs::export_tree_from(&out, "/proj/node_modules");
         purebin_posix::fs::export_from(&out, "/proj/package-lock.json");

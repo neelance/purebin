@@ -8,8 +8,8 @@
 //! k.exit_code(p);                                                  // p's exit status
 //! k.exit_code(purebin_posix::evaluate(tool.run(&["make"], &[src.into()])));  // a graph's code
 //! k.exit_code(purebin_posix::evaluate(purebin_posix::graph::first_failure(&[a, b])));   // 0 once both are; known at the first failure
-//! k.exit_code(purebin::exit_code::phases(&[p], |_, status| { /* report */ })); // p's status, after a report
-//! k.exit_code(purebin::exit_code::phases(&[purebin_posix::evaluate(read), purebin_posix::evaluate(write)], |i, status| ..)); // one after the other
+//! k.exit_code(purebin_machine::exit_code::phases(&[p], |_, status| { /* report */ })); // p's status, after a report
+//! k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(read), purebin_posix::evaluate(write)], |i, status| ..)); // one after the other
 //! ```
 //!
 //! A process and a graph meet only here: a process isn't a node of the

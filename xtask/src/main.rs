@@ -52,7 +52,7 @@ use std::time::Duration;
 
 const TARGET: &str = "aarch64-unknown-none-softfloat";
 const TEST_TIMEOUT: Duration = Duration::from_secs(60);
-/// For kernels that may reach the internet (`purebin::outbound!`): a
+/// For kernels that may reach the internet (`purebin_machine::outbound!`): a
 /// download on the first run (e.g. Node, 60 MB) takes a while.
 const TEST_TIMEOUT_ONLINE: Duration = Duration::from_secs(600);
 
@@ -69,7 +69,7 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     let rest: Vec<&str> = args.iter().map(String::as_str).filter(|a| !a.starts_with("--")).collect();
-    // `name=value` after the program: kernel arguments (`purebin::kernel_arg!`).
+    // `name=value` after the program: kernel arguments (`purebin_machine::kernel_arg!`).
     let (rest, kargs): (Vec<&str>, Vec<&str>) = rest.into_iter().partition(|a| !a.contains('='));
     if !kargs.is_empty() && !matches!(rest.first(), Some(&"run" | &"trace")) {
         eprintln!("kernel arguments (name=value) are for run and trace");
@@ -114,12 +114,12 @@ struct Options {
     /// one, unless `--emulate`; always with `--accel`.
     accel: bool,
     /// `--fp-save-always`: build the kernel to save the programs' FP/SIMD
-    /// registers on every trap (`purebin::simd`), a diagnostic: if a crash
+    /// registers on every trap (`purebin_machine::simd`), a diagnostic: if a crash
     /// goes away with it, kernel code clobbering them is the suspect.
     fp_save_always: bool,
     /// `trace --only=a,b`: the syscalls whose trace lines are shown.
     only: Option<Vec<String>>,
-    /// `name=value` arguments for the kernel (`purebin::kernel_arg!`),
+    /// `name=value` arguments for the kernel (`purebin_machine::kernel_arg!`),
     /// from `run` and `trace`.
     kernel_args: Vec<String>,
 }
@@ -137,10 +137,10 @@ fn build(name: &str, trace: bool, opts: &Options) -> Result<PathBuf, String> {
     }
     let mut features = Vec::new();
     if trace {
-        features.push("purebin/trace");
+        features.push("purebin-machine/trace");
     }
     if opts.fp_save_always {
-        features.push("purebin/fp_every_trap");
+        features.push("purebin-machine/fp_every_trap");
     }
     if !features.is_empty() {
         cmd.args(["--features", &features.join(",")]);
@@ -171,8 +171,8 @@ fn qemu(records: &Records, cache_dir: &Path, tmp: &Path, opts: &Options) -> Resu
     } else {
         cmd.args(["-cpu", "cortex-a72"]);
     }
-    // GICv3 in both modes (emulated, QEMU would pick v2): `purebin::irq`.
-    cmd.args(["-machine", "virt,gic-version=3", "-m", "1G"]) // purebin::mmu::RAM_SIZE
+    // GICv3 in both modes (emulated, QEMU would pick v2): `purebin_machine::irq`.
+    cmd.args(["-machine", "virt,gic-version=3", "-m", "1G"]) // purebin_machine::mmu::RAM_SIZE
         .args(["-display", "none", "-monitor", "none", "-serial", "stdio"])
         .args(["-serial", "file:/dev/stderr"])
         .arg("-kernel")
@@ -190,7 +190,7 @@ fn qemu(records: &Records, cache_dir: &Path, tmp: &Path, opts: &Options) -> Resu
         }
     }
     if !given.is_empty() {
-        // The kernel reads them from fw_cfg (`purebin::kernel_args`).
+        // The kernel reads them from fw_cfg (`purebin_machine::kernel_args`).
         let file = tmp.join("args");
         std::fs::write(&file, given.iter().map(|a| format!("{a}\n")).collect::<String>()).map_err(|e| format!("{}: {e}", file.display()))?;
         let path = file.display().to_string().replace(',', ",,");
@@ -203,7 +203,7 @@ fn qemu(records: &Records, cache_dir: &Path, tmp: &Path, opts: &Options) -> Resu
     let cache = uses_cache(records, cache_dir)?;
     let entropy = records.has(".purebin_host_entropy");
     if !shares.is_empty() || !ports.is_empty() || !outbound.is_empty() || cache || entropy {
-        // virtio devices use the modern interface (`purebin::virtio`).
+        // virtio devices use the modern interface (`purebin_machine::virtio`).
         cmd.args(["-global", "virtio-mmio.force-legacy=false"]);
     }
     // The kernel's own address on a network only the Mac reaches, for its
@@ -247,7 +247,7 @@ fn qemu(records: &Records, cache_dir: &Path, tmp: &Path, opts: &Options) -> Resu
     }
     if !outbound.is_empty() {
         // QEMU's user-mode network, for the outbound destinations a kernel
-        // declares (`purebin::outbound!`); the kernel lets programs connect
+        // declares (`purebin_machine::outbound!`); the kernel lets programs connect
         // only there. Nothing comes in this way.
         eprintln!("[xtask] the kernel may connect to: {}", outbound.join(", "));
         cmd.arg("-netdev").arg("user,id=net0");
@@ -260,7 +260,7 @@ fn qemu(records: &Records, cache_dir: &Path, tmp: &Path, opts: &Options) -> Resu
         cmd.arg("-device").arg(format!("virtio-9p-device,fsdev=host{i},mount_tag={tag}"));
     }
     if entropy {
-        // Real randomness for programs that need it (`purebin::host_entropy!`).
+        // Real randomness for programs that need it (`purebin_machine::host_entropy!`).
         cmd.args(["-device", "virtio-rng-device"]);
     }
     if cache {
@@ -413,7 +413,7 @@ fn field(b: &[u8]) -> String {
     String::from_utf8_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]).into_owned()
 }
 
-/// If the kernel uses the action cache (`purebin::host_cache!`): makes
+/// If the kernel uses the action cache (`purebin_machine::host_cache!`): makes
 /// `cache_dir` and writes the kernel's identity there (`kernels/<key>`: the
 /// SHA-256 of the kernel image, which holds everything a run doesn't
 /// track as a read). True if it does.
@@ -449,7 +449,7 @@ fn host_ports(records: &Records) -> Vec<HostPort> {
     ports
 }
 
-/// The kernel arguments a kernel declares (`purebin::kernel_arg!`): 32-byte
+/// The kernel arguments a kernel declares (`purebin_machine::kernel_arg!`): 32-byte
 /// names in its `.purebin_kernel_args` section.
 fn kernel_arg_names(records: &Records) -> Vec<String> {
     let mut names: Vec<String> = records.of(".purebin_kernel_args", 32).map(field).collect();
@@ -458,7 +458,7 @@ fn kernel_arg_names(records: &Records) -> Vec<String> {
     names
 }
 
-/// The outbound destinations a kernel declares (`purebin::outbound!`):
+/// The outbound destinations a kernel declares (`purebin_machine::outbound!`):
 /// records of a 64-byte host name and a 2-byte port (6 of padding) in
 /// `.purebin_outbound`, as `host:port`.
 fn outbound_hosts(records: &Records) -> Vec<String> {
@@ -468,7 +468,7 @@ fn outbound_hosts(records: &Records) -> Vec<String> {
     hosts
 }
 
-/// The host directories a kernel declares (`purebin::host_dir!`): records of
+/// The host directories a kernel declares (`purebin_machine::host_dir!`): records of
 /// the declaring source file (`file!()`, 256 bytes), the path relative to its
 /// directory (256 bytes) and a 9P mount tag (32 bytes) in its
 /// `.purebin_host_dirs` section. Returns each directory (resolved,
@@ -596,7 +596,7 @@ impl Drop for TempDir {
 ///
 /// Exported files: the kernel announces where each one is in guest memory,
 /// writes its exit marker and waits. We then copy the bytes out over QMP
-/// (`pmemsave`) and quit QEMU (see `purebin::console::FILE_MARKER`).
+/// (`pmemsave`) and quit QEMU (see `purebin_machine::console::FILE_MARKER`).
 fn boot(records: &Records, capture: bool, timeout: Option<Duration>, opts: &Options, mut on_line: impl FnMut(String)) -> Result<Boot, String> {
     let tmp = TempDir::new()?;
     let socket = tmp.0.join("qmp.sock");
@@ -936,7 +936,7 @@ fn test(names: &[&str], opts: &Options) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    // The ready-made handler list (`purebin::ready`) names real handlers.
+    // The ready-made handler list (`purebin_machine::ready`) names real handlers.
     let checked = Command::new(std::env::var("CARGO").unwrap_or("cargo".into()))
         .current_dir(root())
         .args(["build", "--quiet", "--package", "purebin-all", "--target", TARGET])
@@ -1208,22 +1208,22 @@ fn new(name: &str, source: &Path) -> ExitCode {
     let files: [(&str, String); 3] = [
         ("Cargo.toml", format!(
             "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
-             [dependencies]\npurebin = {{ path = \"../../crates/purebin\" }}\n\
+             [dependencies]\npurebin-machine = {{ path = \"../../crates/purebin-machine\" }}\n\
              purebin-posix = {{ path = \"../../crates/purebin-posix\" }}\n\
              {dynamic_deps}"
         )),
         ("src/main.rs", format!(
             "//! Kernel for `{bin_name}`. See NOTES.md for the shortcuts taken.\n\n\
              #![no_std]\n#![no_main]\n\n\
-             use purebin::Kernel;\n\
+             use purebin_machine::Kernel;\n\
              \n\
-             purebin::entry!(setup);\n\n\
+             purebin_machine::entry!(setup);\n\n\
              fn setup(k: &mut Kernel) {{\n    \
-             let p = k.process(purebin::include_aligned!(\"../bin/{bin_name}\"), &[\"{bin_name}\"]);\n\
+             let p = k.process(purebin_machine::include_aligned!(\"../bin/{bin_name}\"), &[\"{bin_name}\"]);\n\
              {dynamic_lines}    \
              // `cargo xtask run {name}` stops at the first syscall without a handler\n    \
              // and suggests one. Register handlers here, one per line:\n    \
-             purebin::syscalls!(p, {{\n        \
+             purebin_machine::syscalls!(p, {{\n        \
              // WRITE => purebin_posix::console::write,\n    \
              }});\n    \
              k.exit_code(p); // the kernel's output: the program's exit status\n}}\n"

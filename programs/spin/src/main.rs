@@ -1,18 +1,18 @@
 //! Kernel for `spin`: two threads that wait for each other by spinning on
 //! a flag without syscalls. It finishes only because the timer preempts a
-//! spinning thread (`purebin::irq`, `thread::preempt`). See NOTES.md.
+//! spinning thread (`purebin_machine::irq`, `thread::preempt`). See NOTES.md.
 
 #![no_std]
 #![no_main]
 
-use purebin::Kernel;
+use purebin_machine::Kernel;
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.process(purebin::include_aligned!("../bin/spin"), &["spin"]);
+    let p = k.process(purebin_machine::include_aligned!("../bin/spin"), &["spin"]);
     // Static musl C with pthreads.
-    purebin::syscalls!(p, {
+    purebin_machine::syscalls!(p, {
         SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
         IOCTL           => purebin_posix::console::ioctl_not_a_tty,
         WRITEV          => purebin_posix::console::writev,

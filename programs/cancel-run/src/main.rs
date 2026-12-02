@@ -13,19 +13,19 @@
 
 use core::cell::Cell;
 
-use purebin::{Kernel, println};
+use purebin_machine::{Kernel, println};
 use purebin_graph::{Node, Step};
 use purebin_timeline::Timeline;
 use purebin_posix::run::execution::State;
 use purebin_posix::fs::{Tree, Var};
 use purebin_posix::run::{Run, Tool};
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 /// The tool "join"; its root is a scratch tree.
 fn join(k: &mut Kernel) -> &'static Tool {
-    Tool::new(k, "join", purebin::include_aligned!("../bin/join"), &["/src"], |p, fds, files| {
-        purebin::syscalls!(p, {
+    Tool::new(k, "join", purebin_machine::include_aligned!("../bin/join"), &["/src"], |p, fds, files| {
+        purebin_machine::syscalls!(p, {
             SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
             SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
             CLOCK_NANOSLEEP => purebin_posix::thread::clock_nanosleep,
@@ -85,7 +85,7 @@ fn setup(k: &mut Kernel) {
         purebin_posix::graph::goal(e);
     }
     let both = purebin_posix::graph::first_failure(&[runs[0].0, runs[1].0]);
-    k.exit_code(purebin::exit_code::phases(&[purebin_posix::evaluate(both)], move |_, _| {
+    k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(both)], move |_, _| {
         for ((run, _, edit), e) in runs.iter().zip(edits) {
             let out = run.output().tree().read("/out/out.txt").map(|b| alloc::string::String::from_utf8_lossy(&b[..]).replace('\n', " ")).unwrap_or_default();
             let (before, after) = e.ready.get();

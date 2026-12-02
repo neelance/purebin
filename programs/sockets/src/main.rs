@@ -4,12 +4,12 @@
 #![no_std]
 #![no_main]
 
-use purebin::Kernel;
+use purebin_machine::Kernel;
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.process(purebin::include_aligned!("../bin/sockets"), &["sockets"]);
+    let p = k.process(purebin_machine::include_aligned!("../bin/sockets"), &["sockets"]);
 
     let fds = purebin_posix::fd::Fds::new(p);
     let poll = purebin_posix::poll::Poll::new(fds);
@@ -17,7 +17,7 @@ fn setup(k: &mut Kernel) {
     let net = purebin_net::Net::new();
     let sockets = purebin_net::Sockets::new(net, fds);
 
-    purebin::syscalls!(p, {
+    purebin_machine::syscalls!(p, {
         SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
         IOCTL           => purebin_posix::console::ioctl_not_a_tty,
         RT_SIGACTION    => purebin_posix::signal::rt_sigaction_ignore,

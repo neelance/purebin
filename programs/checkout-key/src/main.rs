@@ -11,11 +11,11 @@
 
 extern crate alloc;
 
-use purebin::{Kernel, println};
+use purebin_machine::{Kernel, println};
 use purebin_posix::fs::Var;
 use purebin_posix::run::Tool;
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 const URL: &str = "https://github.com/octocat/Hello-World";
 
@@ -35,13 +35,13 @@ fn setup(k: &mut Kernel) {
     let branch = git.checkout(URL, git.resolve(URL, "master", purebin_posix::run::world()));
     // "show" (`user/show.c`): the files of the tree at `/src` (it starts
     // once the checkout is there); its root a scratch tree.
-    let show = Tool::new(k, "show", purebin::include_aligned!("../bin/show"), &["/src"], c_syscalls);
+    let show = Tool::new(k, "show", purebin_machine::include_aligned!("../bin/show"), &["/src"], c_syscalls);
     let a = show.run(&["show"], &[master.into()]);
     let b = show.run(&["show"], &[test.into()]);
     let c = show.run(&["show"], &[branch.into()]);
     // The output: the three runs' statuses (b's output read below).
     let ran = purebin_posix::graph::first_failure(&[a, b, c]);
-    k.exit_code(purebin::exit_code::phases(&[purebin_posix::evaluate(ran)], move |_, _| {
+    k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(ran)], move |_, _| {
         let text = b.output().tree().read("/out/result.txt");
         let text = text.as_deref().unwrap_or(b"(nothing)\n");
         println!("b's output:");
@@ -55,8 +55,8 @@ fn setup(k: &mut Kernel) {
 }
 
 /// What the C program here (musl, stdio) calls, of process `p`.
-fn c_syscalls(p: &purebin::Process, fds: &'static purebin_posix::fd::Fds, files: &'static purebin_posix::fs::Files) {
-    purebin::syscalls!(p, {
+fn c_syscalls(p: &purebin_machine::Process, fds: &'static purebin_posix::fd::Fds, files: &'static purebin_posix::fs::Files) {
+    purebin_machine::syscalls!(p, {
         SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
         SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
         IOCTL           => purebin_posix::console::ioctl_not_a_tty,

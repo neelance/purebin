@@ -5,7 +5,6 @@ edition = "2024"
 description = "Every purebin crate, and a compile-time check of the ready-made handler list"
 
 [dependencies]
-purebin = { path = "../purebin" }
 purebin-machine = { path = "../purebin-machine" }
 purebin-graph = { path = "../purebin-graph" }
 purebin-posix = { path = "../purebin-posix" }

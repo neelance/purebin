@@ -6,10 +6,10 @@
 #![no_std]
 #![no_main]
 
-use purebin::Kernel;
+use purebin_machine::Kernel;
 use purebin_posix::run::Tool;
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     let downloads = purebin_fetch::download::Downloads::new(k, purebin_host::cache::open(purebin_host::host_cache!()), purebin_net::Net::new());
@@ -19,7 +19,7 @@ fn setup(k: &mut Kernel) {
     let tool = Tool::at(k, "node", node.exe(), &["/nix/store"], move |p, fds, files| {
         node.register(p, fds, files);
         // Running a script file: Node looks it up as a module.
-        purebin::syscalls!(p, {
+        purebin_machine::syscalls!(p, {
             STATX => files.statx(),
         });
     });
@@ -28,5 +28,5 @@ fn setup(k: &mut Kernel) {
     // the same script with V8's interpreter only.
     let jit = tool.run(&["node", "/bench.js"], &[node.store().into()]);
     let jitless = tool.run(&["node", "--jitless", "/bench.js"], &[node.store().into()]);
-    k.exit_code(purebin::exit_code::phases(&[purebin_posix::evaluate(jit), purebin_posix::evaluate(jitless)], |_, _| {}));
+    k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(jit), purebin_posix::evaluate(jitless)], |_, _| {}));
 }

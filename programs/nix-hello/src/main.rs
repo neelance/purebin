@@ -10,10 +10,10 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
-use purebin::{Kernel, println};
+use purebin_machine::{Kernel, println};
 use purebin_posix::run::Tool;
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 /// From Hydra's `nixpkgs:unstable:hello.aarch64-linux` (build 352400439).
 const HELLO: &str = "/nix/store/hwrycgha80xa6n743pfqa3s1wn4bakx7-hello-2.12.3";
@@ -28,7 +28,7 @@ fn setup(k: &mut Kernel) {
     // (PT_INTERP) and glibc are, by full path, is an input, so it
     // executes once the store is here.
     let tool = Tool::at(k, "hello", hello.file("bin/hello"), &["/nix/store"], |p, fds, files| {
-        purebin::syscalls!(p, {
+        purebin_machine::syscalls!(p, {
             BRK             => purebin_posix::mem::brk,
             MMAP            => fds.mmap(),
             MUNMAP          => purebin_posix::mem::munmap,
@@ -55,7 +55,7 @@ fn setup(k: &mut Kernel) {
     // The output: the run's status; once known, what its /nix/store held (only
     // hello's closure, not the fetcher's curl, which the same downloads'
     // store has too).
-    k.exit_code(purebin::exit_code::phases(&[purebin_posix::evaluate(run)], move |_, _| {
+    k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(run)], move |_, _| {
         let names: Vec<_> = purebin_posix::fs::walk(&store.tree().view(), b"").into_iter().map(|(path, _)| path).filter(|path| !path.contains(&b'/')).collect();
         for name in names {
             println!("/nix/store/{}", core::str::from_utf8(&name[33..]).unwrap_or("?"));

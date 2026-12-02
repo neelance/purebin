@@ -5,13 +5,13 @@
 #![no_std]
 #![no_main]
 
-use purebin::Kernel;
+use purebin_machine::Kernel;
 
 /// nixpkgs' glibc, from Hydra's `nixpkgs:unstable:glibc.aarch64-linux`
 /// (build 354492199): its loader and libraries.
 const GLIBC: &str = "/nix/store/kv7zvami754wva4ddszyy5p5dnzxa9jd-glibc-2.44-57";
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
 
@@ -22,9 +22,9 @@ fn setup(k: &mut Kernel) {
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
     let downloads = purebin_fetch::download::Downloads::new(k, cache, purebin_net::Net::new());
     let glibc = downloads.nix().closure(GLIBC);
-    let tool = purebin_posix::run::Tool::new(k, "cpp-threads", purebin::include_aligned!("../bin/cpp-threads"), &["/nix/store", "/lib"], move |p, fds, files| {
+    let tool = purebin_posix::run::Tool::new(k, "cpp-threads", purebin_machine::include_aligned!("../bin/cpp-threads"), &["/nix/store", "/lib"], move |p, fds, files| {
         // The dynamic loader: open, read and map each library.
-        purebin::syscalls!(p, {
+        purebin_machine::syscalls!(p, {
             BRK             => purebin_posix::mem::brk,
             MMAP            => fds.mmap(), // anonymous memory and file mappings
             OPENAT          => files.openat(),

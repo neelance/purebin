@@ -10,11 +10,11 @@
 
 extern crate alloc;
 
-use purebin::{Kernel, println};
+use purebin_machine::{Kernel, println};
 use purebin_posix::fs::{Source, Tree};
 use purebin_timeline::Timeline;
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     let input = Source::new();
@@ -28,15 +28,15 @@ fn setup(k: &mut Kernel) {
     // its mkdirat of /out): its result is stale before it is stored, so
     // it runs again before anything is published.
     let edited: &'static core::cell::Cell<bool> = alloc::boxed::Box::leak(alloc::boxed::Box::new(core::cell::Cell::new(false)));
-    let edit = move |_ctx: &mut purebin::syscall::Ctx, _args: [u64; 6]| -> purebin::syscall::SysResult {
+    let edit = move |_ctx: &mut purebin_machine::syscall::Ctx, _args: [u64; 6]| -> purebin_machine::syscall::SysResult {
         if !edited.replace(true) {
             input.file("/a.def", b"struct alpha\nfield zero\ninclude config/x.inc\n");
             println!("-- /a.def edited while gen ran");
         }
-        Err(purebin::syscall::Errno::EEXIST) // /out is there
+        Err(purebin_machine::syscall::Errno::EEXIST) // /out is there
     };
-    let generate = purebin_posix::run::Tool::new(k, "gen", purebin::include_aligned!("../bin/gen"), &["/", "/config"], move |p, fds, files| {
-        purebin::syscalls!(p, {
+    let generate = purebin_posix::run::Tool::new(k, "gen", purebin_machine::include_aligned!("../bin/gen"), &["/", "/config"], move |p, fds, files| {
+        purebin_machine::syscalls!(p, {
             SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
             OPENAT          => files.openat(),
             READ            => fds.read(),

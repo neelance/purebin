@@ -4,5 +4,5 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-purebin = { path = "../../crates/purebin" }
+purebin-machine = { path = "../../crates/purebin-machine" }
 purebin-posix = { path = "../../crates/purebin-posix" }

@@ -5,14 +5,14 @@
 #![no_std]
 #![no_main]
 
-use purebin::Kernel;
+use purebin_machine::Kernel;
 use purebin_posix::run::Tool;
 
 /// nixpkgs' esbuild, from Hydra's `nixpkgs:unstable:esbuild.aarch64-linux`
 /// (build 354486687).
 const ESBUILD: &str = "/nix/store/4hb2gd628bhwjnl9ch773ajmxp5pq155-esbuild-0.27.2";
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
@@ -34,7 +34,7 @@ fn setup(k: &mut Kernel) {
         let poll = purebin_posix::poll::Poll::new(fds);
         // glibc's loader and start (nixpkgs builds esbuild with cgo: it's
         // linked against glibc): the libraries mapped from the store.
-        purebin::syscalls!(p, {
+        purebin_machine::syscalls!(p, {
             BRK               => purebin_posix::mem::brk,
             FACCESSAT         => files.faccessat(),
             SET_TID_ADDRESS   => purebin_posix::process::set_tid_address,
@@ -107,7 +107,7 @@ fn setup(k: &mut Kernel) {
     );
     // Its status; once known, the bundle and its metafile (its output),
     // sent to the host.
-    k.exit_code(purebin::exit_code::phases(&[purebin_posix::evaluate(run)], move |_, _| {
+    k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(run)], move |_, _| {
         let out = purebin_posix::fs::Var::tree(run.output());
         purebin_posix::fs::export_from(&out, "/out/bundle.js");
         purebin_posix::fs::export_from(&out, "/out/meta.json");

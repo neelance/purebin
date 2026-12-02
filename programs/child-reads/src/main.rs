@@ -8,12 +8,12 @@
 
 extern crate alloc;
 
-use purebin::syscall::Errno;
-use purebin::{Kernel, Process, println};
+use purebin_machine::syscall::Errno;
+use purebin_machine::{Kernel, Process, println};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Source, Tree};
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     let procs = purebin_posix::spawn::Processes::new();
@@ -21,7 +21,7 @@ fn setup(k: &mut Kernel) {
     src.file("/in.txt", b"one\n");
     // What both get: their files, stdio, exit.
     let common = move |p: &'static Process, fds: &'static Fds, files: &'static Files| {
-        purebin::syscalls!(p, {
+        purebin_machine::syscalls!(p, {
             SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
             GETPID          => purebin_posix::process::getpid,
             IOCTL           => purebin_posix::console::ioctl_not_a_tty,
@@ -40,13 +40,13 @@ fn setup(k: &mut Kernel) {
         });
     };
 
-    let reader = procs.program(k, "reader", purebin::include_aligned!("../bin/reader"), common);
+    let reader = procs.program(k, "reader", purebin_machine::include_aligned!("../bin/reader"), common);
 
     // The parent and the reader it starts: one file system.
-    let parent = k.process(purebin::include_aligned!("../bin/parent"), &["parent"]);
+    let parent = k.process(purebin_machine::include_aligned!("../bin/parent"), &["parent"]);
     let files = procs.process(parent, Tree::empty(), move |p, fds, files| {
         common(p, fds, files);
-        purebin::syscalls!(p, {
+        purebin_machine::syscalls!(p, {
             RT_SIGPROCMASK  => purebin_posix::signal::rt_sigprocmask_ignore,
             PIPE2           => purebin_posix::pipe::Pipes::new(fds).pipe2(),
             FCNTL           => fds.fcntl(),
@@ -65,7 +65,7 @@ fn setup(k: &mut Kernel) {
     // of /src: the reader's read counts as the parent's (they share one
     // read set), so a rule or a cache key would hold it.
     let reads = files.inputs()[1]; // [0]: the root's
-    k.exit_code(purebin::exit_code::phases(&[parent], move |_, _| {
+    k.exit_code(purebin_machine::exit_code::phases(&[parent], move |_, _| {
         println!("-- the program's reads of /src:");
         for line in reads.lines() {
             println!("{line}");

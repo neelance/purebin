@@ -8,10 +8,10 @@
 #![no_main]
 
 #[allow(unused_imports)]
-use purebin::{Ctx, Errno, Kernel, SysResult, nr, println};
+use purebin_machine::{Ctx, Errno, Kernel, SysResult, nr, println};
 use purebin_posix::fs::{Reads, Source, Tree};
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 /// Prints what `reads.changed()` says after the edit `what`.
 fn check(reads: &Reads, what: &str) {
@@ -21,7 +21,7 @@ fn check(reads: &Reads, what: &str) {
     }
 }
 
-purebin::handler! {
+purebin_machine::handler! {
     /// `exit_group(status)`: report the reads, try edits, end the kernel.
     fn exit_and_check(this: &(&'static Reads, &'static Source), ctx, status: i32) -> SysResult {
         let (reads, src) = *this;
@@ -78,7 +78,7 @@ purebin::handler! {
 }
 
 fn setup(k: &mut Kernel) {
-    let p = k.process(purebin::include_aligned!("../bin/reads"), &["reads"]);
+    let p = k.process(purebin_machine::include_aligned!("../bin/reads"), &["reads"]);
 
     let root = Tree::empty();
     let src = Source::new();
@@ -94,7 +94,7 @@ fn setup(k: &mut Kernel) {
     files.mount("/src", src); // a Source: an input, its reads recorded
     let reads = files.inputs()[1]; // [0]: the root's
 
-    purebin::syscalls!(p, {
+    purebin_machine::syscalls!(p, {
         SET_TID_ADDRESS   => purebin_posix::process::set_tid_address,
         IOCTL             => purebin_posix::console::ioctl_not_a_tty,
         OPENAT            => files.openat(),
@@ -110,7 +110,7 @@ fn setup(k: &mut Kernel) {
         SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
     });
     let edits: &'static (&'static Reads, &'static Source) = alloc_pair(reads, src);
-    purebin::syscalls!(p, {
+    purebin_machine::syscalls!(p, {
         EXIT_GROUP => move |ctx, args| exit_and_check(edits, ctx, args),
     });
     k.exit_code(p);

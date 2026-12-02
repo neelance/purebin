@@ -9,13 +9,13 @@
 
 extern crate alloc;
 
-use purebin::{Kernel, println};
+use purebin_machine::{Kernel, println};
 use purebin_map::{Map, files};
 use purebin_posix::run::Tool;
 use purebin_timeline::Timeline;
 use purebin_posix::fs::Tree;
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     let v0 = Tree::empty()
@@ -38,8 +38,8 @@ fn setup(k: &mut Kernel) {
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
     cache.use_for_runs(); // every run answered from the cache when it can be
 
-    let generate = Tool::new(k, "gen", purebin::include_aligned!("../bin/gen"), &["/"], |p, fds, files| {
-        purebin::syscalls!(p, {
+    let generate = Tool::new(k, "gen", purebin_machine::include_aligned!("../bin/gen"), &["/"], |p, fds, files| {
+        purebin_machine::syscalls!(p, {
             SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
             OPENAT          => files.openat(),
             READ            => fds.read(),
@@ -52,7 +52,7 @@ fn setup(k: &mut Kernel) {
         });
     });
     // "size" (`user/size.c`): gen's output at `/`.
-    let size = Tool::new(k, "size", purebin::include_aligned!("../bin/size"), &["/"], c_syscalls);
+    let size = Tool::new(k, "size", purebin_machine::include_aligned!("../bin/size"), &["/"], c_syscalls);
 
     // Per .def: gen on the input, then size on gen's output; only the
     // sizes are merged.
@@ -82,8 +82,8 @@ fn setup(k: &mut Kernel) {
 }
 
 /// What the C program here (musl, stdio) calls, of process `p`.
-fn c_syscalls(p: &purebin::Process, fds: &'static purebin_posix::fd::Fds, files: &'static purebin_posix::fs::Files) {
-    purebin::syscalls!(p, {
+fn c_syscalls(p: &purebin_machine::Process, fds: &'static purebin_posix::fd::Fds, files: &'static purebin_posix::fs::Files) {
+    purebin_machine::syscalls!(p, {
         SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
         SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
         IOCTL           => purebin_posix::console::ioctl_not_a_tty,

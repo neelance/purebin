@@ -44,7 +44,7 @@ _start:
 );
 
 unsafe extern "Rust" {
-    /// Defined by the program crate via `purebin::entry!`.
+    /// Defined by the program crate via `purebin_machine::entry!`.
     fn __purebin_setup(k: &mut crate::Kernel);
 }
 

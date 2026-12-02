@@ -5,7 +5,7 @@
 //! fill them.
 
 /// Declares a record of type `$ty` in section `$section` and gives
-/// `&'static` to it: `purebin::record!(".purebin_outbound", HostOutbound,
+/// `&'static` to it: `purebin_machine::record!(".purebin_outbound", HostOutbound,
 /// HostOutbound::new(host, port))`.
 #[macro_export]
 macro_rules! record {

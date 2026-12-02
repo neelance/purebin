@@ -25,9 +25,9 @@ extern crate alloc;
 #[path = "../../devserver/src/scenario.rs"]
 mod scenario;
 
-use purebin::Kernel;
+use purebin_machine::Kernel;
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     let cache = purebin_host::cache::open(purebin_host::host_cache!());

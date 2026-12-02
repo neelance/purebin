@@ -9,7 +9,7 @@
 //!
 //! Inside the graph: a node like any other. Runs one after another (a
 //! tool's, each with its own arguments) are phases of the kernel's exit
-//! code instead, outside the graph (`purebin::exit_code::phases`).
+//! code instead, outside the graph (`purebin_machine::exit_code::phases`).
 //!
 //! ```ignore
 //! let v0 = Tree::empty().file("/server.js", SERVER_JS);

@@ -2,8 +2,8 @@
 
 Tiny per-program kernels (Rust, AArch64, QEMU `virt`) that each run one Linux
 binary (static, or dynamically linked with its libraries as files). The
-goal and the principles: the `purebin` crate's docs
-(`crates/purebin/src/lib.rs`: a facade re-exporting `purebin-machine`). `docs/IDEAS.md` holds improvements
+goal and the principles: the `purebin-machine` crate's docs
+(`crates/purebin-machine/src/lib.rs`). `docs/IDEAS.md` holds improvements
 deferred until a program needs them. History is the git log: each
 commit message says what changed and why, with its code size (lines)
 against the estimate.
@@ -22,11 +22,10 @@ To write a kernel for a program, read `README.md` first.
     the last step waits outside). Tested on the host (`cargo test -p
     purebin-graph`; `xtask test` runs it). The machine doesn't know it:
     posix's `graph` module glues it on (the evaluator a subsystem).
-  - `purebin` (the facade harnesses use): the project's docs (goal,
-    principles) and `pub use purebin_machine::*`; library crates depend
-    on `purebin-machine` itself (their macros reach it through
-    `$crate::__machine`).
-  - `purebin-machine` (the machine processes run on): boot, mmu (page tables), trap (vectors, fault
+  - `purebin-machine` (the machine processes run on; its crate docs
+    hold the project's goal and principles; harnesses and library crates
+    depend on it by name, and library crates' macros reach it through
+    `$crate::__machine`): boot, mmu (page tables), trap (vectors, fault
     reports), syscall (dispatch, handler registration, `syscalls!`, stop
     reports, trace, exit summary), args (typed arguments, `handler!`),
     heap (kernel `alloc`), kernel (`Kernel`: what `setup` configures, its
@@ -214,10 +213,10 @@ root builds just `xtask`.
 ## Channels
 
 Records xtask reads (`.purebin_*` sections) are declared by macros
-(`host_dir!`, `outbound!`, ...) through `purebin::record!`: each record
+(`host_dir!`, `outbound!`, ...) through `purebin_machine::record!`: each record
 gets an input section of its own and no `#[used]`, so it's in the kernel
 exactly when the code declaring it is (`crates/purebin-machine/linker.ld` gathers
-them). `purebin::record` also fills their NUL-padded fields; xtask reads
+them). `purebin_machine::record` also fills their NUL-padded fields; xtask reads
 every `.purebin_*` section once per kernel (`Records`).
 
 - Program fd 1 and `println!` → UART → QEMU stdout (what tests compare).
@@ -269,7 +268,7 @@ every `.purebin_*` section once per kernel (`Records`).
 - Exported files (`files.export`): the kernel announces their addresses on the
   second UART, then waits after the exit marker; xtask copies them out of
   guest RAM over a QMP socket (`pmemsave`) and quits QEMU.
-- `purebin::exit(code)` → QEMU exit code. Kernel panic 101, unimplemented
+- `purebin_machine::exit(code)` → QEMU exit code. Kernel panic 101, unimplemented
   syscall 102, deadlock 103, a run aborted 104
   (`Process::abort`: the kernel couldn't give it an input; a tool's run
   retries it after a backoff), stopped behind a failure 105 (nothing can
@@ -282,13 +281,13 @@ every `.purebin_*` section once per kernel (`Records`).
   code (`setup`). Don't add config files or xtask options that change what a
   kernel does (inputs, arguments, handlers, memory); improve the library API
   instead. xtask options only choose how to run (`--emulate`, `trace --only`).
-  See the `purebin` crate's docs.
+  See the `purebin-machine` crate's docs.
 - **Computed or observed.** A run's result is computed from its inputs
   (reusable from the cache); a test's main output is observed under the
   test's conditions, its starting cache one of them (`xtask test`: a fresh
   one with only content-addressed data and labelled tools' records, so
   its runs execute). A result that depends on more than its
-  files names that state as an input. See the `purebin` crate's docs.
+  files names that state as an input. See the `purebin-machine` crate's docs.
 
 ## Gotchas
 

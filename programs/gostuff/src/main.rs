@@ -14,14 +14,14 @@ extern crate alloc;
 use alloc::format;
 use alloc::vec::Vec;
 
-use purebin::syscall::Errno;
-use purebin::{Kernel, Process};
+use purebin_machine::syscall::Errno;
+use purebin_machine::{Kernel, Process};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Source};
 use purebin_posix::run::Tool;
 use purebin_posix::spawn::Processes;
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 /// nixpkgs' Go, from Hydra's `nixpkgs:unstable:go.aarch64-linux` (build
 /// 354496167).
@@ -84,7 +84,7 @@ fn setup(k: &mut Kernel) {
     procs.on_exec(go_tool.program(), move |e| match tools.iter().find(|(path, _)| *path == e.full_path()) {
         Some((_, t)) => e.run(t),
         None => {
-            purebin::klog!("gostuff: refused exec of {}", e.full_path());
+            purebin_machine::klog!("gostuff: refused exec of {}", e.full_path());
             e.refuse(Errno::ENOENT)
         }
     });
@@ -100,7 +100,7 @@ fn setup(k: &mut Kernel) {
 
         // Go runtime startup: CPU count (GOMAXPROCS = 1), huge-page size and
         // cgroup limits (both ENOENT), std fd check, rlimit for os.
-        purebin::syscalls!(p, {
+        purebin_machine::syscalls!(p, {
             SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
             OPENAT            => files.openat(),
             FCNTL             => fds.fcntl(),
@@ -145,8 +145,8 @@ fn setup(k: &mut Kernel) {
     });
     let run = gostuff.run(&["gostuff"], &[build.output().at("/out").into()]);
     // The output is gostuff's; the kernel log says whether the build ran.
-    k.exit_code(purebin::exit_code::phases(&[purebin_posix::evaluate(run)], move |_, _| {
-        purebin::klog!("gostuff: built {}x, {} cache hits", build.executions(), build.hits());
+    k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(run)], move |_, _| {
+        purebin_machine::klog!("gostuff: built {}x, {} cache hits", build.executions(), build.hits());
     }));
 }
 
@@ -156,7 +156,7 @@ fn setup(k: &mut Kernel) {
 fn go_runtime(p: &'static Process, fds: &'static Fds, files: &'static Files) {
     let poll = purebin_posix::poll::Poll::new(fds);
     poll.register_epoll(p); // epoll_create1, epoll_ctl, epoll_pwait
-    purebin::syscalls!(p, {
+    purebin_machine::syscalls!(p, {
         SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
         PRLIMIT64         => purebin_posix::process::prlimit64,
         MMAP              => fds.mmap(), // the linker maps its output shared
@@ -194,7 +194,7 @@ fn go_runtime(p: &'static Process, fds: &'static Fds, files: &'static Files) {
 fn go_syscalls(p: &'static Process, fds: &'static Fds, files: &'static Files, procs: &'static Processes) {
     go_runtime(p, fds, files);
     let pipes = purebin_posix::pipe::Pipes::new(fds); // the tools' output, to the go command
-    purebin::syscalls!(p, {
+    purebin_machine::syscalls!(p, {
         // Its threads, and child processes (vfork, exec).
         CLONE             => procs.clone(),
         EXECVE            => procs.execve(),
@@ -228,11 +228,11 @@ fn go_syscalls(p: &'static Process, fds: &'static Fds, files: &'static Files, pr
 /// the linker's output (removed first, sized, mapped shared).
 fn tool_syscalls(p: &'static Process, fds: &'static Fds, files: &'static Files) {
     go_runtime(p, fds, files);
-    purebin::syscalls!(p, {
+    purebin_machine::syscalls!(p, {
         CLONE             => purebin_posix::thread::clone, // threads only
         UNLINKAT          => files.unlinkat(),
         FTRUNCATE         => fds.ftruncate(),
         // The linker preallocates its output; not supported (it goes on).
-        FALLOCATE         => |_ctx: &mut purebin::syscall::Ctx, _args: [u64; 6]| -> purebin::syscall::SysResult { Err(Errno::EOPNOTSUPP) },
+        FALLOCATE         => |_ctx: &mut purebin_machine::syscall::Ctx, _args: [u64; 6]| -> purebin_machine::syscall::SysResult { Err(Errno::EOPNOTSUPP) },
     });
 }

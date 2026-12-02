@@ -516,7 +516,7 @@ pub(crate) fn trampoline<F: HandlerFn>(data: &[usize; HANDLER_DATA / 8], ctx: &m
 /// implied); the same as a `p.syscall(...)` per line:
 ///
 /// ```ignore
-/// purebin::syscalls!(p, {
+/// purebin_machine::syscalls!(p, {
 ///     READ       => fds.read(),
 ///     MPROTECT   => purebin_posix::ignore,        // Shortcut: all pages stay RWX
 ///     EXIT_GROUP => purebin_posix::process::exit,

@@ -5,12 +5,12 @@
 #![no_std]
 #![no_main]
 
-use purebin::Kernel;
+use purebin_machine::Kernel;
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.process(purebin::include_aligned!("../bin/mounts"), &["mounts"]);
+    let p = k.process(purebin_machine::include_aligned!("../bin/mounts"), &["mounts"]);
 
     // Three trees: the root, another at /mnt (both written in the
     // program's layer), and a read-only one at /ro.
@@ -20,7 +20,7 @@ fn setup(k: &mut Kernel) {
     files.mount_read_only("/ro", purebin_posix::fs::Tree::empty().file("/data.txt", b"read-only data").file("/sub/x.txt", b"x"));
 
     // Static musl C.
-    purebin::syscalls!(p, {
+    purebin_machine::syscalls!(p, {
         SET_TID_ADDRESS   => purebin_posix::process::set_tid_address,
         IOCTL             => purebin_posix::console::ioctl_not_a_tty,
         EXIT_GROUP        => purebin_posix::process::exit,

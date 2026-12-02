@@ -4,20 +4,20 @@
 #![no_std]
 #![no_main]
 
-use purebin::{Kernel, println};
+use purebin_machine::{Kernel, println};
 use purebin_map::Map;
 use purebin_posix::run::Tool;
 use purebin_posix::fs::Source;
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     let input = Source::new();
     input.file("/a.txt", b"from a\n").file("/b.txt", b"from b\n");
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
     cache.use_for_runs(); // every run answered from the cache when it can be
-    let copy = Tool::new(k, "slowcopy", purebin::include_aligned!("../bin/slowcopy"), &["/"], |p, fds, files| {
-        purebin::syscalls!(p, {
+    let copy = Tool::new(k, "slowcopy", purebin_machine::include_aligned!("../bin/slowcopy"), &["/"], |p, fds, files| {
+        purebin_machine::syscalls!(p, {
             SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
             NANOSLEEP       => purebin_posix::thread::nanosleep,
             SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
@@ -52,7 +52,7 @@ fn setup(k: &mut Kernel) {
         let _ = on_slow;
         g.merge(on_quick);
     });
-    k.exit_code(purebin::exit_code::phases(&[purebin_posix::evaluate(step)], move |_, _| {
+    k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(step)], move |_, _| {
         let y = step.reader().tree().read("/y.txt");
         println!("y.txt: {}", y.as_deref().map_or("(none)", |b| core::str::from_utf8(b).unwrap_or("?")).trim_end());
         println!("slowcopy ran {}x", copy.runs());

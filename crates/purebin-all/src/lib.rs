@@ -1,12 +1,12 @@
 //! Every purebin crate in one place (for `cargo doc`), and the check that
-//! every entry of the ready-made handler list (`purebin::ready`, which
+//! every entry of the ready-made handler list (`purebin_machine::ready`, which
 //! only has strings) names a real handler: `ready_list.rs` included with
 //! macros that make each path a `const` (no code or data). `cargo xtask
 //! test` builds this crate.
 
 #![no_std]
 
-pub use purebin;
+pub use purebin_machine as machine;
 pub use purebin_dashboard as dashboard;
 pub use purebin_fetch as fetch;
 pub use purebin_dashboard_files as dashboard_files;
@@ -18,7 +18,7 @@ pub use purebin_node as node;
 pub use purebin_posix as posix;
 pub use purebin_timeline as timeline;
 
-use purebin::{Handler, nr};
+use purebin_machine::{Handler, nr};
 
 /// A plain handler: the path must be a [`Handler`].
 macro_rules! r {

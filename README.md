@@ -4,8 +4,8 @@ Tiny per-program kernels (Rust, AArch64, QEMU `virt`) that each run one
 Linux binary: static, or dynamically linked with its libraries as files.
 You don't implement Linux; you implement exactly the syscalls this binary
 makes, with whatever shortcuts are safe for it. The goal and the
-principles ("Code, not configuration"): the `purebin` crate's docs
-(`crates/purebin/src/lib.rs`).
+principles ("Code, not configuration"): the `purebin-machine` crate's
+docs (`crates/purebin-machine/src/lib.rs`).
 
 A kernel is defined by its **harness**: `programs/<name>/src/main.rs`,
 the Rust code (`setup`) that says which programs run, which syscalls each
@@ -141,8 +141,7 @@ network code):
 | Crate | What |
 |---|---|
 | `purebin-graph` | the graph a kernel evaluates (`Node`, `ExitCode`), its scheduler's step and goals (`Evaluator`); tested on the host |
-| `purebin` | the facade harnesses use: the project's docs, and `purebin-machine` re-exported |
-| `purebin-machine` | the machine: `Kernel`, programs and processes, memory, traps, threads, the syscall table, reports, the exit sources and the idle loop |
+| `purebin-machine` | the machine (and, in its crate docs, the project's goal and principles): `Kernel`, programs and processes, memory, traps, threads, the syscall table, reports, the exit sources and the idle loop |
 | `purebin-posix` | the graph's evaluator (`graph`, `purebin_posix::evaluate`), files, descriptors, pipes, poll, memory, processes, threads, time, `spawn`, `run` |
 | `purebin-net` | TCP between programs; ports from the host, outbound destinations |
 | `purebin-host` | host directories over 9P (`host_dir!`), the action cache (`cache`) |
@@ -155,12 +154,12 @@ network code):
 Harnesses name every crate by its name (`purebin_posix::fs::Tree`).
 
 ```rust
-use purebin::{Errno, Kernel};
+use purebin_machine::{Errno, Kernel};
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.process(purebin::include_aligned!("../bin/hello"), &["hello"]); // ELF, argv
+    let p = k.process(purebin_machine::include_aligned!("../bin/hello"), &["hello"]); // ELF, argv
     p.env(&["HOME=/"]);                                     // optional
 
     // Subsystems, only if the program needs them (see "Subsystems" below).
@@ -170,7 +169,7 @@ fn setup(k: &mut Kernel) {
     fds.stdin(include_bytes!("../files/input.txt"));        // optional (or b"...")
     let files = purebin_posix::fs::Files::new(fds, root);             // paths; root at /
 
-    purebin::syscalls!(p, {                                 // the syscall table
+    purebin_machine::syscalls!(p, {                                 // the syscall table
         OPENAT     => files.openat(),                       // ready-made, bound
         READ       => fds.read(),
         WRITE      => fds.write(),
@@ -182,7 +181,7 @@ fn setup(k: &mut Kernel) {
     k.exit_code(p);                                         // the output: p's exit status
 }
 
-purebin::handler! {
+purebin_machine::handler! {
     /// `umask(mask)`: shortcut, every file is 0644 so the mask never matters.
     fn my_umask(_ctx, _mask: u32) -> SysResult {
         Ok(0o022)
@@ -203,7 +202,7 @@ purebin::handler! {
   the producer in the exit code too (`first_failure(&[build, run])`) to
   have its failure as the result; else the kernel stops with 105 and
   names it. Phases, one after another:
-  `purebin::exit_code::phases(&[a, b], |i, status| ..)`, each source
+  `purebin_machine::exit_code::phases(&[a, b], |i, status| ..)`, each source
   begun once the one before it is known and reported, the code the
   last one's; one phase is a report once the code is known. `k.serve(..)` names a process or
   an evaluated run that runs for what it does (a server). A kernel with
@@ -221,7 +220,7 @@ purebin::handler! {
     order (trailing ones can be left out): `u64`, `usize`, `i64`, `u32`,
     `i32`, `FdNum`, `UserPtr<T>` (a checked pointer: `.read(ctx)`,
     `.write(ctx, v)`, for `u8` also `.bytes(ctx, len)`, `.cstr(ctx,
-    max)`). See `purebin::args`, and `crates/purebin-posix/src/` for many
+    max)`). See `purebin_machine::args`, and `crates/purebin-posix/src/` for many
     examples.
   - A plain `fn(ctx: &mut Ctx, args: [u64; 6]) -> SysResult`.
   - A closure for one-liners. It may capture up to 16 bytes of `Copy`
@@ -238,7 +237,7 @@ purebin::handler! {
   handler with `fds.install(...)`; see `purebin_posix::fd`'s docs.
 - A handler never waits: it calls `ctx.block(key, deadline, on_wake)`
   and returns, and another handler `thread::wake(key, n)`s it; see
-  `purebin::thread`.
+  `purebin_machine::thread`.
 
 ## Subsystems
 
@@ -376,7 +375,7 @@ Prefer the smallest behavior that keeps *this* program correct:
 - Binaries aren't committed: xtask builds `bin/` from the source in
   `user/` (C files by itself, anything else by `user/build.sh`), and `xtask run/trace/test` runs it whenever the
   source changed (a stamp in `bin/`; about 2 s for all of them from
-  scratch). They're embedded with `purebin::include_aligned!("../bin/x")`.
+  scratch). They're embedded with `purebin_machine::include_aligned!("../bin/x")`.
   Large is fine: pages are mapped in place, shared and copied on write.
   Other programs come from the Nix store (`purebin_fetch::nix`,
   `purebin_node`), fetched and cached by the kernel. A link in `bin/` to
@@ -441,7 +440,7 @@ Where to read on:
 | a program from the Nix store | `purebin_fetch::nix` | `programs/nix-hello` |
 | a git repository's tree | `purebin_git::Git` | `programs/git-tree` |
 | a file pinned by hash | `purebin_fetch::download` | |
-| report once the output is known, runs one after another | `purebin::exit_code::phases` | `programs/child-reads`, `programs/nix-hello` |
+| report once the output is known, runs one after another | `purebin_machine::exit_code::phases` | `programs/child-reads`, `programs/nix-hello` |
 | watch it live | `purebin_dashboard`, `purebin_dashboard_files` | `programs/devserver-host` |
 
 Work runs on demand: a value (an output, a map's tree, a checkout, a

@@ -3,12 +3,12 @@
 #![no_std]
 #![no_main]
 
-use purebin::Kernel;
+use purebin_machine::Kernel;
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.process(purebin::include_aligned!("../bin/files"), &["files", "/"]);
+    let p = k.process(purebin_machine::include_aligned!("../bin/files"), &["files", "/"]);
 
     // Files (a tree at /, which the program writes over in its layer),
     // file descriptors (stdin, stdout, stderr, open files) and the path
@@ -22,7 +22,7 @@ fn setup(k: &mut Kernel) {
     files.export("/out/report.txt");
 
     // Startup (musl + Zig's malloc).
-    purebin::syscalls!(p, {
+    purebin_machine::syscalls!(p, {
         SET_TID_ADDRESS   => purebin_posix::process::set_tid_address,
         SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
         MMAP              => purebin_posix::mem::mmap,

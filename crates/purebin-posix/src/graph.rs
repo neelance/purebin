@@ -104,7 +104,7 @@ impl ExitSource for Evaluated {
 
 /// `code`, a node of the graph (a tool's run, a timeline's, [`merge`] or
 /// [`first_failure`] of several), as an exit source
-/// (`k.exit_code`, `k.serve`, `purebin::exit_code::phases`): the evaluator
+/// (`k.exit_code`, `k.serve`, `purebin_machine::exit_code::phases`): the evaluator
 /// computes it once it's begun.
 pub fn evaluate(code: &'static dyn ExitCode) -> &'static Evaluated {
     graph();

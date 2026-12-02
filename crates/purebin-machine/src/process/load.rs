@@ -110,7 +110,7 @@ struct Loaded {
 
 /// Maps one `PT_LOAD` segment: file bytes `offset..offset+filesz` at
 /// `start`, zeros up to `end`. If the ELF's bytes are page-aligned
-/// (`purebin::include_aligned!`, a file in frames: [`Bytes::frame_at`](crate::Bytes::frame_at)),
+/// (`purebin_machine::include_aligned!`, a file in frames: [`Bytes::frame_at`](crate::Bytes::frame_at)),
 /// every page that lies entirely in the file's bytes is mapped to those
 /// bytes themselves, shared and copy-on-write (as Linux maps a file's
 /// pages; the mapping holds them); only pages with `.bss` in them, or past

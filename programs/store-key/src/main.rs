@@ -11,11 +11,11 @@
 
 extern crate alloc;
 
-use purebin::{Kernel, println};
+use purebin_machine::{Kernel, println};
 use purebin_posix::fs::Var;
 use purebin_posix::run::Tool;
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 /// npm of Node 26 and of Node 24 (`purebin_node`'s pins).
 const NPM_26: &str = "/nix/store/qpn3y9jwcdjz6mvvha52nz7z0927q6gi-nodejs-slim-26.13.1-npm";
@@ -29,13 +29,13 @@ fn setup(k: &mut Kernel) {
     // "version" (`user/version.c`): npm's version from
     // `/src/package.json` (npm's tree there, `lib/node_modules/npm` of its
     // store path); its root a scratch tree.
-    let version = Tool::new(k, "version", purebin::include_aligned!("../bin/version"), &["/src"], c_syscalls);
+    let version = Tool::new(k, "version", purebin_machine::include_aligned!("../bin/version"), &["/src"], c_syscalls);
     let src = |npm| nix.closure(npm).tree("lib/node_modules/npm");
     let a = version.run(&["version"], &[src(NPM_26).into()]);
     let b = version.run(&["version"], &[src(NPM_24).into()]);
     // The output: both runs' statuses (b's output, read below).
     let ran = purebin_posix::graph::first_failure(&[a, b]);
-    k.exit_code(purebin::exit_code::phases(&[purebin_posix::evaluate(ran)], move |_, _| {
+    k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(ran)], move |_, _| {
         let text = b.output().tree().read("/out/result.txt");
         let text = text.as_deref().unwrap_or(b"(nothing)\n");
         println!("b's output: {}", core::str::from_utf8(text).unwrap_or("?").trim_end());
@@ -44,8 +44,8 @@ fn setup(k: &mut Kernel) {
 }
 
 /// What the C program here (musl, stdio) calls, of process `p`.
-fn c_syscalls(p: &purebin::Process, fds: &'static purebin_posix::fd::Fds, files: &'static purebin_posix::fs::Files) {
-    purebin::syscalls!(p, {
+fn c_syscalls(p: &purebin_machine::Process, fds: &'static purebin_posix::fd::Fds, files: &'static purebin_posix::fs::Files) {
+    purebin_machine::syscalls!(p, {
         SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
         SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
         IOCTL           => purebin_posix::console::ioctl_not_a_tty,

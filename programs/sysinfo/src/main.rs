@@ -3,13 +3,13 @@
 #![no_std]
 #![no_main]
 
-use purebin::{Errno, Kernel};
+use purebin_machine::{Errno, Kernel};
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.process(purebin::include_aligned!("../bin/sysinfo"), &["sysinfo"]);
-    purebin::syscalls!(p, {
+    let p = k.process(purebin_machine::include_aligned!("../bin/sysinfo"), &["sysinfo"]);
+    purebin_machine::syscalls!(p, {
         SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
         IOCTL           => purebin_posix::console::ioctl_not_a_tty,
         WRITEV          => purebin_posix::console::writev,

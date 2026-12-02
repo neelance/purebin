@@ -120,7 +120,7 @@ impl Kernel {
     /// while a server or a run it doesn't depend on still runs or watches.
     /// Said once.
     pub fn exit_code(&mut self, source: &'static dyn ExitSource) {
-        assert!(self.result.is_none(), "exit_code: the kernel has one exit code; merge several (purebin::exit_code)");
+        assert!(self.result.is_none(), "exit_code: the kernel has one exit code; merge several (purebin_machine::exit_code)");
         self.sources.push(source, "exit sources");
         self.result = Some(source);
     }

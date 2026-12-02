@@ -3,9 +3,9 @@
 
 use std::io::BufRead;
 
-/// Must match `purebin::console::EXIT_MARKER`.
+/// Must match `purebin_machine::console::EXIT_MARKER`.
 const EXIT_MARKER: &[u8] = b"\x1bpurebin-exit=";
-/// Must match `purebin::console::FILE_MARKER`.
+/// Must match `purebin_machine::console::FILE_MARKER`.
 const FILE_MARKER: &[u8] = b"\x1bpurebin-file=";
 
 pub enum Event {

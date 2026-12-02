@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-purebin = { path = "../../crates/purebin" }
+purebin-machine = { path = "../../crates/purebin-machine" }
 purebin-dashboard = { path = "../../crates/purebin-dashboard" }
 purebin-dashboard-files = { path = "../../crates/purebin-dashboard-files" }
 purebin-fetch = { path = "../../crates/purebin-fetch" }

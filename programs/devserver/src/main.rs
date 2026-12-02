@@ -19,10 +19,10 @@ use alloc::string::String;
 
 use purebin_graph::ExitCode;
 use purebin_graph::Node;
-use purebin::{Kernel, print, println};
+use purebin_machine::{Kernel, print, println};
 use purebin_posix::run::{Run, Tool};
 
-purebin::entry!(setup);
+purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     // The app's versions, one after another: each a tree made from the
@@ -72,9 +72,9 @@ fn setup(k: &mut Kernel) {
     // what the port serves (`net.serving`), so it executes again only
     // when that changes, and is answered from the cache when it's what
     // was served before.
-    let fetch = Tool::new(k, "fetch", purebin::include_aligned!("../bin/fetch"), &["/serving"], move |p, fds, _files| {
+    let fetch = Tool::new(k, "fetch", purebin_machine::include_aligned!("../bin/fetch"), &["/serving"], move |p, fds, _files| {
         purebin_net::Sockets::new(s.net, fds).register(p);
-        purebin::syscalls!(p, {
+        purebin_machine::syscalls!(p, {
             SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
             IOCTL           => purebin_posix::console::ioctl_not_a_tty,
             WRITE           => fds.write(),
@@ -113,7 +113,7 @@ fn setup(k: &mut Kernel) {
             println!("-- {next}");
         }
     });
-    k.exit_code(purebin::exit_code::phases(&[purebin_posix::evaluate(versions), purebin_posix::evaluate(tree)], move |i, _| {
+    k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(versions), purebin_posix::evaluate(tree)], move |i, _| {
         if i == 1 {
             print!("{}", response(tree));
             println!("-- done");
@@ -124,7 +124,7 @@ fn setup(k: &mut Kernel) {
 /// What `run` (a `fetch`) printed: its output's `/out/response`.
 fn response(run: &'static Run) -> String {
     let out = run.outcome().map(|(_, t)| t).unwrap_or_else(Tree::empty);
-    String::from_utf8_lossy(&out.read("/out/response").unwrap_or(purebin::Bytes::EMPTY)).into_owned()
+    String::from_utf8_lossy(&out.read("/out/response").unwrap_or(purebin_machine::Bytes::EMPTY)).into_owned()
 }
 
 /// A client's answer for the version being observed: its run's status
