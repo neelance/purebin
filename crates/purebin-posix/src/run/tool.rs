@@ -111,13 +111,11 @@ impl Tool {
         tool
     }
 
-    /// As [`new`](Self::new), the binary at `path` in each execution's
-    /// files (a store path's, among its inputs).
-    pub fn at(k: &mut Kernel, name: &'static str, path: &'static str, mounts: &[&'static str], setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static) -> &'static Tool {
-        Tool::of(k.program_at(name, path), mounts, setup)
-    }
-
-    fn of(template: &'static Program, mounts: &[&'static str], setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static) -> &'static Tool {
+    /// As [`new`](Self::new), its processes `template`'s (its name the
+    /// tool's): a binary in each execution's files, e.g. a store path's
+    /// among its inputs (`k.program_at(name, path)`). An embedded binary
+    /// is [`new`](Self::new)'s: its hash is in the runs' keys.
+    pub fn of(template: &'static Program, mounts: &[&'static str], setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static) -> &'static Tool {
         let name = template.name();
         assert!(mounts.iter().skip(1).all(|at| *at != "/"), "tool {name}: / is the first mount point, or none");
         for at in mounts {

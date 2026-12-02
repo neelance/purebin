@@ -30,7 +30,7 @@ fn setup(k: &mut Kernel) {
         .file("/src/data/config.json", include_bytes!("../files/src/data/config.json"))
         .file("/node_modules/tiny-format/package.json", include_bytes!("../files/node_modules/tiny-format/package.json"))
         .file("/node_modules/tiny-format/lib/index.js", include_bytes!("../files/node_modules/tiny-format/lib/index.js"));
-    let tool = Tool::at(k, "esbuild", esbuild.file("bin/esbuild"), &["/nix/store"], move |p, fds, files| {
+    let tool = Tool::of(k.program_at("esbuild", esbuild.file("bin/esbuild")), &["/nix/store"], move |p, fds, files| {
         let poll = purebin_posix::poll::Poll::new(fds);
         // glibc's loader and start (nixpkgs builds esbuild with cgo: it's
         // linked against glibc): the libraries mapped from the store.

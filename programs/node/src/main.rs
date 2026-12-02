@@ -22,7 +22,7 @@ fn setup(k: &mut Kernel) {
     // /proc/self/exe in its root; what Node itself needs: the loader,
     // memory, threads, clocks, libuv's event loop, stdio
     // (purebin_node::Node::register; nothing outside the kernel).
-    let node_tool = Tool::at(k, "node", node.exe(), &["/nix/store"], move |p, fds, files| node.register(p, fds, files));
+    let node_tool = Tool::of(k.program_at("node", node.exe()), &["/nix/store"], move |p, fds, files| node.register(p, fds, files));
     node_tool.root(node.with_exe(purebin_posix::fs::Tree::empty()));
     let e = node_tool.run(&["node", "-e", "console.log(\"Hello from Node\", process.version, 6 * 7)"], &[node.store().into()]);
 

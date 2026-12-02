@@ -36,7 +36,7 @@ fn setup(k: &mut Kernel) {
 fn shell(k: &mut Kernel, name: &'static str, sqlite: &'static Closure, argv: &[&str], root: purebin_posix::fs::Tree, stdin: &'static [u8]) -> &'static Run {
     // Its closure at /nix/store, where its loader (PT_INTERP), glibc and
     // zlib are, by full path.
-    let tool = Tool::at(k, name, sqlite.file("bin/sqlite3"), &["/nix/store"], move |p, fds, files| {
+    let tool = Tool::of(k.program_at(name, sqlite.file("bin/sqlite3")), &["/nix/store"], move |p, fds, files| {
         fds.stdin(stdin);
 
         purebin_posix::fs::glibc(p, fds, files);
