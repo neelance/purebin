@@ -5,6 +5,8 @@ written, but /tmp (the default) (status Some(0)):
   /out/result.txt: "result\n"
 everything (status Some(0)):
   /a.txt: "a\nand more\n"
+  /bin/
+  /bin/change: "?"
   /empty/
   /keep/
   /keep/c.txt: "c\n"

@@ -24,7 +24,7 @@ fn setup(k: &mut Kernel) {
     let store = Tree::empty().file("/s.txt", b"stored\n");
     // A tool: its runs' inputs at /in and /store (read-only), its root a
     // tree it writes over.
-    let tool = Tool::new(k.program("overlay", purebin_machine::include_aligned!("../bin/overlay")), &["/in", "/store"], |p, fds, files| {
+    let tool = Tool::new(k, "overlay", "/bin/overlay", &["/in", "/store"], |p, fds, files| {
         purebin_posix::process::startup(p);
         purebin_posix::fd::io(p, fds);
         purebin_machine::syscalls!(p, {
@@ -38,7 +38,7 @@ fn setup(k: &mut Kernel) {
             MMAP       => fds.mmap(),
             MUNMAP     => fds.munmap(),
         });
-    });
+    }).files("/bin", purebin_posix::fs::Tree::empty().executable("/overlay", purebin_machine::include_aligned!("../bin/overlay")));
     tool.root(Tree::empty().file("/etc/greeting", b"hello\n").dir("/tmp")).read_only("/store");
     // Once more, to see what's left of the first run: the second
     // execution starts with an empty layer.

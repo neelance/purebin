@@ -29,14 +29,14 @@ fn setup(k: &mut Kernel) {
     input.file("/a.def", b"struct alpha\n");
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
     cache.use_for_runs(); // every run answered from the cache when it can be
-    let generate = purebin_posix::run::Tool::new(k.program("gen", purebin_machine::include_aligned!("../bin/gen")), &["/"], |p, fds, files| {
+    let generate = purebin_posix::run::Tool::new(k, "gen", "/bin/gen", &["/"], |p, fds, files| {
         purebin_posix::process::startup(p);
         purebin_posix::fd::io(p, fds);
         purebin_machine::syscalls!(p, {
             OPENAT  => files.openat(),
             MKDIRAT => files.mkdirat(),
         });
-    });
+    }).files("/bin", purebin_posix::fs::Tree::empty().executable("/gen", purebin_machine::include_aligned!("../bin/gen")));
     let _step = purebin_map::Map::new("gen", input, move |tree, g| {
         for path in purebin_map::files(tree).iter().filter(|p| p.ends_with(".def")) {
             let run = g.run(generate, &["gen", path], &[input.into()]);
@@ -59,11 +59,11 @@ fn setup(k: &mut Kernel) {
 /// The tool "say" (`user/say.c`): prints its first argument, exits with
 /// its second (0 if none).
 fn say(k: &mut Kernel) -> &'static purebin_posix::run::Tool {
-    purebin_posix::run::Tool::new(k.program("say", purebin_machine::include_aligned!("../bin/say")), &[], |p, fds, _| {
+    purebin_posix::run::Tool::new(k, "say", "/bin/say", &[], |p, fds, _| {
         purebin_posix::process::startup(p);
         purebin_machine::syscalls!(p, {
             WRITEV => fds.writev(),
         });
-    })
+    }).files("/bin", purebin_posix::fs::Tree::empty().executable("/say", purebin_machine::include_aligned!("../bin/say")))
 }
 

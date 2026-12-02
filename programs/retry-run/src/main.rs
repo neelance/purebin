@@ -37,7 +37,7 @@ impl ExitCode for Thrice {
 }
 
 fn setup(k: &mut Kernel) {
-    let tool = Tool::new(k.program("writer", purebin_machine::include_aligned!("../bin/writer")), &[], |p, fds, files| {
+    let tool = Tool::new(k, "writer", "/bin/writer", &[], |p, fds, files| {
         files.ram_limit(256 << 10); // the writer wants 1 MiB
         purebin_posix::process::startup(p);
         purebin_posix::mem::heap(p);
@@ -45,7 +45,7 @@ fn setup(k: &mut Kernel) {
         purebin_machine::syscalls!(p, {
             OPENAT => files.openat(),
         });
-    });
+    }).files("/bin", purebin_posix::fs::Tree::empty().executable("/writer", purebin_machine::include_aligned!("../bin/writer")));
     tool.root(Tree::empty().dir("/tmp")).retry_backoff(50, 1_000);
     let run = tool.run(&["writer"], &[]);
     let thrice: &'static Thrice = alloc::boxed::Box::leak(alloc::boxed::Box::new(Thrice(run)));

@@ -22,12 +22,12 @@ struct Reports(Cell<usize>);
 unsafe impl Sync for Reports {}
 
 fn setup(k: &mut Kernel) {
-    let hello = purebin_posix::run::Tool::new(k.program("hello", purebin_machine::include_aligned!("../bin/hello")), &[], |p, _, _| {
+    let hello = purebin_posix::run::Tool::new(k, "hello", "/bin/hello", &[], |p, _, _| {
         purebin_machine::syscalls!(p, {
             WRITE      => purebin_posix::console::write,
             EXIT_GROUP => purebin_posix::process::exit,
         });
-    });
+    }).files("/bin", purebin_posix::fs::Tree::empty().executable("/hello", purebin_machine::include_aligned!("../bin/hello")));
     let mut code: &'static dyn purebin_graph::ExitCode = hello.run(&["hello"], &[]);
     for i in 0..DEPTH {
         code = purebin_timeline::steps(code, 1, move |_, status| {

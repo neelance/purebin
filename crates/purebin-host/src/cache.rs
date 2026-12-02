@@ -162,11 +162,6 @@ impl Cache {
             }
             id.push(0);
         }
-        if let Some(binary) = run.binary {
-            id.extend_from_slice(b"binary\0");
-            id.extend_from_slice(hex(&binary).as_bytes());
-            id.push(0);
-        }
         for arg in purebin_machine::kernel_args::keyed() {
             id.extend_from_slice(arg.as_bytes());
             id.push(0);

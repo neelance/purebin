@@ -8,7 +8,8 @@ input at `/` in every way a run can: appends to `/a.txt`, deletes
 - the default (`purebin_posix::fs::written_except_tmp`): what it wrote, the empty
   directory it made included, without `/tmp`;
 - everything: the input with its changes (`/b.txt` isn't there: an
-  output has no whiteouts, a deleted file is just absent);
+  output has no whiteouts, a deleted file is just absent), and the
+  tool's own files (its binary at `/bin/change`);
 - `purebin_posix::fs::written_under(&["/out"])`, and `output().at("/out")`, that
   directory as a variable of its own.
 

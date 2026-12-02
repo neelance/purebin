@@ -21,16 +21,14 @@ pub struct RunKey {
     /// The tool's label, standing for what the kernel gives its processes
     /// (else the kernel image does).
     pub identity: Option<&'static str>,
-    /// The SHA-256 of the tool's binary, if it's embedded (one at a path
-    /// is read through an input: a store path's, by its name).
-    pub binary: Option<[u8; 32]>,
 }
 
 /// An engine's answer to a run about to decide ([`Engine::decide`]).
 pub enum Answer {
     /// A stored execution whose reads hold now: its exit status, output
     /// tree, terminal output and read sets (one per input, then the
-    /// tool's root's if it isn't an input: [`Tool::root`](super::Tool::root)).
+    /// tool's root's if it isn't an input: [`Tool::root`](super::Tool::root),
+    /// then its own files': [`Tool::files`](super::Tool::files)).
     Hit(u32, Tree, Vec<u8>, Vec<Vec<u8>>),
     /// An execution with the same key is in flight: decide again once
     /// this node is ready (that execution stored).

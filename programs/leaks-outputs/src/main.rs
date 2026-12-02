@@ -29,14 +29,14 @@ fn setup(k: &mut Kernel) {
     // and the latest one are replaced each time.
     let input = Source::new();
     input.file("/n", b"even");
-    let writer = Tool::new(k.program("writer", purebin_machine::include_aligned!("../bin/writer")), &["/in"], |p, fds, files| {
+    let writer = Tool::new(k, "writer", "/bin/writer", &["/in"], |p, fds, files| {
         purebin_posix::process::startup(p);
         purebin_posix::fd::io(p, fds);
         purebin_machine::syscalls!(p, {
             OPENAT    => files.openat(),
             SYMLINKAT => files.symlinkat(),
         });
-    });
+    }).files("/bin", purebin_posix::fs::Tree::empty().executable("/writer", purebin_machine::include_aligned!("../bin/writer")));
     let run = writer.run(&["writer"], &[input.into()]);
     let out = run.output().at("/out");
     let first: &'static Cell<(usize, usize)> = alloc::boxed::Box::leak(alloc::boxed::Box::new(Cell::new((0, 0))));

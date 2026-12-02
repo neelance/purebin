@@ -1,5 +1,5 @@
 the inputs
-  ls /: etc in out store tmp
+  ls /: bin etc in out store tmp
   ls /in: a.txt b.txt c.txt dir e.txt sub
 a file written in place (copied up)
   same st_dev and st_ino: yes

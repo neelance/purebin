@@ -40,8 +40,8 @@ run's argv (not part of the kernel image) are covered the same way.
 
 A tool keyed by a label (`Tool::identity`) has records that stand for
 any kernel: what the kernel image held for it must be in them. That's
-its root (`Tool::root`) (the harness's files: recorded as an input after
-the others) and its embedded binary (its SHA-256 in the key). Four tools
+its root (`Tool::root`) and its own files (`Tool::files`: its binary, at
+`/bin/conf`), the harness's, recorded as inputs after the others. Four tools
 of one name and label stand for four kernels: `a` executes, `b` (the
 same) waits for it and hits, `c` (another `/etc/conf.txt` in its root)
 and `d` (another binary, `user/conf2.c`, which writes "v2 " first) miss.

@@ -24,7 +24,7 @@ purebin_machine::entry!(setup);
 
 /// The tool "join"; its root is a scratch tree.
 fn join(k: &mut Kernel) -> &'static Tool {
-    Tool::new(k.program("join", purebin_machine::include_aligned!("../bin/join")), &["/src"], |p, fds, files| {
+    Tool::new(k, "join", "/bin/join", &["/src"], |p, fds, files| {
         purebin_posix::process::startup(p);
         purebin_posix::mem::heap(p);
         purebin_posix::fd::io(p, fds);
@@ -33,7 +33,7 @@ fn join(k: &mut Kernel) -> &'static Tool {
             NANOSLEEP       => purebin_posix::thread::nanosleep,
             OPENAT          => files.openat(),
         });
-    })
+    }).files("/bin", purebin_posix::fs::Tree::empty().executable("/join", purebin_machine::include_aligned!("../bin/join")))
 }
 
 /// Moves `src` to its next version once `run`'s first execution has read

@@ -16,7 +16,7 @@ fn setup(k: &mut Kernel) {
     input.file("/a.txt", b"from a\n").file("/b.txt", b"from b\n");
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
     cache.use_for_runs(); // every run answered from the cache when it can be
-    let copy = Tool::new(k.program("slowcopy", purebin_machine::include_aligned!("../bin/slowcopy")), &["/"], |p, fds, files| {
+    let copy = Tool::new(k, "slowcopy", "/bin/slowcopy", &["/"], |p, fds, files| {
         purebin_posix::process::startup(p);
         purebin_posix::mem::heap(p);
         purebin_posix::fd::io(p, fds);
@@ -24,7 +24,7 @@ fn setup(k: &mut Kernel) {
             NANOSLEEP => purebin_posix::thread::nanosleep,
             OPENAT    => files.openat(),
         });
-    });
+    }).files("/bin", purebin_posix::fs::Tree::empty().executable("/slowcopy", purebin_machine::include_aligned!("../bin/slowcopy")));
     // The map keeps its runs in order (by arguments, then inputs), and the
     // scheduler advances the first one that can go:
     // - slow (300 ms) and quick (50 ms) run at once; quick ends first;

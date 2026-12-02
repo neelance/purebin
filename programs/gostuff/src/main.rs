@@ -63,7 +63,7 @@ fn setup(k: &mut Kernel) {
     // Telemetry off (else the go command maps counter files shared and
     // starts a sidecar process).
     let scratch = scratch.file("/tmp/.config/go/telemetry/mode", b"off");
-    let go_tool = Tool::new(k.program_at("go", go.file("bin/go")), &["/nix/store", "/src"], move |p, fds, files| {
+    let go_tool = Tool::new(k, "go", go.file("bin/go"), &["/nix/store", "/src"], move |p, fds, files| {
         files.mount("/dev", purebin_posix::fs::Dev::new()); // /dev/null
         procs.started(p, fds, files);
         go_syscalls(p, fds, files, procs);
@@ -95,7 +95,7 @@ fn setup(k: &mut Kernel) {
     // tree at /, written over in its layer), file descriptors (stdin,
     // stdout, stderr, open files), the path syscalls over them, and
     // eventfd/epoll.
-    let gostuff = Tool::new(k.program_at("gostuff", "/build/gostuff"), &["/build"], |p, fds, files| {
+    let gostuff = Tool::new(k, "gostuff", "/build/gostuff", &["/build"], |p, fds, files| {
         let poll = purebin_posix::poll::Poll::new(fds);
         purebin_posix::mem::heap(p); // Go reserves ~600 MiB of address space; mmap is demand-zero
         purebin_posix::fd::io(p, fds);

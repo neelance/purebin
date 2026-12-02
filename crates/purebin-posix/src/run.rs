@@ -320,7 +320,8 @@ impl Run {
     }
 
     /// What it is a function of, as a hash: its key (tool, arguments,
-    /// environment, label, binary) and its inputs (their trees' hashes):
+    /// environment, label), its inputs (their trees' hashes) and its
+    /// tool's own trees (root, files: its binary among them); inputs:
     /// while it executes, those its execution started with
     /// (an input changed in a way the execution didn't read leaves it as
     /// it is, and so its identity), else as they are now. The same
@@ -334,10 +335,9 @@ impl Run {
         let hashes = if running { self.started_with.borrow().clone() } else { self.hashes() };
         let k = &self.key;
         let mut text = alloc::format!("{}\0{}\0{}\0{:?}\0", k.name, k.argv.join("\0"), k.env.join("\0"), k.identity);
-        if let Some(b) = k.binary {
-            text += &purebin_machine::hash::hex(&b);
-        }
-        for h in hashes {
+        // The tool's own trees: its root and files (its binary among them).
+        let own = self.tool.root_base().into_iter().chain(self.tool.own_files().into_iter().map(|(_, v)| v));
+        for h in hashes.into_iter().chain(own.map(|v| v.tree().hash())) {
             text.push('\0');
             text += &purebin_machine::hash::hex(&h);
         }
@@ -353,7 +353,8 @@ impl Run {
         }
         let read = self.read.borrow();
         let root = self.tool.root_base().map(|_| "/");
-        self.tool.points.iter().copied().chain(root).zip(read.iter()).filter_map(|(at, set)| set.as_ref().map(|set| Reads::lines_of(at, set))).flatten().collect()
+        let own = self.tool.own_files().into_iter().map(|(at, _)| at);
+        self.tool.points.iter().copied().chain(root).chain(own).zip(read.iter()).filter_map(|(at, set)| set.as_ref().map(|set| Reads::lines_of(at, set))).flatten().collect()
     }
 
     /// Its tool's name.
@@ -396,13 +397,13 @@ impl Run {
         let label = self.label();
         let inputs = &self.inputs;
         // A record holds if what it read of each input is still so, and of
-        // the tool's root (the harness's: a labelled tool's records are
-        // kept across kernels).
-        let root = self.tool.root_base();
+        // the tool's root and own files (the harness's: a labelled tool's
+        // records are kept across kernels; an embedded binary among them).
+        let own: Vec<&'static dyn crate::fs::Var> = self.tool.root_base().into_iter().chain(self.tool.own_files().into_iter().map(|(_, v)| v)).collect();
         let holds = |sets: &[Vec<u8>]| {
-            sets.len() == inputs.len() + usize::from(root.is_some())
+            sets.len() == inputs.len() + own.len()
                 && inputs.iter().zip(sets).all(|(input, set)| input.holds(set))
-                && root.is_none_or(|root| Reads::hold_in(root, &sets[inputs.len()]))
+                && own.iter().zip(&sets[inputs.len()..]).all(|(var, set)| Reads::hold_in(*var, set))
         };
         let mut started = None;
         let mut start = || {

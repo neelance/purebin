@@ -127,7 +127,7 @@ fn setup(k: &mut Kernel) {
     // repositories as the last command left them; no network of its
     // own. What a run leaves is the repositories, whole (the next
     // command's input), and the hook's note.
-    let git_tool = Tool::new(k.program_at("git", git.file("bin/git")), &["/", "/nix/store", "/repo", "/copy", "/world"], move |p, fds, files| {
+    let git_tool = Tool::new(k, "git", git.file("bin/git"), &["/", "/nix/store", "/repo", "/copy", "/world"], move |p, fds, files| {
         files.mount("/dev", purebin_posix::fs::Dev::new());
         procs.started(p, fds, files);
         common(p, fds, files);

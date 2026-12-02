@@ -307,7 +307,7 @@ impl Git {
         // helper as children; no network. Its stdout and the clone are
         // its output. Its runs are labelled: a clone of a commit, and a
         // resolution as of a world state, stand for every kernel.
-        let tool = Tool::new(k.program_at("git", git.file("bin/git")), &["/", "/nix/store", "/world"], move |p, fds, files| {
+        let tool = Tool::new(k, "git", git.file("bin/git"), &["/", "/nix/store", "/world"], move |p, fds, files| {
             files.mount("/dev", purebin_posix::fs::Dev::new());
             procs.started(p, fds, files);
             syscalls::common(p, fds, files, procs);

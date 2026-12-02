@@ -107,7 +107,11 @@ To write a kernel for a program, read `README.md` first.
     alone: fetched only if the run must execute), and an execution is cancelled (the
     run executed again) once something it has read changed; an aborted
     one is retried after a backoff; a server is a run whose execution
-    doesn't end (`k.serve(purebin_posix::evaluate(run))`, `Run::execution_ready`); a tool may
+    doesn't end (`k.serve(purebin_posix::evaluate(run))`, `Run::execution_ready`); a tool
+    runs the binary at a path in its view (`Tool::new(k, name, path, ..)`:
+    in an input, or in its own files, the same for every run,
+    `tool.files(at, tree)`: an embedded binary,
+    `Tree::empty().executable(..)` at `/bin`); a tool may
     have a root (`tool.root(base)`) when no input is at `/`; an
     execution writes in its layer, which starts with an empty `/out`
     (the result, by convention); its output is what `tool.keep(filter)`

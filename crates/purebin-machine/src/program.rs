@@ -125,16 +125,6 @@ impl Program {
         self.state().envp = envp;
     }
 
-    /// Its binary if it's in the kernel image ([`Kernel::program`](crate::Kernel::program)),
-    /// else `None` (a path in its processes' files).
-    #[doc(hidden)]
-    pub fn embedded(&self) -> Option<&'static [u8]> {
-        match self.state().binary {
-            Binary::Elf(elf) => Some(elf),
-            Binary::Path(_) => None,
-        }
-    }
-
     /// Its binary for process `p` (the pages a process maps from it hold
     /// them): the embedded one, or the file at its path in `p`'s files (through its
     /// subsystems, [`Subsystem::file`]). `None` (logged): not there.

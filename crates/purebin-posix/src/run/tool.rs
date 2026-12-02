@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
 use purebin_machine::process::EXIT_ABORTED;
-use purebin_machine::{Ended, Process, Program};
+use purebin_machine::{Ended, Kernel, Process, Program};
 use purebin_graph::Node;
 use super::execution::{Execution, State as ExecutionState};
 use crate::fd::Fds;
@@ -101,9 +101,9 @@ pub struct Tool {
     root: Cell<Option<&'static dyn Var>>,
     /// What of an execution's view its output keeps ([`keep`](Self::keep)).
     keep: Cell<&'static dyn Fn(&[u8], OutputEntry) -> bool>,
-    /// Its binary's SHA-256, if it's embedded: in its
-    /// runs' keys.
-    binary: Option<[u8; 32]>,
+    /// Its own files, the same in every execution ([`files`](Self::files)):
+    /// where, and what.
+    own: RefCell<Vec<(&'static str, &'static dyn Var)>>,
     /// What its runs' records are keyed by instead of the kernel image
     /// ([`identity`](Self::identity)).
     identity: Cell<Option<&'static str>>,
@@ -120,20 +120,21 @@ pub struct Tool {
 }
 
 impl Tool {
-    /// A tool of `template` (named after it: its runs' records are under
-    /// that name), each execution a process of its own with its inputs at
-    /// `mounts` (absolute: one input per point, [`run`](Self::run));
-    /// `setup` gives each its syscall table. Its binary is embedded
-    /// (`k.program(name, elf)`: its hash is in the runs' keys) or a file
-    /// in each execution's files (`k.program_at(name, path)`, e.g. a store
-    /// path's among its inputs: in the runs' reads). Without `/` among the
-    /// mount points, an execution's root is [`root`](Self::root)'s (empty
-    /// unless given). Whatever an execution writes goes into its layer,
-    /// which starts with an empty `/out` (where its programs write their
-    /// result, by convention); its output is what [`keep`](Self::keep)
-    /// keeps of its view when it ends (by default what it wrote, but under
-    /// `/tmp`).
-    pub fn new(template: &'static Program, mounts: &[&'static str], setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static) -> &'static Tool {
+    /// A tool named `name` (its runs' records are under that name)
+    /// running the binary at `path` in each execution's files: a store
+    /// path's among its inputs, another run's output, or one of its own
+    /// files ([`files`](Self::files): an embedded binary, `Tree::executable`).
+    /// Each execution is a process of its own with its inputs at `mounts`
+    /// (absolute: one input per point, [`run`](Self::run)); `setup` gives
+    /// each its syscall table. The binary is read like any file: what a run
+    /// read of it is in its reads. Without `/` among the mount points, an
+    /// execution's root is [`root`](Self::root)'s (empty unless given).
+    /// Whatever an execution writes goes into its layer, which starts with
+    /// an empty `/out` (where its programs write their result, by
+    /// convention); its output is what [`keep`](Self::keep) keeps of its
+    /// view when it ends (by default what it wrote, but under `/tmp`).
+    pub fn new(k: &mut Kernel, name: &'static str, path: &'static str, mounts: &[&'static str], setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static) -> &'static Tool {
+        let template = k.program_at(name, path);
         let name = template.name();
         assert!(mounts.iter().skip(1).all(|at| *at != "/"), "tool {name}: / is the first mount point, or none");
         for at in mounts {
@@ -147,7 +148,7 @@ impl Tool {
             points,
             root: Cell::new(None),
             keep: Cell::new(&crate::fs::written_except_tmp),
-            binary: template.embedded().map(purebin_machine::hash::sha256),
+            own: RefCell::default(),
             identity: Cell::new(None),
             stdout_to: Cell::new(None),
             read_only: RefCell::default(),
@@ -167,6 +168,23 @@ impl Tool {
         assert!(self.points.first() != Some(&"/"), "tool {}: its root is an input", self.name);
         self.root.set(Some(root.var()));
         self
+    }
+
+    /// Its own files at mount point `at` (absolute, not `/`, none of its
+    /// inputs'), the same in every execution: e.g. its binary
+    /// (`Tree::empty().executable("/gen", GEN)` at `/bin`, the tool running
+    /// `/bin/gen`). Read-only; its reads are recorded after the root's,
+    /// like an input's. At setup, before its runs.
+    pub fn files(&'static self, at: &'static str, tree: Tree) -> &'static Tool {
+        assert!(at.starts_with('/') && at != "/" && !self.points.contains(&at), "tool {}: its own files at {at}: an absolute mount point, not / or an input's", self.name);
+        assert!(self.runs.borrow().is_empty(), "tool {}: its own files before its runs", self.name);
+        self.own.borrow_mut().push((at, tree.var()));
+        self
+    }
+
+    /// Its own files ([`files`](Self::files)): where, and what.
+    pub(super) fn own_files(&self) -> Vec<(&'static str, &'static dyn Var)> {
+        self.own.borrow().clone()
     }
 
     /// Its executions' root when none of its inputs is at `/` (an empty
@@ -219,9 +237,9 @@ impl Tool {
     /// `xtask test`s (`labelled/`), so a build step happens once. The label
     /// stands for what its read sets can't see: this tool's syscall table
     /// and how the library's handlers behave for it; change it when those
-    /// change in a way that matters. Its inputs and its root are in
-    /// the read sets (a store path by its name), an embedded binary's hash
-    /// in the key. At setup, before its runs.
+    /// change in a way that matters. Its inputs, its root and its own
+    /// files (its binary, if it's one of them) are in the read sets (a
+    /// store path by its name). At setup, before its runs.
     pub fn identity(&'static self, label: &'static str) -> &'static Tool {
         assert!(self.runs.borrow().is_empty(), "tool {}: identity before its runs", self.name);
         self.identity.set(Some(label));
@@ -273,7 +291,7 @@ impl Tool {
         if let Some(run) = self.runs.borrow().get(&id) {
             return run;
         }
-        let key = RunKey { name: String::from(self.name), argv: id.0.clone(), env: self.template.environment(), identity: self.identity.get(), binary: self.binary };
+        let key = RunKey { name: String::from(self.name), argv: id.0.clone(), env: self.template.environment(), identity: self.identity.get(),  };
         let run: &'static Run = Box::leak(Box::new(Run {
             tool: self,
             argv: id.0.clone(),
@@ -322,13 +340,16 @@ impl Tool {
                     files.mount(at, slot.mounted());
                 }
             }
+            for (at, var) in self.own_files() {
+                files.mount_read_only(at, Mounted::Var(var));
+            }
             files.fresh_dir("/out"); // where its result goes, by convention
             // One set per mount point, in order, then the root's (mounted
-            // first) if it isn't an input.
+            // first) if it isn't an input, then its own files'.
             let mut reads = files.inputs();
             if !root_input {
                 let root = reads.remove(0);
-                reads.push(root);
+                reads.insert(points.len(), root);
             }
             if let Some(path) = self.stdout_to.get() {
                 fds.stdout(crate::fd::Open::new(files.appender(path), crate::fd::O_WRONLY));

@@ -35,14 +35,14 @@ fn setup(k: &mut Kernel) {
         }
         Err(purebin_machine::syscall::Errno::EEXIST) // /out is there
     };
-    let generate = purebin_posix::run::Tool::new(k.program("gen", purebin_machine::include_aligned!("../bin/gen")), &["/", "/config"], move |p, fds, files| {
+    let generate = purebin_posix::run::Tool::new(k, "gen", "/bin/gen", &["/", "/config"], move |p, fds, files| {
         purebin_posix::process::startup(p);
         purebin_posix::fd::io(p, fds);
         purebin_machine::syscalls!(p, {
             OPENAT  => files.openat(),
             MKDIRAT => edit,
         });
-    });
+    }).files("/bin", purebin_posix::fs::Tree::empty().executable("/gen", purebin_machine::include_aligned!("../bin/gen")));
     // The config: an input of every run besides the map's own, at
     // /config.
     let step = purebin_map::Map::new("gen", input, move |tree, g| {

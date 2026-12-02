@@ -16,7 +16,7 @@ fn setup(k: &mut Kernel) {
     let node = purebin_node::Node::v26(downloads);
     // Node as a tool: the store (Node, its loader and libraries) at
     // /nix/store, the script and /proc/self/exe in its root.
-    let tool = Tool::new(k.program_at("node", node.exe()), &["/nix/store"], move |p, fds, files| node.register(p, fds, files));
+    let tool = Tool::new(k, "node", node.exe(), &["/nix/store"], move |p, fds, files| node.register(p, fds, files));
     tool.root(node.with_exe(purebin_posix::fs::Tree::empty().file("/bench.js", include_bytes!("../files/bench.js"))));
     // The second run once the first ended, so they don't share the CPU:
     // the same script with V8's interpreter only.

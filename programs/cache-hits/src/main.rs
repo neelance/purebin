@@ -79,21 +79,21 @@ fn hits(k: &mut Kernel) -> &'static dyn ExitCode {
 /// The tool `c` (`user/show.c`: shows what `/b/copy.txt` says), with
 /// `/src` and `/b` its inputs.
 fn show(k: &mut Kernel) -> &'static Tool {
-    Tool::new(k.program("c", purebin_machine::include_aligned!("../bin/show")), &["/src", "/b"], c_syscalls)
+    Tool::new(k, "c", "/bin/c", &["/src", "/b"], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().executable("/c", purebin_machine::include_aligned!("../bin/show")))
 }
 
 /// The tool "copy": `/src/in.txt` to `/out/copy.txt`, after a 50 ms sleep
 /// (`bin/copy`, from `user/copy.c`): the scheduler takes steps while an
 /// execution of it is in flight. Its root is a scratch tree.
 fn copy(k: &mut Kernel) -> &'static Tool {
-    Tool::new(k.program("copy", purebin_machine::include_aligned!("../bin/copy")), &["/src"], c_syscalls)
+    Tool::new(k, "copy", "/bin/copy", &["/src"], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().executable("/copy", purebin_machine::include_aligned!("../bin/copy")))
 }
 
 /// Part 2: runs of the tool "echo" (`user/echo.c`: its argument into
 /// `/out/said.txt`; no inputs, its root a scratch tree) with argv `one`
 /// and `two`; their report.
 fn argv(k: &mut Kernel) -> (&'static dyn ExitCode, impl Fn() + 'static) {
-    let echo = Tool::new(k.program("echo", purebin_machine::include_aligned!("../bin/echo")), &[], c_syscalls);
+    let echo = Tool::new(k, "echo", "/bin/echo", &[], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().executable("/echo", purebin_machine::include_aligned!("../bin/echo")));
     let a = echo.run(&["echo", "one"], &[]);
     let b = echo.run(&["echo", "two"], &[]);
     // Both runs' statuses; b's output.
@@ -125,7 +125,7 @@ fn labelled(k: &mut Kernel) -> (&'static dyn ExitCode, impl Fn() + 'static) {
 /// The tool "conf" (`elf`: copies `/etc/conf.txt` to `/out/conf.txt`)
 /// with `conf` in its root (`Tool::root`), labelled "conf 2"; its run.
 fn conf(k: &mut Kernel, elf: &'static [u8], conf: &'static [u8]) -> &'static Run {
-    let tool = Tool::new(k.program("conf", elf), &[], c_syscalls);
+    let tool = Tool::new(k, "conf", "/bin/conf", &[], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().executable("/conf", elf));
     tool.root(Tree::empty().file("/etc/conf.txt", conf)).identity("conf 2");
     tool.run(&["conf"], &[])
 }
