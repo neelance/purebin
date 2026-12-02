@@ -388,7 +388,7 @@ impl Fds {
 
     /// fd 1 writes to stderr (the kernel log, QEMU stderr): a program's
     /// chatter that isn't the kernel's output (`npm`'s summary). Still the
-    /// program's terminal output ([`Subsystem::process_wrote`](purebin_machine::subsystem::Subsystem::process_wrote)).
+    /// program's terminal output (a tool's run keeps it).
     pub fn stdout_to_stderr(&self) -> &Self {
         self.stdout(Open::new(Rc::new(Stderr), O_WRONLY))
     }
@@ -1023,7 +1023,7 @@ struct Stdout;
 impl OpenFile for Stdout {
     fn write(&self, _ctx: &mut Ctx, buf: &[u8], _off: usize) -> Result<usize, Errno> {
         purebin_machine::uart::write_bytes(buf);
-        purebin_machine::process::wrote_to_console(buf);
+        crate::console::wrote(buf);
         Ok(buf.len())
     }
     fn stat(&self) -> Stat {
@@ -1040,7 +1040,7 @@ struct Stderr;
 impl OpenFile for Stderr {
     fn write(&self, _ctx: &mut Ctx, buf: &[u8], _off: usize) -> Result<usize, Errno> {
         purebin_machine::console::write_stderr(buf);
-        purebin_machine::process::wrote_to_console(buf);
+        crate::console::wrote(buf);
         Ok(buf.len())
     }
     fn stat(&self) -> Stat {

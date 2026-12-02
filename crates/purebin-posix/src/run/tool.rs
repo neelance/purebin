@@ -18,6 +18,28 @@ use crate::fs::{Files, Mounted, OutputEntry, Reads, Tree, Var};
 use super::engine::{RunKey, engine};
 use super::{In, Run, State};
 
+/// Every tool, for [`wrote_to_console`].
+struct Tools(RefCell<Vec<&'static Tool>>);
+
+// SAFETY: one CPU, and the kernel never runs concurrently with itself.
+unsafe impl Sync for Tools {}
+
+static TOOLS: Tools = Tools(RefCell::new(Vec::new()));
+
+/// The calling process wrote `bytes` to the console (its stdout or
+/// stderr): if it's a tool's execution, its run's terminal output (the
+/// console's listener once there is a tool).
+fn wrote_to_console(bytes: &[u8]) {
+    let Some(p) = purebin_machine::process::try_current_process() else { return };
+    if bytes.is_empty() {
+        return;
+    }
+    let run = TOOLS.0.borrow().iter().find_map(|t| t.worker_of(p)).and_then(|w| w.execution.borrow().map(|(_, run)| run));
+    if let Some(run) = run {
+        run.wrote(bytes);
+    }
+}
+
 /// A variable that stands for another, switched per execution: a pooled
 /// image mounts these, and each execution points them at its run's inputs.
 struct Slot(Cell<&'static dyn Var>);
@@ -138,6 +160,8 @@ impl Tool {
             runs: RefCell::default(),
         }));
         purebin_machine::subsystem::register_subsystem(tool);
+        TOOLS.0.borrow_mut().push(tool);
+        crate::console::listen(wrote_to_console);
         tool
     }
 
@@ -358,14 +382,6 @@ impl purebin_machine::subsystem::Subsystem for Tool {
     fn process_exited(&self, program: &'static Process) {
         if let Some(w) = self.worker_of(program) {
             w.finish(program);
-        }
-    }
-
-    /// An execution's terminal output: its run's last execution's.
-    fn process_wrote(&self, program: &'static Process, bytes: &[u8]) {
-        let run = self.worker_of(program).and_then(|w| w.execution.borrow().map(|(_, run)| run));
-        if let Some(run) = run {
-            run.wrote(bytes);
         }
     }
 }

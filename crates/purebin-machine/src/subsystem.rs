@@ -50,9 +50,6 @@ pub trait Subsystem {
     /// Not for a spawned process or an `execve` (the same run goes on); a
     /// pooled image's next execution is [`attached`](Self::attached).
     fn run_starting(&self, _process: &'static Process) {}
-    /// `process` wrote `bytes` to the console (its stdout or stderr):
-    /// its terminal output ([`wrote_to_console`](crate::process::wrote_to_console)).
-    fn process_wrote(&self, _process: &'static Process, _bytes: &[u8]) {}
     /// No thread can run (all blocked, or no process running): act now if
     /// there is something to do (a graph's step: `purebin_posix::graph`;
     /// unpack a fetched store path). True if it did. Called again every [`IDLE_POLL_NS`](crate::goals::IDLE_POLL_NS) while

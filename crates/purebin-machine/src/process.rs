@@ -606,20 +606,6 @@ pub fn end_current_process(status: u32) {
     end_process(p);
 }
 
-/// The calling process wrote `bytes` to the console: tells the
-/// subsystems ([`Subsystem::process_wrote`](crate::Subsystem::process_wrote)). Called by the console
-/// handlers (`purebin_posix::console`, `purebin_posix::fd`'s stdout and
-/// stderr), not for the kernel's own log.
-pub fn wrote_to_console(bytes: &[u8]) {
-    if let Some(p) = try_current_process()
-        && !bytes.is_empty()
-    {
-        for s in hooks(p) {
-            s.process_wrote(p, bytes);
-        }
-    }
-}
-
 /// Ends `p`'s run: its threads, then what subsystems hold for it.
 fn end_process(p: &'static Process) {
     let index = p.state().index;

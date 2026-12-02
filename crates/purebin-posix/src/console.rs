@@ -7,9 +7,34 @@
 //!
 //! Also here: stubs that don't need a table (`ioctl`, `ppoll`).
 
+use core::cell::Cell;
+
 use purebin_machine::args::{FdNum, UserPtr};
 use purebin_machine::handler;
 use purebin_machine::syscall::{Ctx, Errno, SysResult};
+
+/// Where a process's console writes also go, once something keeps them
+/// (`run::Tool`: its executions' terminal output). A pointer, so that a
+/// kernel without tools doesn't link them.
+struct Listener(Cell<Option<fn(&[u8])>>);
+
+// SAFETY: one CPU, and the kernel never runs concurrently with itself.
+unsafe impl Sync for Listener {}
+
+static LISTENER: Listener = Listener(Cell::new(None));
+
+/// `wrote` hears every process's console writes from now on.
+pub(crate) fn listen(wrote: fn(&[u8])) {
+    LISTENER.0.set(Some(wrote));
+}
+
+/// The calling process wrote `bytes` to the console (fd 1 or 2): for the
+/// listener. Not for the kernel's own log.
+pub(crate) fn wrote(bytes: &[u8]) {
+    if let Some(wrote) = LISTENER.0.get() {
+        wrote(bytes);
+    }
+}
 
 /// Writes `bytes` to the console stream for `fd` (1 or 2); `EBADF` for others.
 fn console_write(fd: FdNum, bytes: &[u8]) -> Result<usize, Errno> {
@@ -18,7 +43,7 @@ fn console_write(fd: FdNum, bytes: &[u8]) -> Result<usize, Errno> {
         2 => purebin_machine::console::write_stderr(bytes),
         _ => return Err(Errno::EBADF),
     }
-    purebin_machine::process::wrote_to_console(bytes);
+    wrote(bytes);
     Ok(bytes.len())
 }
 
