@@ -1,11 +1,11 @@
 //! The [`Kernel`] a harness configures in its setup function: the
-//! programs and processes it makes, its subsystems and exit sources, in tables
+//! programs and processes it makes, its subsystems and jobs, in tables
 //! from the page allocator (no heap).
 
 use core::cell::{Cell, UnsafeCell};
 use core::ptr::addr_of_mut;
 
-use crate::exit_code::ExitSource;
+use crate::exit_code::Job;
 use crate::process::{Life, Process};
 use crate::program::{Binary, Image, Program, ProgramState};
 use crate::subsystem::Subsystem;
@@ -27,9 +27,9 @@ pub struct Kernel {
     pub(crate) releasing: Table<&'static Process>,
     /// What the harness named ([`Kernel::exit_code`], [`Kernel::serve`]),
     /// begun at boot.
-    pub(crate) sources: Table<&'static dyn ExitSource>,
+    pub(crate) jobs: Table<&'static dyn Job>,
     /// Where the kernel's exit code comes from ([`Kernel::exit_code`]).
-    pub(crate) result: Option<&'static dyn ExitSource>,
+    pub(crate) result: Option<&'static dyn Job>,
 }
 
 /// A list that grows while `setup` adds to it and is frozen after (see
@@ -106,11 +106,11 @@ pub(crate) fn freeze() {
 
 impl Kernel {
     pub(crate) const fn new() -> Self {
-        Kernel { programs: Table::new(), processes: Table::new(), subsystems: Table::new(), setup_processes: 0, free: Table::new(), releasing: Table::new(), sources: Table::new(), result: None }
+        Kernel { programs: Table::new(), processes: Table::new(), subsystems: Table::new(), setup_processes: 0, free: Table::new(), releasing: Table::new(), jobs: Table::new(), result: None }
     }
 
 
-    /// The kernel's output: its exit code comes from `source`, a process
+    /// The kernel's output: its exit code comes from `job`, a process
     /// (its exit status: it starts at boot) or a graph
     /// (`purebin_posix::evaluate`: its code, computed by the
     /// scheduler), or several one after another
@@ -119,18 +119,18 @@ impl Kernel {
     /// known and nothing more can happen, the kernel exits with it, also
     /// while a server or a run it doesn't depend on still runs or watches.
     /// Said once.
-    pub fn exit_code(&mut self, source: &'static dyn ExitSource) {
+    pub fn exit_code(&mut self, job: &'static dyn Job) {
         assert!(self.result.is_none(), "exit_code: the kernel has one exit code; merge several (purebin_machine::exit_code)");
-        self.sources.push(source, "exit sources");
-        self.result = Some(source);
+        self.jobs.push(job, "jobs");
+        self.result = Some(job);
     }
 
-    /// The harness wants `source` running for what it does, a server: a
+    /// The harness wants `job` running for what it does, a server: a
     /// process (started at boot) or a graph (`purebin_posix::evaluate` a
     /// tool's run whose execution doesn't end). Its status isn't the
     /// kernel's exit code.
-    pub fn serve(&mut self, source: &'static dyn ExitSource) {
-        self.sources.push(source, "exit sources");
+    pub fn serve(&mut self, job: &'static dyn Job) {
+        self.jobs.push(job, "jobs");
     }
 
     /// Adds a program: an AArch64 Linux ELF (static or dynamically linked)
@@ -170,7 +170,7 @@ impl Kernel {
         s.argv = argv;
         s.index = index;
         s.pid = pid;
-        s.life = Life::Waiting; // until its exit source begins it
+        s.life = Life::Waiting; // until its job begins it
         drop(s);
         self.processes.push(p, "processes");
         p

@@ -312,8 +312,8 @@ impl Process {
 }
 
 impl Process {
-    /// Starts a waiting process (its exit source, begun:
-    /// [`ExitSource`](crate::exit_code::ExitSource)); does nothing if it has started already. Its
+    /// Starts a waiting process (its job, begun:
+    /// [`Job`](crate::exit_code::Job)); does nothing if it has started already. Its
     /// binary is loaded into a fresh address space with a main thread.
     /// Subsystems prepare the run first ([`Subsystem::run_starting`]).
     pub(crate) fn start(&self) {
@@ -455,7 +455,7 @@ impl Process {
         }
     }
 
-    /// True while the process hasn't started: its exit source hasn't
+    /// True while the process hasn't started: its job hasn't
     /// begun it yet.
     pub(crate) fn is_waiting(&self) -> bool {
         self.state().life == Life::Waiting

@@ -40,8 +40,8 @@ To write a kernel for a program, read `README.md` first.
     loader, dynamic loader, initial stack with `AT_HWCAP`/`AT_HWCAP2` from
     the CPU's ID registers (`arch::hwcaps`), code modules for reports),
     subsystem (the `Subsystem` hooks, registration, polling devices),
-    goals (exit sources begun at boot, the idle loop: subsystems act,
-    else the exit code is asked for), exit_code (`ExitSource`: a process,
+    goals (jobs begun at boot, the idle loop: subsystems act,
+    else the exit code is asked for), exit_code (`Job`: a process,
     or a graph through `purebin_posix::evaluate`; `phases`), thread
     (threads on the one CPU: switching, block/wake, deadlock report),
     clock, bytes (`Bytes`: file contents, embedded or counted page
@@ -53,8 +53,8 @@ To write a kernel for a program, read `README.md` first.
     DMA, finding devices), console/uart.
   - `purebin-posix`: plain
     handlers and subsystems with bound handlers: `graph` (the graph's
-    evaluator as a subsystem: `goal`, `purebin_posix::evaluate(code)` an
-    `ExitSource`, `merge`, `first_failure`; the types are
+    evaluator as a subsystem: `goal`, `purebin_posix::evaluate(code)` a
+    `Job`, `merge`, `first_failure`; the types are
     `purebin_graph`'s, named there),
     `fd` descriptors (`Open`:
     flags, offset, blocking), `pipe` (and `Chan`, the byte channel
@@ -322,11 +322,11 @@ every `.purebin_*` section once per kernel (`Records`).
   first needed node of the graph that isn't ready while its inputs are
   (`purebin_graph::Node`: runs (a tool's), maps, checkouts and store
   paths; not processes); the kernel's exit code and its servers come
-  from an `ExitSource` (`k.exit_code(s)`, `k.serve(s)`, begun at boot):
+  from a `Job` (`k.exit_code(job)`, `k.serve(job)`, begun at boot):
   a process (started at boot: what it mounts must be ready then; a
   program that waits for the graph is a tool's run), or a graph,
   `purebin_posix::evaluate(code)` (its node a goal; several runs' codes
-  merged: `purebin_posix::graph::first_failure`, `merge`); sources one after another, each
+  merged: `purebin_posix::graph::first_failure`, `merge`); jobs one after another, each
   begun once the last is known and reported: `exit_code::phases` (one
   phase: a report); the model: `purebin_graph`'s docs; the walk, the
   step and the goals are that crate's, the evaluator's subsystem

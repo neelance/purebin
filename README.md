@@ -141,7 +141,7 @@ network code):
 | Crate | What |
 |---|---|
 | `purebin-graph` | the graph a kernel evaluates (`Node`, `ExitCode`), its scheduler's step and goals (`Evaluator`); tested on the host |
-| `purebin-machine` | the machine (and, in its crate docs, the project's goal and principles): `Kernel`, programs and processes, memory, traps, threads, the syscall table, reports, the exit sources and the idle loop |
+| `purebin-machine` | the machine (and, in its crate docs, the project's goal and principles): `Kernel`, programs and processes, memory, traps, threads, the syscall table, reports, the jobs and the idle loop |
 | `purebin-posix` | the graph's evaluator (`graph`, `purebin_posix::evaluate`), files, descriptors, pipes, poll, memory, processes, threads, time, `spawn`, `run` |
 | `purebin-net` | TCP between programs; ports from the host, outbound destinations |
 | `purebin-host` | host directories over 9P (`host_dir!`), the action cache (`cache`) |

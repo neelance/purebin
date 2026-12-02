@@ -16,7 +16,7 @@ extern crate alloc;
 use alloc::format;
 use alloc::vec::Vec;
 
-use purebin_machine::exit_code::ExitSource;
+use purebin_machine::exit_code::Job;
 use purebin_machine::syscall::Errno;
 use purebin_machine::{Kernel, Process, print, println};
 use purebin_net::{Net, Sockets};
@@ -200,7 +200,7 @@ fn setup(k: &mut Kernel) {
     }
     // The output: each command's status, observed one after another (the
     // next is needed only once the last one is reported).
-    let phases: Vec<&'static dyn ExitSource> = runs.iter().map(|&r| purebin_posix::evaluate(r) as &'static dyn ExitSource).collect();
+    let phases: Vec<&'static dyn Job> = runs.iter().map(|&r| purebin_posix::evaluate(r) as &'static dyn Job).collect();
     k.exit_code(purebin_machine::exit_code::phases(&phases, move |n, status| report(runs[n], n, status)));
 }
 

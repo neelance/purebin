@@ -19,7 +19,7 @@ use alloc::vec::Vec;
 use core::cell::Cell;
 
 use purebin_graph::{Evaluator, ExitCode, FirstFailure, Merge, Node, NodeList, Step};
-use purebin_machine::{ExitSource, Subsystem};
+use purebin_machine::{Job, Subsystem};
 
 /// The evaluator's lists, on the heap.
 #[derive(Default)]
@@ -88,12 +88,12 @@ pub fn goal(node: &'static dyn Node) {
     graph().0.goal(node);
 }
 
-/// A graph as an exit source ([`evaluate`]).
+/// A graph as a job ([`evaluate`]).
 pub struct Evaluated(&'static dyn ExitCode);
 
 /// Its node becomes a goal: the evaluator computes it. Its code is the
 /// node's.
-impl ExitSource for Evaluated {
+impl Job for Evaluated {
     fn begin(&self) {
         goal(self.0);
     }
@@ -103,7 +103,7 @@ impl ExitSource for Evaluated {
 }
 
 /// `code`, a node of the graph (a tool's run, a timeline's, [`merge`] or
-/// [`first_failure`] of several), as an exit source
+/// [`first_failure`] of several), as a job
 /// (`k.exit_code`, `k.serve`, `purebin_machine::exit_code::phases`): the evaluator
 /// computes it once it's begun.
 pub fn evaluate(code: &'static dyn ExitCode) -> &'static Evaluated {

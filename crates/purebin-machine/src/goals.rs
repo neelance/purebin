@@ -15,15 +15,15 @@ use crate::subsystem::subsystems;
 pub(crate) fn check_goals() {
     let k = get();
     assert!(
-        k.setup_processes == 0 || k.sources.len > 0,
+        k.setup_processes == 0 || k.jobs.len > 0,
         "no goal: say what to compute, e.g. k.exit_code(p) for a process's exit status"
     );
 }
 
-/// Begins what the harness named ([`ExitSource::begin`](crate::exit_code::ExitSource::begin)): at boot,
+/// Begins what the harness named ([`Job::begin`](crate::exit_code::Job::begin)): at boot,
 /// once setup is done.
 pub(crate) fn begin() {
-    for &s in get().sources.as_slice() {
+    for &s in get().jobs.as_slice() {
         s.begin();
     }
 }

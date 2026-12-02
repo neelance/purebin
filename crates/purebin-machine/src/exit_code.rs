@@ -1,6 +1,6 @@
 //! The kernel's output: its exit code. The harness names where it comes
-//! from, once ([`Kernel::exit_code`](crate::Kernel::exit_code)): an
-//! [`ExitSource`], a process or a graph (`purebin_posix::evaluate`). The
+//! from, once ([`Kernel::exit_code`](crate::Kernel::exit_code)): a
+//! [`Job`], a process or a graph (`purebin_posix::evaluate`). The
 //! kernel begins it at boot and exits with its code once that is known
 //! and nothing more can happen.
 //!
@@ -27,11 +27,12 @@ use crate::process::{Ended, Process};
 /// The most phases one [`phases`] takes.
 pub const MAX: usize = 32;
 
-/// Where an exit code comes from ([`Kernel::exit_code`](crate::Kernel::exit_code)), or a
-/// server ([`Kernel::serve`](crate::Kernel::serve)): begun once (at boot, or a later
-/// phase: [`phases`]); asked for
-/// its code whenever the kernel is idle.
-pub trait ExitSource {
+/// A job: something begun once that ends with a code (a process, a graph
+/// evaluated, [`phases`] of several). The kernel's exit code comes from
+/// one ([`Kernel::exit_code`](crate::Kernel::exit_code)), and a server is
+/// one ([`Kernel::serve`](crate::Kernel::serve)). Begun at boot, or when
+/// its phase comes; asked for its code whenever the kernel is idle.
+pub trait Job {
     /// Starts it: once, at boot after setup, or when its phase comes.
     fn begin(&self);
     /// Its code, once known.
@@ -41,7 +42,7 @@ pub trait ExitSource {
 /// A process: started when begun (what it mounts must be ready: a
 /// process doesn't wait for the graph); its exit status once its run
 /// ended, [`EXIT_ABORTED`](crate::process::EXIT_ABORTED) for an aborted run.
-impl ExitSource for Process {
+impl Job for Process {
     fn begin(&self) {
         self.start();
     }
@@ -53,18 +54,18 @@ impl ExitSource for Process {
     }
 }
 
-/// `sources` one after another, phases: each begins once the one before
-/// it has its code and `report(i, code)` ran for it (source `i`); the code
-/// is the last one's. One source is a report once its code is known (what
+/// `jobs` one after another, phases: each begins once the one before
+/// it has its code and `report(i, code)` ran for it (job `i`); the code
+/// is the last one's. One job is a report once its code is known (what
 /// a process read, a run's output). Outside the graph: what a later phase
 /// needs isn't evaluated before it begins, and a phase's code is final
 /// once reported. Phases of a version of an input (a `Timeline`) are
 /// inside the graph: `purebin_timeline::steps`.
-pub fn phases(sources: &[&'static dyn ExitSource], report: impl Fn(usize, u32) + 'static) -> &'static dyn ExitSource {
-    assert!(!sources.is_empty() && sources.len() <= MAX, "phases: 1 to {MAX} sources");
-    let mut all = [sources[0]; MAX];
-    all[..sources.len()].copy_from_slice(sources);
-    crate::kernel::leak_in_frames(Phases { sources: all, len: sources.len(), report, at: Cell::new(0), code: Cell::new(None) })
+pub fn phases(jobs: &[&'static dyn Job], report: impl Fn(usize, u32) + 'static) -> &'static dyn Job {
+    assert!(!jobs.is_empty() && jobs.len() <= MAX, "phases: 1 to {MAX} jobs");
+    let mut all = [jobs[0]; MAX];
+    all[..jobs.len()].copy_from_slice(jobs);
+    crate::kernel::leak_in_frames(Phases { jobs: all, len: jobs.len(), report, at: Cell::new(0), code: Cell::new(None) })
 }
 
 /// How many phases began after the first ([`phases`]): asking the exit
@@ -78,7 +79,7 @@ pub(crate) fn phases_begun() -> usize {
 
 struct Phases<F> {
     /// The first `len` are the phases.
-    sources: [&'static dyn ExitSource; MAX],
+    jobs: [&'static dyn Job; MAX],
     len: usize,
     report: F,
     /// The phase begun last.
@@ -87,21 +88,21 @@ struct Phases<F> {
     code: Cell<Option<u32>>,
 }
 
-impl<F: Fn(usize, u32)> ExitSource for Phases<F> {
+impl<F: Fn(usize, u32)> Job for Phases<F> {
     fn begin(&self) {
-        self.sources[0].begin();
+        self.jobs[0].begin();
     }
     fn status(&self) -> Option<u32> {
         while self.code.get().is_none() {
             let at = self.at.get();
-            let code = self.sources[at].status()?;
+            let code = self.jobs[at].status()?;
             (self.report)(at, code);
             if at + 1 == self.len {
                 self.code.set(Some(code));
             } else {
                 self.at.set(at + 1);
                 PHASES_BEGUN.fetch_add(1, Ordering::Relaxed);
-                self.sources[at + 1].begin();
+                self.jobs[at + 1].begin();
             }
         }
         self.code.get()
