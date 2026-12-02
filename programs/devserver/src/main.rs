@@ -72,7 +72,7 @@ fn setup(k: &mut Kernel) {
     // what the port serves (`net.serving`), so it executes again only
     // when that changes, and is answered from the cache when it's what
     // was served before.
-    let fetch = Tool::new(k, "fetch", purebin_machine::include_aligned!("../bin/fetch"), &["/serving"], move |p, fds, _files| {
+    let fetch = Tool::new(k.program("fetch", purebin_machine::include_aligned!("../bin/fetch")), &["/serving"], move |p, fds, _files| {
         purebin_net::Sockets::new(s.net, fds).register(p);
         purebin_posix::process::startup(p);
         purebin_posix::fd::io(p, fds);

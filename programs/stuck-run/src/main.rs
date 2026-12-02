@@ -13,7 +13,7 @@ use purebin_posix::run::Tool;
 purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let tool = Tool::new(k, "stuck", purebin_machine::include_aligned!("../bin/stuck"), &["/src"], |p, fds, files| {
+    let tool = Tool::new(k.program("stuck", purebin_machine::include_aligned!("../bin/stuck")), &["/src"], |p, fds, files| {
         let pipes = purebin_posix::pipe::Pipes::new(fds);
         purebin_posix::process::startup(p);
         purebin_posix::fd::io(p, fds);

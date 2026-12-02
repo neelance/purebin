@@ -37,7 +37,7 @@ impl ExitCode for Thrice {
 }
 
 fn setup(k: &mut Kernel) {
-    let tool = Tool::new(k, "writer", purebin_machine::include_aligned!("../bin/writer"), &[], |p, fds, files| {
+    let tool = Tool::new(k.program("writer", purebin_machine::include_aligned!("../bin/writer")), &[], |p, fds, files| {
         files.ram_limit(256 << 10); // the writer wants 1 MiB
         purebin_posix::process::startup(p);
         purebin_posix::mem::heap(p);

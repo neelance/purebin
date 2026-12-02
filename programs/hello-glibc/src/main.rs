@@ -21,7 +21,7 @@ fn setup(k: &mut Kernel) {
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
     let downloads = purebin_fetch::download::Downloads::new(k, cache, purebin_net::Net::new());
     let glibc = downloads.nix().closure(GLIBC);
-    let tool = purebin_posix::run::Tool::new(k, "hello-glibc", purebin_machine::include_aligned!("../bin/hello-glibc"), &["/nix/store", "/lib"], move |p, fds, files| {
+    let tool = purebin_posix::run::Tool::new(k.program("hello-glibc", purebin_machine::include_aligned!("../bin/hello-glibc")), &["/nix/store", "/lib"], move |p, fds, files| {
         // The dynamic loader: open, read and map each library.
         purebin_posix::fs::glibc(p, fds, files);
         purebin_machine::syscalls!(p, {

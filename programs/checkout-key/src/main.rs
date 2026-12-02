@@ -33,7 +33,7 @@ fn setup(k: &mut Kernel) {
     let branch = git.checkout(URL, git.resolve(URL, "master", purebin_posix::run::world()));
     // "show" (`user/show.c`): the files of the tree at `/src` (it starts
     // once the checkout is there); its root a scratch tree.
-    let show = Tool::new(k, "show", purebin_machine::include_aligned!("../bin/show"), &["/src"], c_syscalls);
+    let show = Tool::new(k.program("show", purebin_machine::include_aligned!("../bin/show")), &["/src"], c_syscalls);
     let a = show.run(&["show"], &[master.into()]);
     let b = show.run(&["show"], &[test.into()]);
     let c = show.run(&["show"], &[branch.into()]);

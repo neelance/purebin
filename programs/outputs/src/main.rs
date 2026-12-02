@@ -33,7 +33,7 @@ fn show(name: &str, run: &'static Run) {
 fn setup(k: &mut Kernel) {
     let input = Tree::empty().file("/a.txt", b"a\n").file("/b.txt", b"b\n").file("/keep/c.txt", b"c\n").dir("/tmp").dir("/out");
     let input = purebin_timeline::Timeline::new(&[("the input", input)]);
-    let tool = |k: &mut Kernel| Tool::new(k, "change", purebin_machine::include_aligned!("../bin/change"), &["/"], c_syscalls);
+    let tool = |k: &mut Kernel| Tool::new(k.program("change", purebin_machine::include_aligned!("../bin/change")), &["/"], c_syscalls);
     let written = tool(k).run(&["change"], &[input.into()]);
     let all = tool(k);
     all.keep(|_: &[u8], _: OutputEntry| true);

@@ -27,7 +27,7 @@ fn setup(k: &mut Kernel) {
     // A tool's run: its closure at /nix/store, where its loader
     // (PT_INTERP) and glibc are, by full path, is an input, so it
     // executes once the store is here.
-    let tool = Tool::of(k.program_at("hello", hello.file("bin/hello")), &["/nix/store"], |p, fds, files| {
+    let tool = Tool::new(k.program_at("hello", hello.file("bin/hello")), &["/nix/store"], |p, fds, files| {
         purebin_posix::fs::glibc(p, fds, files);
         purebin_machine::syscalls!(p, {
             PREAD64         => fds.pread64(),

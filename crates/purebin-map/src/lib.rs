@@ -5,7 +5,7 @@
 //!
 //! ```ignore
 //! cache.use_for_runs();                      // runs answered from the action cache (else always executed)
-//! let generate = purebin_posix::run::Tool::new(k, "gen", GEN, &["/"], |p, fds, files| {
+//! let generate = purebin_posix::run::Tool::new(k.program("gen", GEN), &["/"], |p, fds, files| {
 //!     purebin_machine::syscalls!(p, { OPENAT => files.openat(), READ => fds.read(), /* ... */ });
 //! });
 //! let step = Map::new("codegen", input, move |tree, g| {
@@ -20,7 +20,7 @@
 //! A chain per item: a second tool whose input is the first one's output.
 //!
 //! ```ignore
-//! let size = Tool::new(k, "size", SIZE, &["/"], |p, fds, files| { /* ... */ });
+//! let size = Tool::new(k.program("size", SIZE), &["/"], |p, fds, files| { /* ... */ });
 //! let a = g.run(generate, &["gen", path], &[input.into()]);
 //! let b = g.run(size, &["size", &h], &[a.into()]);
 //! g.merge(b);                                // only b's output goes into the result

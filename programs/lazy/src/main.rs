@@ -29,7 +29,7 @@ fn setup(k: &mut Kernel) {
     input.file("/a.def", b"struct alpha\n");
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
     cache.use_for_runs(); // every run answered from the cache when it can be
-    let generate = purebin_posix::run::Tool::new(k, "gen", purebin_machine::include_aligned!("../bin/gen"), &["/"], |p, fds, files| {
+    let generate = purebin_posix::run::Tool::new(k.program("gen", purebin_machine::include_aligned!("../bin/gen")), &["/"], |p, fds, files| {
         purebin_posix::process::startup(p);
         purebin_posix::fd::io(p, fds);
         purebin_machine::syscalls!(p, {
@@ -59,7 +59,7 @@ fn setup(k: &mut Kernel) {
 /// The tool "say" (`user/say.c`): prints its first argument, exits with
 /// its second (0 if none).
 fn say(k: &mut Kernel) -> &'static purebin_posix::run::Tool {
-    purebin_posix::run::Tool::new(k, "say", purebin_machine::include_aligned!("../bin/say"), &[], |p, fds, _| {
+    purebin_posix::run::Tool::new(k.program("say", purebin_machine::include_aligned!("../bin/say")), &[], |p, fds, _| {
         purebin_posix::process::startup(p);
         purebin_machine::syscalls!(p, {
             WRITEV => fds.writev(),

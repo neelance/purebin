@@ -6,7 +6,7 @@
 //! let downloads = purebin_fetch::download::Downloads::new(k, cache, net);
 //! let nix = downloads.nix();
 //! let hello = nix.closure("/nix/store/hwrycgha80xa6n743pfqa3s1wn4bakx7-hello-2.12.3");
-//! let tool = Tool::of(k.program_at("hello", hello.file("bin/hello")), &["/nix/store"], setup); // a file of the top store path
+//! let tool = Tool::new(k.program_at("hello", hello.file("bin/hello")), &["/nix/store"], setup); // a file of the top store path
 //! let run = tool.run(&["hello"], &[hello.store().into()]); // its closure, read-only: its loader and
 //!                                             // libraries; it executes once it's all here
 //! ```
@@ -344,7 +344,7 @@ impl Closure {
     }
 
     /// The file `path` of the top store path (`bin/hello`), by its full
-    /// path: a tool's binary (`purebin_posix::run::Tool::of` with `k.program_at`,
+    /// path: a tool's binary (`purebin_posix::run::Tool::new` with `k.program_at`,
     /// with its [`store`](Self::store) mounted at `/nix/store`).
     pub fn file(&self, path: &str) -> &'static str {
         purebin_machine::leak_str(format!("/nix/store/{}/{}", self.top, path.trim_start_matches('/')).as_bytes())

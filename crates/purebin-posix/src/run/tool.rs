@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
 use purebin_machine::process::EXIT_ABORTED;
-use purebin_machine::{Ended, Kernel, Process, Program};
+use purebin_machine::{Ended, Process, Program};
 use purebin_graph::Node;
 use super::execution::{Execution, State as ExecutionState};
 use crate::fd::Fds;
@@ -101,9 +101,9 @@ pub struct Tool {
     root: Cell<Option<&'static dyn Var>>,
     /// What of an execution's view its output keeps ([`keep`](Self::keep)).
     keep: Cell<&'static dyn Fn(&[u8], OutputEntry) -> bool>,
-    /// Its binary's SHA-256, if it's embedded ([`new`](Self::new)): in its
+    /// Its binary's SHA-256, if it's embedded: in its
     /// runs' keys.
-    binary: Cell<Option<[u8; 32]>>,
+    binary: Option<[u8; 32]>,
     /// What its runs' records are keyed by instead of the kernel image
     /// ([`identity`](Self::identity)).
     identity: Cell<Option<&'static str>>,
@@ -120,27 +120,20 @@ pub struct Tool {
 }
 
 impl Tool {
-    /// A tool named `name` (its runs' records are under that name):
-    /// `elf` (a program named after it), each execution a process of its
-    /// own with its inputs at `mounts` (absolute: one input per point,
-    /// [`run`](Self::run)); `setup` gives each its syscall table. Without
-    /// `/` among the mount points, an execution's root is
-    /// [`root`](Self::root)'s (empty unless given). Whatever an execution
-    /// writes goes into its layer, which starts with an empty `/out` (where
-    /// its programs write their result, by convention); its output is what
-    /// [`keep`](Self::keep) keeps of its view when it ends (by default what
-    /// it wrote, but under `/tmp`).
-    pub fn new(k: &mut Kernel, name: &'static str, elf: &'static [u8], mounts: &[&'static str], setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static) -> &'static Tool {
-        let tool = Tool::of(k.program(name, elf), mounts, setup);
-        tool.binary.set(Some(purebin_machine::hash::sha256(elf))); // in its runs' keys
-        tool
-    }
-
-    /// As [`new`](Self::new), its processes `template`'s (its name the
-    /// tool's): a binary in each execution's files, e.g. a store path's
-    /// among its inputs (`k.program_at(name, path)`). An embedded binary
-    /// is [`new`](Self::new)'s: its hash is in the runs' keys.
-    pub fn of(template: &'static Program, mounts: &[&'static str], setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static) -> &'static Tool {
+    /// A tool of `template` (named after it: its runs' records are under
+    /// that name), each execution a process of its own with its inputs at
+    /// `mounts` (absolute: one input per point, [`run`](Self::run));
+    /// `setup` gives each its syscall table. Its binary is embedded
+    /// (`k.program(name, elf)`: its hash is in the runs' keys) or a file
+    /// in each execution's files (`k.program_at(name, path)`, e.g. a store
+    /// path's among its inputs: in the runs' reads). Without `/` among the
+    /// mount points, an execution's root is [`root`](Self::root)'s (empty
+    /// unless given). Whatever an execution writes goes into its layer,
+    /// which starts with an empty `/out` (where its programs write their
+    /// result, by convention); its output is what [`keep`](Self::keep)
+    /// keeps of its view when it ends (by default what it wrote, but under
+    /// `/tmp`).
+    pub fn new(template: &'static Program, mounts: &[&'static str], setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static) -> &'static Tool {
         let name = template.name();
         assert!(mounts.iter().skip(1).all(|at| *at != "/"), "tool {name}: / is the first mount point, or none");
         for at in mounts {
@@ -154,7 +147,7 @@ impl Tool {
             points,
             root: Cell::new(None),
             keep: Cell::new(&crate::fs::written_except_tmp),
-            binary: Cell::new(None),
+            binary: template.embedded().map(purebin_machine::hash::sha256),
             identity: Cell::new(None),
             stdout_to: Cell::new(None),
             read_only: RefCell::default(),
@@ -280,7 +273,7 @@ impl Tool {
         if let Some(run) = self.runs.borrow().get(&id) {
             return run;
         }
-        let key = RunKey { name: String::from(self.name), argv: id.0.clone(), env: self.template.environment(), identity: self.identity.get(), binary: self.binary.get() };
+        let key = RunKey { name: String::from(self.name), argv: id.0.clone(), env: self.template.environment(), identity: self.identity.get(), binary: self.binary };
         let run: &'static Run = Box::leak(Box::new(Run {
             tool: self,
             argv: id.0.clone(),

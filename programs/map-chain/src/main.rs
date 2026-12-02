@@ -38,7 +38,7 @@ fn setup(k: &mut Kernel) {
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
     cache.use_for_runs(); // every run answered from the cache when it can be
 
-    let generate = Tool::new(k, "gen", purebin_machine::include_aligned!("../bin/gen"), &["/"], |p, fds, files| {
+    let generate = Tool::new(k.program("gen", purebin_machine::include_aligned!("../bin/gen")), &["/"], |p, fds, files| {
         purebin_posix::process::startup(p);
         purebin_posix::fd::io(p, fds);
         purebin_machine::syscalls!(p, {
@@ -47,7 +47,7 @@ fn setup(k: &mut Kernel) {
         });
     });
     // "size" (`user/size.c`): gen's output at `/`.
-    let size = Tool::new(k, "size", purebin_machine::include_aligned!("../bin/size"), &["/"], c_syscalls);
+    let size = Tool::new(k.program("size", purebin_machine::include_aligned!("../bin/size")), &["/"], c_syscalls);
 
     // Per .def: gen on the input, then size on gen's output; only the
     // sizes are merged.

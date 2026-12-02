@@ -35,7 +35,7 @@ fn setup(k: &mut Kernel) {
         }
         Err(purebin_machine::syscall::Errno::EEXIST) // /out is there
     };
-    let generate = purebin_posix::run::Tool::new(k, "gen", purebin_machine::include_aligned!("../bin/gen"), &["/", "/config"], move |p, fds, files| {
+    let generate = purebin_posix::run::Tool::new(k.program("gen", purebin_machine::include_aligned!("../bin/gen")), &["/", "/config"], move |p, fds, files| {
         purebin_posix::process::startup(p);
         purebin_posix::fd::io(p, fds);
         purebin_machine::syscalls!(p, {

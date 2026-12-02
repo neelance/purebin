@@ -28,7 +28,7 @@ fn setup(k: &mut Kernel) {
     let v0 = Tree::empty().file("/in.txt", b"one\n");
     let input = Timeline::new(&[("the input", v0.clone()), ("make check fail", v0.file("/in.txt", b"fail\n")), ("a new input", v0.file("/in.txt", b"two\n"))]);
     // "copy" (`user/copy.c`): its input at `/`.
-    let copy = Tool::new(k, "copy", purebin_machine::include_aligned!("../bin/copy"), &["/"], c_syscalls);
+    let copy = Tool::new(k.program("copy", purebin_machine::include_aligned!("../bin/copy")), &["/"], c_syscalls);
     let argv = &["copy", "/in.txt"];
     let check = copy.run(argv, &[input.into()]);
     let checked = check.output().at("/out");

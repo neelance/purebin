@@ -10,7 +10,7 @@
 //! let node = purebin_node::Node::v26(downloads);
 //! // Node as a tool: the store (Node, its loader and libraries) its input
 //! // at /nix/store, /proc/self/exe in its root.
-//! let tool = Tool::of(k.program_at("node", node.exe()), &["/nix/store"], move |p, fds, files| {
+//! let tool = Tool::new(k.program_at("node", node.exe()), &["/nix/store"], move |p, fds, files| {
 //!     node.register(p, fds, files);                      // what Node needs
 //! });
 //! tool.root(node.with_exe(Tree::empty()));
@@ -113,7 +113,7 @@ impl Node {
         self.nix.store_of(&[self.node, self.npm])
     }
 
-    /// The binary, by full path: what a tool runs (`k.program_at`, [`purebin_posix::run::Tool::of`])
+    /// The binary, by full path: what a tool runs (`k.program_at`, [`purebin_posix::run::Tool::new`])
     /// and what `/proc/self/exe` links to (Node asks for its own path,
     /// `process.execPath`).
     pub fn exe(&self) -> &'static str {
@@ -200,7 +200,7 @@ impl Node {
         let node = *self;
         let mut mounts = alloc::vec!["/nix/store", NPM_DIR];
         mounts.extend_from_slice(project);
-        let tool = Tool::of(k.program_at("npm", self.exe), &mounts, move |p, fds, files| {
+        let tool = Tool::new(k.program_at("npm", self.exe), &mounts, move |p, fds, files| {
             node.register(p, fds, files);
             match registry {
                 Some(net) => purebin_net::Sockets::new(net, fds).register(p),
