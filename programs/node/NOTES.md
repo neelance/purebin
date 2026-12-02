@@ -3,7 +3,7 @@
 Kernel for Node.js 26.13.1 from nixpkgs (`nodejs-slim_26`,
 aarch64-linux, dynamically linked against glibc from the Nix store):
 `node -e "console.log(...)"`, with V8's JIT and its background threads;
-then, once it ended (`purebin_timeline::sequence`; each a tool's run,
+then, once it ended (`purebin::exit_code::phases`; each a tool's run,
 the closure an input), `npm --version` on
 it: npm 11.20.0 (the same nixpkgs' npm output), its ~2,000 files
 read-only at `/usr/lib/node_modules/npm`, a root with `/root` it writes

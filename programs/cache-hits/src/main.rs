@@ -1,5 +1,5 @@
 //! Kernel for the action cache's keys and hits: three parts, one after
-//! another (`purebin_timeline::sequence`), each with its own tools. See
+//! another (`purebin::exit_code::phases`), each with its own tools. See
 //! NOTES.md.
 //!
 //! 1. A run that was never executed: `b` is a run of the tool "copy" with
@@ -45,14 +45,14 @@ fn setup(k: &mut Kernel) {
     let (argv, argv_report) = argv(k);
     let (labelled, labelled_report) = labelled(k);
     // Each part's report once it's done, before the next starts.
-    k.exit_code(purebin::evaluate(purebin_timeline::sequence(&[hits, argv, labelled], move |part, _| match part {
+    k.exit_code(purebin::exit_code::phases(&[purebin::evaluate(hits), purebin::evaluate(argv), purebin::evaluate(labelled)], move |part, _| match part {
         0 => println!("== runs that differ only in their arguments"),
         1 => {
             argv_report();
             println!("== a labelled tool's key");
         }
         _ => labelled_report(),
-    })));
+    }));
 }
 
 /// Part 1: `a` and `b`, the same run of two tools named "copy", and `c`,

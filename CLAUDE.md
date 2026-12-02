@@ -40,7 +40,7 @@ To write a kernel for a program, read `README.md` first.
     subsystem (the `Subsystem` hooks, registration, polling devices),
     goals (exit sources begun at boot, the goals, the scheduler's step,
     the idle loop), exit_code (`ExitSource`: a process or `evaluate(graph)`;
-    `then`, `merge`, `first_failure`), thread
+    `phases`, `merge`, `first_failure`), thread
     (threads on the one CPU: switching, block/wake, deadlock report),
     clock, bytes (`Bytes`: file contents, embedded or counted page
     frames, freed with their last holder; a page mapped from them holds
@@ -157,7 +157,7 @@ To write a kernel for a program, read `README.md` first.
     outputs, the merged ones' outputs in the result),
     `purebin-timeline` (a test in phases, on the public graph only:
     `Timeline`, versions of a tree declared up front, moved on (`next`)
-    by a `steps` node observing what depends on them; `sequence`).
+    by a `steps` node observing what depends on them).
   - `purebin-all`: depends on every crate (for `cargo doc`); checks that
     every entry of `ready_list.rs` names a real handler (`xtask test`
     builds it).
@@ -316,8 +316,9 @@ every `.purebin_*` section once per kernel (`Records`).
   a process (started at boot: what it mounts must be ready then; a
   program that waits for the graph is a tool's run), or a graph,
   `purebin::evaluate(code)` (its node a goal; several runs' codes
-  merged: `purebin::exit_code`; a report once known:
-  `exit_code::then`); the model: `purebin_graph`'s docs; the walk and
+  merged: `purebin::exit_code`); sources one after another, each
+  begun once the last is known and reported: `exit_code::phases` (one
+  phase: a report); the model: `purebin_graph`'s docs; the walk and
   the step are that crate's, the goals and the idle loop the machine's;
   the fetchers (downloads, git) are goal nodes too, needing their
   runs when something waits for them; else subsystems' `idle()`
@@ -326,11 +327,7 @@ every `.purebin_*` section once per kernel (`Records`).
   watches); and the CPU spins until the next deadline or poll. A test
   that advances in phases is a node too: `purebin_timeline::steps(source, n,
   next)` observes its source n times, `next` reporting and moving an
-  input on (a `Timeline` of versions) (one report at the end:
-  `purebin::exit_code::then`);
-  `purebin_timeline::sequence(sources, report)` observes sources one
-  after another, each needed only once the last was reported (a tool's
-  runs with different arguments). A program runs once. A client of a
+  input on (a `Timeline` of versions). A program runs once. A client of a
   server in the same `Net` is a run whose input is
   `net.serving(port, server)`: what's served, named by the server's
   identity (`Run::identity`; `purebin_net::Server`).

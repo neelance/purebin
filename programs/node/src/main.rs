@@ -7,7 +7,6 @@
 #![no_main]
 
 use purebin::Kernel;
-use purebin::exit_code::ExitCode;
 use purebin_posix as sys;
 use purebin_posix::run::Tool;
 
@@ -53,5 +52,5 @@ fn setup(k: &mut Kernel) {
     let npm = npm_tool.run(&["node", "/usr/lib/node_modules/npm/bin/npm-cli.js", "--version"], &[node.store().into(), node.npm().into()]);
 
     // One after the other: npm starts once `node -e` ended.
-    k.exit_code(purebin::evaluate(purebin_timeline::sequence(&[e as &'static dyn ExitCode, npm], |_, _| {})));
+    k.exit_code(purebin::exit_code::phases(&[purebin::evaluate(e), purebin::evaluate(npm)], |_, _| {}));
 }

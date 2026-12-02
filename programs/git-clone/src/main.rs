@@ -16,7 +16,7 @@ extern crate alloc;
 use alloc::format;
 use alloc::vec::Vec;
 
-use purebin::exit_code::ExitCode;
+use purebin::exit_code::ExitSource;
 use purebin::syscall::Errno;
 use purebin::{Kernel, Process, print, println};
 use purebin_net::{Net, Sockets};
@@ -201,8 +201,8 @@ fn setup(k: &mut Kernel) {
     }
     // The output: each command's status, observed one after another (the
     // next is needed only once the last one is reported).
-    let sources: Vec<&'static dyn ExitCode> = runs.iter().map(|&r| r as &'static dyn ExitCode).collect();
-    k.exit_code(purebin::evaluate(purebin_timeline::sequence(&sources, move |n, status| report(runs[n], n, status))));
+    let phases: Vec<&'static dyn ExitSource> = runs.iter().map(|&r| purebin::evaluate(r) as &'static dyn ExitSource).collect();
+    k.exit_code(purebin::exit_code::phases(&phases, move |n, status| report(runs[n], n, status)));
 }
 
 fn leak(s: alloc::string::String) -> &'static str {

@@ -9,7 +9,7 @@ over one `.def` file) whose tree no program mounts, and a Nix store
 path (GNU hello) no program mounts. None of them runs (evaluation
 pulls: `purebin::goals::Node`): the third run never executes, the
 map doesn't run its tool, and the store path isn't fetched. A report
-(`purebin::exit_code::then`) prints what ran once both runs ended; the kernel
+(`purebin::exit_code::phases` with one phase) prints what ran once both runs ended; the kernel
 then exits with their merged code.
 
 `bin/gen` is `programs/codegen`'s (a link); `bin/say` is built by

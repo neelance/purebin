@@ -7,7 +7,7 @@ below shows through), renames a file, maps one shared and writes the
 mapping, and tries to write the read-only mount at `/store`. It prints
 what it sees after each change. Everything goes into its layer
 (`fs/overlay.rs`): the second run (`again`, after the first:
-`purebin_timeline::sequence`) sees the inputs as they were and nothing
+`purebin::exit_code::phases`) sees the inputs as they were and nothing
 of the first run's files. `/store` is mounted read-only
 (`tool.read_only`); every execution's root has `/out`.
 

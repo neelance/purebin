@@ -127,7 +127,9 @@ impl Kernel {
     /// The kernel's output: its exit code comes from `source`, a process
     /// (its exit status: it starts at boot) or a graph
     /// ([`evaluate`](crate::exit_code::evaluate): its code, computed by the
-    /// scheduler; see [`exit_code`](crate::exit_code)). Once the code is
+    /// scheduler), or several one after another
+    /// ([`phases`](crate::exit_code::phases); see
+    /// [`exit_code`](crate::exit_code)). Once the code is
     /// known and nothing more can happen, the kernel exits with it, also
     /// while a server or a run it doesn't depend on still runs or watches.
     /// Said once.
@@ -152,9 +154,10 @@ impl Kernel {
     /// syscall table; they run side by side (threads on the one CPU), and
     /// talk only through what their handlers share (e.g. a pipe in their
     /// descriptor tables, a file system). It runs only if the harness
-    /// names it, at boot: the kernel's exit code comes from it
-    /// ([`exit_code`](Self::exit_code)) or the harness serves it
-    /// ([`serve`](Self::serve)). What it mounts must be ready then (a
+    /// names it: the kernel's exit code comes from it
+    /// ([`exit_code`](Self::exit_code), at boot or as a later
+    /// [`phase`](crate::exit_code::phases)) or the harness serves it
+    /// ([`serve`](Self::serve)). What it mounts must be ready when it starts (a
     /// tree, a host directory); a program that waits for what the graph
     /// computes (a store path, a run's output) is a tool's run
     /// (`purebin_posix::run`). It runs once: a program to run again with

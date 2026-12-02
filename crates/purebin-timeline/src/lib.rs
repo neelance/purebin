@@ -1,13 +1,15 @@
-//! A test that advances in phases: the phases are data (versions of an
-//! input, a tool's runs), and one node moves from one to the next, once
-//! the last one's result is known.
+//! A test that advances through versions of an input: the versions are
+//! data, and one node moves from one to the next, once what depends on
+//! the last one is known.
 //!
 //! - [`Timeline`]: versions of a tree, one after another, as a variable
 //!   ([`Var`]): mounted like any other.
 //! - [`steps`]: what depends on it observed once per version, a report
 //!   each time, and the move to the next.
-//! - [`sequence`]: sources (a tool's runs) observed one after another,
-//!   each started only once the one before it was reported.
+//!
+//! Inside the graph: a node like any other. Runs one after another (a
+//! tool's, each with its own arguments) are phases of the kernel's exit
+//! code instead, outside the graph (`purebin::exit_code::phases`).
 //!
 //! ```ignore
 //! let v0 = Tree::empty().file("/server.js", SERVER_JS);
@@ -106,44 +108,6 @@ impl From<&'static Timeline> for Mounted {
 pub fn steps(source: &'static dyn ExitCode, count: usize, next: impl Fn(usize, u32) + 'static) -> &'static dyn ExitCode {
     assert!(count > 0, "steps: at least one");
     Box::leak(Box::new(Steps { source, count, next, step: Cell::new(0), done: Cell::new(None) }))
-}
-
-/// `sources` observed one after another: each is needed (so started)
-/// only once the one before it was reported, `report(i, status)` for
-/// source `i`; its status, after the last report, is the last source's.
-/// For runs that must happen in order (one each, with its own arguments:
-/// a program's runs as a tool's), each one's result reported before the
-/// next starts.
-pub fn sequence(sources: &[&'static dyn ExitCode], report: impl Fn(usize, u32) + 'static) -> &'static dyn ExitCode {
-    assert!(!sources.is_empty(), "sequence: at least one source");
-    let current: &'static Current = Box::leak(Box::new(Current { sources: sources.to_vec(), at: Cell::new(0) }));
-    steps(current, sources.len(), move |i, status| {
-        report(i, status);
-        if i + 1 < current.sources.len() {
-            current.at.set(i + 1);
-        }
-    })
-}
-
-/// The source of a [`sequence`] being observed.
-struct Current {
-    sources: Vec<&'static dyn ExitCode>,
-    at: Cell<usize>,
-}
-
-impl Node for Current {
-    fn ready(&self) -> bool {
-        self.status().is_some()
-    }
-    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
-        each(self.sources[self.at.get()]);
-    }
-}
-
-impl ExitCode for Current {
-    fn status(&self) -> Option<u32> {
-        self.sources[self.at.get()].status()
-    }
 }
 
 /// A source observed step by step ([`steps`]).

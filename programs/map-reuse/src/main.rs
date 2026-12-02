@@ -53,7 +53,7 @@ fn setup(k: &mut Kernel) {
         let _ = on_slow;
         g.merge(on_quick);
     });
-    k.exit_code(purebin::exit_code::then(purebin::evaluate(step), move |_| {
+    k.exit_code(purebin::exit_code::phases(&[purebin::evaluate(step)], move |_, _| {
         let y = step.reader().tree().read("/y.txt");
         println!("y.txt: {}", y.as_deref().map_or("(none)", |b| core::str::from_utf8(b).unwrap_or("?")).trim_end());
         println!("slowcopy ran {}x", copy.runs());

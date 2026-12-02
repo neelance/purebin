@@ -42,7 +42,7 @@ fn setup(k: &mut Kernel) {
     let out = tool(k);
     out.keep(sys::fs::written_under(&["/out"]));
     let out = out.run(&["change"], &[input.into()]);
-    k.exit_code(purebin::exit_code::then(purebin::evaluate(purebin::exit_code::first_failure(&[written, all, out])), move |_| {
+    k.exit_code(purebin::exit_code::phases(&[purebin::evaluate(purebin::exit_code::first_failure(&[written, all, out]))], move |_, _| {
         show("written, but /tmp (the default)", written);
         show("everything", all);
         show("written under /out", out);

@@ -1,7 +1,7 @@
 # cache-hits
 
 Kernel for the action cache's keys and hits, in three parts, one after
-another (`purebin_timeline::sequence`), each with tools of its own and a
+another (`purebin::exit_code::phases`), each with tools of its own and a
 header line in the output. `expected.txt` was written by hand.
 
 ## 1. A run in flight, then its input edited

@@ -36,7 +36,6 @@ dependencies = [
  "purebin-net",
  "purebin-node",
  "purebin-posix",
- "purebin-timeline",
 ]
 
 [[package]]
@@ -291,7 +290,6 @@ dependencies = [
  "purebin-host",
  "purebin-net",
  "purebin-posix",
- "purebin-timeline",
 ]
 
 [[package]]
@@ -551,7 +549,6 @@ dependencies = [
  "purebin-net",
  "purebin-node",
  "purebin-posix",
- "purebin-timeline",
 ]
 
 [[package]]
@@ -590,7 +587,6 @@ version = "0.1.0"
 dependencies = [
  "purebin",
  "purebin-posix",
- "purebin-timeline",
 ]
 
 [[package]]
@@ -902,7 +898,6 @@ dependencies = [
  "purebin-host",
  "purebin-net",
  "purebin-posix",
- "purebin-timeline",
 ]
 
 [[package]]

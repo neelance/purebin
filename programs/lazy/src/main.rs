@@ -58,7 +58,7 @@ fn setup(k: &mut Kernel) {
     // The output: both runs' codes merged; once known, a report of
     // what ran.
     let ran = purebin::exit_code::first_failure(&[hello, fails]);
-    k.exit_code(purebin::exit_code::then(purebin::evaluate(ran), move |_| {
+    k.exit_code(purebin::exit_code::phases(&[purebin::evaluate(ran)], move |_, _| {
         println!("map: gen ran {}x; hello's store path here: {}", generate.runs(), closure.ready());
     }));
 }

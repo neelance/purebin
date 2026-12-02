@@ -43,7 +43,17 @@ pub use purebin_graph::{Node, Step};
 /// downloads and git, which serve whoever asks. Harnesses name their goals with [`Kernel::exit_code`](crate::Kernel::exit_code) and
 /// [`Kernel::serve`](crate::Kernel::serve).
 pub fn goal(node: &'static dyn Node) {
+    began();
     get().goals.grow(node);
+}
+
+/// How many times something began (a goal added, a process named as an
+/// exit source started): asking the exit code may begin the next phase
+/// ([`phases`](crate::exit_code::phases)), which is progress.
+static BEGAN: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+pub(crate) fn began() {
+    BEGAN.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
 }
 
 /// The kernel's tables hold the nodes the goals need ([`purebin_graph::walk`]).
@@ -107,8 +117,8 @@ pub const IDLE_POLL_NS: u64 = 100_000_000;
 
 /// While no thread can run: one step of the scheduler (which starts every
 /// program), else asks the subsystems to act (see [`Subsystem::idle`]),
-/// else, the exit code being known, exits with it. True if something was
-/// done.
+/// else, the exit code being known, exits with it (asking it may begin
+/// its next phase). True if something was done.
 pub(crate) fn idle() -> bool {
     // SAFETY: one CPU; hooks are only added, never removed.
     for hook in unsafe { (*addr_of!(IDLE_HOOKS)).iter().flatten() } {
@@ -137,9 +147,10 @@ pub fn at_idle(hook: fn()) {
 /// is there, so it exits with it, whatever else still runs or watches (a
 /// server, a run watching its inputs).
 fn exit_code_known() -> bool {
+    let before = BEGAN.load(core::sync::atomic::Ordering::Relaxed);
     match get().result.and_then(|c| c.status()) {
         Some(code) => crate::exit(code),
-        None => false,
+        None => BEGAN.load(core::sync::atomic::Ordering::Relaxed) != before,
     }
 }
 

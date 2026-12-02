@@ -58,7 +58,7 @@ fn setup(k: &mut Kernel) {
     let run = tool.run(&["writer"], &[]);
     let thrice: &'static Thrice = alloc::boxed::Box::leak(alloc::boxed::Box::new(Thrice(run)));
     let start = purebin::clock::uptime_ns();
-    k.exit_code(purebin::exit_code::then(purebin::evaluate(thrice), move |status| {
+    k.exit_code(purebin::exit_code::phases(&[purebin::evaluate(thrice)], move |_, status| {
         // Two waits, 50 and 100 ms: at least 150 ms in all.
         let waited = (purebin::clock::uptime_ns() - start) / 1_000_000 >= 150;
         let aborted = matches!(run.last_execution().state, sys::run::execution::State::Aborted(_));

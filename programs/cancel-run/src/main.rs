@@ -86,7 +86,7 @@ fn setup(k: &mut Kernel) {
         purebin::goals::goal(e);
     }
     let both = purebin::exit_code::first_failure(&[runs[0].0, runs[1].0]);
-    k.exit_code(purebin::exit_code::then(purebin::evaluate(both), move |_| {
+    k.exit_code(purebin::exit_code::phases(&[purebin::evaluate(both)], move |_, _| {
         for ((run, _, edit), e) in runs.iter().zip(edits) {
             let out = run.output().tree().read("/out/out.txt").map(|b| alloc::string::String::from_utf8_lossy(&b[..]).replace('\n', " ")).unwrap_or_default();
             let (before, after) = e.ready.get();

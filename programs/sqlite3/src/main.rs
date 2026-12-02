@@ -8,7 +8,6 @@
 #![no_main]
 
 use purebin::Kernel;
-use purebin::exit_code::ExitCode;
 use purebin_fetch::nix::Closure;
 use purebin_posix as sys;
 use purebin_posix::run::{Run, Tool};
@@ -29,7 +28,7 @@ fn setup(k: &mut Kernel) {
     // A new database (in /data, which must exist) and its rollback journal.
     let write = shell(k, "sqlite3-write", sqlite, &["sqlite3", "/data/new.db"], sys::fs::Tree::empty().dir("/data"), include_bytes!("../files/script.sql"));
     // One after the other: the second starts once the first ended.
-    k.exit_code(purebin::evaluate(purebin_timeline::sequence(&[read as &'static dyn ExitCode, write], |_, _| {})));
+    k.exit_code(purebin::exit_code::phases(&[purebin::evaluate(read), purebin::evaluate(write)], |_, _| {}));
 }
 
 /// The shell's run (a tool named `name`) with `argv`, its files `root`

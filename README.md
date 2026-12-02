@@ -149,7 +149,7 @@ network code):
 | `purebin-fetch` | `download` (files pinned by hash), `nix` (store paths), `mirror` |
 | `purebin-node` | Node and npm from the Nix store (`Node::v22`, `v24`, `v26`), a registry mirror for npm |
 | `purebin-git`, `purebin-map` | a repository's tree (and git's syscall tables, `syscalls`); a tool run per item of a tree |
-| `purebin-timeline` | a test in phases: versions of a tree, moved on by what observes them (`steps`, `then`, `sequence`) |
+| `purebin-timeline` | a test in phases: versions of a tree, moved on by what observes them (`steps`) |
 | `purebin-dashboard`, `purebin-dashboard-files` | the dashboard and file tree programs |
 
 Harnesses write `use purebin_posix as sys;`, the other crates by name.
@@ -203,9 +203,10 @@ purebin::handler! {
   ready only after a success: what consumes a failed one waits, so name
   the producer in the exit code too (`first_failure(&[build, run])`) to
   have its failure as the result; else the kernel stops with 105 and
-  names it. A report once the code is known:
-  `purebin::exit_code::then(source, |status| ..)` (a process's or an
-  evaluated graph's). `k.serve(..)` names a process or
+  names it. Phases, one after another:
+  `purebin::exit_code::phases(&[a, b], |i, status| ..)`, each source
+  begun once the one before it is known and reported, the code the
+  last one's; one phase is a report once the code is known. `k.serve(..)` names a process or
   an evaluated run that runs for what it does (a server). A kernel with
   programs and no goal panics at boot.
 - `p` is the program's handle: its syscall table, environment (`p.env`),
@@ -441,7 +442,7 @@ Where to read on:
 | a program from the Nix store | `purebin_fetch::nix` | `programs/nix-hello` |
 | a git repository's tree | `purebin_git::Git` | `programs/git-tree` |
 | a file pinned by hash | `purebin_fetch::download` | |
-| report once the output is known | `purebin::exit_code::then` | `programs/child-reads`, `programs/nix-hello` |
+| report once the output is known, runs one after another | `purebin::exit_code::phases` | `programs/child-reads`, `programs/nix-hello` |
 | watch it live | `purebin_dashboard`, `purebin_dashboard_files` | `programs/devserver-host` |
 
 Work runs on demand: a value (an output, a map's tree, a checkout, a
