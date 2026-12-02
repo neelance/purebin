@@ -1,7 +1,8 @@
 //! [`Process`]: a process of a [`Program`], which runs once: its
 //! arguments, address space, threads, image and how its run ended; the
 //! current process; processes made at run time (spawn, fork, `execve`).
-//! [`load`]: the ELF and dynamic loaders and the initial stack.
+//! The ELF and dynamic loaders and the initial stack are in `load`
+//! (private): its constants and [`ProcessInfo`] are here.
 
 use core::cell::{Cell, UnsafeCell};
 use core::ptr::addr_of_mut;
@@ -13,7 +14,7 @@ use crate::goals::at_idle;
 use crate::subsystem::{hooks, set_up};
 use crate::syscall::{HandlerFn, registered};
 
-pub mod load;
+mod load;
 pub use load::{Addr, BRK_MAX, INTERP_BASE, MMAP_BASE, PID, PIE_BASE, ProcessInfo, STACK_TOP, add_module};
 pub(crate) use load::{Modules, load_program};
 
