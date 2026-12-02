@@ -15,16 +15,11 @@ purebin_machine::entry!(setup);
 fn setup(k: &mut Kernel) {
     let tool = Tool::new(k, "stuck", purebin_machine::include_aligned!("../bin/stuck"), &["/src"], |p, fds, files| {
         let pipes = purebin_posix::pipe::Pipes::new(fds);
+        purebin_posix::process::startup(p);
+        purebin_posix::fd::io(p, fds);
         purebin_machine::syscalls!(p, {
-            SET_TID_ADDRESS   => purebin_posix::process::set_tid_address,
-            IOCTL             => purebin_posix::console::ioctl_not_a_tty,
-            OPENAT            => files.openat(),
-            CLOSE             => fds.close(),
-            WRITE             => fds.write(),
-            WRITEV            => fds.writev(),
-            READ              => fds.read(),
-            PIPE2             => pipes.pipe2(),
-            EXIT_GROUP        => purebin_posix::process::exit,
+            OPENAT => files.openat(),
+            PIPE2  => pipes.pipe2(),
         });
     });
     let src = purebin_posix::fs::Source::new();

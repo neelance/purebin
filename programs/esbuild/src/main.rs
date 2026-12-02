@@ -34,61 +34,54 @@ fn setup(k: &mut Kernel) {
         let poll = purebin_posix::poll::Poll::new(fds);
         // glibc's loader and start (nixpkgs builds esbuild with cgo: it's
         // linked against glibc): the libraries mapped from the store.
+        purebin_posix::process::startup(p);
+        purebin_posix::fd::io(p, fds);
         purebin_machine::syscalls!(p, {
-            BRK               => purebin_posix::mem::brk,
-            FACCESSAT         => files.faccessat(),
-            SET_TID_ADDRESS   => purebin_posix::process::set_tid_address,
-            SET_ROBUST_LIST   => purebin_posix::thread::set_robust_list,
-            RSEQ              => purebin_posix::thread::rseq_unavailable,
-            GETRANDOM         => purebin_posix::random::getrandom_deterministic,
+            BRK             => purebin_posix::mem::brk,
+            FACCESSAT       => files.faccessat(),
+            SET_ROBUST_LIST => purebin_posix::thread::set_robust_list,
+            RSEQ            => purebin_posix::thread::rseq_unavailable,
+            GETRANDOM       => purebin_posix::random::getrandom_deterministic,
             // Go runtime startup: CPU count (GOMAXPROCS = 1), std fd checks
             // (F_GETFL), rlimit for os.
-            SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
-            FCNTL             => fds.fcntl(),
-            PRLIMIT64         => purebin_posix::process::prlimit64,
+            FCNTL           => fds.fcntl(),
+            PRLIMIT64       => purebin_posix::process::prlimit64,
             // Memory: mmap (the libraries from files, Go's heap demand-zero; Go
             // unmaps after failed address hints; madvise only returns memory to
             // the OS); mprotect ignored (every page is accessible).
-            MMAP              => fds.mmap(),
-            MPROTECT          => purebin_posix::ignore,
-            MUNMAP            => purebin_posix::mem::munmap,
-            MADVISE           => purebin_posix::mem::madvise, // Go's scavenger: MADV_DONTNEED
+            MMAP            => fds.mmap(),
+            MPROTECT        => purebin_posix::ignore,
+            MUNMAP          => purebin_posix::mem::munmap,
+            MADVISE         => purebin_posix::mem::madvise, // Go's scavenger: MADV_DONTNEED
             // Signals: Go installs handlers for every signal; none is ever delivered.
-            RT_SIGACTION      => purebin_posix::signal::rt_sigaction_ignore,
-            RT_SIGPROCMASK    => purebin_posix::signal::rt_sigprocmask_ignore,
-            SIGALTSTACK       => purebin_posix::signal::sigaltstack_ignore,
+            RT_SIGACTION    => purebin_posix::signal::rt_sigaction_ignore,
+            RT_SIGPROCMASK  => purebin_posix::signal::rt_sigprocmask_ignore,
+            SIGALTSTACK     => purebin_posix::signal::sigaltstack_ignore,
 
             // Threads (sysmon and spare Ms), futexes, the network poller (Go
             // registers every opened fd with epoll; files and directories get EPERM,
             // as on Linux).
-            CLONE3            => purebin_posix::thread::clone3, // glibc's pthread_create (cgo)
-            GETTID            => purebin_posix::thread::gettid,
-            FUTEX             => purebin_posix::thread::futex,
-            NANOSLEEP         => purebin_posix::thread::nanosleep,
-            CLOCK_GETTIME     => purebin_posix::time::clock_gettime,
+            CLONE3          => purebin_posix::thread::clone3, // glibc's pthread_create (cgo)
+            GETTID          => purebin_posix::thread::gettid,
+            FUTEX           => purebin_posix::thread::futex,
+            NANOSLEEP       => purebin_posix::thread::nanosleep,
+            CLOCK_GETTIME   => purebin_posix::time::clock_gettime,
             // Not called in a normal run; Go uses them under contention / to preempt.
-            SCHED_YIELD       => purebin_posix::thread::sched_yield,
-            TGKILL            => purebin_posix::thread::tgkill_drop_sigurg,
-            GETPID            => purebin_posix::process::getpid,
-            EXIT              => purebin_posix::thread::exit_thread,
-            EVENTFD2          => poll.eventfd2(),
+            SCHED_YIELD     => purebin_posix::thread::sched_yield,
+            TGKILL          => purebin_posix::thread::tgkill_drop_sigurg,
+            GETPID          => purebin_posix::process::getpid,
+            EXIT            => purebin_posix::thread::exit_thread,
+            EVENTFD2        => poll.eventfd2(),
 
             // Files and directories. esbuild resolves imports by listing directories
             // (os.Open + getdents64) and lstat-ing entries, reads files with
             // os.ReadFile, and writes out/ with os.MkdirAll + os.WriteFile.
-            OPENAT            => files.openat(),
-            READ              => fds.read(),
-            WRITE             => fds.write(),
-            CLOSE             => fds.close(),
-            FSTAT             => fds.fstat(),
-            NEWFSTATAT        => files.newfstatat(),
-            GETCWD            => purebin_posix::fs::getcwd, // "/": relative paths start there
-            GETDENTS64        => fds.getdents64(),
-            MKDIRAT           => files.mkdirat(),
-
-            // esbuild checks whether stdin/stderr are terminals (colors, stdin input).
-            IOCTL             => purebin_posix::console::ioctl_not_a_tty,
-            EXIT_GROUP        => purebin_posix::process::exit,
+            OPENAT          => files.openat(),
+            FSTAT           => fds.fstat(),
+            NEWFSTATAT      => files.newfstatat(),
+            GETCWD          => purebin_posix::fs::getcwd, // "/": relative paths start there
+            GETDENTS64      => fds.getdents64(),
+            MKDIRAT         => files.mkdirat(),
         });
         poll.register_epoll(p); // epoll_create1, epoll_ctl, epoll_pwait
     });

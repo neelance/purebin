@@ -23,30 +23,23 @@ fn setup(k: &mut Kernel) {
     let files = purebin_posix::fs::Files::new(fds, root);
 
     // Rust std startup (musl).
+    purebin_posix::process::startup(p);
+    purebin_posix::mem::heap(p);
+    purebin_posix::fd::io(p, fds);
     purebin_machine::syscalls!(p, {
-        SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
-        PPOLL           => purebin_posix::console::ppoll_none_ready,
-        RT_SIGACTION    => purebin_posix::signal::rt_sigaction_ignore,
-        RT_SIGPROCMASK  => purebin_posix::signal::rt_sigprocmask_ignore,
-        SIGALTSTACK     => purebin_posix::signal::sigaltstack_ignore,
+        PPOLL          => purebin_posix::console::ppoll_none_ready,
+        RT_SIGACTION   => purebin_posix::signal::rt_sigaction_ignore,
+        RT_SIGPROCMASK => purebin_posix::signal::rt_sigprocmask_ignore,
+        SIGALTSTACK    => purebin_posix::signal::sigaltstack_ignore,
 
         // Memory.
-        BRK             => purebin_posix::mem::brk,
-        MMAP            => purebin_posix::mem::mmap,
-        MUNMAP          => purebin_posix::mem::munmap,
-        MPROTECT        => purebin_posix::ignore,
+        MPROTECT       => purebin_posix::ignore,
 
         // Files.
-        OPENAT          => files.openat(),
-        FCNTL           => fds.fcntl(),
-        FSTAT           => fds.fstat(),
-        NEWFSTATAT      => files.newfstatat(),
-        READ            => fds.read(),
-        CLOSE           => fds.close(),
-
-        // Output.
-        WRITE           => fds.write(),
-        EXIT_GROUP      => purebin_posix::process::exit,
+        OPENAT         => files.openat(),
+        FCNTL          => fds.fcntl(),
+        FSTAT          => fds.fstat(),
+        NEWFSTATAT     => files.newfstatat(),
     });
     k.exit_code(p);
 }

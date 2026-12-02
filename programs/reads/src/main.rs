@@ -93,19 +93,16 @@ fn setup(k: &mut Kernel) {
     files.mount("/src", src); // a Source: an input, its reads recorded
     let reads = files.inputs()[1]; // [0]: the root's
 
+    purebin_posix::mem::heap(p);
+    purebin_posix::fd::io(p, fds);
     purebin_machine::syscalls!(p, {
         SET_TID_ADDRESS   => purebin_posix::process::set_tid_address,
         IOCTL             => purebin_posix::console::ioctl_not_a_tty,
         OPENAT            => files.openat(),
-        CLOSE             => fds.close(),
-        READ              => fds.read(),
-        WRITEV            => fds.writev(),
         NEWFSTATAT        => files.newfstatat(),
         FACCESSAT         => files.faccessat(),
         FCNTL             => fds.fcntl(),
         GETDENTS64        => fds.getdents64(),
-        MMAP              => purebin_posix::mem::mmap,
-        MUNMAP            => purebin_posix::mem::munmap,
         SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
     });
     let edits: &'static (&'static Reads, &'static Source) = alloc_pair(reads, src);

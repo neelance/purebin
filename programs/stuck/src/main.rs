@@ -20,16 +20,11 @@ fn setup(k: &mut Kernel) {
     files.export("/out/empty");
     files.export("/out/never");
     files.export_tree("/out/missing");
+    purebin_posix::process::startup(p);
+    purebin_posix::fd::io(p, fds);
     purebin_machine::syscalls!(p, {
-        SET_TID_ADDRESS   => purebin_posix::process::set_tid_address,
-        IOCTL             => purebin_posix::console::ioctl_not_a_tty,
-        OPENAT            => files.openat(),
-        CLOSE             => fds.close(),
-        WRITE             => fds.write(),
-        WRITEV            => fds.writev(),
-        READ              => fds.read(),
-        PIPE2             => pipes.pipe2(),
-        EXIT_GROUP        => purebin_posix::process::exit,
+        OPENAT => files.openat(),
+        PIPE2  => pipes.pipe2(),
     });
     k.exit_code(p);
 }

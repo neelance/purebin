@@ -24,10 +24,7 @@ fn setup(k: &mut Kernel) {
     let procs = purebin_posix::spawn::Processes::new();
     let elf = purebin_machine::include_aligned!("../bin/spawner");
     let child = procs.program(k, "child", elf, |p, _fds, _files| {
-        purebin_machine::syscalls!(p, {
-            SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
-            EXIT_GROUP      => purebin_posix::process::exit,
-        });
+        purebin_posix::process::startup(p);
     });
     // sync(): after the 10th child, then after the 100th.
     let first: &'static Cell<Option<(usize, usize)>> = alloc::boxed::Box::leak(alloc::boxed::Box::new(Cell::new(None)));
@@ -43,22 +40,18 @@ fn setup(k: &mut Kernel) {
     };
     let parent = k.process(elf, &["spawner"]);
     procs.process(parent, purebin_posix::fs::Tree::empty(), move |p, fds, _files| {
+        purebin_posix::process::startup(p);
+        purebin_posix::mem::heap(p);
+        purebin_posix::fd::io(p, fds);
         purebin_machine::syscalls!(p, {
-            SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
-            RT_SIGPROCMASK  => purebin_posix::signal::rt_sigprocmask_ignore,
-            PIPE2           => purebin_posix::pipe::Pipes::new(fds).pipe2(),
-            READ            => fds.read(),
-            WRITE           => fds.write(),
-            DUP3            => fds.dup3(),
-            FCNTL           => fds.fcntl(),
-            MMAP            => purebin_posix::mem::mmap,
-            MUNMAP          => purebin_posix::mem::munmap,
-            CLONE           => procs.clone(),
-            EXECVE          => procs.execve(),
-            WAIT4           => procs.wait4(),
-            CLOSE           => fds.close(),
-            SYNC            => measure,
-            EXIT_GROUP      => purebin_posix::process::exit,
+            RT_SIGPROCMASK => purebin_posix::signal::rt_sigprocmask_ignore,
+            PIPE2          => purebin_posix::pipe::Pipes::new(fds).pipe2(),
+            DUP3           => fds.dup3(),
+            FCNTL          => fds.fcntl(),
+            CLONE          => procs.clone(),
+            EXECVE         => procs.execve(),
+            WAIT4          => procs.wait4(),
+            SYNC           => measure,
         });
     });
     procs.on_exec(parent.program(), move |e| match e.path() {

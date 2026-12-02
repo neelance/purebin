@@ -25,23 +25,13 @@ purebin_machine::entry!(setup);
 /// The tool "join"; its root is a scratch tree.
 fn join(k: &mut Kernel) -> &'static Tool {
     Tool::new(k, "join", purebin_machine::include_aligned!("../bin/join"), &["/src"], |p, fds, files| {
+        purebin_posix::process::startup(p);
+        purebin_posix::mem::heap(p);
+        purebin_posix::fd::io(p, fds);
         purebin_machine::syscalls!(p, {
-            SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
-            SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
             CLOCK_NANOSLEEP => purebin_posix::thread::clock_nanosleep,
             NANOSLEEP       => purebin_posix::thread::nanosleep,
-            BRK             => purebin_posix::mem::brk,
-            MMAP            => purebin_posix::mem::mmap,
-            MUNMAP          => purebin_posix::mem::munmap,
             OPENAT          => files.openat(),
-            READ            => fds.read(),
-            READV           => fds.readv(),
-            WRITE           => fds.write(),
-            WRITEV          => fds.writev(),
-            LSEEK           => fds.lseek(),
-            CLOSE           => fds.close(),
-            IOCTL           => purebin_posix::console::ioctl_not_a_tty,
-            EXIT_GROUP      => purebin_posix::process::exit,
         });
     })
 }

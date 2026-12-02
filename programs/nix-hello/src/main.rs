@@ -28,6 +28,8 @@ fn setup(k: &mut Kernel) {
     // (PT_INTERP) and glibc are, by full path, is an input, so it
     // executes once the store is here.
     let tool = Tool::at(k, "hello", hello.file("bin/hello"), &["/nix/store"], |p, fds, files| {
+        purebin_posix::process::startup(p);
+        purebin_posix::fd::io(p, fds);
         purebin_machine::syscalls!(p, {
             BRK             => purebin_posix::mem::brk,
             MMAP            => fds.mmap(),
@@ -36,18 +38,12 @@ fn setup(k: &mut Kernel) {
             OPENAT          => files.openat(),
             NEWFSTATAT      => files.newfstatat(),
             FACCESSAT       => files.faccessat(),
-            READ            => fds.read(),
             PREAD64         => fds.pread64(),
             FSTAT           => fds.fstat(),
-            CLOSE           => fds.close(),
-            SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
             SET_ROBUST_LIST => purebin_posix::thread::set_robust_list,
             RSEQ            => purebin_posix::thread::rseq_unavailable,
             PRLIMIT64       => purebin_posix::process::prlimit64,
             GETRANDOM       => purebin_posix::random::getrandom_deterministic,
-            IOCTL           => purebin_posix::console::ioctl_not_a_tty,
-            WRITE           => fds.write(),
-            EXIT_GROUP      => purebin_posix::process::exit,
         });
     });
     let store = hello.store();

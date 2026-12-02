@@ -279,10 +279,20 @@ in stop reports under each suggested handler, and in the summary. One
 handler can serve several syscalls (`purebin_posix::ignore` for `MUNMAP`,
 `MPROTECT`, `MADVISE`, ...).
 
+Sets of ready-made entries that reach nothing beyond the process, so
+that the harness's own table lists only what says something about the
+program (files, writes, pipes, processes, the network, time; not an
+entry a set has: a syscall registered twice panics):
+`purebin_posix::process::startup(p)` (`SET_TID_ADDRESS`,
+`SCHED_GETAFFINITY`, `IOCTL`, `EXIT_GROUP`), `purebin_posix::mem::heap(p)`
+(`BRK`, `MMAP`, `MUNMAP`), `purebin_posix::fd::io(p, fds)` (`READ`,
+`READV`, `WRITE`, `WRITEV`, `LSEEK`, `CLOSE`).
+
 Typical sets (see `programs/*/src/main.rs`):
 
-- **Static musl C:** `SET_TID_ADDRESS`, `IOCTL`, `WRITEV`, `EXIT_GROUP`, plus
-  `BRK`/`MMAP`/`MUNMAP` if it allocates.
+- **Static musl C:** `startup`, plus `heap` if it allocates, `io` (or
+  `WRITEV` → `purebin_posix::console::writev` without descriptors), then
+  `OPENAT` etc. for files.
 - **Dynamically linked glibc C:** the loader needs `BRK`, `MMAP`,
   `OPENAT`, `READ`, `FSTAT`, `CLOSE`, `FACCESSAT` (`/etc/ld.so.preload`),
   `MPROTECT` and `MUNMAP` (both `purebin_posix::ignore`); glibc's startup adds

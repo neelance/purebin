@@ -51,14 +51,11 @@ fn setup(k: &mut Kernel) {
 
 /// What the C program here (musl) calls, of process `p`.
 fn c_syscalls(p: &'static purebin_machine::Process, fds: &'static purebin_posix::fd::Fds, files: &'static purebin_posix::fs::Files) {
+    purebin_posix::process::startup(p);
+    purebin_posix::fd::io(p, fds);
     purebin_machine::syscalls!(p, {
-        SET_TID_ADDRESS   => purebin_posix::process::set_tid_address,
-        IOCTL             => purebin_posix::console::ioctl_not_a_tty,
-        OPENAT            => files.openat(),
-        UNLINKAT          => files.unlinkat(),
-        MKDIRAT           => files.mkdirat(),
-        WRITE             => fds.write(),
-        CLOSE             => fds.close(),
-        EXIT_GROUP        => purebin_posix::process::exit,
+        OPENAT   => files.openat(),
+        UNLINKAT => files.unlinkat(),
+        MKDIRAT  => files.mkdirat(),
     });
 }

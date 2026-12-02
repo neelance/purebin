@@ -132,22 +132,12 @@ fn conf(k: &mut Kernel, elf: &'static [u8], conf: &'static [u8]) -> &'static Run
 
 /// What the C programs here (musl, stdio) call, of process `p`.
 fn c_syscalls(p: &'static Process, fds: &'static purebin_posix::fd::Fds, files: &'static Files) {
+    purebin_posix::process::startup(p);
+    purebin_posix::mem::heap(p);
+    purebin_posix::fd::io(p, fds);
     purebin_machine::syscalls!(p, {
-        SET_TID_ADDRESS   => purebin_posix::process::set_tid_address,
-        SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
-        CLOCK_NANOSLEEP   => purebin_posix::thread::clock_nanosleep,
-        NANOSLEEP         => purebin_posix::thread::nanosleep,
-        IOCTL             => purebin_posix::console::ioctl_not_a_tty,
-        BRK               => purebin_posix::mem::brk,
-        MMAP              => purebin_posix::mem::mmap,
-        MUNMAP            => purebin_posix::mem::munmap,
-        OPENAT            => files.openat(),
-        READ              => fds.read(),
-        READV             => fds.readv(),
-        WRITE             => fds.write(),
-        WRITEV            => fds.writev(),
-        LSEEK             => fds.lseek(),
-        CLOSE             => fds.close(),
-        EXIT_GROUP        => purebin_posix::process::exit,
+        CLOCK_NANOSLEEP => purebin_posix::thread::clock_nanosleep,
+        NANOSLEEP       => purebin_posix::thread::nanosleep,
+        OPENAT          => files.openat(),
     });
 }

@@ -19,22 +19,13 @@ fn setup(k: &mut Kernel) {
     src.file("/in.txt", b"one\n");
     // What both get: their files, stdio, exit.
     let common = move |p: &'static Process, fds: &'static Fds, files: &'static Files| {
+        purebin_posix::process::startup(p);
+        purebin_posix::mem::heap(p);
+        purebin_posix::fd::io(p, fds);
         purebin_machine::syscalls!(p, {
-            SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
-            GETPID          => purebin_posix::process::getpid,
-            IOCTL           => purebin_posix::console::ioctl_not_a_tty,
-            OPENAT          => files.openat(),
-            CHDIR           => files.chdir(),
-            READ            => fds.read(),
-            READV           => fds.readv(),
-            WRITEV          => fds.writev(),
-            CLOSE           => fds.close(),
-            LSEEK           => fds.lseek(),
-            SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
-            MMAP            => purebin_posix::mem::mmap,
-            MUNMAP          => purebin_posix::mem::munmap,
-            BRK             => purebin_posix::mem::brk,
-            EXIT_GROUP      => purebin_posix::process::exit,
+            GETPID => purebin_posix::process::getpid,
+            OPENAT => files.openat(),
+            CHDIR  => files.chdir(),
         });
     };
 

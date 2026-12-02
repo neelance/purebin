@@ -97,6 +97,8 @@ fn setup(k: &mut Kernel) {
     // eventfd/epoll.
     let gostuff = Tool::at(k, "gostuff", "/build/gostuff", &["/build"], |p, fds, files| {
         let poll = purebin_posix::poll::Poll::new(fds);
+        purebin_posix::mem::heap(p); // Go reserves ~600 MiB of address space; mmap is demand-zero
+        purebin_posix::fd::io(p, fds);
 
         // Go runtime startup: CPU count (GOMAXPROCS = 1), huge-page size and
         // cgroup limits (both ENOENT), std fd check, rlimit for os.
@@ -106,10 +108,6 @@ fn setup(k: &mut Kernel) {
             FCNTL             => fds.fcntl(),
             PRLIMIT64         => purebin_posix::process::prlimit64,
 
-            // Memory: Go reserves ~600 MiB of address space; mmap is demand-zero.
-            MMAP              => purebin_posix::mem::mmap,
-            // Go unmaps after failed address hints.
-            MUNMAP            => purebin_posix::mem::munmap,
             // Go's scavenger frees memory with MADV_DONTNEED and reuses it as
             // zeroed; huge-page hints do nothing.
             MADVISE           => purebin_posix::mem::madvise,
@@ -135,10 +133,7 @@ fn setup(k: &mut Kernel) {
 
             // Timers: Go's network poller sleeps in epoll_pwait until the next timer.
             EVENTFD2          => poll.eventfd2(),
-            READ              => fds.read(), // drains the eventfd
-            CLOSE             => fds.close(),
 
-            WRITE             => fds.write(),
             EXIT_GROUP        => purebin_posix::process::exit,
         });
         poll.register_epoll(p); // epoll_create1, epoll_ctl, epoll_pwait
@@ -156,6 +151,7 @@ fn setup(k: &mut Kernel) {
 fn go_runtime(p: &'static Process, fds: &'static Fds, files: &'static Files) {
     let poll = purebin_posix::poll::Poll::new(fds);
     poll.register_epoll(p); // epoll_create1, epoll_ctl, epoll_pwait
+    purebin_posix::fd::io(p, fds);
     purebin_machine::syscalls!(p, {
         SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
         PRLIMIT64         => purebin_posix::process::prlimit64,
@@ -177,10 +173,6 @@ fn go_runtime(p: &'static Process, fds: &'static Fds, files: &'static Files) {
         GETPID            => purebin_posix::process::getpid,
         EXIT              => purebin_posix::thread::exit_thread,
         OPENAT            => files.openat(),
-        READ              => fds.read(),
-        WRITE             => fds.write(),
-        LSEEK             => fds.lseek(),
-        CLOSE             => fds.close(),
         FCNTL             => fds.fcntl(),
         FSTAT             => fds.fstat(),
         NEWFSTATAT        => files.newfstatat(),

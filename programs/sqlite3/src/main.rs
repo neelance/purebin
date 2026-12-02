@@ -39,59 +39,49 @@ fn shell(k: &mut Kernel, name: &'static str, sqlite: &'static Closure, argv: &[&
     let tool = Tool::at(k, name, sqlite.file("bin/sqlite3"), &["/nix/store"], move |p, fds, files| {
         fds.stdin(stdin);
 
+        purebin_posix::process::startup(p);
+        purebin_posix::fd::io(p, fds);
         purebin_machine::syscalls!(p, {
             // Startup: glibc's loader maps the libraries from the store
             // (mmap of files), glibc sets up its thread and allocator.
-            SET_TID_ADDRESS   => purebin_posix::process::set_tid_address,
-            SET_ROBUST_LIST   => purebin_posix::thread::set_robust_list,
-            RSEQ              => purebin_posix::thread::rseq_unavailable,
-            PRLIMIT64         => purebin_posix::process::prlimit64,
-            GETRANDOM         => purebin_posix::random::getrandom_deterministic,
-            SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
+            SET_ROBUST_LIST => purebin_posix::thread::set_robust_list,
+            RSEQ            => purebin_posix::thread::rseq_unavailable,
+            PRLIMIT64       => purebin_posix::process::prlimit64,
+            GETRANDOM       => purebin_posix::random::getrandom_deterministic,
             // The shell's signal handlers.
-            RT_SIGACTION      => purebin_posix::signal::rt_sigaction_ignore,
-            RT_SIGPROCMASK    => purebin_posix::signal::rt_sigprocmask_ignore,
+            RT_SIGACTION    => purebin_posix::signal::rt_sigaction_ignore,
+            RT_SIGPROCMASK  => purebin_posix::signal::rt_sigprocmask_ignore,
 
             // Identity and time. glibc asks nscd for the user's entry (the
             // shell looks for ~/.sqliterc) over a Unix socket: refused.
-            GETPID            => purebin_posix::process::getpid,
-            GETUID            => purebin_posix::process::getuid_root,
-            GETEUID           => purebin_posix::process::getuid_root,
-            SOCKET            => purebin_posix::no_sockets,
-            CLOCK_GETTIME     => purebin_posix::time::clock_gettime,
+            GETPID          => purebin_posix::process::getpid,
+            GETUID          => purebin_posix::process::getuid_root,
+            GETEUID         => purebin_posix::process::getuid_root,
+            SOCKET          => purebin_posix::no_sockets,
+            CLOCK_GETTIME   => purebin_posix::time::clock_gettime,
 
             // Memory.
-            BRK               => purebin_posix::mem::brk,
-            MMAP              => fds.mmap(),
-            MPROTECT          => purebin_posix::ignore,
-            MUNMAP            => purebin_posix::mem::munmap,
-            MREMAP            => purebin_posix::mem::mremap_copy,
+            BRK             => purebin_posix::mem::brk,
+            MMAP            => fds.mmap(),
+            MPROTECT        => purebin_posix::ignore,
+            MUNMAP          => purebin_posix::mem::munmap,
+            MREMAP          => purebin_posix::mem::mremap_copy,
 
             // The database, its rollback journal and stdin. Shortcuts: fcntl
             // locks are always granted (single process); fchown does nothing
             // (all files are root's); fsync and fdatasync do nothing (files
             // are in RAM).
-            OPENAT            => files.openat(),
-            FACCESSAT         => files.faccessat(),
-            FSTAT             => fds.fstat(),
-            NEWFSTATAT        => files.newfstatat(),
-            FCNTL             => fds.fcntl(),
-            FCHOWN            => fds.fchown_fchmod_ignore(),
-            READ              => fds.read(),
-            READV             => fds.readv(),
-            PREAD64           => fds.pread64(),
-            PWRITE64          => fds.pwrite64(),
-            LSEEK             => fds.lseek(),
-            FSYNC             => fds.fsync(),
-            FDATASYNC         => fds.fsync(),
-            UNLINKAT          => files.unlinkat(),
-            CLOSE             => fds.close(),
-
-            // Output.
-            IOCTL             => purebin_posix::console::ioctl_not_a_tty,
-            WRITE             => fds.write(),
-            WRITEV            => fds.writev(),
-            EXIT_GROUP        => purebin_posix::process::exit,
+            OPENAT          => files.openat(),
+            FACCESSAT       => files.faccessat(),
+            FSTAT           => fds.fstat(),
+            NEWFSTATAT      => files.newfstatat(),
+            FCNTL           => fds.fcntl(),
+            FCHOWN          => fds.fchown_fchmod_ignore(),
+            PREAD64         => fds.pread64(),
+            PWRITE64        => fds.pwrite64(),
+            FSYNC           => fds.fsync(),
+            FDATASYNC       => fds.fsync(),
+            UNLINKAT        => files.unlinkat(),
         });
     });
     tool.root(root);

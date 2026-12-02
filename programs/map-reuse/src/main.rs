@@ -17,21 +17,12 @@ fn setup(k: &mut Kernel) {
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
     cache.use_for_runs(); // every run answered from the cache when it can be
     let copy = Tool::new(k, "slowcopy", purebin_machine::include_aligned!("../bin/slowcopy"), &["/"], |p, fds, files| {
+        purebin_posix::process::startup(p);
+        purebin_posix::mem::heap(p);
+        purebin_posix::fd::io(p, fds);
         purebin_machine::syscalls!(p, {
-            SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
-            NANOSLEEP       => purebin_posix::thread::nanosleep,
-            SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
-            MMAP            => purebin_posix::mem::mmap,
-            MUNMAP          => purebin_posix::mem::munmap,
-            OPENAT          => files.openat(),
-            READ            => fds.read(),
-            READV           => fds.readv(),
-            WRITE           => fds.write(),
-            WRITEV          => fds.writev(),
-            LSEEK           => fds.lseek(),
-            CLOSE           => fds.close(),
-            IOCTL           => purebin_posix::console::ioctl_not_a_tty,
-            EXIT_GROUP      => purebin_posix::process::exit,
+            NANOSLEEP => purebin_posix::thread::nanosleep,
+            OPENAT    => files.openat(),
         });
     });
     // The map keeps its runs in order (by arguments, then inputs), and the

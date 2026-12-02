@@ -279,6 +279,21 @@ struct Entry {
     cloexec: bool,
 }
 
+/// Registers on `p` the syscalls on the descriptors `fds` holds: `read`,
+/// `readv`, `write`, `writev`, `lseek`, `close` (what they reach was
+/// opened or given before: nothing new). See
+/// [`process::startup`](crate::process::startup).
+pub fn io(p: &purebin_machine::Process, fds: &'static Fds) {
+    purebin_machine::syscalls!(p, {
+        READ   => fds.read(),
+        READV  => fds.readv(),
+        WRITE  => fds.write(),
+        WRITEV => fds.writev(),
+        LSEEK  => fds.lseek(),
+        CLOSE  => fds.close(),
+    });
+}
+
 /// A file descriptor table (see the [module docs](self)), the program's
 /// it's made for: when that program exits, all its descriptors are
 /// closed (so a pipe it wrote to reaches end of file).

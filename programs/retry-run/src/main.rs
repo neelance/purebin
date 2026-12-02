@@ -39,18 +39,11 @@ impl ExitCode for Thrice {
 fn setup(k: &mut Kernel) {
     let tool = Tool::new(k, "writer", purebin_machine::include_aligned!("../bin/writer"), &[], |p, fds, files| {
         files.ram_limit(256 << 10); // the writer wants 1 MiB
+        purebin_posix::process::startup(p);
+        purebin_posix::mem::heap(p);
+        purebin_posix::fd::io(p, fds);
         purebin_machine::syscalls!(p, {
-            SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
-            SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
-            IOCTL           => purebin_posix::console::ioctl_not_a_tty,
-            OPENAT          => files.openat(),
-            WRITE           => fds.write(),
-            WRITEV          => fds.writev(),
-            CLOSE           => fds.close(),
-            MMAP            => purebin_posix::mem::mmap,
-            MUNMAP          => purebin_posix::mem::munmap,
-            BRK             => purebin_posix::mem::brk,
-            EXIT_GROUP      => purebin_posix::process::exit,
+            OPENAT => files.openat(),
         });
     });
     tool.root(Tree::empty().dir("/tmp")).retry_backoff(50, 1_000);

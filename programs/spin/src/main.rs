@@ -12,21 +12,18 @@ purebin_machine::entry!(setup);
 fn setup(k: &mut Kernel) {
     let p = k.process(purebin_machine::include_aligned!("../bin/spin"), &["spin"]);
     // Static musl C with pthreads.
+    purebin_posix::process::startup(p);
+    purebin_posix::mem::heap(p);
     purebin_machine::syscalls!(p, {
-        SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
-        IOCTL           => purebin_posix::console::ioctl_not_a_tty,
-        WRITEV          => purebin_posix::console::writev,
-        EXIT_GROUP      => purebin_posix::process::exit,
-        MMAP            => purebin_posix::mem::mmap,
+        WRITEV         => purebin_posix::console::writev,
         // Shortcut: guard pages are not enforced (all pages are RWX).
-        MPROTECT        => purebin_posix::ignore,
-        MUNMAP          => purebin_posix::mem::munmap,
+        MPROTECT       => purebin_posix::ignore,
         // Shortcut: no signal is ever delivered.
-        RT_SIGPROCMASK  => purebin_posix::signal::rt_sigprocmask_ignore,
-        CLONE           => purebin_posix::thread::clone,
-        FUTEX           => purebin_posix::thread::futex,
-        EXIT            => purebin_posix::thread::exit_thread,
-        NANOSLEEP       => purebin_posix::thread::nanosleep,
+        RT_SIGPROCMASK => purebin_posix::signal::rt_sigprocmask_ignore,
+        CLONE          => purebin_posix::thread::clone,
+        FUTEX          => purebin_posix::thread::futex,
+        EXIT           => purebin_posix::thread::exit_thread,
+        NANOSLEEP      => purebin_posix::thread::nanosleep,
     });
     k.exit_code(p);
 }

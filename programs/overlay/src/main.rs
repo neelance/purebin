@@ -25,25 +25,18 @@ fn setup(k: &mut Kernel) {
     // A tool: its runs' inputs at /in and /store (read-only), its root a
     // tree it writes over.
     let tool = Tool::new(k, "overlay", purebin_machine::include_aligned!("../bin/overlay"), &["/in", "/store"], |p, fds, files| {
+        purebin_posix::process::startup(p);
+        purebin_posix::fd::io(p, fds);
         purebin_machine::syscalls!(p, {
-            SET_TID_ADDRESS   => purebin_posix::process::set_tid_address,
-            IOCTL             => purebin_posix::console::ioctl_not_a_tty,
-            EXIT_GROUP        => purebin_posix::process::exit,
-            SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
-            OPENAT            => files.openat(),
-            NEWFSTATAT        => files.newfstatat(),
-            RENAMEAT          => files.renameat(),
-            MKDIRAT           => files.mkdirat(),
-            UNLINKAT          => files.unlinkat(),
-            READ              => fds.read(),
-            WRITE             => fds.write(),
-            WRITEV            => fds.writev(),
-            CLOSE             => fds.close(),
-            GETDENTS64        => fds.getdents64(),
-            LSEEK             => fds.lseek(),
-            FCNTL             => fds.fcntl(),
-            MMAP              => fds.mmap(),
-            MUNMAP            => fds.munmap(),
+            OPENAT     => files.openat(),
+            NEWFSTATAT => files.newfstatat(),
+            RENAMEAT   => files.renameat(),
+            MKDIRAT    => files.mkdirat(),
+            UNLINKAT   => files.unlinkat(),
+            GETDENTS64 => fds.getdents64(),
+            FCNTL      => fds.fcntl(),
+            MMAP       => fds.mmap(),
+            MUNMAP     => fds.munmap(),
         });
     });
     tool.root(Tree::empty().file("/etc/greeting", b"hello\n").dir("/tmp")).read_only("/store");

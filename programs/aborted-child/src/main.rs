@@ -17,20 +17,12 @@ fn setup(k: &mut Kernel) {
     let procs = purebin_posix::spawn::Processes::new();
     // What both get: their files, stdio, exit.
     let common = move |p: &'static Process, fds: &'static Fds, files: &'static Files| {
+        purebin_posix::process::startup(p);
+        purebin_posix::mem::heap(p);
+        purebin_posix::fd::io(p, fds);
         purebin_machine::syscalls!(p, {
-            SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
-            GETPID          => purebin_posix::process::getpid,
-            IOCTL           => purebin_posix::console::ioctl_not_a_tty,
-            OPENAT          => files.openat(),
-            READ            => fds.read(),
-            WRITE           => fds.write(),
-            WRITEV          => fds.writev(),
-            CLOSE           => fds.close(),
-            SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
-            MMAP            => purebin_posix::mem::mmap,
-            MUNMAP          => purebin_posix::mem::munmap,
-            BRK             => purebin_posix::mem::brk,
-            EXIT_GROUP      => purebin_posix::process::exit,
+            GETPID => purebin_posix::process::getpid,
+            OPENAT => files.openat(),
         });
     };
     let writer = procs.program(k, "writer", purebin_machine::include_aligned!("../bin/writer"), common);

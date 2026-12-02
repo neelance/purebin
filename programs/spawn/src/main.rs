@@ -17,37 +17,28 @@ fn setup(k: &mut Kernel) {
     let procs = purebin_posix::spawn::Processes::new();
 
     let child = procs.program(k, "child", purebin_machine::include_aligned!("../bin/child"), |p, fds, _files| {
+        purebin_posix::process::startup(p);
         purebin_machine::syscalls!(p, {
-            SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
-            GETPID          => purebin_posix::process::getpid,
-            GETPPID         => procs.getppid(),
-            IOCTL           => purebin_posix::console::ioctl_not_a_tty,
-            WRITEV          => fds.writev(),
-            EXIT_GROUP      => purebin_posix::process::exit,
+            GETPID  => purebin_posix::process::getpid,
+            GETPPID => procs.getppid(),
+            WRITEV  => fds.writev(),
         });
     });
 
     let parent = k.process(purebin_machine::include_aligned!("../bin/parent"), &["parent"]);
     procs.process(parent, purebin_posix::fs::Tree::empty(), move |p, fds, _files| {
+        purebin_posix::process::startup(p);
+        purebin_posix::mem::heap(p);
+        purebin_posix::fd::io(p, fds);
         purebin_machine::syscalls!(p, {
-            SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
-            GETPID          => purebin_posix::process::getpid,
-            IOCTL           => purebin_posix::console::ioctl_not_a_tty,
-            PIPE2           => purebin_posix::pipe::Pipes::new(fds).pipe2(),
-            READ            => fds.read(),
-            WRITEV          => fds.writev(),
-            WRITE           => fds.write(),
-            CLOSE           => fds.close(),
-            DUP3            => fds.dup3(),
-            FCNTL           => fds.fcntl(),
-            RT_SIGPROCMASK  => purebin_posix::signal::rt_sigprocmask_ignore,
-            SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
-            MMAP            => purebin_posix::mem::mmap,
-            MUNMAP          => purebin_posix::mem::munmap,
-            CLONE           => procs.clone(),
-            EXECVE          => procs.execve(),
-            WAIT4           => procs.wait4(),
-            EXIT_GROUP      => purebin_posix::process::exit,
+            GETPID         => purebin_posix::process::getpid,
+            PIPE2          => purebin_posix::pipe::Pipes::new(fds).pipe2(),
+            DUP3           => fds.dup3(),
+            FCNTL          => fds.fcntl(),
+            RT_SIGPROCMASK => purebin_posix::signal::rt_sigprocmask_ignore,
+            CLONE          => procs.clone(),
+            EXECVE         => procs.execve(),
+            WAIT4          => procs.wait4(),
         });
     });
 

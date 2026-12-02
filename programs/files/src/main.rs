@@ -22,30 +22,19 @@ fn setup(k: &mut Kernel) {
     files.export("/out/report.txt");
 
     // Startup (musl + Zig's malloc).
+    purebin_posix::process::startup(p);
+    purebin_posix::mem::heap(p);
+    purebin_posix::fd::io(p, fds);
     purebin_machine::syscalls!(p, {
-        SET_TID_ADDRESS   => purebin_posix::process::set_tid_address,
-        SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
-        MMAP              => purebin_posix::mem::mmap,
-        MUNMAP            => purebin_posix::mem::munmap,
-
         // Files: everything the program does to them.
-        OPENAT            => files.openat(),
-        READ              => fds.read(),
-        WRITE             => fds.write(),
-        PREAD64           => fds.pread64(),
-        PWRITE64          => fds.pwrite64(),
-        LSEEK             => fds.lseek(),
-        FTRUNCATE         => fds.ftruncate(),
-        NEWFSTATAT        => files.newfstatat(),
-        RENAMEAT          => files.renameat(),
-        UNLINKAT          => files.unlinkat(),
-        FCNTL             => fds.fcntl(),
-        CLOSE             => fds.close(),
-
-        // Output.
-        IOCTL             => purebin_posix::console::ioctl_not_a_tty,
-        WRITEV            => fds.writev(),
-        EXIT_GROUP        => purebin_posix::process::exit,
+        OPENAT     => files.openat(),
+        PREAD64    => fds.pread64(),
+        PWRITE64   => fds.pwrite64(),
+        FTRUNCATE  => fds.ftruncate(),
+        NEWFSTATAT => files.newfstatat(),
+        RENAMEAT   => files.renameat(),
+        UNLINKAT   => files.unlinkat(),
+        FCNTL      => fds.fcntl(),
     });
     k.exit_code(p);
 }

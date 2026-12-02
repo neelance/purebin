@@ -4,6 +4,23 @@ use purebin_machine::args::UserPtr;
 use purebin_machine::handler;
 use purebin_machine::syscall::Errno;
 
+/// Registers on `p` what a static musl program does to start and exit,
+/// whatever else it does: `set_tid_address`, `sched_getaffinity` (one
+/// CPU), `ioctl` (whether stdout is a terminal: it isn't), `exit_group`.
+/// None reaches beyond the process. With [`mem::heap`](crate::mem::heap)
+/// and [`fd::io`](crate::fd::io), a harness's own table then lists only
+/// what says something about the program (files, writes, pipes,
+/// processes, the network, time), and none of theirs (a syscall
+/// registered twice panics).
+pub fn startup(p: &purebin_machine::Process) {
+    purebin_machine::syscalls!(p, {
+        SET_TID_ADDRESS   => set_tid_address,
+        SCHED_GETAFFINITY => sched_getaffinity_one_cpu,
+        IOCTL             => crate::console::ioctl_not_a_tty,
+        EXIT_GROUP        => exit,
+    });
+}
+
 handler! {
     /// `exit_group(status)`: ends the calling program (all its threads)
     /// with `status` (low 8 bits): the kernel's exit code, and so xtask's,

@@ -74,14 +74,8 @@ fn setup(k: &mut Kernel) {
     // was served before.
     let fetch = Tool::new(k, "fetch", purebin_machine::include_aligned!("../bin/fetch"), &["/serving"], move |p, fds, _files| {
         purebin_net::Sockets::new(s.net, fds).register(p);
-        purebin_machine::syscalls!(p, {
-            SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
-            IOCTL           => purebin_posix::console::ioctl_not_a_tty,
-            WRITE           => fds.write(),
-            WRITEV          => fds.writev(),
-            READ            => fds.read(),
-            EXIT_GROUP      => purebin_posix::process::exit,
-        });
+        purebin_posix::process::startup(p);
+        purebin_posix::fd::io(p, fds);
     });
     fetch.stdout_to("/out/response");
     let serving = s.net.serving(8080, s.server);

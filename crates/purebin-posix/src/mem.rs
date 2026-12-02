@@ -19,6 +19,17 @@ use purebin_machine::args::{FdNum, UserPtr};
 use purebin_machine::handler;
 use purebin_machine::syscall::Errno;
 
+/// Registers on `p` the memory malloc asks for: `brk`, anonymous `mmap`,
+/// `munmap` (its own address space: nothing beyond the process). See
+/// [`process::startup`](crate::process::startup).
+pub fn heap(p: &purebin_machine::Process) {
+    purebin_machine::syscalls!(p, {
+        BRK    => brk,
+        MMAP   => mmap,
+        MUNMAP => munmap,
+    });
+}
+
 const MAP_FIXED: u32 = 0x10;
 pub const MAP_ANONYMOUS: u32 = 0x20;
 const MAP_FIXED_NOREPLACE: u32 = 0x10_0000;

@@ -16,31 +16,20 @@ purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     let fail = Tool::new(k, "fail", purebin_machine::include_aligned!("../bin/fail"), &[], |p, fds, files| {
+        purebin_posix::process::startup(p);
+        purebin_posix::mem::heap(p);
+        purebin_posix::fd::io(p, fds);
         purebin_machine::syscalls!(p, {
-            SET_TID_ADDRESS   => purebin_posix::process::set_tid_address,
-            SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
-            IOCTL             => purebin_posix::console::ioctl_not_a_tty,
-            OPENAT            => files.openat(),
-            WRITEV            => fds.writev(),
-            CLOSE             => fds.close(),
-            MMAP              => purebin_posix::mem::mmap,
-            MUNMAP            => purebin_posix::mem::munmap,
-            EXIT_GROUP        => purebin_posix::process::exit,
+            OPENAT => files.openat(),
         });
     });
     let made = fail.run(&["fail"], &[]);
     let show = Tool::new(k, "show", purebin_machine::include_aligned!("../bin/show"), &["/made"], |p, fds, files| {
+        purebin_posix::process::startup(p);
+        purebin_posix::mem::heap(p);
+        purebin_posix::fd::io(p, fds);
         purebin_machine::syscalls!(p, {
-            SET_TID_ADDRESS   => purebin_posix::process::set_tid_address,
-            SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
-            IOCTL             => purebin_posix::console::ioctl_not_a_tty,
-            OPENAT            => files.openat(),
-            READV             => fds.readv(),
-            WRITEV            => fds.writev(),
-            CLOSE             => fds.close(),
-            MMAP              => purebin_posix::mem::mmap,
-            MUNMAP            => purebin_posix::mem::munmap,
-            EXIT_GROUP        => purebin_posix::process::exit,
+            OPENAT => files.openat(),
         });
     });
     let shown = show.run(&["show"], &[made.output().at("/out").into()]); // its output: ready only after a success

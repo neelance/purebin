@@ -36,16 +36,11 @@ fn setup(k: &mut Kernel) {
         Err(purebin_machine::syscall::Errno::EEXIST) // /out is there
     };
     let generate = purebin_posix::run::Tool::new(k, "gen", purebin_machine::include_aligned!("../bin/gen"), &["/", "/config"], move |p, fds, files| {
+        purebin_posix::process::startup(p);
+        purebin_posix::fd::io(p, fds);
         purebin_machine::syscalls!(p, {
-            SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
-            OPENAT          => files.openat(),
-            READ            => fds.read(),
-            WRITE           => fds.write(),
-            WRITEV          => fds.writev(),
-            CLOSE           => fds.close(),
-            MKDIRAT         => edit,
-            IOCTL           => purebin_posix::console::ioctl_not_a_tty,
-            EXIT_GROUP      => purebin_posix::process::exit,
+            OPENAT  => files.openat(),
+            MKDIRAT => edit,
         });
     });
     // The config: an input of every run besides the map's own, at

@@ -30,14 +30,11 @@ fn setup(k: &mut Kernel) {
     let input = Source::new();
     input.file("/n", b"even");
     let writer = Tool::new(k, "writer", purebin_machine::include_aligned!("../bin/writer"), &["/in"], |p, fds, files| {
+        purebin_posix::process::startup(p);
+        purebin_posix::fd::io(p, fds);
         purebin_machine::syscalls!(p, {
-            SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
-            OPENAT          => files.openat(),
-            READ            => fds.read(),
-            WRITE           => fds.write(),
-            CLOSE           => fds.close(),
-            SYMLINKAT       => files.symlinkat(),
-            EXIT_GROUP      => purebin_posix::process::exit,
+            OPENAT    => files.openat(),
+            SYMLINKAT => files.symlinkat(),
         });
     });
     let run = writer.run(&["writer"], &[input.into()]);

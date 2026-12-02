@@ -52,7 +52,10 @@ To write a kernel for a program, read `README.md` first.
     using FP/SIMD registers), virtio (glue for the `virtio-drivers` crate:
     DMA, finding devices), console/uart.
   - `purebin-posix`: plain
-    handlers and subsystems with bound handlers: `graph` (the graph's
+    handlers and subsystems with bound handlers, and sets of them that
+    reach nothing beyond the process (`process::startup`, `mem::heap`,
+    `fd::io`: a harness's table then lists only what says something
+    about the program): `graph` (the graph's
     evaluator as a subsystem: `goal`, `purebin_posix::evaluate(code)` a
     `Job`, `merge`, `first_failure`; the types are
     `purebin_graph`'s, named there),

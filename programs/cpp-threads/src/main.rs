@@ -24,13 +24,13 @@ fn setup(k: &mut Kernel) {
     let glibc = downloads.nix().closure(GLIBC);
     let tool = purebin_posix::run::Tool::new(k, "cpp-threads", purebin_machine::include_aligned!("../bin/cpp-threads"), &["/nix/store", "/lib"], move |p, fds, files| {
         // The dynamic loader: open, read and map each library.
+        purebin_posix::process::startup(p);
+        purebin_posix::fd::io(p, fds);
         purebin_machine::syscalls!(p, {
             BRK             => purebin_posix::mem::brk,
             MMAP            => fds.mmap(), // anonymous memory and file mappings
             OPENAT          => files.openat(),
-            READ            => fds.read(),
             FSTAT           => fds.fstat(),
-            CLOSE           => fds.close(),
             FACCESSAT       => files.faccessat(),
             NEWFSTATAT      => files.newfstatat(), // the loader's search directories
             // Shortcut: all pages stay read/write/execute (also guard pages).
@@ -38,7 +38,6 @@ fn setup(k: &mut Kernel) {
             MUNMAP          => purebin_posix::mem::munmap,
 
             // glibc's startup.
-            SET_TID_ADDRESS => purebin_posix::process::set_tid_address,
             SET_ROBUST_LIST => purebin_posix::thread::set_robust_list,
             RSEQ            => purebin_posix::thread::rseq_unavailable,
             PRLIMIT64       => purebin_posix::process::prlimit64,
@@ -57,9 +56,6 @@ fn setup(k: &mut Kernel) {
             // madvise(MADV_GUARD_INSTALL = 0x66): not enforced (shortcut: as with
             // mprotect, all pages are accessible); MADV_DONTNEED frees pages.
             MADVISE         => purebin_posix::mem::madvise,
-
-            WRITE           => fds.write(),
-            EXIT_GROUP      => purebin_posix::process::exit,
         });
     });
     let run = tool.run(&["cpp-threads"], &[glibc.store().into(), glibc.tree("lib").into()]);
