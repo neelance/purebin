@@ -317,6 +317,31 @@ pub fn names_directory(path: &[u8]) -> bool {
     path.len() > 1 && (path.ends_with(b"/") || path.ends_with(b"/."))
 }
 
+/// Registers on `p` what a dynamically linked glibc program needs
+/// whatever else it does: [`process::startup`](crate::process::startup),
+/// [`fd::heap`](crate::fd::heap) (the loader maps its libraries),
+/// [`fd::io`](crate::fd::io); the loader's look for and at its libraries
+/// (`openat`, `newfstatat`, `faccessat` for `/etc/ld.so.preload`,
+/// `fstat`) in `files`; and glibc's start (`set_robust_list`, `rseq`
+/// unavailable, `prlimit64`). Shortcut: `mprotect` does nothing (every
+/// page stays accessible). What it can open is what `files` mounts: a
+/// harness's table adds only what says something about the program.
+pub fn glibc(p: &purebin_machine::Process, fds: &'static crate::fd::Fds, files: &'static Files) {
+    crate::process::startup(p);
+    crate::fd::heap(p, fds);
+    crate::fd::io(p, fds);
+    purebin_machine::syscalls!(p, {
+        OPENAT          => files.openat(),
+        NEWFSTATAT      => files.newfstatat(),
+        FACCESSAT       => files.faccessat(),
+        FSTAT           => fds.fstat(),
+        MPROTECT        => crate::ignore,
+        SET_ROBUST_LIST => crate::thread::set_robust_list,
+        RSEQ            => crate::thread::rseq_unavailable,
+        PRLIMIT64       => crate::process::prlimit64,
+    });
+}
+
 /// Every entry of `fs`, sorted: its path and its node.
 pub fn walk(fs: &dyn FileSystem) -> Vec<(Vec<u8>, usize)> {
     let mut out = Vec::new();

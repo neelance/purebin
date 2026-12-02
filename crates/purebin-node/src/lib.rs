@@ -127,25 +127,14 @@ impl Node {
     #[track_caller]
     pub fn register(&self, p: &Process, fds: &'static Fds, files: &'static Files) {
         let (poll, pipes) = (Poll::new(fds), Pipes::new(fds));
-        purebin_posix::process::startup(p);
-        purebin_posix::fd::heap(p, fds);
-        purebin_posix::fd::io(p, fds);
         // The dynamic loader: open, read and map each library.
+        purebin_posix::fs::glibc(p, fds, files);
         purebin_machine::syscalls!(p, {
-            OPENAT          => files.openat(),
-            NEWFSTATAT      => files.newfstatat(), // the loader looks at its libraries
-            FSTAT           => fds.fstat(),
-            FACCESSAT       => files.faccessat(),
-            // Shortcut: all pages stay accessible (shared ones are copied on write).
-            MPROTECT        => purebin_posix::ignore,
             // MADV_DONTNEED frees pages (zero again); shortcut: guard pages
             // (MADV_GUARD_INSTALL) and other hints do nothing.
             MADVISE         => purebin_posix::mem::madvise,
 
             // glibc's startup and threads (V8's platform workers, libuv's pool).
-            SET_ROBUST_LIST => purebin_posix::thread::set_robust_list,
-            RSEQ            => purebin_posix::thread::rseq_unavailable,
-            PRLIMIT64       => purebin_posix::process::prlimit64,
             GETRANDOM       => purebin_posix::random::getrandom_deterministic,
             CLONE3          => purebin_posix::thread::clone3,
             FUTEX           => purebin_posix::thread::futex,

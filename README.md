@@ -295,11 +295,11 @@ Typical sets (see `programs/*/src/main.rs`):
 - **Static musl C:** `startup`, plus `heap` if it allocates, `io` (or
   `WRITEV` → `purebin_posix::console::writev` without descriptors), then
   `OPENAT` etc. for files.
-- **Dynamically linked glibc C:** `startup`, `fd::heap` (the loader maps
-  the libraries), `io`; the loader also needs `OPENAT`, `FSTAT`,
-  `FACCESSAT` (`/etc/ld.so.preload`), `MPROTECT` (`purebin_posix::ignore`);
-  glibc's startup adds `SET_ROBUST_LIST`, `RSEQ`, `PRLIMIT64`,
-  `GETRANDOM` (`programs/hello-glibc`).
+- **Dynamically linked glibc C:** `purebin_posix::fs::glibc(p, fds,
+  files)`: `startup`, `fd::heap` (the loader maps the libraries), `io`,
+  the loader's `OPENAT`, `NEWFSTATAT`, `FSTAT`, `FACCESSAT`
+  (`/etc/ld.so.preload`), `MPROTECT` (ignored), glibc's `SET_ROBUST_LIST`,
+  `RSEQ`, `PRLIMIT64`; then `GETRANDOM` (`programs/hello-glibc`).
 - **glibc threads:** the glibc set plus `CLONE3` (`purebin_posix::thread::clone3`),
   `FUTEX`, `EXIT` (→ `purebin_posix::thread::exit_thread`), `GETTID`,
   `RT_SIGACTION`, `RT_SIGPROCMASK`, `MADVISE` (`programs/cpp-threads`).

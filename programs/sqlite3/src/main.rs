@@ -39,15 +39,10 @@ fn shell(k: &mut Kernel, name: &'static str, sqlite: &'static Closure, argv: &[&
     let tool = Tool::at(k, name, sqlite.file("bin/sqlite3"), &["/nix/store"], move |p, fds, files| {
         fds.stdin(stdin);
 
-        purebin_posix::process::startup(p);
-        purebin_posix::fd::heap(p, fds);
-        purebin_posix::fd::io(p, fds);
+        purebin_posix::fs::glibc(p, fds, files);
         purebin_machine::syscalls!(p, {
             // Startup: glibc's loader maps the libraries from the store
             // (mmap of files), glibc sets up its thread and allocator.
-            SET_ROBUST_LIST => purebin_posix::thread::set_robust_list,
-            RSEQ            => purebin_posix::thread::rseq_unavailable,
-            PRLIMIT64       => purebin_posix::process::prlimit64,
             GETRANDOM       => purebin_posix::random::getrandom_deterministic,
             // The shell's signal handlers.
             RT_SIGACTION    => purebin_posix::signal::rt_sigaction_ignore,
@@ -62,17 +57,12 @@ fn shell(k: &mut Kernel, name: &'static str, sqlite: &'static Closure, argv: &[&
             CLOCK_GETTIME   => purebin_posix::time::clock_gettime,
 
             // Memory.
-            MPROTECT        => purebin_posix::ignore,
             MREMAP          => purebin_posix::mem::mremap_copy,
 
             // The database, its rollback journal and stdin. Shortcuts: fcntl
             // locks are always granted (single process); fchown does nothing
             // (all files are root's); fsync and fdatasync do nothing (files
             // are in RAM).
-            OPENAT          => files.openat(),
-            FACCESSAT       => files.faccessat(),
-            FSTAT           => fds.fstat(),
-            NEWFSTATAT      => files.newfstatat(),
             FCNTL           => fds.fcntl(),
             FCHOWN          => fds.fchown_fchmod_ignore(),
             PREAD64         => fds.pread64(),

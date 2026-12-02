@@ -12,15 +12,9 @@ use purebin_posix::spawn::Processes;
 /// What git and its helper both get: memory, files, descriptors, ids,
 /// threads' basics.
 pub fn common(p: &'static Process, fds: &'static Fds, files: &'static Files, procs: &'static Processes) {
-    purebin_posix::process::startup(p);
-    purebin_posix::fd::heap(p, fds);
-    purebin_posix::fd::io(p, fds);
+    purebin_posix::fs::glibc(p, fds, files);
     purebin_machine::syscalls!(p, {
-        SET_ROBUST_LIST => purebin_posix::thread::set_robust_list,
-        RSEQ            => purebin_posix::thread::rseq_unavailable,
-        PRLIMIT64       => purebin_posix::process::prlimit64,
         MREMAP          => purebin_posix::mem::mremap_copy,
-        MPROTECT        => purebin_posix::ignore,
         MADVISE         => purebin_posix::mem::madvise,
         RT_SIGACTION    => purebin_posix::signal::rt_sigaction_ignore,
         RT_SIGPROCMASK  => purebin_posix::signal::rt_sigprocmask_ignore,
@@ -31,10 +25,7 @@ pub fn common(p: &'static Process, fds: &'static Fds, files: &'static Files, pro
         GETGID          => purebin_posix::process::getuid_root,
         GETEGID         => purebin_posix::process::getuid_root,
         UNAME           => purebin_posix::process::uname,
-        OPENAT          => files.openat(),
-        NEWFSTATAT      => files.newfstatat(),
         STATX           => files.statx(),
-        FACCESSAT       => files.faccessat(),
         FACCESSAT2      => files.faccessat(),
         MKDIRAT         => files.mkdirat(),
         UNLINKAT        => files.unlinkat(),
@@ -48,7 +39,6 @@ pub fn common(p: &'static Process, fds: &'static Fds, files: &'static Files, pro
         CHDIR           => files.chdir(),
         PREAD64         => fds.pread64(),
         FCNTL           => fds.fcntl(),
-        FSTAT           => fds.fstat(),
         GETDENTS64      => fds.getdents64(),
         DUP             => fds.dup(),
         DUP3            => fds.dup3(),

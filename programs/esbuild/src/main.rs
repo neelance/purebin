@@ -34,22 +34,14 @@ fn setup(k: &mut Kernel) {
         let poll = purebin_posix::poll::Poll::new(fds);
         // glibc's loader and start (nixpkgs builds esbuild with cgo: it's
         // linked against glibc): the libraries mapped from the store.
-        purebin_posix::process::startup(p);
-        purebin_posix::fd::heap(p, fds);
-        purebin_posix::fd::io(p, fds);
+        purebin_posix::fs::glibc(p, fds, files);
         purebin_machine::syscalls!(p, {
-            FACCESSAT       => files.faccessat(),
-            SET_ROBUST_LIST => purebin_posix::thread::set_robust_list,
-            RSEQ            => purebin_posix::thread::rseq_unavailable,
             GETRANDOM       => purebin_posix::random::getrandom_deterministic,
             // Go runtime startup: CPU count (GOMAXPROCS = 1), std fd checks
             // (F_GETFL), rlimit for os.
             FCNTL           => fds.fcntl(),
-            PRLIMIT64       => purebin_posix::process::prlimit64,
             // Memory (mmap, munmap: `fd::heap`, the libraries from files, Go's
-            // heap demand-zero): madvise only returns memory to the OS;
-            // mprotect ignored (every page is accessible).
-            MPROTECT        => purebin_posix::ignore,
+            // heap demand-zero): madvise only returns memory to the OS.
             MADVISE         => purebin_posix::mem::madvise, // Go's scavenger: MADV_DONTNEED
             // Signals: Go installs handlers for every signal; none is ever delivered.
             RT_SIGACTION    => purebin_posix::signal::rt_sigaction_ignore,
@@ -74,9 +66,6 @@ fn setup(k: &mut Kernel) {
             // Files and directories. esbuild resolves imports by listing directories
             // (os.Open + getdents64) and lstat-ing entries, reads files with
             // os.ReadFile, and writes out/ with os.MkdirAll + os.WriteFile.
-            OPENAT          => files.openat(),
-            FSTAT           => fds.fstat(),
-            NEWFSTATAT      => files.newfstatat(),
             GETCWD          => purebin_posix::fs::getcwd, // "/": relative paths start there
             GETDENTS64      => fds.getdents64(),
             MKDIRAT         => files.mkdirat(),

@@ -24,21 +24,9 @@ fn setup(k: &mut Kernel) {
     let glibc = downloads.nix().closure(GLIBC);
     let tool = purebin_posix::run::Tool::new(k, "cpp-threads", purebin_machine::include_aligned!("../bin/cpp-threads"), &["/nix/store", "/lib"], move |p, fds, files| {
         // The dynamic loader: open, read and map each library.
-        purebin_posix::process::startup(p);
-        purebin_posix::fd::heap(p, fds);
-        purebin_posix::fd::io(p, fds);
+        purebin_posix::fs::glibc(p, fds, files);
         purebin_machine::syscalls!(p, {
-            OPENAT          => files.openat(),
-            FSTAT           => fds.fstat(),
-            FACCESSAT       => files.faccessat(),
-            NEWFSTATAT      => files.newfstatat(), // the loader's search directories
-            // Shortcut: all pages stay read/write/execute (also guard pages).
-            MPROTECT        => purebin_posix::ignore,
-
             // glibc's startup.
-            SET_ROBUST_LIST => purebin_posix::thread::set_robust_list,
-            RSEQ            => purebin_posix::thread::rseq_unavailable,
-            PRLIMIT64       => purebin_posix::process::prlimit64,
             GETRANDOM       => purebin_posix::random::getrandom_deterministic,
 
             // Threads: glibc's pthread_create (clone3, with a signal handler for
