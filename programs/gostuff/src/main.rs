@@ -146,9 +146,9 @@ fn setup(k: &mut Kernel) {
     });
     let run = gostuff.run(&["gostuff"], &[build.output().at("/out").into()]);
     // The output is gostuff's; the kernel log says whether the build ran.
-    k.exit_code(purebin::evaluate(purebin_timeline::then(run, move |_| {
+    k.exit_code(purebin::exit_code::then(purebin::evaluate(run), move |_| {
         purebin::klog!("gostuff: built {}x, {} cache hits", build.executions(), build.hits());
-    })));
+    }));
 }
 
 /// What every Go program here needs of process `p` (the go command and

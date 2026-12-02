@@ -89,9 +89,9 @@ fn setup(k: &mut Kernel) {
     );
     // Its status; once known, what npm installed (its output), compared
     // with programs/npm-install/expected_files/.
-    k.exit_code(purebin::evaluate(purebin_timeline::then(run, move |_| {
+    k.exit_code(purebin::exit_code::then(purebin::evaluate(run), move |_| {
         let out = sys::fs::Var::tree(run.output());
         sys::fs::export_tree_from(&out, "/proj/node_modules");
         sys::fs::export_from(&out, "/proj/package-lock.json");
-    })));
+    }));
 }

@@ -5,7 +5,7 @@
 //! - [`Timeline`]: versions of a tree, one after another, as a variable
 //!   ([`Var`]): mounted like any other.
 //! - [`steps`]: what depends on it observed once per version, a report
-//!   each time, and the move to the next. [`then`]: one report.
+//!   each time, and the move to the next.
 //! - [`sequence`]: sources (a tool's runs) observed one after another,
 //!   each started only once the one before it was reported.
 //!
@@ -106,12 +106,6 @@ impl From<&'static Timeline> for Mounted {
 pub fn steps(source: &'static dyn ExitCode, count: usize, next: impl Fn(usize, u32) + 'static) -> &'static dyn ExitCode {
     assert!(count > 0, "steps: at least one");
     Box::leak(Box::new(Steps { source, count, next, step: Cell::new(0), done: Cell::new(None) }))
-}
-
-/// `source`'s status, once `then(status)` has run with it: a report of
-/// what it shows ([`steps`] with one step).
-pub fn then(source: &'static dyn ExitCode, then: impl Fn(u32) + 'static) -> &'static dyn ExitCode {
-    steps(source, 1, move |_, status| then(status))
 }
 
 /// `sources` observed one after another: each is needed (so started)

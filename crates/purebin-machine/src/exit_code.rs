@@ -76,8 +76,10 @@ pub fn evaluate(code: &'static dyn ExitCode) -> &'static Evaluated {
 }
 
 /// `source` with a report: once its code is known, `report(code)` runs
-/// (once), then the code is passed through. For what a test shows after a
-/// process (its reads, what its store held).
+/// (once), then the code is passed through. For what a test shows once
+/// its process or graph is done (its reads, a run's output). Outside the
+/// graph: a report a later phase must wait for is a step of
+/// `purebin_timeline` (`steps`, `sequence`).
 pub fn then(source: &'static dyn ExitSource, report: impl Fn(u32) + 'static) -> &'static dyn ExitSource {
     crate::kernel::leak_in_frames(Then { source, report, reported: Cell::new(None) })
 }

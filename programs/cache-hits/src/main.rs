@@ -42,12 +42,16 @@ fn setup(k: &mut Kernel) {
     cache.use_for_runs();
     println!("== a run in flight, then its input edited");
     let hits = hits(k);
-    let argv = argv(k);
-    let labelled = labelled(k);
-    k.exit_code(purebin::evaluate(purebin_timeline::sequence(&[hits, argv, labelled], |part, _| match part {
+    let (argv, argv_report) = argv(k);
+    let (labelled, labelled_report) = labelled(k);
+    // Each part's report once it's done, before the next starts.
+    k.exit_code(purebin::evaluate(purebin_timeline::sequence(&[hits, argv, labelled], move |part, _| match part {
         0 => println!("== runs that differ only in their arguments"),
-        1 => println!("== a labelled tool's key"),
-        _ => {}
+        1 => {
+            argv_report();
+            println!("== a labelled tool's key");
+        }
+        _ => labelled_report(),
     })));
 }
 
@@ -88,14 +92,14 @@ fn copy(k: &mut Kernel) -> &'static Tool {
 
 /// Part 2: runs of the tool "echo" (`user/echo.c`: its argument into
 /// `/out/said.txt`; no inputs, its root a scratch tree) with argv `one`
-/// and `two`.
-fn argv(k: &mut Kernel) -> &'static dyn ExitCode {
+/// and `two`; their report.
+fn argv(k: &mut Kernel) -> (&'static dyn ExitCode, impl Fn() + 'static) {
     let echo = Tool::new(k, "echo", purebin::include_aligned!("../bin/echo"), &[], c_syscalls);
     let a = echo.run(&["echo", "one"], &[]);
     let b = echo.run(&["echo", "two"], &[]);
     // Both runs' statuses; b's output.
     let ran = purebin::exit_code::first_failure(&[a, b]);
-    purebin_timeline::then(ran, move |_| {
+    (ran, move || {
         let said = b.output().tree().read("/out/said.txt");
         let said = said.as_deref().unwrap_or(b"(nothing)\n");
         println!("b said: {}", core::str::from_utf8(said).unwrap_or("?").trim_end());
@@ -103,15 +107,15 @@ fn argv(k: &mut Kernel) -> &'static dyn ExitCode {
     })
 }
 
-/// Part 3: four labelled tools "conf".
-fn labelled(k: &mut Kernel) -> &'static dyn ExitCode {
+/// Part 3: four labelled tools "conf"; their report.
+fn labelled(k: &mut Kernel) -> (&'static dyn ExitCode, impl Fn() + 'static) {
     let elf = purebin::include_aligned!("../bin/conf");
     let a = conf(k, elf, b"one\n");
     let b = conf(k, elf, b"one\n");
     let c = conf(k, elf, b"two\n");
     let d = conf(k, purebin::include_aligned!("../bin/conf2"), b"one\n");
     let all = purebin::exit_code::first_failure(&[a, b, c, d]);
-    purebin_timeline::then(all, move |_| {
+    (all, move || {
         for (name, run, what) in [("a", a, "the first"), ("b", b, "the same"), ("c", c, "another /etc/conf.txt"), ("d", d, "another binary")] {
             let out = run.output().tree().read("/out/conf.txt").map(|b| alloc::string::String::from_utf8_lossy(&b[..]).trim_end().into()).unwrap_or(alloc::string::String::from("-"));
             println!("{name} ({what}): status {:?}, out: {out}", run.status());

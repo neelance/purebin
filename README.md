@@ -204,8 +204,8 @@ purebin::handler! {
   the producer in the exit code too (`first_failure(&[build, run])`) to
   have its failure as the result; else the kernel stops with 105 and
   names it. A report once the code is known:
-  `purebin::exit_code::then(p, |status| ..)` (a process's),
-  `purebin_timeline::then` (a graph's). `k.serve(..)` names a process or
+  `purebin::exit_code::then(source, |status| ..)` (a process's or an
+  evaluated graph's). `k.serve(..)` names a process or
   an evaluated run that runs for what it does (a server). A kernel with
   programs and no goal panics at boot.
 - `p` is the program's handle: its syscall table, environment (`p.env`),
@@ -441,7 +441,7 @@ Where to read on:
 | a program from the Nix store | `purebin_fetch::nix` | `programs/nix-hello` |
 | a git repository's tree | `purebin_git::Git` | `programs/git-tree` |
 | a file pinned by hash | `purebin_fetch::download` | |
-| report once the output is known | `purebin::exit_code::then` (a process), `purebin_timeline::then` (a graph) | `programs/child-reads`, `programs/nix-hello` |
+| report once the output is known | `purebin::exit_code::then` | `programs/child-reads`, `programs/nix-hello` |
 | watch it live | `purebin_dashboard`, `purebin_dashboard_files` | `programs/devserver-host` |
 
 Work runs on demand: a value (an output, a map's tree, a checkout, a

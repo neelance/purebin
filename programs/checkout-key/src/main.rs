@@ -42,7 +42,7 @@ fn setup(k: &mut Kernel) {
     let c = show.run(&["show"], &[branch.into()]);
     // The output: the three runs' statuses (b's output read below).
     let ran = purebin::exit_code::first_failure(&[a, b, c]);
-    k.exit_code(purebin::evaluate(purebin_timeline::then(ran, move |_| {
+    k.exit_code(purebin::exit_code::then(purebin::evaluate(ran), move |_| {
         let text = b.output().tree().read("/out/result.txt");
         let text = text.as_deref().unwrap_or(b"(nothing)\n");
         println!("b's output:");
@@ -52,7 +52,7 @@ fn setup(k: &mut Kernel) {
         for (name, x) in [("a", a), ("b", b), ("c", c)] {
             println!("{name}: ran {}x, {} cache hits", x.executions(), x.hits());
         }
-    })));
+    }));
 }
 
 /// What the C program here (musl, stdio) calls, of process `p`.

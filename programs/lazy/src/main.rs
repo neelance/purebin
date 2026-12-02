@@ -58,9 +58,9 @@ fn setup(k: &mut Kernel) {
     // The output: both runs' codes merged; once known, a report of
     // what ran.
     let ran = purebin::exit_code::first_failure(&[hello, fails]);
-    k.exit_code(purebin::evaluate(purebin_timeline::then(ran, move |_| {
+    k.exit_code(purebin::exit_code::then(purebin::evaluate(ran), move |_| {
         println!("map: gen ran {}x; hello's store path here: {}", generate.runs(), closure.ready());
-    })));
+    }));
 }
 
 /// The tool "say" (`user/say.c`): prints its first argument, exits with

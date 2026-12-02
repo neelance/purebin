@@ -42,12 +42,12 @@ fn setup(k: &mut Kernel) {
     let out = tool(k);
     out.keep(sys::fs::written_under(&["/out"]));
     let out = out.run(&["change"], &[input.into()]);
-    k.exit_code(purebin::evaluate(purebin_timeline::then(purebin::exit_code::first_failure(&[written, all, out]), move |_| {
+    k.exit_code(purebin::exit_code::then(purebin::evaluate(purebin::exit_code::first_failure(&[written, all, out])), move |_| {
         show("written, but /tmp (the default)", written);
         show("everything", all);
         show("written under /out", out);
         println!("/out alone: {:?}", out.output().at("/out").tree().walk().iter().map(|(p, _)| p.as_str()).collect::<alloc::vec::Vec<_>>());
-    })));
+    }));
 }
 
 /// What the C program here (musl) calls, of process `p`.

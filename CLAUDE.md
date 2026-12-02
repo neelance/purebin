@@ -157,7 +157,7 @@ To write a kernel for a program, read `README.md` first.
     outputs, the merged ones' outputs in the result),
     `purebin-timeline` (a test in phases, on the public graph only:
     `Timeline`, versions of a tree declared up front, moved on (`next`)
-    by a `steps` node observing what depends on them; `then`).
+    by a `steps` node observing what depends on them; `sequence`).
   - `purebin-all`: depends on every crate (for `cargo doc`); checks that
     every entry of `ready_list.rs` names a real handler (`xtask test`
     builds it).
@@ -326,7 +326,8 @@ every `.purebin_*` section once per kernel (`Records`).
   watches); and the CPU spins until the next deadline or poll. A test
   that advances in phases is a node too: `purebin_timeline::steps(source, n,
   next)` observes its source n times, `next` reporting and moving an
-  input on (a `Timeline` of versions) (`then` for one report);
+  input on (a `Timeline` of versions) (one report at the end:
+  `purebin::exit_code::then`);
   `purebin_timeline::sequence(sources, report)` observes sources one
   after another, each needed only once the last was reported (a tool's
   runs with different arguments). A program runs once. A client of a

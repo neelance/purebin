@@ -10,4 +10,3 @@ purebin-git = { path = "../../crates/purebin-git" }
 purebin-host = { path = "../../crates/purebin-host" }
 purebin-net = { path = "../../crates/purebin-net" }
 purebin-posix = { path = "../../crates/purebin-posix" }
-purebin-timeline = { path = "../../crates/purebin-timeline" }

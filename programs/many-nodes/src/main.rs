@@ -1,6 +1,6 @@
 //! Kernel whose graph has more nodes than one pass of the scheduler used
 //! to hold (256): the exit status of a run of `hello` observed through 300 nested
-//! reports (`purebin_timeline::then`), each a node needing the one below.
+//! reports (`purebin_timeline::steps`, one step each), each a node needing the one below.
 //! See NOTES.md.
 
 #![no_std]
@@ -31,7 +31,7 @@ fn setup(k: &mut Kernel) {
     });
     let mut code: &'static dyn purebin::exit_code::ExitCode = hello.run(&["hello"], &[]);
     for i in 0..DEPTH {
-        code = purebin_timeline::then(code, move |status| {
+        code = purebin_timeline::steps(code, 1, move |_, status| {
             REPORTS.0.set(REPORTS.0.get() + 1);
             if i == DEPTH - 1 {
                 println!("{} reports of exit status {status}", REPORTS.0.get());

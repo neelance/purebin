@@ -8,4 +8,3 @@ purebin = { path = "../../crates/purebin" }
 purebin-host = { path = "../../crates/purebin-host" }
 purebin-map = { path = "../../crates/purebin-map" }
 purebin-posix = { path = "../../crates/purebin-posix" }
-purebin-timeline = { path = "../../crates/purebin-timeline" }
