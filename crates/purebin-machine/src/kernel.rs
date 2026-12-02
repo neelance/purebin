@@ -171,14 +171,7 @@ impl Kernel {
         self.new_process(Binary::Elf(elf), argv)
     }
 
-    /// As [`program`](Self::program), with the binary at `path` in the
-    /// program's own files (e.g. a store path its `Files` mounts), looked
-    /// up when it starts: a run whose binary isn't there is aborted.
-    pub fn process_at(&mut self, path: &'static str, argv: &'static [&'static str]) -> &'static Process {
-        self.new_process(Binary::Path(path), argv)
-    }
-
-    pub(crate) fn new_process(&mut self, binary: Binary, argv: &'static [&'static str]) -> &'static Process {
+    fn new_process(&mut self, binary: Binary, argv: &'static [&'static str]) -> &'static Process {
         let index = self.processes.len;
         let program = self.new_program(argv.first().map_or("?", |a0| a0.rsplit('/').next().unwrap_or(a0)));
         // SAFETY: setup runs alone (one CPU).
@@ -191,7 +184,7 @@ impl Kernel {
         s.argv = argv;
         s.index = index;
         s.pid = pid;
-        s.life = Life::Waiting; // until a goal needs it or code starts it
+        s.life = Life::Waiting; // until its exit source begins it
         drop(s);
         self.processes.push(p, "processes");
         p
@@ -207,7 +200,8 @@ impl Kernel {
     }
 
     /// As [`program`](Self::program), with the binary at `path` in each
-    /// process's files (see [`program_at`](Self::program_at)).
+    /// process's files (e.g. a store path its `Files` mounts), looked up
+    /// when it starts: a run whose binary isn't there is aborted.
     pub fn program_at(&mut self, name: &'static str, path: &'static str) -> &'static Program {
         let t = self.new_program(name);
         t.state().binary = Binary::Path(path);

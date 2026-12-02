@@ -4,8 +4,10 @@
 //! the goals need ([`walk`]), and one step of evaluation ([`step`]). No
 //! processes, no memory management: the machine (`purebin-machine`) keeps the goals
 //! and the list [`walk`] fills, and calls [`step`] when no thread can run.
-//! A process isn't a node: the kernel's exit code comes from a process or
-//! from a graph, never both (`purebin::evaluate`). Tested on the host:
+//! A process isn't a node: the graph and processes meet only at the
+//! kernel's exit code, which a process gives or a graph evaluated
+//! (`purebin::evaluate`), or several one after another
+//! (`purebin::exit_code::phases`). Tested on the host:
 //! `cargo test -p purebin-graph`.
 //!
 //! The model is a lazy language's. *Leaves* change only from outside (a

@@ -40,13 +40,6 @@ pub trait ExitSource {
 /// ended, [`EXIT_ABORTED`](crate::process::EXIT_ABORTED) for an aborted run.
 impl ExitSource for Process {
     fn begin(&self) {
-        let mut waits = false;
-        self.inputs(&mut |n| waits |= !n.ready());
-        assert!(
-            !waits,
-            "[{}] what it mounts isn't ready at boot (a store path, a run's output): a process doesn't wait for the graph; make it a tool's run",
-            self.name()
-        );
         crate::goals::began();
         self.start();
     }

@@ -2,7 +2,6 @@
 //! part outside syscalls, its registration (the kernel's, or one
 //! process's image's), and polling devices.
 
-use crate::goals::Node;
 use crate::kernel::get;
 use crate::process::{Process, processes};
 
@@ -47,10 +46,6 @@ pub trait Subsystem {
     /// `execve`): take it on as if made for it (its process, a fresh
     /// run's state). Called before the process starts.
     fn attached(&self, _process: &'static Process) {}
-    /// Passes to `each` the nodes `process` needs (one of this
-    /// instance's processes): its inputs in the graph. `Files` answers
-    /// with the values the process mounted.
-    fn inputs(&self, _process: &Process, _each: &mut dyn FnMut(&'static dyn Node)) {}
     /// A process is about to start its run: its binary isn't loaded yet.
     /// Not for a spawned process or an `execve` (the same run goes on); a
     /// pooled image's next execution is [`attached`](Self::attached).

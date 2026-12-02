@@ -497,8 +497,8 @@ pub struct Files {
     /// What each run is given of the variables it mounted
     /// ([`mount`](Files::mount)).
     bound: RefCell<Vec<&'static var::Shows>>,
-    /// The variables its program mounted at setup, its inputs in the
-    /// kernel's graph.
+    /// The variables its program mounted at setup: ready when it starts
+    /// ([`run_starting`](purebin_machine::subsystem::Subsystem::run_starting)).
     needs: RefCell<Vec<&'static dyn Node>>,
     /// Directories its layer starts each run with ([`fresh_dir`](Files::fresh_dir)).
     fresh: RefCell<Vec<&'static str>>,
@@ -957,19 +957,20 @@ impl purebin_machine::subsystem::Subsystem for Loader {
 }
 
 impl purebin_machine::subsystem::Subsystem for Files {
-    /// Its program needs the values it mounted at setup.
-    fn inputs(&self, program: &purebin_machine::Process, each: &mut dyn FnMut(&'static dyn Node)) {
-        if self.fds.borrow()[0].is_for(program) {
-            for n in self.needs.borrow().iter() {
-                each(*n);
-            }
-        }
-    }
-
     /// Its program starts another run: an empty layer (nothing the last
     /// run wrote is an input of this one); its variables give the trees
-    /// they hold now.
-    fn run_starting(&self, _program: &'static purebin_machine::Process) {
+    /// they hold now. A process the harness started mounts only what's
+    /// ready (a tool's run waits for its inputs; a process doesn't).
+    fn run_starting(&self, program: &'static purebin_machine::Process) {
+        if self.fds.borrow()[0].is_for(program) {
+            for n in self.needs.borrow().iter() {
+                assert!(
+                    n.ready(),
+                    "[{}] what it mounts isn't ready when it starts (a store path, a run's output): a process doesn't wait for the graph; make it a tool's run",
+                    program.name()
+                );
+            }
+        }
         if let Some(layer) = self.layer.get() {
             layer.clear(); // what the last run wrote is gone
             for m in self.mounts.borrow().iter().filter(|m| m.point_in_layer) {

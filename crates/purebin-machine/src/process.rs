@@ -9,7 +9,7 @@ use core::ptr::addr_of_mut;
 use crate::kernel::{alloc_frames, get};
 use crate::nr;
 use crate::program::{Image, Program};
-use crate::goals::{Node, at_idle};
+use crate::goals::at_idle;
 use crate::subsystem::{hooks, set_up};
 use crate::syscall::{HandlerFn, registered};
 
@@ -311,8 +311,8 @@ impl Process {
 }
 
 impl Process {
-    /// Starts a waiting process (the scheduler, once a goal needs it and
-    /// its inputs are ready); does nothing if it has started already. Its
+    /// Starts a waiting process (its exit source, begun:
+    /// [`ExitSource`](crate::exit_code::ExitSource)); does nothing if it has started already. Its
     /// binary is loaded into a fresh address space with a main thread.
     /// Subsystems prepare the run first ([`Subsystem::run_starting`]).
     pub(crate) fn start(&self) {
@@ -454,18 +454,8 @@ impl Process {
         }
     }
 
-
-    /// Passes each node it needs to `each`: the values it mounts (its
-    /// subsystems say, [`Subsystem::inputs`](crate::Subsystem::inputs)). A producer's inputs are its
-    /// program's.
-    pub fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
-        for s in hooks(self) {
-            s.inputs(self, each);
-        }
-    }
-
-    /// True while the process hasn't started: nothing needed it yet, or
-    /// what it needs isn't there ([`inputs`](Self::inputs)).
+    /// True while the process hasn't started: its exit source hasn't
+    /// begun it yet.
     pub(crate) fn is_waiting(&self) -> bool {
         self.state().life == Life::Waiting
     }
