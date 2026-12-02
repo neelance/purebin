@@ -165,7 +165,8 @@ To write a kernel for a program, read `README.md` first.
     `purebin-timeline` (a test in phases, on the public graph only:
     `Timeline`, versions of a tree declared up front, moved on (`next`)
     by a `steps` node observing what depends on them).
-  - `purebin-all`: depends on every crate (for `cargo doc`); checks that
+  - `purebin-all`: depends on every crate (for `cargo doc`; it
+    re-exports nothing); checks that
     every entry of `ready_list.rs` names a real handler (`xtask test`
     builds it).
 - `programs/<name>/` — one crate per program (scaffold with `xtask new`):

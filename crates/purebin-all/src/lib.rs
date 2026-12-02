@@ -1,4 +1,5 @@
-//! Every purebin crate in one place (for `cargo doc`), and the check that
+//! Every purebin crate as a dependency (so `cargo doc` here documents
+//! them all; nothing is re-exported), and the check that
 //! every entry of the ready-made handler list (`purebin_machine::ready`, which
 //! only has strings) names a real handler: `ready_list.rs` included with
 //! macros that make each path a `const` (no code or data). `cargo xtask
@@ -6,17 +7,14 @@
 
 #![no_std]
 
-pub use purebin_machine as machine;
-pub use purebin_dashboard as dashboard;
-pub use purebin_fetch as fetch;
-pub use purebin_dashboard_files as dashboard_files;
-pub use purebin_git as git;
-pub use purebin_host as host;
-pub use purebin_map as map;
-pub use purebin_net as net;
-pub use purebin_node as node;
-pub use purebin_posix as posix;
-pub use purebin_timeline as timeline;
+// Dependencies only for the docs (the check names the others' paths):
+// named here so cargo doesn't report them unused.
+extern crate purebin_dashboard as _;
+extern crate purebin_dashboard_files as _;
+extern crate purebin_git as _;
+extern crate purebin_map as _;
+extern crate purebin_node as _;
+extern crate purebin_timeline as _;
 
 use purebin_machine::{Handler, nr};
 
