@@ -1,8 +1,8 @@
 //! The kernel's goals and its idle loop: what the harness named
 //! ([`Kernel::exit_code`](crate::Kernel::exit_code), [`Kernel::serve`](crate::Kernel::serve)), begun at
-//! boot; the nodes kept ready (evaluated graphs', [`goal`]s) and the
-//! scheduler's step over the nodes they need (the graph itself:
-//! `purebin_graph`); and what happens while no thread can run.
+//! boot; the nodes kept ready (evaluated graphs', [`goal`]s), evaluated
+//! by `purebin_graph`'s `Evaluator` in the kernel's tables; and what
+//! happens while no thread can run.
 
 use core::ptr::{addr_of, addr_of_mut};
 
@@ -15,7 +15,7 @@ use crate::subsystem::subsystems;
 pub(crate) fn check_goals() {
     let k = get();
     assert!(
-        k.setup_processes == 0 || k.sources.len > 0 || k.goals.len > 0,
+        k.setup_processes == 0 || k.sources.len > 0 || k.evaluator.has_goals(),
         "no goal: say what to compute, e.g. k.exit_code(p) for a process's exit status"
     );
 }
@@ -43,20 +43,11 @@ pub use purebin_graph::{Node, Step};
 /// downloads and git, which serve whoever asks. Harnesses name their goals with [`Kernel::exit_code`](crate::Kernel::exit_code) and
 /// [`Kernel::serve`](crate::Kernel::serve).
 pub fn goal(node: &'static dyn Node) {
-    began();
-    get().goals.grow(node);
+    get().evaluator.goal(node);
 }
 
-/// How many times something began (a goal added, a process named as an
-/// exit source started): asking the exit code may begin the next phase
-/// ([`phases`](crate::exit_code::phases)), which is progress.
-static BEGAN: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
-
-pub(crate) fn began() {
-    BEGAN.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-}
-
-/// The kernel's tables hold the nodes the goals need ([`purebin_graph::walk`]).
+/// The kernel's tables hold the goals and the nodes they need
+/// ([`purebin_graph::Evaluator`]).
 impl purebin_graph::NodeList for Table<&'static dyn Node> {
     fn clear(&mut self) {
         self.len = 0;
@@ -69,47 +60,25 @@ impl purebin_graph::NodeList for Table<&'static dyn Node> {
     }
 }
 
-/// The nodes the goals need, each once, inputs before what needs them
-/// ([`purebin_graph::walk`]): a table from the page allocator (no heap:
-/// every kernel runs the scheduler), as long as the graph is, kept in the
-/// kernel between passes so a pass doesn't allocate (and out of it during
-/// a pass: a node advancing may walk again).
-struct Needed(Table<&'static dyn Node>);
-
-impl Needed {
-    fn walk() -> Needed {
-        let mut table = core::mem::replace(&mut get().needed, Table::new());
-        purebin_graph::walk(get().goals.as_slice(), &mut table);
-        Needed(table)
-    }
-}
-
-/// Its table goes back to the kernel for the next pass.
-impl Drop for Needed {
-    fn drop(&mut self) {
-        get().needed = core::mem::replace(&mut self.0, Table::new());
+/// An empty table (the evaluator takes its list out during a pass).
+impl Default for Table<&'static dyn Node> {
+    fn default() -> Self {
+        Table::new()
     }
 }
 
 /// Tells `each` why each node the goals need failed ([`Node::failed`]):
 /// what keeps the goals from being reached.
 pub(crate) fn failures(each: &mut dyn FnMut(core::fmt::Arguments)) {
-    let needed = Needed::walk();
-    purebin_graph::failures(needed.0.as_slice(), each);
+    get().evaluator.failures(each);
 }
 
 /// One step of the scheduler ([`purebin_graph::step`]): the first needed
-/// node that isn't ready while its inputs are and makes progress (a goal
-/// program starts, a run executes or is answered from the cache). True if
+/// node that isn't ready while its inputs are and makes progress (a run
+/// executes or is answered from the cache, a fetch starts). True if
 /// something was done.
 fn schedule() -> bool {
-    let needed = Needed::walk();
-    let step = purebin_graph::step(needed.0.as_slice());
-    // A pass that moved nothing asked every node that could move.
-    if step != Step::Moved {
-        WAITS_OUTSIDE.store(step == Step::WaitsOutside, core::sync::atomic::Ordering::Relaxed);
-    }
-    step == Step::Moved
+    get().evaluator.step() == Step::Moved
 }
 
 /// How often idle subsystems are asked again while the CPU has nothing to do.
@@ -147,10 +116,10 @@ pub fn at_idle(hook: fn()) {
 /// is there, so it exits with it, whatever else still runs or watches (a
 /// server, a run watching its inputs).
 fn exit_code_known() -> bool {
-    let before = BEGAN.load(core::sync::atomic::Ordering::Relaxed);
+    let before = crate::exit_code::phases_begun();
     match get().result.and_then(|c| c.status()) {
         Some(code) => crate::exit(code),
-        None => BEGAN.load(core::sync::atomic::Ordering::Relaxed) != before,
+        None => crate::exit_code::phases_begun() != before,
     }
 }
 
@@ -159,9 +128,5 @@ fn exit_code_known() -> bool {
 /// outside (the last scheduler pass that moved nothing:
 /// [`Step::WaitsOutside`]).
 pub(crate) fn kept_alive() -> bool {
-    subsystems().any(|s| s.keeps_alive()) || WAITS_OUTSIDE.load(core::sync::atomic::Ordering::Relaxed)
+    subsystems().any(|s| s.keeps_alive()) || get().evaluator.waits_outside()
 }
-
-/// A node said [`Step::WaitsOutside`] in the last scheduler pass that
-/// moved nothing.
-static WAITS_OUTSIDE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);

@@ -7,6 +7,7 @@ use core::ptr::addr_of_mut;
 
 use crate::exit_code::ExitSource;
 use crate::goals::Node;
+use purebin_graph::Evaluator;
 use crate::process::{Life, Process};
 use crate::program::{Binary, Image, Program, ProgramState};
 use crate::subsystem::Subsystem;
@@ -26,11 +27,10 @@ pub struct Kernel {
     /// Processes to release once the kernel is idle
     /// ([`Process::release_when_idle`]).
     pub(crate) releasing: Table<&'static Process>,
-    /// The scheduler's last pass's needed nodes: its table, reused
-    /// (`Needed`).
-    pub(crate) needed: Table<&'static dyn Node>,
-    /// The nodes kept ready: evaluated graphs' ([`evaluate`](crate::exit_code::evaluate)), and [`goal`]s.
-    pub(crate) goals: Table<&'static dyn Node>,
+    /// The nodes kept ready (evaluated graphs':
+    /// [`evaluate`](crate::exit_code::evaluate), and
+    /// [`goal`](crate::goals::goal)s) and the scheduler's state.
+    pub(crate) evaluator: Evaluator<Table<&'static dyn Node>>,
     /// What the harness named ([`Kernel::exit_code`], [`Kernel::serve`]),
     /// begun at boot.
     pub(crate) sources: Table<&'static dyn ExitSource>,
@@ -120,7 +120,7 @@ pub(crate) fn freeze() {
 
 impl Kernel {
     pub(crate) const fn new() -> Self {
-        Kernel { programs: Table::new(), processes: Table::new(), subsystems: Table::new(), setup_processes: 0, free: Table::new(), releasing: Table::new(), needed: Table::new(), goals: Table::new(), sources: Table::new(), result: None }
+        Kernel { programs: Table::new(), processes: Table::new(), subsystems: Table::new(), setup_processes: 0, free: Table::new(), releasing: Table::new(), evaluator: Evaluator::new(Table::new(), Table::new()), sources: Table::new(), result: None }
     }
 
 

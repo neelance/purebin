@@ -253,3 +253,59 @@ fn failures_names_what_failed() {
     failures(&list, &mut |why| said.push(why.to_string()));
     assert_eq!(said, ["a failed"]);
 }
+
+#[test]
+fn evaluator_remembers_waiting_outside() {
+    let l = log();
+    let a = node("a", l, &[]);
+    a.answer.set(Step::WaitsOutside);
+    let e: Evaluator<Vec<&'static dyn Node>> = Evaluator::new(Vec::new(), Vec::new());
+    assert!(!e.has_goals());
+    e.goal(a);
+    assert!(e.has_goals());
+    assert_eq!(e.step(), Step::WaitsOutside);
+    assert!(e.waits_outside());
+    // A step that moves keeps what the last one that didn't said.
+    let b = node("b", l, &[]);
+    e.goal(b);
+    assert_eq!(e.step(), Step::Moved);
+    assert!(e.waits_outside());
+    // One that moves nothing and doesn't wait outside clears it.
+    a.answer.set(Step::Waits);
+    assert_eq!(e.step(), Step::Waits);
+    assert!(!e.waits_outside());
+    let mut said: Vec<String> = Vec::new();
+    e.failures(&mut |why| said.push(why.to_string()));
+    assert_eq!(said, ["a failed"]);
+}
+
+/// A node that, advancing, makes another a goal (a library node asked
+/// for by what advances, as the downloads are).
+struct Adds {
+    evaluator: &'static Evaluator<Vec<&'static dyn Node>>,
+    other: &'static T,
+    done: Cell<bool>,
+}
+
+impl Node for Adds {
+    fn ready(&self) -> bool {
+        self.done.get()
+    }
+    fn advance(&self) -> Step {
+        self.evaluator.goal(self.other);
+        self.done.set(true);
+        Step::Moved
+    }
+}
+
+#[test]
+fn evaluator_takes_goals_made_while_advancing() {
+    let l = log();
+    let e: &'static Evaluator<Vec<&'static dyn Node>> = Box::leak(Box::new(Evaluator::new(Vec::new(), Vec::new())));
+    let other = node("other", l, &[]);
+    e.goal(Box::leak(Box::new(Adds { evaluator: e, other, done: Cell::new(false) })));
+    assert_eq!(e.step(), Step::Moved); // Adds
+    assert_eq!(e.step(), Step::Moved); // the goal it made
+    assert_eq!(*l.borrow(), ["other"]);
+    assert_eq!(e.step(), Step::Waits);
+}

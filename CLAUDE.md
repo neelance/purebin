@@ -16,9 +16,11 @@ To write a kernel for a program, read `README.md` first.
   - `purebin-graph` (no dependencies, below the machine): the graph a kernel
     evaluates and its scheduler's step: `Node`, `Step`, `ExitCode` (and
     `Merge`, `FirstFailure`), `walk` (the nodes the goals need, inputs
-    first, into a list the caller gives: no heap), `step`, `failures`.
-    Tested on the host (`cargo test -p purebin-graph`; `xtask test` runs
-    it). The machine re-exports its types and implements `Node` for `Process`.
+    first, into a list the caller gives: no heap), `step`, `failures`,
+    `Evaluator` (the goals, the list of what they need, reused, whether
+    the last step waits outside). Tested on the host (`cargo test -p
+    purebin-graph`; `xtask test` runs it). The machine re-exports its
+    types and keeps an `Evaluator` in its own tables.
   - `purebin` (the facade harnesses use): the project's docs (goal,
     principles) and `pub use purebin_machine::*`; library crates depend
     on `purebin-machine` itself (their macros reach it through
@@ -38,8 +40,8 @@ To write a kernel for a program, read `README.md` first.
     loader, dynamic loader, initial stack with `AT_HWCAP`/`AT_HWCAP2` from
     the CPU's ID registers (`arch::hwcaps`), code modules for reports),
     subsystem (the `Subsystem` hooks, registration, polling devices),
-    goals (exit sources begun at boot, the goals, the scheduler's step,
-    the idle loop), exit_code (`ExitSource`: a process or `evaluate(graph)`;
+    goals (exit sources begun at boot, the goals (the kernel's
+    `Evaluator`), the idle loop), exit_code (`ExitSource`: a process or `evaluate(graph)`;
     `phases`, `merge`, `first_failure`), thread
     (threads on the one CPU: switching, block/wake, deadlock report),
     clock, bytes (`Bytes`: file contents, embedded or counted page

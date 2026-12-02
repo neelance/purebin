@@ -19,10 +19,11 @@
 //! is no implicit rule.
 
 use core::cell::Cell;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::process::{Ended, Process};
 pub use purebin_graph::ExitCode;
-use purebin_graph::{FirstFailure, Merge};
+use purebin_graph::{FirstFailure, MAX, Merge};
 
 /// Where an exit code comes from ([`Kernel::exit_code`](crate::Kernel::exit_code)), or a
 /// server ([`Kernel::serve`](crate::Kernel::serve)): begun once (at boot, or a later
@@ -40,7 +41,6 @@ pub trait ExitSource {
 /// ended, [`EXIT_ABORTED`](crate::process::EXIT_ABORTED) for an aborted run.
 impl ExitSource for Process {
     fn begin(&self) {
-        crate::goals::began();
         self.start();
     }
     fn status(&self) -> Option<u32> {
@@ -80,19 +80,25 @@ pub fn evaluate(code: &'static dyn ExitCode) -> &'static Evaluated {
 /// once reported. Phases of a version of an input (a `Timeline`) are
 /// inside the graph: `purebin_timeline::steps`.
 pub fn phases(sources: &[&'static dyn ExitSource], report: impl Fn(usize, u32) + 'static) -> &'static dyn ExitSource {
-    assert!(!sources.is_empty(), "phases: at least one source");
-    let size = core::mem::size_of_val(sources);
-    let ptr = crate::mmu::alloc_contiguous(size).expect("out of memory for phases") as *mut &'static dyn ExitSource;
-    // SAFETY: fresh memory for `sources.len()` entries, never freed.
-    let sources: &'static [&'static dyn ExitSource] = unsafe {
-        core::ptr::copy_nonoverlapping(sources.as_ptr(), ptr, sources.len());
-        core::slice::from_raw_parts(ptr, sources.len())
-    };
-    crate::kernel::leak_in_frames(Phases { sources, report, at: Cell::new(0), code: Cell::new(None) })
+    assert!(!sources.is_empty() && sources.len() <= MAX, "phases: 1 to {MAX} sources");
+    let mut all = [sources[0]; MAX];
+    all[..sources.len()].copy_from_slice(sources);
+    crate::kernel::leak_in_frames(Phases { sources: all, len: sources.len(), report, at: Cell::new(0), code: Cell::new(None) })
+}
+
+/// How many phases began after the first ([`phases`]): asking the exit
+/// code may begin the next phase, which is progress (the kernel doesn't
+/// report a deadlock between phases).
+static PHASES_BEGUN: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) fn phases_begun() -> usize {
+    PHASES_BEGUN.load(Ordering::Relaxed)
 }
 
 struct Phases<F> {
-    sources: &'static [&'static dyn ExitSource],
+    /// The first `len` are the phases.
+    sources: [&'static dyn ExitSource; MAX],
+    len: usize,
     report: F,
     /// The phase begun last.
     at: Cell<usize>,
@@ -109,10 +115,11 @@ impl<F: Fn(usize, u32)> ExitSource for Phases<F> {
             let at = self.at.get();
             let code = self.sources[at].status()?;
             (self.report)(at, code);
-            if at + 1 == self.sources.len() {
+            if at + 1 == self.len {
                 self.code.set(Some(code));
             } else {
                 self.at.set(at + 1);
+                PHASES_BEGUN.fetch_add(1, Ordering::Relaxed);
                 self.sources[at + 1].begin();
             }
         }

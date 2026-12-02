@@ -1,9 +1,10 @@
 //! The graph a purebin kernel evaluates, and its scheduler's step: what
 //! nodes are ([`Node`], [`Step`]), values with an exit code
 //! ([`ExitCode`], merged with [`Merge`] and [`FirstFailure`]), the nodes
-//! the goals need ([`walk`]), and one step of evaluation ([`step`]). No
-//! processes, no memory management: the machine (`purebin-machine`) keeps the goals
-//! and the list [`walk`] fills, and calls [`step`] when no thread can run.
+//! the goals need ([`walk`]), one step of evaluation ([`step`]), and the
+//! goals with the scheduler's state between steps ([`Evaluator`]). No
+//! processes, no memory management: the machine (`purebin-machine`) keeps
+//! an [`Evaluator`] in its own tables and steps it when no thread can run.
 //! A process isn't a node: the graph and processes meet only at the
 //! kernel's exit code, which a process gives or a graph evaluated
 //! (`purebin::evaluate`), or several one after another
@@ -228,6 +229,74 @@ pub fn step(needed: &[&'static dyn Node]) -> Step {
 pub fn failures(needed: &[&'static dyn Node], each: &mut dyn FnMut(core::fmt::Arguments)) {
     for node in needed {
         node.failed(each);
+    }
+}
+
+/// The goals and the scheduler's state between steps: the nodes kept
+/// ready, the list of the nodes they need (reused: a step allocates
+/// nothing once it has grown), and whether the last step that moved
+/// nothing waits for the outside. The machine keeps one, in tables from
+/// its page allocator; the tests one in `Vec`s.
+pub struct Evaluator<L> {
+    goals: core::cell::RefCell<L>,
+    /// Out of it during a pass: a node advancing may make a goal or walk
+    /// again (with a list of its own).
+    needed: core::cell::Cell<L>,
+    waits_outside: core::cell::Cell<bool>,
+}
+
+impl<L: NodeList + Default> Evaluator<L> {
+    /// No goals; `goals` and `needed` empty lists.
+    pub const fn new(goals: L, needed: L) -> Evaluator<L> {
+        Evaluator { goals: core::cell::RefCell::new(goals), needed: core::cell::Cell::new(needed), waits_outside: core::cell::Cell::new(false) }
+    }
+
+    /// Makes `node` a goal: it's kept ready.
+    pub fn goal(&self, node: &'static dyn Node) {
+        self.goals.borrow_mut().push(node);
+    }
+
+    /// True if something was made a goal.
+    pub fn has_goals(&self) -> bool {
+        !self.goals.borrow_mut().as_mut_slice().is_empty()
+    }
+
+    /// The nodes the goals need, into the reused list (like [`walk`]; a
+    /// goal made meanwhile is walked too); `f` with them; the list kept for
+    /// the next pass.
+    fn with_needed<R>(&self, f: impl FnOnce(&[&'static dyn Node]) -> R) -> R {
+        let mut list = self.needed.take();
+        list.clear();
+        let mut i = 0;
+        while let Some(g) = self.goals.borrow_mut().as_mut_slice().get(i).copied() {
+            visit(g, &mut list);
+            i += 1;
+        }
+        let r = f(list.as_mut_slice());
+        self.needed.set(list);
+        r
+    }
+
+    /// One step of the scheduler over what the goals need ([`step`]);
+    /// remembers whether a step that moved nothing waits for the outside
+    /// ([`waits_outside`](Evaluator::waits_outside)).
+    pub fn step(&self) -> Step {
+        let step = self.with_needed(step);
+        if step != Step::Moved {
+            self.waits_outside.set(step == Step::WaitsOutside);
+        }
+        step
+    }
+
+    /// True if, in the last step that moved nothing, a needed node waited
+    /// for the outside ([`Step::WaitsOutside`]): the kernel stays up.
+    pub fn waits_outside(&self) -> bool {
+        self.waits_outside.get()
+    }
+
+    /// Tells `each` why each node the goals need failed ([`failures`]).
+    pub fn failures(&self, each: &mut dyn FnMut(core::fmt::Arguments)) {
+        self.with_needed(|needed| failures(needed, each))
     }
 }
 
