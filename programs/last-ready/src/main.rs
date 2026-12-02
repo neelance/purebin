@@ -38,14 +38,14 @@ fn setup(k: &mut Kernel) {
     // Known once all three succeeded, or as soon as one failed (strict
     // then waits: its status stays unknown).
     let all = purebin::exit_code::first_failure(&[check, strict, lenient]);
-    k.exit_code(purebin_timeline::steps(all, input.len(), move |step, _| {
+    k.exit_code(purebin::evaluate(purebin_timeline::steps(all, input.len(), move |step, _| {
         show("check", check);
         show("strict", strict);
         show("lenient", lenient);
         if let Some(label) = input.next(step) {
             println!("-- {label}");
         }
-    }));
+    })));
 }
 
 /// What the C program here (musl, stdio) calls, of process `p`.

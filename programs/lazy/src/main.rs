@@ -1,7 +1,7 @@
-//! Kernel with work nobody needs: two programs whose exit codes are the
-//! kernel's (merged: the first failure), a program nobody names, a map
-//! whose tree nobody mounts, and a store path nobody mounts. Only the
-//! two run; the map doesn't run its tool and the store path isn't
+//! Kernel with work nobody needs: two runs whose exit codes are the
+//! kernel's (merged: the first failure), a run nobody needs, a map whose
+//! tree nobody mounts, and a store path nobody mounts. Only the two
+//! execute; the map doesn't run its tool and the store path isn't
 //! fetched (`purebin::goals::Node`). See NOTES.md.
 
 #![no_std]
@@ -9,7 +9,7 @@
 
 extern crate alloc;
 
-use purebin::{Kernel, Node, Process, println};
+use purebin::{Kernel, Node, println};
 use purebin_posix as sys;
 use sys::fs::Source;
 
@@ -18,11 +18,13 @@ purebin::entry!(setup);
 const HELLO: &str = "/nix/store/hwrycgha80xa6n743pfqa3s1wn4bakx7-hello-2.12.3";
 
 fn setup(k: &mut Kernel) {
-    // The goal: two programs whose exit codes make the kernel's, merged
-    // (the first failure: 3), and one nobody names, which never runs.
-    let hello = say(k, &["say", "hello from the goal"]);
-    let fails = say(k, &["say", "fails ran", "3"]);
-    let _unnamed = say(k, &["say", "unnamed ran"]);
+    // The goal: two runs of the tool "say" whose exit codes make the
+    // kernel's, merged (the first failure: 3), and one nobody needs,
+    // which never executes.
+    let say = say(k);
+    let hello = say.run(&["say", "hello from the goal"], &[]);
+    let fails = say.run(&["say", "fails ran", "3"], &[]);
+    let _unneeded = say.run(&["say", "unneeded ran"], &[]);
 
     // A map whose tree nobody mounts.
     let input = Source::new();
@@ -53,25 +55,24 @@ fn setup(k: &mut Kernel) {
     let downloads = purebin_fetch::download::Downloads::new(k, cache, purebin_net::Net::new());
     let closure = downloads.nix().closure(HELLO);
 
-    // The output: both programs' codes merged; once known, a report of
+    // The output: both runs' codes merged; once known, a report of
     // what ran.
     let ran = purebin::exit_code::first_failure(&[hello, fails]);
-    k.exit_code(purebin_timeline::then(ran, move |_| {
+    k.exit_code(purebin::evaluate(purebin_timeline::then(ran, move |_| {
         println!("map: gen ran {}x; hello's store path here: {}", generate.runs(), closure.ready());
-    }));
+    })));
 }
 
-/// `user/say.c` with `argv`: prints its first argument, exits with its
-/// second (0 if none).
-fn say(k: &mut Kernel, argv: &'static [&'static str]) -> &'static Process {
-    let p = k.process(purebin::include_aligned!("../bin/say"), argv);
-    let fds = sys::fd::Fds::new(p);
-    purebin::syscalls!(p, {
-        SET_TID_ADDRESS => sys::process::set_tid_address,
-        IOCTL           => sys::console::ioctl_not_a_tty,
-        WRITEV          => fds.writev(),
-        EXIT_GROUP      => sys::process::exit,
-    });
-    p
+/// The tool "say" (`user/say.c`): prints its first argument, exits with
+/// its second (0 if none).
+fn say(k: &mut Kernel) -> &'static sys::run::Tool {
+    sys::run::Tool::new(k, "say", purebin::include_aligned!("../bin/say"), &[], |p, fds, _| {
+        purebin::syscalls!(p, {
+            SET_TID_ADDRESS => sys::process::set_tid_address,
+            IOCTL           => sys::console::ioctl_not_a_tty,
+            WRITEV          => fds.writev(),
+            EXIT_GROUP      => sys::process::exit,
+        });
+    })
 }
 

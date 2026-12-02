@@ -14,10 +14,11 @@ inputs would be one run). `a` is executed first (a miss); `b` decides
 while `a`'s execution is in flight (the sleep makes the kernel idle),
 waits for it to be stored, then finds `a`'s record and takes its result
 without an execution (a hit). Without the wait, `b` would miss too and
-execute. `c`, a program (`user/show.c`), starts once `b` has its output
-(it mounts `b`) and shows what it got. Then the harness edits
-`/src/in.txt`: `a` is executed again (a miss), and `b` must notice the
-edit too and get a second hit.
+execute. `c`, a run of its own tool (`user/show.c`), executes once `b`
+has its output (it mounts `b`'s) and shows what it got. Then the harness
+edits `/src/in.txt`: `a` is executed again (a miss), `b` must notice the
+edit too and get a second hit, and `c` executes again with `b`'s new
+output.
 
 The bug this caught (when `b` was still a cached program, not a run): a
 program's `Fds` and `Files` used to learn their program at its first

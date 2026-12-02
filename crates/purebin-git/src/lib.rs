@@ -9,7 +9,7 @@
 //! git.allow(purebin_net::outbound!("github.com", 443));            // where git may connect
 //! let main = git.resolve(URL, "main", sys::run::world());          // the branch, as of the world state
 //! let src = git.checkout(URL, main);                                // or a commit id: git.checkout(URL, "7fd1a60...")
-//! files.mount("/src", src);                                     // read-only, tracked; p starts once it's here
+//! let run = tool.run(&["make"], &[src.into()]);                // read-only, tracked; executes once it's here
 //! ```
 //!
 //! **Revisions**: a checkout takes a full commit id (40 hex digits): with
@@ -43,7 +43,7 @@
 //! dates) and real randomness (TLS keys).
 //!
 //! A checkout that can't be had (no such ref, git failed) is logged; its
-//! tree stays empty and programs waiting for it don't start.
+//! tree stays empty and runs waiting for it don't execute.
 //!
 //! **Why git and not gitoxide's `gix`**: one git in the repository (the
 //! one `programs/git-clone` runs too), only its HTTPS helper on the

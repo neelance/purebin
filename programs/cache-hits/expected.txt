@@ -3,6 +3,7 @@ copied: one
 b published: one
 -- /src/in.txt edited
 copied: two
+b published: two
 a: ran 2x, 0 cache hits; b: ran 0x, 2 cache hits
 == runs that differ only in their arguments
 b said: two

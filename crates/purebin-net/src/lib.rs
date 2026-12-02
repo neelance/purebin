@@ -250,7 +250,7 @@ impl Net {
 
     /// `root` with `/etc/hosts` (the allowed hosts' addresses), as a
     /// variable: ready once every name resolved (QEMU's DNS, at boot).
-    /// A program's root: it starts once the names are known.
+    /// A tool's root or input: its runs execute once the names are known.
     pub fn with_hosts(&'static self, root: purebin_posix::fs::Tree) -> &'static dyn purebin_posix::fs::Var {
         Box::leak(Box::new(WithHosts { net: self, root, tree: core::cell::OnceCell::new() }))
     }

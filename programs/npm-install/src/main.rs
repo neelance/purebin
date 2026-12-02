@@ -9,6 +9,7 @@
 
 use purebin::Kernel;
 use purebin_posix as sys;
+use purebin_posix::run::Tool;
 
 
 purebin::entry!(setup);
@@ -28,8 +29,45 @@ fn setup(k: &mut Kernel) {
     // of its own (from the host cache, or fetched by the kernel; the
     // fetcher is made before npm, whose exit code is the kernel's).
     let registry = node.npm_registry();
-    let p = node.process(
-        k,
+    // npm as a tool's run: its inputs the Nix store (Node, its loader and
+    // libraries) and npm's files; the project in its root, which it
+    // writes over in its layer.
+    let tool = Tool::at(k, "npm", node.exe(), &["/nix/store", "/usr/lib/node_modules/npm"], move |p, fds, files| {
+        // What Node itself needs: the loader, memory, threads, clocks, libuv's
+        // event loop, stdio (purebin_node::Node::register; nothing outside the kernel).
+        node.register(p, fds, files);
+        // Sockets in the registry's `Net`: the mirror and nothing else.
+        purebin_net::Sockets::new(registry, fds).register(p);
+        purebin::syscalls!(p, {
+            // Who am I: npm asks for its groups.
+            GETGROUPS         => sys::process::getgroups_none,
+
+            // npm itself: module resolution (statx on many candidate paths), Node's
+            // compile cache in /tmp (written with pwritev, then renamed into place),
+            // process.ppid, and os.networkInterfaces() (no networking here).
+            STATX             => files.statx(),
+            MKDIRAT           => files.mkdirat(),
+            PWRITEV           => fds.pwritev(),
+            RENAMEAT          => files.renameat(),
+            // A failed install removes what it extracted (e.g. a package the
+            // kernel couldn't fetch: npm reports it isn't cached).
+            UNLINKAT          => files.unlinkat(),
+            GETPPID           => sys::process::getppid,
+
+            // npm install: its cache in /tmp (pread64, listing directories),
+            // extracting the packages into /proj/node_modules, linking
+            // .bin/semver and marking it executable, timing and resource reports.
+            GETDENTS64        => fds.getdents64(),
+            PREAD64           => fds.pread64(),
+            SYMLINKAT         => files.symlinkat(),
+            // Shortcut: modes aren't kept (npm marks bin scripts executable).
+            FCHMODAT          => files.fchownat_fchmodat_ignore(),
+            UMASK             => sys::process::umask,
+            GETRUSAGE         => sys::process::getrusage,
+        });
+    });
+    tool.root(node.with_exe(root)).env(&["HOME=/root", "PATH=/usr/bin"]);
+    let run = tool.run(
         &[
             "node",
             "/usr/lib/node_modules/npm/bin/npm-cli.js",
@@ -47,46 +85,13 @@ fn setup(k: &mut Kernel) {
             "--no-update-notifier",
             "--silent",
         ],
+        &[node.store().into(), node.npm().into()],
     );
-    p.env(&["HOME=/root", "PATH=/usr/bin"]);
-    let (fds, files) = node.files(p, root); // and the store (Node, its loader and libraries), /proc/self/exe
-    files.mount("/usr/lib/node_modules/npm", node.npm());
-
-    // What npm installed, compared with programs/npm-install/expected_files/.
-    files.export_tree("/proj/node_modules");
-    files.export("/proj/package-lock.json");
-
-    // What Node itself needs: the loader, memory, threads, clocks, libuv's
-    // event loop, stdio (purebin_node::Node::register; nothing outside the kernel).
-    node.register(p, fds, files);
-    // Sockets in the registry's `Net`: the mirror and nothing else.
-    purebin_net::Sockets::new(registry, fds).register(p);
-    purebin::syscalls!(p, {
-        // Who am I: npm asks for its groups.
-        GETGROUPS         => sys::process::getgroups_none,
-
-        // npm itself: module resolution (statx on many candidate paths), Node's
-        // compile cache in /tmp (written with pwritev, then renamed into place),
-        // process.ppid, and os.networkInterfaces() (no networking here).
-        STATX             => files.statx(),
-        MKDIRAT           => files.mkdirat(),
-        PWRITEV           => fds.pwritev(),
-        RENAMEAT          => files.renameat(),
-        // A failed install removes what it extracted (e.g. a package the
-        // kernel couldn't fetch: npm reports it isn't cached).
-        UNLINKAT          => files.unlinkat(),
-        GETPPID           => sys::process::getppid,
-
-        // npm install: its cache in /tmp (pread64, listing directories),
-        // extracting the packages into /proj/node_modules, linking
-        // .bin/semver and marking it executable, timing and resource reports.
-        GETDENTS64        => fds.getdents64(),
-        PREAD64           => fds.pread64(),
-        SYMLINKAT         => files.symlinkat(),
-        // Shortcut: modes aren't kept (npm marks bin scripts executable).
-        FCHMODAT          => files.fchownat_fchmodat_ignore(),
-        UMASK             => sys::process::umask,
-        GETRUSAGE         => sys::process::getrusage,
-    });
-    k.exit_code(p);
+    // Its status; once known, what npm installed (its output), compared
+    // with programs/npm-install/expected_files/.
+    k.exit_code(purebin::evaluate(purebin_timeline::then(run, move |_| {
+        let out = sys::fs::Var::tree(run.output());
+        sys::fs::export_tree_from(&out, "/proj/node_modules");
+        sys::fs::export_from(&out, "/proj/package-lock.json");
+    })));
 }

@@ -389,6 +389,48 @@ fn export(path: &str, data: Option<Bytes>) {
     core::mem::forget(data);
 }
 
+/// Sends the file at `path` of `tree` (a run's output) to the host, as
+/// [`Files::export`] does with a program's view: for a program that ran as
+/// a tool's run (its own files are let go of when it ends).
+pub fn export_from(tree: &Tree, path: &'static str) {
+    assert!(path.starts_with('/'), "export path must be absolute: {path}");
+    export(path, tree.read(path));
+}
+
+/// Sends the directory tree `dir` of `tree` (a run's output) to the host,
+/// as [`Files::export_tree`] does with a program's view.
+pub fn export_tree_from(tree: &Tree, dir: &'static str) {
+    assert!(dir.starts_with('/'), "export path must be absolute: {dir}");
+    send_tree(tree.subtree(dir), dir);
+}
+
+/// Exports `tree` as the directory `dir` (see [`Files::export_tree`]):
+/// its files, and its listing as `<dir>.tree`.
+fn send_tree(tree: Option<Tree>, dir: &str) {
+    let mut lines: Vec<Vec<u8>> = Vec::new();
+    for (path, item) in tree.unwrap_or_else(Tree::empty).walk() {
+        let rel = &path[1..];
+        lines.push(match item {
+            Item::Dir => alloc::format!("d {rel}").into_bytes(),
+            Item::Link(target) => [alloc::format!("l {rel} -> ").as_bytes(), &target].concat(),
+            Item::File { bytes, .. } => {
+                let line = alloc::format!("f {rel} {}", bytes.len()).into_bytes();
+                export(&alloc::format!("{dir}/{rel}"), Some(bytes));
+                line
+            }
+        });
+    }
+    lines.sort();
+    let mut listing = Vec::new();
+    for l in lines {
+        listing.extend_from_slice(&l);
+        listing.push(b'\n');
+    }
+    // Stays in memory until the host has copied it, after the exit marker.
+    let listing: &'static [u8] = Box::leak(listing.into_boxed_slice());
+    purebin_machine::console::export_file(&alloc::format!("{dir}.tree"), Some(listing));
+}
+
 /// The whole contents of file `node` of `fs`: in place if it has them,
 /// else read.
 pub fn read_all(fs: &'static dyn FileSystem, node: usize) -> Result<Vec<u8>, Errno> {
@@ -551,8 +593,9 @@ impl Files {
     /// [`Source`], a run's output, a map's result, a checkout), whose tree
     /// is fixed for each run: a run is given the tree the variable holds
     /// when it starts, and keeps it while the variable takes new ones.
-    /// Mounting one is depending on it: at setup, the program starts once
-    /// it's ready (a closure's store, once fetched). What the program
+    /// Mounting one is depending on it: a tool's run executes once it's
+    /// ready (a closure's store, once fetched); a process the harness
+    /// starts at boot needs it ready then (a tree, a host directory). What the program
     /// writes there goes into its layer (`fs/overlay.rs`), never into the
     /// input, and its reads are recorded ([`inputs`](Self::inputs)).
     ///
@@ -719,28 +762,7 @@ impl Files {
             let view = self.output_tree(&|p, _| overlay::within(&at, p) || overlay::within(p, &at));
             view.subtree(core::str::from_utf8(&at).ok()?)
         });
-        let mut lines: Vec<Vec<u8>> = Vec::new();
-        for (path, item) in tree.unwrap_or_else(Tree::empty).walk() {
-            let rel = &path[1..];
-            lines.push(match item {
-                Item::Dir => alloc::format!("d {rel}").into_bytes(),
-                Item::Link(target) => [alloc::format!("l {rel} -> ").as_bytes(), &target].concat(),
-                Item::File { bytes, .. } => {
-                    let line = alloc::format!("f {rel} {}", bytes.len()).into_bytes();
-                    export(&alloc::format!("{dir}/{rel}"), Some(bytes));
-                    line
-                }
-            });
-        }
-        lines.sort();
-        let mut listing = Vec::new();
-        for l in lines {
-            listing.extend_from_slice(&l);
-            listing.push(b'\n');
-        }
-        // Stays in memory until the host has copied it, after the exit marker.
-        let listing: &'static [u8] = Box::leak(listing.into_boxed_slice());
-        purebin_machine::console::export_file(&alloc::format!("{dir}.tree"), Some(listing));
+        send_tree(tree, dir);
     }
 
     /// The file system mounted at the longest prefix of `p` (a resolved,

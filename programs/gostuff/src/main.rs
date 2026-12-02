@@ -91,64 +91,64 @@ fn setup(k: &mut Kernel) {
     });
     let build = go_tool.run(&["go", "-C", "/src", "build", "-o", "/out/gostuff", "."], &[go.store().into(), src.into()]);
 
-    // The binary it built, run: it starts once the build has its result.
-    let p = k.process_at("/build/gostuff", &["gostuff"]);
-    // Files (a tree at /, written over in the program's layer; the
-    // build's output at /build), file descriptors (stdin, stdout, stderr,
-    // open files), the path syscalls over them, and eventfd/epoll.
-    let fds = Fds::new(p);
-    let files = Files::new(fds, sys::fs::Tree::empty());
-    files.mount("/build", build.output().at("/out"));
-    let poll = sys::poll::Poll::new(fds);
+    // The binary it built, run: a tool whose input is the build's output
+    // at /build (it executes once the build has its result). Files (a
+    // tree at /, written over in its layer), file descriptors (stdin,
+    // stdout, stderr, open files), the path syscalls over them, and
+    // eventfd/epoll.
+    let gostuff = Tool::at(k, "gostuff", "/build/gostuff", &["/build"], |p, fds, files| {
+        let poll = sys::poll::Poll::new(fds);
 
-    // Go runtime startup: CPU count (GOMAXPROCS = 1), huge-page size and
-    // cgroup limits (both ENOENT), std fd check, rlimit for os.
-    purebin::syscalls!(p, {
-        SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
-        OPENAT            => files.openat(),
-        FCNTL             => fds.fcntl(),
-        PRLIMIT64         => sys::process::prlimit64,
+        // Go runtime startup: CPU count (GOMAXPROCS = 1), huge-page size and
+        // cgroup limits (both ENOENT), std fd check, rlimit for os.
+        purebin::syscalls!(p, {
+            SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
+            OPENAT            => files.openat(),
+            FCNTL             => fds.fcntl(),
+            PRLIMIT64         => sys::process::prlimit64,
 
-        // Memory: Go reserves ~600 MiB of address space; mmap is demand-zero.
-        MMAP              => sys::mem::mmap,
-        // Go unmaps after failed address hints.
-        MUNMAP            => sys::mem::munmap,
-        // Go's scavenger frees memory with MADV_DONTNEED and reuses it as
-        // zeroed; huge-page hints do nothing.
-        MADVISE           => sys::mem::madvise,
-        // Shortcut: prctl(PR_SET_VMA) only names mappings for /proc.
-        PRCTL             => sys::ignore,
+            // Memory: Go reserves ~600 MiB of address space; mmap is demand-zero.
+            MMAP              => sys::mem::mmap,
+            // Go unmaps after failed address hints.
+            MUNMAP            => sys::mem::munmap,
+            // Go's scavenger frees memory with MADV_DONTNEED and reuses it as
+            // zeroed; huge-page hints do nothing.
+            MADVISE           => sys::mem::madvise,
+            // Shortcut: prctl(PR_SET_VMA) only names mappings for /proc.
+            PRCTL             => sys::ignore,
 
-        // Signals: Go installs handlers for every signal; none is ever delivered.
-        RT_SIGACTION      => sys::signal::rt_sigaction_ignore,
-        RT_SIGPROCMASK    => sys::signal::rt_sigprocmask_ignore,
-        SIGALTSTACK       => sys::signal::sigaltstack_ignore,
+            // Signals: Go installs handlers for every signal; none is ever delivered.
+            RT_SIGACTION      => sys::signal::rt_sigaction_ignore,
+            RT_SIGPROCMASK    => sys::signal::rt_sigprocmask_ignore,
+            SIGALTSTACK       => sys::signal::sigaltstack_ignore,
 
-        // Threads (Go's Ms): sysmon and spare Ms, synchronized with futexes.
-        CLONE             => sys::thread::clone,
-        GETTID            => sys::thread::gettid,
-        FUTEX             => sys::thread::futex,
-        NANOSLEEP         => sys::thread::nanosleep,
-        CLOCK_GETTIME     => sys::time::clock_gettime,
-        // Not called in a normal run; Go uses them under contention / to preempt.
-        SCHED_YIELD       => sys::thread::sched_yield,
-        TGKILL            => sys::thread::tgkill_drop_sigurg,
-        GETPID            => sys::process::getpid,
-        EXIT              => sys::thread::exit_thread,
+            // Threads (Go's Ms): sysmon and spare Ms, synchronized with futexes.
+            CLONE             => sys::thread::clone,
+            GETTID            => sys::thread::gettid,
+            FUTEX             => sys::thread::futex,
+            NANOSLEEP         => sys::thread::nanosleep,
+            CLOCK_GETTIME     => sys::time::clock_gettime,
+            // Not called in a normal run; Go uses them under contention / to preempt.
+            SCHED_YIELD       => sys::thread::sched_yield,
+            TGKILL            => sys::thread::tgkill_drop_sigurg,
+            GETPID            => sys::process::getpid,
+            EXIT              => sys::thread::exit_thread,
 
-        // Timers: Go's network poller sleeps in epoll_pwait until the next timer.
-        EVENTFD2          => poll.eventfd2(),
-        READ              => fds.read(), // drains the eventfd
-        CLOSE             => fds.close(),
+            // Timers: Go's network poller sleeps in epoll_pwait until the next timer.
+            EVENTFD2          => poll.eventfd2(),
+            READ              => fds.read(), // drains the eventfd
+            CLOSE             => fds.close(),
 
-        WRITE             => fds.write(),
-        EXIT_GROUP        => sys::process::exit,
+            WRITE             => fds.write(),
+            EXIT_GROUP        => sys::process::exit,
+        });
+        poll.register_epoll(p); // epoll_create1, epoll_ctl, epoll_pwait
     });
-    poll.register_epoll(p); // epoll_create1, epoll_ctl, epoll_pwait
+    let run = gostuff.run(&["gostuff"], &[build.output().at("/out").into()]);
     // The output is gostuff's; the kernel log says whether the build ran.
-    k.exit_code(purebin_timeline::then(p, move |_| {
+    k.exit_code(purebin::evaluate(purebin_timeline::then(run, move |_| {
         purebin::klog!("gostuff: built {}x, {} cache hits", build.executions(), build.hits());
-    }));
+    })));
 }
 
 /// What every Go program here needs of process `p` (the go command and

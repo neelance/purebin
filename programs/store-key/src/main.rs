@@ -36,12 +36,12 @@ fn setup(k: &mut Kernel) {
     let b = version.run(&["version"], &[src(NPM_24).into()]);
     // The output: both runs' statuses (b's output, read below).
     let ran = purebin::exit_code::first_failure(&[a, b]);
-    k.exit_code(purebin_timeline::then(ran, move |_| {
+    k.exit_code(purebin::evaluate(purebin_timeline::then(ran, move |_| {
         let text = b.output().tree().read("/out/result.txt");
         let text = text.as_deref().unwrap_or(b"(nothing)\n");
         println!("b's output: {}", core::str::from_utf8(text).unwrap_or("?").trim_end());
         println!("a: ran {}x, {} cache hits; b: ran {}x, {} cache hits", a.executions(), a.hits(), b.executions(), b.hits());
-    }));
+    })));
 }
 
 /// What the C program here (musl, stdio) calls, of process `p`.

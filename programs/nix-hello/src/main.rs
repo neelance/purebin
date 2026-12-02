@@ -12,6 +12,7 @@ use alloc::vec::Vec;
 
 use purebin::{Kernel, println};
 use purebin_posix as sys;
+use purebin_posix::run::Tool;
 
 purebin::entry!(setup);
 
@@ -24,43 +25,41 @@ fn setup(k: &mut Kernel) {
     let nix = downloads.nix();
     let hello = nix.closure(HELLO);
 
-    let p = k.process_at(hello.file("bin/hello"), &["hello", "--greeting=Hello from the Nix store!"]);
-
-    // Its closure at /nix/store, where its loader (PT_INTERP) and glibc
-    // are, by full path: a value, so p starts once it's here.
-    let root = sys::fs::Tree::empty();
-    let fds = sys::fd::Fds::new(p);
-    let files = sys::fs::Files::new(fds, root);
-    let store = hello.store();
-    files.mount("/nix/store", store);
-    purebin::syscalls!(p, {
-        BRK             => sys::mem::brk,
-        MMAP            => fds.mmap(),
-        MUNMAP          => sys::mem::munmap,
-        MPROTECT        => sys::ignore,
-        OPENAT          => files.openat(),
-        NEWFSTATAT      => files.newfstatat(),
-        FACCESSAT       => files.faccessat(),
-        READ            => fds.read(),
-        PREAD64         => fds.pread64(),
-        FSTAT           => fds.fstat(),
-        CLOSE           => fds.close(),
-        SET_TID_ADDRESS => sys::process::set_tid_address,
-        SET_ROBUST_LIST => sys::thread::set_robust_list,
-        RSEQ            => sys::thread::rseq_unavailable,
-        PRLIMIT64       => sys::process::prlimit64,
-        GETRANDOM       => sys::random::getrandom_deterministic,
-        IOCTL           => sys::console::ioctl_not_a_tty,
-        WRITE           => fds.write(),
-        EXIT_GROUP      => sys::process::exit,
+    // A tool's run: its closure at /nix/store, where its loader
+    // (PT_INTERP) and glibc are, by full path, is an input, so it
+    // executes once the store is here.
+    let tool = Tool::at(k, "hello", hello.file("bin/hello"), &["/nix/store"], |p, fds, files| {
+        purebin::syscalls!(p, {
+            BRK             => sys::mem::brk,
+            MMAP            => fds.mmap(),
+            MUNMAP          => sys::mem::munmap,
+            MPROTECT        => sys::ignore,
+            OPENAT          => files.openat(),
+            NEWFSTATAT      => files.newfstatat(),
+            FACCESSAT       => files.faccessat(),
+            READ            => fds.read(),
+            PREAD64         => fds.pread64(),
+            FSTAT           => fds.fstat(),
+            CLOSE           => fds.close(),
+            SET_TID_ADDRESS => sys::process::set_tid_address,
+            SET_ROBUST_LIST => sys::thread::set_robust_list,
+            RSEQ            => sys::thread::rseq_unavailable,
+            PRLIMIT64       => sys::process::prlimit64,
+            GETRANDOM       => sys::random::getrandom_deterministic,
+            IOCTL           => sys::console::ioctl_not_a_tty,
+            WRITE           => fds.write(),
+            EXIT_GROUP      => sys::process::exit,
+        });
     });
-    // The output: p's status; once known, what its /nix/store held (only
+    let store = hello.store();
+    let run = tool.run(&["hello", "--greeting=Hello from the Nix store!"], &[store.into()]);
+    // The output: the run's status; once known, what its /nix/store held (only
     // hello's closure, not the fetcher's curl, which the same downloads'
     // store has too).
-    k.exit_code(purebin_timeline::then(p, move |_| {
+    k.exit_code(purebin::evaluate(purebin_timeline::then(run, move |_| {
         let names: Vec<_> = sys::fs::walk(&store.tree().view(), b"").into_iter().map(|(path, _)| path).filter(|path| !path.contains(&b'/')).collect();
         for name in names {
             println!("/nix/store/{}", core::str::from_utf8(&name[33..]).unwrap_or("?"));
         }
-    }));
+    })));
 }

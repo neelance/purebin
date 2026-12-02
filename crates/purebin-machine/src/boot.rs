@@ -65,7 +65,8 @@ extern "C" fn __purebin_kmain() -> ! {
     for p in crate::process::processes() {
         p.state().space = crate::mmu::new_space();
     }
-    // The scheduler starts what the goals need, as at any other time:
-    // a program starts when a node needs it.
+    // What the harness named begins: its processes start, its graphs'
+    // nodes become goals (the scheduler starts what they need).
+    crate::goals::begin();
     crate::trap::enter_user(crate::thread::first_runnable())
 }

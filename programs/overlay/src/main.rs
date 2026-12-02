@@ -53,5 +53,5 @@ fn setup(k: &mut Kernel) {
     let inputs = [input.into(), store.into()];
     let first = tool.run(&["overlay"], &inputs);
     let again = tool.run(&["overlay", "again"], &inputs);
-    k.exit_code(purebin_timeline::sequence(&[first, again], |_, _| {}));
+    k.exit_code(purebin::evaluate(purebin_timeline::sequence(&[first, again], |_, _| {})));
 }

@@ -14,7 +14,7 @@
 //!         g.merge(run);
 //!     }
 //! });
-//! files.mount("/site", step.reader());       // input + the merged outputs, read-only; starts once published
+//! let site = serve.run(&["serve"], &[step.reader().into()]); // input + the merged outputs, read-only; executes once published
 //! ```
 //!
 //! A chain per item: a second tool whose input is the first one's output.

@@ -35,7 +35,7 @@ fn setup(k: &mut Kernel) {
     };
     // The output: the checkout's status (1 if it can't be had); once
     // known, its tree.
-    k.exit_code(purebin_timeline::then(src, move |_| {
+    k.exit_code(purebin::evaluate(purebin_timeline::then(src, move |_| {
         if src.failed() {
             println!("{URL}: the checkout failed");
             return;
@@ -50,5 +50,5 @@ fn setup(k: &mut Kernel) {
                 println!("    {line}");
             }
         }
-    }));
+    })));
 }

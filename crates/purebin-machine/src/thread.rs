@@ -563,11 +563,11 @@ fn finish() -> ! {
         let mut behind = false;
         crate::goals::failures(&mut |_| behind = true);
         if behind {
-            klog!("STOPPED behind a failure: no thread is left, and nothing can start {}; what failed:", crate::goals::Waiting);
+            klog!("STOPPED behind a failure: no thread is left, and the exit code waits; what failed:");
             crate::goals::failures(&mut |why| klog!("  {why}"));
             crate::exit(EXIT_BEHIND_FAILURE)
         }
-        klog!("DEADLOCK: no thread is left, and nothing can start {}", crate::goals::Waiting);
+        klog!("DEADLOCK: no thread is left, and the exit code isn't known");
         crate::exit(EXIT_DEADLOCK)
     }
     deadlock()

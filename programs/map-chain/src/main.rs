@@ -66,7 +66,7 @@ fn setup(k: &mut Kernel) {
         }
     });
 
-    k.exit_code(purebin_timeline::steps(step, input.len(), move |n, status| {
+    k.exit_code(purebin::evaluate(purebin_timeline::steps(step, input.len(), move |n, status| {
         println!("   [gen ran {}x, size ran {}x, published {}x, exit {status}]", generate.runs(), size.runs(), step.publishes());
         let out = step.reader().tree();
         for (path, item) in out.walk() {
@@ -79,7 +79,7 @@ fn setup(k: &mut Kernel) {
         if let Some(label) = input.next(n) {
             println!("-- {label}");
         }
-    }));
+    })));
 }
 
 /// What the C program here (musl, stdio) calls, of process `p`.

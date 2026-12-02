@@ -1,5 +1,5 @@
 //! Kernel whose graph has more nodes than one pass of the scheduler used
-//! to hold (256): `hello`'s exit status observed through 300 nested
+//! to hold (256): the exit status of a run of `hello` observed through 300 nested
 //! reports (`purebin_timeline::then`), each a node needing the one below.
 //! See NOTES.md.
 
@@ -13,7 +13,7 @@ use purebin_posix as sys;
 
 purebin::entry!(setup);
 
-/// How many reports stack on the program's status.
+/// How many reports stack on the run's status.
 const DEPTH: usize = 300;
 
 static REPORTS: Reports = Reports(Cell::new(0));
@@ -23,12 +23,13 @@ struct Reports(Cell<usize>);
 unsafe impl Sync for Reports {}
 
 fn setup(k: &mut Kernel) {
-    let p = k.process(purebin::include_aligned!("../bin/hello"), &["hello"]);
-    purebin::syscalls!(p, {
-        WRITE      => sys::console::write,
-        EXIT_GROUP => sys::process::exit,
+    let hello = sys::run::Tool::new(k, "hello", purebin::include_aligned!("../bin/hello"), &[], |p, _, _| {
+        purebin::syscalls!(p, {
+            WRITE      => sys::console::write,
+            EXIT_GROUP => sys::process::exit,
+        });
     });
-    let mut code: &'static dyn purebin::exit_code::ExitCode = p;
+    let mut code: &'static dyn purebin::exit_code::ExitCode = hello.run(&["hello"], &[]);
     for i in 0..DEPTH {
         code = purebin_timeline::then(code, move |status| {
             REPORTS.0.set(REPORTS.0.get() + 1);
@@ -37,5 +38,5 @@ fn setup(k: &mut Kernel) {
             }
         });
     }
-    k.exit_code(code);
+    k.exit_code(purebin::evaluate(code));
 }

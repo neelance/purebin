@@ -33,7 +33,7 @@ fn setup(k: &mut Kernel) {
     let a = copy.run(&["copy", "/a.txt"], &[snap.into()]);
     let b = copy.run(&["copy", "/b.txt"], &[snap.into()]);
     let all = purebin::exit_code::first_failure(&[a, b]);
-    k.exit_code(purebin_timeline::steps(all, 4, move |step, _| {
+    k.exit_code(purebin::evaluate(purebin_timeline::steps(all, 4, move |step, _| {
         println!("   a: {} (executed {}x), b: {} (executed {}x); snapshots taken: {}", out(a), a.executions(), out(b), b.executions(), snap.snapshots());
         let edit = match step {
             0 => {
@@ -51,7 +51,7 @@ fn setup(k: &mut Kernel) {
             _ => return,
         };
         println!("-- {edit}: a new snapshot: {}", snap.check());
-    }));
+    })));
 }
 
 /// What the C program here (musl, stdio) calls, of process `p`.

@@ -11,6 +11,7 @@ use purebin::Kernel;
 use purebin::exit_code::ExitCode;
 use purebin_fetch::nix::Closure;
 use purebin_posix as sys;
+use purebin_posix::run::{Run, Tool};
 
 /// nixpkgs' sqlite (the shell's output), from Hydra's
 /// `nixpkgs:unstable:sqlite.aarch64-linux` (build 354663314). Its closure:
@@ -24,77 +25,77 @@ fn setup(k: &mut Kernel) {
     let downloads = purebin_fetch::download::Downloads::new(k, cache, purebin_net::Net::new());
     let sqlite = downloads.nix().closure(SQLITE);
     // Queries on the embedded database, opened read-only.
-    let read = shell(k, sqlite, &["sqlite3", "-readonly", "/data/app.db"], sys::fs::Tree::empty().file("/data/app.db", include_bytes!("../files/app.db")), include_bytes!("../files/queries.sql"));
+    let read = shell(k, "sqlite3-read", sqlite, &["sqlite3", "-readonly", "/data/app.db"], sys::fs::Tree::empty().file("/data/app.db", include_bytes!("../files/app.db")), include_bytes!("../files/queries.sql"));
     // A new database (in /data, which must exist) and its rollback journal.
-    let write = shell(k, sqlite, &["sqlite3", "/data/new.db"], sys::fs::Tree::empty().dir("/data"), include_bytes!("../files/script.sql"));
+    let write = shell(k, "sqlite3-write", sqlite, &["sqlite3", "/data/new.db"], sys::fs::Tree::empty().dir("/data"), include_bytes!("../files/script.sql"));
     // One after the other: the second starts once the first ended.
-    k.exit_code(purebin_timeline::sequence(&[read as &'static dyn ExitCode, write], |_, _| {}));
+    k.exit_code(purebin::evaluate(purebin_timeline::sequence(&[read as &'static dyn ExitCode, write], |_, _| {})));
 }
 
-/// The shell with `argv`, its files `root` (which it writes over in its
-/// layer) and the closure at /nix/store, `stdin` on fd 0.
-fn shell(k: &mut Kernel, sqlite: &'static Closure, argv: &'static [&'static str], root: sys::fs::Tree, stdin: &'static [u8]) -> &'static purebin::Process {
-    let p = k.process_at(sqlite.file("bin/sqlite3"), argv);
-    let fds = sys::fd::Fds::new(p);
-    let files = sys::fs::Files::new(fds, root);
+/// The shell's run (a tool named `name`) with `argv`, its files `root`
+/// (which it writes over in its layer) and the closure at /nix/store, an
+/// input (it executes once the store is here), `stdin` on fd 0.
+fn shell(k: &mut Kernel, name: &'static str, sqlite: &'static Closure, argv: &[&str], root: sys::fs::Tree, stdin: &'static [u8]) -> &'static Run {
     // Its closure at /nix/store, where its loader (PT_INTERP), glibc and
-    // zlib are, by full path: a value, so p starts once it's here.
-    files.mount("/nix/store", sqlite.store());
-    fds.stdin(stdin);
+    // zlib are, by full path.
+    let tool = Tool::at(k, name, sqlite.file("bin/sqlite3"), &["/nix/store"], move |p, fds, files| {
+        fds.stdin(stdin);
 
-    purebin::syscalls!(p, {
-        // Startup: glibc's loader maps the libraries from the store
-        // (mmap of files), glibc sets up its thread and allocator.
-        SET_TID_ADDRESS   => sys::process::set_tid_address,
-        SET_ROBUST_LIST   => sys::thread::set_robust_list,
-        RSEQ              => sys::thread::rseq_unavailable,
-        PRLIMIT64         => sys::process::prlimit64,
-        GETRANDOM         => sys::random::getrandom_deterministic,
-        SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
-        // The shell's signal handlers.
-        RT_SIGACTION      => sys::signal::rt_sigaction_ignore,
-        RT_SIGPROCMASK    => sys::signal::rt_sigprocmask_ignore,
+        purebin::syscalls!(p, {
+            // Startup: glibc's loader maps the libraries from the store
+            // (mmap of files), glibc sets up its thread and allocator.
+            SET_TID_ADDRESS   => sys::process::set_tid_address,
+            SET_ROBUST_LIST   => sys::thread::set_robust_list,
+            RSEQ              => sys::thread::rseq_unavailable,
+            PRLIMIT64         => sys::process::prlimit64,
+            GETRANDOM         => sys::random::getrandom_deterministic,
+            SCHED_GETAFFINITY => sys::process::sched_getaffinity_one_cpu,
+            // The shell's signal handlers.
+            RT_SIGACTION      => sys::signal::rt_sigaction_ignore,
+            RT_SIGPROCMASK    => sys::signal::rt_sigprocmask_ignore,
 
-        // Identity and time. glibc asks nscd for the user's entry (the
-        // shell looks for ~/.sqliterc) over a Unix socket: refused.
-        GETPID            => sys::process::getpid,
-        GETUID            => sys::process::getuid_root,
-        GETEUID           => sys::process::getuid_root,
-        SOCKET            => sys::no_sockets,
-        CLOCK_GETTIME     => sys::time::clock_gettime,
+            // Identity and time. glibc asks nscd for the user's entry (the
+            // shell looks for ~/.sqliterc) over a Unix socket: refused.
+            GETPID            => sys::process::getpid,
+            GETUID            => sys::process::getuid_root,
+            GETEUID           => sys::process::getuid_root,
+            SOCKET            => sys::no_sockets,
+            CLOCK_GETTIME     => sys::time::clock_gettime,
 
-        // Memory.
-        BRK               => sys::mem::brk,
-        MMAP              => fds.mmap(),
-        MPROTECT          => sys::ignore,
-        MUNMAP            => sys::mem::munmap,
-        MREMAP            => sys::mem::mremap_copy,
+            // Memory.
+            BRK               => sys::mem::brk,
+            MMAP              => fds.mmap(),
+            MPROTECT          => sys::ignore,
+            MUNMAP            => sys::mem::munmap,
+            MREMAP            => sys::mem::mremap_copy,
 
-        // The database, its rollback journal and stdin. Shortcuts: fcntl
-        // locks are always granted (single process); fchown does nothing
-        // (all files are root's); fsync and fdatasync do nothing (files
-        // are in RAM).
-        OPENAT            => files.openat(),
-        FACCESSAT         => files.faccessat(),
-        FSTAT             => fds.fstat(),
-        NEWFSTATAT        => files.newfstatat(),
-        FCNTL             => fds.fcntl(),
-        FCHOWN            => fds.fchown_fchmod_ignore(),
-        READ              => fds.read(),
-        READV             => fds.readv(),
-        PREAD64           => fds.pread64(),
-        PWRITE64          => fds.pwrite64(),
-        LSEEK             => fds.lseek(),
-        FSYNC             => fds.fsync(),
-        FDATASYNC         => fds.fsync(),
-        UNLINKAT          => files.unlinkat(),
-        CLOSE             => fds.close(),
+            // The database, its rollback journal and stdin. Shortcuts: fcntl
+            // locks are always granted (single process); fchown does nothing
+            // (all files are root's); fsync and fdatasync do nothing (files
+            // are in RAM).
+            OPENAT            => files.openat(),
+            FACCESSAT         => files.faccessat(),
+            FSTAT             => fds.fstat(),
+            NEWFSTATAT        => files.newfstatat(),
+            FCNTL             => fds.fcntl(),
+            FCHOWN            => fds.fchown_fchmod_ignore(),
+            READ              => fds.read(),
+            READV             => fds.readv(),
+            PREAD64           => fds.pread64(),
+            PWRITE64          => fds.pwrite64(),
+            LSEEK             => fds.lseek(),
+            FSYNC             => fds.fsync(),
+            FDATASYNC         => fds.fsync(),
+            UNLINKAT          => files.unlinkat(),
+            CLOSE             => fds.close(),
 
-        // Output.
-        IOCTL             => sys::console::ioctl_not_a_tty,
-        WRITE             => fds.write(),
-        WRITEV            => fds.writev(),
-        EXIT_GROUP        => sys::process::exit,
+            // Output.
+            IOCTL             => sys::console::ioctl_not_a_tty,
+            WRITE             => fds.write(),
+            WRITEV            => fds.writev(),
+            EXIT_GROUP        => sys::process::exit,
+        });
     });
-    p
+    tool.root(root);
+    tool.run(argv, &[sqlite.store().into()])
 }

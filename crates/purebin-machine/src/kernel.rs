@@ -5,6 +5,7 @@
 use core::cell::{Cell, UnsafeCell};
 use core::ptr::addr_of_mut;
 
+use crate::exit_code::ExitSource;
 use crate::goals::Node;
 use crate::process::{Life, Process};
 use crate::program::{Binary, Image, Program, ProgramState};
@@ -28,10 +29,13 @@ pub struct Kernel {
     /// The scheduler's last pass's needed nodes: its table, reused
     /// (`Needed`).
     pub(crate) needed: Table<&'static dyn Node>,
-    /// What the harness wants computed ([`Kernel::exit_code`], [`Kernel::serve`], [`goal`]).
+    /// The nodes kept ready: evaluated graphs' ([`evaluate`](crate::exit_code::evaluate)), and [`goal`]s.
     pub(crate) goals: Table<&'static dyn Node>,
+    /// What the harness named ([`Kernel::exit_code`], [`Kernel::serve`]),
+    /// begun at boot.
+    pub(crate) sources: Table<&'static dyn ExitSource>,
     /// Where the kernel's exit code comes from ([`Kernel::exit_code`]).
-    pub(crate) result: Option<&'static dyn crate::exit_code::ExitCode>,
+    pub(crate) result: Option<&'static dyn ExitSource>,
 }
 
 /// A list that grows while `setup` adds to it and is frozen after (see
@@ -116,29 +120,29 @@ pub(crate) fn freeze() {
 
 impl Kernel {
     pub(crate) const fn new() -> Self {
-        Kernel { programs: Table::new(), processes: Table::new(), subsystems: Table::new(), setup_processes: 0, free: Table::new(), releasing: Table::new(), needed: Table::new(), goals: Table::new(), result: None }
+        Kernel { programs: Table::new(), processes: Table::new(), subsystems: Table::new(), setup_processes: 0, free: Table::new(), releasing: Table::new(), needed: Table::new(), goals: Table::new(), sources: Table::new(), result: None }
     }
 
 
-    /// The kernel's output: its exit code comes from `code`, a program's
-    /// exit status or several merged ([`exit_code`](crate::exit_code)).
-    /// That is the kernel's goal: the programs it names run (each when
-    /// what it waits for is ready: at boot if nothing), and once the
-    /// code is known and nothing more can happen, the kernel exits with
-    /// it, also while a server or a run it doesn't depend on still runs
-    /// or watches. A test that advances in phases says so in its code
-    /// (`purebin_timeline::steps`). Said once.
-    pub fn exit_code(&mut self, code: &'static dyn crate::exit_code::ExitCode) {
+    /// The kernel's output: its exit code comes from `source`, a process
+    /// (its exit status: it starts at boot) or a graph
+    /// ([`evaluate`](crate::exit_code::evaluate): its code, computed by the
+    /// scheduler; see [`exit_code`](crate::exit_code)). Once the code is
+    /// known and nothing more can happen, the kernel exits with it, also
+    /// while a server or a run it doesn't depend on still runs or watches.
+    /// Said once.
+    pub fn exit_code(&mut self, source: &'static dyn ExitSource) {
         assert!(self.result.is_none(), "exit_code: the kernel has one exit code; merge several (purebin::exit_code)");
-        self.goals.push(code, "goals");
-        self.result = Some(code);
+        self.sources.push(source, "exit sources");
+        self.result = Some(source);
     }
 
-    /// The harness wants `node` kept ready for what it does (a server:
-    /// a program, or a tool's run whose execution doesn't end; a program
-    /// a test talks to): a goal that gives no exit code.
-    pub fn serve(&mut self, node: &'static dyn Node) {
-        self.goals.push(node, "goals");
+    /// The harness wants `source` running for what it does, a server: a
+    /// process (started at boot) or a graph ([`evaluate`](crate::exit_code::evaluate) a
+    /// tool's run whose execution doesn't end). Its status isn't the
+    /// kernel's exit code.
+    pub fn serve(&mut self, source: &'static dyn ExitSource) {
+        self.sources.push(source, "exit sources");
     }
 
     /// Adds a program: an AArch64 Linux ELF (static or dynamically linked)
@@ -147,12 +151,14 @@ impl Kernel {
     /// (`p.syscall(...)`). Each program has its own address space and
     /// syscall table; they run side by side (threads on the one CPU), and
     /// talk only through what their handlers share (e.g. a pipe in their
-    /// descriptor tables, a file system). A program runs only when
-    /// something needs it: the kernel's exit code comes from it
-    /// ([`exit_code`](Self::exit_code)), the harness serves it
-    /// ([`serve`](Self::serve)), or a node needs it. It runs once: a
-    /// program to run again with other arguments is a tool's run each
-    /// time (`purebin_posix::run`).
+    /// descriptor tables, a file system). It runs only if the harness
+    /// names it, at boot: the kernel's exit code comes from it
+    /// ([`exit_code`](Self::exit_code)) or the harness serves it
+    /// ([`serve`](Self::serve)). What it mounts must be ready then (a
+    /// tree, a host directory); a program that waits for what the graph
+    /// computes (a store path, a run's output) is a tool's run
+    /// (`purebin_posix::run`). It runs once: a program to run again with
+    /// other arguments is a tool's run each time too.
     ///
     /// The short form of a [`Program`] (binary, name, environment) plus
     /// its first process (the returned [`Process`], with its own syscall
@@ -164,9 +170,7 @@ impl Kernel {
 
     /// As [`program`](Self::program), with the binary at `path` in the
     /// program's own files (e.g. a store path its `Files` mounts), looked
-    /// up whenever it starts: a run whose binary isn't there is aborted.
-    /// A binary that arrives later (a store path) is waited for like any
-    /// input: mount what brings it (a closure's store).
+    /// up when it starts: a run whose binary isn't there is aborted.
     pub fn process_at(&mut self, path: &'static str, argv: &'static [&'static str]) -> &'static Process {
         self.new_process(Binary::Path(path), argv)
     }

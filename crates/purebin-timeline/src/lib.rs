@@ -15,12 +15,12 @@
 //! let app = purebin_timeline::Timeline::new(&[("the app", v0), ("edit lib/greet.js", v1)]);
 //! server_files.mount("/app", app);           // the server sees one version, then the next
 //! let get = fetch.run(&["fetch"], &[net.serving(8080, server).into()]); // executes again when what's served changes
-//! k.exit_code(purebin_timeline::steps(get, app.len(), move |step, status| {
+//! k.exit_code(purebin::evaluate(purebin_timeline::steps(get, app.len(), move |step, status| {
 //!     /* report */
 //!     if let Some(label) = app.next(step) {  // the next version
 //!         println!("-- {label}");
 //!     }
-//! }));
+//! })));
 //! ```
 //!
 //! A test of how programs react to a change (a server restarting, a run

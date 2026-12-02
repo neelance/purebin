@@ -42,16 +42,21 @@
 //! **Computed or observed.** A tool's run is computed: its result is a
 //! function of its inputs (its tool, arguments and what it read of its
 //! input trees), so the same inputs may be answered with a stored result
-//! (the action cache). A test's main output is observed, not computed:
-//! what the program prints when it runs, now, is the point, so it
-//! executes every time and is never answered from a record. A result
+//! (the action cache). A test's main output is observed: what the kernel
+//! prints and exits with under the test's conditions, and the cache it
+//! starts with is one of them. `xtask test` gives each test a fresh cache
+//! holding only content-addressed data and the records of labelled tools
+//! (`Tool::identity`: a build step prepared once on purpose), so the runs
+//! a test observes execute in it every time; a cache kept from an earlier
+//! `xtask run` is another condition, and answers them from it. A result
 //! that depends on more than its files (the network, a server's state)
 //! names that state as an input, so whether it may be reused follows
 //! from its inputs too.
 //!
 //! A program crate configures a [`Kernel`] in its setup function: the
 //! [`Process`] to run, that program's syscall handlers, and what to
-//! compute: its exit code ([`Kernel::exit_code`]).
+//! compute: its exit code ([`Kernel::exit_code`]: a process's status, or
+//! a graph's code, [`evaluate`]; see [`exit_code`]).
 //!
 //! ```ignore
 //! purebin::entry!(setup);

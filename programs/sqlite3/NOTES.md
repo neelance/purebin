@@ -2,7 +2,7 @@
 
 Kernel for nixpkgs' SQLite 3.54.0 shell (aarch64-linux, glibc, from
 cache.nixos.org), run twice, one after the other
-(`purebin_timeline::sequence`), each a process with files of its own
+(`purebin_timeline::sequence`), each a tool's run (its closure an input) with files of its own
 and the same syscall table, no env:
 
 1. `sqlite3 -readonly /data/app.db` with `files/queries.sql` on stdin:

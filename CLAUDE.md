@@ -38,7 +38,9 @@ To write a kernel for a program, read `README.md` first.
     loader, dynamic loader, initial stack with `AT_HWCAP`/`AT_HWCAP2` from
     the CPU's ID registers (`arch::hwcaps`), code modules for reports),
     subsystem (the `Subsystem` hooks, registration, polling devices),
-    goals (the goals, the scheduler's step, the idle loop), thread
+    goals (exit sources begun at boot, the goals, the scheduler's step,
+    the idle loop), exit_code (`ExitSource`: a process or `evaluate(graph)`;
+    `then`, `merge`, `first_failure`), thread
     (threads on the one CPU: switching, block/wake, deadlock report),
     clock, bytes (`Bytes`: file contents, embedded or counted page
     frames, freed with their last holder; a page mapped from them holds
@@ -93,7 +95,7 @@ To write a kernel for a program, read `README.md` first.
     alone: fetched only if the run must execute), and an execution is cancelled (the
     run executed again) once something it has read changed; an aborted
     one is retried after a backoff; a server is a run whose execution
-    doesn't end (`k.serve(run)`, `Run::execution_ready`); a tool may
+    doesn't end (`k.serve(purebin::evaluate(run))`, `Run::execution_ready`); a tool may
     have a root (`tool.root(base)`) when no input is at `/`; an
     execution writes in its layer, which starts with an empty `/out`
     (the result, by convention); its output is what `tool.keep(filter)`
@@ -274,8 +276,10 @@ every `.purebin_*` section once per kernel (`Records`).
   instead. xtask options only choose how to run (`--emulate`, `trace --only`).
   See the `purebin` crate's docs.
 - **Computed or observed.** A run's result is computed from its inputs
-  (reusable from the cache); a test's main output is observed, not
-  computed (executed every time). A result that depends on more than its
+  (reusable from the cache); a test's main output is observed under the
+  test's conditions, its starting cache one of them (`xtask test`: a fresh
+  one with only content-addressed data and labelled tools' records, so
+  its runs execute). A result that depends on more than its
   files names that state as an input. See the `purebin` crate's docs.
 
 ## Gotchas
@@ -306,12 +310,15 @@ every `.purebin_*` section once per kernel (`Records`).
   interrupts.
 - When no thread can run, the scheduler takes one step: it advances the
   first needed node of the graph that isn't ready while its inputs are
-  (`purebin_graph::Node`, re-exported as `purebin::Node`: runs (a tool's), maps, checkouts, store
-  paths, and programs; the goals: the kernel's exit code, `k.exit_code(p)`
-  or several programs' merged (`purebin::exit_code`), and servers,
-  `k.serve(p)` (a program or a run); the model: `purebin_graph`'s docs;
-  the walk and the step are that crate's, the goals and the idle loop
-  the machine's);
+  (`purebin_graph::Node`, re-exported as `purebin::Node`: runs (a tool's), maps, checkouts and store
+  paths; not processes); the kernel's exit code and its servers come
+  from an `ExitSource` (`k.exit_code(s)`, `k.serve(s)`, begun at boot):
+  a process (started at boot: what it mounts must be ready then; a
+  program that waits for the graph is a tool's run), or a graph,
+  `purebin::evaluate(code)` (its node a goal; several runs' codes
+  merged: `purebin::exit_code`; a report once known:
+  `exit_code::then`); the model: `purebin_graph`'s docs; the walk and
+  the step are that crate's, the goals and the idle loop the machine's;
   the fetchers (downloads, git) are goal nodes too, needing their
   runs when something waits for them; else subsystems' `idle()`
   hooks run (the Nix store unpacking what was fetched), else, the exit

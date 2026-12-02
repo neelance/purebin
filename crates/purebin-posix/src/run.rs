@@ -8,7 +8,7 @@
 //! **Two outputs**: a run's exit status ([`ExitCode`](purebin_machine::exit_code::ExitCode)),
 //! known once it has finished whatever the status, and its output tree
 //! ([`Run::output`]), ready only after a success. A consumer of a failed
-//! run's output (another run, a program mounting it) waits until a change
+//! run's output (another run mounting it) waits until a change
 //! makes that run succeed; one that would rather go on with the last good
 //! tree takes [`last_ready`](crate::fs::last_ready) of it. Exit codes that
 //! combine others report a failure at once

@@ -44,7 +44,7 @@ fn setup(k: &mut Kernel) {
     let run = writer.run(&["writer"], &[input.into()]);
     let out = run.output().at("/out");
     let first: &'static Cell<(usize, usize)> = alloc::boxed::Box::leak(alloc::boxed::Box::new(Cell::new((0, 0))));
-    k.exit_code(purebin_timeline::steps(run, 100, move |n, _| {
+    k.exit_code(purebin::evaluate(purebin_timeline::steps(run, 100, move |n, _| {
         let size = out.tree().read("/data").map_or(0, |d| d.len());
         let link = match out.tree().get("/link") {
             Some(sys::fs::Item::Link(t)) => alloc::string::String::from_utf8_lossy(&t).into_owned(),
@@ -62,5 +62,5 @@ fn setup(k: &mut Kernel) {
         }
         // A new value: the run reads it, so it's executed again.
         input.file("/n", if n % 2 == 0 { b"odd" } else { b"even" });
-    }));
+    })));
 }

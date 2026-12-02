@@ -3,15 +3,16 @@
 //! ([`ExitCode`], merged with [`Merge`] and [`FirstFailure`]), the nodes
 //! the goals need ([`walk`]), and one step of evaluation ([`step`]). No
 //! processes, no memory management: the machine (`purebin-machine`) keeps the goals
-//! and the list [`walk`] fills, calls [`step`] when no thread can run, and
-//! makes its processes nodes. Tested on the host: `cargo test -p
-//! purebin-graph`.
+//! and the list [`walk`] fills, and calls [`step`] when no thread can run.
+//! A process isn't a node: the kernel's exit code comes from a process or
+//! from a graph, never both (`purebin::evaluate`). Tested on the host:
+//! `cargo test -p purebin-graph`.
 //!
 //! The model is a lazy language's. *Leaves* change only from outside (a
 //! harness's edits, the host, a fetch); *results* are functions of their
 //! inputs (a tool's run, a map). **Evaluation pulls**: a goal (the
-//! kernel's exit code, a served program or run, a library node that must
-//! stay ready) needs what it mounts or waits for, and what no goal reaches
+//! kernel's exit code, a served run, a library node that must stay
+//! ready) needs what it mounts or waits for, and what no goal reaches
 //! is never evaluated (an unused map doesn't run, an unmounted store path
 //! isn't fetched: `programs/lazy`). **Changes only invalidate**: what
 //! changes is a variable holding immutable trees, and a run is out of
@@ -28,12 +29,11 @@
 #![cfg_attr(not(test), no_std)]
 
 /// A node of the graph: a value (an output, a tool's run, a map's tree,
-/// a checkout, a store path) or a process (see the [crate docs](crate)).
-/// Processes wait for nodes before they start (the values they mount);
-/// goals pull what they need through them.
+/// a checkout, a store path; see the [crate docs](crate)). Runs wait for
+/// nodes before they execute (the values they mount); goals pull what
+/// they need through them.
 pub trait Node {
-    /// Its value is there and up to date: a process waiting for it may
-    /// start, a node needing it may advance. E.g. a repository's checkout
+    /// Its value is there and up to date: a node needing it may advance. E.g. a repository's checkout
     /// once it is done (`purebin_git`).
     fn ready(&self) -> bool;
     /// What must be ready before it can advance (its inputs): each
@@ -59,7 +59,7 @@ pub enum Step {
     /// Something changed (a run started or ended, a decision, a result):
     /// the scheduler looks at the graph again.
     Moved,
-    /// Nothing to do now: it waits for a thread (its process running) or
+    /// Nothing to do now: it waits for a thread (a run's execution) or
     /// another node.
     Waits,
     /// Nothing to do now: it waits for something outside the kernel (the
@@ -68,9 +68,9 @@ pub enum Step {
     WaitsOutside,
 }
 
-/// A source of the kernel's exit code: a node whose status is known once
-/// it's done (a process once it ended, a tool's run once it has its
-/// result).
+/// A node with an exit code: its status is known once it's done (a
+/// tool's run once it has its result, a merge of several). The kernel's
+/// exit code, evaluated (`purebin::evaluate`).
 pub trait ExitCode: Node {
     /// The code, once known.
     fn status(&self) -> Option<u32>;

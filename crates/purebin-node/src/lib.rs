@@ -8,11 +8,13 @@
 //! ```ignore
 //! let downloads = purebin_fetch::download::Downloads::new(k, purebin_host::cache::open(purebin_host::host_cache!()), purebin_net::Net::new());
 //! let node = purebin_node::Node::v26(downloads);
-//! let p = node.process(k, &["node", "-e", "..."]);       // gets bin/node
-//! let root = purebin_posix::fs::Tree::empty().dir("/tmp");
-//! let (fds, files) = node.files(p, root);                // with the store, /proc/self/exe
-//! files.mount("/usr/lib/node_modules/npm", node.npm());  // npm's files
-//! node.register(p, fds, files);                          // what Node needs
+//! // Node as a tool: the store (Node, its loader and libraries) its input
+//! // at /nix/store; npm's files at /usr/lib/node_modules/npm.
+//! let npm = Tool::at(k, "npm", node.exe(), &["/nix/store", "/usr/lib/node_modules/npm"], move |p, fds, files| {
+//!     node.register(p, fds, files);                      // what Node needs
+//! });
+//! npm.root(node.with_exe(Tree::empty().dir("/root")));   // /proc/self/exe
+//! let run = npm.run(&["node", "/usr/lib/node_modules/npm/bin/npm-cli.js", "--version"], &[node.store().into(), node.npm().into()]);
 //! ```
 //!
 //! All three come from one nixpkgs evaluation (Hydra eval 1831804 of
@@ -27,7 +29,7 @@
 
 extern crate alloc;
 
-use purebin_machine::{Kernel, Process};
+use purebin_machine::Process;
 use purebin_posix as sys;
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree};
@@ -96,23 +98,6 @@ impl Node {
         Node { exe, downloads, nix, node: nix.closure(version.node), npm: nix.closure(version.npm) }
     }
 
-    /// A program running Node with `argv`; give it the store with
-    /// [`files`](Self::files) (it starts once Node and npm are there).
-    pub fn process(&self, k: &mut Kernel, argv: &'static [&'static str]) -> &'static Process {
-        k.process_at(self.exe, argv)
-    }
-
-    /// Process `p`'s descriptors and files over `root` (what the harness
-    /// put there), with what every Node program needs: the store at
-    /// `/nix/store` (Node, its loader and libraries, by full path) and
-    /// `/proc/self/exe` in `root`.
-    pub fn files(&self, p: &'static Process, root: Tree) -> (&'static Fds, &'static Files) {
-        let fds = Fds::new(p);
-        let files = Files::new(fds, self.with_exe(root));
-        files.mount("/nix/store", self.store());
-        (fds, files)
-    }
-
     /// `root` with `/proc/self/exe` linking to the binary (Node asks for
     /// its own path): a tool's root ([`purebin_posix::run::Tool::root`]).
     pub fn with_exe(&self, root: Tree) -> Tree {
@@ -120,8 +105,7 @@ impl Node {
     }
 
     /// Node's and npm's store paths, as one variable: for a tool's run,
-    /// an input at `/nix/store` (a program gets them with
-    /// [`files`](Self::files)).
+    /// an input at `/nix/store`.
     pub fn store(&self) -> &'static dyn purebin_posix::fs::Var {
         self.nix.store_of(&[self.node, self.npm])
     }

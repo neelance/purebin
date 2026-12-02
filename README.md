@@ -120,7 +120,7 @@ program needs its contents.
 
 | Code | Meaning |
 |---|---|
-| program's own | what `k.exit_code` names: a program's exit status, or several merged |
+| program's own | what `k.exit_code` names: a process's exit status, or a graph's code (`purebin::evaluate`) |
 | 101 | kernel panic or kernel fault (a bug in the kernel or a handler) |
 | 102 | STOP: unimplemented syscall |
 | 103 | DEADLOCK: every thread blocked without a timeout (each one's wait is printed) |
@@ -191,18 +191,23 @@ purebin::handler! {
 }
 ```
 
-- **Say what to compute.** A program runs only when something needs it.
-  The kernel's output is its exit code: `k.exit_code(p)` says it's p's
-  exit status, which makes p's run the goal. Several programs that don't
-  depend on each other need their codes merged:
+- **Say what to compute.** The kernel's output is its exit code, from
+  one source: `k.exit_code(p)`, a process's exit status (it starts at
+  boot, so what it mounts must be ready then: trees, a host directory),
+  or `k.exit_code(purebin::evaluate(code))`, a graph's (a tool's run,
+  several merged). A program that waits for what the graph computes (a
+  Nix store path, another run's output) is a tool's run
+  (`sys::run::Tool`), and so are several programs whose codes merge:
   `purebin::exit_code::first_failure(&[a, b])` (known as soon as one
-  failed), or `merge` with a function of your own. A tool's run's output is ready only after a
-  success: what consumes a failed one
-  waits, so name the producer in the exit code too
-  (`first_failure(&[build, p])`) to have its failure as the result; else
-  the kernel stops with 105 and names it. `k.serve(p)`
-  names a program (or a tool's run) that runs for what it does (a
-  server). A kernel with programs and no goal panics at boot.
+  failed), or `merge` with a function of your own. A run's output is
+  ready only after a success: what consumes a failed one waits, so name
+  the producer in the exit code too (`first_failure(&[build, run])`) to
+  have its failure as the result; else the kernel stops with 105 and
+  names it. A report once the code is known:
+  `purebin::exit_code::then(p, |status| ..)` (a process's),
+  `purebin_timeline::then` (a graph's). `k.serve(..)` names a process or
+  an evaluated run that runs for what it does (a server). A kernel with
+  programs and no goal panics at boot.
 - `p` is the program's handle: its syscall table, environment (`p.env`),
   stack size (`p.stack_size`, 8 MiB by default) and `p.permissive()`
   (every missing syscall returns `-ENOSYS`, logged, instead of stopping:
@@ -414,8 +419,9 @@ files.mount("/lib", glibc.tree("lib"));       // /lib/ld-linux-aarch64.so.1
 A kernel can run several programs, each with its own address space,
 syscall table and descriptors (`k.program` again, its own `Fds`), side by
 side as threads on the one CPU. They share only what their handlers
-share. Every program that must run is part of the exit code
-(`purebin::exit_code::first_failure(&[a, b])`, `merge`). Where to read on:
+share. Programs whose codes all count are tool runs, merged in one
+evaluated graph (`purebin::exit_code::first_failure(&[a, b])`, `merge`).
+Where to read on:
 
 | To | Use | Example |
 |---|---|---|
@@ -435,12 +441,12 @@ share. Every program that must run is part of the exit code
 | a program from the Nix store | `purebin_fetch::nix` | `programs/nix-hello` |
 | a git repository's tree | `purebin_git::Git` | `programs/git-tree` |
 | a file pinned by hash | `purebin_fetch::download` | |
-| report once the output is known | `purebin_timeline::then` | `programs/nix-hello` |
+| report once the output is known | `purebin::exit_code::then` (a process), `purebin_timeline::then` (a graph) | `programs/child-reads`, `programs/nix-hello` |
 | watch it live | `purebin_dashboard`, `purebin_dashboard_files` | `programs/devserver-host` |
 
 Work runs on demand: a value (an output, a map's tree, a checkout, a
-store path) is made only when a program that runs mounts it, and a
-program that mounts one starts once it's there. The model is in
+store path) is made only when a run that's needed mounts it, and a run
+that mounts one executes once it's there. The model is in
 `purebin::Node`'s docs. The dev-server scenario shows most of it at once:
 
 ```rust
@@ -451,7 +457,7 @@ let deps = npm.run(&argv, &[node.store().into(), node.npm().into(), app.into()])
 let node_modules = deps.output().at("/app/node_modules");  // that directory, as a variable
 let server_tool = Tool::at(k, "server", node.exe(), &["/nix/store", "/app", "/app/node_modules"], setup);
 let server = server_tool.run(&["node", "/app/server.js"], &[node.store().into(), app.into(), sys::fs::last_ready(node_modules).into()]);
-k.serve(server);                                         // starts once deps has its result; restarts when what it read changed
+k.serve(purebin::evaluate(server));                      // starts once deps has its result; restarts when what it read changed
 ```
 
 Only what a program actually read counts: an edit to a file nobody read

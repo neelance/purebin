@@ -43,6 +43,7 @@ pub mod uart;
 pub mod virtio;
 
 pub use goals::{Node, Step};
+pub use exit_code::{ExitSource, evaluate};
 pub use kernel::Kernel;
 pub use process::{Ended, Process, StateRef};
 pub use program::Program;

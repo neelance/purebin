@@ -30,5 +30,5 @@ fn setup(k: &mut Kernel) {
     });
     let src = sys::fs::Source::new();
     src.file("/input.txt", b"one\n");
-    k.exit_code(tool.run(&["stuck"], &[src.into()]));
+    k.exit_code(purebin::evaluate(tool.run(&["stuck"], &[src.into()])));
 }

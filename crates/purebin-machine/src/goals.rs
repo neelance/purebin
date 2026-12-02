@@ -1,23 +1,31 @@
-//! The kernel's goals and its idle loop: what the harness wants computed
-//! ([`Kernel::exit_code`](crate::Kernel::exit_code), [`Kernel::serve`](crate::Kernel::serve), [`goal`]), the
+//! The kernel's goals and its idle loop: what the harness named
+//! ([`Kernel::exit_code`](crate::Kernel::exit_code), [`Kernel::serve`](crate::Kernel::serve)), begun at
+//! boot; the nodes kept ready (evaluated graphs', [`goal`]s) and the
 //! scheduler's step over the nodes they need (the graph itself:
-//! `purebin_graph`), and what happens while no thread can run.
+//! `purebin_graph`); and what happens while no thread can run.
 
 use core::ptr::{addr_of, addr_of_mut};
 
 use crate::kernel::{Table, get};
-use crate::process::{Process, processes};
 use crate::subsystem::subsystems;
 
-/// Panics at boot if the harness made processes but named nothing to
-/// compute: no exit code ([`Kernel::exit_code`](crate::Kernel::exit_code)), no goal
-/// ([`Kernel::serve`](crate::Kernel::serve), [`goal`]), so nothing would ever run.
+/// Panics at boot if the harness made processes but named nothing:
+/// no exit code ([`Kernel::exit_code`](crate::Kernel::exit_code)), nothing served
+/// ([`Kernel::serve`](crate::Kernel::serve)), no [`goal`], so nothing would ever run.
 pub(crate) fn check_goals() {
     let k = get();
     assert!(
-        k.setup_processes == 0 || k.goals.len > 0,
-        "no goal: say what to compute, e.g. k.exit_code(p) for a program's exit status"
+        k.setup_processes == 0 || k.sources.len > 0 || k.goals.len > 0,
+        "no goal: say what to compute, e.g. k.exit_code(p) for a process's exit status"
     );
+}
+
+/// Begins what the harness named ([`ExitSource::begin`](crate::exit_code::ExitSource::begin)): at boot,
+/// once setup is done.
+pub(crate) fn begin() {
+    for &s in get().sources.as_slice() {
+        s.begin();
+    }
 }
 
 /// The kernel's exit status once nothing can run any more: its exit code
@@ -27,37 +35,8 @@ pub(crate) fn final_status() -> Option<u32> {
     get().result.map_or(Some(0), |c| c.status())
 }
 
-/// The names of the processes still waiting to start, for reports.
-pub(crate) struct Waiting;
-
-impl core::fmt::Display for Waiting {
-    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
-        let mut first = true;
-        for p in processes().filter(|p| p.is_waiting()) {
-            write!(f, "{}{}", if first { "" } else { ", " }, p.name())?;
-            first = false;
-        }
-        Ok(())
-    }
-}
-
 /// The graph's nodes and steps (`purebin_graph`, re-exported here).
 pub use purebin_graph::{Node, Step};
-
-/// A process as a value of the graph: ready once it has started (it runs
-/// once), its inputs what it waits for, advanced by starting it.
-impl Node for Process {
-    fn ready(&self) -> bool {
-        !self.is_waiting()
-    }
-    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
-        Process::inputs(self, each);
-    }
-    fn advance(&self) -> Step {
-        self.start();
-        Step::Moved
-    }
-}
 
 /// Makes `node` a goal: it's kept ready whatever the exit code needs.
 /// For library nodes that must stay ready on their own: the

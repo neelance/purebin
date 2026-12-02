@@ -44,15 +44,15 @@ fn setup(k: &mut Kernel) {
     let hits = hits(k);
     let argv = argv(k);
     let labelled = labelled(k);
-    k.exit_code(purebin_timeline::sequence(&[hits, argv, labelled], |part, _| match part {
+    k.exit_code(purebin::evaluate(purebin_timeline::sequence(&[hits, argv, labelled], |part, _| match part {
         0 => println!("== runs that differ only in their arguments"),
         1 => println!("== a labelled tool's key"),
         _ => {}
-    }));
+    })));
 }
 
 /// Part 1: `a` and `b`, the same run of two tools named "copy", and `c`,
-/// a program mounting `b`'s output, over two versions of `/src`.
+/// a run mounting `b`'s output, over two versions of `/src`.
 fn hits(k: &mut Kernel) -> &'static dyn ExitCode {
     // Two versions of /src: the first, then /in.txt edited.
     let v0 = Tree::empty().file("/in.txt", b"one\n");
@@ -61,12 +61,11 @@ fn hits(k: &mut Kernel) -> &'static dyn ExitCode {
     // that name, waits for a's execution in flight: a hit.
     let a = copy(k).run(&["copy"], &[src.into()]);
     let b = copy(k).run(&["copy"], &[src.into()]);
-    // c starts a run of its own once b has its output (it mounts it).
-    let (c, c_files) = show(k, src);
-    c_files.mount("/b", b.output().at("/out"));
+    // c, a run of its own, executes once b has its output (it mounts it).
+    let c = show(k).run(&["show"], &[src.into(), b.output().at("/out").into()]);
     // a's, b's and c's statuses, observed for each version of /src. For
     // the second, a and b decide again (the code is unknown until they
-    // have); c ran once.
+    // have), and c executes again with b's new output.
     let ran = purebin::exit_code::first_failure(&[a, b, c]);
     purebin_timeline::steps(ran, src.len(), move |step, _| match src.next(step) {
         Some(label) => println!("-- {label}"),
@@ -74,16 +73,10 @@ fn hits(k: &mut Kernel) -> &'static dyn ExitCode {
     })
 }
 
-/// Process `c` (`user/show.c`: shows what `/b/copy.txt` says), with
-/// `/src` from `src`; its `Files`.
-fn show(k: &mut Kernel, src: &'static Timeline) -> (&'static Process, &'static Files) {
-    let p = k.process(purebin::include_aligned!("../bin/show"), &["show"]);
-    p.named("c");
-    let fds = sys::fd::Fds::new(p);
-    let files = Files::new(fds, Tree::empty());
-    files.mount("/src", src);
-    c_syscalls(p, fds, files);
-    (p, files)
+/// The tool `c` (`user/show.c`: shows what `/b/copy.txt` says), with
+/// `/src` and `/b` its inputs.
+fn show(k: &mut Kernel) -> &'static Tool {
+    Tool::new(k, "c", purebin::include_aligned!("../bin/show"), &["/src", "/b"], c_syscalls)
 }
 
 /// The tool "copy": `/src/in.txt` to `/out/copy.txt`, after a 50 ms sleep

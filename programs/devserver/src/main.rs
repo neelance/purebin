@@ -114,12 +114,12 @@ fn setup(k: &mut Kernel) {
             println!("-- {next}");
         }
     });
-    k.exit_code(purebin_timeline::sequence(&[versions, tree], move |i, _| {
+    k.exit_code(purebin::evaluate(purebin_timeline::sequence(&[versions, tree], move |i, _| {
         if i == 1 {
             print!("{}", response(tree));
             println!("-- done");
         }
-    }));
+    })));
 }
 
 /// What `run` (a `fetch`) printed: its output's `/out/response`.
