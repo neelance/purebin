@@ -246,12 +246,8 @@ impl Map {
         } else {
             Err(failed.join(", "))
         };
-        match &result {
-            Ok(_) => {
-                self.publishes.set(self.publishes.get() + 1);
-                purebin_machine::klog!("map {}: published ({} runs)", self.name, merged.len());
-            }
-            Err(why) => purebin_machine::klog!("map {}: no tree: {why}", self.name),
+        if result.is_ok() {
+            self.publishes.set(self.publishes.get() + 1);
         }
         drop(merged);
         *self.made_from.borrow_mut() = self.outcomes().expect("map: every merged run ready");
@@ -359,7 +355,7 @@ impl Var for Reader {
 }
 
 /// Known once the evaluation for the inputs as they are has its result: 0
-/// for a tree, 1 for none (a run failed, or a conflict: logged).
+/// for a tree, 1 for none (a run failed, or a conflict: the reader names it, `Node::failed`).
 impl purebin_graph::ExitCode for Map {
     fn status(&self) -> Option<u32> {
         self.ready().then(|| u32::from(matches!(*self.result.borrow(), Some(Err(_)))))
