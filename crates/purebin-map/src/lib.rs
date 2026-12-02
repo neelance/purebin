@@ -82,7 +82,6 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
 use purebin_posix::run::{In, Run, Tool};
-use purebin_machine::Subsystem;
 use purebin_graph::{Node, Step};
 use purebin_posix::fs::{Item, Tree, Var};
 
@@ -170,7 +169,6 @@ impl Map {
             reader: core::cell::OnceCell::new(),
         }));
         let _ = map.reader.set(Box::leak(Box::new(Reader(map))));
-        purebin_machine::subsystem::register_subsystem(map);
         map
     }
 
@@ -365,11 +363,5 @@ impl Var for Reader {
 impl purebin_graph::ExitCode for Map {
     fn status(&self) -> Option<u32> {
         self.ready().then(|| u32::from(matches!(*self.result.borrow(), Some(Err(_)))))
-    }
-}
-
-impl Subsystem for Map {
-    fn summary(&self) {
-        purebin_machine::klog!("  map {}: published {} times", self.name, self.publishes.get());
     }
 }
