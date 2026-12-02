@@ -18,13 +18,30 @@ use crate::fs::{Files, Mounted, OutputEntry, Reads, Tree, Var};
 use super::engine::{RunKey, engine};
 use super::{In, Run, State};
 
-/// Every tool, for [`wrote_to_console`].
-struct Tools(RefCell<Vec<&'static Tool>>);
+/// The worker whose execution each process is, by the process's index
+/// in the kernel's process list (`Process::index`): set when the
+/// execution starts, cleared when it ends.
+struct Executing(RefCell<Vec<Option<&'static Worker>>>);
 
 // SAFETY: one CPU, and the kernel never runs concurrently with itself.
-unsafe impl Sync for Tools {}
+unsafe impl Sync for Executing {}
 
-static TOOLS: Tools = Tools(RefCell::new(Vec::new()));
+static EXECUTING: Executing = Executing(RefCell::new(Vec::new()));
+
+/// The worker whose execution `p` is, if any.
+fn executing(p: &Process) -> Option<&'static Worker> {
+    EXECUTING.0.borrow().get(p.index()).copied().flatten()
+}
+
+/// `p` is `worker`'s execution from now on, or no longer (`None`).
+fn set_executing(p: &Process, worker: Option<&'static Worker>) {
+    let mut all = EXECUTING.0.borrow_mut();
+    let i = p.index();
+    if all.len() <= i {
+        all.resize(i + 1, None);
+    }
+    all[i] = worker;
+}
 
 /// The calling process wrote `bytes` to the console (its stdout or
 /// stderr): if it's a tool's execution, its run's terminal output (the
@@ -34,7 +51,7 @@ fn wrote_to_console(bytes: &[u8]) {
     if bytes.is_empty() {
         return;
     }
-    let run = TOOLS.0.borrow().iter().find_map(|t| t.worker_of(p)).and_then(|w| w.execution.borrow().map(|(_, run)| run));
+    let run = executing(p).and_then(|w| w.execution.borrow().map(|(_, run)| run));
     if let Some(run) = run {
         run.wrote(bytes);
     }
@@ -160,7 +177,6 @@ impl Tool {
             runs: RefCell::default(),
         }));
         purebin_machine::subsystem::register_subsystem(tool);
-        TOOLS.0.borrow_mut().push(tool);
         crate::console::listen(wrote_to_console);
         tool
     }
@@ -341,7 +357,7 @@ impl Tool {
             }
             (self.setup)(p, fds, files);
             assert!(files.inputs().len() == reads.len(), "tool {}: its setup mounted an input: give it to its runs (its reads must be in their keys)", self.name);
-            self.workers.borrow_mut().push(Box::leak(Box::new(Worker { tool: self.name, fds, files, slots, reads, keep: self.keep.get(), execution: RefCell::new(None) })));
+            self.workers.borrow_mut().push(Box::leak(Box::new(Worker { tool: self, fds, files, slots, reads, keep: self.keep.get(), execution: RefCell::new(None) })));
         };
         let mut started = None;
         let argv: Vec<&str> = run.argv.iter().map(String::as_str).collect();
@@ -355,15 +371,9 @@ impl Tool {
         });
         let w = started.expect("tool: the execution started");
         *w.execution.borrow_mut() = Some((program, run));
+        set_executing(program, Some(w));
         *run.last.borrow_mut() = Execution::new(ExecutionState::Running, run.next_cause.take());
         w
-    }
-}
-
-impl Tool {
-    /// The worker whose execution `program` is.
-    fn worker_of(&self, program: &Process) -> Option<&'static Worker> {
-        self.workers.borrow().iter().copied().find(|w| w.execution.borrow().as_ref().is_some_and(|(p, _)| core::ptr::eq(*p, program)))
     }
 }
 
@@ -380,7 +390,7 @@ impl purebin_machine::subsystem::Subsystem for Tool {
 
     /// A worker's program exited: its execution is stored (`Worker::finish`).
     fn process_exited(&self, program: &'static Process) {
-        if let Some(w) = self.worker_of(program) {
+        if let Some(w) = executing(program).filter(|w| core::ptr::eq(w.tool, self)) {
             w.finish(program);
         }
     }
@@ -392,7 +402,7 @@ impl purebin_machine::subsystem::Subsystem for Tool {
 /// (a process's descriptors, files, slots and output, made once and
 /// reused: `Program::spawn`), for each execution in that image.
 pub(super) struct Worker {
-    tool: &'static str,
+    tool: &'static Tool,
     /// Its image's descriptor table (whose process it runs).
     fds: &'static Fds,
     files: &'static Files,
@@ -414,7 +424,7 @@ impl Worker {
     /// once the kernel is idle. On the exit itself, whether or not anything
     /// still needs the run (one no evaluation uses any more).
     fn finish(&'static self, program: &'static Process) {
-        let Some((_, run)) = self.execution.borrow_mut().take() else { return };
+        let Some((_, run)) = self.end_execution() else { return };
         let label = run.label();
         let ended = program.ended().expect("an exited execution");
         let terminal = run.last.borrow().terminal.clone();
@@ -422,12 +432,12 @@ impl Worker {
         // execution empties its layer.
         let output = if matches!(ended, Ended::Exited(_)) { self.files.output_tree(self.keep) } else { Tree::empty() };
         if let Err(e) = engine().store(&run.key, ended, &output, &self.reads, &terminal) {
-            purebin_machine::klog!("tool {}: storing `{label}` failed: errno {}", self.tool, e.0);
+            purebin_machine::klog!("tool {}: storing `{label}` failed: errno {}", self.tool.name, e.0);
         }
         let done = match ended {
             Ended::Exited(status) => (status, output),
             Ended::Aborted(why) => {
-                purebin_machine::klog!("tool {}: `{label}` aborted: {why}", self.tool);
+                purebin_machine::klog!("tool {}: `{label}` aborted: {why}", self.tool.name);
                 (EXIT_ABORTED, Tree::empty())
             }
         };
@@ -438,6 +448,13 @@ impl Worker {
             Ended::Aborted(why) => ExecutionState::Aborted(why),
         };
         run.ran(self, done);
+    }
+
+    /// Its execution's process and run, now that it ends.
+    fn end_execution(&self) -> Option<(&'static Process, &'static Run)> {
+        let ended = self.execution.borrow_mut().take()?;
+        set_executing(ended.0, None);
+        Some(ended)
     }
 
     /// The first path its execution read that would look different now
@@ -457,10 +474,10 @@ impl Worker {
     /// isn't given the end. The process is released once the kernel is
     /// idle.
     pub(super) fn cancel(&'static self, key: &RunKey) {
-        let Some((program, _)) = self.execution.borrow_mut().take() else { return };
+        let Some((program, _)) = self.end_execution() else { return };
         // An abort is no result: the engine only ends the claim.
         if let Err(e) = engine().store(key, Ended::Aborted(CANCELLED), &Tree::empty(), &self.reads, &[]) {
-            purebin_machine::klog!("tool {}: ending a cancelled execution's claim failed: errno {}", self.tool, e.0);
+            purebin_machine::klog!("tool {}: ending a cancelled execution's claim failed: errno {}", self.tool.name, e.0);
         }
         program.abort(CANCELLED);
         program.release_when_idle();

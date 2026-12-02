@@ -707,6 +707,13 @@ impl Process {
         crate::mmu::write_user_u32(space, addr as usize, value)
     }
 
+    /// Its slot in the kernel's process list (reused by a later process
+    /// once it's released; its pid isn't).
+    #[doc(hidden)]
+    pub fn index(&self) -> usize {
+        self.state().index
+    }
+
     /// Its process id.
     pub fn pid(&self) -> u64 {
         self.state().pid
