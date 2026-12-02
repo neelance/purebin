@@ -2,15 +2,16 @@
 //! kernel's (merged: the first failure), a run nobody needs, a map whose
 //! tree nobody mounts, and a store path nobody mounts. Only the two
 //! execute; the map doesn't run its tool and the store path isn't
-//! fetched (`purebin::goals::Node`). See NOTES.md.
+//! fetched (`sys::graph::Node`). See NOTES.md.
 
 #![no_std]
 #![no_main]
 
 extern crate alloc;
 
-use purebin::{Kernel, Node, println};
+use purebin::{Kernel, println};
 use purebin_posix as sys;
+use sys::graph::Node;
 use sys::fs::Source;
 
 purebin::entry!(setup);
@@ -57,8 +58,8 @@ fn setup(k: &mut Kernel) {
 
     // The output: both runs' codes merged; once known, a report of
     // what ran.
-    let ran = purebin::exit_code::first_failure(&[hello, fails]);
-    k.exit_code(purebin::exit_code::phases(&[purebin::evaluate(ran)], move |_, _| {
+    let ran = sys::graph::first_failure(&[hello, fails]);
+    k.exit_code(purebin::exit_code::phases(&[sys::evaluate(ran)], move |_, _| {
         println!("map: gen ran {}x; hello's store path here: {}", generate.runs(), closure.ready());
     }));
 }

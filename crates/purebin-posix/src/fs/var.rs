@@ -21,7 +21,7 @@ use core::cell::RefCell;
 
 use super::{Access, FileSystem, Kind, Tree};
 use crate::fd::{OpenFile, Stat};
-use purebin_machine::goals::Node;
+use crate::graph::Node;
 use purebin_machine::syscall::Errno;
 
 /// A variable holding a tree: it replaces its tree, never edits it, and a

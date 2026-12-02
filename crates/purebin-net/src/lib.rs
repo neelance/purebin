@@ -885,7 +885,7 @@ pub trait Server {
     /// can't be known.
     fn identity(&self) -> Option<String>;
     /// The node to advance while a client waits (a run), if any.
-    fn node(&'static self) -> Option<&'static dyn purebin_machine::goals::Node> {
+    fn node(&'static self) -> Option<&'static dyn purebin_posix::graph::Node> {
         None
     }
 }
@@ -899,7 +899,7 @@ impl Server for purebin_posix::run::Run {
     fn identity(&self) -> Option<String> {
         purebin_posix::run::Run::identity(self)
     }
-    fn node(&'static self) -> Option<&'static dyn purebin_machine::goals::Node> {
+    fn node(&'static self) -> Option<&'static dyn purebin_posix::graph::Node> {
         Some(self)
     }
 }
@@ -911,13 +911,13 @@ pub struct Serving {
     server: &'static dyn Server,
 }
 
-impl purebin_machine::goals::Node for Serving {
+impl purebin_posix::graph::Node for Serving {
     fn ready(&self) -> bool {
         self.net.port(self.port).is_some_and(|p| p.listening.get()) && self.server.serving()
     }
     /// The server: needed while a client waits (a run's change of what it
     /// read cancels its execution and starts another).
-    fn inputs(&self, each: &mut dyn FnMut(&'static dyn purebin_machine::goals::Node)) {
+    fn inputs(&self, each: &mut dyn FnMut(&'static dyn purebin_posix::graph::Node)) {
         if let Some(n) = self.server.node() {
             each(n);
         }
@@ -949,13 +949,13 @@ struct WithHosts {
     tree: core::cell::OnceCell<purebin_posix::fs::Tree>,
 }
 
-impl purebin_machine::goals::Node for WithHosts {
+impl purebin_posix::graph::Node for WithHosts {
     fn ready(&self) -> bool {
         self.net.outbound_resolved()
     }
     /// Waits for QEMU's DNS.
-    fn advance(&self) -> purebin_machine::Step {
-        purebin_machine::Step::WaitsOutside
+    fn advance(&self) -> purebin_posix::graph::Step {
+        purebin_posix::graph::Step::WaitsOutside
     }
 }
 

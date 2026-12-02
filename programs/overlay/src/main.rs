@@ -53,5 +53,5 @@ fn setup(k: &mut Kernel) {
     let inputs = [input.into(), store.into()];
     let first = tool.run(&["overlay"], &inputs);
     let again = tool.run(&["overlay", "again"], &inputs);
-    k.exit_code(purebin::exit_code::phases(&[purebin::evaluate(first), purebin::evaluate(again)], |_, _| {}));
+    k.exit_code(purebin::exit_code::phases(&[sys::evaluate(first), sys::evaluate(again)], |_, _| {}));
 }

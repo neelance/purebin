@@ -1,29 +1,31 @@
 //! The kernel's output: its exit code. The harness names where it comes
 //! from, once ([`Kernel::exit_code`](crate::Kernel::exit_code)): an
-//! [`ExitSource`], a process or a graph. The kernel begins it at boot and
-//! exits with its code once that is known and nothing more can happen.
+//! [`ExitSource`], a process or a graph (`purebin_posix::evaluate`). The
+//! kernel begins it at boot and exits with its code once that is known
+//! and nothing more can happen.
 //!
 //! ```ignore
 //! k.exit_code(p);                                                  // p's exit status
-//! k.exit_code(purebin::evaluate(tool.run(&["make"], &[src.into()]))); // a graph's code
-//! k.exit_code(purebin::evaluate(purebin::exit_code::first_failure(&[a, b]))); // 0 once both are; known at the first failure
+//! k.exit_code(sys::evaluate(tool.run(&["make"], &[src.into()])));  // a graph's code
+//! k.exit_code(sys::evaluate(sys::graph::first_failure(&[a, b])));   // 0 once both are; known at the first failure
 //! k.exit_code(purebin::exit_code::phases(&[p], |_, status| { /* report */ })); // p's status, after a report
-//! k.exit_code(purebin::exit_code::phases(&[evaluate(read), evaluate(write)], |i, status| ..)); // one after the other
+//! k.exit_code(purebin::exit_code::phases(&[sys::evaluate(read), sys::evaluate(write)], |i, status| ..)); // one after the other
 //! ```
 //!
 //! A process and a graph meet only here: a process isn't a node of the
 //! graph. It starts when begun (at boot, or when its phase comes:
 //! [`phases`]), so what it mounts must be ready then; a program that
 //! waits for what the graph computes is a tool's run, and several runs
-//! whose codes merge are a graph ([`merge`], [`first_failure`]): there
+//! whose codes merge are a graph (`sys::graph::merge`, `first_failure`): there
 //! is no implicit rule.
 
 use core::cell::Cell;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::process::{Ended, Process};
-pub use purebin_graph::ExitCode;
-use purebin_graph::{FirstFailure, MAX, Merge};
+
+/// The most phases one [`phases`] takes.
+pub const MAX: usize = 32;
 
 /// Where an exit code comes from ([`Kernel::exit_code`](crate::Kernel::exit_code)), or a
 /// server ([`Kernel::serve`](crate::Kernel::serve)): begun once (at boot, or a later
@@ -49,27 +51,6 @@ impl ExitSource for Process {
             Ended::Aborted(_) => crate::process::EXIT_ABORTED,
         })
     }
-}
-
-/// A graph as an exit source ([`evaluate`]).
-pub struct Evaluated(&'static dyn ExitCode);
-
-/// Its node becomes a goal: the scheduler evaluates it. Its code is the
-/// node's.
-impl ExitSource for Evaluated {
-    fn begin(&self) {
-        crate::goals::goal(self.0);
-    }
-    fn status(&self) -> Option<u32> {
-        self.0.status()
-    }
-}
-
-/// `code`, a node of the graph (a tool's run, a timeline's, [`merge`]
-/// or [`first_failure`] of several), as an exit source: the scheduler
-/// evaluates it.
-pub fn evaluate(code: &'static dyn ExitCode) -> &'static Evaluated {
-    crate::kernel::leak_in_frames(Evaluated(code))
 }
 
 /// `sources` one after another, phases: each begins once the one before
@@ -125,18 +106,4 @@ impl<F: Fn(usize, u32)> ExitSource for Phases<F> {
         }
         self.code.get()
     }
-}
-
-/// Every one of `codes` is computed; the code is `merge` of theirs, in
-/// order ([`purebin_graph::Merge`]).
-pub fn merge(codes: &[&'static dyn ExitCode], merge: fn(&[u32]) -> u32) -> &'static dyn ExitCode {
-    crate::kernel::leak_in_frames(Merge::new(codes, merge))
-}
-
-/// 0 once every one of `codes` is 0; known as soon as one isn't, which
-/// is then the code (the first such in order, of those known): what
-/// waits behind a failure (a consumer of a failed run's output) never
-/// becomes known, and needn't be ([`purebin_graph::FirstFailure`]).
-pub fn first_failure(codes: &[&'static dyn ExitCode]) -> &'static dyn ExitCode {
-    crate::kernel::leak_in_frames(FirstFailure::new(codes))
 }

@@ -29,7 +29,7 @@ fn setup(k: &mut Kernel) {
             EXIT_GROUP => sys::process::exit,
         });
     });
-    let mut code: &'static dyn purebin::exit_code::ExitCode = hello.run(&["hello"], &[]);
+    let mut code: &'static dyn sys::graph::ExitCode = hello.run(&["hello"], &[]);
     for i in 0..DEPTH {
         code = purebin_timeline::steps(code, 1, move |_, status| {
             REPORTS.0.set(REPORTS.0.get() + 1);
@@ -38,5 +38,5 @@ fn setup(k: &mut Kernel) {
             }
         });
     }
-    k.exit_code(purebin::evaluate(code));
+    k.exit_code(sys::evaluate(code));
 }

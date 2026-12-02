@@ -82,7 +82,8 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
 use purebin_posix::run::{In, Run, Tool};
-use purebin_machine::{Node, Step, Subsystem};
+use purebin_machine::Subsystem;
+use purebin_posix::graph::{Node, Step};
 use purebin_posix::fs::{Item, Tree, Var};
 
 /// What identifies a run: its tool, arguments and inputs.
@@ -361,7 +362,7 @@ impl Var for Reader {
 
 /// Known once the evaluation for the inputs as they are has its result: 0
 /// for a tree, 1 for none (a run failed, or a conflict: logged).
-impl purebin_machine::exit_code::ExitCode for Map {
+impl purebin_posix::graph::ExitCode for Map {
     fn status(&self) -> Option<u32> {
         self.ready().then(|| u32::from(matches!(*self.result.borrow(), Some(Err(_)))))
     }

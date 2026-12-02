@@ -9,6 +9,7 @@
 extern crate alloc;
 
 use purebin::{Kernel, println};
+use purebin_posix as sys;
 
 purebin::entry!(setup);
 
@@ -35,7 +36,7 @@ fn setup(k: &mut Kernel) {
     };
     // The output: the checkout's status (1 if it can't be had); once
     // known, its tree.
-    k.exit_code(purebin::exit_code::phases(&[purebin::evaluate(src)], move |_, _| {
+    k.exit_code(purebin::exit_code::phases(&[sys::evaluate(src)], move |_, _| {
         if src.failed() {
             println!("{URL}: the checkout failed");
             return;

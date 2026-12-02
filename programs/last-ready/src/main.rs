@@ -10,7 +10,7 @@
 
 extern crate alloc;
 
-use purebin::exit_code::ExitCode;
+use sys::graph::ExitCode;
 use purebin::{Kernel, println};
 use purebin_posix as sys;
 use purebin_timeline::Timeline;
@@ -37,8 +37,8 @@ fn setup(k: &mut Kernel) {
     let lenient = copy.run(argv, &[sys::fs::last_ready(checked).into()]);
     // Known once all three succeeded, or as soon as one failed (strict
     // then waits: its status stays unknown).
-    let all = purebin::exit_code::first_failure(&[check, strict, lenient]);
-    k.exit_code(purebin::evaluate(purebin_timeline::steps(all, input.len(), move |step, _| {
+    let all = sys::graph::first_failure(&[check, strict, lenient]);
+    k.exit_code(sys::evaluate(purebin_timeline::steps(all, input.len(), move |step, _| {
         show("check", check);
         show("strict", strict);
         show("lenient", lenient);

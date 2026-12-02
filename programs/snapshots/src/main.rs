@@ -32,8 +32,8 @@ fn setup(k: &mut Kernel) {
     let copy = Tool::new(k, "copy", purebin::include_aligned!("../bin/copy"), &["/"], c_syscalls);
     let a = copy.run(&["copy", "/a.txt"], &[snap.into()]);
     let b = copy.run(&["copy", "/b.txt"], &[snap.into()]);
-    let all = purebin::exit_code::first_failure(&[a, b]);
-    k.exit_code(purebin::evaluate(purebin_timeline::steps(all, 4, move |step, _| {
+    let all = sys::graph::first_failure(&[a, b]);
+    k.exit_code(sys::evaluate(purebin_timeline::steps(all, 4, move |step, _| {
         println!("   a: {} (executed {}x), b: {} (executed {}x); snapshots taken: {}", out(a), a.executions(), out(b), b.executions(), snap.snapshots());
         let edit = match step {
             0 => {

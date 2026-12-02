@@ -146,7 +146,7 @@ fn setup(k: &mut Kernel) {
     });
     let run = gostuff.run(&["gostuff"], &[build.output().at("/out").into()]);
     // The output is gostuff's; the kernel log says whether the build ran.
-    k.exit_code(purebin::exit_code::phases(&[purebin::evaluate(run)], move |_, _| {
+    k.exit_code(purebin::exit_code::phases(&[sys::evaluate(run)], move |_, _| {
         purebin::klog!("gostuff: built {}x, {} cache hits", build.executions(), build.hits());
     }));
 }

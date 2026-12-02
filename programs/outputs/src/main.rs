@@ -11,7 +11,7 @@
 
 extern crate alloc;
 
-use purebin::exit_code::ExitCode;
+use sys::graph::ExitCode;
 use purebin::{Kernel, println};
 use purebin_posix as sys;
 use sys::fs::{Item, OutputEntry, Tree, Var};
@@ -42,7 +42,7 @@ fn setup(k: &mut Kernel) {
     let out = tool(k);
     out.keep(sys::fs::written_under(&["/out"]));
     let out = out.run(&["change"], &[input.into()]);
-    k.exit_code(purebin::exit_code::phases(&[purebin::evaluate(purebin::exit_code::first_failure(&[written, all, out]))], move |_, _| {
+    k.exit_code(purebin::exit_code::phases(&[sys::evaluate(sys::graph::first_failure(&[written, all, out]))], move |_, _| {
         show("written, but /tmp (the default)", written);
         show("everything", all);
         show("written under /out", out);

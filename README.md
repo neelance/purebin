@@ -120,7 +120,7 @@ program needs its contents.
 
 | Code | Meaning |
 |---|---|
-| program's own | what `k.exit_code` names: a process's exit status, or a graph's code (`purebin::evaluate`) |
+| program's own | what `k.exit_code` names: a process's exit status, or a graph's code (`sys::evaluate`) |
 | 101 | kernel panic or kernel fault (a bug in the kernel or a handler) |
 | 102 | STOP: unimplemented syscall |
 | 103 | DEADLOCK: every thread blocked without a timeout (each one's wait is printed) |
@@ -140,10 +140,10 @@ network code):
 
 | Crate | What |
 |---|---|
-| `purebin-graph` | the graph a kernel evaluates (`Node`, `ExitCode`) and its scheduler's step; tested on the host |
+| `purebin-graph` | the graph a kernel evaluates (`Node`, `ExitCode`), its scheduler's step and goals (`Evaluator`); tested on the host |
 | `purebin` | the facade harnesses use: the project's docs, and `purebin-machine` re-exported |
-| `purebin-machine` | the machine: `Kernel`, programs and processes, memory, traps, threads, the syscall table, reports, the goals and the idle loop |
-| `purebin-posix` | files, descriptors, pipes, poll, memory, processes, threads, time, `spawn`, `run` |
+| `purebin-machine` | the machine: `Kernel`, programs and processes, memory, traps, threads, the syscall table, reports, the exit sources and the idle loop |
+| `purebin-posix` | the graph's evaluator (`graph`, `sys::evaluate`), files, descriptors, pipes, poll, memory, processes, threads, time, `spawn`, `run` |
 | `purebin-net` | TCP between programs; ports from the host, outbound destinations |
 | `purebin-host` | host directories over 9P (`host_dir!`), the action cache (`cache`) |
 | `purebin-fetch` | `download` (files pinned by hash), `nix` (store paths), `mirror` |
@@ -194,11 +194,11 @@ purebin::handler! {
 - **Say what to compute.** The kernel's output is its exit code, from
   one source: `k.exit_code(p)`, a process's exit status (it starts at
   boot, so what it mounts must be ready then: trees, a host directory),
-  or `k.exit_code(purebin::evaluate(code))`, a graph's (a tool's run,
+  or `k.exit_code(sys::evaluate(code))`, a graph's (a tool's run,
   several merged). A program that waits for what the graph computes (a
   Nix store path, another run's output) is a tool's run
   (`sys::run::Tool`), and so are several programs whose codes merge:
-  `purebin::exit_code::first_failure(&[a, b])` (known as soon as one
+  `sys::graph::first_failure(&[a, b])` (known as soon as one
   failed), or `merge` with a function of your own. A run's output is
   ready only after a success: what consumes a failed one waits, so name
   the producer in the exit code too (`first_failure(&[build, run])`) to
@@ -421,7 +421,7 @@ A kernel can run several programs, each with its own address space,
 syscall table and descriptors (`k.program` again, its own `Fds`), side by
 side as threads on the one CPU. They share only what their handlers
 share. Programs whose codes all count are tool runs, merged in one
-evaluated graph (`purebin::exit_code::first_failure(&[a, b])`, `merge`).
+evaluated graph (`sys::graph::first_failure(&[a, b])`, `merge`).
 Where to read on:
 
 | To | Use | Example |
@@ -448,7 +448,7 @@ Where to read on:
 Work runs on demand: a value (an output, a map's tree, a checkout, a
 store path) is made only when a run that's needed mounts it, and a run
 that mounts one executes once it's there. The model is in
-`purebin::Node`'s docs. The dev-server scenario shows most of it at once:
+`purebin_graph`'s docs. The dev-server scenario shows most of it at once:
 
 ```rust
 cache.use_for_runs();                                    // runs answered from the cache when they can be
@@ -458,7 +458,7 @@ let deps = npm.run(&argv, &[node.store().into(), node.npm().into(), app.into()])
 let node_modules = deps.output().at("/app/node_modules");  // that directory, as a variable
 let server_tool = Tool::at(k, "server", node.exe(), &["/nix/store", "/app", "/app/node_modules"], setup);
 let server = server_tool.run(&["node", "/app/server.js"], &[node.store().into(), app.into(), sys::fs::last_ready(node_modules).into()]);
-k.serve(purebin::evaluate(server));                      // starts once deps has its result; restarts when what it read changed
+k.serve(sys::evaluate(server));                          // starts once deps has its result; restarts when what it read changed
 ```
 
 Only what a program actually read counts: an edit to a file nobody read

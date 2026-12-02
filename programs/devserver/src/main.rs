@@ -17,8 +17,8 @@ use purebin_posix::fs::Tree;
 use purebin_timeline::Timeline;
 use alloc::string::String;
 
-use purebin::exit_code::ExitCode;
-use purebin::goals::Node;
+use sys::graph::ExitCode;
+use sys::graph::Node;
 use purebin::{Kernel, print, println};
 use purebin_posix::run::{Run, Tool};
 use purebin_posix as sys;
@@ -114,7 +114,7 @@ fn setup(k: &mut Kernel) {
             println!("-- {next}");
         }
     });
-    k.exit_code(purebin::exit_code::phases(&[purebin::evaluate(versions), purebin::evaluate(tree)], move |i, _| {
+    k.exit_code(purebin::exit_code::phases(&[sys::evaluate(versions), sys::evaluate(tree)], move |i, _| {
         if i == 1 {
             print!("{}", response(tree));
             println!("-- done");

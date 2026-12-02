@@ -44,7 +44,7 @@ pub const MAX_THREADS: usize = 32;
 pub const EXIT_DEADLOCK: u32 = 103;
 /// Exit code when nothing can run and the exit code isn't known because
 /// something it needs waits behind a failure (a program mounting a failed
-/// run's output): the failures are reported ([`Node::failed`](crate::goals::Node::failed)).
+/// run's output): the failures are reported ([`Subsystem::failed`](crate::Subsystem::failed)).
 pub const EXIT_BEHIND_FAILURE: u32 = 105;
 /// How long a thread runs before giving way to another runnable one (at
 /// its next syscall).
@@ -194,8 +194,8 @@ pub fn new_tid() -> u64 {
 }
 
 /// At boot, with no thread yet: waits, as the scheduler does when idle,
-/// until a thread can run (the graph starts the programs the goals
-/// need); returns that thread's registers to enter it.
+/// until a thread can run (a subsystem starts what the goals need: the
+/// graph's runs); returns that thread's registers to enter it.
 pub(crate) fn first_runnable() -> TrapFrame {
     let t = threads();
     let next = pick(0);

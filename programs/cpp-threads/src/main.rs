@@ -64,5 +64,5 @@ fn setup(k: &mut Kernel) {
         });
     });
     let run = tool.run(&["cpp-threads"], &[glibc.store().into(), glibc.tree("lib").into()]);
-    k.exit_code(purebin::evaluate(run));
+    k.exit_code(sys::evaluate(run));
 }

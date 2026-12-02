@@ -1,13 +1,11 @@
 //! The [`Kernel`] a harness configures in its setup function: the
-//! programs and processes it makes, its subsystems and goals, in tables
+//! programs and processes it makes, its subsystems and exit sources, in tables
 //! from the page allocator (no heap).
 
 use core::cell::{Cell, UnsafeCell};
 use core::ptr::addr_of_mut;
 
 use crate::exit_code::ExitSource;
-use crate::goals::Node;
-use purebin_graph::Evaluator;
 use crate::process::{Life, Process};
 use crate::program::{Binary, Image, Program, ProgramState};
 use crate::subsystem::Subsystem;
@@ -27,10 +25,6 @@ pub struct Kernel {
     /// Processes to release once the kernel is idle
     /// ([`Process::release_when_idle`]).
     pub(crate) releasing: Table<&'static Process>,
-    /// The nodes kept ready (evaluated graphs':
-    /// [`evaluate`](crate::exit_code::evaluate), and
-    /// [`goal`](crate::goals::goal)s) and the scheduler's state.
-    pub(crate) evaluator: Evaluator<Table<&'static dyn Node>>,
     /// What the harness named ([`Kernel::exit_code`], [`Kernel::serve`]),
     /// begun at boot.
     pub(crate) sources: Table<&'static dyn ExitSource>,
@@ -90,14 +84,6 @@ impl<T: Copy> Table<T> {
         self.as_slice().get(i).copied()
     }
 
-    pub(crate) fn as_mut_slice(&mut self) -> &mut [T] {
-        if self.len == 0 {
-            return &mut [];
-        }
-        // SAFETY: `len` initialized entries, borrowed mutably once.
-        unsafe { core::slice::from_raw_parts_mut(self.ptr, self.len) }
-    }
-
     pub(crate) fn as_slice(&self) -> &[T] {
         if self.len == 0 {
             return &[];
@@ -120,13 +106,13 @@ pub(crate) fn freeze() {
 
 impl Kernel {
     pub(crate) const fn new() -> Self {
-        Kernel { programs: Table::new(), processes: Table::new(), subsystems: Table::new(), setup_processes: 0, free: Table::new(), releasing: Table::new(), evaluator: Evaluator::new(Table::new(), Table::new()), sources: Table::new(), result: None }
+        Kernel { programs: Table::new(), processes: Table::new(), subsystems: Table::new(), setup_processes: 0, free: Table::new(), releasing: Table::new(), sources: Table::new(), result: None }
     }
 
 
     /// The kernel's output: its exit code comes from `source`, a process
     /// (its exit status: it starts at boot) or a graph
-    /// ([`evaluate`](crate::exit_code::evaluate): its code, computed by the
+    /// (`purebin_posix::evaluate`: its code, computed by the
     /// scheduler), or several one after another
     /// ([`phases`](crate::exit_code::phases); see
     /// [`exit_code`](crate::exit_code)). Once the code is
@@ -140,7 +126,7 @@ impl Kernel {
     }
 
     /// The harness wants `source` running for what it does, a server: a
-    /// process (started at boot) or a graph ([`evaluate`](crate::exit_code::evaluate) a
+    /// process (started at boot) or a graph (`purebin_posix::evaluate` a
     /// tool's run whose execution doesn't end). Its status isn't the
     /// kernel's exit code.
     pub fn serve(&mut self, source: &'static dyn ExitSource) {

@@ -3,8 +3,9 @@
 //! threads on the one CPU, the syscall table and its dispatch (stop
 //! reports, traces, the exit summary), programs and their processes
 //! ([`Program`], [`Process`], their images and the [`Subsystem`] hooks),
-//! the ELF and dynamic loaders, the kernel's goals and idle loop (the
-//! graph itself: `purebin_graph`), and the devices it needs (console,
+//! the ELF and dynamic loaders, the kernel's exit sources and idle loop
+//! (a graph is evaluated above it: `purebin_posix::graph`), and the
+//! devices it needs (console,
 //! virtio, clock). Everything a Linux program sees beyond its process
 //! (files, descriptors, sockets, ...) is in the crates above it.
 //!
@@ -42,8 +43,7 @@ pub mod trap;
 pub mod uart;
 pub mod virtio;
 
-pub use goals::{Node, Step};
-pub use exit_code::{ExitSource, evaluate};
+pub use exit_code::ExitSource;
 pub use kernel::Kernel;
 pub use process::{Ended, Process, StateRef};
 pub use program::Program;

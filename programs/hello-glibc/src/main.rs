@@ -50,5 +50,5 @@ fn setup(k: &mut Kernel) {
     });
     tool.env(&["GREETING=hi there"]);
     let run = tool.run(&["./hello-glibc", "one", "two words"], &[glibc.store().into(), glibc.tree("lib").into()]);
-    k.exit_code(purebin::evaluate(run));
+    k.exit_code(sys::evaluate(run));
 }

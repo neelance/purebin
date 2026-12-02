@@ -52,5 +52,5 @@ fn setup(k: &mut Kernel) {
     let npm = npm_tool.run(&["node", "/usr/lib/node_modules/npm/bin/npm-cli.js", "--version"], &[node.store().into(), node.npm().into()]);
 
     // One after the other: npm starts once `node -e` ended.
-    k.exit_code(purebin::exit_code::phases(&[purebin::evaluate(e), purebin::evaluate(npm)], |_, _| {}));
+    k.exit_code(purebin::exit_code::phases(&[sys::evaluate(e), sys::evaluate(npm)], |_, _| {}));
 }

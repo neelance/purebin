@@ -13,14 +13,14 @@ To write a kernel for a program, read `README.md` first.
 
 - `crates/` — the `no_std` library, one crate per layer (each depends
   only on the ones above it; a kernel depends on what it uses):
-  - `purebin-graph` (no dependencies, below the machine): the graph a kernel
+  - `purebin-graph` (no dependencies; posix uses it): the graph a kernel
     evaluates and its scheduler's step: `Node`, `Step`, `ExitCode` (and
     `Merge`, `FirstFailure`), `walk` (the nodes the goals need, inputs
     first, into a list the caller gives: no heap), `step`, `failures`,
     `Evaluator` (the goals, the list of what they need, reused, whether
     the last step waits outside). Tested on the host (`cargo test -p
-    purebin-graph`; `xtask test` runs it). The machine re-exports its
-    types and keeps an `Evaluator` in its own tables.
+    purebin-graph`; `xtask test` runs it). The machine doesn't know it:
+    posix's `graph` module glues it on (the evaluator a subsystem).
   - `purebin` (the facade harnesses use): the project's docs (goal,
     principles) and `pub use purebin_machine::*`; library crates depend
     on `purebin-machine` itself (their macros reach it through
@@ -40,9 +40,9 @@ To write a kernel for a program, read `README.md` first.
     loader, dynamic loader, initial stack with `AT_HWCAP`/`AT_HWCAP2` from
     the CPU's ID registers (`arch::hwcaps`), code modules for reports),
     subsystem (the `Subsystem` hooks, registration, polling devices),
-    goals (exit sources begun at boot, the goals (the kernel's
-    `Evaluator`), the idle loop), exit_code (`ExitSource`: a process or `evaluate(graph)`;
-    `phases`, `merge`, `first_failure`), thread
+    goals (exit sources begun at boot, the idle loop: subsystems act,
+    else the exit code is asked for), exit_code (`ExitSource`: a process,
+    or a graph through `sys::evaluate`; `phases`), thread
     (threads on the one CPU: switching, block/wake, deadlock report),
     clock, bytes (`Bytes`: file contents, embedded or counted page
     frames, freed with their last holder; a page mapped from them holds
@@ -52,7 +52,10 @@ To write a kernel for a program, read `README.md` first.
     using FP/SIMD registers), virtio (glue for the `virtio-drivers` crate:
     DMA, finding devices), console/uart.
   - `purebin-posix` (harnesses: `use purebin_posix as sys;`): plain
-    handlers and subsystems with bound handlers: `fd` descriptors (`Open`:
+    handlers and subsystems with bound handlers: `graph` (the graph's
+    evaluator as a subsystem: `Node`, `Step`, `ExitCode`, `goal`,
+    `sys::evaluate(code)` an `ExitSource`, `merge`, `first_failure`),
+    `fd` descriptors (`Open`:
     flags, offset, blocking), `pipe` (and `Chan`, the byte channel
     sockets use too), `fs` mounts and paths (one `Files` for a program and the
     processes it starts; a program's root and mounts are trees
@@ -97,7 +100,7 @@ To write a kernel for a program, read `README.md` first.
     alone: fetched only if the run must execute), and an execution is cancelled (the
     run executed again) once something it has read changed; an aborted
     one is retried after a backoff; a server is a run whose execution
-    doesn't end (`k.serve(purebin::evaluate(run))`, `Run::execution_ready`); a tool may
+    doesn't end (`k.serve(sys::evaluate(run))`, `Run::execution_ready`); a tool may
     have a root (`tool.root(base)`) when no input is at `/`; an
     execution writes in its layer, which starts with an empty `/out`
     (the result, by convention); its output is what `tool.keep(filter)`
@@ -311,21 +314,24 @@ every `.purebin_*` section once per kernel (`Records`).
   most every millisecond after a syscall (`subsystem::poll_devices_if_due`: a
   program polling in a loop mustn't starve its own packets): there are no
   interrupts.
-- When no thread can run, the scheduler takes one step: it advances the
+- When no thread can run, the subsystems act (`Subsystem::idle`, in
+  registration order, the first that acts ends the round); the graph's
+  evaluator (`sys::graph`, a subsystem) takes one step: it advances the
   first needed node of the graph that isn't ready while its inputs are
-  (`purebin_graph::Node`, re-exported as `purebin::Node`: runs (a tool's), maps, checkouts and store
+  (`sys::graph::Node`: runs (a tool's), maps, checkouts and store
   paths; not processes); the kernel's exit code and its servers come
   from an `ExitSource` (`k.exit_code(s)`, `k.serve(s)`, begun at boot):
   a process (started at boot: what it mounts must be ready then; a
   program that waits for the graph is a tool's run), or a graph,
-  `purebin::evaluate(code)` (its node a goal; several runs' codes
-  merged: `purebin::exit_code`); sources one after another, each
+  `sys::evaluate(code)` (its node a goal; several runs' codes
+  merged: `sys::graph::first_failure`, `merge`); sources one after another, each
   begun once the last is known and reported: `exit_code::phases` (one
-  phase: a report); the model: `purebin_graph`'s docs; the walk and
-  the step are that crate's, the goals and the idle loop the machine's;
-  the fetchers (downloads, git) are goal nodes too, needing their
-  runs when something waits for them; else subsystems' `idle()`
-  hooks run (the Nix store unpacking what was fetched), else, the exit
+  phase: a report); the model: `purebin_graph`'s docs; the walk, the
+  step and the goals are that crate's, the evaluator's subsystem
+  posix's, the idle loop the machine's; the fetchers (downloads, git)
+  are goal nodes too, needing their runs when something waits for
+  them; other subsystems' `idle()` act too (the Nix store unpacking
+  what was fetched); when none does, the exit
   code being known, the kernel exits with it (whatever still serves or
   watches); and the CPU spins until the next deadline or poll. A test
   that advances in phases is a node too: `purebin_timeline::steps(source, n,

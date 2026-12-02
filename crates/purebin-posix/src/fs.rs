@@ -170,7 +170,7 @@ use purebin_machine::args::{FdNum, UserPtr};
 use purebin_machine::Bytes;
 use purebin_machine::handler;
 use crate::fd::{Fds, O_ACCMODE, O_CLOEXEC, Open, OpenFile, S_IFDIR, S_IFLNK, Stat};
-use purebin_machine::goals::Node;
+use crate::graph::Node;
 use purebin_machine::syscall::{Ctx, Errno};
 
 const AT_EMPTY_PATH: u32 = 0x1000;

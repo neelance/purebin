@@ -5,14 +5,14 @@
 //! status and output tree, for its inputs as they are). An execution is a
 //! process doing a run; a run may need none (a cache hit).
 //!
-//! **Two outputs**: a run's exit status ([`ExitCode`](purebin_machine::exit_code::ExitCode)),
+//! **Two outputs**: a run's exit status ([`ExitCode`](crate::graph::ExitCode)),
 //! known once it has finished whatever the status, and its output tree
 //! ([`Run::output`]), ready only after a success. A consumer of a failed
 //! run's output (another run mounting it) waits until a change
 //! makes that run succeed; one that would rather go on with the last good
 //! tree takes [`last_ready`](crate::fs::last_ready) of it. Exit codes that
 //! combine others report a failure at once
-//! ([`first_failure`](purebin_machine::exit_code::first_failure), a map's), and a
+//! ([`first_failure`](crate::graph::first_failure), a map's), and a
 //! kernel that can't reach its exit code behind a failure names it and
 //! exits with 105.
 //!
@@ -41,7 +41,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use purebin_machine::{Node, Step};
+use crate::graph::{Node, Step};
 use execution::{Execution, State as ExecutionState, TERMINAL_KEPT};
 use crate::fs::{Kind, Mounted, Reads, Tree, Var};
 use tool::Worker;
@@ -590,7 +590,7 @@ impl From<&'static Run> for In {
 /// Known once it has its result for its inputs as they are (which needs
 /// its inputs ready: behind a failed run it waits too): its exit status
 /// (an aborted execution's is [`EXIT_ABORTED`](purebin_machine::process::EXIT_ABORTED)).
-impl purebin_machine::exit_code::ExitCode for Run {
+impl crate::graph::ExitCode for Run {
     fn status(&self) -> Option<u32> {
         self.outcome().map(|(status, _)| status)
     }

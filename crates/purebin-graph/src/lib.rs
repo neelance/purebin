@@ -3,11 +3,12 @@
 //! ([`ExitCode`], merged with [`Merge`] and [`FirstFailure`]), the nodes
 //! the goals need ([`walk`]), one step of evaluation ([`step`]), and the
 //! goals with the scheduler's state between steps ([`Evaluator`]). No
-//! processes, no memory management: the machine (`purebin-machine`) keeps
-//! an [`Evaluator`] in its own tables and steps it when no thread can run.
+//! processes, no memory management: `purebin-posix` keeps an
+//! [`Evaluator`] as a subsystem of the machine (`sys::graph`), which
+//! steps it when no thread can run; the machine itself doesn't know it.
 //! A process isn't a node: the graph and processes meet only at the
 //! kernel's exit code, which a process gives or a graph evaluated
-//! (`purebin::evaluate`), or several one after another
+//! (`sys::evaluate`), or several one after another
 //! (`purebin::exit_code::phases`). Tested on the host:
 //! `cargo test -p purebin-graph`.
 //!
@@ -73,7 +74,7 @@ pub enum Step {
 
 /// A node with an exit code: its status is known once it's done (a
 /// tool's run once it has its result, a merge of several). The kernel's
-/// exit code, evaluated (`purebin::evaluate`).
+/// exit code, evaluated (`sys::evaluate`).
 pub trait ExitCode: Node {
     /// The code, once known.
     fn status(&self) -> Option<u32>;
@@ -101,7 +102,7 @@ pub struct Merge {
 
 impl Merge {
     pub fn new(codes: &[&'static dyn ExitCode], merge: fn(&[u32]) -> u32) -> Merge {
-        Merge { codes: sources(codes, "exit_code::merge"), merge }
+        Merge { codes: sources(codes, "graph::merge"), merge }
     }
 }
 
@@ -138,7 +139,7 @@ pub struct FirstFailure {
 
 impl FirstFailure {
     pub fn new(codes: &[&'static dyn ExitCode]) -> FirstFailure {
-        FirstFailure { codes: sources(codes, "exit_code::first_failure") }
+        FirstFailure { codes: sources(codes, "graph::first_failure") }
     }
 }
 

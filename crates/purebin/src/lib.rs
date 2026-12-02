@@ -5,7 +5,7 @@
 //! here: `purebin::Kernel`, `purebin::syscalls!`, ...). The other layers
 //! are crates of their own: `purebin-graph` (what a kernel computes),
 //! `purebin-posix` (what a Linux program sees: files, descriptors,
-//! processes, runs), `purebin-net`, `purebin-host`, `purebin-fetch`,
+//! processes, runs; and the graph's evaluator, `sys::graph`), `purebin-net`, `purebin-host`, `purebin-fetch`,
 //! `purebin-node`, `purebin-git`, `purebin-map`, `purebin-timeline`, and
 //! the dashboard's (the repository's `README.md` lists them).
 //!
@@ -56,7 +56,7 @@
 //! A program crate configures a [`Kernel`] in its setup function: the
 //! [`Process`] to run, that program's syscall handlers, and what to
 //! compute: its exit code ([`Kernel::exit_code`]: a process's status, or
-//! a graph's code, [`evaluate`]; see [`exit_code`]).
+//! a graph's code, `sys::evaluate`; see [`exit_code`]).
 //!
 //! ```ignore
 //! purebin::entry!(setup);

@@ -45,5 +45,5 @@ fn setup(k: &mut Kernel) {
         });
     });
     let shown = show.run(&["show"], &[made.output().at("/out").into()]); // its output: ready only after a success
-    k.exit_code(purebin::evaluate(shown));
+    k.exit_code(sys::evaluate(shown));
 }

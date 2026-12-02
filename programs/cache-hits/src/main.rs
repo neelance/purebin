@@ -28,7 +28,7 @@
 
 extern crate alloc;
 
-use purebin::exit_code::ExitCode;
+use sys::graph::ExitCode;
 use purebin::{Kernel, Process, println};
 use purebin_posix as sys;
 use purebin_timeline::Timeline;
@@ -45,7 +45,7 @@ fn setup(k: &mut Kernel) {
     let (argv, argv_report) = argv(k);
     let (labelled, labelled_report) = labelled(k);
     // Each part's report once it's done, before the next starts.
-    k.exit_code(purebin::exit_code::phases(&[purebin::evaluate(hits), purebin::evaluate(argv), purebin::evaluate(labelled)], move |part, _| match part {
+    k.exit_code(purebin::exit_code::phases(&[sys::evaluate(hits), sys::evaluate(argv), sys::evaluate(labelled)], move |part, _| match part {
         0 => println!("== runs that differ only in their arguments"),
         1 => {
             argv_report();
@@ -70,7 +70,7 @@ fn hits(k: &mut Kernel) -> &'static dyn ExitCode {
     // a's, b's and c's statuses, observed for each version of /src. For
     // the second, a and b decide again (the code is unknown until they
     // have), and c executes again with b's new output.
-    let ran = purebin::exit_code::first_failure(&[a, b, c]);
+    let ran = sys::graph::first_failure(&[a, b, c]);
     purebin_timeline::steps(ran, src.len(), move |step, _| match src.next(step) {
         Some(label) => println!("-- {label}"),
         None => println!("a: ran {}x, {} cache hits; b: ran {}x, {} cache hits", a.executions(), a.hits(), b.executions(), b.hits()),
@@ -98,7 +98,7 @@ fn argv(k: &mut Kernel) -> (&'static dyn ExitCode, impl Fn() + 'static) {
     let a = echo.run(&["echo", "one"], &[]);
     let b = echo.run(&["echo", "two"], &[]);
     // Both runs' statuses; b's output.
-    let ran = purebin::exit_code::first_failure(&[a, b]);
+    let ran = sys::graph::first_failure(&[a, b]);
     (ran, move || {
         let said = b.output().tree().read("/out/said.txt");
         let said = said.as_deref().unwrap_or(b"(nothing)\n");
@@ -114,7 +114,7 @@ fn labelled(k: &mut Kernel) -> (&'static dyn ExitCode, impl Fn() + 'static) {
     let b = conf(k, elf, b"one\n");
     let c = conf(k, elf, b"two\n");
     let d = conf(k, purebin::include_aligned!("../bin/conf2"), b"one\n");
-    let all = purebin::exit_code::first_failure(&[a, b, c, d]);
+    let all = sys::graph::first_failure(&[a, b, c, d]);
     (all, move || {
         for (name, run, what) in [("a", a, "the first"), ("b", b, "the same"), ("c", c, "another /etc/conf.txt"), ("d", d, "another binary")] {
             let out = run.output().tree().read("/out/conf.txt").map(|b| alloc::string::String::from_utf8_lossy(&b[..]).trim_end().into()).unwrap_or(alloc::string::String::from("-"));

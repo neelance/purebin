@@ -124,7 +124,7 @@ pub fn setup(k: &mut Kernel, app: impl Into<sys::fs::Mounted>, cache: &'static C
     server_tool.env(ENV).root(scratch);
     let node_modules = npm.output().at("/app/node_modules");
     let server = server_tool.run(&["node", "/app/server.js"], &[node.store().into(), app.into(), sys::fs::last_ready(node_modules).into()]);
-    k.serve(purebin::evaluate(server));
+    k.serve(sys::evaluate(server));
 
     // A dashboard: what each program read, why it restarted, what its
     // last run printed; and a program showing the app and the published

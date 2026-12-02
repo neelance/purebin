@@ -201,7 +201,7 @@ fn setup(k: &mut Kernel) {
     }
     // The output: each command's status, observed one after another (the
     // next is needed only once the last one is reported).
-    let phases: Vec<&'static dyn ExitSource> = runs.iter().map(|&r| purebin::evaluate(r) as &'static dyn ExitSource).collect();
+    let phases: Vec<&'static dyn ExitSource> = runs.iter().map(|&r| sys::evaluate(r) as &'static dyn ExitSource).collect();
     k.exit_code(purebin::exit_code::phases(&phases, move |n, status| report(runs[n], n, status)));
 }
 

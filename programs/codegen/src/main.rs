@@ -76,7 +76,7 @@ fn setup(k: &mut Kernel) {
 
     // The output: the step's status, observed for each version of the
     // input: what ran, what came from the cache, parts of the tree.
-    k.exit_code(purebin::evaluate(purebin_timeline::steps(step, input.len(), move |n, _| {
+    k.exit_code(sys::evaluate(purebin_timeline::steps(step, input.len(), move |n, _| {
         println!("   [gen ran {}x, published {}x]", generate.runs(), step.publishes());
         match n {
             0 => {

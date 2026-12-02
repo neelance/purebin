@@ -16,8 +16,8 @@
 //! namespaces. Bind handlers to an instance, never to one process's table:
 //! each process gets its own table from its setup function.
 //!
-//! Each module uses only the machine and the modules before it: [`console`]
-//! and [`mem`], then [`fd`], then [`fs`], [`poll`], [`pipe`] and the rest. The
+//! Each module uses only the machine and the modules before it: [`graph`]
+//! (the graph's evaluation, a subsystem), [`console`] and [`mem`], then [`fd`], then [`fs`], [`poll`], [`pipe`] and the rest. The
 //! core never names a subsystem, and `fd` never names `fs`: so `fstat` is
 //! a descriptor call in `fd`, and `mmap` of a file is `fd`'s, calling
 //! `mem`'s anonymous one.
@@ -34,9 +34,12 @@ extern crate alloc;
 #[doc(hidden)]
 pub use purebin_machine as __machine;
 
+pub use graph::evaluate;
+
 pub mod console;
 pub mod fd;
 pub mod fs;
+pub mod graph;
 pub mod idle;
 pub mod mem;
 pub mod pipe;

@@ -108,7 +108,7 @@ fn setup(k: &mut Kernel) {
     );
     // Its status; once known, the bundle and its metafile (its output),
     // sent to the host.
-    k.exit_code(purebin::exit_code::phases(&[purebin::evaluate(run)], move |_, _| {
+    k.exit_code(purebin::exit_code::phases(&[sys::evaluate(run)], move |_, _| {
         let out = sys::fs::Var::tree(run.output());
         sys::fs::export_from(&out, "/out/bundle.js");
         sys::fs::export_from(&out, "/out/meta.json");

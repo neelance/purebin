@@ -41,8 +41,8 @@ fn setup(k: &mut Kernel) {
     let b = show.run(&["show"], &[test.into()]);
     let c = show.run(&["show"], &[branch.into()]);
     // The output: the three runs' statuses (b's output read below).
-    let ran = purebin::exit_code::first_failure(&[a, b, c]);
-    k.exit_code(purebin::exit_code::phases(&[purebin::evaluate(ran)], move |_, _| {
+    let ran = sys::graph::first_failure(&[a, b, c]);
+    k.exit_code(purebin::exit_code::phases(&[sys::evaluate(ran)], move |_, _| {
         let text = b.output().tree().read("/out/result.txt");
         let text = text.as_deref().unwrap_or(b"(nothing)\n");
         println!("b's output:");

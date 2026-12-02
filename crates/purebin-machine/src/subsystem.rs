@@ -54,8 +54,8 @@ pub trait Subsystem {
     /// its terminal output ([`wrote_to_console`](crate::process::wrote_to_console)).
     fn process_wrote(&self, _process: &'static Process, _bytes: &[u8]) {}
     /// No thread can run (all blocked, or no process running): act now if
-    /// there is something to do that isn't a node's (e.g. unpack a fetched
-    /// store path; programs are started by nodes). True if it did. Called again every [`IDLE_POLL_NS`](crate::goals::IDLE_POLL_NS) while
+    /// there is something to do (a graph's step: `purebin_posix::graph`;
+    /// unpack a fetched store path). True if it did. Called again every [`IDLE_POLL_NS`](crate::goals::IDLE_POLL_NS) while
     /// the CPU stays idle; subsystems are asked in registration order, and
     /// the first that acts ends the round.
     fn idle(&self) -> bool {
@@ -70,6 +70,13 @@ pub trait Subsystem {
     fn keeps_alive(&self) -> bool {
         false
     }
+    /// Why what it keeps ready can't become ready without a change from
+    /// outside (a graph's node behind a failed run), told to `report`;
+    /// nothing if it can. When no thread is left and the exit code isn't
+    /// known, the kernel names these and exits with
+    /// [`EXIT_BEHIND_FAILURE`](crate::thread::EXIT_BEHIND_FAILURE) (105)
+    /// instead of reporting a deadlock.
+    fn failed(&self, _report: &mut dyn FnMut(core::fmt::Arguments)) {}
     /// Check devices (e.g. a network card for received packets). Called
     /// whenever no thread can run, and continually while the CPU waits
     /// (there are no interrupts). True if it woke a thread.

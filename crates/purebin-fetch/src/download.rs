@@ -55,7 +55,8 @@ use core::cell::{Cell, RefCell};
 
 use purebin_machine::hash::sha256;
 use purebin_machine::leak_str;
-use purebin_machine::{Kernel, Node};
+use purebin_machine::Kernel;
+use purebin_posix::graph::Node;
 use purebin_machine::hash::hex;
 use purebin_host::cache::Cache;
 use purebin_posix::fs::{Source, Tree};
@@ -281,7 +282,7 @@ impl Downloads {
             nix: Cell::new(None),
             curl: Cell::new(None),
         }));
-        purebin_machine::goals::goal(d); // the scheduler starts its fetcher
+        purebin_posix::graph::goal(d); // the scheduler starts its fetcher
         let nix = d.nix_store();
         let [curl_rec, cacert_rec] = curl_paths;
         let (curl, cacert) = (nix.closure_from_cache(curl_rec.path()), nix.closure_from_cache(cacert_rec.path()));
@@ -479,8 +480,8 @@ impl Node for Downloads {
     /// a run outside the kernel: for the names of the fetcher's hosts
     /// (DNS), for the fetcher's store paths, or for the round in which
     /// every layer has asked (the store's idle work asks for more).
-    fn advance(&self) -> purebin_machine::Step {
-        use purebin_machine::Step::{Moved, Waits, WaitsOutside};
+    fn advance(&self) -> purebin_posix::graph::Step {
+        use purebin_posix::graph::Step::{Moved, Waits, WaitsOutside};
         if self.running.get() {
             let Some((status, ran)) = self.run().outcome() else { return Waits };
             self.finish_run(status, ran);

@@ -17,7 +17,7 @@
 //! let app = purebin_timeline::Timeline::new(&[("the app", v0), ("edit lib/greet.js", v1)]);
 //! server_files.mount("/app", app);           // the server sees one version, then the next
 //! let get = fetch.run(&["fetch"], &[net.serving(8080, server).into()]); // executes again when what's served changes
-//! k.exit_code(purebin::evaluate(purebin_timeline::steps(get, app.len(), move |step, status| {
+//! k.exit_code(sys::evaluate(purebin_timeline::steps(get, app.len(), move |step, status| {
 //!     /* report */
 //!     if let Some(label) = app.next(step) {  // the next version
 //!         println!("-- {label}");
@@ -45,8 +45,8 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::cell::Cell;
 
-use purebin_machine::exit_code::ExitCode;
-use purebin_machine::goals::Node;
+use purebin_posix::graph::ExitCode;
+use purebin_posix::graph::Node;
 use purebin_posix::fs::{Mounted, Tree, Var};
 
 /// Versions of a tree, one at a time, as a variable: the node observing
@@ -129,8 +129,8 @@ impl<F: Fn(usize, u32)> Node for Steps<F> {
     }
     /// The source's status is known for this step: report, then the next
     /// step or done.
-    fn advance(&self) -> purebin_machine::Step {
-        let Some(status) = self.source.status() else { return purebin_machine::Step::Waits };
+    fn advance(&self) -> purebin_posix::graph::Step {
+        let Some(status) = self.source.status() else { return purebin_posix::graph::Step::Waits };
         let step = self.step.get();
         (self.next)(step, status);
         if step + 1 < self.count {
@@ -138,7 +138,7 @@ impl<F: Fn(usize, u32)> Node for Steps<F> {
         } else {
             self.done.set(Some(status));
         }
-        purebin_machine::Step::Moved
+        purebin_posix::graph::Step::Moved
     }
 }
 
