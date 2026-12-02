@@ -147,15 +147,18 @@ impl Cache {
         purebin_posix::run::use_engine(self);
     }
 
-    /// The key of `run` (its tool's name, arguments and environment), and
+    /// The key of `run` (its tool's position, unless labelled, arguments and environment), and
     /// the kernel image (the cache's identity) and the kernel arguments
     /// given at boot ([`keyed`](purebin_machine::kernel_args::keyed)): everything
     /// that says what the run does but its inputs, whose reads a record
     /// must also match ([`Key::decide`]).
     fn key(&'static self, run: &RunKey) -> Key {
         let mut id = Vec::new();
+        if run.identity.is_none() {
+            id.extend_from_slice(format!("tool {}\0", run.tool).as_bytes());
+        }
         let argv: Vec<&str> = run.argv.iter().map(String::as_str).collect();
-        for part in [&[&run.name[..]][..], &argv, run.env] {
+        for part in [&argv[..], run.env] {
             for s in part {
                 id.extend_from_slice(s.as_bytes());
                 id.push(0);

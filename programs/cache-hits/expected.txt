@@ -1,10 +1,12 @@
-== a run in flight, then its input edited
+== two tools, then their input edited
+copied: one
 copied: one
 b published: one
 -- /src/in.txt edited
 copied: two
+copied: two
 b published: two
-a: ran 2x, 0 cache hits; b: ran 0x, 2 cache hits
+a: ran 2x, 0 cache hits; b: ran 2x, 0 cache hits
 == runs that differ only in their arguments
 b said: two
 a: ran 1x, 0 cache hits; b: ran 1x, 0 cache hits

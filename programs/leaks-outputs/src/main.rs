@@ -29,7 +29,7 @@ fn setup(k: &mut Kernel) {
     // and the latest one are replaced each time.
     let input = Source::new();
     input.file("/n", b"even");
-    let writer = Tool::new(k, "writer", "/bin/writer", &["/in"], |p, fds, files| {
+    let writer = Tool::new(k, "/bin/writer", &["/in"], |p, fds, files| {
         purebin_posix::process::startup(p);
         purebin_posix::fd::io(p, fds);
         purebin_machine::syscalls!(p, {

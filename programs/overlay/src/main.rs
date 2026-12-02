@@ -24,7 +24,7 @@ fn setup(k: &mut Kernel) {
     let store = Tree::empty().file("/s.txt", b"stored\n");
     // A tool: its runs' inputs at /in and /store (read-only), its root a
     // tree it writes over.
-    let tool = Tool::new(k, "overlay", "/bin/overlay", &["/in", "/store"], |p, fds, files| {
+    let tool = Tool::new(k, "/bin/overlay", &["/in", "/store"], |p, fds, files| {
         purebin_posix::process::startup(p);
         purebin_posix::fd::io(p, fds);
         purebin_machine::syscalls!(p, {

@@ -95,7 +95,7 @@ pub fn setup(k: &mut Kernel, app: impl Into<purebin_posix::fs::Mounted>, cache: 
     // node_modules (a failed install changes nothing for it); its sockets
     // in the scenario's network namespace. It starts once npm has its
     // result the first time.
-    let server_tool = Tool::new(k, "server", node.exe(), &["/nix/store", "/app", "/app/node_modules"], move |p, fds, files| {
+    let server_tool = Tool::new(k, node.exe(), &["/nix/store", "/app", "/app/node_modules"], move |p, fds, files| {
         node.register(p, fds, files); // what Node itself needs (its script, modules)
         purebin_net::Sockets::new(net, fds).register(p);
     });

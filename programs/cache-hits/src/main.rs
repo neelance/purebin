@@ -2,20 +2,18 @@
 //! another (`purebin_machine::exit_code::phases`), each with its own tools. See
 //! NOTES.md.
 //!
-//! 1. A run that was never executed: `b` is a run of the tool "copy" with
-//!    the same arguments and inputs as `a` (a second tool of that name:
-//!    runs of one tool with the same arguments and inputs would be one
-//!    run), so its first decision waits for `a`'s execution in flight and
-//!    is then a cache hit. Another program (`c`) starting a run must not
-//!    touch `b`'s read sets, or an edit of their input wouldn't reach `b`.
+//! 1. Two tools with the same binary (`copy`): `a` and `b` have the same
+//!    arguments and inputs, but each executes, since a run's key holds its
+//!    tool's position (another tool's setup could differ). `c` mounts
+//!    `b`'s output; an edit of their input reaches all three.
 //! 2. Runs of a tool that differ only in their arguments: runs of the tool
 //!    "echo" with argv `one` and `two` and nothing else to read.
 //!    Arguments are part of what a run does, so the second must execute,
 //!    not be the first one's cache hit.
 //! 3. A labelled tool's key: records of a tool keyed by a label
 //!    (`Tool::identity`) stand for any kernel, so what the kernel image
-//!    held for it must be in them: its root (`Tool::root`) and its
-//!    embedded binary. Four tools of one name and label, as four kernels
+//!    held for it must be in them: its root (`Tool::root`) and its own
+//!    files (its binary). Four tools of one label, as four kernels
 //!    would have them: `a` executes; `b`, the same, waits for it and hits;
 //!    `c` has another `/etc/conf.txt` in its root and `d` another binary
 //!    (which writes "v2 " first): both miss. Labelled records are kept
@@ -39,7 +37,7 @@ purebin_machine::entry!(setup);
 fn setup(k: &mut Kernel) {
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
     cache.use_for_runs();
-    println!("== a run in flight, then its input edited");
+    println!("== two tools, then their input edited");
     let hits = hits(k);
     let (argv, argv_report) = argv(k);
     let (labelled, labelled_report) = labelled(k);
@@ -54,14 +52,15 @@ fn setup(k: &mut Kernel) {
     }));
 }
 
-/// Part 1: `a` and `b`, the same run of two tools named "copy", and `c`,
-/// a run mounting `b`'s output, over two versions of `/src`.
+/// Part 1: `a` and `b`, the same run of two tools with the same binary
+/// (`copy`), and `c`, a run mounting `b`'s output, over two versions of
+/// `/src`.
 fn hits(k: &mut Kernel) -> &'static dyn ExitCode {
     // Two versions of /src: the first, then /in.txt edited.
     let v0 = Tree::empty().file("/in.txt", b"one\n");
     let src = Timeline::new(&[("the first", v0.clone()), ("/src/in.txt edited", v0.file("/in.txt", b"two\n"))]);
-    // a executes (a miss) and stores; b, the same run of another tool of
-    // that name, waits for a's execution in flight: a hit.
+    // a and b each execute: another tool's records aren't theirs, even
+    // with the same binary, arguments and inputs (its setup could differ).
     let a = copy(k).run(&["copy"], &[src.into()]);
     let b = copy(k).run(&["copy"], &[src.into()]);
     // c, a run of its own, executes once b has its output (it mounts it).
@@ -79,21 +78,21 @@ fn hits(k: &mut Kernel) -> &'static dyn ExitCode {
 /// The tool `c` (`user/show.c`: shows what `/b/copy.txt` says), with
 /// `/src` and `/b` its inputs.
 fn show(k: &mut Kernel) -> &'static Tool {
-    Tool::new(k, "c", "/bin/c", &["/src", "/b"], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().executable("/c", purebin_machine::include_aligned!("../bin/show")))
+    Tool::new(k, "/bin/c", &["/src", "/b"], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().executable("/c", purebin_machine::include_aligned!("../bin/show")))
 }
 
 /// The tool "copy": `/src/in.txt` to `/out/copy.txt`, after a 50 ms sleep
 /// (`bin/copy`, from `user/copy.c`): the scheduler takes steps while an
 /// execution of it is in flight. Its root is a scratch tree.
 fn copy(k: &mut Kernel) -> &'static Tool {
-    Tool::new(k, "copy", "/bin/copy", &["/src"], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().executable("/copy", purebin_machine::include_aligned!("../bin/copy")))
+    Tool::new(k, "/bin/copy", &["/src"], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().executable("/copy", purebin_machine::include_aligned!("../bin/copy")))
 }
 
 /// Part 2: runs of the tool "echo" (`user/echo.c`: its argument into
 /// `/out/said.txt`; no inputs, its root a scratch tree) with argv `one`
 /// and `two`; their report.
 fn argv(k: &mut Kernel) -> (&'static dyn ExitCode, impl Fn() + 'static) {
-    let echo = Tool::new(k, "echo", "/bin/echo", &[], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().executable("/echo", purebin_machine::include_aligned!("../bin/echo")));
+    let echo = Tool::new(k, "/bin/echo", &[], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().executable("/echo", purebin_machine::include_aligned!("../bin/echo")));
     let a = echo.run(&["echo", "one"], &[]);
     let b = echo.run(&["echo", "two"], &[]);
     // Both runs' statuses; b's output.
@@ -125,7 +124,7 @@ fn labelled(k: &mut Kernel) -> (&'static dyn ExitCode, impl Fn() + 'static) {
 /// The tool "conf" (`elf`: copies `/etc/conf.txt` to `/out/conf.txt`)
 /// with `conf` in its root (`Tool::root`), labelled "conf 2"; its run.
 fn conf(k: &mut Kernel, elf: &'static [u8], conf: &'static [u8]) -> &'static Run {
-    let tool = Tool::new(k, "conf", "/bin/conf", &[], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().executable("/conf", elf));
+    let tool = Tool::new(k, "/bin/conf", &[], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().executable("/conf", elf));
     tool.root(Tree::empty().file("/etc/conf.txt", conf)).identity("conf 2");
     tool.run(&["conf"], &[])
 }

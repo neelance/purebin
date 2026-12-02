@@ -23,20 +23,20 @@ fn setup(k: &mut Kernel) {
     let downloads = purebin_fetch::download::Downloads::new(k, cache, purebin_net::Net::new());
     let sqlite = downloads.nix().closure(SQLITE);
     // Queries on the embedded database, opened read-only.
-    let read = shell(k, "sqlite3-read", sqlite, &["sqlite3", "-readonly", "/data/app.db"], purebin_posix::fs::Tree::empty().file("/data/app.db", include_bytes!("../files/app.db")), include_bytes!("../files/queries.sql"));
+    let read = shell(k, sqlite, &["sqlite3", "-readonly", "/data/app.db"], purebin_posix::fs::Tree::empty().file("/data/app.db", include_bytes!("../files/app.db")), include_bytes!("../files/queries.sql"));
     // A new database (in /data, which must exist) and its rollback journal.
-    let write = shell(k, "sqlite3-write", sqlite, &["sqlite3", "/data/new.db"], purebin_posix::fs::Tree::empty().dir("/data"), include_bytes!("../files/script.sql"));
+    let write = shell(k, sqlite, &["sqlite3", "/data/new.db"], purebin_posix::fs::Tree::empty().dir("/data"), include_bytes!("../files/script.sql"));
     // One after the other: the second starts once the first ended.
     k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(read), purebin_posix::evaluate(write)], |_, _| {}));
 }
 
-/// The shell's run (a tool named `name`) with `argv`, its files `root`
+/// The shell's run (a tool of its own) with `argv`, its files `root`
 /// (which it writes over in its layer) and the closure at /nix/store, an
 /// input (it executes once the store is here), `stdin` on fd 0.
-fn shell(k: &mut Kernel, name: &'static str, sqlite: &'static Closure, argv: &[&str], root: purebin_posix::fs::Tree, stdin: &'static [u8]) -> &'static Run {
+fn shell(k: &mut Kernel, sqlite: &'static Closure, argv: &[&str], root: purebin_posix::fs::Tree, stdin: &'static [u8]) -> &'static Run {
     // Its closure at /nix/store, where its loader (PT_INTERP), glibc and
     // zlib are, by full path.
-    let tool = Tool::new(k, name, sqlite.file("bin/sqlite3"), &["/nix/store"], move |p, fds, files| {
+    let tool = Tool::new(k, sqlite.file("bin/sqlite3"), &["/nix/store"], move |p, fds, files| {
         fds.stdin(stdin);
 
         purebin_posix::fs::glibc(p, fds, files);

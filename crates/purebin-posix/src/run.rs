@@ -334,7 +334,7 @@ impl Run {
         }
         let hashes = if running { self.started_with.borrow().clone() } else { self.hashes() };
         let k = &self.key;
-        let mut text = alloc::format!("{}\0{}\0{}\0{:?}\0", k.name, k.argv.join("\0"), k.env.join("\0"), k.identity);
+        let mut text = alloc::format!("{}\0{}\0{}\0{:?}\0", k.tool, k.argv.join("\0"), k.env.join("\0"), k.identity);
         // The tool's own trees: its root and files (its binary among them).
         let own = self.tool.root_base().into_iter().chain(self.tool.own_files().into_iter().map(|(_, v)| v));
         for h in hashes.into_iter().chain(own.map(|v| v.tree().hash())) {
@@ -357,7 +357,7 @@ impl Run {
         self.tool.points.iter().copied().chain(root).chain(own).zip(read.iter()).filter_map(|(at, set)| set.as_ref().map(|set| Reads::lines_of(at, set))).flatten().collect()
     }
 
-    /// Its tool's name.
+    /// Its tool's name (its binary's file name).
     pub fn tool_name(&self) -> &'static str {
         self.tool.name
     }

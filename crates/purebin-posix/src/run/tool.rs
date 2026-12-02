@@ -18,6 +18,9 @@ use crate::fs::{Files, Mounted, OutputEntry, Reads, Tree, Var};
 use super::engine::{RunKey, engine};
 use super::{In, Run, State};
 
+/// How many tools the kernel has made ([`Tool`]'s position).
+static TOOLS_MADE: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
 /// The worker whose execution each process is, by the process's index
 /// in the kernel's process list (`Process::index`): set when the
 /// execution starts, cleared when it ends.
@@ -90,7 +93,11 @@ impl Pointed {
 /// mounts its inputs, its workers (one per image of the program), its
 /// runs, and how they went. Lives for the rest of the boot.
 pub struct Tool {
+    /// Its binary's file name: what reports call it.
     pub(super) name: &'static str,
+    /// Its position among the kernel's tools (the first made is 0): what
+    /// tells its runs' records from another tool's ([`RunKey::tool`]).
+    position: usize,
     template: &'static Program,
     setup: Box<dyn Fn(&'static Process, &'static Fds, &'static Files)>,
     /// Where each execution mounts its inputs (`/` first, or none there:
@@ -120,8 +127,8 @@ pub struct Tool {
 }
 
 impl Tool {
-    /// A tool named `name` (its runs' records are under that name)
-    /// running the binary at `path` in each execution's files: a store
+    /// A tool running the binary at `path` in each execution's files
+    /// (reports call it by the path's last segment): a store
     /// path's among its inputs, another run's output, or one of its own
     /// files ([`files`](Self::files): an embedded binary, `Tree::executable`).
     /// Each execution is a process of its own with its inputs at `mounts`
@@ -133,9 +140,12 @@ impl Tool {
     /// an empty `/out` (where its programs write their result, by
     /// convention); its output is what [`keep`](Self::keep) keeps of its
     /// view when it ends (by default what it wrote, but under `/tmp`).
-    pub fn new(k: &mut Kernel, name: &'static str, path: &'static str, mounts: &[&'static str], setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static) -> &'static Tool {
+    pub fn new(k: &mut Kernel, path: &'static str, mounts: &[&'static str], setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static) -> &'static Tool {
+        let name = path.rsplit('/').next().unwrap_or(path);
         let template = k.program_at(name, path);
-        let name = template.name();
+        // Made in setup (it takes the kernel), in the harness's order: the
+        // same position at every boot of the same kernel.
+        let position = TOOLS_MADE.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         assert!(mounts.iter().skip(1).all(|at| *at != "/"), "tool {name}: / is the first mount point, or none");
         for at in mounts {
             assert!(at.starts_with('/'), "tool {name}: mount point must be absolute: {at}");
@@ -143,6 +153,7 @@ impl Tool {
         let points = mounts.to_vec();
         let tool: &'static Tool = Box::leak(Box::new(Tool {
             name,
+            position,
             template,
             setup: Box::new(setup),
             points,
@@ -291,7 +302,7 @@ impl Tool {
         if let Some(run) = self.runs.borrow().get(&id) {
             return run;
         }
-        let key = RunKey { name: String::from(self.name), argv: id.0.clone(), env: self.template.environment(), identity: self.identity.get(),  };
+        let key = RunKey { tool: self.position, argv: id.0.clone(), env: self.template.environment(), identity: self.identity.get() };
         let run: &'static Run = Box::leak(Box::new(Run {
             tool: self,
             argv: id.0.clone(),

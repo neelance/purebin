@@ -28,7 +28,7 @@ fn setup(k: &mut Kernel) {
     let outside = Ram::new();
     outside.file("/a.txt", b"a1\n").file("/b.txt", b"b1\n");
     let snap = Snapshot::of(outside);
-    let copy = Tool::new(k, "copy", "/bin/copy", &["/"], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().executable("/copy", purebin_machine::include_aligned!("../bin/copy")));
+    let copy = Tool::new(k, "/bin/copy", &["/"], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().executable("/copy", purebin_machine::include_aligned!("../bin/copy")));
     let a = copy.run(&["copy", "/a.txt"], &[snap.into()]);
     let b = copy.run(&["copy", "/b.txt"], &[snap.into()]);
     let all = purebin_posix::graph::first_failure(&[a, b]);

@@ -5,7 +5,7 @@
 //!
 //! ```ignore
 //! cache.use_for_runs();                      // runs answered from the action cache (else always executed)
-//! let generate = purebin_posix::run::Tool::new(k, "gen", "/bin/gen", &["/"], |p, fds, files| {
+//! let generate = purebin_posix::run::Tool::new(k, "/bin/gen", &["/"], |p, fds, files| {
 //!     purebin_machine::syscalls!(p, { OPENAT => files.openat(), READ => fds.read(), /* ... */ });
 //! }).files("/bin", purebin_posix::fs::Tree::empty().executable("/gen", GEN));
 //! let step = Map::new("codegen", input, move |tree, g| {
@@ -20,7 +20,7 @@
 //! A chain per item: a second tool whose input is the first one's output.
 //!
 //! ```ignore
-//! let size = Tool::new(k, "size", "/bin/size", &["/"], |p, fds, files| { /* ... */ }).files("/bin", purebin_posix::fs::Tree::empty().executable("/size", SIZE));
+//! let size = Tool::new(k, "/bin/size", &["/"], |p, fds, files| { /* ... */ }).files("/bin", purebin_posix::fs::Tree::empty().executable("/size", SIZE));
 //! let a = g.run(generate, &["gen", path], &[input.into()]);
 //! let b = g.run(size, &["size", &h], &[a.into()]);
 //! g.merge(b);                                // only b's output goes into the result
@@ -67,8 +67,8 @@
 //! change. Steps that depend on each other's whole outputs are several
 //! `Map`s, one's reader the next one's input.
 //!
-//! Shortcut: the cache key is the kernel identity, the tool's name and the
-//! run's arguments (a harness change misses).
+//! Shortcut: the cache key is the kernel identity, the tool's position in
+//! the kernel and the run's arguments (a harness change misses).
 
 #![no_std]
 

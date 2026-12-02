@@ -16,7 +16,7 @@ fn setup(k: &mut Kernel) {
     input.file("/a.txt", b"from a\n").file("/b.txt", b"from b\n");
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
     cache.use_for_runs(); // every run answered from the cache when it can be
-    let copy = Tool::new(k, "slowcopy", "/bin/slowcopy", &["/"], |p, fds, files| {
+    let copy = Tool::new(k, "/bin/slowcopy", &["/"], |p, fds, files| {
         purebin_posix::process::startup(p);
         purebin_posix::mem::heap(p);
         purebin_posix::fd::io(p, fds);

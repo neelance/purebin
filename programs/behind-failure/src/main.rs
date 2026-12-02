@@ -15,7 +15,7 @@ use purebin_posix::run::Tool;
 purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let fail = Tool::new(k, "fail", "/bin/fail", &[], |p, fds, files| {
+    let fail = Tool::new(k, "/bin/fail", &[], |p, fds, files| {
         purebin_posix::process::startup(p);
         purebin_posix::mem::heap(p);
         purebin_posix::fd::io(p, fds);
@@ -24,7 +24,7 @@ fn setup(k: &mut Kernel) {
         });
     }).files("/bin", purebin_posix::fs::Tree::empty().executable("/fail", purebin_machine::include_aligned!("../bin/fail")));
     let made = fail.run(&["fail"], &[]);
-    let show = Tool::new(k, "show", "/bin/show", &["/made"], |p, fds, files| {
+    let show = Tool::new(k, "/bin/show", &["/made"], |p, fds, files| {
         purebin_posix::process::startup(p);
         purebin_posix::mem::heap(p);
         purebin_posix::fd::io(p, fds);

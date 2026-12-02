@@ -412,7 +412,7 @@ process started at boot can't wait for them):
 
 ```rust
 let glibc = downloads.nix().closure(GLIBC);   // GLIBC: a pinned store path
-let tool = purebin_posix::run::Tool::new(k, "hello", "/bin/hello", &["/nix/store", "/lib"], |p, fds, files| {
+let tool = purebin_posix::run::Tool::new(k, "/bin/hello", &["/nix/store", "/lib"], |p, fds, files| {
     purebin_posix::fs::glibc(p, fds, files);  // the loader and glibc's start
     purebin_machine::syscalls!(p, { /* what the program does */ });
 }).files("/bin", purebin_posix::fs::Tree::empty().executable("/hello", purebin_machine::include_aligned!("../bin/hello")));
@@ -472,7 +472,7 @@ let npm = node.npm_tool(k, Some(node.npm_registry()), &["/app"], |_, _, _| {}); 
 npm.tool.keep(purebin_posix::fs::written_under(&["/app/node_modules"])); // its output: what it wrote there
 let deps = npm.run(&["ci", "--prefix", "/app"], &[app.into()]); // app: a Timeline (or a host directory)
 let node_modules = deps.output().at("/app/node_modules");  // that directory, as a variable
-let server_tool = Tool::new(k, "server", node.exe(), &["/nix/store", "/app", "/app/node_modules"], setup);
+let server_tool = Tool::new(k, node.exe(), &["/nix/store", "/app", "/app/node_modules"], setup);
 let server = server_tool.run(&["node", "/app/server.js"], &[node.store().into(), app.into(), purebin_posix::fs::last_ready(node_modules).into()]);
 k.serve(purebin_posix::evaluate(server));                          // starts once deps has its result; restarts when what it read changed
 ```

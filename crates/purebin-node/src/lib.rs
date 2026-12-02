@@ -10,7 +10,7 @@
 //! let node = purebin_node::Node::v26(downloads);
 //! // Node as a tool: the store (Node, its loader and libraries) its input
 //! // at /nix/store, /proc/self/exe in its root.
-//! let tool = Tool::new(k, "node", node.exe(), &["/nix/store"], move |p, fds, files| {
+//! let tool = Tool::new(k, node.exe(), &["/nix/store"], move |p, fds, files| {
 //!     node.register(p, fds, files);                      // what Node needs
 //! });
 //! tool.root(node.with_exe(Tree::empty()));
@@ -200,7 +200,7 @@ impl Node {
         let node = *self;
         let mut mounts = alloc::vec!["/nix/store", NPM_DIR];
         mounts.extend_from_slice(project);
-        let tool = Tool::new(k, "npm", self.exe, &mounts, move |p, fds, files| {
+        let tool = Tool::new(k, self.exe, &mounts, move |p, fds, files| {
             node.register(p, fds, files);
             match registry {
                 Some(net) => purebin_net::Sockets::new(net, fds).register(p),

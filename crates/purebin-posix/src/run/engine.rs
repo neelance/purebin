@@ -9,13 +9,17 @@ use purebin_graph::Node;
 use purebin_machine::syscall::Errno;
 use crate::fs::{Reads, Tree};
 
-/// What a run is looked up and stored under: its tool's name, arguments
-/// and environment (the engine adds what else says what the run does,
-/// such as the kernel's identity, or the tool's label instead:
+/// What a run is looked up and stored under: its tool, arguments and
+/// environment (the engine adds what else says what the run does, such
+/// as the kernel's identity, or the tool's label instead:
 /// [`Tool::identity`](super::Tool::identity)). Its inputs are checked
 /// separately.
 pub struct RunKey {
-    pub name: String,
+    /// Its tool's position among the kernel's tools: with the kernel's
+    /// identity, its setup (syscall table, output filter, mount points),
+    /// which the reads can't see. A labelled tool's key leaves it out:
+    /// the label stands for that, in any kernel.
+    pub tool: usize,
     pub argv: Vec<String>,
     pub env: &'static [&'static str],
     /// The tool's label, standing for what the kernel gives its processes

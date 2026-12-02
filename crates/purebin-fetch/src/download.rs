@@ -190,7 +190,7 @@ impl Downloads {
         // Its binary: curl from its store (an input). What a run fetches is
         // pinned (the kernel checks it), so a run is computed from its
         // list: one the action cache has is answered from it.
-        let tool = Tool::new(k, "download", leak_str(format!("{CURL}/bin/curl").as_bytes()), &["/", "/nix/store", "/in"], move |p, fds, files| {
+        let tool = Tool::new(k, leak_str(format!("{CURL}/bin/curl").as_bytes()), &["/", "/nix/store", "/in"], move |p, fds, files| {
             let sockets = Sockets::new(net, fds);
             outbound.add(sockets);
             let poll = purebin_posix::poll::Poll::new(fds);

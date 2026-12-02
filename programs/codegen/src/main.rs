@@ -53,7 +53,7 @@ fn setup(k: &mut Kernel) {
     // it includes) and writes is seen from the run.
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
     cache.use_for_runs(); // every run answered from the cache when it can be
-    let generate = purebin_posix::run::Tool::new(k, "codegen", "/bin/codegen", &["/"], |p, fds, files| {
+    let generate = purebin_posix::run::Tool::new(k, "/bin/codegen", &["/"], |p, fds, files| {
         purebin_posix::process::startup(p);
         purebin_posix::fd::io(p, fds);
         purebin_machine::syscalls!(p, {
