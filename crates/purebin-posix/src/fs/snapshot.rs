@@ -29,7 +29,7 @@ use core::cell::{Cell, RefCell};
 
 use super::tree::Origin;
 use super::{FileSystem, Reads, Tree, Var};
-use crate::graph::Node;
+use purebin_graph::Node;
 
 /// How often (ms) a snapshot is checked while the kernel polls, at most.
 pub const CHECK_MS: u64 = 100;

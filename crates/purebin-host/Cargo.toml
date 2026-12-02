@@ -5,6 +5,7 @@ edition = "2024"
 description = "Host directories over 9P and the action cache"
 
 [dependencies]
+purebin-graph = { path = "../purebin-graph" }
 purebin-machine = { path = "../purebin-machine" }
 purebin-posix = { path = "../purebin-posix" }
 virtio-drivers = { version = "0.13.0", default-features = false, features = ["alloc"] }

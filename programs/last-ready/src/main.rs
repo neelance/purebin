@@ -10,7 +10,7 @@
 
 extern crate alloc;
 
-use purebin_posix::graph::ExitCode;
+use purebin_graph::ExitCode;
 use purebin::{Kernel, println};
 use purebin_timeline::Timeline;
 use purebin_posix::fs::{Tree, Var};

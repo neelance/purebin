@@ -7,7 +7,7 @@ exits with 3, so the kernel does). Next to them, nothing anyone needs:
 a third run nobody needs, a map (`purebin_map`, codegen's `gen`
 over one `.def` file) whose tree no program mounts, and a Nix store
 path (GNU hello) no program mounts. None of them runs (evaluation
-pulls: `purebin_posix::graph::Node`): the third run never executes, the
+pulls: `purebin_graph::Node`): the third run never executes, the
 map doesn't run its tool, and the store path isn't fetched. A report
 (`purebin::exit_code::phases` with one phase) prints what ran once both runs ended; the kernel
 then exits with their merged code.

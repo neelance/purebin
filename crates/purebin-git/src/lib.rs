@@ -69,7 +69,7 @@ use core::cell::{Cell, RefCell};
 
 use purebin_machine::hash::sha256;
 use purebin_machine::Kernel;
-use purebin_posix::graph::Node;
+use purebin_graph::Node;
 use purebin_machine::hash::hex;
 use purebin_host::cache::Cache;
 use purebin_machine::leak_str;
@@ -230,7 +230,7 @@ impl From<&'static Checkout> for purebin_posix::fs::Mounted {
 }
 
 /// 0 once its tree is here, 1 if it can't be had (logged).
-impl purebin_posix::graph::ExitCode for Checkout {
+impl purebin_graph::ExitCode for Checkout {
     fn status(&self) -> Option<u32> {
         if self.done() {
             Some(0)
@@ -249,13 +249,13 @@ impl Node for Checkout {
     /// Needed: git works on it from now on (`Git`, a goal node, does the
     /// work: it resolves or clones it from the store paths, DNS, the
     /// remote, so the kernel stays up).
-    fn advance(&self) -> purebin_posix::graph::Step {
+    fn advance(&self) -> purebin_graph::Step {
         if !self.demanded.replace(true) {
-            purebin_posix::graph::Step::Moved
+            purebin_graph::Step::Moved
         } else if self.failed() {
-            purebin_posix::graph::Step::Waits
+            purebin_graph::Step::Waits
         } else {
-            purebin_posix::graph::Step::WaitsOutside
+            purebin_graph::Step::WaitsOutside
         }
     }
 }
@@ -484,18 +484,18 @@ impl Node for Git {
 
     /// A run has its result: take it. Else the first checkout that isn't
     /// done takes its next step.
-    fn advance(&self) -> purebin_posix::graph::Step {
+    fn advance(&self) -> purebin_graph::Step {
         let outcome = self.running.borrow().as_ref().map(|(_, run)| run.outcome());
         match outcome {
-            Some(None) => return purebin_posix::graph::Step::Waits,
+            Some(None) => return purebin_graph::Step::Waits,
             Some(Some((status, out))) => {
                 let (c, _) = self.running.borrow_mut().take().unwrap();
                 self.cloned(c, status, out);
-                return purebin_posix::graph::Step::Moved;
+                return purebin_graph::Step::Moved;
             }
             None => {}
         }
-        if self.next().is_some_and(|c| self.step(c)) { purebin_posix::graph::Step::Moved } else { purebin_posix::graph::Step::Waits }
+        if self.next().is_some_and(|c| self.step(c)) { purebin_graph::Step::Moved } else { purebin_graph::Step::Waits }
     }
 }
 

@@ -14,7 +14,7 @@
 use core::cell::Cell;
 
 use purebin::{Kernel, println};
-use purebin_posix::graph::{Node, Step};
+use purebin_graph::{Node, Step};
 use purebin_timeline::Timeline;
 use purebin_posix::run::execution::State;
 use purebin_posix::fs::{Tree, Var};

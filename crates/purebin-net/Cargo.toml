@@ -5,6 +5,7 @@ edition = "2024"
 description = "TCP between programs, and ports and destinations on the host"
 
 [dependencies]
+purebin-graph = { path = "../purebin-graph" }
 purebin-machine = { path = "../purebin-machine" }
 purebin-posix = { path = "../purebin-posix" }
 virtio-drivers = { version = "0.13.0", default-features = false, features = ["alloc"] }

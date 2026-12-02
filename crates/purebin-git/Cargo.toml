@@ -5,6 +5,7 @@ edition = "2024"
 description = "A git repository's tree at a commit, branch or tag"
 
 [dependencies]
+purebin-graph = { path = "../purebin-graph" }
 purebin-machine = { path = "../purebin-machine" }
 purebin-posix = { path = "../purebin-posix" }
 purebin-net = { path = "../purebin-net" }

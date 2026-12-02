@@ -70,6 +70,7 @@ name = "cache-hits"
 version = "0.1.0"
 dependencies = [
  "purebin",
+ "purebin-graph",
  "purebin-host",
  "purebin-posix",
  "purebin-timeline",
@@ -80,6 +81,7 @@ name = "cancel-run"
 version = "0.1.0"
 dependencies = [
  "purebin",
+ "purebin-graph",
  "purebin-posix",
  "purebin-timeline",
 ]
@@ -204,6 +206,7 @@ dependencies = [
  "purebin-dashboard",
  "purebin-dashboard-files",
  "purebin-fetch",
+ "purebin-graph",
  "purebin-host",
  "purebin-net",
  "purebin-node",
@@ -414,6 +417,7 @@ name = "last-ready"
 version = "0.1.0"
 dependencies = [
  "purebin",
+ "purebin-graph",
  "purebin-posix",
  "purebin-timeline",
 ]
@@ -424,6 +428,7 @@ version = "0.1.0"
 dependencies = [
  "purebin",
  "purebin-fetch",
+ "purebin-graph",
  "purebin-host",
  "purebin-map",
  "purebin-net",
@@ -478,6 +483,7 @@ name = "many-nodes"
 version = "0.1.0"
 dependencies = [
  "purebin",
+ "purebin-graph",
  "purebin-posix",
  "purebin-timeline",
 ]
@@ -577,6 +583,7 @@ name = "outputs"
 version = "0.1.0"
 dependencies = [
  "purebin",
+ "purebin-graph",
  "purebin-posix",
  "purebin-timeline",
 ]
@@ -649,6 +656,7 @@ name = "purebin-fetch"
 version = "0.1.0"
 dependencies = [
  "ed25519-compact",
+ "purebin-graph",
  "purebin-host",
  "purebin-machine",
  "purebin-net",
@@ -661,6 +669,7 @@ name = "purebin-git"
 version = "0.1.0"
 dependencies = [
  "purebin-fetch",
+ "purebin-graph",
  "purebin-host",
  "purebin-machine",
  "purebin-net",
@@ -675,6 +684,7 @@ version = "0.1.0"
 name = "purebin-host"
 version = "0.1.0"
 dependencies = [
+ "purebin-graph",
  "purebin-machine",
  "purebin-posix",
  "virtio-drivers",
@@ -692,6 +702,7 @@ dependencies = [
 name = "purebin-map"
 version = "0.1.0"
 dependencies = [
+ "purebin-graph",
  "purebin-machine",
  "purebin-posix",
 ]
@@ -700,6 +711,7 @@ dependencies = [
 name = "purebin-net"
 version = "0.1.0"
 dependencies = [
+ "purebin-graph",
  "purebin-machine",
  "purebin-posix",
  "smoltcp",
@@ -730,6 +742,7 @@ dependencies = [
 name = "purebin-timeline"
 version = "0.1.0"
 dependencies = [
+ "purebin-graph",
  "purebin-machine",
  "purebin-posix",
 ]
@@ -756,6 +769,7 @@ name = "retry-run"
 version = "0.1.0"
 dependencies = [
  "purebin",
+ "purebin-graph",
  "purebin-posix",
 ]
 

@@ -17,8 +17,8 @@ use purebin_posix::fs::Tree;
 use purebin_timeline::Timeline;
 use alloc::string::String;
 
-use purebin_posix::graph::ExitCode;
-use purebin_posix::graph::Node;
+use purebin_graph::ExitCode;
+use purebin_graph::Node;
 use purebin::{Kernel, print, println};
 use purebin_posix::run::{Run, Tool};
 

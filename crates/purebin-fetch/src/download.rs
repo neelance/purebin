@@ -56,7 +56,7 @@ use core::cell::{Cell, RefCell};
 use purebin_machine::hash::sha256;
 use purebin_machine::leak_str;
 use purebin_machine::Kernel;
-use purebin_posix::graph::Node;
+use purebin_graph::Node;
 use purebin_machine::hash::hex;
 use purebin_host::cache::Cache;
 use purebin_posix::fs::{Source, Tree};
@@ -479,8 +479,8 @@ impl Node for Downloads {
     /// a run outside the kernel: for the names of the fetcher's hosts
     /// (DNS), for the fetcher's store paths, or for the round in which
     /// every layer has asked (the store's idle work asks for more).
-    fn advance(&self) -> purebin_posix::graph::Step {
-        use purebin_posix::graph::Step::{Moved, Waits, WaitsOutside};
+    fn advance(&self) -> purebin_graph::Step {
+        use purebin_graph::Step::{Moved, Waits, WaitsOutside};
         if self.running.get() {
             let Some((status, ran)) = self.run().outcome() else { return Waits };
             self.finish_run(status, ran);

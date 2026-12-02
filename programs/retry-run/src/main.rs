@@ -10,8 +10,8 @@
 #![no_std]
 #![no_main]
 
-use purebin_posix::graph::ExitCode;
-use purebin_posix::graph::Node;
+use purebin_graph::ExitCode;
+use purebin_graph::Node;
 use purebin::{Kernel, println};
 use purebin_posix::fs::Tree;
 use purebin_posix::run::{Run, Tool};

@@ -1,5 +1,5 @@
-//! The graph a kernel evaluates (`purebin_graph`: nodes, steps, exit
-//! codes), glued to the machine: one evaluator per kernel, a
+//! The graph a kernel evaluates, glued to the machine (its types, `Node`,
+//! `Step`, `ExitCode`, are `purebin_graph`'s, named there): one evaluator per kernel, a
 //! [`Subsystem`] that takes the scheduler's step whenever the kernel is
 //! idle, and a graph's code as the kernel's exit code ([`evaluate`]).
 //!
@@ -18,8 +18,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::cell::Cell;
 
-use purebin_graph::{Evaluator, FirstFailure, Merge, NodeList};
-pub use purebin_graph::{ExitCode, MAX, Node, Step};
+use purebin_graph::{Evaluator, ExitCode, FirstFailure, Merge, Node, NodeList, Step};
 use purebin_machine::{ExitSource, Subsystem};
 
 /// The evaluator's lists, on the heap.

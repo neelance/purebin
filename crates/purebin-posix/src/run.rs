@@ -5,7 +5,7 @@
 //! status and output tree, for its inputs as they are). An execution is a
 //! process doing a run; a run may need none (a cache hit).
 //!
-//! **Two outputs**: a run's exit status ([`ExitCode`](crate::graph::ExitCode)),
+//! **Two outputs**: a run's exit status ([`ExitCode`](purebin_graph::ExitCode)),
 //! known once it has finished whatever the status, and its output tree
 //! ([`Run::output`]), ready only after a success. A consumer of a failed
 //! run's output (another run mounting it) waits until a change
@@ -41,7 +41,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use crate::graph::{Node, Step};
+use purebin_graph::{Node, Step};
 use execution::{Execution, State as ExecutionState, TERMINAL_KEPT};
 use crate::fs::{Kind, Mounted, Reads, Tree, Var};
 use tool::Worker;
@@ -590,7 +590,7 @@ impl From<&'static Run> for In {
 /// Known once it has its result for its inputs as they are (which needs
 /// its inputs ready: behind a failed run it waits too): its exit status
 /// (an aborted execution's is [`EXIT_ABORTED`](purebin_machine::process::EXIT_ABORTED)).
-impl crate::graph::ExitCode for Run {
+impl purebin_graph::ExitCode for Run {
     fn status(&self) -> Option<u32> {
         self.outcome().map(|(status, _)| status)
     }

@@ -11,7 +11,7 @@ use core::cell::{Cell, RefCell};
 
 use purebin_machine::process::EXIT_ABORTED;
 use purebin_machine::{Ended, Kernel, Process, Program};
-use crate::graph::Node;
+use purebin_graph::Node;
 use super::execution::{Execution, State as ExecutionState};
 use crate::fd::Fds;
 use crate::fs::{Files, Mounted, OutputEntry, Reads, Tree, Var};

@@ -2,7 +2,7 @@
 //! kernel's (merged: the first failure), a run nobody needs, a map whose
 //! tree nobody mounts, and a store path nobody mounts. Only the two
 //! execute; the map doesn't run its tool and the store path isn't
-//! fetched (`purebin_posix::graph::Node`). See NOTES.md.
+//! fetched (`purebin_graph::Node`). See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -10,7 +10,7 @@
 extern crate alloc;
 
 use purebin::{Kernel, println};
-use purebin_posix::graph::Node;
+use purebin_graph::Node;
 use purebin_posix::fs::Source;
 
 purebin::entry!(setup);

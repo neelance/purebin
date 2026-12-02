@@ -54,7 +54,7 @@ use core::cell::{Cell, OnceCell, RefCell};
 use purebin_machine::Bytes;
 use purebin_machine::hash::sha256;
 use purebin_machine::Subsystem;
-use purebin_posix::graph::Node;
+use purebin_graph::Node;
 use purebin_machine::hash::hex;
 use crate::download::{Downloads, Fetch, Hash};
 use purebin_posix::fs::{Kind, Tree, TreeBuilder, Var};
@@ -366,9 +366,9 @@ impl Node for Closure {
     }
     /// Needed: fetch it (the store does the work, `Nix`'s idle, while it
     /// waits for the downloads).
-    fn advance(&self) -> purebin_posix::graph::Step {
+    fn advance(&self) -> purebin_graph::Step {
         self.fetch();
-        if self.failed() { purebin_posix::graph::Step::Waits } else { purebin_posix::graph::Step::WaitsOutside }
+        if self.failed() { purebin_graph::Step::Waits } else { purebin_graph::Step::WaitsOutside }
     }
 }
 

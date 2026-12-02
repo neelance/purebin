@@ -13,7 +13,8 @@ To write a kernel for a program, read `README.md` first.
 
 - `crates/` — the `no_std` library, one crate per layer (each depends
   only on the ones above it; a kernel depends on what it uses):
-  - `purebin-graph` (no dependencies; posix uses it): the graph a kernel
+  - `purebin-graph` (no dependencies; posix evaluates it, and crates
+    and harnesses with nodes name it directly): the graph a kernel
     evaluates and its scheduler's step: `Node`, `Step`, `ExitCode` (and
     `Merge`, `FirstFailure`), `walk` (the nodes the goals need, inputs
     first, into a list the caller gives: no heap), `step`, `failures`,
@@ -53,8 +54,9 @@ To write a kernel for a program, read `README.md` first.
     DMA, finding devices), console/uart.
   - `purebin-posix`: plain
     handlers and subsystems with bound handlers: `graph` (the graph's
-    evaluator as a subsystem: `Node`, `Step`, `ExitCode`, `goal`,
-    `purebin_posix::evaluate(code)` an `ExitSource`, `merge`, `first_failure`),
+    evaluator as a subsystem: `goal`, `purebin_posix::evaluate(code)` an
+    `ExitSource`, `merge`, `first_failure`; the types are
+    `purebin_graph`'s, named there),
     `fd` descriptors (`Open`:
     flags, offset, blocking), `pipe` (and `Chan`, the byte channel
     sockets use too), `fs` mounts and paths (one `Files` for a program and the
@@ -318,7 +320,7 @@ every `.purebin_*` section once per kernel (`Records`).
   registration order, the first that acts ends the round); the graph's
   evaluator (`purebin_posix::graph`, a subsystem) takes one step: it advances the
   first needed node of the graph that isn't ready while its inputs are
-  (`purebin_posix::graph::Node`: runs (a tool's), maps, checkouts and store
+  (`purebin_graph::Node`: runs (a tool's), maps, checkouts and store
   paths; not processes); the kernel's exit code and its servers come
   from an `ExitSource` (`k.exit_code(s)`, `k.serve(s)`, begun at boot):
   a process (started at boot: what it mounts must be ready then; a
