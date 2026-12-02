@@ -40,6 +40,7 @@ fn shell(k: &mut Kernel, name: &'static str, sqlite: &'static Closure, argv: &[&
         fds.stdin(stdin);
 
         purebin_posix::process::startup(p);
+        purebin_posix::fd::heap(p, fds);
         purebin_posix::fd::io(p, fds);
         purebin_machine::syscalls!(p, {
             // Startup: glibc's loader maps the libraries from the store
@@ -61,10 +62,7 @@ fn shell(k: &mut Kernel, name: &'static str, sqlite: &'static Closure, argv: &[&
             CLOCK_GETTIME   => purebin_posix::time::clock_gettime,
 
             // Memory.
-            BRK             => purebin_posix::mem::brk,
-            MMAP            => fds.mmap(),
             MPROTECT        => purebin_posix::ignore,
-            MUNMAP          => purebin_posix::mem::munmap,
             MREMAP          => purebin_posix::mem::mremap_copy,
 
             // The database, its rollback journal and stdin. Shortcuts: fcntl

@@ -128,18 +128,16 @@ impl Node {
     pub fn register(&self, p: &Process, fds: &'static Fds, files: &'static Files) {
         let (poll, pipes) = (Poll::new(fds), Pipes::new(fds));
         purebin_posix::process::startup(p);
+        purebin_posix::fd::heap(p, fds);
         purebin_posix::fd::io(p, fds);
         // The dynamic loader: open, read and map each library.
         purebin_machine::syscalls!(p, {
-            BRK             => purebin_posix::mem::brk,
-            MMAP            => fds.mmap(), // anonymous memory and file mappings
             OPENAT          => files.openat(),
             NEWFSTATAT      => files.newfstatat(), // the loader looks at its libraries
             FSTAT           => fds.fstat(),
             FACCESSAT       => files.faccessat(),
             // Shortcut: all pages stay accessible (shared ones are copied on write).
             MPROTECT        => purebin_posix::ignore,
-            MUNMAP          => purebin_posix::mem::munmap,
             // MADV_DONTNEED frees pages (zero again); shortcut: guard pages
             // (MADV_GUARD_INSTALL) and other hints do nothing.
             MADVISE         => purebin_posix::mem::madvise,

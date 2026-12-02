@@ -13,14 +13,12 @@ use purebin_posix::spawn::Processes;
 /// threads' basics.
 pub fn common(p: &'static Process, fds: &'static Fds, files: &'static Files, procs: &'static Processes) {
     purebin_posix::process::startup(p);
+    purebin_posix::fd::heap(p, fds);
     purebin_posix::fd::io(p, fds);
     purebin_machine::syscalls!(p, {
         SET_ROBUST_LIST => purebin_posix::thread::set_robust_list,
         RSEQ            => purebin_posix::thread::rseq_unavailable,
         PRLIMIT64       => purebin_posix::process::prlimit64,
-        BRK             => purebin_posix::mem::brk,
-        MMAP            => fds.mmap(), // the loader maps the libraries
-        MUNMAP          => purebin_posix::mem::munmap,
         MREMAP          => purebin_posix::mem::mremap_copy,
         MPROTECT        => purebin_posix::ignore,
         MADVISE         => purebin_posix::mem::madvise,

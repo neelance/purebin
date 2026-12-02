@@ -29,11 +29,9 @@ fn setup(k: &mut Kernel) {
     // executes once the store is here.
     let tool = Tool::at(k, "hello", hello.file("bin/hello"), &["/nix/store"], |p, fds, files| {
         purebin_posix::process::startup(p);
+        purebin_posix::fd::heap(p, fds);
         purebin_posix::fd::io(p, fds);
         purebin_machine::syscalls!(p, {
-            BRK             => purebin_posix::mem::brk,
-            MMAP            => fds.mmap(),
-            MUNMAP          => purebin_posix::mem::munmap,
             MPROTECT        => purebin_posix::ignore,
             OPENAT          => files.openat(),
             NEWFSTATAT      => files.newfstatat(),

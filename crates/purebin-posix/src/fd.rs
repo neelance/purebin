@@ -294,6 +294,18 @@ pub fn io(p: &purebin_machine::Process, fds: &'static Fds) {
     });
 }
 
+/// Registers on `p` the memory of a program that maps files too (the
+/// dynamic loader maps its libraries): `brk`, `mmap` of anonymous memory
+/// and of files open in `fds`, `munmap`. For one that doesn't:
+/// [`mem::heap`](crate::mem::heap) (anonymous `mmap` only).
+pub fn heap(p: &purebin_machine::Process, fds: &'static Fds) {
+    purebin_machine::syscalls!(p, {
+        BRK    => crate::mem::brk,
+        MMAP   => fds.mmap(),
+        MUNMAP => crate::mem::munmap,
+    });
+}
+
 /// A file descriptor table (see the [module docs](self)), the program's
 /// it's made for: when that program exits, all its descriptors are
 /// closed (so a pipe it wrote to reaches end of file).

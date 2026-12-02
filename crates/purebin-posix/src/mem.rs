@@ -21,7 +21,8 @@ use purebin_machine::syscall::Errno;
 
 /// Registers on `p` the memory malloc asks for: `brk`, anonymous `mmap`,
 /// `munmap` (its own address space: nothing beyond the process). See
-/// [`process::startup`](crate::process::startup).
+/// [`process::startup`](crate::process::startup); for a program that maps
+/// files too, [`fd::heap`](crate::fd::heap).
 pub fn heap(p: &purebin_machine::Process) {
     purebin_machine::syscalls!(p, {
         BRK    => brk,

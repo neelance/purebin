@@ -35,9 +35,9 @@ fn setup(k: &mut Kernel) {
         // glibc's loader and start (nixpkgs builds esbuild with cgo: it's
         // linked against glibc): the libraries mapped from the store.
         purebin_posix::process::startup(p);
+        purebin_posix::fd::heap(p, fds);
         purebin_posix::fd::io(p, fds);
         purebin_machine::syscalls!(p, {
-            BRK             => purebin_posix::mem::brk,
             FACCESSAT       => files.faccessat(),
             SET_ROBUST_LIST => purebin_posix::thread::set_robust_list,
             RSEQ            => purebin_posix::thread::rseq_unavailable,
@@ -46,12 +46,10 @@ fn setup(k: &mut Kernel) {
             // (F_GETFL), rlimit for os.
             FCNTL           => fds.fcntl(),
             PRLIMIT64       => purebin_posix::process::prlimit64,
-            // Memory: mmap (the libraries from files, Go's heap demand-zero; Go
-            // unmaps after failed address hints; madvise only returns memory to
-            // the OS); mprotect ignored (every page is accessible).
-            MMAP            => fds.mmap(),
+            // Memory (mmap, munmap: `fd::heap`, the libraries from files, Go's
+            // heap demand-zero): madvise only returns memory to the OS;
+            // mprotect ignored (every page is accessible).
             MPROTECT        => purebin_posix::ignore,
-            MUNMAP          => purebin_posix::mem::munmap,
             MADVISE         => purebin_posix::mem::madvise, // Go's scavenger: MADV_DONTNEED
             // Signals: Go installs handlers for every signal; none is ever delivered.
             RT_SIGACTION    => purebin_posix::signal::rt_sigaction_ignore,

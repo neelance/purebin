@@ -195,6 +195,7 @@ impl Downloads {
             outbound.add(sockets);
             let poll = purebin_posix::poll::Poll::new(fds);
             purebin_posix::process::startup(p);
+            purebin_posix::fd::heap(p, fds);
             purebin_posix::fd::io(p, fds);
             purebin_machine::syscalls!(p, {
                 SET_ROBUST_LIST => purebin_posix::thread::set_robust_list,
@@ -202,10 +203,7 @@ impl Downloads {
                 PRLIMIT64       => purebin_posix::process::prlimit64,
                 RT_SIGACTION    => purebin_posix::signal::rt_sigaction_ignore,
                 RT_SIGPROCMASK  => purebin_posix::signal::rt_sigprocmask_ignore,
-                MMAP            => fds.mmap(), // the loader maps the libraries
-                MUNMAP          => purebin_posix::mem::munmap,
                 MREMAP          => purebin_posix::mem::mremap_copy,
-                BRK             => purebin_posix::mem::brk,
                 MPROTECT        => purebin_posix::ignore,
                 MADVISE         => purebin_posix::mem::madvise,
                 CLOCK_GETTIME   => purebin_posix::time::clock_gettime_host, // certificate dates

@@ -53,8 +53,8 @@ To write a kernel for a program, read `README.md` first.
     DMA, finding devices), console/uart.
   - `purebin-posix`: plain
     handlers and subsystems with bound handlers, and sets of them that
-    reach nothing beyond the process (`process::startup`, `mem::heap`,
-    `fd::io`: a harness's table then lists only what says something
+    reach nothing beyond the process (`process::startup`, `mem::heap` or
+    `fd::heap` (files mapped too), `fd::io`: a harness's table then lists only what says something
     about the program): `graph` (the graph's
     evaluator as a subsystem: `goal`, `purebin_posix::evaluate(code)` a
     `Job`, `merge`, `first_failure`; the types are

@@ -285,19 +285,21 @@ program (files, writes, pipes, processes, the network, time; not an
 entry a set has: a syscall registered twice panics):
 `purebin_posix::process::startup(p)` (`SET_TID_ADDRESS`,
 `SCHED_GETAFFINITY`, `IOCTL`, `EXIT_GROUP`), `purebin_posix::mem::heap(p)`
-(`BRK`, `MMAP`, `MUNMAP`), `purebin_posix::fd::io(p, fds)` (`READ`,
-`READV`, `WRITE`, `WRITEV`, `LSEEK`, `CLOSE`).
+(`BRK`, `MMAP`, `MUNMAP`), or `purebin_posix::fd::heap(p, fds)` for a
+program that maps files too (`MMAP` → `fds.mmap()`: a dynamically linked
+one), `purebin_posix::fd::io(p, fds)` (`READ`, `READV`, `WRITE`,
+`WRITEV`, `LSEEK`, `CLOSE`).
 
 Typical sets (see `programs/*/src/main.rs`):
 
 - **Static musl C:** `startup`, plus `heap` if it allocates, `io` (or
   `WRITEV` → `purebin_posix::console::writev` without descriptors), then
   `OPENAT` etc. for files.
-- **Dynamically linked glibc C:** the loader needs `BRK`, `MMAP`,
-  `OPENAT`, `READ`, `FSTAT`, `CLOSE`, `FACCESSAT` (`/etc/ld.so.preload`),
-  `MPROTECT` and `MUNMAP` (both `purebin_posix::ignore`); glibc's startup adds
-  `SET_TID_ADDRESS`, `SET_ROBUST_LIST`, `RSEQ`, `PRLIMIT64`, `GETRANDOM`;
-  then `WRITE`, `EXIT_GROUP` (`programs/hello-glibc`).
+- **Dynamically linked glibc C:** `startup`, `fd::heap` (the loader maps
+  the libraries), `io`; the loader also needs `OPENAT`, `FSTAT`,
+  `FACCESSAT` (`/etc/ld.so.preload`), `MPROTECT` (`purebin_posix::ignore`);
+  glibc's startup adds `SET_ROBUST_LIST`, `RSEQ`, `PRLIMIT64`,
+  `GETRANDOM` (`programs/hello-glibc`).
 - **glibc threads:** the glibc set plus `CLONE3` (`purebin_posix::thread::clone3`),
   `FUTEX`, `EXIT` (→ `purebin_posix::thread::exit_thread`), `GETTID`,
   `RT_SIGACTION`, `RT_SIGPROCMASK`, `MADVISE` (`programs/cpp-threads`).
