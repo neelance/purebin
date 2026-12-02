@@ -325,6 +325,22 @@ pub struct Fds {
     /// where, how long, the file and the offset; written back by
     /// [`handlers::munmap`] and [`handlers::msync`].
     shared: RefCell<Vec<(usize, usize, Rc<Open>, usize)>>,
+    /// Where its stdout and stderr also go ([`echo`](Fds::echo)).
+    terminal: Rc<Terminal>,
+}
+
+/// What a table's stdout and stderr write to the console also goes to,
+/// if set: its terminal output, as a tool's run keeps it. Shared by the
+/// open files, so a child given them (fork, spawn) writes there too.
+#[derive(Default)]
+struct Terminal(RefCell<Option<Box<dyn Fn(&[u8])>>>);
+
+impl Terminal {
+    fn wrote(&self, bytes: &[u8]) {
+        if let Some(echo) = &*self.0.borrow() {
+            echo(bytes);
+        }
+    }
 }
 
 impl Fds {
@@ -345,7 +361,8 @@ impl Fds {
     /// stdout (the UART, QEMU stdout) at 1 and stderr (QEMU stderr) at 2,
     /// for `program`. It lives for the rest of the run.
     pub fn new(program: &'static purebin_machine::Process) -> &'static Fds {
-        let fds = Box::leak(Box::new(Fds { table: RefCell::new(stdio(&[], None)), stdin_data: Cell::new(&[]), program: Cell::new(Some(program)), stdout_file: RefCell::new(None), inherited: Cell::new(false), shared: RefCell::default() }));
+        let terminal = Rc::new(Terminal::default());
+        let fds = Box::leak(Box::new(Fds { table: RefCell::new(stdio(&[], None, &terminal)), stdin_data: Cell::new(&[]), program: Cell::new(Some(program)), stdout_file: RefCell::new(None), inherited: Cell::new(false), shared: RefCell::default(), terminal }));
         purebin_machine::subsystem::register_subsystem_for(program, fds);
         fds
     }
@@ -390,7 +407,13 @@ impl Fds {
     /// chatter that isn't the kernel's output (`npm`'s summary). Still the
     /// program's terminal output (a tool's run keeps it).
     pub fn stdout_to_stderr(&self) -> &Self {
-        self.stdout(Open::new(Rc::new(Stderr), O_WRONLY))
+        self.stdout(Open::new(Rc::new(Stderr(self.terminal.clone())), O_WRONLY))
+    }
+
+    /// What its stdout and stderr write to the console is also given to
+    /// `echo` (a tool's run: its executions' terminal output).
+    pub(crate) fn echo(&self, echo: impl Fn(&[u8]) + 'static) {
+        *self.terminal.0.borrow_mut() = Some(Box::new(echo));
     }
 
     /// The open file behind `fd`, or `EBADF`.
@@ -463,7 +486,7 @@ impl purebin_machine::subsystem::Subsystem for Fds {
         self.close_all();
         if !self.inherited.get() {
             let stdout = self.stdout_file.borrow().clone();
-            *self.table.borrow_mut() = stdio(self.stdin_data.get(), stdout);
+            *self.table.borrow_mut() = stdio(self.stdin_data.get(), stdout, &self.terminal);
         }
     }
 
@@ -483,16 +506,16 @@ impl purebin_machine::subsystem::Subsystem for Fds {
         self.shared.borrow_mut().clear();
         self.inherited.set(false);
         let stdout = self.stdout_file.borrow().clone();
-        let old = core::mem::replace(&mut *self.table.borrow_mut(), stdio(self.stdin_data.get(), stdout));
+        let old = core::mem::replace(&mut *self.table.borrow_mut(), stdio(self.stdin_data.get(), stdout, &self.terminal));
         drop(old);
     }
 }
 
 /// A table with stdin (reading `input`), stdout (`stdout`, else the
-/// console) and stderr.
-fn stdio(input: &'static [u8], stdout: Option<Rc<Open>>) -> Vec<Option<Entry>> {
-    let stdout = stdout.unwrap_or_else(|| Open::new(Rc::new(Stdout), O_WRONLY));
-    let files = [Open::new(Rc::new(Stdin(input)), O_RDONLY), stdout, Open::new(Rc::new(Stderr), O_WRONLY)];
+/// console) and stderr, echoing to `terminal`.
+fn stdio(input: &'static [u8], stdout: Option<Rc<Open>>, terminal: &Rc<Terminal>) -> Vec<Option<Entry>> {
+    let stdout = stdout.unwrap_or_else(|| Open::new(Rc::new(Stdout(terminal.clone())), O_WRONLY));
+    let files = [Open::new(Rc::new(Stdin(input)), O_RDONLY), stdout, Open::new(Rc::new(Stderr(terminal.clone())), O_WRONLY)];
     files.into_iter().map(|file| Some(Entry { file, cloexec: false })).collect()
 }
 
@@ -1018,12 +1041,12 @@ impl OpenFile for Stdin {
 }
 
 /// fd 1: the UART (QEMU stdout).
-struct Stdout;
+struct Stdout(Rc<Terminal>);
 
 impl OpenFile for Stdout {
     fn write(&self, _ctx: &mut Ctx, buf: &[u8], _off: usize) -> Result<usize, Errno> {
         purebin_machine::uart::write_bytes(buf);
-        crate::console::wrote(buf);
+        self.0.wrote(buf);
         Ok(buf.len())
     }
     fn stat(&self) -> Stat {
@@ -1035,12 +1058,12 @@ impl OpenFile for Stdout {
 }
 
 /// fd 2: the second UART (QEMU stderr).
-struct Stderr;
+struct Stderr(Rc<Terminal>);
 
 impl OpenFile for Stderr {
     fn write(&self, _ctx: &mut Ctx, buf: &[u8], _off: usize) -> Result<usize, Errno> {
         purebin_machine::console::write_stderr(buf);
-        crate::console::wrote(buf);
+        self.0.wrote(buf);
         Ok(buf.len())
     }
     fn stat(&self) -> Stat {

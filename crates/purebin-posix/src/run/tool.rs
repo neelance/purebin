@@ -43,20 +43,6 @@ fn set_executing(p: &Process, worker: Option<&'static Worker>) {
     all[i] = worker;
 }
 
-/// The calling process wrote `bytes` to the console (its stdout or
-/// stderr): if it's a tool's execution, its run's terminal output (the
-/// console's listener once there is a tool).
-fn wrote_to_console(bytes: &[u8]) {
-    let Some(p) = purebin_machine::process::try_current_process() else { return };
-    if bytes.is_empty() {
-        return;
-    }
-    let run = executing(p).and_then(|w| w.execution.borrow().map(|(_, run)| run));
-    if let Some(run) = run {
-        run.wrote(bytes);
-    }
-}
-
 /// A variable that stands for another, switched per execution: a pooled
 /// image mounts these, and each execution points them at its run's inputs.
 struct Slot(Cell<&'static dyn Var>);
@@ -177,7 +163,6 @@ impl Tool {
             runs: RefCell::default(),
         }));
         purebin_machine::subsystem::register_subsystem(tool);
-        crate::console::listen(wrote_to_console);
         tool
     }
 
@@ -357,7 +342,14 @@ impl Tool {
             }
             (self.setup)(p, fds, files);
             assert!(files.inputs().len() == reads.len(), "tool {}: its setup mounted an input: give it to its runs (its reads must be in their keys)", self.name);
-            self.workers.borrow_mut().push(Box::leak(Box::new(Worker { tool: self, fds, files, slots, reads, keep: self.keep.get(), execution: RefCell::new(None) })));
+            let worker: &'static Worker = Box::leak(Box::new(Worker { tool: self, fds, files, slots, reads, keep: self.keep.get(), execution: RefCell::new(None) }));
+            // What its executions print: their runs' terminal output.
+            fds.echo(move |bytes| {
+                if let Some((_, run)) = *worker.execution.borrow() {
+                    run.wrote(bytes);
+                }
+            });
+            self.workers.borrow_mut().push(worker);
         };
         let mut started = None;
         let argv: Vec<&str> = run.argv.iter().map(String::as_str).collect();
