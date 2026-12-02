@@ -75,7 +75,7 @@ impl HostDir {
 #[macro_export]
 macro_rules! host_dir {
     ($path:literal) => {{
-        $crate::__machine::record!(".purebin_host_dirs", $crate::HostDir, $crate::HostDir::new(file!(), $path))
+        ::purebin_machine::record!(".purebin_host_dirs", $crate::HostDir, $crate::HostDir::new(file!(), $path))
     }};
 }
 

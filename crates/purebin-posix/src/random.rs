@@ -48,7 +48,7 @@ impl HostEntropy {
 #[macro_export]
 macro_rules! host_entropy {
     () => {{
-        $crate::__machine::record!(".purebin_host_entropy", $crate::random::HostEntropy, $crate::random::HostEntropy::new())
+        ::purebin_machine::record!(".purebin_host_entropy", $crate::random::HostEntropy, $crate::random::HostEntropy::new())
     }};
 }
 

@@ -6,7 +6,9 @@
 
 /// Declares a record of type `$ty` in section `$section` and gives
 /// `&'static` to it: `purebin_machine::record!(".purebin_outbound", HostOutbound,
-/// HostOutbound::new(host, port))`.
+/// HostOutbound::new(host, port))`. Other crates' macros expand to
+/// `::purebin_machine::record!(..)` at their call site, so a crate using
+/// them depends on purebin-machine (every kernel does: `entry!`).
 #[macro_export]
 macro_rules! record {
     ($section:literal, $ty:ty, $value:expr) => {{

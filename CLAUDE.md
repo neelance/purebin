@@ -24,8 +24,8 @@ To write a kernel for a program, read `README.md` first.
     posix's `graph` module glues it on (the evaluator a subsystem).
   - `purebin-machine` (the machine processes run on; its crate docs
     hold the project's goal and principles; harnesses and library crates
-    depend on it by name, and library crates' macros reach it through
-    `$crate::__machine`): boot, mmu (page tables), trap (vectors, fault
+    depend on it by name; library crates' macros expand to
+    `::purebin_machine::record!`, so their callers do too): boot, mmu (page tables), trap (vectors, fault
     reports), syscall (dispatch, handler registration, `syscalls!`, stop
     reports, trace, exit summary), args (typed arguments, `handler!`),
     heap (kernel `alloc`), kernel (`Kernel`: what `setup` configures, its

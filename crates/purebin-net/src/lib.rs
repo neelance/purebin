@@ -50,11 +50,6 @@
 
 extern crate alloc;
 
-/// The machine, for this crate's macros (`$crate::__machine::record!`):
-/// they work in crates that don't name it.
-#[doc(hidden)]
-pub use purebin_machine as __machine;
-
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
@@ -157,7 +152,7 @@ macro_rules! host_port {
         $crate::host_port!($port, "")
     };
     ($port:literal, $name:literal) => {{
-        $crate::__machine::record!(".purebin_host_ports", $crate::HostPort, $crate::HostPort::new($port, $name))
+        ::purebin_machine::record!(".purebin_host_ports", $crate::HostPort, $crate::HostPort::new($port, $name))
     }};
 }
 
@@ -188,7 +183,7 @@ impl HostOutbound {
 #[macro_export]
 macro_rules! outbound {
     ($host:literal, $port:literal) => {{
-        $crate::__machine::record!(".purebin_outbound", $crate::HostOutbound, $crate::HostOutbound::new($host, $port))
+        ::purebin_machine::record!(".purebin_outbound", $crate::HostOutbound, $crate::HostOutbound::new($host, $port))
     }};
 }
 

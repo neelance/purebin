@@ -103,7 +103,7 @@ impl HostCache {
 #[macro_export]
 macro_rules! host_cache {
     () => {{
-        $crate::__machine::record!(".purebin_host_cache", $crate::cache::HostCache, $crate::cache::HostCache::new(file!()))
+        ::purebin_machine::record!(".purebin_host_cache", $crate::cache::HostCache, $crate::cache::HostCache::new(file!()))
     }};
 }
 

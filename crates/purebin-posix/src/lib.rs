@@ -29,11 +29,6 @@
 
 extern crate alloc;
 
-/// The machine, for this crate's macros (`$crate::__machine::record!`):
-/// they work in crates that don't name it.
-#[doc(hidden)]
-pub use purebin_machine as __machine;
-
 pub use graph::evaluate;
 
 pub mod console;
