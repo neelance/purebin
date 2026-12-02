@@ -1165,52 +1165,15 @@ fn new(name: &str, source: &Path) -> ExitCode {
         return fail(&e);
     }
     let binary = dir.join("bin").join(&bin_name);
-    let elf = match std::fs::read(&binary) {
-        Ok(b) => b,
-        Err(e) => return fail(&format!("{}: {e}", binary.display())),
-    };
-    let dynamic = match check_elf(&elf) {
-        Ok(d) => d,
-        Err(e) => return fail(&format!("{}: {e}", binary.display())),
-    };
-    // A dynamically linked program needs its dynamic loader and libraries as
-    // files: glibc from the Nix store, whose store path the harness pins, so
-    // the lines start commented out.
-    let dynamic_lines = match &dynamic {
-        None => String::new(),
-        Some(d) => format!(
-            "    // Dynamically linked: loader {}, needs {}.\n    \
-             // glibc from the Nix store (see README.md): its closure at /nix/store,\n    \
-             // where its loader finds the libraries, and its lib/ at /lib, where\n    \
-             // the program names the loader. GLIBC: a pinned store path\n    \
-             // (programs/hello-glibc's).\n    \
-             // Libraries glibc hasn't: from their store paths too.\n    \
-             // let cache = purebin_host::cache::open(purebin_host::host_cache!());\n    \
-             // let downloads = purebin_fetch::download::Downloads::new(k, cache, purebin_net::Net::new());\n    \
-             // let glibc = downloads.nix().closure(GLIBC);\n    \
-             // let fds = purebin_posix::fd::Fds::new(p);\n    \
-             // let files = purebin_posix::fs::Files::new(fds, purebin_posix::fs::Ram::new());\n    \
-             // files.mount(\"/nix/store\", glibc.store());\n    \
-             // files.mount(\"/lib\", glibc.tree(\"lib\"));\n",
-            d.interp,
-            d.needed.join(", "),
-        ),
-    };
-    // What those lines use.
-    let dynamic_deps = if dynamic.is_some() {
-        "purebin-fetch = { path = \"../../crates/purebin-fetch\" }\n\
-         purebin-host = { path = \"../../crates/purebin-host\" }\n\
-         purebin-net = { path = \"../../crates/purebin-net\" }\n"
-    } else {
-        ""
-    };
+    if !binary.exists() {
+        return fail(&format!("{}: not built", binary.display()));
+    }
 
     let files: [(&str, String); 3] = [
         ("Cargo.toml", format!(
             "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
              [dependencies]\npurebin-machine = {{ path = \"../../crates/purebin-machine\" }}\n\
-             purebin-posix = {{ path = \"../../crates/purebin-posix\" }}\n\
-             {dynamic_deps}"
+             purebin-posix = {{ path = \"../../crates/purebin-posix\" }}\n"
         )),
         ("src/main.rs", format!(
             "//! Kernel for `{bin_name}`. See NOTES.md for the shortcuts taken.\n\n\
@@ -1219,8 +1182,7 @@ fn new(name: &str, source: &Path) -> ExitCode {
              \n\
              purebin_machine::entry!(setup);\n\n\
              fn setup(k: &mut Kernel) {{\n    \
-             let p = k.process(purebin_machine::include_aligned!(\"../bin/{bin_name}\"), &[\"{bin_name}\"]);\n\
-             {dynamic_lines}    \
+             let p = k.process(purebin_machine::include_aligned!(\"../bin/{bin_name}\"), &[\"{bin_name}\"]);\n    \
              // `cargo xtask run {name}` stops at the first syscall without a handler\n    \
              // and suggests one. Register handlers here, one per line:\n    \
              purebin_machine::syscalls!(p, {{\n        \
@@ -1254,39 +1216,6 @@ fn new(name: &str, source: &Path) -> ExitCode {
     println!("  programs/{name}/expected_files/ files the program must write (files.export)");
     println!("guide: README.md");
     ExitCode::SUCCESS
-}
-
-/// What a dynamically linked program needs: its `PT_INTERP` and `DT_NEEDED`.
-struct Dynamic {
-    interp: String,
-    needed: Vec<String>,
-}
-
-/// Checks that `elf` is an AArch64 Linux executable; for a dynamically
-/// linked one, returns what it needs.
-fn check_elf(elf: &[u8]) -> Result<Option<Dynamic>, String> {
-    use object::elf::{DT_NEEDED, EM_AARCH64, ET_DYN, ET_EXEC};
-    use object::read::elf::{ElfFile64, FileHeader, ProgramHeader};
-    use object::{Endianness, Object};
-    let file = ElfFile64::<Endianness>::parse(elf).map_err(|e| format!("not a 64-bit ELF file ({e})"))?;
-    let (header, endian) = (file.elf_header(), file.endian());
-    if !file.is_little_endian() {
-        return Err("not a little-endian ELF".into());
-    }
-    if header.e_machine(endian) != EM_AARCH64 {
-        return Err(format!("not AArch64 (e_machine {})", header.e_machine(endian)));
-    }
-    if !matches!(header.e_type(endian), ET_EXEC | ET_DYN) {
-        return Err("not an executable (ET_EXEC or ET_DYN)".into());
-    }
-    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
-    let interp = file.elf_program_headers().iter().find_map(|ph| ph.interpreter(endian, elf).transpose());
-    let Some(interp) = interp.transpose().map_err(|e| e.to_string())? else { return Ok(None) };
-    // The libraries: DT_NEEDED entries of the dynamic section (none
-    // listed if the binary has no section headers: only a hint for `new`).
-    let table = file.elf_dynamic_table().map_err(|e| e.to_string())?;
-    let needed = table.iter().filter(|d| d.tag == DT_NEEDED).filter_map(|d| table.string(d).ok()).map(text).collect();
-    Ok(Some(Dynamic { interp: text(interp), needed }))
 }
 
 fn indent(s: &str) -> String {

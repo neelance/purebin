@@ -404,19 +404,23 @@ and the dynamic loader it names, which opens and maps the shared libraries
 itself. So the loader and every library are files. glibc comes from the
 Nix store (a pinned store path, fetched and checked by the kernel): its
 closure at `/nix/store`, where its loader looks for the libraries, and
-its `lib/` at `/lib`, where a binary built elsewhere names the loader:
+its `lib/` at `/lib`, where a binary built elsewhere names the loader.
+They're the inputs of a tool's run, which executes once they're here (a
+process started at boot can't wait for them):
 
 ```rust
 let glibc = downloads.nix().closure(GLIBC);   // GLIBC: a pinned store path
-let fds = purebin_posix::fd::Fds::new(p);
-let files = purebin_posix::fs::Files::new(fds, purebin_posix::fs::Tree::empty()); // also how the kernel finds the loader
-files.mount("/nix/store", glibc.store());
-files.mount("/lib", glibc.tree("lib"));       // /lib/ld-linux-aarch64.so.1
+let tool = purebin_posix::run::Tool::new(k, "hello", purebin_machine::include_aligned!("../bin/hello"), &["/nix/store", "/lib"], |p, fds, files| {
+    purebin_posix::fs::glibc(p, fds, files);  // the loader and glibc's start
+    purebin_machine::syscalls!(p, { /* what the program does */ });
+});
+let run = tool.run(&["hello"], &[glibc.store().into(), glibc.tree("lib").into()]); // /lib/ld-linux-aarch64.so.1
+k.exit_code(purebin_posix::evaluate(run));
 ```
 
-- `xtask new` writes these lines (commented out). A library glibc hasn't
-  shows as "error while loading shared libraries" (exit 127): take it
-  from its store path too.
+- See `programs/hello-glibc`. A library glibc hasn't shows as "error
+  while loading shared libraries" (exit 127): take it from its store
+  path too.
 - `zig cc -target aarch64-linux-gnu.2.28` builds a binary for an older
   glibc, which runs with any newer one (`programs/hello-glibc`,
   `programs/cpp-threads`). Programs from the Nix store name their loader
