@@ -77,9 +77,11 @@ To write a kernel for a program, read `README.md` first.
     it, its files are devices or made at each open; programs write only
     in their layer); `fs/source.rs`: `Source`, a tree
     the harness edits; `fs/reads.rs`: read tracking,
-    of the inputs: the root and every mount under the layer, by kind
-    (`Var::kind`: `Kind::Named` by name, else `Tracked`, by
-    content; `files.inputs()`, the root's first);
+    of the inputs: the root and every mount under the layer, each path
+    by the identity its tree gives (`Tree::identity`: a named tree's,
+    `Tree::named`, its name and the path, known before its contents are
+    here, a store path's), else by what is there; `files.inputs()`, the
+    root's first);
     trees come only from runs (`run`: a tool's run's output, its layer at
     exit 0 filtered by `tool.keep`); `fs::last_ready(var)`: the last value a
     variable had while ready;

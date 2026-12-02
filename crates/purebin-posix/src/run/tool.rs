@@ -38,9 +38,6 @@ impl Var for Slot {
     fn tree(&self) -> Tree {
         self.0.get().tree()
     }
-    fn kind(&self) -> crate::fs::Kind {
-        self.0.get().kind()
-    }
 }
 
 /// What a pooled image mounts at one point: a slot pointed at each

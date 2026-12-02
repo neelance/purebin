@@ -2,17 +2,17 @@
 
 use alloc::boxed::Box;
 use alloc::format;
-use alloc::rc::Rc;
 use alloc::string::String;
 use core::cell::OnceCell;
 
-use crate::fs::{Kind, Tree, Var};
+use crate::fs::{Tree, Var};
 use purebin_graph::Node;
 
 /// The world's state for this boot ([`world`]).
 pub struct World {
     value: String,
-    identity: Rc<str>,
+    /// An empty tree named by the value.
+    tree: Tree,
 }
 
 impl World {
@@ -56,8 +56,8 @@ pub fn world() -> &'static World {
                 v
             }
         };
-        let identity = Rc::from(format!("world {value}"));
-        Box::leak(Box::new(World { value, identity }))
+        let tree = Tree::empty().named(format!("world {value}"));
+        Box::leak(Box::new(World { value, tree }))
     })
 }
 
@@ -68,14 +68,11 @@ impl Node for World {
     }
 }
 
-/// An empty tree, named by the world's value: a run depends on it as a
+/// An empty tree named by the world's value: a run depends on it as a
 /// whole (what it read of it is nothing).
 impl Var for World {
     fn tree(&self) -> Tree {
-        Tree::empty()
-    }
-    fn kind(&self) -> Kind {
-        Kind::Named(self.identity.clone())
+        self.tree.clone()
     }
 }
 

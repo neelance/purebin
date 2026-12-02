@@ -57,7 +57,7 @@ use purebin_machine::Subsystem;
 use purebin_graph::Node;
 use purebin_machine::hash::hex;
 use crate::download::{Downloads, Fetch, Hash};
-use purebin_posix::fs::{Kind, Tree, TreeBuilder, Var};
+use purebin_posix::fs::{Tree, TreeBuilder, Var};
 
 /// A store path a kernel needs in its cache before it boots (the
 /// fetcher's own closure, which it can't fetch): a record in
@@ -148,8 +148,8 @@ impl Nix {
         assert!(!closures.is_empty(), "nix: store_of needs a closure");
         let mut tops: Vec<&str> = closures.iter().map(|c| &*c.top).collect();
         tops.sort();
-        let identity = Rc::from(tops.join("+"));
-        Box::leak(Box::new(ClosureStore { closures: closures.to_vec(), identity, tree: OnceCell::new() }))
+        let identity: Rc<str> = Rc::from(tops.join("+"));
+        Box::leak(Box::new(ClosureStore { closures: closures.to_vec(), named: Tree::empty().named(identity.clone()), identity, tree: OnceCell::new() }))
     }
 
     /// The closure of `path` (`/nix/store/<hash>-<name>`), fetched when
@@ -351,10 +351,11 @@ impl Closure {
     }
 
     /// The directory `path` of the top store path (`lib/node_modules/npm`)
-    /// as a tree of its own (empty until the closure is here): to mount
-    /// where a program expects it.
+    /// as a tree of its own (named by the store path and `path`; empty
+    /// until the closure is here): to mount where a program expects it.
     pub fn tree(&'static self, path: &str) -> &'static dyn Var {
-        Box::leak(Box::new(StoreDir { closure: self, prefix: Rc::from(format!("{}/{}", self.top, path.trim_matches('/'))), tree: OnceCell::new() }))
+        let prefix: Rc<str> = Rc::from(format!("{}/{}", self.top, path.trim_matches('/')));
+        Box::leak(Box::new(StoreDir { closure: self, named: Tree::empty().named(prefix.clone()), prefix, tree: OnceCell::new() }))
     }
 }
 
@@ -404,9 +405,11 @@ impl Subsystem for Nix {
 /// ([`Closure::tree`]), once the closure is here.
 struct StoreDir {
     closure: &'static Closure,
-    /// `<hash>-<name>/<dir>`: also its identity, as its paths don't name
-    /// the store path.
+    /// `<hash>-<name>/<dir>`: also its trees' name, as its paths don't
+    /// name the store path.
     prefix: Rc<str>,
+    /// Its tree until the closure is here: empty, named.
+    named: Tree,
     tree: OnceCell<Tree>,
 }
 
@@ -422,17 +425,14 @@ impl Node for StoreDir {
 impl Var for StoreDir {
     fn tree(&self) -> Tree {
         if !self.ready() {
-            return Tree::empty();
+            return self.named.clone();
         }
         self.tree
             .get_or_init(|| {
                 let top = self.closure.nix.path(&self.closure.top).and_then(|p| p.tree.borrow().clone());
-                top.and_then(|t| t.subtree(&self.prefix)).unwrap_or_else(Tree::empty)
+                top.and_then(|t| t.subtree(&self.prefix)).unwrap_or_else(Tree::empty).named(self.prefix.clone())
             })
             .clone()
-    }
-    fn kind(&self) -> Kind {
-        Kind::Named(self.prefix.clone())
     }
 }
 
@@ -440,9 +440,11 @@ impl Var for StoreDir {
 /// are all here: each store path's tree, shared.
 struct ClosureStore {
     closures: Vec<&'static Closure>,
-    /// The closures' top store paths, sorted, joined by `+`: what reads
-    /// of it are relative to (its kind, `Named`).
+    /// The closures' top store paths, sorted, joined by `+`: its trees'
+    /// name.
     identity: Rc<str>,
+    /// Its tree until the closures are here: empty, named.
+    named: Tree,
     tree: OnceCell<Tree>,
 }
 
@@ -460,7 +462,7 @@ impl Node for ClosureStore {
 impl Var for ClosureStore {
     fn tree(&self) -> Tree {
         if !self.ready() {
-            return Tree::empty();
+            return self.named.clone();
         }
         self.tree
             .get_or_init(|| {
@@ -474,12 +476,9 @@ impl Var for ClosureStore {
                         b.merge(&t);
                     }
                 }
-                b.finish()
+                b.finish().named(self.identity.clone())
             })
             .clone()
-    }
-    fn kind(&self) -> Kind {
-        Kind::Named(self.identity.clone())
     }
 }
 

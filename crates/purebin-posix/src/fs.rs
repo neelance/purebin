@@ -193,26 +193,6 @@ impl Access {
     pub const READ: Access = Access { read: true, write: false };
 }
 
-/// How a file system's contents are fixed, which says what a cache key
-/// needs of it ([`Var::kind`]).
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub enum Kind {
-    /// Content-addressed: a path names its contents (the Nix store, at
-    /// `/<hash>-<name>`), so which paths were read is enough: reads are
-    /// recorded by name only, and with this identity (what the paths are
-    /// relative to: a store path, for a tree inside one). A record of such
-    /// reads holds when the identity is the same, which is known before
-    /// the tree is fetched (`Reads::hold_named`). The identity may change
-    /// (the world, what a server serves): each run records the one it
-    /// started with.
-    Named(Rc<str>),
-    /// Changes while the kernel runs, or between boots (a [`Source`], an
-    /// output's reader, a host directory's snapshots, a git checkout): every read is
-    /// recorded with what it saw ([`Files::inputs`]), so a run notices
-    /// a change and a cache key holds what was read.
-    Tracked,
-}
-
 /// A file system that can be mounted in [`Files`]. Paths are normalized and
 /// relative to the file system's root (`b""` is the root itself, `b"a/b"`
 /// a file in directory `a`). A node is the file system's own number for a
@@ -610,8 +590,8 @@ impl Files {
     }
 
     /// Mounts as [`mount`](Self::mount), but nothing can be written there
-    /// (`EROFS`), as on Linux for a read-only mount. A content-addressed
-    /// file system ([`Kind::Named`]: a Nix store, whose paths name their
+    /// (`EROFS`), as on Linux for a read-only mount. A variable holding
+    /// named trees ([`Tree::named`]: a Nix store, whose paths name their
     /// contents) is always mounted so: programs see the store they were
     /// built for (Python doesn't write `__pycache__` into it), and nothing
     /// can hold other contents under a store path's name.
@@ -712,9 +692,9 @@ impl Files {
         // system (written in place, made at each open): not one.
         let overlaid = var.is_some();
         if overlaid {
-            self.tracked.borrow_mut().push(Reads::new(fs, latest, var, at.as_bytes()));
+            self.tracked.borrow_mut().push(Reads::new(fs, latest, var.zip(shows), at.as_bytes()));
         }
-        let read_only = read_only || var.is_some_and(|v| matches!(v.kind(), Kind::Named(_)));
+        let read_only = read_only || var.is_some_and(|v| v.tree().name().is_some());
         self.mounts.borrow_mut().push(Mount { at, fs, under: Under { overlaid, read_only }, point_in_layer, shows });
         self
     }

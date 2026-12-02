@@ -20,10 +20,10 @@
 //! (the default) always executes; the action cache
 //! (`purebin_host::cache`, picked once in setup with `cache.use_for_runs()`)
 //! answers from a stored execution whose reads hold, or waits for one with
-//! the same key in flight. A content-addressed input (a store path:
-//! [`Kind::Named`]) counts by its identity while
-//! the run decides, so it's fetched only if the run must execute: a run
-//! the engine answers never reads it. Runs are deterministic by the harness's design:
+//! the same key in flight. An input holding a named tree (a store path:
+//! [`Tree::named`]) counts by its identities while the run decides, so
+//! it's fetched only if the run must execute: a run the engine answers
+//! never reads it. Runs are deterministic by the harness's design:
 //! a run's exit status and output tree depend only on its inputs (the
 //! terminal output isn't part of the result).
 
@@ -43,7 +43,7 @@ use core::cell::{Cell, RefCell};
 
 use purebin_graph::{Node, Step};
 use execution::{Execution, State as ExecutionState, TERMINAL_KEPT};
-use crate::fs::{Kind, Mounted, Reads, Tree, Var};
+use crate::fs::{Mounted, Reads, Tree, Var};
 use tool::Worker;
 
 /// The first retry after an aborted execution (ms), unless the tool says
@@ -74,24 +74,17 @@ impl In {
         self.0
     }
 
-    /// Its identity, if it's content-addressed ([`Kind::Named`]: a store
-    /// path, a directory in one): known before it's fetched, and what its
-    /// reads are relative to. A run decides with it alone and needs the
-    /// tree only to execute.
-    fn named(self) -> Option<alloc::rc::Rc<str>> {
-        match self.0.kind() {
-            Kind::Named(id) => Some(id),
-            _ => None,
-        }
+    /// True if its tree is named ([`Tree::named`]: a store path, a
+    /// directory in one): what was read of it is known by identity before
+    /// its contents are here, so a run decides without them and needs
+    /// them only to execute.
+    fn named(self) -> bool {
+        self.0.tree().name().is_some()
     }
 
-    /// True if what was read of it (`set`, exported) is still so: a
-    /// content-addressed input's by its identity, others path by path.
+    /// True if what was read of it (`set`, exported) is still so.
     fn holds(self, set: &[u8]) -> bool {
-        match self.named() {
-            Some(id) => Reads::hold_named(&id, set),
-            None => Reads::hold_in(self.0, set),
-        }
+        Reads::hold_in(self.0, set)
     }
 
     /// What it is (its identity, for reusing a run asked for again).
@@ -139,8 +132,8 @@ enum State {
     /// An execution with its key is in flight (a worker, for these inputs
     /// or earlier ones, or another run's): ask again once it's ready.
     Waiting(&'static dyn Node),
-    /// Nothing stored holds: it must execute, once its content-addressed
-    /// inputs' trees are here (only now are they its inputs: fetched).
+    /// Nothing stored holds: it must execute, once its named inputs'
+    /// contents are here (only now are they its inputs: fetched).
     Fetching,
     /// A worker executes it.
     Running(&'static Worker),
@@ -152,8 +145,8 @@ enum State {
 /// inputs are and it has its exit status and output for them; its output
 /// ([`output`](Run::output)) only after a success. When they
 /// change, it asks the engine again (a hit if what it read still holds),
-/// and the tool executes only on a miss (then its content-addressed
-/// inputs are fetched first: until then they count by identity); an
+/// and the tool executes only on a miss (then its named inputs'
+/// contents are fetched first: until then they count by identity); an
 /// execution in flight is
 /// cancelled if something it has read changed, and one the kernel
 /// aborted is tried again after a backoff. Behind a run that failed (its
@@ -327,8 +320,8 @@ impl Run {
     }
 
     /// What it is a function of, as a hash: its key (tool, arguments,
-    /// environment, label, binary) and its inputs (their hashes, or
-    /// identities): while it executes, those its execution started with
+    /// environment, label, binary) and its inputs (their trees' hashes):
+    /// while it executes, those its execution started with
     /// (an input changed in a way the execution didn't read leaves it as
     /// it is, and so its identity), else as they are now. The same
     /// identity, the same result (a server serves the same answers:
@@ -391,15 +384,10 @@ impl Run {
         self.argv.join(" ")
     }
 
-    /// Its inputs as they are now: each variable's tree's hash; an input
-    /// run's result (its status and output, which a failure changes even
-    /// though its last good output stays).
+    /// Its inputs as they are now: each variable's tree's hash (a named
+    /// tree's, over its name: fetching it changes nothing).
     fn hashes(&self) -> Vec<[u8; 32]> {
-        self.inputs.iter().map(|i| match i.named() {
-            // Its identity, not its tree: fetching it changes nothing.
-            Some(id) => purebin_machine::hash::sha256(id.as_bytes()),
-            None => i.var().tree().hash(),
-        }).collect()
+        self.inputs.iter().map(|i| i.var().tree().hash()).collect()
     }
 
     /// Asks the engine: its result, an execution in flight to wait for,
@@ -425,9 +413,9 @@ impl Run {
             started = Some(w);
             w as &'static dyn Node
         };
-        // It can execute only with its content-addressed inputs here; until
+        // It can execute only with its named inputs' contents here; until
         // then the engine only says whether something stored holds.
-        let here = inputs.iter().filter(|i| i.named().is_some()).all(|i| i.var().ready());
+        let here = inputs.iter().filter(|i| i.named()).all(|i| i.var().ready());
         let answer = engine::engine().decide(&self.key, &holds, here.then_some(&mut start as &mut dyn FnMut() -> &'static dyn Node));
         let state = match answer {
             Answer::Hit(status, tree, terminal, reads) => {
@@ -466,14 +454,14 @@ impl Node for Run {
     }
 
     /// Its inputs (variables, other runs), and the execution it waits for.
-    /// A content-addressed input only once it must execute (`Fetching`,
+    /// A named input only once it must execute (`Fetching`,
     /// `Running`): to decide, its identity is enough, so nothing fetches it
     /// for a run the engine answers.
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         let contents = matches!(*self.state.borrow(), State::Fetching | State::Running(_));
         for i in &self.inputs {
             match *i {
-                In(v) if contents || i.named().is_none() => each(v),
+                In(v) if contents || !i.named() => each(v),
                 _ => {}
             }
         }

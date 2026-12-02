@@ -6,11 +6,10 @@
 //! given, for each run, the tree the variable holds when the run starts:
 //! a publish during the run replaces the variable's tree, while the run
 //! keeps reading the one it was given. A value can't change under a
-//! running program, whatever the variable is. (The graph decides when a
-//! run starts, not what it sees afterwards: the scheduler goes on while
-//! the program blocks, and a producer may publish then. Per-run stability
-//! used to be opt-in per file system, and a map's reader once missed it:
-//! `programs/trees` checks this.) Mounting one live (a
+//! running program, whatever the variable is: the graph decides when a
+//! run starts, not what it sees afterwards (the scheduler goes on while
+//! the program blocks, and a producer may publish then: `programs/trees`
+//! checks this). Mounting one live (a
 //! viewer: [`Files::mount_live`](super::Files::mount_live)) shows its
 //! current tree at each look instead.
 
@@ -19,7 +18,7 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use super::{Access, FileSystem, Kind, Tree};
+use super::{Access, FileSystem, Tree};
 use crate::fd::{OpenFile, Stat};
 use purebin_graph::Node;
 use purebin_machine::syscall::Errno;
@@ -28,13 +27,9 @@ use purebin_machine::syscall::Errno;
 /// program mounting it is given one tree per run. As a node of the
 /// kernel's graph, it's ready when its tree is the value to use.
 pub trait Var: Node {
-    /// The tree it holds now.
+    /// The tree it holds now (named, [`Tree::named`], if a name says its
+    /// contents: then the name is there before the contents are).
     fn tree(&self) -> Tree;
-    /// What a cache key needs of a run's reads of it ([`Kind`]): tracked,
-    /// unless its trees name themselves (a closure's store paths).
-    fn kind(&self) -> Kind {
-        Kind::Tracked
-    }
 }
 
 /// A tree shown as a file system, made once per tree held. Replaced by
@@ -185,9 +180,6 @@ impl Var for LastReady {
         self.refresh();
         self.last.borrow().clone().unwrap_or_else(Tree::empty)
     }
-    fn kind(&self) -> Kind {
-        self.input.kind()
-    }
 }
 
 /// The directory at `path` of what `var` holds, as a variable of its own
@@ -220,8 +212,5 @@ impl Node for Subtree {
 impl Var for Subtree {
     fn tree(&self) -> Tree {
         self.var.tree().subtree(self.path).unwrap_or_else(|| self.empty.clone())
-    }
-    fn kind(&self) -> Kind {
-        self.var.kind()
     }
 }

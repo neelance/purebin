@@ -19,9 +19,12 @@
 //!   directory's names as opened (for listings);
 //! - a link's target, if it was followed or read.
 //!
-//! For a content-addressed file system ([`Kind::Named`]: the Nix store)
-//! only names are recorded (what exists, as what), with its identity: a
-//! file's name already says its contents.
+//! What the tree identifies itself ([`Tree::identity`](super::Tree::identity):
+//! a named tree's paths, by its name and the path) is recorded by that
+//! identity instead, whatever was observed of it: checking it again needs
+//! no contents (a store path's, before it's fetched). A named tree is an
+//! input as a whole: its root's identity is recorded at each run's start,
+//! read or not (the world: nothing of it is read).
 //!
 //! [`Reads::changed`] asks the file system again for each and names the
 //! first path that differs. If two observations of the same path in one
@@ -43,7 +46,9 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use super::{Access, FileSystem, Kind};
+use alloc::string::String;
+
+use super::{Access, FileSystem, Tree};
 use purebin_machine::hash::{Sha256, sha256};
 use crate::fd::{OpenFile, S_IFDIR, S_IFLNK, Stat};
 use purebin_machine::syscall::Errno;
@@ -58,6 +63,8 @@ struct Seen {
     /// SHA-256 of a file's contents or a directory's names.
     contents: Option<[u8; 32]>,
     link: Option<Vec<u8>>,
+    /// Its identity, as the tree gave it (then nothing else is recorded).
+    id: Option<String>,
 }
 
 /// The reads of one program from one file system (see the
@@ -71,9 +78,9 @@ pub struct Reads {
     seen: RefCell<BTreeMap<Vec<u8>, Seen>>,
     /// A path observed differently twice in this run.
     inconsistent: RefCell<Option<Vec<u8>>>,
-    /// For a [`Kind::Named`] file system: its identity (recorded as the
-    /// entry [`NAMED`]); only names are recorded.
-    named: bool,
+    /// What shows the variable to the run: the tree that identifies its
+    /// paths ([`Tree::identity`]).
+    shows: Option<&'static super::var::Shows>,
     /// How often [`changed`](Reads::changed) compared every path with
     /// the file system (for tests and the summary).
     rechecks: core::cell::Cell<u32>,
@@ -83,15 +90,12 @@ pub struct Reads {
     verified: RefCell<Option<super::Tree>>,
 }
 
-/// The entry holding a [`Kind::Named`] file system's identity (no path
-/// has a NUL).
-const NAMED: &[u8] = b"\0named";
-
 impl Reads {
-    #[doc(hidden)]
-    pub fn new(fs: &'static dyn FileSystem, latest: &'static dyn FileSystem, var: Option<&'static dyn super::Var>, at: &[u8]) -> &'static Reads {
-        let named = var.is_some_and(|v| matches!(v.kind(), Kind::Named(_)));
-        let reads: &'static Reads = Box::leak(Box::new(Reads { fs, latest, at: at.to_vec(), seen: RefCell::default(), inconsistent: RefCell::default(), named, rechecks: core::cell::Cell::new(0), var, verified: RefCell::new(None) }));
+    /// The reads from `fs` (a per-run view of `latest`, or `latest`),
+    /// mounted at `at`: of `var` shown by `shows`, if it's a variable.
+    pub(super) fn new(fs: &'static dyn FileSystem, latest: &'static dyn FileSystem, var: Option<(&'static dyn super::Var, &'static super::var::Shows)>, at: &[u8]) -> &'static Reads {
+        let (var, shows) = (var.map(|v| v.0), var.map(|v| v.1));
+        let reads: &'static Reads = Box::leak(Box::new(Reads { fs, latest, at: at.to_vec(), seen: RefCell::default(), inconsistent: RefCell::default(), shows, rechecks: core::cell::Cell::new(0), var, verified: RefCell::new(None) }));
         reads.clear();
         reads
     }
@@ -122,8 +126,19 @@ impl Reads {
         }
     }
 
+    /// True if the tree the run sees identifies `path` itself: then its
+    /// identity is recorded, and nothing else of it.
+    fn identified(&self, path: &[u8]) -> bool {
+        let Some(id) = self.shows.and_then(|s| s.tree().identity(path)) else { return false };
+        self.note(path, id, |s| &mut s.id);
+        true
+    }
+
     /// A lookup of `path` and what it found.
     pub(super) fn looked_up(&self, path: &[u8], result: Result<usize, Errno>) {
+        if self.identified(path) {
+            return;
+        }
         if let Some(kind) = kind_of(self.fs, result) {
             self.note(path, kind, |s| &mut s.kind);
         }
@@ -131,24 +146,27 @@ impl Reads {
 
     /// A `stat` of `path`.
     pub(super) fn stated(&self, path: &[u8], st: &Stat) {
-        if self.named && st.file_type() != S_IFDIR {
-            return; // its name says it
+        if self.identified(path) {
+            return;
         }
         self.note(path, (st.mode, st.size), |s| &mut s.meta);
     }
 
     /// `path` opened as `file` (node `node`).
     pub(super) fn opened(&self, path: &[u8], node: usize, file: &Rc<dyn OpenFile>) {
-        let dir = file.stat().file_type() == S_IFDIR;
-        if self.named && !dir {
-            return; // its name says it
+        if self.identified(path) {
+            return;
         }
+        let dir = file.stat().file_type() == S_IFDIR;
         let hash = if dir { listing_hash(self.fs, node) } else { contents_hash(&**file) };
         self.note(path, hash, |s| &mut s.contents);
     }
 
     /// The target of link `path`.
     pub(super) fn read_link(&self, path: &[u8], target: &[u8]) {
+        if self.identified(path) {
+            return;
+        }
         self.note(path, target.to_vec(), |s| &mut s.link);
     }
 
@@ -168,7 +186,7 @@ impl Reads {
         }
         self.rechecks.set(self.rechecks.get() + 1);
         let seen = self.seen.borrow().clone();
-        let changed = seen.into_iter().find(|(path, was)| observe(self.latest, Some(self.latest), &self.var.map_or(Kind::Tracked, |v| v.kind()), path, was) != *was).map(|(path, _)| self.full(&path));
+        let changed = seen.into_iter().find(|(path, was)| observe(self.latest, Some(self.latest), tree.as_ref(), path, was) != *was).map(|(path, _)| self.full(&path));
         if changed.is_none() {
             *self.verified.borrow_mut() = tree;
         }
@@ -184,24 +202,20 @@ impl Reads {
 
     /// How many paths were seen.
     pub fn len(&self) -> usize {
-        self.seen.borrow().len() - usize::from(self.named)
+        self.seen.borrow().len()
     }
 
     /// Forgets everything (for a new run of the program).
     pub fn clear(&self) {
-        let mut seen = self.seen.borrow_mut();
-        seen.clear();
-        // The identity this run starts with.
-        if let Some(Kind::Named(id)) = self.var.map(|v| v.kind()) {
-            seen.insert(NAMED.to_vec(), Seen { link: Some(id.as_bytes().to_vec()), ..Seen::default() });
-        }
+        self.seen.borrow_mut().clear();
         *self.inconsistent.borrow_mut() = None;
         *self.verified.borrow_mut() = None;
+        self.identified(b""); // a named tree: its name, read or not
     }
 
     /// One line per path seen, sorted: the path (as the program saw it), then
     /// what was seen: `missing`, `file`/`dir`/`link`, `mode 100644 size 12`,
-    /// `sha256 0123abcd` (first 4 bytes), `-> target`.
+    /// `sha256 0123abcd` (first 4 bytes), `-> target`, `is <identity>`.
     pub fn lines(&self) -> Vec<alloc::string::String> {
         lines(&self.at, &self.seen.borrow())
     }
@@ -216,7 +230,7 @@ impl Reads {
 
     /// The observations as text, one line per path, sorted: the path
     /// (within the file system), then kind, mode and size, content hash,
-    /// link target, separated by tabs (`-`: not observed). For the cache:
+    /// link target, identity, separated by tabs (`-`: not observed). For the cache:
     /// [`hold_in`](Self::hold_in) checks it against an input again.
     #[doc(hidden)]
     pub fn export(&self) -> Vec<u8> {
@@ -243,6 +257,11 @@ impl Reads {
                 Some(t) => out.extend_from_slice(t),
                 None => out.push(b'-'),
             }
+            out.push(b'\t');
+            match &s.id {
+                Some(id) => out.extend_from_slice(id.as_bytes()),
+                None => out.push(b'-'),
+            }
             out.push(b'\n');
         }
         out
@@ -250,39 +269,23 @@ impl Reads {
 
     /// True if `var`'s tree, as it is now, looks as `exported` (one read
     /// set) says: a recorded run's reads checked against an input without
-    /// mounting it.
+    /// mounting it. What the tree identifies by name is checked by its
+    /// identity alone: a store path's reads hold before it's fetched.
     #[doc(hidden)]
     pub fn hold_in(var: &dyn super::Var, exported: &[u8]) -> bool {
-        holds(&var.tree().view(), None, var.kind(), exported)
+        let tree = var.tree();
+        let view = tree.view();
+        parse(exported).is_some_and(|seen| seen.iter().all(|(path, was)| observe(&view, None, Some(&tree), path, was) == *was))
     }
-
-    /// True if `exported` (one read set of a content-addressed input,
-    /// [`Kind::Named`]) was recorded relative to `identity`: then every
-    /// path it read is as it was, since the identity names the contents.
-    /// Needs no tree: answered before the input is fetched.
-    #[doc(hidden)]
-    pub fn hold_named(identity: &str, exported: &[u8]) -> bool {
-        parse(exported).is_some_and(|seen| seen.get(NAMED).and_then(|s| s.link.as_deref()) == Some(identity.as_bytes()))
-    }
-
 }
 
-/// True if `fs` (of kind `kind`) looks as `exported` says, in every way
-/// it was observed. `lasting`: `fs` itself, if it lives for the run (its
-/// files can be opened, for one without [`contents`](FileSystem::contents)).
-fn holds(fs: &dyn FileSystem, lasting: Option<&'static dyn FileSystem>, kind: Kind, exported: &[u8]) -> bool {
-    parse(exported).is_some_and(|seen| seen.iter().all(|(path, was)| observe(fs, lasting, &kind, path, was) == *was))
-}
-
-/// `path` as `fs` (of kind `kind`) has it now, in the ways `was` observed
-/// it (`lasting`: as for [`holds`]).
-fn observe(fs: &dyn FileSystem, lasting: Option<&'static dyn FileSystem>, kind: &Kind, path: &[u8], was: &Seen) -> Seen {
-    if path == NAMED {
-        let id = match kind {
-            Kind::Named(id) => Some(id.as_bytes().to_vec()),
-            _ => None,
-        };
-        return Seen { link: id, ..Seen::default() };
+/// `path` as `fs` (a view of `tree`, if there is one) has it now, in the
+/// ways `was` observed it; by the tree's identity if it was observed so.
+/// `lasting`: `fs` itself, if it lives for the run (its files can be
+/// opened, for one without [`contents`](FileSystem::contents)).
+fn observe(fs: &dyn FileSystem, lasting: Option<&'static dyn FileSystem>, tree: Option<&Tree>, path: &[u8], was: &Seen) -> Seen {
+    if was.id.is_some() {
+        return Seen { id: tree.and_then(|t| t.identity(path)), ..Seen::default() };
     }
     let node = fs.lookup(path);
     let mut now = Seen::default();
@@ -348,7 +351,7 @@ fn parse(text: &[u8]) -> Option<BTreeMap<Vec<u8>, Seen>> {
     let mut seen = BTreeMap::new();
     for line in text.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
         let f: Vec<&[u8]> = line.split(|&b| b == b'\t').collect();
-        let [path, kind, meta, contents, link] = f[..] else { return None };
+        let [path, kind, meta, contents, link, id] = f[..] else { return None };
         let num = |s: &[u8], radix| core::str::from_utf8(s).ok().and_then(|s| i64::from_str_radix(s, radix).ok());
         let mut s = Seen::default();
         if kind != b"-" {
@@ -371,6 +374,9 @@ fn parse(text: &[u8]) -> Option<BTreeMap<Vec<u8>, Seen>> {
         if link != b"-" {
             s.link = Some(link.to_vec());
         }
+        if id != b"-" {
+            s.id = Some(String::from_utf8(id.to_vec()).ok()?);
+        }
         seen.insert(path.to_vec(), s);
     }
     Some(seen)
@@ -380,10 +386,8 @@ fn parse(text: &[u8]) -> Option<BTreeMap<Vec<u8>, Seen>> {
 /// `at` (no leading `/`).
 fn lines(at: &[u8], seen: &BTreeMap<Vec<u8>, Seen>) -> Vec<alloc::string::String> {
     use alloc::format;
-    use alloc::string::String;
     seen
         .iter()
-        .filter(|(path, _)| path.as_slice() != NAMED)
         .map(|(path, s)| {
             let mut line = String::from_utf8_lossy(&full(at, path)).into_owned();
             match s.kind {
@@ -404,6 +408,10 @@ fn lines(at: &[u8], seen: &BTreeMap<Vec<u8>, Seen>) -> Vec<alloc::string::String
             if let Some(t) = &s.link {
                 line.push_str(" -> ");
                 line.push_str(core::str::from_utf8(t).unwrap_or("?"));
+            }
+            if let Some(id) = &s.id {
+                line.push_str(" is ");
+                line.push_str(id);
             }
             line
         })

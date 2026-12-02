@@ -15,6 +15,14 @@
 //! first asked and kept in each node: equal contents, equal hash, however
 //! they were built.
 //!
+//! A tree may be *named* ([`Tree::named`]): what is in it is then
+//! identified by the name and its path ([`Tree::identity`]), not by its
+//! contents, so its identities are known before its contents are here (a
+//! store path's tree, before it's fetched), and an empty tree can stand
+//! for a value (the world, what a server serves). Read tracking records
+//! these identities ([`Reads`](super::Reads)); several identities for
+//! the same contents only cost a cache miss.
+//!
 //! A snapshot of a file system that changes ([`Snapshot`](super::Snapshot):
 //! a host directory) is a tree too, filled on demand: what is at a path,
 //! a directory's names, a file's contents are taken from the file system
@@ -44,7 +52,11 @@ use purebin_machine::syscall::Errno;
 /// An immutable tree of files, directories and links: an update returns
 /// a new tree sharing everything it didn't touch; cloning shares it.
 #[derive(Clone)]
-pub struct Tree(Rc<Dir>);
+pub struct Tree {
+    root: Rc<Dir>,
+    /// What identifies its contents, if a name does ([`Tree::named`]).
+    name: Option<Rc<str>>,
+}
 
 #[derive(Default)]
 struct Dir {
@@ -260,18 +272,46 @@ fn put(dir: &Dir, path: &[Rc<[u8]>], entry: Option<Entry>) -> Dir {
 impl Tree {
     /// A tree with nothing in it.
     pub fn empty() -> Tree {
-        Tree(Rc::new(Dir::default()))
+        Tree::of(Rc::new(Dir::default()))
+    }
+
+    fn of(root: Rc<Dir>) -> Tree {
+        Tree { root, name: None }
+    }
+
+    /// This tree, named `name`: what is at a path of it is identified by
+    /// the name and the path ([`identity`](Self::identity)), not by its
+    /// contents, which needn't be here yet. For contents a name already
+    /// says: a store path's (`/nix/store/<hash>-<name>`), or a value an
+    /// empty tree stands for (the world: [`world`](crate::run::world)).
+    /// An update makes an unnamed tree.
+    pub fn named(self, name: impl Into<Rc<str>>) -> Tree {
+        Tree { root: self.root, name: Some(name.into()) }
+    }
+
+    /// Its name, if it's named ([`named`](Self::named)).
+    pub fn name(&self) -> Option<&Rc<str>> {
+        self.name.as_ref()
+    }
+
+    /// What identifies what is at `path` (normalized, relative to its
+    /// root), if the tree says: a named tree's name and the path. `None`:
+    /// identified by what is there (its kind, contents, target).
+    pub fn identity(&self, path: &[u8]) -> Option<String> {
+        let name = self.name.as_deref()?;
+        let path = String::from_utf8_lossy(path);
+        Some(if path.is_empty() { String::from(name) } else { alloc::format!("{name}/{path}") })
     }
 
     /// A snapshot of `origin`'s file system: nothing taken yet.
     pub(super) fn snapshot(origin: Origin) -> Tree {
-        Tree(Rc::new(Dir { lazy: Some(Lazy { origin: Rc::new(origin), path: Vec::new(), seen: RefCell::default(), names: OnceCell::new() }), ..Dir::default() }))
+        Tree::of(Rc::new(Dir { lazy: Some(Lazy { origin: Rc::new(origin), path: Vec::new(), seen: RefCell::default(), names: OnceCell::new() }), ..Dir::default() }))
     }
 
     fn with(&self, path: &str, entry: Option<Entry>) -> Tree {
         let parts = components(path.as_bytes());
         assert!(!parts.is_empty(), "tree: {path} is the root");
-        Tree(Rc::new(put(&self.0, &parts, entry)))
+        Tree::of(Rc::new(put(&self.root, &parts, entry)))
     }
 
     /// This tree with a file at `path` holding `bytes` (mode 0644);
@@ -309,7 +349,7 @@ impl Tree {
     }
 
     fn entry(&self, path: &[u8]) -> Option<Entry> {
-        let mut cur = Entry::Dir(self.0.clone());
+        let mut cur = Entry::Dir(self.root.clone());
         for name in components(path) {
             let Entry::Dir(d) = cur else { return None };
             cur = d.get(&name)?;
@@ -335,9 +375,9 @@ impl Tree {
         }
     }
 
-    /// True if it is `other` (the same root, not equal contents).
+    /// True if it is `other` (the same root and name, not equal contents).
     pub fn is(&self, other: &Tree) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
+        Rc::ptr_eq(&self.root, &other.root) && self.name == other.name
     }
 
     /// True if both trees hold the same node at `path`: shared, not a copy
@@ -351,9 +391,18 @@ impl Tree {
 
     /// A SHA-256 over its contents (each directory's over its sorted
     /// entries; kept in each node once computed): equal contents, equal
-    /// hash, however the trees were built.
+    /// hash, however the trees were built. A named tree's is over its
+    /// name: the same before its contents are here and after.
     pub fn hash(&self) -> [u8; 32] {
-        self.0.hash()
+        match &self.name {
+            Some(name) => {
+                let mut h = Sha256::new();
+                h.update(b"named\0");
+                h.update(name.as_bytes());
+                h.finish()
+            }
+            None => self.root.hash(),
+        }
     }
 
     /// Everything in `fs` as a tree: files (executable if any `x` bit is
@@ -394,15 +443,18 @@ impl Tree {
             }
         }
         let mut out = Vec::new();
-        go(&self.0, "", &mut out);
+        go(&self.root, "", &mut out);
         out
     }
 
     /// The directory at `path` as a tree of its own, if there is one
-    /// (shared, not copied).
+    /// (shared, not copied); of a named tree, named by its identity there.
     pub fn subtree(&self, path: &str) -> Option<Tree> {
         match self.entry(path.as_bytes())? {
-            Entry::Dir(d) => Some(Tree(d)),
+            Entry::Dir(d) => {
+                let id = self.identity(Path::parse(path.as_bytes()).ok()?.as_bytes());
+                Some(Tree { root: d, name: id.map(Rc::from) })
+            }
             _ => None,
         }
     }
@@ -411,7 +463,7 @@ impl Tree {
     /// at it: `lookup`, `contents`, [`walk`](super::walk)). Files opened
     /// from it stay readable after it goes.
     pub fn view(&self) -> TreeFs {
-        TreeFs(Rc::new(View { dev: super::next_dev(), nodes: RefCell::new(alloc::vec![(Entry::Dir(self.0.clone()), 0)]), index: RefCell::default() }))
+        TreeFs(Rc::new(View { dev: super::next_dev(), nodes: RefCell::new(alloc::vec![(Entry::Dir(self.root.clone()), 0)]), index: RefCell::default() }))
     }
 }
 
@@ -498,7 +550,7 @@ impl TreeBuilder {
 
     /// `tree` at `path` (a directory: shared, not copied).
     pub fn tree(&mut self, path: &str, tree: Tree) {
-        self.put(path, Some(Build::Done(Entry::Dir(tree.0))));
+        self.put(path, Some(Build::Done(Entry::Dir(tree.root))));
     }
 
     /// A symbolic link at `path` to `target`.
@@ -509,7 +561,7 @@ impl TreeBuilder {
     /// Everything at the top of `tree` at the top of this one, shared
     /// (directories of the same name are merged).
     pub fn merge(&mut self, tree: &Tree) {
-        for (name, e) in tree.0.entries().iter() {
+        for (name, e) in tree.root.entries().iter() {
             match (e, self.root.entries.get(name)) {
                 (Entry::Dir(_), Some(_)) => {
                     let sub = self.root.sub(name);
@@ -525,7 +577,7 @@ impl TreeBuilder {
     }
 
     pub fn finish(self) -> Tree {
-        Tree(self.root.freeze())
+        Tree::of(self.root.freeze())
     }
 }
 

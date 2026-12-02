@@ -240,7 +240,7 @@ impl Net {
     /// the action cache) while it doesn't. Its tree is empty: the client
     /// reads the port, not files.
     pub fn serving(&'static self, port: u16, server: &'static dyn Server) -> &'static Serving {
-        Box::leak(Box::new(Serving { net: self, port, server }))
+        Box::leak(Box::new(Serving { net: self, port, server, tree: core::cell::RefCell::new(purebin_posix::fs::Tree::empty()) }))
     }
 
     /// `root` with `/etc/hosts` (the allowed hosts' addresses), as a
@@ -904,6 +904,8 @@ pub struct Serving {
     net: &'static Net,
     port: u16,
     server: &'static dyn Server,
+    /// The tree it last held (kept while what's served is the same).
+    tree: core::cell::RefCell<purebin_posix::fs::Tree>,
 }
 
 impl purebin_graph::Node for Serving {
@@ -929,11 +931,13 @@ impl From<&'static Serving> for purebin_posix::fs::Mounted {
 /// as a whole.
 impl purebin_posix::fs::Var for Serving {
     fn tree(&self) -> purebin_posix::fs::Tree {
-        purebin_posix::fs::Tree::empty()
-    }
-    fn kind(&self) -> purebin_posix::fs::Kind {
         let id = self.server.identity().unwrap_or_else(|| String::from("unknown"));
-        purebin_posix::fs::Kind::Named(alloc::rc::Rc::from(format!("serving {} {id}", self.port)))
+        let name = format!("serving {} {id}", self.port);
+        let mut tree = self.tree.borrow_mut();
+        if tree.name().is_none_or(|n| **n != *name) {
+            *tree = purebin_posix::fs::Tree::empty().named(name);
+        }
+        tree.clone()
     }
 }
 
