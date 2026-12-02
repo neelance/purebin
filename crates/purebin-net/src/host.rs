@@ -133,7 +133,7 @@ pub(super) struct HostNet {
 }
 
 fn now() -> Instant {
-    Instant::from_micros((purebin_posix::time::uptime_ns() / 1000) as i64)
+    Instant::from_micros((purebin_machine::clock::uptime_ns() / 1000) as i64)
 }
 
 /// The kernel's own address and its card's MAC (`opt/purebin/net`:

@@ -41,7 +41,8 @@ use purebin_machine::args::{FdNum, UserPtr};
 use purebin_machine::handler;
 use crate::fd::{EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, O_RDWR, Open, OpenFile, Stat, block_until_ready, new_anon_inode};
 use crate::console::PollFd;
-use crate::time::{Timespec, deadline_after, timespec_ns, uptime_ns};
+use crate::time::{Timespec, deadline_after, timespec_ns};
+use purebin_machine::clock::uptime_ns;
 use purebin_machine::syscall::{Ctx, Errno};
 
 

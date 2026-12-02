@@ -565,7 +565,7 @@ impl View {
             Entry::File(f) => (S_IFREG | if f.exec { 0o755 } else { 0o644 }, f.size, 1),
             Entry::Link(target) => (S_IFLNK | 0o777, target.len(), 1),
         };
-        Stat::node(self.dev, node, mode, nlink, size, crate::time::BOOT_EPOCH)
+        Stat::node(self.dev, node, mode, nlink, size, purebin_machine::clock::BOOT_EPOCH)
     }
 }
 

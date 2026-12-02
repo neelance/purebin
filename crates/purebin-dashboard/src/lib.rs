@@ -165,7 +165,7 @@ impl Dashboard {
             })
             .collect();
         let links = self.links.borrow().iter().map(|&(label, port)| Link { label, port }).collect();
-        json(&State { uptime_ms: purebin_posix::time::uptime_ns() / 1_000_000, runs, links })
+        json(&State { uptime_ms: purebin_machine::clock::uptime_ns() / 1_000_000, runs, links })
     }
 
 }

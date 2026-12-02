@@ -146,7 +146,7 @@ pub struct Table {
 
 /// Current wall-clock time in seconds (see [`purebin_posix::time`](crate::time)).
 fn now() -> u64 {
-    crate::time::BOOT_EPOCH + crate::time::uptime_ns() / 1_000_000_000
+    purebin_machine::clock::BOOT_EPOCH + purebin_machine::clock::uptime_ns() / 1_000_000_000
 }
 
 impl Table {
@@ -159,7 +159,7 @@ impl Table {
             open: 0,
             dir: true,
             link: None,
-            mtime: crate::time::BOOT_EPOCH,
+            mtime: purebin_machine::clock::BOOT_EPOCH,
             exec: false,
             whiteout: false,
             opaque: false,
@@ -184,7 +184,7 @@ impl Table {
         let idx = self.create(path.as_bytes()).expect("Ram::file: path too long or under a file");
         let f = self.file_mut(idx);
         f.data = data;
-        f.mtime = crate::time::BOOT_EPOCH;
+        f.mtime = purebin_machine::clock::BOOT_EPOCH;
     }
 
     /// Why the last failed operation failed, if it was a kernel limit (out

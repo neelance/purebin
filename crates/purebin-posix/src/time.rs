@@ -6,7 +6,7 @@
 use purebin_machine::args::UserPtr;
 use purebin_machine::handler;
 use purebin_machine::syscall::{Errno, SysResult};
-pub use purebin_machine::clock::{BOOT_EPOCH, uptime_ns};
+use purebin_machine::clock::{BOOT_EPOCH, uptime_ns};
 use core::arch::asm;
 
 /// `struct timespec { i64 tv_sec; i64 tv_nsec; }`

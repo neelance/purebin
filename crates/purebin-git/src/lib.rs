@@ -34,7 +34,8 @@
 //! commit id pins the content; the kernel checks that the clone's `HEAD`
 //! is that commit. Checkouts of one `Git` run one after another.
 //!
-//! **The fetcher**: git ([`GIT`], with nixpkgs' CA bundle [`CACERT`]),
+//! **The fetcher**: git ([`GIT`], with the downloads' CA bundle,
+//! [`purebin_fetch::download::CACERT`]),
 //! fetched by [`purebin_fetch::nix`] when a checkout needs it, as
 //! processes ([`purebin_posix::spawn`]): git with its files
 //! (each command's layer) and pipes, starting git again (`index-pack`,
@@ -84,8 +85,7 @@ pub mod syscalls;
 /// The fetcher: nixpkgs' gitMinimal 2.56.0 for aarch64-linux (Hydra build
 /// 352370942).
 pub const GIT: &str = "/nix/store/lq3vw8dbnfxql6crlx2jfinppdpgz9j6-git-minimal-2.56.0";
-/// Mozilla's CA bundle for it: the fetcher's (nixpkgs' cacert 3.131.1).
-pub use purebin_fetch::download::CACERT;
+use purebin_fetch::download::CACERT;
 
 /// A checkout's revision: a commit id, or a name resolved on the remote
 /// ([`Git::resolve`]).

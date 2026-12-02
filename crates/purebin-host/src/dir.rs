@@ -136,7 +136,7 @@ impl Host {
     }
 
     fn stat_attr(&self, a: &Attr) -> Stat {
-        let t = purebin_posix::time::BOOT_EPOCH as i64;
+        let t = purebin_machine::clock::BOOT_EPOCH as i64;
         Stat {
             dev: self.dev,
             ino: a.qid.1,

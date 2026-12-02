@@ -197,7 +197,7 @@ handler! {
     /// in bytes), no swap, load 0, and the number of threads as `procs`.
     pub fn sysinfo(ctx, info: UserPtr<SysInfo>) -> SysResult {
         let s = SysInfo {
-            uptime: (crate::time::uptime_ns() / 1_000_000_000) as i64,
+            uptime: (purebin_machine::clock::uptime_ns() / 1_000_000_000) as i64,
             totalram: purebin_machine::mmu::RAM_SIZE as u64,
             freeram: purebin_machine::mmu::free_memory() as u64,
             procs: purebin_machine::thread::count() as u16,
@@ -235,7 +235,7 @@ handler! {
     /// in use (KiB), all other counters 0. Shortcut: the same for
     /// `RUSAGE_SELF`, `RUSAGE_THREAD` and `RUSAGE_CHILDREN`.
     pub fn getrusage(ctx, _who: i32, usage: UserPtr<[u64; 18]>) -> SysResult {
-        let ns = crate::time::uptime_ns();
+        let ns = purebin_machine::clock::uptime_ns();
         let mut r = [0u64; 18];
         r[0] = ns / 1_000_000_000; // ru_utime.tv_sec
         r[1] = ns % 1_000_000_000 / 1000; // ru_utime.tv_usec
