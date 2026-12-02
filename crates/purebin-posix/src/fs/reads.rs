@@ -44,9 +44,9 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 
 use super::{Access, FileSystem, Kind};
-use purebin::hash::{Sha256, sha256};
+use purebin_machine::hash::{Sha256, sha256};
 use crate::fd::{OpenFile, S_IFDIR, S_IFLNK, Stat};
-use purebin::syscall::Errno;
+use purebin_machine::syscall::Errno;
 
 /// What was seen of one path (`None`: not observed that way).
 #[derive(Clone, Default, PartialEq)]
@@ -235,7 +235,7 @@ impl Reads {
             }
             out.push(b'\t');
             match s.contents {
-                Some(h) => out.extend_from_slice(purebin::hash::hex(&h).as_bytes()),
+                Some(h) => out.extend_from_slice(purebin_machine::hash::hex(&h).as_bytes()),
                 None => out.push(b'-'),
             }
             out.push(b'\t');
@@ -299,7 +299,7 @@ fn observe(fs: &dyn FileSystem, lasting: Option<&'static dyn FileSystem>, kind: 
             Some(listing_hash(fs, node))
         } else {
             match fs.contents(node) {
-                Some(bytes) => Some(purebin::hash::sha256(&bytes)),
+                Some(bytes) => Some(purebin_machine::hash::sha256(&bytes)),
                 None => lasting.and_then(|fs| fs.open(node, Access::READ).ok()).map(|f| contents_hash(&*f)),
             }
         };

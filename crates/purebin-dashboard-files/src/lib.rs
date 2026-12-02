@@ -24,7 +24,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use purebin::Kernel;
+use purebin_machine::Kernel;
 use purebin_net::{Net, Sockets};
 use purebin_posix as sys;
 use purebin_posix::fd::Fds;
@@ -45,13 +45,13 @@ pub struct FileTree {
 /// until [`FileTree::show`].
 pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static FileTree {
     const _: () = assert!(PORT == 7001); // the argument below
-    let p = k.process(purebin::include_aligned!("../bin/files"), &["files", "7001"]);
+    let p = k.process(purebin_machine::include_aligned!("../bin/files"), &["files", "7001"]);
     p.named("files");
     k.serve(p); // runs for as long as the kernel does
     let fds = Fds::new(p);
     let files = Files::new(fds, Tree::empty().dir("/srv"));
     Sockets::new(net, fds).register(p);
-    purebin::syscalls!(p, {
+    purebin_machine::syscalls!(p, {
         // Rust's runtime and musl: memory, the main thread, signals.
         BRK               => sys::mem::brk,
         MMAP              => sys::mem::mmap,
@@ -89,7 +89,7 @@ impl FileTree {
     /// `"/node_modules"`).
     pub fn show(&self, at: &'static str, fs: impl Into<purebin_posix::fs::Mounted>) -> &Self {
         assert!(at.starts_with('/') && at.len() > 1 && !at[1..].contains('/'), "files: show a tree at a top-level path like \"/name\": {at}");
-        let path: &'static str = purebin::leak_str(format!("/srv{at}").as_bytes());
+        let path: &'static str = purebin_machine::leak_str(format!("/srv{at}").as_bytes());
         let fs = fs.into();
         self.shown.borrow_mut().push((at, fs));
         self.files.mount_live(path, fs); // the current state, not a run's snapshot
@@ -116,7 +116,7 @@ impl purebin_net::Server for FileTree {
         let mut text = String::from("files");
         for (at, m) in self.shown.borrow().iter() {
             let hash = match *m {
-                purebin_posix::fs::Mounted::Var(v) => purebin::hash::hex(&v.tree().hash()),
+                purebin_posix::fs::Mounted::Var(v) => purebin_machine::hash::hex(&v.tree().hash()),
                 purebin_posix::fs::Mounted::Fs(fs) => format!("fs {:p}", fs as *const dyn purebin_posix::fs::FileSystem as *const ()),
             };
             text += &format!(" {at}={hash}");

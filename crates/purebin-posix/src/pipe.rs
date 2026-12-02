@@ -27,10 +27,10 @@ use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use core::cell::{Cell, RefCell};
 
-use purebin::args::UserPtr;
-use purebin::handler;
+use purebin_machine::args::UserPtr;
+use purebin_machine::handler;
 use crate::fd::{EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, O_RDONLY, O_WRONLY, Open, OpenFile, S_IFIFO, Stat};
-use purebin::syscall::{Ctx, Errno};
+use purebin_machine::syscall::{Ctx, Errno};
 
 /// How many bytes a pipe holds before writers block (Linux's default).
 pub const CAPACITY: usize = 64 << 10;

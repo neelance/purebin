@@ -16,7 +16,7 @@
 //! namespaces. Bind handlers to an instance, never to one process's table:
 //! each process gets its own table from its setup function.
 //!
-//! Each module uses only the core and the modules before it: [`console`]
+//! Each module uses only the machine and the modules before it: [`console`]
 //! and [`mem`], then [`fd`], then [`fs`], [`poll`], [`pipe`] and the rest. The
 //! core never names a subsystem, and `fd` never names `fs`: so `fstat` is
 //! a descriptor call in `fd`, and `mmap` of a file is `fd`'s, calling
@@ -28,6 +28,11 @@
 #![no_std]
 
 extern crate alloc;
+
+/// The machine, for this crate's macros (`$crate::__machine::record!`):
+/// they work in crates that don't name it.
+#[doc(hidden)]
+pub use purebin_machine as __machine;
 
 pub mod console;
 pub mod fd;
@@ -44,7 +49,7 @@ pub mod spawn;
 pub mod thread;
 pub mod time;
 
-use purebin::handler;
+use purebin_machine::handler;
 
 handler! {
     /// Does nothing and returns 0. For syscalls whose effect the program
@@ -61,7 +66,7 @@ handler! {
     /// Unlike an unregistered syscall, this doesn't stop the kernel, and the
     /// registration documents the choice.
     pub fn unavailable(_ctx) -> SysResult {
-        Err(purebin::Errno::ENOSYS)
+        Err(purebin_machine::Errno::ENOSYS)
     }
 }
 
@@ -70,7 +75,7 @@ handler! {
     /// kernel built without networking. glibc's `getifaddrs` (netlink) then
     /// reports no interfaces; programs that need the network can't work.
     pub fn no_sockets(_ctx) -> SysResult {
-        Err(purebin::Errno::EAFNOSUPPORT)
+        Err(purebin_machine::Errno::EAFNOSUPPORT)
     }
 }
 

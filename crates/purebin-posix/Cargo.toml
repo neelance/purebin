@@ -5,5 +5,5 @@ edition = "2024"
 description = "Linux syscalls on files, descriptors, memory, processes and threads"
 
 [dependencies]
-purebin = { path = "../purebin" }
+purebin-machine = { path = "../purebin-machine" }
 virtio-drivers = { version = "0.13.0", default-features = false, features = ["alloc"] }

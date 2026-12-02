@@ -14,12 +14,12 @@
 //!   table: `fds.mmap()` ([`sys::fd`](crate::fd)), which copies the
 //!   file's bytes into memory from [`map_anonymous`].
 
-use purebin::mmu::{self, PAGE_SIZE, align_up};
-use purebin::args::{FdNum, UserPtr};
-use purebin::handler;
-use purebin::syscall::Errno;
+use purebin_machine::mmu::{self, PAGE_SIZE, align_up};
+use purebin_machine::args::{FdNum, UserPtr};
+use purebin_machine::handler;
+use purebin_machine::syscall::Errno;
 
-pub use purebin::process::{BRK_MAX, MMAP_BASE};
+pub use purebin_machine::process::{BRK_MAX, MMAP_BASE};
 
 const MAP_FIXED: u32 = 0x10;
 pub const MAP_ANONYMOUS: u32 = 0x20;
@@ -32,7 +32,7 @@ pub const STACK_GAP: usize = 256 << 20;
 /// Picks the address for a new anonymous mapping of `len` bytes (page-aligned)
 /// and reserves it as demand-zero memory. `ENOMEM` if it would come within
 /// [`STACK_GAP`] of the stack.
-fn alloc_range(ctx: &mut purebin::Ctx, len: usize) -> Result<usize, Errno> {
+fn alloc_range(ctx: &mut purebin_machine::Ctx, len: usize) -> Result<usize, Errno> {
     let mut p = ctx.process();
     let addr = p.mmap_next;
     let end = addr.checked_add(len).ok_or(Errno::ENOMEM)?;
@@ -116,7 +116,7 @@ handler! {
 /// `MAP_FIXED_NOREPLACE` (`EEXIST` if anything is there), otherwise where
 /// `alloc_range` puts it. Demand-zero. `ENOMEM` unless it fits in free RAM
 /// (`PROT_NONE` mappings are free). Returns the address.
-pub fn map_anonymous(ctx: &mut purebin::Ctx, addr: usize, len: usize, prot: u32, flags: u32) -> Result<usize, Errno> {
+pub fn map_anonymous(ctx: &mut purebin_machine::Ctx, addr: usize, len: usize, prot: u32, flags: u32) -> Result<usize, Errno> {
     if len == 0 {
         return Err(Errno::EINVAL);
     }
@@ -146,7 +146,7 @@ pub fn map_anonymous(ctx: &mut purebin::Ctx, addr: usize, len: usize, prot: u32,
 /// Zeroes the touched pages in `start..end` (page-aligned). Pages not
 /// touched yet are zero anyway; a shared page gets a fresh zeroed one
 /// (zeroing it in place would copy it first).
-fn zero_pages(ctx: &mut purebin::Ctx, start: usize, end: usize) -> Result<(), Errno> {
+fn zero_pages(ctx: &mut purebin_machine::Ctx, start: usize, end: usize) -> Result<(), Errno> {
     for page in (start..end).step_by(PAGE_SIZE) {
         if mmu::is_shared(page) {
             mmu::replace_with_zero_page(page);

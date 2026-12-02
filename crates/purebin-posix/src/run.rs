@@ -5,14 +5,14 @@
 //! status and output tree, for its inputs as they are). An execution is a
 //! process doing a run; a run may need none (a cache hit).
 //!
-//! **Two outputs**: a run's exit status ([`ExitCode`](purebin::exit_code::ExitCode)),
+//! **Two outputs**: a run's exit status ([`ExitCode`](purebin_machine::exit_code::ExitCode)),
 //! known once it has finished whatever the status, and its output tree
 //! ([`Run::output`]), ready only after a success. A consumer of a failed
 //! run's output (another run, a program mounting it) waits until a change
 //! makes that run succeed; one that would rather go on with the last good
 //! tree takes [`last_ready`](crate::fs::last_ready) of it. Exit codes that
 //! combine others report a failure at once
-//! ([`first_failure`](purebin::exit_code::first_failure), a map's), and a
+//! ([`first_failure`](purebin_machine::exit_code::first_failure), a map's), and a
 //! kernel that can't reach its exit code behind a failure names it and
 //! exits with 105.
 //!
@@ -41,7 +41,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use purebin::kernel::{Node, Step};
+use purebin_machine::kernel::{Node, Step};
 use execution::{Execution, State as ExecutionState, TERMINAL_KEPT};
 use crate::fs::{Kind, Mounted, Reads, Tree, Var};
 use tool::Worker;
@@ -60,7 +60,7 @@ fn retry_wait(n: u32, (first, max): (u64, u64)) -> u64 {
 
 /// Milliseconds since boot.
 pub(crate) fn now_ms() -> u64 {
-    purebin::clock::uptime_ns() / 1_000_000
+    purebin_machine::clock::uptime_ns() / 1_000_000
 }
 
 /// An input of a run (at one of its tool's mount points): a variable
@@ -144,7 +144,7 @@ enum State {
     Fetching,
     /// A worker executes it.
     Running(&'static Worker),
-    /// Its exit status (an abort's: [`EXIT_ABORTED`](purebin::kernel::EXIT_ABORTED)) and output.
+    /// Its exit status (an abort's: [`EXIT_ABORTED`](purebin_machine::kernel::EXIT_ABORTED)) and output.
     Ended(u32, Tree),
 }
 
@@ -342,13 +342,13 @@ impl Run {
         let k = &self.key;
         let mut text = alloc::format!("{}\0{}\0{}\0{:?}\0", k.name, k.argv.join("\0"), k.env.join("\0"), k.identity);
         if let Some(b) = k.binary {
-            text += &purebin::hash::hex(&b);
+            text += &purebin_machine::hash::hex(&b);
         }
         for h in hashes {
             text.push('\0');
-            text += &purebin::hash::hex(&h);
+            text += &purebin_machine::hash::hex(&h);
         }
-        Some(purebin::hash::hex(&purebin::hash::sha256(text.as_bytes())))
+        Some(purebin_machine::hash::hex(&purebin_machine::hash::sha256(text.as_bytes())))
     }
 
     /// What its result read (an execution's, or the stored one the engine
@@ -397,7 +397,7 @@ impl Run {
     fn hashes(&self) -> Vec<[u8; 32]> {
         self.inputs.iter().map(|i| match i.named() {
             // Its identity, not its tree: fetching it changes nothing.
-            Some(id) => purebin::hash::sha256(id.as_bytes()),
+            Some(id) => purebin_machine::hash::sha256(id.as_bytes()),
             None => i.var().tree().hash(),
         }).collect()
     }
@@ -418,7 +418,7 @@ impl Run {
         };
         let mut started = None;
         let mut start = || {
-            purebin::klog!("tool {}: running `{label}`", self.tool.name);
+            purebin_machine::klog!("tool {}: running `{label}`", self.tool.name);
             let me = *self.me.get().expect("a run knows itself");
             *self.started_with.borrow_mut() = self.hashes();
             let w = self.tool.spawn(me, inputs);
@@ -441,7 +441,7 @@ impl Run {
                 return;
             }
             Answer::Wait(flight) => {
-                purebin::klog!("tool {}: `{label}` is in flight: waiting for it", self.tool.name);
+                purebin_machine::klog!("tool {}: `{label}` is in flight: waiting for it", self.tool.name);
                 State::Waiting(flight)
             }
             Answer::Execute => {
@@ -449,7 +449,7 @@ impl Run {
                 State::Running(started.expect("tool: the execution started"))
             }
             Answer::Miss => {
-                purebin::klog!("tool {}: `{label}` must execute: fetching its inputs", self.tool.name);
+                purebin_machine::klog!("tool {}: `{label}` must execute: fetching its inputs", self.tool.name);
                 State::Fetching
             }
         };
@@ -499,7 +499,7 @@ impl Node for Run {
         };
         if let Some(w) = running {
             let Some(path) = (*self.seen.borrow() != now).then(|| w.changed()).flatten() else { return Step::Waits };
-            purebin::klog!("tool {}: {} changed: cancelling `{}`", self.tool.name, core::str::from_utf8(&path).unwrap_or("?"), self.label());
+            purebin_machine::klog!("tool {}: {} changed: cancelling `{}`", self.tool.name, core::str::from_utf8(&path).unwrap_or("?"), self.label());
             *self.next_cause.borrow_mut() = Some((path, now_ms()));
             self.cancels.set(self.cancels.get() + 1);
             w.cancel(&self.key);
@@ -516,7 +516,7 @@ impl Node for Run {
             return Step::Moved;
         }
         if self.retry_due() {
-            purebin::klog!("tool {}: retrying `{}` (aborted)", self.tool.name, self.label());
+            purebin_machine::klog!("tool {}: retrying `{}` (aborted)", self.tool.name, self.label());
             self.ask();
             return Step::Moved;
         }
@@ -589,8 +589,8 @@ impl From<&'static Run> for In {
 
 /// Known once it has its result for its inputs as they are (which needs
 /// its inputs ready: behind a failed run it waits too): its exit status
-/// (an aborted execution's is [`EXIT_ABORTED`](purebin::kernel::EXIT_ABORTED)).
-impl purebin::exit_code::ExitCode for Run {
+/// (an aborted execution's is [`EXIT_ABORTED`](purebin_machine::kernel::EXIT_ABORTED)).
+impl purebin_machine::exit_code::ExitCode for Run {
     fn status(&self) -> Option<u32> {
         self.outcome().map(|(status, _)| status)
     }

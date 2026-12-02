@@ -5,5 +5,5 @@ edition = "2024"
 description = "A test in phases: versions of an input (Timeline), observed step by step (steps, then)"
 
 [dependencies]
-purebin = { path = "../purebin" }
+purebin-machine = { path = "../purebin-machine" }
 purebin-posix = { path = "../purebin-posix" }

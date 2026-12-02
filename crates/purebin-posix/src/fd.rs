@@ -33,11 +33,11 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use purebin::args::{FdNum, UserPtr};
-use purebin::handler;
-use purebin::syscall::{Ctx, Errno};
+use purebin_machine::args::{FdNum, UserPtr};
+use purebin_machine::handler;
+use purebin_machine::syscall::{Ctx, Errno};
 use crate::console::{IoVec, check_iovecs, partial};
-use purebin::thread::OnWake;
+use purebin_machine::thread::OnWake;
 
 /// Most descriptors a program can have open (Linux's usual soft limit).
 pub const MAX_FDS: usize = 1024;
@@ -115,7 +115,7 @@ pub trait OpenFile: core::any::Any {
     /// then maps page-aligned ones directly instead of copying them
     /// (copy-on-write; the mapping holds them, and the file copies its
     /// bytes before a later write).
-    fn contents(&self) -> Option<purebin::Bytes> {
+    fn contents(&self) -> Option<purebin_machine::Bytes> {
         None
     }
 }
@@ -287,7 +287,7 @@ pub struct Fds {
     /// What fd 0 reads ([`stdin`](Fds::stdin)), restored on a restart.
     stdin_data: Cell<&'static [u8]>,
     /// Its process (none while its image waits in the pool).
-    program: Cell<Option<&'static purebin::Process>>,
+    program: Cell<Option<&'static purebin_machine::Process>>,
     /// What fd 1 writes to, if not the console ([`stdout`](Fds::stdout)),
     /// restored on a restart.
     stdout_file: RefCell<Option<Rc<Open>>>,
@@ -317,25 +317,25 @@ impl Fds {
     /// A new table with stdin (empty: reads give end of file) at fd 0,
     /// stdout (the UART, QEMU stdout) at 1 and stderr (QEMU stderr) at 2,
     /// for `program`. It lives for the rest of the run.
-    pub fn new(program: &'static purebin::Process) -> &'static Fds {
+    pub fn new(program: &'static purebin_machine::Process) -> &'static Fds {
         let fds = Box::leak(Box::new(Fds { table: RefCell::new(stdio(&[], None)), stdin_data: Cell::new(&[]), program: Cell::new(Some(program)), stdout_file: RefCell::new(None), inherited: Cell::new(false), shared: RefCell::default() }));
-        purebin::kernel::register_subsystem_for(program, fds);
+        purebin_machine::kernel::register_subsystem_for(program, fds);
         fds
     }
 
     /// The program it's for.
-    pub fn process(&self) -> &'static purebin::Process {
+    pub fn process(&self) -> &'static purebin_machine::Process {
         self.program.get().expect("sys::fd::Fds: its image waits in the pool (no process)")
     }
 
     /// True if it's `program`'s table.
-    pub fn is_for(&self, program: &purebin::Process) -> bool {
+    pub fn is_for(&self, program: &purebin_machine::Process) -> bool {
         self.program.get().is_some_and(|p| core::ptr::eq(p, program))
     }
 
     /// Another program using this table is a kernel configuration mistake.
     fn check(&self) {
-        if let Some(p) = purebin::kernel::try_current_program() {
+        if let Some(p) = purebin_machine::kernel::try_current_program() {
             assert!(self.is_for(p), "{} uses another program's sys::fd::Fds: create one per program", p.name());
         }
     }
@@ -361,7 +361,7 @@ impl Fds {
 
     /// fd 1 writes to stderr (the kernel log, QEMU stderr): a program's
     /// chatter that isn't the kernel's output (`npm`'s summary). Still the
-    /// program's terminal output ([`Subsystem::process_wrote`](purebin::kernel::Subsystem::process_wrote)).
+    /// program's terminal output ([`Subsystem::process_wrote`](purebin_machine::kernel::Subsystem::process_wrote)).
     pub fn stdout_to_stderr(&self) -> &Self {
         self.stdout(Open::new(Rc::new(Stderr), O_WRONLY))
     }
@@ -427,11 +427,11 @@ impl Fds {
     }
 }
 
-impl purebin::kernel::Subsystem for Fds {
+impl purebin_machine::kernel::Subsystem for Fds {
     /// Its program exited: close every descriptor, as Linux does (so a
     /// pipe's reader sees end of file). The next process of a pooled
     /// image gets stdin (from the start), stdout and stderr again.
-    fn process_exited(&self, _program: &'static purebin::Process) {
+    fn process_exited(&self, _program: &'static purebin_machine::Process) {
         self.shared.borrow_mut().clear(); // not written back: its memory is gone
         self.close_all();
         if !self.inherited.get() {
@@ -451,7 +451,7 @@ impl purebin::kernel::Subsystem for Fds {
     /// Its image is another process's now: a table as set up (stdin,
     /// stdout and stderr; [`inherit_from`](Fds::inherit_from) for a
     /// child's).
-    fn attached(&self, program: &'static purebin::Process) {
+    fn attached(&self, program: &'static purebin_machine::Process) {
         self.program.set(Some(program));
         self.shared.borrow_mut().clear();
         self.inherited.set(false);
@@ -500,7 +500,7 @@ pub mod handlers {
     /// until one comes back short; returns the bytes done. An error after
     /// some bytes (a bad buffer, nothing more to read) ends it with what was
     /// done, as on Linux. Only the first buffer may block.
-    fn each_iovec(ctx: &mut Ctx, iov: UserPtr<IoVec>, iovcnt: usize, mut op: impl FnMut(&mut Ctx, UserPtr<u8>, usize, u64) -> Result<usize, Errno>) -> purebin::SysResult {
+    fn each_iovec(ctx: &mut Ctx, iov: UserPtr<IoVec>, iovcnt: usize, mut op: impl FnMut(&mut Ctx, UserPtr<u8>, usize, u64) -> Result<usize, Errno>) -> purebin_machine::SysResult {
         check_iovecs(ctx, iov, iovcnt)?;
         let mut total = 0;
         for i in 0..iovcnt {
@@ -793,7 +793,7 @@ pub mod handlers {
             if st.file_type() != S_IFREG {
                 return Err(Errno::ENODEV);
             }
-            if len == 0 || offset as usize % purebin::mmu::PAGE_SIZE != 0 {
+            if len == 0 || offset as usize % purebin_machine::mmu::PAGE_SIZE != 0 {
                 return Err(Errno::EINVAL);
             }
             let shared = flags & MAP_SHARED != 0 && prot & PROT_WRITE != 0;
@@ -810,22 +810,22 @@ pub mod handlers {
             // place (copy-on-write); the rest is copied.
             let mut copied_from = 0;
             if let Some(data) = f.file.contents().filter(|d| d.frame_at(0).is_some()) {
-                let whole = n / purebin::mmu::PAGE_SIZE * purebin::mmu::PAGE_SIZE;
-                for p in (0..whole).step_by(purebin::mmu::PAGE_SIZE) {
-                    purebin::mmu::map_user_shared(at + p, data.frame_at(offset as usize + p).expect("a page of the file"));
+                let whole = n / purebin_machine::mmu::PAGE_SIZE * purebin_machine::mmu::PAGE_SIZE;
+                for p in (0..whole).step_by(purebin_machine::mmu::PAGE_SIZE) {
+                    purebin_machine::mmu::map_user_shared(at + p, data.frame_at(offset as usize + p).expect("a page of the file"));
                 }
-                purebin::mmu::sync();
+                purebin_machine::mmu::sync();
                 copied_from = whole;
             }
             if copied_from < n {
                 let dst = UserPtr::<u8>::new((at + copied_from) as u64).bytes_mut(ctx, n - copied_from)?;
                 f.read_at(dst, offset as usize + copied_from)?;
             }
-            purebin::mmu::sync_icache(at, at + n);
+            purebin_machine::mmu::sync_icache(at, at + n);
             if prot & PROT_EXEC != 0
                 && let Some(path) = f.file.path()
             {
-                purebin::process::add_module(&path, at - offset as usize, at, at + len);
+                purebin_machine::process::add_module(&path, at - offset as usize, at, at + len);
             }
             Ok(at as u64)
         }
@@ -961,7 +961,7 @@ static READINESS_CHANGES: core::sync::atomic::AtomicU64 = core::sync::atomic::At
 /// it, so edge-triggered epoll ([`readiness_generation`]) reports it again.
 pub fn readiness_changed() {
     READINESS_CHANGES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-    purebin::thread::wake(ready_key(), usize::MAX);
+    purebin_machine::thread::wake(ready_key(), usize::MAX);
 }
 
 /// The number of readiness changes so far: unchanged means no descriptor
@@ -995,8 +995,8 @@ struct Stdout;
 
 impl OpenFile for Stdout {
     fn write(&self, _ctx: &mut Ctx, buf: &[u8], _off: usize) -> Result<usize, Errno> {
-        purebin::uart::write_bytes(buf);
-        purebin::kernel::wrote_to_console(buf);
+        purebin_machine::uart::write_bytes(buf);
+        purebin_machine::kernel::wrote_to_console(buf);
         Ok(buf.len())
     }
     fn stat(&self) -> Stat {
@@ -1012,8 +1012,8 @@ struct Stderr;
 
 impl OpenFile for Stderr {
     fn write(&self, _ctx: &mut Ctx, buf: &[u8], _off: usize) -> Result<usize, Errno> {
-        purebin::console::write_stderr(buf);
-        purebin::kernel::wrote_to_console(buf);
+        purebin_machine::console::write_stderr(buf);
+        purebin_machine::kernel::wrote_to_console(buf);
         Ok(buf.len())
     }
     fn stat(&self) -> Stat {

@@ -7,7 +7,7 @@ use alloc::string::String;
 use core::cell::OnceCell;
 
 use crate::fs::{Kind, Tree, Var};
-use purebin::kernel::Node;
+use purebin_machine::kernel::Node;
 
 /// The world's state for this boot ([`world`]).
 pub struct World {
@@ -44,15 +44,15 @@ pub fn world() -> &'static World {
     // SAFETY: one CPU, and the kernel never runs concurrently with itself.
     let cell = unsafe { &*core::ptr::addr_of!(WORLD) };
     cell.get_or_init(|| {
-        let value = match purebin::kernel_arg!("world", tracked) {
+        let value = match purebin_machine::kernel_arg!("world", tracked) {
             Some(v) => {
-                purebin::klog!("world: {v} (given)");
+                purebin_machine::klog!("world: {v} (given)");
                 String::from(v)
             }
             None => {
-                let boot = (crate::time::host_unix_ns() - purebin::clock::uptime_ns()) / 1_000_000_000;
+                let boot = (crate::time::host_unix_ns() - purebin_machine::clock::uptime_ns()) / 1_000_000_000;
                 let v = iso_utc(boot);
-                purebin::klog!("world: {v} (the boot time; reproduce with world={v})");
+                purebin_machine::klog!("world: {v} (the boot time; reproduce with world={v})");
                 v
             }
         };

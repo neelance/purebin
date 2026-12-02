@@ -3,7 +3,7 @@
 Tiny per-program kernels (Rust, AArch64, QEMU `virt`) that each run one Linux
 binary (static, or dynamically linked with its libraries as files). The
 goal and the principles: the `purebin` crate's docs
-(`crates/purebin/src/lib.rs`). `docs/IDEAS.md` holds improvements
+(`crates/purebin/src/lib.rs`: a facade re-exporting `purebin-machine`). `docs/IDEAS.md` holds improvements
 deferred until a program needs them. History is the git log: each
 commit message says what changed and why, with its code size (lines)
 against the estimate.
@@ -13,13 +13,17 @@ To write a kernel for a program, read `README.md` first.
 
 - `crates/` — the `no_std` library, one crate per layer (each depends
   only on the ones above it; a kernel depends on what it uses):
-  - `purebin-graph` (no dependencies, below the core): the graph a kernel
+  - `purebin-graph` (no dependencies, below the machine): the graph a kernel
     evaluates and its scheduler's step: `Node`, `Step`, `ExitCode` (and
     `Merge`, `FirstFailure`), `walk` (the nodes the goals need, inputs
     first, into a list the caller gives: no heap), `step`, `failures`.
     Tested on the host (`cargo test -p purebin-graph`; `xtask test` runs
-    it). The core re-exports its types and implements `Node` for `Process`.
-  - `purebin` (core): boot, mmu (page tables), trap (vectors, fault
+    it). The machine re-exports its types and implements `Node` for `Process`.
+  - `purebin` (the facade harnesses use): the project's docs (goal,
+    principles) and `pub use purebin_machine::*`; library crates depend
+    on `purebin-machine` itself (their macros reach it through
+    `$crate::__machine`).
+  - `purebin-machine` (the machine processes run on): boot, mmu (page tables), trap (vectors, fault
     reports), process (ELF loader, dynamic loader, initial stack with
     `AT_HWCAP`/`AT_HWCAP2` from the CPU's ID registers (`arch::hwcaps`),
     code modules for reports), syscall (dispatch, stop reports, trace, exit
@@ -198,12 +202,12 @@ root builds just `xtask`.
 Records xtask reads (`.purebin_*` sections) are declared by macros
 (`host_dir!`, `outbound!`, ...) through `purebin::record!`: each record
 gets an input section of its own and no `#[used]`, so it's in the kernel
-exactly when the code declaring it is (`crates/purebin/linker.ld` gathers
+exactly when the code declaring it is (`crates/purebin-machine/linker.ld` gathers
 them). `purebin::record` also fills their NUL-padded fields; xtask reads
 every `.purebin_*` section once per kernel (`Records`).
 
 - Program fd 1 and `println!` → UART → QEMU stdout (what tests compare).
-- Program fd 2 and `klog!` → second UART → QEMU stderr (`crates/purebin/src/console.rs`).
+- Program fd 2 and `klog!` → second UART → QEMU stderr (`crates/purebin-machine/src/console.rs`).
   (Through `sys::console::write`, or `sys::fd`'s `Stdout`/`Stderr` open files.)
   The kernel exits by writing an exit marker line there and powering off
   (PSCI); xtask turns the marker into its exit code. No semihosting, so the
@@ -303,7 +307,7 @@ every `.purebin_*` section once per kernel (`Records`).
   or several programs' merged (`purebin::exit_code`), and servers,
   `k.serve(p)` (a program or a run); the model: `purebin_graph`'s docs;
   the walk and the step are that crate's, the goals and the idle loop
-  the core's);
+  the machine's);
   the fetchers (downloads, git) are goal nodes too, needing their
   runs when something waits for them; else subsystems' `idle()`
   hooks run (the Nix store unpacking what was fetched), else, the exit
@@ -359,7 +363,7 @@ every `.purebin_*` section once per kernel (`Records`).
   in the kernel run on a small emergency stack (they're always fatal).
 - Every directory under `programs/` must be a crate (`programs/.cargo` is
   excluded); a stray folder there breaks all cargo commands.
-- The ready-made handler list (`crates/purebin/src/ready_list.rs`) holds
+- The ready-made handler list (`crates/purebin-machine/src/ready_list.rs`) holds
   strings only: a function pointer there would link that handler into
   every kernel. `crates/purebin-all` includes it to check the paths.
 - Items one crate needs from another but harnesses shouldn't use are

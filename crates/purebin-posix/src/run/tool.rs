@@ -9,7 +9,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use purebin::kernel::{EXIT_ABORTED, Ended, Kernel, Node, Process, Program};
+use purebin_machine::kernel::{EXIT_ABORTED, Ended, Kernel, Node, Process, Program};
 use super::execution::{Execution, State as ExecutionState};
 use crate::fd::Fds;
 use crate::fs::{Files, Mounted, OutputEntry, Reads, Tree, Var};
@@ -108,7 +108,7 @@ impl Tool {
     /// it wrote, but under `/tmp`).
     pub fn new(k: &mut Kernel, name: &'static str, elf: &'static [u8], mounts: &[&'static str], setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static) -> &'static Tool {
         let tool = Tool::of(k.program(name, elf), mounts, setup);
-        tool.binary.set(Some(purebin::hash::sha256(elf))); // in its runs' keys
+        tool.binary.set(Some(purebin_machine::hash::sha256(elf))); // in its runs' keys
         tool
     }
 
@@ -140,7 +140,7 @@ impl Tool {
             workers: RefCell::default(),
             runs: RefCell::default(),
         }));
-        purebin::kernel::register_subsystem(tool);
+        purebin_machine::kernel::register_subsystem(tool);
         tool
     }
 
@@ -346,9 +346,9 @@ impl Tool {
     }
 }
 
-impl purebin::kernel::Subsystem for Tool {
+impl purebin_machine::kernel::Subsystem for Tool {
     fn summary(&self) {
-        purebin::klog!("  tool {}: ran {} times, {} cache hits", self.name, self.runs(), self.hits());
+        purebin_machine::klog!("  tool {}: ran {} times, {} cache hits", self.name, self.runs(), self.hits());
     }
 
     /// A run of it was aborted: it's tried again after a backoff, so the
@@ -409,12 +409,12 @@ impl Worker {
         // execution empties its layer.
         let output = if matches!(ended, Ended::Exited(_)) { self.files.output_tree(self.keep) } else { Tree::empty() };
         if let Err(e) = engine().store(&run.key, ended, &output, &self.reads, &terminal) {
-            purebin::klog!("tool {}: storing `{label}` failed: errno {}", self.tool, e.0);
+            purebin_machine::klog!("tool {}: storing `{label}` failed: errno {}", self.tool, e.0);
         }
         let done = match ended {
             Ended::Exited(status) => (status, output),
             Ended::Aborted(why) => {
-                purebin::klog!("tool {}: `{label}` aborted: {why}", self.tool);
+                purebin_machine::klog!("tool {}: `{label}` aborted: {why}", self.tool);
                 (EXIT_ABORTED, Tree::empty())
             }
         };
@@ -447,7 +447,7 @@ impl Worker {
         let Some((program, _)) = self.execution.borrow_mut().take() else { return };
         // An abort is no result: the engine only ends the claim.
         if let Err(e) = engine().store(key, Ended::Aborted(CANCELLED), &Tree::empty(), &self.reads, &[]) {
-            purebin::klog!("tool {}: ending a cancelled execution's claim failed: errno {}", self.tool, e.0);
+            purebin_machine::klog!("tool {}: ending a cancelled execution's claim failed: errno {}", self.tool, e.0);
         }
         program.abort(CANCELLED);
         program.release_when_idle();

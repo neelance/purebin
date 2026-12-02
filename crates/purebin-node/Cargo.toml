@@ -5,7 +5,7 @@ edition = "2024"
 description = "Node.js and npm from the Nix binary cache, and a registry mirror for npm"
 
 [dependencies]
-purebin = { path = "../purebin" }
+purebin-machine = { path = "../purebin-machine" }
 purebin-posix = { path = "../purebin-posix" }
 purebin-host = { path = "../purebin-host" }
 purebin-net = { path = "../purebin-net" }

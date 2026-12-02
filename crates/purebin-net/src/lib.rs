@@ -50,6 +50,11 @@
 
 extern crate alloc;
 
+/// The machine, for this crate's macros (`$crate::__machine::record!`):
+/// they work in crates that don't name it.
+#[doc(hidden)]
+pub use purebin_machine as __machine;
+
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
@@ -58,12 +63,12 @@ use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
 use core::cell::{Cell, OnceCell, RefCell};
 
-use purebin::args::{FdNum, UserPtr};
-use purebin::handler;
-use purebin::Process;
+use purebin_machine::args::{FdNum, UserPtr};
+use purebin_machine::handler;
+use purebin_machine::Process;
 use purebin_posix::fd::{EPOLLHUP, EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, O_RDWR, Open, OpenFile, S_IFSOCK, Stat, wait_ready};
 use purebin_posix::pipe::Chan;
-use purebin::syscall::{Ctx, Errno};
+use purebin_machine::syscall::{Ctx, Errno};
 
 /// Bytes a connection buffers per direction before writers block.
 pub const CAPACITY: usize = 256 << 10;
@@ -135,7 +140,7 @@ impl HostPort {
     pub const fn new(port: u16, name: &str) -> HostPort {
         assert!(port != 0, "host_port!: port 0");
         assert!(name.len() <= 28, "host_port!: a name of at most 28 bytes");
-        HostPort { port, _pad: 0, name: purebin::record::padded(name) }
+        HostPort { port, _pad: 0, name: purebin_machine::record::padded(name) }
     }
 }
 
@@ -152,7 +157,7 @@ macro_rules! host_port {
         $crate::host_port!($port, "")
     };
     ($port:literal, $name:literal) => {{
-        ::purebin::record!(".purebin_host_ports", $crate::HostPort, $crate::HostPort::new($port, $name))
+        $crate::__machine::record!(".purebin_host_ports", $crate::HostPort, $crate::HostPort::new($port, $name))
     }};
 }
 
@@ -169,11 +174,11 @@ pub struct HostOutbound {
 impl HostOutbound {
     pub const fn new(host: &str, port: u16) -> HostOutbound {
         assert!(!host.is_empty() && host.len() < 64, "outbound!: host name must be 1 to 63 bytes");
-        HostOutbound { host: purebin::record::padded(host), port, _pad: [0; 6] }
+        HostOutbound { host: purebin_machine::record::padded(host), port, _pad: [0; 6] }
     }
 
     fn host(&self) -> &str {
-        purebin::record::unpadded(&self.host)
+        purebin_machine::record::unpadded(&self.host)
     }
 }
 
@@ -183,7 +188,7 @@ impl HostOutbound {
 #[macro_export]
 macro_rules! outbound {
     ($host:literal, $port:literal) => {{
-        ::purebin::record!(".purebin_outbound", $crate::HostOutbound, $crate::HostOutbound::new($host, $port))
+        $crate::__machine::record!(".purebin_outbound", $crate::HostOutbound, $crate::HostOutbound::new($host, $port))
     }};
 }
 
@@ -505,8 +510,8 @@ impl Sockets {
     /// `shutdown`, `sendto`, `recvfrom`. Reading and writing go through
     /// the descriptor table (`fds.read()`, ...), registered separately.
     #[track_caller]
-    pub fn register(&'static self, p: &purebin::Process) {
-        purebin::syscalls!(p, {
+    pub fn register(&'static self, p: &purebin_machine::Process) {
+        purebin_machine::syscalls!(p, {
             SOCKET      => self.socket(),
             BIND        => self.bind(),
             LISTEN      => self.listen(),
@@ -880,7 +885,7 @@ pub trait Server {
     /// can't be known.
     fn identity(&self) -> Option<String>;
     /// The node to advance while a client waits (a run), if any.
-    fn node(&'static self) -> Option<&'static dyn purebin::kernel::Node> {
+    fn node(&'static self) -> Option<&'static dyn purebin_machine::kernel::Node> {
         None
     }
 }
@@ -894,7 +899,7 @@ impl Server for purebin_posix::run::Run {
     fn identity(&self) -> Option<String> {
         purebin_posix::run::Run::identity(self)
     }
-    fn node(&'static self) -> Option<&'static dyn purebin::kernel::Node> {
+    fn node(&'static self) -> Option<&'static dyn purebin_machine::kernel::Node> {
         Some(self)
     }
 }
@@ -906,13 +911,13 @@ pub struct Serving {
     server: &'static dyn Server,
 }
 
-impl purebin::kernel::Node for Serving {
+impl purebin_machine::kernel::Node for Serving {
     fn ready(&self) -> bool {
         self.net.port(self.port).is_some_and(|p| p.listening.get()) && self.server.serving()
     }
     /// The server: needed while a client waits (a run's change of what it
     /// read cancels its execution and starts another).
-    fn inputs(&self, each: &mut dyn FnMut(&'static dyn purebin::kernel::Node)) {
+    fn inputs(&self, each: &mut dyn FnMut(&'static dyn purebin_machine::kernel::Node)) {
         if let Some(n) = self.server.node() {
             each(n);
         }
@@ -944,13 +949,13 @@ struct WithHosts {
     tree: core::cell::OnceCell<purebin_posix::fs::Tree>,
 }
 
-impl purebin::kernel::Node for WithHosts {
+impl purebin_machine::kernel::Node for WithHosts {
     fn ready(&self) -> bool {
         self.net.outbound_resolved()
     }
     /// Waits for QEMU's DNS.
-    fn advance(&self) -> purebin::Step {
-        purebin::Step::WaitsOutside
+    fn advance(&self) -> purebin_machine::Step {
+        purebin_machine::Step::WaitsOutside
     }
 }
 
@@ -960,7 +965,7 @@ impl purebin_posix::fs::Var for WithHosts {
         if !self.net.outbound_resolved() {
             return self.root.clone();
         }
-        self.tree.get_or_init(|| self.root.file("/etc/hosts", purebin::leak(self.net.hosts_file()))).clone()
+        self.tree.get_or_init(|| self.root.file("/etc/hosts", purebin_machine::leak(self.net.hosts_file()))).clone()
     }
 }
 

@@ -2,7 +2,7 @@
 //! [`Git`](crate::Git) gives them: for a harness that runs git itself
 //! (`programs/git-clone`), adding what its other programs need.
 
-use purebin::Process;
+use purebin_machine::Process;
 use purebin_net::Sockets;
 use purebin_posix as sys;
 use purebin_posix::fd::Fds;
@@ -13,7 +13,7 @@ use purebin_posix::spawn::Processes;
 /// What git and its helper both get: memory, files, descriptors, ids,
 /// threads' basics.
 pub fn common(p: &'static Process, fds: &'static Fds, files: &'static Files, procs: &'static Processes) {
-    purebin::syscalls!(p, {
+    purebin_machine::syscalls!(p, {
         SET_TID_ADDRESS => sys::process::set_tid_address,
         SET_ROBUST_LIST => sys::thread::set_robust_list,
         RSEQ            => sys::thread::rseq_unavailable,
@@ -76,7 +76,7 @@ pub fn common(p: &'static Process, fds: &'static Fds, files: &'static Files, pro
 pub fn remote(p: &'static Process, fds: &'static Fds, sockets: &'static Sockets, entropy: &'static HostEntropy) {
     let entropy = sys::random::Entropy::open(entropy);
     let poll = sys::poll::Poll::new(fds);
-    purebin::syscalls!(p, {
+    purebin_machine::syscalls!(p, {
         CLOCK_GETTIME   => sys::time::clock_gettime_host, // certificate dates
         GETTIMEOFDAY    => sys::time::gettimeofday_host,
         GETRANDOM       => entropy.getrandom(),           // TLS keys
@@ -104,7 +104,7 @@ pub fn remote(p: &'static Process, fds: &'static Fds, sockets: &'static Sockets,
 pub fn git(p: &'static Process, fds: &'static Fds, procs: &'static Processes) {
     let pipes = sys::pipe::Pipes::new(fds);
     let poll = sys::poll::Poll::new(fds);
-    purebin::syscalls!(p, {
+    purebin_machine::syscalls!(p, {
         CLOCK_GETTIME   => sys::time::clock_gettime,
         GETTIMEOFDAY    => sys::time::gettimeofday,
         GETRANDOM       => sys::random::getrandom_deterministic, // temporary file names

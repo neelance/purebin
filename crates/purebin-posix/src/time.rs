@@ -3,10 +3,10 @@
 //! Shortcut: wall-clock time starts at [`BOOT_EPOCH`] (2026-01-01 00:00:00 UTC)
 //! when the kernel boots. CPU-time clocks report time since boot.
 
-use purebin::args::UserPtr;
-use purebin::handler;
-use purebin::syscall::{Errno, SysResult};
-pub use purebin::clock::{BOOT_EPOCH, uptime_ns};
+use purebin_machine::args::UserPtr;
+use purebin_machine::handler;
+use purebin_machine::syscall::{Errno, SysResult};
+pub use purebin_machine::clock::{BOOT_EPOCH, uptime_ns};
 use core::arch::asm;
 
 /// `struct timespec { i64 tv_sec; i64 tv_nsec; }`
@@ -43,7 +43,7 @@ handler! {
 }
 
 /// `clock_gettime`, `CLOCK_REALTIME` from the host if `host`.
-fn get_time(ctx: &mut purebin::Ctx, clock: i32, tp: UserPtr<Timespec>, host: bool) -> SysResult {
+fn get_time(ctx: &mut purebin_machine::Ctx, clock: i32, tp: UserPtr<Timespec>, host: bool) -> SysResult {
     let ns = match clock {
         0 | 5 => realtime_ns(ctx, host),        // REALTIME, REALTIME_COARSE
         1 | 2 | 3 | 4 | 6 | 7 => uptime_ns(), // MONOTONIC*, *CPUTIME, BOOTTIME
@@ -54,7 +54,7 @@ fn get_time(ctx: &mut purebin::Ctx, clock: i32, tp: UserPtr<Timespec>, host: boo
 }
 
 /// `gettimeofday`, from the host if `host`.
-fn time_of_day(ctx: &mut purebin::Ctx, tv: UserPtr<Timespec>, tz: UserPtr<[i32; 2]>, host: bool) -> SysResult {
+fn time_of_day(ctx: &mut purebin_machine::Ctx, tv: UserPtr<Timespec>, tz: UserPtr<[i32; 2]>, host: bool) -> SysResult {
     let ns = realtime_ns(ctx, host);
     if !tv.is_null() {
         tv.write(ctx, [ns / 1_000_000_000, ns % 1_000_000_000 / 1000])?;
@@ -68,7 +68,7 @@ fn time_of_day(ctx: &mut purebin::Ctx, tv: UserPtr<Timespec>, tz: UserPtr<[i32; 
 /// `CLOCK_REALTIME` now (ns since 1970): the host's real time if `host`
 /// (the program then reads it: [`realtime_base_ns`]), else from
 /// [`BOOT_EPOCH`].
-fn realtime_ns(ctx: &mut purebin::Ctx, host: bool) -> u64 {
+fn realtime_ns(ctx: &mut purebin_machine::Ctx, host: bool) -> u64 {
     if host {
         ctx.process().host_clock = true;
         host_unix_ns()

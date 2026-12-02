@@ -5,7 +5,7 @@ edition = "2024"
 description = "The dashboard program: re-runs, terminal output, links"
 
 [dependencies]
-purebin = { path = "../purebin" }
+purebin-machine = { path = "../purebin-machine" }
 purebin-posix = { path = "../purebin-posix" }
 purebin-net = { path = "../purebin-net" }
 serde = { version = "1.0.229", default-features = false, features = ["derive", "alloc"] }

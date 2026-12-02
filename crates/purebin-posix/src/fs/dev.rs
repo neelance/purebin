@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 
 use super::{Access, DT_CHR, FileSystem, put_listing};
 use crate::fd::{OpenFile, S_IFCHR, S_IFDIR, Stat};
-use purebin::syscall::{Ctx, Errno};
+use purebin_machine::syscall::{Ctx, Errno};
 
 /// The device files (see `fs/dev.rs`'s module docs).
 pub struct Dev;
@@ -41,7 +41,7 @@ impl FileSystem for Dev {
     fn open(&'static self, node: usize, _access: Access) -> Result<Rc<dyn OpenFile>, Errno> {
         Ok(Rc::new(DevFile(node)))
     }
-    fn contents(&self, _node: usize) -> Option<purebin::Bytes> {
+    fn contents(&self, _node: usize) -> Option<purebin_machine::Bytes> {
         None
     }
     fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {

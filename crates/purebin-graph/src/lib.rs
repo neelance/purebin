@@ -2,7 +2,7 @@
 //! nodes are ([`Node`], [`Step`]), values with an exit code
 //! ([`ExitCode`], merged with [`Merge`] and [`FirstFailure`]), the nodes
 //! the goals need ([`walk`]), and one step of evaluation ([`step`]). No
-//! processes, no memory management: the kernel (`purebin`) keeps the goals
+//! processes, no memory management: the machine (`purebin-machine`) keeps the goals
 //! and the list [`walk`] fills, calls [`step`] when no thread can run, and
 //! makes its processes nodes. Tested on the host: `cargo test -p
 //! purebin-graph`.

@@ -2,15 +2,7 @@
 name = "purebin"
 version = "0.1.0"
 edition = "2024"
+description = "purebin's front door: the project's goal and principles, and the machine (purebin-machine) re-exported"
 
 [dependencies]
-purebin-graph = { path = "../purebin-graph" }
-sha2 = { version = "0.11.1", default-features = false }
-virtio-drivers = { version = "0.13.0", default-features = false, features = ["alloc"] }
-
-[features]
-# Log every syscall with its arguments and result (`cargo xtask trace`).
-trace = []
-# Save the programs' FP/SIMD registers on every trap (`xtask --fp-save-always`):
-# a diagnostic for crashes that might come from kernel code clobbering them.
-fp_every_trap = []
+purebin-machine = { path = "../purebin-machine" }

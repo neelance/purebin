@@ -1,10 +1,10 @@
 //! Process lifetime and identity.
 
-use purebin::args::UserPtr;
-use purebin::handler;
-use purebin::syscall::Errno;
+use purebin_machine::args::UserPtr;
+use purebin_machine::handler;
+use purebin_machine::syscall::Errno;
 
-pub use purebin::process::PID;
+pub use purebin_machine::process::PID;
 
 handler! {
     /// `exit_group(status)`: ends the calling program (all its threads)
@@ -12,7 +12,7 @@ handler! {
     /// if the harness says so (`k.exit_code(p)`). Also fine for `exit` in a single-threaded program; with
     /// threads, use [`sys::thread::exit_thread`](crate::thread::exit_thread) for `exit`.
     pub fn exit(_ctx, status: i32) -> SysResult {
-        purebin::kernel::end_current_program((status & 0xff) as u32);
+        purebin_machine::kernel::end_current_program((status & 0xff) as u32);
         Ok(0)
     }
 }
@@ -22,7 +22,7 @@ handler! {
     /// `tidptr`, which is zeroed and futex-woken when the thread exits (see
     /// [`sys::thread`](crate::thread)).
     pub fn set_tid_address(ctx, tidptr: u64) -> SysResult {
-        purebin::thread::set_clear_child_tid(tidptr);
+        purebin_machine::thread::set_clear_child_tid(tidptr);
         Ok(ctx.tid())
     }
 }
@@ -62,7 +62,7 @@ handler! {
     /// right for `gettid()` in a single-threaded program; see
     /// [`sys::thread::gettid`](crate::thread::gettid).)
     pub fn getpid(_ctx) -> SysResult {
-        Ok(purebin::kernel::current_program().pid())
+        Ok(purebin_machine::kernel::current_program().pid())
     }
 }
 
@@ -79,7 +79,7 @@ handler! {
     /// sessions; every process leads its own, so the answer is `pid` (0:
     /// the caller's).
     pub fn getpgid_own(_ctx, pid: i32) -> SysResult {
-        Ok(if pid == 0 { purebin::kernel::current_program().pid() } else { pid as u64 })
+        Ok(if pid == 0 { purebin_machine::kernel::current_program().pid() } else { pid as u64 })
     }
 }
 
@@ -140,7 +140,7 @@ handler! {
         const RLIMIT_STACK: u32 = 3;
         const RLIMIT_NOFILE: u32 = 7;
         const RLIM_INFINITY: u64 = u64::MAX;
-        if pid != 0 && pid as u64 != purebin::kernel::current_program().pid() {
+        if pid != 0 && pid as u64 != purebin_machine::kernel::current_program().pid() {
             return Err(Errno(3)); // ESRCH
         }
         if resource > 15 {
@@ -148,7 +148,7 @@ handler! {
         }
         if !old.is_null() {
             let n = crate::fd::MAX_FDS as u64;
-            let stack = (purebin::process::STACK_TOP - ctx.process().stack_bottom) as u64;
+            let stack = (purebin_machine::process::STACK_TOP - ctx.process().stack_bottom) as u64;
             let limit = match resource {
                 RLIMIT_NOFILE => [n, n],
                 RLIMIT_STACK => [stack, RLIM_INFINITY],
@@ -200,9 +200,9 @@ handler! {
     pub fn sysinfo(ctx, info: UserPtr<SysInfo>) -> SysResult {
         let s = SysInfo {
             uptime: (crate::time::uptime_ns() / 1_000_000_000) as i64,
-            totalram: purebin::mmu::RAM_SIZE as u64,
-            freeram: purebin::mmu::free_memory() as u64,
-            procs: purebin::thread::count() as u16,
+            totalram: purebin_machine::mmu::RAM_SIZE as u64,
+            freeram: purebin_machine::mmu::free_memory() as u64,
+            procs: purebin_machine::thread::count() as u16,
             mem_unit: 1,
             ..SysInfo::default()
         };
@@ -241,7 +241,7 @@ handler! {
         let mut r = [0u64; 18];
         r[0] = ns / 1_000_000_000; // ru_utime.tv_sec
         r[1] = ns % 1_000_000_000 / 1000; // ru_utime.tv_usec
-        r[4] = ((purebin::mmu::RAM_SIZE - purebin::mmu::free_memory()) >> 10) as u64; // ru_maxrss (KiB)
+        r[4] = ((purebin_machine::mmu::RAM_SIZE - purebin_machine::mmu::free_memory()) >> 10) as u64; // ru_maxrss (KiB)
         usage.write(ctx, r)?;
         Ok(0)
     }

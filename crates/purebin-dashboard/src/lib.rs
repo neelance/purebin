@@ -38,7 +38,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use purebin::Kernel;
+use purebin_machine::Kernel;
 use purebin_net::{Net, Sockets};
 use purebin_posix as sys;
 use purebin_posix::fd::Fds;
@@ -62,7 +62,7 @@ pub const PORT: u16 = 7000;
 /// [`reachable_from_host`](Dashboard::reachable_from_host).
 pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static Dashboard {
     const _: () = assert!(PORT == 7000); // the argument below
-    let p = k.process(purebin::include_aligned!("../bin/dashboard"), &["dashboard", "7000"]);
+    let p = k.process(purebin_machine::include_aligned!("../bin/dashboard"), &["dashboard", "7000"]);
     p.named("dashboard");
     k.serve(p); // runs for as long as the kernel does
     let dash: &'static Dashboard = Box::leak(Box::new(Dashboard {
@@ -77,7 +77,7 @@ pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static Dashboard {
     let files = Files::new(fds, Tree::empty());
     files.mount("/state", state);
     Sockets::new(net, fds).register(p);
-    purebin::syscalls!(p, {
+    purebin_machine::syscalls!(p, {
         // Rust's runtime and musl: memory, the main thread, signals.
         BRK               => sys::mem::brk,
         MMAP              => sys::mem::mmap,

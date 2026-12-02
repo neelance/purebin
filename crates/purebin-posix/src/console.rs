@@ -7,18 +7,18 @@
 //!
 //! Also here: stubs that don't need a table (`ioctl`, `ppoll`).
 
-use purebin::args::{FdNum, UserPtr};
-use purebin::handler;
-use purebin::syscall::{Ctx, Errno, SysResult};
+use purebin_machine::args::{FdNum, UserPtr};
+use purebin_machine::handler;
+use purebin_machine::syscall::{Ctx, Errno, SysResult};
 
 /// Writes `bytes` to the console stream for `fd` (1 or 2); `EBADF` for others.
 fn console_write(fd: FdNum, bytes: &[u8]) -> Result<usize, Errno> {
     match fd.0 {
-        1 => purebin::uart::write_bytes(bytes),
-        2 => purebin::console::write_stderr(bytes),
+        1 => purebin_machine::uart::write_bytes(bytes),
+        2 => purebin_machine::console::write_stderr(bytes),
         _ => return Err(Errno::EBADF),
     }
-    purebin::kernel::wrote_to_console(bytes);
+    purebin_machine::kernel::wrote_to_console(bytes);
     Ok(bytes.len())
 }
 

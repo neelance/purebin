@@ -67,16 +67,16 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use purebin::hash::sha256;
-use purebin::kernel::{Kernel, Node};
-use purebin::hash::hex;
+use purebin_machine::hash::sha256;
+use purebin_machine::kernel::{Kernel, Node};
+use purebin_machine::hash::hex;
 use purebin_host::cache::Cache;
-use purebin::leak_str;
+use purebin_machine::leak_str;
 use purebin_posix::fs::{Tree, Var};
 use purebin_posix::run::{In, Run, Tool};
 use purebin_net::{HostOutbound, Net, Sockets};
 use purebin_fetch::nix::Nix;
-use purebin::syscall::Errno;
+use purebin_machine::syscall::Errno;
 
 pub mod syscalls;
 
@@ -141,7 +141,7 @@ impl Resolved {
         if status != 0 {
             return Some(Err(format!("listing the remote's refs failed (exit {status})")));
         }
-        let refs = out.read("/out/stdout").unwrap_or(purebin::Bytes::EMPTY);
+        let refs = out.read("/out/stdout").unwrap_or(purebin_machine::Bytes::EMPTY);
         Some(Git::resolve_in(&String::from_utf8_lossy(&refs), self.name).ok_or_else(|| String::from("no such branch, tag or ref on the remote")))
     }
 }
@@ -202,7 +202,7 @@ impl Checkout {
     }
 
     fn fail(&self, why: &str) {
-        purebin::klog!("git: {} at {}: {why}", self.url, self.rev.name());
+        purebin_machine::klog!("git: {} at {}: {why}", self.url, self.rev.name());
         self.phase.set(Phase::Failed);
     }
 
@@ -229,7 +229,7 @@ impl From<&'static Checkout> for purebin_posix::fs::Mounted {
 }
 
 /// 0 once its tree is here, 1 if it can't be had (logged).
-impl purebin::exit_code::ExitCode for Checkout {
+impl purebin_machine::exit_code::ExitCode for Checkout {
     fn status(&self) -> Option<u32> {
         if self.done() {
             Some(0)
@@ -248,13 +248,13 @@ impl Node for Checkout {
     /// Needed: git works on it from now on (`Git`, a goal node, does the
     /// work: it resolves or clones it from the store paths, DNS, the
     /// remote, so the kernel stays up).
-    fn advance(&self) -> purebin::Step {
+    fn advance(&self) -> purebin_machine::Step {
         if !self.demanded.replace(true) {
-            purebin::Step::Moved
+            purebin_machine::Step::Moved
         } else if self.failed() {
-            purebin::Step::Waits
+            purebin_machine::Step::Waits
         } else {
-            purebin::Step::WaitsOutside
+            purebin_machine::Step::WaitsOutside
         }
     }
 }
@@ -339,7 +339,7 @@ impl Git {
             checkouts: RefCell::default(),
             running: RefCell::new(None),
         }));
-        purebin::kernel::goal(git); // the scheduler runs git
+        purebin_machine::kernel::goal(git); // the scheduler runs git
         git
     }
 
@@ -395,7 +395,7 @@ impl Git {
     /// The clone at `/repo` in `out` (a clone's output) as a tree without
     /// `.git`, if its `HEAD` is `commit`.
     fn take_clone(out: &Tree, commit: &str) -> Result<Tree, String> {
-        let head = out.read("/repo/.git/HEAD").unwrap_or(purebin::Bytes::EMPTY);
+        let head = out.read("/repo/.git/HEAD").unwrap_or(purebin_machine::Bytes::EMPTY);
         if head.trim_ascii() != commit.as_bytes() {
             return Err(format!("the clone's HEAD is {:?}, not {commit}", String::from_utf8_lossy(head.trim_ascii())));
         }
@@ -415,7 +415,7 @@ impl Git {
                             return true;
                         }
                         Some(Ok(commit)) => {
-                            purebin::klog!("git: {} at {} is {commit}", r.url, r.name);
+                            purebin_machine::klog!("git: {} at {} is {commit}", r.url, r.name);
                             commit
                         }
                     },
@@ -427,11 +427,11 @@ impl Git {
             Phase::Lookup => {
                 let commit = c.commit().expect("git: a commit");
                 if let Some(tree) = self.from_cache(&commit) {
-                    purebin::klog!("git: {} at {} ({commit}) from the cache", c.url, c.rev.name());
+                    purebin_machine::klog!("git: {} at {} ({commit}) from the cache", c.url, c.rev.name());
                     c.finish(tree);
                     return true;
                 }
-                purebin::klog!("git: cloning {} at {commit}", c.url);
+                purebin_machine::klog!("git: cloning {} at {commit}", c.url);
                 let run = self.tool.run(&["git", "clone", "-q", "--depth", "1", "--revision", &commit, c.url, "/repo"], &[self.root.into(), self.store.into(), self.no_world.into()]);
                 *self.running.borrow_mut() = Some((c, run));
                 c.phase.set(Phase::Cloning);
@@ -451,9 +451,9 @@ impl Git {
             Ok(tree) => {
                 let stored = self.cache.put_named_tree(&Checkout::key(&commit), &tree.view());
                 if let Err(e) = stored {
-                    purebin::klog!("git: storing {commit} in the cache failed: errno {}", e.0);
+                    purebin_machine::klog!("git: storing {commit} in the cache failed: errno {}", e.0);
                 }
-                purebin::klog!("git: {} at {commit} checked out", c.url);
+                purebin_machine::klog!("git: {} at {commit} checked out", c.url);
                 c.finish(tree);
             }
             Err(why) => c.fail(&why),
@@ -483,18 +483,18 @@ impl Node for Git {
 
     /// A run has its result: take it. Else the first checkout that isn't
     /// done takes its next step.
-    fn advance(&self) -> purebin::Step {
+    fn advance(&self) -> purebin_machine::Step {
         let outcome = self.running.borrow().as_ref().map(|(_, run)| run.outcome());
         match outcome {
-            Some(None) => return purebin::Step::Waits,
+            Some(None) => return purebin_machine::Step::Waits,
             Some(Some((status, out))) => {
                 let (c, _) = self.running.borrow_mut().take().unwrap();
                 self.cloned(c, status, out);
-                return purebin::Step::Moved;
+                return purebin_machine::Step::Moved;
             }
             None => {}
         }
-        if self.next().is_some_and(|c| self.step(c)) { purebin::Step::Moved } else { purebin::Step::Waits }
+        if self.next().is_some_and(|c| self.step(c)) { purebin_machine::Step::Moved } else { purebin_machine::Step::Waits }
     }
 }
 

@@ -5,7 +5,7 @@ edition = "2024"
 description = "TCP between programs, and ports and destinations on the host"
 
 [dependencies]
-purebin = { path = "../purebin" }
+purebin-machine = { path = "../purebin-machine" }
 purebin-posix = { path = "../purebin-posix" }
 virtio-drivers = { version = "0.13.0", default-features = false, features = ["alloc"] }
 smoltcp = { version = "0.14.0", default-features = false, features = ["alloc", "medium-ethernet", "proto-ipv4", "socket-tcp", "socket-dns"] }

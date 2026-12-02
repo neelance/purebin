@@ -19,7 +19,7 @@ use alloc::boxed::Box;
 use core::cell::RefCell;
 
 use super::{Tree, Var};
-use purebin::kernel::Node;
+use purebin_machine::kernel::Node;
 
 /// A tree the harness builds (see `fs/source.rs`'s module docs). Programs
 /// can't write it.

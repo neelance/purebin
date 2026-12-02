@@ -371,7 +371,7 @@ fn free_subnet() -> Result<(u8, PathBuf), String> {
 
 /// The declarations a kernel image holds for xtask (`host_dir!`,
 /// `outbound!`, ...): fixed-size records in `.purebin_*` sections, one
-/// section per kind (`crates/purebin/linker.ld`). Read once per kernel.
+/// section per kind (`crates/purebin-machine/linker.ld`). Read once per kernel.
 struct Records {
     /// The kernel's file.
     path: PathBuf,
@@ -943,7 +943,7 @@ fn test(names: &[&str], opts: &Options) -> ExitCode {
         .status()
         .is_ok_and(|s| s.success());
     if !checked {
-        println!("FAIL purebin-all: the ready-made handler list (crates/purebin/src/ready_list.rs) names a handler that doesn't exist");
+        println!("FAIL purebin-all: the ready-made handler list (crates/purebin-machine/src/ready_list.rs) names a handler that doesn't exist");
         return ExitCode::FAILURE;
     }
 
@@ -1058,7 +1058,7 @@ fn test_one(name: &str, kernel: &Path, opts: &Options) -> Result<(), String> {
 }
 
 /// Kernel functions allowed to use FP/SIMD registers: the thread switch
-/// saves and restores them (`crates/purebin/src/thread.rs`), and SHA-256 with the
+/// saves and restores them (`crates/purebin-machine/src/thread.rs`), and SHA-256 with the
 /// CPU's instructions, always called inside `simd::with` (`hash.rs`).
 const FP_ALLOWED: &[&str] = &["__purebin_fp_save", "__purebin_fp_load", "__purebin_sha256_blocks"];
 

@@ -8,11 +8,11 @@
 //! ```ignore
 //! let procs = sys::spawn::Processes::new();
 //! let child = procs.program(k, "child", CHILD_ELF, |p, fds, files| {
-//!     purebin::syscalls!(p, { OPENAT => files.openat(), WRITE => fds.write(), EXIT_GROUP => sys::process::exit });
+//!     purebin_machine::syscalls!(p, { OPENAT => files.openat(), WRITE => fds.write(), EXIT_GROUP => sys::process::exit });
 //! });
 //! let parent = k.process(PARENT_ELF, &["parent"]);
 //! let files = procs.process(parent, root, |p, fds, files| {
-//!     purebin::syscalls!(p, {
+//!     purebin_machine::syscalls!(p, {
 //!         CLONE => procs.clone(), EXECVE => procs.execve(), WAIT4 => procs.wait4(),
 //!         READ => fds.read(), OPENAT => files.openat(), /* ... */
 //!     });
@@ -84,13 +84,13 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use purebin::kernel::{Ended, Kernel, Process, Subsystem, Program};
+use purebin_machine::kernel::{Ended, Kernel, Process, Subsystem, Program};
 use alloc::string::String;
 use crate::fd::Fds;
 use crate::fs::{Files, Mounted};
-use purebin::syscall::{Ctx, Errno};
-use purebin::thread::OnWake;
-use purebin::{UserPtr, handler};
+use purebin_machine::syscall::{Ctx, Errno};
+use purebin_machine::thread::OnWake;
+use purebin_machine::{UserPtr, handler};
 
 type Setup = Rc<dyn Fn(&'static Process, &'static Fds, &'static Files)>;
 type OnExec = Rc<dyn Fn(&Exec) -> Decision>;
@@ -154,7 +154,7 @@ impl Exec {
     /// harness's file systems; a link isn't followed: `None`); `None` for
     /// anything else (a binary). As Linux does it, but the harness then
     /// decides what runs: `e.script(sh, interpreter)`.
-    pub fn interpreter(&self, contents: impl Fn(&str) -> Option<purebin::Bytes>) -> Option<String> {
+    pub fn interpreter(&self, contents: impl Fn(&str) -> Option<purebin_machine::Bytes>) -> Option<String> {
         let data = contents(&self.full)?;
         let line = data.as_slice().strip_prefix(b"#!")?;
         let line = &line[..line.iter().position(|&b| b == b'\n').unwrap_or(line.len())];
@@ -202,7 +202,7 @@ impl Processes {
     /// A new registry. Lives for the rest of the run.
     pub fn new() -> &'static Processes {
         let p: &'static Processes = Box::leak(Box::new(Processes { kinds: RefCell::default(), procs: RefCell::default(), tables: RefCell::default() }));
-        purebin::kernel::register_subsystem(p);
+        purebin_machine::kernel::register_subsystem(p);
         p
     }
 
@@ -362,7 +362,7 @@ pub mod handlers {
                 child.write_user_u32(child_tid.addr(), pid as u32);
             }
             if flags & CLONE_CHILD_CLEARTID != 0 {
-                purebin::thread::set_clear_child_tid_of(pid, child_tid.addr());
+                purebin_machine::thread::set_clear_child_tid_of(pid, child_tid.addr());
             }
             if flags & CLONE_PARENT_SETTID != 0 && !parent_tid.is_null() {
                 parent_tid.write(ctx, pid as u32)?;
@@ -398,7 +398,7 @@ pub mod handlers {
             };
             let (template, run_as) = match decision {
                 Decision::Refuse(err) => {
-                    purebin::klog!("{}exec {path}: refused ({})", purebin::kernel::Label, purebin::syscall::errno_name(err));
+                    purebin_machine::klog!("{}exec {path}: refused ({})", purebin_machine::kernel::Label, purebin_machine::syscall::errno_name(err));
                     return Err(err);
                 }
                 Decision::Run(t) => (t, None),
@@ -419,7 +419,7 @@ pub mod handlers {
                 0 => String::new(),
                 n => alloc::format!(" (+{n} more)"),
             };
-            purebin::klog!("{}exec {path} {:?}{more}: runs {}{}", purebin::kernel::Label, &args[..args.len().min(SHOWN)], template.name(), run_as.as_ref().map_or(String::new(), |a| alloc::format!(" as {a:?}")));
+            purebin_machine::klog!("{}exec {path} {:?}{more}: runs {}{}", purebin_machine::kernel::Label, &args[..args.len().min(SHOWN)], template.name(), run_as.as_ref().map_or(String::new(), |a| alloc::format!(" as {a:?}")));
             let argv: Vec<&str> = run_as.as_ref().unwrap_or(&e.argv).iter().map(String::as_str).collect();
             me.exec(template, &argv, &e.env(), |p| this.set_up_image(p, &setup, files), |p| this.fds_of(p, Some(old)).expect("the new image's table").inherit_from(old, true));
             let vfork_parent = {
@@ -428,7 +428,7 @@ pub mod handlers {
                 core::mem::take(&mut q.vfork)
             };
             if vfork_parent {
-                purebin::thread::wake(vfork_key(me), 1);
+                purebin_machine::thread::wake(vfork_key(me), 1);
             }
             Ok(0)
         }
@@ -497,10 +497,10 @@ impl Subsystem for Processes {
             (q.parent, core::mem::take(&mut q.vfork))
         };
         if vfork {
-            purebin::thread::wake(vfork_key(program), 1);
+            purebin_machine::thread::wake(vfork_key(program), 1);
         }
         if let Some(parent) = parent {
-            purebin::thread::wake(wait_key(parent), usize::MAX);
+            purebin_machine::thread::wake(wait_key(parent), usize::MAX);
         }
     }
 }

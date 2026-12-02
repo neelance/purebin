@@ -17,7 +17,7 @@
 //! descriptor's offset is then the position in its listing
 //! ([`read_dir`](Table::read_dir)).
 //!
-//! File contents are [`Bytes`](purebin::Bytes): a file lets go of them
+//! File contents are [`Bytes`](purebin_machine::Bytes): a file lets go of them
 //! when it's gone (unlinked and closed) or moves to a bigger buffer, and
 //! they're freed with their last holder (a tree published from the file,
 //! a program mapping them, a layer's copy). A write to bytes someone else
@@ -46,9 +46,9 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 
 use super::{Access, FileSystem, Path, names_directory};
-use purebin::{Bytes, mmu};
+use purebin_machine::{Bytes, mmu};
 use crate::fd::{OpenFile, S_IFDIR, S_IFLNK, S_IFREG, Stat, copy_at};
-use purebin::syscall::{Ctx, Errno};
+use purebin_machine::syscall::{Ctx, Errno};
 
 /// A file or directory (see `fs/ram.rs`'s module docs).
 #[derive(Clone)]

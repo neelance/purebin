@@ -41,4 +41,4 @@ macro_rules! b {
 }
 
 #[allow(dead_code)]
-const CHECKED: &[u8] = include!("../../purebin/src/ready_list.rs");
+const CHECKED: &[u8] = include!("../../purebin-machine/src/ready_list.rs");

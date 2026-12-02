@@ -51,10 +51,10 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, OnceCell, RefCell};
 
-use purebin::Bytes;
-use purebin::hash::sha256;
-use purebin::kernel::{Node, Subsystem};
-use purebin::hash::hex;
+use purebin_machine::Bytes;
+use purebin_machine::hash::sha256;
+use purebin_machine::kernel::{Node, Subsystem};
+use purebin_machine::hash::hex;
 use crate::download::{Downloads, Fetch, Hash};
 use purebin_posix::fs::{Kind, Tree, TreeBuilder, Var};
 
@@ -72,12 +72,12 @@ impl NixPrefetch {
     /// The record for store path `path` (`/nix/store/<hash>-<name>`).
     pub const fn new(path: &str) -> NixPrefetch {
         assert!(path.len() < 128, "nix: store path too long for a prefetch record");
-        NixPrefetch { path: purebin::record::padded(path) }
+        NixPrefetch { path: purebin_machine::record::padded(path) }
     }
 
     /// The store path.
     pub fn path(&self) -> &str {
-        purebin::record::unpadded(&self.path)
+        purebin_machine::record::unpadded(&self.path)
     }
 }
 
@@ -134,7 +134,7 @@ impl Nix {
     /// A new store for `downloads` (see [`Downloads::nix`]).
     pub(crate) fn create(downloads: &'static Downloads) -> &'static Nix {
         let nix: &'static Nix = Box::leak(Box::new(Nix { downloads, paths: RefCell::default(), closures: RefCell::default() }));
-        purebin::kernel::register_subsystem(nix);
+        purebin_machine::kernel::register_subsystem(nix);
         nix
     }
 
@@ -257,7 +257,7 @@ impl Nix {
                 // Kept decompressed: the next boot skips the decompression.
                 let hash = info.nar_hash().expect("checked above");
                 if let Err(e) = self.downloads.cache().put(b"blobs", hex(&hash).as_bytes(), &nar) {
-                    purebin::klog!("nix: storing {} in the cache failed: errno {}", p.base, e.0); // only costs time next boot
+                    purebin_machine::klog!("nix: storing {} in the cache failed: errno {}", p.base, e.0); // only costs time next boot
                 }
                 return self.unpack_nar(p, nar);
             }
@@ -273,13 +273,13 @@ impl Nix {
             Ok(tree) => *p.tree.borrow_mut() = Some(tree),
             Err(why) => return self.fail(p, &format!("its NAR is malformed: {why}")),
         }
-        purebin::klog!("nix: {} ({} KB)", p.base, size >> 10);
+        purebin_machine::klog!("nix: {} ({} KB)", p.base, size >> 10);
         p.phase.set(Phase::Done);
         true
     }
 
     fn fail(&self, p: &StorePath, why: &str) -> bool {
-        purebin::klog!("nix: {}: {why}", p.base);
+        purebin_machine::klog!("nix: {}: {why}", p.base);
         p.phase.set(Phase::Failed);
         true
     }
@@ -343,10 +343,10 @@ impl Closure {
     }
 
     /// The file `path` of the top store path (`bin/hello`), by its full
-    /// path: a program's binary ([`Kernel::process_at`](purebin::Kernel::process_at),
+    /// path: a program's binary ([`Kernel::process_at`](purebin_machine::Kernel::process_at),
     /// with its [`store`](Self::store) mounted at `/nix/store`).
     pub fn file(&self, path: &str) -> &'static str {
-        purebin::leak_str(format!("/nix/store/{}/{}", self.top, path.trim_start_matches('/')).as_bytes())
+        purebin_machine::leak_str(format!("/nix/store/{}/{}", self.top, path.trim_start_matches('/')).as_bytes())
     }
 
     /// The directory `path` of the top store path (`lib/node_modules/npm`)
@@ -365,9 +365,9 @@ impl Node for Closure {
     }
     /// Needed: fetch it (the store does the work, `Nix`'s idle, while it
     /// waits for the downloads).
-    fn advance(&self) -> purebin::Step {
+    fn advance(&self) -> purebin_machine::Step {
         self.fetch();
-        if self.failed() { purebin::Step::Waits } else { purebin::Step::WaitsOutside }
+        if self.failed() { purebin_machine::Step::Waits } else { purebin_machine::Step::WaitsOutside }
     }
 }
 
@@ -388,7 +388,7 @@ impl Subsystem for Nix {
                     did = true;
                 }
                 Phase::Failed => {
-                    purebin::klog!("nix: the closure of {} can't be had: what needs it doesn't start", c.top);
+                    purebin_machine::klog!("nix: the closure of {} can't be had: what needs it doesn't start", c.top);
                     c.state.set(Phase::Failed);
                     did = true;
                 }

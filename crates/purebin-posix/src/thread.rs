@@ -1,12 +1,12 @@
-//! Threads, futexes and sleeping (see [`purebin::thread`] for how
+//! Threads, futexes and sleeping (see [`purebin_machine::thread`] for how
 //! threads are scheduled). For programs that start threads: Go's runtime,
 //! Rust `std::thread`, musl `pthread_create`.
 
-use purebin::args::UserPtr;
-use purebin::handler;
-use purebin::syscall::Errno;
+use purebin_machine::args::UserPtr;
+use purebin_machine::handler;
+use purebin_machine::syscall::Errno;
 use crate::time::{Timespec, deadline_after, timespec_ns};
-use purebin::thread::{self, OnWake};
+use purebin_machine::thread::{self, OnWake};
 
 pub(crate) const CLONE_VM: u64 = 0x100;
 pub(crate) const CLONE_VFORK: u64 = 0x4000;
@@ -74,7 +74,7 @@ handler! {
 
 /// A new thread's or child's registers: the caller's, with x0 = 0 (what
 /// `clone` returns there) and sp = `stack` (if not 0).
-pub(crate) fn child_frame(ctx: &purebin::Ctx, stack: u64) -> purebin::trap::TrapFrame {
+pub(crate) fn child_frame(ctx: &purebin_machine::Ctx, stack: u64) -> purebin_machine::trap::TrapFrame {
     let mut frame = *ctx.frame;
     frame.x[0] = 0;
     if stack != 0 {
@@ -85,7 +85,7 @@ pub(crate) fn child_frame(ctx: &purebin::Ctx, stack: u64) -> purebin::trap::Trap
 
 /// What `clone` and `clone3` share: a new thread with the caller's
 /// registers, x0 = 0, and sp = `stack` (if not 0).
-pub(crate) fn spawn_thread(ctx: &mut purebin::Ctx, flags: u64, stack: u64, parent_tid: UserPtr<u32>, tls: u64, child_tid: UserPtr<u32>) -> purebin::SysResult {
+pub(crate) fn spawn_thread(ctx: &mut purebin_machine::Ctx, flags: u64, stack: u64, parent_tid: UserPtr<u32>, tls: u64, child_tid: UserPtr<u32>) -> purebin_machine::SysResult {
     if flags & (CLONE_VM | CLONE_THREAD) != CLONE_VM | CLONE_THREAD {
         return Err(ctx.unsupported(Errno::ENOSYS, format_args!("only threads (CLONE_VM | CLONE_THREAD), no new processes")));
     }
@@ -129,7 +129,7 @@ handler! {
 /// wall clock the program sees (`CLOCK_REALTIME`, see
 /// [`realtime_base_ns`](crate::time::realtime_base_ns)), otherwise on
 /// `CLOCK_MONOTONIC` (= time since boot).
-fn deadline_at(ctx: &mut purebin::Ctx, t: Timespec, realtime: bool) -> Result<u64, Errno> {
+fn deadline_at(ctx: &mut purebin_machine::Ctx, t: Timespec, realtime: bool) -> Result<u64, Errno> {
     let ns = timespec_ns(t)?;
     let epoch = if realtime { crate::time::realtime_base_ns(ctx.process().host_clock) } else { 0 };
     Ok(ns.saturating_sub(epoch))
@@ -248,7 +248,7 @@ handler! {
     /// UNSUPPORTED (no signal delivery).
     pub fn tgkill_drop_sigurg(ctx, a: i32, b: i32, c: i32) -> SysResult {
         const SIGURG: i32 = 23;
-        let sig = if ctx.nr == purebin::nr::TKILL { b } else { c };
+        let sig = if ctx.nr == purebin_machine::nr::TKILL { b } else { c };
         let _ = a;
         if sig == SIGURG {
             return Ok(0);

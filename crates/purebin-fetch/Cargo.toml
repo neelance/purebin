@@ -5,7 +5,7 @@ edition = "2024"
 description = "Downloads pinned by hash, and store paths from Nix binary caches"
 
 [dependencies]
-purebin = { path = "../purebin" }
+purebin-machine = { path = "../purebin-machine" }
 purebin-posix = { path = "../purebin-posix" }
 purebin-net = { path = "../purebin-net" }
 purebin-host = { path = "../purebin-host" }

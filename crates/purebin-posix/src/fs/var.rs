@@ -21,8 +21,8 @@ use core::cell::RefCell;
 
 use super::{Access, FileSystem, Kind, Tree};
 use crate::fd::{OpenFile, Stat};
-use purebin::kernel::Node;
-use purebin::syscall::Errno;
+use purebin_machine::kernel::Node;
+use purebin_machine::syscall::Errno;
 
 /// A variable holding a tree: it replaces its tree, never edits it, and a
 /// program mounting it is given one tree per run. As a node of the

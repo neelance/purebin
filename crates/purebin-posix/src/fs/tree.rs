@@ -37,9 +37,9 @@ use core::cell::{OnceCell, RefCell};
 
 use super::{Access, FileSystem, Path, put_listing, DT_DIR, DT_LNK, DT_REG};
 use crate::fd::{OpenFile, S_IFDIR, S_IFLNK, S_IFREG, Stat, copy_at};
-use purebin::Bytes;
-use purebin::hash::{Sha256, sha256};
-use purebin::syscall::Errno;
+use purebin_machine::Bytes;
+use purebin_machine::hash::{Sha256, sha256};
+use purebin_machine::syscall::Errno;
 
 /// An immutable tree of files, directories and links: an update returns
 /// a new tree sharing everything it didn't touch; cloning shares it.

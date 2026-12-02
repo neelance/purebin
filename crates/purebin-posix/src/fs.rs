@@ -58,7 +58,7 @@ macro_rules! read_only_through {
                 if access.write { return Err(Errno::EROFS) }
                 $base.open(node, access)
             }
-            fn contents(&$s, node: usize) -> Option<purebin::Bytes> { $base.contents(node) }
+            fn contents(&$s, node: usize) -> Option<purebin_machine::Bytes> { $base.contents(node) }
             fn read_only(&$s) -> bool { true }
             fn readlink(&$s, node: usize) -> Option<Rc<[u8]>> { $base.readlink(node) }
             fn children(&$s, node: usize) -> Vec<(Vec<u8>, usize)> { $base.children(node) }
@@ -166,12 +166,12 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use purebin::args::{FdNum, UserPtr};
-use purebin::Bytes;
-use purebin::handler;
+use purebin_machine::args::{FdNum, UserPtr};
+use purebin_machine::Bytes;
+use purebin_machine::handler;
 use crate::fd::{Fds, O_ACCMODE, O_CLOEXEC, Open, OpenFile, S_IFDIR, S_IFLNK, Stat};
-use purebin::kernel::Node;
-use purebin::syscall::{Ctx, Errno};
+use purebin_machine::kernel::Node;
+use purebin_machine::syscall::{Ctx, Errno};
 
 const AT_EMPTY_PATH: u32 = 0x1000;
 const AT_SYMLINK_NOFOLLOW: u32 = 0x100;
@@ -385,7 +385,7 @@ pub fn walk(fs: &dyn FileSystem, dir: &[u8]) -> Vec<(Vec<u8>, usize)> {
 /// Announces `data` as exported file `path` (the host copies it from RAM
 /// after the exit): kept for good, the kernel exits after this.
 fn export(path: &str, data: Option<Bytes>) {
-    purebin::console::export_file(path, data.as_ref().map(Bytes::as_slice));
+    purebin_machine::console::export_file(path, data.as_ref().map(Bytes::as_slice));
     core::mem::forget(data);
 }
 
@@ -497,7 +497,7 @@ impl Files {
             needs: RefCell::default(),
             fresh: RefCell::default(),
         }));
-        purebin::kernel::register_subsystem_for(fds.process(), files);
+        purebin_machine::kernel::register_subsystem_for(fds.process(), files);
         files.mount("/", root);
         files
     }
@@ -513,11 +513,11 @@ impl Files {
         let p = fds.process();
         if p.is_spawned() {
             // Its loader looks for `PT_INTERP` among its own subsystems.
-            purebin::kernel::register_subsystem_for(p, Box::leak(Box::new(Loader(self))));
+            purebin_machine::kernel::register_subsystem_for(p, Box::leak(Box::new(Loader(self))));
         } else {
             // The program after an `execve` (which dropped its own): its
             // runs reset these files.
-            purebin::kernel::register_subsystem_for(p, self);
+            purebin_machine::kernel::register_subsystem_for(p, self);
         }
         self
     }
@@ -583,7 +583,7 @@ impl Files {
             Mounted::Var(var) => {
                 let bound = var::Shows::bound(var);
                 self.bound.borrow_mut().push(bound);
-                if purebin::kernel::setting_up().is_none() {
+                if purebin_machine::kernel::setting_up().is_none() {
                     self.needs.borrow_mut().push(var); // an input of its program (at setup: the first)
                 }
                 (bound as &'static dyn FileSystem, var::Shows::latest(var) as &'static dyn FileSystem, Some(bound))
@@ -740,7 +740,7 @@ impl Files {
         }
         // Stays in memory until the host has copied it, after the exit marker.
         let listing: &'static [u8] = Box::leak(listing.into_boxed_slice());
-        purebin::console::export_file(&alloc::format!("{dir}.tree"), Some(listing));
+        purebin_machine::console::export_file(&alloc::format!("{dir}.tree"), Some(listing));
     }
 
     /// The file system mounted at the longest prefix of `p` (a resolved,
@@ -798,7 +798,7 @@ impl Files {
         let mut todo = comps(path); // a stack: the next component is last
         if !path.starts_with(b"/") {
             // Relative: from the calling process's current directory.
-            todo.extend(comps(purebin::kernel::try_current_program().map_or(&[][..], |p| p.cwd())));
+            todo.extend(comps(purebin_machine::kernel::try_current_program().map_or(&[][..], |p| p.cwd())));
         }
         let mut cur: Vec<u8> = Vec::new();
         let mut links = 0;
@@ -904,7 +904,7 @@ impl Files {
 }
 
 /// A process's view of the [`Files`] it shares with its program, for the
-/// loader ([`Subsystem::file`](purebin::kernel::Subsystem::file)).
+/// loader ([`Subsystem::file`](purebin_machine::kernel::Subsystem::file)).
 /// A file appending to a path in the current run's layer ([`Files::appender`]).
 struct Appender {
     files: &'static Files,
@@ -928,15 +928,15 @@ impl OpenFile for Appender {
 
 struct Loader(&'static Files);
 
-impl purebin::kernel::Subsystem for Loader {
+impl purebin_machine::kernel::Subsystem for Loader {
     fn file(&self, path: &[u8]) -> Option<Bytes> {
-        purebin::kernel::Subsystem::file(self.0, path)
+        purebin_machine::kernel::Subsystem::file(self.0, path)
     }
 }
 
-impl purebin::kernel::Subsystem for Files {
+impl purebin_machine::kernel::Subsystem for Files {
     /// Its program needs the values it mounted at setup.
-    fn inputs(&self, program: &purebin::Process, each: &mut dyn FnMut(&'static dyn Node)) {
+    fn inputs(&self, program: &purebin_machine::Process, each: &mut dyn FnMut(&'static dyn Node)) {
         if self.fds.borrow()[0].is_for(program) {
             for n in self.needs.borrow().iter() {
                 each(*n);
@@ -947,7 +947,7 @@ impl purebin::kernel::Subsystem for Files {
     /// Its program starts another run: an empty layer (nothing the last
     /// run wrote is an input of this one); its variables give the trees
     /// they hold now.
-    fn run_starting(&self, _program: &'static purebin::Process) {
+    fn run_starting(&self, _program: &'static purebin_machine::Process) {
         if let Some(layer) = self.layer.get() {
             layer.clear(); // what the last run wrote is gone
             for m in self.mounts.borrow().iter().filter(|m| m.point_in_layer) {
@@ -968,7 +968,7 @@ impl purebin::kernel::Subsystem for Files {
     /// Its image is another process's now (a pooled image: the map's
     /// runs): if these are that process's own files (not a namespace's
     /// it shares), start afresh as for a run.
-    fn attached(&self, program: &'static purebin::Process) {
+    fn attached(&self, program: &'static purebin_machine::Process) {
         if self.fds.borrow()[0].is_for(program) {
             self.run_starting(program);
         }
@@ -984,11 +984,11 @@ impl purebin::kernel::Subsystem for Files {
         if m.is_empty() {
             return;
         }
-        let mut line = purebin::trap::Line::new();
+        let mut line = purebin_machine::trap::Line::new();
         for p in m.iter() {
             let _ = core::fmt::Write::write_fmt(&mut line, format_args!(" /{}", core::str::from_utf8(p).unwrap_or("?")));
         }
-        purebin::klog!("  system files looked up but not provided (add them to a file system if needed):{}", line.as_str());
+        purebin_machine::klog!("  system files looked up but not provided (add them to a file system if needed):{}", line.as_str());
     }
 
     fn at_exit(&self) {
@@ -1003,7 +1003,7 @@ impl purebin::kernel::Subsystem for Files {
 
 /// Turns a file system error into the handler's error. One that came
 /// from a kernel limit (out of RAM) isn't the program's: its run is
-/// aborted ([`Process::abort`](purebin::Process::abort)).
+/// aborted ([`Process::abort`](purebin_machine::Process::abort)).
 fn limit_error(ctx: &mut Ctx, layer: &Ram, e: Errno) -> Errno {
     if let Some(why) = layer.take_limit() {
         ctx.caller().abort(why);
@@ -1314,7 +1314,7 @@ pub mod handlers {
         pub fn renameat(this: &Files, ctx, olddirfd: FdNum, oldpath: UserPtr<u8>, newdirfd: FdNum, newpath: UserPtr<u8>, flags: u32) -> SysResult {
             const RENAME_NOREPLACE: u32 = 1;
             // Plain renameat has only four arguments; whatever is in x4 isn't flags.
-            let flags = if ctx.nr == purebin::nr::RENAMEAT2 { flags } else { 0 };
+            let flags = if ctx.nr == purebin_machine::nr::RENAMEAT2 { flags } else { 0 };
             if flags & !RENAME_NOREPLACE != 0 {
                 return Err(ctx.unsupported(Errno::EINVAL, format_args!("rename flags {flags:#x}")));
             }

@@ -1,5 +1,5 @@
 //! Parses the kernel's stderr stream (the second UART): log lines, announced
-//! files, and the exit marker. See `crates/purebin/src/console.rs` for the format.
+//! files, and the exit marker. See `crates/purebin-machine/src/console.rs` for the format.
 
 use std::io::BufRead;
 

@@ -37,12 +37,12 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use purebin::args::{FdNum, UserPtr};
-use purebin::handler;
+use purebin_machine::args::{FdNum, UserPtr};
+use purebin_machine::handler;
 use crate::fd::{EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, O_RDWR, Open, OpenFile, Stat, block_until_ready, new_anon_inode};
 use crate::console::PollFd;
 use crate::time::{Timespec, deadline_after, timespec_ns, uptime_ns};
-use purebin::syscall::{Ctx, Errno};
+use purebin_machine::syscall::{Ctx, Errno};
 
 
 /// `struct epoll_event` on AArch64 (not packed): events, padding, data.
@@ -73,8 +73,8 @@ impl Poll {
     /// the others). `eventfd2`, `ppoll` and `pselect6` stay separate
     /// lines: programs use them without epoll.
     #[track_caller]
-    pub fn register_epoll(&'static self, p: &purebin::Process) {
-        purebin::syscalls!(p, {
+    pub fn register_epoll(&'static self, p: &purebin_machine::Process) {
+        purebin_machine::syscalls!(p, {
             EPOLL_CREATE1 => self.epoll_create1(),
             EPOLL_CTL     => self.epoll_ctl(),
             EPOLL_PWAIT   => self.epoll_pwait(),

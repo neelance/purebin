@@ -6,7 +6,7 @@
 //! ```ignore
 //! cache.use_for_runs();                      // runs answered from the action cache (else always executed)
 //! let generate = sys::run::Tool::new(k, "gen", GEN, &["/"], |p, fds, files| {
-//!     purebin::syscalls!(p, { OPENAT => files.openat(), READ => fds.read(), /* ... */ });
+//!     purebin_machine::syscalls!(p, { OPENAT => files.openat(), READ => fds.read(), /* ... */ });
 //! });
 //! let step = Map::new("codegen", input, move |tree, g| {
 //!     for path in purebin_map::files(tree).iter().filter(|p| p.ends_with(".def")) {
@@ -51,7 +51,7 @@
 //! again; else the tool executes, and its output and reads are stored,
 //! whatever its exit status (a failure is a result: a hit on it fails
 //! again without executing the tool). An execution the kernel aborts
-//! ([`Process::abort`](purebin::Process::abort)) fails without being
+//! ([`Process::abort`](purebin_machine::Process::abort)) fails without being
 //! stored. A run whose input is another run that failed waits (that
 //! output isn't ready); the map's result is known as soon as a run
 //! failed. A run whose input recomputes to the same tree is a cache hit.
@@ -82,7 +82,7 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
 use purebin_posix::run::{In, Run, Tool};
-use purebin::kernel::{Node, Step, Subsystem};
+use purebin_machine::kernel::{Node, Step, Subsystem};
 use purebin_posix::fs::{Item, Tree, Var};
 
 /// What identifies a run: its tool, arguments and inputs.
@@ -169,7 +169,7 @@ impl Map {
             reader: core::cell::OnceCell::new(),
         }));
         let _ = map.reader.set(Box::leak(Box::new(Reader(map))));
-        purebin::kernel::register_subsystem(map);
+        purebin_machine::kernel::register_subsystem(map);
         map
     }
 
@@ -250,9 +250,9 @@ impl Map {
         match &result {
             Ok(_) => {
                 self.publishes.set(self.publishes.get() + 1);
-                purebin::klog!("map {}: published ({} runs)", self.name, merged.len());
+                purebin_machine::klog!("map {}: published ({} runs)", self.name, merged.len());
             }
-            Err(why) => purebin::klog!("map {}: no tree: {why}", self.name),
+            Err(why) => purebin_machine::klog!("map {}: no tree: {why}", self.name),
         }
         drop(merged);
         *self.made_from.borrow_mut() = self.outcomes().expect("map: every merged run ready");
@@ -361,7 +361,7 @@ impl Var for Reader {
 
 /// Known once the evaluation for the inputs as they are has its result: 0
 /// for a tree, 1 for none (a run failed, or a conflict: logged).
-impl purebin::exit_code::ExitCode for Map {
+impl purebin_machine::exit_code::ExitCode for Map {
     fn status(&self) -> Option<u32> {
         self.ready().then(|| u32::from(matches!(*self.result.borrow(), Some(Err(_)))))
     }
@@ -369,6 +369,6 @@ impl purebin::exit_code::ExitCode for Map {
 
 impl Subsystem for Map {
     fn summary(&self) {
-        purebin::klog!("  map {}: published {} times", self.name, self.publishes.get());
+        purebin_machine::klog!("  map {}: published {} times", self.name, self.publishes.get());
     }
 }

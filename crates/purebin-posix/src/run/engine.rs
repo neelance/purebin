@@ -4,8 +4,8 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use purebin::kernel::{Ended, Node};
-use purebin::syscall::Errno;
+use purebin_machine::kernel::{Ended, Node};
+use purebin_machine::syscall::Errno;
 use crate::fs::{Reads, Tree};
 
 /// What a run is looked up and stored under: its tool's name, arguments

@@ -613,9 +613,7 @@ dependencies = [
 name = "purebin"
 version = "0.1.0"
 dependencies = [
- "purebin-graph",
- "sha2",
- "virtio-drivers",
+ "purebin-machine",
 ]
 
 [[package]]
@@ -629,6 +627,7 @@ dependencies = [
  "purebin-git",
  "purebin-graph",
  "purebin-host",
+ "purebin-machine",
  "purebin-map",
  "purebin-net",
  "purebin-node",
@@ -640,7 +639,7 @@ dependencies = [
 name = "purebin-dashboard"
 version = "0.1.0"
 dependencies = [
- "purebin",
+ "purebin-machine",
  "purebin-net",
  "purebin-posix",
  "serde",
@@ -651,7 +650,7 @@ dependencies = [
 name = "purebin-dashboard-files"
 version = "0.1.0"
 dependencies = [
- "purebin",
+ "purebin-machine",
  "purebin-net",
  "purebin-posix",
 ]
@@ -661,8 +660,8 @@ name = "purebin-fetch"
 version = "0.1.0"
 dependencies = [
  "ed25519-compact",
- "purebin",
  "purebin-host",
+ "purebin-machine",
  "purebin-net",
  "purebin-posix",
  "ruzstd",
@@ -672,9 +671,9 @@ dependencies = [
 name = "purebin-git"
 version = "0.1.0"
 dependencies = [
- "purebin",
  "purebin-fetch",
  "purebin-host",
+ "purebin-machine",
  "purebin-net",
  "purebin-posix",
 ]
@@ -687,8 +686,17 @@ version = "0.1.0"
 name = "purebin-host"
 version = "0.1.0"
 dependencies = [
- "purebin",
+ "purebin-machine",
  "purebin-posix",
+ "virtio-drivers",
+]
+
+[[package]]
+name = "purebin-machine"
+version = "0.1.0"
+dependencies = [
+ "purebin-graph",
+ "sha2",
  "virtio-drivers",
 ]
 
@@ -696,7 +704,7 @@ dependencies = [
 name = "purebin-map"
 version = "0.1.0"
 dependencies = [
- "purebin",
+ "purebin-machine",
  "purebin-posix",
 ]
 
@@ -704,7 +712,7 @@ dependencies = [
 name = "purebin-net"
 version = "0.1.0"
 dependencies = [
- "purebin",
+ "purebin-machine",
  "purebin-posix",
  "smoltcp",
  "virtio-drivers",
@@ -714,9 +722,9 @@ dependencies = [
 name = "purebin-node"
 version = "0.1.0"
 dependencies = [
- "purebin",
  "purebin-fetch",
  "purebin-host",
+ "purebin-machine",
  "purebin-net",
  "purebin-posix",
 ]
@@ -725,7 +733,7 @@ dependencies = [
 name = "purebin-posix"
 version = "0.1.0"
 dependencies = [
- "purebin",
+ "purebin-machine",
  "virtio-drivers",
 ]
 
@@ -733,7 +741,7 @@ dependencies = [
 name = "purebin-timeline"
 version = "0.1.0"
 dependencies = [
- "purebin",
+ "purebin-machine",
  "purebin-posix",
 ]
 

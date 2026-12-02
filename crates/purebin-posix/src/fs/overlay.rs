@@ -34,7 +34,7 @@ use alloc::vec::Vec;
 use super::ram::{CopyUp, Layered};
 use super::{Access, FileSystem, Files, Path, Ram, Tree, TreeBuilder, Walked, is_dir, is_link};
 use crate::fd::{OpenFile, Stat};
-use purebin::syscall::{Ctx, Errno};
+use purebin_machine::syscall::{Ctx, Errno};
 
 /// What the output filter is asked about a path of the program's view
 /// ([`Files::output_tree`]).
@@ -374,7 +374,7 @@ impl Files {
                 b.symlink(&at, &target);
                 any = true;
             } else {
-                let bytes = fs.contents(node).or_else(|| super::read_all(fs, node).ok().and_then(|d| purebin::Bytes::copy_of(&d))).unwrap_or(purebin::Bytes::EMPTY);
+                let bytes = fs.contents(node).or_else(|| super::read_all(fs, node).ok().and_then(|d| purebin_machine::Bytes::copy_of(&d))).unwrap_or(purebin_machine::Bytes::EMPTY);
                 b.file_bytes(&at, bytes, st.mode & 0o111 != 0);
                 any = true;
             }

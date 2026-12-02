@@ -9,7 +9,7 @@ use virtio_drivers::device::virtio_9p::VirtIO9p;
 use virtio_drivers::transport::DeviceType;
 use virtio_drivers::transport::mmio::MmioTransport;
 
-use purebin::syscall::Errno;
+use purebin_machine::syscall::Errno;
 
 /// Largest message, both ways.
 pub(crate) const MSIZE: usize = 64 << 10;
@@ -115,7 +115,7 @@ pub(crate) struct DirEntry {
 /// A 9P2000.L client on one virtio queue, one request at a time.
 #[doc(hidden)]
 pub struct Client {
-    device: VirtIO9p<purebin::virtio::Hal, MmioTransport<'static>>,
+    device: VirtIO9p<purebin_machine::virtio::Hal, MmioTransport<'static>>,
     /// The request being sent (header and body), reused.
     out: Vec<u8>,
     /// The response buffer, `MSIZE` bytes.
@@ -288,7 +288,7 @@ impl Client {
     /// negotiation and attach); `None` if QEMU doesn't share one.
     pub(crate) fn connect(tag: &[u8]) -> Option<Client> {
         // The device whose mount tag (in its configuration) is ours.
-        let slot = purebin::virtio::devices(DeviceType::_9P).find(|s| {
+        let slot = purebin_machine::virtio::devices(DeviceType::_9P).find(|s| {
             let len = s.config(0) as usize | (s.config(1) as usize) << 8;
             len == tag.len() && (0..len).all(|i| s.config(2 + i) == tag[i])
         })?;

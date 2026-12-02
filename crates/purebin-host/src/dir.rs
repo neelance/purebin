@@ -38,7 +38,7 @@ use core::cell::RefCell;
 
 use purebin_posix::fs::{Access, FileSystem, Snapshot};
 use purebin_posix::fd::{OpenFile, S_IFDIR, S_IFLNK, S_IFMT, Stat, copy_at};
-use purebin::syscall::Errno;
+use purebin_machine::syscall::Errno;
 use crate::p9::{Attr, Client, DirEntry};
 
 /// A host directory declared by [`host_dir!`](crate::host_dir): the record
@@ -56,16 +56,16 @@ impl HostDir {
     /// The record for `path`, relative to the directory of source `file`.
     pub const fn new(file: &str, path: &str) -> HostDir {
         assert!(file.len() < 256 && !path.is_empty() && path.len() < 256, "host_dir!: path must be 1 to 255 bytes");
-        let tag = purebin::record::hashed_name(b"pb", &[file.as_bytes(), path.as_bytes()]);
-        HostDir { file: purebin::record::padded(file), path: purebin::record::padded(path), tag }
+        let tag = purebin_machine::record::hashed_name(b"pb", &[file.as_bytes(), path.as_bytes()]);
+        HostDir { file: purebin_machine::record::padded(file), path: purebin_machine::record::padded(path), tag }
     }
 
     fn tag(&self) -> &[u8] {
-        purebin::record::unpadded(&self.tag).as_bytes()
+        purebin_machine::record::unpadded(&self.tag).as_bytes()
     }
 
     fn path(&self) -> &str {
-        purebin::record::unpadded(&self.path)
+        purebin_machine::record::unpadded(&self.path)
     }
 }
 
@@ -75,7 +75,7 @@ impl HostDir {
 #[macro_export]
 macro_rules! host_dir {
     ($path:literal) => {{
-        ::purebin::record!(".purebin_host_dirs", $crate::HostDir, $crate::HostDir::new(file!(), $path))
+        $crate::__machine::record!(".purebin_host_dirs", $crate::HostDir, $crate::HostDir::new(file!(), $path))
     }};
 }
 
@@ -204,7 +204,7 @@ impl FileSystem for Host {
         Ok(Rc::new(HostFile { fs: self, node, stat, contents }))
     }
 
-    fn contents(&self, _node: usize) -> Option<purebin::Bytes> {
+    fn contents(&self, _node: usize) -> Option<purebin_machine::Bytes> {
         None
     }
 

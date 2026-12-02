@@ -19,7 +19,7 @@ use core::cell::RefCell;
 
 use super::{Access, DT_REG, FileSystem, put_listing};
 use crate::fd::{OpenFile, S_IFDIR, S_IFREG, Stat, copy_at};
-use purebin::syscall::Errno;
+use purebin_machine::syscall::Errno;
 
 /// The generated files (see `fs/generated.rs`'s module docs).
 pub struct Generated {
@@ -70,7 +70,7 @@ impl FileSystem for Generated {
         };
         Ok(Rc::new(Snapshot { fs: self, node, bytes }))
     }
-    fn contents(&self, _node: usize) -> Option<purebin::Bytes> {
+    fn contents(&self, _node: usize) -> Option<purebin_machine::Bytes> {
         None
     }
     fn read_only(&self) -> bool {

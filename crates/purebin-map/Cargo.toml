@@ -5,5 +5,5 @@ edition = "2024"
 description = "A tool run per item of an input tree, each run cached"
 
 [dependencies]
-purebin = { path = "../purebin" }
+purebin-machine = { path = "../purebin-machine" }
 purebin-posix = { path = "../purebin-posix" }

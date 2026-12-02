@@ -4,8 +4,8 @@
 //! TLS client) get it from [`Entropy`]: QEMU's `virtio-rng` device,
 //! declared with [`host_entropy!`](crate::host_entropy).
 
-use purebin::args::UserPtr;
-use purebin::handler;
+use purebin_machine::args::UserPtr;
+use purebin_machine::handler;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 static STATE: AtomicU64 = AtomicU64::new(0x9e37_79b9_7f4a_7c15);
@@ -48,11 +48,11 @@ impl HostEntropy {
 #[macro_export]
 macro_rules! host_entropy {
     () => {{
-        ::purebin::record!(".purebin_host_entropy", $crate::random::HostEntropy, $crate::random::HostEntropy::new())
+        $crate::__machine::record!(".purebin_host_entropy", $crate::random::HostEntropy, $crate::random::HostEntropy::new())
     }};
 }
 
-type Rng = virtio_drivers::device::rng::VirtIORng<purebin::virtio::Hal, virtio_drivers::transport::mmio::MmioTransport<'static>>;
+type Rng = virtio_drivers::device::rng::VirtIORng<purebin_machine::virtio::Hal, virtio_drivers::transport::mmio::MmioTransport<'static>>;
 
 /// Real randomness from the host (`virtio-rng`), for a program's
 /// `getrandom` ([`getrandom`](Entropy::getrandom)).
@@ -64,7 +64,7 @@ impl Entropy {
     /// Connects to the random-number device. Panics without one (start
     /// the kernel with xtask).
     pub fn open(_rec: &'static HostEntropy) -> &'static Entropy {
-        let slot = purebin::virtio::devices(virtio_drivers::transport::DeviceType::EntropySource)
+        let slot = purebin_machine::virtio::devices(virtio_drivers::transport::DeviceType::EntropySource)
             .next()
             .expect("no random-number device (start the kernel with xtask)");
         let rng = Rng::new(slot.transport()).expect("virtio-rng: device setup failed");
@@ -86,7 +86,7 @@ pub mod handlers {
             let mut rng = this.rng.borrow_mut();
             while filled < len {
                 match rng.request_entropy(&mut tmp[filled..]) {
-                    Ok(0) | Err(_) => return Err(purebin::Errno::EIO),
+                    Ok(0) | Err(_) => return Err(purebin_machine::Errno::EIO),
                     Ok(n) => filled += n,
                 }
             }

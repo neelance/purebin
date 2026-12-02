@@ -16,7 +16,7 @@
 //! of RAM panics ("memory allocation of N bytes failed").
 //!
 //! Like everything else, the heap is only linked into a kernel that uses
-//! it: nothing in the core allocates.
+//! it: nothing in the machine allocates.
 
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::UnsafeCell;

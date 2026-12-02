@@ -22,7 +22,7 @@
 //!
 //! A file the mirror can't fetch (the network, the server) is an input
 //! the kernel couldn't give: the run of the program that asked is aborted
-//! ([`Process::abort`](purebin::Process::abort)), not answered, and a
+//! ([`Process::abort`](purebin_machine::Process::abort)), not answered, and a
 //! rule starts it again later.
 //!
 //! Shortcuts: GET only, one request per connection (`Connection: close`);
@@ -36,8 +36,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use purebin::hash::sha256;
-use purebin::kernel::Subsystem;
+use purebin_machine::hash::sha256;
+use purebin_machine::kernel::Subsystem;
 use purebin_net::{KernelConn, KernelListener, Net};
 
 use crate::download::{Downloads, Fetch, Hash};
@@ -84,7 +84,7 @@ impl Mirror {
             fetched: Cell::new(0),
             refused: Cell::new(0),
         }));
-        purebin::kernel::register_subsystem(m);
+        purebin_machine::kernel::register_subsystem(m);
         m
     }
 
@@ -114,7 +114,7 @@ impl Mirror {
         }
         let snapshot = if (self.immutable)(path) { None } else { self.snapshot.get() };
         if !path.starts_with('/') || path.contains("..") || !((self.immutable)(path) || snapshot.is_some()) {
-            purebin::klog!("mirror: {path}: not served (not immutable)");
+            purebin_machine::klog!("mirror: {path}: not served (not immutable)");
             self.refused.set(self.refused.get() + 1);
             c.response = response("404 Not Found", "text/plain", b"not served by the mirror\n");
             return;
@@ -158,7 +158,7 @@ impl Subsystem for Mirror {
                 let Some(data) = f.take() else {
                     // Not the program's input: its run ends here.
                     if let Some(p) = c.conn.client() {
-                        purebin::klog!("mirror: {url} couldn't be fetched");
+                        purebin_machine::klog!("mirror: {url} couldn't be fetched");
                         p.abort("the mirror couldn't fetch a file it asked for");
                     }
                     c.conn.close();
@@ -189,7 +189,7 @@ impl Subsystem for Mirror {
     }
 
     fn summary(&self) {
-        purebin::klog!("  mirror {}: {} from the cache, {} fetched, {} refused", self.upstream, self.hits.get(), self.fetched.get(), self.refused.get());
+        purebin_machine::klog!("  mirror {}: {} from the cache, {} fetched, {} refused", self.upstream, self.hits.get(), self.fetched.get(), self.refused.get());
     }
 }
 

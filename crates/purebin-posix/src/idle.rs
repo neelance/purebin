@@ -20,7 +20,7 @@ static RETIRED: Retired = Retired(RefCell::new(Vec::new()));
 /// Frees `value` when the kernel is next idle (`kernel::at_idle`).
 pub fn drop_when_idle(value: Box<dyn Any>) {
     RETIRED.0.borrow_mut().push(value);
-    purebin::kernel::at_idle(|| {
+    purebin_machine::kernel::at_idle(|| {
         let retired = core::mem::take(&mut *RETIRED.0.borrow_mut());
         drop(retired); // outside the borrow: dropping may retire more
     });

@@ -69,12 +69,12 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use purebin::kernel::{Ended, Node};
+use purebin_machine::kernel::{Ended, Node};
 use crate::p9::Client;
 use purebin_posix::run::{Answer, Engine, RunKey};
 use purebin_posix::fd::{S_IFDIR, S_IFLNK};
 use purebin_posix::fs::{FileSystem, Reads, Tree, TreeBuilder};
-use purebin::hash::{hex, sha256};
+use purebin_machine::hash::{hex, sha256};
 
 /// The kernel uses the cache, declared by [`host_cache!`](crate::host_cache):
 /// the record xtask finds in the kernel image. The key (from the
@@ -88,11 +88,11 @@ pub struct HostCache {
 impl HostCache {
     /// The record for a harness in source file `file`.
     pub const fn new(file: &str) -> HostCache {
-        HostCache { key: purebin::record::hashed_name(b"k", &[file.as_bytes()]) }
+        HostCache { key: purebin_machine::record::hashed_name(b"k", &[file.as_bytes()]) }
     }
 
     fn key(&self) -> &[u8] {
-        purebin::record::unpadded(&self.key).as_bytes()
+        purebin_machine::record::unpadded(&self.key).as_bytes()
     }
 }
 
@@ -102,7 +102,7 @@ impl HostCache {
 #[macro_export]
 macro_rules! host_cache {
     () => {{
-        ::purebin::record!(".purebin_host_cache", $crate::cache::HostCache, $crate::cache::HostCache::new(file!()))
+        $crate::__machine::record!(".purebin_host_cache", $crate::cache::HostCache, $crate::cache::HostCache::new(file!()))
     }};
 }
 
@@ -148,7 +148,7 @@ impl Cache {
 
     /// The key of `run` (its tool's name, arguments and environment), and
     /// the kernel image (the cache's identity) and the kernel arguments
-    /// given at boot ([`keyed`](purebin::kernel_args::keyed)): everything
+    /// given at boot ([`keyed`](purebin_machine::kernel_args::keyed)): everything
     /// that says what the run does but its inputs, whose reads a record
     /// must also match ([`Key::decide`]).
     fn key(&'static self, run: &RunKey) -> Key {
@@ -166,7 +166,7 @@ impl Cache {
             id.extend_from_slice(hex(&binary).as_bytes());
             id.push(0);
         }
-        for arg in purebin::kernel_args::keyed() {
+        for arg in purebin_machine::kernel_args::keyed() {
             id.extend_from_slice(arg.as_bytes());
             id.push(0);
         }
@@ -230,7 +230,7 @@ impl Cache {
 
     /// Stores `data` as a blob, under `key` in `downloads`.
     #[doc(hidden)]
-    pub fn put_named_blob(&self, key: &[u8], data: &[u8]) -> Result<(), purebin::Errno> {
+    pub fn put_named_blob(&self, key: &[u8], data: &[u8]) -> Result<(), purebin_machine::Errno> {
         let blob = self.put_blob(b"blobs", data)?;
         self.put(b"downloads", key, format!("blob {}\n", hex(&blob)).as_bytes())
     }
@@ -243,7 +243,7 @@ impl Cache {
 
     /// Stores the tree in `fs`, under `key` in `downloads`.
     #[doc(hidden)]
-    pub fn put_named_tree(&self, key: &[u8], fs: &dyn FileSystem) -> Result<(), purebin::Errno> {
+    pub fn put_named_tree(&self, key: &[u8], fs: &dyn FileSystem) -> Result<(), purebin_machine::Errno> {
         let tree = self.put_tree(fs)?;
         self.put(b"downloads", key, format!("tree {}\n", hex(&tree)).as_bytes())
     }
@@ -256,7 +256,7 @@ impl Cache {
 
     /// Stores a run in run directory `dir`: the tree in `output`, the
     /// exported read sets, the exit status and terminal output.
-    fn store_record(&self, dir: &[u8], output: &Tree, reads: &[Vec<u8>], status: u32, terminal: &[u8]) -> Result<(), purebin::Errno> {
+    fn store_record(&self, dir: &[u8], output: &Tree, reads: &[Vec<u8>], status: u32, terminal: &[u8]) -> Result<(), purebin_machine::Errno> {
         let tree = hex(&self.put_tree(&output.view())?).into_bytes();
         let record = Record { tree, reads: reads.to_vec(), status, terminal: terminal.to_vec() };
         let bytes = record.bytes();
@@ -269,20 +269,20 @@ impl Cache {
     /// Writes `data` as `dir/name` unless it's there: a temporary name,
     /// then a rename.
     #[doc(hidden)]
-    pub fn put(&self, dir: &[u8], name: &[u8], data: &[u8]) -> Result<(), purebin::Errno> {
+    pub fn put(&self, dir: &[u8], name: &[u8], data: &[u8]) -> Result<(), purebin_machine::Errno> {
         let mut c = self.client.borrow_mut();
         if c.exists(&[dir, b"/", name].concat()) {
             return Ok(()); // content-addressed: the same bytes
         }
         self.temp.set(self.temp.get() + 1);
-        let tmp = format!(".tmp-{}-{}-{}", hex(&name[..name.len().min(8)]), purebin::clock::uptime_ns(), self.temp.get());
+        let tmp = format!(".tmp-{}-{}-{}", hex(&name[..name.len().min(8)]), purebin_machine::clock::uptime_ns(), self.temp.get());
         c.write_new(dir, tmp.as_bytes(), data)?;
         c.rename(dir, tmp.as_bytes(), name)
     }
 
     /// Stores `data` as a blob in `dir` (`blobs` or `trees`); its hash.
     #[doc(hidden)]
-    pub fn put_blob(&self, dir: &[u8], data: &[u8]) -> Result<[u8; 32], purebin::Errno> {
+    pub fn put_blob(&self, dir: &[u8], data: &[u8]) -> Result<[u8; 32], purebin_machine::Errno> {
         let hash = sha256(data);
         self.put(dir, hex(&hash).as_bytes(), data)?;
         Ok(hash)
@@ -294,7 +294,7 @@ impl Cache {
     pub fn get_blob(&self, dir: &[u8], hash: &[u8]) -> Option<Vec<u8>> {
         let data = self.client.borrow_mut().read_file(&[dir, b"/", hash].concat()).ok()?;
         if hex(&sha256(&data)).as_bytes() != hash {
-            purebin::klog!("cache: {}/{} is damaged, ignored", String::from_utf8_lossy(dir), String::from_utf8_lossy(hash));
+            purebin_machine::klog!("cache: {}/{} is damaged, ignored", String::from_utf8_lossy(dir), String::from_utf8_lossy(hash));
             return None;
         }
         Some(data)
@@ -302,7 +302,7 @@ impl Cache {
 
     /// Stores the tree in `fs` (its files as blobs, the manifest in
     /// `trees`); the manifest's hash.
-    fn put_tree(&self, fs: &dyn FileSystem) -> Result<[u8; 32], purebin::Errno> {
+    fn put_tree(&self, fs: &dyn FileSystem) -> Result<[u8; 32], purebin_machine::Errno> {
         let mut lines: Vec<Vec<u8>> = Vec::new();
         for (path, node) in purebin_posix::fs::walk(fs, b"") {
             let st = fs.stat(node);
@@ -311,7 +311,7 @@ impl Cache {
                 S_IFLNK => [&b"l\t"[..], &fs.readlink(node).unwrap_or_else(|| Rc::from(&b""[..])), b"\t", &path].concat(),
                 _ => {
                     // Trees and outputs have their files' bytes in memory.
-                    let blob = self.put_blob(b"blobs", &fs.contents(node).ok_or(purebin::Errno::EIO)?)?;
+                    let blob = self.put_blob(b"blobs", &fs.contents(node).ok_or(purebin_machine::Errno::EIO)?)?;
                     format!("f\t{:o}\t{}\t", st.mode & 0o7777, hex(&blob)).into_bytes().into_iter().chain(path).collect()
                 }
             });
@@ -345,7 +345,7 @@ impl Cache {
                 _ => return None,
             }
         }
-        let packed = purebin::Bytes::pack(&files.iter().map(|(_, _, data)| &data[..]).collect::<Vec<_>>())?;
+        let packed = purebin_machine::Bytes::pack(&files.iter().map(|(_, _, data)| &data[..]).collect::<Vec<_>>())?;
         for ((p, exec, _), bytes) in files.iter().zip(packed) {
             tree.file_bytes(p, bytes, *exec);
         }
@@ -360,7 +360,7 @@ impl Engine for Cache {
     fn decide(&'static self, key: &RunKey, holds: &dyn Fn(&[Vec<u8>]) -> bool, start: Option<&mut dyn FnMut() -> &'static dyn Node>) -> Answer {
         self.key(key).decide(holds, start)
     }
-    fn store(&'static self, key: &RunKey, ended: Ended, output: &Tree, reads: &[&Reads], terminal: &[u8]) -> Result<(), purebin::Errno> {
+    fn store(&'static self, key: &RunKey, ended: Ended, output: &Tree, reads: &[&Reads], terminal: &[u8]) -> Result<(), purebin_machine::Errno> {
         self.key(key).store(ended, output, reads, terminal)
     }
 }
@@ -414,7 +414,7 @@ impl Key {
     /// result (the tree in `output`, its reads, its terminal output); an
     /// abort isn't, and stores nothing. Either way the key's claim
     /// ([`decide`](Self::decide)) ends.
-    fn store(&self, ended: Ended, output: &Tree, reads: &[&Reads], terminal: &[u8]) -> Result<(), purebin::Errno> {
+    fn store(&self, ended: Ended, output: &Tree, reads: &[&Reads], terminal: &[u8]) -> Result<(), purebin_machine::Errno> {
         self.flight.runner.set(None);
         let Ended::Exited(status) = ended else { return Ok(()) };
         let exported: Vec<Vec<u8>> = reads.iter().map(|r| r.export()).collect();

@@ -29,7 +29,7 @@ use core::cell::{Cell, RefCell};
 
 use super::tree::Origin;
 use super::{FileSystem, Reads, Tree, Var};
-use purebin::kernel::Node;
+use purebin_machine::kernel::Node;
 
 /// How often (ms) a snapshot is checked while the kernel polls, at most.
 pub const CHECK_MS: u64 = 100;
@@ -54,7 +54,7 @@ impl Snapshot {
         let reads = Reads::new(fs, fs, None, b"");
         let s: &'static Snapshot = Box::leak(Box::new(Snapshot { fs, reads, tree: RefCell::new(Tree::empty()), taken: Cell::new(0), checked: Cell::new(0) }));
         s.take();
-        purebin::kernel::register_subsystem(s);
+        purebin_machine::kernel::register_subsystem(s);
         s
     }
 
@@ -70,7 +70,7 @@ impl Snapshot {
     pub fn check(&self) -> bool {
         self.checked.set(crate::run::now_ms());
         let Some(path) = self.reads.changed() else { return false };
-        purebin::klog!("snapshot: {} changed: a new snapshot", core::str::from_utf8(&path).unwrap_or("?"));
+        purebin_machine::klog!("snapshot: {} changed: a new snapshot", core::str::from_utf8(&path).unwrap_or("?"));
         self.take();
         true
     }
@@ -96,13 +96,13 @@ impl Var for Snapshot {
 
 /// Checks while the kernel polls (at most every `CHECK_MS`) and when a
 /// program exits; keeps the kernel up: a change can come from outside.
-impl purebin::kernel::Subsystem for Snapshot {
+impl purebin_machine::kernel::Subsystem for Snapshot {
     /// True if it took a new snapshot (the graph has a step to take).
     fn poll(&self) -> bool {
         crate::run::now_ms() >= self.checked.get() + CHECK_MS && self.check()
     }
 
-    fn process_exited(&self, _program: &'static purebin::Process) {
+    fn process_exited(&self, _program: &'static purebin_machine::Process) {
         self.check();
     }
 

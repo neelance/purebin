@@ -141,7 +141,8 @@ network code):
 | Crate | What |
 |---|---|
 | `purebin-graph` | the graph a kernel evaluates (`Node`, `ExitCode`) and its scheduler's step; tested on the host |
-| `purebin` | the core: `Kernel`, programs and processes, memory, traps, threads, the syscall table, reports, the goals and the idle loop |
+| `purebin` | the facade harnesses use: the project's docs, and `purebin-machine` re-exported |
+| `purebin-machine` | the machine: `Kernel`, programs and processes, memory, traps, threads, the syscall table, reports, the goals and the idle loop |
 | `purebin-posix` | files, descriptors, pipes, poll, memory, processes, threads, time, `spawn`, `run` |
 | `purebin-net` | TCP between programs; ports from the host, outbound destinations |
 | `purebin-host` | host directories over 9P (`host_dir!`), the action cache (`cache`) |
@@ -268,7 +269,7 @@ handlers. A kernel only contains the subsystems it creates.
 ## Ready-made handlers
 
 The list, each with its shortcut in one line, is `ALL` in
-[`crates/purebin/src/ready_list.rs`](crates/purebin/src/ready_list.rs),
+[`crates/purebin-machine/src/ready_list.rs`](crates/purebin-machine/src/ready_list.rs),
 grouped by topic. Read it when planning a kernel. The same note appears
 in stop reports under each suggested handler, and in the summary. One
 handler can serve several syscalls (`sys::ignore` for `MUNMAP`,
@@ -334,7 +335,7 @@ If a handler would be useful to other programs, add it to the library:
 1. a documented `pub fn` in `crates/purebin-posix/src/`, written with
    `handler!` (say what shortcut it takes);
 2. an `r!(nr::..., module::handler, "note")` entry in `ALL` in
-   `crates/purebin/src/ready_list.rs`, so stop reports suggest it (and a
+   `crates/purebin-machine/src/ready_list.rs`, so stop reports suggest it (and a
    line in the typical sets above, if it belongs to one);
 3. for cases it deliberately doesn't handle (a kernel limitation, not a
    program mistake): `return Err(ctx.unsupported(Errno::EINVAL,

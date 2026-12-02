@@ -27,7 +27,7 @@
 
 extern crate alloc;
 
-use purebin::{Kernel, Process};
+use purebin_machine::{Kernel, Process};
 use purebin_posix as sys;
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree};
@@ -92,7 +92,7 @@ impl Node {
     /// then reach cache.nixos.org.
     pub fn download(downloads: &'static purebin_fetch::download::Downloads, version: &'static Version) -> Node {
         let nix = downloads.nix();
-        let exe = purebin::leak_str(alloc::format!("{}/bin/node", version.node).as_bytes());
+        let exe = purebin_machine::leak_str(alloc::format!("{}/bin/node", version.node).as_bytes());
         Node { exe, downloads, nix, node: nix.closure(version.node), npm: nix.closure(version.npm) }
     }
 
@@ -145,7 +145,7 @@ impl Node {
     pub fn register(&self, p: &Process, fds: &'static Fds, files: &'static Files) {
         let (poll, pipes) = (Poll::new(fds), Pipes::new(fds));
         // The dynamic loader: open, read and map each library.
-        purebin::syscalls!(p, {
+        purebin_machine::syscalls!(p, {
             BRK             => sys::mem::brk,
             MMAP            => fds.mmap(), // anonymous memory and file mappings
             OPENAT          => files.openat(),

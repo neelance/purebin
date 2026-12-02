@@ -227,7 +227,7 @@ impl Kernel {
 }
 
 /// `value` moved into memory of its own from the page allocator, for good
-/// (so the core needs no heap).
+/// (so the machine needs no heap).
 pub(crate) fn leak_in_frames<T: 'static>(value: T) -> &'static T {
     let p = alloc_frames::<T>("a value");
     // SAFETY: fresh memory, big enough and page-aligned, never freed.
@@ -1361,7 +1361,7 @@ pub(crate) fn all_subsystems() -> impl Iterator<Item = &'static dyn Subsystem> {
     subsystems().chain(programs().flat_map(|p| hooks(p).take(p.try_state().filter(|s| !s.image.is_null()).map_or(0, |s| unsafe { (*s.image).own.len }))))
 }
 
-/// Lets the core call `s` (see [`Subsystem`]). Subsystems do this when
+/// Lets the machine call `s` (see [`Subsystem`]). Subsystems do this when
 /// they are created.
 pub fn register_subsystem(s: &'static dyn Subsystem) {
     let k = get();

@@ -2,8 +2,8 @@
 //! processes, faults end the kernel), so handlers and masks are accepted and
 //! ignored. Old values read back as "default / empty / disabled".
 
-use purebin::args::UserPtr;
-use purebin::handler;
+use purebin_machine::args::UserPtr;
+use purebin_machine::handler;
 
 /// `struct sigaction` on AArch64: handler, flags, restorer, mask.
 pub type SigAction = [u64; 4];
