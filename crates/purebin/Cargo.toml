@@ -6,3 +6,9 @@ description = "purebin's front door: the project's goal and principles, and the 
 
 [dependencies]
 purebin-machine = { path = "../purebin-machine" }
+
+[features]
+# The machine's (`cargo xtask trace`, `--fp-save-always`): xtask enables
+# them on the crate the harnesses depend on.
+trace = ["purebin-machine/trace"]
+fp_every_trap = ["purebin-machine/fp_every_trap"]
