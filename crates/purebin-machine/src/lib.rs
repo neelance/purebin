@@ -51,9 +51,10 @@
 //! input trees), so the same inputs may be answered with a stored result
 //! (the action cache). A test's main output is observed: what the kernel
 //! prints and exits with under the test's conditions, and the cache it
-//! starts with is one of them. `xtask test` gives each test a fresh cache
-//! holding only content-addressed data and the records of labelled tools
-//! (`Tool::identity`: a build step prepared once on purpose), so the runs
+//! starts with is one of them. `xtask test` gives each test a cache in
+//! which only content-addressed data and the records of labelled tools
+//! hold for it (`Tool::identity`: a build step prepared once on purpose;
+//! its kernel's identity is new at each boot), so the runs
 //! a test observes execute in it every time; a cache kept from an earlier
 //! `xtask run` is another condition, and answers them from it. A result
 //! that depends on more than its files (the network, a server's state)

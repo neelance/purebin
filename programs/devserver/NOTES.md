@@ -68,8 +68,9 @@ file tree program (`net.serving(7001, files)`), after the others
 
 npm is a run of the tool `npm` (`purebin_posix::run`, the action cache its engine):
 each execution is stored with what it read; an edit of a file it never
-read leaves its result standing (no cache lookup). `xtask test` gives
-every run an empty cache, so the test sees misses first and the hits
+read leaves its result standing (no cache lookup). Under `xtask test`
+no earlier record holds for this kernel (its identity is new at each
+boot), so the test sees misses first and the hits
 the expected output counts; `xtask run` keeps `target/purebin-cache`,
 and a second boot of the same kernel finds every execution there.
 

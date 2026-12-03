@@ -209,7 +209,7 @@ fn hypervisor() -> bool {
 
 /// QEMU command: first UART on stdout (program output), second UART on stderr
 /// (kernel log, program stderr, file announcements, and the exit marker).
-fn qemu(records: &Records, cache_dir: &Path, tmp: &Path, opts: &Options) -> Result<(Command, Option<Vmnet>), String> {
+fn qemu(records: &Records, cache_dir: &Path, fresh: bool, tmp: &Path, opts: &Options) -> Result<(Command, Option<Vmnet>), String> {
     let kernel = &records.path;
     let mut cmd = Command::new("qemu-system-aarch64");
     if opts.accel {
@@ -246,7 +246,7 @@ fn qemu(records: &Records, cache_dir: &Path, tmp: &Path, opts: &Options) -> Resu
     let shares = host_dirs(records)?;
     let ports = host_ports(records);
     let outbound = outbound_hosts(records);
-    let cache = uses_cache(records, cache_dir)?;
+    let cache = uses_cache(records, cache_dir, fresh)?;
     let entropy = records.has(".purebin_host_entropy");
     if !shares.is_empty() || !ports.is_empty() || !outbound.is_empty() || cache || entropy {
         // virtio devices use the modern interface (`purebin_machine::virtio`).
@@ -465,13 +465,23 @@ fn field(b: &[u8]) -> String {
 /// If the kernel uses the action cache (`purebin_machine::host_cache!`): makes
 /// `cache_dir` and writes the kernel's identity there (`kernels/<key>`: the
 /// SHA-256 of the kernel image, which holds everything a run doesn't
-/// track as a read). True if it does.
-fn uses_cache(records: &Records, cache_dir: &Path) -> Result<bool, String> {
+/// track as a read). With `fresh` (a test), an identity of this boot
+/// alone: the image's hash with a nonce, so no record of an earlier boot
+/// is under it (a test's output mustn't depend on earlier runs), while
+/// what isn't filed under the identity (blobs, fetchers' records,
+/// labelled tools' records) is shared. True if it uses the cache.
+fn uses_cache(records: &Records, cache_dir: &Path, fresh: bool) -> Result<bool, String> {
     use sha2::{Digest, Sha256};
     if !records.has(".purebin_host_cache") {
         return Ok(false);
     }
-    let identity: String = Sha256::digest(&records.elf).iter().map(|b| format!("{b:02x}")).collect();
+    let mut hash = Sha256::new();
+    hash.update(&records.elf);
+    if fresh {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        hash.update(format!("\0test {} {}", now.as_nanos(), temp_name()).as_bytes());
+    }
+    let identity: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
     let kernels = cache_dir.join("kernels");
     std::fs::create_dir_all(&kernels).map_err(|e| format!("{}: {e}", kernels.display()))?;
     for rec in records.of(".purebin_host_cache", 32) {
@@ -655,20 +665,11 @@ impl Drop for TempDir {
 fn boot(records: &Records, capture: bool, timeout: Option<Duration>, opts: &Options, mut on_line: impl FnMut(String)) -> Result<Boot, String> {
     let tmp = TempDir::new()?;
     let socket = tmp.0.join("qmp.sock");
-    // The action cache: the project's for `run`, a fresh one for each test
-    // (a test's output mustn't depend on earlier runs).
-    let shared_cache = root().join("target").join("purebin-cache");
-    nix_prefetch(records, &shared_cache)?;
-    let cache_dir = if capture { tmp.0.join("cache") } else { shared_cache.clone() };
-    let (mut cmd, _vmnet) = qemu(records, &cache_dir, &tmp.0, opts)?;
-    // A test's cache starts with the content-addressed part of the
-    // project's (cas, ac: Node's download isn't fetched again for each
-    // test; labelled records: a build step happens once);
-    // new content goes back after the boot.
-    let share_content = capture && cache_dir.exists();
-    if share_content {
-        link_content(&shared_cache, &cache_dir);
-    }
+    // The action cache: the project's, for a test with an identity of its
+    // own (`uses_cache`).
+    let cache_dir = root().join("target").join("purebin-cache");
+    nix_prefetch(records, &cache_dir)?;
+    let (mut cmd, _vmnet) = qemu(records, &cache_dir, capture, &tmp.0, opts)?;
     cmd.arg("-qmp").arg(format!("unix:{},server=on,wait=off", socket.display()));
     cmd.stderr(Stdio::piped());
     if capture {
@@ -727,9 +728,6 @@ fn boot(records: &Records, capture: bool, timeout: Option<Duration>, opts: &Opti
     stop::forget_child(child.id());
     let status = status.map_err(|e| e.to_string())?;
     let _ = done_tx.send(());
-    if share_content {
-        link_content(&cache_dir, &shared_cache);
-    }
     let timed_out = watchdog.is_some_and(|w| w.join().unwrap_or(false));
     Ok(Boot {
         exit_code,
@@ -738,42 +736,6 @@ fn boot(records: &Records, capture: bool, timeout: Option<Duration>, opts: &Opti
         stdout: out_thread.map(|t| t.join().unwrap_or_default()).unwrap_or_default(),
         status: (!timed_out).then_some(status),
     })
-}
-
-/// Hard-links (or copies, across file systems) the files of the action
-/// cache that don't depend on the kernel image (`cas`, `ac`, and
-/// `labelled`'s records, a directory per key: named by their content or
-/// by what they were made from, never changed in place) from cache
-/// directory `from` into `to`, where they're missing. The kernel checks
-/// blobs when it reads them.
-fn link_content(from: &Path, to: &Path) {
-    for dir in ["cas", "ac"] {
-        link_files(&from.join(dir), &to.join(dir));
-    }
-    let Ok(keys) = std::fs::read_dir(from.join("labelled")) else { return };
-    for k in keys.flatten().filter(|k| k.file_type().is_ok_and(|t| t.is_dir())) {
-        link_files(&k.path(), &to.join("labelled").join(k.file_name()));
-    }
-}
-
-/// The files of directory `from` into `to` (made if missing), where
-/// they're missing there: hard-linked, else copied.
-fn link_files(from: &Path, to: &Path) {
-    let Ok(entries) = std::fs::read_dir(from) else { return };
-    let _ = std::fs::create_dir_all(to);
-    for e in entries.flatten() {
-        let name = e.file_name();
-        if name.to_string_lossy().starts_with('.') || !e.file_type().is_ok_and(|t| t.is_file()) {
-            continue; // a temporary file
-        }
-        let dest = to.join(&name);
-        if !dest.exists() && std::fs::hard_link(e.path(), &dest).is_err() {
-            let tmp = to.join(temp_name());
-            if std::fs::copy(e.path(), &tmp).is_ok() {
-                let _ = std::fs::rename(&tmp, &dest);
-            }
-        }
-    }
 }
 
 /// Puts the closures of the store paths a kernel needs before it boots

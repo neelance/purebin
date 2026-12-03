@@ -261,14 +261,15 @@ every `.purebin_*` section once per kernel (`Records`).
   `target/purebin-cache` under the names the kernel looks up (it checks
   them: xtask isn't trusted). The fetcher can't fetch itself.
 - The action cache (`host_cache!`): a record in `.purebin_host_cache`;
-  xtask shares `target/purebin-cache` writable over 9P (tag `purebin-cache`;
-  a fresh temp dir per `xtask test`, so tests never depend on earlier runs)
-  and writes the kernel image's SHA-256 to `kernels/<key>` in it. A test's
-  cache starts with the content-addressed part of `target/purebin-cache`
-  (`cas`, `ac`, and `labelled`: runs of a tool keyed by
-  a label instead of the kernel image, `tool.identity(label)`;
-  hard-linked), and new content goes back: Node is downloaded once, and
-  gostuff's build happens once, not per test.
+  xtask shares `target/purebin-cache` writable over 9P (tag `purebin-cache`)
+  and writes the kernel image's SHA-256 to `kernels/<key>` in it, the
+  identity runs' records are filed under. Under `xtask test`, the
+  identity is the image's hash with a nonce: no record of an earlier boot
+  is filed under it, so tests never depend on earlier runs, while what
+  isn't filed under it is shared (`cas`, `ac`, and `labelled`: runs of a
+  tool keyed by a label instead of the kernel image,
+  `tool.identity(label)`): Node is downloaded once, and gostuff's build
+  happens once, not per test.
 - Ports reachable from the Mac (`host_port!`): records in
   `.purebin_host_ports`. They need vmnet-helper (Homebrew tap
   `nirs/vmnet-helper`, macOS 26+, no root; xtask fails without it, with
@@ -303,9 +304,9 @@ every `.purebin_*` section once per kernel (`Records`).
   See the `purebin-machine` crate's docs.
 - **Computed or observed.** A run's result is computed from its inputs
   (reusable from the cache); a test's main output is observed under the
-  test's conditions, its starting cache one of them (`xtask test`: a fresh
-  one with only content-addressed data and labelled tools' records, so
-  its runs execute). A result that depends on more than its
+  test's conditions, its starting cache one of them (`xtask test`: only
+  content-addressed data and labelled tools' records hold for it, so its
+  runs execute). A result that depends on more than its
   files names that state as an input. See the `purebin-machine` crate's docs.
 
 ## Gotchas

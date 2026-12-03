@@ -9,9 +9,10 @@
 //! ```
 //!
 //! [`host_cache!`](crate::host_cache) says the kernel uses the cache;
-//! xtask then shares its cache directory (`target/purebin-cache`; a fresh
-//! empty one for each `xtask test`) writable over 9P, and writes the
-//! kernel's identity there: a hash of the kernel image, which contains
+//! xtask then shares its cache directory (`target/purebin-cache`)
+//! writable over 9P, and writes the kernel's identity there (under
+//! `xtask test`, new at each boot: no earlier record is filed under it):
+//! a hash of the kernel image, which contains
 //! everything that isn't tracked as a read (the syscall tables, purebin
 //! itself; embedded binaries and argv are in the key too, the
 //! harness's trees and files are read).
@@ -35,9 +36,8 @@
 //!   (a git commit's checkout, `purebin_git`).
 //!
 //! Blobs are checked when read: one whose content doesn't hash to its
-//! name counts as missing. `cas`, `ac` and `labelled` don't depend on the kernel image, so `xtask test` fills each
-//! test's fresh cache with them from `target/purebin-cache` (hard links)
-//! and takes new ones back; `runs` stays fresh per test.
+//! name counts as missing. `cas`, `ac` and `labelled` don't depend on
+//! the kernel's identity, so tests share them; their `runs` are their own.
 //!
 //! As the engine of runs ([`Cache::use_for_runs`]), a run asks it
 //! whenever its inputs changed in a way its result read: a stored
