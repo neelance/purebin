@@ -172,7 +172,7 @@ impl Tool {
     }
 
     /// Without an input at `/`: each execution's root is `root` (its
-    /// directories, a `/proc/self/exe` link), which it may write: into its
+    /// directories and files), which it may write: into its
     /// layer, gone at the next. An input too: its reads are recorded,
     /// after the inputs'. At setup.
     pub fn root(&'static self, root: Tree) -> &'static Tool {

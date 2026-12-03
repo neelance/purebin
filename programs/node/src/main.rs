@@ -17,10 +17,10 @@ fn setup(k: &mut Kernel) {
     // `node -e`: V8 compiles and collects garbage on background threads,
     // which run in time slices (the timer preempts the main thread). A
     // tool: the Nix store (Node, glibc's loader and its libraries, by
-    // full path; mapped in place) its input at /nix/store, and
-    // /proc/self/exe in its root; what Node itself needs: the loader,
-    // memory, threads, clocks, libuv's event loop, stdio
-    // (purebin_node::Node::node_tool; nothing outside the kernel).
+    // full path; mapped in place) its input at /nix/store; what Node
+    // itself needs: the loader, memory, threads, clocks, libuv's event
+    // loop, stdio (purebin_node::Node::node_tool; nothing outside the
+    // kernel).
     let e = node.node_tool(k, &[], |_, _, _| {}).run(&["-e", "console.log(\"Hello from Node\", process.version, 6 * 7)"], &[]);
 
     // `npm --version`: npm's ~2,000 files at /usr/lib/node_modules/npm, a

@@ -9,7 +9,7 @@
 //! let downloads = purebin_fetch::download::Downloads::new(k, purebin_host::cache::open(purebin_host::host_cache!()), purebin_net::Net::new());
 //! let node = purebin_node::Node::v26(downloads);
 //! // Node as a tool: the store (Node, its loader and libraries) its input
-//! // at /nix/store, /proc/self/exe in its root; what Node needs.
+//! // at /nix/store; what Node needs.
 //! let run = node.node_tool(k, &[], |_, _, _| {}).run(&["-e", "console.log(6 * 7)"], &[]);
 //! // npm: a tool with its project at /app, its packages from a mirror.
 //! let npm = node.npm_tool(k, Some(node.npm_registry()), &["/app"], |_, _, _| {});
@@ -64,8 +64,7 @@ pub const V26: Version = Version {
 /// Node and npm from the store (see the [crate docs](crate)).
 #[derive(Clone, Copy)]
 pub struct Node {
-    /// The binary by full path (`/proc/self/exe` links there: Node asks
-    /// for its own path, `process.execPath`).
+    /// The binary by full path.
     exe: &'static str,
     downloads: &'static purebin_fetch::download::Downloads,
     nix: &'static purebin_fetch::nix::Nix,
@@ -103,9 +102,7 @@ impl Node {
         self.nix.store_of(&[self.node, self.npm])
     }
 
-    /// The binary, by full path: what a tool runs (`k.program_at`, [`purebin_posix::run::Tool::new`])
-    /// and what `/proc/self/exe` links to (Node asks for its own path,
-    /// `process.execPath`).
+    /// The binary, by full path: what a tool runs ([`purebin_posix::run::Tool::new`]).
     pub fn exe(&self) -> &'static str {
         self.exe
     }
@@ -113,8 +110,8 @@ impl Node {
     /// Node as a tool: the store (Node, its loader and libraries) an
     /// input at `/nix/store`, then the caller's inputs at `project`
     /// (absolute mount points: its scripts and files, written over in its
-    /// layer). Its root has a home directory (`/root`), `/tmp` and
-    /// `/proc/self/exe`; its environment `HOME` and `PATH`. Its syscall
+    /// layer). Its root has a home directory (`/root`) and `/tmp`;
+    /// its environment `HOME` and `PATH`. Its syscall
     /// table: what Node itself needs (the dynamic loader, memory, glibc's
     /// startup and threads, clocks, who it is, its script and modules,
     /// libuv's event loop, stdio; nothing outside the kernel), then
@@ -159,7 +156,8 @@ impl Node {
                 GETTIMEOFDAY    => purebin_posix::time::gettimeofday,
 
                 // Who am I: environment variables are trusted only without privileges
-                // (no capabilities, real = effective ids); Node's path and directory.
+                // (no capabilities, real = effective ids); Node's path (no
+                // /proc/self/exe: it falls back to argv[0]) and directory.
                 CAPGET          => purebin_posix::process::capget_none,
                 GETUID          => purebin_posix::process::getuid_root,
                 GETEUID         => purebin_posix::process::getuid_root,
@@ -184,8 +182,7 @@ impl Node {
             poll.register_epoll(p);
             setup(p, fds, files);
         });
-        // /proc/self/exe links to the binary: Node asks for its own path.
-        tool.root(Tree::empty().dir("/root").dir("/tmp").symlink("/proc/self/exe", self.exe)).env(&["HOME=/root", "PATH=/usr/bin"]);
+        tool.root(Tree::empty().dir("/root").dir("/tmp")).env(&["HOME=/root", "PATH=/usr/bin"]);
         NodeTool { tool, node: *self }
     }
 

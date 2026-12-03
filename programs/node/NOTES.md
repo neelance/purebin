@@ -58,8 +58,9 @@ when `munmap` didn't free yet: V8 reuses its own pages enough at this size.
   back to epoll and its thread pool.
 - `capget`: no capabilities, and real = effective ids, so Node trusts its
   environment variables (`purebin_posix::process::capget_none`).
-- `/proc/self/exe` is a symbolic link to the binary in the store
-  (`process.execPath`, `Node::node_tool`).
+- There is no `/proc/self/exe`: Node's `process.execPath` falls back to
+  `argv[0]`, `node`, which isn't on its `PATH`. Nothing here starts Node
+  from Node (`child_process.fork`, npm's install scripts).
 - `mprotect`, `madvise`, `prctl` are ignored: all pages stay accessible,
   thread names aren't kept. `munmap` frees the pages' RAM, but the
   addresses are never reused.

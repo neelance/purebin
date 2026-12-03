@@ -304,8 +304,8 @@ Typical sets (see `programs/*/src/main.rs`):
   `FUTEX`, `EXIT` (→ `purebin_posix::thread::exit_thread`), `GETTID`,
   `RT_SIGACTION`, `RT_SIGPROCMASK`, `MADVISE` (`programs/cpp-threads`).
 - **Node.js:** the glibc threads set plus clocks, identity (`CAPGET` →
-  `purebin_posix::process::capget_none`, uids, `GETPID`, `READLINKAT` for
-  `/proc/self/exe`, `GETCWD`, `UNAME`, `SYSINFO`), `STATX` (its script
+  `purebin_posix::process::capget_none`, uids, `GETPID`, `READLINKAT` (its
+  own path, `/proc/self/exe`: not there), `GETCWD`, `UNAME`, `SYSINFO`), `STATX` (its script
   and modules), libuv's event loop
   (`EPOLL_*`, `EVENTFD2`, `PIPE2`, `IO_URING_SETUP` → `purebin_posix::unavailable`),
   `PRCTL`, `FCNTL`, `IOCTL`. `purebin_node`'s `node.node_tool` makes a
