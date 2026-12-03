@@ -1,6 +1,7 @@
 //! Host-side tool. Usage:
 //!   cargo xtask new <program> <source.c>     scaffold programs/<program>/
 //!   cargo xtask run <program> [--release]     build and boot interactively
+//!       (or a path to a kernel's crate outside programs/, see below)
 //!   cargo xtask trace <program> [--release]   same, logging every syscall
 //!       [--only=futex,clone]                  ... or only these syscalls
 //!   cargo xtask test [program...]             build, boot, compare with expectations
@@ -30,7 +31,12 @@
 //! programs run from their source where it changed (`user/` into
 //! `bin/`, which isn't in the repository: `user_bins.rs`).
 //!
-//! A program lives in `programs/<name>/`. `test` compares the UART output with
+//! A program lives in `programs/<name>/`. `run` and `trace` also take a
+//! path to a kernel's crate elsewhere (with a `/` in it: `cargo xtask run
+//! ../project/harness`): a workspace of its own whose package depends on
+//! purebin's crates by path, built into purebin's `target/` (its
+//! `host_dir!` paths relative to its source file, like every kernel's).
+//! `test` compares the UART output with
 //! `expected.txt`, the exit code with `expected_exit` (default 0), and each
 //! file under `expected_files/` with the file the kernel exported at that
 //! path (`files.export`). Exported files are saved under
@@ -93,8 +99,8 @@ fn main() -> ExitCode {
             let flags = "[--release] [--accel|--emulate] [--fp-save-always]";
             eprintln!(
                 "usage: cargo xtask new <program> <source.c>\n       \
-                 cargo xtask run <program> [name=value...] {flags}\n       \
-                 cargo xtask trace <program> [name=value...] {flags} [--only=futex,clone,...]\n       \
+                 cargo xtask run <program|path> [name=value...] {flags}\n       \
+                 cargo xtask trace <program|path> [name=value...] {flags} [--only=futex,clone,...]\n       \
                  cargo xtask test [program...] {flags}"
             );
             ExitCode::from(2)
@@ -128,10 +134,50 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
 }
 
+/// A kernel's crate: `programs/<name>/`, or a workspace elsewhere.
+struct Program {
+    /// The package's name (also its kernel's file name).
+    name: String,
+    dir: PathBuf,
+    /// The workspace's manifest, for a crate outside `programs/`.
+    manifest: Option<PathBuf>,
+}
+
+impl Program {
+    /// `arg` is a program's name, or a path (with a `/`) to a crate
+    /// outside `programs/`.
+    fn find(arg: &str) -> Result<Program, String> {
+        if !arg.contains('/') {
+            return Ok(Program { name: arg.to_string(), dir: root().join("programs").join(arg), manifest: None });
+        }
+        let dir = Path::new(arg).canonicalize().map_err(|e| format!("{arg}: {e}"))?;
+        let manifest = dir.join("Cargo.toml");
+        let toml = std::fs::read_to_string(&manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
+        // The first `name = "..."`: [package]'s, by convention first.
+        let name = toml
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("name")?.trim_start().strip_prefix('=')?.trim().strip_prefix('"')?.split('"').next().map(str::to_string))
+            .ok_or_else(|| format!("{}: no package name", manifest.display()))?;
+        Ok(Program { name, dir, manifest: Some(manifest) })
+    }
+
+    /// Where its sources' `file!()` paths are relative to: its
+    /// workspace's root.
+    fn source_root(&self) -> PathBuf {
+        if self.manifest.is_some() { self.dir.clone() } else { root() }
+    }
+}
+
 /// Builds a program kernel and returns the path to its ELF.
-fn build(name: &str, trace: bool, opts: &Options) -> Result<PathBuf, String> {
+fn build(program: &Program, trace: bool, opts: &Options) -> Result<PathBuf, String> {
+    let name = &program.name;
     let mut cmd = Command::new(std::env::var("CARGO").unwrap_or("cargo".into()));
+    // From purebin's root, whatever the workspace: its `.cargo/config.toml`
+    // (the linker script, the software SHA-256) and toolchain.
     cmd.current_dir(root()).args(["build", "--quiet", "--package", name, "--target", TARGET]);
+    if let Some(manifest) = &program.manifest {
+        cmd.arg("--manifest-path").arg(manifest).arg("--target-dir").arg(root().join("target"));
+    }
     if opts.release {
         cmd.arg("--release");
     }
@@ -375,6 +421,9 @@ fn free_subnet() -> Result<(u8, PathBuf), String> {
 struct Records {
     /// The kernel's file.
     path: PathBuf,
+    /// Where the kernel's `file!()` paths are relative to
+    /// ([`Program::source_root`]).
+    source_root: PathBuf,
     /// The image (its hash is the kernel's identity), for every check of
     /// it: read once.
     elf: Vec<u8>,
@@ -382,7 +431,7 @@ struct Records {
 }
 
 impl Records {
-    fn read(kernel: &Path) -> Result<Records, String> {
+    fn read(kernel: &Path, source_root: PathBuf) -> Result<Records, String> {
         use object::{Object, ObjectSection};
         let elf = std::fs::read(kernel).map_err(|e| format!("{}: {e}", kernel.display()))?;
         let mut sections = BTreeMap::new();
@@ -394,7 +443,7 @@ impl Records {
                 sections.insert(name.to_string(), data.to_vec());
             }
         }
-        Ok(Records { path: kernel.to_path_buf(), elf, sections })
+        Ok(Records { path: kernel.to_path_buf(), source_root, elf, sections })
     }
 
     /// True if the kernel declares any record of section `name`.
@@ -478,7 +527,8 @@ fn host_dirs(records: &Records) -> Result<Vec<(PathBuf, String)>, String> {
     for rec in records.of(".purebin_host_dirs", 544) {
         let (file, path, tag) = (field(&rec[..256]), field(&rec[256..512]), field(&rec[512..]));
         // `file!()` is relative to the workspace root.
-        let dir = root().join(&file).parent().unwrap_or(&root()).join(&path);
+        let base = &records.source_root;
+        let dir = base.join(&file).parent().unwrap_or(base).join(&path);
         let dir = dir.canonicalize().map_err(|e| format!("host_dir!(\"{path}\"): {}: {e}", dir.display()))?;
         if !dir.is_dir() {
             return Err(format!("host_dir!(\"{path}\"): {} is not a directory", dir.display()));
@@ -508,11 +558,16 @@ fn traced_syscall(line: &str) -> Option<&str> {
     (!name.is_empty() && (is_call || is_resume)).then_some(name)
 }
 
-fn run(name: &str, trace: bool, opts: &Options) -> ExitCode {
+fn run(arg: &str, trace: bool, opts: &Options) -> ExitCode {
+    let program = match Program::find(arg) {
+        Ok(p) => p,
+        Err(e) => return fail(&e),
+    };
+    let name = program.name.as_str();
     if let Err(e) = user_bins::build_all(&root()) {
         return fail(&e);
     }
-    let kernel = match build(name, trace, opts).and_then(|k| Records::read(&k)) {
+    let kernel = match build(&program, trace, opts).and_then(|k| Records::read(&k, program.source_root())) {
         Ok(k) => k,
         Err(e) => return fail(&e),
     };
@@ -522,7 +577,7 @@ fn run(name: &str, trace: bool, opts: &Options) -> ExitCode {
         Ok(None) => {}
         Err(e) => eprintln!("[xtask] {e}"),
     }
-    let symbols = symbols::Symbols::new(&kernel.elf, &root().join("programs").join(name));
+    let symbols = symbols::Symbols::new(&kernel.elf, &program.dir);
     // Forward the kernel log, adding function names to addresses.
     let boot = boot(&kernel, false, None, opts, |text| {
         // `trace --only=...`: drop trace lines of other syscalls.
@@ -966,7 +1021,7 @@ fn test(names: &[&str], opts: &Options) -> ExitCode {
 
     // Every kernel first, one after another (cargo would make parallel
     // builds wait for each other anyway).
-    let kernels: Vec<Result<PathBuf, String>> = names.iter().map(|n| build(n, false, opts)).collect();
+    let kernels: Vec<Result<PathBuf, String>> = names.iter().map(|n| Program::find(n).and_then(|p| build(&p, false, opts))).collect();
     // Then up to TEST_JOBS boots at once: each test has its own QEMU,
     // temp dir and cache. Results are printed in the names' order, each as
     // soon as the ones before it are known.
@@ -1012,7 +1067,7 @@ fn test_one(name: &str, kernel: &Path, opts: &Options) -> Result<(), String> {
         Err(_) => 0,
     };
 
-    let kernel = Records::read(kernel)?;
+    let kernel = Records::read(kernel, root())?;
     let symbols = symbols::Symbols::new(&kernel.elf, &dir);
     let mut stderr = String::new();
     let timeout = if outbound_hosts(&kernel).is_empty() { TEST_TIMEOUT } else { TEST_TIMEOUT_ONLINE };

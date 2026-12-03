@@ -205,7 +205,9 @@ every program's binary from source before kernels), and Xcode's clang
 aarch64-unknown-linux-musl (Rust test programs). rustup is keg-only: prefix with `export PATH=/opt/homebrew/opt/rustup/bin:$PATH` if `cargo` is missing.
 
 - `cargo xtask new <program> <source.c>` — scaffold a program kernel (its `user/`, built)
-- `cargo xtask run <program>` — build and boot in QEMU (exit code = kernel's exit code)
+- `cargo xtask run <program>` — build and boot in QEMU (exit code = kernel's exit code);
+  `<program>` may be a path to a kernel's crate elsewhere (a workspace of
+  its own, purebin's crates by path: `cargo xtask run ../project/harness`)
 - `cargo xtask trace <program> [--only=futex,clone]` — same, logging every syscall (or just those)
   (`run`, `trace` and `test` add `<function+off>` to `pc`/`lr` addresses in kernel reports)
 - `cargo xtask test [program...]` — build, boot, compare stdout/exit code with expectations
