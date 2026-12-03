@@ -28,15 +28,14 @@
 //! - `labelled/<sha256 of label and key>/<sha256>`: the same, for a tool
 //!   keyed by a label of its own instead of the kernel image
 //!   (`Tool::identity`);
-//! - `downloads/<key>`: something fetched, by a key its fetcher makes
+//! - `ac/<key>`: something fetched, by a key its fetcher makes (a SHA-256)
 //!   ([`Cache::named_blob`], [`Cache::named_tree`]): `blob <sha256>` (a
 //!   downloaded (`purebin_fetch::download`) file pinned by a hash other
 //!   than SHA-256; a SHA-256 file is the blob itself) or `tree <sha256>`
 //!   (a git commit's checkout, `purebin_git`).
 //!
 //! Blobs are checked when read: one whose content doesn't hash to its
-//! name counts as missing. `cas`, `downloads` and
-//! `labelled` don't depend on the kernel image, so `xtask test` fills each
+//! name counts as missing. `cas`, `ac` and `labelled` don't depend on the kernel image, so `xtask test` fills each
 //! test's fresh cache with them from `target/purebin-cache` (hard links)
 //! and takes new ones back; `runs` stays fresh per test.
 //!
@@ -134,7 +133,7 @@ pub fn open(rec: &'static HostCache) -> &'static Cache {
     let mut client = Client::connect(TAG).expect("the action cache isn't shared (run the kernel with xtask)");
     let mut identity = client.read_file(&[b"kernels/", rec.key()].concat()).expect("cache: no kernel identity from xtask");
     identity.retain(|b| b.is_ascii_hexdigit());
-    for dir in [&b"cas"[..], b"runs", b"labelled", b"downloads"] {
+    for dir in [&b"cas"[..], b"runs", b"labelled", b"ac"] {
         client.mkdir(b"", dir).expect("cache: can't make its directories");
     }
     Box::leak(Box::new(Cache { client: RefCell::new(client), identity, temp: Cell::new(0), flights: RefCell::default(), known: RefCell::default() }))
@@ -227,11 +226,11 @@ impl Cache {
         self.get_blob(&self.named(key, "blob ")?)
     }
 
-    /// Stores `data` as a blob, under `key` in `downloads`.
+    /// Stores `data` as a blob, under `key` in `ac`.
     #[doc(hidden)]
     pub fn put_named_blob(&self, key: &[u8], data: &[u8]) -> Result<(), purebin_machine::Errno> {
         let blob = self.put_blob(data)?;
-        self.put(b"downloads", key, format!("blob {}\n", hex(&blob)).as_bytes())
+        self.put(b"ac", key, format!("blob {}\n", hex(&blob)).as_bytes())
     }
 
     /// The tree stored under `key` ([`put_named_tree`](Self::put_named_tree)).
@@ -240,16 +239,16 @@ impl Cache {
         self.get_tree(&self.named(key, "tree ")?)
     }
 
-    /// Stores the tree in `fs`, under `key` in `downloads`.
+    /// Stores the tree in `fs`, under `key` in `ac`.
     #[doc(hidden)]
     pub fn put_named_tree(&self, key: &[u8], fs: &dyn FileSystem) -> Result<(), purebin_machine::Errno> {
         let tree = self.put_tree(fs)?;
-        self.put(b"downloads", key, format!("tree {}\n", hex(&tree)).as_bytes())
+        self.put(b"ac", key, format!("tree {}\n", hex(&tree)).as_bytes())
     }
 
-    /// The hash in record `downloads/<key>`, of the kind `kind` names.
+    /// The hash in record `ac/<key>`, of the kind `kind` names.
     fn named(&self, key: &[u8], kind: &str) -> Option<Vec<u8>> {
-        let record = self.client.borrow_mut().read_file(&[b"downloads/", key].concat()).ok()?;
+        let record = self.client.borrow_mut().read_file(&[b"ac/", key].concat()).ok()?;
         Some(record.strip_prefix(kind.as_bytes())?.trim_ascii().to_vec())
     }
 

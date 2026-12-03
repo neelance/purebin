@@ -662,8 +662,8 @@ fn boot(records: &Records, capture: bool, timeout: Option<Duration>, opts: &Opti
     let cache_dir = if capture { tmp.0.join("cache") } else { shared_cache.clone() };
     let (mut cmd, _vmnet) = qemu(records, &cache_dir, &tmp.0, opts)?;
     // A test's cache starts with the content-addressed part of the
-    // project's (cas, downloads: Node's download isn't fetched
-    // again for each test; labelled records: a build step happens once);
+    // project's (cas, ac: Node's download isn't fetched again for each
+    // test; labelled records: a build step happens once);
     // new content goes back after the boot.
     let share_content = capture && cache_dir.exists();
     if share_content {
@@ -741,13 +741,13 @@ fn boot(records: &Records, capture: bool, timeout: Option<Duration>, opts: &Opti
 }
 
 /// Hard-links (or copies, across file systems) the files of the action
-/// cache that don't depend on the kernel image (`cas`, `downloads`, and
+/// cache that don't depend on the kernel image (`cas`, `ac`, and
 /// `labelled`'s records, a directory per key: named by their content or
 /// by what they were made from, never changed in place) from cache
 /// directory `from` into `to`, where they're missing. The kernel checks
 /// blobs when it reads them.
 fn link_content(from: &Path, to: &Path) {
-    for dir in ["cas", "downloads"] {
+    for dir in ["cas", "ac"] {
         link_files(&from.join(dir), &to.join(dir));
     }
     let Ok(keys) = std::fs::read_dir(from.join("labelled")) else { return };
@@ -790,8 +790,8 @@ fn nix_prefetch(records: &Records, cache: &Path) -> Result<(), String> {
         return Ok(());
     }
     let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<String>();
-    let (cas, downloads) = (cache.join("cas"), cache.join("downloads"));
-    for d in [&cas, &downloads] {
+    let (cas, ac) = (cache.join("cas"), cache.join("ac"));
+    for d in [&cas, &ac] {
         std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
     }
     let fetch = |url: &str| -> Result<Vec<u8>, String> {
@@ -813,7 +813,7 @@ fn nix_prefetch(records: &Records, cache: &Path) -> Result<(), String> {
         // under a record named from its URL (`purebin_fetch::download::Hash::Checked`).
         let url = format!("https://cache.nixos.org/{}.narinfo", &base[..32]);
         let key = hex(&Sha256::digest(url.as_bytes()));
-        let record = downloads.join(hex(&Sha256::digest(format!("file\0checked\0{key}").as_bytes())));
+        let record = ac.join(hex(&Sha256::digest(format!("file\0checked\0{key}").as_bytes())));
         let cached = std::fs::read_to_string(&record).ok().and_then(|r| std::fs::read(cas.join(r.strip_prefix("blob ")?.trim())).ok());
         let narinfo = match cached {
             Some(n) => n,

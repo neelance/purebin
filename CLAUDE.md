@@ -265,7 +265,7 @@ every `.purebin_*` section once per kernel (`Records`).
   a fresh temp dir per `xtask test`, so tests never depend on earlier runs)
   and writes the kernel image's SHA-256 to `kernels/<key>` in it. A test's
   cache starts with the content-addressed part of `target/purebin-cache`
-  (`cas`, `downloads`, and `labelled`: runs of a tool keyed by
+  (`cas`, `ac`, and `labelled`: runs of a tool keyed by
   a label instead of the kernel image, `tool.identity(label)`;
   hard-linked), and new content goes back: Node is downloaded once, and
   gostuff's build happens once, not per test.

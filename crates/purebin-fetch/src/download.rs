@@ -16,7 +16,7 @@
 //!
 //! A file is looked up in the cache ([`purebin_host::cache`])
 //! when it's asked for: a SHA-256 file is the blob of that name; another
-//! hash has a record `downloads/<key>` naming its blob. What isn't there
+//! hash has a record `ac/<key>` naming its blob. What isn't there
 //! is fetched: every file missing at that point goes into one execution
 //! of the fetcher (`download`, curl with `--parallel`, at most 15
 //! connections per host, as npm), which starts once the kernel has
@@ -88,8 +88,8 @@ impl Hash {
         }
     }
 
-    /// The cache's record for a file with this hash (its name in
-    /// `downloads`), if it needs one: a SHA-256 file is the blob itself.
+    /// The cache's record for a file with this hash (its name in `ac`),
+    /// if it needs one: a SHA-256 file is the blob itself.
     fn record(&self) -> Option<Vec<u8>> {
         match self {
             Hash::Sha256(_) => None,

@@ -22,7 +22,7 @@
 //! the action cache's labelled record across kernels and boots, if the
 //! harness uses it). A branch moves; a new world sees where it is now.
 //!
-//! **Caching**: the tree of a commit is a record `downloads/<key>` (`tree
+//! **Caching**: the tree of a commit is a record `ac/<key>` (`tree
 //! <sha256>`, the action cache's tree format) keyed by the commit id only,
 //! so every kernel and every checkout of the same commit shares it.
 //!
@@ -197,7 +197,7 @@ impl Checkout {
         self.phase.get() == Phase::Failed
     }
 
-    /// The cache's record for this commit's tree (its name in `downloads`).
+    /// The cache's record for this commit's tree (its name in `ac`).
     fn key(commit: &str) -> Vec<u8> {
         hex(&sha256(format!("git\0{commit}").as_bytes())).into_bytes()
     }
