@@ -229,37 +229,50 @@ impl Reads {
     /// [`hold_in`](Self::hold_in) checks it against an input again.
     #[doc(hidden)]
     pub fn export(&self) -> Vec<u8> {
+        export(&self.seen.borrow())
+    }
+
+    /// Which ways each path of `exported` (one read set) was observed,
+    /// without what was found: [`export`](Self::export)'s text with every
+    /// observed field `+`. Read sets of one shape differ only in what
+    /// was found ([`values_in`](Self::values_in)).
+    #[doc(hidden)]
+    pub fn shape(exported: &[u8]) -> Option<Vec<u8>> {
         let mut out = Vec::new();
-        for (path, s) in self.seen.borrow().iter() {
-            out.extend_from_slice(path);
-            out.push(b'\t');
-            match s.kind {
-                Some(k) => out.extend_from_slice(alloc::format!("{k:o}").as_bytes()),
-                None => out.push(b'-'),
-            }
-            out.push(b'\t');
-            match s.meta {
-                Some((mode, size)) => out.extend_from_slice(alloc::format!("{mode:o},{size}").as_bytes()),
-                None => out.push(b'-'),
-            }
-            out.push(b'\t');
-            match s.contents {
-                Some(h) => out.extend_from_slice(purebin_machine::hash::hex(&h).as_bytes()),
-                None => out.push(b'-'),
-            }
-            out.push(b'\t');
-            match &s.link {
-                Some(t) => out.extend_from_slice(t),
-                None => out.push(b'-'),
-            }
-            out.push(b'\t');
-            match &s.id {
-                Some(id) => out.extend_from_slice(id.as_bytes()),
-                None => out.push(b'-'),
+        for line in exported.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
+            let mut fields = line.split(|&b| b == b'\t');
+            out.extend_from_slice(fields.next()?);
+            for f in fields {
+                out.extend_from_slice(if f == b"-" { b"\t-" } else { b"\t+" });
             }
             out.push(b'\n');
         }
-        out
+        Some(out)
+    }
+
+    /// What `var`'s tree, as it is now, shows in the ways `shape` says
+    /// ([`shape`](Self::shape)), as a read set: equal to a recorded one of
+    /// that shape exactly when that one holds ([`hold_in`](Self::hold_in)).
+    /// What the tree identifies by name is observed by its identity alone.
+    #[doc(hidden)]
+    pub fn values_in(var: &dyn super::Var, shape: &[u8]) -> Option<Vec<u8>> {
+        let tree = var.tree();
+        let view = tree.view();
+        let mut now = BTreeMap::new();
+        for line in shape.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
+            let f: Vec<&[u8]> = line.split(|&b| b == b'\t').collect();
+            let [path, kind, meta, contents, link, id] = f[..] else { return None };
+            let on = |f: &[u8]| f == b"+";
+            let way = Seen {
+                kind: on(kind).then_some(0),
+                meta: on(meta).then_some((0, 0)),
+                contents: on(contents).then_some([0; 32]),
+                link: on(link).then(Vec::new),
+                id: on(id).then(String::new),
+            };
+            now.insert(path.to_vec(), observe(&view, None, Some(&tree), path, &way));
+        }
+        Some(export(&now))
     }
 
     /// True if `var`'s tree, as it is now, looks as `exported` (one read
@@ -339,6 +352,41 @@ fn listing_hash(fs: &dyn FileSystem, node: usize) -> [u8; 32] {
         all.push(0);
     }
     sha256(&all)
+}
+
+/// Observations `seen` as text ([`Reads::export`]).
+fn export(seen: &BTreeMap<Vec<u8>, Seen>) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (path, s) in seen.iter() {
+        out.extend_from_slice(path);
+        out.push(b'\t');
+        match s.kind {
+            Some(k) => out.extend_from_slice(alloc::format!("{k:o}").as_bytes()),
+            None => out.push(b'-'),
+        }
+        out.push(b'\t');
+        match s.meta {
+            Some((mode, size)) => out.extend_from_slice(alloc::format!("{mode:o},{size}").as_bytes()),
+            None => out.push(b'-'),
+        }
+        out.push(b'\t');
+        match s.contents {
+            Some(h) => out.extend_from_slice(purebin_machine::hash::hex(&h).as_bytes()),
+            None => out.push(b'-'),
+        }
+        out.push(b'\t');
+        match &s.link {
+            Some(t) => out.extend_from_slice(t),
+            None => out.push(b'-'),
+        }
+        out.push(b'\t');
+        match &s.id {
+            Some(id) => out.extend_from_slice(id.as_bytes()),
+            None => out.push(b'-'),
+        }
+        out.push(b'\n');
+    }
+    out
 }
 
 /// Reads [`Reads::export`]'s text back; `None` if it's malformed.

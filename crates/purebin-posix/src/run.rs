@@ -398,12 +398,14 @@ impl Run {
         let inputs = &self.inputs;
         // A record holds if what it read of each input is still so, and of
         // the tool's root and own files (the harness's: a labelled tool's
-        // records are kept across kernels; an embedded binary among them).
+        // records are kept across kernels; an embedded binary among them):
+        // what they show now in the ways it read them.
         let own: Vec<&'static dyn crate::fs::Var> = self.tool.root_base().into_iter().chain(self.tool.own_files().into_iter().map(|(_, v)| v)).collect();
-        let holds = |sets: &[Vec<u8>]| {
-            sets.len() == inputs.len() + own.len()
-                && inputs.iter().zip(sets).all(|(input, set)| input.holds(set))
-                && own.iter().zip(&sets[inputs.len()..]).all(|(var, set)| Reads::hold_in(*var, set))
+        let observe = |shapes: &[Vec<u8>]| -> Option<Vec<Vec<u8>>> {
+            if shapes.len() != inputs.len() + own.len() {
+                return None;
+            }
+            inputs.iter().map(|i| i.var()).chain(own.iter().copied()).zip(shapes).map(|(var, shape)| Reads::values_in(var, shape)).collect()
         };
         let mut started = None;
         let mut start = || {
@@ -417,7 +419,7 @@ impl Run {
         // It can execute only with its named inputs' contents here; until
         // then the engine only says whether something stored holds.
         let here = inputs.iter().filter(|i| i.named()).all(|i| i.var().ready());
-        let answer = engine::engine().decide(&self.key, &holds, here.then_some(&mut start as &mut dyn FnMut() -> &'static dyn Node));
+        let answer = engine::engine().decide(&self.key, &observe, here.then_some(&mut start as &mut dyn FnMut() -> &'static dyn Node));
         let state = match answer {
             Answer::Hit(status, tree, terminal, reads) => {
                 self.read(reads);

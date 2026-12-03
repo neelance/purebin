@@ -355,8 +355,12 @@ impl Cache {
 /// answered from a stored execution whose reads hold, or waits for one
 /// with its key in flight.
 impl Engine for Cache {
-    fn decide(&'static self, key: &RunKey, holds: &dyn Fn(&[Vec<u8>]) -> bool, start: Option<&mut dyn FnMut() -> &'static dyn Node>) -> Answer {
-        self.key(key).decide(holds, start)
+    fn decide(&'static self, key: &RunKey, observe: &dyn Fn(&[Vec<u8>]) -> Option<Vec<Vec<u8>>>, start: Option<&mut dyn FnMut() -> &'static dyn Node>) -> Answer {
+        let holds = |sets: &[Vec<u8>]| {
+            let shapes: Option<Vec<Vec<u8>>> = sets.iter().map(|s| Reads::shape(s)).collect();
+            shapes.and_then(|s| observe(&s)).is_some_and(|now| now == sets)
+        };
+        self.key(key).decide(&holds, start)
     }
     fn store(&'static self, key: &RunKey, ended: Ended, output: &Tree, reads: &[&Reads], terminal: &[u8]) -> Result<(), purebin_machine::Errno> {
         self.key(key).store(ended, output, reads, terminal)

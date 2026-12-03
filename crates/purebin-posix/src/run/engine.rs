@@ -47,13 +47,16 @@ pub enum Answer {
 /// What decides whether a run needs an execution, and keeps what one
 /// produced (see the [module docs](super)).
 pub trait Engine {
-    /// A stored execution of `key` whose read sets hold now (`holds`:
-    /// true for a record's, one set per input, in order, then the
-    /// tool's root's); else, if one
-    /// with this key is in flight, wait for it; else `start` starts one
-    /// (the node that will store it, which holds the claim), or without
-    /// a `start`, [`Answer::Miss`] (no claim).
-    fn decide(&'static self, key: &RunKey, holds: &dyn Fn(&[Vec<u8>]) -> bool, start: Option<&mut dyn FnMut() -> &'static dyn Node>) -> Answer;
+    /// A stored execution of `key` whose read sets hold now; else, if
+    /// one with this key is in flight, wait for it; else `start` starts
+    /// one (the node that will store it, which holds the claim), or
+    /// without a `start`, [`Answer::Miss`] (no claim). `observe` gives,
+    /// for the shapes of a stored execution's read sets
+    /// ([`Reads::shape`](crate::fs::Reads::shape): one per input, in
+    /// order, then the tool's root's and own files'), what the inputs
+    /// show in those ways now: that execution holds when they equal its
+    /// read sets (`None`: shapes for other inputs).
+    fn decide(&'static self, key: &RunKey, observe: &dyn Fn(&[Vec<u8>]) -> Option<Vec<Vec<u8>>>, start: Option<&mut dyn FnMut() -> &'static dyn Node>) -> Answer;
     /// Stores an execution of `key` that `ended` (an abort isn't a
     /// result), with its output, reads and terminal output; ends its claim.
     fn store(&'static self, key: &RunKey, ended: Ended, output: &Tree, reads: &[&Reads], terminal: &[u8]) -> Result<(), Errno>;
@@ -63,7 +66,7 @@ pub trait Engine {
 struct Plain;
 
 impl Engine for Plain {
-    fn decide(&'static self, _key: &RunKey, _holds: &dyn Fn(&[Vec<u8>]) -> bool, start: Option<&mut dyn FnMut() -> &'static dyn Node>) -> Answer {
+    fn decide(&'static self, _key: &RunKey, _observe: &dyn Fn(&[Vec<u8>]) -> Option<Vec<Vec<u8>>>, start: Option<&mut dyn FnMut() -> &'static dyn Node>) -> Answer {
         match start {
             Some(start) => {
                 start();
