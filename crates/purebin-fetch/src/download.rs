@@ -307,6 +307,7 @@ impl Downloads {
 
     /// The fetcher may connect to `dest` (and to nothing else outside).
     pub fn allow(&self, dest: &'static HostOutbound) -> &Self {
+        self.net.want_outbound(dest); // resolved before the fetcher's list is written
         self.outbound.allow(dest);
         self
     }
