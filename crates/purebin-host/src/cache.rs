@@ -279,8 +279,6 @@ impl Cache {
         Some(record.strip_prefix(kind.as_bytes())?.trim_ascii().to_vec())
     }
 
-    /// Stores a run in run directory `dir`: the tree in `output`, the
-    /// exported read sets, the exit status and terminal output.
     /// Stores an execution of level-1 key `l1` (its output, read sets
     /// per input, status and terminal output): its shape in `cas`, the
     /// result under its level-2 key, and the shape in the key's list if
