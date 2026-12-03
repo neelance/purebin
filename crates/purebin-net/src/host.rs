@@ -45,7 +45,11 @@ const SPARE_LISTENERS: usize = 8;
 /// smoltcp's buffers per connection and direction.
 const TCP_BUFFER: usize = 64 << 10;
 
-type Nic = VirtIONet<purebin_machine::virtio::Hal, MmioTransport<'static>, 16>;
+/// Receive buffers in a card's queue: more than a full TCP window of
+/// segments (`TCP_BUFFER` / MSS, ~45), so the window is never capped below
+/// the buffer for fear of the queue overflowing (`max_burst_size`).
+const QUEUE: usize = 64;
+type Nic = VirtIONet<purebin_machine::virtio::Hal, MmioTransport<'static>, QUEUE>;
 
 /// The network card as a smoltcp device.
 struct NicDevice(Rc<RefCell<Nic>>);
@@ -70,7 +74,10 @@ impl Device for NicDevice {
         let mut caps = DeviceCapabilities::default();
         caps.medium = Medium::Ethernet;
         caps.max_transmission_unit = 1514;
-        caps.max_burst_size = Some(1);
+        // smoltcp caps every TCP window at this many segments; one (as
+        // virtio-drivers' example has it) held each round trip to one or
+        // two segments.
+        caps.max_burst_size = Some(QUEUE);
         caps
     }
 }
