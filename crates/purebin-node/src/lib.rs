@@ -2,8 +2,7 @@
 //! `_26`, each with its npm: [`V22`], [`V24`], [`V26`]), fetched from the Nix binary cache
 //! (`purebin_fetch::nix`, checked by signature and hash) the first time and
 //! from the cache after that; and a registry for npm
-//! ([`Node::npm_registry`]: registry.npmjs.org's tarballs, mirrored by the
-//! kernel).
+//! ([`Registry`]: registry.npmjs.org, mirrored by the kernel).
 //!
 //! ```ignore
 //! let downloads = purebin_fetch::download::Downloads::new(k, purebin_host::cache::open(purebin_host::host_cache!()), purebin_net::Net::new());
@@ -12,8 +11,8 @@
 //! // at /nix/store; what Node needs.
 //! let run = node.node_tool(k, &["/nix/store"], |_, _, _| {}).run(&["-e", "console.log(6 * 7)"], &[node.store().into()]);
 //! // npm: a tool with its project at /app, its packages from a mirror.
-//! let npm = node.npm_tool(k, Some(node.npm_registry(None)), &["/app"], |_, _, _| {});
-//! let deps = npm.run(&["ci", "--prefix", "/app"], &[app.into()]);
+//! let npm = node.npm_tool(k, purebin_node::Registry::lockfile(), &["/app"], |_, _, _| {});
+//! let deps = npm.install(&["--prefix", "/app"], &[app.into()]); // npm ci
 //! ```
 //!
 //! All three come from one nixpkgs evaluation (Hydra eval 1831804 of
@@ -177,15 +176,16 @@ impl Node {
     /// `/nix/store`, npm's files at `/usr/lib/node_modules/npm`, then the caller's inputs at `project`
     /// (its project, written over in its layer; npm's cache and logs go to
     /// `/tmp`). Its syscall table adds what npm needs (directories, links,
-    /// renames: in its own files), sockets in `registry`
-    /// ([`npm_registry`](Self::npm_registry)) or none, then `setup`'s lines
-    /// (e.g. `fds.stdout_to_stderr()`). Its runs: [`Npm::run`]. The
-    /// [`Tool`] is `npm.tool` (e.g. its `keep`).
-    pub fn npm_tool(&self, k: &mut Kernel, registry: Option<&'static purebin_net::Net>, project: &[&'static str], setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static) -> Npm {
+    /// renames: in its own files), sockets in its [`Registry`]'s `Net`
+    /// (a mirror of registry.npmjs.org) or none, then `setup`'s lines
+    /// (e.g. `fds.stdout_to_stderr()`). Its runs: [`Npm::install`],
+    /// [`Npm::run`]. The [`Tool`] is `npm.tool` (e.g. its `keep`).
+    pub fn npm_tool(&self, k: &mut Kernel, registry: Registry, project: &[&'static str], setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static) -> Npm {
+        let net = registry.mirror.map(|mirror| mirror(self.downloads, registry.snapshot));
         let mut mounts = alloc::vec!["/nix/store", NPM_DIR];
         mounts.extend_from_slice(project);
         let tool = self.node_tool(k, &mounts, move |p, fds, files| {
-            match registry {
+            match net {
                 Some(net) => purebin_net::Sockets::new(net, fds).register(p),
                 None => purebin_machine::syscalls!(p, { SOCKET => purebin_posix::no_sockets }),
             }
@@ -214,38 +214,63 @@ impl Node {
             });
             setup(p, fds, files);
         });
-        Npm { tool, node: *self, registry: registry.is_some() }
+        Npm { tool, node: *self, registry }
     }
 
     /// npm's files (`lib/node_modules/npm`), read-only.
     pub fn npm(&self) -> &'static dyn purebin_posix::fs::Var {
         self.npm.tree("lib/node_modules/npm")
     }
+}
 
-    /// A mirror of registry.npmjs.org's package tarballs, in a `Net` of its
-    /// own ([`purebin_fetch::mirror`]): npm's registry
-    /// ([`npm_tool`](Self::npm_tool)). npm fetches what the lockfile pins
-    /// itself (checking each tarball's integrity); the kernel caches each
-    /// by URL. Without a `snapshot`, package metadata isn't served (it
-    /// changes over time): npm needs a complete lockfile (`npm ci`). With
-    /// one, a label (e.g. `"2026-11-26"`), it's served from a snapshot of
-    /// the registry: each package's metadata as it was when first fetched
-    /// under that label ([`Mirror::snapshot`](purebin_fetch::mirror::Mirror::snapshot)).
-    /// npm can then install packages the lockfile doesn't pin
-    /// (`npm install`), at the newest version the snapshot knows. A new
-    /// label takes a new snapshot.
-    pub fn npm_registry(&self, snapshot: Option<&'static str>) -> &'static purebin_net::Net {
-        self.downloads.allow(purebin_net::outbound!("registry.npmjs.org", 443));
-        let net = purebin_net::Net::new();
-        let mirror = purebin_fetch::mirror::Mirror::serve(self.downloads, net, 4873, "https://registry.npmjs.org", |path| path.contains("/-/"));
-        if let Some(label) = snapshot {
-            mirror.snapshot(label);
-        }
-        net
+/// npm's registry ([`Node::npm_tool`]): [`NONE`](Self::NONE),
+/// [`lockfile`](Self::lockfile) or [`snapshot`](Self::snapshot).
+#[derive(Clone, Copy)]
+pub struct Registry {
+    /// Serves the mirror in a new `Net`, if there is one: a function
+    /// pointer, so the mirror (and its destination's record,
+    /// `outbound!`) is in a kernel only when its harness asks for one.
+    mirror: Option<fn(&'static purebin_fetch::download::Downloads, Option<&'static str>) -> &'static purebin_net::Net>,
+    snapshot: Option<&'static str>,
+}
+
+impl Registry {
+    /// None: no sockets (e.g. `npm --version`).
+    pub const NONE: Registry = Registry { mirror: None, snapshot: None };
+
+    /// A mirror of registry.npmjs.org's package tarballs, without package
+    /// metadata (it changes over time): npm installs only what a complete
+    /// lockfile pins ([`Npm::install`]: `npm ci`).
+    pub fn lockfile() -> Registry {
+        Registry { mirror: Some(mirror), snapshot: None }
+    }
+
+    /// The mirror, also serving package metadata from a snapshot of the
+    /// registry labelled `label` (e.g. `"2026-11-26"`): each package's as
+    /// it was when first fetched under the label
+    /// ([`Mirror::snapshot`](purebin_fetch::mirror::Mirror::snapshot)).
+    /// npm can install packages the lockfile doesn't pin, at the newest
+    /// version the snapshot knows ([`Npm::install`]: `npm install
+    /// --no-save`). A new label takes a new snapshot.
+    pub fn snapshot(label: &'static str) -> Registry {
+        Registry { mirror: Some(mirror), snapshot: Some(label) }
     }
 }
 
-/// Where npm finds [`Node::npm_registry`]: `--registry` this.
+/// The mirror, in a `Net` of its own ([`purebin_fetch::mirror`]): it
+/// serves tarballs (`/-/` in the path); npm checks each against the
+/// lockfile's integrity, the kernel caches each by URL.
+fn mirror(downloads: &'static purebin_fetch::download::Downloads, snapshot: Option<&'static str>) -> &'static purebin_net::Net {
+    downloads.allow(purebin_net::outbound!("registry.npmjs.org", 443));
+    let net = purebin_net::Net::new();
+    let mirror = purebin_fetch::mirror::Mirror::serve(downloads, net, 4873, "https://registry.npmjs.org", |path| path.contains("/-/"));
+    if let Some(label) = snapshot {
+        mirror.snapshot(label);
+    }
+    net
+}
+
+/// Where npm finds its registry's mirror: `--registry` this.
 pub const NPM_REGISTRY: &str = "http://127.0.0.1:4873/";
 
 /// Where npm's files are in its tool's executions.
@@ -256,8 +281,7 @@ const NPM_DIR: &str = "/usr/lib/node_modules/npm";
 pub struct Npm {
     pub tool: &'static Tool,
     node: Node,
-    /// Whether it has a registry (`--registry`).
-    registry: bool,
+    registry: Registry,
 }
 
 impl Npm {
@@ -268,12 +292,25 @@ impl Npm {
     pub fn run(&self, args: &[&str], project: &[In]) -> &'static Run {
         let mut argv = alloc::vec!["/usr/lib/node_modules/npm/bin/npm-cli.js"];
         argv.extend_from_slice(args);
-        if self.registry {
+        if self.registry.mirror.is_some() {
             argv.extend_from_slice(&["--registry", NPM_REGISTRY]);
         }
         argv.extend_from_slice(&["--cache", "/tmp/npm-cache", "--logs-dir", "/tmp/npm-logs", "--no-audit", "--no-fund", "--no-update-notifier"]);
         let mut inputs = alloc::vec![self.node.store().into(), self.node.npm().into()];
         inputs.extend_from_slice(project);
         self.tool.run(&argv, &inputs)
+    }
+
+    /// Its run installing `project`'s dependencies as its [`Registry`]
+    /// allows: `npm ci` (what the lockfile pins), or with a snapshot `npm
+    /// install --no-save` (also what it doesn't; the lockfile isn't
+    /// rewritten); then `args` (e.g. `--prefix`). See [`run`](Self::run).
+    pub fn install(&self, args: &[&str], project: &[In]) -> &'static Run {
+        let mut argv: alloc::vec::Vec<&str> = match self.registry.snapshot {
+            Some(_) => alloc::vec!["install", "--no-save"],
+            None => alloc::vec!["ci"],
+        };
+        argv.extend_from_slice(args);
+        self.run(&argv, project)
     }
 }

@@ -28,9 +28,9 @@ stopped (Ctrl-C). No `expected.txt`: not a test (`programs/devserver` is).
 `node_modules` stays inside the VM.
 
 npm may install packages the lockfile doesn't pin
-(`devserver::Lockfile::Unpinned("2026-11-26")`: `npm install --no-save`):
-their metadata comes from a snapshot of the registry, frozen when first
-fetched under that label (`node.npm_registry(Some(label))`), so the versions
+(`purebin_node::Registry::snapshot("2026-11-26")`: `npm install
+--no-save`): their metadata comes from a snapshot of the registry, frozen
+when first fetched under that label, so the versions
 stay the same until the label changes. Add a dependency to
 `package.json` alone and it installs; the lockfile isn't rewritten.
-`Lockfile::Complete` is `npm ci`: only what the lockfile pins.
+`Registry::lockfile()` is `npm ci`: only what the lockfile pins.

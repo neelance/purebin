@@ -8,7 +8,7 @@ resulting `node_modules` tree is compared with Linux's, file by file.
   `is-odd@3.0.1` (which depends on `is-number@6.0.0`) and `semver@7.6.3`
   (which has a `bin`, so npm makes `node_modules/.bin/semver` a symbolic
   link).
-- The registry: `node.npm_registry(None)` (`purebin_fetch::mirror`), a
+- The registry: `Registry::lockfile()` (`purebin_fetch::mirror`), a
   mirror of registry.npmjs.org's tarballs that the kernel serves over
   plain HTTP in a `Net` of npm's own; npm's sockets reach it and nothing
   else. Each tarball comes from the host cache, or is fetched by a

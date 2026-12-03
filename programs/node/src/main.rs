@@ -25,7 +25,7 @@ fn setup(k: &mut Kernel) {
 
     // `npm --version`: npm's ~2,000 files at /usr/lib/node_modules/npm, a
     // home directory, no sockets (purebin_node::Node::npm_tool).
-    let npm = node.npm_tool(k, None, &[], |_, _, _| {}).run(&["--version"], &[]);
+    let npm = node.npm_tool(k, purebin_node::Registry::NONE, &[], |_, _, _| {}).run(&["--version"], &[]);
 
     // One after the other: npm starts once `node -e` ended.
     k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(e), purebin_posix::evaluate(npm)], |_, _| {}));

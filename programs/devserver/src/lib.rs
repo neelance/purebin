@@ -5,7 +5,8 @@
 //! Two programs, each with its own files and syscall table:
 //! - `npm ci` installs the app's dependencies, fetching the tarballs its
 //!   lockfile pins from a registry mirror the kernel serves in a `Net` of
-//!   npm's own (`node.npm_registry(None)`), into `/app/node_modules`: a run of
+//!   npm's own (`Registry::lockfile()`; with a snapshot, `npm install
+//!   --no-save`), into `/app/node_modules`: a run of
 //!   the tool `npm` ([`Run`]), whose output readers see only once it
 //!   succeeded (a failure leaves the last good tree). It's executed
 //!   (again) whenever what it read of `/app` changed (in practice
@@ -55,45 +56,27 @@ pub struct Scenario {
     pub files: &'static FileTree,
 }
 
-/// What npm may install.
-#[allow(dead_code)] // each kernel uses one
-pub enum Lockfile {
-    /// Only what `package-lock.json` pins (`npm ci`): the registry
-    /// mirror serves tarballs, no package metadata.
-    Complete,
-    /// Also packages it doesn't pin (`npm install --no-save`), resolved
-    /// from a snapshot of the registry's metadata with this label
-    /// (`node.npm_registry(Some(label))`): frozen when first fetched; a new
-    /// label, a new snapshot. The lockfile isn't rewritten (`/app` is
-    /// read-only for npm).
-    Unpinned(&'static str),
-}
-
-/// Sets up npm and the server on the app directory `app`, in network `net`.
-pub fn setup(k: &mut Kernel, app: impl Into<purebin_posix::fs::Mounted>, cache: &'static Cache, node: &purebin_node::Node, net: &'static Net, lockfile: Lockfile) -> Scenario {
+/// Sets up npm (installing from `registry`) and the server on the app
+/// directory `app`, in network `net`.
+pub fn setup(k: &mut Kernel, app: impl Into<purebin_posix::fs::Mounted>, cache: &'static Cache, node: &purebin_node::Node, net: &'static Net, registry: purebin_node::Registry) -> Scenario {
     let app = app.into();
     let node = *node;
     cache.use_for_runs(); // runs (npm's) answered from the cache when they can be
-    // npm's registry: a mirror of registry.npmjs.org in a `Net` of npm's
-    // own (the kernel fetches and caches what npm asks for).
-    let (registry, command): (_, &'static [&'static str]) = match lockfile {
-        Lockfile::Complete => (node.npm_registry(None), &["ci"]),
-        Lockfile::Unpinned(label) => (node.npm_registry(Some(label)), &["install", "--no-save"]),
-    };
-    let mut args = alloc::vec::Vec::from(command);
-    args.extend_from_slice(&["--prefix", "/app", "--loglevel=error"]); // its errors and summary, on the dashboard
-    // npm: a tool with Node's binary from the store; its inputs the store,
+    // npm: a tool with Node's binary from the store; its registry a
+    // mirror of registry.npmjs.org in a `Net` of npm's own (the kernel
+    // fetches and caches what npm asks for); its inputs the store,
     // npm itself and the app; a root of its own (its cache and logs, in
     // its layer: gone at the next execution); its output what it wrote in
     // /app/node_modules.
-    let npm_tool = node.npm_tool(k, Some(registry), &["/app"], |_, fds, _| {
+    let npm_tool = node.npm_tool(k, registry, &["/app"], |_, fds, _| {
         // Its summary ("added 2 packages in 774ms") isn't the kernel's output.
         fds.stdout_to_stderr();
     });
     npm_tool.tool.keep(purebin_posix::fs::written_under(&["/app/node_modules"]));
     // Executed only if the cache has no execution with the same inputs
     // (what it read of them); else the recorded node_modules is its result.
-    let npm = npm_tool.run(&args, &[app.into()]);
+    // Its errors and summary, on the dashboard.
+    let npm = npm_tool.install(&["--prefix", "/app", "--loglevel=error"], &[app.into()]);
 
     // The server: a tool too, on the store, the app and npm's last good
     // node_modules (a failed install changes nothing for it); its sockets
