@@ -5,7 +5,7 @@
 //! Two programs, each with its own files and syscall table:
 //! - `npm ci` installs the app's dependencies, fetching the tarballs its
 //!   lockfile pins from a registry mirror the kernel serves in a `Net` of
-//!   npm's own (`Registry::lockfile()`; with a snapshot, `npm install
+//!   npm's own (with a snapshot of its metadata, `npm install
 //!   --no-save`), into `/app/node_modules`: a run of
 //!   the tool `npm` ([`Run`]), whose output readers see only once it
 //!   succeeded (a failure leaves the last good tree). It's executed
@@ -56,9 +56,10 @@ pub struct Scenario {
     pub files: &'static FileTree,
 }
 
-/// Sets up npm (installing from `registry`) and the server on the app
-/// directory `app`, in network `net`.
-pub fn setup(k: &mut Kernel, app: impl Into<purebin_posix::fs::Mounted>, cache: &'static Cache, node: &purebin_node::Node, net: &'static Net, registry: purebin_node::Registry) -> Scenario {
+/// Sets up npm (its registry's metadata snapshot `snapshot`, if any:
+/// [`purebin_node::Node::npm_tool`]) and the server on the app directory
+/// `app`, in network `net`.
+pub fn setup(k: &mut Kernel, app: impl Into<purebin_posix::fs::Mounted>, cache: &'static Cache, node: &purebin_node::Node, net: &'static Net, snapshot: Option<&'static str>) -> Scenario {
     let app = app.into();
     let node = *node;
     cache.use_for_runs(); // runs (npm's) answered from the cache when they can be
@@ -68,7 +69,7 @@ pub fn setup(k: &mut Kernel, app: impl Into<purebin_posix::fs::Mounted>, cache: 
     // npm itself and the app; a root of its own (its cache and logs, in
     // its layer: gone at the next execution); its output what it wrote in
     // /app/node_modules.
-    let npm_tool = node.npm_tool(k, registry, &["/app"], |_, fds, _| {
+    let npm_tool = node.npm_tool(k, snapshot, &["/app"], |_, fds, _| {
         // Its summary ("added 2 packages in 774ms") isn't the kernel's output.
         fds.stdout_to_stderr();
     });

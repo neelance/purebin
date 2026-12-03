@@ -68,9 +68,8 @@ when `munmap` didn't free yet: V8 reuses its own pages enough at this size.
 - Node looks for `/proc/self/maps`, `/proc/self/cgroup`, `/proc/meminfo`,
   `/proc/version_signature` and `/etc/ssl/openssl.cnf`, and works without
   them (see the summary).
-- npm is `Node::npm_tool` without a registry (`Registry::NONE`). Its process also gets: `socket` fails with `EAFNOSUPPORT`
-  (`purebin_posix::no_sockets`): no networking; `os.networkInterfaces()` sees none,
-  and `npm --version` needs no network. `getppid` is 0 (no parent).
+- npm is `Node::npm_tool`: its sockets reach the registry mirror, which
+  `npm --version` doesn't use. `getppid` is 0 (no parent).
   `HOME=/root` and `PATH=/usr/bin` are its whole environment.
 
 ## Where the binaries come from

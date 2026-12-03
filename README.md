@@ -313,7 +313,7 @@ Typical sets (see `programs/*/src/main.rs`):
   (`programs/node`).
 - **npm:** `node.npm_tool` (its table, root, environment and flags): the
   Node set plus `GETGROUPS`, `MKDIRAT`, `PWRITEV`, `RENAMEAT`, `GETPPID`,
-  sockets in its registry (or none); installing adds `GETDENTS64`,
+  sockets in its registry; installing adds `GETDENTS64`,
   `PREAD64`, `SYMLINKAT`, `UNLINKAT`, `FCHMODAT` (ignored), `UMASK`,
   `GETRUSAGE` (`programs/node`, `programs/npm-install`).
 - **Reading files (musl stdio):** `OPENAT`, `READ`, `READV`, `LSEEK`, `CLOSE`.
@@ -469,7 +469,7 @@ that mounts one executes once it's there. The model is in
 
 ```rust
 cache.use_for_runs();                                    // runs answered from the cache when they can be
-let npm = node.npm_tool(k, purebin_node::Registry::lockfile(), &["/app"], |_, _, _| {}); // npm's tool, its project at /app
+let npm = node.npm_tool(k, None, &["/app"], |_, _, _| {}); // npm's tool, its project at /app
 npm.tool.keep(purebin_posix::fs::written_under(&["/app/node_modules"])); // its output: what it wrote there
 let deps = npm.install(&["--prefix", "/app"], &[app.into()]); // npm ci; app: a Timeline (or a host directory)
 let node_modules = deps.output().at("/app/node_modules");  // that directory, as a variable

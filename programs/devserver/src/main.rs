@@ -62,7 +62,7 @@ fn setup(k: &mut Kernel) {
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
     let net = purebin_net::Net::new();
     let node = purebin_node::Node::v26(purebin_fetch::download::Downloads::new(k, cache, net));
-    let s = devserver::setup(k, app, cache, &node, net, purebin_node::Registry::lockfile());
+    let s = devserver::setup(k, app, cache, &node, net, None);
 
     // The observer: a client in the server's network (`fetch`, a tool),
     // GET / ; for the last version, the file tree program's view of a

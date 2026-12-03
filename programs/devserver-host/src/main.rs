@@ -35,9 +35,9 @@ fn setup(k: &mut Kernel) {
     let app = purebin_host::Host::new(purebin_host::host_dir!("../../devserver/app"));
     // npm may also install packages the lockfile doesn't pin, resolved
     // from the registry's metadata as it was when first fetched under
-    // this label (a new label, newer versions). `Registry::lockfile()`:
-    // only what the lockfile pins (`npm ci`).
-    let s = devserver::setup(k, app, cache, &node, net, purebin_node::Registry::snapshot("2026-11-26"));
+    // this label (a new label, newer versions). Without one: only what
+    // the lockfile pins (`npm ci`).
+    let s = devserver::setup(k, app, cache, &node, net, Some("2026-11-26"));
     // The server, at the kernel's address on port 8080.
     s.net.reachable_from_host(purebin_net::host_port!(8080));
     // The dashboard and the file tree program it links to (xtask prints

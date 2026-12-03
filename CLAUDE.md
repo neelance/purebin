@@ -164,12 +164,12 @@ To write a kernel for a program, read `README.md` first.
     `node.node_tool(k, mounts, setup)`: Node as a tool (a `Tool`), the
     syscalls Node itself needs (nothing outside the kernel), the store
     one of its inputs;
-    `node.npm_tool(k, registry, project, setup)`: npm as a tool, its
-    table, root and flags, `npm.install(args, project)` (`npm ci`, or
-    with a snapshot `npm install --no-save`), `npm.run(args, project)`;
-    `Registry`: `NONE`, `lockfile()` a mirror of registry.npmjs.org's tarballs
-    (`purebin_fetch::mirror`), or `snapshot(label)` also the package
-    metadata, frozen under the label), `purebin-git` (a repository's tree at
+    `node.npm_tool(k, snapshot, project, setup)`: npm as a tool, its
+    table, root, flags and registry (a mirror of registry.npmjs.org's
+    tarballs, `purebin_fetch::mirror`; with a snapshot label also the
+    package metadata, frozen under it), `npm.install(args, project)`
+    (`npm ci`, or with a snapshot `npm install --no-save`),
+    `npm.run(args, project)`), `purebin-git` (a repository's tree at
     a commit (`git.checkout`), or a branch or tag resolved as of the
     world (`git.resolve(url, name, world)`); shallow-cloned by git from the
     Nix store, run as processes with only its HTTPS helper on the
