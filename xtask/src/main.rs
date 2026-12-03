@@ -776,14 +776,18 @@ fn nix_prefetch(records: &Records, cache: &Path) -> Result<(), String> {
         let url = format!("https://cache.nixos.org/{}.narinfo", &base[..32]);
         let key = hex(&Sha256::digest(url.as_bytes()));
         let record = ac.join(hex(&Sha256::digest(format!("file\0checked\0{key}").as_bytes())));
-        let cached = std::fs::read_to_string(&record).ok().and_then(|r| std::fs::read(cas.join(r.strip_prefix("blob ")?.trim())).ok());
+        // A record names its blob and size (`blob <sha256> <size>`).
+        let cached = std::fs::read_to_string(&record).ok().and_then(|r| match r.strip_prefix("blob ")?.split_whitespace().collect::<Vec<_>>()[..] {
+            [blob, _size] => std::fs::read(cas.join(blob)).ok(),
+            _ => None,
+        });
         let narinfo = match cached {
             Some(n) => n,
             None => {
                 let n = fetch(&url)?;
                 let blob = hex(&Sha256::digest(&n));
                 write(cas.join(&blob), &n)?;
-                write(record, format!("blob {blob}\n").as_bytes())?;
+                write(record, format!("blob {blob} {}\n", n.len()).as_bytes())?;
                 fetched += 1;
                 n
             }
@@ -791,15 +795,19 @@ fn nix_prefetch(records: &Records, cache: &Path) -> Result<(), String> {
         let text = String::from_utf8_lossy(&narinfo);
         let field = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)).map(str::trim);
         todo.extend(field("References:").unwrap_or("").split_whitespace().map(String::from));
-        // The NAR: a blob named by its SHA-256 (compressed: FileHash; or
-        // already decompressed by the kernel: NarHash).
-        let named = |f: &str| field(f).and_then(|h| h.strip_prefix("sha256:")).and_then(nix_base32).map(|h| cas.join(hex(&h)));
-        let (Some(file), Some(nar), Some(nar_url)) = (named("FileHash:"), named("NarHash:"), field("URL:")) else {
+        // The NAR: compressed (FileHash), a download pinned by SHA-256
+        // with a record naming its blob; or already decompressed by the
+        // kernel (NarHash), the blob itself.
+        let hash = |f: &str| field(f).and_then(|h| h.strip_prefix("sha256:")).and_then(nix_base32).map(|h| hex(&h));
+        let (Some(file), Some(nar), Some(nar_url)) = (hash("FileHash:"), hash("NarHash:"), field("URL:")) else {
             return Err(format!("{url}: no FileHash, NarHash or URL"));
         };
-        if !file.exists() && !nar.exists() {
+        let file_record = ac.join(hex(&Sha256::digest(format!("file\0sha256\0{file}").as_bytes())));
+        if !(file_record.exists() && cas.join(&file).exists()) && !cas.join(&nar).exists() {
             eprintln!("[xtask] fetching /nix/store/{base} for the kernel's cache");
-            write(file, &fetch(&format!("https://cache.nixos.org/{nar_url}"))?)?;
+            let data = fetch(&format!("https://cache.nixos.org/{nar_url}"))?;
+            write(cas.join(&file), &data)?;
+            write(file_record, format!("blob {file} {}\n", data.len()).as_bytes())?;
             fetched += 1;
         }
     }

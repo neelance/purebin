@@ -279,7 +279,7 @@ impl Nix {
         let info = p.info.borrow();
         let info = info.as_ref().expect("nix: a narinfo");
         let (Some(nar_hash), Some(file_hash)) = (info.nar_hash(), info.file_hash()) else { unreachable!("checked before") };
-        let Poll::Ready(cached) = self.downloads.cache().blob(&lookup, hex(&nar_hash).as_bytes()) else { return false };
+        let Poll::Ready(cached) = self.downloads.cache().blob(&lookup, hex(&nar_hash).as_bytes(), info.nar_size as u64) else { return false };
         *p.lookup.borrow_mut() = None;
         match cached.filter(|n| n.len() == info.nar_size) {
             Some(nar) => self.unpack_nar(p, &nar),

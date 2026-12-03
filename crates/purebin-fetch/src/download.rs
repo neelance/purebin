@@ -15,8 +15,8 @@
 //! [`mirror`](crate::mirror) (a file per URL a client asks for).
 //!
 //! A file is looked up in the cache ([`purebin_host::cache`])
-//! when it's asked for: a SHA-256 file is the blob of that name; another
-//! hash has a record `ac/<key>` naming its blob. What isn't there
+//! when it's asked for: a record `ac/<key>` (from its hash) names its
+//! blob and size. What isn't there
 //! is fetched: every file missing at that point goes into one execution
 //! of the fetcher (`download`, curl with `--parallel`, at most 15
 //! connections per host, as npm), which starts once the kernel has
@@ -89,13 +89,14 @@ impl Hash {
         }
     }
 
-    /// The cache's record for a file with this hash (its name in `ac`),
-    /// if it needs one: a SHA-256 file is the blob itself.
-    fn record(&self) -> Option<Vec<u8>> {
-        match self {
-            Hash::Sha256(_) => None,
-            Hash::Checked { key, .. } => Some(hex(&sha256(format!("file\0checked\0{}", hex(key)).as_bytes())).into_bytes()),
-        }
+    /// The cache's record for a file with this hash (its name in `ac`):
+    /// it names the file's blob and size.
+    fn record(&self) -> Vec<u8> {
+        let what = match self {
+            Hash::Sha256(h) => format!("file\0sha256\0{}", hex(h)),
+            Hash::Checked { key, .. } => format!("file\0checked\0{}", hex(key)),
+        };
+        hex(&sha256(what.as_bytes())).into_bytes()
     }
 }
 
@@ -131,19 +132,15 @@ impl Fetch {
     }
 
     /// While it's looked up in the cache: the lookup again, once it
-    /// doesn't wait for the host. A SHA-256 file is the blob of that
-    /// name (checked when it's read); another hash's has a record.
+    /// doesn't wait for the host. Its record names its blob (checked
+    /// when it's read, and again against the pinned hash).
     fn look(&self) {
         let lookup = match &*self.state.borrow() {
             State::Looking(l) if !l.asking() => l.clone(),
             _ => return,
         };
-        let found = match (self.hash, self.hash.record()) {
-            (Hash::Sha256(h), _) => self.cache.blob(&lookup, hex(&h).as_bytes()),
-            (hash, Some(record)) => self.cache.named_blob(&lookup, &record).map(|d| d.filter(|d| hash.matches(d))),
-            (_, None) => Poll::Ready(None),
-        };
-        let Poll::Ready(found) = found else { return };
+        let hash = self.hash;
+        let Poll::Ready(found) = self.cache.named_blob(&lookup, &hash.record()).map(|d| d.filter(|d| hash.matches(d))) else { return };
         self.cached.set(found.is_some());
         *self.state.borrow_mut() = match found {
             Some(data) => State::Here(data),
@@ -362,10 +359,7 @@ impl Downloads {
     /// Stores a fetched file (done later; a failure only costs time next
     /// boot).
     fn store(&self, f: &Fetch, data: &[u8]) {
-        match f.hash.record() {
-            Some(record) => self.cache.put_named_blob(&record, data.to_vec()),
-            None => drop(self.cache.put_blob(data.to_vec())),
-        }
+        self.cache.put_named_blob(&f.hash.record(), data.to_vec());
     }
 
     fn missing(&self) -> usize {

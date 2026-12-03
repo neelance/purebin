@@ -22,12 +22,14 @@
 //! `/cas` and `/ac`):
 //! - `cas/<sha256>`: content-addressed blobs: file contents, trees'
 //!   manifests (`d`, `f` with mode and blob, `l` with target, one line
-//!   per path, sorted; no times), and runs' shapes (below);
+//!   per path, sorted; no times), and runs' shapes (below). Records and
+//!   manifests refer to a blob by its hash and size (`<sha256> <size>`:
+//!   a remote cache reads a blob by both);
 //! - `ac/<sha256>`: records under keys made from what they're about:
 //!   - a run's key (its tool, arguments and environment, and the
 //!     kernel's identity, or a tool's label instead: `Tool::identity`)
-//!     gives a level-1 key, whose record lists the hashes of its
-//!     executions' shapes, one per line. A shape is which ways each
+//!     gives a level-1 key, whose record lists its executions' shapes
+//!     (blobs), one per line. A shape is which ways each
 //!     path was read, per input ([`Reads::shape`]), without what was
 //!     found;
 //!   - a level-1 key, a shape and what was found in those ways (the read
@@ -35,15 +37,17 @@
 //!     per input) give a level-2 key, whose record is the result: its
 //!     output tree, exit status and terminal output;
 //!   - something fetched, by a key its fetcher makes
-//!     ([`Cache::named_blob`], [`Cache::named_tree`]): `blob <sha256>` (a
-//!     downloaded (`purebin_fetch::download`) file pinned by a hash
-//!     other than SHA-256; a SHA-256 file is the blob itself) or `tree
-//!     <sha256>` (a git commit's checkout, `purebin_git`).
+//!     ([`Cache::named_blob`], [`Cache::named_tree`]): `blob <sha256>
+//!     <size>` (a downloaded file, `purebin_fetch::download`) or `tree
+//!     <sha256> <size>` (its manifest: a git commit's checkout,
+//!     `purebin_git`).
 //!
-//! Nothing is overwritten in place but a level-1 key's list: read,
+//! A record is replaced when written again (its key says what it holds:
+//! the same, unless an earlier format's); a level-1 key's list is read,
 //! extended, replaced (another kernel's addition at the same moment may
 //! be lost: a later miss, never a wrong result). Blobs are checked when
-//! read: one whose content doesn't hash to its name counts as missing.
+//! read: one whose content doesn't hash to its name, or isn't its size,
+//! counts as missing.
 //! Tests share the directory; their kernels' identities are their own.
 //!
 //! As the engine of runs ([`Cache::use_for_runs`]), a run asks it
@@ -133,9 +137,9 @@ pub struct Cache {
     lookups: RefCell<Vec<Rc<Lookup>>>,
     /// Each level-1 key's run in flight and lookup.
     keys: RefCell<BTreeMap<Vec<u8>, &'static PerKey>>,
-    /// The shapes seen for each level-1 key (their hashes, hex).
+    /// The shapes seen for each level-1 key (references, [`Ref`]).
     shapes: RefCell<BTreeMap<Vec<u8>, Vec<Vec<u8>>>>,
-    /// Shapes read or stored, by hash (hex): one read set's shape per input.
+    /// Shapes read or stored, by reference: one read set's shape per input.
     shape_sets: RefCell<BTreeMap<Vec<u8>, Vec<Vec<u8>>>>,
     /// Results read or stored, by level-2 key, with their trees once a
     /// hit read them (a stored one's from the start).
@@ -165,8 +169,8 @@ impl Data {
 
 /// A write for the host, done in order ([`Cache::serve`]).
 enum Write {
-    /// Entry `path` (`cas/<hash>`, `ac/<key>`), unless it's there: a
-    /// blob's bytes are its name's, a record's what its key says.
+    /// Entry `path`: a blob (`cas/<hash>`) unless it's there (its bytes
+    /// are its name's), a record (`ac/<key>`) replacing what's there.
     Put(Vec<u8>, Data),
     /// Line `line` added to the list at `path` (a level-1 key's shapes)
     /// unless it's in it: read, added, replaced.
@@ -182,21 +186,23 @@ pub struct Lookup {
     /// Entries read (`cas/<hash>`, `ac/<key>`): `None` if not there (or a
     /// blob that doesn't hash to its name).
     got: RefCell<BTreeMap<Vec<u8>, Option<Rc<Vec<u8>>>>>,
-    /// Entries asked for, not read yet.
-    want: RefCell<Vec<Vec<u8>>>,
+    /// Entries asked for, not read yet, each with its size (a blob's;
+    /// 0 for a record).
+    want: RefCell<Vec<(Vec<u8>, u64)>>,
     /// In the cache's queue: it waits for the host.
     queued: Cell<bool>,
 }
 
 impl Lookup {
-    /// Entry `path`, if read; else asked for (`None`).
-    fn get(self: &Rc<Self>, path: Vec<u8>) -> Option<Option<Rc<Vec<u8>>>> {
+    /// Entry `path` (a blob's of `size` bytes, or a record), if read;
+    /// else asked for (`None`).
+    fn get(self: &Rc<Self>, path: Vec<u8>, size: u64) -> Option<Option<Rc<Vec<u8>>>> {
         if let Some(e) = self.got.borrow().get(&path) {
             return Some(e.clone());
         }
         let mut want = self.want.borrow_mut();
-        if !want.contains(&path) {
-            want.push(path);
+        if !want.iter().any(|(p, _)| *p == path) {
+            want.push((path, size));
         }
         if !self.queued.replace(true) {
             self.cache.lookups.borrow_mut().push(self.clone());
@@ -204,10 +210,20 @@ impl Lookup {
         None
     }
 
-    /// Entry `path`, if read, given up (the last use of it).
-    fn take(self: &Rc<Self>, path: Vec<u8>) -> Option<Option<Vec<u8>>> {
-        let e = self.get(path.clone())?;
-        self.got.borrow_mut().remove(&path);
+    /// Record `ac/<key>`.
+    fn record(self: &Rc<Self>, key: &[u8]) -> Option<Option<Rc<Vec<u8>>>> {
+        self.get([&b"ac/"[..], key].concat(), 0)
+    }
+
+    /// The blob `r` refers to.
+    fn blob(self: &Rc<Self>, r: &Ref) -> Option<Option<Rc<Vec<u8>>>> {
+        self.get(r.path(), r.size)
+    }
+
+    /// The blob `r` refers to, if read, given up (the last use of it).
+    fn take(self: &Rc<Self>, r: &Ref) -> Option<Option<Vec<u8>>> {
+        let e = self.blob(r)?;
+        self.got.borrow_mut().remove(&r.path());
         Some(e.map(|e| Rc::try_unwrap(e).unwrap_or_else(|e| (*e).clone())))
     }
 
@@ -303,11 +319,11 @@ impl Cache {
             } else {
                 // The host's list, once in this lookup: shapes this kernel
                 // hasn't seen (earlier boots', other kernels').
-                let Some(listed) = l.get([&b"ac/"[..], l1].concat()) else { return Poll::Pending };
+                let Some(listed) = l.record(l1) else { return Poll::Pending };
                 let mut fresh = Vec::new();
                 let mut shapes = self.shapes.borrow_mut();
                 let known = shapes.entry(l1.to_vec()).or_default();
-                for h in listed.as_deref().map_or(&[][..], |v| &v[..]).split(|&b| b == b'\n').filter(|h| h.len() == 64) {
+                for h in listed.as_deref().map_or(&[][..], |v| &v[..]).split(|&b| b == b'\n').filter(|h| Ref::parse(h).is_some()) {
                     if !known.iter().any(|k| k == h) {
                         known.push(h.to_vec());
                         fresh.push(h.to_vec());
@@ -335,21 +351,22 @@ impl Cache {
         if pending { Poll::Pending } else { Poll::Ready(None) }
     }
 
-    /// The shape with hash `hash` (hex): one read set's shape per input.
-    fn shape_sets(&self, l: &Rc<Lookup>, hash: &[u8]) -> Poll<Option<Vec<Vec<u8>>>> {
-        if let Some(sets) = self.shape_sets.borrow().get(hash) {
+    /// The shape `shape` refers to ([`Ref`]): one read set's shape per input.
+    fn shape_sets(&self, l: &Rc<Lookup>, shape: &[u8]) -> Poll<Option<Vec<Vec<u8>>>> {
+        if let Some(sets) = self.shape_sets.borrow().get(shape) {
             return Poll::Ready(Some(sets.clone()));
         }
-        let Some(blob) = l.get([&b"cas/"[..], hash].concat()) else { return Poll::Pending };
+        let Some(r) = Ref::parse(shape) else { return Poll::Ready(None) };
+        let Some(blob) = l.blob(&r) else { return Poll::Pending };
         let Some(sets) = blob.and_then(|b| parse_sets(&b)) else { return Poll::Ready(None) };
-        self.shape_sets.borrow_mut().insert(hash.to_vec(), sets.clone());
+        self.shape_sets.borrow_mut().insert(shape.to_vec(), sets.clone());
         Poll::Ready(Some(sets))
     }
 
     /// The result stored under level-2 key `l2`, with its tree.
     fn result(&self, l: &Rc<Lookup>, l2: &[u8]) -> Poll<Option<(Stored, Tree)>> {
         if !self.results.borrow().contains_key(l2) {
-            let Some(bytes) = l.get([&b"ac/"[..], l2].concat()) else { return Poll::Pending };
+            let Some(bytes) = l.record(l2) else { return Poll::Pending };
             let Some(result) = bytes.and_then(|b| Stored::parse(&b)) else { return Poll::Ready(None) };
             self.results.borrow_mut().insert(l2.to_vec(), Known { result, tree: None });
         }
@@ -373,10 +390,11 @@ impl Cache {
         }
     }
 
-    /// The blob `hash` (hex), if it's there (and hashes to its name).
+    /// The blob with SHA-256 `hash` (hex) and `size` bytes, if it's there
+    /// (checked).
     #[doc(hidden)]
-    pub fn blob(&self, l: &Rc<Lookup>, hash: &[u8]) -> Poll<Option<Vec<u8>>> {
-        match l.take([&b"cas/"[..], hash].concat()) {
+    pub fn blob(&self, l: &Rc<Lookup>, hash: &[u8], size: u64) -> Poll<Option<Vec<u8>>> {
+        match l.take(&Ref { hash: hash.to_vec(), size }) {
             None => Poll::Pending,
             Some(b) => Poll::Ready(b),
         }
@@ -386,7 +404,7 @@ impl Cache {
     #[doc(hidden)]
     pub fn named_blob(&self, l: &Rc<Lookup>, key: &[u8]) -> Poll<Option<Vec<u8>>> {
         match self.named(l, key, "blob ") {
-            Poll::Ready(Some(hash)) => self.blob(l, &hash),
+            Poll::Ready(Some(r)) => self.blob(l, &r.hash, r.size),
             other => other.map(|_| None),
         }
     }
@@ -395,14 +413,14 @@ impl Cache {
     #[doc(hidden)]
     pub fn put_named_blob(&self, key: &[u8], data: Vec<u8>) {
         let blob = self.put_blob(data);
-        self.put(b"ac", key, format!("blob {}\n", hex(&blob)).into_bytes());
+        self.put(b"ac", key, [&b"blob "[..], &blob.text(), b"\n"].concat());
     }
 
     /// The tree stored under `key` ([`put_named_tree`](Self::put_named_tree)).
     #[doc(hidden)]
     pub fn named_tree(&self, l: &Rc<Lookup>, key: &[u8]) -> Poll<Option<Tree>> {
         match self.named(l, key, "tree ") {
-            Poll::Ready(Some(hash)) => self.tree(l, &hash),
+            Poll::Ready(Some(r)) => self.tree(l, &r.text()),
             other => other.map(|_| None),
         }
     }
@@ -411,14 +429,14 @@ impl Cache {
     #[doc(hidden)]
     pub fn put_named_tree(&self, key: &[u8], fs: &dyn FileSystem) -> Result<(), purebin_machine::Errno> {
         let tree = self.put_tree(fs)?;
-        self.put(b"ac", key, format!("tree {}\n", hex(&tree)).into_bytes());
+        self.put(b"ac", key, [&b"tree "[..], &tree.text(), b"\n"].concat());
         Ok(())
     }
 
-    /// The hash in record `ac/<key>`, of the kind `kind` names.
-    fn named(&self, l: &Rc<Lookup>, key: &[u8], kind: &str) -> Poll<Option<Vec<u8>>> {
-        let Some(record) = l.get([b"ac/", key].concat()) else { return Poll::Pending };
-        Poll::Ready(record.and_then(|r| Some(r.strip_prefix(kind.as_bytes())?.trim_ascii().to_vec())))
+    /// The blob record `ac/<key>` refers to, of the kind `kind` names.
+    fn named(&self, l: &Rc<Lookup>, key: &[u8], kind: &str) -> Poll<Option<Ref>> {
+        let Some(record) = l.record(key) else { return Poll::Pending };
+        Poll::Ready(record.and_then(|r| Ref::parse(r.strip_prefix(kind.as_bytes())?.trim_ascii())))
     }
 
     /// Stores an execution of level-1 key `l1` (its output, read sets
@@ -428,9 +446,9 @@ impl Cache {
     /// once the writes are done.
     fn store_result(&self, l1: &[u8], output: &Tree, reads: &[Vec<u8>], status: u32, terminal: &[u8]) -> Result<(), purebin_machine::Errno> {
         let sets: Vec<Vec<u8>> = reads.iter().map(|r| Reads::shape(r).ok_or(purebin_machine::Errno::EINVAL)).collect::<Result<_, _>>()?;
-        let shape = hex(&self.put_blob(sets_bytes(&sets))).into_bytes();
+        let shape = self.put_blob(sets_bytes(&sets)).text();
         self.shape_sets.borrow_mut().insert(shape.clone(), sets);
-        let tree = hex(&self.put_tree(&output.view())?).into_bytes();
+        let tree = self.put_tree(&output.view())?.text();
         let result = Stored { tree, status, terminal: terminal.to_vec() };
         let l2 = level2(l1, &shape, reads);
         self.put(b"ac", &l2, result.bytes());
@@ -445,24 +463,23 @@ impl Cache {
         Ok(())
     }
 
-    /// Writes `data` as `dir/name` unless it's there (once the writes
-    /// before it are done).
+    /// Writes `data` as `dir/name` (once the writes before it are done):
+    /// a blob unless it's there, a record replacing what's there.
     #[doc(hidden)]
     pub fn put(&self, dir: &[u8], name: &[u8], data: Vec<u8>) {
         self.writes.borrow_mut().push(Write::Put([dir, b"/", name].concat(), Data::Vec(data)));
     }
 
-    /// Stores `data` as a blob in `cas`; its hash.
-    #[doc(hidden)]
-    pub fn put_blob(&self, data: Vec<u8>) -> [u8; 32] {
-        let hash = sha256(&data);
-        self.put(b"cas", hex(&hash).as_bytes(), data);
-        hash
+    /// Stores `data` as a blob in `cas`.
+    fn put_blob(&self, data: Vec<u8>) -> Ref {
+        let r = Ref::of(&data);
+        self.put(b"cas", &r.hash, data);
+        r
     }
 
     /// Stores the tree in `fs` (its files and its manifest as blobs); the
-    /// manifest's hash.
-    fn put_tree(&self, fs: &dyn FileSystem) -> Result<[u8; 32], purebin_machine::Errno> {
+    /// manifest's reference.
+    fn put_tree(&self, fs: &dyn FileSystem) -> Result<Ref, purebin_machine::Errno> {
         let mut lines: Vec<Vec<u8>> = Vec::new();
         for (path, node) in purebin_posix::fs::walk(fs) {
             let st = fs.stat(node);
@@ -473,9 +490,9 @@ impl Cache {
                     // Trees and outputs have their files' bytes in memory:
                     // shared with the write, not copied.
                     let data = fs.contents(node).ok_or(purebin_machine::Errno::EIO)?;
-                    let blob = sha256(data.as_slice());
-                    self.writes.borrow_mut().push(Write::Put([&b"cas/"[..], hex(&blob).as_bytes()].concat(), Data::Bytes(data)));
-                    format!("f\t{:o}\t{}\t", st.mode & 0o7777, hex(&blob)).into_bytes().into_iter().chain(path).collect()
+                    let blob = Ref::of(data.as_slice());
+                    self.writes.borrow_mut().push(Write::Put(blob.path(), Data::Bytes(data)));
+                    [format!("f\t{:o}\t", st.mode & 0o7777).as_bytes(), &blob.text(), b"\t", &path].concat()
                 }
             });
         }
@@ -488,10 +505,11 @@ impl Cache {
         Ok(self.put_blob(manifest))
     }
 
-    /// The tree with manifest hash `hash` (hex): its manifest, then
-    /// every file's blob at once.
-    fn tree(&self, l: &Rc<Lookup>, hash: &[u8]) -> Poll<Option<Tree>> {
-        let Some(manifest) = l.get([&b"cas/"[..], hash].concat()) else { return Poll::Pending };
+    /// The tree whose manifest `manifest` refers to ([`Ref`]): its
+    /// manifest, then every file's blob at once.
+    fn tree(&self, l: &Rc<Lookup>, manifest: &[u8]) -> Poll<Option<Tree>> {
+        let Some(r) = Ref::parse(manifest) else { return Poll::Ready(None) };
+        let Some(manifest) = l.blob(&r) else { return Poll::Pending };
         let Some(manifest) = manifest else { return Poll::Ready(None) };
         let mut tree = TreeBuilder::new();
         let path = |p: &[u8]| alloc::string::String::from_utf8_lossy(&[b"/", p].concat()).into_owned();
@@ -506,7 +524,8 @@ impl Cache {
                 [b"l", target, p] => tree.symlink(&path(p), target),
                 [b"f", mode, blob, p] => {
                     let exec = core::str::from_utf8(mode).ok().and_then(|m| u32::from_str_radix(m, 8).ok()).is_some_and(|m| m & 0o111 != 0);
-                    match l.get([&b"cas/"[..], blob].concat()) {
+                    let Some(blob) = Ref::parse(blob) else { return Poll::Ready(None) };
+                    match l.blob(&blob) {
                         None => pending = true,
                         Some(None) => return Poll::Ready(None),
                         Some(Some(data)) => files.push((path(p), exec, data)),
@@ -536,7 +555,7 @@ impl Cache {
         for w in writes {
             let (path, done) = match w {
                 Write::Put(path, data) => {
-                    let done = self.write(&path, data.as_slice(), false);
+                    let done = self.write(&path, data.as_slice(), path.starts_with(b"ac/"));
                     (path, done)
                 }
                 Write::Add(path, line) => {
@@ -556,10 +575,10 @@ impl Cache {
         }
         for l in lookups {
             let want = core::mem::take(&mut *l.want.borrow_mut());
-            for path in want {
+            for (path, size) in want {
                 let mut data = self.client.borrow_mut().read_file(&path).ok();
                 if let (Some(d), Some(hash)) = (&data, path.strip_prefix(b"cas/")) {
-                    if hex(&sha256(d)).as_bytes() != hash {
+                    if d.len() as u64 != size || hex(&sha256(d)).as_bytes() != hash {
                         purebin_machine::klog!("cache: {} is damaged, ignored", String::from_utf8_lossy(&path));
                         data = None;
                     }
@@ -705,8 +724,40 @@ impl Key {
     }
 }
 
+/// A blob's reference: its SHA-256 (hex) and size, `<hash> <size>` in
+/// records and manifests (a remote cache reads a blob by both).
+#[derive(Clone, PartialEq)]
+struct Ref {
+    hash: Vec<u8>,
+    size: u64,
+}
+
+impl Ref {
+    fn of(data: &[u8]) -> Ref {
+        Ref { hash: hex(&sha256(data)).into_bytes(), size: data.len() as u64 }
+    }
+
+    fn parse(text: &[u8]) -> Option<Ref> {
+        let at = text.iter().position(|&b| b == b' ')?;
+        let (hash, size) = (&text[..at], &text[at + 1..]);
+        if hash.len() != 64 || !hash.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return None;
+        }
+        Some(Ref { hash: hash.to_vec(), size: core::str::from_utf8(size).ok()?.parse().ok()? })
+    }
+
+    fn text(&self) -> Vec<u8> {
+        [&self.hash[..], format!(" {}", self.size).as_bytes()].concat()
+    }
+
+    /// Where it is: `cas/<hash>`.
+    fn path(&self) -> Vec<u8> {
+        [&b"cas/"[..], &self.hash].concat()
+    }
+}
+
 /// The level-2 key (hex) of a result of level-1 key `l1` with shape
-/// `shape` (hash, hex) whose read sets are `reads`.
+/// `shape` (its reference) whose read sets are `reads`.
 fn level2(l1: &[u8], shape: &[u8], reads: &[Vec<u8>]) -> Vec<u8> {
     hex(&sha256(&[&b"result\0"[..], l1, b"\0", shape, b"\0", &sets_bytes(reads)].concat())).into_bytes()
 }
@@ -736,8 +787,8 @@ fn parse_sets(r: &[u8]) -> Option<Vec<Vec<u8>>> {
     Some(sets)
 }
 
-/// A stored execution's result: its output tree (hash, hex), exit
-/// status and terminal output.
+/// A stored execution's result: its output tree (its manifest's
+/// reference), exit status and terminal output.
 #[derive(Clone)]
 struct Stored {
     tree: Vec<u8>,
@@ -746,7 +797,7 @@ struct Stored {
 }
 
 impl Stored {
-    /// `tree <hex>`, `status <n>`, `terminal <len>` and `len` bytes.
+    /// `tree <sha256> <size>`, `status <n>`, `terminal <len>` and `len` bytes.
     fn bytes(&self) -> Vec<u8> {
         let mut r = format!("tree {}\nstatus {}\nterminal {}\n", String::from_utf8_lossy(&self.tree), self.status, self.terminal.len()).into_bytes();
         r.extend_from_slice(&self.terminal);
