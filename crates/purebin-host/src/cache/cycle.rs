@@ -30,6 +30,8 @@ use purebin_machine::hash::{hex, sha256};
 /// messages of 4 MiB).
 const CHUNK: usize = 1 << 20;
 const BATCH: usize = 3 << 20;
+/// Bytes of blobs per write round.
+const ROUND: usize = 64 << 20;
 /// Digests per `FindMissingBlobs` call.
 const FIND: usize = 4096;
 
@@ -175,15 +177,7 @@ impl Cache {
                 }
                 *self.cycle.borrow_mut() = Some(Cycle { stage: Stage::Check, writes, missing: Some(BTreeSet::new()), lists: BTreeMap::new(), lookups: Vec::new(), follow: Vec::new(), then: Vec::new(), began: t, round: None });
             }
-            if let Some(calls) = self.next_round() {
-                let stage = self.cycle.borrow().as_ref().unwrap().stage;
-                // `next_round` moved on past the round's own stage.
-                let stage = match stage {
-                    Stage::Write => Stage::Check,
-                    Stage::Read => Stage::Write,
-                    Stage::Follow => Stage::Read,
-                    _ => Stage::Follow,
-                };
+            if let Some((stage, calls)) = self.next_round() {
                 if !remote.send(&calls) {
                     purebin_machine::klog!("cache: no RAM for a batch of {} calls: dropped", calls.len());
                     self.cycle.borrow_mut().as_mut().unwrap().then.clear();
@@ -218,9 +212,9 @@ impl Cache {
         }
     }
 
-    /// The next round's calls, moving through the stages; `None` once
-    /// the cycle is done.
-    fn next_round(&self) -> Option<Vec<Call>> {
+    /// The next round's stage and calls, moving through the stages;
+    /// `None` once the cycle is done.
+    fn next_round(&self) -> Option<(Stage, Vec<Call>)> {
         let mut cycle = self.cycle.borrow_mut();
         let c = cycle.as_mut().unwrap();
         loop {
@@ -253,14 +247,17 @@ impl Cache {
                 Stage::Follow => read_blobs(core::mem::take(&mut c.follow), &mut calls, &mut c.then),
                 Stage::Done => return None,
             }
+            let stage = c.stage;
             c.stage = match c.stage {
                 Stage::Check => Stage::Write,
+                // A round's worth written: the rest in the next.
+                Stage::Write if !c.writes.is_empty() => Stage::Write,
                 Stage::Write => Stage::Read,
                 Stage::Read => Stage::Follow,
                 _ => Stage::Done,
             };
             if !calls.is_empty() {
-                return Some(calls);
+                return Some((stage, calls));
             }
         }
     }
@@ -292,21 +289,50 @@ impl Cache {
         }
     }
 
-    /// Round 2: the writes (the last of a record's, each blob once).
+    /// Round 2: the writes (the last of a record's, each blob once), in
+    /// rounds of up to `ROUND` bytes of blobs (their requests are built in
+    /// the kernel's heap); records and lists once their blobs are written.
     fn write_round(&self, c: &mut Cycle, calls: &mut Vec<Call>) {
-        let writes = core::mem::take(&mut c.writes);
+        let mut writes = core::mem::take(&mut c.writes);
+        // The blobs it lacks first, each once, up to a round's worth.
+        let mut seen = BTreeSet::new();
+        let (mut round, mut rest, mut bytes) = (Vec::new(), Vec::new(), 0);
+        for w in writes.drain(..) {
+            let blob = match &w {
+                Write::Put(path, data) => path.strip_prefix(b"cas/").map(|h| (h.to_vec(), data.as_slice().len())),
+                Write::Add(..) => None,
+            };
+            match blob {
+                Some((hash, len)) => {
+                    let wanted = c.missing.as_ref().is_none_or(|m| m.contains(&hash));
+                    if !wanted || !seen.insert(hash) {
+                        continue;
+                    }
+                    if bytes > 0 && bytes + len > ROUND {
+                        rest.push(w);
+                    } else {
+                        bytes += len;
+                        round.push(w);
+                    }
+                }
+                None => rest.push(w),
+            }
+        }
+        let more = rest.iter().any(|w| matches!(w, Write::Put(path, _) if path.starts_with(b"cas/")));
+        let writes = if more {
+            c.writes = rest;
+            round
+        } else {
+            round.extend(rest);
+            round
+        };
         let mut blobs: Vec<(&[u8], &[u8])> = Vec::new();
         let mut records: BTreeMap<&[u8], &[u8]> = BTreeMap::new();
         let mut lines: BTreeMap<&[u8], Vec<&[u8]>> = BTreeMap::new();
         for w in &writes {
             match w {
                 Write::Put(path, data) => match path.strip_prefix(b"cas/") {
-                    Some(hash) => {
-                        let wanted = c.missing.as_ref().is_none_or(|m| m.contains(hash));
-                        if wanted && !blobs.iter().any(|(h, _)| *h == hash) {
-                            blobs.push((hash, data.as_slice()));
-                        }
-                    }
+                    Some(hash) => blobs.push((hash, data.as_slice())),
                     None => {
                         records.insert(path, data.as_slice());
                     }
@@ -436,10 +462,11 @@ impl Cache {
                 if r.is_none() {
                     purebin_machine::klog!("cache: reading {} blobs failed (gRPC status {})", targets.len(), reply.status);
                 }
-                let mut responses = r.map(|r| r.responses).unwrap_or_default();
+                let responses = r.map(|r| r.responses).unwrap_or_default();
                 for t in targets {
                     let at = responses.iter().position(|r| r.digest.as_ref().is_some_and(|d| d.hash.as_bytes() == t.hash) && r.status.as_ref().is_none_or(|s| s.code == 0));
-                    let data = at.map(|at| core::mem::take(&mut responses[at].data));
+                    // Not taken: another lookup's target may be the same blob.
+                    let data = at.map(|at| responses[at].data.clone());
                     done(t, data);
                 }
             }
