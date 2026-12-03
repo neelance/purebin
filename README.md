@@ -308,9 +308,9 @@ Typical sets (see `programs/*/src/main.rs`):
   `/proc/self/exe`, `GETCWD`, `UNAME`, `SYSINFO`), `STATX` (its script
   and modules), libuv's event loop
   (`EPOLL_*`, `EVENTFD2`, `PIPE2`, `IO_URING_SETUP` → `purebin_posix::unavailable`),
-  `PRCTL`, `FCNTL`, `IOCTL`. `purebin_node`'s `node.register` adds what
-  Node itself needs; `node.node_tool` makes a tool with it, its root
-  and environment (`programs/node`).
+  `PRCTL`, `FCNTL`, `IOCTL`. `purebin_node`'s `node.node_tool` makes a
+  tool with what Node itself needs, its root and environment
+  (`programs/node`).
 - **npm:** `node.npm_tool` (its table, root, environment and flags): the
   Node set plus `GETGROUPS`, `MKDIRAT`, `PWRITEV`, `RENAMEAT`, `GETPPID`,
   sockets in its registry (or none); installing adds `GETDENTS64`,
