@@ -161,9 +161,9 @@ To write a kernel for a program, read `README.md` first.
   - `purebin-node` (Node and its npm from the Nix store, pinned per
     version: `Node::v22`, `v24`, `v26`; run as a tool's runs: `node.store()`
     an input at `/nix/store`;
-    `node.node_tool(k, project, setup)`: Node as a tool, the syscalls
-    Node itself needs (nothing outside the kernel), the store its first
-    input, `run(args, project)`;
+    `node.node_tool(k, mounts, setup)`: Node as a tool (a `Tool`), the
+    syscalls Node itself needs (nothing outside the kernel), the store
+    one of its inputs;
     `node.npm_tool(k, registry, project, setup)`: npm as a tool, its
     table, root and flags, `npm.run(args, project)`;
     `npm_registry()`: a mirror of registry.npmjs.org's tarballs for npm,

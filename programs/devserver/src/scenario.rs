@@ -95,11 +95,11 @@ pub fn setup(k: &mut Kernel, app: impl Into<purebin_posix::fs::Mounted>, cache: 
     // node_modules (a failed install changes nothing for it); its sockets
     // in the scenario's network namespace. It starts once npm has its
     // result the first time.
-    let server_tool = node.node_tool(k, &["/app", "/app/node_modules"], move |p, fds, _| {
+    let server_tool = node.node_tool(k, &["/nix/store", "/app", "/app/node_modules"], move |p, fds, _| {
         purebin_net::Sockets::new(net, fds).register(p);
     });
     let node_modules = npm.output().at("/app/node_modules");
-    let server = server_tool.run(&["/app/server.js"], &[app.into(), purebin_posix::fs::last_ready(node_modules).into()]);
+    let server = server_tool.run(&["/app/server.js"], &[node.store().into(), app.into(), purebin_posix::fs::last_ready(node_modules).into()]);
     k.serve(purebin_posix::evaluate(server));
 
     // A dashboard: what each program read, why it restarted, what its

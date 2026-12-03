@@ -15,11 +15,11 @@ fn setup(k: &mut Kernel) {
     let node = purebin_node::Node::v26(downloads);
     // Node as a tool (the store at /nix/store), the script one of its own
     // files.
-    let tool = node.node_tool(k, &[], |_, _, _| {});
-    tool.tool.files("/bench", purebin_posix::fs::Tree::empty().file("/bench.js", include_bytes!("../files/bench.js")));
+    let tool = node.node_tool(k, &["/nix/store"], |_, _, _| {});
+    tool.files("/bench", purebin_posix::fs::Tree::empty().file("/bench.js", include_bytes!("../files/bench.js")));
     // The second run once the first ended, so they don't share the CPU:
     // the same script with V8's interpreter only.
-    let jit = tool.run(&["/bench/bench.js"], &[]);
-    let jitless = tool.run(&["--jitless", "/bench/bench.js"], &[]);
+    let jit = tool.run(&["/bench/bench.js"], &[node.store().into()]);
+    let jitless = tool.run(&["--jitless", "/bench/bench.js"], &[node.store().into()]);
     k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(jit), purebin_posix::evaluate(jitless)], |_, _| {}));
 }

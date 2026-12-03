@@ -21,7 +21,7 @@ fn setup(k: &mut Kernel) {
     // itself needs: the loader, memory, threads, clocks, libuv's event
     // loop, stdio (purebin_node::Node::node_tool; nothing outside the
     // kernel).
-    let e = node.node_tool(k, &[], |_, _, _| {}).run(&["-e", "console.log(\"Hello from Node\", process.version, 6 * 7)"], &[]);
+    let e = node.node_tool(k, &["/nix/store"], |_, _, _| {}).run(&["-e", "console.log(\"Hello from Node\", process.version, 6 * 7)"], &[node.store().into()]);
 
     // `npm --version`: npm's ~2,000 files at /usr/lib/node_modules/npm, a
     // home directory, no sockets (purebin_node::Node::npm_tool).

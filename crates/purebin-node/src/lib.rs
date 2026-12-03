@@ -10,7 +10,7 @@
 //! let node = purebin_node::Node::v26(downloads);
 //! // Node as a tool: the store (Node, its loader and libraries) its input
 //! // at /nix/store; what Node needs.
-//! let run = node.node_tool(k, &[], |_, _, _| {}).run(&["-e", "console.log(6 * 7)"], &[]);
+//! let run = node.node_tool(k, &["/nix/store"], |_, _, _| {}).run(&["-e", "console.log(6 * 7)"], &[node.store().into()]);
 //! // npm: a tool with its project at /app, its packages from a mirror.
 //! let npm = node.npm_tool(k, Some(node.npm_registry()), &["/app"], |_, _, _| {});
 //! let deps = npm.run(&["ci", "--prefix", "/app"], &[app.into()]);
@@ -99,21 +99,17 @@ impl Node {
         self.nix.store_of(&[self.node, self.npm])
     }
 
-    /// Node as a tool: the store (Node, its loader and libraries) an
-    /// input at `/nix/store`, then the caller's inputs at `project`
-    /// (absolute mount points: its scripts and files, written over in its
+    /// Node as a tool with inputs at `mounts` (absolute mount points):
+    /// the store (Node, its loader and libraries, [`store`](Self::store))
+    /// at `/nix/store`, its scripts and files (written over in its
     /// layer). Its root has a home directory (`/root`) and `/tmp`;
     /// its environment `HOME` and `PATH`. Its syscall
     /// table: what Node itself needs (the dynamic loader, memory, glibc's
     /// startup and threads, clocks, who it is, its script and modules,
     /// libuv's event loop, stdio; nothing outside the kernel), then
-    /// `setup`'s lines (e.g. sockets in a `Net`). Its runs:
-    /// [`NodeTool::run`]. The [`Tool`] is `node_tool.tool` (e.g. its
-    /// `files`, `keep`).
-    pub fn node_tool(&self, k: &mut Kernel, project: &[&'static str], setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static) -> NodeTool {
-        let mut mounts = alloc::vec!["/nix/store"];
-        mounts.extend_from_slice(project);
-        let tool = Tool::new(k, self.node.file("bin/node"), &mounts, move |p, fds, files| {
+    /// `setup`'s lines (e.g. sockets in a `Net`).
+    pub fn node_tool(&self, k: &mut Kernel, mounts: &[&'static str], setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static) -> &'static Tool {
+        let tool = Tool::new(k, self.node.file("bin/node"), mounts, move |p, fds, files| {
             // What Node itself needs: nothing that reaches outside the
             // kernel (randomness is deterministic, the clock starts at
             // boot, there are no sockets, the files are what `files` has
@@ -174,12 +170,11 @@ impl Node {
             poll.register_epoll(p);
             setup(p, fds, files);
         });
-        tool.root(Tree::empty().dir("/root").dir("/tmp")).env(&["HOME=/root", "PATH=/usr/bin"]);
-        NodeTool { tool, node: *self }
+        tool.root(Tree::empty().dir("/root").dir("/tmp")).env(&["HOME=/root", "PATH=/usr/bin"])
     }
 
-    /// npm as a [`node_tool`](Self::node_tool): npm's files at
-    /// `/usr/lib/node_modules/npm`, then the caller's inputs at `project`
+    /// npm as a [`node_tool`](Self::node_tool): the store at
+    /// `/nix/store`, npm's files at `/usr/lib/node_modules/npm`, then the caller's inputs at `project`
     /// (its project, written over in its layer; npm's cache and logs go to
     /// `/tmp`). Its syscall table adds what npm needs (directories, links,
     /// renames: in its own files), sockets in `registry`
@@ -187,9 +182,9 @@ impl Node {
     /// (e.g. `fds.stdout_to_stderr()`). Its runs: [`Npm::run`]. The
     /// [`Tool`] is `npm.tool` (e.g. its `keep`).
     pub fn npm_tool(&self, k: &mut Kernel, registry: Option<&'static purebin_net::Net>, project: &[&'static str], setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static) -> Npm {
-        let mut mounts = alloc::vec![NPM_DIR];
+        let mut mounts = alloc::vec!["/nix/store", NPM_DIR];
         mounts.extend_from_slice(project);
-        let node = self.node_tool(k, &mounts, move |p, fds, files| {
+        let tool = self.node_tool(k, &mounts, move |p, fds, files| {
             match registry {
                 Some(net) => purebin_net::Sockets::new(net, fds).register(p),
                 None => purebin_machine::syscalls!(p, { SOCKET => purebin_posix::no_sockets }),
@@ -219,7 +214,7 @@ impl Node {
             });
             setup(p, fds, files);
         });
-        Npm { tool: node.tool, node, registry: registry.is_some() }
+        Npm { tool, node: *self, registry: registry.is_some() }
     }
 
     /// npm's files (`lib/node_modules/npm`), read-only.
@@ -265,28 +260,11 @@ pub const NPM_REGISTRY: &str = "http://127.0.0.1:4873/";
 /// Where npm's files are in its tool's executions.
 const NPM_DIR: &str = "/usr/lib/node_modules/npm";
 
-/// Node as a tool ([`Node::node_tool`]).
-#[derive(Clone, Copy)]
-pub struct NodeTool {
-    pub tool: &'static Tool,
-    node: Node,
-}
-
-impl NodeTool {
-    /// Its run of `node <args>` on `project` (one input per project mount
-    /// point; the store is its first input).
-    pub fn run(&self, args: &[&str], project: &[In]) -> &'static Run {
-        let mut inputs = alloc::vec![self.node.store().into()];
-        inputs.extend_from_slice(project);
-        self.tool.run(args, &inputs)
-    }
-}
-
 /// npm as a tool ([`Node::npm_tool`]).
 #[derive(Clone, Copy)]
 pub struct Npm {
     pub tool: &'static Tool,
-    node: NodeTool,
+    node: Node,
     /// Whether it has a registry (`--registry`).
     registry: bool,
 }
@@ -303,8 +281,8 @@ impl Npm {
             argv.extend_from_slice(&["--registry", NPM_REGISTRY]);
         }
         argv.extend_from_slice(&["--cache", "/tmp/npm-cache", "--logs-dir", "/tmp/npm-logs", "--no-audit", "--no-fund", "--no-update-notifier"]);
-        let mut inputs = alloc::vec![self.node.node.npm().into()];
+        let mut inputs = alloc::vec![self.node.store().into(), self.node.npm().into()];
         inputs.extend_from_slice(project);
-        self.node.run(&argv, &inputs)
+        self.tool.run(&argv, &inputs)
     }
 }
