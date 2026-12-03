@@ -209,7 +209,7 @@ impl Var for LastReady {
 }
 
 /// The directory at `path` of what `var` holds, as a variable of its own
-/// ([`at`]): a run's output's `/out`, `npm`'s `node_modules`.
+/// ([`at`]): e.g. a run's output's `node_modules` (npm's).
 pub struct Subtree {
     var: &'static dyn Var,
     path: &'static str,

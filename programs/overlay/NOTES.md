@@ -9,7 +9,7 @@ what it sees after each change. Everything goes into its layer
 (`fs/overlay.rs`): the second run (`again`, after the first:
 `purebin_machine::exit_code::phases`) sees the inputs as they were and nothing
 of the first run's files. `/store` is mounted read-only
-(`tool.read_only`); every execution's root has `/out`.
+(`tool.read_only`).
 
 The expected output is the kernel's, not Linux's; on Linux the same
 would need an overlayfs over the input (without `redirect_dir`: renaming

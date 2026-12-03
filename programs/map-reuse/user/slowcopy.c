@@ -1,6 +1,6 @@
 // slowcopy <label> <ms> <src> <dst>: sleeps <ms> milliseconds (the run is
 // in flight meanwhile: the scheduler takes steps), then copies <src> to
-// /out<dst>. <label> only orders the runs (the map keeps its jobs sorted
+// <dst>. <label> only orders the runs (the map keeps its jobs sorted
 // by their arguments).
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,9 +21,7 @@ int main(int argc, char **argv) {
     }
     size_t n = fread(s, 1, sizeof s, in);
     fclose(in);
-    char out_path[300];
-    snprintf(out_path, sizeof out_path, "/out%s", argv[4]);
-    FILE *out = fopen(out_path, "w");
+    FILE *out = fopen(argv[4], "w");
     if (!out) {
         return 1;
     }

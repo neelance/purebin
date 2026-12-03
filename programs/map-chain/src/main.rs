@@ -55,7 +55,7 @@ fn setup(k: &mut Kernel) {
         for path in files(tree).iter().filter(|p| p.ends_with(".def")) {
             let a = g.run(generate, &[path], &[input.into()]);
             let h = alloc::format!("{}.h", path.trim_end_matches(".def"));
-            let b = g.run(size, &[&h], &[a.output().at("/out").into()]);
+            let b = g.run(size, &[&h], &[a.output().into()]);
             g.merge(b);
         }
     });

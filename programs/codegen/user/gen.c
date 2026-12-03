@@ -1,8 +1,8 @@
 // gen: a stand-in code generator for purebin's mapped build step
 // (programs/codegen). `gen /dir/name.def` reads the .def file and the files
-// its `include <path>` lines name, and writes two files under /out:
-// /out/dir/name.h (the lines, uppercased, as comments) and
-// /out/dir/name.count (how many lines). A line `fail` makes it exit 3.
+// its `include <path>` lines name, and writes two files next to it:
+// /dir/name.h (the lines, uppercased, as comments) and
+// /dir/name.count (how many lines). A line `fail` makes it exit 3.
 #include <ctype.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -51,16 +51,17 @@ int main(int argc, char **argv) {
             if (append(inc)) return 1;
         }
     }
-    // /out/<dir>/, and the name without .def.
+    // The name without .def, and its directories (made if missing, from
+    // the root on: "/" is there).
     char base[256], dir[256];
-    snprintf(base, sizeof base, "/out%s", src);
+    snprintf(base, sizeof base, "%s", src);
     char *dot = strrchr(base, '.');
     if (dot) *dot = 0;
     strcpy(dir, base);
-    for (char *p = dir + 1; *p; p++) {
+    for (char *p = dir; *p; p++) {
         if (*p == '/') {
             *p = 0;
-            mkdir(dir, 0755);
+            mkdir(*dir ? dir : "/", 0755);
             *p = '/';
         }
     }

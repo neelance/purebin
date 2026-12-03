@@ -42,7 +42,8 @@
 //! arguments and inputs; an execution is a process doing it, which sees
 //! the inputs read-only (its reads are tracked,
 //! [`Reads`](purebin_posix::fs::Reads)) and writes into a layer of its
-//! own, its result into `/out`, empty at its start. Executions that don't depend on each other go at
+//! own, empty at its start: its output is what it wrote
+//! ([`Tool::keep`](purebin_posix::run::Tool::keep)). Executions that don't depend on each other go at
 //! once (programs on the one CPU, interleaved). Whenever a run's inputs
 //! change, the engine the harness picked is asked about it: with the
 //! action cache (`purebin_host::cache`), a record with the same arguments
@@ -57,7 +58,7 @@
 //! failed. A run whose input recomputes to the same tree is a cache hit.
 //!
 //! **Its result**: once every run has its result, the map's input and the
-//! merged runs' `/out` trees are merged (directories may be shared; a path
+//! merged runs' outputs are merged (directories may be shared; a path
 //! written by two runs, or by a run and the input, is a conflict) and
 //! published as a [`Tree`]: [`reader`](Map::reader) is the map as a
 //! variable holding it, ready while it holds the tree for the inputs as
@@ -240,8 +241,8 @@ impl Map {
             Made::Ran(..) => unreachable!(),
         }).collect();
         let result = if failed.is_empty() {
-            // What each wrote into `/out`.
-            let outputs: Vec<(String, Tree)> = merged.iter().map(|r| (r.label(), r.outcome().expect("map: a run with its result").1.subtree("/out").unwrap_or_else(Tree::empty))).collect();
+            // Each one's output.
+            let outputs: Vec<(String, Tree)> = merged.iter().map(|r| (r.label(), r.outcome().expect("map: a run with its result").1)).collect();
             merge(self.input.tree(), outputs.iter().map(|(label, out)| (label.clone(), out)))
         } else {
             Err(failed.join(", "))

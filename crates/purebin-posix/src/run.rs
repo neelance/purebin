@@ -541,8 +541,7 @@ impl Node for RunOutput {
 
 impl RunOutput {
     /// The directory at `path` (absolute) of the output, as a variable
-    /// ([`fs::at`](crate::fs::at)): `/out`, where a tool's programs
-    /// write their result by convention.
+    /// ([`fs::at`](crate::fs::at)): e.g. npm's `node_modules`.
     pub fn at(&'static self, path: &'static str) -> &'static crate::fs::Subtree {
         crate::fs::at(self, path)
     }

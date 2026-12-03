@@ -142,7 +142,7 @@ impl Resolved {
         if status != 0 {
             return Some(Err(format!("listing the remote's refs failed (exit {status})")));
         }
-        let refs = out.read("/out/stdout").unwrap_or(purebin_machine::Bytes::EMPTY);
+        let refs = out.read("/stdout").unwrap_or(purebin_machine::Bytes::EMPTY);
         Some(Git::resolve_in(&String::from_utf8_lossy(&refs), self.name).ok_or_else(|| String::from("no such branch, tag or ref on the remote")))
     }
 }
@@ -267,7 +267,7 @@ pub struct Git {
     net: &'static Net,
     /// git, a tool: each command a run on its root, its store and, for
     /// a resolution, the world (`/world`, else an empty tree); its
-    /// output, the clone at `/repo` and its stdout at `/out/stdout`.
+    /// output, the clone at `/repo` and its stdout at `/stdout`.
     tool: &'static Tool,
     root: &'static dyn Var,
     store: &'static dyn Var,
@@ -314,7 +314,7 @@ impl Git {
             syscalls::git(p, fds, procs);
         });
         tool.env(Box::leak(alloc::vec!["HOME=/root", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", leak_str(format!("SSL_CERT_FILE={CACERT}/etc/ssl/certs/ca-bundle.crt").as_bytes())].into_boxed_slice()));
-        tool.stdout_to("/out/stdout").keep(purebin_posix::fs::written_under(&["/repo", "/out"])).identity("purebin-git 1");
+        tool.stdout_to("/stdout").keep(purebin_posix::fs::written_under(&["/repo", "/stdout"])).identity("purebin-git 2");
         let git_t = tool.program();
         // Its children until they exec: git again.
         procs.adopt(git_t, move |p, fds, files| {

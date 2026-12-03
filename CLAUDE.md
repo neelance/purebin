@@ -115,11 +115,11 @@ To write a kernel for a program, read `README.md` first.
     path's last segment, the action cache tells tools apart by their
     position in the kernel, or by their label); a tool may
     have a root (`tool.root(base)`) when no input is at `/`; an
-    execution writes in its layer, which starts with an empty `/out`
-    (the result, by convention); its output is what `tool.keep(filter)`
-    keeps of its view at exit (default `fs::written_except_tmp`;
-    `fs::written_under`, `fs::under`; `tool.stdout_to(path)`: its stdout
-    a file of it), `run.output().at("/out")` a directory of it;
+    execution writes in its layer, empty at its start; its output is
+    what `tool.keep(filter)` keeps of its view at exit (default
+    `fs::written_except_tmp`; `fs::written_under`, `fs::under`;
+    `tool.stdout_to(path)`: its stdout a file of it),
+    `run.output().at(dir)` a directory of it;
     `run::world()`: the world's state, one value per kernel (kernel
     argument `world=`, else the boot time), an input of runs that depend on
     more than their files (a branch's resolution); pooled

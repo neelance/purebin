@@ -8,7 +8,7 @@
 //! let fds = purebin_posix::fd::Fds::new(p);
 //! let files = purebin_posix::fs::Files::new(fds, root);     // `root` mounted at `/`
 //! files.mount("/src", src);                       // more: trees, variables
-//! files.export("/out/report.txt");                // sent to the host at exit
+//! files.export("/report.txt");                    // sent to the host at exit
 //! p.syscall(nr::OPENAT, files.openat());
 //! p.syscall(nr::READ, fds.read());                // reading is a descriptor call
 //! ```
@@ -478,8 +478,6 @@ pub struct Files {
     /// The variables its program mounted at setup: ready when it starts
     /// ([`run_starting`](purebin_machine::subsystem::Subsystem::run_starting)).
     needs: RefCell<Vec<&'static dyn Node>>,
-    /// Directories its layer starts each run with ([`fresh_dir`](Files::fresh_dir)).
-    fresh: RefCell<Vec<&'static str>>,
 }
 
 /// Where a path leads (after following symbolic links): the file system,
@@ -515,7 +513,6 @@ impl Files {
             layer: Cell::new(None),
             bound: RefCell::default(),
             needs: RefCell::default(),
-            fresh: RefCell::default(),
         }));
         purebin_machine::subsystem::register_subsystem_for(fds.process(), files);
         files.mount("/", root);
@@ -634,16 +631,6 @@ impl Files {
     pub fn appender(&'static self, path: &'static str) -> Rc<dyn OpenFile> {
         assert!(path.starts_with('/'), "appender: an absolute path: {path}");
         Rc::new(Appender { files: self, path: Path::parse(path.as_bytes()).expect("appender: a path"), stat: crate::fd::new_anon_inode(crate::fd::S_IFREG | 0o644) })
-    }
-
-    /// Each run's layer starts with an empty directory at `at` (absolute;
-    /// its parent there already): where the program writes its result by
-    /// convention (a tool's `/out`). Made by the run: in its output.
-    pub fn fresh_dir(&self, at: &'static str) -> &Self {
-        assert!(at.starts_with('/') && at.len() > 1, "fresh_dir: an absolute path, not /: {at}");
-        self.fresh.borrow_mut().push(at);
-        let _ = self.layer().mkdir(&at.as_bytes()[1..]); // this run's
-        self
     }
 
     /// Limits the RAM what a run writes (its layer) may take to `bytes`:
@@ -953,9 +940,6 @@ impl purebin_machine::subsystem::Subsystem for Files {
             layer.clear(); // what the last run wrote is gone
             for m in self.mounts.borrow().iter().filter(|m| m.point_in_layer) {
                 layer.mount_point(m.at.as_bytes());
-            }
-            for at in self.fresh.borrow().iter() {
-                let _ = layer.mkdir(&at.as_bytes()[1..]);
             }
         }
         for b in self.bound.borrow().iter() {

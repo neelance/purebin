@@ -136,9 +136,8 @@ impl Tool {
     /// each its syscall table. The binary is read like any file: what a run
     /// read of it is in its reads. Without `/` among the mount points, an
     /// execution's root is [`root`](Self::root)'s (empty unless given).
-    /// Whatever an execution writes goes into its layer, which starts with
-    /// an empty `/out` (where its programs write their result, by
-    /// convention); its output is what [`keep`](Self::keep) keeps of its
+    /// Whatever an execution writes goes into its layer, empty at its
+    /// start; its output is what [`keep`](Self::keep) keeps of its
     /// view when it ends (by default what it wrote, but under `/tmp`).
     pub fn new(k: &mut Kernel, path: &'static str, mounts: &[&'static str], setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static) -> &'static Tool {
         let name = path.rsplit('/').next().unwrap_or(path);
@@ -267,7 +266,7 @@ impl Tool {
     }
 
     /// An execution's stdout goes to the file at `path` in its layer
-    /// (absolute, its directory there: `/out/stdout`), part of its output
+    /// (absolute, its directory there: `/stdout`), part of its output
     /// as any file it writes (keep it: [`keep`](Self::keep)): what it
     /// prints is then the run's result too, also when the run is answered
     /// from the action cache. At setup.
@@ -357,7 +356,6 @@ impl Tool {
             for (at, var) in self.own_files() {
                 files.mount_read_only(at, Mounted::Var(var));
             }
-            files.fresh_dir("/out"); // where its result goes, by convention
             // One set per mount point, in order, then the root's (mounted
             // first) if it isn't an input, then its own files'.
             let mut reads = files.inputs();

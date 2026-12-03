@@ -4,7 +4,7 @@ Kernel for a mapped build step (`purebin_map`): `bin/gen`, a stand-in code
 generator (a static C program, `user/gen.c`, built by xtask),
 runs once per `.def` file of an input tree in RAM (`files/`). A run reads
 its `.def` file and the files its `include` lines name, and writes
-`<name>.h` and `<name>.count` into its own `/out`. The step merges every
+`<name>.h` and `<name>.count` next to it, in its own layer. The step merges every
 run's output into the input and publishes the result.
 
 The input is a `Timeline` of versions, each the last one with one edit.
@@ -18,7 +18,9 @@ cache and how often a tree was published, then moves the input on:
 - a new `.def` file adds a run; putting back the first `b.def` is a cache
   hit (a run with exactly those reads was stored in this boot);
 - `schema/a.h` added to the input conflicts with `a.def`'s output:
-  nothing is published until it's removed;
+  nothing is published until it's removed. `a.def`'s run executes
+  again first: it writes `schema/a.h` next to its input, so it read
+  that the file wasn't there;
 - a `.def` file whose run fails (exit 3) publishes nothing; fixed, it's a
   cache hit, and failing again with the same contents is a cache hit
   too (the failed run was stored); removing it removes its run.

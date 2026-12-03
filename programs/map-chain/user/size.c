@@ -1,4 +1,4 @@
-// The second step: `size /dir/name.h` writes /out/name.size, the size of
+// The second step: `size /dir/name.h` writes /name.size, the size of
 // the header gen wrote and its first field.
 #include <stdio.h>
 #include <string.h>
@@ -24,7 +24,7 @@ int main(int argc, char **argv) {
         snprintf(field, sizeof field, "%.*s", (int)strcspn(at, "\n"), at);
     }
     char out[300];
-    snprintf(out, sizeof out, "/out/%s.size", name);
+    snprintf(out, sizeof out, "/%s.size", name);
     FILE *o = fopen(out, "w");
     fprintf(o, "%zu bytes, first field %s\n", n, field);
     fclose(o);
