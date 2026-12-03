@@ -58,7 +58,8 @@ use purebin_machine::leak_str;
 use purebin_machine::Kernel;
 use purebin_graph::Node;
 use purebin_machine::hash::hex;
-use purebin_host::cache::Cache;
+use purebin_host::cache::{Cache, Lookup};
+use core::task::Poll;
 use purebin_posix::fs::{Source, Tree};
 use purebin_posix::run::{Run, Tool};
 use purebin_net::{HostOutbound, Net, Sockets};
@@ -102,10 +103,17 @@ impl Hash {
 pub struct Fetch {
     url: String,
     hash: Hash,
+    /// Only from the cache, never fetched (the fetcher's own files).
+    cache_only: bool,
+    cache: &'static Cache,
+    /// It was in the cache.
+    cached: Cell<bool>,
     state: RefCell<State>,
 }
 
 enum State {
+    /// Looked up in the cache.
+    Looking(Rc<Lookup>),
     /// Not in the cache: waits for the fetcher's next run.
     Missing,
     /// In the fetcher's run, written to `/<n>`.
@@ -118,7 +126,39 @@ enum State {
 impl Fetch {
     /// True once it's here, or couldn't be had.
     pub fn done(&self) -> bool {
-        !matches!(*self.state.borrow(), State::Missing | State::Running(_))
+        self.look();
+        !matches!(*self.state.borrow(), State::Looking(_) | State::Missing | State::Running(_))
+    }
+
+    /// While it's looked up in the cache: the lookup again, once it
+    /// doesn't wait for the host. A SHA-256 file is the blob of that
+    /// name (checked when it's read); another hash's has a record.
+    fn look(&self) {
+        let lookup = match &*self.state.borrow() {
+            State::Looking(l) if !l.asking() => l.clone(),
+            _ => return,
+        };
+        let found = match (self.hash, self.hash.record()) {
+            (Hash::Sha256(h), _) => self.cache.blob(&lookup, hex(&h).as_bytes()),
+            (hash, Some(record)) => self.cache.named_blob(&lookup, &record).map(|d| d.filter(|d| hash.matches(d))),
+            (_, None) => Poll::Ready(None),
+        };
+        let Poll::Ready(found) = found else { return };
+        self.cached.set(found.is_some());
+        *self.state.borrow_mut() = match found {
+            Some(data) => State::Here(data),
+            None if self.cache_only => {
+                purebin_machine::klog!("download: {} isn't in the cache: the fetcher's own files are put there by xtask before boot (run the kernel with cargo xtask)", self.url);
+                State::Failed
+            }
+            None => State::Missing,
+        };
+    }
+
+    /// True if it came from the cache (once [`done`](Self::done)), not the
+    /// fetcher.
+    pub fn from_cache(&self) -> bool {
+        self.cached.get()
     }
 
     /// The file's contents (checked), once [`done`](Self::done); `None` if
@@ -289,14 +329,7 @@ impl Downloads {
     /// fetcher's own store paths (it can't fetch them). Missing: it fails
     /// at once (logged).
     pub(crate) fn file_cached(&self, url: &str, hash: Hash) -> Rc<Fetch> {
-        let state = match self.from_cache(&hash) {
-            Some(data) => State::Here(data),
-            None => {
-                purebin_machine::klog!("download: {url} isn't in the cache: the fetcher's own files are put there by xtask before boot (run the kernel with cargo xtask)");
-                State::Failed
-            }
-        };
-        Rc::new(Fetch { url: url.into(), hash, state: RefCell::new(state) })
+        self.looked_up(url, hash, true)
     }
 
     /// The cache its files go to (for layers that keep more there).
@@ -314,41 +347,36 @@ impl Downloads {
     /// The file at `url` that hashes to `hash`: from the cache if it's
     /// there, else fetched in the next run.
     pub fn file(&self, url: &str, hash: Hash) -> Rc<Fetch> {
-        let state = match self.from_cache(&hash) {
-            Some(data) => State::Here(data),
-            None => State::Missing,
-        };
-        let missing = matches!(state, State::Missing);
-        let f = Rc::new(Fetch { url: url.into(), hash, state: RefCell::new(state) });
-        if missing {
-            self.queue.borrow_mut().push(f.clone());
-        }
+        let f = self.looked_up(url, hash, false);
+        self.queue.borrow_mut().push(f.clone());
         f
     }
 
-    /// A file with `hash` from the cache, checked.
-    fn from_cache(&self, hash: &Hash) -> Option<Vec<u8>> {
-        // The blob's SHA-256 (its name) is checked when it's read.
-        match (hash, hash.record()) {
-            (Hash::Sha256(h), _) => self.cache.get_blob(hex(h).as_bytes()),
-            (_, Some(record)) => self.cache.named_blob(&record).filter(|d| hash.matches(d)),
-            (_, None) => None,
-        }
+    /// A file looked up in the cache (asked for now).
+    fn looked_up(&self, url: &str, hash: Hash, cache_only: bool) -> Rc<Fetch> {
+        let f = Rc::new(Fetch { url: url.into(), hash, cache_only, cache: self.cache, cached: Cell::new(false), state: RefCell::new(State::Looking(self.cache.lookup())) });
+        f.look();
+        f
     }
 
-    /// Stores a fetched file (a failure only costs time next boot).
+    /// Stores a fetched file (done later; a failure only costs time next
+    /// boot).
     fn store(&self, f: &Fetch, data: &[u8]) {
-        let stored = match f.hash.record() {
-            Some(record) => self.cache.put_named_blob(&record, data),
-            None => self.cache.put_blob(data).map(drop),
-        };
-        if let Err(e) = stored {
-            purebin_machine::klog!("download: storing {} in the cache failed: errno {}", f.url, e.0);
+        match f.hash.record() {
+            Some(record) => self.cache.put_named_blob(&record, data.to_vec()),
+            None => drop(self.cache.put_blob(data.to_vec())),
         }
     }
 
     fn missing(&self) -> usize {
         self.queue.borrow().iter().filter(|f| matches!(*f.state.borrow(), State::Missing)).count()
+    }
+
+    /// Files still looked up in the cache, after looking again at those
+    /// the host has answered.
+    fn looking(&self) -> usize {
+        let queue = self.queue.borrow().clone();
+        queue.iter().filter(|f| !f.done() && matches!(*f.state.borrow(), State::Looking(_))).count()
     }
 
     /// Starts a run with every missing file someone still wants.
@@ -426,7 +454,7 @@ impl Downloads {
                 }
             };
         }
-        self.queue.borrow_mut().retain(|f| matches!(*f.state.borrow(), State::Missing));
+        self.queue.borrow_mut().retain(|f| matches!(*f.state.borrow(), State::Missing | State::Looking(_)));
         purebin_machine::klog!("download: {got} files ({} KB), hashes match{}", bytes >> 10, if failed > 0 { format!("; {failed} couldn't be had") } else { String::new() });
     }
 }
@@ -436,7 +464,7 @@ impl Downloads {
 /// all of them, once every layer has asked).
 impl Node for Downloads {
     fn ready(&self) -> bool {
-        !self.running.get() && self.missing() == 0
+        !self.running.get() && self.missing() == 0 && !self.queue.borrow().iter().any(|f| matches!(*f.state.borrow(), State::Looking(_)))
     }
 
     /// Its run, while it fetches.
@@ -458,9 +486,15 @@ impl Node for Downloads {
             self.finish_run(status, ran);
             return Moved;
         }
+        if self.looking() > 0 {
+            return WaitsOutside; // the cache answers
+        }
+        // What the cache had isn't the fetcher's.
+        let before = self.queue.borrow().len();
+        self.queue.borrow_mut().retain(|f| matches!(*f.state.borrow(), State::Missing));
         let missing = self.missing();
         if missing == 0 {
-            return Waits;
+            return if before > 0 { Moved } else { Waits };
         }
         if missing != self.seen.get() {
             self.seen.set(missing); // more may be asked for this round

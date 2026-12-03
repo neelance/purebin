@@ -37,6 +37,9 @@ pub enum Answer {
     /// An execution with the same key is in flight: decide again once
     /// this node is ready (that execution stored).
     Wait(&'static dyn Node),
+    /// The engine asks where it keeps results (the host): decide again
+    /// once this node is ready.
+    Asking(&'static dyn Node),
     /// The execution started (`start`).
     Execute,
     /// Nothing stored holds and nothing is in flight, and no `start` was
@@ -47,8 +50,9 @@ pub enum Answer {
 /// What decides whether a run needs an execution, and keeps what one
 /// produced (see the [module docs](super)).
 pub trait Engine {
-    /// A stored execution of `key` whose read sets hold now; else, if
-    /// one with this key is in flight, wait for it; else `start` starts
+    /// A stored execution of `key` whose read sets hold now (while it
+    /// reads where it keeps them, [`Answer::Asking`]: asked again later);
+    /// else, if one with this key is in flight, wait for it; else `start` starts
     /// one (the node that will store it, which holds the claim), or
     /// without a `start`, [`Answer::Miss`] (no claim). `observe` gives,
     /// for the shapes of a stored execution's read sets

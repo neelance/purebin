@@ -125,11 +125,6 @@ impl Mirror {
             Some(label) => sha256(format!("mirror snapshot\0{label}\0{url}").as_bytes()),
         };
         let fetch = self.downloads.file(&url, Hash::Checked { key, check: |_| true, what: "a mirrored file" });
-        if fetch.done() {
-            self.hits.set(self.hits.get() + 1);
-        } else {
-            self.fetched.set(self.fetched.get() + 1);
-        }
         c.waiting = Some((fetch, url));
     }
 }
@@ -164,6 +159,8 @@ impl Subsystem for Mirror {
                     c.conn.close();
                     return false;
                 };
+                let count = if f.from_cache() { &self.hits } else { &self.fetched };
+                count.set(count.get() + 1);
                 c.response = response("200 OK", "application/octet-stream", &data);
                 c.waiting = None;
             }

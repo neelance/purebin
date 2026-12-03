@@ -138,7 +138,9 @@ To write a kernel for a program, read `README.md` first.
     took changed), `cache` (an action cache on the host, the engine
     of runs a harness picks: results reused when reads match, an
     execution with the same key in flight waited for, records kept in
-    memory, `host_cache!`).
+    memory; reads and writes queued, done when devices are polled, a
+    lookup (`Lookup`) computed again until it has what it asked for,
+    `host_cache!`).
   - `purebin-dashboard`: the dashboard program (`bin/dashboard`, Rust
     std, built by `user/build.sh`; its page `dashboard.html`): runs,
     each one's last execution (`Run::last_execution`), links, read from

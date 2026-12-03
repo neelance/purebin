@@ -50,6 +50,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, OnceCell, RefCell};
+use core::task::Poll;
 
 use purebin_machine::Bytes;
 use purebin_machine::hash::sha256;
@@ -93,6 +94,8 @@ pub const TRUSTED: &[(&str, &str)] = &[("cache.nixos.org-1", "6NCHdD59X431o0gWyp
 enum Phase {
     /// Its narinfo is asked for.
     Info,
+    /// Its NAR, unpacked before, is looked up in the cache.
+    Cached,
     /// Its NAR is asked for.
     Nar,
     Done,
@@ -107,6 +110,8 @@ struct StorePath {
     cache_only: bool,
     phase: Cell<Phase>,
     fetch: RefCell<Option<Rc<Fetch>>>,
+    /// Its decompressed NAR looked up in the cache (`Cached`).
+    lookup: RefCell<Option<Rc<purebin_host::cache::Lookup>>>,
     info: RefCell<Option<NarInfo>>,
     /// Its files once unpacked: a tree whose root holds `base`.
     tree: RefCell<Option<Tree>>,
@@ -190,7 +195,7 @@ impl Nix {
         let url = format!("{CACHE_URL}/{}.narinfo", &base[..32]);
         let key = sha256(url.as_bytes());
         let fetch = self.file(&url, Hash::Checked { key, check: |d| NarInfo::parse(d).is_some_and(|i| i.signed()), what: "trusted signature" }, cache_only);
-        self.paths.borrow_mut().push(Rc::new(StorePath { base: base.into(), cache_only, phase: Cell::new(Phase::Info), fetch: RefCell::new(Some(fetch)), info: RefCell::new(None), tree: RefCell::new(None) }));
+        self.paths.borrow_mut().push(Rc::new(StorePath { base: base.into(), cache_only, phase: Cell::new(Phase::Info), fetch: RefCell::new(Some(fetch)), lookup: RefCell::new(None), info: RefCell::new(None), tree: RefCell::new(None) }));
     }
 
     /// A file from the downloads, or only from their cache.
@@ -204,6 +209,9 @@ impl Nix {
 
     /// Moves store path `p` on; true if it did something.
     fn step(&self, p: &StorePath) -> bool {
+        if p.phase.get() == Phase::Cached {
+            return self.step_cached(p);
+        }
         let fetch = p.fetch.borrow().clone();
         let Some(fetch) = fetch.filter(|f| f.done()) else { return false };
         *p.fetch.borrow_mut() = None;
@@ -225,17 +233,15 @@ impl Nix {
                 }
                 // Unpacked before: the NAR itself, named by its SHA-256
                 // (the narinfo's NarHash; the cache checks it on reading).
-                let cached = info.nar_hash().and_then(|h| self.downloads.cache().get_blob(hex(&h).as_bytes()));
-                let cached = cached.filter(|n| n.len() == info.nar_size);
+                let cached = info.nar_hash().is_some();
                 *p.info.borrow_mut() = Some(info); // its references: the closure check follows them
-                if let Some(nar) = cached {
-                    return self.unpack_nar(p, nar);
+                if cached {
+                    *p.lookup.borrow_mut() = Some(self.downloads.cache().lookup());
+                    p.phase.set(Phase::Cached);
+                    self.step_cached(p);
+                    return true;
                 }
-                let info = p.info.borrow();
-                let info = info.as_ref().expect("nix: a narinfo");
-                let url = format!("{CACHE_URL}/{}", info.url);
-                *p.fetch.borrow_mut() = Some(self.file(&url, Hash::Sha256(hash), p.cache_only));
-                p.phase.set(Phase::Nar);
+                self.fetch_nar(p, hash);
             }
             Phase::Nar => {
                 let Some(file) = fetch.take() else { return self.fail(p, "its NAR couldn't be had") };
@@ -257,18 +263,44 @@ impl Nix {
                 }
                 // Kept decompressed: the next boot skips the decompression.
                 let hash = info.nar_hash().expect("checked above");
-                if let Err(e) = self.downloads.cache().put(b"cas", hex(&hash).as_bytes(), &nar) {
-                    purebin_machine::klog!("nix: storing {} in the cache failed: errno {}", p.base, e.0); // only costs time next boot
-                }
-                return self.unpack_nar(p, nar);
+                let unpacked = self.unpack_nar(p, &nar);
+                self.downloads.cache().put(b"cas", hex(&hash).as_bytes(), nar);
+                return unpacked;
             }
-            Phase::Done | Phase::Failed => return false,
+            Phase::Cached | Phase::Done | Phase::Failed => return false,
         }
         true
     }
 
+    /// Store path `p`'s NAR from the cache, once the host answered: unpacked,
+    /// else fetched. True if something happened.
+    fn step_cached(&self, p: &StorePath) -> bool {
+        let lookup = p.lookup.borrow().clone().expect("nix: a lookup");
+        let info = p.info.borrow();
+        let info = info.as_ref().expect("nix: a narinfo");
+        let (Some(nar_hash), Some(file_hash)) = (info.nar_hash(), info.file_hash()) else { unreachable!("checked before") };
+        let Poll::Ready(cached) = self.downloads.cache().blob(&lookup, hex(&nar_hash).as_bytes()) else { return false };
+        *p.lookup.borrow_mut() = None;
+        match cached.filter(|n| n.len() == info.nar_size) {
+            Some(nar) => self.unpack_nar(p, &nar),
+            None => {
+                self.fetch_nar(p, file_hash);
+                true
+            }
+        }
+    }
+
+    /// Asks for store path `p`'s NAR (its file's SHA-256 `hash`).
+    fn fetch_nar(&self, p: &StorePath, hash: [u8; 32]) {
+        let info = p.info.borrow();
+        let info = info.as_ref().expect("nix: a narinfo");
+        let url = format!("{CACHE_URL}/{}", info.url);
+        *p.fetch.borrow_mut() = Some(self.file(&url, Hash::Sha256(hash), p.cache_only));
+        p.phase.set(Phase::Nar);
+    }
+
     /// Unpacks store path `p`'s NAR (checked) into the store.
-    fn unpack_nar(&self, p: &StorePath, nar: Vec<u8>) -> bool {
+    fn unpack_nar(&self, p: &StorePath, nar: &[u8]) -> bool {
         let size = nar.len();
         match unpack(nar, &format!("/{}", p.base)) {
             Ok(tree) => *p.tree.borrow_mut() = Some(tree),
@@ -596,17 +628,16 @@ fn base64(s: &str) -> Option<Vec<u8>> {
 /// packed. Each file holds its part of the block; the block goes with the
 /// last tree holding one. The NAR is freed (its RAM goes back to the heap,
 /// for the next one).
-fn unpack(nar: Vec<u8>, at: &str) -> Result<Tree, &'static str> {
+fn unpack(nar: &[u8], at: &str) -> Result<Tree, &'static str> {
     let mut entries = Vec::new();
     {
-        let mut r = NarReader { nar: &nar, pos: 0, entries: &mut entries };
+        let mut r = NarReader { nar, pos: 0, entries: &mut entries };
         r.expect(b"nix-archive-1")?;
         r.node(at)?;
     }
     let parts: Vec<&[u8]> = entries.iter().filter_map(|e| if let Entry::File { data, .. } = e { Some(&nar[data.clone()]) } else { None }).collect();
     let mut files = Bytes::pack(&parts).ok_or("out of memory for its contents")?.into_iter();
     drop(parts);
-    drop(nar);
     let mut tree = TreeBuilder::new();
     for e in entries {
         match e {

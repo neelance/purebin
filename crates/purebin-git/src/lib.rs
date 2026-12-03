@@ -64,9 +64,11 @@ extern crate alloc;
 
 use alloc::boxed::Box;
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
+use core::task::Poll;
 
 use purebin_machine::hash::sha256;
 use purebin_machine::Kernel;
@@ -179,6 +181,8 @@ pub struct Checkout {
     /// Its tree is needed (a goal reaches it): before, git
     /// doesn't work on it.
     demanded: Cell<bool>,
+    /// Its tree looked up in the cache (`Lookup`).
+    lookup: RefCell<Option<Rc<purebin_host::cache::Lookup>>>,
 }
 
 impl Checkout {
@@ -363,6 +367,7 @@ impl Git {
             tree: RefCell::new(purebin_posix::fs::Tree::empty()),
             phase: Cell::new(Phase::Queued),
             demanded: Cell::new(false),
+            lookup: RefCell::new(None),
         }));
         self.checkouts.borrow_mut().push(c);
         c
@@ -388,9 +393,15 @@ impl Git {
         wanted.iter().find_map(|w| id_of(&format!("{w}^{{}}")).or_else(|| id_of(w)))
     }
 
-    /// The commit's tree from the cache.
-    fn from_cache(&self, commit: &str) -> Option<purebin_posix::fs::Tree> {
-        self.cache.named_tree(&Checkout::key(commit))
+    /// The commit's tree from the cache, once the host answered `c`'s
+    /// lookup.
+    fn from_cache(&self, c: &Checkout, commit: &str) -> Poll<Option<purebin_posix::fs::Tree>> {
+        let lookup = c.lookup.borrow_mut().get_or_insert_with(|| self.cache.lookup()).clone();
+        let found = self.cache.named_tree(&lookup, &Checkout::key(commit));
+        if found.is_ready() {
+            *c.lookup.borrow_mut() = None;
+        }
+        found
     }
 
     /// The clone at `/repo` in `out` (a clone's output) as a tree without
@@ -427,7 +438,8 @@ impl Git {
             }
             Phase::Lookup => {
                 let commit = c.commit().expect("git: a commit");
-                if let Some(tree) = self.from_cache(&commit) {
+                let Poll::Ready(cached) = self.from_cache(c, &commit) else { return false };
+                if let Some(tree) = cached {
                     purebin_machine::klog!("git: {} at {} ({commit}) from the cache", c.url, c.rev.name());
                     c.finish(tree);
                     return true;
@@ -450,7 +462,7 @@ impl Git {
         let commit = c.commit().expect("git: a commit");
         match Self::take_clone(&out, &commit) {
             Ok(tree) => {
-                let stored = self.cache.put_named_tree(&Checkout::key(&commit), &tree.view());
+                let stored = self.cache.put_named_tree(&Checkout::key(&commit), &tree.view()); // done later
                 if let Err(e) = stored {
                     purebin_machine::klog!("git: storing {commit} in the cache failed: errno {}", e.0);
                 }

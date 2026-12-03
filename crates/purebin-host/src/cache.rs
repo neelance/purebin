@@ -58,10 +58,22 @@
 //! so readers never see half a file.
 //!
 //! Shapes and results are kept in memory once read or stored, with
-//! results' trees once a hit needs them: a lookup that finds a result
-//! it has already seen doesn't go to the host (a map asks for every run
-//! whenever its input changes); one that doesn't reads the key's list
-//! of shapes again, for those of earlier boots or other kernels.
+//! results' trees once a hit needs them (a stored one's at once): a
+//! lookup that finds a result it has already seen doesn't go to the host
+//! (a map asks for every run whenever its input changes); one that
+//! doesn't reads the key's list of shapes again, for those of earlier
+//! boots or other kernels.
+//!
+//! Nothing waits for the host where it's asked: reads and writes are
+//! queued and done when devices are polled (also while programs run;
+//! [`Subsystem::poll`](purebin_machine::Subsystem::poll)), writes first,
+//! in order; the kernel stays up until they're done. A lookup ([`Lookup`])
+//! is computed again from the start until it needs nothing more: each
+//! pass uses what was read and asks for everything it lacks at once (a
+//! key's list, then its shapes and results, then a hit's tree's
+//! manifest, then every file of it), and the one asking waits meanwhile
+//! (a run: [`Answer::Asking`]; the downloads, the Nix store and git
+//! look again on their next step). What a lookup read goes with it.
 //!
 //! Shortcuts: the kernel image hash changes with every rebuild of the
 //! kernel, so a harness change misses for every action; nothing is ever
@@ -75,6 +87,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
+use core::task::Poll;
 
 use purebin_machine::Ended;
 use purebin_graph::Node;
@@ -114,14 +127,18 @@ pub struct Cache {
     /// The kernel image's hash (hex), from xtask.
     identity: Vec<u8>,
     temp: Cell<u64>,
-    /// Each key's run in flight (by its level-1 key).
-    flights: RefCell<BTreeMap<Vec<u8>, &'static Flight>>,
+    /// Writes not done yet, in order.
+    writes: RefCell<Vec<Write>>,
+    /// Lookups with entries to read.
+    lookups: RefCell<Vec<Rc<Lookup>>>,
+    /// Each level-1 key's run in flight and lookup.
+    keys: RefCell<BTreeMap<Vec<u8>, &'static PerKey>>,
     /// The shapes seen for each level-1 key (their hashes, hex).
     shapes: RefCell<BTreeMap<Vec<u8>, Vec<Vec<u8>>>>,
     /// Shapes read or stored, by hash (hex): one read set's shape per input.
     shape_sets: RefCell<BTreeMap<Vec<u8>, Vec<Vec<u8>>>>,
     /// Results read or stored, by level-2 key, with their trees once a
-    /// hit read them.
+    /// hit read them (a stored one's from the start).
     results: RefCell<BTreeMap<Vec<u8>, Known>>,
 }
 
@@ -129,6 +146,75 @@ pub struct Cache {
 struct Known {
     result: Stored,
     tree: Option<Tree>,
+}
+
+/// Bytes to write: a file's (shared) or made here.
+enum Data {
+    Bytes(purebin_machine::Bytes),
+    Vec(Vec<u8>),
+}
+
+impl Data {
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Data::Bytes(b) => b.as_slice(),
+            Data::Vec(v) => v,
+        }
+    }
+}
+
+/// A write for the host, done in order ([`Cache::serve`]).
+enum Write {
+    /// Entry `path` (`cas/<hash>`, `ac/<key>`), unless it's there: a
+    /// blob's bytes are its name's, a record's what its key says.
+    Put(Vec<u8>, Data),
+    /// Line `line` added to the list at `path` (a level-1 key's shapes)
+    /// unless it's in it: read, added, replaced.
+    Add(Vec<u8>, Vec<u8>),
+}
+
+/// What a lookup has read from the host so far (see the [module
+/// docs](self)): a lookup is computed again from the start until it
+/// needs nothing more, each pass asking for every entry it lacks at once.
+/// Its entries go with it.
+pub struct Lookup {
+    cache: &'static Cache,
+    /// Entries read (`cas/<hash>`, `ac/<key>`): `None` if not there (or a
+    /// blob that doesn't hash to its name).
+    got: RefCell<BTreeMap<Vec<u8>, Option<Rc<Vec<u8>>>>>,
+    /// Entries asked for, not read yet.
+    want: RefCell<Vec<Vec<u8>>>,
+    /// In the cache's queue: it waits for the host.
+    queued: Cell<bool>,
+}
+
+impl Lookup {
+    /// Entry `path`, if read; else asked for (`None`).
+    fn get(self: &Rc<Self>, path: Vec<u8>) -> Option<Option<Rc<Vec<u8>>>> {
+        if let Some(e) = self.got.borrow().get(&path) {
+            return Some(e.clone());
+        }
+        let mut want = self.want.borrow_mut();
+        if !want.contains(&path) {
+            want.push(path);
+        }
+        if !self.queued.replace(true) {
+            self.cache.lookups.borrow_mut().push(self.clone());
+        }
+        None
+    }
+
+    /// Entry `path`, if read, given up (the last use of it).
+    fn take(self: &Rc<Self>, path: Vec<u8>) -> Option<Option<Vec<u8>>> {
+        let e = self.get(path.clone())?;
+        self.got.borrow_mut().remove(&path);
+        Some(e.map(|e| Rc::try_unwrap(e).unwrap_or_else(|e| (*e).clone())))
+    }
+
+    /// True while it waits for the host: compute it again once not.
+    pub fn asking(&self) -> bool {
+        self.queued.get()
+    }
 }
 
 /// Connects to the cache directory. Panics if QEMU doesn't share it (the
@@ -140,7 +226,19 @@ pub fn open(_rec: &'static HostCache) -> &'static Cache {
     for dir in [&b"cas"[..], b"ac"] {
         client.mkdir(b"", dir).expect("cache: can't make its directories");
     }
-    Box::leak(Box::new(Cache { client: RefCell::new(client), identity, temp: Cell::new(0), flights: RefCell::default(), shapes: RefCell::default(), shape_sets: RefCell::default(), results: RefCell::default() }))
+    let c: &'static Cache = Box::leak(Box::new(Cache {
+        client: RefCell::new(client),
+        identity,
+        temp: Cell::new(0),
+        writes: RefCell::default(),
+        lookups: RefCell::default(),
+        keys: RefCell::default(),
+        shapes: RefCell::default(),
+        shape_sets: RefCell::default(),
+        results: RefCell::default(),
+    }));
+    purebin_machine::register_subsystem(c);
+    c
 }
 
 impl Cache {
@@ -148,6 +246,14 @@ impl Cache {
     /// harness picks the cache as the engine once, at setup.
     pub fn use_for_runs(&'static self) {
         purebin_posix::run::use_engine(self);
+    }
+
+    /// A new lookup, for [`blob`](Self::blob), [`named_blob`](Self::named_blob)
+    /// and [`named_tree`](Self::named_tree): computed again with it until
+    /// it's ready, while the cache reads what it asked for.
+    #[doc(hidden)]
+    pub fn lookup(&'static self) -> Rc<Lookup> {
+        Rc::new(Lookup { cache: self, got: RefCell::default(), want: RefCell::default(), queued: Cell::new(false) })
     }
 
     /// The key of `run` (its tool's position, unless labelled, arguments and environment), and
@@ -179,168 +285,179 @@ impl Cache {
             None => self.identity.clone(),
         };
         let l1 = hex(&sha256(&[&b"shapes\0"[..], &identity, b"\0", &id].concat())).into_bytes();
-        let flight = *self.flights.borrow_mut().entry(l1.clone()).or_insert_with(|| Box::leak(Box::new(Flight { runner: Cell::new(None) })));
-        Key { cache: self, l1, flight }
+        let per = *self.keys.borrow_mut().entry(l1.clone()).or_insert_with(|| Box::leak(Box::new(PerKey { flight: Flight { runner: Cell::new(None) }, session: Session { lookup: RefCell::new(None) } })));
+        Key { cache: self, l1, per }
     }
 
     /// A stored result of level-1 key `l1` that holds now: for each shape
     /// the key has (those in memory first, then any the host has that
     /// aren't), what the inputs show in its ways (`observe`), and the
     /// result stored under that; with its tree (one whose tree can't be
-    /// read is skipped) and the read sets it holds for.
-    fn find(&self, l1: &[u8], observe: &dyn Fn(&[Vec<u8>]) -> Option<Vec<Vec<u8>>>) -> Option<(Stored, Tree, Vec<Vec<u8>>)> {
-        let mut fresh = Vec::new();
+    /// read is skipped) and the read sets it holds for. Pending while
+    /// `l` waits for entries.
+    fn find(&self, l: &Rc<Lookup>, l1: &[u8], observe: &dyn Fn(&[Vec<u8>]) -> Option<Vec<Vec<u8>>>) -> Poll<Option<(Stored, Tree, Vec<Vec<u8>>)>> {
+        let mut pending = false;
         for pass in 0..2 {
-            if pass == 1 {
-                let listed = self.client.borrow_mut().read_file(&[&b"ac/"[..], l1].concat()).unwrap_or_default();
+            let shapes = if pass == 0 {
+                self.shapes.borrow().get(l1).cloned().unwrap_or_default()
+            } else {
+                // The host's list, once in this lookup: shapes this kernel
+                // hasn't seen (earlier boots', other kernels').
+                let Some(listed) = l.get([&b"ac/"[..], l1].concat()) else { return Poll::Pending };
+                let mut fresh = Vec::new();
                 let mut shapes = self.shapes.borrow_mut();
                 let known = shapes.entry(l1.to_vec()).or_default();
-                for h in listed.split(|&b| b == b'\n').filter(|h| h.len() == 64) {
+                for h in listed.as_deref().map_or(&[][..], |v| &v[..]).split(|&b| b == b'\n').filter(|h| h.len() == 64) {
                     if !known.iter().any(|k| k == h) {
                         known.push(h.to_vec());
                         fresh.push(h.to_vec());
                     }
                 }
-            }
-            let shapes = if pass == 0 { self.shapes.borrow().get(l1).cloned().unwrap_or_default() } else { core::mem::take(&mut fresh) };
+                fresh
+            };
             for shape in shapes {
-                let Some(sets) = self.shape_sets(&shape) else { continue };
+                let sets = match self.shape_sets(l, &shape) {
+                    Poll::Pending => {
+                        pending = true;
+                        continue;
+                    }
+                    Poll::Ready(None) => continue,
+                    Poll::Ready(Some(sets)) => sets,
+                };
                 let Some(values) = observe(&sets) else { continue };
-                if let Some((result, tree)) = self.result(&level2(l1, &shape, &values)) {
-                    return Some((result, tree, values));
+                match self.result(l, &level2(l1, &shape, &values)) {
+                    Poll::Pending => pending = true,
+                    Poll::Ready(None) => {}
+                    Poll::Ready(Some((result, tree))) => return Poll::Ready(Some((result, tree, values))),
                 }
             }
         }
-        None
+        if pending { Poll::Pending } else { Poll::Ready(None) }
     }
 
     /// The shape with hash `hash` (hex): one read set's shape per input.
-    fn shape_sets(&self, hash: &[u8]) -> Option<Vec<Vec<u8>>> {
+    fn shape_sets(&self, l: &Rc<Lookup>, hash: &[u8]) -> Poll<Option<Vec<Vec<u8>>>> {
         if let Some(sets) = self.shape_sets.borrow().get(hash) {
-            return Some(sets.clone());
+            return Poll::Ready(Some(sets.clone()));
         }
-        let sets = parse_sets(&self.get_blob(hash)?)?;
+        let Some(blob) = l.get([&b"cas/"[..], hash].concat()) else { return Poll::Pending };
+        let Some(sets) = blob.and_then(|b| parse_sets(&b)) else { return Poll::Ready(None) };
         self.shape_sets.borrow_mut().insert(hash.to_vec(), sets.clone());
-        Some(sets)
+        Poll::Ready(Some(sets))
     }
 
     /// The result stored under level-2 key `l2`, with its tree.
-    fn result(&self, l2: &[u8]) -> Option<(Stored, Tree)> {
+    fn result(&self, l: &Rc<Lookup>, l2: &[u8]) -> Poll<Option<(Stored, Tree)>> {
         if !self.results.borrow().contains_key(l2) {
-            let bytes = self.client.borrow_mut().read_file(&[&b"ac/"[..], l2].concat()).ok()?;
-            let result = Stored::parse(&bytes)?;
+            let Some(bytes) = l.get([&b"ac/"[..], l2].concat()) else { return Poll::Pending };
+            let Some(result) = bytes.and_then(|b| Stored::parse(&b)) else { return Poll::Ready(None) };
             self.results.borrow_mut().insert(l2.to_vec(), Known { result, tree: None });
         }
-        let mut results = self.results.borrow_mut();
-        let k = results.get_mut(l2)?;
-        if k.tree.is_none() {
-            k.tree = self.get_tree(&k.result.tree);
+        let (result, tree) = {
+            let results = self.results.borrow();
+            let k = &results[l2];
+            (k.result.clone(), k.tree.clone())
+        };
+        if let Some(tree) = tree {
+            return Poll::Ready(Some((result, tree)));
         }
-        Some((k.result.clone(), k.tree.clone()?))
+        match self.tree(l, &result.tree) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(None) => Poll::Ready(None),
+            Poll::Ready(Some(tree)) => {
+                if let Some(k) = self.results.borrow_mut().get_mut(l2) {
+                    k.tree = Some(tree.clone());
+                }
+                Poll::Ready(Some((result, tree)))
+            }
+        }
+    }
+
+    /// The blob `hash` (hex), if it's there (and hashes to its name).
+    #[doc(hidden)]
+    pub fn blob(&self, l: &Rc<Lookup>, hash: &[u8]) -> Poll<Option<Vec<u8>>> {
+        match l.take([&b"cas/"[..], hash].concat()) {
+            None => Poll::Pending,
+            Some(b) => Poll::Ready(b),
+        }
     }
 
     /// The file stored under `key` ([`put_named_blob`](Self::put_named_blob)).
     #[doc(hidden)]
-    pub fn named_blob(&self, key: &[u8]) -> Option<Vec<u8>> {
-        self.get_blob(&self.named(key, "blob ")?)
+    pub fn named_blob(&self, l: &Rc<Lookup>, key: &[u8]) -> Poll<Option<Vec<u8>>> {
+        match self.named(l, key, "blob ") {
+            Poll::Ready(Some(hash)) => self.blob(l, &hash),
+            other => other.map(|_| None),
+        }
     }
 
     /// Stores `data` as a blob, under `key` in `ac`.
     #[doc(hidden)]
-    pub fn put_named_blob(&self, key: &[u8], data: &[u8]) -> Result<(), purebin_machine::Errno> {
-        let blob = self.put_blob(data)?;
-        self.put(b"ac", key, format!("blob {}\n", hex(&blob)).as_bytes())
+    pub fn put_named_blob(&self, key: &[u8], data: Vec<u8>) {
+        let blob = self.put_blob(data);
+        self.put(b"ac", key, format!("blob {}\n", hex(&blob)).into_bytes());
     }
 
     /// The tree stored under `key` ([`put_named_tree`](Self::put_named_tree)).
     #[doc(hidden)]
-    pub fn named_tree(&self, key: &[u8]) -> Option<Tree> {
-        self.get_tree(&self.named(key, "tree ")?)
+    pub fn named_tree(&self, l: &Rc<Lookup>, key: &[u8]) -> Poll<Option<Tree>> {
+        match self.named(l, key, "tree ") {
+            Poll::Ready(Some(hash)) => self.tree(l, &hash),
+            other => other.map(|_| None),
+        }
     }
 
     /// Stores the tree in `fs`, under `key` in `ac`.
     #[doc(hidden)]
     pub fn put_named_tree(&self, key: &[u8], fs: &dyn FileSystem) -> Result<(), purebin_machine::Errno> {
         let tree = self.put_tree(fs)?;
-        self.put(b"ac", key, format!("tree {}\n", hex(&tree)).as_bytes())
+        self.put(b"ac", key, format!("tree {}\n", hex(&tree)).into_bytes());
+        Ok(())
     }
 
     /// The hash in record `ac/<key>`, of the kind `kind` names.
-    fn named(&self, key: &[u8], kind: &str) -> Option<Vec<u8>> {
-        let record = self.client.borrow_mut().read_file(&[b"ac/", key].concat()).ok()?;
-        Some(record.strip_prefix(kind.as_bytes())?.trim_ascii().to_vec())
+    fn named(&self, l: &Rc<Lookup>, key: &[u8], kind: &str) -> Poll<Option<Vec<u8>>> {
+        let Some(record) = l.get([b"ac/", key].concat()) else { return Poll::Pending };
+        Poll::Ready(record.and_then(|r| Some(r.strip_prefix(kind.as_bytes())?.trim_ascii().to_vec())))
     }
 
     /// Stores an execution of level-1 key `l1` (its output, read sets
     /// per input, status and terminal output): its shape in `cas`, the
     /// result under its level-2 key, and the shape in the key's list if
-    /// it's new there.
+    /// it's new there. In memory at once (with its tree); on the host
+    /// once the writes are done.
     fn store_result(&self, l1: &[u8], output: &Tree, reads: &[Vec<u8>], status: u32, terminal: &[u8]) -> Result<(), purebin_machine::Errno> {
         let sets: Vec<Vec<u8>> = reads.iter().map(|r| Reads::shape(r).ok_or(purebin_machine::Errno::EINVAL)).collect::<Result<_, _>>()?;
-        let shape = hex(&self.put_blob(&sets_bytes(&sets))?).into_bytes();
+        let shape = hex(&self.put_blob(sets_bytes(&sets))).into_bytes();
         self.shape_sets.borrow_mut().insert(shape.clone(), sets);
         let tree = hex(&self.put_tree(&output.view())?).into_bytes();
         let result = Stored { tree, status, terminal: terminal.to_vec() };
         let l2 = level2(l1, &shape, reads);
-        self.put(b"ac", &l2, &result.bytes())?;
-        self.results.borrow_mut().insert(l2, Known { result, tree: None });
+        self.put(b"ac", &l2, result.bytes());
+        self.results.borrow_mut().insert(l2, Known { result, tree: Some(output.clone()) });
         if !self.shapes.borrow().get(l1).is_some_and(|k| k.contains(&shape)) {
             // The host's list may have shapes this kernel hasn't seen:
             // read, add, replace (another kernel's addition at the same
             // moment may be lost: a later miss, not a wrong answer).
-            let mut listed = self.client.borrow_mut().read_file(&[&b"ac/"[..], l1].concat()).unwrap_or_default();
-            if !listed.split(|&b| b == b'\n').any(|h| h == &shape[..]) {
-                listed.extend_from_slice(&shape);
-                listed.push(b'\n');
-                self.replace(b"ac", l1, &listed)?;
-            }
+            self.writes.borrow_mut().push(Write::Add([&b"ac/"[..], l1].concat(), shape.clone()));
             self.shapes.borrow_mut().entry(l1.to_vec()).or_default().push(shape);
         }
         Ok(())
     }
 
-    /// Writes `data` as `dir/name` unless it's there: a temporary name,
-    /// then a rename.
+    /// Writes `data` as `dir/name` unless it's there (once the writes
+    /// before it are done).
     #[doc(hidden)]
-    pub fn put(&self, dir: &[u8], name: &[u8], data: &[u8]) -> Result<(), purebin_machine::Errno> {
-        let mut c = self.client.borrow_mut();
-        if c.exists(&[dir, b"/", name].concat()) {
-            return Ok(()); // content-addressed: the same bytes
-        }
-        self.temp.set(self.temp.get() + 1);
-        let tmp = format!(".tmp-{}-{}-{}", hex(&name[..name.len().min(8)]), purebin_machine::clock::uptime_ns(), self.temp.get());
-        c.write_new(dir, tmp.as_bytes(), data)?;
-        c.rename(dir, tmp.as_bytes(), name)
-    }
-
-    /// Writes `data` as `dir/name`, replacing what's there: a temporary
-    /// name, then a rename.
-    fn replace(&self, dir: &[u8], name: &[u8], data: &[u8]) -> Result<(), purebin_machine::Errno> {
-        let mut c = self.client.borrow_mut();
-        self.temp.set(self.temp.get() + 1);
-        let tmp = format!(".tmp-{}-{}-{}", hex(&name[..name.len().min(8)]), purebin_machine::clock::uptime_ns(), self.temp.get());
-        c.write_new(dir, tmp.as_bytes(), data)?;
-        c.rename(dir, tmp.as_bytes(), name)
+    pub fn put(&self, dir: &[u8], name: &[u8], data: Vec<u8>) {
+        self.writes.borrow_mut().push(Write::Put([dir, b"/", name].concat(), Data::Vec(data)));
     }
 
     /// Stores `data` as a blob in `cas`; its hash.
     #[doc(hidden)]
-    pub fn put_blob(&self, data: &[u8]) -> Result<[u8; 32], purebin_machine::Errno> {
-        let hash = sha256(data);
-        self.put(b"cas", hex(&hash).as_bytes(), data)?;
-        Ok(hash)
-    }
-
-    /// The blob `hash` (hex) in `cas`, if it's there and its content
-    /// hashes to its name.
-    #[doc(hidden)]
-    pub fn get_blob(&self, hash: &[u8]) -> Option<Vec<u8>> {
-        let data = self.client.borrow_mut().read_file(&[&b"cas/"[..], hash].concat()).ok()?;
-        if hex(&sha256(&data)).as_bytes() != hash {
-            purebin_machine::klog!("cache: cas/{} is damaged, ignored", String::from_utf8_lossy(hash));
-            return None;
-        }
-        Some(data)
+    pub fn put_blob(&self, data: Vec<u8>) -> [u8; 32] {
+        let hash = sha256(&data);
+        self.put(b"cas", hex(&hash).as_bytes(), data);
+        hash
     }
 
     /// Stores the tree in `fs` (its files and its manifest as blobs); the
@@ -353,8 +470,11 @@ impl Cache {
                 S_IFDIR => [&b"d\t"[..], &path].concat(),
                 S_IFLNK => [&b"l\t"[..], &fs.readlink(node).unwrap_or_else(|| Rc::from(&b""[..])), b"\t", &path].concat(),
                 _ => {
-                    // Trees and outputs have their files' bytes in memory.
-                    let blob = self.put_blob(&fs.contents(node).ok_or(purebin_machine::Errno::EIO)?)?;
+                    // Trees and outputs have their files' bytes in memory:
+                    // shared with the write, not copied.
+                    let data = fs.contents(node).ok_or(purebin_machine::Errno::EIO)?;
+                    let blob = sha256(data.as_slice());
+                    self.writes.borrow_mut().push(Write::Put([&b"cas/"[..], hex(&blob).as_bytes()].concat(), Data::Bytes(data)));
                     format!("f\t{:o}\t{}\t", st.mode & 0o7777, hex(&blob)).into_bytes().into_iter().chain(path).collect()
                 }
             });
@@ -365,17 +485,20 @@ impl Cache {
             manifest.extend_from_slice(&l);
             manifest.push(b'\n');
         }
-        self.put_blob(&manifest)
+        Ok(self.put_blob(manifest))
     }
 
-    /// The tree with manifest hash `hash` (hex).
-    fn get_tree(&self, hash: &[u8]) -> Option<Tree> {
-        let manifest = self.get_blob(hash)?;
+    /// The tree with manifest hash `hash` (hex): its manifest, then
+    /// every file's blob at once.
+    fn tree(&self, l: &Rc<Lookup>, hash: &[u8]) -> Poll<Option<Tree>> {
+        let Some(manifest) = l.get([&b"cas/"[..], hash].concat()) else { return Poll::Pending };
+        let Some(manifest) = manifest else { return Poll::Ready(None) };
         let mut tree = TreeBuilder::new();
         let path = |p: &[u8]| alloc::string::String::from_utf8_lossy(&[b"/", p].concat()).into_owned();
         // The files' contents, packed into one block of frames (each ELF
         // file on a page of its own: mappable), each file holding its part.
         let mut files = Vec::new();
+        let mut pending = false;
         for line in manifest.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
             let f: Vec<&[u8]> = line.splitn(4, |&b| b == b'\t').collect();
             match f[..] {
@@ -383,16 +506,99 @@ impl Cache {
                 [b"l", target, p] => tree.symlink(&path(p), target),
                 [b"f", mode, blob, p] => {
                     let exec = core::str::from_utf8(mode).ok().and_then(|m| u32::from_str_radix(m, 8).ok()).is_some_and(|m| m & 0o111 != 0);
-                    files.push((path(p), exec, self.get_blob(blob)?));
+                    match l.get([&b"cas/"[..], blob].concat()) {
+                        None => pending = true,
+                        Some(None) => return Poll::Ready(None),
+                        Some(Some(data)) => files.push((path(p), exec, data)),
+                    }
                 }
-                _ => return None,
+                _ => return Poll::Ready(None),
             }
         }
-        let packed = purebin_machine::Bytes::pack(&files.iter().map(|(_, _, data)| &data[..]).collect::<Vec<_>>())?;
+        if pending {
+            return Poll::Pending;
+        }
+        let Some(packed) = purebin_machine::Bytes::pack(&files.iter().map(|(_, _, data)| &data[..]).collect::<Vec<_>>()) else { return Poll::Ready(None) };
         for ((p, exec, _), bytes) in files.iter().zip(packed) {
             tree.file_bytes(p, bytes, *exec);
         }
-        Some(tree.finish())
+        Poll::Ready(Some(tree.finish()))
+    }
+
+    /// Does the writes queued, then reads what lookups asked for, over
+    /// 9P. True if there was anything to do.
+    fn serve(&self) -> bool {
+        let writes = core::mem::take(&mut *self.writes.borrow_mut());
+        let lookups = core::mem::take(&mut *self.lookups.borrow_mut());
+        if writes.is_empty() && lookups.is_empty() {
+            return false;
+        }
+        for w in writes {
+            let (path, done) = match w {
+                Write::Put(path, data) => {
+                    let done = self.write(&path, data.as_slice(), false);
+                    (path, done)
+                }
+                Write::Add(path, line) => {
+                    let mut listed = self.client.borrow_mut().read_file(&path).unwrap_or_default();
+                    if listed.split(|&b| b == b'\n').any(|h| h == &line[..]) {
+                        continue;
+                    }
+                    listed.extend_from_slice(&line);
+                    listed.push(b'\n');
+                    let done = self.write(&path, &listed, true);
+                    (path, done)
+                }
+            };
+            if let Err(e) = done {
+                purebin_machine::klog!("cache: writing {} failed: errno {}", String::from_utf8_lossy(&path), e.0); // only costs time later
+            }
+        }
+        for l in lookups {
+            let want = core::mem::take(&mut *l.want.borrow_mut());
+            for path in want {
+                let mut data = self.client.borrow_mut().read_file(&path).ok();
+                if let (Some(d), Some(hash)) = (&data, path.strip_prefix(b"cas/")) {
+                    if hex(&sha256(d)).as_bytes() != hash {
+                        purebin_machine::klog!("cache: {} is damaged, ignored", String::from_utf8_lossy(&path));
+                        data = None;
+                    }
+                }
+                l.got.borrow_mut().insert(path, data.map(Rc::new));
+            }
+            l.queued.set(false);
+        }
+        true
+    }
+
+    /// Writes entry `path` (`dir/name`) with `data`: a temporary name,
+    /// then a rename. Unless `replace`, not if it's there already.
+    fn write(&self, path: &[u8], data: &[u8], replace: bool) -> Result<(), purebin_machine::Errno> {
+        let mut c = self.client.borrow_mut();
+        if !replace && c.exists(path) {
+            return Ok(());
+        }
+        let at = path.iter().position(|&b| b == b'/').ok_or(purebin_machine::Errno::EINVAL)?;
+        let (dir, name) = (&path[..at], &path[at + 1..]);
+        self.temp.set(self.temp.get() + 1);
+        let tmp = format!(".tmp-{}-{}-{}", hex(&name[..name.len().min(8)]), purebin_machine::clock::uptime_ns(), self.temp.get());
+        c.write_new(dir, tmp.as_bytes(), data)?;
+        c.rename(dir, tmp.as_bytes(), name)
+    }
+}
+
+/// The cache does its reads and writes whenever devices are polled (also
+/// while programs run), and keeps the kernel up until they're done: what
+/// a run stored is on the host before the kernel exits.
+impl purebin_machine::Subsystem for Cache {
+    fn poll(&self) -> bool {
+        self.serve()
+    }
+    fn idle(&self) -> bool {
+        self.serve()
+    }
+    fn keeps_alive(&self) -> bool {
+        !self.writes.borrow().is_empty() || !self.lookups.borrow().is_empty()
     }
 }
 
@@ -413,8 +619,15 @@ struct Key {
     cache: &'static Cache,
     /// Its level-1 key (hex): `ac/<l1>` lists its shapes.
     l1: Vec<u8>,
-    /// Its run in flight, shared by every key with this level-1 key.
-    flight: &'static Flight,
+    /// Its run in flight and lookup, shared by every key with this
+    /// level-1 key.
+    per: &'static PerKey,
+}
+
+/// A level-1 key's run in flight and lookup going on.
+struct PerKey {
+    flight: Flight,
+    session: Session,
 }
 
 /// A key's run in flight, as a node: ready while there is none, so
@@ -435,21 +648,48 @@ impl Node for Flight {
     }
 }
 
+/// A key's lookup going on, as a node: ready while it doesn't wait for
+/// the host (the run decides again).
+struct Session {
+    lookup: RefCell<Option<Rc<Lookup>>>,
+}
+
+impl Node for Session {
+    fn ready(&self) -> bool {
+        self.lookup.borrow().as_ref().is_none_or(|l| !l.asking())
+    }
+    fn advance(&self) -> purebin_graph::Step {
+        purebin_graph::Step::WaitsOutside
+    }
+}
+
 impl Key {
     /// A stored execution whose read sets hold now (`observe`: what the
-    /// inputs show in a shape's ways); else, if one with this key is in
-    /// flight, wait for it; else `start` starts one: the node that will
-    /// store it, which holds the claim (without a `start`: a miss, no
-    /// claim).
+    /// inputs show in a shape's ways); asking the host while the lookup
+    /// needs entries; else, if one with this key is in flight, wait for
+    /// it; else `start` starts one: the node that will store it, which
+    /// holds the claim (without a `start`: a miss, no claim).
     fn decide(&self, observe: &dyn Fn(&[Vec<u8>]) -> Option<Vec<Vec<u8>>>, start: Option<&mut dyn FnMut() -> &'static dyn Node>) -> Answer {
-        if let Some((result, tree, reads)) = self.cache.find(&self.l1, observe) {
-            return Answer::Hit(result.status, tree, result.terminal, reads);
+        let session = &self.per.session;
+        let l = session.lookup.borrow_mut().get_or_insert_with(|| self.cache.lookup()).clone();
+        if l.asking() {
+            return Answer::Asking(session);
         }
-        if self.flight.runner.get().is_some() {
-            return Answer::Wait(self.flight);
+        match self.cache.find(&l, &self.l1, observe) {
+            Poll::Pending => return Answer::Asking(session),
+            Poll::Ready(found) => {
+                *session.lookup.borrow_mut() = None;
+                if let Some((result, tree, reads)) = found {
+                    return Answer::Hit(result.status, tree, result.terminal, reads);
+                }
+            }
+        }
+        let flight = &self.per.flight;
+        if flight.runner.get().is_some() {
+            return Answer::Wait(flight);
         }
         let Some(start) = start else { return Answer::Miss };
-        self.flight.runner.set(Some(start()));
+        flight.runner.set(Some(start()));
         Answer::Execute
     }
 
@@ -458,7 +698,7 @@ impl Key {
     /// abort isn't, and stores nothing. Either way the key's claim
     /// ([`decide`](Self::decide)) ends.
     fn store(&self, ended: Ended, output: &Tree, reads: &[&Reads], terminal: &[u8]) -> Result<(), purebin_machine::Errno> {
-        self.flight.runner.set(None);
+        self.per.flight.runner.set(None);
         let Ended::Exited(status) = ended else { return Ok(()) };
         let exported: Vec<Vec<u8>> = reads.iter().map(|r| r.export()).collect();
         self.cache.store_result(&self.l1, output, &exported, status, terminal)

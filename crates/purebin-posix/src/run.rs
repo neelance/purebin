@@ -130,7 +130,8 @@ enum State {
     /// or an execution).
     Asking,
     /// An execution with its key is in flight (a worker, for these inputs
-    /// or earlier ones, or another run's): ask again once it's ready.
+    /// or earlier ones, or another run's), or the engine reads what it
+    /// keeps: ask again once that's ready.
     Waiting(&'static dyn Node),
     /// Nothing stored holds: it must execute, once its named inputs'
     /// contents are here (only now are they its inputs: fetched).
@@ -435,6 +436,7 @@ impl Run {
                 purebin_machine::klog!("tool {}: `{label}` is in flight: waiting for it", self.tool.name);
                 State::Waiting(flight)
             }
+            Answer::Asking(lookup) => State::Waiting(lookup),
             Answer::Execute => {
                 self.executions.set(self.executions.get() + 1);
                 State::Running(started.expect("tool: the execution started"))
