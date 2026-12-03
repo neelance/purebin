@@ -25,7 +25,7 @@ fn setup(k: &mut Kernel) {
     // tarballs, in a `Net` of its own (from the host cache, or fetched by
     // the kernel; the fetcher is made before npm, whose exit code is the
     // kernel's).
-    let npm = node.npm_tool(k, Some(node.npm_registry()), &["/proj"], |_, _, _| {});
+    let npm = node.npm_tool(k, Some(node.npm_registry(None)), &["/proj"], |_, _, _| {});
     let run = npm.run(&["install", "--prefix", "/proj", "--silent"], &[proj.into()]);
     // Its status; once known, what npm installed (its output), compared
     // with programs/npm-install/expected_files/.

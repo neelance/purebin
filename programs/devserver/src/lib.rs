@@ -5,7 +5,7 @@
 //! Two programs, each with its own files and syscall table:
 //! - `npm ci` installs the app's dependencies, fetching the tarballs its
 //!   lockfile pins from a registry mirror the kernel serves in a `Net` of
-//!   npm's own (`node.npm_registry()`), into `/app/node_modules`: a run of
+//!   npm's own (`node.npm_registry(None)`), into `/app/node_modules`: a run of
 //!   the tool `npm` ([`Run`]), whose output readers see only once it
 //!   succeeded (a failure leaves the last good tree). It's executed
 //!   (again) whenever what it read of `/app` changed (in practice
@@ -63,7 +63,7 @@ pub enum Lockfile {
     Complete,
     /// Also packages it doesn't pin (`npm install --no-save`), resolved
     /// from a snapshot of the registry's metadata with this label
-    /// (`node.npm_registry_unpinned`): frozen when first fetched; a new
+    /// (`node.npm_registry(Some(label))`): frozen when first fetched; a new
     /// label, a new snapshot. The lockfile isn't rewritten (`/app` is
     /// read-only for npm).
     Unpinned(&'static str),
@@ -77,8 +77,8 @@ pub fn setup(k: &mut Kernel, app: impl Into<purebin_posix::fs::Mounted>, cache: 
     // npm's registry: a mirror of registry.npmjs.org in a `Net` of npm's
     // own (the kernel fetches and caches what npm asks for).
     let (registry, command): (_, &'static [&'static str]) = match lockfile {
-        Lockfile::Complete => (node.npm_registry(), &["ci"]),
-        Lockfile::Unpinned(label) => (node.npm_registry_unpinned(label), &["install", "--no-save"]),
+        Lockfile::Complete => (node.npm_registry(None), &["ci"]),
+        Lockfile::Unpinned(label) => (node.npm_registry(Some(label)), &["install", "--no-save"]),
     };
     let mut args = alloc::vec::Vec::from(command);
     args.extend_from_slice(&["--prefix", "/app", "--loglevel=error"]); // its errors and summary, on the dashboard

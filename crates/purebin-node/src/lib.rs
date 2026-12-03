@@ -12,7 +12,7 @@
 //! // at /nix/store; what Node needs.
 //! let run = node.node_tool(k, &["/nix/store"], |_, _, _| {}).run(&["-e", "console.log(6 * 7)"], &[node.store().into()]);
 //! // npm: a tool with its project at /app, its packages from a mirror.
-//! let npm = node.npm_tool(k, Some(node.npm_registry()), &["/app"], |_, _, _| {});
+//! let npm = node.npm_tool(k, Some(node.npm_registry(None)), &["/app"], |_, _, _| {});
 //! let deps = npm.run(&["ci", "--prefix", "/app"], &[app.into()]);
 //! ```
 //!
@@ -226,24 +226,15 @@ impl Node {
     /// own ([`purebin_fetch::mirror`]): npm's registry
     /// ([`npm_tool`](Self::npm_tool)). npm fetches what the lockfile pins
     /// itself (checking each tarball's integrity); the kernel caches each
-    /// by URL. Package metadata isn't served (it changes over time): npm
-    /// needs a complete lockfile (`npm ci`).
-    pub fn npm_registry(&self) -> &'static purebin_net::Net {
-        self.registry(None)
-    }
-
-    /// As [`npm_registry`](Self::npm_registry), also serving package
-    /// metadata from a snapshot of the registry labelled `label` (e.g.
-    /// `"2026-11-26"`): each package's metadata as it was when first
-    /// fetched under that label ([`Mirror::snapshot`](purebin_fetch::mirror::Mirror::snapshot)).
+    /// by URL. Without a `snapshot`, package metadata isn't served (it
+    /// changes over time): npm needs a complete lockfile (`npm ci`). With
+    /// one, a label (e.g. `"2026-11-26"`), it's served from a snapshot of
+    /// the registry: each package's metadata as it was when first fetched
+    /// under that label ([`Mirror::snapshot`](purebin_fetch::mirror::Mirror::snapshot)).
     /// npm can then install packages the lockfile doesn't pin
     /// (`npm install`), at the newest version the snapshot knows. A new
     /// label takes a new snapshot.
-    pub fn npm_registry_unpinned(&self, label: &'static str) -> &'static purebin_net::Net {
-        self.registry(Some(label))
-    }
-
-    fn registry(&self, snapshot: Option<&'static str>) -> &'static purebin_net::Net {
+    pub fn npm_registry(&self, snapshot: Option<&'static str>) -> &'static purebin_net::Net {
         self.downloads.allow(purebin_net::outbound!("registry.npmjs.org", 443));
         let net = purebin_net::Net::new();
         let mirror = purebin_fetch::mirror::Mirror::serve(self.downloads, net, 4873, "https://registry.npmjs.org", |path| path.contains("/-/"));

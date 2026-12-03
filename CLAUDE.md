@@ -166,9 +166,9 @@ To write a kernel for a program, read `README.md` first.
     one of its inputs;
     `node.npm_tool(k, registry, project, setup)`: npm as a tool, its
     table, root and flags, `npm.run(args, project)`;
-    `npm_registry()`: a mirror of registry.npmjs.org's tarballs for npm,
-    `purebin_fetch::mirror`; `npm_registry_unpinned(label)`: also the
-    package metadata, frozen under a label, for `npm install`), `purebin-git` (a repository's tree at
+    `npm_registry(snapshot)`: a mirror of registry.npmjs.org's tarballs
+    for npm, `purebin_fetch::mirror`, with a label also the package
+    metadata, frozen under it, for `npm install`), `purebin-git` (a repository's tree at
     a commit (`git.checkout`), or a branch or tag resolved as of the
     world (`git.resolve(url, name, world)`); shallow-cloned by git from the
     Nix store, run as processes with only its HTTPS helper on the

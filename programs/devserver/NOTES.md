@@ -12,7 +12,7 @@ trying it by hand).
   into RAM, so the harness can edit it.
 - npm (`npm ci`, Node v26.13.1, npm 11.20.0) fetches the tarballs the
   app's `package-lock.json` pins from a registry mirror the kernel serves
-  in a `Net` of npm's own (`node.npm_registry()`,
+  in a `Net` of npm's own (`node.npm_registry(None)`,
   `purebin_fetch::mirror`, `--registry http://127.0.0.1:4873/`): each
   from the host cache, or fetched from registry.npmjs.org by the
   downloads' curl, then cached by URL. npm checks their integrity
