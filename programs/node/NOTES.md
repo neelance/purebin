@@ -59,7 +59,7 @@ when `munmap` didn't free yet: V8 reuses its own pages enough at this size.
 - `capget`: no capabilities, and real = effective ids, so Node trusts its
   environment variables (`purebin_posix::process::capget_none`).
 - `/proc/self/exe` is a symbolic link to the binary in the store
-  (`process.execPath`, `Node::with_exe`).
+  (`process.execPath`, `Node::node_tool`).
 - `mprotect`, `madvise`, `prctl` are ignored: all pages stay accessible,
   thread names aren't kept. `munmap` frees the pages' RAM, but the
   addresses are never reused.

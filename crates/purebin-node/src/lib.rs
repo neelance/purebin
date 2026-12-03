@@ -97,12 +97,6 @@ impl Node {
         Node { exe, downloads, nix, node: nix.closure(version.node), npm: nix.closure(version.npm) }
     }
 
-    /// `root` with `/proc/self/exe` linking to the binary (Node asks for
-    /// its own path): a tool's root ([`purebin_posix::run::Tool::root`]).
-    pub fn with_exe(&self, root: Tree) -> Tree {
-        root.symlink("/proc/self/exe", self.exe)
-    }
-
     /// Node's and npm's store paths, as one variable: for a tool's run,
     /// an input at `/nix/store`.
     pub fn store(&self) -> &'static dyn purebin_posix::fs::Var {
@@ -190,7 +184,8 @@ impl Node {
             poll.register_epoll(p);
             setup(p, fds, files);
         });
-        tool.root(self.with_exe(Tree::empty().dir("/root").dir("/tmp"))).env(&["HOME=/root", "PATH=/usr/bin"]);
+        // /proc/self/exe links to the binary: Node asks for its own path.
+        tool.root(Tree::empty().dir("/root").dir("/tmp").symlink("/proc/self/exe", self.exe)).env(&["HOME=/root", "PATH=/usr/bin"]);
         NodeTool { tool, node: *self }
     }
 
