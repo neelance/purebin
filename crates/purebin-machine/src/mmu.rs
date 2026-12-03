@@ -9,7 +9,7 @@
 //! | Virtual range               | Contents                                 |
 //! |-----------------------------|------------------------------------------|
 //! | `0x0800_0000..0x0A20_0000`  | devices (GIC, UART, ...), kernel only    |
-//! | `0x4000_0000..0x8000_0000`  | RAM identity map (1 GiB), kernel only    |
+//! | `0x4000_0000..0x2_4000_0000`| RAM identity map (8 GiB), kernel only    |
 //! | anything else below 2^39    | free for the program (EL0 pages)         |
 
 use core::arch::asm;
@@ -20,11 +20,12 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 pub const PAGE_SIZE: usize = 4096;
 /// QEMU virt places RAM here.
 pub const RAM_START: usize = 0x4000_0000;
-/// Must match `-m` in xtask's QEMU command line. 1 GiB: all of the kernel's
-/// identity-mapped block (`KERNEL_REGION`).
-pub const RAM_SIZE: usize = 1 << 30;
-/// Kernel identity-mapped RAM (one L1 block).
-pub const KERNEL_REGION: Range<usize> = 0x4000_0000..0x8000_0000;
+/// Must match `-m` in xtask's QEMU command line. Whole GiBs, below the
+/// programs' addresses (`process::PIE_BASE`). QEMU and the host give a
+/// page RAM only once it's touched, and frames freed are reused first.
+pub const RAM_SIZE: usize = 8 << 30;
+/// Kernel identity-mapped RAM (an L1 entry per GiB).
+pub const KERNEL_REGION: Range<usize> = RAM_START..RAM_START + RAM_SIZE;
 /// Device MMIO, mapped with 2 MiB blocks.
 pub const DEVICE_REGION: Range<usize> = 0x0800_0000..0x0A20_0000;
 /// Exclusive upper bound of virtual addresses (T0SZ = 25).
@@ -267,15 +268,18 @@ pub fn init() {
     L1_TABLE.store(l1, Ordering::Relaxed);
     TEMPLATE.store(l1, Ordering::Relaxed);
 
-    // Kernel RAM in 2 MiB blocks (one L2 table shared by every address
-    // space), so single pages can be left unmapped: the stacks' guards.
-    let ram_l2 = alloc_frame();
-    for (i, e) in table(ram_l2).iter_mut().enumerate() {
-        *e = (KERNEL_REGION.start + (i << 21)) as u64 | VALID | ATTR_NORMAL | SH_INNER | AF | UXN;
+    // Kernel RAM in 2 MiB blocks (an L2 table per GiB, shared by every
+    // address space), so single pages can be left unmapped: the stacks'
+    // guards.
+    for i in RAM_L1 {
+        let ram_l2 = alloc_frame();
+        for (j, e) in table(ram_l2).iter_mut().enumerate() {
+            *e = ((i << 30) + (j << 21)) as u64 | VALID | ATTR_NORMAL | SH_INNER | AF | UXN;
+        }
+        table(l1)[i] = ram_l2 as u64 | VALID | TABLE_OR_PAGE;
     }
-    table(l1)[RAM_L1] = ram_l2 as u64 | VALID | TABLE_OR_PAGE;
     for guard in stack_guards() {
-        unmap_kernel_page(ram_l2, guard);
+        unmap_kernel_page((table(l1)[index(guard, 1)] & ADDR_MASK) as usize, guard);
     }
 
     for pa in DEVICE_REGION.step_by(2 << 20) {
@@ -326,9 +330,9 @@ pub fn init() {
     }
 }
 
-/// The L1 entry for kernel RAM: its tables are the kernel's, shared by
-/// every address space (never copied or freed with one).
-const RAM_L1: usize = KERNEL_REGION.start >> 30;
+/// The L1 entries for kernel RAM: their tables are the kernel's, shared
+/// by every address space (never copied or freed with one).
+const RAM_L1: Range<usize> = KERNEL_REGION.start >> 30..KERNEL_REGION.end >> 30;
 
 /// The guard pages below the kernel's stacks (one, for now).
 fn stack_guards() -> [usize; 1] {
@@ -386,7 +390,7 @@ pub fn new_space() -> usize {
     let l1 = alloc_frame();
     for i in 0..512 {
         let entry = table(template)[i];
-        table(l1)[i] = if i != RAM_L1 && entry & VALID != 0 && entry & TABLE_OR_PAGE != 0 {
+        table(l1)[i] = if !RAM_L1.contains(&i) && entry & VALID != 0 && entry & TABLE_OR_PAGE != 0 {
             let l2 = alloc_frame();
             *table(l2) = *table((entry & ADDR_MASK) as usize);
             l2 as u64 | (entry & !ADDR_MASK)
@@ -410,7 +414,7 @@ pub fn free_space(idx: usize) {
     }
     for i in 0..512 {
         let e1 = table(l1)[i];
-        if i == RAM_L1 || e1 & VALID == 0 || e1 & TABLE_OR_PAGE == 0 {
+        if RAM_L1.contains(&i) || e1 & VALID == 0 || e1 & TABLE_OR_PAGE == 0 {
             continue; // nothing, or the kernel's RAM (shared tables)
         }
         let l2 = (e1 & ADDR_MASK) as usize;
@@ -445,7 +449,7 @@ pub fn copy_space(src: usize) -> usize {
     let (from, to) = (spaces()[src].l1, spaces()[idx].l1);
     for i in 0..512 {
         let e1 = table(from)[i];
-        if i == RAM_L1 || e1 & VALID == 0 || e1 & TABLE_OR_PAGE == 0 {
+        if RAM_L1.contains(&i) || e1 & VALID == 0 || e1 & TABLE_OR_PAGE == 0 {
             continue;
         }
         let l2 = (e1 & ADDR_MASK) as usize;
