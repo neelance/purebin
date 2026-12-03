@@ -17,6 +17,8 @@ use core::ops::Range;
 use core::ptr;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
+use bitmap_allocator::{BitAlloc, BitAlloc16M};
+
 pub const PAGE_SIZE: usize = 4096;
 /// QEMU virt places RAM here.
 pub const RAM_START: usize = 0x4000_0000;
@@ -68,26 +70,31 @@ pub const fn align_up(x: usize, a: usize) -> usize {
     (x + a - 1) & !(a - 1)
 }
 
-/// Freed frames, linked through their first word, and freed runs of
-/// several contiguous frames, linked through their first two words (next,
-/// size). Single core, and only the kernel touches them.
-static FREE_FRAMES: AtomicUsize = AtomicUsize::new(0);
-static FREE_FRAME_COUNT: AtomicUsize = AtomicUsize::new(0);
-static FREE_RUNS: AtomicUsize = AtomicUsize::new(0);
-static FREE_RUN_BYTES: AtomicUsize = AtomicUsize::new(0);
+/// Freed frames, a bit per frame of RAM (set: free), in a segment tree
+/// (`bitmap-allocator`): neighbours freed apart are one run again, so a
+/// contiguous block can come from frames programs let go of. Frames
+/// never used are not in it (above `NEXT_FRAME`). Single core, and only
+/// the kernel touches it.
+static mut FREED: BitAlloc16M = BitAlloc16M::DEFAULT;
+/// Bytes free in [`FREED`].
+static FREED_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+fn freed() -> &'static mut BitAlloc16M {
+    // SAFETY: one CPU, the kernel is never preempted, and no caller keeps
+    // the reference.
+    unsafe { &mut *(&raw mut FREED) }
+}
+
+const _: () = assert!(BitAlloc16M::CAP >= RAM_SIZE / PAGE_SIZE);
+
+fn frame_index(addr: usize) -> usize {
+    (addr - RAM_START) / PAGE_SIZE
+}
 
 /// Returns a zeroed 4 KiB physical frame (identity-mapped, so also its
-/// kernel VA): a freed one if there is one, else the next never-used one,
-/// else one off a freed run ([`free_contiguous`]).
+/// kernel VA): a freed one if there is one, else the next never-used one.
 pub fn alloc_frame() -> usize {
-    let free = FREE_FRAMES.load(Ordering::Relaxed);
-    let frame = if free != 0 {
-        FREE_FRAMES.store(unsafe { *(free as *const usize) }, Ordering::Relaxed);
-        FREE_FRAME_COUNT.store(FREE_FRAME_COUNT.load(Ordering::Relaxed) - 1, Ordering::Relaxed);
-        free
-    } else {
-        bump(PAGE_SIZE).or_else(|| take_run(PAGE_SIZE)).unwrap_or_else(|| panic!("out of physical memory ({} MiB RAM)", RAM_SIZE >> 20))
-    };
+    let frame = take_frames(1).or_else(|| bump(PAGE_SIZE)).unwrap_or_else(|| panic!("out of physical memory ({} MiB RAM)", RAM_SIZE >> 20));
     unsafe { ptr::write_bytes(frame as *mut u8, 0, PAGE_SIZE) };
     frame
 }
@@ -107,12 +114,22 @@ fn bump(size: usize) -> Option<usize> {
     Some(next)
 }
 
+/// `n` contiguous freed frames, if there's such a run (first fit).
+fn take_frames(n: usize) -> Option<usize> {
+    if FREED_BYTES.load(Ordering::Relaxed) < n * PAGE_SIZE {
+        return None;
+    }
+    let first = if n == 1 { freed().alloc() } else { freed().alloc_contiguous(None, n, 0) }?;
+    FREED_BYTES.store(FREED_BYTES.load(Ordering::Relaxed) - n * PAGE_SIZE, Ordering::Relaxed);
+    Some(RAM_START + first * PAGE_SIZE)
+}
+
 /// Gives a frame from [`alloc_frame`] back.
 pub fn free_frame(frame: usize) {
     debug_assert!(frame % PAGE_SIZE == 0 && (RAM_START..RAM_START + RAM_SIZE).contains(&frame));
-    unsafe { *(frame as *mut usize) = FREE_FRAMES.load(Ordering::Relaxed) };
-    FREE_FRAMES.store(frame, Ordering::Relaxed);
-    FREE_FRAME_COUNT.store(FREE_FRAME_COUNT.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
+    let fresh = freed().dealloc(frame_index(frame));
+    debug_assert!(fresh, "a frame freed twice");
+    FREED_BYTES.store(FREED_BYTES.load(Ordering::Relaxed) + PAGE_SIZE, Ordering::Relaxed);
 }
 
 /// Physical memory always left for page tables and program pages when
@@ -120,51 +137,29 @@ pub fn free_frame(frame: usize) {
 const BULK_HEADROOM: usize = 1 << 20;
 
 /// Returns `bytes` (rounded up to pages) of zeroed, physically contiguous
-/// memory, or `None` if that would leave less than 1 MiB free. A freed run
-/// that is big enough is reused (first fit; the rest stays free).
+/// memory, or `None` if that would leave less than 1 MiB free or no run
+/// is long enough: freed frames first (first fit), then never-used RAM.
 pub fn alloc_contiguous(bytes: usize) -> Option<usize> {
     let size = align_up(bytes.max(1), PAGE_SIZE);
     if size.saturating_add(BULK_HEADROOM) > free_memory() {
         return None;
     }
-    let addr = take_run(size).or_else(|| bump(size))?;
+    let addr = contiguous(size)?;
     unsafe { ptr::write_bytes(addr as *mut u8, 0, size) };
     Some(addr)
 }
 
-/// A freed run of at least `size` bytes, split if bigger.
-fn take_run(size: usize) -> Option<usize> {
-    let mut link: *mut usize = FREE_RUNS.as_ptr();
-    unsafe {
-        while *link != 0 {
-            let run = *link;
-            let run_size = *((run + 8) as *const usize);
-            if run_size >= size {
-                *link = *(run as *const usize); // unlink
-                FREE_RUN_BYTES.store(FREE_RUN_BYTES.load(Ordering::Relaxed) - run_size, Ordering::Relaxed);
-                if run_size > size {
-                    free_contiguous(run + size, run_size - size);
-                }
-                return Some(run);
-            }
-            link = run as *mut usize;
-        }
-    }
-    None
+/// `size` bytes (whole pages) of contiguous RAM, not zeroed.
+fn contiguous(size: usize) -> Option<usize> {
+    take_frames(size / PAGE_SIZE).or_else(|| bump(size))
 }
 
 /// Gives a block from [`alloc_contiguous`] back (`bytes` as allocated).
 pub fn free_contiguous(addr: usize, bytes: usize) {
     let size = align_up(bytes.max(1), PAGE_SIZE);
-    if size == PAGE_SIZE {
-        return free_frame(addr);
-    }
-    unsafe {
-        *(addr as *mut usize) = FREE_RUNS.load(Ordering::Relaxed);
-        *((addr + 8) as *mut usize) = size;
-    }
-    FREE_RUNS.store(addr, Ordering::Relaxed);
-    FREE_RUN_BYTES.store(FREE_RUN_BYTES.load(Ordering::Relaxed) + size, Ordering::Relaxed);
+    let fresh = freed().dealloc_contiguous(frame_index(addr), size / PAGE_SIZE);
+    debug_assert!(fresh, "a block freed twice");
+    FREED_BYTES.store(FREED_BYTES.load(Ordering::Relaxed) + size, Ordering::Relaxed);
 }
 
 /// Grows a block from [`alloc_contiguous`] in place to `new_size` bytes, if
@@ -205,7 +200,7 @@ fn count_of(frame: usize) -> Option<&'static mut u16> {
     let mut table = COUNTS.load(Ordering::Relaxed);
     if table == 0 {
         let bytes = (RAM_SIZE / PAGE_SIZE) * core::mem::size_of::<u16>();
-        table = take_run(align_up(bytes, PAGE_SIZE)).or_else(|| bump(align_up(bytes, PAGE_SIZE))).expect("out of memory for the frame counts");
+        table = contiguous(align_up(bytes, PAGE_SIZE)).expect("out of memory for the frame counts");
         unsafe { ptr::write_bytes(table as *mut u8, 0, bytes) };
         COUNTS.store(table, Ordering::Relaxed);
     }
@@ -251,7 +246,7 @@ fn drop_page(entry: u64) {
 pub fn free_memory() -> usize {
     let next = NEXT_FRAME.load(Ordering::Relaxed);
     let never_used = RAM_START + RAM_SIZE - if next == 0 { align_up(&raw const __kernel_end as usize, PAGE_SIZE) } else { next };
-    never_used + FREE_FRAME_COUNT.load(Ordering::Relaxed) * PAGE_SIZE + FREE_RUN_BYTES.load(Ordering::Relaxed)
+    never_used + FREED_BYTES.load(Ordering::Relaxed)
 }
 
 fn table(addr: usize) -> &'static mut [u64; 512] {

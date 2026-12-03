@@ -40,9 +40,10 @@ fn setup(_k: &mut Kernel) {
     println!("vec of {} has sum {sum}", v.len());
     let pages_at = v.as_ptr();
     drop(v);
-    // Freed pages are reused first-fit, splitting the run.
+    // Freed pages are reused, first fit (the lowest freed run: one the Vec
+    // grew out of, or its last), not never-used RAM (above them all).
     let w: Vec<u8> = Vec::with_capacity(8192);
-    println!("pages reused: {}", w.as_ptr() as *const u32 == pages_at);
+    println!("pages reused: {}", w.as_ptr() as usize <= pages_at as usize);
     drop(w);
 
     // Rc and Weak.

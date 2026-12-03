@@ -6,8 +6,9 @@
 //!   bytes, carved from 64 KiB chunks of RAM. Freed blocks go on a list per
 //!   class and are reused; a block is aligned to its size.
 //! - Larger blocks are whole pages from [`mmu::alloc_contiguous`], given
-//!   back to it when freed ([`mmu::free_contiguous`]: reused first-fit for
-//!   the next contiguous block, or page by page for programs). A
+//!   back to it when freed ([`mmu::free_contiguous`]: its frames are free
+//!   again, for programs or, joined with freed neighbours, for the next
+//!   contiguous block). A
 //!   decompressed store path's NAR (hundreds of MB) is RAM again once
 //!   unpacked.
 //!

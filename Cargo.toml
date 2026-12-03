@@ -37,5 +37,12 @@ opt-level = 1
 [profile.dev.package.purebin-posix]
 opt-level = 1
 
+# The frame allocator's segment tree (`mmu`): searched on every page.
+[profile.dev.package.bitmap-allocator]
+opt-level = 3
+
+[profile.dev.package.bit_field]
+opt-level = 3
+
 [profile.dev.package.prost]
 opt-level = 3
