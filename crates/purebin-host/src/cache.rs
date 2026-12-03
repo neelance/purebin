@@ -17,9 +17,9 @@
 //! harness's trees and files are read).
 //!
 //! The directory, content-addressed and never overwritten in place:
-//! - `blobs/<sha256>`: file contents;
-//! - `trees/<sha256>`: a tree's manifest (`d`, `f` with mode and blob, `l`
-//!   with target, one line per path, sorted; no times);
+//! - `cas/<sha256>`: content-addressed blobs: file contents, and trees'
+//!   manifests (`d`, `f` with mode and blob, `l` with target, one line
+//!   per path, sorted; no times);
 //! - `runs/<sha256 of identity and key>/<sha256>`: one record per
 //!   stored execution (`Record`) of a run's key (its tool, arguments,
 //!   environment): its output tree, its read sets ([`Reads`]: paths, kinds,
@@ -34,8 +34,8 @@
 //!   than SHA-256; a SHA-256 file is the blob itself) or `tree <sha256>`
 //!   (a git commit's checkout, `purebin_git`).
 //!
-//! Blobs and trees are checked when read: one whose content doesn't hash
-//! to its name counts as missing. `blobs`, `trees`, `downloads` and
+//! Blobs are checked when read: one whose content doesn't hash to its
+//! name counts as missing. `cas`, `downloads` and
 //! `labelled` don't depend on the kernel image, so `xtask test` fills each
 //! test's fresh cache with them from `target/purebin-cache` (hard links)
 //! and takes new ones back; `runs` stays fresh per test.
@@ -134,7 +134,7 @@ pub fn open(rec: &'static HostCache) -> &'static Cache {
     let mut client = Client::connect(TAG).expect("the action cache isn't shared (run the kernel with xtask)");
     let mut identity = client.read_file(&[b"kernels/", rec.key()].concat()).expect("cache: no kernel identity from xtask");
     identity.retain(|b| b.is_ascii_hexdigit());
-    for dir in [&b"blobs"[..], b"trees", b"runs", b"labelled", b"downloads"] {
+    for dir in [&b"cas"[..], b"runs", b"labelled", b"downloads"] {
         client.mkdir(b"", dir).expect("cache: can't make its directories");
     }
     Box::leak(Box::new(Cache { client: RefCell::new(client), identity, temp: Cell::new(0), flights: RefCell::default(), known: RefCell::default() }))
@@ -224,13 +224,13 @@ impl Cache {
     /// The file stored under `key` ([`put_named_blob`](Self::put_named_blob)).
     #[doc(hidden)]
     pub fn named_blob(&self, key: &[u8]) -> Option<Vec<u8>> {
-        self.get_blob(b"blobs", &self.named(key, "blob ")?)
+        self.get_blob(&self.named(key, "blob ")?)
     }
 
     /// Stores `data` as a blob, under `key` in `downloads`.
     #[doc(hidden)]
     pub fn put_named_blob(&self, key: &[u8], data: &[u8]) -> Result<(), purebin_machine::Errno> {
-        let blob = self.put_blob(b"blobs", data)?;
+        let blob = self.put_blob(data)?;
         self.put(b"downloads", key, format!("blob {}\n", hex(&blob)).as_bytes())
     }
 
@@ -279,28 +279,28 @@ impl Cache {
         c.rename(dir, tmp.as_bytes(), name)
     }
 
-    /// Stores `data` as a blob in `dir` (`blobs` or `trees`); its hash.
+    /// Stores `data` as a blob in `cas`; its hash.
     #[doc(hidden)]
-    pub fn put_blob(&self, dir: &[u8], data: &[u8]) -> Result<[u8; 32], purebin_machine::Errno> {
+    pub fn put_blob(&self, data: &[u8]) -> Result<[u8; 32], purebin_machine::Errno> {
         let hash = sha256(data);
-        self.put(dir, hex(&hash).as_bytes(), data)?;
+        self.put(b"cas", hex(&hash).as_bytes(), data)?;
         Ok(hash)
     }
 
-    /// The blob `hash` (hex) in `dir` (`blobs` or `trees`), if it's there
-    /// and its content hashes to its name.
+    /// The blob `hash` (hex) in `cas`, if it's there and its content
+    /// hashes to its name.
     #[doc(hidden)]
-    pub fn get_blob(&self, dir: &[u8], hash: &[u8]) -> Option<Vec<u8>> {
-        let data = self.client.borrow_mut().read_file(&[dir, b"/", hash].concat()).ok()?;
+    pub fn get_blob(&self, hash: &[u8]) -> Option<Vec<u8>> {
+        let data = self.client.borrow_mut().read_file(&[&b"cas/"[..], hash].concat()).ok()?;
         if hex(&sha256(&data)).as_bytes() != hash {
-            purebin_machine::klog!("cache: {}/{} is damaged, ignored", String::from_utf8_lossy(dir), String::from_utf8_lossy(hash));
+            purebin_machine::klog!("cache: cas/{} is damaged, ignored", String::from_utf8_lossy(hash));
             return None;
         }
         Some(data)
     }
 
-    /// Stores the tree in `fs` (its files as blobs, the manifest in
-    /// `trees`); the manifest's hash.
+    /// Stores the tree in `fs` (its files and its manifest as blobs); the
+    /// manifest's hash.
     fn put_tree(&self, fs: &dyn FileSystem) -> Result<[u8; 32], purebin_machine::Errno> {
         let mut lines: Vec<Vec<u8>> = Vec::new();
         for (path, node) in purebin_posix::fs::walk(fs) {
@@ -310,7 +310,7 @@ impl Cache {
                 S_IFLNK => [&b"l\t"[..], &fs.readlink(node).unwrap_or_else(|| Rc::from(&b""[..])), b"\t", &path].concat(),
                 _ => {
                     // Trees and outputs have their files' bytes in memory.
-                    let blob = self.put_blob(b"blobs", &fs.contents(node).ok_or(purebin_machine::Errno::EIO)?)?;
+                    let blob = self.put_blob(&fs.contents(node).ok_or(purebin_machine::Errno::EIO)?)?;
                     format!("f\t{:o}\t{}\t", st.mode & 0o7777, hex(&blob)).into_bytes().into_iter().chain(path).collect()
                 }
             });
@@ -321,12 +321,12 @@ impl Cache {
             manifest.extend_from_slice(&l);
             manifest.push(b'\n');
         }
-        self.put_blob(b"trees", &manifest)
+        self.put_blob(&manifest)
     }
 
     /// The tree with manifest hash `hash` (hex).
     fn get_tree(&self, hash: &[u8]) -> Option<Tree> {
-        let manifest = self.get_blob(b"trees", hash)?;
+        let manifest = self.get_blob(hash)?;
         let mut tree = TreeBuilder::new();
         let path = |p: &[u8]| alloc::string::String::from_utf8_lossy(&[b"/", p].concat()).into_owned();
         // The files' contents, packed into one block of frames (each ELF
@@ -339,7 +339,7 @@ impl Cache {
                 [b"l", target, p] => tree.symlink(&path(p), target),
                 [b"f", mode, blob, p] => {
                     let exec = core::str::from_utf8(mode).ok().and_then(|m| u32::from_str_radix(m, 8).ok()).is_some_and(|m| m & 0o111 != 0);
-                    files.push((path(p), exec, self.get_blob(b"blobs", blob)?));
+                    files.push((path(p), exec, self.get_blob(blob)?));
                 }
                 _ => return None,
             }

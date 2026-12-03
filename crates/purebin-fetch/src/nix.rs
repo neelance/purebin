@@ -225,7 +225,7 @@ impl Nix {
                 }
                 // Unpacked before: the NAR itself, named by its SHA-256
                 // (the narinfo's NarHash; the cache checks it on reading).
-                let cached = info.nar_hash().and_then(|h| self.downloads.cache().get_blob(b"blobs", hex(&h).as_bytes()));
+                let cached = info.nar_hash().and_then(|h| self.downloads.cache().get_blob(hex(&h).as_bytes()));
                 let cached = cached.filter(|n| n.len() == info.nar_size);
                 *p.info.borrow_mut() = Some(info); // its references: the closure check follows them
                 if let Some(nar) = cached {
@@ -257,7 +257,7 @@ impl Nix {
                 }
                 // Kept decompressed: the next boot skips the decompression.
                 let hash = info.nar_hash().expect("checked above");
-                if let Err(e) = self.downloads.cache().put(b"blobs", hex(&hash).as_bytes(), &nar) {
+                if let Err(e) = self.downloads.cache().put(b"cas", hex(&hash).as_bytes(), &nar) {
                     purebin_machine::klog!("nix: storing {} in the cache failed: errno {}", p.base, e.0); // only costs time next boot
                 }
                 return self.unpack_nar(p, nar);

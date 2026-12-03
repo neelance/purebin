@@ -311,9 +311,10 @@ Reported and not fixed (small, or needing the structure above):
   and unpacks it (Go, 234 MB: ~0.3 s accelerated). A run the cache
   answers no longer fetches it at all (its reads hold by identity), so
   this matters only where a program runs from the store. Keeping an
-  unpacked store path in the cache as a tree (`trees/`, blobs per file;
-  checked per file as read, or once against its own hash recorded when it
-  was first unpacked) would let a boot map files instead of decompressing.
+  unpacked store path in the cache as a tree (a manifest in `cas/`, a
+  blob per file; checked per file as read, or once against its own hash
+  recorded when it was first unpacked) would let a boot map files
+  instead of decompressing.
 - **Identities that must be resolved.** A run decides with a store
   path's identity, known at setup. A git checkout of a branch knows its
   commit only after `ls-remote`: as an input whose identity is a node of

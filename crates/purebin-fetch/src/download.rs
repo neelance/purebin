@@ -330,7 +330,7 @@ impl Downloads {
     fn from_cache(&self, hash: &Hash) -> Option<Vec<u8>> {
         // The blob's SHA-256 (its name) is checked when it's read.
         match (hash, hash.record()) {
-            (Hash::Sha256(h), _) => self.cache.get_blob(b"blobs", hex(h).as_bytes()),
+            (Hash::Sha256(h), _) => self.cache.get_blob(hex(h).as_bytes()),
             (_, Some(record)) => self.cache.named_blob(&record).filter(|d| hash.matches(d)),
             (_, None) => None,
         }
@@ -340,7 +340,7 @@ impl Downloads {
     fn store(&self, f: &Fetch, data: &[u8]) {
         let stored = match f.hash.record() {
             Some(record) => self.cache.put_named_blob(&record, data),
-            None => self.cache.put_blob(b"blobs", data).map(drop),
+            None => self.cache.put_blob(data).map(drop),
         };
         if let Err(e) = stored {
             purebin_machine::klog!("download: storing {} in the cache failed: errno {}", f.url, e.0);
