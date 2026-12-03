@@ -67,7 +67,7 @@ file tree program (`net.serving(7001, files)`), after the others
    cache hit); the server restarts.
 
 npm is a run of the tool `npm` (`purebin_posix::run`, the action cache its engine):
-each execution is stored with what it read; an edit of a file it never
+each execution is stored under what it read; an edit of a file it never
 read leaves its result standing (no cache lookup). Under `xtask test`
 no earlier record holds for this kernel (its identity is new at each
 boot), so the test sees misses first and the hits

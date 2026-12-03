@@ -362,10 +362,4 @@ impl Client {
     pub fn read_file(&mut self, path: &[u8]) -> Result<Vec<u8>, Errno> {
         self.with(path, |c, fid| c.read_all(fid))
     }
-
-    /// The names in directory `path`, without `.` and `..`.
-    pub(crate) fn list(&mut self, path: &[u8]) -> Result<Vec<Vec<u8>>, Errno> {
-        let entries = self.with(path, |c, fid| c.read_dir(fid))?;
-        Ok(entries.into_iter().map(|e| e.name).filter(|n| n != b"." && n != b"..").collect())
-    }
 }

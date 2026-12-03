@@ -244,7 +244,7 @@ impl Tool {
     /// (what the engine keys runs by by default: everything the kernel
     /// gives a process). A record then stands for other kernels too, and
     /// for later boots: the action cache keeps such records across
-    /// `xtask test`s (`labelled/`), so a build step happens once. The label
+    /// `xtask test`s (keyed by the label), so a build step happens once. The label
     /// stands for what its read sets can't see: this tool's syscall table
     /// and how the library's handlers behave for it; change it when those
     /// change in a way that matters. Its inputs, its root and its own

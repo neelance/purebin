@@ -266,10 +266,13 @@ every `.purebin_*` section once per kernel (`Records`).
   identity runs' records are filed under. Under `xtask test`, the
   identity is the image's hash with a nonce: no record of an earlier boot
   is filed under it, so tests never depend on earlier runs, while what
-  isn't filed under it is shared (`cas`, `ac`, and `labelled`: runs of a
-  tool keyed by a label instead of the kernel image,
-  `tool.identity(label)`): Node is downloaded once, and gostuff's build
-  happens once, not per test.
+  isn't filed under it is shared (blobs in `cas`, fetchers' records in
+  `ac`, and the records of runs of a tool keyed by a label instead of
+  the kernel image, `tool.identity(label)`): Node is downloaded once,
+  and gostuff's build happens once, not per test. Records are two
+  levels in `ac` (a key's shapes, what its executions read in which
+  ways; a result under the values those reads found):
+  `crates/purebin-host/src/cache.rs`.
 - Ports reachable from the Mac (`host_port!`): records in
   `.purebin_host_ports`. They need vmnet-helper (Homebrew tap
   `nirs/vmnet-helper`, macOS 26+, no root; xtask fails without it, with
