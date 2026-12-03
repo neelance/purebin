@@ -7,20 +7,19 @@
 #![no_main]
 
 use purebin_machine::Kernel;
-use purebin_posix::run::Tool;
 
 purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     let downloads = purebin_fetch::download::Downloads::new(k, purebin_host::cache::open(purebin_host::host_cache!()), purebin_net::Net::new());
     let node = purebin_node::Node::v26(downloads);
-    // Node as a tool: the store (Node, its loader and libraries) at
-    // /nix/store, the script and /proc/self/exe in its root.
-    let tool = Tool::new(k, node.exe(), &["/nix/store"], move |p, fds, files| node.register(p, fds, files));
-    tool.root(node.with_exe(purebin_posix::fs::Tree::empty().file("/bench.js", include_bytes!("../files/bench.js"))));
+    // Node as a tool (the store at /nix/store), the script one of its own
+    // files.
+    let tool = node.node_tool(k, &[], |_, _, _| {});
+    tool.tool.files("/bench", purebin_posix::fs::Tree::empty().file("/bench.js", include_bytes!("../files/bench.js")));
     // The second run once the first ended, so they don't share the CPU:
     // the same script with V8's interpreter only.
-    let jit = tool.run(&["/bench.js"], &[node.store().into()]);
-    let jitless = tool.run(&["--jitless", "/bench.js"], &[node.store().into()]);
+    let jit = tool.run(&["/bench/bench.js"], &[]);
+    let jitless = tool.run(&["--jitless", "/bench/bench.js"], &[]);
     k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(jit), purebin_posix::evaluate(jitless)], |_, _| {}));
 }

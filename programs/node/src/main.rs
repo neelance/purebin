@@ -7,7 +7,6 @@
 #![no_main]
 
 use purebin_machine::Kernel;
-use purebin_posix::run::Tool;
 
 purebin_machine::entry!(setup);
 
@@ -22,9 +21,7 @@ fn setup(k: &mut Kernel) {
     // /proc/self/exe in its root; what Node itself needs: the loader,
     // memory, threads, clocks, libuv's event loop, stdio
     // (purebin_node::Node::register; nothing outside the kernel).
-    let node_tool = Tool::new(k, node.exe(), &["/nix/store"], move |p, fds, files| node.register(p, fds, files));
-    node_tool.root(node.with_exe(purebin_posix::fs::Tree::empty()));
-    let e = node_tool.run(&["-e", "console.log(\"Hello from Node\", process.version, 6 * 7)"], &[node.store().into()]);
+    let e = node.node_tool(k, &[], |_, _, _| {}).run(&["-e", "console.log(\"Hello from Node\", process.version, 6 * 7)"], &[]);
 
     // `npm --version`: npm's ~2,000 files at /usr/lib/node_modules/npm, a
     // home directory, no sockets (purebin_node::Node::npm_tool).

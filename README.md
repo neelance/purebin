@@ -309,7 +309,8 @@ Typical sets (see `programs/*/src/main.rs`):
   and modules), libuv's event loop
   (`EPOLL_*`, `EVENTFD2`, `PIPE2`, `IO_URING_SETUP` → `purebin_posix::unavailable`),
   `PRCTL`, `FCNTL`, `IOCTL`. `purebin_node`'s `node.register` adds what
-  Node itself needs (`programs/node`).
+  Node itself needs; `node.node_tool` makes a tool with it, its root
+  and environment (`programs/node`).
 - **npm:** `node.npm_tool` (its table, root, environment and flags): the
   Node set plus `GETGROUPS`, `MKDIRAT`, `PWRITEV`, `RENAMEAT`, `GETPPID`,
   sockets in its registry (or none); installing adds `GETDENTS64`,
@@ -472,8 +473,8 @@ let npm = node.npm_tool(k, Some(node.npm_registry()), &["/app"], |_, _, _| {}); 
 npm.tool.keep(purebin_posix::fs::written_under(&["/app/node_modules"])); // its output: what it wrote there
 let deps = npm.run(&["ci", "--prefix", "/app"], &[app.into()]); // app: a Timeline (or a host directory)
 let node_modules = deps.output().at("/app/node_modules");  // that directory, as a variable
-let server_tool = Tool::new(k, node.exe(), &["/nix/store", "/app", "/app/node_modules"], setup);
-let server = server_tool.run(&["/app/server.js"], &[node.store().into(), app.into(), purebin_posix::fs::last_ready(node_modules).into()]);
+let server_tool = node.node_tool(k, &["/app", "/app/node_modules"], setup); // Node on the store, the app, its modules
+let server = server_tool.run(&["/app/server.js"], &[app.into(), purebin_posix::fs::last_ready(node_modules).into()]);
 k.serve(purebin_posix::evaluate(server));                          // starts once deps has its result; restarts when what it read changed
 ```
 

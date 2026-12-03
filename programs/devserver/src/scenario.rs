@@ -29,7 +29,7 @@
 //! (the store, npm, `/app`: what the action cache keys it by). Packages
 //! come from the mirror's cache instead.
 
-use purebin_posix::run::{Run, Tool};
+use purebin_posix::run::Run;
 use purebin_dashboard::Dashboard;
 use purebin_dashboard_files::FileTree;
 use purebin_net::Net;
@@ -95,13 +95,11 @@ pub fn setup(k: &mut Kernel, app: impl Into<purebin_posix::fs::Mounted>, cache: 
     // node_modules (a failed install changes nothing for it); its sockets
     // in the scenario's network namespace. It starts once npm has its
     // result the first time.
-    let server_tool = Tool::new(k, node.exe(), &["/nix/store", "/app", "/app/node_modules"], move |p, fds, files| {
-        node.register(p, fds, files); // what Node itself needs (its script, modules)
+    let server_tool = node.node_tool(k, &["/app", "/app/node_modules"], move |p, fds, _| {
         purebin_net::Sockets::new(net, fds).register(p);
     });
-    server_tool.env(&["HOME=/root", "PATH=/usr/bin"]).root(node.with_exe(purebin_posix::fs::Tree::empty().dir("/root").dir("/tmp")));
     let node_modules = npm.output().at("/app/node_modules");
-    let server = server_tool.run(&["/app/server.js"], &[node.store().into(), app.into(), purebin_posix::fs::last_ready(node_modules).into()]);
+    let server = server_tool.run(&["/app/server.js"], &[app.into(), purebin_posix::fs::last_ready(node_modules).into()]);
     k.serve(purebin_posix::evaluate(server));
 
     // A dashboard: what each program read, why it restarted, what its

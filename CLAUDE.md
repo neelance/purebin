@@ -163,6 +163,8 @@ To write a kernel for a program, read `README.md` first.
     an input at `/nix/store`, `node.with_exe(root)` its root with
     `/proc/self/exe`; `node.register(p, fds, files)`
     the syscalls Node itself needs (nothing outside the kernel);
+    `node.node_tool(k, project, setup)`: Node as a tool, the store its
+    first input, `run(args, project)`;
     `node.npm_tool(k, registry, project, setup)`: npm as a tool, its
     table, root and flags, `npm.run(args, project)`;
     `npm_registry()`: a mirror of registry.npmjs.org's tarballs for npm,
