@@ -64,8 +64,6 @@ pub const V26: Version = Version {
 /// Node and npm from the store (see the [crate docs](crate)).
 #[derive(Clone, Copy)]
 pub struct Node {
-    /// The binary by full path.
-    exe: &'static str,
     downloads: &'static purebin_fetch::download::Downloads,
     nix: &'static purebin_fetch::nix::Nix,
     node: &'static purebin_fetch::nix::Closure,
@@ -92,19 +90,13 @@ impl Node {
     /// then reach cache.nixos.org.
     pub fn download(downloads: &'static purebin_fetch::download::Downloads, version: &'static Version) -> Node {
         let nix = downloads.nix();
-        let exe = purebin_machine::leak_str(alloc::format!("{}/bin/node", version.node).as_bytes());
-        Node { exe, downloads, nix, node: nix.closure(version.node), npm: nix.closure(version.npm) }
+        Node { downloads, nix, node: nix.closure(version.node), npm: nix.closure(version.npm) }
     }
 
     /// Node's and npm's store paths, as one variable: for a tool's run,
     /// an input at `/nix/store`.
     pub fn store(&self) -> &'static dyn purebin_posix::fs::Var {
         self.nix.store_of(&[self.node, self.npm])
-    }
-
-    /// The binary, by full path: what a tool runs ([`purebin_posix::run::Tool::new`]).
-    pub fn exe(&self) -> &'static str {
-        self.exe
     }
 
     /// Node as a tool: the store (Node, its loader and libraries) an
@@ -121,7 +113,7 @@ impl Node {
     pub fn node_tool(&self, k: &mut Kernel, project: &[&'static str], setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static) -> NodeTool {
         let mut mounts = alloc::vec!["/nix/store"];
         mounts.extend_from_slice(project);
-        let tool = Tool::new(k, self.exe, &mounts, move |p, fds, files| {
+        let tool = Tool::new(k, self.node.file("bin/node"), &mounts, move |p, fds, files| {
             // What Node itself needs: nothing that reaches outside the
             // kernel (randomness is deterministic, the clock starts at
             // boot, there are no sockets, the files are what `files` has
