@@ -39,7 +39,7 @@
 //! renamed.
 
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -119,8 +119,7 @@ impl File {
     /// path `dir` (`b""` for `/`).
     fn is_child_of(&self, dir: &[u8]) -> bool {
         let p = self.path();
-        let parent = p.iter().rposition(|&b| b == b'/').map_or(&p[..0], |i| &p[..i]);
-        self.linked && !self.whiteout && !p.is_empty() && parent == dir
+        self.linked && !self.whiteout && !p.is_empty() && parent(p) == dir
     }
 
     /// The last path component (the name in its directory).
@@ -135,6 +134,9 @@ pub struct Table {
     files: Vec<Option<File>>,
     /// The linked entries by path: lookups don't scan `files`.
     index: BTreeMap<Rc<[u8]>, usize>,
+    /// The linked entries (whiteouts too) by their directory's path, in
+    /// slot order: listings don't scan `files` either.
+    children: BTreeMap<Rc<[u8]>, BTreeSet<usize>>,
     /// Free slots in `files` (dropped entries), reused first.
     free: Vec<usize>,
     /// Set when an operation failed because of a kernel limit rather than
@@ -142,6 +144,11 @@ pub struct Table {
     limit: Option<&'static str>,
     /// The most RAM file contents may take ([`Ram::ram_limit`]).
     max: Option<usize>,
+}
+
+/// The directory of normalized path `p` (the root's: empty).
+fn parent(p: &[u8]) -> &[u8] {
+    p.iter().rposition(|&b| b == b'/').map_or(&p[..0], |i| &p[..i])
 }
 
 /// Current wall-clock time in seconds (see [`purebin_posix::time`](crate::time)).
@@ -170,9 +177,32 @@ impl Table {
 
     /// A table of `files`, indexed.
     fn of(files: Vec<Option<File>>) -> Self {
-        let index = files.iter().enumerate().filter_map(|(i, f)| f.as_ref().filter(|f| f.linked).map(|f| (f.path.shared(), i))).collect();
+        let index: BTreeMap<Rc<[u8]>, usize> = files.iter().enumerate().filter_map(|(i, f)| f.as_ref().filter(|f| f.linked).map(|f| (f.path.shared(), i))).collect();
         let free = files.iter().enumerate().filter(|(_, f)| f.is_none()).map(|(i, _)| i).collect();
-        Table { files, index, free, limit: None, max: None }
+        let mut t = Table { files, index: BTreeMap::new(), children: BTreeMap::new(), free, limit: None, max: None };
+        for (path, i) in index {
+            t.link(path, i);
+        }
+        t
+    }
+
+    /// Indexes entry `i` at `path`: by path, and in its directory.
+    fn link(&mut self, path: Rc<[u8]>, i: usize) {
+        if !path.is_empty() {
+            self.children.entry(Rc::from(parent(&path))).or_default().insert(i);
+        }
+        self.index.insert(path, i);
+    }
+
+    /// Takes entry `i` at `path` out of the indexes.
+    fn unlink_index(&mut self, path: &[u8], i: usize) {
+        self.index.remove(path);
+        if let Some(c) = self.children.get_mut(parent(path)) {
+            c.remove(&i);
+            if c.is_empty() {
+                self.children.remove(parent(path));
+            }
+        }
     }
 
     fn add_file(&mut self, path: &str, data: Bytes) {
@@ -291,7 +321,7 @@ impl Table {
                 self.files.len() - 1
             }
         };
-        self.index.insert(path, slot);
+        self.link(path, slot);
         slot
     }
 
@@ -304,15 +334,10 @@ impl Table {
         let d = self.file(dir).path();
         match pos {
             0 => return Some((dir, 1)),
-            1 => {
-                let parent = d.iter().rposition(|&b| b == b'/').map_or(&d[..0], |i| &d[..i]);
-                return Some((self.find(parent).unwrap_or(0), 2));
-            }
+            1 => return Some((self.find(parent(d)).unwrap_or(0), 2)),
             _ => {}
         }
-        (pos - 2..self.files.len())
-            .find(|&i| self.files[i].as_ref().is_some_and(|f| f.is_child_of(d)))
-            .map(|i| (i, i + 3))
+        self.children.get(d)?.range(pos - 2..).copied().find(|&i| self.file(i).is_child_of(d)).map(|i| (i, i + 3))
     }
 
     /// True if directory `dir` has no entries.
@@ -344,7 +369,7 @@ impl Table {
 
     fn remove(&mut self, idx: usize) {
         let path = self.file(idx).path.shared();
-        self.index.remove(&path);
+        self.unlink_index(&path, idx);
         let f = self.file_mut(idx);
         f.linked = false;
         if f.open == 0 {
@@ -444,8 +469,8 @@ impl Table {
         }
         self.make_parents(&target)?;
         let old = self.file(idx).path.shared();
-        self.index.remove(&old);
-        self.index.insert(target.shared(), idx);
+        self.unlink_index(&old, idx);
+        self.link(target.shared(), idx);
         self.file_mut(idx).path = target;
         Ok(())
     }
