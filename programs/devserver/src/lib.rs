@@ -1,6 +1,6 @@
-//! The dev-server scenario, shared by `devserver` (the test: the app in
-//! RAM, edited by the harness) and `devserver-host` (the app is a host
-//! directory, edited by you).
+//! The dev-server scenario, shared by `devserver`'s kernel (the test:
+//! the app in RAM, edited by the harness) and `devserver-host` (the app
+//! is a host directory, edited by you).
 //!
 //! Two programs, each with its own files and syscall table:
 //! - `npm ci` installs the app's dependencies, fetching the tarballs its
@@ -28,6 +28,10 @@
 //! next, so a run depends only on what it reads of its inputs
 //! (the store, npm, `/app`: what the action cache keys it by). Packages
 //! come from the mirror's cache instead.
+
+#![no_std]
+
+extern crate alloc;
 
 use purebin_posix::run::Run;
 use purebin_dashboard::Dashboard;

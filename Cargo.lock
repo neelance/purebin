@@ -218,6 +218,7 @@ dependencies = [
 name = "devserver-host"
 version = "0.1.0"
 dependencies = [
+ "devserver",
  "purebin-dashboard",
  "purebin-dashboard-files",
  "purebin-fetch",

@@ -28,7 +28,7 @@ stopped (Ctrl-C). No `expected.txt`: not a test (`programs/devserver` is).
 `node_modules` stays inside the VM.
 
 npm may install packages the lockfile doesn't pin
-(`scenario::Lockfile::Unpinned("2026-11-26")`: `npm install --no-save`):
+(`devserver::Lockfile::Unpinned("2026-11-26")`: `npm install --no-save`):
 their metadata comes from a snapshot of the registry, frozen when first
 fetched under that label (`node.npm_registry_unpinned`), so the versions
 stay the same until the label changes. Add a dependency to

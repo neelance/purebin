@@ -1,5 +1,5 @@
 //! Kernel for the dev-server scenario, as a test: npm installs the app's
-//! dependencies and a Node server runs (see `scenario.rs`); the app is a
+//! dependencies and a Node server runs (see `lib.rs`); the app is a
 //! timeline of versions, each an edit of the last, stepped through as a
 //! client's run fetches from the server serving each one (its input:
 //! what's served). Which edits restart
@@ -10,8 +10,6 @@
 #![no_main]
 
 extern crate alloc;
-
-mod scenario;
 
 use purebin_posix::fs::Tree;
 use purebin_timeline::Timeline;
@@ -64,7 +62,7 @@ fn setup(k: &mut Kernel) {
     let cache = purebin_host::cache::open(purebin_host::host_cache!());
     let net = purebin_net::Net::new();
     let node = purebin_node::Node::v26(purebin_fetch::download::Downloads::new(k, cache, net));
-    let s = scenario::setup(k, app, cache, &node, net, scenario::Lockfile::Complete);
+    let s = devserver::setup(k, app, cache, &node, net, devserver::Lockfile::Complete);
 
     // The observer: a client in the server's network (`fetch`, a tool),
     // GET / ; for the last version, the file tree program's view of a

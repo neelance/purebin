@@ -1,6 +1,6 @@
 //! Kernel for the dev-server scenario on a host directory: npm installs
 //! the dependencies of `programs/devserver/app` and a Node server runs
-//! it (see `programs/devserver/src/scenario.rs`). Edit the files there
+//! it (see `programs/devserver/src/lib.rs`). Edit the files there
 //! while it runs: the server restarts when a file it read changes, npm
 //! runs again when `package.json` or `package-lock.json` does.
 //! `node_modules` stays inside the VM. The kernel gets an address of its
@@ -20,11 +20,6 @@
 #![no_std]
 #![no_main]
 
-extern crate alloc;
-
-#[path = "../../devserver/src/scenario.rs"]
-mod scenario;
-
 use purebin_machine::Kernel;
 
 purebin_machine::entry!(setup);
@@ -42,7 +37,7 @@ fn setup(k: &mut Kernel) {
     // from the registry's metadata as it was when first fetched under
     // this label (a new label, newer versions). `Lockfile::Complete`:
     // only what the lockfile pins (`npm ci`).
-    let s = scenario::setup(k, app, cache, &node, net, scenario::Lockfile::Unpinned("2026-11-26"));
+    let s = devserver::setup(k, app, cache, &node, net, devserver::Lockfile::Unpinned("2026-11-26"));
     // The server, at the kernel's address on port 8080.
     s.net.reachable_from_host(purebin_net::host_port!(8080));
     // The dashboard and the file tree program it links to (xtask prints

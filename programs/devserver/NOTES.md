@@ -2,8 +2,9 @@
 
 The dev-server scenario as a test: npm installs an app's dependencies and
 a Node server runs the app; each re-runs when what it read changed. The
-setup is in `src/scenario.rs`, shared with `programs/devserver-host`
-(the same scenario on a host directory, for trying it by hand).
+setup is in `src/lib.rs` (the crate's library), shared with
+`programs/devserver-host` (the same scenario on a host directory, for
+trying it by hand).
 
 - `app/`: the app (`server.js`, a Node `http` server on port 8080 that
   answers with a line built from `is-odd` and `./lib/greet.js`), with
