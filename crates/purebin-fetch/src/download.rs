@@ -23,9 +23,9 @@
 //! resolved the names of the allowed hosts. The fetcher is a tool with
 //! one run, executed again whenever its list changes (what it fetches is
 //! pinned, so it's computed from the list, like any run). Its files: `/in/list`, a curl config naming what to
-//! download (`url = "..."`, `output = "/out/<n>"`) and where its hosts
+//! download (`url = "..."`, `output = "/<n>"`) and where its hosts
 //! are (`resolve = "host:port:ip"`: the kernel's answers, so curl needs no
-//! DNS), `/out` for what it writes (its output), `/etc/hosts` with the
+//! DNS), what it writes at its root (its output), `/etc/hosts` with the
 //! same addresses. Files asked for while it runs go into the next
 //! execution. An execution the kernel aborts (out of RAM) is retried
 //! after a backoff, as for any run.
@@ -108,7 +108,7 @@ pub struct Fetch {
 enum State {
     /// Not in the cache: waits for the fetcher's next run.
     Missing,
-    /// In the fetcher's run, written to `/out/<n>`.
+    /// In the fetcher's run, written to `/<n>`.
     Running(usize),
     Here(Vec<u8>),
     Taken,
@@ -150,7 +150,7 @@ pub struct Downloads {
     /// What the fetcher is to fetch (`/in/list`), set before each run.
     input: &'static Source,
     /// The fetcher (a tool) and its run (made once its store is known),
-    /// executed again whenever the list changes; its output: `/out/<i>`.
+    /// executed again whenever the list changes; its output: `/<i>`.
     tool: &'static Tool,
     run: Cell<Option<&'static Run>>,
     /// Where it may connect, and its processes' sockets.
@@ -183,7 +183,7 @@ impl Downloads {
         // The fetcher's store paths: xtask puts their closures into the
         // cache before boot (it can't fetch itself).
         let curl_paths = purebin_machine::record!(".purebin_nix_prefetch", [crate::nix::NixPrefetch; 2], [crate::nix::NixPrefetch::new(CURL), crate::nix::NixPrefetch::new(CACERT)]);
-        let root = Tree::empty().dir("/out").file("/etc/passwd", b"root:x:0:0:root:/root:/bin/sh\n");
+        let root = Tree::empty().file("/etc/passwd", b"root:x:0:0:root:/root:/bin/sh\n");
         let input = Source::new();
         let outbound: &'static Outbound = Box::leak(Box::default());
         let entropy = purebin_posix::random::Entropy::open(purebin_posix::host_entropy!());
@@ -239,7 +239,6 @@ impl Downloads {
         // And the CA bundle.
         let armcap = leak_str(format!("OPENSSL_armcap={:#x}", openssl_armcap(purebin_machine::arch::hwcaps().0)).as_bytes());
         tool.env(Box::leak(alloc::vec![armcap, leak_str(format!("SSL_CERT_FILE={CACERT}/etc/ssl/certs/ca-bundle.crt").as_bytes())].into_boxed_slice()));
-        tool.keep(purebin_posix::fs::written_under(&["/out"]));
         let d: &'static Downloads = Box::leak(Box::new(Downloads {
             cache,
             net,
@@ -373,7 +372,7 @@ impl Downloads {
             }
         }
         for (i, f) in queue.iter().enumerate() {
-            list += &format!("url = {}\noutput = \"/out/{i}\"\n", quote(&f.url));
+            list += &format!("url = {}\noutput = \"/{i}\"\n", quote(&f.url));
         }
         match &queue[..] {
             [f] => purebin_machine::klog!("download: fetching {}", f.url),
@@ -402,7 +401,7 @@ impl Downloads {
         for f in queue {
             let State::Running(i) = *f.state.borrow() else { continue };
             // A copy: the fetcher's next run starts an empty layer.
-            let data = ran.read(&format!("/out/{i}")).map(|d| d.as_slice().to_vec());
+            let data = ran.read(&format!("/{i}")).map(|d| d.as_slice().to_vec());
             let ok = match &data {
                 Some(d) if f.hash.matches(d) => true,
                 Some(d) => {
