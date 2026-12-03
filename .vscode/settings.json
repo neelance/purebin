@@ -1,0 +1,10 @@
+{
+  // Check on save for the kernels' target, without test targets: for the
+  // host, records' ELF section names aren't valid Mach-O, and test
+  // targets link std, whose panic handler clashes with the kernel's.
+  // xtask (host only) is left to rust-analyzer's own analysis.
+  "rust-analyzer.check.overrideCommand": [
+    "cargo", "check", "--workspace", "--exclude", "xtask",
+    "--target", "aarch64-unknown-none-softfloat", "--message-format=json"
+  ]
+}
