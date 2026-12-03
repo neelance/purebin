@@ -13,3 +13,17 @@ panic = "abort"
 
 [profile.release]
 panic = "abort"
+
+# The network path's crates are optimized in debug builds too: without it
+# smoltcp, virtio-net and the bridge to programs' sockets hold a debug
+# kernel's network to a third of release's, which every kernel that
+# fetches pays. (Optimizing purebin-machine and purebin-posix as well made
+# a large transfer stall, reproducibly: not done.)
+[profile.dev.package.smoltcp]
+opt-level = 3
+
+[profile.dev.package.virtio-drivers]
+opt-level = 3
+
+[profile.dev.package.purebin-net]
+opt-level = 3
