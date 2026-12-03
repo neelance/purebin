@@ -12,15 +12,14 @@ on a Mac it runs natively against a scratch directory:
 
 ```bash
 clang -O2 -o files-host user/files.c
-mkdir -p root/data root/out && printf 'original contents\n' > root/data/in.txt
+mkdir -p root/data && printf 'original contents\n' > root/data/in.txt
 ./files-host root > expected.txt
 ```
 
 So `expected.txt` is what macOS's real file system does, not what our
 kernel does. The same run produces `expected_files/`: `root/data/in.txt`
-(edited in place) and `root/out/report.txt` (created). The kernel exports
-both (`files.export`) and `xtask test` compares them byte for byte. (On the
-host, `root/out/` must exist first; the kernel has no directories.)
+(edited in place) and `root/report.txt` (created). The kernel exports
+both (`files.export`) and `xtask test` compares them byte for byte.
 
 ## Shortcuts taken
 

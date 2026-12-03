@@ -3,7 +3,7 @@
 Two checkouts of octocat/Hello-World by commit: master (`7fd1a60b`, a
 README) and the `test` branch's commit (`b3cbd5bb`, a README and a
 CONTRIBUTING.md). The tool `show` (`user/show.c`: the first line of
-each file into `/out/result.txt`, "missing" if absent) has a run over
+each file into `/result.txt`, "missing" if absent) has a run over
 each tree at `/src`.
 
 A commit given at boot (`kernel_arg!`) or resolved from a branch isn't

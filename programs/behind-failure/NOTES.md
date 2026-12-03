@@ -1,7 +1,7 @@
 # behind-failure
 
 A program behind a failed run. The tool "fail" (`user/fail.c`) writes
-`/out/made.txt` and exits 2; the tool `show` (`user/show.c`) mounts
+`/made.txt` and exits 2; the tool `show` (`user/show.c`) mounts
 that run's output at `/made` and would print it. A run's output is ready
 only after a success (`Run::output`), so `show`'s run never executes and its
 status, the kernel's exit code, never becomes known. With no thread left,

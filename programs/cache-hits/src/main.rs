@@ -64,7 +64,7 @@ fn hits(k: &mut Kernel) -> &'static dyn ExitCode {
     let a = copy(k).run(&[], &[src.into()]);
     let b = copy(k).run(&[], &[src.into()]);
     // c, a run of its own, executes once b has its output (it mounts it).
-    let c = show(k).run(&[], &[src.into(), b.output().at("/out").into()]);
+    let c = show(k).run(&[], &[src.into(), b.output().into()]);
     // a's, b's and c's statuses, observed for each version of /src. For
     // the second, a and b decide again (the code is unknown until they
     // have), and c executes again with b's new output.
@@ -81,7 +81,7 @@ fn show(k: &mut Kernel) -> &'static Tool {
     Tool::new(k, "/bin/show", &["/src", "/b"], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().executable("/show", purebin_machine::include_aligned!("../bin/show")))
 }
 
-/// The tool "copy": `/src/in.txt` to `/out/copy.txt`, after a 50 ms sleep
+/// The tool "copy": `/src/in.txt` to `/copy.txt`, after a 50 ms sleep
 /// (`bin/copy`, from `user/copy.c`): the scheduler takes steps while an
 /// execution of it is in flight. Its root is a scratch tree.
 fn copy(k: &mut Kernel) -> &'static Tool {
@@ -89,7 +89,7 @@ fn copy(k: &mut Kernel) -> &'static Tool {
 }
 
 /// Part 2: runs of the tool "echo" (`user/echo.c`: its argument into
-/// `/out/said.txt`; no inputs, its root a scratch tree) with argv `one`
+/// `/said.txt`; no inputs, its root a scratch tree) with argv `one`
 /// and `two`; their report.
 fn argv(k: &mut Kernel) -> (&'static dyn ExitCode, impl Fn() + 'static) {
     let echo = Tool::new(k, "/bin/echo", &[], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().executable("/echo", purebin_machine::include_aligned!("../bin/echo")));
@@ -98,7 +98,7 @@ fn argv(k: &mut Kernel) -> (&'static dyn ExitCode, impl Fn() + 'static) {
     // Both runs' statuses; b's output.
     let ran = purebin_posix::graph::first_failure(&[a, b]);
     (ran, move || {
-        let said = b.output().tree().read("/out/said.txt");
+        let said = b.output().tree().read("/said.txt");
         let said = said.as_deref().unwrap_or(b"(nothing)\n");
         println!("b said: {}", core::str::from_utf8(said).unwrap_or("?").trim_end());
         println!("a: ran {}x, {} cache hits; b: ran {}x, {} cache hits", a.executions(), a.hits(), b.executions(), b.hits());
@@ -115,17 +115,17 @@ fn labelled(k: &mut Kernel) -> (&'static dyn ExitCode, impl Fn() + 'static) {
     let all = purebin_posix::graph::first_failure(&[a, b, c, d]);
     (all, move || {
         for (name, run, what) in [("a", a, "the first"), ("b", b, "the same"), ("c", c, "another /etc/conf.txt"), ("d", d, "another binary")] {
-            let out = run.output().tree().read("/out/conf.txt").map(|b| alloc::string::String::from_utf8_lossy(&b[..]).trim_end().into()).unwrap_or(alloc::string::String::from("-"));
+            let out = run.output().tree().read("/conf.txt").map(|b| alloc::string::String::from_utf8_lossy(&b[..]).trim_end().into()).unwrap_or(alloc::string::String::from("-"));
             println!("{name} ({what}): status {:?}, out: {out}", run.status());
         }
     })
 }
 
-/// The tool "conf" (`elf`: copies `/etc/conf.txt` to `/out/conf.txt`)
+/// The tool "conf" (`elf`: copies `/etc/conf.txt` to `/conf.txt`)
 /// with `conf` in its root (`Tool::root`), labelled "conf 2"; its run.
 fn conf(k: &mut Kernel, elf: &'static [u8], conf: &'static [u8]) -> &'static Run {
     let tool = Tool::new(k, "/bin/conf", &[], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().executable("/conf", elf));
-    tool.root(Tree::empty().file("/etc/conf.txt", conf)).identity("conf 2");
+    tool.root(Tree::empty().file("/etc/conf.txt", conf)).identity("conf 3");
     tool.run(&[], &[])
 }
 

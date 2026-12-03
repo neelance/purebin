@@ -1,6 +1,6 @@
 // The tool "join": reads /src/a.txt, says so on stderr, sleeps 50 ms (the
 // kernel is idle meanwhile: the harness edits an input), then reads
-// /src/b.txt and writes both to /out/out.txt.
+// /src/b.txt and writes both to /out.txt.
 #include <stdio.h>
 #include <time.h>
 
@@ -18,7 +18,7 @@ int main(void) {
     struct timespec ms50 = {0, 50 * 1000 * 1000};
     nanosleep(&ms50, 0);
     size_t nb = slurp("/src/b.txt", b, sizeof b);
-    FILE *out = fopen("/out/out.txt", "w");
+    FILE *out = fopen("/out.txt", "w");
     fwrite(a, 1, na, out);
     fwrite(b, 1, nb, out);
     fclose(out);

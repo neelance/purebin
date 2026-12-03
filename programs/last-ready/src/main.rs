@@ -20,7 +20,7 @@ purebin_machine::entry!(setup);
 
 /// What `run`'s output says (`/in.txt`), and how often it executed.
 fn show(name: &str, run: &'static Run) {
-    let out = run.output().tree().read("/out/in.txt").map(|b| alloc::string::String::from_utf8_lossy(&b[..]).trim_end().into()).unwrap_or(alloc::string::String::from("-"));
+    let out = run.output().tree().read("/in.txt").map(|b| alloc::string::String::from_utf8_lossy(&b[..]).trim_end().into()).unwrap_or(alloc::string::String::from("-"));
     println!("   {name}: status {:?}, executed {}x, output {out}", run.status(), run.executions());
 }
 
@@ -31,7 +31,7 @@ fn setup(k: &mut Kernel) {
     let copy = Tool::new(k, "/bin/copy", &["/"], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().executable("/copy", purebin_machine::include_aligned!("../bin/copy")));
     let args = &["/in.txt"];
     let check = copy.run(args, &[input.into()]);
-    let checked = check.output().at("/out");
+    let checked = check.output();
     let strict = copy.run(args, &[checked.into()]);
     let lenient = copy.run(args, &[purebin_posix::fs::last_ready(checked).into()]);
     // Known once all three succeeded, or as soon as one failed (strict

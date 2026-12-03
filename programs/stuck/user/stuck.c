@@ -5,7 +5,7 @@
 #include <unistd.h>
 
 int main(void) {
-    int fd = open("/out/empty", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    int fd = open("/empty", O_WRONLY | O_CREAT | O_TRUNC, 0644);
     close(fd);
     printf("waiting forever\n");
     fflush(stdout);

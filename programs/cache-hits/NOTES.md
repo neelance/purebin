@@ -7,7 +7,7 @@ header line in the output. `expected.txt` was written by hand.
 ## 1. Two tools, then their input edited
 
 `a` and `b` are runs of two tools with the same binary (`bin/copy`
-sleeps 50 ms, then copies `/src/in.txt` to `/out/copy.txt`; its root is
+sleeps 50 ms, then copies `/src/in.txt` to `/copy.txt`; its root is
 a scratch tree), the same arguments and the same inputs. Each executes:
 the action cache keys a run by its tool's position in the kernel, so
 another tool's records aren't a run's, whatever its binary (a tool's
@@ -21,7 +21,7 @@ tool's runs (part 3).
 ## 2. Runs that differ only in their arguments
 
 Two runs, `a` and `b`, of the tool `echo` (`user/echo.c`: its argument
-into `/out/said.txt`), with argv `one` and `two` and no inputs (a root,
+into `/said.txt`), with argv `one` and `two` and no inputs (a root,
 `Tool::root`). They read nothing that tells them apart: only the
 arguments do, so a run's key holds argv (and the environment): `b` is
 executed instead of taking `a`'s record. Kernel arguments that reach a

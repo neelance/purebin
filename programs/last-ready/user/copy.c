@@ -1,4 +1,4 @@
-// The tool "copy": the file argv[1] to /out/in.txt; fails (exit 1) if it
+// The tool "copy": the file argv[1] to /in.txt; fails (exit 1) if it
 // says "fail".
 #include <stdio.h>
 #include <string.h>
@@ -14,7 +14,7 @@ int main(int argc, char **argv) {
         fputs("copy: failing on purpose\n", stderr);
         return 1;
     }
-    FILE *o = fopen("/out/in.txt", "w");
+    FILE *o = fopen("/in.txt", "w");
     fwrite(s, 1, n, o);
     fclose(o);
     return 0;

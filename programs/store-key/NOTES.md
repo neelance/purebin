@@ -1,7 +1,7 @@
 # store-key
 
 The tool `version` (`user/version.c`: the version in
-`/src/package.json` into `/out/result.txt`) has two runs, with npm's
+`/src/package.json` into `/result.txt`) has two runs, with npm's
 tree (`lib/node_modules/npm` of its store path) at `/src`: `a` with Node
 26's npm, `b` with Node 24's (`purebin_node`'s pins). Both read the same
 paths, so only the tree's identity tells them apart: a tree inside a

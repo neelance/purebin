@@ -31,7 +31,7 @@ trying it by hand).
 - `fetch` (`bin/fetch`, a static C program from `user/fetch.c`, musl,
   `zig cc`) is an HTTP client in the same `Net`, a tool: it gets
   `http://127.0.0.1:8080/` and prints the status line and body, its
-  stdout its output (`tool.stdout_to("/out/response")`). Its input is
+  stdout its output (`tool.stdout_to("/response")`). Its input is
   `net.serving(8080, server)`: what the server serves, named by the
   server's identity (its key and the inputs its execution started
   with), so the client executes again only when that changes, and is

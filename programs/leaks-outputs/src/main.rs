@@ -1,5 +1,5 @@
 //! Kernel that checks trees don't leak: `writer`, a tool's run, writes
-//! 20 KiB to `/out` (its output, a tree) and is executed 100 times, with
+//! 20 KiB (its output, a tree) and is executed 100 times, with
 //! `/in`, a source the harness changes before each execution. The
 //! kernel's memory (heap bytes, RAM in use) after the 100th execution
 //! must equal that after the 10th: each new tree replaces the last, whose
@@ -38,7 +38,7 @@ fn setup(k: &mut Kernel) {
         });
     }).files("/bin", purebin_posix::fs::Tree::empty().executable("/writer", purebin_machine::include_aligned!("../bin/writer")));
     let run = writer.run(&[], &[input.into()]);
-    let out = run.output().at("/out");
+    let out = run.output();
     let first: &'static Cell<(usize, usize)> = alloc::boxed::Box::leak(alloc::boxed::Box::new(Cell::new((0, 0))));
     k.exit_code(purebin_posix::evaluate(purebin_timeline::steps(run, 100, move |n, _| {
         let size = out.tree().read("/data").map_or(0, |d| d.len());

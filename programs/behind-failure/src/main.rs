@@ -32,6 +32,6 @@ fn setup(k: &mut Kernel) {
             OPENAT => files.openat(),
         });
     }).files("/bin", purebin_posix::fs::Tree::empty().executable("/show", purebin_machine::include_aligned!("../bin/show")));
-    let shown = show.run(&[], &[made.output().at("/out").into()]); // its output: ready only after a success
+    let shown = show.run(&[], &[made.output().into()]); // its output: ready only after a success
     k.exit_code(purebin_posix::evaluate(shown));
 }

@@ -1,7 +1,7 @@
 # last-ready
 
 Three runs of the tool "copy" (`user/copy.c`: copies `/in.txt` to
-`/out/in.txt`, exits 1 if it says "fail"). `check` copies a
+`/in.txt`, exits 1 if it says "fail"). `check` copies a
 timeline's `/in.txt`; `strict` and `lenient` copy check's output on.
 
 - `strict` takes `check` (its output, ready only after a success). When

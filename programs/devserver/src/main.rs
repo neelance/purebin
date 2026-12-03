@@ -75,7 +75,7 @@ fn setup(k: &mut Kernel) {
         purebin_posix::process::startup(p);
         purebin_posix::fd::io(p, fds);
     }).files("/bin", purebin_posix::fs::Tree::empty().executable("/fetch", purebin_machine::include_aligned!("../bin/fetch")));
-    fetch.stdout_to("/out/response");
+    fetch.stdout_to("/response");
     let serving = s.net.serving(8080, s.server);
     let get = fetch.run(&[], &[serving.into()]);
     let tree = fetch.run(&["7001", "/api/files?path=/node_modules/is-odd"], &[s.net.serving(purebin_dashboard_files::PORT, s.files).into()]);
@@ -119,10 +119,10 @@ fn setup(k: &mut Kernel) {
     }));
 }
 
-/// What `run` (a `fetch`) printed: its output's `/out/response`.
+/// What `run` (a `fetch`) printed: its output's `/response`.
 fn response(run: &'static Run) -> String {
     let out = run.outcome().map(|(_, t)| t).unwrap_or_else(Tree::empty);
-    String::from_utf8_lossy(&out.read("/out/response").unwrap_or(purebin_machine::Bytes::EMPTY)).into_owned()
+    String::from_utf8_lossy(&out.read("/response").unwrap_or(purebin_machine::Bytes::EMPTY)).into_owned()
 }
 
 /// A client's answer for the version being observed: its run's status

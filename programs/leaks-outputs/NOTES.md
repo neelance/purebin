@@ -1,7 +1,7 @@
 # leaks-outputs
 
 `bin/writer` (from `user/writer.c`, built by xtask with zig), a tool's
-run, copies `/in/n` to `/out/n`, writes 20 KiB to `/out/data` and exits;
+run, copies `/in/n` to `/n`, writes 20 KiB to `/data` and exits;
 its output is a tree. The harness changes `/in/n` 100 times
 (`purebin_timeline::steps`), and each time the run is executed again. The
 kernel's memory (heap bytes in use, RAM in use) after the 100th
@@ -19,6 +19,6 @@ execution: each execution's view of it (a `TreeFs`) and the source's latest one 
 replaced every time, and the old ones are freed once the kernel is idle
 (`kernel::at_idle`). Leaking them instead shows +944 heap bytes per run.
 
-Each execution also makes a link, `/out/link` (`symlinkat`): link targets are
+Each execution also makes a link, `/link` (`symlinkat`): link targets are
 `Rc<[u8]>`, owned by the `Ram` and the trees that hold them (they were
 leaked `&'static` bytes: +16 heap bytes per run).

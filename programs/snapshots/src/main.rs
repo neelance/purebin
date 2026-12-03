@@ -20,7 +20,7 @@ purebin_machine::entry!(setup);
 
 /// What `run`'s output says.
 fn out(run: &'static Run) -> String {
-    run.output().tree().read("/out/copy.txt").map_or(String::from("-"), |b| String::from(String::from_utf8_lossy(&b).trim_end()))
+    run.output().tree().read("/copy.txt").map_or(String::from("-"), |b| String::from(String::from_utf8_lossy(&b).trim_end()))
 }
 
 fn setup(k: &mut Kernel) {

@@ -1,5 +1,5 @@
 // The tool "version": the "version" line of /src/package.json, into
-// /out/result.txt.
+// /result.txt.
 #include <stdio.h>
 #include <string.h>
 
@@ -17,7 +17,7 @@ int main(void) {
         break;
     }
     if (f) fclose(f);
-    FILE *out = fopen("/out/result.txt", "w");
+    FILE *out = fopen("/result.txt", "w");
     fprintf(out, "npm %s\n", version);
     fclose(out);
     return 0;
