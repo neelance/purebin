@@ -17,8 +17,7 @@ panic = "abort"
 # The network path's crates are optimized in debug builds too: without it
 # smoltcp, virtio-net and the bridge to programs' sockets hold a debug
 # kernel's network to a third of release's, which every kernel that
-# fetches pays. (Optimizing purebin-machine and purebin-posix as well made
-# a large transfer stall, reproducibly: not done.)
+# fetches pays.
 [profile.dev.package.smoltcp]
 opt-level = 3
 
@@ -27,3 +26,13 @@ opt-level = 3
 
 [profile.dev.package.purebin-net]
 opt-level = 3
+
+# The kernel's core (syscalls, memory, descriptors, files) at level 1:
+# nearly level 3's speed (a debug suite ~30% faster, large transfers
+# twice as fast) while keeping more for debugging (less inlining, more
+# variables kept); overflow checks and debug assertions stay on.
+[profile.dev.package.purebin-machine]
+opt-level = 1
+
+[profile.dev.package.purebin-posix]
+opt-level = 1

@@ -218,10 +218,10 @@ aarch64-unknown-linux-musl (Rust test programs). rustup is keg-only: prefix with
 - run/trace/test use the Mac's hypervisor (HVF) where there is one (Apple
   Silicon), else they emulate the CPU. `--emulate` asks for emulation
   (instruction tracing, a second check), `--accel` insists on HVF (what
-  each mode offers: xtask's module docs). The suite: ~11 s accelerated, ~45 s emulated
-  (the longest tests, `devserver` and `git-clone`, ~4 s, mostly the network;
+  each mode offers: xtask's module docs). The suite: ~8 s accelerated, ~30 s emulated
+  (the longest test, `git-clone`, ~5 s, mostly the network to GitHub;
   `gostuff`, whose binary Go from the Nix store builds in the kernel, takes
-  ~2 s once that build is cached, ~10 s accelerated and ~2 min emulated the
+  ~1 s once that build is cached, ~10 s accelerated and ~2 min emulated the
   first time on a machine).
 - `--release` (run/trace/test): builds with the release profile (the
   default is debug, which the suite's timings above are for).
