@@ -201,8 +201,8 @@ To write a kernel for a program, read `README.md` first.
 ## Commands
 
 Tools (Homebrew): rustup, qemu, zig (builds C test programs; xtask builds
-every program's binary from source before kernels), and Xcode's clang
-(`hello-asm`). Rust targets
+every program's binary from source before kernels), podman (for its
+gvproxy: kernels that connect out), and Xcode's clang (`hello-asm`). Rust targets
 (from rust-toolchain.toml): aarch64-unknown-none-softfloat (kernels),
 aarch64-unknown-linux-musl (Rust test programs). rustup is keg-only: prefix with `export PATH=/opt/homebrew/opt/rustup/bin:$PATH` if `cargo` is missing.
 
@@ -250,8 +250,10 @@ every `.purebin_*` section once per kernel (`Records`).
   section; xtask adds a read-only `virtio-9p-device` per directory.
 - Outbound destinations (`outbound!`, granted per program with
   `sockets.allow_outbound`): records in `.purebin_outbound`; only then does
-  xtask let the VM reach the network (no `restrict=on`). The kernel
-  resolves the names (QEMU's DNS) and refuses any other destination.
+  xtask give the VM a network out: gvproxy (gvisor-tap-vsock, as Podman
+  runs it; installed with Podman), a network stack in a process on the
+  Mac, its connections the Mac's own. The kernel resolves the names
+  (gvproxy's DNS) and refuses any other destination.
 - Real randomness (`host_entropy!`): xtask adds a `virtio-rng-device`.
 - Kernel arguments (`kernel_arg!`): records in `.purebin_kernel_args`;
   `xtask run/trace <program> name=value` checks the names and gives the
@@ -288,8 +290,8 @@ every `.purebin_*` section once per kernel (`Records`).
   one; `xtask/src/local_name.rs`) and prints URLs with that name.
   `purebin-net` listens there and never connects out through
   it. xtask prints every URL. A kernel with such a port runs until
-  stopped. QEMU's user-mode network is added only for outbound
-  destinations; nothing comes in through it.
+  stopped. gvproxy is added only for outbound destinations; nothing
+  comes in through it.
 - Exported files (`files.export`): the kernel announces their addresses on the
   second UART, then waits after the exit marker; xtask copies them out of
   guest RAM over a QMP socket (`pmemsave`) and quits QEMU.

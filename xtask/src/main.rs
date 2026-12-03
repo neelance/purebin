@@ -81,7 +81,7 @@ fn main() -> ExitCode {
         eprintln!("kernel arguments (name=value) are for run and trace");
         return ExitCode::from(2);
     }
-    // QEMU and vmnet-helper stop with xtask, whatever signal stops it.
+    // QEMU, vmnet-helper and gvproxy stop with xtask, whatever signal stops it.
     stop::install();
     let opts = Options {
         release: has("--release"),
@@ -209,7 +209,7 @@ fn hypervisor() -> bool {
 
 /// QEMU command: first UART on stdout (program output), second UART on stderr
 /// (kernel log, program stderr, file announcements, and the exit marker).
-fn qemu(records: &Records, cache_dir: &Path, fresh: bool, tmp: &Path, opts: &Options) -> Result<(Command, Option<Vmnet>), String> {
+fn qemu(records: &Records, cache_dir: &Path, fresh: bool, tmp: &Path, opts: &Options) -> Result<(Command, (Option<Vmnet>, Option<Gvproxy>)), String> {
     let kernel = &records.path;
     let mut cmd = Command::new("qemu-system-aarch64");
     if opts.accel {
@@ -291,14 +291,19 @@ fn qemu(records: &Records, cache_dir: &Path, fresh: bool, tmp: &Path, opts: &Opt
             eprintln!("[xtask] {what} → http://{host}:{}/", p.port);
         }
     }
-    if !outbound.is_empty() {
-        // QEMU's user-mode network, for the outbound destinations a kernel
-        // declares (`purebin_machine::outbound!`); the kernel lets programs connect
+    let gvproxy = if outbound.is_empty() {
+        None
+    } else {
+        // gvproxy's network, for the outbound destinations a kernel declares
+        // (`purebin_machine::outbound!`); the kernel lets programs connect
         // only there. Nothing comes in this way.
         eprintln!("[xtask] the kernel may connect to: {}", outbound.join(", "));
-        cmd.arg("-netdev").arg("user,id=net0");
+        let g = Gvproxy::start(tmp)?;
+        let path = g.socket.display().to_string().replace(',', ",,");
+        cmd.arg("-netdev").arg(format!("stream,id=net0,server=off,addr.type=unix,addr.path={path}"));
         cmd.args(["-device", "virtio-net-device,netdev=net0"]);
-    }
+        Some(g)
+    };
     for (i, (dir, tag)) in shares.iter().enumerate() {
         // QEMU option values escape a comma by doubling it.
         let path = dir.display().to_string().replace(',', ",,");
@@ -315,7 +320,73 @@ fn qemu(records: &Records, cache_dir: &Path, fresh: bool, tmp: &Path, opts: &Opt
         cmd.arg("-fsdev").arg(format!("local,id=cache,path={path},security_model=none"));
         cmd.args(["-device", "virtio-9p-device,fsdev=cache,mount_tag=purebin-cache"]);
     }
-    Ok((cmd, vmnet))
+    Ok((cmd, (vmnet, gvproxy)))
+}
+
+/// gvproxy (gvisor-tap-vsock's, as Podman runs it) for one boot: a
+/// network stack in a process on the Mac that turns the kernel's
+/// connections into the Mac's own (its routes, VPNs and resolver). The
+/// kernel is `10.0.2.15`, the gateway and DNS `10.0.2.2`
+/// (`purebin-net`'s `host.rs`). QEMU's card reaches it over a stream
+/// socket. Stopped on drop.
+struct Gvproxy {
+    process: std::process::Child,
+    /// The socket QEMU connects to.
+    socket: PathBuf,
+}
+
+impl Gvproxy {
+    fn start(tmp: &Path) -> Result<Gvproxy, String> {
+        let bin = gvproxy().ok_or("the kernel connects out, which needs gvproxy: brew install podman (it comes with Podman)")?;
+        let socket = tmp.join("gvproxy.sock");
+        if socket.as_os_str().len() > 100 {
+            return Err(format!("{}: too long for a socket path (the temp dir is too deep)", socket.display()));
+        }
+        let log = tmp.join("gvproxy.log");
+        let log_file = std::fs::File::create(&log).map_err(|e| format!("{}: {e}", log.display()))?;
+        let mut process = Command::new(&bin)
+            .args(["-subnet", "10.0.2.0/24", "-gatewayIP", "10.0.2.2", "-deviceIP", "10.0.2.15"])
+            .args(["-ssh-port", "-1"]) // no port on the Mac forwarded to the kernel's SSH
+            .arg("-listen-qemu")
+            .arg(format!("unix://{}", socket.display()))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(log_file)
+            .spawn()
+            .map_err(|e| format!("{}: {e}", bin.display()))?;
+        stop::child(process.id());
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !socket.exists() {
+            if process.try_wait().ok().flatten().is_some() || std::time::Instant::now() > deadline {
+                let _ = process.kill();
+                let _ = process.wait();
+                stop::forget_child(process.id());
+                let err = std::fs::read_to_string(&log).unwrap_or_default();
+                return Err(format!("gvproxy didn't start: {}", err.trim()));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(Gvproxy { process, socket })
+    }
+}
+
+impl Drop for Gvproxy {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+        stop::forget_child(self.process.id());
+    }
+}
+
+/// gvproxy, if installed: Podman's (Homebrew puts it in libexec, Podman's
+/// installer in `/opt/podman`), else one on the `PATH`.
+fn gvproxy() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    ["/opt/homebrew/opt/podman/libexec/podman/gvproxy", "/usr/local/opt/podman/libexec/podman/gvproxy", "/opt/podman/bin/gvproxy"]
+        .iter()
+        .map(PathBuf::from)
+        .chain(std::env::split_paths(&path).map(|d| d.join("gvproxy")))
+        .find(|p| p.exists())
 }
 
 /// vmnet-helper (Homebrew, `nirs/vmnet-helper`; macOS 26+, no root)
@@ -669,7 +740,7 @@ fn boot(records: &Records, capture: bool, timeout: Option<Duration>, opts: &Opti
     // own (`uses_cache`).
     let cache_dir = root().join("target").join("purebin-cache");
     nix_prefetch(records, &cache_dir)?;
-    let (mut cmd, _vmnet) = qemu(records, &cache_dir, capture, &tmp.0, opts)?;
+    let (mut cmd, _networks) = qemu(records, &cache_dir, capture, &tmp.0, opts)?;
     cmd.arg("-qmp").arg(format!("unix:{},server=on,wait=off", socket.display()));
     cmd.stderr(Stdio::piped());
     if capture {

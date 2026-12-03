@@ -212,7 +212,7 @@ impl Net {
         Box::leak(Box::new(Net { ports: RefCell::new(BTreeMap::new()), next_ephemeral: Cell::new(32768), outbound: RefCell::default(), host: OnceCell::new() }))
     }
 
-    /// Resolves `dest`'s name (QEMU's DNS, through the network device) for
+    /// Resolves `dest`'s name (gvproxy's DNS, through the network device) for
     /// a program allowed to connect there ([`Sockets::allow_outbound`]).
     /// Harnesses call it in `setup` when the programs allowed to connect
     /// there are made later (processes started by exec), so that the name
@@ -245,7 +245,7 @@ impl Net {
     }
 
     /// `root` with `/etc/hosts` (the allowed hosts' addresses), as a
-    /// variable: ready once every name resolved (QEMU's DNS, at boot).
+    /// variable: ready once every name resolved (gvproxy's DNS, at boot).
     /// A tool's root or input: its runs execute once the names are known.
     pub fn with_hosts(&'static self, root: purebin_posix::fs::Tree) -> &'static dyn purebin_posix::fs::Var {
         Box::leak(Box::new(WithHosts { net: self, root, tree: core::cell::OnceCell::new() }))
@@ -955,7 +955,7 @@ impl purebin_graph::Node for WithHosts {
     fn ready(&self) -> bool {
         self.net.outbound_resolved()
     }
-    /// Waits for QEMU's DNS.
+    /// Waits for gvproxy's DNS.
     fn advance(&self) -> purebin_graph::Step {
         purebin_graph::Step::WaitsOutside
     }

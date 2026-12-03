@@ -13,7 +13,8 @@ one may make and how they are answered, which files exist, and how the
 programs are wired together. Like an LLM's harness, it decides what the
 program can see and do. Everything about a kernel is in its harness.
 
-Needs (Homebrew): rustup, qemu, zig (to build C test programs). Details
+Needs (Homebrew): rustup, qemu, zig (to build C test programs), podman
+(for its gvproxy: kernels that connect out). Details
 on the repository's layout and channels: `CLAUDE.md`; deferred
 improvements: `docs/IDEAS.md`. `cargo doc` in `crates/purebin-all`
 builds the docs of every crate: most of what a harness uses is

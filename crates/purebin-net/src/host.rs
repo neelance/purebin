@@ -4,8 +4,9 @@
 //! connection from the host like one from another program.
 //!
 //! Up to two cards ("links"):
-//! - QEMU's user-mode network (10.0.2.15): outbound connections and DNS
-//!   (only to declared destinations). Nothing comes in this way.
+//! - The network out (10.0.2.15; gvproxy on the host, which xtask starts):
+//!   outbound connections and DNS (only to declared destinations).
+//!   Nothing comes in this way.
 //! - The kernel's own address on a network only the host reaches (vmnet,
 //!   through vmnet-helper), when xtask sets one up: incoming connections
 //!   to the declared ports, at their own numbers. Nothing goes out
@@ -33,11 +34,11 @@ use virtio_drivers::transport::mmio::MmioTransport;
 use super::{Addr, CAPACITY, Net, Stream};
 use purebin_machine::subsystem::Subsystem;
 
-/// The guest's address on QEMU's user-mode network, and its gateway.
+/// The kernel's address on the network out, and its gateway.
 const GUEST_IP: [u8; 4] = [10, 0, 2, 15];
 const GATEWAY_IP: [u8; 4] = [10, 0, 2, 2];
-/// QEMU's DNS forwarder on the user-mode network.
-const DNS_IP: [u8; 4] = [10, 0, 2, 3];
+/// The DNS server on the network out: gvproxy's, at the gateway.
+const DNS_IP: [u8; 4] = GATEWAY_IP;
 /// Listening TCP sockets kept per port reachable from the host (each accepts one
 /// connection; a browser opens several at once).
 const SPARE_LISTENERS: usize = 8;
@@ -111,8 +112,8 @@ struct Link {
 }
 
 struct Inner {
-    /// QEMU's user-mode network: outbound connections and DNS.
-    user: Option<Link>,
+    /// The network out: outbound connections and DNS.
+    out: Option<Link>,
     /// The kernel's own address, for incoming connections only.
     own: Option<Link>,
     ports: Vec<u16>,
@@ -321,7 +322,7 @@ impl HostNet {
         static TAKEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
         assert!(!TAKEN.swap(true, core::sync::atomic::Ordering::Relaxed), "a second purebin_net::Net reaches the host: use one Net for every outbound destination and port reachable from the host");
         let own_address = own_address();
-        let (mut user, mut own) = (None, None);
+        let (mut out, mut own) = (None, None);
         for slot in purebin_machine::virtio::devices(DeviceType::Network) {
             let mac: [u8; 6] = core::array::from_fn(|i| slot.config(i));
             match own_address {
@@ -329,31 +330,31 @@ impl HostNet {
                     // No route: nothing goes out this way.
                     own = Some(Link::new(slot, ip, prefix, None));
                 }
-                _ if user.is_none() => user = Some(Link::new(slot, GUEST_IP, 24, Some(GATEWAY_IP))),
+                _ if out.is_none() => out = Some(Link::new(slot, GUEST_IP, 24, Some(GATEWAY_IP))),
                 _ => {}
             }
         }
-        assert!(user.is_some() || own.is_some(), "no network device: ports reachable from the host and outbound destinations need the kernel started by xtask");
+        assert!(out.is_some() || own.is_some(), "no network device: ports reachable from the host and outbound destinations need the kernel started by xtask");
         if let Some((_, [a, b, c, d], _)) = own_address {
             assert!(own.is_some(), "network: xtask named a card for {a}.{b}.{c}.{d}, but there is none with its MAC address");
             purebin_machine::klog!("network: reachable from the host at {a}.{b}.{c}.{d}");
         }
         let host: &'static HostNet = Box::leak(Box::new(HostNet {
             net,
-            inner: RefCell::new(Inner { user, own, ports: Vec::new(), accepted: 0, outbound: 0, dns: None, queries: Vec::new(), next_local_port: 49152 }),
+            inner: RefCell::new(Inner { out, own, ports: Vec::new(), accepted: 0, outbound: 0, dns: None, queries: Vec::new(), next_local_port: 49152 }),
         }));
         purebin_machine::subsystem::register_subsystem(host);
         host
     }
 
-    /// Opens a connection to `to` (outside the VM, through the user-mode
+    /// Opens a connection to `to` (outside the VM, through the network
     /// network): the program's end of a stream; data written before it's
     /// established waits in the stream.
     pub(super) fn connect(&self, to: Addr) -> Result<Stream, purebin_machine::Errno> {
         let mut inner = self.inner.borrow_mut();
         let inner = &mut *inner;
         let port = inner.next_local_port;
-        let Some(link) = inner.user.as_mut() else { return Err(purebin_machine::Errno::ENETUNREACH) };
+        let Some(link) = inner.out.as_mut() else { return Err(purebin_machine::Errno::ENETUNREACH) };
         inner.next_local_port = if port == 65535 { 49152 } else { port + 1 };
         let mut s = tcp::Socket::new(tcp::SocketBuffer::new(vec![0; TCP_BUFFER]), tcp::SocketBuffer::new(vec![0; TCP_BUFFER]));
         s.set_ack_delay(None);
@@ -367,14 +368,14 @@ impl HostNet {
         Ok(program_end)
     }
 
-    /// Starts DNS queries (on the user-mode network) for allowed hosts not
+    /// Starts DNS queries (on the network out) for allowed hosts not
     /// resolved yet, and takes the answers that came.
     fn resolve(&self, inner: &mut Inner) {
         let mut out = self.net.outbound.borrow_mut();
         if out.iter().all(|o| o.ips.is_some()) {
             return;
         }
-        let Some(link) = inner.user.as_mut() else {
+        let Some(link) = inner.out.as_mut() else {
             for o in out.iter_mut().filter(|o| o.ips.is_none()) {
                 purebin_machine::klog!("network: {} can't be reached: no network for outbound connections", o.host);
                 o.ips = Some(Vec::new());
@@ -426,7 +427,7 @@ impl Subsystem for HostNet {
         let mut inner = self.inner.borrow_mut();
         let inner = &mut *inner;
         let mut woke = false;
-        if let Some(link) = inner.user.as_mut() {
+        if let Some(link) = inner.out.as_mut() {
             woke |= link.pump(self.net, &mut inner.accepted);
         }
         if let Some(link) = inner.own.as_mut() {
@@ -440,7 +441,7 @@ impl Subsystem for HostNet {
                 link.keep_listening(port);
             }
         }
-        for link in [inner.user.as_mut(), inner.own.as_mut()].into_iter().flatten() {
+        for link in [inner.out.as_mut(), inner.own.as_mut()].into_iter().flatten() {
             link.iface.poll(now(), &mut link.device, &mut link.sockets);
         }
         woke

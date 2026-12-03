@@ -1,5 +1,5 @@
 //! Stopping cleanly on SIGINT, SIGTERM and SIGHUP: the processes xtask
-//! started (QEMU, vmnet-helper) are stopped and its temp dirs removed,
+//! started (QEMU, vmnet-helper, gvproxy) are stopped and its temp dirs removed,
 //! whoever sent the signal. Ctrl-C reached them anyway (the terminal
 //! signals the whole process group); `kill <xtask>` or a closed terminal
 //! didn't, and left QEMU and vmnet-helper running.
