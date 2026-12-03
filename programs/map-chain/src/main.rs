@@ -35,7 +35,8 @@ fn setup(k: &mut Kernel) {
         ("make b.def fail (its gen fails: its size waits)", v4),
         ("put back b.def (gen from the cache; size's result stands)", v5),
     ]);
-    let cache = purebin_host::cache::open(purebin_host::host_cache!());
+    let net = purebin_net::Net::new();
+    let cache = purebin_host::cache::open(k, net, purebin_host::host_cache!());
     cache.use_for_runs(); // every run answered from the cache when it can be
 
     let generate = Tool::new(k, "/bin/gen", &["/"], |p, fds, files| {

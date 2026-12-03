@@ -1,0 +1,532 @@
+//! The cache's reads and writes on a remote cache, as gRPC calls
+//! (`crate::remote`): a cycle takes the writes queued and does them, then
+//! reads what lookups asked for, in rounds of calls the proxy does at
+//! once:
+//! 1. which blobs to write the server lacks (`FindMissingBlobs`), and
+//!    the lists lines are added to (`GetActionResult`);
+//! 2. the writes: blobs it lacks (`BatchUpdateBlobs`, a large one with
+//!    ByteStream), records (`UpdateActionResult`), lists with their new
+//!    lines;
+//! 3. the reads: records (`GetActionResult`, inlined), blobs
+//!    (`BatchReadBlobs`, a large one with ByteStream, zstd-compressed);
+//! 4. a record too large to be inlined: its blob.
+//!
+//! Lookups that ask for more meanwhile wait for the next cycle. Blobs
+//! read are checked against their hash and size; anything that fails
+//! counts as missing (a later miss, never a wrong result).
+
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::format;
+use alloc::rc::Rc;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use super::{Cache, Lookup, Write};
+use crate::remote::{self, Call, NOT_FOUND, Remote, Reply, msg};
+use purebin_machine::hash::{hex, sha256};
+
+/// A blob larger than this goes with ByteStream, in chunks of this size;
+/// smaller ones in batch calls of up to `BATCH` bytes (the server takes
+/// messages of 4 MiB).
+const CHUNK: usize = 1 << 20;
+const BATCH: usize = 3 << 20;
+/// Digests per `FindMissingBlobs` call.
+const FIND: usize = 4096;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Stage {
+    Check,
+    Write,
+    Read,
+    Follow,
+    Done,
+}
+
+/// Something read for a lookup: entry `path` in its `got`, the blob
+/// `hash` of `size` bytes (a blob's own, or a large record's).
+struct Target {
+    lookup: Rc<Lookup>,
+    path: Vec<u8>,
+    hash: Vec<u8>,
+    size: u64,
+}
+
+/// What a call of the round in flight is for.
+enum Then {
+    Missing,
+    /// The list at a path, for lines added to it.
+    List(Vec<u8>),
+    /// Writes: their paths, for reports.
+    Wrote(Vec<Vec<u8>>),
+    /// A blob written with ByteStream: its path and size.
+    Streamed(Vec<u8>, u64),
+    Record(Rc<Lookup>, Vec<u8>),
+    Blobs(Vec<Target>),
+    Stream(Target),
+}
+
+pub(super) struct Cycle {
+    stage: Stage,
+    writes: Vec<Write>,
+    /// Blob hashes the server lacks; `None` if it couldn't say (all are
+    /// written).
+    missing: Option<BTreeSet<Vec<u8>>>,
+    /// The lists lines are added to, as read (`None`: couldn't be).
+    lists: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+    /// Lookups whose entries this cycle reads.
+    lookups: Vec<Rc<Lookup>>,
+    /// Large records' blobs, read last.
+    follow: Vec<Target>,
+    then: Vec<Then>,
+    /// When it began (`uptime_ns`).
+    began: u64,
+    /// The round in flight: its stage, when it was sent, its calls.
+    round: Option<(Stage, u64, usize)>,
+}
+
+/// A remote cache's counters (the summary) and the timeline (a line per
+/// round while `TIMELINE`).
+#[derive(Default)]
+pub(super) struct Stats {
+    cycles: u64,
+    /// Time with a cycle under way.
+    cycling_ns: u64,
+    /// Per stage (check, write, read, follow): rounds, their calls, the
+    /// time from sending to the last answer.
+    rounds: [(u64, u64, u64); 4],
+    /// Time spent preparing rounds (encoding, the batch file) and taking
+    /// answers (decoding, hashing blobs).
+    preparing_ns: u64,
+    answering_ns: u64,
+    /// Lookups done, their time from being queued to being done, the
+    /// longest.
+    lookups: u64,
+    waited_ns: u64,
+    longest_ns: u64,
+}
+
+/// A klog line per round, with times (the proxy prints its side).
+const TIMELINE: bool = false;
+
+fn ms(ns: u64) -> u64 {
+    ns / 1_000_000
+}
+
+impl Stats {
+    pub(super) fn report(&self, r: &Remote) {
+        let (batches, out) = r.sent.get();
+        purebin_machine::klog!(
+            "  remote cache: {} cycles under way {} ms (proxy connected at {} ms); {batches} batches, {} KiB out, {} KiB in",
+            self.cycles,
+            ms(self.cycling_ns),
+            ms(r.connected.get()),
+            out >> 10,
+            r.received.get() >> 10
+        );
+        let names = ["check", "write", "read", "follow"];
+        let mut line = String::new();
+        for (name, (n, calls, ns)) in names.iter().zip(self.rounds) {
+            line += &format!(" {name} {n} ({calls} calls, {} ms);", ms(ns));
+        }
+        purebin_machine::klog!("  remote cache rounds:{line} kernel: {} ms preparing, {} ms taking answers", ms(self.preparing_ns), ms(self.answering_ns));
+        purebin_machine::klog!("  remote cache lookups: {} done, {} ms waited in all, longest {} ms", self.lookups, ms(self.waited_ns), ms(self.longest_ns));
+    }
+}
+
+impl Cycle {
+    /// True until its writes are done.
+    pub(super) fn writing(&self) -> bool {
+        matches!(self.stage, Stage::Check | Stage::Write)
+    }
+}
+
+impl Cache {
+    /// Through the proxy: takes the answers that came; once the round in
+    /// flight is answered, sends the next (a new cycle when one ends and
+    /// there's more to do).
+    pub(super) fn serve_remote(&self, remote: &Remote) -> bool {
+        let now = purebin_machine::clock::uptime_ns;
+        let t = now();
+        let mut moved = remote.pump(&mut |i, reply| self.answered(i, reply));
+        if moved {
+            self.stats.borrow_mut().answering_ns += now() - t;
+        }
+        if remote.busy() {
+            return moved;
+        }
+        if let Some(c) = self.cycle.borrow_mut().as_mut()
+            && let Some((stage, sent, calls)) = c.round.take()
+        {
+            c.then.clear(); // the round's calls are all answered
+            let t = now();
+            let mut st = self.stats.borrow_mut();
+            let r = &mut st.rounds[stage as usize];
+            *r = (r.0 + 1, r.1 + calls as u64, r.2 + (t - sent));
+            if TIMELINE {
+                purebin_machine::klog!("cache: {stage:?} round at {} ms: {calls} calls answered in {} ms", ms(sent), ms(t - sent));
+            }
+        }
+        loop {
+            let t = now();
+            if self.cycle.borrow().is_none() {
+                let writes = core::mem::take(&mut *self.writes.borrow_mut());
+                if writes.is_empty() && self.lookups.borrow().is_empty() {
+                    return moved;
+                }
+                *self.cycle.borrow_mut() = Some(Cycle { stage: Stage::Check, writes, missing: Some(BTreeSet::new()), lists: BTreeMap::new(), lookups: Vec::new(), follow: Vec::new(), then: Vec::new(), began: t, round: None });
+            }
+            if let Some(calls) = self.next_round() {
+                let stage = self.cycle.borrow().as_ref().unwrap().stage;
+                // `next_round` moved on past the round's own stage.
+                let stage = match stage {
+                    Stage::Write => Stage::Check,
+                    Stage::Read => Stage::Write,
+                    Stage::Follow => Stage::Read,
+                    _ => Stage::Follow,
+                };
+                if !remote.send(&calls) {
+                    purebin_machine::klog!("cache: no RAM for a batch of {} calls: dropped", calls.len());
+                    self.cycle.borrow_mut().as_mut().unwrap().then.clear();
+                    continue;
+                }
+                let sent = now();
+                self.cycle.borrow_mut().as_mut().unwrap().round = Some((stage, sent, calls.len()));
+                self.stats.borrow_mut().preparing_ns += sent - t;
+                return true;
+            }
+            // The cycle is done: its lookups compute again, unless they
+            // asked for more meanwhile.
+            let c = self.cycle.borrow_mut().take().unwrap();
+            let t = now();
+            let mut st = self.stats.borrow_mut();
+            st.cycles += 1;
+            st.cycling_ns += t - c.began;
+            drop(st);
+            for l in c.lookups {
+                if l.want.borrow().is_empty() {
+                    l.queued.set(false);
+                    let waited = t - l.since.get();
+                    let mut st = self.stats.borrow_mut();
+                    st.lookups += 1;
+                    st.waited_ns += waited;
+                    st.longest_ns = st.longest_ns.max(waited);
+                } else if !self.lookups.borrow().iter().any(|q| Rc::ptr_eq(q, &l)) {
+                    self.lookups.borrow_mut().push(l);
+                }
+            }
+            moved = true;
+        }
+    }
+
+    /// The next round's calls, moving through the stages; `None` once
+    /// the cycle is done.
+    fn next_round(&self) -> Option<Vec<Call>> {
+        let mut cycle = self.cycle.borrow_mut();
+        let c = cycle.as_mut().unwrap();
+        loop {
+            let mut calls = Vec::new();
+            match c.stage {
+                Stage::Check => self.check(c, &mut calls),
+                Stage::Write => self.write_round(c, &mut calls),
+                Stage::Read => {
+                    let lookups = core::mem::take(&mut *self.lookups.borrow_mut());
+                    let mut targets = Vec::new();
+                    for l in lookups {
+                        for (path, size) in core::mem::take(&mut *l.want.borrow_mut()) {
+                            l.want_sizes.borrow_mut().insert(path.clone(), size);
+                            match path.strip_prefix(b"ac/") {
+                                Some(key) => {
+                                    let req = msg::GetActionResultRequest { action_digest: Some(remote::record_digest(key)), inline_stdout: true };
+                                    calls.push(call(remote::GET_RESULT, &req));
+                                    c.then.push(Then::Record(l.clone(), path));
+                                }
+                                None => {
+                                    let hash = path.strip_prefix(b"cas/").unwrap_or(&path).to_vec();
+                                    targets.push(Target { lookup: l.clone(), path, hash, size });
+                                }
+                            }
+                        }
+                        c.lookups.push(l);
+                    }
+                    read_blobs(targets, &mut calls, &mut c.then);
+                }
+                Stage::Follow => read_blobs(core::mem::take(&mut c.follow), &mut calls, &mut c.then),
+                Stage::Done => return None,
+            }
+            c.stage = match c.stage {
+                Stage::Check => Stage::Write,
+                Stage::Write => Stage::Read,
+                Stage::Read => Stage::Follow,
+                _ => Stage::Done,
+            };
+            if !calls.is_empty() {
+                return Some(calls);
+            }
+        }
+    }
+
+    /// Round 1: which blobs the server lacks; the lists to add lines to.
+    fn check(&self, c: &mut Cycle, calls: &mut Vec<Call>) {
+        let mut digests = Vec::new();
+        for w in &c.writes {
+            match w {
+                Write::Put(path, data) => {
+                    if let Some(hash) = path.strip_prefix(b"cas/") {
+                        digests.push(remote::digest(hash, data.as_slice().len() as u64));
+                    }
+                }
+                Write::Add(path, _) => {
+                    if !c.lists.contains_key(path) {
+                        c.lists.insert(path.clone(), None);
+                        let key = path.strip_prefix(b"ac/").unwrap_or(path);
+                        let req = msg::GetActionResultRequest { action_digest: Some(remote::record_digest(key)), inline_stdout: true };
+                        calls.push(call(remote::GET_RESULT, &req));
+                        c.then.push(Then::List(path.clone()));
+                    }
+                }
+            }
+        }
+        for chunk in digests.chunks(FIND) {
+            calls.push(call(remote::FIND_MISSING, &msg::FindMissingBlobsRequest { blob_digests: chunk.to_vec() }));
+            c.then.push(Then::Missing);
+        }
+    }
+
+    /// Round 2: the writes (the last of a record's, each blob once).
+    fn write_round(&self, c: &mut Cycle, calls: &mut Vec<Call>) {
+        let writes = core::mem::take(&mut c.writes);
+        let mut blobs: Vec<(&[u8], &[u8])> = Vec::new();
+        let mut records: BTreeMap<&[u8], &[u8]> = BTreeMap::new();
+        let mut lines: BTreeMap<&[u8], Vec<&[u8]>> = BTreeMap::new();
+        for w in &writes {
+            match w {
+                Write::Put(path, data) => match path.strip_prefix(b"cas/") {
+                    Some(hash) => {
+                        let wanted = c.missing.as_ref().is_none_or(|m| m.contains(hash));
+                        if wanted && !blobs.iter().any(|(h, _)| *h == hash) {
+                            blobs.push((hash, data.as_slice()));
+                        }
+                    }
+                    None => {
+                        records.insert(path, data.as_slice());
+                    }
+                },
+                Write::Add(path, line) => lines.entry(path).or_default().push(line),
+            }
+        }
+        // Blobs: large ones streamed, the rest in batches.
+        let mut group: Vec<(&[u8], &[u8])> = Vec::new();
+        let mut group_bytes = 0;
+        let flush = |group: &mut Vec<(&[u8], &[u8])>, calls: &mut Vec<Call>, then: &mut Vec<Then>| {
+            if group.is_empty() {
+                return;
+            }
+            let mut body = Vec::new();
+            remote::update_blobs(&mut body, group);
+            calls.push(Call { path: remote::UPDATE_BLOBS, body, unzstd: 0 });
+            then.push(Then::Wrote(group.iter().map(|(h, _)| [&b"cas/"[..], h].concat()).collect()));
+            group.clear();
+        };
+        for (hash, data) in blobs {
+            if data.len() > CHUNK {
+                let mut body = Vec::new();
+                self.temp.set(self.temp.get() + 1);
+                let resource = format!("uploads/{}/blobs/{}/{}", upload_id(hash, self.temp.get()), String::from_utf8_lossy(hash), data.len());
+                for (i, chunk) in data.chunks(CHUNK).enumerate() {
+                    let offset = i * CHUNK;
+                    let head = msg::WriteHead { resource_name: if i == 0 { resource.clone() } else { String::new() }, write_offset: offset as i64, finish_write: offset + chunk.len() == data.len() };
+                    remote::write_request(&mut body, &head, chunk);
+                }
+                calls.push(Call { path: remote::WRITE, body, unzstd: 0 });
+                c.then.push(Then::Streamed([&b"cas/"[..], hash].concat(), data.len() as u64));
+                continue;
+            }
+            if group_bytes + data.len() > BATCH {
+                flush(&mut group, calls, &mut c.then);
+                group_bytes = 0;
+            }
+            group_bytes += data.len();
+            group.push((hash, data));
+        }
+        flush(&mut group, calls, &mut c.then);
+        // Records, and lists with their new lines.
+        let mut put = |path: &[u8], data: Vec<u8>, calls: &mut Vec<Call>| {
+            let key = path.strip_prefix(b"ac/").unwrap_or(path);
+            let req = msg::UpdateActionResultRequest { action_digest: Some(remote::record_digest(key)), action_result: Some(msg::ActionResult { stdout_raw: data, stdout_digest: None }) };
+            calls.push(call(remote::UPDATE_RESULT, &req));
+            c.then.push(Then::Wrote(alloc::vec![path.to_vec()]));
+        };
+        for (path, data) in records {
+            put(path, data.to_vec(), calls);
+        }
+        for (path, new) in lines {
+            let Some(Some(mut list)) = c.lists.get(path).cloned() else {
+                purebin_machine::klog!("cache: {} couldn't be read: not added to", String::from_utf8_lossy(path));
+                continue;
+            };
+            let before = list.len();
+            for line in new {
+                if !list.split(|&b| b == b'\n').any(|l| l == line) {
+                    list.extend_from_slice(line);
+                    list.push(b'\n');
+                }
+            }
+            if list.len() != before {
+                put(path, list, calls);
+            }
+        }
+    }
+
+    /// Call `i` of the round in flight was answered.
+    fn answered(&self, i: usize, reply: Reply) {
+        let mut cycle = self.cycle.borrow_mut();
+        let c = cycle.as_mut().expect("cache: an answer without a cycle");
+        let then = core::mem::replace(&mut c.then[i], Then::Missing);
+        match then {
+            Then::Missing => match reply.decode::<msg::FindMissingBlobsResponse>() {
+                Some(r) => {
+                    if let Some(m) = c.missing.as_mut() {
+                        m.extend(r.missing_blob_digests.into_iter().map(|d| d.hash.into_bytes()));
+                    }
+                }
+                None => c.missing = None,
+            },
+            Then::List(path) => {
+                let list = match (reply.status, reply.decode::<msg::ActionResult>()) {
+                    (NOT_FOUND, _) => Some(Vec::new()),
+                    (_, Some(r)) if r.stdout_raw.is_empty() && r.stdout_digest.as_ref().is_some_and(|d| d.size_bytes > 0) => None, // too large to inline: lists aren't
+                    (_, Some(r)) => Some(r.stdout_raw),
+                    _ => None,
+                };
+                c.lists.insert(path, list);
+            }
+            Then::Wrote(paths) => {
+                let ok = reply.status == 0
+                    && match reply.decode::<msg::BatchUpdateBlobsResponse>() {
+                        // Its per-blob statuses (other calls' answers decode to no responses).
+                        Some(r) => r.responses.iter().all(|r| r.status.as_ref().is_none_or(|s| s.code == 0)),
+                        None => true,
+                    };
+                if !ok {
+                    purebin_machine::klog!("cache: writing {} failed (gRPC status {})", String::from_utf8_lossy(&paths[0]), reply.status);
+                }
+            }
+            Then::Streamed(path, size) => {
+                if reply.decode::<msg::WriteResponse>().is_none_or(|r| r.committed_size as u64 != size) {
+                    purebin_machine::klog!("cache: writing {} failed (gRPC status {})", String::from_utf8_lossy(&path), reply.status);
+                }
+            }
+            Then::Record(l, path) => match (reply.status, reply.decode::<msg::ActionResult>()) {
+                (_, Some(r)) => match r.stdout_digest {
+                    Some(d) if r.stdout_raw.is_empty() && d.size_bytes > 0 => {
+                        let size = d.size_bytes as u64;
+                        c.follow.push(Target { lookup: l, path, hash: d.hash.into_bytes(), size });
+                    }
+                    _ => got(&l, path, Some(r.stdout_raw)),
+                },
+                (status, None) => {
+                    if status != NOT_FOUND {
+                        purebin_machine::klog!("cache: reading {} failed (gRPC status {status})", String::from_utf8_lossy(&path));
+                    }
+                    got(&l, path, None)
+                }
+            },
+            Then::Blobs(targets) => {
+                let r = reply.decode::<msg::BatchReadBlobsResponse>();
+                if r.is_none() {
+                    purebin_machine::klog!("cache: reading {} blobs failed (gRPC status {})", targets.len(), reply.status);
+                }
+                let mut responses = r.map(|r| r.responses).unwrap_or_default();
+                for t in targets {
+                    let at = responses.iter().position(|r| r.digest.as_ref().is_some_and(|d| d.hash.as_bytes() == t.hash) && r.status.as_ref().is_none_or(|s| s.code == 0));
+                    let data = at.map(|at| core::mem::take(&mut responses[at].data));
+                    done(t, data);
+                }
+            }
+            Then::Stream(t) => {
+                let data = match reply.status {
+                    0 => {
+                        let mut data = Vec::with_capacity(t.size as usize);
+                        for m in reply.messages() {
+                            match <msg::ReadResponse as prost::Message>::decode(m) {
+                                Ok(r) => data.extend_from_slice(&r.data),
+                                Err(_) => break,
+                            }
+                        }
+                        Some(data)
+                    }
+                    NOT_FOUND => None,
+                    status => {
+                        purebin_machine::klog!("cache: reading {} failed (gRPC status {status})", String::from_utf8_lossy(&t.path));
+                        None
+                    }
+                };
+                done(t, data);
+            }
+        }
+    }
+}
+
+/// Calls reading `targets`: large ones streamed, the rest in batches.
+fn read_blobs(targets: Vec<Target>, calls: &mut Vec<Call>, then: &mut Vec<Then>) {
+    let mut group: Vec<Target> = Vec::new();
+    let mut group_bytes = 0;
+    let flush = |group: &mut Vec<Target>, calls: &mut Vec<Call>, then: &mut Vec<Then>| {
+        if group.is_empty() {
+            return;
+        }
+        let req = msg::BatchReadBlobsRequest { digests: group.iter().map(|t| remote::digest(&t.hash, t.size)).collect() };
+        calls.push(call(remote::READ_BLOBS, &req));
+        then.push(Then::Blobs(core::mem::take(group)));
+    };
+    for t in targets {
+        if t.size as usize > CHUNK {
+            // Compressed as the server keeps it (a third the size, for
+            // the files tools are made of); the proxy decompresses it.
+            let req = msg::ReadRequest { resource_name: format!("compressed-blobs/zstd/{}/{}", String::from_utf8_lossy(&t.hash), t.size) };
+            calls.push(Call { unzstd: t.size, ..call(remote::READ, &req) });
+            then.push(Then::Stream(t));
+            continue;
+        }
+        if group_bytes + t.size as usize > BATCH {
+            flush(&mut group, calls, then);
+            group_bytes = 0;
+        }
+        group_bytes += t.size as usize;
+        group.push(t);
+    }
+    flush(&mut group, calls, then);
+}
+
+/// A call with one request message.
+fn call(path: &'static str, req: &impl prost::Message) -> Call {
+    let mut body = Vec::new();
+    remote::frame(&mut body, req);
+    Call { path, body, unzstd: 0 }
+}
+
+/// `t`'s blob read (or not): kept for its lookup if it's what was asked
+/// for (its hash and size).
+fn done(t: Target, data: Option<Vec<u8>>) {
+    let data = data.filter(|d| {
+        let ok = d.len() as u64 == t.size && hex(&sha256(d)).as_bytes() == t.hash;
+        if !ok {
+            purebin_machine::klog!("cache: {} is damaged, ignored", String::from_utf8_lossy(&t.path));
+        }
+        ok
+    });
+    got(&t.lookup, t.path, data);
+}
+
+/// Entry `path` of lookup `l` read (`None`: not there).
+fn got(l: &Rc<Lookup>, path: Vec<u8>, data: Option<Vec<u8>>) {
+    l.want_sizes.borrow_mut().remove(&path);
+    l.got.borrow_mut().insert(path, data.map(Rc::new));
+}
+
+/// A ByteStream upload's UUID (one per upload): from the blob's hash and
+/// a counter.
+fn upload_id(hash: &[u8], n: u64) -> String {
+    let h = String::from_utf8_lossy(hash);
+    format!("{}-{}-{}-{}-{:012x}", &h[..8], &h[8..12], &h[12..16], &h[16..20], n)
+}

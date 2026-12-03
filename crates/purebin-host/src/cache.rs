@@ -3,14 +3,18 @@
 //! same.
 //!
 //! ```ignore
-//! let cache = purebin_host::cache::open(purebin_host::host_cache!());
+//! let net = purebin_net::Net::new();                 // the harness's one Net
+//! let cache = purebin_host::cache::open(k, net, purebin_host::host_cache!());
 //! cache.use_for_runs();                           // the engine of every run
 //! let deps = npm.run(&argv, &[store.into(), app.into()]);   // executed only on a miss
 //! ```
 //!
 //! [`host_cache!`](crate::host_cache) says the kernel uses the cache;
-//! xtask then shares its cache directory (`target/purebin-cache`)
-//! writable over 9P, and gives the kernel its identity (fw_cfg,
+//! xtask then starts a remote cache on the Mac (bazel-remote, its data
+//! in `target/purebin-cache/bazel-remote`), which the kernel reaches
+//! through a proxy program (`bin/cache-proxy`, in the harness's `Net`,
+//! connecting out through gvproxy: `crate::remote`) that carries its
+//! gRPC calls, and gives the kernel its identity (fw_cfg,
 //! `opt/purebin/identity`; under `xtask test`, new at each boot: no
 //! earlier record is filed under it): a hash of the kernel image, which
 //! contains
@@ -18,8 +22,9 @@
 //! itself; embedded binaries and argv are in the key too, the
 //! harness's trees and files are read).
 //!
-//! The directory: what a network cache would hold (bazel-remote's
-//! `/cas` and `/ac`):
+//! Its entries (bazel-remote's `cas` and `ac`; a record is an action
+//! result whose `stdout_raw`, or for a large one its stdout blob, holds
+//! its bytes):
 //! - `cas/<sha256>`: content-addressed blobs: file contents, trees'
 //!   manifests (`d`, `f` with mode and blob, `l` with target, one line
 //!   per path, sorted; no times), and runs' shapes (below). Records and
@@ -48,7 +53,7 @@
 //! be lost: a later miss, never a wrong result). Blobs are checked when
 //! read: one whose content doesn't hash to its name, or isn't its size,
 //! counts as missing.
-//! Tests share the directory; their kernels' identities are their own.
+//! Tests share the remote cache; their kernels' identities are their own.
 //!
 //! As the engine of runs ([`Cache::use_for_runs`]), a run asks it
 //! whenever its inputs changed in a way its result read: for each shape
@@ -58,8 +63,6 @@
 //! run's) is waited for, then asked again; else the run is executed and
 //! stored, whatever its exit status. A failure is a result too: a hit on
 //! it fails again without executing. An aborted execution isn't stored.
-//! Every write goes to a temporary name first and is renamed into place,
-//! so readers never see half a file.
 //!
 //! Shapes and results are kept in memory once read or stored, with
 //! results' trees once a hit needs them (a stored one's at once): a
@@ -95,7 +98,8 @@ use core::task::Poll;
 
 use purebin_machine::Ended;
 use purebin_graph::Node;
-use crate::p9::Client;
+
+mod cycle;
 use purebin_posix::run::{Answer, Engine, RunKey};
 use purebin_posix::fd::{S_IFDIR, S_IFLNK};
 use purebin_posix::fs::{FileSystem, Reads, Tree, TreeBuilder};
@@ -122,12 +126,14 @@ macro_rules! host_cache {
     }};
 }
 
-/// The 9P mount tag of the cache directory (see xtask).
-const TAG: &[u8] = b"purebin-cache";
-
-/// The cache directory on the host (see the [module docs](self)).
+/// The action cache (see the [module docs](self)).
 pub struct Cache {
-    client: RefCell<Client>,
+    /// The proxy to the remote cache.
+    remote: crate::remote::Remote,
+    /// Writes and reads under way ([`cycle`]).
+    cycle: RefCell<Option<cycle::Cycle>>,
+    /// Counters, for the summary.
+    stats: RefCell<cycle::Stats>,
     /// The kernel image's hash (hex), from xtask.
     identity: Vec<u8>,
     temp: Cell<u64>,
@@ -189,8 +195,13 @@ pub struct Lookup {
     /// Entries asked for, not read yet, each with its size (a blob's;
     /// 0 for a record).
     want: RefCell<Vec<(Vec<u8>, u64)>>,
+    /// Entries sent for, with their sizes (a remote cache's batch): not
+    /// asked for again meanwhile.
+    want_sizes: RefCell<BTreeMap<Vec<u8>, u64>>,
     /// In the cache's queue: it waits for the host.
     queued: Cell<bool>,
+    /// When it was queued (`uptime_ns`), for the summary's waits.
+    since: Cell<u64>,
 }
 
 impl Lookup {
@@ -201,10 +212,11 @@ impl Lookup {
             return Some(e.clone());
         }
         let mut want = self.want.borrow_mut();
-        if !want.iter().any(|(p, _)| *p == path) {
+        if !want.iter().any(|(p, _)| *p == path) && !self.want_sizes.borrow().contains_key(&path) {
             want.push((path, size));
         }
         if !self.queued.replace(true) {
+            self.since.set(purebin_machine::clock::uptime_ns());
             self.cache.lookups.borrow_mut().push(self.clone());
         }
         None
@@ -233,17 +245,18 @@ impl Lookup {
     }
 }
 
-/// Connects to the cache directory. Panics if QEMU doesn't share it (the
-/// kernel wasn't started by xtask). `_rec` puts the record in the kernel.
-pub fn open(_rec: &'static HostCache) -> &'static Cache {
-    let mut client = Client::connect(TAG).expect("the action cache isn't shared (run the kernel with xtask)");
+/// The action cache on the remote cache xtask starts for a kernel with
+/// `_rec`'s record, through a proxy program in `net` (`bin/cache-proxy`;
+/// `net` is the harness's: one `Net` reaches the host). Panics if the
+/// kernel wasn't started by xtask.
+pub fn open(k: &mut purebin_machine::Kernel, net: &'static purebin_net::Net, _rec: &'static HostCache) -> &'static Cache {
+    let remote = crate::remote::Remote::start(k, net);
     let mut identity = purebin_machine::kernel_args::from_host(b"opt/purebin/identity").expect("cache: no kernel identity from xtask");
     identity.retain(|b| b.is_ascii_hexdigit());
-    for dir in [&b"cas"[..], b"ac"] {
-        client.mkdir(b"", dir).expect("cache: can't make its directories");
-    }
     let c: &'static Cache = Box::leak(Box::new(Cache {
-        client: RefCell::new(client),
+        remote,
+        cycle: RefCell::default(),
+        stats: RefCell::default(),
         identity,
         temp: Cell::new(0),
         writes: RefCell::default(),
@@ -269,7 +282,7 @@ impl Cache {
     /// it's ready, while the cache reads what it asked for.
     #[doc(hidden)]
     pub fn lookup(&'static self) -> Rc<Lookup> {
-        Rc::new(Lookup { cache: self, got: RefCell::default(), want: RefCell::default(), queued: Cell::new(false) })
+        Rc::new(Lookup { cache: self, got: RefCell::default(), want: RefCell::default(), want_sizes: RefCell::default(), queued: Cell::new(false), since: Cell::new(0) })
     }
 
     /// The key of `run` (its tool's position, unless labelled, arguments and environment), and
@@ -543,67 +556,6 @@ impl Cache {
         }
         Poll::Ready(Some(tree.finish()))
     }
-
-    /// Does the writes queued, then reads what lookups asked for, over
-    /// 9P. True if there was anything to do.
-    fn serve(&self) -> bool {
-        let writes = core::mem::take(&mut *self.writes.borrow_mut());
-        let lookups = core::mem::take(&mut *self.lookups.borrow_mut());
-        if writes.is_empty() && lookups.is_empty() {
-            return false;
-        }
-        for w in writes {
-            let (path, done) = match w {
-                Write::Put(path, data) => {
-                    let done = self.write(&path, data.as_slice(), path.starts_with(b"ac/"));
-                    (path, done)
-                }
-                Write::Add(path, line) => {
-                    let mut listed = self.client.borrow_mut().read_file(&path).unwrap_or_default();
-                    if listed.split(|&b| b == b'\n').any(|h| h == &line[..]) {
-                        continue;
-                    }
-                    listed.extend_from_slice(&line);
-                    listed.push(b'\n');
-                    let done = self.write(&path, &listed, true);
-                    (path, done)
-                }
-            };
-            if let Err(e) = done {
-                purebin_machine::klog!("cache: writing {} failed: errno {}", String::from_utf8_lossy(&path), e.0); // only costs time later
-            }
-        }
-        for l in lookups {
-            let want = core::mem::take(&mut *l.want.borrow_mut());
-            for (path, size) in want {
-                let mut data = self.client.borrow_mut().read_file(&path).ok();
-                if let (Some(d), Some(hash)) = (&data, path.strip_prefix(b"cas/")) {
-                    if d.len() as u64 != size || hex(&sha256(d)).as_bytes() != hash {
-                        purebin_machine::klog!("cache: {} is damaged, ignored", String::from_utf8_lossy(&path));
-                        data = None;
-                    }
-                }
-                l.got.borrow_mut().insert(path, data.map(Rc::new));
-            }
-            l.queued.set(false);
-        }
-        true
-    }
-
-    /// Writes entry `path` (`dir/name`) with `data`: a temporary name,
-    /// then a rename. Unless `replace`, not if it's there already.
-    fn write(&self, path: &[u8], data: &[u8], replace: bool) -> Result<(), purebin_machine::Errno> {
-        let mut c = self.client.borrow_mut();
-        if !replace && c.exists(path) {
-            return Ok(());
-        }
-        let at = path.iter().position(|&b| b == b'/').ok_or(purebin_machine::Errno::EINVAL)?;
-        let (dir, name) = (&path[..at], &path[at + 1..]);
-        self.temp.set(self.temp.get() + 1);
-        let tmp = format!(".tmp-{}-{}-{}", hex(&name[..name.len().min(8)]), purebin_machine::clock::uptime_ns(), self.temp.get());
-        c.write_new(dir, tmp.as_bytes(), data)?;
-        c.rename(dir, tmp.as_bytes(), name)
-    }
 }
 
 /// The cache does its reads and writes whenever devices are polled (also
@@ -611,13 +563,19 @@ impl Cache {
 /// a run stored is on the host before the kernel exits.
 impl purebin_machine::Subsystem for Cache {
     fn poll(&self) -> bool {
-        self.serve()
+        self.serve_remote(&self.remote)
     }
     fn idle(&self) -> bool {
-        self.serve()
+        self.serve_remote(&self.remote)
     }
     fn keeps_alive(&self) -> bool {
-        !self.writes.borrow().is_empty() || !self.lookups.borrow().is_empty()
+        !self.writes.borrow().is_empty() || !self.lookups.borrow().is_empty() || self.cycle.borrow().is_some()
+    }
+    fn holds_exit(&self) -> bool {
+        !self.writes.borrow().is_empty() || self.cycle.borrow().as_ref().is_some_and(|c| c.writing())
+    }
+    fn summary(&self) {
+        self.stats.borrow().report(&self.remote);
     }
 }
 

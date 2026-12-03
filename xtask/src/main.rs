@@ -46,6 +46,7 @@ mod kernel_stream;
 mod local_name;
 mod stop;
 mod qmp;
+mod remote_cache;
 mod symbols;
 mod user_bins;
 
@@ -90,7 +91,7 @@ fn main() -> ExitCode {
         only: args.iter().find_map(|a| a.strip_prefix("--only=")).map(|l| l.split(',').map(str::to_string).collect()),
         kernel_args: kargs.iter().map(|a| a.to_string()).collect(),
     };
-    match rest.as_slice() {
+    let code = match rest.as_slice() {
         ["new", name, source] => new(name, Path::new(source)),
         ["run", name] => run(name, false, &opts),
         ["trace", name] => run(name, true, &opts),
@@ -105,7 +106,9 @@ fn main() -> ExitCode {
             );
             ExitCode::from(2)
         }
-    }
+    };
+    remote_cache::stop();
+    code
 }
 
 /// The flags that choose how to build and run a kernel (never what it
@@ -291,16 +294,27 @@ fn qemu(records: &Records, cache_dir: &Path, fresh: bool, tmp: &Path, opts: &Opt
             eprintln!("[xtask] {what} → http://{host}:{}/", p.port);
         }
     }
-    let gvproxy = if outbound.is_empty() {
+    let remote = if records.has(".purebin_host_cache") { Some(remote_cache::get(cache_dir)?) } else { None };
+    let gvproxy = if outbound.is_empty() && remote.is_none() {
         None
     } else {
         // gvproxy's network, for the outbound destinations a kernel declares
         // (`purebin_machine::outbound!`); the kernel lets programs connect
-        // only there. Nothing comes in this way.
-        eprintln!("[xtask] the kernel may connect to: {}", outbound.join(", "));
+        // only there. Nothing comes in this way. The action cache
+        // (`purebin_host::host_cache!`) is on the Mac: gvproxy's
+        // 10.0.2.100 (the Mac's 127.0.0.1), at bazel-remote's port, which
+        // the kernel reads from fw_cfg (`opt/purebin/remote-cache`).
+        if !outbound.is_empty() {
+            eprintln!("[xtask] the kernel may connect to: {}", outbound.join(", "));
+        }
         let g = Gvproxy::start(tmp)?;
         let path = g.socket.display().to_string().replace(',', ",,");
         cmd.arg("-netdev").arg(format!("stream,id=net0,server=off,addr.type=unix,addr.path={path}"));
+        if let Some(r) = remote {
+            let file = tmp.join("remote-cache");
+            std::fs::write(&file, r.grpc.to_string()).map_err(|e| format!("{}: {e}", file.display()))?;
+            cmd.arg("-fw_cfg").arg(format!("name=opt/purebin/remote-cache,file={}", file.display().to_string().replace(',', ",,")));
+        }
         cmd.args(["-device", "virtio-net-device,netdev=net0"]);
         Some(g)
     };
@@ -314,12 +328,6 @@ fn qemu(records: &Records, cache_dir: &Path, fresh: bool, tmp: &Path, opts: &Opt
         // Real randomness for programs that need it (`purebin_machine::host_entropy!`).
         cmd.args(["-device", "virtio-rng-device"]);
     }
-    if cache {
-        // The action cache: the one directory the kernel may write to.
-        let path = cache_dir.display().to_string().replace(',', ",,");
-        cmd.arg("-fsdev").arg(format!("local,id=cache,path={path},security_model=none"));
-        cmd.args(["-device", "virtio-9p-device,fsdev=cache,mount_tag=purebin-cache"]);
-    }
     Ok((cmd, (vmnet, gvproxy)))
 }
 
@@ -327,8 +335,9 @@ fn qemu(records: &Records, cache_dir: &Path, fresh: bool, tmp: &Path, opts: &Opt
 /// network stack in a process on the Mac that turns the kernel's
 /// connections into the Mac's own (its routes, VPNs and resolver). The
 /// kernel is `10.0.2.15`, the gateway and DNS `10.0.2.2`
-/// (`purebin-net`'s `host.rs`). QEMU's card reaches it over a stream
-/// socket. Stopped on drop.
+/// (`purebin-net`'s `host.rs`), the Mac's 127.0.0.1 `10.0.2.100` (the
+/// remote cache's address). QEMU's card reaches it over a stream socket.
+/// Stopped on drop.
 struct Gvproxy {
     process: std::process::Child,
     /// The socket QEMU connects to.
@@ -345,7 +354,7 @@ impl Gvproxy {
         let log = tmp.join("gvproxy.log");
         let log_file = std::fs::File::create(&log).map_err(|e| format!("{}: {e}", log.display()))?;
         let mut process = Command::new(&bin)
-            .args(["-subnet", "10.0.2.0/24", "-gatewayIP", "10.0.2.2", "-deviceIP", "10.0.2.15"])
+            .args(["-subnet", "10.0.2.0/24", "-gatewayIP", "10.0.2.2", "-deviceIP", "10.0.2.15", "-hostIP", "10.0.2.100"])
             .args(["-ssh-port", "-1"]) // no port on the Mac forwarded to the kernel's SSH
             .arg("-listen-qemu")
             .arg(format!("unix://{}", socket.display()))
@@ -811,19 +820,22 @@ fn boot(records: &Records, capture: bool, timeout: Option<Duration>, opts: &Opti
 
 /// Puts the closures of the store paths a kernel needs before it boots
 /// (`.purebin_nix_prefetch`: 128-byte store paths, its fetcher's own, which
-/// it can't fetch) into cache directory `cache`: each store path's narinfo
-/// and compressed NAR from cache.nixos.org, under the names the kernel's
-/// downloads look up, following the narinfos' references. Fetched with
+/// it can't fetch) into the remote cache: each store path's narinfo and
+/// compressed NAR from cache.nixos.org, under the names the kernel's
+/// downloads look up, following the narinfos' references (kept in
+/// `cache`'s `prefetch` too: what's there already isn't fetched again,
+/// nor a NAR the kernel has unpacked into the remote cache). Fetched with
 /// the host's curl and not checked here: the kernel checks every
-/// signature and hash as for what it fetches itself. What's there already
-/// isn't fetched again.
+/// signature and hash as for what it fetches itself.
 fn nix_prefetch(records: &Records, cache: &Path) -> Result<(), String> {
     use sha2::{Digest, Sha256};
     if !records.has(".purebin_nix_prefetch") {
         return Ok(());
     }
     let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<String>();
-    let (cas, ac) = (cache.join("cas"), cache.join("ac"));
+    let remote = remote_cache::get(cache)?;
+    let store = cache.join("prefetch");
+    let (cas, ac) = (store.join("cas"), store.join("ac"));
     for d in [&cas, &ac] {
         std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
     }
@@ -838,6 +850,8 @@ fn nix_prefetch(records: &Records, cache: &Path) -> Result<(), String> {
     let mut todo: Vec<String> = records.of(".purebin_nix_prefetch", 128).map(|r| field(r).trim_start_matches("/nix/store/").to_string()).collect();
     let mut seen = std::collections::HashSet::new();
     let mut fetched = 0;
+    // The entries the kernel will look up.
+    let mut entries: Vec<String> = Vec::new();
     while let Some(base) = todo.pop() {
         if base.len() < 33 || !seen.insert(base.clone()) {
             continue;
@@ -852,6 +866,7 @@ fn nix_prefetch(records: &Records, cache: &Path) -> Result<(), String> {
             [blob, _size] => std::fs::read(cas.join(blob)).ok(),
             _ => None,
         });
+        let record_name = format!("ac/{}", record.file_name().unwrap().to_string_lossy());
         let narinfo = match cached {
             Some(n) => n,
             None => {
@@ -863,6 +878,8 @@ fn nix_prefetch(records: &Records, cache: &Path) -> Result<(), String> {
                 n
             }
         };
+        entries.push(record_name);
+        entries.push(format!("cas/{}", hex(&Sha256::digest(&narinfo))));
         let text = String::from_utf8_lossy(&narinfo);
         let field = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)).map(str::trim);
         todo.extend(field("References:").unwrap_or("").split_whitespace().map(String::from));
@@ -874,16 +891,25 @@ fn nix_prefetch(records: &Records, cache: &Path) -> Result<(), String> {
             return Err(format!("{url}: no FileHash, NarHash or URL"));
         };
         let file_record = ac.join(hex(&Sha256::digest(format!("file\0sha256\0{file}").as_bytes())));
-        if !(file_record.exists() && cas.join(&file).exists()) && !cas.join(&nar).exists() {
+        let unpacked = remote.has(&format!("cas/{nar}"))?;
+        if !(file_record.exists() && cas.join(&file).exists()) && !unpacked {
             eprintln!("[xtask] fetching /nix/store/{base} for the kernel's cache");
             let data = fetch(&format!("https://cache.nixos.org/{nar_url}"))?;
             write(cas.join(&file), &data)?;
             write(file_record, format!("blob {file} {}\n", data.len()).as_bytes())?;
             fetched += 1;
         }
+        if !unpacked {
+            entries.push(format!("ac/{}", hex(&Sha256::digest(format!("file\0sha256\0{file}").as_bytes()))));
+            entries.push(format!("cas/{file}"));
+        }
+    }
+    for e in &entries {
+        let data = std::fs::read(store.join(e)).map_err(|err| format!("{e}: {err}"))?;
+        remote.put(e, &data)?;
     }
     if fetched > 0 {
-        eprintln!("[xtask] put {fetched} files of {} store paths into {}", seen.len(), cache.display());
+        eprintln!("[xtask] fetched {fetched} files of {} store paths for the kernel's cache", seen.len());
     }
     Ok(())
 }

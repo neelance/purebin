@@ -1,6 +1,6 @@
 //! A 9P2000.L client on a virtio-9p device (QEMU's `virtio-9p-device`):
 //! the protocol under [`purebin_host::Host`](crate::Host) (reading a
-//! host directory) and the cache (writing one). One request at a time,
+//! host directory). One request at a time,
 //! waiting by polling.
 
 use alloc::vec::Vec;
@@ -20,17 +20,13 @@ pub(crate) const MAX_WALK: usize = 16;
 
 pub(crate) const RLERROR: u8 = 7;
 pub(crate) const TLOPEN: u8 = 12;
-pub(crate) const TLCREATE: u8 = 14;
 pub(crate) const TREADLINK: u8 = 22;
 pub(crate) const TGETATTR: u8 = 24;
 pub(crate) const TREADDIR: u8 = 40;
-pub(crate) const TMKDIR: u8 = 72;
-pub(crate) const TRENAMEAT: u8 = 74;
 pub(crate) const TVERSION: u8 = 100;
 pub(crate) const TATTACH: u8 = 104;
 pub(crate) const TWALK: u8 = 110;
 pub(crate) const TREAD: u8 = 116;
-pub(crate) const TWRITE: u8 = 118;
 pub(crate) const TCLUNK: u8 = 120;
 
 /// qid types.
@@ -309,57 +305,5 @@ impl Client {
             panic!("9P: attaching failed: errno {}", e.0);
         }
         Some(client)
-    }
-
-    /// Creates file `name` in directory `dir` (relative to the share's
-    /// root), fails with `EEXIST` if it's there, writes `data` into it.
-    pub(crate) fn write_new(&mut self, dir: &[u8], name: &[u8], data: &[u8]) -> Result<(), Errno> {
-        self.with(dir, |c, fid| {
-            // Tlcreate turns the directory's fid into the new file's, open.
-            const O_WRONLY: u32 = 1;
-            const O_CREAT: u32 = 0o100;
-            const O_EXCL: u32 = 0o200;
-            let mut r = c.call(TLCREATE, Msg(Vec::new()).u32(fid).str(name).u32(O_WRONLY | O_CREAT | O_EXCL).u32(0o644).u32(0))?;
-            r.qid();
-            let iounit = r.u32() as usize;
-            let chunk = if iounit == 0 { MSIZE - 24 } else { iounit.min(MSIZE - 24) };
-            let mut at = 0;
-            while at < data.len() {
-                let part = &data[at..(at + chunk).min(data.len())];
-                let mut m = Msg(Vec::new()).u32(fid).u64(at as u64).u32(part.len() as u32);
-                m.0.extend_from_slice(part);
-                let n = c.call(TWRITE, m)?.u32() as usize;
-                if n == 0 {
-                    return Err(Errno::EIO);
-                }
-                at += n;
-            }
-            Ok(())
-        })
-    }
-
-    /// Creates directory `name` in `dir`; fine if it's there already.
-    pub(crate) fn mkdir(&mut self, dir: &[u8], name: &[u8]) -> Result<(), Errno> {
-        match self.with(dir, |c, fid| c.call(TMKDIR, Msg(Vec::new()).u32(fid).str(name).u32(0o755).u32(0)).map(|_| ())) {
-            Err(Errno::EEXIST) => Ok(()),
-            r => r,
-        }
-    }
-
-    /// Renames `old` in directory `dir` to `new` (same directory),
-    /// replacing what's there.
-    pub(crate) fn rename(&mut self, dir: &[u8], old: &[u8], new: &[u8]) -> Result<(), Errno> {
-        self.with(dir, |c, fid| c.call(TRENAMEAT, Msg(Vec::new()).u32(fid).str(old).u32(fid).str(new)).map(|_| ()))
-    }
-
-    /// True if something is at `path` (a walk, nothing read).
-    pub(crate) fn exists(&mut self, path: &[u8]) -> bool {
-        self.with(path, |_, _| Ok(())).is_ok()
-    }
-
-    /// The whole file at `path` (relative to the share's root).
-    #[doc(hidden)]
-    pub fn read_file(&mut self, path: &[u8]) -> Result<Vec<u8>, Errno> {
-        self.with(path, |c, fid| c.read_all(fid))
     }
 }

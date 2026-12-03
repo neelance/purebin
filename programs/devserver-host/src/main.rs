@@ -25,8 +25,8 @@ use purebin_machine::Kernel;
 purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let cache = purebin_host::cache::open(purebin_host::host_cache!());
     let net = purebin_net::Net::new();
+    let cache = purebin_host::cache::open(k, net, purebin_host::host_cache!());
 
     // Node from the Nix binary cache: the fetcher may connect to
     // cache.nixos.org:443; the kernel checks signatures and hashes.

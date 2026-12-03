@@ -114,8 +114,9 @@ struct Link {
     iface: Interface,
     sockets: SocketSet<'static>,
     conns: Vec<Conn>,
-    /// The kernel's address on it.
+    /// The kernel's address on it, and its card's MAC.
     ip: [u8; 4],
+    mac: [u8; 6],
 }
 
 struct Inner {
@@ -193,7 +194,7 @@ impl Link {
             // from the first packet where to send the host's packets.
             None => announce(&device, mac, ip),
         }
-        Link { device, iface, sockets: SocketSet::new(Vec::new()), conns: Vec::new(), ip }
+        Link { device, iface, sockets: SocketSet::new(Vec::new()), conns: Vec::new(), ip, mac }
     }
 
     /// Opens listening sockets on `port` until [`SPARE_LISTENERS`] wait.
@@ -306,6 +307,12 @@ impl Link {
 /// Sends a gratuitous ARP for `ip` at `mac`: an ARP request for its own
 /// address, to everyone.
 fn announce(device: &NicDevice, mac: [u8; 6], ip: [u8; 4]) {
+    arp_request(device, mac, ip, ip);
+}
+
+/// Asks everyone on the card's network who has `target`, from `ip` at
+/// `mac` (an ARP request).
+fn arp_request(device: &NicDevice, mac: [u8; 6], ip: [u8; 4], target: [u8; 4]) {
     let mut frame = [0u8; 42];
     frame[0..6].copy_from_slice(&[0xff; 6]); // to everyone
     frame[6..12].copy_from_slice(&mac);
@@ -313,7 +320,7 @@ fn announce(device: &NicDevice, mac: [u8; 6], ip: [u8; 4]) {
     frame[14..22].copy_from_slice(&[0, 1, 0x08, 0x00, 6, 4, 0, 1]); // Ethernet, IPv4, request
     frame[22..28].copy_from_slice(&mac);
     frame[28..32].copy_from_slice(&ip);
-    frame[38..42].copy_from_slice(&ip);
+    frame[38..42].copy_from_slice(&target);
     let mut nic = device.0.borrow_mut();
     let mut buf = nic.new_tx_buffer(frame.len());
     buf.packet_mut().copy_from_slice(&frame);
@@ -367,6 +374,14 @@ impl HostNet {
         s.set_ack_delay(None);
         let [a, b, c, d] = to.ip;
         s.connect(link.iface.context(), (IpAddress::v4(a, b, c, d), to.port), port).map_err(|_| purebin_machine::Errno::EINVAL)?;
+        // A destination on the card's own network (the host's 10.0.2.100)
+        // is found by ARP, and smoltcp asks at most once a second for the
+        // whole card: having just asked for the gateway (for DNS), it
+        // would hold the connection a second. Ask at once; smoltcp learns
+        // the answer and sends the SYN at its next poll.
+        if link.iface.ip_addrs().iter().any(|cidr| cidr.contains_addr(&IpAddress::v4(a, b, c, d))) {
+            arp_request(&link.device, link.mac, link.ip, to.ip);
+        }
         let handle = link.sockets.add(s);
         let (mut program_end, host_end) = Stream::pair(Addr { ip: link.ip, port }, to);
         program_end.host = true;

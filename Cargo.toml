@@ -36,3 +36,6 @@ opt-level = 1
 
 [profile.dev.package.purebin-posix]
 opt-level = 1
+
+[profile.dev.package.prost]
+opt-level = 3

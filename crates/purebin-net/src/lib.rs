@@ -221,7 +221,9 @@ impl Net {
     pub fn want_outbound(&'static self, dest: &'static HostOutbound) {
         let mut out = self.outbound.borrow_mut();
         if !out.iter().any(|o| o.host == dest.host()) {
-            out.push(Outbound { host: dest.host(), ips: None });
+            // An address is what it resolves to.
+            let ip = dest.host().parse::<core::net::Ipv4Addr>().ok().map(|ip| alloc::vec![ip.octets()]);
+            out.push(Outbound { host: dest.host(), ips: ip });
         }
         drop(out);
         self.host.get_or_init(|| host::HostNet::new(self));

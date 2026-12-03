@@ -77,12 +77,13 @@ pub fn at_idle(hook: fn()) {
 
 /// The exit code is known and nothing more can happen: the kernel's output
 /// is there, so it exits with it, whatever else still runs or watches (a
-/// server, a run watching its inputs).
+/// server, a run watching its inputs), once no subsystem holds the exit
+/// ([`Subsystem::holds_exit`]: writes to the host in flight).
 fn exit_code_known() -> bool {
     let before = crate::exit_code::phases_begun();
     match get().result.and_then(|c| c.status()) {
-        Some(code) => crate::exit(code),
-        None => crate::exit_code::phases_begun() != before,
+        Some(code) if !subsystems().any(|s| s.holds_exit()) => crate::exit(code),
+        _ => crate::exit_code::phases_begun() != before,
     }
 }
 

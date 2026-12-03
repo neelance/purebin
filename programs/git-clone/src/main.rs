@@ -40,9 +40,9 @@ const GETTEXT: &str = "/nix/store/3dgwmrm76gg1l53n4axckf990q2n0fqk-gettext-1.0";
 const CACERT: &str = "/nix/store/j21c6l74ch4fdzpl25lsywm0wy95s9gr-nss-cacert-3.131.1";
 
 fn setup(k: &mut Kernel) {
-    let cache = purebin_host::cache::open(purebin_host::host_cache!());
-    // One network: the downloads' and git-remote-https' connections.
     let net = Net::new();
+    let cache = purebin_host::cache::open(k, net, purebin_host::host_cache!());
+    // One network: the downloads' and git-remote-https' connections.
     let downloads = purebin_fetch::download::Downloads::new(k, cache, net);
     let nix = downloads.nix();
     let (git, bash, coreutils, sed, grep, cacert) = (nix.closure(GIT), nix.closure(BASH), nix.closure(COREUTILS), nix.closure(SED), nix.closure(GREP), nix.closure(CACERT));

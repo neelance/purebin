@@ -19,8 +19,9 @@ purebin_machine::entry!(setup);
 const HELLO: &str = "/nix/store/hwrycgha80xa6n743pfqa3s1wn4bakx7-hello-2.12.3";
 
 fn setup(k: &mut Kernel) {
-    let cache = purebin_host::cache::open(purebin_host::host_cache!());
-    let downloads = purebin_fetch::download::Downloads::new(k, cache, purebin_net::Net::new());
+    let net = purebin_net::Net::new();
+    let cache = purebin_host::cache::open(k, net, purebin_host::host_cache!());
+    let downloads = purebin_fetch::download::Downloads::new(k, cache, net);
     let nix = downloads.nix();
     let hello = nix.closure(HELLO);
 

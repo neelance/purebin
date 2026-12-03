@@ -138,9 +138,14 @@ To write a kernel for a program, read `README.md` first.
     took changed), `cache` (an action cache on the host, the engine
     of runs a harness picks: results reused when reads match, an
     execution with the same key in flight waited for, records kept in
-    memory; reads and writes queued, done when devices are polled, a
-    lookup (`Lookup`) computed again until it has what it asked for,
-    `host_cache!`).
+    memory; reads and writes queued, done when devices are polled in
+    rounds of gRPC calls (`cache/cycle.rs`), a lookup (`Lookup`)
+    computed again until it has what it asked for, `host_cache!`;
+    `cache::open(k, net, ..)`), `remote` (the kernel's end of the proxy
+    to the remote cache, `bin/cache-proxy` from `user/`: Rust std,
+    tokio and h2, carrying the kernel's gRPC calls, large reads
+    zstd-compressed and decompressed there; batches and answers through
+    files the kernel makes).
   - `purebin-dashboard`: the dashboard program (`bin/dashboard`, Rust
     std, built by `user/build.sh`; its page `dashboard.html`): runs,
     each one's last execution (`Run::last_execution`), links, read from
@@ -202,7 +207,8 @@ To write a kernel for a program, read `README.md` first.
 
 Tools (Homebrew): rustup, qemu, zig (builds C test programs; xtask builds
 every program's binary from source before kernels), podman (for its
-gvproxy: kernels that connect out), and Xcode's clang (`hello-asm`). Rust targets
+gvproxy: kernels that connect out or use the action cache), bazel-remote
+(the action cache), and Xcode's clang (`hello-asm`). Rust targets
 (from rust-toolchain.toml): aarch64-unknown-none-softfloat (kernels),
 aarch64-unknown-linux-musl (Rust test programs). rustup is keg-only: prefix with `export PATH=/opt/homebrew/opt/rustup/bin:$PATH` if `cargo` is missing.
 
@@ -218,7 +224,7 @@ aarch64-unknown-linux-musl (Rust test programs). rustup is keg-only: prefix with
 - run/trace/test use the Mac's hypervisor (HVF) where there is one (Apple
   Silicon), else they emulate the CPU. `--emulate` asks for emulation
   (instruction tracing, a second check), `--accel` insists on HVF (what
-  each mode offers: xtask's module docs). The suite: ~8 s accelerated, ~30 s emulated
+  each mode offers: xtask's module docs). The suite: ~7 s accelerated, ~35 s emulated
   (the longest test, `git-clone`, ~5 s, mostly the network to GitHub;
   `gostuff`, whose binary Go from the Nix store builds in the kernel, takes
   ~1 s once that build is cached, ~10 s accelerated and ~2 min emulated the
@@ -249,8 +255,8 @@ every `.purebin_*` section once per kernel (`Records`).
 - Host directories (`host_dir!`): records in the kernel's `.purebin_host_dirs`
   section; xtask adds a read-only `virtio-9p-device` per directory.
 - Outbound destinations (`outbound!`, granted per program with
-  `sockets.allow_outbound`): records in `.purebin_outbound`; only then does
-  xtask give the VM a network out: gvproxy (gvisor-tap-vsock, as Podman
+  `sockets.allow_outbound`): records in `.purebin_outbound`; only then
+  (or for the action cache) does xtask give the VM a network out: gvproxy (gvisor-tap-vsock, as Podman
   runs it; installed with Podman), a network stack in a process on the
   Mac, its connections the Mac's own. The kernel resolves the names
   (gvproxy's DNS) and refuses any other destination.
@@ -262,11 +268,16 @@ every `.purebin_*` section once per kernel (`Records`).
 - The fetcher's store paths (`purebin_fetch::download`'s curl and CA bundle): records
   in `.purebin_nix_prefetch`; before boot xtask walks their closures on
   the host (the Mac's curl) and puts each narinfo and compressed NAR into
-  `target/purebin-cache` under the names the kernel looks up (it checks
-  them: xtask isn't trusted). The fetcher can't fetch itself.
+  the action cache under the names the kernel looks up (it checks
+  them: xtask isn't trusted; kept in `target/purebin-cache/prefetch`
+  too). The fetcher can't fetch itself.
 - The action cache (`host_cache!`): a record in `.purebin_host_cache`;
-  xtask shares `target/purebin-cache` writable over 9P (tag `purebin-cache`)
-  and gives the kernel the image's SHA-256 through fw_cfg
+  xtask starts bazel-remote on free ports of the Mac's 127.0.0.1 (once
+  per xtask invocation, its data in `target/purebin-cache/bazel-remote`,
+  `xtask/src/remote_cache.rs`), gives the VM gvproxy's network (the Mac's
+  127.0.0.1 is `10.0.2.100` there) and the gRPC port in fw_cfg
+  (`opt/purebin/remote-cache`); the kernel's proxy program connects to
+  it. xtask gives the kernel the image's SHA-256 through fw_cfg
   (`opt/purebin/identity`), the identity runs' records are filed under. Under `xtask test`, the
   identity is the image's hash with a nonce: no record of an earlier boot
   is filed under it, so tests never depend on earlier runs, while what

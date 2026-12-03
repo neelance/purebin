@@ -1,0 +1,517 @@
+//! The action cache's remote cache ([`cache::open`](crate::cache::open)):
+//! the REAPI messages the cache sends (encoded here, with prost), and the
+//! kernel's end of the proxy program (`bin/cache-proxy`, built from
+//! `user/`), which only carries gRPC calls to the remote cache and their
+//! answers back.
+//!
+//! A batch of calls is a file the kernel makes (`BatchFile`, page
+//! frames): the proxy has it open (its descriptor is an argument) and
+//! maps it, so the requests' bytes aren't copied to it. Its format: `u32`
+//! count, then per call `u16` path length and path
+//! (`/build.bazel.remote.execution.v2.ActionCache/GetActionResult`),
+//! `u64` size of the blob a compressed ByteStream read returns (0 for
+//! every other call: the proxy decompresses it, answering one
+//! `ReadResponse` with the blob), `u64` body length and body (the request
+//! messages, gRPC-framed: `u8` 0, `u32` length, message). The kernel says a batch is there over a
+//! connection the proxy made to it (`u64` the batch's length); the
+//! proxy does every call at once and writes each answer as it comes,
+//! with one `write`, to another file the kernel made (`AnswerFile`, its
+//! descriptor the next argument): `u32` the call's index, `u32` gRPC
+//! status (0 OK; 14 the remote cache wasn't reached), `u32` count of
+//! response messages, each `u64` length and the message. Then it says so
+//! on the connection (`u64` the answer's length); the kernel reads it
+//! where it is. One batch at a time.
+
+use alloc::boxed::Box;
+use alloc::collections::VecDeque;
+use alloc::rc::Rc;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::cell::{Cell, RefCell};
+
+use prost::Message;
+use prost::encoding::{WireType, encode_key, encode_varint, encoded_len_varint, key_len};
+use purebin_machine::{Bytes, Errno, Kernel};
+use purebin_net::{HostOutbound, KernelConn, KernelListener, Net, Sockets};
+use purebin_posix::fd::{Fds, O_RDONLY, Open, OpenFile, S_IFREG, Stat};
+
+/// Where the remote cache is, from inside the VM: the Mac, at gvproxy's
+/// address for it, and the port xtask started it on (`opt/purebin/remote-cache`).
+/// Not an `outbound!` record: xtask starts it for `host_cache!`'s.
+const HOST: &str = "10.0.2.100";
+
+/// The port the kernel listens on for the proxy, in the harness's `Net`.
+const PORT: u16 = 9092;
+
+/// gRPC status: not found.
+pub(crate) const NOT_FOUND: u32 = 5;
+/// gRPC status: the remote cache wasn't reached (or the proxy is gone).
+pub(crate) const UNAVAILABLE: u32 = 14;
+
+/// The REAPI and ByteStream messages the cache uses (field numbers as in
+/// `build/bazel/remote/execution/v2/remote_execution.proto` and
+/// `google/bytestream/bytestream.proto`). The requests carrying a blob's
+/// bytes are encoded by hand (`update_blobs`, `write_request`): the bytes
+/// go straight into the batch.
+pub(crate) mod msg {
+    use alloc::string::String;
+    use alloc::vec::Vec;
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct Digest {
+        #[prost(string, tag = "1")]
+        pub hash: String,
+        #[prost(int64, tag = "2")]
+        pub size_bytes: i64,
+    }
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct Status {
+        #[prost(int32, tag = "1")]
+        pub code: i32,
+    }
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct FindMissingBlobsRequest {
+        #[prost(message, repeated, tag = "2")]
+        pub blob_digests: Vec<Digest>,
+    }
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct FindMissingBlobsResponse {
+        #[prost(message, repeated, tag = "2")]
+        pub missing_blob_digests: Vec<Digest>,
+    }
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct BatchUpdateBlobsResponse {
+        #[prost(message, repeated, tag = "1")]
+        pub responses: Vec<UpdateResponse>,
+    }
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct UpdateResponse {
+        #[prost(message, optional, tag = "1")]
+        pub digest: Option<Digest>,
+        #[prost(message, optional, tag = "2")]
+        pub status: Option<Status>,
+    }
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct BatchReadBlobsRequest {
+        #[prost(message, repeated, tag = "2")]
+        pub digests: Vec<Digest>,
+    }
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct BatchReadBlobsResponse {
+        #[prost(message, repeated, tag = "1")]
+        pub responses: Vec<ReadBlobResponse>,
+    }
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct ReadBlobResponse {
+        #[prost(message, optional, tag = "1")]
+        pub digest: Option<Digest>,
+        #[prost(bytes = "vec", tag = "2")]
+        pub data: Vec<u8>,
+        #[prost(message, optional, tag = "3")]
+        pub status: Option<Status>,
+    }
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct ActionResult {
+        #[prost(bytes = "vec", tag = "5")]
+        pub stdout_raw: Vec<u8>,
+        #[prost(message, optional, tag = "6")]
+        pub stdout_digest: Option<Digest>,
+    }
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct GetActionResultRequest {
+        #[prost(message, optional, tag = "2")]
+        pub action_digest: Option<Digest>,
+        #[prost(bool, tag = "3")]
+        pub inline_stdout: bool,
+    }
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct UpdateActionResultRequest {
+        #[prost(message, optional, tag = "2")]
+        pub action_digest: Option<Digest>,
+        #[prost(message, optional, tag = "3")]
+        pub action_result: Option<ActionResult>,
+    }
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct ReadRequest {
+        #[prost(string, tag = "1")]
+        pub resource_name: String,
+    }
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct ReadResponse {
+        #[prost(bytes = "vec", tag = "10")]
+        pub data: Vec<u8>,
+    }
+
+    /// A `WriteRequest` but its data (field 10, added by hand).
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct WriteHead {
+        #[prost(string, tag = "1")]
+        pub resource_name: String,
+        #[prost(int64, tag = "2")]
+        pub write_offset: i64,
+        #[prost(bool, tag = "3")]
+        pub finish_write: bool,
+    }
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct WriteResponse {
+        #[prost(int64, tag = "1")]
+        pub committed_size: i64,
+    }
+}
+
+/// The methods called, as gRPC paths.
+pub(crate) const FIND_MISSING: &str = "/build.bazel.remote.execution.v2.ContentAddressableStorage/FindMissingBlobs";
+pub(crate) const UPDATE_BLOBS: &str = "/build.bazel.remote.execution.v2.ContentAddressableStorage/BatchUpdateBlobs";
+pub(crate) const READ_BLOBS: &str = "/build.bazel.remote.execution.v2.ContentAddressableStorage/BatchReadBlobs";
+pub(crate) const GET_RESULT: &str = "/build.bazel.remote.execution.v2.ActionCache/GetActionResult";
+pub(crate) const UPDATE_RESULT: &str = "/build.bazel.remote.execution.v2.ActionCache/UpdateActionResult";
+pub(crate) const READ: &str = "/google.bytestream.ByteStream/Read";
+pub(crate) const WRITE: &str = "/google.bytestream.ByteStream/Write";
+
+pub(crate) fn digest(hash: &[u8], size: u64) -> msg::Digest {
+    msg::Digest { hash: String::from_utf8_lossy(hash).into_owned(), size_bytes: size as i64 }
+}
+
+/// A record's key as an action digest: the key (a SHA-256, hex) with a
+/// nominal size (the server looks records up by hash; size 0 is only for
+/// the empty blob's).
+pub(crate) fn record_digest(key: &[u8]) -> msg::Digest {
+    digest(key, 1)
+}
+
+/// Appends `m` gRPC-framed to `body`.
+pub(crate) fn frame(body: &mut Vec<u8>, m: &impl Message) {
+    frame_with(body, m.encoded_len(), |b| m.encode_raw(b));
+}
+
+/// Appends a gRPC frame of `len` bytes, which `write` appends.
+fn frame_with(body: &mut Vec<u8>, len: usize, write: impl FnOnce(&mut Vec<u8>)) {
+    body.push(0); // not compressed
+    body.extend_from_slice(&(len as u32).to_be_bytes());
+    let start = body.len();
+    write(body);
+    debug_assert_eq!(body.len() - start, len);
+}
+
+/// Appends the header of length-delimited field `tag` of `len` bytes.
+fn delimited(b: &mut Vec<u8>, tag: u32, len: usize) {
+    encode_key(tag, WireType::LengthDelimited, b);
+    encode_varint(len as u64, b);
+}
+
+fn delimited_len(tag: u32, len: usize) -> usize {
+    key_len(tag) + encoded_len_varint(len as u64) + len
+}
+
+/// A `BatchUpdateBlobsRequest` of `blobs` (hash, bytes), gRPC-framed.
+pub(crate) fn update_blobs(body: &mut Vec<u8>, blobs: &[(&[u8], &[u8])]) {
+    let parts: Vec<(msg::Digest, usize)> = blobs
+        .iter()
+        .map(|(hash, data)| {
+            let d = digest(hash, data.len() as u64);
+            let len = delimited_len(1, d.encoded_len()) + delimited_len(2, data.len());
+            (d, len)
+        })
+        .collect();
+    let total: usize = parts.iter().map(|(_, len)| delimited_len(2, *len)).sum();
+    frame_with(body, total, |b| {
+        for ((d, len), (_, data)) in parts.iter().zip(blobs) {
+            delimited(b, 2, *len); // a request
+            delimited(b, 1, d.encoded_len());
+            d.encode_raw(b);
+            delimited(b, 2, data.len());
+            b.extend_from_slice(data);
+        }
+    });
+}
+
+/// A `WriteRequest` (`head` and `data`), gRPC-framed.
+pub(crate) fn write_request(body: &mut Vec<u8>, head: &msg::WriteHead, data: &[u8]) {
+    let len = head.encoded_len() + delimited_len(10, data.len());
+    frame_with(body, len, |b| {
+        head.encode_raw(b);
+        delimited(b, 10, data.len());
+        b.extend_from_slice(data);
+    });
+}
+
+/// A call: a method's path and its request messages (gRPC-framed).
+pub(crate) struct Call {
+    pub path: &'static str,
+    pub body: Vec<u8>,
+    /// A ByteStream read of a zstd-compressed blob (`compressed-blobs/zstd/`):
+    /// the blob's size, which the proxy decompresses it to; else 0.
+    pub unzstd: u64,
+}
+
+/// A call's answer: its gRPC status and response messages (where they
+/// are in the batch's answers).
+pub(crate) struct Reply {
+    pub status: u32,
+    answers: Rc<Vec<u8>>,
+    messages: Vec<core::ops::Range<usize>>,
+}
+
+impl Reply {
+    /// The first response message, decoded, if the call succeeded.
+    pub(crate) fn decode<M: Message + Default>(&self) -> Option<M> {
+        if self.status != 0 {
+            return None;
+        }
+        M::decode(self.messages().next()?).ok()
+    }
+
+    /// The response messages.
+    pub(crate) fn messages(&self) -> impl Iterator<Item = &[u8]> {
+        self.messages.iter().map(|r| &self.answers[r.clone()])
+    }
+}
+
+/// The answers the proxy wrote (one `write` each) and the kernel hasn't
+/// taken yet: each taken once the proxy says it's there.
+struct AnswerFile(RefCell<VecDeque<Vec<u8>>>);
+
+impl OpenFile for AnswerFile {
+    fn write(&self, _ctx: &mut purebin_machine::Ctx, buf: &[u8], _off: usize) -> Result<usize, Errno> {
+        let mut v = Vec::new();
+        v.try_reserve_exact(buf.len()).map_err(|_| Errno::ENOMEM)?;
+        v.extend_from_slice(buf);
+        self.0.borrow_mut().push_back(v);
+        Ok(buf.len())
+    }
+    fn stat(&self) -> Stat {
+        let size = self.0.borrow().iter().map(Vec::len).sum::<usize>();
+        Stat { mode: S_IFREG | 0o200, nlink: 1, size: size as i64, blksize: 4096, ..Stat::default() }
+    }
+}
+
+/// The batch file the proxy maps: the current batch's bytes, in page
+/// frames (`mmap` maps them in place).
+struct BatchFile(RefCell<Bytes>);
+
+impl OpenFile for BatchFile {
+    fn read(&self, buf: &mut [u8], off: usize) -> Result<usize, Errno> {
+        Ok(purebin_posix::fd::copy_at(self.0.borrow().as_slice(), off, buf))
+    }
+    fn seekable(&self) -> bool {
+        true
+    }
+    fn stat(&self) -> Stat {
+        Stat { mode: S_IFREG | 0o444, nlink: 1, size: self.0.borrow().len() as i64, blksize: 4096, ..Stat::default() }
+    }
+    fn contents(&self) -> Option<Bytes> {
+        Some(self.0.borrow().clone())
+    }
+}
+
+pub(crate) struct Remote {
+    listener: KernelListener,
+    conn: RefCell<Option<KernelConn>>,
+    file: Rc<BatchFile>,
+    answers: Rc<AnswerFile>,
+    /// Bytes for the proxy not taken yet (the notice of a batch).
+    out: RefCell<Vec<u8>>,
+    /// Bytes from the proxy not parsed yet.
+    input: RefCell<Vec<u8>>,
+    /// Batches sent, their bytes, and the bytes of the answers.
+    pub(crate) sent: Cell<(u64, u64)>,
+    pub(crate) received: Cell<u64>,
+    /// When the proxy connected (`uptime_ns`).
+    pub(crate) connected: Cell<u64>,
+    /// The batch in flight: which of its calls are answered, how many.
+    flight: RefCell<Option<(Vec<bool>, usize)>>,
+    /// The proxy closed its connection (exited): every call fails.
+    gone: Cell<bool>,
+}
+
+impl Remote {
+    /// Starts the proxy in `net`, connecting to the kernel and to the
+    /// remote cache.
+    pub(crate) fn start(k: &mut Kernel, net: &'static Net) -> Remote {
+        let listener = net.listen_in_kernel(PORT).expect("cache: the proxy's port is taken");
+        let file = Rc::new(BatchFile(RefCell::new(Bytes::EMPTY)));
+        // Its descriptor for the batch file is 3 (after stdin, stdout
+        // and stderr: checked below).
+        let port = purebin_machine::kernel_args::from_host(b"opt/purebin/remote-cache")
+            .and_then(|t| core::str::from_utf8(&t).ok()?.trim().parse::<u16>().ok())
+            .expect("cache: no remote cache port from xtask");
+        let address: &'static HostOutbound = Box::leak(Box::new(HostOutbound::new(HOST, port)));
+        let to: &'static str = Box::leak(alloc::format!("{HOST}:{port}").into_boxed_str());
+        let argv: &'static [&'static str] = Box::leak(Box::new(["cache-proxy", "127.0.0.1:9092", to, "3", "4"]));
+        let p = k.process(purebin_machine::include_aligned!("../bin/cache-proxy"), argv);
+        p.named("cache-proxy");
+        k.serve(p); // runs for as long as the kernel does
+        let fds = Fds::new(p);
+        let fd = fds.install(Open::new(file.clone(), O_RDONLY), false).expect("cache: the proxy's batch file");
+        assert_eq!(fd, 3, "cache: the proxy's batch file isn't descriptor 3");
+        let answers = Rc::new(AnswerFile(RefCell::new(VecDeque::new())));
+        let fd = fds.install(Open::new(answers.clone(), purebin_posix::fd::O_WRONLY), false).expect("cache: the proxy's answer file");
+        assert_eq!(fd, 4, "cache: the proxy's answer file isn't descriptor 4");
+        let sockets = Sockets::new(net, fds);
+        sockets.allow_outbound(address);
+        sockets.register(p);
+        let poll = purebin_posix::poll::Poll::new(fds);
+        purebin_posix::process::startup(p);
+        purebin_posix::fd::heap(p, fds); // the batch file mapped
+        purebin_posix::fd::io(p, fds);
+        purebin_machine::syscalls!(p, {
+            // Rust's runtime and musl: memory, signals; random keys for
+            // its hash maps (nothing secret); its clock.
+            MREMAP         => purebin_posix::mem::mremap_copy,
+            MPROTECT       => purebin_posix::ignore,
+            RT_SIGACTION   => purebin_posix::signal::rt_sigaction_ignore,
+            RT_SIGPROCMASK => purebin_posix::signal::rt_sigprocmask_ignore,
+            SIGALTSTACK    => purebin_posix::signal::sigaltstack_ignore,
+            GETRANDOM      => purebin_posix::random::getrandom_deterministic,
+            CLOCK_GETTIME  => purebin_posix::time::clock_gettime,
+            GETTID         => purebin_posix::thread::gettid,
+            FCNTL          => fds.fcntl(),
+            // tokio's reactor.
+            PPOLL          => poll.ppoll(),
+            EVENTFD2       => poll.eventfd2(),
+            EPOLL_CREATE1  => poll.epoll_create1(),
+            EPOLL_CTL      => poll.epoll_ctl(),
+            EPOLL_PWAIT    => poll.epoll_pwait(),
+        });
+        Remote { listener, conn: RefCell::new(None), file, answers, out: RefCell::default(), input: RefCell::default(), sent: Cell::new((0, 0)), received: Cell::new(0), connected: Cell::new(0), flight: RefCell::new(None), gone: Cell::new(false) }
+    }
+
+    /// True while a batch is in flight.
+    pub(crate) fn busy(&self) -> bool {
+        self.flight.borrow().is_some()
+    }
+
+    /// Sends a batch of `calls` (none in flight): their bytes become the
+    /// batch file. False if RAM is short (nothing sent).
+    pub(crate) fn send(&self, calls: &[Call]) -> bool {
+        assert!(!self.busy());
+        let len = 4 + calls.iter().map(|c| 2 + c.path.len() + 8 + 8 + c.body.len()).sum::<usize>();
+        let Some(mut bytes) = Bytes::alloc(len) else { return false };
+        let mut at = 0;
+        let mut put = |b: &[u8]| {
+            bytes.write_at(at, b);
+            at += b.len();
+        };
+        put(&(calls.len() as u32).to_be_bytes());
+        for c in calls {
+            put(&(c.path.len() as u16).to_be_bytes());
+            put(c.path.as_bytes());
+            put(&c.unzstd.to_be_bytes());
+            put(&(c.body.len() as u64).to_be_bytes());
+            put(&c.body);
+        }
+        *self.file.0.borrow_mut() = bytes;
+        self.out.borrow_mut().extend_from_slice(&(len as u64).to_be_bytes());
+        *self.flight.borrow_mut() = Some((alloc::vec![false; calls.len()], 0));
+        let (n, b) = self.sent.get();
+        self.sent.set((n + 1, b + len as u64));
+        true
+    }
+
+    /// Moves bytes both ways; each answer that came to `answer` (with its
+    /// call's index). True if anything moved.
+    pub(crate) fn pump(&self, answer: &mut dyn FnMut(usize, Reply)) -> bool {
+        let mut moved = false;
+        let mut conn = self.conn.borrow_mut();
+        if conn.is_none() && !self.gone.get() {
+            *conn = self.listener.accept();
+            moved |= conn.is_some();
+            if conn.is_some() {
+                self.connected.set(purebin_machine::clock::uptime_ns());
+            }
+        }
+        if let Some(c) = conn.as_ref() {
+            let mut out = self.out.borrow_mut();
+            if !out.is_empty() {
+                let n = c.write(&out);
+                out.drain(..n);
+                moved |= n > 0;
+            }
+            let mut input = self.input.borrow_mut();
+            let before = input.len();
+            if !c.read(&mut input) && !self.gone.replace(true) {
+                purebin_machine::klog!("cache: the proxy closed its connection");
+            }
+            moved |= input.len() > before;
+        }
+        drop(conn);
+        let mut flight = self.flight.borrow_mut();
+        let Some((answered, done)) = flight.as_mut() else { return moved };
+        let mut input = self.input.borrow_mut();
+        let mut taken = 0;
+        // The proxy's notices: an answer is in the answer file.
+        while let Some(b) = input.get(taken..taken + 8) {
+            let len = u64::from_be_bytes(b.try_into().unwrap()) as usize;
+            taken += 8;
+            let Some(a) = self.answers.0.borrow_mut().pop_front() else {
+                purebin_machine::klog!("cache: the proxy said an answer is there, wrote none");
+                continue;
+            };
+            self.received.set(self.received.get() + a.len() as u64);
+            if a.len() != len {
+                purebin_machine::klog!("cache: the proxy said {len} bytes of an answer, wrote {}", a.len());
+            }
+            let index = a.get(..4).map(|b| u32::from_be_bytes(b.try_into().unwrap()) as usize);
+            let reply = parse(&Rc::new(a), 4);
+            match index.filter(|&i| answered.get(i) == Some(&false)) {
+                Some(i) => {
+                    answered[i] = true;
+                    *done += 1;
+                    answer(i, reply.unwrap_or_else(|| Reply { status: UNAVAILABLE, answers: Rc::new(Vec::new()), messages: Vec::new() }));
+                }
+                None => purebin_machine::klog!("cache: the proxy answered a call that isn't waiting"),
+            }
+            moved = true;
+        }
+        input.drain(..taken);
+        drop(input);
+        if self.gone.get() {
+            for i in 0..answered.len() {
+                if !answered[i] {
+                    answered[i] = true;
+                    *done += 1;
+                    answer(i, Reply { status: UNAVAILABLE, answers: Rc::new(Vec::new()), messages: Vec::new() });
+                    moved = true;
+                }
+            }
+        }
+        if *done == answered.len() {
+            *flight = None;
+            *self.file.0.borrow_mut() = Bytes::EMPTY; // the proxy's mapping held it while mapped
+        }
+        moved
+    }
+}
+
+/// The answer at `at` in `answers`; `None` if it isn't all there.
+fn parse(answers: &Rc<Vec<u8>>, at: usize) -> Option<Reply> {
+    let b = answers.as_slice();
+    let u32_at = |at: usize| b.get(at..at + 4).map(|x| u32::from_be_bytes(x.try_into().unwrap()));
+    let u64_at = |at: usize| b.get(at..at + 8).map(|x| u64::from_be_bytes(x.try_into().unwrap()) as usize);
+    let status = u32_at(at)?;
+    let count = u32_at(at + 4)? as usize;
+    let mut messages = Vec::with_capacity(count);
+    let mut at = at + 8;
+    for _ in 0..count {
+        let len = u64_at(at)?;
+        let start = at + 8;
+        let end = start.checked_add(len).filter(|&e| e <= b.len())?;
+        messages.push(start..end);
+        at = end;
+    }
+    (at == b.len()).then(|| Reply { status, answers: answers.clone(), messages })
+}

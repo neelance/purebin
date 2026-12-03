@@ -27,7 +27,8 @@ fn setup(k: &mut Kernel) {
     // A map whose tree nobody mounts.
     let input = Source::new();
     input.file("/a.def", b"struct alpha\n");
-    let cache = purebin_host::cache::open(purebin_host::host_cache!());
+    let net = purebin_net::Net::new();
+    let cache = purebin_host::cache::open(k, net, purebin_host::host_cache!());
     cache.use_for_runs(); // every run answered from the cache when it can be
     let generate = purebin_posix::run::Tool::new(k, "/bin/gen", &["/"], |p, fds, files| {
         purebin_posix::process::startup(p);
@@ -45,7 +46,7 @@ fn setup(k: &mut Kernel) {
     });
 
     // A store path nobody mounts.
-    let downloads = purebin_fetch::download::Downloads::new(k, cache, purebin_net::Net::new());
+    let downloads = purebin_fetch::download::Downloads::new(k, cache, net);
     let closure = downloads.nix().closure(HELLO);
 
     // The output: both runs' codes merged; once known, a report of

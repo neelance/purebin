@@ -5,7 +5,8 @@
 //! ([`Node::npm_tool`]: registry.npmjs.org, mirrored by the kernel).
 //!
 //! ```ignore
-//! let downloads = purebin_fetch::download::Downloads::new(k, purebin_host::cache::open(purebin_host::host_cache!()), purebin_net::Net::new());
+//! let net = purebin_net::Net::new();
+//! let downloads = purebin_fetch::download::Downloads::new(k, purebin_host::cache::open(k, net, purebin_host::host_cache!()), net);
 //! let node = purebin_node::Node::v26(downloads);
 //! // Node as a tool: the store (Node, its loader and libraries) its input
 //! // at /nix/store; what Node needs.

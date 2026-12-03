@@ -21,7 +21,7 @@ published `node_modules`, live. Node and npm come from the Nix binary cache (nix
 `nodejs-slim_26`, pinned by store path), fetched by a restricted fetcher
 (curl from the Nix store) on the first boot (~75 s to a running server with
 `--accel`), and come from the action cache after that (~5 s). npm is a tool's run with the action cache as its engine: boot the same
-kernel again and it isn't executed (`target/purebin-cache`); edit `package.json` back and forth and
+kernel again and it isn't executed (the action cache); edit `package.json` back and forth and
 each version installs once. Its output appears on stdout, restarts on the kernel log
 (`[server] /app/lib/greet.js changed: restarting`). It runs until QEMU is
 stopped (Ctrl-C). No `expected.txt`: not a test (`programs/devserver` is).

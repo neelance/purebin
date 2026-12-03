@@ -19,8 +19,9 @@ const SQLITE: &str = "/nix/store/i6fk2nqxjy27jdsbz6k3z7h2wzmx4181-sqlite-3.54.0-
 purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let cache = purebin_host::cache::open(purebin_host::host_cache!());
-    let downloads = purebin_fetch::download::Downloads::new(k, cache, purebin_net::Net::new());
+    let net = purebin_net::Net::new();
+    let cache = purebin_host::cache::open(k, net, purebin_host::host_cache!());
+    let downloads = purebin_fetch::download::Downloads::new(k, cache, net);
     let sqlite = downloads.nix().closure(SQLITE);
     // Queries on the embedded database, opened read-only.
     let read = shell(k, sqlite, &["-readonly", "/data/app.db"], purebin_posix::fs::Tree::empty().file("/data/app.db", include_bytes!("../files/app.db")), include_bytes!("../files/queries.sql"));

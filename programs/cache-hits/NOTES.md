@@ -37,7 +37,7 @@ of one label stand for four kernels: `a` executes, `b` (the
 same) waits for it and hits, `c` (another `/etc/conf.txt` in its root)
 and `d` (another binary, `user/conf2.c`, which writes "v2 " first) miss.
 
-Labelled records are kept across tests (`target/purebin-cache`), so
+Labelled records are kept across tests (the action cache), so
 which run executed depends on earlier runs: the output is each run's
 result, which a record of another run would get wrong. The programs
 print nothing for the same reason: only an execution's output reaches

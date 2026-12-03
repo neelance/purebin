@@ -67,6 +67,13 @@ pub trait Subsystem {
     fn keeps_alive(&self) -> bool {
         false
     }
+    /// True while it has work the kernel's output depends on that
+    /// isn't done (writes in flight to the host): the kernel doesn't exit
+    /// yet once its exit code is known. It must also keep the kernel
+    /// alive ([`keeps_alive`](Self::keeps_alive)) meanwhile.
+    fn holds_exit(&self) -> bool {
+        false
+    }
     /// Why what it keeps ready can't become ready without a change from
     /// outside (a graph's node behind a failed run), told to `report`;
     /// nothing if it can. When no thread is left and the exit code isn't

@@ -12,7 +12,7 @@ cargo xtask run git-tree rev=test        # another branch (another commit)
 The revision is a kernel argument (`purebin_machine::kernel_arg!("rev")`), not
 part of the kernel image, so every revision runs the same kernel. A
 commit id needs no network once its tree is in the cache
-(`target/purebin-cache/downloads`), and then git isn't even fetched; a
+(the action cache), and then git isn't even fetched; a
 branch or tag is resolved with `git ls-remote` as of the world
 (`git.resolve(.., purebin_posix::run::world())`: the boot time, so at every boot,
 unless `world=` is given, which takes an earlier boot's answer from the

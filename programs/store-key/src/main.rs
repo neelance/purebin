@@ -20,9 +20,10 @@ const NPM_26: &str = "/nix/store/qpn3y9jwcdjz6mvvha52nz7z0927q6gi-nodejs-slim-26
 const NPM_24: &str = "/nix/store/mzmsjj454wk6pgc9slwdz9hqxjmavbcq-nodejs-slim-24.22.2-npm";
 
 fn setup(k: &mut Kernel) {
-    let cache = purebin_host::cache::open(purebin_host::host_cache!());
+    let net = purebin_net::Net::new();
+    let cache = purebin_host::cache::open(k, net, purebin_host::host_cache!());
     cache.use_for_runs();
-    let downloads = purebin_fetch::download::Downloads::new(k, cache, purebin_net::Net::new());
+    let downloads = purebin_fetch::download::Downloads::new(k, cache, net);
     let nix = downloads.nix();
     // "version" (`user/version.c`): npm's version from
     // `/src/package.json` (npm's tree there, `lib/node_modules/npm` of its

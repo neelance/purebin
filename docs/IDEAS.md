@@ -117,8 +117,8 @@ Reference paths are relative to the upstream repositories:
 - **The npm mirror's open points**: the mirror doesn't check
   what it caches (npm does), and a cold install fetches in rounds as
   npm asks (the lockfile cache fetched everything in one curl run).
-- **A RAM cache in the mirror**: without one, it reads each blob over 9P
-  per request: a rerun of npm (its cache gone) costs ~80 ms per package
+- **A RAM cache in the mirror**: without one, it reads each blob from
+  the action cache per request: a rerun of npm (its cache gone) costs ~80 ms per package
   more than one with npm's cache kept.
 - **More errnos in the summary**: its bitmask names errnos below 63 only
   (`EAFNOSUPPORT` shows as "other").

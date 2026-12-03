@@ -71,7 +71,7 @@ each execution is stored under what it read; an edit of a file it never
 read leaves its result standing (no cache lookup). Under `xtask test`
 no earlier record holds for this kernel (its identity is new at each
 boot), so the test sees misses first and the hits
-the expected output counts; `xtask run` keeps `target/purebin-cache`,
+the expected output counts; `xtask run` keeps the action cache,
 and a second boot of the same kernel finds every execution there.
 
 For the last version (the app unchanged), the same client fetches the

@@ -48,9 +48,10 @@ const ENV: &[&str] = &[
 ];
 
 fn setup(k: &mut Kernel) {
-    let cache = purebin_host::cache::open(purebin_host::host_cache!());
+    let net = purebin_net::Net::new();
+    let cache = purebin_host::cache::open(k, net, purebin_host::host_cache!());
     cache.use_for_runs(); // the build answered from the cache when it can be
-    let downloads = purebin_fetch::download::Downloads::new(k, cache, purebin_net::Net::new());
+    let downloads = purebin_fetch::download::Downloads::new(k, cache, net);
     let go = downloads.nix().closure(GO);
     // The source.
     let src = Source::new();
