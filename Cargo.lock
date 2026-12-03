@@ -547,30 +547,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "node"
-version = "0.1.0"
-dependencies = [
- "purebin-fetch",
- "purebin-host",
- "purebin-machine",
- "purebin-net",
- "purebin-node",
- "purebin-posix",
-]
-
-[[package]]
-name = "npm-install"
-version = "0.1.0"
-dependencies = [
- "purebin-fetch",
- "purebin-host",
- "purebin-machine",
- "purebin-net",
- "purebin-node",
- "purebin-posix",
-]
-
-[[package]]
 name = "object"
 version = "0.41.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

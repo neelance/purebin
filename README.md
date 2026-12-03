@@ -90,7 +90,7 @@ cargo xtask test <name>          # or every program: cargo xtask test
   MiB in about half a second), into `target/purebin-files/<name>/`;
   `xtask test` compares each file of `programs/<name>/expected_files/` with
   the export at the same path. `files.export_tree(dir)` sends a whole tree
-  plus a listing (`programs/npm-install`). A kernel with exports waits for
+  plus a listing (`programs/devserver`). A kernel with exports waits for
   xtask to copy them: run it through `cargo xtask`, not plain QEMU.
 - Write every shortcut down in `programs/<name>/NOTES.md`, so a later
   change to the binary doesn't silently break an assumption.
@@ -310,12 +310,12 @@ Typical sets (see `programs/*/src/main.rs`):
   (`EPOLL_*`, `EVENTFD2`, `PIPE2`, `IO_URING_SETUP` → `purebin_posix::unavailable`),
   `PRCTL`, `FCNTL`, `IOCTL`. `purebin_node`'s `node.node_tool` makes a
   tool with what Node itself needs, its root and environment
-  (`programs/node`).
+  (`programs/devserver`).
 - **npm:** `node.npm_tool` (its table, root, environment and flags): the
   Node set plus `GETGROUPS`, `MKDIRAT`, `PWRITEV`, `RENAMEAT`, `GETPPID`,
   sockets in its registry; installing adds `GETDENTS64`,
   `PREAD64`, `SYMLINKAT`, `UNLINKAT`, `FCHMODAT` (ignored), `UMASK`,
-  `GETRUSAGE` (`programs/node`, `programs/npm-install`).
+  `GETRUSAGE` (`programs/devserver`).
 - **Reading files (musl stdio):** `OPENAT`, `READ`, `READV`, `LSEEK`, `CLOSE`.
 - **Writing files (musl):** `OPENAT`, `WRITE`, `READ`, `LSEEK`, `CLOSE`,
   plus what the program does to them: `PWRITE64`/`PREAD64`, `FTRUNCATE`,

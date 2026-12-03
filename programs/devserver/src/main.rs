@@ -101,6 +101,12 @@ fn setup(k: &mut Kernel) {
             s.server.executions(),
             get.executions(),
         );
+        // What npm installed with semver: compared file by file with
+        // what npm installs on Linux from the same lockfile
+        // (expected_files/app/node_modules, and its listing).
+        if step == SEMVER {
+            purebin_posix::fs::export_tree_from(&purebin_posix::fs::Var::tree(s.npm.output()), "/app/node_modules");
+        }
         if let Some(next) = app.next(step) {
             println!("-- {next}");
         }
@@ -144,6 +150,10 @@ impl ExitCode for Observed {
         if self.serving.ready() && self.npm.status().is_some() { self.run.status() } else { None }
     }
 }
+
+/// The version with semver in package.json and package-lock.json (its
+/// position in the timeline).
+const SEMVER: usize = 4;
 
 /// The last version: the app unchanged, the client asking the file tree
 /// program instead.

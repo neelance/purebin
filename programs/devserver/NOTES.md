@@ -80,9 +80,79 @@ file tree program's view of
 listening on port 8080`, so restarts show on stdout too. `expected.txt` is this kernel's own output; ~10 s emulated
 (npm three times, the server four, `fetch` six), ~2 s with `--accel`.
 
+## node_modules compared with Linux's
+
+At version 4 (semver added, `SEMVER` in `src/main.rs`) the harness exports
+npm's output under `/app/node_modules`
+(`purebin_posix::fs::export_tree_from`): every file, and a listing of
+the tree (types, sizes, link targets: `.bin/semver` is a symbolic link,
+semver having a `bin`). `expected_files/app/` holds what npm installs on
+Linux from the same lockfile (is-odd 3.0.1, is-number 6.0.0, semver
+7.6.3), and the same listing made with `find` (command in
+`crates/purebin-posix/src/fs.rs`, `Files::export_tree`). On Linux (a
+clean directory with the same `package.json` and `package-lock.json`,
+the same cache, Node and npm; Fedora CoreOS 44 in a Podman VM):
+
+```bash
+node --single-threaded npm/bin/npm-cli.js install --offline --cache <cache> --no-audit --no-fund --silent
+```
+
+gave the same tree twice in a row. npm here runs `npm ci`, which
+installs the same tree (63 files).
+
+## What Node takes
+
+- Memory: Node, glibc and its libraries come from the Nix store
+  (`purebin_node`), unpacked into RAM with every ELF file on a page of its
+  own, so their pages are mapped in place: one run showed 36,566 pages
+  shared, 617 copied on write. The store's files are most of the ~600 MiB
+  the kernel uses.
+- The program break grows up to 64 MiB past the image; glibc's malloc
+  then uses mmap.
+- Threads: libuv's pool and V8's workers (glibc `clone3`), taking turns
+  on the one CPU in 10 ms slices (the timer preempts).
+- libuv's event loop: epoll, an eventfd, `pipe2` pipes (non-blocking).
+
+## Where Node and npm come from
+
+- Node and its whole closure (glibc, libstdc++, ICU, OpenSSL, ...; and
+  npm) come from the Nix binary cache: two store
+  paths pinned in `crates/purebin-node` (`V26`; `V22` and `V24` work too:
+  `Node::v22(downloads)`; shared by all Node kernels;
+  `purebin_fetch::nix`), every narinfo's signature and NAR's hash checked, fetched
+  the first time and from the cache after that. The store is mounted at
+  `/nix/store`; the binary names its loader and libraries there. Not on
+  disk, so kernel reports have no symbols for Node's addresses.
+
 ## Shortcuts taken
 
-All of `programs/npm-install`'s (npm is `Node::npm_tool` in both; the
-server has Node's table alone), plus the library's for runs (`purebin_posix::run`): changes are
-noticed only while the CPU is idle, by re-reading what was read (unless
-the input holds the same tree).
+Node's (the server's table is Node's alone, `Node::node_tool`):
+
+
+- `io_uring_setup` fails with `ENOSYS` (`purebin_posix::unavailable`): libuv falls
+  back to epoll and its thread pool.
+- `capget`: no capabilities, and real = effective ids, so Node trusts its
+  environment variables (`purebin_posix::process::capget_none`).
+- There is no `/proc/self/exe`: Node's `process.execPath` falls back to
+  `argv[0]`, `node`, which isn't on its `PATH`. Nothing here starts Node
+  from Node (`child_process.fork`, npm's install scripts).
+- `mprotect`, `madvise`, `prctl` are ignored: all pages stay accessible,
+  thread names aren't kept. `munmap` frees the pages' RAM, but the
+  addresses are never reused.
+- `rseq` fails with `ENOSYS`; signals are never delivered.
+- Node looks for `/proc/self/maps`, `/proc/self/cgroup`, `/proc/meminfo`,
+  `/proc/version_signature` and `/etc/ssl/openssl.cnf`, and works without
+  them (see the summary).
+
+npm's (`Node::npm_tool`), on top of Node's:
+
+- `getppid` is 0 (no parent). `HOME=/root` and `PATH=/usr/bin` are its
+  whole environment.
+- `fchmodat` does nothing: npm marks `semver/bin/semver.js` executable;
+  modes aren't kept (and the comparison is of contents and types).
+- `umask` is kept and returned, but file modes ignore it.
+- `getrusage`: CPU time is time since boot, maximum RSS the RAM in use.
+
+The library's for runs (`purebin_posix::run`): changes are noticed only
+while the CPU is idle, by re-reading what was read (unless the input
+holds the same tree).
