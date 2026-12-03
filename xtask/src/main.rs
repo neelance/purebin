@@ -246,7 +246,7 @@ fn qemu(records: &Records, cache_dir: &Path, fresh: bool, tmp: &Path, opts: &Opt
     let shares = host_dirs(records)?;
     let ports = host_ports(records);
     let outbound = outbound_hosts(records);
-    let cache = uses_cache(records, cache_dir, fresh)?;
+    let cache = uses_cache(records, cache_dir, tmp, &mut cmd, fresh)?;
     let entropy = records.has(".purebin_host_entropy");
     if !shares.is_empty() || !ports.is_empty() || !outbound.is_empty() || cache || entropy {
         // virtio devices use the modern interface (`purebin_machine::virtio`).
@@ -462,15 +462,16 @@ fn field(b: &[u8]) -> String {
     String::from_utf8_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]).into_owned()
 }
 
-/// If the kernel uses the action cache (`purebin_machine::host_cache!`): makes
-/// `cache_dir` and writes the kernel's identity there (`kernels/<key>`: the
-/// SHA-256 of the kernel image, which holds everything a run doesn't
-/// track as a read). With `fresh` (a test), an identity of this boot
+/// If the kernel uses the action cache (`purebin_host::host_cache!`): makes
+/// `cache_dir` and gives the kernel its identity through fw_cfg
+/// (`opt/purebin/identity`, a file in `tmp`: the SHA-256 of the kernel
+/// image, which holds everything a run doesn't track as a read; per
+/// QEMU process, so boots of one kernel at once don't share it). With `fresh` (a test), an identity of this boot
 /// alone: the image's hash with a nonce, so no record of an earlier boot
 /// is under it (a test's output mustn't depend on earlier runs), while
 /// what isn't filed under the identity (blobs, fetchers' records,
 /// labelled tools' records) is shared. True if it uses the cache.
-fn uses_cache(records: &Records, cache_dir: &Path, fresh: bool) -> Result<bool, String> {
+fn uses_cache(records: &Records, cache_dir: &Path, tmp: &Path, cmd: &mut Command, fresh: bool) -> Result<bool, String> {
     use sha2::{Digest, Sha256};
     if !records.has(".purebin_host_cache") {
         return Ok(false);
@@ -482,11 +483,10 @@ fn uses_cache(records: &Records, cache_dir: &Path, fresh: bool) -> Result<bool, 
         hash.update(format!("\0test {} {}", now.as_nanos(), temp_name()).as_bytes());
     }
     let identity: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    let kernels = cache_dir.join("kernels");
-    std::fs::create_dir_all(&kernels).map_err(|e| format!("{}: {e}", kernels.display()))?;
-    for rec in records.of(".purebin_host_cache", 32) {
-        std::fs::write(kernels.join(field(rec)), format!("{identity}\n")).map_err(|e| format!("{}: {e}", kernels.display()))?;
-    }
+    std::fs::create_dir_all(cache_dir).map_err(|e| format!("{}: {e}", cache_dir.display()))?;
+    let file = tmp.join("identity");
+    std::fs::write(&file, format!("{identity}\n")).map_err(|e| format!("{}: {e}", file.display()))?;
+    cmd.arg("-fw_cfg").arg(format!("name=opt/purebin/identity,file={}", file.display().to_string().replace(',', ",,")));
     Ok(true)
 }
 

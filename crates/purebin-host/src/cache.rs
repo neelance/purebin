@@ -10,9 +10,10 @@
 //!
 //! [`host_cache!`](crate::host_cache) says the kernel uses the cache;
 //! xtask then shares its cache directory (`target/purebin-cache`)
-//! writable over 9P, and writes the kernel's identity there (under
-//! `xtask test`, new at each boot: no earlier record is filed under it):
-//! a hash of the kernel image, which contains
+//! writable over 9P, and gives the kernel its identity (fw_cfg,
+//! `opt/purebin/identity`; under `xtask test`, new at each boot: no
+//! earlier record is filed under it): a hash of the kernel image, which
+//! contains
 //! everything that isn't tracked as a read (the syscall tables, purebin
 //! itself; embedded binaries and argv are in the key too, the
 //! harness's trees and files are read).
@@ -84,22 +85,13 @@ use purebin_posix::fs::{FileSystem, Reads, Tree, TreeBuilder};
 use purebin_machine::hash::{hex, sha256};
 
 /// The kernel uses the cache, declared by [`host_cache!`](crate::host_cache):
-/// the record xtask finds in the kernel image. The key (from the
-/// declaring source file) names the file in which xtask writes the
-/// kernel's identity.
+/// the record xtask finds in the kernel image.
 #[repr(C)]
-pub struct HostCache {
-    key: [u8; 32],
-}
+pub struct HostCache(u8);
 
 impl HostCache {
-    /// The record for a harness in source file `file`.
-    pub const fn new(file: &str) -> HostCache {
-        HostCache { key: purebin_machine::record::hashed_name(b"k", &[file.as_bytes()]) }
-    }
-
-    fn key(&self) -> &[u8] {
-        purebin_machine::record::unpadded(&self.key).as_bytes()
+    pub const fn new() -> HostCache {
+        HostCache(1)
     }
 }
 
@@ -109,7 +101,7 @@ impl HostCache {
 #[macro_export]
 macro_rules! host_cache {
     () => {{
-        ::purebin_machine::record!(".purebin_host_cache", $crate::cache::HostCache, $crate::cache::HostCache::new(file!()))
+        ::purebin_machine::record!(".purebin_host_cache", $crate::cache::HostCache, $crate::cache::HostCache::new())
     }};
 }
 
@@ -140,10 +132,10 @@ struct Known {
 }
 
 /// Connects to the cache directory. Panics if QEMU doesn't share it (the
-/// kernel wasn't started by xtask).
-pub fn open(rec: &'static HostCache) -> &'static Cache {
+/// kernel wasn't started by xtask). `_rec` puts the record in the kernel.
+pub fn open(_rec: &'static HostCache) -> &'static Cache {
     let mut client = Client::connect(TAG).expect("the action cache isn't shared (run the kernel with xtask)");
-    let mut identity = client.read_file(&[b"kernels/", rec.key()].concat()).expect("cache: no kernel identity from xtask");
+    let mut identity = purebin_machine::kernel_args::from_host(b"opt/purebin/identity").expect("cache: no kernel identity from xtask");
     identity.retain(|b| b.is_ascii_hexdigit());
     for dir in [&b"cas"[..], b"ac"] {
         client.mkdir(b"", dir).expect("cache: can't make its directories");

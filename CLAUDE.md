@@ -262,8 +262,8 @@ every `.purebin_*` section once per kernel (`Records`).
   them: xtask isn't trusted). The fetcher can't fetch itself.
 - The action cache (`host_cache!`): a record in `.purebin_host_cache`;
   xtask shares `target/purebin-cache` writable over 9P (tag `purebin-cache`)
-  and writes the kernel image's SHA-256 to `kernels/<key>` in it, the
-  identity runs' records are filed under. Under `xtask test`, the
+  and gives the kernel the image's SHA-256 through fw_cfg
+  (`opt/purebin/identity`), the identity runs' records are filed under. Under `xtask test`, the
   identity is the image's hash with a nonce: no record of an earlier boot
   is filed under it, so tests never depend on earlier runs, while what
   isn't filed under it is shared (blobs in `cas`, fetchers' records in
