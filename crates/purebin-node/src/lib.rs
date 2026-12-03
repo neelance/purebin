@@ -120,6 +120,9 @@ impl Node {
                 // MADV_DONTNEED frees pages (zero again); shortcut: guard pages
                 // (MADV_GUARD_INSTALL) and other hints do nothing.
                 MADVISE         => purebin_posix::mem::madvise,
+                // glibc's realloc of a large block (npm on a big project):
+                // a new region, the contents copied.
+                MREMAP          => purebin_posix::mem::mremap_copy,
 
                 // glibc's startup and threads (V8's platform workers, libuv's pool).
                 GETRANDOM       => purebin_posix::random::getrandom_deterministic,
@@ -215,6 +218,11 @@ impl Node {
                 PWRITEV           => fds.pwritev(),
                 RENAMEAT          => files.renameat(),
                 GETPPID           => purebin_posix::process::getppid,
+                // Bin scripts with a shebang rewritten (pwrite64 at offset 0).
+                PWRITE64          => fds.pwrite64(),
+                // Files written atomically (write-file-atomic): nothing to
+                // flush, they're in RAM.
+                FSYNC             => fds.fsync(),
 
                 // Installing: its cache (pread64, listing directories),
                 // extracting packages, linking bin scripts, removing what a
@@ -225,6 +233,7 @@ impl Node {
                 UNLINKAT          => files.unlinkat(),
                 // Shortcut: modes aren't kept (npm marks bin scripts executable).
                 FCHMODAT          => files.fchownat_fchmodat_ignore(),
+                FCHOWNAT          => files.fchownat_fchmodat_ignore(), // write-file-atomic, as root
                 UMASK             => purebin_posix::process::umask,
                 GETRUSAGE         => purebin_posix::process::getrusage,
             });

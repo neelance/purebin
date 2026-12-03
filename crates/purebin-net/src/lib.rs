@@ -73,6 +73,7 @@ const SOCK_STREAM: u32 = 1;
 const SOCK_NONBLOCK: u32 = O_NONBLOCK;
 const SOCK_CLOEXEC: u32 = O_CLOEXEC;
 const EPOLLRDHUP: u32 = 0x2000;
+const MSG_PEEK: u32 = 0x2;
 const MSG_DONTWAIT: u32 = 0x40;
 const MSG_NOSIGNAL: u32 = 0x4000;
 const SOL_SOCKET: u32 = 1;
@@ -788,14 +789,16 @@ pub mod handlers {
     handler! {
         /// `recvfrom(fd, buf, len, flags, addr, addrlen)`: `read` on a
         /// connected socket (`addr`, if given, gets the peer's address);
-        /// flag `MSG_DONTWAIT`; others (`MSG_PEEK`, ...) UNSUPPORTED.
+        /// flags `MSG_DONTWAIT`, `MSG_PEEK` (the bytes stay; npm's Node
+        /// peeks at a byte of its registry connections); others
+        /// UNSUPPORTED.
         pub fn recvfrom(this: &Sockets, ctx, fd: FdNum, buf: UserPtr<u8>, len: usize, flags: u32, addr: UserPtr<u8>, addrlen: UserPtr<u32>) -> SysResult {
             let (open, s) = this.sock_open(fd)?;
-            if flags & !MSG_DONTWAIT != 0 {
+            if flags & !(MSG_DONTWAIT | MSG_PEEK) != 0 {
                 return Err(ctx.unsupported(Errno::EINVAL, format_args!("recvfrom flags {flags:#x}")));
             }
             let out = buf.bytes_mut(ctx, len)?;
-            let n = match s.with_stream(|st| st.recv.recv(out)) {
+            let n = match s.with_stream(|st| if flags & MSG_PEEK != 0 { st.recv.peek(out) } else { st.recv.recv(out) }) {
                 Err(Errno::EAGAIN) => return Ok(wait_ready(ctx, open.nonblock() || flags & MSG_DONTWAIT != 0, s.host())? as u64),
                 r => r?,
             };

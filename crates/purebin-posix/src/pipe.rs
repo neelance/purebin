@@ -82,6 +82,23 @@ impl Chan {
         Ok(n)
     }
 
+    /// Like [`recv`](Chan::recv), but the bytes stay (`MSG_PEEK`).
+    #[doc(hidden)]
+    pub fn peek(&self, out: &mut [u8]) -> Result<usize, Errno> {
+        let buf = self.buf.borrow();
+        if buf.is_empty() {
+            if !self.writing.get() || !self.reading.get() || out.is_empty() {
+                return Ok(0);
+            }
+            return Err(Errno::EAGAIN);
+        }
+        let n = out.len().min(buf.len());
+        for (o, b) in out.iter_mut().zip(buf.iter()) {
+            *o = *b;
+        }
+        Ok(n)
+    }
+
     /// Queues as much of `data` as fits: `EPIPE` once nobody reads,
     /// `EAGAIN` while full. A short count if only part fits.
     #[doc(hidden)]

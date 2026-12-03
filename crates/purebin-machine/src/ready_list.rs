@@ -119,7 +119,7 @@
     b!(nr::GETSOCKOPT, sockets.getsockopt(), purebin_net::Sockets, SOCKETS, "SO_TYPE, SO_ERROR (0), SO_ACCEPTCONN, else what was set"),
     b!(nr::SHUTDOWN, sockets.shutdown(), purebin_net::Sockets, SOCKETS, "SHUT_RD/SHUT_WR/SHUT_RDWR"),
     b!(nr::SENDTO, sockets.sendto(), purebin_net::Sockets, SOCKETS, "write on a connected socket; MSG_DONTWAIT, MSG_NOSIGNAL"),
-    b!(nr::RECVFROM, sockets.recvfrom(), purebin_net::Sockets, SOCKETS, "read on a connected socket; MSG_DONTWAIT"),
+    b!(nr::RECVFROM, sockets.recvfrom(), purebin_net::Sockets, SOCKETS, "read on a connected socket; MSG_DONTWAIT, MSG_PEEK"),
     b!(nr::EVENTFD2, poll.eventfd2(), purebin_posix::poll::Poll, POLL, "EFD_SEMAPHORE UNSUPPORTED"),
     b!(nr::EPOLL_CREATE1, poll.epoll_create1(), purebin_posix::poll::Poll, POLL, ""),
     b!(nr::EPOLL_CTL, poll.epoll_ctl(), purebin_posix::poll::Poll, POLL, "regular files → EPERM (as Linux); EPOLLET reported once per readiness change anywhere"),

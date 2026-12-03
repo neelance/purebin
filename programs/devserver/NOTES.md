@@ -150,6 +150,8 @@ npm's (`Node::npm_tool`), on top of Node's:
   whole environment.
 - `fchmodat` does nothing: npm marks `semver/bin/semver.js` executable;
   modes aren't kept (and the comparison is of contents and types).
+- `fchownat` does nothing (write-file-atomic, as root, gives its files
+  their owner); every file is root's.
 - `umask` is kept and returned, but file modes ignore it.
 - `getrusage`: CPU time is time since boot, maximum RSS the RAM in use.
 
