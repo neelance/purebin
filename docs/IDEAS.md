@@ -246,9 +246,12 @@ Reported and not fixed (small, or needing the structure above):
 - **Host directories' changes at exit.** A change FSEvents reports late
   (10 ms) misses a program that exits right after it: its result stands
   until the new root is read. A barrier would close it: at exit the
-  kernel asks xtask to flush its events (`FSEventStreamFlushSync`) and
-  write the root, and the result waits for the answer (a channel from
-  the kernel to xtask, e.g. virtio-serial).
+  kernel asks xtask for a root that has every event until then, and the
+  result waits for the answer (a channel from the kernel to xtask, e.g.
+  virtio-serial). `notify` has no flush: xtask could touch a file of its
+  own in the directory and answer once that file's event came (FSEvents
+  delivers in order), or call `FSEventStreamFlushSync` through a
+  binding of its own.
 - **Checking reads against a new tree by subtrees.** `Reads::changed`
   looks up every path a run read in the new tree; a directory whose hash
   is the same in both trees holds for everything read under it (a host

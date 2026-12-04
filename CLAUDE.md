@@ -265,7 +265,7 @@ every `.purebin_*` section once per kernel (`Records`).
   every directory's listing a file named by its hash
   (`target/purebin-cache/host-trees`, shared as `pbtrees`), each root's
   hash a file named by the directory's tag (shared as `pbroots`), written
-  again when FSEvents reports a change.
+  again when FSEvents (the `notify` crate) reports a change.
 - Outbound destinations (`outbound!`, granted per program with
   `sockets.allow_outbound`): records in `.purebin_outbound`; only then
   (or for the action cache) does xtask give the VM a network out: gvproxy (gvisor-tap-vsock, as Podman

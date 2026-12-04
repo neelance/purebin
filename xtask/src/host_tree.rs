@@ -3,8 +3,9 @@
 //! listing as an object named by its hash (`target/purebin-cache/host-trees`,
 //! kept: the same listing is written once), and each directory's root hash
 //! in a file named by its 9P tag (in the boot's temporary directory).
-//! FSEvents tells it what changes while the kernel runs: it hashes again
-//! what changed, writes the new listings, then the new root. The kernel
+//! FSEvents (through `notify`) tells it what changes while the kernel
+//! runs: it hashes again what changed, writes the new listings, then the
+//! new root. The kernel
 //! reads both over 9P (`pbtrees`, `pbroots`; `purebin-host`'s `dir.rs`)
 //! and the files' bytes from the directory itself, checked against their
 //! hashes.
@@ -26,7 +27,7 @@
 
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
-use std::ffi::{OsString, c_void};
+use std::ffi::OsString;
 use std::fs::Metadata;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
@@ -37,7 +38,9 @@ use std::time::Instant;
 /// The directories being watched; stops watching and saves the hashes on
 /// drop.
 pub struct Watched {
-    streams: Vec<Stream>,
+    /// Each directory's watcher, and the thread applying its events (it
+    /// ends once the watcher is dropped).
+    watchers: Vec<(notify::RecommendedWatcher, std::thread::JoinHandle<()>)>,
     hashes: Arc<Mutex<Hashes>>,
 }
 
@@ -51,13 +54,13 @@ pub fn start(shares: &[(PathBuf, String)], cache_dir: &Path, tmp: &Path) -> Resu
         std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
     }
     let hashes = Arc::new(Mutex::new(Hashes::load(cache_dir.join("host-hashes"))));
-    let mut streams = Vec::new();
+    let mut watchers = Vec::new();
     for (dir, tag) in shares {
         let share = Arc::new(Share { dir: dir.clone(), root_file: roots.join(tag), objects: objects.clone(), tree: Mutex::new(Node::empty()), hashes: hashes.clone() });
         // Watching starts before the scan (its events wait for the lock):
         // nothing changed meanwhile is missed.
         let mut tree = share.tree.lock().unwrap();
-        streams.push(Stream::start(share.clone())?);
+        watchers.push(watch(share.clone())?);
         let t = Instant::now();
         let (scanned, hashed) = scan(dir, &hashes);
         *tree = scanned;
@@ -72,12 +75,15 @@ pub fn start(shares: &[(PathBuf, String)], cache_dir: &Path, tmp: &Path) -> Resu
         );
     }
     hashes.lock().unwrap().save();
-    Ok((Watched { streams, hashes }, objects, roots))
+    Ok((Watched { watchers, hashes }, objects, roots))
 }
 
 impl Drop for Watched {
     fn drop(&mut self) {
-        self.streams.clear();
+        for (watcher, thread) in self.watchers.drain(..) {
+            drop(watcher);
+            let _ = thread.join();
+        }
         self.hashes.lock().unwrap().save();
     }
 }
@@ -99,19 +105,27 @@ impl Share {
         write_new(&self.root_file, format!("{}\n", hex(&root)).as_bytes(), true)
     }
 
-    /// FSEvents' paths (with their flags): each hashed again, then the
-    /// root published.
-    fn changed(&self, events: Vec<(PathBuf, u32)>) {
+    /// The watcher's events: their paths hashed again, then the root
+    /// published.
+    fn changed(&self, events: Vec<notify::Result<notify::Event>>) {
+        use notify::EventKind::{Create, Modify, Remove};
         let mut tree = self.tree.lock().unwrap();
         let mut hashes = self.hashes.lock().unwrap();
-        for (path, flags) in events {
-            let Ok(rel) = path.strip_prefix(&self.dir) else { continue };
-            let names: Vec<OsString> = rel.iter().map(|c| c.to_os_string()).collect();
-            // Dropped events, or the directory itself moved: all again.
-            let all = flags & (MUST_SCAN_SUB_DIRS | USER_DROPPED | KERNEL_DROPPED | ROOT_CHANGED) != 0;
-            let whole = all || flags & (ITEM_CREATED | ITEM_REMOVED | ITEM_RENAMED) != 0;
-            let names = if all { Vec::new() } else { names };
-            tree.resync(&self.dir, &names, whole, &mut hashes);
+        // Dropped events (FSEvents' `MustScanSubDirs`), or an error: all again.
+        if events.iter().any(|e| e.as_ref().map_or(true, |e| e.need_rescan())) {
+            tree.resync(&self.dir, &[], true, &mut hashes);
+        } else {
+            for e in events.into_iter().flatten() {
+                // Made, removed or renamed: its whole subtree; else (a
+                // file's contents or metadata, a directory's names) what's
+                // there.
+                let whole = matches!(e.kind, Create(_) | Remove(_) | Modify(notify::event::ModifyKind::Name(_)));
+                for path in e.paths {
+                    let Ok(rel) = path.strip_prefix(&self.dir) else { continue };
+                    let names: Vec<OsString> = rel.iter().map(|c| c.to_os_string()).collect();
+                    tree.resync(&self.dir, &names, whole, &mut hashes);
+                }
+            }
         }
         drop(hashes);
         if let Err(e) = self.publish(&mut tree) {
@@ -504,110 +518,23 @@ fn unhex(s: &[u8]) -> Option<[u8; 32]> {
     Some(out)
 }
 
-// FSEvents (CoreServices), on a dispatch queue of its own.
-
-const MUST_SCAN_SUB_DIRS: u32 = 0x1;
-const USER_DROPPED: u32 = 0x2;
-const KERNEL_DROPPED: u32 = 0x4;
-const ROOT_CHANGED: u32 = 0x20;
-const ITEM_CREATED: u32 = 0x100;
-const ITEM_REMOVED: u32 = 0x200;
-const ITEM_RENAMED: u32 = 0x800;
-
-const NO_DEFER: u32 = 0x2;
-const WATCH_ROOT: u32 = 0x4;
-const FILE_EVENTS: u32 = 0x10;
-const SINCE_NOW: u64 = u64::MAX;
-const UTF8: u32 = 0x0800_0100;
-
-#[repr(C)]
-struct Context {
-    version: isize,
-    info: *mut c_void,
-    retain: *const c_void,
-    release: *const c_void,
-    describe: *const c_void,
-}
-
-type Callback = extern "C" fn(*const c_void, *mut c_void, usize, *mut c_void, *const u32, *const u64);
-
-#[link(name = "CoreServices", kind = "framework")]
-#[link(name = "CoreFoundation", kind = "framework")]
-unsafe extern "C" {
-    static kCFTypeArrayCallBacks: c_void;
-    fn CFStringCreateWithBytes(alloc: *const c_void, bytes: *const u8, len: isize, encoding: u32, external: u8) -> *const c_void;
-    fn CFArrayCreate(alloc: *const c_void, values: *const *const c_void, n: isize, callbacks: *const c_void) -> *const c_void;
-    fn CFRelease(cf: *const c_void);
-    fn FSEventStreamCreate(alloc: *const c_void, cb: Callback, ctx: *mut Context, paths: *const c_void, since: u64, latency: f64, flags: u32) -> *mut c_void;
-    fn FSEventStreamSetDispatchQueue(stream: *mut c_void, queue: *mut c_void);
-    fn FSEventStreamStart(stream: *mut c_void) -> u8;
-    fn FSEventStreamStop(stream: *mut c_void);
-    fn FSEventStreamInvalidate(stream: *mut c_void);
-    fn FSEventStreamRelease(stream: *mut c_void);
-    fn dispatch_queue_create(label: *const u8, attr: *const c_void) -> *mut c_void;
-    fn dispatch_release(object: *mut c_void);
-}
-
-/// An FSEvents stream over a share's directory, stopped on drop.
-struct Stream {
-    stream: *mut c_void,
-    queue: *mut c_void,
-    share: *const Share,
-}
-
-extern "C" fn on_events(_: *const c_void, info: *mut c_void, n: usize, paths: *mut c_void, flags: *const u32, _: *const u64) {
-    // SAFETY: FSEvents passes `n` C strings and flags; `info` is the
-    // share, alive until the stream is invalidated.
-    let share = unsafe { &*(info as *const Share) };
-    let paths = paths as *const *const std::ffi::c_char;
-    let events = (0..n)
-        .map(|i| unsafe {
-            let p = std::ffi::CStr::from_ptr(*paths.add(i));
-            (PathBuf::from(std::ffi::OsStr::from_bytes(p.to_bytes())), *flags.add(i))
-        })
-        .collect();
-    share.changed(events);
-}
-
-impl Stream {
-    fn start(share: Arc<Share>) -> Result<Stream, String> {
-        let dir = share.dir.as_os_str().as_bytes().to_vec();
-        let share = Arc::into_raw(share);
-        // SAFETY: CoreFoundation and FSEvents calls with valid arguments;
-        // the stream holds `share` until dropped.
-        unsafe {
-            let s = CFStringCreateWithBytes(std::ptr::null(), dir.as_ptr(), dir.len() as isize, UTF8, 0);
-            let paths = CFArrayCreate(std::ptr::null(), &s, 1, &raw const kCFTypeArrayCallBacks);
-            CFRelease(s);
-            let mut ctx = Context { version: 0, info: share as *mut c_void, retain: std::ptr::null(), release: std::ptr::null(), describe: std::ptr::null() };
-            let stream = FSEventStreamCreate(std::ptr::null(), on_events, &mut ctx, paths, SINCE_NOW, 0.01, NO_DEFER | WATCH_ROOT | FILE_EVENTS);
-            CFRelease(paths);
-            if stream.is_null() {
-                drop(Arc::from_raw(share));
-                return Err(format!("watching {}: FSEventStreamCreate failed", String::from_utf8_lossy(&dir)));
-            }
-            let queue = dispatch_queue_create(c"purebin.host-tree".as_ptr() as *const u8, std::ptr::null());
-            FSEventStreamSetDispatchQueue(stream, queue);
-            if FSEventStreamStart(stream) == 0 {
-                return Err(format!("watching {}: FSEventStreamStart failed", String::from_utf8_lossy(&dir)));
-            }
-            Ok(Stream { stream, queue, share })
+/// Watches a share's directory (`notify`: FSEvents on macOS, events per
+/// file, 10 ms of latency); a thread applies its events in batches, what
+/// came meanwhile at once.
+fn watch(share: Arc<Share>) -> Result<(notify::RecommendedWatcher, std::thread::JoinHandle<()>), String> {
+    use notify::Watcher;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let config = notify::Config::default().with_fsevent_latency(std::time::Duration::from_millis(10));
+    let mut watcher = notify::RecommendedWatcher::new(tx, config).map_err(|e| format!("watching {}: {e}", share.dir.display()))?;
+    watcher.watch(&share.dir, notify::RecursiveMode::Recursive).map_err(|e| format!("watching {}: {e}", share.dir.display()))?;
+    let thread = std::thread::spawn(move || {
+        while let Ok(first) = rx.recv() {
+            let mut events = vec![first];
+            events.extend(rx.try_iter());
+            share.changed(events);
         }
-    }
-}
-
-impl Drop for Stream {
-    fn drop(&mut self) {
-        // SAFETY: the stream and queue made in `start`; after
-        // invalidation no callback runs, so the share can go.
-        unsafe {
-            FSEventStreamStop(self.stream);
-            FSEventStreamInvalidate(self.stream);
-            FSEventStreamRelease(self.stream);
-            dispatch_release(self.queue);
-            drop(Arc::from_raw(self.share));
-        }
-    }
+    });
+    Ok((watcher, thread))
 }
 
 #[cfg(test)]
