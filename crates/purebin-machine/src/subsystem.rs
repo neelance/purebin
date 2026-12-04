@@ -54,7 +54,9 @@ pub trait Subsystem {
     /// there is something to do (a graph's step: `purebin_posix::graph`;
     /// unpack a fetched store path). True if it did. Called again every [`IDLE_POLL_NS`](crate::goals::IDLE_POLL_NS) while
     /// the CPU stays idle; subsystems are asked in registration order, and
-    /// the first that acts ends the round.
+    /// the first that acts ends the round. Rounds follow one another
+    /// before the devices are polled (until nothing acts, a thread can
+    /// run or 20 ms passed): what they ask of the host goes together.
     fn idle(&self) -> bool {
         false
     }

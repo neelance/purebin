@@ -490,6 +490,10 @@ fn switch_if_needed(frame: &mut TrapFrame) {
     }
 }
 
+/// The longest the subsystems act in a row while no thread can run,
+/// before the devices are polled ([`pick`]).
+const BATCH_NS: u64 = 20_000_000;
+
 /// A deadline closer than this is just waited for, without asking idle
 /// subsystems (a program sleeping briefly isn't idle).
 const IDLE_SOON_NS: u64 = 10_000_000;
@@ -526,6 +530,13 @@ fn pick(cur: usize) -> usize {
         if earliest.is_none_or(|d| d > now + IDLE_SOON_NS) || overdue {
             LAST_IDLE.store(now, Relaxed);
             if crate::goals::idle() {
+                // More steps before the devices are polled, so what they
+                // queue for the outside (the action cache's lookups) goes
+                // in one round, not a round per step: until a thread can
+                // run, nothing moves, a thread's deadline comes, or BATCH_NS
+                // passed (devices wait meanwhile).
+                let until = earliest.map_or(now + BATCH_NS, |d| d.min(now + BATCH_NS));
+                while !t.slots.iter().any(|s| s.state == State::Runnable) && crate::clock::uptime_ns() < until && crate::goals::idle() {}
                 continue;
             }
         }

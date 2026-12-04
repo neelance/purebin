@@ -378,7 +378,10 @@ every `.purebin_*` section once per kernel (`Records`).
   program polling in a loop mustn't starve its own packets): there are no
   interrupts.
 - When no thread can run, the subsystems act (`Subsystem::idle`, in
-  registration order, the first that acts ends the round); the graph's
+  registration order, the first that acts ends the round; rounds follow
+  one another, the devices polled only once nothing acts, a thread can
+  run, a deadline comes or 20 ms passed: the action cache's lookups go
+  together); the graph's
   evaluator (`purebin_posix::graph`, a subsystem) takes one step: it advances the
   first needed node of the graph that isn't ready while its inputs are
   (`purebin_graph::Node`: runs (a tool's), maps, checkouts and store
