@@ -440,6 +440,49 @@ pub fn free_space(idx: usize) {
     s.lazy.len = 0;
 }
 
+/// A new address space sharing space `src`'s program pages, each copied
+/// on its first write in either ([`copy_on_write`]): `src`'s private
+/// pages become shared (read-only) there too. For a space no program
+/// runs in (a process's snapshot, [`Process::snapshot`](crate::process::Process::snapshot)):
+/// its table changes without TLB maintenance. The demand-zero regions are
+/// the same. Returns its number.
+pub fn share_space(src: usize) -> usize {
+    let idx = new_space();
+    let (from, to) = (spaces()[src].l1, spaces()[idx].l1);
+    assert!(L1_TABLE.load(Ordering::Relaxed) != from, "share_space: a space in use");
+    for i in 0..512 {
+        let e1 = table(from)[i];
+        if RAM_L1.contains(&i) || e1 & VALID == 0 || e1 & TABLE_OR_PAGE == 0 {
+            continue;
+        }
+        let l2 = (e1 & ADDR_MASK) as usize;
+        let new_l2 = next_table(to, i);
+        for j in 0..512 {
+            let e2 = table(l2)[j];
+            if e2 & VALID == 0 || e2 & TABLE_OR_PAGE == 0 {
+                continue; // nothing, or a device block (copied by new_space)
+            }
+            let l3 = (e2 & ADDR_MASK) as usize;
+            let new_l3 = next_table(new_l2, j);
+            for k in 0..512 {
+                let e3 = table(l3)[k];
+                if e3 & VALID == 0 {
+                    continue;
+                }
+                let frame = (e3 & ADDR_MASK) as usize;
+                if e3 & SHARED == 0 {
+                    hold_frame(frame); // `src`'s, now shared
+                    table(l3)[k] = e3 | AP_RO | SHARED;
+                }
+                hold_frame(frame);
+                table(new_l3)[k] = table(l3)[k];
+            }
+        }
+    }
+    spaces()[idx].lazy = spaces()[src].lazy;
+    idx
+}
+
 /// A new address space with a copy of space `src`'s program pages
 /// (`fork`): private pages are copied now (no copy-on-write between
 /// processes yet), shared ones (embedded data) stay shared; the
@@ -676,6 +719,9 @@ pub fn copy_on_write(va: usize) -> bool {
     let frame = alloc_frame();
     let old = (entry & ADDR_MASK) as usize;
     unsafe { ptr::copy_nonoverlapping(old as *const u8, frame as *mut u8, PAGE_SIZE) };
+    // The page may hold code (a JIT's), and the frame other code before:
+    // instruction fetch sees the copy.
+    sync_icache(frame, frame + PAGE_SIZE);
     set_pte(page, frame as u64 | USER_PAGE);
     COPIED_PAGES.fetch_add(1, Ordering::Relaxed);
     true

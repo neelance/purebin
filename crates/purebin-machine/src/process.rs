@@ -786,18 +786,19 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// A new process of the snapshot's program continuing from it: a copy
-    /// of its memory, copies of its threads (the same thread ids; the
-    /// process gets a pid of its own). Its image as in [`Program::spawn`]
-    /// (`set_up_image` if the pool has none, `start` either way: e.g.
-    /// copies of the snapshot's descriptors). Release it once it exited.
+    /// A new process of the snapshot's program continuing from it: its
+    /// memory shared, each page copied on its first write, copies of its
+    /// threads (the same thread ids; the process gets a pid of its own).
+    /// Its image as in [`Program::spawn`] (`set_up_image` if the pool has
+    /// none, `start` either way: e.g. copies of the snapshot's
+    /// descriptors). Release it once it exited.
     pub fn resume(&self, set_up_image: impl FnOnce(&'static Process), start: impl FnOnce(&'static Process)) -> &'static Process {
         let argv: alloc::vec::Vec<&str> = self.argv.iter().map(|a| a.as_str()).collect();
         let (p, index, _pid) = self.program.new_process(&argv);
         {
             let mut s = p.state();
             s.process = self.info;
-            s.space = crate::mmu::copy_space(self.space);
+            s.space = crate::mmu::share_space(self.space); // copied on write
             if let Some(envp) = &self.envp {
                 let envp: alloc::vec::Vec<&str> = envp.iter().map(|a| a.as_str()).collect();
                 let (strings, list) = Strings::of(&envp);
