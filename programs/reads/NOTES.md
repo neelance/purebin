@@ -18,11 +18,17 @@ recorded reads, then edits `src` from the kernel and prints what
 - everything put back: unchanged again.
 
 Before the edits, it checks the reads 30 times with nothing changed, as
-a rule watching the program does at each idle check: only the first
-re-reads what the program read (re-hashes the files); the others see
-the source still holding the tree it verified (`Reads::rechecks`: 1).
-After the edits, the count is one more per check that followed an edit
-(11 in all).
+a rule watching the program does at each idle check: none re-reads what
+the program read, since the source still holds the tree the run was
+given (`Reads::rechecks`: 0). After each edit, a check re-reads only
+the paths under what the edit made new (`Reads::rereads`): the root and
+the edited paths, not the files under `lib` or a file the edit left as
+it was (shared by the source's new tree); a name missing in both trees
+holds too. Then the source is set to copies built anew with every hash
+computed, as a host directory's trees are (its listings give the
+hashes): an identical one re-reads nothing, one with `lib/c.js` changed
+re-reads the root, `lib` and that file. One check per edit compares
+trees (12 in all).
 
 `expected.txt` is this kernel's own output (nothing to compare with on
 Linux); the SHA-256 prefixes match `shasum -a 256` on the host.

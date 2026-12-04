@@ -15,18 +15,20 @@
 /src/meta.txt file mode 100644 size 13
 /src/missing.js missing
 /src/none missing
--- 30 checks with nothing changed: re-read 1x
+-- 30 checks with nothing changed: re-read 0x
 -- edits:
-nothing: unchanged
-a file never read: unchanged
-a read file, same contents: unchanged
-a read file, new contents: changed /src/a.js
-  and back: unchanged
-a missing file created: changed /src/missing.js
-a file added to a listed directory: changed /src/lib
-a file in the way of a missing path: changed /src/none
-a stat-only file, new size: changed /src/meta.txt
-a followed link, new target: changed /src/link
-everything back: unchanged
--- re-read 11x in all
-after clear: unchanged
+nothing: unchanged (0 paths re-read)
+a file never read: unchanged (1 paths re-read)
+a read file, same contents: unchanged (2 paths re-read)
+a read file, new contents: changed /src/a.js (2 paths re-read)
+  and back: unchanged (2 paths re-read)
+a missing file created: changed /src/missing.js (2 paths re-read)
+a file added to a listed directory: changed /src/lib (2 paths re-read)
+a file in the way of a missing path: changed /src/none (3 paths re-read)
+a stat-only file, new size: changed /src/meta.txt (3 paths re-read)
+a followed link, new target: changed /src/link (3 paths re-read)
+everything back: unchanged (3 paths re-read)
+the same tree built anew: unchanged (0 paths re-read)
+built anew, a read file in lib changed: changed /src/lib/c.js (3 paths re-read)
+-- re-read 12x in all
+after clear: unchanged (0 paths re-read)

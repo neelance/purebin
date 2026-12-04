@@ -1,22 +1,26 @@
 //! Kernel for read tracking (`Files::inputs`, `purebin_posix::fs::Reads`): a program
 //! reads part of a tracked file system; at its exit the harness prints
-//! what was recorded, checks the reads again with nothing changed (only
-//! the first check re-reads), edits the file system and checks which
+//! what was recorded, checks the reads again with nothing changed (none
+//! re-reads), edits the file system and checks which
 //! edits count as changes. See NOTES.md.
 
 #![no_std]
 #![no_main]
 
 use purebin_machine::{Kernel, println};
-use purebin_posix::fs::{Reads, Source, Tree};
+use purebin_posix::fs::{Reads, Source, Tree, Var};
 
 purebin_machine::entry!(setup);
 
-/// Prints what `reads.changed()` says after the edit `what`.
+/// Prints what `reads.changed()` says after the edit `what`, and how
+/// many of the paths read it looked at again.
 fn check(reads: &Reads, what: &str) {
-    match reads.changed() {
-        Some(path) => println!("{what}: changed {}", core::str::from_utf8(&path).unwrap_or("?")),
-        None => println!("{what}: unchanged"),
+    let before = reads.rereads();
+    let result = reads.changed();
+    let again = reads.rereads() - before;
+    match result {
+        Some(path) => println!("{what}: changed {} ({again} paths re-read)", core::str::from_utf8(&path).unwrap_or("?")),
+        None => println!("{what}: unchanged ({again} paths re-read)"),
     }
 }
 
@@ -29,9 +33,8 @@ purebin_machine::handler! {
             println!("{line}");
         }
         // The cost of watching: checked again as a rule watching it would,
-        // 30 times with nothing changed. Only the first compares what was
-        // read with the source (re-reads it); the others see the tree it
-        // verified.
+        // 30 times with nothing changed. None compares what was read with
+        // the source: it still holds the tree the run was given.
         let unchanged = (0..30).filter(|_| reads.changed().is_none()).count();
         println!("-- {unchanged} checks with nothing changed: re-read {}x", reads.rechecks());
         println!("-- edits:");
@@ -68,7 +71,16 @@ purebin_machine::handler! {
         src.remove("/link");
         src.symlink("/link", "b.js");
         check(reads, "everything back");
-        // Once per check after an edit, and the first.
+        // Trees built anew with every hash known, as a host directory's
+        // are after each change (its listings give the hashes): what has
+        // the same hash in both holds without sharing anything.
+        src.tree().hash();
+        src.set(copy(b"console.log('c')\n"));
+        check(reads, "the same tree built anew");
+        src.set(copy(b"console.log('C')\n"));
+        check(reads, "built anew, a read file in lib changed");
+        // Once per check after an edit; each re-reads only the paths
+        // under what the edit made new (the root, the edited path).
         println!("-- re-read {}x in all", reads.rechecks());
         reads.clear();
         check(reads, "after clear");
@@ -110,6 +122,21 @@ fn setup(k: &mut Kernel) {
         EXIT_GROUP => move |ctx, args| exit_and_check(edits, ctx, args),
     });
     k.exit_code(p);
+}
+
+/// The source's files as a tree of its own, with `lib/c.js` holding `c`,
+/// its hashes computed.
+fn copy(c: &'static [u8]) -> Tree {
+    let t = Tree::empty()
+        .file("/a.js", b"console.log('a')\n")
+        .file("/b.js", b"console.log('b')\n")
+        .file("/unused.js", b"changed, but never read\n")
+        .file("/meta.txt", b"twelve bytes\n")
+        .file("/lib/c.js", c)
+        .file("/lib/d.js", b"console.log('d')\n")
+        .symlink("/link", "b.js");
+    t.hash();
+    t
 }
 
 /// The pair, for the exit handler (a closure holds at most 16 bytes, but a

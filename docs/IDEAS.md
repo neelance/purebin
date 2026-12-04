@@ -252,10 +252,6 @@ Reported and not fixed (small, or needing the structure above):
   own in the directory and answer once that file's event came (FSEvents
   delivers in order), or call `FSEventStreamFlushSync` through a
   binding of its own.
-- **Checking reads against a new tree by subtrees.** `Reads::changed`
-  looks up every path a run read in the new tree; a directory whose hash
-  is the same in both trees holds for everything read under it (a host
-  directory's change would cost its depth, not every path read).
 - **Host directories without a scan at boot.** Each boot stats every
   file (afilio: 141k files, ~0.8 s, on the boot's critical path even
   begun during the build). FSEvents keeps a history: xtask could keep the

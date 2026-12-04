@@ -35,9 +35,13 @@
 //! its own writes would count as changes. For a variable ([`Var`](super::Var):
 //! a source, an output, a host directory's trees), [`changed`](Reads::changed)
 //! re-reads what was observed only when it holds another tree than the
-//! one in which it last found everything as observed: an unchanged tree
-//! can't differ. Anything else (a root, a read-only file system) is
-//! re-read at each check.
+//! one in which it last found everything as observed (at first, the one
+//! the run was given): an unchanged tree can't differ. Of another tree,
+//! it re-reads only what is under a directory (or is a file) that isn't
+//! the same in both: shared by the update that made the new tree, or
+//! with the same hash if both are known without hashing (a host
+//! directory's, whose listings say them). Anything else (a root, a
+//! read-only file system) is re-read at each check.
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -83,8 +87,12 @@ pub struct Reads {
     /// How often [`changed`](Reads::changed) compared every path with
     /// the file system (for tests and the summary).
     rechecks: core::cell::Cell<u32>,
+    /// How many paths those checks observed again (the rest were under
+    /// what's the same in both trees).
+    rereads: core::cell::Cell<u32>,
     /// The variable it reads, if it's one ([`Var`](super::Var)): its
-    /// tree when everything was last found as observed.
+    /// tree when everything was last found as observed (at a run's start,
+    /// the one the run was given).
     var: Option<&'static dyn super::Var>,
     verified: RefCell<Option<super::Tree>>,
 }
@@ -94,7 +102,7 @@ impl Reads {
     /// mounted at `at`: of `var` shown by `shows`, if it's a variable.
     pub(super) fn new(fs: &'static dyn FileSystem, latest: &'static dyn FileSystem, var: Option<(&'static dyn super::Var, &'static super::var::Shows)>, at: &[u8]) -> &'static Reads {
         let (var, shows) = (var.map(|v| v.0), var.map(|v| v.1));
-        let reads: &'static Reads = Box::leak(Box::new(Reads { fs, latest, at: at.to_vec(), seen: RefCell::default(), inconsistent: RefCell::default(), shows, rechecks: core::cell::Cell::new(0), var, verified: RefCell::new(None) }));
+        let reads: &'static Reads = Box::leak(Box::new(Reads { fs, latest, at: at.to_vec(), seen: RefCell::default(), inconsistent: RefCell::default(), shows, rechecks: core::cell::Cell::new(0), rereads: core::cell::Cell::new(0), var, verified: RefCell::new(None) }));
         reads.clear();
         reads
     }
@@ -185,7 +193,26 @@ impl Reads {
         }
         self.rechecks.set(self.rechecks.get() + 1);
         let seen = self.seen.borrow().clone();
-        let changed = seen.into_iter().find(|(path, was)| observe(self.latest, Some(self.latest), tree.as_ref(), path, was) != *was).map(|(path, _)| self.full(&path));
+        let base = self.verified.borrow().clone();
+        // What's under a part of a path the same in both trees holds;
+        // the last such part, for the paths after it (sorted).
+        let mut same: Option<Vec<u8>> = None;
+        let changed = seen
+            .into_iter()
+            .find(|(path, was)| {
+                if same.as_ref().is_some_and(|s| under(path, s)) {
+                    return false;
+                }
+                if let (Some(b), Some(t)) = (&base, &tree)
+                    && let Some(n) = b.same_from(t, path)
+                {
+                    same = Some(path[..n].to_vec());
+                    return false;
+                }
+                self.rereads.set(self.rereads.get() + 1);
+                observe(self.latest, Some(self.latest), tree.as_ref(), path, was) != *was
+            })
+            .map(|(path, _)| self.full(&path));
         if changed.is_none() {
             *self.verified.borrow_mut() = tree;
         }
@@ -199,11 +226,18 @@ impl Reads {
         self.rechecks.get()
     }
 
+    /// How many paths those checks observed again.
+    #[doc(hidden)]
+    pub fn rereads(&self) -> u32 {
+        self.rereads.get()
+    }
+
     /// Forgets everything (for a new run of the program).
     pub fn clear(&self) {
         self.seen.borrow_mut().clear();
         *self.inconsistent.borrow_mut() = None;
-        *self.verified.borrow_mut() = None;
+        // What the run was given (bound before this): what it reads holds there.
+        *self.verified.borrow_mut() = self.shows.and_then(|s| s.bound_tree());
         self.identified(b""); // a named tree: its name, read or not
     }
 
@@ -284,6 +318,11 @@ impl Reads {
         let view = tree.view();
         parse(exported).is_some_and(|seen| seen.iter().all(|(path, was)| observe(&view, None, Some(&tree), path, was) == *was))
     }
+}
+
+/// Whether relative path `p` is `at` or under it (`at` empty: the root).
+fn under(p: &[u8], at: &[u8]) -> bool {
+    at.is_empty() || p == at || (p.starts_with(at) && p.get(at.len()) == Some(&b'/'))
 }
 
 /// `path` as `fs` (a view of `tree`, if there is one) has it now, in the

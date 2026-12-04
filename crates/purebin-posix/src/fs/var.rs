@@ -92,6 +92,15 @@ impl Shows {
         }
     }
 
+    /// The tree a run was given, if one was bound (not for a live one:
+    /// it looks again at every access).
+    pub(super) fn bound_tree(&self) -> Option<Tree> {
+        if self.live {
+            return None;
+        }
+        self.shown.borrow().as_ref().map(|s| s.tree.clone())
+    }
+
     /// The tree it shows (as [`get`](Self::get)).
     pub(super) fn tree(&self) -> Tree {
         if self.live || self.shown.borrow().is_none() {

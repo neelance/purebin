@@ -212,6 +212,21 @@ impl Entry {
         }
     }
 
+    /// Its hash if known without reading or hashing anything (a
+    /// directory's once computed or listed, a fetched file's, a link's).
+    fn known_hash(&self) -> Option<[u8; 32]> {
+        match self {
+            Entry::Dir(d) => d.hash.get().copied(),
+            Entry::File(f) if f.hash.get().is_none() && f.fetch.is_none() => None,
+            _ => Some(self.hash()),
+        }
+    }
+
+    /// True if it is `other`, or holds the same (by known hashes).
+    fn identical(&self, other: &Entry) -> bool {
+        self.same(other) || self.known_hash().is_some_and(|h| other.known_hash() == Some(h))
+    }
+
     fn same(&self, other: &Entry) -> bool {
         match (self, other) {
             (Entry::Dir(a), Entry::Dir(b)) => Rc::ptr_eq(a, b),
@@ -408,6 +423,38 @@ impl Tree {
         match (self.entry(path.as_bytes()), other.entry(path.as_bytes())) {
             (Some(a), Some(b)) => a.same(&b),
             _ => false,
+        }
+    }
+
+    /// The length of the shortest leading part of relative `path` (whole
+    /// components; 0: the root) at which this tree and `other` hold the
+    /// same thing (shared, or by known hashes: nothing is hashed or read
+    /// but the directories along the path; or nothing in either), if there
+    /// is one: everything
+    /// at and under it is the same in both. `None` for trees named
+    /// differently (what they identify differs).
+    pub(super) fn same_from(&self, other: &Tree, path: &[u8]) -> Option<usize> {
+        if self.name != other.name {
+            return None;
+        }
+        let (mut a, mut b) = (Entry::Dir(self.root.clone()), Entry::Dir(other.root.clone()));
+        let mut end = 0;
+        loop {
+            if a.identical(&b) {
+                return Some(end);
+            }
+            let (Entry::Dir(da), Entry::Dir(db)) = (&a, &b) else { return None };
+            let start = end + path[end..].iter().take_while(|&&c| c == b'/').count();
+            if start == path.len() {
+                return None;
+            }
+            end = path[start..].iter().position(|&c| c == b'/').map_or(path.len(), |i| start + i);
+            let name: Rc<[u8]> = Rc::from(&path[start..end]);
+            (a, b) = match (da.get(&name), db.get(&name)) {
+                (Some(a), Some(b)) => (a, b),
+                (None, None) => return Some(end), // missing in both
+                _ => return None,
+            };
         }
     }
 
