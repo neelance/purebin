@@ -416,7 +416,8 @@ every `.purebin_*` section once per kernel (`Records`).
   (`keeps_alive()`: ports reachable from the host, a host directory, an
   tool's run retrying an aborted execution) or a node's last `advance` said so
   (`Step::WaitsOutside`: a download waiting for DNS, a store path or a
-  checkout being fetched; `Moved` and `Waits` are the other answers). A
+  checkout being fetched; `Moved` and `Waits` are the other answers; `MovedQuietly`, a run whose
+  lookup goes on, doesn't end the step). A
   wait another thread must end uses plain `ctx.block`.
 - Threads switch after a syscall handler returns or at the timer's
   interrupt (`thread::schedule_if_needed` swaps the trap frame): when the

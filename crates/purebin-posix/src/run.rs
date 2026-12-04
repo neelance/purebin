@@ -512,15 +512,16 @@ impl Node for Run {
         if *self.seen.borrow() != now {
             let stands = matches!(*self.state.borrow(), State::Ended(..)) && self.still_holds();
             *self.seen.borrow_mut() = now;
-            if !stands {
-                self.ask();
+            if stands {
+                return Step::Moved;
             }
-            return Step::Moved;
+            self.ask();
+            return self.moved();
         }
         if self.retry_due() {
             purebin_machine::klog!("tool {}: retrying `{}` (aborted)", self.tool.name, self.label());
             self.ask();
-            return Step::Moved;
+            return self.moved();
         }
         // A wait is over, or its inputs' trees are here (advanced only once
         // its inputs, now with them, are ready): ask again.
@@ -528,11 +529,19 @@ impl Node for Run {
             return Step::Waits;
         }
         self.ask();
-        Step::Moved
+        self.moved()
     }
 }
 
 impl Run {
+    /// What its advance did, having asked the engine: while it still
+    /// waits (the lookup goes on, a run in flight), nothing another node
+    /// sees changed (it wasn't ready and isn't; its new input is a new
+    /// node): the step goes on.
+    fn moved(&self) -> Step {
+        if matches!(*self.state.borrow(), State::Waiting(_)) { Step::MovedQuietly } else { Step::Moved }
+    }
+
     /// Asks for its tool's binary's bytes if they're in an input that
     /// doesn't have them yet (a tree read from the action cache:
     /// [`FileSystem::fetch`](crate::fs::FileSystem::fetch)); the input

@@ -164,6 +164,27 @@ fn step_skips_ready_nodes_and_those_whose_inputs_arent() {
 }
 
 #[test]
+fn step_goes_on_past_a_node_that_moved_quietly() {
+    let l = log();
+    let a = node("a", l, &[]);
+    a.answer.set(Step::MovedQuietly);
+    let b = node("b", l, &[]);
+    let c = node("c", l, &[]);
+    let mut list: Vec<&'static dyn Node> = Vec::new();
+    walk(&[a, b, c], &mut list);
+    assert_eq!(step(&list), Step::Moved);
+    // a moved quietly (still not ready), b moved: the step ends there.
+    assert_eq!(*l.borrow(), ["a", "b"]);
+    l.borrow_mut().clear();
+    assert_eq!(step(&list), Step::Moved);
+    assert_eq!(*l.borrow(), ["a", "c"]);
+    l.borrow_mut().clear();
+    // Only quiet moves: still a step that moved.
+    assert_eq!(step(&list), Step::Moved);
+    assert_eq!(*l.borrow(), ["a"]);
+}
+
+#[test]
 fn step_waits_outside_only_if_nothing_moved() {
     let l = log();
     let a = node("a", l, &[]);

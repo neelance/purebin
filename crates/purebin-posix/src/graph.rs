@@ -15,26 +15,38 @@
 //! ([`Subsystem::failed`]: the nodes behind a failure, exit code 105).
 
 use alloc::boxed::Box;
+use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 use core::cell::Cell;
 
 use purebin_graph::{Evaluator, ExitCode, FirstFailure, Merge, Node, NodeList, Step};
 use purebin_machine::{Job, Subsystem};
 
-/// The evaluator's lists, on the heap.
+/// The evaluator's lists, on the heap, with the nodes' addresses as an
+/// index: a step walks the graph again, a run's nodes are thousands (a
+/// map's runs).
 #[derive(Default)]
-struct List(Vec<&'static dyn Node>);
+struct List(Vec<&'static dyn Node>, BTreeSet<usize>);
+
+fn address(node: &'static dyn Node) -> usize {
+    node as *const dyn Node as *const () as usize
+}
 
 impl NodeList for List {
     fn clear(&mut self) {
         self.0.clear();
+        self.1.clear();
     }
     fn push(&mut self, node: &'static dyn Node) -> usize {
         self.0.push(node);
+        self.1.insert(address(node));
         self.0.len() - 1
     }
     fn as_mut_slice(&mut self) -> &mut [&'static dyn Node] {
         &mut self.0
+    }
+    fn contains(&mut self, node: &'static dyn Node) -> bool {
+        self.1.contains(&address(node))
     }
 }
 

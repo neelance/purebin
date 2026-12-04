@@ -63,6 +63,12 @@ pub enum Step {
     /// Something changed (a run started or ended, a decision, a result):
     /// the scheduler looks at the graph again.
     Moved,
+    /// It moved, and nothing another node sees changed: it isn't ready,
+    /// before or after, and needs no node it didn't list before except
+    /// new ones (a run asking the action cache again, its lookup going
+    /// on). The step goes on past it (the new nodes are walked in the
+    /// next one): what a step does doesn't grow with the graph per move.
+    MovedQuietly,
     /// Nothing to do now: it waits for a thread (a run's execution) or
     /// another node.
     Waits,
@@ -175,6 +181,11 @@ pub trait NodeList {
     /// Adds `node` at the end; its index.
     fn push(&mut self, node: &'static dyn Node) -> usize;
     fn as_mut_slice(&mut self) -> &mut [&'static dyn Node];
+    /// True if `node` is in it (by address). A linear scan unless the list
+    /// keeps an index: a walk asks for every node it meets.
+    fn contains(&mut self, node: &'static dyn Node) -> bool {
+        self.as_mut_slice().iter().any(|m| core::ptr::addr_eq(*m as *const dyn Node, node as *const dyn Node))
+    }
 }
 
 /// Puts into `list` every node `goals` reach, each once, inputs before
@@ -188,7 +199,7 @@ pub fn walk(goals: &[&'static dyn Node], list: &mut impl NodeList) {
 }
 
 fn visit(node: &'static dyn Node, list: &mut impl NodeList) {
-    if list.as_mut_slice().iter().any(|m| core::ptr::addr_eq(*m as *const dyn Node, node as *const dyn Node)) {
+    if list.contains(node) {
         return;
     }
     // Listed before its inputs (a cycle ends here), moved after them.
@@ -207,22 +218,31 @@ pub fn inputs_ready(node: &dyn Node) -> bool {
 /// One step over `needed` (from [`walk`], inputs first): the first node
 /// that isn't ready while its inputs are and makes progress is advanced,
 /// and the step ends there, so what it did (a run stored, a tree
-/// published) is there for the next decision. [`Step::Moved`] if one
+/// published) is there for the next decision; one that moved quietly
+/// ([`Step::MovedQuietly`]) doesn't end it. [`Step::Moved`] if one
 /// moved; else [`Step::WaitsOutside`] if one waits for the outside, else
 /// [`Step::Waits`].
 pub fn step(needed: &[&'static dyn Node]) -> Step {
     let mut outside = false;
+    let mut moved = false;
     for node in needed {
         if node.ready() || !inputs_ready(*node) {
             continue;
         }
         match node.advance() {
             Step::Moved => return Step::Moved,
+            Step::MovedQuietly => moved = true,
             Step::Waits => {}
             Step::WaitsOutside => outside = true,
         }
     }
-    if outside { Step::WaitsOutside } else { Step::Waits }
+    if moved {
+        Step::Moved
+    } else if outside {
+        Step::WaitsOutside
+    } else {
+        Step::Waits
+    }
 }
 
 /// Tells `each` why each of `needed` failed ([`Node::failed`]): what keeps
