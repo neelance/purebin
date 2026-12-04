@@ -72,7 +72,9 @@ To write a kernel for a program, read `README.md` first.
     `fs/ram.rs`: the layer's writable files in RAM (`Ram`, doc-hidden:
     the only file system anything is written in);
     `fs/tree.rs`: `Tree`,
-    an immutable tree (shared updates, a Merkle hash);
+    an immutable tree (shared updates, a Merkle hash; a file may be
+    here by hash and size only, its bytes fetched when a program opens
+    it: `Fetch`, `FileSystem::fetch`);
     `fs/var.rs`: `Var`, a variable holding trees (a `Source`, a run's output,
     a map's result, a checkout; a `Tree` mounted is one that always
     holds it, `tree.var()`): every input is one, of which `Files::mount`
@@ -140,7 +142,8 @@ To write a kernel for a program, read `README.md` first.
     execution with the same key in flight waited for, records kept in
     memory; reads and writes queued, done when devices are polled in
     rounds of gRPC calls (`cache/cycle.rs`), a lookup (`Lookup`)
-    computed again until it has what it asked for, `host_cache!`;
+    computed again until it has what it asked for; a hit's tree read
+    by its manifest, a pack when a file in it is opened, `host_cache!`;
     `cache::open(k, net, ..)`), `remote` (the kernel's end of the proxy
     to the remote cache, `bin/cache-proxy` from `user/`: Rust std,
     tokio and h2, carrying the kernel's gRPC calls, large reads

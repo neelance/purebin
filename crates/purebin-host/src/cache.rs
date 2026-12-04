@@ -84,14 +84,22 @@
 //! is computed again from the start until it needs nothing more: each
 //! pass uses what was read and asks for everything it lacks at once (a
 //! key's list, then its shapes and results, then a hit's tree's
-//! manifest, then every file of it), and the one asking waits meanwhile
+//! manifest and its chunks), and the one asking waits meanwhile
 //! (a run: [`Answer::Asking`]; the downloads, the Nix store and git
 //! look again on their next step). What a lookup read goes with it.
 //!
+//! A hit's tree has its files by hash and size: its hash, and what
+//! runs over it read of it, are known without their bytes, and a blob
+//! (a pack, a large file) is read when a program opens one of its files
+//! (the open waits: `purebin_posix::fs::Fetch`). A tree of up to 1 MiB
+//! of blobs is read whole at once: the harness reads results' files
+//! (`Tree::read`) and can't wait.
+//!
 //! Shortcuts: the kernel image hash changes with every rebuild of the
 //! kernel, so a harness change misses for every action; nothing is ever
-//! removed from the cache, nor from its memory; a cached tree is copied
-//! into RAM.
+//! removed from the cache, nor from its memory; a hit's manifest is read
+//! whole (its directories could be read as they're opened); a blob is
+//! read when first opened, one wait each (nothing reads ahead).
 
 use alloc::boxed::Box;
 use alloc::rc::Rc;
@@ -108,7 +116,7 @@ use purebin_graph::Node;
 mod cycle;
 use purebin_posix::run::{Answer, Engine, RunKey};
 use purebin_posix::fd::{S_IFDIR, S_IFLNK};
-use purebin_posix::fs::{FileSystem, Reads, Tree, TreeBuilder};
+use purebin_posix::fs::{Fetch, FileSystem, Reads, Tree, TreeBuilder};
 use purebin_machine::hash::{hex, sha256};
 
 /// The kernel uses the cache, declared by [`host_cache!`](crate::host_cache):
@@ -136,6 +144,9 @@ macro_rules! host_cache {
 const PACKED: usize = 64 << 10;
 /// A pack's most bytes.
 const PACK_MAX: usize = 4 << 20;
+/// A stored tree with up to this many bytes of blobs is read whole at
+/// once; a larger one's files when a program opens them ([`Cache::tree`]).
+const EAGER: u64 = 1 << 20;
 /// A manifest's chunks' expected size ([`Cache::put_lines`]); a manifest
 /// of up to this many bytes is one blob.
 const CHUNK: usize = 64 << 10;
@@ -218,6 +229,9 @@ pub struct Lookup {
     queued: Cell<bool>,
     /// When it was queued (`uptime_ns`), for the summary's waits.
     since: Cell<u64>,
+    /// Woken ([`thread::wake`](purebin_machine::thread::wake)) when it's
+    /// done: a program waits for it ([`Blob`]).
+    wake: Cell<Option<u64>>,
 }
 
 impl Lookup {
@@ -298,7 +312,7 @@ impl Cache {
     /// it's ready, while the cache reads what it asked for.
     #[doc(hidden)]
     pub fn lookup(&'static self) -> Rc<Lookup> {
-        Rc::new(Lookup { cache: self, got: RefCell::default(), want: RefCell::default(), want_sizes: RefCell::default(), queued: Cell::new(false), since: Cell::new(0) })
+        Rc::new(Lookup { cache: self, got: RefCell::default(), want: RefCell::default(), want_sizes: RefCell::default(), queued: Cell::new(false), since: Cell::new(0), wake: Cell::new(None) })
     }
 
     /// The key of `run` (its tool's position, unless labelled, arguments and environment), and
@@ -598,27 +612,31 @@ impl Cache {
     }
 
     /// The tree whose manifest `manifest` refers to ([`Ref`]): its
-    /// manifest (its chunks, [`put_lines`](Self::put_lines)), and every
-    /// blob its files are in, each asked for as soon as a line names it
-    /// (their own, or packs: each read once, its files slices of it).
+    /// manifest (its chunks, [`put_lines`](Self::put_lines)), its files by
+    /// hash and size, their bytes read when a program opens one ([`Blob`]:
+    /// a file's own blob, or a pack, read once for all its files). A tree
+    /// of up to [`EAGER`] bytes of blobs is read whole at once (the
+    /// harness reads results' files, `Tree::read`, and can't wait).
     fn tree(&self, l: &Rc<Lookup>, manifest: &[u8]) -> Poll<Option<Tree>> {
         let Some(r) = Ref::parse(manifest) else { return Poll::Ready(None) };
         let Some(manifest) = l.blob(&r) else { return Poll::Pending };
         let Some(manifest) = manifest else { return Poll::Ready(None) };
         let mut lines = Vec::new();
-        let Some(mut pending) = manifest_lines(l, manifest, &mut lines) else { return Poll::Ready(None) };
+        match manifest_lines(l, manifest, &mut lines) {
+            None => return Poll::Ready(None),
+            Some(true) => return Poll::Pending,
+            Some(false) => {}
+        }
         let mut tree = TreeBuilder::new();
         let path = |p: &[u8]| alloc::string::String::from_utf8_lossy(&[b"/", p].concat()).into_owned();
-        // The files' contents, packed into one block of frames (each ELF
-        // file on a page of its own: mappable), each file holding its part.
-        let mut files = Vec::new();
         let exec = |mode: &[u8]| core::str::from_utf8(mode).ok().and_then(|m| u32::from_str_radix(m, 8).ok()).is_some_and(|m| m & 0o111 != 0);
+        let mut blobs: BTreeMap<Vec<u8>, Rc<Blob>> = BTreeMap::new();
         for (chunk, range) in &lines {
             let line = &chunk[range.clone()];
             let fields = if line.starts_with(b"p\t") { 5 } else { 4 };
             let f: Vec<&[u8]> = line.splitn(fields, |&b| b == b'\t').collect();
-            // The blob a file is in, and where in it.
-            let (p, exec, blob, at) = match f[..] {
+            // The file's own reference, the blob it is in, and where in it.
+            let (p, exec, file, blob, at) = match f[..] {
                 [b"d", p] => {
                     tree.dir(&path(p));
                     continue;
@@ -630,28 +648,41 @@ impl Cache {
                 [b"f", mode, blob, p] => {
                     let Some(blob) = Ref::parse(blob) else { return Poll::Ready(None) };
                     let at = 0..blob.size as usize;
-                    (p, exec(mode), blob, at)
+                    (p, exec(mode), blob.clone(), blob, at)
                 }
                 [b"p", mode, file, pack, p] => {
                     let (Some(file), Some(split)) = (Ref::parse(file), pack.iter().rposition(|&b| b == b' ')) else { return Poll::Ready(None) };
                     let (Some(pack), Some(offset)) = (Ref::parse(&pack[..split]), core::str::from_utf8(&pack[split + 1..]).ok().and_then(|o| o.parse::<usize>().ok())) else { return Poll::Ready(None) };
-                    (p, exec(mode), pack, offset..offset + file.size as usize)
+                    let at = offset..offset + file.size as usize;
+                    (p, exec(mode), file, pack, at)
                 }
                 _ => return Poll::Ready(None),
             };
-            match l.blob(&blob) {
-                None => pending = true,
-                Some(None) => return Poll::Ready(None),
-                Some(Some(data)) if at.end <= data.len() => files.push((path(p), exec, data, at)),
-                Some(Some(_)) => return Poll::Ready(None),
+            let Some(sha) = unhex(&file.hash) else { return Poll::Ready(None) };
+            let blob = blobs.entry(blob.hash.clone()).or_insert_with(|| Rc::new(Blob { cache: l.cache, r: blob, parts: RefCell::default(), lookup: RefCell::new(None), got: core::cell::OnceCell::new() }));
+            let index = {
+                let mut parts = blob.parts.borrow_mut();
+                parts.push(at);
+                parts.len() - 1
+            };
+            tree.file_fetched(&path(p), file.size as usize, exec, sha, Rc::new(Part { blob: blob.clone(), index }));
+        }
+        if blobs.values().map(|b| b.r.size).sum::<u64>() <= EAGER {
+            // Read with the manifest, by this lookup.
+            let mut pending = false;
+            for b in blobs.values() {
+                match l.blob(&b.r) {
+                    None => pending = true,
+                    Some(data) => {
+                        if b.fill(data.as_deref().map(|d| &d[..])).is_none() {
+                            return Poll::Ready(None);
+                        }
+                    }
+                }
             }
-        }
-        if pending {
-            return Poll::Pending;
-        }
-        let Some(packed) = purebin_machine::Bytes::pack(&files.iter().map(|(_, _, data, at)| &data[at.clone()]).collect::<Vec<_>>()) else { return Poll::Ready(None) };
-        for ((p, exec, _, _), bytes) in files.iter().zip(packed) {
-            tree.file_bytes(p, bytes, *exec);
+            if pending {
+                return Poll::Pending;
+            }
         }
         Poll::Ready(Some(tree.finish()))
     }
@@ -811,6 +842,81 @@ impl Ref {
     fn path(&self) -> Vec<u8> {
         [&b"cas/"[..], &self.hash].concat()
     }
+}
+
+/// A blob a stored tree's files are in (a file's own, or a pack), read
+/// when a program opens one of them ([`Fetch`]: the open waits): its
+/// files' parts, as one block of frames once read (each ELF file on a
+/// page of its own: mappable).
+struct Blob {
+    cache: &'static Cache,
+    r: Ref,
+    /// Where each of its files is in it.
+    parts: RefCell<Vec<core::ops::Range<usize>>>,
+    /// Its read, while asked for.
+    lookup: RefCell<Option<Rc<Lookup>>>,
+    /// Its files' bytes once read; `None` if it's missing or damaged.
+    got: core::cell::OnceCell<Option<Vec<purebin_machine::Bytes>>>,
+}
+
+impl Blob {
+    /// What a program waiting for it waits on.
+    fn key(&self) -> u64 {
+        self as *const Blob as u64
+    }
+
+    /// Its files' bytes, if read; else asked for (`None`).
+    fn load(&self) -> Option<&Option<Vec<purebin_machine::Bytes>>> {
+        if let Some(got) = self.got.get() {
+            return Some(got);
+        }
+        let l = self.lookup.borrow_mut().get_or_insert_with(|| self.cache.lookup()).clone();
+        l.wake.set(Some(self.key()));
+        let data = l.take(&self.r)?;
+        *self.lookup.borrow_mut() = None;
+        Some(self.fill(data.as_deref()))
+    }
+
+    /// Its files' bytes from `data`, the blob read (`None`: missing).
+    fn fill(&self, data: Option<&[u8]>) -> &Option<Vec<purebin_machine::Bytes>> {
+        self.got.get_or_init(|| {
+            let parts = self.parts.borrow();
+            let got = data.filter(|d| parts.iter().all(|p| p.end <= d.len())).and_then(|d| purebin_machine::Bytes::pack(&parts.iter().map(|p| &d[p.clone()]).collect::<Vec<_>>()));
+            if got.is_none() {
+                purebin_machine::klog!("cache: blob {} missing or damaged: its files can't be read", String::from_utf8_lossy(&self.r.hash));
+            }
+            got
+        })
+    }
+}
+
+/// A file of a stored tree: its part of a [`Blob`].
+struct Part {
+    blob: Rc<Blob>,
+    index: usize,
+}
+
+impl Fetch for Part {
+    fn get(&self) -> Result<purebin_machine::Bytes, Option<u64>> {
+        match self.blob.load() {
+            None => Err(Some(self.blob.key())),
+            Some(None) => Err(None),
+            Some(Some(all)) => Ok(all[self.index].clone()),
+        }
+    }
+}
+
+/// 64 hex digits as 32 bytes.
+fn unhex(hex: &[u8]) -> Option<[u8; 32]> {
+    let digit = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
+    let mut out = [0; 32];
+    if hex.len() != 64 {
+        return None;
+    }
+    for (i, pair) in hex.chunks(2).enumerate() {
+        out[i] = digit(pair[0])? << 4 | digit(pair[1])?;
+    }
+    Some(out)
 }
 
 /// A manifest line's path: its last field (`d`: the second; `l`, `c`:

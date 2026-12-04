@@ -175,12 +175,14 @@ Reference paths are relative to the upstream repositories:
 - **A remote cache** (S3, GCS): a host-side cache service in xtask, with
   the local directory in front; see the design notes from the cache
   discussion (no credentials, TLS or real time in the kernel).
-- **Lazy trees**: a hit reads the whole tree into RAM (afilio's
-  `node_modules`: 1.9 GB, though nothing uses it); a file system
-  reading blobs on demand would make big trees cheap. A manifest's
+- **Lazier trees**: a hit's files are read when opened, but its whole
+  manifest at once (afilio's `node_modules`: ~20 MiB). A manifest's
   chunks name their first paths, so a directory's lines are a range of
-  chunks, read when it's opened; its tree hash would come from its
-  lines' file hashes (or a hash in its `d` line), not its bytes.
+  chunks, which could be read when it's opened. A program walking a
+  tree waits once per pack; reading the next packs ahead would hide
+  that. The harness's `Tree::read` can't wait: a result over 1 MiB is
+  read lazily and its files read as missing there (a node that fetches
+  a tree's files would let a phase wait for them).
 
 
 ## Networking

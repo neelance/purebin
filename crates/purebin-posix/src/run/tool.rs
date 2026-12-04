@@ -95,6 +95,8 @@ impl Pointed {
 pub struct Tool {
     /// Its binary's file name: what reports call it.
     pub(super) name: &'static str,
+    /// Its binary's path in an execution's view.
+    pub(super) path: &'static str,
     /// Its position among the kernel's tools (the first made is 0): what
     /// tells its runs' records from another tool's ([`RunKey::tool`]).
     position: usize,
@@ -152,6 +154,7 @@ impl Tool {
         let points = mounts.to_vec();
         let tool: &'static Tool = Box::leak(Box::new(Tool {
             name,
+            path,
             position,
             template,
             setup: Box::new(setup),
@@ -315,6 +318,7 @@ impl Tool {
             users: Cell::new(0),
             me: core::cell::OnceCell::new(),
             output: core::cell::OnceCell::new(),
+            binary: core::cell::OnceCell::new(),
             executions: Cell::new(0),
             cancels: Cell::new(0),
             next_cause: RefCell::default(),

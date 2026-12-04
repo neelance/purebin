@@ -200,6 +200,9 @@ impl Cache {
             for l in c.lookups {
                 if l.want.borrow().is_empty() {
                     l.queued.set(false);
+                    if let Some(key) = l.wake.get() {
+                        purebin_machine::thread::wake(key, usize::MAX);
+                    }
                     let waited = t - l.since.get();
                     let mut st = self.stats.borrow_mut();
                     st.lookups += 1;

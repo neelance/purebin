@@ -158,7 +158,7 @@ impl Reads {
             return;
         }
         let dir = file.stat().file_type() == S_IFDIR;
-        let hash = if dir { listing_hash(self.fs, node) } else { contents_hash(&**file) };
+        let hash = if dir { listing_hash(self.fs, node) } else { self.fs.content_hash(node).unwrap_or_else(|| contents_hash(&**file)) };
         self.note(path, hash, |s| &mut s.contents);
     }
 
@@ -308,6 +308,8 @@ fn observe(fs: &dyn FileSystem, lasting: Option<&'static dyn FileSystem>, tree: 
     if was.contents.is_some() {
         now.contents = if st.file_type() == S_IFDIR {
             Some(listing_hash(fs, node))
+        } else if let Some(hash) = fs.content_hash(node) {
+            Some(hash)
         } else {
             match fs.contents(node) {
                 Some(bytes) => Some(purebin_machine::hash::sha256(&bytes)),

@@ -387,6 +387,18 @@ pub mod handlers {
             let e = Exec { path, full, argv: strings(ctx, argv)?, envp: strings(ctx, envp)? };
             let path = &e.path;
             let me = ctx.caller();
+            // A binary whose bytes aren't here yet (a tree read from the
+            // action cache): run once they are.
+            if let Some(files) = this.files_of(me) {
+                match files.fetch_at(e.full.as_bytes()) {
+                    Ok(()) => {}
+                    Err(Some(key)) => {
+                        ctx.block_for_host(key, None, OnWake::Restart);
+                        return Ok(0);
+                    }
+                    Err(None) => return Err(Errno::EIO),
+                }
+            }
             let on_exec = this.kinds.borrow().iter().find(|k| core::ptr::eq(k.program, me.program())).and_then(|k| k.on_exec.clone());
             let decision = match on_exec {
                 Some(f) => f(&e),

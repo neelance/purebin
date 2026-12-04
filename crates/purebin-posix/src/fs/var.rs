@@ -130,6 +130,12 @@ impl FileSystem for Shows {
     fn read_only(&self) -> bool {
         true
     }
+    fn fetch(&self, node: usize) -> Result<(), Option<u64>> {
+        self.get().fetch(node)
+    }
+    fn content_hash(&self, node: usize) -> Option<[u8; 32]> {
+        self.get().content_hash(node)
+    }
     fn readlink(&self, node: usize) -> Option<Rc<[u8]>> {
         self.get().readlink(node)
     }

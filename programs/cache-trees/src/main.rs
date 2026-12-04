@@ -1,9 +1,10 @@
 //! Kernel for trees stored in the action cache and read back from it:
 //! a tree whose manifest is larger than a chunk (thousands of files in
-//! packs, a large file, a symbolic link), then the same tree without one
-//! directory, each stored under a key and read back from the host (a
-//! named tree: `purebin_git`'s checkouts are stored this way). See
-//! NOTES.md.
+//! packs, a large file, a symbolic link, the binary `sum`), then the same
+//! tree without one directory, each stored under a key and read back from
+//! the host (a named tree: `purebin_git`'s checkouts are stored this
+//! way); then `sum`, run from the first tree read back, reads every file
+//! of it, each fetched when opened. See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -18,8 +19,9 @@ use core::task::Poll;
 
 use purebin_graph::{ExitCode, Node, Step};
 use purebin_host::cache::{Cache, Lookup};
-use purebin_machine::{Kernel, println};
-use purebin_posix::fs::{Tree, TreeBuilder};
+use purebin_machine::{Kernel, Process, println};
+use purebin_posix::fs::{Files, Tree, TreeBuilder};
+use purebin_posix::run::Tool;
 
 purebin_machine::entry!(setup);
 
@@ -28,21 +30,41 @@ fn setup(k: &mut Kernel) {
     let cache = purebin_host::cache::open(k, net, purebin_host::host_cache!());
     let big = tree();
     let smaller = big.remove("/pkg-07");
-    let mut read = Vec::new();
+    let mut read: Vec<&'static ReadBack> = Vec::new();
     for (name, tree) in [("the tree", big), ("without /pkg-07", smaller)] {
         // Keyed by the tree's hash: the same key holds the same tree, in
         // this boot and in any other.
         let key = purebin_machine::hash::hex(&purebin_machine::hash::sha256(&[&b"cache-trees\0"[..], &tree.hash()].concat())).into_bytes();
         cache.put_named_tree(&key, &tree.view()).expect("stored");
-        read.push(&*alloc::boxed::Box::leak(alloc::boxed::Box::new(ReadBack { name, cache, key, tree, lookup: RefCell::new(None), status: RefCell::new(None) })) as &'static dyn ExitCode);
+        read.push(alloc::boxed::Box::leak(alloc::boxed::Box::new(ReadBack { name, cache, key, tree, lookup: RefCell::new(None), status: RefCell::new(None), got: RefCell::new(None) })));
     }
-    k.exit_code(purebin_posix::evaluate(purebin_posix::graph::first_failure(&read)));
+    // `sum` from the first tree read back, over it: its binary and every
+    // file it opens are fetched then.
+    let sum = Tool::new(k, "/in/bin/sum", &["/in"], c_syscalls).run(&[], &[read[0].into()]);
+    let codes: Vec<&'static dyn ExitCode> = read.iter().map(|r| *r as &'static dyn ExitCode).collect();
+    k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(purebin_posix::graph::first_failure(&codes)), purebin_posix::evaluate(sum)], |_, _| {}));
+}
+
+/// What `sum` (musl, stdio) calls, of process `p`.
+fn c_syscalls(p: &'static Process, fds: &'static purebin_posix::fd::Fds, files: &'static Files) {
+    purebin_posix::process::startup(p);
+    purebin_posix::mem::heap(p);
+    purebin_posix::fd::io(p, fds);
+    purebin_machine::syscalls!(p, {
+        OPENAT     => files.openat(),
+        NEWFSTATAT => files.newfstatat(),
+        FSTAT      => fds.fstat(),
+        FCNTL      => fds.fcntl(),
+        GETDENTS64 => fds.getdents64(),
+    });
 }
 
 /// 3000 small files in 40 directories (`/pkg-NN/lib/fNNNN.js`, packed),
-/// a file of 100 KiB (a blob of its own) and a symbolic link.
+/// a file of 100 KiB (a blob of its own), a symbolic link and `sum`
+/// (`user/sum.c`) at `/bin/sum`.
 fn tree() -> Tree {
     let mut b = TreeBuilder::new();
+    b.file_bytes("/bin/sum", purebin_machine::Bytes::from_static(purebin_machine::include_aligned!("../bin/sum")), true);
     for i in 0..3000 {
         let text = format!("file {i}\n").repeat(1 + i % 50);
         b.file_bytes(&format!("/pkg-{:02}/lib/f{i:04}.js", i % 40), purebin_machine::Bytes::copy_of(text.as_bytes()).expect("memory"), i % 7 == 0);
@@ -61,6 +83,8 @@ struct ReadBack {
     tree: Tree,
     lookup: RefCell<Option<Rc<Lookup>>>,
     status: RefCell<Option<u32>>,
+    /// The tree read back.
+    got: RefCell<Option<Tree>>,
 }
 
 impl Node for ReadBack {
@@ -75,6 +99,7 @@ impl Node for ReadBack {
         let files = found.as_ref().map_or(0, |t| t.walk().len());
         println!("{}: read back {}, {files} entries", self.name, if same { "the same" } else { "something else" });
         *self.status.borrow_mut() = Some(if same { 0 } else { 1 });
+        *self.got.borrow_mut() = found;
         Step::Moved
     }
 }
@@ -82,5 +107,12 @@ impl Node for ReadBack {
 impl ExitCode for ReadBack {
     fn status(&self) -> Option<u32> {
         *self.status.borrow()
+    }
+}
+
+/// The tree read back (empty until then), as an input of a run.
+impl purebin_posix::fs::Var for ReadBack {
+    fn tree(&self) -> Tree {
+        self.got.borrow().clone().unwrap_or_else(Tree::empty)
     }
 }

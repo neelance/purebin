@@ -30,6 +30,11 @@
 //! It has no Merkle hash (that would read everything): its
 //! [`hash`](Tree::hash) names the snapshot instead.
 //!
+//! A file may be here only by its hash and size, its bytes fetched when
+//! a program opens it ([`Fetch`]: a tree read from the action cache):
+//! its hash is the same as if its bytes were here, and opening it waits
+//! for them ([`FileSystem::fetch`]).
+//!
 //! File contents are [`Bytes`]: embedded, or frames shared with whoever
 //! else holds them (the layer a run wrote them in, a program mapping
 //! them), freed with the last. A tree is looked at through a view
@@ -72,7 +77,19 @@ struct File {
     exec: bool,
     /// A snapshot's file: its bytes are read from there on first need.
     lazy: Option<(Rc<Origin>, Vec<u8>)>,
+    /// A fetched file's: where its bytes come from, and their SHA-256.
+    fetch: Option<(Rc<dyn Fetch>, [u8; 32])>,
     hash: OnceCell<[u8; 32]>,
+}
+
+/// Where a file's bytes come from when a tree has it only by hash and
+/// size ([`TreeBuilder::file_fetched`]; the action cache's trees): asked
+/// when a program opens the file.
+pub trait Fetch {
+    /// The bytes, once here; else asks for them: `Err(Some(key))`, what
+    /// [`thread::wake`](purebin_machine::thread::wake) is called with when
+    /// they come, or `Err(None)` if they can't be had.
+    fn get(&self) -> Result<Bytes, Option<u64>>;
 }
 
 /// What a snapshot's tree is taken from: a file system, and the record
@@ -117,7 +134,7 @@ impl Lazy {
                     reads.read_link(&path, &target);
                     Entry::Link(target)
                 }
-                _ => Entry::File(Rc::new(File { bytes: OnceCell::new(), size: st.size as usize, exec: st.mode & 0o111 != 0, lazy: Some((self.origin.clone(), path)), hash: OnceCell::new() })),
+                _ => Entry::File(Rc::new(File { bytes: OnceCell::new(), size: st.size as usize, exec: st.mode & 0o111 != 0, lazy: Some((self.origin.clone(), path)), fetch: None, hash: OnceCell::new() })),
             }
         });
         self.seen.borrow_mut().insert(name.clone(), entry.clone());
@@ -140,12 +157,35 @@ impl Lazy {
 
 impl File {
     fn of(bytes: Bytes, exec: bool) -> File {
-        File { size: bytes.len(), bytes: OnceCell::from(bytes), exec, lazy: None, hash: OnceCell::new() }
+        File { size: bytes.len(), bytes: OnceCell::from(bytes), exec, lazy: None, fetch: None, hash: OnceCell::new() }
     }
 
-    /// Its contents (a snapshot's: read on the first look).
+    /// Its contents; empty for a fetched file's not here yet (see
+    /// [`here`](Self::here)).
     fn bytes(&self) -> Bytes {
-        self.bytes
+        self.here().unwrap_or(Bytes::EMPTY)
+    }
+
+    /// Asks for a fetched file's bytes unless they're here: what
+    /// [`Fetch::get`] says.
+    fn fetch(&self) -> Result<(), Option<u64>> {
+        match &self.fetch {
+            Some((f, _)) if self.bytes.get().is_none() => {
+                let b = f.get()?;
+                let _ = self.bytes.set(b);
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Its contents, if here (a snapshot's: read on the first look; a
+    /// fetched file's once fetched).
+    fn here(&self) -> Option<Bytes> {
+        if self.fetch.is_some() {
+            return self.fetch().ok().and_then(|()| self.bytes.get().cloned());
+        }
+        Some(self.bytes
             .get_or_init(|| {
                 let Some((origin, path)) = &self.lazy else { return Bytes::EMPTY };
                 let Ok(node) = origin.fs.lookup(path) else { return Bytes::EMPTY };
@@ -154,7 +194,15 @@ impl File {
                 let data = origin.fs.contents(node).map(|b| b.to_vec()).or_else(|| super::read_all(origin.fs, node).ok()).unwrap_or_default();
                 Bytes::copy_of(&data).unwrap_or(Bytes::EMPTY)
             })
-            .clone()
+            .clone())
+    }
+
+    /// Its bytes' SHA-256 (a fetched file's known without them).
+    fn sha(&self) -> [u8; 32] {
+        match &self.fetch {
+            Some((_, sha)) => *sha,
+            None => sha256(self.bytes().as_slice()),
+        }
     }
 }
 
@@ -179,7 +227,7 @@ impl Entry {
             Entry::File(f) => *f.hash.get_or_init(|| {
                 let mut h = Sha256::new();
                 h.update(if f.exec { b"fx\0" } else { b"f-\0" });
-                h.update(&sha256(f.bytes().as_slice()));
+                h.update(&f.sha());
                 h.finish()
             }),
             Entry::Link(t) => {
@@ -357,11 +405,19 @@ impl Tree {
         Some(cur)
     }
 
-    /// What is at `path` (links aren't followed).
+    /// What is at `path` (links aren't followed); `None` for a file
+    /// whose bytes aren't here yet ([`Fetch`]: they're asked for; a
+    /// program's open waits for them, this can't).
     pub fn get(&self, path: &str) -> Option<Item> {
         Some(match self.entry(path.as_bytes())? {
             Entry::Dir(_) => Item::Dir,
-            Entry::File(f) => Item::File { bytes: f.bytes(), exec: f.exec },
+            Entry::File(f) => {
+                let Some(bytes) = f.here() else {
+                    purebin_machine::klog!("tree: {path}'s bytes aren't here yet (a large tree from the action cache): read as missing");
+                    return None;
+                };
+                Item::File { bytes, exec: f.exec }
+            }
             Entry::Link(t) => Item::Link(t.clone()),
         })
     }
@@ -427,7 +483,8 @@ impl Tree {
     }
 
     /// Everything in it, parents before what's in them: each path
-    /// (absolute) and what is there.
+    /// (absolute) and what is there (a file whose bytes aren't here yet
+    /// ([`Fetch`]) as empty).
     pub fn walk(&self) -> Vec<(String, Item)> {
         fn go(d: &Dir, at: &str, out: &mut Vec<(String, Item)>) {
             for (name, e) in d.entries().iter() {
@@ -543,6 +600,14 @@ impl TreeBuilder {
         self.put(path, Some(Build::Done(Entry::File(Rc::new(File::of(bytes, exec))))));
     }
 
+    /// A file at `path` of `size` bytes whose SHA-256 is `sha`, its bytes
+    /// from `fetch` when a program opens it (the same tree, and hash, as
+    /// with them here).
+    pub fn file_fetched(&mut self, path: &str, size: usize, exec: bool, sha: [u8; 32], fetch: Rc<dyn Fetch>) {
+        let f = File { bytes: OnceCell::new(), size, exec, lazy: None, fetch: Some((fetch, sha)), hash: OnceCell::new() };
+        self.put(path, Some(Build::Done(Entry::File(Rc::new(f)))));
+    }
+
     /// A directory at `path` (kept, with what's in it, if there is one).
     pub fn dir(&mut self, path: &str) {
         self.put(path, None);
@@ -643,7 +708,19 @@ impl FileSystem for TreeFs {
     }
     fn contents(&self, node: usize) -> Option<Bytes> {
         match self.0.entry(node) {
-            Entry::File(f) => Some(f.bytes()),
+            Entry::File(f) => f.here(),
+            _ => None,
+        }
+    }
+    fn fetch(&self, node: usize) -> Result<(), Option<u64>> {
+        match self.0.entry(node) {
+            Entry::File(f) => f.fetch(),
+            _ => Ok(()),
+        }
+    }
+    fn content_hash(&self, node: usize) -> Option<[u8; 32]> {
+        match self.0.entry(node) {
+            Entry::File(f) => f.fetch.as_ref().map(|(_, sha)| *sha),
             _ => None,
         }
     }

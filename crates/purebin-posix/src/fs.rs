@@ -65,7 +65,7 @@ pub use generated::Generated;
 pub use reads::Reads;
 pub use snapshot::Snapshot;
 pub use source::Source;
-pub use tree::{Item, Tree, TreeBuilder, TreeFs};
+pub use tree::{Fetch, Item, Tree, TreeBuilder, TreeFs};
 pub use var::{LastReady, Subtree, Var, at, last_ready};
 
 /// What [`Files::mount`] takes: an input, a variable holding trees
@@ -190,6 +190,19 @@ pub trait FileSystem {
     /// True if nothing in it can be written (`access(W_OK)` says `EROFS`).
     fn read_only(&self) -> bool {
         false
+    }
+    /// Asks for file `node`'s bytes if they aren't here yet (a tree read
+    /// from the action cache, [`Fetch`]): `Err(Some(key))`, what
+    /// [`thread::wake`](purebin_machine::thread::wake) is called with
+    /// when they come, or `Err(None)` if they can't be had. Opening the
+    /// file, or running it, waits for them.
+    fn fetch(&self, _node: usize) -> Result<(), Option<u64>> {
+        Ok(())
+    }
+    /// The SHA-256 of file `node`'s bytes, if it's known without them
+    /// (read tracking records it).
+    fn content_hash(&self, _node: usize) -> Option<[u8; 32]> {
+        None
     }
     /// The target of symbolic link `node`; `None` if it isn't one.
     fn readlink(&self, _node: usize) -> Option<Rc<[u8]>> {
@@ -762,6 +775,16 @@ impl Files {
         })
     }
 
+    /// Asks for the bytes of the file at `path` if they aren't here yet
+    /// ([`FileSystem::fetch`]); a path that isn't a file is `Ok`.
+    #[doc(hidden)]
+    pub fn fetch_at(&self, path: &[u8]) -> Result<(), Option<u64>> {
+        match self.walk(path, true) {
+            Ok(Walked { fs, node: Some(node), .. }) => fs.fetch(node),
+            _ => Ok(()),
+        }
+    }
+
     /// True if a file system is mounted at `p` (normalized).
     fn is_mount_point(&self, p: &[u8]) -> bool {
         self.mounts.borrow().iter().any(|m| m.at.as_bytes() == p)
@@ -1128,6 +1151,15 @@ pub mod handlers {
                 return Err(Errno::ELOOP); // O_NOFOLLOW on a link
             }
             let is_dir = is_dir(&st);
+            // A file whose bytes aren't here yet: opened once they are.
+            match fs.fetch(node) {
+                Ok(()) => {}
+                Err(Some(key)) => {
+                    ctx.block_for_host(key, None, purebin_machine::thread::OnWake::Restart);
+                    return Ok(0);
+                }
+                Err(None) => return Err(Errno::EIO),
+            }
             if flags & O_DIRECTORY != 0 && !is_dir {
                 return Err(Errno::ENOTDIR);
             }

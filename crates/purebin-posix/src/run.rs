@@ -168,6 +168,8 @@ pub struct Run {
     me: core::cell::OnceCell<&'static Run>,
     /// Its output as a variable ([`output`](Self::output)).
     output: core::cell::OnceCell<&'static RunOutput>,
+    /// Its binary's bytes, as a node ([`Binary`]).
+    binary: core::cell::OnceCell<&'static Binary>,
     /// How often it was executed, and answered from a stored execution.
     executions: Cell<u32>,
     /// How often an execution was cancelled (what it read changed).
@@ -417,9 +419,11 @@ impl Run {
             started = Some(w);
             w as &'static dyn Node
         };
-        // It can execute only with its named inputs' contents here; until
-        // then the engine only says whether something stored holds.
-        let here = inputs.iter().filter(|i| i.named()).all(|i| i.var().ready());
+        // It can execute only with its named inputs' contents here, and
+        // its binary's bytes (one in a tree read from the action cache is
+        // fetched when needed); until then the engine only says whether
+        // something stored holds.
+        let here = inputs.iter().filter(|i| i.named()).all(|i| i.var().ready()) && !matches!(self.binary_here(), Err(Some(_)));
         let answer = engine::engine().decide(&self.key, &observe, here.then_some(&mut start as &mut dyn FnMut() -> &'static dyn Node));
         let state = match answer {
             Answer::Hit(status, tree, terminal, reads) => {
@@ -469,6 +473,10 @@ impl Node for Run {
                 In(v) if contents || !i.named() => each(v),
                 _ => {}
             }
+        }
+        if matches!(*self.state.borrow(), State::Fetching) {
+            let me = *self.me.get().expect("a run knows itself");
+            each(*self.binary.get_or_init(|| Box::leak(Box::new(Binary(me)))));
         }
         // Not the execution it runs: a change of its inputs is looked at
         // while it runs (`advance`).
@@ -520,6 +528,42 @@ impl Node for Run {
         }
         self.ask();
         Step::Moved
+    }
+}
+
+impl Run {
+    /// Asks for its tool's binary's bytes if they're in an input that
+    /// doesn't have them yet (a tree read from the action cache:
+    /// [`FileSystem::fetch`](crate::fs::FileSystem::fetch)); the input
+    /// mounted deepest above its path has it.
+    fn binary_here(&self) -> Result<(), Option<u64>> {
+        let path = self.tool.path;
+        let under = |at: &str| -> Option<&str> {
+            if at == "/" {
+                return Some(path.trim_start_matches('/'));
+            }
+            path.strip_prefix(at)?.strip_prefix('/')
+        };
+        let Some((rel, input)) = self.tool.points.iter().zip(&self.inputs).filter_map(|(at, i)| Some((at.len(), under(at)?, i))).max_by_key(|(len, ..)| *len).map(|(_, rel, i)| (rel, i)) else { return Ok(()) };
+        let view = input.var().tree().view();
+        match crate::fs::FileSystem::lookup(&view, rel.as_bytes()) {
+            Ok(node) => crate::fs::FileSystem::fetch(&view, node),
+            Err(_) => Ok(()),
+        }
+    }
+}
+
+/// A run's tool's binary's bytes, as a node: an input of the run while
+/// it waits to execute, ready once they're here ([`Run::binary_here`]).
+struct Binary(&'static Run);
+
+impl Node for Binary {
+    fn ready(&self) -> bool {
+        !matches!(self.0.binary_here(), Err(Some(_)))
+    }
+    /// The action cache reads them.
+    fn advance(&self) -> Step {
+        Step::WaitsOutside
     }
 }
 
