@@ -199,8 +199,13 @@ fn build(program: &Program, trace: bool, opts: &Options) -> Result<PathBuf, Stri
     if !ok {
         return Err(format!("build of `{name}` failed"));
     }
+    Ok(kernel_path(program, opts))
+}
+
+/// Where `build` puts a program's kernel.
+fn kernel_path(program: &Program, opts: &Options) -> PathBuf {
     let profile = if opts.release { "release" } else { "debug" };
-    Ok(root().join("target").join(TARGET).join(profile).join(name))
+    root().join("target").join(TARGET).join(profile).join(&program.name)
 }
 
 /// True if QEMU can use the host's hypervisor: macOS on Apple Silicon with
@@ -667,6 +672,14 @@ fn run(arg: &str, trace: bool, opts: &Options) -> ExitCode {
         Err(e) => return fail(&e),
     };
     let name = program.name.as_str();
+    // The host directories the last build declared: hashed while the
+    // kernel is built (`host_tree::start` takes them if it still does).
+    if let Ok(last) = Records::read(&kernel_path(&program, opts), program.source_root())
+        && let Ok(shares) = host_dirs(&last)
+        && !shares.is_empty()
+    {
+        host_tree::begin(shares, &root().join("target").join("purebin-cache"));
+    }
     if let Err(e) = user_bins::build_all(&root()) {
         return fail(&e);
     }

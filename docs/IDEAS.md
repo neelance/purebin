@@ -256,6 +256,11 @@ Reported and not fixed (small, or needing the structure above):
   looks up every path a run read in the new tree; a directory whose hash
   is the same in both trees holds for everything read under it (a host
   directory's change would cost its depth, not every path read).
+- **Host directories without a scan at boot.** Each boot stats every
+  file (afilio: 141k files, ~0.8 s, on the boot's critical path even
+  begun during the build). FSEvents keeps a history: xtask could keep the
+  last tree and its event ID, and ask for the changes since
+  (`since_when`; `notify` doesn't expose it, a binding of our own would).
 - **Host directories' listings collected.** `target/purebin-cache/host-trees`
   keeps every listing ever written.
 - **The abort backoff in the scheduler**: today `Run` keeps its own

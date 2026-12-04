@@ -19,6 +19,10 @@
 //! `l name target`. Other kinds (sockets, pipes) and what can't be read
 //! are left out.
 //!
+//! `xtask run` begins the scan before it builds the kernel, for the
+//! directories its last build declared ([`begin`]): taken if the new
+//! build declares the same, else done again.
+//!
 //! A file's hash is kept by path, with its inode, size, mtime and ctime
 //! (`target/purebin-cache/host-hashes`): hashed again only if one of those
 //! changed. Shortcuts: listings are never deleted; a change FSEvents
@@ -44,23 +48,64 @@ pub struct Watched {
     hashes: Arc<Mutex<Hashes>>,
 }
 
+/// The directories being watched, hashed, their roots not written yet.
+struct Scanned {
+    watched: Watched,
+    shares: Vec<Arc<Share>>,
+    objects: PathBuf,
+}
+
+/// A scan begun before the kernel was built ([`begin`]), of the
+/// directories it was for.
+type Early = (Vec<(PathBuf, String)>, std::thread::JoinHandle<Result<Scanned, String>>);
+
+static EARLY: Mutex<Option<Early>> = Mutex::new(None);
+
+/// Begins hashing and watching `shares` in the background (those the
+/// kernel's last build declared, while it's built again): [`start`] takes
+/// the result if the kernel declares the same.
+pub fn begin(shares: Vec<(PathBuf, String)>, cache_dir: &Path) {
+    let (s, cache_dir) = (shares.clone(), cache_dir.to_path_buf());
+    let thread = std::thread::spawn(move || scan_all(&s, &cache_dir));
+    *EARLY.lock().unwrap() = Some((shares, thread));
+}
+
 /// Hashes the shared directories (each with its 9P tag), writes their
 /// listings into `cache_dir`'s `host-trees` and their roots into `tmp`'s
 /// `roots`, and watches them. Returns the two directories to share.
 pub fn start(shares: &[(PathBuf, String)], cache_dir: &Path, tmp: &Path) -> Result<(Watched, PathBuf, PathBuf), String> {
-    let objects = cache_dir.join("host-trees");
+    let early = EARLY.lock().unwrap().take();
+    let scanned = match early {
+        Some((s, thread)) if s == shares => thread.join().map_err(|_| "host directories: the scan panicked".to_string())?,
+        // Not those (or none): stopped, and done now.
+        other => {
+            drop(other.map(|(_, thread)| thread.join()));
+            scan_all(shares, cache_dir)
+        }
+    }?;
     let roots = tmp.join("roots");
-    for d in [&objects, &roots] {
-        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+    std::fs::create_dir_all(&roots).map_err(|e| format!("{}: {e}", roots.display()))?;
+    for (share, (_, tag)) in scanned.shares.iter().zip(shares) {
+        let mut tree = share.tree.lock().unwrap();
+        *share.root_file.lock().unwrap() = Some(roots.join(tag));
+        share.publish(&mut tree)?;
     }
+    Ok((scanned.watched, scanned.objects, roots))
+}
+
+/// Watches and hashes the shared directories, their listings written.
+fn scan_all(shares: &[(PathBuf, String)], cache_dir: &Path) -> Result<Scanned, String> {
+    let objects = cache_dir.join("host-trees");
+    std::fs::create_dir_all(&objects).map_err(|e| format!("{}: {e}", objects.display()))?;
     let hashes = Arc::new(Mutex::new(Hashes::load(cache_dir.join("host-hashes"))));
-    let mut watchers = Vec::new();
-    for (dir, tag) in shares {
-        let share = Arc::new(Share { dir: dir.clone(), root_file: roots.join(tag), objects: objects.clone(), tree: Mutex::new(Node::empty()), hashes: hashes.clone() });
+    let mut watched = Watched { watchers: Vec::new(), hashes: hashes.clone() };
+    let mut all = Vec::new();
+    for (dir, _) in shares {
+        let share = Arc::new(Share { dir: dir.clone(), root_file: Mutex::new(None), objects: objects.clone(), tree: Mutex::new(Node::empty()), hashes: hashes.clone() });
         // Watching starts before the scan (its events wait for the lock):
         // nothing changed meanwhile is missed.
         let mut tree = share.tree.lock().unwrap();
-        watchers.push(watch(share.clone())?);
+        watched.watchers.push(watch(share.clone())?);
         let t = Instant::now();
         let (scanned, hashed) = scan(dir, &hashes);
         *tree = scanned;
@@ -73,9 +118,11 @@ pub fn start(shares: &[(PathBuf, String)], cache_dir: &Path, tmp: &Path) -> Resu
             hashed >> 20,
             t.elapsed().as_secs_f64()
         );
+        drop(tree);
+        all.push(share);
     }
     hashes.lock().unwrap().save();
-    Ok((Watched { watchers, hashes }, objects, roots))
+    Ok(Scanned { watched, shares: all, objects })
 }
 
 impl Drop for Watched {
@@ -91,7 +138,8 @@ impl Drop for Watched {
 /// A shared directory: its tree as last published.
 struct Share {
     dir: PathBuf,
-    root_file: PathBuf,
+    /// Where its root's hash is written, once the boot has a directory.
+    root_file: Mutex<Option<PathBuf>>,
     objects: PathBuf,
     tree: Mutex<Node>,
     hashes: Arc<Mutex<Hashes>>,
@@ -99,10 +147,13 @@ struct Share {
 
 impl Share {
     /// Writes the listings of directories changed since the last time,
-    /// then the root's hash.
+    /// then the root's hash (once there's a file for it).
     fn publish(&self, tree: &mut Node) -> Result<(), String> {
         let root = tree.hash(&self.objects)?;
-        write_new(&self.root_file, format!("{}\n", hex(&root)).as_bytes(), true)
+        match &*self.root_file.lock().unwrap() {
+            Some(file) => write_new(file, format!("{}\n", hex(&root)).as_bytes(), true),
+            None => Ok(()),
+        }
     }
 
     /// The watcher's events: their paths hashed again, then the root
@@ -296,7 +347,9 @@ fn scan(dir: &Path, hashes: &Mutex<Hashes>) -> (Node, u64) {
     let more = std::sync::Condvar::new();
     let listings: Mutex<HashMap<PathBuf, Vec<(Vec<u8>, Item)>>> = Mutex::new(HashMap::new());
     let hashed = std::sync::atomic::AtomicU64::new(0);
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    // Not every CPU: more threads stat no faster and slow the kernel's
+    // build, which runs meanwhile (`begin`).
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
     std::thread::scope(|s| {
         for _ in 0..threads {
             s.spawn(|| {
