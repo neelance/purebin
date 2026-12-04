@@ -29,6 +29,11 @@
 //! input as a whole: its root's identity is recorded at each run's start,
 //! read or not (the world: nothing of it is read).
 //!
+//! A file system read as one ([`Reads::cache_as_one`]: the harness's
+//! hint, `Tool::cache_as_one`) has one entry instead, whatever was read
+//! of it: its root's hash (as `kept`), so checking it again is one
+//! comparison, and any change in it is a change.
+//!
 //! [`Reads::changed`] asks the file system again for each and names the
 //! first path that differs. If two observations of the same path in one
 //! run already differ (it changed while the program ran), that path
@@ -100,6 +105,8 @@ pub struct Reads {
     /// the one the run was given).
     var: Option<&'static dyn super::Var>,
     verified: RefCell<Option<super::Tree>>,
+    /// Read as one ([`cache_as_one`](Reads::cache_as_one)).
+    as_one: core::cell::Cell<bool>,
 }
 
 impl Reads {
@@ -107,7 +114,7 @@ impl Reads {
     /// mounted at `at`: of `var` shown by `shows`, if it's a variable.
     pub(super) fn new(fs: &'static dyn FileSystem, latest: &'static dyn FileSystem, var: Option<(&'static dyn super::Var, &'static super::var::Shows)>, at: &[u8]) -> &'static Reads {
         let (var, shows) = (var.map(|v| v.0), var.map(|v| v.1));
-        let reads: &'static Reads = Box::leak(Box::new(Reads { fs, latest, at: at.to_vec(), seen: RefCell::default(), inconsistent: RefCell::default(), shows, rechecks: core::cell::Cell::new(0), rereads: core::cell::Cell::new(0), var, verified: RefCell::new(None) }));
+        let reads: &'static Reads = Box::leak(Box::new(Reads { fs, latest, at: at.to_vec(), seen: RefCell::default(), inconsistent: RefCell::default(), shows, rechecks: core::cell::Cell::new(0), rereads: core::cell::Cell::new(0), var, verified: RefCell::new(None), as_one: core::cell::Cell::new(false) }));
         reads.clear();
         reads
     }
@@ -138,6 +145,27 @@ impl Reads {
         }
     }
 
+    /// Anything read of it counts as a read of all of it, from now on:
+    /// what's recorded is its root's hash (the tree's), once. Coarser
+    /// (a change anywhere in it is a change, read or not), and checked
+    /// at once. Of a variable only (its tree has the hash).
+    #[doc(hidden)]
+    pub fn cache_as_one(&self) {
+        assert!(self.shows.is_some(), "reads at {}: read as one, but not of a variable", String::from_utf8_lossy(&self.at));
+        self.as_one.set(true);
+    }
+
+    /// True if it's read as one: then its root's hash is recorded, and
+    /// nothing else.
+    fn as_one(&self) -> bool {
+        if !self.as_one.get() {
+            return false;
+        }
+        let hash = self.shows.and_then(|s| s.tree().entry_hash(b"")).unwrap_or([0; 32]);
+        self.note(b"", hash, |s| &mut s.kept);
+        true
+    }
+
     /// True if the tree the run sees identifies `path` itself: then its
     /// identity is recorded, and nothing else of it.
     fn identified(&self, path: &[u8]) -> bool {
@@ -148,7 +176,7 @@ impl Reads {
 
     /// A lookup of `path` and what it found.
     pub(super) fn looked_up(&self, path: &[u8], result: Result<usize, Errno>) {
-        if self.identified(path) {
+        if self.as_one() || self.identified(path) {
             return;
         }
         if let Some(kind) = kind_of(self.fs, result) {
@@ -158,7 +186,7 @@ impl Reads {
 
     /// A `stat` of `path`.
     pub(super) fn stated(&self, path: &[u8], st: &Stat) {
-        if self.identified(path) {
+        if self.as_one() || self.identified(path) {
             return;
         }
         self.note(path, (st.mode, st.size), |s| &mut s.meta);
@@ -166,7 +194,7 @@ impl Reads {
 
     /// `path` opened as `file` (node `node`).
     pub(super) fn opened(&self, path: &[u8], node: usize, file: &Rc<dyn OpenFile>) {
-        if self.identified(path) {
+        if self.as_one() || self.identified(path) {
             return;
         }
         let dir = file.stat().file_type() == S_IFDIR;
@@ -176,7 +204,7 @@ impl Reads {
 
     /// What's at `path` is in the run's output, unwritten: its hash.
     pub(super) fn kept(&self, path: &[u8]) {
-        if self.identified(path) {
+        if self.as_one() || self.identified(path) {
             return;
         }
         let hash = self.shows.and_then(|s| s.tree().entry_hash(path)).unwrap_or([0; 32]);
@@ -185,7 +213,7 @@ impl Reads {
 
     /// The target of link `path`.
     pub(super) fn read_link(&self, path: &[u8], target: &[u8]) {
-        if self.identified(path) {
+        if self.as_one() || self.identified(path) {
             return;
         }
         self.note(path, target.to_vec(), |s| &mut s.link);

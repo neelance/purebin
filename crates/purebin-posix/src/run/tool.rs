@@ -120,6 +120,8 @@ pub struct Tool {
     stdout_to: Cell<Option<&'static str>>,
     /// Mount points whose inputs can't be written ([`read_only`](Self::read_only)).
     read_only: RefCell<Vec<&'static str>>,
+    /// Mount points whose inputs are read as one ([`cache_as_one`](Self::cache_as_one)).
+    as_one: RefCell<Vec<&'static str>>,
     /// After an aborted execution: the first wait and the longest (ms).
     pub(super) retry: Cell<(u64, u64)>,
     /// Most executions at once ([`max_executions`](Self::max_executions)).
@@ -169,6 +171,7 @@ impl Tool {
             identity: Cell::new(None),
             stdout_to: Cell::new(None),
             read_only: RefCell::default(),
+            as_one: RefCell::default(),
             retry: Cell::new((super::RETRY_FIRST_MS, super::RETRY_MAX_MS)),
             max_executions: Cell::new(None),
             most_at_once: Cell::new(0),
@@ -300,6 +303,20 @@ impl Tool {
         self
     }
 
+    /// Its runs' results are cached by the input at mount point `at` as
+    /// one: an execution that reads anything there has read all of it,
+    /// its tree (by hash). Checking a result again is one comparison
+    /// instead of one per path (a Node tool's `node_modules`: thousands),
+    /// and its record is that much smaller; but a change anywhere in it
+    /// misses (and cancels an execution reading it), whether a run read
+    /// that part or not. For an input that changes rarely and as a whole.
+    /// At setup.
+    pub fn cache_as_one(&'static self, at: &'static str) -> &'static Tool {
+        assert!(self.points.contains(&at), "tool {}: {at} isn't one of its mount points", self.name);
+        self.as_one.borrow_mut().push(at);
+        self
+    }
+
     /// An execution's stdout goes to the file at `path` in its layer
     /// (absolute, its directory there: `/stdout`), part of its output
     /// as any file it writes (keep it: [`keep`](Self::keep)): what it
@@ -398,6 +415,11 @@ impl Tool {
             if !root_input {
                 let root = reads.remove(0);
                 reads.insert(points.len(), root);
+            }
+            for (at, r) in points.iter().zip(&reads) {
+                if self.as_one.borrow().contains(at) {
+                    r.cache_as_one();
+                }
             }
             if let Some(path) = self.stdout_to.get() {
                 fds.stdout(crate::fd::Open::new(files.appender(path), crate::fd::O_WRONLY));
