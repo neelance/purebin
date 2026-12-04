@@ -5,6 +5,7 @@
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
@@ -129,6 +130,17 @@ pub struct Tool {
     /// The most of its executions there were at once.
     most_at_once: Cell<u32>,
     workers: RefCell<Vec<&'static Worker>>,
+    /// Its executions continue a snapshot ([`snapshot`](Self::snapshot)):
+    /// its processes' arguments.
+    snapshot_args: RefCell<Option<Vec<String>>>,
+    /// The last snapshot taken.
+    snapshot: RefCell<Option<Taken>>,
+    /// The execution that takes the next snapshot, until it has.
+    taking: Cell<Option<&'static Worker>>,
+    /// Why no snapshot could be taken (then none is tried again).
+    refused: RefCell<Option<String>>,
+    /// How many snapshots were taken, and how many executions continued one.
+    snapshots: Cell<(u32, u32)>,
     /// Its runs, one per arguments and inputs (their identities), each
     /// made when first asked for and kept for the rest of the boot.
     runs: RefCell<BTreeMap<(Vec<String>, Vec<usize>), &'static Run>>,
@@ -176,6 +188,11 @@ impl Tool {
             max_executions: Cell::new(None),
             most_at_once: Cell::new(0),
             workers: RefCell::default(),
+            snapshot_args: RefCell::default(),
+            snapshot: RefCell::default(),
+            taking: Cell::new(None),
+            refused: RefCell::default(),
+            snapshots: Cell::new((0, 0)),
             runs: RefCell::default(),
         }));
         purebin_machine::subsystem::register_subsystem(tool);
@@ -327,6 +344,72 @@ impl Tool {
         self
     }
 
+    /// Its executions continue a snapshot instead of starting the program
+    /// each time: its processes get arguments `args` (not their runs'),
+    /// and descriptor 3 reads what tells one run from another, the run's
+    /// arguments joined by newlines, then end of file. The first read of
+    /// descriptor 3 is where a snapshot is taken (memory, threads,
+    /// descriptors, what it read so far: [`Process::snapshot`]); a later
+    /// execution continues a copy of it there, its descriptor 3 reading its
+    /// own run's arguments, if what the snapshot read holds in its run's
+    /// inputs, else it's a fresh process that takes the next snapshot. The
+    /// same as a fresh process each time, only faster: for a program whose
+    /// startup is long and the same for every run (Node loading a build
+    /// tool). A process that wrote a file or holds a descriptor that can't
+    /// be copied (only eventfds, epoll instances and pipes can) before then can't
+    /// be snapshotted: the tool's executions are then fresh processes (the
+    /// summary says why). The arguments are part of the tool, not of its
+    /// runs' keys, as its setup is ([`identity`](Self::identity)). At setup.
+    pub fn snapshot(&'static self, args: &[&str]) -> &'static Tool {
+        *self.snapshot_args.borrow_mut() = Some(args.iter().map(|a| String::from(*a)).collect());
+        self
+    }
+
+    /// How many snapshots were taken ([`snapshot`](Self::snapshot)), and how
+    /// many executions continued one.
+    pub fn snapshots(&self) -> (u32, u32) {
+        self.snapshots.get()
+    }
+
+    /// True if what snapshot `t` read holds in `inputs` (and in its root
+    /// and own files, as they are now).
+    fn holds(&self, t: &Taken, inputs: &[In]) -> bool {
+        let mut vars: Vec<&dyn Var> = inputs.iter().map(|i| i.var()).collect();
+        vars.extend(self.root_base());
+        vars.extend(self.own_files().into_iter().map(|(_, v)| v));
+        vars.len() == t.reads.len() && vars.iter().zip(&t.reads).all(|(v, r)| Reads::hold_in(*v, r))
+    }
+
+    /// `w`'s execution reached the snapshot point (blocked on its first
+    /// read of descriptor 3; every thread's registers saved): takes the
+    /// snapshot, then lets the read go on.
+    fn take_snapshot(&'static self, w: &'static Worker) {
+        self.taking.set(None);
+        if let Some(entry) = w.entry.borrow().as_ref() {
+            entry.held.set(false);
+        }
+        crate::fd::readiness_changed(); // the read goes on
+        let Some((process, _)) = *w.execution.borrow() else { return };
+        let taken = (|| {
+            if w.files.output_tree(&|_, e| e.written).hash() != Tree::empty().hash() {
+                return Err(String::from("it wrote files before"));
+            }
+            let fds = w.fds.copies(4)?;
+            let process = process.snapshot().ok_or_else(|| String::from("descriptor 3 was read without blocking (O_NONBLOCK)"))?;
+            Ok(Taken { process, fds, reads: w.reads.iter().map(|r| r.export()).collect() })
+        })();
+        match taken {
+            Ok(t) => {
+                *self.snapshot.borrow_mut() = Some(t);
+                self.snapshots.set((self.snapshots.get().0 + 1, self.snapshots.get().1));
+            }
+            Err(why) => {
+                purebin_machine::klog!("tool {}: no snapshot: {why}", self.name);
+                *self.refused.borrow_mut() = Some(why);
+            }
+        }
+    }
+
     /// Its program: what its processes are (e.g. to decide their
     /// `execve`s: [`Processes::adopt`](crate::spawn::Processes::adopt)).
     pub fn program(&self) -> &'static Program {
@@ -426,7 +509,7 @@ impl Tool {
             }
             (self.setup)(p, fds, files);
             assert!(files.inputs().len() == reads.len(), "tool {}: its setup mounted an input: give it to its runs (its reads must be in their keys)", self.name);
-            let worker: &'static Worker = Box::leak(Box::new(Worker { tool: self, fds, files, slots, reads, keep: self.keep.get(), execution: RefCell::new(None) }));
+            let worker: &'static Worker = Box::leak(Box::new(Worker { tool: self, fds, files, slots, reads, keep: self.keep.get(), execution: RefCell::new(None), entry: RefCell::new(None) }));
             // What its executions print: their runs' terminal output.
             fds.echo(move |bytes| {
                 if let Some((_, run)) = *worker.execution.borrow() {
@@ -436,15 +519,49 @@ impl Tool {
             self.workers.borrow_mut().push(worker);
         };
         let mut started = None;
-        let argv: Vec<&str> = run.argv.iter().map(String::as_str).collect();
-        let program = template.spawn(&argv, set_up, |p| {
+        let snapshot_args = self.snapshot_args.borrow().clone();
+        let snapshot = self.snapshot.borrow();
+        let resume = snapshot.as_ref().filter(|t| snapshot_args.is_some() && self.holds(t, inputs));
+        // A fresh process (no snapshot holds) takes the next one, unless
+        // another is taking it or none can be.
+        let take = snapshot_args.is_some() && resume.is_none() && self.taking.get().is_none() && self.refused.borrow().is_none();
+        let start = |p: &'static Process| {
             let w = *self.workers.borrow().iter().find(|w| w.fds.is_for(p)).expect("tool: the image's worker");
             for (slot, input) in w.slots.iter().zip(inputs) {
                 slot.point(*input);
             }
             w.files.bind_inputs(); // this run's inputs, not the last one's
+            if snapshot_args.is_some() {
+                if let Some(t) = resume {
+                    w.fds.place_copies(&t.fds);
+                    for (r, exported) in w.reads.iter().zip(&t.reads) {
+                        r.import(exported); // what was read before the snapshot
+                    }
+                }
+                let entry = Rc::new(Entry { bytes: run.argv[1..].join("\n").into_bytes(), pos: Cell::new(0), held: Cell::new(take), worker: w, stat: crate::fd::new_anon_inode(crate::fd::S_IFIFO | 0o400) });
+                w.fds.place(3, crate::fd::Open::new(entry.clone(), crate::fd::O_RDONLY), false);
+                *w.entry.borrow_mut() = Some(entry);
+                if take {
+                    self.taking.set(Some(w));
+                }
+            }
             started = Some(w);
-        });
+        };
+        let program = match (&snapshot_args, resume) {
+            (_, Some(t)) => {
+                self.snapshots.set((self.snapshots.get().0, self.snapshots.get().1 + 1));
+                t.process.resume(set_up, start)
+            }
+            (Some(args), None) => {
+                let argv: Vec<&str> = core::iter::once(self.name).chain(args.iter().map(String::as_str)).collect();
+                template.spawn(&argv, set_up, start)
+            }
+            (None, None) => {
+                let argv: Vec<&str> = run.argv.iter().map(String::as_str).collect();
+                template.spawn(&argv, set_up, start)
+            }
+        };
+        drop(snapshot);
         let w = started.expect("tool: the execution started");
         *w.execution.borrow_mut() = Some((program, run));
         set_executing(program, Some(w));
@@ -457,6 +574,13 @@ impl Tool {
 impl purebin_machine::subsystem::Subsystem for Tool {
     fn summary(&self) {
         purebin_machine::klog!("  tool {}: ran {} times (at most {} at once), {} cache hits", self.name, self.runs(), self.most_at_once(), self.hits());
+        if self.snapshot_args.borrow().is_some() {
+            let (taken, resumed) = self.snapshots();
+            match &*self.refused.borrow() {
+                Some(why) => purebin_machine::klog!("    snapshots: {taken} taken, {resumed} executions continued one; then none could be: {why}"),
+                None => purebin_machine::klog!("    snapshots: {taken} taken, {resumed} executions continued one"),
+            }
+        }
     }
 
     /// A run of it was aborted: it's tried again after a backoff, so the
@@ -491,6 +615,58 @@ pub(super) struct Worker {
     keep: &'static dyn Fn(&[u8], OutputEntry) -> bool,
     /// This execution's process and run (none between executions).
     execution: RefCell<Option<(&'static Process, &'static Run)>>,
+    /// Its execution's descriptor 3 ([`Tool::snapshot`]).
+    entry: RefCell<Option<Rc<Entry>>>,
+}
+
+/// A snapshot of an execution ([`Tool::snapshot`]): its process, copies of
+/// its descriptors from 4 up, and what it had read (one set per input,
+/// then the root's and own files', as a worker's reads).
+struct Taken {
+    process: purebin_machine::process::Snapshot,
+    fds: Vec<(usize, Rc<crate::fd::Open>, bool)>,
+    reads: Vec<Vec<u8>>,
+}
+
+/// Descriptor 3 of a tool's execution that continues a snapshot
+/// ([`Tool::snapshot`]): its run's arguments, joined by newlines. Held
+/// at the first read of the execution that takes the snapshot: the read
+/// waits until it's taken.
+struct Entry {
+    bytes: Vec<u8>,
+    pos: Cell<usize>,
+    held: Cell<bool>,
+    worker: &'static Worker,
+    stat: crate::fd::Stat,
+}
+
+impl crate::fd::OpenFile for Entry {
+    fn read(&self, buf: &mut [u8], _off: usize) -> Result<usize, purebin_machine::syscall::Errno> {
+        if self.held.get() {
+            purebin_machine::syscall::after_this_syscall(take_snapshot, self.worker as *const Worker as usize);
+            return Err(purebin_machine::syscall::Errno::EAGAIN);
+        }
+        let rest = &self.bytes[self.pos.get()..];
+        let n = rest.len().min(buf.len());
+        buf[..n].copy_from_slice(&rest[..n]);
+        self.pos.set(self.pos.get() + n);
+        Ok(n)
+    }
+
+    fn stat(&self) -> crate::fd::Stat {
+        self.stat
+    }
+
+    fn readiness(&self) -> Option<u32> {
+        Some(if self.held.get() { 0 } else { crate::fd::EPOLLIN })
+    }
+}
+
+/// [`Tool::take_snapshot`], after the syscall that reached the point.
+fn take_snapshot(worker: usize) {
+    // SAFETY: a worker lives for the rest of the boot (leaked).
+    let w: &'static Worker = unsafe { &*(worker as *const Worker) };
+    w.tool.take_snapshot(w);
 }
 
 impl Worker {
@@ -530,6 +706,9 @@ impl Worker {
     /// Its execution's process and run, now that it ends.
     fn end_execution(&self) -> Option<(&'static Process, &'static Run)> {
         let ended = self.execution.borrow_mut().take()?;
+        if self.tool.taking.get().is_some_and(|w| core::ptr::eq(w, self)) {
+            self.tool.taking.set(None); // it ended before the snapshot point
+        }
         set_executing(ended.0, None);
         Some(ended)
     }

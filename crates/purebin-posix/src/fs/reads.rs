@@ -283,6 +283,17 @@ impl Reads {
         self.identified(b""); // a named tree: its name, read or not
     }
 
+    /// Takes on what `exported` (one read set, from
+    /// [`export`](Self::export)) observed, as if this run had: a run
+    /// continuing a snapshot depends on what was read before it.
+    pub(crate) fn import(&self, exported: &[u8]) {
+        let Some(seen) = parse(exported) else { return };
+        let mut mine = self.seen.borrow_mut();
+        for (path, was) in seen {
+            mine.entry(path).or_insert(was);
+        }
+    }
+
     /// One line per path seen, sorted: the path (as the program saw it), then
     /// what was seen: `missing`, `file`/`dir`/`link`, `mode 100644 size 12`,
     /// `sha256 0123abcd` (first 4 bytes), `-> target`, `is <identity>`.

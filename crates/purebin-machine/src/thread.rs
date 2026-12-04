@@ -235,6 +235,46 @@ pub(crate) fn spawn_into(process: usize, tid: u64, frame: TrapFrame) {
     s.tpidr = read_tpidr();
 }
 
+/// A thread of a process as it was when the process's snapshot was taken
+/// ([`Snapshot`](crate::process::Snapshot)): its registers, TLS and wait.
+#[derive(Clone, Copy)]
+pub(crate) struct Saved(Thread);
+
+/// The threads of process `process` (index) as they are now, to start
+/// copies of them later ([`adopt`]). Each must have its registers in its
+/// slot: none is the running thread, unless that one blocked and was
+/// saved (after its syscall's handler). A thread waiting to run its
+/// syscall again on a wake ([`OnWake::Restart`]) is saved as woken: a
+/// copy runs it again, so it sees the copy's descriptors (a spurious
+/// wake, which such a syscall allows). A wait for a futex (an address in
+/// the process) stays, with its deadline.
+/// `None` if one of them runs (a handler that didn't block).
+pub(crate) fn save_process(process: usize) -> Option<alloc::vec::Vec<Saved>> {
+    let t = threads();
+    let mut saved = alloc::vec::Vec::new();
+    for (i, s) in t.slots.iter().enumerate().filter(|(_, s)| s.process == process && s.state != State::Free) {
+        if i == t.current && !s.frame_saved {
+            return None;
+        }
+        let mut copy = *s;
+        copy.frame_saved = false;
+        if copy.state == State::Blocked && copy.wait.is_some_and(|w| w.on_wake == OnWake::Restart) {
+            resume(&mut copy, false);
+        }
+        saved.push(Saved(copy));
+    }
+    Some(saved)
+}
+
+/// Starts copies of `saved` as the threads of process `process` (index):
+/// the same ids, registers, TLS and waits.
+pub(crate) fn adopt(process: usize, saved: &[Saved]) {
+    for s in saved {
+        let slot = new_thread(process, s.0.tid, s.0.frame).expect("too many threads (MAX_THREADS)");
+        *slot = Thread { process, ..s.0 };
+    }
+}
+
 /// Sets the running thread's clear-child-tid address (`set_tid_address`).
 pub fn set_clear_child_tid(addr: u64) {
     let t = threads();

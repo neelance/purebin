@@ -1,0 +1,9 @@
+a: config 1, from the helper thread, pipe p
+b: config 1, from the helper thread, pipe p
+c: config 1, from the helper thread, pipe p
+executions 3: 1 snapshots taken, 2 continued one
+-- config 2
+a: config 2, from the helper thread, pipe p
+b: config 2, from the helper thread, pipe p
+c: config 2, from the helper thread, pipe p
+executions 6: 2 snapshots taken, 4 continued one

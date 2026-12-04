@@ -120,6 +120,14 @@ impl Chan {
         Ok(n)
     }
 
+    /// A copy of it, for copies of a process's pipe ends
+    /// ([`OpenFile::copied`]): what's in it now, which ends are open. An
+    /// end outside the process isn't copied: the copy's stays open with
+    /// nobody using it.
+    fn copy(&self) -> Rc<Chan> {
+        Rc::new(Chan { buf: self.buf.clone(), capacity: self.capacity, writing: self.writing.clone(), reading: self.reading.clone() })
+    }
+
     /// Readiness of a pipe's read end, as Linux has it: `EPOLLIN` with
     /// data, `EPOLLHUP` once the writer is gone.
     pub(crate) fn read_readiness(&self) -> u32 {
@@ -225,6 +233,9 @@ impl OpenFile for ReadEnd {
     fn readiness(&self) -> Option<u32> {
         Some(self.0.read_readiness())
     }
+    fn copied(self: Rc<Self>, copies: &mut crate::fd::Copies) -> Option<Rc<dyn OpenFile>> {
+        Some(Rc::new(ReadEnd(copies.of(&self.0, || self.0.copy()), self.1)))
+    }
 }
 
 impl OpenFile for WriteEnd {
@@ -236,5 +247,8 @@ impl OpenFile for WriteEnd {
     }
     fn readiness(&self) -> Option<u32> {
         Some(self.0.write_readiness())
+    }
+    fn copied(self: Rc<Self>, copies: &mut crate::fd::Copies) -> Option<Rc<dyn OpenFile>> {
+        Some(Rc::new(WriteEnd(copies.of(&self.0, || self.0.copy()), self.1)))
     }
 }

@@ -659,6 +659,33 @@ impl Process {
         child
     }
 
+    /// A snapshot of it as it is now: a copy of its memory and its
+    /// threads (registers, TLS, waits), to start processes that continue
+    /// from there ([`Snapshot::resume`]). Its threads must have their
+    /// registers saved: from kernel code that isn't one of its handlers,
+    /// or after one ([`after_this_syscall`](crate::syscall::after_this_syscall)).
+    /// What its subsystem instances hold (descriptors) isn't in it: the
+    /// caller copies that into each resumed process's image. `None` if a
+    /// thread of it runs (in a handler that didn't block).
+    pub fn snapshot(&'static self) -> Option<Snapshot> {
+        let (index, space) = {
+            let s = self.state();
+            (s.index, s.space)
+        };
+        let threads = crate::thread::save_process(index)?;
+        let s = self.state();
+        Some(Snapshot {
+            program: self.program(),
+            argv: s.argv.iter().map(|a| alloc::string::String::from(*a)).collect(),
+            envp: s.envp.map(|e| e.iter().map(|a| alloc::string::String::from(*a)).collect()),
+            cwd: s.cwd.into(),
+            info: s.process,
+            modules: s.modules.clone(),
+            space: crate::mmu::copy_space(space),
+            threads,
+        })
+    }
+
     /// Replaces the image of the calling process (`execve`): its threads
     /// end, it gets `program` (binary, name, counters), `argv` and `envp`,
     /// a fresh address space, and an image of `program` as in
@@ -740,5 +767,57 @@ impl Process {
         // SAFETY: owned by its state until replaced or released (as
         // `Strings::of`).
         s.cwd = unsafe { &*(&*s.owned.cwd as *const [u8]) };
+    }
+}
+
+/// A process as it was at some point ([`Process::snapshot`]): its
+/// program, arguments, environment, working directory, memory and
+/// threads. Each [`resume`](Snapshot::resume) starts a process from there.
+pub struct Snapshot {
+    program: &'static Program,
+    argv: alloc::vec::Vec<alloc::string::String>,
+    envp: Option<alloc::vec::Vec<alloc::string::String>>,
+    cwd: alloc::boxed::Box<[u8]>,
+    info: ProcessInfo,
+    modules: crate::process::Modules,
+    /// A copy of its memory, which no process runs in.
+    space: usize,
+    threads: alloc::vec::Vec<crate::thread::Saved>,
+}
+
+impl Snapshot {
+    /// A new process of the snapshot's program continuing from it: a copy
+    /// of its memory, copies of its threads (the same thread ids; the
+    /// process gets a pid of its own). Its image as in [`Program::spawn`]
+    /// (`set_up_image` if the pool has none, `start` either way: e.g.
+    /// copies of the snapshot's descriptors). Release it once it exited.
+    pub fn resume(&self, set_up_image: impl FnOnce(&'static Process), start: impl FnOnce(&'static Process)) -> &'static Process {
+        let argv: alloc::vec::Vec<&str> = self.argv.iter().map(|a| a.as_str()).collect();
+        let (p, index, _pid) = self.program.new_process(&argv);
+        {
+            let mut s = p.state();
+            s.process = self.info;
+            s.space = crate::mmu::copy_space(self.space);
+            if let Some(envp) = &self.envp {
+                let envp: alloc::vec::Vec<&str> = envp.iter().map(|a| a.as_str()).collect();
+                let (strings, list) = Strings::of(&envp);
+                s.envp = Some(list);
+                s.owned.envp = strings;
+            }
+            s.owned.cwd = self.cwd.clone();
+            // SAFETY: owned by its state, as `Strings::of`.
+            s.cwd = unsafe { &*(&*s.owned.cwd as *const [u8]) };
+            s.modules = self.modules.clone();
+        }
+        p.take_image(self.program, set_up_image);
+        start(p);
+        crate::thread::adopt(index, &self.threads);
+        p
+    }
+}
+
+impl Drop for Snapshot {
+    fn drop(&mut self) {
+        crate::mmu::free_space(self.space);
     }
 }

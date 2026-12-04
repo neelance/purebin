@@ -1,0 +1,25 @@
+# snapshot
+
+Kernel for a tool whose executions continue a snapshot (`Tool::snapshot`).
+`bin/snap` (`user/snap.c`, musl with pthreads) reads `/in/config`,
+makes an eventfd and an epoll instance watching it, starts a helper
+thread that waits in `epoll_wait`, sleeps 10 ms (so the helper waits
+when the snapshot is taken), then reads its run's entry from descriptor
+3: the snapshot point. It hands the entry to the helper through the
+eventfd; the helper writes `/out/<entry>`, with a byte the startup
+wrote to a pipe (read after the snapshot: its copy has it).
+
+Three runs (`a`, `b`, `c`) over one input, one at a time
+(`max_executions(1)`), with the plain engine (every run executes). The
+first is a fresh process and takes the snapshot; the other two continue
+copies of it (memory, both threads, the eventfd, the epoll instance,
+the pipe, what it read). Then the input's `/config` changes: the snapshot read it,
+so it doesn't hold; the first run of the new version is a fresh process
+again and takes the next snapshot, which the other two continue. The
+output is each run's file and the tool's counts. The syscall summary
+shows `clone` and `nanosleep` twice: only the fresh processes started.
+
+## Where the binary comes from
+
+`user/snap.c`, built by xtask with zig when it changed (`bin/`
+isn't in the repository).

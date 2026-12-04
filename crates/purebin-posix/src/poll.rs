@@ -340,6 +340,10 @@ impl OpenFile for EventFd {
     fn readiness(&self) -> Option<u32> {
         Some(EPOLLOUT | if self.count.get() > 0 { EPOLLIN } else { 0 })
     }
+
+    fn copied(self: Rc<Self>, _: &mut crate::fd::Copies) -> Option<Rc<dyn OpenFile>> {
+        Some(Rc::new(EventFd { count: self.count.clone(), stat: self.stat }))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -370,5 +374,10 @@ impl OpenFile for Epoll {
     /// Never ready itself (nobody here watches an epoll instance).
     fn readiness(&self) -> Option<u32> {
         Some(0)
+    }
+
+    /// The same descriptors watched (by number: the copy's).
+    fn copied(self: Rc<Self>, _: &mut crate::fd::Copies) -> Option<Rc<dyn OpenFile>> {
+        Some(Rc::new(Epoll { interests: self.interests.clone(), stat: self.stat }))
     }
 }

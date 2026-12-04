@@ -1069,6 +1069,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "snapshot"
+version = "0.1.0"
+dependencies = [
+ "purebin-graph",
+ "purebin-machine",
+ "purebin-posix",
+ "purebin-timeline",
+]
+
+[[package]]
 name = "sockets"
 version = "0.1.0"
 dependencies = [

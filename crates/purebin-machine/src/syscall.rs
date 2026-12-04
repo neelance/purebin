@@ -247,8 +247,24 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
     };
     crate::thread::syscall_done();
     crate::thread::save_blocked(frame);
+    // SAFETY: one CPU; the kernel never runs concurrently with itself.
+    if let Some((f, arg)) = unsafe { (*&raw mut AFTER_SYSCALL).take() } {
+        f(arg);
+    }
     subsystem::poll_devices_if_due();
     crate::thread::schedule_if_needed(frame);
+}
+
+static mut AFTER_SYSCALL: Option<(fn(usize), usize)> = None;
+
+/// Calls `f(arg)` once the running syscall's handler has returned and
+/// its result is in the thread's registers, which are saved in its slot
+/// if it blocked: then every thread of the process has its registers
+/// there (what [`Process::snapshot`](crate::process::Process::snapshot)
+/// needs). Before devices are polled or another thread runs. Once.
+pub fn after_this_syscall(f: fn(usize), arg: usize) {
+    // SAFETY: one CPU; the kernel never runs concurrently with itself.
+    unsafe { AFTER_SYSCALL = Some((f, arg)) };
 }
 
 /// How a registered handler is written in `p.syscall`: its path, except
