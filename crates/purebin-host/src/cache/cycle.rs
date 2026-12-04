@@ -136,9 +136,10 @@ impl Stats {
 }
 
 impl Cycle {
-    /// True until its writes are done.
+    /// True until its writes are done: its stage, or the round in flight
+    /// (the stage moves on once the last write round is sent).
     pub(super) fn writing(&self) -> bool {
-        matches!(self.stage, Stage::Check | Stage::Write)
+        matches!(self.stage, Stage::Check | Stage::Write) || matches!(self.round, Some((Stage::Check | Stage::Write, ..)))
     }
 }
 
