@@ -12,8 +12,11 @@
 //! share the directory with QEMU. Nothing else decides what a kernel sees
 //! of the host.
 //!
-//! With `host_dir!(path, git_files)` the directory has only the files git
-//! lists (tracked, and untracked unless ignored; not `.git`).
+//! With a list command (`host_dir!(path, list = [..], ..)`) the directory
+//! has only the files the command prints; xtask runs it on the host, in
+//! the directory (as it runs a kernel's build scripts), and knows nothing
+//! else of it. `host_dir!(path, git_files)` is such a command: only the
+//! files git lists (tracked, and untracked unless ignored; not `.git`).
 //!
 //! xtask hashes the directory as a Merkle tree (`xtask/src/host_tree.rs`):
 //! each directory's listing an object named by its hash, the root's hash
@@ -60,27 +63,56 @@ pub const CHECK_MS: u64 = 100;
 /// A host directory declared by [`host_dir!`](crate::host_dir): the record
 /// xtask finds in the kernel image. The source file that declared it
 /// (`file!()`), the path relative to that file's directory (256 bytes
-/// each, NUL-padded), the 9P mount tag (32 bytes, derived from both and
-/// the files), then which files (8 bytes: empty for all, `git` for git's).
+/// each, NUL-padded), the 9P mount tag (32 bytes, derived from the rest),
+/// then which files: the command listing them (512 bytes: its arguments,
+/// each ended by NUL; none: all files), what goes before each path given
+/// to it (32 bytes), and the patterns of paths whose change lists all
+/// again (256 bytes, each ended by NUL).
 #[repr(C)]
 pub struct HostDir {
     file: [u8; 256],
     path: [u8; 256],
     tag: [u8; 32],
-    files: [u8; 8],
+    list: [u8; 512],
+    path_prefix: [u8; 32],
+    relist: [u8; 256],
 }
 
 impl HostDir {
-    /// The record for `path`, relative to the directory of source `file`,
-    /// with `files`: `""` (all) or `"git"` (what `git ls-files` lists).
-    pub const fn new(file: &str, path: &str, files: &str) -> HostDir {
+    /// The record for `path`, relative to the directory of source `file`:
+    /// all its files.
+    pub const fn new(file: &str, path: &str) -> HostDir {
+        HostDir::listed(file, path, &[], "", &[])
+    }
+
+    /// The record for `path` with only the files `list` (a command and its
+    /// arguments) prints, NUL-separated, run in the directory; for the
+    /// paths that changed, each after `path_prefix`, appended to it. A
+    /// change at a path `relist` matches (`*`: within a name, `**/`: any
+    /// directories, `/**`: anything under) lists all again.
+    pub const fn listed(file: &str, path: &str, list: &[&str], path_prefix: &str, relist: &[&str]) -> HostDir {
         assert!(file.len() < 256 && !path.is_empty() && path.len() < 256, "host_dir!: path must be 1 to 255 bytes");
-        let tag = if files.is_empty() {
+        assert!(path_prefix.len() < 32, "host_dir!: the path prefix must be at most 31 bytes");
+        let (list, relist): ([u8; 512], [u8; 256]) = (joined(list), joined(relist));
+        let tag = if list[0] == 0 {
             purebin_machine::record::hashed_name(b"pb", &[file.as_bytes(), path.as_bytes()])
         } else {
-            purebin_machine::record::hashed_name(b"pb", &[file.as_bytes(), path.as_bytes(), files.as_bytes()])
+            purebin_machine::record::hashed_name(b"pb", &[file.as_bytes(), path.as_bytes(), list.as_slice(), path_prefix.as_bytes(), relist.as_slice()])
         };
-        HostDir { file: purebin_machine::record::padded(file), path: purebin_machine::record::padded(path), tag, files: purebin_machine::record::padded(files) }
+        let path_prefix = purebin_machine::record::padded(path_prefix);
+        HostDir { file: purebin_machine::record::padded(file), path: purebin_machine::record::padded(path), tag, list, path_prefix, relist }
+    }
+
+    /// The record for `path` with only the files git lists (see
+    /// [`host_dir!`](crate::host_dir)).
+    pub const fn git_files(file: &str, path: &str) -> HostDir {
+        HostDir::listed(
+            file,
+            path,
+            &["env", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--"],
+            ":(literal)",
+            &[".git/index", ".git/info/**", "**/.gitignore"],
+        )
     }
 
     fn tag(&self) -> &[u8] {
@@ -92,9 +124,33 @@ impl HostDir {
     }
 }
 
+/// `parts` in a field of `N` bytes, each ended by NUL.
+const fn joined<const N: usize>(parts: &[&str]) -> [u8; N] {
+    let (mut out, mut at, mut p) = ([0u8; N], 0, 0);
+    while p < parts.len() {
+        let b = parts[p].as_bytes();
+        assert!(!b.is_empty(), "host_dir!: an empty argument or pattern");
+        let mut i = 0;
+        while i < b.len() {
+            assert!(b[i] != 0 && at + 1 < N, "host_dir!: the list command or the patterns are too long, or hold a NUL");
+            out[at] = b[i];
+            at += 1;
+            i += 1;
+        }
+        at += 1; // its NUL
+        p += 1;
+    }
+    out
+}
+
 /// Declares a host directory for [`purebin_host::Host`](crate::Host):
 /// `host_dir!("../share")`, relative to the current file (as for
 /// `include_bytes!`). xtask shares it with QEMU (read-only).
+///
+/// Only some of its files: `host_dir!(path, list = [command and arguments],
+/// path_prefix = "..", relist = [patterns])` ([`HostDir::listed`]): xtask
+/// runs the command in the directory (on the host, as the build does),
+/// and again for the paths that change.
 ///
 /// `host_dir!("../../..", git_files)`: only the files git lists (`git
 /// ls-files --cached --others --exclude-standard`: tracked, and untracked
@@ -104,10 +160,17 @@ impl HostDir {
 #[macro_export]
 macro_rules! host_dir {
     ($path:literal) => {{
-        ::purebin_machine::record!(".purebin_host_dirs", $crate::HostDir, $crate::HostDir::new(file!(), $path, ""))
+        ::purebin_machine::record!(".purebin_host_dirs", $crate::HostDir, $crate::HostDir::new(file!(), $path))
     }};
     ($path:literal, git_files) => {{
-        ::purebin_machine::record!(".purebin_host_dirs", $crate::HostDir, $crate::HostDir::new(file!(), $path, "git"))
+        ::purebin_machine::record!(".purebin_host_dirs", $crate::HostDir, $crate::HostDir::git_files(file!(), $path))
+    }};
+    ($path:literal, list = [$($arg:literal),+ $(,)?], path_prefix = $prefix:literal, relist = [$($pattern:literal),* $(,)?]) => {{
+        ::purebin_machine::record!(
+            ".purebin_host_dirs",
+            $crate::HostDir,
+            $crate::HostDir::listed(file!(), $path, &[$($arg),+], $prefix, &[$($pattern),*])
+        )
     }};
 }
 

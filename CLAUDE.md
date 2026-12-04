@@ -136,8 +136,9 @@ To write a kernel for a program, read `README.md` first.
     `Sockets` per program; `host.rs`: ports reachable from the host,
     virtio-net + smoltcp, `host_port!`, `outbound!`).
   - `purebin-host`: `p9` (the 9P2000.L client), `Host` (a host directory,
-    `host_dir!` (`host_dir!(path, git_files)`: only what `git ls-files`
-    lists, not `.git`), as a variable holding its trees: xtask hashes it into
+    `host_dir!` (only the files a command lists: `host_dir!(path, list =
+    [..], path_prefix = "..", relist = [..])`; `host_dir!(path, git_files)`:
+    only what `git ls-files` lists, not `.git`), as a variable holding its trees: xtask hashes it into
     listings and a root hash, written again when FSEvents says something
     changed; the kernel reads the root at most every 100 ms and when a
     program exits, lists directories on the first look, reads files over
@@ -266,11 +267,12 @@ every `.purebin_*` section once per kernel (`Records`).
   every directory's listing a file named by its hash
   (`target/purebin-cache/host-trees`, shared as `pbtrees`), each root's
   hash a file named by the directory's tag (shared as `pbroots`), written
-  again when FSEvents (the `notify` crate) reports a change. A
-  `git_files` directory's files are those `git ls-files` lists (asked
-  again for the paths that change, or all when a `.gitignore`,
-  `.git/index` or `.git/info/` changes), with the host's git
-  configuration left out.
+  again when FSEvents (the `notify` crate) reports a change. A directory
+  with only some files has those the record's command prints, run on
+  the host in the directory (xtask knows nothing of git: `git_files` is
+  a command and patterns in `purebin-host`): asked again for the paths
+  that change (each after the record's prefix), or for all when a changed
+  path matches one of the record's patterns.
 - Outbound destinations (`outbound!`, granted per program with
   `sockets.allow_outbound`): records in `.purebin_outbound`; only then
   (or for the action cache) does xtask give the VM a network out: gvproxy (gvisor-tap-vsock, as Podman

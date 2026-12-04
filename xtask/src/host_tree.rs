@@ -19,18 +19,17 @@
 //! `l name target`. Other kinds (sockets, pipes) and what can't be read
 //! are left out.
 //!
-//! A directory with only git's files (`host_dir!(.., git_files)`) has
-//! what `git ls-files --cached --others --exclude-standard` lists (with
-//! the host's git configuration left out: only the repository decides),
-//! not `.git`; directories with none of them aren't there. Shortcut: a
-//! submodule is an empty directory.
+//! A directory may have only some of its files: those a command the
+//! kernel names prints (its [`Lister`], e.g. `git ls-files` for
+//! `host_dir!(.., git_files)`), run in the directory; directories with
+//! none of them aren't there. xtask knows nothing of what the command
+//! is: it runs it, as it runs a kernel's build scripts.
 //!
-//! Both kinds go one way: a listing of paths (git's, or a walk of the
-//! directory by several threads), then the files hashed in parallel and
-//! put into the tree. On a change, what is at each path that changed is
-//! listed again and replaces what was there (everything, after dropped
-//! events, or with git's files when what decides them changed: a
-//! `.gitignore`, `.git/index`, `.git/info/`).
+//! Both kinds go one way: a listing of paths (the command's, or a walk of
+//! the directory by several threads), then the files hashed in parallel
+//! and put into the tree. On a change, what is at each path that changed
+//! is listed again and replaces what was there (everything, after dropped
+//! events, or when a changed path matches one of the lister's patterns).
 //!
 //! `xtask run` begins the scan before it builds the kernel, for the
 //! directories its last build declared ([`begin`]): taken if the new
@@ -52,13 +51,27 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-/// A host directory a kernel declares: where, its 9P tag, and whether it
-/// has only the files git lists (`host_dir!(.., git_files)`).
+/// A host directory a kernel declares: where, its 9P tag, and, with only
+/// some of its files, what lists them.
 #[derive(Clone, PartialEq)]
 pub struct Dir {
     pub path: PathBuf,
     pub tag: String,
-    pub git: bool,
+    pub lister: Option<Lister>,
+}
+
+/// The command a kernel names to list a directory's files.
+#[derive(Clone, PartialEq)]
+pub struct Lister {
+    /// The command and its arguments; run in the directory, it prints the
+    /// files' paths (relative), each ended by NUL. For some paths only,
+    /// they are appended, each after `path_prefix`.
+    pub argv: Vec<String>,
+    pub path_prefix: Vec<u8>,
+    /// A change at a path one of these matches lists everything again
+    /// (`*`: any bytes within a name, `**/`: any directories, a final
+    /// `/**`: anything under).
+    pub relist: Vec<Vec<u8>>,
 }
 
 /// The directories being watched; stops watching and saves the hashes on
@@ -124,13 +137,13 @@ fn scan_all(shares: &[Dir], cache_dir: &Path) -> Result<Scanned, String> {
     let mut all = Vec::new();
     for d in shares {
         let dir = &d.path;
-        let share = Arc::new(Share { dir: dir.clone(), git: d.git, root_file: Mutex::new(None), objects: objects.clone(), tree: Mutex::new(Node::empty()), hashes: hashes.clone() });
+        let share = Arc::new(Share { dir: dir.clone(), lister: d.lister.clone(), root_file: Mutex::new(None), objects: objects.clone(), tree: Mutex::new(Node::empty()), hashes: hashes.clone() });
         // Watching starts before the scan (its events wait for the lock):
         // nothing changed meanwhile is missed.
         let mut tree = share.tree.lock().unwrap();
         watched.watchers.push(watch(share.clone())?);
         let t = Instant::now();
-        let (scanned, hashed) = scan(dir, d.git, &hashes)?;
+        let (scanned, hashed) = scan(dir, d.lister.as_ref(), &hashes)?;
         *tree = scanned;
         let (files, bytes) = tree.count();
         share.publish(&mut tree)?;
@@ -161,8 +174,8 @@ impl Drop for Watched {
 /// A shared directory: its tree as last published.
 struct Share {
     dir: PathBuf,
-    /// Only the files git lists.
-    git: bool,
+    /// What lists its files, if only some.
+    lister: Option<Lister>,
     /// Where its root's hash is written, once the boot has a directory.
     root_file: Mutex<Option<PathBuf>>,
     objects: PathBuf,
@@ -182,21 +195,15 @@ impl Share {
     }
 
     /// The watcher's events: what is at the paths that changed listed and
-    /// taken again (everything, after dropped events; with only git's
-    /// files, also when what decides them changed: a `.gitignore`,
-    /// `.git/index`, `.git/info/`; other changes in `.git` left out), then
-    /// the root published.
+    /// taken again (everything, after dropped events or a change at a path
+    /// the lister's patterns match), then the root published.
     fn changed(&self, events: Vec<notify::Result<notify::Event>>) {
         let mut all = events.iter().any(|e| e.as_ref().map_or(true, |e| e.need_rescan()));
         let mut paths: Vec<Vec<u8>> = Vec::new();
         for path in events.into_iter().flatten().flat_map(|e| e.paths) {
             let Ok(rel) = path.strip_prefix(&self.dir) else { continue };
             let rel = rel.as_os_str().as_bytes().to_vec();
-            if self.git && (rel == b".git" || rel.starts_with(b".git/")) {
-                all |= rel == b".git/index" || rel.starts_with(b".git/info/");
-                continue;
-            }
-            all |= rel.is_empty() || (self.git && (rel == b".gitignore" || rel.ends_with(b"/.gitignore")));
+            all |= rel.is_empty() || self.lister.as_ref().is_some_and(|l| l.relist.iter().any(|g| glob(g, &rel)));
             paths.push(rel);
         }
         // Each path once, none under another; many at once: all.
@@ -209,7 +216,7 @@ impl Share {
             return;
         }
         let mut tree = self.tree.lock().unwrap();
-        let found = match list(&self.dir, self.git, &paths) {
+        let found = match list(&self.dir, self.lister.as_ref(), &paths) {
             Ok(f) => f,
             Err(e) => return eprintln!("[xtask] host directory {}: {e}", self.dir.display()),
         };
@@ -217,8 +224,8 @@ impl Share {
             if p.is_empty() {
                 *tree = Node::empty();
             } else {
-                // Git's files: no directory without one.
-                tree.put(p, None, self.git);
+                // Only listed files: no directory without one.
+                tree.put(p, None, self.lister.is_some());
             }
         }
         fill(&mut tree, &self.dir, found, &self.hashes);
@@ -240,37 +247,44 @@ struct Found {
     meta: Option<Metadata>,
 }
 
-/// What is in `dir` at `paths` (relative; the root: empty): with only
-/// git's files what git lists there, else everything (directories too).
-fn list(dir: &Path, git: bool, paths: &[Vec<u8>]) -> Result<Vec<Found>, String> {
-    if !git {
-        return Ok(walk(dir, paths));
-    }
+/// What is in `dir` at `paths` (relative; the root: empty): what `lister`
+/// prints there, else everything (directories too).
+fn list(dir: &Path, lister: Option<&Lister>, paths: &[Vec<u8>]) -> Result<Vec<Found>, String> {
+    let Some(lister) = lister else { return Ok(walk(dir, paths)) };
     let root = paths.iter().any(Vec::is_empty);
-    Ok(git_files(dir, (!root).then_some(paths))?.into_iter().map(|path| Found { path, meta: None }).collect())
+    Ok(listed(dir, lister, (!root).then_some(paths))?.into_iter().map(|path| Found { path, meta: None }).collect())
 }
 
-/// The files `git ls-files` lists in `dir` (all, or at `paths`), relative
-/// to it, sorted: tracked, and untracked unless ignored, as the
-/// repository says (not the host's git configuration).
-fn git_files(dir: &Path, paths: Option<&[Vec<u8>]>) -> Result<Vec<Vec<u8>>, String> {
-    let mut cmd = std::process::Command::new("git");
-    cmd.current_dir(dir).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
-    cmd.args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"]);
-    if let Some(paths) = paths {
-        cmd.arg("--");
-        for p in paths {
-            cmd.arg(OsString::from_vec([&b":(literal)"[..], p].concat()));
-        }
+/// The paths `lister` prints in `dir` (all, or at `paths`), sorted.
+fn listed(dir: &Path, lister: &Lister, paths: Option<&[Vec<u8>]>) -> Result<Vec<Vec<u8>>, String> {
+    let name = lister.argv.join(" ");
+    let mut cmd = std::process::Command::new(&lister.argv[0]);
+    cmd.current_dir(dir).args(&lister.argv[1..]);
+    for p in paths.into_iter().flatten() {
+        cmd.arg(OsString::from_vec([&lister.path_prefix[..], p].concat()));
     }
-    let out = cmd.output().map_err(|e| format!("git ls-files: {e}"))?;
+    let out = cmd.output().map_err(|e| format!("{name}: {e}"))?;
     if !out.status.success() {
-        return Err(format!("git ls-files in {}: {}", dir.display(), String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(format!("{name} in {}: {}", dir.display(), String::from_utf8_lossy(&out.stderr).trim()));
     }
     let mut files: Vec<Vec<u8>> = out.stdout.split(|&b| b == 0).filter(|f| !f.is_empty()).map(<[u8]>::to_vec).collect();
     files.sort();
     files.dedup();
     Ok(files)
+}
+
+/// Whether relative path `p` matches `pattern`: `*` any bytes but `/`,
+/// `**/` any directories (none too), a final `**` anything.
+fn glob(pattern: &[u8], p: &[u8]) -> bool {
+    match pattern {
+        [] => p.is_empty(),
+        [b'*', b'*'] => true,
+        [b'*', b'*', b'/', rest @ ..] => {
+            glob(rest, p) || p.iter().enumerate().any(|(i, &c)| c == b'/' && glob(rest, &p[i + 1..]))
+        }
+        [b'*', rest @ ..] => (0..=p.len()).take_while(|&i| i == 0 || p[i - 1] != b'/').any(|i| glob(rest, &p[i..])),
+        [c, rest @ ..] => p.first() == Some(c) && glob(rest, &p[1..]),
+    }
 }
 
 /// Everything at `paths` in `dir` (a directory, what's under it too),
@@ -395,11 +409,11 @@ fn node_at(path: &Path, meta: Option<&Metadata>, hashes: &Mutex<Hashes>, hashed:
     Some(Node::File { exec: m.mode() & 0o111 != 0, size: m.len(), sha })
 }
 
-/// The tree of `dir` (only git's files, if `git`). Returns the bytes
-/// hashed too.
-fn scan(dir: &Path, git: bool, hashes: &Mutex<Hashes>) -> Result<(Node, u64), String> {
+/// The tree of `dir` (only the files `lister` prints, if any). Returns the
+/// bytes hashed too.
+fn scan(dir: &Path, lister: Option<&Lister>, hashes: &Mutex<Hashes>) -> Result<(Node, u64), String> {
     let mut tree = Node::empty();
-    let hashed = fill(&mut tree, dir, list(dir, git, &[Vec::new()])?, hashes);
+    let hashed = fill(&mut tree, dir, list(dir, lister, &[Vec::new()])?, hashes);
     Ok((tree, hashed))
 }
 
@@ -668,10 +682,10 @@ mod tests {
         fs::write(dir.join("a.txt"), "a").unwrap();
         fs::write(dir.join("sub/deep/b.txt"), "b").unwrap();
         let dir = dir.canonicalize().unwrap();
-        let (watched, objects, roots) = start(&[Dir { path: dir.clone(), tag: "t".into(), git: false }], &base.join("cache"), &base.join("tmp")).unwrap();
+        let (watched, objects, roots) = start(&[Dir { path: dir.clone(), tag: "t".into(), lister: None }], &base.join("cache"), &base.join("tmp")).unwrap();
         let scanned = || {
             let h = Mutex::new(Hashes { file: base.join("unused"), map: HashMap::new() });
-            format!("{}\n", hex(&scan(&dir, false, &h).unwrap().0.hash(&objects).unwrap()))
+            format!("{}\n", hex(&scan(&dir, None, &h).unwrap().0.hash(&objects).unwrap()))
         };
         let edits: [(&str, &dyn Fn()); 7] = [
             ("file changed", &|| fs::write(dir.join("a.txt"), "a2").unwrap()),
@@ -727,12 +741,16 @@ mod tests {
         };
         git(&["init", "-q"]);
         git(&["add", "a.txt"]);
-        let (watched, objects, roots) = start(&[Dir { path: dir.clone(), tag: "t".into(), git: true }], &base.join("cache"), &base.join("tmp")).unwrap();
+        // `purebin_host::HostDir::git_files`'s.
+        let lister = Lister {
+            argv: ["env", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--"].map(String::from).to_vec(),
+            path_prefix: b":(literal)".to_vec(),
+            relist: [".git/index", ".git/info/**", "**/.gitignore"].map(|g| g.as_bytes().to_vec()).to_vec(),
+        };
+        let (watched, objects, roots) = start(&[Dir { path: dir.clone(), tag: "t".into(), lister: Some(lister.clone()) }], &base.join("cache"), &base.join("tmp")).unwrap();
         let listed = || {
             let h = Mutex::new(Hashes { file: base.join("unused"), map: HashMap::new() });
-            let files = git_files(&dir, None).unwrap();
-            assert!(!files.iter().any(|f| f.starts_with(b".git/")), "git listed .git");
-            format!("{}\n", hex(&scan(&dir, true, &h).unwrap().0.hash(&objects).unwrap()))
+            format!("{}\n", hex(&scan(&dir, Some(&lister), &h).unwrap().0.hash(&objects).unwrap()))
         };
         let root = || fs::read_to_string(roots.join("t")).unwrap();
         assert_eq!(root(), listed());
@@ -758,5 +776,14 @@ mod tests {
         }
         drop(watched);
         fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn globs() {
+        let m = |g: &str, p: &str| glob(g.as_bytes(), p.as_bytes());
+        assert!(m("**/.gitignore", ".gitignore") && m("**/.gitignore", "a/b/.gitignore") && !m("**/.gitignore", "a/x.gitignore"));
+        assert!(m(".git/info/**", ".git/info/exclude") && !m(".git/info/**", ".git/index"));
+        assert!(m("*.rs", "main.rs") && !m("*.rs", "src/main.rs") && m("src/*.rs", "src/main.rs"));
+        assert!(m(".git/index", ".git/index") && !m(".git/index", ".git/index.lock"));
     }
 }

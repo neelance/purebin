@@ -625,16 +625,18 @@ fn outbound_hosts(records: &Records) -> Vec<String> {
     hosts
 }
 
-/// The host directories a kernel declares (`purebin_machine::host_dir!`): records of
+/// The host directories a kernel declares (`purebin_host::host_dir!`): records of
 /// the declaring source file (`file!()`, 256 bytes), the path relative to its
-/// directory (256 bytes), a 9P mount tag (32 bytes) and which files (8
-/// bytes: empty for all, `git` for git's) in its `.purebin_host_dirs`
-/// section. Returns each directory (resolved, must exist) with its tag,
-/// without duplicates.
+/// directory (256 bytes), a 9P mount tag (32 bytes), then which files: the
+/// command listing them (512 bytes, arguments each ended by NUL; none for
+/// all), the prefix of paths given to it (32 bytes) and the patterns of
+/// paths whose change lists all again (256 bytes, each ended by NUL), in its
+/// `.purebin_host_dirs` section. Returns each directory (resolved, must
+/// exist) with its tag, without duplicates.
 fn host_dirs(records: &Records) -> Result<Vec<host_tree::Dir>, String> {
     let mut dirs: Vec<host_tree::Dir> = Vec::new();
-    for rec in records.of(".purebin_host_dirs", 552) {
-        let (file, path, tag, files) = (field(&rec[..256]), field(&rec[256..512]), field(&rec[512..544]), field(&rec[544..]));
+    for rec in records.of(".purebin_host_dirs", 1344) {
+        let (file, path, tag) = (field(&rec[..256]), field(&rec[256..512]), field(&rec[512..544]));
         // `file!()` is relative to the workspace root.
         let base = &records.source_root;
         let dir = base.join(&file).parent().unwrap_or(base).join(&path);
@@ -642,13 +644,15 @@ fn host_dirs(records: &Records) -> Result<Vec<host_tree::Dir>, String> {
         if !dir.is_dir() {
             return Err(format!("host_dir!(\"{path}\"): {} is not a directory", dir.display()));
         }
-        let git = match files.as_str() {
-            "" => false,
-            "git" => true,
-            other => return Err(format!("host_dir!(\"{path}\"): unknown files `{other}`")),
-        };
+        let parts = |b: &[u8]| -> Vec<Vec<u8>> { b.split(|&c| c == 0).take_while(|p| !p.is_empty()).map(<[u8]>::to_vec).collect() };
+        let argv = parts(&rec[544..1056]);
+        let lister = (!argv.is_empty()).then(|| host_tree::Lister {
+            argv: argv.into_iter().map(|a| String::from_utf8_lossy(&a).into_owned()).collect(),
+            path_prefix: field(&rec[1056..1088]).into_bytes(),
+            relist: parts(&rec[1088..1344]),
+        });
         if !dirs.iter().any(|d| d.tag == tag) {
-            dirs.push(host_tree::Dir { path: dir, tag, git });
+            dirs.push(host_tree::Dir { path: dir, tag, lister });
         }
     }
     Ok(dirs)
