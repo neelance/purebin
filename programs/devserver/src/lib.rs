@@ -38,7 +38,7 @@ use purebin_posix::run::Run;
 use purebin_dashboard::Dashboard;
 use purebin_dashboard_files::FileTree;
 use purebin_net::Net;
-use purebin_host::cache::Cache;
+use purebin_cache::Cache;
 
 use purebin_machine::Kernel;
 

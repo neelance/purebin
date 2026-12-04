@@ -20,7 +20,7 @@ purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     let net = purebin_net::Net::new();
-    let cache = purebin_host::cache::open(k, net, purebin_host::host_cache!());
+    let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     let downloads = purebin_fetch::download::Downloads::new(k, cache, net);
     let sqlite = downloads.nix().closure(SQLITE);
     // Queries on the embedded database, opened read-only.

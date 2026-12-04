@@ -46,7 +46,7 @@
 //! ([`Tool::keep`](purebin_posix::run::Tool::keep)). Executions that don't depend on each other go at
 //! once (programs on the one CPU, interleaved). Whenever a run's inputs
 //! change, the engine the harness picked is asked about it: with the
-//! action cache (`purebin_host::cache`), a record with the same arguments
+//! action cache (`purebin_cache`), a record with the same arguments
 //! whose reads hold (from this boot or an earlier one) is its result; an
 //! execution with the same key in flight is waited for, then asked about
 //! again; else the tool executes, and its output and reads are stored,

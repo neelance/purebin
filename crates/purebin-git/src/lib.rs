@@ -74,7 +74,7 @@ use purebin_machine::hash::sha256;
 use purebin_machine::Kernel;
 use purebin_graph::Node;
 use purebin_machine::hash::hex;
-use purebin_host::cache::Cache;
+use purebin_cache::Cache;
 use purebin_machine::leak_str;
 use purebin_posix::fs::{Tree, Var};
 use purebin_posix::run::{In, Run, Tool};
@@ -182,7 +182,7 @@ pub struct Checkout {
     /// doesn't work on it.
     demanded: Cell<bool>,
     /// Its tree looked up in the cache (`Lookup`).
-    lookup: RefCell<Option<Rc<purebin_host::cache::Lookup>>>,
+    lookup: RefCell<Option<Rc<purebin_cache::Lookup>>>,
 }
 
 impl Checkout {

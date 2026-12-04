@@ -14,7 +14,7 @@
 //! [`nix`](crate::nix) (store paths),
 //! [`mirror`](crate::mirror) (a file per URL a client asks for).
 //!
-//! A file is looked up in the cache ([`purebin_host::cache`])
+//! A file is looked up in the cache ([`purebin_cache`])
 //! when it's asked for: a record `ac/<key>` (from its hash) names its
 //! blob and size. What isn't there
 //! is fetched: every file missing at that point goes into one execution
@@ -58,7 +58,7 @@ use purebin_machine::leak_str;
 use purebin_machine::Kernel;
 use purebin_graph::Node;
 use purebin_machine::hash::hex;
-use purebin_host::cache::{Cache, Lookup};
+use purebin_cache::{Cache, Lookup};
 use core::task::Poll;
 use purebin_posix::fs::{Source, Tree};
 use purebin_posix::run::{Run, Tool};

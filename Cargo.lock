@@ -36,8 +36,8 @@ dependencies = [
 name = "bench-node"
 version = "0.1.0"
 dependencies = [
+ "purebin-cache",
  "purebin-fetch",
- "purebin-host",
  "purebin-machine",
  "purebin-net",
  "purebin-node",
@@ -96,8 +96,8 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 name = "cache-hits"
 version = "0.1.0"
 dependencies = [
+ "purebin-cache",
  "purebin-graph",
- "purebin-host",
  "purebin-machine",
  "purebin-net",
  "purebin-posix",
@@ -108,8 +108,8 @@ dependencies = [
 name = "cache-trees"
 version = "0.1.0"
 dependencies = [
+ "purebin-cache",
  "purebin-graph",
- "purebin-host",
  "purebin-machine",
  "purebin-net",
  "purebin-posix",
@@ -135,9 +135,9 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 name = "checkout-key"
 version = "0.1.0"
 dependencies = [
+ "purebin-cache",
  "purebin-fetch",
  "purebin-git",
- "purebin-host",
  "purebin-machine",
  "purebin-net",
  "purebin-posix",
@@ -155,7 +155,7 @@ dependencies = [
 name = "codegen"
 version = "0.1.0"
 dependencies = [
- "purebin-host",
+ "purebin-cache",
  "purebin-machine",
  "purebin-map",
  "purebin-net",
@@ -173,8 +173,8 @@ checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 name = "cpp-threads"
 version = "0.1.0"
 dependencies = [
+ "purebin-cache",
  "purebin-fetch",
- "purebin-host",
  "purebin-machine",
  "purebin-net",
  "purebin-posix",
@@ -242,11 +242,11 @@ dependencies = [
 name = "devserver"
 version = "0.1.0"
 dependencies = [
+ "purebin-cache",
  "purebin-dashboard",
  "purebin-dashboard-files",
  "purebin-fetch",
  "purebin-graph",
- "purebin-host",
  "purebin-machine",
  "purebin-net",
  "purebin-node",
@@ -259,6 +259,7 @@ name = "devserver-host"
 version = "0.1.0"
 dependencies = [
  "devserver",
+ "purebin-cache",
  "purebin-dashboard",
  "purebin-dashboard-files",
  "purebin-fetch",
@@ -315,8 +316,8 @@ dependencies = [
 name = "esbuild"
 version = "0.1.0"
 dependencies = [
+ "purebin-cache",
  "purebin-fetch",
- "purebin-host",
  "purebin-machine",
  "purebin-net",
  "purebin-posix",
@@ -334,9 +335,9 @@ dependencies = [
 name = "git-clone"
 version = "0.1.0"
 dependencies = [
+ "purebin-cache",
  "purebin-fetch",
  "purebin-git",
- "purebin-host",
  "purebin-machine",
  "purebin-net",
  "purebin-posix",
@@ -346,9 +347,9 @@ dependencies = [
 name = "git-tree"
 version = "0.1.0"
 dependencies = [
+ "purebin-cache",
  "purebin-fetch",
  "purebin-git",
- "purebin-host",
  "purebin-machine",
  "purebin-map",
  "purebin-net",
@@ -359,8 +360,8 @@ dependencies = [
 name = "gostuff"
 version = "0.1.0"
 dependencies = [
+ "purebin-cache",
  "purebin-fetch",
- "purebin-host",
  "purebin-machine",
  "purebin-net",
  "purebin-posix",
@@ -420,8 +421,8 @@ dependencies = [
 name = "hello-glibc"
 version = "0.1.0"
 dependencies = [
+ "purebin-cache",
  "purebin-fetch",
- "purebin-host",
  "purebin-machine",
  "purebin-net",
  "purebin-posix",
@@ -522,9 +523,9 @@ dependencies = [
 name = "lazy"
 version = "0.1.0"
 dependencies = [
+ "purebin-cache",
  "purebin-fetch",
  "purebin-graph",
- "purebin-host",
  "purebin-machine",
  "purebin-map",
  "purebin-net",
@@ -588,7 +589,7 @@ dependencies = [
 name = "map-chain"
 version = "0.1.0"
 dependencies = [
- "purebin-host",
+ "purebin-cache",
  "purebin-machine",
  "purebin-map",
  "purebin-net",
@@ -600,7 +601,7 @@ dependencies = [
 name = "map-mounts"
 version = "0.1.0"
 dependencies = [
- "purebin-host",
+ "purebin-cache",
  "purebin-machine",
  "purebin-map",
  "purebin-net",
@@ -612,7 +613,7 @@ dependencies = [
 name = "map-reuse"
 version = "0.1.0"
 dependencies = [
- "purebin-host",
+ "purebin-cache",
  "purebin-machine",
  "purebin-map",
  "purebin-net",
@@ -649,8 +650,8 @@ dependencies = [
 name = "nix-hello"
 version = "0.1.0"
 dependencies = [
+ "purebin-cache",
  "purebin-fetch",
- "purebin-host",
  "purebin-machine",
  "purebin-net",
  "purebin-posix",
@@ -767,6 +768,7 @@ dependencies = [
 name = "purebin-all"
 version = "0.1.0"
 dependencies = [
+ "purebin-cache",
  "purebin-dashboard",
  "purebin-dashboard-files",
  "purebin-fetch",
@@ -779,6 +781,17 @@ dependencies = [
  "purebin-node",
  "purebin-posix",
  "purebin-timeline",
+]
+
+[[package]]
+name = "purebin-cache"
+version = "0.1.0"
+dependencies = [
+ "prost",
+ "purebin-graph",
+ "purebin-machine",
+ "purebin-net",
+ "purebin-posix",
 ]
 
 [[package]]
@@ -806,8 +819,8 @@ name = "purebin-fetch"
 version = "0.1.0"
 dependencies = [
  "ed25519-compact",
+ "purebin-cache",
  "purebin-graph",
- "purebin-host",
  "purebin-machine",
  "purebin-net",
  "purebin-posix",
@@ -818,9 +831,9 @@ dependencies = [
 name = "purebin-git"
 version = "0.1.0"
 dependencies = [
+ "purebin-cache",
  "purebin-fetch",
  "purebin-graph",
- "purebin-host",
  "purebin-machine",
  "purebin-net",
  "purebin-posix",
@@ -834,10 +847,8 @@ version = "0.1.0"
 name = "purebin-host"
 version = "0.1.0"
 dependencies = [
- "prost",
  "purebin-graph",
  "purebin-machine",
- "purebin-net",
  "purebin-posix",
  "virtio-drivers",
 ]
@@ -1067,8 +1078,8 @@ dependencies = [
 name = "sqlite3"
 version = "0.1.0"
 dependencies = [
+ "purebin-cache",
  "purebin-fetch",
- "purebin-host",
  "purebin-machine",
  "purebin-net",
  "purebin-posix",
@@ -1084,8 +1095,8 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 name = "store-key"
 version = "0.1.0"
 dependencies = [
+ "purebin-cache",
  "purebin-fetch",
- "purebin-host",
  "purebin-machine",
  "purebin-net",
  "purebin-posix",

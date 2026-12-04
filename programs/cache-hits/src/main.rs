@@ -36,7 +36,7 @@ purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     let net = purebin_net::Net::new();
-    let cache = purebin_host::cache::open(k, net, purebin_host::host_cache!());
+    let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     cache.use_for_runs();
     println!("== two tools, then their input edited");
     let hits = hits(k);

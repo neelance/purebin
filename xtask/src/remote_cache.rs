@@ -1,4 +1,4 @@
-//! The action cache of kernels that use one (`purebin_host::host_cache!`):
+//! The action cache of kernels that use one (`purebin_cache::host_cache!`):
 //! bazel-remote (Homebrew), started once per xtask invocation on free
 //! ports on 127.0.0.1, its directory `target/purebin-cache/bazel-remote`;
 //! the kernel reaches it through gvproxy at `10.0.2.100` (the Mac's

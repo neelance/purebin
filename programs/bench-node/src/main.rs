@@ -12,7 +12,7 @@ purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     let net = purebin_net::Net::new();
-    let downloads = purebin_fetch::download::Downloads::new(k, purebin_host::cache::open(k, net, purebin_host::host_cache!()), net);
+    let downloads = purebin_fetch::download::Downloads::new(k, purebin_cache::open(k, net, purebin_cache::host_cache!()), net);
     let node = purebin_node::Node::v26(downloads);
     // Node as a tool (the store at /nix/store), the script one of its own
     // files.

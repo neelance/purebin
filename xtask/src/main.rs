@@ -307,7 +307,7 @@ fn qemu(records: &Records, cache_dir: &Path, fresh: bool, tmp: &Path, opts: &Opt
         // gvproxy's network, for the outbound destinations a kernel declares
         // (`purebin_machine::outbound!`); the kernel lets programs connect
         // only there. Nothing comes in this way. The action cache
-        // (`purebin_host::host_cache!`) is on the Mac: gvproxy's
+        // (`purebin_cache::host_cache!`) is on the Mac: gvproxy's
         // 10.0.2.100 (the Mac's 127.0.0.1), at bazel-remote's port, which
         // the kernel reads from fw_cfg (`opt/purebin/remote-cache`).
         if !outbound.is_empty() {
@@ -560,7 +560,7 @@ fn field(b: &[u8]) -> String {
     String::from_utf8_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]).into_owned()
 }
 
-/// If the kernel uses the action cache (`purebin_host::host_cache!`): makes
+/// If the kernel uses the action cache (`purebin_cache::host_cache!`): makes
 /// `cache_dir` and gives the kernel its identity through fw_cfg
 /// (`opt/purebin/identity`, a file in `tmp`: the SHA-256 of the kernel
 /// image, which holds everything a run doesn't track as a read; per

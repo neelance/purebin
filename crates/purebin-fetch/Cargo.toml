@@ -9,6 +9,6 @@ purebin-graph = { path = "../purebin-graph" }
 purebin-machine = { path = "../purebin-machine" }
 purebin-posix = { path = "../purebin-posix" }
 purebin-net = { path = "../purebin-net" }
-purebin-host = { path = "../purebin-host" }
+purebin-cache = { path = "../purebin-cache" }
 ed25519-compact = { version = "2.6.1", default-features = false }
 ruzstd = { version = "0.9.1", default-features = false }

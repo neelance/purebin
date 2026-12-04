@@ -23,7 +23,7 @@ fn setup(k: &mut Kernel) {
     let c0 = Tree::empty().file("/x.inc", b"field one\n");
     let config = Timeline::new(&[("the first", c0.clone()), ("edit /config/x.inc", c0.file("/x.inc", b"field two\n"))]);
     let net = purebin_net::Net::new();
-    let cache = purebin_host::cache::open(k, net, purebin_host::host_cache!());
+    let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     cache.use_for_runs(); // every run answered from the cache when it can be
     // The first run's input changes while it runs (after its reads, at
     // its first mkdirat, of `/`, its output's directory): its result is stale before it is stored, so

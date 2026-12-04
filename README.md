@@ -146,7 +146,8 @@ network code):
 | `purebin-machine` | the machine (and, in its crate docs, the project's goal and principles): `Kernel`, programs and processes, memory, traps, threads, the syscall table, reports, the jobs and the idle loop |
 | `purebin-posix` | the graph's evaluator (`graph`, `purebin_posix::evaluate`), files, descriptors, pipes, poll, memory, processes, threads, time, `spawn`, `run` |
 | `purebin-net` | TCP between programs; ports from the host, outbound destinations |
-| `purebin-host` | host directories over 9P (`host_dir!`), the action cache (`cache`) |
+| `purebin-cache` | the action cache (`purebin_cache::open`, `host_cache!`): runs' results reused when what they read is the same |
+| `purebin-host` | host directories over 9P (`host_dir!`) |
 | `purebin-fetch` | `download` (files pinned by hash), `nix` (store paths), `mirror` |
 | `purebin-node` | Node and npm from the Nix store (`Node::v22`, `v24`, `v26`), a registry mirror for npm |
 | `purebin-git`, `purebin-map` | a repository's tree (and git's syscall tables, `syscalls`); a tool run per item of a tree |
@@ -455,7 +456,7 @@ Where to read on:
 | read a host directory | `purebin_host::Host`, `host_dir!` (`host_dir!(path, git_files)`: only the files git lists) | `programs/hostfs` |
 | a server, restarted when what it read changed | `tool.run` named with `k.serve`; `net.serving(port, run)`, an input of its clients' runs | `programs/devserver` (its server) |
 | keep an input's last good value when it fails | `purebin_posix::fs::last_ready(var)` | `programs/last-ready`, `programs/devserver` |
-| reuse results across boots | `purebin_host::cache` (`cache.use_for_runs()`: the engine of every run) | `programs/cache-hits` |
+| reuse results across boots | `purebin_cache::open` (`cache.use_for_runs()`: the engine of every run) | `programs/cache-hits` |
 | run a tool per item of a tree | `purebin_map::Map` | `programs/codegen` |
 | a chain of runs per item (one's output another's input) | `purebin_map::Map`, `Tool`, `Graph` | `programs/map-chain` |
 | a program from the Nix store | `purebin_fetch::nix` | `programs/nix-hello` |

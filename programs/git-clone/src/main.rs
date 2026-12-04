@@ -41,7 +41,7 @@ const CACERT: &str = "/nix/store/j21c6l74ch4fdzpl25lsywm0wy95s9gr-nss-cacert-3.1
 
 fn setup(k: &mut Kernel) {
     let net = Net::new();
-    let cache = purebin_host::cache::open(k, net, purebin_host::host_cache!());
+    let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     // One network: the downloads' and git-remote-https' connections.
     let downloads = purebin_fetch::download::Downloads::new(k, cache, net);
     let nix = downloads.nix();

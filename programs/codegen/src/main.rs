@@ -52,7 +52,7 @@ fn setup(k: &mut Kernel) {
     // One run of gen per .def file; what each reads (its .def, the files
     // it includes) and writes is seen from the run.
     let net = purebin_net::Net::new();
-    let cache = purebin_host::cache::open(k, net, purebin_host::host_cache!());
+    let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     cache.use_for_runs(); // every run answered from the cache when it can be
     let generate = purebin_posix::run::Tool::new(k, "/bin/codegen", &["/"], |p, fds, files| {
         purebin_posix::process::startup(p);

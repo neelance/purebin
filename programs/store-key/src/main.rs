@@ -21,7 +21,7 @@ const NPM_24: &str = "/nix/store/mzmsjj454wk6pgc9slwdz9hqxjmavbcq-nodejs-slim-24
 
 fn setup(k: &mut Kernel) {
     let net = purebin_net::Net::new();
-    let cache = purebin_host::cache::open(k, net, purebin_host::host_cache!());
+    let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     cache.use_for_runs();
     let downloads = purebin_fetch::download::Downloads::new(k, cache, net);
     let nix = downloads.nix();

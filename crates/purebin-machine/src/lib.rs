@@ -11,8 +11,8 @@
 //! The other layers are crates of their own: `purebin-graph` (what a
 //! kernel computes), `purebin-posix` (what a Linux program sees: files,
 //! descriptors, processes, runs; and the graph's evaluator,
-//! `purebin_posix::graph`), `purebin-net`, `purebin-host`,
-//! `purebin-fetch`, `purebin-node`, `purebin-git`, `purebin-map`,
+//! `purebin_posix::graph`), `purebin-net`, `purebin-cache`,
+//! `purebin-host`, `purebin-fetch`, `purebin-node`, `purebin-git`, `purebin-map`,
 //! `purebin-timeline`, and the dashboard's (the repository's `README.md`
 //! lists them).
 //!

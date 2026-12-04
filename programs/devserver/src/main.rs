@@ -60,7 +60,7 @@ fn setup(k: &mut Kernel) {
     ]);
     // Node and npm from nodejs.org (the first time; then from the cache).
     let net = purebin_net::Net::new();
-    let cache = purebin_host::cache::open(k, net, purebin_host::host_cache!());
+    let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     let node = purebin_node::Node::v26(purebin_fetch::download::Downloads::new(k, cache, net));
     let s = devserver::setup(k, app, cache, &node, net, None);
 

@@ -9,6 +9,7 @@ purebin-machine = { path = "../purebin-machine" }
 purebin-graph = { path = "../purebin-graph" }
 purebin-posix = { path = "../purebin-posix" }
 purebin-net = { path = "../purebin-net" }
+purebin-cache = { path = "../purebin-cache" }
 purebin-host = { path = "../purebin-host" }
 purebin-dashboard = { path = "../purebin-dashboard" }
 purebin-dashboard-files = { path = "../purebin-dashboard-files" }

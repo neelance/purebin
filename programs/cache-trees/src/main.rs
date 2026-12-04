@@ -18,7 +18,7 @@ use core::cell::RefCell;
 use core::task::Poll;
 
 use purebin_graph::{ExitCode, Node, Step};
-use purebin_host::cache::{Cache, Lookup};
+use purebin_cache::{Cache, Lookup};
 use purebin_machine::{Kernel, Process, println};
 use purebin_posix::fs::{Files, Tree, TreeBuilder};
 use purebin_posix::run::Tool;
@@ -27,7 +27,7 @@ purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     let net = purebin_net::Net::new();
-    let cache = purebin_host::cache::open(k, net, purebin_host::host_cache!());
+    let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     let big = tree();
     let smaller = big.remove("/pkg-07");
     let mut read: Vec<&'static ReadBack> = Vec::new();

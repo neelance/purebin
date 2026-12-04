@@ -19,7 +19,7 @@ fn setup(k: &mut Kernel) {
     // program's PT_INTERP names the loader. Inputs of a tool's run: it
     // executes once they're here.
     let net = purebin_net::Net::new();
-    let cache = purebin_host::cache::open(k, net, purebin_host::host_cache!());
+    let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     let downloads = purebin_fetch::download::Downloads::new(k, cache, net);
     let glibc = downloads.nix().closure(GLIBC);
     let tool = purebin_posix::run::Tool::new(k, "/bin/hello-glibc", &["/nix/store", "/lib"], move |p, fds, files| {

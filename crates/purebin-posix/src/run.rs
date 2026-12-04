@@ -18,7 +18,7 @@
 //!
 //! **The engine** decides whether a run needs an execution: the plain one
 //! (the default) always executes; the action cache
-//! (`purebin_host::cache`, picked once in setup with `cache.use_for_runs()`)
+//! (`purebin_cache`, picked once in setup with `cache.use_for_runs()`)
 //! answers from a stored execution whose reads hold, or waits for one with
 //! the same key in flight. An input holding a named tree (a store path:
 //! [`Tree::named`]) counts by its identities while the run decides, so

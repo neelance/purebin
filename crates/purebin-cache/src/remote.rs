@@ -1,4 +1,4 @@
-//! The action cache's remote cache ([`cache::open`](crate::cache::open)):
+//! The action cache's remote cache ([`open`](crate::open)):
 //! the REAPI messages the cache sends (encoded here, with prost), and the
 //! kernel's end of the proxy program (`bin/cache-proxy`, built from
 //! `user/`), which only carries gRPC calls to the remote cache and their

@@ -1,4 +1,4 @@
-//! The action cache's proxy to a remote cache (`purebin_host::cache::open`):
+//! The action cache's proxy to a remote cache (`purebin_cache::open`):
 //! it carries the kernel's gRPC calls to the remote cache (bazel-remote)
 //! over HTTP/2 and their answers back, without looking into them (the
 //! kernel encodes and decodes the messages).
@@ -16,7 +16,7 @@
 //! `u32` gRPC status (14 if the remote cache couldn't be reached), `u32`
 //! count of response messages, each `u64` length and the message
 //! (unframed); then the connection says so (`u64` its length). The
-//! format's other side: `purebin-host`'s `remote.rs`.
+//! format's other side: `purebin-cache`'s `remote.rs`.
 
 use std::net::SocketAddr;
 

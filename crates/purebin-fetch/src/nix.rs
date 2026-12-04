@@ -111,7 +111,7 @@ struct StorePath {
     phase: Cell<Phase>,
     fetch: RefCell<Option<Rc<Fetch>>>,
     /// Its decompressed NAR looked up in the cache (`Cached`).
-    lookup: RefCell<Option<Rc<purebin_host::cache::Lookup>>>,
+    lookup: RefCell<Option<Rc<purebin_cache::Lookup>>>,
     info: RefCell<Option<NarInfo>>,
     /// Its files once unpacked: a tree whose root holds `base`.
     tree: RefCell<Option<Tree>>,
@@ -183,7 +183,7 @@ impl Nix {
 
     /// The cache its downloads use.
     #[doc(hidden)]
-    pub fn cache(&self) -> &'static purebin_host::cache::Cache {
+    pub fn cache(&self) -> &'static purebin_cache::Cache {
         self.downloads.cache()
     }
 

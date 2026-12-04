@@ -135,6 +135,19 @@ To write a kernel for a program, read `README.md` first.
   - `purebin-net`: TCP sockets between programs (a `Net` namespace,
     `Sockets` per program; `host.rs`: ports reachable from the host,
     virtio-net + smoltcp, `host_port!`, `outbound!`).
+  - `purebin-cache`: an action cache on the host, the engine of runs a
+    harness picks (`purebin_cache::open(k, net, host_cache!())`,
+    `cache.use_for_runs()`): results reused when reads match, an
+    execution with the same key in flight waited for, records kept in
+    memory; reads and writes queued, done when devices are polled in
+    rounds of gRPC calls (`cycle.rs`), a lookup (`Lookup`) computed again
+    until it has what it asked for; a hit's tree read by its manifest, a
+    pack when a file in it is opened; `remote` (the kernel's end of the
+    proxy to the remote cache, `bin/cache-proxy` from `user/`: Rust std,
+    tokio and h2, carrying the kernel's gRPC calls, large reads
+    zstd-compressed and decompressed there; batches and answers through
+    files the kernel makes). The fetchers (`purebin-fetch`, `purebin-git`)
+    cache through it.
   - `purebin-host`: `p9` (the 9P2000.L client), `Host` (a host directory,
     `host_dir!` (only the files a command lists: `host_dir!(path, list =
     [..], path_prefix = "..", relist = [..])`; `host_dir!(path, git_files)`:
@@ -142,18 +155,7 @@ To write a kernel for a program, read `README.md` first.
     listings and a root hash, written again when FSEvents says something
     changed; the kernel reads the root at most every 100 ms and when a
     program exits, lists directories on the first look, reads files over
-    9P when opened, checked against their hashes), `cache` (an action cache on the host, the engine
-    of runs a harness picks: results reused when reads match, an
-    execution with the same key in flight waited for, records kept in
-    memory; reads and writes queued, done when devices are polled in
-    rounds of gRPC calls (`cache/cycle.rs`), a lookup (`Lookup`)
-    computed again until it has what it asked for; a hit's tree read
-    by its manifest, a pack when a file in it is opened, `host_cache!`;
-    `cache::open(k, net, ..)`), `remote` (the kernel's end of the proxy
-    to the remote cache, `bin/cache-proxy` from `user/`: Rust std,
-    tokio and h2, carrying the kernel's gRPC calls, large reads
-    zstd-compressed and decompressed there; batches and answers through
-    files the kernel makes).
+    9P when opened, checked against their hashes).
   - `purebin-dashboard`: the dashboard program (`bin/dashboard`, Rust
     std, built by `user/build.sh`; its page `dashboard.html`): runs,
     each one's last execution (`Run::last_execution`), links, read from
@@ -306,7 +308,7 @@ every `.purebin_*` section once per kernel (`Records`).
   and gostuff's build happens once, not per test. Records are two
   levels in `ac` (a key's shapes, what its executions read in which
   ways; a result under the values those reads found):
-  `crates/purebin-host/src/cache.rs`.
+  `crates/purebin-cache/src/lib.rs`.
 - Ports reachable from the Mac (`host_port!`): records in
   `.purebin_host_ports`. They need vmnet-helper (Homebrew tap
   `nirs/vmnet-helper`, macOS 26+, no root; xtask fails without it, with

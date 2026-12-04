@@ -12,6 +12,7 @@
 extern crate purebin_dashboard as _;
 extern crate purebin_dashboard_files as _;
 extern crate purebin_git as _;
+extern crate purebin_host as _;
 extern crate purebin_map as _;
 extern crate purebin_node as _;
 extern crate purebin_timeline as _;

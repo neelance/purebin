@@ -13,7 +13,7 @@
 //! `opt/purebin/args`, one `name=value` line each, which the kernel reads
 //! over MMIO. What a value means is the harness's code. The values given
 //! aren't part of the kernel's identity, but they are part of every cached
-//! run's key (`purebin_host::cache`), as they may change what a run
+//! run's key (`purebin_cache`), as they may change what a run
 //! does: unless declared `tracked`, `kernel_arg!("rev", tracked)`, for a
 //! value that reaches runs only through tracked inputs (a git checkout's
 //! tree, whose reads are in the key): then cached runs are shared across

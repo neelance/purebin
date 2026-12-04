@@ -19,7 +19,7 @@ fn setup(k: &mut Kernel) {
     // kernel's cached runs.
     let rev = purebin_machine::kernel_arg!("rev", tracked).unwrap_or("7fd1a60b01f91b314f59955a4e4d4e80d8edf11d");
     let net = purebin_net::Net::new();
-    let cache = purebin_host::cache::open(k, net, purebin_host::host_cache!());
+    let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     // git comes from the Nix binary cache, when a checkout needs it.
     let downloads = purebin_fetch::download::Downloads::new(k, cache, net);
     let git = purebin_git::Git::new(k, downloads.nix(), net);

@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 # Not part of the purebin workspace: a Linux user program, the action
-# cache's proxy to a remote cache (`purebin_host::cache::open`).
+# cache's proxy to a remote cache (`purebin_cache::open`).
 [workspace]
 
 [dependencies]

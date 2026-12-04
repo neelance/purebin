@@ -4,7 +4,7 @@
 //!
 //! ```ignore
 //! let net = purebin_net::Net::new();                 // the harness's one Net
-//! let cache = purebin_host::cache::open(k, net, purebin_host::host_cache!());
+//! let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
 //! cache.use_for_runs();                           // the engine of every run
 //! let deps = npm.run(&argv, &[store.into(), app.into()]);   // executed only on a miss
 //! ```
@@ -101,6 +101,13 @@
 //! whole (its directories could be read as they're opened); a blob is
 //! read when first opened, one wait each (nothing reads ahead).
 
+#![no_std]
+
+extern crate alloc;
+
+#[doc(hidden)]
+pub mod remote;
+
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::collections::BTreeMap;
@@ -131,12 +138,12 @@ impl HostCache {
 }
 
 /// Declares that the kernel uses the action cache: `host_cache!()`, for
-/// [`purebin_host::cache::open`](crate::cache::open). xtask shares the cache
+/// [`purebin_cache::open`](crate::open). xtask shares the cache
 /// directory with QEMU.
 #[macro_export]
 macro_rules! host_cache {
     () => {{
-        ::purebin_machine::record!(".purebin_host_cache", $crate::cache::HostCache, $crate::cache::HostCache::new())
+        ::purebin_machine::record!(".purebin_host_cache", $crate::HostCache, $crate::HostCache::new())
     }};
 }
 
