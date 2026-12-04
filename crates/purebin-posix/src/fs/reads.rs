@@ -17,7 +17,10 @@
 //! - mode and size, if the program asked (`stat`, `statx`);
 //! - a SHA-256 of a file's contents as opened (`openat`), or of a
 //!   directory's names as opened (for listings);
-//! - a link's target, if it was followed or read.
+//! - a link's target, if it was followed or read;
+//! - the hash of what's there (a directory's over everything in it), if
+//!   the run's output keeps it unwritten ([`Files::output_tree`](super::Files::output_tree)):
+//!   the output has it, so the result depends on all of it.
 //!
 //! What the tree identifies itself ([`Tree::identity`](super::Tree::identity):
 //! a named tree's paths, by its name and the path) is recorded by that
@@ -68,6 +71,8 @@ struct Seen {
     link: Option<Vec<u8>>,
     /// Its identity, as the tree gave it (then nothing else is recorded).
     id: Option<String>,
+    /// The hash of what's there, as the tree has it (kept in the output).
+    kept: Option<[u8; 32]>,
 }
 
 /// The reads of one program from one file system (see the
@@ -169,6 +174,15 @@ impl Reads {
         self.note(path, hash, |s| &mut s.contents);
     }
 
+    /// What's at `path` is in the run's output, unwritten: its hash.
+    pub(super) fn kept(&self, path: &[u8]) {
+        if self.identified(path) {
+            return;
+        }
+        let hash = self.shows.and_then(|s| s.tree().entry_hash(path)).unwrap_or([0; 32]);
+        self.note(path, hash, |s| &mut s.kept);
+    }
+
     /// The target of link `path`.
     pub(super) fn read_link(&self, path: &[u8], target: &[u8]) {
         if self.identified(path) {
@@ -258,7 +272,7 @@ impl Reads {
 
     /// The observations as text, one line per path, sorted: the path
     /// (within the file system), then kind, mode and size, content hash,
-    /// link target, identity, separated by tabs (`-`: not observed). For the cache:
+    /// link target, identity, kept hash, separated by tabs (`-`: not observed). For the cache:
     /// [`hold_in`](Self::hold_in) checks it against an input again.
     #[doc(hidden)]
     pub fn export(&self) -> Vec<u8> {
@@ -294,7 +308,7 @@ impl Reads {
         let mut now = BTreeMap::new();
         for line in shape.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
             let f: Vec<&[u8]> = line.split(|&b| b == b'\t').collect();
-            let [path, kind, meta, contents, link, id] = f[..] else { return None };
+            let [path, kind, meta, contents, link, id, kept] = f[..] else { return None };
             let on = |f: &[u8]| f == b"+";
             let way = Seen {
                 kind: on(kind).then_some(0),
@@ -302,6 +316,7 @@ impl Reads {
                 contents: on(contents).then_some([0; 32]),
                 link: on(link).then(Vec::new),
                 id: on(id).then(String::new),
+                kept: on(kept).then_some([0; 32]),
             };
             now.insert(path.to_vec(), observe(&view, None, Some(&tree), path, &way));
         }
@@ -333,8 +348,11 @@ fn observe(fs: &dyn FileSystem, lasting: Option<&'static dyn FileSystem>, tree: 
     if was.id.is_some() {
         return Seen { id: tree.and_then(|t| t.identity(path)), ..Seen::default() };
     }
-    let node = fs.lookup(path);
     let mut now = Seen::default();
+    if was.kept.is_some() {
+        now.kept = Some(tree.and_then(|t| t.entry_hash(path)).unwrap_or([0; 32]));
+    }
+    let node = fs.lookup(path);
     if was.kind.is_some() {
         now.kind = kind_of(fs, node);
     }
@@ -424,6 +442,11 @@ fn export(seen: &BTreeMap<Vec<u8>, Seen>) -> Vec<u8> {
             Some(id) => out.extend_from_slice(id.as_bytes()),
             None => out.push(b'-'),
         }
+        out.push(b'\t');
+        match s.kept {
+            Some(h) => out.extend_from_slice(purebin_machine::hash::hex(&h).as_bytes()),
+            None => out.push(b'-'),
+        }
         out.push(b'\n');
     }
     out
@@ -434,7 +457,7 @@ fn parse(text: &[u8]) -> Option<BTreeMap<Vec<u8>, Seen>> {
     let mut seen = BTreeMap::new();
     for line in text.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
         let f: Vec<&[u8]> = line.split(|&b| b == b'\t').collect();
-        let [path, kind, meta, contents, link, id] = f[..] else { return None };
+        let [path, kind, meta, contents, link, id, kept] = f[..] else { return None };
         let num = |s: &[u8], radix| core::str::from_utf8(s).ok().and_then(|s| i64::from_str_radix(s, radix).ok());
         let mut s = Seen::default();
         if kind != b"-" {
@@ -444,15 +467,21 @@ fn parse(text: &[u8]) -> Option<BTreeMap<Vec<u8>, Seen>> {
             let comma = meta.iter().position(|&b| b == b',')?;
             s.meta = Some((num(&meta[..comma], 8)? as u32, num(&meta[comma + 1..], 10)?));
         }
-        if contents != b"-" {
+        let hash = |hex: &[u8]| -> Option<[u8; 32]> {
             let mut h = [0u8; 32];
-            if contents.len() != 64 {
+            if hex.len() != 64 {
                 return None;
             }
             for (i, b) in h.iter_mut().enumerate() {
-                *b = u8::from_str_radix(core::str::from_utf8(&contents[2 * i..2 * i + 2]).ok()?, 16).ok()?;
+                *b = u8::from_str_radix(core::str::from_utf8(&hex[2 * i..2 * i + 2]).ok()?, 16).ok()?;
             }
-            s.contents = Some(h);
+            Some(h)
+        };
+        if contents != b"-" {
+            s.contents = Some(hash(contents)?);
+        }
+        if kept != b"-" {
+            s.kept = Some(hash(kept)?);
         }
         if link != b"-" {
             s.link = Some(link.to_vec());
@@ -495,6 +524,9 @@ fn lines(at: &[u8], seen: &BTreeMap<Vec<u8>, Seen>) -> Vec<alloc::string::String
             if let Some(id) = &s.id {
                 line.push_str(" is ");
                 line.push_str(id);
+            }
+            if let Some(h) = s.kept {
+                line.push_str(&format!(" kept {:02x}{:02x}{:02x}{:02x}", h[0], h[1], h[2], h[3]));
             }
             line
         })

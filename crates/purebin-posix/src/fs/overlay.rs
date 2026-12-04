@@ -322,8 +322,10 @@ impl Files {
     /// any other only with something in it, or whole if `keep` keeps it
     /// and the run wrote nothing in it (the input's subtree, shared: not
     /// walked, nothing read of a snapshot below). Only what's
-    /// under the layer: what's written in place isn't (`/dev`). Not a
-    /// read of the inputs.
+    /// under the layer: what's written in place isn't (`/dev`). What it
+    /// takes of an input unwritten (a subtree, a file, a link) the run
+    /// depends on: a read of it, by its hash in the input's tree
+    /// ([`Reads`](super::Reads)), so a result reused has the same.
     pub fn output_tree(&self, keep: &dyn Fn(&[u8], OutputEntry) -> bool) -> Tree {
         let mut b = TreeBuilder::new();
         self.collect(b"", keep, &mut b);
@@ -360,6 +362,7 @@ impl Files {
                     // Nothing written in it: the input's, shared.
                     if let Some(t) = self.input_tree(&p) {
                         b.tree(&at, t);
+                        self.kept_from_input(&p);
                         any = true;
                     }
                     continue;
@@ -372,14 +375,30 @@ impl Files {
                 any |= made || below;
             } else if let Some(target) = fs.readlink(node) {
                 b.symlink(&at, &target);
+                if layered.is_none() {
+                    self.kept_from_input(&p);
+                }
                 any = true;
             } else {
+                if layered.is_none() {
+                    self.kept_from_input(&p);
+                }
                 let bytes = fs.contents(node).or_else(|| super::read_all(fs, node).ok().and_then(|d| purebin_machine::Bytes::copy_of(&d))).unwrap_or(purebin_machine::Bytes::EMPTY);
                 b.file_bytes(&at, bytes, st.mode & 0o111 != 0);
                 any = true;
             }
         }
         any
+    }
+
+    /// The output keeps what's at `p` (normalized) in an input, unwritten:
+    /// recorded as a read of it.
+    fn kept_from_input(&self, p: &[u8]) {
+        let (fs, at) = self.with_mount_at(p, |m| (m.fs, m.at.as_bytes().len()));
+        let rel = p[at..].strip_prefix(b"/").unwrap_or(&p[at..]);
+        if let Some(reads) = self.reads(fs) {
+            reads.kept(rel);
+        }
     }
 
     /// The entries of directory `p` (normalized) in the program's view,

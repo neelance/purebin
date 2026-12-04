@@ -385,6 +385,12 @@ impl Tree {
         self.with(path, None)
     }
 
+    /// The hash of what is at `path` (a directory's over everything in
+    /// it, a file's over its bytes and `x` bit, a link's over its target).
+    pub(super) fn entry_hash(&self, path: &[u8]) -> Option<[u8; 32]> {
+        self.entry(path).map(|e| e.hash())
+    }
+
     fn entry(&self, path: &[u8]) -> Option<Entry> {
         let mut cur = Entry::Dir(self.root.clone());
         for name in components(path) {

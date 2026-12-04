@@ -18,3 +18,16 @@ written under /out (status Some(0)):
   /out/
   /out/result.txt: "result\n"
 /out alone: ["/result.txt"]
+-- /keep/c.txt edited
+everything (status Some(0)):
+  /a.txt: "a\nand more\n"
+  /bin/
+  /bin/change: "?"
+  /empty/
+  /keep/
+  /keep/c.txt: "c, edited\n"
+  /out/
+  /out/result.txt: "result\n"
+  /tmp/
+  /tmp/scratch.txt: "scratch\n"
+executions: written 1, everything 2, under /out 1
