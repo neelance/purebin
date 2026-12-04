@@ -127,7 +127,10 @@ impl Table {
         let mut range = (u64::MAX, 0);
         for seg in file.segments() {
             // `segments()` are the PT_LOAD ones.
-            range = (range.0.min(seg.address() + bias), range.1.max(seg.address() + bias + seg.size()));
+            // Saturating: a malformed segment (a bad address or size) mustn't
+            // panic the report.
+            let start = seg.address().saturating_add(bias);
+            range = (range.0.min(start), range.1.max(start.saturating_add(seg.size())));
         }
         let symbols: Vec<_> = if file.symbols().next().is_some() { file.symbols().collect() } else { file.dynamic_symbols().collect() };
         let mut funcs: Vec<(u64, u64, String)> = symbols
@@ -136,7 +139,7 @@ impl Table {
             .filter(|s| matches!(s.kind(), SymbolKind::Text | SymbolKind::Unknown) && s.is_definition() && s.address() != 0)
             .filter_map(|s| {
                 let name = s.name().ok()?;
-                (!name.is_empty() && !name.starts_with('$')).then(|| (s.address() + bias, s.size(), demangle(name)))
+                (!name.is_empty() && !name.starts_with('$')).then(|| (s.address().saturating_add(bias), s.size(), demangle(name)))
             })
             .collect();
         funcs.sort();
@@ -150,7 +153,7 @@ impl Table {
         }
         let i = self.funcs.partition_point(|f| f.0 <= addr).checked_sub(1)?;
         let (start, size, name) = &self.funcs[i];
-        if *size != 0 && addr >= start + size {
+        if *size != 0 && addr >= start.saturating_add(*size) {
             return None;
         }
         Some(if addr == *start { name.clone() } else { format!("{name}+{:#x}", addr - start) })
