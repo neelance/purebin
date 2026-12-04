@@ -22,10 +22,15 @@
 //! A directory with only git's files (`host_dir!(.., git_files)`) has
 //! what `git ls-files --cached --others --exclude-standard` lists (with
 //! the host's git configuration left out: only the repository decides),
-//! not `.git`; directories with none of them aren't there. On a change
-//! git is asked again for the paths that changed, or for all when what
-//! decides changed (a `.gitignore`, `.git/index`, `.git/info/`). Shortcut:
-//! a submodule is an empty directory.
+//! not `.git`; directories with none of them aren't there. Shortcut: a
+//! submodule is an empty directory.
+//!
+//! Both kinds go one way: a listing of paths (git's, or a walk of the
+//! directory by several threads), then the files hashed in parallel and
+//! put into the tree. On a change, what is at each path that changed is
+//! listed again and replaces what was there (everything, after dropped
+//! events, or with git's files when what decides them changed: a
+//! `.gitignore`, `.git/index`, `.git/info/`).
 //!
 //! `xtask run` begins the scan before it builds the kernel, for the
 //! directories its last build declared ([`begin`]): taken if the new
@@ -39,7 +44,7 @@
 
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::Metadata;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
@@ -125,7 +130,7 @@ fn scan_all(shares: &[Dir], cache_dir: &Path) -> Result<Scanned, String> {
         let mut tree = share.tree.lock().unwrap();
         watched.watchers.push(watch(share.clone())?);
         let t = Instant::now();
-        let (scanned, hashed) = if d.git { scan_listed(dir, &git_files(dir, None)?, &hashes) } else { scan(dir, &hashes) };
+        let (scanned, hashed) = scan(dir, d.git, &hashes)?;
         *tree = scanned;
         let (files, bytes) = tree.count();
         share.publish(&mut tree)?;
@@ -176,82 +181,73 @@ impl Share {
         }
     }
 
-    /// The watcher's events: their paths hashed again, then the root
-    /// published.
+    /// The watcher's events: what is at the paths that changed listed and
+    /// taken again (everything, after dropped events; with only git's
+    /// files, also when what decides them changed: a `.gitignore`,
+    /// `.git/index`, `.git/info/`; other changes in `.git` left out), then
+    /// the root published.
     fn changed(&self, events: Vec<notify::Result<notify::Event>>) {
-        use notify::EventKind::{Create, Modify, Remove};
-        let mut tree = self.tree.lock().unwrap();
-        let mut hashes = self.hashes.lock().unwrap();
-        if self.git {
-            self.changed_git(&mut tree, &mut hashes, events);
-        } else if events.iter().any(|e| e.as_ref().map_or(true, |e| e.need_rescan())) {
-            // Dropped events (FSEvents' `MustScanSubDirs`), or an error: all again.
-            tree.resync(&self.dir, &[], true, &mut hashes);
-        } else {
-            for e in events.into_iter().flatten() {
-                // Made, removed or renamed: its whole subtree; else (a
-                // file's contents or metadata, a directory's names) what's
-                // there.
-                let whole = matches!(e.kind, Create(_) | Remove(_) | Modify(notify::event::ModifyKind::Name(_)));
-                for path in e.paths {
-                    let Ok(rel) = path.strip_prefix(&self.dir) else { continue };
-                    let names: Vec<OsString> = rel.iter().map(|c| c.to_os_string()).collect();
-                    tree.resync(&self.dir, &names, whole, &mut hashes);
-                }
-            }
-        }
-        drop(hashes);
-        if let Err(e) = self.publish(&mut tree) {
-            eprintln!("[xtask] host directory {}: {e}", self.dir.display());
-        }
-    }
-
-    /// The events of a directory with only git's files: git asked again
-    /// which files are at the paths that changed (all of them, if what
-    /// decides that changed: a `.gitignore`, `.git/index` or
-    /// `.git/info/`), and those taken again. Other changes in `.git` are
-    /// left out.
-    fn changed_git(&self, tree: &mut Node, hashes: &mut Hashes, events: Vec<notify::Result<notify::Event>>) {
         let mut all = events.iter().any(|e| e.as_ref().map_or(true, |e| e.need_rescan()));
         let mut paths: Vec<Vec<u8>> = Vec::new();
         for path in events.into_iter().flatten().flat_map(|e| e.paths) {
             let Ok(rel) = path.strip_prefix(&self.dir) else { continue };
             let rel = rel.as_os_str().as_bytes().to_vec();
-            if rel == b".git" || rel.starts_with(b".git/") {
+            if self.git && (rel == b".git" || rel.starts_with(b".git/")) {
                 all |= rel == b".git/index" || rel.starts_with(b".git/info/");
                 continue;
             }
-            all |= rel.is_empty() || rel == b".gitignore" || rel.ends_with(b"/.gitignore");
+            all |= rel.is_empty() || (self.git && (rel == b".gitignore" || rel.ends_with(b"/.gitignore")));
             paths.push(rel);
         }
+        // Each path once, none under another; many at once: all.
         paths.sort();
-        paths.dedup();
-        // Many at once: one listing of everything is shorter.
+        paths.dedup_by(|p, kept| under(p, kept));
         if all || paths.len() > 1000 {
             paths = vec![Vec::new()];
         }
         if paths.is_empty() {
             return;
         }
-        let whole = paths[0].is_empty();
-        let listed = match git_files(&self.dir, (!whole).then_some(&paths[..])) {
-            Ok(l) => l,
+        let mut tree = self.tree.lock().unwrap();
+        let found = match list(&self.dir, self.git, &paths) {
+            Ok(f) => f,
             Err(e) => return eprintln!("[xtask] host directory {}: {e}", self.dir.display()),
         };
         for p in &paths {
             if p.is_empty() {
                 *tree = Node::empty();
             } else {
-                tree.put(p, None, true);
-            }
-            let under = |f: &[u8]| p.is_empty() || f == &p[..] || (f.starts_with(p) && f[p.len()] == b'/');
-            for f in listed.iter().filter(|f| under(f)) {
-                if let Some(n) = listed_node(&self.dir.join(std::ffi::OsStr::from_bytes(f)), hashes) {
-                    tree.put(f, Some(n), false);
-                }
+                // Git's files: no directory without one.
+                tree.put(p, None, self.git);
             }
         }
+        fill(&mut tree, &self.dir, found, &self.hashes);
+        if let Err(e) = self.publish(&mut tree) {
+            eprintln!("[xtask] host directory {}: {e}", self.dir.display());
+        }
     }
+}
+
+/// Whether relative path `p` is `at` or under it (`at` empty: the root).
+fn under(p: &[u8], at: &[u8]) -> bool {
+    at.is_empty() || p == at || (p.starts_with(at) && p[at.len()] == b'/')
+}
+
+/// What a listing found at a path (relative to the directory), with its
+/// metadata if the listing read it.
+struct Found {
+    path: Vec<u8>,
+    meta: Option<Metadata>,
+}
+
+/// What is in `dir` at `paths` (relative; the root: empty): with only
+/// git's files what git lists there, else everything (directories too).
+fn list(dir: &Path, git: bool, paths: &[Vec<u8>]) -> Result<Vec<Found>, String> {
+    if !git {
+        return Ok(walk(dir, paths));
+    }
+    let root = paths.iter().any(Vec::is_empty);
+    Ok(git_files(dir, (!root).then_some(paths))?.into_iter().map(|path| Found { path, meta: None }).collect())
 }
 
 /// The files `git ls-files` lists in `dir` (all, or at `paths`), relative
@@ -277,46 +273,134 @@ fn git_files(dir: &Path, paths: Option<&[Vec<u8>]>) -> Result<Vec<Vec<u8>>, Stri
     Ok(files)
 }
 
-/// What is at a path git lists: a file or link (none if it's gone: a
-/// tracked file deleted), or a submodule's directory (empty here).
-fn listed_node(path: &Path, hashes: &mut Hashes) -> Option<Node> {
-    let m = std::fs::symlink_metadata(path).ok()?;
-    if m.is_dir() {
-        return Some(Node::empty());
+/// Everything at `paths` in `dir` (a directory, what's under it too),
+/// walked by several threads.
+fn walk(dir: &Path, paths: &[Vec<u8>]) -> Vec<Found> {
+    let found = Mutex::new(Vec::new());
+    // Directories to read, and how many are being read.
+    let todo = Mutex::new((Vec::new(), 0usize));
+    for p in paths {
+        let Ok(m) = std::fs::symlink_metadata(dir.join(OsStr::from_bytes(p))) else { continue };
+        if m.is_dir() {
+            todo.lock().unwrap().0.push(p.clone());
+        }
+        if !p.is_empty() {
+            found.lock().unwrap().push(Found { path: p.clone(), meta: Some(m) });
+        }
     }
-    build(path, &m, hashes)
-}
-
-/// The tree of `files` (git's) in `dir`, those whose hash isn't kept
-/// hashed in parallel first. Returns the bytes hashed too.
-fn scan_listed(dir: &Path, files: &[Vec<u8>], hashes: &Mutex<Hashes>) -> (Node, u64) {
-    let paths: Vec<PathBuf> = files.iter().map(|f| dir.join(std::ffi::OsStr::from_bytes(f))).collect();
-    let todo: Vec<&PathBuf> = {
-        let h = hashes.lock().unwrap();
-        paths.iter().filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file() && h.kept(p, &m).is_none())).collect()
-    };
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let hashed = std::sync::atomic::AtomicU64::new(0);
+    let more = std::sync::Condvar::new();
     std::thread::scope(|s| {
         for _ in 0..threads() {
             s.spawn(|| {
-                while let Some(p) = todo.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
-                    if let Some((stamp, sha)) = hash_file(p) {
-                        hashed.fetch_add(stamp.size, std::sync::atomic::Ordering::Relaxed);
-                        hashes.lock().unwrap().map.insert(p.to_path_buf(), (stamp, sha));
+                loop {
+                    let d = {
+                        let mut t = todo.lock().unwrap();
+                        loop {
+                            if let Some(d) = t.0.pop() {
+                                t.1 += 1;
+                                break Some(d);
+                            }
+                            if t.1 == 0 {
+                                break None;
+                            }
+                            t = more.wait(t).unwrap();
+                        }
+                    };
+                    let Some(d) = d else {
+                        more.notify_all();
+                        return;
+                    };
+                    let (mut items, mut subdirs) = (Vec::new(), Vec::new());
+                    for e in std::fs::read_dir(dir.join(OsStr::from_bytes(&d))).into_iter().flatten().filter_map(|e| e.ok()) {
+                        let Ok(m) = std::fs::symlink_metadata(e.path()) else { continue };
+                        let name = e.file_name().into_vec();
+                        let path = if d.is_empty() { name } else { [&d[..], b"/", &name[..]].concat() };
+                        if m.is_dir() {
+                            subdirs.push(path.clone());
+                        }
+                        items.push(Found { path, meta: Some(m) });
                     }
+                    found.lock().unwrap().append(&mut items);
+                    let mut t = todo.lock().unwrap();
+                    t.0.append(&mut subdirs);
+                    t.1 -= 1;
+                    more.notify_all();
                 }
             });
         }
     });
-    let mut tree = Node::empty();
-    let mut h = hashes.lock().unwrap();
-    for (f, p) in files.iter().zip(&paths) {
-        if let Some(n) = listed_node(p, &mut h) {
-            tree.put(f, Some(n), false);
+    found.into_inner().unwrap()
+}
+
+/// Puts what was `found` in `dir` into `tree`: files hashed in parallel
+/// unless their hash is kept, links, directories (a submodule git lists:
+/// empty). Returns the bytes hashed.
+fn fill(tree: &mut Node, dir: &Path, mut found: Vec<Found>, hashes: &Mutex<Hashes>) -> u64 {
+    // In path order: a directory before what's in it.
+    found.sort_by(|a, b| a.path.cmp(&b.path));
+    found.dedup_by(|a, b| a.path == b.path);
+    let hashed = std::sync::atomic::AtomicU64::new(0);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let nodes: Vec<Mutex<Option<Node>>> = found.iter().map(|_| Mutex::new(None)).collect();
+    std::thread::scope(|s| {
+        for _ in 0..threads() {
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(f) = found.get(i) else { break };
+                    *nodes[i].lock().unwrap() = node_at(&dir.join(OsStr::from_bytes(&f.path)), f.meta.as_ref(), hashes, &hashed);
+                }
+            });
+        }
+    });
+    for (f, n) in found.iter().zip(nodes) {
+        if let Some(n) = n.into_inner().unwrap() {
+            tree.put(&f.path, Some(n), false);
         }
     }
-    (tree, hashed.into_inner())
+    hashed.into_inner()
+}
+
+/// What is at `path` (`meta`: its metadata, if read): a file (hashed
+/// unless its hash is kept), a link, or a directory (empty).
+fn node_at(path: &Path, meta: Option<&Metadata>, hashes: &Mutex<Hashes>, hashed: &std::sync::atomic::AtomicU64) -> Option<Node> {
+    let read;
+    let m = match meta {
+        Some(m) => m,
+        None => {
+            read = std::fs::symlink_metadata(path).ok()?;
+            &read
+        }
+    };
+    let ft = m.file_type();
+    if ft.is_symlink() {
+        return std::fs::read_link(path).ok().map(|t| Node::Link(t.into_os_string().into_vec()));
+    }
+    if ft.is_dir() {
+        return Some(Node::empty());
+    }
+    if !ft.is_file() {
+        return None;
+    }
+    let kept = hashes.lock().unwrap().kept(path, m);
+    let sha = match kept {
+        Some(sha) => sha,
+        None => {
+            let (stamp, sha) = hash_file(path)?;
+            hashed.fetch_add(stamp.size, std::sync::atomic::Ordering::Relaxed);
+            hashes.lock().unwrap().map.insert(path.to_path_buf(), (stamp, sha));
+            sha
+        }
+    };
+    Some(Node::File { exec: m.mode() & 0o111 != 0, size: m.len(), sha })
+}
+
+/// The tree of `dir` (only git's files, if `git`). Returns the bytes
+/// hashed too.
+fn scan(dir: &Path, git: bool, hashes: &Mutex<Hashes>) -> Result<(Node, u64), String> {
+    let mut tree = Node::empty();
+    let hashed = fill(&mut tree, dir, list(dir, git, &[Vec::new()])?, hashes);
+    Ok((tree, hashed))
 }
 
 /// Threads for a scan: not every CPU, as more stat no faster and slow the
@@ -420,185 +504,6 @@ impl Node {
             }
         })
     }
-
-    /// Takes what is at `names` (under `base`) again: the whole subtree if
-    /// `whole`, else (a directory it has) only its names, new ones whole.
-    /// What is missing on the way is taken whole.
-    fn resync(&mut self, base: &Path, names: &[OsString], whole: bool, hashes: &mut Hashes) {
-        let mut path = base.to_path_buf();
-        let mut node = self;
-        for (i, name) in names.iter().enumerate() {
-            let Node::Dir { entries, hash } = node else {
-                // A file where a directory is now.
-                *node = std::fs::symlink_metadata(&path).ok().and_then(|m| build(&path, &m, hashes)).unwrap_or_else(Node::empty);
-                return;
-            };
-            *hash = None;
-            path.push(name);
-            let key = name.as_bytes().to_vec();
-            let last = i == names.len() - 1;
-            if !entries.contains_key(&key) || (last && whole) {
-                match std::fs::symlink_metadata(&path).ok().and_then(|m| build(&path, &m, hashes)) {
-                    Some(n) => entries.insert(key, n),
-                    None => entries.remove(&key),
-                };
-                return;
-            }
-            node = entries.get_mut(&key).unwrap();
-        }
-        let meta = std::fs::symlink_metadata(&path);
-        match (node, meta) {
-            (Node::Dir { entries, hash }, Ok(m)) if m.is_dir() && !whole => {
-                // Its names again: new ones taken, gone ones dropped.
-                *hash = None;
-                let Ok(list) = std::fs::read_dir(&path) else { return };
-                let now: Vec<Vec<u8>> = list.filter_map(|e| e.ok()).map(|e| e.file_name().into_vec()).collect();
-                entries.retain(|n, _| now.contains(n));
-                for n in now {
-                    if !entries.contains_key(&n) {
-                        let p = path.join(OsString::from_vec(n.clone()));
-                        if let Some(child) = std::fs::symlink_metadata(&p).ok().and_then(|m| build(&p, &m, hashes)) {
-                            entries.insert(n, child);
-                        }
-                    }
-                }
-            }
-            (node, Ok(m)) => {
-                // Changed in place (a file), or taken whole: the root
-                // stays a directory.
-                let new = build(&path, &m, hashes);
-                *node = match new {
-                    Some(n) if !names.is_empty() || matches!(n, Node::Dir { .. }) => n,
-                    _ => Node::empty(),
-                };
-            }
-            (node, Err(_)) => *node = Node::empty(), // only the root gets here: it's gone
-        }
-    }
-}
-
-/// What is at `path` (with its metadata, not following a link), files
-/// hashed unless their hash is kept.
-fn build(path: &Path, meta: &Metadata, hashes: &mut Hashes) -> Option<Node> {
-    let ft = meta.file_type();
-    if ft.is_symlink() {
-        return std::fs::read_link(path).ok().map(|t| Node::Link(t.into_os_string().into_vec()));
-    }
-    if ft.is_dir() {
-        let mut entries = BTreeMap::new();
-        for e in std::fs::read_dir(path).ok()?.filter_map(|e| e.ok()) {
-            let p = e.path();
-            if let Some(n) = std::fs::symlink_metadata(&p).ok().and_then(|m| build(&p, &m, hashes)) {
-                entries.insert(e.file_name().into_vec(), n);
-            }
-        }
-        return Some(Node::Dir { entries, hash: None });
-    }
-    if !ft.is_file() {
-        return None;
-    }
-    let sha = hashes.get(path, meta)?;
-    Some(Node::File { exec: meta.mode() & 0o111 != 0, size: meta.len(), sha })
-}
-
-/// What a scan found in a directory.
-enum Item {
-    File { exec: bool, size: u64, sha: [u8; 32] },
-    Link(Vec<u8>),
-    Dir,
-}
-
-/// The tree of `dir`, walked and hashed by as many threads as there are
-/// CPUs (files hashed unless their hash is kept). Returns the bytes
-/// hashed too.
-fn scan(dir: &Path, hashes: &Mutex<Hashes>) -> (Node, u64) {
-    // Directories to read, and how many are being read.
-    let todo = Mutex::new((vec![dir.to_path_buf()], 0usize));
-    let more = std::sync::Condvar::new();
-    let listings: Mutex<HashMap<PathBuf, Vec<(Vec<u8>, Item)>>> = Mutex::new(HashMap::new());
-    let hashed = std::sync::atomic::AtomicU64::new(0);
-    let threads = threads();
-    std::thread::scope(|s| {
-        for _ in 0..threads {
-            s.spawn(|| {
-                loop {
-                    let d = {
-                        let mut t = todo.lock().unwrap();
-                        loop {
-                            if let Some(d) = t.0.pop() {
-                                t.1 += 1;
-                                break Some(d);
-                            }
-                            if t.1 == 0 {
-                                break None;
-                            }
-                            t = more.wait(t).unwrap();
-                        }
-                    };
-                    let Some(d) = d else {
-                        more.notify_all();
-                        return;
-                    };
-                    let mut items = Vec::new();
-                    let mut subdirs = Vec::new();
-                    let list = std::fs::read_dir(&d);
-                    let readable = list.is_ok();
-                    for e in list.into_iter().flatten().filter_map(|e| e.ok()) {
-                        let p = e.path();
-                        let Ok(m) = std::fs::symlink_metadata(&p) else { continue };
-                        let ft = m.file_type();
-                        let item = if ft.is_symlink() {
-                            let Ok(t) = std::fs::read_link(&p) else { continue };
-                            Item::Link(t.into_os_string().into_vec())
-                        } else if ft.is_dir() {
-                            subdirs.push(p);
-                            Item::Dir
-                        } else if ft.is_file() {
-                            let kept = hashes.lock().unwrap().kept(&p, &m);
-                            let sha = match kept {
-                                Some(sha) => sha,
-                                None => {
-                                    let Some((stamp, sha)) = hash_file(&p) else { continue };
-                                    hashed.fetch_add(stamp.size, std::sync::atomic::Ordering::Relaxed);
-                                    hashes.lock().unwrap().map.insert(p, (stamp, sha));
-                                    sha
-                                }
-                            };
-                            Item::File { exec: m.mode() & 0o111 != 0, size: m.len(), sha }
-                        } else {
-                            continue;
-                        };
-                        items.push((e.file_name().into_vec(), item));
-                    }
-                    if readable {
-                        listings.lock().unwrap().insert(d, items);
-                    }
-                    let mut t = todo.lock().unwrap();
-                    t.0.extend(subdirs);
-                    t.1 -= 1;
-                    more.notify_all();
-                }
-            });
-        }
-    });
-    fn assemble(dir: &Path, listings: &mut HashMap<PathBuf, Vec<(Vec<u8>, Item)>>) -> Option<Node> {
-        let items = listings.remove(dir)?;
-        let mut entries = BTreeMap::new();
-        for (name, item) in items {
-            let node = match item {
-                Item::File { exec, size, sha } => Node::File { exec, size, sha },
-                Item::Link(t) => Node::Link(t),
-                Item::Dir => {
-                    let Some(n) = assemble(&dir.join(OsString::from_vec(name.clone())), listings) else { continue };
-                    n
-                }
-            };
-            entries.insert(name, node);
-        }
-        Some(Node::Dir { entries, hash: None })
-    }
-    let node = assemble(dir, &mut listings.into_inner().unwrap()).unwrap_or_else(Node::empty);
-    (node, hashed.into_inner())
 }
 
 /// What says a file is unchanged since it was hashed.
@@ -678,16 +583,6 @@ impl Hashes {
     /// The kept hash of `path`, if it's unchanged.
     fn kept(&self, path: &Path, meta: &Metadata) -> Option<[u8; 32]> {
         self.map.get(path).filter(|(s, _)| *s == Stamp::of(meta)).map(|(_, sha)| *sha)
-    }
-
-    /// The hash of `path`: kept, else computed (and kept).
-    fn get(&mut self, path: &Path, meta: &Metadata) -> Option<[u8; 32]> {
-        if let Some(sha) = self.kept(path, meta) {
-            return Some(sha);
-        }
-        let (stamp, sha) = hash_file(path)?;
-        self.map.insert(path.to_path_buf(), (stamp, sha));
-        Some(sha)
     }
 }
 
@@ -776,7 +671,7 @@ mod tests {
         let (watched, objects, roots) = start(&[Dir { path: dir.clone(), tag: "t".into(), git: false }], &base.join("cache"), &base.join("tmp")).unwrap();
         let scanned = || {
             let h = Mutex::new(Hashes { file: base.join("unused"), map: HashMap::new() });
-            format!("{}\n", hex(&scan(&dir, &h).0.hash(&objects).unwrap()))
+            format!("{}\n", hex(&scan(&dir, false, &h).unwrap().0.hash(&objects).unwrap()))
         };
         let edits: [(&str, &dyn Fn()); 7] = [
             ("file changed", &|| fs::write(dir.join("a.txt"), "a2").unwrap()),
@@ -837,7 +732,7 @@ mod tests {
             let h = Mutex::new(Hashes { file: base.join("unused"), map: HashMap::new() });
             let files = git_files(&dir, None).unwrap();
             assert!(!files.iter().any(|f| f.starts_with(b".git/")), "git listed .git");
-            format!("{}\n", hex(&scan_listed(&dir, &files, &h).0.hash(&objects).unwrap()))
+            format!("{}\n", hex(&scan(&dir, true, &h).unwrap().0.hash(&objects).unwrap()))
         };
         let root = || fs::read_to_string(roots.join("t")).unwrap();
         assert_eq!(root(), listed());
