@@ -195,16 +195,18 @@ impl Client {
         Ok(if iounit == 0 { MSIZE - 24 } else { iounit.min(MSIZE - 24) })
     }
 
-    /// The whole contents of the file at `fid` (opened here).
+    /// The whole contents of the file at `fid` (opened here). A read
+    /// shorter than asked for is taken as the end (the host's files are
+    /// regular files of a local file system), which saves a request; what's
+    /// read is checked against its hash by the callers (files, listings).
     pub(crate) fn read_all(&mut self, fid: u32) -> Result<Vec<u8>, Errno> {
         let count = self.lopen(fid)?;
         let mut data = Vec::new();
         loop {
             let mut r = self.call(TREAD, Msg(Vec::new()).u32(fid).u64(data.len() as u64).u32(count as u32))?;
             let n = r.u32() as usize;
-            let chunk = r.bytes(n);
-            data.extend_from_slice(chunk);
-            if chunk.is_empty() {
+            data.extend_from_slice(r.bytes(n));
+            if n < count {
                 return Ok(data);
             }
         }

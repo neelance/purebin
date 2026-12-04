@@ -115,10 +115,10 @@ impl Graph {
     }
 }
 
-/// The paths of the regular files in `tree` (absolute, sorted): for
-/// mappings.
+/// The paths of the regular files in `tree` (absolute, sorted), none of
+/// them fetched: for mappings.
 pub fn files(tree: &Tree) -> Vec<String> {
-    tree.walk().into_iter().filter(|(_, item)| matches!(item, Item::File { .. })).map(|(path, _)| path).collect()
+    tree.files()
 }
 
 /// A mapped build step (see the [module docs](self)).

@@ -510,8 +510,8 @@ impl Tree {
     }
 
     /// Everything in it, parents before what's in them: each path
-    /// (absolute) and what is there (a file whose bytes aren't here yet
-    /// ([`Fetch`]) as empty).
+    /// (absolute) and what is there (each file fetched ([`Fetch`]); one
+    /// that can't be yet as empty). Paths alone: [`files`](Self::files).
     pub fn walk(&self) -> Vec<(String, Item)> {
         fn go(d: &Dir, at: &str, out: &mut Vec<(String, Item)>) {
             for (name, e) in d.entries().iter() {
@@ -523,6 +523,25 @@ impl Tree {
                     }
                     Entry::File(f) => out.push((path, Item::File { bytes: f.bytes(), exec: f.exec })),
                     Entry::Link(t) => out.push((path, Item::Link(t.clone()))),
+                }
+            }
+        }
+        let mut out = Vec::new();
+        go(&self.root, "", &mut out);
+        out
+    }
+
+    /// The paths of its regular files (absolute, sorted), without fetching
+    /// them (unlike [`walk`](Self::walk)): a directory known by its hash is
+    /// listed, a file's bytes stay where they are.
+    pub fn files(&self) -> Vec<String> {
+        fn go(d: &Dir, at: &str, out: &mut Vec<String>) {
+            for (name, e) in d.entries().iter() {
+                let path = alloc::format!("{at}/{}", core::str::from_utf8(name).unwrap_or("?"));
+                match e {
+                    Entry::Dir(sub) => go(sub, &path, out),
+                    Entry::File(_) => out.push(path),
+                    Entry::Link(_) => {}
                 }
             }
         }
