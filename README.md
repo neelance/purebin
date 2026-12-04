@@ -459,6 +459,7 @@ Where to read on:
 | reuse results across boots | `purebin_cache::open` (`cache.use_for_runs()`: the engine of every run) | `programs/cache-hits` |
 | run a tool per item of a tree | `purebin_map::Map` | `programs/codegen` |
 | a chain of runs per item (one's output another's input) | `purebin_map::Map`, `Tool`, `Graph` | `programs/map-chain` |
+| many heavy runs (Node's: a dozen threads each) | `tool.max_executions(n)`: the rest wait | `programs/run-limit` |
 | a program from the Nix store | `purebin_fetch::nix` | `programs/nix-hello` |
 | a git repository's tree | `purebin_git::Git` | `programs/git-tree` |
 | a file pinned by hash | `purebin_fetch::download` | |

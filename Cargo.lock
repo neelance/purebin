@@ -936,6 +936,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "run-limit"
+version = "0.1.0"
+dependencies = [
+ "purebin-graph",
+ "purebin-machine",
+ "purebin-posix",
+]
+
+[[package]]
 name = "rustc-demangle"
 version = "0.1.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -423,7 +423,7 @@ impl Run {
         // its binary's bytes (one in a tree read from the action cache is
         // fetched when needed); until then the engine only says whether
         // something stored holds.
-        let here = inputs.iter().filter(|i| i.named()).all(|i| i.var().ready()) && !matches!(self.binary_here(), Err(Some(_)));
+        let here = inputs.iter().filter(|i| i.named()).all(|i| i.var().ready()) && !matches!(self.binary_here(), Err(Some(_))) && self.tool.has_room();
         let answer = engine::engine().decide(&self.key, &observe, here.then_some(&mut start as &mut dyn FnMut() -> &'static dyn Node));
         let state = match answer {
             Answer::Hit(status, tree, terminal, reads) => {
@@ -477,6 +477,7 @@ impl Node for Run {
         if matches!(*self.state.borrow(), State::Fetching) {
             let me = *self.me.get().expect("a run knows itself");
             each(*self.binary.get_or_init(|| Box::leak(Box::new(Binary(me)))));
+            each(self.tool); // room for another execution
         }
         // Not the execution it runs: a change of its inputs is looked at
         // while it runs (`advance`).

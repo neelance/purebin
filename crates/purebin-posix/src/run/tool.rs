@@ -11,7 +11,7 @@ use core::cell::{Cell, RefCell};
 
 use purebin_machine::process::EXIT_ABORTED;
 use purebin_machine::{Ended, Kernel, Process, Program};
-use purebin_graph::Node;
+use purebin_graph::{Node, Step};
 use super::execution::{Execution, State as ExecutionState};
 use crate::fd::Fds;
 use crate::fs::{Files, Mounted, OutputEntry, Reads, Tree, Var};
@@ -122,6 +122,10 @@ pub struct Tool {
     read_only: RefCell<Vec<&'static str>>,
     /// After an aborted execution: the first wait and the longest (ms).
     pub(super) retry: Cell<(u64, u64)>,
+    /// Most executions at once ([`max_executions`](Self::max_executions)).
+    max_executions: Cell<Option<usize>>,
+    /// The most of its executions there were at once.
+    most_at_once: Cell<u32>,
     workers: RefCell<Vec<&'static Worker>>,
     /// Its runs, one per arguments and inputs (their identities), each
     /// made when first asked for and kept for the rest of the boot.
@@ -166,6 +170,8 @@ impl Tool {
             stdout_to: Cell::new(None),
             read_only: RefCell::default(),
             retry: Cell::new((super::RETRY_FIRST_MS, super::RETRY_MAX_MS)),
+            max_executions: Cell::new(None),
+            most_at_once: Cell::new(0),
             workers: RefCell::default(),
             runs: RefCell::default(),
         }));
@@ -230,6 +236,32 @@ impl Tool {
     pub fn env(&'static self, envp: &'static [&'static str]) -> &'static Tool {
         self.template.set_environment(envp);
         self
+    }
+
+    /// At most `n` of its executions at once (by default no limit): a run
+    /// that must execute waits while `n` others do. For a program whose
+    /// executions are many and heavy (Node's: a dozen threads each; the
+    /// kernel has [`MAX_THREADS`](purebin_machine::thread::MAX_THREADS)),
+    /// on the one CPU nothing is gained by more. At setup.
+    pub fn max_executions(&'static self, n: usize) -> &'static Tool {
+        assert!(n > 0, "tool {}: at least one execution at once", self.name);
+        self.max_executions.set(Some(n));
+        self
+    }
+
+    /// Another execution may start ([`max_executions`](Self::max_executions)).
+    pub(super) fn has_room(&self) -> bool {
+        self.max_executions.get().is_none_or(|n| self.executing() < n)
+    }
+
+    /// How many of its executions there are now.
+    fn executing(&self) -> usize {
+        self.workers.borrow().iter().filter(|w| w.execution.borrow().is_some()).count()
+    }
+
+    /// The most of its executions there were at once.
+    pub fn most_at_once(&self) -> u32 {
+        self.most_at_once.get()
     }
 
     /// After an execution the kernel aborted (it couldn't give it an
@@ -394,6 +426,7 @@ impl Tool {
         let w = started.expect("tool: the execution started");
         *w.execution.borrow_mut() = Some((program, run));
         set_executing(program, Some(w));
+        self.most_at_once.set(self.most_at_once.get().max(self.executing() as u32));
         *run.last.borrow_mut() = Execution::new(ExecutionState::Running, run.next_cause.take());
         w
     }
@@ -401,7 +434,7 @@ impl Tool {
 
 impl purebin_machine::subsystem::Subsystem for Tool {
     fn summary(&self) {
-        purebin_machine::klog!("  tool {}: ran {} times, {} cache hits", self.name, self.runs(), self.hits());
+        purebin_machine::klog!("  tool {}: ran {} times (at most {} at once), {} cache hits", self.name, self.runs(), self.most_at_once(), self.hits());
     }
 
     /// A run of it was aborted: it's tried again after a backoff, so the
@@ -508,6 +541,17 @@ impl Worker {
 
 /// Why a cancelled execution ended.
 const CANCELLED: &str = "cancelled: an input it read changed";
+
+/// Ready while another execution may start: an input of each of its runs
+/// waiting to execute. One ending makes room, not the graph.
+impl Node for Tool {
+    fn ready(&self) -> bool {
+        self.has_room()
+    }
+    fn advance(&self) -> Step {
+        Step::Waits
+    }
+}
 
 /// Ready between executions: one ends on its program's exit, not
 /// through the graph ([`Worker::finish`]).
