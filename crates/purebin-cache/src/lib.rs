@@ -42,7 +42,9 @@
 //!     gives a level-1 key, whose record lists its executions' shapes
 //!     (blobs), one per line. A shape is which ways each
 //!     path was read, per input ([`Reads::shape`]), without what was
-//!     found;
+//!     found: its blob lists a blob per input (`refs`, a reference per
+//!     line), so runs that read the same of an input (the same programs'
+//!     files) share that one;
 //!   - a level-1 key, a shape and what was found in those ways (the read
 //!     sets: [`Reads`], paths, kinds, sizes, content hashes, misses; one
 //!     per input) give a level-2 key, whose record is the result: its
@@ -86,7 +88,9 @@
 //! key's list, then its shapes and results, then a hit's tree's
 //! manifest and its chunks), and the one asking waits meanwhile
 //! (a run: [`Answer::Asking`]; the downloads, the Nix store and git
-//! look again on their next step). What a lookup read goes with it.
+//! look again on their next step). What a lookup read goes with it, but
+//! for blobs many lookups read (read sets, manifests' chunks): kept for
+//! the boot, read once.
 //!
 //! A hit's tree has its files by hash and size: its hash, and what
 //! runs over it read of it, are known without their bytes, and a blob
@@ -181,6 +185,9 @@ pub struct Cache {
     shapes: RefCell<BTreeMap<Vec<u8>, Vec<Vec<u8>>>>,
     /// Shapes read or stored, by reference: one read set's shape per input.
     shape_sets: RefCell<BTreeMap<Vec<u8>, Vec<Vec<u8>>>>,
+    /// Blobs many lookups read (read sets, manifests' chunks), by hash:
+    /// read once a boot ([`Lookup::shared`]).
+    shared: RefCell<BTreeMap<Vec<u8>, Rc<Vec<u8>>>>,
     /// Results read or stored, by level-2 key, with their trees once a
     /// hit read them (a stored one's from the start).
     results: RefCell<BTreeMap<Vec<u8>, Known>>,
@@ -269,6 +276,20 @@ impl Lookup {
         self.get(r.path(), r.size)
     }
 
+    /// The blob `r` refers to, read once a boot for every lookup: kept
+    /// in memory (blobs many runs' lookups share: read sets, manifests'
+    /// chunks).
+    fn shared(self: &Rc<Self>, r: &Ref) -> Option<Option<Rc<Vec<u8>>>> {
+        if let Some(b) = self.cache.shared.borrow().get(&r.hash) {
+            return Some(Some(b.clone()));
+        }
+        let e = self.blob(r)?;
+        if let Some(b) = &e {
+            self.cache.shared.borrow_mut().insert(r.hash.clone(), b.clone());
+        }
+        Some(e)
+    }
+
     /// The blob `r` refers to, if read, given up (the last use of it).
     fn take(self: &Rc<Self>, r: &Ref) -> Option<Option<Vec<u8>>> {
         let e = self.blob(r)?;
@@ -301,6 +322,7 @@ pub fn open(k: &mut purebin_machine::Kernel, net: &'static purebin_net::Net, _re
         keys: RefCell::default(),
         shapes: RefCell::default(),
         shape_sets: RefCell::default(),
+        shared: RefCell::default(),
         results: RefCell::default(),
     }));
     purebin_machine::register_subsystem(c);
@@ -401,14 +423,37 @@ impl Cache {
         if pending { Poll::Pending } else { Poll::Ready(None) }
     }
 
-    /// The shape `shape` refers to ([`Ref`]): one read set's shape per input.
+    /// The shape `shape` refers to ([`Ref`]): one read set's shape per
+    /// input, each a blob of its own (`refs` and a reference per line:
+    /// runs over the same inputs share them), or, stored before, all in
+    /// the shape's blob ([`parse_sets`]).
     fn shape_sets(&self, l: &Rc<Lookup>, shape: &[u8]) -> Poll<Option<Vec<Vec<u8>>>> {
         if let Some(sets) = self.shape_sets.borrow().get(shape) {
             return Poll::Ready(Some(sets.clone()));
         }
         let Some(r) = Ref::parse(shape) else { return Poll::Ready(None) };
         let Some(blob) = l.blob(&r) else { return Poll::Pending };
-        let Some(sets) = blob.and_then(|b| parse_sets(&b)) else { return Poll::Ready(None) };
+        let Some(blob) = blob else { return Poll::Ready(None) };
+        let sets = match blob.strip_prefix(b"refs\n") {
+            Some(refs) => {
+                let mut sets = Vec::new();
+                let mut pending = false;
+                for line in refs.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
+                    let Some(r) = Ref::parse(line) else { return Poll::Ready(None) };
+                    match l.shared(&r) {
+                        None => pending = true,
+                        Some(None) => return Poll::Ready(None),
+                        Some(Some(set)) => sets.push((*set).clone()),
+                    }
+                }
+                if pending {
+                    return Poll::Pending;
+                }
+                Some(sets)
+            }
+            None => parse_sets(&blob),
+        };
+        let Some(sets) = sets else { return Poll::Ready(None) };
         self.shape_sets.borrow_mut().insert(shape.to_vec(), sets.clone());
         Poll::Ready(Some(sets))
     }
@@ -496,7 +541,12 @@ impl Cache {
     /// once the writes are done.
     fn store_result(&self, l1: &[u8], output: &Tree, reads: &[Vec<u8>], status: u32, terminal: &[u8]) -> Result<(), purebin_machine::Errno> {
         let sets: Vec<Vec<u8>> = reads.iter().map(|r| Reads::shape(r).ok_or(purebin_machine::Errno::EINVAL)).collect::<Result<_, _>>()?;
-        let shape = self.put_blob(sets_bytes(&sets)).text();
+        let mut refs = b"refs\n".to_vec();
+        for set in &sets {
+            refs.extend_from_slice(&self.put_blob(set.clone()).text());
+            refs.push(b'\n');
+        }
+        let shape = self.put_blob(refs).text();
         self.shape_sets.borrow_mut().insert(shape.clone(), sets);
         let tree = self.put_tree(&output.view())?.text();
         let result = Stored { tree, status, terminal: terminal.to_vec() };
@@ -968,7 +1018,7 @@ fn manifest_lines(l: &Rc<Lookup>, data: Rc<Vec<u8>>, out: &mut Vec<(Rc<Vec<u8>>,
             continue;
         };
         let r = Ref::parse(rest.split(|&b| b == b'\t').next()?)?;
-        match l.blob(&r) {
+        match l.shared(&r) {
             None => pending = true,
             Some(chunk) => pending |= manifest_lines(l, chunk?, out)?,
         }
