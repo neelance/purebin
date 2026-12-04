@@ -1,10 +1,8 @@
-//! Kernel for a file system that changes from outside, seen through
-//! snapshots (`purebin_posix::fs::Snapshot`, what a host directory is): a `Ram`
-//! the harness edits stands for the host's. Two runs of a tool copy
-//! `/a.txt` and `/b.txt` of the snapshots. Each edit is followed by a
-//! check: an edit of a file a run read makes a new snapshot and only that
-//! run executes again; a file added where nothing was listed or looked up
-//! changes nothing. See NOTES.md.
+//! Kernel for a tree the harness edits (`purebin_posix::fs::Source`, a
+//! variable holding trees, as a host directory is): two runs of a tool
+//! copy `/a.txt` and `/b.txt`. An edit of a file a run read makes only
+//! that run execute again; a file added where nothing was listed or
+//! looked up makes none. See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -13,7 +11,7 @@ extern crate alloc;
 
 use alloc::string::String;
 use purebin_machine::{Kernel, println};
-use purebin_posix::fs::{Ram, Snapshot, Var};
+use purebin_posix::fs::{Source, Var};
 use purebin_posix::run::{Run, Tool};
 
 purebin_machine::entry!(setup);
@@ -24,32 +22,30 @@ fn out(run: &'static Run) -> String {
 }
 
 fn setup(k: &mut Kernel) {
-    // The file system that changes from outside, and its snapshots.
-    let outside = Ram::new();
-    outside.file("/a.txt", b"a1\n").file("/b.txt", b"b1\n");
-    let snap = Snapshot::of(outside);
+    let src = Source::new();
+    src.file("/a.txt", b"a1\n").file("/b.txt", b"b1\n");
     let copy = Tool::new(k, "/bin/copy", &["/"], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().executable("/copy", purebin_machine::include_aligned!("../bin/copy")));
-    let a = copy.run(&["/a.txt"], &[snap.into()]);
-    let b = copy.run(&["/b.txt"], &[snap.into()]);
+    let a = copy.run(&["/a.txt"], &[src.into()]);
+    let b = copy.run(&["/b.txt"], &[src.into()]);
     let all = purebin_posix::graph::first_failure(&[a, b]);
     k.exit_code(purebin_posix::evaluate(purebin_timeline::steps(all, 4, move |step, _| {
-        println!("   a: {} (executed {}x), b: {} (executed {}x); snapshots taken: {}", out(a), a.executions(), out(b), b.executions(), snap.snapshots());
+        println!("   a: {} (executed {}x), b: {} (executed {}x)", out(a), a.executions(), out(b), b.executions());
         let edit = match step {
             0 => {
-                outside.file("/a.txt", b"a2\n");
+                src.file("/a.txt", b"a2\n");
                 "a.txt edited"
             }
             1 => {
-                outside.file("/c.txt", b"c\n");
+                src.file("/c.txt", b"c\n");
                 "c.txt added (nothing listed /)"
             }
             2 => {
-                outside.file("/b.txt", b"b2\n");
+                src.file("/b.txt", b"b2\n");
                 "b.txt edited"
             }
             _ => return,
         };
-        println!("-- {edit}: a new snapshot: {}", snap.check());
+        println!("-- {edit}");
     })));
 }
 

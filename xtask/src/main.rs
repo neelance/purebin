@@ -5,7 +5,7 @@
 //!   cargo xtask trace <program> [--release]   same, logging every syscall
 //!       [--only=futex,clone]                  ... or only these syscalls
 //!   cargo xtask test [program...]             build, boot, compare with expectations
-//!                                             (and purebin-graph's host tests)
+//!                                             (and purebin-graph's and xtask's host tests)
 //!                                             (up to 8 boots at once)
 //!
 //! QEMU runs the kernel with the host's hypervisor (macOS on Apple Silicon:
@@ -42,6 +42,7 @@
 //! path (`files.export`). Exported files are saved under
 //! `target/purebin-files/<name>/` by `run`, `trace` and `test`.
 
+mod host_tree;
 mod kernel_stream;
 mod local_name;
 mod stop;
@@ -212,7 +213,7 @@ fn hypervisor() -> bool {
 
 /// QEMU command: first UART on stdout (program output), second UART on stderr
 /// (kernel log, program stderr, file announcements, and the exit marker).
-fn qemu(records: &Records, cache_dir: &Path, fresh: bool, tmp: &Path, opts: &Options) -> Result<(Command, (Option<Vmnet>, Option<Gvproxy>)), String> {
+fn qemu(records: &Records, cache_dir: &Path, fresh: bool, tmp: &Path, opts: &Options) -> Result<(Command, (Option<Vmnet>, Option<Gvproxy>, Option<host_tree::Watched>)), String> {
     let kernel = &records.path;
     let mut cmd = Command::new("qemu-system-aarch64");
     if opts.accel {
@@ -324,11 +325,23 @@ fn qemu(records: &Records, cache_dir: &Path, fresh: bool, tmp: &Path, opts: &Opt
         cmd.arg("-fsdev").arg(format!("local,id=host{i},path={path},security_model=none,readonly=on"));
         cmd.arg("-device").arg(format!("virtio-9p-device,fsdev=host{i},mount_tag={tag}"));
     }
+    // Their trees: the listings and the roots (`host_tree`).
+    let watched = if shares.is_empty() {
+        None
+    } else {
+        let (watched, objects, roots) = host_tree::start(&shares, cache_dir, tmp)?;
+        for (id, dir) in [("pbtrees", objects), ("pbroots", roots)] {
+            let path = dir.display().to_string().replace(',', ",,");
+            cmd.arg("-fsdev").arg(format!("local,id={id},path={path},security_model=none,readonly=on"));
+            cmd.arg("-device").arg(format!("virtio-9p-device,fsdev={id},mount_tag={id}"));
+        }
+        Some(watched)
+    };
     if entropy {
         // Real randomness for programs that need it (`purebin_machine::host_entropy!`).
         cmd.args(["-device", "virtio-rng-device"]);
     }
-    Ok((cmd, (vmnet, gvproxy)))
+    Ok((cmd, (vmnet, gvproxy, watched)))
 }
 
 /// gvproxy (gvisor-tap-vsock's, as Podman runs it) for one boot: a
@@ -1069,19 +1082,20 @@ fn test(names: &[&str], opts: &Options) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    // The graph's rules, on the host (no QEMU: `purebin_graph`'s tests).
+    // The host's tests (no QEMU): the graph's rules (`purebin_graph`), and
+    // xtask's own (host directories' trees).
     let graph = Command::new(std::env::var("CARGO").unwrap_or("cargo".into()))
         .current_dir(root())
-        .args(["test", "--quiet", "--package", "purebin-graph"])
+        .args(["test", "--quiet", "--package", "purebin-graph", "--package", "xtask"])
         .output();
     match graph {
         Ok(out) if out.status.success() => {}
         Ok(out) => {
-            println!("FAIL purebin-graph (cargo test -p purebin-graph)\n{}", indent(&String::from_utf8_lossy(&out.stdout)));
+            println!("FAIL host tests (cargo test -p purebin-graph -p xtask)\n{}", indent(&String::from_utf8_lossy(&out.stdout)));
             return ExitCode::FAILURE;
         }
         Err(e) => {
-            println!("FAIL purebin-graph: cargo test: {e}");
+            println!("FAIL host tests: cargo test: {e}");
             return ExitCode::FAILURE;
         }
     }

@@ -23,4 +23,4 @@ podman machine ssh 'd=$(mktemp -d) && cd $d && tar xf - && mkdir -p r/app && cp 
 ```
 
 Shortcuts: see `crates/purebin-host/src/dir.rs` (read-only, synchronous,
-nothing cached, host times not shown).
+host times not shown; xtask hashes the directory, `xtask/src/host_tree.rs`).

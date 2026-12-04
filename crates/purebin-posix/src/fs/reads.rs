@@ -33,12 +33,11 @@
 //!
 //! Track file systems the program only reads (what's under its layer):
 //! its own writes would count as changes. For a variable ([`Var`](super::Var):
-//! a source, an output, a host directory's snapshots), [`changed`](Reads::changed)
+//! a source, an output, a host directory's trees), [`changed`](Reads::changed)
 //! re-reads what was observed only when it holds another tree than the
 //! one in which it last found everything as observed: an unchanged tree
-//! can't differ. Anything else (a root, a read-only file system; what a
-//! [`Snapshot`](super::Snapshot) took of its file system) is re-read at
-//! each check.
+//! can't differ. Anything else (a root, a read-only file system) is
+//! re-read at each check.
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;

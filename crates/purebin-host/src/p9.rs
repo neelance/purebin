@@ -20,9 +20,6 @@ pub(crate) const MAX_WALK: usize = 16;
 
 pub(crate) const RLERROR: u8 = 7;
 pub(crate) const TLOPEN: u8 = 12;
-pub(crate) const TREADLINK: u8 = 22;
-pub(crate) const TGETATTR: u8 = 24;
-pub(crate) const TREADDIR: u8 = 40;
 pub(crate) const TVERSION: u8 = 100;
 pub(crate) const TATTACH: u8 = 104;
 pub(crate) const TWALK: u8 = 110;
@@ -91,21 +88,6 @@ impl Msg {
         m.0.extend_from_slice(s);
         m
     }
-}
-
-/// Basic attributes from `Tgetattr`.
-pub(crate) struct Attr {
-    pub(crate) qid: (u8, u64),
-    pub(crate) mode: u32,
-    pub(crate) nlink: u64,
-    pub(crate) size: u64,
-}
-
-/// A directory entry from `Treaddir`.
-pub(crate) struct DirEntry {
-    pub(crate) name: Vec<u8>,
-    pub(crate) ino: u64,
-    pub(crate) dtype: u8,
 }
 
 /// A 9P2000.L client on one virtio queue, one request at a time.
@@ -205,19 +187,6 @@ impl Client {
         Ok(fid)
     }
 
-    pub(crate) fn getattr(&mut self, fid: u32) -> Result<Attr, Errno> {
-        let mut r = self.call(TGETATTR, Msg(Vec::new()).u32(fid).u64(0x7ff))?; // P9_GETATTR_BASIC
-        r.u64(); // valid
-        let qid = r.qid();
-        let mode = r.u32();
-        r.u32(); // uid
-        r.u32(); // gid
-        let nlink = r.u64();
-        r.u64(); // rdev
-        let size = r.u64();
-        Ok(Attr { qid, mode, nlink, size })
-    }
-
     /// Opens `fid` for reading; returns the largest read worth asking for.
     pub(crate) fn lopen(&mut self, fid: u32) -> Result<usize, Errno> {
         let mut r = self.call(TLOPEN, Msg(Vec::new()).u32(fid).u32(0))?; // O_RDONLY
@@ -239,34 +208,6 @@ impl Client {
                 return Ok(data);
             }
         }
-    }
-
-    /// The entries of the directory at `fid` (opened here), `.` and `..`
-    /// included, in the host's order.
-    pub(crate) fn read_dir(&mut self, fid: u32) -> Result<Vec<DirEntry>, Errno> {
-        let count = self.lopen(fid)?;
-        let mut entries = Vec::new();
-        let mut offset = 0;
-        loop {
-            let mut r = self.call(TREADDIR, Msg(Vec::new()).u32(fid).u64(offset).u32(count as u32))?;
-            let n = r.u32() as usize;
-            if n == 0 {
-                return Ok(entries);
-            }
-            let mut e = Reader { b: r.bytes(n), at: 0 };
-            while e.at < e.b.len() {
-                let (_, ino) = e.qid();
-                offset = e.u64();
-                let dtype = e.u8();
-                let name = e.str().to_vec();
-                entries.push(DirEntry { name, ino, dtype });
-            }
-        }
-    }
-
-    pub(crate) fn readlink(&mut self, fid: u32) -> Result<Vec<u8>, Errno> {
-        let mut r = self.call(TREADLINK, Msg(Vec::new()).u32(fid))?;
-        Ok(r.str().to_vec())
     }
 
     /// Runs `f` on a fid for `path`, clunked afterwards.

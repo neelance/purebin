@@ -2,8 +2,7 @@
 //! writes in (`fs/overlay.rs`, over its inputs, which are trees), with
 //! whiteouts for what it deleted below. It's the only file system
 //! anything is written in. `#[doc(hidden)]`: harnesses give programs
-//! trees; a test uses one as a file system changing from outside
-//! (`programs/snapshots`, as a host directory does).
+//! trees.
 //!
 //! Programs create, write, truncate, rename and unlink files. A file
 //! added by the kernel (`file`) keeps bytes compiled into the kernel
@@ -668,8 +667,7 @@ impl Ram {
     /// `"/data/words.txt"`), with initial contents `data` compiled into the
     /// kernel (copied to RAM on its first write), replacing a file already
     /// there (descriptors open on it keep its contents). Creates missing
-    /// parent directories. For tests: a file system changing from outside
-    /// (`programs/snapshots`).
+    /// parent directories.
     pub fn file(&self, path: &str, data: &'static [u8]) -> &Self {
         self.table.borrow_mut().add_file(path, Bytes::from_static(data));
         self

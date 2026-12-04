@@ -113,7 +113,7 @@ Reference paths are relative to the upstream repositories:
   per-run `/app` (and read tracking that ignores what the run wrote
   itself). The lockfile would be an output of one file (a tree with one
   file: outputs keep one kind of value). In `devserver-host` `/app` is
-  a host directory's snapshots, taken on demand.
+  a host directory's trees.
 - **The npm mirror's open points**: the mirror doesn't check
   what it caches (npm does), and a cold install fetches in rounds as
   npm asks (the lockfile cache fetched everything in one curl run).
@@ -235,8 +235,6 @@ Reported and not fixed (small, or needing the structure above):
 - `MAP_FIXED_NOREPLACE` sees the whole reserved `brk` range as in use
   (`EEXIST` where Linux would map); needs the region table.
 - A blocking syscall that restarts is counted again in the summary.
-- `Host::stat` of a file deleted on the host between lookup and stat
-  gives a zeroed `Stat` instead of `ENOENT`.
 - `Reads` hashes a directory's names by listing it again rather than
   from what the program read (a change in between goes unseen).
 - An outbound connection's local port ignores a port bound before.
@@ -245,11 +243,18 @@ Reported and not fixed (small, or needing the structure above):
 
 ## Scheduling
 
-- **Cheaper snapshot checks.** A host directory's snapshot is checked
-  by reading again what it took (every file's contents, every 100 ms
-  while the kernel polls): 9P's qid version could tell a changed file
-  without reading it, and a host-side watcher (FSEvents, through xtask)
-  could say when to check at all.
+- **Host directories' changes at exit.** A change FSEvents reports late
+  (10 ms) misses a program that exits right after it: its result stands
+  until the new root is read. A barrier would close it: at exit the
+  kernel asks xtask to flush its events (`FSEventStreamFlushSync`) and
+  write the root, and the result waits for the answer (a channel from
+  the kernel to xtask, e.g. virtio-serial).
+- **Checking reads against a new tree by subtrees.** `Reads::changed`
+  looks up every path a run read in the new tree; a directory whose hash
+  is the same in both trees holds for everything read under it (a host
+  directory's change would cost its depth, not every path read).
+- **Host directories' listings collected.** `target/purebin-cache/host-trees`
+  keeps every listing ever written.
 - **The abort backoff in the scheduler**: today `Run` keeps its own
   (`RETRY_*`); a failed or aborted value could be retried by the
   scheduler for every node kind (the fetchers have their own).

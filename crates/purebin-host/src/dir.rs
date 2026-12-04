@@ -1,17 +1,10 @@
-//! [`Host`]: a directory on the host machine, over 9P (9P2000.L on a
-//! virtio-mmio transport: QEMU's `virtio-9p-device` with its `local`
-//! backend, read-only). The transport is `virtio-drivers`' `VirtIO9p`;
-//! the 9P2000.L client is here.
+//! [`Host`]: a directory on the host machine, as a variable holding trees
+//! of it, each the directory as it was at one time.
 //!
 //! ```ignore
 //! let app = purebin_host::Host::new(purebin_host::host_dir!("../../../example/app"));
 //! files.mount("/app", app);                // or a tool's run's input
 //! ```
-//!
-//! Programs see it as a variable holding snapshots of it
-//! ([`Snapshot`]): each taken on demand, the same for every look, and
-//! replaced when something taken changed on the host (checked while the
-//! kernel polls and when a program exits).
 //!
 //! [`host_dir!`](crate::host_dir) declares the directory in the harness:
 //! its path (relative to the current file) goes into a section of the
@@ -19,27 +12,47 @@
 //! share the directory with QEMU. Nothing else decides what a kernel sees
 //! of the host.
 //!
-//! [`Host`] itself caches nothing: every lookup, stat, open and listing
-//! asks the host (the snapshot keeps what it took).
+//! xtask hashes the directory as a Merkle tree (`xtask/src/host_tree.rs`):
+//! each directory's listing an object named by its hash, the root's hash
+//! in a file, written again when FSEvents says something changed. All
+//! three are shared over 9P2000.L (QEMU's `virtio-9p-device`, read-only;
+//! the transport is `virtio-drivers`' `VirtIO9p`, the client `p9`): the
+//! directory itself (its tag the record's), the listings (`pbtrees`) and
+//! the roots (`pbroots`, a file per directory, named by its tag). The
+//! variable holds the tree of the root it last read
+//! ([`Tree::listed`]): a directory is listed on the first look inside, a
+//! file read from the directory when a program opens it and checked
+//! against its hash. It reads the root again at most every [`CHECK_MS`]
+//! while the kernel polls, and whenever a program exits; a new root is a
+//! new tree, and runs that read what changed run again.
 //!
 //! Programs see what a tree shows: files 0644 (0755 if any `x` bit is
 //! set on the host), directories 0755, links 0777, owned by root, all
 //! times 2026-01-01 (a program should depend on contents, not on when they
-//! were written), listings sorted by name; sizes are the host's.
+//! were written), listings sorted by name; sizes are the host's. Sockets
+//! and pipes aren't there.
 //!
 //! Shortcuts: requests are synchronous (the CPU waits for the host, no
-//! other thread runs); a snapshot's files are copied into RAM when taken.
+//! other thread runs); a file is copied into RAM when opened. A file that
+//! changed after its root was written doesn't match its hash: the
+//! process reading it is aborted (`Process::abort`; a tool's run retries
+//! it, by then with the new root). A change xtask learns of late
+//! (FSEvents' latency) can miss a program that exits right after it: its
+//! result stands until the new root is read.
 
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 
-use purebin_posix::fs::{Access, FileSystem, Snapshot};
-use purebin_posix::fd::{OpenFile, S_IFDIR, S_IFLNK, S_IFMT, Stat, copy_at};
-use purebin_machine::syscall::Errno;
-use crate::p9::{Attr, Client, DirEntry};
+use purebin_graph::Node;
+use purebin_machine::Bytes;
+use purebin_posix::fs::{Fetch, Listed, Listing, Mounted, Tree, Var};
+use crate::p9::Client;
+
+/// How often (ms) a host directory's root is read while the kernel
+/// polls, at most.
+pub const CHECK_MS: u64 = 100;
 
 /// A host directory declared by [`host_dir!`](crate::host_dir): the record
 /// xtask finds in the kernel image. The source file that declared it
@@ -81,194 +94,220 @@ macro_rules! host_dir {
 
 /// A host directory (see `dir.rs`'s module docs).
 pub struct Host {
-    client: RefCell<Client>,
-    /// Each node's path (normalized), numbered in the order first looked up.
-    nodes: RefCell<Vec<Vec<u8>>>,
-    by_path: RefCell<BTreeMap<Vec<u8>, usize>>,
-    dev: u64,
+    dir: &'static HostDir,
+    /// The directory itself: the files' bytes.
+    files: &'static RefCell<Client>,
+    trees: &'static Trees,
+    root: Cell<[u8; 32]>,
+    tree: RefCell<Tree>,
+    /// When the root was last read (ms since boot).
+    checked: Cell<u64>,
+}
+
+/// The listings and the roots, shared by every host directory.
+struct Trees {
+    listings: RefCell<Client>,
+    roots: RefCell<Client>,
+}
+
+struct Slot(Cell<Option<&'static Trees>>);
+
+// SAFETY: one CPU, and the kernel never runs concurrently with itself.
+unsafe impl Sync for Slot {}
+
+static TREES: Slot = Slot(Cell::new(None));
+
+fn trees() -> &'static Trees {
+    if let Some(t) = TREES.0.get() {
+        return t;
+    }
+    let connect = |tag: &[u8]| Client::connect(tag).unwrap_or_else(|| panic!("host directories: no {} share (run the kernel with xtask)", core::str::from_utf8(tag).unwrap_or("?")));
+    let t: &'static Trees = Box::leak(Box::new(Trees { listings: RefCell::new(connect(b"pbtrees")), roots: RefCell::new(connect(b"pbroots")) }));
+    TREES.0.set(Some(t));
+    t
 }
 
 impl Host {
     /// The host directory `dir` (declared with [`host_dir!`](crate::host_dir))
-    /// as a variable holding snapshots of it. Panics if QEMU doesn't share
-    /// it, e.g. the kernel wasn't started by xtask.
-    pub fn new(dir: &'static HostDir) -> &'static Snapshot {
-        Snapshot::of(Host::connect(dir))
-    }
-
-    /// The host directory `dir` itself, read live.
-    fn connect(dir: &'static HostDir) -> &'static Host {
-        let client = crate::p9::Client::connect(dir.tag())
-            .unwrap_or_else(|| panic!("host directory {} is not shared (run the kernel with xtask)", dir.path()));
-        let mut by_path = BTreeMap::new();
-        by_path.insert(Vec::new(), 0);
+    /// as a variable holding trees of it. Panics if QEMU doesn't share it,
+    /// e.g. the kernel wasn't started by xtask.
+    pub fn new(dir: &'static HostDir) -> &'static Host {
+        let client = Client::connect(dir.tag()).unwrap_or_else(|| panic!("host directory {} is not shared (run the kernel with xtask)", dir.path()));
         let host: &'static Host = Box::leak(Box::new(Host {
-            client: RefCell::new(client),
-            nodes: RefCell::new(alloc::vec![Vec::new()]),
-            by_path: RefCell::new(by_path),
-            dev: purebin_posix::fs::next_dev(),
+            dir,
+            files: Box::leak(Box::new(RefCell::new(client))),
+            trees: trees(),
+            root: Cell::new([0; 32]),
+            tree: RefCell::new(Tree::empty()),
+            checked: Cell::new(0),
         }));
+        let root = host.read_root().unwrap_or_else(|| panic!("host directory {}: no root hash", dir.path()));
+        host.take(root);
+        purebin_machine::subsystem::register_subsystem(host);
         host
     }
 
-    /// The node number for `path` (normalized), assigned on first use.
-    fn node(&self, path: &[u8]) -> usize {
-        if let Some(&n) = self.by_path.borrow().get(path) {
-            return n;
-        }
-        let mut nodes = self.nodes.borrow_mut();
-        nodes.push(path.to_vec());
-        self.by_path.borrow_mut().insert(path.to_vec(), nodes.len() - 1);
-        nodes.len() - 1
+    /// The root's hash xtask last wrote.
+    fn read_root(&self) -> Option<[u8; 32]> {
+        let text = self.trees.roots.borrow_mut().with(self.dir.tag(), |c, fid| c.read_all(fid)).ok()?;
+        unhex(text.get(..64)?)
     }
 
-    fn path(&self, node: usize) -> Vec<u8> {
-        self.nodes.borrow()[node].clone()
+    fn take(&self, root: [u8; 32]) {
+        self.root.set(root);
+        *self.tree.borrow_mut() = Tree::listed(root, Rc::new(Lister { trees: self.trees, files: self.files }));
     }
 
-    fn child_path(&self, dir: usize, name: &[u8]) -> Vec<u8> {
-        let mut p = self.path(dir);
-        if !p.is_empty() {
-            p.push(b'/');
-        }
-        p.extend_from_slice(name);
-        p
-    }
-
-    fn stat_attr(&self, a: &Attr) -> Stat {
-        let t = purebin_machine::clock::BOOT_EPOCH as i64;
-        Stat {
-            dev: self.dev,
-            ino: a.qid.1,
-            // Links are 0777 on Linux whatever the host says (0755 on macOS).
-            mode: if a.mode & S_IFMT == S_IFLNK { S_IFLNK | 0o777 } else { a.mode },
-            nlink: a.nlink as u32,
-            size: a.size as i64,
-            blksize: 4096,
-            blocks: a.size.div_ceil(512) as i64,
-            atime: t,
-            mtime: t,
-            ctime: t,
-            ..Stat::default()
-        }
-    }
-
-    /// The listing of directory `node`, sorted by name (`.` and `..` first).
-    fn list(&self, node: usize) -> Result<Vec<DirEntry>, Errno> {
-        let path = self.path(node);
-        let mut entries = self.client.borrow_mut().with(&path, |c, fid| c.read_dir(fid))?;
-        entries.sort_by(|a, b| {
-            let rank = |n: &[u8]| match n {
-                b"." => 0,
-                b".." => 1,
-                _ => 2,
-            };
-            (rank(&a.name), &a.name).cmp(&(rank(&b.name), &b.name))
-        });
-        Ok(entries)
-    }
-}
-
-impl FileSystem for Host {
-    fn lookup(&self, path: &[u8]) -> Result<usize, Errno> {
-        self.client.borrow_mut().with(path, |_, _| Ok(()))?;
-        Ok(self.node(path))
-    }
-
-    fn stat(&self, node: usize) -> Stat {
-        let path = self.path(node);
-        match self.client.borrow_mut().with(&path, |c, fid| c.getattr(fid)) {
-            Ok(a) => self.stat_attr(&a),
-            // Gone since it was looked up.
-            Err(_) => Stat { dev: self.dev, ..Stat::default() },
-        }
-    }
-
-    fn open(&'static self, node: usize, access: Access) -> Result<Rc<dyn OpenFile>, Errno> {
-        if access.write {
-            return Err(Errno::EROFS);
-        }
-        let path = self.path(node);
-        let (attr, data) = self.client.borrow_mut().with(&path, |c, fid| {
-            let attr = c.getattr(fid)?;
-            if attr.mode & S_IFMT == S_IFDIR {
-                return Ok((attr, None));
+    /// Reads the root again: if it changed, the variable holds its tree.
+    /// True then.
+    pub fn check(&self) -> bool {
+        self.checked.set(purebin_machine::clock::uptime_ns() / 1_000_000);
+        match self.read_root() {
+            Some(root) if root != self.root.get() => {
+                purebin_machine::klog!("host directory {}: changed: a new tree", self.dir.path());
+                self.take(root);
+                true
             }
-            Ok((attr, Some(c.read_all(fid)?)))
-        })?;
-        let stat = self.stat_attr(&attr);
-        let contents = match data {
-            Some(d) => Contents::File(d),
-            None => Contents::Dir(self.list(node)?),
-        };
-        Ok(Rc::new(HostFile { fs: self, node, stat, contents }))
-    }
-
-    fn contents(&self, _node: usize) -> Option<purebin_machine::Bytes> {
-        None
-    }
-
-    fn read_only(&self) -> bool {
-        true
-    }
-
-    fn readlink(&self, node: usize) -> Option<Rc<[u8]>> {
-        let path = self.path(node);
-        let target = self.client.borrow_mut().with(&path, |c, fid| c.readlink(fid)).ok()?;
-        Some(Rc::from(target))
-    }
-
-    fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {
-        let Ok(entries) = self.list(node) else { return Vec::new() };
-        entries
-            .into_iter()
-            .filter(|e| e.name != b"." && e.name != b"..")
-            .map(|e| {
-                let child = self.node(&self.child_path(node, &e.name));
-                (e.name, child)
-            })
-            .collect()
-    }
-}
-
-enum Contents {
-    /// The file's bytes when it was opened.
-    File(Vec<u8>),
-    /// The directory's listing when it was opened.
-    Dir(Vec<DirEntry>),
-}
-
-/// An open file or directory of a [`Host`]: a snapshot taken at open.
-struct HostFile {
-    fs: &'static Host,
-    node: usize,
-    stat: Stat,
-    contents: Contents,
-}
-
-impl OpenFile for HostFile {
-    fn read(&self, buf: &mut [u8], off: usize) -> Result<usize, Errno> {
-        match &self.contents {
-            Contents::File(d) => Ok(copy_at(d, off, buf)),
-            Contents::Dir(_) => Err(Errno::EISDIR),
+            _ => false,
         }
     }
+}
 
-    fn seekable(&self) -> bool {
+/// Always holds a tree.
+impl Node for Host {
+    fn ready(&self) -> bool {
         true
-    }
-
-    fn stat(&self) -> Stat {
-        self.stat
-    }
-
-    fn getdents(&self, out: &mut [u8], pos: usize) -> Result<(usize, usize), Errno> {
-        let Contents::Dir(entries) = &self.contents else { return Err(Errno::ENOTDIR) };
-        purebin_posix::fs::put_dirents(out, pos, |i| entries.get(i).map(|e| (e.ino, e.dtype, &e.name[..], i + 1)))
-    }
-
-    fn path(&self) -> Option<Vec<u8>> {
-        Some(self.fs.path(self.node))
     }
 }
 
+impl Var for Host {
+    fn tree(&self) -> Tree {
+        self.tree.borrow().clone()
+    }
+}
+
+impl From<&'static Host> for Mounted {
+    fn from(var: &'static Host) -> Mounted {
+        Mounted::Var(var)
+    }
+}
+
+/// Reads the root while the kernel polls (at most every `CHECK_MS`) and
+/// when a program exits; keeps the kernel up: a change can come from
+/// outside.
+impl purebin_machine::subsystem::Subsystem for Host {
+    /// True if it holds a new tree (the graph has a step to take).
+    fn poll(&self) -> bool {
+        purebin_machine::clock::uptime_ns() / 1_000_000 >= self.checked.get() + CHECK_MS && self.check()
+    }
+
+    fn process_exited(&self, _program: &'static purebin_machine::Process) {
+        self.check();
+    }
+
+    fn keeps_alive(&self) -> bool {
+        true
+    }
+}
+
+/// Lists a host directory's directories from xtask's listings.
+struct Lister {
+    trees: &'static Trees,
+    files: &'static RefCell<Client>,
+}
+
+impl Listing for Lister {
+    fn list(&self, path: &[u8], hash: &[u8; 32]) -> Vec<(Rc<[u8]>, Listed)> {
+        let name = hex(hash);
+        let Ok(text) = self.trees.listings.borrow_mut().with(name.as_bytes(), |c, fid| c.read_all(fid)) else {
+            purebin_machine::klog!("host directory: no listing {name} (/{})", core::str::from_utf8(path).unwrap_or("?"));
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for line in text.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
+            let f: Vec<Vec<u8>> = line.split(|&b| b == b'\t').map(unescape).collect();
+            let entry = match (&f[0][..], f.len()) {
+                (b"f", 5) => {
+                    let (Some(size), Some(sha)) = (core::str::from_utf8(&f[3]).ok().and_then(|s| s.parse().ok()), unhex(&f[4])) else { continue };
+                    let file = if path.is_empty() { f[1].clone() } else { [path, b"/", &f[1]].concat() };
+                    Listed::File { size, exec: f[2] == b"x", sha, fetch: Rc::new(HostFile { files: self.files, path: file, sha }) }
+                }
+                (b"d", 3) => {
+                    let Some(h) = unhex(&f[2]) else { continue };
+                    Listed::Dir(h)
+                }
+                (b"l", 3) => Listed::Link(Rc::from(&f[2][..])),
+                _ => continue,
+            };
+            out.push((Rc::from(&f[1][..]), entry));
+        }
+        out
+    }
+}
+
+/// A file of a host directory, read when a program opens it.
+struct HostFile {
+    files: &'static RefCell<Client>,
+    path: Vec<u8>,
+    sha: [u8; 32],
+}
+
+impl Fetch for HostFile {
+    fn get(&self) -> Result<Bytes, Option<u64>> {
+        let data = self.files.borrow_mut().with(&self.path, |c, fid| c.read_all(fid));
+        if let Ok(d) = &data
+            && purebin_machine::hash::sha256(d) == self.sha
+        {
+            return Bytes::copy_of(d).ok_or(None);
+        }
+        // Changed since its root was written: what reads it would mix two
+        // states of the directory.
+        purebin_machine::klog!("host directory: /{} changed since it was listed", core::str::from_utf8(&self.path).unwrap_or("?"));
+        if let Some(p) = purebin_machine::process::try_current_process()
+            && p.is_running()
+        {
+            p.abort("a host file changed while it was read");
+        }
+        Err(None)
+    }
+}
+
+fn hex(b: &[u8]) -> alloc::string::String {
+    use core::fmt::Write;
+    let mut s = alloc::string::String::new();
+    for x in b {
+        let _ = write!(s, "{x:02x}");
+    }
+    s
+}
+
+fn unhex(s: &[u8]) -> Option<[u8; 32]> {
+    if s.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, o) in out.iter_mut().enumerate() {
+        *o = u8::from_str_radix(core::str::from_utf8(&s[2 * i..2 * i + 2]).ok()?, 16).ok()?;
+    }
+    Some(out)
+}
+
+/// Undoes xtask's escapes (`\\`, `\t`, `\n`).
+fn unescape(s: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(s.len());
+    let mut i = 0;
+    while i < s.len() {
+        if s[i] == b'\\' && i + 1 < s.len() {
+            out.push(match s[i + 1] {
+                b't' => b'\t',
+                b'n' => b'\n',
+                c => c,
+            });
+            i += 2;
+        } else {
+            out.push(s[i]);
+            i += 1;
+        }
+    }
+    out
+}

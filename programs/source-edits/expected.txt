@@ -1,0 +1,7 @@
+   a: a1 (executed 1x), b: b1 (executed 1x)
+-- a.txt edited
+   a: a2 (executed 2x), b: b1 (executed 1x)
+-- c.txt added (nothing listed /)
+   a: a2 (executed 2x), b: b1 (executed 1x)
+-- b.txt edited
+   a: a2 (executed 2x), b: b2 (executed 2x)

@@ -23,12 +23,10 @@
 //! these identities ([`Reads`](super::Reads)); several identities for
 //! the same contents only cost a cache miss.
 //!
-//! A snapshot of a file system that changes ([`Snapshot`](super::Snapshot):
-//! a host directory) is a tree too, filled on demand: what is at a path,
-//! a directory's names, a file's contents are taken from the file system
-//! on the first look and kept, so the same look gives the same answer.
-//! It has no Merkle hash (that would read everything): its
-//! [`hash`](Tree::hash) names the snapshot instead.
+//! A directory may be here only by its hash, its entries listed on the
+//! first look inside ([`Listing`], [`Tree::listed`]: a host directory's
+//! tree, which the host hashes): its hash is the same as if its entries
+//! were here, and checked against them when they come.
 //!
 //! A file may be here only by its hash and size, its bytes fetched when
 //! a program opens it ([`Fetch`]: a tree read from the action cache):
@@ -66,8 +64,8 @@ pub struct Tree {
 #[derive(Default)]
 struct Dir {
     entries: BTreeMap<Rc<[u8]>, Entry>,
-    /// A snapshot's directory: its entries come from there, on demand.
-    lazy: Option<Lazy>,
+    /// A listed directory's: its entries, listed on the first look.
+    listed: Option<Unlisted>,
     hash: OnceCell<[u8; 32]>,
 }
 
@@ -75,8 +73,6 @@ struct File {
     bytes: OnceCell<Bytes>,
     size: usize,
     exec: bool,
-    /// A snapshot's file: its bytes are read from there on first need.
-    lazy: Option<(Rc<Origin>, Vec<u8>)>,
     /// A fetched file's: where its bytes come from, and their SHA-256.
     fetch: Option<(Rc<dyn Fetch>, [u8; 32])>,
     hash: OnceCell<[u8; 32]>,
@@ -92,72 +88,62 @@ pub trait Fetch {
     fn get(&self) -> Result<Bytes, Option<u64>>;
 }
 
-/// What a snapshot's tree is taken from: a file system, and the record
-/// of what was taken (checked against it again: [`Snapshot`](super::Snapshot)).
-pub(super) struct Origin {
-    pub(super) fs: &'static dyn FileSystem,
-    pub(super) reads: &'static super::Reads,
-    /// Which snapshot (its tree's [`hash`](Tree::hash)).
-    pub(super) id: u64,
+/// Where a directory's entries come from when a tree has it only by its
+/// hash ([`Tree::listed`]): asked on the first look inside it.
+pub trait Listing {
+    /// The entries of the directory at `path` (relative to the tree's
+    /// root) whose hash is `hash`.
+    fn list(&self, path: &[u8], hash: &[u8; 32]) -> Vec<(Rc<[u8]>, Listed)>;
 }
 
-/// A snapshot's directory at `path` (in its file system): the names
-/// looked up, with what was there, and all its names once listed.
-struct Lazy {
-    origin: Rc<Origin>,
+/// An entry of a directory a [`Listing`] lists.
+pub enum Listed {
+    /// A file by its size, `x` bit and bytes' SHA-256, fetched when opened.
+    File { size: usize, exec: bool, sha: [u8; 32], fetch: Rc<dyn Fetch> },
+    /// A directory by its hash, listed in turn.
+    Dir([u8; 32]),
+    Link(Rc<[u8]>),
+}
+
+/// A directory known by its hash: its entries once listed.
+struct Unlisted {
+    listing: Rc<dyn Listing>,
     path: Vec<u8>,
-    seen: RefCell<BTreeMap<Rc<[u8]>, Option<Entry>>>,
-    names: OnceCell<Vec<Rc<[u8]>>>,
+    entries: OnceCell<BTreeMap<Rc<[u8]>, Entry>>,
 }
 
-impl Lazy {
-    fn child(&self, name: &[u8]) -> Vec<u8> {
-        if self.path.is_empty() { name.to_vec() } else { [&self.path[..], b"/", name].concat() }
+impl Dir {
+    fn listed(listing: Rc<dyn Listing>, path: Vec<u8>, hash: [u8; 32]) -> Dir {
+        Dir { listed: Some(Unlisted { listing, path, entries: OnceCell::new() }), hash: OnceCell::from(hash), ..Dir::default() }
     }
+}
 
-    /// What is at `name`, taken on the first look.
-    fn get(&self, name: &Rc<[u8]>) -> Option<Entry> {
-        if let Some(e) = self.seen.borrow().get(name) {
-            return e.clone();
-        }
-        let (fs, reads) = (self.origin.fs, self.origin.reads);
-        let path = self.child(name);
-        let node = fs.lookup(&path);
-        reads.looked_up(&path, node);
-        let entry = node.ok().map(|node| {
-            let st = fs.stat(node);
-            reads.stated(&path, &st);
-            match st.file_type() {
-                S_IFDIR => Entry::Dir(Rc::new(Dir { lazy: Some(Lazy { origin: self.origin.clone(), path, seen: RefCell::default(), names: OnceCell::new() }), ..Dir::default() })),
-                S_IFLNK => {
-                    let target = fs.readlink(node).unwrap_or_else(|| Rc::from(&b""[..]));
-                    reads.read_link(&path, &target);
-                    Entry::Link(target)
-                }
-                _ => Entry::File(Rc::new(File { bytes: OnceCell::new(), size: st.size as usize, exec: st.mode & 0o111 != 0, lazy: Some((self.origin.clone(), path)), fetch: None, hash: OnceCell::new() })),
+impl Unlisted {
+    fn entries(&self, hash: &[u8; 32]) -> &BTreeMap<Rc<[u8]>, Entry> {
+        self.entries.get_or_init(|| {
+            let mut entries = BTreeMap::new();
+            for (name, l) in self.listing.list(&self.path, hash) {
+                let e = match l {
+                    Listed::File { size, exec, sha, fetch } => Entry::File(Rc::new(File { bytes: OnceCell::new(), size, exec, fetch: Some((fetch, sha)), hash: OnceCell::new() })),
+                    Listed::Dir(h) => {
+                        let path = if self.path.is_empty() { name.to_vec() } else { [&self.path[..], b"/", &name[..]].concat() };
+                        Entry::Dir(Rc::new(Dir::listed(self.listing.clone(), path, h)))
+                    }
+                    Listed::Link(t) => Entry::Link(t),
+                };
+                entries.insert(name, e);
             }
-        });
-        self.seen.borrow_mut().insert(name.clone(), entry.clone());
-        entry
-    }
-
-    /// Everything in it: its names listed (once), each looked at.
-    fn all(&self) -> BTreeMap<Rc<[u8]>, Entry> {
-        let names = self.names.get_or_init(|| {
-            let (fs, reads) = (self.origin.fs, self.origin.reads);
-            let Ok(node) = fs.lookup(&self.path) else { return Vec::new() };
-            if let Ok(listing) = fs.open(node, Access::READ) {
-                reads.opened(&self.path, node, &listing);
+            if hash_entries(&entries) != *hash {
+                purebin_machine::klog!("tree: the listing of /{} doesn't match its hash", core::str::from_utf8(&self.path).unwrap_or("?"));
             }
-            fs.children(node).into_iter().map(|(name, _)| Rc::from(name)).collect()
-        });
-        names.iter().filter_map(|n| Some((n.clone(), self.get(n)?))).collect()
+            entries
+        })
     }
 }
 
 impl File {
     fn of(bytes: Bytes, exec: bool) -> File {
-        File { size: bytes.len(), bytes: OnceCell::from(bytes), exec, lazy: None, fetch: None, hash: OnceCell::new() }
+        File { size: bytes.len(), bytes: OnceCell::from(bytes), exec, fetch: None, hash: OnceCell::new() }
     }
 
     /// Its contents; empty for a fetched file's not here yet (see
@@ -179,22 +165,9 @@ impl File {
         }
     }
 
-    /// Its contents, if here (a snapshot's: read on the first look; a
-    /// fetched file's once fetched).
+    /// Its contents, if here (a fetched file's once fetched).
     fn here(&self) -> Option<Bytes> {
-        if self.fetch.is_some() {
-            return self.fetch().ok().and_then(|()| self.bytes.get().cloned());
-        }
-        Some(self.bytes
-            .get_or_init(|| {
-                let Some((origin, path)) = &self.lazy else { return Bytes::EMPTY };
-                let Ok(node) = origin.fs.lookup(path) else { return Bytes::EMPTY };
-                let Ok(file) = origin.fs.open(node, Access::READ) else { return Bytes::EMPTY };
-                origin.reads.opened(path, node, &file);
-                let data = origin.fs.contents(node).map(|b| b.to_vec()).or_else(|| super::read_all(origin.fs, node).ok()).unwrap_or_default();
-                Bytes::copy_of(&data).unwrap_or(Bytes::EMPTY)
-            })
-            .clone())
+        self.fetch().ok().and_then(|()| self.bytes.get().cloned())
     }
 
     /// Its bytes' SHA-256 (a fetched file's known without them).
@@ -252,40 +225,32 @@ impl Entry {
 impl Dir {
     /// What is at `name` in it.
     fn get(&self, name: &Rc<[u8]>) -> Option<Entry> {
-        match &self.lazy {
-            None => self.entries.get(name).cloned(),
-            Some(l) => l.get(name),
-        }
+        self.entries().get(name).cloned()
     }
 
-    /// Everything in it (a snapshot's directory: listed and looked at).
+    /// Everything in it (a listed directory's: listed now, unless it was).
     fn entries(&self) -> Cow<'_, BTreeMap<Rc<[u8]>, Entry>> {
-        match &self.lazy {
+        match &self.listed {
             None => Cow::Borrowed(&self.entries),
-            Some(l) => Cow::Owned(l.all()),
+            Some(l) => Cow::Borrowed(l.entries(self.hash.get().expect("a listed directory has its hash"))),
         }
     }
 
     fn hash(&self) -> [u8; 32] {
-        *self.hash.get_or_init(|| {
-            let mut h = Sha256::new();
-            if let Some(l) = &self.lazy {
-                // Which snapshot and where: reading everything to hash it
-                // would defeat taking only what's looked at.
-                h.update(b"snapshot\0");
-                h.update(&l.origin.id.to_le_bytes());
-                h.update(&l.path);
-                return h.finish();
-            }
-            h.update(b"d\0");
-            for (name, e) in &self.entries {
-                h.update(name);
-                h.update(b"\0");
-                h.update(&e.hash());
-            }
-            h.finish()
-        })
+        *self.hash.get_or_init(|| hash_entries(&self.entries))
     }
+}
+
+/// A directory's hash: of its entries, sorted by name.
+fn hash_entries(entries: &BTreeMap<Rc<[u8]>, Entry>) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(b"d\0");
+    for (name, e) in entries {
+        h.update(name);
+        h.update(b"\0");
+        h.update(&e.hash());
+    }
+    h.finish()
 }
 
 /// `path`'s components, normalized; panics on a bad path (a harness's).
@@ -351,9 +316,10 @@ impl Tree {
         Some(if path.is_empty() { String::from(name) } else { alloc::format!("{name}/{path}") })
     }
 
-    /// A snapshot of `origin`'s file system: nothing taken yet.
-    pub(super) fn snapshot(origin: Origin) -> Tree {
-        Tree::of(Rc::new(Dir { lazy: Some(Lazy { origin: Rc::new(origin), path: Vec::new(), seen: RefCell::default(), names: OnceCell::new() }), ..Dir::default() }))
+    /// The tree whose hash is `hash`, its directories listed by
+    /// `listing` on the first look inside each.
+    pub fn listed(hash: [u8; 32], listing: Rc<dyn Listing>) -> Tree {
+        Tree::of(Rc::new(Dir::listed(listing, Vec::new(), hash)))
     }
 
     fn with(&self, path: &str, entry: Option<Entry>) -> Tree {
@@ -604,7 +570,7 @@ impl TreeBuilder {
     /// from `fetch` when a program opens it (the same tree, and hash, as
     /// with them here).
     pub fn file_fetched(&mut self, path: &str, size: usize, exec: bool, sha: [u8; 32], fetch: Rc<dyn Fetch>) {
-        let f = File { bytes: OnceCell::new(), size, exec, lazy: None, fetch: Some((fetch, sha)), hash: OnceCell::new() };
+        let f = File { bytes: OnceCell::new(), size, exec, fetch: Some((fetch, sha)), hash: OnceCell::new() };
         self.put(path, Some(Build::Done(Entry::File(Rc::new(f)))));
     }
 

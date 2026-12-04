@@ -74,7 +74,8 @@ To write a kernel for a program, read `README.md` first.
     `fs/tree.rs`: `Tree`,
     an immutable tree (shared updates, a Merkle hash; a file may be
     here by hash and size only, its bytes fetched when a program opens
-    it: `Fetch`, `FileSystem::fetch`);
+    it: `Fetch`, `FileSystem::fetch`; a directory by its hash only, listed
+    on the first look inside: `Listing`, `Tree::listed`, a host directory's);
     `fs/var.rs`: `Var`, a variable holding trees (a `Source`, a run's output,
     a map's result, a checkout; a `Tree` mounted is one that always
     holds it, `tree.var()`): every input is one, of which `Files::mount`
@@ -101,7 +102,7 @@ To write a kernel for a program, read `README.md` first.
     in its setup),
     `run` (`Tool` and `Run`: a tool with arguments and inputs (variables,
     other runs: their results, or `fs::last_ready(var)`, the last value
-    a variable had while ready; a host directory's snapshots), a node and a variable holding its
+    a variable had while ready; a host directory's trees), a node and a variable holding its
     last good output, decided by the engine the harness picked once (plain:
     always executed; the action cache: `cache.use_for_runs()`; its records
     keyed by the kernel image, or by a tool's label, `tool.identity`); a result
@@ -134,10 +135,12 @@ To write a kernel for a program, read `README.md` first.
   - `purebin-net`: TCP sockets between programs (a `Net` namespace,
     `Sockets` per program; `host.rs`: ports reachable from the host,
     virtio-net + smoltcp, `host_port!`, `outbound!`).
-  - `purebin-host`: `p9` (the 9P2000.L client), `Host` (a host directory
-    over 9P, `host_dir!`, as a variable of snapshots: `purebin_posix::fs::Snapshot`,
-    `fs/snapshot.rs`: a tree taken on demand, replaced once something it
-    took changed), `cache` (an action cache on the host, the engine
+  - `purebin-host`: `p9` (the 9P2000.L client), `Host` (a host directory,
+    `host_dir!`, as a variable holding its trees: xtask hashes it into
+    listings and a root hash, written again when FSEvents says something
+    changed; the kernel reads the root at most every 100 ms and when a
+    program exits, lists directories on the first look, reads files over
+    9P when opened, checked against their hashes), `cache` (an action cache on the host, the engine
     of runs a harness picks: results reused when reads match, an
     execution with the same key in flight waited for, records kept in
     memory; reads and writes queued, done when devices are polled in
@@ -223,7 +226,7 @@ aarch64-unknown-linux-musl (Rust test programs). rustup is keg-only: prefix with
   (`run`, `trace` and `test` add `<function+off>` to `pc`/`lr` addresses in kernel reports)
 - `cargo xtask test [program...]` — build, boot, compare stdout/exit code with expectations
   (runs `purebin-graph`'s host tests, builds every kernel, then boots up to 8 at once;
-  results in name order). `cargo test -p purebin-graph`: just the graph's tests.
+  results in name order). `cargo test -p purebin-graph -p xtask`: just the host's tests (the graph's rules, host directories' trees).
 - run/trace/test use the Mac's hypervisor (HVF) where there is one (Apple
   Silicon), else they emulate the CPU. `--emulate` asks for emulation
   (instruction tracing, a second check), `--accel` insists on HVF (what
@@ -256,7 +259,13 @@ every `.purebin_*` section once per kernel (`Records`).
   (PSCI); xtask turns the marker into its exit code. No semihosting, so the
   same kernel runs emulated and accelerated.
 - Host directories (`host_dir!`): records in the kernel's `.purebin_host_dirs`
-  section; xtask adds a read-only `virtio-9p-device` per directory.
+  section; xtask adds a read-only `virtio-9p-device` per directory, and
+  hashes each as a Merkle tree (`xtask/src/host_tree.rs`; its hashes kept
+  in `target/purebin-cache/host-hashes` by inode, size, mtime and ctime):
+  every directory's listing a file named by its hash
+  (`target/purebin-cache/host-trees`, shared as `pbtrees`), each root's
+  hash a file named by the directory's tag (shared as `pbroots`), written
+  again when FSEvents reports a change.
 - Outbound destinations (`outbound!`, granted per program with
   `sockets.allow_outbound`): records in `.purebin_outbound`; only then
   (or for the action cache) does xtask give the VM a network out: gvproxy (gvisor-tap-vsock, as Podman

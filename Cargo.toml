@@ -46,3 +46,11 @@ opt-level = 3
 
 [profile.dev.package.prost]
 opt-level = 3
+
+# xtask hashes host directories (`host_tree.rs`): gigabytes on a first
+# boot, a hundred thousand files' metadata on every boot.
+[profile.dev.package.xtask]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3

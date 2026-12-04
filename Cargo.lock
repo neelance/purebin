@@ -921,21 +921,21 @@ dependencies = [
 ]
 
 [[package]]
-name = "snapshots"
-version = "0.1.0"
-dependencies = [
- "purebin-machine",
- "purebin-posix",
- "purebin-timeline",
-]
-
-[[package]]
 name = "sockets"
 version = "0.1.0"
 dependencies = [
  "purebin-machine",
  "purebin-net",
  "purebin-posix",
+]
+
+[[package]]
+name = "source-edits"
+version = "0.1.0"
+dependencies = [
+ "purebin-machine",
+ "purebin-posix",
+ "purebin-timeline",
 ]
 
 [[package]]
