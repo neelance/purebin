@@ -13,8 +13,8 @@ tool ran:
 
 - the first version: both gens and both sizes run;
 - `b.def` edited: its gen and its size run again, `a`'s don't;
-- `README` edited: nothing runs (no run read it), the result changes
-  (the input is in it);
+- `README` edited: nothing runs (no run read it), the result is the
+  same (the input isn't in it);
 - `a.def` uppercased: gen runs again and writes the same `a.h` (it
   uppercases anyway), so `a`'s size is a cache hit (early cutoff);
 - `b.def` made to fail: gen fails (exit 3), so its output isn't ready

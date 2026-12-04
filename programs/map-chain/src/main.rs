@@ -30,7 +30,7 @@ fn setup(k: &mut Kernel) {
     let input = Timeline::new(&[
         ("the input", v0),
         ("edit b.def (its gen and its size run again)", v1),
-        ("edit README (no run read it; it's in the output)", v2),
+        ("edit README (no run read it)", v2),
         ("uppercase a.def (gen runs again, writes the same a.h: its size doesn't)", v3),
         ("make b.def fail (its gen fails: its size waits)", v4),
         ("put back b.def (gen from the cache; size's result stands)", v5),

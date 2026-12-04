@@ -195,7 +195,7 @@ their bytes; `remote` (the kernel's end of the
     Nix store, run as processes with only its HTTPS helper on the
     network; cached by commit; `syscalls`: git's and the helper's
     tables), `purebin-map` (a tool run per item of an
-    input tree, the outputs merged into the input: a `Graph` of runs
+    input tree, the outputs merged: a `Graph` of runs
     (`purebin_posix::run`) per item whose inputs are variables or other runs'
     outputs, the merged ones' outputs in the result),
     `purebin-timeline` (a test in phases, on the public graph only:

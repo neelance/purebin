@@ -1,6 +1,6 @@
 //! A mapped build step: tools run per item of an input tree, each run
-//! decided on its own, the outputs a mapping merges merged into the input
-//! for the output tree. A run's output may be another's input: a chain of
+//! decided on its own, the outputs a mapping merges merged into the
+//! output tree. A run's output may be another's input: a chain of
 //! runs per item.
 //!
 //! ```ignore
@@ -14,7 +14,7 @@
 //!         g.merge(run);
 //!     }
 //! });
-//! let site = serve.run(&[], &[step.reader().into()]); // input + the merged outputs, read-only; executes once published
+//! let site = serve.run(&[], &[step.reader().into()]); // the merged outputs, read-only; executes once published
 //! ```
 //!
 //! A chain per item: a second tool whose input is the first one's output.
@@ -27,8 +27,8 @@
 //! ```
 //!
 //! **The inputs** are variables ([`Var`]: a `Source`, a timeline, another
-//! map's reader). The map's own (its mapping looks at it) is merged with
-//! the outputs; each run mounts its own inputs at its tool's mount points
+//! map's reader). The map's own is what its mapping looks at (it isn't in
+//! the result: a step after it mounts both); each run mounts its own inputs at its tool's mount points
 //! ([`Tool::new`], `purebin_posix::run`). A change is a different tree (by
 //! content hash).
 //!
@@ -57,9 +57,9 @@
 //! output isn't ready); the map's result is known as soon as a run
 //! failed. A run whose input recomputes to the same tree is a cache hit.
 //!
-//! **Its result**: once every run has its result, the map's input and the
-//! merged runs' outputs are merged (directories may be shared; a path
-//! written by two runs, or by a run and the input, is a conflict) and
+//! **Its result**: once every run has its result, the merged runs'
+//! outputs are merged (directories may be shared; a path written by two
+//! runs is a conflict) and
 //! published as a [`Tree`]: [`reader`](Map::reader) is the map as a
 //! variable holding it, ready while it holds the tree for the inputs as
 //! they are; programs that mount it start then, each run given the tree
@@ -154,7 +154,7 @@ struct Reader(&'static Map);
 impl Map {
     /// A step named `name` over `input` whose `mapping` says its runs:
     /// runs of [`Tool`]s ([`Graph`]), a run's output another's input, the
-    /// outputs it merges merged into `input` for the result. Lives for the
+    /// outputs it merges merged for the result. Lives for the
     /// rest of the run.
     pub fn new(name: &'static str, input: &'static dyn Var, mapping: impl Fn(&Tree, &mut Graph) + 'static) -> &'static Map {
         let map: &'static Map = Box::leak(Box::new(Map {
@@ -173,7 +173,7 @@ impl Map {
         map
     }
 
-    /// The output tree: the input and every merged run's output,
+    /// The output tree: every merged run's output,
     /// read-only, for the inputs as they are (ready then). Mounted with
     /// `files.mount`, a program's run sees one published tree throughout,
     /// also when a new one is published meanwhile.
@@ -232,8 +232,8 @@ impl Map {
         *self.result.borrow_mut() = None;
     }
 
-    /// Every merged run has its result, or a run failed: the input and the
-    /// merged runs' outputs merged, or why not (failed runs, a conflict).
+    /// Every merged run has its result, or a run failed: the merged runs'
+    /// outputs merged, or why not (failed runs, a conflict).
     fn conclude(&self) {
         let merged = self.merged.borrow();
         let failed: Vec<String> = self.failures().into_iter().map(|f| match f {
@@ -243,7 +243,7 @@ impl Map {
         let result = if failed.is_empty() {
             // Each one's output.
             let outputs: Vec<(String, Tree)> = merged.iter().map(|r| (r.label(), r.outcome().expect("map: a run with its result").1)).collect();
-            merge(self.input.tree(), outputs.iter().map(|(label, out)| (label.clone(), out)))
+            merge(outputs.iter().map(|(label, out)| (label.clone(), out)))
         } else {
             Err(failed.join(", "))
         };
@@ -256,18 +256,18 @@ impl Map {
     }
 }
 
-/// `input` with each run's output added; a path written twice (by two
-/// runs, or by a run and the input) is a conflict. Directories may be
+/// The runs' outputs in one tree; a path written by two runs is a
+/// conflict. Directories may be
 /// shared.
-fn merge<'a>(input: Tree, outputs: impl Iterator<Item = (String, &'a Tree)>) -> Result<Tree, String> {
-    let mut merged = input;
-    // Who wrote each file and link (the input's aren't in it).
+fn merge<'a>(outputs: impl Iterator<Item = (String, &'a Tree)>) -> Result<Tree, String> {
+    let mut merged = Tree::empty();
+    // Who wrote each file and link.
     let mut owners: BTreeMap<String, String> = BTreeMap::new();
     for (label, out) in outputs {
         let who = format!("`{label}`");
         for (path, item) in out.walk() {
             let there = merged.get(&path);
-            let owner = || owners.get(&path).cloned().unwrap_or_else(|| "the input".into());
+            let owner = || owners.get(&path).cloned().unwrap_or_default();
             match (item, there) {
                 (Item::Dir, None) => merged = merged.dir(&path),
                 (Item::Dir, Some(Item::Dir)) => {}
@@ -344,7 +344,7 @@ impl Node for Reader {
     }
 }
 
-/// The input with every merged run's output in it (empty while there is
+/// Every merged run's output in one tree (empty while there is
 /// none: before the first, or after a failed evaluation).
 impl Var for Reader {
     fn tree(&self) -> Tree {

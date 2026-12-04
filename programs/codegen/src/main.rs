@@ -1,6 +1,6 @@
 //! Kernel for a mapped build step (`purebin_map`): `bin/gen`, a stand-in code
 //! generator, runs once per `.def` file of an input tree; each run is
-//! cached on its own; the outputs are merged into the input. A script then
+//! cached on its own; the outputs are merged. A script then
 //! edits the input step by step and prints what ran, came from the cache
 //! and was published. See NOTES.md.
 
@@ -38,11 +38,11 @@ fn setup(k: &mut Kernel) {
         ("the input", v0),
         ("edit schema/b.def (only its run read it)", v1),
         ("edit common.inc (a.def and c.def include it)", v2),
-        ("edit README (no run read it; it's in the output)", v3),
+        ("edit README (no run read it)", v3),
         ("add schema/d.def", v4),
         ("put back the first schema/b.def (a run with those reads is cached)", v5),
-        ("add schema/a.h to the input (a.def's run writes it: a conflict)", v6),
-        ("remove it again", v7),
+        ("add schema/a.h to the input (a.def's run saw it absent: it runs again)", v6),
+        ("remove it again (a.def's first run stands)", v7),
         ("make schema/b.def fail", v8),
         ("fix schema/b.def (as edited before: cached)", v9),
         ("make it fail again (the failed run is cached too)", v10),
