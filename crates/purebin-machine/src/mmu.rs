@@ -114,12 +114,17 @@ fn bump(size: usize) -> Option<usize> {
     Some(next)
 }
 
-/// `n` contiguous freed frames, if there's such a run (first fit).
+/// `n` contiguous freed frames, if there's such a run (first fit). A
+/// run starts at a multiple of the largest power of two up to `n` frames
+/// (at most 2 MiB): the search walks the free frames of each candidate
+/// one by one, so unaligned it would walk every free frame before the
+/// run, and RAM freed page by page has hundreds of thousands.
 fn take_frames(n: usize) -> Option<usize> {
     if FREED_BYTES.load(Ordering::Relaxed) < n * PAGE_SIZE {
         return None;
     }
-    let first = if n == 1 { freed().alloc() } else { freed().alloc_contiguous(None, n, 0) }?;
+    let align_log2 = (usize::BITS - 1 - n.leading_zeros()).min(9) as usize;
+    let first = if n == 1 { freed().alloc() } else { freed().alloc_contiguous(None, n, align_log2) }?;
     FREED_BYTES.store(FREED_BYTES.load(Ordering::Relaxed) - n * PAGE_SIZE, Ordering::Relaxed);
     Some(RAM_START + first * PAGE_SIZE)
 }
