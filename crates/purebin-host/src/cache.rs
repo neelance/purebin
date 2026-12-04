@@ -25,8 +25,11 @@
 //! Its entries (bazel-remote's `cas` and `ac`; a record is an action
 //! result whose `stdout_raw`, or for a large one its stdout blob, holds
 //! its bytes):
-//! - `cas/<sha256>`: content-addressed blobs: file contents, trees'
-//!   manifests (`d`, `f` with mode and blob, `l` with target, one line
+//! - `cas/<sha256>`: content-addressed blobs: file contents, packs of
+//!   small files (a tree's files of up to 64 KiB, in path order: one
+//!   blob for many, as each blob is a write on the server), trees'
+//!   manifests (`d`; `f` with mode and blob; `p` with mode, the file's
+//!   own hash and size, its pack and offset; `l` with target; one line
 //!   per path, sorted; no times), and runs' shapes (below). Records and
 //!   manifests refer to a blob by its hash and size (`<sha256> <size>`:
 //!   a remote cache reads a blob by both);
@@ -125,6 +128,11 @@ macro_rules! host_cache {
         ::purebin_machine::record!(".purebin_host_cache", $crate::cache::HostCache, $crate::cache::HostCache::new())
     }};
 }
+
+/// Files of up to this many bytes go into packs ([`Cache::put_tree`]).
+const PACKED: usize = 64 << 10;
+/// A pack's most bytes.
+const PACK_MAX: usize = 4 << 20;
 
 /// The action cache (see the [module docs](self)).
 pub struct Cache {
@@ -491,9 +499,13 @@ impl Cache {
     }
 
     /// Stores the tree in `fs` (its files and its manifest as blobs); the
-    /// manifest's reference.
+    /// manifest's reference. A file of up to [`PACKED`] bytes goes into a
+    /// pack, a blob of several files (each blob a write on the server:
+    /// a tree of many small files, `node_modules`, would be as many); a
+    /// larger one is its own blob (stored once whichever trees hold it).
     fn put_tree(&self, fs: &dyn FileSystem) -> Result<Ref, purebin_machine::Errno> {
         let mut lines: Vec<Vec<u8>> = Vec::new();
+        let mut small = Vec::new();
         for (path, node) in purebin_posix::fs::walk(fs) {
             let st = fs.stat(node);
             lines.push(match st.file_type() {
@@ -504,10 +516,31 @@ impl Cache {
                     // shared with the write, not copied.
                     let data = fs.contents(node).ok_or(purebin_machine::Errno::EIO)?;
                     let blob = Ref::of(data.as_slice());
+                    let mode = st.mode & 0o7777;
+                    if data.len() <= PACKED {
+                        small.push((path, mode, data, blob));
+                        continue;
+                    }
                     self.writes.borrow_mut().push(Write::Put(blob.path(), Data::Bytes(data)));
-                    [format!("f\t{:o}\t", st.mode & 0o7777).as_bytes(), &blob.text(), b"\t", &path].concat()
+                    [format!("f\t{mode:o}\t").as_bytes(), &blob.text(), b"\t", &path].concat()
                 }
             });
+        }
+        // Packs, in path order: one ends after a file whose hash begins
+        // with `00` (one in 256), or at `PACK_MAX` bytes, so a changed
+        // file changes its own pack and the rest are the same blobs again.
+        small.sort_by(|a, b| a.0.cmp(&b.0));
+        let (mut pack, mut members) = (Vec::new(), Vec::new());
+        for (i, (_, _, data, blob)) in small.iter().enumerate() {
+            members.push((i, pack.len()));
+            pack.extend_from_slice(data.as_slice());
+            if blob.hash.starts_with(b"00") || pack.len() >= PACK_MAX || i + 1 == small.len() {
+                let p = self.put_blob(core::mem::take(&mut pack)).text();
+                for (i, offset) in members.drain(..) {
+                    let (path, mode, _, blob) = &small[i];
+                    lines.push([format!("p\t{mode:o}\t").as_bytes(), &blob.text(), b"\t", &p, format!(" {offset}\t").as_bytes(), path].concat());
+                }
+            }
         }
         lines.sort();
         let mut manifest = Vec::new();
@@ -519,7 +552,8 @@ impl Cache {
     }
 
     /// The tree whose manifest `manifest` refers to ([`Ref`]): its
-    /// manifest, then every file's blob at once.
+    /// manifest, then every blob its files are in at once (their own, or
+    /// packs: each read once, its files slices of it).
     fn tree(&self, l: &Rc<Lookup>, manifest: &[u8]) -> Poll<Option<Tree>> {
         let Some(r) = Ref::parse(manifest) else { return Poll::Ready(None) };
         let Some(manifest) = l.blob(&r) else { return Poll::Pending };
@@ -530,28 +564,44 @@ impl Cache {
         // file on a page of its own: mappable), each file holding its part.
         let mut files = Vec::new();
         let mut pending = false;
+        let exec = |mode: &[u8]| core::str::from_utf8(mode).ok().and_then(|m| u32::from_str_radix(m, 8).ok()).is_some_and(|m| m & 0o111 != 0);
         for line in manifest.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
-            let f: Vec<&[u8]> = line.splitn(4, |&b| b == b'\t').collect();
-            match f[..] {
-                [b"d", p] => tree.dir(&path(p)),
-                [b"l", target, p] => tree.symlink(&path(p), target),
+            let fields = if line.starts_with(b"p\t") { 5 } else { 4 };
+            let f: Vec<&[u8]> = line.splitn(fields, |&b| b == b'\t').collect();
+            // The blob a file is in, and where in it.
+            let (p, exec, blob, at) = match f[..] {
+                [b"d", p] => {
+                    tree.dir(&path(p));
+                    continue;
+                }
+                [b"l", target, p] => {
+                    tree.symlink(&path(p), target);
+                    continue;
+                }
                 [b"f", mode, blob, p] => {
-                    let exec = core::str::from_utf8(mode).ok().and_then(|m| u32::from_str_radix(m, 8).ok()).is_some_and(|m| m & 0o111 != 0);
                     let Some(blob) = Ref::parse(blob) else { return Poll::Ready(None) };
-                    match l.blob(&blob) {
-                        None => pending = true,
-                        Some(None) => return Poll::Ready(None),
-                        Some(Some(data)) => files.push((path(p), exec, data)),
-                    }
+                    let at = 0..blob.size as usize;
+                    (p, exec(mode), blob, at)
+                }
+                [b"p", mode, file, pack, p] => {
+                    let (Some(file), Some(split)) = (Ref::parse(file), pack.iter().rposition(|&b| b == b' ')) else { return Poll::Ready(None) };
+                    let (Some(pack), Some(offset)) = (Ref::parse(&pack[..split]), core::str::from_utf8(&pack[split + 1..]).ok().and_then(|o| o.parse::<usize>().ok())) else { return Poll::Ready(None) };
+                    (p, exec(mode), pack, offset..offset + file.size as usize)
                 }
                 _ => return Poll::Ready(None),
+            };
+            match l.blob(&blob) {
+                None => pending = true,
+                Some(None) => return Poll::Ready(None),
+                Some(Some(data)) if at.end <= data.len() => files.push((path(p), exec, data, at)),
+                Some(Some(_)) => return Poll::Ready(None),
             }
         }
         if pending {
             return Poll::Pending;
         }
-        let Some(packed) = purebin_machine::Bytes::pack(&files.iter().map(|(_, _, data)| &data[..]).collect::<Vec<_>>()) else { return Poll::Ready(None) };
-        for ((p, exec, _), bytes) in files.iter().zip(packed) {
+        let Some(packed) = purebin_machine::Bytes::pack(&files.iter().map(|(_, _, data, at)| &data[at.clone()]).collect::<Vec<_>>()) else { return Poll::Ready(None) };
+        for ((p, exec, _, _), bytes) in files.iter().zip(packed) {
             tree.file_bytes(p, bytes, *exec);
         }
         Poll::Ready(Some(tree.finish()))
