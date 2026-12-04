@@ -701,6 +701,14 @@ impl TreeBuilder {
         self.put(path, Some(Build::Done(Entry::Dir(tree.root))));
     }
 
+    /// What is at `at` in `from` (a file not fetched yet stays so), at
+    /// `path`, shared; false if nothing is there.
+    pub(crate) fn entry_of(&mut self, path: &str, from: &Tree, at: &[u8]) -> bool {
+        let Some(e) = from.entry(at) else { return false };
+        self.put(path, Some(Build::Done(e)));
+        true
+    }
+
     /// A symbolic link at `path` to `target`.
     pub fn symlink(&mut self, path: &str, target: &[u8]) {
         self.put(path, Some(Build::Done(Entry::Link(Rc::from(target)))));

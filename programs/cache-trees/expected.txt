@@ -1,4 +1,5 @@
-the tree: read back the same, 3084 entries
-without /pkg-07: read back the same, 3007 entries
-read back, stored again: read back the same, 3007 entries
+the tree: read back the same, 3002 files
+without /pkg-07: read back the same, 2927 files
+read back, stored again: read back the same, 2927 files
+a file written beside unwritten ones (exit 0): the rest kept as they were
 sum: 3001 files, 1146495 bytes, fnv 158750c534a0557c

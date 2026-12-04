@@ -49,7 +49,12 @@ static int walk(const char *dir) {
     return 0;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc > 1) { // writes `argv[1]` instead
+        int fd = open(argv[1], O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd < 0 || write(fd, "written\n", 8) != 8) return printf("sum: can't write %s\n", argv[1]), 1;
+        return close(fd), 0;
+    }
     if (walk("/in")) return 1;
     printf("sum: %lu files, %lu bytes, fnv %016llx\n", files, bytes, fnv);
     return 0;

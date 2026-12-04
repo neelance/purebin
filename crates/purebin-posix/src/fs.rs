@@ -766,6 +766,12 @@ impl Files {
     /// The directory at `p` (normalized) as the run's input has it, if
     /// `p` is in an input: a subtree of the tree the run was given
     /// (shared, not copied; what the run wrote isn't in it).
+    /// What is at `p` (normalized) in the input mounted there, shared
+    /// into `b` at `at`: false if there's no input there.
+    fn input_entry(&self, p: &[u8], at: &str, b: &mut TreeBuilder) -> bool {
+        self.with_mount_at(p, |m| m.shows.is_some_and(|s| b.entry_of(at, &s.tree(), &p[m.at.as_bytes().len()..])))
+    }
+
     fn input_tree(&self, p: &[u8]) -> Option<Tree> {
         self.with_mount_at(p, |m| {
             let rel = core::str::from_utf8(&p[m.at.as_bytes().len()..]).ok()?;

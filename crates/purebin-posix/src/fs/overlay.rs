@@ -382,6 +382,12 @@ impl Files {
             } else {
                 if layered.is_none() {
                     self.kept_from_input(&p);
+                    // The input's file, shared: its bytes needn't be here
+                    // (a cache hit's, fetched when opened).
+                    if self.input_entry(&p, &at, b) {
+                        any = true;
+                        continue;
+                    }
                 }
                 let bytes = fs.contents(node).or_else(|| super::read_all(fs, node).ok().and_then(|d| purebin_machine::Bytes::copy_of(&d))).unwrap_or(purebin_machine::Bytes::EMPTY);
                 b.file_bytes(&at, bytes, st.mode & 0o111 != 0);

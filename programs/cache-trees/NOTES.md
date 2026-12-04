@@ -11,7 +11,8 @@ chunks are the first tree's. Each is stored under a key made from its
 hash (`Cache::put_named_tree`, as `purebin_git` stores a checkout) and
 read back (`Cache::named_tree`, which always asks the host: no tree is
 kept in memory for it); the output says whether what was read has the
-tree's hash (known from the manifest, without the files' bytes).
+tree's hash (known from the manifest, without the files' bytes), and
+how many files it has (counted without fetching any).
 `expected.txt` was written by hand.
 
 Then the second tree as read back, none of its files here (nothing has
@@ -19,6 +20,13 @@ read its packs yet), is stored again under a key of its own and read
 back: a tree from the cache is stored by where the cache has its files
 (`Fetch::stored_at`: a pack and an offset), not by their bytes, as a
 run's output holding a hit's files is (`purebin_posix::fs::under`).
+
+Then `sum` runs over that tree read back and stored again (none of its
+files here) with an argument: it writes that file (`/in/pkg-03/lib/new.txt`)
+and exits. Its output is all of `/in` (`purebin_posix::fs::under`): the
+files it didn't write are the input's, shared, not copied (a copy of one
+not fetched yet would be empty), so the output hashes as the tree with
+the new file.
 
 Then `sum` (`user/sum.c`, in the tree at `/bin/sum`) runs from the first
 tree read back, mounted at `/in`: its binary's bytes are fetched before

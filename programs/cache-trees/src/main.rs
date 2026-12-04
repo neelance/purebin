@@ -49,8 +49,17 @@ fn setup(k: &mut Kernel) {
     // `sum` from the first tree read back, over it: its binary and every
     // file it opens are fetched then.
     let sum = Tool::new(k, "/in/bin/sum", &["/in"], c_syscalls).run(&[], &[read[0].into()]);
+    // `sum` writing a file beside others over the tree read back and
+    // stored again (none of its files here), its output all of `/in`:
+    // the files it didn't write are the input's, not fetched (else
+    // empty).
+    let writer = Tool::new(k, "/in/bin/sum", &["/in"], c_syscalls);
+    writer.keep(purebin_posix::fs::under(&["/in"]));
+    let wrote = writer.run(&["/in/pkg-03/lib/new.txt"], &[again.into()]);
+    let expected = again.tree.file("/pkg-03/lib/new.txt", b"written\n").hash();
+    let kept: &'static Kept = alloc::boxed::Box::leak(alloc::boxed::Box::new(Kept { run: wrote, expected, status: RefCell::new(None) }));
     let codes: Vec<&'static dyn ExitCode> = read.iter().map(|r| *r as &'static dyn ExitCode).collect();
-    k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(purebin_posix::graph::first_failure(&codes)), purebin_posix::evaluate(again), purebin_posix::evaluate(sum)], |_, _| {}));
+    k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(purebin_posix::graph::first_failure(&codes)), purebin_posix::evaluate(again), purebin_posix::evaluate(kept), purebin_posix::evaluate(sum)], |_, _| {}));
 }
 
 /// What `sum` (musl, stdio) calls, of process `p`.
@@ -81,6 +90,36 @@ fn tree() -> Tree {
     b.file_bytes("/large.bin", purebin_machine::Bytes::copy_of(&[7; 400 << 10]).expect("memory"), false);
     b.symlink("/pkg-01/link", b"lib/f0001.js");
     b.finish()
+}
+
+/// Whether a run's output at `/in` hashes as `expected`, reported once
+/// it's there.
+struct Kept {
+    run: &'static purebin_posix::run::Run,
+    expected: [u8; 32],
+    status: RefCell<Option<u32>>,
+}
+
+impl Node for Kept {
+    fn ready(&self) -> bool {
+        self.status.borrow().is_some()
+    }
+    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
+        each(self.run);
+    }
+    fn advance(&self) -> Step {
+        let Some((code, out)) = self.run.outcome() else { return Step::Waits };
+        let same = out.subtree("/in").is_some_and(|t| t.hash() == self.expected);
+        println!("a file written beside unwritten ones (exit {code}): the rest {}", if same { "kept as they were" } else { "changed" });
+        *self.status.borrow_mut() = Some(if code == 0 && same { 0 } else { 1 });
+        Step::Moved
+    }
+}
+
+impl ExitCode for Kept {
+    fn status(&self) -> Option<u32> {
+        *self.status.borrow()
+    }
 }
 
 /// A stored tree read back under its key: the same tree (its hash) or
@@ -117,8 +156,9 @@ impl Node for ReadBack {
         let Poll::Ready(found) = self.cache.named_tree(&lookup, &self.key) else { return Step::WaitsOutside };
         *self.lookup.borrow_mut() = None;
         let same = found.as_ref().is_some_and(|t| t.hash() == self.tree.hash());
-        let files = found.as_ref().map_or(0, |t| t.walk().len());
-        println!("{}: read back {}, {files} entries", self.name, if same { "the same" } else { "something else" });
+        // Counted without fetching them: none is here before `sum`.
+        let files = found.as_ref().map_or(0, |t| t.files().len());
+        println!("{}: read back {}, {files} files", self.name, if same { "the same" } else { "something else" });
         *self.status.borrow_mut() = Some(if same { 0 } else { 1 });
         *self.got.borrow_mut() = found;
         Step::Moved
