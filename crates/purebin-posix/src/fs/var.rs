@@ -145,6 +145,9 @@ impl FileSystem for Shows {
     fn content_hash(&self, node: usize) -> Option<[u8; 32]> {
         self.get().content_hash(node)
     }
+    fn stored_at(&self, node: usize) -> Option<Vec<u8>> {
+        self.get().stored_at(node)
+    }
     fn readlink(&self, node: usize) -> Option<Rc<[u8]>> {
         self.get().readlink(node)
     }

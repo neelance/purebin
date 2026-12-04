@@ -2,8 +2,9 @@
 
 Kernel for trees stored in the action cache and read back from the host,
 with no program of its own. The harness makes a tree of 3082 entries
-(3000 small files in 40 directories, which go into packs; a 100 KiB file,
-a blob of its own; a symbolic link), so its manifest is larger than a
+(3000 small files in 40 directories, which go into packs; a 400 KiB file,
+a blob of its own; a symbolic link: over 1 MiB of blobs, so a tree read
+back has its files fetched when opened, `EAGER`), so its manifest is larger than a
 chunk (`purebin_cache`, `CHUNK`): it is stored in chunks and a
 list of them. The same tree without `/pkg-07` is stored too: most of its
 chunks are the first tree's. Each is stored under a key made from its
@@ -12,6 +13,12 @@ read back (`Cache::named_tree`, which always asks the host: no tree is
 kept in memory for it); the output says whether what was read has the
 tree's hash (known from the manifest, without the files' bytes).
 `expected.txt` was written by hand.
+
+Then the second tree as read back, none of its files here (nothing has
+read its packs yet), is stored again under a key of its own and read
+back: a tree from the cache is stored by where the cache has its files
+(`Fetch::stored_at`: a pack and an offset), not by their bytes, as a
+run's output holding a hit's files is (`purebin_posix::fs::under`).
 
 Then `sum` (`user/sum.c`, in the tree at `/bin/sum`) runs from the first
 tree read back, mounted at `/in`: its binary's bytes are fetched before

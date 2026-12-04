@@ -86,6 +86,14 @@ pub trait Fetch {
     /// [`thread::wake`](purebin_machine::thread::wake) is called with when
     /// they come, or `Err(None)` if they can't be had.
     fn get(&self) -> Result<Bytes, Option<u64>>;
+
+    /// Where a store already holds the bytes, as the store that made this
+    /// fetch names it (the action cache: its pack and the offset in it),
+    /// if one does: a tree holding the file is stored again by this
+    /// reference, without the bytes ([`FileSystem::stored_at`]).
+    fn stored_at(&self) -> Option<Vec<u8>> {
+        None
+    }
 }
 
 /// Where a directory's entries come from when a tree has it only by its
@@ -734,6 +742,12 @@ impl FileSystem for TreeFs {
     fn content_hash(&self, node: usize) -> Option<[u8; 32]> {
         match self.0.entry(node) {
             Entry::File(f) => f.fetch.as_ref().map(|(_, sha)| *sha),
+            _ => None,
+        }
+    }
+    fn stored_at(&self, node: usize) -> Option<Vec<u8>> {
+        match self.0.entry(node) {
+            Entry::File(f) => f.fetch.as_ref().and_then(|(fetch, _)| fetch.stored_at()),
             _ => None,
         }
     }

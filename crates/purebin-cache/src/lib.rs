@@ -540,6 +540,12 @@ impl Cache {
             lines.push(match st.file_type() {
                 S_IFDIR => [&b"d\t"[..], &path].concat(),
                 S_IFLNK => [&b"l\t"[..], &fs.readlink(node).unwrap_or_else(|| Rc::from(&b""[..])), b"\t", &path].concat(),
+                _ if let (Some(at), Some(sha)) = (fs.stored_at(node), fs.content_hash(node)) => {
+                    // A file of a tree read from here (a hit's output, in
+                    // a later run's): where it is already, not its bytes.
+                    let file = Ref { hash: hex(&sha).into_bytes(), size: st.size as u64 };
+                    [format!("p\t{:o}\t", st.mode & 0o7777).as_bytes(), &file.text(), b"\t", &at, b"\t", &path].concat()
+                }
                 _ => {
                     // Trees and outputs have their files' bytes in memory:
                     // shared with the write, not copied.
@@ -910,6 +916,12 @@ impl Fetch for Part {
             Some(None) => Err(None),
             Some(Some(all)) => Ok(all[self.index].clone()),
         }
+    }
+
+    /// Its blob and offset, as a manifest's `p` line has them.
+    fn stored_at(&self) -> Option<Vec<u8>> {
+        let at = self.blob.parts.borrow()[self.index].start;
+        Some([&self.blob.r.text()[..], format!(" {at}").as_bytes()].concat())
     }
 }
 

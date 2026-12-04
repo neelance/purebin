@@ -142,7 +142,9 @@ To write a kernel for a program, read `README.md` first.
     memory; reads and writes queued, done when devices are polled in
     rounds of gRPC calls (`cycle.rs`), a lookup (`Lookup`) computed again
     until it has what it asked for; a hit's tree read by its manifest, a
-    pack when a file in it is opened; `remote` (the kernel's end of the
+    pack when a file in it is opened, and stored again (a later run's
+output holding it) by where its files are (`Fetch::stored_at`), not
+their bytes; `remote` (the kernel's end of the
     proxy to the remote cache, `bin/cache-proxy` from `user/`: Rust std,
     tokio and h2, carrying the kernel's gRPC calls, large reads
     zstd-compressed and decompressed there; batches and answers through

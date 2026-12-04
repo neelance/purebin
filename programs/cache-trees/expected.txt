@@ -1,3 +1,4 @@
 the tree: read back the same, 3084 entries
 without /pkg-07: read back the same, 3007 entries
-sum: 3001 files, 839295 bytes, fnv 2c4fa7246676e57c
+read back, stored again: read back the same, 3007 entries
+sum: 3001 files, 1146495 bytes, fnv 158750c534a0557c
