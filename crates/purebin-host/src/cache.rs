@@ -30,7 +30,10 @@
 //!   blob for many, as each blob is a write on the server), trees'
 //!   manifests (`d`; `f` with mode and blob; `p` with mode, the file's
 //!   own hash and size, its pack and offset; `l` with target; one line
-//!   per path, sorted; no times), and runs' shapes (below). Records and
+//!   per path, in path order; no times; one over 64 KiB cut into chunks,
+//!   listed by `c` lines with their first path: a package removed from
+//!   `node_modules` changes a chunk or two, not the whole manifest), and
+//!   runs' shapes (below). Records and
 //!   manifests refer to a blob by its hash and size (`<sha256> <size>`:
 //!   a remote cache reads a blob by both);
 //! - `ac/<sha256>`: records under keys made from what they're about:
@@ -133,6 +136,11 @@ macro_rules! host_cache {
 const PACKED: usize = 64 << 10;
 /// A pack's most bytes.
 const PACK_MAX: usize = 4 << 20;
+/// A manifest's chunks' expected size ([`Cache::put_lines`]); a manifest
+/// of up to this many bytes is one blob.
+const CHUNK: usize = 64 << 10;
+/// A chunk's most bytes.
+const CHUNK_MAX: usize = 1 << 20;
 
 /// The action cache (see the [module docs](self)).
 pub struct Cache {
@@ -542,30 +550,71 @@ impl Cache {
                 }
             }
         }
-        lines.sort();
-        let mut manifest = Vec::new();
-        for l in lines {
-            manifest.extend_from_slice(&l);
-            manifest.push(b'\n');
+        lines.sort_by(|a, b| line_path(a).cmp(line_path(b)));
+        Ok(self.put_lines(lines, 0))
+    }
+
+    /// Stores a manifest's lines (sorted by path); the reference of its
+    /// root. A manifest of up to [`CHUNK`] bytes is one blob; a larger one
+    /// is cut into chunks, after a line whose path's hash is below its
+    /// share (its length over `CHUNK`: chunks of about `CHUNK` bytes,
+    /// whatever the lines), or at [`CHUNK_MAX`] bytes. A cut depends on
+    /// its line alone, so removing a directory's lines (a package) changes
+    /// the chunk around them, and the others are the same blobs again.
+    /// The chunks are listed (`c` lines: the chunk and its first path),
+    /// and the list is stored the same way (`level` salts its cuts).
+    fn put_lines(&self, lines: Vec<Vec<u8>>, level: u8) -> Ref {
+        let joined = |lines: &[Vec<u8>]| -> Vec<u8> {
+            let mut r = Vec::new();
+            for l in lines {
+                r.extend_from_slice(l);
+                r.push(b'\n');
+            }
+            r
+        };
+        if lines.iter().map(|l| l.len() + 1).sum::<usize>() <= CHUNK {
+            return self.put_blob(joined(&lines));
         }
-        Ok(self.put_blob(manifest))
+        let mut list = Vec::new();
+        let (mut chunk, mut first) = (Vec::new(), 0);
+        for (i, line) in lines.iter().enumerate() {
+            chunk.extend_from_slice(line);
+            chunk.push(b'\n');
+            let h = sha256(&[&[level][..], line_path(line)].concat());
+            let x = u64::from_be_bytes(h[..8].try_into().unwrap_or_default()) as u128;
+            let cut = x < ((line.len() + 1) as u128) * (1u128 << 64) / CHUNK as u128;
+            if cut || chunk.len() >= CHUNK_MAX || i + 1 == lines.len() {
+                let r = self.put_blob(core::mem::take(&mut chunk));
+                list.push([&b"c\t"[..], &r.text(), b"\t", line_path(&lines[first])].concat());
+                first = i + 1;
+            }
+        }
+        // A list no shorter than half its lines (cuts after most lines:
+        // never with these sizes) would not end: one blob instead.
+        if list.len() * 2 > lines.len() {
+            return self.put_blob(joined(&lines));
+        }
+        self.put_lines(list, level + 1)
     }
 
     /// The tree whose manifest `manifest` refers to ([`Ref`]): its
-    /// manifest, then every blob its files are in at once (their own, or
-    /// packs: each read once, its files slices of it).
+    /// manifest (its chunks, [`put_lines`](Self::put_lines)), and every
+    /// blob its files are in, each asked for as soon as a line names it
+    /// (their own, or packs: each read once, its files slices of it).
     fn tree(&self, l: &Rc<Lookup>, manifest: &[u8]) -> Poll<Option<Tree>> {
         let Some(r) = Ref::parse(manifest) else { return Poll::Ready(None) };
         let Some(manifest) = l.blob(&r) else { return Poll::Pending };
         let Some(manifest) = manifest else { return Poll::Ready(None) };
+        let mut lines = Vec::new();
+        let Some(mut pending) = manifest_lines(l, manifest, &mut lines) else { return Poll::Ready(None) };
         let mut tree = TreeBuilder::new();
         let path = |p: &[u8]| alloc::string::String::from_utf8_lossy(&[b"/", p].concat()).into_owned();
         // The files' contents, packed into one block of frames (each ELF
         // file on a page of its own: mappable), each file holding its part.
         let mut files = Vec::new();
-        let mut pending = false;
         let exec = |mode: &[u8]| core::str::from_utf8(mode).ok().and_then(|m| u32::from_str_radix(m, 8).ok()).is_some_and(|m| m & 0o111 != 0);
-        for line in manifest.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
+        for (chunk, range) in &lines {
+            let line = &chunk[range.clone()];
             let fields = if line.starts_with(b"p\t") { 5 } else { 4 };
             let f: Vec<&[u8]> = line.splitn(fields, |&b| b == b'\t').collect();
             // The blob a file is in, and where in it.
@@ -762,6 +811,44 @@ impl Ref {
     fn path(&self) -> Vec<u8> {
         [&b"cas/"[..], &self.hash].concat()
     }
+}
+
+/// A manifest line's path: its last field (`d`: the second; `l`, `c`:
+/// the third; `f`: the fourth; `p`: the fifth).
+fn line_path(line: &[u8]) -> &[u8] {
+    let fields = match line.first() {
+        Some(b'd') => 2,
+        Some(b'l' | b'c') => 3,
+        Some(b'p') => 5,
+        _ => 4,
+    };
+    line.splitn(fields, |&b| b == b'\t').nth(fields - 1).unwrap_or(&[])
+}
+
+/// The lines of manifest blob `data` into `out` (each as its blob and
+/// where in it), its chunks' lines in place of their `c` lines
+/// ([`Cache::put_lines`]), as far as they're read: `Some(true)` while a
+/// chunk is asked for, `None` if one is missing or a line damaged.
+fn manifest_lines(l: &Rc<Lookup>, data: Rc<Vec<u8>>, out: &mut Vec<(Rc<Vec<u8>>, core::ops::Range<usize>)>) -> Option<bool> {
+    let mut pending = false;
+    let mut at = 0;
+    for line in data.split(|&b| b == b'\n') {
+        let range = at..at + line.len();
+        at += line.len() + 1;
+        if line.is_empty() {
+            continue;
+        }
+        let Some(rest) = line.strip_prefix(b"c\t") else {
+            out.push((data.clone(), range));
+            continue;
+        };
+        let r = Ref::parse(rest.split(|&b| b == b'\t').next()?)?;
+        match l.blob(&r) {
+            None => pending = true,
+            Some(chunk) => pending |= manifest_lines(l, chunk?, out)?,
+        }
+    }
+    Some(pending)
 }
 
 /// The level-2 key (hex) of a result of level-1 key `l1` with shape

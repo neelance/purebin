@@ -105,6 +105,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "cache-trees"
+version = "0.1.0"
+dependencies = [
+ "purebin-graph",
+ "purebin-host",
+ "purebin-machine",
+ "purebin-net",
+ "purebin-posix",
+]
+
+[[package]]
 name = "cancel-run"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,11 @@
+[package]
+name = "cache-trees"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+purebin-graph = { path = "../../crates/purebin-graph" }
+purebin-machine = { path = "../../crates/purebin-machine" }
+purebin-posix = { path = "../../crates/purebin-posix" }
+purebin-host = { path = "../../crates/purebin-host" }
+purebin-net = { path = "../../crates/purebin-net" }

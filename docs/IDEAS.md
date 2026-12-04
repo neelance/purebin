@@ -175,8 +175,12 @@ Reference paths are relative to the upstream repositories:
 - **A remote cache** (S3, GCS): a host-side cache service in xtask, with
   the local directory in front; see the design notes from the cache
   discussion (no credentials, TLS or real time in the kernel).
-- **Lazy trees**: a hit copies the whole tree into RAM; a file system
-  reading blobs on demand would make big trees cheap.
+- **Lazy trees**: a hit reads the whole tree into RAM (afilio's
+  `node_modules`: 1.9 GB, though nothing uses it); a file system
+  reading blobs on demand would make big trees cheap. A manifest's
+  chunks name their first paths, so a directory's lines are a range of
+  chunks, read when it's opened; its tree hash would come from its
+  lines' file hashes (or a hash in its `d` line), not its bytes.
 
 
 ## Networking
