@@ -12,6 +12,9 @@
 //! share the directory with QEMU. Nothing else decides what a kernel sees
 //! of the host.
 //!
+//! With `host_dir!(path, git_files)` the directory has only the files git
+//! lists (tracked, and untracked unless ignored; not `.git`).
+//!
 //! xtask hashes the directory as a Merkle tree (`xtask/src/host_tree.rs`):
 //! each directory's listing an object named by its hash, the root's hash
 //! in a file, written again when FSEvents says something changed. All
@@ -57,20 +60,27 @@ pub const CHECK_MS: u64 = 100;
 /// A host directory declared by [`host_dir!`](crate::host_dir): the record
 /// xtask finds in the kernel image. The source file that declared it
 /// (`file!()`), the path relative to that file's directory (256 bytes
-/// each, NUL-padded), then the 9P mount tag (32 bytes, derived from both).
+/// each, NUL-padded), the 9P mount tag (32 bytes, derived from both and
+/// the files), then which files (8 bytes: empty for all, `git` for git's).
 #[repr(C)]
 pub struct HostDir {
     file: [u8; 256],
     path: [u8; 256],
     tag: [u8; 32],
+    files: [u8; 8],
 }
 
 impl HostDir {
-    /// The record for `path`, relative to the directory of source `file`.
-    pub const fn new(file: &str, path: &str) -> HostDir {
+    /// The record for `path`, relative to the directory of source `file`,
+    /// with `files`: `""` (all) or `"git"` (what `git ls-files` lists).
+    pub const fn new(file: &str, path: &str, files: &str) -> HostDir {
         assert!(file.len() < 256 && !path.is_empty() && path.len() < 256, "host_dir!: path must be 1 to 255 bytes");
-        let tag = purebin_machine::record::hashed_name(b"pb", &[file.as_bytes(), path.as_bytes()]);
-        HostDir { file: purebin_machine::record::padded(file), path: purebin_machine::record::padded(path), tag }
+        let tag = if files.is_empty() {
+            purebin_machine::record::hashed_name(b"pb", &[file.as_bytes(), path.as_bytes()])
+        } else {
+            purebin_machine::record::hashed_name(b"pb", &[file.as_bytes(), path.as_bytes(), files.as_bytes()])
+        };
+        HostDir { file: purebin_machine::record::padded(file), path: purebin_machine::record::padded(path), tag, files: purebin_machine::record::padded(files) }
     }
 
     fn tag(&self) -> &[u8] {
@@ -85,10 +95,19 @@ impl HostDir {
 /// Declares a host directory for [`purebin_host::Host`](crate::Host):
 /// `host_dir!("../share")`, relative to the current file (as for
 /// `include_bytes!`). xtask shares it with QEMU (read-only).
+///
+/// `host_dir!("../../..", git_files)`: only the files git lists (`git
+/// ls-files --cached --others --exclude-standard`: tracked, and untracked
+/// unless ignored; not `.git`), as the directory's repository says
+/// (its `.gitignore` files, `.git/info/exclude`, its index; not the
+/// host's git configuration). Directories with none of them aren't there.
 #[macro_export]
 macro_rules! host_dir {
     ($path:literal) => {{
-        ::purebin_machine::record!(".purebin_host_dirs", $crate::HostDir, $crate::HostDir::new(file!(), $path))
+        ::purebin_machine::record!(".purebin_host_dirs", $crate::HostDir, $crate::HostDir::new(file!(), $path, ""))
+    }};
+    ($path:literal, git_files) => {{
+        ::purebin_machine::record!(".purebin_host_dirs", $crate::HostDir, $crate::HostDir::new(file!(), $path, "git"))
     }};
 }
 

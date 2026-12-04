@@ -452,7 +452,7 @@ Where to read on:
 | commands that change a tree one after another | a chain of runs, each one's input the last one's output (`purebin_posix::fs::under`) | `programs/git-clone` |
 | an input the harness builds, edited while a program runs | `purebin_posix::fs::Source` | `programs/trees`, `programs/reads` |
 | versions of an input, one after another (a test of what reruns) | `purebin_timeline::Timeline`, `purebin_timeline::steps` | `programs/devserver`, `programs/codegen` |
-| read a host directory | `purebin_host::Host`, `host_dir!` | `programs/hostfs` |
+| read a host directory | `purebin_host::Host`, `host_dir!` (`host_dir!(path, git_files)`: only the files git lists) | `programs/hostfs` |
 | a server, restarted when what it read changed | `tool.run` named with `k.serve`; `net.serving(port, run)`, an input of its clients' runs | `programs/devserver` (its server) |
 | keep an input's last good value when it fails | `purebin_posix::fs::last_ready(var)` | `programs/last-ready`, `programs/devserver` |
 | reuse results across boots | `purebin_host::cache` (`cache.use_for_runs()`: the engine of every run) | `programs/cache-hits` |

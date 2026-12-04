@@ -324,7 +324,7 @@ fn qemu(records: &Records, cache_dir: &Path, fresh: bool, tmp: &Path, opts: &Opt
         cmd.args(["-device", "virtio-net-device,netdev=net0"]);
         Some(g)
     };
-    for (i, (dir, tag)) in shares.iter().enumerate() {
+    for (i, host_tree::Dir { path: dir, tag, .. }) in shares.iter().enumerate() {
         // QEMU option values escape a comma by doubling it.
         let path = dir.display().to_string().replace(',', ",,");
         cmd.arg("-fsdev").arg(format!("local,id=host{i},path={path},security_model=none,readonly=on"));
@@ -627,13 +627,14 @@ fn outbound_hosts(records: &Records) -> Vec<String> {
 
 /// The host directories a kernel declares (`purebin_machine::host_dir!`): records of
 /// the declaring source file (`file!()`, 256 bytes), the path relative to its
-/// directory (256 bytes) and a 9P mount tag (32 bytes) in its
-/// `.purebin_host_dirs` section. Returns each directory (resolved,
-/// must exist) with its tag, without duplicates.
-fn host_dirs(records: &Records) -> Result<Vec<(PathBuf, String)>, String> {
-    let mut dirs: Vec<(PathBuf, String)> = Vec::new();
-    for rec in records.of(".purebin_host_dirs", 544) {
-        let (file, path, tag) = (field(&rec[..256]), field(&rec[256..512]), field(&rec[512..]));
+/// directory (256 bytes), a 9P mount tag (32 bytes) and which files (8
+/// bytes: empty for all, `git` for git's) in its `.purebin_host_dirs`
+/// section. Returns each directory (resolved, must exist) with its tag,
+/// without duplicates.
+fn host_dirs(records: &Records) -> Result<Vec<host_tree::Dir>, String> {
+    let mut dirs: Vec<host_tree::Dir> = Vec::new();
+    for rec in records.of(".purebin_host_dirs", 552) {
+        let (file, path, tag, files) = (field(&rec[..256]), field(&rec[256..512]), field(&rec[512..544]), field(&rec[544..]));
         // `file!()` is relative to the workspace root.
         let base = &records.source_root;
         let dir = base.join(&file).parent().unwrap_or(base).join(&path);
@@ -641,8 +642,13 @@ fn host_dirs(records: &Records) -> Result<Vec<(PathBuf, String)>, String> {
         if !dir.is_dir() {
             return Err(format!("host_dir!(\"{path}\"): {} is not a directory", dir.display()));
         }
-        if !dirs.iter().any(|(_, t)| *t == tag) {
-            dirs.push((dir, tag));
+        let git = match files.as_str() {
+            "" => false,
+            "git" => true,
+            other => return Err(format!("host_dir!(\"{path}\"): unknown files `{other}`")),
+        };
+        if !dirs.iter().any(|d| d.tag == tag) {
+            dirs.push(host_tree::Dir { path: dir, tag, git });
         }
     }
     Ok(dirs)
