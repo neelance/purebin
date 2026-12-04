@@ -63,7 +63,7 @@ pub use dev::Dev;
 pub use generated::Generated;
 pub use reads::Reads;
 pub use source::Source;
-pub use tree::{Fetch, Item, Listed, Listing, Tree, TreeBuilder, TreeFs};
+pub use tree::{Conflict, Fetch, Item, Listed, Listing, Tree, TreeBuilder, TreeFs};
 pub use var::{LastReady, Subtree, Var, at, last_ready};
 
 /// What [`Files::mount`] takes: an input, a variable holding trees

@@ -84,7 +84,7 @@ use core::cell::{Cell, RefCell};
 
 use purebin_posix::run::{In, Run, Tool};
 use purebin_graph::{Node, Step};
-use purebin_posix::fs::{Item, Tree, Var};
+use purebin_posix::fs::{Tree, Var};
 
 /// What identifies a run: its tool, arguments and inputs.
 type Id = (usize, Vec<String>, Vec<usize>);
@@ -256,29 +256,23 @@ impl Map {
     }
 }
 
-/// The runs' outputs in one tree; a path written by two runs is a
-/// conflict. Directories may be
-/// shared.
+/// The runs' outputs in one tree, shared (nothing fetched); a path
+/// written by two runs is a conflict. Directories may be shared.
 fn merge<'a>(outputs: impl Iterator<Item = (String, &'a Tree)>) -> Result<Tree, String> {
     let mut merged = Tree::empty();
-    // Who wrote each file and link.
-    let mut owners: BTreeMap<String, String> = BTreeMap::new();
+    let mut earlier: Vec<(String, &Tree)> = Vec::new();
     for (label, out) in outputs {
         let who = format!("`{label}`");
-        for (path, item) in out.walk() {
-            let there = merged.get(&path);
-            let owner = || owners.get(&path).cloned().unwrap_or_default();
-            match (item, there) {
-                (Item::Dir, None) => merged = merged.dir(&path),
-                (Item::Dir, Some(Item::Dir)) => {}
-                (Item::Dir, Some(_)) => return Err(format!("conflict at {path}: a directory from {who}, a file from {}", owner())),
-                (_, Some(Item::Dir)) => return Err(format!("conflict at {path}: a file from {who}, a directory from another")),
-                (_, Some(_)) => return Err(format!("conflict at {path}: from {} and from {who}", owner())),
-                (Item::File { bytes, exec }, None) => merged = merged.file_bytes(&path, bytes, exec),
-                (Item::Link(target), None) => merged = merged.symlink(&path, &target),
+        merged = merged.merge(out).map_err(|c| {
+            let path = &c.path;
+            let owner = earlier.iter().find(|(_, t)| t.contains(path)).map_or(String::new(), |(w, _)| w.clone());
+            match (c.dir_here, c.dir_there) {
+                (false, true) => format!("conflict at {path}: a directory from {who}, a file from {owner}"),
+                (true, false) => format!("conflict at {path}: a file from {who}, a directory from {owner}"),
+                _ => format!("conflict at {path}: from {owner} and from {who}"),
             }
-            owners.insert(path, who.clone());
-        }
+        })?;
+        earlier.push((who, out));
     }
     Ok(merged)
 }

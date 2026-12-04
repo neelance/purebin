@@ -305,6 +305,18 @@ fn put(dir: &Dir, path: &[Rc<[u8]>], entry: Option<Entry>) -> Dir {
     Dir { entries, ..Dir::default() }
 }
 
+/// Where two trees [merged](Tree::merge) both have something, not a
+/// directory in both.
+#[derive(Debug)]
+pub struct Conflict {
+    /// Its path (absolute).
+    pub path: String,
+    /// Whether the tree merged into has a directory there.
+    pub dir_here: bool,
+    /// Whether the tree merged in has a directory there.
+    pub dir_there: bool,
+}
+
 impl Tree {
     /// A tree with nothing in it.
     pub fn empty() -> Tree {
@@ -529,6 +541,31 @@ impl Tree {
         let mut out = Vec::new();
         go(&self.root, "", &mut out);
         out
+    }
+
+    /// True if something is at `path` (nothing fetched).
+    pub fn contains(&self, path: &str) -> bool {
+        self.entry(path.as_bytes()).is_some()
+    }
+
+    /// This tree with `other`'s contents added, both shared, nothing
+    /// fetched: directories in both are merged, anything else in both
+    /// (even the same) is a [`Conflict`].
+    pub fn merge(&self, other: &Tree) -> Result<Tree, Conflict> {
+        fn go(here: &Dir, there: &Dir, at: &str) -> Result<Rc<Dir>, Conflict> {
+            let mut entries = here.entries().into_owned();
+            for (name, e) in there.entries().iter() {
+                let path = alloc::format!("{at}/{}", core::str::from_utf8(name).unwrap_or("?"));
+                let merged = match (entries.get(name), e) {
+                    (None, _) => e.clone(),
+                    (Some(Entry::Dir(a)), Entry::Dir(b)) => Entry::Dir(go(a, b, &path)?),
+                    (Some(h), _) => return Err(Conflict { path, dir_here: matches!(h, Entry::Dir(_)), dir_there: matches!(e, Entry::Dir(_)) }),
+                };
+                entries.insert(name.clone(), merged);
+            }
+            Ok(Rc::new(Dir { entries, ..Dir::default() }))
+        }
+        Ok(Tree::of(go(&self.root, &other.root, "")?))
     }
 
     /// The paths of its regular files (absolute, sorted), without fetching
