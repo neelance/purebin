@@ -100,7 +100,7 @@
     r!(nr::CLONE3, purebin_posix::thread::clone3, "like clone (threads only), arguments in struct clone_args; glibc 2.34+ pthread_create"),
     r!(nr::FUTEX, purebin_posix::thread::futex, "WAIT, WAIT_BITSET, WAKE, WAKE_BITSET, REQUEUE, CMP_REQUEUE; others UNSUPPORTED"),
     r!(nr::SET_ROBUST_LIST, purebin_posix::thread::set_robust_list, "checks the length; the list is never walked (no robust mutexes held at thread exit)"),
-    r!(nr::RSEQ, purebin_posix::thread::rseq_unavailable, "ENOSYS: no restartable sequences (glibc works without)"),
+    r!(nr::RSEQ, purebin_posix::unavailable, "ENOSYS: no restartable sequences (glibc works without)"),
     r!(nr::NANOSLEEP, purebin_posix::thread::nanosleep, "blocks the thread; others run meanwhile"),
     r!(nr::CLOCK_NANOSLEEP, purebin_posix::thread::clock_nanosleep, "as nanosleep; TIMER_ABSTIME on monotonic and realtime clocks"),
     r!(nr::SCHED_YIELD, purebin_posix::thread::sched_yield, "switches to the next runnable thread"),

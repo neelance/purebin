@@ -222,14 +222,14 @@ impl Processes {
 
     /// A program named `name` for `elf`, run when an exec handler says so.
     pub fn program(&'static self, k: &mut Kernel, name: &'static str, elf: &'static [u8], setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static) -> &'static Program {
-        self.add_program(k.program(name, elf), setup)
+        self.adopt(k.program(name, elf), setup)
     }
 
     /// As [`program`](Self::program), with the binary at `path` in each
     /// process's files ([`Kernel::program_at`]). An `execve` into it
     /// fails with `ENOENT` if the caller's files don't have it.
     pub fn program_at(&'static self, k: &mut Kernel, name: &'static str, path: &'static str, setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static) -> &'static Program {
-        self.add_program(k.program_at(name, path), setup)
+        self.adopt(k.program_at(name, path), setup)
     }
 
     /// A program made elsewhere (a tool's, [`Tool::program`](crate::run::Tool::program)),
@@ -237,7 +237,8 @@ impl Processes {
     /// gives the syscall table of their `vfork` children (until they
     /// exec). Each of its processes says it [`started`](Self::started).
     pub fn adopt(&'static self, program: &'static Program, setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static) -> &'static Program {
-        self.add_program(program, setup)
+        self.kinds.borrow_mut().push(Kind { program, setup: Rc::new(setup), on_exec: None });
+        program
     }
 
     /// Process `p` of an [adopted](Self::adopt) program, with descriptor
@@ -256,11 +257,6 @@ impl Processes {
     /// `p`'s files.
     fn files_of(&self, p: &Process) -> Option<&'static Files> {
         self.procs.borrow().iter().find(|q| core::ptr::eq(q.program, p)).map(|q| q.files)
-    }
-
-    fn add_program(&'static self, t: &'static Program, setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static) -> &'static Program {
-        self.kinds.borrow_mut().push(Kind { program: t, setup: Rc::new(setup), on_exec: None });
-        t
     }
 
     /// Who decides the `execve`s of `program`'s processes.

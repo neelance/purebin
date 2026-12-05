@@ -347,7 +347,7 @@ pub fn glibc(p: &purebin_machine::Process, fds: &'static crate::fd::Fds, files: 
         FSTAT           => fds.fstat(),
         MPROTECT        => crate::ignore,
         SET_ROBUST_LIST => crate::thread::set_robust_list,
-        RSEQ            => crate::thread::rseq_unavailable,
+        RSEQ            => crate::unavailable, // glibc registers one per thread and works without
         PRLIMIT64       => crate::process::prlimit64,
     });
 }

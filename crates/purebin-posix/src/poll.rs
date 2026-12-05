@@ -41,7 +41,7 @@ use purebin_machine::args::{FdNum, UserPtr};
 use purebin_machine::handler;
 use crate::fd::{EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, O_RDWR, Open, OpenFile, Stat, block_until_ready, new_anon_inode};
 use crate::console::PollFd;
-use crate::time::{Timespec, deadline_after, timespec_ns};
+use crate::time::{Timespec, deadline_after};
 use purebin_machine::clock::uptime_ns;
 use purebin_machine::syscall::{Ctx, Errno};
 
@@ -225,16 +225,10 @@ pub mod handlers {
             if n > 0 {
                 return Ok(n);
             }
-            let deadline = if timeout.is_null() {
-                None
-            } else {
-                let ns = timespec_ns(timeout.read(ctx)?)?;
-                if ns == 0 {
-                    return Ok(0);
-                }
-                Some(uptime_ns().saturating_add(ns))
-            };
-            block_until_ready(ctx, deadline, host);
+            let deadline = if timeout.is_null() { None } else { Some(deadline_after(timeout.read(ctx)?)?) };
+            if deadline.is_none_or(|d| d > uptime_ns()) {
+                block_until_ready(ctx, deadline, host);
+            }
             Ok(0)
         }
     }

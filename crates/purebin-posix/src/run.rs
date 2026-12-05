@@ -158,7 +158,6 @@ enum State {
 /// output not ready) it waits, until a change makes that one succeed.
 pub struct Run {
     tool: &'static Tool,
-    argv: Vec<String>,
     inputs: Vec<In>,
     /// What the engine looks it up and stores it under.
     key: RunKey,
@@ -420,7 +419,7 @@ impl Run {
 
     /// Its arguments, as a command line (for messages).
     pub fn label(&self) -> String {
-        self.argv.join(" ")
+        self.key.argv.join(" ")
     }
 
     /// Its inputs as they are now: each variable's tree's hash (a named

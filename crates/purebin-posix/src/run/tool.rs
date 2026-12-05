@@ -52,8 +52,14 @@ fn set_executing(p: &Process, worker: Option<&'static Worker>) {
 struct Slot(Cell<&'static dyn Var>);
 
 impl Slot {
-    fn new(var: &'static dyn Var) -> &'static Slot {
-        Box::leak(Box::new(Slot(Cell::new(var))))
+    /// Pointed at `input` until [`point`](Self::point)ed elsewhere.
+    fn new(input: In) -> &'static Slot {
+        Box::leak(Box::new(Slot(Cell::new(input.var()))))
+    }
+
+    /// Points it at `input`.
+    fn point(&self, input: In) {
+        self.0.set(input.var());
     }
 }
 
@@ -72,26 +78,6 @@ impl Var for Slot {
     }
     fn as_one(&self) -> bool {
         self.0.get().as_one()
-    }
-}
-
-/// What a pooled image mounts at one point: a slot pointed at each
-/// execution's run's input.
-#[derive(Clone, Copy)]
-struct Pointed(&'static Slot);
-
-impl Pointed {
-    fn new(input: In) -> Pointed {
-        Pointed(Slot::new(input.var()))
-    }
-
-    /// Points it at `input`.
-    fn point(self, input: In) {
-        self.0.0.set(input.var());
-    }
-
-    fn mounted(self) -> Mounted {
-        Mounted::Var(self.0)
     }
 }
 
@@ -416,7 +402,6 @@ impl Tool {
         let key = RunKey { tool: self.position, argv: id.0.clone(), env: self.template.environment(), identity: self.identity.get() };
         let run: &'static Run = Box::leak(Box::new(Run {
             tool: self,
-            argv: id.0.clone(),
             inputs: inputs.to_vec(),
             key,
             state: RefCell::new(State::Asking),
@@ -451,18 +436,18 @@ impl Tool {
         let set_up = |p: &'static Process| {
             let fds = Fds::new(p);
             let points = &self.points;
-            let slots: Vec<Pointed> = inputs.iter().map(|i| Pointed::new(*i)).collect();
+            let slots: Vec<&'static Slot> = inputs.iter().map(|i| Slot::new(*i)).collect();
             // The execution's own trees of its inputs (bound at each start):
             // they can't change under it. What an execution writes goes
             // into its layer, empty at each start (its root's base,
             // like its inputs, stays as it is).
             let root_input = points.first() == Some(&"/");
-            let files = if root_input { Files::new(fds, slots[0].mounted()) } else { Files::new(fds, Mounted::Var(self.root_base().expect("a root"))) };
+            let files = if root_input { Files::new(fds, Mounted::Var(slots[0])) } else { Files::new(fds, Mounted::Var(self.root_base().expect("a root"))) };
             for (at, slot) in points.iter().zip(&slots).skip(usize::from(root_input)) {
                 if self.read_only.borrow().contains(at) {
-                    files.mount_read_only(at, slot.mounted());
+                    files.mount_read_only(at, Mounted::Var(*slot));
                 } else {
-                    files.mount(at, slot.mounted());
+                    files.mount(at, Mounted::Var(*slot));
                 }
             }
             for (at, var) in self.own_files() {
@@ -509,7 +494,7 @@ impl Tool {
                         r.import(exported); // what was read before the snapshot
                     }
                 }
-                let entry = Rc::new(Entry { bytes: run.argv[1..].join("\n").into_bytes(), pos: Cell::new(0), held: Cell::new(take), worker: w, stat: crate::fd::new_anon_inode(crate::fd::S_IFIFO | 0o400) });
+                let entry = Rc::new(Entry { bytes: run.key.argv[1..].join("\n").into_bytes(), pos: Cell::new(0), held: Cell::new(take), worker: w, stat: crate::fd::new_anon_inode(crate::fd::S_IFIFO | 0o400) });
                 w.fds.place(3, crate::fd::Open::new(entry.clone(), crate::fd::O_RDONLY), false);
                 *w.entry.borrow_mut() = Some(entry);
                 if take {
@@ -528,7 +513,7 @@ impl Tool {
                 template.spawn(&argv, set_up, start)
             }
             (None, None) => {
-                let argv: Vec<&str> = run.argv.iter().map(String::as_str).collect();
+                let argv: Vec<&str> = run.key.argv.iter().map(String::as_str).collect();
                 template.spawn(&argv, set_up, start)
             }
         };
@@ -579,7 +564,7 @@ pub(super) struct Worker {
     fds: &'static Fds,
     files: &'static Files,
     /// What its mount points show: pointed at each execution's run's inputs.
-    slots: Vec<Pointed>,
+    slots: Vec<&'static Slot>,
     /// Its image's reads, one set per mount point.
     reads: Vec<&'static Reads>,
     /// This execution's process and run (none between executions).
@@ -650,40 +635,35 @@ impl Worker {
         let label = run.label();
         let ended = program.ended().expect("an exited execution");
         let terminal = run.last.borrow().terminal.clone();
-        // Its bytes shared: the tree keeps them when the image's next
-        // execution empties its layer.
-        let output = if matches!(ended, Ended::Exited(_)) { self.files.output_tree() } else { Tree::empty() };
-        if matches!(ended, Ended::Exited(_)) {
+        let (status, state) = match ended {
+            Ended::Exited(status) => (status, ExecutionState::Exited(status)),
+            Ended::Killed(signal) => (128 + signal, ExecutionState::Exited(128 + signal)),
+            Ended::Aborted(why) => {
+                purebin_machine::klog!("tool {}: `{label}` aborted: {why}", self.tool.name);
+                (EXIT_ABORTED, ExecutionState::Aborted(why))
+            }
+        };
+        // What it wrote, if it exited: its bytes shared (the tree keeps
+        // them when the image's next execution empties its layer).
+        let output = if let Ended::Exited(_) = ended {
             for path in self.files.deleted_inputs() {
                 purebin_machine::klog!("tool {}: `{label}` deleted {path}: not in its output", self.tool.name);
             }
-        }
+            self.files.output_tree()
+        } else {
+            Tree::empty()
+        };
         if let Err(e) = engine().store(&run.key, ended, &output, &self.reads, &terminal) {
             purebin_machine::klog!("tool {}: storing `{label}` failed: errno {}", self.tool.name, e.0);
         }
-        let done = match ended {
-            Ended::Exited(status) => (status, output),
-            Ended::Killed(signal) => (128 + signal, output),
-            Ended::Aborted(why) => {
-                purebin_machine::klog!("tool {}: `{label}` aborted: {why}", self.tool.name);
-                (EXIT_ABORTED, Tree::empty())
-            }
-        };
+        program.release_when_idle();
+        run.last.borrow_mut().state = state;
         if ended == Ended::Aborted(crate::fs::INPUT_LOST) {
-            // No result: it decides again once its input is made again.
-            program.release_when_idle();
-            run.last.borrow_mut().state = ExecutionState::Aborted(crate::fs::INPUT_LOST);
-            run.again(self);
+            run.again(self); // no result: it decides again once its input is made again
             return;
         }
-        program.release_when_idle();
         run.read(self.reads.iter().map(|r| r.export()).collect());
-        run.last.borrow_mut().state = match ended {
-            Ended::Exited(status) => ExecutionState::Exited(status),
-            Ended::Killed(signal) => ExecutionState::Exited(128 + signal),
-            Ended::Aborted(why) => ExecutionState::Aborted(why),
-        };
-        run.ran(self, done);
+        run.ran(self, (status, output));
     }
 
     /// Its execution's process and run, now that it ends.

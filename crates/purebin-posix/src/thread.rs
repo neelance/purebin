@@ -266,12 +266,3 @@ handler! {
         if len != 24 { Err(Errno::EINVAL) } else { Ok(0) }
     }
 }
-
-handler! {
-    /// `rseq(...)`: restartable sequences are not available (`ENOSYS`, as on a
-    /// kernel before 4.18). glibc registers one per thread and works without;
-    /// `sched_getcpu` then makes a syscall instead.
-    pub fn rseq_unavailable(_ctx) -> SysResult {
-        Err(Errno::ENOSYS)
-    }
-}
