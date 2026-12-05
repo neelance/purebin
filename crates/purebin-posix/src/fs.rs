@@ -461,6 +461,16 @@ struct Mount {
     point_in_layer: bool,
     /// An input's trees as the run sees them (`fs`, or what it shows).
     shows: Option<&'static var::Shows>,
+    /// What the run read of it, if it's an input (under the layer)
+    /// ([`inputs`](Files::inputs)).
+    reads: Option<&'static Reads>,
+}
+
+impl Mount {
+    /// What it shows of a variable bound at each run's start (not live).
+    fn bound(&self) -> Option<&'static var::Shows> {
+        self.shows.filter(|s| !s.is_live())
+    }
 }
 
 /// The mount table and the path syscalls of a program and of the processes
@@ -476,15 +486,9 @@ pub struct Files {
     trees: RefCell<Vec<&'static str>>,
     /// Missing system paths that lookups asked for, for the summary.
     missing: RefCell<Vec<Vec<u8>>>,
-    /// The reads of its inputs, one per mount under the layer (the root
-    /// and the variables mounted) ([`inputs`](Files::inputs)).
-    tracked: RefCell<Vec<&'static Reads>>,
     /// The layer its runs write in, over the root and the mounts it
     /// covers (`fs/overlay.rs`).
     layer: Cell<Option<&'static Ram>>,
-    /// What each run is given of the variables it mounted
-    /// ([`mount`](Files::mount)).
-    bound: RefCell<Vec<&'static var::Shows>>,
     /// The variables its program mounted at setup: ready when it starts
     /// ([`run_starting`](purebin_machine::subsystem::Subsystem::run_starting)).
     needs: RefCell<Vec<&'static dyn Node>>,
@@ -519,9 +523,7 @@ impl Files {
             exports: RefCell::default(),
             trees: RefCell::default(),
             missing: RefCell::default(),
-            tracked: RefCell::default(),
             layer: Cell::new(None),
-            bound: RefCell::default(),
             needs: RefCell::default(),
         }));
         purebin_machine::subsystem::register_subsystem_for(fds.process(), files);
@@ -610,7 +612,6 @@ impl Files {
             Mounted::Fs(fs) => (fs, fs, None),
             Mounted::Var(var) => {
                 let bound = var::Shows::bound(var);
-                self.bound.borrow_mut().push(bound);
                 if purebin_machine::subsystem::setting_up().is_none() {
                     self.needs.borrow_mut().push(var); // an input of its program (at setup: the first)
                 }
@@ -630,7 +631,7 @@ impl Files {
     /// they hold now): for the owner of a pooled image that pointed the
     /// variables it mounted at another run's inputs before a start.
     pub fn bind_inputs(&self) {
-        for b in self.bound.borrow().iter() {
+        for b in self.mounts.borrow().iter().filter_map(Mount::bound) {
             b.bind();
         }
     }
@@ -686,11 +687,9 @@ impl Files {
         // Under the layer: an input, whose reads are recorded. A file
         // system (written in place, made at each open): not one.
         let overlaid = var.is_some();
-        if overlaid {
-            self.tracked.borrow_mut().push(Reads::new(fs, latest, var.zip(shows), at.as_bytes()));
-        }
+        let reads = overlaid.then(|| Reads::new(fs, latest, var.zip(shows), at.as_bytes()));
         let read_only = read_only || var.is_some_and(|v| v.tree().name().is_some());
-        self.mounts.borrow_mut().push(Mount { at, fs, under: Under { overlaid, read_only }, point_in_layer, shows });
+        self.mounts.borrow_mut().push(Mount { at, fs, under: Under { overlaid, read_only }, point_in_layer, shows, reads });
         self
     }
 
@@ -700,12 +699,12 @@ impl Files {
     /// opened (content hashes), which links it followed. See [`Reads`].
     /// A tool's executions take them from here.
     pub fn inputs(&self) -> Vec<&'static Reads> {
-        self.tracked.borrow().clone()
+        self.mounts.borrow().iter().filter_map(|m| m.reads).collect()
     }
 
     /// The reads to record for `fs`, if it is tracked.
     fn reads(&self, fs: &dyn FileSystem) -> Option<&'static Reads> {
-        self.tracked.borrow().iter().copied().find(|r| r.is_for(fs))
+        self.mounts.borrow().iter().filter_map(|m| m.reads).find(|r| r.is_for(fs))
     }
 
     /// Sends the file at `path` (as it is when the kernel exits) to the host.
@@ -972,11 +971,13 @@ impl purebin_machine::subsystem::Subsystem for Files {
                 layer.mount_point(m.at.as_bytes());
             }
         }
-        for b in self.bound.borrow().iter() {
-            b.bind(); // the run is given the trees its variables hold now
-        }
-        for r in self.tracked.borrow().iter() {
-            r.clear(); // a new run records afresh
+        for m in self.mounts.borrow().iter() {
+            if let Some(b) = m.bound() {
+                b.bind(); // the run is given the trees its variables hold now
+            }
+            if let Some(r) = m.reads {
+                r.clear(); // a new run records afresh
+            }
         }
     }
 

@@ -106,6 +106,11 @@ impl Shows {
         Box::leak(Box::new(Shows { var, live: true, shown: RefCell::new(None) }))
     }
 
+    /// True if it looks again at every access (not only when bound).
+    pub(super) fn is_live(&self) -> bool {
+        self.live
+    }
+
     /// A run starts (or, live, a look): it sees the variable's tree as it
     /// is now.
     pub(super) fn bind(&self) {
