@@ -262,6 +262,10 @@ impl Var for LastReady {
 pub struct Subtree {
     var: &'static dyn Var,
     path: &'static str,
+    /// The last tree `var` held and the tree at `path` of it: the same
+    /// value while `var` holds the same tree (what was learned of it, its
+    /// version, its identity, is kept).
+    last: RefCell<Option<(Tree, Tree)>>,
 }
 
 /// The tree at `path` (absolute) of what `var` holds ([`Tree::at`]:
@@ -269,7 +273,7 @@ pub struct Subtree {
 /// `var` is. Lives for the rest of the run.
 pub fn at(var: &'static dyn Var, path: &'static str) -> &'static Subtree {
     assert!(path.starts_with('/'), "fs::at: an absolute path: {path}");
-    Box::leak(Box::new(Subtree { var, path }))
+    Box::leak(Box::new(Subtree { var, path, last: RefCell::new(None) }))
 }
 
 impl Node for Subtree {
@@ -283,7 +287,15 @@ impl Node for Subtree {
 
 impl Var for Subtree {
     fn tree(&self) -> Tree {
-        self.var.tree().at(self.path)
+        let base = self.var.tree();
+        if let Some((b, out)) = &*self.last.borrow() {
+            if b.is(&base) {
+                return out.clone();
+            }
+        }
+        let out = base.at(self.path);
+        *self.last.borrow_mut() = Some((base, out.clone()));
+        out
     }
     fn lost(&self) -> bool {
         self.var.lost()

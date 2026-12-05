@@ -101,6 +101,8 @@ struct Later {
     how: How,
     got: OnceCell<Option<Entry>>,
     hash: OnceCell<[u8; 32]>,
+    /// Its [`version`](Tree::version), once computed.
+    version: OnceCell<[u8; 32]>,
 }
 
 enum How {
@@ -114,7 +116,7 @@ enum How {
 
 impl Later {
     fn new(how: How) -> Option<Rc<Later>> {
-        Some(Rc::new(Later { how, got: OnceCell::new(), hash: OnceCell::new() }))
+        Some(Rc::new(Later { how, got: OnceCell::new(), hash: OnceCell::new(), version: OnceCell::new() }))
     }
 
     /// True if it's `other` or comes the same way (from the same).
@@ -134,9 +136,21 @@ enum Id {
     /// Its hash.
     Merkle,
     /// A name ([`Tree::named`]).
-    Named(Rc<str>),
+    Named(Rc<Named>),
     /// The two trees an [`overlay`](Tree::overlay) put together.
     Overlay(Rc<Overlay>),
+}
+
+struct Named {
+    name: Rc<str>,
+    /// Its hash, once computed (a named tree's [`hash`](Tree::hash)).
+    hash: OnceCell<[u8; 32]>,
+}
+
+impl Named {
+    fn new(name: Rc<str>) -> Id {
+        Id::Named(Rc::new(Named { name, hash: OnceCell::new() }))
+    }
 }
 
 struct Overlay {
@@ -520,22 +534,24 @@ impl Tree {
     /// (Its contents' coming changes nothing.)
     #[doc(hidden)]
     pub fn version(&self) -> [u8; 32] {
-        let Some(How::At(..) | How::Overlay(..)) = self.later.as_ref().map(|l| &l.how) else { return self.hash() };
-        let mut h = Sha256::new();
-        match &self.later.as_ref().map(|l| &l.how) {
-            Some(How::At(t, p)) => {
-                h.update(b"at\0");
-                h.update(&t.version());
-                h.update(p);
+        let Some(l) = self.later.as_ref().filter(|l| matches!(l.how, How::At(..) | How::Overlay(..))) else { return self.hash() };
+        *l.version.get_or_init(|| {
+            let mut h = Sha256::new();
+            match &l.how {
+                How::At(t, p) => {
+                    h.update(b"at\0");
+                    h.update(&t.version());
+                    h.update(p);
+                }
+                How::Overlay(a, b) => {
+                    h.update(b"overlay\0");
+                    h.update(&a.version());
+                    h.update(&b.version());
+                }
+                How::Stored(..) => unreachable!(),
             }
-            Some(How::Overlay(a, b)) => {
-                h.update(b"overlay\0");
-                h.update(&a.version());
-                h.update(&b.version());
-            }
-            _ => {}
-        }
-        h.finish()
+            h.finish()
+        })
     }
 
     /// Its root directory; an empty one if it's a file, a link or
@@ -555,7 +571,7 @@ impl Tree {
     /// empty tree stands for (the world: [`world`](crate::run::world)).
     /// An update makes an unnamed tree.
     pub fn named(self, name: impl Into<Rc<str>>) -> Tree {
-        Tree { root: self.root, id: Id::Named(name.into()), later: self.later }
+        Tree { root: self.root, id: Named::new(name.into()), later: self.later }
     }
 
     /// True if its paths are told apart by what is there (its own
@@ -568,7 +584,7 @@ impl Tree {
     /// Its name, if it's named ([`named`](Self::named)).
     pub fn name(&self) -> Option<&Rc<str>> {
         match &self.id {
-            Id::Named(n) => Some(n),
+            Id::Named(n) => Some(&n.name),
             _ => None,
         }
     }
@@ -580,7 +596,7 @@ impl Tree {
     /// [`hash`](Self::hash).
     pub fn identity(&self) -> String {
         match &self.id {
-            Id::Named(name) => alloc::format!("name:{name}"),
+            Id::Named(n) => alloc::format!("name:{}", n.name),
             Id::Merkle => alloc::format!("sha256:{}", purebin_machine::hash::hex(&self.hash())),
             Id::Overlay(o) => o
                 .id
@@ -640,7 +656,7 @@ impl Tree {
                 Tree { root: None, id: Id::Merkle, later: Later::new(How::At(from, path)) }
             }
             Id::Merkle => Tree { root: self.entry(p), id: Id::Merkle, later: None },
-            Id::Named(n) => Tree { root: self.entry(p), id: Id::Named(Rc::from(alloc::format!("{n}/{}", String::from_utf8_lossy(p)))), later: None },
+            Id::Named(n) => Tree { root: self.entry(p), id: Named::new(Rc::from(alloc::format!("{}/{}", n.name, String::from_utf8_lossy(p)))), later: None },
             Id::Overlay(o) => {
                 let mut cur = o.upper.root();
                 for name in components(p) {
@@ -822,19 +838,20 @@ impl Tree {
                 && !self.settle()
                 && let Ok(hash) = load.hash_at(p)
             {
+                let _ = l.hash.set(hash);
                 return hash;
             }
         }
         assert!(!self.pending(), "tree: its contents aren't here yet: no hash");
-        match (self.name(), &self.root()) {
-            (Some(name), _) => {
+        match (&self.id, &self.root()) {
+            (Id::Named(n), _) => *n.hash.get_or_init(|| {
                 let mut h = Sha256::new();
                 h.update(b"named\0");
-                h.update(name.as_bytes());
+                h.update(n.name.as_bytes());
                 h.finish()
-            }
-            (None, Some(e)) => e.hash(),
-            (None, None) => nothing_hash(),
+            }),
+            (_, Some(e)) => e.hash(),
+            (_, None) => nothing_hash(),
         }
     }
 
