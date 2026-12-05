@@ -39,6 +39,8 @@ fn setup(k: &mut Kernel) {
             CLONE          => procs.clone(),
             EXECVE         => procs.execve(),
             WAIT4          => procs.wait4(),
+            WAITID         => procs.waitid(),
+            SOCKETPAIR     => purebin_net::Sockets::new(purebin_net::Net::new(), fds).socketpair(),
         });
     });
 

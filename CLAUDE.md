@@ -95,7 +95,7 @@ To write a kernel for a program, read `README.md` first.
     `fs/dev.rs`: `/dev/null` and `/dev/zero`; `fs/generated.rs`: files
     made by the kernel at each open, like `/proc`), `poll` eventfd/epoll,
     `spawn` (`Processes`: posix_spawn/vfork children, fork (memory copied
-    at once), `execve` decided by the program's exec handler, `wait4`; a
+    at once), `execve` decided by the program's exec handler, `wait4`, `waitid`; a
     child's files are its parent's, every setup gets `(p, fds, files)`;
     the first process: `procs.process(p, root, setup)`, or a tool's:
     `procs.adopt(tool.program(), ..)`, `procs.started(p, fds, files)`
@@ -134,7 +134,7 @@ To write a kernel for a program, read `README.md` first.
     `console` for fd 1/2 without a table, mem, process, thread, time,
     signal, random (`host_entropy!`).
   - `purebin-net`: TCP sockets between programs (a `Net` namespace,
-    `Sockets` per program; `host.rs`: ports reachable from the host,
+    `Sockets` per program; `socketpair`, a connected pair in no `Net`; `host.rs`: ports reachable from the host,
     virtio-net + smoltcp, `host_port!`, `outbound!`).
   - `purebin-cache`: an action cache on the host, the engine of runs a
     harness picks (`purebin_cache::open(k, net, host_cache!())`,

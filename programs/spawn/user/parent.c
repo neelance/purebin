@@ -1,11 +1,13 @@
 // Starts a child with posix_spawn (vfork + exec), its stdout a pipe;
 // reads what it wrote, waits for it. Then an exec the harness refuses,
-// and fork: the child changes its copy of memory, then execs.
+// and fork: the child changes its copy of memory, talks with the parent
+// over a socketpair, then execs; the parent waits with waitid.
 #include <errno.h>
 #include <fcntl.h>
 #include <spawn.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -37,16 +39,30 @@ int main(void) {
     printf("posix_spawn /usr/bin/nope: %s\n", strerror(r));
 
     static volatile int shared = 1;
+    int sv[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) { perror("socketpair"); return 1; }
     fflush(stdout);
     pid = fork();
     if (pid < 0) { perror("fork"); return 1; }
     if (pid == 0) {
         shared = 2;
+        char ping[5] = {0};
+        if (read(sv[1], ping, 4) == 4 && strcmp(ping, "ping") == 0) write(sv[1], "pong", 4);
         char *fargv[] = {"child", shared == 2 ? "forked, my copy changed" : "?", NULL};
         execve("/usr/bin/child", fargv, envp);
         _exit(127);
     }
-    waitpid(pid, &st, 0);
-    printf("fork: child exited with code %d, my copy is still %d\n", WEXITSTATUS(st), shared);
+    close(sv[1]);
+    write(sv[0], "ping", 4);
+    char pong[8] = {0};
+    n = 0;
+    while ((got = read(sv[0], pong + n, sizeof pong - 1 - n)) > 0) n += got; // to end of file: the child exec'd (cloexec)
+    printf("socketpair: the child answered %s\n", pong);
+    siginfo_t info;
+    if (waitid(P_PID, pid, &info, WEXITED | WNOWAIT) != 0) { perror("waitid"); return 1; }
+    printf("waitid (WNOWAIT): pid %s, %s, code %d\n", info.si_pid == pid ? "that child" : "other", info.si_code == CLD_EXITED ? "exited" : "?", info.si_status);
+    if (waitid(P_ALL, 0, &info, WEXITED) != 0) { perror("waitid"); return 1; }
+    printf("waitid: reaped %s; again: %s\n", info.si_pid == pid ? "it" : "other", waitid(P_ALL, 0, &info, WEXITED) < 0 && errno == ECHILD ? "ECHILD" : "?");
+    printf("fork: my copy is still %d\n", shared);
     return 0;
 }

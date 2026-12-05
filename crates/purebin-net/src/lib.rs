@@ -39,8 +39,12 @@
 //! accepts a host connection like one from another program (its peer is
 //! the host, `10.77.<n>.1`).
 //!
+//! `socketpair(AF_UNIX, SOCK_STREAM)` makes a connected pair the same
+//! way, in no `Net` (libuv's pipes to a child process: Node's `spawn`).
+//!
 //! Shortcuts: `AF_INET`/`SOCK_STREAM` only (`AF_INET6`, `AF_UNIX`,
-//! netlink: `EAFNOSUPPORT`; datagrams UNSUPPORTED); socket options are
+//! netlink: `EAFNOSUPPORT`, except a `socketpair`, whose ends have no
+//! address: `getsockname` says `0.0.0.0:0`; datagrams UNSUPPORTED); socket options are
 //! stored and read back but change nothing; a closed connection never
 //! resets (`ECONNRESET`); the accept queue has no limit (the backlog is
 //! ignored); a blocking write that only partly fits returns a short count
@@ -68,6 +72,7 @@ use purebin_machine::syscall::{Ctx, Errno};
 /// Bytes a connection buffers per direction before writers block.
 pub const CAPACITY: usize = 256 << 10;
 
+const AF_UNIX: u32 = 1;
 const AF_INET: u16 = 2;
 const SOCK_STREAM: u32 = 1;
 const SOCK_NONBLOCK: u32 = O_NONBLOCK;
@@ -505,7 +510,7 @@ impl Sockets {
     /// Registers every socket syscall of program `p` with these sockets:
     /// `socket`, `bind`, `listen`, `accept4`, `accept`, `connect`,
     /// `getsockname`, `getpeername`, `setsockopt`, `getsockopt`,
-    /// `shutdown`, `sendto`, `recvfrom`. Reading and writing go through
+    /// `shutdown`, `sendto`, `recvfrom`, `socketpair`. Reading and writing go through
     /// the descriptor table (`fds.read()`, ...), registered separately.
     #[track_caller]
     pub fn register(&'static self, p: &purebin_machine::Process) {
@@ -523,6 +528,7 @@ impl Sockets {
             SHUTDOWN    => self.shutdown(),
             SENDTO      => self.sendto(),
             RECVFROM    => self.recvfrom(),
+            SOCKETPAIR  => self.socketpair(),
         });
     }
 
@@ -574,6 +580,38 @@ pub mod handlers {
                 return Err(Errno::EPROTONOSUPPORT);
             }
             this.fds.install(Socket::open(State::Fresh(None), typ), typ & SOCK_CLOEXEC != 0)
+        }
+    }
+
+    handler! {
+        /// `socketpair(domain, type, protocol, sv)`: two connected sockets
+        /// (`AF_UNIX` + `SOCK_STREAM`, with `SOCK_NONBLOCK`/`SOCK_CLOEXEC`),
+        /// their descriptors to `sv`. Other domains are `EOPNOTSUPP`,
+        /// datagram pairs UNSUPPORTED.
+        pub fn socketpair(this: &Sockets, ctx, domain: u32, typ: u32, protocol: u32, sv: UserPtr<[i32; 2]>) -> SysResult {
+            if domain != AF_UNIX {
+                return Err(Errno::EOPNOTSUPP);
+            }
+            let kind = typ & !(SOCK_NONBLOCK | SOCK_CLOEXEC);
+            if kind != SOCK_STREAM {
+                return Err(ctx.unsupported(Errno::EPROTONOSUPPORT, format_args!("socketpair type {kind} (only SOCK_STREAM)")));
+            }
+            if protocol != 0 {
+                return Err(Errno::EPROTONOSUPPORT);
+            }
+            let none = Addr { ip: [0; 4], port: 0 };
+            let (a, b) = Stream::pair(none, none);
+            let cloexec = typ & SOCK_CLOEXEC != 0;
+            let fa = this.fds.install(Socket::open(State::Connected(a, None), typ), cloexec)?;
+            let fb = match this.fds.install(Socket::open(State::Connected(b, None), typ), cloexec) {
+                Ok(fd) => fd,
+                Err(e) => {
+                    let _ = this.fds.remove(fa);
+                    return Err(e);
+                }
+            };
+            sv.write(ctx, [fa as i32, fb as i32])?;
+            Ok(0)
         }
     }
 

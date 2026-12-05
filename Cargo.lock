@@ -1101,6 +1101,7 @@ name = "spawn"
 version = "0.1.0"
 dependencies = [
  "purebin-machine",
+ "purebin-net",
  "purebin-posix",
 ]
 

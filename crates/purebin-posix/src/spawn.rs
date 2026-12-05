@@ -300,6 +300,13 @@ fn wait_key(parent: &Process) -> u64 {
 
 use crate::thread::{CLONE_CHILD_CLEARTID, CLONE_CHILD_SETTID, CLONE_PARENT_SETTID, CLONE_THREAD, CLONE_VFORK, CLONE_VM};
 const WNOHANG: u32 = 1;
+const WEXITED: u32 = 4;
+const WNOWAIT: u32 = 0x0100_0000;
+const P_ALL: u32 = 0;
+const P_PID: u32 = 1;
+const SIGCHLD: i32 = 17;
+const CLD_EXITED: i32 = 1;
+const CLD_KILLED: i32 = 2;
 /// A wait status: killed by signal 9.
 const SIGKILL: u32 = 9;
 
@@ -454,15 +461,7 @@ pub mod handlers {
                 return Err(ctx.unsupported(Errno::EINVAL, format_args!("wait4 for a process group ({pid})")));
             }
             let me = ctx.caller();
-            let found = {
-                let procs = this.procs.borrow();
-                let mine: Vec<&Proc> = procs.iter().filter(|q| q.parent.is_some_and(|p| core::ptr::eq(p, me)) && (pid == -1 || q.program.pid() == pid as u64)).collect();
-                if mine.is_empty() {
-                    return Err(Errno::ECHILD);
-                }
-                mine.iter().find_map(|q| q.program.ended().map(|e| (q.program, e)))
-            };
-            let Some((child, ended)) = found else {
+            let Some((child, ended)) = this.ended_child(me, (pid != -1).then_some(pid as u64))? else {
                 if options & WNOHANG != 0 {
                     return Ok(0);
                 }
@@ -480,9 +479,56 @@ pub mod handlers {
                 rusage.write(ctx, [0; 18])?;
             }
             let pid = child.pid();
-            this.procs.borrow_mut().retain(|q| !core::ptr::eq(q.program, child));
-            child.release();
+            this.reap(child);
             Ok(pid)
+        }
+    }
+
+    handler! {
+        /// `waitid(idtype, id, infop, options, rusage)`: as `wait4`, for a
+        /// child (`P_PID`) or any (`P_ALL`), which must have ended
+        /// (`WEXITED`; stopped or continued ones are UNSUPPORTED); `infop`
+        /// (if not null) gets `SIGCHLD`, how it ended (`CLD_EXITED` and its
+        /// code, or `CLD_KILLED` and `SIGKILL`) and its pid. `WNOHANG`: a
+        /// zero pid if none has ended; `WNOWAIT`: it isn't reaped. rusage
+        /// is zeroed.
+        pub fn waitid(this: &Processes, ctx, idtype: u32, id: u32, infop: UserPtr<[i32; 32]>, options: u32, rusage: UserPtr<[u64; 18]>) -> SysResult {
+            if options & !(WEXITED | WNOHANG | WNOWAIT) != 0 || options & WEXITED == 0 {
+                return Err(ctx.unsupported(Errno::EINVAL, format_args!("waitid options {options:#x} (only WEXITED, WNOHANG, WNOWAIT)")));
+            }
+            let pid = match idtype {
+                P_ALL => None,
+                P_PID => Some(u64::from(id)),
+                _ => return Err(ctx.unsupported(Errno::EINVAL, format_args!("waitid for a process group or pidfd (idtype {idtype})"))),
+            };
+            let me = ctx.caller();
+            let mut info = [0i32; 32];
+            let Some((child, ended)) = this.ended_child(me, pid)? else {
+                if options & WNOHANG != 0 {
+                    if !infop.is_null() {
+                        infop.write(ctx, info)?;
+                    }
+                    return Ok(0);
+                }
+                ctx.block(wait_key(me), None, OnWake::Restart);
+                return Ok(0);
+            };
+            if !infop.is_null() {
+                info[0] = SIGCHLD;
+                (info[2], info[6]) = match ended {
+                    Ended::Exited(code) => (CLD_EXITED, (code & 0xff) as i32),
+                    Ended::Aborted(_) => (CLD_KILLED, SIGKILL as i32),
+                };
+                info[4] = child.pid() as i32;
+                infop.write(ctx, info)?;
+            }
+            if !rusage.is_null() {
+                rusage.write(ctx, [0; 18])?;
+            }
+            if options & WNOWAIT == 0 {
+                this.reap(child);
+            }
+            Ok(0)
         }
     }
 
@@ -492,6 +538,25 @@ pub mod handlers {
             let me = ctx.caller();
             Ok(this.procs.borrow().iter().find(|q| core::ptr::eq(q.program, me)).and_then(|q| q.parent).map_or(0, |p| p.pid()))
         }
+    }
+}
+
+impl Processes {
+    /// A child of `me` (with pid `pid`, or any) that ended, and how; none
+    /// yet; `ECHILD` if it has no such child.
+    fn ended_child(&self, me: &Process, pid: Option<u64>) -> Result<Option<(&'static Process, Ended)>, Errno> {
+        let procs = self.procs.borrow();
+        let mine: Vec<&Proc> = procs.iter().filter(|q| q.parent.is_some_and(|p| core::ptr::eq(p, me)) && pid.is_none_or(|pid| q.program.pid() == pid)).collect();
+        if mine.is_empty() {
+            return Err(Errno::ECHILD);
+        }
+        Ok(mine.iter().find_map(|q| q.program.ended().map(|e| (q.program, e))))
+    }
+
+    /// Lets go of `child`, which ended (its parent waited for it).
+    fn reap(&self, child: &'static Process) {
+        self.procs.borrow_mut().retain(|q| !core::ptr::eq(q.program, child));
+        child.release();
     }
 }
 

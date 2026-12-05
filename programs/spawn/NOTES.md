@@ -12,7 +12,11 @@ and exits with 127, and `posix_spawn` reaps it and returns the error.
 
 Then `fork` (musl: `clone(SIGCHLD)`, no `CLONE_VM`): the child gets a copy
 of the parent's memory, changes a variable in it and execs `bin/child`; the
-parent, which goes on at once, still sees its own value.
+parent, which goes on at once, still sees its own value. Before its exec
+the child answers the parent over a `socketpair` (`AF_UNIX`, a connected
+pair from `purebin_net`, in no `Net`); its end closes at the exec
+(`SOCK_CLOEXEC`), so the parent reads to end of file. The parent waits
+with `waitid`: once with `WNOWAIT` (the child stays), then reaping it.
 
 Which program an `execve` runs is the harness's decision (`procs.on_exec`
 on the parent's program): `/usr/bin/child` runs the `child` program;
