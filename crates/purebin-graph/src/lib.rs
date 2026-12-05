@@ -32,6 +32,11 @@
 
 #![cfg_attr(not(test), no_std)]
 
+extern crate alloc;
+
+use alloc::collections::BTreeSet;
+use alloc::vec::Vec;
+
 /// A node of the graph: a value (an output, a tool's run, a map's tree,
 /// a checkout, a store path; see the [crate docs](crate)). Runs wait for
 /// nodes before they execute (the values they mount); goals pull what
@@ -180,38 +185,61 @@ impl ExitCode for FirstFailure {
     }
 }
 
-/// Where [`walk`] puts the nodes it finds: the kernel's own table (no
-/// heap: every kernel walks its graph), a `Vec` in tests.
-pub trait NodeList {
-    fn clear(&mut self);
-    /// Adds `node` at the end; its index.
-    fn push(&mut self, node: &'static dyn Node) -> usize;
-    fn as_mut_slice(&mut self) -> &mut [&'static dyn Node];
-    /// True if `node` is in it (by address). A linear scan unless the list
-    /// keeps an index: a walk asks for every node it meets.
-    fn contains(&mut self, node: &'static dyn Node) -> bool {
-        self.as_mut_slice().iter().any(|m| core::ptr::addr_eq(*m as *const dyn Node, node as *const dyn Node))
+/// Where [`walk`] puts the nodes it finds (a slice of them), with their
+/// addresses as an index: a walk asks whether it has listed every node
+/// it meets, and a map's runs are thousands.
+#[derive(Default)]
+pub struct List(Vec<&'static dyn Node>, BTreeSet<usize>);
+
+impl List {
+    /// Empty.
+    pub const fn new() -> List {
+        List(Vec::new(), BTreeSet::new())
     }
+    fn clear(&mut self) {
+        self.0.clear();
+        self.1.clear();
+    }
+    /// Adds `node` at the end; its index.
+    fn push(&mut self, node: &'static dyn Node) -> usize {
+        self.0.push(node);
+        self.1.insert(address(node));
+        self.0.len() - 1
+    }
+    fn contains(&self, node: &'static dyn Node) -> bool {
+        self.1.contains(&address(node))
+    }
+}
+
+impl core::ops::Deref for List {
+    type Target = [&'static dyn Node];
+    fn deref(&self) -> &[&'static dyn Node] {
+        &self.0
+    }
+}
+
+fn address(node: &'static dyn Node) -> usize {
+    node as *const dyn Node as *const () as usize
 }
 
 /// Puts into `list` every node `goals` reach, each once, inputs before
 /// what needs them, from the goals in their order. A cycle ends where it
 /// is met (the node already listed).
-pub fn walk(goals: &[&'static dyn Node], list: &mut impl NodeList) {
+pub fn walk(goals: &[&'static dyn Node], list: &mut List) {
     list.clear();
     for g in goals {
         visit(*g, list);
     }
 }
 
-fn visit(node: &'static dyn Node, list: &mut impl NodeList) {
+fn visit(node: &'static dyn Node, list: &mut List) {
     if list.contains(node) {
         return;
     }
     // Listed before its inputs (a cycle ends here), moved after them.
     let at = list.push(node);
     node.inputs(&mut |i| visit(i, list));
-    list.as_mut_slice()[at..].rotate_left(1);
+    list.0[at..].rotate_left(1);
 }
 
 /// True if every input of `node` is ready.
@@ -313,20 +341,20 @@ pub fn failures(needed: &[&'static dyn Node], each: &mut dyn FnMut(core::fmt::Ar
 /// The goals and the scheduler's state between steps: the nodes kept
 /// ready, the list of the nodes they need (reused: a step allocates
 /// nothing once it has grown), and whether the last step that moved
-/// nothing waits for the outside. The machine keeps one, in tables from
-/// its page allocator; the tests one in `Vec`s.
-pub struct Evaluator<L> {
-    goals: core::cell::RefCell<L>,
+/// nothing waits for the outside. posix keeps the kernel's, a subsystem
+/// (`purebin_posix::graph`).
+pub struct Evaluator {
+    goals: core::cell::RefCell<Vec<&'static dyn Node>>,
     /// Out of it during a pass: a node advancing may make a goal or walk
     /// again (with a list of its own).
-    needed: core::cell::Cell<L>,
+    needed: core::cell::Cell<List>,
     waits_outside: core::cell::Cell<bool>,
 }
 
-impl<L: NodeList + Default> Evaluator<L> {
-    /// No goals; `goals` and `needed` empty lists.
-    pub const fn new(goals: L, needed: L) -> Evaluator<L> {
-        Evaluator { goals: core::cell::RefCell::new(goals), needed: core::cell::Cell::new(needed), waits_outside: core::cell::Cell::new(false) }
+impl Evaluator {
+    /// No goals.
+    pub const fn new() -> Evaluator {
+        Evaluator { goals: core::cell::RefCell::new(Vec::new()), needed: core::cell::Cell::new(List::new()), waits_outside: core::cell::Cell::new(false) }
     }
 
     /// Makes `node` a goal: it's kept ready.
@@ -344,11 +372,11 @@ impl<L: NodeList + Default> Evaluator<L> {
         let mut list = self.needed.take();
         list.clear();
         let mut i = 0;
-        while let Some(g) = self.goals.borrow_mut().as_mut_slice().get(i).copied() {
+        while let Some(g) = self.goals.borrow().get(i).copied() {
             visit(g, &mut list);
             i += 1;
         }
-        let r = f(list.as_mut_slice());
+        let r = f(&list);
         self.needed.set(list);
         r
     }

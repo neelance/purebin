@@ -17,7 +17,7 @@ To write a kernel for a program, read `README.md` first.
     and harnesses with nodes name it directly): the graph a kernel
     evaluates and its scheduler's step: `Node`, `Step`, `ExitCode` (and
     `Merge`, `FirstFailure`), `walk` (the nodes the goals need, inputs
-    first, into a list the caller gives: no heap), `step`, `failures`,
+    first, into a `List`, indexed by address), `step`, `failures`,
     `Evaluator` (the goals, the list of what they need, reused, whether
     the last step waits outside). Tested on the host (`cargo test -p
     purebin-graph`; `xtask test` runs it). The machine doesn't know it:

@@ -5,19 +5,6 @@ use std::cell::{Cell, RefCell};
 use std::string::String;
 use std::vec::Vec;
 
-impl NodeList for Vec<&'static dyn Node> {
-    fn clear(&mut self) {
-        Vec::clear(self);
-    }
-    fn push(&mut self, node: &'static dyn Node) -> usize {
-        Vec::push(self, node);
-        self.len() - 1
-    }
-    fn as_mut_slice(&mut self) -> &mut [&'static dyn Node] {
-        self
-    }
-}
-
 /// A node for tests: ready when told, or once advanced (if `moves`);
 /// records each advance in `log`.
 struct T {
@@ -64,7 +51,7 @@ impl Node for T {
 
 /// The names of the nodes `goals` reach, as walked.
 fn walked(goals: &[&'static dyn Node]) -> Vec<&'static str> {
-    let mut list: Vec<&'static dyn Node> = Vec::new();
+    let mut list = List::new();
     walk(goals, &mut list);
     list.iter().map(|n| name_of(*n)).collect()
 }
@@ -77,7 +64,7 @@ fn name_of(n: &'static dyn Node) -> &'static str {
 
 /// Walks and steps until nothing moves; how many steps moved.
 fn evaluate(goals: &[&'static dyn Node]) -> usize {
-    let mut list: Vec<&'static dyn Node> = Vec::new();
+    let mut list = List::new();
     let mut moved = 0;
     loop {
         walk(goals, &mut list);
@@ -140,7 +127,7 @@ fn step_advances_the_first_node_whose_inputs_are_ready() {
     let a = node("a", l, &[]);
     let b = node("b", l, &[a]);
     let c = node("c", l, &[]);
-    let mut list: Vec<&'static dyn Node> = Vec::new();
+    let mut list = List::new();
     walk(&[b, c], &mut list);
     assert_eq!(step(&list), Step::Moved);
     // a (b's input) first; b waits for it, c for its turn.
@@ -156,7 +143,7 @@ fn step_skips_ready_nodes_and_those_whose_inputs_arent() {
     let c = node("c", l, &[]);
     c.ready.set(true);
     let d = node("d", l, &[]);
-    let mut list: Vec<&'static dyn Node> = Vec::new();
+    let mut list = List::new();
     walk(&[b, c, d], &mut list);
     assert_eq!(step(&list), Step::Moved);
     // a was asked (it waits), b not (its input isn't ready), c not (ready), d moved.
@@ -170,7 +157,7 @@ fn step_goes_on_past_a_node_that_moved_quietly() {
     a.answer.set(Step::MovedQuietly);
     let b = node("b", l, &[]);
     let c = node("c", l, &[]);
-    let mut list: Vec<&'static dyn Node> = Vec::new();
+    let mut list = List::new();
     walk(&[a, b, c], &mut list);
     assert_eq!(step(&list), Step::Moved);
     // a moved quietly (still not ready), b moved: the step ends there.
@@ -191,7 +178,7 @@ fn step_waits_outside_only_if_nothing_moved() {
     a.answer.set(Step::WaitsOutside);
     let b = node("b", l, &[]);
     b.answer.set(Step::Waits);
-    let mut list: Vec<&'static dyn Node> = Vec::new();
+    let mut list = List::new();
     walk(&[a, b], &mut list);
     assert_eq!(step(&list), Step::WaitsOutside);
     b.answer.set(Step::Moved);
@@ -268,7 +255,7 @@ fn failures_names_what_failed() {
     let a = node("a", l, &[]);
     a.answer.set(Step::Waits);
     let b = node("b", l, &[]);
-    let mut list: Vec<&'static dyn Node> = Vec::new();
+    let mut list = List::new();
     walk(&[a, b], &mut list);
     let mut said: Vec<String> = Vec::new();
     failures(&list, &mut |why| said.push(why.to_string()));
@@ -280,7 +267,7 @@ fn evaluator_remembers_waiting_outside() {
     let l = log();
     let a = node("a", l, &[]);
     a.answer.set(Step::WaitsOutside);
-    let e: Evaluator<Vec<&'static dyn Node>> = Evaluator::new(Vec::new(), Vec::new());
+    let e: Evaluator = Evaluator::new();
     e.goal(a);
     assert_eq!(e.step(), Step::WaitsOutside);
     assert!(e.waits_outside());
@@ -301,7 +288,7 @@ fn evaluator_remembers_waiting_outside() {
 /// A node that, advancing, makes another a goal (a library node asked
 /// for by what advances, as the downloads are).
 struct Adds {
-    evaluator: &'static Evaluator<Vec<&'static dyn Node>>,
+    evaluator: &'static Evaluator,
     other: &'static T,
     done: Cell<bool>,
 }
@@ -320,7 +307,7 @@ impl Node for Adds {
 #[test]
 fn evaluator_takes_goals_made_while_advancing() {
     let l = log();
-    let e: &'static Evaluator<Vec<&'static dyn Node>> = Box::leak(Box::new(Evaluator::new(Vec::new(), Vec::new())));
+    let e: &'static Evaluator = Box::leak(Box::new(Evaluator::new()));
     let other = node("other", l, &[]);
     e.goal(Box::leak(Box::new(Adds { evaluator: e, other, done: Cell::new(false) })));
     assert_eq!(e.step(), Step::Moved); // Adds
@@ -336,7 +323,7 @@ fn step_goes_on_past_a_node_that_settled() {
     a.answer.set(Step::Settled);
     let b = node("b", l, &[a]);
     let c = node("c", l, &[]);
-    let mut list: Vec<&'static dyn Node> = Vec::new();
+    let mut list = List::new();
     walk(&[b, c], &mut list);
     // a settled (ready now): b, after it, is asked in the same step and
     // moves; the step ends there, before c.
