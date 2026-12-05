@@ -1,0 +1,7 @@
+sum: 4 files, 1572879 bytes, fnv f069fd29b7e13abd
+make: ran 1x, 0 hits; sum: ran 1x, 0 hits; make's contents read 0x
+-- /make.txt edited
+sum: 4 files, 1572887 bytes, fnv 29f420a4fa8df05c
+make: ran 2x, 0 hits; sum: ran 2x, 0 hits; make's contents read 0x
+-- /make.txt back; this boot's results forgotten
+make: ran 2x, 1 hits; sum: ran 2x, 1 hits; make's contents read 0x

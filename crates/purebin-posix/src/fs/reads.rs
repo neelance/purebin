@@ -27,10 +27,11 @@
 //! input as a whole: its root's identity is recorded at each run's start,
 //! read or not (the world: nothing of it is read).
 //!
-//! A file system read as one ([`Reads::cache_as_one`]: the harness's
-//! hint, `Tool::cache_as_one`) has one entry instead, whatever was read
-//! of it: its root's hash (as `whole`), so checking it again is one
-//! comparison, and any change in it is a change.
+//! A variable cached as one ([`cache_as_one`](super::cache_as_one): the
+//! harness's hint) has one entry instead, its tree's identity, whatever was read
+//! of it: a digest of its identity (as `whole`), so checking it again
+//! is one comparison, needs no contents, and any change in it is a
+//! change.
 //!
 //! [`Reads::changed`] asks the file system again for each and names the
 //! first path that differs. If two observations of the same path in one
@@ -103,8 +104,6 @@ pub struct Reads {
     /// the one the run was given).
     var: Option<&'static dyn super::Var>,
     verified: RefCell<Option<super::Tree>>,
-    /// Read as one ([`cache_as_one`](Reads::cache_as_one)).
-    as_one: core::cell::Cell<bool>,
 }
 
 impl Reads {
@@ -112,7 +111,7 @@ impl Reads {
     /// mounted at `at`: of `var` shown by `shows`, if it's a variable.
     pub(super) fn new(fs: &'static dyn FileSystem, latest: &'static dyn FileSystem, var: Option<(&'static dyn super::Var, &'static super::var::Shows)>, at: &[u8]) -> &'static Reads {
         let (var, shows) = (var.map(|v| v.0), var.map(|v| v.1));
-        let reads: &'static Reads = Box::leak(Box::new(Reads { fs, latest, at: at.to_vec(), seen: RefCell::default(), inconsistent: RefCell::default(), shows, rechecks: core::cell::Cell::new(0), rereads: core::cell::Cell::new(0), var, verified: RefCell::new(None), as_one: core::cell::Cell::new(false) }));
+        let reads: &'static Reads = Box::leak(Box::new(Reads { fs, latest, at: at.to_vec(), seen: RefCell::default(), inconsistent: RefCell::default(), shows, rechecks: core::cell::Cell::new(0), rereads: core::cell::Cell::new(0), var, verified: RefCell::new(None) }));
         reads.clear();
         reads
     }
@@ -143,24 +142,16 @@ impl Reads {
         }
     }
 
-    /// Anything read of it counts as a read of all of it, from now on:
-    /// what's recorded is its root's hash (the tree's), once. Coarser
-    /// (a change anywhere in it is a change, read or not), and checked
-    /// at once. Of a variable only (its tree has the hash).
-    #[doc(hidden)]
-    pub fn cache_as_one(&self) {
-        assert!(self.shows.is_some(), "reads at {}: read as one, but not of a variable", String::from_utf8_lossy(&self.at));
-        self.as_one.set(true);
-    }
-
-    /// True if it's read as one: then its root's hash is recorded, and
-    /// nothing else.
+    /// True if its variable is cached as one
+    /// ([`cache_as_one`](super::cache_as_one)): anything read of it counts
+    /// as a read of all of it, its tree's identity (a digest of it),
+    /// recorded once, and nothing else.
     fn as_one(&self) -> bool {
-        if !self.as_one.get() {
+        if !self.var.is_some_and(|v| v.as_one()) {
             return false;
         }
-        let hash = self.shows.and_then(|s| s.tree().entry_hash(b"")).unwrap_or([0; 32]);
-        self.note(b"", hash, |s| &mut s.whole);
+        let digest = self.shows.map_or([0; 32], |s| identity_digest(&s.tree()));
+        self.note(b"", digest, |s| &mut s.whole);
         true
     }
 
@@ -364,6 +355,12 @@ impl Reads {
     }
 }
 
+/// A digest of `tree`'s identity ([`Tree::identity`]: known without its
+/// contents once [`identified`](Tree::identified)).
+fn identity_digest(tree: &Tree) -> [u8; 32] {
+    purebin_machine::hash::sha256(tree.identity().as_bytes())
+}
+
 /// The identity of the tree at `path` of `tree`, if it's named (of an
 /// overlay: if the tree supplying `path` is).
 fn named_at(tree: &Tree, path: &[u8]) -> Option<String> {
@@ -386,7 +383,7 @@ fn observe(fs: &dyn FileSystem, lasting: Option<&'static dyn FileSystem>, tree: 
     }
     let mut now = Seen::default();
     if was.whole.is_some() {
-        now.whole = Some(tree.and_then(|t| t.entry_hash(path)).unwrap_or([0; 32]));
+        now.whole = Some(tree.map_or([0; 32], |t| identity_digest(&t.at_bytes(path))));
     }
     let node = fs.lookup(path);
     if was.kind.is_some() {

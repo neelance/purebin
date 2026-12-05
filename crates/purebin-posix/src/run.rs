@@ -27,7 +27,7 @@
 //! a run's exit status and output tree depend only on its inputs (the
 //! terminal output isn't part of the result).
 
-mod engine;
+pub(crate) mod engine;
 pub mod execution;
 mod tool;
 mod world;
@@ -431,10 +431,14 @@ impl Run {
     /// here, else asked for ([`Tree::here`]): `Err(Some(key))` while one
     /// comes; `Err(None)` if one can't be had and what made it makes it
     /// again ([`Var::lost`](crate::fs::Var::lost)). One that can't be had
-    /// otherwise is as it is (it looks like nothing).
-    fn contents_here(&self) -> Result<(), Option<u64>> {
+    /// otherwise is as it is (it looks like nothing). Unless `execute`,
+    /// of an input cached as one only its identity
+    /// ([`Tree::identified`]): what deciding observes of it.
+    fn contents_here(&self, execute: bool) -> Result<(), Option<u64>> {
         for i in self.inputs.iter().filter(|i| !i.named()) {
-            match i.var().tree().here() {
+            let tree = i.var().tree();
+            let got = if execute || !i.var().as_one() { tree.here() } else { tree.identified() };
+            match got {
                 Err(Some(key)) => return Err(Some(key)),
                 Err(None) if i.var().lost() => {
                     purebin_machine::klog!("tool {}: an input of `{}` can't be had: made again", self.tool.name, self.label());
@@ -451,7 +455,7 @@ impl Run {
     fn ask(&self) {
         // To decide, it observes its inputs' contents (by identity only
         // where named): it waits for them to be here.
-        match self.contents_here() {
+        match self.contents_here(false) {
             Err(Some(_)) => {
                 let me = *self.me.get().expect("a run knows itself");
                 *self.state.borrow_mut() = State::Waiting(*self.contents.get_or_init(|| Box::leak(Box::new(Contents(me)))));
@@ -490,11 +494,12 @@ impl Run {
             started = Some(w);
             w as &'static dyn Node
         };
-        // It can execute only with its named inputs' contents here, and
+        // It can execute only with its inputs' contents here (asked for
+        // once it must: `Fetching`), and
         // its binary's bytes (one in a tree read from the action cache is
         // fetched when needed); until then the engine only says whether
         // something stored holds.
-        let here = inputs.iter().filter(|i| i.named()).all(|i| i.var().ready()) && !matches!(self.binary_here(), Err(Some(_))) && self.tool.has_room();
+        let here = inputs.iter().filter(|i| i.named()).all(|i| i.var().ready()) && !matches!(self.binary_here(), Err(Some(_))) && inputs.iter().filter(|i| !i.named()).all(|i| i.var().tree().is_here()) && self.tool.has_room();
         let answer = engine::engine().decide(&self.key, &observe, here.then_some(&mut start as &mut dyn FnMut() -> &'static dyn Node));
         let state = match answer {
             Answer::Hit(status, tree, terminal, reads) => {
@@ -561,6 +566,7 @@ impl Node for Run {
         if matches!(*self.state.borrow(), State::Fetching) {
             let me = *self.me.get().expect("a run knows itself");
             each(*self.binary.get_or_init(|| Box::leak(Box::new(Binary(me)))));
+            each(*self.contents.get_or_init(|| Box::leak(Box::new(Contents(me))))); // all of them now
             each(self.tool); // room for another execution
         }
         // Not the execution it runs: a change of its inputs is looked at
@@ -595,7 +601,8 @@ impl Node for Run {
             return Step::Moved;
         }
         if *self.seen.borrow() != now {
-            let stands = matches!(*self.state.borrow(), State::Ended(..)) && self.still_holds();
+            // Checked once what it observes is here (else it asks: waits).
+            let stands = matches!(*self.state.borrow(), State::Ended(..)) && self.contents_here(false).is_ok() && self.still_holds();
             *self.seen.borrow_mut() = now;
             self.ready_in.set(None);
             if stands {
@@ -649,13 +656,15 @@ impl Run {
     }
 }
 
-/// A run's inputs' contents, as a node: what it waits for to decide,
-/// ready once they're here ([`Run::contents_here`]).
+/// A run's inputs' contents, as a node: what it waits for to decide
+/// (inputs cached as one: their identities), and to execute (all of
+/// them), ready once they're here ([`Run::contents_here`]).
 struct Contents(&'static Run);
 
 impl Node for Contents {
     fn ready(&self) -> bool {
-        !matches!(self.0.contents_here(), Err(Some(_)))
+        let execute = matches!(*self.0.state.borrow(), State::Fetching);
+        !matches!(self.0.contents_here(execute), Err(Some(_)))
     }
     /// The action cache reads them.
     fn advance(&self) -> Step {

@@ -148,7 +148,11 @@ To write a kernel for a program, read `README.md` first.
     `cache.use_for_runs()`): results reused when reads match (a record
     holds its output's hash; a large output's contents are stored when an
     execution first uses it, `Var::used`, and read when a run needs
-    them, `Tree::stored`, the run waiting; a result
+    them, `Tree::stored`, the run waiting; a variable cached as one,
+    `fs::cache_as_one(var)`, is read as its identity, known without its
+    contents from the output's hash and the path by a `(hash, path)`
+    record, `Engine::keep_at`, `Load::hash_at`: an all-hits boot reads
+    no contents for it, `programs/as-one-hit`; a result
     holding a blob the host lost is a miss: a program opening a file whose
     bytes can't be had aborts, its producer, `Var::lost`, executing
     again, then the program's run; EIO when nothing can make it again;

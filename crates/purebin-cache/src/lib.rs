@@ -211,6 +211,10 @@ pub struct Cache {
     kept: RefCell<alloc::collections::BTreeSet<[u8; 32]>>,
     /// Large hits' outputs' contents, read when a run needs them, by hash.
     loads: RefCell<BTreeMap<[u8; 32], Rc<TreeLoad>>>,
+    /// The `(hash, path)` records the host has ([`keep_at`](Engine::keep_at)).
+    kept_at: RefCell<alloc::collections::BTreeSet<Vec<u8>>>,
+    /// How many large outputs' contents were read ([`contents_read`](Cache::contents_read)).
+    loaded: Cell<usize>,
 }
 
 /// A result in memory, with its tree once a hit read it (a large one's
@@ -352,6 +356,8 @@ pub fn open(k: &mut purebin_machine::Kernel, net: &'static purebin_net::Net, _re
         evicted: RefCell::default(),
         kept: RefCell::default(),
         loads: RefCell::default(),
+        kept_at: RefCell::default(),
+        loaded: Cell::new(0),
     }));
     purebin_machine::register_subsystem(c);
     c
@@ -506,7 +512,7 @@ impl Cache {
         }
         if result.bytes > EAGER {
             // Its contents when a run needs them.
-            let load = self.loads.borrow_mut().entry(result.output).or_insert_with(|| Rc::new(TreeLoad { cache: self.me(), hash: result.output, lookup: RefCell::new(None), got: core::cell::OnceCell::new() })).clone();
+            let load = self.loads.borrow_mut().entry(result.output).or_insert_with(|| Rc::new(TreeLoad { cache: self.me(), hash: result.output, lookup: RefCell::new(None), got: core::cell::OnceCell::new(), at: RefCell::new(None) })).clone();
             let tree = Tree::stored(result.output, load.clone());
             if let Some(k) = self.results.borrow_mut().get_mut(l2) {
                 k.tree = Some(tree.clone());
@@ -536,6 +542,13 @@ impl Cache {
         self.evicted.borrow_mut().insert(hash.to_vec());
         self.results.borrow_mut().clear();
         self.loads.borrow_mut().clear();
+    }
+
+    /// For tests: how many large hits' outputs' contents were read (a
+    /// run needed them).
+    #[doc(hidden)]
+    pub fn contents_read(&self) -> usize {
+        self.loaded.get()
     }
 
     /// Itself, as the kernel has it (one cache, made once: [`open`]).
@@ -899,6 +912,20 @@ impl Engine for Cache {
             purebin_machine::klog!("cache: an output's contents can't be stored: {e:?}");
         }
     }
+    /// Stores the hash of the tree at `path` of `tree` under `tree`'s hash
+    /// and `path`, unless the host has it: a later boot has the identity
+    /// there without the contents ([`TreeLoad`]'s `hash_at`).
+    fn keep_at(&'static self, tree: &Tree, path: &[u8]) {
+        if tree.here().is_err() {
+            return;
+        }
+        let key = at_key(&tree.hash(), path);
+        if !self.kept_at.borrow_mut().insert(key.clone()) {
+            return;
+        }
+        let at = tree.at(&String::from_utf8_lossy(path)).hash();
+        self.put(b"ac", &key, [hex(&at).as_bytes(), b"\n"].concat());
+    }
 }
 
 /// A large hit's output's contents, read when a run needs them
@@ -910,6 +937,8 @@ struct TreeLoad {
     lookup: RefCell<Option<Rc<Lookup>>>,
     /// The tree and its files' blobs once read; `None` if it can't be had.
     got: core::cell::OnceCell<Option<(Tree, Vec<Vec<u8>>)>>,
+    /// Its `(hash, path)` records' reads ([`keep_at`](Engine::keep_at)).
+    at: RefCell<Option<Rc<Lookup>>>,
 }
 
 impl TreeLoad {
@@ -936,6 +965,8 @@ impl purebin_posix::fs::Load for TreeLoad {
             *self.lookup.borrow_mut() = None;
             if got.is_none() {
                 purebin_machine::klog!("cache: the contents of output {} can't be had", hex(&self.hash));
+            } else {
+                self.cache.loaded.set(self.cache.loaded.get() + 1);
             }
             let _ = self.got.set(got);
         }
@@ -944,6 +975,28 @@ impl purebin_posix::fs::Load for TreeLoad {
             _ => Err(None),
         }
     }
+
+    /// From its record (one read, no contents), else from its contents.
+    fn hash_at(&self, path: &[u8]) -> Result<[u8; 32], Option<u64>> {
+        let from_contents = || self.load().map(|t| t.at(&String::from_utf8_lossy(path)).hash());
+        if let Some(Some(_)) = self.got.get() {
+            return from_contents();
+        }
+        let key = self as *const TreeLoad as u64;
+        let l = self.at.borrow_mut().get_or_insert_with(|| self.cache.lookup()).clone();
+        l.wake.set(Some(key));
+        match l.record(&at_key(&self.hash, path)) {
+            None => Err(Some(key)),
+            Some(Some(r)) if let Some(hash) = unhex(r.trim_ascii()) => Ok(hash),
+            Some(_) => from_contents(), // no record (or a damaged one)
+        }
+    }
+}
+
+/// The key of a `(hash, path)` record (`ac`): the hash of the tree at
+/// `path` (normalized) of the tree whose hash is `hash`.
+fn at_key(hash: &[u8; 32], path: &[u8]) -> Vec<u8> {
+    hex(&sha256(&[&b"at\0"[..], hex(hash).as_bytes(), b"\0", path].concat())).into_bytes()
 }
 
 /// The key of a tree's contents' record (`ac`): its hash's.

@@ -85,12 +85,22 @@ pub trait Load {
     /// [`thread::wake`](purebin_machine::thread::wake) is called with
     /// when it comes, or `Err(None)` if it can't be had.
     fn load(&self) -> Result<Tree, Option<u64>>;
+
+    /// The hash of the tree at `path` (normalized) of the tree it
+    /// loads, as [`load`](Self::load) answers; by default from the
+    /// tree loaded (a store may know it without the contents). Asked
+    /// again once answered, it answers at once (kept).
+    fn hash_at(&self, path: &[u8]) -> Result<[u8; 32], Option<u64>> {
+        Ok(self.load()?.at_bytes(path).hash())
+    }
 }
 
-/// Contents to come ([`Tree::here`]), and what they are once here.
+/// Contents to come ([`Tree::here`]), and what they are once here; its
+/// hash once known ([`Tree::identified`]).
 struct Later {
     how: How,
     got: OnceCell<Option<Entry>>,
+    hash: OnceCell<[u8; 32]>,
 }
 
 enum How {
@@ -104,7 +114,7 @@ enum How {
 
 impl Later {
     fn new(how: How) -> Option<Rc<Later>> {
-        Some(Rc::new(Later { how, got: OnceCell::new() }))
+        Some(Rc::new(Later { how, got: OnceCell::new(), hash: OnceCell::new() }))
     }
 
     /// True if it's `other` or comes the same way (from the same).
@@ -431,10 +441,66 @@ impl Tree {
         Ok(())
     }
 
-    /// True if its contents come later and aren't here yet (asked for:
-    /// [`here`](Self::here); one from a tree that's here is here now).
+    /// Its identity is known ([`identity`](Self::identity)), else asked
+    /// for, as [`here`](Self::here) answers: the tree at a path of a
+    /// stored one by its store's record ([`Load::hash_at`]), without its
+    /// contents; an overlay's once its two trees' are.
+    pub fn identified(&self) -> Result<(), Option<u64>> {
+        if let Id::Overlay(o) = &self.id {
+            o.lower.identified()?;
+            return o.upper.identified();
+        }
+        let Some(l) = &self.later else { return Ok(()) };
+        if l.hash.get().is_some() || self.settle() {
+            return Ok(());
+        }
+        let hash = match &l.how {
+            How::Stored(..) => return Ok(()),
+            How::At(t, p) => match t.later.as_ref().map(|l| &l.how) {
+                Some(How::Stored(_, load)) => load.hash_at(p)?,
+                _ => return self.here(),
+            },
+            How::Overlay(..) => return self.here(),
+        };
+        let _ = l.hash.set(hash);
+        Ok(())
+    }
+
+    /// True if its contents are here, made so if what they come from is
+    /// (nothing is asked for: [`here`](Self::here) asks).
+    fn settle(&self) -> bool {
+        let Some(l) = &self.later else { return true };
+        if l.got.get().is_some() {
+            return true;
+        }
+        let root = match &l.how {
+            How::Stored(..) => return false,
+            How::At(t, p) => {
+                if !t.settle() {
+                    return false;
+                }
+                t.entry(p)
+            }
+            How::Overlay(lower, upper) => {
+                if !(lower.settle() && upper.settle()) {
+                    return false;
+                }
+                lower.overlay(upper).root()
+            }
+        };
+        let _ = l.got.set(root);
+        true
+    }
+
+    /// True if its contents are here (nothing is asked for:
+    /// [`here`](Self::here) asks).
+    pub fn is_here(&self) -> bool {
+        self.settle()
+    }
+
+    /// True if its contents come later and aren't here yet.
     fn pending(&self) -> bool {
-        self.later.as_ref().is_some_and(|l| l.got.get().is_none() && self.here().is_err())
+        !self.settle()
     }
 
     /// What it holds (nothing while its contents are to come).
@@ -442,7 +508,7 @@ impl Tree {
         match &self.later {
             None => self.root.clone(),
             Some(l) => {
-                let _ = self.here();
+                self.settle();
                 l.got.get().cloned().flatten()
             }
         }
@@ -451,9 +517,10 @@ impl Tree {
     /// Its [`hash`](Self::hash), or while its contents are to come and
     /// it's unknown, one that stands for how they come (what they come
     /// from): equal while it's the same tree.
+    /// (Its contents' coming changes nothing.)
     #[doc(hidden)]
     pub fn version(&self) -> [u8; 32] {
-        let Some(How::At(..) | How::Overlay(..)) = self.later.as_ref().filter(|_| self.pending()).map(|l| &l.how) else { return self.hash() };
+        let Some(How::At(..) | How::Overlay(..)) = self.later.as_ref().map(|l| &l.how) else { return self.hash() };
         let mut h = Sha256::new();
         match &self.later.as_ref().map(|l| &l.how) {
             Some(How::At(t, p)) => {
@@ -562,9 +629,16 @@ impl Tree {
         let p = path.as_bytes();
         match &self.id {
             _ if p.is_empty() => self.clone(),
-            // Its contents to come: so is the tree at the path, an
-            // unnamed one (a named tree is never to come).
-            _ if self.pending() => Tree { root: None, id: Id::Merkle, later: Later::new(How::At(self.clone(), Rc::from(p))) },
+            // Its contents to come (or come): so is the tree at the path,
+            // an unnamed one (a named tree is never to come); of an
+            // overlay whose upper tree is here, by the upper tree (below).
+            _ if self.later.is_some() && !matches!(&self.id, Id::Overlay(o) if !o.upper.pending()) => {
+                let (from, path) = match self.later.as_ref().map(|l| &l.how) {
+                    Some(How::At(t, q)) => (t.clone(), Rc::from([&q[..], b"/", p].concat())),
+                    _ => (self.clone(), Rc::from(p)),
+                };
+                Tree { root: None, id: Id::Merkle, later: Later::new(How::At(from, path)) }
+            }
             Id::Merkle => Tree { root: self.entry(p), id: Id::Merkle, later: None },
             Id::Named(n) => Tree { root: self.entry(p), id: Id::Named(Rc::from(alloc::format!("{n}/{}", String::from_utf8_lossy(p)))), later: None },
             Id::Overlay(o) => {
@@ -578,7 +652,7 @@ impl Tree {
                 }
                 match cur {
                     None => o.lower.at_bytes(p),
-                    Some(Entry::Dir(_)) => Tree::overlaid(o.lower.at_bytes(p), o.upper.at_bytes(p), self.entry(p)),
+                    Some(Entry::Dir(_)) => Tree::overlaid(o.lower.at_bytes(p), o.upper.at_bytes(p), if self.later.is_some() { None } else { self.entry(p) }),
                     Some(_) => o.upper.at_bytes(p),
                 }
             }
@@ -623,12 +697,6 @@ impl Tree {
     /// in it).
     pub fn remove(&self, path: &str) -> Tree {
         self.with(path, None)
-    }
-
-    /// The hash of what is at `path` (a directory's over everything in
-    /// it, a file's over its bytes, a link's over its target).
-    pub(super) fn entry_hash(&self, path: &[u8]) -> Option<[u8; 32]> {
-        self.entry(path).map(|e| e.hash())
     }
 
     fn entry(&self, path: &[u8]) -> Option<Entry> {
@@ -740,8 +808,22 @@ impl Tree {
     /// ([`stored`](Self::stored)). Panics for another tree whose
     /// contents are to come.
     pub fn hash(&self) -> [u8; 32] {
-        if let Some(How::Stored(hash, _)) = self.later.as_ref().map(|l| &l.how) {
-            return *hash;
+        if let Some(l) = &self.later {
+            if let How::Stored(hash, _) = &l.how {
+                return *hash;
+            }
+            if let Some(hash) = l.hash.get() {
+                return *hash;
+            }
+            // The tree at a path of a stored one: its store knows, once
+            // asked ([`identified`](Self::identified)).
+            if let How::At(t, p) = &l.how
+                && let Some(How::Stored(_, load)) = t.later.as_ref().map(|l| &l.how)
+                && !self.settle()
+                && let Ok(hash) = load.hash_at(p)
+            {
+                return hash;
+            }
         }
         assert!(!self.pending(), "tree: its contents aren't here yet: no hash");
         match (self.name(), &self.root()) {
@@ -856,10 +938,8 @@ impl Tree {
     /// at it: `lookup`, `contents`, [`walk`](super::walk)). Files opened
     /// from it stay readable after it goes.
     /// Its root is node 0, whatever its kind; of nothing, every lookup
-    /// is `ENOENT` (also of a tree whose contents aren't here yet: they're
-    /// asked for).
+    /// is `ENOENT` (also of a tree whose contents aren't here yet).
     pub fn view(&self) -> TreeFs {
-        let _ = self.here();
         let root = self.root();
         let nothing = root.is_none();
         let root = root.unwrap_or_else(|| Entry::Dir(Rc::new(Dir::default())));

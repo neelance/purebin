@@ -39,6 +39,12 @@ pub trait Var: Node {
         false
     }
 
+    /// True if what it holds is cached as one ([`cache_as_one`]): a
+    /// mount of it records its identity, whatever was read.
+    fn as_one(&self) -> bool {
+        false
+    }
+
     /// An execution is given the tree it holds now: what made it keeps
     /// its contents where a later execution can have them (a run's
     /// output: the engine stores it, if it hasn't). Nothing by default.
@@ -104,6 +110,7 @@ impl Shows {
     /// is now.
     pub(super) fn bind(&self) {
         let tree = self.var.tree();
+        let _ = tree.here(); // contents to come: asked for (a run waited for them)
         let same = self.shown.borrow().as_ref().is_some_and(|s| s.tree.is(&tree));
         if !same {
             retire(self.shown.borrow_mut().replace(Shown::of(tree)));
@@ -282,7 +289,54 @@ impl Var for Subtree {
         self.var.lost()
     }
     fn used(&self) {
-        self.var.used()
+        self.var.used();
+        // The tree here's identity, known from the tree's without its
+        // contents ([`Tree::identified`]).
+        if let Ok(path) = super::Path::parse(self.path.as_bytes()) {
+            crate::run::engine::engine().keep_at(&self.var.tree(), path.as_bytes());
+        }
+    }
+    fn as_one(&self) -> bool {
+        self.var.as_one()
+    }
+}
+
+/// A variable whose trees are cached as one ([`cache_as_one`]).
+pub struct AsOne(&'static dyn Var);
+
+/// What `var` holds, cached as one: a run that reads anything of it has
+/// read all of it, its identity ([`Tree::identity`]: known without its
+/// contents, so a run decides without them). Checking a result again is
+/// one comparison instead of one per path (a Node tool's
+/// `node_modules`: thousands), and the record is that much smaller; but
+/// a change anywhere in it misses (and cancels an execution reading
+/// it), read or not. For a tree that changes rarely and as a whole.
+/// Lives for the rest of the run.
+pub fn cache_as_one(var: &'static dyn Var) -> &'static AsOne {
+    Box::leak(Box::new(AsOne(var)))
+}
+
+impl Node for AsOne {
+    fn ready(&self) -> bool {
+        self.0.ready()
+    }
+    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
+        each(self.0);
+    }
+}
+
+impl Var for AsOne {
+    fn tree(&self) -> Tree {
+        self.0.tree()
+    }
+    fn lost(&self) -> bool {
+        self.0.lost()
+    }
+    fn used(&self) {
+        self.0.used()
+    }
+    fn as_one(&self) -> bool {
+        true
     }
 }
 

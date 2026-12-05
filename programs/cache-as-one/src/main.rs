@@ -1,4 +1,4 @@
-//! Kernel for an input cached as one (`Tool::cache_as_one`): `copy`
+//! Kernel for an input cached as one (`fs::cache_as_one`): `copy`
 //! (`cache-hits`' binary: `/src/in.txt` to `/copy.txt`) run by two tools
 //! over the same input at `/src`, one of them caching it as one. Then a
 //! file neither reads (`/src/other.txt`) changes: the plain run's result
@@ -21,9 +21,9 @@ fn setup(k: &mut Kernel) {
     let v1 = v0.file("/other.txt", b"other, edited\n");
     let input = purebin_timeline::Timeline::new(&[("the input", v0), ("/other.txt edited (neither reads it)", v1)]);
     let plain = Tool::new(k, "/bin/copy", &["/src"], c_syscalls).files("/bin", Tree::empty().file("/copy", COPY));
-    let as_one = Tool::new(k, "/bin/copy", &["/src"], c_syscalls).files("/bin", Tree::empty().file("/copy", COPY)).cache_as_one("/src");
+    let as_one = Tool::new(k, "/bin/copy", &["/src"], c_syscalls).files("/bin", Tree::empty().file("/copy", COPY));
     let a = plain.run(&[], &[input.into()]);
-    let b = as_one.run(&[], &[input.into()]);
+    let b = as_one.run(&[], &[purebin_posix::fs::cache_as_one(input).into()]);
     let both = purebin_posix::graph::first_failure(&[a, b]);
     k.exit_code(purebin_posix::evaluate(purebin_timeline::steps(both, input.len(), move |step, _| {
         if step == 0 {

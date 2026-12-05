@@ -460,7 +460,7 @@ Where to read on:
 | run a tool per item of a tree | `purebin_map::Map` | `programs/codegen` |
 | a chain of runs per item (one's output another's input) | `purebin_map::Map`, `Tool`, `Graph` | `programs/map-chain` |
 | many heavy runs (Node's: a dozen threads each) | `tool.max_executions(n)`: the rest wait | `programs/run-limit` |
-| an input read in thousands of places that changes as a whole (`node_modules`) | `tool.cache_as_one(at)`: its reads one entry, its tree's hash | `programs/cache-as-one` |
+| an input read in thousands of places that changes as a whole (`node_modules`) | `fs::cache_as_one(var)`: its reads one entry, its tree's identity (no contents needed to decide) | `programs/cache-as-one`, `programs/as-one-hit` |
 | a long startup, the same for every run (Node loading a build tool) | `tool.snapshot(args)`: a run's arguments read from fd 3; executions continue a copy of the process taken at that read | `programs/snapshot` |
 | a program from the Nix store | `purebin_fetch::nix` | `programs/nix-hello` |
 | a git repository's tree | `purebin_git::Git` | `programs/git-tree` |

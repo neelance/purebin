@@ -68,6 +68,11 @@ pub trait Engine {
     /// where a later boot's executions can have its contents (stored if
     /// it wasn't). Nothing by default.
     fn keep(&'static self, _output: &Tree) {}
+    /// The tree at `path` (normalized) of `tree` (a run's output, here)
+    /// is an input of an execution: the identity there kept where a
+    /// later boot can have it without the contents ([`Load::hash_at`](crate::fs::Load::hash_at)).
+    /// Nothing by default.
+    fn keep_at(&'static self, _tree: &Tree, _path: &[u8]) {}
 }
 
 /// The plain engine: every run is executed, nothing is kept.
@@ -96,7 +101,7 @@ pub fn use_engine(engine: &'static dyn Engine) {
     unsafe { ENGINE = engine };
 }
 
-pub(super) fn engine() -> &'static dyn Engine {
+pub(crate) fn engine() -> &'static dyn Engine {
     // SAFETY: as in use_engine.
     unsafe { ENGINE }
 }
