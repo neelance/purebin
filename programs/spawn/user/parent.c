@@ -1,15 +1,27 @@
 // Starts a child with posix_spawn (vfork + exec), its stdout a pipe;
 // reads what it wrote, waits for it. Then an exec the harness refuses,
 // and fork: the child changes its copy of memory, talks with the parent
-// over a socketpair, then execs; the parent waits with waitid.
+// over a socketpair, then execs; the parent waits with waitid. Last, a
+// SIGCHLD handler that writes to a pipe (as libuv's does): a forked child
+// killed, the parent's read of that pipe answered by the handler.
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+static int sigpipe[2];
+static volatile int sigchld;
+
+static void on_sigchld(int sig) {
+    sigchld++;
+    char c = (char)sig;
+    write(sigpipe[1], &c, 1);
+}
 
 int main(void) {
     int p[2];
@@ -64,5 +76,24 @@ int main(void) {
     if (waitid(P_ALL, 0, &info, WEXITED) != 0) { perror("waitid"); return 1; }
     printf("waitid: reaped %s; again: %s\n", info.si_pid == pid ? "it" : "other", waitid(P_ALL, 0, &info, WEXITED) < 0 && errno == ECHILD ? "ECHILD" : "?");
     printf("fork: my copy is still %d\n", shared);
+
+    if (pipe2(sigpipe, O_CLOEXEC) != 0) { perror("pipe2"); return 1; }
+    struct sigaction sa = {0};
+    sa.sa_handler = on_sigchld;
+    sa.sa_flags = SA_RESTART;
+    if (sigaction(SIGCHLD, &sa, NULL) != 0) { perror("sigaction"); return 1; }
+    pid = fork();
+    if (pid < 0) { perror("fork"); return 1; }
+    if (pid == 0) {
+        char c;
+        read(sigpipe[0], &c, 1); // nothing comes: it waits to be killed
+        _exit(0);
+    }
+    if (kill(pid, SIGKILL) != 0) { perror("kill"); return 1; }
+    char c = 0;
+    if (read(sigpipe[0], &c, 1) != 1) { perror("read"); return 1; }
+    printf("kill: the handler ran %d time(s), wrote signal %d\n", sigchld, c);
+    w = waitpid(pid, &st, 0);
+    printf("waitpid: %s, killed %d, signal %d\n", w == pid ? "that child" : "other", WIFSIGNALED(st), WTERMSIG(st));
     return 0;
 }

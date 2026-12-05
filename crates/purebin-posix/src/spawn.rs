@@ -72,9 +72,12 @@
 //! [`Tree::executable`](crate::fs::Tree::executable) file shows a path as
 //! one: what an `execve` of it runs is still the exec handler's decision.
 //!
-//! Shortcuts: no signals
-//! (`SIGCHLD` isn't sent, a child's exit signal is ignored; no `kill` of
-//! a child); `wait4`'s rusage is zeroed; children whose
+//! A child's end raises `SIGCHLD` in its parent (run by a handler the
+//! parent keeps with [`signal::rt_sigaction`](crate::signal::rt_sigaction),
+//! else nothing); `kill` ends a child.
+//!
+//! Shortcuts: a child's exit signal is always `SIGCHLD`; `kill` takes
+//! no other process; `wait4`'s rusage is zeroed; children whose
 //! parent exited stay unreaped. Process groups and sessions are stubs
 //! (`setpgid`/`setsid` do nothing); no credentials, setuid, per-process
 //! rlimits, `/proc/<pid>` or `ptrace`.
@@ -471,6 +474,7 @@ pub mod handlers {
             if !status.is_null() {
                 status.write(ctx, match ended {
                     Ended::Exited(code) => (code & 0xff) << 8,
+                    Ended::Killed(signal) => signal & 0x7f,
                     // Killed by the kernel: as Linux reports SIGKILL.
                     Ended::Aborted(_) => SIGKILL,
                 })?;
@@ -517,6 +521,7 @@ pub mod handlers {
                 info[0] = SIGCHLD;
                 (info[2], info[6]) = match ended {
                     Ended::Exited(code) => (CLD_EXITED, (code & 0xff) as i32),
+                    Ended::Killed(signal) => (CLD_KILLED, signal as i32),
                     Ended::Aborted(_) => (CLD_KILLED, SIGKILL as i32),
                 };
                 info[4] = child.pid() as i32;
@@ -527,6 +532,30 @@ pub mod handlers {
             }
             if options & WNOWAIT == 0 {
                 this.reap(child);
+            }
+            Ok(0)
+        }
+    }
+
+    handler! {
+        /// `kill(pid, sig)`: ends the caller's child `pid` (its parent
+        /// reaps it: killed by `sig`, `wait4`, `waitid`); signal 0 only
+        /// asks whether it's there. `ESRCH` if it isn't a child of the
+        /// caller still running. Shortcut: signals aren't delivered, so
+        /// any signal ends the child (no handler runs); other processes
+        /// and process groups (`pid` ≤ 0) are UNSUPPORTED.
+        pub fn kill(this: &Processes, ctx, pid: i32, sig: u32) -> SysResult {
+            if pid <= 0 {
+                return Err(ctx.unsupported(Errno::EPERM, format_args!("kill of a process group ({pid})")));
+            }
+            if sig > 64 {
+                return Err(Errno::EINVAL);
+            }
+            let me = ctx.caller();
+            let child = this.procs.borrow().iter().find(|q| q.parent.is_some_and(|p| core::ptr::eq(p, me)) && q.program.pid() == pid as u64).map(|q| q.program);
+            let Some(child) = child.filter(|c| c.is_running()) else { return Err(Errno::ESRCH) };
+            if sig != 0 {
+                child.kill(sig);
             }
             Ok(0)
         }
@@ -574,6 +603,7 @@ impl Subsystem for Processes {
         }
         if let Some(parent) = parent {
             purebin_machine::thread::wake(wait_key(parent), usize::MAX);
+            parent.raise(SIGCHLD as u32);
         }
     }
 }

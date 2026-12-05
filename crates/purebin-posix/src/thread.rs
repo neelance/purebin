@@ -87,7 +87,7 @@ pub(crate) fn child_frame(ctx: &purebin_machine::Ctx, stack: u64) -> purebin_mac
 /// registers, x0 = 0, and sp = `stack` (if not 0).
 pub(crate) fn spawn_thread(ctx: &mut purebin_machine::Ctx, flags: u64, stack: u64, parent_tid: UserPtr<u32>, tls: u64, child_tid: UserPtr<u32>) -> purebin_machine::SysResult {
     if flags & (CLONE_VM | CLONE_THREAD) != CLONE_VM | CLONE_THREAD {
-        return Err(ctx.unsupported(Errno::ENOSYS, format_args!("only threads (CLONE_VM | CLONE_THREAD), no new processes")));
+        return Err(ctx.unsupported(Errno::ENOSYS, format_args!("only threads (CLONE_VM | CLONE_THREAD), no new processes (flags {flags:#x})")));
     }
     let unknown = flags & !(CLONE_SHARED | CLONE_SETTLS | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID | CLONE_CHILD_SETTID | CLONE_DETACHED | 0xff);
     if unknown != 0 {

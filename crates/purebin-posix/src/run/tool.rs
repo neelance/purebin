@@ -689,6 +689,7 @@ impl Worker {
         }
         let done = match ended {
             Ended::Exited(status) => (status, output),
+            Ended::Killed(signal) => (128 + signal, output),
             Ended::Aborted(why) => {
                 purebin_machine::klog!("tool {}: `{label}` aborted: {why}", self.tool.name);
                 (EXIT_ABORTED, Tree::empty())
@@ -698,6 +699,7 @@ impl Worker {
         run.read(self.reads.iter().map(|r| r.export()).collect());
         run.last.borrow_mut().state = match ended {
             Ended::Exited(status) => ExecutionState::Exited(status),
+            Ended::Killed(signal) => ExecutionState::Exited(128 + signal),
             Ended::Aborted(why) => ExecutionState::Aborted(why),
         };
         run.ran(self, done);

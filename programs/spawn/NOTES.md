@@ -18,12 +18,19 @@ pair from `purebin_net`, in no `Net`); its end closes at the exec
 (`SOCK_CLOEXEC`), so the parent reads to end of file. The parent waits
 with `waitid`: once with `WNOWAIT` (the child stays), then reaping it.
 
+Last, a `SIGCHLD` handler (musl's `sigaction`, kept by
+`signal::rt_sigaction`) that writes to a pipe, as libuv's does: the parent
+forks a child, kills it (`SIGKILL`) and reads the pipe; the child's end
+raises `SIGCHLD`, the handler runs (and returns through musl's restorer,
+`rt_sigreturn`) and the read gets its byte. `waitpid` then says the child
+was killed by signal 9.
+
 Which program an `execve` runs is the harness's decision (`procs.on_exec`
 on the parent's program): `/usr/bin/child` runs the `child` program;
 nothing is looked up in a file system (there is none here).
 
-Shortcuts (see `purebin_posix::spawn`): no signals (no `SIGCHLD`); `rt_sigprocmask`
-is accepted and ignored; the child's descriptor table and `Files` (none
+Shortcuts (see `purebin_posix::spawn` and `purebin_machine::signal`): `SIGCHLD`
+is the only signal raised; `rt_sigprocmask` is accepted and ignored; the child's descriptor table and `Files` (none
 here) are made by its program's setup.
 
 The binaries are built by xtask from `user/*.c` (zig) when they change.

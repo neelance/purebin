@@ -1,6 +1,8 @@
 //! [`Dev`]: the device files programs expect in `/dev`: `null` (reads end
-//! at once, writes are dropped) and `zero` (reads give zeros, writes are
-//! dropped). Mount it: `files.mount("/dev", purebin_posix::fs::Dev::new())`.
+//! at once, writes are dropped), `zero` (reads give zeros, writes are
+//! dropped), and `random` and `urandom` (reads give the deterministic
+//! pseudo-random bytes `getrandom_deterministic` gives, writes are
+//! dropped: [`crate::random`]). Mount it: `files.mount("/dev", purebin_posix::fs::Dev::new())`.
 
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -13,7 +15,7 @@ use purebin_machine::syscall::{Ctx, Errno};
 pub struct Dev;
 
 /// Its entries: name, node, device number (major << 8 | minor).
-const ENTRIES: [(&[u8], usize, u64); 2] = [(b"null", 1, 0x103), (b"zero", 2, 0x105)];
+const ENTRIES: [(&[u8], usize, u64); 4] = [(b"null", 1, 0x103), (b"zero", 2, 0x105), (b"random", 3, 0x108), (b"urandom", 4, 0x109)];
 
 impl Dev {
     pub fn new() -> &'static Dev {
@@ -60,8 +62,12 @@ impl OpenFile for DevFile {
         match self.0 {
             0 => Err(Errno::EISDIR),
             1 => Ok(0),
-            _ => {
+            2 => {
                 buf.fill(0);
+                Ok(buf.len())
+            }
+            _ => {
+                crate::random::fill_deterministic(buf);
                 Ok(buf.len())
             }
         }

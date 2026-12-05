@@ -44,6 +44,8 @@ To write a kernel for a program, read `README.md` first.
     else the exit code is asked for), exit_code (`Job`: a process,
     or a graph through `purebin_posix::evaluate`; `phases`), thread
     (threads on the one CPU: switching, block/wake, deadlock report),
+    signal (a process's handlers, run for what the kernel raises: a
+    child's end, `SIGCHLD`; the frame and `rt_sigreturn`),
     clock, bytes (`Bytes`: file contents, embedded or counted page
     frames, freed with their last holder; a page mapped from them holds
     it: `mmu::hold_frame`), ready (the ready-made handler list as strings:

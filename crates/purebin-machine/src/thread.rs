@@ -114,6 +114,10 @@ struct Thread {
     /// Its registers were saved when it blocked ([`save_blocked`]): the
     /// slot's frame is newer than the trap frame (a wake may have changed it).
     frame_saved: bool,
+    /// Signals raised for it, not yet delivered ([`interrupt`]), and those
+    /// blocked while a handler runs (bit `n - 1` for signal `n`).
+    pending: u64,
+    blocked: u64,
 }
 
 const EMPTY: Thread = Thread {
@@ -127,6 +131,8 @@ const EMPTY: Thread = Thread {
     wait: None,
     restart_deadline: None,
     frame_saved: false,
+    pending: 0,
+    blocked: 0,
 };
 
 struct Threads {
@@ -455,8 +461,55 @@ pub(crate) fn save_blocked(frame: &TrapFrame) {
 /// slice is up while another can run; then arms the timer for the next
 /// preemption point. `frame` is the trap frame that will be restored.
 pub(crate) fn schedule_if_needed(frame: &mut TrapFrame) {
-    switch_if_needed(frame);
+    loop {
+        switch_if_needed(frame);
+        // A signal for the thread that runs now: its handler first.
+        let t = threads();
+        let cur = t.current;
+        let ready = t.slots[cur].pending & !t.slots[cur].blocked;
+        if t.slots[cur].state != State::Runnable || ready == 0 {
+            break;
+        }
+        let sig = ready.trailing_zeros() + 1;
+        t.slots[cur].pending &= !(1 << (sig - 1));
+        let blocked = t.slots[cur].blocked;
+        match crate::signal::deliver(frame, sig, blocked) {
+            Some(b) => threads().slots[cur].blocked = b,
+            None => {} // the process ended: switch again
+        }
+    }
     arm_timer();
+}
+
+/// Signals `bits` for process `process` (index) with pid `pid`
+/// ([`Process::raise`](crate::Process::raise)): for its main thread, else
+/// another. If the thread waits and doesn't block them, the wait ends:
+/// a syscall restarting on a wake runs again after the handler, any other
+/// returns `EINTR`.
+pub(crate) fn interrupt(process: usize, pid: u64, bits: u64) {
+    let t = threads();
+    let mine = |s: &Thread| s.process == process && s.state != State::Free;
+    let Some(i) = (0..MAX_THREADS).find(|&i| mine(&t.slots[i]) && t.slots[i].tid == pid).or_else(|| (0..MAX_THREADS).find(|&i| mine(&t.slots[i]))) else {
+        return;
+    };
+    let current = i == t.current;
+    let s = &mut t.slots[i];
+    s.pending |= bits;
+    // A thread blocking in the syscall running now has its registers in
+    // the trap frame, not its slot: it gets them once its wait ends.
+    if s.state == State::Blocked && bits & !s.blocked != 0 && (!current || s.frame_saved) {
+        let restart = s.wait.is_some_and(|w| w.on_wake == OnWake::Restart);
+        resume(s, !restart);
+        if !restart {
+            s.frame.x[0] = (-(crate::syscall::Errno::EINTR.0 as i64)) as u64;
+        }
+    }
+}
+
+/// The running thread's blocked signals become `mask` (`rt_sigreturn`).
+pub(crate) fn set_blocked(mask: u64) {
+    let t = threads();
+    t.slots[t.current].blocked = mask;
 }
 
 /// Wakes the blocked threads whose deadline has passed.

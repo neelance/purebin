@@ -107,6 +107,7 @@ pub mod process;
 pub mod program;
 pub mod ready;
 pub mod record;
+pub mod signal;
 pub mod simd;
 pub mod subsystem;
 pub mod syscall;

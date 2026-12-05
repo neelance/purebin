@@ -61,6 +61,21 @@ pub enum Ended {
     /// The kernel aborted it ([`Process::abort`]): it couldn't give the
     /// run an input. Not a result.
     Aborted(&'static str),
+    /// Another process ended it with this signal ([`Process::kill`]): as a
+    /// status, `128 + signal` (as a shell reports it).
+    Killed(u32),
+}
+
+impl Ended {
+    /// Its exit status if it has one: an exit's, or `128 + signal` for
+    /// a process killed; none if the kernel aborted it.
+    pub fn status(self) -> Option<u32> {
+        match self {
+            Ended::Exited(status) => Some(status),
+            Ended::Killed(signal) => Some(128 + signal),
+            Ended::Aborted(_) => None,
+        }
+    }
 }
 
 /// A process made from a [`Program`]: its arguments, address space,
@@ -500,6 +515,19 @@ impl Process {
         }
         crate::klog!("[{}] run aborted: {why}", self.name());
         self.state().life = Life::Ended(Ended::Aborted(why));
+        end_process(self);
+    }
+
+    /// Ends the run going on with `signal`, which another process sent it
+    /// (`kill`: any signal ends it, none is delivered): its threads end
+    /// and subsystems let go of what it held, as at an exit; `ended()`
+    /// says [`Ended::Killed`]. Does nothing if no run goes on.
+    pub fn kill(&'static self, signal: u32) {
+        if !self.is_running() {
+            return;
+        }
+        crate::klog!("[{}] killed (signal {signal})", self.name());
+        self.state().life = Life::Ended(Ended::Killed(signal));
         end_process(self);
     }
 

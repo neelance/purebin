@@ -138,7 +138,10 @@ impl Node {
                 SCHED_YIELD     => purebin_posix::thread::sched_yield, // V8's threads, waiting
                 // Shortcut: thread names (pthread_setname_np) aren't kept.
                 PRCTL           => purebin_posix::ignore,
-                RT_SIGACTION    => purebin_posix::signal::rt_sigaction_ignore,
+                // Its handlers kept: libuv learns that a child ended from
+                // SIGCHLD, the one signal the kernel raises.
+                RT_SIGACTION    => purebin_posix::signal::rt_sigaction,
+                RT_SIGRETURN    => purebin_posix::signal::rt_sigreturn,
                 RT_SIGPROCMASK  => purebin_posix::signal::rt_sigprocmask_ignore,
 
                 // Clocks (libuv's hrtime, Date).

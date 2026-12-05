@@ -36,6 +36,10 @@ fn setup(k: &mut Kernel) {
             DUP3           => fds.dup3(),
             FCNTL          => fds.fcntl(),
             RT_SIGPROCMASK => purebin_posix::signal::rt_sigprocmask_ignore,
+            // Its SIGCHLD handler runs when a child ends.
+            RT_SIGACTION   => purebin_posix::signal::rt_sigaction,
+            RT_SIGRETURN   => purebin_posix::signal::rt_sigreturn,
+            KILL           => procs.kill(),
             CLONE          => procs.clone(),
             EXECVE         => procs.execve(),
             WAIT4          => procs.wait4(),

@@ -95,6 +95,7 @@
     b!(nr::EXECVE, procs.execve(), purebin_posix::spawn::Processes, PROCS, "decided by the program's exec handler (procs.on_exec)"),
     b!(nr::WAIT4, procs.wait4(), purebin_posix::spawn::Processes, PROCS, "exit codes; WNOHANG; no process groups; rusage zeroed"),
     b!(nr::WAITID, procs.waitid(), purebin_posix::spawn::Processes, PROCS, "P_PID/P_ALL, WEXITED (WNOHANG, WNOWAIT); infop: SIGCHLD, how it ended, pid"),
+    b!(nr::KILL, procs.kill(), purebin_posix::spawn::Processes, PROCS, "ends a child (any signal: none is delivered); 0 asks; others UNSUPPORTED"),
     b!(nr::GETPPID, procs.getppid(), purebin_posix::spawn::Processes, PROCS, "the parent's pid; 0 at boot"),
     r!(nr::CLONE3, purebin_posix::thread::clone3, "like clone (threads only), arguments in struct clone_args; glibc 2.34+ pthread_create"),
     r!(nr::FUTEX, purebin_posix::thread::futex, "WAIT, WAIT_BITSET, WAKE, WAKE_BITSET, REQUEUE, CMP_REQUEUE; others UNSUPPORTED"),
@@ -130,6 +131,8 @@
     b!(nr::PSELECT6, poll.pselect6(), purebin_posix::poll::Poll, POLL, "as ppoll, with fd_set bitmaps; nothing is ever exceptional"),
     // Signals, time, randomness.
     r!(nr::RT_SIGACTION, purebin_posix::signal::rt_sigaction_ignore, "accepted; signals are never delivered"),
+    r!(nr::RT_SIGACTION, purebin_posix::signal::rt_sigaction, "kept: signals the kernel raises (SIGCHLD) run the handlers"),
+    r!(nr::RT_SIGRETURN, purebin_posix::signal::rt_sigreturn, "back from a handler rt_sigaction kept"),
     r!(nr::RT_SIGPROCMASK, purebin_posix::signal::rt_sigprocmask_ignore, "accepted; signals are never delivered"),
     r!(nr::SIGALTSTACK, purebin_posix::signal::sigaltstack_ignore, "accepted; signals are never delivered"),
     r!(nr::CLOCK_GETTIME, purebin_posix::time::clock_gettime, "wall clock starts at 2026-01-01 at boot"),

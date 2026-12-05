@@ -20,14 +20,19 @@ fn next() -> u64 {
     x.wrapping_mul(0x2545_f491_4f6c_dd1d)
 }
 
+/// Fills `out` with the deterministic pseudo-random bytes (as
+/// `getrandom_deterministic`; `/dev/urandom` reads them too).
+pub(crate) fn fill_deterministic(out: &mut [u8]) {
+    for chunk in out.chunks_mut(8) {
+        let r = next().to_le_bytes();
+        chunk.copy_from_slice(&r[..chunk.len()]);
+    }
+}
+
 handler! {
     /// `getrandom(buf, len, flags)`: fills `buf` with pseudo-random bytes.
     pub fn getrandom_deterministic(ctx, buf: UserPtr<u8>, len: usize) -> SysResult {
-        let out = buf.bytes_mut(ctx, len)?;
-        for chunk in out.chunks_mut(8) {
-            let r = next().to_le_bytes();
-            chunk.copy_from_slice(&r[..chunk.len()]);
-        }
+        fill_deterministic(buf.bytes_mut(ctx, len)?);
         Ok(len as u64)
     }
 }

@@ -13,9 +13,9 @@
 #[repr(C, align(16))]
 #[derive(Clone, Copy)]
 pub(crate) struct FpState {
-    q: [u128; 32],
-    fpcr: u64,
-    fpsr: u64,
+    pub(crate) q: [u128; 32],
+    pub(crate) fpcr: u64,
+    pub(crate) fpsr: u64,
 }
 
 impl FpState {

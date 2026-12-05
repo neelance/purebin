@@ -22,7 +22,7 @@
 use core::cell::Cell;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::process::{Ended, Process};
+use crate::process::Process;
 
 /// The most phases one [`phases`] takes.
 pub const MAX: usize = 32;
@@ -47,10 +47,7 @@ impl Job for Process {
         self.start();
     }
     fn status(&self) -> Option<u32> {
-        self.ended().map(|e| match e {
-            Ended::Exited(status) => status,
-            Ended::Aborted(_) => crate::process::EXIT_ABORTED,
-        })
+        self.ended().map(|e| e.status().unwrap_or(crate::process::EXIT_ABORTED))
     }
 }
 

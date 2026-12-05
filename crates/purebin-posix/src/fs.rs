@@ -1048,7 +1048,10 @@ fn path_arg(files: &Files, ctx: &mut Ctx, dirfd: FdNum, path: UserPtr<u8>) -> Re
     let Some(at) = dir.opened_at() else {
         return Err(ctx.unsupported(Errno::ENOTDIR, format_args!("a path relative to a directory fd not opened by path")));
     };
-    let mut full = at.to_vec();
+    // Where it was opened, absolute (a walk's paths have no leading `/`):
+    // not relative to the current directory.
+    let mut full = alloc::vec![b'/'];
+    full.extend_from_slice(at.strip_prefix(b"/").unwrap_or(&at));
     if !full.ends_with(b"/") {
         full.push(b'/');
     }

@@ -68,11 +68,13 @@ pub struct ProcessInfo {
     /// The program read the host's real time (`clock_gettime_host`):
     /// absolute `CLOCK_REALTIME` timeouts are on that clock too.
     pub host_clock: bool,
+    /// Its signals' actions ([`signal`](crate::signal)).
+    pub signals: crate::signal::Actions,
 }
 
 impl ProcessInfo {
     /// Before a program is loaded.
-    pub(crate) const EMPTY: ProcessInfo = ProcessInfo { entry: 0, image_end: 0, stack_bottom: 0, brk_end: 0, brk: 0, mmap_next: 0, host_clock: false };
+    pub(crate) const EMPTY: ProcessInfo = ProcessInfo { entry: 0, image_end: 0, stack_bottom: 0, brk_end: 0, brk: 0, mmap_next: 0, host_clock: false, signals: crate::signal::Actions::DEFAULT };
 }
 
 fn u16_at(b: &[u8], off: usize) -> u16 {
@@ -273,6 +275,7 @@ pub(crate) fn load_program(p: &'static crate::Process, file: &crate::Bytes) -> T
         brk: image_end,
         mmap_next: MMAP_BASE,
         host_clock: false,
+        signals: crate::signal::Actions::DEFAULT, // handlers go at an exec
     };
     p.state().process = info;
 
