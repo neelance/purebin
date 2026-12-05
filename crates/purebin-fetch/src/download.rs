@@ -223,43 +223,24 @@ impl Downloads {
         let root = Tree::empty().file("/etc/passwd", b"root:x:0:0:root:/root:/bin/sh\n");
         let input = Source::new();
         let outbound: &'static Outbound = Box::leak(Box::default());
-        let entropy = purebin_posix::random::Entropy::open(purebin_posix::host_entropy!());
+        let entropy = purebin_posix::host_entropy!();
         // Its binary: curl from its store (an input). What a run fetches is
         // pinned (the kernel checks it), so a run is computed from its
         // list: one the action cache has is answered from it.
         let tool = Tool::new(k, leak_str(format!("{CURL}/bin/curl").as_bytes()), &["/", "/nix/store", "/in"], move |p, fds, files| {
             let sockets = Sockets::new(net, fds);
             outbound.add(sockets);
-            let poll = purebin_posix::poll::Poll::new(fds);
             purebin_posix::fs::glibc(p, fds, files);
+            crate::https(p, fds, sockets, entropy);
             purebin_machine::syscalls!(p, {
                 RT_SIGACTION    => purebin_posix::signal::rt_sigaction_ignore,
                 RT_SIGPROCMASK  => purebin_posix::signal::rt_sigprocmask_ignore,
                 MREMAP          => purebin_posix::mem::mremap_copy,
                 MADVISE         => purebin_posix::mem::madvise,
-                CLOCK_GETTIME   => purebin_posix::time::clock_gettime_host, // certificate dates
-                GETTIMEOFDAY    => purebin_posix::time::gettimeofday_host,
-                GETRANDOM       => entropy.getrandom(),           // TLS keys
                 READLINKAT      => files.readlinkat(),
                 FCNTL           => fds.fcntl(),
                 PREAD64         => fds.pread64(),
-                SOCKET          => sockets.socket(),
-                CONNECT         => sockets.connect(),
-                SENDTO          => sockets.sendto(),
-                RECVFROM        => sockets.recvfrom(),
-                SETSOCKOPT      => sockets.setsockopt(),
-                GETSOCKOPT      => sockets.getsockopt(), // SO_ERROR after a connect
-                GETSOCKNAME     => sockets.getsockname(),
-                GETPEERNAME     => sockets.getpeername(),
-                // Waiting on its sockets, an eventfd to wake itself, who am I.
-                PPOLL           => poll.ppoll(),
-                PSELECT6        => poll.pselect6(),
-                EVENTFD2        => poll.eventfd2(),
-                EPOLL_CREATE1   => poll.epoll_create1(),
-                EPOLL_CTL       => poll.epoll_ctl(),
-                EPOLL_PWAIT     => poll.epoll_pwait(),
-                CLONE           => purebin_posix::thread::clone, // threads only
-                CLONE3          => purebin_posix::thread::clone3,
+                // Threads, who am I.
                 FUTEX           => purebin_posix::thread::futex,
                 EXIT            => purebin_posix::thread::exit_thread,
                 GETTID          => purebin_posix::thread::gettid,

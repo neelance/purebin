@@ -54,28 +54,7 @@ pub fn common(p: &'static Process, fds: &'static Fds, files: &'static Files, pro
 /// hosts the caller allowed it), the host's clock (certificate dates) and
 /// real randomness (TLS keys), threads.
 pub fn remote(p: &'static Process, fds: &'static Fds, sockets: &'static Sockets, entropy: &'static HostEntropy) {
-    let entropy = purebin_posix::random::Entropy::open(entropy);
-    let poll = purebin_posix::poll::Poll::new(fds);
-    purebin_machine::syscalls!(p, {
-        CLOCK_GETTIME   => purebin_posix::time::clock_gettime_host, // certificate dates
-        GETTIMEOFDAY    => purebin_posix::time::gettimeofday_host,
-        GETRANDOM       => entropy.getrandom(),           // TLS keys
-        SOCKET          => sockets.socket(),
-        CONNECT         => sockets.connect(),
-        SHUTDOWN        => sockets.shutdown(),
-        SENDTO          => sockets.sendto(),
-        RECVFROM        => sockets.recvfrom(),
-        SETSOCKOPT      => sockets.setsockopt(),
-        GETSOCKOPT      => sockets.getsockopt(),
-        GETSOCKNAME     => sockets.getsockname(),
-        GETPEERNAME     => sockets.getpeername(),
-        PPOLL           => poll.ppoll(),
-        PSELECT6        => poll.pselect6(),
-        EVENTFD2        => poll.eventfd2(),
-        CLONE           => purebin_posix::thread::clone, // threads only
-        CLONE3          => purebin_posix::thread::clone3,
-    });
-    poll.register_epoll(p); // epoll_create1, epoll_ctl, epoll_pwait
+    purebin_fetch::https(p, fds, sockets, entropy);
 }
 
 /// git on top of [`common`]: the deterministic clock and randomness
