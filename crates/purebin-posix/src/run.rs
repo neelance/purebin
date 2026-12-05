@@ -32,7 +32,7 @@ pub mod execution;
 mod tool;
 mod world;
 
-pub use engine::{Answer, Engine, RunKey, Shape, use_engine};
+pub use engine::{Answer, Engine, RunKey, Set, use_engine};
 pub use tool::Tool;
 pub use world::{World, world};
 
@@ -478,7 +478,7 @@ impl Run {
         // records are kept across kernels; an embedded binary among them):
         // what they show now in the ways it read them.
         let own: Vec<&'static dyn crate::fs::Var> = self.tool.root_base().into_iter().chain(self.tool.own_files().into_iter().map(|(_, v)| v)).collect();
-        let observe = |shapes: &[Shape]| -> Option<Vec<Rc<[u8]>>> {
+        let observe = |shapes: &[Set]| -> Option<Vec<Set>> {
             if shapes.len() != inputs.len() + own.len() {
                 return None;
             }
@@ -768,13 +768,13 @@ impl purebin_graph::ExitCode for Run {
 /// lookup again while it waits for the host. Not kept while the tree's
 /// contents are to come (but for its identity, all an input cached as
 /// one shows).
-fn observed(var: &dyn Var, shape: &Shape) -> Option<Rc<[u8]>> {
+fn observed(var: &dyn Var, shape: &Set) -> Option<Set> {
     let tree = var.tree();
     let key = (tree.version(), shape.hash);
     if let Some(v) = OBSERVED.0.borrow().get(&key) {
         return v.clone();
     }
-    let v: Option<Rc<[u8]>> = Reads::values_in(var, &shape.text).map(Rc::from);
+    let v = Reads::values_in(var, &shape.text).map(|v| Set::new(Rc::from(v)));
     if tree.is_here() || var.as_one() {
         let mut kept = OBSERVED.0.borrow_mut();
         if kept.len() >= OBSERVED_KEPT {
@@ -788,7 +788,7 @@ fn observed(var: &dyn Var, shape: &Shape) -> Option<Rc<[u8]>> {
 /// How many observations [`observed`] keeps (then it starts again).
 const OBSERVED_KEPT: usize = 4096;
 
-struct Observed(RefCell<BTreeMap<([u8; 32], [u8; 32]), Option<Rc<[u8]>>>>);
+struct Observed(RefCell<BTreeMap<([u8; 32], [u8; 32]), Option<Set>>>);
 
 // SAFETY: one CPU, and the kernel never runs concurrently with itself.
 unsafe impl Sync for Observed {}

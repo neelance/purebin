@@ -28,21 +28,22 @@ pub struct RunKey {
     pub identity: Option<&'static str>,
 }
 
-/// One read set's shape ([`Reads::shape`](crate::fs::Reads::shape)) as
-/// an engine has it: its text and the text's SHA-256. Equal hashes, equal
-/// shapes: a run keeps what an input showed in a shape's ways by the
-/// input's tree and the hash (runs over the same inputs check the same
-/// shapes).
+/// One input's read set ([`Reads::export`](crate::fs::Reads::export)'s
+/// text), or its shape ([`Reads::shape`](crate::fs::Reads::shape)), with
+/// the text's SHA-256: equal hashes, equal sets. A run keeps what an input
+/// showed in a shape's ways by the input's tree and the shape's hash
+/// (runs over the same inputs check the same shapes), and an engine can
+/// key what it stores by the hashes instead of the texts.
 #[derive(Clone)]
-pub struct Shape {
+pub struct Set {
     pub hash: [u8; 32],
     pub text: Rc<[u8]>,
 }
 
-impl Shape {
-    /// The shape `text`, hashed.
-    pub fn new(text: Rc<[u8]>) -> Shape {
-        Shape { hash: purebin_machine::hash::sha256(&text), text }
+impl Set {
+    /// The set `text`, hashed.
+    pub fn new(text: Rc<[u8]>) -> Set {
+        Set { hash: purebin_machine::hash::sha256(&text), text }
     }
 }
 
@@ -79,7 +80,7 @@ pub trait Engine {
     /// order, then the tool's root's and own files'), what the inputs
     /// show in those ways now: that execution holds when they equal its
     /// read sets (`None`: shapes for other inputs).
-    fn decide(&'static self, key: &RunKey, observe: &dyn Fn(&[Shape]) -> Option<Vec<Rc<[u8]>>>, start: Option<&mut dyn FnMut() -> &'static dyn Node>) -> Answer;
+    fn decide(&'static self, key: &RunKey, observe: &dyn Fn(&[Set]) -> Option<Vec<Set>>, start: Option<&mut dyn FnMut() -> &'static dyn Node>) -> Answer;
     /// Stores an execution of `key` that `ended` (an abort isn't a
     /// result), with its output, reads and terminal output; ends its claim.
     fn store(&'static self, key: &RunKey, ended: Ended, output: &Tree, reads: &[&Reads], terminal: &[u8]) -> Result<(), Errno>;
@@ -98,7 +99,7 @@ pub trait Engine {
 struct Plain;
 
 impl Engine for Plain {
-    fn decide(&'static self, _key: &RunKey, _observe: &dyn Fn(&[Shape]) -> Option<Vec<Rc<[u8]>>>, start: Option<&mut dyn FnMut() -> &'static dyn Node>) -> Answer {
+    fn decide(&'static self, _key: &RunKey, _observe: &dyn Fn(&[Set]) -> Option<Vec<Set>>, start: Option<&mut dyn FnMut() -> &'static dyn Node>) -> Answer {
         match start {
             Some(start) => {
                 start();

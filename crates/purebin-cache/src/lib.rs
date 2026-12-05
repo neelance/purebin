@@ -47,7 +47,7 @@
 //!     files) share that one;
 //!   - a level-1 key, a shape and what was found in those ways (the read
 //!     sets: [`Reads`], paths, kinds, sizes, content hashes, misses; one
-//!     per input) give a level-2 key, whose record is the result: its
+//!     per input, each by its hash) give a level-2 key, whose record is the result: its
 //!     output tree's hash and how many bytes its files hold, exit status
 //!     and terminal output;
 //!   - a tree's hash gives the key of its contents' record, `tree
@@ -135,7 +135,7 @@ use purebin_machine::Ended;
 use purebin_graph::Node;
 
 mod cycle;
-use purebin_posix::run::{Answer, Engine, RunKey, Shape};
+use purebin_posix::run::{Answer, Engine, RunKey, Set};
 use purebin_posix::fd::{S_IFDIR, S_IFLNK};
 use purebin_posix::fs::{Fetch, FileSystem, Reads, Tree, TreeBuilder};
 use purebin_machine::hash::{hex, sha256};
@@ -194,7 +194,7 @@ pub struct Cache {
     /// The shapes seen for each level-1 key (references, [`Ref`]).
     shapes: RefCell<BTreeMap<Vec<u8>, Vec<Vec<u8>>>>,
     /// Shapes read or stored, by reference: one read set's shape per input.
-    shape_sets: RefCell<BTreeMap<Vec<u8>, Rc<[Shape]>>>,
+    shape_sets: RefCell<BTreeMap<Vec<u8>, Rc<[Set]>>>,
     /// Blobs many lookups read (read sets, manifests' chunks), by hash:
     /// read once a boot ([`Lookup::shared`]).
     shared: RefCell<BTreeMap<Vec<u8>, Rc<Vec<u8>>>>,
@@ -417,7 +417,7 @@ impl Cache {
     /// result stored under that; with its tree (one whose tree can't be
     /// read is skipped) and the read sets it holds for. Pending while
     /// `l` waits for entries.
-    fn find(&self, l: &Rc<Lookup>, l1: &[u8], observe: &dyn Fn(&[Shape]) -> Option<Vec<Rc<[u8]>>>) -> Poll<Option<(Stored, Tree, Vec<Rc<[u8]>>)>> {
+    fn find(&self, l: &Rc<Lookup>, l1: &[u8], observe: &dyn Fn(&[Set]) -> Option<Vec<Set>>) -> Poll<Option<(Stored, Tree, Vec<Set>)>> {
         let mut pending = false;
         for pass in 0..2 {
             let shapes = if pass == 0 {
@@ -447,7 +447,7 @@ impl Cache {
                     Poll::Ready(Some(sets)) => sets,
                 };
                 let Some(values) = observe(&sets) else { continue };
-                match self.result(l, &level2(l1, &shape, &values)) {
+                match self.result(l, &level2(l1, &shape, values.iter().map(|v| &v.hash))) {
                     Poll::Pending => pending = true,
                     Poll::Ready(None) => {}
                     Poll::Ready(Some((result, tree))) => return Poll::Ready(Some((result, tree, values))),
@@ -461,7 +461,7 @@ impl Cache {
     /// input, each a blob of its own (`refs` and a reference per line:
     /// runs over the same inputs share them), or, stored before, all in
     /// the shape's blob ([`parse_sets`]).
-    fn shape_sets(&self, l: &Rc<Lookup>, shape: &[u8]) -> Poll<Option<Rc<[Shape]>>> {
+    fn shape_sets(&self, l: &Rc<Lookup>, shape: &[u8]) -> Poll<Option<Rc<[Set]>>> {
         if let Some(sets) = self.shape_sets.borrow().get(shape) {
             return Poll::Ready(Some(sets.clone()));
         }
@@ -477,7 +477,7 @@ impl Cache {
                     match l.shared(&r) {
                         None => pending = true,
                         Some(None) => return Poll::Ready(None),
-                        Some(Some(set)) => sets.push(Shape { hash: unhex(&r.hash).expect("a parsed reference's hash"), text: Rc::from(&set[..]) }),
+                        Some(Some(set)) => sets.push(Set { hash: unhex(&r.hash).expect("a parsed reference's hash"), text: Rc::from(&set[..]) }),
                     }
                 }
                 if pending {
@@ -485,10 +485,10 @@ impl Cache {
                 }
                 Some(sets)
             }
-            None => parse_sets(&blob).map(|sets| sets.into_iter().map(|s| Shape::new(Rc::from(s))).collect()),
+            None => parse_sets(&blob).map(|sets| sets.into_iter().map(|s| Set::new(Rc::from(s))).collect()),
         };
         let Some(sets) = sets else { return Poll::Ready(None) };
-        let sets: Rc<[Shape]> = Rc::from(sets);
+        let sets: Rc<[Set]> = Rc::from(sets);
         self.shape_sets.borrow_mut().insert(shape.to_vec(), sets.clone());
         Poll::Ready(Some(sets))
     }
@@ -654,7 +654,7 @@ impl Cache {
             let r = self.put_blob(set.clone());
             refs.extend_from_slice(&r.text());
             refs.push(b'\n');
-            shapes.push(Shape { hash: unhex(&r.hash).expect("a blob's hash"), text: Rc::from(set) });
+            shapes.push(Set { hash: unhex(&r.hash).expect("a blob's hash"), text: Rc::from(set) });
         }
         let shape = self.put_blob(refs).text();
         self.shape_sets.borrow_mut().insert(shape.clone(), Rc::from(shapes));
@@ -666,7 +666,7 @@ impl Cache {
             self.put_contents(output)?;
         }
         let result = Stored { output: output.hash(), bytes, status, terminal: terminal.to_vec() };
-        let l2 = level2(l1, &shape, reads);
+        let l2 = level2(l1, &shape, reads.iter().map(|r| sha256(r)).collect::<Vec<_>>().iter());
         self.put(b"ac", &l2, result.bytes());
         self.results.borrow_mut().insert(l2, Known { result, tree: Some(output.clone()), blobs: Vec::new(), load: None });
         if !self.shapes.borrow().get(l1).is_some_and(|k| k.contains(&shape)) {
@@ -900,7 +900,7 @@ impl purebin_machine::Subsystem for Cache {
 /// answered from a stored execution whose reads hold, or waits for one
 /// with its key in flight.
 impl Engine for Cache {
-    fn decide(&'static self, key: &RunKey, observe: &dyn Fn(&[Shape]) -> Option<Vec<Rc<[u8]>>>, start: Option<&mut dyn FnMut() -> &'static dyn Node>) -> Answer {
+    fn decide(&'static self, key: &RunKey, observe: &dyn Fn(&[Set]) -> Option<Vec<Set>>, start: Option<&mut dyn FnMut() -> &'static dyn Node>) -> Answer {
         self.key(key).decide(observe, start)
     }
     fn store(&'static self, key: &RunKey, ended: Ended, output: &Tree, reads: &[&Reads], terminal: &[u8]) -> Result<(), purebin_machine::Errno> {
@@ -1069,7 +1069,7 @@ impl Key {
     /// needs entries; else, if one with this key is in flight, wait for
     /// it; else `start` starts one: the node that will store it, which
     /// holds the claim (without a `start`: a miss, no claim).
-    fn decide(&self, observe: &dyn Fn(&[Shape]) -> Option<Vec<Rc<[u8]>>>, start: Option<&mut dyn FnMut() -> &'static dyn Node>) -> Answer {
+    fn decide(&self, observe: &dyn Fn(&[Set]) -> Option<Vec<Set>>, start: Option<&mut dyn FnMut() -> &'static dyn Node>) -> Answer {
         let session = &self.per.session;
         let l = session.lookup.borrow_mut().get_or_insert_with(|| self.cache.lookup()).clone();
         if l.asking() {
@@ -1080,7 +1080,7 @@ impl Key {
             Poll::Ready(found) => {
                 *session.lookup.borrow_mut() = None;
                 if let Some((result, tree, reads)) = found {
-                    return Answer::Hit(result.status, tree, result.terminal, reads.iter().map(|r| r.to_vec()).collect());
+                    return Answer::Hit(result.status, tree, result.terminal, reads.iter().map(|r| r.text.to_vec()).collect());
                 }
             }
         }
@@ -1261,17 +1261,17 @@ fn manifest_lines(l: &Rc<Lookup>, data: Rc<Vec<u8>>, out: &mut Vec<(Rc<Vec<u8>>,
 }
 
 /// The level-2 key (hex) of a result of level-1 key `l1` with shape
-/// `shape` (its reference) whose read sets are `reads`: the hash of the
-/// two keys and the sets, one per input, each as `set <i> <len>\n` and
-/// its `len` bytes.
-fn level2(l1: &[u8], shape: &[u8], reads: &[impl AsRef<[u8]>]) -> Vec<u8> {
+/// `shape` (its reference) whose read sets have the SHA-256s `reads` (one
+/// per input): the hash of the two keys and the sets' hashes, so a key
+/// hashes 32 bytes per input however much each read (the hash of a set
+/// is kept with what the run observed: [`Set`]).
+fn level2<'a>(l1: &[u8], shape: &[u8], reads: impl Iterator<Item = &'a [u8; 32]>) -> Vec<u8> {
     let mut h = purebin_machine::hash::Sha256::new();
     for part in [&b"result\0"[..], l1, b"\0", shape, b"\0"] {
         h.update(part);
     }
-    for (i, e) in reads.iter().enumerate() {
-        h.update(format!("set {i} {}\n", e.as_ref().len()).as_bytes());
-        h.update(e.as_ref());
+    for set in reads {
+        h.update(set);
     }
     hex(&h.finish()).into_bytes()
 }
