@@ -10,6 +10,9 @@ overlaid with nothing, hashes as t2: true
 at /src: ["/a.txt", "/b.txt"]; at /src/b.txt: Some("beta\n"); at /src/x: nothing true
 nothing hashes apart from an empty directory: true
 identity: sha256 of the hash true; a named tree's at a path: name:store/abc-x/bin/x
+overlay: true, over an empty directory itself: true
+at /doc the upper's: true, at /link the lower's: true, at /src both overlaid: true, at /doc/readme hidden: true
+over a named tree, where the upper has nothing: name:store/abc-x/bin/x
 /data/src/a.txt: alpha
 /data/src/b.txt: beta
 /data/link: alpha

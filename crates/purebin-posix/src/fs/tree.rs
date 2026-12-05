@@ -22,7 +22,9 @@
 //! Every tree has an [`identity`](Tree::identity), which says what it
 //! holds: `sha256:<hex>`, its hash, or for a *named* tree
 //! ([`Tree::named`]) `name:<name>`, and `name:<name>/<path>` for the tree
-//! at a path of it. A named tree's identities are known before its
+//! at a path of it, or for an [`overlay`](Tree::overlay)
+//! `overlay:<hex>`, made of its two trees' identities (no contents
+//! needed: the same whether the runs behind them executed or hit). A named tree's identities are known before its
 //! contents are here (a store path's tree, before it's fetched), and an
 //! empty tree can stand for a value (the world, what a server serves).
 //! Read tracking records named trees' identities
@@ -64,8 +66,25 @@ use purebin_machine::syscall::Errno;
 pub struct Tree {
     /// What it holds: `None`, nothing.
     root: Option<Entry>,
-    /// What identifies its contents, if a name does ([`Tree::named`]).
-    name: Option<Rc<str>>,
+    /// What its identity is made of.
+    id: Id,
+}
+
+#[derive(Clone)]
+enum Id {
+    /// Its hash.
+    Merkle,
+    /// A name ([`Tree::named`]).
+    Named(Rc<str>),
+    /// The two trees an [`overlay`](Tree::overlay) put together.
+    Overlay(Rc<Overlay>),
+}
+
+struct Overlay {
+    lower: Tree,
+    upper: Tree,
+    /// Its identity, once computed.
+    id: OnceCell<String>,
 }
 
 #[derive(Default)]
@@ -325,11 +344,11 @@ impl Tree {
 
     /// Nothing: what [`at`](Self::at) gives where nothing is.
     pub fn nothing() -> Tree {
-        Tree { root: None, name: None }
+        Tree { root: None, id: Id::Merkle }
     }
 
     fn of(root: Rc<Dir>) -> Tree {
-        Tree { root: Some(Entry::Dir(root)), name: None }
+        Tree { root: Some(Entry::Dir(root)), id: Id::Merkle }
     }
 
     /// Its root directory; an empty one if it's a file, a link or
@@ -349,29 +368,69 @@ impl Tree {
     /// empty tree stands for (the world: [`world`](crate::run::world)).
     /// An update makes an unnamed tree.
     pub fn named(self, name: impl Into<Rc<str>>) -> Tree {
-        Tree { root: self.root, name: Some(name.into()) }
+        Tree { root: self.root, id: Id::Named(name.into()) }
+    }
+
+    /// True if its paths are told apart by what is there (its own
+    /// identity, its hash, says nothing of them without its contents):
+    /// not a named tree or an overlay.
+    pub(super) fn by_contents(&self) -> bool {
+        matches!(self.id, Id::Merkle)
     }
 
     /// Its name, if it's named ([`named`](Self::named)).
     pub fn name(&self) -> Option<&Rc<str>> {
-        self.name.as_ref()
+        match &self.id {
+            Id::Named(n) => Some(n),
+            _ => None,
+        }
     }
 
     /// What it holds, as a value: equal identities, equal contents. A
-    /// named tree's is `name:<name>` (no contents needed); any other's
-    /// `sha256:<hex>`, its [`hash`](Self::hash).
+    /// named tree's is `name:<name>` (no contents needed); an overlay's
+    /// `overlay:<hex>`, a SHA-256 over its two trees' identities (no
+    /// contents needed either); any other's `sha256:<hex>`, its
+    /// [`hash`](Self::hash).
     pub fn identity(&self) -> String {
-        match &self.name {
-            Some(name) => alloc::format!("name:{name}"),
-            None => alloc::format!("sha256:{}", purebin_machine::hash::hex(&self.hash())),
+        match &self.id {
+            Id::Named(name) => alloc::format!("name:{name}"),
+            Id::Merkle => alloc::format!("sha256:{}", purebin_machine::hash::hex(&self.hash())),
+            Id::Overlay(o) => o
+                .id
+                .get_or_init(|| {
+                    let mut h = Sha256::new();
+                    h.update(b"o\0");
+                    h.update(o.lower.identity().as_bytes());
+                    h.update(b"\0");
+                    h.update(o.upper.identity().as_bytes());
+                    alloc::format!("overlay:{}", purebin_machine::hash::hex(&h.finish()))
+                })
+                .clone(),
         }
+    }
+
+    /// `root` as the overlay of `lower` and `upper` (what
+    /// [`overlay`](Self::overlay) made of them): `lower` itself if
+    /// `upper` is nothing, or an empty directory over a directory, by its
+    /// identity (an unnamed one: nothing, or of the empty directory's
+    /// hash).
+    fn overlaid(lower: Tree, upper: Tree, root: Option<Entry>) -> Tree {
+        let empty = |e: &Entry| matches!(lower.root, Some(Entry::Dir(_))) && e.hash() == Tree::empty().hash();
+        if matches!(upper.id, Id::Merkle) && upper.root.as_ref().is_none_or(empty) {
+            return lower;
+        }
+        Tree { root, id: Id::Overlay(Rc::new(Overlay { lower, upper, id: OnceCell::new() })) }
     }
 
     /// The tree at `path` of it (relative to its root, or absolute; `""`:
     /// itself), whatever is there: a directory, a file, a link, or
     /// nothing (shared, not copied; links aren't followed). Of a named
     /// tree, named by the name and the path (`<name>/<path>`), whether
-    /// its contents are here or not.
+    /// its contents are here or not. Of an overlay, by the upper tree
+    /// along the path: nothing if it has a file or a link above `path`;
+    /// the lower's tree at `path` (identity and all) if it has nothing
+    /// there; its own if it has a file or a link there; the overlay of
+    /// both trees at `path` if it has a directory there.
     pub fn at(&self, path: &str) -> Tree {
         self.at_bytes(path.as_bytes())
     }
@@ -380,8 +439,26 @@ impl Tree {
     pub(super) fn at_bytes(&self, path: &[u8]) -> Tree {
         let path = Path::parse(path).unwrap_or_else(|_| panic!("tree: path too long"));
         let p = path.as_bytes();
-        let name = self.name.as_deref().map(|n| if p.is_empty() { Rc::from(n) } else { Rc::from(alloc::format!("{n}/{}", String::from_utf8_lossy(p))) });
-        Tree { root: self.entry(p), name }
+        match &self.id {
+            _ if p.is_empty() => self.clone(),
+            Id::Merkle => Tree { root: self.entry(p), id: Id::Merkle },
+            Id::Named(n) => Tree { root: self.entry(p), id: Id::Named(Rc::from(alloc::format!("{n}/{}", String::from_utf8_lossy(p)))) },
+            Id::Overlay(o) => {
+                let mut cur = o.upper.root.clone();
+                for name in components(p) {
+                    cur = match cur {
+                        Some(Entry::Dir(d)) => d.get(&name),
+                        Some(_) => return Tree::nothing(), // hidden by a file or link above
+                        None => break,
+                    };
+                }
+                match cur {
+                    None => o.lower.at_bytes(p),
+                    Some(Entry::Dir(_)) => Tree::overlaid(o.lower.at_bytes(p), o.upper.at_bytes(p), self.entry(p)),
+                    Some(_) => o.upper.at_bytes(p),
+                }
+            }
+        }
     }
 
     /// The tree whose hash is `hash`, its directories listed by
@@ -471,7 +548,7 @@ impl Tree {
             (Some(a), Some(b)) => a.same(b),
             (a, b) => a.is_none() && b.is_none(),
         };
-        same && self.name == other.name
+        same && self.name() == other.name()
     }
 
     /// True if both trees hold the same node at `path`: shared, not a copy
@@ -491,7 +568,7 @@ impl Tree {
     /// at and under it is the same in both. `None` for trees named
     /// differently (what they identify differs).
     pub(super) fn same_from(&self, other: &Tree, path: &[u8]) -> Option<usize> {
-        if self.name != other.name {
+        if self.name() != other.name() {
             return None;
         }
         let (mut a, mut b) = match (&self.root, &other.root) {
@@ -525,7 +602,7 @@ impl Tree {
     /// its own. A named tree's is over its name: the same before its
     /// contents are here and after.
     pub fn hash(&self) -> [u8; 32] {
-        match (&self.name, &self.root) {
+        match (self.name(), &self.root) {
             (Some(name), _) => {
                 let mut h = Sha256::new();
                 h.update(b"named\0");
@@ -588,11 +665,13 @@ impl Tree {
     /// `upper` over this tree, path by path, nothing fetched: where only
     /// one has something, that; where both have a directory, the two
     /// overlaid; anything else in both, `upper`'s, whole. What neither
-    /// overlaps is shared.
+    /// overlaps is shared. Its identity is made of the two trees'
+    /// ([`identity`](Self::identity)), but over an empty directory or
+    /// nothing it's this tree itself.
     pub fn overlay(&self, upper: &Tree) -> Tree {
         let (Some(Entry::Dir(lower)), Some(Entry::Dir(over))) = (&self.root, &upper.root) else {
             let root = upper.root.clone().or_else(|| self.root.clone());
-            return Tree { root, name: None };
+            return Tree::overlaid(self.clone(), upper.clone(), root);
         };
         fn go(lower: &Dir, upper: &Dir) -> Rc<Dir> {
             let mut entries = lower.entries().into_owned();
@@ -605,7 +684,8 @@ impl Tree {
             }
             Rc::new(Dir { entries, ..Dir::default() })
         }
-        Tree::of(go(lower, over))
+        let root = Some(Entry::Dir(go(lower, over)));
+        Tree::overlaid(self.clone(), upper.clone(), root)
     }
 
     /// The paths of its regular files (absolute, sorted), without fetching

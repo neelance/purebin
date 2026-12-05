@@ -21,8 +21,9 @@
 //!
 //! A named tree's paths are recorded by their identity instead
 //! (`tree.at(path).identity()`, [`Tree::identity`](super::Tree::identity):
-//! the name and the path), whatever was observed of it: checking it again needs
-//! no contents (a store path's, before it's fetched). A named tree is an
+//! the name and the path), whatever was observed of it, and so are an
+//! overlay's where the tree supplying the path is named: checking it
+//! again needs no contents (a store path's, before it's fetched). A named tree is an
 //! input as a whole: its root's identity is recorded at each run's start,
 //! read or not (the world: nothing of it is read).
 //!
@@ -166,8 +167,8 @@ impl Reads {
     /// True if the tree the run sees identifies `path` itself: then its
     /// identity is recorded, and nothing else of it.
     fn identified(&self, path: &[u8]) -> bool {
-        let Some(tree) = self.shows.map(|s| s.tree()).filter(|t| t.name().is_some()) else { return false };
-        let id = tree.at_bytes(path).identity();
+        let Some(tree) = self.shows.map(|s| s.tree()).filter(|t| !t.by_contents()) else { return false };
+        let Some(id) = named_at(&tree, path) else { return false };
         self.note(path, id, |s| &mut s.id);
         true
     }
@@ -363,6 +364,13 @@ impl Reads {
     }
 }
 
+/// The identity of the tree at `path` of `tree`, if it's named (of an
+/// overlay: if the tree supplying `path` is).
+fn named_at(tree: &Tree, path: &[u8]) -> Option<String> {
+    let at = tree.at_bytes(path);
+    at.name().is_some().then(|| at.identity())
+}
+
 /// Whether relative path `p` is `at` or under it (`at` empty: the root).
 fn under(p: &[u8], at: &[u8]) -> bool {
     at.is_empty() || p == at || (p.starts_with(at) && p.get(at.len()) == Some(&b'/'))
@@ -374,7 +382,7 @@ fn under(p: &[u8], at: &[u8]) -> bool {
 /// opened, for one without [`contents`](FileSystem::contents)).
 fn observe(fs: &dyn FileSystem, lasting: Option<&'static dyn FileSystem>, tree: Option<&Tree>, path: &[u8], was: &Seen) -> Seen {
     if was.id.is_some() {
-        return Seen { id: tree.filter(|t| t.name().is_some()).map(|t| t.at_bytes(path).identity()), ..Seen::default() };
+        return Seen { id: tree.filter(|t| !t.by_contents()).and_then(|t| named_at(t, path)), ..Seen::default() };
     }
     let mut now = Seen::default();
     if was.whole.is_some() {

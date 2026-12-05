@@ -36,6 +36,19 @@ fn setup(k: &mut Kernel) {
     println!("nothing hashes apart from an empty directory: {}", none.hash() != Tree::empty().hash());
     println!("identity: sha256 of the hash {}; a named tree's at a path: {}", t2.identity() == alloc::format!("sha256:{}", purebin_machine::hash::hex(&t2.hash())), t2.clone().named("store/abc-x").at("/bin/x").identity());
 
+    // An overlay's identity: of its two trees'; at a path, by the upper tree there.
+    let id = |t: Tree| t.identity();
+    println!("overlay: {}, over an empty directory itself: {}", o.identity().starts_with("overlay:"), id(t2.overlay(&Tree::empty())) == id(t2.clone()));
+    println!(
+        "at /doc the upper's: {}, at /link the lower's: {}, at /src both overlaid: {}, at /doc/readme hidden: {}",
+        id(o.at("/doc")) == id(upper.at("/doc")),
+        id(o.at("/link")) == id(t2.at("/link")),
+        id(o.at("/src")) == id(t2.at("/src").overlay(&upper.at("/src"))),
+        o.at("/doc/readme").get("").is_none()
+    );
+    let store = Tree::empty().named("store/abc-x");
+    println!("over a named tree, where the upper has nothing: {}", id(store.overlay(&upper).at("/bin/x")));
+
     // `user/show.c`: prints files of /data, then /src/a.txt twice.
     let p = k.process(purebin_machine::include_aligned!("../bin/show"), &["show"]);
     let fds = purebin_posix::fd::Fds::new(p);

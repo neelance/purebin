@@ -9,7 +9,12 @@ hash; a tree's view (`Tree::view`) read back (`Tree::from_fs`) hashes
 as the tree. The tree at a path (`Tree::at`) is whatever is there: a
 directory, a file, or nothing, which hashes apart from an empty
 directory; an identity is `sha256:` and the hash, or a named tree's
-name and the path. Then a C program (`user/show.c`) reads files and a
+name and the path. An overlay's identity is made of its two trees'
+(over an empty directory, the tree's own); the tree at a path of it is
+the upper's where the upper has a file there, the lower's (identity and
+all: a named tree's name and path) where the upper has nothing, the
+two overlaid where both have directories, and nothing where a file of
+the upper hides it. Then a C program (`user/show.c`) reads files and a
 link of the tree mounted at `/data`, a file tree mounted at `/one.txt`
 (a file there), and nothing mounted at `/none` (missing).
 

@@ -76,7 +76,9 @@ To write a kernel for a program, read `README.md` first.
     `fs/tree.rs`: `Tree`,
     an immutable tree (a directory, a file, a link or nothing: `Tree::at`
     the tree at a path, mountable whatever its kind; `identity()`:
-    `sha256:<hash>`, or a named tree's `name:<name>`; shared updates, a Merkle hash; a file may be
+    `sha256:<hash>`, a named tree's `name:<name>`, an overlay's
+    `overlay:<hash>` of its two trees' identities, its `at` walking only
+    the upper tree; shared updates, a Merkle hash; a file may be
     here by hash and size only, its bytes fetched when a program opens
     it: `Fetch`, `FileSystem::fetch`; a directory by its hash only, listed
     on the first look inside: `Listing`, `Tree::listed`, a host directory's);
