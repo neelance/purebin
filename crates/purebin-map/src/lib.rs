@@ -337,6 +337,13 @@ impl Var for Reader {
         let runs: Vec<&'static Run> = self.0.runs.borrow().values().copied().collect();
         runs.iter().fold(false, |any, r| r.lost() | any)
     }
+    /// Its runs' outputs are kept ([`Var::used`]).
+    fn used(&self) {
+        let runs: Vec<&'static Run> = self.0.runs.borrow().values().copied().collect();
+        for r in runs {
+            purebin_posix::fs::Var::used(r.output());
+        }
+    }
 }
 
 /// Known once the evaluation for the inputs as they are has its result: 0

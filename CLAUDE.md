@@ -145,7 +145,10 @@ To write a kernel for a program, read `README.md` first.
     virtio-net + smoltcp, `host_port!`, `outbound!`).
   - `purebin-cache`: an action cache on the host, the engine of runs a
     harness picks (`purebin_cache::open(k, net, host_cache!())`,
-    `cache.use_for_runs()`): results reused when reads match (a result
+    `cache.use_for_runs()`): results reused when reads match (a record
+    holds its output's hash; a large output's contents are stored when an
+    execution first uses it, `Var::used`, and read when a run needs
+    them, `Tree::stored`, the run waiting; a result
     holding a blob the host lost is a miss: a program opening a file whose
     bytes can't be had aborts, its producer, `Var::lost`, executing
     again, then the program's run; EIO when nothing can make it again;

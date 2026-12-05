@@ -49,6 +49,22 @@ fn setup(k: &mut Kernel) {
     let store = Tree::empty().named("store/abc-x");
     println!("over a named tree, where the upper has nothing: {}", id(store.overlay(&upper).at("/bin/x")));
 
+    // A tree whose contents come later (an action cache's): the tree at a
+    // path of it and an overlay over it come later too, the same values
+    // until then; here, they are what they'd have been.
+    let late = alloc::rc::Rc::new(Late(core::cell::Cell::new(false), t2.clone()));
+    let t = Tree::stored(t2.hash(), late.clone());
+    let (src, over) = (t.at("/src"), t.overlay(&upper));
+    println!("to come: /src nothing yet {}, the same value again {}, still to come: {}", src.get("").is_none(), src.is(&t.at("/src")), t.here().is_err());
+    late.0.set(true);
+    println!(
+        "here: {}, /src as t2's {}, the overlay as t2's {}, identity too {}",
+        over.here().is_ok(),
+        src.hash() == t2.at("/src").hash(),
+        over.hash() == o.hash(),
+        over.identity() == o.identity()
+    );
+
     // `user/show.c`: prints files of /data, then /src/a.txt twice.
     let p = k.process(purebin_machine::include_aligned!("../bin/show"), &["show"]);
     let fds = purebin_posix::fd::Fds::new(p);
@@ -72,6 +88,15 @@ fn setup(k: &mut Kernel) {
         UNLINKAT          => edit,
     });
     k.exit_code(p);
+}
+
+/// Contents that come once the harness says so.
+struct Late(core::cell::Cell<bool>, Tree);
+
+impl purebin_posix::fs::Load for Late {
+    fn load(&self) -> Result<Tree, Option<u64>> {
+        if self.0.get() { Ok(self.1.clone()) } else { Err(Some(1)) }
+    }
 }
 
 /// What the C program here (musl, stdio) calls, of process `p`.

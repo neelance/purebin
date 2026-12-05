@@ -13,6 +13,8 @@ identity: sha256 of the hash true; a named tree's at a path: name:store/abc-x/bi
 overlay: true, over an empty directory itself: true
 at /doc the upper's: true, at /link the lower's: true, at /src both overlaid: true, at /doc/readme hidden: true
 over a named tree, where the upper has nothing: name:store/abc-x/bin/x
+to come: /src nothing yet true, the same value again true, still to come: true
+here: true, /src as t2's true, the overlay as t2's true, identity too true
 /data/src/a.txt: alpha
 /data/src/b.txt: beta
 /data/link: alpha

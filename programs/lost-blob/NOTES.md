@@ -22,6 +22,11 @@ the input at `/in/src`. The input moves through three versions
    (`INPUT_LOST`: not an aborted run's 104 and backoff), deciding again
    once `make` is ready, and executes: `sum` ran 4x, once aborted.
 
+`make`'s output is over 1 MiB: its record holds its hash, and its
+contents are stored when `sum` first executes over it (`Var::used`);
+in the third phase `make`'s hit is known by its hash alone, and `sum`
+waits while its manifest is read (`Tree::stored`) before it decides.
+
 A program reading a file whose bytes can't be had and whose producer
 can't make it again (a host directory, a fetched store path) gets EIO.
 

@@ -14,7 +14,11 @@ name and the path. An overlay's identity is made of its two trees'
 the upper's where the upper has a file there, the lower's (identity and
 all: a named tree's name and path) where the upper has nothing, the
 two overlaid where both have directories, and nothing where a file of
-the upper hides it. Then a C program (`user/show.c`) reads files and a
+the upper hides it. A tree whose contents come later (`Tree::stored`,
+with a `Load` of the harness's that holds them back until told): the
+tree at a path of it is nothing until then, and the same value when
+asked again; once they come, it and an overlay over the tree hash, and
+identify, as they would have. Then a C program (`user/show.c`) reads files and a
 link of the tree mounted at `/data`, a file tree mounted at `/one.txt`
 (a file there), and nothing mounted at `/none` (missing).
 

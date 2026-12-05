@@ -64,6 +64,10 @@ pub trait Engine {
     /// Stores an execution of `key` that `ended` (an abort isn't a
     /// result), with its output, reads and terminal output; ends its claim.
     fn store(&'static self, key: &RunKey, ended: Ended, output: &Tree, reads: &[&Reads], terminal: &[u8]) -> Result<(), Errno>;
+    /// A run's output (its result's) is an input of an execution: kept
+    /// where a later boot's executions can have its contents (stored if
+    /// it wasn't). Nothing by default.
+    fn keep(&'static self, _output: &Tree) {}
 }
 
 /// The plain engine: every run is executed, nothing is kept.

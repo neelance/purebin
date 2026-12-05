@@ -174,6 +174,8 @@ pub struct Run {
     output: core::cell::OnceCell<&'static RunOutput>,
     /// Its binary's bytes, as a node ([`Binary`]).
     binary: core::cell::OnceCell<&'static Binary>,
+    /// Its inputs' contents, as a node ([`Contents`]).
+    contents: core::cell::OnceCell<&'static Contents>,
     /// How often it was executed, and answered from a stored execution.
     executions: Cell<u32>,
     /// How often an execution was cancelled (what it read changed).
@@ -422,12 +424,47 @@ impl Run {
     /// Its inputs as they are now: each variable's tree's hash (a named
     /// tree's, over its name: fetching it changes nothing).
     fn hashes(&self) -> Vec<[u8; 32]> {
-        self.inputs.iter().map(|i| i.var().tree().hash()).collect()
+        self.inputs.iter().map(|i| i.var().tree().version()).collect()
+    }
+
+    /// Its inputs' contents (but named ones': known by identity) are
+    /// here, else asked for ([`Tree::here`]): `Err(Some(key))` while one
+    /// comes; `Err(None)` if one can't be had and what made it makes it
+    /// again ([`Var::lost`](crate::fs::Var::lost)). One that can't be had
+    /// otherwise is as it is (it looks like nothing).
+    fn contents_here(&self) -> Result<(), Option<u64>> {
+        for i in self.inputs.iter().filter(|i| !i.named()) {
+            match i.var().tree().here() {
+                Err(Some(key)) => return Err(Some(key)),
+                Err(None) if i.var().lost() => {
+                    purebin_machine::klog!("tool {}: an input of `{}` can't be had: made again", self.tool.name, self.label());
+                    return Err(None);
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     /// Asks the engine: its result, an execution in flight to wait for,
     /// or a worker started.
     fn ask(&self) {
+        // To decide, it observes its inputs' contents (by identity only
+        // where named): it waits for them to be here.
+        match self.contents_here() {
+            Err(Some(_)) => {
+                let me = *self.me.get().expect("a run knows itself");
+                *self.state.borrow_mut() = State::Waiting(*self.contents.get_or_init(|| Box::leak(Box::new(Contents(me)))));
+                self.ready_in.set(None);
+                return;
+            }
+            Err(None) => {
+                *self.state.borrow_mut() = State::Asking;
+                self.ready_in.set(None);
+                return;
+            }
+            Ok(()) => {}
+        }
         let label = self.label();
         let inputs = &self.inputs;
         // A record holds if what it read of each input is still so, and of
@@ -446,6 +483,9 @@ impl Run {
             purebin_machine::klog!("tool {}: running `{label}`", self.tool.name);
             let me = *self.me.get().expect("a run knows itself");
             *self.started_with.borrow_mut() = self.hashes();
+            for i in inputs {
+                i.var().used();
+            }
             let w = self.tool.spawn(me, inputs);
             started = Some(w);
             w as &'static dyn Node
@@ -571,7 +611,7 @@ impl Node for Run {
         }
         // A wait is over, or its inputs' trees are here (advanced only once
         // its inputs, now with them, are ready): ask again.
-        if !matches!(*self.state.borrow(), State::Waiting(flight) if flight.ready()) && !matches!(*self.state.borrow(), State::Fetching) {
+        if !matches!(*self.state.borrow(), State::Waiting(flight) if flight.ready()) && !matches!(*self.state.borrow(), State::Fetching | State::Asking) {
             return Step::Waits;
         }
         self.ask();
@@ -606,6 +646,20 @@ impl Run {
             Ok(node) => crate::fs::FileSystem::fetch(&view, node),
             Err(_) => Ok(()),
         }
+    }
+}
+
+/// A run's inputs' contents, as a node: what it waits for to decide,
+/// ready once they're here ([`Run::contents_here`]).
+struct Contents(&'static Run);
+
+impl Node for Contents {
+    fn ready(&self) -> bool {
+        !matches!(self.0.contents_here(), Err(Some(_)))
+    }
+    /// The action cache reads them.
+    fn advance(&self) -> Step {
+        Step::WaitsOutside
     }
 }
 
@@ -661,6 +715,10 @@ impl Var for RunOutput {
     /// it came from (the engine answers with an execution then).
     fn lost(&self) -> bool {
         self.0.lost()
+    }
+    /// The engine keeps it ([`Engine::keep`](engine::Engine::keep)).
+    fn used(&self) {
+        engine::engine().keep(&self.0.good.borrow());
     }
 }
 

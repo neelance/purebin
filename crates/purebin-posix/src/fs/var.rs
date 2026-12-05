@@ -38,6 +38,11 @@ pub trait Var: Node {
     fn lost(&self) -> bool {
         false
     }
+
+    /// An execution is given the tree it holds now: what made it keeps
+    /// its contents where a later execution can have them (a run's
+    /// output: the engine stores it, if it hasn't). Nothing by default.
+    fn used(&self) {}
 }
 
 /// A tree shown as a file system, made once per tree held. Replaced by
@@ -240,6 +245,9 @@ impl Var for LastReady {
     fn lost(&self) -> bool {
         self.input.lost()
     }
+    fn used(&self) {
+        self.input.used()
+    }
 }
 
 /// The tree at `path` of what `var` holds, as a variable of its own
@@ -272,6 +280,9 @@ impl Var for Subtree {
     }
     fn lost(&self) -> bool {
         self.var.lost()
+    }
+    fn used(&self) {
+        self.var.used()
     }
 }
 
@@ -317,5 +328,9 @@ impl Var for Overlaid {
     fn lost(&self) -> bool {
         let lower = self.lower.lost();
         self.upper.lost() | lower
+    }
+    fn used(&self) {
+        self.lower.used();
+        self.upper.used();
     }
 }

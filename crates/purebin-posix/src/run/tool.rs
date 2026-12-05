@@ -440,6 +440,7 @@ impl Tool {
             me: core::cell::OnceCell::new(),
             output: core::cell::OnceCell::new(),
             binary: core::cell::OnceCell::new(),
+            contents: core::cell::OnceCell::new(),
             executions: Cell::new(0),
             cancels: Cell::new(0),
             next_cause: RefCell::default(),
