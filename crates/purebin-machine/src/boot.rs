@@ -62,9 +62,6 @@ extern "C" fn __purebin_kmain() -> ! {
         crate::exit(0);
     }
     crate::goals::check_goals();
-    for p in crate::process::processes() {
-        p.state().space = crate::mmu::new_space();
-    }
     // What the harness named begins: its processes start, its graphs'
     // nodes become goals (their evaluator starts what they need).
     crate::goals::begin();

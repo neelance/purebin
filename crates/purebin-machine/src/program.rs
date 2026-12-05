@@ -172,10 +172,10 @@ impl Program {
     /// `purebin_map`), after setup; read how it ended
     /// ([`ended`](Process::ended)), then [`release`](Process::release) it.
     pub fn spawn(&'static self, argv: &[&str], set_up_image: impl FnOnce(&'static Process), start: impl FnOnce(&'static Process)) -> &'static Process {
-        let (p, index, pid) = self.new_process(argv);
+        let p = self.new_process(argv).0;
         p.take_image(self, set_up_image);
         start(p);
-        p.launch(index, pid);
+        p.launch();
         p
     }
 

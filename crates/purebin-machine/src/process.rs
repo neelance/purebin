@@ -238,7 +238,7 @@ impl ProcessState {
             addr_of_mut!((*s).process).write(ProcessInfo::EMPTY);
             addr_of_mut!((*s).index).write(0);
             addr_of_mut!((*s).pid).write(0);
-            addr_of_mut!((*s).space).write(0);
+            addr_of_mut!((*s).space).write(usize::MAX); // none until it launches
             addr_of_mut!((*s).life).write(Life::Running); // a process made at run time runs at once
             crate::process::Modules::init(addr_of_mut!((*s).modules));
             addr_of_mut!((*s).cwd).write(&[]);
@@ -336,23 +336,19 @@ impl Process {
             return;
         }
         crate::klog!("[{}] starting", self.name());
-        let (index, pid) = {
-            let s = self.state();
-            (s.index, s.pid)
-        };
-        let me: &'static Process = get().processes.get(index).expect("not one of this kernel's processes");
+        let me: &'static Process = get().processes.get(self.index()).expect("not one of this kernel's processes");
         me.state().cwd = &[]; // a run starts at the root
         for sub in hooks(me) {
             sub.run_starting(me);
         }
-        me.launch(index, pid);
+        me.launch();
     }
 
     /// Loads the binary into a fresh address space and starts its main
     /// thread (tid `pid`); then back to the caller's address space.
-    pub(crate) fn launch(&'static self, index: usize, pid: u64) {
+    pub(crate) fn launch(&'static self) {
         let caller = try_current_process().map(|p| p.state().index);
-        {
+        let (index, pid) = {
             let mut s = self.state();
             if s.space != usize::MAX {
                 crate::mmu::free_space(s.space);
@@ -360,7 +356,8 @@ impl Process {
             s.space = crate::mmu::new_space();
             s.life = Life::Running;
             s.modules = crate::process::Modules::new();
-        }
+            (s.index, s.pid)
+        };
         let Some(elf) = self.program().binary_for(self) else {
             self.abort("its binary isn't in its files");
             return;
@@ -412,7 +409,8 @@ impl Process {
             let space = core::mem::replace(&mut s.space, usize::MAX);
             (!core::mem::take(&mut s.shares_space)).then_some(space)
         };
-        self.let_go_of_image(self.program());
+        let image = core::mem::replace(&mut self.state().image, core::ptr::null_mut());
+        let_go_of_image(image, self.program());
         if let Some(space) = space {
             crate::mmu::free_space(space);
         }
@@ -434,20 +432,6 @@ impl Process {
         });
     }
 
-    /// Gives its image back (released, or `execve`d to another): its
-    /// instances let go of what they hold, and it goes to `program`'s
-    /// pool (one made at run time).
-    fn let_go_of_image(&self, program: &'static Program) {
-        let image = core::mem::replace(&mut self.state().image, core::ptr::null_mut());
-        // SAFETY: the image was this process's, and no one else's.
-        let img = unsafe { &mut *image };
-        for sub in img.own.as_slice().to_vec() {
-            sub.released();
-        }
-        if img.pooled {
-            program.state().pool.grow(image);
-        }
-    }
 
     /// Gives it an image of `program`: one from the pool (its instances
     /// take on this process: [`Subsystem::attached`](crate::Subsystem::attached)), else a new one that
@@ -724,11 +708,7 @@ impl Process {
     /// Called from one of its own handlers (the calling thread doesn't
     /// continue).
     pub fn exec(&'static self, program: &'static Program, argv: &[&str], envp: &[&str], set_up_image: impl FnOnce(&'static Process), start: impl FnOnce(&'static Process)) {
-        let (index, pid) = {
-            let s = self.state();
-            (s.index, s.pid)
-        };
-        crate::thread::end_process(index);
+        crate::thread::end_process(self.index());
         let old_program = self.program();
         let old = {
             let mut s = self.state();
@@ -748,10 +728,8 @@ impl Process {
         start(self);
         // The old image's instances go, once the new ones took what they
         // inherit (descriptors without `O_CLOEXEC`).
-        let new = core::mem::replace(&mut self.state().image, old);
-        self.let_go_of_image(old_program);
-        self.state().image = new;
-        self.launch(index, pid);
+        let_go_of_image(old, old_program);
+        self.launch();
     }
 
     /// Writes `value` at `addr` in its memory (`CLONE_CHILD_SETTID`);
@@ -848,5 +826,19 @@ impl Snapshot {
 impl Drop for Snapshot {
     fn drop(&mut self) {
         crate::mmu::free_space(self.space);
+    }
+}
+
+/// Gives its image back (released, or `execve`d to another): its
+/// instances let go of what they hold, and it goes to `program`'s
+/// pool (one made at run time).
+fn let_go_of_image(image: *mut Image, program: &'static Program) {
+    // SAFETY: the image was this process's, and no one else's.
+    let img = unsafe { &mut *image };
+    for sub in img.own.as_slice().to_vec() {
+        sub.released();
+    }
+    if img.pooled {
+        program.state().pool.grow(image);
     }
 }
