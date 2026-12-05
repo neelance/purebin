@@ -608,7 +608,7 @@ impl Node for Run {
             *self.seen.borrow_mut() = now;
             self.ready_in.set(None);
             if stands {
-                return Step::Moved;
+                return Step::Settled;
             }
             self.ask();
             return self.moved();
@@ -632,9 +632,14 @@ impl Run {
     /// What its advance did, having asked the engine: while it still
     /// waits (the lookup goes on, a run in flight), nothing another node
     /// sees changed (it wasn't ready and isn't; its new input is a new
-    /// node): the step goes on.
+    /// node); with its result (a hit), it needs nothing new: the step
+    /// goes on either way.
     fn moved(&self) -> Step {
-        if matches!(*self.state.borrow(), State::Waiting(_)) { Step::MovedQuietly } else { Step::Moved }
+        match *self.state.borrow() {
+            State::Waiting(_) => Step::MovedQuietly,
+            State::Ended(..) => Step::Settled,
+            _ => Step::Moved,
+        }
     }
 
     /// Asks for its tool's binary's bytes if they're in an input that

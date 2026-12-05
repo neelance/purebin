@@ -69,6 +69,12 @@ pub enum Step {
     /// on). The step goes on past it (the new nodes are walked in the
     /// next one): what a step does doesn't grow with the graph per move.
     MovedQuietly,
+    /// It moved, and lists no node it didn't before (a run answered from
+    /// the action cache: ready now, no longer waiting for its lookup):
+    /// what the walk listed still holds, so the step goes on past it,
+    /// asking anew what's ready (a node after it may be now). Hits come
+    /// in batches: one walk takes them all.
+    Settled,
     /// Nothing to do now: it waits for a thread (a run's execution) or
     /// another node.
     Waits,
@@ -260,8 +266,8 @@ impl Drop for Pass {
 /// that isn't ready while its inputs are and makes progress is advanced,
 /// and the step ends there, so what it did (a run stored, a tree
 /// published) is there for the next decision; one that moved quietly
-/// ([`Step::MovedQuietly`]) doesn't end it. [`Step::Moved`] if one
-/// moved; else [`Step::WaitsOutside`] if one waits for the outside, else
+/// ([`Step::MovedQuietly`]) or settled ([`Step::Settled`]) doesn't end
+/// it. [`Step::Moved`] if one moved; else [`Step::WaitsOutside`] if one waits for the outside, else
 /// [`Step::Waits`].
 pub fn step(needed: &[&'static dyn Node]) -> Step {
     let _pass = Pass::begin();
@@ -282,7 +288,7 @@ fn step_in_pass(needed: &[&'static dyn Node]) -> Step {
         Pass::advanced();
         match step {
             Step::Moved => return Step::Moved,
-            Step::MovedQuietly => moved = true,
+            Step::MovedQuietly | Step::Settled => moved = true,
             Step::Waits => {}
             Step::WaitsOutside => outside = true,
         }

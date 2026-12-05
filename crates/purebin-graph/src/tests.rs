@@ -50,7 +50,7 @@ impl Node for T {
     fn advance(&self) -> Step {
         self.log.borrow_mut().push(self.name);
         let answer = self.answer.get();
-        if answer == Step::Moved {
+        if matches!(answer, Step::Moved | Step::Settled) {
             self.ready.set(true);
         }
         answer
@@ -327,4 +327,19 @@ fn evaluator_takes_goals_made_while_advancing() {
     assert_eq!(e.step(), Step::Moved); // the goal it made
     assert_eq!(*l.borrow(), ["other"]);
     assert_eq!(e.step(), Step::Waits);
+}
+
+#[test]
+fn step_goes_on_past_a_node_that_settled() {
+    let l = log();
+    let a = node("a", l, &[]);
+    a.answer.set(Step::Settled);
+    let b = node("b", l, &[a]);
+    let c = node("c", l, &[]);
+    let mut list: Vec<&'static dyn Node> = Vec::new();
+    walk(&[b, c], &mut list);
+    // a settled (ready now): b, after it, is asked in the same step and
+    // moves; the step ends there, before c.
+    assert_eq!(step(&list), Step::Moved);
+    assert_eq!(*l.borrow(), ["a", "b"]);
 }
