@@ -60,7 +60,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{OnceCell, RefCell};
 
-use super::{Access, FileSystem, Path, put_listing, DT_DIR, DT_LNK, DT_REG};
+use super::{Access, FileSystem, Path, join, put_listing, DT_DIR, DT_LNK, DT_REG};
 use crate::fd::{OpenFile, S_IFDIR, S_IFLNK, S_IFREG, Stat, copy_at};
 use purebin_machine::Bytes;
 use purebin_machine::hash::{Sha256, sha256};
@@ -232,7 +232,7 @@ impl Unlisted {
                 let e = match l {
                     Listed::File { size, sha, fetch } => Entry::File(Rc::new(File { bytes: OnceCell::new(), size, fetch: Some((fetch, sha)), hash: OnceCell::new() })),
                     Listed::Dir(h) => {
-                        let path = if self.path.is_empty() { name.to_vec() } else { [&self.path[..], b"/", &name[..]].concat() };
+                        let path = join(&self.path, &name);
                         Entry::Dir(Rc::new(Dir::listed(self.listing.clone(), path, h)))
                     }
                     Listed::Link(t) => Entry::Link(t),

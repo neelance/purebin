@@ -58,7 +58,7 @@ use core::cell::RefCell;
 
 use alloc::string::String;
 
-use super::{Access, FileSystem, Tree};
+use super::{Access, FileSystem, Tree, under};
 use purebin_machine::hash::{Sha256, sha256};
 use crate::fd::{OpenFile, S_IFDIR, S_IFLNK, Stat};
 use purebin_machine::syscall::Errno;
@@ -368,10 +368,6 @@ fn named_at(tree: &Tree, path: &[u8]) -> Option<String> {
     at.name().is_some().then(|| at.identity())
 }
 
-/// Whether relative path `p` is `at` or under it (`at` empty: the root).
-fn under(p: &[u8], at: &[u8]) -> bool {
-    at.is_empty() || p == at || (p.starts_with(at) && p.get(at.len()) == Some(&b'/'))
-}
 
 /// `path` as `fs` (a view of `tree`, if there is one) has it now, in the
 /// ways `was` observed it; by the tree's identity if it was observed so.

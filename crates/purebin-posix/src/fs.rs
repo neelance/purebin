@@ -294,7 +294,7 @@ impl Path {
         for seg in path.split(|&b| b == b'/') {
             match seg {
                 b"" | b"." => {}
-                b".." => p.truncate(p.iter().rposition(|&b| b == b'/').unwrap_or(0)),
+                b".." => p.truncate(parent(&p).len()),
                 _ => {
                     if seg.len() > MAX_NAME || p.len() + 1 + seg.len() > MAX_PATH {
                         return Err(Errno::ENAMETOOLONG);
@@ -359,7 +359,7 @@ pub fn walk(fs: &dyn FileSystem) -> Vec<(Vec<u8>, usize)> {
     while let Some(rel) = todo.pop() {
         let Ok(node) = fs.lookup(&rel) else { continue };
         for (name, child) in fs.children(node) {
-            let path = if rel.is_empty() { name } else { [&rel[..], b"/", &name[..]].concat() };
+            let path = join(&rel, &name);
             if is_dir(&fs.stat(child)) {
                 todo.push(path.clone());
             }
@@ -442,6 +442,26 @@ fn is_dir(st: &Stat) -> bool {
 
 fn is_link(st: &Stat) -> bool {
     st.file_type() == S_IFLNK
+}
+
+/// The directory of normalized path `p` (the root's: empty).
+fn parent(p: &[u8]) -> &[u8] {
+    p.iter().rposition(|&b| b == b'/').map_or(&p[..0], |i| &p[..i])
+}
+
+/// The last segment of normalized path `p` (its name in its directory).
+fn name_of(p: &[u8]) -> &[u8] {
+    p.iter().rposition(|&b| b == b'/').map_or(p, |i| &p[i + 1..])
+}
+
+/// `p/name` (normalized).
+fn join(p: &[u8], name: &[u8]) -> Vec<u8> {
+    if p.is_empty() { name.to_vec() } else { [p, b"/", name].concat() }
+}
+
+/// True if normalized path `p` is `at` or under it (`at` empty: the root).
+fn under(p: &[u8], at: &[u8]) -> bool {
+    at.is_empty() || p == at || (p.starts_with(at) && p.get(at.len()) == Some(&b'/'))
 }
 
 /// How many symbolic links one lookup may follow (Linux's limit).
@@ -732,9 +752,9 @@ impl Files {
     /// the program's view there (where links lead) as a tree.
     fn send_tree(&self, dir: &str) {
         let tree = self.walk(dir.as_bytes(), true).map_or_else(|_| Tree::nothing(), |w| {
-            let at = [&b"/"[..], w.full.as_bytes()].concat();
-            let view = self.view_tree(&|p, _| overlay::within(&at, p) || overlay::within(p, &at));
-            view.at_bytes(&at)
+            let at = w.full.as_bytes();
+            let view = self.view_tree(&|p, _| under(&p[1..], at) || under(at, &p[1..]));
+            view.at_bytes(&[&b"/"[..], at].concat())
         });
         send_tree(tree, dir);
     }
@@ -828,7 +848,7 @@ impl Files {
                 return Ok(Walked { fs: r.fs, node: Some(node), rel: r.rel, full: Path::parse(&cur)?, under: r.under });
             };
             if c == b".." {
-                cur.truncate(cur.iter().rposition(|&b| b == b'/').unwrap_or(0));
+                cur.truncate(parent(&cur).len());
                 continue;
             }
             let mut next = cur.clone();

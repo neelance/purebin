@@ -44,7 +44,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use super::{Access, FileSystem, Path, names_directory};
+use super::{Access, FileSystem, Path, name_of, names_directory, parent};
 use purebin_machine::{Bytes, mmu};
 use crate::fd::{OpenFile, S_IFDIR, S_IFLNK, S_IFREG, Stat, copy_at};
 use purebin_machine::syscall::{Ctx, Errno};
@@ -97,8 +97,7 @@ impl File {
 
     /// The last path component (the name in its directory).
     pub fn name(&self) -> &[u8] {
-        let p = self.path();
-        p.iter().rposition(|&b| b == b'/').map_or(p, |i| &p[i + 1..])
+        name_of(self.path())
     }
 }
 
@@ -119,10 +118,6 @@ pub struct Table {
     max: Option<usize>,
 }
 
-/// The directory of normalized path `p` (the root's: empty).
-fn parent(p: &[u8]) -> &[u8] {
-    p.iter().rposition(|&b| b == b'/').map_or(&p[..0], |i| &p[..i])
-}
 
 /// Current wall-clock time in seconds (see [`purebin_posix::time`](crate::time)).
 fn now() -> u64 {

@@ -32,14 +32,10 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::ram::{CopyUp, Layered};
-use super::{Access, FileSystem, Files, Path, Ram, Tree, TreeBuilder, Walked, is_dir, is_link};
+use super::{Access, FileSystem, Files, Path, Ram, Tree, TreeBuilder, Walked, is_dir, is_link, join, name_of, parent, under};
 use crate::fd::{OpenFile, Stat};
 use purebin_machine::syscall::{Ctx, Errno};
 
-/// True if absolute path `inner` is `outer` or under it.
-pub(super) fn within(outer: &[u8], inner: &[u8]) -> bool {
-    outer == b"/" || inner == outer || inner.starts_with(outer) && inner.get(outer.len()) == Some(&b'/')
-}
 
 /// What a write to an existing file changes ([`Files::for_write`]).
 pub(super) enum Written {
@@ -272,13 +268,10 @@ impl Files {
     fn add_mounts(&self, p: &[u8], out: &mut Vec<(Vec<u8>, &'static dyn FileSystem, usize)>) {
         for m in self.mounts.borrow().iter() {
             let at = m.at.as_bytes();
-            let Some(name) = (match at.iter().rposition(|&b| b == b'/') {
-                Some(i) if &at[..i] == p => Some(&at[i + 1..]),
-                None if p.is_empty() && !at.is_empty() => Some(at),
-                _ => None,
-            }) else {
+            if at.is_empty() || parent(at) != p {
                 continue;
-            };
+            }
+            let name = name_of(at);
             let Ok(node) = m.fs.lookup(b"") else { continue };
             out.retain(|(n, ..)| n != name);
             out.push((name.to_vec(), m.fs, node));
@@ -288,7 +281,7 @@ impl Files {
     /// The run's output: what it wrote, but under `/tmp`. Only what's
     /// under the layer: what's written in place isn't (`/dev`).
     pub fn output_tree(&self) -> Tree {
-        self.view_tree(&|path, written| written && path != b"/tmp" && !path.starts_with(b"/tmp/"))
+        self.view_tree(&|path, written| written && !under(&path[1..], b"tmp"))
     }
 
     /// True if the run wrote anything (`/tmp` too).
@@ -304,8 +297,8 @@ impl Files {
         self.layer()
             .deleted()
             .iter()
+            .filter(|p| !under(p, b"tmp"))
             .map(|p| String::from_utf8_lossy(&[&b"/"[..], p].concat()).into_owned())
-            .filter(|p| p != "/tmp" && !p.starts_with("/tmp/"))
             .collect()
     }
 
@@ -334,8 +327,8 @@ impl Files {
         let below = keep(&[&b"/"[..], dir].concat(), false);
         for (name, fs, node) in self.entries(dir, below) {
             let p = join(dir, &name);
-            let Ok((_, _, under)) = self.mount_at(&p) else { continue };
-            if !under.overlaid {
+            let Ok((_, _, mounted)) = self.mount_at(&p) else { continue };
+            if !mounted.overlaid {
                 continue; // written in place
             }
             let abs = [&b"/"[..], &p].concat();
@@ -349,7 +342,7 @@ impl Files {
                 continue;
             }
             if is_dir(&st) {
-                if layered.is_none() && !self.mounts.borrow().iter().any(|m| m.at.as_bytes().starts_with(&p) && m.at.as_bytes().get(p.len()) == Some(&b'/')) {
+                if layered.is_none() && !self.mounts.borrow().iter().any(|m| m.at.as_bytes() != p && under(m.at.as_bytes(), &p)) {
                     // Nothing written in it: the input's, shared.
                     any |= self.input_entry(&p, &at, b);
                     continue;
@@ -431,16 +424,11 @@ impl Files {
                 (st.ino, dtype, name)
             })
             .collect();
-        let parent = p.iter().rposition(|&b| b == b'/').map_or(&p[..0], |i| &p[..i]);
-        let dotdot = self.lookup(&[b"/", parent].concat()).map_or(0, |(fs, n)| fs.stat(n).ino);
+        let dotdot = self.lookup(&[b"/", parent(p)].concat()).map_or(0, |(fs, n)| fs.stat(n).ino);
         Ok(Some(Rc::new(Listing { stat: w.fs.stat(node), dotdot, entries, path: p.to_vec() })))
     }
 }
 
-/// `p/name` (normalized).
-fn join(p: &[u8], name: &[u8]) -> Vec<u8> {
-    if p.is_empty() { name.to_vec() } else { [p, b"/", name].concat() }
-}
 
 /// A merged directory, opened: its entries as they were at the open.
 struct Listing {
