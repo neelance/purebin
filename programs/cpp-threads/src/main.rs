@@ -44,7 +44,7 @@ fn setup(k: &mut Kernel) {
             // mprotect, all pages are accessible); MADV_DONTNEED frees pages.
             MADVISE         => purebin_posix::mem::madvise,
         });
-    }).files("/bin", purebin_posix::fs::Tree::empty().executable("/cpp-threads", purebin_machine::include_aligned!("../bin/cpp-threads")));
+    }).files("/bin", purebin_posix::fs::Tree::empty().file("/cpp-threads", purebin_machine::include_aligned!("../bin/cpp-threads")));
     let run = tool.run(&[], &[glibc.store().into(), glibc.tree("lib").into()]);
     k.exit_code(purebin_posix::evaluate(run));
 }

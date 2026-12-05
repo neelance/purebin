@@ -642,7 +642,7 @@ fn unpack(nar: &[u8], at: &str) -> Result<Tree, &'static str> {
     for e in entries {
         match e {
             Entry::Dir(at) => tree.dir(&at),
-            Entry::File { at, exec, .. } => tree.file_bytes(&at, files.next().expect("a part per file"), exec),
+            Entry::File { at, .. } => tree.file_bytes(&at, files.next().expect("a part per file")),
             Entry::Symlink(at, target) => tree.symlink(&at, &target),
         }
     }
@@ -653,7 +653,7 @@ fn unpack(nar: &[u8], at: &str) -> Result<Tree, &'static str> {
 enum Entry {
     Dir(String),
     /// `data`: where its contents are in the NAR.
-    File { at: String, exec: bool, data: core::ops::Range<usize> },
+    File { at: String, data: core::ops::Range<usize> },
     Symlink(String, Vec<u8>),
 }
 
@@ -693,8 +693,8 @@ impl<'a> NarReader<'a> {
         match self.string()? {
             b"regular" => {
                 let mut tok = self.string()?;
-                let exec = tok == b"executable";
-                if exec {
+                if tok == b"executable" {
+                    // Not kept: files have no `x` bit.
                     self.expect(b"")?;
                     tok = self.string()?;
                 }
@@ -702,7 +702,7 @@ impl<'a> NarReader<'a> {
                     return Err("a file without contents");
                 }
                 let data = self.range()?;
-                self.entries.push(Entry::File { at: String::from(at), exec, data });
+                self.entries.push(Entry::File { at: String::from(at), data });
             }
             b"symlink" => {
                 self.expect(b"target")?;

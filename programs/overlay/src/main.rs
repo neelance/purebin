@@ -38,7 +38,7 @@ fn setup(k: &mut Kernel) {
             MMAP       => fds.mmap(),
             MUNMAP     => fds.munmap(),
         });
-    }).files("/bin", purebin_posix::fs::Tree::empty().executable("/overlay", purebin_machine::include_aligned!("../bin/overlay")));
+    }).files("/bin", purebin_posix::fs::Tree::empty().file("/overlay", purebin_machine::include_aligned!("../bin/overlay")));
     tool.root(Tree::empty().file("/etc/greeting", b"hello\n").dir("/tmp")).read_only("/store");
     // Once more, to see what's left of the first run: the second
     // execution starts with an empty layer.

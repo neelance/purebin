@@ -32,8 +32,8 @@
 //! while the kernel polls, and whenever a program exits; a new root is a
 //! new tree, and runs that read what changed run again.
 //!
-//! Programs see what a tree shows: files 0644 (0755 if any `x` bit is
-//! set on the host), directories 0755, links 0777, owned by root, all
+//! Programs see what a tree shows: files and directories 0755 (the
+//! host's `x` bits aren't kept), links 0777, owned by root, all
 //! times 2026-01-01 (a program should depend on contents, not on when they
 //! were written), listings sorted by name; sizes are the host's. Sockets
 //! and pipes aren't there.
@@ -309,10 +309,10 @@ impl Listing for Lister {
         for line in text.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
             let f: Vec<Vec<u8>> = line.split(|&b| b == b'\t').map(unescape).collect();
             let entry = match (&f[0][..], f.len()) {
-                (b"f", 5) => {
-                    let (Some(size), Some(sha)) = (core::str::from_utf8(&f[3]).ok().and_then(|s| s.parse().ok()), unhex(&f[4])) else { continue };
+                (b"f", 4) => {
+                    let (Some(size), Some(sha)) = (core::str::from_utf8(&f[2]).ok().and_then(|s| s.parse().ok()), unhex(&f[3])) else { continue };
                     let file = if path.is_empty() { f[1].clone() } else { [path, b"/", &f[1]].concat() };
-                    Listed::File { size, exec: f[2] == b"x", sha, fetch: Rc::new(HostFile { files: self.files, path: file, sha }) }
+                    Listed::File { size, sha, fetch: Rc::new(HostFile { files: self.files, path: file, sha }) }
                 }
                 (b"d", 3) => {
                     let Some(h) = unhex(&f[2]) else { continue };

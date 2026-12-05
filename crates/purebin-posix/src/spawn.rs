@@ -68,9 +68,9 @@
 //! handler sees every attempt (with the full path, [`Exec::full_path`])
 //! and refuses the wrong ones with `ENOENT`, so plain `execvp` needs no
 //! files. For programs that `stat` or `access(X_OK)` first (git looks in
-//! its exec path), an empty
-//! [`Tree::executable`](crate::fs::Tree::executable) file shows a path as
-//! one: what an `execve` of it runs is still the exec handler's decision.
+//! its exec path), an empty file (every file is executable) shows a path
+//! as one: what an `execve` of it runs is still the exec handler's
+//! decision.
 //!
 //! A child's end raises `SIGCHLD` in its parent (run by a handler the
 //! parent keeps with [`signal::rt_sigaction`](crate::signal::rt_sigaction),

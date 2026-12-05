@@ -295,7 +295,7 @@ impl Reads {
     }
 
     /// One line per path seen, sorted: the path (as the program saw it), then
-    /// what was seen: `missing`, `file`/`dir`/`link`, `mode 100644 size 12`,
+    /// what was seen: `missing`, `file`/`dir`/`link`, `mode 100755 size 12`,
     /// `sha256 0123abcd` (first 4 bytes), `-> target`, `is <identity>`.
     pub fn lines(&self) -> Vec<alloc::string::String> {
         lines(&self.at, &self.seen.borrow())

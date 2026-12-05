@@ -37,7 +37,7 @@ fn setup(k: &mut Kernel) {
             OPENAT  => files.openat(),
             MKDIRAT => files.mkdirat(),
         });
-    }).files("/bin", purebin_posix::fs::Tree::empty().executable("/gen", purebin_machine::include_aligned!("../bin/gen")));
+    }).files("/bin", purebin_posix::fs::Tree::empty().file("/gen", purebin_machine::include_aligned!("../bin/gen")));
     let _step = purebin_map::Map::new("gen", input, move |tree, g| {
         for path in purebin_map::files(tree).iter().filter(|p| p.ends_with(".def")) {
             let run = g.run(generate, &[path], &[input.into()]);
@@ -65,6 +65,6 @@ fn say(k: &mut Kernel) -> &'static purebin_posix::run::Tool {
         purebin_machine::syscalls!(p, {
             WRITEV => fds.writev(),
         });
-    }).files("/bin", purebin_posix::fs::Tree::empty().executable("/say", purebin_machine::include_aligned!("../bin/say")))
+    }).files("/bin", purebin_posix::fs::Tree::empty().file("/say", purebin_machine::include_aligned!("../bin/say")))
 }
 

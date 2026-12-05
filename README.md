@@ -106,7 +106,7 @@ depends on.
 ```
 [kernel] syscall summary: 192 calls of 19 kinds, 22 failed, 0 UNSUPPORTED
 [kernel]   fcntl                  43  fds.fcntl() (F_DUPFD, close-on-exec kept, ...)
-[kernel]   newfstatat             38  files.newfstatat() (files 0644, ...)  [20 failed: ENOENT]
+[kernel]   newfstatat             38  files.newfstatat() (files and directories 0755, ...)  [20 failed: ENOENT]
 [kernel]   mprotect               24  purebin_posix::ignore (does nothing: all pages stay read/write/execute)
 [kernel]   registered but never called: lseek write readv
 [kernel]   system files looked up but not provided (add them to a file system if needed): /etc/passwd
@@ -185,7 +185,7 @@ fn setup(k: &mut Kernel) {
 }
 
 purebin_machine::handler! {
-    /// `umask(mask)`: shortcut, every file is 0644 so the mask never matters.
+    /// `umask(mask)`: shortcut, every file is 0755 so the mask never matters.
     fn my_umask(_ctx, _mask: u32) -> SysResult {
         Ok(0o022)
     }
@@ -267,8 +267,8 @@ handlers. A kernel only contains the subsystems it creates.
   `files.mount_read_only(path, fs)` where writes must fail (`EROFS`),
   `purebin_posix::fs::Dev` for `/dev/null`, `files.ram_limit(bytes)` to cap what a
   run writes. Parent directories of `.file` paths exist; give a program
-  other directories it expects with `.dir`, and executables with
-  `.executable`. See `purebin_posix::fs`'s docs.
+  other directories it expects with `.dir`. Every file is executable
+  (mode 0755: files have no `x` bit). See `purebin_posix::fs`'s docs.
 - Time: the wall clock is 2026-01-01 00:00:00 UTC plus uptime, and there
   is no time zone (local time is UTC unless `TZ` is set), so output with
   dates is the same every run. `AT_RANDOM` is fixed too.
@@ -419,7 +419,7 @@ let glibc = downloads.nix().closure(GLIBC);   // GLIBC: a pinned store path
 let tool = purebin_posix::run::Tool::new(k, "/bin/hello", &["/nix/store", "/lib"], |p, fds, files| {
     purebin_posix::fs::glibc(p, fds, files);  // the loader and glibc's start
     purebin_machine::syscalls!(p, { /* what the program does */ });
-}).files("/bin", purebin_posix::fs::Tree::empty().executable("/hello", purebin_machine::include_aligned!("../bin/hello")));
+}).files("/bin", purebin_posix::fs::Tree::empty().file("/hello", purebin_machine::include_aligned!("../bin/hello")));
 let run = tool.run(&[], &[glibc.store().into(), glibc.tree("lib").into()]); // /lib/ld-linux-aarch64.so.1
 k.exit_code(purebin_posix::evaluate(run));
 ```

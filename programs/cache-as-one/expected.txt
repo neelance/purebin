@@ -4,7 +4,7 @@ plain read:
   /src dir
   /src/in.txt file sha256 ab508036
 cached as one read:
-  /src kept 1deedd41
+  /src kept 6966f33a
 executions: plain 1, cached as one 1
 -- /other.txt edited (neither reads it)
 copied: in

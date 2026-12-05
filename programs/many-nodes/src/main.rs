@@ -27,7 +27,7 @@ fn setup(k: &mut Kernel) {
             WRITE      => purebin_posix::console::write,
             EXIT_GROUP => purebin_posix::process::exit,
         });
-    }).files("/bin", purebin_posix::fs::Tree::empty().executable("/hello", purebin_machine::include_aligned!("../bin/hello")));
+    }).files("/bin", purebin_posix::fs::Tree::empty().file("/hello", purebin_machine::include_aligned!("../bin/hello")));
     let mut code: &'static dyn purebin_graph::ExitCode = hello.run(&[], &[]);
     for i in 0..DEPTH {
         code = purebin_timeline::steps(code, 1, move |_, status| {

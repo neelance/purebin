@@ -36,7 +36,7 @@ fn setup(k: &mut Kernel) {
             OPENAT    => files.openat(),
             SYMLINKAT => files.symlinkat(),
         });
-    }).files("/bin", purebin_posix::fs::Tree::empty().executable("/writer", purebin_machine::include_aligned!("../bin/writer")));
+    }).files("/bin", purebin_posix::fs::Tree::empty().file("/writer", purebin_machine::include_aligned!("../bin/writer")));
     let run = writer.run(&[], &[input.into()]);
     let out = run.output();
     let first: &'static Cell<(usize, usize)> = alloc::boxed::Box::leak(alloc::boxed::Box::new(Cell::new((0, 0))));

@@ -12,7 +12,7 @@
 /src/lib dir sha256 566fe1ba
 /src/lib/c.js file sha256 37517d93
 /src/link link -> b.js
-/src/meta.txt file mode 100644 size 13
+/src/meta.txt file mode 100755 size 13
 /src/missing.js missing
 /src/none missing
 -- 30 checks with nothing changed: re-read 0x

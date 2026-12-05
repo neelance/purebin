@@ -117,7 +117,7 @@ To write a kernel for a program, read `README.md` first.
     runs the binary at a path in its view (`Tool::new(k, path, ..)`: in
     an input, or in its own files, the same for every run,
     `tool.files(at, tree)`: an embedded binary,
-    `Tree::empty().executable(..)` at `/bin`; reports name it by the
+    `Tree::empty().file(..)` at `/bin`; reports name it by the
     path's last segment, the action cache tells tools apart by their
     position in the kernel, or by their label); a tool may
     have a root (`tool.root(base)`) when no input is at `/`; an

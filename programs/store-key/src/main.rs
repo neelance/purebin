@@ -28,7 +28,7 @@ fn setup(k: &mut Kernel) {
     // "version" (`user/version.c`): npm's version from
     // `/src/package.json` (npm's tree there, `lib/node_modules/npm` of its
     // store path); its root a scratch tree.
-    let version = Tool::new(k, "/bin/version", &["/src"], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().executable("/version", purebin_machine::include_aligned!("../bin/version")));
+    let version = Tool::new(k, "/bin/version", &["/src"], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().file("/version", purebin_machine::include_aligned!("../bin/version")));
     let src = |npm| nix.closure(npm).tree("lib/node_modules/npm");
     let a = version.run(&[], &[src(NPM_26).into()]);
     let b = version.run(&[], &[src(NPM_24).into()]);

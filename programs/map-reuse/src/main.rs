@@ -25,7 +25,7 @@ fn setup(k: &mut Kernel) {
             NANOSLEEP => purebin_posix::thread::nanosleep,
             OPENAT    => files.openat(),
         });
-    }).files("/bin", purebin_posix::fs::Tree::empty().executable("/slowcopy", purebin_machine::include_aligned!("../bin/slowcopy")));
+    }).files("/bin", purebin_posix::fs::Tree::empty().file("/slowcopy", purebin_machine::include_aligned!("../bin/slowcopy")));
     // The map keeps its runs in order (by arguments, then inputs), and the
     // scheduler advances the first one that can go:
     // - slow (300 ms) and quick (50 ms) run at once; quick ends first;

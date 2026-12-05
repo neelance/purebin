@@ -20,7 +20,7 @@ fn setup(k: &mut Kernel) {
     let v0 = Tree::empty().file("/config", b"1");
     let v1 = v0.file("/config", b"2");
     let input = purebin_timeline::Timeline::new(&[("config 1", v0), ("config 2", v1)]);
-    let snap = Tool::new(k, "/bin/snap", &["/in"], syscalls).files("/bin", Tree::empty().executable("/snap", SNAP)).snapshot(&[]).max_executions(1);
+    let snap = Tool::new(k, "/bin/snap", &["/in"], syscalls).files("/bin", Tree::empty().file("/snap", SNAP)).snapshot(&[]).max_executions(1);
     const ENTRIES: [(&str, &str); 3] = [("a", "/out/a"), ("b", "/out/b"), ("c", "/out/c")];
     let runs = ENTRIES.map(|(e, _)| snap.run(&[e], &[input.into()]));
     let all = purebin_posix::graph::first_failure(&runs.map(|r| r as &'static dyn purebin_graph::ExitCode));

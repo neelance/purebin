@@ -176,7 +176,7 @@ impl Files {
         } else if is_dir(&st) {
             CopyUp::Dir
         } else {
-            CopyUp::File { data: fs.contents(node).ok_or(Errno::EIO)?, exec: st.mode & 0o111 != 0 }
+            CopyUp::File { data: fs.contents(node).ok_or(Errno::EIO)? }
         };
         self.copy_up_parents(p);
         Ok(self.layer().copy_up(p, item, (st.dev, st.ino), st.mtime as u64))
@@ -390,7 +390,7 @@ impl Files {
                     }
                 }
                 let bytes = fs.contents(node).or_else(|| super::read_all(fs, node).ok().and_then(|d| purebin_machine::Bytes::copy_of(&d))).unwrap_or(purebin_machine::Bytes::EMPTY);
-                b.file_bytes(&at, bytes, st.mode & 0o111 != 0);
+                b.file_bytes(&at, bytes);
                 any = true;
             }
         }

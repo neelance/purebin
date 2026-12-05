@@ -57,7 +57,7 @@ fn setup(k: &mut Kernel) {
     // maintenance, hooks from /hooks.
     let root = root.file("/root/.gitconfig", b"[user]\n\tname = Ada\n\temail = ada@example.com\n[init]\n\ttemplateDir =\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\thooksPath = /hooks\n");
     // A hook (git runs it with the shell: see the exec handler).
-    let root = root.executable("/hooks/post-commit", b"#!/bin/sh\necho \"post-commit hook: $(git log -1 --format=%s)\" > /tmp/hook.txt\n");
+    let root = root.file("/hooks/post-commit", b"#!/bin/sh\necho \"post-commit hook: $(git log -1 --format=%s)\" > /tmp/hook.txt\n");
     let root = root.dir("/tmp");
     let root = root.file("/etc/passwd", b"root:x:0:0:root:/root:/bin/sh\n");
     let store = nix.store_of(&[git, bash, coreutils, sed, grep, cacert, gettext]); // git starts once all are here

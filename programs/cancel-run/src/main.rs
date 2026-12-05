@@ -33,7 +33,7 @@ fn join(k: &mut Kernel) -> &'static Tool {
             NANOSLEEP       => purebin_posix::thread::nanosleep,
             OPENAT          => files.openat(),
         });
-    }).files("/bin", purebin_posix::fs::Tree::empty().executable("/join", purebin_machine::include_aligned!("../bin/join")))
+    }).files("/bin", purebin_posix::fs::Tree::empty().file("/join", purebin_machine::include_aligned!("../bin/join")))
 }
 
 /// Moves `src` to its next version once `run`'s first execution has read

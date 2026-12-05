@@ -402,7 +402,7 @@ impl Downloads {
         }
         drop(queue);
         // A new list: the run executes again (it reads it).
-        self.input.set(Tree::empty().file_bytes("/list", purebin_machine::Bytes::copy_of(list.as_bytes()).expect("download: RAM for the list"), false));
+        self.input.set(Tree::empty().file_bytes("/list", purebin_machine::Bytes::copy_of(list.as_bytes()).expect("download: RAM for the list")));
         self.running.set(true);
         self.seen.set(0);
     }

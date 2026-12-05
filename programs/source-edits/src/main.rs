@@ -24,7 +24,7 @@ fn out(run: &'static Run) -> String {
 fn setup(k: &mut Kernel) {
     let src = Source::new();
     src.file("/a.txt", b"a1\n").file("/b.txt", b"b1\n");
-    let copy = Tool::new(k, "/bin/copy", &["/"], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().executable("/copy", purebin_machine::include_aligned!("../bin/copy")));
+    let copy = Tool::new(k, "/bin/copy", &["/"], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().file("/copy", purebin_machine::include_aligned!("../bin/copy")));
     let a = copy.run(&["/a.txt"], &[src.into()]);
     let b = copy.run(&["/b.txt"], &[src.into()]);
     let all = purebin_posix::graph::first_failure(&[a, b]);

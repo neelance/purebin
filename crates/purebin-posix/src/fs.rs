@@ -641,7 +641,7 @@ impl Files {
     /// first write: a tool's stdout in its output ([`Tool::stdout_to`](crate::run::Tool::stdout_to)).
     pub fn appender(&'static self, path: &'static str) -> Rc<dyn OpenFile> {
         assert!(path.starts_with('/'), "appender: an absolute path: {path}");
-        Rc::new(Appender { files: self, path: Path::parse(path.as_bytes()).expect("appender: a path"), stat: crate::fd::new_anon_inode(crate::fd::S_IFREG | 0o644) })
+        Rc::new(Appender { files: self, path: Path::parse(path.as_bytes()).expect("appender: a path"), stat: crate::fd::new_anon_inode(crate::fd::S_IFREG | 0o755) })
     }
 
     /// Limits the RAM what a run writes (its layer) may take to `bytes`:
@@ -1254,18 +1254,15 @@ pub mod handlers {
         /// `faccessat(dirfd, path, mode)` and `faccessat2(dirfd, path, mode,
         /// flags)`: existing files are readable and writable (the program
         /// runs as root), except on a read-only file system (`W_OK`:
-        /// `EROFS`); `X_OK` is fine for directories and files with an
-        /// execute bit (a tree's [`executable`](Tree::executable) files), else `EACCES`; missing
-        /// files are `ENOENT`.
+        /// `EROFS`); every file and directory is executable (`X_OK`: files
+        /// have no `x` bit); missing files are `ENOENT`.
         pub fn faccessat(this: &Files, ctx, dirfd: FdNum, path: UserPtr<u8>, mode: u32) -> SysResult {
-            const X_OK: u32 = 1;
             const W_OK: u32 = 2;
             let w = this.walk(&path_arg(this, ctx, dirfd, path)?, true)?;
-            let (fs, node) = (w.fs, w.node.ok_or(Errno::ENOENT)?);
+            w.node.ok_or(Errno::ENOENT)?;
+            let fs = w.fs;
             let read_only = w.under.read_only || !w.under.overlaid && fs.read_only();
-            if mode & X_OK != 0 && !is_dir(&fs.stat(node)) && fs.stat(node).mode & 0o111 == 0 {
-                Err(Errno::EACCES)
-            } else if mode & W_OK != 0 && read_only {
+            if mode & W_OK != 0 && read_only {
                 Err(Errno::EROFS)
             } else {
                 Ok(0)
@@ -1409,7 +1406,7 @@ pub mod handlers {
     handler! {
         /// `fchownat(dirfd, path, ...)` and `fchmodat(dirfd, path, ...)`:
         /// checks that the file exists and does nothing. Shortcut: every file
-        /// is owned by root with mode 0644.
+        /// is owned by root with mode 0755.
         pub fn fchownat_fchmodat_ignore(this: &Files, ctx, dirfd: FdNum, path: UserPtr<u8>) -> SysResult {
             this.lookup(&path_arg(this, ctx, dirfd, path)?)?;
             Ok(0)

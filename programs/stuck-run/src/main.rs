@@ -21,7 +21,7 @@ fn setup(k: &mut Kernel) {
             OPENAT => files.openat(),
             PIPE2  => pipes.pipe2(),
         });
-    }).files("/bin", purebin_posix::fs::Tree::empty().executable("/stuck", purebin_machine::include_aligned!("../bin/stuck")));
+    }).files("/bin", purebin_posix::fs::Tree::empty().file("/stuck", purebin_machine::include_aligned!("../bin/stuck")));
     let src = purebin_posix::fs::Source::new();
     src.file("/input.txt", b"one\n");
     k.exit_code(purebin_posix::evaluate(tool.run(&[], &[src.into()])));

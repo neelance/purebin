@@ -150,7 +150,7 @@ impl Tool {
     /// A tool running the binary at `path` in each execution's files
     /// (reports call it by the path's last segment): a store
     /// path's among its inputs, another run's output, or one of its own
-    /// files ([`files`](Self::files): an embedded binary, `Tree::executable`).
+    /// files ([`files`](Self::files): an embedded binary, `Tree::file`).
     /// Each execution is a process of its own with its inputs at `mounts`
     /// (absolute: one input per point, [`run`](Self::run)); `setup` gives
     /// each its syscall table. The binary is read like any file: what a run
@@ -211,7 +211,7 @@ impl Tool {
 
     /// Its own files at mount point `at` (absolute, not `/`, none of its
     /// inputs'), the same in every execution: e.g. its binary
-    /// (`Tree::empty().executable("/gen", GEN)` at `/bin`, the tool running
+    /// (`Tree::empty().file("/gen", GEN)` at `/bin`, the tool running
     /// `/bin/gen`). Read-only; its reads are recorded after the root's,
     /// like an input's. At setup, before its runs.
     pub fn files(&'static self, at: &'static str, tree: Tree) -> &'static Tool {

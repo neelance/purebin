@@ -38,7 +38,7 @@ reports for the bundle. 0.27.2's own output on macOS wasn't compared.
   from Go's scavenger, free the pages' RAM). One bundle run uses a few MiB.
 - **Nothing is a terminal** (`ioctl` → `ENOTTY`): esbuild checks stdin and
   stderr for colors and for reading stdin; neither applies.
-- **Files are 0644, directories 0755, all root's** (`fstat`, `newfstatat`).
+- **Files and directories are 0755, all root's** (`fstat`, `newfstatat`).
   esbuild only looks at the file type (regular vs. directory vs. symlink).
 - `getcwd` is always `/`, which is where the expected output was produced
   (relative paths in `meta.json` are relative to the cwd).

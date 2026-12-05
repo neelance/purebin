@@ -406,7 +406,7 @@ fn node_at(path: &Path, meta: Option<&Metadata>, hashes: &Mutex<Hashes>, hashed:
             sha
         }
     };
-    Some(Node::File { exec: m.mode() & 0o111 != 0, size: m.len(), sha })
+    Some(Node::File { size: m.len(), sha })
 }
 
 /// The tree of `dir` (only the files `lister` prints, if any). Returns the
@@ -424,7 +424,7 @@ fn threads() -> usize {
 }
 
 enum Node {
-    File { exec: bool, size: u64, sha: [u8; 32] },
+    File { size: u64, sha: [u8; 32] },
     Link(Vec<u8>),
     /// Its entries, and its hash once computed (cleared when one changes).
     Dir { entries: BTreeMap<Vec<u8>, Node>, hash: Option<[u8; 32]> },
@@ -477,7 +477,7 @@ impl Node {
     /// Its hash; a directory's listing written to `objects` when computed.
     fn hash(&mut self, objects: &Path) -> Result<[u8; 32], String> {
         Ok(match self {
-            Node::File { exec, sha, .. } => digest(&[if *exec { b"fx\0" } else { b"f-\0" }, sha]),
+            Node::File { sha, .. } => digest(&[b"f\0", sha]),
             Node::Link(target) => digest(&[b"l\0", target]),
             Node::Dir { entries, hash } => {
                 if let Some(h) = hash {
@@ -492,10 +492,10 @@ impl Node {
                     h.update(b"\0");
                     h.update(eh);
                     match e {
-                        Node::File { exec, size, sha } => {
+                        Node::File { size, sha } => {
                             listing.extend_from_slice(b"f\t");
                             escape(name, &mut listing);
-                            listing.extend_from_slice(format!("\t{}\t{size}\t{}\n", if *exec { "x" } else { "-" }, hex(sha)).as_bytes());
+                            listing.extend_from_slice(format!("\t{size}\t{}\n", hex(sha)).as_bytes());
                         }
                         Node::Dir { .. } => {
                             listing.extend_from_slice(b"d\t");
@@ -687,7 +687,7 @@ mod tests {
             let h = Mutex::new(Hashes { file: base.join("unused"), map: HashMap::new() });
             format!("{}\n", hex(&scan(&dir, None, &h).unwrap().0.hash(&objects).unwrap()))
         };
-        let edits: [(&str, &dyn Fn()); 7] = [
+        let edits: [(&str, &dyn Fn()); 6] = [
             ("file changed", &|| fs::write(dir.join("a.txt"), "a2").unwrap()),
             ("directories made", &|| {
                 fs::create_dir_all(dir.join("new/inner")).unwrap();
@@ -696,10 +696,6 @@ mod tests {
             ("directory renamed", &|| fs::rename(dir.join("sub"), dir.join("sub2")).unwrap()),
             ("directory removed", &|| fs::remove_dir_all(dir.join("sub2")).unwrap()),
             ("link made", &|| std::os::unix::fs::symlink("a.txt", dir.join("link")).unwrap()),
-            ("x bit set", &|| {
-                use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(dir.join("a.txt"), fs::Permissions::from_mode(0o755)).unwrap()
-            }),
             ("file replaced by a directory", &|| {
                 fs::remove_file(dir.join("a.txt")).unwrap();
                 fs::create_dir(dir.join("a.txt")).unwrap();

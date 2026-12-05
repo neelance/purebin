@@ -20,8 +20,8 @@ fn setup(k: &mut Kernel) {
     let v0 = Tree::empty().file("/in.txt", b"in\n").file("/other.txt", b"other\n");
     let v1 = v0.file("/other.txt", b"other, edited\n");
     let input = purebin_timeline::Timeline::new(&[("the input", v0), ("/other.txt edited (neither reads it)", v1)]);
-    let plain = Tool::new(k, "/bin/copy", &["/src"], c_syscalls).files("/bin", Tree::empty().executable("/copy", COPY));
-    let as_one = Tool::new(k, "/bin/copy", &["/src"], c_syscalls).files("/bin", Tree::empty().executable("/copy", COPY)).cache_as_one("/src");
+    let plain = Tool::new(k, "/bin/copy", &["/src"], c_syscalls).files("/bin", Tree::empty().file("/copy", COPY));
+    let as_one = Tool::new(k, "/bin/copy", &["/src"], c_syscalls).files("/bin", Tree::empty().file("/copy", COPY)).cache_as_one("/src");
     let a = plain.run(&[], &[input.into()]);
     let b = as_one.run(&[], &[input.into()]);
     let both = purebin_posix::graph::first_failure(&[a, b]);

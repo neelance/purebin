@@ -33,8 +33,8 @@
 //! hundreds of ms. Revisit when a program writes a big output, with it as
 //! the measurement.
 //!
-//! Shortcuts: every file is mode
-//! 0644 (but executables', 0755), every directory 0755, all owned by root; directories can't be
+//! Shortcuts: every file and directory is mode 0755 (a file's `x` bit
+//! isn't kept: a harness hides what a program mustn't run), owned by root; directories can't be
 //! renamed.
 
 use alloc::boxed::Box;
@@ -65,8 +65,6 @@ pub struct File {
     link: Option<Rc<[u8]>>,
     /// Last modification, in seconds since the Unix epoch.
     pub mtime: u64,
-    /// Mode 0755 ([`Ram::executable`]).
-    exec: bool,
     /// A layer's mark that the path below it is deleted: not an entry a
     /// program sees ([`Files`](super::Files)' overlay).
     whiteout: bool,
@@ -166,7 +164,6 @@ impl Table {
             dir: true,
             link: None,
             mtime: purebin_machine::clock::BOOT_EPOCH,
-            exec: false,
             whiteout: false,
             opaque: false,
             origin: None,
@@ -301,7 +298,7 @@ impl Table {
     fn add_entry(&mut self, p: Path, dir: bool, link: Option<Rc<[u8]>>) -> Result<usize, Errno> {
         self.make_parents(&p)?;
         let data = Bytes::EMPTY;
-        Ok(self.put(File { path: p, data, linked: true, open: 0, dir, link, mtime: now(), exec: false, whiteout: false, opaque: false, origin: None }))
+        Ok(self.put(File { path: p, data, linked: true, open: 0, dir, link, mtime: now(), whiteout: false, opaque: false, origin: None }))
     }
 
     /// Stores `file` (linked) in a free slot; its index.
@@ -558,7 +555,7 @@ pub(super) enum Layered {
 /// What a layer copies up from below ([`Ram::copy_up`]).
 pub(super) enum CopyUp {
     Dir,
-    File { data: Bytes, exec: bool },
+    File { data: Bytes },
     Link(Rc<[u8]>),
 }
 
@@ -582,7 +579,7 @@ impl Ram {
                 continue;
             }
             let Ok(p) = Path::parse(&path[..end]) else { return };
-            let idx = t.put(File { path: p, data: Bytes::EMPTY, linked: true, open: 0, dir: true, link: None, mtime: now(), exec: false, whiteout: false, opaque: false, origin: None });
+            let idx = t.put(File { path: p, data: Bytes::EMPTY, linked: true, open: 0, dir: true, link: None, mtime: now(), whiteout: false, opaque: false, origin: None });
             let st = self.stat_entry(idx, t.file(idx));
             t.file_mut(idx).origin = Some((st.dev, st.ino));
         }
@@ -610,7 +607,7 @@ impl Ram {
     pub(super) fn whiteout(&self, path: &[u8]) {
         let mut t = self.table.borrow_mut();
         let p = Path::parse(path).expect("a walked path");
-        t.put(File { path: p, data: Bytes::EMPTY, linked: true, open: 0, dir: false, link: None, mtime: now(), exec: false, whiteout: true, opaque: false, origin: None });
+        t.put(File { path: p, data: Bytes::EMPTY, linked: true, open: 0, dir: false, link: None, mtime: now(), whiteout: true, opaque: false, origin: None });
     }
 
     /// True if this layer's entry `node` was made by the run (not copied
@@ -636,12 +633,12 @@ impl Ram {
     pub(super) fn copy_up(&self, path: &[u8], item: CopyUp, origin: (u64, u64), mtime: u64) -> usize {
         let mut t = self.table.borrow_mut();
         let p = Path::parse(path).expect("a walked path");
-        let (data, dir, link, exec) = match item {
-            CopyUp::Dir => (Bytes::EMPTY, true, None, false),
-            CopyUp::File { data, exec } => (data, false, None, exec),
-            CopyUp::Link(target) => (Bytes::EMPTY, false, Some(target), false),
+        let (data, dir, link) = match item {
+            CopyUp::Dir => (Bytes::EMPTY, true, None),
+            CopyUp::File { data } => (data, false, None),
+            CopyUp::Link(target) => (Bytes::EMPTY, false, Some(target)),
         };
-        t.put(File { path: p, data, linked: true, open: 0, dir, link, mtime, exec, whiteout: false, opaque: false, origin: Some(origin) })
+        t.put(File { path: p, data, linked: true, open: 0, dir, link, mtime, whiteout: false, opaque: false, origin: Some(origin) })
     }
 
     /// Limits the RAM its files' contents may take to `bytes`
@@ -683,8 +680,7 @@ impl Ram {
         let mode = match &file.link {
             Some(_) => S_IFLNK | 0o777,
             None if file.is_dir() => S_IFDIR | 0o755,
-            None if file.exec => S_IFREG | 0o755,
-            None => S_IFREG | 0o644,
+            None => S_IFREG | 0o755,
         };
         // 0 once unlinked (still open). Shortcut: directories say 2,
         // without counting subdirectories.

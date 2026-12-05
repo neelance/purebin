@@ -28,9 +28,9 @@
 //! - `cas/<sha256>`: content-addressed blobs: file contents, packs of
 //!   small files (a tree's files of up to 64 KiB, in path order: one
 //!   blob for many, as each blob is a write on the server), trees'
-//!   manifests (`d`; `f` with mode and blob; `p` with mode, the file's
-//!   own hash and size, its pack and offset; `l` with target; one line
-//!   per path, in path order; no times; one over 64 KiB cut into chunks,
+//!   manifests (`d`; `f` with its blob; `p` with the file's own hash
+//!   and size, its pack and offset; `l` with target; one line per path,
+//!   in path order; no modes or times; one over 64 KiB cut into chunks,
 //!   listed by `c` lines with their first path: a package removed from
 //!   `node_modules` changes a chunk or two, not the whole manifest), and
 //!   runs' shapes (below). Records and
@@ -594,20 +594,19 @@ impl Cache {
                     // A file of a tree read from here (a hit's output, in
                     // a later run's): where it is already, not its bytes.
                     let file = Ref { hash: hex(&sha).into_bytes(), size: st.size as u64 };
-                    [format!("p\t{:o}\t", st.mode & 0o7777).as_bytes(), &file.text(), b"\t", &at, b"\t", &path].concat()
+                    [&b"p\t"[..], &file.text(), b"\t", &at, b"\t", &path].concat()
                 }
                 _ => {
                     // Trees and outputs have their files' bytes in memory:
                     // shared with the write, not copied.
                     let data = fs.contents(node).ok_or(purebin_machine::Errno::EIO)?;
                     let blob = Ref::of(data.as_slice());
-                    let mode = st.mode & 0o7777;
                     if data.len() <= PACKED {
-                        small.push((path, mode, data, blob));
+                        small.push((path, data, blob));
                         continue;
                     }
                     self.writes.borrow_mut().push(Write::Put(blob.path(), Data::Bytes(data)));
-                    [format!("f\t{mode:o}\t").as_bytes(), &blob.text(), b"\t", &path].concat()
+                    [&b"f\t"[..], &blob.text(), b"\t", &path].concat()
                 }
             });
         }
@@ -616,14 +615,14 @@ impl Cache {
         // file changes its own pack and the rest are the same blobs again.
         small.sort_by(|a, b| a.0.cmp(&b.0));
         let (mut pack, mut members) = (Vec::new(), Vec::new());
-        for (i, (_, _, data, blob)) in small.iter().enumerate() {
+        for (i, (_, data, blob)) in small.iter().enumerate() {
             members.push((i, pack.len()));
             pack.extend_from_slice(data.as_slice());
             if blob.hash.starts_with(b"00") || pack.len() >= PACK_MAX || i + 1 == small.len() {
                 let p = self.put_blob(core::mem::take(&mut pack)).text();
                 for (i, offset) in members.drain(..) {
-                    let (path, mode, _, blob) = &small[i];
-                    lines.push([format!("p\t{mode:o}\t").as_bytes(), &blob.text(), b"\t", &p, format!(" {offset}\t").as_bytes(), path].concat());
+                    let (path, _, blob) = &small[i];
+                    lines.push([&b"p\t"[..], &blob.text(), b"\t", &p, format!(" {offset}\t").as_bytes(), path].concat());
                 }
             }
         }
@@ -692,14 +691,13 @@ impl Cache {
         }
         let mut tree = TreeBuilder::new();
         let path = |p: &[u8]| alloc::string::String::from_utf8_lossy(&[b"/", p].concat()).into_owned();
-        let exec = |mode: &[u8]| core::str::from_utf8(mode).ok().and_then(|m| u32::from_str_radix(m, 8).ok()).is_some_and(|m| m & 0o111 != 0);
         let mut blobs: BTreeMap<Vec<u8>, Rc<Blob>> = BTreeMap::new();
         for (chunk, range) in &lines {
             let line = &chunk[range.clone()];
-            let fields = if line.starts_with(b"p\t") { 5 } else { 4 };
+            let fields = if line.starts_with(b"p\t") { 4 } else { 3 };
             let f: Vec<&[u8]> = line.splitn(fields, |&b| b == b'\t').collect();
             // The file's own reference, the blob it is in, and where in it.
-            let (p, exec, file, blob, at) = match f[..] {
+            let (p, file, blob, at) = match f[..] {
                 [b"d", p] => {
                     tree.dir(&path(p));
                     continue;
@@ -708,16 +706,16 @@ impl Cache {
                     tree.symlink(&path(p), target);
                     continue;
                 }
-                [b"f", mode, blob, p] => {
+                [b"f", blob, p] => {
                     let Some(blob) = Ref::parse(blob) else { return Poll::Ready(None) };
                     let at = 0..blob.size as usize;
-                    (p, exec(mode), blob.clone(), blob, at)
+                    (p, blob.clone(), blob, at)
                 }
-                [b"p", mode, file, pack, p] => {
+                [b"p", file, pack, p] => {
                     let (Some(file), Some(split)) = (Ref::parse(file), pack.iter().rposition(|&b| b == b' ')) else { return Poll::Ready(None) };
                     let (Some(pack), Some(offset)) = (Ref::parse(&pack[..split]), core::str::from_utf8(&pack[split + 1..]).ok().and_then(|o| o.parse::<usize>().ok())) else { return Poll::Ready(None) };
                     let at = offset..offset + file.size as usize;
-                    (p, exec(mode), file, pack, at)
+                    (p, file, pack, at)
                 }
                 _ => return Poll::Ready(None),
             };
@@ -728,7 +726,7 @@ impl Cache {
                 parts.push(at);
                 parts.len() - 1
             };
-            tree.file_fetched(&path(p), file.size as usize, exec, sha, Rc::new(Part { blob: blob.clone(), index }));
+            tree.file_fetched(&path(p), file.size as usize, sha, Rc::new(Part { blob: blob.clone(), index }));
         }
         if blobs.values().map(|b| b.r.size).sum::<u64>() <= EAGER {
             // Read with the manifest, by this lookup.

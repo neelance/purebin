@@ -82,12 +82,12 @@ fn c_syscalls(p: &'static Process, fds: &'static purebin_posix::fd::Fds, files: 
 /// (`user/sum.c`) at `/bin/sum`.
 fn tree() -> Tree {
     let mut b = TreeBuilder::new();
-    b.file_bytes("/bin/sum", purebin_machine::Bytes::from_static(purebin_machine::include_aligned!("../bin/sum")), true);
+    b.file_bytes("/bin/sum", purebin_machine::Bytes::from_static(purebin_machine::include_aligned!("../bin/sum")));
     for i in 0..3000 {
         let text = format!("file {i}\n").repeat(1 + i % 50);
-        b.file_bytes(&format!("/pkg-{:02}/lib/f{i:04}.js", i % 40), purebin_machine::Bytes::copy_of(text.as_bytes()).expect("memory"), i % 7 == 0);
+        b.file_bytes(&format!("/pkg-{:02}/lib/f{i:04}.js", i % 40), purebin_machine::Bytes::copy_of(text.as_bytes()).expect("memory"));
     }
-    b.file_bytes("/large.bin", purebin_machine::Bytes::copy_of(&[7; 400 << 10]).expect("memory"), false);
+    b.file_bytes("/large.bin", purebin_machine::Bytes::copy_of(&[7; 400 << 10]).expect("memory"));
     b.symlink("/pkg-01/link", b"lib/f0001.js");
     b.finish()
 }

@@ -79,21 +79,21 @@ fn hits(k: &mut Kernel) -> &'static dyn ExitCode {
 /// The tool `show` (`user/show.c`: shows what `/b/copy.txt` says), with
 /// `/src` and `/b` its inputs.
 fn show(k: &mut Kernel) -> &'static Tool {
-    Tool::new(k, "/bin/show", &["/src", "/b"], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().executable("/show", purebin_machine::include_aligned!("../bin/show")))
+    Tool::new(k, "/bin/show", &["/src", "/b"], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().file("/show", purebin_machine::include_aligned!("../bin/show")))
 }
 
 /// The tool "copy": `/src/in.txt` to `/copy.txt`, after a 50 ms sleep
 /// (`bin/copy`, from `user/copy.c`): the scheduler takes steps while an
 /// execution of it is in flight. Its root is a scratch tree.
 fn copy(k: &mut Kernel) -> &'static Tool {
-    Tool::new(k, "/bin/copy", &["/src"], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().executable("/copy", purebin_machine::include_aligned!("../bin/copy")))
+    Tool::new(k, "/bin/copy", &["/src"], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().file("/copy", purebin_machine::include_aligned!("../bin/copy")))
 }
 
 /// Part 2: runs of the tool "echo" (`user/echo.c`: its argument into
 /// `/said.txt`; no inputs, its root a scratch tree) with argv `one`
 /// and `two`; their report.
 fn argv(k: &mut Kernel) -> (&'static dyn ExitCode, impl Fn() + 'static) {
-    let echo = Tool::new(k, "/bin/echo", &[], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().executable("/echo", purebin_machine::include_aligned!("../bin/echo")));
+    let echo = Tool::new(k, "/bin/echo", &[], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().file("/echo", purebin_machine::include_aligned!("../bin/echo")));
     let a = echo.run(&["one"], &[]);
     let b = echo.run(&["two"], &[]);
     // Both runs' statuses; b's output.
@@ -125,7 +125,7 @@ fn labelled(k: &mut Kernel) -> (&'static dyn ExitCode, impl Fn() + 'static) {
 /// The tool "conf" (`elf`: copies `/etc/conf.txt` to `/conf.txt`)
 /// with `conf` in its root (`Tool::root`), labelled "conf 2"; its run.
 fn conf(k: &mut Kernel, elf: &'static [u8], conf: &'static [u8]) -> &'static Run {
-    let tool = Tool::new(k, "/bin/conf", &[], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().executable("/conf", elf));
+    let tool = Tool::new(k, "/bin/conf", &[], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().file("/conf", elf));
     tool.root(Tree::empty().file("/etc/conf.txt", conf)).identity("conf 3");
     tool.run(&[], &[])
 }

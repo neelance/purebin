@@ -43,7 +43,7 @@ fn setup(k: &mut Kernel) {
             OPENAT  => files.openat(),
             MKDIRAT => edit,
         });
-    }).files("/bin", purebin_posix::fs::Tree::empty().executable("/gen", purebin_machine::include_aligned!("../bin/gen")));
+    }).files("/bin", purebin_posix::fs::Tree::empty().file("/gen", purebin_machine::include_aligned!("../bin/gen")));
     // The config: an input of every run besides the map's own, at
     // /config.
     let step = purebin_map::Map::new("gen", input, move |tree, g| {

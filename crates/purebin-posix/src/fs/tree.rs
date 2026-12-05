@@ -72,7 +72,6 @@ struct Dir {
 struct File {
     bytes: OnceCell<Bytes>,
     size: usize,
-    exec: bool,
     /// A fetched file's: where its bytes come from, and their SHA-256.
     fetch: Option<(Rc<dyn Fetch>, [u8; 32])>,
     hash: OnceCell<[u8; 32]>,
@@ -106,8 +105,8 @@ pub trait Listing {
 
 /// An entry of a directory a [`Listing`] lists.
 pub enum Listed {
-    /// A file by its size, `x` bit and bytes' SHA-256, fetched when opened.
-    File { size: usize, exec: bool, sha: [u8; 32], fetch: Rc<dyn Fetch> },
+    /// A file by its size and bytes' SHA-256, fetched when opened.
+    File { size: usize, sha: [u8; 32], fetch: Rc<dyn Fetch> },
     /// A directory by its hash, listed in turn.
     Dir([u8; 32]),
     Link(Rc<[u8]>),
@@ -132,7 +131,7 @@ impl Unlisted {
             let mut entries = BTreeMap::new();
             for (name, l) in self.listing.list(&self.path, hash) {
                 let e = match l {
-                    Listed::File { size, exec, sha, fetch } => Entry::File(Rc::new(File { bytes: OnceCell::new(), size, exec, fetch: Some((fetch, sha)), hash: OnceCell::new() })),
+                    Listed::File { size, sha, fetch } => Entry::File(Rc::new(File { bytes: OnceCell::new(), size, fetch: Some((fetch, sha)), hash: OnceCell::new() })),
                     Listed::Dir(h) => {
                         let path = if self.path.is_empty() { name.to_vec() } else { [&self.path[..], b"/", &name[..]].concat() };
                         Entry::Dir(Rc::new(Dir::listed(self.listing.clone(), path, h)))
@@ -150,8 +149,8 @@ impl Unlisted {
 }
 
 impl File {
-    fn of(bytes: Bytes, exec: bool) -> File {
-        File { size: bytes.len(), bytes: OnceCell::from(bytes), exec, fetch: None, hash: OnceCell::new() }
+    fn of(bytes: Bytes) -> File {
+        File { size: bytes.len(), bytes: OnceCell::from(bytes), fetch: None, hash: OnceCell::new() }
     }
 
     /// Its contents; empty for a fetched file's not here yet (see
@@ -197,7 +196,7 @@ enum Entry {
 /// What is at a path of a [`Tree`] ([`Tree::get`]).
 pub enum Item {
     Dir,
-    File { bytes: Bytes, exec: bool },
+    File { bytes: Bytes },
     Link(Rc<[u8]>),
 }
 
@@ -207,7 +206,7 @@ impl Entry {
             Entry::Dir(d) => d.hash(),
             Entry::File(f) => *f.hash.get_or_init(|| {
                 let mut h = Sha256::new();
-                h.update(if f.exec { b"fx\0" } else { b"f-\0" });
+                h.update(b"f\0");
                 h.update(&f.sha());
                 h.finish()
             }),
@@ -363,22 +362,15 @@ impl Tree {
         Tree::of(Rc::new(put(&self.root, &parts, entry)))
     }
 
-    /// This tree with a file at `path` holding `bytes` (mode 0644);
-    /// directories on the way are made.
+    /// This tree with a file at `path` holding `bytes`; directories on
+    /// the way are made.
     pub fn file(&self, path: &str, bytes: &'static [u8]) -> Tree {
-        self.file_bytes(path, Bytes::from_static(bytes), false)
+        self.file_bytes(path, Bytes::from_static(bytes))
     }
 
-    /// This tree with a file at `path` holding `bytes` (shared), mode 0755
-    /// if `exec`.
-    pub fn file_bytes(&self, path: &str, bytes: Bytes, exec: bool) -> Tree {
-        self.with(path, Some(Entry::File(Rc::new(File::of(bytes, exec)))))
-    }
-
-    /// As [`file`](Self::file), mode 0755 (a script, a binary: programs
-    /// check the bit before they run it).
-    pub fn executable(&self, path: &str, bytes: &'static [u8]) -> Tree {
-        self.file_bytes(path, Bytes::from_static(bytes), true)
+    /// This tree with a file at `path` holding `bytes` (shared).
+    pub fn file_bytes(&self, path: &str, bytes: Bytes) -> Tree {
+        self.with(path, Some(Entry::File(Rc::new(File::of(bytes)))))
     }
 
     /// This tree with an empty directory at `path` (what was there goes).
@@ -423,7 +415,7 @@ impl Tree {
                     purebin_machine::klog!("tree: {path}'s bytes aren't here yet (a large tree from the action cache): read as missing");
                     return None;
                 };
-                Item::File { bytes, exec: f.exec }
+                Item::File { bytes }
             }
             Entry::Link(t) => Item::Link(t.clone()),
         })
@@ -500,8 +492,7 @@ impl Tree {
         }
     }
 
-    /// Everything in `fs` as a tree: files (executable if any `x` bit is
-    /// set), directories, links; the files' bytes shared, not copied. A
+    /// Everything in `fs` as a tree: files, directories, links; the files' bytes shared, not copied. A
     /// name that isn't UTF-8 has its bad bytes replaced (U+FFFD).
     pub fn from_fs(fs: &'static dyn FileSystem) -> Tree {
         let mut b = TreeBuilder::new();
@@ -514,7 +505,7 @@ impl Tree {
                 S_IFLNK => b.symlink(path, &fs.readlink(node).unwrap_or_else(|| Rc::from(&b""[..]))),
                 _ => {
                     let bytes = fs.contents(node).or_else(|| super::read_all(fs, node).ok().and_then(|d| Bytes::copy_of(&d))).unwrap_or(Bytes::EMPTY);
-                    b.file_bytes(path, bytes, st.mode & 0o111 != 0)
+                    b.file_bytes(path, bytes)
                 }
             }
         }
@@ -533,7 +524,7 @@ impl Tree {
                         out.push((path.clone(), Item::Dir));
                         go(sub, &path, out);
                     }
-                    Entry::File(f) => out.push((path, Item::File { bytes: f.bytes(), exec: f.exec })),
+                    Entry::File(f) => out.push((path, Item::File { bytes: f.bytes() })),
                     Entry::Link(t) => out.push((path, Item::Link(t.clone()))),
                 }
             }
@@ -678,16 +669,16 @@ impl TreeBuilder {
         }
     }
 
-    /// A file at `path` holding `bytes` (shared), mode 0755 if `exec`.
-    pub fn file_bytes(&mut self, path: &str, bytes: Bytes, exec: bool) {
-        self.put(path, Some(Build::Done(Entry::File(Rc::new(File::of(bytes, exec))))));
+    /// A file at `path` holding `bytes` (shared).
+    pub fn file_bytes(&mut self, path: &str, bytes: Bytes) {
+        self.put(path, Some(Build::Done(Entry::File(Rc::new(File::of(bytes))))));
     }
 
     /// A file at `path` of `size` bytes whose SHA-256 is `sha`, its bytes
     /// from `fetch` when a program opens it (the same tree, and hash, as
     /// with them here).
-    pub fn file_fetched(&mut self, path: &str, size: usize, exec: bool, sha: [u8; 32], fetch: Rc<dyn Fetch>) {
-        let f = File { bytes: OnceCell::new(), size, exec, fetch: Some((fetch, sha)), hash: OnceCell::new() };
+    pub fn file_fetched(&mut self, path: &str, size: usize, sha: [u8; 32], fetch: Rc<dyn Fetch>) {
+        let f = File { bytes: OnceCell::new(), size, fetch: Some((fetch, sha)), hash: OnceCell::new() };
         self.put(path, Some(Build::Done(Entry::File(Rc::new(f)))));
     }
 
@@ -770,7 +761,7 @@ impl View {
         let (mode, size, nlink) = match self.entry(node) {
             // As a `Ram` says (writes fail with `EROFS` all the same).
             Entry::Dir(_) => (S_IFDIR | 0o755, 4096, 2),
-            Entry::File(f) => (S_IFREG | if f.exec { 0o755 } else { 0o644 }, f.size, 1),
+            Entry::File(f) => (S_IFREG | 0o755, f.size, 1),
             Entry::Link(target) => (S_IFLNK | 0o777, target.len(), 1),
         };
         Stat::node(self.dev, node, mode, nlink, size, purebin_machine::clock::BOOT_EPOCH)

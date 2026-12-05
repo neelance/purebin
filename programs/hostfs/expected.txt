@@ -1,12 +1,12 @@
 /app/hello.txt: hello from the host
-stat /app/hello.txt: file mode 644 size 20
+stat /app/hello.txt: file mode 755 size 20
 stat /app/run.sh: file mode 755 size 18
 stat /app/sub: dir mode 755
 listing of /app: [d .] [d ..] [d deep] [d sub] [f big.txt] [f hello.txt] [f run.sh] [l dangling] [l link] [l sublink]
 listing of /app/sub/dir: [d .] [d ..] [f deep.txt]
 readlink /app/link: hello.txt
 lstat /app/link: link mode 777 size 9
-stat /app/link: file mode 644 size 20
+stat /app/link: file mode 755 size 20
 /app/link: hello from the host
 /app/sublink/deep.txt: deep down
 lstat /app/dangling: link mode 777 size 7

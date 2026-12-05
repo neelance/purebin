@@ -16,8 +16,8 @@ purebin_machine::entry!(setup);
 const NAP: &[u8] = purebin_machine::include_aligned!("../bin/nap");
 
 fn setup(k: &mut Kernel) {
-    let limited = Tool::new(k, "/bin/nap", &[], c_syscalls).files("/bin", Tree::empty().executable("/nap", NAP)).max_executions(2);
-    let free = Tool::new(k, "/bin/nap", &[], c_syscalls).files("/bin", Tree::empty().executable("/nap", NAP));
+    let limited = Tool::new(k, "/bin/nap", &[], c_syscalls).files("/bin", Tree::empty().file("/nap", NAP)).max_executions(2);
+    let free = Tool::new(k, "/bin/nap", &[], c_syscalls).files("/bin", Tree::empty().file("/nap", NAP));
     let mut codes: [&'static dyn purebin_graph::ExitCode; 8] = [limited.run(&["a"], &[]); 8];
     for (i, name) in ["a", "b", "c", "d"].into_iter().enumerate() {
         codes[i] = limited.run(&[name], &[]);

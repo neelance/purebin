@@ -38,7 +38,7 @@ fn setup(k: &mut Kernel) {
     // run keeping everything has it in its output, so it depends on it.
     let edited = input.file("/keep/c.txt", b"c, edited\n");
     let input = purebin_timeline::Timeline::new(&[("the input", input), ("/keep/c.txt edited", edited)]);
-    let tool = |k: &mut Kernel| Tool::new(k, "/bin/change", &["/"], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().executable("/change", purebin_machine::include_aligned!("../bin/change")));
+    let tool = |k: &mut Kernel| Tool::new(k, "/bin/change", &["/"], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().file("/change", purebin_machine::include_aligned!("../bin/change")));
     let written = tool(k).run(&[], &[input.into()]);
     let all = tool(k);
     all.keep(|_: &[u8], _: OutputEntry| true);

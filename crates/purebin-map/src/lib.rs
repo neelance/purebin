@@ -7,7 +7,7 @@
 //! cache.use_for_runs();                      // runs answered from the action cache (else always executed)
 //! let generate = purebin_posix::run::Tool::new(k, "/bin/gen", &["/"], |p, fds, files| {
 //!     purebin_machine::syscalls!(p, { OPENAT => files.openat(), READ => fds.read(), /* ... */ });
-//! }).files("/bin", purebin_posix::fs::Tree::empty().executable("/gen", GEN));
+//! }).files("/bin", purebin_posix::fs::Tree::empty().file("/gen", GEN));
 //! let step = Map::new("codegen", input, move |tree, g| {
 //!     for path in purebin_map::files(tree).iter().filter(|p| p.ends_with(".def")) {
 //!         let run = g.run(generate, &[path], &[input.into()]);
@@ -20,7 +20,7 @@
 //! A chain per item: a second tool whose input is the first one's output.
 //!
 //! ```ignore
-//! let size = Tool::new(k, "/bin/size", &["/"], |p, fds, files| { /* ... */ }).files("/bin", purebin_posix::fs::Tree::empty().executable("/size", SIZE));
+//! let size = Tool::new(k, "/bin/size", &["/"], |p, fds, files| { /* ... */ }).files("/bin", purebin_posix::fs::Tree::empty().file("/size", SIZE));
 //! let a = g.run(generate, &[path], &[input.into()]);
 //! let b = g.run(size, &[&h], &[a.into()]);
 //! g.merge(b);                                // only b's output goes into the result

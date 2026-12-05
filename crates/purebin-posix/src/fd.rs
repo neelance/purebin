@@ -784,7 +784,7 @@ pub mod handlers {
 
     handler! {
         /// `fchown(fd, owner, group)` and `fchmod(fd, mode)`: checks `fd` and
-        /// does nothing. Shortcut: every file is owned by root with mode 0644.
+        /// does nothing. Shortcut: every file is owned by root with mode 0755.
         pub fn fchown_fchmod_ignore(this: &Fds, _ctx, fd: FdNum) -> SysResult {
             this.get(fd.raw())?;
             Ok(0)
