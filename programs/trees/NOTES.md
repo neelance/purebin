@@ -6,7 +6,12 @@ tree and leaves the old one as it was, sharing what it didn't touch
 (`same_node`) and copying the path it changed; equal contents hash
 equally whatever order they were built in, and a change changes the
 hash; a tree's view (`Tree::view`) read back (`Tree::from_fs`) hashes
-as the tree. Then a C program (`user/show.c`) reads files and a link of the tree mounted at `/data`.
+as the tree. The tree at a path (`Tree::at`) is whatever is there: a
+directory, a file, or nothing, which hashes apart from an empty
+directory; an identity is `sha256:` and the hash, or a named tree's
+name and the path. Then a C program (`user/show.c`) reads files and a
+link of the tree mounted at `/data`, a file tree mounted at `/one.txt`
+(a file there), and nothing mounted at `/none` (missing).
 
 Last, a variable changing during a run: a `Source` mounted at `/src`.
 It reads `/src/a.txt`, calls `unlink` (an `unlinkat` whose handler,

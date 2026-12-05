@@ -462,7 +462,7 @@ impl Var for StoreDir {
         self.tree
             .get_or_init(|| {
                 let top = self.closure.nix.path(&self.closure.top).and_then(|p| p.tree.borrow().clone());
-                top.and_then(|t| t.subtree(&self.prefix)).unwrap_or_else(Tree::empty).named(self.prefix.clone())
+                top.filter(|t| t.contains(&self.prefix)).map_or_else(Tree::empty, |t| t.at(&self.prefix)).named(self.prefix.clone())
             })
             .clone()
     }

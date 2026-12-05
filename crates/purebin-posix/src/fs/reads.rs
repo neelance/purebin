@@ -19,9 +19,9 @@
 //!   directory's names as opened (for listings);
 //! - a link's target, if it was followed or read.
 //!
-//! What the tree identifies itself ([`Tree::identity`](super::Tree::identity):
-//! a named tree's paths, by its name and the path) is recorded by that
-//! identity instead, whatever was observed of it: checking it again needs
+//! A named tree's paths are recorded by their identity instead
+//! (`tree.at(path).identity()`, [`Tree::identity`](super::Tree::identity):
+//! the name and the path), whatever was observed of it: checking it again needs
 //! no contents (a store path's, before it's fetched). A named tree is an
 //! input as a whole: its root's identity is recorded at each run's start,
 //! read or not (the world: nothing of it is read).
@@ -88,8 +88,8 @@ pub struct Reads {
     seen: RefCell<BTreeMap<Vec<u8>, Seen>>,
     /// A path observed differently twice in this run.
     inconsistent: RefCell<Option<Vec<u8>>>,
-    /// What shows the variable to the run: the tree that identifies its
-    /// paths ([`Tree::identity`]).
+    /// What shows the variable to the run: the tree whose paths are
+    /// identified by name if it's named ([`Tree::at`]).
     shows: Option<&'static super::var::Shows>,
     /// How often [`changed`](Reads::changed) compared every path with
     /// the file system (for tests and the summary).
@@ -166,7 +166,8 @@ impl Reads {
     /// True if the tree the run sees identifies `path` itself: then its
     /// identity is recorded, and nothing else of it.
     fn identified(&self, path: &[u8]) -> bool {
-        let Some(id) = self.shows.and_then(|s| s.tree().identity(path)) else { return false };
+        let Some(tree) = self.shows.map(|s| s.tree()).filter(|t| t.name().is_some()) else { return false };
+        let id = tree.at_bytes(path).identity();
         self.note(path, id, |s| &mut s.id);
         true
     }
@@ -373,7 +374,7 @@ fn under(p: &[u8], at: &[u8]) -> bool {
 /// opened, for one without [`contents`](FileSystem::contents)).
 fn observe(fs: &dyn FileSystem, lasting: Option<&'static dyn FileSystem>, tree: Option<&Tree>, path: &[u8], was: &Seen) -> Seen {
     if was.id.is_some() {
-        return Seen { id: tree.and_then(|t| t.identity(path)), ..Seen::default() };
+        return Seen { id: tree.filter(|t| t.name().is_some()).map(|t| t.at_bytes(path).identity()), ..Seen::default() };
     }
     let mut now = Seen::default();
     if was.whole.is_some() {

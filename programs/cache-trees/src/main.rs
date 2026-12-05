@@ -108,7 +108,7 @@ impl Node for Kept {
     }
     fn advance(&self) -> Step {
         let Some((code, out)) = self.run.outcome() else { return Step::Waits };
-        let same = out.subtree("/in").is_some_and(|t| self.input.overlay(&t).hash() == self.expected);
+        let same = self.input.overlay(&out.at("/in")).hash() == self.expected;
         println!("a file written, overlaid on unwritten ones (exit {code}): the rest {}", if same { "kept as they were" } else { "changed" });
         *self.status.borrow_mut() = Some(if code == 0 && same { 0 } else { 1 });
         Step::Moved

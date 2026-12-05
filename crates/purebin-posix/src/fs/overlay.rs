@@ -351,10 +351,7 @@ impl Files {
             if is_dir(&st) {
                 if layered.is_none() && !self.mounts.borrow().iter().any(|m| m.at.as_bytes().starts_with(&p) && m.at.as_bytes().get(p.len()) == Some(&b'/')) {
                     // Nothing written in it: the input's, shared.
-                    if let Some(t) = self.input_tree(&p) {
-                        b.tree(&at, t);
-                        any = true;
-                    }
+                    any |= self.input_entry(&p, &at, b);
                     continue;
                 }
                 let made = layered.is_some_and(|n| layer.made(n));

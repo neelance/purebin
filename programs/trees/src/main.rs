@@ -30,12 +30,20 @@ fn setup(k: &mut Kernel) {
     let o = t2.overlay(&upper);
     println!("t2 overlaid: {:?}, /src/a.txt the upper's: {}, /doc a file: {}", o.files(), o.read("/src/a.txt").as_deref() == Some(&b"ALPHA\n"[..]), o.read("/doc").is_some());
     println!("overlaid with nothing, hashes as t2: {}", t2.overlay(&Tree::empty()).hash() == t2.hash());
+    // The tree at a path, whatever is there; identities.
+    let (dir, file, none) = (t2.at("/src"), t2.at("/src/b.txt"), t2.at("/src/x"));
+    println!("at /src: {:?}; at /src/b.txt: {:?}; at /src/x: nothing {}", dir.files(), file.read("").as_deref().map(|b| core::str::from_utf8(b).unwrap_or("?")), none.get("").is_none());
+    println!("nothing hashes apart from an empty directory: {}", none.hash() != Tree::empty().hash());
+    println!("identity: sha256 of the hash {}; a named tree's at a path: {}", t2.identity() == alloc::format!("sha256:{}", purebin_machine::hash::hex(&t2.hash())), t2.clone().named("store/abc-x").at("/bin/x").identity());
 
     // `user/show.c`: prints files of /data, then /src/a.txt twice.
     let p = k.process(purebin_machine::include_aligned!("../bin/show"), &["show"]);
     let fds = purebin_posix::fd::Fds::new(p);
     let files = Files::new(fds, Tree::empty());
     files.mount("/data", t2.clone());
+    // A file and nothing, mounted: a file at the path, and no path.
+    files.mount("/one.txt", file);
+    files.mount("/none", none);
     // A variable: the run is given its tree as the run starts.
     let src = Source::new();
     src.file("/a.txt", b"one\n");

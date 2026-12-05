@@ -411,7 +411,7 @@ impl Git {
         if head.trim_ascii() != commit.as_bytes() {
             return Err(format!("the clone's HEAD is {:?}, not {commit}", String::from_utf8_lossy(head.trim_ascii())));
         }
-        Ok(out.subtree("/repo").unwrap_or_else(Tree::empty).remove("/.git"))
+        Ok(out.at("/repo").remove("/.git"))
     }
 
     /// The next step of checkout `c`. True if something happened.

@@ -242,22 +242,19 @@ impl Var for LastReady {
     }
 }
 
-/// The directory at `path` of what `var` holds, as a variable of its own
+/// The tree at `path` of what `var` holds, as a variable of its own
 /// ([`at`]): e.g. a run's output's `node_modules` (npm's).
 pub struct Subtree {
     var: &'static dyn Var,
     path: &'static str,
-    /// What it holds while `var` has nothing at `path` (one tree, so it
-    /// stays the same value).
-    empty: Tree,
 }
 
-/// The directory at `path` (absolute) of what `var` holds, as a variable:
-/// ready when `var` is, empty while it has nothing there. Lives for the
-/// rest of the run.
+/// The tree at `path` (absolute) of what `var` holds ([`Tree::at`]:
+/// whatever is there, nothing if nothing is), as a variable: ready when
+/// `var` is. Lives for the rest of the run.
 pub fn at(var: &'static dyn Var, path: &'static str) -> &'static Subtree {
     assert!(path.starts_with('/'), "fs::at: an absolute path: {path}");
-    Box::leak(Box::new(Subtree { var, path, empty: Tree::empty() }))
+    Box::leak(Box::new(Subtree { var, path }))
 }
 
 impl Node for Subtree {
@@ -271,7 +268,7 @@ impl Node for Subtree {
 
 impl Var for Subtree {
     fn tree(&self) -> Tree {
-        self.var.tree().subtree(self.path).unwrap_or_else(|| self.empty.clone())
+        self.var.tree().at(self.path)
     }
     fn lost(&self) -> bool {
         self.var.lost()

@@ -389,14 +389,14 @@ pub fn export_from(tree: &Tree, path: &'static str) {
 /// as [`Files::export_tree`] does with a program's view.
 pub fn export_tree_from(tree: &Tree, dir: &'static str) {
     assert!(dir.starts_with('/'), "export path must be absolute: {dir}");
-    send_tree(tree.subtree(dir), dir);
+    send_tree(tree.at(dir), dir);
 }
 
 /// Exports `tree` as the directory `dir` (see [`Files::export_tree`]):
 /// its files, and its listing as `<dir>.tree`.
-fn send_tree(tree: Option<Tree>, dir: &str) {
+fn send_tree(tree: Tree, dir: &str) {
     let mut lines: Vec<Vec<u8>> = Vec::new();
-    for (path, item) in tree.unwrap_or_else(Tree::empty).walk() {
+    for (path, item) in tree.walk() {
         let rel = &path[1..];
         lines.push(match item {
             Item::Dir => alloc::format!("d {rel}").into_bytes(),
@@ -732,10 +732,10 @@ impl Files {
     /// Exports the tree under `dir` (see [`export_tree`](Self::export_tree)):
     /// the program's view there (where links lead) as a tree.
     fn send_tree(&self, dir: &str) {
-        let tree = self.walk(dir.as_bytes(), true).ok().and_then(|w| {
+        let tree = self.walk(dir.as_bytes(), true).map_or_else(|_| Tree::nothing(), |w| {
             let at = [&b"/"[..], w.full.as_bytes()].concat();
             let view = self.view_tree(&|p, _| overlay::within(&at, p) || overlay::within(p, &at));
-            view.subtree(core::str::from_utf8(&at).ok()?)
+            view.at_bytes(&at)
         });
         send_tree(tree, dir);
     }
@@ -762,21 +762,12 @@ impl Files {
         f(m)
     }
 
-    /// The directory at `p` (normalized) as the run's input has it, if
-    /// `p` is in an input: a subtree of the tree the run was given
-    /// (shared, not copied; what the run wrote isn't in it).
     /// What is at `p` (normalized) in the input mounted there, shared
     /// into `b` at `at`: false if there's no input there.
     fn input_entry(&self, p: &[u8], at: &str, b: &mut TreeBuilder) -> bool {
         self.with_mount_at(p, |m| m.shows.is_some_and(|s| b.entry_of(at, &s.tree(), &p[m.at.as_bytes().len()..])))
     }
 
-    fn input_tree(&self, p: &[u8]) -> Option<Tree> {
-        self.with_mount_at(p, |m| {
-            let rel = core::str::from_utf8(&p[m.at.as_bytes().len()..]).ok()?;
-            m.shows?.tree().subtree(rel)
-        })
-    }
 
     /// The file at `p` (resolved, normalized) can't be had: its input is
     /// told ([`Var::lost`]). If that makes it again (a run's output: the

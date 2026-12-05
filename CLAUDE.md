@@ -74,7 +74,9 @@ To write a kernel for a program, read `README.md` first.
     `fs/ram.rs`: the layer's writable files in RAM (`Ram`, doc-hidden:
     the only file system anything is written in);
     `fs/tree.rs`: `Tree`,
-    an immutable tree (shared updates, a Merkle hash; a file may be
+    an immutable tree (a directory, a file, a link or nothing: `Tree::at`
+    the tree at a path, mountable whatever its kind; `identity()`:
+    `sha256:<hash>`, or a named tree's `name:<name>`; shared updates, a Merkle hash; a file may be
     here by hash and size only, its bytes fetched when a program opens
     it: `Fetch`, `FileSystem::fetch`; a directory by its hash only, listed
     on the first look inside: `Listing`, `Tree::listed`, a host directory's);
@@ -87,9 +89,9 @@ To write a kernel for a program, read `README.md` first.
     in their layer); `fs/source.rs`: `Source`, a tree
     the harness edits; `fs/reads.rs`: read tracking,
     of the inputs: the root and every mount under the layer, each path
-    by the identity its tree gives (`Tree::identity`: a named tree's,
-    `Tree::named`, its name and the path, known before its contents are
-    here, a store path's), else by what is there; `files.inputs()`, the
+    of a named tree (`Tree::named`) by its identity there
+    (`tree.at(path).identity()`: the name and the path, known before its
+    contents are here, a store path's), else by what is there; `files.inputs()`, the
     root's first);
     trees come only from runs (`run`: a tool's run's output, what it wrote
     by exit 0, but `/tmp`; no deletions: what it deleted of its inputs is
