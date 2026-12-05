@@ -18,8 +18,8 @@ it with Go from the Nix store, once (see "How it's built").
   `epoll_pwait` with a 15 ms timeout while every goroutine waits.
 - **Memory.** Go reserves ~600 MiB of address space up front (`PROT_NONE`)
   and maps pieces later with `MAP_FIXED`; anonymous `mmap` is demand-zero,
-  so only touched pages use RAM. Go first tries 64 hint addresses above
-  the 39-bit address space; `mmap` ignores hints, Go `munmap`s and moves on.
+  so only touched pages use RAM. Go first tries hint addresses (from
+  `0xc000000000`); `mmap` ignores hints, Go `munmap`s and moves on.
 
 ## Shortcuts taken
 

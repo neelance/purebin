@@ -1,4 +1,6 @@
-//! Physical frame allocator and stage-1 page tables (4 KiB granule, 39-bit VA).
+//! Physical frame allocator and stage-1 page tables (4 KiB granule, 48-bit VA:
+//! four levels, as Linux on arm64 has by default; tcmalloc's reservations
+//! (workerd) go anywhere below 2^47).
 //!
 //! Each program has its own address space (TTBR0 table), and every one
 //! contains the kernel's identity map too. The kernel runs in the address
@@ -10,7 +12,7 @@
 //! |-----------------------------|------------------------------------------|
 //! | `0x0800_0000..0x0A20_0000`  | devices (GIC, UART, ...), kernel only    |
 //! | `0x4000_0000..0x2_4000_0000`| RAM identity map (8 GiB), kernel only    |
-//! | anything else below 2^39    | free for the program (EL0 pages)         |
+//! | anything else below 2^48    | free for the program (EL0 pages)         |
 
 use core::arch::asm;
 use core::ops::Range;
@@ -30,8 +32,8 @@ pub const RAM_SIZE: usize = 8 << 30;
 pub const KERNEL_REGION: Range<usize> = RAM_START..RAM_START + RAM_SIZE;
 /// Device MMIO, mapped with 2 MiB blocks.
 pub const DEVICE_REGION: Range<usize> = 0x0800_0000..0x0A20_0000;
-/// Exclusive upper bound of virtual addresses (T0SZ = 25).
-pub const VA_LIMIT: usize = 1 << 39;
+/// Exclusive upper bound of virtual addresses (T0SZ = 16).
+pub const VA_LIMIT: usize = 1 << 48;
 
 // Descriptor bits.
 const VALID: u64 = 1 << 0;
@@ -53,9 +55,11 @@ const ADDR_MASK: u64 = 0x0000_ffff_ffff_f000;
 const USER_PAGE: u64 = VALID | TABLE_OR_PAGE | ATTR_NORMAL | AP_EL0 | SH_INNER | AF | PXN;
 
 static NEXT_FRAME: AtomicUsize = AtomicUsize::new(0);
-/// The current address space's L1 table.
-static L1_TABLE: AtomicUsize = AtomicUsize::new(0);
-/// The kernel-only L1 table that new address spaces are copied from.
+/// The current address space's root (level-0) table.
+static ROOT: AtomicUsize = AtomicUsize::new(0);
+/// The kernel-only root table that new address spaces are copied from.
+/// The kernel's mappings are all under its first entry (the first 512
+/// GiB): one L1 table.
 static TEMPLATE: AtomicUsize = AtomicUsize::new(0);
 
 unsafe extern "C" {
@@ -264,9 +268,10 @@ fn index(va: usize, level: u32) -> usize {
 
 /// Builds the kernel's page tables and turns on the MMU and caches.
 pub fn init() {
-    let l1 = alloc_frame();
-    L1_TABLE.store(l1, Ordering::Relaxed);
-    TEMPLATE.store(l1, Ordering::Relaxed);
+    let (root, l1) = (alloc_frame(), alloc_frame());
+    table(root)[0] = l1 as u64 | VALID | TABLE_OR_PAGE;
+    ROOT.store(root, Ordering::Relaxed);
+    TEMPLATE.store(root, Ordering::Relaxed);
 
     // Kernel RAM in 2 MiB blocks (an L2 table per GiB, shared by every
     // address space), so single pages can be left unmapped: the stacks'
@@ -288,7 +293,7 @@ pub fn init() {
     }
 
     let mair: u64 = 0xff | (0x00 << 8); // 0: normal write-back, 1: device nGnRnE
-    let tcr: u64 = 25            // T0SZ: 39-bit VA
+    let tcr: u64 = 16            // T0SZ: 48-bit VA
         | (1 << 8)               // IRGN0: write-back
         | (1 << 10)              // ORGN0: write-back
         | (3 << 12)              // SH0: inner shareable
@@ -322,7 +327,7 @@ pub fn init() {
             "msr cntkctl_el1, {tmp}",
             mair = in(reg) mair,
             tcr = in(reg) tcr,
-            ttbr = in(reg) l1,
+            ttbr = in(reg) root,
             sctlr = in(reg) sctlr,
             tmp = out(reg) _,
             options(nostack),
@@ -330,8 +335,9 @@ pub fn init() {
     }
 }
 
-/// The L1 entries for kernel RAM: their tables are the kernel's, shared
-/// by every address space (never copied or freed with one).
+/// The L1 entries for kernel RAM (under the root's first entry): their
+/// tables are the kernel's, shared by every address space (never copied
+/// or freed with one).
 const RAM_L1: Range<usize> = KERNEL_REGION.start >> 30..KERNEL_REGION.end >> 30;
 
 /// The guard pages below the kernel's stacks (one, for now).
@@ -364,13 +370,13 @@ fn unmap_kernel_page(ram_l2: usize, addr: usize) {
     table(l3)[index(addr, 3)] = 0;
 }
 
-/// Address spaces: an L1 table each, and its demand-zero regions.
+/// Address spaces: a root table each, and its demand-zero regions.
 const MAX_SPACES: usize = 16;
 struct Space {
-    l1: usize,
+    root: usize,
     lazy: LazyRegions,
 }
-const NO_SPACE: Space = Space { l1: 0, lazy: LazyRegions { ranges: [(0, 0); MAX_LAZY], len: 0 } };
+const NO_SPACE: Space = Space { root: 0, lazy: LazyRegions { ranges: [(0, 0); MAX_LAZY], len: 0 } };
 static mut SPACES: [Space; MAX_SPACES] = [NO_SPACE; MAX_SPACES];
 static mut CURRENT_SPACE: usize = 0;
 
@@ -381,13 +387,13 @@ fn spaces() -> &'static mut [Space; MAX_SPACES] {
 }
 
 /// Creates an empty address space (just the kernel's mappings) and returns
-/// its number for [`switch_space`]. The kernel's tables are copied one level
-/// deep: the first GiB holds both device mappings and user pages, so its L2
-/// table must not be shared.
+/// its number for [`switch_space`]. The kernel's tables are copied two
+/// levels deep: its L1 table holds user pages too, and so does the first
+/// GiB, with the device mappings, so its L2 table must not be shared.
 pub fn new_space() -> usize {
-    let idx = spaces().iter().position(|s| s.l1 == 0).expect("too many address spaces (MAX_SPACES)");
-    let template = TEMPLATE.load(Ordering::Relaxed);
-    let l1 = alloc_frame();
+    let idx = spaces().iter().position(|s| s.root == 0).expect("too many address spaces (MAX_SPACES)");
+    let template = (table(TEMPLATE.load(Ordering::Relaxed))[0] & ADDR_MASK) as usize;
+    let (root, l1) = (alloc_frame(), alloc_frame());
     for i in 0..512 {
         let entry = table(template)[i];
         table(l1)[i] = if !RAM_L1.contains(&i) && entry & VALID != 0 && entry & TABLE_OR_PAGE != 0 {
@@ -398,8 +404,50 @@ pub fn new_space() -> usize {
             entry
         };
     }
-    spaces()[idx].l1 = l1;
+    table(root)[0] = l1 as u64 | VALID | TABLE_OR_PAGE;
+    spaces()[idx].root = root;
     idx
+}
+
+/// The table an entry points to (valid, not a block).
+fn next(entry: u64) -> Option<usize> {
+    (entry & VALID != 0 && entry & TABLE_OR_PAGE != 0).then_some((entry & ADDR_MASK) as usize)
+}
+
+/// `f` with each L2 table of program pages under root table `root`
+/// (not the kernel's RAM; the first GiB's, with its device blocks, too)
+/// and the address its range starts at.
+fn user_l2_tables(root: usize, mut f: impl FnMut(usize, usize)) {
+    for i0 in 0..512 {
+        let Some(l1) = next(table(root)[i0]) else { continue };
+        for i1 in 0..512 {
+            if i0 == 0 && RAM_L1.contains(&i1) {
+                continue; // the kernel's RAM (shared tables)
+            }
+            if let Some(l2) = next(table(l1)[i1]) {
+                f((i0 << 39) | (i1 << 30), l2);
+            }
+        }
+    }
+}
+
+/// `f` with each L3 table of program pages under `root` and the address
+/// its range starts at.
+fn user_l3_tables(root: usize, mut f: impl FnMut(usize, usize)) {
+    user_l2_tables(root, |base, l2| {
+        for i2 in 0..512 {
+            // Nothing, or a device block (copied by new_space).
+            if let Some(l3) = next(table(l2)[i2]) {
+                f(base | (i2 << 21), l3);
+            }
+        }
+    });
+}
+
+/// The level-3 table for `va` under root table `root`, made (with the
+/// tables above it) if missing.
+fn l3_made_in(root: usize, va: usize) -> usize {
+    next_table(next_table(next_table(root, index(va, 0)), index(va, 1)), index(va, 2))
 }
 
 /// Frees address space `idx` (from [`new_space`]): its page tables, the
@@ -407,36 +455,28 @@ pub fn new_space() -> usize {
 /// embedded in the kernel image) and the kernel's own mappings stay. If it
 /// is the current space, the CPU first switches to the kernel-only table.
 pub fn free_space(idx: usize) {
-    let l1 = spaces()[idx].l1;
-    assert!(l1 != 0, "address space {idx} is not in use");
-    if L1_TABLE.load(Ordering::Relaxed) == l1 {
+    let root = spaces()[idx].root;
+    assert!(root != 0, "address space {idx} is not in use");
+    if ROOT.load(Ordering::Relaxed) == root {
         switch_to_table(TEMPLATE.load(Ordering::Relaxed));
     }
-    for i in 0..512 {
-        let e1 = table(l1)[i];
-        if RAM_L1.contains(&i) || e1 & VALID == 0 || e1 & TABLE_OR_PAGE == 0 {
-            continue; // nothing, or the kernel's RAM (shared tables)
-        }
-        let l2 = (e1 & ADDR_MASK) as usize;
-        for j in 0..512 {
-            let e2 = table(l2)[j];
-            if e2 & VALID == 0 || e2 & TABLE_OR_PAGE == 0 {
-                continue; // nothing, or a device block
+    user_l3_tables(root, |_, l3| {
+        for e3 in table(l3).iter() {
+            if e3 & VALID != 0 {
+                drop_page(*e3);
             }
-            let l3 = (e2 & ADDR_MASK) as usize;
-            for k in 0..512 {
-                let e3 = table(l3)[k];
-                if e3 & VALID != 0 {
-                    drop_page(e3);
-                }
-            }
-            free_frame(l3);
         }
-        free_frame(l2); // this space's own copy, also for the first GiB
+        free_frame(l3);
+    });
+    user_l2_tables(root, |_, l2| free_frame(l2)); // this space's own, also the first GiB's copy
+    for e0 in table(root).iter() {
+        if let Some(l1) = next(*e0) {
+            free_frame(l1);
+        }
     }
-    free_frame(l1);
+    free_frame(root);
     let s = &mut spaces()[idx];
-    s.l1 = 0;
+    s.root = 0;
     s.lazy.len = 0;
 }
 
@@ -448,37 +488,24 @@ pub fn free_space(idx: usize) {
 /// the same. Returns its number.
 pub fn share_space(src: usize) -> usize {
     let idx = new_space();
-    let (from, to) = (spaces()[src].l1, spaces()[idx].l1);
-    assert!(L1_TABLE.load(Ordering::Relaxed) != from, "share_space: a space in use");
-    for i in 0..512 {
-        let e1 = table(from)[i];
-        if RAM_L1.contains(&i) || e1 & VALID == 0 || e1 & TABLE_OR_PAGE == 0 {
-            continue;
-        }
-        let l2 = (e1 & ADDR_MASK) as usize;
-        let new_l2 = next_table(to, i);
-        for j in 0..512 {
-            let e2 = table(l2)[j];
-            if e2 & VALID == 0 || e2 & TABLE_OR_PAGE == 0 {
-                continue; // nothing, or a device block (copied by new_space)
+    let (from, to) = (spaces()[src].root, spaces()[idx].root);
+    assert!(ROOT.load(Ordering::Relaxed) != from, "share_space: a space in use");
+    user_l3_tables(from, |base, l3| {
+        let new_l3 = l3_made_in(to, base);
+        for k in 0..512 {
+            let e3 = table(l3)[k];
+            if e3 & VALID == 0 {
+                continue;
             }
-            let l3 = (e2 & ADDR_MASK) as usize;
-            let new_l3 = next_table(new_l2, j);
-            for k in 0..512 {
-                let e3 = table(l3)[k];
-                if e3 & VALID == 0 {
-                    continue;
-                }
-                let frame = (e3 & ADDR_MASK) as usize;
-                if e3 & SHARED == 0 {
-                    hold_frame(frame); // `src`'s, now shared
-                    table(l3)[k] = e3 | AP_RO | SHARED;
-                }
-                hold_frame(frame);
-                table(new_l3)[k] = table(l3)[k];
+            let frame = (e3 & ADDR_MASK) as usize;
+            if e3 & SHARED == 0 {
+                hold_frame(frame); // `src`'s, now shared
+                table(l3)[k] = e3 | AP_RO | SHARED;
             }
+            hold_frame(frame);
+            table(new_l3)[k] = table(l3)[k];
         }
-    }
+    });
     spaces()[idx].lazy = spaces()[src].lazy;
     idx
 }
@@ -489,46 +516,33 @@ pub fn share_space(src: usize) -> usize {
 /// demand-zero regions are the same. Returns its number.
 pub fn copy_space(src: usize) -> usize {
     let idx = new_space();
-    let (from, to) = (spaces()[src].l1, spaces()[idx].l1);
-    for i in 0..512 {
-        let e1 = table(from)[i];
-        if RAM_L1.contains(&i) || e1 & VALID == 0 || e1 & TABLE_OR_PAGE == 0 {
-            continue;
-        }
-        let l2 = (e1 & ADDR_MASK) as usize;
-        let new_l2 = next_table(to, i);
-        for j in 0..512 {
-            let e2 = table(l2)[j];
-            if e2 & VALID == 0 || e2 & TABLE_OR_PAGE == 0 {
-                continue; // nothing, or a device block (copied by new_space)
+    let (from, to) = (spaces()[src].root, spaces()[idx].root);
+    user_l3_tables(from, |base, l3| {
+        let new_l3 = l3_made_in(to, base);
+        for k in 0..512 {
+            let e3 = table(l3)[k];
+            if e3 & VALID == 0 {
+                continue;
             }
-            let l3 = (e2 & ADDR_MASK) as usize;
-            let new_l3 = next_table(new_l2, j);
-            for k in 0..512 {
-                let e3 = table(l3)[k];
-                if e3 & VALID == 0 {
-                    continue;
-                }
-                table(new_l3)[k] = if e3 & SHARED != 0 {
-                    hold_frame((e3 & ADDR_MASK) as usize);
-                    e3
-                } else {
-                    let frame = alloc_frame();
-                    let old = (e3 & ADDR_MASK) as usize;
-                    unsafe { ptr::copy_nonoverlapping(old as *const u8, frame as *mut u8, PAGE_SIZE) };
-                    frame as u64 | (e3 & !ADDR_MASK)
-                };
-            }
+            table(new_l3)[k] = if e3 & SHARED != 0 {
+                hold_frame((e3 & ADDR_MASK) as usize);
+                e3
+            } else {
+                let frame = alloc_frame();
+                let old = (e3 & ADDR_MASK) as usize;
+                unsafe { ptr::copy_nonoverlapping(old as *const u8, frame as *mut u8, PAGE_SIZE) };
+                frame as u64 | (e3 & !ADDR_MASK)
+            };
         }
-    }
+    });
     spaces()[idx].lazy = spaces()[src].lazy;
     idx
 }
 
-/// Loads `l1` into TTBR0. No ASIDs: forgets the old table's
+/// Loads root table `root` into TTBR0. No ASIDs: forgets the old table's
 /// translations and any instructions cached for its addresses.
-fn switch_to_table(l1: usize) {
-    L1_TABLE.store(l1, Ordering::Relaxed);
+fn switch_to_table(root: usize) {
+    ROOT.store(root, Ordering::Relaxed);
     unsafe {
         asm!(
             "dsb ishst",
@@ -539,7 +553,7 @@ fn switch_to_table(l1: usize) {
             "ic iallu",
             "dsb ish",
             "isb",
-            in(reg) l1,
+            in(reg) root,
             options(nostack),
         );
     }
@@ -548,12 +562,12 @@ fn switch_to_table(l1: usize) {
 /// Makes address space `idx` (from [`new_space`]) the current one: the
 /// program's pages that the CPU and the functions here see.
 pub fn switch_space(idx: usize) {
-    let l1 = spaces()[idx].l1;
-    if L1_TABLE.load(Ordering::Relaxed) == l1 {
+    let root = spaces()[idx].root;
+    if ROOT.load(Ordering::Relaxed) == root {
         return;
     }
     unsafe { CURRENT_SPACE = idx };
-    switch_to_table(l1);
+    switch_to_table(root);
 }
 
 /// Writes `value` at user address `va` of address space `space` (another
@@ -587,16 +601,15 @@ fn next_table(parent: usize, idx: usize) -> usize {
     }
 }
 
-/// The level-3 table for `va`, made (with its level-2 table) if missing.
+/// The level-3 table for `va`, made (with the tables above it) if missing.
 fn l3_table_made(va: usize) -> usize {
-    let l1 = L1_TABLE.load(Ordering::Relaxed);
-    next_table(next_table(l1, index(va, 1)), index(va, 2))
+    l3_made_in(ROOT.load(Ordering::Relaxed), va)
 }
 
 /// The level-3 table for `va`, if its tables exist.
 fn l3_table(va: usize) -> Option<usize> {
-    let mut t = L1_TABLE.load(Ordering::Relaxed);
-    for level in 1..=2 {
+    let mut t = ROOT.load(Ordering::Relaxed);
+    for level in 0..=2 {
         let e = table(t)[index(va, level)];
         if e & VALID == 0 || e & TABLE_OR_PAGE == 0 {
             return None;
