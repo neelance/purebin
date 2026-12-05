@@ -194,7 +194,7 @@ impl Files {
             return Err(Errno::EROFS);
         }
         let p = w.full.as_bytes();
-        if dir && !self.listing(p)?.is_empty() {
+        if dir && !self.entries(p, true).is_empty() {
             return Err(Errno::ENOTEMPTY);
         }
         let layer = self.layer();
@@ -242,25 +242,6 @@ impl Files {
             layer.whiteout(f);
         }
         Ok(())
-    }
-
-    /// The entries of directory `p` (normalized) as the program sees
-    /// them: the layer's, and those below it doesn't cover. Their names,
-    /// file systems and nodes.
-    pub(super) fn listing(&self, p: &[u8]) -> Result<Vec<(Vec<u8>, &'static dyn FileSystem, usize)>, Errno> {
-        let r = self.resolve(p)?;
-        let node = r.node?;
-        let mut out: Vec<(Vec<u8>, &'static dyn FileSystem, usize)> = r.fs.children(node).into_iter().map(|(name, c)| (name, r.fs, c)).collect();
-        if let Some((fs, under, _)) = self.shows_through(&r, node, p) {
-            let layer = self.layer();
-            for (name, c) in fs.children(under) {
-                if matches!(layer.at(&join(p, &name)), Layered::Absent) {
-                    out.push((name, fs, c));
-                }
-            }
-        }
-        self.add_mounts(p, &mut out);
-        Ok(out)
     }
 
     /// Adds to the entries `out` of directory `p` (normalized) what's
@@ -373,9 +354,11 @@ impl Files {
         any
     }
 
-    /// The entries of directory `p` (normalized) in the program's view,
-    /// as [`listing`](Self::listing), without recording reads; with
-    /// `below`, also those below the layer.
+    /// The entries of directory `p` (normalized, under the layer) in the
+    /// program's view: the layer's; with `below`, also those below it
+    /// doesn't cover, and what's mounted right under `p`. Not a recorded
+    /// read (the caller's walk recorded reaching `p`; listing it below is
+    /// recorded when it's opened).
     fn entries(&self, p: &[u8], below: bool) -> Vec<(Vec<u8>, &'static dyn FileSystem, usize)> {
         let layer = self.layer();
         let mut out: Vec<(Vec<u8>, &'static dyn FileSystem, usize)> = Vec::new();
@@ -416,7 +399,7 @@ impl Files {
             reads.opened(rel.as_bytes(), under, &fs.open(under, Access::READ)?);
         }
         let entries = self
-            .listing(p)?
+            .entries(p, true)
             .into_iter()
             .map(|(name, fs, c)| {
                 let st = fs.stat(c);
