@@ -1,6 +1,7 @@
 //! The engine of runs (see the [module docs](super)): what decides
 //! whether a run needs an execution, and keeps what one produced.
 
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -25,6 +26,24 @@ pub struct RunKey {
     /// The tool's label, standing for what the kernel gives its processes
     /// (else the kernel image does).
     pub identity: Option<&'static str>,
+}
+
+/// One read set's shape ([`Reads::shape`](crate::fs::Reads::shape)) as
+/// an engine has it: its text and the text's SHA-256. Equal hashes, equal
+/// shapes: a run keeps what an input showed in a shape's ways by the
+/// input's tree and the hash (runs over the same inputs check the same
+/// shapes).
+#[derive(Clone)]
+pub struct Shape {
+    pub hash: [u8; 32],
+    pub text: Rc<[u8]>,
+}
+
+impl Shape {
+    /// The shape `text`, hashed.
+    pub fn new(text: Rc<[u8]>) -> Shape {
+        Shape { hash: purebin_machine::hash::sha256(&text), text }
+    }
 }
 
 /// An engine's answer to a run about to decide ([`Engine::decide`]).
@@ -60,7 +79,7 @@ pub trait Engine {
     /// order, then the tool's root's and own files'), what the inputs
     /// show in those ways now: that execution holds when they equal its
     /// read sets (`None`: shapes for other inputs).
-    fn decide(&'static self, key: &RunKey, observe: &dyn Fn(&[Vec<u8>]) -> Option<Vec<Vec<u8>>>, start: Option<&mut dyn FnMut() -> &'static dyn Node>) -> Answer;
+    fn decide(&'static self, key: &RunKey, observe: &dyn Fn(&[Shape]) -> Option<Vec<Rc<[u8]>>>, start: Option<&mut dyn FnMut() -> &'static dyn Node>) -> Answer;
     /// Stores an execution of `key` that `ended` (an abort isn't a
     /// result), with its output, reads and terminal output; ends its claim.
     fn store(&'static self, key: &RunKey, ended: Ended, output: &Tree, reads: &[&Reads], terminal: &[u8]) -> Result<(), Errno>;
@@ -79,7 +98,7 @@ pub trait Engine {
 struct Plain;
 
 impl Engine for Plain {
-    fn decide(&'static self, _key: &RunKey, _observe: &dyn Fn(&[Vec<u8>]) -> Option<Vec<Vec<u8>>>, start: Option<&mut dyn FnMut() -> &'static dyn Node>) -> Answer {
+    fn decide(&'static self, _key: &RunKey, _observe: &dyn Fn(&[Shape]) -> Option<Vec<Rc<[u8]>>>, start: Option<&mut dyn FnMut() -> &'static dyn Node>) -> Answer {
         match start {
             Some(start) => {
                 start();

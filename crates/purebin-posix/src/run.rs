@@ -32,11 +32,13 @@ pub mod execution;
 mod tool;
 mod world;
 
-pub use engine::{Answer, Engine, RunKey, use_engine};
+pub use engine::{Answer, Engine, RunKey, Shape, use_engine};
 pub use tool::Tool;
 pub use world::{World, world};
 
 use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
@@ -476,11 +478,11 @@ impl Run {
         // records are kept across kernels; an embedded binary among them):
         // what they show now in the ways it read them.
         let own: Vec<&'static dyn crate::fs::Var> = self.tool.root_base().into_iter().chain(self.tool.own_files().into_iter().map(|(_, v)| v)).collect();
-        let observe = |shapes: &[Vec<u8>]| -> Option<Vec<Vec<u8>>> {
+        let observe = |shapes: &[Shape]| -> Option<Vec<Rc<[u8]>>> {
             if shapes.len() != inputs.len() + own.len() {
                 return None;
             }
-            inputs.iter().map(|i| i.var()).chain(own.iter().copied()).zip(shapes).map(|(var, shape)| Reads::values_in(var, shape)).collect()
+            inputs.iter().map(|i| i.var()).chain(own.iter().copied()).zip(shapes).map(|(var, shape)| observed(var, shape)).collect()
         };
         let mut started = None;
         let mut start = || {
@@ -759,3 +761,36 @@ impl purebin_graph::ExitCode for Run {
         self.outcome().map(|(status, _)| status)
     }
 }
+
+/// What `var`'s tree shows in `shape`'s ways ([`Reads::values_in`]),
+/// kept by the tree's version and the shape's hash: runs over the same
+/// inputs (a map's items, a chain's steps) check the same shapes, each
+/// lookup again while it waits for the host. Not kept while the tree's
+/// contents are to come (but for its identity, all an input cached as
+/// one shows).
+fn observed(var: &dyn Var, shape: &Shape) -> Option<Rc<[u8]>> {
+    let tree = var.tree();
+    let key = (tree.version(), shape.hash);
+    if let Some(v) = OBSERVED.0.borrow().get(&key) {
+        return v.clone();
+    }
+    let v: Option<Rc<[u8]>> = Reads::values_in(var, &shape.text).map(Rc::from);
+    if tree.is_here() || var.as_one() {
+        let mut kept = OBSERVED.0.borrow_mut();
+        if kept.len() >= OBSERVED_KEPT {
+            kept.clear();
+        }
+        kept.insert(key, v.clone());
+    }
+    v
+}
+
+/// How many observations [`observed`] keeps (then it starts again).
+const OBSERVED_KEPT: usize = 4096;
+
+struct Observed(RefCell<BTreeMap<([u8; 32], [u8; 32]), Option<Rc<[u8]>>>>);
+
+// SAFETY: one CPU, and the kernel never runs concurrently with itself.
+unsafe impl Sync for Observed {}
+
+static OBSERVED: Observed = Observed(RefCell::new(BTreeMap::new()));
