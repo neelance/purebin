@@ -1,0 +1,8 @@
+sum: 4 files, 1572879 bytes, fnv f069fd29b7e13abd
+make: ran 1x, 0 cache hits; sum: ran 1x
+-- /make.txt edited
+sum: 4 files, 1572887 bytes, fnv 29f420a4fa8df05c
+make: ran 2x, 0 cache hits; sum: ran 2x
+-- /make.txt back, /sum.txt edited; the host lost big.bin
+sum: 4 files, 1572887 bytes, fnv 8e31cc3e064cff32
+make: ran 3x, 1 cache hits; sum: ran 4x

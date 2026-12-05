@@ -141,7 +141,11 @@ To write a kernel for a program, read `README.md` first.
     virtio-net + smoltcp, `host_port!`, `outbound!`).
   - `purebin-cache`: an action cache on the host, the engine of runs a
     harness picks (`purebin_cache::open(k, net, host_cache!())`,
-    `cache.use_for_runs()`): results reused when reads match, an
+    `cache.use_for_runs()`): results reused when reads match (a result
+    holding a blob the host lost is a miss: a program opening a file whose
+    bytes can't be had aborts, its producer, `Var::lost`, executing
+    again, then the program's run; EIO when nothing can make it again;
+    `programs/lost-blob`), an
     execution with the same key in flight waited for, records kept in
     memory; reads and writes queued, done when devices are polled in
     rounds of gRPC calls (`cycle.rs`), a lookup (`Lookup`) computed again
@@ -336,7 +340,8 @@ every `.purebin_*` section once per kernel (`Records`).
 - `purebin_machine::exit(code)` → QEMU exit code. Kernel panic 101, unimplemented
   syscall 102, deadlock 103, a run aborted 104
   (`Process::abort`: the kernel couldn't give it an input; a tool's run
-  retries it after a backoff), stopped behind a failure 105 (nothing can
+  retries it after a backoff; an input whose producer makes it again
+  isn't waited for: the run decides again), stopped behind a failure 105 (nothing can
   run and the exit code waits for an output whose producer failed: the
   failures are named, `Node::failed`), program crash 128 + signal.
 

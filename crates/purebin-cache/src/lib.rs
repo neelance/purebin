@@ -191,12 +191,19 @@ pub struct Cache {
     /// Results read or stored, by level-2 key, with their trees once a
     /// hit read them (a stored one's from the start).
     results: RefCell<BTreeMap<Vec<u8>, Known>>,
+    /// Blobs found missing or damaged this boot, by hash: a result whose
+    /// tree needs one is no hit (its run executes again).
+    lost: RefCell<alloc::collections::BTreeSet<Vec<u8>>>,
+    /// Blobs the host is to have lost ([`evict`](Cache::evict)), by hash.
+    evicted: RefCell<alloc::collections::BTreeSet<Vec<u8>>>,
 }
 
-/// A result in memory, with its tree once a hit read it.
+/// A result in memory, with its tree once a hit read it, and the blobs
+/// that tree's files are in (none for one stored here: its bytes are).
 struct Known {
     result: Stored,
     tree: Option<Tree>,
+    blobs: Vec<Vec<u8>>,
 }
 
 /// Bytes to write: a file's (shared) or made here.
@@ -324,6 +331,8 @@ pub fn open(k: &mut purebin_machine::Kernel, net: &'static purebin_net::Net, _re
         shape_sets: RefCell::default(),
         shared: RefCell::default(),
         results: RefCell::default(),
+        lost: RefCell::default(),
+        evicted: RefCell::default(),
     }));
     purebin_machine::register_subsystem(c);
     c
@@ -463,11 +472,14 @@ impl Cache {
         if !self.results.borrow().contains_key(l2) {
             let Some(bytes) = l.record(l2) else { return Poll::Pending };
             let Some(result) = bytes.and_then(|b| Stored::parse(&b)) else { return Poll::Ready(None) };
-            self.results.borrow_mut().insert(l2.to_vec(), Known { result, tree: None });
+            self.results.borrow_mut().insert(l2.to_vec(), Known { result, tree: None, blobs: Vec::new() });
         }
         let (result, tree) = {
             let results = self.results.borrow();
             let k = &results[l2];
+            if self.lost_any(&k.blobs) {
+                return Poll::Ready(None); // its files can't all be had
+            }
             (k.result.clone(), k.tree.clone())
         };
         if let Some(tree) = tree {
@@ -476,13 +488,24 @@ impl Cache {
         match self.tree(l, &result.tree) {
             Poll::Pending => Poll::Pending,
             Poll::Ready(None) => Poll::Ready(None),
-            Poll::Ready(Some(tree)) => {
+            Poll::Ready(Some((tree, blobs))) => {
                 if let Some(k) = self.results.borrow_mut().get_mut(l2) {
                     k.tree = Some(tree.clone());
+                    k.blobs = blobs;
                 }
                 Poll::Ready(Some((result, tree)))
             }
         }
+    }
+
+    /// For tests: as if the host lost the blob with SHA-256 `hash` (hex),
+    /// and this boot had just begun: results read or stored are forgotten
+    /// (read from the host again), and a tree's files in that blob can't
+    /// be had (as after an eviction: [`Var::lost`](purebin_posix::fs::Var::lost)).
+    #[doc(hidden)]
+    pub fn evict(&self, hash: &[u8]) {
+        self.evicted.borrow_mut().insert(hash.to_vec());
+        self.results.borrow_mut().clear();
     }
 
     /// The blob with SHA-256 `hash` (hex) and `size` bytes, if it's there
@@ -515,7 +538,7 @@ impl Cache {
     #[doc(hidden)]
     pub fn named_tree(&self, l: &Rc<Lookup>, key: &[u8]) -> Poll<Option<Tree>> {
         match self.named(l, key, "tree ") {
-            Poll::Ready(Some(r)) => self.tree(l, &r.text()),
+            Poll::Ready(Some(r)) => self.tree(l, &r.text()).map(|t| t.map(|(tree, _)| tree)),
             other => other.map(|_| None),
         }
     }
@@ -552,7 +575,7 @@ impl Cache {
         let result = Stored { tree, status, terminal: terminal.to_vec() };
         let l2 = level2(l1, &shape, reads);
         self.put(b"ac", &l2, result.bytes());
-        self.results.borrow_mut().insert(l2, Known { result, tree: Some(output.clone()) });
+        self.results.borrow_mut().insert(l2, Known { result, tree: Some(output.clone()), blobs: Vec::new() });
         if !self.shapes.borrow().get(l1).is_some_and(|k| k.contains(&shape)) {
             // The host's list may have shapes this kernel hasn't seen:
             // read, add, replace (another kernel's addition at the same
@@ -679,7 +702,7 @@ impl Cache {
     /// a file's own blob, or a pack, read once for all its files). A tree
     /// of up to [`EAGER`] bytes of blobs is read whole at once (the
     /// harness reads results' files, `Tree::read`, and can't wait).
-    fn tree(&self, l: &Rc<Lookup>, manifest: &[u8]) -> Poll<Option<Tree>> {
+    fn tree(&self, l: &Rc<Lookup>, manifest: &[u8]) -> Poll<Option<(Tree, Vec<Vec<u8>>)>> {
         let Some(r) = Ref::parse(manifest) else { return Poll::Ready(None) };
         let Some(manifest) = l.blob(&r) else { return Poll::Pending };
         let Some(manifest) = manifest else { return Poll::Ready(None) };
@@ -728,6 +751,10 @@ impl Cache {
             };
             tree.file_fetched(&path(p), file.size as usize, sha, Rc::new(Part { blob: blob.clone(), index }));
         }
+        let hashes: Vec<Vec<u8>> = blobs.keys().cloned().collect();
+        if self.lost_any(&hashes) {
+            return Poll::Ready(None);
+        }
         if blobs.values().map(|b| b.r.size).sum::<u64>() <= EAGER {
             // Read with the manifest, by this lookup.
             let mut pending = false;
@@ -745,7 +772,13 @@ impl Cache {
                 return Poll::Pending;
             }
         }
-        Poll::Ready(Some(tree.finish()))
+        Poll::Ready(Some((tree.finish(), hashes)))
+    }
+
+    /// True if one of `blobs` (hashes) was found missing this boot.
+    fn lost_any(&self, blobs: &[Vec<u8>]) -> bool {
+        let lost = self.lost.borrow();
+        !lost.is_empty() && blobs.iter().any(|b| lost.contains(b))
     }
 }
 
@@ -931,6 +964,9 @@ impl Blob {
         if let Some(got) = self.got.get() {
             return Some(got);
         }
+        if self.cache.evicted.borrow().contains(&self.r.hash) {
+            return Some(self.fill(None));
+        }
         let l = self.lookup.borrow_mut().get_or_insert_with(|| self.cache.lookup()).clone();
         l.wake.set(Some(self.key()));
         let data = l.take(&self.r)?;
@@ -945,6 +981,7 @@ impl Blob {
             let got = data.filter(|d| parts.iter().all(|p| p.end <= d.len())).and_then(|d| purebin_machine::Bytes::pack(&parts.iter().map(|p| &d[p.clone()]).collect::<Vec<_>>()));
             if got.is_none() {
                 purebin_machine::klog!("cache: blob {} missing or damaged: its files can't be read", String::from_utf8_lossy(&self.r.hash));
+                self.cache.lost.borrow_mut().insert(self.r.hash.clone());
             }
             got
         })

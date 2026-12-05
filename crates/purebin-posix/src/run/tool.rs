@@ -67,6 +67,9 @@ impl Var for Slot {
     fn tree(&self) -> Tree {
         self.0.get().tree()
     }
+    fn lost(&self) -> bool {
+        self.0.get().lost()
+    }
 }
 
 /// What a pooled image mounts at one point: a slot pointed at each
@@ -684,6 +687,13 @@ impl Worker {
                 (EXIT_ABORTED, Tree::empty())
             }
         };
+        if ended == Ended::Aborted(crate::fs::INPUT_LOST) {
+            // No result: it decides again once its input is made again.
+            program.release_when_idle();
+            run.last.borrow_mut().state = ExecutionState::Aborted(crate::fs::INPUT_LOST);
+            run.again(self);
+            return;
+        }
         program.release_when_idle();
         run.read(self.reads.iter().map(|r| r.export()).collect());
         run.last.borrow_mut().state = match ended {

@@ -331,6 +331,12 @@ impl Var for Reader {
             _ => Tree::empty(),
         }
     }
+    /// Its runs decide again (which one's output lost the file isn't
+    /// known: all of them; those whose records hold their files hit).
+    fn lost(&self) -> bool {
+        let runs: Vec<&'static Run> = self.0.runs.borrow().values().copied().collect();
+        runs.iter().fold(false, |any, r| r.lost() | any)
+    }
 }
 
 /// Known once the evaluation for the inputs as they are has its result: 0

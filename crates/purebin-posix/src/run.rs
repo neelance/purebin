@@ -150,7 +150,9 @@ enum State {
 /// contents are fetched first: until then they count by identity); an
 /// execution in flight is
 /// cancelled if something it has read changed, and one the kernel
-/// aborted is tried again after a backoff. Behind a run that failed (its
+/// aborted is tried again after a backoff (but one aborted because an
+/// input's file can't be had, which its producer makes again,
+/// [`Var::lost`](crate::fs::Var::lost), decides again at once). Behind a run that failed (its
 /// output not ready) it waits, until a change makes that one succeed.
 pub struct Run {
     tool: &'static Tool,
@@ -225,6 +227,16 @@ impl Run {
         let mine = matches!(*self.state.borrow(), State::Running(w) if core::ptr::eq(w, worker));
         if mine {
             self.ended(result.0, result.1);
+        }
+    }
+
+    /// `worker`'s execution of it ended without a result (an input lost
+    /// a file, and makes it again): it decides again.
+    fn again(&self, worker: &'static Worker) {
+        if matches!(*self.state.borrow(), State::Running(w) if core::ptr::eq(w, worker)) {
+            *self.state.borrow_mut() = State::Asking;
+            *self.seen.borrow_mut() = None;
+            self.ready_in.set(None);
         }
     }
 
@@ -372,6 +384,21 @@ impl Run {
     #[doc(hidden)]
     pub fn used(&self) {
         self.users.set(self.users.get() + 1);
+    }
+
+    /// A file of its output can't be had (the engine's copy of it is
+    /// gone): its result goes, and it decides again. Its output stays
+    /// what it was until then (consumers wait: it isn't ready). True: it
+    /// will make its output again (or is already deciding).
+    #[doc(hidden)]
+    pub fn lost(&self) -> bool {
+        if matches!(*self.state.borrow(), State::Ended(..)) {
+            purebin_machine::klog!("tool {}: `{}`'s output lost a file: deciding again", self.tool.name, self.label());
+            *self.state.borrow_mut() = State::Asking;
+            *self.seen.borrow_mut() = None;
+            self.ready_in.set(None);
+        }
+        true
     }
 
     /// An evaluation no longer uses it: with no other, its result goes
@@ -629,6 +656,11 @@ impl RunOutput {
 impl Var for RunOutput {
     fn tree(&self) -> Tree {
         self.0.good.borrow().clone()
+    }
+    /// The run decides again: its result's contents are gone from where
+    /// it came from (the engine answers with an execution then).
+    fn lost(&self) -> bool {
+        self.0.lost()
     }
 }
 

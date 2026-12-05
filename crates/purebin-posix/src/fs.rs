@@ -778,6 +778,19 @@ impl Files {
         })
     }
 
+    /// The file at `p` (resolved, normalized) can't be had: its input is
+    /// told ([`Var::lost`]). If that makes it again (a run's output: the
+    /// run decides again), the caller's run is aborted (retried, once its
+    /// input is there again); else the caller gets `EIO`.
+    #[doc(hidden)]
+    pub fn lost(&self, ctx: &mut Ctx, p: &[u8]) -> Errno {
+        purebin_machine::klog!("{}/{}: its bytes can't be had", purebin_machine::process::Label, alloc::string::String::from_utf8_lossy(p));
+        if self.with_mount_at(p, |m| m.shows).is_some_and(|s| s.lost()) {
+            ctx.caller().abort(INPUT_LOST);
+        }
+        Errno::EIO
+    }
+
     /// Asks for the bytes of the file at `path` if they aren't here yet
     /// ([`FileSystem::fetch`]); a path that isn't a file is `Ok`.
     #[doc(hidden)]
@@ -1018,6 +1031,11 @@ impl purebin_machine::subsystem::Subsystem for Files {
     }
 }
 
+/// Why a run's execution is aborted when an input's file can't be had
+/// and its input makes it again ([`Files::lost`]): no result, the run
+/// decides again (executes once its input is there).
+pub(crate) const INPUT_LOST: &str = "an input's file can't be had, made again";
+
 /// Turns a file system error into the handler's error. One that came
 /// from a kernel limit (out of RAM) isn't the program's: its run is
 /// aborted ([`Process::abort`](purebin_machine::Process::abort)).
@@ -1164,7 +1182,7 @@ pub mod handlers {
                     ctx.block_for_host(key, None, purebin_machine::thread::OnWake::Restart);
                     return Ok(0);
                 }
-                Err(None) => return Err(Errno::EIO),
+                Err(None) => return Err(this.lost(ctx, w.full.as_bytes())),
             }
             if flags & O_DIRECTORY != 0 && !is_dir {
                 return Err(Errno::ENOTDIR);

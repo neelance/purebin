@@ -11,7 +11,9 @@
 //! (whatever the status: a failing test is a result too), or the kernel
 //! aborts it ([`Process::abort`](purebin_machine::Process::abort)) because it
 //! couldn't give the run an input. An aborted run isn't a result: the run
-//! executes again after a backoff (5 s, doubling up to a minute).
+//! executes again after a backoff (5 s, doubling up to a minute), or,
+//! aborted because an input's file can't be had and the input's producer
+//! makes it again, decides again once that input is ready.
 
 use alloc::vec::Vec;
 

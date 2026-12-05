@@ -30,6 +30,14 @@ pub trait Var: Node {
     /// The tree it holds now (named, [`Tree::named`], if a name says its
     /// contents: then the name is there before the contents are).
     fn tree(&self) -> Tree;
+
+    /// A file of the tree it holds can't be had (its bytes are missing
+    /// from where they're fetched: the action cache lost them): what made
+    /// it makes it again, if it can (a run's output: the run executes
+    /// again). True if it will; false by default.
+    fn lost(&self) -> bool {
+        false
+    }
 }
 
 /// A tree shown as a file system, made once per tree held. Replaced by
@@ -74,6 +82,11 @@ pub(super) struct Shows {
 }
 
 impl Shows {
+    /// Its variable lost a file's bytes ([`Var::lost`]).
+    pub(super) fn lost(&self) -> bool {
+        self.var.lost()
+    }
+
     pub(super) fn bound(var: &'static dyn Var) -> &'static Shows {
         Box::leak(Box::new(Shows { var, live: false, shown: RefCell::new(None) }))
     }
@@ -224,6 +237,9 @@ impl Var for LastReady {
         self.refresh();
         self.last.borrow().clone().unwrap_or_else(Tree::empty)
     }
+    fn lost(&self) -> bool {
+        self.input.lost()
+    }
 }
 
 /// The directory at `path` of what `var` holds, as a variable of its own
@@ -256,6 +272,9 @@ impl Node for Subtree {
 impl Var for Subtree {
     fn tree(&self) -> Tree {
         self.var.tree().subtree(self.path).unwrap_or_else(|| self.empty.clone())
+    }
+    fn lost(&self) -> bool {
+        self.var.lost()
     }
 }
 
@@ -297,5 +316,9 @@ impl Var for Overlaid {
         let out = lower.overlay(&upper);
         *self.last.borrow_mut() = Some((lower, upper, out.clone()));
         out
+    }
+    fn lost(&self) -> bool {
+        let lower = self.lower.lost();
+        self.upper.lost() | lower
     }
 }

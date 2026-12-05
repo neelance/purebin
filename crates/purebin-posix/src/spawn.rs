@@ -406,7 +406,10 @@ pub mod handlers {
                         ctx.block_for_host(key, None, OnWake::Restart);
                         return Ok(0);
                     }
-                    Err(None) => return Err(Errno::EIO),
+                    Err(None) => {
+                        let full = e.full.trim_start_matches('/').as_bytes().to_vec();
+                        return Err(files.lost(ctx, &full));
+                    }
                 }
             }
             let on_exec = this.kinds.borrow().iter().find(|k| core::ptr::eq(k.program, me.program())).and_then(|k| k.on_exec.clone());
