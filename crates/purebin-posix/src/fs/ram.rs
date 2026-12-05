@@ -82,34 +82,10 @@ impl File {
         self.path.as_bytes()
     }
 
-    /// The current contents.
-    pub fn data(&self) -> &[u8] {
-        self.data.as_slice()
-    }
-
-    /// The current contents as a handle: they stay as they are (a later
-    /// write copies).
-    pub fn bytes(&self) -> Bytes {
-        self.data.clone()
-    }
-
-    pub fn len(&self) -> usize {
-        self.data.len()
-    }
-
-    /// False once unlinked (the file lives on while descriptors are open).
-    pub fn is_linked(&self) -> bool {
-        self.linked
-    }
-
-    /// The target, for a symbolic link.
-    pub fn link(&self) -> Option<Rc<[u8]>> {
-        self.link.clone()
-    }
-
-    /// True for a directory (its data is always empty).
-    pub fn is_dir(&self) -> bool {
-        self.dir
+    /// A new linked entry at `path`: a directory, a link to `link`, or a
+    /// file holding `data`; not a layer's mark or copy.
+    fn new(path: Path, dir: bool, link: Option<Rc<[u8]>>, data: Bytes, mtime: u64) -> File {
+        File { path, data, linked: true, open: 0, dir, link, mtime, whiteout: false, opaque: false, origin: None }
     }
 
     /// True if this entry is directly inside the directory with normalized
@@ -156,18 +132,7 @@ fn now() -> u64 {
 impl Table {
     fn new() -> Self {
         // The root directory (empty normalized path).
-        let files = vec![Some(File {
-            path: Path::parse(b"").unwrap(),
-            data: Bytes::EMPTY,
-            linked: true,
-            open: 0,
-            dir: true,
-            link: None,
-            mtime: purebin_machine::clock::BOOT_EPOCH,
-            whiteout: false,
-            opaque: false,
-            origin: None,
-        })];
+        let files = vec![Some(File::new(Path::parse(b"").unwrap(), true, None, Bytes::EMPTY, purebin_machine::clock::BOOT_EPOCH))];
         Table::of(files)
     }
 
@@ -204,7 +169,7 @@ impl Table {
     fn add_file(&mut self, path: &str, data: Bytes) {
         assert!(path.starts_with('/'), "file path must be absolute: {path}");
         // A file already there is replaced (open ones keep their contents).
-        if self.lookup(path.as_bytes()).is_ok_and(|f| !self.file(f).is_dir()) {
+        if self.lookup(path.as_bytes()).is_ok_and(|f| !self.file(f).dir) {
             let _ = self.unlink(&path.as_bytes()[1..]);
         }
         let idx = self.create(path.as_bytes()).expect("Ram::file: path too long or under a file");
@@ -298,7 +263,7 @@ impl Table {
     fn add_entry(&mut self, p: Path, dir: bool, link: Option<Rc<[u8]>>) -> Result<usize, Errno> {
         self.make_parents(&p)?;
         let data = Bytes::EMPTY;
-        Ok(self.put(File { path: p, data, linked: true, open: 0, dir, link, mtime: now(), whiteout: false, opaque: false, origin: None }))
+        Ok(self.put(File::new(p, dir, link, data, now())))
     }
 
     /// Stores `file` (linked) in a free slot; its index.
@@ -336,23 +301,9 @@ impl Table {
         self.children.get(d)?.range(pos - 2..).copied().find(|&i| self.file(i).is_child_of(d)).map(|i| (i, i + 3))
     }
 
-    /// True if directory `dir` has no entries.
-    pub fn is_empty_dir(&self, dir: usize) -> bool {
-        self.read_dir(dir, 2).is_none()
-    }
-
     /// Removes the empty directory at `path` (`rmdir`).
     pub fn rmdir(&mut self, path: &[u8]) -> Result<(), Errno> {
         let idx = self.lookup(path)?;
-        if !self.file(idx).dir {
-            return Err(Errno::ENOTDIR);
-        }
-        if idx == 0 {
-            return Err(Errno::EBUSY);
-        }
-        if !self.is_empty_dir(idx) {
-            return Err(Errno::ENOTEMPTY);
-        }
         // A layer's whiteouts in it go with it.
         let under = [self.file(idx).path(), b"/"].concat();
         let marks: Vec<usize> = self.index.range::<[u8], _>((core::ops::Bound::Included(&under[..]), core::ops::Bound::Unbounded)).take_while(|(k, _)| k.starts_with(&under)).map(|(_, &i)| i).filter(|&i| self.file(i).whiteout).collect();
@@ -401,7 +352,7 @@ impl Table {
         if f.dir {
             return Err(Errno::EISDIR);
         }
-        Ok(copy_at(f.data(), pos, buf))
+        Ok(copy_at(f.data.as_slice(), pos, buf))
     }
 
     /// The entry with index `idx` (from [`lookup`](Self::lookup)).
@@ -428,37 +379,23 @@ impl Table {
         self.set_len(idx, len)
     }
 
-    /// Removes file `path` from the namespace (`EISDIR` for a directory).
-    /// Open descriptors keep working; the file is gone once the last one
-    /// closes.
+    /// Removes file `path` from the namespace. Open descriptors keep
+    /// working; the file is gone once the last one closes.
     pub fn unlink(&mut self, path: &[u8]) -> Result<(), Errno> {
         let idx = self.lookup(path)?;
-        if self.file(idx).dir {
-            return Err(Errno::EISDIR);
-        }
         self.remove(idx);
         Ok(())
     }
 
     /// Renames file `from` to `to`, replacing any file at `to` and creating
-    /// missing parent directories. Renaming a directory is `EISDIR` here
-    /// (a kernel limit: callers report it as UNSUPPORTED).
+    /// missing parent directories.
     pub fn rename(&mut self, from: &[u8], to: &[u8]) -> Result<(), Errno> {
         let idx = self.lookup(from)?;
-        if self.file(idx).dir {
-            return Err(Errno::EISDIR);
-        }
-        if names_directory(to) {
-            return Err(Errno::ENOTDIR);
-        }
         let target = Path::parse(to)?;
-        if target.as_bytes().is_empty() {
-            return Err(Errno::EISDIR);
-        }
-        match self.lookup(to) {
-            Ok(existing) if self.file(existing).dir => return Err(Errno::EISDIR),
-            Ok(existing) if existing != idx => self.unlink(to)?,
-            _ => {}
+        if let Ok(existing) = self.lookup(to)
+            && existing != idx
+        {
+            self.unlink(to)?;
         }
         if let Some(whiteout) = self.find_any(target.as_bytes()) {
             self.remove(whiteout);
@@ -478,7 +415,7 @@ impl Table {
             return Ok(()); // a zero-length write never extends the file
         }
         let end = offset.checked_add(bytes.len()).ok_or(Errno::EINVAL)?;
-        let len = self.file(idx).len().max(end);
+        let len = self.file(idx).data.len().max(end);
         self.set_len(idx, len)?;
         self.file_mut(idx).data.write_at(offset, bytes);
         self.file_mut(idx).mtime = now();
@@ -579,7 +516,7 @@ impl Ram {
                 continue;
             }
             let Ok(p) = Path::parse(&path[..end]) else { return };
-            let idx = t.put(File { path: p, data: Bytes::EMPTY, linked: true, open: 0, dir: true, link: None, mtime: now(), whiteout: false, opaque: false, origin: None });
+            let idx = t.put(File::new(p, true, None, Bytes::EMPTY, now()));
             let st = self.stat_entry(idx, t.file(idx));
             t.file_mut(idx).origin = Some((st.dev, st.ino));
         }
@@ -607,7 +544,7 @@ impl Ram {
     pub(super) fn whiteout(&self, path: &[u8]) {
         let mut t = self.table.borrow_mut();
         let p = Path::parse(path).expect("a walked path");
-        t.put(File { path: p, data: Bytes::EMPTY, linked: true, open: 0, dir: false, link: None, mtime: now(), whiteout: true, opaque: false, origin: None });
+        t.put(File { whiteout: true, ..File::new(p, false, None, Bytes::EMPTY, now()) });
     }
 
     /// The paths (normalized) where this layer hides what's below: its
@@ -645,7 +582,7 @@ impl Ram {
             CopyUp::File { data } => (data, false, None),
             CopyUp::Link(target) => (Bytes::EMPTY, false, Some(target)),
         };
-        t.put(File { path: p, data, linked: true, open: 0, dir, link, mtime, whiteout: false, opaque: false, origin: Some(origin) })
+        t.put(File { origin: Some(origin), ..File::new(p, dir, link, data, mtime) })
     }
 
     /// Limits the RAM its files' contents may take to `bytes`
@@ -681,17 +618,17 @@ impl Ram {
         // Linux reports directories as 4096 bytes on ext4.
         let size = match &file.link {
             Some(target) => target.len(),
-            None if file.is_dir() => 4096,
-            None => file.len(),
+            None if file.dir => 4096,
+            None => file.data.len(),
         };
         let mode = match &file.link {
             Some(_) => S_IFLNK | 0o777,
-            None if file.is_dir() => S_IFDIR | 0o755,
+            None if file.dir => S_IFDIR | 0o755,
             None => S_IFREG | 0o755,
         };
         // 0 once unlinked (still open). Shortcut: directories say 2,
         // without counting subdirectories.
-        let nlink = if file.is_dir() { 2 * file.is_linked() as u32 } else { file.is_linked() as u32 };
+        let nlink = if file.dir { 2 * file.linked as u32 } else { file.linked as u32 };
         let mut st = Stat::node(self.dev, index, mode, nlink, size, file.mtime);
         if let Some((dev, ino)) = file.origin {
             (st.dev, st.ino) = (dev, ino);
@@ -701,7 +638,9 @@ impl Ram {
 }
 
 /// What only a [`Ram`] does (the layer: `fs/overlay.rs` decides where
-/// a write goes); paths are normalized, within it.
+/// a write goes); paths are normalized, within it. The syscalls and the
+/// overlay checked what the program asked (a file where a file is
+/// removed, an empty directory, no directory replaced by a rename).
 impl Ram {
     /// Creates an empty file (the caller checked nothing is there).
     pub(super) fn create(&self, path: &[u8]) -> Result<usize, Errno> {
@@ -711,11 +650,11 @@ impl Ram {
     pub(super) fn mkdir(&self, path: &[u8]) -> Result<usize, Errno> {
         self.table.borrow_mut().mkdir(path)
     }
-    /// Removes a file (`EISDIR` for a directory).
+    /// Removes a file.
     pub(super) fn unlink(&self, path: &[u8]) -> Result<(), Errno> {
         self.table.borrow_mut().unlink(path)
     }
-    /// Removes an empty directory.
+    /// Removes an empty directory (a layer's whiteouts in it too).
     pub(super) fn rmdir(&self, path: &[u8]) -> Result<(), Errno> {
         self.table.borrow_mut().rmdir(path)
     }
@@ -724,7 +663,7 @@ impl Ram {
     pub(super) fn rename(&self, ctx: &mut Ctx, from: &[u8], to: &[u8]) -> Result<(), Errno> {
         let mut t = self.table.borrow_mut();
         if let Ok(f) = t.lookup(from)
-            && t.file(f).is_dir()
+            && t.file(f).dir
         {
             return Err(ctx.unsupported(Errno::EINVAL, format_args!("renaming a directory")));
         }
@@ -741,7 +680,7 @@ impl Ram {
             Ok(idx) => idx,
             Err(_) => t.create(path)?,
         };
-        let end = t.file(idx).len();
+        let end = t.file(idx).data.len();
         t.write_at(idx, end, bytes)
     }
 
@@ -772,10 +711,10 @@ impl FileSystem for Ram {
     fn contents(&self, node: usize) -> Option<Bytes> {
         let t = self.table.borrow();
         let f = t.file(node);
-        (!f.is_dir()).then(|| f.bytes())
+        (!f.dir).then(|| f.data.clone())
     }
     fn readlink(&self, node: usize) -> Option<Rc<[u8]>> {
-        self.table.borrow().file(node).link()
+        self.table.borrow().file(node).link.clone()
     }
     fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {
         let t = self.table.borrow();
@@ -841,7 +780,7 @@ impl OpenFile for RamFile {
     fn getdents(&self, out: &mut [u8], pos: usize) -> Result<(usize, usize), Errno> {
         let fs = self.table();
         let dir = self.file;
-        if !fs.file(dir).is_dir() {
+        if !fs.file(dir).dir {
             return Err(Errno::ENOTDIR);
         }
         super::put_dirents(out, pos, |pos| {
@@ -852,9 +791,9 @@ impl OpenFile for RamFile {
                 1 => b"..",
                 _ => f.name(),
             };
-            let dtype = if f.link().is_some() {
+            let dtype = if f.link.is_some() {
                 super::DT_LNK
-            } else if f.is_dir() {
+            } else if f.dir {
                 super::DT_DIR
             } else {
                 super::DT_REG
@@ -868,7 +807,7 @@ impl OpenFile for RamFile {
     /// handle shares them), leaving these bytes (and a mapping of them)
     /// unchanged.
     fn contents(&self) -> Option<Bytes> {
-        Some(self.fs.table.borrow().file(self.file).bytes())
+        Some(self.fs.table.borrow().file(self.file).data.clone())
     }
 
     fn path(&self) -> Option<Vec<u8>> {
