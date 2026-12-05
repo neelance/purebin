@@ -17,11 +17,11 @@
 //! below leaves a whiteout; a directory's listing merges the layer's
 //! entries with those below that it doesn't cover. Below never changes.
 //!
-//! A run's output is taken from the program's view when it ends
-//! ([`Files::output_tree`]): a filter says, path by path, what of it to keep
-//! (by default what the run wrote, but under `/tmp`:
-//! [`written_except_tmp`]); what's deleted is simply not there, so an
-//! output tree never has whiteouts.
+//! A run's output is what it wrote, but under `/tmp` (its scratch
+//! space), taken from the layer when it ends ([`Files::output_tree`]).
+//! It has no deletions: what the run deleted of its inputs is simply not
+//! in it ([`Files::deleted_inputs`] names it, for reports), so an input
+//! with the output [overlaid](Tree::overlay) on it has it still.
 //!
 //! Shortcuts: renaming a directory that has entries below is `EXDEV`
 //! (as overlayfs without `redirect_dir`: programs copy instead); a
@@ -35,36 +35,6 @@ use super::ram::{CopyUp, Layered};
 use super::{Access, FileSystem, Files, Path, Ram, Tree, TreeBuilder, Walked, is_dir, is_link};
 use crate::fd::{OpenFile, Stat};
 use purebin_machine::syscall::{Ctx, Errno};
-
-/// What the output filter is asked about a path of the program's view
-/// ([`Files::output_tree`]).
-#[derive(Clone, Copy, Debug)]
-pub struct OutputEntry {
-    /// The run made or changed it; for a directory, made it or anything
-    /// in it.
-    pub written: bool,
-    pub dir: bool,
-}
-
-/// The default output filter: what the run wrote, but under `/tmp`.
-pub fn written_except_tmp(path: &[u8], e: OutputEntry) -> bool {
-    e.written && path != b"/tmp" && !path.starts_with(b"/tmp/")
-}
-
-/// An output filter: what the run wrote under `dirs` (absolute), and the
-/// directories on the way there.
-pub fn written_under(dirs: &'static [&'static str]) -> impl Fn(&[u8], OutputEntry) -> bool + 'static {
-    move |path, e| e.written && dirs.iter().any(|d| within(d.as_bytes(), path) || e.dir && within(path, d.as_bytes()))
-}
-
-/// A tool's output filter ([`Tool::keep`](crate::run::Tool::keep)):
-/// everything under `dirs` in its view, written or not (what it read of
-/// its input there included). For runs that change a tree a step at a
-/// time, each one's input there the last one's output (commands on one
-/// repository).
-pub fn under(dirs: &'static [&'static str]) -> impl Fn(&[u8], OutputEntry) -> bool + 'static {
-    move |path, e| dirs.iter().any(|d| within(d.as_bytes(), path) || e.dir && within(path, d.as_bytes()))
-}
 
 /// True if absolute path `inner` is `outer` or under it.
 pub(super) fn within(outer: &[u8], inner: &[u8]) -> bool {
@@ -315,18 +285,39 @@ impl Files {
         }
     }
 
-    /// The program's view as an output: what `keep` keeps of it, path by
-    /// path (see [`OutputEntry`]; a directory it doesn't keep goes with
+    /// The run's output: what it wrote, but under `/tmp`. Only what's
+    /// under the layer: what's written in place isn't (`/dev`).
+    pub fn output_tree(&self) -> Tree {
+        self.view_tree(&|path, written| written && path != b"/tmp" && !path.starts_with(b"/tmp/"))
+    }
+
+    /// True if the run wrote anything (`/tmp` too).
+    pub fn wrote_anything(&self) -> bool {
+        self.view_tree(&|_, written| written).hash() != Tree::empty().hash()
+    }
+
+    /// What the run deleted of its inputs (absolute paths, but under
+    /// `/tmp`): not in its output ([`output_tree`](Self::output_tree)),
+    /// which has no deletions. A directory it made where it had deleted
+    /// one is named too: the output has only what's in the new one.
+    pub fn deleted_inputs(&self) -> Vec<String> {
+        self.layer()
+            .deleted()
+            .iter()
+            .map(|p| String::from_utf8_lossy(&[&b"/"[..], p].concat()).into_owned())
+            .filter(|p| p != "/tmp" && !p.starts_with("/tmp/"))
+            .collect()
+    }
+
+    /// The program's view as a tree: what `keep` keeps of it, path by
+    /// path (asked whether the run made or changed it; for a directory,
+    /// made it or anything in it; a directory it doesn't keep goes with
     /// everything in it; asked about a directory as if unwritten, its
-    /// false means nothing unwritten in it is kept). A directory the run made is kept even if empty,
-    /// any other only with something in it, or whole if `keep` keeps it
-    /// and the run wrote nothing in it (the input's subtree, shared: not
-    /// walked, nothing read of a snapshot below). Only what's
-    /// under the layer: what's written in place isn't (`/dev`). What it
-    /// takes of an input unwritten (a subtree, a file, a link) the run
-    /// depends on: a read of it, by its hash in the input's tree
-    /// ([`Reads`](super::Reads)), so a result reused has the same.
-    pub fn output_tree(&self, keep: &dyn Fn(&[u8], OutputEntry) -> bool) -> Tree {
+    /// false means nothing unwritten in it is kept). A directory the run
+    /// made is kept even if empty, any other only with something in it,
+    /// or whole if `keep` keeps it and the run wrote nothing in it (the
+    /// input's subtree, shared: not walked). Only what's under the layer.
+    pub(super) fn view_tree(&self, keep: &dyn Fn(&[u8], bool) -> bool) -> Tree {
         let mut b = TreeBuilder::new();
         self.collect(b"", keep, &mut b);
         b.finish()
@@ -337,10 +328,10 @@ impl Files {
     /// `keep` keeps the directory as if the run hadn't written it: else it
     /// can't keep anything unwritten in it (and a snapshot below isn't
     /// listed for nothing).
-    fn collect(&self, dir: &[u8], keep: &dyn Fn(&[u8], OutputEntry) -> bool, b: &mut TreeBuilder) -> bool {
+    fn collect(&self, dir: &[u8], keep: &dyn Fn(&[u8], bool) -> bool, b: &mut TreeBuilder) -> bool {
         let layer = self.layer();
         let mut any = false;
-        let below = keep(&[&b"/"[..], dir].concat(), OutputEntry { written: false, dir: true });
+        let below = keep(&[&b"/"[..], dir].concat(), false);
         for (name, fs, node) in self.entries(dir, below) {
             let p = join(dir, &name);
             let Ok((_, _, under)) = self.mount_at(&p) else { continue };
@@ -354,7 +345,7 @@ impl Files {
                 _ => None,
             };
             let st = fs.stat(node);
-            if !keep(&abs, OutputEntry { written: layered.is_some(), dir: is_dir(&st) }) {
+            if !keep(&abs, layered.is_some()) {
                 continue;
             }
             if is_dir(&st) {
@@ -362,7 +353,6 @@ impl Files {
                     // Nothing written in it: the input's, shared.
                     if let Some(t) = self.input_tree(&p) {
                         b.tree(&at, t);
-                        self.kept_from_input(&p);
                         any = true;
                     }
                     continue;
@@ -375,13 +365,9 @@ impl Files {
                 any |= made || below;
             } else if let Some(target) = fs.readlink(node) {
                 b.symlink(&at, &target);
-                if layered.is_none() {
-                    self.kept_from_input(&p);
-                }
                 any = true;
             } else {
                 if layered.is_none() {
-                    self.kept_from_input(&p);
                     // The input's file, shared: its bytes needn't be here
                     // (a cache hit's, fetched when opened).
                     if self.input_entry(&p, &at, b) {
@@ -395,16 +381,6 @@ impl Files {
             }
         }
         any
-    }
-
-    /// The output keeps what's at `p` (normalized) in an input, unwritten:
-    /// recorded as a read of it.
-    fn kept_from_input(&self, p: &[u8]) {
-        let (fs, at) = self.with_mount_at(p, |m| (m.fs, m.at.as_bytes().len()));
-        let rel = p[at..].strip_prefix(b"/").unwrap_or(&p[at..]);
-        if let Some(reads) = self.reads(fs) {
-            reads.kept(rel);
-        }
     }
 
     /// The entries of directory `p` (normalized) in the program's view,

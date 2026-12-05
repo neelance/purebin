@@ -185,8 +185,7 @@ impl Node {
     /// `/tmp`). Its syscall table adds what npm needs (directories, links,
     /// renames: in its own files), sockets in its registry's `Net`, then
     /// `setup`'s lines (e.g. `fds.stdout_to_stderr()`). Its runs:
-    /// [`Npm::install`], [`Npm::run`]. The [`Tool`] is `npm.tool` (e.g.
-    /// its `keep`).
+    /// [`Npm::install`], [`Npm::run`]. The [`Tool`] is `npm.tool`.
     ///
     /// Its registry is a mirror of registry.npmjs.org, in a `Net` of its
     /// own ([`purebin_fetch::mirror`]), at [`NPM_REGISTRY`]: it serves

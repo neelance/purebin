@@ -215,6 +215,47 @@ pub fn inputs_ready(node: &dyn Node) -> bool {
     all
 }
 
+/// The pass of [`step`] under way, if any: nothing changes a node's
+/// readiness within it but an advance, which starts a new one. A node
+/// whose [`ready`](Node::ready) asks its inputs (a run) may keep its
+/// answer for the pass: a graph where nodes share inputs (a chain of
+/// runs, each one's input made of the last one's and its output) is then
+/// asked about each node once per pass, not once per path to it.
+pub fn pass() -> Option<u64> {
+    use core::sync::atomic::Ordering::Relaxed;
+    (PASS_DEPTH.load(Relaxed) > 0).then(|| PASS.load(Relaxed))
+}
+
+/// The current pass (see [`pass`]); bumped at each pass's start and
+/// after each advance.
+static PASS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+/// How many [`step`]s are under way (one inside another's advance too).
+static PASS_DEPTH: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// A pass of [`step`], under way while it lives.
+struct Pass;
+
+impl Pass {
+    fn begin() -> Pass {
+        use core::sync::atomic::Ordering::Relaxed;
+        PASS.fetch_add(1, Relaxed);
+        PASS_DEPTH.fetch_add(1, Relaxed);
+        Pass
+    }
+    /// A node advanced: what was ready may not be, and the other way.
+    fn advanced() {
+        PASS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+impl Drop for Pass {
+    fn drop(&mut self) {
+        use core::sync::atomic::Ordering::Relaxed;
+        PASS_DEPTH.fetch_sub(1, Relaxed);
+        PASS.fetch_add(1, Relaxed);
+    }
+}
+
 /// One step over `needed` (from [`walk`], inputs first): the first node
 /// that isn't ready while its inputs are and makes progress is advanced,
 /// and the step ends there, so what it did (a run stored, a tree
@@ -223,13 +264,17 @@ pub fn inputs_ready(node: &dyn Node) -> bool {
 /// moved; else [`Step::WaitsOutside`] if one waits for the outside, else
 /// [`Step::Waits`].
 pub fn step(needed: &[&'static dyn Node]) -> Step {
+    let _pass = Pass::begin();
     let mut outside = false;
     let mut moved = false;
     for node in needed {
         if node.ready() || !inputs_ready(*node) {
             continue;
         }
-        match node.advance() {
+        Pass::advanced();
+        let step = node.advance();
+        Pass::advanced();
+        match step {
             Step::Moved => return Step::Moved,
             Step::MovedQuietly => moved = true,
             Step::Waits => {}

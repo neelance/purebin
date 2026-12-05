@@ -24,9 +24,8 @@
 //! over `/app/node_modules` in each program's own namespace.
 //!
 //! Each execution writes in a layer of its own: npm's cache
-//! (`/tmp/npm-cache`) and anything else it wrote outside its output
-//! (`tool.keep(written_under(&["/app/node_modules"]))`) are gone at the
-//! next, so a run depends only on what it reads of its inputs
+//! (`/tmp/npm-cache`, and anything else under `/tmp`: not in its output)
+//! is gone at the next, so a run depends only on what it reads of its inputs
 //! (the store, npm, `/app`: what the action cache keys it by). Packages
 //! come from the mirror's cache instead.
 
@@ -67,13 +66,12 @@ pub fn setup(k: &mut Kernel, app: impl Into<purebin_posix::fs::Mounted>, cache: 
     // mirror of registry.npmjs.org in a `Net` of npm's own (the kernel
     // fetches and caches what npm asks for); its inputs the store,
     // npm itself and the app; a root of its own (its cache and logs, in
-    // its layer: gone at the next execution); its output what it wrote in
-    // /app/node_modules.
+    // its layer: gone at the next execution); its output what it wrote
+    // (in /app/node_modules).
     let npm_tool = node.npm_tool(k, snapshot, &["/app"], |_, fds, _| {
         // Its summary ("added 2 packages in 774ms") isn't the kernel's output.
         fds.stdout_to_stderr();
     });
-    npm_tool.tool.keep(purebin_posix::fs::written_under(&["/app/node_modules"]));
     // Executed only if the cache has no execution with the same inputs
     // (what it read of them); else the recorded node_modules is its result.
     // Its errors and summary, on the dashboard.

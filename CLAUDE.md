@@ -91,8 +91,11 @@ To write a kernel for a program, read `README.md` first.
     `Tree::named`, its name and the path, known before its contents are
     here, a store path's), else by what is there; `files.inputs()`, the
     root's first);
-    trees come only from runs (`run`: a tool's run's output, its layer at
-    exit 0 filtered by `tool.keep`); `fs::last_ready(var)`: the last value a
+    trees come only from runs (`run`: a tool's run's output, what it wrote
+    by exit 0, but `/tmp`; no deletions: what it deleted of its inputs is
+    reported); `fs::overlay(lower, upper)`: a variable, one's tree over
+    the other's (`Tree::overlay`, the upper's winning; a chain of
+    commands on one tree); `fs::last_ready(var)`: the last value a
     variable had while ready;
     `fs/dev.rs`: `/dev/null` and `/dev/zero`; `fs/generated.rs`: files
     made by the kernel at each open, like `/proc`), `poll` eventfd/epoll,
@@ -108,8 +111,7 @@ To write a kernel for a program, read `README.md` first.
     last good output, decided by the engine the harness picked once (plain:
     always executed; the action cache: `cache.use_for_runs()`; its records
     keyed by the kernel image, or by a tool's label, `tool.identity`); a result
-    stands while what it read holds (what its output keeps of an input
-    unwritten counts as read) (a store path's reads by its identity
+    stands while what it read holds (a store path's reads by its identity
     alone: fetched only if the run must execute), and an execution is cancelled (the
     run executed again) once something it has read changed; an aborted
     one is retried after a backoff; a server is a run whose execution
@@ -122,8 +124,7 @@ To write a kernel for a program, read `README.md` first.
     position in the kernel, or by their label); a tool may
     have a root (`tool.root(base)`) when no input is at `/`; an
     execution writes in its layer, empty at its start; its output is
-    what `tool.keep(filter)` keeps of its view at exit (default
-    `fs::written_except_tmp`; `fs::written_under`, `fs::under`;
+    what it wrote, but under `/tmp` (its scratch space;
     `tool.stdout_to(path)`: its stdout a file of it),
     `run.output().at(dir)` a directory of it;
     `run::world()`: the world's state, one value per kernel (kernel

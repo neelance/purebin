@@ -25,13 +25,11 @@ fn setup(k: &mut Kernel) {
     println!("t2 without b.txt hashes as t1: {}", t2.remove("/src/b.txt").remove("/link").hash() == t1.hash());
     let view: &'static purebin_posix::fs::TreeFs = alloc::boxed::Box::leak(alloc::boxed::Box::new(t2.view()));
     println!("t2's view, read back, hashes as t2: {}", Tree::from_fs(view).hash() == t2.hash());
-    // Merged: directories in both merged, anything else in both a conflict.
-    let extra = Tree::empty().file("/src/c.txt", b"gamma\n").file("/new", b"new\n");
-    let m = t2.merge(&extra).expect("no conflict");
-    println!("t2 merged with /src/c.txt and /new: {:?}, shares /doc: {}", m.files(), m.same_node(&t2, "/doc"));
-    let conflict = |t: &Tree| t2.merge(t).err().map(|c| alloc::format!("{} (a directory here: {}, there: {})", c.path, c.dir_here, c.dir_there));
-    println!("merged with another /src/a.txt: {:?}", conflict(&Tree::empty().file("/src/a.txt", b"alpha\n")));
-    println!("merged with a file /src: {:?}", conflict(&Tree::empty().file("/src", b"x")));
+    // Overlaid: directories in both overlaid, anything else in both the upper's.
+    let upper = Tree::empty().file("/src/a.txt", b"ALPHA\n").file("/src/c.txt", b"gamma\n").file("/doc", b"a file now\n");
+    let o = t2.overlay(&upper);
+    println!("t2 overlaid: {:?}, /src/a.txt the upper's: {}, /doc a file: {}", o.files(), o.read("/src/a.txt").as_deref() == Some(&b"ALPHA\n"[..]), o.read("/doc").is_some());
+    println!("overlaid with nothing, hashes as t2: {}", t2.overlay(&Tree::empty()).hash() == t2.hash());
 
     // `user/show.c`: prints files of /data, then /src/a.txt twice.
     let p = k.process(purebin_machine::include_aligned!("../bin/show"), &["show"]);

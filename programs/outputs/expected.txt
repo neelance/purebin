@@ -1,33 +1,26 @@
-written, but /tmp (the default) (status Some(0)):
+its output (status Some(0)):
   /a.txt: "a\nand more\n"
   /empty/
   /out/
   /out/result.txt: "result\n"
-everything (status Some(0)):
+/out alone: ["/result.txt"]
+the input with it overlaid:
   /a.txt: "a\nand more\n"
-  /bin/
-  /bin/change: "?"
+  /b.txt: "b\n"
   /empty/
   /keep/
   /keep/c.txt: "c\n"
   /out/
   /out/result.txt: "result\n"
   /tmp/
-  /tmp/scratch.txt: "scratch\n"
-written under /out (status Some(0)):
-  /out/
-  /out/result.txt: "result\n"
-/out alone: ["/result.txt"]
 -- /keep/c.txt edited
-everything (status Some(0)):
+the input with it overlaid:
   /a.txt: "a\nand more\n"
-  /bin/
-  /bin/change: "?"
+  /b.txt: "b\n"
   /empty/
   /keep/
   /keep/c.txt: "c, edited\n"
   /out/
   /out/result.txt: "result\n"
   /tmp/
-  /tmp/scratch.txt: "scratch\n"
-executions: written 1, everything 2, under /out 1
+executions: 1

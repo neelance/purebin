@@ -258,3 +258,44 @@ impl Var for Subtree {
         self.var.tree().subtree(self.path).unwrap_or_else(|| self.empty.clone())
     }
 }
+
+/// What one variable holds with what another holds over it ([`overlay`]).
+pub struct Overlaid {
+    lower: &'static dyn Var,
+    upper: &'static dyn Var,
+    /// The last trees overlaid and the result: the same value while they
+    /// are the same.
+    last: RefCell<Option<(Tree, Tree, Tree)>>,
+}
+
+/// What `upper` holds over what `lower` holds ([`Tree::overlay`]), as a
+/// variable: ready when both are. E.g. a run's input with its output
+/// over it, the input of the next run in a chain of commands on one
+/// tree. Lives for the rest of the run.
+pub fn overlay(lower: &'static dyn Var, upper: &'static dyn Var) -> &'static Overlaid {
+    Box::leak(Box::new(Overlaid { lower, upper, last: RefCell::new(None) }))
+}
+
+impl Node for Overlaid {
+    fn ready(&self) -> bool {
+        self.lower.ready() && self.upper.ready()
+    }
+    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
+        each(self.lower);
+        each(self.upper);
+    }
+}
+
+impl Var for Overlaid {
+    fn tree(&self) -> Tree {
+        let (lower, upper) = (self.lower.tree(), self.upper.tree());
+        if let Some((l, u, out)) = &*self.last.borrow() {
+            if l.same_node(&lower, "") && u.same_node(&upper, "") {
+                return out.clone();
+            }
+        }
+        let out = lower.overlay(&upper);
+        *self.last.borrow_mut() = Some((lower, upper, out.clone()));
+        out
+    }
+}

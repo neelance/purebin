@@ -42,8 +42,7 @@
 //! arguments and inputs; an execution is a process doing it, which sees
 //! the inputs read-only (its reads are tracked,
 //! [`Reads`](purebin_posix::fs::Reads)) and writes into a layer of its
-//! own, empty at its start: its output is what it wrote
-//! ([`Tool::keep`](purebin_posix::run::Tool::keep)). Executions that don't depend on each other go at
+//! own, empty at its start: its output is what it wrote. Executions that don't depend on each other go at
 //! once (programs on the one CPU, interleaved). Whenever a run's inputs
 //! change, the engine the harness picked is asked about it: with the
 //! action cache (`purebin_cache`), a record with the same arguments
@@ -58,12 +57,12 @@
 //! failed. A run whose input recomputes to the same tree is a cache hit.
 //!
 //! **Its result**: once every run has its result, the merged runs'
-//! outputs are merged (directories may be shared; a path written by two
-//! runs is a conflict) and
+//! outputs are overlaid, each on the ones before (directories may be
+//! shared; of a path written by two runs, the later one's) and
 //! published as a [`Tree`]: [`reader`](Map::reader) is the map as a
 //! variable holding it, ready while it holds the tree for the inputs as
 //! they are; programs that mount it start then, each run given the tree
-//! published when it started. A conflict or a failed run is a result too,
+//! published when it started. A failed run is a result too,
 //! without a tree: the map's exit code is 1, its readers wait for the next
 //! change. Steps that depend on each other's whole outputs are several
 //! `Map`s, one's reader the next one's input.
@@ -233,7 +232,7 @@ impl Map {
     }
 
     /// Every merged run has its result, or a run failed: the merged runs'
-    /// outputs merged, or why not (failed runs, a conflict).
+    /// outputs merged, or why not (failed runs).
     fn conclude(&self) {
         let merged = self.merged.borrow();
         let failed: Vec<String> = self.failures().into_iter().map(|f| match f {
@@ -242,8 +241,8 @@ impl Map {
         }).collect();
         let result = if failed.is_empty() {
             // Each one's output.
-            let outputs: Vec<(String, Tree)> = merged.iter().map(|r| (r.label(), r.outcome().expect("map: a run with its result").1)).collect();
-            merge(outputs.iter().map(|(label, out)| (label.clone(), out)))
+            let outputs: Vec<Tree> = merged.iter().map(|r| r.outcome().expect("map: a run with its result").1).collect();
+            Ok(merge(outputs.iter()))
         } else {
             Err(failed.join(", "))
         };
@@ -256,25 +255,10 @@ impl Map {
     }
 }
 
-/// The runs' outputs in one tree, shared (nothing fetched); a path
-/// written by two runs is a conflict. Directories may be shared.
-fn merge<'a>(outputs: impl Iterator<Item = (String, &'a Tree)>) -> Result<Tree, String> {
-    let mut merged = Tree::empty();
-    let mut earlier: Vec<(String, &Tree)> = Vec::new();
-    for (label, out) in outputs {
-        let who = format!("`{label}`");
-        merged = merged.merge(out).map_err(|c| {
-            let path = &c.path;
-            let owner = earlier.iter().find(|(_, t)| t.contains(path)).map_or(String::new(), |(w, _)| w.clone());
-            match (c.dir_here, c.dir_there) {
-                (false, true) => format!("conflict at {path}: a directory from {who}, a file from {owner}"),
-                (true, false) => format!("conflict at {path}: a file from {who}, a directory from {owner}"),
-                _ => format!("conflict at {path}: from {owner} and from {who}"),
-            }
-        })?;
-        earlier.push((who, out));
-    }
-    Ok(merged)
+/// The runs' outputs in one tree, shared (nothing fetched): each
+/// overlaid on the ones before ([`Tree::overlay`]).
+fn merge<'a>(outputs: impl Iterator<Item = &'a Tree>) -> Tree {
+    outputs.fold(Tree::empty(), |merged, out| merged.overlay(out))
 }
 
 impl Node for Map {
@@ -319,8 +303,8 @@ impl Node for Map {
     }
 }
 
-/// There's a tree for the inputs as they are (every run ended, merged
-/// without a conflict). A program mounting it starts then.
+/// There's a tree for the inputs as they are (every run ended without
+/// failing). A program mounting it starts then.
 impl Node for Reader {
     fn ready(&self) -> bool {
         self.0.ready() && matches!(*self.0.result.borrow(), Some(Ok(_)))
@@ -328,7 +312,7 @@ impl Node for Reader {
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         each(self.0);
     }
-    /// The map's evaluation has no tree (a run failed, a conflict).
+    /// The map's evaluation has no tree (a run failed).
     fn failed(&self, report: &mut dyn FnMut(core::fmt::Arguments)) {
         if self.0.ready()
             && let Some(Err(why)) = &*self.0.result.borrow()
@@ -350,7 +334,7 @@ impl Var for Reader {
 }
 
 /// Known once the evaluation for the inputs as they are has its result: 0
-/// for a tree, 1 for none (a run failed, or a conflict: the reader names it, `Node::failed`).
+/// for a tree, 1 for none (a run failed: the reader names it, `Node::failed`).
 impl purebin_graph::ExitCode for Map {
     fn status(&self) -> Option<u32> {
         self.ready().then(|| u32::from(matches!(*self.result.borrow(), Some(Err(_)))))

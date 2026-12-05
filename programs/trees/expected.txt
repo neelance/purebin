@@ -5,9 +5,8 @@ built in another order, same hash: true
 t1 and t2 hash differently: true
 t2 without b.txt hashes as t1: true
 t2's view, read back, hashes as t2: true
-t2 merged with /src/c.txt and /new: ["/doc/readme", "/new", "/src/a.txt", "/src/b.txt", "/src/c.txt"], shares /doc: true
-merged with another /src/a.txt: Some("/src/a.txt (a directory here: false, there: false)")
-merged with a file /src: Some("/src (a directory here: true, there: false)")
+t2 overlaid: ["/doc", "/src/a.txt", "/src/b.txt", "/src/c.txt"], /src/a.txt the upper's: true, /doc a file: true
+overlaid with nothing, hashes as t2: true
 /data/src/a.txt: alpha
 /data/src/b.txt: beta
 /data/link: alpha

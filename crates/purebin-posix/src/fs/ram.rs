@@ -610,6 +610,13 @@ impl Ram {
         t.put(File { path: p, data: Bytes::EMPTY, linked: true, open: 0, dir: false, link: None, mtime: now(), whiteout: true, opaque: false, origin: None });
     }
 
+    /// The paths (normalized) where this layer hides what's below: its
+    /// whiteouts, and its directories made where a whiteout was.
+    pub(super) fn deleted(&self) -> Vec<Rc<[u8]>> {
+        let t = self.table.borrow();
+        t.index.iter().filter(|&(_, &i)| t.file(i).whiteout || t.file(i).opaque).map(|(p, _)| p.clone()).collect()
+    }
+
     /// True if this layer's entry `node` was made by the run (not copied
     /// up from below).
     pub(super) fn made(&self, node: usize) -> bool {

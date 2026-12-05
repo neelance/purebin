@@ -58,17 +58,22 @@ and exit status.
 - Fixed author and committer dates (`GIT_*_DATE`): the same commit ids
   every run.
 - **Each command is a run** of the tool `git`, a chain: its inputs at
-  `/repo` and `/copy` are the last command's output there (the clone's,
-  empty trees), and its output is the repositories, whole
-  (`purebin_posix::fs::under`), and the hook's note. Each writes in a layer of its
-  own, so nothing else carries over. A failed command stops the chain:
+  `/repo` and `/copy` are the last command's inputs there with its
+  output over them (`purebin_posix::fs::overlay`; the clone's, empty
+  trees), and its output is what it wrote: in the repositories, and the
+  hook's note. Each writes in a layer of its own, so nothing else
+  carries over. Shortcut: outputs have no deletions, so what a command
+  deletes stays in the next one's repositories (`gc`'s loose objects and
+  refs it packed, besides the pack: git doesn't mind; the kernel reports
+  each on stderr). A failed command stops the chain:
   the next waits for an output that never comes (the kernel exits with
   105, naming it). The next command is needed, so started, only once the
   last one was reported. The hook is in `/hooks` (`core.hooksPath` in
   `~/.gitconfig`), not in the clone: the harness doesn't change a
   command's output.
-- The hook writes to `/tmp/hook.txt` (git sends hooks' stdout to
-  stderr), kept in the commit's output, which the harness prints.
+- The hook writes to `/hook.txt` (git sends hooks' stdout to
+  stderr), in the commit's output (`/tmp` isn't), which the harness
+  prints.
 - The store is in RAM (166 MB); a boot reads each store path's NAR from
   the cache (kept decompressed) and unpacks it: one copy of the files,
   ELF files page-aligned, so every process maps the same pages of libc

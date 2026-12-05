@@ -17,10 +17,7 @@
 //! - mode and size, if the program asked (`stat`, `statx`);
 //! - a SHA-256 of a file's contents as opened (`openat`), or of a
 //!   directory's names as opened (for listings);
-//! - a link's target, if it was followed or read;
-//! - the hash of what's there (a directory's over everything in it), if
-//!   the run's output keeps it unwritten ([`Files::output_tree`](super::Files::output_tree)):
-//!   the output has it, so the result depends on all of it.
+//! - a link's target, if it was followed or read.
 //!
 //! What the tree identifies itself ([`Tree::identity`](super::Tree::identity):
 //! a named tree's paths, by its name and the path) is recorded by that
@@ -31,7 +28,7 @@
 //!
 //! A file system read as one ([`Reads::cache_as_one`]: the harness's
 //! hint, `Tool::cache_as_one`) has one entry instead, whatever was read
-//! of it: its root's hash (as `kept`), so checking it again is one
+//! of it: its root's hash (as `whole`), so checking it again is one
 //! comparison, and any change in it is a change.
 //!
 //! [`Reads::changed`] asks the file system again for each and names the
@@ -76,8 +73,8 @@ struct Seen {
     link: Option<Vec<u8>>,
     /// Its identity, as the tree gave it (then nothing else is recorded).
     id: Option<String>,
-    /// The hash of what's there, as the tree has it (kept in the output).
-    kept: Option<[u8; 32]>,
+    /// The hash of what's there, as the tree has it (read as one).
+    whole: Option<[u8; 32]>,
 }
 
 /// The reads of one program from one file system (see the
@@ -162,7 +159,7 @@ impl Reads {
             return false;
         }
         let hash = self.shows.and_then(|s| s.tree().entry_hash(b"")).unwrap_or([0; 32]);
-        self.note(b"", hash, |s| &mut s.kept);
+        self.note(b"", hash, |s| &mut s.whole);
         true
     }
 
@@ -200,15 +197,6 @@ impl Reads {
         let dir = file.stat().file_type() == S_IFDIR;
         let hash = if dir { listing_hash(self.fs, node) } else { self.fs.content_hash(node).unwrap_or_else(|| contents_hash(&**file)) };
         self.note(path, hash, |s| &mut s.contents);
-    }
-
-    /// What's at `path` is in the run's output, unwritten: its hash.
-    pub(super) fn kept(&self, path: &[u8]) {
-        if self.as_one() || self.identified(path) {
-            return;
-        }
-        let hash = self.shows.and_then(|s| s.tree().entry_hash(path)).unwrap_or([0; 32]);
-        self.note(path, hash, |s| &mut s.kept);
     }
 
     /// The target of link `path`.
@@ -311,7 +299,7 @@ impl Reads {
 
     /// The observations as text, one line per path, sorted: the path
     /// (within the file system), then kind, mode and size, content hash,
-    /// link target, identity, kept hash, separated by tabs (`-`: not observed). For the cache:
+    /// link target, identity, whole hash, separated by tabs (`-`: not observed). For the cache:
     /// [`hold_in`](Self::hold_in) checks it against an input again.
     #[doc(hidden)]
     pub fn export(&self) -> Vec<u8> {
@@ -347,7 +335,7 @@ impl Reads {
         let mut now = BTreeMap::new();
         for line in shape.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
             let f: Vec<&[u8]> = line.split(|&b| b == b'\t').collect();
-            let [path, kind, meta, contents, link, id, kept] = f[..] else { return None };
+            let [path, kind, meta, contents, link, id, whole] = f[..] else { return None };
             let on = |f: &[u8]| f == b"+";
             let way = Seen {
                 kind: on(kind).then_some(0),
@@ -355,7 +343,7 @@ impl Reads {
                 contents: on(contents).then_some([0; 32]),
                 link: on(link).then(Vec::new),
                 id: on(id).then(String::new),
-                kept: on(kept).then_some([0; 32]),
+                whole: on(whole).then_some([0; 32]),
             };
             now.insert(path.to_vec(), observe(&view, None, Some(&tree), path, &way));
         }
@@ -388,8 +376,8 @@ fn observe(fs: &dyn FileSystem, lasting: Option<&'static dyn FileSystem>, tree: 
         return Seen { id: tree.and_then(|t| t.identity(path)), ..Seen::default() };
     }
     let mut now = Seen::default();
-    if was.kept.is_some() {
-        now.kept = Some(tree.and_then(|t| t.entry_hash(path)).unwrap_or([0; 32]));
+    if was.whole.is_some() {
+        now.whole = Some(tree.and_then(|t| t.entry_hash(path)).unwrap_or([0; 32]));
     }
     let node = fs.lookup(path);
     if was.kind.is_some() {
@@ -482,7 +470,7 @@ fn export(seen: &BTreeMap<Vec<u8>, Seen>) -> Vec<u8> {
             None => out.push(b'-'),
         }
         out.push(b'\t');
-        match s.kept {
+        match s.whole {
             Some(h) => out.extend_from_slice(purebin_machine::hash::hex(&h).as_bytes()),
             None => out.push(b'-'),
         }
@@ -496,7 +484,7 @@ fn parse(text: &[u8]) -> Option<BTreeMap<Vec<u8>, Seen>> {
     let mut seen = BTreeMap::new();
     for line in text.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
         let f: Vec<&[u8]> = line.split(|&b| b == b'\t').collect();
-        let [path, kind, meta, contents, link, id, kept] = f[..] else { return None };
+        let [path, kind, meta, contents, link, id, whole] = f[..] else { return None };
         let num = |s: &[u8], radix| core::str::from_utf8(s).ok().and_then(|s| i64::from_str_radix(s, radix).ok());
         let mut s = Seen::default();
         if kind != b"-" {
@@ -519,8 +507,8 @@ fn parse(text: &[u8]) -> Option<BTreeMap<Vec<u8>, Seen>> {
         if contents != b"-" {
             s.contents = Some(hash(contents)?);
         }
-        if kept != b"-" {
-            s.kept = Some(hash(kept)?);
+        if whole != b"-" {
+            s.whole = Some(hash(whole)?);
         }
         if link != b"-" {
             s.link = Some(link.to_vec());
@@ -564,8 +552,8 @@ fn lines(at: &[u8], seen: &BTreeMap<Vec<u8>, Seen>) -> Vec<alloc::string::String
                 line.push_str(" is ");
                 line.push_str(id);
             }
-            if let Some(h) = s.kept {
-                line.push_str(&format!(" kept {:02x}{:02x}{:02x}{:02x}", h[0], h[1], h[2], h[3]));
+            if let Some(h) = s.whole {
+                line.push_str(&format!(" whole {:02x}{:02x}{:02x}{:02x}", h[0], h[1], h[2], h[3]));
             }
             line
         })

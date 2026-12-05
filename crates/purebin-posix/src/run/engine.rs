@@ -16,7 +16,7 @@ use crate::fs::{Reads, Tree};
 /// separately.
 pub struct RunKey {
     /// Its tool's position among the kernel's tools: with the kernel's
-    /// identity, its setup (syscall table, output filter, mount points),
+    /// identity, its setup (syscall table, mount points),
     /// which the reads can't see. A labelled tool's key leaves it out:
     /// the label stands for that, in any kernel.
     pub tool: usize,

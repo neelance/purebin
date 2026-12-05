@@ -161,6 +161,8 @@ pub struct Run {
     state: RefCell<State>,
     /// The inputs' hashes its state is for.
     seen: RefCell<Option<Vec<[u8; 32]>>>,
+    /// Its readiness in the graph's pass it was asked in.
+    pub(crate) ready_in: Cell<Option<(u64, bool)>>,
     /// How many maps' evaluations use it: with none, it lets go of its
     /// output (asked for again, it asks the engine again).
     users: Cell<u32>,
@@ -236,6 +238,7 @@ impl Run {
             self.goods.set(self.goods.get() + 1);
         }
         *self.state.borrow_mut() = State::Ended(status, out);
+        self.ready_in.set(None);
     }
 
     /// What its result read: `sets`, one per input (exported).
@@ -379,6 +382,7 @@ impl Run {
         if self.users.get() == 0 && matches!(*self.state.borrow(), State::Ended(..)) {
             *self.state.borrow_mut() = State::Asking;
             *self.seen.borrow_mut() = None;
+            self.ready_in.set(None);
             *self.good.borrow_mut() = Tree::empty();
         }
     }
@@ -451,15 +455,28 @@ impl Run {
             }
         };
         *self.state.borrow_mut() = state;
+        self.ready_in.set(None);
     }
 }
 
 impl Node for Run {
+    /// Kept for the graph's pass under way ([`purebin_graph::pass`]): it
+    /// asks its inputs, which may share theirs.
     fn ready(&self) -> bool {
-        matches!(*self.state.borrow(), State::Ended(..))
+        let pass = purebin_graph::pass();
+        if let (Some(p), Some((q, ready))) = (pass, self.ready_in.get()) {
+            if p == q {
+                return ready;
+            }
+        }
+        let ready = matches!(*self.state.borrow(), State::Ended(..))
             && self.seen.borrow().as_ref() == Some(&self.hashes())
             && !self.retry_due()
-            && self.inputs_ready()
+            && self.inputs_ready();
+        if let Some(p) = pass {
+            self.ready_in.set(Some((p, ready)));
+        }
+        ready
     }
 
     /// Its inputs (variables, other runs), and the execution it waits for.
@@ -506,12 +523,14 @@ impl Node for Run {
             self.cancels.set(self.cancels.get() + 1);
             w.cancel(&self.key);
             *self.seen.borrow_mut() = now;
+            self.ready_in.set(None);
             self.ask();
             return Step::Moved;
         }
         if *self.seen.borrow() != now {
             let stands = matches!(*self.state.borrow(), State::Ended(..)) && self.still_holds();
             *self.seen.borrow_mut() = now;
+            self.ready_in.set(None);
             if stands {
                 return Step::Moved;
             }

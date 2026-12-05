@@ -71,8 +71,8 @@ fn setup(k: &mut Kernel) {
     });
     // Its records are keyed by this label, not by the kernel image: a
     // build stands for later boots and other kernels.
-    // Its output: the binary in /out (not Go's build cache in its root).
-    go_tool.env(ENV).root(scratch).keep(purebin_posix::fs::written_under(&["/out"])).identity("go build 2");
+    // Its output: the binary in /out (Go's build cache is in /tmp).
+    go_tool.env(ENV).root(scratch).identity("go build 3");
     procs.adopt(go_tool.program(), move |p, fds, files| go_syscalls(p, fds, files, procs)); // its vfork children, until they exec
     // The tools it execs: the compiler, assembler and linker.
     let tools: Vec<_> = ["compile", "asm", "link"]

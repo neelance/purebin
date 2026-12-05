@@ -15,7 +15,7 @@ use purebin_machine::{Ended, Kernel, Process, Program};
 use purebin_graph::{Node, Step};
 use super::execution::{Execution, State as ExecutionState};
 use crate::fd::Fds;
-use crate::fs::{Files, Mounted, OutputEntry, Reads, Tree, Var};
+use crate::fs::{Files, Mounted, Reads, Tree, Var};
 use super::engine::{RunKey, engine};
 use super::{In, Run, State};
 
@@ -109,8 +109,6 @@ pub struct Tool {
     /// Without an input at `/`: its executions' root (each writes in its
     /// layer over it; empty if none given).
     root: Cell<Option<&'static dyn Var>>,
-    /// What of an execution's view its output keeps ([`keep`](Self::keep)).
-    keep: Cell<&'static dyn Fn(&[u8], OutputEntry) -> bool>,
     /// Its own files, the same in every execution ([`files`](Self::files)):
     /// where, and what.
     own: RefCell<Vec<(&'static str, &'static dyn Var)>>,
@@ -157,8 +155,9 @@ impl Tool {
     /// read of it is in its reads. Without `/` among the mount points, an
     /// execution's root is [`root`](Self::root)'s (empty unless given).
     /// Whatever an execution writes goes into its layer, empty at its
-    /// start; its output is what [`keep`](Self::keep) keeps of its
-    /// view when it ends (by default what it wrote, but under `/tmp`).
+    /// start; its output is what it wrote, but under `/tmp` (its scratch
+    /// space): a harness takes the part it needs (`run.output().at(dir)`),
+    /// and puts it over an input with [`Tree::overlay`].
     pub fn new(k: &mut Kernel, path: &'static str, mounts: &[&'static str], setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static) -> &'static Tool {
         let name = path.rsplit('/').next().unwrap_or(path);
         let template = k.program_at(name, path);
@@ -178,7 +177,6 @@ impl Tool {
             setup: Box::new(setup),
             points,
             root: Cell::new(None),
-            keep: Cell::new(&crate::fs::written_except_tmp),
             own: RefCell::default(),
             identity: Cell::new(None),
             stdout_to: Cell::new(None),
@@ -236,19 +234,6 @@ impl Tool {
             self.root.set(Some(Tree::empty().var()));
         }
         self.root.get()
-    }
-
-    /// What of an execution's view, when it ends, its output keeps:
-    /// `filter` says for each path (absolute) and what is there
-    /// ([`OutputEntry`]: written by the run or not, a directory or not);
-    /// a directory it doesn't keep goes with everything in it. By default
-    /// what the execution wrote, but under `/tmp`
-    /// ([`written_except_tmp`](crate::fs::written_except_tmp)); e.g.
-    /// [`written_under`](crate::fs::written_under)`(&["/out"])` for a tool
-    /// whose programs keep caches elsewhere. At setup.
-    pub fn keep(&'static self, filter: impl Fn(&[u8], OutputEntry) -> bool + 'static) -> &'static Tool {
-        self.keep.set(Box::leak(Box::new(filter)));
-        self
     }
 
     /// Its executions start with environment `envp` (part of a run's key).
@@ -336,7 +321,7 @@ impl Tool {
 
     /// An execution's stdout goes to the file at `path` in its layer
     /// (absolute, its directory there: `/stdout`), part of its output
-    /// as any file it writes (keep it: [`keep`](Self::keep)): what it
+    /// as any file it writes: what it
     /// prints is then the run's result too, also when the run is answered
     /// from the action cache. At setup.
     pub fn stdout_to(&'static self, path: &'static str) -> &'static Tool {
@@ -391,7 +376,7 @@ impl Tool {
         crate::fd::readiness_changed(); // the read goes on
         let Some((process, _)) = *w.execution.borrow() else { return };
         let taken = (|| {
-            if w.files.output_tree(&|_, e| e.written).hash() != Tree::empty().hash() {
+            if w.files.wrote_anything() {
                 return Err(String::from("it wrote files before"));
             }
             let fds = w.fds.copies(4)?;
@@ -447,6 +432,7 @@ impl Tool {
             key,
             state: RefCell::new(State::Asking),
             seen: RefCell::new(None),
+            ready_in: Cell::new(None),
             users: Cell::new(0),
             me: core::cell::OnceCell::new(),
             output: core::cell::OnceCell::new(),
@@ -509,7 +495,7 @@ impl Tool {
             }
             (self.setup)(p, fds, files);
             assert!(files.inputs().len() == reads.len(), "tool {}: its setup mounted an input: give it to its runs (its reads must be in their keys)", self.name);
-            let worker: &'static Worker = Box::leak(Box::new(Worker { tool: self, fds, files, slots, reads, keep: self.keep.get(), execution: RefCell::new(None), entry: RefCell::new(None) }));
+            let worker: &'static Worker = Box::leak(Box::new(Worker { tool: self, fds, files, slots, reads, execution: RefCell::new(None), entry: RefCell::new(None) }));
             // What its executions print: their runs' terminal output.
             fds.echo(move |bytes| {
                 if let Some((_, run)) = *worker.execution.borrow() {
@@ -611,8 +597,6 @@ pub(super) struct Worker {
     slots: Vec<Pointed>,
     /// Its image's reads, one set per mount point.
     reads: Vec<&'static Reads>,
-    /// What of an execution's view its output keeps.
-    keep: &'static dyn Fn(&[u8], OutputEntry) -> bool,
     /// This execution's process and run (none between executions).
     execution: RefCell<Option<(&'static Process, &'static Run)>>,
     /// Its execution's descriptor 3 ([`Tool::snapshot`]).
@@ -683,7 +667,12 @@ impl Worker {
         let terminal = run.last.borrow().terminal.clone();
         // Its bytes shared: the tree keeps them when the image's next
         // execution empties its layer.
-        let output = if matches!(ended, Ended::Exited(_)) { self.files.output_tree(self.keep) } else { Tree::empty() };
+        let output = if matches!(ended, Ended::Exited(_)) { self.files.output_tree() } else { Tree::empty() };
+        if matches!(ended, Ended::Exited(_)) {
+            for path in self.files.deleted_inputs() {
+                purebin_machine::klog!("tool {}: `{label}` deleted {path}: not in its output", self.tool.name);
+            }
+        }
         if let Err(e) = engine().store(&run.key, ended, &output, &self.reads, &terminal) {
             purebin_machine::klog!("tool {}: storing `{label}` failed: errno {}", self.tool.name, e.0);
         }

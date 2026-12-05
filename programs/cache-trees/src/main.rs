@@ -50,14 +50,12 @@ fn setup(k: &mut Kernel) {
     // file it opens are fetched then.
     let sum = Tool::new(k, "/in/bin/sum", &["/in"], c_syscalls).run(&[], &[read[0].into()]);
     // `sum` writing a file beside others over the tree read back and
-    // stored again (none of its files here), its output all of `/in`:
-    // the files it didn't write are the input's, not fetched (else
-    // empty).
+    // stored again (none of its files here), its output overlaid on that
+    // tree: the files it didn't write are the input's, not fetched.
     let writer = Tool::new(k, "/in/bin/sum", &["/in"], c_syscalls);
-    writer.keep(purebin_posix::fs::under(&["/in"]));
     let wrote = writer.run(&["/in/pkg-03/lib/new.txt"], &[again.into()]);
     let expected = again.tree.file("/pkg-03/lib/new.txt", b"written\n").hash();
-    let kept: &'static Kept = alloc::boxed::Box::leak(alloc::boxed::Box::new(Kept { run: wrote, expected, status: RefCell::new(None) }));
+    let kept: &'static Kept = alloc::boxed::Box::leak(alloc::boxed::Box::new(Kept { run: wrote, input: again.tree.clone(), expected, status: RefCell::new(None) }));
     let codes: Vec<&'static dyn ExitCode> = read.iter().map(|r| *r as &'static dyn ExitCode).collect();
     k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(purebin_posix::graph::first_failure(&codes)), purebin_posix::evaluate(again), purebin_posix::evaluate(kept), purebin_posix::evaluate(sum)], |_, _| {}));
 }
@@ -92,10 +90,11 @@ fn tree() -> Tree {
     b.finish()
 }
 
-/// Whether a run's output at `/in` hashes as `expected`, reported once
-/// it's there.
+/// Whether `input` with a run's output at `/in` overlaid hashes as
+/// `expected`, reported once it's there.
 struct Kept {
     run: &'static purebin_posix::run::Run,
+    input: Tree,
     expected: [u8; 32],
     status: RefCell<Option<u32>>,
 }
@@ -109,8 +108,8 @@ impl Node for Kept {
     }
     fn advance(&self) -> Step {
         let Some((code, out)) = self.run.outcome() else { return Step::Waits };
-        let same = out.subtree("/in").is_some_and(|t| t.hash() == self.expected);
-        println!("a file written beside unwritten ones (exit {code}): the rest {}", if same { "kept as they were" } else { "changed" });
+        let same = out.subtree("/in").is_some_and(|t| self.input.overlay(&t).hash() == self.expected);
+        println!("a file written, overlaid on unwritten ones (exit {code}): the rest {}", if same { "kept as they were" } else { "changed" });
         *self.status.borrow_mut() = Some(if code == 0 && same { 0 } else { 1 });
         Step::Moved
     }

@@ -318,7 +318,7 @@ impl Git {
             syscalls::git(p, fds, procs);
         });
         tool.env(Box::leak(alloc::vec!["HOME=/root", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", leak_str(format!("SSL_CERT_FILE={CACERT}/etc/ssl/certs/ca-bundle.crt").as_bytes())].into_boxed_slice()));
-        tool.stdout_to("/stdout").keep(purebin_posix::fs::written_under(&["/repo", "/stdout"])).identity("purebin-git 2");
+        tool.stdout_to("/stdout").identity("purebin-git 3");
         let git_t = tool.program();
         // Its children until they exec: git again.
         procs.adopt(git_t, move |p, fds, files| {

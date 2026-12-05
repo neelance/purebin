@@ -450,7 +450,7 @@ Where to read on:
 | connect over TCP, or from the Mac | `purebin_net` (`Net`, `Sockets`, `host_port!`) | `programs/sockets`, `programs/devserver-host` |
 | start programs (`posix_spawn`, `fork`, `execve`) | `purebin_posix::spawn` (the harness decides each exec) | `programs/spawn`, `programs/git-clone` |
 | a program that makes a tree from its inputs (a build step) | `purebin_posix::run::Tool`, `tool.run`: a run, mounted by the next | `programs/devserver` (npm), `programs/cache-hits` |
-| commands that change a tree one after another | a chain of runs, each one's input the last one's output (`purebin_posix::fs::under`) | `programs/git-clone` |
+| commands that change a tree one after another | a chain of runs, each one's input the last one's with its output over it (`purebin_posix::fs::overlay`) | `programs/git-clone` |
 | an input the harness builds, edited while a program runs | `purebin_posix::fs::Source` | `programs/trees`, `programs/reads` |
 | versions of an input, one after another (a test of what reruns) | `purebin_timeline::Timeline`, `purebin_timeline::steps` | `programs/devserver`, `programs/codegen` |
 | read a host directory | `purebin_host::Host`, `host_dir!` (`host_dir!(path, git_files)`: only the files git lists) | `programs/hostfs` |
@@ -476,8 +476,7 @@ that mounts one executes once it's there. The model is in
 ```rust
 cache.use_for_runs();                                    // runs answered from the cache when they can be
 let npm = node.npm_tool(k, None, &["/app"], |_, _, _| {}); // npm's tool, its project at /app
-npm.tool.keep(purebin_posix::fs::written_under(&["/app/node_modules"])); // its output: what it wrote there
-let deps = npm.install(&["--prefix", "/app"], &[app.into()]); // npm ci; app: a Timeline (or a host directory)
+let deps = npm.install(&["--prefix", "/app"], &[app.into()]); // npm ci, its output what it wrote; app: a Timeline (or a host directory)
 let node_modules = deps.output().at("/app/node_modules");  // that directory, as a variable
 let server_tool = node.node_tool(k, &["/nix/store", "/app", "/app/node_modules"], setup); // Node: the store, the app, its modules
 let server = server_tool.run(&["/app/server.js"], &[node.store().into(), app.into(), purebin_posix::fs::last_ready(node_modules).into()]);

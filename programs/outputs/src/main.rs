@@ -1,12 +1,11 @@
 //! Kernel for a tool's output: one program (`user/change.c`) changes its
 //! input at `/` (appends to a file, deletes one, makes an empty
-//! directory, a file in `/tmp`, its result in `/out`), run by three
-//! tools whose filters keep different parts of its view at the end
-//! (`Tool::keep`): what it wrote but `/tmp` (the default), everything
-//! (the input with its changes: the deleted file simply isn't there),
-//! and only what it wrote under `/out`. Then a file it never reads
-//! (`/keep/c.txt`) changes: only the run whose output has it executes
-//! again. See NOTES.md.
+//! directory, a file in `/tmp`, its result in `/out`). Its output is
+//! what it wrote but `/tmp`; the input with the output overlaid
+//! (`Tree::overlay`) has the deleted file still (outputs have no
+//! deletions: the kernel reports it); `output().at("/out")` is a part of
+//! it. Then a file it never reads (`/keep/c.txt`) changes: the run
+//! doesn't execute again, the overlay shows the new file. See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -15,15 +14,15 @@ extern crate alloc;
 
 use purebin_graph::ExitCode;
 use purebin_machine::{Kernel, println};
-use purebin_posix::fs::{Item, OutputEntry, Tree, Var};
-use purebin_posix::run::{Run, Tool};
+use purebin_posix::fs::{Item, Tree, Var};
+use purebin_posix::run::Tool;
 
 purebin_machine::entry!(setup);
 
-/// `run`'s output, one line per path.
-fn show(name: &str, run: &'static Run) {
-    println!("{name} (status {:?}):", run.status());
-    for (path, item) in run.output().tree().walk() {
+/// `tree`, one line per path.
+fn show(name: &str, tree: &Tree) {
+    println!("{name}:");
+    for (path, item) in tree.walk() {
         match item {
             Item::Dir => println!("  {path}/"),
             Item::File { bytes, .. } => println!("  {path}: {:?}", core::str::from_utf8(&bytes).unwrap_or("?")),
@@ -34,28 +33,20 @@ fn show(name: &str, run: &'static Run) {
 
 fn setup(k: &mut Kernel) {
     let input = Tree::empty().file("/a.txt", b"a\n").file("/b.txt", b"b\n").file("/keep/c.txt", b"c\n").dir("/tmp").dir("/out");
-    // The second version changes only what the program never reads: the
-    // run keeping everything has it in its output, so it depends on it.
+    // The second version changes only what the program never reads.
     let edited = input.file("/keep/c.txt", b"c, edited\n");
     let input = purebin_timeline::Timeline::new(&[("the input", input), ("/keep/c.txt edited", edited)]);
-    let tool = |k: &mut Kernel| Tool::new(k, "/bin/change", &["/"], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().file("/change", purebin_machine::include_aligned!("../bin/change")));
-    let written = tool(k).run(&[], &[input.into()]);
-    let all = tool(k);
-    all.keep(|_: &[u8], _: OutputEntry| true);
-    let all = all.run(&[], &[input.into()]);
-    let out = tool(k);
-    out.keep(purebin_posix::fs::written_under(&["/out"]));
-    let out = out.run(&[], &[input.into()]);
-    let ran = purebin_posix::graph::first_failure(&[written, all, out]);
-    k.exit_code(purebin_posix::evaluate(purebin_timeline::steps(ran, input.len(), move |step, _| {
+    let tool = Tool::new(k, "/bin/change", &["/"], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().file("/change", purebin_machine::include_aligned!("../bin/change")));
+    let run = tool.run(&[], &[input.into()]);
+    k.exit_code(purebin_posix::evaluate(purebin_timeline::steps(run, input.len(), move |step, _| {
+        let overlaid = input.tree().overlay(&run.output().tree());
         if step == 0 {
-            show("written, but /tmp (the default)", written);
-            show("everything", all);
-            show("written under /out", out);
-            println!("/out alone: {:?}", out.output().at("/out").tree().walk().iter().map(|(p, _)| p.as_str()).collect::<alloc::vec::Vec<_>>());
+            show(&alloc::format!("its output (status {:?})", run.status()), &run.output().tree());
+            println!("/out alone: {:?}", run.output().at("/out").tree().walk().iter().map(|(p, _)| p.as_str()).collect::<alloc::vec::Vec<_>>());
+            show("the input with it overlaid", &overlaid);
         } else {
-            show("everything", all);
-            println!("executions: written {}, everything {}, under /out {}", written.executions(), all.executions(), out.executions());
+            show("the input with it overlaid", &overlaid);
+            println!("executions: {}", run.executions());
         }
         if let Some(label) = input.next(step) {
             println!("-- {label}");

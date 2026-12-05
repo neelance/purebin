@@ -22,7 +22,7 @@ use purebin_machine::{Kernel, Process, print, println};
 use purebin_net::{Net, Sockets};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree};
-use purebin_posix::run::{In, Run, Tool};
+use purebin_posix::run::{Run, Tool};
 
 purebin_machine::entry!(setup);
 
@@ -57,7 +57,7 @@ fn setup(k: &mut Kernel) {
     // maintenance, hooks from /hooks.
     let root = root.file("/root/.gitconfig", b"[user]\n\tname = Ada\n\temail = ada@example.com\n[init]\n\ttemplateDir =\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\thooksPath = /hooks\n");
     // A hook (git runs it with the shell: see the exec handler).
-    let root = root.file("/hooks/post-commit", b"#!/bin/sh\necho \"post-commit hook: $(git log -1 --format=%s)\" > /tmp/hook.txt\n");
+    let root = root.file("/hooks/post-commit", b"#!/bin/sh\necho \"post-commit hook: $(git log -1 --format=%s)\" > /hook.txt\n");
     let root = root.dir("/tmp");
     let root = root.file("/etc/passwd", b"root:x:0:0:root:/root:/bin/sh\n");
     let store = nix.store_of(&[git, bash, coreutils, sed, grep, cacert, gettext]); // git starts once all are here
@@ -125,17 +125,14 @@ fn setup(k: &mut Kernel) {
 
     // git, a tool: each command a run on the root, the store and the
     // repositories as the last command left them; no network of its
-    // own. What a run leaves is the repositories, whole (the next
-    // command's input), and the hook's note.
+    // own. What a run leaves is what it wrote: in the repositories (the
+    // next command's input has it over the last one's), the hook's note.
     let git_tool = Tool::new(k, git.file("bin/git"), &["/", "/nix/store", "/repo", "/copy", "/world"], move |p, fds, files| {
         files.mount("/dev", purebin_posix::fs::Dev::new());
         procs.started(p, fds, files);
         common(p, fds, files);
         purebin_git::syscalls::git(p, fds, procs);
     });
-    let hook_note = purebin_posix::fs::written_under(&["/tmp/hook.txt"]);
-    let repos = purebin_posix::fs::under(&["/repo", "/copy"]);
-    git_tool.keep(move |path, e| repos(path, e) || hook_note(path, e));
     // Fixed dates: the same commit ids every run. The CA bundle for curl.
     // git's scripts expect coreutils, sed and grep on PATH (as on any system).
     let path = leak(format!("PATH={COREUTILS}/bin:{SED}/bin:{GREP}/bin"));
@@ -184,19 +181,22 @@ fn setup(k: &mut Kernel) {
     });
 
     // The commands, a chain of runs: each one's repositories are the
-    // last one's output (the clone starts from empty ones), and the world
+    // last one's with its output over them (`fs::overlay`; the clone
+    // starts from empty ones; what a command deletes, `gc`'s loose
+    // objects, stays: outputs have no deletions), and the world
     // an input (the clone and the fetch read the remote as it is now). A
     // command that fails stops the chain: the next waits for an output
     // that never comes.
     let world = purebin_posix::run::world();
     let empty: &'static dyn purebin_posix::fs::Var = Tree::empty().var();
     let mut runs: Vec<&'static Run> = Vec::new();
+    let (mut repo, mut copy) = (empty, empty);
     for args in core::iter::once(CLONE).chain(STEPS.iter().copied()) {
-        let (repo, copy): (In, In) = match runs.last() {
-            None => (empty.into(), empty.into()),
-            Some(last) => (last.output().at("/repo").into(), last.output().at("/copy").into()),
-        };
-        runs.push(git_tool.run(args, &[root_var.into(), store.into(), repo, copy, world.into()]));
+        if let Some(last) = runs.last() {
+            repo = purebin_posix::fs::overlay(repo, last.output().at("/repo"));
+            copy = purebin_posix::fs::overlay(copy, last.output().at("/copy"));
+        }
+        runs.push(git_tool.run(args, &[root_var.into(), store.into(), repo.into(), copy.into(), world.into()]));
     }
     // The output: each command's status, observed one after another (the
     // next is needed only once the last one is reported).
@@ -242,7 +242,7 @@ fn report(run: &'static Run, n: usize, status: u32) {
         }
     } else {
         // What the hook wrote.
-        if let Some(hook) = out.read("/tmp/hook.txt") {
+        if let Some(hook) = out.read("/hook.txt") {
             print!("{}", core::str::from_utf8(&hook).unwrap_or("?"));
         }
         println!("-> exit {status}");

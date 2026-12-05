@@ -18,15 +18,14 @@ how many files it has (counted without fetching any).
 Then the second tree as read back, none of its files here (nothing has
 read its packs yet), is stored again under a key of its own and read
 back: a tree from the cache is stored by where the cache has its files
-(`Fetch::stored_at`: a pack and an offset), not by their bytes, as a
-run's output holding a hit's files is (`purebin_posix::fs::under`).
+(`Fetch::stored_at`: a pack and an offset), not by their bytes.
 
 Then `sum` runs over that tree read back and stored again (none of its
 files here) with an argument: it writes that file (`/in/pkg-03/lib/new.txt`)
-and exits. Its output is all of `/in` (`purebin_posix::fs::under`): the
-files it didn't write are the input's, shared, not copied (a copy of one
-not fetched yet would be empty), so the output hashes as the tree with
-the new file.
+and exits. Its output is that file; overlaid on the tree
+(`Tree::overlay`), the files it didn't write are the tree's, shared, not
+copied (a copy of one not fetched yet would be empty), so the overlay
+hashes as the tree with the new file.
 
 Then `sum` (`user/sum.c`, in the tree at `/bin/sum`) runs from the first
 tree read back, mounted at `/in`: its binary's bytes are fetched before

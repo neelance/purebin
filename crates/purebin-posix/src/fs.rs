@@ -57,14 +57,13 @@ mod var;
 
 #[doc(hidden)]
 pub use ram::Ram;
-pub use overlay::{OutputEntry, under, written_except_tmp, written_under};
 use overlay::{Resolved, Under, Written};
 pub use dev::Dev;
 pub use generated::Generated;
 pub use reads::Reads;
 pub use source::Source;
-pub use tree::{Conflict, Fetch, Item, Listed, Listing, Tree, TreeBuilder, TreeFs};
-pub use var::{LastReady, Subtree, Var, at, last_ready};
+pub use tree::{Fetch, Item, Listed, Listing, Tree, TreeBuilder, TreeFs};
+pub use var::{LastReady, Overlaid, Subtree, Var, at, last_ready, overlay};
 
 /// What [`Files::mount`] takes: an input, a variable holding trees
 /// ([`Var`]: a [`Tree`], a [`Source`], a run's output, a map's result, a
@@ -735,7 +734,7 @@ impl Files {
     fn send_tree(&self, dir: &str) {
         let tree = self.walk(dir.as_bytes(), true).ok().and_then(|w| {
             let at = [&b"/"[..], w.full.as_bytes()].concat();
-            let view = self.output_tree(&|p, _| overlay::within(&at, p) || overlay::within(p, &at));
+            let view = self.view_tree(&|p, _| overlay::within(&at, p) || overlay::within(p, &at));
             view.subtree(core::str::from_utf8(&at).ok()?)
         });
         send_tree(tree, dir);
