@@ -22,19 +22,8 @@ fn setup(k: &mut Kernel) {
     let fds = purebin_posix::fd::Fds::new(p);
     let files = purebin_posix::fs::Files::new(fds, root);
 
-    // Rust std startup (musl).
-    purebin_posix::process::startup(p);
-    purebin_posix::mem::heap(p);
-    purebin_posix::fd::io(p, fds);
+    purebin_posix::process::rust_std(p, fds);
     purebin_machine::syscalls!(p, {
-        PPOLL          => purebin_posix::console::ppoll_none_ready,
-        RT_SIGACTION   => purebin_posix::signal::rt_sigaction_ignore,
-        RT_SIGPROCMASK => purebin_posix::signal::rt_sigprocmask_ignore,
-        SIGALTSTACK    => purebin_posix::signal::sigaltstack_ignore,
-
-        // Memory.
-        MPROTECT       => purebin_posix::ignore,
-
         // Files.
         OPENAT         => files.openat(),
         FCNTL          => fds.fcntl(),

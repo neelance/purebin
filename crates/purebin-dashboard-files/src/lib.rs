@@ -50,18 +50,8 @@ pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static FileTree {
     let fds = Fds::new(p);
     let files = Files::new(fds, Tree::empty().dir("/srv"));
     Sockets::new(net, fds).register(p);
-    purebin_posix::process::startup(p);
-    purebin_posix::mem::heap(p);
-    purebin_posix::fd::io(p, fds);
+    purebin_posix::process::rust_std(p, fds);
     purebin_machine::syscalls!(p, {
-        // Rust's runtime and musl: memory, signals.
-        MREMAP         => purebin_posix::mem::mremap_copy, // realloc of a large response
-        MPROTECT       => purebin_posix::ignore,
-        RT_SIGACTION   => purebin_posix::signal::rt_sigaction_ignore,
-        RT_SIGPROCMASK => purebin_posix::signal::rt_sigprocmask_ignore,
-        SIGALTSTACK    => purebin_posix::signal::sigaltstack_ignore,
-        PPOLL          => purebin_posix::console::ppoll_none_ready, // std checks stdin/out/err are open
-
         // Connections are closed after each response; a panic message goes
         // to stderr.
         FCNTL          => fds.fcntl(),

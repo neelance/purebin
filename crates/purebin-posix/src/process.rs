@@ -21,6 +21,29 @@ pub fn startup(p: &purebin_machine::Process) {
     });
 }
 
+/// Registers on `p` what a static Rust program (std, on musl) needs
+/// whatever else it does: [`startup`], [`mem::heap`](crate::mem::heap),
+/// [`fd::io`](crate::fd::io) on `fds`; std's start (`ppoll` on its
+/// stdio: none ready; the signal handlers and masks it sets up and its
+/// stack-overflow handler's stack, accepted: signals are never
+/// delivered); and memory (`mremap`, a large `realloc`: copied).
+/// Shortcut: `mprotect` does nothing (every page stays accessible).
+/// None reaches beyond the process: a harness's table adds only what
+/// says something about the program.
+pub fn rust_std(p: &purebin_machine::Process, fds: &'static crate::fd::Fds) {
+    startup(p);
+    crate::mem::heap(p);
+    crate::fd::io(p, fds);
+    purebin_machine::syscalls!(p, {
+        PPOLL          => crate::console::ppoll_none_ready,
+        RT_SIGACTION   => crate::signal::rt_sigaction_ignore,
+        RT_SIGPROCMASK => crate::signal::rt_sigprocmask_ignore,
+        SIGALTSTACK    => crate::signal::sigaltstack_ignore,
+        MREMAP         => crate::mem::mremap_copy,
+        MPROTECT       => crate::ignore,
+    });
+}
+
 handler! {
     /// `exit_group(status)`: ends the calling program (all its threads)
     /// with `status` (low 8 bits): the kernel's exit code, and so xtask's,
