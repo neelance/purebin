@@ -215,7 +215,7 @@ pub fn inputs_ready(node: &dyn Node) -> bool {
     all
 }
 
-/// The pass of [`step`] under way, if any: nothing changes a node's
+/// The pass of [`step`] (with an [`Evaluator`], from the walk before it) under way, if any: nothing changes a node's
 /// readiness within it but an advance, which starts a new one. A node
 /// whose [`ready`](Node::ready) asks its inputs (a run) may keep its
 /// answer for the pass: a graph where nodes share inputs (a chain of
@@ -265,6 +265,12 @@ impl Drop for Pass {
 /// [`Step::Waits`].
 pub fn step(needed: &[&'static dyn Node]) -> Step {
     let _pass = Pass::begin();
+    step_in_pass(needed)
+}
+
+/// [`step`] in the pass under way (the walk's that listed `needed`: what
+/// it learned of readiness holds until the first advance).
+fn step_in_pass(needed: &[&'static dyn Node]) -> Step {
     let mut outside = false;
     let mut moved = false;
     for node in needed {
@@ -324,8 +330,11 @@ impl<L: NodeList + Default> Evaluator<L> {
 
     /// The nodes the goals need, into the reused list (like [`walk`]; a
     /// goal made meanwhile is walked too); `f` with them; the list kept for
-    /// the next pass.
+    /// the next pass. One pass ([`pass`]) from the walk on: a node whose
+    /// inputs depend on readiness (a map's on its runs' outcomes) asks
+    /// each node once, and the step finds those answers kept.
     fn with_needed<R>(&self, f: impl FnOnce(&[&'static dyn Node]) -> R) -> R {
+        let _pass = Pass::begin();
         let mut list = self.needed.take();
         list.clear();
         let mut i = 0;
@@ -342,7 +351,7 @@ impl<L: NodeList + Default> Evaluator<L> {
     /// remembers whether a step that moved nothing waits for the outside
     /// ([`waits_outside`](Evaluator::waits_outside)).
     pub fn step(&self) -> Step {
-        let step = self.with_needed(step);
+        let step = self.with_needed(step_in_pass);
         if step != Step::Moved {
             self.waits_outside.set(step == Step::WaitsOutside);
         }
