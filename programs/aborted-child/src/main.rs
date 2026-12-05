@@ -32,7 +32,7 @@ fn setup(k: &mut Kernel) {
         common(p, fds, files);
         purebin_machine::syscalls!(p, {
             RT_SIGPROCMASK  => purebin_posix::signal::rt_sigprocmask_ignore,
-            PIPE2           => purebin_posix::pipe::Pipes::new(fds).pipe2(),
+            PIPE2           => fds.pipe2(),
             FCNTL           => fds.fcntl(),
             CLONE           => procs.clone(),
             EXECVE          => procs.execve(),

@@ -15,7 +15,6 @@ fn setup(k: &mut Kernel) {
     let p = k.process(purebin_machine::include_aligned!("../bin/stuck"), &["stuck"]);
     let fds = purebin_posix::fd::Fds::new(p);
     let files = purebin_posix::fs::Files::new(fds, purebin_posix::fs::Tree::empty());
-    let pipes = purebin_posix::pipe::Pipes::new(fds);
     files.export("/empty");
     files.export("/never");
     files.export_tree("/missing");
@@ -23,7 +22,7 @@ fn setup(k: &mut Kernel) {
     purebin_posix::fd::io(p, fds);
     purebin_machine::syscalls!(p, {
         OPENAT => files.openat(),
-        PIPE2  => pipes.pipe2(),
+        PIPE2  => fds.pipe2(),
     });
     k.exit_code(p);
 }

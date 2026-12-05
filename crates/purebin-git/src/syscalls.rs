@@ -61,14 +61,13 @@ pub fn remote(p: &'static Process, fds: &'static Fds, sockets: &'static Sockets,
 /// (temporary file names), and the programs it starts through `procs`
 /// (pipes, fork/exec, waiting); no network.
 pub fn git(p: &'static Process, fds: &'static Fds, procs: &'static Processes) {
-    let pipes = purebin_posix::pipe::Pipes::new(fds);
     let poll = purebin_posix::poll::Poll::new(fds);
     purebin_machine::syscalls!(p, {
         CLOCK_GETTIME   => purebin_posix::time::clock_gettime,
         GETTIMEOFDAY    => purebin_posix::time::gettimeofday,
         GETRANDOM       => purebin_posix::random::getrandom_deterministic, // temporary file names
         SOCKET          => purebin_posix::unavailable, // glibc asks nscd first
-        PIPE2           => pipes.pipe2(),
+        PIPE2           => fds.pipe2(),
         PPOLL           => poll.ppoll(),
         PSELECT6        => poll.pselect6(),
         CLONE           => procs.clone(),

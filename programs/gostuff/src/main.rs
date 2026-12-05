@@ -186,7 +186,6 @@ fn go_runtime(p: &'static Process, fds: &'static Fds, files: &'static Files) {
 /// starting its tools, and its work and cache directories.
 fn go_syscalls(p: &'static Process, fds: &'static Fds, files: &'static Files, procs: &'static Processes) {
     go_runtime(p, fds, files);
-    let pipes = purebin_posix::pipe::Pipes::new(fds); // the tools' output, to the go command
     purebin_machine::syscalls!(p, {
         // Its threads, and child processes (vfork, exec).
         CLONE             => procs.clone(),
@@ -194,7 +193,7 @@ fn go_syscalls(p: &'static Process, fds: &'static Fds, files: &'static Files, pr
         WAIT4             => procs.wait4(),
         PIDFD_OPEN        => purebin_posix::unavailable, // ENOSYS: os/exec waits with wait4
         WAITID            => purebin_posix::unavailable, // ENOSYS: likewise
-        PIPE2             => pipes.pipe2(),
+        PIPE2             => fds.pipe2(), // the tools' output, to the go command
         DUP3              => fds.dup3(),
         UNAME             => purebin_posix::process::uname,
         // The work and cache directories.

@@ -1,7 +1,6 @@
 //! Pipes: a buffer with a read end and a write end, each an open file in
 //! a descriptor table ([`purebin_posix::fd`](crate::fd)), made by a program with
-//! `pipe2` (`pipes.pipe2()`, from a [`Pipes`] bound to its descriptor
-//! table). Processes connected by a pipe are a parent that made it and
+//! `pipe2` (`fds.pipe2()`, into its descriptor table). Processes connected by a pipe are a parent that made it and
 //! the children it starts with its ends as their stdin or stdout
 //! ([`purebin_posix::spawn`](crate::spawn); `programs/spawn`: a child's stdout,
 //! read by its parent).
@@ -22,7 +21,6 @@
 //! (Linux would block until it all fit; libc's stdio retries the rest
 //! anyway); `SIGPIPE` isn't delivered (writes just fail with `EPIPE`).
 
-use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use core::cell::{Cell, RefCell};
@@ -163,20 +161,8 @@ fn ends(flags: u32) -> (Rc<Open>, Rc<Open>) {
     (Open::new(Rc::new(ReadEnd(chan.clone(), stat)), O_RDONLY | flags), Open::new(Rc::new(WriteEnd(chan, stat)), O_WRONLY | flags))
 }
 
-/// The `pipe2` syscall, putting new pipes into a program's descriptor table.
-pub struct Pipes {
-    fds: &'static Fds,
-}
-
-impl Pipes {
-    /// Lives for the rest of the run.
-    pub fn new(fds: &'static Fds) -> &'static Pipes {
-        Box::leak(Box::new(Pipes { fds }))
-    }
-
-}
-
-/// The handlers behind [`Pipes`]' methods.
+/// The `pipe2` syscall: `fds.pipe2()`, new pipes in a program's
+/// descriptor table.
 pub mod handlers {
     use super::*;
 
@@ -184,17 +170,17 @@ pub mod handlers {
         /// `pipe2(fds, flags)`: a new pipe; its read end's descriptor goes to
         /// `fds[0]`, the write end's to `fds[1]`. Flags: `O_CLOEXEC`,
         /// `O_NONBLOCK`; others (`O_DIRECT`) are UNSUPPORTED.
-        pub fn pipe2(this: &Pipes, ctx, out: UserPtr<[i32; 2]>, flags: u32) -> SysResult {
+        pub fn pipe2(this: &Fds, ctx, out: UserPtr<[i32; 2]>, flags: u32) -> SysResult {
             if flags & !(O_CLOEXEC | O_NONBLOCK) != 0 {
                 return Err(ctx.unsupported(Errno::EINVAL, format_args!("pipe2 flags {flags:#o}")));
             }
             let (r, w) = ends(flags & O_NONBLOCK);
             let cloexec = flags & O_CLOEXEC != 0;
-            let rfd = this.fds.install(r, cloexec)?;
-            let wfd = match this.fds.install(w, cloexec) {
+            let rfd = this.install(r, cloexec)?;
+            let wfd = match this.install(w, cloexec) {
                 Ok(fd) => fd,
                 Err(e) => {
-                    let _ = this.fds.remove(rfd);
+                    let _ = this.remove(rfd);
                     return Err(e);
                 }
             };

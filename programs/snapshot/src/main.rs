@@ -42,14 +42,13 @@ fn syscalls(p: &'static Process, fds: &'static Fds, files: &'static Files) {
     purebin_posix::process::startup(p);
     purebin_posix::mem::heap(p);
     purebin_posix::fd::io(p, fds);
-    let pipes = purebin_posix::pipe::Pipes::new(fds);
     let poll = purebin_posix::poll::Poll::new(fds);
     poll.register_epoll(p);
     purebin_machine::syscalls!(p, {
         OPENAT         => files.openat(),
         MKDIRAT        => files.mkdirat(),
         EVENTFD2       => poll.eventfd2(),
-        PIPE2          => pipes.pipe2(),
+        PIPE2          => fds.pipe2(),
         NANOSLEEP      => purebin_posix::thread::nanosleep,
         MPROTECT       => purebin_posix::ignore,
         RT_SIGPROCMASK => purebin_posix::signal::rt_sigprocmask_ignore,

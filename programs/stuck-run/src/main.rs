@@ -14,12 +14,11 @@ purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     let tool = Tool::new(k, "/bin/stuck", &["/src"], |p, fds, files| {
-        let pipes = purebin_posix::pipe::Pipes::new(fds);
         purebin_posix::process::startup(p);
         purebin_posix::fd::io(p, fds);
         purebin_machine::syscalls!(p, {
             OPENAT => files.openat(),
-            PIPE2  => pipes.pipe2(),
+            PIPE2  => fds.pipe2(),
         });
     }).files("/bin", purebin_posix::fs::Tree::empty().file("/stuck", purebin_machine::include_aligned!("../bin/stuck")));
     let src = purebin_posix::fs::Source::new();

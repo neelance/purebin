@@ -31,7 +31,6 @@ extern crate alloc;
 use purebin_machine::{Kernel, Process};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree};
-use purebin_posix::pipe::Pipes;
 use purebin_posix::poll::Poll;
 use purebin_posix::run::{In, Run, Tool};
 
@@ -114,7 +113,7 @@ impl Node {
             // kernel (randomness is deterministic, the clock starts at
             // boot, there are no sockets, the files are what `files` has
             // mounted).
-            let (poll, pipes) = (Poll::new(fds), Pipes::new(fds));
+            let poll = Poll::new(fds);
             // The dynamic loader: open, read and map each library.
             purebin_posix::fs::glibc(p, fds, files);
             purebin_machine::syscalls!(p, {
@@ -167,7 +166,7 @@ impl Node {
                 // libuv's event loop: epoll, an eventfd and pipes for wake-ups;
                 // without io_uring it uses epoll and its thread pool.
                 EVENTFD2        => poll.eventfd2(),
-                PIPE2           => pipes.pipe2(),
+                PIPE2           => fds.pipe2(),
                 IO_URING_SETUP  => purebin_posix::unavailable,
 
                 // Output: stdio checks (not a terminal, so stdout is written synchronously).

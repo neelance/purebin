@@ -19,7 +19,6 @@ fn setup(k: &mut Kernel) {
     let fds = purebin_posix::fd::Fds::new(p);
     let files = purebin_posix::fs::Files::new(fds, root);
     let poll = purebin_posix::poll::Poll::new(fds);
-    let pipes = purebin_posix::pipe::Pipes::new(fds);
 
     // Static musl C.
     purebin_posix::process::startup(p);
@@ -55,7 +54,7 @@ fn setup(k: &mut Kernel) {
         MKDIRAT         => files.mkdirat(),
         GETDENTS64      => fds.getdents64(),
         RENAMEAT        => files.renameat(),
-        PIPE2           => pipes.pipe2(),
+        PIPE2           => fds.pipe2(),
         FTRUNCATE       => fds.ftruncate(),
     });
     poll.register_epoll(p); // epoll_create1, epoll_ctl, epoll_pwait

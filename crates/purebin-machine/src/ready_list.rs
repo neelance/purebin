@@ -107,7 +107,7 @@
     r!(nr::TGKILL, purebin_posix::thread::tgkill_drop_sigurg, "drops SIGURG (Go's preemption request); other signals UNSUPPORTED"),
     r!(nr::TKILL, purebin_posix::thread::tgkill_drop_sigurg, "drops SIGURG (Go's preemption request); other signals UNSUPPORTED"),
     // Waiting for events.
-    b!(nr::PIPE2, pipes.pipe2(), purebin_posix::pipe::Pipes, PIPES, "O_CLOEXEC, O_NONBLOCK; 64 KiB; a partial blocking write returns a short count"),
+    b!(nr::PIPE2, fds.pipe2(), purebin_posix::fd::Fds, FDS, "O_CLOEXEC, O_NONBLOCK; 64 KiB; a partial blocking write returns a short count"),
     // TCP between programs in the kernel (loopback, IPv4).
     b!(nr::SOCKET, sockets.socket(), purebin_net::Sockets, SOCKETS, "AF_INET + SOCK_STREAM; other domains EAFNOSUPPORT"),
     b!(nr::BIND, sockets.bind(), purebin_net::Sockets, SOCKETS, "127.x.x.x or 0.0.0.0; port 0 picks one from 32768"),
