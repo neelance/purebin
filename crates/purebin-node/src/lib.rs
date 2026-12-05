@@ -157,7 +157,7 @@ impl Node {
                 READLINKAT      => files.readlinkat(),
                 // Its script and the modules it requires (statx on each candidate path).
                 STATX           => files.statx(),
-                GETCWD          => purebin_posix::fs::getcwd,
+                GETCWD          => files.getcwd(), // `/` unless its setup or a chdir moved it
                 UNAME           => purebin_posix::process::uname,
                 SYSINFO         => purebin_posix::process::sysinfo,
 
