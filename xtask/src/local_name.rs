@@ -1,4 +1,4 @@
-//! The kernel's address under a name, `<program>.local`, while it runs:
+//! The kernel's address under a name, `<program>.local`, while it runs,
 //! announced over multicast DNS by macOS's `dns-sd` (no root, nothing to
 //! set up). A second kernel of the same program gets `<program>-2.local`,
 //! and so on. When `dns-sd` stops, the name goes away.
@@ -21,8 +21,8 @@ pub(crate) struct LocalName {
     dns_sd: Child,
 }
 
-/// Announces `ip` as `<program>.local` (or `<program>-<n>.local` if that's
-/// taken), with an HTTP service at `port`; `None` if `dns-sd` isn't there
+/// Announces `ip` as `<program>.local`, or `<program>-<n>.local` if that's
+/// taken, with an HTTP service at `port`. `None` if `dns-sd` isn't there
 /// or no name could be had.
 pub(crate) fn announce(program: &str, ip: &str, port: u16) -> Option<LocalName> {
     let label: String = program
@@ -58,7 +58,8 @@ pub(crate) fn announce(program: &str, ip: &str, port: u16) -> Option<LocalName> 
             .spawn()
             .ok()?;
         stop::child(child.id());
-        // Its lines, read on a thread (they're drained for as long as it runs).
+        // Its lines, read on a thread, which drains them for as long as it
+        // runs.
         let (tx, rx) = mpsc::channel();
         let out = child.stdout.take().unwrap();
         thread::spawn(move || {

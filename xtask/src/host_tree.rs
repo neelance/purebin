@@ -1,45 +1,48 @@
-//! Host directories as Merkle trees (`purebin_host::host_dir!`): xtask
-//! hashes each directory a kernel declares, writes every directory's
-//! listing as an object named by its hash (`target/purebin-cache/host-trees`,
-//! kept: the same listing is written once), and each directory's root hash
-//! in a file named by its 9P tag (in the boot's temporary directory).
-//! FSEvents (through `notify`) tells it what changes while the kernel
-//! runs: it hashes again what changed, writes the new listings, then the
-//! new root. The kernel
-//! reads both over 9P (`pbtrees`, `pbroots`; `purebin-host`'s `dir.rs`)
-//! and the files' bytes from the directory itself, checked against their
-//! hashes.
+//! Host directories as Merkle trees (`purebin_host::host_dir!`). xtask
+//! hashes each directory a kernel declares and writes every directory's
+//! listing as an object named by its hash, in
+//! `target/purebin-cache/host-trees`. Objects are kept, so the same
+//! listing is written once. Each directory's root hash goes in a file
+//! named by its 9P tag, in the boot's temporary directory. FSEvents
+//! (through `notify`) says what changes while the kernel runs; xtask
+//! hashes again what changed, writes the new listings, then the new root.
+//! The kernel reads both over 9P (`pbtrees`, `pbroots`; `purebin-host`'s
+//! `dir.rs`) and the files' bytes from the directory itself, checked
+//! against their hashes.
 //!
-//! A directory's hash is `purebin_posix::fs::Tree`'s: SHA-256 of `d\0` and,
-//! per entry sorted by name, the name, `\0` and the entry's hash; a file's
-//! of `fx\0` (any `x` bit) or `f-\0` and its bytes' SHA-256; a link's of
+//! A directory's hash is `purebin_posix::fs::Tree`'s: the SHA-256 of `d\0`
+//! and, per entry sorted by name, the name, `\0` and the entry's hash. A
+//! file's is the SHA-256 of `f\0` and its bytes' SHA-256; a link's of
 //! `l\0` and its target. A listing has a line per entry, sorted by name,
-//! fields separated by tabs (`\`, tab and newline in names and targets
-//! escaped as `\\`, `\t`, `\n`): `f name x|- size sha256`, `d name hash`,
-//! `l name target`. Other kinds (sockets, pipes) and what can't be read
-//! are left out.
+//! its fields separated by tabs: `f name size sha256`, `d name hash`, or
+//! `l name target`. `\`, tab and newline in names and targets are escaped
+//! as `\\`, `\t`, `\n`. Other kinds (sockets, pipes) and what can't be
+//! read are left out.
 //!
 //! A directory may have only some of its files: those a command the
-//! kernel names prints (its [`Lister`], e.g. `git ls-files` for
-//! `host_dir!(.., git_files)`), run in the directory; directories with
-//! none of them aren't there. xtask knows nothing of what the command
-//! is: it runs it, as it runs a kernel's build scripts.
+//! kernel names (its [`Lister`], e.g. `git ls-files` for `host_dir!(..,
+//! git_files)`) prints, run in the directory. Directories with none of
+//! them aren't there. xtask knows nothing of what the command is: it runs
+//! it, as it runs a kernel's build scripts.
 //!
 //! Both kinds go one way: a listing of paths (the command's, or a walk of
 //! the directory by several threads), then the files hashed in parallel
 //! and put into the tree. On a change, what is at each path that changed
-//! is listed again and replaces what was there (everything, after dropped
-//! events, or when a changed path matches one of the lister's patterns).
+//! is listed again and replaces what was there. Everything is, after
+//! dropped events or when a changed path matches one of the lister's
+//! patterns.
 //!
 //! `xtask run` begins the scan before it builds the kernel, for the
-//! directories its last build declared ([`begin`]): taken if the new
+//! directories its last build declared ([`begin`]). It's taken if the new
 //! build declares the same, else done again.
 //!
 //! A file's hash is kept by path, with its inode, size, mtime and ctime
-//! (`target/purebin-cache/host-hashes`): hashed again only if one of those
-//! changed. Shortcuts: listings are never deleted; a change FSEvents
-//! reports late (its latency, 10 ms) can be missed by a program that
-//! exits right after it (its result stands until the root changes).
+//! (`target/purebin-cache/host-hashes`), and hashed again only if one of
+//! those changed.
+//!
+//! Shortcuts: listings are never deleted. A change FSEvents reports late
+//! (its latency, 10 ms) can be missed by a program that exits right after
+//! it; its result stands until the root changes.
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
@@ -58,8 +61,8 @@ use sha2::{Digest, Sha256};
 
 use crate::hex;
 
-/// A host directory a kernel declares: where, its 9P tag, and, with only
-/// some of its files, what lists them.
+/// A host directory a kernel declares: where, its 9P tag, and what lists
+/// its files if it has only some.
 #[derive(Clone, PartialEq)]
 pub(crate) struct Dir {
     pub path: PathBuf,
@@ -70,27 +73,27 @@ pub(crate) struct Dir {
 /// The command a kernel names to list a directory's files.
 #[derive(Clone, PartialEq)]
 pub(crate) struct Lister {
-    /// The command and its arguments; run in the directory, it prints the
-    /// files' paths (relative), each ended by NUL. For some paths only,
-    /// they are appended, each after `path_prefix`.
+    /// The command and its arguments. Run in the directory, it prints the
+    /// files' relative paths, each ended by NUL. To list only some paths,
+    /// they're appended, each after `path_prefix`.
     pub argv: Vec<String>,
     pub path_prefix: Vec<u8>,
-    /// A change at a path one of these matches lists everything again
-    /// (`*`: any bytes within a name, `**/`: any directories, a final
-    /// `/**`: anything under).
+    /// A change at a path one of these matches lists everything again.
+    /// `*` is any bytes within a name, `**/` any directories, a final
+    /// `/**` anything under.
     pub relist: Vec<Vec<u8>>,
 }
 
-/// The directories being watched; stops watching and saves the hashes on
+/// The directories being watched. Stops watching and saves the hashes on
 /// drop.
 pub(crate) struct Watched {
-    /// Each directory's watcher, and the thread applying its events (it
-    /// ends once the watcher is dropped).
+    /// Each directory's watcher, and the thread applying its events, which
+    /// ends once the watcher is dropped.
     watchers: Vec<(notify::RecommendedWatcher, JoinHandle<()>)>,
     hashes: Arc<Mutex<Hashes>>,
 }
 
-/// The directories being watched, hashed, their roots not written yet.
+/// The directories being watched and hashed, their roots not written yet.
 struct Scanned {
     watched: Watched,
     shares: Vec<Arc<Share>>,
@@ -103,18 +106,18 @@ type Early = (Vec<Dir>, JoinHandle<Result<Scanned, String>>);
 
 static EARLY: Mutex<Option<Early>> = Mutex::new(None);
 
-/// Begins hashing and watching `shares` in the background (those the
-/// kernel's last build declared, while it's built again): [`start`] takes
-/// the result if the kernel declares the same.
+/// Begins hashing and watching `shares`, those the kernel's last build
+/// declared, in the background while it's built again. [`start`] takes the
+/// result if the kernel declares the same.
 pub(crate) fn begin(shares: Vec<Dir>, cache_dir: &Path) {
     let (s, cache_dir) = (shares.clone(), cache_dir.to_path_buf());
     let thread = thread::spawn(move || scan_all(&s, &cache_dir));
     *EARLY.lock().unwrap() = Some((shares, thread));
 }
 
-/// Hashes the shared directories (each with its 9P tag), writes their
-/// listings into `cache_dir`'s `host-trees` and their roots into `tmp`'s
-/// `roots`, and watches them. Returns the two directories to share.
+/// Hashes the shared directories, writes their listings into
+/// `cache_dir`'s `host-trees` and their roots into `tmp`'s `roots`, and
+/// watches them. Returns the two directories to share.
 pub(crate) fn start(
     shares: &[Dir],
     cache_dir: &Path,
@@ -125,7 +128,8 @@ pub(crate) fn start(
         Some((s, thread)) if s == shares => thread
             .join()
             .map_err(|_| "host directories: the scan panicked".to_string())?,
-        // Not those (or none): stopped, and done now.
+        // An early scan of other directories, or none: stopped, and done
+        // now.
         other => {
             drop(other.map(|(_, thread)| thread.join()));
             scan_all(shares, cache_dir)
@@ -212,7 +216,7 @@ struct Share {
 
 impl Share {
     /// Writes the listings of directories changed since the last time,
-    /// then the root's hash (once there's a file for it).
+    /// then the root's hash, once there's a file for it.
     fn publish(&self, tree: &mut Node) -> Result<(), String> {
         let root = tree.hash(&self.objects)?;
         match &*self.root_file.lock().unwrap() {
@@ -221,9 +225,8 @@ impl Share {
         }
     }
 
-    /// The watcher's events: what is at the paths that changed listed and
-    /// taken again (everything, after dropped events or a change at a path
-    /// the lister's patterns match), then the root published.
+    /// Takes the watcher's events: lists again what is at the paths that
+    /// changed and puts it into the tree, then publishes the root.
     fn changed(&self, events: Vec<notify::Result<notify::Event>>) {
         let mut all = events
             .iter()
@@ -241,7 +244,7 @@ impl Share {
                     .is_some_and(|l| l.relist.iter().any(|g| glob(g, &rel)));
             paths.push(rel);
         }
-        // Each path once, none under another; many at once: all.
+        // Each path once, none under another; with many at once, all.
         paths.sort();
         paths.dedup_by(|p, kept| under(p, kept));
         if all || paths.len() > 1000 {
@@ -259,7 +262,8 @@ impl Share {
             if p.is_empty() {
                 *tree = Node::empty();
             } else {
-                // Only listed files: no directory without one.
+                // With only listed files, no directory is there without
+                // one.
                 tree.put(p, None, self.lister.is_some());
             }
         }
@@ -270,20 +274,21 @@ impl Share {
     }
 }
 
-/// Whether relative path `p` is `at` or under it (`at` empty: the root).
+/// Whether relative path `p` is `at` or under it. An empty `at` is the
+/// root.
 fn under(p: &[u8], at: &[u8]) -> bool {
     at.is_empty() || p == at || (p.starts_with(at) && p[at.len()] == b'/')
 }
 
-/// What a listing found at a path (relative to the directory), with its
+/// What a listing found at a path relative to the directory, with its
 /// metadata if the listing read it.
 struct Found {
     path: Vec<u8>,
     meta: Option<Metadata>,
 }
 
-/// What is in `dir` at `paths` (relative; the root: empty): what `lister`
-/// prints there, else everything (directories too).
+/// What is in `dir` at relative `paths`, the root being empty: what
+/// `lister` prints there, else everything, directories too.
 fn list(dir: &Path, lister: Option<&Lister>, paths: &[Vec<u8>]) -> Result<Vec<Found>, String> {
     let Some(lister) = lister else {
         return Ok(walk(dir, paths));
@@ -295,7 +300,7 @@ fn list(dir: &Path, lister: Option<&Lister>, paths: &[Vec<u8>]) -> Result<Vec<Fo
         .collect())
 }
 
-/// The paths `lister` prints in `dir` (all, or at `paths`), sorted.
+/// The paths `lister` prints in `dir`, all or at `paths`, sorted.
 fn listed(dir: &Path, lister: &Lister, paths: Option<&[Vec<u8>]>) -> Result<Vec<Vec<u8>>, String> {
     let name = lister.argv.join(" ");
     let mut cmd = Command::new(&lister.argv[0]);
@@ -341,8 +346,8 @@ fn glob(pattern: &[u8], p: &[u8]) -> bool {
     }
 }
 
-/// Everything at `paths` in `dir` (a directory, what's under it too),
-/// walked by several threads.
+/// Everything at `paths` in `dir`, and under a directory, walked by
+/// several threads.
 fn walk(dir: &Path, paths: &[Vec<u8>]) -> Vec<Found> {
     let found = Mutex::new(Vec::new());
     // Directories to read, and how many are being read.
@@ -418,11 +423,11 @@ fn walk(dir: &Path, paths: &[Vec<u8>]) -> Vec<Found> {
     found.into_inner().unwrap()
 }
 
-/// Puts what was `found` in `dir` into `tree`: files hashed in parallel
-/// unless their hash is kept, links, directories (a submodule git lists:
-/// empty). Returns the bytes hashed.
+/// Puts what was `found` in `dir` into `tree`: files, hashed in parallel
+/// unless their hash is kept, links, and directories (empty for a
+/// submodule git lists). Returns the bytes hashed.
 fn fill(tree: &mut Node, dir: &Path, mut found: Vec<Found>, hashes: &Mutex<Hashes>) -> u64 {
-    // In path order: a directory before what's in it.
+    // In path order, a directory before what's in it.
     found.sort_by(|a, b| a.path.cmp(&b.path));
     found.dedup_by(|a, b| a.path == b.path);
     let hashed = AtomicU64::new(0);
@@ -452,8 +457,8 @@ fn fill(tree: &mut Node, dir: &Path, mut found: Vec<Found>, hashes: &Mutex<Hashe
     hashed.into_inner()
 }
 
-/// What is at `path` (`meta`: its metadata, if read): a file (hashed
-/// unless its hash is kept), a link, or a directory (empty).
+/// What is at `path`, `meta` its metadata if read: a file, hashed unless
+/// its hash is kept, a link, or an empty directory.
 fn node_at(
     path: &Path,
     meta: Option<&Metadata>,
@@ -497,8 +502,8 @@ fn node_at(
     Some(Node::File { size: m.len(), sha })
 }
 
-/// The tree of `dir` (only the files `lister` prints, if any). Returns the
-/// bytes hashed too.
+/// The tree of `dir`, with only the files `lister` prints if any, and the
+/// bytes hashed.
 fn scan(
     dir: &Path,
     lister: Option<&Lister>,
@@ -509,7 +514,7 @@ fn scan(
     Ok((tree, hashed))
 }
 
-/// Threads for a scan: not every CPU, as more stat no faster and slow the
+/// Threads for a scan. Not every CPU: more stat no faster and slow the
 /// kernel's build, which runs meanwhile (`begin`).
 fn threads() -> usize {
     thread::available_parallelism()
@@ -523,7 +528,7 @@ enum Node {
         sha: [u8; 32],
     },
     Link(Vec<u8>),
-    /// Its entries, and its hash once computed (cleared when one changes).
+    /// Its entries, and its hash once computed, cleared when one changes.
     Dir {
         entries: BTreeMap<Vec<u8>, Node>,
         hash: Option<[u8; 32]>,
@@ -538,9 +543,10 @@ impl Node {
         }
     }
 
-    /// Puts `node` at `path` (relative, `/`-separated; `None`: removes
-    /// what is there), directories made on the way, their hashes cleared;
-    /// with `prune`, directories a removal leaves empty go too.
+    /// Puts `node` at relative, `/`-separated `path`, or with `None`
+    /// removes what is there. Directories are made on the way, and their
+    /// hashes cleared. With `prune`, directories a removal leaves empty go
+    /// too.
     fn put(&mut self, path: &[u8], node: Option<Node>, prune: bool) {
         let Node::Dir { entries, hash } = self else {
             return;
@@ -582,7 +588,8 @@ impl Node {
         }
     }
 
-    /// Its hash; a directory's listing written to `objects` when computed.
+    /// Its hash. A directory's listing is written to `objects` when its
+    /// hash is computed.
     fn hash(&mut self, objects: &Path) -> Result<[u8; 32], String> {
         Ok(match self {
             Node::File { sha, .. } => digest(&[b"f\0", sha]),
@@ -649,8 +656,8 @@ impl Stamp {
     }
 }
 
-/// A file's bytes' SHA-256, with its stamp from before and after reading
-/// it (the same: it didn't change meanwhile).
+/// A file's bytes' SHA-256, with its stamp, which is the same before and
+/// after reading it: the file didn't change meanwhile.
 fn hash_file(path: &Path) -> Option<(Stamp, [u8; 32])> {
     use std::io::Read;
     for _ in 0..3 {
@@ -672,8 +679,8 @@ fn hash_file(path: &Path) -> Option<(Stamp, [u8; 32])> {
     None
 }
 
-/// Files' hashes by path, with their stamps (`host-hashes`: a line per
-/// file, `ino size mtime mtime_ns ctime ctime_ns sha256 path`).
+/// Files' hashes by path, with their stamps. The file `host-hashes` has a
+/// line per file: `ino size mtime mtime_ns ctime ctime_ns sha256 path`.
 struct Hashes {
     file: PathBuf,
     map: HashMap<PathBuf, (Stamp, [u8; 32])>,
@@ -743,13 +750,14 @@ impl Hashes {
     }
 }
 
-/// Writes `file` through a temporary file and a rename (readers see the
-/// old or the new contents); unless `replace`, not if it exists.
+/// Writes `file` through a temporary file and a rename, so readers see the
+/// old or the new contents. Unless `replace`, not if it exists.
 fn write_new(file: &Path, data: &[u8], replace: bool) -> Result<(), String> {
     if !replace && file.exists() {
         return Ok(());
     }
-    // A name of its own: other threads and processes write the same files.
+    // A name of its own, since other threads and processes write the same
+    // files.
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let tmp = file.with_file_name(format!(
@@ -793,9 +801,9 @@ fn unhex(s: &[u8]) -> Option<[u8; 32]> {
     Some(out)
 }
 
-/// Watches a share's directory (`notify`: FSEvents on macOS, events per
-/// file, 10 ms of latency); a thread applies its events in batches, what
-/// came meanwhile at once.
+/// Watches a share's directory with `notify`: FSEvents on macOS, events
+/// per file, 10 ms of latency. A thread applies its events in batches,
+/// what came meanwhile at once.
 fn watch(share: Arc<Share>) -> Result<(notify::RecommendedWatcher, JoinHandle<()>), String> {
     use notify::Watcher;
     let (tx, rx) = mpsc::channel();
@@ -892,9 +900,9 @@ mod tests {
         fs::remove_dir_all(&base).unwrap();
     }
 
-    /// With only git's files: after each edit, the root is what git's
-    /// listing of the directory gives (a file added in an ignored
-    /// directory changes nothing).
+    /// With only git's files, after each edit, the root is what git's
+    /// listing of the directory gives. A file added in an ignored directory
+    /// changes nothing.
     #[test]
     fn git_files_follow_git() {
         let base = env::temp_dir().join(format!("purebin-host-tree-git-{}", process::id()));

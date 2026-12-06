@@ -1,26 +1,30 @@
-//! The action cache's remote cache ([`open`](crate::open)):
-//! the REAPI messages the cache sends (encoded here, with prost), and the
-//! kernel's end of the proxy program (`bin/cache-proxy`, built from
-//! `user/`), which only carries gRPC calls to the remote cache and their
-//! answers back.
+//! The action cache's remote cache ([`open`](crate::open)): the REAPI
+//! messages the cache sends, encoded here with prost, and the kernel's end
+//! of the proxy program (`bin/cache-proxy`, built from `user/`). The proxy
+//! only carries gRPC calls to the remote cache and their answers back.
 //!
-//! A batch of calls is a file the kernel makes (`BatchFile`, page
-//! frames): the proxy has it open (its descriptor is an argument) and
-//! maps it, so the requests' bytes aren't copied to it. Its format: `u32`
-//! count, then per call `u16` path length and path
-//! (`/build.bazel.remote.execution.v2.ActionCache/GetActionResult`),
-//! `u64` size of the blob a compressed ByteStream read returns (0 for
-//! every other call: the proxy decompresses it, answering one
-//! `ReadResponse` with the blob), `u64` body length and body (the request
-//! messages, gRPC-framed: `u8` 0, `u32` length, message). The kernel says a batch is there over a
-//! connection the proxy made to it (`u64` the batch's length); the
-//! proxy does every call at once and writes each answer as it comes,
-//! with one `write`, to another file the kernel made (`AnswerFile`, its
-//! descriptor the next argument): `u32` the call's index, `u32` gRPC
-//! status (0 OK; 14 the remote cache wasn't reached), `u32` count of
-//! response messages, each `u64` length and the message. Then it says so
-//! on the connection (`u64` the answer's length); the kernel reads it
-//! where it is. One batch at a time.
+//! A batch of calls is a file the kernel makes in page frames
+//! (`BatchFile`). The proxy has it open (its descriptor is an argument)
+//! and maps it, so the requests' bytes aren't copied to it. Its format:
+//! `u32` count, then per call:
+//! - `u16` path length and path
+//!   (`/build.bazel.remote.execution.v2.ActionCache/GetActionResult`);
+//! - `u64` size of the blob a compressed ByteStream read returns, 0 for
+//!   every other call (the proxy decompresses it, answering one
+//!   `ReadResponse` with the blob);
+//! - `u64` body length and body: the request messages, gRPC-framed (`u8`
+//!   0, `u32` length, message).
+//!
+//! The kernel says a batch is there over a connection the proxy made to
+//! it (`u64` the batch's length). The proxy makes every call at once and
+//! writes each answer as it comes, with one `write`, to another file the
+//! kernel made (`AnswerFile`, its descriptor the next argument):
+//! - `u32` the call's index;
+//! - `u32` gRPC status (0 OK; 14 the remote cache wasn't reached);
+//! - `u32` count of response messages, each `u64` length and message.
+//!
+//! Then it says so on the connection (`u64` the answer's length), and the
+//! kernel reads the answer where it is. One batch at a time.
 
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
@@ -40,8 +44,9 @@ use purebin_posix::poll::Poll;
 use purebin_posix::{fd, mem, process, random, signal, thread, time};
 
 /// Where the remote cache is, from inside the VM: the Mac, at gvproxy's
-/// address for it, and the port xtask started it on (`opt/purebin/remote-cache`).
-/// Not an `outbound!` record: xtask starts it for `host_cache!`'s.
+/// address for it, and the port xtask started it on
+/// (`opt/purebin/remote-cache`). Not an `outbound!` record: xtask starts it
+/// for `host_cache!`'s.
 const HOST: &str = "10.0.2.100";
 
 /// The port the kernel listens on for the proxy, in the harness's `Net`.
@@ -49,14 +54,14 @@ const PORT: u16 = 9092;
 
 /// gRPC status: not found.
 pub(crate) const NOT_FOUND: u32 = 5;
-/// gRPC status: the remote cache wasn't reached (or the proxy is gone).
+/// gRPC status: the remote cache wasn't reached, or the proxy is gone.
 pub(crate) const UNAVAILABLE: u32 = 14;
 
-/// The REAPI and ByteStream messages the cache uses (field numbers as in
-/// `build/bazel/remote/execution/v2/remote_execution.proto` and
-/// `google/bytestream/bytestream.proto`). The requests carrying a blob's
-/// bytes are encoded by hand (`update_blobs`, `write_request`): the bytes
-/// go straight into the batch.
+/// The REAPI and ByteStream messages the cache uses, with field numbers as
+/// in `build/bazel/remote/execution/v2/remote_execution.proto` and
+/// `google/bytestream/bytestream.proto`. The requests carrying a blob's
+/// bytes are encoded by hand (`update_blobs`, `write_request`), so the
+/// bytes go straight into the batch.
 pub(crate) mod msg {
     use alloc::string::String;
     use alloc::vec::Vec;
@@ -198,8 +203,8 @@ pub(crate) fn digest(hash: &[u8], size: u64) -> msg::Digest {
 }
 
 /// A record's key as an action digest: the key (a SHA-256, hex) with a
-/// nominal size (the server looks records up by hash; size 0 is only for
-/// the empty blob's).
+/// nominal size of 1. The server looks records up by hash, and size 0 is
+/// only for the empty blob's.
 pub(crate) fn record_digest(key: &[u8]) -> msg::Digest {
     digest(key, 1)
 }
@@ -260,17 +265,18 @@ pub(crate) fn write_request(body: &mut Vec<u8>, head: &msg::WriteHead, data: &[u
     });
 }
 
-/// A call: a method's path and its request messages (gRPC-framed).
+/// A call: a method's path and its request messages, gRPC-framed.
 pub(crate) struct Call {
     pub path: &'static str,
     pub body: Vec<u8>,
-    /// A ByteStream read of a zstd-compressed blob (`compressed-blobs/zstd/`):
-    /// the blob's size, which the proxy decompresses it to; else 0.
+    /// For a ByteStream read of a zstd-compressed blob
+    /// (`compressed-blobs/zstd/`), the size the proxy decompresses it to;
+    /// else 0.
     pub unzstd: u64,
 }
 
-/// A call's answer: its gRPC status and response messages (where they
-/// are in the batch's answers).
+/// A call's answer: its gRPC status, and where its response messages are
+/// in the batch's answers.
 pub(crate) struct Reply {
     pub status: u32,
     answers: Rc<Vec<u8>>,
@@ -292,8 +298,8 @@ impl Reply {
     }
 }
 
-/// The answers the proxy wrote (one `write` each) and the kernel hasn't
-/// taken yet: each taken once the proxy says it's there.
+/// The answers the proxy wrote, one `write` each, that the kernel hasn't
+/// taken yet. Each is taken once the proxy says it's there.
 struct AnswerFile(RefCell<VecDeque<Vec<u8>>>);
 
 impl OpenFile for AnswerFile {
@@ -317,7 +323,7 @@ impl OpenFile for AnswerFile {
 }
 
 /// The batch file the proxy maps: the current batch's bytes, in page
-/// frames (`mmap` maps them in place).
+/// frames that `mmap` maps in place.
 struct BatchFile(RefCell<Bytes>);
 
 impl OpenFile for BatchFile {
@@ -346,7 +352,7 @@ pub(crate) struct Remote {
     conn: RefCell<Option<KernelConn>>,
     file: Rc<BatchFile>,
     answers: Rc<AnswerFile>,
-    /// Bytes for the proxy not taken yet (the notice of a batch).
+    /// Bytes for the proxy not taken yet: the notice of a batch.
     out: RefCell<Vec<u8>>,
     /// Bytes from the proxy not parsed yet.
     input: RefCell<Vec<u8>>,
@@ -369,8 +375,8 @@ impl Remote {
             .listen_in_kernel(PORT)
             .expect("cache: the proxy's port is taken");
         let file = Rc::new(BatchFile(RefCell::new(Bytes::EMPTY)));
-        // Its descriptor for the batch file is 3 (after stdin, stdout
-        // and stderr: checked below).
+        // Its descriptor for the batch file is 3, after stdin, stdout and
+        // stderr; checked below.
         let port = kernel_args::from_host(b"opt/purebin/remote-cache")
             .and_then(|t| str::from_utf8(&t).ok()?.trim().parse::<u16>().ok())
             .expect("cache: no remote cache port from xtask");
@@ -440,8 +446,8 @@ impl Remote {
         self.flight.borrow().is_some()
     }
 
-    /// Sends a batch of `calls` (none in flight): their bytes become the
-    /// batch file. False if RAM is short (nothing sent).
+    /// Sends a batch of `calls` while none is in flight: their bytes become
+    /// the batch file. False, sending nothing, if RAM is short.
     pub(crate) fn send(&self, calls: &[Call]) -> bool {
         assert!(!self.busy());
         let len = 4 + calls
@@ -474,8 +480,8 @@ impl Remote {
         true
     }
 
-    /// Moves bytes both ways; each answer that came to `answer` (with its
-    /// call's index). True if anything moved.
+    /// Moves bytes both ways and gives each answer that came to `answer`,
+    /// with its call's index. True if anything moved.
     pub(crate) fn pump(&self, answer: &mut dyn FnMut(usize, Reply)) -> bool {
         let mut moved = false;
         let mut conn = self.conn.borrow_mut();

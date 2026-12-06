@@ -1,7 +1,8 @@
-//! Files fetched from the internet, pinned by hash: [`download`] (single
-//! files, fetched by a restricted curl), [`nix`]
-//! (store paths and their closures from cache.nixos.org), and [`mirror`]
-//! (a server's immutable files over plain HTTP in a `Net`, cached by URL).
+//! Files fetched from the internet, pinned by hash:
+//! - [`download`]: single files, fetched by a restricted curl.
+//! - [`nix`]: store paths and their closures from cache.nixos.org.
+//! - [`mirror`]: a server's immutable files over plain HTTP in a `Net`,
+//!   cached by URL.
 
 #![no_std]
 
@@ -18,11 +19,11 @@ use purebin_posix::poll::Poll;
 use purebin_posix::random::{Entropy, HostEntropy};
 use purebin_posix::{thread, time};
 
-/// Registers on `p` what an HTTPS client (curl, git's helper: glibc,
-/// OpenSSL) needs to fetch: its connections through `sockets` (to the
-/// hosts the caller allowed), waiting on them (`ppoll`, `pselect6`,
-/// epoll, an eventfd to wake itself), the host's clock (certificate
-/// dates), real randomness (TLS keys), threads.
+/// Registers on `p` what an HTTPS client built on glibc and OpenSSL (curl,
+/// git's helper) needs to fetch: its connections through `sockets`, to the
+/// hosts the caller allowed; waiting on them (`ppoll`, `pselect6`, epoll,
+/// an eventfd to wake itself); the host's clock, for certificate dates;
+/// real randomness, for TLS keys; and threads.
 pub fn https(
     p: &'static Process,
     fds: &'static Fds,

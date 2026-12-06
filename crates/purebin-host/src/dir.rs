@@ -7,44 +7,44 @@
 //! ```
 //!
 //! [`host_dir!`](crate::host_dir) declares the directory in the harness:
-//! its path (relative to the current file) goes into a section of the
-//! kernel image (`.purebin_host_dirs`), and xtask reads it from there to
-//! share the directory with QEMU. Nothing else decides what a kernel sees
-//! of the host.
+//! its path, relative to the current file, goes into the kernel image's
+//! `.purebin_host_dirs` section, where xtask reads it to share the
+//! directory with QEMU. Nothing else decides what a kernel sees of the
+//! host.
 //!
 //! With a list command (`host_dir!(path, list = [..], ..)`) the directory
-//! has only the files the command prints; xtask runs it on the host, in
-//! the directory (as it runs a kernel's build scripts), and knows nothing
-//! else of it. `host_dir!(path, git_files)` is such a command: only the
-//! files git lists (tracked, and untracked unless ignored; not `.git`).
+//! has only the files the command prints. xtask runs it on the host, in
+//! the directory, as it runs a kernel's build scripts, and knows nothing
+//! else of it. `host_dir!(path, git_files)` is such a command.
 //!
 //! xtask hashes the directory as a Merkle tree (`xtask/src/host_tree.rs`):
 //! each directory's listing an object named by its hash, the root's hash
 //! in a file, written again when FSEvents says something changed. All
-//! three are shared over 9P2000.L (QEMU's `virtio-9p-device`, read-only;
+//! three are shared read-only over 9P2000.L (QEMU's `virtio-9p-device`;
 //! the transport is `virtio-drivers`' `VirtIO9p`, the client `p9`): the
-//! directory itself (its tag the record's), the listings (`pbtrees`) and
-//! the roots (`pbroots`, a file per directory, named by its tag). The
-//! variable holds the tree of the root it last read
-//! ([`Tree::listed`]): a directory is listed on the first look inside, a
-//! file read from the directory when a program opens it and checked
-//! against its hash. It reads the root again at most every [`CHECK_MS`]
-//! while the kernel polls, and whenever a program exits; a new root is a
-//! new tree, and runs that read what changed run again.
+//! directory itself under the record's tag, the listings as `pbtrees`, the
+//! roots as `pbroots` (a file per directory, named by its tag).
 //!
-//! Programs see what a tree shows: files and directories 0755 (the
-//! host's `x` bits aren't kept), links 0777, owned by root, all
-//! times 2026-01-01 (a program should depend on contents, not on when they
-//! were written), listings sorted by name; sizes are the host's. Sockets
-//! and pipes aren't there.
+//! The variable holds the tree of the root it last read
+//! ([`Tree::listed`]). A directory is listed on the first look inside; a
+//! file is read when a program opens it, and checked against its hash.
+//! The root is read again at most every [`CHECK_MS`] while the kernel
+//! polls, and whenever a program exits. A new root is a new tree, and runs
+//! that read what changed run again.
+//!
+//! Programs see what a tree shows: files and directories 0755 (the host's
+//! `x` bits aren't kept), links 0777, owned by root, listings sorted by
+//! name, sizes the host's. All times are 2026-01-01: a program should
+//! depend on contents, not on when they were written. Sockets and pipes
+//! aren't there.
 //!
 //! Shortcuts: requests are synchronous (the CPU waits for the host, no
-//! other thread runs); a file is copied into RAM when opened. A file that
-//! changed after its root was written doesn't match its hash: the
-//! process reading it is aborted (`Process::abort`; a tool's run retries
-//! it, by then with the new root). A change xtask learns of late
-//! (FSEvents' latency) can miss a program that exits right after it: its
-//! result stands until the new root is read.
+//! other thread runs). A file is copied into RAM when opened. A file that
+//! changed after its root was written doesn't match its hash: the process
+//! reading it is aborted (`Process::abort`), and a tool's run retries it,
+//! by then with the new root. A change xtask learns of late (FSEvents'
+//! latency) can miss a program that exits right after it; its result
+//! stands until the new root is read.
 
 use alloc::boxed::Box;
 use alloc::rc::Rc;
@@ -60,18 +60,18 @@ use purebin_posix::fs::{Fetch, Listed, Listing, Mounted, Tree, Var};
 
 use crate::p9::Client;
 
-/// How often (ms) a host directory's root is read while the kernel
-/// polls, at most.
+/// The shortest interval (ms) between reads of a host directory's root
+/// while the kernel polls.
 pub(crate) const CHECK_MS: u64 = 100;
 
 /// A host directory declared by [`host_dir!`](crate::host_dir): the record
-/// xtask finds in the kernel image. The source file that declared it
-/// (`file!()`), the path relative to that file's directory (256 bytes
-/// each, NUL-padded), the 9P mount tag (32 bytes, derived from the rest),
-/// then which files: the command listing them (512 bytes: its arguments,
-/// each ended by NUL; none: all files), what goes before each path given
-/// to it (32 bytes), and the patterns of paths whose change lists all
-/// again (256 bytes, each ended by NUL).
+/// xtask finds in the kernel image. Its fields: the source file that
+/// declared it (`file!()`) and the path relative to that file's directory
+/// (256 bytes each, NUL-padded); the 9P mount tag (32 bytes, derived from
+/// the rest); the command listing the files (512 bytes, its arguments each
+/// ended by NUL; empty for all files); what goes before each path given to
+/// it (32 bytes); the patterns of paths whose change lists all again (256
+/// bytes, each ended by NUL).
 #[repr(C)]
 pub struct HostDir {
     file: [u8; 256],
@@ -89,11 +89,12 @@ impl HostDir {
         HostDir::listed(file, path, &[], "", &[])
     }
 
-    /// The record for `path` with only the files `list` (a command and its
-    /// arguments) prints, NUL-separated, run in the directory; for the
-    /// paths that changed, each after `path_prefix`, appended to it. A
-    /// change at a path `relist` matches (`*`: within a name, `**/`: any
-    /// directories, `/**`: anything under) lists all again.
+    /// The record for `path` with only the files that `list` (a command and
+    /// its arguments, run in the directory) prints, NUL-separated. For the
+    /// paths that changed, it runs again with them appended, each after
+    /// `path_prefix`. A change at a path a `relist` pattern matches lists
+    /// all again (`*`: within a name, `**/`: any directories, `/**`:
+    /// anything under).
     pub const fn listed(
         file: &str,
         path: &str,
@@ -135,8 +136,7 @@ impl HostDir {
         }
     }
 
-    /// The record for `path` with only the files git lists (see
-    /// [`host_dir!`](crate::host_dir)).
+    /// The record for `path` with only the files git lists.
     pub const fn git_files(file: &str, path: &str) -> HostDir {
         HostDir::listed(
             file,
@@ -190,19 +190,20 @@ const fn joined<const N: usize>(parts: &[&str]) -> [u8; N] {
 }
 
 /// Declares a host directory for [`purebin_host::Host`](crate::Host):
-/// `host_dir!("../share")`, relative to the current file (as for
-/// `include_bytes!`). xtask shares it with QEMU (read-only).
+/// `host_dir!("../share")`, relative to the current file as for
+/// `include_bytes!`. xtask shares it with QEMU, read-only.
 ///
-/// Only some of its files: `host_dir!(path, list = [command and arguments],
-/// path_prefix = "..", relist = [patterns])` ([`HostDir::listed`]): xtask
-/// runs the command in the directory (on the host, as the build does),
-/// and again for the paths that change.
+/// `host_dir!(path, list = [command and arguments], path_prefix = "..",
+/// relist = [patterns])` has only some of its files ([`HostDir::listed`]).
+/// xtask runs the command in the directory, on the host as the build
+/// does, and again for the paths that change.
 ///
-/// `host_dir!("../../..", git_files)`: only the files git lists (`git
-/// ls-files --cached --others --exclude-standard`: tracked, and untracked
-/// unless ignored; not `.git`), as the directory's repository says
-/// (its `.gitignore` files, `.git/info/exclude`, its index; not the
-/// host's git configuration). Directories with none of them aren't there.
+/// `host_dir!("../../..", git_files)` has only the files git lists (`git
+/// ls-files --cached --others --exclude-standard`): tracked ones, and
+/// untracked ones unless ignored, but not `.git`. What counts is what the
+/// directory's repository says (its `.gitignore` files,
+/// `.git/info/exclude`, its index), not the host's git configuration.
+/// Directories with none of these files aren't there.
 #[macro_export]
 macro_rules! host_dir {
     ($path:literal) => {{
@@ -220,10 +221,10 @@ macro_rules! host_dir {
     }};
 }
 
-/// A host directory (see `dir.rs`'s module docs).
+/// A host directory, as a variable holding its trees.
 pub struct Host {
     dir: &'static HostDir,
-    /// The directory itself: the files' bytes.
+    /// The share of the directory itself, for the files' bytes.
     files: &'static RefCell<Client>,
     trees: &'static Trees,
     root: Cell<[u8; 32]>,
@@ -314,8 +315,8 @@ impl Host {
         );
     }
 
-    /// Reads the root again: if it changed, the variable holds its tree.
-    /// True then.
+    /// Reads the root again. If it changed, the variable holds its tree and
+    /// this returns true.
     pub fn check(&self) -> bool {
         self.checked.set(clock::uptime_ns() / 1_000_000);
         match self.read_root() {
@@ -348,11 +349,10 @@ impl From<&'static Host> for Mounted {
     }
 }
 
-/// Reads the root while the kernel polls (at most every `CHECK_MS`) and
-/// when a program exits; keeps the kernel up: a change can come from
-/// outside.
+/// Reads the root while the kernel polls and when a program exits. Keeps
+/// the kernel up, since a change can come from outside.
 impl Subsystem for Host {
-    /// True if it holds a new tree (the graph has a step to take).
+    /// True if it holds a new tree: the graph has a step to take.
     fn poll(&self) -> bool {
         clock::uptime_ns() / 1_000_000 >= self.checked.get() + CHECK_MS && self.check()
     }

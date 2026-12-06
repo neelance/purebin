@@ -1,11 +1,11 @@
 //! Stopping cleanly on SIGINT, SIGTERM and SIGHUP: the processes xtask
-//! started (QEMU, vmnet-helper, gvproxy) are stopped and its temp dirs removed,
-//! whoever sent the signal. Ctrl-C reached them anyway (the terminal
-//! signals the whole process group); `kill <xtask>` or a closed terminal
-//! didn't, and left QEMU and vmnet-helper running.
+//! started (QEMU, vmnet-helper, gvproxy) are stopped and its temp dirs
+//! removed, whoever sent the signal. Ctrl-C reaches them anyway, since the
+//! terminal signals the whole process group; `kill <xtask>` or a closed
+//! terminal doesn't, and would leave QEMU and vmnet-helper running.
 //!
-//! The handler only writes the signal's number to a socket; a thread
-//! reading it does the rest (none of which is safe in a signal handler).
+//! The handler only writes the signal's number to a socket. A thread
+//! reading it does the rest, none of which is safe in a signal handler.
 
 use core::ffi;
 use std::io::Read;
@@ -39,7 +39,7 @@ extern "C" fn on_signal(sig: i32) {
     unsafe { write(WAKE.load(Ordering::Relaxed), (&raw const byte).cast(), 1) };
 }
 
-/// Installs the handlers (once, at start).
+/// Installs the handlers, once, at start.
 pub(crate) fn install() {
     let Ok((mut read, write)) = UnixStream::pair() else {
         return;
@@ -68,8 +68,8 @@ fn stop(sig: i32) -> ! {
     process::exit(128 + sig);
 }
 
-/// Stops process `pid` on a signal, until [`forget_child`] (right after
-/// reaping it).
+/// Stops process `pid` on a signal, until [`forget_child`], called right
+/// after reaping it.
 pub(crate) fn child(pid: u32) {
     CHILDREN.lock().unwrap_or_else(|e| e.into_inner()).push(pid);
 }

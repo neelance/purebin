@@ -1,20 +1,21 @@
 //! Connections with the host: virtio-net devices, a TCP/IP stack
 //! (smoltcp) on each, and a bridge from each TCP connection to a
-//! [`Stream`] in the [`Net`]: the program listening on a port accepts a
+//! [`Stream`] in the [`Net`]. The program listening on a port accepts a
 //! connection from the host like one from another program.
 //!
 //! Up to two cards ("links"):
-//! - The network out (10.0.2.15; gvproxy on the host, which xtask starts):
-//!   outbound connections and DNS (only to declared destinations).
-//!   Nothing comes in this way.
+//! - The network out (10.0.2.15, through gvproxy on the host, which xtask
+//!   starts): outbound connections and DNS, only to declared
+//!   destinations. Nothing comes in this way.
 //! - The kernel's own address on a network only the host reaches (vmnet,
 //!   through vmnet-helper), when xtask sets one up: incoming connections
-//!   to the declared ports, at their own numbers. Nothing goes out
-//!   through it (no route, no DNS). xtask names its MAC address and the
-//!   address in fw_cfg (`opt/purebin/net`).
+//!   to the declared ports, at their own numbers. Nothing goes out through
+//!   it (no route, no DNS). xtask names its MAC address and the address in
+//!   fw_cfg (`opt/purebin/net`).
 //!
-//! The stack runs only when the kernel polls devices (no interrupts):
-//! whenever no thread can run, and continually while the CPU waits.
+//! There are no interrupts: the stack runs only when the kernel polls
+//! devices, whenever no thread can run and continually while the CPU
+//! waits.
 
 use alloc::boxed::Box;
 use alloc::rc::Rc;
@@ -48,13 +49,13 @@ const GUEST_IP: [u8; 4] = [10, 0, 2, 15];
 const GATEWAY_IP: [u8; 4] = [10, 0, 2, 2];
 /// The DNS server on the network out: gvproxy's, at the gateway.
 const DNS_IP: [u8; 4] = GATEWAY_IP;
-/// Listening TCP sockets kept per port reachable from the host (each accepts one
-/// connection; a browser opens several at once).
+/// Listening TCP sockets kept per port reachable from the host. Each
+/// accepts one connection, and a browser opens several at once.
 const SPARE_LISTENERS: usize = 8;
 /// smoltcp's buffers per connection and direction.
 const TCP_BUFFER: usize = 64 << 10;
 
-/// Receive buffers in a card's queue: more than a full TCP window of
+/// Receive buffers in a card's queue. That's more than a full TCP window of
 /// segments (`TCP_BUFFER` / MSS, ~45), so the window is never capped below
 /// the buffer for fear of the queue overflowing (`max_burst_size`).
 const QUEUE: usize = 64;
@@ -83,9 +84,9 @@ impl Device for NicDevice {
         let mut caps = DeviceCapabilities::default();
         caps.medium = Medium::Ethernet;
         caps.max_transmission_unit = 1514;
-        // smoltcp caps every TCP window at this many segments; one (as
-        // virtio-drivers' example has it) held each round trip to one or
-        // two segments.
+        // smoltcp caps every TCP window at this many segments. One, as in
+        // virtio-drivers' example, held each round trip to one or two
+        // segments.
         caps.max_burst_size = Some(QUEUE);
         caps
     }
@@ -110,7 +111,7 @@ impl smoltcp::phy::TxToken for Tx {
 }
 
 /// A TCP socket of the stack: listening on `port`, or bridged to a
-/// connection in the [`Net`] (`bridge`: the host's end of the stream).
+/// connection in the [`Net`]. `bridge` is the host's end of the stream.
 struct Conn {
     handle: SocketHandle,
     port: u16,
@@ -138,13 +139,14 @@ struct Inner {
     accepted: usize,
     /// Outbound connections made so far, for the summary.
     outbound: usize,
-    /// The DNS socket and queries in flight (index into `Net::outbound`).
+    /// The DNS socket, and the queries in flight by index into
+    /// `Net::outbound`.
     dns: Option<SocketHandle>,
     queries: Vec<(usize, dns::QueryHandle)>,
     next_local_port: u16,
 }
 
-/// The host network of a [`Net`] (see the [module docs](self)).
+/// The host network of a [`Net`].
 pub(super) struct HostNet {
     net: &'static Net,
     inner: RefCell<Inner>,
@@ -154,8 +156,8 @@ fn now() -> Instant {
     Instant::from_micros((clock::uptime_ns() / 1000) as i64)
 }
 
-/// The kernel's own address and its card's MAC (`opt/purebin/net`:
-/// `mac=..` and `address=a.b.c.d/prefix` lines), if xtask set one up.
+/// The kernel's own address and its card's MAC, if xtask set one up
+/// (`opt/purebin/net`: `mac=..` and `address=a.b.c.d/prefix` lines).
 fn own_address() -> Option<([u8; 6], [u8; 4], u8)> {
     let text = kernel_args::from_host(b"opt/purebin/net")?;
     let text = str::from_utf8(&text).ok()?;
@@ -202,8 +204,8 @@ impl Link {
                     .add_default_ipv4_route(Ipv4Address::new(a, b, c, d))
                     .expect("route table full");
             }
-            // The kernel's own address: announce it (a gratuitous ARP), as
-            // a machine joining a network does. vmnet-helper also learns
+            // The kernel's own address: announce it with a gratuitous ARP,
+            // as a machine joining a network does. vmnet-helper also learns
             // from the first packet where to send the host's packets.
             None => announce(&device, mac, ip),
         }
@@ -247,8 +249,8 @@ impl Link {
         }
     }
 
-    /// Runs the stack and moves data between its connections and their
-    /// streams; hands new connections to listening programs in `net`.
+    /// Runs the stack, moves data between its connections and their
+    /// streams, and hands new connections to listening programs in `net`.
     /// True if a program may have something to do.
     fn pump(&mut self, net: &Net, accepted: &mut usize) -> bool {
         self.iface.poll(now(), &mut self.device, &mut self.sockets);
@@ -297,7 +299,7 @@ impl Link {
                 }
                 continue;
             };
-            // From the host to the program (or dropped, if it stopped reading).
+            // From the host to the program, or dropped if it stopped reading.
             while sock.can_recv() {
                 let room = if h.send.reading.get() {
                     CAPACITY - h.send.buf.borrow().len()
@@ -372,8 +374,8 @@ fn announce(device: &NicDevice, mac: [u8; 6], ip: [u8; 4]) {
     arp_request(device, mac, ip, ip);
 }
 
-/// Asks everyone on the card's network who has `target`, from `ip` at
-/// `mac` (an ARP request).
+/// Sends an ARP request from `ip` at `mac`: asks everyone on the card's
+/// network who has `target`.
 fn arp_request(device: &NicDevice, mac: [u8; 6], ip: [u8; 4], target: [u8; 4]) {
     let mut frame = [0u8; 42];
     frame[0..6].copy_from_slice(&[0xff; 6]); // to everyone
@@ -390,9 +392,8 @@ fn arp_request(device: &NicDevice, mac: [u8; 6], ip: [u8; 4], target: [u8; 4]) {
 }
 
 impl HostNet {
-    /// Sets up the network cards (for one `Net` per kernel). Panics if QEMU
-    /// has none (the kernel wasn't started by xtask, which adds them for
-    /// `host_port!` and `outbound!`).
+    /// Sets up the network cards, for one `Net` per kernel. Panics if QEMU
+    /// has none: xtask adds them for `host_port!` and `outbound!`.
     pub(super) fn new(net: &'static Net) -> &'static HostNet {
         // The cards: two `Net`s on them would take each other's packets.
         static TAKEN: AtomicBool = AtomicBool::new(false);
@@ -441,9 +442,9 @@ impl HostNet {
         host
     }
 
-    /// Opens a connection to `to` (outside the VM, through the network
-    /// network): the program's end of a stream; data written before it's
-    /// established waits in the stream.
+    /// Opens a connection to `to`, outside the VM, through the network out.
+    /// Returns the program's end of a stream; data written before the
+    /// connection is established waits in the stream.
     pub(super) fn connect(&self, to: Addr) -> Result<Stream, Errno> {
         let mut inner = self.inner.borrow_mut();
         let inner = &mut *inner;
@@ -466,9 +467,9 @@ impl HostNet {
         .map_err(|_| Errno::EINVAL)?;
         // A destination on the card's own network (the host's 10.0.2.100)
         // is found by ARP, and smoltcp asks at most once a second for the
-        // whole card: having just asked for the gateway (for DNS), it
-        // would hold the connection a second. Ask at once; smoltcp learns
-        // the answer and sends the SYN at its next poll.
+        // whole card. Having just asked for the gateway, for DNS, it would
+        // hold the connection a second. So ask at once; smoltcp learns the
+        // answer and sends the SYN at its next poll.
         if link
             .iface
             .ip_addrs()
@@ -489,8 +490,8 @@ impl HostNet {
         Ok(program_end)
     }
 
-    /// Starts DNS queries (on the network out) for allowed hosts not
-    /// resolved yet, and takes the answers that came.
+    /// Starts DNS queries on the network out for allowed hosts not resolved
+    /// yet, and takes the answers that came.
     fn resolve(&self, inner: &mut Inner) {
         let mut out = self.net.outbound.borrow_mut();
         if out.iter().all(|o| o.ips.is_some()) {
@@ -593,9 +594,9 @@ impl Subsystem for HostNet {
     }
 
     fn keeps_alive(&self) -> bool {
-        // Connections may come to the ports reachable from the host. (A
-        // program waiting on an open connection says so itself:
-        // `Ctx::block_for_host`.)
+        // Connections may come to the ports reachable from the host. A
+        // program waiting on an open connection says so itself
+        // (`Ctx::block_for_host`).
         !self.inner.borrow().ports.is_empty()
     }
 

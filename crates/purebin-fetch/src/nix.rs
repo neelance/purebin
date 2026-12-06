@@ -15,33 +15,34 @@
 //! built. Which store path to use is found outside the kernel (`nix eval`,
 //! Hydra) and written in the harness.
 //!
-//! **Fetching**: for each store path, its narinfo
-//! (`https://cache.nixos.org/<hash>.narinfo`), checked by its signature
-//! (cache.nixos.org's public key, [`TRUSTED`]; the signed fingerprint
-//! names the store path, the NAR's hash and size and the references),
-//! then its NAR, compressed (`URL`, `Compression`), as a download pinned
-//! by the narinfo's `FileHash` ([`purebin_fetch::download`](crate::download)).
-//! The NAR is decompressed (zstd, or none), checked against `NarHash` and
-//! `NarSize`, and unpacked into a [`Tree`] of its own, at `/<hash>-<name>`. The
-//! narinfo's references are fetched the same way, until the closure is
-//! complete. A closure's store ([`Closure::store`], [`Nix::store_of`]) is
-//! then one tree holding its store paths' trees, shared: a variable a
-//! program mounts at `/nix/store`, whose reads are recorded by name.
+//! **Fetching.** For each store path, its narinfo
+//! (`https://cache.nixos.org/<hash>.narinfo`) is checked by its signature
+//! (cache.nixos.org's public key, [`TRUSTED`]). The signed fingerprint
+//! names the store path, the NAR's hash and size, and the references.
+//! Then its compressed NAR (`URL`, `Compression`) is fetched as a download
+//! pinned by the narinfo's `FileHash`
+//! ([`purebin_fetch::download`](crate::download)). The NAR is decompressed
+//! (zstd, or none), checked against `NarHash` and `NarSize`, and unpacked
+//! into a [`Tree`] of its own, at `/<hash>-<name>`. The narinfo's
+//! references are fetched the same way, until the closure is complete.
 //!
-//! **Caching**: narinfos (checked again when read back) are kept in the
-//! cache like other downloads, and each NAR decompressed, as a blob named
-//! by its SHA-256: the narinfo's `NarHash`, which the cache checks when
-//! it reads the blob. A boot with both there needs no network and no
-//! decompression (the slow part: 10 s for git's 58 MB, emulated).
+//! A closure's store ([`Closure::store`], [`Nix::store_of`]) is one tree
+//! holding its store paths' trees, shared: a variable a program mounts at
+//! `/nix/store`, whose reads are recorded by name.
+//!
+//! **Caching.** Narinfos are kept in the cache like other downloads
+//! (checked again when read back), and each NAR decompressed, as a blob
+//! named by its SHA-256: the narinfo's `NarHash`, which the cache checks
+//! when it reads the blob. A boot with both there needs no network and no
+//! decompression, the slow part (10 s for git's 58 MB, emulated).
 //!
 //! A store path that can't be had (no narinfo, a bad signature or hash,
-//! another compression) is logged; programs that wait for a closure with
-//! it don't start.
+//! another compression) is logged, and programs that wait for a closure
+//! with it don't start.
 //!
-//! Shortcuts: the compressed NAR stays in the cache too (the download
-//! layer keeps what it fetched); xz-compressed NARs (older paths) aren't
-//! supported; the store is in RAM; file contents point into the
-//! decompressed NAR (kept whole).
+//! Shortcuts: the compressed NAR stays in the cache too, since the
+//! download layer keeps what it fetched. xz-compressed NARs (older paths)
+//! aren't supported. The store is in RAM.
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -64,9 +65,9 @@ use crate::download::{Downloads, Fetch, Hash};
 
 /// A store path a kernel needs in its cache before it boots (the
 /// fetcher's own closure, which it can't fetch): a record in
-/// `.purebin_nix_prefetch` that xtask reads; it puts the closure's
-/// narinfos and compressed NARs into the cache (unchecked: the kernel
-/// checks them as it does what it fetched itself).
+/// `.purebin_nix_prefetch`, the store path NUL-padded to 128 bytes. xtask
+/// puts the closure's narinfos and compressed NARs into the cache
+/// unchecked; the kernel checks them as it does what it fetched itself.
 #[repr(C)]
 pub struct NixPrefetch {
     path: [u8; 128],
@@ -84,7 +85,6 @@ impl NixPrefetch {
         }
     }
 
-    /// The store path.
     pub fn path(&self) -> &str {
         record::unpadded(&self.path)
     }
@@ -93,7 +93,7 @@ impl NixPrefetch {
 /// The binary cache.
 const CACHE_URL: &str = "https://cache.nixos.org";
 
-/// Keys whose signatures are trusted: name and public key (base64), as
+/// Keys whose signatures are trusted: name and public key in base64, as
 /// in Nix's `trusted-public-keys`.
 pub const TRUSTED: &[(&str, &str)] = &[(
     "cache.nixos.org-1",
@@ -116,11 +116,11 @@ enum Phase {
 struct StorePath {
     /// `<hash>-<name>`.
     base: String,
-    /// Only from the cache, never fetched (the fetcher's own closure).
+    /// Only from the cache, never fetched: the fetcher's own closure.
     cache_only: bool,
     phase: Cell<Phase>,
     fetch: RefCell<Option<Rc<Fetch>>>,
-    /// Its decompressed NAR looked up in the cache (`Cached`).
+    /// The lookup of its decompressed NAR in the cache, in `Cached`.
     lookup: RefCell<Option<Rc<Lookup>>>,
     info: RefCell<Option<NarInfo>>,
     /// Its files once unpacked: a tree whose root holds `base`.
@@ -132,14 +132,14 @@ struct StorePath {
 pub struct Closure {
     nix: &'static Nix,
     top: String,
-    /// Its store paths were asked for ([`fetch`](Closure::fetch)).
+    /// True once its store paths were asked for.
     asked: Cell<bool>,
-    /// Only from the cache ([`Nix::closure_from_cache`]).
+    /// Only from the cache: [`Nix::closure_from_cache`].
     cache_only: bool,
     state: Cell<Phase>,
 }
 
-/// Store paths from the binary cache (see the [module docs](self)).
+/// Store paths from the binary cache.
 pub struct Nix {
     downloads: &'static Downloads,
     paths: RefCell<Vec<Rc<StorePath>>>,
@@ -147,7 +147,7 @@ pub struct Nix {
 }
 
 impl Nix {
-    /// A new store for `downloads` (see [`Downloads::nix`]).
+    /// A new store for `downloads`.
     pub(crate) fn create(downloads: &'static Downloads) -> &'static Nix {
         let nix: &'static Nix = Box::leak(Box::new(Nix {
             downloads,
@@ -158,11 +158,11 @@ impl Nix {
         nix
     }
 
-    /// The store paths of `closures` (each with everything it references)
-    /// as one read-only tree, at `/<hash>-<name>`: mount it at
-    /// `/nix/store`, where store paths name each other. A value: it's there
-    /// once every closure is, so a program mounting it starts then, and
-    /// it holds nothing else (not another program's store paths).
+    /// The store paths of `closures`, each with everything it references,
+    /// as one read-only tree, at `/<hash>-<name>`, to mount at `/nix/store`
+    /// where store paths name each other. It's a value: there once every
+    /// closure is, so a program mounting it starts then, and holding
+    /// nothing else (not another program's store paths).
     pub fn store_of(&'static self, closures: &[&'static Closure]) -> &'static dyn Var {
         assert!(!closures.is_empty(), "nix: store_of needs a closure");
         let mut tops: Vec<&str> = closures.iter().map(|c| &*c.top).collect();
@@ -177,17 +177,17 @@ impl Nix {
     }
 
     /// The closure of `path` (`/nix/store/<hash>-<name>`), fetched when
-    /// it's needed (a node the scheduler advances: a program that will
-    /// run waits for it or mounts its tree) or [`fetch`](Closure::fetch)ed:
+    /// [`fetch`](Closure::fetch)ed or needed (a node the scheduler
+    /// advances: a program that will run waits for it or mounts its tree),
     /// not if nothing needs it. Lives for the rest of the run.
     pub fn closure(&'static self, path: &str) -> &'static Closure {
         self.new_closure(path, false)
     }
 
     /// The closure of `path`, from the cache only, once something calls
-    /// [`Closure::fetch`]: the fetcher's own (`purebin_fetch::download`, when a
-    /// download needs it). xtask puts it there before boot
-    /// ([`NixPrefetch`]); what's missing fails at once.
+    /// [`Closure::fetch`]: the fetcher's own, when a download needs it.
+    /// xtask puts it there before boot ([`NixPrefetch`]); what's missing
+    /// fails at once.
     pub(crate) fn closure_from_cache(&'static self, path: &str) -> &'static Closure {
         self.new_closure(path, true)
     }
@@ -255,7 +255,7 @@ impl Nix {
         self.paths.borrow().iter().find(|p| p.base == base).cloned()
     }
 
-    /// Moves store path `p` on; true if it did something.
+    /// Moves store path `p` on. True if it did something.
     fn step(&self, p: &StorePath) -> bool {
         if p.phase.get() == Phase::Cached {
             return self.step_cached(p);
@@ -289,8 +289,8 @@ impl Nix {
                 for r in &info.references {
                     self.want(r, p.cache_only);
                 }
-                // Unpacked before: the NAR itself, named by its SHA-256
-                // (the narinfo's NarHash; the cache checks it on reading).
+                // Unpacked before, the NAR itself is in the cache, named by
+                // its SHA-256 (the narinfo's NarHash, checked on reading).
                 let cached = info.nar_hash().is_some();
                 *p.info.borrow_mut() = Some(info); // its references: the closure check follows them
                 if cached {
@@ -336,8 +336,8 @@ impl Nix {
         true
     }
 
-    /// Store path `p`'s NAR from the cache, once the host answered: unpacked,
-    /// else fetched. True if something happened.
+    /// Once the host answered, unpacks store path `p`'s NAR from the cache,
+    /// or fetches it if it isn't there. True if something happened.
     fn step_cached(&self, p: &StorePath) -> bool {
         let lookup = p.lookup.borrow().clone().expect("nix: a lookup");
         let info = p.info.borrow();
@@ -362,7 +362,7 @@ impl Nix {
         }
     }
 
-    /// Asks for store path `p`'s NAR (its file's SHA-256 `hash`).
+    /// Asks for store path `p`'s NAR, its file's SHA-256 being `hash`.
     fn fetch_nar(&self, p: &StorePath, hash: [u8; 32]) {
         let info = p.info.borrow();
         let info = info.as_ref().expect("nix: a narinfo");
@@ -371,7 +371,7 @@ impl Nix {
         p.phase.set(Phase::Nar);
     }
 
-    /// Unpacks store path `p`'s NAR (checked) into the store.
+    /// Unpacks store path `p`'s checked NAR into the store.
     fn unpack_nar(&self, p: &StorePath, nar: &[u8]) -> bool {
         let size = nar.len();
         match unpack(nar, &format!("/{}", p.base)) {
@@ -389,7 +389,7 @@ impl Nix {
         true
     }
 
-    /// The store paths closure `top` reaches (the ones known so far).
+    /// The store paths closure `top` reaches, as far as they're known.
     fn members(&self, top: &str, out: &mut Vec<String>) {
         let mut todo = alloc::vec![String::from(top)];
         while let Some(base) = todo.pop() {
@@ -425,26 +425,26 @@ impl Nix {
 }
 
 impl Closure {
-    /// Asks for its store paths (once; demanding it does too).
+    /// Asks for its store paths, once. Demanding it does too.
     pub fn fetch(&self) {
         if !self.asked.replace(true) {
             self.nix.want(&self.top, self.cache_only);
         }
     }
 
-    /// True if a store path of it can't be had (logged).
+    /// True if one of its store paths can't be had (logged).
     pub fn failed(&self) -> bool {
         self.state.get() == Phase::Failed
     }
 
-    /// Its store paths as a tree to mount at `/nix/store`
-    /// ([`Nix::store_of`] for several closures).
+    /// Its store paths as a tree to mount at `/nix/store`. For several
+    /// closures, [`Nix::store_of`].
     pub fn store(&'static self) -> &'static dyn Var {
         self.nix.store_of(&[self])
     }
 
-    /// The file `path` of the top store path (`bin/hello`), by its full
-    /// path: a tool's binary (`purebin_run::Tool::new`, with its
+    /// The full path of file `path` (`bin/hello`) of the top store path,
+    /// for a tool's binary (`purebin_run::Tool::new`, with its
     /// [`store`](Self::store) mounted at `/nix/store`).
     pub fn file(&self, path: &str) -> &'static str {
         purebin_machine::leak_str(
@@ -452,9 +452,9 @@ impl Closure {
         )
     }
 
-    /// The directory `path` of the top store path (`lib/node_modules/npm`)
-    /// as a tree of its own (named by the store path and `path`; empty
-    /// until the closure is here): to mount where a program expects it.
+    /// The directory `path` (`lib/node_modules/npm`) of the top store path
+    /// as a tree of its own, to mount where a program expects it: named by
+    /// the store path and `path`, empty until the closure is here.
     pub fn tree(&'static self, path: &str) -> &'static dyn Var {
         let prefix: Rc<str> = Rc::from(format!("{}/{}", self.top, path.trim_matches('/')));
         Box::leak(Box::new(StoreDir {
@@ -466,14 +466,14 @@ impl Closure {
     }
 }
 
-/// Here once every store path it reaches is; a program mounting its
+/// Ready once every store path it reaches is here. A program mounting its
 /// [`store`](Closure::store) or a [`tree`](Closure::tree) of it needs it.
 impl Node for Closure {
     fn ready(&self) -> bool {
         self.state.get() == Phase::Done
     }
-    /// Needed: fetch it (the store does the work, `Nix`'s idle, while it
-    /// waits for the downloads).
+    /// Fetches it. The store does the work in `Nix`'s idle while the
+    /// closure waits for the downloads.
     fn advance(&self) -> Step {
         self.fetch();
         if self.failed() {
@@ -519,8 +519,8 @@ impl Subsystem for Nix {
 /// ([`Closure::tree`]), once the closure is here.
 struct StoreDir {
     closure: &'static Closure,
-    /// `<hash>-<name>/<dir>`: also its trees' name, as its paths don't
-    /// name the store path.
+    /// `<hash>-<name>/<dir>`. It's also its trees' name, as its paths
+    /// don't name the store path.
     prefix: Rc<str>,
     /// Its tree until the closure is here: empty, named.
     named: Tree,
@@ -556,12 +556,12 @@ impl Var for StoreDir {
     }
 }
 
-/// Closures' store paths as one tree ([`Nix::store_of`]), made once they
-/// are all here: each store path's tree, shared.
+/// Closures' store paths as one tree ([`Nix::store_of`]) of each store
+/// path's tree, shared. Made once they're all here.
 struct ClosureStore {
     closures: Vec<&'static Closure>,
-    /// The closures' top store paths, sorted, joined by `+`: its trees'
-    /// name.
+    /// Its trees' name: the closures' top store paths, sorted, joined by
+    /// `+`.
     identity: Rc<str>,
     /// Its tree until the closures are here: empty, named.
     named: Tree,
@@ -606,7 +606,7 @@ impl Var for ClosureStore {
     }
 }
 
-/// A narinfo's fields (see the [module docs](self)).
+/// A narinfo's fields.
 struct NarInfo {
     store_path: String,
     url: String,
@@ -738,16 +738,16 @@ fn base64(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Unpacks a NAR (Nix's archive format) into a tree, at `at`: its root is
-/// the store path itself (a directory, a file or a link).
+/// Unpacks a NAR (Nix's archive format) into a tree, at `at`. Its root is
+/// the store path itself: a directory, a file or a link.
 ///
 /// File contents are copied once into one block of frames ([`Bytes`]),
 /// laid out so that every ELF file (binary, shared library) starts on a
-/// page: the ELF loader and `mmap` then map its pages in place, one copy
-/// shared by every program (as Linux's page cache does). Other files are
-/// packed. Each file holds its part of the block; the block goes with the
-/// last tree holding one. The NAR is freed (its RAM goes back to the heap,
-/// for the next one).
+/// page: the ELF loader and `mmap` map its pages in place, one copy shared
+/// by every program, as Linux's page cache does. Other files are packed.
+/// Each file holds its part of the block; the block goes with the last
+/// tree holding one. The NAR isn't kept: its RAM goes back to the heap for
+/// the next one.
 fn unpack(nar: &[u8], at: &str) -> Result<Tree, &'static str> {
     let mut entries = Vec::new();
     {
@@ -784,10 +784,10 @@ fn unpack(nar: &[u8], at: &str) -> Result<Tree, &'static str> {
     Ok(tree.finish())
 }
 
-/// A NAR entry, in order (a directory before what's in it).
+/// A NAR entry, in order: a directory before what's in it.
 enum Entry {
     Dir(String),
-    /// `data`: where its contents are in the NAR.
+    /// `data` is where its contents are in the NAR.
     File {
         at: String,
         data: Range<usize>,

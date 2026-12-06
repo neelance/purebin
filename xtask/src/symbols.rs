@@ -1,6 +1,6 @@
 //! Maps addresses in kernel reports (`pc 0x...`) to function names: the
-//! kernel's own (from the kernel image), and the program's, using the Linux
-//! binary's ELF symbol table (and shared libraries').
+//! kernel's own, from the kernel image, and the program's, from the Linux
+//! binary's and shared libraries' ELF symbol tables.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -21,20 +21,22 @@ struct Table {
 }
 
 pub(crate) struct Symbols {
-    /// The kernel image's functions (a fault in the kernel).
+    /// The kernel image's functions, for a fault in the kernel.
     kernel: Option<Table>,
-    /// The program's (`None`: no binary in `bin/`, e.g. a downloaded one).
+    /// The program's. `None` without a binary in `bin/`, e.g. for a
+    /// downloaded one.
     program: Option<Table>,
     /// `programs/<name>/`, searched for shared libraries by file name.
     dir: PathBuf,
-    /// Shared libraries' tables, by file name (`None`: not found).
+    /// Shared libraries' tables, by file name. `None` for one not found.
     libs: RefCell<HashMap<String, Option<Table>>>,
 }
 
 impl Symbols {
-    /// Symbols of `kernel` (its ELF image) and of the binary in `programs/<name>/bin/` (the
-    /// first file there). Addresses the kernel reports as `(libc.so.6+0x1234)`
-    /// are looked up in the file of that name anywhere under `programs/<name>/`.
+    /// Symbols of `kernel` (its ELF image) and of the binary in
+    /// `programs/<name>/bin/`, the first file there. Addresses the kernel
+    /// reports as `(libc.so.6+0x1234)` are looked up in the file of that
+    /// name anywhere under `programs/<name>/`.
     pub(crate) fn new(kernel: &[u8], program_dir: &Path) -> Symbols {
         let kernel = Table::parse(kernel, 0);
         let program = (|| {
@@ -62,7 +64,7 @@ impl Symbols {
     }
 
     /// `name+0xoff` for an address inside a known function of the kernel
-    /// or the program (their address ranges don't overlap).
+    /// or the program. Their address ranges don't overlap.
     pub(crate) fn lookup(&self, addr: u64) -> Option<String> {
         [&self.kernel, &self.program]
             .into_iter()
@@ -80,9 +82,9 @@ impl Symbols {
         table.as_ref()?.lookup(off)
     }
 
-    /// Appends `<function+off>` after every `pc 0x...` and `lr(x30) 0x...` in a
-    /// log line: from the program's symbols, or, when the kernel added
-    /// `(libfoo.so+0x...)`, from that library's.
+    /// Appends `<function+off>` after every `pc 0x...` and `lr(x30) 0x...`
+    /// in a log line, from the program's symbols, or from a library's when
+    /// the kernel added `(libfoo.so+0x...)`.
     pub(crate) fn annotate(&self, line: &str) -> String {
         let mut out = String::with_capacity(line.len() + 32);
         let mut rest = line;
@@ -134,11 +136,11 @@ pub(crate) fn all_names(elf: &[u8]) -> Vec<String> {
         .collect()
 }
 
-/// The first file named `name` under `dir` (depth-first, skipping `target`).
+/// The first file named `name` under `dir`, depth-first, skipping `target`.
 fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
     let mut entries: Vec<_> = fs::read_dir(dir).ok()?.filter_map(|e| e.ok()).collect();
     entries.sort_by_key(|e| e.file_name());
-    // Links count (e.g. a binary shared with another program's directory).
+    // Links count, e.g. a binary shared with another program's directory.
     for e in &entries {
         if e.file_name() == name && fs::metadata(e.path()).is_ok_and(|m| m.is_file()) {
             return Some(e.path());
@@ -151,8 +153,8 @@ fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
 }
 
 impl Table {
-    /// Function symbols from `.symtab`, or `.dynsym` if the file is stripped
-    /// (shared libraries keep their exported functions there).
+    /// Function symbols from `.symtab`, or from `.dynsym` if the file is
+    /// stripped: shared libraries keep their exported functions there.
     fn parse(elf: &[u8], bias: u64) -> Option<Table> {
         let file = object::File::parse(elf).ok()?;
         let mut range = (u64::MAX, 0);

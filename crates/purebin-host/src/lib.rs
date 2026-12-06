@@ -1,5 +1,5 @@
-//! The host's directories, shared over 9P (`host_dir!`, [`Host`]: trees
-//! xtask hashes, through a 9P2000.L client, `p9`).
+//! The host's directories ([`host_dir!`], [`Host`]): trees xtask hashes,
+//! read over 9P2000.L.
 
 #![no_std]
 

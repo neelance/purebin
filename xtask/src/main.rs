@@ -1,4 +1,6 @@
 //! Host-side tool. Usage:
+//!
+//! ```text
 //!   cargo xtask new <program> <source.c>     scaffold programs/<program>/
 //!   cargo xtask run <program> [--release]     build and boot interactively
 //!       (or a path to a kernel's crate outside programs/, see below)
@@ -7,40 +9,44 @@
 //!   cargo xtask test [program...]             build, boot, compare with expectations
 //!                                             (and purebin-graph's and xtask's host tests)
 //!                                             (up to 8 boots at once)
+//! ```
 //!
-//! QEMU runs the kernel with the host's hypervisor (macOS on Apple Silicon:
-//! HVF) where there is one, else it emulates the CPU. `--emulate` asks for
-//! emulation (instruction tracing, a second check), `--accel` for the
-//! hypervisor; both work with run, trace and test.
+//! QEMU runs the kernel with the host's hypervisor where there is one
+//! (HVF, macOS on Apple Silicon), else it emulates the CPU. `--emulate`
+//! asks for emulation (instruction tracing, a second check), `--accel` for
+//! the hypervisor. Both work with run, trace and test.
 //!
 //! Only emulation lets QEMU see guest instructions (`-d in_asm`, `-d
-//! exec`) and offers deterministic time (`-icount`, unused so far);
-//! debugger breakpoints (`-s -S`) work in both. The counter runs at
+//! exec`) and offers deterministic time (`-icount`, unused so far).
+//! Debugger breakpoints (`-s -S`) work in both. The counter runs at
 //! 62.5 MHz emulated (a Cortex-A72) and 24 MHz under HVF (the host CPU),
 //! so clock resolution differs. Each mode has caught bugs the other
-//! didn't (`programs/stuck` needs the hypervisor; emulation models the
-//! architecture, not a chip's caches and timing): `test --emulate` is a
+//! didn't: `programs/stuck` needs the hypervisor, and emulation models the
+//! architecture, not a chip's caches and timing. So `test --emulate` is a
 //! second check.
 //!
-//! Ports a kernel makes reachable (`host_port!`): the kernel gets its own
-//! address on a network only the Mac reaches, through vmnet-helper
-//! (required for them; macOS 26+, no root), named `<program>.local` while
-//! it runs (`local_name.rs`), and each port is there under its own number.
+//! For ports a kernel makes reachable (`host_port!`), the kernel gets its
+//! own address on a network only the Mac reaches, through vmnet-helper
+//! (required for them; macOS 26+, no root). The address is named
+//! `<program>.local` while the kernel runs (`local_name.rs`), and each
+//! port is there under its own number.
 //!
 //! Before building kernels, `run`, `trace` and `test` build the binaries
-//! programs run from their source where it changed (`user/` into
-//! `bin/`, which isn't in the repository: `user_bins.rs`).
+//! programs run from their source where it changed: `user/` into `bin/`,
+//! which isn't in the repository (`user_bins.rs`).
 //!
 //! A program lives in `programs/<name>/`. `run` and `trace` also take a
-//! path to a kernel's crate elsewhere (with a `/` in it: `cargo xtask run
-//! ../project/harness`): a workspace of its own whose package depends on
-//! purebin's crates by path, built into purebin's `target/` (its
-//! `host_dir!` paths relative to its source file, like every kernel's).
-//! `test` compares the UART output with
-//! `expected.txt`, the exit code with `expected_exit` (default 0), and each
-//! file under `expected_files/` with the file the kernel exported at that
-//! path (`files.export`). Exported files are saved under
-//! `target/purebin-files/<name>/` by `run`, `trace` and `test`.
+//! path to a kernel's crate elsewhere, with a `/` in it (`cargo xtask run
+//! ../project/harness`). That's a workspace of its own whose package
+//! depends on purebin's crates by path, built into purebin's `target/`.
+//! Its `host_dir!` paths are relative to its source file, like every
+//! kernel's.
+//!
+//! `test` compares the UART output with `expected.txt`, the exit code with
+//! `expected_exit` (default 0), and each file under `expected_files/` with
+//! the file the kernel exported at that path (`files.export`). `run`,
+//! `trace` and `test` save exported files under
+//! `target/purebin-files/<name>/`.
 
 mod host_tree;
 mod kernel_stream;
@@ -67,8 +73,8 @@ use kernel_stream::Event;
 
 const TARGET: &str = "aarch64-unknown-none-softfloat";
 const TEST_TIMEOUT: Duration = Duration::from_secs(60);
-/// For kernels that may reach the internet (`purebin_net::outbound!`): a
-/// download on the first run (e.g. Node, 60 MB) takes a while.
+/// For kernels that may reach the internet (`purebin_net::outbound!`),
+/// since a download on the first run (e.g. Node, 60 MB) takes a while.
 const TEST_TIMEOUT_ONLINE: Duration = Duration::from_secs(600);
 
 fn main() -> ExitCode {
@@ -136,20 +142,19 @@ fn main() -> ExitCode {
     code
 }
 
-/// The flags that choose how to build and run a kernel (never what it
-/// does: CLAUDE.md, "Code, not configuration"). `--only=` (trace) besides.
+/// The flags that choose how to build and run a kernel, never what it does
+/// (CLAUDE.md, "Code, not configuration"). `trace` also takes `--only=`.
 const FLAGS: [&str; 4] = ["--release", "--accel", "--emulate", "--fp-save-always"];
 
-/// The command line's choices ([`FLAGS`], kernel arguments).
+/// The command line's choices: [`FLAGS`] and kernel arguments.
 struct Options {
-    /// `--release`: the release profile.
     release: bool,
     /// Use the host hypervisor instead of CPU emulation: where there is
     /// one, unless `--emulate`; always with `--accel`.
     accel: bool,
-    /// `--fp-save-always`: build the kernel to save the programs' FP/SIMD
-    /// registers on every trap (`purebin_machine::simd`), a diagnostic: if a crash
-    /// goes away with it, kernel code clobbering them is the suspect.
+    /// Build the kernel to save the programs' FP/SIMD registers on every
+    /// trap (`purebin_machine::simd`). A diagnostic: if a crash goes away
+    /// with it, kernel code clobbering them is the suspect.
     fp_save_always: bool,
     /// `trace --only=a,b`: the syscalls whose trace lines are shown.
     only: Option<Vec<String>>,
@@ -167,7 +172,7 @@ fn root() -> PathBuf {
 
 /// A kernel's crate: `programs/<name>/`, or a workspace elsewhere.
 struct Program {
-    /// The package's name (also its kernel's file name).
+    /// The package's name, also its kernel's file name.
     name: String,
     dir: PathBuf,
     /// The workspace's manifest, for a crate outside `programs/`.
@@ -175,8 +180,8 @@ struct Program {
 }
 
 impl Program {
-    /// `arg` is a program's name, or a path (with a `/`) to a crate
-    /// outside `programs/`.
+    /// `arg` is a program's name, or a path with a `/` to a crate outside
+    /// `programs/`.
     fn find(arg: &str) -> Result<Program, String> {
         if !arg.contains('/') {
             return Ok(Program {
@@ -191,7 +196,8 @@ impl Program {
         let manifest = dir.join("Cargo.toml");
         let toml =
             fs::read_to_string(&manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
-        // The first `name = "..."`: [package]'s, by convention first.
+        // The first `name = "..."` is [package]'s, which by convention
+        // comes first.
         let name = toml
             .lines()
             .find_map(|l| {
@@ -213,8 +219,8 @@ impl Program {
         })
     }
 
-    /// Where its sources' `file!()` paths are relative to: its
-    /// workspace's root.
+    /// Its workspace's root, which its sources' `file!()` paths are
+    /// relative to.
     fn source_root(&self) -> PathBuf {
         if self.manifest.is_some() {
             self.dir.clone()
@@ -228,8 +234,9 @@ impl Program {
 fn build(program: &Program, trace: bool, opts: &Options) -> Result<PathBuf, String> {
     let name = &program.name;
     let mut cmd = Command::new(env::var("CARGO").unwrap_or("cargo".into()));
-    // From purebin's root, whatever the workspace: its `.cargo/config.toml`
-    // (the linker script, the software SHA-256) and toolchain.
+    // From purebin's root, whatever the workspace, for its
+    // `.cargo/config.toml` (the linker script, the software SHA-256) and
+    // toolchain.
     cmd.current_dir(root())
         .args(["build", "--quiet", "--package", name, "--target", TARGET]);
     if let Some(manifest) = &program.manifest {
@@ -270,7 +277,7 @@ fn kernel_path(program: &Program, opts: &Options) -> PathBuf {
 
 /// True if QEMU can use the host's hypervisor: macOS on Apple Silicon with
 /// the Hypervisor framework available (`sysctl kern.hv_support`). Linux
-/// arm64 would use `-accel kvm`: not detected, untested.
+/// arm64 would use `-accel kvm`, which is neither detected nor tested.
 fn hypervisor() -> bool {
     cfg!(all(target_os = "macos", target_arch = "aarch64"))
         && Command::new("sysctl")
@@ -279,8 +286,6 @@ fn hypervisor() -> bool {
             .is_ok_and(|o| o.stdout.trim_ascii() == b"1")
 }
 
-/// QEMU command: first UART on stdout (program output), second UART on stderr
-/// (kernel log, program stderr, file announcements, and the exit marker).
 /// A path as a QEMU option value, which escapes a comma by doubling it.
 fn qemu_path(path: &Path) -> String {
     path.display().to_string().replace(',', ",,")
@@ -296,6 +301,9 @@ fn share_9p(cmd: &mut Command, id: &str, dir: &Path, tag: &str) {
         .arg(format!("virtio-9p-device,fsdev={id},mount_tag={tag}"));
 }
 
+/// The QEMU command: the first UART on stdout (program output), the second
+/// on stderr (kernel log, program stderr, file announcements, and the exit
+/// marker).
 fn qemu(
     records: &Records,
     cache_dir: &Path,
@@ -316,7 +324,8 @@ fn qemu(
     } else {
         cmd.args(["-cpu", "cortex-a72"]);
     }
-    // GICv3 in both modes (emulated, QEMU would pick v2): `purebin_machine::irq`.
+    // GICv3 in both modes; emulated, QEMU would pick v2
+    // (`purebin_machine::irq`).
     cmd.args(["-machine", "virt,gic-version=3", "-m", "8G"]) // purebin_machine::mmu::RAM_SIZE
         .args(["-display", "none", "-monitor", "none", "-serial", "stdio"])
         .args(["-serial", "file:/dev/stderr"])
@@ -423,10 +432,10 @@ fn qemu(
         None
     } else {
         // gvproxy's network, for the outbound destinations a kernel declares
-        // (`purebin_net::outbound!`); the kernel lets programs connect
-        // only there. Nothing comes in this way. The action cache
-        // (`purebin_cache::host_cache!`) is on the Mac: gvproxy's
-        // 10.0.2.100 (the Mac's 127.0.0.1), at bazel-remote's port, which
+        // (`purebin_net::outbound!`); the kernel lets programs connect only
+        // there. Nothing comes in this way. The action cache
+        // (`purebin_cache::host_cache!`) is on the Mac, at gvproxy's
+        // 10.0.2.100 (the Mac's 127.0.0.1) and bazel-remote's port, which
         // the kernel reads from fw_cfg (`opt/purebin/remote-cache`).
         if !outbound.is_empty() {
             eprintln!("[xtask] the kernel may connect to: {}", outbound.join(", "));
@@ -450,7 +459,7 @@ fn qemu(
     for (i, host_tree::Dir { path: dir, tag, .. }) in shares.iter().enumerate() {
         share_9p(&mut cmd, &format!("host{i}"), dir, tag);
     }
-    // Their trees: the listings and the roots (`host_tree`).
+    // Their trees' listings and roots (`host_tree`).
     let watched = if shares.is_empty() {
         None
     } else {
@@ -469,11 +478,10 @@ fn qemu(
 
 /// gvproxy (gvisor-tap-vsock's, as Podman runs it) for one boot: a
 /// network stack in a process on the Mac that turns the kernel's
-/// connections into the Mac's own (its routes, VPNs and resolver). The
-/// kernel is `10.0.2.15`, the gateway and DNS `10.0.2.2`
-/// (`purebin-net`'s `host.rs`), the Mac's 127.0.0.1 `10.0.2.100` (the
-/// remote cache's address). QEMU's card reaches it over a stream socket.
-/// Stopped on drop.
+/// connections into the Mac's own, with its routes, VPNs and resolver. The
+/// kernel is `10.0.2.15`, the gateway and DNS `10.0.2.2` (`purebin-net`'s
+/// `host.rs`), and the Mac's 127.0.0.1 `10.0.2.100`, the remote cache's
+/// address. QEMU's card reaches it over a stream socket. Stopped on drop.
 struct Gvproxy {
     process: Child,
     /// The socket QEMU connects to.
@@ -535,8 +543,8 @@ impl Drop for Gvproxy {
     }
 }
 
-/// gvproxy, if installed: Podman's (Homebrew puts it in libexec, Podman's
-/// installer in `/opt/podman`), else one on the `PATH`.
+/// gvproxy, if installed: Podman's, else one on the `PATH`. Homebrew puts
+/// Podman's in libexec, Podman's installer in `/opt/podman`.
 fn gvproxy() -> Option<PathBuf> {
     let path = env::var_os("PATH").unwrap_or_default();
     [
@@ -551,23 +559,22 @@ fn gvproxy() -> Option<PathBuf> {
 }
 
 /// vmnet-helper (Homebrew, `nirs/vmnet-helper`; macOS 26+, no root)
-/// running for one boot: a host-only vmnet network `10.77.<n>.0/24` (the
-/// Mac at `.1`, the kernel at `.2`). Stopped on drop (and with the rest
-/// of the process group on Ctrl-C).
+/// running for one boot: a host-only vmnet network `10.77.<n>.0/24`, the
+/// Mac at `.1`, the kernel at `.2`. Stopped on drop, and with the rest of
+/// the process group on Ctrl-C.
 struct Vmnet {
     helper: Child,
     /// The helper's datagram socket, which QEMU connects to.
     socket: PathBuf,
     /// The MAC address vmnet expects the kernel's card to have.
     mac: String,
-    /// The kernel's address.
     guest: String,
     /// Its name (`<program>.local`), if `dns-sd` could announce one.
     name: Option<local_name::LocalName>,
 }
 
 impl Vmnet {
-    /// Starts vmnet-helper on a free subnet; `None` if it isn't installed.
+    /// Starts vmnet-helper on a free subnet. `None` if it isn't installed.
     fn start(tmp: &Path) -> Result<Option<Vmnet>, String> {
         let Some(helper) = vmnet_helper() else {
             return Ok(None);
@@ -647,8 +654,8 @@ fn vmnet_helper() -> Option<PathBuf> {
 }
 
 /// A `10.77.<n>.0/24` no interface on the Mac uses, and a lock file that
-/// keeps another xtask from taking it while the helper starts (removed
-/// then; one older than a minute is stale).
+/// keeps another xtask from taking it while the helper starts. The lock is
+/// removed then; one older than a minute is stale.
 fn free_subnet() -> Result<(u8, PathBuf), String> {
     let out = Command::new("ifconfig")
         .output()
@@ -681,15 +688,15 @@ fn free_subnet() -> Result<(u8, PathBuf), String> {
 
 /// The declarations a kernel image holds for xtask (`host_dir!`,
 /// `outbound!`, ...): fixed-size records in `.purebin_*` sections, one
-/// section per kind (`crates/purebin-machine/linker.ld`). Read once per kernel.
+/// section per kind (`crates/purebin-machine/linker.ld`). Read once per
+/// kernel.
 struct Records {
     /// The kernel's file.
     path: PathBuf,
-    /// Where the kernel's `file!()` paths are relative to
-    /// ([`Program::source_root`]).
+    /// Where the kernel's `file!()` paths are relative to.
     source_root: PathBuf,
-    /// The image (its hash is the kernel's identity), for every check of
-    /// it: read once.
+    /// The image, read once for every check of it. Its hash is the
+    /// kernel's identity.
     elf: Vec<u8>,
     sections: BTreeMap<String, Vec<u8>>,
 }
@@ -736,15 +743,17 @@ fn field(b: &[u8]) -> String {
     String::from_utf8_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]).into_owned()
 }
 
-/// If the kernel uses the action cache (`purebin_cache::host_cache!`): makes
-/// `cache_dir` and gives the kernel its identity through fw_cfg
-/// (`opt/purebin/identity`, a file in `tmp`: the SHA-256 of the kernel
-/// image, which holds everything a run doesn't track as a read; per
-/// QEMU process, so boots of one kernel at once don't share it). With `fresh` (a test), an identity of this boot
-/// alone: the image's hash with a nonce, so no record of an earlier boot
-/// is under it (a test's output mustn't depend on earlier runs), while
-/// what isn't filed under the identity (blobs, fetchers' records,
-/// labelled tools' records) is shared. True if it uses the cache.
+/// If the kernel uses the action cache (`purebin_cache::host_cache!`),
+/// makes `cache_dir` and gives the kernel its identity through fw_cfg
+/// (`opt/purebin/identity`). True if it uses the cache.
+///
+/// The identity is the SHA-256 of the kernel image, which holds everything
+/// a run doesn't track as a read. Its file is in `tmp`, per QEMU process,
+/// so boots of one kernel at once don't share it. With `fresh`, for a
+/// test, the identity is this boot's alone: the image's hash with a nonce.
+/// No record of an earlier boot is under it, since a test's output mustn't
+/// depend on earlier runs, while what isn't filed under the identity
+/// (blobs, fetchers' records, labelled tools' records) is shared.
 fn uses_cache(
     records: &Records,
     cache_dir: &Path,
@@ -783,9 +792,9 @@ struct HostPort {
     name: String,
 }
 
-/// The ports a kernel forwards from the host: 32-byte records (the port,
-/// whether any host port will do, a NUL-padded name) in its
-/// `.purebin_host_ports` section, without duplicates.
+/// The ports a kernel forwards from the host, without duplicates. They're
+/// 32-byte records in its `.purebin_host_ports` section: the port (`u16`),
+/// 2 bytes of padding, a NUL-padded name.
 fn host_ports(records: &Records) -> Vec<HostPort> {
     let mut ports: Vec<HostPort> = records
         .of(".purebin_host_ports", 32)
@@ -799,8 +808,8 @@ fn host_ports(records: &Records) -> Vec<HostPort> {
     ports
 }
 
-/// The kernel arguments a kernel declares (`purebin_machine::kernel_arg!`): 32-byte
-/// names in its `.purebin_kernel_args` section.
+/// The kernel arguments a kernel declares (`purebin_machine::kernel_arg!`):
+/// 32-byte names in its `.purebin_kernel_args` section.
 fn kernel_arg_names(records: &Records) -> Vec<String> {
     let mut names: Vec<String> = records.of(".purebin_kernel_args", 32).map(field).collect();
     names.sort();
@@ -808,9 +817,9 @@ fn kernel_arg_names(records: &Records) -> Vec<String> {
     names
 }
 
-/// The outbound destinations a kernel declares (`purebin_net::outbound!`):
-/// records of a 64-byte host name and a 2-byte port (6 of padding) in
-/// `.purebin_outbound`, as `host:port`.
+/// The outbound destinations a kernel declares (`purebin_net::outbound!`),
+/// as `host:port`. Its `.purebin_outbound` records are a 64-byte host name,
+/// a 2-byte port and 6 bytes of padding.
 fn outbound_hosts(records: &Records) -> Vec<String> {
     let mut hosts: Vec<String> = records
         .of(".purebin_outbound", 72)
@@ -821,14 +830,15 @@ fn outbound_hosts(records: &Records) -> Vec<String> {
     hosts
 }
 
-/// The host directories a kernel declares (`purebin_host::host_dir!`): records of
-/// the declaring source file (`file!()`, 256 bytes), the path relative to its
-/// directory (256 bytes), a 9P mount tag (32 bytes), then which files: the
-/// command listing them (512 bytes, arguments each ended by NUL; none for
-/// all), the prefix of paths given to it (32 bytes) and the patterns of
-/// paths whose change lists all again (256 bytes, each ended by NUL), in its
-/// `.purebin_host_dirs` section. Returns each directory (resolved, must
-/// exist) with its tag, without duplicates.
+/// The host directories a kernel declares (`purebin_host::host_dir!`), each
+/// resolved (it must exist) with its tag, without duplicates.
+///
+/// Its `.purebin_host_dirs` records hold, in order: the declaring source
+/// file (`file!()`, 256 bytes); the path relative to its directory (256
+/// bytes); a 9P mount tag (32 bytes); the command listing the files (512
+/// bytes, arguments each ended by NUL, empty for all files); the prefix of
+/// paths given to it (32 bytes); the patterns of paths whose change lists
+/// all again (256 bytes, each ended by NUL).
 fn host_dirs(records: &Records) -> Result<Vec<host_tree::Dir>, String> {
     let mut dirs: Vec<host_tree::Dir> = Vec::new();
     for rec in records.of(".purebin_host_dirs", 1344) {
@@ -999,13 +1009,13 @@ impl Drop for TempDir {
 }
 
 /// Boots `kernel` in QEMU and waits for it to end. Kernel log lines go to
-/// `on_line`. A test (`test`: killed after that long) has its stdout
-/// captured and an identity of its own (`uses_cache`); else stdout is
-/// inherited and QEMU runs until the kernel exits.
+/// `on_line`. A test, killed after `test`, has its stdout captured and an
+/// identity of its own (`uses_cache`). Otherwise stdout is inherited and
+/// QEMU runs until the kernel exits.
 ///
-/// Exported files: the kernel announces where each one is in guest memory,
-/// writes its exit marker and waits. We then copy the bytes out over QMP
-/// (`pmemsave`) and quit QEMU (see `purebin_machine::console::FILE_MARKER`).
+/// For exported files, the kernel announces where each one is in guest
+/// memory, writes its exit marker and waits. We then copy the bytes out
+/// over QMP (`pmemsave`) and quit QEMU (`purebin_machine::console::FILE_MARKER`).
 fn boot(
     records: &Records,
     test: Option<Duration>,
@@ -1014,8 +1024,8 @@ fn boot(
 ) -> Result<Boot, String> {
     let tmp = TempDir::new()?;
     let socket = tmp.0.join("qmp.sock");
-    // The action cache: the project's, for a test with an identity of its
-    // own (`uses_cache`).
+    // The project's action cache, also for a test, which has an identity
+    // of its own (`uses_cache`).
     let cache_dir = root().join("target").join("purebin-cache");
     nix_prefetch(records, &cache_dir)?;
     let (mut cmd, _networks) = qemu(records, &cache_dir, test.is_some(), &tmp.0, opts)?;
@@ -1095,15 +1105,17 @@ fn boot(
     })
 }
 
-/// Puts the closures of the store paths a kernel needs before it boots
-/// (`.purebin_nix_prefetch`: 128-byte store paths, its fetcher's own, which
-/// it can't fetch) into the remote cache: each store path's narinfo and
-/// compressed NAR from cache.nixos.org, under the names the kernel's
-/// downloads look up, following the narinfos' references (kept in
-/// `cache`'s `prefetch` too: what's there already isn't fetched again,
-/// nor a NAR the kernel has unpacked into the remote cache). Fetched with
-/// the host's curl and not checked here: the kernel checks every
-/// signature and hash as for what it fetches itself.
+/// Puts the closures of the store paths a kernel needs before it boots into
+/// the remote cache. Those are its fetcher's own, which it can't fetch,
+/// named by `.purebin_nix_prefetch` records of 128-byte store paths.
+///
+/// Each store path's narinfo and compressed NAR come from cache.nixos.org,
+/// following the narinfos' references, and go under the names the
+/// kernel's downloads look up. They're kept in `cache`'s `prefetch` too:
+/// what's there already isn't fetched again, nor is a NAR the kernel has
+/// unpacked into the remote cache. They're fetched with the host's curl
+/// and not checked here; the kernel checks every signature and hash as
+/// for what it fetches itself.
 fn nix_prefetch(records: &Records, cache: &Path) -> Result<(), String> {
     use sha2::{Digest, Sha256};
     if !records.has(".purebin_nix_prefetch") {
@@ -1147,8 +1159,9 @@ fn nix_prefetch(records: &Records, cache: &Path) -> Result<(), String> {
         if base.len() < 33 || !seen.insert(base.clone()) {
             continue;
         }
-        // The narinfo: a file the kernel checks by its signature, cached
-        // under a record named from its URL (`purebin_fetch::download::Hash::Checked`).
+        // The narinfo is a file the kernel checks by its signature, cached
+        // under a record named from its URL
+        // (`purebin_fetch::download::Hash::Checked`).
         let url = format!("https://cache.nixos.org/{}.narinfo", &base[..32]);
         let key = hex(&Sha256::digest(url.as_bytes()));
         let record = ac.join(hex(&Sha256::digest(
@@ -1187,9 +1200,9 @@ fn nix_prefetch(records: &Records, cache: &Path) -> Result<(), String> {
                 .split_whitespace()
                 .map(String::from),
         );
-        // The NAR: compressed (FileHash), a download pinned by SHA-256
-        // with a record naming its blob; or already decompressed by the
-        // kernel (NarHash), the blob itself.
+        // The NAR is either compressed (FileHash), a download pinned by
+        // SHA-256 with a record naming its blob, or already decompressed by
+        // the kernel (NarHash), the blob itself.
         let hash = |f: &str| {
             field(f)
                 .and_then(|h| h.strip_prefix("sha256:"))
@@ -1279,7 +1292,7 @@ fn fetch_exports(
     Ok(exports)
 }
 
-/// Exported files by guest path; `None` if the file didn't exist at exit.
+/// Exported files by guest path. `None` if the file didn't exist at exit.
 type Exports = BTreeMap<String, Option<Vec<u8>>>;
 
 /// Where `run`/`test` save the files a program exported.
@@ -1287,8 +1300,8 @@ fn exports_dir(name: &str) -> PathBuf {
     root().join("target").join("purebin-files").join(name)
 }
 
-/// Saves exported files under `target/purebin-files/<name>/` (replacing the
-/// previous run's) and returns one line per file describing what happened.
+/// Saves exported files under `target/purebin-files/<name>/`, replacing the
+/// previous run's, and returns one line per file saying what happened.
 fn save_exports(name: &str, exports: &Exports) -> Vec<String> {
     let dir = exports_dir(name);
     let _ = fs::remove_dir_all(&dir);
@@ -1433,8 +1446,8 @@ fn test(names: &[&str], opts: &Options) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    // The host's tests (no QEMU): the graph's rules (`purebin_graph`), and
-    // xtask's own (host directories' trees).
+    // The host's tests, without QEMU: the graph's rules (`purebin_graph`)
+    // and xtask's own (host directories' trees).
     let graph = Command::new(env::var("CARGO").unwrap_or("cargo".into()))
         .current_dir(root())
         .args([
@@ -1461,8 +1474,8 @@ fn test(names: &[&str], opts: &Options) -> ExitCode {
         }
     }
 
-    // Every kernel first, one after another (cargo would make parallel
-    // builds wait for each other anyway).
+    // Every kernel first, one after another: cargo would make parallel
+    // builds wait for each other anyway.
     let kernels: Vec<Result<PathBuf, String>> = names
         .iter()
         .map(|n| Program::find(n).and_then(|p| build(&p, false, opts)))
@@ -1512,7 +1525,7 @@ fn test(names: &[&str], opts: &Options) -> ExitCode {
     }
 }
 
-/// How many tests boot at once, at most (and no more than the host's CPUs).
+/// The most tests that boot at once, and no more than the host's CPUs.
 const TEST_JOBS: usize = 8;
 
 fn test_one(name: &str, kernel: &Path, opts: &Options) -> Result<(), String> {
@@ -1567,8 +1580,8 @@ fn test_one(name: &str, kernel: &Path, opts: &Options) -> Result<(), String> {
     if problems.is_empty() {
         return Ok(());
     }
-    // Kernel log first, then the details, then one line per problem: the
-    // end of the output (what `| tail` shows) says what failed.
+    // Kernel log first, then the details, then one line per problem, so
+    // the end of the output (what `| tail` shows) says what failed.
     let headlines: Vec<&str> = problems.iter().filter_map(|p| p.lines().next()).collect();
     Err(format!(
         "--- stderr (kernel log)\n{stderr}--- what failed\n{}\n--- summary: {}",
@@ -1577,22 +1590,25 @@ fn test_one(name: &str, kernel: &Path, opts: &Options) -> Result<(), String> {
     ))
 }
 
-/// Kernel functions allowed to use FP/SIMD registers: the thread switch
-/// saves and restores them (`crates/purebin-machine/src/thread.rs`), and SHA-256 with the
-/// CPU's instructions, always called inside `simd::with` (`hash.rs`).
+/// Kernel functions allowed to use FP/SIMD registers: the thread switch's,
+/// which save and restore them (`crates/purebin-machine/src/thread.rs`),
+/// and SHA-256 with the CPU's instructions, always called inside
+/// `simd::with` (`hash.rs`).
 const FP_ALLOWED: &[&str] = &[
     "__purebin_fp_save",
     "__purebin_fp_load",
     "__purebin_sha256_blocks",
 ];
 
+/// Scans the kernel's code for instructions of the FP/SIMD encoding
+/// groups: data processing (op0 = `x111`) and loads/stores of vector
+/// registers (op0 = `x1x0` with V = 1).
+///
 /// The kernel must not touch FP/SIMD registers: traps don't save them, so
-/// kernel code using them would corrupt the program's (see CLAUDE.md,
+/// kernel code using them would corrupt the program's (CLAUDE.md,
 /// Gotchas). The soft-float target keeps the compiler from emitting such
-/// instructions, but a dependency could still contain them (assembly, or a
-/// backend enabled by runtime CPU detection). Scans the kernel's code for
-/// instructions of the FP/SIMD encoding groups: data processing (op0 =
-/// `x111`) and loads/stores of vector registers (op0 = `x1x0` with V = 1).
+/// instructions, but a dependency could still contain them, in assembly or
+/// a backend enabled by runtime CPU detection.
 fn check_no_fp(kernel: &Records) -> Result<Option<String>, String> {
     use object::{Object, ObjectSection, ObjectSymbol, SectionKind, SymbolKind};
     let file =
@@ -1639,11 +1655,12 @@ fn check_no_fp(kernel: &Records) -> Result<Option<String>, String> {
     )))
 }
 
-/// `programs/<name>/expected_absent`: one symbol path per line (`#`
-/// starts a comment), e.g. `purebin_posix::poll::`. The kernel must contain
-/// no symbol whose demangled name contains one (also as a trait impl's
-/// type, `<purebin_posix::fd::Fds as ...>::read`, or a generic argument): what a kernel doesn't use must not be
-/// linked in (a subsystem is in a kernel only if it creates one).
+/// Checks `programs/<name>/expected_absent`: one symbol path per line, e.g.
+/// `purebin_posix::poll::`, with `#` starting a comment. The kernel must
+/// contain no symbol whose demangled name contains one, also as a trait
+/// impl's type (`<purebin_posix::fd::Fds as ...>::read`) or a generic
+/// argument. What a kernel doesn't use must not be linked in: a subsystem
+/// is in a kernel only if it creates one.
 fn check_absent(dir: &Path, kernel: &Records) -> Result<Option<String>, String> {
     let Ok(list) = fs::read_to_string(dir.join("expected_absent")) else {
         return Ok(None);

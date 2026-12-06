@@ -1,17 +1,19 @@
-//! The binaries programs run, built from their source: they aren't in
-//! the repository. Each program (`programs/<name>/`) or crate
-//! (`crates/<name>/`) with a build script, `user/build.sh`, gets its
-//! `bin/` from it; without one, a Rust project (`user/Cargo.toml`) is
-//! built by xtask (`build_rust`), or else each C file `user/<name>.c` becomes
-//! `bin/<name>`, a static AArch64 Linux binary (musl): `zig cc -target
-//! aarch64-linux-musl -static -O2`, debug info stripped (symbols kept, for
-//! reports). A stamp there (`bin/.built`) holds a hash of the files
-//! under `user/` (but `target/`) the last build was made from; a build
-//! script runs again when they changed, or when the stamp is missing (a
-//! fresh checkout). Out-of-date ones build side by side.
+//! The binaries programs run, built from their source, since they aren't
+//! in the repository. Each program (`programs/<name>/`) or crate
+//! (`crates/<name>/`) with a build script, `user/build.sh`, gets its `bin/`
+//! from it. Without one, xtask builds a Rust project (`user/Cargo.toml`,
+//! `build_rust`), or else makes each C file `user/<name>.c` into
+//! `bin/<name>`: a static AArch64 Linux binary (musl), with `zig cc
+//! -target aarch64-linux-musl -static -O2`, debug info stripped (symbols
+//! kept, for reports).
 //!
-//! Links in `bin/` to another program's binary (`programs/lazy/bin/gen`
-//! to codegen's) are in the repository; every out-of-date `user/` is built
+//! A stamp, `bin/.built`, holds a hash of the files under `user/` (but
+//! `target/`) the last build was made from. A build runs again when they
+//! changed, or when the stamp is missing (a fresh checkout). Out-of-date
+//! ones build side by side.
+//!
+//! Links in `bin/` to another program's binary (`programs/lazy/bin/gen` to
+//! codegen's) are in the repository. Every out-of-date `user/` is built
 //! before any kernel, so what they point at is there.
 
 use std::path::{Path, PathBuf};
@@ -93,8 +95,8 @@ pub(crate) fn build_all() -> Result<(), String> {
     }
 }
 
-/// Runs `dir/user/build.sh` (or builds its Rust project or C files),
-/// then writes the stamp.
+/// Runs `dir/user/build.sh`, or builds its Rust project or C files, then
+/// writes the stamp.
 fn build_one(dir: &Path, hash: &str) -> Result<(), String> {
     let (bin, user) = (dir.join("bin"), dir.join("user"));
     fs::create_dir_all(&bin).map_err(|e| e.to_string())?;
@@ -117,8 +119,8 @@ fn build_one(dir: &Path, hash: &str) -> Result<(), String> {
     fs::write(bin.join(STAMP), hash).map_err(|e| e.to_string())
 }
 
-/// `cmd` with cargo working on its own project (`user/`, its own
-/// workspace and target), not xtask's.
+/// `cmd` with cargo working on its own project (`user/`, its own workspace
+/// and target), not xtask's.
 fn own_cargo(cmd: &mut Command) -> &mut Command {
     for (k, _) in env::vars() {
         if k.starts_with("CARGO_") && k != "CARGO_HOME" {
@@ -135,11 +137,11 @@ fn tail(output: &[u8]) -> String {
     lines[lines.len().saturating_sub(20)..].join("\n  ")
 }
 
-/// A Rust `dir/user/` (its own workspace; its `.cargo/config.toml` picks
-/// the musl target): `cargo build --release`, each binary into
-/// `dir/bin/`, stripped with Rust's `llvm-objcopy`: a program's of debug
-/// info (symbols kept, for reports), a crate's of everything (embedded
-/// in every kernel using the crate: smaller images).
+/// Builds a Rust `dir/user/`, its own workspace whose `.cargo/config.toml`
+/// picks the musl target, with `cargo build --release`. Each binary goes
+/// into `dir/bin/`, stripped with Rust's `llvm-objcopy`. A program's loses
+/// its debug info, keeping symbols for reports. A crate's loses
+/// everything, since it's embedded in every kernel using the crate.
 fn build_rust(dir: &Path) -> Result<(), String> {
     let out = own_cargo(
         Command::new("cargo")
@@ -193,8 +195,8 @@ fn c_sources(user: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Each `dir/user/<name>.c` into `dir/bin/<name>`: zig's musl, static,
-/// debug info stripped with Rust's `llvm-objcopy`.
+/// Builds each `dir/user/<name>.c` into `dir/bin/<name>`: zig's musl,
+/// static, debug info stripped with Rust's `llvm-objcopy`.
 fn build_c(dir: &Path) -> Result<(), String> {
     let objcopy = rust_tool("llvm-objcopy")?;
     for c in c_sources(&dir.join("user")) {
@@ -236,7 +238,7 @@ fn rust_tool(name: &str) -> Result<PathBuf, String> {
         .join(name))
 }
 
-/// Runs `cmd`; its output if it fails.
+/// Runs `cmd`, returning its output if it fails.
 fn run(cmd: &mut Command) -> Result<(), String> {
     let out = cmd
         .output()
@@ -254,7 +256,7 @@ fn run(cmd: &mut Command) -> Result<(), String> {
     ))
 }
 
-/// A hash of the files under `user` (their paths and contents), without
+/// A hash of the paths and contents of the files under `user`, without
 /// build outputs (`target/`) and hidden files.
 fn sources_hash(user: &Path) -> String {
     use sha2::{Digest, Sha256};

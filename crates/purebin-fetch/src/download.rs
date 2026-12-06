@@ -7,44 +7,44 @@
 //! let f = downloads.file(URL, Hash::Sha256(SHA256));                  // a pinned file ([u8; 32])
 //! ```
 //!
-//! The unit is a pinned file, [`Downloads::file`]`(url, hash)`
-//! ([`Hash::Sha256`], or [`Hash::Checked`], a file
-//! the layer checks itself, e.g. by a signature): the layers built on it ask for
-//! files and use them once they're [`done`](Fetch::done):
-//! [`nix`](crate::nix) (store paths),
-//! [`mirror`](crate::mirror) (a file per URL a client asks for).
+//! The unit is a pinned file, [`Downloads::file`]`(url, hash)`, pinned by
+//! [`Hash::Sha256`] or [`Hash::Checked`] (a file the layer checks itself,
+//! e.g. by a signature). The layers built on it ask for files and use them
+//! once they're [`done`](Fetch::done): [`nix`](crate::nix) for store
+//! paths, [`mirror`](crate::mirror) for a file per URL a client asks for.
 //!
-//! A file is looked up in the cache ([`purebin_cache`])
-//! when it's asked for: a record `ac/<key>` (from its hash) names its
-//! blob and size. What isn't there
-//! is fetched: every file missing at that point goes into one execution
-//! of the fetcher (`download`, curl with `--parallel`, at most 15
-//! connections per host, as npm), which starts once the kernel has
-//! resolved the names of the allowed hosts. The fetcher is a tool with
-//! one run, executed again whenever its list changes (what it fetches is
-//! pinned, so it's computed from the list, like any run). Its files: `/in/list`, a curl config naming what to
-//! download (`url = "..."`, `output = "/<n>"`) and where its hosts
-//! are (`resolve = "host:port:ip"`: the kernel's answers, so curl needs no
-//! DNS), what it writes at its root (its output), `/etc/hosts` with the
-//! same addresses. Files asked for while it runs go into the next
-//! execution. An execution the kernel aborts (out of RAM) is retried
-//! after a backoff, as for any run.
+//! A file is looked up in the cache ([`purebin_cache`]) when it's asked
+//! for: a record `ac/<key>`, its key from the file's hash, names its blob
+//! and size. What isn't there is fetched. Every file missing at that point
+//! goes into one execution of the fetcher (`download`: curl with
+//! `--parallel`, at most 15 connections per host, as npm), which starts
+//! once the kernel has resolved the names of the allowed hosts. Files
+//! asked for while it runs go into the next execution.
 //!
-//! The fetcher is untrusted: what it writes is used only if it matches the
-//! pinned hash; then it's stored in the cache. A file it didn't get, or got
-//! wrong, is logged and [`Fetch::take`] gives `None`: the layer decides
-//! (a store path's programs don't start; npm leaves the package out and
+//! The fetcher is a tool with one run, executed again whenever its list
+//! changes (what it fetches is pinned, so it's computed from the list,
+//! like any run). It reads `/in/list`, a curl config naming what to
+//! download (`url = "..."`, `output = "/<n>"`) and where its hosts are
+//! (`resolve = "host:port:ip"`: the kernel's answers, so curl needs no
+//! DNS), and `/etc/hosts` with the same addresses. Its output is what it
+//! writes at its root. An execution the kernel aborts (out of RAM) is
+//! retried after a backoff, as for any run.
+//!
+//! The fetcher is untrusted: what it writes is used, and stored in the
+//! cache, only if it matches the pinned hash. A file it didn't get, or got
+//! wrong, is logged, and [`Fetch::take`] gives `None`; the layer decides (a
+//! store path's programs don't start; npm leaves the package out and
 //! fails itself). Curl failing doesn't stop the kernel.
 //!
 //! The fetcher's permissions are its syscall table (here) and the hosts
-//! the harness allows ([`Downloads::allow`]); it gets the host's clock
-//! (certificate dates) and real randomness (TLS keys). Its binary is
+//! the harness allows ([`Downloads::allow`]). It gets the host's clock,
+//! for certificate dates, and real randomness, for TLS keys. Its binary is
 //! nixpkgs' curl ([`CURL`], with the CA bundle [`CACERT`]) from the
-//! downloads' own Nix store ([`Downloads::nix`]). It can't fetch itself:
-//! its closure is read from the cache only, and xtask puts it there before
-//! boot (a `.purebin_nix_prefetch` record names it; the kernel checks
-//! every signature and hash). Without it, the downloads fail with a
-//! message (run the kernel with xtask).
+//! downloads' own Nix store ([`Downloads::nix`]). It can't fetch itself,
+//! so its closure is read from the cache only. xtask puts it there before
+//! boot, named by a `.purebin_nix_prefetch` record, and the kernel checks
+//! every signature and hash. Without it, the downloads fail with a message
+//! to run the kernel with xtask.
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -71,9 +71,9 @@ use crate::nix::{Closure, Nix, NixPrefetch};
 #[derive(Clone, Copy)]
 pub enum Hash {
     Sha256([u8; 32]),
-    /// Not pinned: `check` says whether it's right (a signed Nix narinfo,
-    /// [`purebin_fetch::nix`](crate::nix)). Cached under `key` (e.g. the
-    /// SHA-256 of its URL), and checked again when read back.
+    /// Not pinned: `check` says whether it's right, as for a signed Nix
+    /// narinfo ([`purebin_fetch::nix`](crate::nix)). Cached under `key`
+    /// (e.g. the SHA-256 of its URL), and checked again when read back.
     Checked {
         key: [u8; 32],
         check: fn(&[u8]) -> bool,
@@ -96,8 +96,8 @@ impl Hash {
         }
     }
 
-    /// The cache's record for a file with this hash (its name in `ac`):
-    /// it names the file's blob and size.
+    /// The name in `ac` of the cache's record for a file with this hash.
+    /// The record names the file's blob and size.
     fn record(&self) -> Vec<u8> {
         let what = match self {
             Hash::Sha256(h) => format!("file\0sha256\0{}", hex(h)),
@@ -111,10 +111,9 @@ impl Hash {
 pub struct Fetch {
     url: String,
     hash: Hash,
-    /// Only from the cache, never fetched (the fetcher's own files).
+    /// Only from the cache, never fetched: the fetcher's own files.
     cache_only: bool,
     cache: &'static Cache,
-    /// It was in the cache.
     cached: Cell<bool>,
     state: RefCell<State>,
 }
@@ -132,7 +131,7 @@ enum State {
 }
 
 impl Fetch {
-    /// True once it's here, or couldn't be had.
+    /// True once it's here or couldn't be had.
     pub fn done(&self) -> bool {
         self.look();
         !matches!(
@@ -141,9 +140,9 @@ impl Fetch {
         )
     }
 
-    /// While it's looked up in the cache: the lookup again, once it
-    /// doesn't wait for the host. Its record names its blob (checked
-    /// when it's read, and again against the pinned hash).
+    /// While it's looked up in the cache, looks again once the lookup
+    /// doesn't wait for the host. Its record names its blob (checked when
+    /// read, and again against the pinned hash).
     fn look(&self) {
         let lookup = match &*self.state.borrow() {
             State::Looking(l) if !l.asking() => l.clone(),
@@ -171,14 +170,14 @@ impl Fetch {
         };
     }
 
-    /// True if it came from the cache (once [`done`](Self::done)), not the
-    /// fetcher.
+    /// True if it came from the cache, not the fetcher. Known once
+    /// [`done`](Self::done).
     pub fn from_cache(&self) -> bool {
         self.cached.get()
     }
 
-    /// The file's contents (checked), once [`done`](Self::done); `None` if
-    /// it couldn't be had (logged), or was taken already.
+    /// The file's checked contents, once [`done`](Self::done). `None` if it
+    /// couldn't be had (logged) or was taken already.
     pub fn take(&self) -> Option<Vec<u8>> {
         let mut s = self.state.borrow_mut();
         if !matches!(*s, State::Here(_)) {
@@ -205,25 +204,25 @@ const ARGV: &[&str] = &[
     "/in/list",
 ];
 
-/// A kernel's downloads (see the [module docs](self)).
+/// A kernel's downloads.
 pub struct Downloads {
     cache: &'static Cache,
     net: &'static Net,
     /// What the fetcher is to fetch (`/in/list`), set before each run.
     input: &'static Source,
-    /// The fetcher's run (made once its store is known), executed again
-    /// whenever the list changes; its output: `/<i>`.
+    /// The fetcher's run, made once its store is known. Its output holds
+    /// the files as `/<i>`.
     run: Cell<Option<&'static Run>>,
     /// Where it may connect, and its processes' sockets.
     outbound: &'static Outbound,
     /// Files missing from the cache, and those of the run going on.
     queue: RefCell<Vec<Rc<Fetch>>>,
     running: Cell<bool>,
-    /// How many were missing when last asked: a run starts once that
-    /// stays the same for a round (every layer has asked).
+    /// How many were missing when last asked. A run starts once that stays
+    /// the same for a round, when every layer has asked.
     seen: Cell<usize>,
-    /// Its store: the fetcher and the store paths harnesses ask for (set
-    /// in `new`: it needs the downloads).
+    /// Its store, with the fetcher and the store paths harnesses ask for.
+    /// Set in `new`, since it needs the downloads.
     nix: Cell<Option<&'static Nix>>,
     /// The fetcher's closures (curl and its CA bundle from the store),
     /// loaded when a download first needs them.
@@ -236,14 +235,14 @@ pub const CURL: &str = "/nix/store/ff0l1whvka07jcyc7sdgjlcp9q0nza10-curl-8.23.0-
 pub const CACERT: &str = "/nix/store/j21c6l74ch4fdzpl25lsywm0wy95s9gr-nss-cacert-3.131.1";
 
 impl Downloads {
-    /// Downloads with files in `cache`, fetched over `net` (by a program
-    /// named `download`) with real randomness for TLS (a kernel that
-    /// downloads gets the random-number device:
-    /// [`host_entropy!`](purebin_posix::host_entropy)). Lives for the rest
+    /// Downloads with files in `cache`, fetched over `net` by a program
+    /// named `download`. It uses real randomness for TLS, so a kernel that
+    /// downloads gets the random-number device
+    /// ([`host_entropy!`](purebin_posix::host_entropy)). Lives for the rest
     /// of the run.
     pub fn new(k: &mut Kernel, cache: &'static Cache, net: &'static Net) -> &'static Downloads {
-        // The fetcher's store paths: xtask puts their closures into the
-        // cache before boot (it can't fetch itself).
+        // The fetcher can't fetch itself: xtask puts its store paths'
+        // closures into the cache before boot.
         let curl_paths = purebin_machine::record!(
             ".purebin_nix_prefetch",
             [NixPrefetch; 2],
@@ -253,9 +252,9 @@ impl Downloads {
         let input = Source::new();
         let outbound: &'static Outbound = Box::leak(Box::default());
         let entropy = purebin_posix::host_entropy!();
-        // Its binary: curl from its store (an input). What a run fetches is
-        // pinned (the kernel checks it), so a run is computed from its
-        // list: one the action cache has is answered from it.
+        // Its binary is curl from its store, an input. What a run fetches
+        // is pinned and checked by the kernel, so a run is computed from
+        // its list, and the action cache can answer it.
         let tool = Tool::new(
             k,
             leak_str(format!("{CURL}/bin/curl").as_bytes()),
@@ -287,8 +286,8 @@ impl Downloads {
             },
         );
         // OpenSSL would probe the CPU by trying instructions and catching
-        // SIGILL (no signals here): it's told what AT_HWCAP says instead.
-        // And the CA bundle.
+        // SIGILL, but there are no signals here: it's told what AT_HWCAP
+        // says instead. Then the CA bundle.
         let armcap =
             leak_str(format!("OPENSSL_armcap={:#x}", openssl_armcap(arch::hwcaps().0)).as_bytes());
         tool.env(Box::leak(
@@ -319,8 +318,8 @@ impl Downloads {
             nix.closure_from_cache(cacert_rec.path()),
         );
         d.curl.set(Some([curl, cacert]));
-        // Its run: its root with /etc/hosts (the hosts it may reach,
-        // resolved at boot), its binary and CA bundle, the list.
+        // Its run's inputs: its root with an /etc/hosts of the hosts it may
+        // reach, resolved at boot; its binary and CA bundle; the list.
         let root = net.with_hosts(root);
         d.run.set(Some(tool.run(
             ARGV,
@@ -334,7 +333,7 @@ impl Downloads {
     }
 
     /// Its store of Nix store paths ([`purebin_fetch::nix`](crate::nix)),
-    /// for harnesses to get programs from: the downloads may then reach
+    /// for harnesses to get programs from. The downloads may then reach
     /// `cache.nixos.org`. One per `Downloads`, shared by everything that
     /// uses it.
     pub fn nix(&'static self) -> &'static Nix {
@@ -342,19 +341,20 @@ impl Downloads {
         self.nix.get().expect("download: its store")
     }
 
-    /// The file at `url` that hashes to `hash`, from the cache only: the
-    /// fetcher's own store paths (it can't fetch them). Missing: it fails
+    /// The file at `url` that hashes to `hash`, from the cache only (the
+    /// fetcher's own store paths, which it can't fetch). Missing, it fails
     /// at once (logged).
     pub(crate) fn file_cached(&self, url: &str, hash: Hash) -> Rc<Fetch> {
         self.looked_up(url, hash, true)
     }
 
-    /// The cache its files go to (for layers that keep more there).
+    /// The cache its files go to, for layers that keep more there.
     pub(crate) fn cache(&self) -> &'static Cache {
         self.cache
     }
 
-    /// The fetcher may connect to `dest` (and to nothing else outside).
+    /// Lets the fetcher connect to `dest`. It connects to nothing else
+    /// outside.
     pub fn allow(&self, dest: &'static HostOutbound) -> &Self {
         self.net.want_outbound(dest); // resolved before the fetcher's list is written
         self.outbound.allow(dest);
@@ -369,7 +369,7 @@ impl Downloads {
         f
     }
 
-    /// A file looked up in the cache (asked for now).
+    /// A file whose lookup in the cache starts now.
     fn looked_up(&self, url: &str, hash: Hash, cache_only: bool) -> Rc<Fetch> {
         let f = Rc::new(Fetch {
             url: url.into(),
@@ -383,8 +383,8 @@ impl Downloads {
         f
     }
 
-    /// Stores a fetched file (done later; a failure only costs time next
-    /// boot).
+    /// Stores a fetched file. The cache writes it later; a failure only
+    /// costs time next boot.
     fn store(&self, f: &Fetch, data: &[u8]) {
         self.cache.put_named_blob(&f.hash.record(), data.to_vec());
     }
@@ -440,7 +440,7 @@ impl Downloads {
             q => purebin_machine::klog!("download: fetching {} files", q.len()),
         }
         drop(queue);
-        // A new list: the run executes again (it reads it).
+        // A new list, which the run reads, so it executes again.
         self.input.set(Tree::empty().file_bytes(
             "/list",
             Bytes::copy_of(list.as_bytes()).expect("download: RAM for the list"),
@@ -453,8 +453,9 @@ impl Downloads {
         self.run.get().expect("download: its run")
     }
 
-    /// The run has its result: checks and stores what the fetcher wrote
-    /// (whatever its status: what it got whole is kept, the rest fails).
+    /// Checks and stores what the fetcher wrote, once the run has its
+    /// result. Whatever its status, what it got whole is kept, and the rest
+    /// fails.
     fn finish_run(&self, status: u32, ran: Tree) {
         self.running.set(false);
         if status != 0 {
@@ -466,7 +467,7 @@ impl Downloads {
             let State::Running(i) = *f.state.borrow() else {
                 continue;
             };
-            // A copy: the fetcher's next run starts an empty layer.
+            // A copy, since the fetcher's next run starts an empty layer.
             let data = ran.read(&format!("/{i}")).map(|d| d.as_slice().to_vec());
             let state = match data {
                 Some(d) if f.hash.matches(&d) => {
@@ -507,9 +508,9 @@ impl Downloads {
     }
 }
 
-/// The downloads are a goal of the kernel's graph, ready while nothing
-/// is missing: the scheduler runs the fetcher when files are (one run for
-/// all of them, once every layer has asked).
+/// The downloads are a goal of the kernel's graph, ready while nothing is
+/// missing. When files are, the scheduler runs the fetcher: one run for
+/// all of them, once every layer has asked.
 impl Node for Downloads {
     fn ready(&self) -> bool {
         !self.running.get()
@@ -528,11 +529,11 @@ impl Node for Downloads {
         }
     }
 
-    /// A run ended: check and store what it fetched. Files missing (and
-    /// asked for in a pass without new ones): start a run. Files wait for
-    /// a run outside the kernel: for the names of the fetcher's hosts
-    /// (DNS), for the fetcher's store paths, or for the round in which
-    /// every layer has asked (the store's idle work asks for more).
+    /// When a run ended, checks and stores what it fetched. When files are
+    /// missing and a pass asked for no new ones, starts a run. Until then
+    /// they wait outside the kernel: for DNS (the fetcher's hosts), for the
+    /// fetcher's store paths, or for the round in which every layer has
+    /// asked (the store's idle work asks for more).
     fn advance(&self) -> Step {
         use purebin_graph::Step::{Moved, Waits, WaitsOutside};
         if self.running.get() {
@@ -561,8 +562,8 @@ impl Node for Downloads {
         if !self.net.outbound_resolved() {
             return WaitsOutside;
         }
-        // The fetcher itself comes from the store (the cache), loaded now
-        // that a download needs it.
+        // The fetcher itself comes from the store, out of the cache, loaded
+        // now that a download needs it.
         let closures = self.curl.get().expect("download: the fetcher's closures");
         for c in closures {
             c.fetch();
@@ -584,8 +585,8 @@ impl Node for Downloads {
     }
 }
 
-/// Where the fetcher may connect ([`Downloads::allow`]), given to each of
-/// its processes' sockets, also those made before.
+/// Where the fetcher may connect ([`Downloads::allow`]). Given to each of
+/// its processes' sockets, also to those made before.
 #[derive(Default)]
 struct Outbound {
     dests: RefCell<Vec<&'static HostOutbound>>,

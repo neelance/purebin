@@ -1,8 +1,8 @@
 //! A mirror of an HTTPS server's immutable files, served over plain HTTP
-//! in a [`Net`] by the kernel: `GET /<path>` is `<upstream>/<path>`, taken
+//! in a [`Net`] by the kernel. `GET /<path>` is `<upstream>/<path>`, taken
 //! from the cache or fetched by the downloads' fetcher
-//! ([`Downloads::file`]), then cached by URL. Programs in that `Net` (and
-//! only those) reach it; they need no network, DNS or TLS of their own.
+//! ([`Downloads::file`]), then cached by URL. Only programs in that `Net`
+//! reach it, and they need no network, DNS or TLS of their own.
 //!
 //! ```ignore
 //! let downloads = purebin_fetch::download::Downloads::new(k, cache, host_net);
@@ -12,22 +12,24 @@
 //! // npm ... --registry http://127.0.0.1:4873/
 //! ```
 //!
-//! Only paths `immutable` accepts are served (for npm: tarballs, whose
-//! content never changes for a URL, and which npm checks against the
-//! lockfile's integrity); anything else is a 404, logged: a server's
-//! changing answers (npm's package metadata) would be frozen by a cache
-//! keyed by URL. Unless the harness asks for exactly that: with
+//! Only paths `immutable` accepts are served. For npm these are tarballs,
+//! whose content never changes for a URL and which npm checks against the
+//! lockfile's integrity. Anything else is a 404, logged, because a cache
+//! keyed by URL would freeze a server's changing answers (npm's package
+//! metadata). The harness can ask for exactly that: with
 //! [`snapshot(label)`](Mirror::snapshot), other paths are served as they
 //! were when first fetched under that label.
 //!
-//! A file the mirror can't fetch (the network, the server) is an input
-//! the kernel couldn't give: the run of the program that asked is aborted
-//! ([`Process::abort`](purebin_machine::Process::abort)), not answered, and a
-//! rule starts it again later.
+//! A file the mirror can't fetch, because of the network or the server,
+//! is an input the kernel couldn't give. The program that asked isn't
+//! answered: it's aborted
+//! ([`Process::abort`](purebin_machine::Process::abort)), and its tool's
+//! run retries it after a backoff.
 //!
-//! Shortcuts: GET only, one request per connection (`Connection: close`);
-//! the fetched bytes aren't checked (the client does: npm against the
-//! lockfile), so a wrong file stays cached under its URL.
+//! Shortcuts: GET only, and one request per connection (`Connection:
+//! close`). The fetched bytes aren't checked, since the client checks
+//! them (npm against the lockfile), so a wrong file stays cached under its
+//! URL.
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -54,13 +56,12 @@ struct Connection {
     answered: bool,
 }
 
-/// The mirror (see the [module docs](self)).
+/// A mirror of one server, on one port.
 pub struct Mirror {
     downloads: &'static Downloads,
     upstream: &'static str,
     immutable: fn(&str) -> bool,
-    /// Other paths are served from a snapshot with this label
-    /// ([`snapshot`](Mirror::snapshot)), if one is named.
+    /// The label of the snapshot other paths are served from, if any.
     snapshot: Cell<Option<&'static str>>,
     listener: KernelListener,
     connections: RefCell<Vec<Connection>>,
@@ -100,18 +101,18 @@ impl Mirror {
 
     /// Also serves the paths that aren't immutable (npm's package
     /// metadata), each as it was when first fetched under `label`, then
-    /// cached by label and URL: a snapshot of the server, frozen from then
-    /// on. The label is in the code (e.g. the date it was taken), so a new
-    /// label is a new snapshot, and removing the call removes it from the
-    /// kernel (and from its cache keys). The same label on another
+    /// cached by label and URL. This is a snapshot of the server, frozen
+    /// from then on. The label is in the code (e.g. the date it was taken),
+    /// so a new label is a new snapshot, and removing the call removes it
+    /// from the kernel and from its cache keys. The same label on another
     /// machine may freeze other contents.
     pub fn snapshot(&self, label: &'static str) -> &Self {
         self.snapshot.set(Some(label));
         self
     }
 
-    /// Starts answering the request whose head is `head`: at once, or
-    /// once its file is fetched.
+    /// Starts answering the request whose head is `head`, at once or once
+    /// its file is fetched.
     fn request(&self, c: &mut Connection, head: &[u8]) {
         let line = head.split(|&b| b == b'\r').next().unwrap_or(b"");
         let mut parts = line.split(|&b| b == b' ');

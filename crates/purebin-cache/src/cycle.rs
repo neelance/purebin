@@ -1,19 +1,18 @@
 //! The cache's reads and writes on a remote cache, as gRPC calls
-//! (`crate::remote`): a cycle takes the writes queued and does them, then
-//! reads what lookups asked for, in rounds of calls the proxy does at
-//! once:
-//! 1. which blobs to write the server lacks (`FindMissingBlobs`), and
-//!    the lists lines are added to (`GetActionResult`);
+//! (`crate::remote`). A cycle does the writes queued, then reads what
+//! lookups asked for, in rounds of calls the proxy makes at once:
+//! 1. which blobs to write the server lacks (`FindMissingBlobs`), and the
+//!    lists lines are added to (`GetActionResult`);
 //! 2. the writes: blobs it lacks (`BatchUpdateBlobs`, a large one with
 //!    ByteStream), records (`UpdateActionResult`), lists with their new
 //!    lines;
 //! 3. the reads: records (`GetActionResult`, inlined), blobs
 //!    (`BatchReadBlobs`, a large one with ByteStream, zstd-compressed);
-//! 4. a record too large to be inlined: its blob.
+//! 4. the blob of a record too large to be inlined.
 //!
-//! Lookups that ask for more meanwhile wait for the next cycle. Blobs
-//! read are checked against their hash and size; anything that fails
-//! counts as missing (a later miss, never a wrong result).
+//! Lookups that ask for more meanwhile wait for the next cycle. Blobs read
+//! are checked against their hash and size; anything that fails counts as
+//! missing (a later miss, never a wrong result).
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -28,9 +27,9 @@ use purebin_machine::{clock, thread};
 use super::{Cache, Lookup, Write};
 use crate::remote::{self, Call, NOT_FOUND, Remote, Reply, msg};
 
-/// A blob larger than this goes with ByteStream, in chunks of this size;
-/// smaller ones in batch calls of up to `BATCH` bytes (the server takes
-/// messages of 4 MiB).
+/// A blob larger than this goes with ByteStream, in chunks of this size.
+/// Smaller ones go in batch calls of up to `BATCH` bytes, since the server
+/// takes messages of up to 4 MiB.
 const CHUNK: usize = 1 << 20;
 const BATCH: usize = 3 << 20;
 /// Bytes of blobs per write round.
@@ -76,7 +75,7 @@ pub(super) struct Cycle {
     /// Blob hashes the server lacks; `None` if it couldn't say (all are
     /// written).
     missing: Option<BTreeSet<Vec<u8>>>,
-    /// The lists lines are added to, as read (`None`: couldn't be).
+    /// The lists lines are added to, as read; `None` if one couldn't be.
     lists: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
     /// Lookups whose entries this cycle reads.
     lookups: Vec<Rc<Lookup>>,
@@ -89,8 +88,8 @@ pub(super) struct Cycle {
     round: Option<(Stage, u64, usize)>,
 }
 
-/// A remote cache's counters (the summary) and the timeline (a line per
-/// round while `TIMELINE`).
+/// A remote cache's counters, for the summary and, while `TIMELINE`, a
+/// line per round.
 #[derive(Default)]
 pub(super) struct Stats {
     cycles: u64,
@@ -110,7 +109,7 @@ pub(super) struct Stats {
     longest_ns: u64,
 }
 
-/// A klog line per round, with times (the proxy prints its side).
+/// A klog line per round, with times. The proxy prints its side.
 const TIMELINE: bool = false;
 
 fn ms(ns: u64) -> u64 {
@@ -148,8 +147,8 @@ impl Stats {
 }
 
 impl Cycle {
-    /// True until its writes are done: its stage, or the round in flight
-    /// (the stage moves on once the last write round is sent).
+    /// True until its writes are done, by its stage or the round in
+    /// flight's: the stage moves on once the last write round is sent.
     pub(super) fn writing(&self) -> bool {
         matches!(self.stage, Stage::Check | Stage::Write)
             || matches!(self.round, Some((Stage::Check | Stage::Write, ..)))
@@ -157,9 +156,9 @@ impl Cycle {
 }
 
 impl Cache {
-    /// Through the proxy: takes the answers that came; once the round in
-    /// flight is answered, sends the next (a new cycle when one ends and
-    /// there's more to do).
+    /// Takes the answers that came through the proxy. Once the round in
+    /// flight is answered, sends the next, or a new cycle's when one ends
+    /// and there's more to do.
     pub(super) fn serve_remote(&self, remote: &Remote) -> bool {
         let now = clock::uptime_ns;
         let t = now();
@@ -340,8 +339,9 @@ impl Cache {
     }
 
     /// Round 2: the writes (the last of a record's, each blob once), in
-    /// rounds of up to `ROUND` bytes of blobs (their requests are built in
-    /// the kernel's heap); records and lists once their blobs are written.
+    /// rounds of up to `ROUND` bytes of blobs, since their requests are
+    /// built in the kernel's heap. Records and lists go once their blobs
+    /// are written.
     fn write_round(&self, c: &mut Cycle, calls: &mut Vec<Call>) {
         let mut writes = mem::take(&mut c.writes);
         // The blobs it lacks first, each once, up to a round's worth.
@@ -686,8 +686,8 @@ fn call(path: &'static str, req: &impl prost::Message) -> Call {
     }
 }
 
-/// `t`'s blob read (or not): kept for its lookup if it's what was asked
-/// for (its hash and size).
+/// `t`'s blob read (or not): kept for its lookup if it has the hash and
+/// size asked for.
 fn done(t: Target, data: Option<Vec<u8>>) {
     let data = data.filter(|d| {
         let ok = d.len() as u64 == t.size && hex(&sha256(d)).as_bytes() == t.hash;
@@ -702,14 +702,14 @@ fn done(t: Target, data: Option<Vec<u8>>) {
     got(&t.lookup, t.path, data);
 }
 
-/// Entry `path` of lookup `l` read (`None`: not there).
+/// Entry `path` of lookup `l` read; `None` if it's not there.
 fn got(l: &Rc<Lookup>, path: Vec<u8>, data: Option<Vec<u8>>) {
     l.want_sizes.borrow_mut().remove(&path);
     l.got.borrow_mut().insert(path, data.map(Rc::new));
 }
 
-/// A ByteStream upload's UUID (one per upload): from the blob's hash and
-/// a counter.
+/// A ByteStream upload's UUID (one per upload), from the blob's hash and a
+/// counter.
 fn upload_id(hash: &[u8], n: u64) -> String {
     let h = String::from_utf8_lossy(hash);
     format!(

@@ -9,111 +9,112 @@
 //! let deps = npm.run(&argv, &[store.into(), app.into()]);   // executed only on a miss
 //! ```
 //!
-//! [`host_cache!`](crate::host_cache) says the kernel uses the cache;
-//! xtask then starts a remote cache on the Mac (bazel-remote, its data
-//! in `target/purebin-cache/bazel-remote`), which the kernel reaches
-//! through a proxy program (`bin/cache-proxy`, in the harness's `Net`,
-//! connecting out through gvproxy: `crate::remote`) that carries its
-//! gRPC calls, and gives the kernel its identity (fw_cfg,
-//! `opt/purebin/identity`; under `xtask test`, new at each boot: no
-//! earlier record is filed under it): a hash of the kernel image, which
-//! contains
-//! everything that isn't tracked as a read (the syscall tables, purebin
-//! itself; embedded binaries and argv are in the key too, the
-//! harness's trees and files are read).
+//! [`host_cache!`](crate::host_cache) says the kernel uses the cache.
+//! xtask then starts a remote cache on the Mac: bazel-remote, its data in
+//! `target/purebin-cache/bazel-remote`. The kernel reaches it through a
+//! proxy program (`bin/cache-proxy`, `crate::remote`) that carries its
+//! gRPC calls; the proxy runs in the harness's `Net` and connects out
+//! through gvproxy.
 //!
-//! Its entries (bazel-remote's `cas` and `ac`; a record is an action
+//! xtask also gives the kernel its identity (fw_cfg,
+//! `opt/purebin/identity`): a hash of the kernel image, which contains
+//! everything not tracked as a read, such as the syscall tables and
+//! purebin itself. Embedded binaries and argv are in the key too; the
+//! harness's trees and files are read. Under `xtask test` the identity is
+//! new at each boot, so no earlier record is filed under it.
+//!
+//! **Entries** are bazel-remote's `cas` and `ac`. A record is an action
 //! result whose `stdout_raw`, or for a large one its stdout blob, holds
-//! its bytes):
+//! its bytes.
 //! - `cas/<sha256>`: content-addressed blobs: file contents, packs of
-//!   small files (a tree's files of up to 64 KiB, in path order: one
-//!   blob for many, as each blob is a write on the server), trees'
-//!   manifests (`d`; `f` with its blob; `p` with the file's own hash
-//!   and size, its pack and offset; `l` with target; one line per path,
-//!   in path order; no modes or times; one over 64 KiB cut into chunks,
-//!   listed by `c` lines with their first path: a package removed from
-//!   `node_modules` changes a chunk or two, not the whole manifest), and
-//!   runs' shapes (below). Records and
-//!   manifests refer to a blob by its hash and size (`<sha256> <size>`:
-//!   a remote cache reads a blob by both);
-//! - `ac/<sha256>`: records under keys made from what they're about:
-//!   - a run's key (its tool, arguments and environment, and the
-//!     kernel's identity, or a tool's label instead: `Tool::identity`)
-//!     gives a level-1 key, whose record lists its executions' shapes
-//!     (blobs), one per line. A shape is which ways each
-//!     path was read, per input ([`Reads::shape`]), without what was
-//!     found: its blob lists a blob per input (`refs`, a reference per
-//!     line), so runs that read the same of an input (the same programs'
-//!     files) share that one;
-//!   - a level-1 key, a shape and what was found in those ways (the read
-//!     sets: [`Reads`], paths, kinds, sizes, content hashes, misses; one
-//!     per input, each by its hash) give a level-2 key, whose record is the result: its
-//!     output tree's hash and how many bytes its files hold, exit status
-//!     and terminal output;
-//!   - a tree's hash gives the key of its contents' record, `tree
-//!     <sha256> <size>` (its manifest), written when the tree is used: a
-//!     small output (up to 1 MiB of files) when it's stored, a larger one
-//!     once an execution has it as an input (`Engine::keep`), unless the
-//!     host has it; an output nobody uses isn't written;
-//!   - something fetched, by a key its fetcher makes
+//!   small files, trees' manifests, and runs' shapes (below).
+//!   - A pack holds a tree's files of up to 64 KiB, in path order: one
+//!     blob for many, as each blob is a write on the server.
+//!   - A manifest has one line per path, in path order: `d`; `f` with its
+//!     blob; `p` with the file's own hash and size, its pack and offset;
+//!     `l` with its target. No modes or times. One over 64 KiB is cut
+//!     into chunks, listed by `c` lines with their first path.
+//!   - Records and manifests refer to a blob by its hash and size
+//!     (`<sha256> <size>`), since a remote cache reads a blob by both.
+//! - `ac/<sha256>`: records under keys made from what they're about.
+//!   - A run's key (its tool, arguments and environment, and the kernel's
+//!     identity or a tool's label, `Tool::identity`) gives a level-1 key.
+//!     Its record lists its executions' shapes, one blob per line. A shape
+//!     is the ways each path was read, per input ([`Reads::shape`]),
+//!     without what was found. Its blob lists a blob per input (`refs`, a
+//!     reference per line), so runs that read the same of an input (the
+//!     same programs' files) share that one.
+//!   - A level-1 key, a shape, and the read sets found in those ways
+//!     ([`Reads`]: paths, kinds, sizes, content hashes, misses; one per
+//!     input, each by its hash) give a level-2 key. Its record is the
+//!     result: the output tree's hash and how many bytes its files hold,
+//!     the exit status and the terminal output.
+//!   - A tree's hash gives the key of its contents' record, `tree
+//!     <sha256> <size>` (its manifest). It's written when the tree is
+//!     used, unless the host has it: a small output (up to 1 MiB of files)
+//!     when it's stored, a larger one once an execution has it as an
+//!     input (`Engine::keep`). An output nobody uses isn't written.
+//!   - Something fetched, under a key its fetcher makes
 //!     ([`Cache::named_blob`], [`Cache::named_tree`]): `blob <sha256>
-//!     <size>` (a downloaded file, `purebin_fetch::download`) or `tree
-//!     <sha256> <size>` (its manifest: a git commit's checkout,
-//!     `purebin_git`).
+//!     <size>` for a downloaded file (`purebin_fetch::download`), or
+//!     `tree <sha256> <size>`, its manifest, for a git commit's checkout
+//!     (`purebin_git`).
 //!
-//! A record is replaced when written again (its key says what it holds:
-//! the same, unless an earlier format's); a level-1 key's list is read,
-//! extended, replaced (another kernel's addition at the same moment may
-//! be lost: a later miss, never a wrong result). Blobs are checked when
-//! read: one whose content doesn't hash to its name, or isn't its size,
-//! counts as missing.
-//! Tests share the remote cache; their kernels' identities are their own.
+//! A record is replaced when written again. Its key says what it holds,
+//! so it's the same unless an earlier format's. A level-1 key's list is
+//! read, extended and replaced; another kernel's addition at the same
+//! moment may be lost, which is a later miss, never a wrong result. Blobs
+//! are checked when read: one whose content doesn't hash to its name, or
+//! isn't its size, counts as missing. Tests share the remote cache; their
+//! kernels' identities are their own.
 //!
-//! As the engine of runs ([`Cache::use_for_runs`]), a run asks it
-//! whenever its inputs changed in a way its result read: for each shape
-//! of its key, the run says what its inputs show in those ways now, and
-//! a result stored under that is the run's result (no execution; one
-//! lookup per shape, however many executions were stored); an execution with the same key in flight (another
-//! run's) is waited for, then asked again; else the run is executed and
-//! stored, whatever its exit status. A failure is a result too: a hit on
-//! it fails again without executing. An aborted execution isn't stored.
+//! **The engine.** As the engine of runs ([`Cache::use_for_runs`]), the
+//! cache is asked by a run whenever its inputs changed in a way its result
+//! read. For each shape of its key, the run says what its inputs show in
+//! those ways now, and a result stored under that is the run's result:
+//! one lookup per shape, however many executions were stored. Else an
+//! execution with the same key in flight (another run's) is waited for,
+//! and the cache asked again. Else the run executes and is stored,
+//! whatever its exit status. A failure is a result too: a hit on it fails
+//! again without executing. An aborted execution isn't stored.
 //!
-//! Shapes and results are kept in memory once read or stored, with
-//! results' trees once a hit needs them (a stored one's at once): a
-//! lookup that finds a result it has already seen doesn't go to the host
-//! (a map asks for every run whenever its input changes); one that
-//! doesn't reads the key's list of shapes again, for those of earlier
-//! boots or other kernels.
+//! Shapes and results are kept in memory once read or stored, results'
+//! trees once a hit needs them (a stored result's at once). A lookup that
+//! finds a result it has already seen doesn't go to the host; a map asks
+//! for every run whenever its input changes. One that doesn't reads the
+//! key's list of shapes again, for those of earlier boots or other
+//! kernels.
 //!
-//! Nothing waits for the host where it's asked: reads and writes are
-//! queued and done when devices are polled (also while programs run;
-//! [`Subsystem::poll`]), writes first,
-//! in order; the kernel stays up until they're done. A lookup ([`Lookup`])
-//! is computed again from the start until it needs nothing more: each
-//! pass uses what was read and asks for everything it lacks at once (a
-//! key's list, then its shapes and results, then a hit's tree's
-//! manifest and its chunks), and the one asking waits meanwhile
-//! (a run: [`Answer::Asking`]; the downloads, the Nix store and git
-//! look again on their next step). What a lookup read goes with it, but
-//! for blobs many lookups read (read sets, manifests' chunks): kept for
-//! the boot, read once.
+//! **Waiting for the host.** Nothing waits for the host where it's asked.
+//! Reads and writes are queued and done when devices are polled, also
+//! while programs run ([`Subsystem::poll`]), writes first, in order. The
+//! kernel stays up until they're done. A lookup ([`Lookup`]) is computed
+//! again from the start until it needs nothing more. Each pass uses what
+//! was read and asks at once for everything it lacks: a key's list, then
+//! its shapes and results, then a hit's tree's manifest and its chunks.
+//! The one asking waits meanwhile: a run with [`Answer::Asking`]; the
+//! downloads, the Nix store and git look again on their next step. What a
+//! lookup read goes with it, but blobs many lookups read (read sets,
+//! manifests' chunks) are kept for the boot and read once.
 //!
-//! A large hit's tree is known by its hash alone (`Tree::stored`): a run
-//! that needs it (to decide on what it read of it, or to execute) waits
-//! while its manifest is read (`TreeLoad`); one that can't be read is
-//! lost, its run made again (`Var::lost`). A small hit's is read with
-//! the hit. A tree read has its files by hash and size: its hash, and what
-//! runs over it read of it, are known without their bytes, and a blob
-//! (a pack, a large file) is read when a program opens one of its files
-//! (the open waits: `purebin_posix::fs::Fetch`). A tree of up to 1 MiB
-//! of blobs is read whole at once: the harness reads results' files
+//! **Trees.** A large hit's tree is known by its hash alone
+//! (`Tree::stored`). A run that needs it, to decide or to execute, waits
+//! while its manifest is read (`TreeLoad`); if it can't be read, it's
+//! lost and its run made again (`Var::lost`). A small hit's tree is read
+//! with the hit. A tree read has its files by hash and size, so its hash,
+//! and what runs read of it, are known without their bytes. A blob (a
+//! pack, a large file) is read when a program opens one of its files, and
+//! the open waits (`purebin_posix::fs::Fetch`). A tree of up to 1 MiB of
+//! blobs is read whole at once: the harness reads results' files
 //! (`Tree::read`) and can't wait.
 //!
-//! Shortcuts: the kernel image hash changes with every rebuild of the
-//! kernel, so a harness change misses for every action; nothing is ever
-//! removed from the cache, nor from its memory; a hit's manifest is read
-//! whole (its directories could be read as they're opened); a blob is
-//! read when first opened, one wait each (nothing reads ahead).
+//! Shortcuts:
+//! - The kernel image hash changes with every rebuild of the kernel, so a
+//!   harness change misses for every action.
+//! - Nothing is ever removed from the cache, nor from its memory.
+//! - A hit's manifest is read whole; its directories could be read as
+//!   they're opened.
+//! - A blob is read when first opened, one wait each; nothing reads ahead.
 
 #![no_std]
 
@@ -164,8 +165,8 @@ impl Default for HostCache {
 }
 
 /// Declares that the kernel uses the action cache: `host_cache!()`, for
-/// [`purebin_cache::open`](crate::open). xtask shares the cache
-/// directory with QEMU.
+/// [`purebin_cache::open`](crate::open). xtask then starts the remote
+/// cache and gives the VM a network to reach it.
 #[macro_export]
 macro_rules! host_cache {
     () => {{
@@ -182,60 +183,61 @@ const PACKED: usize = 64 << 10;
 /// A pack's most bytes.
 const PACK_MAX: usize = 4 << 20;
 /// A stored tree with up to this many bytes of blobs is read whole at
-/// once; a larger one's files when a program opens them ([`Cache::tree`]).
+/// once. A larger one's files are read when a program opens them
+/// ([`Cache::tree`]).
 const EAGER: u64 = 1 << 20;
-/// A manifest's chunks' expected size ([`Cache::put_lines`]); a manifest
+/// A manifest's chunks' expected size ([`Cache::put_lines`]). A manifest
 /// of up to this many bytes is one blob.
 const CHUNK: usize = 64 << 10;
 /// A chunk's most bytes.
 const CHUNK_MAX: usize = 1 << 20;
 
-/// The action cache (see the [module docs](self)).
+/// The action cache.
 pub struct Cache {
-    /// The proxy to the remote cache.
     remote: remote::Remote,
-    /// Writes and reads under way ([`cycle`]).
+    /// Writes and reads under way.
     cycle: RefCell<Option<cycle::Cycle>>,
     /// Counters, for the summary.
     stats: RefCell<cycle::Stats>,
-    /// The kernel image's hash (hex), from xtask.
+    /// The kernel image's hash in hex, from xtask.
     identity: Vec<u8>,
     temp: Cell<u64>,
     /// Writes not done yet, in order.
     writes: RefCell<Vec<Write>>,
-    /// Lookups with entries to read.
+    /// Lookups waiting for entries.
     lookups: RefCell<Vec<Rc<Lookup>>>,
-    /// Each level-1 key's run in flight and lookup.
+    /// Each level-1 key's execution in flight and lookup.
     keys: RefCell<BTreeMap<Vec<u8>, &'static PerKey>>,
-    /// The shapes seen for each level-1 key (references, [`Ref`]).
+    /// The shapes seen for each level-1 key, as references ([`Ref`]).
     shapes: RefCell<BTreeMap<Vec<u8>, Vec<Vec<u8>>>>,
-    /// Shapes read or stored, by reference: one read set's shape per input.
+    /// Shapes read or stored, by reference. A shape has one read set's
+    /// shape per input.
     shape_sets: RefCell<BTreeMap<Vec<u8>, Rc<[Set]>>>,
-    /// Blobs many lookups read (read sets, manifests' chunks), by hash:
-    /// read once a boot ([`Lookup::shared`]).
+    /// Blobs many lookups read (read sets, manifests' chunks), by hash.
+    /// Each is read once a boot ([`Lookup::shared`]).
     shared: RefCell<BTreeMap<Vec<u8>, Rc<Vec<u8>>>>,
     /// Results read or stored, by level-2 key, with their trees once a
-    /// hit read them (a stored one's from the start).
+    /// hit read them. A stored result has its tree from the start.
     results: RefCell<BTreeMap<Vec<u8>, Known>>,
-    /// Blobs found missing or damaged this boot, by hash: a result whose
-    /// tree needs one is no hit (its run executes again).
+    /// Blobs found missing or damaged this boot, by hash. A result whose
+    /// tree needs one is no hit.
     lost: RefCell<BTreeSet<Vec<u8>>>,
-    /// Blobs the host is to have lost ([`evict`](Cache::evict)), by hash.
+    /// Blobs the host is to act as if it had lost
+    /// ([`evict`](Cache::evict)), by hash.
     evicted: RefCell<BTreeSet<Vec<u8>>>,
-    /// Trees whose contents the host has (stored or read this boot), by
-    /// hash: not stored again ([`keep`](Engine::keep)).
+    /// Trees whose contents the host has, stored or read this boot, by
+    /// hash. They aren't stored again ([`keep`](Engine::keep)).
     kept: RefCell<BTreeSet<[u8; 32]>>,
     /// Large hits' outputs' contents, read when a run needs them, by hash.
     loads: RefCell<BTreeMap<[u8; 32], Rc<TreeLoad>>>,
     /// The `(hash, path)` records the host has ([`keep_at`](Engine::keep_at)).
     kept_at: RefCell<BTreeSet<Vec<u8>>>,
-    /// How many large outputs' contents were read ([`contents_read`](Cache::contents_read)).
     loaded: Cell<usize>,
 }
 
-/// A result in memory, with its tree once a hit read it (a large one's
-/// contents to come, `load`), and the blobs that tree's files are in
-/// (none for one stored here: its bytes are).
+/// A result in memory, with its tree once a hit read it, and the blobs
+/// that tree's files are in. A large tree's contents are still to come,
+/// in `load`. A tree stored here has no blobs: its bytes are here.
 struct Known {
     result: Stored,
     tree: Option<Tree>,
@@ -243,7 +245,7 @@ struct Known {
     load: Option<Rc<TreeLoad>>,
 }
 
-/// Bytes to write: a file's (shared) or made here.
+/// Bytes to write: a file's, shared, or made here.
 enum Data {
     Bytes(Bytes),
     Vec(Vec<u8>),
@@ -258,43 +260,41 @@ impl Data {
     }
 }
 
-/// A write for the host, done in order ([`Cache::serve`]).
+/// A write for the host, done in order by a cycle (`cycle.rs`).
 enum Write {
-    /// Entry `path`: a blob (`cas/<hash>`) unless it's there (its bytes
-    /// are its name's), a record (`ac/<key>`) replacing what's there.
+    /// Entry `path`. A blob (`cas/<hash>`) is written unless it's there,
+    /// since its name says its bytes. A record (`ac/<key>`) replaces
+    /// what's there.
     Put(Vec<u8>, Data),
-    /// Line `line` added to the list at `path` (a level-1 key's shapes)
-    /// unless it's in it: read, added, replaced.
+    /// A line added to the list at `path` (a level-1 key's shapes) unless
+    /// it's in it: the list is read, added to and replaced.
     Add(Vec<u8>, Vec<u8>),
 }
 
-/// What a lookup has read from the host so far (see the [module
-/// docs](self)): a lookup is computed again from the start until it
-/// needs nothing more, each pass asking for every entry it lacks at once.
-/// Its entries go with it.
+/// What a lookup has read from the host so far. Its entries go with it.
 pub struct Lookup {
     cache: &'static Cache,
-    /// Entries read (`cas/<hash>`, `ac/<key>`): `None` if not there (or a
-    /// blob that doesn't hash to its name).
+    /// Entries read (`cas/<hash>`, `ac/<key>`). `None` if not there, or
+    /// for a blob that doesn't hash to its name.
     got: RefCell<BTreeMap<Vec<u8>, Option<Rc<Vec<u8>>>>>,
-    /// Entries asked for, not read yet, each with its size (a blob's;
-    /// 0 for a record).
+    /// Entries asked for and not read yet, each with its size: a blob's,
+    /// or 0 for a record.
     want: RefCell<Vec<(Vec<u8>, u64)>>,
-    /// Entries sent for, with their sizes (a remote cache's batch): not
-    /// asked for again meanwhile.
+    /// Entries sent for in a remote cache's batch, with their sizes. They
+    /// aren't asked for again meanwhile.
     want_sizes: RefCell<BTreeMap<Vec<u8>, u64>>,
-    /// In the cache's queue: it waits for the host.
+    /// True while it's in the cache's queue, waiting for the host.
     queued: Cell<bool>,
     /// When it was queued (`uptime_ns`), for the summary's waits.
     since: Cell<u64>,
-    /// Woken ([`thread::wake`](purebin_machine::thread::wake)) when it's
-    /// done: a program waits for it ([`Blob`]).
+    /// The key woken ([`thread::wake`](purebin_machine::thread::wake))
+    /// when it's done, if a program waits for it ([`Blob`]).
     wake: Cell<Option<u64>>,
 }
 
 impl Lookup {
-    /// Entry `path` (a blob's of `size` bytes, or a record), if read;
-    /// else asked for (`None`).
+    /// Entry `path`, a blob of `size` bytes or a record, if read. Else
+    /// it's asked for, and this returns `None`.
     fn get(self: &Rc<Self>, path: Vec<u8>, size: u64) -> Option<Option<Rc<Vec<u8>>>> {
         if let Some(e) = self.got.borrow().get(&path) {
             return Some(e.clone());
@@ -315,14 +315,13 @@ impl Lookup {
         self.get([&b"ac/"[..], key].concat(), 0)
     }
 
-    /// The blob `r` refers to.
     fn blob(self: &Rc<Self>, r: &Ref) -> Option<Option<Rc<Vec<u8>>>> {
         self.get(r.path(), r.size)
     }
 
-    /// The blob `r` refers to, read once a boot for every lookup: kept
-    /// in memory (blobs many runs' lookups share: read sets, manifests'
-    /// chunks).
+    /// The blob `r` refers to, read once a boot for every lookup and kept
+    /// in memory. For blobs many runs' lookups share: read sets,
+    /// manifests' chunks.
     fn shared(self: &Rc<Self>, r: &Ref) -> Option<Option<Rc<Vec<u8>>>> {
         if let Some(b) = self.cache.shared.borrow().get(&r.hash) {
             return Some(Some(b.clone()));
@@ -337,22 +336,23 @@ impl Lookup {
         Some(e)
     }
 
-    /// The blob `r` refers to, if read, given up (the last use of it).
+    /// The blob `r` refers to, if read, given up by the lookup: for the
+    /// last use of it.
     fn take(self: &Rc<Self>, r: &Ref) -> Option<Option<Vec<u8>>> {
         let e = self.blob(r)?;
         self.got.borrow_mut().remove(&r.path());
         Some(e.map(|e| Rc::try_unwrap(e).unwrap_or_else(|e| (*e).clone())))
     }
 
-    /// True while it waits for the host: compute it again once not.
+    /// True while it waits for the host. Compute it again once not.
     pub fn asking(&self) -> bool {
         self.queued.get()
     }
 }
 
 /// The action cache on the remote cache xtask starts for a kernel with
-/// `_rec`'s record, through a proxy program in `net` (`bin/cache-proxy`;
-/// `net` is the harness's: one `Net` reaches the host). Panics if the
+/// `_rec`'s record, through a proxy program (`bin/cache-proxy`) in `net`.
+/// `net` is the harness's, since one `Net` reaches the host. Panics if the
 /// kernel wasn't started by xtask.
 pub fn open(k: &mut Kernel, net: &'static Net, _rec: &'static HostCache) -> &'static Cache {
     let remote = remote::Remote::start(k, net);
@@ -384,15 +384,15 @@ pub fn open(k: &mut Kernel, net: &'static Net, _rec: &'static HostCache) -> &'st
 }
 
 impl Cache {
-    /// Decides every run from now on ([`purebin_run`]): the
-    /// harness picks the cache as the engine once, at setup.
+    /// Makes the cache decide every run from now on ([`purebin_run`]). The
+    /// harness picks the engine once, at setup.
     pub fn use_for_runs(&'static self) {
         purebin_run::use_engine(self);
     }
 
     /// A new lookup, for [`blob`](Self::blob), [`named_blob`](Self::named_blob)
-    /// and [`named_tree`](Self::named_tree): computed again with it until
-    /// it's ready, while the cache reads what it asked for.
+    /// and [`named_tree`](Self::named_tree). Call them again with it until
+    /// they're ready, while the cache reads what they asked for.
     #[doc(hidden)]
     pub fn lookup(&'static self) -> Rc<Lookup> {
         Rc::new(Lookup {
@@ -406,12 +406,15 @@ impl Cache {
         })
     }
 
-    /// The key of `run` (its tool's position, unless labelled, arguments and environment), and
-    /// the kernel image (the cache's identity) and the kernel arguments
-    /// given at boot ([`keyed`](purebin_machine::kernel_args::keyed)): everything
-    /// that says what the run does but its inputs, whose reads a record
-    /// must also match ([`decide`](Engine::decide)): its level-1 key
-    /// (hex: `ac/<l1>` lists its shapes) and what every key with it shares.
+    /// The level-1 key of `run`, in hex (`ac/<l1>` lists its shapes), and
+    /// what every run with that key shares.
+    ///
+    /// The key holds everything that says what the run does but its
+    /// inputs, whose reads a record must also match
+    /// ([`decide`](Engine::decide)): its tool's position unless the tool
+    /// is labelled, its arguments and environment, the kernel image (the
+    /// cache's identity), and the kernel arguments given at boot
+    /// ([`keyed`](purebin_machine::kernel_args::keyed)).
     fn key(&'static self, run: &RunKey) -> (Vec<u8>, &'static PerKey) {
         let mut id = Vec::new();
         if run.identity.is_none() {
@@ -429,8 +432,8 @@ impl Cache {
             id.extend_from_slice(arg.as_bytes());
             id.push(0);
         }
-        // A labelled tool's records stand for any kernel: keyed by its
-        // label instead of the kernel image, kept across tests.
+        // A labelled tool's records stand for any kernel: they're keyed by
+        // its label instead of the kernel image, and kept across tests.
         let identity = match run.identity {
             Some(label) => [b"label\0", label.as_bytes()].concat(),
             None => self.identity.clone(),
@@ -449,12 +452,14 @@ impl Cache {
         (l1, per)
     }
 
-    /// A stored result of level-1 key `l1` that holds now: for each shape
-    /// the key has (those in memory first, then any the host has that
-    /// aren't), what the inputs show in its ways (`observe`), and the
-    /// result stored under that; with its tree (one whose tree can't be
-    /// read is skipped) and the read sets it holds for. Pending while
-    /// `l` waits for entries.
+    /// A stored result of level-1 key `l1` that holds now, with its tree
+    /// and the read sets it holds for. Pending while `l` waits for
+    /// entries.
+    ///
+    /// For each shape the key has, those in memory first, then any the
+    /// host has that aren't, `observe` says what the inputs show in its
+    /// ways, and the result stored under that is looked up. A result whose
+    /// tree can't be read is skipped.
     fn find(
         &self,
         l: &Rc<Lookup>,
@@ -466,8 +471,8 @@ impl Cache {
             let shapes = if pass == 0 {
                 self.shapes.borrow().get(l1).cloned().unwrap_or_default()
             } else {
-                // The host's list, once in this lookup: shapes this kernel
-                // hasn't seen (earlier boots', other kernels').
+                // The host's list, read once in this lookup, for shapes
+                // this kernel hasn't seen: earlier boots', other kernels'.
                 let Some(listed) = l.record(l1) else {
                     return Poll::Pending;
                 };
@@ -516,9 +521,9 @@ impl Cache {
     }
 
     /// The shape `shape` refers to ([`Ref`]): one read set's shape per
-    /// input, each a blob of its own (`refs` and a reference per line:
-    /// runs over the same inputs share them), or, stored before, all in
-    /// the shape's blob ([`parse_sets`]).
+    /// input. Each is a blob of its own, listed as `refs` and a reference
+    /// per line, so runs over the same inputs share them. In the older
+    /// format, all are in the shape's blob ([`parse_sets`]).
     fn shape_sets(&self, l: &Rc<Lookup>, shape: &[u8]) -> Poll<Option<Rc<[Set]>>> {
         if let Some(sets) = self.shape_sets.borrow().get(shape) {
             return Poll::Ready(Some(sets.clone()));
@@ -598,7 +603,7 @@ impl Cache {
             return Poll::Ready(Some((result, tree)));
         }
         if result.bytes > EAGER {
-            // Its contents when a run needs them.
+            // Its contents are read when a run needs them.
             let load = self
                 .loads
                 .borrow_mut()
@@ -633,10 +638,10 @@ impl Cache {
         }
     }
 
-    /// For tests: as if the host lost the blob with SHA-256 `hash` (hex),
-    /// and this boot had just begun: results read or stored are forgotten
-    /// (read from the host again), and a tree's files in that blob can't
-    /// be had (as after an eviction: [`Var::lost`](purebin_posix::fs::Var::lost)).
+    /// For tests: acts as if the host lost the blob with SHA-256 `hash`
+    /// (hex) and this boot had just begun. Results are read from the host
+    /// again, and a tree's files in that blob can't be had
+    /// ([`Var::lost`](purebin_posix::fs::Var::lost)).
     #[doc(hidden)]
     pub fn evict(&self, hash: &[u8]) {
         self.evicted.borrow_mut().insert(hash.to_vec());
@@ -644,14 +649,14 @@ impl Cache {
         self.loads.borrow_mut().clear();
     }
 
-    /// For tests: how many large hits' outputs' contents were read (a
-    /// run needed them).
+    /// For tests: how many large hits' outputs' contents were read,
+    /// because a run needed them.
     #[doc(hidden)]
     pub fn contents_read(&self) -> usize {
         self.loaded.get()
     }
 
-    /// Itself, as the kernel has it (one cache, made once: [`open`]).
+    /// Itself as `&'static`: there's one cache, made once by [`open`].
     fn me(&self) -> &'static Cache {
         // SAFETY: a `Cache` is only ever made leaked, in `open`.
         unsafe { &*(self as *const Cache) }
@@ -681,8 +686,8 @@ impl Cache {
         }
     }
 
-    /// Stores `tree`'s contents (its files and manifest), under its hash
-    /// in `ac`, unless the host has them.
+    /// Stores `tree`'s contents, its files and manifest, under its hash in
+    /// `ac`, unless the host has them.
     fn put_contents(&self, tree: &Tree) -> Result<(), Errno> {
         let hash = tree.hash();
         if self.kept.borrow().contains(&hash) {
@@ -698,8 +703,8 @@ impl Cache {
         Ok(())
     }
 
-    /// The blob with SHA-256 `hash` (hex) and `size` bytes, if it's there
-    /// (checked).
+    /// The blob with SHA-256 `hash` (hex) and `size` bytes, if it's there.
+    /// It's checked against both.
     #[doc(hidden)]
     pub fn blob(&self, l: &Rc<Lookup>, hash: &[u8], size: u64) -> Poll<Option<Vec<u8>>> {
         match l.take(&Ref {
@@ -752,11 +757,11 @@ impl Cache {
         Poll::Ready(record.and_then(|r| Ref::parse(r.strip_prefix(kind.as_bytes())?.trim_ascii())))
     }
 
-    /// Stores an execution of level-1 key `l1` (its output, read sets
-    /// per input, status and terminal output): its shape in `cas`, the
-    /// result under its level-2 key, and the shape in the key's list if
-    /// it's new there. In memory at once (with its tree); on the host
-    /// once the writes are done.
+    /// Stores an execution of level-1 key `l1`: its output, read sets per
+    /// input, status and terminal output. Its shape goes into `cas`, the
+    /// result under its level-2 key, and the shape into the key's list if
+    /// it's new there. It's in memory at once, with its tree, and on the
+    /// host once the writes are done.
     fn store_result(
         &self,
         l1: &[u8],
@@ -784,8 +789,8 @@ impl Cache {
         self.shape_sets
             .borrow_mut()
             .insert(shape.clone(), Rc::from(shapes));
-        // Its contents now if it's small (read whole with a hit: the
-        // harness reads results' files), else once an execution uses it
+        // Small contents are stored now, since a hit reads them whole. A
+        // larger output's are stored once an execution uses it
         // ([`keep`](Engine::keep)).
         let bytes = tree_bytes(output);
         if bytes <= EAGER {
@@ -818,9 +823,8 @@ impl Cache {
             .get(l1)
             .is_some_and(|k| k.contains(&shape))
         {
-            // The host's list may have shapes this kernel hasn't seen:
-            // read, add, replace (another kernel's addition at the same
-            // moment may be lost: a later miss, not a wrong answer).
+            // The host's list may have shapes this kernel hasn't seen, so
+            // the write reads, adds and replaces.
             self.writes
                 .borrow_mut()
                 .push(Write::Add([&b"ac/"[..], l1].concat(), shape.clone()));
@@ -833,8 +837,8 @@ impl Cache {
         Ok(())
     }
 
-    /// Writes `data` as `dir/name` (once the writes before it are done):
-    /// a blob unless it's there, a record replacing what's there.
+    /// Writes `data` as `dir/name` once the writes before it are done: a
+    /// blob unless it's there, a record replacing what's there.
     #[doc(hidden)]
     pub fn put(&self, dir: &[u8], name: &[u8], data: Vec<u8>) {
         self.writes
@@ -849,11 +853,11 @@ impl Cache {
         r
     }
 
-    /// Stores the tree in `fs` (its files and its manifest as blobs); the
-    /// manifest's reference. A file of up to [`PACKED`] bytes goes into a
-    /// pack, a blob of several files (each blob a write on the server:
-    /// a tree of many small files, `node_modules`, would be as many); a
-    /// larger one is its own blob (stored once whichever trees hold it).
+    /// Stores the tree in `fs`, its files and its manifest as blobs, and
+    /// returns the manifest's reference. A file of up to [`PACKED`] bytes
+    /// goes into a pack, so a tree of many small files (`node_modules`)
+    /// isn't as many writes. A larger file is its own blob, stored once
+    /// whichever trees hold it.
     fn put_tree(&self, fs: &dyn FileSystem) -> Result<Ref, Errno> {
         let mut lines: Vec<Vec<u8>> = Vec::new();
         let mut small = Vec::new();
@@ -869,8 +873,9 @@ impl Cache {
                 ]
                 .concat(),
                 _ if let (Some(at), Some(sha)) = (fs.stored_at(node), fs.content_hash(node)) => {
-                    // A file of a tree read from here (a hit's output, in
-                    // a later run's): where it is already, not its bytes.
+                    // A file of a tree read from here, such as a hit's
+                    // output in a later run's: where it is already, not its
+                    // bytes.
                     let file = Ref {
                         hash: hex(&sha).into_bytes(),
                         size: st.size as u64,
@@ -878,7 +883,7 @@ impl Cache {
                     [&b"p\t"[..], &file.text(), b"\t", &at, b"\t", &path].concat()
                 }
                 _ => {
-                    // Trees and outputs have their files' bytes in memory:
+                    // Trees and outputs have their files' bytes in memory,
                     // shared with the write, not copied.
                     let data = fs.contents(node).ok_or(Errno::EIO)?;
                     let blob = Ref::of(data.as_slice());
@@ -923,15 +928,18 @@ impl Cache {
         Ok(self.put_lines(lines, 0))
     }
 
-    /// Stores a manifest's lines (sorted by path); the reference of its
-    /// root. A manifest of up to [`CHUNK`] bytes is one blob; a larger one
-    /// is cut into chunks, after a line whose path's hash is below its
-    /// share (its length over `CHUNK`: chunks of about `CHUNK` bytes,
-    /// whatever the lines), or at [`CHUNK_MAX`] bytes. A cut depends on
-    /// its line alone, so removing a directory's lines (a package) changes
-    /// the chunk around them, and the others are the same blobs again.
-    /// The chunks are listed (`c` lines: the chunk and its first path),
-    /// and the list is stored the same way (`level` salts its cuts).
+    /// Stores a manifest's lines, sorted by path, and returns the
+    /// reference of its root. A manifest of up to [`CHUNK`] bytes is one
+    /// blob.
+    ///
+    /// A larger one is cut into chunks, after a line whose path's hash is
+    /// below its share, or at [`CHUNK_MAX`] bytes. A line's share is its
+    /// length over `CHUNK`, which makes chunks of about `CHUNK` bytes
+    /// whatever the lines. A cut depends on its line alone, so removing a
+    /// directory's lines (a package) changes the chunk around them, and the
+    /// others are the same blobs again. The chunks are listed in `c` lines
+    /// (the chunk and its first path), and the list is stored the same
+    /// way, `level` salting its cuts.
     fn put_lines(&self, lines: Vec<Vec<u8>>, level: u8) -> Ref {
         let joined = |lines: &[Vec<u8>]| -> Vec<u8> {
             let mut r = Vec::new();
@@ -958,20 +966,20 @@ impl Cache {
                 first = i + 1;
             }
         }
-        // A list no shorter than half its lines (cuts after most lines:
-        // never with these sizes) would not end: one blob instead.
+        // A list no shorter than half its lines would not end, so it's one
+        // blob instead. That takes cuts after most lines, which these
+        // sizes never make.
         if list.len() * 2 > lines.len() {
             return self.put_blob(joined(&lines));
         }
         self.put_lines(list, level + 1)
     }
 
-    /// The tree whose manifest `manifest` refers to ([`Ref`]): its
-    /// manifest (its chunks, [`put_lines`](Self::put_lines)), its files by
-    /// hash and size, their bytes read when a program opens one ([`Blob`]:
-    /// a file's own blob, or a pack, read once for all its files). A tree
-    /// of up to [`EAGER`] bytes of blobs is read whole at once (the
-    /// harness reads results' files, `Tree::read`, and can't wait).
+    /// The tree whose manifest `manifest` refers to ([`Ref`]), read from
+    /// the manifest and its chunks ([`put_lines`](Self::put_lines)). Its
+    /// files' bytes are read when a program opens one ([`Blob`]: a file's
+    /// own blob, or a pack, read once for all its files), or at once for a
+    /// tree of up to [`EAGER`] bytes of blobs.
     fn tree(&self, l: &Rc<Lookup>, manifest: &[u8]) -> Poll<Option<(Tree, Vec<Vec<u8>>)>> {
         let Some(r) = Ref::parse(manifest) else {
             return Poll::Ready(None);
@@ -1089,9 +1097,7 @@ impl Cache {
     }
 }
 
-/// The cache does its reads and writes whenever devices are polled (also
-/// while programs run), and keeps the kernel up until they're done: what
-/// a run stored is on the host before the kernel exits.
+/// What a run stored is on the host before the kernel exits.
 impl Subsystem for Cache {
     fn poll(&self) -> bool {
         self.serve_remote(&self.remote)
@@ -1113,15 +1119,10 @@ impl Subsystem for Cache {
     }
 }
 
-/// The cache as the engine of runs ([`purebin_run`]): a run is
-/// answered from a stored execution whose reads hold, or waits for one
-/// with its key in flight.
+/// The cache as the engine of runs ([`purebin_run`]).
 impl Engine for Cache {
-    /// A stored execution whose read sets hold now (`observe`: what the
-    /// inputs show in a shape's ways); asking the host while the lookup
-    /// needs entries; else, if one with this key is in flight, wait for
-    /// it; else `start` starts one: the node that will store it, which
-    /// holds the claim (without a `start`: a miss, no claim).
+    /// The key's lookup is kept between calls while it asks the host
+    /// (`Session`), and a claim is the key's `Flight`.
     fn decide(
         &'static self,
         key: &RunKey,
@@ -1162,8 +1163,8 @@ impl Engine for Cache {
         flight.runner.set(Some(start()));
         Answer::Execute
     }
-    /// Stores a run that `ended`: an exit, whatever its status, is a
-    /// result (the tree in `output`, its reads, its terminal output); an
+    /// Stores a run that `ended`. An exit, whatever its status, is a
+    /// result: the tree in `output`, its reads, its terminal output. An
     /// abort isn't, and stores nothing. Either way the key's claim
     /// ([`decide`](Engine::decide)) ends.
     fn store(
@@ -1182,9 +1183,8 @@ impl Engine for Cache {
         let exported: Vec<Vec<u8>> = reads.iter().map(|r| r.export()).collect();
         self.store_result(&l1, output, &exported, status, terminal)
     }
-    /// Stores its contents unless the host has them (a hit's: read from
-    /// there; one whose contents can't be had: a later boot's execution
-    /// using it makes it again).
+    /// Stores its contents unless the host has them (a hit's). If they
+    /// can't be had, a later boot's execution using it makes them again.
     fn keep(&'static self, output: &Tree) {
         if output.here().is_ok()
             && let Err(e) = self.put_contents(output)
@@ -1193,8 +1193,8 @@ impl Engine for Cache {
         }
     }
     /// Stores the hash of the tree at `path` of `tree` under `tree`'s hash
-    /// and `path`, unless the host has it: a later boot has the identity
-    /// there without the contents (`TreeLoad::hash_at`).
+    /// and `path`, unless the host has it. A later boot then has the
+    /// identity there without the contents (`TreeLoad::hash_at`).
     fn keep_at(&'static self, tree: &Tree, path: &[u8]) {
         if tree.here().is_err() {
             return;
@@ -1208,14 +1208,14 @@ impl Engine for Cache {
     }
 }
 
-/// A large hit's output's contents, read when a run needs them
-/// ([`Tree::stored`]: the run waits).
+/// A large hit's output's contents, read when a run needs them. The run
+/// waits meanwhile ([`Tree::stored`]).
 struct TreeLoad {
     cache: &'static Cache,
     hash: [u8; 32],
     /// Its read, while asked for.
     lookup: RefCell<Option<Rc<Lookup>>>,
-    /// The tree and its files' blobs once read; `None` if it can't be had.
+    /// The tree and its files' blobs once read. `None` if it can't be had.
     got: OnceCell<Option<(Tree, Vec<Vec<u8>>)>>,
     /// Its `(hash, path)` records' reads ([`keep_at`](Engine::keep_at)).
     at: RefCell<Option<Rc<Lookup>>>,
@@ -1263,7 +1263,8 @@ impl Load for TreeLoad {
         }
     }
 
-    /// From its record (one read, no contents), else from its contents.
+    /// Read from its `(hash, path)` record, one read and no contents, or
+    /// else from the tree's contents.
     fn hash_at(&self, path: &[u8]) -> Result<[u8; 32], Option<u64>> {
         let from_contents = || {
             self.load()
@@ -1287,8 +1288,8 @@ impl Load for TreeLoad {
     }
 }
 
-/// The key of a `(hash, path)` record (`ac`): the hash of the tree at
-/// `path` (normalized) of the tree whose hash is `hash`.
+/// The key of a `(hash, path)` record in `ac`. The record holds the hash
+/// of the tree at `path` (normalized) of the tree whose hash is `hash`.
 fn at_key(hash: &[u8; 32], path: &[u8]) -> Vec<u8> {
     hex(&sha256(
         &[&b"at\0"[..], hex(hash).as_bytes(), b"\0", path].concat(),
@@ -1296,7 +1297,8 @@ fn at_key(hash: &[u8; 32], path: &[u8]) -> Vec<u8> {
     .into_bytes()
 }
 
-/// The key of a tree's contents' record (`ac`): its hash's.
+/// The key in `ac` of the record of the contents of the tree whose hash
+/// is `hash`.
 fn contents_key(hash: &[u8; 32]) -> Vec<u8> {
     hex(&sha256(
         &[&b"contents\0"[..], hex(hash).as_bytes()].concat(),
@@ -1304,7 +1306,7 @@ fn contents_key(hash: &[u8; 32]) -> Vec<u8> {
     .into_bytes()
 }
 
-/// How many bytes `tree`'s files hold (counted without fetching them).
+/// How many bytes `tree`'s files hold, counted without fetching them.
 fn tree_bytes(tree: &Tree) -> u64 {
     let view = tree.view();
     fs::walk(&view)
@@ -1315,15 +1317,16 @@ fn tree_bytes(tree: &Tree) -> u64 {
         .sum()
 }
 
-/// A level-1 key's run in flight and lookup going on.
+/// A level-1 key's execution in flight and lookup going on.
 struct PerKey {
     flight: Flight,
     session: Session,
 }
 
-/// A key's run in flight, as a node: ready while there is none, so
-/// waiting for it is having it as an input. Its input is the node running
-/// it (a waiter makes that needed: it will store the run).
+/// A key's execution in flight, as a node. It's ready while there is
+/// none, so waiting for it is having it as an input. Its input is the node
+/// running it, which a waiter makes needed, since it will store the
+/// execution.
 struct Flight {
     runner: Cell<Option<&'static dyn Node>>,
 }
@@ -1339,8 +1342,8 @@ impl Node for Flight {
     }
 }
 
-/// A key's lookup going on, as a node: ready while it doesn't wait for
-/// the host (the run decides again).
+/// A key's lookup going on, as a node. It's ready while it doesn't wait
+/// for the host; then the run decides again.
 struct Session {
     lookup: RefCell<Option<Rc<Lookup>>>,
 }
@@ -1355,7 +1358,7 @@ impl Node for Session {
 }
 
 /// A blob's reference: its SHA-256 (hex) and size, `<hash> <size>` in
-/// records and manifests (a remote cache reads a blob by both).
+/// records and manifests. A remote cache reads a blob by both.
 #[derive(Clone, PartialEq)]
 struct Ref {
     hash: Vec<u8>,
@@ -1386,16 +1389,15 @@ impl Ref {
         [&self.hash[..], format!(" {}", self.size).as_bytes()].concat()
     }
 
-    /// Where it is: `cas/<hash>`.
+    /// `cas/<hash>`.
     fn path(&self) -> Vec<u8> {
         [&b"cas/"[..], &self.hash].concat()
     }
 }
 
-/// A blob a stored tree's files are in (a file's own, or a pack), read
-/// when a program opens one of them ([`Fetch`]: the open waits): its
-/// files' parts, as one block of frames once read (each ELF file on a
-/// page of its own: mappable).
+/// A blob a stored tree's files are in, a file's own or a pack. Once read,
+/// its files' parts are one block of frames, each ELF file on a page of
+/// its own so that it can be mapped.
 struct Blob {
     cache: &'static Cache,
     r: Ref,
@@ -1403,7 +1405,7 @@ struct Blob {
     parts: RefCell<Vec<Range<usize>>>,
     /// Its read, while asked for.
     lookup: RefCell<Option<Rc<Lookup>>>,
-    /// Its files' bytes once read; `None` if it's missing or damaged.
+    /// Its files' bytes once read. `None` if it's missing or damaged.
     got: OnceCell<Option<Vec<Bytes>>>,
 }
 
@@ -1413,7 +1415,8 @@ impl Blob {
         self as *const Blob as u64
     }
 
-    /// Its files' bytes, if read; else asked for (`None`).
+    /// Its files' bytes, if read. Else they're asked for, and this
+    /// returns `None`.
     fn load(&self) -> Option<&Option<Vec<Bytes>>> {
         if let Some(got) = self.got.get() {
             return Some(got);
@@ -1432,7 +1435,8 @@ impl Blob {
         Some(self.fill(data.as_deref()))
     }
 
-    /// Its files' bytes from `data`, the blob read (`None`: missing).
+    /// Its files' bytes from `data`, the blob read, or `None` if it's
+    /// missing.
     fn fill(&self, data: Option<&[u8]>) -> &Option<Vec<Bytes>> {
         self.got.get_or_init(|| {
             let parts = self.parts.borrow();
@@ -1488,8 +1492,8 @@ fn unhex(hex: &[u8]) -> Option<[u8; 32]> {
     Some(out)
 }
 
-/// A manifest line's path: its last field (`d`: the second; `l`, `c`:
-/// the third; `f`: the fourth; `p`: the fifth).
+/// A manifest line's path: its last field. That's the second for `d`,
+/// the third for `l` and `c`, the fourth for `f`, the fifth for `p`.
 fn line_path(line: &[u8]) -> &[u8] {
     let fields = match line.first() {
         Some(b'd') => 2,
@@ -1502,9 +1506,9 @@ fn line_path(line: &[u8]) -> &[u8] {
         .unwrap_or(&[])
 }
 
-/// The lines of manifest blob `data` into `out` (each as its blob and
-/// where in it), its chunks' lines in place of their `c` lines
-/// ([`Cache::put_lines`]), as far as they're read: `Some(true)` while a
+/// The lines of manifest blob `data` into `out`, each as its blob and
+/// where in it, with its chunks' lines in place of their `c` lines
+/// ([`Cache::put_lines`]) as far as they're read. `Some(true)` while a
 /// chunk is asked for, `None` if one is missing or a line damaged.
 fn manifest_lines(
     l: &Rc<Lookup>,
@@ -1533,10 +1537,10 @@ fn manifest_lines(
 }
 
 /// The level-2 key (hex) of a result of level-1 key `l1` with shape
-/// `shape` (its reference) whose read sets have the SHA-256s `reads` (one
-/// per input): the hash of the two keys and the sets' hashes, so a key
-/// hashes 32 bytes per input however much each read (the hash of a set
-/// is kept with what the run observed: [`Set`]).
+/// `shape` (its reference) whose read sets have the SHA-256s `reads`, one
+/// per input. It's the hash of the two keys and the sets' hashes, so a key
+/// hashes 32 bytes per input however much each read. The hash of a set is
+/// kept with what the run observed ([`Set`]).
 fn level2<'a>(l1: &[u8], shape: &[u8], reads: impl Iterator<Item = &'a [u8; 32]>) -> Vec<u8> {
     let mut h = Sha256::new();
     for part in [&b"result\0"[..], l1, b"\0", shape, b"\0"] {
@@ -1548,8 +1552,9 @@ fn level2<'a>(l1: &[u8], shape: &[u8], reads: impl Iterator<Item = &'a [u8; 32]>
     hex(&h.finish()).into_bytes()
 }
 
-/// Read sets' shapes, one per input, each as `set <i> <len>\n` and its
-/// `len` bytes, back (a shape stored whole in its blob).
+/// Read sets' shapes back from a shape stored whole in its blob, the
+/// older format: one per input, each as `set <i> <len>\n` and its `len`
+/// bytes.
 fn parse_sets(r: &[u8]) -> Option<Vec<Vec<u8>>> {
     let mut sets = Vec::new();
     let mut at = 0;
@@ -1569,9 +1574,9 @@ fn parse_sets(r: &[u8]) -> Option<Vec<Vec<u8>>> {
     Some(sets)
 }
 
-/// A stored execution's result: its output tree (its hash, and how many
-/// bytes its files hold: its contents are stored under the hash), exit
-/// status and terminal output.
+/// A stored execution's result: its output tree, exit status and terminal
+/// output. The tree is its hash, under which its contents are stored, and
+/// how many bytes its files hold.
 #[derive(Clone)]
 struct Stored {
     output: [u8; 32],

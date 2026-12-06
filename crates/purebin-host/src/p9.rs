@@ -1,7 +1,6 @@
-//! A 9P2000.L client on a virtio-9p device (QEMU's `virtio-9p-device`):
-//! the protocol under [`purebin_host::Host`](crate::Host) (reading a
-//! host directory). One request at a time,
-//! waiting by polling.
+//! A 9P2000.L client on a virtio-9p device (QEMU's `virtio-9p-device`),
+//! with which [`purebin_host::Host`](crate::Host) reads a host directory.
+//! It sends one request at a time and waits by polling.
 
 use alloc::vec::Vec;
 
@@ -214,10 +213,10 @@ impl Client {
         })
     }
 
-    /// The whole contents of the file at `fid` (opened here). A read
-    /// shorter than asked for is taken as the end (the host's files are
-    /// regular files of a local file system), which saves a request; what's
-    /// read is checked against its hash by the callers (files, listings).
+    /// The whole contents of the file at `fid`, which it opens. A read
+    /// shorter than asked for is taken as the end, which saves a request:
+    /// the host's files are regular files of a local file system. The
+    /// callers check what's read against its hash.
     pub(crate) fn read_all(&mut self, fid: u32) -> Result<Vec<u8>, Errno> {
         let count = self.lopen(fid)?;
         let mut data = Vec::new();
@@ -251,10 +250,10 @@ impl Client {
 }
 
 impl Client {
-    /// Connects to the shared directory with mount tag `tag` (version
-    /// negotiation and attach); `None` if QEMU doesn't share one.
+    /// Connects to the shared directory with mount tag `tag`: version
+    /// negotiation and attach. `None` if QEMU doesn't share one.
     pub(crate) fn connect(tag: &[u8]) -> Option<Client> {
-        // The device whose mount tag (in its configuration) is ours.
+        // The device whose configuration holds our mount tag.
         let slot = virtio::devices(DeviceType::_9P).find(|s| {
             let len = s.config(0) as usize | (s.config(1) as usize) << 8;
             len == tag.len() && (0..len).all(|i| s.config(2 + i) == tag[i])

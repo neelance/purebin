@@ -1,6 +1,6 @@
-//! TCP sockets between programs in the kernel (IPv4, loopback): a
-//! [`Net`] is a network namespace (its ports), [`Sockets`] binds the
-//! socket syscalls to it and to one program's descriptor table.
+//! TCP sockets between programs in the kernel, over IPv4 loopback. A
+//! [`Net`] is a network namespace, its ports. [`Sockets`] binds the socket
+//! syscalls to a `Net` and to one program's descriptor table.
 //!
 //! ```ignore
 //! let net = purebin_net::Net::new();
@@ -16,39 +16,43 @@
 //! p.syscall(nr::CONNECT, sockets.connect());
 //! ```
 //!
-//! No TCP/IP is involved: connecting to a port something listens on (in
-//! the same `Net`) makes a pair of byte streams, one per direction, and
-//! returns at once; the listener's `accept4` takes the other end. A
-//! socket is an open file like a pipe: `read`/`write` (and `readv`,
-//! `writev`), `epoll`, `fcntl(O_NONBLOCK)`, `close` work through
-//! [`Fds`]. Addresses: `127.0.0.0/8` and `0.0.0.0`
-//! are local (anything else: `EADDRNOTAVAIL` for `bind`, `ENETUNREACH` for
-//! `connect`); ports are per `Net`, whichever local address was bound.
-//! Connecting to a port nobody listens on is `ECONNREFUSED`, binding a
-//! port in use `EADDRINUSE`; port 0 (or `listen`/`connect` without `bind`)
-//! picks a free port from 32768 up. Closing a socket closes both
-//! directions: the peer reads end of file, its writes fail with `EPIPE`.
+//! No TCP/IP is involved. Connecting to a port something listens on in
+//! the same `Net` makes a pair of byte streams, one per direction, and
+//! returns at once; the listener's `accept4` takes the other end. A socket
+//! is an open file like a pipe: `read`/`write` (and `readv`, `writev`),
+//! `epoll`, `fcntl(O_NONBLOCK)` and `close` work through [`Fds`].
 //!
-//! Connections from the host: `net.reachable_from_host(purebin_net::host_port!(8080))`
-//! makes port 8080 of this `Net` reachable at the kernel's own address
-//! on a network only the host reaches (vmnet, through vmnet-helper; a
-//! virtio-net device and a TCP/IP stack in the kernel: see `host.rs`). The
-//! declaration goes into the kernel image (`.purebin_host_ports`); xtask
-//! reads it, starts vmnet-helper on a free subnet, names the address
-//! `<program>.local` and prints the URL (`http://devserver-host.local:8080/`). Nothing goes out that way. A program
-//! accepts a host connection like one from another program (its peer is
-//! the host, `10.77.<n>.1`).
+//! `127.0.0.0/8` and `0.0.0.0` are local addresses. Any other is
+//! `EADDRNOTAVAIL` for `bind` and `ENETUNREACH` for `connect`. Ports are
+//! per `Net`, whichever local address was bound. Connecting to a port
+//! nobody listens on is `ECONNREFUSED`, binding a port in use
+//! `EADDRINUSE`. Port 0, or `listen`/`connect` without `bind`, picks a
+//! free port from 32768 up. Closing a socket closes both directions: the
+//! peer reads end of file, and its writes fail with `EPIPE`.
 //!
-//! `socketpair(AF_UNIX, SOCK_STREAM)` makes a connected pair the same
-//! way, in no `Net` (libuv's pipes to a child process: Node's `spawn`).
+//! `net.reachable_from_host(purebin_net::host_port!(8080))` makes port
+//! 8080 of this `Net` reachable at the kernel's own address on a network
+//! only the host reaches (vmnet, through vmnet-helper; a virtio-net device
+//! and a TCP/IP stack in the kernel: `host.rs`). The declaration goes into
+//! the kernel image (`.purebin_host_ports`). xtask reads it, starts
+//! vmnet-helper on a free subnet, names the address `<program>.local` and
+//! prints the URL (`http://devserver-host.local:8080/`). Nothing goes out
+//! that way. A program accepts a host connection like one from another
+//! program; its peer is the host, `10.77.<n>.1`.
 //!
-//! Shortcuts: `AF_INET`/`SOCK_STREAM` only (`AF_INET6`, `AF_UNIX`,
-//! netlink: `EAFNOSUPPORT`, except a `socketpair`, whose ends have no
-//! address: `getsockname` says `0.0.0.0:0`; datagrams UNSUPPORTED); socket options are
-//! stored and read back but change nothing; a closed connection never
-//! resets (`ECONNRESET`); the accept queue has no limit (the backlog is
-//! ignored); a blocking write that only partly fits returns a short count
-//! (as for pipes); `SIGPIPE` isn't delivered.
+//! `socketpair(AF_UNIX, SOCK_STREAM)` makes a connected pair the same way,
+//! in no `Net` (libuv's pipes to a child process: Node's `spawn`).
+//!
+//! Shortcuts:
+//! - `AF_INET`/`SOCK_STREAM` only. `AF_INET6`, `AF_UNIX` and netlink are
+//!   `EAFNOSUPPORT`, except for a `socketpair`, whose ends have no address
+//!   (`getsockname` says `0.0.0.0:0`). Datagrams are UNSUPPORTED.
+//! - Socket options are stored and read back but change nothing.
+//! - A closed connection never resets (`ECONNRESET`).
+//! - The accept queue has no limit; the backlog is ignored.
+//! - A blocking write that only partly fits returns a short count, as for
+//!   pipes.
+//! - `SIGPIPE` isn't delivered.
 
 #![no_std]
 
@@ -138,17 +142,18 @@ impl Addr {
 mod host;
 
 /// A port reachable from the host, declared by [`host_port!`]: the
-/// record xtask finds in the kernel image (32 bytes: the port, a name).
+/// record xtask finds in the kernel image. 32 bytes: the port (`u16`), 2
+/// bytes of padding, a name.
 #[repr(C)]
 pub struct HostPort {
     port: u16,
     _pad: u16,
-    /// What it is, for xtask's line (`dashboard`), NUL-padded.
+    /// What it is, for xtask's line (`dashboard`). NUL-padded.
     name: [u8; 28],
 }
 
 impl HostPort {
-    /// The record for `port`, named `name` (up to 28 bytes; may be empty).
+    /// The record for `port`, named `name`: up to 28 bytes, maybe empty.
     pub const fn new(port: u16, name: &str) -> HostPort {
         assert!(port != 0, "host_port!: port 0");
         assert!(name.len() <= 28, "host_port!: a name of at most 28 bytes");
@@ -164,9 +169,9 @@ impl HostPort {
 /// [`Net::reachable_from_host`](crate::Net::reachable_from_host):
 /// `host_port!(8080)`, or with a name for xtask's line,
 /// `host_port!(7000, "dashboard")`. xtask gives the kernel an address of
-/// its own (vmnet-helper; it fails without it) and prints
-/// `http://<address>:<port>/` for each, so kernels with the same ports run
-/// side by side.
+/// its own, so kernels with the same ports run side by side, and prints
+/// `http://<address>:<port>/` for each. It needs vmnet-helper for that and
+/// fails without it.
 #[macro_export]
 macro_rules! host_port {
     ($port:literal) => {
@@ -183,7 +188,7 @@ macro_rules! host_port {
 
 /// A host a program may connect to, declared by
 /// [`outbound!`](crate::outbound): the record xtask finds in the kernel
-/// image (it then lets the VM reach the network at all).
+/// image. Only with such a record does xtask let the VM reach the network.
 #[repr(C)]
 pub struct HostOutbound {
     host: [u8; 64],
@@ -226,15 +231,15 @@ macro_rules! outbound {
 /// A host name programs may connect to and what it resolved to.
 pub(crate) struct Outbound {
     pub(crate) host: &'static str,
-    /// `None` until the kernel has resolved the name (empty: it failed).
+    /// `None` until the kernel has resolved the name; empty if that failed.
     pub(crate) ips: Option<Vec<[u8; 4]>>,
 }
 
-/// A network namespace: which ports are bound (see the [module docs](self)).
+/// A network namespace: which ports are bound.
 pub struct Net {
     ports: RefCell<BTreeMap<u16, Weak<Port>>>,
     next_ephemeral: Cell<u16>,
-    /// Hosts programs may connect to (outside the kernel).
+    /// Hosts outside the kernel that programs may connect to.
     pub(crate) outbound: RefCell<Vec<Outbound>>,
     /// The network cards and TCP/IP stacks, once a port is reachable from
     /// the host or a destination allowed.
@@ -252,16 +257,16 @@ impl Net {
         }))
     }
 
-    /// Resolves `dest`'s name (gvproxy's DNS, through the network device) for
-    /// a program allowed to connect there ([`Sockets::allow_outbound`]).
-    /// Harnesses call it in `setup` when the programs allowed to connect
-    /// there are made later (processes started by exec), so that the name
-    /// resolves at boot ([`outbound_resolved`](Self::outbound_resolved),
+    /// Resolves `dest`'s name (gvproxy's DNS, through the network device)
+    /// for a program allowed to connect there ([`Sockets::allow_outbound`]).
+    /// Harnesses call it in `setup` when those programs are made later, by
+    /// exec, so that the name resolves at boot
+    /// ([`outbound_resolved`](Self::outbound_resolved),
     /// [`hosts_file`](Self::hosts_file)).
     pub fn want_outbound(&'static self, dest: &'static HostOutbound) {
         let mut out = self.outbound.borrow_mut();
         if !out.iter().any(|o| o.host == dest.host()) {
-            // An address is what it resolves to.
+            // A name that is an address resolves to itself.
             let ip = dest
                 .host()
                 .parse::<Ipv4Addr>()
@@ -276,19 +281,20 @@ impl Net {
         self.host.get_or_init(|| host::HostNet::new(self));
     }
 
-    /// True once every allowed host's name was resolved (or failed to).
+    /// True once every allowed host's name was resolved or failed to.
     pub fn outbound_resolved(&self) -> bool {
         self.outbound.borrow().iter().all(|o| o.ips.is_some())
     }
 
-    /// What port `port` serves, as an input of a client's run: ready while
-    /// something listens there and `server` serves (a tool's run: while
-    /// its execution runs on its inputs as they are, not between an
-    /// input's change and the new execution listening); its identity is
-    /// `server`'s ([`Server::identity`]), so the client's run executes
-    /// again when what's served changes, and its result stands (also from
-    /// the action cache) while it doesn't. Its tree is empty: the client
-    /// reads the port, not files.
+    /// What port `port` serves, as an input of a client's run. It's ready
+    /// while something listens there and `server` serves: for a tool's run,
+    /// while its execution runs on its inputs as they are, not between an
+    /// input's change and the new execution listening.
+    ///
+    /// Its identity is `server`'s ([`Server::identity`]), so the client's
+    /// run executes again when what's served changes, and its result stands
+    /// (also from the action cache) while it doesn't. Its tree is empty:
+    /// the client reads the port, not files.
     pub fn serving(&'static self, port: u16, server: &'static dyn Server) -> &'static Serving {
         Box::leak(Box::new(Serving {
             net: self,
@@ -298,9 +304,9 @@ impl Net {
         }))
     }
 
-    /// `root` with `/etc/hosts` (the allowed hosts' addresses), as a
-    /// variable: ready once every name resolved (gvproxy's DNS, at boot).
-    /// A tool's root or input: its runs execute once the names are known.
+    /// `root` with an `/etc/hosts` of the allowed hosts' addresses, as a
+    /// variable, ready once every name resolved (at boot). As a tool's root
+    /// or input, its runs execute once the names are known.
     pub fn with_hosts(&'static self, root: Tree) -> &'static dyn Var {
         Box::leak(Box::new(WithHosts {
             net: self,
@@ -342,9 +348,8 @@ impl Net {
     }
 
     /// Lets connections from the host to `port` at the kernel's own
-    /// address reach the same port here, where a program listens (see the
-    /// [module docs](self)). Panics if the kernel wasn't started by xtask
-    /// (no network device).
+    /// address reach the same port here, where a program listens. Panics if
+    /// there's no network device: the kernel wasn't started by xtask.
     pub fn reachable_from_host(&'static self, port: &'static HostPort) -> &'static Net {
         self.host
             .get_or_init(|| host::HostNet::new(self))
@@ -352,8 +357,9 @@ impl Net {
         self
     }
 
-    /// A listening port served by the kernel itself (e.g. a registry mirror, `purebin_fetch::mirror`),
-    /// not by a program: connections are taken with [`KernelListener::accept`].
+    /// A listening port served by the kernel itself, not by a program, such
+    /// as a registry mirror (`purebin_fetch::mirror`). Connections are taken
+    /// with [`KernelListener::accept`].
     #[doc(hidden)]
     pub fn listen_in_kernel(&'static self, port: u16) -> Result<KernelListener, Errno> {
         let port = self.bind(Addr { ip: [0; 4], port })?;
@@ -365,7 +371,7 @@ impl Net {
         self.ports.borrow().get(&port).and_then(Weak::upgrade)
     }
 
-    /// Binds `addr` (port 0: a free one).
+    /// Binds `addr`; port 0 picks a free one.
     fn bind(&'static self, mut addr: Addr) -> Result<Rc<Port>, Errno> {
         if !addr.is_local() {
             return Err(Errno::EADDRNOTAVAIL);
@@ -400,14 +406,14 @@ impl Net {
     }
 }
 
-/// A bound port; with `listening`, connections wait in `queue` for
+/// A bound port. While it's `listening`, connections wait in `queue` for
 /// `accept4`. Freed when its socket closes.
 struct Port {
     net: &'static Net,
     addr: Addr,
     listening: Cell<bool>,
     /// Accepted ends of new connections, with the peer's address and the
-    /// program that connected (none from the host).
+    /// program that connected (none for the host).
     queue: RefCell<VecDeque<(Stream, Addr, Option<&'static Process>)>>,
 }
 
@@ -429,7 +435,7 @@ struct Stream {
     send: Rc<Chan>,
     local: Addr,
     peer: Addr,
-    /// The other end is bridged to the host (`net/host.rs`): only the
+    /// The other end is bridged to the host (`host.rs`): only the
     /// host's packets end a wait on this one.
     host: bool,
 }
@@ -466,7 +472,7 @@ impl Stream {
         self.send.changed();
     }
 
-    /// Readable (`EPOLLRDHUP` once the peer stopped writing), writable;
+    /// Readable and writable, `EPOLLRDHUP` once the peer stopped writing,
     /// `EPOLLHUP` once both directions are closed.
     fn readiness(&self) -> u32 {
         let (r, s) = (&self.recv, &self.send);
@@ -499,7 +505,8 @@ enum State {
     /// New, maybe bound.
     Fresh(Option<Rc<Port>>),
     Listening(Rc<Port>),
-    /// Connected; the port it connected from stays reserved while it's open.
+    /// Connected. The port it connected from stays reserved while it's
+    /// open.
     Connected(Stream, #[allow(dead_code)] Option<Rc<Port>>),
 }
 
@@ -508,12 +515,11 @@ struct Socket {
     state: RefCell<State>,
     /// Options set with `setsockopt`: (level, name) → value bytes.
     options: RefCell<BTreeMap<(u32, u32), Vec<u8>>>,
-    /// Its inode, for `fstat`.
     stat: Stat,
 }
 
 impl Socket {
-    /// A new socket's open file; `flags`: `SOCK_NONBLOCK`.
+    /// A new socket's open file. Of `flags`, only `SOCK_NONBLOCK` counts.
     fn open(state: State, flags: u32) -> Rc<Open> {
         let s = Rc::new(Socket {
             state: RefCell::new(state),
@@ -523,7 +529,8 @@ impl Socket {
         Open::new(s, O_RDWR | flags & SOCK_NONBLOCK)
     }
 
-    /// True if only the host's packets can change it (bridged, `net/host.rs`).
+    /// True if only the host's packets can change it: it's bridged to the
+    /// host (`host.rs`).
     fn host(&self) -> bool {
         matches!(&*self.state.borrow(), State::Connected(s, _) if s.host)
     }
@@ -569,7 +576,7 @@ impl OpenFile for Socket {
 }
 
 /// The socket syscalls of one program: sockets in namespace `net`,
-/// descriptors in `fds` (see the [module docs](self)).
+/// descriptors in `fds`.
 pub struct Sockets {
     net: &'static Net,
     fds: &'static Fds,
@@ -587,12 +594,12 @@ impl Sockets {
         }))
     }
 
-    /// Lets this program connect to `dest` (a host name and port, declared
-    /// with [`outbound!`](crate::outbound)) outside the VM, and nowhere
-    /// else outside. The kernel resolves the name itself; the `Net`'s
+    /// Lets this program connect to `dest`, a host name and port declared
+    /// with [`outbound!`](crate::outbound), outside the VM, and nowhere
+    /// else outside. The kernel resolves the name itself. The `Net`'s
     /// [`hosts_file`](Net::hosts_file) has the result, for the program's
-    /// `/etc/hosts`. Panics without a network device (start the kernel
-    /// with xtask, which lets the VM reach the network for it).
+    /// `/etc/hosts`. Panics without a network device; xtask gives the VM
+    /// one for the declared destinations.
     pub fn allow_outbound(&self, dest: &'static HostOutbound) -> &Self {
         self.net.want_outbound(dest);
         self.outbound.borrow_mut().push(dest);
@@ -610,8 +617,9 @@ impl Sockets {
     /// Registers every socket syscall of program `p` with these sockets:
     /// `socket`, `bind`, `listen`, `accept4`, `accept`, `connect`,
     /// `getsockname`, `getpeername`, `setsockopt`, `getsockopt`,
-    /// `shutdown`, `sendto`, `recvfrom`, `socketpair`. Reading and writing go through
-    /// the descriptor table (`fds.read()`, ...), registered separately.
+    /// `shutdown`, `sendto`, `recvfrom`, `socketpair`. Reading and writing
+    /// go through the descriptor table (`fds.read()`, ...), registered
+    /// separately.
     #[track_caller]
     pub fn register(&'static self, p: &Process) {
         purebin_machine::syscalls!(p, {
@@ -962,7 +970,7 @@ pub struct KernelListener {
 }
 
 impl KernelListener {
-    /// The next waiting connection, if any (never blocks).
+    /// The next waiting connection, if any. Never blocks.
     #[doc(hidden)]
     pub fn accept(&self) -> Option<KernelConn> {
         self.port
@@ -1004,8 +1012,8 @@ impl KernelConn {
         c.writing.get()
     }
 
-    /// Queues as much of `data` as fits; returns how much. A peer that
-    /// stopped reading takes everything (it's dropped).
+    /// Queues as much of `data` as fits and returns how much. A peer that
+    /// stopped reading takes everything, dropped.
     #[doc(hidden)]
     pub fn write(&self, data: &[u8]) -> usize {
         match self.stream.send.send(data) {
@@ -1023,22 +1031,22 @@ impl KernelConn {
 }
 
 /// What serves a port ([`Net::serving`]): a tool's run, or a program
-/// that says what it serves (the file tree program).
+/// that says what it serves, such as the file tree program.
 pub trait Server {
-    /// True while it serves its current state (a run: its execution is
-    /// the one for its inputs as they are).
+    /// True while it serves its current state. For a run, while its
+    /// execution is the one for its inputs as they are.
     fn serving(&self) -> bool;
-    /// What it serves: the same exactly when its answers are (a run: its
-    /// [`identity`](purebin_run::Run::identity)). `None` while it
-    /// can't be known.
+    /// What it serves: the same exactly when its answers are. For a run,
+    /// its [`identity`](purebin_run::Run::identity). `None` while it can't
+    /// be known.
     fn identity(&self) -> Option<String>;
-    /// The node to advance while a client waits (a run), if any.
+    /// The node to advance while a client waits, such as a run.
     fn node(&'static self) -> Option<&'static dyn Node> {
         None
     }
 }
 
-/// A tool's run: serves while its execution is current; it is what it
+/// A tool's run serves while its execution is current, and is what it
 /// serves.
 impl Server for Run {
     fn serving(&self) -> bool {
@@ -1057,7 +1065,7 @@ pub struct Serving {
     net: &'static Net,
     port: u16,
     server: &'static dyn Server,
-    /// The tree it last held (kept while what's served is the same).
+    /// The tree it last held, kept while what's served is the same.
     tree: RefCell<Tree>,
 }
 
@@ -1065,8 +1073,8 @@ impl Node for Serving {
     fn ready(&self) -> bool {
         self.net.port(self.port).is_some_and(|p| p.listening.get()) && self.server.serving()
     }
-    /// The server: needed while a client waits (a run's change of what it
-    /// read cancels its execution and starts another).
+    /// The server is needed while a client waits: a change of what a run
+    /// read cancels its execution and starts another.
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         if let Some(n) = self.server.node() {
             each(n);
@@ -1080,7 +1088,7 @@ impl From<&'static Serving> for Mounted {
     }
 }
 
-/// An empty tree named by what's served: a client's run depends on it
+/// An empty tree named by what's served, so a client's run depends on it
 /// as a whole.
 impl Var for Serving {
     fn tree(&self) -> Tree {

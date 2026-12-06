@@ -1,14 +1,14 @@
 //! The action cache of kernels that use one (`purebin_cache::host_cache!`):
 //! bazel-remote (Homebrew), started once per xtask invocation on free
-//! ports on 127.0.0.1, its directory `target/purebin-cache/bazel-remote`;
-//! the kernel reaches it through gvproxy at `10.0.2.100` (the Mac's
+//! ports on 127.0.0.1, its directory `target/purebin-cache/bazel-remote`.
+//! The kernel reaches it through gvproxy at `10.0.2.100` (the Mac's
 //! 127.0.0.1) and the gRPC port, which xtask gives it in fw_cfg
 //! (`opt/purebin/remote-cache`). Stopped when xtask ends.
 //!
 //! What xtask puts in the cache before boot (the fetcher's store paths,
-//! [`crate::nix_prefetch`]) goes there too, over its HTTP API: blobs
-//! as they are, records as action results whose `stdout_raw` holds them
-//! (how the kernel's proxy stores them).
+//! [`crate::nix_prefetch`]) goes there too, over its HTTP API: blobs as
+//! they are, records as action results whose `stdout_raw` holds them, as
+//! the kernel's proxy stores them.
 
 use std::fs::File;
 use std::io::{Read, Write};
@@ -90,7 +90,7 @@ pub(crate) fn stop() {
 }
 
 impl Remote {
-    /// One HTTP request; the response's status.
+    /// Makes one HTTP request and returns the response's status.
     fn request(&self, method: &str, path: &str, body: &[u8]) -> Result<u16, String> {
         let mut s = TcpStream::connect(("127.0.0.1", self.http))
             .map_err(|e| format!("bazel-remote: {e}"))?;
