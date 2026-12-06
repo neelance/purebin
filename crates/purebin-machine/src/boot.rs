@@ -56,6 +56,8 @@ extern "C" fn __purebin_kmain() -> ! {
     mmu::init();
     irq::init();
     let k = kernel::get();
+    // SAFETY: `__purebin_setup` is the harness's `setup`, defined by
+    // `entry!` with this signature; it runs once, here.
     unsafe { __purebin_setup(k) };
     kernel::freeze();
     // Without programs of its own, a kernel may still run processes its

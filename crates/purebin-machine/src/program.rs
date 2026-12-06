@@ -24,6 +24,8 @@ pub struct Program {
     pub(crate) state: Guarded<ProgramState>,
 }
 
+// SAFETY: one CPU, and the kernel never runs concurrently with itself; the
+// state's guard (`state()`) catches two uses at once.
 unsafe impl Sync for Program {}
 
 /// A program's binary: in the kernel image, or at a path in its
@@ -62,6 +64,9 @@ impl ProgramState {
     /// # Safety
     /// `s` must be valid for writes of a `ProgramState`.
     pub(crate) unsafe fn init(s: *mut ProgramState) {
+        // SAFETY: `s` is valid for writes (the caller's promise); each
+        // field is written once through its raw place, without reading the
+        // uninitialized rest.
         unsafe {
             addr_of_mut!((*s).binary).write(Binary::Elf(&[]));
             addr_of_mut!((*s).name).write("?");

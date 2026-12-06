@@ -107,8 +107,10 @@ pub fn with<R>(f: impl FnOnce() -> R) -> R {
         return f(); // saved at trap entry already
     }
     let mut saved = FpState::ZERO;
+    // SAFETY: `saved` is an `FpState`, the area the assembly writes.
     unsafe { __purebin_fp_save(&mut saved) };
     let r = f();
+    // SAFETY: `saved` holds what `__purebin_fp_save` wrote just above.
     unsafe { __purebin_fp_load(&saved) };
     r
 }
@@ -116,8 +118,11 @@ pub fn with<R>(f: impl FnOnce() -> R) -> R {
 /// The running program's FP/SIMD registers into `to` (thread switch).
 pub(crate) fn save_program(to: &mut FpState) {
     if EVERY_TRAP {
+        // SAFETY: one CPU: the trap entry wrote the registers there, and
+        // nothing writes them while this reads.
         *to = unsafe { *core::ptr::addr_of!(__purebin_trap_fp) };
     } else {
+        // SAFETY: `to` is an `FpState`, the area the assembly writes.
         unsafe { __purebin_fp_save(to) };
     }
 }
@@ -125,8 +130,11 @@ pub(crate) fn save_program(to: &mut FpState) {
 /// `from` as the running program's FP/SIMD registers (thread switch).
 pub(crate) fn load_program(from: &FpState) {
     if EVERY_TRAP {
+        // SAFETY: one CPU: the trap exit reads them from there, not while
+        // this writes.
         unsafe { *core::ptr::addr_of_mut!(__purebin_trap_fp) = *from };
     } else {
+        // SAFETY: `from` is an `FpState`, the area the assembly reads.
         unsafe { __purebin_fp_load(from) };
     }
 }

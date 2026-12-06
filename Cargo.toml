@@ -20,6 +20,8 @@ trivial_numeric_casts = "warn"
 # Its hits are field types used once (`RefCell<BTreeMap<.., Rc<..>>>`): an
 # alias would only move the type away from the one place it's read.
 type_complexity = "allow"
+# Every `unsafe` block and impl says why it holds (`// SAFETY:`).
+undocumented_unsafe_blocks = "warn"
 
 [profile.dev]
 panic = "abort"

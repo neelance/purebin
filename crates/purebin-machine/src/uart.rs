@@ -23,6 +23,8 @@ pub const KERNEL: Uart = Uart { base: 0x0904_0000 };
 
 impl Uart {
     pub fn putc(self, c: u8) {
+        // SAFETY: the PL011's data and flag registers, device memory mapped
+        // by `mmu::init`.
         unsafe {
             while read_volatile((self.base + FR_OFFSET) as *const u32) & FR_TXFF != 0 {}
             write_volatile(self.base as *mut u32, c as u32);
@@ -38,6 +40,8 @@ impl Uart {
 
     /// Waits until everything written has left the UART.
     pub fn flush(self) {
+        // SAFETY: the PL011's flag register, device memory mapped by
+        // `mmu::init`.
         unsafe { while read_volatile((self.base + FR_OFFSET) as *const u32) & FR_BUSY != 0 {} }
     }
 }

@@ -86,9 +86,9 @@ static mut FREED: BitAlloc16M = BitAlloc16M::DEFAULT;
 static FREED_BYTES: AtomicUsize = AtomicUsize::new(0);
 
 fn freed() -> &'static mut BitAlloc16M {
+    #[allow(clippy::deref_addrof)] // `&mut FREED` is what the 2024 edition forbids
     // SAFETY: one CPU, the kernel is never preempted, and no caller keeps
     // the reference.
-    #[allow(clippy::deref_addrof)] // `&mut FREED` is what the 2024 edition forbids
     unsafe {
         &mut *(&raw mut FREED)
     }
@@ -106,6 +106,8 @@ pub fn alloc_frame() -> usize {
     let frame = take_frames(1)
         .or_else(|| bump(PAGE_SIZE))
         .unwrap_or_else(|| panic!("out of physical memory ({} MiB RAM)", RAM_SIZE >> 20));
+    // SAFETY: a frame just taken from the allocator, identity-mapped RAM no
+    // one else holds.
     unsafe { ptr::write_bytes(frame as *mut u8, 0, PAGE_SIZE) };
     frame
 }
@@ -173,6 +175,8 @@ pub fn alloc_contiguous(bytes: usize) -> Option<usize> {
         return None;
     }
     let addr = contiguous(size)?;
+    // SAFETY: `contiguous` gave these `size` bytes of identity-mapped RAM
+    // to us alone.
     unsafe { ptr::write_bytes(addr as *mut u8, 0, size) };
     Some(addr)
 }
@@ -205,6 +209,8 @@ pub fn extend_contiguous(addr: usize, old_size: usize, new_size: usize) -> bool 
         return false;
     }
     NEXT_FRAME.store(addr + new, Ordering::Relaxed);
+    // SAFETY: the bytes past the old end were never handed out, and
+    // `NEXT_FRAME` now gives them to this block.
     unsafe { ptr::write_bytes((addr + old) as *mut u8, 0, new - old) };
     true
 }
@@ -232,6 +238,8 @@ fn count_of(frame: usize) -> Option<&'static mut u16> {
     if table == 0 {
         let bytes = (RAM_SIZE / PAGE_SIZE) * size_of::<u16>();
         table = contiguous(align_up(bytes, PAGE_SIZE)).expect("out of memory for the frame counts");
+        // SAFETY: `contiguous` gave these bytes of identity-mapped RAM to
+        // the table alone.
         unsafe { ptr::write_bytes(table as *mut u8, 0, bytes) };
         COUNTS.store(table, Ordering::Relaxed);
     }
@@ -288,6 +296,10 @@ pub fn free_memory() -> usize {
 }
 
 fn table(addr: usize) -> &'static mut [u64; 512] {
+    // SAFETY: `addr` is a page-table frame (from `alloc_frame`, page-
+    // aligned, identity-mapped); one CPU and an unpreempted kernel, and
+    // callers don't keep the reference across another `table` of the same
+    // frame.
     unsafe { &mut *(addr as *mut [u64; 512]) }
 }
 
@@ -341,6 +353,9 @@ pub fn init() {
         | (1 << 16)              // nTWI: EL0 WFI does not trap
         | (1 << 18)              // nTWE: EL0 WFE does not trap
         | (1 << 26); // UCI: EL0 cache maintenance
+    // SAFETY: boot, before any program: system registers for the
+    // translation regime this module set up above (tables built, identity
+    // map in place).
     unsafe {
         asm!(
             "msr mair_el1, {mair}",
@@ -426,7 +441,8 @@ static mut CURRENT_SPACE: usize = 0;
 
 #[allow(static_mut_refs)]
 fn spaces() -> &'static mut [Space; MAX_SPACES] {
-    // Single core, and only touched from the kernel (never concurrently).
+    // SAFETY: one CPU and the kernel is never preempted, so no two of these
+    // references are live at once.
     unsafe { &mut SPACES }
 }
 
@@ -585,6 +601,8 @@ pub fn copy_space(src: usize) -> usize {
             } else {
                 let frame = alloc_frame();
                 let old = (e3 & ADDR_MASK) as usize;
+                // SAFETY: both are whole frames of RAM, identity-mapped;
+                // `frame` is fresh, so they don't overlap.
                 unsafe { ptr::copy_nonoverlapping(old as *const u8, frame as *mut u8, PAGE_SIZE) };
                 frame as u64 | (e3 & !ADDR_MASK)
             };
@@ -598,6 +616,8 @@ pub fn copy_space(src: usize) -> usize {
 /// translations and any instructions cached for its addresses.
 fn switch_to_table(root: usize) {
     ROOT.store(root, Ordering::Relaxed);
+    // SAFETY: `root` is a space's table, a copy of the kernel's template
+    // (`new_space`): the kernel's code, stack and RAM stay mapped.
     unsafe {
         asm!(
             "dsb ishst",
@@ -621,6 +641,7 @@ pub fn switch_space(idx: usize) {
     if ROOT.load(Ordering::Relaxed) == root {
         return;
     }
+    // SAFETY: one CPU, the kernel is never preempted.
     unsafe { CURRENT_SPACE = idx };
     switch_to_table(root);
 }
@@ -637,6 +658,8 @@ pub fn write_user_u32(space: usize, va: usize, value: u32) -> bool {
     let ok = va.is_multiple_of(4) && is_user_range_mapped(va, 4);
     if ok {
         make_writable(va, 4);
+        // SAFETY: `va` is aligned, mapped in `space` (checked above) and
+        // writable (just made so); `space` is the current one.
         unsafe { ptr::write_volatile(va as *mut u32, value) };
     }
     switch_space(previous);
@@ -731,6 +754,7 @@ fn set_pte(va: usize, entry: u64) {
     let old = *slot;
     *slot = entry;
     if old & VALID != 0 {
+        // SAFETY: TLB maintenance only: drops a stale translation for `va`.
         unsafe {
             asm!("dsb ishst", "tlbi vaae1, {}", "dsb ish", "isb", in(reg) (va >> 12) as u64, options(nostack))
         };
@@ -758,6 +782,8 @@ pub fn unmap_range(start: usize, end: usize) -> usize {
         let slot = &mut table(l3)[index(va, 3)];
         let old = mem::replace(slot, 0);
         if old & VALID != 0 {
+            // SAFETY: TLB maintenance only: drops a stale translation for
+            // `va`.
             unsafe {
                 asm!("dsb ishst", "tlbi vaae1, {}", "dsb ish", "isb", in(reg) (va >> 12) as u64, options(nostack))
             };
@@ -806,6 +832,8 @@ pub fn copy_on_write(va: usize) -> bool {
     };
     let frame = alloc_frame();
     let old = (entry & ADDR_MASK) as usize;
+    // SAFETY: both are whole frames of RAM, identity-mapped; `frame` is
+    // fresh, so they don't overlap.
     unsafe { ptr::copy_nonoverlapping(old as *const u8, frame as *mut u8, PAGE_SIZE) };
     // The page may hold code (a JIT's), and the frame other code before:
     // instruction fetch sees the copy.
@@ -930,23 +958,30 @@ pub fn is_user_range_mapped(va: usize, len: usize) -> bool {
 
 /// Makes page-table writes visible to the table walker.
 pub fn sync() {
+    // SAFETY: barriers only.
     unsafe { asm!("dsb ishst", "isb", options(nostack)) };
 }
 
 /// Writes `start..end` from the data cache back to RAM, so that an observer
 /// reading physical memory directly (the host, via QEMU) sees it.
 pub fn clean_dcache(start: usize, end: usize) {
+    // SAFETY: cache maintenance on lines the caller's range covers; it
+    // changes no data.
     each_dcache_line(start, end, |a| unsafe {
         asm!("dc cvac, {}", in(reg) a, options(nostack))
     });
+    // SAFETY: a barrier only.
     unsafe { asm!("dsb sy", options(nostack)) };
 }
 
 /// Makes freshly written code in `start..end` visible to instruction fetch.
 pub fn sync_icache(start: usize, end: usize) {
+    // SAFETY: cache maintenance on lines the caller's range covers; it
+    // changes no data.
     each_dcache_line(start, end, |a| unsafe {
         asm!("dc cvau, {}", in(reg) a, options(nostack))
     });
+    // SAFETY: barriers and an instruction-cache invalidation only.
     unsafe { asm!("dsb ish", "ic iallu", "dsb ish", "isb", options(nostack)) };
 }
 
@@ -957,6 +992,7 @@ fn each_dcache_line(start: usize, end: usize, op: impl Fn(usize)) {
         return;
     }
     let ctr: u64;
+    // SAFETY: reading CTR_EL0 has no effect.
     unsafe { asm!("mrs {}, ctr_el0", out(reg) ctr, options(nomem, nostack)) };
     let line = 4usize << ((ctr >> 16) & 0xf);
     let mut a = align_down(start, line);

@@ -130,6 +130,9 @@ impl Ctx<'_> {
         if !mmu::is_user_range_mapped(ptr as usize, len as usize) {
             return Err(Errno::EFAULT);
         }
+        // SAFETY: the range is mapped in the current space (checked just
+        // above, after faulting it in), and nothing else refers to it while
+        // the slice lives.
         Ok(unsafe { slice::from_raw_parts(ptr as *const u8, len as usize) })
     }
 
@@ -144,6 +147,9 @@ impl Ctx<'_> {
         if !mmu::is_user_range_mapped(ptr as usize, len as usize) {
             return Err(Errno::EFAULT);
         }
+        // SAFETY: the range is mapped and writable in the current space
+        // (checked just above, after faulting it in and copying shared
+        // pages), and nothing else refers to it while the slice lives.
         Ok(unsafe { slice::from_raw_parts_mut(ptr as *mut u8, len as usize) })
     }
 
@@ -166,12 +172,16 @@ impl Ctx<'_> {
     /// Reads a plain value (e.g. a `#[repr(C)]` struct) from program memory.
     pub fn read_user<T: Copy>(&self, ptr: u64) -> Result<T, Errno> {
         let b = self.user_bytes(ptr, size_of::<T>() as u64)?;
+        // SAFETY: `b` holds `size_of::<T>()` bytes; the read is unaligned,
+        // and `T: Copy` is plain data by this function's contract.
         Ok(unsafe { (b.as_ptr() as *const T).read_unaligned() })
     }
 
     /// Writes a plain value into program memory.
     pub fn write_user<T: Copy>(&mut self, ptr: u64, value: T) -> Result<(), Errno> {
         let b = self.user_bytes_mut(ptr, size_of::<T>() as u64)?;
+        // SAFETY: `b` holds `size_of::<T>()` writable bytes; the write is
+        // unaligned.
         unsafe { (b.as_mut_ptr() as *mut T).write_unaligned(value) };
         Ok(())
     }
@@ -584,6 +594,8 @@ fn preview(line: &mut Line, ptr: u64, limit: usize) {
         if (n == 0 || a.is_multiple_of(mmu::PAGE_SIZE)) && !mmu::is_user_mapped(a) {
             break;
         }
+        // SAFETY: the page holding `a` is mapped (checked above when `a`
+        // starts a page).
         let b = unsafe { *(a as *const u8) };
         if b == 0 || !(b.is_ascii_graphic() || b == b' ' || b == b'\n' || b == b'\t') {
             break;

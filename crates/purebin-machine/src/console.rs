@@ -62,12 +62,16 @@ pub fn exit(code: u32) -> ! {
     KERNEL.flush();
     if FILES_ANNOUNCED.load(Ordering::Relaxed) {
         loop {
+            // SAFETY: waiting for an interrupt only.
             unsafe { asm!("wfi", options(nomem, nostack)) };
         }
     }
     // PSCI SYSTEM_OFF; QEMU virt's PSCI conduit is HVC (no EL2/EL3 firmware).
+    // SAFETY: PSCI SYSTEM_OFF: the machine powers off; nothing after it
+    // runs.
     unsafe { asm!("hvc #0", in("x0") 0x8400_0008u64, options(nomem, nostack)) };
     loop {
+        // SAFETY: waiting for an event only.
         unsafe { asm!("wfe", options(nomem, nostack)) };
     }
 }

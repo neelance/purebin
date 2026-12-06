@@ -261,7 +261,7 @@ pub(crate) fn alloc_frames<T>(what: &str) -> *mut T {
 }
 
 struct Global(UnsafeCell<Kernel>);
-// Single core, and the kernel never runs concurrently with itself.
+// SAFETY: one CPU, and the kernel never runs concurrently with itself.
 unsafe impl Sync for Global {}
 
 static KERNEL: Global = Global(UnsafeCell::new(Kernel::new()));
@@ -270,5 +270,7 @@ static KERNEL: Global = Global(UnsafeCell::new(Kernel::new()));
 /// never more than one user of this at a time.
 #[allow(clippy::mut_from_ref)]
 pub(crate) fn get() -> &'static mut Kernel {
+    // SAFETY: one CPU and no nested traps: no other reference to the
+    // kernel's configuration is live (see above).
     unsafe { &mut *KERNEL.0.get() }
 }

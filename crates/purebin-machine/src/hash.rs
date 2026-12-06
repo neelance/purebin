@@ -68,11 +68,15 @@ impl Sha256 {
                     if *filled < 64 {
                         return;
                     }
+                    // SAFETY: inside `simd::with`, which saves the
+                    // program's FP/SIMD registers that `compress` uses.
                     simd::with(|| unsafe { compress(state, slice::from_ref(buf)) });
                     *filled = 0;
                 }
                 let (blocks, rest) = data.as_chunks::<64>();
                 if !blocks.is_empty() {
+                    // SAFETY: inside `simd::with`, which saves the
+                    // program's FP/SIMD registers that `compress` uses.
                     simd::with(|| unsafe { compress(state, blocks) });
                 }
                 buf[..rest.len()].copy_from_slice(rest);
@@ -99,6 +103,8 @@ impl Sha256 {
                 let mut blocks = [buf, [0; 64]];
                 let n = if filled + 1 > 56 { 2 } else { 1 };
                 blocks[n - 1][56..].copy_from_slice(&(len * 8).to_be_bytes());
+                // SAFETY: inside `simd::with`, which saves the program's
+                // FP/SIMD registers that `compress` uses.
                 simd::with(|| unsafe { compress(&mut state, &blocks[..n]) });
                 let mut out = [0; 32];
                 for (o, w) in out.as_chunks_mut::<4>().0.iter_mut().zip(state) {
@@ -133,6 +139,7 @@ fn has_sha2_instructions() -> bool {
         _ => {}
     }
     let isar0: u64;
+    // SAFETY: reading a system register has no effect.
     unsafe {
         core::arch::asm!("mrs {}, id_aa64isar0_el1", out(reg) isar0, options(nomem, nostack))
     };
@@ -180,6 +187,9 @@ fn self_check() {
 /// `aarch64` backend (MIT/Apache-2.0, itself adapted from mbedtls).
 /// Uses v0..v5 and v16..v19: call it inside `simd::with`.
 unsafe fn compress(state: &mut [u32; 8], blocks: &[[u8; 64]]) {
+    // SAFETY: `state` is 8 words and `blocks` `len` whole 64-byte blocks,
+    // what the assembly reads and writes; the caller saved the FP/SIMD
+    // registers it uses (its contract).
     unsafe { __purebin_sha256_blocks(state.as_mut_ptr(), blocks.as_ptr().cast(), blocks.len()) }
 }
 

@@ -167,6 +167,9 @@ pub(crate) fn stack_guard() -> usize {
 /// The most of the trap stack ever used, in bytes (from the paint left).
 pub fn stack_peak() -> usize {
     let base = (&raw const TRAP_STACK) as usize + 4096;
+    // SAFETY: the trap stack above its guard page: `STACK_SIZE` bytes of a
+    // static, read as words while nothing writes them (this runs on the
+    // stack, but only reads).
     let words = unsafe { slice::from_raw_parts(base as *const u64, STACK_SIZE / 8) };
     let untouched = words.iter().take_while(|&&w| w == PAINT).count() * 8;
     STACK_SIZE - untouched
@@ -186,11 +189,16 @@ pub fn init() {
     // what boot uses now (this runs on it), leaving 1 KiB for this call.
     let base = (&raw mut TRAP_STACK) as usize + 4096;
     let sp: usize;
+    // SAFETY: reading the stack pointer has no effect.
     unsafe { asm!("mov {}, sp", out(reg) sp, options(nomem, nostack)) };
     let words = (sp - 1024 - base) / 8;
+    // SAFETY: the stack below what this call uses (1 KiB under `sp`), above
+    // the guard page: no live data is there during boot.
     for w in unsafe { slice::from_raw_parts_mut(base as *mut u64, words) } {
         *w = PAINT;
     }
+    // SAFETY: `__purebin_vectors` is the vector table (2 KiB-aligned, in
+    // the assembly above), its handlers expecting this kernel's trap stack.
     unsafe {
         asm!("msr vbar_el1, {}", "isb", in(reg) &raw const __purebin_vectors, options(nostack))
     };
@@ -199,6 +207,10 @@ pub fn init() {
 /// Starts executing the program with the given registers. Never returns:
 /// from here on the kernel only runs inside traps.
 pub fn enter_user(frame: TrapFrame) -> ! {
+    // SAFETY: the frame goes at the top of the trap stack, where
+    // `__purebin_restore` expects it; the kernel's current stack is
+    // abandoned (never returns), and from here every trap starts on the
+    // trap stack.
     unsafe {
         let top = (&raw mut TRAP_STACK as usize) + size_of::<TrapStack>();
         let slot = (top - FRAME_SIZE) as *mut TrapFrame;
@@ -232,6 +244,8 @@ const EC_SVC64: u64 = 0x15;
 extern "C" fn __purebin_trap(kind: u64, frame: &mut TrapFrame) {
     let esr: u64;
     let far: u64;
+    // SAFETY: reading the syndrome and fault address registers has no
+    // effect.
     unsafe {
         asm!("mrs {}, esr_el1", out(reg) esr, options(nomem, nostack));
         asm!("mrs {}, far_el1", out(reg) far, options(nomem, nostack));
@@ -251,6 +265,8 @@ extern "C" fn __purebin_trap(kind: u64, frame: &mut TrapFrame) {
         4 => {
             // The frame's sp is the program's (SP_EL0): report the kernel's.
             let mut f = *frame;
+            // SAFETY: the vectors' kernel-fault path stored the kernel's sp
+            // in `__purebin_fault_sp` before calling here.
             f.sp = unsafe { (&raw const __purebin_fault_sp).read_volatile() };
             report_fault("KERNEL FAULT", esr, far, &f);
             exit(crate::KERNEL_PANIC_EXIT_CODE)

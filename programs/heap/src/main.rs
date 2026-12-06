@@ -27,9 +27,11 @@ fn setup(_k: &mut Kernel) {
 
     // A freed block of the same size class is reused.
     let first = Box::into_raw(Box::new([7u8; 100]));
+    // SAFETY: `first` came from `Box::into_raw` and is freed once.
     unsafe { drop(Box::from_raw(first)) };
     let second = Box::into_raw(Box::new([9u8; 100]));
     println!("small block reused: {}", first == second);
+    // SAFETY: `second` came from `Box::into_raw` and is freed once.
     unsafe { drop(Box::from_raw(second)) };
 
     // A Vec growing from small blocks to pages, then freed.
@@ -64,11 +66,13 @@ fn setup(_k: &mut Kernel) {
     // Alignment up to a page.
     for align in [8usize, 64, 4096] {
         let layout = Layout::from_size_align(24, align).unwrap();
+        // SAFETY: `layout` has a non-zero size.
         let p = unsafe { alloc::alloc::alloc(layout) };
         println!(
             "align {align}: {}",
             !p.is_null() && (p as usize).is_multiple_of(align)
         );
+        // SAFETY: `p` came from `alloc` with this `layout`.
         unsafe { alloc::alloc::dealloc(p, layout) };
     }
 

@@ -25,6 +25,9 @@ const SLOTS: usize = 32;
 /// kernel addresses are physical ones.
 pub struct Hal;
 
+// SAFETY: DMA memory is whole zeroed pages from `mmu::alloc_contiguous`, at
+// addresses that are both physical and the kernel's, kept until
+// `dma_dealloc`; MMIO addresses are mapped as device memory.
 unsafe impl virtio_drivers::Hal for Hal {
     fn dma_alloc(pages: usize, _direction: BufferDirection) -> (PhysAddr, NonNull<u8>) {
         let addr =
@@ -57,6 +60,8 @@ impl Slot {
     /// A byte of the device's configuration space (e.g. a 9P mount tag),
     /// read without taking the device.
     pub fn config(&self, off: usize) -> u8 {
+        // SAFETY: the slot's configuration space, device memory mapped by
+        // `mmu::init`; reading it takes nothing from the device.
         unsafe { ptr::read_volatile((self.base + 0x100 + off) as *const u8) }
     }
 
@@ -79,6 +84,8 @@ pub fn devices(kind: DeviceType) -> impl Iterator<Item = Slot> {
             base: MMIO_BASE + i * SLOT_SIZE,
         })
         .filter(move |s| {
+            // SAFETY: a slot's registers, device memory mapped by
+            // `mmu::init`; reading them doesn't change the device.
             let reg = |off: usize| unsafe { ptr::read_volatile((s.base + off) as *const u32) };
             // Magic "virt", and the device ID (0: no device in the slot).
             reg(0) == 0x7472_6976 && reg(8) == kind as u32

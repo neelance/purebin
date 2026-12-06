@@ -151,6 +151,9 @@ fn map_segment(file: &Bytes, start: usize, offset: usize, filesz: usize, end: us
             let (from, to) = (page.max(start), (page + PAGE_SIZE).min(file_end));
             if from < to {
                 let src = &elf[offset + (from - start)..offset + (to - start)];
+                // SAFETY: `from..to` is in the segment's pages, mapped and
+                // made writable just above; the ELF bytes are the kernel's,
+                // so they don't overlap the program's memory.
                 unsafe { ptr::copy_nonoverlapping(src.as_ptr(), from as *mut u8, src.len()) };
             }
         }
@@ -372,6 +375,9 @@ pub(crate) fn load_program(p: &'static Process, file: &Bytes) -> TrapFrame {
     let sp = align_down(stack.sp - words * 8, 16);
     mmu::fault_in_range(sp, stack.sp - sp);
     let mut w = sp as *mut u64;
+    // SAFETY: the `words` words from `sp` are below the stack's top,
+    // faulted in just above, and in the program's fresh stack, which
+    // nothing else uses yet.
     let mut push = |v: u64| unsafe {
         w.write(v);
         w = w.add(1);
@@ -441,6 +447,8 @@ impl Modules {
     /// `m` must be valid for writes of a `Modules`.
     pub(crate) unsafe fn init(m: *mut Modules) {
         for i in 0..MAX_MODULES {
+            // SAFETY: `m` is valid for writes (the caller's promise); each
+            // slot is written once without reading it.
             unsafe { core::ptr::addr_of_mut!((*m).0[i]).write(None) };
         }
     }
@@ -514,6 +522,9 @@ impl StackWriter {
     fn push_bytes(&mut self, bytes: &[u8]) -> usize {
         self.sp -= bytes.len();
         mmu::fault_in_range(self.sp, bytes.len());
+        // SAFETY: the bytes below the old sp are the program's stack,
+        // faulted in just above; `bytes` are the kernel's, so they don't
+        // overlap.
         unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), self.sp as *mut u8, bytes.len()) };
         self.sp
     }

@@ -96,6 +96,7 @@ handler! {
         }
         if !res.is_null() {
             let freq: u64;
+            // SAFETY: reading a system register has no effect.
             unsafe { asm!("mrs {}, cntfrq_el0", out(reg) freq, options(nomem, nostack)) };
             res.write(ctx, [0, 1_000_000_000u64.div_ceil(freq)])?;
         }
@@ -121,6 +122,8 @@ pub fn host_unix_ns() -> u64 {
     use core::sync::atomic::Ordering::Relaxed;
     static BASE: AtomicU64 = AtomicU64::new(0);
     if BASE.load(Relaxed) == 0 {
+        // SAFETY: the PL031 real-time clock's data register, device memory
+        // the kernel maps.
         let secs = unsafe { ptr::read_volatile(0x0901_0000 as *const u32) } as u64;
         BASE.store(
             (secs * 1_000_000_000).saturating_sub(uptime_ns()).max(1),

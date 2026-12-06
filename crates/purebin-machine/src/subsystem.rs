@@ -136,6 +136,9 @@ pub(crate) fn all_subsystems() -> impl Iterator<Item = &'static dyn Subsystem> {
         hooks(p).take(
             p.try_state()
                 .filter(|s| !s.image.is_null())
+                // SAFETY: a process's image, once set (not null), lives as
+                // long as the process (images are kept in the program's
+                // pool, never freed).
                 .map_or(0, |s| unsafe { (*s.image).own.len }),
         )
     }))
@@ -174,6 +177,7 @@ pub(crate) fn set_up(setup: impl FnOnce(&'static Process), p: &'static Process) 
     // SAFETY: one CPU; setups don't nest (they only configure).
     unsafe { SETTING_UP = Some(p) };
     setup(p);
+    // SAFETY: one CPU; setups don't nest.
     unsafe { SETTING_UP = None };
 }
 

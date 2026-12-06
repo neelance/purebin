@@ -159,8 +159,8 @@ impl<T: ?Sized> Drop for StateRef<'_, T> {
     }
 }
 
-// Single core, and the kernel never runs concurrently with itself.
-
+// SAFETY: one CPU, and the kernel never runs concurrently with itself; the
+// state's guard (`state()`) catches two uses at once.
 unsafe impl Sync for Process {}
 
 /// Strings a process owns: copied for it at run time (a spawn's or an
@@ -195,6 +195,9 @@ impl Strings {
             .iter()
             .map(|s| unsafe { &*(&**s as *const str) })
             .collect();
+        // SAFETY: the boxed slice is on the heap and doesn't move with
+        // `list`; it lives as long as this `Strings`, kept as the strings
+        // are.
         let out = unsafe { &*(&*list as *const [&'static str]) };
         (Strings { strings, list }, out)
     }
@@ -252,6 +255,9 @@ impl ProcessState {
     /// # Safety
     /// `s` must be valid for writes of a `ProcessState`.
     pub(crate) unsafe fn init(s: *mut ProcessState) {
+        // SAFETY: `s` is valid for writes (the caller's promise); each
+        // field is written once through its raw place, without reading the
+        // uninitialized rest.
         unsafe {
             addr_of_mut!((*s).argv).write(&[]);
             addr_of_mut!((*s).owned).write(ManuallyDrop::new(Owned::default()));
@@ -418,6 +424,9 @@ impl Process {
         // From the page allocator, so the heap stays out of kernels that
         // don't use it. Never freed (released ones are reused); every
         // field is written before use.
+        // SAFETY: the caller's promise (no other code uses the kernel);
+        // `alloc_frames` gives memory sized and aligned for a `Process`,
+        // and every field is written below before anything reads it.
         unsafe {
             let p = alloc_frames::<Process>("a process");
             ProcessState::init(addr_of_mut!((*p).state.value) as *mut ProcessState);
@@ -592,6 +601,8 @@ static mut CURRENT: usize = 0;
 pub fn current_process() -> &'static Process {
     get()
         .processes
+        // SAFETY: one CPU; `CURRENT` is only written by `switch_process`,
+        // never during this read.
         .get(unsafe { CURRENT })
         .expect("no process is running")
 }
@@ -599,6 +610,8 @@ pub fn current_process() -> &'static Process {
 /// The current process, if any has been added.
 #[doc(hidden)]
 pub fn try_current_process() -> Option<&'static Process> {
+    // SAFETY: one CPU; `CURRENT` is only written by `switch_process`, never
+    // during this read.
     get().processes.get(unsafe { CURRENT })
 }
 
@@ -626,6 +639,7 @@ pub(crate) fn several_processes() -> bool {
 /// [`current_process`] returns. Called at start and by thread switches.
 pub(crate) fn switch_process(index: usize) {
     let p = get().processes.get(index).expect("no such process");
+    // SAFETY: one CPU, the kernel is never preempted.
     unsafe { CURRENT = index };
     mmu::switch_space(p.state().space);
 }

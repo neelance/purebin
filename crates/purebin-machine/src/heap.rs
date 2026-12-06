@@ -47,7 +47,8 @@ struct State {
 
 struct Heap(UnsafeCell<State>);
 
-// Single core, and the kernel never runs concurrently with itself.
+// SAFETY: one CPU, and the kernel never runs concurrently with itself: the
+// state is never touched from two places at once.
 unsafe impl Sync for Heap {}
 
 #[global_allocator]
@@ -69,6 +70,9 @@ pub struct Stats {
 }
 
 pub fn stats() -> Stats {
+    // SAFETY: one CPU and the kernel is never preempted (interrupts
+    // masked), so the allocator never runs inside itself: this is the only
+    // reference to the state while it lives.
     let s = unsafe { &*HEAP.0.get() };
     Stats {
         in_use: s.in_use,
@@ -91,6 +95,9 @@ impl State {
         let size = MIN_BLOCK << class;
         let head = self.free[class];
         if !head.is_null() {
+            // SAFETY: a block on a free list was given back by `dealloc`
+            // (of this class, at least a `FreeBlock` in size and alignment)
+            // and nothing else uses it.
             self.free[class] = unsafe { (*head).next };
             self.in_use += size;
             return head.cast();
@@ -126,8 +133,14 @@ impl State {
     }
 }
 
+// SAFETY: blocks are at least `layout.size()` bytes and aligned to
+// `layout.align()` (classes are powers of two up from `MIN_BLOCK`, pages
+// beyond), and each is handed out once until it's given back.
 unsafe impl GlobalAlloc for Heap {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: one CPU and the kernel is never preempted (interrupts
+        // masked), so the allocator never runs inside itself: this is the
+        // only reference to the state while it lives.
         let s = unsafe { &mut *self.0.get() };
         match class(layout) {
             Some(c) => s.alloc_small(c),
@@ -137,10 +150,16 @@ unsafe impl GlobalAlloc for Heap {
     }
 
     unsafe fn dealloc(&self, p: *mut u8, layout: Layout) {
+        // SAFETY: one CPU and the kernel is never preempted (interrupts
+        // masked), so the allocator never runs inside itself: this is the
+        // only reference to the state while it lives.
         let s = unsafe { &mut *self.0.get() };
         match class(layout) {
             Some(c) => {
                 let block = p.cast::<FreeBlock>();
+                // SAFETY: `p` came from `alloc` with this layout's class,
+                // so it's a free block of at least `MIN_BLOCK` bytes,
+                // aligned for a `FreeBlock`, that no one uses any more.
                 unsafe { block.write(FreeBlock { next: s.free[c] }) };
                 s.free[c] = block;
                 s.in_use -= MIN_BLOCK << c;
@@ -150,6 +169,9 @@ unsafe impl GlobalAlloc for Heap {
     }
 
     unsafe fn realloc(&self, p: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        // SAFETY: `new_size` is non-zero and doesn't overflow when rounded
+        // up to `layout.align()` (realloc's contract); the alignment is a
+        // valid one already.
         let new = unsafe { Layout::from_size_align_unchecked(new_size, layout.align()) };
         // Same block size: nothing to do (e.g. a Vec growing within its class).
         let same = match (class(layout), class(new)) {
@@ -160,8 +182,12 @@ unsafe impl GlobalAlloc for Heap {
         if same {
             return p;
         }
+        // SAFETY: `new` has a non-zero size (realloc's contract).
         let q = unsafe { self.alloc(new) };
         if !q.is_null() {
+            // SAFETY: `q` is fresh, so it doesn't overlap `p`; both hold at
+            // least the bytes copied; `p` was allocated with `layout` and
+            // isn't used after.
             unsafe {
                 ptr::copy_nonoverlapping(p, q, layout.size().min(new_size));
                 self.dealloc(p, layout);

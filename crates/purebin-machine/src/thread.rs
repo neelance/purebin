@@ -169,7 +169,8 @@ static mut THREADS: Threads = Threads {
 
 #[allow(static_mut_refs)]
 fn threads() -> &'static mut Threads {
-    // Single core; only used from the kernel, which never runs concurrently.
+    // SAFETY: one CPU and the kernel is never preempted, so no two of these
+    // references are live at once.
     unsafe { &mut THREADS }
 }
 
@@ -474,6 +475,8 @@ pub fn exit_current(status: u32) {
     let ctid = t.slots[cur].clear_child_tid;
     if ctid != 0 && mmu::is_user_range_mapped(ctid as usize, 4) {
         mmu::make_writable(ctid as usize, 4);
+        // SAFETY: mapped (checked above) and made writable; the program's
+        // own address, in the current space.
         unsafe { (ctid as *mut u32).write_volatile(0) };
         wake(ctid, usize::MAX);
     }
@@ -788,10 +791,13 @@ fn deadlock() -> ! {
 
 fn read_tpidr() -> u64 {
     let v: u64;
+    // SAFETY: reading a system register has no effect.
     unsafe { asm!("mrs {}, tpidr_el0", out(reg) v, options(nomem, nostack)) };
     v
 }
 
 fn write_tpidr(v: u64) {
+    // SAFETY: TPIDR_EL0 is the program's thread pointer: writing it affects
+    // only the program.
     unsafe { asm!("msr tpidr_el0, {}", in(reg) v, options(nomem, nostack)) };
 }
