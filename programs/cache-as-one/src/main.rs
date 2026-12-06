@@ -8,9 +8,12 @@
 #![no_std]
 #![no_main]
 
-use purebin_machine::{Kernel, println};
-use purebin_posix::fs::Tree;
-use purebin_run::{Run, Tool};
+use purebin_machine::{Kernel, Process, println};
+use purebin_posix::fd::Fds;
+use purebin_posix::fs::{Files, Tree};
+use purebin_posix::{fd, fs, mem, process, thread};
+use purebin_run::{Run, Tool, graph};
+use purebin_timeline::Timeline;
 
 purebin_machine::entry!(setup);
 
@@ -21,7 +24,7 @@ fn setup(k: &mut Kernel) {
         .file("/in.txt", b"in\n")
         .file("/other.txt", b"other\n");
     let v1 = v0.file("/other.txt", b"other, edited\n");
-    let input = purebin_timeline::Timeline::new(&[
+    let input = Timeline::new(&[
         ("the input", v0),
         ("/other.txt edited (neither reads it)", v1),
     ]);
@@ -30,8 +33,8 @@ fn setup(k: &mut Kernel) {
     let as_one = Tool::new(k, "/bin/copy", &["/src"], c_syscalls)
         .files("/bin", Tree::empty().file("/copy", COPY));
     let a = plain.run(&[], &[input.into()]);
-    let b = as_one.run(&[], &[purebin_posix::fs::cache_as_one(input).into()]);
-    let both = purebin_run::graph::first_failure(&[a, b]);
+    let b = as_one.run(&[], &[fs::cache_as_one(input).into()]);
+    let both = graph::first_failure(&[a, b]);
     k.exit_code(purebin_run::evaluate(purebin_timeline::steps(
         both,
         input.len(),
@@ -61,16 +64,12 @@ fn show(name: &str, run: &'static Run) {
 }
 
 /// What `copy` (musl, stdio) calls.
-fn c_syscalls(
-    p: &'static purebin_machine::Process,
-    fds: &'static purebin_posix::fd::Fds,
-    files: &'static purebin_posix::fs::Files,
-) {
-    purebin_posix::process::startup(p);
-    purebin_posix::mem::heap(p);
-    purebin_posix::fd::io(p, fds);
+fn c_syscalls(p: &'static Process, fds: &'static Fds, files: &'static Files) {
+    process::startup(p);
+    mem::heap(p);
+    fd::io(p, fds);
     purebin_machine::syscalls!(p, {
-        NANOSLEEP => purebin_posix::thread::nanosleep,
+        NANOSLEEP => thread::nanosleep,
         OPENAT    => files.openat(),
     });
 }

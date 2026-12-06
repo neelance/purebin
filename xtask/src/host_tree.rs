@@ -43,12 +43,16 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
-use std::fs::Metadata;
+use std::fs::{File, Metadata};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+use std::{fs, process, str, thread};
 
 use sha2::{Digest, Sha256};
 
@@ -82,7 +86,7 @@ pub(crate) struct Lister {
 pub(crate) struct Watched {
     /// Each directory's watcher, and the thread applying its events (it
     /// ends once the watcher is dropped).
-    watchers: Vec<(notify::RecommendedWatcher, std::thread::JoinHandle<()>)>,
+    watchers: Vec<(notify::RecommendedWatcher, JoinHandle<()>)>,
     hashes: Arc<Mutex<Hashes>>,
 }
 
@@ -95,7 +99,7 @@ struct Scanned {
 
 /// A scan begun before the kernel was built ([`begin`]), of the
 /// directories it was for.
-type Early = (Vec<Dir>, std::thread::JoinHandle<Result<Scanned, String>>);
+type Early = (Vec<Dir>, JoinHandle<Result<Scanned, String>>);
 
 static EARLY: Mutex<Option<Early>> = Mutex::new(None);
 
@@ -104,7 +108,7 @@ static EARLY: Mutex<Option<Early>> = Mutex::new(None);
 /// the result if the kernel declares the same.
 pub(crate) fn begin(shares: Vec<Dir>, cache_dir: &Path) {
     let (s, cache_dir) = (shares.clone(), cache_dir.to_path_buf());
-    let thread = std::thread::spawn(move || scan_all(&s, &cache_dir));
+    let thread = thread::spawn(move || scan_all(&s, &cache_dir));
     *EARLY.lock().unwrap() = Some((shares, thread));
 }
 
@@ -128,7 +132,7 @@ pub(crate) fn start(
         }
     }?;
     let roots = tmp.join("roots");
-    std::fs::create_dir_all(&roots).map_err(|e| format!("{}: {e}", roots.display()))?;
+    fs::create_dir_all(&roots).map_err(|e| format!("{}: {e}", roots.display()))?;
     for (share, d) in scanned.shares.iter().zip(shares) {
         let mut tree = share.tree.lock().unwrap();
         *share.root_file.lock().unwrap() = Some(roots.join(&d.tag));
@@ -140,7 +144,7 @@ pub(crate) fn start(
 /// Watches and hashes the shared directories, their listings written.
 fn scan_all(shares: &[Dir], cache_dir: &Path) -> Result<Scanned, String> {
     let objects = cache_dir.join("host-trees");
-    std::fs::create_dir_all(&objects).map_err(|e| format!("{}: {e}", objects.display()))?;
+    fs::create_dir_all(&objects).map_err(|e| format!("{}: {e}", objects.display()))?;
     let hashes = Arc::new(Mutex::new(Hashes::load(cache_dir.join("host-hashes"))));
     let mut watched = Watched {
         watchers: Vec::new(),
@@ -294,7 +298,7 @@ fn list(dir: &Path, lister: Option<&Lister>, paths: &[Vec<u8>]) -> Result<Vec<Fo
 /// The paths `lister` prints in `dir` (all, or at `paths`), sorted.
 fn listed(dir: &Path, lister: &Lister, paths: Option<&[Vec<u8>]>) -> Result<Vec<Vec<u8>>, String> {
     let name = lister.argv.join(" ");
-    let mut cmd = std::process::Command::new(&lister.argv[0]);
+    let mut cmd = Command::new(&lister.argv[0]);
     cmd.current_dir(dir).args(&lister.argv[1..]);
     for p in paths.into_iter().flatten() {
         cmd.arg(OsString::from_vec([&lister.path_prefix[..], p].concat()));
@@ -344,7 +348,7 @@ fn walk(dir: &Path, paths: &[Vec<u8>]) -> Vec<Found> {
     // Directories to read, and how many are being read.
     let todo = Mutex::new((Vec::new(), 0usize));
     for p in paths {
-        let Ok(m) = std::fs::symlink_metadata(dir.join(OsStr::from_bytes(p))) else {
+        let Ok(m) = fs::symlink_metadata(dir.join(OsStr::from_bytes(p))) else {
             continue;
         };
         if m.is_dir() {
@@ -357,8 +361,8 @@ fn walk(dir: &Path, paths: &[Vec<u8>]) -> Vec<Found> {
             });
         }
     }
-    let more = std::sync::Condvar::new();
-    std::thread::scope(|s| {
+    let more = Condvar::new();
+    thread::scope(|s| {
         for _ in 0..threads() {
             s.spawn(|| {
                 loop {
@@ -380,12 +384,12 @@ fn walk(dir: &Path, paths: &[Vec<u8>]) -> Vec<Found> {
                         return;
                     };
                     let (mut items, mut subdirs) = (Vec::new(), Vec::new());
-                    for e in std::fs::read_dir(dir.join(OsStr::from_bytes(&d)))
+                    for e in fs::read_dir(dir.join(OsStr::from_bytes(&d)))
                         .into_iter()
                         .flatten()
                         .filter_map(|e| e.ok())
                     {
-                        let Ok(m) = std::fs::symlink_metadata(e.path()) else {
+                        let Ok(m) = fs::symlink_metadata(e.path()) else {
                             continue;
                         };
                         let name = e.file_name().into_vec();
@@ -421,14 +425,14 @@ fn fill(tree: &mut Node, dir: &Path, mut found: Vec<Found>, hashes: &Mutex<Hashe
     // In path order: a directory before what's in it.
     found.sort_by(|a, b| a.path.cmp(&b.path));
     found.dedup_by(|a, b| a.path == b.path);
-    let hashed = std::sync::atomic::AtomicU64::new(0);
-    let next = std::sync::atomic::AtomicUsize::new(0);
+    let hashed = AtomicU64::new(0);
+    let next = AtomicUsize::new(0);
     let nodes: Vec<Mutex<Option<Node>>> = found.iter().map(|_| Mutex::new(None)).collect();
-    std::thread::scope(|s| {
+    thread::scope(|s| {
         for _ in 0..threads() {
             s.spawn(|| {
                 loop {
-                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(f) = found.get(i) else { break };
                     *nodes[i].lock().unwrap() = node_at(
                         &dir.join(OsStr::from_bytes(&f.path)),
@@ -454,19 +458,19 @@ fn node_at(
     path: &Path,
     meta: Option<&Metadata>,
     hashes: &Mutex<Hashes>,
-    hashed: &std::sync::atomic::AtomicU64,
+    hashed: &AtomicU64,
 ) -> Option<Node> {
     let read;
     let m = match meta {
         Some(m) => m,
         None => {
-            read = std::fs::symlink_metadata(path).ok()?;
+            read = fs::symlink_metadata(path).ok()?;
             &read
         }
     };
     let ft = m.file_type();
     if ft.is_symlink() {
-        return std::fs::read_link(path)
+        return fs::read_link(path)
             .ok()
             .map(|t| Node::Link(t.into_os_string().into_vec()));
     }
@@ -481,7 +485,7 @@ fn node_at(
         Some(sha) => sha,
         None => {
             let (stamp, sha) = hash_file(path)?;
-            hashed.fetch_add(stamp.size, std::sync::atomic::Ordering::Relaxed);
+            hashed.fetch_add(stamp.size, Ordering::Relaxed);
             hashes
                 .lock()
                 .unwrap()
@@ -508,7 +512,7 @@ fn scan(
 /// Threads for a scan: not every CPU, as more stat no faster and slow the
 /// kernel's build, which runs meanwhile (`begin`).
 fn threads() -> usize {
-    std::thread::available_parallelism()
+    thread::available_parallelism()
         .map_or(4, |n| n.get())
         .min(8)
 }
@@ -650,8 +654,8 @@ impl Stamp {
 fn hash_file(path: &Path) -> Option<(Stamp, [u8; 32])> {
     use std::io::Read;
     for _ in 0..3 {
-        let before = Stamp::of(&std::fs::symlink_metadata(path).ok()?);
-        let mut f = std::fs::File::open(path).ok()?;
+        let before = Stamp::of(&fs::symlink_metadata(path).ok()?);
+        let mut f = File::open(path).ok()?;
         let mut h = Sha256::new();
         let mut buf = vec![0u8; 1 << 20];
         loop {
@@ -678,10 +682,10 @@ struct Hashes {
 impl Hashes {
     fn load(file: PathBuf) -> Hashes {
         let mut map = HashMap::new();
-        let text = std::fs::read(&file).unwrap_or_default();
+        let text = fs::read(&file).unwrap_or_default();
         for line in text.split(|&b| b == b'\n') {
             let mut f = line.splitn(8, |&b| b == b' ');
-            let mut num = || std::str::from_utf8(f.next()?).ok()?.parse::<i64>().ok();
+            let mut num = || str::from_utf8(f.next()?).ok()?.parse::<i64>().ok();
             let (Some(ino), Some(size), Some(mt), Some(mtn), Some(ct), Some(ctn)) =
                 (num(), num(), num(), num(), num(), num())
             else {
@@ -746,15 +750,15 @@ fn write_new(file: &Path, data: &[u8], replace: bool) -> Result<(), String> {
         return Ok(());
     }
     // A name of its own: other threads and processes write the same files.
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let tmp = file.with_file_name(format!(
         ".{}.{}.{n}",
         file.file_name().unwrap().to_string_lossy(),
-        std::process::id()
+        process::id()
     ));
-    std::fs::write(&tmp, data)
-        .and_then(|()| std::fs::rename(&tmp, file))
+    fs::write(&tmp, data)
+        .and_then(|()| fs::rename(&tmp, file))
         .map_err(|e| format!("{}: {e}", file.display()))
 }
 
@@ -778,7 +782,7 @@ fn escape(s: &[u8], out: &mut Vec<u8>) {
 }
 
 fn unhex(s: &[u8]) -> Option<[u8; 32]> {
-    let s = std::str::from_utf8(s).ok()?;
+    let s = str::from_utf8(s).ok()?;
     if s.len() != 64 {
         return None;
     }
@@ -792,19 +796,16 @@ fn unhex(s: &[u8]) -> Option<[u8; 32]> {
 /// Watches a share's directory (`notify`: FSEvents on macOS, events per
 /// file, 10 ms of latency); a thread applies its events in batches, what
 /// came meanwhile at once.
-fn watch(
-    share: Arc<Share>,
-) -> Result<(notify::RecommendedWatcher, std::thread::JoinHandle<()>), String> {
+fn watch(share: Arc<Share>) -> Result<(notify::RecommendedWatcher, JoinHandle<()>), String> {
     use notify::Watcher;
-    let (tx, rx) = std::sync::mpsc::channel();
-    let config =
-        notify::Config::default().with_fsevent_latency(std::time::Duration::from_millis(10));
+    let (tx, rx) = mpsc::channel();
+    let config = notify::Config::default().with_fsevent_latency(Duration::from_millis(10));
     let mut watcher = notify::RecommendedWatcher::new(tx, config)
         .map_err(|e| format!("watching {}: {e}", share.dir.display()))?;
     watcher
         .watch(&share.dir, notify::RecursiveMode::Recursive)
         .map_err(|e| format!("watching {}: {e}", share.dir.display()))?;
-    let thread = std::thread::spawn(move || {
+    let thread = thread::spawn(move || {
         while let Ok(first) = rx.recv() {
             let mut events = vec![first];
             events.extend(rx.try_iter());
@@ -816,7 +817,7 @@ fn watch(
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{env, fs};
 
     use super::*;
 
@@ -824,7 +825,7 @@ mod tests {
     /// directory gives.
     #[test]
     fn edits_reach_the_root() {
-        let base = std::env::temp_dir().join(format!("purebin-host-tree-{}", std::process::id()));
+        let base = env::temp_dir().join(format!("purebin-host-tree-{}", process::id()));
         let dir = base.join("d");
         fs::create_dir_all(dir.join("sub/deep")).unwrap();
         fs::write(dir.join("a.txt"), "a").unwrap();
@@ -884,7 +885,7 @@ mod tests {
                     t.elapsed().as_secs() < 5,
                     "{what}: the root isn't the scan's"
                 );
-                std::thread::sleep(std::time::Duration::from_millis(10));
+                thread::sleep(Duration::from_millis(10));
             }
         }
         drop(watched);
@@ -896,8 +897,7 @@ mod tests {
     /// directory changes nothing).
     #[test]
     fn git_files_follow_git() {
-        let base =
-            std::env::temp_dir().join(format!("purebin-host-tree-git-{}", std::process::id()));
+        let base = env::temp_dir().join(format!("purebin-host-tree-git-{}", process::id()));
         let dir = base.join("d");
         fs::create_dir_all(dir.join("sub")).unwrap();
         fs::create_dir_all(dir.join("ignored")).unwrap();
@@ -907,7 +907,7 @@ mod tests {
         fs::write(dir.join("ignored/i.txt"), "i").unwrap();
         let dir = dir.canonicalize().unwrap();
         let git = |args: &[&str]| {
-            let ok = std::process::Command::new("git")
+            let ok = Command::new("git")
                 .current_dir(&dir)
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
                 .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -1005,7 +1005,7 @@ mod tests {
                     t.elapsed().as_secs() < 5,
                     "{what}: the root isn't git's listing"
                 );
-                std::thread::sleep(std::time::Duration::from_millis(10));
+                thread::sleep(Duration::from_millis(10));
             }
         }
         drop(watched);

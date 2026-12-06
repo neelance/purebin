@@ -12,20 +12,24 @@
 #![no_main]
 
 use purebin_machine::{Kernel, Process, println};
+use purebin_net::Net;
+use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree};
+use purebin_posix::{fd, fs, mem, process};
 use purebin_run::Tool;
+use purebin_timeline::Timeline;
 
 purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let net = purebin_net::Net::new();
+    let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     cache.use_for_runs();
     let v0 = Tree::empty()
         .file("/make.txt", b"make\n")
         .file("/sum.txt", b"sum\n");
     let v1 = v0.file("/make.txt", b"make, edited\n");
-    let input = purebin_timeline::Timeline::new(&[
+    let input = Timeline::new(&[
         ("the input", v0.clone()),
         ("/make.txt edited", v1),
         ("/make.txt back; this boot's results forgotten", v0),
@@ -39,7 +43,7 @@ fn setup(k: &mut Kernel) {
         "/in/bin",
         Tree::empty().file("/sum", purebin_machine::include_aligned!("../bin/sum")),
     );
-    let out = purebin_posix::fs::cache_as_one(make.output().at("/out"));
+    let out = fs::cache_as_one(make.output().at("/out"));
     let sum = sum.run(&[], &[out.into(), input.into()]);
     k.exit_code(purebin_run::evaluate(purebin_timeline::steps(
         sum,
@@ -64,10 +68,10 @@ fn setup(k: &mut Kernel) {
 }
 
 /// What `make` and `sum` (musl, stdio) call, of process `p`.
-fn c_syscalls(p: &'static Process, fds: &'static purebin_posix::fd::Fds, files: &'static Files) {
-    purebin_posix::process::startup(p);
-    purebin_posix::mem::heap(p);
-    purebin_posix::fd::io(p, fds);
+fn c_syscalls(p: &'static Process, fds: &'static Fds, files: &'static Files) {
+    process::startup(p);
+    mem::heap(p);
+    fd::io(p, fds);
     purebin_machine::syscalls!(p, {
         OPENAT     => files.openat(),
         MKDIRAT    => files.mkdirat(),

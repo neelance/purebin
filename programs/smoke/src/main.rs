@@ -4,14 +4,11 @@
 #![no_std]
 #![no_main]
 
-use purebin_machine::{Kernel, klog, println};
+use purebin_machine::{Kernel, arch, klog, println};
 
 purebin_machine::entry!(setup);
 
 fn setup(_k: &mut Kernel) {
-    klog!(
-        "smoke test running at EL{}",
-        purebin_machine::arch::current_el()
-    );
+    klog!("smoke test running at EL{}", arch::current_el());
     println!("hello from purebin");
 }

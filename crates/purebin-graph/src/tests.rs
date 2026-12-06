@@ -1,5 +1,6 @@
 //! The graph's rules, on the host (`cargo test -p purebin-graph`).
 
+use core::fmt;
 use std::cell::{Cell, RefCell};
 use std::string::String;
 use std::vec::Vec;
@@ -53,7 +54,7 @@ impl Node for T {
         }
         answer
     }
-    fn failed(&self, report: &mut dyn FnMut(core::fmt::Arguments)) {
+    fn failed(&self, report: &mut dyn FnMut(fmt::Arguments)) {
         if self.answer.get() == Step::Waits && !self.ready.get() {
             report(format_args!("{} failed", self.name));
         }

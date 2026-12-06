@@ -16,10 +16,12 @@
 
 use core::arch::asm;
 use core::ops::Range;
-use core::ptr;
 use core::sync::atomic::{AtomicUsize, Ordering};
+use core::{mem, ptr};
 
 use bitmap_allocator::{BitAlloc, BitAlloc16M};
+
+use crate::trap;
 
 pub const PAGE_SIZE: usize = 4096;
 /// QEMU virt places RAM here.
@@ -364,7 +366,7 @@ const RAM_L1: Range<usize> = KERNEL_REGION.start >> 30..KERNEL_REGION.end >> 30;
 
 /// The guard pages below the kernel's stacks (one, for now).
 fn stack_guards() -> [usize; 1] {
-    [crate::trap::stack_guard()]
+    [trap::stack_guard()]
 }
 
 /// True if `addr` is in a kernel stack's guard page (a fault there is a
@@ -748,7 +750,7 @@ pub fn unmap_range(start: usize, end: usize) -> usize {
             continue;
         };
         let slot = &mut table(l3)[index(va, 3)];
-        let old = core::mem::replace(slot, 0);
+        let old = mem::replace(slot, 0);
         if old & VALID != 0 {
             unsafe {
                 asm!("dsb ishst", "tlbi vaae1, {}", "dsb ish", "isb", in(reg) (va >> 12) as u64, options(nostack))

@@ -28,12 +28,16 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
+use core::ops::Range;
+use core::str;
 
 use prost::Message;
 use prost::encoding::{WireType, encode_key, encode_varint, encoded_len_varint, key_len};
-use purebin_machine::{Bytes, Errno, Kernel};
+use purebin_machine::{Bytes, Ctx, Errno, Kernel, clock, kernel_args};
 use purebin_net::{HostOutbound, KernelConn, KernelListener, Net, Sockets};
 use purebin_posix::fd::{Fds, O_RDONLY, Open, OpenFile, S_IFREG, Stat};
+use purebin_posix::poll::Poll;
+use purebin_posix::{fd, mem, process, random, signal, thread, time};
 
 /// Where the remote cache is, from inside the VM: the Mac, at gvproxy's
 /// address for it, and the port xtask started it on (`opt/purebin/remote-cache`).
@@ -270,7 +274,7 @@ pub(crate) struct Call {
 pub(crate) struct Reply {
     pub status: u32,
     answers: Rc<Vec<u8>>,
-    messages: Vec<core::ops::Range<usize>>,
+    messages: Vec<Range<usize>>,
 }
 
 impl Reply {
@@ -293,12 +297,7 @@ impl Reply {
 struct AnswerFile(RefCell<VecDeque<Vec<u8>>>);
 
 impl OpenFile for AnswerFile {
-    fn write(
-        &self,
-        _ctx: &mut purebin_machine::Ctx<'_>,
-        buf: &[u8],
-        _off: usize,
-    ) -> Result<usize, Errno> {
+    fn write(&self, _ctx: &mut Ctx<'_>, buf: &[u8], _off: usize) -> Result<usize, Errno> {
         let mut v = Vec::new();
         v.try_reserve_exact(buf.len()).map_err(|_| Errno::ENOMEM)?;
         v.extend_from_slice(buf);
@@ -323,11 +322,7 @@ struct BatchFile(RefCell<Bytes>);
 
 impl OpenFile for BatchFile {
     fn read(&self, buf: &mut [u8], off: usize) -> Result<usize, Errno> {
-        Ok(purebin_posix::fd::copy_at(
-            self.0.borrow().as_slice(),
-            off,
-            buf,
-        ))
+        Ok(fd::copy_at(self.0.borrow().as_slice(), off, buf))
     }
     fn seekable(&self) -> bool {
         true
@@ -376,8 +371,8 @@ impl Remote {
         let file = Rc::new(BatchFile(RefCell::new(Bytes::EMPTY)));
         // Its descriptor for the batch file is 3 (after stdin, stdout
         // and stderr: checked below).
-        let port = purebin_machine::kernel_args::from_host(b"opt/purebin/remote-cache")
-            .and_then(|t| core::str::from_utf8(&t).ok()?.trim().parse::<u16>().ok())
+        let port = kernel_args::from_host(b"opt/purebin/remote-cache")
+            .and_then(|t| str::from_utf8(&t).ok()?.trim().parse::<u16>().ok())
             .expect("cache: no remote cache port from xtask");
         let address: &'static HostOutbound = Box::leak(Box::new(HostOutbound::new(HOST, port)));
         let to: &'static str = Box::leak(alloc::format!("{HOST}:{port}").into_boxed_str());
@@ -396,30 +391,27 @@ impl Remote {
         assert_eq!(fd, 3, "cache: the proxy's batch file isn't descriptor 3");
         let answers = Rc::new(AnswerFile(RefCell::new(VecDeque::new())));
         let fd = fds
-            .install(
-                Open::new(answers.clone(), purebin_posix::fd::O_WRONLY),
-                false,
-            )
+            .install(Open::new(answers.clone(), fd::O_WRONLY), false)
             .expect("cache: the proxy's answer file");
         assert_eq!(fd, 4, "cache: the proxy's answer file isn't descriptor 4");
         let sockets = Sockets::new(net, fds);
         sockets.allow_outbound(address);
         sockets.register(p);
-        let poll = purebin_posix::poll::Poll::new(fds);
-        purebin_posix::process::startup(p);
-        purebin_posix::fd::heap(p, fds); // the batch file mapped
-        purebin_posix::fd::io(p, fds);
+        let poll = Poll::new(fds);
+        process::startup(p);
+        fd::heap(p, fds); // the batch file mapped
+        fd::io(p, fds);
         purebin_machine::syscalls!(p, {
             // Rust's runtime and musl: memory, signals; random keys for
             // its hash maps (nothing secret); its clock.
-            MREMAP         => purebin_posix::mem::mremap_copy,
+            MREMAP         => mem::mremap_copy,
             MPROTECT       => purebin_posix::ignore,
-            RT_SIGACTION   => purebin_posix::signal::rt_sigaction_ignore,
-            RT_SIGPROCMASK => purebin_posix::signal::rt_sigprocmask_ignore,
-            SIGALTSTACK    => purebin_posix::signal::sigaltstack_ignore,
-            GETRANDOM      => purebin_posix::random::getrandom_deterministic,
-            CLOCK_GETTIME  => purebin_posix::time::clock_gettime,
-            GETTID         => purebin_posix::thread::gettid,
+            RT_SIGACTION   => signal::rt_sigaction_ignore,
+            RT_SIGPROCMASK => signal::rt_sigprocmask_ignore,
+            SIGALTSTACK    => signal::sigaltstack_ignore,
+            GETRANDOM      => random::getrandom_deterministic,
+            CLOCK_GETTIME  => time::clock_gettime,
+            GETTID         => thread::gettid,
             FCNTL          => fds.fcntl(),
             // tokio's reactor.
             PPOLL          => poll.ppoll(),
@@ -491,7 +483,7 @@ impl Remote {
             *conn = self.listener.accept();
             moved |= conn.is_some();
             if conn.is_some() {
-                self.connected.set(purebin_machine::clock::uptime_ns());
+                self.connected.set(clock::uptime_ns());
             }
         }
         if let Some(c) = conn.as_ref() {

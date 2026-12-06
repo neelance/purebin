@@ -43,7 +43,7 @@ pub mod spawn;
 pub mod thread;
 pub mod time;
 
-use purebin_machine::handler;
+use purebin_machine::{Errno, handler};
 
 handler! {
     /// Does nothing and returns 0. For syscalls whose effect the program
@@ -60,7 +60,7 @@ handler! {
     /// Unlike an unregistered syscall, this doesn't stop the kernel, and the
     /// registration documents the choice.
     pub fn unavailable(_ctx) -> SysResult {
-        Err(purebin_machine::Errno::ENOSYS)
+        Err(Errno::ENOSYS)
     }
 }
 
@@ -69,6 +69,6 @@ handler! {
     /// kernel built without networking. glibc's `getifaddrs` (netlink) then
     /// reports no interfaces; programs that need the network can't work.
     pub fn no_sockets(_ctx) -> SysResult {
-        Err(purebin_machine::Errno::EAFNOSUPPORT)
+        Err(Errno::EAFNOSUPPORT)
     }
 }

@@ -7,10 +7,12 @@
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 
+use purebin_machine::Bytes;
 use purebin_machine::syscall::{Ctx, Errno};
 
 use super::{Access, DT_CHR, FileSystem, put_listing};
 use crate::fd::{OpenFile, S_IFCHR, S_IFDIR, Stat};
+use crate::{fd, random};
 
 /// The device files (see `fs/dev.rs`'s module docs).
 pub struct Dev;
@@ -68,7 +70,7 @@ impl FileSystem for Dev {
     fn open(&'static self, node: usize, _access: Access) -> Result<Rc<dyn OpenFile>, Errno> {
         Ok(Rc::new(DevFile(node)))
     }
-    fn contents(&self, _node: usize) -> Option<purebin_machine::Bytes> {
+    fn contents(&self, _node: usize) -> Option<Bytes> {
         None
     }
     fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {
@@ -92,7 +94,7 @@ impl OpenFile for DevFile {
                 Ok(buf.len())
             }
             _ => {
-                crate::random::fill_deterministic(buf);
+                random::fill_deterministic(buf);
                 Ok(buf.len())
             }
         }
@@ -117,6 +119,6 @@ impl OpenFile for DevFile {
     }
     /// Always ready, as on Linux.
     fn readiness(&self) -> Option<u32> {
-        (self.0 != 0).then_some(crate::fd::EPOLLIN | crate::fd::EPOLLOUT)
+        (self.0 != 0).then_some(fd::EPOLLIN | fd::EPOLLOUT)
     }
 }

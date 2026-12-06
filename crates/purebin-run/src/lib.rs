@@ -46,13 +46,16 @@ use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::{Cell, RefCell};
+use core::cell::{Cell, OnceCell, RefCell};
+use core::{fmt, ptr, str};
 
 pub use engine::{Answer, Engine, RunKey, Set, use_engine};
 use execution::{Execution, State as ExecutionState, TERMINAL_KEPT};
 pub use graph::evaluate;
-use purebin_graph::{Node, Step};
-use purebin_posix::fs::{Mounted, Reads, Tree, Var};
+use purebin_graph::{ExitCode, Node, Step};
+use purebin_machine::{clock, hash};
+use purebin_posix::fs;
+use purebin_posix::fs::{FileSystem, Mounted, Reads, Subtree, Tree, Var};
 pub use tool::Tool;
 use tool::Worker;
 pub use world::{World, world};
@@ -71,7 +74,7 @@ fn retry_wait(n: u32, (first, max): (u64, u64)) -> u64 {
 
 /// Milliseconds since boot.
 pub(crate) fn now_ms() -> u64 {
-    purebin_machine::clock::uptime_ns() / 1_000_000
+    clock::uptime_ns() / 1_000_000
 }
 
 /// An input of a run (at one of its tool's mount points): a variable
@@ -181,13 +184,13 @@ pub struct Run {
     /// output (asked for again, it asks the engine again).
     users: Cell<u32>,
     /// Itself, for the execution that gives it its result (`Worker::finish`).
-    me: core::cell::OnceCell<&'static Run>,
+    me: OnceCell<&'static Run>,
     /// Its output as a variable ([`output`](Self::output)).
-    output: core::cell::OnceCell<&'static RunOutput>,
+    output: OnceCell<&'static RunOutput>,
     /// Its binary's bytes, as a node ([`Binary`]).
-    binary: core::cell::OnceCell<&'static Binary>,
+    binary: OnceCell<&'static Binary>,
     /// Its inputs' contents, as a node ([`Contents`]).
-    contents: core::cell::OnceCell<&'static Contents>,
+    contents: OnceCell<&'static Contents>,
     /// How often it was executed, and answered from a stored execution.
     executions: Cell<u32>,
     /// How often an execution was cancelled (what it read changed).
@@ -239,7 +242,7 @@ impl Run {
     /// Its execution in `worker` ended with `result` (exit status, output):
     /// its result, unless it has asked again since (its inputs changed).
     fn ran(&self, worker: &'static Worker, result: (u32, Tree)) {
-        let mine = matches!(*self.state.borrow(), State::Running(w) if core::ptr::eq(w, worker));
+        let mine = matches!(*self.state.borrow(), State::Running(w) if ptr::eq(w, worker));
         if mine {
             self.ended(result.0, result.1);
         }
@@ -248,7 +251,7 @@ impl Run {
     /// `worker`'s execution of it ended without a result (an input lost
     /// a file, and makes it again): it decides again.
     fn again(&self, worker: &'static Worker) {
-        if matches!(*self.state.borrow(), State::Running(w) if core::ptr::eq(w, worker)) {
+        if matches!(*self.state.borrow(), State::Running(w) if ptr::eq(w, worker)) {
             *self.state.borrow_mut() = State::Asking;
             *self.seen.borrow_mut() = None;
             self.ready_in.set(None);
@@ -393,11 +396,9 @@ impl Run {
             .chain(self.tool.own_files().into_iter().map(|(_, v)| v));
         for h in hashes.into_iter().chain(own.map(|v| v.tree().hash())) {
             text.push('\0');
-            text += &purebin_machine::hash::hex(&h);
+            text += &hash::hex(&h);
         }
-        Some(purebin_machine::hash::hex(&purebin_machine::hash::sha256(
-            text.as_bytes(),
-        )))
+        Some(hash::hex(&hash::sha256(text.as_bytes())))
     }
 
     /// What its result read (an execution's, or the stored one the engine
@@ -691,7 +692,7 @@ impl Node for Run {
             purebin_machine::klog!(
                 "tool {}: {} changed: cancelling `{}`",
                 self.tool.name,
-                core::str::from_utf8(&path).unwrap_or("?"),
+                str::from_utf8(&path).unwrap_or("?"),
                 self.label()
             );
             *self.next_cause.borrow_mut() = Some((path, now_ms()));
@@ -774,8 +775,8 @@ impl Run {
             return Ok(());
         };
         let view = input.var().tree().view();
-        match purebin_posix::fs::FileSystem::lookup(&view, rel.as_bytes()) {
-            Ok(node) => purebin_posix::fs::FileSystem::fetch(&view, node),
+        match FileSystem::lookup(&view, rel.as_bytes()) {
+            Ok(node) => FileSystem::fetch(&view, node),
             Err(_) => Ok(()),
         }
     }
@@ -824,7 +825,7 @@ impl Node for RunOutput {
         each(self.0);
     }
     /// Its run failed (for its inputs as they are).
-    fn failed(&self, report: &mut dyn FnMut(core::fmt::Arguments<'_>)) {
+    fn failed(&self, report: &mut dyn FnMut(fmt::Arguments<'_>)) {
         if let Some((status, _)) = self.0.outcome().filter(|(status, _)| *status != 0) {
             report(format_args!(
                 "`{}` ({}) failed (exit {status})",
@@ -838,8 +839,8 @@ impl Node for RunOutput {
 impl RunOutput {
     /// The directory at `path` (absolute) of the output, as a variable
     /// ([`fs::at`](purebin_posix::fs::at)): e.g. npm's `node_modules`.
-    pub fn at(&'static self, path: &'static str) -> &'static purebin_posix::fs::Subtree {
-        purebin_posix::fs::at(self, path)
+    pub fn at(&'static self, path: &'static str) -> &'static Subtree {
+        fs::at(self, path)
     }
 }
 
@@ -883,7 +884,7 @@ impl From<&'static Run> for In {
 /// Known once it has its result for its inputs as they are (which needs
 /// its inputs ready: behind a failed run it waits too): its exit status
 /// (an aborted execution's is [`EXIT_ABORTED`](purebin_machine::process::EXIT_ABORTED)).
-impl purebin_graph::ExitCode for Run {
+impl ExitCode for Run {
     fn status(&self) -> Option<u32> {
         self.outcome().map(|(status, _)| status)
     }

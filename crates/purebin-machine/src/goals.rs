@@ -5,7 +5,9 @@
 //! syscalls.
 
 use core::ptr::{addr_of, addr_of_mut};
+use core::{fmt, ptr};
 
+use crate::exit_code;
 use crate::kernel::get;
 use crate::subsystem::subsystems;
 
@@ -38,7 +40,7 @@ pub(crate) fn final_status() -> Option<u32> {
 /// Tells `each` why the subsystems can't reach what they keep ready
 /// ([`Subsystem::failed`](crate::Subsystem::failed)): what keeps the exit
 /// code from being known.
-pub(crate) fn failures(each: &mut dyn FnMut(core::fmt::Arguments<'_>)) {
+pub(crate) fn failures(each: &mut dyn FnMut(fmt::Arguments<'_>)) {
     for s in subsystems() {
         s.failed(each);
     }
@@ -69,11 +71,7 @@ static mut IDLE_HOOKS: [Option<fn()>; 4] = [None; 4];
 pub fn at_idle(hook: fn()) {
     // SAFETY: one CPU, and the kernel never runs concurrently with itself.
     let hooks = unsafe { &mut *addr_of_mut!(IDLE_HOOKS) };
-    if hooks
-        .iter()
-        .flatten()
-        .any(|h| core::ptr::fn_addr_eq(*h, hook))
-    {
+    if hooks.iter().flatten().any(|h| ptr::fn_addr_eq(*h, hook)) {
         return;
     }
     *hooks
@@ -87,10 +85,10 @@ pub fn at_idle(hook: fn()) {
 /// server, a run watching its inputs), once no subsystem holds the exit
 /// ([`Subsystem::holds_exit`]: writes to the host in flight).
 fn exit_code_known() -> bool {
-    let before = crate::exit_code::phases_begun();
+    let before = exit_code::phases_begun();
     match get().result.and_then(|c| c.status()) {
         Some(code) if !subsystems().any(|s| s.holds_exit()) => crate::exit(code),
-        _ => crate::exit_code::phases_begun() != before,
+        _ => exit_code::phases_begun() != before,
     }
 }
 

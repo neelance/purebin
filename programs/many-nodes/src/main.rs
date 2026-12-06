@@ -8,7 +8,11 @@
 
 use core::cell::Cell;
 
+use purebin_graph::ExitCode;
 use purebin_machine::{Kernel, println};
+use purebin_posix::fs::Tree;
+use purebin_posix::{console, process};
+use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
 
@@ -22,18 +26,17 @@ struct Reports(Cell<usize>);
 unsafe impl Sync for Reports {}
 
 fn setup(k: &mut Kernel) {
-    let hello = purebin_run::Tool::new(k, "/bin/hello", &[], |p, _, _| {
+    let hello = Tool::new(k, "/bin/hello", &[], |p, _, _| {
         purebin_machine::syscalls!(p, {
-            WRITE      => purebin_posix::console::write,
-            EXIT_GROUP => purebin_posix::process::exit,
+            WRITE      => console::write,
+            EXIT_GROUP => process::exit,
         });
     })
     .files(
         "/bin",
-        purebin_posix::fs::Tree::empty()
-            .file("/hello", purebin_machine::include_aligned!("../bin/hello")),
+        Tree::empty().file("/hello", purebin_machine::include_aligned!("../bin/hello")),
     );
-    let mut code: &'static dyn purebin_graph::ExitCode = hello.run(&[], &[]);
+    let mut code: &'static dyn ExitCode = hello.run(&[], &[]);
     for i in 0..DEPTH {
         code = purebin_timeline::steps(code, 1, move |_, status| {
             REPORTS.0.set(REPORTS.0.get() + 1);

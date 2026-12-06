@@ -24,10 +24,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use purebin_machine::Kernel;
-use purebin_net::{Net, Sockets};
+use purebin_machine::{Kernel, hash};
+use purebin_net::{Net, Server, Sockets};
 use purebin_posix::fd::Fds;
-use purebin_posix::fs::{Files, Tree};
+use purebin_posix::fs::{FileSystem, Files, Mounted, Tree};
+use purebin_posix::process;
 
 /// The file tree's port in its network namespace.
 pub const PORT: u16 = 7001;
@@ -37,7 +38,7 @@ pub struct FileTree {
     net: &'static Net,
     files: &'static Files,
     /// What it shows, at each path: what it serves is a function of it.
-    shown: RefCell<Vec<(&'static str, purebin_posix::fs::Mounted)>>,
+    shown: RefCell<Vec<(&'static str, Mounted)>>,
 }
 
 /// Starts the file tree program on [`PORT`] in `net`, showing nothing
@@ -53,7 +54,7 @@ pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static FileTree {
     let fds = Fds::new(p);
     let files = Files::new(fds, Tree::empty().dir("/srv"));
     Sockets::new(net, fds).register(p);
-    purebin_posix::process::rust_std(p, fds);
+    process::rust_std(p, fds);
     purebin_machine::syscalls!(p, {
         // Connections are closed after each response; a panic message goes
         // to stderr.
@@ -77,7 +78,7 @@ impl FileTree {
     /// Shows a file system or a variable (an output, a map's result:
     /// its current tree) read-only as the top-level directory `at` (e.g.
     /// `"/node_modules"`).
-    pub fn show(&self, at: &'static str, fs: impl Into<purebin_posix::fs::Mounted>) -> &Self {
+    pub fn show(&self, at: &'static str, fs: impl Into<Mounted>) -> &Self {
         assert!(
             at.starts_with('/') && at.len() > 1 && !at[1..].contains('/'),
             "files: show a tree at a top-level path like \"/name\": {at}"
@@ -101,7 +102,7 @@ impl FileTree {
 /// It serves the trees it shows: its answers change exactly when one of
 /// them does (a file system shown that isn't a variable counts by which
 /// one it is). A client's run takes `net.serving(PORT, tree)`.
-impl purebin_net::Server for FileTree {
+impl Server for FileTree {
     fn serving(&self) -> bool {
         true
     }
@@ -109,11 +110,8 @@ impl purebin_net::Server for FileTree {
         let mut text = String::from("files");
         for (at, m) in self.shown.borrow().iter() {
             let hash = match *m {
-                purebin_posix::fs::Mounted::Var(v) => purebin_machine::hash::hex(&v.tree().hash()),
-                purebin_posix::fs::Mounted::Fs(fs) => format!(
-                    "fs {:p}",
-                    fs as *const dyn purebin_posix::fs::FileSystem as *const ()
-                ),
+                Mounted::Var(v) => hash::hex(&v.tree().hash()),
+                Mounted::Fs(fs) => format!("fs {:p}", fs as *const dyn FileSystem as *const ()),
             };
             text += &format!(" {at}={hash}");
         }

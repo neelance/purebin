@@ -8,6 +8,9 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::any::Any;
 use core::cell::RefCell;
+use core::mem;
+
+use purebin_machine::goals;
 
 /// Values to free at the next idle point.
 struct Retired(RefCell<Vec<Box<dyn Any>>>);
@@ -20,8 +23,8 @@ static RETIRED: Retired = Retired(RefCell::new(Vec::new()));
 /// Frees `value` when the kernel is next idle (`goals::at_idle`).
 pub fn drop_when_idle(value: Box<dyn Any>) {
     RETIRED.0.borrow_mut().push(value);
-    purebin_machine::goals::at_idle(|| {
-        let retired = core::mem::take(&mut *RETIRED.0.borrow_mut());
+    goals::at_idle(|| {
+        let retired = mem::take(&mut *RETIRED.0.borrow_mut());
         drop(retired); // outside the borrow: dropping may retire more
     });
 }

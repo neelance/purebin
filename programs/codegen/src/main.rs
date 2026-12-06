@@ -7,8 +7,14 @@
 #![no_std]
 #![no_main]
 
+use core::str;
+
 use purebin_machine::{Kernel, println};
+use purebin_map::Map;
+use purebin_net::Net;
 use purebin_posix::fs::Tree;
+use purebin_posix::{fd, process};
+use purebin_run::Tool;
 use purebin_timeline::Timeline;
 
 purebin_machine::entry!(setup);
@@ -59,12 +65,12 @@ fn setup(k: &mut Kernel) {
 
     // One run of gen per .def file; what each reads (its .def, the files
     // it includes) and writes is seen from the run.
-    let net = purebin_net::Net::new();
+    let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     cache.use_for_runs(); // every run answered from the cache when it can be
-    let generate = purebin_run::Tool::new(k, "/bin/codegen", &["/"], |p, fds, files| {
-        purebin_posix::process::startup(p);
-        purebin_posix::fd::io(p, fds);
+    let generate = Tool::new(k, "/bin/codegen", &["/"], |p, fds, files| {
+        process::startup(p);
+        fd::io(p, fds);
         purebin_machine::syscalls!(p, {
             OPENAT  => files.openat(),
             MKDIRAT => files.mkdirat(),
@@ -74,7 +80,7 @@ fn setup(k: &mut Kernel) {
         "/bin",
         Tree::empty().file("/codegen", purebin_machine::include_aligned!("../bin/gen")),
     );
-    let step = purebin_map::Map::new("codegen", input, move |tree, g| {
+    let step = Map::new("codegen", input, move |tree, g| {
         for path in purebin_map::files(tree)
             .iter()
             .filter(|p| p.ends_with(".def"))
@@ -117,7 +123,7 @@ fn setup(k: &mut Kernel) {
 }
 
 /// The output tree: its files and sizes.
-fn show(step: &'static purebin_map::Map) {
+fn show(step: &'static Map) {
     let out = step.reader().tree();
     for path in purebin_map::files(&out) {
         let size = out.read(&path).map_or(0, |d| d.len());
@@ -125,11 +131,11 @@ fn show(step: &'static purebin_map::Map) {
     }
 }
 
-fn print_file(step: &'static purebin_map::Map, path: &str) {
+fn print_file(step: &'static Map, path: &str) {
     let text = step.reader().tree().read(path);
     let text = text.as_deref().unwrap_or(b"(missing)\n");
     println!("   {path}:");
-    for line in core::str::from_utf8(text).unwrap_or("?").lines() {
+    for line in str::from_utf8(text).unwrap_or("?").lines() {
         println!("     {line}");
     }
 }

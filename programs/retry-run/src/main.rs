@@ -10,9 +10,13 @@
 #![no_std]
 #![no_main]
 
+use alloc::boxed::Box;
+
 use purebin_graph::{ExitCode, Node};
-use purebin_machine::{Kernel, println};
+use purebin_machine::{Kernel, clock, exit_code, println};
 use purebin_posix::fs::Tree;
+use purebin_posix::{fd, mem, process};
+use purebin_run::execution::State;
 use purebin_run::{Run, Tool};
 
 purebin_machine::entry!(setup);
@@ -38,9 +42,9 @@ impl ExitCode for Thrice {
 fn setup(k: &mut Kernel) {
     let tool = Tool::new(k, "/bin/writer", &[], |p, fds, files| {
         files.ram_limit(256 << 10); // the writer wants 1 MiB
-        purebin_posix::process::startup(p);
-        purebin_posix::mem::heap(p);
-        purebin_posix::fd::io(p, fds);
+        process::startup(p);
+        mem::heap(p);
+        fd::io(p, fds);
         purebin_machine::syscalls!(p, {
             OPENAT => files.openat(),
         });
@@ -55,12 +59,12 @@ fn setup(k: &mut Kernel) {
     tool.root(Tree::empty().dir("/tmp"))
         .retry_backoff(50, 1_000);
     let run = tool.run(&[], &[]);
-    let thrice: &'static Thrice = alloc::boxed::Box::leak(alloc::boxed::Box::new(Thrice(run)));
-    let start = purebin_machine::clock::uptime_ns();
-    k.exit_code(purebin_machine::exit_code::phases(&[purebin_run::evaluate(thrice)], move |_, status| {
+    let thrice: &'static Thrice = Box::leak(Box::new(Thrice(run)));
+    let start = clock::uptime_ns();
+    k.exit_code(exit_code::phases(&[purebin_run::evaluate(thrice)], move |_, status| {
         // Two waits, 50 and 100 ms: at least 150 ms in all.
-        let waited = (purebin_machine::clock::uptime_ns() - start) / 1_000_000 >= 150;
-        let aborted = matches!(run.last_execution().state, purebin_run::execution::State::Aborted(_));
+        let waited = (clock::uptime_ns() - start) / 1_000_000 >= 150;
+        let aborted = matches!(run.last_execution().state, State::Aborted(_));
         println!("writer: executed {}x, the last aborted: {aborted}; waited 150 ms or more: {waited}; status {status}", run.executions());
     }));
 }

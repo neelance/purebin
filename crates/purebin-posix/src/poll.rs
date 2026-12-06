@@ -35,17 +35,20 @@
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
+use core::any::Any;
 use core::cell::{Cell, RefCell};
+use core::ptr;
 
 use purebin_machine::args::{FdNum, UserPtr};
 use purebin_machine::clock::uptime_ns;
-use purebin_machine::handler;
 use purebin_machine::syscall::{Ctx, Errno};
+use purebin_machine::{Process, handler};
 
 use crate::console::PollFd;
+use crate::fd;
 use crate::fd::{
-    EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, O_RDWR, Open, OpenFile,
-    Stat, block_until_ready, new_anon_inode,
+    Copies, EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, O_RDWR, Open,
+    OpenFile, Stat, block_until_ready, new_anon_inode,
 };
 use crate::time::{Timespec, deadline_after};
 
@@ -77,7 +80,7 @@ impl Poll {
     /// the others). `eventfd2`, `ppoll` and `pselect6` stay separate
     /// lines: programs use them without epoll.
     #[track_caller]
-    pub fn register_epoll(&'static self, p: &purebin_machine::Process) {
+    pub fn register_epoll(&'static self, p: &Process) {
         purebin_machine::syscalls!(p, {
             EPOLL_CREATE1 => self.epoll_create1(),
             EPOLL_CTL     => self.epoll_ctl(),
@@ -119,9 +122,9 @@ pub mod handlers {
             const MOD: u32 = 3;
             let ep = this.fds.get(epfd.raw())?;
             let target = this.fds.get(fd.raw())?;
-            let ep = (&*ep.file as &dyn core::any::Any).downcast_ref::<Epoll>().ok_or(Errno::EINVAL)?;
+            let ep = (&*ep.file as &dyn Any).downcast_ref::<Epoll>().ok_or(Errno::EINVAL)?;
             // An instance can't watch itself (Linux: EINVAL).
-            if core::ptr::addr_eq(ep, Rc::as_ptr(&target.file)) {
+            if ptr::addr_eq(ep, Rc::as_ptr(&target.file)) {
                 return Err(Errno::EINVAL);
             }
             // Like Linux, regular files can't be watched. Go relies on this
@@ -160,12 +163,12 @@ pub mod handlers {
         /// signal mask is ignored (no signals are delivered).
         pub fn epoll_pwait(this: &Poll, ctx, epfd: FdNum, events: UserPtr<EpollEvent>, maxevents: i32, timeout_ms: i32) -> SysResult {
             let ep = this.fds.get(epfd.raw())?;
-            let ep = (&*ep.file as &dyn core::any::Any).downcast_ref::<Epoll>().ok_or(Errno::EINVAL)?;
+            let ep = (&*ep.file as &dyn Any).downcast_ref::<Epoll>().ok_or(Errno::EINVAL)?;
             if maxevents <= 0 {
                 return Err(Errno::EINVAL);
             }
             let list = ep.interests.borrow().clone();
-            let generation = crate::fd::readiness_generation();
+            let generation = fd::readiness_generation();
             let mut n = 0;
             for i in &list {
                 if n == maxevents as usize {
@@ -205,7 +208,7 @@ pub mod handlers {
         /// readiness changes or `timeout` passes (null: no timeout). The
         /// signal mask is ignored (no signals are delivered).
         pub fn ppoll(this: &Poll, ctx, fds: UserPtr<PollFd>, nfds: usize, timeout: UserPtr<Timespec>) -> SysResult {
-            if nfds > crate::fd::MAX_FDS {
+            if nfds > fd::MAX_FDS {
                 return Err(Errno::EINVAL);
             }
             let (mut n, mut host) = (0, false);
@@ -243,7 +246,7 @@ pub mod handlers {
         /// comes back empty); a closed one is `EBADF`. Returns how many
         /// bits are set. The signal mask is ignored.
         pub fn pselect6(this: &Poll, ctx, nfds: usize, readfds: UserPtr<u64>, writefds: UserPtr<u64>, exceptfds: UserPtr<u64>, timeout: UserPtr<Timespec>) -> SysResult {
-            if nfds > crate::fd::MAX_FDS {
+            if nfds > fd::MAX_FDS {
                 return Err(Errno::EINVAL);
             }
             let words = nfds.div_ceil(64);
@@ -326,7 +329,7 @@ impl OpenFile for EventFd {
         // Shortcut: a counter that would overflow saturates instead of blocking.
         self.count
             .set(self.count.get().saturating_add(add).min(u64::MAX - 1));
-        crate::fd::readiness_changed();
+        fd::readiness_changed();
         Ok(8)
     }
 
@@ -338,7 +341,7 @@ impl OpenFile for EventFd {
         Some(EPOLLOUT | if self.count.get() > 0 { EPOLLIN } else { 0 })
     }
 
-    fn copied(self: Rc<Self>, _: &mut crate::fd::Copies) -> Option<Rc<dyn OpenFile>> {
+    fn copied(self: Rc<Self>, _: &mut Copies) -> Option<Rc<dyn OpenFile>> {
         Some(Rc::new(EventFd {
             count: self.count.clone(),
             stat: self.stat,
@@ -377,7 +380,7 @@ impl OpenFile for Epoll {
     }
 
     /// The same descriptors watched (by number: the copy's).
-    fn copied(self: Rc<Self>, _: &mut crate::fd::Copies) -> Option<Rc<dyn OpenFile>> {
+    fn copied(self: Rc<Self>, _: &mut Copies) -> Option<Rc<dyn OpenFile>> {
         Some(Rc::new(Epoll {
             interests: self.interests.clone(),
             stat: self.stat,

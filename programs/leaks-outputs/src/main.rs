@@ -11,20 +11,20 @@
 
 extern crate alloc;
 
+use alloc::boxed::Box;
+use alloc::string::String;
 use core::cell::Cell;
 
-use purebin_machine::{Kernel, println};
-use purebin_posix::fs::{Source, Var};
+use purebin_machine::{Kernel, heap, mmu, println};
+use purebin_posix::fs::{Item, Source, Tree, Var};
+use purebin_posix::{fd, process};
 use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
 
 /// Heap bytes and RAM bytes in use.
 fn in_use() -> (usize, usize) {
-    (
-        purebin_machine::heap::stats().in_use,
-        purebin_machine::mmu::RAM_SIZE - purebin_machine::mmu::free_memory(),
-    )
+    (heap::stats().in_use, mmu::RAM_SIZE - mmu::free_memory())
 }
 
 fn setup(k: &mut Kernel) {
@@ -33,8 +33,8 @@ fn setup(k: &mut Kernel) {
     let input = Source::new();
     input.file("/n", b"even");
     let writer = Tool::new(k, "/bin/writer", &["/in"], |p, fds, files| {
-        purebin_posix::process::startup(p);
-        purebin_posix::fd::io(p, fds);
+        process::startup(p);
+        fd::io(p, fds);
         purebin_machine::syscalls!(p, {
             OPENAT    => files.openat(),
             SYMLINKAT => files.symlinkat(),
@@ -42,20 +42,19 @@ fn setup(k: &mut Kernel) {
     })
     .files(
         "/bin",
-        purebin_posix::fs::Tree::empty().file(
+        Tree::empty().file(
             "/writer",
             purebin_machine::include_aligned!("../bin/writer"),
         ),
     );
     let run = writer.run(&[], &[input.into()]);
     let out = run.output();
-    let first: &'static Cell<(usize, usize)> =
-        alloc::boxed::Box::leak(alloc::boxed::Box::new(Cell::new((0, 0))));
+    let first: &'static Cell<(usize, usize)> = Box::leak(Box::new(Cell::new((0, 0))));
     k.exit_code(purebin_run::evaluate(purebin_timeline::steps(run, 100, move |n, _| {
         let size = out.tree().read("/data").map_or(0, |d| d.len());
         let link = match out.tree().get("/link") {
-            Some(purebin_posix::fs::Item::Link(t)) => alloc::string::String::from_utf8_lossy(&t).into_owned(),
-            _ => alloc::string::String::from("(none)"),
+            Some(Item::Link(t)) => String::from_utf8_lossy(&t).into_owned(),
+            _ => String::from("(none)"),
         };
         match n {
             9 => first.set(in_use()),

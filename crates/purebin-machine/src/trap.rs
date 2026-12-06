@@ -1,10 +1,10 @@
 //! Exception vectors, trap frames, entering user mode, and fault reports.
 
 use core::arch::{asm, global_asm};
-use core::fmt;
+use core::{fmt, slice, str};
 
-use crate::process::Addr;
-use crate::{exit, klog};
+use crate::process::{Addr, Label};
+use crate::{exit, irq, klog, mmu, process, simd, syscall};
 
 /// Exit codes for faults in the program, mirroring a shell's 128 + signal.
 pub const EXIT_SIGILL: u32 = 128 + 4;
@@ -125,8 +125,8 @@ __purebin_restore:
     add     sp, sp, #272
     eret
 "#,
-    every_trap = const crate::simd::EVERY_TRAP as u8,
-    trap_fp = sym crate::simd::__purebin_trap_fp,
+    every_trap = const simd::EVERY_TRAP as u8,
+    trap_fp = sym simd::__purebin_trap_fp,
 );
 
 /// The kernel's stack: boot and setup run on it, idle hooks, and every trap
@@ -167,7 +167,7 @@ pub(crate) fn stack_guard() -> usize {
 /// The most of the trap stack ever used, in bytes (from the paint left).
 pub fn stack_peak() -> usize {
     let base = (&raw const TRAP_STACK) as usize + 4096;
-    let words = unsafe { core::slice::from_raw_parts(base as *const u64, STACK_SIZE / 8) };
+    let words = unsafe { slice::from_raw_parts(base as *const u64, STACK_SIZE / 8) };
     let untouched = words.iter().take_while(|&&w| w == PAINT).count() * 8;
     STACK_SIZE - untouched
 }
@@ -188,7 +188,7 @@ pub fn init() {
     let sp: usize;
     unsafe { asm!("mov {}, sp", out(reg) sp, options(nomem, nostack)) };
     let words = (sp - 1024 - base) / 8;
-    for w in unsafe { core::slice::from_raw_parts_mut(base as *mut u64, words) } {
+    for w in unsafe { slice::from_raw_parts_mut(base as *mut u64, words) } {
         *w = PAINT;
     }
     unsafe {
@@ -237,17 +237,17 @@ extern "C" fn __purebin_trap(kind: u64, frame: &mut TrapFrame) {
         asm!("mrs {}, far_el1", out(reg) far, options(nomem, nostack));
     }
     match kind {
-        8 if (esr >> 26) & 0x3f == EC_SVC64 => crate::syscall::dispatch(frame),
+        8 if (esr >> 26) & 0x3f == EC_SVC64 => syscall::dispatch(frame),
         // First touch of a demand-zero page (anonymous mmap): map it and retry.
-        8 if is_translation_fault(esr) && crate::mmu::fault_in(far as usize) => {}
+        8 if is_translation_fault(esr) && mmu::fault_in(far as usize) => {}
         // First write to a shared page (embedded code or data): copy it and retry.
-        8 if is_permission_fault(esr) && crate::mmu::copy_on_write(far as usize) => {}
+        8 if is_permission_fault(esr) && mmu::copy_on_write(far as usize) => {}
         8 => {
             let code = report_fault("program crashed", esr, far, frame);
             exit(code)
         }
         // An interrupt while a program ran (the kernel runs with them masked).
-        9 => crate::irq::handle(frame),
+        9 => irq::handle(frame),
         4 => {
             // The frame's sp is the program's (SP_EL0): report the kernel's.
             let mut f = *frame;
@@ -288,15 +288,15 @@ fn report_fault(what: &str, esr: u64, far: u64, f: &TrapFrame) -> u32 {
         klog!("{what}: {}", Esr(esr));
         klog!(
             "  (last program to run: {})",
-            crate::process::try_current_process().map_or("none", |p| p.name())
+            process::try_current_process().map_or("none", |p| p.name())
         );
     } else {
-        klog!("{}{what}: {}", crate::process::Label, Esr(esr));
+        klog!("{}{what}: {}", Label, Esr(esr));
     }
     let is_abort = matches!(ec, 0x20 | 0x21 | 0x24 | 0x25);
     if is_abort {
         klog!("  fault address {far:#x}");
-        if crate::mmu::is_stack_guard(far as usize) {
+        if mmu::is_stack_guard(far as usize) {
             klog!("  KERNEL STACK OVERFLOW: that's a guard page below a kernel stack");
         }
     }
@@ -403,7 +403,7 @@ impl Line {
     }
     #[doc(hidden)]
     pub fn as_str(&self) -> &str {
-        core::str::from_utf8(&self.buf[..self.len]).unwrap_or("<invalid utf-8>")
+        str::from_utf8(&self.buf[..self.len]).unwrap_or("<invalid utf-8>")
     }
 }
 

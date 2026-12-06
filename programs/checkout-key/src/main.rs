@@ -9,20 +9,27 @@
 #![no_std]
 #![no_main]
 
-use purebin_machine::{Kernel, println};
-use purebin_posix::fs::Var;
-use purebin_run::Tool;
+use core::str;
+
+use purebin_fetch::download::Downloads;
+use purebin_git::Git;
+use purebin_machine::{Kernel, Process, exit_code, println};
+use purebin_net::Net;
+use purebin_posix::fd::Fds;
+use purebin_posix::fs::{Files, Tree, Var};
+use purebin_posix::{fd, mem, process};
+use purebin_run::{Tool, graph};
 
 purebin_machine::entry!(setup);
 
 const URL: &str = "https://github.com/octocat/Hello-World";
 
 fn setup(k: &mut Kernel) {
-    let net = purebin_net::Net::new();
+    let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     cache.use_for_runs();
-    let downloads = purebin_fetch::download::Downloads::new(k, cache, net);
-    let git = purebin_git::Git::new(k, downloads.nix(), net);
+    let downloads = Downloads::new(k, cache, net);
+    let git = Git::new(k, downloads.nix(), net);
     git.allow(purebin_net::outbound!("github.com", 443));
     // master: README only; the `test` branch's commit adds CONTRIBUTING.md.
     let master = git.checkout(URL, "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d");
@@ -35,21 +42,20 @@ fn setup(k: &mut Kernel) {
     // once the checkout is there); its root a scratch tree.
     let show = Tool::new(k, "/bin/show", &["/src"], c_syscalls).files(
         "/bin",
-        purebin_posix::fs::Tree::empty()
-            .file("/show", purebin_machine::include_aligned!("../bin/show")),
+        Tree::empty().file("/show", purebin_machine::include_aligned!("../bin/show")),
     );
     let a = show.run(&[], &[master.into()]);
     let b = show.run(&[], &[test.into()]);
     let c = show.run(&[], &[branch.into()]);
     // The output: the three runs' statuses (b's output read below).
-    let ran = purebin_run::graph::first_failure(&[a, b, c]);
-    k.exit_code(purebin_machine::exit_code::phases(
+    let ran = graph::first_failure(&[a, b, c]);
+    k.exit_code(exit_code::phases(
         &[purebin_run::evaluate(ran)],
         move |_, _| {
             let text = b.output().tree().read("/result.txt");
             let text = text.as_deref().unwrap_or(b"(nothing)\n");
             println!("b's output:");
-            for line in core::str::from_utf8(text).unwrap_or("?").lines() {
+            for line in str::from_utf8(text).unwrap_or("?").lines() {
                 println!("{line}");
             }
             for (name, x) in [("a", a), ("b", b), ("c", c)] {
@@ -60,14 +66,10 @@ fn setup(k: &mut Kernel) {
 }
 
 /// What the C program here (musl, stdio) calls, of process `p`.
-fn c_syscalls(
-    p: &purebin_machine::Process,
-    fds: &'static purebin_posix::fd::Fds,
-    files: &'static purebin_posix::fs::Files,
-) {
-    purebin_posix::process::startup(p);
-    purebin_posix::mem::heap(p);
-    purebin_posix::fd::io(p, fds);
+fn c_syscalls(p: &Process, fds: &'static Fds, files: &'static Files) {
+    process::startup(p);
+    mem::heap(p);
+    fd::io(p, fds);
     purebin_machine::syscalls!(p, {
         OPENAT => files.openat(),
     });

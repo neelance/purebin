@@ -4,6 +4,7 @@
 #![no_main]
 
 use purebin_machine::{Errno, Kernel};
+use purebin_posix::{console, fs, process, time};
 
 purebin_machine::entry!(setup);
 
@@ -12,18 +13,18 @@ fn setup(k: &mut Kernel) {
         purebin_machine::include_aligned!("../bin/sysinfo"),
         &["sysinfo"],
     );
-    purebin_posix::process::startup(p);
+    process::startup(p);
     purebin_machine::syscalls!(p, {
-        WRITEV        => purebin_posix::console::writev,
-        UNAME         => purebin_posix::process::uname,
-        GETCWD        => purebin_posix::fs::getcwd,
-        CLOCK_GETTIME => purebin_posix::time::clock_gettime,
+        WRITEV        => console::writev,
+        UNAME         => process::uname,
+        GETCWD        => fs::getcwd,
+        CLOCK_GETTIME => time::clock_gettime,
         // Shortcut: no files. musl's localtime opens /etc/localtime and, without
         // it, uses UTC.
         OPENAT        => |_ctx, _args| Err(Errno::ENOENT),
-        GETPID        => purebin_posix::process::getpid,
-        GETUID        => purebin_posix::process::getuid_root,
-        GETGID        => purebin_posix::process::getuid_root,
+        GETPID        => process::getpid,
+        GETUID        => process::getuid_root,
+        GETGID        => process::getuid_root,
     });
     k.exit_code(p);
 }

@@ -13,15 +13,22 @@
 
 extern crate alloc;
 
+use alloc::boxed::Box;
 use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
+use core::{iter, str};
 
+use purebin_fetch::download::Downloads;
+use purebin_git::syscalls;
 use purebin_machine::exit_code::Job;
 use purebin_machine::syscall::Errno;
-use purebin_machine::{Kernel, Process, print, println};
+use purebin_machine::{Bytes, Kernel, Process, exit_code, print, println};
 use purebin_net::{Net, Sockets};
 use purebin_posix::fd::Fds;
-use purebin_posix::fs::{Files, Tree};
+use purebin_posix::fs::{Dev, Files, Tree, Var};
+use purebin_posix::spawn::{Exec, Processes};
+use purebin_posix::{fs, process, random, signal, time};
 use purebin_run::{Run, Tool};
 
 purebin_machine::entry!(setup);
@@ -43,7 +50,7 @@ fn setup(k: &mut Kernel) {
     let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     // One network: the downloads' and git-remote-https' connections.
-    let downloads = purebin_fetch::download::Downloads::new(k, cache, net);
+    let downloads = Downloads::new(k, cache, net);
     let nix = downloads.nix();
     let (git, bash, coreutils, sed, grep, cacert) = (
         nix.closure(GIT),
@@ -72,27 +79,27 @@ fn setup(k: &mut Kernel) {
     let root = root.file("/etc/passwd", b"root:x:0:0:root:/root:/bin/sh\n");
     let store = nix.store_of(&[git, bash, coreutils, sed, grep, cacert, gettext]); // git starts once all are here
     // The root with /etc/hosts: git starts once GitHub's address is known.
-    let root: &'static Tree = alloc::boxed::Box::leak(alloc::boxed::Box::new(root)); // the exec handler reads it
+    let root: &'static Tree = Box::leak(Box::new(root)); // the exec handler reads it
     let root_var = net.with_hosts(root.clone());
 
     let github = purebin_net::outbound!("github.com", 443);
     net.want_outbound(github); // resolved at boot: /etc/hosts
     let entropy = purebin_posix::host_entropy!();
-    let procs = purebin_posix::spawn::Processes::new();
+    let procs = Processes::new();
 
     // What every program here gets: git's own base (memory, its files,
     // descriptors, ids: purebin_git::syscalls), and what bash and the
     // tools ask for besides.
     let common = move |p: &'static Process, fds: &'static Fds, files: &'static Files| {
-        purebin_git::syscalls::common(p, fds, files, procs);
+        syscalls::common(p, fds, files, procs);
         purebin_machine::syscalls!(p, {
-            GETRESUID       => purebin_posix::process::getresuid_root,
-            GETRESGID       => purebin_posix::process::getresuid_root,
-            UMASK           => purebin_posix::process::umask,
-            GETPGID         => purebin_posix::process::getpgid_own,
-            SETPGID         => purebin_posix::process::setpgid_ignore,
-            GETRUSAGE       => purebin_posix::process::getrusage,
-            SIGALTSTACK     => purebin_posix::signal::sigaltstack_ignore,
+            GETRESUID       => process::getresuid_root,
+            GETRESGID       => process::getresuid_root,
+            UMASK           => process::umask,
+            GETPGID         => process::getpgid_own,
+            SETPGID         => process::setpgid_ignore,
+            GETRUSAGE       => process::getrusage,
+            SIGALTSTACK     => signal::sigaltstack_ignore,
             PRCTL           => purebin_posix::ignore, // a process's name (coreutils)
         });
     };
@@ -101,9 +108,9 @@ fn setup(k: &mut Kernel) {
     let local = move |p: &'static Process| {
         purebin_machine::syscalls!(p, {
             SOCKET          => purebin_posix::unavailable, // glibc asks nscd first, then reads /etc/passwd
-            CLOCK_GETTIME   => purebin_posix::time::clock_gettime,
-            GETTIMEOFDAY    => purebin_posix::time::gettimeofday,
-            GETRANDOM       => purebin_posix::random::getrandom_deterministic,
+            CLOCK_GETTIME   => time::clock_gettime,
+            GETTIMEOFDAY    => time::gettimeofday,
+            GETRANDOM       => random::getrandom_deterministic,
         });
     };
 
@@ -116,7 +123,7 @@ fn setup(k: &mut Kernel) {
             common(p, fds, files);
             let sockets = Sockets::new(net, fds);
             sockets.allow_outbound(github);
-            purebin_git::syscalls::remote(p, fds, sockets, entropy);
+            syscalls::remote(p, fds, sockets, entropy);
         },
     );
     // git's message helper for its scripts, and the tools the scripts
@@ -140,7 +147,7 @@ fn setup(k: &mut Kernel) {
     // with it.
     let sh = procs.program_at(k, "sh", bash.file("bin/bash"), move |p, fds, files| {
         common(p, fds, files);
-        purebin_git::syscalls::git(p, fds, procs); // as git: the clock, fork/exec
+        syscalls::git(p, fds, procs); // as git: the clock, fork/exec
     });
 
     // git, a tool: each command a run on the root, the store and the
@@ -152,10 +159,10 @@ fn setup(k: &mut Kernel) {
         git.file("bin/git"),
         &["/", "/nix/store", "/repo", "/copy", "/world"],
         move |p, fds, files| {
-            files.mount("/dev", purebin_posix::fs::Dev::new());
+            files.mount("/dev", Dev::new());
             procs.started(p, fds, files);
             common(p, fds, files);
-            purebin_git::syscalls::git(p, fds, procs);
+            syscalls::git(p, fds, procs);
         },
     );
     // Fixed dates: the same commit ids every run. The CA bundle for curl.
@@ -171,26 +178,26 @@ fn setup(k: &mut Kernel) {
             "SSL_CERT_FILE={CACERT}/etc/ssl/certs/ca-bundle.crt"
         ))
     ];
-    git_tool.env(alloc::boxed::Box::leak(env.into_boxed_slice()));
+    git_tool.env(Box::leak(env.into_boxed_slice()));
     let git_t = git_tool.program();
     // Its processes' children (until they exec): git again.
     procs.adopt(git_t, move |p, fds, files| {
         common(p, fds, files);
-        purebin_git::syscalls::git(p, fds, procs);
+        syscalls::git(p, fds, procs);
     });
 
     // Who may start what, by store path: git's commands, its helpers, the
     // shell and the tools its scripts name. A script runs with bash when
     // its #! line names bash or /bin/sh. Only git starts the HTTPS helper.
     let git_core = leak(format!("{GIT}/libexec/git-core/"));
-    let contents = move |path: &str| -> Option<purebin_machine::Bytes> {
+    let contents = move |path: &str| -> Option<Bytes> {
         match path.strip_prefix("/nix/store/") {
             Some(rel) => store.tree().read(rel),
             None => root.read(path),
         }
     };
     let bash_sh = leak(format!("{BASH}/bin/sh"));
-    let decide = move |e: &purebin_posix::spawn::Exec| {
+    let decide = move |e: &Exec| {
         let p = e.full_path();
         if let Some(interp) = e.interpreter(contents) {
             return if interp == bash_sh || interp == "/bin/sh" {
@@ -226,13 +233,13 @@ fn setup(k: &mut Kernel) {
     // command that fails stops the chain: the next waits for an output
     // that never comes.
     let world = purebin_run::world();
-    let empty: &'static dyn purebin_posix::fs::Var = Tree::empty().var();
+    let empty: &'static dyn Var = Tree::empty().var();
     let mut runs: Vec<&'static Run> = Vec::new();
     let (mut repo, mut copy) = (empty, empty);
-    for args in core::iter::once(CLONE).chain(STEPS.iter().copied()) {
+    for args in iter::once(CLONE).chain(STEPS.iter().copied()) {
         if let Some(last) = runs.last() {
-            repo = purebin_posix::fs::overlay(repo, last.output().at("/repo"));
-            copy = purebin_posix::fs::overlay(copy, last.output().at("/copy"));
+            repo = fs::overlay(repo, last.output().at("/repo"));
+            copy = fs::overlay(copy, last.output().at("/copy"));
         }
         runs.push(git_tool.run(
             args,
@@ -251,14 +258,13 @@ fn setup(k: &mut Kernel) {
         .iter()
         .map(|&r| purebin_run::evaluate(r) as &'static dyn Job)
         .collect();
-    k.exit_code(purebin_machine::exit_code::phases(
-        &phases,
-        move |n, status| report(runs[n], n, status),
-    ));
+    k.exit_code(exit_code::phases(&phases, move |n, status| {
+        report(runs[n], n, status)
+    }));
 }
 
-fn leak(s: alloc::string::String) -> &'static str {
-    alloc::boxed::Box::leak(s.into_boxed_str())
+fn leak(s: String) -> &'static str {
+    Box::leak(s.into_boxed_str())
 }
 
 /// The clone: the first command.
@@ -310,13 +316,13 @@ fn report(run: &'static Run, n: usize, status: u32) {
             let data = data.as_deref().unwrap_or(b"(missing)\n");
             println!(
                 "repo/{path}: {}",
-                core::str::from_utf8(data).unwrap_or("?").trim_end()
+                str::from_utf8(data).unwrap_or("?").trim_end()
             );
         }
     } else {
         // What the hook wrote.
         if let Some(hook) = out.read("/hook.txt") {
-            print!("{}", core::str::from_utf8(&hook).unwrap_or("?"));
+            print!("{}", str::from_utf8(&hook).unwrap_or("?"));
         }
         println!("-> exit {status}");
     }

@@ -4,6 +4,8 @@
 //! image and the kernel uses as a typed handle. Helpers to declare and
 //! fill them.
 
+use core::str;
+
 /// Declares a record of type `$ty` in section `$section` and gives
 /// `&'static` to it: `purebin_machine::record!(".purebin_outbound", HostOutbound,
 /// HostOutbound::new(host, port))`. Other crates' macros expand to
@@ -33,7 +35,7 @@ pub const fn padded<const N: usize>(s: &str) -> [u8; N] {
 
 /// A NUL-padded field as a string.
 pub fn unpadded(field: &[u8]) -> &str {
-    core::str::from_utf8(&field[..field.iter().position(|&b| b == 0).unwrap_or(field.len())])
+    str::from_utf8(&field[..field.iter().position(|&b| b == 0).unwrap_or(field.len())])
         .unwrap_or("?")
 }
 

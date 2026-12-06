@@ -20,8 +20,11 @@
 //! its values. `xtask test` passes none: a harness's default is
 //! what its test checks.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
+
+use crate::record;
 
 /// A declared argument: the record xtask finds in the kernel image.
 #[repr(C)]
@@ -47,12 +50,12 @@ impl KernelArg {
             i += 1;
         }
         KernelArg {
-            name: crate::record::padded(name),
+            name: record::padded(name),
         }
     }
 
     fn name(&self) -> &str {
-        crate::record::unpadded(&self.name)
+        record::unpadded(&self.name)
     }
 
     /// The value given for this argument, if any.
@@ -124,8 +127,7 @@ fn given() -> &'static [(&'static str, &'static str)] {
         let text = crate::leak_str(&text);
         let pairs: Vec<(&'static str, &'static str)> =
             text.lines().filter_map(|l| l.split_once('=')).collect();
-        let g: &'static [(&'static str, &'static str)] =
-            alloc::boxed::Box::leak(pairs.into_boxed_slice());
+        let g: &'static [(&'static str, &'static str)] = Box::leak(pairs.into_boxed_slice());
         GIVEN = Some(g);
         g
     }

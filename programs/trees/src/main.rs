@@ -8,8 +8,16 @@
 
 extern crate alloc;
 
-use purebin_machine::{Kernel, println};
-use purebin_posix::fs::{Files, Source, Tree, Var};
+use alloc::boxed::Box;
+use alloc::rc::Rc;
+use core::cell::Cell;
+use core::str;
+
+use purebin_machine::syscall::{Ctx, Errno, SysResult};
+use purebin_machine::{Kernel, Process, hash, println};
+use purebin_posix::fd::Fds;
+use purebin_posix::fs::{Files, Load, Source, Tree, TreeFs, Var};
+use purebin_posix::{fd, mem, process};
 
 purebin_machine::entry!(setup);
 
@@ -40,8 +48,7 @@ fn setup(k: &mut Kernel) {
         "t2 without b.txt hashes as t1: {}",
         t2.remove("/src/b.txt").remove("/link").hash() == t1.hash()
     );
-    let view: &'static purebin_posix::fs::TreeFs =
-        alloc::boxed::Box::leak(alloc::boxed::Box::new(t2.view()));
+    let view: &'static TreeFs = Box::leak(Box::new(t2.view()));
     println!(
         "t2's view, read back, hashes as t2: {}",
         Tree::from_fs(view).hash() == t2.hash()
@@ -69,7 +76,7 @@ fn setup(k: &mut Kernel) {
         dir.files(),
         file.read("")
             .as_deref()
-            .map(|b| core::str::from_utf8(b).unwrap_or("?")),
+            .map(|b| str::from_utf8(b).unwrap_or("?")),
         none.get("").is_none()
     );
     println!(
@@ -78,7 +85,7 @@ fn setup(k: &mut Kernel) {
     );
     println!(
         "identity: sha256 of the hash {}; a named tree's at a path: {}",
-        t2.identity() == alloc::format!("sha256:{}", purebin_machine::hash::hex(&t2.hash())),
+        t2.identity() == alloc::format!("sha256:{}", hash::hex(&t2.hash())),
         t2.clone().named("store/abc-x").at("/bin/x").identity()
     );
 
@@ -105,7 +112,7 @@ fn setup(k: &mut Kernel) {
     // A tree whose contents come later (an action cache's): the tree at a
     // path of it and an overlay over it come later too, the same values
     // until then; here, they are what they'd have been.
-    let late = alloc::rc::Rc::new(Late(core::cell::Cell::new(false), t2.clone()));
+    let late = Rc::new(Late(Cell::new(false), t2.clone()));
     let t = Tree::stored(t2.hash(), late.clone());
     let (src, over) = (t.at("/src"), t.overlay(&upper));
     println!(
@@ -125,7 +132,7 @@ fn setup(k: &mut Kernel) {
 
     // `user/show.c`: prints files of /data, then /src/a.txt twice.
     let p = k.process(purebin_machine::include_aligned!("../bin/show"), &["show"]);
-    let fds = purebin_posix::fd::Fds::new(p);
+    let fds = Fds::new(p);
     let files = Files::new(fds, Tree::empty());
     files.mount("/data", t2.clone());
     // A file and nothing, mounted: a file at the path, and no path.
@@ -136,19 +143,17 @@ fn setup(k: &mut Kernel) {
     src.file("/a.txt", b"one\n");
     files.mount("/src", src);
     // Between the run's two reads of /src/a.txt: a new tree.
-    let edit = move |_ctx: &mut purebin_machine::syscall::Ctx<'_>,
-                     _args: [u64; 6]|
-          -> purebin_machine::syscall::SysResult {
+    let edit = move |_ctx: &mut Ctx<'_>, _args: [u64; 6]| -> SysResult {
         src.file("/a.txt", b"two\n");
         println!(
             "-- /src/a.txt edited: the source now says {}",
             src.tree()
                 .read("/a.txt")
                 .as_deref()
-                .map_or("?", |d| core::str::from_utf8(d).unwrap_or("?"))
+                .map_or("?", |d| str::from_utf8(d).unwrap_or("?"))
                 .trim_end()
         );
-        Err(purebin_machine::syscall::Errno::ENOENT)
+        Err(Errno::ENOENT)
     };
     c_syscalls(p, fds, files);
     purebin_machine::syscalls!(p, {
@@ -158,9 +163,9 @@ fn setup(k: &mut Kernel) {
 }
 
 /// Contents that come once the harness says so.
-struct Late(core::cell::Cell<bool>, Tree);
+struct Late(Cell<bool>, Tree);
 
-impl purebin_posix::fs::Load for Late {
+impl Load for Late {
     fn load(&self) -> Result<Tree, Option<u64>> {
         if self.0.get() {
             Ok(self.1.clone())
@@ -171,14 +176,10 @@ impl purebin_posix::fs::Load for Late {
 }
 
 /// What the C program here (musl, stdio) calls, of process `p`.
-fn c_syscalls(
-    p: &purebin_machine::Process,
-    fds: &'static purebin_posix::fd::Fds,
-    files: &'static Files,
-) {
-    purebin_posix::process::startup(p);
-    purebin_posix::mem::heap(p);
-    purebin_posix::fd::io(p, fds);
+fn c_syscalls(p: &Process, fds: &'static Fds, files: &'static Files) {
+    process::startup(p);
+    mem::heap(p);
+    fd::io(p, fds);
     purebin_machine::syscalls!(p, {
         OPENAT => files.openat(),
     });

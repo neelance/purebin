@@ -7,8 +7,12 @@
 #![no_std]
 #![no_main]
 
+use core::str;
+
 use purebin_machine::{Kernel, println};
-use purebin_posix::fs::{Reads, Source, Tree, Var};
+use purebin_posix::fd::Fds;
+use purebin_posix::fs::{Files, Reads, Source, Tree, Var};
+use purebin_posix::{console, fd, mem, process};
 
 purebin_machine::entry!(setup);
 
@@ -21,7 +25,7 @@ fn check(reads: &Reads, what: &str) {
     match result {
         Some(path) => println!(
             "{what}: changed {} ({again} paths re-read)",
-            core::str::from_utf8(&path).unwrap_or("?")
+            str::from_utf8(&path).unwrap_or("?")
         ),
         None => println!("{what}: unchanged ({again} paths re-read)"),
     }
@@ -87,7 +91,7 @@ purebin_machine::handler! {
         println!("-- re-read {}x in all", reads.rechecks());
         reads.clear();
         check(reads, "after clear");
-        purebin_posix::process::exit(ctx, [status as u64, 0, 0, 0, 0, 0])
+        process::exit(ctx, [status as u64, 0, 0, 0, 0, 0])
     }
 }
 
@@ -106,22 +110,22 @@ fn setup(k: &mut Kernel) {
     src.file("/lib/c.js", b"console.log('c')\n");
     src.file("/lib/d.js", b"console.log('d')\n");
     src.symlink("/link", "b.js");
-    let fds = purebin_posix::fd::Fds::new(p);
-    let files = purebin_posix::fs::Files::new(fds, root);
+    let fds = Fds::new(p);
+    let files = Files::new(fds, root);
     files.mount("/src", src); // a Source: an input, its reads recorded
     let reads = files.inputs()[1]; // [0]: the root's
 
-    purebin_posix::mem::heap(p);
-    purebin_posix::fd::io(p, fds);
+    mem::heap(p);
+    fd::io(p, fds);
     purebin_machine::syscalls!(p, {
-        SET_TID_ADDRESS   => purebin_posix::process::set_tid_address,
-        IOCTL             => purebin_posix::console::ioctl_not_a_tty,
+        SET_TID_ADDRESS   => process::set_tid_address,
+        IOCTL             => console::ioctl_not_a_tty,
         OPENAT            => files.openat(),
         NEWFSTATAT        => files.newfstatat(),
         FACCESSAT         => files.faccessat(),
         FCNTL             => fds.fcntl(),
         GETDENTS64        => fds.getdents64(),
-        SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
+        SCHED_GETAFFINITY => process::sched_getaffinity_one_cpu,
     });
     let edits: &'static (&'static Reads, &'static Source) = alloc_pair(reads, src);
     purebin_machine::syscalls!(p, {

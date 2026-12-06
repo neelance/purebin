@@ -1,8 +1,13 @@
 //! Process lifetime and identity.
 
+use core::sync::atomic::{AtomicU32, Ordering};
+
 use purebin_machine::args::UserPtr;
-use purebin_machine::handler;
 use purebin_machine::syscall::Errno;
+use purebin_machine::{Process, clock, handler, mmu, process, thread};
+
+use crate::fd::Fds;
+use crate::{console, fd, mem, signal};
 
 /// Registers on `p` what a static musl program does to start and exit,
 /// whatever else it does: `set_tid_address`, `sched_getaffinity` (one
@@ -12,11 +17,11 @@ use purebin_machine::syscall::Errno;
 /// what says something about the program (files, writes, pipes,
 /// processes, the network, time), and none of theirs (a syscall
 /// registered twice panics).
-pub fn startup(p: &purebin_machine::Process) {
+pub fn startup(p: &Process) {
     purebin_machine::syscalls!(p, {
         SET_TID_ADDRESS   => set_tid_address,
         SCHED_GETAFFINITY => sched_getaffinity_one_cpu,
-        IOCTL             => crate::console::ioctl_not_a_tty,
+        IOCTL             => console::ioctl_not_a_tty,
         EXIT_GROUP        => exit,
     });
 }
@@ -30,16 +35,16 @@ pub fn startup(p: &purebin_machine::Process) {
 /// Shortcut: `mprotect` does nothing (every page stays accessible).
 /// None reaches beyond the process: a harness's table adds only what
 /// says something about the program.
-pub fn rust_std(p: &purebin_machine::Process, fds: &'static crate::fd::Fds) {
+pub fn rust_std(p: &Process, fds: &'static Fds) {
     startup(p);
-    crate::mem::heap(p);
-    crate::fd::io(p, fds);
+    mem::heap(p);
+    fd::io(p, fds);
     purebin_machine::syscalls!(p, {
-        PPOLL          => crate::console::ppoll_none_ready,
-        RT_SIGACTION   => crate::signal::rt_sigaction_ignore,
-        RT_SIGPROCMASK => crate::signal::rt_sigprocmask_ignore,
-        SIGALTSTACK    => crate::signal::sigaltstack_ignore,
-        MREMAP         => crate::mem::mremap_copy,
+        PPOLL          => console::ppoll_none_ready,
+        RT_SIGACTION   => signal::rt_sigaction_ignore,
+        RT_SIGPROCMASK => signal::rt_sigprocmask_ignore,
+        SIGALTSTACK    => signal::sigaltstack_ignore,
+        MREMAP         => mem::mremap_copy,
         MPROTECT       => crate::ignore,
     });
 }
@@ -50,7 +55,7 @@ handler! {
     /// if the harness says so (`k.exit_code(p)`). Also fine for `exit` in a single-threaded program; with
     /// threads, use [`purebin_posix::thread::exit_thread`](crate::thread::exit_thread) for `exit`.
     pub fn exit(_ctx, status: i32) -> SysResult {
-        purebin_machine::process::end_current_process((status & 0xff) as u32);
+        process::end_current_process((status & 0xff) as u32);
         Ok(0)
     }
 }
@@ -60,7 +65,7 @@ handler! {
     /// `tidptr`, which is zeroed and futex-woken when the thread exits (see
     /// [`purebin_posix::thread`](crate::thread)).
     pub fn set_tid_address(ctx, tidptr: u64) -> SysResult {
-        purebin_machine::thread::set_clear_child_tid(tidptr);
+        thread::set_clear_child_tid(tidptr);
         Ok(ctx.tid())
     }
 }
@@ -100,7 +105,7 @@ handler! {
     /// right for `gettid()` in a single-threaded program; see
     /// [`purebin_posix::thread::gettid`](crate::thread::gettid).)
     pub fn getpid(_ctx) -> SysResult {
-        Ok(purebin_machine::process::current_process().pid())
+        Ok(process::current_process().pid())
     }
 }
 
@@ -117,7 +122,7 @@ handler! {
     /// sessions; every process leads its own, so the answer is `pid` (0:
     /// the caller's).
     pub fn getpgid_own(_ctx, pid: i32) -> SysResult {
-        Ok(if pid == 0 { purebin_machine::process::current_process().pid() } else { pid as u64 })
+        Ok(if pid == 0 { process::current_process().pid() } else { pid as u64 })
     }
 }
 
@@ -178,15 +183,15 @@ handler! {
         const RLIMIT_STACK: u32 = 3;
         const RLIMIT_NOFILE: u32 = 7;
         const RLIM_INFINITY: u64 = u64::MAX;
-        if pid != 0 && pid as u64 != purebin_machine::process::current_process().pid() {
+        if pid != 0 && pid as u64 != process::current_process().pid() {
             return Err(Errno(3)); // ESRCH
         }
         if resource > 15 {
             return Err(Errno::EINVAL);
         }
         if !old.is_null() {
-            let n = crate::fd::MAX_FDS as u64;
-            let stack = (purebin_machine::process::STACK_TOP - ctx.process().stack_bottom) as u64;
+            let n = fd::MAX_FDS as u64;
+            let stack = (process::STACK_TOP - ctx.process().stack_bottom) as u64;
             let limit = match resource {
                 RLIMIT_NOFILE => [n, n],
                 RLIMIT_STACK => [stack, RLIM_INFINITY],
@@ -237,10 +242,10 @@ handler! {
     /// in bytes), no swap, load 0, and the number of threads as `procs`.
     pub fn sysinfo(ctx, info: UserPtr<SysInfo>) -> SysResult {
         let s = SysInfo {
-            uptime: (purebin_machine::clock::uptime_ns() / 1_000_000_000) as i64,
-            totalram: purebin_machine::mmu::RAM_SIZE as u64,
-            freeram: purebin_machine::mmu::free_memory() as u64,
-            procs: purebin_machine::thread::count() as u16,
+            uptime: (clock::uptime_ns() / 1_000_000_000) as i64,
+            totalram: mmu::RAM_SIZE as u64,
+            freeram: mmu::free_memory() as u64,
+            procs: thread::count() as u16,
             mem_unit: 1,
             ..SysInfo::default()
         };
@@ -264,8 +269,8 @@ handler! {
     /// (Node's `process.umask()`), but the file systems here ignore modes on
     /// creation.
     pub fn umask(_ctx, mask: u32) -> SysResult {
-        static UMASK: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0o022);
-        Ok(UMASK.swap(mask & 0o777, core::sync::atomic::Ordering::Relaxed) as u64)
+        static UMASK: AtomicU32 = AtomicU32::new(0o022);
+        Ok(UMASK.swap(mask & 0o777, Ordering::Relaxed) as u64)
     }
 }
 
@@ -275,11 +280,11 @@ handler! {
     /// in use (KiB), all other counters 0. Shortcut: the same for
     /// `RUSAGE_SELF`, `RUSAGE_THREAD` and `RUSAGE_CHILDREN`.
     pub fn getrusage(ctx, _who: i32, usage: UserPtr<[u64; 18]>) -> SysResult {
-        let ns = purebin_machine::clock::uptime_ns();
+        let ns = clock::uptime_ns();
         let mut r = [0u64; 18];
         r[0] = ns / 1_000_000_000; // ru_utime.tv_sec
         r[1] = ns % 1_000_000_000 / 1000; // ru_utime.tv_usec
-        r[4] = ((purebin_machine::mmu::RAM_SIZE - purebin_machine::mmu::free_memory()) >> 10) as u64; // ru_maxrss (KiB)
+        r[4] = ((mmu::RAM_SIZE - mmu::free_memory()) >> 10) as u64; // ru_maxrss (KiB)
         usage.write(ctx, r)?;
         Ok(0)
     }

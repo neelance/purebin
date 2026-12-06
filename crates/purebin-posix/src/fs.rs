@@ -55,9 +55,18 @@ mod source;
 mod tree;
 mod var;
 
+use alloc::string::String;
+use core::sync::atomic::{AtomicU64, Ordering};
+use core::{fmt, mem, str};
+
 pub use dev::Dev;
 pub use generated::Generated;
 use overlay::{Resolved, Under, Written};
+use purebin_machine::process::Label;
+use purebin_machine::subsystem::Subsystem;
+use purebin_machine::thread::OnWake;
+use purebin_machine::trap::Line;
+use purebin_machine::{Process, console, nr, subsystem};
 #[doc(hidden)]
 pub use ram::Ram;
 pub use reads::Reads;
@@ -67,6 +76,8 @@ pub use var::{
     AsOne, LastReady, Overlaid, Subtree, Var, at, cache_as_one, keep_parts_with, last_ready,
     overlay,
 };
+
+use crate::{fd, process, thread};
 
 /// What [`Files::mount`] takes: an input, a variable holding trees
 /// ([`Var`]: a [`Tree`], a [`Source`], a run's output, a map's result, a
@@ -297,8 +308,8 @@ pub(crate) const DEV_DEV: u64 = 3;
 
 /// A new `st_dev` for a file system instance.
 pub fn next_dev() -> u64 {
-    static NEXT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(DEV_DEV + 1);
-    NEXT.fetch_add(1, core::sync::atomic::Ordering::Relaxed)
+    static NEXT: AtomicU64 = AtomicU64::new(DEV_DEV + 1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 /// Longest name (one component of a path), as on Linux.
@@ -365,19 +376,19 @@ pub fn names_directory(path: &[u8]) -> bool {
 /// unavailable, `prlimit64`). Shortcut: `mprotect` does nothing (every
 /// page stays accessible). What it can open is what `files` mounts: a
 /// harness's table adds only what says something about the program.
-pub fn glibc(p: &purebin_machine::Process, fds: &'static Fds, files: &'static Files) {
-    crate::process::startup(p);
-    crate::fd::heap(p, fds);
-    crate::fd::io(p, fds);
+pub fn glibc(p: &Process, fds: &'static Fds, files: &'static Files) {
+    process::startup(p);
+    fd::heap(p, fds);
+    fd::io(p, fds);
     purebin_machine::syscalls!(p, {
         OPENAT          => files.openat(),
         NEWFSTATAT      => files.newfstatat(),
         FACCESSAT       => files.faccessat(),
         FSTAT           => fds.fstat(),
         MPROTECT        => crate::ignore,
-        SET_ROBUST_LIST => crate::thread::set_robust_list,
+        SET_ROBUST_LIST => thread::set_robust_list,
         RSEQ            => crate::unavailable, // glibc registers one per thread and works without
-        PRLIMIT64       => crate::process::prlimit64,
+        PRLIMIT64       => process::prlimit64,
     });
 }
 
@@ -402,8 +413,8 @@ pub fn walk(fs: &dyn FileSystem) -> Vec<(Vec<u8>, usize)> {
 /// Announces `data` as exported file `path` (the host copies it from RAM
 /// after the exit): kept for good, the kernel exits after this.
 fn export(path: &str, data: Option<Bytes>) {
-    purebin_machine::console::export_file(path, data.as_ref().map(Bytes::as_slice));
-    core::mem::forget(data);
+    console::export_file(path, data.as_ref().map(Bytes::as_slice));
+    mem::forget(data);
 }
 
 /// Sends the file at `path` of `tree` (a run's output) to the host, as
@@ -448,7 +459,7 @@ fn send_tree(tree: Tree, dir: &str) {
     }
     // Stays in memory until the host has copied it, after the exit marker.
     let listing: &'static [u8] = Box::leak(listing.into_boxed_slice());
-    purebin_machine::console::export_file(&alloc::format!("{dir}.tree"), Some(listing));
+    console::export_file(&alloc::format!("{dir}.tree"), Some(listing));
 }
 
 /// The whole contents of file `node` of `fs`: in place if it has them,
@@ -586,7 +597,7 @@ impl Files {
             layer: Cell::new(None),
             needs: RefCell::default(),
         }));
-        purebin_machine::subsystem::register_subsystem_for(fds.process(), files);
+        subsystem::register_subsystem_for(fds.process(), files);
         files.mount("/", root);
         files
     }
@@ -602,14 +613,11 @@ impl Files {
         let p = fds.process();
         if p.is_spawned() {
             // Its loader looks for `PT_INTERP` among its own subsystems.
-            purebin_machine::subsystem::register_subsystem_for(
-                p,
-                Box::leak(Box::new(Loader(self))),
-            );
+            subsystem::register_subsystem_for(p, Box::leak(Box::new(Loader(self))));
         } else {
             // The program after an `execve` (which dropped its own): its
             // runs reset these files.
-            purebin_machine::subsystem::register_subsystem_for(p, self);
+            subsystem::register_subsystem_for(p, self);
         }
         self
     }
@@ -686,7 +694,7 @@ impl Files {
             Mounted::Fs(fs) => (fs, fs, None),
             Mounted::Var(var) => {
                 let bound = var::Shows::bound(var);
-                if purebin_machine::subsystem::setting_up().is_none() {
+                if subsystem::setting_up().is_none() {
                     self.needs.borrow_mut().push(var); // an input of its program (at setup: the first)
                 }
                 (
@@ -725,7 +733,7 @@ impl Files {
         Rc::new(Appender {
             files: self,
             path: Path::parse(path.as_bytes()).expect("appender: a path"),
-            stat: crate::fd::new_anon_inode(crate::fd::S_IFREG | 0o755),
+            stat: fd::new_anon_inode(fd::S_IFREG | 0o755),
         })
     }
 
@@ -896,8 +904,8 @@ impl Files {
     pub fn lost(&self, ctx: &mut Ctx<'_>, p: &[u8]) -> Errno {
         purebin_machine::klog!(
             "{}/{}: its bytes can't be had",
-            purebin_machine::process::Label,
-            alloc::string::String::from_utf8_lossy(p)
+            Label,
+            String::from_utf8_lossy(p)
         );
         if self.with_mount_at(p, |m| m.shows).is_some_and(|s| s.lost()) {
             ctx.caller().abort(INPUT_LOST);
@@ -1098,7 +1106,7 @@ impl OpenFile for Appender {
         self.stat
     }
     fn readiness(&self) -> Option<u32> {
-        Some(crate::fd::EPOLLOUT)
+        Some(fd::EPOLLOUT)
     }
 }
 
@@ -1106,18 +1114,18 @@ impl OpenFile for Appender {
 /// loader ([`Subsystem::file`](purebin_machine::subsystem::Subsystem::file)).
 struct Loader(&'static Files);
 
-impl purebin_machine::subsystem::Subsystem for Loader {
+impl Subsystem for Loader {
     fn file(&self, path: &[u8]) -> Option<Bytes> {
-        purebin_machine::subsystem::Subsystem::file(self.0, path)
+        Subsystem::file(self.0, path)
     }
 }
 
-impl purebin_machine::subsystem::Subsystem for Files {
+impl Subsystem for Files {
     /// Its program starts another run: an empty layer (nothing the last
     /// run wrote is an input of this one); its variables give the trees
     /// they hold now. A process the harness started mounts only what's
     /// ready (a tool's run waits for its inputs; a process doesn't).
-    fn run_starting(&self, process: &'static purebin_machine::Process) {
+    fn run_starting(&self, process: &'static Process) {
         if self.fds.borrow()[0].is_for(process) {
             for n in self.needs.borrow().iter() {
                 assert!(
@@ -1146,7 +1154,7 @@ impl purebin_machine::subsystem::Subsystem for Files {
     /// Its image is another process's now (a pooled image: the map's
     /// runs): if these are that process's own files (not a namespace's
     /// it shares), start afresh as for a run.
-    fn attached(&self, process: &'static purebin_machine::Process) {
+    fn attached(&self, process: &'static Process) {
         if self.fds.borrow()[0].is_for(process) {
             self.run_starting(process);
         }
@@ -1168,11 +1176,11 @@ impl purebin_machine::subsystem::Subsystem for Files {
         if m.is_empty() {
             return;
         }
-        let mut line = purebin_machine::trap::Line::new();
+        let mut line = Line::new();
         for p in m.iter() {
-            let _ = core::fmt::Write::write_fmt(
+            let _ = fmt::Write::write_fmt(
                 &mut line,
-                format_args!(" /{}", core::str::from_utf8(p).unwrap_or("?")),
+                format_args!(" /{}", str::from_utf8(p).unwrap_or("?")),
             );
         }
         purebin_machine::klog!(
@@ -1352,7 +1360,7 @@ pub mod handlers {
             match fs.fetch(node) {
                 Ok(()) => {}
                 Err(Some(key)) => {
-                    ctx.block_for_host(key, None, purebin_machine::thread::OnWake::Restart);
+                    ctx.block_for_host(key, None, OnWake::Restart);
                     return Ok(0);
                 }
                 Err(None) => return Err(this.lost(ctx, w.full.as_bytes())),
@@ -1531,7 +1539,7 @@ pub mod handlers {
         pub fn renameat(this: &Files, ctx, olddirfd: FdNum, oldpath: UserPtr<u8>, newdirfd: FdNum, newpath: UserPtr<u8>, flags: u32) -> SysResult {
             const RENAME_NOREPLACE: u32 = 1;
             // Plain renameat has only four arguments; whatever is in x4 isn't flags.
-            let flags = if ctx.nr == purebin_machine::nr::RENAMEAT2 { flags } else { 0 };
+            let flags = if ctx.nr == nr::RENAMEAT2 { flags } else { 0 };
             if flags & !RENAME_NOREPLACE != 0 {
                 return Err(ctx.unsupported(Errno::EINVAL, format_args!("rename flags {flags:#x}")));
             }

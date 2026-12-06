@@ -36,6 +36,10 @@ extern crate alloc;
 
 use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
+use core::cell::{Cell, RefCell};
+use core::fmt;
+use core::ops::Deref;
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 /// A node of the graph: a value (an output, a tool's run, a map's tree,
 /// a checkout, a store path; see the [crate docs](crate)). Runs wait for
@@ -59,7 +63,7 @@ pub trait Node {
     /// failure: a run's output after it failed), told to `report`; nothing
     /// if it will, or is. The kernel names these when it can't go on
     /// (its exit code 105, stopped behind a failure).
-    fn failed(&self, _report: &mut dyn FnMut(core::fmt::Arguments<'_>)) {}
+    fn failed(&self, _report: &mut dyn FnMut(fmt::Arguments<'_>)) {}
 }
 
 /// What a node's [`advance`](Node::advance) did.
@@ -180,7 +184,7 @@ impl List {
     }
 }
 
-impl core::ops::Deref for List {
+impl Deref for List {
     type Target = [&'static dyn Node];
     fn deref(&self) -> &[&'static dyn Node] {
         &self.0
@@ -231,9 +235,9 @@ pub fn pass() -> Option<u64> {
 
 /// The current pass (see [`pass`]); bumped at each pass's start and
 /// after each advance.
-static PASS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static PASS: AtomicU64 = AtomicU64::new(0);
 /// How many [`step`]s are under way (one inside another's advance too).
-static PASS_DEPTH: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static PASS_DEPTH: AtomicUsize = AtomicUsize::new(0);
 
 /// A pass of [`step`], under way while it lives.
 struct Pass;
@@ -247,7 +251,7 @@ impl Pass {
     }
     /// A node advanced: what was ready may not be, and the other way.
     fn advanced() {
-        PASS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        PASS.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -301,7 +305,7 @@ fn step_in_pass(needed: &[&'static dyn Node]) -> Step {
 
 /// Tells `each` why each of `needed` failed ([`Node::failed`]): what keeps
 /// the goals from being reached.
-pub fn failures(needed: &[&'static dyn Node], each: &mut dyn FnMut(core::fmt::Arguments<'_>)) {
+pub fn failures(needed: &[&'static dyn Node], each: &mut dyn FnMut(fmt::Arguments<'_>)) {
     for node in needed {
         node.failed(each);
     }
@@ -313,20 +317,20 @@ pub fn failures(needed: &[&'static dyn Node], each: &mut dyn FnMut(core::fmt::Ar
 /// nothing waits for the outside. posix keeps the kernel's, a subsystem
 /// (`purebin_run::graph`).
 pub struct Evaluator {
-    goals: core::cell::RefCell<Vec<&'static dyn Node>>,
+    goals: RefCell<Vec<&'static dyn Node>>,
     /// Out of it during a pass: a node advancing may make a goal or walk
     /// again (with a list of its own).
-    needed: core::cell::Cell<List>,
-    waits_outside: core::cell::Cell<bool>,
+    needed: Cell<List>,
+    waits_outside: Cell<bool>,
 }
 
 impl Evaluator {
     /// No goals.
     pub const fn new() -> Evaluator {
         Evaluator {
-            goals: core::cell::RefCell::new(Vec::new()),
-            needed: core::cell::Cell::new(List::new()),
-            waits_outside: core::cell::Cell::new(false),
+            goals: RefCell::new(Vec::new()),
+            needed: Cell::new(List::new()),
+            waits_outside: Cell::new(false),
         }
     }
 
@@ -372,7 +376,7 @@ impl Evaluator {
     }
 
     /// Tells `each` why each node the goals need failed ([`failures`]).
-    pub fn failures(&self, each: &mut dyn FnMut(core::fmt::Arguments<'_>)) {
+    pub fn failures(&self, each: &mut dyn FnMut(fmt::Arguments<'_>)) {
         self.with_needed(|needed| failures(needed, each))
     }
 }

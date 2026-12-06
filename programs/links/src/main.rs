@@ -5,6 +5,9 @@
 #![no_main]
 
 use purebin_machine::Kernel;
+use purebin_posix::fd::Fds;
+use purebin_posix::fs::{Files, Tree};
+use purebin_posix::{fd, mem, process};
 
 purebin_machine::entry!(setup);
 
@@ -16,13 +19,13 @@ fn setup(k: &mut Kernel) {
 
     // Files (a tree at /, which the program writes over in its layer),
     // file descriptors and the path syscalls over them.
-    let root = purebin_posix::fs::Tree::empty();
-    let fds = purebin_posix::fd::Fds::new(p);
-    let files = purebin_posix::fs::Files::new(fds, root);
+    let root = Tree::empty();
+    let fds = Fds::new(p);
+    let files = Files::new(fds, root);
 
-    purebin_posix::process::startup(p);
-    purebin_posix::mem::heap(p);
-    purebin_posix::fd::io(p, fds);
+    process::startup(p);
+    mem::heap(p);
+    fd::io(p, fds);
     purebin_machine::syscalls!(p, {
         SYMLINKAT  => files.symlinkat(),
         READLINKAT => files.readlinkat(),

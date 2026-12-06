@@ -11,9 +11,11 @@ extern crate alloc;
 
 use alloc::string::String;
 
-use purebin_machine::{Kernel, println};
-use purebin_posix::fs::{Source, Var};
-use purebin_run::{Run, Tool};
+use purebin_machine::{Kernel, Process, println};
+use purebin_posix::fd::Fds;
+use purebin_posix::fs::{Files, Source, Tree, Var};
+use purebin_posix::{fd, mem, process};
+use purebin_run::{Run, Tool, graph};
 
 purebin_machine::entry!(setup);
 
@@ -32,12 +34,11 @@ fn setup(k: &mut Kernel) {
     src.file("/a.txt", b"a1\n").file("/b.txt", b"b1\n");
     let copy = Tool::new(k, "/bin/copy", &["/"], c_syscalls).files(
         "/bin",
-        purebin_posix::fs::Tree::empty()
-            .file("/copy", purebin_machine::include_aligned!("../bin/copy")),
+        Tree::empty().file("/copy", purebin_machine::include_aligned!("../bin/copy")),
     );
     let a = copy.run(&["/a.txt"], &[src.into()]);
     let b = copy.run(&["/b.txt"], &[src.into()]);
-    let all = purebin_run::graph::first_failure(&[a, b]);
+    let all = graph::first_failure(&[a, b]);
     k.exit_code(purebin_run::evaluate(purebin_timeline::steps(
         all,
         4,
@@ -70,14 +71,10 @@ fn setup(k: &mut Kernel) {
 }
 
 /// What the C program here (musl, stdio) calls, of process `p`.
-fn c_syscalls(
-    p: &'static purebin_machine::Process,
-    fds: &'static purebin_posix::fd::Fds,
-    files: &'static purebin_posix::fs::Files,
-) {
-    purebin_posix::process::startup(p);
-    purebin_posix::mem::heap(p);
-    purebin_posix::fd::io(p, fds);
+fn c_syscalls(p: &'static Process, fds: &'static Fds, files: &'static Files) {
+    process::startup(p);
+    mem::heap(p);
+    fd::io(p, fds);
     purebin_machine::syscalls!(p, {
         OPENAT => files.openat(),
     });

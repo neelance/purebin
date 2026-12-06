@@ -70,15 +70,16 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 use core::task::Poll;
 
-use purebin_cache::Cache;
+use purebin_cache::{Cache, Lookup};
 use purebin_fetch::nix::Nix;
-use purebin_graph::Node;
+use purebin_graph::{ExitCode, Node, Step};
 use purebin_machine::hash::{hex, sha256};
 use purebin_machine::syscall::Errno;
-use purebin_machine::{Kernel, leak_str};
+use purebin_machine::{Bytes, Kernel, leak_str};
 use purebin_net::{HostOutbound, Net, Sockets};
-use purebin_posix::fs::{Tree, Var};
-use purebin_run::{In, Run, Tool};
+use purebin_posix::fs::{Dev, Mounted, Tree, Var};
+use purebin_posix::spawn::Processes;
+use purebin_run::{In, Run, Tool, graph};
 
 pub mod syscalls;
 
@@ -147,7 +148,7 @@ impl Resolved {
                 "listing the remote's refs failed (exit {status})"
             )));
         }
-        let refs = out.read("/stdout").unwrap_or(purebin_machine::Bytes::EMPTY);
+        let refs = out.read("/stdout").unwrap_or(Bytes::EMPTY);
         Some(
             Git::resolve_in(&String::from_utf8_lossy(&refs), self.name)
                 .ok_or_else(|| String::from("no such branch, tag or ref on the remote")),
@@ -188,7 +189,7 @@ pub struct Checkout {
     /// doesn't work on it.
     demanded: Cell<bool>,
     /// Its tree looked up in the cache (`Lookup`).
-    lookup: RefCell<Option<Rc<purebin_cache::Lookup>>>,
+    lookup: RefCell<Option<Rc<Lookup>>>,
 }
 
 impl Checkout {
@@ -233,14 +234,14 @@ impl Var for Checkout {
     }
 }
 
-impl From<&'static Checkout> for purebin_posix::fs::Mounted {
+impl From<&'static Checkout> for Mounted {
     fn from(c: &'static Checkout) -> Self {
-        purebin_posix::fs::Mounted::Var(c)
+        Mounted::Var(c)
     }
 }
 
 /// 0 once its tree is here, 1 if it can't be had (logged).
-impl purebin_graph::ExitCode for Checkout {
+impl ExitCode for Checkout {
     fn status(&self) -> Option<u32> {
         if self.done() {
             Some(0)
@@ -259,13 +260,13 @@ impl Node for Checkout {
     /// Needed: git works on it from now on (`Git`, a goal node, does the
     /// work: it resolves or clones it from the store paths, DNS, the
     /// remote, so the kernel stays up).
-    fn advance(&self) -> purebin_graph::Step {
+    fn advance(&self) -> Step {
         if !self.demanded.replace(true) {
-            purebin_graph::Step::Moved
+            Step::Moved
         } else if self.failed() {
-            purebin_graph::Step::Waits
+            Step::Waits
         } else {
-            purebin_graph::Step::WaitsOutside
+            Step::WaitsOutside
         }
     }
 }
@@ -304,7 +305,7 @@ impl Git {
         );
         let store = nix.store_of(&[git, cacert]);
         let outbound: &'static RefCell<Vec<&'static HostOutbound>> = Box::leak(Box::default());
-        let procs = purebin_posix::spawn::Processes::new();
+        let procs = Processes::new();
         // git-remote-https: HTTPS to the allowed hosts (only).
         let remote = procs.program_at(
             k,
@@ -329,7 +330,7 @@ impl Git {
             git.file("bin/git"),
             &["/", "/nix/store", "/world"],
             move |p, fds, files| {
-                files.mount("/dev", purebin_posix::fs::Dev::new());
+                files.mount("/dev", Dev::new());
                 procs.started(p, fds, files);
                 syscalls::common(p, fds, files, procs);
                 syscalls::git(p, fds, procs);
@@ -370,7 +371,7 @@ impl Git {
             checkouts: RefCell::default(),
             running: RefCell::new(None),
         }));
-        purebin_run::graph::goal(git); // the scheduler runs git
+        graph::goal(git); // the scheduler runs git
         git
     }
 
@@ -457,9 +458,7 @@ impl Git {
     /// The clone at `/repo` in `out` (a clone's output) as a tree without
     /// `.git`, if its `HEAD` is `commit`.
     fn take_clone(out: &Tree, commit: &str) -> Result<Tree, String> {
-        let head = out
-            .read("/repo/.git/HEAD")
-            .unwrap_or(purebin_machine::Bytes::EMPTY);
+        let head = out.read("/repo/.git/HEAD").unwrap_or(Bytes::EMPTY);
         if head.trim_ascii() != commit.as_bytes() {
             return Err(format!(
                 "the clone's HEAD is {:?}, not {commit}",
@@ -574,21 +573,21 @@ impl Node for Git {
 
     /// A run has its result: take it. Else the first checkout that isn't
     /// done takes its next step.
-    fn advance(&self) -> purebin_graph::Step {
+    fn advance(&self) -> Step {
         let outcome = self.running.borrow().as_ref().map(|(_, run)| run.outcome());
         match outcome {
-            Some(None) => return purebin_graph::Step::Waits,
+            Some(None) => return Step::Waits,
             Some(Some((status, out))) => {
                 let (c, _) = self.running.borrow_mut().take().unwrap();
                 self.cloned(c, status, out);
-                return purebin_graph::Step::Moved;
+                return Step::Moved;
             }
             None => {}
         }
         if self.next().is_some_and(|c| self.step(c)) {
-            purebin_graph::Step::Moved
+            Step::Moved
         } else {
-            purebin_graph::Step::Waits
+            Step::Waits
         }
     }
 }

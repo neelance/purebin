@@ -20,8 +20,10 @@ use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::mem;
 
 use purebin_machine::hash::{hex, sha256};
+use purebin_machine::{clock, thread};
 
 use super::{Cache, Lookup, Write};
 use crate::remote::{self, Call, NOT_FOUND, Remote, Reply, msg};
@@ -159,7 +161,7 @@ impl Cache {
     /// flight is answered, sends the next (a new cycle when one ends and
     /// there's more to do).
     pub(super) fn serve_remote(&self, remote: &Remote) -> bool {
-        let now = purebin_machine::clock::uptime_ns;
+        let now = clock::uptime_ns;
         let t = now();
         let mut moved = remote.pump(&mut |i, reply| self.answered(i, reply));
         if moved {
@@ -187,7 +189,7 @@ impl Cache {
         loop {
             let t = now();
             if self.cycle.borrow().is_none() {
-                let writes = core::mem::take(&mut *self.writes.borrow_mut());
+                let writes = mem::take(&mut *self.writes.borrow_mut());
                 if writes.is_empty() && self.lookups.borrow().is_empty() {
                     return moved;
                 }
@@ -229,7 +231,7 @@ impl Cache {
                 if l.want.borrow().is_empty() {
                     l.queued.set(false);
                     if let Some(key) = l.wake.get() {
-                        purebin_machine::thread::wake(key, usize::MAX);
+                        thread::wake(key, usize::MAX);
                     }
                     let waited = t - l.since.get();
                     let mut st = self.stats.borrow_mut();
@@ -255,10 +257,10 @@ impl Cache {
                 Stage::Check => self.check(c, &mut calls),
                 Stage::Write => self.write_round(c, &mut calls),
                 Stage::Read => {
-                    let lookups = core::mem::take(&mut *self.lookups.borrow_mut());
+                    let lookups = mem::take(&mut *self.lookups.borrow_mut());
                     let mut targets = Vec::new();
                     for l in lookups {
-                        for (path, size) in core::mem::take(&mut *l.want.borrow_mut()) {
+                        for (path, size) in mem::take(&mut *l.want.borrow_mut()) {
                             l.want_sizes.borrow_mut().insert(path.clone(), size);
                             match path.strip_prefix(b"ac/") {
                                 Some(key) => {
@@ -284,9 +286,7 @@ impl Cache {
                     }
                     read_blobs(targets, &mut calls, &mut c.then);
                 }
-                Stage::Follow => {
-                    read_blobs(core::mem::take(&mut c.follow), &mut calls, &mut c.then)
-                }
+                Stage::Follow => read_blobs(mem::take(&mut c.follow), &mut calls, &mut c.then),
                 Stage::Done => return None,
             }
             let stage = c.stage;
@@ -343,7 +343,7 @@ impl Cache {
     /// rounds of up to `ROUND` bytes of blobs (their requests are built in
     /// the kernel's heap); records and lists once their blobs are written.
     fn write_round(&self, c: &mut Cycle, calls: &mut Vec<Call>) {
-        let mut writes = core::mem::take(&mut c.writes);
+        let mut writes = mem::take(&mut c.writes);
         // The blobs it lacks first, each once, up to a round's worth.
         let mut seen = BTreeSet::new();
         let (mut round, mut rest, mut bytes) = (Vec::new(), Vec::new(), 0);
@@ -500,7 +500,7 @@ impl Cache {
     fn answered(&self, i: usize, reply: Reply) {
         let mut cycle = self.cycle.borrow_mut();
         let c = cycle.as_mut().expect("cache: an answer without a cycle");
-        let then = core::mem::replace(&mut c.then[i], Then::Missing);
+        let then = mem::replace(&mut c.then[i], Then::Missing);
         match then {
             Then::Missing => match reply.decode::<msg::FindMissingBlobsResponse>() {
                 Some(r) => {
@@ -645,7 +645,7 @@ fn read_blobs(targets: Vec<Target>, calls: &mut Vec<Call>, then: &mut Vec<Then>)
                 .collect(),
         };
         calls.push(call(remote::READ_BLOBS, &req));
-        then.push(Then::Blobs(core::mem::take(group)));
+        then.push(Then::Blobs(mem::take(group)));
     };
     for t in targets {
         if t.size as usize > CHUNK {

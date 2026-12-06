@@ -7,9 +7,14 @@
 #![no_std]
 #![no_main]
 
+use purebin_fetch::download::Downloads;
 use purebin_graph::Node;
-use purebin_machine::{Kernel, println};
-use purebin_posix::fs::Source;
+use purebin_machine::{Kernel, exit_code, println};
+use purebin_map::Map;
+use purebin_net::Net;
+use purebin_posix::fs::{Source, Tree};
+use purebin_posix::{fd, process};
+use purebin_run::{Tool, graph};
 
 purebin_machine::entry!(setup);
 
@@ -27,12 +32,12 @@ fn setup(k: &mut Kernel) {
     // A map whose tree nobody mounts.
     let input = Source::new();
     input.file("/a.def", b"struct alpha\n");
-    let net = purebin_net::Net::new();
+    let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     cache.use_for_runs(); // every run answered from the cache when it can be
-    let generate = purebin_run::Tool::new(k, "/bin/gen", &["/"], |p, fds, files| {
-        purebin_posix::process::startup(p);
-        purebin_posix::fd::io(p, fds);
+    let generate = Tool::new(k, "/bin/gen", &["/"], |p, fds, files| {
+        process::startup(p);
+        fd::io(p, fds);
         purebin_machine::syscalls!(p, {
             OPENAT  => files.openat(),
             MKDIRAT => files.mkdirat(),
@@ -40,10 +45,9 @@ fn setup(k: &mut Kernel) {
     })
     .files(
         "/bin",
-        purebin_posix::fs::Tree::empty()
-            .file("/gen", purebin_machine::include_aligned!("../bin/gen")),
+        Tree::empty().file("/gen", purebin_machine::include_aligned!("../bin/gen")),
     );
-    let _step = purebin_map::Map::new("gen", input, move |tree, g| {
+    let _step = Map::new("gen", input, move |tree, g| {
         for path in purebin_map::files(tree)
             .iter()
             .filter(|p| p.ends_with(".def"))
@@ -54,13 +58,13 @@ fn setup(k: &mut Kernel) {
     });
 
     // A store path nobody mounts.
-    let downloads = purebin_fetch::download::Downloads::new(k, cache, net);
+    let downloads = Downloads::new(k, cache, net);
     let closure = downloads.nix().closure(HELLO);
 
     // The output: both runs' codes merged; once known, a report of
     // what ran.
-    let ran = purebin_run::graph::first_failure(&[hello, fails]);
-    k.exit_code(purebin_machine::exit_code::phases(
+    let ran = graph::first_failure(&[hello, fails]);
+    k.exit_code(exit_code::phases(
         &[purebin_run::evaluate(ran)],
         move |_, _| {
             println!(
@@ -74,16 +78,15 @@ fn setup(k: &mut Kernel) {
 
 /// The tool "say" (`user/say.c`): prints its first argument, exits with
 /// its second (0 if none).
-fn say(k: &mut Kernel) -> &'static purebin_run::Tool {
-    purebin_run::Tool::new(k, "/bin/say", &[], |p, fds, _| {
-        purebin_posix::process::startup(p);
+fn say(k: &mut Kernel) -> &'static Tool {
+    Tool::new(k, "/bin/say", &[], |p, fds, _| {
+        process::startup(p);
         purebin_machine::syscalls!(p, {
             WRITEV => fds.writev(),
         });
     })
     .files(
         "/bin",
-        purebin_posix::fs::Tree::empty()
-            .file("/say", purebin_machine::include_aligned!("../bin/say")),
+        Tree::empty().file("/say", purebin_machine::include_aligned!("../bin/say")),
     )
 }

@@ -8,6 +8,9 @@
 #![no_main]
 
 use purebin_machine::Kernel;
+use purebin_posix::fd::Fds;
+use purebin_posix::fs::{Files, Tree};
+use purebin_posix::{fd, process};
 
 purebin_machine::entry!(setup);
 
@@ -16,13 +19,13 @@ fn setup(k: &mut Kernel) {
         purebin_machine::include_aligned!("../bin/stuck"),
         &["stuck"],
     );
-    let fds = purebin_posix::fd::Fds::new(p);
-    let files = purebin_posix::fs::Files::new(fds, purebin_posix::fs::Tree::empty());
+    let fds = Fds::new(p);
+    let files = Files::new(fds, Tree::empty());
     files.export("/empty");
     files.export("/never");
     files.export_tree("/missing");
-    purebin_posix::process::startup(p);
-    purebin_posix::fd::io(p, fds);
+    process::startup(p);
+    fd::io(p, fds);
     purebin_machine::syscalls!(p, {
         OPENAT => files.openat(),
         PIPE2  => fds.pipe2(),

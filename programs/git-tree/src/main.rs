@@ -6,7 +6,13 @@
 #![no_std]
 #![no_main]
 
-use purebin_machine::{Kernel, println};
+use core::str;
+
+use purebin_fetch::download::Downloads;
+use purebin_git::Git;
+use purebin_machine::{Kernel, exit_code, println};
+use purebin_net::Net;
+use purebin_posix::fs::Var;
 
 purebin_machine::entry!(setup);
 
@@ -19,11 +25,11 @@ fn setup(k: &mut Kernel) {
     // kernel's cached runs.
     let rev = purebin_machine::kernel_arg!("rev", tracked)
         .unwrap_or("7fd1a60b01f91b314f59955a4e4d4e80d8edf11d");
-    let net = purebin_net::Net::new();
+    let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     // git comes from the Nix binary cache, when a checkout needs it.
-    let downloads = purebin_fetch::download::Downloads::new(k, cache, net);
-    let git = purebin_git::Git::new(k, downloads.nix(), net);
+    let downloads = Downloads::new(k, cache, net);
+    let git = Git::new(k, downloads.nix(), net);
     git.allow(purebin_net::outbound!("github.com", 443));
     // A commit as it is; a name (a branch, a tag) resolved on the remote
     // as of the world (the boot time unless `world=` is given).
@@ -34,7 +40,7 @@ fn setup(k: &mut Kernel) {
     };
     // The output: the checkout's status (1 if it can't be had); once
     // known, its tree.
-    k.exit_code(purebin_machine::exit_code::phases(
+    k.exit_code(exit_code::phases(
         &[purebin_run::evaluate(src)],
         move |_, _| {
             if src.failed() {
@@ -42,12 +48,12 @@ fn setup(k: &mut Kernel) {
                 return;
             }
             println!("{URL} at {}", src.commit().unwrap_or_default());
-            let tree = purebin_posix::fs::Var::tree(src);
+            let tree = Var::tree(src);
             for path in purebin_map::files(&tree) {
                 let text = tree.read(&path);
                 let text = text.as_deref().unwrap_or(b"");
                 println!("  {path} ({} bytes)", text.len());
-                for line in core::str::from_utf8(text).unwrap_or("?").lines() {
+                for line in str::from_utf8(text).unwrap_or("?").lines() {
                     println!("    {line}");
                 }
             }

@@ -23,6 +23,7 @@ use core::cell::Cell;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::process::Process;
+use crate::{kernel, process};
 
 /// The most phases one [`phases`] takes.
 pub const MAX: usize = 32;
@@ -48,7 +49,7 @@ impl Job for Process {
     }
     fn status(&self) -> Option<u32> {
         self.ended()
-            .map(|e| e.status().unwrap_or(crate::process::EXIT_ABORTED))
+            .map(|e| e.status().unwrap_or(process::EXIT_ABORTED))
     }
 }
 
@@ -69,7 +70,7 @@ pub fn phases(
     );
     let mut all = [jobs[0]; MAX];
     all[..jobs.len()].copy_from_slice(jobs);
-    crate::kernel::leak_in_frames(Phases {
+    kernel::leak_in_frames(Phases {
         jobs: all,
         len: jobs.len(),
         report,

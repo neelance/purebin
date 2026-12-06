@@ -10,10 +10,14 @@
 
 extern crate alloc;
 
+use alloc::string::String;
+
 use purebin_graph::ExitCode;
-use purebin_machine::{Kernel, println};
-use purebin_posix::fs::{Tree, Var};
-use purebin_run::{Run, Tool};
+use purebin_machine::{Kernel, Process, println};
+use purebin_posix::fd::Fds;
+use purebin_posix::fs::{Files, Tree, Var};
+use purebin_posix::{fd, fs, mem, process};
+use purebin_run::{Run, Tool, graph};
 use purebin_timeline::Timeline;
 
 purebin_machine::entry!(setup);
@@ -24,12 +28,8 @@ fn show(name: &str, run: &'static Run) {
         .output()
         .tree()
         .read("/in.txt")
-        .map(|b| {
-            alloc::string::String::from_utf8_lossy(&b[..])
-                .trim_end()
-                .into()
-        })
-        .unwrap_or(alloc::string::String::from("-"));
+        .map(|b| String::from_utf8_lossy(&b[..]).trim_end().into())
+        .unwrap_or(String::from("-"));
     println!(
         "   {name}: status {:?}, executed {}x, output {out}",
         run.status(),
@@ -53,10 +53,10 @@ fn setup(k: &mut Kernel) {
     let check = copy.run(args, &[input.into()]);
     let checked = check.output();
     let strict = copy.run(args, &[checked.into()]);
-    let lenient = copy.run(args, &[purebin_posix::fs::last_ready(checked).into()]);
+    let lenient = copy.run(args, &[fs::last_ready(checked).into()]);
     // Known once all three succeeded, or as soon as one failed (strict
     // then waits: its status stays unknown).
-    let all = purebin_run::graph::first_failure(&[check, strict, lenient]);
+    let all = graph::first_failure(&[check, strict, lenient]);
     k.exit_code(purebin_run::evaluate(purebin_timeline::steps(
         all,
         input.len(),
@@ -72,14 +72,10 @@ fn setup(k: &mut Kernel) {
 }
 
 /// What the C program here (musl, stdio) calls, of process `p`.
-fn c_syscalls(
-    p: &purebin_machine::Process,
-    fds: &'static purebin_posix::fd::Fds,
-    files: &'static purebin_posix::fs::Files,
-) {
-    purebin_posix::process::startup(p);
-    purebin_posix::mem::heap(p);
-    purebin_posix::fd::io(p, fds);
+fn c_syscalls(p: &Process, fds: &'static Fds, files: &'static Files) {
+    process::startup(p);
+    mem::heap(p);
+    fd::io(p, fds);
     purebin_machine::syscalls!(p, {
         OPENAT => files.openat(),
     });

@@ -4,11 +4,12 @@
 //! when the kernel boots. CPU-time clocks report time since boot.
 
 use core::arch::asm;
+use core::ptr;
 
 use purebin_machine::args::UserPtr;
 use purebin_machine::clock::{BOOT_EPOCH, uptime_ns};
-use purebin_machine::handler;
 use purebin_machine::syscall::{Errno, SysResult};
+use purebin_machine::{Ctx, handler};
 
 /// `struct timespec { i64 tv_sec; i64 tv_nsec; }`
 pub type Timespec = [u64; 2];
@@ -46,12 +47,7 @@ handler! {
 }
 
 /// `clock_gettime`, `CLOCK_REALTIME` from the host if `host`.
-fn get_time(
-    ctx: &mut purebin_machine::Ctx<'_>,
-    clock: i32,
-    tp: UserPtr<Timespec>,
-    host: bool,
-) -> SysResult {
+fn get_time(ctx: &mut Ctx<'_>, clock: i32, tp: UserPtr<Timespec>, host: bool) -> SysResult {
     let ns = match clock {
         0 | 5 => realtime_ns(ctx, host),      // REALTIME, REALTIME_COARSE
         1 | 2 | 3 | 4 | 6 | 7 => uptime_ns(), // MONOTONIC*, *CPUTIME, BOOTTIME
@@ -63,7 +59,7 @@ fn get_time(
 
 /// `gettimeofday`, from the host if `host`.
 fn time_of_day(
-    ctx: &mut purebin_machine::Ctx<'_>,
+    ctx: &mut Ctx<'_>,
     tv: UserPtr<Timespec>,
     tz: UserPtr<[i32; 2]>,
     host: bool,
@@ -81,7 +77,7 @@ fn time_of_day(
 /// `CLOCK_REALTIME` now (ns since 1970): the host's real time if `host`
 /// (the program then reads it: [`realtime_base_ns`]), else from
 /// [`BOOT_EPOCH`].
-fn realtime_ns(ctx: &mut purebin_machine::Ctx<'_>, host: bool) -> u64 {
+fn realtime_ns(ctx: &mut Ctx<'_>, host: bool) -> u64 {
     if host {
         ctx.process().host_clock = true;
         host_unix_ns()
@@ -125,7 +121,7 @@ pub fn host_unix_ns() -> u64 {
     use core::sync::atomic::Ordering::Relaxed;
     static BASE: AtomicU64 = AtomicU64::new(0);
     if BASE.load(Relaxed) == 0 {
-        let secs = unsafe { core::ptr::read_volatile(0x0901_0000 as *const u32) } as u64;
+        let secs = unsafe { ptr::read_volatile(0x0901_0000 as *const u32) } as u64;
         BASE.store(
             (secs * 1_000_000_000).saturating_sub(uptime_ns()).max(1),
             Relaxed,

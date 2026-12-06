@@ -6,8 +6,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use purebin_graph::Node;
-use purebin_machine::Ended;
 use purebin_machine::syscall::Errno;
+use purebin_machine::{Ended, hash};
+use purebin_posix::fs;
 use purebin_posix::fs::{Reads, Tree};
 
 /// What a run is looked up and stored under: its tool, arguments and
@@ -44,7 +45,7 @@ impl Set {
     /// The set `text`, hashed.
     pub fn new(text: Rc<[u8]>) -> Set {
         Set {
-            hash: purebin_machine::hash::sha256(&text),
+            hash: hash::sha256(&text),
             text,
         }
     }
@@ -146,7 +147,7 @@ static mut ENGINE: &'static dyn Engine = &Plain;
 pub fn use_engine(engine: &'static dyn Engine) {
     // SAFETY: one CPU; the kernel never runs concurrently with itself.
     unsafe { ENGINE = engine };
-    purebin_posix::fs::keep_parts_with(|tree, path| self::engine().keep_at(tree, path));
+    fs::keep_parts_with(|tree, path| self::engine().keep_at(tree, path));
 }
 
 pub(crate) fn engine() -> &'static dyn Engine {

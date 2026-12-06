@@ -4,7 +4,11 @@
 #![no_std]
 #![no_main]
 
+use purebin_host::Host;
 use purebin_machine::Kernel;
+use purebin_posix::fd::Fds;
+use purebin_posix::fs::{Files, Tree};
+use purebin_posix::{fd, mem, process};
 
 purebin_machine::entry!(setup);
 
@@ -15,17 +19,14 @@ fn setup(k: &mut Kernel) {
     );
 
     // `/` in RAM, the host directory at /app.
-    let root = purebin_posix::fs::Tree::empty();
-    let fds = purebin_posix::fd::Fds::new(p);
-    let files = purebin_posix::fs::Files::new(fds, root);
-    files.mount_read_only(
-        "/app",
-        purebin_host::Host::new(purebin_host::host_dir!("../share")),
-    );
+    let root = Tree::empty();
+    let fds = Fds::new(p);
+    let files = Files::new(fds, root);
+    files.mount_read_only("/app", Host::new(purebin_host::host_dir!("../share")));
 
-    purebin_posix::process::startup(p);
-    purebin_posix::mem::heap(p);
-    purebin_posix::fd::io(p, fds);
+    process::startup(p);
+    mem::heap(p);
+    fd::io(p, fds);
     purebin_machine::syscalls!(p, {
         READLINKAT => files.readlinkat(),
         OPENAT     => files.openat(),

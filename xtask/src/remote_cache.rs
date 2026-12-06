@@ -10,12 +10,16 @@
 //! as they are, records as action results whose `stdout_raw` holds them
 //! (how the kernel's proxy stores them).
 
+use std::fs::File;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
+use std::{fs, thread};
+
+use crate::stop;
 
 /// The running bazel-remote: its gRPC and HTTP ports.
 pub(crate) struct Remote {
@@ -44,8 +48,8 @@ fn free_port() -> Result<u16, String> {
 fn start(cache_dir: &Path) -> Result<Remote, String> {
     let (grpc, http) = (free_port()?, free_port()?);
     let dir = cache_dir.join("bazel-remote");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let log = std::fs::File::create(cache_dir.join("bazel-remote.log"))
+    fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let log = File::create(cache_dir.join("bazel-remote.log"))
         .map_err(|e| format!("bazel-remote.log: {e}"))?;
     let child = Command::new("bazel-remote")
         .arg("--dir")
@@ -58,7 +62,7 @@ fn start(cache_dir: &Path) -> Result<Remote, String> {
         .stderr(log)
         .spawn()
         .map_err(|e| format!("could not start bazel-remote (brew install bazel-remote): {e}"))?;
-    crate::stop::child(child.id());
+    stop::child(child.id());
     *CHILD.lock().unwrap() = Some(child);
     let deadline = Instant::now() + Duration::from_secs(20);
     while TcpStream::connect(("127.0.0.1", grpc)).is_err()
@@ -70,7 +74,7 @@ fn start(cache_dir: &Path) -> Result<Remote, String> {
                 cache_dir.join("bazel-remote.log").display()
             ));
         }
-        std::thread::sleep(Duration::from_millis(20));
+        thread::sleep(Duration::from_millis(20));
     }
     eprintln!("[xtask] remote cache: bazel-remote, gRPC on 127.0.0.1:{grpc}");
     Ok(Remote { grpc, http })
@@ -81,7 +85,7 @@ pub(crate) fn stop() {
     if let Some(mut c) = CHILD.lock().unwrap().take() {
         let _ = c.kill();
         let _ = c.wait();
-        crate::stop::forget_child(c.id());
+        stop::forget_child(c.id());
     }
 }
 

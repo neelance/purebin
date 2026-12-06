@@ -12,10 +12,16 @@
 
 extern crate alloc;
 
+use alloc::vec::Vec;
+use core::str;
+
 use purebin_graph::ExitCode;
-use purebin_machine::{Kernel, println};
-use purebin_posix::fs::{Item, Tree, Var};
+use purebin_machine::{Kernel, Process, println};
+use purebin_posix::fd::Fds;
+use purebin_posix::fs::{Files, Item, Tree, Var};
+use purebin_posix::{fd, process};
 use purebin_run::Tool;
+use purebin_timeline::Timeline;
 
 purebin_machine::entry!(setup);
 
@@ -25,11 +31,10 @@ fn show(name: &str, tree: &Tree) {
     for (path, item) in tree.walk() {
         match item {
             Item::Dir => println!("  {path}/"),
-            Item::File { bytes, .. } => println!(
-                "  {path}: {:?}",
-                core::str::from_utf8(&bytes).unwrap_or("?")
-            ),
-            Item::Link(t) => println!("  {path} -> {}", core::str::from_utf8(&t).unwrap_or("?")),
+            Item::File { bytes, .. } => {
+                println!("  {path}: {:?}", str::from_utf8(&bytes).unwrap_or("?"))
+            }
+            Item::Link(t) => println!("  {path} -> {}", str::from_utf8(&t).unwrap_or("?")),
         }
     }
 }
@@ -43,8 +48,7 @@ fn setup(k: &mut Kernel) {
         .dir("/out");
     // The second version changes only what the program never reads.
     let edited = input.file("/keep/c.txt", b"c, edited\n");
-    let input =
-        purebin_timeline::Timeline::new(&[("the input", input), ("/keep/c.txt edited", edited)]);
+    let input = Timeline::new(&[("the input", input), ("/keep/c.txt edited", edited)]);
     let tool = Tool::new(k, "/bin/change", &["/"], c_syscalls).files(
         "/bin",
         Tree::empty().file(
@@ -71,7 +75,7 @@ fn setup(k: &mut Kernel) {
                         .walk()
                         .iter()
                         .map(|(p, _)| p.as_str())
-                        .collect::<alloc::vec::Vec<_>>()
+                        .collect::<Vec<_>>()
                 );
                 show("the input with it overlaid", &overlaid);
             } else {
@@ -86,13 +90,9 @@ fn setup(k: &mut Kernel) {
 }
 
 /// What the C program here (musl) calls, of process `p`.
-fn c_syscalls(
-    p: &'static purebin_machine::Process,
-    fds: &'static purebin_posix::fd::Fds,
-    files: &'static purebin_posix::fs::Files,
-) {
-    purebin_posix::process::startup(p);
-    purebin_posix::fd::io(p, fds);
+fn c_syscalls(p: &'static Process, fds: &'static Fds, files: &'static Files) {
+    process::startup(p);
+    fd::io(p, fds);
     purebin_machine::syscalls!(p, {
         OPENAT   => files.openat(),
         UNLINKAT => files.unlinkat(),

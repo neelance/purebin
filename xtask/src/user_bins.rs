@@ -16,6 +16,8 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
+use std::{env, fs, thread};
 
 use crate::{hex, relative, root};
 
@@ -27,7 +29,7 @@ pub(crate) fn build_all() -> Result<(), String> {
     let root = root();
     let mut stale = Vec::new();
     for parent in ["programs", "crates"] {
-        let Ok(entries) = std::fs::read_dir(root.join(parent)) else {
+        let Ok(entries) = fs::read_dir(root.join(parent)) else {
             continue;
         };
         for e in entries.flatten() {
@@ -40,7 +42,7 @@ pub(crate) fn build_all() -> Result<(), String> {
                 continue;
             }
             let hash = sources_hash(&dir.join("user"));
-            if std::fs::read_to_string(dir.join("bin").join(STAMP))
+            if fs::read_to_string(dir.join("bin").join(STAMP))
                 .ok()
                 .as_deref()
                 != Some(hash.as_str())
@@ -60,10 +62,10 @@ pub(crate) fn build_all() -> Result<(), String> {
         if stale.len() == 1 { "y" } else { "ies" },
         names.join(", ")
     );
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
-    let queue = std::sync::Mutex::new(stale.into_iter());
-    let failures = std::sync::Mutex::new(Vec::new());
-    std::thread::scope(|s| {
+    let threads = thread::available_parallelism().map_or(4, |n| n.get());
+    let queue = Mutex::new(stale.into_iter());
+    let failures = Mutex::new(Vec::new());
+    thread::scope(|s| {
         for _ in 0..threads {
             s.spawn(|| {
                 loop {
@@ -95,7 +97,7 @@ pub(crate) fn build_all() -> Result<(), String> {
 /// then writes the stamp.
 fn build_one(dir: &Path, hash: &str) -> Result<(), String> {
     let (bin, user) = (dir.join("bin"), dir.join("user"));
-    std::fs::create_dir_all(&bin).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&bin).map_err(|e| e.to_string())?;
     if user.join("build.sh").is_file() {
         let out = own_cargo(Command::new("sh").arg(user.join("build.sh")))
             .output()
@@ -112,13 +114,13 @@ fn build_one(dir: &Path, hash: &str) -> Result<(), String> {
     } else {
         build_c(dir)?;
     }
-    std::fs::write(bin.join(STAMP), hash).map_err(|e| e.to_string())
+    fs::write(bin.join(STAMP), hash).map_err(|e| e.to_string())
 }
 
 /// `cmd` with cargo working on its own project (`user/`, its own
 /// workspace and target), not xtask's.
 fn own_cargo(cmd: &mut Command) -> &mut Command {
-    for (k, _) in std::env::vars() {
+    for (k, _) in env::vars() {
         if k.starts_with("CARGO_") && k != "CARGO_HOME" {
             cmd.env_remove(&k);
         }
@@ -178,7 +180,7 @@ fn build_rust(dir: &Path) -> Result<(), String> {
 
 /// The C files in `user` (`<name>.c`), sorted.
 fn c_sources(user: &Path) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(user).map_or_else(
+    let mut files: Vec<PathBuf> = fs::read_dir(user).map_or_else(
         |_| Vec::new(),
         |d| {
             d.flatten()
@@ -263,14 +265,14 @@ fn sources_hash(user: &Path) -> String {
     for (rel, path) in files {
         h.update(rel.as_bytes());
         h.update([0]);
-        h.update(std::fs::read(&path).unwrap_or_default());
+        h.update(fs::read(&path).unwrap_or_default());
         h.update([0]);
     }
     hex(&h.finalize())
 }
 
 fn collect(base: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for e in entries.flatten() {

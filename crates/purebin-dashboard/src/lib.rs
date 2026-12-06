@@ -38,10 +38,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use purebin_machine::Kernel;
+use purebin_machine::{Kernel, clock};
 use purebin_net::{Net, Sockets};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Generated, Tree};
+use purebin_posix::process;
 use purebin_run::Run;
 use purebin_run::execution::State as ExecutionState;
 use serde::Serialize;
@@ -79,7 +80,7 @@ pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static Dashboard {
     let files = Files::new(fds, Tree::empty());
     files.mount("/state", state);
     Sockets::new(net, fds).register(p);
-    purebin_posix::process::rust_std(p, fds);
+    process::rust_std(p, fds);
     purebin_machine::syscalls!(p, {
         // Connections are closed after each response; a panic message goes
         // to stderr.
@@ -161,7 +162,7 @@ impl Dashboard {
             .map(|&(label, port)| Link { label, port })
             .collect();
         json(&State {
-            uptime_ms: purebin_machine::clock::uptime_ns() / 1_000_000,
+            uptime_ms: clock::uptime_ns() / 1_000_000,
             runs,
             links,
         })

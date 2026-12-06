@@ -50,11 +50,14 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, OnceCell, RefCell};
+use core::ops::Range;
+use core::str;
 use core::task::Poll;
 
-use purebin_graph::Node;
+use purebin_cache::{Cache, Lookup};
+use purebin_graph::{Node, Step};
 use purebin_machine::hash::{hex, sha256};
-use purebin_machine::{Bytes, Subsystem};
+use purebin_machine::{Bytes, Subsystem, record, subsystem};
 use purebin_posix::fs::{Tree, TreeBuilder, Var};
 
 use crate::download::{Downloads, Fetch, Hash};
@@ -77,13 +80,13 @@ impl NixPrefetch {
             "nix: store path too long for a prefetch record"
         );
         NixPrefetch {
-            path: purebin_machine::record::padded(path),
+            path: record::padded(path),
         }
     }
 
     /// The store path.
     pub fn path(&self) -> &str {
-        purebin_machine::record::unpadded(&self.path)
+        record::unpadded(&self.path)
     }
 }
 
@@ -118,7 +121,7 @@ struct StorePath {
     phase: Cell<Phase>,
     fetch: RefCell<Option<Rc<Fetch>>>,
     /// Its decompressed NAR looked up in the cache (`Cached`).
-    lookup: RefCell<Option<Rc<purebin_cache::Lookup>>>,
+    lookup: RefCell<Option<Rc<Lookup>>>,
     info: RefCell<Option<NarInfo>>,
     /// Its files once unpacked: a tree whose root holds `base`.
     tree: RefCell<Option<Tree>>,
@@ -151,7 +154,7 @@ impl Nix {
             paths: RefCell::default(),
             closures: RefCell::default(),
         }));
-        purebin_machine::subsystem::register_subsystem(nix);
+        subsystem::register_subsystem(nix);
         nix
     }
 
@@ -208,7 +211,7 @@ impl Nix {
 
     /// The cache its downloads use.
     #[doc(hidden)]
-    pub fn cache(&self) -> &'static purebin_cache::Cache {
+    pub fn cache(&self) -> &'static Cache {
         self.downloads.cache()
     }
 
@@ -471,12 +474,12 @@ impl Node for Closure {
     }
     /// Needed: fetch it (the store does the work, `Nix`'s idle, while it
     /// waits for the downloads).
-    fn advance(&self) -> purebin_graph::Step {
+    fn advance(&self) -> Step {
         self.fetch();
         if self.failed() {
-            purebin_graph::Step::Waits
+            Step::Waits
         } else {
-            purebin_graph::Step::WaitsOutside
+            Step::WaitsOutside
         }
     }
 }
@@ -618,7 +621,7 @@ struct NarInfo {
 
 impl NarInfo {
     fn parse(data: &[u8]) -> Option<NarInfo> {
-        let text = core::str::from_utf8(data).ok()?;
+        let text = str::from_utf8(data).ok()?;
         let mut f: BTreeMap<&str, &str> = BTreeMap::new();
         let mut sigs = Vec::new();
         for line in text.lines() {
@@ -787,7 +790,7 @@ enum Entry {
     /// `data`: where its contents are in the NAR.
     File {
         at: String,
-        data: core::ops::Range<usize>,
+        data: Range<usize>,
     },
     Symlink(String, Vec<u8>),
 }
@@ -805,7 +808,7 @@ impl<'a> NarReader<'a> {
     }
 
     /// Where the next string's bytes are (and skips it).
-    fn range(&mut self) -> Result<core::ops::Range<usize>, &'static str> {
+    fn range(&mut self) -> Result<Range<usize>, &'static str> {
         let len = self.nar.get(self.pos..self.pos + 8).ok_or("truncated")?;
         let len = u64::from_le_bytes(len.try_into().unwrap()) as usize;
         let start = self.pos + 8;
@@ -871,8 +874,7 @@ impl<'a> NarReader<'a> {
                             self.expect(b"node")?;
                             self.node(&format!(
                                 "{at}/{}",
-                                core::str::from_utf8(name)
-                                    .map_err(|_| "a name that isn't UTF-8")?
+                                str::from_utf8(name).map_err(|_| "a name that isn't UTF-8")?
                             ))?;
                             self.expect(b")")?;
                         }

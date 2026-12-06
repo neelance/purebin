@@ -87,13 +87,18 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
+use core::{mem, ptr, str};
 
+use purebin_machine::process::Label;
 use purebin_machine::syscall::{Ctx, Errno};
 use purebin_machine::thread::OnWake;
-use purebin_machine::{Ended, Kernel, Process, Program, Subsystem, UserPtr, handler};
+use purebin_machine::{
+    Bytes, Ended, Kernel, Process, Program, Subsystem, UserPtr, handler, subsystem, syscall,
+};
 
 use crate::fd::Fds;
 use crate::fs::{Files, Mounted};
+use crate::thread;
 
 type Setup = Rc<dyn Fn(&'static Process, &'static Fds, &'static Files)>;
 type OnExec = Rc<dyn Fn(&Exec) -> Decision>;
@@ -153,15 +158,12 @@ impl Exec {
     /// harness's file systems; a link isn't followed: `None`); `None` for
     /// anything else (a binary). As Linux does it, but the harness then
     /// decides what runs: `e.script(sh, interpreter)`.
-    pub fn interpreter(
-        &self,
-        contents: impl Fn(&str) -> Option<purebin_machine::Bytes>,
-    ) -> Option<String> {
+    pub fn interpreter(&self, contents: impl Fn(&str) -> Option<Bytes>) -> Option<String> {
         let data = contents(&self.full)?;
         let line = data.as_slice().strip_prefix(b"#!")?;
         let line = &line[..line.iter().position(|&b| b == b'\n').unwrap_or(line.len())];
         Some(String::from(
-            core::str::from_utf8(line).ok()?.split_whitespace().next()?,
+            str::from_utf8(line).ok()?.split_whitespace().next()?,
         ))
     }
     /// Runs the script at this path with `interpreter` (`sh`): argv
@@ -210,7 +212,7 @@ impl Processes {
             procs: RefCell::default(),
             tables: RefCell::default(),
         }));
-        purebin_machine::subsystem::register_subsystem(p);
+        subsystem::register_subsystem(p);
         p
     }
 
@@ -291,7 +293,7 @@ impl Processes {
     pub fn started(&'static self, p: &'static Process, fds: &'static Fds, files: &'static Files) {
         self.tables.borrow_mut().push(fds);
         let mut procs = self.procs.borrow_mut();
-        match procs.iter_mut().find(|q| core::ptr::eq(q.process, p)) {
+        match procs.iter_mut().find(|q| ptr::eq(q.process, p)) {
             Some(q) => q.files = files,
             None => procs.push(Proc {
                 process: p,
@@ -307,7 +309,7 @@ impl Processes {
         self.procs
             .borrow()
             .iter()
-            .find(|q| core::ptr::eq(q.process, p))
+            .find(|q| ptr::eq(q.process, p))
             .map(|q| q.files)
     }
 
@@ -320,7 +322,7 @@ impl Processes {
         let mut kinds = self.kinds.borrow_mut();
         let kind = kinds
             .iter_mut()
-            .find(|k| core::ptr::eq(k.program, program))
+            .find(|k| ptr::eq(k.program, program))
             .expect("on_exec: a program from Processes::program, program_at or adopt");
         kind.on_exec = Some(Rc::new(handler));
         self
@@ -330,7 +332,7 @@ impl Processes {
         self.kinds
             .borrow()
             .iter()
-            .find(|k| core::ptr::eq(k.program, program))
+            .find(|k| ptr::eq(k.program, program))
             .map(|k| k.setup.clone())
     }
 
@@ -341,7 +343,7 @@ impl Processes {
             .borrow()
             .iter()
             .copied()
-            .find(|f| f.is_for(p) && !not.is_some_and(|n| core::ptr::eq(*f, n)))
+            .find(|f| f.is_for(p) && !not.is_some_and(|n| ptr::eq(*f, n)))
     }
 
     /// An image for a process of `setup`'s program: a descriptor table,
@@ -410,7 +412,7 @@ pub mod handlers {
         /// `CLONE_PARENT_SETTID` (glibc's fork) as on Linux.
         pub fn clone(this: &Processes, ctx, flags: u64, stack: u64, parent_tid: UserPtr<u32>, tls: u64, child_tid: UserPtr<u32>) -> SysResult {
             if flags & CLONE_THREAD != 0 {
-                return crate::thread::spawn_thread(ctx, flags, stack, parent_tid, tls, child_tid);
+                return thread::spawn_thread(ctx, flags, stack, parent_tid, tls, child_tid);
             }
             let vfork = flags & (CLONE_VM | CLONE_VFORK) == CLONE_VM | CLONE_VFORK;
             let fork = flags & (CLONE_VM | CLONE_VFORK) == 0;
@@ -422,7 +424,7 @@ pub mod handlers {
             let (Some(setup), Some(pfds), Some(files)) = (this.setup_of(parent.program()), this.fds_of(parent, None), this.files_of(parent)) else {
                 return Err(ctx.unsupported(Errno::ENOSYS, format_args!("a child of a program not made by purebin_posix::spawn::Processes")));
             };
-            let frame = crate::thread::child_frame(ctx, stack);
+            let frame = thread::child_frame(ctx, stack);
             let set_up = |c: &'static Process| this.set_up_image(c, &setup, files);
             let start = |c: &'static Process| this.fds_of(c, None).expect("the child's table").inherit_from(pfds, false);
             let child = if vfork { parent.fork_vm(frame, set_up, start) } else { parent.fork(frame, set_up, start) };
@@ -477,14 +479,14 @@ pub mod handlers {
                     }
                 }
             }
-            let on_exec = this.kinds.borrow().iter().find(|k| core::ptr::eq(k.program, me.program())).and_then(|k| k.on_exec.clone());
+            let on_exec = this.kinds.borrow().iter().find(|k| ptr::eq(k.program, me.program())).and_then(|k| k.on_exec.clone());
             let decision = match on_exec {
                 Some(f) => f(&e),
                 None => Decision::Refuse(Errno::EACCES),
             };
             let (program, run_as) = match decision {
                 Decision::Refuse(err) => {
-                    purebin_machine::klog!("{}exec {path}: refused ({})", purebin_machine::process::Label, purebin_machine::syscall::errno_name(err));
+                    purebin_machine::klog!("{}exec {path}: refused ({})", Label, syscall::errno_name(err));
                     return Err(err);
                 }
                 Decision::Run(t) => (t, None),
@@ -505,13 +507,13 @@ pub mod handlers {
                 0 => String::new(),
                 n => alloc::format!(" (+{n} more)"),
             };
-            purebin_machine::klog!("{}exec {path} {:?}{more}: runs {}{}", purebin_machine::process::Label, &args[..args.len().min(SHOWN)], program.name(), run_as.as_ref().map_or(String::new(), |a| alloc::format!(" as {a:?}")));
+            purebin_machine::klog!("{}exec {path} {:?}{more}: runs {}{}", Label, &args[..args.len().min(SHOWN)], program.name(), run_as.as_ref().map_or(String::new(), |a| alloc::format!(" as {a:?}")));
             let argv: Vec<&str> = run_as.as_ref().unwrap_or(&e.argv).iter().map(String::as_str).collect();
             me.exec(program, &argv, &e.env(), |p| this.set_up_image(p, &setup, files), |p| this.fds_of(p, Some(old)).expect("the new image's table").inherit_from(old, true));
             let vfork_parent = {
                 let mut procs = this.procs.borrow_mut();
-                let q = procs.iter_mut().find(|q| core::ptr::eq(q.process, me)).expect("a known process");
-                core::mem::take(&mut q.vfork)
+                let q = procs.iter_mut().find(|q| ptr::eq(q.process, me)).expect("a known process");
+                mem::take(&mut q.vfork)
             };
             if vfork_parent {
                 purebin_machine::thread::wake(vfork_key(me), 1);
@@ -620,7 +622,7 @@ pub mod handlers {
                 return Err(Errno::EINVAL);
             }
             let me = ctx.caller();
-            let child = this.procs.borrow().iter().find(|q| q.parent.is_some_and(|p| core::ptr::eq(p, me)) && q.process.pid() == pid as u64).map(|q| q.process);
+            let child = this.procs.borrow().iter().find(|q| q.parent.is_some_and(|p| ptr::eq(p, me)) && q.process.pid() == pid as u64).map(|q| q.process);
             let Some(child) = child.filter(|c| c.is_running()) else { return Err(Errno::ESRCH) };
             if sig != 0 {
                 child.kill(sig);
@@ -633,7 +635,7 @@ pub mod handlers {
         /// `getppid()`: the parent's pid; 0 for a program started at boot.
         pub fn getppid(this: &Processes, ctx) -> SysResult {
             let me = ctx.caller();
-            Ok(this.procs.borrow().iter().find(|q| core::ptr::eq(q.process, me)).and_then(|q| q.parent).map_or(0, |p| p.pid()))
+            Ok(this.procs.borrow().iter().find(|q| ptr::eq(q.process, me)).and_then(|q| q.parent).map_or(0, |p| p.pid()))
         }
     }
 }
@@ -650,7 +652,7 @@ impl Processes {
         let mine: Vec<&Proc> = procs
             .iter()
             .filter(|q| {
-                q.parent.is_some_and(|p| core::ptr::eq(p, me))
+                q.parent.is_some_and(|p| ptr::eq(p, me))
                     && pid.is_none_or(|pid| q.process.pid() == pid)
             })
             .collect();
@@ -666,7 +668,7 @@ impl Processes {
     fn reap(&self, child: &'static Process) {
         self.procs
             .borrow_mut()
-            .retain(|q| !core::ptr::eq(q.process, child));
+            .retain(|q| !ptr::eq(q.process, child));
         child.release();
     }
 }
@@ -677,10 +679,10 @@ impl Subsystem for Processes {
     fn process_exited(&self, process: &'static Process) {
         let (parent, vfork) = {
             let mut procs = self.procs.borrow_mut();
-            let Some(q) = procs.iter_mut().find(|q| core::ptr::eq(q.process, process)) else {
+            let Some(q) = procs.iter_mut().find(|q| ptr::eq(q.process, process)) else {
                 return;
             };
-            (q.parent, core::mem::take(&mut q.vfork))
+            (q.parent, mem::take(&mut q.vfork))
         };
         if vfork {
             purebin_machine::thread::wake(vfork_key(process), 1);

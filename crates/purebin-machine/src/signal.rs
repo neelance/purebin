@@ -25,9 +25,13 @@
 //! Shortcuts: no `sigaltstack` (`SA_ONSTACK` runs on the thread's
 //! stack); the `siginfo` holds the signal's number only.
 
-use crate::process::Process;
+use core::{fmt, slice};
+
+use crate::process::{Label, Process};
+use crate::simd::FpState;
 use crate::syscall::{Ctx, Errno, SysResult};
 use crate::trap::TrapFrame;
+use crate::{mmu, process, simd, syscall, thread};
 
 /// `SA_RESTORER`: `restorer` is where the handler returns.
 pub const SA_RESTORER: u64 = 0x0400_0000;
@@ -70,8 +74,8 @@ impl Default for Actions {
     }
 }
 
-impl core::fmt::Debug for Actions {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl fmt::Debug for Actions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_map()
             .entries(
                 self.0
@@ -121,7 +125,7 @@ impl Process {
             )
         };
         if handler != SIG_DFL && handler != SIG_IGN {
-            crate::thread::interrupt(index, pid, bit(sig));
+            thread::interrupt(index, pid, bit(sig));
         }
     }
 }
@@ -156,10 +160,10 @@ fn get(frame: &[u8], at: usize) -> u64 {
 
 /// User memory `va..va+len`, writable, in the running process's space.
 fn user_mut(va: u64, len: usize) -> Option<&'static mut [u8]> {
-    crate::mmu::fault_in_range(va as usize, len);
-    crate::mmu::make_writable(va as usize, len);
-    crate::mmu::is_user_range_mapped(va as usize, len)
-        .then(|| unsafe { core::slice::from_raw_parts_mut(va as *mut u8, len) })
+    mmu::fault_in_range(va as usize, len);
+    mmu::make_writable(va as usize, len);
+    mmu::is_user_range_mapped(va as usize, len)
+        .then(|| unsafe { slice::from_raw_parts_mut(va as *mut u8, len) })
 }
 
 /// Runs the handler of signal `sig` on the running thread, whose
@@ -168,7 +172,7 @@ fn user_mut(va: u64, len: usize) -> Option<&'static mut [u8]> {
 /// signals blocked from now on; `None` if the frame couldn't be written
 /// (no stack left), and the process was ended.
 pub(crate) fn deliver(frame: &mut TrapFrame, sig: u32, blocked: u64) -> Option<u64> {
-    let p = crate::process::current_process();
+    let p = process::current_process();
     let action = {
         let mut s = p.state();
         let slot = &mut s.process.signals.0[sig as usize - 1];
@@ -185,7 +189,7 @@ pub(crate) fn deliver(frame: &mut TrapFrame, sig: u32, blocked: u64) -> Option<u
     let Some(f) = user_mut(base, FRAME_SIZE) else {
         crate::klog!(
             "{}signal {sig}: no room on the stack at {:#x} for its frame; ending the process",
-            crate::process::Label,
+            Label,
             frame.sp
         );
         p.kill(11);
@@ -201,8 +205,8 @@ pub(crate) fn deliver(frame: &mut TrapFrame, sig: u32, blocked: u64) -> Option<u
     put(f, SC_SP, frame.sp);
     put(f, SC_PC, frame.pc);
     put(f, SC_PSTATE, frame.pstate);
-    let mut fp = crate::simd::FpState::ZERO;
-    crate::simd::save_program(&mut fp);
+    let mut fp = FpState::ZERO;
+    simd::save_program(&mut fp);
     f[FPSIMD..FPSIMD + 4].copy_from_slice(&FPSIMD_MAGIC.to_le_bytes());
     f[FPSIMD + 4..FPSIMD + 8].copy_from_slice(&(FPSIMD_SIZE as u32).to_le_bytes());
     f[FPSIMD + 8..FPSIMD + 12].copy_from_slice(&(fp.fpsr as u32).to_le_bytes());
@@ -219,14 +223,14 @@ pub(crate) fn deliver(frame: &mut TrapFrame, sig: u32, blocked: u64) -> Option<u
             f[TRAMPOLINE + 4 * i..TRAMPOLINE + 4 * i + 4].copy_from_slice(&insn.to_le_bytes());
         }
         let at = base as usize + TRAMPOLINE;
-        crate::mmu::sync_icache(at, at + 8);
+        mmu::sync_icache(at, at + 8);
         at as u64
     };
-    if crate::syscall::TRACE {
+    if syscall::TRACE {
         crate::klog!(
             "{}[t{}] signal {sig}: handler {:#x}",
-            crate::process::Label,
-            crate::thread::current_tid(),
+            Label,
+            thread::current_tid(),
             action.handler
         );
     }
@@ -257,7 +261,7 @@ pub fn rt_sigreturn(ctx: &mut Ctx<'_>) -> SysResult {
     else {
         crate::klog!(
             "{}rt_sigreturn: no signal frame at sp {:#x}; ending the process",
-            crate::process::Label,
+            Label,
             base
         );
         p.kill(11);
@@ -267,13 +271,13 @@ pub fn rt_sigreturn(ctx: &mut Ctx<'_>) -> SysResult {
     if magic != FPSIMD_MAGIC {
         crate::klog!(
             "{}rt_sigreturn: the frame at {:#x} has no FP/SIMD record; ending the process",
-            crate::process::Label,
+            Label,
             base
         );
         p.kill(11);
         return Err(Errno::EFAULT);
     }
-    let mut fp = crate::simd::FpState::ZERO;
+    let mut fp = FpState::ZERO;
     fp.fpsr = u32::from_le_bytes(f[FPSIMD + 8..FPSIMD + 12].try_into().unwrap()) as u64;
     fp.fpcr = u32::from_le_bytes(f[FPSIMD + 12..FPSIMD + 16].try_into().unwrap()) as u64;
     for (i, q) in fp.q.iter_mut().enumerate() {
@@ -283,13 +287,13 @@ pub fn rt_sigreturn(ctx: &mut Ctx<'_>) -> SysResult {
                 .unwrap(),
         );
     }
-    crate::simd::load_program(&fp);
+    simd::load_program(&fp);
     for (i, x) in ctx.frame.x.iter_mut().enumerate() {
         *x = get(f, SC_REGS + 8 * i);
     }
     ctx.frame.sp = get(f, SC_SP);
     ctx.frame.pc = get(f, SC_PC);
     ctx.frame.pstate = get(f, SC_PSTATE) & 0xf000_0000; // its flags only: EL0, nothing masked
-    crate::thread::set_blocked(get(f, UC_SIGMASK));
+    thread::set_blocked(get(f, UC_SIGMASK));
     Ok(ctx.frame.x[0]) // the result written over x0 is its own
 }

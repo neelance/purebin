@@ -5,6 +5,10 @@
 #![no_main]
 
 use purebin_machine::Kernel;
+use purebin_net::{Net, Sockets};
+use purebin_posix::fd::Fds;
+use purebin_posix::poll::Poll;
+use purebin_posix::{fd, process, signal};
 
 purebin_machine::entry!(setup);
 
@@ -14,16 +18,16 @@ fn setup(k: &mut Kernel) {
         &["sockets"],
     );
 
-    let fds = purebin_posix::fd::Fds::new(p);
-    let poll = purebin_posix::poll::Poll::new(fds);
+    let fds = Fds::new(p);
+    let poll = Poll::new(fds);
     // A network namespace, and this program's socket syscalls in it.
-    let net = purebin_net::Net::new();
-    let sockets = purebin_net::Sockets::new(net, fds);
+    let net = Net::new();
+    let sockets = Sockets::new(net, fds);
 
-    purebin_posix::process::startup(p);
-    purebin_posix::fd::io(p, fds);
+    process::startup(p);
+    fd::io(p, fds);
     purebin_machine::syscalls!(p, {
-        RT_SIGACTION => purebin_posix::signal::rt_sigaction_ignore,
+        RT_SIGACTION => signal::rt_sigaction_ignore,
         FCNTL        => fds.fcntl(),
         FSTAT        => fds.fstat(),
 

@@ -8,6 +8,7 @@
 //! (9P), received packets are picked up when the kernel polls devices
 //! ([`Subsystem::poll`](crate::Subsystem::poll)).
 
+use core::ptr;
 use core::ptr::NonNull;
 
 use virtio_drivers::transport::DeviceType;
@@ -56,7 +57,7 @@ impl Slot {
     /// A byte of the device's configuration space (e.g. a 9P mount tag),
     /// read without taking the device.
     pub fn config(&self, off: usize) -> u8 {
-        unsafe { core::ptr::read_volatile((self.base + 0x100 + off) as *const u8) }
+        unsafe { ptr::read_volatile((self.base + 0x100 + off) as *const u8) }
     }
 
     /// Takes the device: its transport, for a driver. Dropping the
@@ -78,8 +79,7 @@ pub fn devices(kind: DeviceType) -> impl Iterator<Item = Slot> {
             base: MMIO_BASE + i * SLOT_SIZE,
         })
         .filter(move |s| {
-            let reg =
-                |off: usize| unsafe { core::ptr::read_volatile((s.base + off) as *const u32) };
+            let reg = |off: usize| unsafe { ptr::read_volatile((s.base + off) as *const u32) };
             // Magic "virt", and the device ID (0: no device in the slot).
             reg(0) == 0x7472_6976 && reg(8) == kind as u32
         })

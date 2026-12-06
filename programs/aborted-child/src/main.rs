@@ -10,18 +10,20 @@ use purebin_machine::syscall::Errno;
 use purebin_machine::{Kernel, Process};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree};
+use purebin_posix::spawn::Processes;
+use purebin_posix::{fd, mem, process, signal};
 
 purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let procs = purebin_posix::spawn::Processes::new();
+    let procs = Processes::new();
     // What both get: their files, stdio, exit.
     let common = move |p: &'static Process, fds: &'static Fds, files: &'static Files| {
-        purebin_posix::process::startup(p);
-        purebin_posix::mem::heap(p);
-        purebin_posix::fd::io(p, fds);
+        process::startup(p);
+        mem::heap(p);
+        fd::io(p, fds);
         purebin_machine::syscalls!(p, {
-            GETPID => purebin_posix::process::getpid,
+            GETPID => process::getpid,
             OPENAT => files.openat(),
         });
     };
@@ -39,7 +41,7 @@ fn setup(k: &mut Kernel) {
     let files = procs.process(parent, Tree::empty().dir("/tmp"), move |p, fds, files| {
         common(p, fds, files);
         purebin_machine::syscalls!(p, {
-            RT_SIGPROCMASK  => purebin_posix::signal::rt_sigprocmask_ignore,
+            RT_SIGPROCMASK  => signal::rt_sigprocmask_ignore,
             PIPE2           => fds.pipe2(),
             FCNTL           => fds.fcntl(),
             CLONE           => procs.clone(),

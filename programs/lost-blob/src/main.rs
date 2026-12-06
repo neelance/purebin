@@ -14,14 +14,20 @@
 
 extern crate alloc;
 
-use purebin_machine::{Kernel, Process, println};
+use alloc::vec::Vec;
+
+use purebin_machine::{Kernel, Process, hash, println};
+use purebin_net::Net;
+use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree};
+use purebin_posix::{fd, mem, process};
 use purebin_run::Tool;
+use purebin_timeline::Timeline;
 
 purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let net = purebin_net::Net::new();
+    let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     cache.use_for_runs();
     let v0 = Tree::empty()
@@ -29,7 +35,7 @@ fn setup(k: &mut Kernel) {
         .file("/sum.txt", b"sum\n");
     let v1 = v0.file("/make.txt", b"make, edited\n");
     let v2 = v0.file("/sum.txt", b"sum, edited\n");
-    let input = purebin_timeline::Timeline::new(&[
+    let input = Timeline::new(&[
         ("the input", v0),
         ("/make.txt edited", v1),
         ("/make.txt back, /sum.txt edited; the host lost big.bin", v2),
@@ -45,8 +51,8 @@ fn setup(k: &mut Kernel) {
     );
     let sum = sum.run(&[], &[make.output().at("/out").into(), input.into()]);
     // The large file's blob: its bytes' SHA-256.
-    let big: alloc::vec::Vec<u8> = (0..1536 << 10).map(|i: usize| (i % 251) as u8).collect();
-    let blob = purebin_machine::hash::hex(&purebin_machine::hash::sha256(&big)).into_bytes();
+    let big: Vec<u8> = (0..1536 << 10).map(|i: usize| (i % 251) as u8).collect();
+    let blob = hash::hex(&hash::sha256(&big)).into_bytes();
     k.exit_code(purebin_run::evaluate(purebin_timeline::steps(
         sum,
         input.len(),
@@ -68,10 +74,10 @@ fn setup(k: &mut Kernel) {
 }
 
 /// What `make` and `sum` (musl, stdio) call, of process `p`.
-fn c_syscalls(p: &'static Process, fds: &'static purebin_posix::fd::Fds, files: &'static Files) {
-    purebin_posix::process::startup(p);
-    purebin_posix::mem::heap(p);
-    purebin_posix::fd::io(p, fds);
+fn c_syscalls(p: &'static Process, fds: &'static Fds, files: &'static Files) {
+    process::startup(p);
+    mem::heap(p);
+    fd::io(p, fds);
     purebin_machine::syscalls!(p, {
         OPENAT     => files.openat(),
         MKDIRAT    => files.mkdirat(),

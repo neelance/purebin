@@ -11,11 +11,16 @@
 
 extern crate alloc;
 
+use alloc::boxed::Box;
 use alloc::string::String;
 
+use purebin_fetch::download::Downloads;
 use purebin_graph::{ExitCode, Node};
-use purebin_machine::{Kernel, print, println};
-use purebin_posix::fs::Tree;
+use purebin_machine::{Bytes, Kernel, exit_code, print, println};
+use purebin_net::{Net, Serving, Sockets};
+use purebin_posix::fs::{Tree, Var};
+use purebin_posix::{fd, fs, process};
+use purebin_run::execution::State;
 use purebin_run::{Run, Tool};
 use purebin_timeline::Timeline;
 
@@ -93,9 +98,9 @@ fn setup(k: &mut Kernel) {
         (FILE_TREE, v9),
     ]);
     // Node and npm from nodejs.org (the first time; then from the cache).
-    let net = purebin_net::Net::new();
+    let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
-    let node = purebin_node::Node::v26(purebin_fetch::download::Downloads::new(k, cache, net));
+    let node = purebin_node::Node::v26(Downloads::new(k, cache, net));
     let s = devserver::setup(k, app, cache, &node, net, None);
 
     // The observer: a client in the server's network (`fetch`, a tool),
@@ -105,9 +110,9 @@ fn setup(k: &mut Kernel) {
     // when that changes, and is answered from the cache when it's what
     // was served before.
     let fetch = Tool::new(k, "/bin/fetch", &["/serving"], move |p, fds, _files| {
-        purebin_net::Sockets::new(s.net, fds).register(p);
-        purebin_posix::process::startup(p);
-        purebin_posix::fd::io(p, fds);
+        Sockets::new(s.net, fds).register(p);
+        process::startup(p);
+        fd::io(p, fds);
     })
     .files(
         "/bin",
@@ -124,7 +129,7 @@ fn setup(k: &mut Kernel) {
     // serves, and npm has its result for it: a standing or cached answer
     // doesn't wait for either (the server's answer may not change while
     // npm runs), the test does: what restarts is what it shows.
-    let observed: &'static Observed = alloc::boxed::Box::leak(alloc::boxed::Box::new(Observed {
+    let observed: &'static Observed = Box::leak(Box::new(Observed {
         run: get,
         serving,
         npm: s.npm,
@@ -134,7 +139,7 @@ fn setup(k: &mut Kernel) {
         print!("{}", response(get));
         let npm = s.npm.last_execution();
         let npm_last = match npm.state {
-            purebin_run::execution::State::Exited(code) => code,
+            State::Exited(code) => code,
             _ => 999, // not a run that ended
         };
         println!(
@@ -150,16 +155,13 @@ fn setup(k: &mut Kernel) {
         // what npm installs on Linux from the same lockfile
         // (expected_files/app/node_modules, and its listing).
         if step == SEMVER {
-            purebin_posix::fs::export_tree_from(
-                &purebin_posix::fs::Var::tree(s.npm.output()),
-                "/app/node_modules",
-            );
+            fs::export_tree_from(&Var::tree(s.npm.output()), "/app/node_modules");
         }
         if let Some(next) = app.next(step) {
             println!("-- {next}");
         }
     });
-    k.exit_code(purebin_machine::exit_code::phases(
+    k.exit_code(exit_code::phases(
         &[purebin_run::evaluate(versions), purebin_run::evaluate(tree)],
         move |i, _| {
             if i == 1 {
@@ -173,11 +175,7 @@ fn setup(k: &mut Kernel) {
 /// What `run` (a `fetch`) printed: its output's `/response`.
 fn response(run: &'static Run) -> String {
     let out = run.outcome().map(|(_, t)| t).unwrap_or_else(Tree::empty);
-    String::from_utf8_lossy(
-        &out.read("/response")
-            .unwrap_or(purebin_machine::Bytes::EMPTY),
-    )
-    .into_owned()
+    String::from_utf8_lossy(&out.read("/response").unwrap_or(Bytes::EMPTY)).into_owned()
 }
 
 /// A client's answer for the version being observed: its run's status
@@ -185,7 +183,7 @@ fn response(run: &'static Run) -> String {
 /// `setup`).
 struct Observed {
     run: &'static Run,
-    serving: &'static purebin_net::Serving,
+    serving: &'static Serving,
     npm: &'static Run,
 }
 

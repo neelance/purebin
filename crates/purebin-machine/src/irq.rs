@@ -12,6 +12,10 @@
 //! slice or a sleeping thread's deadline ([`thread::arm_timer`](crate::thread)).
 
 use core::arch::asm;
+use core::ptr;
+
+use crate::thread;
+use crate::trap::TrapFrame;
 
 /// QEMU `virt`'s GICv3 distributor.
 const GICD: usize = 0x0800_0000;
@@ -26,12 +30,12 @@ const SPURIOUS: u32 = 1023;
 
 fn write32(addr: usize, v: u32) {
     // SAFETY: GIC registers in the device region, mapped by `mmu::init`.
-    unsafe { core::ptr::write_volatile(addr as *mut u32, v) }
+    unsafe { ptr::write_volatile(addr as *mut u32, v) }
 }
 
 fn read32(addr: usize) -> u32 {
     // SAFETY: as above.
-    unsafe { core::ptr::read_volatile(addr as *const u32) }
+    unsafe { ptr::read_volatile(addr as *const u32) }
 }
 
 /// Sets up the GIC (distributor, CPU 0's redistributor, the CPU interface)
@@ -50,9 +54,7 @@ pub fn init() {
     // The timer's interrupt: group 1, middle priority, enabled.
     write32(GICR_SGI + 0x80, read32(GICR_SGI + 0x80) | 1 << TIMER_INTID);
     // SAFETY: a byte of GICR_IPRIORITYR in the mapped device region.
-    unsafe {
-        core::ptr::write_volatile((GICR_SGI + 0x400 + TIMER_INTID as usize) as *mut u8, 0x80)
-    };
+    unsafe { ptr::write_volatile((GICR_SGI + 0x400 + TIMER_INTID as usize) as *mut u8, 0x80) };
     write32(GICR_SGI + 0x100, 1 << TIMER_INTID);
     stop_timer();
     // CPU interface: system registers, every priority, group 1 on.
@@ -95,7 +97,7 @@ pub fn stop_timer() {
 
 /// An interrupt from a program (the IRQ vector): acknowledges it and, for
 /// the timer, lets the scheduler preempt (`frame` is the program's).
-pub(crate) fn handle(frame: &mut crate::trap::TrapFrame) {
+pub(crate) fn handle(frame: &mut TrapFrame) {
     let intid: u64;
     // SAFETY: reading ICC_IAR1_EL1 acknowledges the highest pending interrupt.
     unsafe { asm!("mrs {}, S3_0_C12_C12_0", out(reg) intid, options(nomem, nostack)) };
@@ -109,6 +111,6 @@ pub(crate) fn handle(frame: &mut crate::trap::TrapFrame) {
     // SAFETY: ICC_EOIR1_EL1: the end of the interrupt just acknowledged.
     unsafe { asm!("msr S3_0_C12_C12_1, {}", "isb", in(reg) intid as u64, options(nomem, nostack)) };
     if intid == TIMER_INTID {
-        crate::thread::preempt(frame);
+        thread::preempt(frame);
     }
 }

@@ -7,9 +7,12 @@
 #![no_std]
 #![no_main]
 
-use purebin_machine::{Kernel, Process, println};
+use purebin_graph::ExitCode;
+use purebin_machine::{Kernel, Process, exit_code, println};
+use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree};
-use purebin_run::Tool;
+use purebin_posix::{fd, mem, process, thread};
+use purebin_run::{Tool, graph};
 
 purebin_machine::entry!(setup);
 
@@ -21,37 +24,34 @@ fn setup(k: &mut Kernel) {
         .max_executions(2);
     let free =
         Tool::new(k, "/bin/nap", &[], c_syscalls).files("/bin", Tree::empty().file("/nap", NAP));
-    let mut codes: [&'static dyn purebin_graph::ExitCode; 8] = [limited.run(&["a"], &[]); 8];
+    let mut codes: [&'static dyn ExitCode; 8] = [limited.run(&["a"], &[]); 8];
     for (i, name) in ["a", "b", "c", "d"].into_iter().enumerate() {
         codes[i] = limited.run(&[name], &[]);
         codes[4 + i] = free.run(&[name], &[]);
     }
-    let all = purebin_run::evaluate(purebin_run::graph::first_failure(&codes));
-    k.exit_code(purebin_machine::exit_code::phases(
-        &[all],
-        move |_, status| {
-            println!(
-                "limited to 2: ran {}x, at most {} at once",
-                limited.runs(),
-                limited.most_at_once()
-            );
-            println!(
-                "no limit: ran {}x, at most {} at once",
-                free.runs(),
-                free.most_at_once()
-            );
-            println!("exit {status}");
-        },
-    ));
+    let all = purebin_run::evaluate(graph::first_failure(&codes));
+    k.exit_code(exit_code::phases(&[all], move |_, status| {
+        println!(
+            "limited to 2: ran {}x, at most {} at once",
+            limited.runs(),
+            limited.most_at_once()
+        );
+        println!(
+            "no limit: ran {}x, at most {} at once",
+            free.runs(),
+            free.most_at_once()
+        );
+        println!("exit {status}");
+    }));
 }
 
 /// What `nap` (musl, stdio) calls.
-fn c_syscalls(p: &'static Process, fds: &'static purebin_posix::fd::Fds, files: &'static Files) {
-    purebin_posix::process::startup(p);
-    purebin_posix::mem::heap(p);
-    purebin_posix::fd::io(p, fds);
+fn c_syscalls(p: &'static Process, fds: &'static Fds, files: &'static Files) {
+    process::startup(p);
+    mem::heap(p);
+    fd::io(p, fds);
     purebin_machine::syscalls!(p, {
-        NANOSLEEP => purebin_posix::thread::nanosleep,
+        NANOSLEEP => thread::nanosleep,
         OPENAT    => files.openat(),
         MKDIRAT   => files.mkdirat(),
     });

@@ -18,11 +18,18 @@
 
 use alloc::boxed::Box;
 use alloc::rc::Rc;
+use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::RefCell;
+use core::net::Ipv4Addr;
+use core::sync::atomic::{AtomicBool, Ordering};
+use core::{array, str};
 
 use purebin_machine::subsystem::Subsystem;
+use purebin_machine::virtio::{Hal, Slot};
+use purebin_machine::{Errno, clock, kernel_args, subsystem, virtio};
+use purebin_posix::fd;
 use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
 use smoltcp::phy::{Device, DeviceCapabilities, Medium};
 use smoltcp::socket::{dns, tcp};
@@ -51,7 +58,7 @@ const TCP_BUFFER: usize = 64 << 10;
 /// segments (`TCP_BUFFER` / MSS, ~45), so the window is never capped below
 /// the buffer for fear of the queue overflowing (`max_burst_size`).
 const QUEUE: usize = 64;
-type Nic = VirtIONet<purebin_machine::virtio::Hal, MmioTransport<'static>, QUEUE>;
+type Nic = VirtIONet<Hal, MmioTransport<'static>, QUEUE>;
 
 /// The network card as a smoltcp device.
 struct NicDevice(Rc<RefCell<Nic>>);
@@ -144,14 +151,14 @@ pub(super) struct HostNet {
 }
 
 fn now() -> Instant {
-    Instant::from_micros((purebin_machine::clock::uptime_ns() / 1000) as i64)
+    Instant::from_micros((clock::uptime_ns() / 1000) as i64)
 }
 
 /// The kernel's own address and its card's MAC (`opt/purebin/net`:
 /// `mac=..` and `address=a.b.c.d/prefix` lines), if xtask set one up.
 fn own_address() -> Option<([u8; 6], [u8; 4], u8)> {
-    let text = purebin_machine::kernel_args::from_host(b"opt/purebin/net")?;
-    let text = core::str::from_utf8(&text).ok()?;
+    let text = kernel_args::from_host(b"opt/purebin/net")?;
+    let text = str::from_utf8(&text).ok()?;
     let (mut mac, mut addr) = (None, None);
     for line in text.lines() {
         match line.split_once('=') {
@@ -165,10 +172,7 @@ fn own_address() -> Option<([u8; 6], [u8; 4], u8)> {
             }
             Some(("address", a)) => {
                 let (ip, prefix) = a.split_once('/')?;
-                addr = Some((
-                    ip.parse::<core::net::Ipv4Addr>().ok()?.octets(),
-                    prefix.parse().ok()?,
-                ));
+                addr = Some((ip.parse::<Ipv4Addr>().ok()?.octets(), prefix.parse().ok()?));
             }
             _ => {}
         }
@@ -179,12 +183,7 @@ fn own_address() -> Option<([u8; 6], [u8; 4], u8)> {
 
 impl Link {
     /// The card in `slot` at `ip`/`prefix`, routed through `gateway` if any.
-    fn new(
-        slot: purebin_machine::virtio::Slot,
-        ip: [u8; 4],
-        prefix: u8,
-        gateway: Option<[u8; 4]>,
-    ) -> Link {
+    fn new(slot: Slot, ip: [u8; 4], prefix: u8, gateway: Option<[u8; 4]>) -> Link {
         let nic: Nic =
             VirtIONet::new(slot.transport(), 2048).expect("virtio-net: device setup failed");
         let mac = nic.mac_address();
@@ -288,7 +287,7 @@ impl Link {
                                 .queue
                                 .borrow_mut()
                                 .push_back((program_end, peer, None));
-                            purebin_posix::fd::readiness_changed();
+                            fd::readiness_changed();
                             c.bridge = Some(host_end);
                             *accepted += 1;
                             woke = true;
@@ -396,15 +395,15 @@ impl HostNet {
     /// `host_port!` and `outbound!`).
     pub(super) fn new(net: &'static Net) -> &'static HostNet {
         // The cards: two `Net`s on them would take each other's packets.
-        static TAKEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+        static TAKEN: AtomicBool = AtomicBool::new(false);
         assert!(
-            !TAKEN.swap(true, core::sync::atomic::Ordering::Relaxed),
+            !TAKEN.swap(true, Ordering::Relaxed),
             "a second purebin_net::Net reaches the host: use one Net for every outbound destination and port reachable from the host"
         );
         let own_address = own_address();
         let (mut out, mut own) = (None, None);
-        for slot in purebin_machine::virtio::devices(DeviceType::Network) {
-            let mac: [u8; 6] = core::array::from_fn(|i| slot.config(i));
+        for slot in virtio::devices(DeviceType::Network) {
+            let mac: [u8; 6] = array::from_fn(|i| slot.config(i));
             match own_address {
                 Some((own_mac, ip, prefix)) if mac == own_mac && own.is_none() => {
                     // No route: nothing goes out this way.
@@ -438,19 +437,19 @@ impl HostNet {
                 next_local_port: 49152,
             }),
         }));
-        purebin_machine::subsystem::register_subsystem(host);
+        subsystem::register_subsystem(host);
         host
     }
 
     /// Opens a connection to `to` (outside the VM, through the network
     /// network): the program's end of a stream; data written before it's
     /// established waits in the stream.
-    pub(super) fn connect(&self, to: Addr) -> Result<Stream, purebin_machine::Errno> {
+    pub(super) fn connect(&self, to: Addr) -> Result<Stream, Errno> {
         let mut inner = self.inner.borrow_mut();
         let inner = &mut *inner;
         let port = inner.next_local_port;
         let Some(link) = inner.out.as_mut() else {
-            return Err(purebin_machine::Errno::ENETUNREACH);
+            return Err(Errno::ENETUNREACH);
         };
         inner.next_local_port = if port == 65535 { 49152 } else { port + 1 };
         let mut s = tcp::Socket::new(
@@ -464,7 +463,7 @@ impl HostNet {
             (IpAddress::v4(a, b, c, d), to.port),
             port,
         )
-        .map_err(|_| purebin_machine::Errno::EINVAL)?;
+        .map_err(|_| Errno::EINVAL)?;
         // A destination on the card's own network (the host's 10.0.2.100)
         // is found by ARP, and smoltcp asks at most once a second for the
         // whole card: having just asked for the gateway (for DNS), it
@@ -539,7 +538,7 @@ impl HostNet {
                         Some(ip) => purebin_machine::klog!(
                             "network: {} is {}",
                             out[i].host,
-                            core::net::Ipv4Addr::from(*ip)
+                            Ipv4Addr::from(*ip)
                         ),
                         None => purebin_machine::klog!("network: {} didn't resolve", out[i].host),
                     }
@@ -603,8 +602,8 @@ impl Subsystem for HostNet {
     fn summary(&self) {
         let inner = self.inner.borrow();
         let to = match &inner.own {
-            Some(l) => alloc::format!(" to {}", core::net::Ipv4Addr::from(l.ip)),
-            None => alloc::string::String::new(),
+            Some(l) => alloc::format!(" to {}", Ipv4Addr::from(l.ip)),
+            None => String::new(),
         };
         purebin_machine::klog!(
             "  host network: {} connections{to} (ports {:?}), {} made outbound",

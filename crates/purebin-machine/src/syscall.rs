@@ -1,10 +1,12 @@
 //! Syscall dispatch, the handler API, stop reports and tracing.
 
 use core::fmt::{self, Write};
+use core::{any, ptr, slice};
 
 use crate::process::Addr;
+use crate::thread::OnWake;
 use crate::trap::{Line, TrapFrame};
-use crate::{klog, mmu, nr, process, subsystem};
+use crate::{Process, Program, klog, mmu, nr, process, ready, subsystem, thread, trap};
 
 /// Build with the `trace` feature (`cargo xtask trace`) to log every syscall.
 pub const TRACE: bool = cfg!(feature = "trace");
@@ -74,7 +76,7 @@ pub struct Ctx<'a> {
 
 impl Ctx<'_> {
     /// The process making the syscall.
-    pub fn caller(&self) -> &'static crate::Process {
+    pub fn caller(&self) -> &'static Process {
         process::current_process()
     }
 
@@ -128,7 +130,7 @@ impl Ctx<'_> {
         if !mmu::is_user_range_mapped(ptr as usize, len as usize) {
             return Err(Errno::EFAULT);
         }
-        Ok(unsafe { core::slice::from_raw_parts(ptr as *const u8, len as usize) })
+        Ok(unsafe { slice::from_raw_parts(ptr as *const u8, len as usize) })
     }
 
     /// Mutable version of [`user_bytes`](Self::user_bytes). Shared pages
@@ -142,7 +144,7 @@ impl Ctx<'_> {
         if !mmu::is_user_range_mapped(ptr as usize, len as usize) {
             return Err(Errno::EFAULT);
         }
-        Ok(unsafe { core::slice::from_raw_parts_mut(ptr as *mut u8, len as usize) })
+        Ok(unsafe { slice::from_raw_parts_mut(ptr as *mut u8, len as usize) })
     }
 
     /// A NUL-terminated string from the program (without the NUL), at most
@@ -184,31 +186,26 @@ impl Ctx<'_> {
     /// ctx.block(addr, deadline, OnWake::Return(0));
     /// Err(Errno::ETIMEDOUT) // what the program sees if the deadline passes first
     /// ```
-    pub fn block(&mut self, key: u64, deadline: Option<u64>, on_wake: crate::thread::OnWake) {
-        crate::thread::block(key, deadline, on_wake, false, self.nr, self.frame.x[0]);
+    pub fn block(&mut self, key: u64, deadline: Option<u64>, on_wake: OnWake) {
+        thread::block(key, deadline, on_wake, false, self.nr, self.frame.x[0]);
     }
 
     /// Like [`block`](Self::block), for a wait only the host can end (data
     /// from a device, e.g. a connection to the host): while a thread waits
     /// like this, the kernel keeps polling devices instead of reporting a
     /// deadlock.
-    pub fn block_for_host(
-        &mut self,
-        key: u64,
-        deadline: Option<u64>,
-        on_wake: crate::thread::OnWake,
-    ) {
-        crate::thread::block(key, deadline, on_wake, true, self.nr, self.frame.x[0]);
+    pub fn block_for_host(&mut self, key: u64, deadline: Option<u64>, on_wake: OnWake) {
+        thread::block(key, deadline, on_wake, true, self.nr, self.frame.x[0]);
     }
 
     /// Lets other runnable threads run before the caller continues.
     pub fn yield_now(&mut self) {
-        crate::thread::yield_now();
+        thread::yield_now();
     }
 
     /// The calling thread's id (1 for the main thread, which is also the pid).
     pub fn tid(&self) -> u64 {
-        crate::thread::current_tid()
+        thread::current_tid()
     }
 
     /// Facts about the loaded program, exclusively while the returned
@@ -266,7 +263,7 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
 
     if let Err(e) = result
         && handler.is_some()
-        && !crate::thread::current_blocked()
+        && !thread::current_blocked()
     {
         let mut k = program.state();
         k.failed[nr] += 1;
@@ -277,10 +274,10 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
         let call = call.as_ref().unwrap().as_str();
         let mut tid = Line::new();
         let _ = write!(tid, "{}", process::Label);
-        let _ = write!(tid, "[t{}] ", crate::thread::current_tid());
+        let _ = write!(tid, "[t{}] ", thread::current_tid());
         let tid = tid.as_str();
         match result {
-            _ if crate::thread::current_blocked() => klog!("{tid}{call} blocks"),
+            _ if thread::current_blocked() => klog!("{tid}{call} blocks"),
             Ok(v) => klog!("{tid}{call} = {v:#x}"),
             Err(e) => klog!("{tid}{call} = -{} ({})", e.0, errno_name(e)),
         }
@@ -289,14 +286,14 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
         Ok(v) => v,
         Err(e) => (-(e.0 as i64)) as u64,
     };
-    crate::thread::syscall_done();
-    crate::thread::save_blocked(frame);
+    thread::syscall_done();
+    thread::save_blocked(frame);
     // SAFETY: one CPU; the kernel never runs concurrently with itself.
     if let Some((f, arg)) = unsafe { (*&raw mut AFTER_SYSCALL).take() } {
         f(arg);
     }
     subsystem::poll_devices_if_due();
-    crate::thread::schedule_if_needed(frame);
+    thread::schedule_if_needed(frame);
 }
 
 static mut AFTER_SYSCALL: Option<(fn(usize), usize)> = None;
@@ -356,8 +353,8 @@ pub(crate) fn print_summary() {
         );
         klog!(
             "  kernel stack: peak {} KiB of {} KiB",
-            crate::trap::stack_peak() >> 10,
-            crate::trap::stack_size() >> 10
+            trap::stack_peak() >> 10,
+            trap::stack_size() >> 10
         );
     }
     for s in subsystem::all_subsystems() {
@@ -366,7 +363,7 @@ pub(crate) fn print_summary() {
 }
 
 /// The summary lines for one program (all its processes' calls).
-fn print_program_summary(program: &'static crate::Program) {
+fn print_program_summary(program: &'static Program) {
     let program_name = program.name();
     // A report, maybe after a panic that left the state borrowed: skip
     // rather than panic again.
@@ -402,7 +399,7 @@ fn print_program_summary(program: &'static crate::Program) {
         let mut handler = Line::new();
         let shown = display_name(handler_name);
         let _ = write!(handler, "{}", shown.as_str());
-        if let Some(note) = crate::ready::note_for(nr, shown.as_str()) {
+        if let Some(note) = ready::note_for(nr, shown.as_str()) {
             let _ = write!(handler, " ({note})");
         }
         if k.failed[nr] > 0 {
@@ -453,7 +450,7 @@ fn stop(nr: usize, call: &Line, pc: u64, lr: u64) -> ! {
     match nr::name(nr) {
         Some(name) => {
             let mut any = false;
-            for ready in crate::ready::find(nr) {
+            for ready in ready::find(nr) {
                 let label = if any { "or" } else { "ready-made handler:" };
                 klog!("  {label} p.syscall(nr::{}, {});", Upper(name), ready.path);
                 if !ready.note.is_empty() {
@@ -646,7 +643,7 @@ pub(crate) fn trampoline<F: HandlerFn>(
 ) -> SysResult {
     // SAFETY: `data` holds an `F` (written in `Kernel::syscall`); `F: Copy`,
     // so reading it out leaves nothing to drop.
-    let f: F = unsafe { core::ptr::read(data.as_ptr() as *const F) };
+    let f: F = unsafe { ptr::read(data.as_ptr() as *const F) };
     f(ctx, args)
 }
 
@@ -683,10 +680,10 @@ pub(crate) fn registered<F: HandlerFn>(handler: F) -> Registered {
     };
     let mut data = [0usize; HANDLER_DATA / 8];
     // SAFETY: `F` fits (checked above), and `trampoline::<F>` reads it back as `F`.
-    unsafe { core::ptr::write(data.as_mut_ptr() as *mut F, handler) };
+    unsafe { ptr::write(data.as_mut_ptr() as *mut F, handler) };
     Registered {
         call: trampoline::<F>,
         data,
-        name: core::any::type_name::<F>(),
+        name: any::type_name::<F>(),
     }
 }

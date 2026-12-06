@@ -2,8 +2,12 @@
 //! part outside syscalls, its registration (the kernel's, or one
 //! process's image's), and polling devices.
 
+use core::sync::atomic::{AtomicU64, Ordering};
+use core::{fmt, slice};
+
 use crate::kernel::get;
 use crate::process::{Process, processes};
+use crate::{Bytes, clock};
 
 /// The subsystems whose hooks a process's start and end reach: the ones
 /// made for it ([`Program::spawn`]), then the registered ones.
@@ -12,7 +16,7 @@ pub(crate) fn hooks(p: &Process) -> impl Iterator<Item = &'static dyn Subsystem>
         // SAFETY: an image's table changes only while it's set up, never
         // while its hooks run.
         Some(s) if !s.image.is_null() => unsafe {
-            core::slice::from_raw_parts((*s.image).own.as_slice().as_ptr(), (*s.image).own.len)
+            slice::from_raw_parts((*s.image).own.as_slice().as_ptr(), (*s.image).own.len)
         },
         _ => &[],
     };
@@ -26,7 +30,7 @@ pub(crate) fn hooks(p: &Process) -> impl Iterator<Item = &'static dyn Subsystem>
 pub trait Subsystem {
     /// The contents of the file at `path`, if this subsystem has it. The
     /// ELF loader finds a program's dynamic loader (`PT_INTERP`) this way.
-    fn file(&self, _path: &[u8]) -> Option<crate::Bytes> {
+    fn file(&self, _path: &[u8]) -> Option<Bytes> {
         None
     }
     /// Extra lines at the end of the syscall summary.
@@ -84,7 +88,7 @@ pub trait Subsystem {
     /// known, the kernel names these and exits with
     /// [`EXIT_BEHIND_FAILURE`](crate::thread::EXIT_BEHIND_FAILURE) (105)
     /// instead of reporting a deadlock.
-    fn failed(&self, _report: &mut dyn FnMut(core::fmt::Arguments<'_>)) {}
+    fn failed(&self, _report: &mut dyn FnMut(fmt::Arguments<'_>)) {}
     /// Check devices (e.g. a network card for received packets). Called
     /// whenever no thread can run, and continually while the CPU waits
     /// (there are no interrupts). True if it woke a thread.
@@ -96,15 +100,12 @@ pub trait Subsystem {
 /// Polls the subsystems' devices (see [`Subsystem::poll`]). True if one
 /// woke a thread.
 pub(crate) fn poll_devices() -> bool {
-    LAST_DEVICE_POLL.store(
-        crate::clock::uptime_ns(),
-        core::sync::atomic::Ordering::Relaxed,
-    );
+    LAST_DEVICE_POLL.store(clock::uptime_ns(), Ordering::Relaxed);
     subsystems().fold(false, |woke, s| s.poll() | woke)
 }
 
 /// When devices were last polled (ns since boot).
-static LAST_DEVICE_POLL: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static LAST_DEVICE_POLL: AtomicU64 = AtomicU64::new(0);
 
 /// How often devices are polled while threads keep running (see
 /// [`poll_devices_if_due`]).
@@ -114,8 +115,8 @@ const BUSY_POLL_NS: u64 = 1_000_000;
 /// syscall, so a program that polls in a loop (a socket that is always
 /// writable) doesn't keep its own packets out.
 pub(crate) fn poll_devices_if_due() {
-    let now = crate::clock::uptime_ns();
-    if now >= LAST_DEVICE_POLL.load(core::sync::atomic::Ordering::Relaxed) + BUSY_POLL_NS {
+    let now = clock::uptime_ns();
+    if now >= LAST_DEVICE_POLL.load(Ordering::Relaxed) + BUSY_POLL_NS {
         poll_devices();
     }
 }

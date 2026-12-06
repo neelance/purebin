@@ -79,9 +79,10 @@ use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::{Cell, RefCell};
+use core::cell::{Cell, OnceCell, RefCell};
+use core::{fmt, mem, ptr};
 
-use purebin_graph::{Node, Step};
+use purebin_graph::{ExitCode, Node, Step};
 use purebin_posix::fs::{Tree, Var};
 use purebin_run::{In, Run, Tool};
 
@@ -115,7 +116,7 @@ impl Graph {
 
     /// Merges `run`'s output into the map's result.
     pub fn merge(&mut self, run: &'static Run) {
-        if !self.merged.iter().any(|r| core::ptr::eq(*r, run)) {
+        if !self.merged.iter().any(|r| ptr::eq(*r, run)) {
             self.merged.push(run);
         }
     }
@@ -142,7 +143,7 @@ pub struct Map {
     result: RefCell<Option<Result<Tree, String>>>,
     made_from: RefCell<Vec<Made>>,
     publishes: Cell<u32>,
-    reader: core::cell::OnceCell<&'static Reader>,
+    reader: OnceCell<&'static Reader>,
 }
 
 /// What a result was made from: each merged run's exit status and
@@ -177,7 +178,7 @@ impl Map {
             result: RefCell::new(None),
             made_from: RefCell::default(),
             publishes: Cell::new(0),
-            reader: core::cell::OnceCell::new(),
+            reader: OnceCell::new(),
         }));
         let _ = map.reader.set(Box::leak(Box::new(Reader(map))));
         map
@@ -243,7 +244,7 @@ impl Map {
             merged: Vec::new(),
         };
         (self.mapping)(&self.input.tree(), &mut g);
-        let old = core::mem::replace(&mut *self.runs.borrow_mut(), g.runs);
+        let old = mem::replace(&mut *self.runs.borrow_mut(), g.runs);
         let runs = self.runs.borrow();
         for (id, run) in runs.iter() {
             if !old.contains_key(id) {
@@ -349,7 +350,7 @@ impl Node for Reader {
         each(self.0);
     }
     /// The map's evaluation has no tree (a run failed).
-    fn failed(&self, report: &mut dyn FnMut(core::fmt::Arguments<'_>)) {
+    fn failed(&self, report: &mut dyn FnMut(fmt::Arguments<'_>)) {
         if self.0.ready()
             && let Some(Err(why)) = &*self.0.result.borrow()
         {
@@ -384,7 +385,7 @@ impl Var for Reader {
 
 /// Known once the evaluation for the inputs as they are has its result: 0
 /// for a tree, 1 for none (a run failed: the reader names it, `Node::failed`).
-impl purebin_graph::ExitCode for Map {
+impl ExitCode for Map {
     fn status(&self) -> Option<u32> {
         self.ready()
             .then(|| u32::from(matches!(*self.result.borrow(), Some(Err(_)))))

@@ -5,7 +5,12 @@
 #![no_std]
 #![no_main]
 
+use purebin_fetch::download::Downloads;
 use purebin_machine::Kernel;
+use purebin_net::Net;
+use purebin_posix::fs::Tree;
+use purebin_posix::{fs, mem, random, signal, thread};
+use purebin_run::Tool;
 
 /// nixpkgs' glibc, from Hydra's `nixpkgs:unstable:glibc.aarch64-linux`
 /// (build 354492199): its loader and libraries.
@@ -18,40 +23,40 @@ fn setup(k: &mut Kernel) {
     // its loader looks for the libraries), and its lib/ at /lib, where the
     // program's PT_INTERP names the loader. Inputs of a tool's run: it
     // executes once they're here.
-    let net = purebin_net::Net::new();
+    let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
-    let downloads = purebin_fetch::download::Downloads::new(k, cache, net);
+    let downloads = Downloads::new(k, cache, net);
     let glibc = downloads.nix().closure(GLIBC);
-    let tool = purebin_run::Tool::new(
+    let tool = Tool::new(
         k,
         "/bin/cpp-threads",
         &["/nix/store", "/lib"],
         move |p, fds, files| {
             // The dynamic loader: open, read and map each library.
-            purebin_posix::fs::glibc(p, fds, files);
+            fs::glibc(p, fds, files);
             purebin_machine::syscalls!(p, {
                 // glibc's startup.
-                GETRANDOM       => purebin_posix::random::getrandom_deterministic,
+                GETRANDOM       => random::getrandom_deterministic,
 
                 // Threads: glibc's pthread_create (clone3, with a signal handler for
                 // cancellation and all signals blocked around it), libc++'s static
                 // guard and mutex/condition variable (futexes), thread exit.
-                CLONE3          => purebin_posix::thread::clone3,
-                FUTEX           => purebin_posix::thread::futex,
-                EXIT            => purebin_posix::thread::exit_thread,
-                GETTID          => purebin_posix::thread::gettid,
-                RT_SIGACTION    => purebin_posix::signal::rt_sigaction_ignore,
-                RT_SIGPROCMASK  => purebin_posix::signal::rt_sigprocmask_ignore,
+                CLONE3          => thread::clone3,
+                FUTEX           => thread::futex,
+                EXIT            => thread::exit_thread,
+                GETTID          => thread::gettid,
+                RT_SIGACTION    => signal::rt_sigaction_ignore,
+                RT_SIGPROCMASK  => signal::rt_sigprocmask_ignore,
                 // glibc installs each thread stack's guard page with
                 // madvise(MADV_GUARD_INSTALL = 0x66): not enforced (shortcut: as with
                 // mprotect, all pages are accessible); MADV_DONTNEED frees pages.
-                MADVISE         => purebin_posix::mem::madvise,
+                MADVISE         => mem::madvise,
             });
         },
     )
     .files(
         "/bin",
-        purebin_posix::fs::Tree::empty().file(
+        Tree::empty().file(
             "/cpp-threads",
             purebin_machine::include_aligned!("../bin/cpp-threads"),
         ),

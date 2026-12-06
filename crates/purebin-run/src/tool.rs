@@ -8,20 +8,25 @@ use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::{Cell, RefCell};
+use core::cell::{Cell, OnceCell, RefCell};
+use core::sync::atomic::{AtomicUsize, Ordering};
+use core::{iter, ptr};
 
 use purebin_graph::{Node, Step};
-use purebin_machine::process::EXIT_ABORTED;
-use purebin_machine::{Ended, Kernel, Process, Program};
-use purebin_posix::fd::Fds;
+use purebin_machine::process::{EXIT_ABORTED, Snapshot};
+use purebin_machine::subsystem::Subsystem;
+use purebin_machine::syscall::Errno;
+use purebin_machine::{Ended, Kernel, Process, Program, subsystem, syscall};
+use purebin_posix::fd::{Fds, Open, OpenFile, Stat};
 use purebin_posix::fs::{Files, Mounted, Reads, Tree, Var};
+use purebin_posix::{fd, fs};
 
 use super::engine::{RunKey, engine};
 use super::execution::{Execution, State as ExecutionState};
 use super::{In, Run, State};
 
 /// How many tools the kernel has made ([`Tool`]'s position).
-static TOOLS_MADE: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static TOOLS_MADE: AtomicUsize = AtomicUsize::new(0);
 
 /// The worker whose execution each process is, by the process's index
 /// in the kernel's process list (`Process::index`): set when the
@@ -159,7 +164,7 @@ impl Tool {
         let program = k.program_at(name, path);
         // Made in setup (it takes the kernel), in the harness's order: the
         // same position at every boot of the same kernel.
-        let position = TOOLS_MADE.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        let position = TOOLS_MADE.fetch_add(1, Ordering::Relaxed);
         assert!(
             mounts.iter().skip(1).all(|at| *at != "/"),
             "tool {name}: / is the first mount point, or none"
@@ -194,7 +199,7 @@ impl Tool {
             snapshots: Cell::new((0, 0)),
             runs: RefCell::default(),
         }));
-        purebin_machine::subsystem::register_subsystem(tool);
+        subsystem::register_subsystem(tool);
         tool
     }
 
@@ -394,7 +399,7 @@ impl Tool {
         if let Some(entry) = w.entry.borrow().as_ref() {
             entry.held.set(false);
         }
-        purebin_posix::fd::readiness_changed(); // the read goes on
+        fd::readiness_changed(); // the read goes on
         let Some((process, _)) = *w.execution.borrow() else {
             return;
         };
@@ -455,7 +460,7 @@ impl Tool {
             inputs.len(),
             self.points.len()
         );
-        let argv: Vec<String> = core::iter::once(self.name)
+        let argv: Vec<String> = iter::once(self.name)
             .chain(args.iter().copied())
             .map(String::from)
             .collect();
@@ -477,10 +482,10 @@ impl Tool {
             seen: RefCell::new(None),
             ready_in: Cell::new(None),
             users: Cell::new(0),
-            me: core::cell::OnceCell::new(),
-            output: core::cell::OnceCell::new(),
-            binary: core::cell::OnceCell::new(),
-            contents: core::cell::OnceCell::new(),
+            me: OnceCell::new(),
+            output: OnceCell::new(),
+            binary: OnceCell::new(),
+            contents: OnceCell::new(),
             executions: Cell::new(0),
             cancels: Cell::new(0),
             next_cause: RefCell::default(),
@@ -534,10 +539,7 @@ impl Tool {
                 reads.insert(points.len(), root);
             }
             if let Some(path) = self.stdout_to.get() {
-                fds.stdout(purebin_posix::fd::Open::new(
-                    files.appender(path),
-                    purebin_posix::fd::O_WRONLY,
-                ));
+                fds.stdout(Open::new(files.appender(path), fd::O_WRONLY));
             }
             (self.setup)(p, fds, files);
             assert!(
@@ -597,13 +599,10 @@ impl Tool {
                     pos: Cell::new(0),
                     held: Cell::new(take),
                     worker: w,
-                    stat: purebin_posix::fd::new_anon_inode(purebin_posix::fd::S_IFIFO | 0o400),
+                    stat: fd::new_anon_inode(fd::S_IFIFO | 0o400),
                 });
-                w.fds.place(
-                    3,
-                    purebin_posix::fd::Open::new(entry.clone(), purebin_posix::fd::O_RDONLY),
-                    false,
-                );
+                w.fds
+                    .place(3, Open::new(entry.clone(), fd::O_RDONLY), false);
                 *w.entry.borrow_mut() = Some(entry);
                 if take {
                     self.taking.set(Some(w));
@@ -618,7 +617,7 @@ impl Tool {
                 t.process.resume(set_up, start)
             }
             (Some(args), None) => {
-                let argv: Vec<&str> = core::iter::once(self.name)
+                let argv: Vec<&str> = iter::once(self.name)
                     .chain(args.iter().map(String::as_str))
                     .collect();
                 program.spawn(&argv, set_up, start)
@@ -639,7 +638,7 @@ impl Tool {
     }
 }
 
-impl purebin_machine::subsystem::Subsystem for Tool {
+impl Subsystem for Tool {
     fn summary(&self) {
         purebin_machine::klog!(
             "  tool {}: ran {} times (at most {} at once), {} cache hits",
@@ -669,7 +668,7 @@ impl purebin_machine::subsystem::Subsystem for Tool {
 
     /// A worker's process exited: its execution is stored (`Worker::finish`).
     fn process_exited(&self, process: &'static Process) {
-        if let Some(w) = executing(process).filter(|w| core::ptr::eq(w.tool, self)) {
+        if let Some(w) = executing(process).filter(|w| ptr::eq(w.tool, self)) {
             w.finish(process);
         }
     }
@@ -699,8 +698,8 @@ pub(super) struct Worker {
 /// its descriptors from 4 up, and what it had read (one set per input,
 /// then the root's and own files', as a worker's reads).
 struct Taken {
-    process: purebin_machine::process::Snapshot,
-    fds: Vec<(usize, Rc<purebin_posix::fd::Open>, bool)>,
+    process: Snapshot,
+    fds: Vec<(usize, Rc<Open>, bool)>,
     reads: Vec<Vec<u8>>,
 }
 
@@ -713,17 +712,14 @@ struct Entry {
     pos: Cell<usize>,
     held: Cell<bool>,
     worker: &'static Worker,
-    stat: purebin_posix::fd::Stat,
+    stat: Stat,
 }
 
-impl purebin_posix::fd::OpenFile for Entry {
-    fn read(&self, buf: &mut [u8], _off: usize) -> Result<usize, purebin_machine::syscall::Errno> {
+impl OpenFile for Entry {
+    fn read(&self, buf: &mut [u8], _off: usize) -> Result<usize, Errno> {
         if self.held.get() {
-            purebin_machine::syscall::after_this_syscall(
-                take_snapshot,
-                self.worker as *const Worker as usize,
-            );
-            return Err(purebin_machine::syscall::Errno::EAGAIN);
+            syscall::after_this_syscall(take_snapshot, self.worker as *const Worker as usize);
+            return Err(Errno::EAGAIN);
         }
         let rest = &self.bytes[self.pos.get()..];
         let n = rest.len().min(buf.len());
@@ -732,16 +728,12 @@ impl purebin_posix::fd::OpenFile for Entry {
         Ok(n)
     }
 
-    fn stat(&self) -> purebin_posix::fd::Stat {
+    fn stat(&self) -> Stat {
         self.stat
     }
 
     fn readiness(&self) -> Option<u32> {
-        Some(if self.held.get() {
-            0
-        } else {
-            purebin_posix::fd::EPOLLIN
-        })
+        Some(if self.held.get() { 0 } else { fd::EPOLLIN })
     }
 }
 
@@ -796,7 +788,7 @@ impl Worker {
         }
         process.release_when_idle();
         run.last.borrow_mut().state = state;
-        if ended == Ended::Aborted(purebin_posix::fs::INPUT_LOST) {
+        if ended == Ended::Aborted(fs::INPUT_LOST) {
             run.again(self); // no result: it decides again once its input is made again
             return;
         }
@@ -807,12 +799,7 @@ impl Worker {
     /// Its execution's process and run, now that it ends.
     fn end_execution(&self) -> Option<(&'static Process, &'static Run)> {
         let ended = self.execution.borrow_mut().take()?;
-        if self
-            .tool
-            .taking
-            .get()
-            .is_some_and(|w| core::ptr::eq(w, self))
-        {
+        if self.tool.taking.get().is_some_and(|w| ptr::eq(w, self)) {
             self.tool.taking.set(None); // it ended before the snapshot point
         }
         set_executing(ended.0, None);

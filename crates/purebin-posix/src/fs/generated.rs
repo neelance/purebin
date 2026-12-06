@@ -17,6 +17,7 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
+use purebin_machine::Bytes;
 use purebin_machine::syscall::Errno;
 
 use super::{Access, DT_REG, FileSystem, put_listing};
@@ -101,7 +102,7 @@ impl FileSystem for Generated {
             bytes,
         }))
     }
-    fn contents(&self, _node: usize) -> Option<purebin_machine::Bytes> {
+    fn contents(&self, _node: usize) -> Option<Bytes> {
         None
     }
     fn read_only(&self) -> bool {

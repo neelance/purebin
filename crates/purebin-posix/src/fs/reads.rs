@@ -55,8 +55,10 @@ use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
+use core::{ptr, str};
 
+use purebin_machine::hash;
 use purebin_machine::hash::{Sha256, sha256};
 use purebin_machine::syscall::Errno;
 
@@ -95,10 +97,10 @@ pub struct Reads {
     shows: Option<&'static super::var::Shows>,
     /// How often [`changed`](Reads::changed) compared every path with
     /// the file system (for tests and the summary).
-    rechecks: core::cell::Cell<u32>,
+    rechecks: Cell<u32>,
     /// How many paths those checks observed again (the rest were under
     /// what's the same in both trees).
-    rereads: core::cell::Cell<u32>,
+    rereads: Cell<u32>,
     /// The variable it reads, if it's one ([`Var`](super::Var)): its
     /// tree when everything was last found as observed (at a run's start,
     /// the one the run was given).
@@ -123,8 +125,8 @@ impl Reads {
             seen: RefCell::default(),
             inconsistent: RefCell::default(),
             shows,
-            rechecks: core::cell::Cell::new(0),
-            rereads: core::cell::Cell::new(0),
+            rechecks: Cell::new(0),
+            rereads: Cell::new(0),
             var,
             verified: RefCell::new(None),
         }));
@@ -140,7 +142,7 @@ impl Reads {
 
     /// True if these are the reads from `fs` (as mounted).
     pub(super) fn is_for(&self, fs: &dyn FileSystem) -> bool {
-        core::ptr::addr_eq(
+        ptr::addr_eq(
             self.fs as *const dyn FileSystem,
             fs as *const dyn FileSystem,
         )
@@ -520,7 +522,7 @@ fn export(seen: &BTreeMap<Vec<u8>, Seen>) -> Vec<u8> {
         }
         out.push(b'\t');
         match s.contents {
-            Some(h) => out.extend_from_slice(purebin_machine::hash::hex(&h).as_bytes()),
+            Some(h) => out.extend_from_slice(hash::hex(&h).as_bytes()),
             None => out.push(b'-'),
         }
         out.push(b'\t');
@@ -535,7 +537,7 @@ fn export(seen: &BTreeMap<Vec<u8>, Seen>) -> Vec<u8> {
         }
         out.push(b'\t');
         match s.whole {
-            Some(h) => out.extend_from_slice(purebin_machine::hash::hex(&h).as_bytes()),
+            Some(h) => out.extend_from_slice(hash::hex(&h).as_bytes()),
             None => out.push(b'-'),
         }
         out.push(b'\n');
@@ -552,7 +554,7 @@ fn parse(text: &[u8]) -> Option<BTreeMap<Vec<u8>, Seen>> {
             return None;
         };
         let num = |s: &[u8], radix| {
-            core::str::from_utf8(s)
+            str::from_utf8(s)
                 .ok()
                 .and_then(|s| i64::from_str_radix(s, radix).ok())
         };
@@ -570,8 +572,7 @@ fn parse(text: &[u8]) -> Option<BTreeMap<Vec<u8>, Seen>> {
                 return None;
             }
             for (i, b) in h.iter_mut().enumerate() {
-                *b = u8::from_str_radix(core::str::from_utf8(&hex[2 * i..2 * i + 2]).ok()?, 16)
-                    .ok()?;
+                *b = u8::from_str_radix(str::from_utf8(&hex[2 * i..2 * i + 2]).ok()?, 16).ok()?;
             }
             Some(h)
         };
@@ -619,7 +620,7 @@ fn lines(at: &[u8], seen: &BTreeMap<Vec<u8>, Seen>) -> Vec<String> {
             }
             if let Some(t) = &s.link {
                 line.push_str(" -> ");
-                line.push_str(core::str::from_utf8(t).unwrap_or("?"));
+                line.push_str(str::from_utf8(t).unwrap_or("?"));
             }
             if let Some(id) = &s.id {
                 line.push_str(" is ");

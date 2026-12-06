@@ -123,16 +123,22 @@ extern crate alloc;
 pub mod remote;
 
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::{Cell, RefCell};
+use core::cell::{Cell, OnceCell, RefCell};
+use core::ops::Range;
 use core::task::Poll;
+use core::{mem, str};
 
-use purebin_graph::Node;
-use purebin_machine::Ended;
+use purebin_graph::{Node, Step};
+use purebin_machine::hash::Sha256;
+use purebin_machine::{Bytes, Ended, Errno, Kernel, Subsystem, clock, kernel_args};
+use purebin_net::Net;
+use purebin_posix::fs;
+use purebin_posix::fs::Load;
 
 mod cycle;
 use purebin_machine::hash::{hex, sha256};
@@ -207,16 +213,16 @@ pub struct Cache {
     results: RefCell<BTreeMap<Vec<u8>, Known>>,
     /// Blobs found missing or damaged this boot, by hash: a result whose
     /// tree needs one is no hit (its run executes again).
-    lost: RefCell<alloc::collections::BTreeSet<Vec<u8>>>,
+    lost: RefCell<BTreeSet<Vec<u8>>>,
     /// Blobs the host is to have lost ([`evict`](Cache::evict)), by hash.
-    evicted: RefCell<alloc::collections::BTreeSet<Vec<u8>>>,
+    evicted: RefCell<BTreeSet<Vec<u8>>>,
     /// Trees whose contents the host has (stored or read this boot), by
     /// hash: not stored again ([`keep`](Engine::keep)).
-    kept: RefCell<alloc::collections::BTreeSet<[u8; 32]>>,
+    kept: RefCell<BTreeSet<[u8; 32]>>,
     /// Large hits' outputs' contents, read when a run needs them, by hash.
     loads: RefCell<BTreeMap<[u8; 32], Rc<TreeLoad>>>,
     /// The `(hash, path)` records the host has ([`keep_at`](Engine::keep_at)).
-    kept_at: RefCell<alloc::collections::BTreeSet<Vec<u8>>>,
+    kept_at: RefCell<BTreeSet<Vec<u8>>>,
     /// How many large outputs' contents were read ([`contents_read`](Cache::contents_read)).
     loaded: Cell<usize>,
 }
@@ -233,7 +239,7 @@ struct Known {
 
 /// Bytes to write: a file's (shared) or made here.
 enum Data {
-    Bytes(purebin_machine::Bytes),
+    Bytes(Bytes),
     Vec(Vec<u8>),
 }
 
@@ -292,7 +298,7 @@ impl Lookup {
             want.push((path, size));
         }
         if !self.queued.replace(true) {
-            self.since.set(purebin_machine::clock::uptime_ns());
+            self.since.set(clock::uptime_ns());
             self.cache.lookups.borrow_mut().push(self.clone());
         }
         None
@@ -342,13 +348,9 @@ impl Lookup {
 /// `_rec`'s record, through a proxy program in `net` (`bin/cache-proxy`;
 /// `net` is the harness's: one `Net` reaches the host). Panics if the
 /// kernel wasn't started by xtask.
-pub fn open(
-    k: &mut purebin_machine::Kernel,
-    net: &'static purebin_net::Net,
-    _rec: &'static HostCache,
-) -> &'static Cache {
+pub fn open(k: &mut Kernel, net: &'static Net, _rec: &'static HostCache) -> &'static Cache {
     let remote = remote::Remote::start(k, net);
-    let mut identity = purebin_machine::kernel_args::from_host(b"opt/purebin/identity")
+    let mut identity = kernel_args::from_host(b"opt/purebin/identity")
         .expect("cache: no kernel identity from xtask");
     identity.retain(|b| b.is_ascii_hexdigit());
     let c: &'static Cache = Box::leak(Box::new(Cache {
@@ -417,7 +419,7 @@ impl Cache {
             }
             id.push(0);
         }
-        for arg in purebin_machine::kernel_args::keyed() {
+        for arg in kernel_args::keyed() {
             id.extend_from_slice(arg.as_bytes());
             id.push(0);
         }
@@ -600,7 +602,7 @@ impl Cache {
                         cache: self.me(),
                         hash: result.output,
                         lookup: RefCell::new(None),
-                        got: core::cell::OnceCell::new(),
+                        got: OnceCell::new(),
                         at: RefCell::new(None),
                     })
                 })
@@ -675,7 +677,7 @@ impl Cache {
 
     /// Stores `tree`'s contents (its files and manifest), under its hash
     /// in `ac`, unless the host has them.
-    fn put_contents(&self, tree: &Tree) -> Result<(), purebin_machine::Errno> {
+    fn put_contents(&self, tree: &Tree) -> Result<(), Errno> {
         let hash = tree.hash();
         if self.kept.borrow().contains(&hash) {
             return Ok(());
@@ -730,11 +732,7 @@ impl Cache {
 
     /// Stores the tree in `fs`, under `key` in `ac`.
     #[doc(hidden)]
-    pub fn put_named_tree(
-        &self,
-        key: &[u8],
-        fs: &dyn FileSystem,
-    ) -> Result<(), purebin_machine::Errno> {
+    pub fn put_named_tree(&self, key: &[u8], fs: &dyn FileSystem) -> Result<(), Errno> {
         let tree = self.put_tree(fs)?;
         self.put(b"ac", key, [&b"tree "[..], &tree.text(), b"\n"].concat());
         Ok(())
@@ -760,10 +758,10 @@ impl Cache {
         reads: &[Vec<u8>],
         status: u32,
         terminal: &[u8],
-    ) -> Result<(), purebin_machine::Errno> {
+    ) -> Result<(), Errno> {
         let sets: Vec<Vec<u8>> = reads
             .iter()
-            .map(|r| Reads::shape(r).ok_or(purebin_machine::Errno::EINVAL))
+            .map(|r| Reads::shape(r).ok_or(Errno::EINVAL))
             .collect::<Result<_, _>>()?;
         let mut refs = b"refs\n".to_vec();
         let mut shapes = Vec::new();
@@ -850,10 +848,10 @@ impl Cache {
     /// pack, a blob of several files (each blob a write on the server:
     /// a tree of many small files, `node_modules`, would be as many); a
     /// larger one is its own blob (stored once whichever trees hold it).
-    fn put_tree(&self, fs: &dyn FileSystem) -> Result<Ref, purebin_machine::Errno> {
+    fn put_tree(&self, fs: &dyn FileSystem) -> Result<Ref, Errno> {
         let mut lines: Vec<Vec<u8>> = Vec::new();
         let mut small = Vec::new();
-        for (path, node) in purebin_posix::fs::walk(fs) {
+        for (path, node) in fs::walk(fs) {
             let st = fs.stat(node);
             lines.push(match st.file_type() {
                 S_IFDIR => [&b"d\t"[..], &path].concat(),
@@ -876,7 +874,7 @@ impl Cache {
                 _ => {
                     // Trees and outputs have their files' bytes in memory:
                     // shared with the write, not copied.
-                    let data = fs.contents(node).ok_or(purebin_machine::Errno::EIO)?;
+                    let data = fs.contents(node).ok_or(Errno::EIO)?;
                     let blob = Ref::of(data.as_slice());
                     if data.len() <= PACKED {
                         small.push((path, data, blob));
@@ -898,7 +896,7 @@ impl Cache {
             members.push((i, pack.len()));
             pack.extend_from_slice(data.as_slice());
             if blob.hash.starts_with(b"00") || pack.len() >= PACK_MAX || i + 1 == small.len() {
-                let p = self.put_blob(core::mem::take(&mut pack)).text();
+                let p = self.put_blob(mem::take(&mut pack)).text();
                 for (i, offset) in members.drain(..) {
                     let (path, _, blob) = &small[i];
                     lines.push(
@@ -949,7 +947,7 @@ impl Cache {
             let x = u64::from_be_bytes(h[..8].try_into().unwrap_or_default()) as u128;
             let cut = x < ((line.len() + 1) as u128) * (1u128 << 64) / CHUNK as u128;
             if cut || chunk.len() >= CHUNK_MAX || i + 1 == lines.len() {
-                let r = self.put_blob(core::mem::take(&mut chunk));
+                let r = self.put_blob(mem::take(&mut chunk));
                 list.push([&b"c\t"[..], &r.text(), b"\t", line_path(&lines[first])].concat());
                 first = i + 1;
             }
@@ -1016,7 +1014,7 @@ impl Cache {
                     };
                     let (Some(pack), Some(offset)) = (
                         Ref::parse(&pack[..split]),
-                        core::str::from_utf8(&pack[split + 1..])
+                        str::from_utf8(&pack[split + 1..])
                             .ok()
                             .and_then(|o| o.parse::<usize>().ok()),
                     ) else {
@@ -1036,7 +1034,7 @@ impl Cache {
                     r: blob,
                     parts: RefCell::default(),
                     lookup: RefCell::new(None),
-                    got: core::cell::OnceCell::new(),
+                    got: OnceCell::new(),
                 })
             });
             let index = {
@@ -1088,7 +1086,7 @@ impl Cache {
 /// The cache does its reads and writes whenever devices are polled (also
 /// while programs run), and keeps the kernel up until they're done: what
 /// a run stored is on the host before the kernel exits.
-impl purebin_machine::Subsystem for Cache {
+impl Subsystem for Cache {
     fn poll(&self) -> bool {
         self.serve_remote(&self.remote)
     }
@@ -1169,7 +1167,7 @@ impl Engine for Cache {
         output: &Tree,
         reads: &[&Reads],
         terminal: &[u8],
-    ) -> Result<(), purebin_machine::Errno> {
+    ) -> Result<(), Errno> {
         let (l1, per) = self.key(key);
         per.flight.runner.set(None);
         let Ended::Exited(status) = ended else {
@@ -1212,7 +1210,7 @@ struct TreeLoad {
     /// Its read, while asked for.
     lookup: RefCell<Option<Rc<Lookup>>>,
     /// The tree and its files' blobs once read; `None` if it can't be had.
-    got: core::cell::OnceCell<Option<(Tree, Vec<Vec<u8>>)>>,
+    got: OnceCell<Option<(Tree, Vec<Vec<u8>>)>>,
     /// Its `(hash, path)` records' reads ([`keep_at`](Engine::keep_at)).
     at: RefCell<Option<Rc<Lookup>>>,
 }
@@ -1228,7 +1226,7 @@ impl TreeLoad {
     }
 }
 
-impl purebin_posix::fs::Load for TreeLoad {
+impl Load for TreeLoad {
     fn load(&self) -> Result<Tree, Option<u64>> {
         let key = self as *const TreeLoad as u64;
         if self.got.get().is_none() {
@@ -1303,7 +1301,7 @@ fn contents_key(hash: &[u8; 32]) -> Vec<u8> {
 /// How many bytes `tree`'s files hold (counted without fetching them).
 fn tree_bytes(tree: &Tree) -> u64 {
     let view = tree.view();
-    purebin_posix::fs::walk(&view)
+    fs::walk(&view)
         .iter()
         .map(|&(_, node)| view.stat(node))
         .filter(|st| st.file_type() != S_IFDIR && st.file_type() != S_IFLNK)
@@ -1345,8 +1343,8 @@ impl Node for Session {
     fn ready(&self) -> bool {
         self.lookup.borrow().as_ref().is_none_or(|l| !l.asking())
     }
-    fn advance(&self) -> purebin_graph::Step {
-        purebin_graph::Step::WaitsOutside
+    fn advance(&self) -> Step {
+        Step::WaitsOutside
     }
 }
 
@@ -1374,7 +1372,7 @@ impl Ref {
         }
         Some(Ref {
             hash: hash.to_vec(),
-            size: core::str::from_utf8(size).ok()?.parse().ok()?,
+            size: str::from_utf8(size).ok()?.parse().ok()?,
         })
     }
 
@@ -1396,11 +1394,11 @@ struct Blob {
     cache: &'static Cache,
     r: Ref,
     /// Where each of its files is in it.
-    parts: RefCell<Vec<core::ops::Range<usize>>>,
+    parts: RefCell<Vec<Range<usize>>>,
     /// Its read, while asked for.
     lookup: RefCell<Option<Rc<Lookup>>>,
     /// Its files' bytes once read; `None` if it's missing or damaged.
-    got: core::cell::OnceCell<Option<Vec<purebin_machine::Bytes>>>,
+    got: OnceCell<Option<Vec<Bytes>>>,
 }
 
 impl Blob {
@@ -1410,7 +1408,7 @@ impl Blob {
     }
 
     /// Its files' bytes, if read; else asked for (`None`).
-    fn load(&self) -> Option<&Option<Vec<purebin_machine::Bytes>>> {
+    fn load(&self) -> Option<&Option<Vec<Bytes>>> {
         if let Some(got) = self.got.get() {
             return Some(got);
         }
@@ -1429,15 +1427,13 @@ impl Blob {
     }
 
     /// Its files' bytes from `data`, the blob read (`None`: missing).
-    fn fill(&self, data: Option<&[u8]>) -> &Option<Vec<purebin_machine::Bytes>> {
+    fn fill(&self, data: Option<&[u8]>) -> &Option<Vec<Bytes>> {
         self.got.get_or_init(|| {
             let parts = self.parts.borrow();
             let got = data
                 .filter(|d| parts.iter().all(|p| p.end <= d.len()))
                 .and_then(|d| {
-                    purebin_machine::Bytes::pack(
-                        &parts.iter().map(|p| &d[p.clone()]).collect::<Vec<_>>(),
-                    )
+                    Bytes::pack(&parts.iter().map(|p| &d[p.clone()]).collect::<Vec<_>>())
                 });
             if got.is_none() {
                 purebin_machine::klog!(
@@ -1458,7 +1454,7 @@ struct Part {
 }
 
 impl Fetch for Part {
-    fn get(&self) -> Result<purebin_machine::Bytes, Option<u64>> {
+    fn get(&self) -> Result<Bytes, Option<u64>> {
         match self.blob.load() {
             None => Err(Some(self.blob.key())),
             Some(None) => Err(None),
@@ -1507,7 +1503,7 @@ fn line_path(line: &[u8]) -> &[u8] {
 fn manifest_lines(
     l: &Rc<Lookup>,
     data: Rc<Vec<u8>>,
-    out: &mut Vec<(Rc<Vec<u8>>, core::ops::Range<usize>)>,
+    out: &mut Vec<(Rc<Vec<u8>>, Range<usize>)>,
 ) -> Option<bool> {
     let mut pending = false;
     let mut at = 0;
@@ -1536,7 +1532,7 @@ fn manifest_lines(
 /// hashes 32 bytes per input however much each read (the hash of a set
 /// is kept with what the run observed: [`Set`]).
 fn level2<'a>(l1: &[u8], shape: &[u8], reads: impl Iterator<Item = &'a [u8; 32]>) -> Vec<u8> {
-    let mut h = purebin_machine::hash::Sha256::new();
+    let mut h = Sha256::new();
     for part in [&b"result\0"[..], l1, b"\0", shape, b"\0"] {
         h.update(part);
     }
@@ -1553,7 +1549,7 @@ fn parse_sets(r: &[u8]) -> Option<Vec<Vec<u8>>> {
     let mut at = 0;
     while at < r.len() {
         let end = at + r[at..].iter().position(|&b| b == b'\n')?;
-        let len: usize = core::str::from_utf8(&r[at..end])
+        let len: usize = str::from_utf8(&r[at..end])
             .ok()?
             .strip_prefix("set ")?
             .split(' ')
@@ -1598,7 +1594,7 @@ impl Stored {
         // The next line (without its `\n`), as text.
         let line = |at: &mut usize| -> Option<&str> {
             let end = *at + r[*at..].iter().position(|&b| b == b'\n')?;
-            let text = core::str::from_utf8(&r[*at..end]).ok()?;
+            let text = str::from_utf8(&r[*at..end]).ok()?;
             *at = end + 1;
             Some(text)
         };

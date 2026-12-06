@@ -43,10 +43,11 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::cell::RefCell;
+use core::cell::{RefCell, RefMut};
+use core::ops::Bound;
 
 use purebin_machine::syscall::{Ctx, Errno};
-use purebin_machine::{Bytes, mmu};
+use purebin_machine::{Bytes, clock, mmu};
 
 use super::{Access, FileSystem, Path, name_of, names_directory, parent};
 use crate::fd::{OpenFile, S_IFDIR, S_IFLNK, S_IFREG, Stat, copy_at};
@@ -133,7 +134,7 @@ pub(super) struct Table {
 
 /// Current wall-clock time in seconds (see [`purebin_posix::time`](crate::time)).
 fn now() -> u64 {
-    purebin_machine::clock::BOOT_EPOCH + purebin_machine::clock::uptime_ns() / 1_000_000_000
+    clock::BOOT_EPOCH + clock::uptime_ns() / 1_000_000_000
 }
 
 impl Table {
@@ -144,7 +145,7 @@ impl Table {
             true,
             None,
             Bytes::EMPTY,
-            purebin_machine::clock::BOOT_EPOCH,
+            clock::BOOT_EPOCH,
         ))];
         Table::of(files)
     }
@@ -216,7 +217,7 @@ impl Table {
             .expect("Ram::file: path too long or under a file");
         let f = self.file_mut(idx);
         f.data = data;
-        f.mtime = purebin_machine::clock::BOOT_EPOCH;
+        f.mtime = clock::BOOT_EPOCH;
     }
 
     /// Why the last failed operation failed, if it was a kernel limit (out
@@ -368,10 +369,7 @@ impl Table {
         let under = [self.file(idx).path(), b"/"].concat();
         let marks: Vec<usize> = self
             .index
-            .range::<[u8], _>((
-                core::ops::Bound::Included(&under[..]),
-                core::ops::Bound::Unbounded,
-            ))
+            .range::<[u8], _>((Bound::Included(&under[..]), Bound::Unbounded))
             .take_while(|(k, _)| k.starts_with(&under))
             .map(|(_, &i)| i)
             .filter(|&i| self.file(i).whiteout)
@@ -867,7 +865,7 @@ impl RamFile {
         RamFile { fs, file }
     }
 
-    fn table(&self) -> core::cell::RefMut<'_, Table> {
+    fn table(&self) -> RefMut<'_, Table> {
         self.fs.table.borrow_mut()
     }
 }

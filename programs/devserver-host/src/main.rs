@@ -20,19 +20,23 @@
 #![no_std]
 #![no_main]
 
+use purebin_fetch::download::Downloads;
+use purebin_host::Host;
 use purebin_machine::Kernel;
+use purebin_net::Net;
+use purebin_node::Node;
 
 purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let net = purebin_net::Net::new();
+    let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
 
     // Node from the Nix binary cache: the fetcher may connect to
     // cache.nixos.org:443; the kernel checks signatures and hashes.
-    let node = purebin_node::Node::v26(purebin_fetch::download::Downloads::new(k, cache, net));
+    let node = Node::v26(Downloads::new(k, cache, net));
 
-    let app = purebin_host::Host::new(purebin_host::host_dir!("../../devserver/app"));
+    let app = Host::new(purebin_host::host_dir!("../../devserver/app"));
     // npm may also install packages the lockfile doesn't pin, resolved
     // from the registry's metadata as it was when first fetched under
     // this label (a new label, newer versions). Without one: only what

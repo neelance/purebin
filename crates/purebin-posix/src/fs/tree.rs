@@ -59,10 +59,11 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{OnceCell, RefCell};
+use core::{ptr, str};
 
-use purebin_machine::Bytes;
 use purebin_machine::hash::{Sha256, sha256};
 use purebin_machine::syscall::Errno;
+use purebin_machine::{Bytes, clock, hash};
 
 use super::{Access, DT_DIR, DT_LNK, DT_REG, FileSystem, Path, join, put_listing};
 use crate::fd::{OpenFile, S_IFDIR, S_IFLNK, S_IFREG, Stat, copy_at};
@@ -127,7 +128,7 @@ impl Later {
 
     /// True if it's `other` or comes the same way (from the same).
     fn same(&self, other: &Later) -> bool {
-        core::ptr::eq(self, other)
+        ptr::eq(self, other)
             || match (&self.how, &other.how) {
                 (How::Stored(a, _), How::Stored(b, _)) => a == b,
                 (How::At(a, p), How::At(b, q)) => p == q && a.is(b),
@@ -268,7 +269,7 @@ impl Unlisted {
             if hash_entries(&entries) != *hash {
                 purebin_machine::klog!(
                     "tree: the listing of /{} doesn't match its hash",
-                    core::str::from_utf8(&self.path).unwrap_or("?")
+                    str::from_utf8(&self.path).unwrap_or("?")
                 );
             }
             entries
@@ -670,7 +671,7 @@ impl Tree {
     pub fn identity(&self) -> String {
         match &self.id {
             Id::Named(n) => alloc::format!("name:{}", n.name),
-            Id::Merkle => alloc::format!("sha256:{}", purebin_machine::hash::hex(&self.hash())),
+            Id::Merkle => alloc::format!("sha256:{}", hash::hex(&self.hash())),
             Id::Overlay(o) => {
                 o.id.get_or_init(|| {
                     let mut h = Sha256::new();
@@ -678,7 +679,7 @@ impl Tree {
                     h.update(o.lower.identity().as_bytes());
                     h.update(b"\0");
                     h.update(o.upper.identity().as_bytes());
-                    alloc::format!("overlay:{}", purebin_machine::hash::hex(&h.finish()))
+                    alloc::format!("overlay:{}", hash::hex(&h.finish()))
                 })
                 .clone()
             }
@@ -1018,7 +1019,7 @@ impl Tree {
     pub fn walk(&self) -> Vec<(String, Item)> {
         fn go(d: &Dir, at: &str, out: &mut Vec<(String, Item)>) {
             for (name, e) in d.entries().iter() {
-                let path = alloc::format!("{at}/{}", core::str::from_utf8(name).unwrap_or("?"));
+                let path = alloc::format!("{at}/{}", str::from_utf8(name).unwrap_or("?"));
                 match e {
                     Entry::Dir(sub) => {
                         out.push((path.clone(), Item::Dir));
@@ -1078,7 +1079,7 @@ impl Tree {
     pub fn files(&self) -> Vec<String> {
         fn go(d: &Dir, at: &str, out: &mut Vec<String>) {
             for (name, e) in d.entries().iter() {
-                let path = alloc::format!("{at}/{}", core::str::from_utf8(name).unwrap_or("?"));
+                let path = alloc::format!("{at}/{}", str::from_utf8(name).unwrap_or("?"));
                 match e {
                     Entry::Dir(sub) => go(sub, &path, out),
                     Entry::File(_) => out.push(path),
@@ -1308,14 +1309,7 @@ impl View {
             Entry::File(f) => (S_IFREG | 0o755, f.size, 1),
             Entry::Link(target) => (S_IFLNK | 0o777, target.len(), 1),
         };
-        Stat::node(
-            self.dev,
-            node,
-            mode,
-            nlink,
-            size,
-            purebin_machine::clock::BOOT_EPOCH,
-        )
+        Stat::node(self.dev, node, mode, nlink, size, clock::BOOT_EPOCH)
     }
 }
 

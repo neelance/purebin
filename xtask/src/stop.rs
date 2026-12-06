@@ -7,12 +7,14 @@
 //! The handler only writes the signal's number to a socket; a thread
 //! reading it does the rest (none of which is safe in a signal handler).
 
+use core::ffi;
 use std::io::Read;
 use std::os::fd::IntoRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI32, Ordering};
+use std::{fs, process, thread};
 
 const SIGHUP: i32 = 1;
 const SIGINT: i32 = 2;
@@ -20,7 +22,7 @@ const SIGTERM: i32 = 15;
 
 unsafe extern "C" {
     fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
-    fn write(fd: i32, buf: *const core::ffi::c_void, len: usize) -> isize;
+    fn write(fd: i32, buf: *const ffi::c_void, len: usize) -> isize;
     fn kill(pid: i32, sig: i32) -> i32;
 }
 
@@ -43,7 +45,7 @@ pub(crate) fn install() {
         return;
     };
     WAKE.store(write.into_raw_fd(), Ordering::Relaxed);
-    std::thread::spawn(move || {
+    thread::spawn(move || {
         let mut sig = [0u8];
         if read.read_exact(&mut sig).is_ok() {
             stop(sig[0] as i32);
@@ -61,9 +63,9 @@ fn stop(sig: i32) -> ! {
         unsafe { kill(pid as i32, SIGTERM) };
     }
     for dir in DIRS.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(dir);
     }
-    std::process::exit(128 + sig);
+    process::exit(128 + sig);
 }
 
 /// Stops process `pid` on a signal, until [`forget_child`] (right after

@@ -11,13 +11,16 @@
 #![no_std]
 #![no_main]
 
+use alloc::boxed::Box;
+use alloc::string::String;
 use core::cell::Cell;
 
 use purebin_graph::{Node, Step};
-use purebin_machine::{Kernel, println};
+use purebin_machine::{Kernel, exit_code, println};
 use purebin_posix::fs::{Tree, Var};
+use purebin_posix::{fd, mem, process, thread};
 use purebin_run::execution::State;
-use purebin_run::{Run, Tool};
+use purebin_run::{Run, Tool, graph};
 use purebin_timeline::Timeline;
 
 purebin_machine::entry!(setup);
@@ -25,12 +28,12 @@ purebin_machine::entry!(setup);
 /// The tool "join"; its root is a scratch tree.
 fn join(k: &mut Kernel) -> &'static Tool {
     Tool::new(k, "/bin/join", &["/src"], |p, fds, files| {
-        purebin_posix::process::startup(p);
-        purebin_posix::mem::heap(p);
-        purebin_posix::fd::io(p, fds);
+        process::startup(p);
+        mem::heap(p);
+        fd::io(p, fds);
         purebin_machine::syscalls!(p, {
-            CLOCK_NANOSLEEP => purebin_posix::thread::clock_nanosleep,
-            NANOSLEEP       => purebin_posix::thread::nanosleep,
+            CLOCK_NANOSLEEP => thread::clock_nanosleep,
+            NANOSLEEP       => thread::nanosleep,
             OPENAT          => files.openat(),
         });
     })
@@ -90,7 +93,7 @@ fn setup(k: &mut Kernel) {
         ),
     ];
     let edits = runs.map(|(run, src, _)| -> &'static EditWhileRunning {
-        alloc::boxed::Box::leak(alloc::boxed::Box::new(EditWhileRunning {
+        Box::leak(Box::new(EditWhileRunning {
             run,
             src,
             done: Cell::new(false),
@@ -98,12 +101,12 @@ fn setup(k: &mut Kernel) {
         }))
     });
     for e in edits {
-        purebin_run::graph::goal(e);
+        graph::goal(e);
     }
-    let both = purebin_run::graph::first_failure(&[runs[0].0, runs[1].0]);
-    k.exit_code(purebin_machine::exit_code::phases(&[purebin_run::evaluate(both)], move |_, _| {
+    let both = graph::first_failure(&[runs[0].0, runs[1].0]);
+    k.exit_code(exit_code::phases(&[purebin_run::evaluate(both)], move |_, _| {
         for ((run, _, edit), e) in runs.iter().zip(edits) {
-            let out = run.output().tree().read("/out.txt").map(|b| alloc::string::String::from_utf8_lossy(&b[..]).replace('\n', " ")).unwrap_or_default();
+            let out = run.output().tree().read("/out.txt").map(|b| String::from_utf8_lossy(&b[..]).replace('\n', " ")).unwrap_or_default();
             let (before, after) = e.ready.get();
             println!("{edit}: execution ready before the edit {before}, after {after}; executed {}x, {} cancelled; out.txt: {}", run.executions(), run.cancels(), out.trim_end());
         }

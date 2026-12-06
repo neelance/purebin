@@ -9,8 +9,13 @@
 //! forcing its hardware backend would enable vector instructions in the
 //! whole kernel). Debug builds check once that both agree.
 
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::slice;
 use core::sync::atomic::AtomicU8;
 use core::sync::atomic::Ordering::Relaxed;
+
+use crate::simd;
 
 /// An incremental SHA-256.
 pub enum Sha256 {
@@ -63,12 +68,12 @@ impl Sha256 {
                     if *filled < 64 {
                         return;
                     }
-                    crate::simd::with(|| unsafe { compress(state, core::slice::from_ref(buf)) });
+                    simd::with(|| unsafe { compress(state, slice::from_ref(buf)) });
                     *filled = 0;
                 }
                 let (blocks, rest) = data.as_chunks::<64>();
                 if !blocks.is_empty() {
-                    crate::simd::with(|| unsafe { compress(state, blocks) });
+                    simd::with(|| unsafe { compress(state, blocks) });
                 }
                 buf[..rest.len()].copy_from_slice(rest);
                 *filled = rest.len();
@@ -94,7 +99,7 @@ impl Sha256 {
                 let mut blocks = [buf, [0; 64]];
                 let n = if filled + 1 > 56 { 2 } else { 1 };
                 blocks[n - 1][56..].copy_from_slice(&(len * 8).to_be_bytes());
-                crate::simd::with(|| unsafe { compress(&mut state, &blocks[..n]) });
+                simd::with(|| unsafe { compress(&mut state, &blocks[..n]) });
                 let mut out = [0; 32];
                 for (o, w) in out.chunks_exact_mut(4).zip(state) {
                     o.copy_from_slice(&w.to_be_bytes());
@@ -137,7 +142,7 @@ fn has_sha2_instructions() -> bool {
 /// block and padding boundaries, fed whole and in pieces).
 fn self_check() {
     use sha2::Digest;
-    let data: alloc::vec::Vec<u8> = (0..1000u32).map(|i| (i * 7 + i / 13) as u8).collect();
+    let data: Vec<u8> = (0..1000u32).map(|i| (i * 7 + i / 13) as u8).collect();
     for len in [0, 1, 3, 55, 56, 57, 63, 64, 65, 119, 120, 128, 129, 1000] {
         let want: [u8; 32] = sha2::Sha256::digest(&data[..len]).into();
         let mut whole = Sha256::Hardware {
@@ -251,7 +256,7 @@ __purebin_sha256_k:
 );
 
 /// `h` as lowercase hex digits (a hash's usual name).
-pub fn hex(h: &[u8]) -> alloc::string::String {
+pub fn hex(h: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     h.iter()
         .flat_map(|b| {

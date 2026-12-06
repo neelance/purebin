@@ -4,15 +4,24 @@
 //! The ELF and dynamic loaders and the initial stack are in `load`
 //! (private): its constants and [`ProcessInfo`] are here.
 
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
 use core::cell::{Cell, UnsafeCell};
+use core::marker::PhantomData;
+use core::mem::ManuallyDrop;
+use core::ops::{Deref, DerefMut};
 use core::ptr::addr_of_mut;
+use core::{fmt, mem, ptr};
 
 use crate::goals::at_idle;
 use crate::kernel::{alloc_frames, get};
-use crate::nr;
 use crate::program::{Image, Program};
 use crate::subsystem::{hooks, set_up};
 use crate::syscall::{HandlerFn, registered};
+use crate::thread::Saved;
+use crate::trap::TrapFrame;
+use crate::{mmu, nr, thread};
 
 mod load;
 pub use load::{
@@ -36,7 +45,7 @@ impl<T> Guarded<T> {
         StateRef {
             in_use: &self.in_use,
             value: self.value.get(),
-            _borrow: core::marker::PhantomData,
+            _borrow: PhantomData,
         }
     }
 
@@ -47,7 +56,7 @@ impl<T> Guarded<T> {
         Some(StateRef {
             in_use: &self.in_use,
             value: self.value.get(),
-            _borrow: core::marker::PhantomData,
+            _borrow: PhantomData,
         })
     }
 }
@@ -111,7 +120,7 @@ pub struct Process {
 pub struct StateRef<'a, T: ?Sized> {
     pub(crate) in_use: &'a Cell<bool>,
     pub(crate) value: *mut T,
-    _borrow: core::marker::PhantomData<&'a mut T>,
+    _borrow: PhantomData<&'a mut T>,
 }
 
 impl<'a, T: ?Sized> StateRef<'a, T> {
@@ -120,16 +129,16 @@ impl<'a, T: ?Sized> StateRef<'a, T> {
         let in_use = self.in_use;
         // SAFETY: `self` is the only access to the state while it lives.
         let value = f(unsafe { &mut *self.value }) as *mut U;
-        core::mem::forget(self); // the flag stays set for the new borrow
+        mem::forget(self); // the flag stays set for the new borrow
         StateRef {
             in_use,
             value,
-            _borrow: core::marker::PhantomData,
+            _borrow: PhantomData,
         }
     }
 }
 
-impl<T: ?Sized> core::ops::Deref for StateRef<'_, T> {
+impl<T: ?Sized> Deref for StateRef<'_, T> {
     type Target = T;
     fn deref(&self) -> &T {
         // SAFETY: exclusive while `self` lives (the in-use flag).
@@ -137,7 +146,7 @@ impl<T: ?Sized> core::ops::Deref for StateRef<'_, T> {
     }
 }
 
-impl<T: ?Sized> core::ops::DerefMut for StateRef<'_, T> {
+impl<T: ?Sized> DerefMut for StateRef<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
         // SAFETY: exclusive while `self` lives (the in-use flag).
         unsafe { &mut *self.value }
@@ -162,7 +171,7 @@ unsafe impl Sync for Process {}
 pub(crate) struct Owned {
     pub(crate) argv: Strings,
     pub(crate) envp: Strings,
-    pub(crate) cwd: alloc::boxed::Box<[u8]>,
+    pub(crate) cwd: Box<[u8]>,
 }
 
 /// A list of strings and the slice of them handed out. Only kept: they
@@ -170,20 +179,19 @@ pub(crate) struct Owned {
 #[derive(Default)]
 #[allow(dead_code)]
 pub(crate) struct Strings {
-    strings: alloc::vec::Vec<alloc::boxed::Box<str>>,
-    list: alloc::boxed::Box<[&'static str]>,
+    strings: Vec<Box<str>>,
+    list: Box<[&'static str]>,
 }
 
 impl Strings {
     /// A copy of `items`, and the list as the process's state keeps it.
     pub(crate) fn of(items: &[&str]) -> (Strings, &'static [&'static str]) {
-        let strings: alloc::vec::Vec<alloc::boxed::Box<str>> =
-            items.iter().map(|s| (*s).into()).collect();
+        let strings: Vec<Box<str>> = items.iter().map(|s| (*s).into()).collect();
         // SAFETY: each string's bytes are on the heap and don't move when
         // the `Vec` does; they live as long as this `Strings`, which the
         // process's state keeps while it hands the list out (until it's
         // released, or the list replaced).
-        let list: alloc::boxed::Box<[&'static str]> = strings
+        let list: Box<[&'static str]> = strings
             .iter()
             .map(|s| unsafe { &*(&**s as *const str) })
             .collect();
@@ -199,7 +207,7 @@ pub(crate) struct ProcessState {
     /// ([`Process::release`]): `ProcessState` has no drop glue, so a
     /// kernel that never copies a string doesn't link the heap (a
     /// program's vtables would reach it).
-    pub(crate) owned: core::mem::ManuallyDrop<Owned>,
+    pub(crate) owned: ManuallyDrop<Owned>,
     /// Its image: syscall table and subsystem instances (null while
     /// released).
     pub(crate) image: *mut Image,
@@ -246,8 +254,8 @@ impl ProcessState {
     pub(crate) unsafe fn init(s: *mut ProcessState) {
         unsafe {
             addr_of_mut!((*s).argv).write(&[]);
-            addr_of_mut!((*s).owned).write(core::mem::ManuallyDrop::new(Owned::default()));
-            addr_of_mut!((*s).image).write(core::ptr::null_mut());
+            addr_of_mut!((*s).owned).write(ManuallyDrop::new(Owned::default()));
+            addr_of_mut!((*s).image).write(ptr::null_mut());
             addr_of_mut!((*s).spawned).write(false);
             addr_of_mut!((*s).released).write(false);
             addr_of_mut!((*s).envp).write(None);
@@ -375,9 +383,9 @@ impl Process {
         let (index, pid) = {
             let mut s = self.state();
             if s.space != usize::MAX {
-                crate::mmu::free_space(s.space);
+                mmu::free_space(s.space);
             }
-            s.space = crate::mmu::new_space();
+            s.space = mmu::new_space();
             s.life = Life::Running;
             s.modules = Modules::new();
             (s.index, s.pid)
@@ -388,7 +396,7 @@ impl Process {
         };
         switch_process(index);
         let frame = load_program(self, &elf);
-        crate::thread::spawn_main(frame, index, pid);
+        thread::spawn_main(frame, index, pid);
         // Back to the caller's address space, if it was another process.
         if let Some(c) = caller.filter(|&c| {
             c != index
@@ -440,15 +448,15 @@ impl Process {
             s.envp = None;
             s.cwd = &[];
             // SAFETY: not used again: a reused process gets a new one.
-            unsafe { core::mem::ManuallyDrop::drop(&mut s.owned) };
-            s.owned = core::mem::ManuallyDrop::new(Owned::default());
-            let space = core::mem::replace(&mut s.space, usize::MAX);
-            (!core::mem::take(&mut s.shares_space)).then_some(space)
+            unsafe { ManuallyDrop::drop(&mut s.owned) };
+            s.owned = ManuallyDrop::new(Owned::default());
+            let space = mem::replace(&mut s.space, usize::MAX);
+            (!mem::take(&mut s.shares_space)).then_some(space)
         };
-        let image = core::mem::replace(&mut self.state().image, core::ptr::null_mut());
+        let image = mem::replace(&mut self.state().image, ptr::null_mut());
         let_go_of_image(image, self.program());
         if let Some(space) = space {
-            crate::mmu::free_space(space);
+            mmu::free_space(space);
         }
         get().free.grow(self);
     }
@@ -619,15 +627,15 @@ pub(crate) fn several_processes() -> bool {
 pub(crate) fn switch_process(index: usize) {
     let p = get().processes.get(index).expect("no such process");
     unsafe { CURRENT = index };
-    crate::mmu::switch_space(p.state().space);
+    mmu::switch_space(p.state().space);
 }
 
 /// `"[name] "` for report lines about process `index` when several
 /// processes run, else `""`.
 pub(crate) struct LabelOf(pub usize);
 
-impl core::fmt::Display for LabelOf {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl fmt::Display for LabelOf {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match get().processes.get(self.0) {
             Some(p) if several_processes() => write!(f, "[{}] ", p.name()),
             _ => Ok(()),
@@ -639,8 +647,8 @@ impl core::fmt::Display for LabelOf {
 #[doc(hidden)]
 pub struct Label;
 
-impl core::fmt::Display for Label {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl fmt::Display for Label {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if several_processes() {
             write!(f, "[{}] ", current_process().name())
         } else {
@@ -665,7 +673,7 @@ pub fn end_current_process(status: u32) {
 /// Ends `p`'s run: its threads, then what subsystems hold for it.
 fn end_process(p: &'static Process) {
     let index = p.state().index;
-    crate::thread::end_process(index);
+    thread::end_process(index);
     for s in hooks(p) {
         s.process_exited(p);
     }
@@ -686,7 +694,7 @@ impl Process {
     /// the child once it exited.
     pub fn fork_vm(
         &'static self,
-        frame: crate::trap::TrapFrame,
+        frame: TrapFrame,
         set_up_image: impl FnOnce(&'static Process),
         start: impl FnOnce(&'static Process),
     ) -> &'static Process {
@@ -699,7 +707,7 @@ impl Process {
     /// at once), and the caller doesn't wait. Release it once it exited.
     pub fn fork(
         &'static self,
-        frame: crate::trap::TrapFrame,
+        frame: TrapFrame,
         set_up_image: impl FnOnce(&'static Process),
         start: impl FnOnce(&'static Process),
     ) -> &'static Process {
@@ -708,7 +716,7 @@ impl Process {
 
     fn child(
         &'static self,
-        frame: crate::trap::TrapFrame,
+        frame: TrapFrame,
         copy: bool,
         set_up_image: impl FnOnce(&'static Process),
         start: impl FnOnce(&'static Process),
@@ -719,11 +727,7 @@ impl Process {
         };
         // Its own copies: the parent may exec or go while it runs.
         let (child, index, pid) = self.program().new_process(argv);
-        let space = if copy {
-            crate::mmu::copy_space(space)
-        } else {
-            space
-        };
+        let space = if copy { mmu::copy_space(space) } else { space };
         {
             let mut s = child.state();
             s.process = info;
@@ -744,7 +748,7 @@ impl Process {
         }
         child.take_image(self.program(), set_up_image);
         start(child);
-        crate::thread::spawn_into(index, pid, frame);
+        thread::spawn_into(index, pid, frame);
         child
     }
 
@@ -761,22 +765,16 @@ impl Process {
             let s = self.state();
             (s.index, s.space)
         };
-        let threads = crate::thread::save_process(index)?;
+        let threads = thread::save_process(index)?;
         let s = self.state();
         Some(Snapshot {
             program: self.program(),
-            argv: s
-                .argv
-                .iter()
-                .map(|a| alloc::string::String::from(*a))
-                .collect(),
-            envp: s
-                .envp
-                .map(|e| e.iter().map(|a| alloc::string::String::from(*a)).collect()),
+            argv: s.argv.iter().map(|a| String::from(*a)).collect(),
+            envp: s.envp.map(|e| e.iter().map(|a| String::from(*a)).collect()),
             cwd: s.cwd.into(),
             info: s.process,
             modules: s.modules.clone(),
-            space: crate::mmu::copy_space(space),
+            space: mmu::copy_space(space),
             threads,
         })
     }
@@ -798,7 +796,7 @@ impl Process {
         set_up_image: impl FnOnce(&'static Process),
         start: impl FnOnce(&'static Process),
     ) {
-        crate::thread::end_process(self.index());
+        thread::end_process(self.index());
         let old_program = self.program();
         let old = {
             let mut s = self.state();
@@ -808,10 +806,10 @@ impl Process {
             s.envp = Some(envp);
             s.owned.argv = argv_strings; // the old image's go
             s.owned.envp = envp_strings;
-            if core::mem::take(&mut s.shares_space) {
+            if mem::take(&mut s.shares_space) {
                 s.space = usize::MAX; // the parent's: not freed
             }
-            core::mem::replace(&mut s.image, core::ptr::null_mut())
+            mem::replace(&mut s.image, ptr::null_mut())
         };
         self.program.set(program);
         self.take_image(program, set_up_image);
@@ -827,7 +825,7 @@ impl Process {
     #[doc(hidden)]
     pub fn write_user_u32(&self, addr: u64, value: u32) -> bool {
         let space = self.state().space;
-        crate::mmu::write_user_u32(space, addr as usize, value)
+        mmu::write_user_u32(space, addr as usize, value)
     }
 
     /// Its slot in the kernel's process list (reused by a later process
@@ -871,14 +869,14 @@ impl Process {
 /// threads. Each [`resume`](Snapshot::resume) starts a process from there.
 pub struct Snapshot {
     program: &'static Program,
-    argv: alloc::vec::Vec<alloc::string::String>,
-    envp: Option<alloc::vec::Vec<alloc::string::String>>,
-    cwd: alloc::boxed::Box<[u8]>,
+    argv: Vec<String>,
+    envp: Option<Vec<String>>,
+    cwd: Box<[u8]>,
     info: ProcessInfo,
     modules: Modules,
     /// A copy of its memory, which no process runs in.
     space: usize,
-    threads: alloc::vec::Vec<crate::thread::Saved>,
+    threads: Vec<Saved>,
 }
 
 impl Snapshot {
@@ -893,14 +891,14 @@ impl Snapshot {
         set_up_image: impl FnOnce(&'static Process),
         start: impl FnOnce(&'static Process),
     ) -> &'static Process {
-        let argv: alloc::vec::Vec<&str> = self.argv.iter().map(|a| a.as_str()).collect();
+        let argv: Vec<&str> = self.argv.iter().map(|a| a.as_str()).collect();
         let (p, index, _pid) = self.program.new_process(&argv);
         {
             let mut s = p.state();
             s.process = self.info;
-            s.space = crate::mmu::share_space(self.space); // copied on write
+            s.space = mmu::share_space(self.space); // copied on write
             if let Some(envp) = &self.envp {
-                let envp: alloc::vec::Vec<&str> = envp.iter().map(|a| a.as_str()).collect();
+                let envp: Vec<&str> = envp.iter().map(|a| a.as_str()).collect();
                 let (strings, list) = Strings::of(&envp);
                 s.envp = Some(list);
                 s.owned.envp = strings;
@@ -912,14 +910,14 @@ impl Snapshot {
         }
         p.take_image(self.program, set_up_image);
         start(p);
-        crate::thread::adopt(index, &self.threads);
+        thread::adopt(index, &self.threads);
         p
     }
 }
 
 impl Drop for Snapshot {
     fn drop(&mut self) {
-        crate::mmu::free_space(self.space);
+        mmu::free_space(self.space);
     }
 }
 

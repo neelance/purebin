@@ -4,6 +4,7 @@
 #![no_main]
 
 use purebin_machine::Kernel;
+use purebin_posix::{console, process};
 
 purebin_machine::entry!(setup);
 
@@ -13,8 +14,8 @@ fn setup(k: &mut Kernel) {
         &["hello"],
     );
     purebin_machine::syscalls!(p, {
-        WRITE      => purebin_posix::console::write,
-        EXIT_GROUP => purebin_posix::process::exit,
+        WRITE      => console::write,
+        EXIT_GROUP => process::exit,
     });
     k.exit_code(p);
 }

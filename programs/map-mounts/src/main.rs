@@ -10,8 +10,17 @@
 
 extern crate alloc;
 
+use alloc::boxed::Box;
+use core::cell::Cell;
+use core::str;
+
+use purebin_machine::syscall::{Ctx, Errno, SysResult};
 use purebin_machine::{Kernel, println};
+use purebin_map::Map;
+use purebin_net::Net;
 use purebin_posix::fs::{Source, Tree};
+use purebin_posix::{fd, process};
+use purebin_run::Tool;
 use purebin_timeline::Timeline;
 
 purebin_machine::entry!(setup);
@@ -25,17 +34,14 @@ fn setup(k: &mut Kernel) {
         ("the first", c0.clone()),
         ("edit /config/x.inc", c0.file("/x.inc", b"field two\n")),
     ]);
-    let net = purebin_net::Net::new();
+    let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     cache.use_for_runs(); // every run answered from the cache when it can be
     // The first run's input changes while it runs (after its reads, at
     // its first mkdirat, of `/`, its output's directory): its result is stale before it is stored, so
     // it runs again before anything is published.
-    let edited: &'static core::cell::Cell<bool> =
-        alloc::boxed::Box::leak(alloc::boxed::Box::new(core::cell::Cell::new(false)));
-    let edit = move |_ctx: &mut purebin_machine::syscall::Ctx<'_>,
-                     _args: [u64; 6]|
-          -> purebin_machine::syscall::SysResult {
+    let edited: &'static Cell<bool> = Box::leak(Box::new(Cell::new(false)));
+    let edit = move |_ctx: &mut Ctx<'_>, _args: [u64; 6]| -> SysResult {
         if !edited.replace(true) {
             input.file(
                 "/a.def",
@@ -43,24 +49,23 @@ fn setup(k: &mut Kernel) {
             );
             println!("-- /a.def edited while gen ran");
         }
-        Err(purebin_machine::syscall::Errno::EEXIST) // `/` is there
+        Err(Errno::EEXIST) // `/` is there
     };
-    let generate =
-        purebin_run::Tool::new(k, "/bin/gen", &["/", "/config"], move |p, fds, files| {
-            purebin_posix::process::startup(p);
-            purebin_posix::fd::io(p, fds);
-            purebin_machine::syscalls!(p, {
-                OPENAT  => files.openat(),
-                MKDIRAT => edit,
-            });
-        })
-        .files(
-            "/bin",
-            Tree::empty().file("/gen", purebin_machine::include_aligned!("../bin/gen")),
-        );
+    let generate = Tool::new(k, "/bin/gen", &["/", "/config"], move |p, fds, files| {
+        process::startup(p);
+        fd::io(p, fds);
+        purebin_machine::syscalls!(p, {
+            OPENAT  => files.openat(),
+            MKDIRAT => edit,
+        });
+    })
+    .files(
+        "/bin",
+        Tree::empty().file("/gen", purebin_machine::include_aligned!("../bin/gen")),
+    );
     // The config: an input of every run besides the map's own, at
     // /config.
-    let step = purebin_map::Map::new("gen", input, move |tree, g| {
+    let step = Map::new("gen", input, move |tree, g| {
         for path in purebin_map::files(tree)
             .iter()
             .filter(|p| p.ends_with(".def"))
@@ -82,7 +87,7 @@ fn setup(k: &mut Kernel) {
                 generate.runs(),
                 step.publishes()
             );
-            for line in core::str::from_utf8(text).unwrap_or("?").lines().skip(1) {
+            for line in str::from_utf8(text).unwrap_or("?").lines().skip(1) {
                 println!("  {line}");
             }
             if let Some(label) = config.next(n) {

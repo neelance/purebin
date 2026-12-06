@@ -45,7 +45,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::cell::Cell;
 
-use purebin_graph::{ExitCode, Node};
+use purebin_graph::{ExitCode, Node, Step};
 use purebin_posix::fs::{Mounted, Tree, Var};
 
 /// Versions of a tree, one at a time, as a variable: the node observing
@@ -141,9 +141,9 @@ impl<F: Fn(usize, u32)> Node for Steps<F> {
     }
     /// The source's status is known for this step: report, then the next
     /// step or done.
-    fn advance(&self) -> purebin_graph::Step {
+    fn advance(&self) -> Step {
         let Some(status) = self.source.status() else {
-            return purebin_graph::Step::Waits;
+            return Step::Waits;
         };
         let step = self.step.get();
         (self.next)(step, status);
@@ -152,7 +152,7 @@ impl<F: Fn(usize, u32)> Node for Steps<F> {
         } else {
             self.done.set(Some(status));
         }
-        purebin_graph::Step::Moved
+        Step::Moved
     }
 }
 

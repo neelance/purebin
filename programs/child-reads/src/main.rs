@@ -7,23 +7,25 @@
 #![no_main]
 
 use purebin_machine::syscall::Errno;
-use purebin_machine::{Kernel, Process, println};
+use purebin_machine::{Kernel, Process, exit_code, println};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Source, Tree};
+use purebin_posix::spawn::Processes;
+use purebin_posix::{fd, mem, process, signal};
 
 purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let procs = purebin_posix::spawn::Processes::new();
+    let procs = Processes::new();
     let src = Source::new();
     src.file("/in.txt", b"one\n");
     // What both get: their files, stdio, exit.
     let common = move |p: &'static Process, fds: &'static Fds, files: &'static Files| {
-        purebin_posix::process::startup(p);
-        purebin_posix::mem::heap(p);
-        purebin_posix::fd::io(p, fds);
+        process::startup(p);
+        mem::heap(p);
+        fd::io(p, fds);
         purebin_machine::syscalls!(p, {
-            GETPID => purebin_posix::process::getpid,
+            GETPID => process::getpid,
             OPENAT => files.openat(),
             CHDIR  => files.chdir(),
         });
@@ -44,7 +46,7 @@ fn setup(k: &mut Kernel) {
     let files = procs.process(parent, Tree::empty(), move |p, fds, files| {
         common(p, fds, files);
         purebin_machine::syscalls!(p, {
-            RT_SIGPROCMASK  => purebin_posix::signal::rt_sigprocmask_ignore,
+            RT_SIGPROCMASK  => signal::rt_sigprocmask_ignore,
             PIPE2           => fds.pipe2(),
             FCNTL           => fds.fcntl(),
             CLONE           => procs.clone(),
@@ -62,13 +64,10 @@ fn setup(k: &mut Kernel) {
     // of /src: the reader's read counts as the parent's (they share one
     // read set), so a rule or a cache key would hold it.
     let reads = files.inputs()[1]; // [0]: the root's
-    k.exit_code(purebin_machine::exit_code::phases(
-        &[parent],
-        move |_, _| {
-            println!("-- the program's reads of /src:");
-            for line in reads.lines() {
-                println!("{line}");
-            }
-        },
-    ));
+    k.exit_code(exit_code::phases(&[parent], move |_, _| {
+        println!("-- the program's reads of /src:");
+        for line in reads.lines() {
+            println!("{line}");
+        }
+    }));
 }

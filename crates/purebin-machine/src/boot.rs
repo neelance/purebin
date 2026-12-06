@@ -2,6 +2,8 @@
 
 use core::arch::global_asm;
 
+use crate::{Kernel, goals, irq, kernel, mmu, thread, trap};
+
 global_asm!(
     r#"
 .section .text.boot, "ax"
@@ -39,31 +41,31 @@ _start:
 9:  wfe
     b       9b
 "#,
-    stack = sym crate::trap::TRAP_STACK,
-    top = const crate::trap::BOOT_SP_OFFSET,
+    stack = sym trap::TRAP_STACK,
+    top = const trap::BOOT_SP_OFFSET,
 );
 
 unsafe extern "Rust" {
     /// Defined by the program crate via `purebin_machine::entry!`.
-    fn __purebin_setup(k: &mut crate::Kernel);
+    fn __purebin_setup(k: &mut Kernel);
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn __purebin_kmain() -> ! {
-    crate::trap::init();
-    crate::mmu::init();
-    crate::irq::init();
-    let k = crate::kernel::get();
+    trap::init();
+    mmu::init();
+    irq::init();
+    let k = kernel::get();
     unsafe { __purebin_setup(k) };
-    crate::kernel::freeze();
+    kernel::freeze();
     // Without programs of its own, a kernel may still run processes its
     // subsystems make (Program::spawn, e.g. purebin_map).
     if k.processes.get(0).is_none() && k.subsystems.get(0).is_none() {
         crate::exit(0);
     }
-    crate::goals::check_goals();
+    goals::check_goals();
     // What the harness named begins: its processes start, its graphs'
     // nodes become goals (their evaluator starts what they need).
-    crate::goals::begin();
-    crate::trap::enter_user(crate::thread::first_runnable())
+    goals::begin();
+    trap::enter_user(thread::first_runnable())
 }

@@ -9,8 +9,12 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
+use core::str;
 
-use purebin_machine::{Kernel, println};
+use purebin_fetch::download::Downloads;
+use purebin_machine::{Kernel, exit_code, println};
+use purebin_net::Net;
+use purebin_posix::{fs, random};
 use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
@@ -19,9 +23,9 @@ purebin_machine::entry!(setup);
 const HELLO: &str = "/nix/store/hwrycgha80xa6n743pfqa3s1wn4bakx7-hello-2.12.3";
 
 fn setup(k: &mut Kernel) {
-    let net = purebin_net::Net::new();
+    let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
-    let downloads = purebin_fetch::download::Downloads::new(k, cache, net);
+    let downloads = Downloads::new(k, cache, net);
     let nix = downloads.nix();
     let hello = nix.closure(HELLO);
 
@@ -33,10 +37,10 @@ fn setup(k: &mut Kernel) {
         hello.file("bin/hello"),
         &["/nix/store"],
         |p, fds, files| {
-            purebin_posix::fs::glibc(p, fds, files);
+            fs::glibc(p, fds, files);
             purebin_machine::syscalls!(p, {
                 PREAD64         => fds.pread64(),
-                GETRANDOM       => purebin_posix::random::getrandom_deterministic,
+                GETRANDOM       => random::getrandom_deterministic,
             });
         },
     );
@@ -45,19 +49,16 @@ fn setup(k: &mut Kernel) {
     // The output: the run's status; once known, what its /nix/store held (only
     // hello's closure, not the fetcher's curl, which the same downloads'
     // store has too).
-    k.exit_code(purebin_machine::exit_code::phases(
+    k.exit_code(exit_code::phases(
         &[purebin_run::evaluate(run)],
         move |_, _| {
-            let names: Vec<_> = purebin_posix::fs::walk(&store.tree().view())
+            let names: Vec<_> = fs::walk(&store.tree().view())
                 .into_iter()
                 .map(|(path, _)| path)
                 .filter(|path| !path.contains(&b'/'))
                 .collect();
             for name in names {
-                println!(
-                    "/nix/store/{}",
-                    core::str::from_utf8(&name[33..]).unwrap_or("?")
-                );
+                println!("/nix/store/{}", str::from_utf8(&name[33..]).unwrap_or("?"));
             }
         },
     ));

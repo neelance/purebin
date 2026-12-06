@@ -6,6 +6,7 @@
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::stop;
@@ -60,7 +61,7 @@ pub(crate) fn announce(program: &str, ip: &str, port: u16) -> Option<LocalName> 
         // Its lines, read on a thread (they're drained for as long as it runs).
         let (tx, rx) = mpsc::channel();
         let out = child.stdout.take().unwrap();
-        std::thread::spawn(move || {
+        thread::spawn(move || {
             for line in BufReader::new(out).lines().map_while(Result::ok) {
                 let _ = tx.send(line);
             }

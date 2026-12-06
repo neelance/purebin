@@ -51,11 +51,17 @@ mod stop;
 mod symbols;
 mod user_bins;
 
-use std::collections::BTreeMap;
-use std::io::{BufReader, Read};
+use std::collections::{BTreeMap, HashSet};
+use std::fs::{File, OpenOptions};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
-use std::time::Duration;
+use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
+use std::slice::ChunksExact;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Mutex, mpsc};
+use std::time::{Duration, Instant, SystemTime};
+use std::{env, fs, io, process, str, thread, time};
 
 use kernel_stream::Event;
 
@@ -66,7 +72,7 @@ const TEST_TIMEOUT: Duration = Duration::from_secs(60);
 const TEST_TIMEOUT_ONLINE: Duration = Duration::from_secs(600);
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = env::args().skip(1).collect();
     // An unknown flag (a typo like `--acel`) would otherwise be ignored.
     if let Some(bad) = args
         .iter()
@@ -183,8 +189,8 @@ impl Program {
             .canonicalize()
             .map_err(|e| format!("{arg}: {e}"))?;
         let manifest = dir.join("Cargo.toml");
-        let toml = std::fs::read_to_string(&manifest)
-            .map_err(|e| format!("{}: {e}", manifest.display()))?;
+        let toml =
+            fs::read_to_string(&manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
         // The first `name = "..."`: [package]'s, by convention first.
         let name = toml
             .lines()
@@ -221,7 +227,7 @@ impl Program {
 /// Builds a program kernel and returns the path to its ELF.
 fn build(program: &Program, trace: bool, opts: &Options) -> Result<PathBuf, String> {
     let name = &program.name;
-    let mut cmd = Command::new(std::env::var("CARGO").unwrap_or("cargo".into()));
+    let mut cmd = Command::new(env::var("CARGO").unwrap_or("cargo".into()));
     // From purebin's root, whatever the workspace: its `.cargo/config.toml`
     // (the linker script, the software SHA-256) and toolchain.
     cmd.current_dir(root())
@@ -337,7 +343,7 @@ fn qemu(
     if !given.is_empty() {
         // The kernel reads them from fw_cfg (`purebin_machine::kernel_args`).
         let file = tmp.join("args");
-        std::fs::write(
+        fs::write(
             &file,
             given.iter().map(|a| format!("{a}\n")).collect::<String>(),
         )
@@ -388,7 +394,7 @@ fn qemu(
         cmd.arg("-device")
             .arg(format!("virtio-net-device,netdev=vmnet,mac={}", v.mac));
         let file = tmp.join("net");
-        std::fs::write(&file, format!("mac={}\naddress={}/24\n", v.mac, v.guest))
+        fs::write(&file, format!("mac={}\naddress={}/24\n", v.mac, v.guest))
             .map_err(|e| format!("{}: {e}", file.display()))?;
         cmd.arg("-fw_cfg")
             .arg(format!("name=opt/purebin/net,file={}", qemu_path(&file)));
@@ -432,8 +438,7 @@ fn qemu(
         ));
         if let Some(r) = remote {
             let file = tmp.join("remote-cache");
-            std::fs::write(&file, r.grpc.to_string())
-                .map_err(|e| format!("{}: {e}", file.display()))?;
+            fs::write(&file, r.grpc.to_string()).map_err(|e| format!("{}: {e}", file.display()))?;
             cmd.arg("-fw_cfg").arg(format!(
                 "name=opt/purebin/remote-cache,file={}",
                 qemu_path(&file)
@@ -470,7 +475,7 @@ fn qemu(
 /// remote cache's address). QEMU's card reaches it over a stream socket.
 /// Stopped on drop.
 struct Gvproxy {
-    process: std::process::Child,
+    process: Child,
     /// The socket QEMU connects to.
     socket: PathBuf,
 }
@@ -486,8 +491,7 @@ impl Gvproxy {
             ));
         }
         let log = tmp.join("gvproxy.log");
-        let log_file =
-            std::fs::File::create(&log).map_err(|e| format!("{}: {e}", log.display()))?;
+        let log_file = File::create(&log).map_err(|e| format!("{}: {e}", log.display()))?;
         let mut process = Command::new(&bin)
             .args([
                 "-subnet",
@@ -508,16 +512,16 @@ impl Gvproxy {
             .spawn()
             .map_err(|e| format!("{}: {e}", bin.display()))?;
         stop::child(process.id());
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(10);
         while !socket.exists() {
-            if process.try_wait().ok().flatten().is_some() || std::time::Instant::now() > deadline {
+            if process.try_wait().ok().flatten().is_some() || Instant::now() > deadline {
                 let _ = process.kill();
                 let _ = process.wait();
                 stop::forget_child(process.id());
-                let err = std::fs::read_to_string(&log).unwrap_or_default();
+                let err = fs::read_to_string(&log).unwrap_or_default();
                 return Err(format!("gvproxy didn't start: {}", err.trim()));
             }
-            std::thread::sleep(Duration::from_millis(5));
+            thread::sleep(Duration::from_millis(5));
         }
         Ok(Gvproxy { process, socket })
     }
@@ -534,7 +538,7 @@ impl Drop for Gvproxy {
 /// gvproxy, if installed: Podman's (Homebrew puts it in libexec, Podman's
 /// installer in `/opt/podman`), else one on the `PATH`.
 fn gvproxy() -> Option<PathBuf> {
-    let path = std::env::var_os("PATH").unwrap_or_default();
+    let path = env::var_os("PATH").unwrap_or_default();
     [
         "/opt/homebrew/opt/podman/libexec/podman/gvproxy",
         "/usr/local/opt/podman/libexec/podman/gvproxy",
@@ -542,7 +546,7 @@ fn gvproxy() -> Option<PathBuf> {
     ]
     .iter()
     .map(PathBuf::from)
-    .chain(std::env::split_paths(&path).map(|d| d.join("gvproxy")))
+    .chain(env::split_paths(&path).map(|d| d.join("gvproxy")))
     .find(|p| p.exists())
 }
 
@@ -551,7 +555,7 @@ fn gvproxy() -> Option<PathBuf> {
 /// Mac at `.1`, the kernel at `.2`). Stopped on drop (and with the rest
 /// of the process group on Ctrl-C).
 struct Vmnet {
-    helper: std::process::Child,
+    helper: Child,
     /// The helper's datagram socket, which QEMU connects to.
     socket: PathBuf,
     /// The MAC address vmnet expects the kernel's card to have.
@@ -577,8 +581,7 @@ impl Vmnet {
         }
         let (n, lock) = free_subnet()?;
         let log = tmp.join("vmnet-helper.log");
-        let log_file =
-            std::fs::File::create(&log).map_err(|e| format!("{}: {e}", log.display()))?;
+        let log_file = File::create(&log).map_err(|e| format!("{}: {e}", log.display()))?;
         let mut child = Command::new(&helper)
             .arg("--socket")
             .arg(&socket)
@@ -595,11 +598,8 @@ impl Vmnet {
         stop::child(child.id());
         // Its first line, once the network is up: JSON with the MAC address.
         let mut line = String::new();
-        let _ = std::io::BufRead::read_line(
-            &mut BufReader::new(child.stdout.take().unwrap()),
-            &mut line,
-        );
-        let _ = std::fs::remove_file(&lock); // the interface itself now shows the subnet is taken
+        let _ = BufRead::read_line(&mut BufReader::new(child.stdout.take().unwrap()), &mut line);
+        let _ = fs::remove_file(&lock); // the interface itself now shows the subnet is taken
         let mac = line
             .split("\"vmnet_mac_address\":\"")
             .nth(1)
@@ -609,7 +609,7 @@ impl Vmnet {
             let _ = child.kill();
             let _ = child.wait();
             stop::forget_child(child.id());
-            let err = std::fs::read_to_string(&log).unwrap_or_default();
+            let err = fs::read_to_string(&log).unwrap_or_default();
             return Err(format!(
                 "vmnet-helper didn't start: {}",
                 err.lines()
@@ -655,19 +655,19 @@ fn free_subnet() -> Result<(u8, PathBuf), String> {
         .map_err(|e| format!("ifconfig: {e}"))?;
     let used = String::from_utf8_lossy(&out.stdout).into_owned();
     let locks = root().join("target").join("purebin-vmnet");
-    std::fs::create_dir_all(&locks).map_err(|e| format!("{}: {e}", locks.display()))?;
+    fs::create_dir_all(&locks).map_err(|e| format!("{}: {e}", locks.display()))?;
     for n in 1..=254u8 {
         if used.contains(&format!("inet 10.77.{n}.")) {
             continue;
         }
         let lock = locks.join(n.to_string());
-        let stale = std::fs::metadata(&lock)
+        let stale = fs::metadata(&lock)
             .and_then(|m| m.modified())
             .is_ok_and(|t| t.elapsed().is_ok_and(|e| e > Duration::from_secs(60)));
         if stale {
-            let _ = std::fs::remove_file(&lock);
+            let _ = fs::remove_file(&lock);
         }
-        if std::fs::OpenOptions::new()
+        if OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&lock)
@@ -697,7 +697,7 @@ struct Records {
 impl Records {
     fn read(kernel: &Path, source_root: PathBuf) -> Result<Records, String> {
         use object::{Object, ObjectSection};
-        let elf = std::fs::read(kernel).map_err(|e| format!("{}: {e}", kernel.display()))?;
+        let elf = fs::read(kernel).map_err(|e| format!("{}: {e}", kernel.display()))?;
         let mut sections = BTreeMap::new();
         let file = object::File::parse(&*elf).map_err(|e| format!("{}: {e}", kernel.display()))?;
         for section in file.sections() {
@@ -723,7 +723,7 @@ impl Records {
     }
 
     /// The records of section `name`, each `size` bytes.
-    fn of(&self, name: &str, size: usize) -> std::slice::ChunksExact<'_, u8> {
+    fn of(&self, name: &str, size: usize) -> ChunksExact<'_, u8> {
         self.sections
             .get(name)
             .map_or(&[][..], Vec::as_slice)
@@ -759,16 +759,15 @@ fn uses_cache(
     let mut hash = Sha256::new();
     hash.update(&records.elf);
     if fresh {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let now = SystemTime::now()
+            .duration_since(time::UNIX_EPOCH)
             .unwrap_or_default();
         hash.update(format!("\0test {} {}", now.as_nanos(), temp_name()).as_bytes());
     }
     let identity = hex(&hash.finalize());
-    std::fs::create_dir_all(cache_dir).map_err(|e| format!("{}: {e}", cache_dir.display()))?;
+    fs::create_dir_all(cache_dir).map_err(|e| format!("{}: {e}", cache_dir.display()))?;
     let file = tmp.join("identity");
-    std::fs::write(&file, format!("{identity}\n"))
-        .map_err(|e| format!("{}: {e}", file.display()))?;
+    fs::write(&file, format!("{identity}\n")).map_err(|e| format!("{}: {e}", file.display()))?;
     cmd.arg("-fw_cfg").arg(format!(
         "name=opt/purebin/identity,file={}",
         qemu_path(&file)
@@ -964,7 +963,7 @@ struct Boot {
     /// QEMU's stdout, when captured.
     stdout: Vec<u8>,
     /// QEMU's exit status; `None` if it was killed on timeout.
-    status: Option<std::process::ExitStatus>,
+    status: Option<ExitStatus>,
 }
 
 /// A directory under the system temp dir, removed on drop.
@@ -973,20 +972,20 @@ struct TempDir(PathBuf);
 /// A name for a temporary file next to its final one (`.xtask-<pid>-<n>`):
 /// unique also between tests running at once in this process.
 fn temp_name() -> String {
-    static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    static COUNT: AtomicU32 = AtomicU32::new(0);
     format!(
         ".xtask-{}-{}",
-        std::process::id(),
-        COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        process::id(),
+        COUNT.fetch_add(1, Ordering::Relaxed)
     )
 }
 
 impl TempDir {
     fn new() -> Result<TempDir, String> {
-        static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("purebin-{}-{n}", std::process::id()));
-        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let n = COUNT.fetch_add(1, Ordering::Relaxed);
+        let dir = env::temp_dir().join(format!("purebin-{}-{n}", process::id()));
+        fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         stop::dir(dir.clone());
         Ok(TempDir(dir))
     }
@@ -994,7 +993,7 @@ impl TempDir {
 
 impl Drop for TempDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let _ = fs::remove_dir_all(&self.0);
         stop::forget_dir(&self.0);
     }
 }
@@ -1033,7 +1032,7 @@ fn boot(
 
     // Drain stdout on a thread so QEMU never blocks on a full pipe.
     let out_thread = child.stdout.take().map(|mut out| {
-        std::thread::spawn(move || {
+        thread::spawn(move || {
             let mut b = Vec::new();
             let _ = out.read_to_end(&mut b);
             b
@@ -1045,13 +1044,10 @@ fn boot(
     let kill = move || {
         let _ = Command::new("kill").arg(pid.to_string()).status();
     };
-    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let (done_tx, done_rx) = mpsc::channel::<()>();
     let watchdog = test.map(|t| {
-        std::thread::spawn(move || {
-            let timed_out = matches!(
-                done_rx.recv_timeout(t),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-            );
+        thread::spawn(move || {
+            let timed_out = matches!(done_rx.recv_timeout(t), Err(RecvTimeoutError::Timeout));
             if timed_out {
                 kill();
             }
@@ -1117,7 +1113,7 @@ fn nix_prefetch(records: &Records, cache: &Path) -> Result<(), String> {
     let store = cache.join("prefetch");
     let (cas, ac) = (store.join("cas"), store.join("ac"));
     for d in [&cas, &ac] {
-        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+        fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
     }
     let fetch = |url: &str| -> Result<Vec<u8>, String> {
         let out = Command::new("curl")
@@ -1135,15 +1131,15 @@ fn nix_prefetch(records: &Records, cache: &Path) -> Result<(), String> {
     };
     let write = |path: PathBuf, data: &[u8]| -> Result<(), String> {
         let tmp = path.with_file_name(temp_name());
-        std::fs::write(&tmp, data)
-            .and_then(|_| std::fs::rename(&tmp, &path))
+        fs::write(&tmp, data)
+            .and_then(|_| fs::rename(&tmp, &path))
             .map_err(|e| format!("{}: {e}", path.display()))
     };
     let mut todo: Vec<String> = records
         .of(".purebin_nix_prefetch", 128)
         .map(|r| field(r).trim_start_matches("/nix/store/").to_string())
         .collect();
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     let mut fetched = 0;
     // The entries the kernel will look up.
     let mut entries: Vec<String> = Vec::new();
@@ -1159,13 +1155,13 @@ fn nix_prefetch(records: &Records, cache: &Path) -> Result<(), String> {
             format!("file\0checked\0{key}").as_bytes(),
         )));
         // A record names its blob and size (`blob <sha256> <size>`).
-        let cached = std::fs::read_to_string(&record).ok().and_then(|r| {
+        let cached = fs::read_to_string(&record).ok().and_then(|r| {
             match r
                 .strip_prefix("blob ")?
                 .split_whitespace()
                 .collect::<Vec<_>>()[..]
             {
-                [blob, _size] => std::fs::read(cas.join(blob)).ok(),
+                [blob, _size] => fs::read(cas.join(blob)).ok(),
                 _ => None,
             }
         });
@@ -1228,7 +1224,7 @@ fn nix_prefetch(records: &Records, cache: &Path) -> Result<(), String> {
         }
     }
     for e in &entries {
-        let data = std::fs::read(store.join(e)).map_err(|err| format!("{e}: {err}"))?;
+        let data = fs::read(store.join(e)).map_err(|err| format!("{e}: {err}"))?;
         remote.put(e, &data)?;
     }
     if fetched > 0 {
@@ -1274,7 +1270,7 @@ fn fetch_exports(
             Some(r) => {
                 let file = tmp.join(format!("export-{i}"));
                 qmp.pmemsave(r.addr, r.len, &file)?;
-                Some(std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?)
+                Some(fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?)
             }
         };
         exports.insert(path.clone(), data);
@@ -1295,7 +1291,7 @@ fn exports_dir(name: &str) -> PathBuf {
 /// previous run's) and returns one line per file describing what happened.
 fn save_exports(name: &str, exports: &Exports) -> Vec<String> {
     let dir = exports_dir(name);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
     let mut lines = Vec::new();
     for (path, data) in exports {
         let Some(data) = data else {
@@ -1307,9 +1303,9 @@ fn save_exports(name: &str, exports: &Exports) -> Vec<String> {
         let dest = dir.join(path.trim_start_matches('/'));
         let saved = dest
             .parent()
-            .map(std::fs::create_dir_all)
+            .map(fs::create_dir_all)
             .unwrap_or(Ok(()))
-            .and_then(|_| std::fs::write(&dest, data));
+            .and_then(|_| fs::write(&dest, data));
         match saved {
             Ok(()) => lines.push(format!(
                 "exported {path} ({} bytes) -> {}",
@@ -1340,7 +1336,7 @@ fn files_under(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![PathBuf::new()];
     while let Some(rel) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(dir.join(&rel)) else {
+        let Ok(entries) = fs::read_dir(dir.join(&rel)) else {
             continue;
         };
         for e in entries.flatten() {
@@ -1362,7 +1358,7 @@ fn check_exports(name: &str, exports: &Exports) -> Vec<String> {
     let mut problems = Vec::new();
     for rel in files_under(&expected_dir) {
         let guest = format!("/{}", rel.display());
-        let expected = std::fs::read(expected_dir.join(&rel)).unwrap_or_default();
+        let expected = fs::read(expected_dir.join(&rel)).unwrap_or_default();
         match exports.get(&guest) {
             None => problems.push(format!(
                 "{guest}: expected_files has it but the kernel doesn't export it; add files.export(\"{guest}\")"
@@ -1389,7 +1385,7 @@ fn describe_difference(guest: &str, expected: &[u8], actual: &[u8], saved_in: &P
         expected.len(),
         relative(&saved_in.join(guest.trim_start_matches('/')))
     );
-    if let (Ok(e), Ok(a)) = (std::str::from_utf8(expected), std::str::from_utf8(actual))
+    if let (Ok(e), Ok(a)) = (str::from_utf8(expected), str::from_utf8(actual))
         && e.len() + a.len() < 4000
     {
         msg += &format!("\n--- expected\n{e}\n--- actual\n{a}");
@@ -1399,7 +1395,7 @@ fn describe_difference(guest: &str, expected: &[u8], actual: &[u8], saved_in: &P
 
 fn test(names: &[&str], opts: &Options) -> ExitCode {
     let names: Vec<String> = if names.is_empty() {
-        let mut all: Vec<String> = std::fs::read_dir(root().join("programs"))
+        let mut all: Vec<String> = fs::read_dir(root().join("programs"))
             .unwrap()
             .filter_map(|e| e.ok())
             .filter(|e| e.path().join("expected.txt").exists())
@@ -1418,7 +1414,7 @@ fn test(names: &[&str], opts: &Options) -> ExitCode {
     }
 
     // The ready-made handler list (`purebin_machine::ready`) names real handlers.
-    let checked = Command::new(std::env::var("CARGO").unwrap_or("cargo".into()))
+    let checked = Command::new(env::var("CARGO").unwrap_or("cargo".into()))
         .current_dir(root())
         .args([
             "build",
@@ -1439,7 +1435,7 @@ fn test(names: &[&str], opts: &Options) -> ExitCode {
 
     // The host's tests (no QEMU): the graph's rules (`purebin_graph`), and
     // xtask's own (host directories' trees).
-    let graph = Command::new(std::env::var("CARGO").unwrap_or("cargo".into()))
+    let graph = Command::new(env::var("CARGO").unwrap_or("cargo".into()))
         .current_dir(root())
         .args([
             "test",
@@ -1474,18 +1470,18 @@ fn test(names: &[&str], opts: &Options) -> ExitCode {
     // Then up to TEST_JOBS boots at once: each test has its own QEMU,
     // temp dir and cache. Results are printed in the names' order, each as
     // soon as the ones before it are known.
-    let jobs = std::thread::available_parallelism()
+    let jobs = thread::available_parallelism()
         .map_or(4, |n| n.get())
         .min(TEST_JOBS);
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let results: std::sync::Mutex<(Vec<Option<Result<(), String>>>, usize)> =
-        std::sync::Mutex::new((vec![None; names.len()], 0));
-    let failed = std::sync::atomic::AtomicUsize::new(0);
-    std::thread::scope(|s| {
+    let next = AtomicUsize::new(0);
+    let results: Mutex<(Vec<Option<Result<(), String>>>, usize)> =
+        Mutex::new((vec![None; names.len()], 0));
+    let failed = AtomicUsize::new(0);
+    thread::scope(|s| {
         for _ in 0..jobs {
             s.spawn(|| {
                 loop {
-                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(name) = names.get(i) else { break };
                     let result = kernels[i]
                         .clone()
@@ -1497,7 +1493,7 @@ fn test(names: &[&str], opts: &Options) -> ExitCode {
                         match result {
                             Ok(()) => println!("PASS {name}"),
                             Err(e) => {
-                                failed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                failed.fetch_add(1, Ordering::Relaxed);
                                 println!("FAIL {name}\n{}", indent(e));
                             }
                         }
@@ -1521,9 +1517,8 @@ const TEST_JOBS: usize = 8;
 
 fn test_one(name: &str, kernel: &Path, opts: &Options) -> Result<(), String> {
     let dir = root().join("programs").join(name);
-    let expected =
-        std::fs::read(dir.join("expected.txt")).map_err(|e| format!("expected.txt: {e}"))?;
-    let expected_exit: i32 = match std::fs::read_to_string(dir.join("expected_exit")) {
+    let expected = fs::read(dir.join("expected.txt")).map_err(|e| format!("expected.txt: {e}"))?;
+    let expected_exit: i32 = match fs::read_to_string(dir.join("expected_exit")) {
         Ok(s) => s
             .trim()
             .parse()
@@ -1650,7 +1645,7 @@ fn check_no_fp(kernel: &Records) -> Result<Option<String>, String> {
 /// type, `<purebin_posix::fd::Fds as ...>::read`, or a generic argument): what a kernel doesn't use must not be
 /// linked in (a subsystem is in a kernel only if it creates one).
 fn check_absent(dir: &Path, kernel: &Records) -> Result<Option<String>, String> {
-    let Ok(list) = std::fs::read_to_string(dir.join("expected_absent")) else {
+    let Ok(list) = fs::read_to_string(dir.join("expected_absent")) else {
         return Ok(None);
     };
     let prefixes: Vec<&str> = list
@@ -1702,14 +1697,14 @@ fn new(name: &str, source: &Path) -> ExitCode {
             "give a C source (.c); for other languages write programs/<name>/user/ (a Cargo project, or anything with a build.sh), and take existing programs from the Nix store (see README.md)",
         );
     }
-    let c_source = match std::fs::read(source) {
+    let c_source = match fs::read(source) {
         Ok(b) => b,
         Err(e) => return fail(&format!("{}: {e}", source.display())),
     };
     let bin_name = source.file_stem().unwrap().to_string_lossy().into_owned();
-    let made = (|| -> std::io::Result<()> {
-        std::fs::create_dir_all(dir.join("user"))?;
-        std::fs::write(dir.join("user").join(format!("{bin_name}.c")), &c_source)?;
+    let made = (|| -> io::Result<()> {
+        fs::create_dir_all(dir.join("user"))?;
+        fs::write(dir.join("user").join(format!("{bin_name}.c")), &c_source)?;
         Ok(())
     })();
     if let Err(e) = made {
@@ -1760,10 +1755,10 @@ fn new(name: &str, source: &Path) -> ExitCode {
             ),
         ),
     ];
-    let result = (|| -> std::io::Result<()> {
-        std::fs::create_dir_all(dir.join("src"))?;
+    let result = (|| -> io::Result<()> {
+        fs::create_dir_all(dir.join("src"))?;
         for (path, content) in &files {
-            std::fs::write(dir.join(path), content)?;
+            fs::write(dir.join(path), content)?;
         }
         Ok(())
     })();

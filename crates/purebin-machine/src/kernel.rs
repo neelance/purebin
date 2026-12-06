@@ -4,11 +4,13 @@
 
 use core::cell::{Cell, UnsafeCell};
 use core::ptr::addr_of_mut;
+use core::{ptr, slice};
 
 use crate::exit_code::Job;
 use crate::process::{Life, Process};
 use crate::program::{Binary, Image, Program, ProgramState};
 use crate::subsystem::Subsystem;
+use crate::{mmu, process, thread};
 
 /// The kernel being configured by the harness's setup function (see
 /// [`entry!`](crate::entry)): the programs and processes it runs, and the subsystems
@@ -43,7 +45,7 @@ pub(crate) struct Table<T: Copy> {
 impl<T: Copy> Table<T> {
     pub(crate) const fn new() -> Self {
         Table {
-            ptr: core::ptr::null_mut(),
+            ptr: ptr::null_mut(),
             len: 0,
             cap: 0,
             frozen: false,
@@ -63,13 +65,13 @@ impl<T: Copy> Table<T> {
     pub(crate) fn grow(&mut self, v: T) -> usize {
         if self.len == self.cap {
             let size = size_of::<T>();
-            let cap = (self.cap * 2).max(crate::mmu::PAGE_SIZE / size);
-            let ptr = crate::mmu::alloc_contiguous(cap * size)
+            let cap = (self.cap * 2).max(mmu::PAGE_SIZE / size);
+            let ptr = mmu::alloc_contiguous(cap * size)
                 .expect("out of memory for the kernel's tables") as *mut T;
             if self.cap > 0 {
                 // SAFETY: both are valid for `len` entries and don't overlap.
-                unsafe { core::ptr::copy_nonoverlapping(self.ptr, ptr, self.len) };
-                crate::mmu::free_contiguous(self.ptr as usize, self.cap * size);
+                unsafe { ptr::copy_nonoverlapping(self.ptr, ptr, self.len) };
+                mmu::free_contiguous(self.ptr as usize, self.cap * size);
             }
             self.ptr = ptr;
             self.cap = cap;
@@ -97,7 +99,7 @@ impl<T: Copy> Table<T> {
         }
         // SAFETY: `len` initialized entries; frozen tables never move, and a
         // growing one only moves during setup, when no slice is held.
-        unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
+        unsafe { slice::from_raw_parts(self.ptr, self.len) }
     }
 }
 
@@ -189,9 +191,9 @@ impl Kernel {
         program.state().binary = binary;
 
         let pid = if index == 0 {
-            crate::process::PID
+            process::PID
         } else {
-            crate::thread::new_tid()
+            thread::new_tid()
         };
         let mut s = p.state();
         s.argv = argv;
@@ -253,8 +255,8 @@ pub(crate) fn leak_in_frames<T: 'static>(value: T) -> &'static T {
 
 /// Uninitialized memory for a `T` from the page allocator (never freed).
 pub(crate) fn alloc_frames<T>(what: &str) -> *mut T {
-    let addr = crate::mmu::alloc_contiguous(size_of::<T>())
-        .unwrap_or_else(|| panic!("out of memory for {what}"));
+    let addr =
+        mmu::alloc_contiguous(size_of::<T>()).unwrap_or_else(|| panic!("out of memory for {what}"));
     addr as *mut T
 }
 

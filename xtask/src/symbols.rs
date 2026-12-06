@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use object::{Object, ObjectSegment, ObjectSymbol, SymbolKind};
@@ -37,14 +38,14 @@ impl Symbols {
     pub(crate) fn new(kernel: &[u8], program_dir: &Path) -> Symbols {
         let kernel = Table::parse(kernel, 0);
         let program = (|| {
-            let mut files: Vec<_> = std::fs::read_dir(program_dir.join("bin"))
+            let mut files: Vec<_> = fs::read_dir(program_dir.join("bin"))
                 .ok()?
                 .filter_map(|e| e.ok())
-                .filter(|e| std::fs::metadata(e.path()).is_ok_and(|m| m.is_file())) // links too
+                .filter(|e| fs::metadata(e.path()).is_ok_and(|m| m.is_file())) // links too
                 .filter(|e| !e.file_name().to_string_lossy().starts_with('.')) // the build stamp
                 .collect();
             files.sort_by_key(|e| e.file_name());
-            let elf = std::fs::read(files.first()?.path()).ok()?;
+            let elf = fs::read(files.first()?.path()).ok()?;
             let bias = if elf.get(16..18) == Some(&[3, 0]) {
                 PIE_BASE
             } else {
@@ -74,7 +75,7 @@ impl Symbols {
         let mut libs = self.libs.borrow_mut();
         let table = libs.entry(file.to_string()).or_insert_with(|| {
             let path = find_file(&self.dir, file)?;
-            Table::parse(&std::fs::read(path).ok()?, 0)
+            Table::parse(&fs::read(path).ok()?, 0)
         });
         table.as_ref()?.lookup(off)
     }
@@ -136,14 +137,11 @@ pub(crate) fn all_names(elf: &[u8]) -> Vec<String> {
 
 /// The first file named `name` under `dir` (depth-first, skipping `target`).
 fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
-    let mut entries: Vec<_> = std::fs::read_dir(dir)
-        .ok()?
-        .filter_map(|e| e.ok())
-        .collect();
+    let mut entries: Vec<_> = fs::read_dir(dir).ok()?.filter_map(|e| e.ok()).collect();
     entries.sort_by_key(|e| e.file_name());
     // Links count (e.g. a binary shared with another program's directory).
     for e in &entries {
-        if e.file_name() == name && std::fs::metadata(e.path()).is_ok_and(|m| m.is_file()) {
+        if e.file_name() == name && fs::metadata(e.path()).is_ok_and(|m| m.is_file()) {
             return Some(e.path());
         }
     }

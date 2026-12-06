@@ -7,8 +7,12 @@
 #![no_std]
 #![no_main]
 
+use purebin_fetch::download::Downloads;
 use purebin_fetch::nix::Closure;
-use purebin_machine::Kernel;
+use purebin_machine::{Kernel, exit_code};
+use purebin_net::Net;
+use purebin_posix::fs::Tree;
+use purebin_posix::{fs, mem, process, random, signal, time};
 use purebin_run::{Run, Tool};
 
 /// nixpkgs' sqlite (the shell's output), from Hydra's
@@ -19,16 +23,16 @@ const SQLITE: &str = "/nix/store/i6fk2nqxjy27jdsbz6k3z7h2wzmx4181-sqlite-3.54.0-
 purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let net = purebin_net::Net::new();
+    let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
-    let downloads = purebin_fetch::download::Downloads::new(k, cache, net);
+    let downloads = Downloads::new(k, cache, net);
     let sqlite = downloads.nix().closure(SQLITE);
     // Queries on the embedded database, opened read-only.
     let read = shell(
         k,
         sqlite,
         &["-readonly", "/data/app.db"],
-        purebin_posix::fs::Tree::empty().file("/data/app.db", include_bytes!("../files/app.db")),
+        Tree::empty().file("/data/app.db", include_bytes!("../files/app.db")),
         include_bytes!("../files/queries.sql"),
     );
     // A new database (in /data, which must exist) and its rollback journal.
@@ -36,11 +40,11 @@ fn setup(k: &mut Kernel) {
         k,
         sqlite,
         &["/data/new.db"],
-        purebin_posix::fs::Tree::empty().dir("/data"),
+        Tree::empty().dir("/data"),
         include_bytes!("../files/script.sql"),
     );
     // One after the other: the second starts once the first ended.
-    k.exit_code(purebin_machine::exit_code::phases(
+    k.exit_code(exit_code::phases(
         &[purebin_run::evaluate(read), purebin_run::evaluate(write)],
         |_, _| {},
     ));
@@ -53,7 +57,7 @@ fn shell(
     k: &mut Kernel,
     sqlite: &'static Closure,
     args: &[&str],
-    root: purebin_posix::fs::Tree,
+    root: Tree,
     stdin: &'static [u8],
 ) -> &'static Run {
     // Its closure at /nix/store, where its loader (PT_INTERP), glibc and
@@ -65,25 +69,25 @@ fn shell(
         move |p, fds, files| {
             fds.stdin(stdin);
 
-            purebin_posix::fs::glibc(p, fds, files);
+            fs::glibc(p, fds, files);
             purebin_machine::syscalls!(p, {
                 // Startup: glibc's loader maps the libraries from the store
                 // (mmap of files), glibc sets up its thread and allocator.
-                GETRANDOM       => purebin_posix::random::getrandom_deterministic,
+                GETRANDOM       => random::getrandom_deterministic,
                 // The shell's signal handlers.
-                RT_SIGACTION    => purebin_posix::signal::rt_sigaction_ignore,
-                RT_SIGPROCMASK  => purebin_posix::signal::rt_sigprocmask_ignore,
+                RT_SIGACTION    => signal::rt_sigaction_ignore,
+                RT_SIGPROCMASK  => signal::rt_sigprocmask_ignore,
 
                 // Identity and time. glibc asks nscd for the user's entry (the
                 // shell looks for ~/.sqliterc) over a Unix socket: refused.
-                GETPID          => purebin_posix::process::getpid,
-                GETUID          => purebin_posix::process::getuid_root,
-                GETEUID         => purebin_posix::process::getuid_root,
+                GETPID          => process::getpid,
+                GETUID          => process::getuid_root,
+                GETEUID         => process::getuid_root,
                 SOCKET          => purebin_posix::no_sockets,
-                CLOCK_GETTIME   => purebin_posix::time::clock_gettime,
+                CLOCK_GETTIME   => time::clock_gettime,
 
                 // Memory.
-                MREMAP          => purebin_posix::mem::mremap_copy,
+                MREMAP          => mem::mremap_copy,
 
                 // The database, its rollback journal and stdin. Shortcuts: fcntl
                 // locks are always granted (single process); fchown does nothing

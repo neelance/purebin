@@ -4,9 +4,13 @@
 #![no_std]
 #![no_main]
 
-use purebin_machine::{Kernel, println};
+use core::str;
+
+use purebin_machine::{Kernel, exit_code, println};
 use purebin_map::Map;
-use purebin_posix::fs::Source;
+use purebin_net::Net;
+use purebin_posix::fs::{Source, Tree};
+use purebin_posix::{fd, mem, process, thread};
 use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
@@ -16,21 +20,21 @@ fn setup(k: &mut Kernel) {
     input
         .file("/a.txt", b"from a\n")
         .file("/b.txt", b"from b\n");
-    let net = purebin_net::Net::new();
+    let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     cache.use_for_runs(); // every run answered from the cache when it can be
     let copy = Tool::new(k, "/bin/slowcopy", &["/"], |p, fds, files| {
-        purebin_posix::process::startup(p);
-        purebin_posix::mem::heap(p);
-        purebin_posix::fd::io(p, fds);
+        process::startup(p);
+        mem::heap(p);
+        fd::io(p, fds);
         purebin_machine::syscalls!(p, {
-            NANOSLEEP => purebin_posix::thread::nanosleep,
+            NANOSLEEP => thread::nanosleep,
             OPENAT    => files.openat(),
         });
     })
     .files(
         "/bin",
-        purebin_posix::fs::Tree::empty().file(
+        Tree::empty().file(
             "/slowcopy",
             purebin_machine::include_aligned!("../bin/slowcopy"),
         ),
@@ -61,14 +65,14 @@ fn setup(k: &mut Kernel) {
         let _ = on_slow;
         g.merge(on_quick);
     });
-    k.exit_code(purebin_machine::exit_code::phases(
+    k.exit_code(exit_code::phases(
         &[purebin_run::evaluate(step)],
         move |_, _| {
             let y = step.reader().tree().read("/y.txt");
             println!(
                 "y.txt: {}",
                 y.as_deref()
-                    .map_or("(none)", |b| core::str::from_utf8(b).unwrap_or("?"))
+                    .map_or("(none)", |b| str::from_utf8(b).unwrap_or("?"))
                     .trim_end()
             );
             println!("slowcopy ran {}x", copy.runs());

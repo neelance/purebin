@@ -11,6 +11,8 @@
 //! touches.
 
 use alloc::vec::Vec;
+use core::ops::{Deref, Range};
+use core::{fmt, ptr, slice};
 
 use crate::mmu::{self, PAGE_SIZE, align_down, align_up};
 
@@ -87,9 +89,7 @@ impl Bytes {
         for (data, &at) in parts.iter().zip(&at) {
             // SAFETY: `at + data.len() <= size`, the block's length; the block
             // is new, so nobody else holds its frames.
-            unsafe {
-                core::ptr::copy_nonoverlapping(data.as_ptr(), (addr + at) as *mut u8, data.len())
-            };
+            unsafe { ptr::copy_nonoverlapping(data.as_ptr(), (addr + at) as *mut u8, data.len()) };
         }
         Some(
             parts
@@ -101,7 +101,7 @@ impl Bytes {
     }
 
     /// The bytes `range` of these (sharing their frames).
-    pub fn slice(&self, range: core::ops::Range<usize>) -> Bytes {
+    pub fn slice(&self, range: Range<usize>) -> Bytes {
         assert!(
             range.start <= range.end && range.end <= self.len(),
             "Bytes::slice out of range"
@@ -125,7 +125,7 @@ impl Bytes {
             Repr::Static(b) => b,
             // SAFETY: the frames are held while this handle lives.
             Repr::Frames { addr, len, .. } => unsafe {
-                core::slice::from_raw_parts(addr as *const u8, len)
+                slice::from_raw_parts(addr as *const u8, len)
             },
         }
     }
@@ -173,9 +173,7 @@ impl Bytes {
         };
         // SAFETY: inside the capacity (set_len checked), and nobody else
         // holds the frames.
-        unsafe {
-            core::ptr::copy_nonoverlapping(data.as_ptr(), (addr + offset) as *mut u8, data.len())
-        };
+        unsafe { ptr::copy_nonoverlapping(data.as_ptr(), (addr + offset) as *mut u8, data.len()) };
     }
 
     /// Sets the length (within the capacity), zeroing bytes it exposes.
@@ -188,7 +186,7 @@ impl Bytes {
         assert!(new <= *cap, "Bytes::set_len past the capacity");
         if new > *len {
             // SAFETY: within the capacity, unshared.
-            unsafe { core::ptr::write_bytes((*addr + *len) as *mut u8, 0, new - *len) };
+            unsafe { ptr::write_bytes((*addr + *len) as *mut u8, 0, new - *len) };
         }
         *len = new;
     }
@@ -262,13 +260,13 @@ impl Drop for Bytes {
     }
 }
 
-impl core::fmt::Debug for Bytes {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl fmt::Debug for Bytes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Bytes({} bytes)", self.len())
     }
 }
 
-impl core::ops::Deref for Bytes {
+impl Deref for Bytes {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
         self.as_slice()

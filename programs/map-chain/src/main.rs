@@ -9,9 +9,14 @@
 
 extern crate alloc;
 
-use purebin_machine::{Kernel, println};
+use core::str;
+
+use purebin_machine::{Kernel, Process, println};
 use purebin_map::{Map, files};
-use purebin_posix::fs::Tree;
+use purebin_net::Net;
+use purebin_posix::fd::Fds;
+use purebin_posix::fs::{Files, Item, Tree};
+use purebin_posix::{fd, mem, process};
 use purebin_run::Tool;
 use purebin_timeline::Timeline;
 
@@ -41,13 +46,13 @@ fn setup(k: &mut Kernel) {
             v5,
         ),
     ]);
-    let net = purebin_net::Net::new();
+    let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     cache.use_for_runs(); // every run answered from the cache when it can be
 
     let generate = Tool::new(k, "/bin/gen", &["/"], |p, fds, files| {
-        purebin_posix::process::startup(p);
-        purebin_posix::fd::io(p, fds);
+        process::startup(p);
+        fd::io(p, fds);
         purebin_machine::syscalls!(p, {
             OPENAT  => files.openat(),
             MKDIRAT => files.mkdirat(),
@@ -86,12 +91,12 @@ fn setup(k: &mut Kernel) {
             );
             let out = step.reader().tree();
             for (path, item) in out.walk() {
-                if let purebin_posix::fs::Item::File { bytes, .. } = item
+                if let Item::File { bytes, .. } = item
                     && path.ends_with(".size")
                 {
                     println!(
                         "   {path}: {}",
-                        core::str::from_utf8(&bytes).unwrap_or("?").trim_end()
+                        str::from_utf8(&bytes).unwrap_or("?").trim_end()
                     );
                 }
             }
@@ -103,14 +108,10 @@ fn setup(k: &mut Kernel) {
 }
 
 /// What the C program here (musl, stdio) calls, of process `p`.
-fn c_syscalls(
-    p: &purebin_machine::Process,
-    fds: &'static purebin_posix::fd::Fds,
-    files: &'static purebin_posix::fs::Files,
-) {
-    purebin_posix::process::startup(p);
-    purebin_posix::mem::heap(p);
-    purebin_posix::fd::io(p, fds);
+fn c_syscalls(p: &Process, fds: &'static Fds, files: &'static Files) {
+    process::startup(p);
+    mem::heap(p);
+    fd::io(p, fds);
     purebin_machine::syscalls!(p, {
         OPENAT => files.openat(),
     });

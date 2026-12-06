@@ -6,7 +6,8 @@
 //! to them (a child's end, `SIGCHLD`: [`purebin_machine::signal`]).
 
 use purebin_machine::args::UserPtr;
-use purebin_machine::handler;
+use purebin_machine::syscall::Errno;
+use purebin_machine::{handler, signal};
 
 /// `struct sigaction` on AArch64: handler, flags, restorer, mask.
 pub type SigAction = [u64; 4];
@@ -46,7 +47,7 @@ handler! {
 handler! {
     /// `rt_sigreturn()`: back from a signal's handler ([`rt_sigaction`]).
     pub fn rt_sigreturn(ctx) -> SysResult {
-        purebin_machine::signal::rt_sigreturn(ctx)
+        signal::rt_sigreturn(ctx)
     }
 }
 
@@ -59,7 +60,7 @@ handler! {
         if !set.is_null() {
             set.read(ctx)?;
             if !(0..=2).contains(&how) {
-                return Err(purebin_machine::syscall::Errno::EINVAL);
+                return Err(Errno::EINVAL);
             }
         }
         if !oldset.is_null() {

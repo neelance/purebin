@@ -23,6 +23,7 @@
 //! same name, with the same docs, that binds the handler to the instance:
 //! `fds.read()` is `move |ctx, args| read(fds, ctx, args)`.
 
+use core::fmt;
 use core::marker::PhantomData;
 
 use crate::syscall::{Ctx, Errno};
@@ -100,8 +101,8 @@ impl<T> Clone for UserPtr<T> {
 }
 impl<T> Copy for UserPtr<T> {}
 
-impl<T> core::fmt::Debug for UserPtr<T> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl<T> fmt::Debug for UserPtr<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "UserPtr({:#x})", self.addr)
     }
 }

@@ -14,11 +14,15 @@ extern crate alloc;
 use alloc::format;
 use alloc::vec::Vec;
 
-use purebin_machine::syscall::Errno;
-use purebin_machine::{Kernel, Process};
+use purebin_fetch::download::Downloads;
+use purebin_machine::syscall::{Ctx, Errno, SysResult};
+use purebin_machine::{Kernel, Process, exit_code};
+use purebin_net::Net;
 use purebin_posix::fd::Fds;
-use purebin_posix::fs::{Files, Source};
+use purebin_posix::fs::{Dev, Files, Source, Tree};
+use purebin_posix::poll::Poll;
 use purebin_posix::spawn::Processes;
+use purebin_posix::{fd, mem, process, signal, thread, time};
 use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
@@ -48,10 +52,10 @@ const ENV: &[&str] = &[
 ];
 
 fn setup(k: &mut Kernel) {
-    let net = purebin_net::Net::new();
+    let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     cache.use_for_runs(); // the build answered from the cache when it can be
-    let downloads = purebin_fetch::download::Downloads::new(k, cache, net);
+    let downloads = Downloads::new(k, cache, net);
     let go = downloads.nix().closure(GO);
     // The source.
     let src = Source::new();
@@ -60,7 +64,7 @@ fn setup(k: &mut Kernel) {
 
     // The go command, a tool; the processes it starts share its files.
     let procs = Processes::new();
-    let scratch = purebin_posix::fs::Tree::empty().dir("/tmp");
+    let scratch = Tree::empty().dir("/tmp");
     // Telemetry off (else the go command maps counter files shared and
     // starts a sidecar process).
     let scratch = scratch.file("/tmp/.config/go/telemetry/mode", b"off");
@@ -69,7 +73,7 @@ fn setup(k: &mut Kernel) {
         go.file("bin/go"),
         &["/nix/store", "/src"],
         move |p, fds, files| {
-            files.mount("/dev", purebin_posix::fs::Dev::new()); // /dev/null
+            files.mount("/dev", Dev::new()); // /dev/null
             procs.started(p, fds, files);
             go_syscalls(p, fds, files, procs);
         },
@@ -109,51 +113,51 @@ fn setup(k: &mut Kernel) {
     // stdout, stderr, open files), the path syscalls over them, and
     // eventfd/epoll.
     let gostuff = Tool::new(k, "/build/gostuff", &["/build"], |p, fds, files| {
-        let poll = purebin_posix::poll::Poll::new(fds);
-        purebin_posix::mem::heap(p); // Go reserves ~600 MiB of address space; mmap is demand-zero
-        purebin_posix::fd::io(p, fds);
+        let poll = Poll::new(fds);
+        mem::heap(p); // Go reserves ~600 MiB of address space; mmap is demand-zero
+        fd::io(p, fds);
 
         // Go runtime startup: CPU count (GOMAXPROCS = 1), huge-page size and
         // cgroup limits (both ENOENT), std fd check, rlimit for os.
         purebin_machine::syscalls!(p, {
-            SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
+            SCHED_GETAFFINITY => process::sched_getaffinity_one_cpu,
             OPENAT            => files.openat(),
             FCNTL             => fds.fcntl(),
-            PRLIMIT64         => purebin_posix::process::prlimit64,
+            PRLIMIT64         => process::prlimit64,
 
             // Go's scavenger frees memory with MADV_DONTNEED and reuses it as
             // zeroed; huge-page hints do nothing.
-            MADVISE           => purebin_posix::mem::madvise,
+            MADVISE           => mem::madvise,
             // Shortcut: prctl(PR_SET_VMA) only names mappings for /proc.
             PRCTL             => purebin_posix::ignore,
 
             // Signals: Go installs handlers for every signal; none is ever delivered.
-            RT_SIGACTION      => purebin_posix::signal::rt_sigaction_ignore,
-            RT_SIGPROCMASK    => purebin_posix::signal::rt_sigprocmask_ignore,
-            SIGALTSTACK       => purebin_posix::signal::sigaltstack_ignore,
+            RT_SIGACTION      => signal::rt_sigaction_ignore,
+            RT_SIGPROCMASK    => signal::rt_sigprocmask_ignore,
+            SIGALTSTACK       => signal::sigaltstack_ignore,
 
             // Threads (Go's Ms): sysmon and spare Ms, synchronized with futexes.
-            CLONE             => purebin_posix::thread::clone,
-            GETTID            => purebin_posix::thread::gettid,
-            FUTEX             => purebin_posix::thread::futex,
-            NANOSLEEP         => purebin_posix::thread::nanosleep,
-            CLOCK_GETTIME     => purebin_posix::time::clock_gettime,
+            CLONE             => thread::clone,
+            GETTID            => thread::gettid,
+            FUTEX             => thread::futex,
+            NANOSLEEP         => thread::nanosleep,
+            CLOCK_GETTIME     => time::clock_gettime,
             // Not called in a normal run; Go uses them under contention / to preempt.
-            SCHED_YIELD       => purebin_posix::thread::sched_yield,
-            TGKILL            => purebin_posix::thread::tgkill_drop_sigurg,
-            GETPID            => purebin_posix::process::getpid,
-            EXIT              => purebin_posix::thread::exit_thread,
+            SCHED_YIELD       => thread::sched_yield,
+            TGKILL            => thread::tgkill_drop_sigurg,
+            GETPID            => process::getpid,
+            EXIT              => thread::exit_thread,
 
             // Timers: Go's network poller sleeps in epoll_pwait until the next timer.
             EVENTFD2          => poll.eventfd2(),
 
-            EXIT_GROUP        => purebin_posix::process::exit,
+            EXIT_GROUP        => process::exit,
         });
         poll.register_epoll(p); // epoll_create1, epoll_ctl, epoll_pwait
     });
     let run = gostuff.run(&[], &[build.output().at("/out").into()]);
     // The output is gostuff's; the kernel log says whether the build ran.
-    k.exit_code(purebin_machine::exit_code::phases(
+    k.exit_code(exit_code::phases(
         &[purebin_run::evaluate(run)],
         move |_, _| {
             purebin_machine::klog!(
@@ -169,35 +173,35 @@ fn setup(k: &mut Kernel) {
 /// its tools): Go's runtime (CPU count, rlimits, memory, signals, threads,
 /// its timer) and reading files.
 fn go_runtime(p: &'static Process, fds: &'static Fds, files: &'static Files) {
-    let poll = purebin_posix::poll::Poll::new(fds);
+    let poll = Poll::new(fds);
     poll.register_epoll(p); // epoll_create1, epoll_ctl, epoll_pwait
-    purebin_posix::fd::io(p, fds);
+    fd::io(p, fds);
     purebin_machine::syscalls!(p, {
-        SCHED_GETAFFINITY => purebin_posix::process::sched_getaffinity_one_cpu,
-        PRLIMIT64         => purebin_posix::process::prlimit64,
+        SCHED_GETAFFINITY => process::sched_getaffinity_one_cpu,
+        PRLIMIT64         => process::prlimit64,
         MMAP              => fds.mmap(), // the linker maps its output shared
         MUNMAP            => fds.munmap(), // ...and unmaps it: written back
-        MADVISE           => purebin_posix::mem::madvise, // Go's scavenger: MADV_DONTNEED
+        MADVISE           => mem::madvise, // Go's scavenger: MADV_DONTNEED
         PRCTL             => purebin_posix::ignore, // names mappings
-        RT_SIGACTION      => purebin_posix::signal::rt_sigaction_ignore,
-        RT_SIGPROCMASK    => purebin_posix::signal::rt_sigprocmask_ignore,
-        SIGALTSTACK       => purebin_posix::signal::sigaltstack_ignore,
-        GETTID            => purebin_posix::thread::gettid,
-        FUTEX             => purebin_posix::thread::futex,
-        NANOSLEEP         => purebin_posix::thread::nanosleep,
-        CLOCK_GETTIME     => purebin_posix::time::clock_gettime,
+        RT_SIGACTION      => signal::rt_sigaction_ignore,
+        RT_SIGPROCMASK    => signal::rt_sigprocmask_ignore,
+        SIGALTSTACK       => signal::sigaltstack_ignore,
+        GETTID            => thread::gettid,
+        FUTEX             => thread::futex,
+        NANOSLEEP         => thread::nanosleep,
+        CLOCK_GETTIME     => time::clock_gettime,
         EVENTFD2          => poll.eventfd2(),
         // Not called in a normal run; Go uses them under contention / to preempt.
-        SCHED_YIELD       => purebin_posix::thread::sched_yield,
-        TGKILL            => purebin_posix::thread::tgkill_drop_sigurg,
-        GETPID            => purebin_posix::process::getpid,
-        EXIT              => purebin_posix::thread::exit_thread,
+        SCHED_YIELD       => thread::sched_yield,
+        TGKILL            => thread::tgkill_drop_sigurg,
+        GETPID            => process::getpid,
+        EXIT              => thread::exit_thread,
         OPENAT            => files.openat(),
         FCNTL             => fds.fcntl(),
         FSTAT             => fds.fstat(),
         NEWFSTATAT        => files.newfstatat(),
         GETCWD            => files.getcwd(),
-        EXIT_GROUP        => purebin_posix::process::exit,
+        EXIT_GROUP        => process::exit,
     });
 }
 
@@ -219,7 +223,7 @@ fn go_syscalls(
         WAITID            => purebin_posix::unavailable, // ENOSYS: likewise
         PIPE2             => fds.pipe2(), // the tools' output, to the go command
         DUP3              => fds.dup3(),
-        UNAME             => purebin_posix::process::uname,
+        UNAME             => process::uname,
         // The work and cache directories.
         GETDENTS64        => fds.getdents64(),
         MKDIRAT           => files.mkdirat(),
@@ -245,10 +249,10 @@ fn go_syscalls(
 fn tool_syscalls(p: &'static Process, fds: &'static Fds, files: &'static Files) {
     go_runtime(p, fds, files);
     purebin_machine::syscalls!(p, {
-        CLONE             => purebin_posix::thread::clone, // threads only
+        CLONE             => thread::clone, // threads only
         UNLINKAT          => files.unlinkat(),
         FTRUNCATE         => fds.ftruncate(),
         // The linker preallocates its output; not supported (it goes on).
-        FALLOCATE         => |_ctx: &mut purebin_machine::syscall::Ctx<'_>, _args: [u64; 6]| -> purebin_machine::syscall::SysResult { Err(Errno::EOPNOTSUPP) },
+        FALLOCATE         => |_ctx: &mut Ctx<'_>, _args: [u64; 6]| -> SysResult { Err(Errno::EOPNOTSUPP) },
     });
 }

@@ -1,8 +1,13 @@
 //! Loading the program: ELF segments, initial stack, and the jump to EL0.
 
-use crate::klog;
+use core::sync::atomic::Ordering;
+use core::{fmt, ptr, str};
+
 use crate::mmu::{self, PAGE_SIZE, align_down, align_up};
+use crate::process::{Label, StateRef};
+use crate::signal::Actions;
 use crate::trap::TrapFrame;
+use crate::{Bytes, Process, arch, klog, process, subsystem, syscall};
 
 /// The first program's process id (also its main thread's id); later
 /// programs get the next free ids.
@@ -69,7 +74,7 @@ pub struct ProcessInfo {
     /// absolute `CLOCK_REALTIME` timeouts are on that clock too.
     pub host_clock: bool,
     /// Its signals' actions ([`signal`](crate::signal)).
-    pub signals: crate::signal::Actions,
+    pub signals: Actions,
 }
 
 impl ProcessInfo {
@@ -82,7 +87,7 @@ impl ProcessInfo {
         brk: 0,
         mmap_next: 0,
         host_clock: false,
-        signals: crate::signal::Actions::DEFAULT,
+        signals: Actions::DEFAULT,
     };
 }
 
@@ -116,7 +121,7 @@ struct Loaded {
     phdr: usize,
     phnum: usize,
     /// The `PT_INTERP` path (the dynamic loader), without its NUL.
-    interp: Option<crate::Bytes>,
+    interp: Option<Bytes>,
 }
 
 /// Maps one `PT_LOAD` segment: file bytes `offset..offset+filesz` at
@@ -126,7 +131,7 @@ struct Loaded {
 /// bytes themselves, shared and copy-on-write (as Linux maps a file's
 /// pages; the mapping holds them); only pages with `.bss` in them, or past
 /// the file's end, get RAM of their own and a copy.
-fn map_segment(file: &crate::Bytes, start: usize, offset: usize, filesz: usize, end: usize) {
+fn map_segment(file: &Bytes, start: usize, offset: usize, filesz: usize, end: usize) {
     let elf = file.as_slice();
     // ELF lays segments out so that offset and address agree modulo the
     // page size: page `p` of the segment holds file bytes from `file_page`.
@@ -146,7 +151,7 @@ fn map_segment(file: &crate::Bytes, start: usize, offset: usize, filesz: usize, 
             let (from, to) = (page.max(start), (page + PAGE_SIZE).min(file_end));
             if from < to {
                 let src = &elf[offset + (from - start)..offset + (to - start)];
-                unsafe { core::ptr::copy_nonoverlapping(src.as_ptr(), from as *mut u8, src.len()) };
+                unsafe { ptr::copy_nonoverlapping(src.as_ptr(), from as *mut u8, src.len()) };
             }
         }
         page += PAGE_SIZE;
@@ -157,7 +162,7 @@ fn map_segment(file: &crate::Bytes, start: usize, offset: usize, filesz: usize, 
 
 /// Copies `elf`'s `PT_LOAD` segments into user memory, `bias` added to their
 /// addresses. `what` names the file in panic messages.
-fn load(file: &crate::Bytes, bias: usize, what: &str) -> Loaded {
+fn load(file: &Bytes, bias: usize, what: &str) -> Loaded {
     let elf = file.as_slice();
     assert!(
         elf.len() >= 64 && &elf[0..4] == b"\x7fELF",
@@ -242,7 +247,7 @@ fn load(file: &crate::Bytes, bias: usize, what: &str) -> Loaded {
 /// program names its dynamic loader in `PT_INTERP`; a subsystem must
 /// provide that file (`purebin_posix::fs::Files` does), and the kernel loads it too
 /// and starts there, as Linux does.
-pub(crate) fn load_program(p: &'static crate::Process, file: &crate::Bytes) -> TrapFrame {
+pub(crate) fn load_program(p: &'static Process, file: &Bytes) -> TrapFrame {
     let elf = file.as_slice();
     let (argv, own_envp) = {
         let s = p.state();
@@ -262,7 +267,7 @@ pub(crate) fn load_program(p: &'static crate::Process, file: &crate::Bytes) -> T
     let entry = program.entry;
     let image_end = program.end;
     // With several programs, reports name each one's own code too.
-    if crate::process::several_processes() {
+    if process::several_processes() {
         add_module(p.binary_name().as_bytes(), bias, program.start, image_end);
     }
 
@@ -272,8 +277,8 @@ pub(crate) fn load_program(p: &'static crate::Process, file: &crate::Bytes) -> T
         None => (entry, 0),
         Some(path) => {
             let path = path.as_slice();
-            let name = core::str::from_utf8(path).unwrap_or("?");
-            let Some(ld) = crate::subsystem::hooks(p).find_map(|s| s.file(path)) else {
+            let name = str::from_utf8(path).unwrap_or("?");
+            let Some(ld) = subsystem::hooks(p).find_map(|s| s.file(path)) else {
                 panic!(
                     "program is dynamically linked: it needs a file system (purebin_posix::fs::Files) with its \
                      dynamic loader at {name} (and the shared libraries it needs)"
@@ -320,7 +325,7 @@ pub(crate) fn load_program(p: &'static crate::Process, file: &crate::Bytes) -> T
         brk: image_end,
         mmap_next: MMAP_BASE,
         host_clock: false,
-        signals: crate::signal::Actions::DEFAULT, // handlers go at an exec
+        signals: Actions::DEFAULT, // handlers go at an exec
     };
     p.state().process = info;
 
@@ -339,7 +344,7 @@ pub(crate) fn load_program(p: &'static crate::Process, file: &crate::Bytes) -> T
     let envp_at = stack.sp;
     let execfn = if argv.is_empty() { 0 } else { argv_at };
 
-    let (hwcap, hwcap2) = crate::arch::hwcaps(); // what this CPU has
+    let (hwcap, hwcap2) = arch::hwcaps(); // what this CPU has
     let auxv: [(u64, u64); 19] = [
         (AT_PHDR, phdr_addr as u64),
         (AT_PHENT, phentsize as u64),
@@ -389,11 +394,11 @@ pub(crate) fn load_program(p: &'static crate::Process, file: &crate::Bytes) -> T
         push(v);
     }
 
-    if crate::syscall::TRACE {
+    if syscall::TRACE {
         klog!(
             "{}loaded program: entry {entry:#x}, image end {image_end:#x}, stack {stack_bottom:#x}..{STACK_TOP:#x}, {} pages shared, {} KiB RAM free",
-            crate::process::Label,
-            mmu::SHARED_PAGES.load(core::sync::atomic::Ordering::Relaxed),
+            Label,
+            mmu::SHARED_PAGES.load(Ordering::Relaxed),
             mmu::free_memory() >> 10
         );
     }
@@ -443,8 +448,8 @@ impl Modules {
 
 /// The current program's modules (none before a program exists, or while
 /// its state is in use: reports then just leave them out).
-fn modules() -> Option<crate::process::StateRef<'static, [Option<Module>; MAX_MODULES]>> {
-    crate::process::try_current_process()?
+fn modules() -> Option<StateRef<'static, [Option<Module>; MAX_MODULES]>> {
+    process::try_current_process()?
         .try_state()
         .map(|s| s.map(|s| &mut s.modules.0))
 }
@@ -480,8 +485,8 @@ pub fn add_module(path: &[u8], base: usize, start: usize, end: usize) {
 /// `cargo xtask` adds the function name from that file's symbols.
 pub struct Addr(pub u64);
 
-impl core::fmt::Display for Addr {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl fmt::Display for Addr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:#x}", self.0)?;
         let a = self.0 as usize;
         let Some(table) = modules() else {
@@ -493,7 +498,7 @@ impl core::fmt::Display for Addr {
             .filter(|m| m.base <= a && a < m.end)
             .max_by_key(|m| m.base);
         if let Some(m) = found {
-            let name = core::str::from_utf8(&m.name[..m.name_len]).unwrap_or("?");
+            let name = str::from_utf8(&m.name[..m.name_len]).unwrap_or("?");
             write!(f, " ({name}+{:#x})", a - m.base)?;
         }
         Ok(())
@@ -509,7 +514,7 @@ impl StackWriter {
     fn push_bytes(&mut self, bytes: &[u8]) -> usize {
         self.sp -= bytes.len();
         mmu::fault_in_range(self.sp, bytes.len());
-        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), self.sp as *mut u8, bytes.len()) };
+        unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), self.sp as *mut u8, bytes.len()) };
         self.sp
     }
 

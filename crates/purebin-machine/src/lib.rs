@@ -116,6 +116,11 @@ pub mod trap;
 pub mod uart;
 pub mod virtio;
 
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::panic::PanicInfo;
+
 pub use args::{FdNum, UserPtr};
 pub use bytes::Bytes;
 pub use exit_code::Job;
@@ -176,22 +181,18 @@ macro_rules! entry {
 }
 
 #[panic_handler]
-fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
+fn panic(info: &PanicInfo<'_>) -> ! {
     klog!("KERNEL PANIC: {info}");
     exit(KERNEL_PANIC_EXIT_CODE)
 }
 
 /// `v`'s bytes, kept for the rest of the kernel's life.
-pub fn leak(v: alloc::vec::Vec<u8>) -> &'static [u8] {
-    alloc::boxed::Box::leak(v.into_boxed_slice())
+pub fn leak(v: Vec<u8>) -> &'static [u8] {
+    Box::leak(v.into_boxed_slice())
 }
 
 /// `b` as a string (invalid UTF-8 replaced), kept for the rest of the
 /// kernel's life.
 pub fn leak_str(b: &[u8]) -> &'static str {
-    alloc::boxed::Box::leak(
-        alloc::string::String::from_utf8_lossy(b)
-            .into_owned()
-            .into_boxed_str(),
-    )
+    Box::leak(String::from_utf8_lossy(b).into_owned().into_boxed_str())
 }

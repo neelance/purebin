@@ -6,8 +6,10 @@ use purebin_machine::Process;
 use purebin_net::Sockets;
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::Files;
+use purebin_posix::poll::Poll;
 use purebin_posix::random::HostEntropy;
 use purebin_posix::spawn::Processes;
+use purebin_posix::{fs, mem, process, random, signal, thread, time};
 
 /// What git and its helper both get: memory, files, descriptors, ids,
 /// threads' basics.
@@ -17,19 +19,19 @@ pub fn common(
     files: &'static Files,
     procs: &'static Processes,
 ) {
-    purebin_posix::fs::glibc(p, fds, files);
+    fs::glibc(p, fds, files);
     purebin_machine::syscalls!(p, {
-        MREMAP          => purebin_posix::mem::mremap_copy,
-        MADVISE         => purebin_posix::mem::madvise,
-        RT_SIGACTION    => purebin_posix::signal::rt_sigaction_ignore,
-        RT_SIGPROCMASK  => purebin_posix::signal::rt_sigprocmask_ignore,
-        GETPID          => purebin_posix::process::getpid,
+        MREMAP          => mem::mremap_copy,
+        MADVISE         => mem::madvise,
+        RT_SIGACTION    => signal::rt_sigaction_ignore,
+        RT_SIGPROCMASK  => signal::rt_sigprocmask_ignore,
+        GETPID          => process::getpid,
         GETPPID         => procs.getppid(),
-        GETUID          => purebin_posix::process::getuid_root,
-        GETEUID         => purebin_posix::process::getuid_root,
-        GETGID          => purebin_posix::process::getuid_root,
-        GETEGID         => purebin_posix::process::getuid_root,
-        UNAME           => purebin_posix::process::uname,
+        GETUID          => process::getuid_root,
+        GETEUID         => process::getuid_root,
+        GETGID          => process::getuid_root,
+        GETEGID         => process::getuid_root,
+        UNAME           => process::uname,
         STATX           => files.statx(),
         FACCESSAT2      => files.faccessat(),
         MKDIRAT         => files.mkdirat(),
@@ -49,9 +51,9 @@ pub fn common(
         DUP3            => fds.dup3(),
         FTRUNCATE       => fds.ftruncate(),
         FSYNC           => purebin_posix::ignore,
-        FUTEX           => purebin_posix::thread::futex,
-        EXIT            => purebin_posix::thread::exit_thread,
-        GETTID          => purebin_posix::thread::gettid,
+        FUTEX           => thread::futex,
+        EXIT            => thread::exit_thread,
+        GETTID          => thread::gettid,
     });
 }
 
@@ -71,11 +73,11 @@ pub fn remote(
 /// (temporary file names), and the programs it starts through `procs`
 /// (pipes, fork/exec, waiting); no network.
 pub fn git(p: &'static Process, fds: &'static Fds, procs: &'static Processes) {
-    let poll = purebin_posix::poll::Poll::new(fds);
+    let poll = Poll::new(fds);
     purebin_machine::syscalls!(p, {
-        CLOCK_GETTIME   => purebin_posix::time::clock_gettime,
-        GETTIMEOFDAY    => purebin_posix::time::gettimeofday,
-        GETRANDOM       => purebin_posix::random::getrandom_deterministic, // temporary file names
+        CLOCK_GETTIME   => time::clock_gettime,
+        GETTIMEOFDAY    => time::gettimeofday,
+        GETRANDOM       => random::getrandom_deterministic, // temporary file names
         SOCKET          => purebin_posix::unavailable, // glibc asks nscd first
         PIPE2           => fds.pipe2(),
         PPOLL           => poll.ppoll(),
@@ -84,7 +86,7 @@ pub fn git(p: &'static Process, fds: &'static Fds, procs: &'static Processes) {
         CLONE3          => purebin_posix::unavailable, // glibc then uses clone
         EXECVE          => procs.execve(),
         WAIT4           => procs.wait4(),
-        SYSINFO         => purebin_posix::process::sysinfo,
+        SYSINFO         => process::sysinfo,
         MEMBARRIER      => purebin_posix::ignore, // one CPU: every barrier holds already
         SETITIMER       => purebin_posix::ignore, // the progress display's timer (no signals: never fires)
     });

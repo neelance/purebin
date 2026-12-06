@@ -4,6 +4,7 @@
 #![no_main]
 
 use purebin_machine::Kernel;
+use purebin_posix::{console, mem, process};
 
 purebin_machine::entry!(setup);
 
@@ -13,10 +14,10 @@ fn setup(k: &mut Kernel) {
         &["hello", "one", "two words"],
     );
     p.env(&["GREETING=hi there"]);
-    purebin_posix::process::startup(p);
-    purebin_posix::mem::heap(p);
+    process::startup(p);
+    mem::heap(p);
     purebin_machine::syscalls!(p, {
-        WRITEV => purebin_posix::console::writev,
+        WRITEV => console::writev,
     });
     k.exit_code(p);
 }

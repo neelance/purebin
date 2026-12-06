@@ -5,6 +5,7 @@
 #![no_main]
 
 use purebin_machine::Kernel;
+use purebin_posix::{console, mem, process, signal, thread};
 
 purebin_machine::entry!(setup);
 
@@ -15,23 +16,23 @@ fn setup(k: &mut Kernel) {
     );
 
     // Static musl C.
-    purebin_posix::process::startup(p);
-    purebin_posix::mem::heap(p);
+    process::startup(p);
+    mem::heap(p);
     purebin_machine::syscalls!(p, {
-        WRITEV         => purebin_posix::console::writev,
+        WRITEV         => console::writev,
 
         // pthread_create: thread stack with a guard page, signals blocked around clone.
         // Shortcut: guard pages are not enforced (all pages are RWX).
         MPROTECT       => purebin_posix::ignore,
         // Shortcut: no signal is ever delivered.
-        RT_SIGPROCMASK => purebin_posix::signal::rt_sigprocmask_ignore,
-        CLONE          => purebin_posix::thread::clone,
+        RT_SIGPROCMASK => signal::rt_sigprocmask_ignore,
+        CLONE          => thread::clone,
 
         // Mutex, condition variable, join, thread exit, the test's yields and sleep.
-        FUTEX          => purebin_posix::thread::futex,
-        EXIT           => purebin_posix::thread::exit_thread,
-        SCHED_YIELD    => purebin_posix::thread::sched_yield,
-        NANOSLEEP      => purebin_posix::thread::nanosleep,
+        FUTEX          => thread::futex,
+        EXIT           => thread::exit_thread,
+        SCHED_YIELD    => thread::sched_yield,
+        NANOSLEEP      => thread::nanosleep,
     });
     k.exit_code(p);
 }

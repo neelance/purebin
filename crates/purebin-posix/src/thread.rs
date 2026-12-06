@@ -3,10 +3,12 @@
 //! Rust `std::thread`, musl `pthread_create`.
 
 use purebin_machine::args::UserPtr;
-use purebin_machine::handler;
 use purebin_machine::syscall::Errno;
 use purebin_machine::thread::{self, OnWake};
+use purebin_machine::trap::TrapFrame;
+use purebin_machine::{Ctx, SysResult, handler, nr};
 
+use crate::time;
 use crate::time::{Timespec, deadline_after, timespec_ns};
 
 pub(crate) const CLONE_VM: u64 = 0x100;
@@ -73,10 +75,7 @@ handler! {
 
 /// A new thread's or child's registers: the caller's, with x0 = 0 (what
 /// `clone` returns there) and sp = `stack` (if not 0).
-pub(crate) fn child_frame(
-    ctx: &purebin_machine::Ctx<'_>,
-    stack: u64,
-) -> purebin_machine::trap::TrapFrame {
+pub(crate) fn child_frame(ctx: &Ctx<'_>, stack: u64) -> TrapFrame {
     let mut frame = *ctx.frame;
     frame.x[0] = 0;
     if stack != 0 {
@@ -88,13 +87,13 @@ pub(crate) fn child_frame(
 /// What `clone` and `clone3` share: a new thread with the caller's
 /// registers, x0 = 0, and sp = `stack` (if not 0).
 pub(crate) fn spawn_thread(
-    ctx: &mut purebin_machine::Ctx<'_>,
+    ctx: &mut Ctx<'_>,
     flags: u64,
     stack: u64,
     parent_tid: UserPtr<u32>,
     tls: u64,
     child_tid: UserPtr<u32>,
-) -> purebin_machine::SysResult {
+) -> SysResult {
     if flags & (CLONE_VM | CLONE_THREAD) != CLONE_VM | CLONE_THREAD {
         return Err(ctx.unsupported(
             Errno::ENOSYS,
@@ -157,14 +156,10 @@ handler! {
 /// wall clock the program sees (`CLOCK_REALTIME`, see
 /// [`realtime_base_ns`](crate::time::realtime_base_ns)), otherwise on
 /// `CLOCK_MONOTONIC` (= time since boot).
-fn deadline_at(
-    ctx: &mut purebin_machine::Ctx<'_>,
-    t: Timespec,
-    realtime: bool,
-) -> Result<u64, Errno> {
+fn deadline_at(ctx: &mut Ctx<'_>, t: Timespec, realtime: bool) -> Result<u64, Errno> {
     let ns = timespec_ns(t)?;
     let epoch = if realtime {
-        crate::time::realtime_base_ns(ctx.process().host_clock)
+        time::realtime_base_ns(ctx.process().host_clock)
     } else {
         0
     };
@@ -284,7 +279,7 @@ handler! {
     /// UNSUPPORTED (no signal delivery).
     pub fn tgkill_drop_sigurg(ctx, a: i32, b: i32, c: i32) -> SysResult {
         const SIGURG: i32 = 23;
-        let sig = if ctx.nr == purebin_machine::nr::TKILL { b } else { c };
+        let sig = if ctx.nr == nr::TKILL { b } else { c };
         let _ = a;
         if sig == SIGURG {
             return Ok(0);

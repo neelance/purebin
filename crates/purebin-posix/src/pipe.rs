@@ -29,9 +29,10 @@ use purebin_machine::args::UserPtr;
 use purebin_machine::handler;
 use purebin_machine::syscall::{Ctx, Errno};
 
+use crate::fd;
 use crate::fd::{
-    EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, O_RDONLY, O_WRONLY, Open,
-    OpenFile, S_IFIFO, Stat,
+    Copies, EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, O_RDONLY, O_WRONLY,
+    Open, OpenFile, S_IFIFO, Stat,
 };
 
 /// How many bytes a pipe holds before writers block (Linux's default).
@@ -65,7 +66,7 @@ impl Chan {
     /// Something changed (data, room, an end closed): wake whoever waits.
     #[doc(hidden)]
     pub fn changed(&self) {
-        crate::fd::readiness_changed();
+        fd::readiness_changed();
     }
 
     /// Takes up to `out.len()` bytes: 0 at end of file (no writer, or
@@ -169,7 +170,7 @@ impl Chan {
 
 /// A new pipe's ends, with `flags` (`O_NONBLOCK`) on both.
 fn ends(flags: u32) -> (Rc<Open>, Rc<Open>) {
-    let stat = crate::fd::new_anon_inode(S_IFIFO | 0o600);
+    let stat = fd::new_anon_inode(S_IFIFO | 0o600);
     let chan = Chan::new(CAPACITY);
     (
         Open::new(Rc::new(ReadEnd(chan.clone(), stat)), O_RDONLY | flags),
@@ -235,7 +236,7 @@ impl OpenFile for ReadEnd {
     fn readiness(&self) -> Option<u32> {
         Some(self.0.read_readiness())
     }
-    fn copied(self: Rc<Self>, copies: &mut crate::fd::Copies) -> Option<Rc<dyn OpenFile>> {
+    fn copied(self: Rc<Self>, copies: &mut Copies) -> Option<Rc<dyn OpenFile>> {
         Some(Rc::new(ReadEnd(
             copies.of(&self.0, || self.0.copy()),
             self.1,
@@ -253,7 +254,7 @@ impl OpenFile for WriteEnd {
     fn readiness(&self) -> Option<u32> {
         Some(self.0.write_readiness())
     }
-    fn copied(self: Rc<Self>, copies: &mut crate::fd::Copies) -> Option<Rc<dyn OpenFile>> {
+    fn copied(self: Rc<Self>, copies: &mut Copies) -> Option<Rc<dyn OpenFile>> {
         Some(Rc::new(WriteEnd(
             copies.of(&self.0, || self.0.copy()),
             self.1,

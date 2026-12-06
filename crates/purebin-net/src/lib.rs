@@ -60,16 +60,22 @@ use alloc::format;
 use alloc::rc::{Rc, Weak};
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::any::Any;
 use core::cell::{Cell, OnceCell, RefCell};
+use core::net::Ipv4Addr;
 
+use purebin_graph::{Node, Step};
 use purebin_machine::args::{FdNum, UserPtr};
 use purebin_machine::syscall::{Ctx, Errno};
-use purebin_machine::{Process, handler};
+use purebin_machine::{Process, handler, record};
+use purebin_posix::fd;
 use purebin_posix::fd::{
     EPOLLHUP, EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, O_RDWR, Open, OpenFile, S_IFSOCK,
     Stat, wait_ready,
 };
+use purebin_posix::fs::{Mounted, Tree, Var};
 use purebin_posix::pipe::Chan;
+use purebin_run::Run;
 
 /// Bytes a connection buffers per direction before writers block.
 pub const CAPACITY: usize = 256 << 10;
@@ -149,7 +155,7 @@ impl HostPort {
         HostPort {
             port,
             _pad: 0,
-            name: purebin_machine::record::padded(name),
+            name: record::padded(name),
         }
     }
 }
@@ -192,14 +198,14 @@ impl HostOutbound {
             "outbound!: host name must be 1 to 63 bytes"
         );
         HostOutbound {
-            host: purebin_machine::record::padded(host),
+            host: record::padded(host),
             port,
             _pad: [0; 6],
         }
     }
 
     fn host(&self) -> &str {
-        purebin_machine::record::unpadded(&self.host)
+        record::unpadded(&self.host)
     }
 }
 
@@ -258,7 +264,7 @@ impl Net {
             // An address is what it resolves to.
             let ip = dest
                 .host()
-                .parse::<core::net::Ipv4Addr>()
+                .parse::<Ipv4Addr>()
                 .ok()
                 .map(|ip| alloc::vec![ip.octets()]);
             out.push(Outbound {
@@ -288,17 +294,14 @@ impl Net {
             net: self,
             port,
             server,
-            tree: RefCell::new(purebin_posix::fs::Tree::empty()),
+            tree: RefCell::new(Tree::empty()),
         }))
     }
 
     /// `root` with `/etc/hosts` (the allowed hosts' addresses), as a
     /// variable: ready once every name resolved (gvproxy's DNS, at boot).
     /// A tool's root or input: its runs execute once the names are known.
-    pub fn with_hosts(
-        &'static self,
-        root: purebin_posix::fs::Tree,
-    ) -> &'static dyn purebin_posix::fs::Var {
+    pub fn with_hosts(&'static self, root: Tree) -> &'static dyn Var {
         Box::leak(Box::new(WithHosts {
             net: self,
             root,
@@ -312,7 +315,7 @@ impl Net {
         for o in self.outbound.borrow().iter() {
             for ip in o.ips.iter().flatten() {
                 out.extend_from_slice(
-                    alloc::format!("{} {}\n", core::net::Ipv4Addr::from(*ip), o.host).as_bytes(),
+                    alloc::format!("{} {}\n", Ipv4Addr::from(*ip), o.host).as_bytes(),
                 );
             }
         }
@@ -515,7 +518,7 @@ impl Socket {
         let s = Rc::new(Socket {
             state: RefCell::new(state),
             options: RefCell::default(),
-            stat: purebin_posix::fd::new_anon_inode(S_IFSOCK | 0o777),
+            stat: fd::new_anon_inode(S_IFSOCK | 0o777),
         });
         Open::new(s, O_RDWR | flags & SOCK_NONBLOCK)
     }
@@ -637,7 +640,7 @@ impl Sockets {
     /// The socket behind `fd` and its open file (with `O_NONBLOCK`).
     fn sock_open(&self, fd: FdNum) -> Result<(Rc<Open>, Rc<Socket>), Errno> {
         let open = self.fds.get(fd.raw())?;
-        let s = (open.file.clone() as Rc<dyn core::any::Any>)
+        let s = (open.file.clone() as Rc<dyn Any>)
             .downcast::<Socket>()
             .map_err(|_| Errno::ENOTSOCK)?;
         Ok((open, s))
@@ -818,7 +821,7 @@ pub mod handlers {
             }
             let (mine, theirs) = Stream::pair(local, remote);
             listener.queue.borrow_mut().push_back((theirs, local, Some(ctx.caller())));
-            purebin_posix::fd::readiness_changed();
+            fd::readiness_changed();
             *state = State::Connected(mine, Some(bound));
             Ok(0)
         }
@@ -1030,21 +1033,21 @@ pub trait Server {
     /// can't be known.
     fn identity(&self) -> Option<String>;
     /// The node to advance while a client waits (a run), if any.
-    fn node(&'static self) -> Option<&'static dyn purebin_graph::Node> {
+    fn node(&'static self) -> Option<&'static dyn Node> {
         None
     }
 }
 
 /// A tool's run: serves while its execution is current; it is what it
 /// serves.
-impl Server for purebin_run::Run {
+impl Server for Run {
     fn serving(&self) -> bool {
         self.execution_ready()
     }
     fn identity(&self) -> Option<String> {
-        purebin_run::Run::identity(self)
+        Run::identity(self)
     }
-    fn node(&'static self) -> Option<&'static dyn purebin_graph::Node> {
+    fn node(&'static self) -> Option<&'static dyn Node> {
         Some(self)
     }
 }
@@ -1055,32 +1058,32 @@ pub struct Serving {
     port: u16,
     server: &'static dyn Server,
     /// The tree it last held (kept while what's served is the same).
-    tree: RefCell<purebin_posix::fs::Tree>,
+    tree: RefCell<Tree>,
 }
 
-impl purebin_graph::Node for Serving {
+impl Node for Serving {
     fn ready(&self) -> bool {
         self.net.port(self.port).is_some_and(|p| p.listening.get()) && self.server.serving()
     }
     /// The server: needed while a client waits (a run's change of what it
     /// read cancels its execution and starts another).
-    fn inputs(&self, each: &mut dyn FnMut(&'static dyn purebin_graph::Node)) {
+    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         if let Some(n) = self.server.node() {
             each(n);
         }
     }
 }
 
-impl From<&'static Serving> for purebin_posix::fs::Mounted {
+impl From<&'static Serving> for Mounted {
     fn from(s: &'static Serving) -> Self {
-        purebin_posix::fs::Mounted::Var(s)
+        Mounted::Var(s)
     }
 }
 
 /// An empty tree named by what's served: a client's run depends on it
 /// as a whole.
-impl purebin_posix::fs::Var for Serving {
-    fn tree(&self) -> purebin_posix::fs::Tree {
+impl Var for Serving {
+    fn tree(&self) -> Tree {
         let id = self
             .server
             .identity()
@@ -1088,7 +1091,7 @@ impl purebin_posix::fs::Var for Serving {
         let name = format!("serving {} {id}", self.port);
         let mut tree = self.tree.borrow_mut();
         if tree.name().is_none_or(|n| **n != *name) {
-            *tree = purebin_posix::fs::Tree::empty().named(name);
+            *tree = Tree::empty().named(name);
         }
         tree.clone()
     }
@@ -1097,23 +1100,23 @@ impl purebin_posix::fs::Var for Serving {
 /// A root with `/etc/hosts` once the names resolved ([`Net::with_hosts`]).
 struct WithHosts {
     net: &'static Net,
-    root: purebin_posix::fs::Tree,
-    tree: OnceCell<purebin_posix::fs::Tree>,
+    root: Tree,
+    tree: OnceCell<Tree>,
 }
 
-impl purebin_graph::Node for WithHosts {
+impl Node for WithHosts {
     fn ready(&self) -> bool {
         self.net.outbound_resolved()
     }
     /// Waits for gvproxy's DNS.
-    fn advance(&self) -> purebin_graph::Step {
-        purebin_graph::Step::WaitsOutside
+    fn advance(&self) -> Step {
+        Step::WaitsOutside
     }
 }
 
 /// The root alone until the names resolved.
-impl purebin_posix::fs::Var for WithHosts {
-    fn tree(&self) -> purebin_posix::fs::Tree {
+impl Var for WithHosts {
+    fn tree(&self) -> Tree {
         if !self.net.outbound_resolved() {
             return self.root.clone();
         }

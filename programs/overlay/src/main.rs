@@ -7,8 +7,9 @@
 #![no_std]
 #![no_main]
 
-use purebin_machine::Kernel;
+use purebin_machine::{Kernel, exit_code};
 use purebin_posix::fs::Tree;
+use purebin_posix::{fd, process};
 use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
@@ -25,8 +26,8 @@ fn setup(k: &mut Kernel) {
     // A tool: its runs' inputs at /in and /store (read-only), its root a
     // tree it writes over.
     let tool = Tool::new(k, "/bin/overlay", &["/in", "/store"], |p, fds, files| {
-        purebin_posix::process::startup(p);
-        purebin_posix::fd::io(p, fds);
+        process::startup(p);
+        fd::io(p, fds);
         purebin_machine::syscalls!(p, {
             OPENAT     => files.openat(),
             NEWFSTATAT => files.newfstatat(),
@@ -53,7 +54,7 @@ fn setup(k: &mut Kernel) {
     let inputs = [input.into(), store.into()];
     let first = tool.run(&[], &inputs);
     let again = tool.run(&["again"], &inputs);
-    k.exit_code(purebin_machine::exit_code::phases(
+    k.exit_code(exit_code::phases(
         &[purebin_run::evaluate(first), purebin_run::evaluate(again)],
         |_, _| {},
     ));

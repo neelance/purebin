@@ -32,11 +32,16 @@
 //! programs take the same path (the timer included): most kernels run
 //! more than one thread, and one path is the one the tests exercise.
 
+use alloc::vec::Vec;
 use core::arch::asm;
+use core::sync::atomic::AtomicU64;
 use core::sync::atomic::Ordering::Relaxed;
+use core::{hint, mem};
 
-use crate::klog;
+use crate::process::{Addr, Label, LabelOf};
+use crate::syscall::Errno;
 use crate::trap::TrapFrame;
+use crate::{clock, goals, irq, klog, mmu, nr, process, signal, simd, subsystem, syscall};
 
 /// Most threads alive at once.
 pub const MAX_THREADS: usize = 32;
@@ -221,7 +226,7 @@ pub(crate) fn first_runnable() -> TrapFrame {
     let t = threads();
     let next = pick(0);
     t.current = next;
-    crate::process::switch_process(t.slots[next].process);
+    process::switch_process(t.slots[next].process);
     t.slots[next].frame
 }
 
@@ -241,7 +246,7 @@ pub fn spawn(frame: TrapFrame, tls: Option<u64>, clear_child_tid: u64) -> Option
     let tid = new_tid();
     let t = threads();
     let s = new_thread(t.slots[t.current].process, tid, frame)?;
-    crate::simd::save_program(&mut s.fp); // the creating thread's
+    simd::save_program(&mut s.fp); // the creating thread's
     s.tpidr = tls.unwrap_or_else(read_tpidr);
     s.clear_child_tid = clear_child_tid;
     Some(tid)
@@ -252,7 +257,7 @@ pub fn spawn(frame: TrapFrame, tls: Option<u64>, clear_child_tid: u64) -> Option
 /// FP/SIMD registers and TLS (a `vfork` child, `process::Process::fork_vm`).
 pub(crate) fn spawn_into(process: usize, tid: u64, frame: TrapFrame) {
     let s = new_thread(process, tid, frame).expect("too many threads (MAX_THREADS)");
-    crate::simd::save_program(&mut s.fp);
+    simd::save_program(&mut s.fp);
     s.tpidr = read_tpidr();
 }
 
@@ -270,9 +275,9 @@ pub(crate) struct Saved(Thread);
 /// wake, which such a syscall allows). A wait for a futex (an address in
 /// the process) stays, with its deadline.
 /// `None` if one of them runs (a handler that didn't block).
-pub(crate) fn save_process(process: usize) -> Option<alloc::vec::Vec<Saved>> {
+pub(crate) fn save_process(process: usize) -> Option<Vec<Saved>> {
     let t = threads();
-    let mut saved = alloc::vec::Vec::new();
+    let mut saved = Vec::new();
     for (i, s) in t
         .slots
         .iter()
@@ -364,7 +369,7 @@ pub fn yield_now() {
 /// program only (each program has its own address space); a kernel
 /// address (pipes, epoll) is the same object for every program.
 fn waits_on(t: &Threads, s: &Thread, key: u64) -> bool {
-    let kernel_key = crate::mmu::KERNEL_REGION.contains(&(key as usize));
+    let kernel_key = mmu::KERNEL_REGION.contains(&(key as usize));
     s.state == State::Blocked
         && s.wait.is_some_and(|w| w.key == key)
         && (kernel_key || s.process == t.slots[t.current].process)
@@ -432,8 +437,8 @@ fn resume(s: &mut Thread, timed_out: bool) {
             }
         }
     }
-    if crate::syscall::TRACE {
-        let name = crate::nr::name(w.nr).unwrap_or("?");
+    if syscall::TRACE {
+        let name = nr::name(w.nr).unwrap_or("?");
         let how = if timed_out {
             "timed out"
         } else if w.on_wake == OnWake::Restart {
@@ -442,16 +447,16 @@ fn resume(s: &mut Thread, timed_out: bool) {
             "woken"
         };
         let x0 = s.frame.x[0] as i64;
-        let label = crate::process::LabelOf(s.process);
+        let label = LabelOf(s.process);
         if w.on_wake == OnWake::Restart && !timed_out {
             klog!("{label}[t{}] {name} {how}", s.tid);
         } else if (-4095..0).contains(&x0) {
-            let e = crate::syscall::Errno(-x0 as u32);
+            let e = Errno(-x0 as u32);
             klog!(
                 "{label}[t{}] {name} {how} = -{} ({})",
                 s.tid,
                 e.0,
-                crate::syscall::errno_name(e)
+                syscall::errno_name(e)
             );
         } else {
             klog!("{label}[t{}] {name} {how} = {x0:#x}", s.tid);
@@ -467,8 +472,8 @@ pub fn exit_current(status: u32) {
     let cur = t.current;
     let process = t.slots[cur].process;
     let ctid = t.slots[cur].clear_child_tid;
-    if ctid != 0 && crate::mmu::is_user_range_mapped(ctid as usize, 4) {
-        crate::mmu::make_writable(ctid as usize, 4);
+    if ctid != 0 && mmu::is_user_range_mapped(ctid as usize, 4) {
+        mmu::make_writable(ctid as usize, 4);
         unsafe { (ctid as *mut u32).write_volatile(0) };
         wake(ctid, usize::MAX);
     }
@@ -480,7 +485,7 @@ pub fn exit_current(status: u32) {
         .iter()
         .any(|s| s.state != State::Free && s.process == process)
     {
-        crate::process::end_current_process(status);
+        process::end_current_process(status);
     }
 }
 
@@ -516,7 +521,7 @@ pub(crate) fn save_blocked(frame: &TrapFrame) {
     }
     let s = &mut t.slots[t.current];
     s.frame = *frame;
-    crate::simd::save_program(&mut s.fp);
+    simd::save_program(&mut s.fp);
     s.tpidr = read_tpidr();
     s.frame_saved = true;
 }
@@ -538,7 +543,7 @@ pub(crate) fn schedule_if_needed(frame: &mut TrapFrame) {
         let sig = ready.trailing_zeros() + 1;
         t.slots[cur].pending &= !(1 << (sig - 1));
         let blocked = t.slots[cur].blocked;
-        match crate::signal::deliver(frame, sig, blocked) {
+        match signal::deliver(frame, sig, blocked) {
             Some(b) => threads().slots[cur].blocked = b,
             None => {} // the process ended: switch again
         }
@@ -569,7 +574,7 @@ pub(crate) fn interrupt(process: usize, pid: u64, bits: u64) {
         let restart = s.wait.is_some_and(|w| w.on_wake == OnWake::Restart);
         resume(s, !restart);
         if !restart {
-            s.frame.x[0] = (-(crate::syscall::Errno::EINTR.0 as i64)) as u64;
+            s.frame.x[0] = (-(Errno::EINTR.0 as i64)) as u64;
         }
     }
 }
@@ -596,8 +601,8 @@ fn wake_expired(t: &mut Threads, now: u64) {
 /// thread that computes (or spins, waiting for another) without making
 /// syscalls from starving the others.
 pub(crate) fn preempt(frame: &mut TrapFrame) {
-    wake_expired(threads(), crate::clock::uptime_ns());
-    crate::subsystem::poll_devices_if_due();
+    wake_expired(threads(), clock::uptime_ns());
+    subsystem::poll_devices_if_due();
     schedule_if_needed(frame);
 }
 
@@ -611,14 +616,14 @@ fn arm_timer() {
         .iter()
         .filter(|s| s.state == State::Blocked)
         .filter_map(|s| s.wait.and_then(|w| w.deadline));
-    crate::irq::timer_at(deadlines.fold(slice_end, u64::min));
+    irq::timer_at(deadlines.fold(slice_end, u64::min));
 }
 
 fn switch_if_needed(frame: &mut TrapFrame) {
     let t = threads();
     if !t.reschedule {
         // Its slice is up and another thread could run: round-robin.
-        let now = crate::clock::uptime_ns();
+        let now = clock::uptime_ns();
         if now >= t.running_since + SLICE_NS {
             let cur = t.current;
             if t.slots
@@ -637,22 +642,22 @@ fn switch_if_needed(frame: &mut TrapFrame) {
     }
     t.reschedule = false;
     let cur = t.current;
-    if t.slots[cur].state != State::Free && !core::mem::take(&mut t.slots[cur].frame_saved) {
+    if t.slots[cur].state != State::Free && !mem::take(&mut t.slots[cur].frame_saved) {
         let s = &mut t.slots[cur];
         s.frame = *frame;
-        crate::simd::save_program(&mut s.fp);
+        simd::save_program(&mut s.fp);
         s.tpidr = read_tpidr();
     }
     let next = pick(cur);
-    t.running_since = crate::clock::uptime_ns();
+    t.running_since = clock::uptime_ns();
     if next != cur || t.slots[cur].state == State::Free {
         t.current = next;
         if t.slots[next].process != t.slots[cur].process || t.slots[cur].state == State::Free {
-            crate::process::switch_process(t.slots[next].process);
+            process::switch_process(t.slots[next].process);
         }
         let s = &t.slots[next];
         *frame = s.frame;
-        crate::simd::load_program(&s.fp);
+        simd::load_program(&s.fp);
         write_tpidr(s.tpidr);
     } else {
         // Same thread continues; its frame may have been changed by resume().
@@ -673,7 +678,7 @@ const IDLE_SOON_NS: u64 = 10_000_000;
 fn pick(cur: usize) -> usize {
     let t = threads();
     loop {
-        let now = crate::clock::uptime_ns();
+        let now = clock::uptime_ns();
         wake_expired(t, now);
         for i in 1..=MAX_THREADS {
             let idx = (cur + i) % MAX_THREADS;
@@ -688,18 +693,18 @@ fn pick(cur: usize) -> usize {
             .filter_map(|s| s.wait.and_then(|w| w.deadline))
             .min();
         // Idle. Devices first (a packet may wake a thread).
-        if crate::subsystem::poll_devices() {
+        if subsystem::poll_devices() {
             continue;
         }
         // Unless a deadline is about to pass, subsystems may act
         // (start a process); they are asked again every IDLE_POLL_NS.
         // At least that often also when deadlines keep coming soon (a
         // program with a short timer in a loop would starve them).
-        static LAST_IDLE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
-        let overdue = now >= LAST_IDLE.load(Relaxed) + crate::goals::IDLE_POLL_NS;
+        static LAST_IDLE: AtomicU64 = AtomicU64::new(0);
+        let overdue = now >= LAST_IDLE.load(Relaxed) + goals::IDLE_POLL_NS;
         if earliest.is_none_or(|d| d > now + IDLE_SOON_NS) || overdue {
             LAST_IDLE.store(now, Relaxed);
-            if crate::goals::idle() {
+            if goals::idle() {
                 // More steps before the devices are polled, so what they
                 // queue for the outside (the action cache's lookups) goes
                 // in one round, not a round per step: until a thread can
@@ -707,8 +712,8 @@ fn pick(cur: usize) -> usize {
                 // passed (devices wait meanwhile).
                 let until = earliest.map_or(now + BATCH_NS, |d| d.min(now + BATCH_NS));
                 while !t.slots.iter().any(|s| s.state == State::Runnable)
-                    && crate::clock::uptime_ns() < until
-                    && crate::goals::idle()
+                    && clock::uptime_ns() < until
+                    && goals::idle()
                 {}
                 continue;
             }
@@ -720,8 +725,8 @@ fn pick(cur: usize) -> usize {
             .slots
             .iter()
             .any(|s| s.state == State::Blocked && s.wait.is_some_and(|w| w.host));
-        let live = host_waits || crate::goals::kept_alive();
-        let poll = now + crate::goals::IDLE_POLL_NS;
+        let live = host_waits || goals::kept_alive();
+        let poll = now + goals::IDLE_POLL_NS;
         let until = match (earliest, live) {
             (Some(d), false) => d,
             (Some(d), true) => d.min(poll),
@@ -729,11 +734,11 @@ fn pick(cur: usize) -> usize {
             (None, false) => finish(),
         };
         // Nothing but devices can change anything before then (no interrupts).
-        while crate::clock::uptime_ns() < until {
-            if crate::subsystem::poll_devices() {
+        while clock::uptime_ns() < until {
+            if subsystem::poll_devices() {
                 break;
             }
-            core::hint::spin_loop();
+            hint::spin_loop();
         }
     }
 }
@@ -744,16 +749,16 @@ fn pick(cur: usize) -> usize {
 fn finish() -> ! {
     let t = threads();
     if t.slots.iter().all(|s| s.state == State::Free) {
-        if let Some(status) = crate::goals::final_status() {
+        if let Some(status) = goals::final_status() {
             crate::exit(status);
         }
         let mut behind = false;
-        crate::goals::failures(&mut |_| behind = true);
+        goals::failures(&mut |_| behind = true);
         if behind {
             klog!(
                 "STOPPED behind a failure: no thread is left, and the exit code waits; what failed:"
             );
-            crate::goals::failures(&mut |why| klog!("  {why}"));
+            goals::failures(&mut |why| klog!("  {why}"));
             crate::exit(EXIT_BEHIND_FAILURE)
         }
         klog!("DEADLOCK: no thread is left, and the exit code isn't known");
@@ -767,15 +772,15 @@ fn deadlock() -> ! {
     klog!("DEADLOCK: every thread is blocked and none has a timeout");
     for s in t.slots.iter().filter(|s| s.state == State::Blocked) {
         let w = s.wait.unwrap();
-        let name = crate::nr::name(w.nr).unwrap_or("?");
-        crate::process::switch_process(s.process);
+        let name = nr::name(w.nr).unwrap_or("?");
+        process::switch_process(s.process);
         klog!(
             "  {}thread {}: {name} waiting on {:#x}, at pc {}, lr(x30) {}",
-            crate::process::Label,
+            Label,
             s.tid,
             w.key,
-            crate::process::Addr(s.frame.pc - 4),
-            crate::process::Addr(s.frame.x[30])
+            Addr(s.frame.pc - 4),
+            Addr(s.frame.x[30])
         );
     }
     crate::exit(EXIT_DEADLOCK)

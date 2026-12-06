@@ -16,13 +16,15 @@
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 
 use purebin_graph::Node;
+use purebin_machine::Bytes;
 use purebin_machine::syscall::Errno;
 
 use super::{Access, FileSystem, Tree};
 use crate::fd::{OpenFile, Stat};
+use crate::idle;
 
 /// A variable holding a tree: it replaces its tree, never edits it, and a
 /// program mounting it is given one tree per run. As a node of the
@@ -80,7 +82,7 @@ impl Shown {
 /// `old` is no longer shown: freed once nothing can be using it.
 fn retire(old: Option<Shown>) {
     if let Some(old) = old {
-        crate::idle::drop_when_idle(Box::new(old));
+        idle::drop_when_idle(Box::new(old));
     }
 }
 
@@ -179,7 +181,7 @@ impl FileSystem for Shows {
         }
         self.get().open(node, access)
     }
-    fn contents(&self, node: usize) -> Option<purebin_machine::Bytes> {
+    fn contents(&self, node: usize) -> Option<Bytes> {
         self.get().contents(node)
     }
     fn read_only(&self) -> bool {
@@ -294,12 +296,12 @@ pub struct Subtree {
 
 /// Who keeps a used part's identity where a later boot can have it
 /// without the contents: the run engine (`purebin_run::use_engine`).
-struct KeepAt(core::cell::Cell<Option<fn(&Tree, &[u8])>>);
+struct KeepAt(Cell<Option<fn(&Tree, &[u8])>>);
 
 // SAFETY: one CPU, and the kernel never runs concurrently with itself.
 unsafe impl Sync for KeepAt {}
 
-static KEEP_AT: KeepAt = KeepAt(core::cell::Cell::new(None));
+static KEEP_AT: KeepAt = KeepAt(Cell::new(None));
 
 /// From now on, a used part of a variable ([`at`]) is kept by `keep`
 /// (its tree, the path normalized): set by the run engine.

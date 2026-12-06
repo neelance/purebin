@@ -6,6 +6,10 @@
 #![no_main]
 
 use purebin_machine::Kernel;
+use purebin_posix::fd::Fds;
+use purebin_posix::fs::{Files, Tree};
+use purebin_posix::poll::Poll;
+use purebin_posix::{fd, mem, process, signal, thread, time};
 
 purebin_machine::entry!(setup);
 
@@ -18,28 +22,28 @@ fn setup(k: &mut Kernel) {
     // Files (a tree at /, which the program writes over in its layer),
     // file descriptors (stdin, stdout, stderr, open files), the path
     // syscalls over them, and eventfd/epoll.
-    let root = purebin_posix::fs::Tree::empty();
-    let fds = purebin_posix::fd::Fds::new(p);
-    let files = purebin_posix::fs::Files::new(fds, root);
-    let poll = purebin_posix::poll::Poll::new(fds);
+    let root = Tree::empty();
+    let fds = Fds::new(p);
+    let files = Files::new(fds, root);
+    let poll = Poll::new(fds);
 
     // Static musl C.
-    purebin_posix::process::startup(p);
-    purebin_posix::mem::heap(p);
-    purebin_posix::fd::io(p, fds);
+    process::startup(p);
+    mem::heap(p);
+    fd::io(p, fds);
     purebin_machine::syscalls!(p, {
         // Threads: pthread_create/join, mutex, condition variable, usleep.
         // Shortcut: guard pages are not enforced (all pages are RWX).
         MPROTECT        => purebin_posix::ignore,
         // Shortcut: no signal is ever delivered.
-        RT_SIGPROCMASK  => purebin_posix::signal::rt_sigprocmask_ignore,
-        RT_SIGACTION    => purebin_posix::signal::rt_sigaction_ignore,
-        CLONE           => purebin_posix::thread::clone,
-        FUTEX           => purebin_posix::thread::futex,
-        EXIT            => purebin_posix::thread::exit_thread,
-        NANOSLEEP       => purebin_posix::thread::nanosleep,
-        CLOCK_NANOSLEEP => purebin_posix::thread::clock_nanosleep,
-        CLOCK_GETTIME   => purebin_posix::time::clock_gettime,
+        RT_SIGPROCMASK  => signal::rt_sigprocmask_ignore,
+        RT_SIGACTION    => signal::rt_sigaction_ignore,
+        CLONE           => thread::clone,
+        FUTEX           => thread::futex,
+        EXIT            => thread::exit_thread,
+        NANOSLEEP       => thread::nanosleep,
+        CLOCK_NANOSLEEP => thread::clock_nanosleep,
+        CLOCK_GETTIME   => time::clock_gettime,
 
         // epoll and eventfd.
         EVENTFD2        => poll.eventfd2(),

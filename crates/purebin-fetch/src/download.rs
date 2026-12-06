@@ -52,15 +52,20 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
+use core::mem;
+use core::net::Ipv4Addr;
 use core::task::Poll;
 
 use purebin_cache::{Cache, Lookup};
-use purebin_graph::Node;
+use purebin_graph::{Node, Step};
 use purebin_machine::hash::{hex, sha256};
-use purebin_machine::{Kernel, leak_str};
+use purebin_machine::{Bytes, Kernel, arch, leak_str};
 use purebin_net::{HostOutbound, Net, Sockets};
 use purebin_posix::fs::{Source, Tree};
-use purebin_run::{Run, Tool};
+use purebin_posix::{fs, process, signal, thread};
+use purebin_run::{Run, Tool, graph};
+
+use crate::nix::{Closure, Nix, NixPrefetch};
 
 /// What a downloaded file must hash to.
 #[derive(Clone, Copy)]
@@ -179,7 +184,7 @@ impl Fetch {
         if !matches!(*s, State::Here(_)) {
             return None;
         }
-        match core::mem::replace(&mut *s, State::Taken) {
+        match mem::replace(&mut *s, State::Taken) {
             State::Here(data) => Some(data),
             _ => unreachable!(),
         }
@@ -219,10 +224,10 @@ pub struct Downloads {
     seen: Cell<usize>,
     /// Its store: the fetcher and the store paths harnesses ask for (set
     /// in `new`: it needs the downloads).
-    nix: Cell<Option<&'static crate::nix::Nix>>,
+    nix: Cell<Option<&'static Nix>>,
     /// The fetcher's closures (curl and its CA bundle from the store),
     /// loaded when a download first needs them.
-    curl: Cell<Option<[&'static crate::nix::Closure; 2]>>,
+    curl: Cell<Option<[&'static Closure; 2]>>,
 }
 
 /// The fetcher: nixpkgs' curl 8.23.0 for aarch64-linux (Hydra build
@@ -241,11 +246,8 @@ impl Downloads {
         // cache before boot (it can't fetch itself).
         let curl_paths = purebin_machine::record!(
             ".purebin_nix_prefetch",
-            [crate::nix::NixPrefetch; 2],
-            [
-                crate::nix::NixPrefetch::new(CURL),
-                crate::nix::NixPrefetch::new(CACERT)
-            ]
+            [NixPrefetch; 2],
+            [NixPrefetch::new(CURL), NixPrefetch::new(CACERT)]
         );
         let root = Tree::empty().file("/etc/passwd", b"root:x:0:0:root:/root:/bin/sh\n");
         let input = Source::new();
@@ -261,39 +263,34 @@ impl Downloads {
             move |p, fds, files| {
                 let sockets = Sockets::new(net, fds);
                 outbound.add(sockets);
-                purebin_posix::fs::glibc(p, fds, files);
+                fs::glibc(p, fds, files);
                 crate::https(p, fds, sockets, entropy);
                 purebin_machine::syscalls!(p, {
-                    RT_SIGACTION    => purebin_posix::signal::rt_sigaction_ignore,
-                    RT_SIGPROCMASK  => purebin_posix::signal::rt_sigprocmask_ignore,
+                    RT_SIGACTION    => signal::rt_sigaction_ignore,
+                    RT_SIGPROCMASK  => signal::rt_sigprocmask_ignore,
                     MREMAP          => purebin_posix::mem::mremap_copy,
                     MADVISE         => purebin_posix::mem::madvise,
                     READLINKAT      => files.readlinkat(),
                     FCNTL           => fds.fcntl(),
                     PREAD64         => fds.pread64(),
                     // Threads, who am I.
-                    FUTEX           => purebin_posix::thread::futex,
-                    EXIT            => purebin_posix::thread::exit_thread,
-                    GETTID          => purebin_posix::thread::gettid,
-                    GETPID          => purebin_posix::process::getpid,
-                    UNAME           => purebin_posix::process::uname,
-                    GETUID          => purebin_posix::process::getuid_root,
-                    GETEUID         => purebin_posix::process::getuid_root,
-                    GETGID          => purebin_posix::process::getuid_root,
-                    GETEGID         => purebin_posix::process::getuid_root,
+                    FUTEX           => thread::futex,
+                    EXIT            => thread::exit_thread,
+                    GETTID          => thread::gettid,
+                    GETPID          => process::getpid,
+                    UNAME           => process::uname,
+                    GETUID          => process::getuid_root,
+                    GETEUID         => process::getuid_root,
+                    GETGID          => process::getuid_root,
+                    GETEGID         => process::getuid_root,
                 });
             },
         );
         // OpenSSL would probe the CPU by trying instructions and catching
         // SIGILL (no signals here): it's told what AT_HWCAP says instead.
         // And the CA bundle.
-        let armcap = leak_str(
-            format!(
-                "OPENSSL_armcap={:#x}",
-                openssl_armcap(purebin_machine::arch::hwcaps().0)
-            )
-            .as_bytes(),
-        );
+        let armcap =
+            leak_str(format!("OPENSSL_armcap={:#x}", openssl_armcap(arch::hwcaps().0)).as_bytes());
         tool.env(Box::leak(
             alloc::vec![
                 armcap,
@@ -313,8 +310,8 @@ impl Downloads {
             nix: Cell::new(None),
             curl: Cell::new(None),
         }));
-        purebin_run::graph::goal(d); // the scheduler starts its fetcher
-        let nix = crate::nix::Nix::create(d);
+        graph::goal(d); // the scheduler starts its fetcher
+        let nix = Nix::create(d);
         d.nix.set(Some(nix));
         let [curl_rec, cacert_rec] = curl_paths;
         let (curl, cacert) = (
@@ -340,7 +337,7 @@ impl Downloads {
     /// for harnesses to get programs from: the downloads may then reach
     /// `cache.nixos.org`. One per `Downloads`, shared by everything that
     /// uses it.
-    pub fn nix(&'static self) -> &'static crate::nix::Nix {
+    pub fn nix(&'static self) -> &'static Nix {
         self.allow(purebin_net::outbound!("cache.nixos.org", 443));
         self.nix.get().expect("download: its store")
     }
@@ -429,7 +426,7 @@ impl Downloads {
                 .net
                 .ips_of(host)
                 .iter()
-                .map(|&ip| format!("{}", core::net::Ipv4Addr::from(ip)))
+                .map(|&ip| format!("{}", Ipv4Addr::from(ip)))
                 .collect();
             if !ips.is_empty() {
                 list += &format!("resolve = \"{host}:{port}:{}\"\n", ips.join(","));
@@ -446,7 +443,7 @@ impl Downloads {
         // A new list: the run executes again (it reads it).
         self.input.set(Tree::empty().file_bytes(
             "/list",
-            purebin_machine::Bytes::copy_of(list.as_bytes()).expect("download: RAM for the list"),
+            Bytes::copy_of(list.as_bytes()).expect("download: RAM for the list"),
         ));
         self.running.set(true);
         self.seen.set(0);
@@ -536,7 +533,7 @@ impl Node for Downloads {
     /// a run outside the kernel: for the names of the fetcher's hosts
     /// (DNS), for the fetcher's store paths, or for the round in which
     /// every layer has asked (the store's idle work asks for more).
-    fn advance(&self) -> purebin_graph::Step {
+    fn advance(&self) -> Step {
         use purebin_graph::Step::{Moved, Waits, WaitsOutside};
         if self.running.get() {
             let Some((status, ran)) = self.run().outcome() else {

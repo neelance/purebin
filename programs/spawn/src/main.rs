@@ -10,20 +10,24 @@
 
 use purebin_machine::Kernel;
 use purebin_machine::syscall::Errno;
+use purebin_net::{Net, Sockets};
+use purebin_posix::fs::Tree;
+use purebin_posix::spawn::Processes;
+use purebin_posix::{fd, mem, process, signal};
 
 purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let procs = purebin_posix::spawn::Processes::new();
+    let procs = Processes::new();
 
     let child = procs.program(
         k,
         "child",
         purebin_machine::include_aligned!("../bin/child"),
         |p, fds, _files| {
-            purebin_posix::process::startup(p);
+            process::startup(p);
             purebin_machine::syscalls!(p, {
-                GETPID  => purebin_posix::process::getpid,
+                GETPID  => process::getpid,
                 GETPPID => procs.getppid(),
                 WRITEV  => fds.writev(),
             });
@@ -34,25 +38,25 @@ fn setup(k: &mut Kernel) {
         purebin_machine::include_aligned!("../bin/parent"),
         &["parent"],
     );
-    procs.process(parent, purebin_posix::fs::Tree::empty(), move |p, fds, _files| {
-        purebin_posix::process::startup(p);
-        purebin_posix::mem::heap(p);
-        purebin_posix::fd::io(p, fds);
+    procs.process(parent, Tree::empty(), move |p, fds, _files| {
+        process::startup(p);
+        mem::heap(p);
+        fd::io(p, fds);
         purebin_machine::syscalls!(p, {
-            GETPID         => purebin_posix::process::getpid,
+            GETPID         => process::getpid,
             PIPE2          => fds.pipe2(),
             DUP3           => fds.dup3(),
             FCNTL          => fds.fcntl(),
-            RT_SIGPROCMASK => purebin_posix::signal::rt_sigprocmask_ignore,
+            RT_SIGPROCMASK => signal::rt_sigprocmask_ignore,
             // Its SIGCHLD handler runs when a child ends.
-            RT_SIGACTION   => purebin_posix::signal::rt_sigaction,
-            RT_SIGRETURN   => purebin_posix::signal::rt_sigreturn,
+            RT_SIGACTION   => signal::rt_sigaction,
+            RT_SIGRETURN   => signal::rt_sigreturn,
             KILL           => procs.kill(),
             CLONE          => procs.clone(),
             EXECVE         => procs.execve(),
             WAIT4          => procs.wait4(),
             WAITID         => procs.waitid(),
-            SOCKETPAIR     => purebin_net::Sockets::new(purebin_net::Net::new(), fds).socketpair(),
+            SOCKETPAIR     => Sockets::new(Net::new(), fds).socketpair(),
         });
     });
 

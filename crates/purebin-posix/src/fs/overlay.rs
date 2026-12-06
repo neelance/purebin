@@ -30,7 +30,9 @@
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::ptr;
 
+use purebin_machine::Bytes;
 use purebin_machine::syscall::{Ctx, Errno};
 
 use super::ram::{CopyUp, Layered};
@@ -73,7 +75,7 @@ impl Files {
     }
 
     fn is_layer(&self, fs: &dyn FileSystem) -> bool {
-        core::ptr::addr_eq(fs as *const dyn FileSystem, self.layer() as *const Ram)
+        ptr::addr_eq(fs as *const dyn FileSystem, self.layer() as *const Ram)
     }
 
     /// Looks up `p` (normalized, links resolved up to it): in the layer
@@ -244,7 +246,7 @@ impl Files {
             self.mount_at(w.full.as_bytes())
                 .map(|(fs, ..)| fs as *const dyn FileSystem)
         };
-        if !core::ptr::addr_eq(mount(from)?, mount(to)?) {
+        if !ptr::addr_eq(mount(from)?, mount(to)?) {
             return Err(Errno::EXDEV);
         }
         if from.under.read_only || !from.under.overlaid {
@@ -389,9 +391,9 @@ impl Files {
                     .or_else(|| {
                         super::read_all(fs, node)
                             .ok()
-                            .and_then(|d| purebin_machine::Bytes::copy_of(&d))
+                            .and_then(|d| Bytes::copy_of(&d))
                     })
-                    .unwrap_or(purebin_machine::Bytes::EMPTY);
+                    .unwrap_or(Bytes::EMPTY);
                 b.file_bytes(&at, bytes);
                 any = true;
             }

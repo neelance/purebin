@@ -9,9 +9,15 @@
 #![no_std]
 #![no_main]
 
-use purebin_machine::{Kernel, println};
-use purebin_posix::fs::Var;
-use purebin_run::Tool;
+use core::str;
+
+use purebin_fetch::download::Downloads;
+use purebin_machine::{Kernel, Process, exit_code, println};
+use purebin_net::Net;
+use purebin_posix::fd::Fds;
+use purebin_posix::fs::{Files, Tree, Var};
+use purebin_posix::{fd, mem, process};
+use purebin_run::{Tool, graph};
 
 purebin_machine::entry!(setup);
 
@@ -20,17 +26,17 @@ const NPM_26: &str = "/nix/store/qpn3y9jwcdjz6mvvha52nz7z0927q6gi-nodejs-slim-26
 const NPM_24: &str = "/nix/store/mzmsjj454wk6pgc9slwdz9hqxjmavbcq-nodejs-slim-24.22.2-npm";
 
 fn setup(k: &mut Kernel) {
-    let net = purebin_net::Net::new();
+    let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     cache.use_for_runs();
-    let downloads = purebin_fetch::download::Downloads::new(k, cache, net);
+    let downloads = Downloads::new(k, cache, net);
     let nix = downloads.nix();
     // "version" (`user/version.c`): npm's version from
     // `/src/package.json` (npm's tree there, `lib/node_modules/npm` of its
     // store path); its root a scratch tree.
     let version = Tool::new(k, "/bin/version", &["/src"], c_syscalls).files(
         "/bin",
-        purebin_posix::fs::Tree::empty().file(
+        Tree::empty().file(
             "/version",
             purebin_machine::include_aligned!("../bin/version"),
         ),
@@ -39,15 +45,15 @@ fn setup(k: &mut Kernel) {
     let a = version.run(&[], &[src(NPM_26).into()]);
     let b = version.run(&[], &[src(NPM_24).into()]);
     // The output: both runs' statuses (b's output, read below).
-    let ran = purebin_run::graph::first_failure(&[a, b]);
-    k.exit_code(purebin_machine::exit_code::phases(
+    let ran = graph::first_failure(&[a, b]);
+    k.exit_code(exit_code::phases(
         &[purebin_run::evaluate(ran)],
         move |_, _| {
             let text = b.output().tree().read("/result.txt");
             let text = text.as_deref().unwrap_or(b"(nothing)\n");
             println!(
                 "b's output: {}",
-                core::str::from_utf8(text).unwrap_or("?").trim_end()
+                str::from_utf8(text).unwrap_or("?").trim_end()
             );
             println!(
                 "a: ran {}x, {} cache hits; b: ran {}x, {} cache hits",
@@ -61,14 +67,10 @@ fn setup(k: &mut Kernel) {
 }
 
 /// What the C program here (musl, stdio) calls, of process `p`.
-fn c_syscalls(
-    p: &purebin_machine::Process,
-    fds: &'static purebin_posix::fd::Fds,
-    files: &'static purebin_posix::fs::Files,
-) {
-    purebin_posix::process::startup(p);
-    purebin_posix::mem::heap(p);
-    purebin_posix::fd::io(p, fds);
+fn c_syscalls(p: &Process, fds: &'static Fds, files: &'static Files) {
+    process::startup(p);
+    mem::heap(p);
+    fd::io(p, fds);
     purebin_machine::syscalls!(p, {
         OPENAT => files.openat(),
     });

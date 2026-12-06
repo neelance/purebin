@@ -16,9 +16,10 @@
 
 use alloc::boxed::Box;
 use core::cell::Cell;
+use core::fmt;
 
 use purebin_graph::{Evaluator, ExitCode, FirstFailure, Node, Step};
-use purebin_machine::{Job, Subsystem};
+use purebin_machine::{Job, Subsystem, subsystem};
 
 /// The kernel's evaluator: the goals, and the scheduler's state between
 /// steps.
@@ -37,7 +38,7 @@ impl Subsystem for Graph {
         self.0.waits_outside()
     }
     /// Why each node the goals need failed ([`Node::failed`]).
-    fn failed(&self, report: &mut dyn FnMut(core::fmt::Arguments<'_>)) {
+    fn failed(&self, report: &mut dyn FnMut(fmt::Arguments<'_>)) {
         self.0.failures(report);
     }
 }
@@ -56,7 +57,7 @@ fn graph() -> &'static Graph {
         return g;
     }
     assert!(
-        purebin_machine::subsystem::setting_up().is_none(),
+        subsystem::setting_up().is_none(),
         "the graph's first goal is made in setup, not in a process's"
     );
     let g: &'static Graph = Box::leak(Box::new(Graph(Evaluator::new())));

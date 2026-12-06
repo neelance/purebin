@@ -35,7 +35,10 @@ use purebin_cache::Cache;
 use purebin_dashboard::Dashboard;
 use purebin_dashboard_files::FileTree;
 use purebin_machine::Kernel;
-use purebin_net::Net;
+use purebin_net::{Net, Sockets};
+use purebin_node::Node;
+use purebin_posix::fs;
+use purebin_posix::fs::Mounted;
 use purebin_run::Run;
 
 /// npm's run (its output: `node_modules`) and the server's.
@@ -57,9 +60,9 @@ pub struct Scenario {
 /// `app`, in network `net`.
 pub fn setup(
     k: &mut Kernel,
-    app: impl Into<purebin_posix::fs::Mounted>,
+    app: impl Into<Mounted>,
     cache: &'static Cache,
-    node: &purebin_node::Node,
+    node: &Node,
     net: &'static Net,
     snapshot: Option<&'static str>,
 ) -> Scenario {
@@ -89,7 +92,7 @@ pub fn setup(
         k,
         &["/nix/store", "/app", "/app/node_modules"],
         move |p, fds, _| {
-            purebin_net::Sockets::new(net, fds).register(p);
+            Sockets::new(net, fds).register(p);
         },
     );
     let node_modules = npm.output().at("/app/node_modules");
@@ -98,7 +101,7 @@ pub fn setup(
         &[
             node.store().into(),
             app.into(),
-            purebin_posix::fs::last_ready(node_modules).into(),
+            fs::last_ready(node_modules).into(),
         ],
     );
     k.serve(purebin_run::evaluate(server));

@@ -12,22 +12,27 @@
 
 extern crate alloc;
 
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::rc::Rc;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::task::Poll;
 
 use purebin_cache::{Cache, Lookup};
 use purebin_graph::{ExitCode, Node, Step};
-use purebin_machine::{Kernel, Process, println};
-use purebin_posix::fs::{Files, Tree, TreeBuilder};
-use purebin_run::Tool;
+use purebin_machine::{Bytes, Kernel, Process, exit_code, hash, println};
+use purebin_net::Net;
+use purebin_posix::fd::Fds;
+use purebin_posix::fs::{Files, Tree, TreeBuilder, Var};
+use purebin_posix::{fd, mem, process};
+use purebin_run::{Run, Tool, graph};
 
 purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let net = purebin_net::Net::new();
+    let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     let big = tree();
     let smaller = big.remove("/pkg-07");
@@ -35,12 +40,12 @@ fn setup(k: &mut Kernel) {
     for (name, tree) in [("the tree", big), ("without /pkg-07", smaller)] {
         // Keyed by the tree's hash: the same key holds the same tree, in
         // this boot and in any other.
-        let key = purebin_machine::hash::hex(&purebin_machine::hash::sha256(
+        let key = hash::hex(&hash::sha256(
             &[&b"cache-trees\0"[..], &tree.hash()].concat(),
         ))
         .into_bytes();
         cache.put_named_tree(&key, &tree.view()).expect("stored");
-        read.push(alloc::boxed::Box::leak(alloc::boxed::Box::new(ReadBack {
+        read.push(Box::leak(Box::new(ReadBack {
             name,
             cache,
             key,
@@ -57,11 +62,11 @@ fn setup(k: &mut Kernel) {
     // and read back: stored by where the cache has its files, not their
     // bytes.
     let smaller = read[1].tree.clone();
-    let key = purebin_machine::hash::hex(&purebin_machine::hash::sha256(
+    let key = hash::hex(&hash::sha256(
         &[&b"cache-trees again\0"[..], &smaller.hash()].concat(),
     ))
     .into_bytes();
-    let again: &'static ReadBack = alloc::boxed::Box::leak(alloc::boxed::Box::new(ReadBack {
+    let again: &'static ReadBack = Box::leak(Box::new(ReadBack {
         name: "read back, stored again",
         cache,
         key,
@@ -81,7 +86,7 @@ fn setup(k: &mut Kernel) {
     let writer = Tool::new(k, "/in/bin/sum", &["/in"], c_syscalls);
     let wrote = writer.run(&["/in/pkg-03/lib/new.txt"], &[again.into()]);
     let expected = again.tree.file("/pkg-03/lib/new.txt", b"written\n").hash();
-    let kept: &'static Kept = alloc::boxed::Box::leak(alloc::boxed::Box::new(Kept {
+    let kept: &'static Kept = Box::leak(Box::new(Kept {
         run: wrote,
         input: again.tree.clone(),
         expected,
@@ -96,9 +101,9 @@ fn setup(k: &mut Kernel) {
         1 => again.say(),
         _ => {}
     };
-    k.exit_code(purebin_machine::exit_code::phases(
+    k.exit_code(exit_code::phases(
         &[
-            purebin_run::evaluate(purebin_run::graph::first_failure(&codes)),
+            purebin_run::evaluate(graph::first_failure(&codes)),
             purebin_run::evaluate(again),
             purebin_run::evaluate(kept),
             purebin_run::evaluate(sum),
@@ -108,10 +113,10 @@ fn setup(k: &mut Kernel) {
 }
 
 /// What `sum` (musl, stdio) calls, of process `p`.
-fn c_syscalls(p: &'static Process, fds: &'static purebin_posix::fd::Fds, files: &'static Files) {
-    purebin_posix::process::startup(p);
-    purebin_posix::mem::heap(p);
-    purebin_posix::fd::io(p, fds);
+fn c_syscalls(p: &'static Process, fds: &'static Fds, files: &'static Files) {
+    process::startup(p);
+    mem::heap(p);
+    fd::io(p, fds);
     purebin_machine::syscalls!(p, {
         OPENAT     => files.openat(),
         NEWFSTATAT => files.newfstatat(),
@@ -129,18 +134,18 @@ fn tree() -> Tree {
     let mut b = TreeBuilder::new();
     b.file_bytes(
         "/bin/sum",
-        purebin_machine::Bytes::from_static(purebin_machine::include_aligned!("../bin/sum")),
+        Bytes::from_static(purebin_machine::include_aligned!("../bin/sum")),
     );
     for i in 0..3000 {
         let text = format!("file {i}\n").repeat(1 + i % 50);
         b.file_bytes(
             &format!("/pkg-{:02}/lib/f{i:04}.js", i % 40),
-            purebin_machine::Bytes::copy_of(text.as_bytes()).expect("memory"),
+            Bytes::copy_of(text.as_bytes()).expect("memory"),
         );
     }
     b.file_bytes(
         "/large.bin",
-        purebin_machine::Bytes::copy_of(&[7; 400 << 10]).expect("memory"),
+        Bytes::copy_of(&[7; 400 << 10]).expect("memory"),
     );
     b.symlink("/pkg-01/link", b"lib/f0001.js");
     b.finish()
@@ -149,7 +154,7 @@ fn tree() -> Tree {
 /// Whether `input` with a run's output at `/in` overlaid hashes as
 /// `expected`, reported once it's there.
 struct Kept {
-    run: &'static purebin_run::Run,
+    run: &'static Run,
     input: Tree,
     expected: [u8; 32],
     status: RefCell<Option<u32>>,
@@ -196,7 +201,7 @@ struct ReadBack {
     /// The tree read back.
     got: RefCell<Option<Tree>>,
     /// What it found, said by its phase's report.
-    said: RefCell<Option<alloc::string::String>>,
+    said: RefCell<Option<String>>,
 }
 
 impl ReadBack {
@@ -254,7 +259,7 @@ impl ExitCode for ReadBack {
 }
 
 /// The tree read back (empty until then), as an input of a run.
-impl purebin_posix::fs::Var for ReadBack {
+impl Var for ReadBack {
     fn tree(&self) -> Tree {
         self.got.borrow().clone().unwrap_or_else(Tree::empty)
     }

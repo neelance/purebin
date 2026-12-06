@@ -32,14 +32,21 @@ use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::any::Any;
 use core::cell::{Cell, RefCell};
+use core::ptr;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use purebin_machine::args::{FdNum, UserPtr};
-use purebin_machine::handler;
+use purebin_machine::subsystem::Subsystem;
 use purebin_machine::syscall::{Ctx, Errno};
 use purebin_machine::thread::OnWake;
+use purebin_machine::{
+    Bytes, Process, SysResult, console, handler, mmu, process, subsystem, thread, uart,
+};
 
 use crate::console::{IoVec, check_iovecs, partial};
+use crate::{fs, mem};
 
 /// Most descriptors a program can have open (Linux's usual soft limit).
 pub const MAX_FDS: usize = 1024;
@@ -70,7 +77,7 @@ pub const EPOLLHUP: u32 = 0x10;
 /// either returns that (`O_NONBLOCK`) or blocks until some file's
 /// [`readiness`](Self::readiness) changes ([`ready_key`]), then runs the
 /// syscall again. Whatever changes a file's readiness wakes `ready_key`.
-pub trait OpenFile: core::any::Any {
+pub trait OpenFile: Any {
     /// Reads at `off` (a [`seekable`](Self::seekable) file) or from the
     /// stream (`off` is 0); 0 at end of file. `EAGAIN`: nothing yet.
     fn read(&self, _buf: &mut [u8], _off: usize) -> Result<usize, Errno> {
@@ -128,7 +135,7 @@ pub trait OpenFile: core::any::Any {
     /// then maps page-aligned ones directly instead of copying them
     /// (copy-on-write; the mapping holds them, and the file copies its
     /// bytes before a later write).
-    fn contents(&self) -> Option<purebin_machine::Bytes> {
+    fn contents(&self) -> Option<Bytes> {
         None
     }
 }
@@ -325,7 +332,7 @@ pub fn block_until_ready(ctx: &mut Ctx<'_>, deadline: Option<u64>, host: bool) {
 /// What copies of open files share ([`OpenFile::copied`]): one copy of
 /// each shared part, by the original's address.
 #[derive(Default)]
-pub struct Copies(Vec<(usize, Rc<dyn core::any::Any>)>);
+pub struct Copies(Vec<(usize, Rc<dyn Any>)>);
 
 impl Copies {
     /// The copy of `original` (a part open files share): made by `make`
@@ -349,7 +356,7 @@ fn copy_all(files: &[(usize, Rc<Open>, bool)]) -> Result<Vec<(usize, Rc<Open>, b
     let mut done: Vec<(*const Open, Rc<Open>)> = Vec::new();
     let mut out = Vec::new();
     for (n, file, cloexec) in files {
-        let copy = match done.iter().find(|(p, _)| core::ptr::eq(*p, &**file)) {
+        let copy = match done.iter().find(|(p, _)| ptr::eq(*p, &**file)) {
             Some((_, c)) => c.clone(),
             None => {
                 let what = file.file.path().map_or_else(
@@ -378,7 +385,7 @@ struct Entry {
 /// `readv`, `write`, `writev`, `lseek`, `close` (what they reach was
 /// opened or given before: nothing new). See
 /// [`process::startup`](crate::process::startup).
-pub fn io(p: &purebin_machine::Process, fds: &'static Fds) {
+pub fn io(p: &Process, fds: &'static Fds) {
     purebin_machine::syscalls!(p, {
         READ   => fds.read(),
         READV  => fds.readv(),
@@ -393,11 +400,11 @@ pub fn io(p: &purebin_machine::Process, fds: &'static Fds) {
 /// dynamic loader maps its libraries): `brk`, `mmap` of anonymous memory
 /// and of files open in `fds`, `munmap`. For one that doesn't:
 /// [`mem::heap`](crate::mem::heap) (anonymous `mmap` only).
-pub fn heap(p: &purebin_machine::Process, fds: &'static Fds) {
+pub fn heap(p: &Process, fds: &'static Fds) {
     purebin_machine::syscalls!(p, {
-        BRK    => crate::mem::brk,
+        BRK    => mem::brk,
         MMAP   => fds.mmap(),
-        MUNMAP => crate::mem::munmap,
+        MUNMAP => mem::munmap,
     });
 }
 
@@ -410,7 +417,7 @@ pub struct Fds {
     /// of a pooled image.
     stdin_data: Cell<&'static [u8]>,
     /// Its process (none while its image waits in the pool).
-    process: Cell<Option<&'static purebin_machine::Process>>,
+    process: Cell<Option<&'static Process>>,
     /// What fd 1 writes to, if not the console ([`stdout`](Fds::stdout)),
     /// again for the next process of a pooled image.
     stdout_file: RefCell<Option<Rc<Open>>>,
@@ -461,7 +468,7 @@ impl Fds {
     /// A new table with stdin (empty: reads give end of file) at fd 0,
     /// stdout (the UART, QEMU stdout) at 1 and stderr (QEMU stderr) at 2,
     /// for `process`. It lives for the rest of the run.
-    pub fn new(process: &'static purebin_machine::Process) -> &'static Fds {
+    pub fn new(process: &'static Process) -> &'static Fds {
         let terminal = Rc::new(Terminal::default());
         let fds = Box::leak(Box::new(Fds {
             table: RefCell::new(stdio(&[], None, &terminal)),
@@ -472,27 +479,25 @@ impl Fds {
             shared: RefCell::default(),
             terminal,
         }));
-        purebin_machine::subsystem::register_subsystem_for(process, fds);
+        subsystem::register_subsystem_for(process, fds);
         fds
     }
 
     /// The process it's for.
-    pub fn process(&self) -> &'static purebin_machine::Process {
+    pub fn process(&self) -> &'static Process {
         self.process
             .get()
             .expect("purebin_posix::fd::Fds: its image waits in the pool (no process)")
     }
 
     /// True if it's `process`'s table.
-    pub fn is_for(&self, process: &purebin_machine::Process) -> bool {
-        self.process
-            .get()
-            .is_some_and(|p| core::ptr::eq(p, process))
+    pub fn is_for(&self, process: &Process) -> bool {
+        self.process.get().is_some_and(|p| ptr::eq(p, process))
     }
 
     /// Another process using this table is a kernel configuration mistake.
     fn check(&self) {
-        if let Some(p) = purebin_machine::process::try_current_process() {
+        if let Some(p) = process::try_current_process() {
             assert!(
                 self.is_for(p),
                 "{} uses another process's purebin_posix::fd::Fds: create one per process",
@@ -650,11 +655,11 @@ impl Fds {
     }
 }
 
-impl purebin_machine::subsystem::Subsystem for Fds {
+impl Subsystem for Fds {
     /// Its program exited: close every descriptor, as Linux does (so a
     /// pipe's reader sees end of file). The next process of a pooled
     /// image gets stdin (from the start), stdout and stderr again.
-    fn process_exited(&self, _process: &'static purebin_machine::Process) {
+    fn process_exited(&self, _process: &'static Process) {
         self.shared.borrow_mut().clear(); // not written back: its memory is gone
         self.close_all();
         if !self.inherited.get() {
@@ -674,7 +679,7 @@ impl purebin_machine::subsystem::Subsystem for Fds {
     /// Its image is another process's now: a table as set up (stdin,
     /// stdout and stderr; [`inherit_from`](Fds::inherit_from) for a
     /// child's).
-    fn attached(&self, process: &'static purebin_machine::Process) {
+    fn attached(&self, process: &'static Process) {
         self.process.set(Some(process));
         self.shared.borrow_mut().clear();
         self.inherited.set(false);
@@ -746,7 +751,7 @@ pub mod handlers {
         iov: UserPtr<IoVec>,
         iovcnt: usize,
         mut op: impl FnMut(&mut Ctx<'_>, UserPtr<u8>, usize, u64) -> Result<usize, Errno>,
-    ) -> purebin_machine::SysResult {
+    ) -> SysResult {
         check_iovecs(ctx, iov, iovcnt)?;
         let mut total = 0;
         for i in 0..iovcnt {
@@ -1039,7 +1044,7 @@ pub mod handlers {
             if st.file_type() != S_IFREG {
                 return Err(Errno::ENODEV);
             }
-            if len == 0 || offset as usize % purebin_machine::mmu::PAGE_SIZE != 0 {
+            if len == 0 || offset as usize % mmu::PAGE_SIZE != 0 {
                 return Err(Errno::EINVAL);
             }
             let shared = flags & MAP_SHARED != 0 && prot & PROT_WRITE != 0;
@@ -1056,22 +1061,22 @@ pub mod handlers {
             // place (copy-on-write); the rest is copied.
             let mut copied_from = 0;
             if let Some(data) = f.file.contents().filter(|d| d.frame_at(0).is_some()) {
-                let whole = n / purebin_machine::mmu::PAGE_SIZE * purebin_machine::mmu::PAGE_SIZE;
-                for p in (0..whole).step_by(purebin_machine::mmu::PAGE_SIZE) {
-                    purebin_machine::mmu::map_user_shared(at + p, data.frame_at(offset as usize + p).expect("a page of the file"));
+                let whole = n / mmu::PAGE_SIZE * mmu::PAGE_SIZE;
+                for p in (0..whole).step_by(mmu::PAGE_SIZE) {
+                    mmu::map_user_shared(at + p, data.frame_at(offset as usize + p).expect("a page of the file"));
                 }
-                purebin_machine::mmu::sync();
+                mmu::sync();
                 copied_from = whole;
             }
             if copied_from < n {
                 let dst = UserPtr::<u8>::new((at + copied_from) as u64).bytes_mut(ctx, n - copied_from)?;
                 f.read_at(dst, offset as usize + copied_from)?;
             }
-            purebin_machine::mmu::sync_icache(at, at + n);
+            mmu::sync_icache(at, at + n);
             if prot & PROT_EXEC != 0
                 && let Some(path) = f.file.path()
             {
-                purebin_machine::process::add_module(&path, at - offset as usize, at, at + len);
+                process::add_module(&path, at - offset as usize, at, at + len);
             }
             Ok(at as u64)
         }
@@ -1083,7 +1088,7 @@ pub mod handlers {
         /// their files ([`mmap`]).
         pub fn munmap(this: &Fds, ctx, addr: usize, len: usize) -> SysResult {
             this.write_back(ctx, addr, len, true)?;
-            crate::mem::munmap(ctx, [addr as u64, len as u64, 0, 0, 0, 0])
+            mem::munmap(ctx, [addr as u64, len as u64, 0, 0, 0, 0])
         }
     }
 
@@ -1199,7 +1204,7 @@ pub const S_IFSOCK: u32 = 0o140000;
 /// stdin, stdout and stderr look like a terminal's character device.
 fn tty_stat(ino: u64) -> Stat {
     Stat {
-        dev: crate::fs::DEV_TTY,
+        dev: fs::DEV_TTY,
         ino,
         mode: S_IFCHR | 0o620,
         nlink: 1,
@@ -1214,10 +1219,10 @@ fn tty_stat(ino: u64) -> Stat {
 /// inode (number): make it with the object and keep it, so every `fstat`
 /// of the object sees the same one.
 pub fn new_anon_inode(mode: u32) -> Stat {
-    static NEXT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1000);
-    let ino = NEXT.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    static NEXT: AtomicU64 = AtomicU64::new(1000);
+    let ino = NEXT.fetch_add(1, Ordering::Relaxed);
     Stat {
-        dev: crate::fs::DEV_ANON,
+        dev: fs::DEV_ANON,
         ino,
         mode,
         nlink: 1,
@@ -1243,20 +1248,20 @@ pub fn ready_key() -> u64 {
 }
 
 /// How often a descriptor's readiness changed (see [`readiness_changed`]).
-static READINESS_CHANGES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static READINESS_CHANGES: AtomicU64 = AtomicU64::new(0);
 
 /// A descriptor may have become ready (data arrived, a buffer drained, an
 /// eventfd was written): wakes threads waiting on [`ready_key`] and counts
 /// it, so edge-triggered epoll ([`readiness_generation`]) reports it again.
 pub fn readiness_changed() {
-    READINESS_CHANGES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-    purebin_machine::thread::wake(ready_key(), usize::MAX);
+    READINESS_CHANGES.fetch_add(1, Ordering::Relaxed);
+    thread::wake(ready_key(), usize::MAX);
 }
 
 /// The number of readiness changes so far: unchanged means no descriptor
 /// can have a new edge.
 pub fn readiness_generation() -> u64 {
-    READINESS_CHANGES.load(core::sync::atomic::Ordering::Relaxed)
+    READINESS_CHANGES.load(Ordering::Relaxed)
 }
 
 /// fd 0: reads the bytes given to [`Fds::stdin`], then end of file
@@ -1287,7 +1292,7 @@ struct Stdout(Rc<Terminal>);
 
 impl OpenFile for Stdout {
     fn write(&self, _ctx: &mut Ctx<'_>, buf: &[u8], _off: usize) -> Result<usize, Errno> {
-        purebin_machine::uart::write_bytes(buf);
+        uart::write_bytes(buf);
         self.0.wrote(buf);
         Ok(buf.len())
     }
@@ -1304,7 +1309,7 @@ struct Stderr(Rc<Terminal>);
 
 impl OpenFile for Stderr {
     fn write(&self, _ctx: &mut Ctx<'_>, buf: &[u8], _off: usize) -> Result<usize, Errno> {
-        purebin_machine::console::write_stderr(buf);
+        console::write_stderr(buf);
         self.0.wrote(buf);
         Ok(buf.len())
     }

@@ -6,6 +6,9 @@
 #![no_main]
 
 use purebin_machine::Kernel;
+use purebin_posix::fd::Fds;
+use purebin_posix::fs::{Files, Tree};
+use purebin_posix::{fd, mem, process};
 
 purebin_machine::entry!(setup);
 
@@ -17,20 +20,20 @@ fn setup(k: &mut Kernel) {
 
     // Three trees: the root, another at /mnt (both written in the
     // program's layer), and a read-only one at /ro.
-    let fds = purebin_posix::fd::Fds::new(p);
-    let files = purebin_posix::fs::Files::new(fds, purebin_posix::fs::Tree::empty());
-    files.mount("/mnt", purebin_posix::fs::Tree::empty());
+    let fds = Fds::new(p);
+    let files = Files::new(fds, Tree::empty());
+    files.mount("/mnt", Tree::empty());
     files.mount_read_only(
         "/ro",
-        purebin_posix::fs::Tree::empty()
+        Tree::empty()
             .file("/data.txt", b"read-only data")
             .file("/sub/x.txt", b"x"),
     );
 
     // Static musl C.
-    purebin_posix::process::startup(p);
-    purebin_posix::mem::heap(p);
-    purebin_posix::fd::io(p, fds);
+    process::startup(p);
+    mem::heap(p);
+    fd::io(p, fds);
     purebin_machine::syscalls!(p, {
         // Files by path.
         OPENAT     => files.openat(),

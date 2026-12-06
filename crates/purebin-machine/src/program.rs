@@ -5,10 +5,10 @@
 use core::ptr::addr_of_mut;
 
 use crate::kernel::{Table, alloc_frames, get};
-use crate::nr;
 use crate::process::{Guarded, Process, ProcessState, StateRef, Strings};
 use crate::subsystem::{Subsystem, hooks};
 use crate::syscall::Registered;
+use crate::{Bytes, nr, thread};
 
 /// What processes are made from: a binary, an environment and a name,
 /// with the counters behind the syscall summary (which is per program).
@@ -128,10 +128,10 @@ impl Program {
     /// them): the embedded one, or the file at its path in `p`'s files (through its
     /// subsystems, [`Subsystem::file`]). `None` (logged): not there.
     #[doc(hidden)]
-    pub fn binary_for(&self, p: &Process) -> Option<crate::Bytes> {
+    pub fn binary_for(&self, p: &Process) -> Option<Bytes> {
         let binary = self.state().binary;
         match binary {
-            Binary::Elf(elf) => Some(crate::Bytes::from_static(elf)),
+            Binary::Elf(elf) => Some(Bytes::from_static(elf)),
             Binary::Path(path) => {
                 let elf = hooks(p).find_map(|s| s.file(path.as_bytes()));
                 if elf.is_none() {
@@ -201,7 +201,7 @@ impl Program {
                 (p, k.processes.grow(p))
             }
         };
-        let pid = crate::thread::new_tid();
+        let pid = thread::new_tid();
         {
             let mut s = p.state();
             let (strings, list) = Strings::of(argv);

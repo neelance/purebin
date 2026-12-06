@@ -15,15 +15,15 @@
 //!   file's bytes into memory from [`map_anonymous`].
 
 use purebin_machine::args::{FdNum, UserPtr};
-use purebin_machine::handler;
 use purebin_machine::mmu::{self, PAGE_SIZE, align_up};
 use purebin_machine::syscall::Errno;
+use purebin_machine::{Ctx, Process, handler};
 
 /// Registers on `p` the memory malloc asks for: `brk`, anonymous `mmap`,
 /// `munmap` (its own address space: nothing beyond the process). See
 /// [`process::startup`](crate::process::startup); for a program that maps
 /// files too, [`fd::heap`](crate::fd::heap).
-pub fn heap(p: &purebin_machine::Process) {
+pub fn heap(p: &Process) {
     purebin_machine::syscalls!(p, {
         BRK    => brk,
         MMAP   => mmap,
@@ -42,7 +42,7 @@ pub const STACK_GAP: usize = 256 << 20;
 /// Picks the address for a new anonymous mapping of `len` bytes (page-aligned)
 /// and reserves it as demand-zero memory. `ENOMEM` if it would come within
 /// [`STACK_GAP`] of the stack.
-fn alloc_range(ctx: &mut purebin_machine::Ctx<'_>, len: usize) -> Result<usize, Errno> {
+fn alloc_range(ctx: &mut Ctx<'_>, len: usize) -> Result<usize, Errno> {
     let mut p = ctx.process();
     let addr = p.mmap_next;
     let end = addr.checked_add(len).ok_or(Errno::ENOMEM)?;
@@ -131,7 +131,7 @@ handler! {
 /// `alloc_range` puts it. Demand-zero. `ENOMEM` unless it fits in free RAM
 /// (`PROT_NONE` mappings are free). Returns the address.
 pub fn map_anonymous(
-    ctx: &mut purebin_machine::Ctx<'_>,
+    ctx: &mut Ctx<'_>,
     addr: usize,
     len: usize,
     prot: u32,
@@ -170,7 +170,7 @@ pub fn map_anonymous(
 /// Zeroes the touched pages in `start..end` (page-aligned). Pages not
 /// touched yet are zero anyway; a shared page gets a fresh zeroed one
 /// (zeroing it in place would copy it first).
-fn zero_pages(ctx: &mut purebin_machine::Ctx<'_>, start: usize, end: usize) -> Result<(), Errno> {
+fn zero_pages(ctx: &mut Ctx<'_>, start: usize, end: usize) -> Result<(), Errno> {
     for page in (start..end).step_by(PAGE_SIZE) {
         if mmu::is_shared(page) {
             mmu::replace_with_zero_page(page);

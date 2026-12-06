@@ -35,8 +35,10 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
+use core::str;
 
 use purebin_machine::hash::sha256;
+use purebin_machine::subsystem;
 use purebin_machine::subsystem::Subsystem;
 use purebin_net::{KernelConn, KernelListener, Net};
 
@@ -92,7 +94,7 @@ impl Mirror {
             fetched: Cell::new(0),
             refused: Cell::new(0),
         }));
-        purebin_machine::subsystem::register_subsystem(m);
+        subsystem::register_subsystem(m);
         m
     }
 
@@ -114,7 +116,7 @@ impl Mirror {
         let line = head.split(|&b| b == b'\r').next().unwrap_or(b"");
         let mut parts = line.split(|&b| b == b' ');
         let (method, target) = (parts.next().unwrap_or(b""), parts.next().unwrap_or(b""));
-        let path = core::str::from_utf8(target).unwrap_or("");
+        let path = str::from_utf8(target).unwrap_or("");
         let path = path.split('?').next().unwrap_or("");
         if method != b"GET" {
             c.response = response("405 Method Not Allowed", "text/plain", b"GET only\n");

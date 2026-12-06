@@ -4,10 +4,14 @@
 //! TLS client) get it from [`Entropy`]: QEMU's `virtio-rng` device,
 //! declared with [`host_entropy!`](crate::host_entropy).
 
+use alloc::boxed::Box;
+use core::cell::RefCell;
+use core::ptr;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use purebin_machine::args::UserPtr;
-use purebin_machine::handler;
+use purebin_machine::virtio::Hal;
+use purebin_machine::{Errno, handler, virtio};
 
 static STATE: AtomicU64 = AtomicU64::new(0x9e37_79b9_7f4a_7c15);
 
@@ -63,14 +67,14 @@ macro_rules! host_entropy {
 }
 
 type Rng = virtio_drivers::device::rng::VirtIORng<
-    purebin_machine::virtio::Hal,
+    Hal,
     virtio_drivers::transport::mmio::MmioTransport<'static>,
 >;
 
 /// Real randomness from the host (`virtio-rng`), for a program's
 /// `getrandom` ([`getrandom`](Entropy::getrandom)).
 pub struct Entropy {
-    rng: core::cell::RefCell<Rng>,
+    rng: RefCell<Rng>,
 }
 
 impl Entropy {
@@ -79,18 +83,17 @@ impl Entropy {
     /// first). Panics without one (start the kernel with xtask).
     pub fn open(_rec: &'static HostEntropy) -> &'static Entropy {
         use core::sync::atomic::{AtomicPtr, Ordering};
-        static OPENED: AtomicPtr<Entropy> = AtomicPtr::new(core::ptr::null_mut());
+        static OPENED: AtomicPtr<Entropy> = AtomicPtr::new(ptr::null_mut());
         // SAFETY: only ever a leaked `Entropy`.
         if let Some(e) = unsafe { OPENED.load(Ordering::Relaxed).as_ref() } {
             return e;
         }
-        let slot =
-            purebin_machine::virtio::devices(virtio_drivers::transport::DeviceType::EntropySource)
-                .next()
-                .expect("no random-number device (start the kernel with xtask)");
+        let slot = virtio::devices(virtio_drivers::transport::DeviceType::EntropySource)
+            .next()
+            .expect("no random-number device (start the kernel with xtask)");
         let rng = Rng::new(slot.transport()).expect("virtio-rng: device setup failed");
-        let e = alloc::boxed::Box::leak(alloc::boxed::Box::new(Entropy {
-            rng: core::cell::RefCell::new(rng),
+        let e = Box::leak(Box::new(Entropy {
+            rng: RefCell::new(rng),
         }));
         OPENED.store(e, Ordering::Relaxed);
         e
@@ -111,7 +114,7 @@ pub mod handlers {
             let mut rng = this.rng.borrow_mut();
             while filled < len {
                 match rng.request_entropy(&mut tmp[filled..]) {
-                    Ok(0) | Err(_) => return Err(purebin_machine::Errno::EIO),
+                    Ok(0) | Err(_) => return Err(Errno::EIO),
                     Ok(n) => filled += n,
                 }
             }
