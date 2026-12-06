@@ -101,12 +101,18 @@ impl Sha256 {
                 blocks[n - 1][56..].copy_from_slice(&(len * 8).to_be_bytes());
                 simd::with(|| unsafe { compress(&mut state, &blocks[..n]) });
                 let mut out = [0; 32];
-                for (o, w) in out.chunks_exact_mut(4).zip(state) {
+                for (o, w) in out.as_chunks_mut::<4>().0.iter_mut().zip(state) {
                     o.copy_from_slice(&w.to_be_bytes());
                 }
                 out
             }
         }
+    }
+}
+
+impl Default for Sha256 {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

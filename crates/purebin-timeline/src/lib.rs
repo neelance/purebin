@@ -71,6 +71,11 @@ impl Timeline {
         self.versions.len()
     }
 
+    /// True if it has no versions.
+    pub fn is_empty(&self) -> bool {
+        self.versions.is_empty()
+    }
+
     /// Moves on from version `step` to the next, if there is one: its
     /// label. Programs mounting the timeline see the new version from
     /// their next run on, tools' runs notice what changed.

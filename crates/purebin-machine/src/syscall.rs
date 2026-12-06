@@ -289,7 +289,7 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
     thread::syscall_done();
     thread::save_blocked(frame);
     // SAFETY: one CPU; the kernel never runs concurrently with itself.
-    if let Some((f, arg)) = unsafe { (*&raw mut AFTER_SYSCALL).take() } {
+    if let Some((f, arg)) = unsafe { ptr::replace(&raw mut AFTER_SYSCALL, None) } {
         f(arg);
     }
     subsystem::poll_devices_if_due();
@@ -581,7 +581,7 @@ fn preview(line: &mut Line, ptr: u64, limit: usize) {
     let mut n = 0;
     while n < MAX.min(limit) {
         let a = ptr as usize + n;
-        if (n == 0 || a % mmu::PAGE_SIZE == 0) && !mmu::is_user_mapped(a) {
+        if (n == 0 || a.is_multiple_of(mmu::PAGE_SIZE)) && !mmu::is_user_mapped(a) {
             break;
         }
         let b = unsafe { *(a as *const u8) };

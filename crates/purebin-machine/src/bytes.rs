@@ -143,7 +143,7 @@ impl Bytes {
     /// boundary of the bytes (page-aligned contents: a binary's, a library's).
     pub fn frame_at(&self, offset: usize) -> Option<usize> {
         let at = self.as_slice().as_ptr() as usize + offset;
-        (self.as_slice().as_ptr() as usize % PAGE_SIZE == 0 && offset < self.len())
+        ((self.as_slice().as_ptr() as usize).is_multiple_of(PAGE_SIZE) && offset < self.len())
             .then_some(align_down(at, PAGE_SIZE))
     }
 

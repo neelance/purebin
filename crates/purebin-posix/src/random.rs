@@ -53,6 +53,12 @@ impl HostEntropy {
     }
 }
 
+impl Default for HostEntropy {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Declares that the kernel uses real randomness from the host, for
 /// [`Entropy::open`](crate::random::Entropy::open).
 #[macro_export]

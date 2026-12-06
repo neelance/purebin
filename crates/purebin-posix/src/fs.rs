@@ -626,7 +626,7 @@ impl Files {
     fn fds(&self, ctx: &Ctx<'_>) -> &'static Fds {
         let me = ctx.caller();
         let all = self.fds.borrow();
-        *all.iter()
+        all.iter()
             .find(|f| f.is_for(me))
             .expect("a process of these files (Files::share)")
     }

@@ -65,7 +65,10 @@ fn setup(_k: &mut Kernel) {
     for align in [8usize, 64, 4096] {
         let layout = Layout::from_size_align(24, align).unwrap();
         let p = unsafe { alloc::alloc::alloc(layout) };
-        println!("align {align}: {}", !p.is_null() && p as usize % align == 0);
+        println!(
+            "align {align}: {}",
+            !p.is_null() && (p as usize).is_multiple_of(align)
+        );
         unsafe { alloc::alloc::dealloc(p, layout) };
     }
 

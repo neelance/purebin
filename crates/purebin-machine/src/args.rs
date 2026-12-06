@@ -131,6 +131,7 @@ impl<T> UserPtr<T> {
     }
 
     /// The pointer `n` elements further on.
+    #[allow(clippy::should_implement_trait)] // named as `<*const T>::add`
     pub fn add(self, n: usize) -> Self {
         UserPtr::new(self.addr.wrapping_add((n * size_of::<T>()) as u64))
     }

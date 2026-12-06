@@ -107,11 +107,9 @@ impl Graph {
             args.iter().map(|a| String::from(*a)).collect(),
             inputs.iter().map(|i| i.id()).collect(),
         );
-        let run = *self
-            .runs
+        self.runs
             .entry(id)
-            .or_insert_with(|| tool.run(args, inputs));
-        run
+            .or_insert_with(|| tool.run(args, inputs))
     }
 
     /// Merges `run`'s output into the map's result.

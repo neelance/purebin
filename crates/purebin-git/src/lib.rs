@@ -442,7 +442,7 @@ impl Git {
 
     /// The commit's tree from the cache, once the host answered `c`'s
     /// lookup.
-    fn from_cache(&self, c: &Checkout, commit: &str) -> Poll<Option<Tree>> {
+    fn cached_tree(&self, c: &Checkout, commit: &str) -> Poll<Option<Tree>> {
         let lookup = c
             .lookup
             .borrow_mut()
@@ -492,7 +492,7 @@ impl Git {
             }
             Phase::Lookup => {
                 let commit = c.commit().expect("git: a commit");
-                let Poll::Ready(cached) = self.from_cache(c, &commit) else {
+                let Poll::Ready(cached) = self.cached_tree(c, &commit) else {
                     return false;
                 };
                 if let Some(tree) = cached {

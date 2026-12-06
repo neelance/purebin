@@ -1607,8 +1607,8 @@ fn check_no_fp(kernel: &Records) -> Result<Option<String>, String> {
     let mut found: BTreeMap<String, usize> = Default::default();
     for section in file.sections().filter(|s| s.kind() == SectionKind::Text) {
         let data = section.data().map_err(|e| e.to_string())?;
-        for (i, word) in data.chunks_exact(4).enumerate() {
-            let w = u32::from_le_bytes(word.try_into().unwrap());
+        for (i, word) in data.as_chunks::<4>().0.iter().enumerate() {
+            let w = u32::from_le_bytes(*word);
             let op = (w >> 25) & 0b111;
             if op != 0b111 && op != 0b110 {
                 continue;

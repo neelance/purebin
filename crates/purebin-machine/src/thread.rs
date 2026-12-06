@@ -543,9 +543,9 @@ pub(crate) fn schedule_if_needed(frame: &mut TrapFrame) {
         let sig = ready.trailing_zeros() + 1;
         t.slots[cur].pending &= !(1 << (sig - 1));
         let blocked = t.slots[cur].blocked;
-        match signal::deliver(frame, sig, blocked) {
-            Some(b) => threads().slots[cur].blocked = b,
-            None => {} // the process ended: switch again
+        // None: the process ended, switch again.
+        if let Some(b) = signal::deliver(frame, sig, blocked) {
+            threads().slots[cur].blocked = b;
         }
     }
     arm_timer();

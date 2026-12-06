@@ -334,10 +334,10 @@ impl Node for Subtree {
 impl Var for Subtree {
     fn tree(&self) -> Tree {
         let base = self.var.tree();
-        if let Some((b, out)) = &*self.last.borrow() {
-            if b.is(&base) {
-                return out.clone();
-            }
+        if let Some((b, out)) = &*self.last.borrow()
+            && b.is(&base)
+        {
+            return out.clone();
         }
         let out = base.at(self.path);
         *self.last.borrow_mut() = Some((base, out.clone()));
@@ -350,10 +350,10 @@ impl Var for Subtree {
         self.var.used();
         // The tree here's identity, known from the tree's without its
         // contents ([`Tree::identified`]).
-        if let Ok(path) = super::Path::parse(self.path.as_bytes()) {
-            if let Some(keep) = KEEP_AT.0.get() {
-                keep(&self.var.tree(), path.as_bytes());
-            }
+        if let Ok(path) = super::Path::parse(self.path.as_bytes())
+            && let Some(keep) = KEEP_AT.0.get()
+        {
+            keep(&self.var.tree(), path.as_bytes());
         }
     }
     fn as_one(&self) -> bool {
@@ -434,10 +434,11 @@ impl Node for Overlaid {
 impl Var for Overlaid {
     fn tree(&self) -> Tree {
         let (lower, upper) = (self.lower.tree(), self.upper.tree());
-        if let Some((l, u, out)) = &*self.last.borrow() {
-            if l.same_node(&lower, "") && u.same_node(&upper, "") {
-                return out.clone();
-            }
+        if let Some((l, u, out)) = &*self.last.borrow()
+            && l.same_node(&lower, "")
+            && u.same_node(&upper, "")
+        {
+            return out.clone();
         }
         let out = lower.overlay(&upper);
         *self.last.borrow_mut() = Some((lower, upper, out.clone()));

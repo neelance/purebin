@@ -69,11 +69,7 @@ pub(crate) fn announce(program: &str, ip: &str, port: u16) -> Option<LocalName> 
         let record = format!("record {host}:");
         let deadline = Instant::now() + TIMEOUT;
         let mut taken = false;
-        loop {
-            let Ok(line) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            else {
-                break;
-            };
+        while let Ok(line) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             if line.contains(&record) && line.contains("registered") {
                 return Some(LocalName {
                     host,

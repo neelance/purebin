@@ -68,7 +68,7 @@ handler! {
     /// and are never handed out again; touching them gives zeroed pages
     /// (Linux: `SIGSEGV`).
     pub fn munmap(_ctx, addr: usize, len: usize) -> SysResult {
-        if addr % PAGE_SIZE != 0 || len == 0 {
+        if !addr.is_multiple_of(PAGE_SIZE) || len == 0 {
             return Err(Errno::EINVAL);
         }
         let end = addr.checked_add(len).ok_or(Errno::EINVAL)?;
@@ -90,7 +90,7 @@ handler! {
     /// copy) reads as zero after `MADV_DONTNEED`, where Linux gives the
     /// file's bytes again.
     pub fn madvise(_ctx, addr: usize, len: usize, advice: u32) -> SysResult {
-        if addr % PAGE_SIZE != 0 {
+        if !addr.is_multiple_of(PAGE_SIZE) {
             return Err(Errno::EINVAL);
         }
         if advice == MADV_DONTNEED || advice == MADV_FREE {
@@ -148,7 +148,7 @@ pub fn map_anonymous(
         return alloc_range(ctx, len);
     }
     let end = addr.checked_add(len).ok_or(Errno::ENOMEM)?;
-    if addr % PAGE_SIZE != 0 {
+    if !addr.is_multiple_of(PAGE_SIZE) {
         return Err(Errno::EINVAL);
     }
     // MAP_FIXED_NOREPLACE: fail instead of replacing what's there.
@@ -214,7 +214,7 @@ handler! {
         if flags & MREMAP_FIXED != 0 {
             return Err(ctx.unsupported(Errno::EINVAL, format_args!("MREMAP_FIXED")));
         }
-        if old % PAGE_SIZE != 0 || new_len == 0 {
+        if !old.is_multiple_of(PAGE_SIZE) || new_len == 0 {
             return Err(Errno::EINVAL);
         }
         if align_up(new_len, PAGE_SIZE) <= align_up(old_len, PAGE_SIZE) {

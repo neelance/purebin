@@ -155,7 +155,7 @@ struct Named {
 }
 
 impl Named {
-    fn new(name: Rc<str>) -> Id {
+    fn id(name: Rc<str>) -> Id {
         Id::Named(Rc::new(Named {
             name,
             hash: OnceCell::new(),
@@ -643,7 +643,7 @@ impl Tree {
     pub fn named(self, name: impl Into<Rc<str>>) -> Tree {
         Tree {
             root: self.root,
-            id: Named::new(name.into()),
+            id: Named::id(name.into()),
             later: self.later,
         }
     }
@@ -759,7 +759,7 @@ impl Tree {
             },
             Id::Named(n) => Tree {
                 root: self.entry(p),
-                id: Named::new(Rc::from(alloc::format!(
+                id: Named::id(Rc::from(alloc::format!(
                     "{}/{}",
                     n.name,
                     String::from_utf8_lossy(p)

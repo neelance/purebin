@@ -88,7 +88,10 @@ static FREED_BYTES: AtomicUsize = AtomicUsize::new(0);
 fn freed() -> &'static mut BitAlloc16M {
     // SAFETY: one CPU, the kernel is never preempted, and no caller keeps
     // the reference.
-    unsafe { &mut *(&raw mut FREED) }
+    #[allow(clippy::deref_addrof)] // `&mut FREED` is what the 2024 edition forbids
+    unsafe {
+        &mut *(&raw mut FREED)
+    }
 }
 
 const _: () = assert!(BitAlloc16M::CAP >= RAM_SIZE / PAGE_SIZE);
@@ -146,7 +149,9 @@ fn take_frames(n: usize) -> Option<usize> {
 
 /// Gives a frame from [`alloc_frame`] back.
 pub fn free_frame(frame: usize) {
-    debug_assert!(frame % PAGE_SIZE == 0 && (RAM_START..RAM_START + RAM_SIZE).contains(&frame));
+    debug_assert!(
+        frame.is_multiple_of(PAGE_SIZE) && (RAM_START..RAM_START + RAM_SIZE).contains(&frame)
+    );
     let fresh = freed().dealloc(frame_index(frame));
     debug_assert!(fresh, "a frame freed twice");
     FREED_BYTES.store(
@@ -316,6 +321,7 @@ pub fn init() {
         table(l2)[index(pa, 2)] = pa as u64 | VALID | ATTR_DEVICE | AF | UXN | PXN;
     }
 
+    #[allow(clippy::identity_op)] // attribute 1 spelled out, though it's 0
     let mair: u64 = 0xff | (0x00 << 8); // 0: normal write-back, 1: device nGnRnE
     let tcr: u64 = 16            // T0SZ: 48-bit VA
         | (1 << 8)               // IRGN0: write-back
@@ -628,7 +634,7 @@ pub fn write_user_u32(space: usize, va: usize, value: u32) -> bool {
     let previous = unsafe { CURRENT_SPACE };
     switch_space(space);
     fault_in_range(va, 4);
-    let ok = va % 4 == 0 && is_user_range_mapped(va, 4);
+    let ok = va.is_multiple_of(4) && is_user_range_mapped(va, 4);
     if ok {
         make_writable(va, 4);
         unsafe { ptr::write_volatile(va as *mut u32, value) };
@@ -700,7 +706,7 @@ pub fn map_user_page(va: usize) {
 /// Callers must [`sync`] afterwards, as with [`map_user_page`].
 pub fn map_user_shared(va: usize, pa: usize) {
     assert!(
-        va % PAGE_SIZE == 0 && pa % PAGE_SIZE == 0 && is_user_va(va),
+        va.is_multiple_of(PAGE_SIZE) && pa.is_multiple_of(PAGE_SIZE) && is_user_va(va),
         "bad shared mapping {va:#x} -> {pa:#x}"
     );
     assert!(

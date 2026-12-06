@@ -463,7 +463,7 @@ pub fn add_module(path: &[u8], base: usize, start: usize, end: usize) {
     let n = name.len().min(48);
     let Some(mut table) = modules() else { return };
     for m in table.iter_mut().flatten() {
-        if m.base == base && &m.name[..m.name_len] == &name[..n] {
+        if m.base == base && m.name[..m.name_len] == name[..n] {
             m.end = m.end.max(end);
             return;
         }

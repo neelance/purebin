@@ -324,6 +324,12 @@ pub struct Evaluator {
     waits_outside: Cell<bool>,
 }
 
+impl Default for Evaluator {
+    fn default() -> Evaluator {
+        Evaluator::new()
+    }
+}
+
 impl Evaluator {
     /// No goals.
     pub const fn new() -> Evaluator {

@@ -548,9 +548,9 @@ impl Remote {
         input.drain(..taken);
         drop(input);
         if self.gone.get() {
-            for i in 0..answered.len() {
-                if !answered[i] {
-                    answered[i] = true;
+            for (i, a) in answered.iter_mut().enumerate() {
+                if !*a {
+                    *a = true;
                     *done += 1;
                     answer(
                         i,

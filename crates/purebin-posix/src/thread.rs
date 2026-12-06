@@ -59,7 +59,7 @@ handler! {
     /// given; the exit signal is ignored.
     pub fn clone3(ctx, args: UserPtr<CloneArgs>, size: usize) -> SysResult {
         const CLONE_ARGS_SIZE_VER0: usize = 64;
-        if size < CLONE_ARGS_SIZE_VER0 || size > 4096 {
+        if !(CLONE_ARGS_SIZE_VER0..=4096).contains(&size) {
             return Err(Errno::EINVAL);
         }
         let a = args.read(ctx)?;

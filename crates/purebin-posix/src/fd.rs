@@ -1044,7 +1044,7 @@ pub mod handlers {
             if st.file_type() != S_IFREG {
                 return Err(Errno::ENODEV);
             }
-            if len == 0 || offset as usize % mmu::PAGE_SIZE != 0 {
+            if len == 0 || !(offset as usize).is_multiple_of(mmu::PAGE_SIZE) {
                 return Err(Errno::EINVAL);
             }
             let shared = flags & MAP_SHARED != 0 && prot & PROT_WRITE != 0;

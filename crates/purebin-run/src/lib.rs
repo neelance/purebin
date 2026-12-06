@@ -628,10 +628,10 @@ impl Node for Run {
     /// asks its inputs, which may share theirs.
     fn ready(&self) -> bool {
         let pass = purebin_graph::pass();
-        if let (Some(p), Some((q, ready))) = (pass, self.ready_in.get()) {
-            if p == q {
-                return ready;
-            }
+        if let (Some(p), Some((q, ready))) = (pass, self.ready_in.get())
+            && p == q
+        {
+            return ready;
         }
         let ready = matches!(*self.state.borrow(), State::Ended(..))
             && self.seen.borrow().as_ref() == Some(&self.hashes())

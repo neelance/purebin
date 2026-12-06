@@ -104,13 +104,12 @@ impl Symbols {
             if let Some(module) = rest[end..]
                 .strip_prefix(" (")
                 .and_then(|m| Some(&m[..m.find(')')?]))
+                && let Some((file, off)) = module.rsplit_once("+0x")
             {
-                if let Some((file, off)) = module.rsplit_once("+0x") {
-                    sym = u64::from_str_radix(off, 16)
-                        .ok()
-                        .and_then(|o| self.lookup_lib(file, o));
-                    end += 2 + module.len() + 1;
-                }
+                sym = u64::from_str_radix(off, 16)
+                    .ok()
+                    .and_then(|o| self.lookup_lib(file, o));
+                end += 2 + module.len() + 1;
             }
             out.push_str(&rest[..end]);
             if let Some(sym) = sym {

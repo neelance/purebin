@@ -42,10 +42,10 @@ pub fn export_file(path: &str, data: Option<&[u8]>) {
             // The host reads physical memory directly: make sure the bytes
             // are there, not just in this CPU's data cache.
             mmu::clean_dcache(addr, addr + d.len());
-            let _ = write!(Stderr, "{FILE_MARKER}{} {addr:#x} {path}\n", d.len());
+            let _ = writeln!(Stderr, "{FILE_MARKER}{} {addr:#x} {path}", d.len());
         }
         None => {
-            let _ = write!(Stderr, "{FILE_MARKER}-1 0 {path}\n");
+            let _ = writeln!(Stderr, "{FILE_MARKER}-1 0 {path}");
         }
     }
 }
@@ -58,7 +58,7 @@ pub fn write_stderr(bytes: &[u8]) {
 /// Ends emulation: reports `code` to xtask, then powers off (or, if files
 /// were announced, waits for xtask to copy them and quit QEMU).
 pub fn exit(code: u32) -> ! {
-    let _ = write!(Stderr, "{EXIT_MARKER}{code}\n");
+    let _ = writeln!(Stderr, "{EXIT_MARKER}{code}");
     KERNEL.flush();
     if FILES_ANNOUNCED.load(Ordering::Relaxed) {
         loop {

@@ -46,7 +46,7 @@ pub const fn hashed_name<const N: usize>(prefix: &[u8], parts: &[&[u8]]) -> [u8;
     let mut p = 0;
     while p < parts.len() {
         if p > 0 {
-            hash = (hash ^ 0).wrapping_mul(0x0000_0100_0000_01b3);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
         }
         let mut i = 0;
         while i < parts[p].len() {

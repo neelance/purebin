@@ -157,6 +157,12 @@ impl HostCache {
     }
 }
 
+impl Default for HostCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Declares that the kernel uses the action cache: `host_cache!()`, for
 /// [`purebin_cache::open`](crate::open). xtask shares the cache
 /// directory with QEMU.
