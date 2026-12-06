@@ -266,9 +266,16 @@ pub fn put_listing<'a>(out: &mut [u8], pos: usize, dot: u64, dotdot: u64, child:
     })
 }
 
+/// The fixed `st_dev`s: the terminal (stdin, stdout, stderr), anonymous
+/// inodes (pipes, sockets, eventfds, epolls) and `/dev`. File system
+/// instances get theirs after them ([`next_dev`]).
+pub(crate) const DEV_TTY: u64 = 1;
+pub(crate) const DEV_ANON: u64 = 2;
+pub(crate) const DEV_DEV: u64 = 3;
+
 /// A new `st_dev` for a file system instance.
 pub fn next_dev() -> u64 {
-    static NEXT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
+    static NEXT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(DEV_DEV + 1);
     NEXT.fetch_add(1, core::sync::atomic::Ordering::Relaxed)
 }
 

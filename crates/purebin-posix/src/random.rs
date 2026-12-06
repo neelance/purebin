@@ -66,14 +66,23 @@ pub struct Entropy {
 }
 
 impl Entropy {
-    /// Connects to the random-number device. Panics without one (start
-    /// the kernel with xtask).
+    /// Connects to the random-number device, once: later calls give the
+    /// same (a second transport would set the device up again under the
+    /// first). Panics without one (start the kernel with xtask).
     pub fn open(_rec: &'static HostEntropy) -> &'static Entropy {
+        use core::sync::atomic::{AtomicPtr, Ordering};
+        static OPENED: AtomicPtr<Entropy> = AtomicPtr::new(core::ptr::null_mut());
+        // SAFETY: only ever a leaked `Entropy`.
+        if let Some(e) = unsafe { OPENED.load(Ordering::Relaxed).as_ref() } {
+            return e;
+        }
         let slot = purebin_machine::virtio::devices(virtio_drivers::transport::DeviceType::EntropySource)
             .next()
             .expect("no random-number device (start the kernel with xtask)");
         let rng = Rng::new(slot.transport()).expect("virtio-rng: device setup failed");
-        alloc::boxed::Box::leak(alloc::boxed::Box::new(Entropy { rng: core::cell::RefCell::new(rng) }))
+        let e = alloc::boxed::Box::leak(alloc::boxed::Box::new(Entropy { rng: core::cell::RefCell::new(rng) }));
+        OPENED.store(e, Ordering::Relaxed);
+        e
     }
 }
 

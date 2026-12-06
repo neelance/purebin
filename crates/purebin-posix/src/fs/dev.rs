@@ -25,8 +25,8 @@ impl Dev {
 
 fn stat(node: usize) -> Stat {
     match ENTRIES.iter().find(|e| e.1 == node) {
-        Some(&(_, ino, rdev)) => Stat { dev: 5, ino: ino as u64 + 1, mode: S_IFCHR | 0o666, nlink: 1, rdev, blksize: 4096, ..Stat::default() },
-        None => Stat { dev: 5, ino: 1, mode: S_IFDIR | 0o755, nlink: 2, blksize: 4096, ..Stat::default() },
+        Some(&(_, ino, rdev)) => Stat { dev: super::DEV_DEV, ino: ino as u64 + 1, mode: S_IFCHR | 0o666, nlink: 1, rdev, blksize: 4096, ..Stat::default() },
+        None => Stat { dev: super::DEV_DEV, ino: 1, mode: S_IFDIR | 0o755, nlink: 2, blksize: 4096, ..Stat::default() },
     }
 }
 

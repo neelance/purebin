@@ -79,6 +79,10 @@ fn main() -> ExitCode {
     let rest: Vec<&str> = args.iter().map(String::as_str).filter(|a| !a.starts_with("--")).collect();
     // `name=value` after the program: kernel arguments (`purebin_machine::kernel_arg!`).
     let (rest, kargs): (Vec<&str>, Vec<&str>) = rest.into_iter().partition(|a| !a.contains('='));
+    if args.iter().any(|a| a.starts_with("--only=")) && rest.first() != Some(&"trace") {
+        eprintln!("--only=... is for trace");
+        return ExitCode::from(2);
+    }
     if !kargs.is_empty() && !matches!(rest.first(), Some(&"run" | &"trace")) {
         eprintln!("kernel arguments (name=value) are for run and trace");
         return ExitCode::from(2);

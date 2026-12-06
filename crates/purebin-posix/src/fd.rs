@@ -1060,7 +1060,7 @@ pub const S_IFSOCK: u32 = 0o140000;
 
 /// stdin, stdout and stderr look like a terminal's character device.
 fn tty_stat(ino: u64) -> Stat {
-    Stat { dev: 1, ino, mode: S_IFCHR | 0o620, nlink: 1, rdev: 0x8800, blksize: 4096, ..Stat::default() }
+    Stat { dev: crate::fs::DEV_TTY, ino, mode: S_IFCHR | 0o620, nlink: 1, rdev: 0x8800, blksize: 4096, ..Stat::default() }
 }
 
 /// A new anonymous inode (a pipe, a socket, an eventfd, an epoll):
@@ -1070,7 +1070,7 @@ fn tty_stat(ino: u64) -> Stat {
 pub fn new_anon_inode(mode: u32) -> Stat {
     static NEXT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1000);
     let ino = NEXT.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-    Stat { dev: 2, ino, mode, nlink: 1, blksize: 4096, ..Stat::default() }
+    Stat { dev: crate::fs::DEV_ANON, ino, mode, nlink: 1, blksize: 4096, ..Stat::default() }
 }
 
 /// Copies `data[pos..]` into `buf`; returns the number of bytes copied.
