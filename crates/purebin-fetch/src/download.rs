@@ -186,9 +186,8 @@ pub struct Downloads {
     net: &'static Net,
     /// What the fetcher is to fetch (`/in/list`), set before each run.
     input: &'static Source,
-    /// The fetcher (a tool) and its run (made once its store is known),
-    /// executed again whenever the list changes; its output: `/<i>`.
-    tool: &'static Tool,
+    /// The fetcher's run (made once its store is known), executed again
+    /// whenever the list changes; its output: `/<i>`.
     run: Cell<Option<&'static Run>>,
     /// Where it may connect, and its processes' sockets.
     outbound: &'static Outbound,
@@ -198,7 +197,8 @@ pub struct Downloads {
     /// How many were missing when last asked: a run starts once that
     /// stays the same for a round (every layer has asked).
     seen: Cell<usize>,
-    /// Its store: the fetcher and the store paths harnesses ask for.
+    /// Its store: the fetcher and the store paths harnesses ask for (set
+    /// in `new`: it needs the downloads).
     nix: Cell<Option<&'static crate::nix::Nix>>,
     /// The fetcher's closures (curl and its CA bundle from the store),
     /// loaded when a download first needs them.
@@ -261,7 +261,6 @@ impl Downloads {
             cache,
             net,
             input,
-            tool,
             run: Cell::new(None),
             outbound,
             queue: RefCell::default(),
@@ -271,14 +270,15 @@ impl Downloads {
             curl: Cell::new(None),
         }));
         purebin_posix::graph::goal(d); // the scheduler starts its fetcher
-        let nix = d.nix_store();
+        let nix = crate::nix::Nix::create(d);
+        d.nix.set(Some(nix));
         let [curl_rec, cacert_rec] = curl_paths;
         let (curl, cacert) = (nix.closure_from_cache(curl_rec.path()), nix.closure_from_cache(cacert_rec.path()));
         d.curl.set(Some([curl, cacert]));
         // Its run: its root with /etc/hosts (the hosts it may reach,
         // resolved at boot), its binary and CA bundle, the list.
         let root = net.with_hosts(root);
-        d.run.set(Some(d.tool.run(ARGV, &[root.into(), nix.store_of(&[curl, cacert]).into(), input.into()])));
+        d.run.set(Some(tool.run(ARGV, &[root.into(), nix.store_of(&[curl, cacert]).into(), input.into()])));
         d
     }
 
@@ -288,19 +288,7 @@ impl Downloads {
     /// uses it.
     pub fn nix(&'static self) -> &'static crate::nix::Nix {
         self.allow(purebin_net::outbound!("cache.nixos.org", 443));
-        self.nix_store()
-    }
-
-    /// The store without reaching cache.nixos.org: what the fetcher's own
-    /// store paths (curl, its CA bundle) come from, from the cache only.
-    /// A kernel that never calls [`nix`](Self::nix) can't reach it.
-    fn nix_store(&'static self) -> &'static crate::nix::Nix {
-        if let Some(n) = self.nix.get() {
-            return n;
-        }
-        let n = crate::nix::Nix::create(self);
-        self.nix.set(Some(n));
-        n
+        self.nix.get().expect("download: its store")
     }
 
     /// The file at `url` that hashes to `hash`, from the cache only: the
@@ -405,29 +393,24 @@ impl Downloads {
             let State::Running(i) = *f.state.borrow() else { continue };
             // A copy: the fetcher's next run starts an empty layer.
             let data = ran.read(&format!("/{i}")).map(|d| d.as_slice().to_vec());
-            let ok = match &data {
-                Some(d) if f.hash.matches(d) => true,
-                Some(d) => {
-                    purebin_machine::klog!("download: {} ({} bytes) doesn't match its {}", f.url, d.len(), f.hash.name());
-                    false
-                }
-                None => {
-                    purebin_machine::klog!("download: the fetcher got nothing for {}", f.url);
-                    false
-                }
-            };
-            *f.state.borrow_mut() = match data {
-                Some(d) if ok => {
+            let state = match data {
+                Some(d) if f.hash.matches(&d) => {
                     self.store(&f, &d);
                     got += 1;
                     bytes += d.len();
                     State::Here(d)
                 }
-                _ => {
-                    failed += 1;
+                Some(d) => {
+                    purebin_machine::klog!("download: {} ({} bytes) doesn't match its {}", f.url, d.len(), f.hash.name());
+                    State::Failed
+                }
+                None => {
+                    purebin_machine::klog!("download: the fetcher got nothing for {}", f.url);
                     State::Failed
                 }
             };
+            failed += matches!(state, State::Failed) as usize;
+            *f.state.borrow_mut() = state;
         }
         self.queue.borrow_mut().retain(|f| matches!(*f.state.borrow(), State::Missing | State::Looking(_)));
         purebin_machine::klog!("download: {got} files ({} KB), hashes match{}", bytes >> 10, if failed > 0 { format!("; {failed} couldn't be had") } else { String::new() });

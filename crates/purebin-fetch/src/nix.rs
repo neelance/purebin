@@ -334,23 +334,16 @@ impl Nix {
     /// The closure's state: `Done` once every store path it reaches is
     /// here, `Failed` if one can't be had.
     fn closure_state(&self, top: &str) -> Phase {
-        let mut todo = alloc::vec![String::from(top)];
-        let mut seen: Vec<String> = Vec::new();
+        let mut members = Vec::new();
+        self.members(top, &mut members);
         let mut state = Phase::Done;
-        while let Some(base) = todo.pop() {
-            if seen.contains(&base) {
-                continue;
+        for base in &members {
+            match self.path(base).map(|p| p.phase.get()) {
+                None => return Phase::Info,
+                Some(Phase::Failed) => return Phase::Failed,
+                Some(Phase::Done) => {}
+                Some(other) => state = other,
             }
-            let Some(p) = self.path(&base) else { return Phase::Info };
-            match p.phase.get() {
-                Phase::Failed => return Phase::Failed,
-                Phase::Done => {}
-                other => state = other,
-            }
-            if let Some(info) = p.info.borrow().as_ref() {
-                todo.extend(info.references.iter().cloned());
-            }
-            seen.push(base);
         }
         state
     }

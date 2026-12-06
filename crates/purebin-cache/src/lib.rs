@@ -382,8 +382,9 @@ impl Cache {
     /// the kernel image (the cache's identity) and the kernel arguments
     /// given at boot ([`keyed`](purebin_machine::kernel_args::keyed)): everything
     /// that says what the run does but its inputs, whose reads a record
-    /// must also match ([`Key::decide`]).
-    fn key(&'static self, run: &RunKey) -> Key {
+    /// must also match ([`decide`](Engine::decide)): its level-1 key
+    /// (hex: `ac/<l1>` lists its shapes) and what every key with it shares.
+    fn key(&'static self, run: &RunKey) -> (Vec<u8>, &'static PerKey) {
         let mut id = Vec::new();
         if run.identity.is_none() {
             id.extend_from_slice(format!("tool {}\0", run.tool).as_bytes());
@@ -408,7 +409,7 @@ impl Cache {
         };
         let l1 = hex(&sha256(&[&b"shapes\0"[..], &identity, b"\0", &id].concat())).into_bytes();
         let per = *self.keys.borrow_mut().entry(l1.clone()).or_insert_with(|| Box::leak(Box::new(PerKey { flight: Flight { runner: Cell::new(None) }, session: Session { lookup: RefCell::new(None) } })));
-        Key { cache: self, l1, per }
+        (l1, per)
     }
 
     /// A stored result of level-1 key `l1` that holds now: for each shape
@@ -900,11 +901,45 @@ impl purebin_machine::Subsystem for Cache {
 /// answered from a stored execution whose reads hold, or waits for one
 /// with its key in flight.
 impl Engine for Cache {
+    /// A stored execution whose read sets hold now (`observe`: what the
+    /// inputs show in a shape's ways); asking the host while the lookup
+    /// needs entries; else, if one with this key is in flight, wait for
+    /// it; else `start` starts one: the node that will store it, which
+    /// holds the claim (without a `start`: a miss, no claim).
     fn decide(&'static self, key: &RunKey, observe: &dyn Fn(&[Set]) -> Option<Vec<Set>>, start: Option<&mut dyn FnMut() -> &'static dyn Node>) -> Answer {
-        self.key(key).decide(observe, start)
+        let (l1, per) = self.key(key);
+        let session = &per.session;
+        let l = session.lookup.borrow_mut().get_or_insert_with(|| self.lookup()).clone();
+        if l.asking() {
+            return Answer::Asking(session);
+        }
+        match self.find(&l, &l1, observe) {
+            Poll::Pending => return Answer::Asking(session),
+            Poll::Ready(found) => {
+                *session.lookup.borrow_mut() = None;
+                if let Some((result, tree, reads)) = found {
+                    return Answer::Hit(result.status, tree, result.terminal, reads.iter().map(|r| r.text.to_vec()).collect());
+                }
+            }
+        }
+        let flight = &per.flight;
+        if flight.runner.get().is_some() {
+            return Answer::Wait(flight);
+        }
+        let Some(start) = start else { return Answer::Miss };
+        flight.runner.set(Some(start()));
+        Answer::Execute
     }
+    /// Stores a run that `ended`: an exit, whatever its status, is a
+    /// result (the tree in `output`, its reads, its terminal output); an
+    /// abort isn't, and stores nothing. Either way the key's claim
+    /// ([`decide`](Engine::decide)) ends.
     fn store(&'static self, key: &RunKey, ended: Ended, output: &Tree, reads: &[&Reads], terminal: &[u8]) -> Result<(), purebin_machine::Errno> {
-        self.key(key).store(ended, output, reads, terminal)
+        let (l1, per) = self.key(key);
+        per.flight.runner.set(None);
+        let Ended::Exited(status) = ended else { return Ok(()) };
+        let exported: Vec<Vec<u8>> = reads.iter().map(|r| r.export()).collect();
+        self.store_result(&l1, output, &exported, status, terminal)
     }
     /// Stores its contents unless the host has them (a hit's: read from
     /// there; one whose contents can't be had: a later boot's execution
@@ -1014,16 +1049,6 @@ fn tree_bytes(tree: &Tree) -> u64 {
     purebin_posix::fs::walk(&view).iter().map(|&(_, node)| view.stat(node)).filter(|st| st.file_type() != S_IFDIR && st.file_type() != S_IFLNK).map(|st| st.size as u64).sum()
 }
 
-/// What a run's executions are looked up and stored under ([`Cache::key`]).
-struct Key {
-    cache: &'static Cache,
-    /// Its level-1 key (hex): `ac/<l1>` lists its shapes.
-    l1: Vec<u8>,
-    /// Its run in flight and lookup, shared by every key with this
-    /// level-1 key.
-    per: &'static PerKey,
-}
-
 /// A level-1 key's run in flight and lookup going on.
 struct PerKey {
     flight: Flight,
@@ -1060,48 +1085,6 @@ impl Node for Session {
     }
     fn advance(&self) -> purebin_graph::Step {
         purebin_graph::Step::WaitsOutside
-    }
-}
-
-impl Key {
-    /// A stored execution whose read sets hold now (`observe`: what the
-    /// inputs show in a shape's ways); asking the host while the lookup
-    /// needs entries; else, if one with this key is in flight, wait for
-    /// it; else `start` starts one: the node that will store it, which
-    /// holds the claim (without a `start`: a miss, no claim).
-    fn decide(&self, observe: &dyn Fn(&[Set]) -> Option<Vec<Set>>, start: Option<&mut dyn FnMut() -> &'static dyn Node>) -> Answer {
-        let session = &self.per.session;
-        let l = session.lookup.borrow_mut().get_or_insert_with(|| self.cache.lookup()).clone();
-        if l.asking() {
-            return Answer::Asking(session);
-        }
-        match self.cache.find(&l, &self.l1, observe) {
-            Poll::Pending => return Answer::Asking(session),
-            Poll::Ready(found) => {
-                *session.lookup.borrow_mut() = None;
-                if let Some((result, tree, reads)) = found {
-                    return Answer::Hit(result.status, tree, result.terminal, reads.iter().map(|r| r.text.to_vec()).collect());
-                }
-            }
-        }
-        let flight = &self.per.flight;
-        if flight.runner.get().is_some() {
-            return Answer::Wait(flight);
-        }
-        let Some(start) = start else { return Answer::Miss };
-        flight.runner.set(Some(start()));
-        Answer::Execute
-    }
-
-    /// Stores a run that `ended`: an exit, whatever its status, is a
-    /// result (the tree in `output`, its reads, its terminal output); an
-    /// abort isn't, and stores nothing. Either way the key's claim
-    /// ([`decide`](Self::decide)) ends.
-    fn store(&self, ended: Ended, output: &Tree, reads: &[&Reads], terminal: &[u8]) -> Result<(), purebin_machine::Errno> {
-        self.per.flight.runner.set(None);
-        let Ended::Exited(status) = ended else { return Ok(()) };
-        let exported: Vec<Vec<u8>> = reads.iter().map(|r| r.export()).collect();
-        self.cache.store_result(&self.l1, output, &exported, status, terminal)
     }
 }
 
