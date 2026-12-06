@@ -43,7 +43,7 @@ handler! {
 }
 
 /// `clock_gettime`, `CLOCK_REALTIME` from the host if `host`.
-fn get_time(ctx: &mut purebin_machine::Ctx, clock: i32, tp: UserPtr<Timespec>, host: bool) -> SysResult {
+fn get_time(ctx: &mut purebin_machine::Ctx<'_>, clock: i32, tp: UserPtr<Timespec>, host: bool) -> SysResult {
     let ns = match clock {
         0 | 5 => realtime_ns(ctx, host),        // REALTIME, REALTIME_COARSE
         1 | 2 | 3 | 4 | 6 | 7 => uptime_ns(), // MONOTONIC*, *CPUTIME, BOOTTIME
@@ -54,7 +54,7 @@ fn get_time(ctx: &mut purebin_machine::Ctx, clock: i32, tp: UserPtr<Timespec>, h
 }
 
 /// `gettimeofday`, from the host if `host`.
-fn time_of_day(ctx: &mut purebin_machine::Ctx, tv: UserPtr<Timespec>, tz: UserPtr<[i32; 2]>, host: bool) -> SysResult {
+fn time_of_day(ctx: &mut purebin_machine::Ctx<'_>, tv: UserPtr<Timespec>, tz: UserPtr<[i32; 2]>, host: bool) -> SysResult {
     let ns = realtime_ns(ctx, host);
     if !tv.is_null() {
         tv.write(ctx, [ns / 1_000_000_000, ns % 1_000_000_000 / 1000])?;
@@ -68,7 +68,7 @@ fn time_of_day(ctx: &mut purebin_machine::Ctx, tv: UserPtr<Timespec>, tz: UserPt
 /// `CLOCK_REALTIME` now (ns since 1970): the host's real time if `host`
 /// (the program then reads it: [`realtime_base_ns`]), else from
 /// [`BOOT_EPOCH`].
-fn realtime_ns(ctx: &mut purebin_machine::Ctx, host: bool) -> u64 {
+fn realtime_ns(ctx: &mut purebin_machine::Ctx<'_>, host: bool) -> u64 {
     if host {
         ctx.process().host_clock = true;
         host_unix_ns()

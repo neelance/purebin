@@ -176,7 +176,7 @@ pub struct Checkout {
     url: &'static str,
     rev: Rev,
     commit: RefCell<Option<String>>,
-    tree: RefCell<purebin_posix::fs::Tree>,
+    tree: RefCell<Tree>,
     phase: Cell<Phase>,
     /// Its tree is needed (a goal reaches it): before, git
     /// doesn't work on it.
@@ -211,7 +211,7 @@ impl Checkout {
         self.phase.set(Phase::Failed);
     }
 
-    fn finish(&self, tree: purebin_posix::fs::Tree) {
+    fn finish(&self, tree: Tree) {
         *self.tree.borrow_mut() = tree;
         self.phase.set(Phase::Done);
     }
@@ -221,8 +221,8 @@ impl Checkout {
 /// itself (`files.mount("/src", checkout)`). A tracked input: the commit
 /// may come from a branch or a kernel argument, neither part of the
 /// kernel image, so a cache key holds what was read of it.
-impl purebin_posix::fs::Var for Checkout {
-    fn tree(&self) -> purebin_posix::fs::Tree {
+impl Var for Checkout {
+    fn tree(&self) -> Tree {
         self.tree.borrow().clone()
     }
 }
@@ -364,7 +364,7 @@ impl Git {
             url,
             rev,
             commit: RefCell::new(None),
-            tree: RefCell::new(purebin_posix::fs::Tree::empty()),
+            tree: RefCell::new(Tree::empty()),
             phase: Cell::new(Phase::Queued),
             demanded: Cell::new(false),
             lookup: RefCell::new(None),
@@ -395,7 +395,7 @@ impl Git {
 
     /// The commit's tree from the cache, once the host answered `c`'s
     /// lookup.
-    fn from_cache(&self, c: &Checkout, commit: &str) -> Poll<Option<purebin_posix::fs::Tree>> {
+    fn from_cache(&self, c: &Checkout, commit: &str) -> Poll<Option<Tree>> {
         let lookup = c.lookup.borrow_mut().get_or_insert_with(|| self.cache.lookup()).clone();
         let found = self.cache.named_tree(&lookup, &Checkout::key(commit));
         if found.is_ready() {

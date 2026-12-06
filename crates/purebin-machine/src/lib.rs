@@ -176,7 +176,7 @@ macro_rules! entry {
 }
 
 #[panic_handler]
-fn panic(info: &core::panic::PanicInfo) -> ! {
+fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
     klog!("KERNEL PANIC: {info}");
     exit(KERNEL_PANIC_EXIT_CODE)
 }

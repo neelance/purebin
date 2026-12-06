@@ -82,7 +82,7 @@ impl Write for Stderr {
 }
 
 #[doc(hidden)]
-pub fn _log(args: fmt::Arguments) {
+pub fn _log(args: fmt::Arguments<'_>) {
     let _ = writeln!(Stderr, "[kernel] {args}");
 }
 

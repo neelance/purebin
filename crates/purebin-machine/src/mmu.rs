@@ -208,7 +208,7 @@ fn count_of(frame: usize) -> Option<&'static mut u16> {
     }
     let mut table = COUNTS.load(Ordering::Relaxed);
     if table == 0 {
-        let bytes = (RAM_SIZE / PAGE_SIZE) * core::mem::size_of::<u16>();
+        let bytes = (RAM_SIZE / PAGE_SIZE) * size_of::<u16>();
         table = contiguous(align_up(bytes, PAGE_SIZE)).expect("out of memory for the frame counts");
         unsafe { ptr::write_bytes(table as *mut u8, 0, bytes) };
         COUNTS.store(table, Ordering::Relaxed);
@@ -582,7 +582,7 @@ pub fn write_user_u32(space: usize, va: usize, value: u32) -> bool {
     let ok = va % 4 == 0 && is_user_range_mapped(va, 4);
     if ok {
         make_writable(va, 4);
-        unsafe { core::ptr::write_volatile(va as *mut u32, value) };
+        unsafe { ptr::write_volatile(va as *mut u32, value) };
     }
     switch_space(previous);
     ok

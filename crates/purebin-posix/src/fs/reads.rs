@@ -103,7 +103,7 @@ pub struct Reads {
     /// tree when everything was last found as observed (at a run's start,
     /// the one the run was given).
     var: Option<&'static dyn super::Var>,
-    verified: RefCell<Option<super::Tree>>,
+    verified: RefCell<Option<Tree>>,
 }
 
 impl Reads {
@@ -279,7 +279,7 @@ impl Reads {
     /// One line per path seen, sorted: the path (as the program saw it), then
     /// what was seen: `missing`, `file`/`dir`/`link`, `mode 100755 size 12`,
     /// `sha256 0123abcd` (first 4 bytes), `-> target`, `is <identity>`.
-    pub fn lines(&self) -> Vec<alloc::string::String> {
+    pub fn lines(&self) -> Vec<String> {
         lines(&self.at, &self.seen.borrow())
     }
 
@@ -287,7 +287,7 @@ impl Reads {
     /// [`export`](Self::export)) of a file system mounted at `at`: what a
     /// stored result read.
     #[doc(hidden)]
-    pub fn lines_of(at: &str, exported: &[u8]) -> Vec<alloc::string::String> {
+    pub fn lines_of(at: &str, exported: &[u8]) -> Vec<String> {
         parse(exported).map_or_else(Vec::new, |seen| lines(at.trim_matches('/').as_bytes(), &seen))
     }
 
@@ -359,7 +359,7 @@ impl Reads {
 /// A digest of `tree`'s identity ([`Tree::identity`]: known without its
 /// contents once [`identified`](Tree::identified)).
 fn identity_digest(tree: &Tree) -> [u8; 32] {
-    purebin_machine::hash::sha256(tree.identity().as_bytes())
+    sha256(tree.identity().as_bytes())
 }
 
 /// The identity of the tree at `path` of `tree`, if it's named (of an
@@ -398,7 +398,7 @@ fn observe(fs: &dyn FileSystem, lasting: Option<&'static dyn FileSystem>, tree: 
             Some(hash)
         } else {
             match fs.contents(node) {
-                Some(bytes) => Some(purebin_machine::hash::sha256(&bytes)),
+                Some(bytes) => Some(sha256(&bytes)),
                 None => lasting.and_then(|fs| fs.open(node, Access::READ).ok()).map(|f| contents_hash(&*f)),
             }
         };
@@ -526,7 +526,7 @@ fn parse(text: &[u8]) -> Option<BTreeMap<Vec<u8>, Seen>> {
 
 /// The lines of [`Reads::lines`] for observations `seen` at mount point
 /// `at` (no leading `/`).
-fn lines(at: &[u8], seen: &BTreeMap<Vec<u8>, Seen>) -> Vec<alloc::string::String> {
+fn lines(at: &[u8], seen: &BTreeMap<Vec<u8>, Seen>) -> Vec<String> {
     use alloc::format;
     seen
         .iter()

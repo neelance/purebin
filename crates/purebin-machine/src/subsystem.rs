@@ -82,7 +82,7 @@ pub trait Subsystem {
     /// known, the kernel names these and exits with
     /// [`EXIT_BEHIND_FAILURE`](crate::thread::EXIT_BEHIND_FAILURE) (105)
     /// instead of reporting a deadlock.
-    fn failed(&self, _report: &mut dyn FnMut(core::fmt::Arguments)) {}
+    fn failed(&self, _report: &mut dyn FnMut(core::fmt::Arguments<'_>)) {}
     /// Check devices (e.g. a network card for received packets). Called
     /// whenever no thread can run, and continually while the CPU waits
     /// (there are no interrupts). True if it woke a thread.

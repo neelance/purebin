@@ -29,7 +29,7 @@ fn setup(k: &mut Kernel) {
     // its first mkdirat, of `/`, its output's directory): its result is stale before it is stored, so
     // it runs again before anything is published.
     let edited: &'static core::cell::Cell<bool> = alloc::boxed::Box::leak(alloc::boxed::Box::new(core::cell::Cell::new(false)));
-    let edit = move |_ctx: &mut purebin_machine::syscall::Ctx, _args: [u64; 6]| -> purebin_machine::syscall::SysResult {
+    let edit = move |_ctx: &mut purebin_machine::syscall::Ctx<'_>, _args: [u64; 6]| -> purebin_machine::syscall::SysResult {
         if !edited.replace(true) {
             input.file("/a.def", b"struct alpha\nfield zero\ninclude config/x.inc\n");
             println!("-- /a.def edited while gen ran");
@@ -43,7 +43,7 @@ fn setup(k: &mut Kernel) {
             OPENAT  => files.openat(),
             MKDIRAT => edit,
         });
-    }).files("/bin", purebin_posix::fs::Tree::empty().file("/gen", purebin_machine::include_aligned!("../bin/gen")));
+    }).files("/bin", Tree::empty().file("/gen", purebin_machine::include_aligned!("../bin/gen")));
     // The config: an input of every run besides the map's own, at
     // /config.
     let step = purebin_map::Map::new("gen", input, move |tree, g| {

@@ -26,7 +26,7 @@ pub struct TrapFrame {
     pub pstate: u64,
 }
 
-const FRAME_SIZE: usize = core::mem::size_of::<TrapFrame>();
+const FRAME_SIZE: usize = size_of::<TrapFrame>();
 const _: () = assert!(FRAME_SIZE == 272);
 
 global_asm!(
@@ -141,7 +141,7 @@ pub(crate) struct TrapStack {
 const STACK_SIZE: usize = 256 << 10;
 pub(crate) static mut TRAP_STACK: TrapStack = TrapStack { guard: [0; 4096], stack: [0; STACK_SIZE] };
 /// Where boot starts on it: below the frame [`enter_user`] writes at the top.
-pub(crate) const BOOT_SP_OFFSET: usize = core::mem::size_of::<TrapStack>() - FRAME_SIZE;
+pub(crate) const BOOT_SP_OFFSET: usize = size_of::<TrapStack>() - FRAME_SIZE;
 
 /// Where exceptions taken in the kernel itself run (always fatal): not the
 /// stack that may have just overflowed.
@@ -195,7 +195,7 @@ pub fn init() {
 /// from here on the kernel only runs inside traps.
 pub fn enter_user(frame: TrapFrame) -> ! {
     unsafe {
-        let top = (&raw mut TRAP_STACK as usize) + core::mem::size_of::<TrapStack>();
+        let top = (&raw mut TRAP_STACK as usize) + size_of::<TrapStack>();
         let slot = (top - FRAME_SIZE) as *mut TrapFrame;
         slot.write(frame);
         asm!("mov sp, {}", "b __purebin_restore", in(reg) slot, options(noreturn));
@@ -302,7 +302,7 @@ fn report_fault(what: &str, esr: u64, far: u64, f: &TrapFrame) -> u32 {
 pub struct Esr(pub u64);
 
 impl fmt::Display for Esr {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let ec = (self.0 >> 26) & 0x3f;
         let iss = self.0 & 0x1ff_ffff;
         let name = match ec {

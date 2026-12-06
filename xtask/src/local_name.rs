@@ -14,7 +14,7 @@ use crate::stop;
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A name announced for as long as this lives.
-pub struct LocalName {
+pub(crate) struct LocalName {
     /// `devserver-host.local`.
     pub host: String,
     dns_sd: Child,
@@ -23,7 +23,7 @@ pub struct LocalName {
 /// Announces `ip` as `<program>.local` (or `<program>-<n>.local` if that's
 /// taken), with an HTTP service at `port`; `None` if `dns-sd` isn't there
 /// or no name could be had.
-pub fn announce(program: &str, ip: &str, port: u16) -> Option<LocalName> {
+pub(crate) fn announce(program: &str, ip: &str, port: u16) -> Option<LocalName> {
     let label: String = program.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c.to_ascii_lowercase() } else { '-' }).collect();
     for i in 1..=9 {
         let name = if i == 1 { label.clone() } else { format!("{label}-{i}") };

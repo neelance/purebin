@@ -78,7 +78,7 @@ fn setup(k: &mut Kernel) {
     src.file("/a.txt", b"one\n");
     files.mount("/src", src);
     // Between the run's two reads of /src/a.txt: a new tree.
-    let edit = move |_ctx: &mut purebin_machine::syscall::Ctx, _args: [u64; 6]| -> purebin_machine::syscall::SysResult {
+    let edit = move |_ctx: &mut purebin_machine::syscall::Ctx<'_>, _args: [u64; 6]| -> purebin_machine::syscall::SysResult {
         src.file("/a.txt", b"two\n");
         println!("-- /src/a.txt edited: the source now says {}", src.tree().read("/a.txt").as_deref().map_or("?", |d| core::str::from_utf8(d).unwrap_or("?")).trim_end());
         Err(purebin_machine::syscall::Errno::ENOENT)
@@ -100,7 +100,7 @@ impl purebin_posix::fs::Load for Late {
 }
 
 /// What the C program here (musl, stdio) calls, of process `p`.
-fn c_syscalls(p: &purebin_machine::Process, fds: &'static purebin_posix::fd::Fds, files: &'static purebin_posix::fs::Files) {
+fn c_syscalls(p: &purebin_machine::Process, fds: &'static purebin_posix::fd::Fds, files: &'static Files) {
     purebin_posix::process::startup(p);
     purebin_posix::mem::heap(p);
     purebin_posix::fd::io(p, fds);

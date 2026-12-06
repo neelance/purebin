@@ -225,7 +225,7 @@ impl OpenFile for ReadEnd {
 }
 
 impl OpenFile for WriteEnd {
-    fn write(&self, _ctx: &mut Ctx, data: &[u8], _off: usize) -> Result<usize, Errno> {
+    fn write(&self, _ctx: &mut Ctx<'_>, data: &[u8], _off: usize) -> Result<usize, Errno> {
         self.0.send(data)
     }
     fn stat(&self) -> Stat {

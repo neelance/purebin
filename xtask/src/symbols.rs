@@ -19,7 +19,7 @@ struct Table {
     range: (u64, u64),
 }
 
-pub struct Symbols {
+pub(crate) struct Symbols {
     /// The kernel image's functions (a fault in the kernel).
     kernel: Option<Table>,
     /// The program's (`None`: no binary in `bin/`, e.g. a downloaded one).
@@ -34,7 +34,7 @@ impl Symbols {
     /// Symbols of `kernel` (its ELF image) and of the binary in `programs/<name>/bin/` (the
     /// first file there). Addresses the kernel reports as `(libc.so.6+0x1234)`
     /// are looked up in the file of that name anywhere under `programs/<name>/`.
-    pub fn new(kernel: &[u8], program_dir: &Path) -> Symbols {
+    pub(crate) fn new(kernel: &[u8], program_dir: &Path) -> Symbols {
         let kernel = Table::parse(kernel, 0);
         let program = (|| {
             let mut files: Vec<_> = std::fs::read_dir(program_dir.join("bin"))
@@ -53,7 +53,7 @@ impl Symbols {
 
     /// `name+0xoff` for an address inside a known function of the kernel
     /// or the program (their address ranges don't overlap).
-    pub fn lookup(&self, addr: u64) -> Option<String> {
+    pub(crate) fn lookup(&self, addr: u64) -> Option<String> {
         [&self.kernel, &self.program].into_iter().flatten().find_map(|t| t.lookup(addr))
     }
 
@@ -70,7 +70,7 @@ impl Symbols {
     /// Appends `<function+off>` after every `pc 0x...` and `lr(x30) 0x...` in a
     /// log line: from the program's symbols, or, when the kernel added
     /// `(libfoo.so+0x...)`, from that library's.
-    pub fn annotate(&self, line: &str) -> String {
+    pub(crate) fn annotate(&self, line: &str) -> String {
         let mut out = String::with_capacity(line.len() + 32);
         let mut rest = line;
         while let Some(pos) = ["pc 0x", "lr(x30) 0x"].iter().filter_map(|m| rest.find(m).map(|p| (p, m.len()))).min() {
@@ -98,7 +98,7 @@ impl Symbols {
 }
 
 /// Every symbol name in `elf`'s symbol table (functions and data), demangled.
-pub fn all_names(elf: &[u8]) -> Vec<String> {
+pub(crate) fn all_names(elf: &[u8]) -> Vec<String> {
     let Ok(file) = object::File::parse(elf) else { return Vec::new() };
     file.symbols().filter_map(|s| s.name().ok()).filter(|n| !n.is_empty()).map(demangle).collect()
 }
@@ -162,7 +162,7 @@ impl Table {
 
 /// A readable name: Rust symbols (legacy and v0 mangling) without their
 /// hash, C++ symbols (Itanium mangling, e.g. Node's), others as they are.
-pub fn demangle(name: &str) -> String {
+pub(crate) fn demangle(name: &str) -> String {
     if let Ok(d) = rustc_demangle::try_demangle(name) {
         return format!("{d:#}");
     }

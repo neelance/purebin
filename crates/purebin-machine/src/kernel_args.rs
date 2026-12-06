@@ -140,7 +140,7 @@ mod fw_cfg {
     }
 
     /// The file named `name`, if the host gave one.
-    pub fn file(name: &[u8]) -> Option<Vec<u8>> {
+    pub(super) fn file(name: &[u8]) -> Option<Vec<u8>> {
         select(SIGNATURE);
         let mut sig = [0u8; 4];
         read(&mut sig);

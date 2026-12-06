@@ -28,7 +28,7 @@ fn setup(k: &mut Kernel) {
     });
     // sync(): after the 10th child, then after the 100th.
     let first: &'static Cell<Option<(usize, usize)>> = alloc::boxed::Box::leak(alloc::boxed::Box::new(Cell::new(None)));
-    let measure = move |_ctx: &mut purebin_machine::syscall::Ctx, _args: [u64; 6]| -> purebin_machine::syscall::SysResult {
+    let measure = move |_ctx: &mut purebin_machine::syscall::Ctx<'_>, _args: [u64; 6]| -> purebin_machine::syscall::SysResult {
         let now = in_use();
         match first.get() {
             None => first.set(Some(now)),

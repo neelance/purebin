@@ -8,7 +8,7 @@ const EXIT_MARKER: &[u8] = b"\x1bpurebin-exit=";
 /// Must match `purebin_machine::console::FILE_MARKER`.
 const FILE_MARKER: &[u8] = b"\x1bpurebin-file=";
 
-pub enum Event {
+pub(crate) enum Event {
     /// A log line (kernel log or program stderr), without the newline.
     Line(String),
     /// A file exported with `files.export`: where its contents are in guest
@@ -20,7 +20,7 @@ pub enum Event {
 
 /// Bytes in guest physical memory.
 #[derive(Clone, Copy)]
-pub struct Region {
+pub(crate) struct Region {
     pub addr: u64,
     pub len: u64,
 }
@@ -30,7 +30,7 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 /// Reads events until the stream ends, calling `on` for each.
-pub fn read(mut r: impl BufRead, mut on: impl FnMut(Event)) {
+pub(crate) fn read(mut r: impl BufRead, mut on: impl FnMut(Event)) {
     let mut buf = Vec::new();
     loop {
         buf.clear();

@@ -202,7 +202,7 @@ impl Link {
         let listening = self
             .conns
             .iter()
-            .filter(|c| c.port == port && c.bridge.is_none() && self.sockets.get::<tcp::Socket>(c.handle).state() == tcp::State::Listen)
+            .filter(|c| c.port == port && c.bridge.is_none() && self.sockets.get::<tcp::Socket<'_>>(c.handle).state() == tcp::State::Listen)
             .count();
         for _ in listening..SPARE_LISTENERS {
             let mut s = tcp::Socket::new(tcp::SocketBuffer::new(vec![0; TCP_BUFFER]), tcp::SocketBuffer::new(vec![0; TCP_BUFFER]));
@@ -223,7 +223,7 @@ impl Link {
         let mut woke = false;
         let mut buf = [0u8; 4096];
         for c in self.conns.iter_mut() {
-            let sock = self.sockets.get_mut::<tcp::Socket>(c.handle);
+            let sock = self.sockets.get_mut::<tcp::Socket<'_>>(c.handle);
             let state = sock.state();
             let Some(h) = &c.bridge else {
                 // A new connection: hand it to the program listening on
@@ -294,7 +294,7 @@ impl Link {
         // Sockets whose connection ended (or was refused) go away.
         let sockets = &mut self.sockets;
         self.conns.retain(|c| {
-            let ended = c.bridge.is_none() && matches!(sockets.get::<tcp::Socket>(c.handle).state(), tcp::State::Closed | tcp::State::TimeWait);
+            let ended = c.bridge.is_none() && matches!(sockets.get::<tcp::Socket<'_>>(c.handle).state(), tcp::State::Closed | tcp::State::TimeWait);
             if ended {
                 sockets.remove(c.handle);
             }
@@ -410,14 +410,14 @@ impl HostNet {
         });
         for (i, o) in out.iter().enumerate() {
             if o.ips.is_none() && !inner.queries.iter().any(|(q, _)| *q == i) {
-                let sock = link.sockets.get_mut::<dns::Socket>(dns_handle);
+                let sock = link.sockets.get_mut::<dns::Socket<'_>>(dns_handle);
                 if let Ok(q) = sock.start_query(link.iface.context(), o.host, DnsQueryType::A) {
                     inner.queries.push((i, q));
                 }
             }
         }
         let sockets = &mut link.sockets;
-        inner.queries.retain(|&(i, q)| match sockets.get_mut::<dns::Socket>(dns_handle).get_query_result(q) {
+        inner.queries.retain(|&(i, q)| match sockets.get_mut::<dns::Socket<'_>>(dns_handle).get_query_result(q) {
             Err(dns::GetQueryResultError::Pending) => true,
             result => {
                 let ips: Vec<[u8; 4]> = result.into_iter().flatten().map(|a| match a { IpAddress::Ipv4(ip) => ip.octets() }).collect();

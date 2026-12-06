@@ -343,7 +343,7 @@ pub fn names_directory(path: &[u8]) -> bool {
 /// unavailable, `prlimit64`). Shortcut: `mprotect` does nothing (every
 /// page stays accessible). What it can open is what `files` mounts: a
 /// harness's table adds only what says something about the program.
-pub fn glibc(p: &purebin_machine::Process, fds: &'static crate::fd::Fds, files: &'static Files) {
+pub fn glibc(p: &purebin_machine::Process, fds: &'static Fds, files: &'static Files) {
     crate::process::startup(p);
     crate::fd::heap(p, fds);
     crate::fd::io(p, fds);
@@ -579,7 +579,7 @@ impl Files {
     }
 
     /// The calling process's descriptor table.
-    fn fds(&self, ctx: &Ctx) -> &'static Fds {
+    fn fds(&self, ctx: &Ctx<'_>) -> &'static Fds {
         let me = ctx.caller();
         let all = self.fds.borrow();
         *all.iter().find(|f| f.is_for(me)).expect("a process of these files (Files::share)")
@@ -588,7 +588,7 @@ impl Files {
     /// What `newfstatat` and `statx` describe: `path` (relative to `dirfd`,
     /// following links unless `AT_SYMLINK_NOFOLLOW`; a read of it), or
     /// with `AT_EMPTY_PATH` and an empty path the descriptor `dirfd`.
-    fn stat_at(&self, ctx: &mut Ctx, dirfd: FdNum, path: UserPtr<u8>, flags: u32) -> Result<Stat, Errno> {
+    fn stat_at(&self, ctx: &mut Ctx<'_>, dirfd: FdNum, path: UserPtr<u8>, flags: u32) -> Result<Stat, Errno> {
         if flags & AT_EMPTY_PATH != 0 && path.cstr(ctx, PATH_MAX)?.is_empty() {
             return Ok(self.fds(ctx).get(dirfd.raw())?.file.stat());
         }
@@ -800,7 +800,7 @@ impl Files {
     /// run decides again), the caller's run is aborted (retried, once its
     /// input is there again); else the caller gets `EIO`.
     #[doc(hidden)]
-    pub fn lost(&self, ctx: &mut Ctx, p: &[u8]) -> Errno {
+    pub fn lost(&self, ctx: &mut Ctx<'_>, p: &[u8]) -> Errno {
         purebin_machine::klog!("{}/{}: its bytes can't be had", purebin_machine::process::Label, alloc::string::String::from_utf8_lossy(p));
         if self.with_mount_at(p, |m| m.shows).is_some_and(|s| s.lost()) {
             ctx.caller().abort(INPUT_LOST);
@@ -954,7 +954,7 @@ struct Appender {
 }
 
 impl OpenFile for Appender {
-    fn write(&self, ctx: &mut Ctx, buf: &[u8], _off: usize) -> Result<usize, Errno> {
+    fn write(&self, ctx: &mut Ctx<'_>, buf: &[u8], _off: usize) -> Result<usize, Errno> {
         let layer = self.files.layer();
         layer.append(self.path.as_bytes(), buf).map_err(|e| limit_error(ctx, layer, e))?;
         Ok(buf.len())
@@ -1059,7 +1059,7 @@ pub const INPUT_LOST: &str = "an input's file can't be had, made again";
 /// Turns a file system error into the handler's error. One that came
 /// from a kernel limit (out of RAM) isn't the program's: its run is
 /// aborted ([`Process::abort`](purebin_machine::Process::abort)).
-fn limit_error(ctx: &mut Ctx, layer: &Ram, e: Errno) -> Errno {
+fn limit_error(ctx: &mut Ctx<'_>, layer: &Ram, e: Errno) -> Errno {
     if let Some(why) = layer.take_limit() {
         ctx.caller().abort(why);
     }
@@ -1070,7 +1070,7 @@ fn limit_error(ctx: &mut Ctx, layer: &Ram, e: Errno) -> Errno {
 /// Reads the path argument: absolute, relative to the current directory
 /// (`AT_FDCWD`), or relative to directory `dirfd` (joined to the path it
 /// was opened at).
-fn path_arg(files: &Files, ctx: &mut Ctx, dirfd: FdNum, path: UserPtr<u8>) -> Result<Cow<'static, [u8]>, Errno> {
+fn path_arg(files: &Files, ctx: &mut Ctx<'_>, dirfd: FdNum, path: UserPtr<u8>) -> Result<Cow<'static, [u8]>, Errno> {
     let p = path.cstr(ctx, PATH_MAX)?;
     if p.is_empty() {
         return Err(Errno::ENOENT);
@@ -1132,7 +1132,7 @@ pub mod handlers {
         pub fn chdir(this: &Files, ctx, path: UserPtr<u8>) -> SysResult {
             let w = this.walk(&path_arg(this, ctx, FdNum::AT_FDCWD, path)?, true)?;
             let node = w.node.ok_or(Errno::ENOENT)?;
-            if w.fs.stat(node).file_type() != crate::fd::S_IFDIR {
+            if w.fs.stat(node).file_type() != S_IFDIR {
                 return Err(Errno::ENOTDIR);
             }
             ctx.caller().set_cwd(w.full.as_bytes());

@@ -77,7 +77,7 @@ pub trait OpenFile: core::any::Any {
     }
     /// Writes at `off` (a seekable file; for `O_APPEND`, the layer passes
     /// the end) or to the stream. `EAGAIN`: no room yet.
-    fn write(&self, _ctx: &mut Ctx, _buf: &[u8], _off: usize) -> Result<usize, Errno> {
+    fn write(&self, _ctx: &mut Ctx<'_>, _buf: &[u8], _off: usize) -> Result<usize, Errno> {
         Err(Errno::EINVAL)
     }
     /// True if it has an offset (files, directories): `lseek`, `pread64`
@@ -87,7 +87,7 @@ pub trait OpenFile: core::any::Any {
         false
     }
     fn stat(&self) -> Stat;
-    fn truncate(&self, _ctx: &mut Ctx, _len: usize) -> Result<(), Errno> {
+    fn truncate(&self, _ctx: &mut Ctx<'_>, _len: usize) -> Result<(), Errno> {
         Err(Errno::EINVAL)
     }
     /// Fills `out` with `linux_dirent64` records from position `pos` in
@@ -197,7 +197,7 @@ impl Open {
     }
 
     /// `write`, never blocking (`EAGAIN`; see [`or_wait`](Self::or_wait)).
-    pub fn write(&self, ctx: &mut Ctx, buf: &[u8]) -> Result<usize, Errno> {
+    pub fn write(&self, ctx: &mut Ctx<'_>, buf: &[u8]) -> Result<usize, Errno> {
         self.writable()?;
         if !self.file.seekable() {
             return self.file.write(ctx, buf, 0);
@@ -219,7 +219,7 @@ impl Open {
 
     /// `pwrite64`: at `off` (the end, for `O_APPEND`, as on Linux),
     /// without moving the offset.
-    pub fn write_at(&self, ctx: &mut Ctx, buf: &[u8], off: usize) -> Result<usize, Errno> {
+    pub fn write_at(&self, ctx: &mut Ctx<'_>, buf: &[u8], off: usize) -> Result<usize, Errno> {
         self.writable()?;
         if !self.file.seekable() {
             return Err(Errno::ESPIPE);
@@ -253,7 +253,7 @@ impl Open {
     }
 
     /// `ftruncate`: needs a descriptor open for writing.
-    pub fn truncate(&self, ctx: &mut Ctx, len: usize) -> Result<(), Errno> {
+    pub fn truncate(&self, ctx: &mut Ctx<'_>, len: usize) -> Result<(), Errno> {
         self.writable().map_err(|_| Errno::EINVAL)?;
         self.file.truncate(ctx, len)
     }
@@ -261,7 +261,7 @@ impl Open {
     /// The result of an operation on this file, blocking instead of
     /// returning `EAGAIN` unless the descriptor is `O_NONBLOCK` (see
     /// [`wait_ready`]).
-    pub fn or_wait(&self, ctx: &mut Ctx, r: Result<usize, Errno>) -> Result<usize, Errno> {
+    pub fn or_wait(&self, ctx: &mut Ctx<'_>, r: Result<usize, Errno>) -> Result<usize, Errno> {
         match r {
             Err(Errno::EAGAIN) => wait_ready(ctx, self.nonblock(), self.file.readied_by_host()),
             r => r,
@@ -273,7 +273,7 @@ impl Open {
 /// blocks the thread until a descriptor's readiness changes ([`ready_key`])
 /// and runs the syscall again (the `Ok(0)` is never seen). `host`: only the
 /// host can end the wait ([`Ctx::block_for_host`]).
-pub fn wait_ready(ctx: &mut Ctx, nonblock: bool, host: bool) -> Result<usize, Errno> {
+pub fn wait_ready(ctx: &mut Ctx<'_>, nonblock: bool, host: bool) -> Result<usize, Errno> {
     if nonblock {
         return Err(Errno::EAGAIN);
     }
@@ -284,7 +284,7 @@ pub fn wait_ready(ctx: &mut Ctx, nonblock: bool, host: bool) -> Result<usize, Er
 /// Blocks the thread until a descriptor's readiness changes
 /// ([`ready_key`]) or `deadline`, then runs the syscall again. `host`:
 /// only the host can end the wait ([`Ctx::block_for_host`]).
-pub fn block_until_ready(ctx: &mut Ctx, deadline: Option<u64>, host: bool) {
+pub fn block_until_ready(ctx: &mut Ctx<'_>, deadline: Option<u64>, host: bool) {
     if host {
         ctx.block_for_host(ready_key(), deadline, OnWake::Restart);
     } else {
@@ -640,7 +640,7 @@ pub mod handlers {
     /// until one comes back short; returns the bytes done. An error after
     /// some bytes (a bad buffer, nothing more to read) ends it with what was
     /// done, as on Linux. Only the first buffer may block.
-    fn each_iovec(ctx: &mut Ctx, iov: UserPtr<IoVec>, iovcnt: usize, mut op: impl FnMut(&mut Ctx, UserPtr<u8>, usize, u64) -> Result<usize, Errno>) -> purebin_machine::SysResult {
+    fn each_iovec(ctx: &mut Ctx<'_>, iov: UserPtr<IoVec>, iovcnt: usize, mut op: impl FnMut(&mut Ctx<'_>, UserPtr<u8>, usize, u64) -> Result<usize, Errno>) -> purebin_machine::SysResult {
         check_iovecs(ctx, iov, iovcnt)?;
         let mut total = 0;
         for i in 0..iovcnt {
@@ -996,7 +996,7 @@ impl Fds {
     /// Writes the parts of shared writable file mappings within
     /// `addr..addr+len` back to their files (up to each file's size: past
     /// its end Linux has no page); with `forget`, they stop being mapped.
-    fn write_back(&self, ctx: &mut Ctx, addr: usize, len: usize, forget: bool) -> Result<(), Errno> {
+    fn write_back(&self, ctx: &mut Ctx<'_>, addr: usize, len: usize, forget: bool) -> Result<(), Errno> {
         let end = addr.checked_add(len).ok_or(Errno::EINVAL)?;
         let maps: Vec<_> = self.shared.borrow().iter().filter(|m| m.0 < end && addr < m.0 + m.1).cloned().collect();
         for (at, n, file, off) in maps {
@@ -1036,7 +1036,7 @@ pub struct Stat {
     pub ctime_nsec: i64,
     pub unused: [u32; 2],
 }
-const _: () = assert!(core::mem::size_of::<Stat>() == 128);
+const _: () = assert!(size_of::<Stat>() == 128);
 
 impl Stat {
     /// The file type (`S_IFREG`, `S_IFDIR`, ...): the mode's [`S_IFMT`] bits.
@@ -1134,7 +1134,7 @@ impl OpenFile for Stdin {
 struct Stdout(Rc<Terminal>);
 
 impl OpenFile for Stdout {
-    fn write(&self, _ctx: &mut Ctx, buf: &[u8], _off: usize) -> Result<usize, Errno> {
+    fn write(&self, _ctx: &mut Ctx<'_>, buf: &[u8], _off: usize) -> Result<usize, Errno> {
         purebin_machine::uart::write_bytes(buf);
         self.0.wrote(buf);
         Ok(buf.len())
@@ -1151,7 +1151,7 @@ impl OpenFile for Stdout {
 struct Stderr(Rc<Terminal>);
 
 impl OpenFile for Stderr {
-    fn write(&self, _ctx: &mut Ctx, buf: &[u8], _off: usize) -> Result<usize, Errno> {
+    fn write(&self, _ctx: &mut Ctx<'_>, buf: &[u8], _off: usize) -> Result<usize, Errno> {
         purebin_machine::console::write_stderr(buf);
         self.0.wrote(buf);
         Ok(buf.len())

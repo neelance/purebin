@@ -37,7 +37,7 @@ impl Subsystem for Graph {
         self.0.waits_outside()
     }
     /// Why each node the goals need failed ([`Node::failed`]).
-    fn failed(&self, report: &mut dyn FnMut(core::fmt::Arguments)) {
+    fn failed(&self, report: &mut dyn FnMut(core::fmt::Arguments<'_>)) {
         self.0.failures(report);
     }
 }

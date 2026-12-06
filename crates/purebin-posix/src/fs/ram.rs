@@ -52,7 +52,7 @@ use purebin_machine::syscall::{Ctx, Errno};
 
 /// A file or directory (see `fs/ram.rs`'s module docs).
 #[derive(Clone)]
-pub struct File {
+pub(super) struct File {
     path: Path,
     /// Its contents: embedded bytes, or frames it may share (a layer's
     /// copy, a published tree, a program's mapping); written in place
@@ -79,7 +79,7 @@ pub struct File {
 
 impl File {
     /// The normalized path (no leading `/`).
-    pub fn path(&self) -> &[u8] {
+    pub(super) fn path(&self) -> &[u8] {
         self.path.as_bytes()
     }
 
@@ -97,13 +97,13 @@ impl File {
     }
 
     /// The last path component (the name in its directory).
-    pub fn name(&self) -> &[u8] {
+    pub(super) fn name(&self) -> &[u8] {
         name_of(self.path())
     }
 }
 
 /// The entries of a [`Ram`] file system.
-pub struct Table {
+pub(super) struct Table {
     files: Vec<Option<File>>,
     /// The linked entries by path: lookups don't scan `files`.
     index: BTreeMap<Rc<[u8]>, usize>,
@@ -176,7 +176,7 @@ impl Table {
 
     /// Why the last failed operation failed, if it was a kernel limit (out
     /// of RAM). Clears it. Handlers abort the run (`Process::abort`).
-    pub fn take_limit(&mut self) -> Option<&'static str> {
+    pub(super) fn take_limit(&mut self) -> Option<&'static str> {
         self.limit.take()
     }
 
@@ -197,7 +197,7 @@ impl Table {
 
     /// Index of the file or directory at `path` (absolute, or relative to
     /// `/`); `ENOENT` if there is none, `ENOTDIR` if a parent is a file.
-    pub fn lookup(&self, path: &[u8]) -> Result<usize, Errno> {
+    pub(super) fn lookup(&self, path: &[u8]) -> Result<usize, Errno> {
         let p = Path::parse(path)?;
         let Some(found) = self.find(p.as_bytes()) else {
             // "a.txt/b" is ENOTDIR on Linux when a.txt is a file.
@@ -212,7 +212,7 @@ impl Table {
 
     /// Creates an empty file at `path` (which must not exist yet), and any
     /// missing parent directories.
-    pub fn create(&mut self, path: &[u8]) -> Result<usize, Errno> {
+    pub(super) fn create(&mut self, path: &[u8]) -> Result<usize, Errno> {
         let p = Path::parse(path)?;
         if p.as_bytes().is_empty() || names_directory(path) {
             return Err(Errno::EISDIR);
@@ -221,7 +221,7 @@ impl Table {
     }
 
     /// Creates a symbolic link at `path` (which must not exist yet) to `target`.
-    pub fn symlink(&mut self, path: &[u8], target: &[u8]) -> Result<usize, Errno> {
+    pub(super) fn symlink(&mut self, path: &[u8], target: &[u8]) -> Result<usize, Errno> {
         let p = Path::parse(path)?;
         if p.as_bytes().is_empty() || self.find(p.as_bytes()).is_some() {
             return Err(Errno::EEXIST);
@@ -231,7 +231,7 @@ impl Table {
 
     /// Creates a directory at `path` (`EEXIST` if anything is there), and any
     /// missing parent directories.
-    pub fn mkdir(&mut self, path: &[u8]) -> Result<usize, Errno> {
+    pub(super) fn mkdir(&mut self, path: &[u8]) -> Result<usize, Errno> {
         let p = Path::parse(path)?;
         if self.find(p.as_bytes()).is_some() {
             return Err(Errno::EEXIST);
@@ -287,7 +287,7 @@ impl Table {
     /// `..` (returned as `dir` itself and its parent, whose names aren't
     /// "." and ".."; callers name them). Entries created or removed during a
     /// listing may or may not show up, as on Linux.
-    pub fn read_dir(&self, dir: usize, pos: usize) -> Option<(usize, usize)> {
+    pub(super) fn read_dir(&self, dir: usize, pos: usize) -> Option<(usize, usize)> {
         let d = self.file(dir).path();
         match pos {
             0 => return Some((dir, 1)),
@@ -298,7 +298,7 @@ impl Table {
     }
 
     /// Removes the empty directory at `path` (`rmdir`).
-    pub fn rmdir(&mut self, path: &[u8]) -> Result<(), Errno> {
+    pub(super) fn rmdir(&mut self, path: &[u8]) -> Result<(), Errno> {
         let idx = self.lookup(path)?;
         // A layer's whiteouts in it go with it.
         let under = [self.file(idx).path(), b"/"].concat();
@@ -328,13 +328,13 @@ impl Table {
     }
 
     /// Counts an open file referring to file `idx` (see [`close_ref`](Self::close_ref)).
-    pub fn open_ref(&mut self, idx: usize) {
+    pub(super) fn open_ref(&mut self, idx: usize) {
         self.file_mut(idx).open += 1;
     }
 
     /// Ends an open file's reference to file `idx`; an unlinked file is
     /// gone once the last one ends.
-    pub fn close_ref(&mut self, idx: usize) {
+    pub(super) fn close_ref(&mut self, idx: usize) {
         let f = self.file_mut(idx);
         f.open -= 1;
         if !f.linked && f.open == 0 {
@@ -343,7 +343,7 @@ impl Table {
     }
 
     /// Reads file `idx` from `pos` into `buf`; `EISDIR` for a directory.
-    pub fn read_at(&self, idx: usize, pos: usize, buf: &mut [u8]) -> Result<usize, Errno> {
+    pub(super) fn read_at(&self, idx: usize, pos: usize, buf: &mut [u8]) -> Result<usize, Errno> {
         let f = self.file(idx);
         if f.dir {
             return Err(Errno::EISDIR);
@@ -352,7 +352,7 @@ impl Table {
     }
 
     /// The entry with index `idx` (from [`lookup`](Self::lookup)).
-    pub fn file(&self, idx: usize) -> &File {
+    pub(super) fn file(&self, idx: usize) -> &File {
         self.files[idx].as_ref().expect("bad file index")
     }
 
@@ -362,7 +362,7 @@ impl Table {
 
     /// Sets the length of file `idx`: shrinking drops the end, growing adds
     /// zeros. `EISDIR` for a directory.
-    pub fn truncate(&mut self, idx: usize, len: usize) -> Result<(), Errno> {
+    pub(super) fn truncate(&mut self, idx: usize, len: usize) -> Result<(), Errno> {
         let f = self.file_mut(idx);
         if f.dir {
             return Err(Errno::EISDIR);
@@ -377,7 +377,7 @@ impl Table {
 
     /// Removes file `path` from the namespace. Open descriptors keep
     /// working; the file is gone once the last one closes.
-    pub fn unlink(&mut self, path: &[u8]) -> Result<(), Errno> {
+    pub(super) fn unlink(&mut self, path: &[u8]) -> Result<(), Errno> {
         let idx = self.lookup(path)?;
         self.remove(idx);
         Ok(())
@@ -385,7 +385,7 @@ impl Table {
 
     /// Renames file `from` to `to`, replacing any file at `to` and creating
     /// missing parent directories.
-    pub fn rename(&mut self, from: &[u8], to: &[u8]) -> Result<(), Errno> {
+    pub(super) fn rename(&mut self, from: &[u8], to: &[u8]) -> Result<(), Errno> {
         let idx = self.lookup(from)?;
         let target = Path::parse(to)?;
         if let Ok(existing) = self.lookup(to)
@@ -406,7 +406,7 @@ impl Table {
 
     /// Writes `bytes` at `offset` in file `idx`, growing it (with zeros in
     /// any gap) as needed.
-    pub fn write_at(&mut self, idx: usize, offset: usize, bytes: &[u8]) -> Result<(), Errno> {
+    pub(super) fn write_at(&mut self, idx: usize, offset: usize, bytes: &[u8]) -> Result<(), Errno> {
         if bytes.is_empty() {
             return Ok(()); // a zero-length write never extends the file
         }
@@ -656,7 +656,7 @@ impl Ram {
     }
     /// Renames a file, replacing any file at `to`. Renaming a directory
     /// is UNSUPPORTED.
-    pub(super) fn rename(&self, ctx: &mut Ctx, from: &[u8], to: &[u8]) -> Result<(), Errno> {
+    pub(super) fn rename(&self, ctx: &mut Ctx<'_>, from: &[u8], to: &[u8]) -> Result<(), Errno> {
         let mut t = self.table.borrow_mut();
         if let Ok(f) = t.lookup(from)
             && t.file(f).dir
@@ -726,7 +726,7 @@ impl FileSystem for Ram {
 
 /// An open file or directory of a [`Ram`]. The entry stays alive while
 /// open, even after an unlink.
-pub struct RamFile {
+pub(super) struct RamFile {
     fs: &'static Ram,
     file: usize,
 }
@@ -753,7 +753,7 @@ impl OpenFile for RamFile {
         self.table().read_at(self.file, off, buf)
     }
 
-    fn write(&self, ctx: &mut Ctx, buf: &[u8], off: usize) -> Result<usize, Errno> {
+    fn write(&self, ctx: &mut Ctx<'_>, buf: &[u8], off: usize) -> Result<usize, Errno> {
         let r = self.table().write_at(self.file, off, buf);
         r.map_err(|e| super::limit_error(ctx, self.fs, e))?;
         Ok(buf.len())
@@ -767,7 +767,7 @@ impl OpenFile for RamFile {
         self.fs.stat(self.file)
     }
 
-    fn truncate(&self, ctx: &mut Ctx, len: usize) -> Result<(), Errno> {
+    fn truncate(&self, ctx: &mut Ctx<'_>, len: usize) -> Result<(), Errno> {
         let r = self.table().truncate(self.file, len);
         r.map_err(|e| super::limit_error(ctx, self.fs, e))
     }

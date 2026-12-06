@@ -31,7 +31,6 @@
 
 #![no_std]
 
-extern crate alloc;
 
 use purebin_run::Run;
 use purebin_dashboard::Dashboard;

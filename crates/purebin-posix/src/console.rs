@@ -97,7 +97,7 @@ const IOV_MAX: usize = 1024;
 /// Checks an iovec array before any I/O, like Linux: too many entries or a
 /// negative length is `EINVAL`, an unreadable array `EFAULT`. (The buffers
 /// themselves are only checked as they are used.)
-pub fn check_iovecs(ctx: &mut Ctx, iov: UserPtr<IoVec>, iovcnt: usize) -> Result<(), Errno> {
+pub fn check_iovecs(ctx: &mut Ctx<'_>, iov: UserPtr<IoVec>, iovcnt: usize) -> Result<(), Errno> {
     if iovcnt > IOV_MAX {
         return Err(Errno::EINVAL);
     }

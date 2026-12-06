@@ -92,7 +92,7 @@ impl Msg {
 
 /// A 9P2000.L client on one virtio queue, one request at a time.
 #[doc(hidden)]
-pub struct Client {
+pub(crate) struct Client {
     device: VirtIO9p<purebin_machine::virtio::Hal, MmioTransport<'static>>,
     /// The request being sent (header and body), reused.
     out: Vec<u8>,

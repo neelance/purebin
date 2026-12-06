@@ -230,7 +230,7 @@ pub struct SysInfo {
     pub mem_unit: u32,
     pub reserved: [u32; 1],
 }
-const _: () = assert!(core::mem::size_of::<SysInfo>() == 112);
+const _: () = assert!(size_of::<SysInfo>() == 112);
 
 handler! {
     /// `sysinfo(info)`: uptime since boot, the kernel's RAM (total and free,

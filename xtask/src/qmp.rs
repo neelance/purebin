@@ -6,14 +6,14 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 
-pub struct Qmp {
+pub(crate) struct Qmp {
     reader: BufReader<UnixStream>,
     writer: UnixStream,
 }
 
 impl Qmp {
     /// Connects to QEMU's `-qmp unix:<path>,server=on,wait=off` socket.
-    pub fn connect(socket: &Path) -> Result<Qmp, String> {
+    pub(crate) fn connect(socket: &Path) -> Result<Qmp, String> {
         let writer = UnixStream::connect(socket).map_err(|e| format!("QMP connect to {}: {e}", socket.display()))?;
         let reader = BufReader::new(writer.try_clone().map_err(|e| e.to_string())?);
         let mut qmp = Qmp { reader, writer };
@@ -32,7 +32,7 @@ impl Qmp {
     }
 
     /// Sends one command and waits for its reply, skipping events.
-    pub fn execute(&mut self, command: &str) -> Result<(), String> {
+    pub(crate) fn execute(&mut self, command: &str) -> Result<(), String> {
         writeln!(self.writer, "{command}").map_err(|e| format!("QMP: {e}"))?;
         loop {
             let line = self.read_line()?;
@@ -46,7 +46,7 @@ impl Qmp {
     }
 
     /// Copies `len` bytes of guest physical memory at `addr` into `file`.
-    pub fn pmemsave(&mut self, addr: u64, len: u64, file: &Path) -> Result<(), String> {
+    pub(crate) fn pmemsave(&mut self, addr: u64, len: u64, file: &Path) -> Result<(), String> {
         let file = json_string(&file.to_string_lossy());
         self.execute(&format!(
             r#"{{"execute":"pmemsave","arguments":{{"val":{addr},"size":{len},"filename":{file}}}}}"#
@@ -54,7 +54,7 @@ impl Qmp {
     }
 
     /// Ends QEMU. It may close the connection before replying.
-    pub fn quit(mut self) {
+    pub(crate) fn quit(mut self) {
         let _ = self.execute(r#"{"execute":"quit"}"#);
     }
 }

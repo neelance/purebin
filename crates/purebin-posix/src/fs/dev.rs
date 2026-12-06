@@ -72,7 +72,7 @@ impl OpenFile for DevFile {
             }
         }
     }
-    fn write(&self, _ctx: &mut Ctx, buf: &[u8], _off: usize) -> Result<usize, Errno> {
+    fn write(&self, _ctx: &mut Ctx<'_>, buf: &[u8], _off: usize) -> Result<usize, Errno> {
         if self.0 == 0 { Err(Errno::EISDIR) } else { Ok(buf.len()) }
     }
     fn stat(&self) -> Stat {

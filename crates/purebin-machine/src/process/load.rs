@@ -425,7 +425,7 @@ pub fn add_module(path: &[u8], base: usize, start: usize, end: usize) {
 pub struct Addr(pub u64);
 
 impl core::fmt::Display for Addr {
-    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "{:#x}", self.0)?;
         let a = self.0 as usize;
         let Some(table) = modules() else { return Ok(()) };

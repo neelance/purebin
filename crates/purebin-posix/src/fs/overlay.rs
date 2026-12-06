@@ -212,7 +212,7 @@ impl Files {
     /// Renames walked path `from` (it exists) to walked path `to`: within
     /// one mount (across mounts is `EXDEV`, as on Linux, even though both
     /// are written in the one layer).
-    pub(super) fn rename(&self, ctx: &mut Ctx, from: &Walked, to: &Walked) -> Result<(), Errno> {
+    pub(super) fn rename(&self, ctx: &mut Ctx<'_>, from: &Walked, to: &Walked) -> Result<(), Errno> {
         let mount = |w: &Walked| self.mount_at(w.full.as_bytes()).map(|(fs, ..)| fs as *const dyn FileSystem);
         if !core::ptr::addr_eq(mount(from)?, mount(to)?) {
             return Err(Errno::EXDEV);

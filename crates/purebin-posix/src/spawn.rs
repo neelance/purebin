@@ -310,7 +310,7 @@ const CLD_KILLED: i32 = 2;
 const SIGKILL: u32 = 9;
 
 /// Reads a NULL-terminated array of C strings (argv, envp).
-fn strings(ctx: &Ctx, at: UserPtr<u64>) -> Result<Vec<String>, Errno> {
+fn strings(ctx: &Ctx<'_>, at: UserPtr<u64>) -> Result<Vec<String>, Errno> {
     let mut out = Vec::new();
     if at.is_null() {
         return Ok(out);

@@ -177,7 +177,7 @@ const CHUNK_MAX: usize = 1 << 20;
 /// The action cache (see the [module docs](self)).
 pub struct Cache {
     /// The proxy to the remote cache.
-    remote: crate::remote::Remote,
+    remote: remote::Remote,
     /// Writes and reads under way ([`cycle`]).
     cycle: RefCell<Option<cycle::Cycle>>,
     /// Counters, for the summary.
@@ -336,7 +336,7 @@ impl Lookup {
 /// `net` is the harness's: one `Net` reaches the host). Panics if the
 /// kernel wasn't started by xtask.
 pub fn open(k: &mut purebin_machine::Kernel, net: &'static purebin_net::Net, _rec: &'static HostCache) -> &'static Cache {
-    let remote = crate::remote::Remote::start(k, net);
+    let remote = remote::Remote::start(k, net);
     let mut identity = purebin_machine::kernel_args::from_host(b"opt/purebin/identity").expect("cache: no kernel identity from xtask");
     identity.retain(|b| b.is_ascii_hexdigit());
     let c: &'static Cache = Box::leak(Box::new(Cache {
@@ -807,7 +807,7 @@ impl Cache {
             Some(false) => {}
         }
         let mut tree = TreeBuilder::new();
-        let path = |p: &[u8]| alloc::string::String::from_utf8_lossy(&[b"/", p].concat()).into_owned();
+        let path = |p: &[u8]| String::from_utf8_lossy(&[b"/", p].concat()).into_owned();
         let mut blobs: BTreeMap<Vec<u8>, Rc<Blob>> = BTreeMap::new();
         for (chunk, range) in &lines {
             let line = &chunk[range.clone()];

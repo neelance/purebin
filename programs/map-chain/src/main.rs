@@ -46,9 +46,9 @@ fn setup(k: &mut Kernel) {
             OPENAT  => files.openat(),
             MKDIRAT => files.mkdirat(),
         });
-    }).files("/bin", purebin_posix::fs::Tree::empty().file("/gen", purebin_machine::include_aligned!("../bin/gen")));
+    }).files("/bin", Tree::empty().file("/gen", purebin_machine::include_aligned!("../bin/gen")));
     // "size" (`user/size.c`): gen's output at `/`.
-    let size = Tool::new(k, "/bin/size", &["/"], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().file("/size", purebin_machine::include_aligned!("../bin/size")));
+    let size = Tool::new(k, "/bin/size", &["/"], c_syscalls).files("/bin", Tree::empty().file("/size", purebin_machine::include_aligned!("../bin/size")));
 
     // Per .def: gen on the input, then size on gen's output; only the
     // sizes are merged.

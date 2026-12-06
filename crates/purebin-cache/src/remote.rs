@@ -58,7 +58,7 @@ pub(crate) mod msg {
     use alloc::vec::Vec;
 
     #[derive(Clone, PartialEq, prost::Message)]
-    pub struct Digest {
+    pub(crate) struct Digest {
         #[prost(string, tag = "1")]
         pub hash: String,
         #[prost(int64, tag = "2")]
@@ -66,31 +66,31 @@ pub(crate) mod msg {
     }
 
     #[derive(Clone, PartialEq, prost::Message)]
-    pub struct Status {
+    pub(crate) struct Status {
         #[prost(int32, tag = "1")]
         pub code: i32,
     }
 
     #[derive(Clone, PartialEq, prost::Message)]
-    pub struct FindMissingBlobsRequest {
+    pub(crate) struct FindMissingBlobsRequest {
         #[prost(message, repeated, tag = "2")]
         pub blob_digests: Vec<Digest>,
     }
 
     #[derive(Clone, PartialEq, prost::Message)]
-    pub struct FindMissingBlobsResponse {
+    pub(crate) struct FindMissingBlobsResponse {
         #[prost(message, repeated, tag = "2")]
         pub missing_blob_digests: Vec<Digest>,
     }
 
     #[derive(Clone, PartialEq, prost::Message)]
-    pub struct BatchUpdateBlobsResponse {
+    pub(crate) struct BatchUpdateBlobsResponse {
         #[prost(message, repeated, tag = "1")]
         pub responses: Vec<UpdateResponse>,
     }
 
     #[derive(Clone, PartialEq, prost::Message)]
-    pub struct UpdateResponse {
+    pub(crate) struct UpdateResponse {
         #[prost(message, optional, tag = "1")]
         pub digest: Option<Digest>,
         #[prost(message, optional, tag = "2")]
@@ -98,19 +98,19 @@ pub(crate) mod msg {
     }
 
     #[derive(Clone, PartialEq, prost::Message)]
-    pub struct BatchReadBlobsRequest {
+    pub(crate) struct BatchReadBlobsRequest {
         #[prost(message, repeated, tag = "2")]
         pub digests: Vec<Digest>,
     }
 
     #[derive(Clone, PartialEq, prost::Message)]
-    pub struct BatchReadBlobsResponse {
+    pub(crate) struct BatchReadBlobsResponse {
         #[prost(message, repeated, tag = "1")]
         pub responses: Vec<ReadBlobResponse>,
     }
 
     #[derive(Clone, PartialEq, prost::Message)]
-    pub struct ReadBlobResponse {
+    pub(crate) struct ReadBlobResponse {
         #[prost(message, optional, tag = "1")]
         pub digest: Option<Digest>,
         #[prost(bytes = "vec", tag = "2")]
@@ -120,7 +120,7 @@ pub(crate) mod msg {
     }
 
     #[derive(Clone, PartialEq, prost::Message)]
-    pub struct ActionResult {
+    pub(crate) struct ActionResult {
         #[prost(bytes = "vec", tag = "5")]
         pub stdout_raw: Vec<u8>,
         #[prost(message, optional, tag = "6")]
@@ -128,7 +128,7 @@ pub(crate) mod msg {
     }
 
     #[derive(Clone, PartialEq, prost::Message)]
-    pub struct GetActionResultRequest {
+    pub(crate) struct GetActionResultRequest {
         #[prost(message, optional, tag = "2")]
         pub action_digest: Option<Digest>,
         #[prost(bool, tag = "3")]
@@ -136,7 +136,7 @@ pub(crate) mod msg {
     }
 
     #[derive(Clone, PartialEq, prost::Message)]
-    pub struct UpdateActionResultRequest {
+    pub(crate) struct UpdateActionResultRequest {
         #[prost(message, optional, tag = "2")]
         pub action_digest: Option<Digest>,
         #[prost(message, optional, tag = "3")]
@@ -144,20 +144,20 @@ pub(crate) mod msg {
     }
 
     #[derive(Clone, PartialEq, prost::Message)]
-    pub struct ReadRequest {
+    pub(crate) struct ReadRequest {
         #[prost(string, tag = "1")]
         pub resource_name: String,
     }
 
     #[derive(Clone, PartialEq, prost::Message)]
-    pub struct ReadResponse {
+    pub(crate) struct ReadResponse {
         #[prost(bytes = "vec", tag = "10")]
         pub data: Vec<u8>,
     }
 
     /// A `WriteRequest` but its data (field 10, added by hand).
     #[derive(Clone, PartialEq, prost::Message)]
-    pub struct WriteHead {
+    pub(crate) struct WriteHead {
         #[prost(string, tag = "1")]
         pub resource_name: String,
         #[prost(int64, tag = "2")]
@@ -167,7 +167,7 @@ pub(crate) mod msg {
     }
 
     #[derive(Clone, PartialEq, prost::Message)]
-    pub struct WriteResponse {
+    pub(crate) struct WriteResponse {
         #[prost(int64, tag = "1")]
         pub committed_size: i64,
     }
@@ -286,7 +286,7 @@ impl Reply {
 struct AnswerFile(RefCell<VecDeque<Vec<u8>>>);
 
 impl OpenFile for AnswerFile {
-    fn write(&self, _ctx: &mut purebin_machine::Ctx, buf: &[u8], _off: usize) -> Result<usize, Errno> {
+    fn write(&self, _ctx: &mut purebin_machine::Ctx<'_>, buf: &[u8], _off: usize) -> Result<usize, Errno> {
         let mut v = Vec::new();
         v.try_reserve_exact(buf.len()).map_err(|_| Errno::ENOMEM)?;
         v.extend_from_slice(buf);

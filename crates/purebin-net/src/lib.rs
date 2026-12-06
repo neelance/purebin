@@ -248,14 +248,14 @@ impl Net {
     /// the action cache) while it doesn't. Its tree is empty: the client
     /// reads the port, not files.
     pub fn serving(&'static self, port: u16, server: &'static dyn Server) -> &'static Serving {
-        Box::leak(Box::new(Serving { net: self, port, server, tree: core::cell::RefCell::new(purebin_posix::fs::Tree::empty()) }))
+        Box::leak(Box::new(Serving { net: self, port, server, tree: RefCell::new(purebin_posix::fs::Tree::empty()) }))
     }
 
     /// `root` with `/etc/hosts` (the allowed hosts' addresses), as a
     /// variable: ready once every name resolved (gvproxy's DNS, at boot).
     /// A tool's root or input: its runs execute once the names are known.
     pub fn with_hosts(&'static self, root: purebin_posix::fs::Tree) -> &'static dyn purebin_posix::fs::Var {
-        Box::leak(Box::new(WithHosts { net: self, root, tree: core::cell::OnceCell::new() }))
+        Box::leak(Box::new(WithHosts { net: self, root, tree: OnceCell::new() }))
     }
 
     /// `/etc/hosts` lines for the allowed hosts that resolved.
@@ -448,7 +448,7 @@ impl OpenFile for Socket {
         self.with_stream(|s| s.recv.recv(buf))
     }
 
-    fn write(&self, _ctx: &mut Ctx, buf: &[u8], _off: usize) -> Result<usize, Errno> {
+    fn write(&self, _ctx: &mut Ctx<'_>, buf: &[u8], _off: usize) -> Result<usize, Errno> {
         self.with_stream(|s| s.send.send(buf))
     }
 
@@ -513,7 +513,7 @@ impl Sockets {
     /// `shutdown`, `sendto`, `recvfrom`, `socketpair`. Reading and writing go through
     /// the descriptor table (`fds.read()`, ...), registered separately.
     #[track_caller]
-    pub fn register(&'static self, p: &purebin_machine::Process) {
+    pub fn register(&'static self, p: &Process) {
         purebin_machine::syscalls!(p, {
             SOCKET      => self.socket(),
             BIND        => self.bind(),
@@ -548,7 +548,7 @@ impl Sockets {
 
 /// Writes `addr` to a `sockaddr` buffer of `*len` bytes (truncated if
 /// shorter) and sets `*len` to its full size, as Linux does.
-fn put_addr(ctx: &mut Ctx, addr: Addr, out: UserPtr<u8>, len: UserPtr<u32>) -> Result<(), Errno> {
+fn put_addr(ctx: &mut Ctx<'_>, addr: Addr, out: UserPtr<u8>, len: UserPtr<u32>) -> Result<(), Errno> {
     if out.is_null() {
         return Ok(());
     }
@@ -948,7 +948,7 @@ pub struct Serving {
     port: u16,
     server: &'static dyn Server,
     /// The tree it last held (kept while what's served is the same).
-    tree: core::cell::RefCell<purebin_posix::fs::Tree>,
+    tree: RefCell<purebin_posix::fs::Tree>,
 }
 
 impl purebin_graph::Node for Serving {
@@ -988,7 +988,7 @@ impl purebin_posix::fs::Var for Serving {
 struct WithHosts {
     net: &'static Net,
     root: purebin_posix::fs::Tree,
-    tree: core::cell::OnceCell<purebin_posix::fs::Tree>,
+    tree: OnceCell<purebin_posix::fs::Tree>,
 }
 
 impl purebin_graph::Node for WithHosts {

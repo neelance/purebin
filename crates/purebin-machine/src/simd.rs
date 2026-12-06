@@ -88,7 +88,7 @@ __purebin_fp_load:
 "#
 );
 
-const _: () = assert!(core::mem::size_of::<FpState>() == 528);
+const _: () = assert!(size_of::<FpState>() == 528);
 
 unsafe extern "C" {
     fn __purebin_fp_save(fp: *mut FpState);

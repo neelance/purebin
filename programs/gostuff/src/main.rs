@@ -225,6 +225,6 @@ fn tool_syscalls(p: &'static Process, fds: &'static Fds, files: &'static Files) 
         UNLINKAT          => files.unlinkat(),
         FTRUNCATE         => fds.ftruncate(),
         // The linker preallocates its output; not supported (it goes on).
-        FALLOCATE         => |_ctx: &mut purebin_machine::syscall::Ctx, _args: [u64; 6]| -> purebin_machine::syscall::SysResult { Err(Errno::EOPNOTSUPP) },
+        FALLOCATE         => |_ctx: &mut purebin_machine::syscall::Ctx<'_>, _args: [u64; 6]| -> purebin_machine::syscall::SysResult { Err(Errno::EOPNOTSUPP) },
     });
 }

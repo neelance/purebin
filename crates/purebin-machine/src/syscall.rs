@@ -53,7 +53,7 @@ errnos! {
 pub type SysResult = Result<u64, Errno>;
 
 /// A syscall handler: gets the context and the six argument registers x0..x5.
-pub type Handler = fn(&mut Ctx, [u64; 6]) -> SysResult;
+pub type Handler = fn(&mut Ctx<'_>, [u64; 6]) -> SysResult;
 
 /// What [`Process::syscall`](crate::Process::syscall) accepts: a `fn` or a
 /// closure that is `Copy` and captures at most 16 bytes, e.g. a `&'static`
@@ -61,8 +61,8 @@ pub type Handler = fn(&mut Ctx, [u64; 6]) -> SysResult;
 /// (A trait alias: implemented for every such closure.) Not a wrapper
 /// type: a separate `Bound` type with `impl IntoHandler` broke closure
 /// type inference in every kernel.
-pub trait HandlerFn: Fn(&mut Ctx, [u64; 6]) -> SysResult + Copy + 'static {}
-impl<F: Fn(&mut Ctx, [u64; 6]) -> SysResult + Copy + 'static> HandlerFn for F {}
+pub trait HandlerFn: Fn(&mut Ctx<'_>, [u64; 6]) -> SysResult + Copy + 'static {}
+impl<F: Fn(&mut Ctx<'_>, [u64; 6]) -> SysResult + Copy + 'static> HandlerFn for F {}
 
 /// What a handler can see and touch.
 pub struct Ctx<'a> {
@@ -75,7 +75,7 @@ pub struct Ctx<'a> {
 impl Ctx<'_> {
     /// The process making the syscall.
     pub fn caller(&self) -> &'static crate::Process {
-        crate::process::current_process()
+        process::current_process()
     }
 
     /// For a case the handler deliberately doesn't support (a kernel
@@ -85,7 +85,7 @@ impl Ctx<'_> {
     /// unrelated (e.g. SQLite's "disk I/O error").
     ///
     /// `ctx.unsupported(Errno::EINVAL, format_args!("command {cmd}"))`
-    pub fn unsupported(&self, err: Errno, what: fmt::Arguments) -> Errno {
+    pub fn unsupported(&self, err: Errno, what: fmt::Arguments<'_>) -> Errno {
         let args = [self.frame.x[0], self.frame.x[1], self.frame.x[2], self.frame.x[3], self.frame.x[4], self.frame.x[5]];
         klog!("{}UNSUPPORTED: {} at pc {}, lr(x30) {}", process::Label, describe(self.nr, &args).as_str(), Addr(self.frame.pc - 4), Addr(self.frame.x[30]));
         klog!("  {what}; returning -{} ({}). Write a custom handler if the program needs this.", err.0, errno_name(err));
@@ -141,13 +141,13 @@ impl Ctx<'_> {
 
     /// Reads a plain value (e.g. a `#[repr(C)]` struct) from program memory.
     pub fn read_user<T: Copy>(&self, ptr: u64) -> Result<T, Errno> {
-        let b = self.user_bytes(ptr, core::mem::size_of::<T>() as u64)?;
+        let b = self.user_bytes(ptr, size_of::<T>() as u64)?;
         Ok(unsafe { (b.as_ptr() as *const T).read_unaligned() })
     }
 
     /// Writes a plain value into program memory.
     pub fn write_user<T: Copy>(&mut self, ptr: u64, value: T) -> Result<(), Errno> {
-        let b = self.user_bytes_mut(ptr, core::mem::size_of::<T>() as u64)?;
+        let b = self.user_bytes_mut(ptr, size_of::<T>() as u64)?;
         unsafe { (b.as_mut_ptr() as *mut T).write_unaligned(value) };
         Ok(())
     }
@@ -186,7 +186,7 @@ impl Ctx<'_> {
 
     /// Facts about the loaded program, exclusively while the returned
     /// guard lives (don't keep it across other calls into the kernel).
-    pub fn process(&mut self) -> crate::process::StateRef<'static, crate::process::ProcessInfo> {
+    pub fn process(&mut self) -> process::StateRef<'static, process::ProcessInfo> {
         process::current_process().state().map(|s| &mut s.process)
     }
 
@@ -502,7 +502,7 @@ fn preview(line: &mut Line, ptr: u64, limit: usize) {
 struct Upper<'a>(&'a str);
 
 impl fmt::Display for Upper<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.chars().try_for_each(|c| f.write_char(c.to_ascii_uppercase()))
     }
 }
@@ -515,13 +515,13 @@ pub(crate) const HANDLER_DATA: usize = 16;
 /// `purebin_posix::console::write`, `fds.read()`).
 #[derive(Clone, Copy)]
 pub(crate) struct Registered {
-    pub(crate) call: fn(&[usize; HANDLER_DATA / 8], &mut Ctx, [u64; 6]) -> SysResult,
+    pub(crate) call: fn(&[usize; HANDLER_DATA / 8], &mut Ctx<'_>, [u64; 6]) -> SysResult,
     pub(crate) data: [usize; HANDLER_DATA / 8],
     pub(crate) name: &'static str,
 }
 
 /// Calls the handler `F` stored in `data` by [`Kernel::syscall`].
-pub(crate) fn trampoline<F: HandlerFn>(data: &[usize; HANDLER_DATA / 8], ctx: &mut Ctx, args: [u64; 6]) -> SysResult {
+pub(crate) fn trampoline<F: HandlerFn>(data: &[usize; HANDLER_DATA / 8], ctx: &mut Ctx<'_>, args: [u64; 6]) -> SysResult {
     // SAFETY: `data` holds an `F` (written in `Kernel::syscall`); `F: Copy`,
     // so reading it out leaves nothing to drop.
     let f: F = unsafe { core::ptr::read(data.as_ptr() as *const F) };
@@ -555,7 +555,7 @@ macro_rules! syscalls {
 pub(crate) fn registered<F: HandlerFn>(handler: F) -> Registered {
     const {
         assert!(
-            core::mem::size_of::<F>() <= HANDLER_DATA && core::mem::align_of::<F>() <= 8,
+            size_of::<F>() <= HANDLER_DATA && align_of::<F>() <= 8,
             "a syscall handler may capture at most 16 bytes (e.g. two &'static references)"
         )
     };

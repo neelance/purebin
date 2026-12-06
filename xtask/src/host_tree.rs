@@ -55,7 +55,7 @@ use std::time::Instant;
 /// A host directory a kernel declares: where, its 9P tag, and, with only
 /// some of its files, what lists them.
 #[derive(Clone, PartialEq)]
-pub struct Dir {
+pub(crate) struct Dir {
     pub path: PathBuf,
     pub tag: String,
     pub lister: Option<Lister>,
@@ -63,7 +63,7 @@ pub struct Dir {
 
 /// The command a kernel names to list a directory's files.
 #[derive(Clone, PartialEq)]
-pub struct Lister {
+pub(crate) struct Lister {
     /// The command and its arguments; run in the directory, it prints the
     /// files' paths (relative), each ended by NUL. For some paths only,
     /// they are appended, each after `path_prefix`.
@@ -77,7 +77,7 @@ pub struct Lister {
 
 /// The directories being watched; stops watching and saves the hashes on
 /// drop.
-pub struct Watched {
+pub(crate) struct Watched {
     /// Each directory's watcher, and the thread applying its events (it
     /// ends once the watcher is dropped).
     watchers: Vec<(notify::RecommendedWatcher, std::thread::JoinHandle<()>)>,
@@ -100,7 +100,7 @@ static EARLY: Mutex<Option<Early>> = Mutex::new(None);
 /// Begins hashing and watching `shares` in the background (those the
 /// kernel's last build declared, while it's built again): [`start`] takes
 /// the result if the kernel declares the same.
-pub fn begin(shares: Vec<Dir>, cache_dir: &Path) {
+pub(crate) fn begin(shares: Vec<Dir>, cache_dir: &Path) {
     let (s, cache_dir) = (shares.clone(), cache_dir.to_path_buf());
     let thread = std::thread::spawn(move || scan_all(&s, &cache_dir));
     *EARLY.lock().unwrap() = Some((shares, thread));
@@ -109,7 +109,7 @@ pub fn begin(shares: Vec<Dir>, cache_dir: &Path) {
 /// Hashes the shared directories (each with its 9P tag), writes their
 /// listings into `cache_dir`'s `host-trees` and their roots into `tmp`'s
 /// `roots`, and watches them. Returns the two directories to share.
-pub fn start(shares: &[Dir], cache_dir: &Path, tmp: &Path) -> Result<(Watched, PathBuf, PathBuf), String> {
+pub(crate) fn start(shares: &[Dir], cache_dir: &Path, tmp: &Path) -> Result<(Watched, PathBuf, PathBuf), String> {
     let early = EARLY.lock().unwrap().take();
     let scanned = match early {
         Some((s, thread)) if s == shares => thread.join().map_err(|_| "host directories: the scan panicked".to_string())?,

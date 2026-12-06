@@ -59,7 +59,7 @@ pub trait Node {
     /// failure: a run's output after it failed), told to `report`; nothing
     /// if it will, or is. The kernel names these when it can't go on
     /// (its exit code 105, stopped behind a failure).
-    fn failed(&self, _report: &mut dyn FnMut(core::fmt::Arguments)) {}
+    fn failed(&self, _report: &mut dyn FnMut(core::fmt::Arguments<'_>)) {}
 }
 
 /// What a node's [`advance`](Node::advance) did.
@@ -296,7 +296,7 @@ fn step_in_pass(needed: &[&'static dyn Node]) -> Step {
 
 /// Tells `each` why each of `needed` failed ([`Node::failed`]): what keeps
 /// the goals from being reached.
-pub fn failures(needed: &[&'static dyn Node], each: &mut dyn FnMut(core::fmt::Arguments)) {
+pub fn failures(needed: &[&'static dyn Node], each: &mut dyn FnMut(core::fmt::Arguments<'_>)) {
     for node in needed {
         node.failed(each);
     }
@@ -363,7 +363,7 @@ impl Evaluator {
     }
 
     /// Tells `each` why each node the goals need failed ([`failures`]).
-    pub fn failures(&self, each: &mut dyn FnMut(core::fmt::Arguments)) {
+    pub fn failures(&self, each: &mut dyn FnMut(core::fmt::Arguments<'_>)) {
         self.with_needed(|needed| failures(needed, each))
     }
 }

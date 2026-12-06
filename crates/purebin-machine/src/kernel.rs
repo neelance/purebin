@@ -54,7 +54,7 @@ impl<T: Copy> Table<T> {
     /// Adds `v` also after setup (processes made at run time); its index.
     pub(crate) fn grow(&mut self, v: T) -> usize {
         if self.len == self.cap {
-            let size = core::mem::size_of::<T>();
+            let size = size_of::<T>();
             let cap = (self.cap * 2).max(crate::mmu::PAGE_SIZE / size);
             let ptr = crate::mmu::alloc_contiguous(cap * size).expect("out of memory for the kernel's tables") as *mut T;
             if self.cap > 0 {
@@ -223,7 +223,7 @@ pub(crate) fn leak_in_frames<T: 'static>(value: T) -> &'static T {
 
 /// Uninitialized memory for a `T` from the page allocator (never freed).
 pub(crate) fn alloc_frames<T>(what: &str) -> *mut T {
-    let addr = crate::mmu::alloc_contiguous(core::mem::size_of::<T>()).unwrap_or_else(|| panic!("out of memory for {what}"));
+    let addr = crate::mmu::alloc_contiguous(size_of::<T>()).unwrap_or_else(|| panic!("out of memory for {what}"));
     addr as *mut T
 }
 

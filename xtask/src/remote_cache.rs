@@ -18,7 +18,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// The running bazel-remote: its gRPC and HTTP ports.
-pub struct Remote {
+pub(crate) struct Remote {
     pub grpc: u16,
     http: u16,
 }
@@ -27,7 +27,7 @@ static REMOTE: OnceLock<Result<Remote, String>> = OnceLock::new();
 static CHILD: Mutex<Option<Child>> = Mutex::new(None);
 
 /// The remote cache, started on first use.
-pub fn get(cache_dir: &Path) -> Result<&'static Remote, String> {
+pub(crate) fn get(cache_dir: &Path) -> Result<&'static Remote, String> {
     REMOTE.get_or_init(|| start(cache_dir)).as_ref().map_err(Clone::clone)
 }
 
@@ -65,7 +65,7 @@ fn start(cache_dir: &Path) -> Result<Remote, String> {
 }
 
 /// Stops bazel-remote, if started.
-pub fn stop() {
+pub(crate) fn stop() {
     if let Some(mut c) = CHILD.lock().unwrap().take() {
         let _ = c.kill();
         let _ = c.wait();
@@ -86,12 +86,12 @@ impl Remote {
     }
 
     /// True if entry `path` (`cas/<hash>`, `ac/<key>`) is there.
-    pub fn has(&self, path: &str) -> Result<bool, String> {
+    pub(crate) fn has(&self, path: &str) -> Result<bool, String> {
         Ok(self.request("HEAD", &format!("/{path}"), &[])? == 200)
     }
 
     /// Puts entry `path` with `data`, unless it's there.
-    pub fn put(&self, path: &str, data: &[u8]) -> Result<(), String> {
+    pub(crate) fn put(&self, path: &str, data: &[u8]) -> Result<(), String> {
         if self.has(path)? {
             return Ok(());
         }

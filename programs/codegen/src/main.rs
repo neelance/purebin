@@ -61,7 +61,7 @@ fn setup(k: &mut Kernel) {
             OPENAT  => files.openat(),
             MKDIRAT => files.mkdirat(),
         });
-    }).files("/bin", purebin_posix::fs::Tree::empty().file("/codegen", purebin_machine::include_aligned!("../bin/gen")));
+    }).files("/bin", Tree::empty().file("/codegen", purebin_machine::include_aligned!("../bin/gen")));
     let step = purebin_map::Map::new("codegen", input, move |tree, g| {
         for path in purebin_map::files(tree).iter().filter(|p| p.ends_with(".def")) {
             let run = g.run(generate, &[path], &[input.into()]);

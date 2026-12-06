@@ -244,7 +244,7 @@ pub mod handlers {
                 return Err(Errno::EINVAL);
             }
             let words = nfds.div_ceil(64);
-            let read_set = |set: UserPtr<u64>, ctx: &Ctx| -> Result<Vec<u64>, Errno> {
+            let read_set = |set: UserPtr<u64>, ctx: &Ctx<'_>| -> Result<Vec<u64>, Errno> {
                 (0..words).map(|i| if set.is_null() { Ok(0) } else { set.add(i).read(ctx) }).collect()
             };
             let (want_r, want_w) = (read_set(readfds, ctx)?, read_set(writefds, ctx)?);
@@ -316,7 +316,7 @@ impl OpenFile for EventFd {
         Ok(8)
     }
 
-    fn write(&self, _ctx: &mut Ctx, buf: &[u8], _off: usize) -> Result<usize, Errno> {
+    fn write(&self, _ctx: &mut Ctx<'_>, buf: &[u8], _off: usize) -> Result<usize, Errno> {
         let add = u64::from_le_bytes(buf.get(..8).ok_or(Errno::EINVAL)?.try_into().unwrap());
         if add == u64::MAX {
             return Err(Errno::EINVAL);

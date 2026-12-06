@@ -57,7 +57,7 @@ impl Write for Console {
     }
 }
 
-pub fn _print(args: fmt::Arguments) {
+pub fn _print(args: fmt::Arguments<'_>) {
     let _ = Console.write_fmt(args);
 }
 

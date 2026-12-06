@@ -1251,7 +1251,7 @@ fn check_no_fp(kernel: &Records) -> Result<Option<String>, String> {
         .filter(|(_, n)| !n.is_empty() && !n.starts_with('$'))
         .collect();
     funcs.sort();
-    let mut found: std::collections::BTreeMap<String, usize> = Default::default();
+    let mut found: BTreeMap<String, usize> = Default::default();
     for section in file.sections().filter(|s| s.kind() == SectionKind::Text) {
         let data = section.data().map_err(|e| e.to_string())?;
         for (i, word) in data.chunks_exact(4).enumerate() {

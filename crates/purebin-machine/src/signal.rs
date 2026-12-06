@@ -215,7 +215,7 @@ pub(crate) fn deliver(frame: &mut TrapFrame, sig: u32, blocked: u64) -> Option<u
 /// `rt_sigreturn()`: back from a handler, its frame at the stack
 /// pointer: the registers and blocked signals it holds come back.
 /// `EFAULT` ends the process (`SIGSEGV`), as Linux would.
-pub fn rt_sigreturn(ctx: &mut Ctx) -> SysResult {
+pub fn rt_sigreturn(ctx: &mut Ctx<'_>) -> SysResult {
     let base = ctx.frame.sp;
     let p = ctx.caller();
     let Some(f) = (base & 15 == 0).then(|| user_mut(base, FRAME_RECORD)).flatten() else {

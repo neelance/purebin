@@ -22,7 +22,7 @@ use std::process::Command;
 const STAMP: &str = ".built";
 
 /// Builds every `bin/` whose sources changed since it was built.
-pub fn build_all() -> Result<(), String> {
+pub(crate) fn build_all() -> Result<(), String> {
     let root = root();
     let mut stale = Vec::new();
     for parent in ["programs", "crates"] {

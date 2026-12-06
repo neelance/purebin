@@ -205,7 +205,7 @@ pub(crate) struct ProcessState {
     /// Where its run is.
     pub(crate) life: Life,
     /// Code mapped from files, for reports (see [`process::Addr`](crate::process::Addr)).
-    pub(crate) modules: crate::process::Modules,
+    pub(crate) modules: Modules,
     /// Its working directory (normalized, no leading `/`), as `chdir` left
     /// it: a child starts there ([`fork`](Process::fork)), an `execve`
     /// keeps it. `Files` made in the process's setup start there.
@@ -239,7 +239,7 @@ impl ProcessState {
             addr_of_mut!((*s).pid).write(0);
             addr_of_mut!((*s).space).write(usize::MAX); // none until it launches
             addr_of_mut!((*s).life).write(Life::Running); // a process made at run time runs at once
-            crate::process::Modules::init(addr_of_mut!((*s).modules));
+            Modules::init(addr_of_mut!((*s).modules));
             addr_of_mut!((*s).cwd).write(&[]);
         }
     }
@@ -354,7 +354,7 @@ impl Process {
             }
             s.space = crate::mmu::new_space();
             s.life = Life::Running;
-            s.modules = crate::process::Modules::new();
+            s.modules = Modules::new();
             (s.index, s.pid)
         };
         let Some(elf) = self.program().binary_for(self) else {
@@ -362,7 +362,7 @@ impl Process {
             return;
         };
         switch_process(index);
-        let frame = crate::process::load_program(self, &elf);
+        let frame = load_program(self, &elf);
         crate::thread::spawn_main(frame, index, pid);
         // Back to the caller's address space, if it was another process.
         if let Some(c) = caller.filter(|&c| c != index && get().processes.get(c).is_some_and(|p| p.try_state().is_some_and(|s| s.life == Life::Running && !s.released))) {
@@ -573,7 +573,7 @@ pub(crate) fn switch_process(index: usize) {
 pub(crate) struct LabelOf(pub usize);
 
 impl core::fmt::Display for LabelOf {
-    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match get().processes.get(self.0) {
             Some(p) if several_processes() => write!(f, "[{}] ", p.name()),
             _ => Ok(()),
@@ -586,7 +586,7 @@ impl core::fmt::Display for LabelOf {
 pub struct Label;
 
 impl core::fmt::Display for Label {
-    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         if several_processes() { write!(f, "[{}] ", current_process().name()) } else { Ok(()) }
     }
 }
@@ -784,7 +784,7 @@ pub struct Snapshot {
     envp: Option<alloc::vec::Vec<alloc::string::String>>,
     cwd: alloc::boxed::Box<[u8]>,
     info: ProcessInfo,
-    modules: crate::process::Modules,
+    modules: Modules,
     /// A copy of its memory, which no process runs in.
     space: usize,
     threads: alloc::vec::Vec<crate::thread::Saved>,

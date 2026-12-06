@@ -101,7 +101,7 @@ impl<T> Clone for UserPtr<T> {
 impl<T> Copy for UserPtr<T> {}
 
 impl<T> core::fmt::Debug for UserPtr<T> {
-    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "UserPtr({:#x})", self.addr)
     }
 }
@@ -128,36 +128,36 @@ impl<T> UserPtr<T> {
 
     /// The pointer `n` elements further on.
     pub fn add(self, n: usize) -> Self {
-        UserPtr::new(self.addr.wrapping_add((n * core::mem::size_of::<T>()) as u64))
+        UserPtr::new(self.addr.wrapping_add((n * size_of::<T>()) as u64))
     }
 }
 
 impl<T: Copy> UserPtr<T> {
     /// Reads the value (e.g. a `#[repr(C)]` struct).
-    pub fn read(self, ctx: &Ctx) -> Result<T, Errno> {
+    pub fn read(self, ctx: &Ctx<'_>) -> Result<T, Errno> {
         ctx.read_user(self.addr)
     }
 
     /// Writes the value.
-    pub fn write(self, ctx: &mut Ctx, value: T) -> Result<(), Errno> {
+    pub fn write(self, ctx: &mut Ctx<'_>, value: T) -> Result<(), Errno> {
         ctx.write_user(self.addr, value)
     }
 }
 
 impl UserPtr<u8> {
     /// The `len` bytes starting here.
-    pub fn bytes(self, ctx: &Ctx, len: usize) -> Result<&'static [u8], Errno> {
+    pub fn bytes(self, ctx: &Ctx<'_>, len: usize) -> Result<&'static [u8], Errno> {
         ctx.user_bytes(self.addr, len as u64)
     }
 
     /// The `len` bytes starting here, writable.
-    pub fn bytes_mut(self, ctx: &mut Ctx, len: usize) -> Result<&'static mut [u8], Errno> {
+    pub fn bytes_mut(self, ctx: &mut Ctx<'_>, len: usize) -> Result<&'static mut [u8], Errno> {
         ctx.user_bytes_mut(self.addr, len as u64)
     }
 
     /// A NUL-terminated string (without the NUL), at most `max` bytes
     /// (longer: `ENAMETOOLONG`).
-    pub fn cstr(self, ctx: &Ctx, max: usize) -> Result<&'static [u8], Errno> {
+    pub fn cstr(self, ctx: &Ctx<'_>, max: usize) -> Result<&'static [u8], Errno> {
         ctx.user_cstr(self.addr, max)
     }
 }

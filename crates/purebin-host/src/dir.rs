@@ -58,7 +58,7 @@ use crate::p9::Client;
 
 /// How often (ms) a host directory's root is read while the kernel
 /// polls, at most.
-pub const CHECK_MS: u64 = 100;
+pub(crate) const CHECK_MS: u64 = 100;
 
 /// A host directory declared by [`host_dir!`](crate::host_dir): the record
 /// xtask finds in the kernel image. The source file that declared it

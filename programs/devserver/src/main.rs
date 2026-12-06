@@ -74,7 +74,7 @@ fn setup(k: &mut Kernel) {
         purebin_net::Sockets::new(s.net, fds).register(p);
         purebin_posix::process::startup(p);
         purebin_posix::fd::io(p, fds);
-    }).files("/bin", purebin_posix::fs::Tree::empty().file("/fetch", purebin_machine::include_aligned!("../bin/fetch")));
+    }).files("/bin", Tree::empty().file("/fetch", purebin_machine::include_aligned!("../bin/fetch")));
     fetch.stdout_to("/response");
     let serving = s.net.serving(8080, s.server);
     let get = fetch.run(&[], &[serving.into()]);

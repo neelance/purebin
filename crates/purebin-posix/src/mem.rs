@@ -42,7 +42,7 @@ pub const STACK_GAP: usize = 256 << 20;
 /// Picks the address for a new anonymous mapping of `len` bytes (page-aligned)
 /// and reserves it as demand-zero memory. `ENOMEM` if it would come within
 /// [`STACK_GAP`] of the stack.
-fn alloc_range(ctx: &mut purebin_machine::Ctx, len: usize) -> Result<usize, Errno> {
+fn alloc_range(ctx: &mut purebin_machine::Ctx<'_>, len: usize) -> Result<usize, Errno> {
     let mut p = ctx.process();
     let addr = p.mmap_next;
     let end = addr.checked_add(len).ok_or(Errno::ENOMEM)?;
@@ -126,7 +126,7 @@ handler! {
 /// `MAP_FIXED_NOREPLACE` (`EEXIST` if anything is there), otherwise where
 /// `alloc_range` puts it. Demand-zero. `ENOMEM` unless it fits in free RAM
 /// (`PROT_NONE` mappings are free). Returns the address.
-pub fn map_anonymous(ctx: &mut purebin_machine::Ctx, addr: usize, len: usize, prot: u32, flags: u32) -> Result<usize, Errno> {
+pub fn map_anonymous(ctx: &mut purebin_machine::Ctx<'_>, addr: usize, len: usize, prot: u32, flags: u32) -> Result<usize, Errno> {
     if len == 0 {
         return Err(Errno::EINVAL);
     }
@@ -156,7 +156,7 @@ pub fn map_anonymous(ctx: &mut purebin_machine::Ctx, addr: usize, len: usize, pr
 /// Zeroes the touched pages in `start..end` (page-aligned). Pages not
 /// touched yet are zero anyway; a shared page gets a fresh zeroed one
 /// (zeroing it in place would copy it first).
-fn zero_pages(ctx: &mut purebin_machine::Ctx, start: usize, end: usize) -> Result<(), Errno> {
+fn zero_pages(ctx: &mut purebin_machine::Ctx<'_>, start: usize, end: usize) -> Result<(), Errno> {
     for page in (start..end).step_by(PAGE_SIZE) {
         if mmu::is_shared(page) {
             mmu::replace_with_zero_page(page);

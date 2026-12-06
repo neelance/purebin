@@ -38,7 +38,7 @@ pub(crate) fn final_status() -> Option<u32> {
 /// Tells `each` why the subsystems can't reach what they keep ready
 /// ([`Subsystem::failed`](crate::Subsystem::failed)): what keeps the exit
 /// code from being known.
-pub(crate) fn failures(each: &mut dyn FnMut(core::fmt::Arguments)) {
+pub(crate) fn failures(each: &mut dyn FnMut(core::fmt::Arguments<'_>)) {
     for s in subsystems() {
         s.failed(each);
     }

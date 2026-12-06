@@ -313,7 +313,7 @@ impl Node for Reader {
         each(self.0);
     }
     /// The map's evaluation has no tree (a run failed).
-    fn failed(&self, report: &mut dyn FnMut(core::fmt::Arguments)) {
+    fn failed(&self, report: &mut dyn FnMut(core::fmt::Arguments<'_>)) {
         if self.0.ready()
             && let Some(Err(why)) = &*self.0.result.borrow()
         {
@@ -341,7 +341,7 @@ impl Var for Reader {
     fn used(&self) {
         let runs: Vec<&'static Run> = self.0.runs.borrow().values().copied().collect();
         for r in runs {
-            purebin_posix::fs::Var::used(r.output());
+            Var::used(r.output());
         }
     }
 }

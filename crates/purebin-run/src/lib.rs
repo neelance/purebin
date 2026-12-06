@@ -108,8 +108,8 @@ impl In {
 }
 
 /// A tree: a variable that always holds it.
-impl From<purebin_posix::fs::Tree> for In {
-    fn from(tree: purebin_posix::fs::Tree) -> In {
+impl From<Tree> for In {
+    fn from(tree: Tree) -> In {
         In(tree.var())
     }
 }
@@ -487,7 +487,7 @@ impl Run {
         // the tool's root and own files (the harness's: a labelled tool's
         // records are kept across kernels; an embedded binary among them):
         // what they show now in the ways it read them.
-        let own: Vec<&'static dyn purebin_posix::fs::Var> = self.tool.root_base().into_iter().chain(self.tool.own_files().into_iter().map(|(_, v)| v)).collect();
+        let own: Vec<&'static dyn Var> = self.tool.root_base().into_iter().chain(self.tool.own_files().into_iter().map(|(_, v)| v)).collect();
         let observe = |shapes: &[Set]| -> Option<Vec<Set>> {
             if shapes.len() != inputs.len() + own.len() {
                 return None;
@@ -716,7 +716,7 @@ impl Node for RunOutput {
         each(self.0);
     }
     /// Its run failed (for its inputs as they are).
-    fn failed(&self, report: &mut dyn FnMut(core::fmt::Arguments)) {
+    fn failed(&self, report: &mut dyn FnMut(core::fmt::Arguments<'_>)) {
         if let Some((status, _)) = self.0.outcome().filter(|(status, _)| *status != 0) {
             report(format_args!("`{}` ({}) failed (exit {status})", self.0.label(), self.0.tool.name));
         }
