@@ -1,6 +1,6 @@
 //! The file tree: a program (`bin/files`, from `user/`: Rust std, static)
-//! that serves a page browsing the trees the harness shows it, refreshing
-//! itself once a second, on [`PORT`] in a `Net`.
+//! serving a page on [`PORT`] in a `Net` that browses the trees the harness
+//! shows it. The page refreshes itself once a second.
 //!
 //! ```ignore
 //! let tree = purebin_dashboard_files::serve(k, net);
@@ -10,9 +10,9 @@
 //! ```
 //!
 //! It sees only what it's shown: each tree is mounted read-only at
-//! `/srv/<name>` in its own file system, and its syscall table has
-//! sockets in the `Net` (to serve), reading files and directories, and
-//! what Rust's runtime needs to start. Nothing else.
+//! `/srv/<name>` in its own file system. Its syscall table has sockets in
+//! the `Net` to serve, reading files and directories, and what Rust's
+//! runtime needs to start. Nothing else.
 
 #![no_std]
 
@@ -33,11 +33,11 @@ use purebin_posix::process;
 /// The file tree's port in its network namespace.
 pub const PORT: u16 = 7001;
 
-/// The file tree program (see the [module docs](self)).
+/// The file tree program.
 pub struct FileTree {
     net: &'static Net,
     files: &'static Files,
-    /// What it shows, at each path: what it serves is a function of it.
+    /// What it shows, at each path. What it serves is a function of it.
     shown: RefCell<Vec<(&'static str, Mounted)>>,
 }
 
@@ -75,9 +75,9 @@ pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static FileTree {
 }
 
 impl FileTree {
-    /// Shows a file system or a variable (an output, a map's result:
-    /// its current tree) read-only as the top-level directory `at` (e.g.
-    /// `"/node_modules"`).
+    /// Shows a file system, or a variable's current tree (an output, a
+    /// map's result), read-only as the top-level directory `at`
+    /// (`"/node_modules"`, say).
     pub fn show(&self, at: &'static str, fs: impl Into<Mounted>) -> &Self {
         assert!(
             at.starts_with('/') && at.len() > 1 && !at[1..].contains('/'),
@@ -99,9 +99,9 @@ impl FileTree {
     }
 }
 
-/// It serves the trees it shows: its answers change exactly when one of
-/// them does (a file system shown that isn't a variable counts by which
-/// one it is). A client's run takes `net.serving(PORT, tree)`.
+/// It serves the trees it shows, so its answers change exactly when one of
+/// them does. A file system shown that isn't a variable counts by which one
+/// it is. A client's run takes `net.serving(PORT, tree)`.
 impl Server for FileTree {
     fn serving(&self) -> bool {
         true

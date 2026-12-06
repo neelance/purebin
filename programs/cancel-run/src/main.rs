@@ -1,12 +1,13 @@
-//! Kernel for runs whose inputs change while they execute. Two runs of
-//! the tool "join" (`bin/join`: reads `/src/a.txt`, sleeps 50 ms, reads
-//! `/src/b.txt`, writes both to `/out.txt`), each on a source of its
-//! own. While each sleeps, the harness edits its source: for one the file
-//! it has read (`a.txt`): its execution is cancelled and the run executes
-//! again; for the other the file it hasn't read yet (`b.txt`): its
-//! execution goes on (reading `b.txt` as it was when it started), and once
-//! it ended its result doesn't hold for the source as it is, so the run
-//! executes again. See NOTES.md.
+//! Kernel for runs whose inputs change while they execute. Two runs of the
+//! tool "join" (`bin/join`: reads `/src/a.txt`, sleeps 50 ms, reads
+//! `/src/b.txt`, writes both to `/out.txt`), each on a source of its own.
+//! While each sleeps, the harness edits its source.
+//!
+//! For one it edits the file the run has read (`a.txt`): its execution is
+//! cancelled and the run executes again. For the other it edits the file
+//! the run hasn't read yet (`b.txt`): the execution goes on, reading
+//! `b.txt` as it was when it started. Once it ended, its result doesn't
+//! hold for the source as it is, so the run executes again. See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -25,7 +26,7 @@ use purebin_timeline::Timeline;
 
 purebin_machine::entry!(setup);
 
-/// The tool "join"; its root is a scratch tree.
+/// The tool "join".
 fn join(k: &mut Kernel) -> &'static Tool {
     Tool::new(k, "/bin/join", &["/src"], |p, fds, files| {
         process::startup(p);
@@ -43,9 +44,9 @@ fn join(k: &mut Kernel) -> &'static Tool {
     )
 }
 
-/// Moves `src` to its next version once `run`'s first execution has read
-/// `a.txt` (it said so) and sleeps: an edit while it executes. A goal.
-/// Notes whether the execution runs on its inputs as they are
+/// A goal that moves `src` to its next version once `run`'s first
+/// execution has read `a.txt` (it said so) and sleeps: an edit while it
+/// executes. Notes whether the execution runs on its inputs as they are
 /// (`execution_ready`) before and right after the edit.
 struct EditWhileRunning {
     run: &'static Run,

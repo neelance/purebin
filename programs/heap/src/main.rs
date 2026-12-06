@@ -1,5 +1,6 @@
-//! Test of the kernel heap (`purebin_machine::heap`): runs no Linux program, only
-//! kernel code in `setup` that allocates, frees and reuses memory. See NOTES.md.
+//! Test of the kernel heap (`purebin_machine::heap`): runs no Linux
+//! program, only kernel code in `setup` that allocates, frees and reuses
+//! memory. See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -43,8 +44,8 @@ fn setup(_k: &mut Kernel) {
     println!("vec of {} has sum {sum}", v.len());
     let pages_at = v.as_ptr();
     drop(v);
-    // Freed pages are reused, first fit (the lowest freed run: one the Vec
-    // grew out of, or its last), not never-used RAM (above them all).
+    // Freed pages are reused, first fit: the lowest freed run (one the Vec
+    // grew out of, or its last), not never-used RAM above them all.
     let w: Vec<u8> = Vec::with_capacity(8192);
     println!("pages reused: {}", w.as_ptr() as usize <= pages_at as usize);
     drop(w);

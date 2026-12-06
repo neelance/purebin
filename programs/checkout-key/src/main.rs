@@ -1,10 +1,11 @@
 //! Kernel for runs over a git checkout: the same tool runs over two
-//! commits of one repository (one has a file the other hasn't). A commit
+//! commits of one repository, one with a file the other hasn't. A commit
 //! isn't part of the kernel image when it's given at boot or resolved from
-//! a branch, so the cache key must hold what a run read of the tree: the second run must not be the first one's cache
-//! hit. A third run over the branch master (resolved by git as of the
-//! world, by default the boot time) is
-//! the first one's cache hit, once its tree is there. See NOTES.md.
+//! a branch, so the cache key must hold what a run read of the tree: the
+//! second run must not be the first one's cache hit. A third run, over the
+//! branch master resolved by git as of the world (by default the boot
+//! time), is the first one's cache hit once its tree is there. See
+//! NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -34,12 +35,12 @@ fn setup(k: &mut Kernel) {
     // master: README only; the `test` branch's commit adds CONTRIBUTING.md.
     let master = git.checkout(URL, "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d");
     let test = git.checkout(URL, "b3cbd5bbd7e81436d2eee04537ea2b4c0cad4cdf");
-    // The branch master, resolved as of the world (by default the boot
-    // time: at every boot), to master's commit. The run must decide once
-    // the tree is there, not before: then it's a's cache hit.
+    // The branch master, resolved to master's commit as of the world (by
+    // default the boot time, so at every boot). The run must decide once
+    // the tree is there, not before; then it's a's cache hit.
     let branch = git.checkout(URL, git.resolve(URL, "master", purebin_run::world()));
-    // "show" (`user/show.c`): the files of the tree at `/src` (it starts
-    // once the checkout is there); its root a scratch tree.
+    // "show" (`user/show.c`) prints the files of the tree at `/src`. It
+    // starts once the checkout is there.
     let show = Tool::new(k, "/bin/show", &["/src"], c_syscalls).files(
         "/bin",
         Tree::empty().file("/show", purebin_machine::include_aligned!("../bin/show")),
@@ -47,7 +48,7 @@ fn setup(k: &mut Kernel) {
     let a = show.run(&[], &[master.into()]);
     let b = show.run(&[], &[test.into()]);
     let c = show.run(&[], &[branch.into()]);
-    // The output: the three runs' statuses (b's output read below).
+    // The three runs' statuses; b's output is read below.
     let ran = graph::first_failure(&[a, b, c]);
     k.exit_code(exit_code::phases(
         &[purebin_run::evaluate(ran)],
@@ -65,7 +66,7 @@ fn setup(k: &mut Kernel) {
     ));
 }
 
-/// What the C program here (musl, stdio) calls, of process `p`.
+/// What the C program here (musl, stdio) calls.
 fn c_syscalls(p: &Process, fds: &'static Fds, files: &'static Files) {
     process::startup(p);
     mem::heap(p);

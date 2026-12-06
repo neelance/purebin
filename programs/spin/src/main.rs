@@ -1,6 +1,7 @@
 //! Kernel for `spin`: two threads that wait for each other by spinning on
 //! a flag without syscalls. It finishes only because the timer preempts a
-//! spinning thread (`purebin_machine::irq`, `thread::preempt`). See NOTES.md.
+//! spinning thread (`purebin_machine::irq`, `thread::preempt`). See
+//! NOTES.md.
 
 #![no_std]
 #![no_main]

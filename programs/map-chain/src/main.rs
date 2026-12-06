@@ -1,8 +1,8 @@
-//! Kernel for a map whose runs are a chain per item: `gen` turns each
-//! `.def` into a `.h` (codegen's tool), then a C step (`size`) reads
-//! that `.h` from gen's output and writes `<name>.size`; only the sizes
-//! are merged into the result. The input is a timeline of edits; which
-//! runs go again is the test. See NOTES.md.
+//! Kernel for a map whose runs are a chain per item: `gen` (codegen's
+//! tool) turns each `.def` into a `.h`, then a C step (`size`) reads that
+//! `.h` from gen's output and writes `<name>.size`. Only the sizes are
+//! merged into the result. The input is a timeline of edits; which runs go
+//! again is the test. See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -62,14 +62,13 @@ fn setup(k: &mut Kernel) {
         "/bin",
         Tree::empty().file("/gen", purebin_machine::include_aligned!("../bin/gen")),
     );
-    // "size" (`user/size.c`): gen's output at `/`.
+    // "size" (`user/size.c`), with gen's output at `/`.
     let size = Tool::new(k, "/bin/size", &["/"], c_syscalls).files(
         "/bin",
         Tree::empty().file("/size", purebin_machine::include_aligned!("../bin/size")),
     );
 
-    // Per .def: gen on the input, then size on gen's output; only the
-    // sizes are merged.
+    // Per .def, gen on the input, then size on gen's output.
     let step = Map::new("chain", input, move |tree, g| {
         for path in files(tree).iter().filter(|p| p.ends_with(".def")) {
             let a = g.run(generate, &[path], &[input.into()]);
@@ -107,7 +106,7 @@ fn setup(k: &mut Kernel) {
     )));
 }
 
-/// What the C program here (musl, stdio) calls, of process `p`.
+/// What the C program here (musl, stdio) calls.
 fn c_syscalls(p: &Process, fds: &'static Fds, files: &'static Files) {
     process::startup(p);
     mem::heap(p);

@@ -19,10 +19,10 @@ const GLIBC: &str = "/nix/store/kv7zvami754wva4ddszyy5p5dnzxa9jd-glibc-2.44-57";
 purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    // Files: glibc from the Nix store (its closure at /nix/store, where
-    // its loader looks for the libraries), and its lib/ at /lib, where the
-    // program's PT_INTERP names the loader. Inputs of a tool's run: it
-    // executes once they're here.
+    // glibc from the Nix store: its closure at /nix/store, where its loader
+    // looks for the libraries, and its lib/ at /lib, where the program's
+    // PT_INTERP names the loader. The run executes once these inputs are
+    // here.
     let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     let downloads = Downloads::new(k, cache, net);

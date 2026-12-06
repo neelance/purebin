@@ -16,9 +16,7 @@ fn setup(k: &mut Kernel) {
         &["files", "/"],
     );
 
-    // Files (a tree at /, which the program writes over in its layer),
-    // file descriptors (stdin, stdout, stderr, open files) and the path
-    // syscalls over them.
+    // The program writes over its root in its layer.
     let root = Tree::empty().file("/data/in.txt", include_bytes!("../files/in.txt"));
     let fds = Fds::new(p);
     let files = Files::new(fds, root);

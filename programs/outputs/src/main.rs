@@ -1,11 +1,12 @@
 //! Kernel for a tool's output: one program (`user/change.c`) changes its
-//! input at `/` (appends to a file, deletes one, makes an empty
-//! directory, a file in `/tmp`, its result in `/out`). Its output is
-//! what it wrote but `/tmp`; the input with the output overlaid
-//! (`Tree::overlay`) has the deleted file still (outputs have no
-//! deletions: the kernel reports it); `output().at("/out")` is a part of
-//! it. Then a file it never reads (`/keep/c.txt`) changes: the run
-//! doesn't execute again, the overlay shows the new file. See NOTES.md.
+//! input at `/`. It appends to a file, deletes one, makes an empty
+//! directory, a file in `/tmp` and its result in `/out`. Its output is
+//! what it wrote but `/tmp`. The input with the output overlaid
+//! (`Tree::overlay`) still has the deleted file: outputs have no
+//! deletions, and the kernel reports it. `output().at("/out")` is a part
+//! of it. Then a file it never reads (`/keep/c.txt`) changes: the run
+//! doesn't execute again, and the overlay shows the new file. See
+//! NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -25,7 +26,7 @@ use purebin_timeline::Timeline;
 
 purebin_machine::entry!(setup);
 
-/// `tree`, one line per path.
+/// Prints `tree`, one line per path.
 fn show(name: &str, tree: &Tree) {
     println!("{name}:");
     for (path, item) in tree.walk() {
@@ -89,7 +90,7 @@ fn setup(k: &mut Kernel) {
     )));
 }
 
-/// What the C program here (musl) calls, of process `p`.
+/// What the C program here (musl) calls.
 fn c_syscalls(p: &'static Process, fds: &'static Fds, files: &'static Files) {
     process::startup(p);
     fd::io(p, fds);

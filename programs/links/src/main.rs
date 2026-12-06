@@ -17,8 +17,7 @@ fn setup(k: &mut Kernel) {
         &["links"],
     );
 
-    // Files (a tree at /, which the program writes over in its layer),
-    // file descriptors and the path syscalls over them.
+    // The program writes over its root in its layer.
     let root = Tree::empty();
     let fds = Fds::new(p);
     let files = Files::new(fds, root);

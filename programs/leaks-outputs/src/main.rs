@@ -1,10 +1,9 @@
 //! Kernel that checks trees don't leak: `writer`, a tool's run, writes
-//! 20 KiB (its output, a tree) and is executed 100 times, with
-//! `/in`, a source the harness changes before each execution. The
-//! kernel's memory (heap bytes, RAM in use) after the 100th execution
-//! must equal that after the 10th: each new tree replaces the last, whose
-//! bytes go, and each view of a tree shown goes once the next one is. See
-//! NOTES.md.
+//! 20 KiB as its output and is executed 100 times, with `/in`, a source
+//! the harness changes before each execution. The kernel's memory (heap
+//! bytes, RAM in use) after the 100th execution must equal that after the
+//! 10th: each new tree replaces the last, whose bytes go, and each view of
+//! a tree shown goes once the next one is. See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -28,8 +27,8 @@ fn in_use() -> (usize, usize) {
 }
 
 fn setup(k: &mut Kernel) {
-    // An input that changes before every execution: the run's view of it
-    // and the latest one are replaced each time.
+    // An input that changes before every execution, so the run's view of
+    // it and the latest one are replaced each time.
     let input = Source::new();
     input.file("/n", b"even");
     let writer = Tool::new(k, "/bin/writer", &["/in"], |p, fds, files| {
@@ -66,7 +65,7 @@ fn setup(k: &mut Kernel) {
             }
             _ => {}
         }
-        // A new value: the run reads it, so it's executed again.
+        // The run reads it, so a new value executes it again.
         input.file("/n", if n % 2 == 0 { b"odd" } else { b"even" });
     })));
 }

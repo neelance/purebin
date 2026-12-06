@@ -1,9 +1,9 @@
-//! Kernel for asks sent together: 20 nodes, each asking the outside
-//! once (a stand-in for the action cache's lookups) and waiting for the
-//! answer; a subsystem answers whatever was asked when the devices are
-//! polled. The steps that ask are taken one after another before the
-//! devices are polled, so the asks go in one round, not one each. No
-//! program. See NOTES.md.
+//! Kernel for asks sent together: 20 nodes, each asking the outside once
+//! (a stand-in for the action cache's lookups) and waiting for the answer.
+//! A subsystem answers whatever was asked when the devices are polled. The
+//! steps that ask are taken one after another before the devices are
+//! polled, so the asks go in one round, not one each. No program. See
+//! NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -19,7 +19,6 @@ use purebin_machine::{Kernel, Subsystem, exit_code, println};
 
 purebin_machine::entry!(setup);
 
-/// How many nodes ask.
 const ASKS: usize = 20;
 
 /// The asks not answered yet (by index), each one's answer, and how many
@@ -39,7 +38,7 @@ static OUTSIDE: Outside = Outside {
     rounds: Cell::new(0),
 };
 
-/// Answers every ask made since the last poll: a round.
+/// Answers every ask made since the last poll, a round.
 impl Subsystem for Outside {
     fn poll(&self) -> bool {
         let asked = self.asked.take();
@@ -53,7 +52,7 @@ impl Subsystem for Outside {
     }
 }
 
-/// Node `i`: asks once, ready once answered.
+/// Node `i` asks once and is ready once answered.
 struct Ask {
     i: usize,
     asked: Cell<bool>,
@@ -74,7 +73,7 @@ impl Node for Ask {
     }
 }
 
-/// Every ask answered: exit status 0.
+/// Exit status 0 once every ask is answered.
 struct All(Vec<&'static Ask>);
 
 impl Node for All {

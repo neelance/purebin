@@ -19,10 +19,10 @@ const GLIBC: &str = "/nix/store/kv7zvami754wva4ddszyy5p5dnzxa9jd-glibc-2.44-57";
 purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    // Files: glibc from the Nix store (its closure at /nix/store, where
-    // its loader looks for the libraries), and its lib/ at /lib, where the
-    // program's PT_INTERP names the loader. Inputs of a tool's run: it
-    // executes once they're here.
+    // glibc from the Nix store: its closure at /nix/store, where its loader
+    // looks for the libraries, and its lib/ at /lib, where the program's
+    // PT_INTERP names the loader. The run executes once these inputs are
+    // here.
     let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     let downloads = Downloads::new(k, cache, net);
@@ -38,9 +38,9 @@ fn setup(k: &mut Kernel) {
                 // glibc's startup.
                 GETRANDOM       => random::getrandom_deterministic,
 
-                // Threads: glibc's pthread_create (clone3, with a signal handler for
-                // cancellation and all signals blocked around it), libc++'s static
-                // guard and mutex/condition variable (futexes), thread exit.
+                // Threads: glibc's pthread_create (clone3, with a signal handler
+                // for cancellation and all signals blocked around it), libc++'s
+                // static guard and mutex/condition variable (futexes), thread exit.
                 CLONE3          => thread::clone3,
                 FUTEX           => thread::futex,
                 EXIT            => thread::exit_thread,
@@ -48,8 +48,9 @@ fn setup(k: &mut Kernel) {
                 RT_SIGACTION    => signal::rt_sigaction_ignore,
                 RT_SIGPROCMASK  => signal::rt_sigprocmask_ignore,
                 // glibc installs each thread stack's guard page with
-                // madvise(MADV_GUARD_INSTALL = 0x66): not enforced (shortcut: as with
-                // mprotect, all pages are accessible); MADV_DONTNEED frees pages.
+                // madvise(MADV_GUARD_INSTALL = 0x66). Shortcut: it isn't
+                // enforced; as with mprotect, all pages are accessible.
+                // MADV_DONTNEED frees pages.
                 MADVISE         => mem::madvise,
             });
         },

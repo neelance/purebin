@@ -1,7 +1,7 @@
-//! Kernel whose graph has more nodes than one pass of the scheduler used
-//! to hold (256): the exit status of a run of `hello` observed through 300 nested
-//! reports (`purebin_timeline::steps`, one step each), each a node needing the one below.
-//! See NOTES.md.
+//! Kernel whose graph is deeper than 256 nodes, so one pass of the
+//! scheduler must hold more: the exit status of a run of `hello` observed
+//! through 300 nested reports (`purebin_timeline::steps`, one step each),
+//! each a node needing the one below. See NOTES.md.
 
 #![no_std]
 #![no_main]

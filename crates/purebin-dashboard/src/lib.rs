@@ -1,6 +1,6 @@
 //! A web dashboard: tools' runs (what each read, what made it execute
-//! again, the terminal output of its last execution), and
-//! links to other pages in the same `Net`, such as the file tree
+//! again, the terminal output of its last execution) and links to other
+//! pages in the same `Net`, such as the file tree
 //! (`purebin_dashboard_files`).
 //!
 //! ```ignore
@@ -14,14 +14,14 @@
 //! ```
 //!
 //! It's a program (`bin/dashboard`, from `user/`: Rust std, static) with
-//! its own syscall table, like the file tree. It sees only
-//! what the harness hands it, as one file: `/state/state.json`, made by
-//! the kernel each time it's opened ([`purebin_posix::fs::Generated`]). Its page
-//! (one HTML file with a little JavaScript, no external assets) asks for
-//! `/api/state`, that file, once a second.
+//! its own syscall table, like the file tree. It sees only what the harness
+//! hands it, as one file: `/state/state.json`, made by the kernel each time
+//! it's opened ([`purebin_posix::fs::Generated`]). Its page (one HTML file
+//! with a little JavaScript, no external assets) asks for that file as
+//! `/api/state` once a second.
 //!
-//! Each run is shown with its last execution ([`Run::last_execution`]: one
-//! that happened, or one restored from the action cache): its state, what
+//! Each run is shown with its last execution ([`Run::last_execution`]), one
+//! that happened or one restored from the action cache: its state, what
 //! started it, its terminal output. Nothing else about it is asked for.
 //!
 //! Shortcuts: one response per connection (`Connection: close`), GET
@@ -47,7 +47,7 @@ use purebin_run::Run;
 use purebin_run::execution::State as ExecutionState;
 use serde::Serialize;
 
-/// The dashboard (see the [module docs](self)).
+/// The dashboard.
 pub struct Dashboard {
     net: &'static Net,
     runs: RefCell<Vec<&'static Run>>,
@@ -58,7 +58,7 @@ pub struct Dashboard {
 pub const PORT: u16 = 7000;
 
 /// Starts the dashboard program on [`PORT`] in `net`, showing nothing
-/// until [`Dashboard::run`] and the rest. To open it in a browser:
+/// until [`Dashboard::run`] and the rest. To open it in a browser, make it
 /// [`reachable_from_host`](Dashboard::reachable_from_host).
 pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static Dashboard {
     const _: () = assert!(PORT == 7000); // the argument below
@@ -86,41 +86,41 @@ pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static Dashboard {
         // to stderr.
         FCNTL          => fds.fcntl(),
 
-        // Its state file.
         OPENAT         => files.openat(),
     });
     dash
 }
 
 impl Dashboard {
-    /// Makes it reachable from the host, at the kernel's own address
-    /// (xtask prints it: `[xtask] dashboard (port 7000) →
+    /// Makes it reachable from the host at the kernel's own address, which
+    /// xtask prints (`[xtask] dashboard (port 7000) →
     /// http://devserver-host.local:7000/`).
     pub fn reachable_from_host(&self) -> &Self {
-        // The same number as PORT (the record needs a literal).
+        // The record needs a literal, the same number as PORT.
         const _: () = assert!(PORT == 7000);
         self.net
             .reachable_from_host(purebin_net::host_port!(7000, "dashboard"));
         self
     }
 
-    /// Shows `run` (a tool's run: npm's install, a server): its
+    /// Shows `run` (a tool's run, such as npm's install or a server): its
     /// executions and cache hits, what made it run again, what its last
-    /// execution read (so far, while it runs), and its terminal output
-    /// (one the cache had, too).
+    /// execution read so far, and its terminal output, also one the cache
+    /// had.
     pub fn run(&self, run: &'static Run) -> &Self {
         self.runs.borrow_mut().push(run);
         self
     }
 
-    /// Links to the page served on `port` in the same `Net` (e.g. the
-    /// file tree program, `purebin_dashboard_files::PORT`), labelled `label`.
+    /// Links to the page served on `port` in the same `Net`, labelled
+    /// `label` (the file tree program at `purebin_dashboard_files::PORT`,
+    /// say).
     pub fn link(&self, label: &'static str, port: u16) -> &Self {
         self.links.borrow_mut().push((label, port));
         self
     }
 
-    /// `/state/state.json` (the page's `/api/state`): the runs and links.
+    /// `/state/state.json`, the page's `/api/state`.
     fn state(&self) -> Vec<u8> {
         let runs = self
             .runs
@@ -188,9 +188,9 @@ struct Link {
 
 #[derive(Serialize)]
 struct RunView {
-    /// Its tool's name.
     tool: &'static str,
-    /// `running`, `waiting`, `exited (code)` or `aborted: why (retried)`.
+    /// `running`, `waiting`, `exited (code)` or `aborted: why (retried)`,
+    /// followed by `, from the cache` for a restored execution.
     status: String,
     executions: u32,
     /// Cache hits and cancelled executions.
@@ -198,7 +198,7 @@ struct RunView {
     /// What made the last execution start: the path whose change
     /// cancelled the one before.
     cause: Option<Cause>,
-    /// What its last execution read (so far), a line per path.
+    /// What its last execution read so far, a line per path.
     reads: Vec<String>,
     /// The last execution's terminal output (stdout and stderr).
     output: String,

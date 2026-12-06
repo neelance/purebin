@@ -1,9 +1,8 @@
 //! Kernel for a mapped step whose tool reads an input besides the map's
-//! own: `gen` includes `/config/x.inc`, a `Source` the harness edits
-//! (each run's input at its tool's second mount point). An
-//! edit must bring a new run (and the cache key must hold what was read
-//! there); so must an edit of the map's input while a run goes. See
-//! NOTES.md.
+//! own: `gen` includes `/config/x.inc`, from a `Source` the harness edits,
+//! each run's input at its tool's second mount point. An edit must bring a
+//! new run, so the cache key must hold what was read there. So must an
+//! edit of the map's input while a run goes. See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -37,9 +36,9 @@ fn setup(k: &mut Kernel) {
     let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     cache.use_for_runs(); // every run answered from the cache when it can be
-    // The first run's input changes while it runs (after its reads, at
-    // its first mkdirat, of `/`, its output's directory): its result is stale before it is stored, so
-    // it runs again before anything is published.
+    // The first run's input changes while it runs, after its reads: at its
+    // first mkdirat, of `/`, its output's directory. Its result is stale
+    // before it is stored, so it runs again before anything is published.
     let edited: &'static Cell<bool> = Box::leak(Box::new(Cell::new(false)));
     let edit = move |_ctx: &mut Ctx<'_>, _args: [u64; 6]| -> SysResult {
         if !edited.replace(true) {
@@ -63,7 +62,7 @@ fn setup(k: &mut Kernel) {
         "/bin",
         Tree::empty().file("/gen", purebin_machine::include_aligned!("../bin/gen")),
     );
-    // The config: an input of every run besides the map's own, at
+    // The config is an input of every run besides the map's own, at
     // /config.
     let step = Map::new("gen", input, move |tree, g| {
         for path in purebin_map::files(tree)
@@ -74,8 +73,8 @@ fn setup(k: &mut Kernel) {
             g.merge(run);
         }
     });
-    // The output: the step's status, observed for each version of the
-    // config: a.h as published, then the next version.
+    // The step's status, observed for each version of the config: a.h as
+    // published, then the next version.
     k.exit_code(purebin_run::evaluate(purebin_timeline::steps(
         step,
         config.len(),

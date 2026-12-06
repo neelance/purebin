@@ -1,10 +1,10 @@
 //! Kernel for `gostuff`, a Go program (goroutines, channels, mutex,
-//! WaitGroup, a timer, maps, panic/recover), built from `user/` by Go
-//! 1.27.4 from the Nix store (`purebin_fetch::nix`) in the kernel: `go
-//! build` as a tool's run (`purebin_run::Tool`) starting its compiler,
-//! assembler and linker as child processes (`purebin_posix::spawn`), its result
-//! kept in the action cache across tests (`Tool::identity`); then the
-//! binary it built runs. See NOTES.md for the shortcuts.
+//! WaitGroup, a timer, maps, panic/recover), built from `user/` in the
+//! kernel by Go 1.27.4 from the Nix store (`purebin_fetch::nix`). `go
+//! build` is a tool's run (`purebin_run::Tool`) that starts its compiler,
+//! assembler and linker as child processes (`purebin_posix::spawn`). Its
+//! result is kept in the action cache across tests (`Tool::identity`).
+//! Then the binary it built runs. See NOTES.md for the shortcuts.
 
 #![no_std]
 #![no_main]
@@ -35,8 +35,8 @@ const GO: &str = "/nix/store/aaa80c8sj82cqbjr0k185w3d793fk97z-go-1.27.4";
 const TOOLS: &str = "share/go/pkg/tool/linux_arm64";
 
 /// The go command's environment: no toolchain or module downloads, no cgo,
-/// paths independent of where the source is; its caches in the scratch
-/// root (gone after the run).
+/// and paths independent of where the source is. Its caches are in the
+/// scratch root, gone after the run.
 const ENV: &[&str] = &[
     "HOME=/tmp",
     "GOCACHE=/tmp/gocache",
@@ -47,7 +47,7 @@ const ENV: &[&str] = &[
     "CGO_ENABLED=0",
     "GOGC=25", // the compiler's heap within the VM's RAM
     "PATH=/usr/bin",
-    // The go binary is trimmed (no GOROOT built in).
+    // The go binary is trimmed: no GOROOT is built in.
     "GOROOT=/nix/store/aaa80c8sj82cqbjr0k185w3d793fk97z-go-1.27.4/share/go",
 ];
 
@@ -57,7 +57,6 @@ fn setup(k: &mut Kernel) {
     cache.use_for_runs(); // the build answered from the cache when it can be
     let downloads = Downloads::new(k, cache, net);
     let go = downloads.nix().closure(GO);
-    // The source.
     let src = Source::new();
     src.file("/main.go", include_bytes!("../user/main.go"));
     src.file("/go.mod", include_bytes!("../user/go.mod"));
@@ -65,8 +64,8 @@ fn setup(k: &mut Kernel) {
     // The go command, a tool; the processes it starts share its files.
     let procs = Processes::new();
     let scratch = Tree::empty().dir("/tmp");
-    // Telemetry off (else the go command maps counter files shared and
-    // starts a sidecar process).
+    // Telemetry off; otherwise the go command maps counter files shared and
+    // starts a sidecar process.
     let scratch = scratch.file("/tmp/.config/go/telemetry/mode", b"off");
     let go_tool = Tool::new(
         k,
@@ -78,14 +77,13 @@ fn setup(k: &mut Kernel) {
             go_syscalls(p, fds, files, procs);
         },
     );
-    // Its records are keyed by this label, not by the kernel image: a
-    // build stands for later boots and other kernels.
-    // Its output: the binary in /out (Go's build cache is in /tmp).
+    // Its records are keyed by this label, not by the kernel image, so a
+    // build stands for later boots and other kernels. Its output is the
+    // binary in /out; Go's build cache is in /tmp, which isn't output.
     go_tool.env(ENV).root(scratch).identity("go build 3");
     procs.adopt(go_tool.program(), move |p, fds, files| {
         go_syscalls(p, fds, files, procs)
     }); // its vfork children, until they exec
-    // The tools it execs: the compiler, assembler and linker.
     let tools: Vec<_> = ["compile", "asm", "link"]
         .into_iter()
         .map(|name| {
@@ -107,18 +105,15 @@ fn setup(k: &mut Kernel) {
         &[go.store().into(), src.into()],
     );
 
-    // The binary it built, run: a tool whose input is the build's output
-    // at /build (it executes once the build has its result). Files (a
-    // tree at /, written over in its layer), file descriptors (stdin,
-    // stdout, stderr, open files), the path syscalls over them, and
-    // eventfd/epoll.
+    // The binary it built, run by a tool whose input is the build's output
+    // at /build, so it executes once the build has its result.
     let gostuff = Tool::new(k, "/build/gostuff", &["/build"], |p, fds, files| {
         let poll = Poll::new(fds);
         mem::heap(p); // Go reserves ~600 MiB of address space; mmap is demand-zero
         fd::io(p, fds);
 
         // Go runtime startup: CPU count (GOMAXPROCS = 1), huge-page size and
-        // cgroup limits (both ENOENT), std fd check, rlimit for os.
+        // cgroup limits (both ENOENT), the std fd check, rlimit for os.
         purebin_machine::syscalls!(p, {
             SCHED_GETAFFINITY => process::sched_getaffinity_one_cpu,
             OPENAT            => files.openat(),
@@ -169,9 +164,9 @@ fn setup(k: &mut Kernel) {
     ));
 }
 
-/// What every Go program here needs of process `p` (the go command and
-/// its tools): Go's runtime (CPU count, rlimits, memory, signals, threads,
-/// its timer) and reading files.
+/// What every Go program here needs, the go command and its tools: Go's
+/// runtime (CPU count, rlimits, memory, signals, threads, its timer) and
+/// reading files.
 fn go_runtime(p: &'static Process, fds: &'static Fds, files: &'static Files) {
     let poll = Poll::new(fds);
     poll.register_epoll(p); // epoll_create1, epoll_ctl, epoll_pwait
@@ -205,7 +200,7 @@ fn go_runtime(p: &'static Process, fds: &'static Fds, files: &'static Files) {
     });
 }
 
-/// The go command (and its vfork children, until they exec): Go's runtime,
+/// The go command and its vfork children, until they exec: Go's runtime,
 /// starting its tools, and its work and cache directories.
 fn go_syscalls(
     p: &'static Process,
@@ -245,7 +240,7 @@ fn go_syscalls(
 }
 
 /// The compiler, assembler and linker: Go's runtime and its threads, and
-/// the linker's output (removed first, sized, mapped shared).
+/// the linker's output, removed first, sized and mapped shared.
 fn tool_syscalls(p: &'static Process, fds: &'static Fds, files: &'static Files) {
     go_runtime(p, fds, files);
     purebin_machine::syscalls!(p, {

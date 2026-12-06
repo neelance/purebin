@@ -1,11 +1,13 @@
-//! Kernel for trees stored in the action cache and read back from it:
-//! a tree whose manifest is larger than a chunk (thousands of files in
-//! packs, a large file, a symbolic link, the binary `sum`), then the same
-//! tree without one directory, each stored under a key and read back from
-//! the host (a named tree: `purebin_git`'s checkouts are stored this
-//! way); then `sum`, run from the first tree read back, reads every file
-//! of it, each fetched when opened. Before `sum`, the second tree, read
-//! back (its files not here), is stored again and read back. See NOTES.md.
+//! Kernel for trees stored in the action cache and read back from it.
+//! Two trees are each stored under a key and read back from the host, as
+//! named trees (`purebin_git`'s checkouts are stored this way): one whose
+//! manifest is larger than a chunk (thousands of files in packs, a large
+//! file, a symbolic link, the binary `sum`), and the same tree without one
+//! directory. The second, read back with none of its files here, is stored
+//! again and read back. A run writing one file over it keeps the files it
+//! didn't write without fetching them. Last, `sum`, run from the first
+//! tree read back, reads every file of it, each fetched when opened. See
+//! NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -38,7 +40,7 @@ fn setup(k: &mut Kernel) {
     let smaller = big.remove("/pkg-07");
     let mut read: Vec<&'static ReadBack> = Vec::new();
     for (name, tree) in [("the tree", big), ("without /pkg-07", smaller)] {
-        // Keyed by the tree's hash: the same key holds the same tree, in
+        // Keyed by the tree's hash, so the same key holds the same tree in
         // this boot and in any other.
         let key = hash::hex(&hash::sha256(
             &[&b"cache-trees\0"[..], &tree.hash()].concat(),
@@ -57,9 +59,9 @@ fn setup(k: &mut Kernel) {
             said: RefCell::new(None),
         })));
     }
-    // The second tree as read back (its files fetched when opened: none
-    // is here yet, before `sum` reads the packs) stored again under a key of its own,
-    // and read back: stored by where the cache has its files, not their
+    // The second tree as read back, stored again under a key of its own
+    // and read back. None of its files is here yet (they're fetched when
+    // opened), so it's stored by where the cache has its files, not their
     // bytes.
     let smaller = read[1].tree.clone();
     let key = hash::hex(&hash::sha256(
@@ -77,12 +79,12 @@ fn setup(k: &mut Kernel) {
         got: RefCell::new(None),
         said: RefCell::new(None),
     }));
-    // `sum` from the first tree read back, over it: its binary and every
+    // `sum` from the first tree read back, over it. Its binary and every
     // file it opens are fetched then.
     let sum = Tool::new(k, "/in/bin/sum", &["/in"], c_syscalls).run(&[], &[read[0].into()]);
     // `sum` writing a file beside others over the tree read back and
-    // stored again (none of its files here), its output overlaid on that
-    // tree: the files it didn't write are the input's, not fetched.
+    // stored again, none of its files here. With its output overlaid on
+    // that tree, the files it didn't write are the input's, not fetched.
     let writer = Tool::new(k, "/in/bin/sum", &["/in"], c_syscalls);
     let wrote = writer.run(&["/in/pkg-03/lib/new.txt"], &[again.into()]);
     let expected = again.tree.file("/pkg-03/lib/new.txt", b"written\n").hash();
@@ -94,8 +96,8 @@ fn setup(k: &mut Kernel) {
     }));
     let codes: Vec<&'static dyn ExitCode> =
         read.iter().map(|r| *r as &'static dyn ExitCode).collect();
-    // The two trees are read back together: each says what it found
-    // once both have (their answers come in either order).
+    // The two trees are read back together, and each says what it found
+    // once both have: their answers come in either order.
     let report = move |phase: usize, _| match phase {
         0 => read.iter().for_each(|r| r.say()),
         1 => again.say(),
@@ -112,7 +114,7 @@ fn setup(k: &mut Kernel) {
     ));
 }
 
-/// What `sum` (musl, stdio) calls, of process `p`.
+/// What `sum` (musl, stdio) calls.
 fn c_syscalls(p: &'static Process, fds: &'static Fds, files: &'static Files) {
     process::startup(p);
     mem::heap(p);
@@ -126,10 +128,10 @@ fn c_syscalls(p: &'static Process, fds: &'static Fds, files: &'static Files) {
     });
 }
 
-/// 3000 small files in 40 directories (`/pkg-NN/lib/fNNNN.js`, packed),
-/// a file of 400 KiB (a blob of its own; the tree is over the cache's
-/// `EAGER`: read back, its files are fetched when opened), a symbolic link and `sum`
-/// (`user/sum.c`) at `/bin/sum`.
+/// 3000 small files in 40 directories (`/pkg-NN/lib/fNNNN.js`, packed), a
+/// file of 400 KiB (a blob of its own), a symbolic link and `sum`
+/// (`user/sum.c`) at `/bin/sum`. The tree is over the cache's `EAGER`, so
+/// read back, its files are fetched when opened.
 fn tree() -> Tree {
     let mut b = TreeBuilder::new();
     b.file_bytes(
@@ -187,25 +189,23 @@ impl ExitCode for Kept {
     }
 }
 
-/// A stored tree read back under its key: the same tree (its hash) or
-/// not, reported once read.
+/// A stored tree read back under its key, reported once read: the same
+/// tree (by hash) or not.
 struct ReadBack {
     name: &'static str,
     cache: &'static Cache,
     key: Vec<u8>,
     tree: Tree,
-    /// A tree read back to store under `key` first (once it's read).
+    /// A tree read back, to store under `key` first once it's read.
     again: Option<&'static ReadBack>,
     lookup: RefCell<Option<Rc<Lookup>>>,
     status: RefCell<Option<u32>>,
-    /// The tree read back.
     got: RefCell<Option<Tree>>,
     /// What it found, said by its phase's report.
     said: RefCell<Option<String>>,
 }
 
 impl ReadBack {
-    /// Prints what it found, if it's known.
     fn say(&self) {
         if let Some(said) = &*self.said.borrow() {
             println!("{said}");

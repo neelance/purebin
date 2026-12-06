@@ -1,4 +1,4 @@
-//! Kernel for `stuck` (`programs/stuck`'s binary: it reads from a pipe
+//! Kernel for `stuck` (`programs/stuck`'s binary, which reads from a pipe
 //! whose write end it holds) as a tool's run on a source, its status the
 //! kernel's exit code. Nothing can wake the execution and nothing outside
 //! can change, so the kernel must report a deadlock (103), not wait

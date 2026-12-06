@@ -1,7 +1,7 @@
-//! Kernel for `purebin_posix::fs::Tree` and `Var`: updates leave the old tree as it
-//! was and share what they didn't touch, hashes follow contents, a
-//! program reads a tree mounted read-only, and a variable edited during a
-//! run doesn't change what that run sees. See NOTES.md.
+//! Kernel for `purebin_posix::fs::Tree` and `Var`: updates leave the old
+//! tree as it was and share what they didn't touch, hashes follow
+//! contents, a program reads a tree mounted read-only, and a variable
+//! edited during a run doesn't change what that run sees. See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -53,7 +53,8 @@ fn setup(k: &mut Kernel) {
         "t2's view, read back, hashes as t2: {}",
         Tree::from_fs(view).hash() == t2.hash()
     );
-    // Overlaid: directories in both overlaid, anything else in both the upper's.
+    // Overlaid: directories in both are overlaid; anything else in both is
+    // the upper's.
     let upper = Tree::empty()
         .file("/src/a.txt", b"ALPHA\n")
         .file("/src/c.txt", b"gamma\n")
@@ -89,7 +90,8 @@ fn setup(k: &mut Kernel) {
         t2.clone().named("store/abc-x").at("/bin/x").identity()
     );
 
-    // An overlay's identity: of its two trees'; at a path, by the upper tree there.
+    // An overlay's identity is made of its two trees'. At a path, it's
+    // decided by the upper tree there.
     let id = |t: Tree| t.identity();
     println!(
         "overlay: {}, over an empty directory itself: {}",
@@ -109,9 +111,9 @@ fn setup(k: &mut Kernel) {
         id(store.overlay(&upper).at("/bin/x"))
     );
 
-    // A tree whose contents come later (an action cache's): the tree at a
-    // path of it and an overlay over it come later too, the same values
-    // until then; here, they are what they'd have been.
+    // A tree whose contents come later, as an action cache's do. The tree
+    // at a path of it and an overlay over it come later too, the same
+    // values until then; once here, they are what they'd have been.
     let late = Rc::new(Late(Cell::new(false), t2.clone()));
     let t = Tree::stored(t2.hash(), late.clone());
     let (src, over) = (t.at("/src"), t.overlay(&upper));
@@ -138,7 +140,7 @@ fn setup(k: &mut Kernel) {
     // A file and nothing, mounted: a file at the path, and no path.
     files.mount("/one.txt", file);
     files.mount("/none", none);
-    // A variable: the run is given its tree as the run starts.
+    // A variable: the run is given the tree it holds as the run starts.
     let src = Source::new();
     src.file("/a.txt", b"one\n");
     files.mount("/src", src);
@@ -175,7 +177,7 @@ impl Load for Late {
     }
 }
 
-/// What the C program here (musl, stdio) calls, of process `p`.
+/// What the C program here (musl, stdio) calls.
 fn c_syscalls(p: &Process, fds: &'static Fds, files: &'static Files) {
     process::startup(p);
     mem::heap(p);

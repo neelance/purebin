@@ -41,12 +41,12 @@ fn setup(k: &mut Kernel) {
     );
     // The map keeps its runs in order (by arguments, then inputs), and the
     // scheduler advances the first one that can go:
-    // - slow (300 ms) and quick (50 ms) run at once; quick ends first;
-    // - then on_quick runs (its input is quick), in quick's released image;
-    // - slow ends; on_slow, ahead of on_quick, has the same arguments (one
-    //   cache key) and waits for on_quick's run;
-    // - on_quick ends: on_slow, first, finds no record that holds for its
-    //   input (slow's x.txt, not quick's) and runs, in the image on_quick
+    // - slow (300 ms) and quick (50 ms) run at once; quick ends first.
+    // - on_quick runs (its input is quick), in quick's released image.
+    // - slow ends. on_slow, ahead of on_quick, has the same arguments (one
+    //   cache key) and waits for on_quick's run.
+    // - on_quick ends. on_slow, first, finds no record that holds for its
+    //   input (slow's x.txt, not quick's) and runs in the image on_quick
     //   just released, before on_quick has taken its result.
     // on_quick's y.txt must still come from quick's x.txt.
     let step = Map::new("reuse", input, move |_, g| {

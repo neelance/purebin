@@ -1,8 +1,8 @@
-//! Kernel with work nobody needs: two runs whose exit codes are the
-//! kernel's (merged: the first failure), a run nobody needs, a map whose
-//! tree nobody mounts, and a store path nobody mounts. Only the two
-//! execute; the map doesn't run its tool and the store path isn't
-//! fetched (`purebin_graph::Node`). See NOTES.md.
+//! Kernel with work nobody needs: two runs whose exit codes make the
+//! kernel's (the first failure), a run nobody needs, a map whose tree
+//! nobody mounts, and a store path nobody mounts. Only the two execute;
+//! the map doesn't run its tool and the store path isn't fetched
+//! (`purebin_graph::Node`). See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -22,8 +22,8 @@ const HELLO: &str = "/nix/store/hwrycgha80xa6n743pfqa3s1wn4bakx7-hello-2.12.3";
 
 fn setup(k: &mut Kernel) {
     // The goal: two runs of the tool "say" whose exit codes make the
-    // kernel's, merged (the first failure: 3), and one nobody needs,
-    // which never executes.
+    // kernel's (the first failure: 3), and one nobody needs, which never
+    // executes.
     let say = say(k);
     let hello = say.run(&["hello from the goal"], &[]);
     let fails = say.run(&["fails ran", "3"], &[]);
@@ -61,8 +61,7 @@ fn setup(k: &mut Kernel) {
     let downloads = Downloads::new(k, cache, net);
     let closure = downloads.nix().closure(HELLO);
 
-    // The output: both runs' codes merged; once known, a report of
-    // what ran.
+    // Both runs' codes combined; once known, a report of what ran.
     let ran = graph::first_failure(&[hello, fails]);
     k.exit_code(exit_code::phases(
         &[purebin_run::evaluate(ran)],
@@ -76,7 +75,7 @@ fn setup(k: &mut Kernel) {
     ));
 }
 
-/// The tool "say" (`user/say.c`): prints its first argument, exits with
+/// The tool "say" (`user/say.c`) prints its first argument and exits with
 /// its second (0 if none).
 fn say(k: &mut Kernel) -> &'static Tool {
     Tool::new(k, "/bin/say", &[], |p, fds, _| {

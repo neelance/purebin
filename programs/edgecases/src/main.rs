@@ -19,9 +19,7 @@ fn setup(k: &mut Kernel) {
         &["edgecases"],
     );
 
-    // Files (a tree at /, which the program writes over in its layer),
-    // file descriptors (stdin, stdout, stderr, open files), the path
-    // syscalls over them, and eventfd/epoll.
+    // The program writes over its root in its layer.
     let root = Tree::empty();
     let fds = Fds::new(p);
     let files = Files::new(fds, root);

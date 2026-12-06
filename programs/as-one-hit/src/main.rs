@@ -1,10 +1,10 @@
-//! Kernel for a run that decides on an identity, without the contents:
+//! Kernel for a run that decides on an identity, without the contents.
 //! `make` (`lost-blob`'s binary) writes a 1.5 MiB output, and `sum`
-//! (`cache-trees`' binary) reads it cached as one (`fs::cache_as_one`),
-//! with the input. `make.txt` changes (both execute again), then changes
-//! back while this boot forgets its results (`Cache::evict` of no blob):
-//! `make`'s first result is a hit read back from the host, known by its
-//! hash, and `sum`'s first result holds by the identity of `make`'s
+//! (`cache-trees`' binary) reads it, cached as one (`fs::cache_as_one`),
+//! with the input. `make.txt` changes, and both execute again. Then it
+//! changes back while this boot forgets its results (`Cache::evict` of no
+//! blob). `make`'s first result is a hit read back from the host, known by
+//! its hash. `sum`'s first result holds by the identity of `make`'s
 //! output's `/out` (a `(hash, path)` record), without reading `make`'s
 //! contents. See NOTES.md.
 
@@ -67,7 +67,7 @@ fn setup(k: &mut Kernel) {
     )));
 }
 
-/// What `make` and `sum` (musl, stdio) call, of process `p`.
+/// What `make` and `sum` (musl, stdio) call.
 fn c_syscalls(p: &'static Process, fds: &'static Fds, files: &'static Files) {
     process::startup(p);
     mem::heap(p);

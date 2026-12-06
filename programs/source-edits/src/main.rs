@@ -1,8 +1,8 @@
 //! Kernel for a tree the harness edits (`purebin_posix::fs::Source`, a
 //! variable holding trees, as a host directory is): two runs of a tool
-//! copy `/a.txt` and `/b.txt`. An edit of a file a run read makes only
-//! that run execute again; a file added where nothing was listed or
-//! looked up makes none. See NOTES.md.
+//! copy `/a.txt` and `/b.txt`. An edit of a file a run read makes only that
+//! run execute again; a file added where nothing was listed or looked up
+//! makes none. See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -70,7 +70,7 @@ fn setup(k: &mut Kernel) {
     )));
 }
 
-/// What the C program here (musl, stdio) calls, of process `p`.
+/// What the C program here (musl, stdio) calls.
 fn c_syscalls(p: &'static Process, fds: &'static Fds, files: &'static Files) {
     process::startup(p);
     mem::heap(p);

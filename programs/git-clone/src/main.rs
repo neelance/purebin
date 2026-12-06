@@ -1,11 +1,13 @@
 //! Kernel for git (nixpkgs' gitMinimal): `git clone --depth 1` of a
 //! GitHub repository over HTTPS, then everyday commands in the clone
 //! (commit with a hook, an alias, fsck, gc, maintenance, submodule, a
-//! local clone, fetch). git starts other programs with fork and exec
-//! (`purebin_posix::spawn`): git itself, its HTTPS helper, its shell scripts (bash)
-//! and the tools they name (coreutils, sed, grep). What each exec runs is
-//! decided here, by store path; only the HTTPS helper may reach the
-//! network. Everything comes from the Nix binary cache (`purebin_fetch::nix`): one
+//! local clone, fetch).
+//!
+//! git starts other programs with fork and exec (`purebin_posix::spawn`):
+//! git itself, its HTTPS helper, its shell scripts (bash) and the tools
+//! they name (coreutils, sed, grep). What each exec runs is decided here,
+//! by store path, and only the HTTPS helper may reach the network.
+//! Everything comes from the Nix binary cache (`purebin_fetch::nix`): one
 //! store path pinned, its closure checked and cached. See NOTES.md.
 
 #![no_std]
@@ -66,11 +68,11 @@ fn setup(k: &mut Kernel) {
     // loader, libraries and tools there), git's configuration, the
     // repositories. Each command writes in a layer of its own.
     let root = Tree::empty();
-    // An identity (the reflog names one; else git guesses it from
-    // /etc/passwd and a DNS lookup of the host name), no automatic
-    // maintenance, hooks from /hooks.
+    // An identity, which the reflog names; without it git guesses one from
+    // /etc/passwd and a DNS lookup of the host name. No automatic
+    // maintenance, and hooks from /hooks.
     let root = root.file("/root/.gitconfig", b"[user]\n\tname = Ada\n\temail = ada@example.com\n[init]\n\ttemplateDir =\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\thooksPath = /hooks\n");
-    // A hook (git runs it with the shell: see the exec handler).
+    // git runs the hook with the shell (see the exec handler).
     let root = root.file(
         "/hooks/post-commit",
         b"#!/bin/sh\necho \"post-commit hook: $(git log -1 --format=%s)\" > /hook.txt\n",
@@ -87,9 +89,8 @@ fn setup(k: &mut Kernel) {
     let entropy = purebin_posix::host_entropy!();
     let procs = Processes::new();
 
-    // What every program here gets: git's own base (memory, its files,
-    // descriptors, ids: purebin_git::syscalls), and what bash and the
-    // tools ask for besides.
+    // What every program here gets: git's own base from
+    // purebin_git::syscalls, and what bash and the tools ask for besides.
     let common = move |p: &'static Process, fds: &'static Fds, files: &'static Files| {
         syscalls::common(p, fds, files, procs);
         purebin_machine::syscalls!(p, {
@@ -114,7 +115,7 @@ fn setup(k: &mut Kernel) {
         });
     };
 
-    // git-remote-https: HTTPS to GitHub (only).
+    // git-remote-https: HTTPS to GitHub, nothing else.
     let remote = procs.program_at(
         k,
         "git-remote-https",
@@ -150,10 +151,10 @@ fn setup(k: &mut Kernel) {
         syscalls::git(p, fds, procs); // as git: the clock, fork/exec
     });
 
-    // git, a tool: each command a run on the root, the store and the
-    // repositories as the last command left them; no network of its
-    // own. What a run leaves is what it wrote: in the repositories (the
-    // next command's input has it over the last one's), the hook's note.
+    // git, a tool: each command is a run on the root, the store and the
+    // repositories as the last command left them, with no network of its
+    // own. A run's output is what it wrote: the repositories' changes and
+    // the hook's note.
     let git_tool = Tool::new(
         k,
         git.file("bin/git"),
@@ -180,7 +181,7 @@ fn setup(k: &mut Kernel) {
     ];
     git_tool.env(Box::leak(env.into_boxed_slice()));
     let git_t = git_tool.program();
-    // Its processes' children (until they exec): git again.
+    // Its processes' children, until they exec git again.
     procs.adopt(git_t, move |p, fds, files| {
         common(p, fds, files);
         syscalls::git(p, fds, procs);
@@ -225,11 +226,11 @@ fn setup(k: &mut Kernel) {
         _ => decide(e),
     });
 
-    // The commands, a chain of runs: each one's repositories are the
-    // last one's with its output over them (`fs::overlay`; the clone
-    // starts from empty ones; what a command deletes, `gc`'s loose
-    // objects, stays: outputs have no deletions), and the world
-    // an input (the clone and the fetch read the remote as it is now). A
+    // The commands are a chain of runs. Each one's repositories are the
+    // last one's with its output over them (`fs::overlay`); the clone
+    // starts from empty ones. What a command deletes (`gc`'s loose objects)
+    // stays, since outputs have no deletions. The world is an input
+    // because the clone and the fetch read the remote as it is now. A
     // command that fails stops the chain: the next waits for an output
     // that never comes.
     let world = purebin_run::world();
@@ -252,8 +253,8 @@ fn setup(k: &mut Kernel) {
             ],
         ));
     }
-    // The output: each command's status, observed one after another (the
-    // next is needed only once the last one is reported).
+    // Each command's status, observed one after another: the next is
+    // needed only once the last one is reported.
     let phases: Vec<&'static dyn Job> = runs
         .iter()
         .map(|&r| purebin_run::evaluate(r) as &'static dyn Job)
@@ -267,10 +268,9 @@ fn leak(s: String) -> &'static str {
     Box::leak(s.into_boxed_str())
 }
 
-/// The clone: the first command.
 const CLONE: &[&str] = &["clone", "--depth", "1", URL, "/repo"];
 
-/// Everyday commands after the clone (a survey: each one's exit status).
+/// Everyday commands after the clone, a survey of each one's exit status.
 const STEPS: &[&[&str]] = &[
     &["-C", "/repo", "log", "--oneline", "-1"],
     &["-C", "/repo", "status", "--short", "--branch"],
@@ -302,8 +302,7 @@ const STEPS: &[&[&str]] = &[
     &["-C", "/repo", "fetch", "-q", "--depth", "1", "origin"],
 ];
 
-/// Command `n` (its run `run`) ended with `status`: report, then
-/// announce the next.
+/// Reports command `n`'s run and status, then announces the next.
 fn report(run: &'static Run, n: usize, status: u32) {
     let out = run
         .outcome()
@@ -320,7 +319,6 @@ fn report(run: &'static Run, n: usize, status: u32) {
             );
         }
     } else {
-        // What the hook wrote.
         if let Some(hook) = out.read("/hook.txt") {
             print!("{}", str::from_utf8(&hook).unwrap_or("?"));
         }

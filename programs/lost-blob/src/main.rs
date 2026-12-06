@@ -1,13 +1,14 @@
-//! Kernel for an output whose bytes the action cache lost: `make`
-//! (`user/make.c`) writes a 1.5 MiB file (fetched when opened: a blob
-//! of its own) and a small one; `sum` (`cache-trees`' binary) reads
-//! them, over `make`'s output at `/in`, and the input at `/in/src`.
-//! `make.txt` changes (both execute again), then changes back while the
-//! host loses the large file's blob (`Cache::evict`, a test hook that
+//! Kernel for an output whose bytes the action cache lost. `make`
+//! (`user/make.c`) writes a 1.5 MiB file, a blob of its own fetched when
+//! opened, and a small one. `sum` (`cache-trees`' binary) reads them over
+//! `make`'s output at `/in`, with the input at `/in/src`.
+//!
+//! `make.txt` changes, and both execute again. Then it changes back while
+//! the host loses the large file's blob (`Cache::evict`, a test hook that
 //! also forgets the results this boot read or stored) and `sum.txt`
-//! changes: `make`'s first result is a hit read back from the host,
-//! `sum` executes, can't have the large file, and is aborted; `make`
-//! executes again, then `sum`. See NOTES.md.
+//! changes. `make`'s first result is a hit read back from the host; `sum`
+//! executes, can't have the large file, and is aborted; `make` executes
+//! again, then `sum`. See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -50,7 +51,7 @@ fn setup(k: &mut Kernel) {
         Tree::empty().file("/sum", purebin_machine::include_aligned!("../bin/sum")),
     );
     let sum = sum.run(&[], &[make.output().at("/out").into(), input.into()]);
-    // The large file's blob: its bytes' SHA-256.
+    // The large file's blob is named by its bytes' SHA-256.
     let big: Vec<u8> = (0..1536 << 10).map(|i: usize| (i % 251) as u8).collect();
     let blob = hash::hex(&hash::sha256(&big)).into_bytes();
     k.exit_code(purebin_run::evaluate(purebin_timeline::steps(
@@ -73,7 +74,7 @@ fn setup(k: &mut Kernel) {
     )));
 }
 
-/// What `make` and `sum` (musl, stdio) call, of process `p`.
+/// What `make` and `sum` (musl, stdio) call.
 fn c_syscalls(p: &'static Process, fds: &'static Fds, files: &'static Files) {
     process::startup(p);
     mem::heap(p);

@@ -1,7 +1,7 @@
 //! Kernel for a child the kernel aborts: `writer` writes more than its
-//! file system may hold (`Files::ram_limit`), so its run is aborted; its
-//! parent, waiting in `waitpid`, must learn it ended (killed, as on Linux
-//! when the kernel kills a process). See NOTES.md.
+//! file system may hold (`Files::ram_limit`), so its run is aborted. Its
+//! parent, waiting in `waitpid`, must learn it ended, killed, as on Linux
+//! when the kernel kills a process. See NOTES.md.
 
 #![no_std]
 #![no_main]

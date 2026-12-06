@@ -1,8 +1,8 @@
-//! Kernel for a mapped build step (`purebin_map`): `bin/gen`, a stand-in code
-//! generator, runs once per `.def` file of an input tree; each run is
-//! cached on its own; the outputs are merged. A script then
-//! edits the input step by step and prints what ran, came from the cache
-//! and was published. See NOTES.md.
+//! Kernel for a mapped build step (`purebin_map`): `bin/gen`, a stand-in
+//! code generator, runs once per `.def` file of an input tree. Each run is
+//! cached on its own, and the outputs are merged. A script then edits the
+//! input step by step and prints what ran, came from the cache and was
+//! published. See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -20,8 +20,8 @@ use purebin_timeline::Timeline;
 purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    // The input's versions, one after another: each the last one with one
-    // edit (labelled: what changed, and what should rerun).
+    // The input's versions, each the last one with one edit, labelled with
+    // what changed and what should rerun.
     let v0 = Tree::empty()
         .file("/schema/a.def", include_bytes!("../files/schema/a.def"))
         .file("/schema/b.def", include_bytes!("../files/schema/b.def"))
@@ -63,7 +63,7 @@ fn setup(k: &mut Kernel) {
         ),
     ]);
 
-    // One run of gen per .def file; what each reads (its .def, the files
+    // One run of gen per .def file. What each reads (its .def, the files
     // it includes) and writes is seen from the run.
     let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
@@ -90,8 +90,8 @@ fn setup(k: &mut Kernel) {
         }
     });
 
-    // The output: the step's status, observed for each version of the
-    // input: what ran, what came from the cache, parts of the tree.
+    // The step's status, observed for each version of the input: what ran,
+    // what came from the cache, parts of the tree.
     k.exit_code(purebin_run::evaluate(purebin_timeline::steps(
         step,
         input.len(),

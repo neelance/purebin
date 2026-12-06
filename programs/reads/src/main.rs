@@ -1,8 +1,8 @@
-//! Kernel for read tracking (`Files::inputs`, `purebin_posix::fs::Reads`): a program
-//! reads part of a tracked file system; at its exit the harness prints
-//! what was recorded, checks the reads again with nothing changed (none
-//! re-reads), edits the file system and checks which
-//! edits count as changes. See NOTES.md.
+//! Kernel for read tracking (`Files::inputs`, `purebin_posix::fs::Reads`).
+//! A program reads part of a tracked file system. At its exit the harness
+//! prints what was recorded, checks the reads again with nothing changed
+//! (none re-reads), edits the file system and checks which edits count as
+//! changes. See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -32,7 +32,8 @@ fn check(reads: &Reads, what: &str) {
 }
 
 purebin_machine::handler! {
-    /// `exit_group(status)`: report the reads, try edits, end the kernel.
+    /// `exit_group(status)`: reports the reads, tries edits, ends the
+    /// kernel.
     fn exit_and_check(this: &(&'static Reads, &'static Source), ctx, status: i32) -> SysResult {
         let (reads, src) = *this;
         println!("-- reads of /src:");
@@ -41,7 +42,7 @@ purebin_machine::handler! {
         }
         // The cost of watching: checked again as a rule watching it would,
         // 30 times with nothing changed. None compares what was read with
-        // the source: it still holds the tree the run was given.
+        // the source, since it still holds the tree the run was given.
         let unchanged = (0..30).filter(|_| reads.changed().is_none()).count();
         println!("-- {unchanged} checks with nothing changed: re-read {}x", reads.rechecks());
         println!("-- edits:");
@@ -79,15 +80,15 @@ purebin_machine::handler! {
         src.symlink("/link", "b.js");
         check(reads, "everything back");
         // Trees built anew with every hash known, as a host directory's
-        // are after each change (its listings give the hashes): what has
+        // are after each change (its listings give the hashes). What has
         // the same hash in both holds without sharing anything.
         src.tree().hash();
         src.set(copy(b"console.log('c')\n"));
         check(reads, "the same tree built anew");
         src.set(copy(b"console.log('C')\n"));
         check(reads, "built anew, a read file in lib changed");
-        // Once per check after an edit; each re-reads only the paths
-        // under what the edit made new (the root, the edited path).
+        // Once per check after an edit. Each re-reads only the paths under
+        // what the edit made new: the root and the edited path.
         println!("-- re-read {}x in all", reads.rechecks());
         reads.clear();
         check(reads, "after clear");
@@ -149,8 +150,8 @@ fn copy(c: &'static [u8]) -> Tree {
     t
 }
 
-/// The pair, for the exit handler (a closure holds at most 16 bytes, but a
-/// handler takes one argument).
+/// The pair, for the exit handler: a closure holds at most 16 bytes, but
+/// a handler takes one argument.
 fn alloc_pair(
     reads: &'static Reads,
     src: &'static Source,

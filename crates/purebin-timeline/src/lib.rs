@@ -3,11 +3,11 @@
 //! the last one is known.
 //!
 //! - [`Timeline`]: versions of a tree, one after another, as a variable
-//!   ([`Var`]): mounted like any other.
+//!   ([`Var`]), mounted like any other.
 //! - [`steps`]: what depends on it observed once per version, a report
 //!   each time, and the move to the next.
 //!
-//! Inside the graph: a node like any other. Runs one after another (a
+//! Both are nodes in the graph like any other. Runs one after another (a
 //! tool's, each with its own arguments) are phases of the kernel's exit
 //! code instead, outside the graph (`purebin_machine::exit_code::phases`).
 //!
@@ -26,15 +26,16 @@
 //! ```
 //!
 //! A test of how programs react to a change (a server restarting, a run
-//! executing again, a map's runs) declares the versions up front, as values,
-//! instead of editing an input from a callback. The one thing that changes
-//! over time is which version the timeline holds, and only the observing
-//! node moves it ([`next`](Timeline::next)): once what it observes is
-//! known for version *n*. What observes it notices the change itself: a
-//! tool's run whose inputs changed decides again (and executes once what
-//! it needs is ready for the new version), a map's runs too.
+//! executing again, a map's runs) declares the versions up front, as
+//! values, instead of editing an input from a callback. The one thing that
+//! changes over time is which version the timeline holds, and only the
+//! observing node moves it ([`next`](Timeline::next)), once what it
+//! observes is known for version *n*. What depends on the timeline notices
+//! the change itself: a tool's run whose inputs changed decides again, and
+//! executes once what it needs is ready for the new version; a map's runs
+//! too.
 //!
-//! Built on the public graph only ([`Node`], [`ExitCode`], [`Var`]): no
+//! Built on the public graph only ([`Node`], [`ExitCode`], [`Var`]), no
 //! kernel internals.
 
 #![no_std]
@@ -48,7 +49,7 @@ use core::cell::Cell;
 use purebin_graph::{ExitCode, Node, Step};
 use purebin_posix::fs::{Mounted, Tree, Var};
 
-/// Versions of a tree, one at a time, as a variable: the node observing
+/// Versions of a tree, one at a time, as a variable. The node observing
 /// what depends on it moves it to the next ([`next`](Timeline::next)).
 pub struct Timeline {
     versions: Vec<(&'static str, Tree)>,
@@ -56,8 +57,8 @@ pub struct Timeline {
 }
 
 impl Timeline {
-    /// The versions, each with a label (what changed), starting at the
-    /// first. Lives for the rest of the run.
+    /// The versions, each with a label saying what changed, starting at
+    /// the first. Lives for the rest of the run.
     pub fn new(versions: &[(&'static str, Tree)]) -> &'static Timeline {
         assert!(!versions.is_empty(), "timeline: at least one version");
         Box::leak(Box::new(Timeline {
@@ -66,19 +67,18 @@ impl Timeline {
         }))
     }
 
-    /// How many versions it has.
     pub fn len(&self) -> usize {
         self.versions.len()
     }
 
-    /// True if it has no versions.
+    /// Never true: [`new`](Timeline::new) takes at least one version.
     pub fn is_empty(&self) -> bool {
         self.versions.is_empty()
     }
 
-    /// Moves on from version `step` to the next, if there is one: its
-    /// label. Programs mounting the timeline see the new version from
-    /// their next run on, tools' runs notice what changed.
+    /// Moves on from version `step` to the next and returns its label, if
+    /// there is one. Programs mounting the timeline see the new version
+    /// from their next run on; tools' runs notice what changed.
     pub fn next(&self, step: usize) -> Option<&'static str> {
         let (label, _) = self.versions.get(step + 1)?;
         self.at.set(step + 1);
@@ -86,7 +86,7 @@ impl Timeline {
     }
 }
 
-/// Always there: it holds a version.
+/// Always ready: it holds a version.
 impl Node for Timeline {
     fn ready(&self) -> bool {
         true
@@ -105,13 +105,13 @@ impl From<&'static Timeline> for Mounted {
     }
 }
 
-/// `source` observed `count` times, one after another: each time its
-/// status is known, `next(step, status)` (step 0, 1, ...) reports what it
-/// shows and, unless it was the last step, changes what `source` depends
-/// on for the next (moves a timeline on), which makes its status unknown
-/// until it's computed again. Its own status, after the last step, is
-/// `source`'s. If `next` changes nothing `source` depends on, the next
-/// step is observed at once.
+/// `source` observed `count` times, one after another. Each time its status
+/// is known, `next(step, status)` is called, with step 0, 1, and so on. It
+/// reports what `source` shows and, unless it was the last step, changes
+/// what `source` depends on (moves a timeline on), which makes its status
+/// unknown until it's computed again. If `next` changes nothing `source`
+/// depends on, the next step is observed at once. After the last step, the
+/// status is `source`'s.
 pub fn steps(
     source: &'static dyn ExitCode,
     count: usize,
@@ -127,7 +127,6 @@ pub fn steps(
     }))
 }
 
-/// A source observed step by step ([`steps`]).
 struct Steps<F> {
     source: &'static dyn ExitCode,
     count: usize,
@@ -144,8 +143,8 @@ impl<F: Fn(usize, u32)> Node for Steps<F> {
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         each(self.source);
     }
-    /// The source's status is known for this step: report, then the next
-    /// step or done.
+    /// Once the source's status is known for this step: reports it, then
+    /// goes to the next step or is done.
     fn advance(&self) -> Step {
         let Some(status) = self.source.status() else {
             return Step::Waits;

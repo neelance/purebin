@@ -1,7 +1,7 @@
 //! Kernel for nixpkgs' `hello` (GNU hello 2.12.3, aarch64-linux, glibc),
-//! fetched from cache.nixos.org with its closure (`purebin_fetch::nix`): one store
-//! path pinned here; every narinfo's signature and every NAR's hash is
-//! checked, and everything is cached. See NOTES.md.
+//! fetched from cache.nixos.org with its closure (`purebin_fetch::nix`).
+//! One store path is pinned here; every narinfo's signature and every
+//! NAR's hash is checked, and everything is cached. See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -29,9 +29,8 @@ fn setup(k: &mut Kernel) {
     let nix = downloads.nix();
     let hello = nix.closure(HELLO);
 
-    // A tool's run: its closure at /nix/store, where its loader
-    // (PT_INTERP) and glibc are, by full path, is an input, so it
-    // executes once the store is here.
+    // Its closure at /nix/store, where its loader (PT_INTERP) and glibc
+    // are by full path, is an input, so it executes once the store is here.
     let tool = Tool::new(
         k,
         hello.file("bin/hello"),
@@ -46,9 +45,9 @@ fn setup(k: &mut Kernel) {
     );
     let store = hello.store();
     let run = tool.run(&["--greeting=Hello from the Nix store!"], &[store.into()]);
-    // The output: the run's status; once known, what its /nix/store held (only
-    // hello's closure, not the fetcher's curl, which the same downloads'
-    // store has too).
+    // The run's status; once known, what its /nix/store held: only hello's
+    // closure, not the fetcher's curl, which the same downloads' store has
+    // too.
     k.exit_code(exit_code::phases(
         &[purebin_run::evaluate(run)],
         move |_, _| {

@@ -1,5 +1,6 @@
 //! Kernel for `threads`, a musl pthreads test of the library's thread
-//! support (FP/SIMD and TLS across switches). See NOTES.md for the shortcuts.
+//! support (FP/SIMD and TLS across switches). See NOTES.md for the
+//! shortcuts.
 
 #![no_std]
 #![no_main]
@@ -21,7 +22,8 @@ fn setup(k: &mut Kernel) {
     purebin_machine::syscalls!(p, {
         WRITEV         => console::writev,
 
-        // pthread_create: thread stack with a guard page, signals blocked around clone.
+        // pthread_create: a thread stack with a guard page, signals blocked
+        // around clone.
         // Shortcut: guard pages are not enforced (all pages are RWX).
         MPROTECT       => purebin_posix::ignore,
         // Shortcut: no signal is ever delivered.

@@ -1,10 +1,9 @@
-//! Kernel for runs over a tree in the Nix store: the same tool reads
-//! npm's `package.json` with npm's tree at `/src`, from Node 26 for one
-//! run and Node 24 for the other (as a version chosen by a
-//! kernel argument would be, which isn't part of the kernel image). The
-//! paths it reads are the same, so the cache key must hold which store
-//! path the tree is: the second run must not be the first one's cache
-//! hit. See NOTES.md.
+//! Kernel for runs over a tree in the Nix store: the same tool reads npm's
+//! `package.json` with npm's tree at `/src`, from Node 26 for one run and
+//! Node 24 for the other, as a version chosen by a kernel argument would
+//! be (which isn't part of the kernel image). The paths it reads are the
+//! same, so the cache key must hold which store path the tree is: the
+//! second run must not be the first one's cache hit. See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -31,9 +30,9 @@ fn setup(k: &mut Kernel) {
     cache.use_for_runs();
     let downloads = Downloads::new(k, cache, net);
     let nix = downloads.nix();
-    // "version" (`user/version.c`): npm's version from
-    // `/src/package.json` (npm's tree there, `lib/node_modules/npm` of its
-    // store path); its root a scratch tree.
+    // "version" (`user/version.c`) prints npm's version from
+    // `/src/package.json`, with npm's tree (`lib/node_modules/npm` of its
+    // store path) at `/src`.
     let version = Tool::new(k, "/bin/version", &["/src"], c_syscalls).files(
         "/bin",
         Tree::empty().file(
@@ -44,7 +43,7 @@ fn setup(k: &mut Kernel) {
     let src = |npm| nix.closure(npm).tree("lib/node_modules/npm");
     let a = version.run(&[], &[src(NPM_26).into()]);
     let b = version.run(&[], &[src(NPM_24).into()]);
-    // The output: both runs' statuses (b's output, read below).
+    // Both runs' statuses; b's output is read below.
     let ran = graph::first_failure(&[a, b]);
     k.exit_code(exit_code::phases(
         &[purebin_run::evaluate(ran)],
@@ -66,7 +65,7 @@ fn setup(k: &mut Kernel) {
     ));
 }
 
-/// What the C program here (musl, stdio) calls, of process `p`.
+/// What the C program here (musl, stdio) calls.
 fn c_syscalls(p: &Process, fds: &'static Fds, files: &'static Files) {
     process::startup(p);
     mem::heap(p);

@@ -1,15 +1,16 @@
 //! Node.js for Linux on arm64 from nixpkgs (`nodejs-slim_22`, `_24` and
-//! `_26`, each with its npm: [`V22`], [`V24`], [`V26`]), fetched from the Nix binary cache
-//! (`purebin_fetch::nix`, checked by signature and hash) the first time and
-//! from the cache after that; and npm with a registry
-//! ([`Node::npm_tool`]: registry.npmjs.org, mirrored by the kernel).
+//! `_26`, each with its npm: [`V22`], [`V24`], [`V26`]). It's fetched from
+//! the Nix binary cache the first time (`purebin_fetch::nix`, checked by
+//! signature and hash) and from the action cache after that. npm gets a
+//! registry: registry.npmjs.org, mirrored by the kernel
+//! ([`Node::npm_tool`]).
 //!
 //! ```ignore
 //! let net = purebin_net::Net::new();
 //! let downloads = purebin_fetch::download::Downloads::new(k, purebin_cache::open(k, net, purebin_cache::host_cache!()), net);
 //! let node = purebin_node::Node::v26(downloads);
-//! // Node as a tool: the store (Node, its loader and libraries) its input
-//! // at /nix/store; what Node needs.
+//! // Node as a tool, the store (Node, its loader and libraries) its input
+//! // at /nix/store.
 //! let run = node.node_tool(k, &["/nix/store"], |_, _, _| {}).run(&["-e", "console.log(6 * 7)"], &[node.store().into()]);
 //! // npm: a tool with its project at /app, its packages from a mirror.
 //! let npm = node.npm_tool(k, None, &["/app"], |_, _, _| {});
@@ -21,7 +22,7 @@
 //! version is two more store paths (a [`Version`]).
 //!
 //! The binary names its loader and libraries (glibc, libstdc++, ICU,
-//! OpenSSL, ...) by store path: the store mounted at `/nix/store` is all
+//! OpenSSL, ...) by store path, so the store mounted at `/nix/store` is all
 //! it needs.
 
 #![no_std]
@@ -67,7 +68,7 @@ pub const V26: Version = Version {
     npm: "/nix/store/qpn3y9jwcdjz6mvvha52nz7z0927q6gi-nodejs-slim-26.13.1-npm",
 };
 
-/// Node and npm from the store (see the [crate docs](crate)).
+/// Node and npm from the store.
 #[derive(Clone, Copy)]
 pub struct Node {
     downloads: &'static Downloads,
@@ -77,17 +78,17 @@ pub struct Node {
 }
 
 impl Node {
-    /// Node 22 ([`V22`]): see [`download`](Self::download).
+    /// Node 22 ([`V22`]).
     pub fn v22(downloads: &'static Downloads) -> Node {
         Self::download(downloads, &V22)
     }
 
-    /// Node 24 ([`V24`]): see [`download`](Self::download).
+    /// Node 24 ([`V24`]).
     pub fn v24(downloads: &'static Downloads) -> Node {
         Self::download(downloads, &V24)
     }
 
-    /// Node 26 ([`V26`]): see [`download`](Self::download).
+    /// Node 26 ([`V26`]).
     pub fn v26(downloads: &'static Downloads) -> Node {
         Self::download(downloads, &V26)
     }
@@ -104,21 +105,21 @@ impl Node {
         }
     }
 
-    /// Node's and npm's store paths, as one variable: for a tool's run,
-    /// an input at `/nix/store`.
+    /// Node's and npm's store paths as one variable, a run's input at
+    /// `/nix/store`.
     pub fn store(&self) -> &'static dyn Var {
         self.nix.store_of(&[self.node, self.npm])
     }
 
-    /// Node as a tool with inputs at `mounts` (absolute mount points):
-    /// the store (Node, its loader and libraries, [`store`](Self::store))
-    /// at `/nix/store`, its scripts and files (written over in its
-    /// layer). Its root has a home directory (`/root`) and `/tmp`;
-    /// its environment `HOME` and `PATH`. Its syscall
-    /// table: what Node itself needs (the dynamic loader, memory, glibc's
-    /// startup and threads, clocks, who it is, its script and modules,
-    /// libuv's event loop, stdio; nothing outside the kernel), then
-    /// `setup`'s lines (e.g. sockets in a `Net`).
+    /// Node as a tool with inputs at `mounts`, absolute mount points: the
+    /// store ([`store`](Self::store)) at `/nix/store`, and its scripts and
+    /// files, written over in its layer. Its root has `/root` (its `HOME`)
+    /// and `/tmp`.
+    ///
+    /// Its syscall table has what Node itself needs: the dynamic loader,
+    /// memory, glibc's startup and threads, clocks, who it is, its script
+    /// and modules, libuv's event loop and stdio, nothing outside the
+    /// kernel. `setup`'s lines follow (sockets in a `Net`, say).
     pub fn node_tool(
         &self,
         k: &mut Kernel,
@@ -130,10 +131,9 @@ impl Node {
             self.node.file("bin/node"),
             mounts,
             move |p, fds, files| {
-                // What Node itself needs: nothing that reaches outside the
-                // kernel (randomness is deterministic, the clock starts at
-                // boot, there are no sockets, the files are what `files` has
-                // mounted).
+                // Nothing here reaches outside the kernel: randomness is
+                // deterministic, the clock starts at boot, there are no
+                // sockets, and the files are what `files` has mounted.
                 let poll = Poll::new(fds);
                 // The dynamic loader: open, read and map each library.
                 fs::glibc(p, fds, files);
@@ -169,9 +169,9 @@ impl Node {
                     CLOCK_GETRES    => time::clock_getres,
                     GETTIMEOFDAY    => time::gettimeofday,
 
-                    // Who am I: environment variables are trusted only without privileges
-                    // (no capabilities, real = effective ids); Node's path (no
-                    // /proc/self/exe: it falls back to argv[0]) and directory.
+                    // Who am I. Node trusts environment variables only without
+                    // privileges (no capabilities, real = effective ids). For its
+                    // own path it falls back to argv[0] without /proc/self/exe.
                     CAPGET          => process::capget_none,
                     GETUID          => process::getuid_root,
                     GETEUID         => process::getuid_root,
@@ -201,27 +201,28 @@ impl Node {
             .env(&["HOME=/root", "PATH=/usr/bin"])
     }
 
-    /// npm as a [`node_tool`](Self::node_tool): the store at
-    /// `/nix/store`, npm's files at `/usr/lib/node_modules/npm`, then the caller's inputs at `project`
-    /// (its project, written over in its layer; npm's cache and logs go to
-    /// `/tmp`). Its syscall table adds what npm needs (directories, links,
-    /// renames: in its own files), sockets in its registry's `Net`, then
-    /// `setup`'s lines (e.g. `fds.stdout_to_stderr()`). Its runs:
-    /// [`Npm::install`], [`Npm::run`]. The [`Tool`] is `npm.tool`.
+    /// npm as a [`node_tool`](Self::node_tool), with the store at
+    /// `/nix/store`, npm's files at `/usr/lib/node_modules/npm`, and the
+    /// caller's inputs at `project`. The project is written over in its
+    /// layer; npm's cache and logs go to `/tmp`. Its syscall table adds what
+    /// npm needs in its own files (directories, links, renames), sockets in
+    /// its registry's `Net`, then `setup`'s lines
+    /// (`fds.stdout_to_stderr()`, say). Its runs are [`Npm::install`] and
+    /// [`Npm::run`].
     ///
-    /// Its registry is a mirror of registry.npmjs.org, in a `Net` of its
-    /// own ([`purebin_fetch::mirror`]), at [`NPM_REGISTRY`]: it serves
-    /// package tarballs (`/-/` in the path); npm checks each against the
-    /// lockfile's integrity, the kernel caches each by URL. Without a
-    /// `snapshot`, package metadata isn't served (it changes over time):
-    /// npm installs only what a complete lockfile pins (`npm ci`). With
-    /// one, a label (e.g. `"2026-11-26"`), the metadata comes from a
-    /// snapshot of the registry: each package's as it was when first
+    /// Its registry is a mirror of registry.npmjs.org in a `Net` of its own
+    /// ([`purebin_fetch::mirror`]), at [`NPM_REGISTRY`]. It serves package
+    /// tarballs (`/-/` in the path); npm checks each against the lockfile's
+    /// integrity, and the kernel caches each by URL. Without a `snapshot`,
+    /// package metadata isn't served, because it changes over time: npm
+    /// installs only what a complete lockfile pins (`npm ci`). With a
+    /// snapshot label (`"2026-11-26"`, say), the metadata comes from a
+    /// snapshot of the registry, each package's as it was when first
     /// fetched under the label
-    /// ([`Mirror::snapshot`](purebin_fetch::mirror::Mirror::snapshot)).
-    /// npm can then install packages the lockfile doesn't pin, at the
-    /// newest version the snapshot knows (`npm install --no-save`). A new
-    /// label takes a new snapshot.
+    /// ([`Mirror::snapshot`](purebin_fetch::mirror::Mirror::snapshot)). npm
+    /// can then install packages the lockfile doesn't pin, at the newest
+    /// version the snapshot knows (`npm install --no-save`). A new label
+    /// takes a new snapshot.
     pub fn npm_tool(
         &self,
         k: &mut Kernel,
@@ -293,7 +294,6 @@ impl Node {
 /// Where npm finds its registry: `--registry` this.
 pub const NPM_REGISTRY: &str = "http://127.0.0.1:4873/";
 
-/// Where npm's files are in its tool's executions.
 const NPM_DIR: &str = "/usr/lib/node_modules/npm";
 
 /// npm as a tool ([`Node::npm_tool`]).
@@ -301,14 +301,14 @@ const NPM_DIR: &str = "/usr/lib/node_modules/npm";
 pub struct Npm {
     pub tool: &'static Tool,
     node: Node,
-    /// Its registry's snapshot label.
     snapshot: Option<&'static str>,
 }
 
 impl Npm {
-    /// Its run of `npm <args>` on `project` (one input per project mount
-    /// point), with the flags every run gets: the registry, its cache and logs under `/tmp`, no audit, funding messages
-    /// or update check (which would ask the registry for npm itself).
+    /// Its run of `npm <args>` on `project`, one input per project mount
+    /// point. Every run gets the registry, its cache and logs under `/tmp`,
+    /// and no audit, funding messages or update check (which would ask the
+    /// registry for npm itself).
     pub fn run(&self, args: &[&str], project: &[In]) -> &'static Run {
         let mut argv = alloc::vec!["/usr/lib/node_modules/npm/bin/npm-cli.js"];
         argv.extend_from_slice(args);
@@ -328,10 +328,10 @@ impl Npm {
         self.tool.run(&argv, &inputs)
     }
 
-    /// Its run installing `project`'s dependencies as its registry
-    /// allows: `npm ci` (what the lockfile pins), or with a snapshot `npm
-    /// install --no-save` (also what it doesn't; the lockfile isn't
-    /// rewritten); then `args` (e.g. `--prefix`). See [`run`](Self::run).
+    /// Its run installing `project`'s dependencies as its registry allows,
+    /// then `args` (`--prefix`, say). That's `npm ci`, what the lockfile
+    /// pins; or with a snapshot `npm install --no-save`, which also
+    /// installs what it doesn't pin and leaves the lockfile as it is.
     pub fn install(&self, args: &[&str], project: &[In]) -> &'static Run {
         let mut argv: Vec<&str> = match self.snapshot {
             Some(_) => alloc::vec!["install", "--no-save"],

@@ -1,6 +1,6 @@
-//! Kernel for nixpkgs' `esbuild` (v0.27.2, Go, from the Nix store), bundling a small TypeScript project
-//! from `files/` into `/out/bundle.js` and `/out/meta.json`. See NOTES.md for
-//! the shortcuts taken.
+//! Kernel for nixpkgs' `esbuild` (v0.27.2, Go, from the Nix store),
+//! bundling a small TypeScript project from `files/` into `/out/bundle.js`
+//! and `/out/meta.json`. See NOTES.md for the shortcuts taken.
 
 #![no_std]
 #![no_main]
@@ -24,11 +24,9 @@ fn setup(k: &mut Kernel) {
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     let downloads = Downloads::new(k, cache, net);
     let esbuild = downloads.nix().closure(ESBUILD);
-    // A tool's run: files (the project to bundle, at the same paths under
-    // `/`: its root, which it writes over in its layer; its closure,
-    // glibc if it links it, at /nix/store: an input), file descriptors
-    // (stdin, stdout, stderr, open files), the path syscalls over them,
-    // and eventfd/epoll.
+    // The project to bundle, at the same paths under `/`: the tool's root,
+    // which it writes over in its layer. Its closure is an input at
+    // /nix/store.
     let root = Tree::empty()
         .file("/src/main.ts", include_bytes!("../files/src/main.ts"))
         .file(
@@ -57,25 +55,25 @@ fn setup(k: &mut Kernel) {
         &["/nix/store"],
         move |p, fds, files| {
             let poll = Poll::new(fds);
-            // glibc's loader and start (nixpkgs builds esbuild with cgo: it's
-            // linked against glibc): the libraries mapped from the store.
+            // nixpkgs builds esbuild with cgo, so it's linked against glibc:
+            // glibc's loader maps the libraries from the store.
             fs::glibc(p, fds, files);
             purebin_machine::syscalls!(p, {
                 GETRANDOM       => random::getrandom_deterministic,
                 // Go runtime startup: CPU count (GOMAXPROCS = 1), std fd checks
                 // (F_GETFL), rlimit for os.
                 FCNTL           => fds.fcntl(),
-                // Memory (mmap, munmap: `fd::heap`, the libraries from files, Go's
-                // heap demand-zero): madvise only returns memory to the OS.
+                // mmap and munmap come with `fs::glibc`; madvise only returns
+                // memory to the OS.
                 MADVISE         => mem::madvise, // Go's scavenger: MADV_DONTNEED
                 // Signals: Go installs handlers for every signal; none is ever delivered.
                 RT_SIGACTION    => signal::rt_sigaction_ignore,
                 RT_SIGPROCMASK  => signal::rt_sigprocmask_ignore,
                 SIGALTSTACK     => signal::sigaltstack_ignore,
 
-                // Threads (sysmon and spare Ms), futexes, the network poller (Go
-                // registers every opened fd with epoll; files and directories get EPERM,
-                // as on Linux).
+                // Threads (sysmon and spare Ms), futexes, the network poller. Go
+                // registers every opened fd with epoll; files and directories get
+                // EPERM, as on Linux.
                 CLONE3          => thread::clone3, // glibc's pthread_create (cgo)
                 GETTID          => thread::gettid,
                 FUTEX           => thread::futex,
@@ -110,8 +108,8 @@ fn setup(k: &mut Kernel) {
         ],
         &[esbuild.store().into()],
     );
-    // Its status; once known, the bundle and its metafile (its output),
-    // sent to the host.
+    // Its status; once known, the bundle and its metafile are sent to the
+    // host.
     k.exit_code(exit_code::phases(
         &[purebin_run::evaluate(run)],
         move |_, _| {

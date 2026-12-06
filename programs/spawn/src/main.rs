@@ -1,9 +1,9 @@
-//! Kernel for a program that starts another (`purebin_posix::spawn`): `bin/parent`
-//! calls `posix_spawn` (vfork, then `execve`) with the child's stdout on a
-//! pipe, reads it and waits for the child. Which program an `execve`
-//! starts is decided here, by the parent's exec handler, not by a file
-//! system: `/usr/bin/child` runs `bin/child`, anything else is refused.
-//! See NOTES.md.
+//! Kernel for a program that starts another (`purebin_posix::spawn`):
+//! `bin/parent` calls `posix_spawn` (vfork, then `execve`) with the
+//! child's stdout on a pipe, reads it and waits for the child. Which
+//! program an `execve` starts is decided here, by the parent's exec
+//! handler, not by a file system: `/usr/bin/child` runs `bin/child`, and
+//! anything else is refused. See NOTES.md.
 
 #![no_std]
 #![no_main]

@@ -1,7 +1,7 @@
 //! A mapped build step: tools run per item of an input tree, each run
-//! decided on its own, the outputs a mapping merges merged into the
-//! output tree. A run's output may be another's input: a chain of
-//! runs per item.
+//! decided on its own, and the outputs the mapping merges make the output
+//! tree. A run's output may be another's input, for a chain of runs per
+//! item.
 //!
 //! ```ignore
 //! cache.use_for_runs();                      // runs answered from the action cache (else always executed)
@@ -27,48 +27,42 @@
 //! ```
 //!
 //! **The inputs** are variables ([`Var`]: a `Source`, a timeline, another
-//! map's reader). The map's own is what its mapping looks at (it isn't in
-//! the result: a step after it mounts both); each run mounts its own inputs at its tool's mount points
-//! ([`Tool::new`], `purebin_run`). A change is a different tree (by
-//! content hash).
+//! map's reader). The map's own input is what its mapping looks at. It
+//! isn't in the result; a step after the map mounts both. Each run mounts
+//! its own inputs at its tool's mount points ([`Tool::new`]). A change is
+//! a different tree, by content hash.
 //!
-//! **The mapping** (a function in the harness) looks at the map's input
+//! **The mapping**, a function in the harness, looks at the map's input
 //! tree and says which runs there are, each by its tool, arguments and
-//! inputs: what a run reads and writes is seen from the run. It's called
-//! again whenever the map's input changes. A run asked for again (the same
-//! tool, arguments and inputs) is the same one: its result stays.
+//! inputs. What a run reads and writes is seen from the run. The mapping is
+//! called again whenever the map's input changes. A run asked for again
+//! (the same tool, arguments and inputs) is the same one, so its result
+//! stays.
 //!
-//! **A run** ([`Run`]: `purebin_run`) is its tool with its
-//! arguments and inputs; an execution is a process doing it, which sees
-//! the inputs read-only (its reads are tracked,
-//! [`Reads`](purebin_posix::fs::Reads)) and writes into a layer of its
-//! own, empty at its start: its output is what it wrote. Executions that don't depend on each other go at
-//! once (programs on the one CPU, interleaved). Whenever a run's inputs
-//! change, the engine the harness picked is asked about it: with the
-//! action cache (`purebin_cache`), a record with the same arguments
-//! whose reads hold (from this boot or an earlier one) is its result; an
-//! execution with the same key in flight is waited for, then asked about
-//! again; else the tool executes, and its output and reads are stored,
-//! whatever its exit status (a failure is a result: a hit on it fails
-//! again without executing the tool). An execution the kernel aborts
-//! ([`Process::abort`](purebin_machine::Process::abort)) fails without being
-//! stored. A run whose input is another run that failed waits (that
-//! output isn't ready); the map's result is known as soon as a run
-//! failed. A run whose input recomputes to the same tree is a cache hit.
+//! **A run** ([`Run`]) is decided by the engine the harness picked
+//! whenever its inputs change, as any run is. With the action cache
+//! (`purebin_cache`), a record whose reads hold, from this boot or an
+//! earlier one, is its result, and a failure is a result too: a hit on it
+//! fails again without executing the tool. A run whose input recomputes to
+//! the same tree is a hit. Executions that don't depend on each other go at
+//! once, interleaved on the one CPU. A run whose input is a failed run's
+//! output waits, since that output isn't ready, so the map's result is
+//! known as soon as a run failed.
 //!
-//! **Its result**: once every run has its result, the merged runs'
-//! outputs are overlaid, each on the ones before (directories may be
-//! shared; of a path written by two runs, the later one's) and
-//! published as a [`Tree`]: [`reader`](Map::reader) is the map as a
-//! variable holding it, ready while it holds the tree for the inputs as
-//! they are; programs that mount it start then, each run given the tree
-//! published when it started. A failed run is a result too,
-//! without a tree: the map's exit code is 1, its readers wait for the next
-//! change. Steps that depend on each other's whole outputs are several
-//! `Map`s, one's reader the next one's input.
+//! **Its result.** Once every run has its result, the merged runs' outputs
+//! are overlaid, each on the ones before. Directories may be shared; of a
+//! path written by two runs, the later one's wins. The result is published
+//! as a [`Tree`], and [`reader`](Map::reader) is the map as a variable
+//! holding it, ready while it holds the tree for the inputs as they are.
+//! Programs that mount it start then, each run given the tree published
+//! when it started. A failed run is a result too, without a tree: the
+//! map's exit code is 1, and its readers wait for the next change. Steps
+//! that depend on each other's whole outputs are several `Map`s, one's
+//! reader the next one's input.
 //!
-//! Shortcut: the cache key is the kernel identity, the tool's position in
-//! the kernel and the run's arguments (a harness change misses).
+//! Shortcut: unless a tool has a label (`tool.identity`), the cache key is
+//! the kernel identity, the tool's position in the kernel and the run's
+//! arguments, so a harness change misses.
 
 #![no_std]
 
@@ -89,18 +83,17 @@ use purebin_run::{In, Run, Tool};
 /// What identifies a run: its tool, arguments and inputs.
 type Id = (usize, Vec<String>, Vec<usize>);
 
-/// The runs a mapping asks for ([`Map::new`]): runs of any tools, each
-/// an input of others or merged into the result.
+/// The runs a mapping asks for ([`Map::new`]): runs of any tools, each an
+/// input of others or merged into the result.
 pub struct Graph {
     runs: BTreeMap<Id, &'static Run>,
     merged: Vec<&'static Run>,
 }
 
 impl Graph {
-    /// A run of `tool` with arguments `args` ([`Tool::run`]) and `inputs`, one
-    /// per mount point of the tool (a variable, or a run's output): the
-    /// tool's one run for them ([`Tool`] keeps it). Asking twice for the
-    /// same is one run.
+    /// The run of `tool` with arguments `args` and `inputs`, one per mount
+    /// point of the tool (a variable, or a run's output). [`Tool`] keeps
+    /// one run for them, so asking twice for the same is one run.
     pub fn run(&mut self, tool: &'static Tool, args: &[&str], inputs: &[In]) -> &'static Run {
         let id: Id = (
             tool as *const Tool as usize,
@@ -120,47 +113,44 @@ impl Graph {
     }
 }
 
-/// The paths of the regular files in `tree` (absolute, sorted), none of
-/// them fetched: for mappings.
+/// The paths of the regular files in `tree`, absolute and sorted, for
+/// mappings. Nothing is fetched.
 pub fn files(tree: &Tree) -> Vec<String> {
     tree.files()
 }
 
-/// A mapped build step (see the [module docs](self)).
+/// A mapped build step.
 pub struct Map {
     name: &'static str,
     input: &'static dyn Var,
     mapping: Box<dyn Fn(&Tree, &mut Graph)>,
     /// The input's tree's hash the evaluation is for.
     seen: Cell<Option<[u8; 32]>>,
-    /// The evaluation's runs (in order: the scheduler advances the first
-    /// that can go), and those merged.
+    /// The evaluation's runs, and those merged. The scheduler advances
+    /// the first that can go, in order.
     runs: RefCell<BTreeMap<Id, &'static Run>>,
     merged: RefCell<Vec<&'static Run>>,
-    /// The result, and what of the merged runs it was made from.
+    /// The output tree, or why there's none.
     result: RefCell<Option<Result<Tree, String>>>,
     made_from: RefCell<Vec<Made>>,
     publishes: Cell<u32>,
     reader: OnceCell<&'static Reader>,
 }
 
-/// What a result was made from: each merged run's exit status and
-/// output tree (its hash), or the runs that failed (label, status).
+/// What a result was made from: each merged run's exit status and output
+/// tree's hash, or the runs that failed (label, status).
 #[derive(PartialEq)]
 enum Made {
     Ran(u32, [u8; 32]),
     Failed(String, u32),
 }
 
-/// A map's tree as a variable ([`Map::reader`]): ready while the map has
-/// one for the inputs as they are.
 struct Reader(&'static Map);
 
 impl Map {
-    /// A step named `name` over `input` whose `mapping` says its runs:
-    /// runs of [`Tool`]s ([`Graph`]), a run's output another's input, the
-    /// outputs it merges merged for the result. Lives for the
-    /// rest of the run.
+    /// A step named `name` over `input`, whose `mapping` asks the
+    /// [`Graph`] for its runs and says which outputs make the result.
+    /// Lives for the rest of the run.
     pub fn new(
         name: &'static str,
         input: &'static dyn Var,
@@ -182,10 +172,10 @@ impl Map {
         map
     }
 
-    /// The output tree: every merged run's output,
-    /// read-only, for the inputs as they are (ready then). Mounted with
-    /// `files.mount`, a program's run sees one published tree throughout,
-    /// also when a new one is published meanwhile.
+    /// The output tree, every merged run's output, read-only; ready while
+    /// it's for the inputs as they are. Mounted with `files.mount`, a
+    /// program's run sees one published tree throughout, even when a new
+    /// one is published meanwhile.
     pub fn reader(&'static self) -> &'static dyn Var {
         *self.reader.get().expect("map: its reader")
     }
@@ -200,9 +190,9 @@ impl Map {
         self.seen.get() == Some(self.input.tree().hash())
     }
 
-    /// The runs of its graph that failed (each ready, a nonzero status):
-    /// a run behind one waits for its output, so the map can't wait for
-    /// every run, and has its result (no tree) as soon as one failed.
+    /// The runs of its graph that ended with a nonzero status. A run
+    /// behind a failed one waits for its output, so the map can't wait
+    /// for every run: it has its result, no tree, as soon as one failed.
     fn failures(&self) -> Vec<Made> {
         self.runs
             .borrow()
@@ -215,7 +205,7 @@ impl Map {
             .collect()
     }
 
-    /// What its result is made from as things are: the failures, if any;
+    /// What its result would be made from now: the failures, if any;
     /// else the merged runs' outcomes, once each is ready.
     fn outcomes(&self) -> Option<Vec<Made>> {
         let failures = self.failures();
@@ -232,9 +222,9 @@ impl Map {
             .collect()
     }
 
-    /// A new evaluation, for the input as it is now: the runs the mapping
-    /// says (one asked for again is the same run, its result kept; one no
-    /// evaluation uses lets go of its output).
+    /// A new evaluation for the input as it is now, with the runs the
+    /// mapping asks for. One asked for again is the same run and keeps its
+    /// result; one no evaluation uses lets go of its output.
     fn evaluate(&self) {
         self.seen.set(Some(self.input.tree().hash()));
         let mut g = Graph {
@@ -259,8 +249,8 @@ impl Map {
         *self.result.borrow_mut() = None;
     }
 
-    /// Every merged run has its result, or a run failed: the merged runs'
-    /// outputs merged, or why not (failed runs).
+    /// Called once every merged run has its result, or a run failed: sets
+    /// the merged outputs as the result, or the failed runs as why not.
     fn conclude(&self) {
         let merged = self.merged.borrow();
         let failed: Vec<String> = self
@@ -272,7 +262,6 @@ impl Map {
             })
             .collect();
         let result = if failed.is_empty() {
-            // Each one's output.
             let outputs: Vec<Tree> = merged
                 .iter()
                 .map(|r| r.outcome().expect("map: a run with its result").1)
@@ -290,16 +279,17 @@ impl Map {
     }
 }
 
-/// The runs' outputs in one tree, shared (nothing fetched): each
-/// overlaid on the ones before ([`Tree::overlay`]).
+/// The runs' outputs in one tree, each overlaid on the ones before
+/// ([`Tree::overlay`]). Their files are shared, not fetched.
 fn merge<'a>(outputs: impl Iterator<Item = &'a Tree>) -> Tree {
     outputs.fold(Tree::empty(), |merged, out| merged.overlay(out))
 }
 
 impl Node for Map {
-    /// The evaluation for the input as it is has its result, made from its
-    /// runs as they are (a tree, every run ready; or none, while the runs
-    /// that failed are the same: its reader is ready only with a tree).
+    /// True if the evaluation for the input as it is has its result, made
+    /// from its runs as they are: a tree with every run ready, or no tree
+    /// while the same runs have failed. Its reader is ready only with a
+    /// tree.
     fn ready(&self) -> bool {
         self.evaluated()
             && match &*self.result.borrow() {
@@ -310,10 +300,10 @@ impl Node for Map {
             && self.outcomes().as_ref() == Some(&*self.made_from.borrow())
     }
 
-    /// Its input, and, once the evaluation is for it, its runs (so it
-    /// evaluates again before any run asks again); once one failed, only
-    /// the failed ones (the rest may wait behind them: its result is
-    /// known).
+    /// Its input and, once the evaluation is for it, its runs, so it
+    /// evaluates again before any run asks again. Once a run failed, only
+    /// the failed ones: the rest may wait behind them, and its result is
+    /// known.
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         each(self.input);
         if self.evaluated() {
@@ -326,8 +316,8 @@ impl Node for Map {
         }
     }
 
-    /// Needed: a new evaluation if the input changed, else (every run
-    /// ready: its inputs) the result.
+    /// A new evaluation if the input changed, else the result (its runs,
+    /// its inputs, are ready).
     fn advance(&self) -> Step {
         if !self.evaluated() {
             self.evaluate();
@@ -338,8 +328,8 @@ impl Node for Map {
     }
 }
 
-/// There's a tree for the inputs as they are (every run ended without
-/// failing). A program mounting it starts then.
+/// Ready while there's a tree for the inputs as they are: every run ended
+/// without failing. A program mounting it starts then.
 impl Node for Reader {
     fn ready(&self) -> bool {
         self.0.ready() && matches!(*self.0.result.borrow(), Some(Ok(_)))
@@ -347,7 +337,7 @@ impl Node for Reader {
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         each(self.0);
     }
-    /// The map's evaluation has no tree (a run failed).
+    /// Reports the runs that failed, when the map's evaluation has no tree.
     fn failed(&self, report: &mut dyn FnMut(fmt::Arguments<'_>)) {
         if self.0.ready()
             && let Some(Err(why)) = &*self.0.result.borrow()
@@ -357,8 +347,9 @@ impl Node for Reader {
     }
 }
 
-/// Every merged run's output in one tree (empty while there is
-/// none: before the first, or after a failed evaluation).
+/// Every merged run's output in one tree. Empty while the map has none:
+/// before the first result, while a new evaluation goes on, or after a
+/// failed one.
 impl Var for Reader {
     fn tree(&self) -> Tree {
         match &*self.0.result.borrow() {
@@ -366,13 +357,12 @@ impl Var for Reader {
             _ => Tree::empty(),
         }
     }
-    /// Its runs decide again (which one's output lost the file isn't
-    /// known: all of them; those whose records hold their files hit).
+    /// All its runs decide again, since which one's output lost the file
+    /// isn't known. Those whose records hold their files hit.
     fn lost(&self) -> bool {
         let runs: Vec<&'static Run> = self.0.runs.borrow().values().copied().collect();
         runs.iter().fold(false, |any, r| r.lost() | any)
     }
-    /// Its runs' outputs are kept ([`Var::used`]).
     fn used(&self) {
         let runs: Vec<&'static Run> = self.0.runs.borrow().values().copied().collect();
         for r in runs {
@@ -382,7 +372,8 @@ impl Var for Reader {
 }
 
 /// Known once the evaluation for the inputs as they are has its result: 0
-/// for a tree, 1 for none (a run failed: the reader names it, `Node::failed`).
+/// for a tree, 1 for none. When a run failed, the reader names it
+/// ([`Node::failed`]).
 impl ExitCode for Map {
     fn status(&self) -> Option<u32> {
         self.ready()

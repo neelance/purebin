@@ -1,7 +1,7 @@
 //! Kernel for `overlay`: a program changing its inputs. It writes,
 //! deletes, renames and maps files of a variable's tree at `/in`, tries a
-//! read-only mount at `/store`, and changes its root: all of it goes into
-//! its layer. It's a tool; its second run's execution sees an empty
+//! read-only mount at `/store`, and changes its root. All of it goes into
+//! its layer. It's a tool, and its second run's execution sees an empty
 //! layer and the inputs as they were. See NOTES.md.
 
 #![no_std]
@@ -23,8 +23,7 @@ fn setup(k: &mut Kernel) {
         .file("/e.txt", b"five\n")
         .file("/sub/y.txt", b"y\n");
     let store = Tree::empty().file("/s.txt", b"stored\n");
-    // A tool: its runs' inputs at /in and /store (read-only), its root a
-    // tree it writes over.
+    // /store is read-only; the root is a tree it writes over.
     let tool = Tool::new(k, "/bin/overlay", &["/in", "/store"], |p, fds, files| {
         process::startup(p);
         fd::io(p, fds);
@@ -49,8 +48,8 @@ fn setup(k: &mut Kernel) {
     );
     tool.root(Tree::empty().file("/etc/greeting", b"hello\n").dir("/tmp"))
         .read_only("/store");
-    // Once more, to see what's left of the first run: the second
-    // execution starts with an empty layer.
+    // Once more, to see what's left of the first run: the second execution
+    // starts with an empty layer.
     let inputs = [input.into(), store.into()];
     let first = tool.run(&[], &inputs);
     let again = tool.run(&["again"], &inputs);

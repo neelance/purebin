@@ -1,14 +1,15 @@
-//! Every purebin crate as a dependency (so `cargo doc` here documents
-//! them all; nothing is re-exported), and the check that
-//! every entry of the ready-made handler list (`purebin_machine::ready`, which
-//! only has strings) names a real handler: `ready_list.rs` included with
-//! macros that make each path a `const` (no code or data). `cargo xtask
-//! test` builds this crate.
+//! Every purebin crate as a dependency, so `cargo doc` here documents them
+//! all; nothing is re-exported.
+//!
+//! It also checks that every entry of the ready-made handler list
+//! (`purebin_machine::ready`, which only has strings) names a real handler:
+//! `ready_list.rs` is included with macros that make each path a `const`,
+//! adding no code or data. `cargo xtask test` builds this crate.
 
 #![no_std]
 
-// Dependencies only for the docs (the check names the others' paths):
-// named here so cargo doesn't report them unused.
+// Dependencies only for the docs, named here so cargo doesn't report them
+// unused. The check names the others' paths.
 extern crate purebin_dashboard as _;
 extern crate purebin_dashboard_files as _;
 extern crate purebin_git as _;

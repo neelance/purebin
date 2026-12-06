@@ -1,9 +1,9 @@
 //! Kernel for an input's last good value. `check` copies `/in.txt` of a
-//! timeline, failing when it says "fail"; two runs copy check's output
-//! on: `strict` takes it (ready only after a success: when check fails,
-//! strict waits), `lenient` takes `last_ready` of it (the last value it
-//! had while ready: a failure changes nothing for it, so it isn't
-//! executed again and keeps its output). See NOTES.md.
+//! timeline, failing when it says "fail", and two runs copy check's output
+//! on. `strict` takes the output, ready only after a success, so when
+//! check fails, strict waits. `lenient` takes `last_ready` of it, the last
+//! value it had while ready: a failure changes nothing for it, so it isn't
+//! executed again and keeps its output. See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -44,7 +44,6 @@ fn setup(k: &mut Kernel) {
         ("make check fail", v0.file("/in.txt", b"fail\n")),
         ("a new input", v0.file("/in.txt", b"two\n")),
     ]);
-    // "copy" (`user/copy.c`): its input at `/`.
     let copy = Tool::new(k, "/bin/copy", &["/"], c_syscalls).files(
         "/bin",
         Tree::empty().file("/copy", purebin_machine::include_aligned!("../bin/copy")),
@@ -54,8 +53,8 @@ fn setup(k: &mut Kernel) {
     let checked = check.output();
     let strict = copy.run(args, &[checked.into()]);
     let lenient = copy.run(args, &[fs::last_ready(checked).into()]);
-    // Known once all three succeeded, or as soon as one failed (strict
-    // then waits: its status stays unknown).
+    // Known once all three succeeded, or as soon as one failed; strict
+    // then waits, its status unknown.
     let all = graph::first_failure(&[check, strict, lenient]);
     k.exit_code(purebin_run::evaluate(purebin_timeline::steps(
         all,
@@ -71,7 +70,7 @@ fn setup(k: &mut Kernel) {
     )));
 }
 
-/// What the C program here (musl, stdio) calls, of process `p`.
+/// What the C program here (musl, stdio) calls.
 fn c_syscalls(p: &Process, fds: &'static Fds, files: &'static Files) {
     process::startup(p);
     mem::heap(p);

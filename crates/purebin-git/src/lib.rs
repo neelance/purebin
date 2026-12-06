@@ -12,51 +12,51 @@
 //! let run = tool.run(&[], &[src.into()]);                // read-only, tracked; executes once it's here
 //! ```
 //!
-//! **Revisions**: a checkout takes a full commit id (40 hex digits): with
-//! a cache hit, no network at all (git isn't even fetched). A name
-//! (`HEAD`, a branch, a tag: the commit it points to, a full ref name) is
-//! resolved first, as of a world state ([`Git::resolve`], usually with
-//! [`world()`](purebin_run::world): the boot time unless
-//! `world=` is given): `git ls-remote <url> <name>`, a run whose input is
-//! the world, so the same world gives the same commit (one run in a boot;
-//! the action cache's labelled record across kernels and boots, if the
-//! harness uses it). A branch moves; a new world sees where it is now.
+//! **Revisions.** A checkout takes a full commit id (40 hex digits). With
+//! a cache hit it needs no network at all, and git isn't even fetched. A
+//! name (`HEAD`, a branch, a tag, a full ref name) is resolved first, as of
+//! a world state ([`Git::resolve`], usually with
+//! [`world()`](purebin_run::world): the boot time unless `world=` is
+//! given). The resolution is `git ls-remote <url> <name>`, a run whose
+//! input is the world, so the same world gives the same commit: one run in
+//! a boot, and the action cache's labelled record across kernels and boots
+//! if the harness uses it. A branch moves; a new world sees where it is
+//! now.
 //!
-//! **Caching**: the tree of a commit is a record `ac/<key>` (`tree
+//! **Caching.** The tree of a commit is a record `ac/<key>` (`tree
 //! <sha256>`, the action cache's tree format) keyed by the commit id only,
 //! so every kernel and every checkout of the same commit shares it.
 //!
-//! **Fetching**: `git clone --depth 1 --revision <commit> <url> /repo`,
-//! a run of the tool `git` (always executed, never from the action
-//! cache: it reads the network); its output's `/repo` without `.git` is
-//! the tree. git
-//! checks every object against its id while it indexes the pack, so the
-//! commit id pins the content; the kernel checks that the clone's `HEAD`
-//! is that commit. Checkouts of one `Git` run one after another.
+//! **Fetching.** A clone is `git clone --depth 1 --revision <commit> <url>
+//! /repo`, a run of the tool `git`; its output's `/repo` without `.git` is
+//! the tree. git checks every object against its id while it indexes the
+//! pack, so the commit id pins the content, and the kernel checks that the
+//! clone's `HEAD` is that commit. Checkouts of one `Git` run one after
+//! another.
 //!
-//! **The fetcher**: git ([`GIT`], with the downloads' CA bundle,
-//! [`purebin_fetch::download::CACERT`]),
-//! fetched by [`purebin_fetch::nix`] when a checkout needs it, as
-//! processes ([`purebin_posix::spawn`]): git with its files
-//! (each command's layer) and pipes, starting git again (`index-pack`,
-//! `rev-list`) and `git-remote-https`, the only one with sockets (to the
-//! hosts the harness allows, [`Git::allow`]), the host clock (certificate
-//! dates) and real randomness (TLS keys).
+//! **The fetcher** is git ([`GIT`], with the downloads' CA bundle
+//! [`purebin_fetch::download::CACERT`]), fetched by [`purebin_fetch::nix`]
+//! when a checkout needs it. It runs as processes
+//! ([`purebin_posix::spawn`]): git with its files (each command's layer)
+//! and pipes, starting git again (`index-pack`, `rev-list`) and
+//! `git-remote-https`. Only the helper has sockets (to the hosts the
+//! harness allows, [`Git::allow`]), the host clock (certificate dates) and
+//! real randomness (TLS keys).
 //!
-//! A checkout that can't be had (no such ref, git failed) is logged; its
+//! A checkout that can't be had (no such ref, git failed) is logged. Its
 //! tree stays empty and runs waiting for it don't execute.
 //!
 //! **Why git and not gitoxide's `gix`**: one git in the repository (the
 //! one `programs/git-clone` runs too), only its HTTPS helper on the
 //! network, no 20 MB binary embedded in every kernel that checks out, and
-//! pins that stay (a store path, not a release asset). The price: a
-//! checkout is several processes, and the first fetches git's closure
-//! (about 50 MB, cached after; a commit already cached needs neither git
-//! nor the network).
+//! pins that stay (a store path, not a release asset). The price is that a
+//! checkout is several processes, and the first one fetches git's closure
+//! (about 50 MB, cached after). A commit already cached needs neither git
+//! nor the network.
 //!
 //! Shortcuts: file modes aren't kept (every file in a purebin tree is
-//! 0755); submodules and LFS files aren't fetched; SHA-1
-//! repositories only; the clone stays in RAM (the tree uses its files).
+//! 0755); submodules and LFS files aren't fetched; only SHA-1 repositories
+//! work; the clone stays in RAM, because the tree uses its files.
 
 #![no_std]
 
@@ -96,8 +96,8 @@ pub enum Rev {
     Resolved(&'static Resolved),
 }
 
-/// A commit id (40 hex digits). A name (a branch, a tag) is resolved
-/// first, as of a world state: [`Git::resolve`].
+/// A commit id (40 hex digits). Panics for anything else: resolve a name
+/// with [`Git::resolve`].
 impl From<&'static str> for Rev {
     #[track_caller]
     fn from(commit: &'static str) -> Rev {
@@ -116,7 +116,7 @@ impl From<&'static Resolved> for Rev {
 }
 
 impl Rev {
-    /// As the harness named it (for the log).
+    /// As the harness named it, for the log.
     fn name(&self) -> &'static str {
         match self {
             Rev::Commit(c) => c,
@@ -134,13 +134,12 @@ fn is_commit(rev: &str) -> bool {
 pub struct Resolved {
     url: &'static str,
     name: &'static str,
-    /// `git ls-remote <url> <name>`; its stdout in its output.
+    /// `git ls-remote <url> <name>`, its stdout in its output.
     run: &'static Run,
 }
 
 impl Resolved {
-    /// The commit, once its run has its result; why not, if it can't be
-    /// had.
+    /// The commit, once its run has its result, or why it can't be had.
     pub fn commit(&self) -> Option<Result<String, String>> {
         let (status, out) = self.run.outcome()?;
         if status != 0 {
@@ -156,7 +155,6 @@ impl Resolved {
     }
 }
 
-/// Known once its run has its result.
 impl Node for Resolved {
     fn ready(&self) -> bool {
         self.commit().is_some()
@@ -168,27 +166,25 @@ impl Node for Resolved {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Phase {
-    /// Waiting for its turn (and its revision's resolution).
+    /// Waiting for its turn and its revision's resolution.
     Queued,
-    /// Look in the cache, else clone.
+    /// Looking in the cache; on a miss, it clones.
     Lookup,
-    /// git clones.
     Cloning,
     Done,
     Failed,
 }
 
-/// A repository at a revision (see the [module docs](self)).
+/// A repository at a revision.
 pub struct Checkout {
     url: &'static str,
     rev: Rev,
     commit: RefCell<Option<String>>,
     tree: RefCell<Tree>,
     phase: Cell<Phase>,
-    /// Its tree is needed (a goal reaches it): before, git
-    /// doesn't work on it.
+    /// A goal reaches it. Until then, git doesn't work on it.
     demanded: Cell<bool>,
-    /// Its tree looked up in the cache (`Lookup`).
+    /// The cache lookup in [`Phase::Lookup`].
     lookup: RefCell<Option<Rc<Lookup>>>,
 }
 
@@ -208,7 +204,7 @@ impl Checkout {
         self.phase.get() == Phase::Failed
     }
 
-    /// The cache's record for this commit's tree (its name in `ac`).
+    /// The name in `ac` of this commit's tree's record.
     fn key(commit: &str) -> Vec<u8> {
         hex(&sha256(format!("git\0{commit}").as_bytes())).into_bytes()
     }
@@ -224,10 +220,10 @@ impl Checkout {
     }
 }
 
-/// The checkout's files (empty until it's here): mount the checkout
-/// itself (`files.mount("/src", checkout)`). A tracked input: the commit
-/// may come from a branch or a kernel argument, neither part of the
-/// kernel image, so a cache key holds what was read of it.
+/// The checkout's files, empty until it's here. Mount the checkout itself
+/// (`files.mount("/src", checkout)`). It's a tracked input: the commit may
+/// come from a branch or a kernel argument, neither part of the kernel
+/// image, so a cache key holds what was read of it.
 impl Var for Checkout {
     fn tree(&self) -> Tree {
         self.tree.borrow().clone()
@@ -257,9 +253,9 @@ impl Node for Checkout {
     fn ready(&self) -> bool {
         self.done()
     }
-    /// Needed: git works on it from now on (`Git`, a goal node, does the
-    /// work: it resolves or clones it from the store paths, DNS, the
-    /// remote, so the kernel stays up).
+    /// Marks it needed, so git works on it from now on. `Git`, a goal
+    /// node, does the work; it waits on the store paths, DNS and the
+    /// remote, so the kernel stays up.
     fn advance(&self) -> Step {
         if !self.demanded.replace(true) {
             Step::Moved
@@ -271,13 +267,13 @@ impl Node for Checkout {
     }
 }
 
-/// A kernel's git checkouts and their fetcher (see the [module docs](self)).
+/// A kernel's git checkouts and their fetcher.
 pub struct Git {
     cache: &'static Cache,
     net: &'static Net,
-    /// git, a tool: each command a run on its root, its store and, for
-    /// a resolution, the world (`/world`, else an empty tree); its
-    /// output, the clone at `/repo` and its stdout at `/stdout`.
+    /// Each git command is a run of this tool on its root, its store and
+    /// the world at `/world` (an empty tree for a clone). Its output holds
+    /// the clone at `/repo` and its stdout at `/stdout`.
     tool: &'static Tool,
     root: &'static dyn Var,
     store: &'static dyn Var,
@@ -285,15 +281,14 @@ pub struct Git {
     /// Where `git-remote-https` may connect.
     outbound: &'static RefCell<Vec<&'static HostOutbound>>,
     checkouts: RefCell<Vec<&'static Checkout>>,
-    /// The clone going on, and its run.
     running: RefCell<Option<(&'static Checkout, &'static Run)>>,
 }
 
 impl Git {
     /// Checkouts with trees in the cache, fetched over `net` by git from
-    /// `nix`'s store (`downloads.nix()`), with real randomness for TLS (a
-    /// kernel with git gets the random-number device:
-    /// [`host_entropy!`](purebin_posix::host_entropy)). Lives for the rest
+    /// `nix`'s store (`downloads.nix()`). TLS needs real randomness, so a
+    /// kernel with git gets the random-number device
+    /// ([`host_entropy!`](purebin_posix::host_entropy)). Lives for the rest
     /// of the run.
     pub fn new(k: &mut Kernel, nix: &'static Nix, net: &'static Net) -> &'static Git {
         let entropy = purebin_posix::host_entropy!();
@@ -306,7 +301,7 @@ impl Git {
         let store = nix.store_of(&[git, cacert]);
         let outbound: &'static RefCell<Vec<&'static HostOutbound>> = Box::leak(Box::default());
         let procs = Processes::new();
-        // git-remote-https: HTTPS to the allowed hosts (only).
+        // git-remote-https: HTTPS to the allowed hosts, nothing else.
         let remote = procs.program_at(
             k,
             "git-remote-https",
@@ -322,9 +317,9 @@ impl Git {
         );
 
         // git: its files, pipes to its children, git again and the HTTPS
-        // helper as children; no network. Its stdout and the clone are
-        // its output. Its runs are labelled: a clone of a commit, and a
-        // resolution as of a world state, stand for every kernel.
+        // helper as children; no network. Its runs are labelled because a
+        // clone of a commit, and a resolution as of a world state, stand
+        // for every kernel.
         let tool = Tool::new(
             k,
             git.file("bin/git"),
@@ -347,7 +342,7 @@ impl Git {
         ));
         tool.stdout_to("/stdout").identity("purebin-git 3");
         let git_t = tool.program();
-        // Its children until they exec: git again.
+        // Its children, until they exec git again.
         procs.adopt(git_t, move |p, fds, files| {
             syscalls::common(p, fds, files, procs);
             syscalls::git(p, fds, procs);
@@ -362,8 +357,7 @@ impl Git {
             cache,
             net,
             tool,
-            // Its root with /etc/hosts (the hosts it may reach, resolved
-            // at boot).
+            // /etc/hosts holds the hosts it may reach, resolved at boot.
             root: net.with_hosts(root),
             store,
             no_world: Tree::empty().var(),
@@ -375,7 +369,8 @@ impl Git {
         git
     }
 
-    /// git may connect to `dest` (and to nothing else outside).
+    /// Lets git connect to `dest`. It reaches nothing outside that isn't
+    /// allowed.
     pub fn allow(&self, dest: &'static HostOutbound) -> &Self {
         self.net.want_outbound(dest); // resolved at boot: /etc/hosts
         self.outbound.borrow_mut().push(dest);
@@ -402,11 +397,9 @@ impl Git {
 
     /// `name` (`HEAD`, a branch, a tag or a full ref name) on the
     /// repository at `url`, resolved to a commit as of `world` (usually
-    /// [`world()`](purebin_run::world)): the remote's answer is
-    /// that world's, the same for every resolution with it (one run in a
-    /// boot; from the action cache, if the harness uses it, across kernels
-    /// and boots). Give it to [`checkout`](Self::checkout). Lives for the
-    /// rest of the run.
+    /// [`world()`](purebin_run::world)). The remote's answer is that
+    /// world's, the same for every resolution with it. Give it to
+    /// [`checkout`](Self::checkout). Lives for the rest of the run.
     pub fn resolve(
         &'static self,
         url: &'static str,
@@ -420,8 +413,8 @@ impl Git {
         Box::leak(Box::new(Resolved { url, name, run }))
     }
 
-    /// `rev`'s commit in `git ls-remote` output: lines `<id>\t<ref>`; an
-    /// annotated tag also has `<commit>\t<ref>^{}` (what it points to).
+    /// `rev`'s commit in `git ls-remote` output, lines of `<id>\t<ref>`. An
+    /// annotated tag also has `<commit>\t<ref>^{}`, the commit it points to.
     fn resolve_in(refs: &str, rev: &str) -> Option<String> {
         let wanted = [
             String::from(rev),
@@ -455,7 +448,7 @@ impl Git {
         found
     }
 
-    /// The clone at `/repo` in `out` (a clone's output) as a tree without
+    /// The clone at `/repo` in a clone's output `out`, as a tree without
     /// `.git`, if its `HEAD` is `commit`.
     fn take_clone(out: &Tree, commit: &str) -> Result<Tree, String> {
         let head = out.read("/repo/.git/HEAD").unwrap_or(Bytes::EMPTY);
@@ -526,7 +519,6 @@ impl Git {
         }
     }
 
-    /// A clone of `c` has its result: its exit status and output.
     fn cloned(&self, c: &'static Checkout, status: u32, out: Tree) {
         if status != 0 {
             return c.fail(&format!("the clone failed (exit {status})"));
@@ -552,7 +544,7 @@ impl Git {
 }
 
 /// git's work is a goal of the kernel's graph, ready while no checkout
-/// waits for it: the scheduler runs git (one command at a time).
+/// waits for it. The scheduler runs git, one command at a time.
 impl Node for Git {
     fn ready(&self) -> bool {
         self.running.borrow().is_none() && self.next().is_none()
@@ -571,8 +563,8 @@ impl Node for Git {
         }
     }
 
-    /// A run has its result: take it. Else the first checkout that isn't
-    /// done takes its next step.
+    /// Takes the clone's result once it has one. Otherwise the first
+    /// checkout that isn't done takes its next step.
     fn advance(&self) -> Step {
         let outcome = self.running.borrow().as_ref().map(|(_, run)| run.outcome());
         match outcome {

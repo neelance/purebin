@@ -1,5 +1,5 @@
-//! Kernel for `stuck`: a program that deadlocks on purpose (it reads from a
-//! pipe whose write end it holds) after writing an empty file. Tests the
+//! Kernel for `stuck`: a program that deadlocks on purpose (it reads from
+//! a pipe whose write end it holds) after writing an empty file. Tests the
 //! kernel's way out of a failure: the deadlock report, the summary, and
 //! exported files (an empty one, a missing one, a missing tree) still
 //! reaching the host. See NOTES.md.

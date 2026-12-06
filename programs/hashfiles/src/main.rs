@@ -21,9 +21,7 @@ fn setup(k: &mut Kernel) {
         ],
     );
 
-    // Files (a tree at /, which the program writes over in its layer),
-    // file descriptors (stdin, stdout, stderr, open files) and the path
-    // syscalls over them.
+    // The program writes over its root in its layer.
     let root = Tree::empty()
         .file("/data/hello.txt", include_bytes!("../files/hello.txt"))
         .file("/data/blob.bin", include_bytes!("../files/blob.bin"));

@@ -1,34 +1,37 @@
-//! The graph a purebin kernel evaluates, and its scheduler's step: what
-//! nodes are ([`Node`], [`Step`]), values with an exit code
-//! ([`ExitCode`], several combined by [`FirstFailure`]), the nodes
-//! the goals need ([`walk`]), one step of evaluation ([`step`]), and the
-//! goals with the scheduler's state between steps ([`Evaluator`]). No
-//! processes, no memory management: `purebin-posix` keeps an
-//! [`Evaluator`] as a subsystem of the machine (`purebin_run::graph`), which
-//! steps it when no thread can run; the machine itself doesn't know it.
-//! A process isn't a node: the graph and processes meet only at the
-//! kernel's exit code, which a process gives or a graph evaluated
-//! (`purebin_run::evaluate`), or several one after another
-//! (`purebin_machine::exit_code::phases`). Tested on the host:
+//! The graph a purebin kernel evaluates, and its scheduler's step: nodes
+//! ([`Node`], [`Step`]), nodes with an exit code ([`ExitCode`], combined by
+//! [`FirstFailure`]), the nodes the goals need ([`walk`]), one step of
+//! evaluation ([`step`]), and the goals with the scheduler's state between
+//! steps ([`Evaluator`]).
+//!
+//! There are no processes and no memory management here. `purebin-run`
+//! keeps an [`Evaluator`] as a subsystem of the machine
+//! (`purebin_run::graph`) and steps it when no thread can run; the machine
+//! itself doesn't know it. A process isn't a node. The graph and processes
+//! meet only at the kernel's exit code, which a process gives, or a graph
+//! evaluated (`purebin_run::evaluate`), or several one after another
+//! (`purebin_machine::exit_code::phases`). Tested on the host with
 //! `cargo test -p purebin-graph`.
 //!
-//! The model is a lazy language's. *Leaves* change only from outside (a
-//! harness's edits, the host, a fetch); *results* are functions of their
-//! inputs (a tool's run, a map). **Evaluation pulls**: a goal (the
-//! kernel's exit code, a served run, a library node that must stay
-//! ready) needs what it mounts or waits for, and what no goal reaches
-//! is never evaluated (an unused map doesn't run, an unmounted store path
-//! isn't fetched: `programs/lazy`). **Changes only invalidate**: what
-//! changes is a variable holding immutable trees, and a run is out of
-//! date when a variable it read holds another tree *and* re-reading what
-//! it saw finds a difference; checked on demand, as Salsa does with
-//! revisions, not by marks pushed along reverse edges (that stays pull
-//! based). **Early cutoff** comes from reads comparing contents: a result
-//! recomputed to the same bytes changes nothing a consumer read.
-//! **Effects stay at the edges**: a server, a program that prints, the
-//! fetchers are goals or behind leaves, never values a run depends on; a
-//! value's function is a tool's run, pure enough exactly when it's
-//! cacheable.
+//! The model is a lazy language's. *Leaves* change only from outside: a
+//! harness's edits, the host, a fetch. *Results* are functions of their
+//! inputs: a tool's run, a map.
+//!
+//! - **Evaluation pulls.** A goal (the kernel's exit code, a served run, a
+//!   library node that must stay ready) needs what it mounts or waits for.
+//!   What no goal reaches is never evaluated: an unused map doesn't run, an
+//!   unmounted store path isn't fetched (`programs/lazy`).
+//! - **Changes only invalidate.** What changes is a variable holding
+//!   immutable trees. A run is out of date when a variable it read holds
+//!   another tree *and* re-reading what it saw finds a difference. This is
+//!   checked on demand, as Salsa does with revisions, not by marks pushed
+//!   along reverse edges, so evaluation stays pull based.
+//! - **Early cutoff** comes from reads comparing contents: a result
+//!   recomputed to the same bytes changes nothing a consumer read.
+//! - **Effects stay at the edges.** A server, a program that prints and the
+//!   fetchers are goals or behind leaves, never values a run depends on. A
+//!   value's function is a tool's run, pure enough exactly when it's
+//!   cacheable.
 
 #![cfg_attr(not(test), no_std)]
 
@@ -41,61 +44,58 @@ use core::fmt;
 use core::ops::Deref;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-/// A node of the graph: a value (an output, a tool's run, a map's tree,
-/// a checkout, a store path; see the [crate docs](crate)). Runs wait for
-/// nodes before they execute (the values they mount); goals pull what
-/// they need through them.
+/// A node of the graph: a value such as an output, a tool's run, a map's
+/// tree, a checkout or a store path. Runs wait for the nodes they mount
+/// before they execute; goals pull what they need through them.
 pub trait Node {
-    /// Its value is there and up to date: a node needing it may advance. E.g. a repository's checkout
-    /// once it is done (`purebin_git`).
+    /// True if its value is there and up to date, so a node needing it may
+    /// advance (a repository's checkout once it is done).
     fn ready(&self) -> bool;
-    /// What must be ready before it can advance (its inputs): each
-    /// passed to `each`.
+    /// Passes to `each` what must be ready before it can advance: its
+    /// inputs.
     fn inputs(&self, _each: &mut dyn FnMut(&'static dyn Node)) {}
-    /// It's needed (a goal reaches it), its inputs are ready and it
-    /// isn't: make progress (fetch, decide, run the producer), and say
-    /// what happened ([`Step`]). Called again on each pass until it's
-    /// ready.
+    /// Called when a goal needs it, its inputs are ready and it isn't:
+    /// makes progress (fetches, decides, runs the producer) and says what
+    /// happened. Called again on each pass until it's ready.
     fn advance(&self) -> Step {
         Step::Waits
     }
-    /// Why it won't become ready without a change of its inputs (a
-    /// failure: a run's output after it failed), told to `report`; nothing
-    /// if it will, or is. The kernel names these when it can't go on
-    /// (its exit code 105, stopped behind a failure).
+    /// Tells `report` why it won't become ready without a change of its
+    /// inputs (a run's output after the run failed); nothing if it will,
+    /// or is. The kernel names these when it stops behind a failure (exit
+    /// code 105).
     fn failed(&self, _report: &mut dyn FnMut(fmt::Arguments<'_>)) {}
 }
 
 /// What a node's [`advance`](Node::advance) did.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Step {
-    /// Something changed (a run started or ended, a decision, a result):
-    /// the scheduler looks at the graph again.
+    /// Something changed (a run started or ended, a decision, a result),
+    /// so the scheduler looks at the graph again.
     Moved,
     /// It moved, and nothing another node sees changed: it isn't ready,
-    /// before or after, and needs no node it didn't list before except
-    /// new ones (a run asking the action cache again, its lookup going
-    /// on). The step goes on past it (the new nodes are walked in the
-    /// next one): what a step does doesn't grow with the graph per move.
+    /// before or after, and its only new inputs are new nodes (a run asking
+    /// the action cache again while its lookup goes on). The step goes on
+    /// past it and the new nodes are walked in the next one, so the work
+    /// per move doesn't grow with the graph.
     MovedQuietly,
-    /// It moved, and lists no node it didn't before (a run answered from
-    /// the action cache: ready now, no longer waiting for its lookup):
-    /// what the walk listed still holds, so the step goes on past it,
-    /// asking anew what's ready (a node after it may be now). Hits come
-    /// in batches: one walk takes them all.
+    /// It moved and lists no node it didn't before (a run answered from the
+    /// action cache, ready now). What the walk listed still holds, so the
+    /// step goes on past it, asking anew what's ready. Hits come in
+    /// batches, and one walk takes them all.
     Settled,
     /// Nothing to do now: it waits for a thread (a run's execution) or
     /// another node.
     Waits,
     /// Nothing to do now: it waits for something outside the kernel (the
-    /// network, a DNS answer, the host), so the kernel stays up while
-    /// nothing else moves instead of reporting a deadlock.
+    /// network, a DNS answer, the host). The kernel stays up while nothing
+    /// else moves instead of reporting a deadlock.
     WaitsOutside,
 }
 
-/// A node with an exit code: its status is known once it's done (a
-/// tool's run once it has its result, several combined). The kernel's
-/// exit code, evaluated (`purebin_run::evaluate`).
+/// A node with an exit code, known once it's done: a tool's run once it
+/// has its result, or several combined. `purebin_run::evaluate` makes one
+/// the kernel's exit code.
 pub trait ExitCode: Node {
     /// The code, once known.
     fn status(&self) -> Option<u32>;
@@ -104,7 +104,6 @@ pub trait ExitCode: Node {
 /// The most sources one [`FirstFailure`] takes.
 pub const MAX: usize = 32;
 
-/// Up to [`MAX`] sources, as stored by [`FirstFailure`].
 fn sources(codes: &[&'static dyn ExitCode], what: &str) -> [Option<&'static dyn ExitCode>; MAX] {
     assert!(
         !codes.is_empty() && codes.len() <= MAX,
@@ -117,10 +116,10 @@ fn sources(codes: &[&'static dyn ExitCode], what: &str) -> [Option<&'static dyn 
     all
 }
 
-/// 0 once every source is 0; known as soon as one isn't, which is then
-/// the code (the first such in order, of those known): what waits behind
-/// a failure (a consumer of a failed run's output) never becomes known,
-/// and needn't be.
+/// 0 once every source is 0. Known as soon as one isn't: then the code is
+/// the first such source's, in order, of those known. A source waiting
+/// behind a failure (a consumer of a failed run's output) never becomes
+/// known, and needn't be.
 pub struct FirstFailure {
     codes: [Option<&'static dyn ExitCode>; MAX],
 }
@@ -158,14 +157,13 @@ impl ExitCode for FirstFailure {
     }
 }
 
-/// Where [`walk`] puts the nodes it finds (a slice of them), with their
-/// addresses as an index: a walk asks whether it has listed every node
-/// it meets, and a map's runs are thousands.
+/// Where [`walk`] puts the nodes it finds, a slice of them, indexed by
+/// address: a walk asks whether it has listed every node it meets, and a
+/// map's runs are thousands.
 #[derive(Default)]
 pub struct List(Vec<&'static dyn Node>, BTreeSet<usize>);
 
 impl List {
-    /// Empty.
     pub const fn new() -> List {
         List(Vec::new(), BTreeSet::new())
     }
@@ -173,7 +171,7 @@ impl List {
         self.0.clear();
         self.1.clear();
     }
-    /// Adds `node` at the end; its index.
+    /// Adds `node` at the end and returns its index.
     fn push(&mut self, node: &'static dyn Node) -> usize {
         self.0.push(node);
         self.1.insert(address(node));
@@ -196,8 +194,8 @@ fn address(node: &'static dyn Node) -> usize {
 }
 
 /// Puts into `list` every node `goals` reach, each once, inputs before
-/// what needs them, from the goals in their order. A cycle ends where it
-/// is met (the node already listed).
+/// what needs them, from the goals in their order. A cycle ends at the
+/// node already listed.
 pub fn walk(goals: &[&'static dyn Node], list: &mut List) {
     list.clear();
     for g in goals {
@@ -222,19 +220,20 @@ pub fn inputs_ready(node: &dyn Node) -> bool {
     all
 }
 
-/// The pass of [`step`] (with an [`Evaluator`], from the walk before it) under way, if any: nothing changes a node's
-/// readiness within it but an advance, which starts a new one. A node
-/// whose [`ready`](Node::ready) asks its inputs (a run) may keep its
-/// answer for the pass: a graph where nodes share inputs (a chain of
-/// runs, each one's input made of the last one's and its output) is then
-/// asked about each node once per pass, not once per path to it.
+/// The pass of [`step`] under way, if any; with an [`Evaluator`], the pass
+/// starts at the walk before the step. Within a pass only an advance
+/// changes a node's readiness, and an advance starts a new pass. So a node
+/// whose [`ready`](Node::ready) asks its inputs (a run) may keep its answer
+/// for the pass. In a graph where nodes share inputs (a chain of runs, each
+/// one's input made of the last one's and its output), each node is then
+/// asked once per pass, not once per path to it.
 pub fn pass() -> Option<u64> {
     use core::sync::atomic::Ordering::Relaxed;
     (PASS_DEPTH.load(Relaxed) > 0).then(|| PASS.load(Relaxed))
 }
 
-/// The current pass (see [`pass`]); bumped at each pass's start and
-/// after each advance.
+/// The current pass, bumped at each pass's start and end and around each
+/// advance.
 static PASS: AtomicU64 = AtomicU64::new(0);
 /// How many [`step`]s are under way (one inside another's advance too).
 static PASS_DEPTH: AtomicUsize = AtomicUsize::new(0);
@@ -263,20 +262,21 @@ impl Drop for Pass {
     }
 }
 
-/// One step over `needed` (from [`walk`], inputs first): the first node
-/// that isn't ready while its inputs are and makes progress is advanced,
-/// and the step ends there, so what it did (a run stored, a tree
-/// published) is there for the next decision; one that moved quietly
-/// ([`Step::MovedQuietly`]) or settled ([`Step::Settled`]) doesn't end
-/// it. [`Step::Moved`] if one moved; else [`Step::WaitsOutside`] if one waits for the outside, else
-/// [`Step::Waits`].
+/// One step over `needed` (from [`walk`], inputs first). Each node that
+/// isn't ready while its inputs are is advanced, in order. The step ends at
+/// the first that returns [`Step::Moved`], so what it did (a run stored, a
+/// tree published) is there for the next decision; [`Step::MovedQuietly`]
+/// and [`Step::Settled`] don't end it.
+///
+/// Returns [`Step::Moved`] if a node moved, else [`Step::WaitsOutside`] if
+/// one waits for the outside, else [`Step::Waits`].
 pub fn step(needed: &[&'static dyn Node]) -> Step {
     let _pass = Pass::begin();
     step_in_pass(needed)
 }
 
-/// [`step`] in the pass under way (the walk's that listed `needed`: what
-/// it learned of readiness holds until the first advance).
+/// [`step`] in the pass under way: the walk's that listed `needed`, so what
+/// it learned of readiness holds until the first advance.
 fn step_in_pass(needed: &[&'static dyn Node]) -> Step {
     let mut outside = false;
     let mut moved = false;
@@ -303,23 +303,23 @@ fn step_in_pass(needed: &[&'static dyn Node]) -> Step {
     }
 }
 
-/// Tells `each` why each of `needed` failed ([`Node::failed`]): what keeps
-/// the goals from being reached.
+/// Tells `each` why each of `needed` failed ([`Node::failed`]), which is
+/// what keeps the goals from being reached.
 pub fn failures(needed: &[&'static dyn Node], each: &mut dyn FnMut(fmt::Arguments<'_>)) {
     for node in needed {
         node.failed(each);
     }
 }
 
-/// The goals and the scheduler's state between steps: the nodes kept
-/// ready, the list of the nodes they need (reused: a step allocates
-/// nothing once it has grown), and whether the last step that moved
-/// nothing waits for the outside. posix keeps the kernel's, a subsystem
-/// (`purebin_run::graph`).
+/// The goals (nodes kept ready) and the scheduler's state between steps:
+/// the list of the nodes they need, and whether the last step that moved
+/// nothing waits for the outside. The list is reused, so a step allocates
+/// nothing once it has grown. `purebin_run::graph` keeps the kernel's as a
+/// subsystem.
 pub struct Evaluator {
     goals: RefCell<Vec<&'static dyn Node>>,
-    /// Out of it during a pass: a node advancing may make a goal or walk
-    /// again (with a list of its own).
+    /// Taken out during a pass: a node advancing may make a goal, or walk
+    /// again with a list of its own.
     needed: Cell<List>,
     waits_outside: Cell<bool>,
 }
@@ -331,7 +331,6 @@ impl Default for Evaluator {
 }
 
 impl Evaluator {
-    /// No goals.
     pub const fn new() -> Evaluator {
         Evaluator {
             goals: RefCell::new(Vec::new()),
@@ -345,11 +344,11 @@ impl Evaluator {
         self.goals.borrow_mut().push(node);
     }
 
-    /// The nodes the goals need, into the reused list (like [`walk`]; a
-    /// goal made meanwhile is walked too); `f` with them; the list kept for
-    /// the next pass. One pass ([`pass`]) from the walk on: a node whose
-    /// inputs depend on readiness (a map's on its runs' outcomes) asks
-    /// each node once, and the step finds those answers kept.
+    /// Walks the goals into the reused list, like [`walk`] (a goal made
+    /// meanwhile is walked too), and calls `f` with it. The walk and `f`
+    /// are one [`pass`]: a node whose inputs depend on readiness (a map's on
+    /// its runs' outcomes) asks each node once, and the step finds those
+    /// answers kept.
     fn with_needed<R>(&self, f: impl FnOnce(&[&'static dyn Node]) -> R) -> R {
         let _pass = Pass::begin();
         let mut list = self.needed.take();
@@ -364,9 +363,8 @@ impl Evaluator {
         r
     }
 
-    /// One step of the scheduler over what the goals need ([`step`]);
-    /// remembers whether a step that moved nothing waits for the outside
-    /// ([`waits_outside`](Evaluator::waits_outside)).
+    /// One [`step`] over what the goals need. A step that moved nothing
+    /// sets [`waits_outside`](Evaluator::waits_outside).
     pub fn step(&self) -> Step {
         let step = self.with_needed(step_in_pass);
         if step != Step::Moved {

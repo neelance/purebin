@@ -1,9 +1,9 @@
 //! Kernel for an input cached as one (`fs::cache_as_one`): `copy`
-//! (`cache-hits`' binary: `/src/in.txt` to `/copy.txt`) run by two tools
-//! over the same input at `/src`, one of them caching it as one. Then a
-//! file neither reads (`/src/other.txt`) changes: the plain run's result
-//! stands, the other executes again (it read all of `/src`). See
-//! NOTES.md.
+//! (`cache-hits`' binary, copying `/src/in.txt` to `/copy.txt`) is run by
+//! two tools over the same input at `/src`, one of them caching it as one.
+//! Then a file neither reads (`/src/other.txt`) changes. The plain run's
+//! result stands; the other executes again, because it read all of
+//! `/src`. See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -55,7 +55,8 @@ fn setup(k: &mut Kernel) {
     )));
 }
 
-/// What `run` read of `/src` (the binary's reads, under `/bin`, left out).
+/// Prints what `run` read of `/src`, leaving out the binary's reads under
+/// `/bin`.
 fn show(name: &str, run: &'static Run) {
     println!("{name} read:");
     for line in run.last_reads().iter().filter(|l| l.starts_with("/src")) {

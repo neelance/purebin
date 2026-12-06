@@ -16,8 +16,8 @@ use purebin_posix::{fs, mem, process, random, signal, time};
 use purebin_run::{Run, Tool};
 
 /// nixpkgs' sqlite (the shell's output), from Hydra's
-/// `nixpkgs:unstable:sqlite.aarch64-linux` (build 354663314). Its closure:
-/// glibc and zlib.
+/// `nixpkgs:unstable:sqlite.aarch64-linux` (build 354663314). Its closure
+/// is glibc and zlib.
 const SQLITE: &str = "/nix/store/i6fk2nqxjy27jdsbz6k3z7h2wzmx4181-sqlite-3.54.0-bin";
 
 purebin_machine::entry!(setup);
@@ -43,16 +43,16 @@ fn setup(k: &mut Kernel) {
         Tree::empty().dir("/data"),
         include_bytes!("../files/script.sql"),
     );
-    // One after the other: the second starts once the first ended.
+    // The second starts once the first ended.
     k.exit_code(exit_code::phases(
         &[purebin_run::evaluate(read), purebin_run::evaluate(write)],
         |_, _| {},
     ));
 }
 
-/// The shell's run (a tool of its own) with arguments `args`, its files `root`
-/// (which it writes over in its layer) and the closure at /nix/store, an
-/// input (it executes once the store is here), `stdin` on fd 0.
+/// The shell's run, a tool of its own, with arguments `args` and `stdin` on
+/// fd 0. Its files are `root`, which it writes over in its layer, and the
+/// closure at /nix/store, an input: it executes once the store is here.
 fn shell(
     k: &mut Kernel,
     sqlite: &'static Closure,
@@ -60,8 +60,8 @@ fn shell(
     root: Tree,
     stdin: &'static [u8],
 ) -> &'static Run {
-    // Its closure at /nix/store, where its loader (PT_INTERP), glibc and
-    // zlib are, by full path.
+    // Its loader (PT_INTERP), glibc and zlib are named by full path in the
+    // store.
     let tool = Tool::new(
         k,
         sqlite.file("bin/sqlite3"),
@@ -86,7 +86,6 @@ fn shell(
                 SOCKET          => purebin_posix::no_sockets,
                 CLOCK_GETTIME   => time::clock_gettime,
 
-                // Memory.
                 MREMAP          => mem::mremap_copy,
 
                 // The database, its rollback journal and stdin. Shortcuts: fcntl
