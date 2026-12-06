@@ -42,7 +42,6 @@ pub struct Set {
 }
 
 impl Set {
-    /// The set `text`, hashed.
     pub fn new(text: Rc<[u8]>) -> Set {
         Set {
             hash: hash::sha256(&text),
@@ -74,16 +73,17 @@ pub enum Answer {
 /// What decides whether a run needs an execution, and keeps what one
 /// produced (see the [module docs](super)).
 pub trait Engine {
-    /// A stored execution of `key` whose read sets hold now (while it
-    /// reads where it keeps them, [`Answer::Asking`]: asked again later);
-    /// else, if one with this key is in flight, wait for it; else `start` starts
-    /// one (the node that will store it, which holds the claim), or
-    /// without a `start`, [`Answer::Miss`] (no claim). `observe` gives,
-    /// for the shapes of a stored execution's read sets
-    /// ([`Reads::shape`](purebin_posix::fs::Reads::shape): one per input, in
-    /// order, then the tool's root's and own files'), what the inputs
-    /// show in those ways now: that execution holds when they equal its
-    /// read sets (`None`: shapes for other inputs).
+    /// A stored execution of `key` whose read sets hold now, or
+    /// [`Answer::Asking`] while the engine still reads where it keeps them.
+    /// Otherwise it waits for an execution of `key` in flight; else `start`
+    /// starts one and returns the node that will store it (holding the
+    /// claim); else, without `start`, [`Answer::Miss`].
+    ///
+    /// `observe` takes the shapes of a stored execution's read sets
+    /// ([`Reads::shape`](purebin_posix::fs::Reads::shape): one per input,
+    /// then the tool's root's and own files') and returns what the inputs
+    /// show in those ways now. The execution holds if that equals its read
+    /// sets. `None`: the shapes are for other inputs.
     fn decide(
         &'static self,
         key: &RunKey,

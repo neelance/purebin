@@ -1,35 +1,32 @@
-//! The build engine, above [`purebin_posix`]'s handlers and trees: tools
-//! and their runs (below), and the graph's evaluator ([`graph`]: a
-//! graph's code as the kernel's exit code, [`evaluate`]).
+//! The build engine: tools, their runs, and the graph's evaluator
+//! ([`graph`], [`evaluate`]).
 //!
-//! A tool and its runs as nodes: [`Tool`] (a program, the harness's setup
-//! for its processes, the points where each execution mounts its inputs,
-//! its pooled workers) and [`Run`]s (a tool with given arguments and
-//! inputs: the engine asked, the tool executed or waited for, its exit
-//! status and output tree, for its inputs as they are). An execution is a
-//! process doing a run; a run may need none (a cache hit).
+//! A [`Tool`] is a program, the harness's setup for its processes, and the
+//! mount points where each execution gets its inputs. A [`Run`] is a tool
+//! with given arguments and inputs. An execution is a process doing a run;
+//! a run answered from the action cache needs none.
 //!
-//! **Two outputs**: a run's exit status ([`ExitCode`](purebin_graph::ExitCode)),
-//! known once it has finished whatever the status, and its output tree
-//! ([`Run::output`]), ready only after a success. A consumer of a failed
-//! run's output (another run mounting it) waits until a change
-//! makes that run succeed; one that would rather go on with the last good
-//! tree takes [`last_ready`](purebin_posix::fs::last_ready) of it. Exit codes that
-//! combine others report a failure at once
-//! ([`first_failure`](crate::graph::first_failure), a map's), and a
-//! kernel that can't reach its exit code behind a failure names it and
-//! exits with 105.
+//! **Two outputs.** A run's exit status
+//! ([`ExitCode`]) is known once it has finished,
+//! whatever the status. Its output tree ([`Run::output`]) is ready only
+//! after a success. A run that mounts a failed run's output waits until a
+//! change makes that run succeed; to go on with the last good tree
+//! instead, mount [`last_ready`](purebin_posix::fs::last_ready) of it.
+//! Combined exit codes ([`first_failure`](graph::first_failure), a map's)
+//! report a failure at once, and a kernel whose exit code waits behind a
+//! failure names it and exits with 105.
 //!
-//! **The engine** decides whether a run needs an execution: the plain one
-//! (the default) always executes; the action cache
-//! (`purebin_cache`, picked once in setup with `cache.use_for_runs()`)
-//! answers from a stored execution whose reads hold, or waits for one with
-//! the same key in flight. An input holding a named tree (a store path:
-//! [`Tree::named`]) counts by its identities while the run decides, so
-//! it's fetched only if the run must execute: a run the engine answers
-//! never reads it. Runs are deterministic by the harness's design:
-//! a run's exit status and output tree depend only on its inputs (the
-//! terminal output isn't part of the result).
+//! **The engine** decides whether a run needs an execution. The plain
+//! engine, the default, always executes. The action cache
+//! (`purebin_cache`, chosen in setup with `cache.use_for_runs()`) answers
+//! from a stored execution whose reads still hold, or waits for an
+//! execution with the same key already in flight. A named input (a store
+//! path: [`Tree::named`]) is compared by identity while the run decides,
+//! so it's fetched only if the run must execute.
+//!
+//! Runs must be deterministic: the harness gives a tool nothing its inputs
+//! don't determine, so a run's exit status and output depend only on its
+//! inputs. Terminal output isn't part of the result.
 
 #![no_std]
 
@@ -60,14 +57,14 @@ pub use tool::Tool;
 use tool::Worker;
 pub use world::{World, world};
 
-/// The first retry after an aborted execution (ms), unless the tool says
-/// otherwise ([`Tool::retry_backoff`]); it doubles up to [`RETRY_MAX_MS`].
+/// The default wait (ms) before an aborted execution is retried. It doubles
+/// with each abort in a row, up to [`RETRY_MAX_MS`]; a tool can set both
+/// ([`Tool::retry_backoff`]).
 pub const RETRY_FIRST_MS: u64 = 5_000;
-/// The longest wait before a retry (ms), by default.
+/// The default longest wait (ms) before a retry.
 pub const RETRY_MAX_MS: u64 = 60_000;
 
-/// How long after the `n`th abort in a row (from 1) the next attempt is
-/// due (ms): `first`, doubling up to `max`.
+/// The wait (ms) after the `n`th abort in a row, counting from 1.
 fn retry_wait(n: u32, (first, max): (u64, u64)) -> u64 {
     (first << n.saturating_sub(1).min(8)).min(max)
 }
@@ -77,9 +74,8 @@ pub(crate) fn now_ms() -> u64 {
     clock::uptime_ns() / 1_000_000
 }
 
-/// An input of a run (at one of its tool's mount points): a variable
-/// (another run's output among them, ready only after a success; a host
-/// directory's snapshots).
+/// An input of a run, mounted at one of its tool's mount points: any
+/// variable, such as a tree, another run's output or a host directory.
 #[derive(Clone, Copy)]
 pub struct In(&'static dyn Var);
 
@@ -88,35 +84,35 @@ impl In {
         self.0
     }
 
-    /// True if its tree is named ([`Tree::named`]: a store path, a
-    /// directory in one): what was read of it is known by identity before
-    /// its contents are here, so a run decides without them and needs
-    /// them only to execute.
+    /// True if its tree is named ([`Tree::named`]: a store path, or a
+    /// directory in one). What a run reads of a named tree is known by
+    /// identity before the contents are here, so the run decides without
+    /// them and needs them only to execute.
     fn named(self) -> bool {
         self.0.tree().name().is_some()
     }
 
-    /// True if what was read of it (`set`, exported) is still so.
+    /// True if the exported read set `set` still holds for it.
     fn holds(self, set: &[u8]) -> bool {
         Reads::hold_in(self.0, set)
     }
 
-    /// What it is (its identity, for reusing a run asked for again).
+    /// Identifies the variable: [`Tool::run`] reuses a run asked for again
+    /// with the same inputs.
     #[doc(hidden)]
     pub fn id(self) -> usize {
         self.0 as *const dyn Var as *const () as usize
     }
 }
 
-/// A tree: a variable that always holds it.
+/// A tree, as a variable that always holds it.
 impl From<Tree> for In {
     fn from(tree: Tree) -> In {
         In(tree.var())
     }
 }
 
-/// What a program mounts, if it's an input (a variable): a run's inputs
-/// are; a file system mounted (`/dev`) isn't one.
+/// Panics for a mounted file system (`/dev`): only variables are inputs.
 impl From<Mounted> for In {
     fn from(m: Mounted) -> In {
         match m.var() {
@@ -134,7 +130,6 @@ impl From<&'static dyn Var> for In {
     }
 }
 
-/// A variable (a `Source`, a timeline, a map's reader).
 impl<T: Var + 'static> From<&'static T> for In {
     fn from(v: &'static T) -> In {
         In(v)
@@ -142,77 +137,69 @@ impl<T: Var + 'static> From<&'static T> for In {
 }
 
 enum State {
-    /// Not asked yet: its first `advance` asks the engine (a hit, a wait,
-    /// or an execution).
+    /// The engine is to be asked (again).
     Asking,
-    /// An execution with its key is in flight (a worker, for these inputs
-    /// or earlier ones, or another run's), or the engine reads what it
-    /// keeps: ask again once that's ready.
+    /// Ask again once this node is ready: an execution with the same key,
+    /// the engine's lookup, or the inputs' contents.
     Waiting(&'static dyn Node),
-    /// Nothing stored holds: it must execute, once its named inputs'
-    /// contents are here (only now are they its inputs: fetched).
+    /// Nothing stored holds, so it must execute. It waits for its inputs'
+    /// contents (named inputs are fetched only now), its binary, and room
+    /// for another execution.
     Fetching,
-    /// A worker executes it.
     Running(&'static Worker),
-    /// Its exit status (an abort's: [`EXIT_ABORTED`](purebin_machine::process::EXIT_ABORTED)) and output.
+    /// Exit status (an aborted execution's is
+    /// [`EXIT_ABORTED`](purebin_machine::process::EXIT_ABORTED)) and output.
     Ended(u32, Tree),
 }
 
-/// A tool with given arguments and inputs, as a node: ready once its
-/// inputs are and it has its exit status and output for them; its output
-/// ([`output`](Run::output)) only after a success. When they
-/// change, it asks the engine again (a hit if what it read still holds),
-/// and the tool executes only on a miss (then its named inputs'
-/// contents are fetched first: until then they count by identity); an
-/// execution in flight is
-/// cancelled if something it has read changed, and one the kernel
-/// aborted is tried again after a backoff (but one aborted because an
-/// input's file can't be had, which its producer makes again,
-/// [`Var::lost`](purebin_posix::fs::Var::lost), decides again at once). Behind a run that failed (its
-/// output not ready) it waits, until a change makes that one succeed.
+/// A tool with given arguments and inputs, as a node. It's ready once it
+/// has its exit status and output for its inputs as they are; its output
+/// ([`output`](Run::output)) is ready only after a success.
+///
+/// When its inputs change and what its result read still holds, the result
+/// stands. Otherwise it asks the engine again, and the tool executes only
+/// on a miss (named inputs are fetched only then). An execution in flight
+/// is cancelled when something it has read changes. An execution the
+/// kernel aborted is retried after a backoff, except one aborted because
+/// an input lost a file that its producer makes again
+/// ([`Var::lost`]): that run decides again
+/// at once.
 pub struct Run {
     tool: &'static Tool,
     inputs: Vec<In>,
-    /// What the engine looks it up and stores it under.
     key: RunKey,
     state: RefCell<State>,
     /// The inputs' hashes its state is for.
     seen: RefCell<Option<Vec<[u8; 32]>>>,
-    /// Its readiness in the graph's pass it was asked in.
+    /// Its readiness, cached for one graph pass: (pass, ready).
     pub(crate) ready_in: Cell<Option<(u64, bool)>>,
-    /// How many maps' evaluations use it: with none, it lets go of its
-    /// output (asked for again, it asks the engine again).
+    /// How many maps' evaluations use it. With none, it drops its result
+    /// and asks the engine again when asked for again.
     users: Cell<u32>,
-    /// Itself, for the execution that gives it its result (`Worker::finish`).
+    /// Itself as `&'static`, which `&self` methods hand to workers and
+    /// nodes.
     me: OnceCell<&'static Run>,
-    /// Its output as a variable ([`output`](Self::output)).
     output: OnceCell<&'static RunOutput>,
-    /// Its binary's bytes, as a node ([`Binary`]).
     binary: OnceCell<&'static Binary>,
-    /// Its inputs' contents, as a node ([`Contents`]).
     contents: OnceCell<&'static Contents>,
-    /// How often it was executed, and answered from a stored execution.
     executions: Cell<u32>,
-    /// How often an execution was cancelled (what it read changed).
     cancels: Cell<u32>,
-    /// What starts the next execution: the path whose change cancelled
-    /// the last one, and when (ms since boot).
+    /// The path whose change cancelled the last execution, and when (ms
+    /// since boot): the next execution's cause.
     next_cause: RefCell<Option<(Vec<u8>, u64)>>,
     /// Aborted executions in a row, and when the last ended (ms since
-    /// boot): the next attempt is due after a backoff ([`retry_wait`]).
+    /// boot).
     aborts: Cell<(u32, u64)>,
     hits: Cell<u32>,
-    /// How often it had a good output (exit status 0).
     goods: Cell<u32>,
-    /// Its last good output (exit status 0): what it holds as a variable.
+    /// The last output with exit status 0: what its [`RunOutput`] holds.
     good: RefCell<Tree>,
-    /// Its last execution (one that happened, or one the engine had kept).
     last: RefCell<Execution>,
-    /// What its result read of each input, as exported read sets: an
-    /// input that changed elsewhere leaves the result as it is.
+    /// What its result read of each input, as exported read sets. Changes
+    /// elsewhere in an input leave the result standing.
     read: RefCell<Vec<Option<Vec<u8>>>>,
-    /// Its inputs' hashes when its execution going on (or the last one)
-    /// started: what that execution is a function of ([`identity`](Run::identity)).
+    /// The inputs' hashes when the current (or last) execution started:
+    /// its [`identity`](Run::identity) while it runs.
     started_with: RefCell<Vec<[u8; 32]>>,
 }
 
@@ -229,18 +216,16 @@ impl Run {
         }
     }
 
-    /// Its output as a variable: ready only once the run is, with exit
-    /// status 0 (a consumer of a failed run's output waits; one that
-    /// would rather have the last good output takes
-    /// [`last_ready`](purebin_posix::fs::last_ready) of this). What `run.into()`
-    /// gives as an input or a mount.
+    /// Its output as a variable, ready once the run is ready and succeeded.
+    /// `run.into()` gives the same, as an input or a mount.
     pub fn output(&'static self) -> &'static RunOutput {
         self.output
             .get_or_init(|| Box::leak(Box::new(RunOutput(self))))
     }
 
-    /// Its execution in `worker` ended with `result` (exit status, output):
-    /// its result, unless it has asked again since (its inputs changed).
+    /// `worker`'s execution ended with `result` (exit status, output): the
+    /// run's result, unless the run has asked again since (its inputs
+    /// changed).
     fn ran(&self, worker: &'static Worker, result: (u32, Tree)) {
         let mine = matches!(*self.state.borrow(), State::Running(w) if ptr::eq(w, worker));
         if mine {
@@ -248,8 +233,8 @@ impl Run {
         }
     }
 
-    /// `worker`'s execution of it ended without a result (an input lost
-    /// a file, and makes it again): it decides again.
+    /// `worker`'s execution ended without a result, because an input lost
+    /// a file that its producer makes again: decide again.
     fn again(&self, worker: &'static Worker) {
         if matches!(*self.state.borrow(), State::Running(w) if ptr::eq(w, worker)) {
             *self.state.borrow_mut() = State::Asking;
@@ -258,8 +243,7 @@ impl Run {
         }
     }
 
-    /// Its result: exit status `status`, output `out` (its good output if
-    /// it succeeded).
+    /// Sets its result; an aborted execution counts toward the backoff.
     fn ended(&self, status: u32, out: Tree) {
         let aborted = matches!(self.last.borrow().state, ExecutionState::Aborted(_));
         self.aborts.set(if aborted {
@@ -275,21 +259,19 @@ impl Run {
         self.ready_in.set(None);
     }
 
-    /// What its result read: `sets`, one per input (exported).
+    /// What its result read: one exported set per input.
     fn read(&self, sets: Vec<Vec<u8>>) {
         *self.read.borrow_mut() = sets.into_iter().map(Some).collect();
     }
 
-    /// True if every input it lists is ready (an input run's output is
-    /// only after a success: behind a failure it isn't).
     fn inputs_ready(&self) -> bool {
         let mut all = true;
         Node::inputs(self, &mut |n| all &= n.ready());
         all
     }
 
-    /// True if what its result read of every input is still so (and no
-    /// input run failed): the result stands for the inputs as they are.
+    /// True if what its result read of every input still holds: the result
+    /// stands for the inputs as they are.
     fn still_holds(&self) -> bool {
         self.inputs
             .iter()
@@ -300,7 +282,8 @@ impl Run {
             })
     }
 
-    /// Its execution wrote `bytes` to the terminal (the end is kept).
+    /// Its execution wrote `bytes` to the terminal; the last
+    /// [`TERMINAL_KEPT`] bytes are kept.
     fn wrote(&self, bytes: &[u8]) {
         let mut last = self.last.borrow_mut();
         last.terminal.extend_from_slice(bytes);
@@ -327,23 +310,20 @@ impl Run {
         self.cancels.get()
     }
 
-    /// True if its result is an aborted execution's (the kernel couldn't
-    /// give it an input: not a result of its inputs), which is tried again
-    /// after a backoff.
+    /// True if its result is an aborted execution's. That isn't a result of
+    /// its inputs, so it's retried after a backoff.
     fn aborted(&self) -> bool {
         self.aborts.get().0 > 0 && matches!(*self.state.borrow(), State::Ended(..))
     }
 
-    /// True if it's aborted and the backoff is over: its tool's first wait
-    /// after the first abort in a row (5 s by default), doubling up to its
-    /// longest (a minute).
+    /// True if it's aborted and the backoff ([`retry_wait`]) is over.
     fn retry_due(&self) -> bool {
         let (n, at) = self.aborts.get();
         self.aborted() && now_ms() >= at + retry_wait(n, self.tool.retry.get())
     }
 
-    /// How often it had a good output (exit status 0), from an execution
-    /// or the engine: what readers of it saw change (or not).
+    /// How often it got a good output (exit status 0), executed or from
+    /// the engine: how often its readers saw a new output, changed or not.
     pub fn publishes(&self) -> u32 {
         self.goods.get()
     }
@@ -354,22 +334,19 @@ impl Run {
         self.last.borrow().clone()
     }
 
-    /// True while an execution of it runs that was started from its
-    /// inputs as they are, as far as it has read them (what it read is
-    /// still so): a server serving what it should, not one about to be
-    /// cancelled.
+    /// True while an execution runs and nothing it has read has changed: a
+    /// server serving its current inputs, not one about to be cancelled.
     pub fn execution_ready(&self) -> bool {
         matches!(*self.state.borrow(), State::Running(w) if w.changed().is_none())
     }
 
-    /// What it is a function of, as a hash: its key (tool, arguments,
-    /// environment, label), its inputs (their trees' hashes) and its
-    /// tool's own trees (root, files: its binary among them); inputs:
-    /// while it executes, those its execution started with
-    /// (an input changed in a way the execution didn't read leaves it as
-    /// it is, and so its identity), else as they are now. The same
-    /// identity, the same result (a server serves the same answers:
-    /// `purebin_net`'s `Serving`). `None` while an input isn't ready.
+    /// A hash of what its result depends on: its key (tool, arguments,
+    /// environment, label), its inputs' tree hashes, and its tool's own
+    /// trees (root and files, the binary among them). While it executes,
+    /// the inputs are those the execution started with, so a change the
+    /// execution didn't read leaves the identity as it is. Same identity,
+    /// same result: a server serves the same answers (`purebin_net`'s
+    /// `Serving`). `None` while an input isn't ready.
     pub fn identity(&self) -> Option<String> {
         let running = matches!(*self.state.borrow(), State::Running(_));
         if !running && !self.inputs_ready() {
@@ -388,7 +365,6 @@ impl Run {
             k.env.join("\0"),
             k.identity
         );
-        // The tool's own trees: its root and files (its binary among them).
         let own = self
             .tool
             .root_base()
@@ -401,9 +377,8 @@ impl Run {
         Some(hash::hex(&hash::sha256(text.as_bytes())))
     }
 
-    /// What its result read (an execution's, or the stored one the engine
-    /// had), one line per observation, with its mount point; while it
-    /// executes, what the execution has read so far.
+    /// What its result read, one line per observation, with its mount
+    /// point; while it executes, what the execution has read so far.
     pub fn last_reads(&self) -> Vec<String> {
         if let State::Running(w) = *self.state.borrow() {
             return w.read_lines();
@@ -423,7 +398,7 @@ impl Run {
             .collect()
     }
 
-    /// Its tool's name (its binary's file name).
+    /// Its tool's binary's file name.
     pub fn tool_name(&self) -> &'static str {
         self.tool.name
     }
@@ -434,10 +409,9 @@ impl Run {
         self.users.set(self.users.get() + 1);
     }
 
-    /// A file of its output can't be had (the engine's copy of it is
-    /// gone): its result goes, and it decides again. Its output stays
-    /// what it was until then (consumers wait: it isn't ready). True: it
-    /// will make its output again (or is already deciding).
+    /// A file of its output can't be had (the engine's copy is gone): it
+    /// drops its result and decides again; consumers wait meanwhile.
+    /// Always true: it will make its output again.
     #[doc(hidden)]
     pub fn lost(&self) -> bool {
         if matches!(*self.state.borrow(), State::Ended(..)) {
@@ -453,8 +427,8 @@ impl Run {
         true
     }
 
-    /// An evaluation no longer uses it: with no other, its result goes
-    /// (an execution in flight still ends and is stored).
+    /// An evaluation no longer uses it. With no user left it drops its
+    /// result; an execution in flight still ends and is stored.
     #[doc(hidden)]
     pub fn unused(&self) {
         self.users.set(self.users.get() - 1);
@@ -471,8 +445,8 @@ impl Run {
         self.key.argv.join(" ")
     }
 
-    /// Its inputs as they are now: each variable's tree's hash (a named
-    /// tree's, over its name: fetching it changes nothing).
+    /// Each input's tree version now. A named tree's comes from its name,
+    /// so fetching its contents doesn't change it.
     fn hashes(&self) -> Vec<[u8; 32]> {
         self.inputs
             .iter()
@@ -480,13 +454,13 @@ impl Run {
             .collect()
     }
 
-    /// Its inputs' contents (but named ones': known by identity) are
-    /// here, else asked for ([`Tree::here`]): `Err(Some(key))` while one
-    /// comes; `Err(None)` if one can't be had and what made it makes it
-    /// again ([`Var::lost`](purebin_posix::fs::Var::lost)). One that can't be had
-    /// otherwise is as it is (it looks like nothing). Unless `execute`,
-    /// of an input cached as one only its identity
-    /// ([`Tree::identified`]): what deciding observes of it.
+    /// Asks for the contents of its unnamed inputs ([`Tree::here`]); named
+    /// ones count by identity. To decide (not `execute`), an input cached
+    /// as one needs only its identity ([`Tree::identified`]).
+    /// `Err(Some(key))` while one is coming; `Err(None)` if one can't be
+    /// had and its producer makes it again
+    /// ([`Var::lost`](purebin_posix::fs::Var::lost)). An input that can't
+    /// be had otherwise is used as it is: it looks empty.
     fn contents_here(&self, execute: bool) -> Result<(), Option<u64>> {
         for i in self.inputs.iter().filter(|i| !i.named()) {
             let tree = i.var().tree();
@@ -511,11 +485,10 @@ impl Run {
         Ok(())
     }
 
-    /// Asks the engine: its result, an execution in flight to wait for,
-    /// or a worker started.
+    /// Asks the engine for its result: a stored one, an execution in
+    /// flight to wait for, or a new execution.
     fn ask(&self) {
-        // To decide, it observes its inputs' contents (by identity only
-        // where named): it waits for them to be here.
+        // Deciding reads the inputs' contents: wait until they're here.
         match self.contents_here(false) {
             Err(Some(_)) => {
                 let me = *self.me.get().expect("a run knows itself");
@@ -536,10 +509,10 @@ impl Run {
         }
         let label = self.label();
         let inputs = &self.inputs;
-        // A record holds if what it read of each input is still so, and of
-        // the tool's root and own files (the harness's: a labelled tool's
-        // records are kept across kernels; an embedded binary among them):
-        // what they show now in the ways it read them.
+        // A stored record holds if the inputs, the tool's root and its own
+        // files show now what the record read of them. The root and own
+        // files count because a labelled tool's records outlive the kernel
+        // that made them.
         let own: Vec<&'static dyn Var> = self
             .tool
             .root_base()
@@ -570,11 +543,10 @@ impl Run {
             started = Some(w);
             w as &'static dyn Node
         };
-        // It can execute only with its inputs' contents here (asked for
-        // once it must: `Fetching`), and
-        // its binary's bytes (one in a tree read from the action cache is
-        // fetched when needed); until then the engine only says whether
-        // something stored holds.
+        // Without `start`, the engine only says whether a stored result
+        // holds. An execution needs the inputs' contents (asked for once it
+        // must execute: `Fetching`), the binary's bytes (a tree from the
+        // action cache fetches them on demand) and room.
         let here = inputs.iter().filter(|i| i.named()).all(|i| i.var().ready())
             && !matches!(self.binary_here(), Err(Some(_)))
             && inputs
@@ -624,8 +596,8 @@ impl Run {
 }
 
 impl Node for Run {
-    /// Kept for the graph's pass under way ([`purebin_graph::pass`]): it
-    /// asks its inputs, which may share theirs.
+    /// Cached for the graph pass under way ([`purebin_graph::pass`]):
+    /// asking recurses into inputs that other runs share.
     fn ready(&self) -> bool {
         let pass = purebin_graph::pass();
         if let (Some(p), Some((q, ready))) = (pass, self.ready_in.get())
@@ -643,10 +615,9 @@ impl Node for Run {
         ready
     }
 
-    /// Its inputs (variables, other runs), and the execution it waits for.
-    /// A named input only once it must execute (`Fetching`,
-    /// `Running`): to decide, its identity is enough, so nothing fetches it
-    /// for a run the engine answers.
+    /// Named inputs are listed only once it must execute (`Fetching`,
+    /// `Running`): deciding needs only their identity, so nothing fetches
+    /// them for a run the engine answers.
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         let contents = matches!(*self.state.borrow(), State::Fetching | State::Running(_));
         for i in &self.inputs {
@@ -662,23 +633,23 @@ impl Node for Run {
                 *self
                     .contents
                     .get_or_init(|| Box::leak(Box::new(Contents(me)))),
-            ); // all of them now
+            );
             each(self.tool); // room for another execution
         }
-        // Not the execution it runs: a change of its inputs is looked at
-        // while it runs (`advance`).
+        // Not the worker it runs on: `advance` looks at input changes while
+        // it runs.
         if let State::Waiting(flight) = *self.state.borrow() {
             each(flight);
         }
     }
 
-    /// Its inputs changed: if what its result read is still so, it
-    /// stands; else ask the engine again. While it executes, the
-    /// execution is cancelled only if something it has read changed
-    /// (else it goes on: what it reads later is from the inputs it
-    /// started with, and its result is checked against the inputs as they
-    /// are once it ends). A wait is over: ask again. (An execution gives
-    /// it its result when it ends: `Worker::finish`.)
+    /// When its inputs changed and what its result read still holds, the
+    /// result stands; otherwise it asks the engine again. While it
+    /// executes, the execution is cancelled only if something it has read
+    /// changed. Otherwise it goes on with the inputs it started with, and
+    /// its result is checked against the inputs as they are when it ends.
+    /// When a wait is over, it asks again. An execution's end isn't seen
+    /// here: `Worker::finish` gives the run its result.
     fn advance(&self) -> Step {
         let now = Some(self.hashes());
         let running = match *self.state.borrow() {
@@ -704,7 +675,7 @@ impl Node for Run {
             return Step::Moved;
         }
         if *self.seen.borrow() != now {
-            // Checked once what it observes is here (else it asks: waits).
+            // Only once the inputs' contents are here; else `ask` waits.
             let stands = matches!(*self.state.borrow(), State::Ended(..))
                 && self.contents_here(false).is_ok()
                 && self.still_holds();
@@ -725,8 +696,7 @@ impl Node for Run {
             self.ask();
             return self.moved();
         }
-        // A wait is over, or its inputs' trees are here (advanced only once
-        // its inputs, now with them, are ready): ask again.
+        // A wait is over, or (`Fetching`) what it waited for is here.
         if !matches!(*self.state.borrow(), State::Waiting(flight) if flight.ready())
             && !matches!(*self.state.borrow(), State::Fetching | State::Asking)
         {
@@ -738,11 +708,10 @@ impl Node for Run {
 }
 
 impl Run {
-    /// What its advance did, having asked the engine: while it still
-    /// waits (the lookup goes on, a run in flight), nothing another node
-    /// sees changed (it wasn't ready and isn't; its new input is a new
-    /// node); with its result (a hit), it needs nothing new: the step
-    /// goes on either way.
+    /// The step `advance` reports after asking the engine. Still waiting
+    /// changes nothing other nodes see (it wasn't ready and still isn't),
+    /// and a hit needs nothing new: either way the scheduler's step goes
+    /// on.
     fn moved(&self) -> Step {
         match *self.state.borrow() {
             State::Waiting(_) => Step::MovedQuietly,
@@ -751,10 +720,9 @@ impl Run {
         }
     }
 
-    /// Asks for its tool's binary's bytes if they're in an input that
-    /// doesn't have them yet (a tree read from the action cache:
-    /// [`FileSystem::fetch`](purebin_posix::fs::FileSystem::fetch)); the input
-    /// mounted deepest above its path has it.
+    /// Asks for the tool's binary's bytes if its input (the one mounted
+    /// deepest above the binary's path) doesn't have them yet: a tree from
+    /// the action cache ([`FileSystem::fetch`]).
     fn binary_here(&self) -> Result<(), Option<u64>> {
         let path = self.tool.path;
         let under = |at: &str| -> Option<&str> {
@@ -782,9 +750,8 @@ impl Run {
     }
 }
 
-/// A run's inputs' contents, as a node: what it waits for to decide
-/// (inputs cached as one: their identities), and to execute (all of
-/// them), ready once they're here ([`Run::contents_here`]).
+/// A run's inputs' contents as a node, ready once they're here
+/// ([`Run::contents_here`]).
 struct Contents(&'static Run);
 
 impl Node for Contents {
@@ -798,8 +765,8 @@ impl Node for Contents {
     }
 }
 
-/// A run's tool's binary's bytes, as a node: an input of the run while
-/// it waits to execute, ready once they're here ([`Run::binary_here`]).
+/// A run's tool's binary's bytes as a node, ready once they're here
+/// ([`Run::binary_here`]).
 struct Binary(&'static Run);
 
 impl Node for Binary {
@@ -815,8 +782,6 @@ impl Node for Binary {
 /// A run's output as a variable ([`Run::output`]).
 pub struct RunOutput(&'static Run);
 
-/// Ready once its run is, with exit status 0: after a failure (or while
-/// the run decides or executes again) a consumer waits.
 impl Node for RunOutput {
     fn ready(&self) -> bool {
         self.0.ready() && matches!(*self.0.state.borrow(), State::Ended(0, _))
@@ -824,7 +789,6 @@ impl Node for RunOutput {
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         each(self.0);
     }
-    /// Its run failed (for its inputs as they are).
     fn failed(&self, report: &mut dyn FnMut(fmt::Arguments<'_>)) {
         if let Some((status, _)) = self.0.outcome().filter(|(status, _)| *status != 0) {
             report(format_args!(
@@ -838,24 +802,22 @@ impl Node for RunOutput {
 
 impl RunOutput {
     /// The directory at `path` (absolute) of the output, as a variable
-    /// ([`fs::at`](purebin_posix::fs::at)): e.g. npm's `node_modules`.
+    /// ([`fs::at`]): e.g. npm's `node_modules`.
     pub fn at(&'static self, path: &'static str) -> &'static Subtree {
         fs::at(self, path)
     }
 }
 
-/// The run's last good output (empty until it has one; what it shows
-/// while not ready isn't for consumers: they wait).
+/// Holds the run's last good output, empty until there is one. Consumers
+/// see it only while it's ready.
 impl Var for RunOutput {
     fn tree(&self) -> Tree {
         self.0.good.borrow().clone()
     }
-    /// The run decides again: its result's contents are gone from where
-    /// it came from (the engine answers with an execution then).
     fn lost(&self) -> bool {
         self.0.lost()
     }
-    /// The engine keeps it ([`Engine::keep`](engine::Engine::keep)).
+    /// The engine keeps it ([`Engine::keep`]).
     fn used(&self) {
         engine::engine().keep(&self.0.good.borrow());
     }
@@ -867,23 +829,22 @@ impl From<&'static RunOutput> for Mounted {
     }
 }
 
-/// A run's output: mounted, it's waited for until the run succeeded.
 impl From<&'static Run> for Mounted {
     fn from(run: &'static Run) -> Mounted {
         Mounted::Var(run.output())
     }
 }
 
-/// A run's output as another run's input.
 impl From<&'static Run> for In {
     fn from(run: &'static Run) -> In {
         In(run.output())
     }
 }
 
-/// Known once it has its result for its inputs as they are (which needs
-/// its inputs ready: behind a failed run it waits too): its exit status
-/// (an aborted execution's is [`EXIT_ABORTED`](purebin_machine::process::EXIT_ABORTED)).
+/// Its exit status (an aborted execution's is
+/// [`EXIT_ABORTED`](purebin_machine::process::EXIT_ABORTED)), known once it
+/// has a result for its inputs as they are: never while it waits behind a
+/// failed run.
 impl ExitCode for Run {
     fn status(&self) -> Option<u32> {
         self.outcome().map(|(status, _)| status)
@@ -891,11 +852,11 @@ impl ExitCode for Run {
 }
 
 /// What `var`'s tree shows in `shape`'s ways ([`Reads::values_in`]),
-/// kept by the tree's version and the shape's hash: runs over the same
-/// inputs (a map's items, a chain's steps) check the same shapes, each
-/// lookup again while it waits for the host. Not kept while the tree's
-/// contents are to come (but for its identity, all an input cached as
-/// one shows).
+/// cached by tree version and shape hash: runs over the same inputs (a
+/// map's items, a chain's steps) check the same shapes, and a lookup
+/// checks again each time it asks the host. Not cached while the tree's
+/// contents are still coming, unless the input is cached as one (its
+/// identity is then all it shows).
 fn observed(var: &dyn Var, shape: &Set) -> Option<Set> {
     let tree = var.tree();
     let key = (tree.version(), shape.hash);
@@ -913,7 +874,7 @@ fn observed(var: &dyn Var, shape: &Set) -> Option<Set> {
     v
 }
 
-/// How many observations [`observed`] keeps (then it starts again).
+/// How many observations [`observed`] keeps before it starts over.
 const OBSERVED_KEPT: usize = 4096;
 
 struct Observed(RefCell<BTreeMap<([u8; 32], [u8; 32]), Option<Set>>>);

@@ -77,8 +77,6 @@ pub fn goal(node: &'static dyn Node) {
 /// A graph as a job ([`evaluate`]).
 pub struct Evaluated(&'static dyn ExitCode);
 
-/// Its node becomes a goal: the evaluator computes it. Its code is the
-/// node's.
 impl Job for Evaluated {
     fn begin(&self) {
         goal(self.0);
@@ -88,10 +86,10 @@ impl Job for Evaluated {
     }
 }
 
-/// `code`, a node of the graph (a tool's run, a timeline's, [`merge`] or
-/// [`first_failure`] of several), as a job
-/// (`k.exit_code`, `k.serve`, `purebin_machine::exit_code::phases`): the evaluator
-/// computes it once it's begun.
+/// `code`, a node of the graph (a tool's run, a timeline's,
+/// [`first_failure`] of several), as a job for `k.exit_code`, `k.serve` or
+/// `purebin_machine::exit_code::phases`. The evaluator computes it once
+/// it's begun.
 pub fn evaluate(code: &'static dyn ExitCode) -> &'static Evaluated {
     graph();
     Box::leak(Box::new(Evaluated(code)))

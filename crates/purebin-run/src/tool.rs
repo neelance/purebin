@@ -1,7 +1,4 @@
-//! Tools and their executions (see the [module docs](super)): a tool's
-//! program and setup, the pooled workers executing its runs, and the
-//! slots a worker's mount points show (pointed at each execution's
-//! inputs).
+//! Tools, and the workers that execute their runs.
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -28,9 +25,8 @@ use super::{In, Run, State};
 /// How many tools the kernel has made ([`Tool`]'s position).
 static TOOLS_MADE: AtomicUsize = AtomicUsize::new(0);
 
-/// The worker whose execution each process is, by the process's index
-/// in the kernel's process list (`Process::index`): set when the
-/// execution starts, cleared when it ends.
+/// Each process's worker, by process index (`Process::index`), while the
+/// process executes a run.
 struct Executing(RefCell<Vec<Option<&'static Worker>>>);
 
 // SAFETY: one CPU, and the kernel never runs concurrently with itself.
@@ -38,12 +34,10 @@ unsafe impl Sync for Executing {}
 
 static EXECUTING: Executing = Executing(RefCell::new(Vec::new()));
 
-/// The worker whose execution `p` is, if any.
 fn executing(p: &Process) -> Option<&'static Worker> {
     EXECUTING.0.borrow().get(p.index()).copied().flatten()
 }
 
-/// `p` is `worker`'s execution from now on, or no longer (`None`).
 fn set_executing(p: &Process, worker: Option<&'static Worker>) {
     let mut all = EXECUTING.0.borrow_mut();
     let i = p.index();
@@ -53,17 +47,15 @@ fn set_executing(p: &Process, worker: Option<&'static Worker>) {
     all[i] = worker;
 }
 
-/// A variable that stands for another, switched per execution: a pooled
-/// image mounts these, and each execution points them at its run's inputs.
+/// A variable standing for another, switched per execution: a pooled
+/// image mounts slots, and each execution points them at its run's inputs.
 struct Slot(Cell<&'static dyn Var>);
 
 impl Slot {
-    /// Pointed at `input` until [`point`](Self::point)ed elsewhere.
     fn new(input: In) -> &'static Slot {
         Box::leak(Box::new(Slot(Cell::new(input.var()))))
     }
 
-    /// Points it at `input`.
     fn point(&self, input: In) {
         self.0.set(input.var());
     }
@@ -87,10 +79,9 @@ impl Var for Slot {
     }
 }
 
-/// A tool (see the [module docs](super)): a program and the harness's
-/// setup for each of its processes, the points where every execution
-/// mounts its inputs, its workers (one per image of the program), its
-/// runs, and how they went. Lives for the rest of the boot.
+/// A program, the harness's setup for its processes, and the mount points
+/// where each execution gets its inputs (see the [crate docs](crate)).
+/// Lives for the rest of the boot.
 pub struct Tool {
     /// Its binary's file name: what reports call it.
     pub(super) name: &'static str,
@@ -101,59 +92,46 @@ pub struct Tool {
     position: usize,
     program: &'static Program,
     setup: Box<dyn Fn(&'static Process, &'static Fds, &'static Files)>,
-    /// Where each execution mounts its inputs (`/` first, or none there:
-    /// its root is [`root`](Self::root)'s).
+    /// One per input; `/`, if there, is first.
     pub(super) points: Vec<&'static str>,
-    /// Without an input at `/`: its executions' root (each writes in its
-    /// layer over it; empty if none given).
+    /// Its executions' root when no input is at `/`.
     root: Cell<Option<&'static dyn Var>>,
-    /// Its own files, the same in every execution ([`files`](Self::files)):
-    /// where, and what.
     own: RefCell<Vec<(&'static str, &'static dyn Var)>>,
-    /// What its runs' records are keyed by instead of the kernel image
-    /// ([`identity`](Self::identity)).
     identity: Cell<Option<&'static str>>,
-    /// Where an execution's stdout goes in its layer ([`stdout_to`](Self::stdout_to)).
     stdout_to: Cell<Option<&'static str>>,
-    /// Mount points whose inputs can't be written ([`read_only`](Self::read_only)).
     read_only: RefCell<Vec<&'static str>>,
     /// After an aborted execution: the first wait and the longest (ms).
     pub(super) retry: Cell<(u64, u64)>,
-    /// Most executions at once ([`max_executions`](Self::max_executions)).
     max_executions: Cell<Option<usize>>,
-    /// The most of its executions there were at once.
     most_at_once: Cell<u32>,
     workers: RefCell<Vec<&'static Worker>>,
-    /// Its executions continue a snapshot ([`snapshot`](Self::snapshot)):
-    /// its processes' arguments.
+    /// Its processes' arguments if it snapshots ([`snapshot`](Self::snapshot)).
     snapshot_args: RefCell<Option<Vec<String>>>,
-    /// The last snapshot taken.
     snapshot: RefCell<Option<Taken>>,
     /// The execution that takes the next snapshot, until it has.
     taking: Cell<Option<&'static Worker>>,
     /// Why no snapshot could be taken (then none is tried again).
     refused: RefCell<Option<String>>,
-    /// How many snapshots were taken, and how many executions continued one.
     snapshots: Cell<(u32, u32)>,
-    /// Its runs, one per arguments and inputs (their identities), each
-    /// made when first asked for and kept for the rest of the boot.
+    /// Its runs by arguments and input ids, each made when first asked for.
     runs: RefCell<BTreeMap<(Vec<String>, Vec<usize>), &'static Run>>,
 }
 
 impl Tool {
-    /// A tool running the binary at `path` in each execution's files
-    /// (reports call it by the path's last segment): a store
-    /// path's among its inputs, another run's output, or one of its own
-    /// files ([`files`](Self::files): an embedded binary, `Tree::file`).
-    /// Each execution is a process of its own with its inputs at `mounts`
-    /// (absolute: one input per point, [`run`](Self::run)); `setup` gives
-    /// each its syscall table. The binary is read like any file: what a run
-    /// read of it is in its reads. Without `/` among the mount points, an
-    /// execution's root is [`root`](Self::root)'s (empty unless given).
-    /// Whatever an execution writes goes into its layer, empty at its
-    /// start; its output is what it wrote, but under `/tmp` (its scratch
-    /// space): a harness takes the part it needs (`run.output().at(dir)`),
-    /// and puts it over an input with [`Tree::overlay`].
+    /// A tool running the binary at `path` in each execution's files: in
+    /// one of its inputs (a store path, another run's output) or in its
+    /// own files ([`files`](Self::files), e.g. an embedded binary). Reports
+    /// call it by the path's last segment. The binary is read like any
+    /// file, so it's in a run's reads.
+    ///
+    /// Each execution is a process of its own, with one input mounted at
+    /// each of `mounts` (absolute; see [`run`](Self::run)); `setup` gives
+    /// it its syscall table. Without `/` among the mount points, the root
+    /// is [`root`](Self::root)'s, empty unless given. An execution writes
+    /// into its own layer, empty at its start. Its output is everything it
+    /// wrote except under `/tmp`, its scratch space: a harness takes the
+    /// part it needs (`run.output().at(dir)`) and can lay it over an input
+    /// with [`Tree::overlay`].
     pub fn new(
         k: &mut Kernel,
         path: &'static str,
@@ -203,10 +181,9 @@ impl Tool {
         tool
     }
 
-    /// Without an input at `/`: each execution's root is `root` (its
-    /// directories and files), which it may write: into its
-    /// layer, gone at the next. An input too: its reads are recorded,
-    /// after the inputs'. At setup.
+    /// Each execution's root, when no input is at `/`. Writes go into the
+    /// execution's layer. Its reads are recorded like an input's, after
+    /// the inputs'. At setup.
     pub fn root(&'static self, root: Tree) -> &'static Tool {
         assert!(
             self.points.first() != Some(&"/"),
@@ -217,11 +194,11 @@ impl Tool {
         self
     }
 
-    /// Its own files at mount point `at` (absolute, not `/`, none of its
-    /// inputs'), the same in every execution: e.g. its binary
+    /// Mounts `tree` read-only at `at` (absolute, not `/` or an input's
+    /// mount point) in every execution: e.g. its binary
     /// (`Tree::empty().file("/gen", GEN)` at `/bin`, the tool running
-    /// `/bin/gen`). Read-only; its reads are recorded after the root's,
-    /// like an input's. At setup, before its runs.
+    /// `/bin/gen`). Its reads are recorded like an input's, after the
+    /// root's. At setup, before its runs.
     pub fn files(&'static self, at: &'static str, tree: Tree) -> &'static Tool {
         assert!(
             at.starts_with('/') && at != "/" && !self.points.contains(&at),
@@ -237,13 +214,12 @@ impl Tool {
         self
     }
 
-    /// Its own files ([`files`](Self::files)): where, and what.
     pub(super) fn own_files(&self) -> Vec<(&'static str, &'static dyn Var)> {
         self.own.borrow().clone()
     }
 
-    /// Its executions' root when none of its inputs is at `/` (an empty
-    /// one unless [`root`](Self::root) gave one).
+    /// The root when no input is at `/`: [`root`](Self::root)'s tree, or
+    /// an empty one.
     pub(super) fn root_base(&self) -> Option<&'static dyn Var> {
         if self.points.first() == Some(&"/") {
             return None;
@@ -261,25 +237,23 @@ impl Tool {
         self
     }
 
-    /// At most `n` of its executions at once (by default no limit): a run
-    /// that must execute waits while `n` others do. For a program whose
-    /// executions are many and heavy (Node's: a dozen threads each; the
-    /// kernel has [`MAX_THREADS`](purebin_machine::thread::MAX_THREADS)),
-    /// on the one CPU nothing is gained by more. At setup.
+    /// At most `n` executions at once (default: no limit); a run that must
+    /// execute waits for room. For heavy programs: Node starts a dozen
+    /// threads per execution, the kernel has
+    /// [`MAX_THREADS`](purebin_machine::thread::MAX_THREADS), and the one
+    /// CPU gains nothing from more. At setup.
     pub fn max_executions(&'static self, n: usize) -> &'static Tool {
         assert!(n > 0, "tool {}: at least one execution at once", self.name);
         self.max_executions.set(Some(n));
         self
     }
 
-    /// Another execution may start ([`max_executions`](Self::max_executions)).
     pub(super) fn has_room(&self) -> bool {
         self.max_executions
             .get()
             .is_none_or(|n| self.executing() < n)
     }
 
-    /// How many of its executions there are now.
     fn executing(&self) -> usize {
         self.workers
             .borrow()
@@ -293,11 +267,11 @@ impl Tool {
         self.most_at_once.get()
     }
 
-    /// After an execution the kernel aborted (it couldn't give it an
-    /// input), its run executes again `first_ms` later, the wait doubling
-    /// with each abort in a row up to `max_ms` (by default 5 s, up to a
-    /// minute: [`RETRY_FIRST_MS`](super::RETRY_FIRST_MS),
-    /// [`RETRY_MAX_MS`](super::RETRY_MAX_MS)). At setup.
+    /// After the kernel aborts an execution (it couldn't give it an input),
+    /// the run executes again `first_ms` later; the wait doubles with each
+    /// abort in a row, up to `max_ms`. Defaults:
+    /// [`RETRY_FIRST_MS`](super::RETRY_FIRST_MS),
+    /// [`RETRY_MAX_MS`](super::RETRY_MAX_MS). At setup.
     pub fn retry_backoff(&'static self, first_ms: u64, max_ms: u64) -> &'static Tool {
         assert!(
             first_ms > 0 && first_ms <= max_ms,
@@ -308,16 +282,14 @@ impl Tool {
         self
     }
 
-    /// Its runs' records are keyed by `label` instead of by the kernel image
-    /// (what the engine keys runs by by default: everything the kernel
-    /// gives a process). A record then stands for other kernels too, and
-    /// for later boots: the action cache keeps such records across
-    /// `xtask test`s (keyed by the label), so a build step happens once. The label
-    /// stands for what its read sets can't see: this tool's syscall table
-    /// and how the library's handlers behave for it; change it when those
-    /// change in a way that matters. Its inputs, its root and its own
-    /// files (its binary, if it's one of them) are in the read sets (a
-    /// store path by its name). At setup, before its runs.
+    /// Keys its runs' records by `label` instead of by the kernel image, so
+    /// a record stands for other kernels and later boots: the action cache
+    /// keeps such records across `xtask test`s, and a build step happens
+    /// once. The label stands for what read sets can't see: this tool's
+    /// syscall table and how the library's handlers behave for it. Change
+    /// it when those change in a way that matters. Inputs, the root and
+    /// own files (the binary, if it's there) are in the read sets. At
+    /// setup, before its runs.
     pub fn identity(&'static self, label: &'static str) -> &'static Tool {
         assert!(
             self.runs.borrow().is_empty(),
@@ -341,32 +313,32 @@ impl Tool {
         self
     }
 
-    /// An execution's stdout goes to the file at `path` in its layer
-    /// (absolute, its directory there: `/stdout`), part of its output
-    /// as any file it writes: what it
-    /// prints is then the run's result too, also when the run is answered
-    /// from the action cache. At setup.
+    /// Sends an execution's stdout to the file at `path` (absolute, e.g.
+    /// `/stdout`). Like any file it writes, it's part of the output, so
+    /// what it prints is part of the run's result, also on a cache hit. At
+    /// setup.
     pub fn stdout_to(&'static self, path: &'static str) -> &'static Tool {
         self.stdout_to.set(Some(path));
         self
     }
 
     /// Its executions continue a snapshot instead of starting the program
-    /// each time: its processes get arguments `args` (not their runs'),
-    /// and descriptor 3 reads what tells one run from another, the run's
-    /// arguments joined by newlines, then end of file. The first read of
-    /// descriptor 3 is where a snapshot is taken (memory, threads,
-    /// descriptors, what it read so far: [`Process::snapshot`]); a later
-    /// execution continues a copy of it there, its descriptor 3 reading its
-    /// own run's arguments, if what the snapshot read holds in its run's
-    /// inputs, else it's a fresh process that takes the next snapshot. The
-    /// same as a fresh process each time, only faster: for a program whose
-    /// startup is long and the same for every run (Node loading a build
-    /// tool). A process that wrote a file or holds a descriptor that can't
-    /// be copied (only eventfds, epoll instances and pipes can) before then can't
-    /// be snapshotted: the tool's executions are then fresh processes (the
-    /// summary says why). The arguments are part of the tool, not of its
-    /// runs' keys, as its setup is ([`identity`](Self::identity)). At setup.
+    /// each time. Its processes get `args` instead of their runs'
+    /// arguments; descriptor 3 reads the run's arguments joined by
+    /// newlines, then end of file. The first read of descriptor 3 is where
+    /// a snapshot is taken (memory, threads, descriptors and what was read
+    /// so far: [`Process::snapshot`]). A later execution whose inputs still
+    /// show what the snapshot read continues a copy of it from there, its
+    /// descriptor 3 reading its own run's arguments; otherwise it starts
+    /// fresh and takes the next snapshot.
+    ///
+    /// The result is the same as starting fresh, only faster: for programs
+    /// whose long startup is the same for every run (Node loading a build
+    /// tool). A process that wrote a file before that read, or holds a
+    /// descriptor that can't be copied (only eventfds, epoll instances and
+    /// pipes can), can't be snapshotted: every execution then starts fresh,
+    /// and the summary says why. `args` belong to the tool, not to its
+    /// runs' keys, like its setup ([`identity`](Self::identity)). At setup.
     pub fn snapshot(&'static self, args: &[&str]) -> &'static Tool {
         *self.snapshot_args.borrow_mut() = Some(args.iter().map(|a| String::from(*a)).collect());
         self
@@ -446,12 +418,11 @@ impl Tool {
         self.runs.borrow().values().map(|r| r.hits()).sum()
     }
 
-    /// Its run with arguments `args` (`argv[0]` is the binary's file name,
-    /// as a shell gives it: a multi-call binary is run through a link of
-    /// the name it needs) on `inputs` (one per mount point): made on the
-    /// first ask, the same one after. A node and a variable holding its
-    /// last good output (mount it, or give it to another run); its status
-    /// is an exit code.
+    /// Its run with arguments `args` on `inputs` (one per mount point),
+    /// made on the first ask and the same one after. `argv[0]` is the
+    /// binary's file name, as a shell gives it: run a multi-call binary
+    /// through a link with the name it needs. Mount the run, or give it to
+    /// another run, to use its output; as an exit code it's its status.
     pub fn run(&'static self, args: &[&str], inputs: &[In]) -> &'static Run {
         assert!(
             inputs.len() == self.points.len(),
@@ -502,19 +473,16 @@ impl Tool {
         run
     }
 
-    /// A worker executing `run`: a process of the tool with its arguments,
-    /// `inputs` at the mount points (the trees they hold now), its output
-    /// at its output mount point.
+    /// Starts an execution of `run` on `inputs`: a fresh process, or a copy
+    /// of the snapshot if it holds.
     pub(super) fn spawn(&'static self, run: &'static Run, inputs: &[In]) -> &'static Worker {
         let program = self.program;
         let set_up = |p: &'static Process| {
             let fds = Fds::new(p);
             let points = &self.points;
             let slots: Vec<&'static Slot> = inputs.iter().map(|i| Slot::new(*i)).collect();
-            // The execution's own trees of its inputs (bound at each start):
-            // they can't change under it. What an execution writes goes
-            // into its layer, empty at each start (its root's base,
-            // like its inputs, stays as it is).
+            // Slots, bound to the run's trees at each start: inputs can't
+            // change under an execution.
             let root_input = points.first() == Some(&"/");
             let files = if root_input {
                 Files::new(fds, Mounted::Var(slots[0]))
@@ -556,7 +524,7 @@ impl Tool {
                 execution: RefCell::new(None),
                 entry: RefCell::new(None),
             }));
-            // What its executions print: their runs' terminal output.
+            // Terminal output goes to the run being executed.
             fds.echo(move |bytes| {
                 if let Some((_, run)) = *worker.execution.borrow() {
                     run.wrote(bytes);
@@ -674,21 +642,18 @@ impl Subsystem for Tool {
     }
 }
 
-/// A process executing the tool for one run, as a node: it holds the
-/// run's claim with the engine, and is ready between executions (once one
-/// is stored and its result given to its run). One per image of the tool
-/// (a process's descriptors, files, slots and output, made once and
-/// reused: `Program::spawn`), for each execution in that image.
+/// Executes a tool's runs one at a time, in one image of its program
+/// (`Program::spawn` reuses images with their descriptors, files and
+/// slots). As a node it holds the engine's claim for the run it executes,
+/// and it's ready between executions.
 pub(super) struct Worker {
     tool: &'static Tool,
-    /// Its image's descriptor table (whose process it runs).
     fds: &'static Fds,
     files: &'static Files,
-    /// What its mount points show: pointed at each execution's run's inputs.
     slots: Vec<&'static Slot>,
-    /// Its image's reads, one set per mount point.
+    /// One read set per mount point, then the root's and own files'.
     reads: Vec<&'static Reads>,
-    /// This execution's process and run (none between executions).
+    /// The current execution's process and run.
     execution: RefCell<Option<(&'static Process, &'static Run)>>,
     /// Its execution's descriptor 3 ([`Tool::snapshot`]).
     entry: RefCell<Option<Rc<Entry>>>,
@@ -703,10 +668,9 @@ struct Taken {
     reads: Vec<Vec<u8>>,
 }
 
-/// Descriptor 3 of a tool's execution that continues a snapshot
-/// ([`Tool::snapshot`]): its run's arguments, joined by newlines. Held
-/// at the first read of the execution that takes the snapshot: the read
-/// waits until it's taken.
+/// Descriptor 3 of a snapshotting tool's execution ([`Tool::snapshot`]):
+/// the run's arguments joined by newlines. While `held`, a read waits
+/// until the snapshot is taken.
 struct Entry {
     bytes: Vec<u8>,
     pos: Cell<usize>,
@@ -745,12 +709,12 @@ fn take_snapshot(worker: usize) {
 }
 
 impl Worker {
-    /// Its execution's `program` exited: it's stored (any exit is a
-    /// result, an abort isn't: [`Engine::store`]), which ends the run's claim,
-    /// and the run has its result at once (the image's next execution may
-    /// start before the run is advanced again); the process is released
-    /// once the kernel is idle. On the exit itself, whether or not anything
-    /// still needs the run (one no evaluation uses any more).
+    /// Its execution's process exited. The execution is stored (any exit
+    /// is a result, an abort isn't: [`Engine::store`]), which ends the
+    /// engine's claim, and the run gets its result at once, since the
+    /// image's next execution may start before the run advances. The
+    /// process is released once the kernel is idle. This happens on the
+    /// exit itself, even if nothing needs the run any more.
     fn finish(&'static self, process: &'static Process) {
         let Some((_, run)) = self.end_execution() else {
             return;
@@ -796,7 +760,6 @@ impl Worker {
         run.ran(self, (status, output));
     }
 
-    /// Its execution's process and run, now that it ends.
     fn end_execution(&self) -> Option<(&'static Process, &'static Run)> {
         let ended = self.execution.borrow_mut().take()?;
         if self.tool.taking.get().is_some_and(|w| ptr::eq(w, self)) {
@@ -845,11 +808,10 @@ impl Worker {
     }
 }
 
-/// Why a cancelled execution ended.
 const CANCELLED: &str = "cancelled: an input it read changed";
 
-/// Ready while another execution may start: an input of each of its runs
-/// waiting to execute. One ending makes room, not the graph.
+/// Ready while another execution may start: an input of its runs waiting
+/// to execute. An execution ending makes room, not the graph.
 impl Node for Tool {
     fn ready(&self) -> bool {
         self.has_room()

@@ -55,7 +55,6 @@ pub fn world() -> &'static World {
     })
 }
 
-/// Always there.
 impl Node for World {
     fn ready(&self) -> bool {
         true

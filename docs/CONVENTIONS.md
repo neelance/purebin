@@ -63,6 +63,22 @@ needs something else. Each rule says how it's kept: a tool, or review.
     section (clippy `undocumented_unsafe_blocks`, in `Cargo.toml`, and
     `missing_safety_doc`).
 
+## Comments
+
+14. **A comment says what the code can't**: why, an invariant, a unit,
+    a format, a consequence that isn't visible where it happens. It
+    doesn't restate what a name and a type already say (`/// Its output
+    as a variable` on `output: OnceCell<&'static RunOutput>`).
+15. **Public items have docs; private ones only when they add
+    something.** A doc that only points elsewhere (`(see the module
+    docs)`, `([`x`](Self::x))` on the field behind `x()`) goes.
+16. **Plain sentences**, one idea each. A list of parentheticals and
+    colons is several sentences. Say what happens and when; say why
+    when it isn't obvious.
+17. **Each fact in one place.** A crate's model lives in its crate
+    docs; an item's doc doesn't repeat it, and a default lives on its
+    constant. CLAUDE.md is a map that points there.
+
 ## Formatting
 
 13. rustfmt with its defaults, plus the two import options above
