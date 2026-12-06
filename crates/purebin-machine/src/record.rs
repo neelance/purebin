@@ -11,11 +11,14 @@ use core::str;
 /// HostOutbound::new(host, port))`. Other crates' macros expand to
 /// `::purebin_machine::record!(..)` at their call site, so a crate using
 /// them depends on purebin-machine (every kernel does: `entry!`).
+///
+/// Each record has an input section of its own and no `#[used]`, so it is
+/// in the kernel exactly when the code declaring it is linked: xtask sets
+/// up a device only for a kernel that can use it. `linker.ld` gathers the
+/// sections of one kind.
 #[macro_export]
 macro_rules! record {
     ($section:literal, $ty:ty, $value:expr) => {{
-        // A section of its own and no #[used]: the record is linked
-        // exactly when this code is (linker.ld gathers the sections).
         #[unsafe(link_section = concat!($section, ".", module_path!(), ".", line!(), ".", column!()))]
         static RECORD: $ty = $value;
         ::core::hint::black_box(&RECORD)

@@ -54,6 +54,13 @@
 //!     used, unless the host has it: a small output (up to 1 MiB of files)
 //!     when it's stored, a larger one once an execution has it as an
 //!     input (`Engine::keep`). An output nobody uses isn't written.
+//!   - A tree's hash and a path give the key of a record holding the hash
+//!     of the tree at that path. It's written when an execution has that
+//!     part of a run's output as an input (`Engine::keep_at`). A later
+//!     boot then knows the part's identity without the tree's contents
+//!     (`Load::hash_at`), which is all a variable cached as one
+//!     (`purebin_posix::fs::cache_as_one`) needs to decide: a boot whose
+//!     runs all hit reads none of its contents (`programs/as-one-hit`).
 //!   - Something fetched, under a key its fetcher makes
 //!     ([`Cache::named_blob`], [`Cache::named_tree`]): `blob <sha256>
 //!     <size>` for a downloaded file (`purebin_fetch::download`), or
@@ -100,13 +107,19 @@
 //! **Trees.** A large hit's tree is known by its hash alone
 //! (`Tree::stored`). A run that needs it, to decide or to execute, waits
 //! while its manifest is read (`TreeLoad`); if it can't be read, it's
-//! lost and its run made again (`Var::lost`). A small hit's tree is read
+//! lost and its run made again (`Var::lost`). A result whose blob the host
+//! lost is a miss. A program that opens a file whose bytes can't be had is
+//! aborted; the producer of that file executes again, then the program's
+//! run. With nothing to make the file again, the open fails with `EIO`
+//! (`programs/lost-blob`). A small hit's tree is read
 //! with the hit. A tree read has its files by hash and size, so its hash,
 //! and what runs read of it, are known without their bytes. A blob (a
 //! pack, a large file) is read when a program opens one of its files, and
 //! the open waits (`purebin_posix::fs::Fetch`). A tree of up to 1 MiB of
 //! blobs is read whole at once: the harness reads results' files
-//! (`Tree::read`) and can't wait.
+//! (`Tree::read`) and can't wait. A later output holding files of a tree
+//! read from the host is stored by where they are (`p` lines,
+//! `Fetch::stored_at`), not by their bytes.
 //!
 //! Shortcuts:
 //! - The kernel image hash changes with every rebuild of the kernel, so a

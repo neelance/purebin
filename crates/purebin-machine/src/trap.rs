@@ -132,7 +132,9 @@ __purebin_restore:
 /// The kernel's stack: boot, setup and idle hooks run on it, and every trap
 /// from a program starts here. `mmu::init` leaves the guard page below it
 /// unmapped, so an overflow faults instead of silently overwriting the
-/// kernel's statics.
+/// kernel's statics. It is the only stack, so a big struct built on it
+/// can overflow it (a debug build makes several copies): initialize such
+/// values in place, as `ProcessState::init` does.
 #[repr(C, align(4096))]
 pub(crate) struct TrapStack {
     guard: [u8; 4096],

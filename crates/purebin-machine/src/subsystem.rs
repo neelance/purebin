@@ -63,9 +63,9 @@ pub trait Subsystem {
     ///
     /// Subsystems are asked in registration order, and the first that acts
     /// ends the round. Rounds follow one another until nothing acts, a
-    /// thread can run or 20 ms passed; only then are the devices polled, so
-    /// what the rounds ask of the host goes together. While the CPU stays
-    /// idle, it's called again every
+    /// thread can run, a thread's deadline comes or 20 ms passed; only then
+    /// are the devices polled, so what the rounds ask of the host goes
+    /// together. While the CPU stays idle, it's called again every
     /// [`IDLE_POLL_NS`](crate::goals::IDLE_POLL_NS).
     fn idle(&self) -> bool {
         false

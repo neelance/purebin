@@ -16,9 +16,10 @@
 //! It's a program (`bin/dashboard`, from `user/`: Rust std, static) with
 //! its own syscall table, like the file tree. It sees only what the harness
 //! hands it, as one file: `/state/state.json`, made by the kernel each time
-//! it's opened ([`purebin_posix::fs::Generated`]). Its page (one HTML file
-//! with a little JavaScript, no external assets) asks for that file as
-//! `/api/state` once a second.
+//! it's opened ([`purebin_posix::fs::Generated`]). Its page
+//! (`dashboard.html`, with a little JavaScript, no external assets) asks
+//! for that file as `/api/state` once a second. The HTTP server is the
+//! `user/` crate's library, which the file tree uses too.
 //!
 //! Each run is shown with its last execution ([`Run::last_execution`]), one
 //! that happened or one restored from the action cache: its state, what

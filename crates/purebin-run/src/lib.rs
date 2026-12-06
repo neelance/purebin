@@ -4,7 +4,14 @@
 //! A [`Tool`] is a program, the harness's setup for its processes, and the
 //! mount points where each execution gets its inputs. A [`Run`] is a tool
 //! with given arguments and inputs. An execution is a process doing a run;
-//! a run answered from the action cache needs none.
+//! a run answered from the action cache needs none. A tool's executions
+//! are pooled: each worker reuses one image of the tool's program, and
+//! gives its run the result when the process exits.
+//!
+//! A server is a run whose execution doesn't end
+//! (`k.serve(purebin_run::evaluate(run))`). Its clients see it through
+//! [`Run::execution_ready`] and [`Run::identity`], as `purebin_net`'s
+//! `Net::serving` does.
 //!
 //! **Two outputs.** A run's exit status
 //! ([`ExitCode`]) is known once it has finished,

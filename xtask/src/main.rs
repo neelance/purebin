@@ -46,7 +46,29 @@
 //! `expected_exit` (default 0), and each file under `expected_files/` with
 //! the file the kernel exported at that path (`files.export`). `run`,
 //! `trace` and `test` save exported files under
-//! `target/purebin-files/<name>/`.
+//! `target/purebin-files/<name>/`. It also checks every kernel's code for
+//! FP/SIMD instructions ([`check_no_fp`]) and for symbols listed in
+//! `expected_absent` ([`check_absent`]).
+//!
+//! The kernel's two UARTs are QEMU's stdout (the programs' output) and
+//! stderr (the kernel's log, the programs' stderr, announced files and the
+//! exit marker, parsed by `kernel_stream.rs`). xtask exits with the code in
+//! the marker (`purebin_machine::exit` lists the kernel's own).
+//!
+//! What else a kernel gets from the host follows from the records it
+//! declares ([`Records`]), each read in [`qemu`]:
+//! - `host_dir!`: a read-only 9P share per directory, and its trees
+//!   ([`host_dirs`], `host_tree.rs`).
+//! - `outbound!`: gvproxy's network out ([`Gvproxy`], [`outbound_hosts`]).
+//! - `host_port!`: an address of its own through vmnet-helper ([`Vmnet`],
+//!   [`host_ports`]).
+//! - `host_cache!`: bazel-remote, reached through gvproxy, and the
+//!   kernel's identity ([`uses_cache`], `remote_cache.rs`).
+//! - `.purebin_nix_prefetch`: the fetcher's store paths, put in the cache
+//!   before boot ([`nix_prefetch`]).
+//! - `host_entropy!`: a `virtio-rng-device`.
+//! - `kernel_arg!`: the names `name=value` arguments may use, given in
+//!   fw_cfg ([`kernel_arg_names`]).
 
 mod host_tree;
 mod kernel_stream;
@@ -143,7 +165,7 @@ fn main() -> ExitCode {
 }
 
 /// The flags that choose how to build and run a kernel, never what it does
-/// (CLAUDE.md, "Code, not configuration"). `trace` also takes `--only=`.
+/// (the `purebin-machine` crate docs, "Code, not configuration"). `trace` also takes `--only=`.
 const FLAGS: [&str; 4] = ["--release", "--accel", "--emulate", "--fp-save-always"];
 
 /// The command line's choices: [`FLAGS`] and kernel arguments.
@@ -1605,8 +1627,8 @@ const FP_ALLOWED: &[&str] = &[
 /// registers (op0 = `x1x0` with V = 1).
 ///
 /// The kernel must not touch FP/SIMD registers: traps don't save them, so
-/// kernel code using them would corrupt the program's (CLAUDE.md,
-/// Gotchas). The soft-float target keeps the compiler from emitting such
+/// kernel code using them would corrupt the program's
+/// (`purebin_machine::simd`'s docs). The soft-float target keeps the compiler from emitting such
 /// instructions, but a dependency could still contain them, in assembly or
 /// a backend enabled by runtime CPU detection.
 fn check_no_fp(kernel: &Records) -> Result<Option<String>, String> {

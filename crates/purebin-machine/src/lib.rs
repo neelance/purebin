@@ -134,7 +134,23 @@ pub use syscall::{Ctx, Errno, Handler, HandlerFn, SysResult};
 /// Exit code used when the kernel itself panics or faults.
 pub const KERNEL_PANIC_EXIT_CODE: u32 = 101;
 
-/// Stops the machine; QEMU exits with `code`. Prints the syscall summary first.
+/// Stops the machine, printing the syscall summary first. xtask exits with
+/// `code` ([`console::exit`] hands it over).
+///
+/// The code is the exit code's job's ([`Kernel::exit_code`]), unless the
+/// kernel stops for one of its own reasons:
+/// - 101, [`KERNEL_PANIC_EXIT_CODE`]: the kernel panicked or faulted.
+/// - 102, [`EXIT_UNIMPLEMENTED`](syscall::EXIT_UNIMPLEMENTED): a program
+///   made a syscall its table doesn't have.
+/// - 103, [`EXIT_DEADLOCK`](thread::EXIT_DEADLOCK): every thread is
+///   blocked and nothing can wake one.
+/// - 104, [`EXIT_ABORTED`](process::EXIT_ABORTED): the exit code's process
+///   was aborted, the kernel couldn't give it an input.
+/// - 105, [`EXIT_BEHIND_FAILURE`](thread::EXIT_BEHIND_FAILURE): the exit
+///   code waits behind a failure, which is named first.
+///
+/// A process killed by signal n has the status 128 + n, as a shell reports
+/// it ([`Ended`]); a fault in a program is one ([`trap::EXIT_SIGSEGV`]).
 pub fn exit(code: u32) -> ! {
     use core::sync::atomic::{AtomicBool, Ordering};
     static EXITING: AtomicBool = AtomicBool::new(false);

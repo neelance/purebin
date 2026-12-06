@@ -4,6 +4,11 @@
 //! does use them (hardware SHA-256 in [`hash`](crate::hash)) runs inside
 //! [`with`], which saves the program's registers around it.
 //!
+//! `cargo xtask test` checks every kernel for FP/SIMD instructions outside
+//! the functions allowed to have them (`FP_ALLOWED` in xtask). A
+//! dependency that picks a SIMD backend at run time is set to its software
+//! one in `.cargo/config.toml` (`sha2`'s).
+//!
 //! With the cargo feature `fp_every_trap` (`cargo xtask run --fp-save-always`),
 //! every trap saves and restores them instead and [`with`] does nothing: a
 //! diagnostic. If a crash goes away with it, kernel code clobbering a

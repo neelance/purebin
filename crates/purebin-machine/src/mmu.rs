@@ -8,6 +8,13 @@
 //! process's memory directly through user virtual addresses. Switching
 //! processes switches TTBR0 ([`switch_space`]).
 //!
+//! Handlers still reach program memory only through
+//! [`Ctx::user_bytes`](crate::Ctx::user_bytes) and its kin. They check
+//! that the range is mapped, and before a write they give shared pages
+//! (embedded binaries' frames, read-only) a private copy
+//! ([`copy_on_write`]). Writing through a raw user address could write
+//! into the kernel image's bytes that every process shares.
+//!
 //! | Virtual range               | Contents                                 |
 //! |-----------------------------|------------------------------------------|
 //! | `0x0800_0000..0x0A20_0000`  | devices (GIC, UART, ...), kernel only    |

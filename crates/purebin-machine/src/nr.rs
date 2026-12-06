@@ -1,5 +1,6 @@
 //! AArch64 Linux syscall numbers (generated from musl arch/aarch64/bits/syscall.h.in)
 //! and argument counts (from strace src/linux/64/syscallent.h).
+//! Not edited by hand.
 
 #![allow(missing_docs)]
 

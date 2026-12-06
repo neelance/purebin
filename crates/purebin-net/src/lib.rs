@@ -23,7 +23,8 @@
 //! `epoll`, `fcntl(O_NONBLOCK)` and `close` work through [`Fds`].
 //!
 //! `127.0.0.0/8` and `0.0.0.0` are local addresses. Any other is
-//! `EADDRNOTAVAIL` for `bind` and `ENETUNREACH` for `connect`. Ports are
+//! `EADDRNOTAVAIL` for `bind`, and `ENETUNREACH` for `connect` unless the
+//! program may connect there (below). Ports are
 //! per `Net`, whichever local address was bound. Connecting to a port
 //! nobody listens on is `ECONNREFUSED`, binding a port in use
 //! `EADDRINUSE`. Port 0, or `listen`/`connect` without `bind`, picks a
@@ -39,6 +40,14 @@
 //! prints the URL (`http://devserver-host.local:8080/`). Nothing goes out
 //! that way. A program accepts a host connection like one from another
 //! program; its peer is the host, `10.77.<n>.1`.
+//!
+//! `sockets.allow_outbound(purebin_net::outbound!("nodejs.org", 443))`
+//! lets one program connect to that host and port outside the VM, and
+//! nowhere else outside. The declaration goes into the kernel image
+//! (`.purebin_outbound`); only then does xtask give the VM a network out
+//! (gvproxy, its connections the Mac's own). The kernel resolves the name
+//! itself, with gvproxy's DNS, and has a TCP/IP stack on that network too
+//! (`host.rs`).
 //!
 //! `socketpair(AF_UNIX, SOCK_STREAM)` makes a connected pair the same way,
 //! in no `Net` (libuv's pipes to a child process: Node's `spawn`).

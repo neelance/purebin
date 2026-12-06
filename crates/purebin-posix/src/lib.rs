@@ -16,6 +16,21 @@
 //! namespaces. Bind handlers to an instance, never to one process's table:
 //! each process gets its own table from its setup function.
 //!
+//! Some functions register a set of handlers at once: what a kind of
+//! program needs whatever else it does. None of them reaches beyond the
+//! process, so a harness's own table lists only what says something about
+//! the program: its files, writes, pipes, processes, the network, time.
+//! The sets are [`process::startup`] for a static musl program,
+//! [`process::rust_std`] for Rust std on musl and [`fs::glibc`] for a
+//! dynamically linked glibc program. They are made of [`mem::heap`] (or
+//! [`fd::heap`], which maps files too) and [`fd::io`].
+//!
+//! A program's files are a [`fs::Files`], shared by the processes it
+//! starts. Its inputs are immutable trees ([`fs::Tree`]) or variables
+//! holding them ([`fs::Var`]), and it writes only in a layer of its own
+//! over them. The [`fs`] module holds that model. Programs that start
+//! programs, with `execve` decided by the harness, are [`spawn`]'s.
+//!
 //! Each module uses only the machine and the modules before it: [`console`]
 //! and [`mem`], then [`fd`], then [`fs`], [`poll`], [`pipe`] and the rest.
 //! The core never names a subsystem, and `fd` never names `fs`. So `fstat`
