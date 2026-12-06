@@ -15,11 +15,10 @@ program can see and do. Everything about a kernel is in its harness.
 
 Needs (Homebrew): rustup, qemu, zig (to build C test programs), podman
 (for its gvproxy: kernels that connect out), bazel-remote (the action
-cache). Details
-on the repository's layout and channels: `CLAUDE.md`; deferred
-improvements: `docs/IDEAS.md`. `cargo doc` in `crates/purebin-all`
-builds the docs of every crate: most of what a harness uses is
-explained there.
+cache). The crates and where to start in each: `CLAUDE.md`, "Layout";
+deferred improvements: `docs/IDEAS.md`. `cargo doc` in
+`crates/purebin-all` builds the docs of every crate: what a harness uses
+is explained there, and this guide points to it.
 
 ## The loop
 
@@ -120,15 +119,10 @@ program needs its contents.
 
 ### Exit codes
 
-| Code | Meaning |
-|---|---|
-| program's own | what `k.exit_code` names: a process's exit status, or a graph's code (`purebin_run::evaluate`) |
-| 101 | kernel panic or kernel fault (a bug in the kernel or a handler) |
-| 102 | STOP: unimplemented syscall |
-| 103 | DEADLOCK: every thread blocked without a timeout (each one's wait is printed) |
-| 104 | a run the exit code comes from was aborted: the kernel couldn't give it an input (`Process::abort`) |
-| 105 | stopped behind a failure: nothing can run and the exit code waits for an output whose producer failed (the failures are named) |
-| 128 + signal | the program crashed: 132 illegal instruction, 133 `BRK`, 135 bus error, 139 segfault |
+The program's own code is what `k.exit_code` names. The kernel's own
+(101 panic or fault, 102 STOP, 103 deadlock, 104 run aborted, 105
+stopped behind a failure, 128 + signal for a crash) are explained on
+`purebin_machine::exit`.
 
 A crash prints the decoded fault ("data abort (write), translation fault at
 level 2"), the fault address, pc (with function name), sp and all
@@ -137,26 +131,9 @@ bin/<file>` (in `$(rustc --print sysroot)/lib/rustlib/<host>/bin/`).
 
 ## The setup function
 
-The library is split into crates; a kernel depends on the ones it uses,
-so its `Cargo.toml` shows what it can do at all (no `purebin-net`, no
-network code):
-
-| Crate | What |
-|---|---|
-| `purebin-graph` | the graph a kernel evaluates (`Node`, `ExitCode`), its scheduler's step and goals (`Evaluator`); tested on the host |
-| `purebin-machine` | the machine (and, in its crate docs, the project's goal and principles): `Kernel`, programs and processes, memory, traps, threads, the syscall table, reports, the jobs and the idle loop |
-| `purebin-posix` | ready-made syscall handlers: files and trees, descriptors, pipes, poll, memory, processes, threads, time, `spawn` |
-| `purebin-run` | tools and their runs (`Tool`, `Run`, the engine), and the graph's evaluator (`graph`, `purebin_run::evaluate`) |
-| `purebin-net` | TCP between programs; ports from the host, outbound destinations |
-| `purebin-cache` | the action cache (`purebin_cache::open`, `host_cache!`): runs' results reused when what they read is the same |
-| `purebin-host` | host directories over 9P (`host_dir!`) |
-| `purebin-fetch` | `download` (files pinned by hash), `nix` (store paths), `mirror` |
-| `purebin-node` | Node and npm from the Nix store (`Node::v22`, `v24`, `v26`), a registry mirror for npm |
-| `purebin-git`, `purebin-map` | a repository's tree (and git's syscall tables, `syscalls`); a tool run per item of a tree |
-| `purebin-timeline` | a test in phases: versions of a tree, moved on by what observes them (`steps`) |
-| `purebin-dashboard`, `purebin-dashboard-files` | the dashboard and file tree programs |
-
-Harnesses name every crate by its name (`purebin_posix::fs::Tree`).
+A kernel depends on the crates it uses, so its `Cargo.toml` shows what
+it can do at all (no `purebin-net`, no network code). Harnesses name
+every crate by its name (`purebin_posix::fs::Tree`).
 
 ```rust
 use purebin_machine::{Errno, Kernel};
@@ -195,38 +172,23 @@ purebin_machine::handler! {
 ```
 
 - **Say what to compute.** The kernel's output is its exit code, from
-  one source: `k.exit_code(p)`, a process's exit status (it starts at
-  boot, so what it mounts must be ready then: trees, a host directory),
-  or `k.exit_code(purebin_run::evaluate(code))`, a graph's (a tool's run,
-  several merged). A program that waits for what the graph computes (a
-  Nix store path, another run's output) is a tool's run
-  (`purebin_run::Tool`), and so are several programs whose codes merge:
-  `purebin_run::graph::first_failure(&[a, b])` (known as soon as one
-  failed). A run's output is
-  ready only after a success: what consumes a failed one waits, so name
-  the producer in the exit code too (`first_failure(&[build, run])`) to
-  have its failure as the result; else the kernel stops with 105 and
-  names it. Phases, one after another:
-  `purebin_machine::exit_code::phases(&[a, b], |i, status| ..)`, each source
-  begun once the one before it is known and reported, the code the
-  last one's; one phase is a report once the code is known. `k.serve(..)` names a process or
-  an evaluated run that runs for what it does (a server). A kernel with
-  programs and no goal panics at boot.
-- `p` is the program's handle: its syscall table, environment (`p.env`),
-  stack size (`p.stack_size`, 8 MiB by default) and `p.permissive()`
-  (every missing syscall returns `-ENOSYS`, logged, instead of stopping:
-  to see how far a program gets; don't ship it).
+  one job: `k.exit_code(p)`, a process's exit status, or
+  `k.exit_code(purebin_run::evaluate(run))`, a graph's. `k.serve(..)`
+  names a server. `purebin_machine::exit_code`'s docs show the forms
+  (`first_failure`, `phases`) and when a program must be a tool's run
+  rather than a process started at boot. A consumer of a failed run's
+  output waits forever, so name the producer in the code too
+  (`first_failure(&[build, run])`), or the kernel stops with 105.
+- `p` is the program's handle (`purebin_machine::Process`): its syscall
+  table, `p.env`, `p.stack_size`, and `p.permissive()` to see how far a
+  program gets (don't ship it).
 - One line per syscall, `nr::` implied (`p.syscall(nr::READ, fds.read())`
   is the same). To replace a ready-made handler, change the function on
   its line. Registering a syscall twice panics at boot. Helpers that set
   up a kind of program are plain functions taking `p`.
 - Custom handlers, three forms:
-  - **`handler!` (preferred):** typed arguments taken from x0, x1, ... in
-    order (trailing ones can be left out): `u64`, `usize`, `i64`, `u32`,
-    `i32`, `FdNum`, `UserPtr<T>` (a checked pointer: `.read(ctx)`,
-    `.write(ctx, v)`, for `u8` also `.bytes(ctx, len)`, `.cstr(ctx,
-    max)`). See `purebin_machine::args`, and `crates/purebin-posix/src/` for many
-    examples.
+  - **`handler!` (preferred):** typed arguments (`purebin_machine::args`;
+    `crates/purebin-posix/src/` has many examples).
   - A plain `fn(ctx: &mut Ctx, args: [u64; 6]) -> SysResult`.
   - A closure for one-liners. It may capture up to 16 bytes of `Copy`
     data, typically a subsystem instance: `move |ctx, args| my_read(fds,
@@ -261,19 +223,13 @@ handlers. A kernel only contains the subsystems it creates.
   opens files, reads stdin, or redirects fd 1 (`dup2`).
 - Name the instances `fds`, `files` and `poll`: stop reports suggest
   bound handlers by those names, with the line that creates the instance.
-- Files: the root is a tree, `purebin_posix::fs::Tree::empty().file(..).dir(..)`
-  (a value; embedded files copied on first write: a program writes in a
-  layer over its root and mounts, empty at each run's start; what others
-  use comes from a tool's run, its output), `files.mount(path,
-  tree_or_var)` for more,
-  `files.mount_read_only(path, fs)` where writes must fail (`EROFS`),
-  `purebin_posix::fs::Dev` for `/dev/null`, `files.ram_limit(bytes)` to cap what a
-  run writes. Parent directories of `.file` paths exist; give a program
-  other directories it expects with `.dir`. Every file is executable
-  (mode 0755: files have no `x` bit). See `purebin_posix::fs`'s docs.
-- Time: the wall clock is 2026-01-01 00:00:00 UTC plus uptime, and there
-  is no time zone (local time is UTC unless `TZ` is set), so output with
-  dates is the same every run. `AT_RANDOM` is fixed too.
+- Files: the root is a tree, `purebin_posix::fs::Tree::empty().file(..).dir(..)`;
+  `files.mount`, `mount_read_only`, `ram_limit` and `purebin_posix::fs::Dev`
+  do the rest. `purebin_posix::fs`'s docs hold the model: trees,
+  variables, and the layer a program writes in.
+- Output is the same every run: the clock starts at a fixed date
+  (`purebin_posix::time`), there is no time zone file (local time is UTC
+  unless `TZ` is set), and `AT_RANDOM` is fixed.
 
 ## Ready-made handlers
 
@@ -284,16 +240,11 @@ in stop reports under each suggested handler, and in the summary. One
 handler can serve several syscalls (`purebin_posix::ignore` for `MUNMAP`,
 `MPROTECT`, `MADVISE`, ...).
 
-Sets of ready-made entries that reach nothing beyond the process, so
-that the harness's own table lists only what says something about the
-program (files, writes, pipes, processes, the network, time; not an
-entry a set has: a syscall registered twice panics):
-`purebin_posix::process::startup(p)` (`SET_TID_ADDRESS`,
-`SCHED_GETAFFINITY`, `IOCTL`, `EXIT_GROUP`), `purebin_posix::mem::heap(p)`
-(`BRK`, `MMAP`, `MUNMAP`), or `purebin_posix::fd::heap(p, fds)` for a
-program that maps files too (`MMAP` → `fds.mmap()`: a dynamically linked
-one), `purebin_posix::fd::io(p, fds)` (`READ`, `READV`, `WRITE`,
-`WRITEV`, `LSEEK`, `CLOSE`).
+Handler sets register the entries that reach nothing beyond the process
+(`purebin_posix`'s crate docs): `process::startup`, `mem::heap` or
+`fd::heap`, `fd::io`, and `fs::glibc` for a dynamically linked glibc
+program. A syscall registered twice panics, so the harness's own table
+lists only what its sets don't have.
 
 Typical sets (see `programs/*/src/main.rs`):
 
@@ -301,10 +252,7 @@ Typical sets (see `programs/*/src/main.rs`):
   `WRITEV` → `purebin_posix::console::writev` without descriptors), then
   `OPENAT` etc. for files.
 - **Dynamically linked glibc C:** `purebin_posix::fs::glibc(p, fds,
-  files)`: `startup`, `fd::heap` (the loader maps the libraries), `io`,
-  the loader's `OPENAT`, `NEWFSTATAT`, `FSTAT`, `FACCESSAT`
-  (`/etc/ld.so.preload`), `MPROTECT` (ignored), glibc's `SET_ROBUST_LIST`,
-  `RSEQ`, `PRLIMIT64`; then `GETRANDOM` (`programs/hello-glibc`).
+  files)`, then `GETRANDOM` (`programs/hello-glibc`).
 - **glibc threads:** the glibc set plus `CLONE3` (`purebin_posix::thread::clone3`),
   `FUTEX`, `EXIT` (→ `purebin_posix::thread::exit_thread`), `GETTID`,
   `RT_SIGACTION`, `RT_SIGPROCMASK`, `MADVISE` (`programs/cpp-threads`).
@@ -392,19 +340,14 @@ Prefer the smallest behavior that keeps *this* program correct:
   closure (`purebin_fetch::nix`: `programs/nix-hello`, `programs/sqlite3`,
   `programs/esbuild`).
 - Assembly: `programs/hello-asm/user/build.sh`.
-- Binaries aren't committed: xtask builds `bin/` from the source in
-  `user/` (a Rust project (`Cargo.toml`) or C files by itself, anything else
-  by `user/build.sh`), and `xtask run/trace/test` runs it whenever the
-  source changed (a stamp in `bin/`; about 2 s for all of them from
-  scratch). They're embedded with `purebin_machine::include_aligned!("../bin/x")`.
-  Large is fine: pages are mapped in place, shared and copied on write.
-  Other programs come from the Nix store (`purebin_fetch::nix`,
-  `purebin_node`), fetched and cached by the kernel. A link in `bin/` to
+- Binaries aren't committed: xtask builds `bin/` from `user/` whenever
+  the source changed (`xtask/src/user_bins.rs`). They're embedded with
+  `purebin_machine::include_aligned!("../bin/x")`; large is fine, since
+  pages are mapped in place and copied on write. A link in `bin/` to
   another program's binary is committed (`git add -f`: `bin/` is ignored).
-- Keep the source and build script in `programs/<name>/user/`, data files
-  in `programs/<name>/files/`. Don't stage anything in a new directory
-  under `programs/` before `xtask new`: every directory there must be a
-  crate, or every cargo command fails.
+- Don't stage anything in a new directory under `programs/` before
+  `xtask new`: every directory there must be a crate, or every cargo
+  command fails.
 
 ## Dynamically linked programs
 
