@@ -6,7 +6,7 @@
 #![no_main]
 
 use purebin_machine::Kernel;
-use purebin_posix::run::Tool;
+use purebin_run::Tool;
 
 /// nixpkgs' esbuild, from Hydra's `nixpkgs:unstable:esbuild.aarch64-linux`
 /// (build 354486687).
@@ -87,7 +87,7 @@ fn setup(k: &mut Kernel) {
     );
     // Its status; once known, the bundle and its metafile (its output),
     // sent to the host.
-    k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(run)], move |_, _| {
+    k.exit_code(purebin_machine::exit_code::phases(&[purebin_run::evaluate(run)], move |_, _| {
         let out = purebin_posix::fs::Var::tree(run.output());
         purebin_posix::fs::export_from(&out, "/out/bundle.js");
         purebin_posix::fs::export_from(&out, "/out/meta.json");

@@ -66,7 +66,7 @@ file tree program (`net.serving(7001, files)`), after the others
    that execution's tree as the run's result and npm isn't executed (a
    cache hit); the server restarts.
 
-npm is a run of the tool `npm` (`purebin_posix::run`, the action cache its engine):
+npm is a run of the tool `npm` (`purebin_run`, the action cache its engine):
 each execution is stored under what it read; an edit of a file it never
 read leaves its result standing (no cache lookup). Under `xtask test`
 no earlier record holds for this kernel (its identity is new at each
@@ -156,6 +156,6 @@ npm's (`Node::npm_tool`), on top of Node's:
 - `umask` is kept and returned, but file modes ignore it.
 - `getrusage`: CPU time is time since boot, maximum RSS the RAM in use.
 
-The library's for runs (`purebin_posix::run`): changes are noticed only
+The library's for runs (`purebin_run`): changes are noticed only
 while the CPU is idle, by re-reading what was read (unless the input
 holds the same tree).

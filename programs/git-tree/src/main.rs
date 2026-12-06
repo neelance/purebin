@@ -29,11 +29,11 @@ fn setup(k: &mut Kernel) {
     let src = if rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit()) {
         git.checkout(URL, rev)
     } else {
-        git.checkout(URL, git.resolve(URL, rev, purebin_posix::run::world()))
+        git.checkout(URL, git.resolve(URL, rev, purebin_run::world()))
     };
     // The output: the checkout's status (1 if it can't be had); once
     // known, its tree.
-    k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(src)], move |_, _| {
+    k.exit_code(purebin_machine::exit_code::phases(&[purebin_run::evaluate(src)], move |_, _| {
         if src.failed() {
             println!("{URL}: the checkout failed");
             return;

@@ -7,7 +7,7 @@
 //! let nix = downloads.nix();
 //! let git = purebin_git::Git::new(k, nix, net);
 //! git.allow(purebin_net::outbound!("github.com", 443));            // where git may connect
-//! let main = git.resolve(URL, "main", purebin_posix::run::world());          // the branch, as of the world state
+//! let main = git.resolve(URL, "main", purebin_run::world());          // the branch, as of the world state
 //! let src = git.checkout(URL, main);                                // or a commit id: git.checkout(URL, "7fd1a60...")
 //! let run = tool.run(&[], &[src.into()]);                // read-only, tracked; executes once it's here
 //! ```
@@ -16,7 +16,7 @@
 //! a cache hit, no network at all (git isn't even fetched). A name
 //! (`HEAD`, a branch, a tag: the commit it points to, a full ref name) is
 //! resolved first, as of a world state ([`Git::resolve`], usually with
-//! [`world()`](purebin_posix::run::world): the boot time unless
+//! [`world()`](purebin_run::world): the boot time unless
 //! `world=` is given): `git ls-remote <url> <name>`, a run whose input is
 //! the world, so the same world gives the same commit (one run in a boot;
 //! the action cache's labelled record across kernels and boots, if the
@@ -77,7 +77,7 @@ use purebin_machine::hash::hex;
 use purebin_cache::Cache;
 use purebin_machine::leak_str;
 use purebin_posix::fs::{Tree, Var};
-use purebin_posix::run::{In, Run, Tool};
+use purebin_run::{In, Run, Tool};
 use purebin_net::{HostOutbound, Net, Sockets};
 use purebin_fetch::nix::Nix;
 use purebin_machine::syscall::Errno;
@@ -344,7 +344,7 @@ impl Git {
             checkouts: RefCell::default(),
             running: RefCell::new(None),
         }));
-        purebin_posix::graph::goal(git); // the scheduler runs git
+        purebin_run::graph::goal(git); // the scheduler runs git
         git
     }
 
@@ -375,7 +375,7 @@ impl Git {
 
     /// `name` (`HEAD`, a branch, a tag or a full ref name) on the
     /// repository at `url`, resolved to a commit as of `world` (usually
-    /// [`world()`](purebin_posix::run::world)): the remote's answer is
+    /// [`world()`](purebin_run::world)): the remote's answer is
     /// that world's, the same for every resolution with it (one run in a
     /// boot; from the action cache, if the harness uses it, across kernels
     /// and boots). Give it to [`checkout`](Self::checkout). Lives for the

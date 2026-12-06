@@ -33,7 +33,7 @@
 
 extern crate alloc;
 
-use purebin_posix::run::Run;
+use purebin_run::Run;
 use purebin_dashboard::Dashboard;
 use purebin_dashboard_files::FileTree;
 use purebin_net::Net;
@@ -86,7 +86,7 @@ pub fn setup(k: &mut Kernel, app: impl Into<purebin_posix::fs::Mounted>, cache: 
     });
     let node_modules = npm.output().at("/app/node_modules");
     let server = server_tool.run(&["/app/server.js"], &[node.store().into(), app.into(), purebin_posix::fs::last_ready(node_modules).into()]);
-    k.serve(purebin_posix::evaluate(server));
+    k.serve(purebin_run::evaluate(server));
 
     // A dashboard: what each program read, why it restarted, what its
     // last run printed; and a program showing the app and the published

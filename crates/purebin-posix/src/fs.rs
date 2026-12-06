@@ -32,7 +32,7 @@
 //! ([`Files::mount`]); what a run writes goes into its layer over the
 //! root and the mounts (`fs/overlay.rs`), never into them, and is
 //! dropped at the next run; what should outlive a run is a tool's run's
-//! output ([`crate::run`]: what its layer holds at exit 0, filtered). So
+//! output (`purebin_run`: what its layer holds at exit 0, filtered). So
 //! a run can't write its
 //! own input, nothing harness code holds is freed under it, and a
 //! program never sees a tree change halfway through a run.
@@ -63,7 +63,7 @@ pub use generated::Generated;
 pub use reads::Reads;
 pub use source::Source;
 pub use tree::{Fetch, Item, Listed, Listing, Load, Tree, TreeBuilder, TreeFs};
-pub use var::{AsOne, LastReady, Overlaid, Subtree, Var, at, cache_as_one, last_ready, overlay};
+pub use var::{AsOne, LastReady, Overlaid, Subtree, Var, at, cache_as_one, keep_parts_with, last_ready, overlay};
 
 /// What [`Files::mount`] takes: an input, a variable holding trees
 /// ([`Var`]: a [`Tree`], a [`Source`], a run's output, a map's result, a
@@ -665,7 +665,7 @@ impl Files {
 
     /// A file for writing only that appends to `path` (absolute) in the
     /// layer of the run going on when it's written, made there by the
-    /// first write: a tool's stdout in its output ([`Tool::stdout_to`](crate::run::Tool::stdout_to)).
+    /// first write: a tool's stdout in its output (`purebin_run::Tool::stdout_to`).
     pub fn appender(&'static self, path: &'static str) -> Rc<dyn OpenFile> {
         assert!(path.starts_with('/'), "appender: an absolute path: {path}");
         Rc::new(Appender { files: self, path: Path::parse(path.as_bytes()).expect("appender: a path"), stat: crate::fd::new_anon_inode(crate::fd::S_IFREG | 0o755) })
@@ -1053,7 +1053,8 @@ impl purebin_machine::subsystem::Subsystem for Files {
 /// Why a run's execution is aborted when an input's file can't be had
 /// and its input makes it again ([`Files::lost`]): no result, the run
 /// decides again (executes once its input is there).
-pub(crate) const INPUT_LOST: &str = "an input's file can't be had, made again";
+#[doc(hidden)]
+pub const INPUT_LOST: &str = "an input's file can't be had, made again";
 
 /// Turns a file system error into the handler's error. One that came
 /// from a kernel limit (out of RAM) isn't the program's: its run is

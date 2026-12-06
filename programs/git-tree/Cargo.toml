@@ -11,3 +11,4 @@ purebin-cache = { path = "../../crates/purebin-cache" }
 purebin-map = { path = "../../crates/purebin-map" }
 purebin-net = { path = "../../crates/purebin-net" }
 purebin-posix = { path = "../../crates/purebin-posix" }
+purebin-run = { path = "../../crates/purebin-run" }

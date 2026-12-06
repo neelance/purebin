@@ -1,4 +1,4 @@
-//! An action cache on the host: a run's result (`purebin_posix::run`) is
+//! An action cache on the host: a run's result (`purebin_run`) is
 //! reused, also in a later boot, when everything it read is still the
 //! same.
 //!
@@ -135,7 +135,7 @@ use purebin_machine::Ended;
 use purebin_graph::Node;
 
 mod cycle;
-use purebin_posix::run::{Answer, Engine, RunKey, Set};
+use purebin_run::{Answer, Engine, RunKey, Set};
 use purebin_posix::fd::{S_IFDIR, S_IFLNK};
 use purebin_posix::fs::{Fetch, FileSystem, Reads, Tree, TreeBuilder};
 use purebin_machine::hash::{hex, sha256};
@@ -364,10 +364,10 @@ pub fn open(k: &mut purebin_machine::Kernel, net: &'static purebin_net::Net, _re
 }
 
 impl Cache {
-    /// Decides every run from now on ([`purebin_posix::run`]): the
+    /// Decides every run from now on ([`purebin_run`]): the
     /// harness picks the cache as the engine once, at setup.
     pub fn use_for_runs(&'static self) {
-        purebin_posix::run::use_engine(self);
+        purebin_run::use_engine(self);
     }
 
     /// A new lookup, for [`blob`](Self::blob), [`named_blob`](Self::named_blob)
@@ -897,7 +897,7 @@ impl purebin_machine::Subsystem for Cache {
     }
 }
 
-/// The cache as the engine of runs ([`purebin_posix::run`]): a run is
+/// The cache as the engine of runs ([`purebin_run`]): a run is
 /// answered from a stored execution whose reads hold, or waits for one
 /// with its key in flight.
 impl Engine for Cache {

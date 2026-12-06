@@ -9,7 +9,7 @@
 
 use purebin_machine::{Kernel, Process, println};
 use purebin_posix::fs::{Files, Tree};
-use purebin_posix::run::Tool;
+use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
 
@@ -23,7 +23,7 @@ fn setup(k: &mut Kernel) {
         codes[i] = limited.run(&[name], &[]);
         codes[4 + i] = free.run(&[name], &[]);
     }
-    let all = purebin_posix::evaluate(purebin_posix::graph::first_failure(&codes));
+    let all = purebin_run::evaluate(purebin_run::graph::first_failure(&codes));
     k.exit_code(purebin_machine::exit_code::phases(&[all], move |_, status| {
         println!("limited to 2: ran {}x, at most {} at once", limited.runs(), limited.most_at_once());
         println!("no limit: ran {}x, at most {} at once", free.runs(), free.most_at_once());

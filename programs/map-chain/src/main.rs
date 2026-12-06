@@ -11,7 +11,7 @@ extern crate alloc;
 
 use purebin_machine::{Kernel, println};
 use purebin_map::{Map, files};
-use purebin_posix::run::Tool;
+use purebin_run::Tool;
 use purebin_timeline::Timeline;
 use purebin_posix::fs::Tree;
 
@@ -61,7 +61,7 @@ fn setup(k: &mut Kernel) {
         }
     });
 
-    k.exit_code(purebin_posix::evaluate(purebin_timeline::steps(step, input.len(), move |n, status| {
+    k.exit_code(purebin_run::evaluate(purebin_timeline::steps(step, input.len(), move |n, status| {
         println!("   [gen ran {}x, size ran {}x, published {}x, exit {status}]", generate.runs(), size.runs(), step.publishes());
         let out = step.reader().tree();
         for (path, item) in out.walk() {

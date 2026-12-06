@@ -273,6 +273,22 @@ pub struct Subtree {
     last: RefCell<Option<(Tree, Tree)>>,
 }
 
+/// Who keeps a used part's identity where a later boot can have it
+/// without the contents: the run engine (`purebin_run::use_engine`).
+struct KeepAt(core::cell::Cell<Option<fn(&Tree, &[u8])>>);
+
+// SAFETY: one CPU, and the kernel never runs concurrently with itself.
+unsafe impl Sync for KeepAt {}
+
+static KEEP_AT: KeepAt = KeepAt(core::cell::Cell::new(None));
+
+/// From now on, a used part of a variable ([`at`]) is kept by `keep`
+/// (its tree, the path normalized): set by the run engine.
+#[doc(hidden)]
+pub fn keep_parts_with(keep: fn(&Tree, &[u8])) {
+    KEEP_AT.0.set(Some(keep));
+}
+
 /// The tree at `path` (absolute) of what `var` holds ([`Tree::at`]:
 /// whatever is there, nothing if nothing is), as a variable: ready when
 /// `var` is. Lives for the rest of the run.
@@ -310,7 +326,9 @@ impl Var for Subtree {
         // The tree here's identity, known from the tree's without its
         // contents ([`Tree::identified`]).
         if let Ok(path) = super::Path::parse(self.path.as_bytes()) {
-            crate::run::engine::engine().keep_at(&self.var.tree(), path.as_bytes());
+            if let Some(keep) = KEEP_AT.0.get() {
+                keep(&self.var.tree(), path.as_bytes());
+            }
         }
     }
     fn as_one(&self) -> bool {

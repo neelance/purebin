@@ -62,7 +62,7 @@ it with Go from the Nix store, once (see "How it's built").
   Hydra's `nixpkgs:unstable:go.aarch64-linux`, build 354496167), fetched
   with its closure by `purebin_fetch::nix` (234 MB unpacked: GOROOT holds
   the standard library's source).
-- **The build** is a tool's run (`purebin_posix::run::Tool`): `go -C /src build -o
+- **The build** is a tool's run (`purebin_run::Tool`): `go -C /src build -o
   /out/gostuff .` on the store at `/nix/store` and the source at `/src`,
   in a root (`Tool::root`) (`/tmp`: `HOME`, `GOCACHE`, `GOPATH`, gone after the
   run). Its environment: `GOTOOLCHAIN=local`, `GOPROXY=off` (nothing is

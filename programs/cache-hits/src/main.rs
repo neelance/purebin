@@ -30,7 +30,7 @@ use purebin_graph::ExitCode;
 use purebin_machine::{Kernel, Process, println};
 use purebin_timeline::Timeline;
 use purebin_posix::fs::{Files, Tree, Var};
-use purebin_posix::run::{Run, Tool};
+use purebin_run::{Run, Tool};
 
 purebin_machine::entry!(setup);
 
@@ -43,7 +43,7 @@ fn setup(k: &mut Kernel) {
     let (argv, argv_report) = argv(k);
     let (labelled, labelled_report) = labelled(k);
     // Each part's report once it's done, before the next starts.
-    k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(hits), purebin_posix::evaluate(argv), purebin_posix::evaluate(labelled)], move |part, _| match part {
+    k.exit_code(purebin_machine::exit_code::phases(&[purebin_run::evaluate(hits), purebin_run::evaluate(argv), purebin_run::evaluate(labelled)], move |part, _| match part {
         0 => println!("== runs that differ only in their arguments"),
         1 => {
             argv_report();
@@ -69,7 +69,7 @@ fn hits(k: &mut Kernel) -> &'static dyn ExitCode {
     // a's, b's and c's statuses, observed for each version of /src. For
     // the second, a and b decide again (the code is unknown until they
     // have), and c executes again with b's new output.
-    let ran = purebin_posix::graph::first_failure(&[a, b, c]);
+    let ran = purebin_run::graph::first_failure(&[a, b, c]);
     purebin_timeline::steps(ran, src.len(), move |step, _| match src.next(step) {
         Some(label) => println!("-- {label}"),
         None => println!("a: ran {}x, {} cache hits; b: ran {}x, {} cache hits", a.executions(), a.hits(), b.executions(), b.hits()),
@@ -97,7 +97,7 @@ fn argv(k: &mut Kernel) -> (&'static dyn ExitCode, impl Fn() + 'static) {
     let a = echo.run(&["one"], &[]);
     let b = echo.run(&["two"], &[]);
     // Both runs' statuses; b's output.
-    let ran = purebin_posix::graph::first_failure(&[a, b]);
+    let ran = purebin_run::graph::first_failure(&[a, b]);
     (ran, move || {
         let said = b.output().tree().read("/said.txt");
         let said = said.as_deref().unwrap_or(b"(nothing)\n");
@@ -113,7 +113,7 @@ fn labelled(k: &mut Kernel) -> (&'static dyn ExitCode, impl Fn() + 'static) {
     let b = conf(k, elf, b"one\n");
     let c = conf(k, elf, b"two\n");
     let d = conf(k, purebin_machine::include_aligned!("../bin/conf2"), b"one\n");
-    let all = purebin_posix::graph::first_failure(&[a, b, c, d]);
+    let all = purebin_run::graph::first_failure(&[a, b, c, d]);
     (all, move || {
         for (name, run, what) in [("a", a, "the first"), ("b", b, "the same"), ("c", c, "another /etc/conf.txt"), ("d", d, "another binary")] {
             let out = run.output().tree().read("/conf.txt").map(|b| alloc::string::String::from_utf8_lossy(&b[..]).trim_end().into()).unwrap_or(alloc::string::String::from("-"));

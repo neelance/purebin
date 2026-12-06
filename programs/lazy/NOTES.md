@@ -2,7 +2,7 @@
 
 Two runs of a tool (`user/say.c`: prints its first argument, exits with
 its second) make the kernel's exit code
-(`purebin_posix::graph::first_failure(&[hello, fails])`, evaluated: the second
+(`purebin_run::graph::first_failure(&[hello, fails])`, evaluated: the second
 exits with 3, so the kernel does). Next to them, nothing anyone needs:
 a third run nobody needs, a map (`purebin_map`, codegen's `gen`
 over one `.def` file) whose tree no program mounts, and a Nix store

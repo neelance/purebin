@@ -10,7 +10,7 @@
 #![no_main]
 
 use purebin_machine::Kernel;
-use purebin_posix::run::Tool;
+use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
 
@@ -33,5 +33,5 @@ fn setup(k: &mut Kernel) {
         });
     }).files("/bin", purebin_posix::fs::Tree::empty().file("/show", purebin_machine::include_aligned!("../bin/show")));
     let shown = show.run(&[], &[made.output().into()]); // its output: ready only after a success
-    k.exit_code(purebin_posix::evaluate(shown));
+    k.exit_code(purebin_run::evaluate(shown));
 }

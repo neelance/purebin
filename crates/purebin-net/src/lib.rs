@@ -919,7 +919,7 @@ pub trait Server {
     /// the one for its inputs as they are).
     fn serving(&self) -> bool;
     /// What it serves: the same exactly when its answers are (a run: its
-    /// [`identity`](purebin_posix::run::Run::identity)). `None` while it
+    /// [`identity`](purebin_run::Run::identity)). `None` while it
     /// can't be known.
     fn identity(&self) -> Option<String>;
     /// The node to advance while a client waits (a run), if any.
@@ -930,12 +930,12 @@ pub trait Server {
 
 /// A tool's run: serves while its execution is current; it is what it
 /// serves.
-impl Server for purebin_posix::run::Run {
+impl Server for purebin_run::Run {
     fn serving(&self) -> bool {
         self.execution_ready()
     }
     fn identity(&self) -> Option<String> {
-        purebin_posix::run::Run::identity(self)
+        purebin_run::Run::identity(self)
     }
     fn node(&'static self) -> Option<&'static dyn purebin_graph::Node> {
         Some(self)

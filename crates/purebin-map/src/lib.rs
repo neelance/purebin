@@ -5,7 +5,7 @@
 //!
 //! ```ignore
 //! cache.use_for_runs();                      // runs answered from the action cache (else always executed)
-//! let generate = purebin_posix::run::Tool::new(k, "/bin/gen", &["/"], |p, fds, files| {
+//! let generate = purebin_run::Tool::new(k, "/bin/gen", &["/"], |p, fds, files| {
 //!     purebin_machine::syscalls!(p, { OPENAT => files.openat(), READ => fds.read(), /* ... */ });
 //! }).files("/bin", purebin_posix::fs::Tree::empty().file("/gen", GEN));
 //! let step = Map::new("codegen", input, move |tree, g| {
@@ -29,7 +29,7 @@
 //! **The inputs** are variables ([`Var`]: a `Source`, a timeline, another
 //! map's reader). The map's own is what its mapping looks at (it isn't in
 //! the result: a step after it mounts both); each run mounts its own inputs at its tool's mount points
-//! ([`Tool::new`], `purebin_posix::run`). A change is a different tree (by
+//! ([`Tool::new`], `purebin_run`). A change is a different tree (by
 //! content hash).
 //!
 //! **The mapping** (a function in the harness) looks at the map's input
@@ -38,7 +38,7 @@
 //! again whenever the map's input changes. A run asked for again (the same
 //! tool, arguments and inputs) is the same one: its result stays.
 //!
-//! **A run** ([`Run`]: `purebin_posix::run`) is its tool with its
+//! **A run** ([`Run`]: `purebin_run`) is its tool with its
 //! arguments and inputs; an execution is a process doing it, which sees
 //! the inputs read-only (its reads are tracked,
 //! [`Reads`](purebin_posix::fs::Reads)) and writes into a layer of its
@@ -81,7 +81,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use purebin_posix::run::{In, Run, Tool};
+use purebin_run::{In, Run, Tool};
 use purebin_graph::{Node, Step};
 use purebin_posix::fs::{Tree, Var};
 

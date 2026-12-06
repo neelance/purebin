@@ -6,7 +6,7 @@
 
 use purebin_machine::{Kernel, println};
 use purebin_map::Map;
-use purebin_posix::run::Tool;
+use purebin_run::Tool;
 use purebin_posix::fs::Source;
 
 purebin_machine::entry!(setup);
@@ -44,7 +44,7 @@ fn setup(k: &mut Kernel) {
         let _ = on_slow;
         g.merge(on_quick);
     });
-    k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(step)], move |_, _| {
+    k.exit_code(purebin_machine::exit_code::phases(&[purebin_run::evaluate(step)], move |_, _| {
         let y = step.reader().tree().read("/y.txt");
         println!("y.txt: {}", y.as_deref().map_or("(none)", |b| core::str::from_utf8(b).unwrap_or("?")).trim_end());
         println!("slowcopy ran {}x", copy.runs());

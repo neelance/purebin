@@ -16,7 +16,7 @@ extern crate alloc;
 
 use purebin_machine::{Kernel, Process, println};
 use purebin_posix::fs::{Files, Tree};
-use purebin_posix::run::Tool;
+use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
 
@@ -35,7 +35,7 @@ fn setup(k: &mut Kernel) {
     // The large file's blob: its bytes' SHA-256.
     let big: alloc::vec::Vec<u8> = (0..1536 << 10).map(|i: usize| (i % 251) as u8).collect();
     let blob = purebin_machine::hash::hex(&purebin_machine::hash::sha256(&big)).into_bytes();
-    k.exit_code(purebin_posix::evaluate(purebin_timeline::steps(sum, input.len(), move |step, _| {
+    k.exit_code(purebin_run::evaluate(purebin_timeline::steps(sum, input.len(), move |step, _| {
         println!("make: ran {}x, {} cache hits; sum: ran {}x", make.executions(), make.hits(), sum.executions());
         if step == 1 {
             cache.evict(&blob);

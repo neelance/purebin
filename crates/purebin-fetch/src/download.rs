@@ -61,7 +61,7 @@ use purebin_machine::hash::hex;
 use purebin_cache::{Cache, Lookup};
 use core::task::Poll;
 use purebin_posix::fs::{Source, Tree};
-use purebin_posix::run::{Run, Tool};
+use purebin_run::{Run, Tool};
 use purebin_net::{HostOutbound, Net, Sockets};
 
 /// What a downloaded file must hash to.
@@ -269,7 +269,7 @@ impl Downloads {
             nix: Cell::new(None),
             curl: Cell::new(None),
         }));
-        purebin_posix::graph::goal(d); // the scheduler starts its fetcher
+        purebin_run::graph::goal(d); // the scheduler starts its fetcher
         let nix = crate::nix::Nix::create(d);
         d.nix.set(Some(nix));
         let [curl_rec, cacert_rec] = curl_paths;

@@ -11,7 +11,7 @@
 
 use purebin_machine::{Kernel, println};
 use purebin_posix::fs::Var;
-use purebin_posix::run::Tool;
+use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
 
@@ -30,7 +30,7 @@ fn setup(k: &mut Kernel) {
     // The branch master, resolved as of the world (by default the boot
     // time: at every boot), to master's commit. The run must decide once
     // the tree is there, not before: then it's a's cache hit.
-    let branch = git.checkout(URL, git.resolve(URL, "master", purebin_posix::run::world()));
+    let branch = git.checkout(URL, git.resolve(URL, "master", purebin_run::world()));
     // "show" (`user/show.c`): the files of the tree at `/src` (it starts
     // once the checkout is there); its root a scratch tree.
     let show = Tool::new(k, "/bin/show", &["/src"], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().file("/show", purebin_machine::include_aligned!("../bin/show")));
@@ -38,8 +38,8 @@ fn setup(k: &mut Kernel) {
     let b = show.run(&[], &[test.into()]);
     let c = show.run(&[], &[branch.into()]);
     // The output: the three runs' statuses (b's output read below).
-    let ran = purebin_posix::graph::first_failure(&[a, b, c]);
-    k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(ran)], move |_, _| {
+    let ran = purebin_run::graph::first_failure(&[a, b, c]);
+    k.exit_code(purebin_machine::exit_code::phases(&[purebin_run::evaluate(ran)], move |_, _| {
         let text = b.output().tree().read("/result.txt");
         let text = text.as_deref().unwrap_or(b"(nothing)\n");
         println!("b's output:");

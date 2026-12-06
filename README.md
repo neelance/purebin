@@ -122,7 +122,7 @@ program needs its contents.
 
 | Code | Meaning |
 |---|---|
-| program's own | what `k.exit_code` names: a process's exit status, or a graph's code (`purebin_posix::evaluate`) |
+| program's own | what `k.exit_code` names: a process's exit status, or a graph's code (`purebin_run::evaluate`) |
 | 101 | kernel panic or kernel fault (a bug in the kernel or a handler) |
 | 102 | STOP: unimplemented syscall |
 | 103 | DEADLOCK: every thread blocked without a timeout (each one's wait is printed) |
@@ -145,7 +145,8 @@ network code):
 |---|---|
 | `purebin-graph` | the graph a kernel evaluates (`Node`, `ExitCode`), its scheduler's step and goals (`Evaluator`); tested on the host |
 | `purebin-machine` | the machine (and, in its crate docs, the project's goal and principles): `Kernel`, programs and processes, memory, traps, threads, the syscall table, reports, the jobs and the idle loop |
-| `purebin-posix` | the graph's evaluator (`graph`, `purebin_posix::evaluate`), files, descriptors, pipes, poll, memory, processes, threads, time, `spawn`, `run` |
+| `purebin-posix` | ready-made syscall handlers: files and trees, descriptors, pipes, poll, memory, processes, threads, time, `spawn` |
+| `purebin-run` | tools and their runs (`Tool`, `Run`, the engine), and the graph's evaluator (`graph`, `purebin_run::evaluate`) |
 | `purebin-net` | TCP between programs; ports from the host, outbound destinations |
 | `purebin-cache` | the action cache (`purebin_cache::open`, `host_cache!`): runs' results reused when what they read is the same |
 | `purebin-host` | host directories over 9P (`host_dir!`) |
@@ -196,11 +197,11 @@ purebin_machine::handler! {
 - **Say what to compute.** The kernel's output is its exit code, from
   one source: `k.exit_code(p)`, a process's exit status (it starts at
   boot, so what it mounts must be ready then: trees, a host directory),
-  or `k.exit_code(purebin_posix::evaluate(code))`, a graph's (a tool's run,
+  or `k.exit_code(purebin_run::evaluate(code))`, a graph's (a tool's run,
   several merged). A program that waits for what the graph computes (a
   Nix store path, another run's output) is a tool's run
-  (`purebin_posix::run::Tool`), and so are several programs whose codes merge:
-  `purebin_posix::graph::first_failure(&[a, b])` (known as soon as one
+  (`purebin_run::Tool`), and so are several programs whose codes merge:
+  `purebin_run::graph::first_failure(&[a, b])` (known as soon as one
   failed), or `merge` with a function of your own. A run's output is
   ready only after a success: what consumes a failed one waits, so name
   the producer in the exit code too (`first_failure(&[build, run])`) to
@@ -418,12 +419,12 @@ process started at boot can't wait for them):
 
 ```rust
 let glibc = downloads.nix().closure(GLIBC);   // GLIBC: a pinned store path
-let tool = purebin_posix::run::Tool::new(k, "/bin/hello", &["/nix/store", "/lib"], |p, fds, files| {
+let tool = purebin_run::Tool::new(k, "/bin/hello", &["/nix/store", "/lib"], |p, fds, files| {
     purebin_posix::fs::glibc(p, fds, files);  // the loader and glibc's start
     purebin_machine::syscalls!(p, { /* what the program does */ });
 }).files("/bin", purebin_posix::fs::Tree::empty().file("/hello", purebin_machine::include_aligned!("../bin/hello")));
 let run = tool.run(&[], &[glibc.store().into(), glibc.tree("lib").into()]); // /lib/ld-linux-aarch64.so.1
-k.exit_code(purebin_posix::evaluate(run));
+k.exit_code(purebin_run::evaluate(run));
 ```
 
 - See `programs/hello-glibc`. A library glibc hasn't shows as "error
@@ -443,7 +444,7 @@ A kernel can run several programs, each with its own address space,
 syscall table and descriptors (`k.program` again, its own `Fds`), side by
 side as threads on the one CPU. They share only what their handlers
 share. Programs whose codes all count are tool runs, merged in one
-evaluated graph (`purebin_posix::graph::first_failure(&[a, b])`, `merge`).
+evaluated graph (`purebin_run::graph::first_failure(&[a, b])`, `merge`).
 Where to read on:
 
 | To | Use | Example |
@@ -451,7 +452,7 @@ Where to read on:
 | pipe one program into another | a parent that makes the pipe (`pipe2`) and starts its children with its ends as their stdin and stdout (`purebin_posix::spawn`) | `programs/spawn` (a child's stdout, read by its parent) |
 | connect over TCP, or from the Mac | `purebin_net` (`Net`, `Sockets`, `host_port!`) | `programs/sockets`, `programs/devserver-host` |
 | start programs (`posix_spawn`, `fork`, `execve`) | `purebin_posix::spawn` (the harness decides each exec) | `programs/spawn`, `programs/git-clone` |
-| a program that makes a tree from its inputs (a build step) | `purebin_posix::run::Tool`, `tool.run`: a run, mounted by the next | `programs/devserver` (npm), `programs/cache-hits` |
+| a program that makes a tree from its inputs (a build step) | `purebin_run::Tool`, `tool.run`: a run, mounted by the next | `programs/devserver` (npm), `programs/cache-hits` |
 | commands that change a tree one after another | a chain of runs, each one's input the last one's with its output over it (`purebin_posix::fs::overlay`) | `programs/git-clone` |
 | an input the harness builds, edited while a program runs | `purebin_posix::fs::Source` | `programs/trees`, `programs/reads` |
 | versions of an input, one after another (a test of what reruns) | `purebin_timeline::Timeline`, `purebin_timeline::steps` | `programs/devserver`, `programs/codegen` |
@@ -482,7 +483,7 @@ let deps = npm.install(&["--prefix", "/app"], &[app.into()]); // npm ci, its out
 let node_modules = deps.output().at("/app/node_modules");  // that directory, as a variable
 let server_tool = node.node_tool(k, &["/nix/store", "/app", "/app/node_modules"], setup); // Node: the store, the app, its modules
 let server = server_tool.run(&["/app/server.js"], &[node.store().into(), app.into(), purebin_posix::fs::last_ready(node_modules).into()]);
-k.serve(purebin_posix::evaluate(server));                          // starts once deps has its result; restarts when what it read changed
+k.serve(purebin_run::evaluate(server));                          // starts once deps has its result; restarts when what it read changed
 ```
 
 Only what a program actually read counts: an edit to a file nobody read

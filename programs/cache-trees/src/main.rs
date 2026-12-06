@@ -22,7 +22,7 @@ use purebin_graph::{ExitCode, Node, Step};
 use purebin_cache::{Cache, Lookup};
 use purebin_machine::{Kernel, Process, println};
 use purebin_posix::fs::{Files, Tree, TreeBuilder};
-use purebin_posix::run::Tool;
+use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
 
@@ -64,7 +64,7 @@ fn setup(k: &mut Kernel) {
         1 => again.say(),
         _ => {}
     };
-    k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(purebin_posix::graph::first_failure(&codes)), purebin_posix::evaluate(again), purebin_posix::evaluate(kept), purebin_posix::evaluate(sum)], report));
+    k.exit_code(purebin_machine::exit_code::phases(&[purebin_run::evaluate(purebin_run::graph::first_failure(&codes)), purebin_run::evaluate(again), purebin_run::evaluate(kept), purebin_run::evaluate(sum)], report));
 }
 
 /// What `sum` (musl, stdio) calls, of process `p`.
@@ -100,7 +100,7 @@ fn tree() -> Tree {
 /// Whether `input` with a run's output at `/in` overlaid hashes as
 /// `expected`, reported once it's there.
 struct Kept {
-    run: &'static purebin_posix::run::Run,
+    run: &'static purebin_run::Run,
     input: Tree,
     expected: [u8; 32],
     status: RefCell<Option<u32>>,

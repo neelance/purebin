@@ -14,8 +14,8 @@ use purebin_machine::process::EXIT_ABORTED;
 use purebin_machine::{Ended, Kernel, Process, Program};
 use purebin_graph::{Node, Step};
 use super::execution::{Execution, State as ExecutionState};
-use crate::fd::Fds;
-use crate::fs::{Files, Mounted, Reads, Tree, Var};
+use purebin_posix::fd::Fds;
+use purebin_posix::fs::{Files, Mounted, Reads, Tree, Var};
 use super::engine::{RunKey, engine};
 use super::{In, Run, State};
 
@@ -348,7 +348,7 @@ impl Tool {
         if let Some(entry) = w.entry.borrow().as_ref() {
             entry.held.set(false);
         }
-        crate::fd::readiness_changed(); // the read goes on
+        purebin_posix::fd::readiness_changed(); // the read goes on
         let Some((process, _)) = *w.execution.borrow() else { return };
         let taken = (|| {
             if w.files.wrote_anything() {
@@ -371,7 +371,7 @@ impl Tool {
     }
 
     /// Its program: what its processes are (e.g. to decide their
-    /// `execve`s: [`Processes::adopt`](crate::spawn::Processes::adopt)).
+    /// `execve`s: [`Processes::adopt`](purebin_posix::spawn::Processes::adopt)).
     pub fn program(&self) -> &'static Program {
         self.program
     }
@@ -461,7 +461,7 @@ impl Tool {
                 reads.insert(points.len(), root);
             }
             if let Some(path) = self.stdout_to.get() {
-                fds.stdout(crate::fd::Open::new(files.appender(path), crate::fd::O_WRONLY));
+                fds.stdout(purebin_posix::fd::Open::new(files.appender(path), purebin_posix::fd::O_WRONLY));
             }
             (self.setup)(p, fds, files);
             assert!(files.inputs().len() == reads.len(), "tool {}: its setup mounted an input: give it to its runs (its reads must be in their keys)", self.name);
@@ -494,8 +494,8 @@ impl Tool {
                         r.import(exported); // what was read before the snapshot
                     }
                 }
-                let entry = Rc::new(Entry { bytes: run.key.argv[1..].join("\n").into_bytes(), pos: Cell::new(0), held: Cell::new(take), worker: w, stat: crate::fd::new_anon_inode(crate::fd::S_IFIFO | 0o400) });
-                w.fds.place(3, crate::fd::Open::new(entry.clone(), crate::fd::O_RDONLY), false);
+                let entry = Rc::new(Entry { bytes: run.key.argv[1..].join("\n").into_bytes(), pos: Cell::new(0), held: Cell::new(take), worker: w, stat: purebin_posix::fd::new_anon_inode(purebin_posix::fd::S_IFIFO | 0o400) });
+                w.fds.place(3, purebin_posix::fd::Open::new(entry.clone(), purebin_posix::fd::O_RDONLY), false);
                 *w.entry.borrow_mut() = Some(entry);
                 if take {
                     self.taking.set(Some(w));
@@ -578,7 +578,7 @@ pub(super) struct Worker {
 /// then the root's and own files', as a worker's reads).
 struct Taken {
     process: purebin_machine::process::Snapshot,
-    fds: Vec<(usize, Rc<crate::fd::Open>, bool)>,
+    fds: Vec<(usize, Rc<purebin_posix::fd::Open>, bool)>,
     reads: Vec<Vec<u8>>,
 }
 
@@ -591,10 +591,10 @@ struct Entry {
     pos: Cell<usize>,
     held: Cell<bool>,
     worker: &'static Worker,
-    stat: crate::fd::Stat,
+    stat: purebin_posix::fd::Stat,
 }
 
-impl crate::fd::OpenFile for Entry {
+impl purebin_posix::fd::OpenFile for Entry {
     fn read(&self, buf: &mut [u8], _off: usize) -> Result<usize, purebin_machine::syscall::Errno> {
         if self.held.get() {
             purebin_machine::syscall::after_this_syscall(take_snapshot, self.worker as *const Worker as usize);
@@ -607,12 +607,12 @@ impl crate::fd::OpenFile for Entry {
         Ok(n)
     }
 
-    fn stat(&self) -> crate::fd::Stat {
+    fn stat(&self) -> purebin_posix::fd::Stat {
         self.stat
     }
 
     fn readiness(&self) -> Option<u32> {
-        Some(if self.held.get() { 0 } else { crate::fd::EPOLLIN })
+        Some(if self.held.get() { 0 } else { purebin_posix::fd::EPOLLIN })
     }
 }
 
@@ -658,7 +658,7 @@ impl Worker {
         }
         process.release_when_idle();
         run.last.borrow_mut().state = state;
-        if ended == Ended::Aborted(crate::fs::INPUT_LOST) {
+        if ended == Ended::Aborted(purebin_posix::fs::INPUT_LOST) {
             run.again(self); // no result: it decides again once its input is made again
             return;
         }

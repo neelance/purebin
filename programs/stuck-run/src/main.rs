@@ -8,7 +8,7 @@
 #![no_main]
 
 use purebin_machine::Kernel;
-use purebin_posix::run::Tool;
+use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
 
@@ -23,5 +23,5 @@ fn setup(k: &mut Kernel) {
     }).files("/bin", purebin_posix::fs::Tree::empty().file("/stuck", purebin_machine::include_aligned!("../bin/stuck")));
     let src = purebin_posix::fs::Source::new();
     src.file("/input.txt", b"one\n");
-    k.exit_code(purebin_posix::evaluate(tool.run(&[], &[src.into()])));
+    k.exit_code(purebin_run::evaluate(tool.run(&[], &[src.into()])));
 }

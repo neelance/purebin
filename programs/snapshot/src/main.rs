@@ -10,7 +10,7 @@
 use purebin_machine::{Kernel, Process, println};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree, Var};
-use purebin_posix::run::Tool;
+use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
 
@@ -23,8 +23,8 @@ fn setup(k: &mut Kernel) {
     let snap = Tool::new(k, "/bin/snap", &["/in"], syscalls).files("/bin", Tree::empty().file("/snap", SNAP)).snapshot(&[]).max_executions(1);
     const ENTRIES: [(&str, &str); 3] = [("a", "/out/a"), ("b", "/out/b"), ("c", "/out/c")];
     let runs = ENTRIES.map(|(e, _)| snap.run(&[e], &[input.into()]));
-    let all = purebin_posix::graph::first_failure(&runs.map(|r| r as &'static dyn purebin_graph::ExitCode));
-    k.exit_code(purebin_posix::evaluate(purebin_timeline::steps(all, input.len(), move |step, _| {
+    let all = purebin_run::graph::first_failure(&runs.map(|r| r as &'static dyn purebin_graph::ExitCode));
+    k.exit_code(purebin_run::evaluate(purebin_timeline::steps(all, input.len(), move |step, _| {
         for (run, (_, path)) in runs.iter().zip(ENTRIES) {
             let out = run.output().tree().read(path);
             println!("{}", out.as_deref().and_then(|b| core::str::from_utf8(b).ok()).unwrap_or("?").trim_end());

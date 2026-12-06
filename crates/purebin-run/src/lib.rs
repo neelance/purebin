@@ -1,3 +1,7 @@
+//! The build engine, above [`purebin_posix`]'s handlers and trees: tools
+//! and their runs (below), and the graph's evaluator ([`graph`]: a
+//! graph's code as the kernel's exit code, [`evaluate`]).
+//!
 //! A tool and its runs as nodes: [`Tool`] (a program, the harness's setup
 //! for its processes, the points where each execution mounts its inputs,
 //! its pooled workers) and [`Run`]s (a tool with given arguments and
@@ -10,7 +14,7 @@
 //! ([`Run::output`]), ready only after a success. A consumer of a failed
 //! run's output (another run mounting it) waits until a change
 //! makes that run succeed; one that would rather go on with the last good
-//! tree takes [`last_ready`](crate::fs::last_ready) of it. Exit codes that
+//! tree takes [`last_ready`](purebin_posix::fs::last_ready) of it. Exit codes that
 //! combine others report a failure at once
 //! ([`first_failure`](crate::graph::first_failure), a map's), and a
 //! kernel that can't reach its exit code behind a failure names it and
@@ -27,10 +31,17 @@
 //! a run's exit status and output tree depend only on its inputs (the
 //! terminal output isn't part of the result).
 
+#![no_std]
+
+extern crate alloc;
+
 pub(crate) mod engine;
 pub mod execution;
+pub mod graph;
 mod tool;
 mod world;
+
+pub use graph::evaluate;
 
 pub use engine::{Answer, Engine, RunKey, Set, use_engine};
 pub use tool::Tool;
@@ -45,7 +56,7 @@ use core::cell::{Cell, RefCell};
 
 use purebin_graph::{Node, Step};
 use execution::{Execution, State as ExecutionState, TERMINAL_KEPT};
-use crate::fs::{Mounted, Reads, Tree, Var};
+use purebin_posix::fs::{Mounted, Reads, Tree, Var};
 use tool::Worker;
 
 /// The first retry after an aborted execution (ms), unless the tool says
@@ -97,8 +108,8 @@ impl In {
 }
 
 /// A tree: a variable that always holds it.
-impl From<crate::fs::Tree> for In {
-    fn from(tree: crate::fs::Tree) -> In {
+impl From<purebin_posix::fs::Tree> for In {
+    fn from(tree: purebin_posix::fs::Tree) -> In {
         In(tree.var())
     }
 }
@@ -154,7 +165,7 @@ enum State {
 /// cancelled if something it has read changed, and one the kernel
 /// aborted is tried again after a backoff (but one aborted because an
 /// input's file can't be had, which its producer makes again,
-/// [`Var::lost`](crate::fs::Var::lost), decides again at once). Behind a run that failed (its
+/// [`Var::lost`](purebin_posix::fs::Var::lost), decides again at once). Behind a run that failed (its
 /// output not ready) it waits, until a change makes that one succeed.
 pub struct Run {
     tool: &'static Tool,
@@ -218,7 +229,7 @@ impl Run {
     /// Its output as a variable: ready only once the run is, with exit
     /// status 0 (a consumer of a failed run's output waits; one that
     /// would rather have the last good output takes
-    /// [`last_ready`](crate::fs::last_ready) of this). What `run.into()`
+    /// [`last_ready`](purebin_posix::fs::last_ready) of this). What `run.into()`
     /// gives as an input or a mount.
     pub fn output(&'static self) -> &'static RunOutput {
         self.output.get_or_init(|| Box::leak(Box::new(RunOutput(self))))
@@ -431,7 +442,7 @@ impl Run {
     /// Its inputs' contents (but named ones': known by identity) are
     /// here, else asked for ([`Tree::here`]): `Err(Some(key))` while one
     /// comes; `Err(None)` if one can't be had and what made it makes it
-    /// again ([`Var::lost`](crate::fs::Var::lost)). One that can't be had
+    /// again ([`Var::lost`](purebin_posix::fs::Var::lost)). One that can't be had
     /// otherwise is as it is (it looks like nothing). Unless `execute`,
     /// of an input cached as one only its identity
     /// ([`Tree::identified`]): what deciding observes of it.
@@ -476,7 +487,7 @@ impl Run {
         // the tool's root and own files (the harness's: a labelled tool's
         // records are kept across kernels; an embedded binary among them):
         // what they show now in the ways it read them.
-        let own: Vec<&'static dyn crate::fs::Var> = self.tool.root_base().into_iter().chain(self.tool.own_files().into_iter().map(|(_, v)| v)).collect();
+        let own: Vec<&'static dyn purebin_posix::fs::Var> = self.tool.root_base().into_iter().chain(self.tool.own_files().into_iter().map(|(_, v)| v)).collect();
         let observe = |shapes: &[Set]| -> Option<Vec<Set>> {
             if shapes.len() != inputs.len() + own.len() {
                 return None;
@@ -643,7 +654,7 @@ impl Run {
 
     /// Asks for its tool's binary's bytes if they're in an input that
     /// doesn't have them yet (a tree read from the action cache:
-    /// [`FileSystem::fetch`](crate::fs::FileSystem::fetch)); the input
+    /// [`FileSystem::fetch`](purebin_posix::fs::FileSystem::fetch)); the input
     /// mounted deepest above its path has it.
     fn binary_here(&self) -> Result<(), Option<u64>> {
         let path = self.tool.path;
@@ -655,8 +666,8 @@ impl Run {
         };
         let Some((rel, input)) = self.tool.points.iter().zip(&self.inputs).filter_map(|(at, i)| Some((at.len(), under(at)?, i))).max_by_key(|(len, ..)| *len).map(|(_, rel, i)| (rel, i)) else { return Ok(()) };
         let view = input.var().tree().view();
-        match crate::fs::FileSystem::lookup(&view, rel.as_bytes()) {
-            Ok(node) => crate::fs::FileSystem::fetch(&view, node),
+        match purebin_posix::fs::FileSystem::lookup(&view, rel.as_bytes()) {
+            Ok(node) => purebin_posix::fs::FileSystem::fetch(&view, node),
             Err(_) => Ok(()),
         }
     }
@@ -714,9 +725,9 @@ impl Node for RunOutput {
 
 impl RunOutput {
     /// The directory at `path` (absolute) of the output, as a variable
-    /// ([`fs::at`](crate::fs::at)): e.g. npm's `node_modules`.
-    pub fn at(&'static self, path: &'static str) -> &'static crate::fs::Subtree {
-        crate::fs::at(self, path)
+    /// ([`fs::at`](purebin_posix::fs::at)): e.g. npm's `node_modules`.
+    pub fn at(&'static self, path: &'static str) -> &'static purebin_posix::fs::Subtree {
+        purebin_posix::fs::at(self, path)
     }
 }
 

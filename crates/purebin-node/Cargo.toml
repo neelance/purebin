@@ -7,5 +7,6 @@ description = "Node.js and npm from the Nix binary cache, and a registry mirror 
 [dependencies]
 purebin-machine = { path = "../purebin-machine" }
 purebin-posix = { path = "../purebin-posix" }
+purebin-run = { path = "../purebin-run" }
 purebin-net = { path = "../purebin-net" }
 purebin-fetch = { path = "../purebin-fetch" }

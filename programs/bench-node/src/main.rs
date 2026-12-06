@@ -22,5 +22,5 @@ fn setup(k: &mut Kernel) {
     // the same script with V8's interpreter only.
     let jit = tool.run(&["/bench/bench.js"], &[node.store().into()]);
     let jitless = tool.run(&["--jitless", "/bench/bench.js"], &[node.store().into()]);
-    k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(jit), purebin_posix::evaluate(jitless)], |_, _| {}));
+    k.exit_code(purebin_machine::exit_code::phases(&[purebin_run::evaluate(jit), purebin_run::evaluate(jitless)], |_, _| {}));
 }

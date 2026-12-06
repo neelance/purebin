@@ -14,7 +14,7 @@ part of the kernel image, so every revision runs the same kernel. A
 commit id needs no network once its tree is in the cache
 (the action cache), and then git isn't even fetched; a
 branch or tag is resolved with `git ls-remote` as of the world
-(`git.resolve(.., purebin_posix::run::world())`: the boot time, so at every boot,
+(`git.resolve(.., purebin_run::world())`: the boot time, so at every boot,
 unless `world=` is given, which takes an earlier boot's answer from the
 cache), then looked up by its commit. The fetcher is git from the Nix store (`purebin_git`,
 `purebin_fetch::nix`): only its HTTPS helper may reach the network, github.com:443

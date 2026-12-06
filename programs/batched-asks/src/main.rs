@@ -94,7 +94,7 @@ fn setup(k: &mut Kernel) {
     purebin_machine::register_subsystem(&OUTSIDE);
     let asks: Vec<&'static Ask> = (0..ASKS).map(|i| &*Box::leak(Box::new(Ask { i, asked: Cell::new(false) }))).collect();
     let all: &'static All = Box::leak(Box::new(All(asks)));
-    k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(all)], |_, status| {
+    k.exit_code(purebin_machine::exit_code::phases(&[purebin_run::evaluate(all)], |_, status| {
         println!("{ASKS} asks answered in {} round(s); exit {status}", OUTSIDE.rounds.get());
     }));
 }

@@ -568,7 +568,7 @@ impl Tree {
     /// ([`at`](Self::at)) by the name and the path, not by their
     /// contents, which needn't be here yet. For contents a name already
     /// says: a store path's (`/nix/store/<hash>-<name>`), or a value an
-    /// empty tree stands for (the world: [`world`](crate::run::world)).
+    /// empty tree stands for (the world: `purebin_run::world`).
     /// An update makes an unnamed tree.
     pub fn named(self, name: impl Into<Rc<str>>) -> Tree {
         Tree { root: self.root, id: Named::new(name.into()), later: self.later }

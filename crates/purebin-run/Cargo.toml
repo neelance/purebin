@@ -1,0 +1,10 @@
+[package]
+name = "purebin-run"
+version = "0.1.0"
+edition = "2024"
+description = "Tools and their runs: a build engine on the graph, and the graph's evaluator"
+
+[dependencies]
+purebin-graph = { path = "../purebin-graph" }
+purebin-machine = { path = "../purebin-machine" }
+purebin-posix = { path = "../purebin-posix" }

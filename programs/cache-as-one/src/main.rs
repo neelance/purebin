@@ -10,7 +10,7 @@
 
 use purebin_machine::{Kernel, println};
 use purebin_posix::fs::Tree;
-use purebin_posix::run::{Run, Tool};
+use purebin_run::{Run, Tool};
 
 purebin_machine::entry!(setup);
 
@@ -24,8 +24,8 @@ fn setup(k: &mut Kernel) {
     let as_one = Tool::new(k, "/bin/copy", &["/src"], c_syscalls).files("/bin", Tree::empty().file("/copy", COPY));
     let a = plain.run(&[], &[input.into()]);
     let b = as_one.run(&[], &[purebin_posix::fs::cache_as_one(input).into()]);
-    let both = purebin_posix::graph::first_failure(&[a, b]);
-    k.exit_code(purebin_posix::evaluate(purebin_timeline::steps(both, input.len(), move |step, _| {
+    let both = purebin_run::graph::first_failure(&[a, b]);
+    k.exit_code(purebin_run::evaluate(purebin_timeline::steps(both, input.len(), move |step, _| {
         if step == 0 {
             show("plain", a);
             show("cached as one", b);

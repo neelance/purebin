@@ -15,7 +15,7 @@ extern crate alloc;
 use purebin_graph::ExitCode;
 use purebin_machine::{Kernel, println};
 use purebin_posix::fs::{Item, Tree, Var};
-use purebin_posix::run::Tool;
+use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
 
@@ -38,7 +38,7 @@ fn setup(k: &mut Kernel) {
     let input = purebin_timeline::Timeline::new(&[("the input", input), ("/keep/c.txt edited", edited)]);
     let tool = Tool::new(k, "/bin/change", &["/"], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().file("/change", purebin_machine::include_aligned!("../bin/change")));
     let run = tool.run(&[], &[input.into()]);
-    k.exit_code(purebin_posix::evaluate(purebin_timeline::steps(run, input.len(), move |step, _| {
+    k.exit_code(purebin_run::evaluate(purebin_timeline::steps(run, input.len(), move |step, _| {
         let overlaid = input.tree().overlay(&run.output().tree());
         if step == 0 {
             show(&alloc::format!("its output (status {:?})", run.status()), &run.output().tree());

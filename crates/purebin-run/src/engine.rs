@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use purebin_machine::Ended;
 use purebin_graph::Node;
 use purebin_machine::syscall::Errno;
-use crate::fs::{Reads, Tree};
+use purebin_posix::fs::{Reads, Tree};
 
 /// What a run is looked up and stored under: its tool, arguments and
 /// environment (the engine adds what else says what the run does, such
@@ -28,8 +28,8 @@ pub struct RunKey {
     pub identity: Option<&'static str>,
 }
 
-/// One input's read set ([`Reads::export`](crate::fs::Reads::export)'s
-/// text), or its shape ([`Reads::shape`](crate::fs::Reads::shape)), with
+/// One input's read set ([`Reads::export`](purebin_posix::fs::Reads::export)'s
+/// text), or its shape ([`Reads::shape`](purebin_posix::fs::Reads::shape)), with
 /// the text's SHA-256: equal hashes, equal sets. A run keeps what an input
 /// showed in a shape's ways by the input's tree and the shape's hash
 /// (runs over the same inputs check the same shapes), and an engine can
@@ -76,7 +76,7 @@ pub trait Engine {
     /// one (the node that will store it, which holds the claim), or
     /// without a `start`, [`Answer::Miss`] (no claim). `observe` gives,
     /// for the shapes of a stored execution's read sets
-    /// ([`Reads::shape`](crate::fs::Reads::shape): one per input, in
+    /// ([`Reads::shape`](purebin_posix::fs::Reads::shape): one per input, in
     /// order, then the tool's root's and own files'), what the inputs
     /// show in those ways now: that execution holds when they equal its
     /// read sets (`None`: shapes for other inputs).
@@ -90,7 +90,7 @@ pub trait Engine {
     fn keep(&'static self, _output: &Tree) {}
     /// The tree at `path` (normalized) of `tree` (a run's output, here)
     /// is an input of an execution: the identity there kept where a
-    /// later boot can have it without the contents ([`Load::hash_at`](crate::fs::Load::hash_at)).
+    /// later boot can have it without the contents ([`Load::hash_at`](purebin_posix::fs::Load::hash_at)).
     /// Nothing by default.
     fn keep_at(&'static self, _tree: &Tree, _path: &[u8]) {}
 }
@@ -119,6 +119,7 @@ static mut ENGINE: &'static dyn Engine = &Plain;
 pub fn use_engine(engine: &'static dyn Engine) {
     // SAFETY: one CPU; the kernel never runs concurrently with itself.
     unsafe { ENGINE = engine };
+    purebin_posix::fs::keep_parts_with(|tree, path| self::engine().keep_at(tree, path));
 }
 
 pub(crate) fn engine() -> &'static dyn Engine {

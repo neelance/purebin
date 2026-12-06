@@ -232,7 +232,7 @@ impl Processes {
         self.adopt(k.program_at(name, path), setup)
     }
 
-    /// A program made elsewhere (a tool's, [`Tool::program`](crate::run::Tool::program)),
+    /// A program made elsewhere (a tool's, `purebin_run::Tool::program`),
     /// whose processes start children through this registry: `setup`
     /// gives the syscall table of their `vfork` children (until they
     /// exec). Each of its processes says it [`started`](Self::started).

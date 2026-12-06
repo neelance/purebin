@@ -9,7 +9,7 @@
 
 use purebin_machine::Kernel;
 use purebin_fetch::nix::Closure;
-use purebin_posix::run::{Run, Tool};
+use purebin_run::{Run, Tool};
 
 /// nixpkgs' sqlite (the shell's output), from Hydra's
 /// `nixpkgs:unstable:sqlite.aarch64-linux` (build 354663314). Its closure:
@@ -28,7 +28,7 @@ fn setup(k: &mut Kernel) {
     // A new database (in /data, which must exist) and its rollback journal.
     let write = shell(k, sqlite, &["/data/new.db"], purebin_posix::fs::Tree::empty().dir("/data"), include_bytes!("../files/script.sql"));
     // One after the other: the second starts once the first ended.
-    k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(read), purebin_posix::evaluate(write)], |_, _| {}));
+    k.exit_code(purebin_machine::exit_code::phases(&[purebin_run::evaluate(read), purebin_run::evaluate(write)], |_, _| {}));
 }
 
 /// The shell's run (a tool of its own) with arguments `args`, its files `root`

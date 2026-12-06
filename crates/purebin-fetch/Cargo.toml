@@ -8,6 +8,7 @@ description = "Downloads pinned by hash, and store paths from Nix binary caches"
 purebin-graph = { path = "../purebin-graph" }
 purebin-machine = { path = "../purebin-machine" }
 purebin-posix = { path = "../purebin-posix" }
+purebin-run = { path = "../purebin-run" }
 purebin-net = { path = "../purebin-net" }
 purebin-cache = { path = "../purebin-cache" }
 ed25519-compact = { version = "2.6.1", default-features = false }

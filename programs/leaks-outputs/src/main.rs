@@ -15,7 +15,7 @@ use core::cell::Cell;
 
 use purebin_machine::{Kernel, println};
 use purebin_posix::fs::{Source, Var};
-use purebin_posix::run::Tool;
+use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
 
@@ -40,7 +40,7 @@ fn setup(k: &mut Kernel) {
     let run = writer.run(&[], &[input.into()]);
     let out = run.output();
     let first: &'static Cell<(usize, usize)> = alloc::boxed::Box::leak(alloc::boxed::Box::new(Cell::new((0, 0))));
-    k.exit_code(purebin_posix::evaluate(purebin_timeline::steps(run, 100, move |n, _| {
+    k.exit_code(purebin_run::evaluate(purebin_timeline::steps(run, 100, move |n, _| {
         let size = out.tree().read("/data").map_or(0, |d| d.len());
         let link = match out.tree().get("/link") {
             Some(purebin_posix::fs::Item::Link(t)) => alloc::string::String::from_utf8_lossy(&t).into_owned(),

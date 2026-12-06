@@ -369,7 +369,7 @@ impl Closure {
     }
 
     /// The file `path` of the top store path (`bin/hello`), by its full
-    /// path: a tool's binary (`purebin_posix::run::Tool::new`, with its
+    /// path: a tool's binary (`purebin_run::Tool::new`, with its
     /// [`store`](Self::store) mounted at `/nix/store`).
     pub fn file(&self, path: &str) -> &'static str {
         purebin_machine::leak_str(format!("/nix/store/{}/{}", self.top, path.trim_start_matches('/')).as_bytes())

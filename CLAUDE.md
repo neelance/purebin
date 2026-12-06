@@ -13,7 +13,7 @@ To write a kernel for a program, read `README.md` first.
 
 - `crates/` — the `no_std` library, one crate per layer (each depends
   only on the ones above it; a kernel depends on what it uses):
-  - `purebin-graph` (no dependencies; posix evaluates it, and crates
+  - `purebin-graph` (no dependencies; purebin-run evaluates it, and crates
     and harnesses with nodes name it directly): the graph a kernel
     evaluates and its scheduler's step: `Node`, `Step`, `ExitCode` (and
     `Merge`, `FirstFailure`), `walk` (the nodes the goals need, inputs
@@ -21,7 +21,7 @@ To write a kernel for a program, read `README.md` first.
     `Evaluator` (the goals, the list of what they need, reused, whether
     the last step waits outside). Tested on the host (`cargo test -p
     purebin-graph`; `xtask test` runs it). The machine doesn't know it:
-    posix's `graph` module glues it on (the evaluator a subsystem).
+    purebin-run's `graph` module glues it on (the evaluator a subsystem).
   - `purebin-machine` (the machine processes run on; its crate docs
     hold the project's goal and principles; harnesses and library crates
     depend on it by name; library crates' macros expand to
@@ -42,7 +42,7 @@ To write a kernel for a program, read `README.md` first.
     subsystem (the `Subsystem` hooks, registration, polling devices),
     goals (jobs begun at boot, the idle loop: subsystems act,
     else the exit code is asked for), exit_code (`Job`: a process,
-    or a graph through `purebin_posix::evaluate`; `phases`), thread
+    or a graph through `purebin_run::evaluate`; `phases`), thread
     (threads on the one CPU: switching, block/wake, deadlock report),
     signal (a process's handlers, run for what the kernel raises: a
     child's end, `SIGCHLD`; the frame and `rt_sigreturn`),
@@ -58,11 +58,7 @@ To write a kernel for a program, read `README.md` first.
     reach nothing beyond the process (`process::startup`, `mem::heap` or
     `fd::heap` (files mapped too), `fd::io`; `fs::glibc` for a
     dynamically linked glibc program, its loader and start: a harness's table then lists only what says something
-    about the program): `graph` (the graph's
-    evaluator as a subsystem: `goal`, `purebin_posix::evaluate(code)` a
-    `Job`, `merge`, `first_failure`; the types are
-    `purebin_graph`'s, named there),
-    `fd` descriptors (`Open`:
+    about the program): `fd` descriptors (`Open`:
     flags, offset, blocking), `pipe` (and `Chan`, the byte channel
     sockets use too), `fs` mounts and paths (one `Files` for a program and the
     processes it starts; a program's root and mounts are trees
@@ -95,7 +91,7 @@ To write a kernel for a program, read `README.md` first.
     (`tree.at(path).identity()`: the name and the path, known before its
     contents are here, a store path's), else by what is there; `files.inputs()`, the
     root's first);
-    trees come only from runs (`run`: a tool's run's output, what it wrote
+    trees come only from runs (`purebin_run`: a tool's run's output, what it wrote
     by exit 0, but `/tmp`; no deletions: what it deleted of its inputs is
     reported); `fs::overlay(lower, upper)`: a variable, one's tree over
     the other's (`Tree::overlay`, the upper's winning; a chain of
@@ -109,7 +105,13 @@ To write a kernel for a program, read `README.md` first.
     the first process: `procs.process(p, root, setup)`, or a tool's:
     `procs.adopt(tool.program(), ..)`, `procs.started(p, fds, files)`
     in its setup),
-    `run` (`Tool` and `Run`: a tool with arguments and inputs (variables,
+    `console` for fd 1/2 without a table, mem, process, thread, time,
+    signal, random (`host_entropy!`).
+  - `purebin-run`: the build engine on the graph, above posix: `graph`
+    (the graph's evaluator as a subsystem: `goal`,
+    `purebin_run::evaluate(code)` a `Job`, `merge`, `first_failure`; the
+    types are `purebin_graph`'s, named there), and
+    tools and runs (`Tool` and `Run`: a tool with arguments and inputs (variables,
     other runs: their results, or `fs::last_ready(var)`, the last value
     a variable had while ready; a host directory's trees), a node and a variable holding its
     last good output, decided by the engine the harness picked once (plain:
@@ -119,7 +121,7 @@ To write a kernel for a program, read `README.md` first.
     alone: fetched only if the run must execute), and an execution is cancelled (the
     run executed again) once something it has read changed; an aborted
     one is retried after a backoff; a server is a run whose execution
-    doesn't end (`k.serve(purebin_posix::evaluate(run))`, `Run::execution_ready`); a tool
+    doesn't end (`k.serve(purebin_run::evaluate(run))`, `Run::execution_ready`); a tool
     runs the binary at a path in its view (`Tool::new(k, path, ..)`: in
     an input, or in its own files, the same for every run,
     `tool.files(at, tree)`: an embedded binary,
@@ -131,15 +133,13 @@ To write a kernel for a program, read `README.md` first.
     what it wrote, but under `/tmp` (its scratch space;
     `tool.stdout_to(path)`: its stdout a file of it),
     `run.output().at(dir)` a directory of it;
-    `run::world()`: the world's state, one value per kernel (kernel
+    `world()`: the world's state, one value per kernel (kernel
     argument `world=`, else the boot time), an input of runs that depend on
     more than their files (a branch's resolution); pooled
-    executions, each giving its run its result at exit; `run::execution`:
+    executions, each giving its run its result at exit; `execution`:
     `Execution`, one execution of a run, its state (exited with a status,
     or aborted: `Process::abort`, the kernel couldn't give it an input),
-    terminal output and cause),
-    `console` for fd 1/2 without a table, mem, process, thread, time,
-    signal, random (`host_entropy!`).
+    terminal output and cause).
   - `purebin-net`: TCP sockets between programs (a `Net` namespace,
     `Sockets` per program; `socketpair`, a connected pair in no `Net`; `host.rs`: ports reachable from the host,
     virtio-net + smoltcp, `host_port!`, `outbound!`).
@@ -214,7 +214,7 @@ their bytes; `remote` (the kernel's end of the
     network; cached by commit; `syscalls`: git's and the helper's
     tables), `purebin-map` (a tool run per item of an
     input tree, the outputs merged: a `Graph` of runs
-    (`purebin_posix::run`) per item whose inputs are variables or other runs'
+    (`purebin_run`) per item whose inputs are variables or other runs'
     outputs, the merged ones' outputs in the result),
     `purebin-timeline` (a test in phases, on the public graph only:
     `Timeline`, versions of a tree declared up front, moved on (`next`)
@@ -401,19 +401,19 @@ every `.purebin_*` section once per kernel (`Records`).
   one another, the devices polled only once nothing acts, a thread can
   run, a deadline comes or 20 ms passed: the action cache's lookups go
   together); the graph's
-  evaluator (`purebin_posix::graph`, a subsystem) takes one step: it advances the
+  evaluator (`purebin_run::graph`, a subsystem) takes one step: it advances the
   first needed node of the graph that isn't ready while its inputs are
   (`purebin_graph::Node`: runs (a tool's), maps, checkouts and store
   paths; not processes); the kernel's exit code and its servers come
   from a `Job` (`k.exit_code(job)`, `k.serve(job)`, begun at boot):
   a process (started at boot: what it mounts must be ready then; a
   program that waits for the graph is a tool's run), or a graph,
-  `purebin_posix::evaluate(code)` (its node a goal; several runs' codes
-  merged: `purebin_posix::graph::first_failure`, `merge`); jobs one after another, each
+  `purebin_run::evaluate(code)` (its node a goal; several runs' codes
+  merged: `purebin_run::graph::first_failure`, `merge`); jobs one after another, each
   begun once the last is known and reported: `exit_code::phases` (one
   phase: a report); the model: `purebin_graph`'s docs; the walk, the
   step and the goals are that crate's, the evaluator's subsystem
-  posix's, the idle loop the machine's; the fetchers (downloads, git)
+  purebin-run's, the idle loop the machine's; the fetchers (downloads, git)
   are goal nodes too, needing their runs when something waits for
   them; other subsystems' `idle()` act too (the Nix store unpacking
   what was fetched); when none does, the exit

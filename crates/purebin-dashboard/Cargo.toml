@@ -7,6 +7,7 @@ description = "The dashboard program: re-runs, terminal output, links"
 [dependencies]
 purebin-machine = { path = "../purebin-machine" }
 purebin-posix = { path = "../purebin-posix" }
+purebin-run = { path = "../purebin-run" }
 purebin-net = { path = "../purebin-net" }
 serde = { version = "1.0.229", default-features = false, features = ["derive", "alloc"] }
 serde_json = { version = "1.0.154", default-features = false, features = ["alloc"] }

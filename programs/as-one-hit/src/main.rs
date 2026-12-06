@@ -13,7 +13,7 @@
 
 use purebin_machine::{Kernel, Process, println};
 use purebin_posix::fs::{Files, Tree};
-use purebin_posix::run::Tool;
+use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
 
@@ -29,7 +29,7 @@ fn setup(k: &mut Kernel) {
     let sum = Tool::new(k, "/in/bin/sum", &["/in", "/in/src"], c_syscalls).files("/in/bin", Tree::empty().file("/sum", purebin_machine::include_aligned!("../bin/sum")));
     let out = purebin_posix::fs::cache_as_one(make.output().at("/out"));
     let sum = sum.run(&[], &[out.into(), input.into()]);
-    k.exit_code(purebin_posix::evaluate(purebin_timeline::steps(sum, input.len(), move |step, _| {
+    k.exit_code(purebin_run::evaluate(purebin_timeline::steps(sum, input.len(), move |step, _| {
         println!("make: ran {}x, {} hits; sum: ran {}x, {} hits; make's contents read {}x", make.executions(), make.hits(), sum.executions(), sum.hits(), cache.contents_read());
         if step == 1 {
             cache.evict(b"none");

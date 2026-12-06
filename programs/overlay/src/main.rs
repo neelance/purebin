@@ -9,7 +9,7 @@
 
 use purebin_machine::Kernel;
 use purebin_posix::fs::Tree;
-use purebin_posix::run::Tool;
+use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
 
@@ -45,5 +45,5 @@ fn setup(k: &mut Kernel) {
     let inputs = [input.into(), store.into()];
     let first = tool.run(&[], &inputs);
     let again = tool.run(&["again"], &inputs);
-    k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(first), purebin_posix::evaluate(again)], |_, _| {}));
+    k.exit_code(purebin_machine::exit_code::phases(&[purebin_run::evaluate(first), purebin_run::evaluate(again)], |_, _| {}));
 }

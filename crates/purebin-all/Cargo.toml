@@ -8,6 +8,7 @@ description = "Every purebin crate, and a compile-time check of the ready-made h
 purebin-machine = { path = "../purebin-machine" }
 purebin-graph = { path = "../purebin-graph" }
 purebin-posix = { path = "../purebin-posix" }
+purebin-run = { path = "../purebin-run" }
 purebin-net = { path = "../purebin-net" }
 purebin-cache = { path = "../purebin-cache" }
 purebin-host = { path = "../purebin-host" }

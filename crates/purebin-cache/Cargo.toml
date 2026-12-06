@@ -8,5 +8,6 @@ description = "The action cache: runs' results reused when what they read is the
 purebin-graph = { path = "../purebin-graph" }
 purebin-machine = { path = "../purebin-machine" }
 purebin-posix = { path = "../purebin-posix" }
+purebin-run = { path = "../purebin-run" }
 purebin-net = { path = "../purebin-net" }
 prost = { version = "0.14", default-features = false, features = ["derive"] }

@@ -51,7 +51,7 @@ pub trait Subsystem {
     /// pooled image's next execution is [`attached`](Self::attached).
     fn run_starting(&self, _process: &'static Process) {}
     /// No thread can run (all blocked, or no process running): act now if
-    /// there is something to do (a graph's step: `purebin_posix::graph`;
+    /// there is something to do (a graph's step: `purebin_run::graph`;
     /// unpack a fetched store path). True if it did. Called again every [`IDLE_POLL_NS`](crate::goals::IDLE_POLL_NS) while
     /// the CPU stays idle; subsystems are asked in registration order, and
     /// the first that acts ends the round. Rounds follow one another

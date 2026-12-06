@@ -1,7 +1,7 @@
 //! Kernel for `gostuff`, a Go program (goroutines, channels, mutex,
 //! WaitGroup, a timer, maps, panic/recover), built from `user/` by Go
 //! 1.27.4 from the Nix store (`purebin_fetch::nix`) in the kernel: `go
-//! build` as a tool's run (`purebin_posix::run::Tool`) starting its compiler,
+//! build` as a tool's run (`purebin_run::Tool`) starting its compiler,
 //! assembler and linker as child processes (`purebin_posix::spawn`), its result
 //! kept in the action cache across tests (`Tool::identity`); then the
 //! binary it built runs. See NOTES.md for the shortcuts.
@@ -18,7 +18,7 @@ use purebin_machine::syscall::Errno;
 use purebin_machine::{Kernel, Process};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Source};
-use purebin_posix::run::Tool;
+use purebin_run::Tool;
 use purebin_posix::spawn::Processes;
 
 purebin_machine::entry!(setup);
@@ -141,7 +141,7 @@ fn setup(k: &mut Kernel) {
     });
     let run = gostuff.run(&[], &[build.output().at("/out").into()]);
     // The output is gostuff's; the kernel log says whether the build ran.
-    k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(run)], move |_, _| {
+    k.exit_code(purebin_machine::exit_code::phases(&[purebin_run::evaluate(run)], move |_, _| {
         purebin_machine::klog!("gostuff: built {}x, {} cache hits", build.executions(), build.hits());
     }));
 }

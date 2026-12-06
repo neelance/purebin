@@ -16,9 +16,9 @@ use core::cell::Cell;
 use purebin_machine::{Kernel, println};
 use purebin_graph::{Node, Step};
 use purebin_timeline::Timeline;
-use purebin_posix::run::execution::State;
+use purebin_run::execution::State;
 use purebin_posix::fs::{Tree, Var};
-use purebin_posix::run::{Run, Tool};
+use purebin_run::{Run, Tool};
 
 purebin_machine::entry!(setup);
 
@@ -72,10 +72,10 @@ fn setup(k: &mut Kernel) {
     let runs = [(tool.run(&[], &[read.into()]), read, "a.txt (read) edited"), (tool.run(&[], &[unread.into()]), unread, "b.txt (not read yet) edited")];
     let edits = runs.map(|(run, src, _)| -> &'static EditWhileRunning { alloc::boxed::Box::leak(alloc::boxed::Box::new(EditWhileRunning { run, src, done: Cell::new(false), ready: Cell::new((false, false)) })) });
     for e in edits {
-        purebin_posix::graph::goal(e);
+        purebin_run::graph::goal(e);
     }
-    let both = purebin_posix::graph::first_failure(&[runs[0].0, runs[1].0]);
-    k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(both)], move |_, _| {
+    let both = purebin_run::graph::first_failure(&[runs[0].0, runs[1].0]);
+    k.exit_code(purebin_machine::exit_code::phases(&[purebin_run::evaluate(both)], move |_, _| {
         for ((run, _, edit), e) in runs.iter().zip(edits) {
             let out = run.output().tree().read("/out.txt").map(|b| alloc::string::String::from_utf8_lossy(&b[..]).replace('\n', " ")).unwrap_or_default();
             let (before, after) = e.ready.get();

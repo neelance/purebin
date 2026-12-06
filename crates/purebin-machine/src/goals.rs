@@ -1,7 +1,7 @@
 //! The kernel's goals and its idle loop: what the harness named
 //! ([`Kernel::exit_code`](crate::Kernel::exit_code), [`Kernel::serve`](crate::Kernel::serve)), begun at
 //! boot, and what happens while no thread can run. A graph is evaluated
-//! by a subsystem (`purebin_posix::graph`), like any other work outside
+//! by a subsystem (`purebin_run::graph`), like any other work outside
 //! syscalls.
 
 use core::ptr::{addr_of, addr_of_mut};

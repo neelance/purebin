@@ -267,7 +267,8 @@ impl Reads {
     /// Takes on what `exported` (one read set, from
     /// [`export`](Self::export)) observed, as if this run had: a run
     /// continuing a snapshot depends on what was read before it.
-    pub(crate) fn import(&self, exported: &[u8]) {
+    #[doc(hidden)]
+    pub fn import(&self, exported: &[u8]) {
         let Some(seen) = parse(exported) else { return };
         let mut mine = self.seen.borrow_mut();
         for (path, was) in seen {

@@ -30,7 +30,7 @@ fn setup(k: &mut Kernel) {
     let net = purebin_net::Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     cache.use_for_runs(); // every run answered from the cache when it can be
-    let generate = purebin_posix::run::Tool::new(k, "/bin/gen", &["/"], |p, fds, files| {
+    let generate = purebin_run::Tool::new(k, "/bin/gen", &["/"], |p, fds, files| {
         purebin_posix::process::startup(p);
         purebin_posix::fd::io(p, fds);
         purebin_machine::syscalls!(p, {
@@ -51,16 +51,16 @@ fn setup(k: &mut Kernel) {
 
     // The output: both runs' codes merged; once known, a report of
     // what ran.
-    let ran = purebin_posix::graph::first_failure(&[hello, fails]);
-    k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(ran)], move |_, _| {
+    let ran = purebin_run::graph::first_failure(&[hello, fails]);
+    k.exit_code(purebin_machine::exit_code::phases(&[purebin_run::evaluate(ran)], move |_, _| {
         println!("map: gen ran {}x; hello's store path here: {}", generate.runs(), closure.ready());
     }));
 }
 
 /// The tool "say" (`user/say.c`): prints its first argument, exits with
 /// its second (0 if none).
-fn say(k: &mut Kernel) -> &'static purebin_posix::run::Tool {
-    purebin_posix::run::Tool::new(k, "/bin/say", &[], |p, fds, _| {
+fn say(k: &mut Kernel) -> &'static purebin_run::Tool {
+    purebin_run::Tool::new(k, "/bin/say", &[], |p, fds, _| {
         purebin_posix::process::startup(p);
         purebin_machine::syscalls!(p, {
             WRITEV => fds.writev(),

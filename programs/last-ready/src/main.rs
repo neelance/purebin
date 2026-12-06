@@ -14,7 +14,7 @@ use purebin_graph::ExitCode;
 use purebin_machine::{Kernel, println};
 use purebin_timeline::Timeline;
 use purebin_posix::fs::{Tree, Var};
-use purebin_posix::run::{Run, Tool};
+use purebin_run::{Run, Tool};
 
 purebin_machine::entry!(setup);
 
@@ -36,8 +36,8 @@ fn setup(k: &mut Kernel) {
     let lenient = copy.run(args, &[purebin_posix::fs::last_ready(checked).into()]);
     // Known once all three succeeded, or as soon as one failed (strict
     // then waits: its status stays unknown).
-    let all = purebin_posix::graph::first_failure(&[check, strict, lenient]);
-    k.exit_code(purebin_posix::evaluate(purebin_timeline::steps(all, input.len(), move |step, _| {
+    let all = purebin_run::graph::first_failure(&[check, strict, lenient]);
+    k.exit_code(purebin_run::evaluate(purebin_timeline::steps(all, input.len(), move |step, _| {
         show("check", check);
         show("strict", strict);
         show("lenient", lenient);

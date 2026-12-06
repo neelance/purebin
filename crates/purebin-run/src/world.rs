@@ -5,7 +5,7 @@ use alloc::format;
 use alloc::string::String;
 use core::cell::OnceCell;
 
-use crate::fs::{Tree, Var};
+use purebin_posix::fs::{Tree, Var};
 use purebin_graph::Node;
 
 /// The world's state for this boot ([`world`]).
@@ -18,7 +18,7 @@ pub struct World {
 /// kernel, as an input.
 ///
 /// ```ignore
-/// let master = git.resolve(URL, "master", purebin_posix::run::world()); // the remote's master, as of the world
+/// let master = git.resolve(URL, "master", purebin_run::world()); // the remote's master, as of the world
 /// ```
 ///
 /// A run whose result depends on more than its files (where a remote's
@@ -42,7 +42,7 @@ pub fn world() -> &'static World {
                 String::from(v)
             }
             None => {
-                let boot = (crate::time::host_unix_ns() - purebin_machine::clock::uptime_ns()) / 1_000_000_000;
+                let boot = (purebin_posix::time::host_unix_ns() - purebin_machine::clock::uptime_ns()) / 1_000_000_000;
                 let v = iso_utc(boot);
                 purebin_machine::klog!("world: {v} (the boot time; reproduce with world={v})");
                 v

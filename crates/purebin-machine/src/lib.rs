@@ -5,13 +5,13 @@
 //! reports, traces, the exit summary), programs and their processes
 //! ([`Program`], [`Process`], their images and the [`Subsystem`] hooks),
 //! the ELF and dynamic loaders, the kernel's jobs and idle loop
-//! (a graph is evaluated above it: `purebin_posix::graph`), and the
+//! (a graph is evaluated above it: `purebin_run::graph`), and the
 //! devices it needs (console, virtio, clock). Harnesses use it directly.
 //!
 //! The other layers are crates of their own: `purebin-graph` (what a
 //! kernel computes), `purebin-posix` (what a Linux program sees: files,
 //! descriptors, processes, runs; and the graph's evaluator,
-//! `purebin_posix::graph`), `purebin-net`, `purebin-cache`,
+//! `purebin_run::graph`), `purebin-net`, `purebin-cache`,
 //! `purebin-host`, `purebin-fetch`, `purebin-node`, `purebin-git`, `purebin-map`,
 //! `purebin-timeline`, and the dashboard's (the repository's `README.md`
 //! lists them).
@@ -64,7 +64,7 @@
 //! A program crate configures a [`Kernel`] in its setup function: the
 //! [`Process`] to run, that program's syscall handlers, and what to
 //! compute: its exit code ([`Kernel::exit_code`]: a process's status, or
-//! a graph's code, `purebin_posix::evaluate`; see [`exit_code`]).
+//! a graph's code, `purebin_run::evaluate`; see [`exit_code`]).
 //!
 //! ```ignore
 //! purebin_machine::entry!(setup);

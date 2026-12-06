@@ -4,11 +4,11 @@
 //! the goals need ([`walk`]), one step of evaluation ([`step`]), and the
 //! goals with the scheduler's state between steps ([`Evaluator`]). No
 //! processes, no memory management: `purebin-posix` keeps an
-//! [`Evaluator`] as a subsystem of the machine (`purebin_posix::graph`), which
+//! [`Evaluator`] as a subsystem of the machine (`purebin_run::graph`), which
 //! steps it when no thread can run; the machine itself doesn't know it.
 //! A process isn't a node: the graph and processes meet only at the
 //! kernel's exit code, which a process gives or a graph evaluated
-//! (`purebin_posix::evaluate`), or several one after another
+//! (`purebin_run::evaluate`), or several one after another
 //! (`purebin_machine::exit_code::phases`). Tested on the host:
 //! `cargo test -p purebin-graph`.
 //!
@@ -91,7 +91,7 @@ pub enum Step {
 
 /// A node with an exit code: its status is known once it's done (a
 /// tool's run once it has its result, a merge of several). The kernel's
-/// exit code, evaluated (`purebin_posix::evaluate`).
+/// exit code, evaluated (`purebin_run::evaluate`).
 pub trait ExitCode: Node {
     /// The code, once known.
     fn status(&self) -> Option<u32>;
@@ -342,7 +342,7 @@ pub fn failures(needed: &[&'static dyn Node], each: &mut dyn FnMut(core::fmt::Ar
 /// ready, the list of the nodes they need (reused: a step allocates
 /// nothing once it has grown), and whether the last step that moved
 /// nothing waits for the outside. posix keeps the kernel's, a subsystem
-/// (`purebin_posix::graph`).
+/// (`purebin_run::graph`).
 pub struct Evaluator {
     goals: core::cell::RefCell<Vec<&'static dyn Node>>,
     /// Out of it during a pass: a node advancing may make a goal or walk

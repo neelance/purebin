@@ -54,7 +54,7 @@ fn setup(k: &mut Kernel) {
     let net = purebin_net::Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     cache.use_for_runs(); // every run answered from the cache when it can be
-    let generate = purebin_posix::run::Tool::new(k, "/bin/codegen", &["/"], |p, fds, files| {
+    let generate = purebin_run::Tool::new(k, "/bin/codegen", &["/"], |p, fds, files| {
         purebin_posix::process::startup(p);
         purebin_posix::fd::io(p, fds);
         purebin_machine::syscalls!(p, {
@@ -71,7 +71,7 @@ fn setup(k: &mut Kernel) {
 
     // The output: the step's status, observed for each version of the
     // input: what ran, what came from the cache, parts of the tree.
-    k.exit_code(purebin_posix::evaluate(purebin_timeline::steps(step, input.len(), move |n, _| {
+    k.exit_code(purebin_run::evaluate(purebin_timeline::steps(step, input.len(), move |n, _| {
         println!("   [gen ran {}x, published {}x]", generate.runs(), step.publishes());
         match n {
             0 => {

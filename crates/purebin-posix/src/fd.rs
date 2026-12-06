@@ -109,7 +109,7 @@ pub trait OpenFile: core::any::Any {
         false
     }
     /// A copy of it for a copy of its process (one continuing from a
-    /// snapshot: [`Tool::snapshot`](crate::run::Tool::snapshot)): its state
+    /// snapshot: `purebin_run::Tool::snapshot`): its state
     /// as it is now, changed apart from this one's after. What it shares
     /// with other open files of the process (a pipe's ends their buffer)
     /// their copies share: `copies` hands out one copy of each shared
@@ -473,7 +473,8 @@ impl Fds {
 
     /// What its stdout and stderr write to the console is also given to
     /// `echo` (a tool's run: its executions' terminal output).
-    pub(crate) fn echo(&self, echo: impl Fn(&[u8]) + 'static) {
+    #[doc(hidden)]
+    pub fn echo(&self, echo: impl Fn(&[u8]) + 'static) {
         *self.terminal.0.borrow_mut() = Some(Box::new(echo));
     }
 
@@ -481,7 +482,8 @@ impl Fds {
     /// process ([`place`](Self::place) them in the copy's table):
     /// descriptors sharing an open file share its copy. `Err`: why it
     /// can't be copied (a file that can't be, a shared file mapping).
-    pub(crate) fn copies(&self, from: usize) -> Result<Vec<(usize, Rc<Open>, bool)>, String> {
+    #[doc(hidden)]
+    pub fn copies(&self, from: usize) -> Result<Vec<(usize, Rc<Open>, bool)>, String> {
         if !self.shared.borrow().is_empty() {
             return Err(String::from("a shared file mapping"));
         }
@@ -491,14 +493,16 @@ impl Fds {
 
     /// Puts copies of `files` (from [`copies`](Self::copies)) at their
     /// numbers, closing what was there.
-    pub(crate) fn place_copies(&self, files: &[(usize, Rc<Open>, bool)]) {
+    #[doc(hidden)]
+    pub fn place_copies(&self, files: &[(usize, Rc<Open>, bool)]) {
         for (n, file, cloexec) in copy_all(files).expect("a snapshot's descriptors can be copied") {
             self.replace(n, file, cloexec).expect("a descriptor number in range");
         }
     }
 
     /// Puts `file` at exactly `fd`, closing what was there.
-    pub(crate) fn place(&self, fd: usize, file: Rc<Open>, cloexec: bool) {
+    #[doc(hidden)]
+    pub fn place(&self, fd: usize, file: Rc<Open>, cloexec: bool) {
         self.replace(fd, file, cloexec).expect("a descriptor number in range");
     }
 

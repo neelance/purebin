@@ -22,7 +22,7 @@ use purebin_machine::{Kernel, Process, print, println};
 use purebin_net::{Net, Sockets};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree};
-use purebin_posix::run::{Run, Tool};
+use purebin_run::{Run, Tool};
 
 purebin_machine::entry!(setup);
 
@@ -187,7 +187,7 @@ fn setup(k: &mut Kernel) {
     // an input (the clone and the fetch read the remote as it is now). A
     // command that fails stops the chain: the next waits for an output
     // that never comes.
-    let world = purebin_posix::run::world();
+    let world = purebin_run::world();
     let empty: &'static dyn purebin_posix::fs::Var = Tree::empty().var();
     let mut runs: Vec<&'static Run> = Vec::new();
     let (mut repo, mut copy) = (empty, empty);
@@ -200,7 +200,7 @@ fn setup(k: &mut Kernel) {
     }
     // The output: each command's status, observed one after another (the
     // next is needed only once the last one is reported).
-    let phases: Vec<&'static dyn Job> = runs.iter().map(|&r| purebin_posix::evaluate(r) as &'static dyn Job).collect();
+    let phases: Vec<&'static dyn Job> = runs.iter().map(|&r| purebin_run::evaluate(r) as &'static dyn Job).collect();
     k.exit_code(purebin_machine::exit_code::phases(&phases, move |n, status| report(runs[n], n, status)));
 }
 

@@ -32,7 +32,7 @@ use purebin_machine::{Kernel, Process};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree};
 use purebin_posix::poll::Poll;
-use purebin_posix::run::{In, Run, Tool};
+use purebin_run::{In, Run, Tool};
 
 /// A Node version: its store paths in nixpkgs.
 pub struct Version {

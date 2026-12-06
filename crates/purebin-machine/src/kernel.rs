@@ -109,7 +109,7 @@ impl Kernel {
 
     /// The kernel's output: its exit code comes from `job`, a process
     /// (its exit status: it starts at boot) or a graph
-    /// (`purebin_posix::evaluate`: its code, computed by the
+    /// (`purebin_run::evaluate`: its code, computed by the
     /// scheduler), or several one after another
     /// ([`phases`](crate::exit_code::phases); see
     /// [`exit_code`](crate::exit_code)). Once the code is
@@ -123,7 +123,7 @@ impl Kernel {
     }
 
     /// The harness wants `job` running for what it does, a server: a
-    /// process (started at boot) or a graph (`purebin_posix::evaluate` a
+    /// process (started at boot) or a graph (`purebin_run::evaluate` a
     /// tool's run whose execution doesn't end). Its status isn't the
     /// kernel's exit code.
     pub fn serve(&mut self, job: &'static dyn Job) {
@@ -143,7 +143,7 @@ impl Kernel {
     /// ([`serve`](Self::serve)). What it mounts must be ready when it starts (a
     /// tree, a host directory); a program that waits for what the graph
     /// computes (a store path, a run's output) is a tool's run
-    /// (`purebin_posix::run`). It runs once: a program to run again with
+    /// (`purebin_run`). It runs once: a program to run again with
     /// other arguments is a tool's run each time too.
     ///
     /// The short form of a [`Program`] (binary, name, environment) plus

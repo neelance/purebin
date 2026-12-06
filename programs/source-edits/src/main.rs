@@ -12,7 +12,7 @@ extern crate alloc;
 use alloc::string::String;
 use purebin_machine::{Kernel, println};
 use purebin_posix::fs::{Source, Var};
-use purebin_posix::run::{Run, Tool};
+use purebin_run::{Run, Tool};
 
 purebin_machine::entry!(setup);
 
@@ -27,8 +27,8 @@ fn setup(k: &mut Kernel) {
     let copy = Tool::new(k, "/bin/copy", &["/"], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().file("/copy", purebin_machine::include_aligned!("../bin/copy")));
     let a = copy.run(&["/a.txt"], &[src.into()]);
     let b = copy.run(&["/b.txt"], &[src.into()]);
-    let all = purebin_posix::graph::first_failure(&[a, b]);
-    k.exit_code(purebin_posix::evaluate(purebin_timeline::steps(all, 4, move |step, _| {
+    let all = purebin_run::graph::first_failure(&[a, b]);
+    k.exit_code(purebin_run::evaluate(purebin_timeline::steps(all, 4, move |step, _| {
         println!("   a: {} (executed {}x), b: {} (executed {}x)", out(a), a.executions(), out(b), b.executions());
         let edit = match step {
             0 => {

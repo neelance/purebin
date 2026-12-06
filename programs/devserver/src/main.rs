@@ -18,7 +18,7 @@ use alloc::string::String;
 use purebin_graph::ExitCode;
 use purebin_graph::Node;
 use purebin_machine::{Kernel, print, println};
-use purebin_posix::run::{Run, Tool};
+use purebin_run::{Run, Tool};
 
 purebin_machine::entry!(setup);
 
@@ -89,7 +89,7 @@ fn setup(k: &mut Kernel) {
         print!("{}", response(get));
         let npm = s.npm.last_execution();
         let npm_last = match npm.state {
-            purebin_posix::run::execution::State::Exited(code) => code,
+            purebin_run::execution::State::Exited(code) => code,
             _ => 999, // not a run that ended
         };
         println!(
@@ -111,7 +111,7 @@ fn setup(k: &mut Kernel) {
             println!("-- {next}");
         }
     });
-    k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(versions), purebin_posix::evaluate(tree)], move |i, _| {
+    k.exit_code(purebin_machine::exit_code::phases(&[purebin_run::evaluate(versions), purebin_run::evaluate(tree)], move |i, _| {
         if i == 1 {
             print!("{}", response(tree));
             println!("-- done");

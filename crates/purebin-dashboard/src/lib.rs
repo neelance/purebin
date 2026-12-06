@@ -42,8 +42,8 @@ use purebin_machine::Kernel;
 use purebin_net::{Net, Sockets};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Generated, Tree};
-use purebin_posix::run::Run;
-use purebin_posix::run::execution::State as ExecutionState;
+use purebin_run::Run;
+use purebin_run::execution::State as ExecutionState;
 use serde::Serialize;
 
 /// The dashboard (see the [module docs](self)).

@@ -14,7 +14,7 @@ use purebin_graph::ExitCode;
 use purebin_graph::Node;
 use purebin_machine::{Kernel, println};
 use purebin_posix::fs::Tree;
-use purebin_posix::run::{Run, Tool};
+use purebin_run::{Run, Tool};
 
 purebin_machine::entry!(setup);
 
@@ -50,10 +50,10 @@ fn setup(k: &mut Kernel) {
     let run = tool.run(&[], &[]);
     let thrice: &'static Thrice = alloc::boxed::Box::leak(alloc::boxed::Box::new(Thrice(run)));
     let start = purebin_machine::clock::uptime_ns();
-    k.exit_code(purebin_machine::exit_code::phases(&[purebin_posix::evaluate(thrice)], move |_, status| {
+    k.exit_code(purebin_machine::exit_code::phases(&[purebin_run::evaluate(thrice)], move |_, status| {
         // Two waits, 50 and 100 ms: at least 150 ms in all.
         let waited = (purebin_machine::clock::uptime_ns() - start) / 1_000_000 >= 150;
-        let aborted = matches!(run.last_execution().state, purebin_posix::run::execution::State::Aborted(_));
+        let aborted = matches!(run.last_execution().state, purebin_run::execution::State::Aborted(_));
         println!("writer: executed {}x, the last aborted: {aborted}; waited 150 ms or more: {waited}; status {status}", run.executions());
     }));
 }
