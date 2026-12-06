@@ -17,7 +17,7 @@
 use alloc::boxed::Box;
 use core::cell::Cell;
 
-use purebin_graph::{Evaluator, ExitCode, FirstFailure, Merge, Node, Step};
+use purebin_graph::{Evaluator, ExitCode, FirstFailure, Node, Step};
 use purebin_machine::{Job, Subsystem};
 
 /// The kernel's evaluator: the goals, and the scheduler's state between
@@ -91,12 +91,6 @@ impl Job for Evaluated {
 pub fn evaluate(code: &'static dyn ExitCode) -> &'static Evaluated {
     graph();
     Box::leak(Box::new(Evaluated(code)))
-}
-
-/// Every one of `codes` is computed; the code is `merge` of theirs, in
-/// order ([`purebin_graph::Merge`]).
-pub fn merge(codes: &[&'static dyn ExitCode], merge: fn(&[u32]) -> u32) -> &'static dyn ExitCode {
-    Box::leak(Box::new(Merge::new(codes, merge)))
 }
 
 /// 0 once every one of `codes` is 0; known as soon as one isn't, which

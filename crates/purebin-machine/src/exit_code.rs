@@ -16,7 +16,7 @@
 //! graph. It starts when begun (at boot, or when its phase comes:
 //! [`phases`]), so what it mounts must be ready then; a program that
 //! waits for what the graph computes is a tool's run, and several runs
-//! whose codes merge are a graph (`purebin_run::graph::merge`, `first_failure`): there
+//! whose codes combine are a graph (`purebin_run::graph::first_failure`): there
 //! is no implicit rule.
 
 use core::cell::Cell;

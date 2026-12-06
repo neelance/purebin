@@ -202,7 +202,7 @@ purebin_machine::handler! {
   Nix store path, another run's output) is a tool's run
   (`purebin_run::Tool`), and so are several programs whose codes merge:
   `purebin_run::graph::first_failure(&[a, b])` (known as soon as one
-  failed), or `merge` with a function of your own. A run's output is
+  failed). A run's output is
   ready only after a success: what consumes a failed one waits, so name
   the producer in the exit code too (`first_failure(&[build, run])`) to
   have its failure as the result; else the kernel stops with 105 and
@@ -444,7 +444,7 @@ A kernel can run several programs, each with its own address space,
 syscall table and descriptors (`k.program` again, its own `Fds`), side by
 side as threads on the one CPU. They share only what their handlers
 share. Programs whose codes all count are tool runs, merged in one
-evaluated graph (`purebin_run::graph::first_failure(&[a, b])`, `merge`).
+evaluated graph (`purebin_run::graph::first_failure(&[a, b])`).
 Where to read on:
 
 | To | Use | Example |

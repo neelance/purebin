@@ -1,6 +1,6 @@
 //! The graph a purebin kernel evaluates, and its scheduler's step: what
 //! nodes are ([`Node`], [`Step`]), values with an exit code
-//! ([`ExitCode`], merged with [`Merge`] and [`FirstFailure`]), the nodes
+//! ([`ExitCode`], several combined by [`FirstFailure`]), the nodes
 //! the goals need ([`walk`]), one step of evaluation ([`step`]), and the
 //! goals with the scheduler's state between steps ([`Evaluator`]). No
 //! processes, no memory management: `purebin-posix` keeps an
@@ -90,17 +90,17 @@ pub enum Step {
 }
 
 /// A node with an exit code: its status is known once it's done (a
-/// tool's run once it has its result, a merge of several). The kernel's
+/// tool's run once it has its result, several combined). The kernel's
 /// exit code, evaluated (`purebin_run::evaluate`).
 pub trait ExitCode: Node {
     /// The code, once known.
     fn status(&self) -> Option<u32>;
 }
 
-/// The most sources one [`Merge`] or [`FirstFailure`] takes.
+/// The most sources one [`FirstFailure`] takes.
 pub const MAX: usize = 32;
 
-/// Up to [`MAX`] sources, as stored by [`Merge`] and [`FirstFailure`].
+/// Up to [`MAX`] sources, as stored by [`FirstFailure`].
 fn sources(codes: &[&'static dyn ExitCode], what: &str) -> [Option<&'static dyn ExitCode>; MAX] {
     assert!(!codes.is_empty() && codes.len() <= MAX, "{what}: 1 to {MAX} sources");
     let mut all = [None; MAX];
@@ -108,42 +108,6 @@ fn sources(codes: &[&'static dyn ExitCode], what: &str) -> [Option<&'static dyn 
         *slot = Some(*c);
     }
     all
-}
-
-/// Several sources' codes, merged once all are known: every one of them
-/// is computed, the code is `merge` of theirs, in order.
-pub struct Merge {
-    codes: [Option<&'static dyn ExitCode>; MAX],
-    merge: fn(&[u32]) -> u32,
-}
-
-impl Merge {
-    pub fn new(codes: &[&'static dyn ExitCode], merge: fn(&[u32]) -> u32) -> Merge {
-        Merge { codes: sources(codes, "graph::merge"), merge }
-    }
-}
-
-impl Node for Merge {
-    fn ready(&self) -> bool {
-        self.codes.iter().flatten().all(|c| c.status().is_some())
-    }
-    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
-        for c in self.codes.iter().flatten() {
-            each(*c);
-        }
-    }
-}
-
-impl ExitCode for Merge {
-    fn status(&self) -> Option<u32> {
-        let mut all = [0; MAX];
-        let mut n = 0;
-        for c in self.codes.iter().flatten() {
-            all[n] = c.status()?;
-            n += 1;
-        }
-        Some((self.merge)(&all[..n]))
-    }
 }
 
 /// 0 once every source is 0; known as soon as one isn't, which is then

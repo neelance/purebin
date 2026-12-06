@@ -238,18 +238,6 @@ fn first_failure_is_known_at_the_first_failure() {
 }
 
 #[test]
-fn merge_waits_for_every_code() {
-    let (a, b) = (code(), code());
-    let m = Merge::new(&[a, b], |c| c.iter().copied().max().unwrap());
-    a.0.set(Some(4));
-    assert_eq!(m.status(), None);
-    assert!(!m.ready());
-    b.0.set(Some(1));
-    assert_eq!(m.status(), Some(4));
-    assert!(m.ready());
-}
-
-#[test]
 fn failures_names_what_failed() {
     let l = log();
     let a = node("a", l, &[]);

@@ -16,7 +16,7 @@ To write a kernel for a program, read `README.md` first.
   - `purebin-graph` (no dependencies; purebin-run evaluates it, and crates
     and harnesses with nodes name it directly): the graph a kernel
     evaluates and its scheduler's step: `Node`, `Step`, `ExitCode` (and
-    `Merge`, `FirstFailure`), `walk` (the nodes the goals need, inputs
+    `FirstFailure`), `walk` (the nodes the goals need, inputs
     first, into a `List`, indexed by address), `step`, `failures`,
     `Evaluator` (the goals, the list of what they need, reused, whether
     the last step waits outside). Tested on the host (`cargo test -p
@@ -109,7 +109,7 @@ To write a kernel for a program, read `README.md` first.
     signal, random (`host_entropy!`).
   - `purebin-run`: the build engine on the graph, above posix: `graph`
     (the graph's evaluator as a subsystem: `goal`,
-    `purebin_run::evaluate(code)` a `Job`, `merge`, `first_failure`; the
+    `purebin_run::evaluate(code)` a `Job`, `first_failure`; the
     types are `purebin_graph`'s, named there), and
     tools and runs (`Tool` and `Run`: a tool with arguments and inputs (variables,
     other runs: their results, or `fs::last_ready(var)`, the last value
@@ -409,7 +409,7 @@ every `.purebin_*` section once per kernel (`Records`).
   a process (started at boot: what it mounts must be ready then; a
   program that waits for the graph is a tool's run), or a graph,
   `purebin_run::evaluate(code)` (its node a goal; several runs' codes
-  merged: `purebin_run::graph::first_failure`, `merge`); jobs one after another, each
+  combined: `purebin_run::graph::first_failure`); jobs one after another, each
   begun once the last is known and reported: `exit_code::phases` (one
   phase: a report); the model: `purebin_graph`'s docs; the walk, the
   step and the goals are that crate's, the evaluator's subsystem
