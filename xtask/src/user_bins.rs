@@ -1,7 +1,8 @@
 //! The binaries programs run, built from their source: they aren't in
 //! the repository. Each program (`programs/<name>/`) or crate
 //! (`crates/<name>/`) with a build script, `user/build.sh`, gets its
-//! `bin/` from it; without one, each C file `user/<name>.c` becomes
+//! `bin/` from it; without one, a Rust project (`user/Cargo.toml`) is
+//! built by xtask (`build_rust`), or else each C file `user/<name>.c` becomes
 //! `bin/<name>`, a static AArch64 Linux binary (musl): `zig cc -target
 //! aarch64-linux-musl -static -O2`, debug info stripped (symbols kept, for
 //! reports). A stamp there (`bin/.built`) holds a hash of the files
@@ -13,6 +14,7 @@
 //! to codegen's) are in the repository; every out-of-date `user/` is built
 //! before any kernel, so what they point at is there.
 
+use crate::{hex, relative, root};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -20,13 +22,15 @@ use std::process::Command;
 const STAMP: &str = ".built";
 
 /// Builds every `bin/` whose sources changed since it was built.
-pub fn build_all(root: &Path) -> Result<(), String> {
+pub fn build_all() -> Result<(), String> {
+    let root = root();
     let mut stale = Vec::new();
     for parent in ["programs", "crates"] {
         let Ok(entries) = std::fs::read_dir(root.join(parent)) else { continue };
         for e in entries.flatten() {
             let dir = e.path();
-            if !dir.join("user/build.sh").is_file() && c_sources(&dir.join("user")).is_empty() {
+            let user = dir.join("user");
+            if !user.join("build.sh").is_file() && !user.join("Cargo.toml").is_file() && c_sources(&user).is_empty() {
                 continue;
             }
             let hash = sources_hash(&dir.join("user"));
@@ -39,7 +43,7 @@ pub fn build_all(root: &Path) -> Result<(), String> {
         return Ok(());
     }
     stale.sort();
-    let names: Vec<String> = stale.iter().map(|(d, _)| relative(root, d)).collect();
+    let names: Vec<String> = stale.iter().map(|(d, _)| relative(d)).collect();
     eprintln!("[xtask] building {} program binar{} from source: {}", stale.len(), if stale.len() == 1 { "y" } else { "ies" }, names.join(", "));
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
     let queue = std::sync::Mutex::new(stale.into_iter());
@@ -50,7 +54,7 @@ pub fn build_all(root: &Path) -> Result<(), String> {
                 loop {
                     let Some((dir, hash)) = queue.lock().unwrap().next() else { return };
                     if let Err(e) = build_one(&dir, &hash) {
-                        failures.lock().unwrap().push(format!("{}: {e}", relative(root, &dir)));
+                        failures.lock().unwrap().push(format!("{}: {e}", relative(&dir)));
                     }
                 }
             });
@@ -60,30 +64,63 @@ pub fn build_all(root: &Path) -> Result<(), String> {
     if failures.is_empty() { Ok(()) } else { Err(format!("building program binaries failed:\n{}", failures.join("\n"))) }
 }
 
-/// Runs `dir/user/build.sh` (or builds its C files), then writes the stamp.
+/// Runs `dir/user/build.sh` (or builds its Rust project or C files),
+/// then writes the stamp.
 fn build_one(dir: &Path, hash: &str) -> Result<(), String> {
-    let bin = dir.join("bin");
+    let (bin, user) = (dir.join("bin"), dir.join("user"));
     std::fs::create_dir_all(&bin).map_err(|e| e.to_string())?;
-    if !dir.join("user/build.sh").is_file() {
+    if user.join("build.sh").is_file() {
+        let out = own_cargo(Command::new("sh").arg(user.join("build.sh"))).output().map_err(|e| format!("could not run user/build.sh: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("user/build.sh failed ({}):\n  {}", out.status, tail(&[out.stdout, out.stderr].concat())));
+        }
+    } else if user.join("Cargo.toml").is_file() {
+        build_rust(dir)?;
+    } else {
         build_c(dir)?;
-        return std::fs::write(bin.join(STAMP), hash).map_err(|e| e.to_string());
     }
-    let mut cmd = Command::new("sh");
-    cmd.arg(dir.join("user/build.sh"));
-    // A build script's cargo works on its own project (`user/`, its own
-    // workspace and target), not xtask's.
+    std::fs::write(bin.join(STAMP), hash).map_err(|e| e.to_string())
+}
+
+/// `cmd` with cargo working on its own project (`user/`, its own
+/// workspace and target), not xtask's.
+fn own_cargo(cmd: &mut Command) -> &mut Command {
     for (k, _) in std::env::vars() {
         if k.starts_with("CARGO_") && k != "CARGO_HOME" {
             cmd.env_remove(&k);
         }
     }
-    let out = cmd.output().map_err(|e| format!("could not run user/build.sh: {e}"))?;
+    cmd
+}
+
+/// The last 20 lines of a command's output.
+fn tail(output: &[u8]) -> String {
+    let text = String::from_utf8_lossy(output);
+    let lines: Vec<&str> = text.lines().collect();
+    lines[lines.len().saturating_sub(20)..].join("\n  ")
+}
+
+/// A Rust `dir/user/` (its own workspace; its `.cargo/config.toml` picks
+/// the musl target): `cargo build --release`, each binary into
+/// `dir/bin/`, stripped with Rust's `llvm-objcopy`: a program's of debug
+/// info (symbols kept, for reports), a crate's of everything (embedded
+/// in every kernel using the crate: smaller images).
+fn build_rust(dir: &Path) -> Result<(), String> {
+    let out = own_cargo(Command::new("cargo").args(["build", "--release", "--quiet", "--message-format=json-render-diagnostics"]).current_dir(dir.join("user")))
+        .output()
+        .map_err(|e| format!("cargo: {e}"))?;
     if !out.status.success() {
-        let text = String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned();
-        let tail: Vec<&str> = text.lines().rev().take(20).collect::<Vec<_>>().into_iter().rev().collect();
-        return Err(format!("user/build.sh failed ({}):\n  {}", out.status, tail.join("\n  ")));
+        return Err(format!("cargo build failed ({}):\n  {}", out.status, tail(&out.stderr)));
     }
-    std::fs::write(bin.join(STAMP), hash).map_err(|e| e.to_string())
+    let strip = if dir.parent().is_some_and(|p| p.ends_with("crates")) { "--strip-all" } else { "--strip-debug" };
+    let objcopy = rust_tool("llvm-objcopy")?;
+    const KEY: &str = "\"executable\":\"";
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let Some(at) = line.find(KEY) else { continue }; // a library's is null
+        let exe = Path::new(line[at + KEY.len()..].split('"').next().unwrap_or_default());
+        run(Command::new(&objcopy).arg(strip).arg(exe).arg(dir.join("bin").join(exe.file_name().unwrap_or_default())))?;
+    }
+    Ok(())
 }
 
 /// The C files in `user` (`<name>.c`), sorted.
@@ -139,7 +176,7 @@ fn sources_hash(user: &Path) -> String {
         h.update(std::fs::read(&path).unwrap_or_default());
         h.update([0]);
     }
-    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    hex(&h.finalize())
 }
 
 fn collect(base: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
@@ -156,8 +193,4 @@ fn collect(base: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
             out.push((path.strip_prefix(base).unwrap().to_string_lossy().into_owned(), path));
         }
     }
-}
-
-fn relative(root: &Path, p: &Path) -> String {
-    p.strip_prefix(root).unwrap_or(p).display().to_string()
 }

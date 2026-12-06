@@ -41,6 +41,7 @@
 //! reports late (its latency, 10 ms) can be missed by a program that
 //! exits right after it (its result stands until the root changes).
 
+use crate::hex;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
@@ -630,10 +631,6 @@ fn escape(s: &[u8], out: &mut Vec<u8>) {
             _ => out.push(b),
         }
     }
-}
-
-fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 fn unhex(s: &[u8]) -> Option<[u8; 32]> {

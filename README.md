@@ -391,7 +391,8 @@ Prefer the smallest behavior that keeps *this* program correct:
   `programs/esbuild`).
 - Assembly: `programs/hello-asm/user/build.sh`.
 - Binaries aren't committed: xtask builds `bin/` from the source in
-  `user/` (C files by itself, anything else by `user/build.sh`), and `xtask run/trace/test` runs it whenever the
+  `user/` (a Rust project (`Cargo.toml`) or C files by itself, anything else
+  by `user/build.sh`), and `xtask run/trace/test` runs it whenever the
   source changed (a stamp in `bin/`; about 2 s for all of them from
   scratch). They're embedded with `purebin_machine::include_aligned!("../bin/x")`.
   Large is fine: pages are mapped in place, shared and copied on write.

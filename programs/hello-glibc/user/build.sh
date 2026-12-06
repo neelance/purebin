@@ -6,7 +6,7 @@
 # system; see NOTES.md. Needs zig and rustc on PATH.
 set -e
 cd "$(dirname "$0")"
-OUT="${1:-../bin/hello-glibc}"
+OUT=../bin/hello-glibc
 BIN="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin"
 zig cc -target aarch64-linux-gnu.2.28 -O2 -o "$OUT" hello.c -lm -ldl
 "$BIN/llvm-objcopy" --strip-debug "$OUT"

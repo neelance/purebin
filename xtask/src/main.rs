@@ -218,6 +218,17 @@ fn hypervisor() -> bool {
 
 /// QEMU command: first UART on stdout (program output), second UART on stderr
 /// (kernel log, program stderr, file announcements, and the exit marker).
+/// A path as a QEMU option value, which escapes a comma by doubling it.
+fn qemu_path(path: &Path) -> String {
+    path.display().to_string().replace(',', ",,")
+}
+
+/// Shares host directory `dir`, read-only, as 9P device `id` with mount tag `tag`.
+fn share_9p(cmd: &mut Command, id: &str, dir: &Path, tag: &str) {
+    cmd.arg("-fsdev").arg(format!("local,id={id},path={},security_model=none,readonly=on", qemu_path(dir)));
+    cmd.arg("-device").arg(format!("virtio-9p-device,fsdev={id},mount_tag={tag}"));
+}
+
 fn qemu(records: &Records, cache_dir: &Path, fresh: bool, tmp: &Path, opts: &Options) -> Result<(Command, (Option<Vmnet>, Option<Gvproxy>, Option<host_tree::Watched>)), String> {
     let kernel = &records.path;
     let mut cmd = Command::new("qemu-system-aarch64");
@@ -248,8 +259,7 @@ fn qemu(records: &Records, cache_dir: &Path, fresh: bool, tmp: &Path, opts: &Opt
         // The kernel reads them from fw_cfg (`purebin_machine::kernel_args`).
         let file = tmp.join("args");
         std::fs::write(&file, given.iter().map(|a| format!("{a}\n")).collect::<String>()).map_err(|e| format!("{}: {e}", file.display()))?;
-        let path = file.display().to_string().replace(',', ",,");
-        cmd.arg("-fw_cfg").arg(format!("name=opt/purebin/args,file={path}"));
+        cmd.arg("-fw_cfg").arg(format!("name=opt/purebin/args,file={}", qemu_path(&file)));
         eprintln!("[xtask] kernel arguments: {}", given.join(" "));
     }
     let shares = host_dirs(records)?;
@@ -281,13 +291,12 @@ fn qemu(records: &Records, cache_dir: &Path, fresh: bool, tmp: &Path, opts: &Opt
         v.name = local_name::announce(&program, &v.guest, ports[0].port);
         // `vmnet-helper` hands packets over a datagram socket; the card
         // has the MAC address vmnet gave, which the kernel looks for.
-        let q = tmp.join("vmnet-qemu.sock").display().to_string().replace(',', ",,");
-        let h = v.socket.display().to_string().replace(',', ",,");
+        let (q, h) = (qemu_path(&tmp.join("vmnet-qemu.sock")), qemu_path(&v.socket));
         cmd.arg("-netdev").arg(format!("dgram,id=vmnet,local.type=unix,local.path={q},remote.type=unix,remote.path={h}"));
         cmd.arg("-device").arg(format!("virtio-net-device,netdev=vmnet,mac={}", v.mac));
         let file = tmp.join("net");
         std::fs::write(&file, format!("mac={}\naddress={}/24\n", v.mac, v.guest)).map_err(|e| format!("{}: {e}", file.display()))?;
-        cmd.arg("-fw_cfg").arg(format!("name=opt/purebin/net,file={}", file.display().to_string().replace(',', ",,")));
+        cmd.arg("-fw_cfg").arg(format!("name=opt/purebin/net,file={}", qemu_path(&file)));
         let host = match &v.name {
             Some(name) => {
                 eprintln!("[xtask] the kernel is {} ({})", name.host, v.guest);
@@ -314,21 +323,17 @@ fn qemu(records: &Records, cache_dir: &Path, fresh: bool, tmp: &Path, opts: &Opt
             eprintln!("[xtask] the kernel may connect to: {}", outbound.join(", "));
         }
         let g = Gvproxy::start(tmp)?;
-        let path = g.socket.display().to_string().replace(',', ",,");
-        cmd.arg("-netdev").arg(format!("stream,id=net0,server=off,addr.type=unix,addr.path={path}"));
+        cmd.arg("-netdev").arg(format!("stream,id=net0,server=off,addr.type=unix,addr.path={}", qemu_path(&g.socket)));
         if let Some(r) = remote {
             let file = tmp.join("remote-cache");
             std::fs::write(&file, r.grpc.to_string()).map_err(|e| format!("{}: {e}", file.display()))?;
-            cmd.arg("-fw_cfg").arg(format!("name=opt/purebin/remote-cache,file={}", file.display().to_string().replace(',', ",,")));
+            cmd.arg("-fw_cfg").arg(format!("name=opt/purebin/remote-cache,file={}", qemu_path(&file)));
         }
         cmd.args(["-device", "virtio-net-device,netdev=net0"]);
         Some(g)
     };
     for (i, host_tree::Dir { path: dir, tag, .. }) in shares.iter().enumerate() {
-        // QEMU option values escape a comma by doubling it.
-        let path = dir.display().to_string().replace(',', ",,");
-        cmd.arg("-fsdev").arg(format!("local,id=host{i},path={path},security_model=none,readonly=on"));
-        cmd.arg("-device").arg(format!("virtio-9p-device,fsdev=host{i},mount_tag={tag}"));
+        share_9p(&mut cmd, &format!("host{i}"), dir, tag);
     }
     // Their trees: the listings and the roots (`host_tree`).
     let watched = if shares.is_empty() {
@@ -336,9 +341,7 @@ fn qemu(records: &Records, cache_dir: &Path, fresh: bool, tmp: &Path, opts: &Opt
     } else {
         let (watched, objects, roots) = host_tree::start(&shares, cache_dir, tmp)?;
         for (id, dir) in [("pbtrees", objects), ("pbroots", roots)] {
-            let path = dir.display().to_string().replace(',', ",,");
-            cmd.arg("-fsdev").arg(format!("local,id={id},path={path},security_model=none,readonly=on"));
-            cmd.arg("-device").arg(format!("virtio-9p-device,fsdev={id},mount_tag={id}"));
+            share_9p(&mut cmd, id, &dir, id);
         }
         Some(watched)
     };
@@ -580,11 +583,11 @@ fn uses_cache(records: &Records, cache_dir: &Path, tmp: &Path, cmd: &mut Command
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
         hash.update(format!("\0test {} {}", now.as_nanos(), temp_name()).as_bytes());
     }
-    let identity: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    let identity = hex(&hash.finalize());
     std::fs::create_dir_all(cache_dir).map_err(|e| format!("{}: {e}", cache_dir.display()))?;
     let file = tmp.join("identity");
     std::fs::write(&file, format!("{identity}\n")).map_err(|e| format!("{}: {e}", file.display()))?;
-    cmd.arg("-fw_cfg").arg(format!("name=opt/purebin/identity,file={}", file.display().to_string().replace(',', ",,")));
+    cmd.arg("-fw_cfg").arg(format!("name=opt/purebin/identity,file={}", qemu_path(&file)));
     Ok(true)
 }
 
@@ -690,7 +693,7 @@ fn run(arg: &str, trace: bool, opts: &Options) -> ExitCode {
     {
         host_tree::begin(shares, &root().join("target").join("purebin-cache"));
     }
-    if let Err(e) = user_bins::build_all(&root()) {
+    if let Err(e) = user_bins::build_all() {
         return fail(&e);
     }
     let kernel = match build(&program, trace, opts).and_then(|k| Records::read(&k, program.source_root())) {
@@ -705,7 +708,7 @@ fn run(arg: &str, trace: bool, opts: &Options) -> ExitCode {
     }
     let symbols = symbols::Symbols::new(&kernel.elf, &program.dir);
     // Forward the kernel log, adding function names to addresses.
-    let boot = boot(&kernel, false, None, opts, |text| {
+    let boot = boot(&kernel, None, opts, |text| {
         // `trace --only=...`: drop trace lines of other syscalls.
         if let (Some(only), Some(call)) = (&opts.only, traced_syscall(&text))
             && !only.iter().any(|o| o == call)
@@ -772,23 +775,24 @@ impl Drop for TempDir {
 }
 
 /// Boots `kernel` in QEMU and waits for it to end. Kernel log lines go to
-/// `on_line`; stdout is captured if `capture`, else inherited. QEMU is killed
-/// after `timeout`.
+/// `on_line`. A test (`test`: killed after that long) has its stdout
+/// captured and an identity of its own (`uses_cache`); else stdout is
+/// inherited and QEMU runs until the kernel exits.
 ///
 /// Exported files: the kernel announces where each one is in guest memory,
 /// writes its exit marker and waits. We then copy the bytes out over QMP
 /// (`pmemsave`) and quit QEMU (see `purebin_machine::console::FILE_MARKER`).
-fn boot(records: &Records, capture: bool, timeout: Option<Duration>, opts: &Options, mut on_line: impl FnMut(String)) -> Result<Boot, String> {
+fn boot(records: &Records, test: Option<Duration>, opts: &Options, mut on_line: impl FnMut(String)) -> Result<Boot, String> {
     let tmp = TempDir::new()?;
     let socket = tmp.0.join("qmp.sock");
     // The action cache: the project's, for a test with an identity of its
     // own (`uses_cache`).
     let cache_dir = root().join("target").join("purebin-cache");
     nix_prefetch(records, &cache_dir)?;
-    let (mut cmd, _networks) = qemu(records, &cache_dir, capture, &tmp.0, opts)?;
+    let (mut cmd, _networks) = qemu(records, &cache_dir, test.is_some(), &tmp.0, opts)?;
     cmd.arg("-qmp").arg(format!("unix:{},server=on,wait=off", socket.display()));
     cmd.stderr(Stdio::piped());
-    if capture {
+    if test.is_some() {
         cmd.stdin(Stdio::null()).stdout(Stdio::piped());
     }
     let mut child = cmd.spawn().map_err(|e| format!("could not start QEMU: {e}"))?;
@@ -809,7 +813,7 @@ fn boot(records: &Records, capture: bool, timeout: Option<Duration>, opts: &Opti
         let _ = Command::new("kill").arg(pid.to_string()).status();
     };
     let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
-    let watchdog = timeout.map(|t| {
+    let watchdog = test.map(|t| {
         std::thread::spawn(move || {
             let timed_out = matches!(done_rx.recv_timeout(t), Err(std::sync::mpsc::RecvTimeoutError::Timeout));
             if timed_out {
@@ -868,7 +872,6 @@ fn nix_prefetch(records: &Records, cache: &Path) -> Result<(), String> {
     if !records.has(".purebin_nix_prefetch") {
         return Ok(());
     }
-    let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<String>();
     let remote = remote_cache::get(cache)?;
     let store = cache.join("prefetch");
     let (cas, ac) = (store.join("cas"), store.join("ac"));
@@ -1018,6 +1021,12 @@ fn save_exports(name: &str, exports: &Exports) -> Vec<String> {
     lines
 }
 
+/// Bytes as lowercase hex.
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// `path` relative to the repository, if it's in it.
 fn relative(path: &Path) -> String {
     path.strip_prefix(root()).unwrap_or(path).display().to_string()
 }
@@ -1089,7 +1098,7 @@ fn test(names: &[&str], opts: &Options) -> ExitCode {
     };
 
     // The programs' binaries (not in the repository) from their source.
-    if let Err(e) = user_bins::build_all(&root()) {
+    if let Err(e) = user_bins::build_all() {
         println!("FAIL {e}");
         return ExitCode::FAILURE;
     }
@@ -1175,7 +1184,7 @@ fn test_one(name: &str, kernel: &Path, opts: &Options) -> Result<(), String> {
     let symbols = symbols::Symbols::new(&kernel.elf, &dir);
     let mut stderr = String::new();
     let timeout = if outbound_hosts(&kernel).is_empty() { TEST_TIMEOUT } else { TEST_TIMEOUT_ONLINE };
-    let boot = boot(&kernel, true, Some(timeout), opts, |text| {
+    let boot = boot(&kernel, Some(timeout), opts, |text| {
         stderr += &symbols.annotate(&text);
         stderr += "\n";
     })?;
@@ -1305,7 +1314,7 @@ fn new(name: &str, source: &Path) -> ExitCode {
     }
     // The binary is built from its source (`bin/` isn't in the repository).
     if source.extension().is_none_or(|e| e != "c") {
-        return fail("give a C source (.c); for other languages write programs/<name>/user/ with a build.sh, and take existing programs from the Nix store (see README.md)");
+        return fail("give a C source (.c); for other languages write programs/<name>/user/ (a Cargo project, or anything with a build.sh), and take existing programs from the Nix store (see README.md)");
     }
     let c_source = match std::fs::read(source) {
         Ok(b) => b,
@@ -1320,7 +1329,7 @@ fn new(name: &str, source: &Path) -> ExitCode {
     if let Err(e) = made {
         return fail(&e.to_string());
     }
-    if let Err(e) = user_bins::build_all(&root()) {
+    if let Err(e) = user_bins::build_all() {
         return fail(&e);
     }
     let binary = dir.join("bin").join(&bin_name);

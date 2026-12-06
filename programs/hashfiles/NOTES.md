@@ -31,8 +31,8 @@ Every registered handler is used (checked with `cargo xtask trace`). Notably
 
 ## Where the binary comes from
 
-- Built from `user/` (Rust 2024, std, no dependencies) with `user/build.sh`:
+- Built from `user/` (Rust 2024, std, no dependencies) by xtask:
   `cargo build --release` for `aarch64-unknown-linux-musl`, linked with
-  `rust-lld`, then `llvm-objcopy --strip-debug` (symbols kept); xtask runs
-  it when the source changed.
+  `rust-lld`, then `llvm-objcopy --strip-debug` (symbols kept), whenever
+  the source changed.
 - `files/` holds the two data files it reads.

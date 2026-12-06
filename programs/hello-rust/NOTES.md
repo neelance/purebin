@@ -23,4 +23,4 @@ using args/env, HashMap, a ~4 MiB Vec, `Instant`, floats, and a caught panic
 
 `user/` is a standalone Cargo project (its own `[workspace]`), targeting
 `aarch64-unknown-linux-musl` and linking with Rust's bundled `rust-lld`
-(`user/.cargo/config.toml`). `user/build.sh` builds it and strips debug info.
+(`user/.cargo/config.toml`). xtask builds it and strips debug info.

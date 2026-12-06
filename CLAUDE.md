@@ -178,7 +178,7 @@ their bytes; `remote` (the kernel's end of the
     program exits, lists directories on the first look, reads files over
     9P when opened, checked against their hashes).
   - `purebin-dashboard`: the dashboard program (`bin/dashboard`, Rust
-    std, built by `user/build.sh`; its page `dashboard.html`): runs,
+    std, built from `user/` by xtask; its page `dashboard.html`): runs,
     each one's last execution (`Run::last_execution`), links, read from
     `/state/state.json` (a `purebin_posix::fs::Generated`
     file made at each open). Its `user/` crate's library (`http`) is the
@@ -225,9 +225,9 @@ their bytes; `remote` (the kernel's end of the
     builds it).
 - `programs/<name>/` — one crate per program (scaffold with `xtask new`):
   `src/main.rs` (the **harness**: the kernel's definition, its `setup`), `bin/` (the Linux binary: not
-  in the repository, built from `user/` by xtask (C files by itself, else `user/build.sh`) when the source
+  in the repository, built from `user/` by xtask (a Rust project or C files by itself, else `user/build.sh`) when the source
   changed; a link there to another program's binary is committed), `expected.txt`, optional
-  `expected_exit`, `NOTES.md` (shortcuts taken), `user/` (the binary's source and build script),
+  `expected_exit`, `NOTES.md` (shortcuts taken), `user/` (the binary's source, a build script if xtask can't build it),
   optional `files/` (data files embedded with `root.file`), optional
   `expected_files/` (files the program must have written, checked via `files.export`),
   optional `expected_absent` (symbol prefixes the kernel must not link, e.g.
