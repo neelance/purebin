@@ -1,8 +1,7 @@
-//! [`Process`]: a process of a [`Program`], which runs once: its
-//! arguments, address space, threads, image and how its run ended; the
-//! current process; processes made at run time (spawn, fork, `execve`).
-//! The ELF and dynamic loaders and the initial stack are in `load`
-//! (private): its constants and [`ProcessInfo`] are here.
+//! [`Process`], the current process, and processes made at run time
+//! (spawn, fork, `execve`). The ELF and dynamic loaders and the initial
+//! stack are in the private `load`; its constants and [`ProcessInfo`] are
+//! here.
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -29,8 +28,8 @@ pub use load::{
 };
 pub(crate) use load::{Modules, load_program};
 
-/// A value behind a borrow flag: [`StateRef`] gives exclusive access, and
-/// a second borrow at once panics (or, with `try_borrow`, gives `None`).
+/// A value behind a borrow flag. [`StateRef`] gives exclusive access; a
+/// second borrow at once panics, or with `try_borrow` gives `None`.
 pub(crate) struct Guarded<T> {
     pub(crate) value: UnsafeCell<T>,
     pub(crate) in_use: Cell<bool>,
@@ -61,32 +60,32 @@ impl<T> Guarded<T> {
     }
 }
 
-/// Where a process's run is: `Waiting → Running → Ended` (it runs once).
+/// Where a process's run is: `Waiting → Running → Ended`. It runs once.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Life {
-    /// Never started: waits for a goal to need it, or code to start it.
+    /// Waits for its job to begin it, or code to start it.
     Waiting,
     Running,
     Ended(Ended),
 }
 
-/// How a process's run ended ([`Process::ended`]). Code waiting for a run
-/// matches both: a run the kernel aborts never exits.
+/// How a process's run ended. Code waiting for a run matches every case:
+/// a run the kernel aborts never exits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ended {
     /// It exited with this status: its result, whatever the status.
     Exited(u32),
-    /// The kernel aborted it ([`Process::abort`]): it couldn't give the
-    /// run an input. Not a result.
+    /// The kernel aborted it ([`Process::abort`]), e.g. because it couldn't
+    /// give the run an input. Not a result.
     Aborted(&'static str),
-    /// Another process ended it with this signal ([`Process::kill`]): as a
-    /// status, `128 + signal` (as a shell reports it).
+    /// Another process ended it with this signal ([`Process::kill`]). Its
+    /// status is `128 + signal`, as a shell reports it.
     Killed(u32),
 }
 
 impl Ended {
-    /// Its exit status if it has one: an exit's, or `128 + signal` for
-    /// a process killed; none if the kernel aborted it.
+    /// Its exit status: an exit's, or `128 + signal` for a process killed.
+    /// `None` if the kernel aborted it.
     pub fn status(self) -> Option<u32> {
         match self {
             Ended::Exited(status) => Some(status),
@@ -97,26 +96,30 @@ impl Ended {
 }
 
 /// A process made from a [`Program`]: its arguments, address space,
-/// threads, pid and exit status. Made by [`Kernel::process`](crate::Kernel::process) (it runs
-/// once, started when needed), or at run time (a child, a tool's
-/// execution); lives for the rest of the run, so handles can be kept and
-/// used together (`&'static Process`, methods take `&self`). Nothing set
-/// up is ever freed (handlers hold their instances as `&'static`), so
-/// what a process made at run time leaves when it's let go of
-/// ([`release`](Process::release)) is reused: its slot by the next
-/// process made (of any program, with a new pid), its image (syscall
-/// table and subsystem instances, [`Subsystem::attached`](crate::Subsystem::attached)) by the next
-/// process of its program. Memory then grows only to the most processes
-/// that existed at once. A tool's executions are such processes.
+/// threads, pid, image and how its run ended. It runs once.
+///
+/// It's made by [`Kernel::process`](crate::Kernel::process) and started
+/// when needed, or made at run time (a child, a tool's execution). It lives
+/// for the rest of the kernel's run, so handles can be kept and used
+/// together (`&'static Process`, methods take `&self`).
+///
+/// Nothing set up is ever freed, since handlers hold their instances as
+/// `&'static`. So what a process made at run time leaves when it's let go
+/// of ([`release`](Process::release)) is reused. Its slot goes to the next
+/// process made (of any program, with a new pid), and its image to the
+/// next process of its program
+/// ([`Subsystem::attached`](crate::Subsystem::attached)). Memory then grows
+/// only to the most processes that existed at once. A tool's executions
+/// are such processes.
 pub struct Process {
     pub(crate) program: Cell<&'static Program>,
     pub(crate) state: Guarded<ProcessState>,
 }
 
 /// Exclusive access to (part of) a process's or program's state (e.g. from
-/// [`Ctx::process`](crate::Ctx::process)): like `RefCell`'s `RefMut`. While one exists,
-/// another `state()` of the same one panics: two `&mut` to the same
-/// state at once would be undefined behavior, even on one core.
+/// [`Ctx::process`](crate::Ctx::process)), like `RefCell`'s `RefMut`. While
+/// one exists, another `state()` of the same one panics: two `&mut` to the
+/// same state at once would be undefined behavior, even on one core.
 pub struct StateRef<'a, T: ?Sized> {
     pub(crate) in_use: &'a Cell<bool>,
     pub(crate) value: *mut T,
@@ -163,10 +166,10 @@ impl<T: ?Sized> Drop for StateRef<'_, T> {
 // state's guard (`state()`) catches two uses at once.
 unsafe impl Sync for Process {}
 
-/// Strings a process owns: copied for it at run time (a spawn's or an
-/// `execve`'s arguments and environment, a working directory), freed when
-/// it's released or they're replaced. A harness's `&'static` strings
-/// aren't copied.
+/// Strings a process owns, copied for it at run time: a spawn's or an
+/// `execve`'s arguments and environment, a working directory. They're
+/// freed when it's released or they're replaced. A harness's `&'static`
+/// strings aren't copied.
 #[derive(Default)]
 pub(crate) struct Owned {
     pub(crate) argv: Strings,
@@ -174,8 +177,8 @@ pub(crate) struct Owned {
     pub(crate) cwd: Box<[u8]>,
 }
 
-/// A list of strings and the slice of them handed out. Only kept: they
-/// own the bytes the handed-out slice points into.
+/// A list of strings and the slice of them handed out. It's only kept,
+/// never read: it owns the bytes the handed-out slice points into.
 #[derive(Default)]
 #[allow(dead_code)]
 pub(crate) struct Strings {
@@ -204,45 +207,42 @@ impl Strings {
 }
 
 pub(crate) struct ProcessState {
-    /// Its arguments: the harness's, or its own copy ([`Owned`]).
+    /// The harness's, or its own copy ([`Owned`]).
     pub(crate) argv: &'static [&'static str],
-    /// The strings it owns (see [`Owned`]). Dropped by hand
-    /// ([`Process::release`]): `ProcessState` has no drop glue, so a
-    /// kernel that never copies a string doesn't link the heap (a
-    /// program's vtables would reach it).
+    /// Dropped by hand ([`Process::release`]). `ProcessState` has no drop
+    /// glue, so a kernel that never copies a string doesn't link the heap,
+    /// which a program's vtables would reach.
     pub(crate) owned: ManuallyDrop<Owned>,
-    /// Its image: syscall table and subsystem instances (null while
-    /// released).
+    /// Null while released.
     pub(crate) image: *mut Image,
-    /// Made at run time by [`Program::spawn`].
+    /// Made at run time.
     pub(crate) spawned: bool,
-    /// Released ([`Process::release`]): not a process any more until reused.
+    /// Not a process any more until reused.
     pub(crate) released: bool,
     /// Its environment if not its program's (given to `execve`).
     pub(crate) envp: Option<&'static [&'static str]>,
     /// Runs in its parent's address space ([`Process::fork_vm`]) until it
-    /// execs: the space isn't its to free.
+    /// execs, so the space isn't its to free.
     pub(crate) shares_space: bool,
-    /// Facts about the loaded program (valid once it runs).
+    /// Facts about the loaded program, valid once it runs.
     pub(crate) process: ProcessInfo,
     /// Position in the kernel's process list.
     pub(crate) index: usize,
-    /// Its process id (the main thread's id).
+    /// Also its main thread's id.
     pub(crate) pid: u64,
     /// Its address space ([`mmu::new_space`](crate::mmu::new_space)).
     pub(crate) space: usize,
-    /// Where its run is.
     pub(crate) life: Life,
-    /// Code mapped from files, for reports (see [`process::Addr`](crate::process::Addr)).
+    /// Code mapped from files, for reports ([`process::Addr`](crate::process::Addr)).
     pub(crate) modules: Modules,
     /// Its working directory (normalized, no leading `/`), as `chdir` left
-    /// it: a child starts there ([`fork`](Process::fork)), an `execve`
+    /// it. A child starts there ([`fork`](Process::fork)), and an `execve`
     /// keeps it. `Files` made in the process's setup start there.
     pub(crate) cwd: &'static [u8],
 }
 
 impl ProcessState {
-    /// Its image (it has one while it isn't released).
+    /// Its image, which it has while it isn't released.
     pub(crate) fn image(&mut self) -> &mut Image {
         assert!(!self.image.is_null(), "a released process has no image");
         // SAFETY: an image belongs to one process at a time, and this
@@ -250,7 +250,8 @@ impl ProcessState {
         unsafe { &mut *self.image }
     }
 
-    /// Writes a fresh state at `s`, field by field (see `ProgramState::init`).
+    /// Writes a fresh state at `s`, field by field, as `ProgramState::init`
+    /// does.
     ///
     /// # Safety
     /// `s` must be valid for writes of a `ProcessState`.
@@ -292,31 +293,33 @@ impl Process {
         self.state.try_borrow()
     }
 
-    /// The program it was made from (its binary, name and default
-    /// environment; not its syscall table, which is the process's own).
+    /// The program it was made from: its binary, name and default
+    /// environment. Not its syscall table, which is the process's own.
     pub fn program(&self) -> &'static Program {
         self.program.get()
     }
 
-    /// Environment variables, as `"KEY=value"` strings, on its program:
-    /// every process of it starts with them unless `execve` gives others.
-    /// Default: none.
+    /// Sets environment variables, as `"KEY=value"` strings, on its
+    /// program: every process of it starts with them unless `execve` gives
+    /// others. Default: none.
     pub fn env(&self, envp: &'static [&'static str]) -> &Self {
         self.program.get().state().envp = envp;
         self
     }
 
-    /// Installs the handler for syscall number `nr` (see [`crate::nr`])
-    /// in this process's own table. A syscall registered twice is a mistake: it
-    /// panics at boot, naming the syscall and the harness line. Use a ready-made
-    /// handler from `purebin_posix`: a plain one (e.g.
-    /// `purebin_posix::console::write`) or one bound to a subsystem instance (e.g.
-    /// `fds.read()`, see `purebin_posix::fd`); your own `fn` (plain
-    /// or defined with [`handler!`](crate::handler)), or a closure. A
-    /// closure may capture up to 16 bytes of `Copy` data, such as a
-    /// `&'static` subsystem instance: `move |ctx, args| my_read(fds, ctx,
-    /// args)`. The handler's name is recorded for the syscall summary.
-    /// Several at once: [`syscalls!`](crate::syscalls).
+    /// Installs the handler for syscall number `nr` ([`crate::nr`]) in this
+    /// process's own table. A syscall registered twice is a mistake: it
+    /// panics at boot, naming the syscall and the harness line. The
+    /// handler's name is recorded for the syscall summary.
+    /// [`syscalls!`](crate::syscalls) registers several at once.
+    ///
+    /// The handler is a ready-made one from `purebin_posix`, your own `fn`
+    /// (plain or defined with [`handler!`](crate::handler)), or a closure.
+    /// A ready-made handler is plain (e.g. `purebin_posix::console::write`)
+    /// or bound to a subsystem instance (e.g. `fds.read()`, see
+    /// `purebin_posix::fd`). A closure may capture up to 16 bytes of `Copy`
+    /// data, such as a `&'static` subsystem instance: `move |ctx, args|
+    /// my_read(fds, ctx, args)`.
     #[track_caller]
     pub fn syscall<F: HandlerFn>(&self, nr: usize, handler: F) -> &Self {
         assert!(nr <= nr::MAX, "syscall number {nr} out of range");
@@ -337,24 +340,23 @@ impl Process {
         self
     }
 
-    /// Unknown syscalls return `-ENOSYS` (and are logged) instead of
-    /// stopping the kernel: on its program, for every process of it.
+    /// Makes unknown syscalls return `-ENOSYS`, logged, instead of stopping
+    /// the kernel. Set on its program, for every process of it.
     pub fn permissive(&self) -> &Self {
         self.program.get().state().permissive = true;
         self
     }
 
-    /// Names the program in reports, e.g. `npm` for `node .../npm-cli.js`
-    /// (default: `argv[0]`'s file name): its program's name, for every
-    /// process of it.
+    /// Names its program in reports, for every process of it, e.g. `npm`
+    /// for `node .../npm-cli.js`. Default: `argv[0]`'s file name.
     pub fn named(&self, name: &'static str) -> &Self {
         self.program.get().state().name = name;
         self
     }
 
-    /// Size of the program's stack, on its program (for every process of
-    /// it). Default: 8 MiB, like Linux's usual `ulimit -s`. Demand-zero, so
-    /// only the pages the program touches use RAM.
+    /// Sets the size of the program's stack, on its program, for every
+    /// process of it. Default: 8 MiB, like Linux's usual `ulimit -s`. It's
+    /// demand-zero, so only the pages the program touches use RAM.
     pub fn stack_size(&self, bytes: usize) -> &Self {
         self.program.get().state().stack_size = bytes;
         self
@@ -362,10 +364,10 @@ impl Process {
 }
 
 impl Process {
-    /// Starts a waiting process (its job, begun:
-    /// [`Job`](crate::exit_code::Job)); does nothing if it has started already. Its
-    /// binary is loaded into a fresh address space with a main thread.
-    /// Subsystems prepare the run first ([`Subsystem::run_starting`]).
+    /// Starts a waiting process, when its [`Job`](crate::exit_code::Job)
+    /// begins. Does nothing if it has started already. Subsystems prepare
+    /// the run first ([`Subsystem::run_starting`]); then its binary is
+    /// loaded into a fresh address space with a main thread.
     pub(crate) fn start(&self) {
         if !self.is_waiting() {
             return;
@@ -383,7 +385,8 @@ impl Process {
     }
 
     /// Loads the binary into a fresh address space and starts its main
-    /// thread (tid `pid`); then back to the caller's address space.
+    /// thread (tid `pid`), then switches back to the caller's address
+    /// space.
     pub(crate) fn launch(&'static self) {
         let caller = try_current_process().map(|p| p.state().index);
         let (index, pid) = {
@@ -415,15 +418,14 @@ impl Process {
         }
     }
 
-    /// Memory for a process of `program`, fresh, without an image yet
-    /// (a harness's process gets its own, a spawned one `take_image`'s).
+    /// Memory for a process of `program`, fresh, without an image yet. A
+    /// harness's process gets its own, a spawned one `take_image`'s.
     ///
     /// # Safety
     /// Only while no other code uses the kernel (one CPU).
     pub(crate) unsafe fn alloc(program: &'static Program) -> &'static Process {
         // From the page allocator, so the heap stays out of kernels that
-        // don't use it. Never freed (released ones are reused); every
-        // field is written before use.
+        // don't use it. Never freed: released ones are reused.
         // SAFETY: the caller's promise (no other code uses the kernel);
         // `alloc_frames` gives memory sized and aligned for a `Process`,
         // and every field is written below before anything reads it.
@@ -436,11 +438,10 @@ impl Process {
         }
     }
 
-    /// Gives back a process made by [`Program::spawn`] once it has exited
-    /// (and its status was read): its address space goes, its image
-    /// (syscall table, subsystem instances) goes back to its program's
-    /// pool, and its memory and slot are reused by the next spawn. Don't
-    /// use the handle after this.
+    /// Gives back a process made at run time, once it has exited and its
+    /// status was read. Its address space goes, its image goes back to its
+    /// program's pool, and its memory and slot are reused by the next
+    /// process made. Don't use the handle after this.
     pub fn release(&'static self) {
         let space = {
             let mut s = self.state();
@@ -470,17 +471,18 @@ impl Process {
         get().free.grow(self);
     }
 
-    /// [`release`](Self::release)s it once the kernel is next idle: for a
-    /// process that just exited, from its own exit's hooks
-    /// ([`Subsystem::process_exited`](crate::Subsystem::process_exited)), which still use it meanwhile.
+    /// [`release`](Self::release)s it once the kernel is next idle. For a
+    /// process that just exited, called from its own exit's hooks
+    /// ([`Subsystem::process_exited`](crate::Subsystem::process_exited)),
+    /// which still use it meanwhile.
     pub fn release_when_idle(&'static self) {
         assert!(
             matches!(self.state().life, Life::Ended(_)),
             "release_when_idle: the process hasn't exited"
         );
         get().releasing.grow(self);
-        // A hook only kernels that release this way link (`release` uses
-        // the heap).
+        // A hook only kernels that release this way link, since `release`
+        // uses the heap.
         at_idle(|| {
             while let Some(p) = get().releasing.pop() {
                 p.release();
@@ -488,9 +490,10 @@ impl Process {
         });
     }
 
-    /// Gives it an image of `program`: one from the pool (its instances
-    /// take on this process: [`Subsystem::attached`](crate::Subsystem::attached)), else a new one that
-    /// `set_up` fills (syscall table, subsystem instances).
+    /// Gives it an image of `program`: one from the pool, whose instances
+    /// take on this process
+    /// ([`Subsystem::attached`](crate::Subsystem::attached)), else a new
+    /// one that `set_up_image` fills.
     pub(crate) fn take_image(
         &'static self,
         program: &'static Program,
@@ -513,14 +516,13 @@ impl Process {
         }
     }
 
-    /// True while the process hasn't started: its job hasn't
-    /// begun it yet.
+    /// True while its job hasn't begun it yet.
     pub(crate) fn is_waiting(&self) -> bool {
         self.state().life == Life::Waiting
     }
 
-    /// How its run ended, if it did: it exited, or the kernel aborted it.
-    /// `None` while it runs or waits to start.
+    /// How its run ended, if it did. `None` while it runs or waits to
+    /// start.
     pub fn ended(&self) -> Option<Ended> {
         match self.state().life {
             Life::Ended(e) => Some(e),
@@ -528,8 +530,8 @@ impl Process {
         }
     }
 
-    /// True if it was made at run time (a process another process started:
-    /// fork, `posix_spawn`; or kernel code: [`Program::spawn`]).
+    /// True if it was made at run time, by another process (fork,
+    /// `posix_spawn`) or by kernel code ([`Program::spawn`]).
     pub fn is_spawned(&self) -> bool {
         self.state().spawned
     }
@@ -539,19 +541,20 @@ impl Process {
         self.state().life == Life::Running
     }
 
-    /// Ends the run going on without an exit status, because the kernel
-    /// couldn't give it an input it asked for (a download failed, RAM ran
-    /// out): anything after that would be a result of the failure, not of
-    /// its inputs. Also when whoever started it no longer wants its result
-    /// (a tool's run cancelling an execution whose inputs changed). Its
-    /// threads end and subsystems let go of what it held, as at an exit;
-    /// `ended()` says why. A tool's run executes again after a backoff; a
-    /// program whose status is the exit code makes the kernel exit with
-    /// [`EXIT_ABORTED`]. Callable from a handler (also
-    /// one of its own: the calling thread doesn't continue), a subsystem
-    /// or a node. Does nothing if no run goes on.
-    /// `why` is a fixed text (details go to the kernel log): the run's
-    /// record keeps it for as long as it's kept.
+    /// Ends the run going on without an exit status. That's for when the
+    /// kernel couldn't give it an input it asked for (a download failed,
+    /// RAM ran out): anything after that would be a result of the failure,
+    /// not of its inputs. It's also for when whoever started it no longer
+    /// wants its result (a tool's run cancelling an execution whose inputs
+    /// changed). Does nothing if no run goes on.
+    ///
+    /// Its threads end and subsystems let go of what it held, as at an
+    /// exit; `ended()` says why. A tool's run executes again after a
+    /// backoff. A process whose status is the exit code makes the kernel
+    /// exit with [`EXIT_ABORTED`]. Callable from a handler (also one of its
+    /// own: the calling thread doesn't continue), a subsystem or a node.
+    /// `why` is a fixed text, with details in the kernel log; the run's
+    /// record keeps it for as long as the record is kept.
     pub fn abort(&'static self, why: &'static str) {
         if !self.is_running() {
             return;
@@ -562,9 +565,9 @@ impl Process {
     }
 
     /// Ends the run going on with `signal`, which another process sent it
-    /// (`kill`: any signal ends it, none is delivered): its threads end
-    /// and subsystems let go of what it held, as at an exit; `ended()`
-    /// says [`Ended::Killed`]. Does nothing if no run goes on.
+    /// with `kill`. Any signal ends it; none is delivered. Its threads end
+    /// and subsystems let go of what it held, as at an exit. Does nothing if
+    /// no run goes on.
     pub fn kill(&'static self, signal: u32) {
         if !self.is_running() {
             return;
@@ -581,8 +584,8 @@ impl Process {
         self.program.get().name()
     }
 
-    /// `argv[0]` without its directory (the binary's file name, for code
-    /// addresses in reports).
+    /// `argv[0]` without its directory: the binary's file name, for code
+    /// addresses in reports.
     pub(crate) fn binary_name(&self) -> &'static str {
         let a0 = self
             .try_state()
@@ -592,7 +595,7 @@ impl Process {
     }
 }
 
-/// Index of the process whose code runs (or ran last); set at start and by
+/// Index of the process whose code runs or ran last. Set at start and by
 /// thread switches.
 static mut CURRENT: usize = 0;
 
@@ -672,10 +675,10 @@ impl fmt::Display for Label {
 }
 
 /// The calling process ends with `status` (`exit_group`, or its last thread
-/// exited): its threads are gone, and subsystems let go of what it held (its
-/// descriptors close, so a pipe it wrote to reaches end of file). Whether
-/// the kernel then exits is decided by the scheduler, when no thread can
-/// run (`thread::pick`): with its exit code ([`Kernel::exit_code`]).
+/// exited). Its threads are gone, and subsystems let go of what it held:
+/// its descriptors close, so a pipe it wrote to reaches end of file. The
+/// scheduler decides whether the kernel then exits, when no thread can run
+/// (`thread::pick`).
 #[doc(hidden)]
 pub fn end_current_process(status: u32) {
     let p = current_process();
@@ -693,19 +696,18 @@ fn end_process(p: &'static Process) {
     }
 }
 
-/// A process's exit code when its run was aborted ([`Process::abort`])
-/// and nothing started it again: the kernel's, if its exit code comes
-/// from that process.
+/// A process's code as a [`Job`](crate::exit_code::Job) when its run was
+/// aborted ([`Process::abort`]) and nothing started it again. The kernel
+/// exits with it if its exit code comes from that process.
 pub const EXIT_ABORTED: u32 = 104;
 
 impl Process {
     /// A child process that runs in this process's address space, as a
     /// thread would (`clone` with `CLONE_VM | CLONE_VFORK`), until it
-    /// [`exec`](Self::exec)s or exits: same program, a thread starting
-    /// with `frame` and the caller's FP/SIMD registers and TLS. Its image
-    /// as in [`Program::spawn`] (`set_up_image` if the pool has none,
-    /// `start` either way). Called from a handler of this process; release
-    /// the child once it exited.
+    /// [`exec`](Self::exec)s or exits. It's of the same program, with a
+    /// thread starting with `frame` and the caller's FP/SIMD registers and
+    /// TLS. Its image comes as in [`Program::spawn`]. Called from a handler
+    /// of this process; release the child once it exited.
     pub fn fork_vm(
         &'static self,
         frame: TrapFrame,
@@ -715,10 +717,10 @@ impl Process {
         self.child(frame, false, set_up_image, start)
     }
 
-    /// A child process with a copy of this one's memory (`fork`): as
+    /// A child process with a copy of this one's memory (`fork`). As
     /// [`fork_vm`](Self::fork_vm), but in its own address space
-    /// ([`mmu::copy_space`]: private pages copied
-    /// at once), and the caller doesn't wait. Release it once it exited.
+    /// ([`mmu::copy_space`]: private pages copied at once), and the caller
+    /// doesn't wait. Release it once it exited.
     pub fn fork(
         &'static self,
         frame: TrapFrame,
@@ -766,14 +768,16 @@ impl Process {
         child
     }
 
-    /// A snapshot of it as it is now: a copy of its memory and its
-    /// threads (registers, TLS, waits), to start processes that continue
-    /// from there ([`Snapshot::resume`]). Its threads must have their
-    /// registers saved: from kernel code that isn't one of its handlers,
-    /// or after one ([`after_this_syscall`](crate::syscall::after_this_syscall)).
-    /// What its subsystem instances hold (descriptors) isn't in it: the
-    /// caller copies that into each resumed process's image. `None` if a
-    /// thread of it runs (in a handler that didn't block).
+    /// A snapshot of it as it is now: a copy of its memory and its threads
+    /// (registers, TLS, waits), to start processes that continue from there
+    /// ([`Snapshot::resume`]). `None` if a thread of it runs (in a handler
+    /// that didn't block).
+    ///
+    /// Its threads must have their registers saved, so call it from kernel
+    /// code that isn't one of its handlers, or after one
+    /// ([`after_this_syscall`](crate::syscall::after_this_syscall)). What
+    /// its subsystem instances hold (descriptors) isn't in it: the caller
+    /// copies that into each resumed process's image.
     pub fn snapshot(&'static self) -> Option<Snapshot> {
         let (index, space) = {
             let s = self.state();
@@ -793,15 +797,14 @@ impl Process {
         })
     }
 
-    /// Replaces the image of the calling process (`execve`): its threads
-    /// end, it gets `program` (binary, name, counters), `argv` and `envp`,
-    /// a fresh address space, and an image of `program` as in
-    /// [`Program::spawn`] (`set_up_image` if the pool has none, `start`
-    /// either way). The old image's instances are let go of after `start`
-    /// (they're no longer reached by its hooks; `start` may take from
-    /// them), and the image goes back to its program's pool. Same pid.
-    /// Called from one of its own handlers (the calling thread doesn't
-    /// continue).
+    /// Replaces the image of the calling process (`execve`). Its threads
+    /// end, and it gets `program` (binary, name, counters), `argv` and
+    /// `envp`, a fresh address space, and an image of `program` as in
+    /// [`Program::spawn`]. It keeps its pid. The old image's instances are
+    /// let go of after `start`, which may take from them; its hooks no
+    /// longer reach them. The old image goes back to its program's pool.
+    /// Called from one of its own handlers; the calling thread doesn't
+    /// continue.
     pub fn exec(
         &'static self,
         program: &'static Program,
@@ -834,16 +837,16 @@ impl Process {
         self.launch();
     }
 
-    /// Writes `value` at `addr` in its memory (`CLONE_CHILD_SETTID`);
-    /// false if that isn't mapped.
+    /// Writes `value` at `addr` in its memory (`CLONE_CHILD_SETTID`).
+    /// False if that isn't mapped.
     #[doc(hidden)]
     pub fn write_user_u32(&self, addr: u64, value: u32) -> bool {
         let space = self.state().space;
         mmu::write_user_u32(space, addr as usize, value)
     }
 
-    /// Its slot in the kernel's process list (reused by a later process
-    /// once it's released; its pid isn't).
+    /// Its slot in the kernel's process list. A later process reuses the
+    /// slot once it's released, but not its pid.
     #[doc(hidden)]
     pub fn index(&self) -> usize {
         self.state().index
@@ -861,14 +864,14 @@ impl Process {
     }
 
     /// Its working directory, without the leading `/` (empty: the root).
-    /// `files.chdir()` sets it; a run starts at the root, a child in its
-    /// parent's, an `execve` keeps it.
+    /// `files.chdir()` sets it. A run starts at the root, a child in its
+    /// parent's, and an `execve` keeps it.
     pub fn cwd(&self) -> &'static [u8] {
         self.state().cwd
     }
 
-    /// Sets its working directory (see [`cwd`](Self::cwd)): copied, its
-    /// own until replaced.
+    /// Sets its working directory ([`cwd`](Self::cwd)) to a copy of
+    /// `cwd`.
     pub fn set_cwd(&self, cwd: &[u8]) {
         let mut s = self.state();
         s.owned.cwd = cwd.into();
@@ -894,12 +897,12 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// A new process of the snapshot's program continuing from it: its
-    /// memory shared, each page copied on its first write, copies of its
-    /// threads (the same thread ids; the process gets a pid of its own).
-    /// Its image as in [`Program::spawn`] (`set_up_image` if the pool has
-    /// none, `start` either way: e.g. copies of the snapshot's
-    /// descriptors). Release it once it exited.
+    /// A new process of the snapshot's program continuing from it. Its
+    /// memory is shared, each page copied on its first write. Its threads
+    /// are copies, with the same thread ids; the process gets a pid of its
+    /// own. Its image comes as in [`Program::spawn`]; `start` gives it,
+    /// e.g., copies of the snapshot's descriptors. Release it once it
+    /// exited.
     pub fn resume(
         &self,
         set_up_image: impl FnOnce(&'static Process),
@@ -935,9 +938,9 @@ impl Drop for Snapshot {
     }
 }
 
-/// Gives its image back (released, or `execve`d to another): its
-/// instances let go of what they hold, and it goes to `program`'s
-/// pool (one made at run time).
+/// Gives an image back, when its process is released or `execve`d to
+/// another program. Its instances let go of what they hold, and an image
+/// made at run time goes to `program`'s pool.
 fn let_go_of_image(image: *mut Image, program: &'static Program) {
     // SAFETY: the image was this process's, and no one else's.
     let img = unsafe { &mut *image };

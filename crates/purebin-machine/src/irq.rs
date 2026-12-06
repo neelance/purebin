@@ -1,15 +1,12 @@
 //! Interrupts: the GICv3 of QEMU's `virt` machine (xtask asks for version
-//! 3 in both modes) and the virtual timer's interrupt, which preempts a
+//! 3 in both modes) and the virtual timer's interrupt. The timer preempts a
 //! program that runs past its time slice ([`crate::thread`]).
 //!
-//! Interrupts are taken only while a program runs: the kernel runs with
-//! them masked (taking an exception masks them, and boot starts masked),
-//! so kernel code is never interrupted and its state needs no locking.
+//! Interrupts are taken only while a program runs. The kernel runs with
+//! them masked: taking an exception masks them, and boot starts masked. So
+//! kernel code is never interrupted and its state needs no locking.
 //! Programs run with them unmasked (their `PSTATE` has `I` clear). A timer
 //! that fires while the kernel runs waits until it returns to the program.
-//!
-//! The timer is armed whenever a program runs, for the end of its time
-//! slice or a sleeping thread's deadline ([`thread::arm_timer`](crate::thread)).
 
 use core::arch::asm;
 use core::ptr;
@@ -96,7 +93,7 @@ pub fn stop_timer() {
 }
 
 /// An interrupt from a program (the IRQ vector): acknowledges it and, for
-/// the timer, lets the scheduler preempt (`frame` is the program's).
+/// the timer, lets the scheduler preempt the program `frame` belongs to.
 pub(crate) fn handle(frame: &mut TrapFrame) {
     let intid: u64;
     // SAFETY: reading ICC_IAR1_EL1 acknowledges the highest pending interrupt.

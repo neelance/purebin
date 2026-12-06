@@ -1,8 +1,8 @@
-//! Records a kernel holds for xtask (`host_dir!`, `outbound!`, ...): a
-//! fixed-size `#[repr(C)]` struct per kind, in a section per kind
-//! (`.purebin_<kind>`, gathered by `linker.ld`), that xtask reads from the
-//! image and the kernel uses as a typed handle. Helpers to declare and
-//! fill them.
+//! Records a kernel holds for xtask (`host_dir!`, `outbound!`, ...), and
+//! helpers to declare and fill them. Each kind is a fixed-size
+//! `#[repr(C)]` struct in a section of its own (`.purebin_<kind>`,
+//! gathered by `linker.ld`). xtask reads it from the image; the kernel uses
+//! it as a typed handle.
 
 use core::str;
 
@@ -22,8 +22,8 @@ macro_rules! record {
     }};
 }
 
-/// `s` in a NUL-padded field of `N` bytes (at most `N` bytes: checked by
-/// the caller, with its own message).
+/// `s` in a NUL-padded field of `N` bytes. The caller checks that `s` fits,
+/// with its own message.
 pub const fn padded<const N: usize>(s: &str) -> [u8; N] {
     let (b, mut out, mut i) = (s.as_bytes(), [0u8; N], 0);
     while i < b.len() {

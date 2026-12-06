@@ -129,9 +129,9 @@ __purebin_restore:
     trap_fp = sym simd::__purebin_trap_fp,
 );
 
-/// The kernel's stack: boot and setup run on it, idle hooks, and every trap
-/// from a program starts here. A guard page below it, which `mmu::init`
-/// leaves unmapped: an overflow faults instead of silently overwriting the
+/// The kernel's stack: boot, setup and idle hooks run on it, and every trap
+/// from a program starts here. `mmu::init` leaves the guard page below it
+/// unmapped, so an overflow faults instead of silently overwriting the
 /// kernel's statics.
 #[repr(C, align(4096))]
 pub(crate) struct TrapStack {
@@ -146,8 +146,8 @@ pub(crate) static mut TRAP_STACK: TrapStack = TrapStack {
 /// Where boot starts on it: below the frame [`enter_user`] writes at the top.
 pub(crate) const BOOT_SP_OFFSET: usize = size_of::<TrapStack>() - FRAME_SIZE;
 
-/// Where exceptions taken in the kernel itself run (always fatal): not the
-/// stack that may have just overflowed.
+/// Where exceptions taken in the kernel itself run (always fatal), so they
+/// don't use the stack that may have just overflowed.
 #[repr(C, align(16))]
 struct EmergencyStack([u8; 16 << 10]);
 #[unsafe(no_mangle)]
@@ -156,7 +156,7 @@ static mut __purebin_emergency_stack: EmergencyStack = EmergencyStack([0; 16 << 
 #[unsafe(no_mangle)]
 static mut __purebin_fault_sp: u64 = 0;
 
-/// What fills the unused part of the trap stack (see [`stack_peak`]).
+/// What fills the unused part of the trap stack, for [`stack_peak`].
 const PAINT: u64 = 0x5a5a_a5a5_5a5a_a5a5;
 
 /// The trap stack's guard page.
@@ -164,7 +164,8 @@ pub(crate) fn stack_guard() -> usize {
     (&raw const TRAP_STACK) as usize
 }
 
-/// The most of the trap stack ever used, in bytes (from the paint left).
+/// The most of the trap stack ever used, in bytes, judged by the paint
+/// left.
 pub fn stack_peak() -> usize {
     let base = (&raw const TRAP_STACK) as usize + 4096;
     // SAFETY: the trap stack above its guard page: `STACK_SIZE` bytes of a
@@ -297,8 +298,8 @@ fn is_permission_fault(esr: u64) -> bool {
 fn report_fault(what: &str, esr: u64, far: u64, f: &TrapFrame) -> u32 {
     let ec = (esr >> 26) & 0x3f;
     let iss = esr & 0x1ff_ffff;
-    // A program's fault is the current program's; the kernel's isn't (it
-    // may be in an idle hook or the exit path): name the last one that ran.
+    // A program's fault is the current program's. A kernel fault may be in
+    // an idle hook or the exit path: name the last program that ran.
     let in_kernel = what == "KERNEL FAULT";
     if in_kernel {
         klog!("{what}: {}", Esr(esr));

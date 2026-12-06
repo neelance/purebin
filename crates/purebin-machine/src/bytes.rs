@@ -1,14 +1,14 @@
-//! [`Bytes`]: file contents with an owner. Either bytes in the kernel
-//! image (embedded, never freed), or a range of page frames from the
-//! frame allocator that every handle holds ([`mmu::hold_frame`]): cloning
-//! a handle holds its frames again, dropping it lets go, and a frame goes
+//! [`Bytes`]: file contents with an owner. They are either bytes in the
+//! kernel image (embedded, never freed), or a range of page frames from the
+//! frame allocator that every handle holds ([`mmu::hold_frame`]). Cloning a
+//! handle holds its frames again, dropping it lets go, and a frame goes
 //! back to the allocator with its last holder. A program's page mapped
 //! from the bytes (its code, an `mmap`) is a holder too, so contents stay
 //! while any process maps them, whoever dropped the file.
 //!
-//! Several handles may share a frame (small files packed into one block:
-//! a Nix store path, a cached tree); a handle holds every frame its range
-//! touches.
+//! Several handles may share a frame when small files are packed into one
+//! block (a Nix store path, a cached tree). A handle holds every frame its
+//! range touches.
 
 use alloc::vec::Vec;
 use core::ops::{Deref, Range};
@@ -16,7 +16,7 @@ use core::{fmt, ptr, slice};
 
 use crate::mmu::{self, PAGE_SIZE, align_down, align_up};
 
-/// File contents with an owner (see the [module docs](self)).
+/// File contents with an owner.
 pub struct Bytes(Repr);
 
 enum Repr {
@@ -34,13 +34,13 @@ impl Bytes {
     /// No bytes.
     pub const EMPTY: Bytes = Bytes(Repr::Static(&[]));
 
-    /// Bytes in the kernel image (embedded): never freed.
+    /// Bytes embedded in the kernel image, never freed.
     pub const fn from_static(bytes: &'static [u8]) -> Bytes {
         Bytes(Repr::Static(bytes))
     }
 
     /// `cap` bytes (rounded up to pages) of zeroed frames, none in use
-    /// yet; `None` if RAM is short ([`mmu::alloc_contiguous`]).
+    /// yet. `None` if RAM is short.
     pub fn alloc(cap: usize) -> Option<Bytes> {
         let cap = align_up(cap.max(1), PAGE_SIZE);
         let addr = mmu::alloc_contiguous(cap)?;
@@ -50,7 +50,8 @@ impl Bytes {
         Some(Bytes(Repr::Frames { addr, len: 0, cap }))
     }
 
-    /// A copy of `data` in frames of its own (page-aligned: mappable).
+    /// A copy of `data` in frames of its own, page-aligned so it can be
+    /// mapped.
     pub fn copy_of(data: &[u8]) -> Option<Bytes> {
         let mut b = Bytes::alloc(data.len())?;
         b.write_at(0, data);
@@ -58,10 +59,10 @@ impl Bytes {
     }
 
     /// Copies of `parts` in one block of frames, each part's `Bytes`
-    /// holding its piece (the block goes with the last). Every ELF file
+    /// holding its piece; the block goes with the last. Every ELF file
     /// (`\x7fELF`: a binary, a shared library) starts on a page, so its
-    /// pages can be mapped in place; other parts are packed (8-byte
-    /// aligned). `None` if the RAM isn't there.
+    /// pages can be mapped in place. Other parts are packed, 8-byte
+    /// aligned. `None` if the RAM isn't there.
     pub fn pack(parts: &[&[u8]]) -> Option<Vec<Bytes>> {
         let mut size: usize = 0;
         let mut at = Vec::with_capacity(parts.len());
@@ -78,9 +79,9 @@ impl Bytes {
             return Some(parts.iter().map(|_| Bytes::EMPTY).collect());
         }
         // One length for the whole block (one check that nobody else holds
-        // it), then plain copies: `write_at` per part would check every
-        // frame of the block again for each (Go's store path: 13,535 files
-        // in 228 MB took 7 s).
+        // it), then plain copies. `write_at` per part would check every
+        // frame of the block again for each: Go's store path, 13,535 files
+        // in 228 MB, took 7 s.
         let mut block = Bytes::alloc(size)?;
         block.set_len(size);
         let Repr::Frames { addr, .. } = block.0 else {
@@ -139,16 +140,18 @@ impl Bytes {
     }
 
     /// The frame holding byte `offset`, for a shared mapping of its page
-    /// ([`mmu::map_user_shared`]): only where the page starts at a page
-    /// boundary of the bytes (page-aligned contents: a binary's, a library's).
+    /// ([`mmu::map_user_shared`]). Only where the page starts at a page
+    /// boundary of the bytes, as in page-aligned contents (a binary's, a
+    /// library's).
     pub fn frame_at(&self, offset: usize) -> Option<usize> {
         let at = self.as_slice().as_ptr() as usize + offset;
         ((self.as_slice().as_ptr() as usize).is_multiple_of(PAGE_SIZE) && offset < self.len())
             .then_some(align_down(at, PAGE_SIZE))
     }
 
-    /// True if anyone else holds these bytes (another handle, a mapping):
-    /// an owner copies before writing. Embedded bytes always are.
+    /// True if anyone else holds these bytes (another handle, a mapping),
+    /// so an owner copies before writing. Embedded bytes always are
+    /// shared.
     pub fn is_shared(&self) -> bool {
         match self.0 {
             Repr::Static(_) => true,
@@ -165,7 +168,8 @@ impl Bytes {
     }
 
     /// Writes `data` at `offset` (within the capacity), growing the
-    /// length to cover it. Only for unshared frames ([`is_shared`](Self::is_shared)).
+    /// length to cover it. Only for unshared frames
+    /// ([`is_shared`](Self::is_shared)).
     pub fn write_at(&mut self, offset: usize, data: &[u8]) {
         self.set_len(self.len().max(offset + data.len()));
         let Repr::Frames { addr, .. } = self.0 else {
@@ -191,8 +195,8 @@ impl Bytes {
         *len = new;
     }
 
-    /// Grows the capacity in place to `new_cap` (the newest allocation
-    /// only, [`mmu::extend_contiguous`]); false if it can't.
+    /// Grows the capacity in place to `new_cap`, which only the newest
+    /// allocation can ([`mmu::extend_contiguous`]). False if it can't.
     pub fn extend(&mut self, new_cap: usize) -> bool {
         let Repr::Frames { addr, cap, .. } = &mut self.0 else {
             return false;

@@ -30,7 +30,8 @@ _start:
     str     xzr, [x1], #8
     b       1b
 
-    // Allow FP/SIMD at EL1 (the compiler may emit NEON instructions).
+    // CPACR_EL1.FPEN = 0b11: FP/SIMD doesn't trap at EL0 or EL1. Programs
+    // use it; the kernel only inside `simd::with`.
 2:  mrs     x1, cpacr_el1
     orr     x1, x1, #(3 << 20)
     msr     cpacr_el1, x1
@@ -46,7 +47,7 @@ _start:
 );
 
 unsafe extern "Rust" {
-    /// Defined by the program crate via `purebin_machine::entry!`.
+    /// Defined by the program crate with `purebin_machine::entry!`.
     fn __purebin_setup(k: &mut Kernel);
 }
 
@@ -66,8 +67,8 @@ extern "C" fn __purebin_kmain() -> ! {
         crate::exit(0);
     }
     goals::check_goals();
-    // What the harness named begins: its processes start, its graphs'
-    // nodes become goals (their evaluator starts what they need).
+    // The harness's jobs begin: its processes start, and its graphs' nodes
+    // become goals, whose evaluator starts what they need.
     goals::begin();
     trap::enter_user(thread::first_runnable())
 }

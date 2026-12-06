@@ -1,11 +1,11 @@
-//! virtio devices through the `virtio-drivers` crate: the glue it needs
-//! (a [`Hal`] for DMA memory, identity-mapped like all kernel RAM) and
-//! finding devices on QEMU `virt`'s MMIO transports (32 slots of 0x200
-//! bytes from `0x0a00_0000`, inside the kernel's device mapping). xtask
-//! passes `-global virtio-mmio.force-legacy=false` (the modern interface).
+//! virtio devices through the `virtio-drivers` crate: the glue it needs (a
+//! [`Hal`] for DMA memory), and finding devices on QEMU `virt`'s MMIO
+//! transports. There are 32 slots of 0x200 bytes from `0x0a00_0000`, inside
+//! the kernel's device mapping. xtask passes `-global
+//! virtio-mmio.force-legacy=false`, for the modern interface.
 //!
-//! The drivers are used without interrupts: requests wait by polling
-//! (9P), received packets are picked up when the kernel polls devices
+//! The drivers are used without interrupts. Requests wait by polling (9P);
+//! received packets are picked up when the kernel polls devices
 //! ([`Subsystem::poll`](crate::Subsystem::poll)).
 
 use core::ptr;
@@ -21,8 +21,8 @@ const MMIO_BASE: usize = 0x0a00_0000;
 const SLOT_SIZE: usize = 0x200;
 const SLOTS: usize = 32;
 
-/// DMA memory for the drivers: whole pages from [`mmu::alloc_contiguous`];
-/// kernel addresses are physical ones.
+/// DMA memory for the drivers: whole pages from [`mmu::alloc_contiguous`].
+/// Kernel RAM is identity-mapped, so its addresses are physical ones.
 pub struct Hal;
 
 // SAFETY: DMA memory is whole zeroed pages from `mmu::alloc_contiguous`, at
@@ -75,9 +75,9 @@ impl Slot {
     }
 }
 
-/// The slots of all devices of type `kind`, in slot order. Only reads
-/// their identification registers: making a transport for a slot (and
-/// dropping it) would reset a device another driver is using.
+/// The slots of all devices of type `kind`, in slot order. It only reads
+/// their identification registers: making a transport for a slot and
+/// dropping it would reset a device another driver is using.
 pub fn devices(kind: DeviceType) -> impl Iterator<Item = Slot> {
     (0..SLOTS)
         .map(|i| Slot {

@@ -1,6 +1,4 @@
-//! The [`Kernel`] a harness configures in its setup function: the
-//! programs and processes it makes, its subsystems and jobs, in tables
-//! from the page allocator (no heap).
+//! The [`Kernel`] a harness configures in its setup function.
 
 use core::cell::{Cell, UnsafeCell};
 use core::ptr::addr_of_mut;
@@ -12,29 +10,28 @@ use crate::program::{Binary, Image, Program, ProgramState};
 use crate::subsystem::Subsystem;
 use crate::{mmu, process, thread};
 
-/// The kernel being configured by the harness's setup function (see
-/// [`entry!`](crate::entry)): the programs and processes it runs, and the subsystems
-/// that take part outside syscalls.
+/// The kernel being configured by the harness's setup function
+/// ([`entry!`](crate::entry)): the programs and processes it runs, the
+/// subsystems that take part outside syscalls, and its jobs.
 pub struct Kernel {
     pub(crate) programs: Table<&'static Program>,
     pub(crate) processes: Table<&'static Process>,
-    /// Subsystem instances that asked to be called outside syscalls.
     pub(crate) subsystems: Table<&'static dyn Subsystem>,
-    /// Released processes, for reuse by the next [`Program::spawn`].
+    /// Released processes, for reuse by the next process made at run time.
     pub(crate) free: Table<&'static Process>,
     /// Processes to release once the kernel is idle
     /// ([`Process::release_when_idle`]).
     pub(crate) releasing: Table<&'static Process>,
-    /// What the harness named ([`Kernel::exit_code`], [`Kernel::serve`]),
-    /// begun at boot.
+    /// Begun at boot.
     pub(crate) jobs: Table<&'static dyn Job>,
-    /// Where the kernel's exit code comes from ([`Kernel::exit_code`]).
+    /// Where the kernel's exit code comes from.
     pub(crate) result: Option<&'static dyn Job>,
 }
 
-/// A list that grows while `setup` adds to it and is frozen after (see
-/// [`freeze`]): as many entries as the harness made, in memory from the
-/// page allocator, so the kernel core needs no heap and has no fixed limit.
+/// A list that grows while `setup` adds to it and is frozen after
+/// ([`freeze`]). It holds as many entries as the harness made, in memory
+/// from the page allocator, so the kernel core needs no heap and has no
+/// fixed limit.
 pub(crate) struct Table<T: Copy> {
     ptr: *mut T,
     pub(crate) len: usize,
@@ -82,7 +79,6 @@ impl<T: Copy> Table<T> {
         self.len - 1
     }
 
-    /// Takes the last entry out.
     pub(crate) fn pop(&mut self) -> Option<T> {
         let last = self.get(self.len.checked_sub(1)?)?;
         self.len -= 1;
@@ -103,8 +99,8 @@ impl<T: Copy> Table<T> {
     }
 }
 
-/// Fixes the programs, processes and subsystems once `setup` has returned: nothing is
-/// added after that (it would panic).
+/// Fixes the programs, processes and subsystems once `setup` has returned.
+/// Adding one after that panics.
 pub(crate) fn freeze() {
     let k = get();
     k.programs.frozen = true;
@@ -125,15 +121,13 @@ impl Kernel {
         }
     }
 
-    /// The kernel's output: its exit code comes from `job`, a process
-    /// (its exit status: it starts at boot) or a graph
-    /// (`purebin_run::evaluate`: its code, computed by the
-    /// scheduler), or several one after another
-    /// ([`phases`](crate::exit_code::phases); see
-    /// [`exit_code`](crate::exit_code)). Once the code is
-    /// known and nothing more can happen, the kernel exits with it, also
-    /// while a server or a run it doesn't depend on still runs or watches.
-    /// Said once.
+    /// The kernel's output: its exit code comes from `job`
+    /// ([`exit_code`](crate::exit_code)). That's a process's exit status, a
+    /// graph's code (`purebin_run::evaluate`), or several one after another
+    /// ([`phases`](crate::exit_code::phases)). Once the code is known and
+    /// nothing more can happen, the kernel exits with it, also while a
+    /// server or a run it doesn't depend on still runs or watches. Called
+    /// once.
     pub fn exit_code(&mut self, job: &'static dyn Job) {
         assert!(
             self.result.is_none(),
@@ -143,34 +137,33 @@ impl Kernel {
         self.result = Some(job);
     }
 
-    /// The harness wants `job` running for what it does, a server: a
-    /// process (started at boot) or a graph (`purebin_run::evaluate` a
-    /// tool's run whose execution doesn't end). Its status isn't the
-    /// kernel's exit code.
+    /// Runs `job` as a server, for what it does: a process (started at
+    /// boot), or a graph (`purebin_run::evaluate` of a tool's run whose
+    /// execution doesn't end). Its status isn't the kernel's exit code.
     pub fn serve(&mut self, job: &'static dyn Job) {
         self.jobs.push(job, "jobs");
     }
 
-    /// Adds a program: an AArch64 Linux ELF (static or dynamically linked)
-    /// and its argv (`argv[0]` is the program name). Returns its handle: its
-    /// syscall handlers, environment and stack size are set on it
-    /// (`p.syscall(...)`). Each program has its own address space and
-    /// syscall table; they run side by side (threads on the one CPU), and
-    /// talk only through what their handlers share (e.g. a pipe in their
-    /// descriptor tables, a file system). It runs only if the harness
-    /// names it: the kernel's exit code comes from it
-    /// ([`exit_code`](Self::exit_code), at boot or as a later
-    /// [`phase`](crate::exit_code::phases)) or the harness serves it
-    /// ([`serve`](Self::serve)). What it mounts must be ready when it starts (a
-    /// tree, a host directory); a program that waits for what the graph
-    /// computes (a store path, a run's output) is a tool's run
-    /// (`purebin_run`). It runs once: a program to run again with
-    /// other arguments is a tool's run each time too.
+    /// Adds a process of a new program: an AArch64 Linux ELF (static or
+    /// dynamically linked) and its argv (`argv[0]` is the program name).
+    /// Its syscall handlers, environment and stack size are set on the
+    /// returned handle (`p.syscall(...)`).
     ///
-    /// The short form of a [`Program`] (binary, name, environment) plus
-    /// its first process (the returned [`Process`], with its own syscall
-    /// table): `env`, `named`, `permissive` and `stack_size` made on the
-    /// process go to its program.
+    /// Each process has its own address space and syscall table. Processes
+    /// run side by side (threads on the one CPU), and talk only through
+    /// what their handlers share (e.g. a pipe in their descriptor tables, a
+    /// file system).
+    ///
+    /// It runs only if the harness names it as a job: the kernel's exit
+    /// code comes from it ([`exit_code`](Self::exit_code), at boot or as a
+    /// later [`phase`](crate::exit_code::phases)), or the harness serves it
+    /// ([`serve`](Self::serve)). What it mounts must be ready when it
+    /// starts ([`exit_code`](crate::exit_code)). It runs once: a program to
+    /// run again with other arguments is a tool's run each time.
+    ///
+    /// This is the short form of a [`Program`] (binary, name, environment)
+    /// plus its first process. `env`, `named`, `permissive` and
+    /// `stack_size` called on the process go to its program.
     pub fn process(
         &mut self,
         elf: &'static [u8],
@@ -206,8 +199,8 @@ impl Kernel {
     }
 
     /// A program for processes that kernel code makes at run time
-    /// ([`Program::spawn`], e.g. `purebin_map`'s runs):
-    /// `elf`, named `name` in reports and the summary.
+    /// ([`Program::spawn`], e.g. `purebin_map`'s runs), named `name` in
+    /// reports and the summary.
     pub fn program(&mut self, name: &'static str, elf: &'static [u8]) -> &'static Program {
         let t = self.new_program(name);
         t.state().binary = Binary::Elf(elf);
@@ -215,19 +208,20 @@ impl Kernel {
     }
 
     /// As [`program`](Self::program), with the binary at `path` in each
-    /// process's files (e.g. a store path its `Files` mounts), looked up
-    /// when it starts: a run whose binary isn't there is aborted.
+    /// process's files (e.g. a store path its `Files` mounts). It's looked
+    /// up when the process starts; a run whose binary isn't there is
+    /// aborted.
     pub fn program_at(&mut self, name: &'static str, path: &'static str) -> &'static Program {
         let t = self.new_program(name);
         t.state().binary = Binary::Path(path);
         t
     }
 
-    /// A new program named `name`.
     fn new_program(&mut self, name: &'static str) -> &'static Program {
         // From the page allocator, so the heap stays out of kernels that
-        // don't use it. SAFETY: fresh memory of the right size, never
-        // freed; every field is written before use.
+        // don't use it.
+        // SAFETY: fresh memory of the right size, never freed; every field
+        // is written before use.
         let t: &'static Program = unsafe {
             let t = alloc_frames::<Program>("a program");
             ProgramState::init(addr_of_mut!((*t).state.value) as *mut ProgramState);
@@ -242,8 +236,8 @@ impl Kernel {
     }
 }
 
-/// `value` moved into memory of its own from the page allocator, for good
-/// (so the machine needs no heap).
+/// `value` moved for good into memory of its own from the page allocator,
+/// so the machine needs no heap.
 pub(crate) fn leak_in_frames<T: 'static>(value: T) -> &'static T {
     let p = alloc_frames::<T>("a value");
     // SAFETY: fresh memory, big enough and page-aligned, never freed.
@@ -266,8 +260,8 @@ unsafe impl Sync for Global {}
 
 static KERNEL: Global = Global(UnsafeCell::new(Kernel::new()));
 
-/// The kernel configuration. Single core and no nested traps, so there is
-/// never more than one user of this at a time.
+/// The kernel configuration. One CPU and no nested traps, so there is never
+/// more than one user of this at a time.
 #[allow(clippy::mut_from_ref)]
 pub(crate) fn get() -> &'static mut Kernel {
     // SAFETY: one CPU and no nested traps: no other reference to the

@@ -3,34 +3,35 @@
 //!
 //! How it works: the kernel has one stack and never blocks inside a handler.
 //! Every trap saves the program's registers in a [`TrapFrame`] on that stack
-//! and restores them on return. Switching threads therefore means: after a
-//! syscall handler ran, copy the frame (plus the FP/SIMD registers and
-//! `TPIDR_EL0`, which traps don't save) into the current thread's slot and
-//! load another thread's into it.
+//! and restores them on return. So switching threads means: after a
+//! syscall handler ran, copy the frame into the current thread's slot and
+//! load another thread's into it. The FP/SIMD registers and `TPIDR_EL0`,
+//! which traps don't save, are switched with it.
 //!
 //! A thread runs until it blocks ([`Ctx::block`](crate::Ctx::block)),
 //! yields ([`Ctx::yield_now`](crate::Ctx::yield_now)) or exits, or until it
-//! has run for [`SLICE_NS`] while another thread is runnable: then it gives
-//! way at its next syscall, or when the timer interrupts it (`preempt`:
-//! always armed while a program runs, for the end of the slice or a
-//! sleeping thread's deadline; it also polls devices during a long
-//! computation). So a program busy with syscalls that
-//! never block (npm installing) doesn't keep a woken server from
-//! answering, and a thread computing without syscalls doesn't starve the
-//! others (V8's compiler threads, a spinning lock). When every thread
-//! is blocked, the CPU waits for the earliest deadline. With no deadline,
-//! no thread waiting for the host ([`Ctx::block_for_host`](crate::Ctx::block_for_host))
-//! and no subsystem expecting work from outside
-//! ([`Subsystem::keeps_alive`](crate::Subsystem::keeps_alive)), the kernel
-//! exits if no thread is left, else reports a deadlock and exits with
-//! [`EXIT_DEADLOCK`] (`pick`, the one place this is decided). With no
-//! thread left and the exit code unknown because what it needs waits
-//! behind a failure, it names the failures and exits with
-//! [`EXIT_BEHIND_FAILURE`].
+//! has run for [`SLICE_NS`] while another thread is runnable. Then it gives
+//! way at its next syscall, or when the timer interrupts it (`preempt`).
+//! The timer is always armed while a program runs, for the end of the
+//! slice or a sleeping thread's deadline; it also polls devices during a
+//! long computation. So a program busy with syscalls that never block (npm
+//! installing) doesn't keep a woken server from answering, and a thread
+//! computing without syscalls doesn't starve the others (V8's compiler
+//! threads, a spinning lock).
 //!
-//! A program's main thread has its pid as thread id. Single-threaded
-//! programs take the same path (the timer included): most kernels run
-//! more than one thread, and one path is the one the tests exercise.
+//! When every thread is blocked, the CPU waits for the earliest deadline.
+//! Without one, the kernel goes on only while a thread waits for the host
+//! ([`Ctx::block_for_host`](crate::Ctx::block_for_host)) or a subsystem
+//! expects work from outside
+//! ([`Subsystem::keeps_alive`](crate::Subsystem::keeps_alive)). Otherwise
+//! it exits if no thread is left, else reports a deadlock and exits with
+//! [`EXIT_DEADLOCK`]. With no thread left and the exit code unknown because
+//! what it needs waits behind a failure, it names the failures and exits
+//! with [`EXIT_BEHIND_FAILURE`]. `pick` is the one place this is decided.
+//!
+//! A process's main thread has its pid as thread id. Single-threaded
+//! programs take the same path, the timer included: most kernels run more
+//! than one thread, and one path is the one the tests exercise.
 
 use alloc::vec::Vec;
 use core::arch::asm;
@@ -49,39 +50,38 @@ pub const MAX_THREADS: usize = 32;
 pub const EXIT_DEADLOCK: u32 = 103;
 /// Exit code when nothing can run and the exit code isn't known because
 /// something it needs waits behind a failure (a program mounting a failed
-/// run's output): the failures are reported ([`Subsystem::failed`](crate::Subsystem::failed)).
+/// run's output). The failures are reported first
+/// ([`Subsystem::failed`](crate::Subsystem::failed)).
 pub const EXIT_BEHIND_FAILURE: u32 = 105;
-/// How long a thread runs before giving way to another runnable one (at
-/// its next syscall).
+/// How long (ns) a thread runs before giving way to another runnable one.
 pub const SLICE_NS: u64 = 10_000_000;
 
-/// What the thread sees when it is woken by [`wake`] (rather than by its
-/// deadline, in which case it sees what the blocking handler returned).
+/// What the thread sees when it is woken by [`wake`]. Woken by its
+/// deadline, it sees what the blocking handler returned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OnWake {
     /// The syscall returns this value (e.g. 0 for `futex` wait).
     Return(u64),
     /// The syscall runs again from the start, with its original arguments
-    /// (e.g. `epoll_pwait`: re-checks which descriptors are ready). The
+    /// (e.g. `epoll_pwait` checks again which descriptors are ready). The
     /// handler must be able to compute its result from scratch. If it
-    /// blocks again, the original deadline still applies (like Starnix: a
-    /// relative timeout doesn't start over on every wake-up).
+    /// blocks again, the original deadline still applies: as in Starnix, a
+    /// relative timeout doesn't start over on every wake-up.
     Restart,
 }
 
 /// Why a thread is blocked.
 #[derive(Clone, Copy, Debug)]
 pub struct Wait {
-    /// What it waits for: [`wake`] with the same key ends the wait. Futexes
-    /// use the user address; kernel objects use a kernel address (never a
-    /// user address, so the two can't collide).
+    /// [`wake`] with the same key ends the wait. Futexes use the user
+    /// address; kernel objects use a kernel address, which is never a user
+    /// address, so the two can't collide.
     pub key: u64,
-    /// Nanoseconds since boot ([`uptime_ns`](crate::clock::uptime_ns))
-    /// after which the thread wakes anyway; `None` = no timeout.
+    /// When (ns since boot) the thread wakes anyway; `None`: no timeout.
     pub deadline: Option<u64>,
     pub on_wake: OnWake,
     /// Only the host can end the wait (a packet from a device), not another
-    /// thread: the kernel keeps polling for it instead of reporting a
+    /// thread, so the kernel keeps polling for it instead of reporting a
     /// deadlock.
     pub host: bool,
     /// Syscall number and original x0, for restarting and for reports.
@@ -116,11 +116,12 @@ struct Thread {
     /// Set when woken with [`OnWake::Restart`]: the deadline of the wait,
     /// reused if the restarted syscall blocks again.
     restart_deadline: Option<Option<u64>>,
-    /// Its registers were saved when it blocked ([`save_blocked`]): the
-    /// slot's frame is newer than the trap frame (a wake may have changed it).
+    /// Its registers were saved when it blocked ([`save_blocked`]), so the
+    /// slot's frame is newer than the trap frame: a wake may have changed
+    /// it.
     frame_saved: bool,
-    /// Signals raised for it, not yet delivered ([`interrupt`]), and those
-    /// blocked while a handler runs (bit `n - 1` for signal `n`).
+    /// Signals raised for it and not yet delivered ([`interrupt`]), and
+    /// those blocked while a handler runs. Bit `n - 1` is signal `n`.
     pending: u64,
     blocked: u64,
 }
@@ -147,14 +148,14 @@ const EMPTY: Thread = Thread {
 
 struct Threads {
     slots: [Thread; MAX_THREADS],
-    /// Index of the running thread.
     current: usize,
     next_tid: u64,
     seq: u64,
     /// Set when the running thread blocked, yielded or exited: switch after
     /// the current syscall.
     reschedule: bool,
-    /// When the running thread got the CPU (for [`SLICE_NS`]).
+    /// When (ns since boot) the running thread got the CPU, for
+    /// [`SLICE_NS`].
     running_since: u64,
 }
 
@@ -174,7 +175,7 @@ fn threads() -> &'static mut Threads {
     unsafe { &mut THREADS }
 }
 
-/// The running thread's id (1 for the main thread).
+/// The running thread's id. The main thread's is its process's pid.
 pub fn current_tid() -> u64 {
     let t = threads();
     t.slots[t.current].tid
@@ -189,16 +190,16 @@ pub fn count() -> usize {
         .count()
 }
 
-/// A free slot for a new thread, but never the running thread's: if it
-/// just ended during this syscall (its process `execve`d), the scheduler
-/// still has to switch away from it, and must not mistake a new thread in
-/// the same slot for it.
+/// A free slot for a new thread, but never the running thread's. If that
+/// thread just ended during this syscall (its process `execve`d), the
+/// scheduler still has to switch away from it, and must not mistake a new
+/// thread in the same slot for it.
 fn free_slot(t: &Threads) -> Option<usize> {
     (0..MAX_THREADS).find(|&i| t.slots[i].state == State::Free && i != t.current)
 }
 
 /// A new runnable thread `tid` of process `process` (index) starting with
-/// registers `frame`, in a free slot; `None` if there's none.
+/// registers `frame`, in a free slot. `None` if there's none.
 fn new_thread(process: usize, tid: u64, frame: TrapFrame) -> Option<&'static mut Thread> {
     let t = threads();
     let slot = free_slot(t)?;
@@ -213,7 +214,7 @@ fn new_thread(process: usize, tid: u64, frame: TrapFrame) -> Option<&'static mut
     Some(s)
 }
 
-/// A new thread (or process) id.
+/// A new thread or process id.
 pub fn new_tid() -> u64 {
     let t = threads();
     t.next_tid += 1;
@@ -221,8 +222,8 @@ pub fn new_tid() -> u64 {
 }
 
 /// At boot, with no thread yet: waits, as the scheduler does when idle,
-/// until a thread can run (a subsystem starts what the goals need: the
-/// graph's runs); returns that thread's registers to enter it.
+/// until a thread can run. A subsystem starts what the goals need (the
+/// graph's runs). Returns that thread's registers to enter it.
 pub(crate) fn first_runnable() -> TrapFrame {
     let t = threads();
     let next = pick(0);
@@ -231,7 +232,7 @@ pub(crate) fn first_runnable() -> TrapFrame {
     t.slots[next].frame
 }
 
-/// Creates the main thread of process `process` (index), id `tid`: it
+/// Creates the main thread of process `process` (index), id `tid`. It
 /// starts with registers `frame`, zeroed FP/SIMD registers and TLS, and
 /// runs once the running thread blocks, yields or exits.
 pub(crate) fn spawn_main(frame: TrapFrame, process: usize, tid: u64) {
@@ -239,9 +240,9 @@ pub(crate) fn spawn_main(frame: TrapFrame, process: usize, tid: u64) {
 }
 
 /// Creates a thread that starts with registers `frame` (typically a copy of
-/// the caller's, with x0 = 0 and a new sp) and the caller's FP/SIMD
+/// the caller's, with x0 = 0 and a new sp), the caller's FP/SIMD
 /// registers, and `TPIDR_EL0` = `tls` (or the caller's). It belongs to the
-/// caller's program and runs once the current thread blocks or yields.
+/// caller's process and runs once the current thread blocks or yields.
 /// Returns its id, or `None` if the table is full.
 pub fn spawn(frame: TrapFrame, tls: Option<u64>, clear_child_tid: u64) -> Option<u64> {
     let tid = new_tid();
@@ -254,8 +255,9 @@ pub fn spawn(frame: TrapFrame, tls: Option<u64>, clear_child_tid: u64) -> Option
 }
 
 /// Creates the first thread of process `process` (index), id `tid`, which
-/// runs in the caller's address space: registers `frame`, the caller's
-/// FP/SIMD registers and TLS (a `vfork` child, `process::Process::fork_vm`).
+/// runs in the caller's address space: a `vfork` child
+/// (`process::Process::fork_vm`). It starts with registers `frame` and the
+/// caller's FP/SIMD registers and TLS.
 pub(crate) fn spawn_into(process: usize, tid: u64, frame: TrapFrame) {
     let s = new_thread(process, tid, frame).expect("too many threads (MAX_THREADS)");
     simd::save_program(&mut s.fp);
@@ -268,14 +270,15 @@ pub(crate) fn spawn_into(process: usize, tid: u64, frame: TrapFrame) {
 pub(crate) struct Saved(Thread);
 
 /// The threads of process `process` (index) as they are now, to start
-/// copies of them later ([`adopt`]). Each must have its registers in its
-/// slot: none is the running thread, unless that one blocked and was
-/// saved (after its syscall's handler). A thread waiting to run its
-/// syscall again on a wake ([`OnWake::Restart`]) is saved as woken: a
-/// copy runs it again, so it sees the copy's descriptors (a spurious
-/// wake, which such a syscall allows). A wait for a futex (an address in
-/// the process) stays, with its deadline.
-/// `None` if one of them runs (a handler that didn't block).
+/// copies of them later ([`adopt`]). `None` if one of them runs (a handler
+/// that didn't block).
+///
+/// Each must have its registers in its slot: none is the running thread,
+/// unless that one blocked and was saved after its syscall's handler. A
+/// thread waiting to run its syscall again on a wake ([`OnWake::Restart`])
+/// is saved as woken. A copy runs the syscall again, so it sees the copy's
+/// descriptors; that's a spurious wake, which such a syscall allows. A
+/// wait for a futex (an address in the process) stays, with its deadline.
 pub(crate) fn save_process(process: usize) -> Option<Vec<Saved>> {
     let t = threads();
     let mut saved = Vec::new();
@@ -298,8 +301,8 @@ pub(crate) fn save_process(process: usize) -> Option<Vec<Saved>> {
     Some(saved)
 }
 
-/// Starts copies of `saved` as the threads of process `process` (index):
-/// the same ids, registers, TLS and waits.
+/// Starts copies of `saved` as the threads of process `process` (index),
+/// with the same ids, registers, TLS and waits.
 pub(crate) fn adopt(process: usize, saved: &[Saved]) {
     for s in saved {
         let slot = new_thread(process, s.0.tid, s.0.frame).expect("too many threads (MAX_THREADS)");
@@ -313,8 +316,8 @@ pub fn set_clear_child_tid(addr: u64) {
     t.slots[t.current].clear_child_tid = addr;
 }
 
-/// Sets the clear-child-tid address of thread `tid` (a fork child's main
-/// thread, `CLONE_CHILD_CLEARTID`).
+/// Sets the clear-child-tid address of thread `tid`: a fork child's main
+/// thread, for `CLONE_CHILD_CLEARTID`.
 #[doc(hidden)]
 pub fn set_clear_child_tid_of(tid: u64, addr: u64) {
     let t = threads();
@@ -354,7 +357,6 @@ pub(crate) fn block(
     t.reschedule = true;
 }
 
-/// True if the running thread blocked during the current syscall.
 pub(crate) fn current_blocked() -> bool {
     let t = threads();
     t.slots[t.current].state == State::Blocked
@@ -365,10 +367,10 @@ pub fn yield_now() {
     threads().reschedule = true;
 }
 
-/// True if `s` waits on `key` as seen from the running thread: a key that
+/// True if `s` waits on `key` as seen from the running thread. A key that
 /// is a user address (a futex) means that address in the running thread's
-/// program only (each program has its own address space); a kernel
-/// address (pipes, epoll) is the same object for every program.
+/// process only, since each process has its own address space. A kernel
+/// address (pipes, epoll) is the same object for every process.
 fn waits_on(t: &Threads, s: &Thread, key: u64) -> bool {
     let kernel_key = mmu::KERNEL_REGION.contains(&(key as usize));
     s.state == State::Blocked
@@ -396,8 +398,8 @@ pub fn wake(key: u64, max: usize) -> usize {
     woken
 }
 
-/// Moves up to `max` threads blocked on `from` to wait on `to` instead
-/// (longest waiters first), without waking them. Returns how many moved.
+/// Moves up to `max` threads blocked on `from` to wait on `to` instead,
+/// longest waiters first, without waking them. Returns how many moved.
 pub fn requeue(from: u64, to: u64, max: usize) -> usize {
     let t = threads();
     if from == to {
@@ -422,7 +424,8 @@ pub fn requeue(from: u64, to: u64, max: usize) -> usize {
     moved
 }
 
-/// Makes a blocked thread runnable: by [`wake`], or because its deadline passed.
+/// Makes a blocked thread runnable, by [`wake`] or because its deadline
+/// passed.
 fn resume(s: &mut Thread, timed_out: bool) {
     let w = s.wait.take().expect("blocked thread without a wait");
     s.state = State::Runnable;
@@ -466,8 +469,8 @@ fn resume(s: &mut Thread, timed_out: bool) {
 }
 
 /// The running thread exits (`exit`, not `exit_group`). Its clear-child-tid
-/// word is zeroed and futex-woken. When it was its program's last thread,
-/// the program ends with `status`.
+/// word is zeroed and futex-woken. When it was its process's last thread,
+/// the process ends with `status`.
 pub fn exit_current(status: u32) {
     let t = threads();
     let cur = t.current;
@@ -506,17 +509,18 @@ pub(crate) fn end_process(process: usize) {
     t.reschedule = true;
 }
 
-/// Called after every syscall handler: a restarted syscall that didn't block
-/// again is done, so its saved deadline no longer applies.
+/// Called after every syscall handler. A restarted syscall that didn't
+/// block again is done, so its saved deadline no longer applies.
 pub(crate) fn syscall_done() {
     let t = threads();
     t.slots[t.current].restart_deadline = None;
 }
 
-/// Called after a syscall handler, before devices are polled: a thread that
-/// blocked keeps its registers in its slot now, so a wake that comes before
-/// [`schedule_if_needed`] (a packet that readies its descriptor) changes
-/// them there (`resume`: restart or return value) and isn't overwritten.
+/// Called after a syscall handler, before devices are polled. A thread that
+/// blocked keeps its registers in its slot from now on. So a wake that
+/// comes before [`schedule_if_needed`] (a packet that readies its
+/// descriptor) changes them there (`resume`: restart or return value), and
+/// the change isn't overwritten.
 pub(crate) fn save_blocked(frame: &TrapFrame) {
     let t = threads();
     if t.slots[t.current].state != State::Blocked {
@@ -529,9 +533,9 @@ pub(crate) fn save_blocked(frame: &TrapFrame) {
     s.frame_saved = true;
 }
 
-/// Called after every syscall, and by the timer's interrupt ([`preempt`]):
-/// switches threads if the running one blocked, yielded or exited, or its
-/// slice is up while another can run; then arms the timer for the next
+/// Called after every syscall, and by the timer's interrupt ([`preempt`]).
+/// Switches threads if the running one blocked, yielded or exited, or its
+/// slice is up while another can run. Then arms the timer for the next
 /// preemption point. `frame` is the trap frame that will be restored.
 pub(crate) fn schedule_if_needed(frame: &mut TrapFrame) {
     loop {
@@ -554,10 +558,10 @@ pub(crate) fn schedule_if_needed(frame: &mut TrapFrame) {
     arm_timer();
 }
 
-/// Signals `bits` for process `process` (index) with pid `pid`
-/// ([`Process::raise`](crate::Process::raise)): for its main thread, else
-/// another. If the thread waits and doesn't block them, the wait ends:
-/// a syscall restarting on a wake runs again after the handler, any other
+/// Raises signals `bits` for process `process` (index) with pid `pid`
+/// ([`Process::raise`](crate::Process::raise)), for its main thread, else
+/// another. If the thread waits and doesn't block them, the wait ends. A
+/// syscall restarting on a wake runs again after the handler; any other
 /// returns `EINTR`.
 pub(crate) fn interrupt(process: usize, pid: u64, bits: u64) {
     let t = threads();
@@ -588,7 +592,6 @@ pub(crate) fn set_blocked(mask: u64) {
     t.slots[t.current].blocked = mask;
 }
 
-/// Wakes the blocked threads whose deadline has passed.
 fn wake_expired(t: &mut Threads, now: u64) {
     for s in t.slots.iter_mut() {
         if s.state == State::Blocked && s.wait.is_some_and(|w| w.deadline.is_some_and(|d| d <= now))
@@ -598,11 +601,11 @@ fn wake_expired(t: &mut Threads, now: u64) {
     }
 }
 
-/// The timer's interrupt from a program (`irq::handle`): threads whose
+/// The timer's interrupt from a program (`irq::handle`). Threads whose
 /// deadline passed wake, devices are polled if due, and the running thread
-/// gives way if its slice is up and another can run. This is what keeps a
-/// thread that computes (or spins, waiting for another) without making
-/// syscalls from starving the others.
+/// gives way if its slice is up and another can run. This keeps a thread
+/// that computes (or spins, waiting for another) without making syscalls
+/// from starving the others.
 pub(crate) fn preempt(frame: &mut TrapFrame) {
     wake_expired(threads(), clock::uptime_ns());
     subsystem::poll_devices_if_due();
@@ -668,16 +671,16 @@ fn switch_if_needed(frame: &mut TrapFrame) {
     }
 }
 
-/// The longest the subsystems act in a row while no thread can run,
-/// before the devices are polled ([`pick`]).
+/// The longest (ns) the subsystems act in a row while no thread can run,
+/// before the devices are polled.
 const BATCH_NS: u64 = 20_000_000;
 
-/// A deadline closer than this is just waited for, without asking idle
-/// subsystems (a program sleeping briefly isn't idle).
+/// A deadline closer than this (ns) is just waited for, without asking idle
+/// subsystems: a program sleeping briefly isn't idle.
 const IDLE_SOON_NS: u64 = 10_000_000;
 
 /// Chooses the next thread to run: round-robin after `cur` among runnable
-/// threads; waits for the earliest deadline if none is runnable.
+/// threads. If none is runnable, it waits for the earliest deadline.
 fn pick(cur: usize) -> usize {
     let t = threads();
     loop {
@@ -699,20 +702,18 @@ fn pick(cur: usize) -> usize {
         if subsystem::poll_devices() {
             continue;
         }
-        // Unless a deadline is about to pass, subsystems may act
-        // (start a process); they are asked again every IDLE_POLL_NS.
-        // At least that often also when deadlines keep coming soon (a
-        // program with a short timer in a loop would starve them).
+        // Unless a deadline is about to pass, subsystems may act (start a
+        // process); they are asked again every IDLE_POLL_NS. They're asked
+        // at least that often also when deadlines keep coming soon: a
+        // program with a short timer in a loop would starve them.
         static LAST_IDLE: AtomicU64 = AtomicU64::new(0);
         let overdue = now >= LAST_IDLE.load(Relaxed) + goals::IDLE_POLL_NS;
         if earliest.is_none_or(|d| d > now + IDLE_SOON_NS) || overdue {
             LAST_IDLE.store(now, Relaxed);
             if goals::idle() {
                 // More steps before the devices are polled, so what they
-                // queue for the outside (the action cache's lookups) goes
-                // in one round, not a round per step: until a thread can
-                // run, nothing moves, a thread's deadline comes, or BATCH_NS
-                // passed (devices wait meanwhile).
+                // queue for the outside (the action cache's lookups) goes in
+                // one round, not a round per step (`Subsystem::idle`).
                 let until = earliest.map_or(now + BATCH_NS, |d| d.min(now + BATCH_NS));
                 while !t.slots.iter().any(|s| s.state == State::Runnable)
                     && clock::uptime_ns() < until
@@ -746,9 +747,9 @@ fn pick(cur: usize) -> usize {
     }
 }
 
-/// Nothing can happen any more: with no thread left, every program has
-/// exited (or waits for a start that can't come); the kernel exits with
-/// its exit code (`Kernel::exit_code`). Otherwise threads are blocked for good.
+/// Nothing can happen any more. With no thread left, every process has
+/// exited (or waits for a start that can't come), and the kernel exits
+/// with its exit code. Otherwise threads are blocked for good.
 fn finish() -> ! {
     let t = threads();
     if t.slots.iter().all(|s| s.state == State::Free) {

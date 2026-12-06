@@ -1,26 +1,26 @@
-//! Signals delivered to a program's handlers, as Linux does on AArch64:
-//! the handler runs on the thread's stack, below an `rt_sigframe` holding
-//! the registers it interrupted (general and FP/SIMD), and returns
-//! through its restorer to `rt_sigreturn`, which puts them back.
+//! Signals delivered to a program's handlers, as Linux does on AArch64.
+//! The handler runs on the thread's stack, below an `rt_sigframe` holding
+//! the registers it interrupted (general and FP/SIMD). It returns through
+//! its restorer to `rt_sigreturn`, which puts them back.
 //!
 //! A process gets a signal only for an action it installed
 //! ([`Process::set_action`](crate::Process::set_action), from a
-//! harness's `rt_sigaction` that keeps them) and only from the kernel
+//! harness's `rt_sigaction` that keeps them), and only from the kernel
 //! ([`Process::raise`](crate::Process::raise): a child's end, `SIGCHLD`).
-//! Without a handler a raised signal does nothing (a default action
-//! isn't taken: no signal raised today ends a process by default).
+//! Without a handler a raised signal does nothing. A default action isn't
+//! taken: no signal raised today ends a process by default.
 //!
-//! The signal goes to the process's main thread (any other if that one
-//! ended). A wait it's in ends as a wake: a syscall that would restart
-//! on a wake (`epoll_pwait`) runs again after the handler, one that
-//! returns a value returns `EINTR`. While the handler runs, its signal
-//! and its action's mask are blocked for that thread; `rt_sigprocmask`
-//! changes nothing here.
+//! The signal goes to the process's main thread, or any other if that one
+//! ended. A wait it's in ends as a wake. A syscall that would restart on a
+//! wake (`epoll_pwait`) runs again after the handler; one that returns a
+//! value returns `EINTR`. While the handler runs, its signal and its
+//! action's mask are blocked for that thread; `rt_sigprocmask` changes
+//! nothing here.
 //!
-//! The handler returns to the action's restorer (`SA_RESTORER`, musl
-//! gives one), else to two instructions calling `rt_sigreturn` at the
-//! frame's end (glibc gives none on AArch64, where Linux returns through
-//! its vDSO, which purebin has no: a program's pages are all executable).
+//! The handler returns to the action's restorer (`SA_RESTORER`; musl gives
+//! one), else to two instructions calling `rt_sigreturn` at the frame's
+//! end. glibc gives none on AArch64, where Linux returns through its vDSO.
+//! purebin has no vDSO; a program's pages are all executable.
 //!
 //! Shortcuts: no `sigaltstack` (`SA_ONSTACK` runs on the thread's
 //! stack); the `siginfo` holds the signal's number only.
@@ -53,7 +53,8 @@ pub struct Action {
     pub mask: u64,
 }
 
-/// A process's actions, signal 1 to 64 (copied by `fork`, reset by `exec`).
+/// A process's actions for signals 1 to 64, copied by `fork` and reset by
+/// `exec`.
 #[derive(Clone, Copy)]
 pub struct Actions([Action; 64]);
 
@@ -88,7 +89,6 @@ impl fmt::Debug for Actions {
     }
 }
 
-/// The bit of signal `sig` in a mask.
 fn bit(sig: u32) -> u64 {
     1 << (sig - 1)
 }
@@ -109,9 +109,9 @@ impl Process {
         Ok(old)
     }
 
-    /// The kernel sends it signal `sig`: if it installed a handler for
-    /// it, the handler runs on one of its threads (the module docs).
-    /// Nothing happens otherwise, or if it isn't running.
+    /// The kernel sends it signal `sig`. If it installed a handler for it,
+    /// the handler runs on one of its threads. Nothing happens otherwise,
+    /// or if it isn't running.
     pub fn raise(&'static self, sig: u32) {
         if !(1..=64).contains(&sig) || !self.is_running() {
             return;
@@ -130,11 +130,14 @@ impl Process {
     }
 }
 
-// The frame, as Linux lays it out: `siginfo` (128 bytes), then the
-// `ucontext` (flags, link, stack, mask, padding, `sigcontext`: fault
-// address, x0..x30, sp, pc, pstate, then 4096 reserved bytes: an
-// `fpsimd_context` and an empty record ending them), then a frame record
-// (x29, x30) for unwinders; then the return trampoline.
+// The frame, as Linux lays it out:
+// - `siginfo` (128 bytes);
+// - the `ucontext`: flags, link, stack, mask, padding, and the
+//   `sigcontext` (fault address, x0..x30, sp, pc, pstate, then 4096
+//   reserved bytes holding an `fpsimd_context` and an empty record ending
+//   them);
+// - a frame record (x29, x30) for unwinders;
+// - the return trampoline.
 const UC: usize = 128;
 const UC_SIGMASK: usize = UC + 40;
 const SC: usize = UC + 176;
@@ -170,10 +173,10 @@ fn user_mut(va: u64, len: usize) -> Option<&'static mut [u8]> {
 }
 
 /// Runs the handler of signal `sig` on the running thread, whose
-/// registers are `frame` and whose blocked signals are `blocked`: the
-/// frame on its stack, `frame` set to enter the handler. Returns the
-/// signals blocked from now on; `None` if the frame couldn't be written
-/// (no stack left), and the process was ended.
+/// registers are `frame` and whose blocked signals are `blocked`. It writes
+/// the signal frame on the thread's stack and sets `frame` to enter the
+/// handler. Returns the signals blocked from now on. `None` if the frame
+/// couldn't be written (no stack left); the process was ended then.
 pub(crate) fn deliver(frame: &mut TrapFrame, sig: u32, blocked: u64) -> Option<u64> {
     let p = process::current_process();
     let action = {
@@ -252,8 +255,8 @@ pub(crate) fn deliver(frame: &mut TrapFrame, sig: u32, blocked: u64) -> Option<u
     Some(blocked | action.mask | own)
 }
 
-/// `rt_sigreturn()`: back from a handler, its frame at the stack
-/// pointer: the registers and blocked signals it holds come back.
+/// `rt_sigreturn()`: back from a handler, with its frame at the stack
+/// pointer. The registers and blocked signals the frame holds come back.
 /// `EFAULT` ends the process (`SIGSEGV`), as Linux would.
 pub fn rt_sigreturn(ctx: &mut Ctx<'_>) -> SysResult {
     let base = ctx.frame.sp;

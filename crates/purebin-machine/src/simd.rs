@@ -1,7 +1,7 @@
 //! FP/SIMD registers in the kernel. Traps don't save the program's
 //! FP/SIMD registers (q0..q31, FPCR, FPSR): the kernel builds for the
 //! soft-float target and normally never touches them. Kernel code that
-//! does use them (hardware SHA-256, see [`hash`](crate::hash)) runs inside
+//! does use them (hardware SHA-256 in [`hash`](crate::hash)) runs inside
 //! [`with`], which saves the program's registers around it.
 //!
 //! With the cargo feature `fp_every_trap` (`cargo xtask run --fp-save-always`),
@@ -9,7 +9,7 @@
 //! diagnostic. If a crash goes away with it, kernel code clobbering a
 //! program's registers is the suspect.
 
-/// q0..q31, FPCR, FPSR.
+/// The layout the assembly below writes: q0..q31, then FPCR and FPSR.
 #[repr(C, align(16))]
 #[derive(Clone, Copy)]
 pub(crate) struct FpState {
@@ -34,9 +34,8 @@ pub const EVERY_TRAP: bool = cfg!(feature = "fp_every_trap");
 #[unsafe(no_mangle)]
 pub(crate) static mut __purebin_trap_fp: FpState = FpState::ZERO;
 
-// The kernel is built soft-float and never touches FP/SIMD registers, so
-// while a trap is handled they still hold the program's values. Thread
-// switches and `with` save and restore them, here in assembly.
+// While a trap is handled, the FP/SIMD registers still hold the program's
+// values. Thread switches and `with` save and restore them here.
 core::arch::global_asm!(
     r#"
 .arch_extension fp
@@ -100,8 +99,8 @@ unsafe extern "C" {
 }
 
 /// Runs `f`, which may use FP/SIMD registers, keeping the program's intact.
-/// `f` must not block or switch threads (it runs between a trap and the
-/// return to the program).
+/// `f` must not block or switch threads: it runs between a trap and the
+/// return to the program.
 pub fn with<R>(f: impl FnOnce() -> R) -> R {
     if EVERY_TRAP {
         return f(); // saved at trap entry already

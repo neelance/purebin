@@ -1,16 +1,15 @@
 //! The ready-made syscall handlers of the subsystem crates
-//! (`purebin-posix`, `purebin-net`, ...), as strings: what stop reports
-//! suggest for an unimplemented syscall and the notes the syscall summary
-//! prints.
+//! (`purebin-posix`, `purebin-net`, ...), as strings. Stop reports suggest
+//! them for an unimplemented syscall, and the syscall summary prints their
+//! notes.
 //!
 //! Only strings: a function pointer here would link every ready-made
-//! handler (and what it uses) into every kernel, whether registered or
-//! not. The list is `ready_list.rs`; `crates/purebin-all` includes it too,
-//! with macros that check every path names a handler (`cargo xtask test`
-//! builds it).
+//! handler, and what it uses, into every kernel, whether registered or
+//! not. The list is `ready_list.rs`. `crates/purebin-all` includes it too,
+//! with macros that check every path names a handler; `cargo xtask test`
+//! builds it.
 
-/// A ready-made handler: which syscall it answers, its path (what to write
-/// in `p.syscall`), and its shortcut in one line.
+/// A ready-made handler for syscall `nr`.
 pub struct Ready {
     pub nr: usize,
     /// What to write in `p.syscall`, e.g. `purebin_posix::console::write`
@@ -19,8 +18,9 @@ pub struct Ready {
     /// For a bound handler, the line that creates its subsystem instance
     /// (e.g. `let fds = purebin_posix::fd::Fds::new(p);`); empty otherwise.
     pub needs: &'static str,
-    /// What it does and which shortcut it takes; printed in stop reports and
-    /// the syscall summary. Details are in the handler's doc comment.
+    /// What it does and which shortcut it takes, in one line, printed in
+    /// stop reports and the syscall summary. Details are in the handler's
+    /// doc comment.
     pub note: &'static str,
 }
 
@@ -32,7 +32,7 @@ macro_rules! r {
 }
 
 /// `b!(nr::READ, fds.read(), purebin_posix::fd::Fds, FDS, "note")`: a
-/// handler bound to a subsystem instance; `FDS` is the line that creates it.
+/// handler bound to a subsystem instance. `FDS` is the line that creates it.
 macro_rules! b {
     ($nr:expr, $var:ident . $method:ident (), $($ty:ident)::+, $needs:ident, $note:expr) => {
         Ready {
@@ -55,7 +55,7 @@ const SOCKETS: &str =
 
 use crate::nr;
 
-/// Every ready-made handler, with its shortcut.
+/// Every ready-made handler.
 #[rustfmt::skip]
 pub const ALL: &[Ready] = include!("ready_list.rs");
 
@@ -65,9 +65,9 @@ pub fn find(nr: usize) -> impl Iterator<Item = &'static Ready> {
     ALL.iter().filter(move |r| r.nr == nr)
 }
 
-/// The shortcut note for ready-made handler `path` registered for syscall
-/// `nr` (the same handler can mean different things for different syscalls,
-/// e.g. `purebin_posix::ignore`). `None` for custom handlers.
+/// The note for ready-made handler `path` registered for syscall `nr`. The
+/// same handler can mean different things for different syscalls (e.g.
+/// `purebin_posix::ignore`). `None` for custom handlers.
 pub fn note_for(nr: usize, path: &str) -> Option<&'static str> {
     ALL.iter()
         .find(|r| r.nr == nr && r.path == path && !r.note.is_empty())

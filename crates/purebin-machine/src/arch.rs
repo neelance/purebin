@@ -21,14 +21,15 @@ macro_rules! id_reg {
 }
 
 /// The CPU features programs may use, as Linux tells them (`AT_HWCAP`,
-/// `AT_HWCAP2`): derived from the ID registers as Linux does
+/// `AT_HWCAP2`). They are derived from the ID registers as Linux does
 /// (`arch/arm64/kernel/cpufeature.c`), so they are exactly what this CPU
 /// has: QEMU's emulated Cortex-A72, or the host's CPU under a hypervisor.
-/// Only features that need nothing from the kernel: not SVE or SME (their
-/// registers would need saving), pointer authentication, BTI or MTE (kernel
-/// setup), the event stream (not configured), `CPUID` (Linux emulates EL0
-/// reads of ID registers; we don't), nor RNDR (randomness the kernel doesn't
-/// control).
+///
+/// Only features that need nothing from the kernel are listed. Left out:
+/// SVE and SME (their registers would need saving); pointer
+/// authentication, BTI and MTE (they need kernel setup); the event stream
+/// (not configured); `CPUID` (Linux emulates EL0 reads of ID registers, we
+/// don't); RNDR (randomness the kernel doesn't control).
 pub fn hwcaps() -> (u64, u64) {
     let isar0 = id_reg!("id_aa64isar0_el1");
     let isar1 = id_reg!("id_aa64isar1_el1");

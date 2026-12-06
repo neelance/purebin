@@ -1,12 +1,12 @@
-//! Physical frame allocator and stage-1 page tables (4 KiB granule, 48-bit VA:
-//! four levels, as Linux on arm64 has by default; tcmalloc's reservations
-//! (workerd) go anywhere below 2^47).
+//! Physical frame allocator and stage-1 page tables: 4 KiB granule, 48-bit
+//! VA, four levels, as Linux on arm64 has by default. tcmalloc's
+//! reservations (workerd) go anywhere below 2^47.
 //!
-//! Each program has its own address space (TTBR0 table), and every one
+//! Each process has its own address space (TTBR0 table), and every one
 //! contains the kernel's identity map too. The kernel runs in the address
-//! space of the program whose thread trapped, so it reads and writes that
-//! program's memory directly through user virtual addresses. Switching
-//! programs switches TTBR0 ([`switch_space`]).
+//! space of the process whose thread trapped, so it reads and writes that
+//! process's memory directly through user virtual addresses. Switching
+//! processes switches TTBR0 ([`switch_space`]).
 //!
 //! | Virtual range               | Contents                                 |
 //! |-----------------------------|------------------------------------------|
@@ -77,10 +77,10 @@ pub const fn align_up(x: usize, a: usize) -> usize {
 }
 
 /// Freed frames, a bit per frame of RAM (set: free), in a segment tree
-/// (`bitmap-allocator`): neighbours freed apart are one run again, so a
-/// contiguous block can come from frames programs let go of. Frames
-/// never used are not in it (above `NEXT_FRAME`). Single core, and only
-/// the kernel touches it.
+/// (`bitmap-allocator`). Neighbours freed apart are one run again, so a
+/// contiguous block can come from frames programs let go of. Frames never
+/// used (above `NEXT_FRAME`) are not in it. Single core, and only the
+/// kernel touches it.
 static mut FREED: BitAlloc16M = BitAlloc16M::DEFAULT;
 /// Bytes free in [`FREED`].
 static FREED_BYTES: AtomicUsize = AtomicUsize::new(0);
@@ -100,8 +100,8 @@ fn frame_index(addr: usize) -> usize {
     (addr - RAM_START) / PAGE_SIZE
 }
 
-/// Returns a zeroed 4 KiB physical frame (identity-mapped, so also its
-/// kernel VA): a freed one if there is one, else the next never-used one.
+/// Returns a zeroed 4 KiB physical frame, identity-mapped, so also its
+/// kernel VA. A freed one if there is one, else the next never-used one.
 pub fn alloc_frame() -> usize {
     let frame = take_frames(1)
         .or_else(|| bump(PAGE_SIZE))
@@ -127,11 +127,11 @@ fn bump(size: usize) -> Option<usize> {
     Some(next)
 }
 
-/// `n` contiguous freed frames, if there's such a run (first fit). A
-/// run starts at a multiple of the largest power of two up to `n` frames
-/// (at most 2 MiB): the search walks the free frames of each candidate
-/// one by one, so unaligned it would walk every free frame before the
-/// run, and RAM freed page by page has hundreds of thousands.
+/// `n` contiguous freed frames, if there's such a run (first fit). A run
+/// starts at a multiple of the largest power of two up to `n` frames, at
+/// most 2 MiB. The search walks the free frames of each candidate one by
+/// one, so unaligned it would walk every free frame before the run, and
+/// RAM freed page by page has hundreds of thousands.
 fn take_frames(n: usize) -> Option<usize> {
     if FREED_BYTES.load(Ordering::Relaxed) < n * PAGE_SIZE {
         return None;
@@ -167,8 +167,8 @@ pub fn free_frame(frame: usize) {
 const BULK_HEADROOM: usize = 1 << 20;
 
 /// Returns `bytes` (rounded up to pages) of zeroed, physically contiguous
-/// memory, or `None` if that would leave less than 1 MiB free or no run
-/// is long enough: freed frames first (first fit), then never-used RAM.
+/// memory: freed frames first (first fit), then never-used RAM. `None` if
+/// that would leave less than `BULK_HEADROOM` (1 MiB) free or no run is long enough.
 pub fn alloc_contiguous(bytes: usize) -> Option<usize> {
     let size = align_up(bytes.max(1), PAGE_SIZE);
     if size.saturating_add(BULK_HEADROOM) > free_memory() {
@@ -199,7 +199,7 @@ pub fn free_contiguous(addr: usize, bytes: usize) {
 
 /// Grows a block from [`alloc_contiguous`] in place to `new_size` bytes, if
 /// it is still the most recent allocation and enough memory is left. The
-/// added bytes are zeroed. Returns false (and changes nothing) otherwise.
+/// added bytes are zeroed. Otherwise it returns false and changes nothing.
 pub fn extend_contiguous(addr: usize, old_size: usize, new_size: usize) -> bool {
     let (old, new) = (align_up(old_size, PAGE_SIZE), align_up(new_size, PAGE_SIZE));
     if addr + old != NEXT_FRAME.load(Ordering::Relaxed) || new < old {
@@ -216,20 +216,20 @@ pub fn extend_contiguous(addr: usize, old_size: usize, new_size: usize) -> bool 
 }
 
 /// How many holders each frame of RAM after the kernel image has, for
-/// frames that are shared: file contents ([`Bytes`](crate::Bytes): each
-/// handle holds every frame of its block) and their pages mapped into
-/// programs (each mapping holds one). Zero for a frame nobody counts (page
-/// tables, a program's private pages, the heap). Made when first needed,
-/// so a kernel that never shares a frame doesn't have it.
+/// frames that are shared. Those are file contents
+/// ([`Bytes`](crate::Bytes): each handle holds every frame of its block)
+/// and their pages mapped into programs (each mapping holds one). Zero for
+/// a frame nobody counts (page tables, a program's private pages, the
+/// heap). Made when first needed, so a kernel that never shares a frame
+/// doesn't have it.
 static COUNTS: AtomicUsize = AtomicUsize::new(0);
 
-/// The first frame after the kernel image (the kernel image's frames are
-/// never counted or freed).
+/// The first frame after the kernel image. The kernel image's frames are
+/// never counted or freed.
 fn first_counted() -> usize {
     align_up(&raw const __kernel_end as usize, PAGE_SIZE)
 }
 
-/// The count of `frame`, if it's one that can be counted.
 fn count_of(frame: usize) -> Option<&'static mut u16> {
     if frame < first_counted() || frame >= RAM_START + RAM_SIZE {
         return None;
@@ -247,15 +247,17 @@ fn count_of(frame: usize) -> Option<&'static mut u16> {
     Some(unsafe { &mut *(table as *mut u16).add((frame - RAM_START) / PAGE_SIZE) })
 }
 
-/// Adds a holder to `frame` (a frame of the kernel image: nothing to do).
+/// Adds a holder to `frame`. Nothing to do for a frame of the kernel
+/// image.
 pub fn hold_frame(frame: usize) {
     if let Some(c) = count_of(frame) {
         *c = c.checked_add(1).expect("a frame with 65535 holders");
     }
 }
 
-/// Takes a holder from `frame`; its count after (a frame of the kernel
-/// image: `u16::MAX`, never freed). The caller frees it at zero.
+/// Takes a holder from `frame` and returns its count after: `u16::MAX`
+/// for a frame of the kernel image, which is never freed. The caller frees
+/// it at zero.
 pub fn unhold_frame(frame: usize) -> u16 {
     match count_of(frame) {
         Some(c) => {
@@ -274,7 +276,7 @@ pub fn holders(frame: usize) -> u16 {
 }
 
 /// A page mapping `pa` went (unmapped, copied on write, its address space
-/// freed): a private page is freed, a shared one loses a holder and is
+/// freed). A private page is freed; a shared one loses a holder and is
 /// freed with its last.
 fn drop_page(entry: u64) {
     let frame = (entry & ADDR_MASK) as usize;
@@ -314,9 +316,9 @@ pub fn init() {
     ROOT.store(root, Ordering::Relaxed);
     TEMPLATE.store(root, Ordering::Relaxed);
 
-    // Kernel RAM in 2 MiB blocks (an L2 table per GiB, shared by every
-    // address space), so single pages can be left unmapped: the stacks'
-    // guards.
+    // Kernel RAM in 2 MiB blocks: an L2 table per GiB, shared by every
+    // address space. Single pages can then be left unmapped, for the
+    // stacks' guards.
     for i in RAM_L1 {
         let ram_l2 = alloc_frame();
         for (j, e) in table(ram_l2).iter_mut().enumerate() {
@@ -380,9 +382,9 @@ pub fn init() {
     }
 }
 
-/// The L1 entries for kernel RAM (under the root's first entry): their
-/// tables are the kernel's, shared by every address space (never copied
-/// or freed with one).
+/// The L1 entries for kernel RAM, under the root's first entry. Their
+/// tables are the kernel's, shared by every address space, never copied or
+/// freed with one.
 const RAM_L1: Range<usize> = KERNEL_REGION.start >> 30..KERNEL_REGION.end >> 30;
 
 /// The guard pages below the kernel's stacks (one, for now).
@@ -390,16 +392,16 @@ fn stack_guards() -> [usize; 1] {
     [trap::stack_guard()]
 }
 
-/// True if `addr` is in a kernel stack's guard page (a fault there is a
-/// kernel stack overflow).
+/// True if `addr` is in a kernel stack's guard page: a fault there is a
+/// kernel stack overflow.
 pub fn is_stack_guard(addr: usize) -> bool {
     stack_guards()
         .iter()
         .any(|&g| (g..g + PAGE_SIZE).contains(&addr))
 }
 
-/// Leaves the kernel RAM page at `addr` unmapped (splitting its 2 MiB
-/// block into pages first).
+/// Leaves the kernel RAM page at `addr` unmapped, splitting its 2 MiB
+/// block into pages first.
 fn unmap_kernel_page(ram_l2: usize, addr: usize) {
     let j = index(addr, 2);
     let e2 = table(ram_l2)[j];
@@ -477,9 +479,9 @@ fn next(entry: u64) -> Option<usize> {
     (entry & VALID != 0 && entry & TABLE_OR_PAGE != 0).then_some((entry & ADDR_MASK) as usize)
 }
 
-/// `f` with each L2 table of program pages under root table `root`
-/// (not the kernel's RAM; the first GiB's, with its device blocks, too)
-/// and the address its range starts at.
+/// Calls `f` with each L2 table of program pages under root table `root`,
+/// and the address its range starts at. That includes the first GiB's,
+/// with its device blocks, but not the kernel's RAM.
 fn user_l2_tables(root: usize, mut f: impl FnMut(usize, usize)) {
     for i0 in 0..512 {
         let Some(l1) = next(table(root)[i0]) else {
@@ -496,8 +498,8 @@ fn user_l2_tables(root: usize, mut f: impl FnMut(usize, usize)) {
     }
 }
 
-/// `f` with each L3 table of program pages under `root` and the address
-/// its range starts at.
+/// Calls `f` with each L3 table of program pages under `root`, and the
+/// address its range starts at.
 fn user_l3_tables(root: usize, mut f: impl FnMut(usize, usize)) {
     user_l2_tables(root, |base, l2| {
         for i2 in 0..512 {
@@ -509,8 +511,8 @@ fn user_l3_tables(root: usize, mut f: impl FnMut(usize, usize)) {
     });
 }
 
-/// The level-3 table for `va` under root table `root`, made (with the
-/// tables above it) if missing.
+/// The level-3 table for `va` under root table `root`, made with the
+/// tables above it if missing.
 fn l3_made_in(root: usize, va: usize) -> usize {
     next_table(
         next_table(next_table(root, index(va, 0)), index(va, 1)),
@@ -548,12 +550,13 @@ pub fn free_space(idx: usize) {
     s.lazy.len = 0;
 }
 
-/// A new address space sharing space `src`'s program pages, each copied
-/// on its first write in either ([`copy_on_write`]): `src`'s private
-/// pages become shared (read-only) there too. For a space no program
-/// runs in (a process's snapshot, [`Process::snapshot`](crate::process::Process::snapshot)):
-/// its table changes without TLB maintenance. The demand-zero regions are
-/// the same. Returns its number.
+/// A new address space sharing space `src`'s program pages, each copied on
+/// its first write in either ([`copy_on_write`]). `src`'s private pages
+/// become shared (read-only) there too. It's for a space no program runs
+/// in, a process's snapshot
+/// ([`Process::snapshot`](crate::process::Process::snapshot)), since its
+/// table changes without TLB maintenance. The demand-zero regions are the
+/// same. Returns its number.
 pub fn share_space(src: usize) -> usize {
     let idx = new_space();
     let (from, to) = (spaces()[src].root, spaces()[idx].root);
@@ -582,8 +585,8 @@ pub fn share_space(src: usize) -> usize {
 }
 
 /// A new address space with a copy of space `src`'s program pages
-/// (`fork`): private pages are copied now (no copy-on-write between
-/// processes yet), shared ones (embedded data) stay shared; the
+/// (`fork`). Private pages are copied now, not shared copy-on-write
+/// between running processes. Shared ones (embedded data) stay shared. The
 /// demand-zero regions are the same. Returns its number.
 pub fn copy_space(src: usize) -> usize {
     let idx = new_space();
@@ -612,8 +615,9 @@ pub fn copy_space(src: usize) -> usize {
     idx
 }
 
-/// Loads root table `root` into TTBR0. No ASIDs: forgets the old table's
-/// translations and any instructions cached for its addresses.
+/// Loads root table `root` into TTBR0. There are no ASIDs, so it forgets
+/// the old table's translations and any instructions cached for its
+/// addresses.
 fn switch_to_table(root: usize) {
     ROOT.store(root, Ordering::Relaxed);
     // SAFETY: `root` is a space's table, a copy of the kernel's template
@@ -635,7 +639,7 @@ fn switch_to_table(root: usize) {
 }
 
 /// Makes address space `idx` (from [`new_space`]) the current one: the
-/// program's pages that the CPU and the functions here see.
+/// one whose pages the CPU and the functions here see.
 pub fn switch_space(idx: usize) {
     let root = spaces()[idx].root;
     if ROOT.load(Ordering::Relaxed) == root {
@@ -646,10 +650,10 @@ pub fn switch_space(idx: usize) {
     switch_to_table(root);
 }
 
-/// Writes `value` at user address `va` of address space `space` (another
-/// process's: a fork child's tid, `CLONE_CHILD_SETTID`), through the same
-/// checks as the kernel's own writes: demand-zero pages are mapped, shared
-/// ones copied. False if `va` isn't mapped there.
+/// Writes `value` at user address `va` of another process's address space
+/// `space` (a fork child's tid, `CLONE_CHILD_SETTID`). It goes through the
+/// same checks as the kernel's own writes: demand-zero pages are mapped,
+/// shared ones copied. False if `va` isn't mapped there.
 pub fn write_user_u32(space: usize, va: usize, value: u32) -> bool {
     // SAFETY: single core; CURRENT_SPACE only changes in `switch_space`.
     let previous = unsafe { CURRENT_SPACE };
@@ -682,12 +686,11 @@ fn next_table(parent: usize, idx: usize) -> usize {
     }
 }
 
-/// The level-3 table for `va`, made (with the tables above it) if missing.
+/// The level-3 table for `va`, made with the tables above it if missing.
 fn l3_table_made(va: usize) -> usize {
     l3_made_in(ROOT.load(Ordering::Relaxed), va)
 }
 
-/// The level-3 table for `va`, if its tables exist.
 fn l3_table(va: usize) -> Option<usize> {
     let mut t = ROOT.load(Ordering::Relaxed);
     for level in 0..=2 {
@@ -721,10 +724,10 @@ pub fn map_user_page(va: usize) {
 }
 
 /// Maps user page `va` (page-aligned) to the physical frame `pa`, shared
-/// and read-only: the frame holds file contents that must never change (a
-/// program's code, a library): embedded in the kernel image, or a frame
-/// of [`Bytes`](crate::Bytes), which the mapping holds until it goes. The
-/// first write to the page, by the program or the kernel, gives it a
+/// and read-only. The frame holds file contents that must never change (a
+/// program's code, a library). It's embedded in the kernel image, or a
+/// frame of [`Bytes`](crate::Bytes), which the mapping holds until it goes.
+/// The first write to the page, by the program or the kernel, gives it a
 /// private copy ([`make_writable`]). Replaces whatever `va` mapped before.
 /// Callers must [`sync`] afterwards, as with [`map_user_page`].
 pub fn map_user_shared(va: usize, pa: usize) {
@@ -741,8 +744,8 @@ pub fn map_user_shared(va: usize, pa: usize) {
     SHARED_PAGES.fetch_add(1, Ordering::Relaxed);
 }
 
-/// Pages mapped shared so far, and how many of them were copied on write
-/// (for the summary).
+/// Pages mapped shared so far, and how many of them were copied on write,
+/// for the summary.
 pub static SHARED_PAGES: AtomicUsize = AtomicUsize::new(0);
 pub static COPIED_PAGES: AtomicUsize = AtomicUsize::new(0);
 
@@ -763,7 +766,7 @@ fn set_pte(va: usize, entry: u64) {
 }
 
 /// Unmaps the pages in `start..end` (page-aligned) that are mapped,
-/// freeing private ones (`munmap`); returns how many were mapped. Skips
+/// freeing private ones (`munmap`). Returns how many were mapped. Skips
 /// 2 MiB at a time where no page table exists. Demand-zero reservations
 /// stay: touching an unmapped page again gives a zero page.
 pub fn unmap_range(start: usize, end: usize) -> usize {
@@ -795,7 +798,6 @@ pub fn unmap_range(start: usize, end: usize) -> usize {
     freed
 }
 
-/// The level-3 entry for `va`, if its tables exist.
 fn pte(va: usize) -> Option<u64> {
     if !is_user_va(va) {
         return None;
@@ -824,7 +826,7 @@ pub fn make_writable(va: usize, len: usize) {
 }
 
 /// If `va`'s page is shared, replaces it with a private copy and returns
-/// true (a faulting write can be retried).
+/// true: a faulting write can be retried.
 pub fn copy_on_write(va: usize) -> bool {
     let page = align_down(va, PAGE_SIZE);
     let Some(entry) = pte(page).filter(|e| e & SHARED != 0) else {
@@ -835,16 +837,16 @@ pub fn copy_on_write(va: usize) -> bool {
     // SAFETY: both are whole frames of RAM, identity-mapped; `frame` is
     // fresh, so they don't overlap.
     unsafe { ptr::copy_nonoverlapping(old as *const u8, frame as *mut u8, PAGE_SIZE) };
-    // The page may hold code (a JIT's), and the frame other code before:
-    // instruction fetch sees the copy.
+    // The page may hold code (a JIT's), and the frame other code before,
+    // so instruction fetch must see the copy.
     sync_icache(frame, frame + PAGE_SIZE);
     set_pte(page, frame as u64 | USER_PAGE);
     COPIED_PAGES.fetch_add(1, Ordering::Relaxed);
     true
 }
 
-/// Replaces `va`'s page with a fresh zeroed one (a new anonymous mapping
-/// over a shared page: zeroing it in place would copy it first).
+/// Replaces `va`'s page with a fresh zeroed one, for a new anonymous
+/// mapping over a shared page: zeroing it in place would copy it first.
 pub fn replace_with_zero_page(va: usize) {
     let page = align_down(va, PAGE_SIZE);
     set_pte(page, alloc_frame() as u64 | USER_PAGE);
@@ -868,11 +870,11 @@ fn lazy() -> &'static mut LazyRegions {
     &mut spaces()[idx].lazy
 }
 
-/// Reserves `start..end` (page-aligned outwards) as demand-zero memory: pages
-/// are mapped (zeroed) on first access. Adjacent or overlapping reservations
-/// are merged. Pages already mapped keep their contents. Returns false (and
-/// reserves nothing) if the range overlaps the kernel's or exceeds the
-/// address space.
+/// Reserves `start..end` (page-aligned outwards) as demand-zero memory:
+/// pages are mapped, zeroed, on first access. Adjacent or overlapping
+/// reservations are merged. Pages already mapped keep their contents.
+/// Returns false, reserving nothing, if the range overlaps the kernel's or
+/// exceeds the address space.
 pub fn reserve_lazy(start: usize, end: usize) -> bool {
     let (start, end) = (align_down(start, PAGE_SIZE), align_up(end, PAGE_SIZE));
     let overlaps = |r: &Range<usize>| start < r.end && end > r.start;
@@ -901,8 +903,8 @@ pub fn is_lazy(va: usize) -> bool {
     l.ranges[..l.len].iter().any(|r| r.0 <= va && va < r.1)
 }
 
-/// If `va` is in a demand-zero region and not mapped yet, maps a zeroed page
-/// there and returns true (the faulting access can be retried).
+/// If `va` is in a demand-zero region and not mapped yet, maps a zeroed
+/// page there and returns true: the faulting access can be retried.
 pub fn fault_in(va: usize) -> bool {
     if is_user_mapped(va) || !is_lazy(va) {
         return false;
@@ -912,9 +914,9 @@ pub fn fault_in(va: usize) -> bool {
     true
 }
 
-/// Maps every not-yet-touched demand-zero page in `va..va+len`, so the kernel
-/// can access the range directly. Pages outside demand-zero regions are left
-/// alone (a later check reports them as unmapped).
+/// Maps every not-yet-touched demand-zero page in `va..va+len`, so the
+/// kernel can access the range directly. Pages outside demand-zero regions
+/// are left alone; a later check reports them as unmapped.
 pub fn fault_in_range(va: usize, len: usize) {
     let Some(end) = va.checked_add(len) else {
         return;
@@ -985,8 +987,8 @@ pub fn sync_icache(start: usize, end: usize) {
     unsafe { asm!("dsb ish", "ic iallu", "dsb ish", "isb", options(nostack)) };
 }
 
-/// Calls `op` with each data-cache line's address in `start..end` (none
-/// for an empty range: an empty slice's pointer is dangling).
+/// Calls `op` with each data-cache line's address in `start..end`. None
+/// for an empty range, whose pointer may be dangling (an empty slice's).
 fn each_dcache_line(start: usize, end: usize, op: impl Fn(usize)) {
     if start >= end {
         return;

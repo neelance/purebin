@@ -1,6 +1,6 @@
 //! The kernel's output: its exit code. The harness names where it comes
 //! from, once ([`Kernel::exit_code`](crate::Kernel::exit_code)): a
-//! [`Job`], a process or a graph (`purebin_run::evaluate`). The
+//! [`Job`], such as a process or a graph (`purebin_run::evaluate`). The
 //! kernel begins it at boot and exits with its code once that is known
 //! and nothing more can happen.
 //!
@@ -13,10 +13,10 @@
 //! ```
 //!
 //! A process and a graph meet only here: a process isn't a node of the
-//! graph. It starts when begun (at boot, or when its phase comes:
-//! [`phases`]), so what it mounts must be ready then; a program that
-//! waits for what the graph computes is a tool's run, and several runs
-//! whose codes combine are a graph (`purebin_run::graph::first_failure`): there
+//! graph. It starts when begun (at boot, or when its phase comes in
+//! [`phases`]), so what it mounts must be ready then. A program that waits
+//! for what the graph computes is a tool's run, and several runs whose
+//! codes combine are a graph (`purebin_run::graph::first_failure`). There
 //! is no implicit rule.
 
 use core::cell::Cell;
@@ -28,21 +28,20 @@ use crate::{kernel, process};
 /// The most phases one [`phases`] takes.
 pub const MAX: usize = 32;
 
-/// A job: something begun once that ends with a code (a process, a graph
-/// evaluated, [`phases`] of several). The kernel's exit code comes from
-/// one ([`Kernel::exit_code`](crate::Kernel::exit_code)), and a server is
-/// one ([`Kernel::serve`](crate::Kernel::serve)). Begun at boot, or when
-/// its phase comes; asked for its code whenever the kernel is idle.
+/// Something begun once that ends with a code: a process, a graph
+/// evaluated, [`phases`] of several. The kernel's exit code comes from one
+/// ([`Kernel::exit_code`](crate::Kernel::exit_code)), and a server is one
+/// ([`Kernel::serve`](crate::Kernel::serve)). It's begun at boot or when
+/// its phase comes, and asked for its code whenever the kernel is idle.
 pub trait Job {
-    /// Starts it: once, at boot after setup, or when its phase comes.
+    /// Called once.
     fn begin(&self);
     /// Its code, once known.
     fn status(&self) -> Option<u32>;
 }
 
-/// A process: started when begun (what it mounts must be ready: a
-/// process doesn't wait for the graph); its exit status once its run
-/// ended, [`EXIT_ABORTED`](crate::process::EXIT_ABORTED) for an aborted run.
+/// Its code is its exit status, or
+/// [`EXIT_ABORTED`](crate::process::EXIT_ABORTED) for an aborted run.
 impl Job for Process {
     fn begin(&self) {
         self.start();
@@ -53,13 +52,15 @@ impl Job for Process {
     }
 }
 
-/// `jobs` one after another, phases: each begins once the one before
-/// it has its code and `report(i, code)` ran for it (job `i`); the code
-/// is the last one's. One job is a report once its code is known (what
-/// a process read, a run's output). Outside the graph: what a later phase
-/// needs isn't evaluated before it begins, and a phase's code is final
-/// once reported. Phases of a version of an input (a `Timeline`) are
-/// inside the graph: `purebin_timeline::steps`.
+/// `jobs` one after another, as phases. Each begins once the one before it
+/// has its code and `report(i, code)` ran for it (job `i`). The code is the
+/// last one's. With one job, it's that job with a report once its code is
+/// known (what a process read, a run's output).
+///
+/// Phases are outside the graph: what a later phase needs isn't evaluated
+/// before it begins, and a phase's code is final once reported. Phases of
+/// versions of an input (a `Timeline`) are inside the graph:
+/// `purebin_timeline::steps`.
 pub fn phases(
     jobs: &[&'static dyn Job],
     report: impl Fn(usize, u32) + 'static,
@@ -79,9 +80,9 @@ pub fn phases(
     })
 }
 
-/// How many phases began after the first ([`phases`]): asking the exit
-/// code may begin the next phase, which is progress (the kernel doesn't
-/// report a deadlock between phases).
+/// How many phases began after the first. Asking for the exit code may
+/// begin the next phase, which is progress: the kernel doesn't report a
+/// deadlock between phases.
 static PHASES_BEGUN: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) fn phases_begun() -> usize {

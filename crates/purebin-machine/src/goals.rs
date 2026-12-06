@@ -1,8 +1,8 @@
-//! The kernel's goals and its idle loop: what the harness named
-//! ([`Kernel::exit_code`](crate::Kernel::exit_code), [`Kernel::serve`](crate::Kernel::serve)), begun at
-//! boot, and what happens while no thread can run. A graph is evaluated
-//! by a subsystem (`purebin_run::graph`), like any other work outside
-//! syscalls.
+//! The kernel's goals and its idle loop. The goals are what the harness
+//! named ([`Kernel::exit_code`](crate::Kernel::exit_code),
+//! [`Kernel::serve`](crate::Kernel::serve)), begun at boot. The idle loop
+//! is what happens while no thread can run. A graph is evaluated by a
+//! subsystem (`purebin_run::graph`), like any other work outside syscalls.
 
 use core::ptr::{addr_of, addr_of_mut};
 use core::{fmt, ptr};
@@ -11,9 +11,8 @@ use crate::exit_code;
 use crate::kernel::get;
 use crate::subsystem::subsystems;
 
-/// Panics at boot if the harness made processes but named nothing:
-/// no exit code ([`Kernel::exit_code`](crate::Kernel::exit_code)), nothing served
-/// ([`Kernel::serve`](crate::Kernel::serve)), so nothing would ever run.
+/// Panics at boot if the harness made processes but named no job (no exit
+/// code, nothing served), so nothing would ever run.
 pub(crate) fn check_goals() {
     let k = get();
     assert!(
@@ -22,23 +21,21 @@ pub(crate) fn check_goals() {
     );
 }
 
-/// Begins what the harness named ([`Job::begin`](crate::exit_code::Job::begin)): at boot,
-/// once setup is done.
+/// Begins the harness's jobs, at boot once setup is done.
 pub(crate) fn begin() {
     for &s in get().jobs.as_slice() {
         s.begin();
     }
 }
 
-/// The kernel's exit status once nothing can run any more: its exit code
-/// ([`Kernel::exit_code`](crate::Kernel::exit_code); `None`: not known, a process never ran); 0
-/// without one.
+/// The kernel's exit status once nothing can run any more: its exit code's,
+/// or 0 without one. `None` if it isn't known (a process never ran).
 pub(crate) fn final_status() -> Option<u32> {
     get().result.map_or(Some(0), |c| c.status())
 }
 
 /// Tells `each` why the subsystems can't reach what they keep ready
-/// ([`Subsystem::failed`](crate::Subsystem::failed)): what keeps the exit
+/// ([`Subsystem::failed`](crate::Subsystem::failed)), which keeps the exit
 /// code from being known.
 pub(crate) fn failures(each: &mut dyn FnMut(fmt::Arguments<'_>)) {
     for s in subsystems() {
@@ -46,13 +43,14 @@ pub(crate) fn failures(each: &mut dyn FnMut(fmt::Arguments<'_>)) {
     }
 }
 
-/// How often idle subsystems are asked again while the CPU has nothing to do.
+/// How often (ns) idle subsystems are asked again while the CPU has nothing
+/// to do.
 pub const IDLE_POLL_NS: u64 = 100_000_000;
 
-/// While no thread can run: asks the subsystems to act (see
-/// [`Subsystem::idle`]: the graph's evaluator takes a step), else, the
-/// exit code being known, exits with it (asking it may begin its next
-/// phase). True if something was done.
+/// While no thread can run: asks the subsystems to act
+/// ([`Subsystem::idle`]; the graph's evaluator takes a step). If none does
+/// and the exit code is known, it exits with it. Asking for the exit code
+/// may begin its next phase. True if something was done.
 pub(crate) fn idle() -> bool {
     // SAFETY: one CPU; hooks are only added, never removed.
     for hook in unsafe { (*addr_of!(IDLE_HOOKS)).iter().flatten() } {
@@ -61,13 +59,13 @@ pub(crate) fn idle() -> bool {
     subsystems().any(|s| s.idle()) || exit_code_known()
 }
 
-/// Code run whenever the kernel is idle (see [`at_idle`]).
 static mut IDLE_HOOKS: [Option<fn()>; 4] = [None; 4];
 
-/// Runs `hook` whenever no thread can run, before the subsystems act:
-/// nothing is in flight then (no handler, no subsystem acting), so what it
-/// frees can't be in use (e.g. views of trees replaced meanwhile, which a
-/// handler may still have been reading). Once per hook; at most four.
+/// Runs `hook` whenever no thread can run, before the subsystems act.
+/// Nothing is in flight then (no handler, no subsystem acting), so what it
+/// frees can't be in use, e.g. views of trees replaced meanwhile that a
+/// handler may still have been reading. A hook added twice runs once; at
+/// most four.
 pub fn at_idle(hook: fn()) {
     // SAFETY: one CPU, and the kernel never runs concurrently with itself.
     let hooks = unsafe { &mut *addr_of_mut!(IDLE_HOOKS) };
@@ -80,10 +78,11 @@ pub fn at_idle(hook: fn()) {
         .expect("at_idle: at most four hooks") = Some(hook);
 }
 
-/// The exit code is known and nothing more can happen: the kernel's output
-/// is there, so it exits with it, whatever else still runs or watches (a
-/// server, a run watching its inputs), once no subsystem holds the exit
-/// ([`Subsystem::holds_exit`]: writes to the host in flight).
+/// Once the exit code is known, the kernel's output is there: it exits with
+/// it, whatever else still runs or watches (a server, a run watching its
+/// inputs). It waits only while a subsystem holds the exit
+/// ([`Subsystem::holds_exit`]: writes to the host in flight). True if a
+/// phase began.
 fn exit_code_known() -> bool {
     let before = exit_code::phases_begun();
     match get().result.and_then(|c| c.status()) {
@@ -92,9 +91,8 @@ fn exit_code_known() -> bool {
     }
 }
 
-/// True if a subsystem keeps the kernel running (see
-/// [`Subsystem::keeps_alive`]: the graph's evaluator while a node waits
-/// for something outside).
+/// True if a subsystem keeps the kernel running ([`Subsystem::keeps_alive`]),
+/// e.g. the graph's evaluator while a node waits for something outside.
 pub(crate) fn kept_alive() -> bool {
     subsystems().any(|s| s.keeps_alive())
 }

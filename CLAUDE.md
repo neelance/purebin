@@ -452,8 +452,8 @@ every `.purebin_*` section once per kernel (`Records`).
   Open files don't block at all: they return `EAGAIN`, and the descriptor
   layer (`purebin_posix::fd::Open::or_wait`) blocks on `ready_key()` unless
   `O_NONBLOCK`; whatever changes a file's readiness wakes `ready_key()`.
-- An address space per program (`mmu::new_space`/`switch_space`); the kernel
-  runs in the trapping program's and reads user memory through user VAs,
+- An address space per process (`mmu::new_space`/`switch_space`); the kernel
+  runs in the trapping process's and reads user memory through user VAs,
   but always validate with `Ctx::user_bytes` etc. first.
 - RAM is 8 GiB (`mmu::RAM_SIZE`, must match xtask's `-m 8G`). Pages of
   embedded binaries are shared read-only (software bit `SHARED` in the

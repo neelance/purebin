@@ -9,8 +9,8 @@ use crate::signal::Actions;
 use crate::trap::TrapFrame;
 use crate::{Bytes, Process, arch, klog, process, subsystem, syscall};
 
-/// The first program's process id (also its main thread's id); later
-/// programs get the next free ids.
+/// The first process's id, also its main thread's id. Later processes get
+/// the next free ids.
 pub const PID: u64 = 1;
 
 /// How far the program break may grow past the end of the image.
@@ -20,8 +20,8 @@ pub const MMAP_BASE: usize = 0x20_0000_0000;
 
 /// Load address for position-independent (static-pie) executables.
 pub const PIE_BASE: usize = 0x10_0000_0000;
-/// Load address for the dynamic loader of a dynamically linked program
-/// (between the program and the anonymous mappings at `MMAP_BASE`).
+/// Load address for the dynamic loader of a dynamically linked program,
+/// between the program and the anonymous mappings at `MMAP_BASE`.
 pub const INTERP_BASE: usize = 0x18_0000_0000;
 /// Top of the program's stack (exclusive).
 pub const STACK_TOP: usize = 0x7f_ffff_f000;
@@ -63,17 +63,17 @@ pub struct ProcessInfo {
     /// Lowest mapped stack address.
     pub stack_bottom: usize,
     /// How far the program break may grow (exclusive): `image_end` plus
-    /// [`BRK_MAX`], or less if the kernel's
-    /// device or RAM region comes first.
+    /// [`BRK_MAX`], or less if the kernel's device or RAM region comes
+    /// first.
     pub brk_end: usize,
     /// Current program break (starts at `image_end`).
     pub brk: usize,
     /// Next address for an anonymous `mmap` without `MAP_FIXED`.
     pub mmap_next: usize,
-    /// The program read the host's real time (`clock_gettime_host`):
+    /// The program read the host's real time (`clock_gettime_host`), so
     /// absolute `CLOCK_REALTIME` timeouts are on that clock too.
     pub host_clock: bool,
-    /// Its signals' actions ([`signal`](crate::signal)).
+    /// Its signals' actions.
     pub signals: Actions,
 }
 
@@ -125,12 +125,14 @@ struct Loaded {
 }
 
 /// Maps one `PT_LOAD` segment: file bytes `offset..offset+filesz` at
-/// `start`, zeros up to `end`. If the ELF's bytes are page-aligned
-/// (`purebin_machine::include_aligned!`, a file in frames: [`Bytes::frame_at`](crate::Bytes::frame_at)),
-/// every page that lies entirely in the file's bytes is mapped to those
-/// bytes themselves, shared and copy-on-write (as Linux maps a file's
-/// pages; the mapping holds them); only pages with `.bss` in them, or past
-/// the file's end, get RAM of their own and a copy.
+/// `start`, zeros up to `end`.
+///
+/// If the ELF's bytes are page-aligned (`purebin_machine::include_aligned!`,
+/// or a file in frames: [`Bytes::frame_at`](crate::Bytes::frame_at)), every
+/// page that lies entirely in the file's bytes is mapped to those bytes
+/// themselves, shared and copy-on-write, as Linux maps a file's pages. The
+/// mapping holds them. Only pages with `.bss` in them, or past the file's
+/// end, get RAM of their own and a copy.
 fn map_segment(file: &Bytes, start: usize, offset: usize, filesz: usize, end: usize) {
     let elf = file.as_slice();
     // ELF lays segments out so that offset and address agree modulo the
@@ -245,11 +247,12 @@ fn load(file: &Bytes, bias: usize, what: &str) -> Loaded {
     }
 }
 
-/// Loads program `p` into the current address space (its own) and builds
-/// its stack; returns the registers it starts with. A dynamically linked
-/// program names its dynamic loader in `PT_INTERP`; a subsystem must
-/// provide that file (`purebin_posix::fs::Files` does), and the kernel loads it too
-/// and starts there, as Linux does.
+/// Loads process `p`'s program into the current address space (its own)
+/// and builds its stack. Returns the registers it starts with.
+///
+/// A dynamically linked program names its dynamic loader in `PT_INTERP`.
+/// A subsystem must provide that file (`purebin_posix::fs::Files` does);
+/// the kernel loads it too and starts there, as Linux does.
 pub(crate) fn load_program(p: &'static Process, file: &Bytes) -> TrapFrame {
     let elf = file.as_slice();
     let (argv, own_envp) = {
@@ -335,8 +338,8 @@ pub(crate) fn load_program(p: &'static Process, file: &Bytes) -> TrapFrame {
     let mut stack = StackWriter { sp: STACK_TOP };
     let random = stack.push_bytes(&AT_RANDOM_BYTES);
     let platform = stack.push_cstr("aarch64");
-    // The strings back to back, the first lowest: each one's address is the
-    // last one's plus its length and NUL (written below, no table).
+    // The strings back to back, the first lowest. Each one's address is the
+    // last one's plus its length and NUL, so no table is needed.
     for a in argv.iter().rev() {
         stack.push_cstr(a);
     }
@@ -431,8 +434,8 @@ struct Module {
 
 const MAX_MODULES: usize = 32;
 
-/// A program's modules (each program has its own address space, so its own
-/// addresses).
+/// A process's modules. Each process has its own address space, so its own
+/// addresses.
 #[derive(Clone)]
 pub(crate) struct Modules([Option<Module>; MAX_MODULES]);
 
@@ -454,8 +457,8 @@ impl Modules {
     }
 }
 
-/// The current program's modules (none before a program exists, or while
-/// its state is in use: reports then just leave them out).
+/// The current process's modules. `None` before a process exists, or while
+/// its state is in use: reports then leave them out.
 fn modules() -> Option<StateRef<'static, [Option<Module>; MAX_MODULES]>> {
     process::try_current_process()?
         .try_state()
@@ -489,7 +492,7 @@ pub fn add_module(path: &[u8], base: usize, start: usize, end: usize) {
 }
 
 /// An address for a report: `0x2000123456`, followed by
-/// ` (libc.so.6+0x23456)` if it is in a module (see [`add_module`]).
+/// ` (libc.so.6+0x23456)` if it is in a module ([`add_module`]).
 /// `cargo xtask` adds the function name from that file's symbols.
 pub struct Addr(pub u64);
 

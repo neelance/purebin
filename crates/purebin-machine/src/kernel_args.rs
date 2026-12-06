@@ -1,24 +1,26 @@
 //! Kernel arguments: named values given when the kernel is started, for
-//! inputs that must not change the kernel image (a git commit to check
-//! out: a new image would miss every cached run).
+//! inputs that must not change the kernel image. A git commit to check out
+//! is one: a new image would miss every cached run.
 //!
 //! ```ignore
 //! let rev = purebin_machine::kernel_arg!("rev").unwrap_or("master");
 //! let rev = purebin_machine::kernel_arg!("rev", tracked).unwrap_or("master"); // see below
 //! ```
 //!
-//! `cargo xtask run <program> rev=main` passes them; xtask accepts only
+//! `cargo xtask run <program> rev=main` passes them. xtask accepts only
 //! names the kernel declares (records in its `.purebin_kernel_args`
-//! section) and gives them to QEMU's fw_cfg device as the file
+//! section). It gives them to QEMU's fw_cfg device as the file
 //! `opt/purebin/args`, one `name=value` line each, which the kernel reads
-//! over MMIO. What a value means is the harness's code. The values given
-//! aren't part of the kernel's identity, but they are part of every cached
-//! run's key (`purebin_cache`), as they may change what a run
-//! does: unless declared `tracked`, `kernel_arg!("rev", tracked)`, for a
-//! value that reaches runs only through tracked inputs (a git checkout's
-//! tree, whose reads are in the key): then cached runs are shared across
-//! its values. `xtask test` passes none: a harness's default is
-//! what its test checks.
+//! over MMIO. What a value means is the harness's code.
+//!
+//! The values given aren't part of the kernel's identity, but they are part
+//! of every cached run's key (`purebin_cache`), as they may change what a
+//! run does. The exception is an argument declared `tracked`,
+//! `kernel_arg!("rev", tracked)`: its value reaches runs only through
+//! tracked inputs (a git checkout's tree, whose reads are in the key), so
+//! cached runs are shared across its values.
+//!
+//! `xtask test` passes none: a harness's default is what its test checks.
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -33,8 +35,8 @@ pub struct KernelArg {
 }
 
 impl KernelArg {
-    /// The record for argument `name` (at most 31 bytes: letters, digits,
-    /// `-` and `_`).
+    /// The record for argument `name`: at most 31 bytes of letters, digits,
+    /// `-` and `_`.
     pub const fn new(name: &str) -> KernelArg {
         let n = name.as_bytes();
         assert!(
@@ -64,8 +66,8 @@ impl KernelArg {
         given().iter().find(|(n, _)| *n == name).map(|(_, v)| *v)
     }
 
-    /// As [`get`](Self::get), for an argument declared `tracked`: left out
-    /// of cached runs' keys ([`keyed`]).
+    /// As [`get`](Self::get), for an argument declared `tracked`, which
+    /// [`keyed`] leaves out.
     pub fn get_tracked(&'static self) -> Option<&'static str> {
         // SAFETY: one CPU, and the kernel never runs concurrently with itself.
         unsafe { (*core::ptr::addr_of_mut!(TRACKED)).push(self.name()) };
@@ -73,7 +75,7 @@ impl KernelArg {
     }
 }
 
-/// Arguments declared `tracked` (as their code ran).
+/// Arguments declared `tracked`, recorded as their declarations run.
 static mut TRACKED: Vec<&'static str> = Vec::new();
 
 /// The arguments given at boot that are part of cached runs' keys: all
@@ -90,11 +92,9 @@ pub fn keyed() -> Vec<String> {
     keyed
 }
 
-/// Declares a kernel argument named `$name` and returns its value
-/// (`Option<&'static str>`: `None` if it wasn't given). Its value is part
-/// of every cached run's key, unless declared `kernel_arg!("rev",
-/// tracked)`: it reaches runs only through tracked inputs. See
-/// [`kernel_args`](crate::kernel_args).
+/// Declares a kernel argument named `$name` and returns its value, `None`
+/// if it wasn't given. Its value is part of every cached run's key, unless
+/// declared `kernel_arg!("rev", tracked)` ([`kernel_args`](crate::kernel_args)).
 #[macro_export]
 macro_rules! kernel_arg {
     ($name:literal) => {{
@@ -115,7 +115,7 @@ macro_rules! kernel_arg {
     }};
 }
 
-/// The arguments given (read once from fw_cfg).
+/// The arguments given, read once from fw_cfg.
 fn given() -> &'static [(&'static str, &'static str)] {
     static mut GIVEN: Option<&'static [(&'static str, &'static str)]> = None;
     // SAFETY: one CPU, and the kernel never runs concurrently with itself.
@@ -133,8 +133,8 @@ fn given() -> &'static [(&'static str, &'static str)] {
     }
 }
 
-/// A file xtask gives the kernel through fw_cfg (`opt/purebin/...`),
-/// like the arguments: how this run is set up, e.g. the network
+/// A file xtask gives the kernel through fw_cfg (`opt/purebin/...`), like
+/// the arguments. It says how this boot is set up, e.g. the network
 /// (`purebin-net`). `None` if there is none.
 #[doc(hidden)]
 pub fn from_host(name: &[u8]) -> Option<Vec<u8>> {

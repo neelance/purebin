@@ -3,11 +3,11 @@
 //!
 //! With the CPU's SHA-2 instructions (found in `ID_AA64ISAR0_EL1`; QEMU's
 //! `cortex-a72` and Apple's chips have them), the block function below
-//! does the work, inside [`simd::with`] since it uses
-//! vector registers. Without them, the `sha2` crate does (its software
-//! backend: on bare metal it can't detect the CPU's features itself, and
-//! forcing its hardware backend would enable vector instructions in the
-//! whole kernel). Debug builds check once that both agree.
+//! does the work, inside [`simd::with`] since it uses vector registers.
+//! Without them, the `sha2` crate's software backend does. On bare metal
+//! the crate can't detect the CPU's features itself, and forcing its
+//! hardware backend would enable vector instructions in the whole kernel.
+//! Debug builds check once that both agree.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -129,8 +129,8 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     h.finish()
 }
 
-/// True if the CPU has SHA-256 instructions (checked once; in debug
-/// builds, also checked against the `sha2` crate).
+/// True if the CPU has SHA-256 instructions. Checked once; debug builds
+/// then also check the instructions against the `sha2` crate.
 fn has_sha2_instructions() -> bool {
     static KNOWN: AtomicU8 = AtomicU8::new(0); // 0: not yet, 1: no, 2: yes
     match KNOWN.load(Relaxed) {
@@ -181,11 +181,11 @@ fn self_check() {
     }
 }
 
-/// The SHA-256 block function with the CPU's SHA-2 instructions (in
-/// assembly: enabling vector features for a Rust function isn't allowed
-/// on the soft-float target). The same steps as the `sha2` crate's
-/// `aarch64` backend (MIT/Apache-2.0, itself adapted from mbedtls).
-/// Uses v0..v5 and v16..v19: call it inside `simd::with`.
+/// The SHA-256 block function with the CPU's SHA-2 instructions. It's in
+/// assembly because enabling vector features for a Rust function isn't
+/// allowed on the soft-float target. It takes the same steps as the `sha2`
+/// crate's `aarch64` backend (MIT/Apache-2.0, itself adapted from mbedtls).
+/// It uses v0..v5 and v16..v19: call it inside `simd::with`.
 unsafe fn compress(state: &mut [u32; 8], blocks: &[[u8; 64]]) {
     // SAFETY: `state` is 8 words and `blocks` `len` whole 64-byte blocks,
     // what the assembly reads and writes; the caller saved the FP/SIMD

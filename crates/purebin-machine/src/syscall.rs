@@ -14,7 +14,8 @@ pub const TRACE: bool = cfg!(feature = "trace");
 /// Exit code when the program makes a syscall nobody implemented (strict mode).
 pub const EXIT_UNIMPLEMENTED: u32 = 102;
 
-/// A Linux error number; handlers return `Err(Errno::...)` and the program sees `-errno`.
+/// A Linux error number. Handlers return `Err(Errno::...)`, and the program
+/// sees `-errno`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Errno(pub u32);
 
@@ -60,9 +61,9 @@ pub type Handler = fn(&mut Ctx<'_>, [u64; 6]) -> SysResult;
 /// What [`Process::syscall`](crate::Process::syscall) accepts: a `fn` or a
 /// closure that is `Copy` and captures at most 16 bytes, e.g. a `&'static`
 /// subsystem instance. Subsystems' methods like `fds.read()` return one.
-/// (A trait alias: implemented for every such closure.) Not a wrapper
-/// type: a separate `Bound` type with `impl IntoHandler` broke closure
-/// type inference in every kernel.
+/// It's a trait alias, implemented for every such closure. A wrapper type
+/// (a `Bound` with `impl IntoHandler`) would break closure type inference
+/// in every kernel.
 pub trait HandlerFn: Fn(&mut Ctx<'_>, [u64; 6]) -> SysResult + Copy + 'static {}
 impl<F: Fn(&mut Ctx<'_>, [u64; 6]) -> SysResult + Copy + 'static> HandlerFn for F {}
 
@@ -81,10 +82,10 @@ impl Ctx<'_> {
     }
 
     /// For a case the handler deliberately doesn't support (a kernel
-    /// limitation, not a program mistake): logs an `UNSUPPORTED` line with the
-    /// call site and returns `err` for the handler to return. Without this, the
-    /// program would only see an error code and might report something
-    /// unrelated (e.g. SQLite's "disk I/O error").
+    /// limitation, not a program mistake). Logs an `UNSUPPORTED` line with
+    /// the call site and returns `err` for the handler to return. Without
+    /// this, the program would only see an error code and might report
+    /// something unrelated (e.g. SQLite's "disk I/O error").
     ///
     /// `ctx.unsupported(Errno::EINVAL, format_args!("command {cmd}"))`
     pub fn unsupported(&self, err: Errno, what: fmt::Arguments<'_>) -> Errno {
@@ -153,8 +154,8 @@ impl Ctx<'_> {
         Ok(unsafe { slice::from_raw_parts_mut(ptr as *mut u8, len as usize) })
     }
 
-    /// A NUL-terminated string from the program (without the NUL), at most
-    /// `max` bytes; longer is `ENAMETOOLONG` (the errno Linux uses for paths).
+    /// A NUL-terminated string from the program, without the NUL. Longer
+    /// than `max` bytes is `ENAMETOOLONG`, the errno Linux uses for paths.
     pub fn user_cstr(&self, ptr: u64, max: usize) -> Result<&'static [u8], Errno> {
         let mut len = 0;
         loop {
@@ -187,10 +188,10 @@ impl Ctx<'_> {
     }
 
     /// Blocks the calling thread once this handler returns, until
-    /// [`thread::wake`]`(key, n)` or the `deadline`
-    /// (nanoseconds since boot, see [`uptime_ns`](crate::clock::uptime_ns)).
-    /// Other threads run meanwhile. On timeout the program sees what the
-    /// handler returned; when woken, see [`OnWake`].
+    /// [`thread::wake`]`(key, n)` or the `deadline` (ns since boot,
+    /// [`uptime_ns`](crate::clock::uptime_ns)). Other threads run
+    /// meanwhile. On timeout the program sees what the handler returned;
+    /// when woken, what `on_wake` says.
     ///
     /// ```ignore
     /// ctx.block(addr, deadline, OnWake::Return(0));
@@ -201,7 +202,7 @@ impl Ctx<'_> {
     }
 
     /// Like [`block`](Self::block), for a wait only the host can end (data
-    /// from a device, e.g. a connection to the host): while a thread waits
+    /// from a device, e.g. a connection to the host). While a thread waits
     /// like this, the kernel keeps polling devices instead of reporting a
     /// deadlock.
     pub fn block_for_host(&mut self, key: u64, deadline: Option<u64>, on_wake: OnWake) {
@@ -213,13 +214,13 @@ impl Ctx<'_> {
         thread::yield_now();
     }
 
-    /// The calling thread's id (1 for the main thread, which is also the pid).
+    /// The calling thread's id. The main thread's is the pid.
     pub fn tid(&self) -> u64 {
         thread::current_tid()
     }
 
-    /// Facts about the loaded program, exclusively while the returned
-    /// guard lives (don't keep it across other calls into the kernel).
+    /// Facts about the loaded program, exclusively while the returned guard
+    /// lives. Don't keep it across other calls into the kernel.
     pub fn process(&mut self) -> process::StateRef<'static, process::ProcessInfo> {
         process::current_process().state().map(|s| &mut s.process)
     }
@@ -231,8 +232,8 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
         frame.x[0], frame.x[1], frame.x[2], frame.x[3], frame.x[4], frame.x[5],
     ];
     let pc = frame.pc - 4; // ELR points after the SVC
-    // The program's state is borrowed briefly, never across the handler
-    // (which may use it too).
+    // The program's state is borrowed briefly, never across the handler,
+    // which may use it too.
     let p = process::current_process();
     let program = p.program();
     let handler = p.state().image().syscalls.get(nr).copied().flatten();
@@ -308,20 +309,20 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
 
 static mut AFTER_SYSCALL: Option<(fn(usize), usize)> = None;
 
-/// Calls `f(arg)` once the running syscall's handler has returned and
-/// its result is in the thread's registers, which are saved in its slot
-/// if it blocked: then every thread of the process has its registers
-/// there (what [`Process::snapshot`](crate::process::Process::snapshot)
-/// needs). Before devices are polled or another thread runs. Once.
+/// Calls `f(arg)` once, after the running syscall's handler has returned,
+/// before devices are polled or another thread runs. By then the result is
+/// in the thread's registers, saved in its slot if it blocked, so every
+/// thread of the process has its registers there. That's what
+/// [`Process::snapshot`](crate::process::Process::snapshot) needs.
 pub fn after_this_syscall(f: fn(usize), arg: usize) {
     // SAFETY: one CPU; the kernel never runs concurrently with itself.
     unsafe { AFTER_SYSCALL = Some((f, arg)) };
 }
 
-/// How a registered handler is written in `p.syscall`: its path, except
-/// that a subsystem's bound handler, whose type is the closure
-/// `purebin_posix::fd::Fds::read::{{closure}}`, is shown as `fds.read()` (by
-/// convention, the instance is named after its type).
+/// How a registered handler is written in `p.syscall`: its path. A
+/// subsystem's bound handler, whose type is the closure
+/// `purebin_posix::fd::Fds::read::{{closure}}`, is shown as `fds.read()`:
+/// by convention, the instance is named after its type.
 pub(crate) fn display_name(name: &str) -> Line {
     let mut line = Line::new();
     let bound = name.strip_suffix("::{{closure}}");
@@ -372,7 +373,7 @@ pub(crate) fn print_summary() {
     }
 }
 
-/// The summary lines for one program (all its processes' calls).
+/// The summary lines for one program, all its processes' calls.
 fn print_program_summary(program: &'static Program) {
     let program_name = program.name();
     // A report, maybe after a panic that left the state borrowed: skip
@@ -555,9 +556,9 @@ fn constant_name(nr: usize, i: usize, value: u64) -> Option<&'static str> {
     }
 }
 
-/// If argument `i` of syscall `nr` is text (a path, a string, or the buffer of
-/// a write), how many bytes of it to show. Other pointers aren't previewed:
-/// arbitrary memory can look like text.
+/// If argument `i` of syscall `nr` is text (a path, a string, or the buffer
+/// of a write), how many bytes of it to show. Other pointers aren't
+/// previewed: arbitrary memory can look like text.
 fn text_arg(nr: usize, i: usize, args: &[u64; 6]) -> Option<usize> {
     let path = match nr {
         nr::OPENAT
@@ -637,9 +638,9 @@ impl fmt::Display for Upper<'_> {
 /// Bytes a registered handler may capture.
 pub(crate) const HANDLER_DATA: usize = 16;
 
-/// A registered handler: its captured bytes, the function that turns them
-/// back into the handler and calls it, and its name (e.g.
-/// `purebin_posix::console::write`, `fds.read()`).
+/// A registered handler. `call` turns the captured bytes back into the
+/// handler and calls it; `name` is e.g. `purebin_posix::console::write` or
+/// `fds.read()`.
 #[derive(Clone, Copy)]
 pub(crate) struct Registered {
     pub(crate) call: fn(&[usize; HANDLER_DATA / 8], &mut Ctx<'_>, [u64; 6]) -> SysResult,
@@ -647,19 +648,19 @@ pub(crate) struct Registered {
     pub(crate) name: &'static str,
 }
 
-/// Calls the handler `F` stored in `data` by [`Kernel::syscall`].
+/// Calls the handler `F` that [`registered`] stored in `data`.
 pub(crate) fn trampoline<F: HandlerFn>(
     data: &[usize; HANDLER_DATA / 8],
     ctx: &mut Ctx<'_>,
     args: [u64; 6],
 ) -> SysResult {
-    // SAFETY: `data` holds an `F` (written in `Kernel::syscall`); `F: Copy`,
+    // SAFETY: `data` holds an `F` (written by `registered::<F>`); `F: Copy`,
     // so reading it out leaves nothing to drop.
     let f: F = unsafe { ptr::read(data.as_ptr() as *const F) };
     f(ctx, args)
 }
 
-/// Registers several syscalls of program `p`, one line each (`nr::`
+/// Registers several syscalls of process `p`, one line each (`nr::`
 /// implied); the same as a `p.syscall(...)` per line:
 ///
 /// ```ignore
@@ -670,9 +671,8 @@ pub(crate) fn trampoline<F: HandlerFn>(
 /// });
 /// ```
 ///
-/// Helpers that register several handlers stay plain functions taking
-/// `p` (`sockets.register(p)`): a table type with `replace`/`extend` was
-/// tried and dropped.
+/// Helpers that register several handlers are plain functions taking `p`
+/// (`sockets.register(p)`), not a table type with `replace`/`extend`.
 #[macro_export]
 macro_rules! syscalls {
     ($p:expr, { $($name:ident => $handler:expr),* $(,)? }) => {{
@@ -681,8 +681,7 @@ macro_rules! syscalls {
     }};
 }
 
-/// `handler` as a table entry: its captured bytes, the function that calls
-/// it, its name.
+/// `handler` as a table entry.
 pub(crate) fn registered<F: HandlerFn>(handler: F) -> Registered {
     const {
         assert!(

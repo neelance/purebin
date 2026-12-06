@@ -1,6 +1,5 @@
-//! [`Subsystem`]: how a subsystem instance (e.g. `purebin_posix::fs::Files`) takes
-//! part outside syscalls, its registration (the kernel's, or one
-//! process's image's), and polling devices.
+//! [`Subsystem`], its registration (the kernel's, or one process's
+//! image's), and polling devices.
 
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::{fmt, slice};
@@ -35,70 +34,74 @@ pub trait Subsystem {
     }
     /// Extra lines at the end of the syscall summary.
     fn summary(&self) {}
-    /// At exit, after the summary (e.g. send files to the host).
+    /// Called at exit, after the summary (e.g. to send files to the host).
     fn at_exit(&self) {}
     /// A process exited: let go of what it held (e.g. close its descriptors).
     fn process_exited(&self, _process: &'static Process) {}
     /// This instance, made for one process's image
-    /// ([`register_subsystem_for`]), is let go: the process's image was
-    /// replaced (`execve`; after the new image's start, so its instances
-    /// could inherit from this one) or the process was released
-    /// ([`Process::release`]). Let go of what it holds: the image waits in
-    /// its program's pool for another process. Not an exit: an
-    /// `execve`'s process and run go on.
+    /// ([`register_subsystem_for`]), is let go. Either the process's image
+    /// was replaced by `execve`, or the process was released
+    /// ([`Process::release`]). On `execve` it's called after the new
+    /// image's start, so the new instances could inherit from this one.
+    /// Let go of what it holds: the image waits in its program's pool for
+    /// another process. Not an exit: an `execve`'s process and run go on.
     fn released(&self) {}
     /// This instance's image, set up for an earlier process of its
     /// program, now belongs to `process` (a new process, or one after
-    /// `execve`): take it on as if made for it (its process, a fresh
-    /// run's state). Called before the process starts.
+    /// `execve`). Take it on as if made for it, with a fresh run's state.
+    /// Called before the process starts.
     fn attached(&self, _process: &'static Process) {}
-    /// A process is about to start its run: its binary isn't loaded yet.
-    /// Not for a spawned process or an `execve` (the same run goes on); a
-    /// pooled image's next execution is [`attached`](Self::attached).
+    /// A process is about to start its run; its binary isn't loaded yet.
+    /// Not called for a spawned process or an `execve`, where the same run
+    /// goes on. A pooled image's next execution gets
+    /// [`attached`](Self::attached) instead.
     fn run_starting(&self, _process: &'static Process) {}
     /// No thread can run (all blocked, or no process running): act now if
-    /// there is something to do (a graph's step: `purebin_run::graph`;
-    /// unpack a fetched store path). True if it did. Called again every [`IDLE_POLL_NS`](crate::goals::IDLE_POLL_NS) while
-    /// the CPU stays idle; subsystems are asked in registration order, and
-    /// the first that acts ends the round. Rounds follow one another
-    /// before the devices are polled (until nothing acts, a thread can
-    /// run or 20 ms passed): what they ask of the host goes together.
+    /// there is something to do, such as a graph's step
+    /// (`purebin_run::graph`) or unpacking a fetched store path. True if it
+    /// did.
+    ///
+    /// Subsystems are asked in registration order, and the first that acts
+    /// ends the round. Rounds follow one another until nothing acts, a
+    /// thread can run or 20 ms passed; only then are the devices polled, so
+    /// what the rounds ask of the host goes together. While the CPU stays
+    /// idle, it's called again every
+    /// [`IDLE_POLL_NS`](crate::goals::IDLE_POLL_NS).
     fn idle(&self) -> bool {
         false
     }
     /// True if work may still come from outside the kernel while nothing
-    /// runs (a connection to a port reachable from the host, a change in a
-    /// watched host directory, an answer the subsystem waits for), so the
-    /// kernel keeps polling devices and asking [`idle`](Self::idle) instead
-    /// of exiting or reporting a deadlock. A thread waiting for the host says so
-    /// itself ([`Ctx::block_for_host`](crate::Ctx::block_for_host)).
+    /// runs: a connection to a port reachable from the host, a change in a
+    /// watched host directory, an answer the subsystem waits for. The
+    /// kernel then keeps polling devices and asking [`idle`](Self::idle)
+    /// instead of exiting or reporting a deadlock. A thread waiting for the
+    /// host says so itself ([`Ctx::block_for_host`](crate::Ctx::block_for_host)).
     fn keeps_alive(&self) -> bool {
         false
     }
-    /// True while it has work the kernel's output depends on that
-    /// isn't done (writes in flight to the host): the kernel doesn't exit
-    /// yet once its exit code is known. It must also keep the kernel
-    /// alive ([`keeps_alive`](Self::keeps_alive)) meanwhile.
+    /// True while work the kernel's output depends on isn't done (writes
+    /// in flight to the host): the kernel doesn't exit yet once its exit
+    /// code is known. It must also keep the kernel alive
+    /// ([`keeps_alive`](Self::keeps_alive)) meanwhile.
     fn holds_exit(&self) -> bool {
         false
     }
-    /// Why what it keeps ready can't become ready without a change from
-    /// outside (a graph's node behind a failed run), told to `report`;
-    /// nothing if it can. When no thread is left and the exit code isn't
-    /// known, the kernel names these and exits with
-    /// [`EXIT_BEHIND_FAILURE`](crate::thread::EXIT_BEHIND_FAILURE) (105)
-    /// instead of reporting a deadlock.
+    /// Tells `report` why what it keeps ready can't become ready without a
+    /// change from outside (a graph's node behind a failed run); nothing if
+    /// it can. When no thread is left and the exit code isn't known, the
+    /// kernel names these and exits with
+    /// [`EXIT_BEHIND_FAILURE`](crate::thread::EXIT_BEHIND_FAILURE) instead
+    /// of reporting a deadlock.
     fn failed(&self, _report: &mut dyn FnMut(fmt::Arguments<'_>)) {}
     /// Check devices (e.g. a network card for received packets). Called
-    /// whenever no thread can run, and continually while the CPU waits
-    /// (there are no interrupts). True if it woke a thread.
+    /// whenever no thread can run, and continually while the CPU waits,
+    /// since devices raise no interrupts. True if it woke a thread.
     fn poll(&self) -> bool {
         false
     }
 }
 
-/// Polls the subsystems' devices (see [`Subsystem::poll`]). True if one
-/// woke a thread.
+/// Polls the subsystems' devices. True if one woke a thread.
 pub(crate) fn poll_devices() -> bool {
     LAST_DEVICE_POLL.store(clock::uptime_ns(), Ordering::Relaxed);
     subsystems().fold(false, |woke, s| s.poll() | woke)
@@ -107,11 +110,10 @@ pub(crate) fn poll_devices() -> bool {
 /// When devices were last polled (ns since boot).
 static LAST_DEVICE_POLL: AtomicU64 = AtomicU64::new(0);
 
-/// How often devices are polled while threads keep running (see
-/// [`poll_devices_if_due`]).
+/// How often (ns) devices are polled while threads keep running.
 const BUSY_POLL_NS: u64 = 1_000_000;
 
-/// Polls devices if they weren't for [`BUSY_POLL_NS`]: called after every
+/// Polls devices if they weren't for [`BUSY_POLL_NS`]. Called after every
 /// syscall, so a program that polls in a loop (a socket that is always
 /// writable) doesn't keep its own packets out.
 pub(crate) fn poll_devices_if_due() {
@@ -122,7 +124,7 @@ pub(crate) fn poll_devices_if_due() {
 }
 
 /// Makes `s` one of `p`'s own subsystem instances (its `Fds`, its
-/// `Files`): only `p`'s hooks reach it, and it goes with a process
+/// `Files`). Only `p`'s hooks reach it, and it's let go with the process
 /// ([`Process::release`]). Subsystems for one process do this when they
 /// are created.
 pub fn register_subsystem_for(p: &'static Process, s: &'static dyn Subsystem) {
@@ -144,8 +146,9 @@ pub(crate) fn all_subsystems() -> impl Iterator<Item = &'static dyn Subsystem> {
     }))
 }
 
-/// Lets the machine call `s` (see [`Subsystem`]). Subsystems do this when
-/// they are created.
+/// Lets the machine call `s`'s hooks. Subsystems do this when they are
+/// created. While a process made at run time is set up (a spawn, a fork
+/// child, an `execve`), `s` becomes that process's own.
 pub fn register_subsystem(s: &'static dyn Subsystem) {
     let k = get();
     // SAFETY: one CPU, and the kernel never runs concurrently with itself.
@@ -159,8 +162,6 @@ pub fn register_subsystem(s: &'static dyn Subsystem) {
     }
 }
 
-/// The process [`Program::spawn`] sets up: subsystem instances made now
-/// are its own.
 static mut SETTING_UP: Option<&'static Process> = None;
 
 /// The process being set up at run time (a spawn, a fork child, an
@@ -171,8 +172,8 @@ pub fn setting_up() -> Option<&'static Process> {
     unsafe { SETTING_UP }
 }
 
-/// Runs `setup` for process `p` made at run time: subsystem instances
-/// made meanwhile are `p`'s own ([`register_subsystem`]).
+/// Runs `setup` for process `p` made at run time. Subsystem instances
+/// made meanwhile are `p`'s own.
 pub(crate) fn set_up(setup: impl FnOnce(&'static Process), p: &'static Process) {
     // SAFETY: one CPU; setups don't nest (they only configure).
     unsafe { SETTING_UP = Some(p) };
@@ -181,7 +182,6 @@ pub(crate) fn set_up(setup: impl FnOnce(&'static Process), p: &'static Process) 
     unsafe { SETTING_UP = None };
 }
 
-/// The registered subsystem instances.
 pub(crate) fn subsystems() -> impl Iterator<Item = &'static dyn Subsystem> {
     get().subsystems.as_slice().iter().copied()
 }

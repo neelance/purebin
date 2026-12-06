@@ -160,14 +160,14 @@ impl UserPtr<u8> {
         ctx.user_bytes_mut(self.addr, len as u64)
     }
 
-    /// A NUL-terminated string (without the NUL), at most `max` bytes
-    /// (longer: `ENAMETOOLONG`).
+    /// A NUL-terminated string, without the NUL. Longer than `max` bytes
+    /// is `ENAMETOOLONG`.
     pub fn cstr(self, ctx: &Ctx<'_>, max: usize) -> Result<&'static [u8], Errno> {
         ctx.user_cstr(self.addr, max)
     }
 }
 
-/// Defines a syscall handler with typed arguments; see the [module docs](self).
+/// Defines a syscall handler with typed arguments ([module docs](self)).
 ///
 /// The first parameter is the name for the context (`ctx`, or `_ctx` if
 /// unused); the rest are `name: Type` with `Type: FromArg`, taken from x0,
@@ -175,7 +175,7 @@ impl UserPtr<u8> {
 ///
 /// A handler whose first parameter is `this: &Type`, `Type` a plain name
 /// (a subsystem of the same crate), also gets the bound method
-/// `Type::name(&'static self)` with its docs (see the [module docs](self)).
+/// `Type::name(&'static self)` with its docs.
 /// For any other `this` (a tuple, a path) there's no method.
 #[macro_export]
 macro_rules! handler {

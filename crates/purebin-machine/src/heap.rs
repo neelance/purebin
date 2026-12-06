@@ -1,23 +1,23 @@
 //! The kernel heap: lets kernel code use `alloc` (`Box`, `Rc`, `Vec`,
-//! `String`) for its own data. Process memory is separate (see
-//! [`mmu`] and `purebin_posix::mem`).
+//! `String`) for its own data. Process memory is separate ([`mmu`] and
+//! `purebin_posix::mem`).
 //!
 //! - Small blocks (up to 2 KiB) come in power-of-two size classes from 16
 //!   bytes, carved from 64 KiB chunks of RAM. Freed blocks go on a list per
 //!   class and are reused; a block is aligned to its size.
 //! - Larger blocks are whole pages from [`mmu::alloc_contiguous`], given
-//!   back to it when freed ([`mmu::free_contiguous`]: its frames are free
-//!   again, for programs or, joined with freed neighbours, for the next
-//!   contiguous block). A
-//!   decompressed store path's NAR (hundreds of MB) is RAM again once
-//!   unpacked.
+//!   back to it when freed ([`mmu::free_contiguous`]). Their frames are
+//!   free again, for programs or, joined with freed neighbours, for the
+//!   next contiguous block. So a decompressed store path's NAR (hundreds
+//!   of MB) is RAM again once unpacked.
 //!
 //! Shortcuts: chunks of small blocks are never given back, freed
 //! neighbors are not merged, and alignments above 4 KiB fail. Running out
 //! of RAM panics ("memory allocation of N bytes failed").
 //!
 //! Like everything else, the heap is only linked into a kernel that uses
-//! it: nothing in the machine allocates.
+//! it: nothing the machine always runs allocates (`programs/hello-asm`
+//! checks).
 
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::UnsafeCell;
@@ -60,12 +60,14 @@ static HEAP: Heap = Heap(UnsafeCell::new(State {
     reserved: 0,
 }));
 
-/// How much the heap holds: bytes in live allocations (rounded up to their
-/// size class or to pages) and bytes of RAM it holds (its small-block
-/// chunks and its live page blocks).
+/// How much the heap holds.
 #[derive(Clone, Copy, Debug)]
 pub struct Stats {
+    /// Bytes in live allocations, rounded up to their size class or to
+    /// pages.
     pub in_use: usize,
+    /// Bytes of RAM it holds: its small-block chunks and its live page
+    /// blocks.
     pub reserved: usize,
 }
 

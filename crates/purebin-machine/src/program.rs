@@ -1,6 +1,4 @@
-//! [`Program`]: what processes are made from (binary, name,
-//! environment), the counters behind the syscall summary, and the pool of
-//! images its processes let go of.
+//! [`Program`], and the images its processes let go of for the next ones.
 
 use core::ptr::addr_of_mut;
 
@@ -11,15 +9,19 @@ use crate::syscall::Registered;
 use crate::{Bytes, nr, thread};
 
 /// What processes are made from: a binary, an environment and a name,
-/// with the counters behind the syscall summary (which is per program).
-/// Each process has its own syscall table (its handlers are bound to its
-/// own subsystem instances, e.g. its `Fds`); the program records which
-/// handler answered each syscall, for the summary. The rule: a program
-/// holds what every process of it shares (binary, name, default
-/// environment, `permissive`, stack size), a process what each start may
-/// change (argv, the environment `execve` gives, its syscall table). Made
-/// in `setup` (by [`Kernel::process`](crate::Kernel::process), or [`Kernel::program`](crate::Kernel::program) for
-/// processes made later) and fixed after. Spawn and exec: `purebin_posix::spawn`.
+/// with the counters behind the syscall summary, which is per program.
+///
+/// A program holds what all its processes share: binary, name, default
+/// environment, `permissive`, stack size. A process holds what each start
+/// may change: argv, the environment `execve` gives, its syscall table.
+/// Each process has its own table because its handlers are bound to its
+/// own subsystem instances (e.g. its `Fds`). The program records which
+/// handler answered each syscall, for the summary, and keeps the pool of
+/// images its processes let go of.
+///
+/// It's made in `setup` ([`Kernel::process`](crate::Kernel::process), or
+/// [`Kernel::program`](crate::Kernel::program) for processes made later)
+/// and fixed after. Spawn and exec are in `purebin_posix::spawn`.
 pub struct Program {
     pub(crate) state: Guarded<ProgramState>,
 }
@@ -28,8 +30,7 @@ pub struct Program {
 // state's guard (`state()`) catches two uses at once.
 unsafe impl Sync for Program {}
 
-/// A program's binary: in the kernel image, or at a path in its
-/// processes' files.
+/// Embedded in the kernel image, or at a path in its processes' files.
 #[derive(Clone, Copy)]
 pub(crate) enum Binary {
     Elf(&'static [u8]),
@@ -38,28 +39,31 @@ pub(crate) enum Binary {
 
 pub(crate) struct ProgramState {
     pub(crate) binary: Binary,
-    /// `argv[0]`'s file name of its first program, or set by [`Process::named`].
+    /// The file name in its first process's `argv[0]`, or set by
+    /// [`Process::named`].
     pub(crate) name: &'static str,
     pub(crate) envp: &'static [&'static str],
-    /// The handler registered per syscall number (its name), by any of its processes.
+    /// The name of the handler registered per syscall number, by any of its
+    /// processes.
     pub(crate) handlers: [Option<&'static str>; nr::MAX + 1],
-    /// Calls handled per syscall number, and how many of them were UNSUPPORTED.
+    /// Calls handled per syscall number, and how many of them were
+    /// UNSUPPORTED.
     pub(crate) calls: [u32; nr::MAX + 1],
     pub(crate) unsupported: [u32; nr::MAX + 1],
-    /// Calls that returned an error, and which errnos (bit `e` for errno
-    /// `e` < 63; bit 63 for any larger one), for the summary.
+    /// Calls that returned an error, and which errnos: bit `e` for errno
+    /// `e` < 63, bit 63 for any larger one.
     pub(crate) failed: [u32; nr::MAX + 1],
     pub(crate) failed_errnos: [u64; nr::MAX + 1],
     pub(crate) permissive: bool,
     pub(crate) stack_size: usize,
-    /// Images its processes let go of, for the next ones ([`Image`]).
+    /// Images its processes let go of, for the next ones.
     pub(crate) pool: Table<*mut Image>,
 }
 
 impl ProgramState {
-    /// Writes a fresh state at `s`, field by field: the state is ~30 KB,
-    /// too big to build on the kernel stack (a debug build makes several
-    /// temporary copies) and then move.
+    /// Writes a fresh state at `s`, field by field. The state is ~30 KB,
+    /// too big to build on the kernel stack and then move: a debug build
+    /// makes several temporary copies.
     ///
     /// # Safety
     /// `s` must be valid for writes of a `ProgramState`.
@@ -87,23 +91,24 @@ impl ProgramState {
 
 /// A program's setup, applied once: the syscall table it registered and
 /// the subsystem instances it made (a process's `Fds`, its `Files`). A
-/// process has one; when it's released or execs, its image goes back to
-/// its program's pool, and the next process of that program gets it
-/// instead of being set up again: its instances take on the new process
+/// process has one. When it's released or execs, its image goes back to
+/// its program's pool. The next process of that program gets it instead of
+/// being set up again, and its instances take on the new process
 /// ([`Subsystem::attached`]). So processes made at run time cost nothing
 /// once a program has as many images as it had processes at once.
 pub(crate) struct Image {
     pub(crate) syscalls: [Option<Registered>; nr::MAX + 1],
-    /// Its subsystem instances: its process's hooks reach them.
+    /// Its subsystem instances, which its process's hooks reach.
     pub(crate) own: Table<&'static dyn Subsystem>,
-    /// Made for a process at run time: back to the pool when that process
-    /// lets go of it (a harness program's first image isn't: its
-    /// instances are the program's, also after an `execve`).
+    /// Made for a process at run time, so it goes back to the pool when
+    /// that process lets go of it. A harness program's first image isn't:
+    /// its instances are the program's, also after an `execve`.
     pub(crate) pooled: bool,
 }
 
 impl Image {
-    /// A new empty image, from the page allocator (never freed: pooled).
+    /// A new empty image, from the page allocator. It's never freed, only
+    /// pooled.
     pub(crate) fn alloc(pooled: bool) -> *mut Image {
         let i = alloc_frames::<Image>("an image");
         // SAFETY: fresh memory of the right size; every field written.
@@ -129,9 +134,9 @@ impl Program {
         self.state().envp = envp;
     }
 
-    /// Its binary for process `p` (the pages a process maps from it hold
-    /// them): the embedded one, or the file at its path in `p`'s files (through its
-    /// subsystems, [`Subsystem::file`]). `None` (logged): not there.
+    /// Its binary for process `p`: the embedded one, or the file at its path
+    /// in `p`'s files ([`Subsystem::file`]). The pages a process maps from
+    /// it hold the bytes. `None`, logged, if it isn't there.
     #[doc(hidden)]
     pub fn binary_for(&self, p: &Process) -> Option<Bytes> {
         let binary = self.state().binary;
@@ -147,13 +152,15 @@ impl Program {
         }
     }
 
-    /// The program's state, exclusively while the guard lives (keep it short).
+    /// The program's state, exclusively while the guard lives (keep it
+    /// short).
     #[track_caller]
     pub(crate) fn state(&self) -> StateRef<'_, ProgramState> {
         self.state.borrow("a program's state")
     }
 
-    /// Like [`state`](Self::state), but `None` if it's in use (for reports).
+    /// Like [`state`](Self::state), but `None` if it's in use (for
+    /// reports).
     pub(crate) fn try_state(&self) -> Option<StateRef<'_, ProgramState>> {
         self.state.try_borrow()
     }
@@ -165,15 +172,15 @@ impl Program {
 }
 
 impl Program {
-    /// Makes a process of this program with `argv` and starts it. Its
-    /// image (syscall table and subsystem instances) is one an earlier
-    /// process of the program let go of, or, if there's none, a new one
-    /// `set_up_image` fills: it registers the syscall table
-    /// (`p.syscall(...)`), and the subsystem instances it makes meanwhile
-    /// (its `Fds`, its `Files`) are the image's: the process's hooks reach
-    /// them. `start` runs either way, before the process starts (e.g. its
-    /// descriptors become a copy of its parent's). For kernel code (e.g.
-    /// `purebin_map`), after setup; read how it ended
+    /// Makes a process of this program with `argv` and starts it. For
+    /// kernel code (e.g. `purebin_map`), after setup.
+    ///
+    /// Its image is one an earlier process of the program let go of, or, if
+    /// there's none, a new one that `set_up_image` fills. `set_up_image`
+    /// registers the syscall table (`p.syscall(...)`), and the subsystem
+    /// instances it makes meanwhile (its `Fds`, its `Files`) are the
+    /// image's. `start` runs either way, before the process starts (e.g.
+    /// its descriptors become a copy of its parent's). Read how it ended
     /// ([`ended`](Process::ended)), then [`release`](Process::release) it.
     pub fn spawn(
         &'static self,
@@ -188,14 +195,14 @@ impl Program {
         p
     }
 
-    /// A process of this program (fresh, or a released one reused), not
+    /// A process of this program, fresh or a released one reused, not
     /// started: the process, its index and pid.
     pub(crate) fn new_process(&'static self, argv: &[&str]) -> (&'static Process, usize, u64) {
         let k = get();
         let (p, index) = match k.free.pop() {
             Some(p) => {
                 let index = p.state().index;
-                // SAFETY: a released program: nothing uses its state now.
+                // SAFETY: a released process: nothing uses its state now.
                 unsafe { ProcessState::init(p.state.value.get()) };
                 p.program.set(self);
                 (p, index)
