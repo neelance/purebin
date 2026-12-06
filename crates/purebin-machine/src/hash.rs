@@ -3,7 +3,7 @@
 //!
 //! With the CPU's SHA-2 instructions (found in `ID_AA64ISAR0_EL1`; QEMU's
 //! `cortex-a72` and Apple's chips have them), the block function below
-//! does the work, inside [`simd::with`](crate::simd::with) since it uses
+//! does the work, inside [`simd::with`] since it uses
 //! vector registers. Without them, the `sha2` crate does (its software
 //! backend: on bare metal it can't detect the CPU's features itself, and
 //! forcing its hardware backend would enable vector instructions in the

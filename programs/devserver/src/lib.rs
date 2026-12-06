@@ -16,7 +16,7 @@
 //!   doesn't end, sees npm's last good `node_modules` (`last_ready(npm)`:
 //!   a failed install leaves it serving the last one), read-only. It
 //!   starts once npm has its result the first time, and serves HTTP on
-//!   port 8080 of the scenario's [`Net`](purebin_net::Net). Its execution
+//!   port 8080 of the scenario's [`Net`]. Its execution
 //!   is cancelled and started again whenever a file it read changed: in
 //!   `/app`, or in `node_modules` once npm installed a new tree.
 //!

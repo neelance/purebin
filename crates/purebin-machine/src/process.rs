@@ -717,7 +717,7 @@ impl Process {
 
     /// A child process with a copy of this one's memory (`fork`): as
     /// [`fork_vm`](Self::fork_vm), but in its own address space
-    /// ([`mmu::copy_space`](crate::mmu::copy_space): private pages copied
+    /// ([`mmu::copy_space`]: private pages copied
     /// at once), and the caller doesn't wait. Release it once it exited.
     pub fn fork(
         &'static self,

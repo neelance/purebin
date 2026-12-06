@@ -87,7 +87,7 @@
 //!
 //! Nothing waits for the host where it's asked: reads and writes are
 //! queued and done when devices are polled (also while programs run;
-//! [`Subsystem::poll`](purebin_machine::Subsystem::poll)), writes first,
+//! [`Subsystem::poll`]), writes first,
 //! in order; the kernel stays up until they're done. A lookup ([`Lookup`])
 //! is computed again from the start until it needs nothing more: each
 //! pass uses what was read and asks for everything it lacks at once (a
@@ -1194,7 +1194,7 @@ impl Engine for Cache {
     }
     /// Stores the hash of the tree at `path` of `tree` under `tree`'s hash
     /// and `path`, unless the host has it: a later boot has the identity
-    /// there without the contents ([`TreeLoad`]'s `hash_at`).
+    /// there without the contents (`TreeLoad::hash_at`).
     fn keep_at(&'static self, tree: &Tree, path: &[u8]) {
         if tree.here().is_err() {
             return;

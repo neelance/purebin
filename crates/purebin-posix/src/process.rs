@@ -12,8 +12,8 @@ use crate::{console, fd, mem, signal};
 /// Registers on `p` what a static musl program does to start and exit,
 /// whatever else it does: `set_tid_address`, `sched_getaffinity` (one
 /// CPU), `ioctl` (whether stdout is a terminal: it isn't), `exit_group`.
-/// None reaches beyond the process. With [`mem::heap`](crate::mem::heap)
-/// and [`fd::io`](crate::fd::io), a harness's own table then lists only
+/// None reaches beyond the process. With [`mem::heap`]
+/// and [`fd::io`], a harness's own table then lists only
 /// what says something about the program (files, writes, pipes,
 /// processes, the network, time), and none of theirs (a syscall
 /// registered twice panics).
@@ -27,8 +27,8 @@ pub fn startup(p: &Process) {
 }
 
 /// Registers on `p` what a static Rust program (std, on musl) needs
-/// whatever else it does: [`startup`], [`mem::heap`](crate::mem::heap),
-/// [`fd::io`](crate::fd::io) on `fds`; std's start (`ppoll` on its
+/// whatever else it does: [`startup`], [`mem::heap`],
+/// [`fd::io`] on `fds`; std's start (`ppoll` on its
 /// stdio: none ready; the signal handlers and masks it sets up and its
 /// stack-overflow handler's stack, accepted: signals are never
 /// delivered); and memory (`mremap`, a large `realloc`: copied).

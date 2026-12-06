@@ -187,10 +187,10 @@ impl Ctx<'_> {
     }
 
     /// Blocks the calling thread once this handler returns, until
-    /// [`thread::wake`](crate::thread::wake)`(key, n)` or the `deadline`
+    /// [`thread::wake`]`(key, n)` or the `deadline`
     /// (nanoseconds since boot, see [`uptime_ns`](crate::clock::uptime_ns)).
     /// Other threads run meanwhile. On timeout the program sees what the
-    /// handler returned; when woken, see [`OnWake`](crate::thread::OnWake).
+    /// handler returned; when woken, see [`OnWake`].
     ///
     /// ```ignore
     /// ctx.block(addr, deadline, OnWake::Return(0));

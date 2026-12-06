@@ -368,9 +368,9 @@ pub fn names_directory(path: &[u8]) -> bool {
 }
 
 /// Registers on `p` what a dynamically linked glibc program needs
-/// whatever else it does: [`process::startup`](crate::process::startup),
-/// [`fd::heap`](crate::fd::heap) (the loader maps its libraries),
-/// [`fd::io`](crate::fd::io); the loader's look for and at its libraries
+/// whatever else it does: [`process::startup`],
+/// [`fd::heap`] (the loader maps its libraries),
+/// [`fd::io`]; the loader's look for and at its libraries
 /// (`openat`, `newfstatat`, `faccessat` for `/etc/ld.so.preload`,
 /// `fstat`) in `files`; and glibc's start (`set_robust_list`, `rseq`
 /// unavailable, `prlimit64`). Shortcut: `mprotect` does nothing (every
