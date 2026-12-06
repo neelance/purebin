@@ -10,14 +10,22 @@ use purebin_machine::Kernel;
 purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.process(purebin_machine::include_aligned!("../bin/mounts"), &["mounts"]);
+    let p = k.process(
+        purebin_machine::include_aligned!("../bin/mounts"),
+        &["mounts"],
+    );
 
     // Three trees: the root, another at /mnt (both written in the
     // program's layer), and a read-only one at /ro.
     let fds = purebin_posix::fd::Fds::new(p);
     let files = purebin_posix::fs::Files::new(fds, purebin_posix::fs::Tree::empty());
     files.mount("/mnt", purebin_posix::fs::Tree::empty());
-    files.mount_read_only("/ro", purebin_posix::fs::Tree::empty().file("/data.txt", b"read-only data").file("/sub/x.txt", b"x"));
+    files.mount_read_only(
+        "/ro",
+        purebin_posix::fs::Tree::empty()
+            .file("/data.txt", b"read-only data")
+            .file("/sub/x.txt", b"x"),
+    );
 
     // Static musl C.
     purebin_posix::process::startup(p);

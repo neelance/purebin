@@ -5,8 +5,8 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use purebin_machine::Ended;
 use purebin_graph::Node;
+use purebin_machine::Ended;
 use purebin_machine::syscall::Errno;
 use purebin_posix::fs::{Reads, Tree};
 
@@ -43,7 +43,10 @@ pub struct Set {
 impl Set {
     /// The set `text`, hashed.
     pub fn new(text: Rc<[u8]>) -> Set {
-        Set { hash: purebin_machine::hash::sha256(&text), text }
+        Set {
+            hash: purebin_machine::hash::sha256(&text),
+            text,
+        }
     }
 }
 
@@ -80,10 +83,22 @@ pub trait Engine {
     /// order, then the tool's root's and own files'), what the inputs
     /// show in those ways now: that execution holds when they equal its
     /// read sets (`None`: shapes for other inputs).
-    fn decide(&'static self, key: &RunKey, observe: &dyn Fn(&[Set]) -> Option<Vec<Set>>, start: Option<&mut dyn FnMut() -> &'static dyn Node>) -> Answer;
+    fn decide(
+        &'static self,
+        key: &RunKey,
+        observe: &dyn Fn(&[Set]) -> Option<Vec<Set>>,
+        start: Option<&mut dyn FnMut() -> &'static dyn Node>,
+    ) -> Answer;
     /// Stores an execution of `key` that `ended` (an abort isn't a
     /// result), with its output, reads and terminal output; ends its claim.
-    fn store(&'static self, key: &RunKey, ended: Ended, output: &Tree, reads: &[&Reads], terminal: &[u8]) -> Result<(), Errno>;
+    fn store(
+        &'static self,
+        key: &RunKey,
+        ended: Ended,
+        output: &Tree,
+        reads: &[&Reads],
+        terminal: &[u8],
+    ) -> Result<(), Errno>;
     /// A run's output (its result's) is an input of an execution: kept
     /// where a later boot's executions can have its contents (stored if
     /// it wasn't). Nothing by default.
@@ -99,7 +114,12 @@ pub trait Engine {
 struct Plain;
 
 impl Engine for Plain {
-    fn decide(&'static self, _key: &RunKey, _observe: &dyn Fn(&[Set]) -> Option<Vec<Set>>, start: Option<&mut dyn FnMut() -> &'static dyn Node>) -> Answer {
+    fn decide(
+        &'static self,
+        _key: &RunKey,
+        _observe: &dyn Fn(&[Set]) -> Option<Vec<Set>>,
+        start: Option<&mut dyn FnMut() -> &'static dyn Node>,
+    ) -> Answer {
         match start {
             Some(start) => {
                 start();
@@ -108,7 +128,14 @@ impl Engine for Plain {
             None => Answer::Miss,
         }
     }
-    fn store(&'static self, _key: &RunKey, _ended: Ended, _output: &Tree, _reads: &[&Reads], _terminal: &[u8]) -> Result<(), Errno> {
+    fn store(
+        &'static self,
+        _key: &RunKey,
+        _ended: Ended,
+        _output: &Tree,
+        _reads: &[&Reads],
+        _terminal: &[u8],
+    ) -> Result<(), Errno> {
         Ok(())
     }
 }

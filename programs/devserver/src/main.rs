@@ -11,14 +11,13 @@
 
 extern crate alloc;
 
-use purebin_posix::fs::Tree;
-use purebin_timeline::Timeline;
 use alloc::string::String;
 
-use purebin_graph::ExitCode;
-use purebin_graph::Node;
+use purebin_graph::{ExitCode, Node};
 use purebin_machine::{Kernel, print, println};
+use purebin_posix::fs::Tree;
 use purebin_run::{Run, Tool};
+use purebin_timeline::Timeline;
 
 purebin_machine::entry!(setup);
 
@@ -29,33 +28,68 @@ fn setup(k: &mut Kernel) {
     // time.
     let v0 = Tree::empty()
         .file("/package.json", include_bytes!("../app/package.json"))
-        .file("/package-lock.json", include_bytes!("../app/package-lock.json"))
+        .file(
+            "/package-lock.json",
+            include_bytes!("../app/package-lock.json"),
+        )
         .file("/server.js", include_bytes!("../app/server.js"))
         .file("/lib/greet.js", include_bytes!("../app/lib/greet.js"))
         .file("/README.md", include_bytes!("../app/README.md"));
     let v1 = v0.file("/lib/greet.js", include_bytes!("../edits/greet.js"));
     let v2 = v1.file("/README.md", include_bytes!("../edits/README.md"));
-    let v3 = v2.file("/package-lock.json", include_bytes!("../edits/package-lock-reformatted.json"));
-    let v4 = v3.file("/package.json", include_bytes!("../edits/package.json")).file("/package-lock.json", include_bytes!("../edits/package-lock.json"));
+    let v3 = v2.file(
+        "/package-lock.json",
+        include_bytes!("../edits/package-lock-reformatted.json"),
+    );
+    let v4 = v3
+        .file("/package.json", include_bytes!("../edits/package.json"))
+        .file(
+            "/package-lock.json",
+            include_bytes!("../edits/package-lock.json"),
+        );
     let v5 = v4.file("/server.js", include_bytes!("../edits/server.js"));
     let v6 = v5
         .file("/package.json", include_bytes!("../app/package.json"))
-        .file("/package-lock.json", include_bytes!("../app/package-lock.json"))
+        .file(
+            "/package-lock.json",
+            include_bytes!("../app/package-lock.json"),
+        )
         .file("/server.js", include_bytes!("../app/server.js"));
-    let v7 = v6.file("/package.json", include_bytes!("../edits/package-unpinned.json"));
+    let v7 = v6.file(
+        "/package.json",
+        include_bytes!("../edits/package-unpinned.json"),
+    );
     let v8 = v7.file("/package.json", include_bytes!("../app/package.json"));
-    let v9 = v8.file("/package.json", include_bytes!("../edits/package-unpinned.json"));
+    let v9 = v8.file(
+        "/package.json",
+        include_bytes!("../edits/package-unpinned.json"),
+    );
     let app = Timeline::new(&[
         ("the app", v0),
         ("edit lib/greet.js (the server read it)", v1),
         ("edit README.md (nobody read it)", v2),
-        ("reformat package-lock.json (npm read it; it installs the same files)", v3),
-        ("add semver to package.json and package-lock.json (npm read them)", v4),
+        (
+            "reformat package-lock.json (npm read it; it installs the same files)",
+            v3,
+        ),
+        (
+            "add semver to package.json and package-lock.json (npm read them)",
+            v4,
+        ),
         ("edit server.js to use semver", v5),
-        ("put back the first package.json, package-lock.json and server.js (npm's first run read them)", v6),
-        ("add semver to package.json only (the lockfile doesn't pin it: npm fails)", v7),
+        (
+            "put back the first package.json, package-lock.json and server.js (npm's first run read them)",
+            v6,
+        ),
+        (
+            "add semver to package.json only (the lockfile doesn't pin it: npm fails)",
+            v7,
+        ),
         ("put back package.json (a cache hit)", v8),
-        ("the same package.json without semver pinned again (the failure from the cache)", v9.clone()),
+        (
+            "the same package.json without semver pinned again (the failure from the cache)",
+            v9.clone(),
+        ),
         (FILE_TREE, v9),
     ]);
     // Node and npm from nodejs.org (the first time; then from the cache).
@@ -74,16 +108,27 @@ fn setup(k: &mut Kernel) {
         purebin_net::Sockets::new(s.net, fds).register(p);
         purebin_posix::process::startup(p);
         purebin_posix::fd::io(p, fds);
-    }).files("/bin", Tree::empty().file("/fetch", purebin_machine::include_aligned!("../bin/fetch")));
+    })
+    .files(
+        "/bin",
+        Tree::empty().file("/fetch", purebin_machine::include_aligned!("../bin/fetch")),
+    );
     fetch.stdout_to("/response");
     let serving = s.net.serving(8080, s.server);
     let get = fetch.run(&[], &[serving.into()]);
-    let tree = fetch.run(&["7001", "/api/files?path=/node_modules/is-odd"], &[s.net.serving(purebin_dashboard_files::PORT, s.files).into()]);
+    let tree = fetch.run(
+        &["7001", "/api/files?path=/node_modules/is-odd"],
+        &[s.net.serving(purebin_dashboard_files::PORT, s.files).into()],
+    );
     // Each version observed once the client has its answer, the server
     // serves, and npm has its result for it: a standing or cached answer
     // doesn't wait for either (the server's answer may not change while
     // npm runs), the test does: what restarts is what it shows.
-    let observed: &'static Observed = alloc::boxed::Box::leak(alloc::boxed::Box::new(Observed { run: get, serving, npm: s.npm }));
+    let observed: &'static Observed = alloc::boxed::Box::leak(alloc::boxed::Box::new(Observed {
+        run: get,
+        serving,
+        npm: s.npm,
+    }));
     let last = app.len() - 1;
     let versions = purebin_timeline::steps(observed, last, move |step, _| {
         print!("{}", response(get));
@@ -105,24 +150,34 @@ fn setup(k: &mut Kernel) {
         // what npm installs on Linux from the same lockfile
         // (expected_files/app/node_modules, and its listing).
         if step == SEMVER {
-            purebin_posix::fs::export_tree_from(&purebin_posix::fs::Var::tree(s.npm.output()), "/app/node_modules");
+            purebin_posix::fs::export_tree_from(
+                &purebin_posix::fs::Var::tree(s.npm.output()),
+                "/app/node_modules",
+            );
         }
         if let Some(next) = app.next(step) {
             println!("-- {next}");
         }
     });
-    k.exit_code(purebin_machine::exit_code::phases(&[purebin_run::evaluate(versions), purebin_run::evaluate(tree)], move |i, _| {
-        if i == 1 {
-            print!("{}", response(tree));
-            println!("-- done");
-        }
-    }));
+    k.exit_code(purebin_machine::exit_code::phases(
+        &[purebin_run::evaluate(versions), purebin_run::evaluate(tree)],
+        move |i, _| {
+            if i == 1 {
+                print!("{}", response(tree));
+                println!("-- done");
+            }
+        },
+    ));
 }
 
 /// What `run` (a `fetch`) printed: its output's `/response`.
 fn response(run: &'static Run) -> String {
     let out = run.outcome().map(|(_, t)| t).unwrap_or_else(Tree::empty);
-    String::from_utf8_lossy(&out.read("/response").unwrap_or(purebin_machine::Bytes::EMPTY)).into_owned()
+    String::from_utf8_lossy(
+        &out.read("/response")
+            .unwrap_or(purebin_machine::Bytes::EMPTY),
+    )
+    .into_owned()
 }
 
 /// A client's answer for the version being observed: its run's status
@@ -147,7 +202,11 @@ impl Node for Observed {
 
 impl ExitCode for Observed {
     fn status(&self) -> Option<u32> {
-        if self.serving.ready() && self.npm.status().is_some() { self.run.status() } else { None }
+        if self.serving.ready() && self.npm.status().is_some() {
+            self.run.status()
+        } else {
+            None
+        }
     }
 }
 

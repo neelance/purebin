@@ -174,16 +174,23 @@ pub(crate) mod msg {
 }
 
 /// The methods called, as gRPC paths.
-pub(crate) const FIND_MISSING: &str = "/build.bazel.remote.execution.v2.ContentAddressableStorage/FindMissingBlobs";
-pub(crate) const UPDATE_BLOBS: &str = "/build.bazel.remote.execution.v2.ContentAddressableStorage/BatchUpdateBlobs";
-pub(crate) const READ_BLOBS: &str = "/build.bazel.remote.execution.v2.ContentAddressableStorage/BatchReadBlobs";
+pub(crate) const FIND_MISSING: &str =
+    "/build.bazel.remote.execution.v2.ContentAddressableStorage/FindMissingBlobs";
+pub(crate) const UPDATE_BLOBS: &str =
+    "/build.bazel.remote.execution.v2.ContentAddressableStorage/BatchUpdateBlobs";
+pub(crate) const READ_BLOBS: &str =
+    "/build.bazel.remote.execution.v2.ContentAddressableStorage/BatchReadBlobs";
 pub(crate) const GET_RESULT: &str = "/build.bazel.remote.execution.v2.ActionCache/GetActionResult";
-pub(crate) const UPDATE_RESULT: &str = "/build.bazel.remote.execution.v2.ActionCache/UpdateActionResult";
+pub(crate) const UPDATE_RESULT: &str =
+    "/build.bazel.remote.execution.v2.ActionCache/UpdateActionResult";
 pub(crate) const READ: &str = "/google.bytestream.ByteStream/Read";
 pub(crate) const WRITE: &str = "/google.bytestream.ByteStream/Write";
 
 pub(crate) fn digest(hash: &[u8], size: u64) -> msg::Digest {
-    msg::Digest { hash: String::from_utf8_lossy(hash).into_owned(), size_bytes: size as i64 }
+    msg::Digest {
+        hash: String::from_utf8_lossy(hash).into_owned(),
+        size_bytes: size as i64,
+    }
 }
 
 /// A record's key as an action digest: the key (a SHA-256, hex) with a
@@ -286,7 +293,12 @@ impl Reply {
 struct AnswerFile(RefCell<VecDeque<Vec<u8>>>);
 
 impl OpenFile for AnswerFile {
-    fn write(&self, _ctx: &mut purebin_machine::Ctx<'_>, buf: &[u8], _off: usize) -> Result<usize, Errno> {
+    fn write(
+        &self,
+        _ctx: &mut purebin_machine::Ctx<'_>,
+        buf: &[u8],
+        _off: usize,
+    ) -> Result<usize, Errno> {
         let mut v = Vec::new();
         v.try_reserve_exact(buf.len()).map_err(|_| Errno::ENOMEM)?;
         v.extend_from_slice(buf);
@@ -295,7 +307,13 @@ impl OpenFile for AnswerFile {
     }
     fn stat(&self) -> Stat {
         let size = self.0.borrow().iter().map(Vec::len).sum::<usize>();
-        Stat { mode: S_IFREG | 0o200, nlink: 1, size: size as i64, blksize: 4096, ..Stat::default() }
+        Stat {
+            mode: S_IFREG | 0o200,
+            nlink: 1,
+            size: size as i64,
+            blksize: 4096,
+            ..Stat::default()
+        }
     }
 }
 
@@ -305,13 +323,23 @@ struct BatchFile(RefCell<Bytes>);
 
 impl OpenFile for BatchFile {
     fn read(&self, buf: &mut [u8], off: usize) -> Result<usize, Errno> {
-        Ok(purebin_posix::fd::copy_at(self.0.borrow().as_slice(), off, buf))
+        Ok(purebin_posix::fd::copy_at(
+            self.0.borrow().as_slice(),
+            off,
+            buf,
+        ))
     }
     fn seekable(&self) -> bool {
         true
     }
     fn stat(&self) -> Stat {
-        Stat { mode: S_IFREG | 0o444, nlink: 1, size: self.0.borrow().len() as i64, blksize: 4096, ..Stat::default() }
+        Stat {
+            mode: S_IFREG | 0o444,
+            nlink: 1,
+            size: self.0.borrow().len() as i64,
+            blksize: 4096,
+            ..Stat::default()
+        }
     }
     fn contents(&self) -> Option<Bytes> {
         Some(self.0.borrow().clone())
@@ -342,7 +370,9 @@ impl Remote {
     /// Starts the proxy in `net`, connecting to the kernel and to the
     /// remote cache.
     pub(crate) fn start(k: &mut Kernel, net: &'static Net) -> Remote {
-        let listener = net.listen_in_kernel(PORT).expect("cache: the proxy's port is taken");
+        let listener = net
+            .listen_in_kernel(PORT)
+            .expect("cache: the proxy's port is taken");
         let file = Rc::new(BatchFile(RefCell::new(Bytes::EMPTY)));
         // Its descriptor for the batch file is 3 (after stdin, stdout
         // and stderr: checked below).
@@ -351,15 +381,26 @@ impl Remote {
             .expect("cache: no remote cache port from xtask");
         let address: &'static HostOutbound = Box::leak(Box::new(HostOutbound::new(HOST, port)));
         let to: &'static str = Box::leak(alloc::format!("{HOST}:{port}").into_boxed_str());
-        let argv: &'static [&'static str] = Box::leak(Box::new(["cache-proxy", "127.0.0.1:9092", to, "3", "4"]));
-        let p = k.process(purebin_machine::include_aligned!("../bin/cache-proxy"), argv);
+        let argv: &'static [&'static str] =
+            Box::leak(Box::new(["cache-proxy", "127.0.0.1:9092", to, "3", "4"]));
+        let p = k.process(
+            purebin_machine::include_aligned!("../bin/cache-proxy"),
+            argv,
+        );
         p.named("cache-proxy");
         k.serve(p); // runs for as long as the kernel does
         let fds = Fds::new(p);
-        let fd = fds.install(Open::new(file.clone(), O_RDONLY), false).expect("cache: the proxy's batch file");
+        let fd = fds
+            .install(Open::new(file.clone(), O_RDONLY), false)
+            .expect("cache: the proxy's batch file");
         assert_eq!(fd, 3, "cache: the proxy's batch file isn't descriptor 3");
         let answers = Rc::new(AnswerFile(RefCell::new(VecDeque::new())));
-        let fd = fds.install(Open::new(answers.clone(), purebin_posix::fd::O_WRONLY), false).expect("cache: the proxy's answer file");
+        let fd = fds
+            .install(
+                Open::new(answers.clone(), purebin_posix::fd::O_WRONLY),
+                false,
+            )
+            .expect("cache: the proxy's answer file");
         assert_eq!(fd, 4, "cache: the proxy's answer file isn't descriptor 4");
         let sockets = Sockets::new(net, fds);
         sockets.allow_outbound(address);
@@ -387,7 +428,19 @@ impl Remote {
             EPOLL_CTL      => poll.epoll_ctl(),
             EPOLL_PWAIT    => poll.epoll_pwait(),
         });
-        Remote { listener, conn: RefCell::new(None), file, answers, out: RefCell::default(), input: RefCell::default(), sent: Cell::new((0, 0)), received: Cell::new(0), connected: Cell::new(0), flight: RefCell::new(None), gone: Cell::new(false) }
+        Remote {
+            listener,
+            conn: RefCell::new(None),
+            file,
+            answers,
+            out: RefCell::default(),
+            input: RefCell::default(),
+            sent: Cell::new((0, 0)),
+            received: Cell::new(0),
+            connected: Cell::new(0),
+            flight: RefCell::new(None),
+            gone: Cell::new(false),
+        }
     }
 
     /// True while a batch is in flight.
@@ -399,8 +452,13 @@ impl Remote {
     /// batch file. False if RAM is short (nothing sent).
     pub(crate) fn send(&self, calls: &[Call]) -> bool {
         assert!(!self.busy());
-        let len = 4 + calls.iter().map(|c| 2 + c.path.len() + 8 + 8 + c.body.len()).sum::<usize>();
-        let Some(mut bytes) = Bytes::alloc(len) else { return false };
+        let len = 4 + calls
+            .iter()
+            .map(|c| 2 + c.path.len() + 8 + 8 + c.body.len())
+            .sum::<usize>();
+        let Some(mut bytes) = Bytes::alloc(len) else {
+            return false;
+        };
         let mut at = 0;
         let mut put = |b: &[u8]| {
             bytes.write_at(at, b);
@@ -415,7 +473,9 @@ impl Remote {
             put(&c.body);
         }
         *self.file.0.borrow_mut() = bytes;
-        self.out.borrow_mut().extend_from_slice(&(len as u64).to_be_bytes());
+        self.out
+            .borrow_mut()
+            .extend_from_slice(&(len as u64).to_be_bytes());
         *self.flight.borrow_mut() = Some((alloc::vec![false; calls.len()], 0));
         let (n, b) = self.sent.get();
         self.sent.set((n + 1, b + len as u64));
@@ -450,7 +510,9 @@ impl Remote {
         }
         drop(conn);
         let mut flight = self.flight.borrow_mut();
-        let Some((answered, done)) = flight.as_mut() else { return moved };
+        let Some((answered, done)) = flight.as_mut() else {
+            return moved;
+        };
         let mut input = self.input.borrow_mut();
         let mut taken = 0;
         // The proxy's notices: an answer is in the answer file.
@@ -463,17 +525,31 @@ impl Remote {
             };
             self.received.set(self.received.get() + a.len() as u64);
             if a.len() != len {
-                purebin_machine::klog!("cache: the proxy said {len} bytes of an answer, wrote {}", a.len());
+                purebin_machine::klog!(
+                    "cache: the proxy said {len} bytes of an answer, wrote {}",
+                    a.len()
+                );
             }
-            let index = a.get(..4).map(|b| u32::from_be_bytes(b.try_into().unwrap()) as usize);
+            let index = a
+                .get(..4)
+                .map(|b| u32::from_be_bytes(b.try_into().unwrap()) as usize);
             let reply = parse(&Rc::new(a), 4);
             match index.filter(|&i| answered.get(i) == Some(&false)) {
                 Some(i) => {
                     answered[i] = true;
                     *done += 1;
-                    answer(i, reply.unwrap_or_else(|| Reply { status: UNAVAILABLE, answers: Rc::new(Vec::new()), messages: Vec::new() }));
+                    answer(
+                        i,
+                        reply.unwrap_or_else(|| Reply {
+                            status: UNAVAILABLE,
+                            answers: Rc::new(Vec::new()),
+                            messages: Vec::new(),
+                        }),
+                    );
                 }
-                None => purebin_machine::klog!("cache: the proxy answered a call that isn't waiting"),
+                None => {
+                    purebin_machine::klog!("cache: the proxy answered a call that isn't waiting")
+                }
             }
             moved = true;
         }
@@ -484,7 +560,14 @@ impl Remote {
                 if !answered[i] {
                     answered[i] = true;
                     *done += 1;
-                    answer(i, Reply { status: UNAVAILABLE, answers: Rc::new(Vec::new()), messages: Vec::new() });
+                    answer(
+                        i,
+                        Reply {
+                            status: UNAVAILABLE,
+                            answers: Rc::new(Vec::new()),
+                            messages: Vec::new(),
+                        },
+                    );
                     moved = true;
                 }
             }
@@ -500,8 +583,14 @@ impl Remote {
 /// The answer at `at` in `answers`; `None` if it isn't all there.
 fn parse(answers: &Rc<Vec<u8>>, at: usize) -> Option<Reply> {
     let b = answers.as_slice();
-    let u32_at = |at: usize| b.get(at..at + 4).map(|x| u32::from_be_bytes(x.try_into().unwrap()));
-    let u64_at = |at: usize| b.get(at..at + 8).map(|x| u64::from_be_bytes(x.try_into().unwrap()) as usize);
+    let u32_at = |at: usize| {
+        b.get(at..at + 4)
+            .map(|x| u32::from_be_bytes(x.try_into().unwrap()))
+    };
+    let u64_at = |at: usize| {
+        b.get(at..at + 8)
+            .map(|x| u64::from_be_bytes(x.try_into().unwrap()) as usize)
+    };
     let status = u32_at(at)?;
     let count = u32_at(at + 4)? as usize;
     let mut messages = Vec::with_capacity(count);
@@ -513,5 +602,9 @@ fn parse(answers: &Rc<Vec<u8>>, at: usize) -> Option<Reply> {
         messages.push(start..end);
         at = end;
     }
-    (at == b.len()).then(|| Reply { status, answers: answers.clone(), messages })
+    (at == b.len()).then(|| Reply {
+        status,
+        answers: answers.clone(),
+        messages,
+    })
 }

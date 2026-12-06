@@ -81,9 +81,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use purebin_run::{In, Run, Tool};
 use purebin_graph::{Node, Step};
 use purebin_posix::fs::{Tree, Var};
+use purebin_run::{In, Run, Tool};
 
 /// What identifies a run: its tool, arguments and inputs.
 type Id = (usize, Vec<String>, Vec<usize>);
@@ -101,8 +101,15 @@ impl Graph {
     /// tool's one run for them ([`Tool`] keeps it). Asking twice for the
     /// same is one run.
     pub fn run(&mut self, tool: &'static Tool, args: &[&str], inputs: &[In]) -> &'static Run {
-        let id: Id = (tool as *const Tool as usize, args.iter().map(|a| String::from(*a)).collect(), inputs.iter().map(|i| i.id()).collect());
-        let run = *self.runs.entry(id).or_insert_with(|| tool.run(args, inputs));
+        let id: Id = (
+            tool as *const Tool as usize,
+            args.iter().map(|a| String::from(*a)).collect(),
+            inputs.iter().map(|i| i.id()).collect(),
+        );
+        let run = *self
+            .runs
+            .entry(id)
+            .or_insert_with(|| tool.run(args, inputs));
         run
     }
 
@@ -155,7 +162,11 @@ impl Map {
     /// runs of [`Tool`]s ([`Graph`]), a run's output another's input, the
     /// outputs it merges merged for the result. Lives for the
     /// rest of the run.
-    pub fn new(name: &'static str, input: &'static dyn Var, mapping: impl Fn(&Tree, &mut Graph) + 'static) -> &'static Map {
+    pub fn new(
+        name: &'static str,
+        input: &'static dyn Var,
+        mapping: impl Fn(&Tree, &mut Graph) + 'static,
+    ) -> &'static Map {
         let map: &'static Map = Box::leak(Box::new(Map {
             name,
             input,
@@ -194,7 +205,15 @@ impl Map {
     /// a run behind one waits for its output, so the map can't wait for
     /// every run, and has its result (no tree) as soon as one failed.
     fn failures(&self) -> Vec<Made> {
-        self.runs.borrow().values().filter_map(|r| r.outcome().filter(|(status, _)| *status != 0).map(|(status, _)| Made::Failed(r.label(), status))).collect()
+        self.runs
+            .borrow()
+            .values()
+            .filter_map(|r| {
+                r.outcome()
+                    .filter(|(status, _)| *status != 0)
+                    .map(|(status, _)| Made::Failed(r.label(), status))
+            })
+            .collect()
     }
 
     /// What its result is made from as things are: the failures, if any;
@@ -204,7 +223,14 @@ impl Map {
         if !failures.is_empty() {
             return Some(failures);
         }
-        self.merged.borrow().iter().map(|r| r.outcome().map(|(status, out)| Made::Ran(status, out.hash()))).collect()
+        self.merged
+            .borrow()
+            .iter()
+            .map(|r| {
+                r.outcome()
+                    .map(|(status, out)| Made::Ran(status, out.hash()))
+            })
+            .collect()
     }
 
     /// A new evaluation, for the input as it is now: the runs the mapping
@@ -212,7 +238,10 @@ impl Map {
     /// evaluation uses lets go of its output).
     fn evaluate(&self) {
         self.seen.set(Some(self.input.tree().hash()));
-        let mut g = Graph { runs: BTreeMap::new(), merged: Vec::new() };
+        let mut g = Graph {
+            runs: BTreeMap::new(),
+            merged: Vec::new(),
+        };
         (self.mapping)(&self.input.tree(), &mut g);
         let old = core::mem::replace(&mut *self.runs.borrow_mut(), g.runs);
         let runs = self.runs.borrow();
@@ -235,13 +264,20 @@ impl Map {
     /// outputs merged, or why not (failed runs).
     fn conclude(&self) {
         let merged = self.merged.borrow();
-        let failed: Vec<String> = self.failures().into_iter().map(|f| match f {
-            Made::Failed(label, status) => format!("`{label}` failed (exit {status})"),
-            Made::Ran(..) => unreachable!(),
-        }).collect();
+        let failed: Vec<String> = self
+            .failures()
+            .into_iter()
+            .map(|f| match f {
+                Made::Failed(label, status) => format!("`{label}` failed (exit {status})"),
+                Made::Ran(..) => unreachable!(),
+            })
+            .collect();
         let result = if failed.is_empty() {
             // Each one's output.
-            let outputs: Vec<Tree> = merged.iter().map(|r| r.outcome().expect("map: a run with its result").1).collect();
+            let outputs: Vec<Tree> = merged
+                .iter()
+                .map(|r| r.outcome().expect("map: a run with its result").1)
+                .collect();
             Ok(merge(outputs.iter()))
         } else {
             Err(failed.join(", "))
@@ -350,6 +386,7 @@ impl Var for Reader {
 /// for a tree, 1 for none (a run failed: the reader names it, `Node::failed`).
 impl purebin_graph::ExitCode for Map {
     fn status(&self) -> Option<u32> {
-        self.ready().then(|| u32::from(matches!(*self.result.borrow(), Some(Err(_)))))
+        self.ready()
+            .then(|| u32::from(matches!(*self.result.borrow(), Some(Err(_)))))
     }
 }

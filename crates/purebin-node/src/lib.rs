@@ -87,9 +87,17 @@ impl Node {
 
     /// `version`'s Node and npm store paths from `downloads`, which may
     /// then reach cache.nixos.org.
-    pub fn download(downloads: &'static purebin_fetch::download::Downloads, version: &'static Version) -> Node {
+    pub fn download(
+        downloads: &'static purebin_fetch::download::Downloads,
+        version: &'static Version,
+    ) -> Node {
         let nix = downloads.nix();
-        Node { downloads, nix, node: nix.closure(version.node), npm: nix.closure(version.npm) }
+        Node {
+            downloads,
+            nix,
+            node: nix.closure(version.node),
+            npm: nix.closure(version.npm),
+        }
     }
 
     /// Node's and npm's store paths, as one variable: for a tool's run,
@@ -107,75 +115,86 @@ impl Node {
     /// startup and threads, clocks, who it is, its script and modules,
     /// libuv's event loop, stdio; nothing outside the kernel), then
     /// `setup`'s lines (e.g. sockets in a `Net`).
-    pub fn node_tool(&self, k: &mut Kernel, mounts: &[&'static str], setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static) -> &'static Tool {
-        let tool = Tool::new(k, self.node.file("bin/node"), mounts, move |p, fds, files| {
-            // What Node itself needs: nothing that reaches outside the
-            // kernel (randomness is deterministic, the clock starts at
-            // boot, there are no sockets, the files are what `files` has
-            // mounted).
-            let poll = Poll::new(fds);
-            // The dynamic loader: open, read and map each library.
-            purebin_posix::fs::glibc(p, fds, files);
-            purebin_machine::syscalls!(p, {
-                // MADV_DONTNEED frees pages (zero again); shortcut: guard pages
-                // (MADV_GUARD_INSTALL) and other hints do nothing.
-                MADVISE         => purebin_posix::mem::madvise,
-                // glibc's realloc of a large block (npm on a big project):
-                // a new region, the contents copied.
-                MREMAP          => purebin_posix::mem::mremap_copy,
+    pub fn node_tool(
+        &self,
+        k: &mut Kernel,
+        mounts: &[&'static str],
+        setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static,
+    ) -> &'static Tool {
+        let tool = Tool::new(
+            k,
+            self.node.file("bin/node"),
+            mounts,
+            move |p, fds, files| {
+                // What Node itself needs: nothing that reaches outside the
+                // kernel (randomness is deterministic, the clock starts at
+                // boot, there are no sockets, the files are what `files` has
+                // mounted).
+                let poll = Poll::new(fds);
+                // The dynamic loader: open, read and map each library.
+                purebin_posix::fs::glibc(p, fds, files);
+                purebin_machine::syscalls!(p, {
+                    // MADV_DONTNEED frees pages (zero again); shortcut: guard pages
+                    // (MADV_GUARD_INSTALL) and other hints do nothing.
+                    MADVISE         => purebin_posix::mem::madvise,
+                    // glibc's realloc of a large block (npm on a big project):
+                    // a new region, the contents copied.
+                    MREMAP          => purebin_posix::mem::mremap_copy,
 
-                // glibc's startup and threads (V8's platform workers, libuv's pool).
-                GETRANDOM       => purebin_posix::random::getrandom_deterministic,
-                CLONE3          => purebin_posix::thread::clone3,
-                FUTEX           => purebin_posix::thread::futex,
-                EXIT            => purebin_posix::thread::exit_thread,
-                GETTID          => purebin_posix::thread::gettid,
-                GETPID          => purebin_posix::process::getpid,
-                // How its threads are scheduled (glibc's pthread_getschedparam).
-                SCHED_GETPARAM  => purebin_posix::process::sched_getparam_other,
-                SCHED_GETSCHEDULER => purebin_posix::process::sched_getscheduler_other,
-                SCHED_YIELD     => purebin_posix::thread::sched_yield, // V8's threads, waiting
-                // Shortcut: thread names (pthread_setname_np) aren't kept.
-                PRCTL           => purebin_posix::ignore,
-                // Its handlers kept: libuv learns that a child ended from
-                // SIGCHLD, the one signal the kernel raises.
-                RT_SIGACTION    => purebin_posix::signal::rt_sigaction,
-                RT_SIGRETURN    => purebin_posix::signal::rt_sigreturn,
-                RT_SIGPROCMASK  => purebin_posix::signal::rt_sigprocmask_ignore,
+                    // glibc's startup and threads (V8's platform workers, libuv's pool).
+                    GETRANDOM       => purebin_posix::random::getrandom_deterministic,
+                    CLONE3          => purebin_posix::thread::clone3,
+                    FUTEX           => purebin_posix::thread::futex,
+                    EXIT            => purebin_posix::thread::exit_thread,
+                    GETTID          => purebin_posix::thread::gettid,
+                    GETPID          => purebin_posix::process::getpid,
+                    // How its threads are scheduled (glibc's pthread_getschedparam).
+                    SCHED_GETPARAM  => purebin_posix::process::sched_getparam_other,
+                    SCHED_GETSCHEDULER => purebin_posix::process::sched_getscheduler_other,
+                    SCHED_YIELD     => purebin_posix::thread::sched_yield, // V8's threads, waiting
+                    // Shortcut: thread names (pthread_setname_np) aren't kept.
+                    PRCTL           => purebin_posix::ignore,
+                    // Its handlers kept: libuv learns that a child ended from
+                    // SIGCHLD, the one signal the kernel raises.
+                    RT_SIGACTION    => purebin_posix::signal::rt_sigaction,
+                    RT_SIGRETURN    => purebin_posix::signal::rt_sigreturn,
+                    RT_SIGPROCMASK  => purebin_posix::signal::rt_sigprocmask_ignore,
 
-                // Clocks (libuv's hrtime, Date).
-                CLOCK_GETTIME   => purebin_posix::time::clock_gettime,
-                CLOCK_GETRES    => purebin_posix::time::clock_getres,
-                GETTIMEOFDAY    => purebin_posix::time::gettimeofday,
+                    // Clocks (libuv's hrtime, Date).
+                    CLOCK_GETTIME   => purebin_posix::time::clock_gettime,
+                    CLOCK_GETRES    => purebin_posix::time::clock_getres,
+                    GETTIMEOFDAY    => purebin_posix::time::gettimeofday,
 
-                // Who am I: environment variables are trusted only without privileges
-                // (no capabilities, real = effective ids); Node's path (no
-                // /proc/self/exe: it falls back to argv[0]) and directory.
-                CAPGET          => purebin_posix::process::capget_none,
-                GETUID          => purebin_posix::process::getuid_root,
-                GETEUID         => purebin_posix::process::getuid_root,
-                GETGID          => purebin_posix::process::getuid_root,
-                GETEGID         => purebin_posix::process::getuid_root,
-                READLINKAT      => files.readlinkat(),
-                // Its script and the modules it requires (statx on each candidate path).
-                STATX           => files.statx(),
-                GETCWD          => files.getcwd(), // `/` unless its setup or a chdir moved it
-                UNAME           => purebin_posix::process::uname,
-                SYSINFO         => purebin_posix::process::sysinfo,
+                    // Who am I: environment variables are trusted only without privileges
+                    // (no capabilities, real = effective ids); Node's path (no
+                    // /proc/self/exe: it falls back to argv[0]) and directory.
+                    CAPGET          => purebin_posix::process::capget_none,
+                    GETUID          => purebin_posix::process::getuid_root,
+                    GETEUID         => purebin_posix::process::getuid_root,
+                    GETGID          => purebin_posix::process::getuid_root,
+                    GETEGID         => purebin_posix::process::getuid_root,
+                    READLINKAT      => files.readlinkat(),
+                    // Its script and the modules it requires (statx on each candidate path).
+                    STATX           => files.statx(),
+                    GETCWD          => files.getcwd(), // `/` unless its setup or a chdir moved it
+                    UNAME           => purebin_posix::process::uname,
+                    SYSINFO         => purebin_posix::process::sysinfo,
 
-                // libuv's event loop: epoll, an eventfd and pipes for wake-ups;
-                // without io_uring it uses epoll and its thread pool.
-                EVENTFD2        => poll.eventfd2(),
-                PIPE2           => fds.pipe2(),
-                IO_URING_SETUP  => purebin_posix::unavailable,
+                    // libuv's event loop: epoll, an eventfd and pipes for wake-ups;
+                    // without io_uring it uses epoll and its thread pool.
+                    EVENTFD2        => poll.eventfd2(),
+                    PIPE2           => fds.pipe2(),
+                    IO_URING_SETUP  => purebin_posix::unavailable,
 
-                // Output: stdio checks (not a terminal, so stdout is written synchronously).
-                FCNTL           => fds.fcntl(),
-            });
-            poll.register_epoll(p);
-            setup(p, fds, files);
-        });
-        tool.root(Tree::empty().dir("/root").dir("/tmp")).env(&["HOME=/root", "PATH=/usr/bin"])
+                    // Output: stdio checks (not a terminal, so stdout is written synchronously).
+                    FCNTL           => fds.fcntl(),
+                });
+                poll.register_epoll(p);
+                setup(p, fds, files);
+            },
+        );
+        tool.root(Tree::empty().dir("/root").dir("/tmp"))
+            .env(&["HOME=/root", "PATH=/usr/bin"])
     }
 
     /// npm as a [`node_tool`](Self::node_tool): the store at
@@ -199,10 +218,23 @@ impl Node {
     /// npm can then install packages the lockfile doesn't pin, at the
     /// newest version the snapshot knows (`npm install --no-save`). A new
     /// label takes a new snapshot.
-    pub fn npm_tool(&self, k: &mut Kernel, snapshot: Option<&'static str>, project: &[&'static str], setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static) -> Npm {
-        self.downloads.allow(purebin_net::outbound!("registry.npmjs.org", 443));
+    pub fn npm_tool(
+        &self,
+        k: &mut Kernel,
+        snapshot: Option<&'static str>,
+        project: &[&'static str],
+        setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static,
+    ) -> Npm {
+        self.downloads
+            .allow(purebin_net::outbound!("registry.npmjs.org", 443));
         let net = purebin_net::Net::new();
-        let mirror = purebin_fetch::mirror::Mirror::serve(self.downloads, net, 4873, "https://registry.npmjs.org", |path| path.contains("/-/"));
+        let mirror = purebin_fetch::mirror::Mirror::serve(
+            self.downloads,
+            net,
+            4873,
+            "https://registry.npmjs.org",
+            |path| path.contains("/-/"),
+        );
         if let Some(label) = snapshot {
             mirror.snapshot(label);
         }
@@ -241,7 +273,11 @@ impl Node {
             });
             setup(p, fds, files);
         });
-        Npm { tool, node: *self, snapshot }
+        Npm {
+            tool,
+            node: *self,
+            snapshot,
+        }
     }
 
     /// npm's files (`lib/node_modules/npm`), read-only.
@@ -272,7 +308,17 @@ impl Npm {
     pub fn run(&self, args: &[&str], project: &[In]) -> &'static Run {
         let mut argv = alloc::vec!["/usr/lib/node_modules/npm/bin/npm-cli.js"];
         argv.extend_from_slice(args);
-        argv.extend_from_slice(&["--registry", NPM_REGISTRY, "--cache", "/tmp/npm-cache", "--logs-dir", "/tmp/npm-logs", "--no-audit", "--no-fund", "--no-update-notifier"]);
+        argv.extend_from_slice(&[
+            "--registry",
+            NPM_REGISTRY,
+            "--cache",
+            "/tmp/npm-cache",
+            "--logs-dir",
+            "/tmp/npm-logs",
+            "--no-audit",
+            "--no-fund",
+            "--no-update-notifier",
+        ]);
         let mut inputs = alloc::vec![self.node.store().into(), self.node.npm().into()];
         inputs.extend_from_slice(project);
         self.tool.run(&argv, &inputs)

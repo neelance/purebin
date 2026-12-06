@@ -24,12 +24,33 @@ pub(crate) struct LocalName {
 /// taken), with an HTTP service at `port`; `None` if `dns-sd` isn't there
 /// or no name could be had.
 pub(crate) fn announce(program: &str, ip: &str, port: u16) -> Option<LocalName> {
-    let label: String = program.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c.to_ascii_lowercase() } else { '-' }).collect();
+    let label: String = program
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
     for i in 1..=9 {
-        let name = if i == 1 { label.clone() } else { format!("{label}-{i}") };
+        let name = if i == 1 {
+            label.clone()
+        } else {
+            format!("{label}-{i}")
+        };
         let host = format!("{name}.local");
         let mut child = Command::new("dns-sd")
-            .args(["-P", &name, "_http._tcp", "local", &port.to_string(), &host, ip])
+            .args([
+                "-P",
+                &name,
+                "_http._tcp",
+                "local",
+                &port.to_string(),
+                &host,
+                ip,
+            ])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -48,9 +69,15 @@ pub(crate) fn announce(program: &str, ip: &str, port: u16) -> Option<LocalName> 
         let deadline = Instant::now() + TIMEOUT;
         let mut taken = false;
         loop {
-            let Ok(line) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) else { break };
+            let Ok(line) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            else {
+                break;
+            };
             if line.contains(&record) && line.contains("registered") {
-                return Some(LocalName { host, dns_sd: child });
+                return Some(LocalName {
+                    host,
+                    dns_sd: child,
+                });
             }
             if line.contains(&record) && line.contains("in use") {
                 taken = true;

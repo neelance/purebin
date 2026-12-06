@@ -33,7 +33,11 @@ struct Outside {
 // SAFETY: one CPU.
 unsafe impl Sync for Outside {}
 
-static OUTSIDE: Outside = Outside { asked: Cell::new(Vec::new()), answered: [const { Cell::new(false) }; ASKS], rounds: Cell::new(0) };
+static OUTSIDE: Outside = Outside {
+    asked: Cell::new(Vec::new()),
+    answered: [const { Cell::new(false) }; ASKS],
+    rounds: Cell::new(0),
+};
 
 /// Answers every ask made since the last poll: a round.
 impl Subsystem for Outside {
@@ -92,9 +96,22 @@ impl ExitCode for All {
 
 fn setup(k: &mut Kernel) {
     purebin_machine::register_subsystem(&OUTSIDE);
-    let asks: Vec<&'static Ask> = (0..ASKS).map(|i| &*Box::leak(Box::new(Ask { i, asked: Cell::new(false) }))).collect();
+    let asks: Vec<&'static Ask> = (0..ASKS)
+        .map(|i| {
+            &*Box::leak(Box::new(Ask {
+                i,
+                asked: Cell::new(false),
+            }))
+        })
+        .collect();
     let all: &'static All = Box::leak(Box::new(All(asks)));
-    k.exit_code(purebin_machine::exit_code::phases(&[purebin_run::evaluate(all)], |_, status| {
-        println!("{ASKS} asks answered in {} round(s); exit {status}", OUTSIDE.rounds.get());
-    }));
+    k.exit_code(purebin_machine::exit_code::phases(
+        &[purebin_run::evaluate(all)],
+        |_, status| {
+            println!(
+                "{ASKS} asks answered in {} round(s); exit {status}",
+                OUTSIDE.rounds.get()
+            );
+        },
+    ));
 }

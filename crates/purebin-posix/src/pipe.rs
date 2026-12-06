@@ -27,12 +27,15 @@ use core::cell::{Cell, RefCell};
 
 use purebin_machine::args::UserPtr;
 use purebin_machine::handler;
-use crate::fd::{EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, O_RDONLY, O_WRONLY, Open, OpenFile, S_IFIFO, Stat};
 use purebin_machine::syscall::{Ctx, Errno};
+
+use crate::fd::{
+    EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, O_RDONLY, O_WRONLY, Open,
+    OpenFile, S_IFIFO, Stat,
+};
 
 /// How many bytes a pipe holds before writers block (Linux's default).
 pub const CAPACITY: usize = 64 << 10;
-
 
 /// A one-way byte channel: a pipe, or one direction of a connection
 /// ([`purebin_net`](purebin_net)). Readers and writers don't block here:
@@ -51,7 +54,12 @@ pub struct Chan {
 impl Chan {
     #[doc(hidden)]
     pub fn new(capacity: usize) -> Rc<Chan> {
-        Rc::new(Chan { buf: RefCell::new(VecDeque::new()), capacity, writing: Cell::new(true), reading: Cell::new(true) })
+        Rc::new(Chan {
+            buf: RefCell::new(VecDeque::new()),
+            capacity,
+            writing: Cell::new(true),
+            reading: Cell::new(true),
+        })
     }
 
     /// Something changed (data, room, an end closed): wake whoever waits.
@@ -123,7 +131,12 @@ impl Chan {
     /// end outside the process isn't copied: the copy's stays open with
     /// nobody using it.
     fn copy(&self) -> Rc<Chan> {
-        Rc::new(Chan { buf: self.buf.clone(), capacity: self.capacity, writing: self.writing.clone(), reading: self.reading.clone() })
+        Rc::new(Chan {
+            buf: self.buf.clone(),
+            capacity: self.capacity,
+            writing: self.writing.clone(),
+            reading: self.reading.clone(),
+        })
     }
 
     /// Readiness of a pipe's read end, as Linux has it: `EPOLLIN` with
@@ -158,7 +171,10 @@ impl Chan {
 fn ends(flags: u32) -> (Rc<Open>, Rc<Open>) {
     let stat = crate::fd::new_anon_inode(S_IFIFO | 0o600);
     let chan = Chan::new(CAPACITY);
-    (Open::new(Rc::new(ReadEnd(chan.clone(), stat)), O_RDONLY | flags), Open::new(Rc::new(WriteEnd(chan, stat)), O_WRONLY | flags))
+    (
+        Open::new(Rc::new(ReadEnd(chan.clone(), stat)), O_RDONLY | flags),
+        Open::new(Rc::new(WriteEnd(chan, stat)), O_WRONLY | flags),
+    )
 }
 
 /// The `pipe2` syscall: `fds.pipe2()`, new pipes in a program's
@@ -220,7 +236,10 @@ impl OpenFile for ReadEnd {
         Some(self.0.read_readiness())
     }
     fn copied(self: Rc<Self>, copies: &mut crate::fd::Copies) -> Option<Rc<dyn OpenFile>> {
-        Some(Rc::new(ReadEnd(copies.of(&self.0, || self.0.copy()), self.1)))
+        Some(Rc::new(ReadEnd(
+            copies.of(&self.0, || self.0.copy()),
+            self.1,
+        )))
     }
 }
 
@@ -235,6 +254,9 @@ impl OpenFile for WriteEnd {
         Some(self.0.write_readiness())
     }
     fn copied(self: Rc<Self>, copies: &mut crate::fd::Copies) -> Option<Rc<dyn OpenFile>> {
-        Some(Rc::new(WriteEnd(copies.of(&self.0, || self.0.copy()), self.1)))
+        Some(Rc::new(WriteEnd(
+            copies.of(&self.0, || self.0.copy()),
+            self.1,
+        )))
     }
 }

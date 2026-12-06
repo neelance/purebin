@@ -98,7 +98,9 @@ fn frame_index(addr: usize) -> usize {
 /// Returns a zeroed 4 KiB physical frame (identity-mapped, so also its
 /// kernel VA): a freed one if there is one, else the next never-used one.
 pub fn alloc_frame() -> usize {
-    let frame = take_frames(1).or_else(|| bump(PAGE_SIZE)).unwrap_or_else(|| panic!("out of physical memory ({} MiB RAM)", RAM_SIZE >> 20));
+    let frame = take_frames(1)
+        .or_else(|| bump(PAGE_SIZE))
+        .unwrap_or_else(|| panic!("out of physical memory ({} MiB RAM)", RAM_SIZE >> 20));
     unsafe { ptr::write_bytes(frame as *mut u8, 0, PAGE_SIZE) };
     frame
 }
@@ -128,8 +130,15 @@ fn take_frames(n: usize) -> Option<usize> {
         return None;
     }
     let align_log2 = (usize::BITS - 1 - n.leading_zeros()).min(9) as usize;
-    let first = if n == 1 { freed().alloc() } else { freed().alloc_contiguous(None, n, align_log2) }?;
-    FREED_BYTES.store(FREED_BYTES.load(Ordering::Relaxed) - n * PAGE_SIZE, Ordering::Relaxed);
+    let first = if n == 1 {
+        freed().alloc()
+    } else {
+        freed().alloc_contiguous(None, n, align_log2)
+    }?;
+    FREED_BYTES.store(
+        FREED_BYTES.load(Ordering::Relaxed) - n * PAGE_SIZE,
+        Ordering::Relaxed,
+    );
     Some(RAM_START + first * PAGE_SIZE)
 }
 
@@ -138,7 +147,10 @@ pub fn free_frame(frame: usize) {
     debug_assert!(frame % PAGE_SIZE == 0 && (RAM_START..RAM_START + RAM_SIZE).contains(&frame));
     let fresh = freed().dealloc(frame_index(frame));
     debug_assert!(fresh, "a frame freed twice");
-    FREED_BYTES.store(FREED_BYTES.load(Ordering::Relaxed) + PAGE_SIZE, Ordering::Relaxed);
+    FREED_BYTES.store(
+        FREED_BYTES.load(Ordering::Relaxed) + PAGE_SIZE,
+        Ordering::Relaxed,
+    );
 }
 
 /// Physical memory always left for page tables and program pages when
@@ -168,7 +180,10 @@ pub fn free_contiguous(addr: usize, bytes: usize) {
     let size = align_up(bytes.max(1), PAGE_SIZE);
     let fresh = freed().dealloc_contiguous(frame_index(addr), size / PAGE_SIZE);
     debug_assert!(fresh, "a block freed twice");
-    FREED_BYTES.store(FREED_BYTES.load(Ordering::Relaxed) + size, Ordering::Relaxed);
+    FREED_BYTES.store(
+        FREED_BYTES.load(Ordering::Relaxed) + size,
+        Ordering::Relaxed,
+    );
 }
 
 /// Grows a block from [`alloc_contiguous`] in place to `new_size` bytes, if
@@ -229,7 +244,9 @@ pub fn hold_frame(frame: usize) {
 pub fn unhold_frame(frame: usize) -> u16 {
     match count_of(frame) {
         Some(c) => {
-            *c = c.checked_sub(1).expect("a frame let go of more often than held");
+            *c = c
+                .checked_sub(1)
+                .expect("a frame let go of more often than held");
             *c
         }
         None => u16::MAX,
@@ -254,7 +271,12 @@ fn drop_page(entry: u64) {
 /// Bytes of physical memory still available: never used, plus freed.
 pub fn free_memory() -> usize {
     let next = NEXT_FRAME.load(Ordering::Relaxed);
-    let never_used = RAM_START + RAM_SIZE - if next == 0 { align_up(&raw const __kernel_end as usize, PAGE_SIZE) } else { next };
+    let never_used = RAM_START + RAM_SIZE
+        - if next == 0 {
+            align_up(&raw const __kernel_end as usize, PAGE_SIZE)
+        } else {
+            next
+        };
     never_used + FREED_BYTES.load(Ordering::Relaxed)
 }
 
@@ -348,7 +370,9 @@ fn stack_guards() -> [usize; 1] {
 /// True if `addr` is in a kernel stack's guard page (a fault there is a
 /// kernel stack overflow).
 pub fn is_stack_guard(addr: usize) -> bool {
-    stack_guards().iter().any(|&g| (g..g + PAGE_SIZE).contains(&addr))
+    stack_guards()
+        .iter()
+        .any(|&g| (g..g + PAGE_SIZE).contains(&addr))
 }
 
 /// Leaves the kernel RAM page at `addr` unmapped (splitting its 2 MiB
@@ -360,7 +384,13 @@ fn unmap_kernel_page(ram_l2: usize, addr: usize) {
         let base = align_down(addr, 2 << 20);
         let l3 = alloc_frame();
         for (k, e) in table(l3).iter_mut().enumerate() {
-            *e = (base + k * PAGE_SIZE) as u64 | VALID | TABLE_OR_PAGE | ATTR_NORMAL | SH_INNER | AF | UXN;
+            *e = (base + k * PAGE_SIZE) as u64
+                | VALID
+                | TABLE_OR_PAGE
+                | ATTR_NORMAL
+                | SH_INNER
+                | AF
+                | UXN;
         }
         table(ram_l2)[j] = l3 as u64 | VALID | TABLE_OR_PAGE;
         l3
@@ -376,7 +406,13 @@ struct Space {
     root: usize,
     lazy: LazyRegions,
 }
-const NO_SPACE: Space = Space { root: 0, lazy: LazyRegions { ranges: [(0, 0); MAX_LAZY], len: 0 } };
+const NO_SPACE: Space = Space {
+    root: 0,
+    lazy: LazyRegions {
+        ranges: [(0, 0); MAX_LAZY],
+        len: 0,
+    },
+};
 static mut SPACES: [Space; MAX_SPACES] = [NO_SPACE; MAX_SPACES];
 static mut CURRENT_SPACE: usize = 0;
 
@@ -391,7 +427,10 @@ fn spaces() -> &'static mut [Space; MAX_SPACES] {
 /// levels deep: its L1 table holds user pages too, and so does the first
 /// GiB, with the device mappings, so its L2 table must not be shared.
 pub fn new_space() -> usize {
-    let idx = spaces().iter().position(|s| s.root == 0).expect("too many address spaces (MAX_SPACES)");
+    let idx = spaces()
+        .iter()
+        .position(|s| s.root == 0)
+        .expect("too many address spaces (MAX_SPACES)");
     let template = (table(TEMPLATE.load(Ordering::Relaxed))[0] & ADDR_MASK) as usize;
     let (root, l1) = (alloc_frame(), alloc_frame());
     for i in 0..512 {
@@ -419,7 +458,9 @@ fn next(entry: u64) -> Option<usize> {
 /// and the address its range starts at.
 fn user_l2_tables(root: usize, mut f: impl FnMut(usize, usize)) {
     for i0 in 0..512 {
-        let Some(l1) = next(table(root)[i0]) else { continue };
+        let Some(l1) = next(table(root)[i0]) else {
+            continue;
+        };
         for i1 in 0..512 {
             if i0 == 0 && RAM_L1.contains(&i1) {
                 continue; // the kernel's RAM (shared tables)
@@ -447,7 +488,10 @@ fn user_l3_tables(root: usize, mut f: impl FnMut(usize, usize)) {
 /// The level-3 table for `va` under root table `root`, made (with the
 /// tables above it) if missing.
 fn l3_made_in(root: usize, va: usize) -> usize {
-    next_table(next_table(next_table(root, index(va, 0)), index(va, 1)), index(va, 2))
+    next_table(
+        next_table(next_table(root, index(va, 0)), index(va, 1)),
+        index(va, 2),
+    )
 }
 
 /// Frees address space `idx` (from [`new_space`]): its page tables, the
@@ -489,7 +533,10 @@ pub fn free_space(idx: usize) {
 pub fn share_space(src: usize) -> usize {
     let idx = new_space();
     let (from, to) = (spaces()[src].root, spaces()[idx].root);
-    assert!(ROOT.load(Ordering::Relaxed) != from, "share_space: a space in use");
+    assert!(
+        ROOT.load(Ordering::Relaxed) != from,
+        "share_space: a space in use"
+    );
     user_l3_tables(from, |base, l3| {
         let new_l3 = l3_made_in(to, base);
         for k in 0..512 {
@@ -596,7 +643,10 @@ fn next_table(parent: usize, idx: usize) -> usize {
         table(parent)[idx] = t as u64 | VALID | TABLE_OR_PAGE;
         t
     } else {
-        assert!(entry & TABLE_OR_PAGE != 0, "address range is covered by a kernel block mapping");
+        assert!(
+            entry & TABLE_OR_PAGE != 0,
+            "address range is covered by a kernel block mapping"
+        );
         (entry & ADDR_MASK) as usize
     }
 }
@@ -629,7 +679,10 @@ fn is_user_va(va: usize) -> bool {
 /// Shortcut: all user pages are RWX; ELF segment permissions are ignored.
 pub fn map_user_page(va: usize) {
     let va = align_down(va, PAGE_SIZE);
-    assert!(is_user_va(va), "cannot map user page at {va:#x}: reserved for the kernel or out of range");
+    assert!(
+        is_user_va(va),
+        "cannot map user page at {va:#x}: reserved for the kernel or out of range"
+    );
     let entry = &mut table(l3_table_made(va))[index(va, 3)];
     if *entry & VALID == 0 {
         *entry = alloc_frame() as u64 | USER_PAGE;
@@ -644,8 +697,14 @@ pub fn map_user_page(va: usize) {
 /// private copy ([`make_writable`]). Replaces whatever `va` mapped before.
 /// Callers must [`sync`] afterwards, as with [`map_user_page`].
 pub fn map_user_shared(va: usize, pa: usize) {
-    assert!(va % PAGE_SIZE == 0 && pa % PAGE_SIZE == 0 && is_user_va(va), "bad shared mapping {va:#x} -> {pa:#x}");
-    assert!(holders(pa) > 0, "a shared mapping of a frame nobody holds ({pa:#x})");
+    assert!(
+        va % PAGE_SIZE == 0 && pa % PAGE_SIZE == 0 && is_user_va(va),
+        "bad shared mapping {va:#x} -> {pa:#x}"
+    );
+    assert!(
+        holders(pa) > 0,
+        "a shared mapping of a frame nobody holds ({pa:#x})"
+    );
     hold_frame(pa);
     set_pte(va, pa as u64 | USER_PAGE | AP_RO | SHARED);
     SHARED_PAGES.fetch_add(1, Ordering::Relaxed);
@@ -664,7 +723,9 @@ fn set_pte(va: usize, entry: u64) {
     let old = *slot;
     *slot = entry;
     if old & VALID != 0 {
-        unsafe { asm!("dsb ishst", "tlbi vaae1, {}", "dsb ish", "isb", in(reg) (va >> 12) as u64, options(nostack)) };
+        unsafe {
+            asm!("dsb ishst", "tlbi vaae1, {}", "dsb ish", "isb", in(reg) (va >> 12) as u64, options(nostack))
+        };
         drop_page(old);
     }
 }
@@ -689,7 +750,9 @@ pub fn unmap_range(start: usize, end: usize) -> usize {
         let slot = &mut table(l3)[index(va, 3)];
         let old = core::mem::replace(slot, 0);
         if old & VALID != 0 {
-            unsafe { asm!("dsb ishst", "tlbi vaae1, {}", "dsb ish", "isb", in(reg) (va >> 12) as u64, options(nostack)) };
+            unsafe {
+                asm!("dsb ishst", "tlbi vaae1, {}", "dsb ish", "isb", in(reg) (va >> 12) as u64, options(nostack))
+            };
             drop_page(old);
             freed += 1;
         }
@@ -716,7 +779,9 @@ pub fn is_shared(va: usize) -> bool {
 /// (copy-on-write), so the kernel can write there. Other pages are left
 /// alone.
 pub fn make_writable(va: usize, len: usize) {
-    let Some(end) = va.checked_add(len) else { return };
+    let Some(end) = va.checked_add(len) else {
+        return;
+    };
     let mut page = align_down(va, PAGE_SIZE);
     while page < end {
         copy_on_write(page);
@@ -728,7 +793,9 @@ pub fn make_writable(va: usize, len: usize) {
 /// true (a faulting write can be retried).
 pub fn copy_on_write(va: usize) -> bool {
     let page = align_down(va, PAGE_SIZE);
-    let Some(entry) = pte(page).filter(|e| e & SHARED != 0) else { return false };
+    let Some(entry) = pte(page).filter(|e| e & SHARED != 0) else {
+        return false;
+    };
     let frame = alloc_frame();
     let old = (entry & ADDR_MASK) as usize;
     unsafe { ptr::copy_nonoverlapping(old as *const u8, frame as *mut u8, PAGE_SIZE) };
@@ -783,7 +850,10 @@ pub fn reserve_lazy(start: usize, end: usize) -> bool {
             return true;
         }
     }
-    assert!(l.len < MAX_LAZY, "too many separate demand-zero regions (max {MAX_LAZY})");
+    assert!(
+        l.len < MAX_LAZY,
+        "too many separate demand-zero regions (max {MAX_LAZY})"
+    );
     l.ranges[l.len] = (start, end);
     l.len += 1;
     true
@@ -810,7 +880,9 @@ pub fn fault_in(va: usize) -> bool {
 /// can access the range directly. Pages outside demand-zero regions are left
 /// alone (a later check reports them as unmapped).
 pub fn fault_in_range(va: usize, len: usize) {
-    let Some(end) = va.checked_add(len) else { return };
+    let Some(end) = va.checked_add(len) else {
+        return;
+    };
     let mut page = align_down(va, PAGE_SIZE);
     let mut mapped = false;
     while page < end {
@@ -832,7 +904,9 @@ pub fn is_user_mapped(va: usize) -> bool {
 
 /// True if every byte of `va..va+len` is mapped for the program.
 pub fn is_user_range_mapped(va: usize, len: usize) -> bool {
-    let Some(end) = va.checked_add(len) else { return false };
+    let Some(end) = va.checked_add(len) else {
+        return false;
+    };
     if len == 0 {
         return true;
     }
@@ -854,13 +928,17 @@ pub fn sync() {
 /// Writes `start..end` from the data cache back to RAM, so that an observer
 /// reading physical memory directly (the host, via QEMU) sees it.
 pub fn clean_dcache(start: usize, end: usize) {
-    each_dcache_line(start, end, |a| unsafe { asm!("dc cvac, {}", in(reg) a, options(nostack)) });
+    each_dcache_line(start, end, |a| unsafe {
+        asm!("dc cvac, {}", in(reg) a, options(nostack))
+    });
     unsafe { asm!("dsb sy", options(nostack)) };
 }
 
 /// Makes freshly written code in `start..end` visible to instruction fetch.
 pub fn sync_icache(start: usize, end: usize) {
-    each_dcache_line(start, end, |a| unsafe { asm!("dc cvau, {}", in(reg) a, options(nostack)) });
+    each_dcache_line(start, end, |a| unsafe {
+        asm!("dc cvau, {}", in(reg) a, options(nostack))
+    });
     unsafe { asm!("dsb ish", "ic iallu", "dsb ish", "isb", options(nostack)) };
 }
 

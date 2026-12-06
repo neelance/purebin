@@ -11,7 +11,9 @@ pub(crate) fn hooks(p: &Process) -> impl Iterator<Item = &'static dyn Subsystem>
     let own: &[&'static dyn Subsystem] = match p.try_state() {
         // SAFETY: an image's table changes only while it's set up, never
         // while its hooks run.
-        Some(s) if !s.image.is_null() => unsafe { core::slice::from_raw_parts((*s.image).own.as_slice().as_ptr(), (*s.image).own.len) },
+        Some(s) if !s.image.is_null() => unsafe {
+            core::slice::from_raw_parts((*s.image).own.as_slice().as_ptr(), (*s.image).own.len)
+        },
         _ => &[],
     };
     own.iter().copied().chain(subsystems())
@@ -94,7 +96,10 @@ pub trait Subsystem {
 /// Polls the subsystems' devices (see [`Subsystem::poll`]). True if one
 /// woke a thread.
 pub(crate) fn poll_devices() -> bool {
-    LAST_DEVICE_POLL.store(crate::clock::uptime_ns(), core::sync::atomic::Ordering::Relaxed);
+    LAST_DEVICE_POLL.store(
+        crate::clock::uptime_ns(),
+        core::sync::atomic::Ordering::Relaxed,
+    );
     subsystems().fold(false, |woke, s| s.poll() | woke)
 }
 
@@ -126,7 +131,13 @@ pub fn register_subsystem_for(p: &'static Process, s: &'static dyn Subsystem) {
 /// Every subsystem instance: the registered ones, then each process's own
 /// (for the summary and the exit).
 pub(crate) fn all_subsystems() -> impl Iterator<Item = &'static dyn Subsystem> {
-    subsystems().chain(processes().flat_map(|p| hooks(p).take(p.try_state().filter(|s| !s.image.is_null()).map_or(0, |s| unsafe { (*s.image).own.len }))))
+    subsystems().chain(processes().flat_map(|p| {
+        hooks(p).take(
+            p.try_state()
+                .filter(|s| !s.image.is_null())
+                .map_or(0, |s| unsafe { (*s.image).own.len }),
+        )
+    }))
 }
 
 /// Lets the machine call `s` (see [`Subsystem`]). Subsystems do this when

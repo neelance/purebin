@@ -42,12 +42,20 @@ pub(crate) struct Table<T: Copy> {
 
 impl<T: Copy> Table<T> {
     pub(crate) const fn new() -> Self {
-        Table { ptr: core::ptr::null_mut(), len: 0, cap: 0, frozen: false }
+        Table {
+            ptr: core::ptr::null_mut(),
+            len: 0,
+            cap: 0,
+            frozen: false,
+        }
     }
 
     /// Adds `v`; its index.
     pub(crate) fn push(&mut self, v: T, what: &str) -> usize {
-        assert!(!self.frozen, "{what} are added in setup, not after the kernel started");
+        assert!(
+            !self.frozen,
+            "{what} are added in setup, not after the kernel started"
+        );
         self.grow(v)
     }
 
@@ -56,7 +64,8 @@ impl<T: Copy> Table<T> {
         if self.len == self.cap {
             let size = size_of::<T>();
             let cap = (self.cap * 2).max(crate::mmu::PAGE_SIZE / size);
-            let ptr = crate::mmu::alloc_contiguous(cap * size).expect("out of memory for the kernel's tables") as *mut T;
+            let ptr = crate::mmu::alloc_contiguous(cap * size)
+                .expect("out of memory for the kernel's tables") as *mut T;
             if self.cap > 0 {
                 // SAFETY: both are valid for `len` entries and don't overlap.
                 unsafe { core::ptr::copy_nonoverlapping(self.ptr, ptr, self.len) };
@@ -103,9 +112,16 @@ pub(crate) fn freeze() {
 
 impl Kernel {
     pub(crate) const fn new() -> Self {
-        Kernel { programs: Table::new(), processes: Table::new(), subsystems: Table::new(), free: Table::new(), releasing: Table::new(), jobs: Table::new(), result: None }
+        Kernel {
+            programs: Table::new(),
+            processes: Table::new(),
+            subsystems: Table::new(),
+            free: Table::new(),
+            releasing: Table::new(),
+            jobs: Table::new(),
+            result: None,
+        }
     }
-
 
     /// The kernel's output: its exit code comes from `job`, a process
     /// (its exit status: it starts at boot) or a graph
@@ -117,7 +133,10 @@ impl Kernel {
     /// while a server or a run it doesn't depend on still runs or watches.
     /// Said once.
     pub fn exit_code(&mut self, job: &'static dyn Job) {
-        assert!(self.result.is_none(), "exit_code: the kernel has one exit code; merge several (purebin_machine::exit_code)");
+        assert!(
+            self.result.is_none(),
+            "exit_code: the kernel has one exit code; merge several (purebin_machine::exit_code)"
+        );
         self.jobs.push(job, "jobs");
         self.result = Some(job);
     }
@@ -150,19 +169,30 @@ impl Kernel {
     /// its first process (the returned [`Process`], with its own syscall
     /// table): `env`, `named`, `permissive` and `stack_size` made on the
     /// process go to its program.
-    pub fn process(&mut self, elf: &'static [u8], argv: &'static [&'static str]) -> &'static Process {
+    pub fn process(
+        &mut self,
+        elf: &'static [u8],
+        argv: &'static [&'static str],
+    ) -> &'static Process {
         self.new_process(Binary::Elf(elf), argv)
     }
 
     fn new_process(&mut self, binary: Binary, argv: &'static [&'static str]) -> &'static Process {
         let index = self.processes.len;
-        let program = self.new_program(argv.first().map_or("?", |a0| a0.rsplit('/').next().unwrap_or(a0)));
+        let program = self.new_program(
+            argv.first()
+                .map_or("?", |a0| a0.rsplit('/').next().unwrap_or(a0)),
+        );
         // SAFETY: setup runs alone (one CPU).
         let p = unsafe { Process::alloc(program) };
         p.state().image = Image::alloc(false); // its own, for its instances (setup's)
         program.state().binary = binary;
 
-        let pid = if index == 0 { crate::process::PID } else { crate::thread::new_tid() };
+        let pid = if index == 0 {
+            crate::process::PID
+        } else {
+            crate::thread::new_tid()
+        };
         let mut s = p.state();
         s.argv = argv;
         s.index = index;
@@ -223,7 +253,8 @@ pub(crate) fn leak_in_frames<T: 'static>(value: T) -> &'static T {
 
 /// Uninitialized memory for a `T` from the page allocator (never freed).
 pub(crate) fn alloc_frames<T>(what: &str) -> *mut T {
-    let addr = crate::mmu::alloc_contiguous(size_of::<T>()).unwrap_or_else(|| panic!("out of memory for {what}"));
+    let addr = crate::mmu::alloc_contiguous(size_of::<T>())
+        .unwrap_or_else(|| panic!("out of memory for {what}"));
     addr as *mut T
 }
 

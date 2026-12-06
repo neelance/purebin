@@ -5,8 +5,9 @@
 use purebin_machine::args::UserPtr;
 use purebin_machine::handler;
 use purebin_machine::syscall::Errno;
-use crate::time::{Timespec, deadline_after, timespec_ns};
 use purebin_machine::thread::{self, OnWake};
+
+use crate::time::{Timespec, deadline_after, timespec_ns};
 
 pub(crate) const CLONE_VM: u64 = 0x100;
 pub(crate) const CLONE_VFORK: u64 = 0x4000;
@@ -20,8 +21,6 @@ const CLONE_DETACHED: u64 = 0x400000;
 /// Flags a thread may share with its creator; all of them are implied here
 /// (one address space, one file table, one set of signal handlers).
 const CLONE_SHARED: u64 = CLONE_VM | 0x200 | 0x400 | 0x800 | CLONE_THREAD | 0x40000; // FS FILES SIGHAND SYSVSEM
-
-
 
 handler! {
     /// `clone(flags, stack, parent_tid, tls, child_tid)` for threads only
@@ -74,7 +73,10 @@ handler! {
 
 /// A new thread's or child's registers: the caller's, with x0 = 0 (what
 /// `clone` returns there) and sp = `stack` (if not 0).
-pub(crate) fn child_frame(ctx: &purebin_machine::Ctx<'_>, stack: u64) -> purebin_machine::trap::TrapFrame {
+pub(crate) fn child_frame(
+    ctx: &purebin_machine::Ctx<'_>,
+    stack: u64,
+) -> purebin_machine::trap::TrapFrame {
     let mut frame = *ctx.frame;
     frame.x[0] = 0;
     if stack != 0 {
@@ -85,19 +87,45 @@ pub(crate) fn child_frame(ctx: &purebin_machine::Ctx<'_>, stack: u64) -> purebin
 
 /// What `clone` and `clone3` share: a new thread with the caller's
 /// registers, x0 = 0, and sp = `stack` (if not 0).
-pub(crate) fn spawn_thread(ctx: &mut purebin_machine::Ctx<'_>, flags: u64, stack: u64, parent_tid: UserPtr<u32>, tls: u64, child_tid: UserPtr<u32>) -> purebin_machine::SysResult {
+pub(crate) fn spawn_thread(
+    ctx: &mut purebin_machine::Ctx<'_>,
+    flags: u64,
+    stack: u64,
+    parent_tid: UserPtr<u32>,
+    tls: u64,
+    child_tid: UserPtr<u32>,
+) -> purebin_machine::SysResult {
     if flags & (CLONE_VM | CLONE_THREAD) != CLONE_VM | CLONE_THREAD {
-        return Err(ctx.unsupported(Errno::ENOSYS, format_args!("only threads (CLONE_VM | CLONE_THREAD), no new processes (flags {flags:#x})")));
+        return Err(ctx.unsupported(
+            Errno::ENOSYS,
+            format_args!(
+                "only threads (CLONE_VM | CLONE_THREAD), no new processes (flags {flags:#x})"
+            ),
+        ));
     }
-    let unknown = flags & !(CLONE_SHARED | CLONE_SETTLS | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID | CLONE_CHILD_SETTID | CLONE_DETACHED | 0xff);
+    let unknown = flags
+        & !(CLONE_SHARED
+            | CLONE_SETTLS
+            | CLONE_PARENT_SETTID
+            | CLONE_CHILD_CLEARTID
+            | CLONE_CHILD_SETTID
+            | CLONE_DETACHED
+            | 0xff);
     if unknown != 0 {
         return Err(ctx.unsupported(Errno::EINVAL, format_args!("clone flags {unknown:#x}")));
     }
     let frame = child_frame(ctx, stack);
     let tls = (flags & CLONE_SETTLS != 0).then_some(tls);
-    let ctid = if flags & CLONE_CHILD_CLEARTID != 0 { child_tid.addr() } else { 0 };
+    let ctid = if flags & CLONE_CHILD_CLEARTID != 0 {
+        child_tid.addr()
+    } else {
+        0
+    };
     let Some(tid) = thread::spawn(frame, tls, ctid) else {
-        return Err(ctx.unsupported(Errno::EAGAIN, format_args!("too many threads (MAX_THREADS = {})", thread::MAX_THREADS)));
+        return Err(ctx.unsupported(
+            Errno::EAGAIN,
+            format_args!("too many threads (MAX_THREADS = {})", thread::MAX_THREADS),
+        ));
     };
     if flags & CLONE_PARENT_SETTID != 0 {
         parent_tid.write(ctx, tid as u32)?;
@@ -129,9 +157,17 @@ handler! {
 /// wall clock the program sees (`CLOCK_REALTIME`, see
 /// [`realtime_base_ns`](crate::time::realtime_base_ns)), otherwise on
 /// `CLOCK_MONOTONIC` (= time since boot).
-fn deadline_at(ctx: &mut purebin_machine::Ctx<'_>, t: Timespec, realtime: bool) -> Result<u64, Errno> {
+fn deadline_at(
+    ctx: &mut purebin_machine::Ctx<'_>,
+    t: Timespec,
+    realtime: bool,
+) -> Result<u64, Errno> {
     let ns = timespec_ns(t)?;
-    let epoch = if realtime { crate::time::realtime_base_ns(ctx.process().host_clock) } else { 0 };
+    let epoch = if realtime {
+        crate::time::realtime_base_ns(ctx.process().host_clock)
+    } else {
+        0
+    };
     Ok(ns.saturating_sub(epoch))
 }
 

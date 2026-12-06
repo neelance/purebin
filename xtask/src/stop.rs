@@ -39,7 +39,9 @@ extern "C" fn on_signal(sig: i32) {
 
 /// Installs the handlers (once, at start).
 pub(crate) fn install() {
-    let Ok((mut read, write)) = UnixStream::pair() else { return };
+    let Ok((mut read, write)) = UnixStream::pair() else {
+        return;
+    };
     WAKE.store(write.into_raw_fd(), Ordering::Relaxed);
     std::thread::spawn(move || {
         let mut sig = [0u8];
@@ -71,7 +73,10 @@ pub(crate) fn child(pid: u32) {
 }
 
 pub(crate) fn forget_child(pid: u32) {
-    CHILDREN.lock().unwrap_or_else(|e| e.into_inner()).retain(|&p| p != pid);
+    CHILDREN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|&p| p != pid);
 }
 
 /// Removes `dir` on a signal, until [`forget_dir`].
@@ -80,5 +85,7 @@ pub(crate) fn dir(dir: PathBuf) {
 }
 
 pub(crate) fn forget_dir(dir: &PathBuf) {
-    DIRS.lock().unwrap_or_else(|e| e.into_inner()).retain(|d| d != dir);
+    DIRS.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|d| d != dir);
 }

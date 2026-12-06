@@ -26,53 +26,73 @@ fn setup(k: &mut Kernel) {
     // and eventfd/epoll.
     let root = purebin_posix::fs::Tree::empty()
         .file("/src/main.ts", include_bytes!("../files/src/main.ts"))
-        .file("/src/components/index.ts", include_bytes!("../files/src/components/index.ts"))
-        .file("/src/components/shout.ts", include_bytes!("../files/src/components/shout.ts"))
-        .file("/src/data/config.json", include_bytes!("../files/src/data/config.json"))
-        .file("/node_modules/tiny-format/package.json", include_bytes!("../files/node_modules/tiny-format/package.json"))
-        .file("/node_modules/tiny-format/lib/index.js", include_bytes!("../files/node_modules/tiny-format/lib/index.js"));
-    let tool = Tool::new(k, esbuild.file("bin/esbuild"), &["/nix/store"], move |p, fds, files| {
-        let poll = purebin_posix::poll::Poll::new(fds);
-        // glibc's loader and start (nixpkgs builds esbuild with cgo: it's
-        // linked against glibc): the libraries mapped from the store.
-        purebin_posix::fs::glibc(p, fds, files);
-        purebin_machine::syscalls!(p, {
-            GETRANDOM       => purebin_posix::random::getrandom_deterministic,
-            // Go runtime startup: CPU count (GOMAXPROCS = 1), std fd checks
-            // (F_GETFL), rlimit for os.
-            FCNTL           => fds.fcntl(),
-            // Memory (mmap, munmap: `fd::heap`, the libraries from files, Go's
-            // heap demand-zero): madvise only returns memory to the OS.
-            MADVISE         => purebin_posix::mem::madvise, // Go's scavenger: MADV_DONTNEED
-            // Signals: Go installs handlers for every signal; none is ever delivered.
-            RT_SIGACTION    => purebin_posix::signal::rt_sigaction_ignore,
-            RT_SIGPROCMASK  => purebin_posix::signal::rt_sigprocmask_ignore,
-            SIGALTSTACK     => purebin_posix::signal::sigaltstack_ignore,
+        .file(
+            "/src/components/index.ts",
+            include_bytes!("../files/src/components/index.ts"),
+        )
+        .file(
+            "/src/components/shout.ts",
+            include_bytes!("../files/src/components/shout.ts"),
+        )
+        .file(
+            "/src/data/config.json",
+            include_bytes!("../files/src/data/config.json"),
+        )
+        .file(
+            "/node_modules/tiny-format/package.json",
+            include_bytes!("../files/node_modules/tiny-format/package.json"),
+        )
+        .file(
+            "/node_modules/tiny-format/lib/index.js",
+            include_bytes!("../files/node_modules/tiny-format/lib/index.js"),
+        );
+    let tool = Tool::new(
+        k,
+        esbuild.file("bin/esbuild"),
+        &["/nix/store"],
+        move |p, fds, files| {
+            let poll = purebin_posix::poll::Poll::new(fds);
+            // glibc's loader and start (nixpkgs builds esbuild with cgo: it's
+            // linked against glibc): the libraries mapped from the store.
+            purebin_posix::fs::glibc(p, fds, files);
+            purebin_machine::syscalls!(p, {
+                GETRANDOM       => purebin_posix::random::getrandom_deterministic,
+                // Go runtime startup: CPU count (GOMAXPROCS = 1), std fd checks
+                // (F_GETFL), rlimit for os.
+                FCNTL           => fds.fcntl(),
+                // Memory (mmap, munmap: `fd::heap`, the libraries from files, Go's
+                // heap demand-zero): madvise only returns memory to the OS.
+                MADVISE         => purebin_posix::mem::madvise, // Go's scavenger: MADV_DONTNEED
+                // Signals: Go installs handlers for every signal; none is ever delivered.
+                RT_SIGACTION    => purebin_posix::signal::rt_sigaction_ignore,
+                RT_SIGPROCMASK  => purebin_posix::signal::rt_sigprocmask_ignore,
+                SIGALTSTACK     => purebin_posix::signal::sigaltstack_ignore,
 
-            // Threads (sysmon and spare Ms), futexes, the network poller (Go
-            // registers every opened fd with epoll; files and directories get EPERM,
-            // as on Linux).
-            CLONE3          => purebin_posix::thread::clone3, // glibc's pthread_create (cgo)
-            GETTID          => purebin_posix::thread::gettid,
-            FUTEX           => purebin_posix::thread::futex,
-            NANOSLEEP       => purebin_posix::thread::nanosleep,
-            CLOCK_GETTIME   => purebin_posix::time::clock_gettime,
-            // Not called in a normal run; Go uses them under contention / to preempt.
-            SCHED_YIELD     => purebin_posix::thread::sched_yield,
-            TGKILL          => purebin_posix::thread::tgkill_drop_sigurg,
-            GETPID          => purebin_posix::process::getpid,
-            EXIT            => purebin_posix::thread::exit_thread,
-            EVENTFD2        => poll.eventfd2(),
+                // Threads (sysmon and spare Ms), futexes, the network poller (Go
+                // registers every opened fd with epoll; files and directories get EPERM,
+                // as on Linux).
+                CLONE3          => purebin_posix::thread::clone3, // glibc's pthread_create (cgo)
+                GETTID          => purebin_posix::thread::gettid,
+                FUTEX           => purebin_posix::thread::futex,
+                NANOSLEEP       => purebin_posix::thread::nanosleep,
+                CLOCK_GETTIME   => purebin_posix::time::clock_gettime,
+                // Not called in a normal run; Go uses them under contention / to preempt.
+                SCHED_YIELD     => purebin_posix::thread::sched_yield,
+                TGKILL          => purebin_posix::thread::tgkill_drop_sigurg,
+                GETPID          => purebin_posix::process::getpid,
+                EXIT            => purebin_posix::thread::exit_thread,
+                EVENTFD2        => poll.eventfd2(),
 
-            // Files and directories. esbuild resolves imports by listing directories
-            // (os.Open + getdents64) and lstat-ing entries, reads files with
-            // os.ReadFile, and writes out/ with os.MkdirAll + os.WriteFile.
-            GETCWD          => purebin_posix::fs::getcwd, // "/": relative paths start there
-            GETDENTS64      => fds.getdents64(),
-            MKDIRAT         => files.mkdirat(),
-        });
-        poll.register_epoll(p); // epoll_create1, epoll_ctl, epoll_pwait
-    });
+                // Files and directories. esbuild resolves imports by listing directories
+                // (os.Open + getdents64) and lstat-ing entries, reads files with
+                // os.ReadFile, and writes out/ with os.MkdirAll + os.WriteFile.
+                GETCWD          => purebin_posix::fs::getcwd, // "/": relative paths start there
+                GETDENTS64      => fds.getdents64(),
+                MKDIRAT         => files.mkdirat(),
+            });
+            poll.register_epoll(p); // epoll_create1, epoll_ctl, epoll_pwait
+        },
+    );
     tool.root(root);
     let run = tool.run(
         &[
@@ -87,9 +107,12 @@ fn setup(k: &mut Kernel) {
     );
     // Its status; once known, the bundle and its metafile (its output),
     // sent to the host.
-    k.exit_code(purebin_machine::exit_code::phases(&[purebin_run::evaluate(run)], move |_, _| {
-        let out = purebin_posix::fs::Var::tree(run.output());
-        purebin_posix::fs::export_from(&out, "/out/bundle.js");
-        purebin_posix::fs::export_from(&out, "/out/meta.json");
-    }));
+    k.exit_code(purebin_machine::exit_code::phases(
+        &[purebin_run::evaluate(run)],
+        move |_, _| {
+            let out = purebin_posix::fs::Var::tree(run.output());
+            purebin_posix::fs::export_from(&out, "/out/bundle.js");
+            purebin_posix::fs::export_from(&out, "/out/meta.json");
+        },
+    ));
 }

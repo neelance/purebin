@@ -124,7 +124,12 @@ const EMPTY: Thread = Thread {
     tid: 0,
     process: 0,
     state: State::Free,
-    frame: TrapFrame { x: [0; 31], sp: 0, pc: 0, pstate: 0 },
+    frame: TrapFrame {
+        x: [0; 31],
+        sp: 0,
+        pc: 0,
+        pstate: 0,
+    },
     fp: FpState::ZERO,
     tpidr: 0,
     clear_child_tid: 0,
@@ -171,7 +176,11 @@ pub fn current_tid() -> u64 {
 
 /// Number of threads alive.
 pub fn count() -> usize {
-    threads().slots.iter().filter(|s| s.state != State::Free).count()
+    threads()
+        .slots
+        .iter()
+        .filter(|s| s.state != State::Free)
+        .count()
 }
 
 /// A free slot for a new thread, but never the running thread's: if it
@@ -188,7 +197,13 @@ fn new_thread(process: usize, tid: u64, frame: TrapFrame) -> Option<&'static mut
     let t = threads();
     let slot = free_slot(t)?;
     let s = &mut t.slots[slot];
-    *s = Thread { tid, process, state: State::Runnable, frame, ..EMPTY };
+    *s = Thread {
+        tid,
+        process,
+        state: State::Runnable,
+        frame,
+        ..EMPTY
+    };
     Some(s)
 }
 
@@ -258,7 +273,12 @@ pub(crate) struct Saved(Thread);
 pub(crate) fn save_process(process: usize) -> Option<alloc::vec::Vec<Saved>> {
     let t = threads();
     let mut saved = alloc::vec::Vec::new();
-    for (i, s) in t.slots.iter().enumerate().filter(|(_, s)| s.process == process && s.state != State::Free) {
+    for (i, s) in t
+        .slots
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.process == process && s.state != State::Free)
+    {
         if i == t.current && !s.frame_saved {
             return None;
         }
@@ -292,20 +312,39 @@ pub fn set_clear_child_tid(addr: u64) {
 #[doc(hidden)]
 pub fn set_clear_child_tid_of(tid: u64, addr: u64) {
     let t = threads();
-    if let Some(s) = t.slots.iter_mut().find(|s| s.tid == tid && s.state != State::Free) {
+    if let Some(s) = t
+        .slots
+        .iter_mut()
+        .find(|s| s.tid == tid && s.state != State::Free)
+    {
         s.clear_child_tid = addr;
     }
 }
 
 /// Blocks the running thread once the current syscall handler returns.
 /// Called through [`Ctx::block`](crate::Ctx::block).
-pub(crate) fn block(key: u64, deadline: Option<u64>, on_wake: OnWake, host: bool, nr: usize, x0: u64) {
+pub(crate) fn block(
+    key: u64,
+    deadline: Option<u64>,
+    on_wake: OnWake,
+    host: bool,
+    nr: usize,
+    x0: u64,
+) {
     let t = threads();
     t.seq += 1;
     let cur = t.current;
     let deadline = t.slots[cur].restart_deadline.take().unwrap_or(deadline);
     t.slots[cur].state = State::Blocked;
-    t.slots[cur].wait = Some(Wait { key, deadline, on_wake, host, nr, x0, seq: t.seq });
+    t.slots[cur].wait = Some(Wait {
+        key,
+        deadline,
+        on_wake,
+        host,
+        nr,
+        x0,
+        seq: t.seq,
+    });
     t.reschedule = true;
 }
 
@@ -356,11 +395,18 @@ pub fn wake(key: u64, max: usize) -> usize {
 pub fn requeue(from: u64, to: u64, max: usize) -> usize {
     let t = threads();
     if from == to {
-        return t.slots.iter().filter(|s| waits_on(t, s, from)).count().min(max);
+        return t
+            .slots
+            .iter()
+            .filter(|s| waits_on(t, s, from))
+            .count()
+            .min(max);
     }
     let mut moved = 0;
     while moved < max {
-        let next = (0..MAX_THREADS).filter(|&i| waits_on(t, &t.slots[i], from)).min_by_key(|&i| t.slots[i].wait.unwrap().seq);
+        let next = (0..MAX_THREADS)
+            .filter(|&i| waits_on(t, &t.slots[i], from))
+            .min_by_key(|&i| t.slots[i].wait.unwrap().seq);
         let Some(i) = next else { break };
         if let Some(w) = t.slots[i].wait.as_mut() {
             w.key = to;
@@ -388,14 +434,25 @@ fn resume(s: &mut Thread, timed_out: bool) {
     }
     if crate::syscall::TRACE {
         let name = crate::nr::name(w.nr).unwrap_or("?");
-        let how = if timed_out { "timed out" } else if w.on_wake == OnWake::Restart { "woken, restarting" } else { "woken" };
+        let how = if timed_out {
+            "timed out"
+        } else if w.on_wake == OnWake::Restart {
+            "woken, restarting"
+        } else {
+            "woken"
+        };
         let x0 = s.frame.x[0] as i64;
         let label = crate::process::LabelOf(s.process);
         if w.on_wake == OnWake::Restart && !timed_out {
             klog!("{label}[t{}] {name} {how}", s.tid);
         } else if (-4095..0).contains(&x0) {
             let e = crate::syscall::Errno(-x0 as u32);
-            klog!("{label}[t{}] {name} {how} = -{} ({})", s.tid, e.0, crate::syscall::errno_name(e));
+            klog!(
+                "{label}[t{}] {name} {how} = -{} ({})",
+                s.tid,
+                e.0,
+                crate::syscall::errno_name(e)
+            );
         } else {
             klog!("{label}[t{}] {name} {how} = {x0:#x}", s.tid);
         }
@@ -418,7 +475,11 @@ pub fn exit_current(status: u32) {
     t.slots[cur].state = State::Free;
     t.slots[cur].wait = None;
     t.reschedule = true;
-    if !t.slots.iter().any(|s| s.state != State::Free && s.process == process) {
+    if !t
+        .slots
+        .iter()
+        .any(|s| s.state != State::Free && s.process == process)
+    {
         crate::process::end_current_process(status);
     }
 }
@@ -426,7 +487,11 @@ pub fn exit_current(status: u32) {
 /// Ends every thread of process `process` (it exited).
 pub(crate) fn end_process(process: usize) {
     let t = threads();
-    for s in t.slots.iter_mut().filter(|s| s.process == process && s.state != State::Free) {
+    for s in t
+        .slots
+        .iter_mut()
+        .filter(|s| s.process == process && s.state != State::Free)
+    {
         s.state = State::Free;
         s.wait = None;
     }
@@ -489,7 +554,10 @@ pub(crate) fn schedule_if_needed(frame: &mut TrapFrame) {
 pub(crate) fn interrupt(process: usize, pid: u64, bits: u64) {
     let t = threads();
     let mine = |s: &Thread| s.process == process && s.state != State::Free;
-    let Some(i) = (0..MAX_THREADS).find(|&i| mine(&t.slots[i]) && t.slots[i].tid == pid).or_else(|| (0..MAX_THREADS).find(|&i| mine(&t.slots[i]))) else {
+    let Some(i) = (0..MAX_THREADS)
+        .find(|&i| mine(&t.slots[i]) && t.slots[i].tid == pid)
+        .or_else(|| (0..MAX_THREADS).find(|&i| mine(&t.slots[i])))
+    else {
         return;
     };
     let current = i == t.current;
@@ -515,7 +583,8 @@ pub(crate) fn set_blocked(mask: u64) {
 /// Wakes the blocked threads whose deadline has passed.
 fn wake_expired(t: &mut Threads, now: u64) {
     for s in t.slots.iter_mut() {
-        if s.state == State::Blocked && s.wait.is_some_and(|w| w.deadline.is_some_and(|d| d <= now)) {
+        if s.state == State::Blocked && s.wait.is_some_and(|w| w.deadline.is_some_and(|d| d <= now))
+        {
             resume(s, true);
         }
     }
@@ -537,7 +606,11 @@ pub(crate) fn preempt(frame: &mut TrapFrame) {
 fn arm_timer() {
     let t = threads();
     let slice_end = t.running_since + SLICE_NS;
-    let deadlines = t.slots.iter().filter(|s| s.state == State::Blocked).filter_map(|s| s.wait.and_then(|w| w.deadline));
+    let deadlines = t
+        .slots
+        .iter()
+        .filter(|s| s.state == State::Blocked)
+        .filter_map(|s| s.wait.and_then(|w| w.deadline));
     crate::irq::timer_at(deadlines.fold(slice_end, u64::min));
 }
 
@@ -548,7 +621,11 @@ fn switch_if_needed(frame: &mut TrapFrame) {
         let now = crate::clock::uptime_ns();
         if now >= t.running_since + SLICE_NS {
             let cur = t.current;
-            if t.slots.iter().enumerate().any(|(i, s)| i != cur && s.state == State::Runnable) {
+            if t.slots
+                .iter()
+                .enumerate()
+                .any(|(i, s)| i != cur && s.state == State::Runnable)
+            {
                 t.reschedule = true;
             } else {
                 t.running_since = now; // alone: a new slice
@@ -629,14 +706,20 @@ fn pick(cur: usize) -> usize {
                 // run, nothing moves, a thread's deadline comes, or BATCH_NS
                 // passed (devices wait meanwhile).
                 let until = earliest.map_or(now + BATCH_NS, |d| d.min(now + BATCH_NS));
-                while !t.slots.iter().any(|s| s.state == State::Runnable) && crate::clock::uptime_ns() < until && crate::goals::idle() {}
+                while !t.slots.iter().any(|s| s.state == State::Runnable)
+                    && crate::clock::uptime_ns() < until
+                    && crate::goals::idle()
+                {}
                 continue;
             }
         }
         // The one place the kernel decides to go on, exit or report a
         // deadlock. It goes on while a thread waits for the host or a
         // subsystem expects work from outside.
-        let host_waits = t.slots.iter().any(|s| s.state == State::Blocked && s.wait.is_some_and(|w| w.host));
+        let host_waits = t
+            .slots
+            .iter()
+            .any(|s| s.state == State::Blocked && s.wait.is_some_and(|w| w.host));
         let live = host_waits || crate::goals::kept_alive();
         let poll = now + crate::goals::IDLE_POLL_NS;
         let until = match (earliest, live) {
@@ -667,7 +750,9 @@ fn finish() -> ! {
         let mut behind = false;
         crate::goals::failures(&mut |_| behind = true);
         if behind {
-            klog!("STOPPED behind a failure: no thread is left, and the exit code waits; what failed:");
+            klog!(
+                "STOPPED behind a failure: no thread is left, and the exit code waits; what failed:"
+            );
             crate::goals::failures(&mut |why| klog!("  {why}"));
             crate::exit(EXIT_BEHIND_FAILURE)
         }
@@ -684,7 +769,14 @@ fn deadlock() -> ! {
         let w = s.wait.unwrap();
         let name = crate::nr::name(w.nr).unwrap_or("?");
         crate::process::switch_process(s.process);
-        klog!("  {}thread {}: {name} waiting on {:#x}, at pc {}, lr(x30) {}", crate::process::Label, s.tid, w.key, crate::process::Addr(s.frame.pc - 4), crate::process::Addr(s.frame.x[30]));
+        klog!(
+            "  {}thread {}: {name} waiting on {:#x}, at pc {}, lr(x30) {}",
+            crate::process::Label,
+            s.tid,
+            w.key,
+            crate::process::Addr(s.frame.pc - 4),
+            crate::process::Addr(s.frame.x[30])
+        );
     }
     crate::exit(EXIT_DEADLOCK)
 }

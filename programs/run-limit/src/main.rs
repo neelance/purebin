@@ -16,19 +16,33 @@ purebin_machine::entry!(setup);
 const NAP: &[u8] = purebin_machine::include_aligned!("../bin/nap");
 
 fn setup(k: &mut Kernel) {
-    let limited = Tool::new(k, "/bin/nap", &[], c_syscalls).files("/bin", Tree::empty().file("/nap", NAP)).max_executions(2);
-    let free = Tool::new(k, "/bin/nap", &[], c_syscalls).files("/bin", Tree::empty().file("/nap", NAP));
+    let limited = Tool::new(k, "/bin/nap", &[], c_syscalls)
+        .files("/bin", Tree::empty().file("/nap", NAP))
+        .max_executions(2);
+    let free =
+        Tool::new(k, "/bin/nap", &[], c_syscalls).files("/bin", Tree::empty().file("/nap", NAP));
     let mut codes: [&'static dyn purebin_graph::ExitCode; 8] = [limited.run(&["a"], &[]); 8];
     for (i, name) in ["a", "b", "c", "d"].into_iter().enumerate() {
         codes[i] = limited.run(&[name], &[]);
         codes[4 + i] = free.run(&[name], &[]);
     }
     let all = purebin_run::evaluate(purebin_run::graph::first_failure(&codes));
-    k.exit_code(purebin_machine::exit_code::phases(&[all], move |_, status| {
-        println!("limited to 2: ran {}x, at most {} at once", limited.runs(), limited.most_at_once());
-        println!("no limit: ran {}x, at most {} at once", free.runs(), free.most_at_once());
-        println!("exit {status}");
-    }));
+    k.exit_code(purebin_machine::exit_code::phases(
+        &[all],
+        move |_, status| {
+            println!(
+                "limited to 2: ran {}x, at most {} at once",
+                limited.runs(),
+                limited.most_at_once()
+            );
+            println!(
+                "no limit: ran {}x, at most {} at once",
+                free.runs(),
+                free.most_at_once()
+            );
+            println!("exit {status}");
+        },
+    ));
 }
 
 /// What `nap` (musl, stdio) calls.

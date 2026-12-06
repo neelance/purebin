@@ -37,8 +37,9 @@ use core::cell::{Cell, RefCell};
 use purebin_machine::args::{FdNum, UserPtr};
 use purebin_machine::handler;
 use purebin_machine::syscall::{Ctx, Errno};
-use crate::console::{IoVec, check_iovecs, partial};
 use purebin_machine::thread::OnWake;
+
+use crate::console::{IoVec, check_iovecs, partial};
 
 /// Most descriptors a program can have open (Linux's usual soft limit).
 pub const MAX_FDS: usize = 1024;
@@ -148,7 +149,12 @@ impl Open {
     /// `file` opened with `flags`: an access mode ([`O_RDONLY`], ...) plus
     /// `O_APPEND`/`O_NONBLOCK` (other bits are dropped).
     pub fn new(file: Rc<dyn OpenFile>, flags: u32) -> Rc<Open> {
-        Rc::new(Open { file, flags: Cell::new(flags & (O_ACCMODE | O_APPEND | O_NONBLOCK)), pos: Cell::new(0), opened_at: RefCell::new(None) })
+        Rc::new(Open {
+            file,
+            flags: Cell::new(flags & (O_ACCMODE | O_APPEND | O_NONBLOCK)),
+            pos: Cell::new(0),
+            opened_at: RefCell::new(None),
+        })
     }
 
     /// Records the absolute path it was opened at.
@@ -165,7 +171,12 @@ impl Open {
     /// file copied too ([`OpenFile::copied`]); `None` if that can't be.
     pub fn copied(&self, copies: &mut Copies) -> Option<Rc<Open>> {
         let file = self.file.clone().copied(copies)?;
-        Some(Rc::new(Open { file, flags: self.flags.clone(), pos: self.pos.clone(), opened_at: self.opened_at.clone() }))
+        Some(Rc::new(Open {
+            file,
+            flags: self.flags.clone(),
+            pos: self.pos.clone(),
+            opened_at: self.opened_at.clone(),
+        }))
     }
 
     /// The status flags (`F_GETFL`).
@@ -178,11 +189,19 @@ impl Open {
     }
 
     fn readable(&self) -> Result<(), Errno> {
-        if self.flags.get() & O_ACCMODE == O_WRONLY { Err(Errno::EBADF) } else { Ok(()) }
+        if self.flags.get() & O_ACCMODE == O_WRONLY {
+            Err(Errno::EBADF)
+        } else {
+            Ok(())
+        }
     }
 
     fn writable(&self) -> Result<(), Errno> {
-        if self.flags.get() & O_ACCMODE == O_RDONLY { Err(Errno::EBADF) } else { Ok(()) }
+        if self.flags.get() & O_ACCMODE == O_RDONLY {
+            Err(Errno::EBADF)
+        } else {
+            Ok(())
+        }
     }
 
     /// `read`, never blocking (`EAGAIN`; see [`or_wait`](Self::or_wait)).
@@ -202,7 +221,11 @@ impl Open {
         if !self.file.seekable() {
             return self.file.write(ctx, buf, 0);
         }
-        let at = if self.flags.get() & O_APPEND != 0 { self.file.stat().size as usize } else { self.pos.get() };
+        let at = if self.flags.get() & O_APPEND != 0 {
+            self.file.stat().size as usize
+        } else {
+            self.pos.get()
+        };
         let n = self.file.write(ctx, buf, at)?;
         self.pos.set(at + n);
         Ok(n)
@@ -224,7 +247,11 @@ impl Open {
         if !self.file.seekable() {
             return Err(Errno::ESPIPE);
         }
-        let at = if self.flags.get() & O_APPEND != 0 { self.file.stat().size as usize } else { off };
+        let at = if self.flags.get() & O_APPEND != 0 {
+            self.file.stat().size as usize
+        } else {
+            off
+        };
         self.file.write(ctx, buf, at)
     }
 
@@ -235,12 +262,15 @@ impl Open {
             return Err(Errno::ESPIPE);
         }
         let base = match whence {
-            0 => 0,                               // SEEK_SET
-            1 => self.pos.get() as i64,           // SEEK_CUR
-            2 => self.file.stat().size,           // SEEK_END
+            0 => 0,                     // SEEK_SET
+            1 => self.pos.get() as i64, // SEEK_CUR
+            2 => self.file.stat().size, // SEEK_END
             _ => return Err(Errno::EINVAL),
         };
-        let new = base.checked_add(off).filter(|&p| p >= 0).ok_or(Errno::EINVAL)?;
+        let new = base
+            .checked_add(off)
+            .filter(|&p| p >= 0)
+            .ok_or(Errno::EINVAL)?;
         self.pos.set(new as usize);
         Ok(new as u64)
     }
@@ -322,8 +352,13 @@ fn copy_all(files: &[(usize, Rc<Open>, bool)]) -> Result<Vec<(usize, Rc<Open>, b
         let copy = match done.iter().find(|(p, _)| core::ptr::eq(*p, &**file)) {
             Some((_, c)) => c.clone(),
             None => {
-                let what = file.file.path().map_or_else(|| alloc::format!("mode {:o}", file.file.stat().mode), |p| String::from_utf8_lossy(&p).into_owned());
-                let c = file.copied(&mut copies).ok_or_else(|| alloc::format!("fd {n} ({what}) can't be copied"))?;
+                let what = file.file.path().map_or_else(
+                    || alloc::format!("mode {:o}", file.file.stat().mode),
+                    |p| String::from_utf8_lossy(&p).into_owned(),
+                );
+                let c = file
+                    .copied(&mut copies)
+                    .ok_or_else(|| alloc::format!("fd {n} ({what}) can't be copied"))?;
                 done.push((&**file, c.clone()));
                 c
             }
@@ -410,7 +445,12 @@ impl Fds {
     /// and flags, as on Linux); with `exec`, without the `O_CLOEXEC` ones.
     /// See [`purebin_posix::spawn`](crate::spawn).
     pub fn inherit_from(&self, from: &Fds, exec: bool) {
-        let table: Vec<Option<Entry>> = from.table.borrow().iter().map(|e| e.clone().filter(|e| !(exec && e.cloexec))).collect();
+        let table: Vec<Option<Entry>> = from
+            .table
+            .borrow()
+            .iter()
+            .map(|e| e.clone().filter(|e| !(exec && e.cloexec)))
+            .collect();
         let old = core::mem::replace(&mut *self.table.borrow_mut(), table);
         drop(old); // outside the borrow: dropping a file may run code
         self.stdin_data.set(from.stdin_data.get());
@@ -423,32 +463,51 @@ impl Fds {
     /// for `process`. It lives for the rest of the run.
     pub fn new(process: &'static purebin_machine::Process) -> &'static Fds {
         let terminal = Rc::new(Terminal::default());
-        let fds = Box::leak(Box::new(Fds { table: RefCell::new(stdio(&[], None, &terminal)), stdin_data: Cell::new(&[]), process: Cell::new(Some(process)), stdout_file: RefCell::new(None), inherited: Cell::new(false), shared: RefCell::default(), terminal }));
+        let fds = Box::leak(Box::new(Fds {
+            table: RefCell::new(stdio(&[], None, &terminal)),
+            stdin_data: Cell::new(&[]),
+            process: Cell::new(Some(process)),
+            stdout_file: RefCell::new(None),
+            inherited: Cell::new(false),
+            shared: RefCell::default(),
+            terminal,
+        }));
         purebin_machine::subsystem::register_subsystem_for(process, fds);
         fds
     }
 
     /// The process it's for.
     pub fn process(&self) -> &'static purebin_machine::Process {
-        self.process.get().expect("purebin_posix::fd::Fds: its image waits in the pool (no process)")
+        self.process
+            .get()
+            .expect("purebin_posix::fd::Fds: its image waits in the pool (no process)")
     }
 
     /// True if it's `process`'s table.
     pub fn is_for(&self, process: &purebin_machine::Process) -> bool {
-        self.process.get().is_some_and(|p| core::ptr::eq(p, process))
+        self.process
+            .get()
+            .is_some_and(|p| core::ptr::eq(p, process))
     }
 
     /// Another process using this table is a kernel configuration mistake.
     fn check(&self) {
         if let Some(p) = purebin_machine::process::try_current_process() {
-            assert!(self.is_for(p), "{} uses another process's purebin_posix::fd::Fds: create one per process", p.name());
+            assert!(
+                self.is_for(p),
+                "{} uses another process's purebin_posix::fd::Fds: create one per process",
+                p.name()
+            );
         }
     }
 
     /// What the program reads from fd 0. Default: nothing (end of file).
     pub fn stdin(&self, data: &'static [u8]) -> &Self {
         self.stdin_data.set(data);
-        self.table.borrow_mut()[0] = Some(Entry { file: Open::new(Rc::new(Stdin(data)), O_RDONLY), cloexec: false });
+        self.table.borrow_mut()[0] = Some(Entry {
+            file: Open::new(Rc::new(Stdin(data)), O_RDONLY),
+            cloexec: false,
+        });
         self
     }
 
@@ -458,7 +517,10 @@ impl Fds {
     pub fn stdout(&self, file: Rc<Open>) -> &Self {
         // An exited process has no table: the next one's sets fd 1.
         if let Some(slot) = self.table.borrow_mut().get_mut(1) {
-            *slot = Some(Entry { file: file.clone(), cloexec: false });
+            *slot = Some(Entry {
+                file: file.clone(),
+                cloexec: false,
+            });
         }
         *self.stdout_file.borrow_mut() = Some(file);
         self
@@ -487,7 +549,14 @@ impl Fds {
         if !self.shared.borrow().is_empty() {
             return Err(String::from("a shared file mapping"));
         }
-        let table: Vec<(usize, Rc<Open>, bool)> = self.table.borrow().iter().enumerate().skip(from).filter_map(|(n, e)| e.as_ref().map(|e| (n, e.file.clone(), e.cloexec))).collect();
+        let table: Vec<(usize, Rc<Open>, bool)> = self
+            .table
+            .borrow()
+            .iter()
+            .enumerate()
+            .skip(from)
+            .filter_map(|(n, e)| e.as_ref().map(|e| (n, e.file.clone(), e.cloexec)))
+            .collect();
         copy_all(&table)
     }
 
@@ -496,14 +565,16 @@ impl Fds {
     #[doc(hidden)]
     pub fn place_copies(&self, files: &[(usize, Rc<Open>, bool)]) {
         for (n, file, cloexec) in copy_all(files).expect("a snapshot's descriptors can be copied") {
-            self.replace(n, file, cloexec).expect("a descriptor number in range");
+            self.replace(n, file, cloexec)
+                .expect("a descriptor number in range");
         }
     }
 
     /// Puts `file` at exactly `fd`, closing what was there.
     #[doc(hidden)]
     pub fn place(&self, fd: usize, file: Rc<Open>, cloexec: bool) {
-        self.replace(fd, file, cloexec).expect("a descriptor number in range");
+        self.replace(fd, file, cloexec)
+            .expect("a descriptor number in range");
     }
 
     /// The open file behind `fd`, or `EBADF`.
@@ -513,7 +584,12 @@ impl Fds {
 
     fn entry(&self, fd: u64) -> Result<Entry, Errno> {
         self.check();
-        self.table.borrow().get(fd as usize).cloned().flatten().ok_or(Errno::EBADF)
+        self.table
+            .borrow()
+            .get(fd as usize)
+            .cloned()
+            .flatten()
+            .ok_or(Errno::EBADF)
     }
 
     /// Puts `file` at the lowest free descriptor number, like Linux.
@@ -525,7 +601,9 @@ impl Fds {
     fn install_from(&self, min: usize, file: Rc<Open>, cloexec: bool) -> Result<u64, Errno> {
         self.check();
         let mut t = self.table.borrow_mut();
-        let n = (min..MAX_FDS).find(|&n| t.get(n).is_none_or(|e| e.is_none())).ok_or(Errno::EMFILE)?;
+        let n = (min..MAX_FDS)
+            .find(|&n| t.get(n).is_none_or(|e| e.is_none()))
+            .ok_or(Errno::EMFILE)?;
         if n >= t.len() {
             t.resize(n + 1, None);
         }
@@ -537,7 +615,12 @@ impl Fds {
     /// with its last descriptor.
     pub fn remove(&self, fd: u64) -> Result<(), Errno> {
         self.check();
-        let old = self.table.borrow_mut().get_mut(fd as usize).and_then(|e| e.take()).ok_or(Errno::EBADF)?;
+        let old = self
+            .table
+            .borrow_mut()
+            .get_mut(fd as usize)
+            .and_then(|e| e.take())
+            .ok_or(Errno::EBADF)?;
         drop(old); // outside the borrow: dropping a file may run code
         Ok(())
     }
@@ -596,19 +679,37 @@ impl purebin_machine::subsystem::Subsystem for Fds {
         self.shared.borrow_mut().clear();
         self.inherited.set(false);
         let stdout = self.stdout_file.borrow().clone();
-        let old = core::mem::replace(&mut *self.table.borrow_mut(), stdio(self.stdin_data.get(), stdout, &self.terminal));
+        let old = core::mem::replace(
+            &mut *self.table.borrow_mut(),
+            stdio(self.stdin_data.get(), stdout, &self.terminal),
+        );
         drop(old);
     }
 }
 
 /// A table with stdin (reading `input`), stdout (`stdout`, else the
 /// console) and stderr, echoing to `terminal`.
-fn stdio(input: &'static [u8], stdout: Option<Rc<Open>>, terminal: &Rc<Terminal>) -> Vec<Option<Entry>> {
+fn stdio(
+    input: &'static [u8],
+    stdout: Option<Rc<Open>>,
+    terminal: &Rc<Terminal>,
+) -> Vec<Option<Entry>> {
     let stdout = stdout.unwrap_or_else(|| Open::new(Rc::new(Stdout(terminal.clone())), O_WRONLY));
-    let files = [Open::new(Rc::new(Stdin(input)), O_RDONLY), stdout, Open::new(Rc::new(Stderr(terminal.clone())), O_WRONLY)];
-    files.into_iter().map(|file| Some(Entry { file, cloexec: false })).collect()
+    let files = [
+        Open::new(Rc::new(Stdin(input)), O_RDONLY),
+        stdout,
+        Open::new(Rc::new(Stderr(terminal.clone())), O_WRONLY),
+    ];
+    files
+        .into_iter()
+        .map(|file| {
+            Some(Entry {
+                file,
+                cloexec: false,
+            })
+        })
+        .collect()
 }
-
 
 /// The handlers behind [`Fds`]' methods. Like Linux, each checks the
 /// descriptor before the buffer: a bad fd is `EBADF` even if the buffer is
@@ -640,7 +741,12 @@ pub mod handlers {
     /// until one comes back short; returns the bytes done. An error after
     /// some bytes (a bad buffer, nothing more to read) ends it with what was
     /// done, as on Linux. Only the first buffer may block.
-    fn each_iovec(ctx: &mut Ctx<'_>, iov: UserPtr<IoVec>, iovcnt: usize, mut op: impl FnMut(&mut Ctx<'_>, UserPtr<u8>, usize, u64) -> Result<usize, Errno>) -> purebin_machine::SysResult {
+    fn each_iovec(
+        ctx: &mut Ctx<'_>,
+        iov: UserPtr<IoVec>,
+        iovcnt: usize,
+        mut op: impl FnMut(&mut Ctx<'_>, UserPtr<u8>, usize, u64) -> Result<usize, Errno>,
+    ) -> purebin_machine::SysResult {
         check_iovecs(ctx, iov, iovcnt)?;
         let mut total = 0;
         for i in 0..iovcnt {
@@ -996,17 +1102,33 @@ impl Fds {
     /// Writes the parts of shared writable file mappings within
     /// `addr..addr+len` back to their files (up to each file's size: past
     /// its end Linux has no page); with `forget`, they stop being mapped.
-    fn write_back(&self, ctx: &mut Ctx<'_>, addr: usize, len: usize, forget: bool) -> Result<(), Errno> {
+    fn write_back(
+        &self,
+        ctx: &mut Ctx<'_>,
+        addr: usize,
+        len: usize,
+        forget: bool,
+    ) -> Result<(), Errno> {
         let end = addr.checked_add(len).ok_or(Errno::EINVAL)?;
-        let maps: Vec<_> = self.shared.borrow().iter().filter(|m| m.0 < end && addr < m.0 + m.1).cloned().collect();
+        let maps: Vec<_> = self
+            .shared
+            .borrow()
+            .iter()
+            .filter(|m| m.0 < end && addr < m.0 + m.1)
+            .cloned()
+            .collect();
         for (at, n, file, off) in maps {
             let (from, to) = (at.max(addr), (at + n).min(end));
             let size = (file.file.stat().size as usize).saturating_sub(off + (from - at));
-            let bytes: Vec<u8> = UserPtr::<u8>::new(from as u64).bytes(ctx, (to - from).min(size))?.to_vec();
+            let bytes: Vec<u8> = UserPtr::<u8>::new(from as u64)
+                .bytes(ctx, (to - from).min(size))?
+                .to_vec();
             file.write_at(ctx, &bytes, off + (from - at))?;
         }
         if forget {
-            self.shared.borrow_mut().retain(|m| !(m.0 >= addr && m.0 + m.1 <= end));
+            self.shared
+                .borrow_mut()
+                .retain(|m| !(m.0 >= addr && m.0 + m.1 <= end));
         }
         Ok(())
     }
@@ -1049,7 +1171,19 @@ impl Stat {
     /// 1970).
     pub fn node(dev: u64, node: usize, mode: u32, nlink: u32, size: usize, time: u64) -> Stat {
         let t = time as i64;
-        Stat { dev, ino: node as u64 + 10, mode, nlink, size: size as i64, blksize: 4096, blocks: size.div_ceil(512) as i64, atime: t, mtime: t, ctime: t, ..Stat::default() }
+        Stat {
+            dev,
+            ino: node as u64 + 10,
+            mode,
+            nlink,
+            size: size as i64,
+            blksize: 4096,
+            blocks: size.div_ceil(512) as i64,
+            atime: t,
+            mtime: t,
+            ctime: t,
+            ..Stat::default()
+        }
     }
 }
 
@@ -1064,7 +1198,15 @@ pub const S_IFSOCK: u32 = 0o140000;
 
 /// stdin, stdout and stderr look like a terminal's character device.
 fn tty_stat(ino: u64) -> Stat {
-    Stat { dev: crate::fs::DEV_TTY, ino, mode: S_IFCHR | 0o620, nlink: 1, rdev: 0x8800, blksize: 4096, ..Stat::default() }
+    Stat {
+        dev: crate::fs::DEV_TTY,
+        ino,
+        mode: S_IFCHR | 0o620,
+        nlink: 1,
+        rdev: 0x8800,
+        blksize: 4096,
+        ..Stat::default()
+    }
 }
 
 /// A new anonymous inode (a pipe, a socket, an eventfd, an epoll):
@@ -1074,7 +1216,14 @@ fn tty_stat(ino: u64) -> Stat {
 pub fn new_anon_inode(mode: u32) -> Stat {
     static NEXT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1000);
     let ino = NEXT.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-    Stat { dev: crate::fs::DEV_ANON, ino, mode, nlink: 1, blksize: 4096, ..Stat::default() }
+    Stat {
+        dev: crate::fs::DEV_ANON,
+        ino,
+        mode,
+        nlink: 1,
+        blksize: 4096,
+        ..Stat::default()
+    }
 }
 
 /// Copies `data[pos..]` into `buf`; returns the number of bytes copied.
@@ -1122,7 +1271,10 @@ impl OpenFile for Stdin {
         true
     }
     fn stat(&self) -> Stat {
-        Stat { size: self.0.len() as i64, ..tty_stat(1) }
+        Stat {
+            size: self.0.len() as i64,
+            ..tty_stat(1)
+        }
     }
     /// Always readable: data, or end of file (like a pipe whose writer is gone).
     fn readiness(&self) -> Option<u32> {

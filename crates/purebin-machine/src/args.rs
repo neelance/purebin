@@ -114,7 +114,10 @@ impl<T> FromArg for UserPtr<T> {
 
 impl<T> UserPtr<T> {
     pub fn new(addr: u64) -> Self {
-        UserPtr { addr, _type: PhantomData }
+        UserPtr {
+            addr,
+            _type: PhantomData,
+        }
     }
 
     pub fn addr(self) -> u64 {

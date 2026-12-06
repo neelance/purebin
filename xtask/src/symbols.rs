@@ -45,16 +45,28 @@ impl Symbols {
                 .collect();
             files.sort_by_key(|e| e.file_name());
             let elf = std::fs::read(files.first()?.path()).ok()?;
-            let bias = if elf.get(16..18) == Some(&[3, 0]) { PIE_BASE } else { 0 };
+            let bias = if elf.get(16..18) == Some(&[3, 0]) {
+                PIE_BASE
+            } else {
+                0
+            };
             Table::parse(&elf, bias)
         })();
-        Symbols { kernel, program, dir: program_dir.to_path_buf(), libs: RefCell::new(HashMap::new()) }
+        Symbols {
+            kernel,
+            program,
+            dir: program_dir.to_path_buf(),
+            libs: RefCell::new(HashMap::new()),
+        }
     }
 
     /// `name+0xoff` for an address inside a known function of the kernel
     /// or the program (their address ranges don't overlap).
     pub(crate) fn lookup(&self, addr: u64) -> Option<String> {
-        [&self.kernel, &self.program].into_iter().flatten().find_map(|t| t.lookup(addr))
+        [&self.kernel, &self.program]
+            .into_iter()
+            .flatten()
+            .find_map(|t| t.lookup(addr))
     }
 
     /// `name+0xoff` for offset `off` in the shared library `file`.
@@ -73,16 +85,29 @@ impl Symbols {
     pub(crate) fn annotate(&self, line: &str) -> String {
         let mut out = String::with_capacity(line.len() + 32);
         let mut rest = line;
-        while let Some(pos) = ["pc 0x", "lr(x30) 0x"].iter().filter_map(|m| rest.find(m).map(|p| (p, m.len()))).min() {
+        while let Some(pos) = ["pc 0x", "lr(x30) 0x"]
+            .iter()
+            .filter_map(|m| rest.find(m).map(|p| (p, m.len())))
+            .min()
+        {
             let (at, mlen) = pos;
             let hex_start = at + mlen;
-            let hex_len = rest[hex_start..].find(|c: char| !c.is_ascii_hexdigit()).unwrap_or(rest.len() - hex_start);
+            let hex_len = rest[hex_start..]
+                .find(|c: char| !c.is_ascii_hexdigit())
+                .unwrap_or(rest.len() - hex_start);
             let mut end = hex_start + hex_len;
-            let mut sym = u64::from_str_radix(&rest[hex_start..end], 16).ok().and_then(|a| self.lookup(a));
+            let mut sym = u64::from_str_radix(&rest[hex_start..end], 16)
+                .ok()
+                .and_then(|a| self.lookup(a));
             // ` (file+0xoff)` from the kernel's module table.
-            if let Some(module) = rest[end..].strip_prefix(" (").and_then(|m| Some(&m[..m.find(')')?])) {
+            if let Some(module) = rest[end..]
+                .strip_prefix(" (")
+                .and_then(|m| Some(&m[..m.find(')')?]))
+            {
                 if let Some((file, off)) = module.rsplit_once("+0x") {
-                    sym = u64::from_str_radix(off, 16).ok().and_then(|o| self.lookup_lib(file, o));
+                    sym = u64::from_str_radix(off, 16)
+                        .ok()
+                        .and_then(|o| self.lookup_lib(file, o));
                     end += 2 + module.len() + 1;
                 }
             }
@@ -99,13 +124,22 @@ impl Symbols {
 
 /// Every symbol name in `elf`'s symbol table (functions and data), demangled.
 pub(crate) fn all_names(elf: &[u8]) -> Vec<String> {
-    let Ok(file) = object::File::parse(elf) else { return Vec::new() };
-    file.symbols().filter_map(|s| s.name().ok()).filter(|n| !n.is_empty()).map(demangle).collect()
+    let Ok(file) = object::File::parse(elf) else {
+        return Vec::new();
+    };
+    file.symbols()
+        .filter_map(|s| s.name().ok())
+        .filter(|n| !n.is_empty())
+        .map(demangle)
+        .collect()
 }
 
 /// The first file named `name` under `dir` (depth-first, skipping `target`).
 fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
-    let mut entries: Vec<_> = std::fs::read_dir(dir).ok()?.filter_map(|e| e.ok()).collect();
+    let mut entries: Vec<_> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|e| e.ok())
+        .collect();
     entries.sort_by_key(|e| e.file_name());
     // Links count (e.g. a binary shared with another program's directory).
     for e in &entries {
@@ -130,16 +164,28 @@ impl Table {
             // Saturating: a malformed segment (a bad address or size) mustn't
             // panic the report.
             let start = seg.address().saturating_add(bias);
-            range = (range.0.min(start), range.1.max(start.saturating_add(seg.size())));
+            range = (
+                range.0.min(start),
+                range.1.max(start.saturating_add(seg.size())),
+            );
         }
-        let symbols: Vec<_> = if file.symbols().next().is_some() { file.symbols().collect() } else { file.dynamic_symbols().collect() };
+        let symbols: Vec<_> = if file.symbols().next().is_some() {
+            file.symbols().collect()
+        } else {
+            file.dynamic_symbols().collect()
+        };
         let mut funcs: Vec<(u64, u64, String)> = symbols
             .iter()
             // Functions, or untyped labels like `_start` in hand-written assembly.
-            .filter(|s| matches!(s.kind(), SymbolKind::Text | SymbolKind::Unknown) && s.is_definition() && s.address() != 0)
+            .filter(|s| {
+                matches!(s.kind(), SymbolKind::Text | SymbolKind::Unknown)
+                    && s.is_definition()
+                    && s.address() != 0
+            })
             .filter_map(|s| {
                 let name = s.name().ok()?;
-                (!name.is_empty() && !name.starts_with('$')).then(|| (s.address().saturating_add(bias), s.size(), demangle(name)))
+                (!name.is_empty() && !name.starts_with('$'))
+                    .then(|| (s.address().saturating_add(bias), s.size(), demangle(name)))
             })
             .collect();
         funcs.sort();
@@ -156,7 +202,11 @@ impl Table {
         if *size != 0 && addr >= start.saturating_add(*size) {
             return None;
         }
-        Some(if addr == *start { name.clone() } else { format!("{name}+{:#x}", addr - start) })
+        Some(if addr == *start {
+            name.clone()
+        } else {
+            format!("{name}+{:#x}", addr - start)
+        })
     }
 }
 
@@ -181,7 +231,10 @@ mod tests {
 
     #[test]
     fn rust_legacy() {
-        assert_eq!(demangle("_ZN4core3fmt5write17h0123456789abcdefE"), "core::fmt::write");
+        assert_eq!(
+            demangle("_ZN4core3fmt5write17h0123456789abcdefE"),
+            "core::fmt::write"
+        );
     }
 
     #[test]
@@ -191,7 +244,10 @@ mod tests {
 
     #[test]
     fn cpp() {
-        assert_eq!(demangle("_ZN2v88internal7Isolate4InitEv"), "v8::internal::Isolate::Init()");
+        assert_eq!(
+            demangle("_ZN2v88internal7Isolate4InitEv"),
+            "v8::internal::Isolate::Init()"
+        );
     }
 
     #[test]

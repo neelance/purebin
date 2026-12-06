@@ -38,13 +38,16 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
 use purebin_machine::args::{FdNum, UserPtr};
-use purebin_machine::handler;
-use crate::fd::{EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, O_RDWR, Open, OpenFile, Stat, block_until_ready, new_anon_inode};
-use crate::console::PollFd;
-use crate::time::{Timespec, deadline_after};
 use purebin_machine::clock::uptime_ns;
+use purebin_machine::handler;
 use purebin_machine::syscall::{Ctx, Errno};
 
+use crate::console::PollFd;
+use crate::fd::{
+    EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, O_RDWR, Open, OpenFile,
+    Stat, block_until_ready, new_anon_inode,
+};
+use crate::time::{Timespec, deadline_after};
 
 /// `struct epoll_event` on AArch64 (not packed): events, padding, data.
 #[derive(Clone, Copy, Default)]
@@ -290,7 +293,6 @@ pub mod handlers {
             Ok(n)
         }
     }
-
 }
 
 /// `revents` for a closed descriptor.
@@ -322,7 +324,8 @@ impl OpenFile for EventFd {
             return Err(Errno::EINVAL);
         }
         // Shortcut: a counter that would overflow saturates instead of blocking.
-        self.count.set(self.count.get().saturating_add(add).min(u64::MAX - 1));
+        self.count
+            .set(self.count.get().saturating_add(add).min(u64::MAX - 1));
         crate::fd::readiness_changed();
         Ok(8)
     }
@@ -336,7 +339,10 @@ impl OpenFile for EventFd {
     }
 
     fn copied(self: Rc<Self>, _: &mut crate::fd::Copies) -> Option<Rc<dyn OpenFile>> {
-        Some(Rc::new(EventFd { count: self.count.clone(), stat: self.stat }))
+        Some(Rc::new(EventFd {
+            count: self.count.clone(),
+            stat: self.stat,
+        }))
     }
 }
 
@@ -372,6 +378,9 @@ impl OpenFile for Epoll {
 
     /// The same descriptors watched (by number: the copy's).
     fn copied(self: Rc<Self>, _: &mut crate::fd::Copies) -> Option<Rc<dyn OpenFile>> {
-        Some(Rc::new(Epoll { interests: self.interests.clone(), stat: self.stat }))
+        Some(Rc::new(Epoll {
+            interests: self.interests.clone(),
+            stat: self.stat,
+        }))
     }
 }

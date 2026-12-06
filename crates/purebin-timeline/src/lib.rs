@@ -45,8 +45,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::cell::Cell;
 
-use purebin_graph::ExitCode;
-use purebin_graph::Node;
+use purebin_graph::{ExitCode, Node};
 use purebin_posix::fs::{Mounted, Tree, Var};
 
 /// Versions of a tree, one at a time, as a variable: the node observing
@@ -61,7 +60,10 @@ impl Timeline {
     /// first. Lives for the rest of the run.
     pub fn new(versions: &[(&'static str, Tree)]) -> &'static Timeline {
         assert!(!versions.is_empty(), "timeline: at least one version");
-        Box::leak(Box::new(Timeline { versions: versions.to_vec(), at: Cell::new(0) }))
+        Box::leak(Box::new(Timeline {
+            versions: versions.to_vec(),
+            at: Cell::new(0),
+        }))
     }
 
     /// How many versions it has.
@@ -105,9 +107,19 @@ impl From<&'static Timeline> for Mounted {
 /// until it's computed again. Its own status, after the last step, is
 /// `source`'s. If `next` changes nothing `source` depends on, the next
 /// step is observed at once.
-pub fn steps(source: &'static dyn ExitCode, count: usize, next: impl Fn(usize, u32) + 'static) -> &'static dyn ExitCode {
+pub fn steps(
+    source: &'static dyn ExitCode,
+    count: usize,
+    next: impl Fn(usize, u32) + 'static,
+) -> &'static dyn ExitCode {
     assert!(count > 0, "steps: at least one");
-    Box::leak(Box::new(Steps { source, count, next, step: Cell::new(0), done: Cell::new(None) }))
+    Box::leak(Box::new(Steps {
+        source,
+        count,
+        next,
+        step: Cell::new(0),
+        done: Cell::new(None),
+    }))
 }
 
 /// A source observed step by step ([`steps`]).
@@ -130,7 +142,9 @@ impl<F: Fn(usize, u32)> Node for Steps<F> {
     /// The source's status is known for this step: report, then the next
     /// step or done.
     fn advance(&self) -> purebin_graph::Step {
-        let Some(status) = self.source.status() else { return purebin_graph::Step::Waits };
+        let Some(status) = self.source.status() else {
+            return purebin_graph::Step::Waits;
+        };
         let step = self.step.get();
         (self.next)(step, status);
         if step + 1 < self.count {

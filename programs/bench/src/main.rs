@@ -8,7 +8,10 @@ use purebin_machine::Kernel;
 purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.process(purebin_machine::include_aligned!("../bin/bench"), &["bench"]);
+    let p = k.process(
+        purebin_machine::include_aligned!("../bin/bench"),
+        &["bench"],
+    );
 
     purebin_posix::process::startup(p);
     purebin_posix::mem::heap(p);

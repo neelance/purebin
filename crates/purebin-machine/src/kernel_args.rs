@@ -34,13 +34,21 @@ impl KernelArg {
     /// `-` and `_`).
     pub const fn new(name: &str) -> KernelArg {
         let n = name.as_bytes();
-        assert!(!n.is_empty() && n.len() < 32, "kernel_arg!: a name of 1 to 31 bytes");
+        assert!(
+            !n.is_empty() && n.len() < 32,
+            "kernel_arg!: a name of 1 to 31 bytes"
+        );
         let mut i = 0;
         while i < n.len() {
-            assert!(n[i].is_ascii_alphanumeric() || n[i] == b'-' || n[i] == b'_', "kernel_arg!: letters, digits, - and _");
+            assert!(
+                n[i].is_ascii_alphanumeric() || n[i] == b'-' || n[i] == b'_',
+                "kernel_arg!: letters, digits, - and _"
+            );
             i += 1;
         }
-        KernelArg { name: crate::record::padded(name) }
+        KernelArg {
+            name: crate::record::padded(name),
+        }
     }
 
     fn name(&self) -> &str {
@@ -70,7 +78,11 @@ static mut TRACKED: Vec<&'static str> = Vec::new();
 pub fn keyed() -> Vec<String> {
     // SAFETY: as for TRACKED.
     let tracked = unsafe { &*core::ptr::addr_of!(TRACKED) };
-    let mut keyed: Vec<String> = given().iter().filter(|(n, _)| !tracked.contains(n)).map(|(n, v)| alloc::format!("{n}={v}")).collect();
+    let mut keyed: Vec<String> = given()
+        .iter()
+        .filter(|(n, _)| !tracked.contains(n))
+        .map(|(n, v)| alloc::format!("{n}={v}"))
+        .collect();
     keyed.sort();
     keyed
 }
@@ -83,10 +95,20 @@ pub fn keyed() -> Vec<String> {
 #[macro_export]
 macro_rules! kernel_arg {
     ($name:literal) => {{
-        $crate::record!(".purebin_kernel_args", $crate::kernel_args::KernelArg, $crate::kernel_args::KernelArg::new($name)).get()
+        $crate::record!(
+            ".purebin_kernel_args",
+            $crate::kernel_args::KernelArg,
+            $crate::kernel_args::KernelArg::new($name)
+        )
+        .get()
     }};
     ($name:literal, tracked) => {{
-        $crate::record!(".purebin_kernel_args", $crate::kernel_args::KernelArg, $crate::kernel_args::KernelArg::new($name)).get_tracked()
+        $crate::record!(
+            ".purebin_kernel_args",
+            $crate::kernel_args::KernelArg,
+            $crate::kernel_args::KernelArg::new($name)
+        )
+        .get_tracked()
     }};
 }
 
@@ -100,8 +122,10 @@ fn given() -> &'static [(&'static str, &'static str)] {
         }
         let text = fw_cfg::file(b"opt/purebin/args").unwrap_or_default();
         let text = crate::leak_str(&text);
-        let pairs: Vec<(&'static str, &'static str)> = text.lines().filter_map(|l| l.split_once('=')).collect();
-        let g: &'static [(&'static str, &'static str)] = alloc::boxed::Box::leak(pairs.into_boxed_slice());
+        let pairs: Vec<(&'static str, &'static str)> =
+            text.lines().filter_map(|l| l.split_once('=')).collect();
+        let g: &'static [(&'static str, &'static str)] =
+            alloc::boxed::Box::leak(pairs.into_boxed_slice());
         GIVEN = Some(g);
         g
     }

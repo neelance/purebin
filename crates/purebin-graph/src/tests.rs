@@ -1,9 +1,10 @@
 //! The graph's rules, on the host (`cargo test -p purebin-graph`).
 
-use super::*;
 use std::cell::{Cell, RefCell};
 use std::string::String;
 use std::vec::Vec;
+
+use super::*;
 
 /// A node for tests: ready when told, or once advanced (if `moves`);
 /// records each advance in `log`.
@@ -20,9 +21,19 @@ fn log() -> &'static RefCell<Vec<&'static str>> {
     Box::leak(Box::default())
 }
 
-fn node(name: &'static str, log: &'static RefCell<Vec<&'static str>>, inputs: &[&'static T]) -> &'static T {
+fn node(
+    name: &'static str,
+    log: &'static RefCell<Vec<&'static str>>,
+    inputs: &[&'static T],
+) -> &'static T {
     let inputs = inputs.iter().map(|&t| t as &'static dyn Node).collect();
-    Box::leak(Box::new(T { name, inputs: RefCell::new(inputs), ready: Cell::new(false), answer: Cell::new(Step::Moved), log }))
+    Box::leak(Box::new(T {
+        name,
+        inputs: RefCell::new(inputs),
+        ready: Cell::new(false),
+        answer: Cell::new(Step::Moved),
+        log,
+    }))
 }
 
 impl Node for T {
@@ -297,7 +308,11 @@ fn evaluator_takes_goals_made_while_advancing() {
     let l = log();
     let e: &'static Evaluator = Box::leak(Box::new(Evaluator::new()));
     let other = node("other", l, &[]);
-    e.goal(Box::leak(Box::new(Adds { evaluator: e, other, done: Cell::new(false) })));
+    e.goal(Box::leak(Box::new(Adds {
+        evaluator: e,
+        other,
+        done: Cell::new(false),
+    })));
     assert_eq!(e.step(), Step::Moved); // Adds
     assert_eq!(e.step(), Step::Moved); // the goal it made
     assert_eq!(*l.borrow(), ["other"]);

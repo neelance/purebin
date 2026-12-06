@@ -33,27 +33,38 @@ fn setup(k: &mut Kernel) {
     let branch = git.checkout(URL, git.resolve(URL, "master", purebin_run::world()));
     // "show" (`user/show.c`): the files of the tree at `/src` (it starts
     // once the checkout is there); its root a scratch tree.
-    let show = Tool::new(k, "/bin/show", &["/src"], c_syscalls).files("/bin", purebin_posix::fs::Tree::empty().file("/show", purebin_machine::include_aligned!("../bin/show")));
+    let show = Tool::new(k, "/bin/show", &["/src"], c_syscalls).files(
+        "/bin",
+        purebin_posix::fs::Tree::empty()
+            .file("/show", purebin_machine::include_aligned!("../bin/show")),
+    );
     let a = show.run(&[], &[master.into()]);
     let b = show.run(&[], &[test.into()]);
     let c = show.run(&[], &[branch.into()]);
     // The output: the three runs' statuses (b's output read below).
     let ran = purebin_run::graph::first_failure(&[a, b, c]);
-    k.exit_code(purebin_machine::exit_code::phases(&[purebin_run::evaluate(ran)], move |_, _| {
-        let text = b.output().tree().read("/result.txt");
-        let text = text.as_deref().unwrap_or(b"(nothing)\n");
-        println!("b's output:");
-        for line in core::str::from_utf8(text).unwrap_or("?").lines() {
-            println!("{line}");
-        }
-        for (name, x) in [("a", a), ("b", b), ("c", c)] {
-            println!("{name}: ran {}x, {} cache hits", x.executions(), x.hits());
-        }
-    }));
+    k.exit_code(purebin_machine::exit_code::phases(
+        &[purebin_run::evaluate(ran)],
+        move |_, _| {
+            let text = b.output().tree().read("/result.txt");
+            let text = text.as_deref().unwrap_or(b"(nothing)\n");
+            println!("b's output:");
+            for line in core::str::from_utf8(text).unwrap_or("?").lines() {
+                println!("{line}");
+            }
+            for (name, x) in [("a", a), ("b", b), ("c", c)] {
+                println!("{name}: ran {}x, {} cache hits", x.executions(), x.hits());
+            }
+        },
+    ));
 }
 
 /// What the C program here (musl, stdio) calls, of process `p`.
-fn c_syscalls(p: &purebin_machine::Process, fds: &'static purebin_posix::fd::Fds, files: &'static purebin_posix::fs::Files) {
+fn c_syscalls(
+    p: &purebin_machine::Process,
+    fds: &'static purebin_posix::fd::Fds,
+    files: &'static purebin_posix::fs::Files,
+) {
     purebin_posix::process::startup(p);
     purebin_posix::mem::heap(p);
     purebin_posix::fd::io(p, fds);

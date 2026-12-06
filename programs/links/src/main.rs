@@ -9,7 +9,10 @@ use purebin_machine::Kernel;
 purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.process(purebin_machine::include_aligned!("../bin/links"), &["links"]);
+    let p = k.process(
+        purebin_machine::include_aligned!("../bin/links"),
+        &["links"],
+    );
 
     // Files (a tree at /, which the program writes over in its layer),
     // file descriptors and the path syscalls over them.

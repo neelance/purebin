@@ -14,7 +14,8 @@ pub(crate) struct Qmp {
 impl Qmp {
     /// Connects to QEMU's `-qmp unix:<path>,server=on,wait=off` socket.
     pub(crate) fn connect(socket: &Path) -> Result<Qmp, String> {
-        let writer = UnixStream::connect(socket).map_err(|e| format!("QMP connect to {}: {e}", socket.display()))?;
+        let writer = UnixStream::connect(socket)
+            .map_err(|e| format!("QMP connect to {}: {e}", socket.display()))?;
         let reader = BufReader::new(writer.try_clone().map_err(|e| e.to_string())?);
         let mut qmp = Qmp { reader, writer };
         qmp.read_line()?; // greeting

@@ -4,9 +4,10 @@
 //! TLS client) get it from [`Entropy`]: QEMU's `virtio-rng` device,
 //! declared with [`host_entropy!`](crate::host_entropy).
 
+use core::sync::atomic::{AtomicU64, Ordering};
+
 use purebin_machine::args::UserPtr;
 use purebin_machine::handler;
-use core::sync::atomic::{AtomicU64, Ordering};
 
 static STATE: AtomicU64 = AtomicU64::new(0x9e37_79b9_7f4a_7c15);
 
@@ -53,11 +54,18 @@ impl HostEntropy {
 #[macro_export]
 macro_rules! host_entropy {
     () => {{
-        ::purebin_machine::record!(".purebin_host_entropy", $crate::random::HostEntropy, $crate::random::HostEntropy::new())
+        ::purebin_machine::record!(
+            ".purebin_host_entropy",
+            $crate::random::HostEntropy,
+            $crate::random::HostEntropy::new()
+        )
     }};
 }
 
-type Rng = virtio_drivers::device::rng::VirtIORng<purebin_machine::virtio::Hal, virtio_drivers::transport::mmio::MmioTransport<'static>>;
+type Rng = virtio_drivers::device::rng::VirtIORng<
+    purebin_machine::virtio::Hal,
+    virtio_drivers::transport::mmio::MmioTransport<'static>,
+>;
 
 /// Real randomness from the host (`virtio-rng`), for a program's
 /// `getrandom` ([`getrandom`](Entropy::getrandom)).
@@ -76,11 +84,14 @@ impl Entropy {
         if let Some(e) = unsafe { OPENED.load(Ordering::Relaxed).as_ref() } {
             return e;
         }
-        let slot = purebin_machine::virtio::devices(virtio_drivers::transport::DeviceType::EntropySource)
-            .next()
-            .expect("no random-number device (start the kernel with xtask)");
+        let slot =
+            purebin_machine::virtio::devices(virtio_drivers::transport::DeviceType::EntropySource)
+                .next()
+                .expect("no random-number device (start the kernel with xtask)");
         let rng = Rng::new(slot.transport()).expect("virtio-rng: device setup failed");
-        let e = alloc::boxed::Box::leak(alloc::boxed::Box::new(Entropy { rng: core::cell::RefCell::new(rng) }));
+        let e = alloc::boxed::Box::leak(alloc::boxed::Box::new(Entropy {
+            rng: core::cell::RefCell::new(rng),
+        }));
         OPENED.store(e, Ordering::Relaxed);
         e
     }

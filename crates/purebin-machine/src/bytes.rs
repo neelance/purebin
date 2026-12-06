@@ -21,7 +21,11 @@ enum Repr {
     Static(&'static [u8]),
     /// `len` bytes at `addr` in frames of the allocator, `cap` of them
     /// writable by an owner that doesn't share them.
-    Frames { addr: usize, len: usize, cap: usize },
+    Frames {
+        addr: usize,
+        len: usize,
+        cap: usize,
+    },
 }
 
 impl Bytes {
@@ -60,7 +64,11 @@ impl Bytes {
         let mut size: usize = 0;
         let mut at = Vec::with_capacity(parts.len());
         for data in parts {
-            size = size.next_multiple_of(if data.starts_with(b"\x7fELF") { PAGE_SIZE } else { 8 });
+            size = size.next_multiple_of(if data.starts_with(b"\x7fELF") {
+                PAGE_SIZE
+            } else {
+                8
+            });
             at.push(size);
             size += data.len();
         }
@@ -73,24 +81,41 @@ impl Bytes {
         // in 228 MB took 7 s).
         let mut block = Bytes::alloc(size)?;
         block.set_len(size);
-        let Repr::Frames { addr, .. } = block.0 else { unreachable!() };
+        let Repr::Frames { addr, .. } = block.0 else {
+            unreachable!()
+        };
         for (data, &at) in parts.iter().zip(&at) {
             // SAFETY: `at + data.len() <= size`, the block's length; the block
             // is new, so nobody else holds its frames.
-            unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), (addr + at) as *mut u8, data.len()) };
+            unsafe {
+                core::ptr::copy_nonoverlapping(data.as_ptr(), (addr + at) as *mut u8, data.len())
+            };
         }
-        Some(parts.iter().zip(at).map(|(data, at)| block.slice(at..at + data.len())).collect())
+        Some(
+            parts
+                .iter()
+                .zip(at)
+                .map(|(data, at)| block.slice(at..at + data.len()))
+                .collect(),
+        )
     }
 
     /// The bytes `range` of these (sharing their frames).
     pub fn slice(&self, range: core::ops::Range<usize>) -> Bytes {
-        assert!(range.start <= range.end && range.end <= self.len(), "Bytes::slice out of range");
+        assert!(
+            range.start <= range.end && range.end <= self.len(),
+            "Bytes::slice out of range"
+        );
         match self.0 {
             Repr::Static(b) => Bytes(Repr::Static(&b[range])),
             Repr::Frames { addr, .. } => {
                 let (start, len) = (addr + range.start, range.end - range.start);
                 hold(start, len);
-                Bytes(Repr::Frames { addr: start, len, cap: len })
+                Bytes(Repr::Frames {
+                    addr: start,
+                    len,
+                    cap: len,
+                })
             }
         }
     }
@@ -99,7 +124,9 @@ impl Bytes {
         match self.0 {
             Repr::Static(b) => b,
             // SAFETY: the frames are held while this handle lives.
-            Repr::Frames { addr, len, .. } => unsafe { core::slice::from_raw_parts(addr as *const u8, len) },
+            Repr::Frames { addr, len, .. } => unsafe {
+                core::slice::from_raw_parts(addr as *const u8, len)
+            },
         }
     }
 
@@ -116,7 +143,8 @@ impl Bytes {
     /// boundary of the bytes (page-aligned contents: a binary's, a library's).
     pub fn frame_at(&self, offset: usize) -> Option<usize> {
         let at = self.as_slice().as_ptr() as usize + offset;
-        (self.as_slice().as_ptr() as usize % PAGE_SIZE == 0 && offset < self.len()).then_some(align_down(at, PAGE_SIZE))
+        (self.as_slice().as_ptr() as usize % PAGE_SIZE == 0 && offset < self.len())
+            .then_some(align_down(at, PAGE_SIZE))
     }
 
     /// True if anyone else holds these bytes (another handle, a mapping):
@@ -140,17 +168,23 @@ impl Bytes {
     /// length to cover it. Only for unshared frames ([`is_shared`](Self::is_shared)).
     pub fn write_at(&mut self, offset: usize, data: &[u8]) {
         self.set_len(self.len().max(offset + data.len()));
-        let Repr::Frames { addr, .. } = self.0 else { unreachable!() };
+        let Repr::Frames { addr, .. } = self.0 else {
+            unreachable!()
+        };
         // SAFETY: inside the capacity (set_len checked), and nobody else
         // holds the frames.
-        unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), (addr + offset) as *mut u8, data.len()) };
+        unsafe {
+            core::ptr::copy_nonoverlapping(data.as_ptr(), (addr + offset) as *mut u8, data.len())
+        };
     }
 
     /// Sets the length (within the capacity), zeroing bytes it exposes.
     /// Only for unshared frames.
     pub fn set_len(&mut self, new: usize) {
         assert!(!self.is_shared(), "Bytes: writing bytes someone else holds");
-        let Repr::Frames { addr, len, cap } = &mut self.0 else { unreachable!() };
+        let Repr::Frames { addr, len, cap } = &mut self.0 else {
+            unreachable!()
+        };
         assert!(new <= *cap, "Bytes::set_len past the capacity");
         if new > *len {
             // SAFETY: within the capacity, unshared.
@@ -162,7 +196,9 @@ impl Bytes {
     /// Grows the capacity in place to `new_cap` (the newest allocation
     /// only, [`mmu::extend_contiguous`]); false if it can't.
     pub fn extend(&mut self, new_cap: usize) -> bool {
-        let Repr::Frames { addr, cap, .. } = &mut self.0 else { return false };
+        let Repr::Frames { addr, cap, .. } = &mut self.0 else {
+            return false;
+        };
         let new_cap = align_up(new_cap, PAGE_SIZE);
         if !mmu::extend_contiguous(*addr, *cap, new_cap) {
             return false;
@@ -202,8 +238,13 @@ impl Drop for Bytes {
     /// Lets go of its frames: those left without a holder are freed, as
     /// one block when it was the whole of it.
     fn drop(&mut self) {
-        let Repr::Frames { addr, cap, .. } = self.0 else { return };
-        let (start, end) = (align_down(addr, PAGE_SIZE), align_up(addr + cap.max(1), PAGE_SIZE));
+        let Repr::Frames { addr, cap, .. } = self.0 else {
+            return;
+        };
+        let (start, end) = (
+            align_down(addr, PAGE_SIZE),
+            align_up(addr + cap.max(1), PAGE_SIZE),
+        );
         let mut all = true;
         for f in (start..end).step_by(PAGE_SIZE) {
             all &= mmu::unhold_frame(f) == 0;
@@ -211,7 +252,10 @@ impl Drop for Bytes {
         if all {
             mmu::free_contiguous(start, end - start);
         } else {
-            for f in (start..end).step_by(PAGE_SIZE).filter(|&f| mmu::holders(f) == 0) {
+            for f in (start..end)
+                .step_by(PAGE_SIZE)
+                .filter(|&f| mmu::holders(f) == 0)
+            {
                 mmu::free_frame(f);
             }
         }

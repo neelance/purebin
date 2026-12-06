@@ -8,12 +8,16 @@ use purebin_machine::Kernel;
 purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.process(purebin_machine::include_aligned!("../bin/files"), &["files", "/"]);
+    let p = k.process(
+        purebin_machine::include_aligned!("../bin/files"),
+        &["files", "/"],
+    );
 
     // Files (a tree at /, which the program writes over in its layer),
     // file descriptors (stdin, stdout, stderr, open files) and the path
     // syscalls over them.
-    let root = purebin_posix::fs::Tree::empty().file("/data/in.txt", include_bytes!("../files/in.txt"));
+    let root =
+        purebin_posix::fs::Tree::empty().file("/data/in.txt", include_bytes!("../files/in.txt"));
     let fds = purebin_posix::fd::Fds::new(p);
     let files = purebin_posix::fs::Files::new(fds, root);
     // Compared with expected_files/ by `cargo xtask test`.

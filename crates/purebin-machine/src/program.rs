@@ -6,7 +6,7 @@ use core::ptr::addr_of_mut;
 
 use crate::kernel::{Table, alloc_frames, get};
 use crate::nr;
-use crate::process::{Guarded, Process, ProcessState, Strings, StateRef};
+use crate::process::{Guarded, Process, ProcessState, StateRef, Strings};
 use crate::subsystem::{Subsystem, hooks};
 use crate::syscall::Registered;
 
@@ -79,7 +79,6 @@ impl ProgramState {
         }
     }
 }
-
 
 /// A program's setup, applied once: the syscall table it registered and
 /// the subsystem instances it made (a process's `Fds`, its `Files`). A
@@ -171,7 +170,12 @@ impl Program {
     /// descriptors become a copy of its parent's). For kernel code (e.g.
     /// `purebin_map`), after setup; read how it ended
     /// ([`ended`](Process::ended)), then [`release`](Process::release) it.
-    pub fn spawn(&'static self, argv: &[&str], set_up_image: impl FnOnce(&'static Process), start: impl FnOnce(&'static Process)) -> &'static Process {
+    pub fn spawn(
+        &'static self,
+        argv: &[&str],
+        set_up_image: impl FnOnce(&'static Process),
+        start: impl FnOnce(&'static Process),
+    ) -> &'static Process {
         let p = self.new_process(argv).0;
         p.take_image(self, set_up_image);
         start(p);

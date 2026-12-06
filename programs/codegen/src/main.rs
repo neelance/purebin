@@ -7,10 +7,9 @@
 #![no_std]
 #![no_main]
 
-
+use purebin_machine::{Kernel, println};
 use purebin_posix::fs::Tree;
 use purebin_timeline::Timeline;
-use purebin_machine::{Kernel, println};
 
 purebin_machine::entry!(setup);
 
@@ -40,13 +39,22 @@ fn setup(k: &mut Kernel) {
         ("edit common.inc (a.def and c.def include it)", v2),
         ("edit README (no run read it)", v3),
         ("add schema/d.def", v4),
-        ("put back the first schema/b.def (a run with those reads is cached)", v5),
-        ("add schema/a.h to the input (a.def's run saw it absent: it runs again)", v6),
+        (
+            "put back the first schema/b.def (a run with those reads is cached)",
+            v5,
+        ),
+        (
+            "add schema/a.h to the input (a.def's run saw it absent: it runs again)",
+            v6,
+        ),
         ("remove it again (a.def's first run stands)", v7),
         ("make schema/b.def fail", v8),
         ("fix schema/b.def (as edited before: cached)", v9),
         ("make it fail again (the failed run is cached too)", v10),
-        ("remove schema/b.def (its run isn't asked for any more)", v11),
+        (
+            "remove schema/b.def (its run isn't asked for any more)",
+            v11,
+        ),
     ]);
 
     // One run of gen per .def file; what each reads (its .def, the files
@@ -61,9 +69,16 @@ fn setup(k: &mut Kernel) {
             OPENAT  => files.openat(),
             MKDIRAT => files.mkdirat(),
         });
-    }).files("/bin", Tree::empty().file("/codegen", purebin_machine::include_aligned!("../bin/gen")));
+    })
+    .files(
+        "/bin",
+        Tree::empty().file("/codegen", purebin_machine::include_aligned!("../bin/gen")),
+    );
     let step = purebin_map::Map::new("codegen", input, move |tree, g| {
-        for path in purebin_map::files(tree).iter().filter(|p| p.ends_with(".def")) {
+        for path in purebin_map::files(tree)
+            .iter()
+            .filter(|p| p.ends_with(".def"))
+        {
             let run = g.run(generate, &[path], &[input.into()]);
             g.merge(run);
         }
@@ -71,26 +86,34 @@ fn setup(k: &mut Kernel) {
 
     // The output: the step's status, observed for each version of the
     // input: what ran, what came from the cache, parts of the tree.
-    k.exit_code(purebin_run::evaluate(purebin_timeline::steps(step, input.len(), move |n, _| {
-        println!("   [gen ran {}x, published {}x]", generate.runs(), step.publishes());
-        match n {
-            0 => {
-                show(step);
-                print_file(step, "/schema/a.h");
+    k.exit_code(purebin_run::evaluate(purebin_timeline::steps(
+        step,
+        input.len(),
+        move |n, _| {
+            println!(
+                "   [gen ran {}x, published {}x]",
+                generate.runs(),
+                step.publishes()
+            );
+            match n {
+                0 => {
+                    show(step);
+                    print_file(step, "/schema/a.h");
+                }
+                1 | 5 => print_file(step, "/schema/b.count"),
+                2 => print_file(step, "/schema/c.h"),
+                4 => show(step),
+                11 => {
+                    show(step);
+                    println!("-- done");
+                }
+                _ => {}
             }
-            1 | 5 => print_file(step, "/schema/b.count"),
-            2 => print_file(step, "/schema/c.h"),
-            4 => show(step),
-            11 => {
-                show(step);
-                println!("-- done");
+            if let Some(label) = input.next(n) {
+                println!("-- {label}");
             }
-            _ => {}
-        }
-        if let Some(label) = input.next(n) {
-            println!("-- {label}");
-        }
-    })));
+        },
+    )));
 }
 
 /// The output tree: its files and sizes.

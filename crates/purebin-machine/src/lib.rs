@@ -88,17 +88,17 @@
 
 extern crate alloc;
 
+pub mod arch;
 pub mod args;
+mod boot;
 pub mod bytes;
 pub mod clock;
-pub mod arch;
-mod boot;
 pub mod console;
 pub mod exit_code;
+pub mod goals;
 pub mod hash;
 pub mod heap;
 pub mod irq;
-pub mod goals;
 pub mod kernel;
 pub mod kernel_args;
 pub mod mmu;
@@ -116,13 +116,13 @@ pub mod trap;
 pub mod uart;
 pub mod virtio;
 
+pub use args::{FdNum, UserPtr};
+pub use bytes::Bytes;
 pub use exit_code::Job;
 pub use kernel::Kernel;
 pub use process::{Ended, Process, StateRef};
 pub use program::Program;
 pub use subsystem::{Subsystem, register_subsystem};
-pub use args::{FdNum, UserPtr};
-pub use bytes::Bytes;
 pub use syscall::{Ctx, Errno, Handler, HandlerFn, SysResult};
 
 /// Exit code used when the kernel itself panics or faults.
@@ -189,5 +189,9 @@ pub fn leak(v: alloc::vec::Vec<u8>) -> &'static [u8] {
 /// `b` as a string (invalid UTF-8 replaced), kept for the rest of the
 /// kernel's life.
 pub fn leak_str(b: &[u8]) -> &'static str {
-    alloc::boxed::Box::leak(alloc::string::String::from_utf8_lossy(b).into_owned().into_boxed_str())
+    alloc::boxed::Box::leak(
+        alloc::string::String::from_utf8_lossy(b)
+            .into_owned()
+            .into_boxed_str(),
+    )
 }

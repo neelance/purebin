@@ -22,17 +22,19 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
+use purebin_machine::subsystem::Subsystem;
 use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
 use smoltcp::phy::{Device, DeviceCapabilities, Medium};
 use smoltcp::socket::{dns, tcp};
 use smoltcp::time::Instant;
-use smoltcp::wire::{DnsQueryType, EthernetAddress, HardwareAddress, IpAddress, IpCidr, Ipv4Address};
+use smoltcp::wire::{
+    DnsQueryType, EthernetAddress, HardwareAddress, IpAddress, IpCidr, Ipv4Address,
+};
 use virtio_drivers::device::net::{RxBuffer, VirtIONet};
 use virtio_drivers::transport::DeviceType;
 use virtio_drivers::transport::mmio::MmioTransport;
 
 use super::{Addr, CAPACITY, Net, Stream};
-use purebin_machine::subsystem::Subsystem;
 
 /// The kernel's address on the network out, and its gateway.
 const GUEST_IP: [u8; 4] = [10, 0, 2, 15];
@@ -163,7 +165,10 @@ fn own_address() -> Option<([u8; 6], [u8; 4], u8)> {
             }
             Some(("address", a)) => {
                 let (ip, prefix) = a.split_once('/')?;
-                addr = Some((ip.parse::<core::net::Ipv4Addr>().ok()?.octets(), prefix.parse().ok()?));
+                addr = Some((
+                    ip.parse::<core::net::Ipv4Addr>().ok()?.octets(),
+                    prefix.parse().ok()?,
+                ));
             }
             _ => {}
         }
@@ -174,8 +179,14 @@ fn own_address() -> Option<([u8; 6], [u8; 4], u8)> {
 
 impl Link {
     /// The card in `slot` at `ip`/`prefix`, routed through `gateway` if any.
-    fn new(slot: purebin_machine::virtio::Slot, ip: [u8; 4], prefix: u8, gateway: Option<[u8; 4]>) -> Link {
-        let nic: Nic = VirtIONet::new(slot.transport(), 2048).expect("virtio-net: device setup failed");
+    fn new(
+        slot: purebin_machine::virtio::Slot,
+        ip: [u8; 4],
+        prefix: u8,
+        gateway: Option<[u8; 4]>,
+    ) -> Link {
+        let nic: Nic =
+            VirtIONet::new(slot.transport(), 2048).expect("virtio-net: device setup failed");
         let mac = nic.mac_address();
         let mut device = NicDevice(Rc::new(RefCell::new(nic)));
         let mut config = Config::new(HardwareAddress::Ethernet(EthernetAddress(mac)));
@@ -187,14 +198,24 @@ impl Link {
         });
         match gateway {
             Some([a, b, c, d]) => {
-                iface.routes_mut().add_default_ipv4_route(Ipv4Address::new(a, b, c, d)).expect("route table full");
+                iface
+                    .routes_mut()
+                    .add_default_ipv4_route(Ipv4Address::new(a, b, c, d))
+                    .expect("route table full");
             }
             // The kernel's own address: announce it (a gratuitous ARP), as
             // a machine joining a network does. vmnet-helper also learns
             // from the first packet where to send the host's packets.
             None => announce(&device, mac, ip),
         }
-        Link { device, iface, sockets: SocketSet::new(Vec::new()), conns: Vec::new(), ip, mac }
+        Link {
+            device,
+            iface,
+            sockets: SocketSet::new(Vec::new()),
+            conns: Vec::new(),
+            ip,
+            mac,
+        }
     }
 
     /// Opens listening sockets on `port` until [`SPARE_LISTENERS`] wait.
@@ -202,16 +223,28 @@ impl Link {
         let listening = self
             .conns
             .iter()
-            .filter(|c| c.port == port && c.bridge.is_none() && self.sockets.get::<tcp::Socket<'_>>(c.handle).state() == tcp::State::Listen)
+            .filter(|c| {
+                c.port == port
+                    && c.bridge.is_none()
+                    && self.sockets.get::<tcp::Socket<'_>>(c.handle).state() == tcp::State::Listen
+            })
             .count();
         for _ in listening..SPARE_LISTENERS {
-            let mut s = tcp::Socket::new(tcp::SocketBuffer::new(vec![0; TCP_BUFFER]), tcp::SocketBuffer::new(vec![0; TCP_BUFFER]));
-            s.listen(port).expect("listen on a port reachable from the host");
+            let mut s = tcp::Socket::new(
+                tcp::SocketBuffer::new(vec![0; TCP_BUFFER]),
+                tcp::SocketBuffer::new(vec![0; TCP_BUFFER]),
+            );
+            s.listen(port)
+                .expect("listen on a port reachable from the host");
             // Acknowledge at once: the stack only runs when polled, and a
             // delayed ACK throttles the host's sending to the window per 10 ms.
             s.set_ack_delay(None);
             let handle = self.sockets.add(s);
-            self.conns.push(Conn { handle, port, bridge: None });
+            self.conns.push(Conn {
+                handle,
+                port,
+                bridge: None,
+            });
         }
     }
 
@@ -231,15 +264,30 @@ impl Link {
                 if matches!(state, tcp::State::Established | tcp::State::CloseWait) {
                     let peer = match sock.remote_endpoint() {
                         Some(e) => match e.addr {
-                            IpAddress::Ipv4(ip) => Addr { ip: ip.octets(), port: e.port },
+                            IpAddress::Ipv4(ip) => Addr {
+                                ip: ip.octets(),
+                                port: e.port,
+                            },
                         },
-                        None => Addr { ip: GATEWAY_IP, port: 0 },
+                        None => Addr {
+                            ip: GATEWAY_IP,
+                            port: 0,
+                        },
                     };
                     match net.port(c.port).filter(|p| p.listening.get()) {
                         Some(listener) => {
-                            let (host_end, mut program_end) = Stream::pair(peer, Addr { ip: self.ip, port: c.port });
+                            let (host_end, mut program_end) = Stream::pair(
+                                peer,
+                                Addr {
+                                    ip: self.ip,
+                                    port: c.port,
+                                },
+                            );
                             program_end.host = true;
-                            listener.queue.borrow_mut().push_back((program_end, peer, None));
+                            listener
+                                .queue
+                                .borrow_mut()
+                                .push_back((program_end, peer, None));
                             purebin_posix::fd::readiness_changed();
                             c.bridge = Some(host_end);
                             *accepted += 1;
@@ -252,7 +300,11 @@ impl Link {
             };
             // From the host to the program (or dropped, if it stopped reading).
             while sock.can_recv() {
-                let room = if h.send.reading.get() { CAPACITY - h.send.buf.borrow().len() } else { buf.len() };
+                let room = if h.send.reading.get() {
+                    CAPACITY - h.send.buf.borrow().len()
+                } else {
+                    buf.len()
+                };
                 if room == 0 {
                     break;
                 }
@@ -266,7 +318,14 @@ impl Link {
                     woke = true;
                 }
             }
-            let remote_closed = matches!(state, tcp::State::CloseWait | tcp::State::LastAck | tcp::State::Closing | tcp::State::TimeWait | tcp::State::Closed);
+            let remote_closed = matches!(
+                state,
+                tcp::State::CloseWait
+                    | tcp::State::LastAck
+                    | tcp::State::Closing
+                    | tcp::State::TimeWait
+                    | tcp::State::Closed
+            );
             if remote_closed && !sock.can_recv() && h.send.writing.get() {
                 h.shutdown_write(); // the other side closed: end of file
                 woke = true;
@@ -294,7 +353,11 @@ impl Link {
         // Sockets whose connection ended (or was refused) go away.
         let sockets = &mut self.sockets;
         self.conns.retain(|c| {
-            let ended = c.bridge.is_none() && matches!(sockets.get::<tcp::Socket<'_>>(c.handle).state(), tcp::State::Closed | tcp::State::TimeWait);
+            let ended = c.bridge.is_none()
+                && matches!(
+                    sockets.get::<tcp::Socket<'_>>(c.handle).state(),
+                    tcp::State::Closed | tcp::State::TimeWait
+                );
             if ended {
                 sockets.remove(c.handle);
             }
@@ -334,7 +397,10 @@ impl HostNet {
     pub(super) fn new(net: &'static Net) -> &'static HostNet {
         // The cards: two `Net`s on them would take each other's packets.
         static TAKEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-        assert!(!TAKEN.swap(true, core::sync::atomic::Ordering::Relaxed), "a second purebin_net::Net reaches the host: use one Net for every outbound destination and port reachable from the host");
+        assert!(
+            !TAKEN.swap(true, core::sync::atomic::Ordering::Relaxed),
+            "a second purebin_net::Net reaches the host: use one Net for every outbound destination and port reachable from the host"
+        );
         let own_address = own_address();
         let (mut out, mut own) = (None, None);
         for slot in purebin_machine::virtio::devices(DeviceType::Network) {
@@ -348,14 +414,29 @@ impl HostNet {
                 _ => {}
             }
         }
-        assert!(out.is_some() || own.is_some(), "no network device: ports reachable from the host and outbound destinations need the kernel started by xtask");
+        assert!(
+            out.is_some() || own.is_some(),
+            "no network device: ports reachable from the host and outbound destinations need the kernel started by xtask"
+        );
         if let Some((_, [a, b, c, d], _)) = own_address {
-            assert!(own.is_some(), "network: xtask named a card for {a}.{b}.{c}.{d}, but there is none with its MAC address");
+            assert!(
+                own.is_some(),
+                "network: xtask named a card for {a}.{b}.{c}.{d}, but there is none with its MAC address"
+            );
             purebin_machine::klog!("network: reachable from the host at {a}.{b}.{c}.{d}");
         }
         let host: &'static HostNet = Box::leak(Box::new(HostNet {
             net,
-            inner: RefCell::new(Inner { out, own, ports: Vec::new(), accepted: 0, outbound: 0, dns: None, queries: Vec::new(), next_local_port: 49152 }),
+            inner: RefCell::new(Inner {
+                out,
+                own,
+                ports: Vec::new(),
+                accepted: 0,
+                outbound: 0,
+                dns: None,
+                queries: Vec::new(),
+                next_local_port: 49152,
+            }),
         }));
         purebin_machine::subsystem::register_subsystem(host);
         host
@@ -368,24 +449,43 @@ impl HostNet {
         let mut inner = self.inner.borrow_mut();
         let inner = &mut *inner;
         let port = inner.next_local_port;
-        let Some(link) = inner.out.as_mut() else { return Err(purebin_machine::Errno::ENETUNREACH) };
+        let Some(link) = inner.out.as_mut() else {
+            return Err(purebin_machine::Errno::ENETUNREACH);
+        };
         inner.next_local_port = if port == 65535 { 49152 } else { port + 1 };
-        let mut s = tcp::Socket::new(tcp::SocketBuffer::new(vec![0; TCP_BUFFER]), tcp::SocketBuffer::new(vec![0; TCP_BUFFER]));
+        let mut s = tcp::Socket::new(
+            tcp::SocketBuffer::new(vec![0; TCP_BUFFER]),
+            tcp::SocketBuffer::new(vec![0; TCP_BUFFER]),
+        );
         s.set_ack_delay(None);
         let [a, b, c, d] = to.ip;
-        s.connect(link.iface.context(), (IpAddress::v4(a, b, c, d), to.port), port).map_err(|_| purebin_machine::Errno::EINVAL)?;
+        s.connect(
+            link.iface.context(),
+            (IpAddress::v4(a, b, c, d), to.port),
+            port,
+        )
+        .map_err(|_| purebin_machine::Errno::EINVAL)?;
         // A destination on the card's own network (the host's 10.0.2.100)
         // is found by ARP, and smoltcp asks at most once a second for the
         // whole card: having just asked for the gateway (for DNS), it
         // would hold the connection a second. Ask at once; smoltcp learns
         // the answer and sends the SYN at its next poll.
-        if link.iface.ip_addrs().iter().any(|cidr| cidr.contains_addr(&IpAddress::v4(a, b, c, d))) {
+        if link
+            .iface
+            .ip_addrs()
+            .iter()
+            .any(|cidr| cidr.contains_addr(&IpAddress::v4(a, b, c, d)))
+        {
             arp_request(&link.device, link.mac, link.ip, to.ip);
         }
         let handle = link.sockets.add(s);
         let (mut program_end, host_end) = Stream::pair(Addr { ip: link.ip, port }, to);
         program_end.host = true;
-        link.conns.push(Conn { handle, port, bridge: Some(host_end) });
+        link.conns.push(Conn {
+            handle,
+            port,
+            bridge: Some(host_end),
+        });
         inner.outbound += 1;
         Ok(program_end)
     }
@@ -399,14 +499,18 @@ impl HostNet {
         }
         let Some(link) = inner.out.as_mut() else {
             for o in out.iter_mut().filter(|o| o.ips.is_none()) {
-                purebin_machine::klog!("network: {} can't be reached: no network for outbound connections", o.host);
+                purebin_machine::klog!(
+                    "network: {} can't be reached: no network for outbound connections",
+                    o.host
+                );
                 o.ips = Some(Vec::new());
             }
             return;
         };
         let dns_handle = *inner.dns.get_or_insert_with(|| {
             let [a, b, c, d] = DNS_IP;
-            link.sockets.add(dns::Socket::new(&[IpAddress::v4(a, b, c, d)], Vec::new()))
+            link.sockets
+                .add(dns::Socket::new(&[IpAddress::v4(a, b, c, d)], Vec::new()))
         });
         for (i, o) in out.iter().enumerate() {
             if o.ips.is_none() && !inner.queries.iter().any(|(q, _)| *q == i) {
@@ -417,16 +521,31 @@ impl HostNet {
             }
         }
         let sockets = &mut link.sockets;
-        inner.queries.retain(|&(i, q)| match sockets.get_mut::<dns::Socket<'_>>(dns_handle).get_query_result(q) {
-            Err(dns::GetQueryResultError::Pending) => true,
-            result => {
-                let ips: Vec<[u8; 4]> = result.into_iter().flatten().map(|a| match a { IpAddress::Ipv4(ip) => ip.octets() }).collect();
-                match ips.first() {
-                    Some(ip) => purebin_machine::klog!("network: {} is {}", out[i].host, core::net::Ipv4Addr::from(*ip)),
-                    None => purebin_machine::klog!("network: {} didn't resolve", out[i].host),
+        inner.queries.retain(|&(i, q)| {
+            match sockets
+                .get_mut::<dns::Socket<'_>>(dns_handle)
+                .get_query_result(q)
+            {
+                Err(dns::GetQueryResultError::Pending) => true,
+                result => {
+                    let ips: Vec<[u8; 4]> = result
+                        .into_iter()
+                        .flatten()
+                        .map(|a| match a {
+                            IpAddress::Ipv4(ip) => ip.octets(),
+                        })
+                        .collect();
+                    match ips.first() {
+                        Some(ip) => purebin_machine::klog!(
+                            "network: {} is {}",
+                            out[i].host,
+                            core::net::Ipv4Addr::from(*ip)
+                        ),
+                        None => purebin_machine::klog!("network: {} didn't resolve", out[i].host),
+                    }
+                    out[i].ips = Some(ips);
+                    false
                 }
-                out[i].ips = Some(ips);
-                false
             }
         });
     }
@@ -435,7 +554,9 @@ impl HostNet {
     pub(super) fn add_port(&self, port: u16) {
         let mut inner = self.inner.borrow_mut();
         let Some(link) = inner.own.as_mut() else {
-            panic!("port {port} reachable from the host: the kernel has no address of its own (xtask sets one up with vmnet-helper)");
+            panic!(
+                "port {port} reachable from the host: the kernel has no address of its own (xtask sets one up with vmnet-helper)"
+            );
         };
         link.keep_listening(port);
         if !inner.ports.contains(&port) {
@@ -463,7 +584,10 @@ impl Subsystem for HostNet {
                 link.keep_listening(port);
             }
         }
-        for link in [inner.out.as_mut(), inner.own.as_mut()].into_iter().flatten() {
+        for link in [inner.out.as_mut(), inner.own.as_mut()]
+            .into_iter()
+            .flatten()
+        {
             link.iface.poll(now(), &mut link.device, &mut link.sockets);
         }
         woke
@@ -482,6 +606,11 @@ impl Subsystem for HostNet {
             Some(l) => alloc::format!(" to {}", core::net::Ipv4Addr::from(l.ip)),
             None => alloc::string::String::new(),
         };
-        purebin_machine::klog!("  host network: {} connections{to} (ports {:?}), {} made outbound", inner.accepted, inner.ports, inner.outbound);
+        purebin_machine::klog!(
+            "  host network: {} connections{to} (ports {:?}), {} made outbound",
+            inner.accepted,
+            inner.ports,
+            inner.outbound
+        );
     }
 }

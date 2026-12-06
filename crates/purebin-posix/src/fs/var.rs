@@ -18,10 +18,11 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use super::{Access, FileSystem, Tree};
-use crate::fd::{OpenFile, Stat};
 use purebin_graph::Node;
 use purebin_machine::syscall::Errno;
+
+use super::{Access, FileSystem, Tree};
+use crate::fd::{OpenFile, Stat};
 
 /// A variable holding a tree: it replaces its tree, never edits it, and a
 /// program mounting it is given one tree per run. As a node of the
@@ -61,7 +62,10 @@ struct Shown {
 
 impl Shown {
     fn of(tree: Tree) -> Shown {
-        Shown { fs: Box::new(tree.view()), tree }
+        Shown {
+            fs: Box::new(tree.view()),
+            tree,
+        }
     }
 
     /// Its file system, for as long as it's shown or retired (callers use
@@ -99,11 +103,19 @@ impl Shows {
     }
 
     pub(super) fn bound(var: &'static dyn Var) -> &'static Shows {
-        Box::leak(Box::new(Shows { var, live: false, shown: RefCell::new(None) }))
+        Box::leak(Box::new(Shows {
+            var,
+            live: false,
+            shown: RefCell::new(None),
+        }))
     }
 
     pub(super) fn latest(var: &'static dyn Var) -> &'static Shows {
-        Box::leak(Box::new(Shows { var, live: true, shown: RefCell::new(None) }))
+        Box::leak(Box::new(Shows {
+            var,
+            live: true,
+            shown: RefCell::new(None),
+        }))
     }
 
     /// True if it looks again at every access (not only when bound).
@@ -116,7 +128,11 @@ impl Shows {
     pub(super) fn bind(&self) {
         let tree = self.var.tree();
         let _ = tree.here(); // contents to come: asked for (a run waited for them)
-        let same = self.shown.borrow().as_ref().is_some_and(|s| s.tree.is(&tree));
+        let same = self
+            .shown
+            .borrow()
+            .as_ref()
+            .is_some_and(|s| s.tree.is(&tree));
         if !same {
             retire(self.shown.borrow_mut().replace(Shown::of(tree)));
         }
@@ -227,7 +243,10 @@ pub struct LastReady {
 /// stays an input: what produces it is still advanced. Lives for the rest
 /// of the run.
 pub fn last_ready(input: &'static dyn Var) -> &'static LastReady {
-    Box::leak(Box::new(LastReady { input, last: RefCell::new(None) }))
+    Box::leak(Box::new(LastReady {
+        input,
+        last: RefCell::new(None),
+    }))
 }
 
 impl LastReady {
@@ -294,7 +313,11 @@ pub fn keep_parts_with(keep: fn(&Tree, &[u8])) {
 /// `var` is. Lives for the rest of the run.
 pub fn at(var: &'static dyn Var, path: &'static str) -> &'static Subtree {
     assert!(path.starts_with('/'), "fs::at: an absolute path: {path}");
-    Box::leak(Box::new(Subtree { var, path, last: RefCell::new(None) }))
+    Box::leak(Box::new(Subtree {
+        var,
+        path,
+        last: RefCell::new(None),
+    }))
 }
 
 impl Node for Subtree {
@@ -389,7 +412,11 @@ pub struct Overlaid {
 /// over it, the input of the next run in a chain of commands on one
 /// tree. Lives for the rest of the run.
 pub fn overlay(lower: &'static dyn Var, upper: &'static dyn Var) -> &'static Overlaid {
-    Box::leak(Box::new(Overlaid { lower, upper, last: RefCell::new(None) }))
+    Box::leak(Box::new(Overlaid {
+        lower,
+        upper,
+        last: RefCell::new(None),
+    }))
 }
 
 impl Node for Overlaid {

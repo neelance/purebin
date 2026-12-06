@@ -1,0 +1,5 @@
+# Imports in three groups (core/alloc/std, other crates, this crate),
+# one `use` per module: docs/CONVENTIONS.md. These two options need
+# nightly rustfmt, `cargo +nightly fmt`; the build stays on stable.
+group_imports = "StdExternalCrate"
+imports_granularity = "Module"

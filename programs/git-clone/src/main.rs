@@ -45,7 +45,14 @@ fn setup(k: &mut Kernel) {
     // One network: the downloads' and git-remote-https' connections.
     let downloads = purebin_fetch::download::Downloads::new(k, cache, net);
     let nix = downloads.nix();
-    let (git, bash, coreutils, sed, grep, cacert) = (nix.closure(GIT), nix.closure(BASH), nix.closure(COREUTILS), nix.closure(SED), nix.closure(GREP), nix.closure(CACERT));
+    let (git, bash, coreutils, sed, grep, cacert) = (
+        nix.closure(GIT),
+        nix.closure(BASH),
+        nix.closure(COREUTILS),
+        nix.closure(SED),
+        nix.closure(GREP),
+        nix.closure(CACERT),
+    );
     let gettext = nix.closure(GETTEXT);
 
     // The files every process sees: the store (binaries name their
@@ -57,7 +64,10 @@ fn setup(k: &mut Kernel) {
     // maintenance, hooks from /hooks.
     let root = root.file("/root/.gitconfig", b"[user]\n\tname = Ada\n\temail = ada@example.com\n[init]\n\ttemplateDir =\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\thooksPath = /hooks\n");
     // A hook (git runs it with the shell: see the exec handler).
-    let root = root.file("/hooks/post-commit", b"#!/bin/sh\necho \"post-commit hook: $(git log -1 --format=%s)\" > /hook.txt\n");
+    let root = root.file(
+        "/hooks/post-commit",
+        b"#!/bin/sh\necho \"post-commit hook: $(git log -1 --format=%s)\" > /hook.txt\n",
+    );
     let root = root.dir("/tmp");
     let root = root.file("/etc/passwd", b"root:x:0:0:root:/root:/bin/sh\n");
     let store = nix.store_of(&[git, bash, coreutils, sed, grep, cacert, gettext]); // git starts once all are here
@@ -98,19 +108,29 @@ fn setup(k: &mut Kernel) {
     };
 
     // git-remote-https: HTTPS to GitHub (only).
-    let remote = procs.program_at(k, "git-remote-https", git.file("libexec/git-core/git-remote-http"), move |p, fds, files| {
-        common(p, fds, files);
-        let sockets = Sockets::new(net, fds);
-        sockets.allow_outbound(github);
-        purebin_git::syscalls::remote(p, fds, sockets, entropy);
-    });
+    let remote = procs.program_at(
+        k,
+        "git-remote-https",
+        git.file("libexec/git-core/git-remote-http"),
+        move |p, fds, files| {
+            common(p, fds, files);
+            let sockets = Sockets::new(net, fds);
+            sockets.allow_outbound(github);
+            purebin_git::syscalls::remote(p, fds, sockets, entropy);
+        },
+    );
     // git's message helper for its scripts, and the tools the scripts
     // name: no network, no processes of their own.
     let tool = move |p: &'static Process, fds: &'static Fds, files: &'static Files| {
         common(p, fds, files);
         local(p);
     };
-    let envsubst = procs.program_at(k, "git-sh-i18n--envsubst", git.file("libexec/git-core/git-sh-i18n--envsubst"), tool);
+    let envsubst = procs.program_at(
+        k,
+        "git-sh-i18n--envsubst",
+        git.file("libexec/git-core/git-sh-i18n--envsubst"),
+        tool,
+    );
     let coreutils_t = procs.program_at(k, "coreutils", coreutils.file("bin/coreutils"), tool);
     let sed_t = procs.program_at(k, "sed", sed.file("bin/sed"), tool);
     let grep_t = procs.program_at(k, "grep", grep.file("bin/grep"), tool);
@@ -127,16 +147,30 @@ fn setup(k: &mut Kernel) {
     // repositories as the last command left them; no network of its
     // own. What a run leaves is what it wrote: in the repositories (the
     // next command's input has it over the last one's), the hook's note.
-    let git_tool = Tool::new(k, git.file("bin/git"), &["/", "/nix/store", "/repo", "/copy", "/world"], move |p, fds, files| {
-        files.mount("/dev", purebin_posix::fs::Dev::new());
-        procs.started(p, fds, files);
-        common(p, fds, files);
-        purebin_git::syscalls::git(p, fds, procs);
-    });
+    let git_tool = Tool::new(
+        k,
+        git.file("bin/git"),
+        &["/", "/nix/store", "/repo", "/copy", "/world"],
+        move |p, fds, files| {
+            files.mount("/dev", purebin_posix::fs::Dev::new());
+            procs.started(p, fds, files);
+            common(p, fds, files);
+            purebin_git::syscalls::git(p, fds, procs);
+        },
+    );
     // Fixed dates: the same commit ids every run. The CA bundle for curl.
     // git's scripts expect coreutils, sed and grep on PATH (as on any system).
     let path = leak(format!("PATH={COREUTILS}/bin:{SED}/bin:{GREP}/bin"));
-    let env = alloc::vec!["HOME=/root", path, "GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_DATE=2026-01-01T12:00:00Z", "GIT_COMMITTER_DATE=2026-01-01T12:00:00Z", leak(format!("SSL_CERT_FILE={CACERT}/etc/ssl/certs/ca-bundle.crt"))];
+    let env = alloc::vec![
+        "HOME=/root",
+        path,
+        "GIT_CONFIG_NOSYSTEM=1",
+        "GIT_AUTHOR_DATE=2026-01-01T12:00:00Z",
+        "GIT_COMMITTER_DATE=2026-01-01T12:00:00Z",
+        leak(format!(
+            "SSL_CERT_FILE={CACERT}/etc/ssl/certs/ca-bundle.crt"
+        ))
+    ];
     git_tool.env(alloc::boxed::Box::leak(env.into_boxed_slice()));
     let git_t = git_tool.program();
     // Its processes' children (until they exec): git again.
@@ -159,7 +193,11 @@ fn setup(k: &mut Kernel) {
     let decide = move |e: &purebin_posix::spawn::Exec| {
         let p = e.full_path();
         if let Some(interp) = e.interpreter(contents) {
-            return if interp == bash_sh || interp == "/bin/sh" { e.script(sh, &interp) } else { e.refuse(Errno::ENOENT) };
+            return if interp == bash_sh || interp == "/bin/sh" {
+                e.script(sh, &interp)
+            } else {
+                e.refuse(Errno::ENOENT)
+            };
         }
         match p {
             _ if p == format!("{git_core}git-remote-https") => e.run(remote),
@@ -196,12 +234,27 @@ fn setup(k: &mut Kernel) {
             repo = purebin_posix::fs::overlay(repo, last.output().at("/repo"));
             copy = purebin_posix::fs::overlay(copy, last.output().at("/copy"));
         }
-        runs.push(git_tool.run(args, &[root_var.into(), store.into(), repo.into(), copy.into(), world.into()]));
+        runs.push(git_tool.run(
+            args,
+            &[
+                root_var.into(),
+                store.into(),
+                repo.into(),
+                copy.into(),
+                world.into(),
+            ],
+        ));
     }
     // The output: each command's status, observed one after another (the
     // next is needed only once the last one is reported).
-    let phases: Vec<&'static dyn Job> = runs.iter().map(|&r| purebin_run::evaluate(r) as &'static dyn Job).collect();
-    k.exit_code(purebin_machine::exit_code::phases(&phases, move |n, status| report(runs[n], n, status)));
+    let phases: Vec<&'static dyn Job> = runs
+        .iter()
+        .map(|&r| purebin_run::evaluate(r) as &'static dyn Job)
+        .collect();
+    k.exit_code(purebin_machine::exit_code::phases(
+        &phases,
+        move |n, status| report(runs[n], n, status),
+    ));
 }
 
 fn leak(s: alloc::string::String) -> &'static str {
@@ -217,8 +270,22 @@ const STEPS: &[&[&str]] = &[
     &["-C", "/repo", "status", "--short", "--branch"],
     &["-C", "/repo", "describe", "--always"],
     &["-C", "/repo", "checkout", "-q", "-b", "work"],
-    &["-C", "/repo", "commit", "-q", "--allow-empty", "-m", "Empty commit"], // runs the post-commit hook
-    &["-C", "/repo", "config", "alias.hello", "!echo hello from an alias in $(pwd)"],
+    &[
+        "-C",
+        "/repo",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "Empty commit",
+    ], // runs the post-commit hook
+    &[
+        "-C",
+        "/repo",
+        "config",
+        "alias.hello",
+        "!echo hello from an alias in $(pwd)",
+    ],
     &["-C", "/repo", "hello"],
     &["-C", "/repo", "fsck", "--no-progress"],
     &["-C", "/repo", "gc", "-q"],
@@ -232,13 +299,19 @@ const STEPS: &[&[&str]] = &[
 /// Command `n` (its run `run`) ended with `status`: report, then
 /// announce the next.
 fn report(run: &'static Run, n: usize, status: u32) {
-    let out = run.outcome().map(|(_, tree)| tree).unwrap_or_else(Tree::empty);
+    let out = run
+        .outcome()
+        .map(|(_, tree)| tree)
+        .unwrap_or_else(Tree::empty);
     if n == 0 {
         println!("git clone exited with {status}");
         for path in [".git/HEAD", ".git/shallow", "README"] {
             let data = out.read(&format!("/repo/{path}"));
             let data = data.as_deref().unwrap_or(b"(missing)\n");
-            println!("repo/{path}: {}", core::str::from_utf8(data).unwrap_or("?").trim_end());
+            println!(
+                "repo/{path}: {}",
+                core::str::from_utf8(data).unwrap_or("?").trim_end()
+            );
         }
     } else {
         // What the hook wrote.

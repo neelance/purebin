@@ -52,17 +52,15 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
-
-use purebin_machine::hash::sha256;
-use purebin_machine::leak_str;
-use purebin_machine::Kernel;
-use purebin_graph::Node;
-use purebin_machine::hash::hex;
-use purebin_cache::{Cache, Lookup};
 use core::task::Poll;
+
+use purebin_cache::{Cache, Lookup};
+use purebin_graph::Node;
+use purebin_machine::hash::{hex, sha256};
+use purebin_machine::{Kernel, leak_str};
+use purebin_net::{HostOutbound, Net, Sockets};
 use purebin_posix::fs::{Source, Tree};
 use purebin_run::{Run, Tool};
-use purebin_net::{HostOutbound, Net, Sockets};
 
 /// What a downloaded file must hash to.
 #[derive(Clone, Copy)]
@@ -71,7 +69,11 @@ pub enum Hash {
     /// Not pinned: `check` says whether it's right (a signed Nix narinfo,
     /// [`purebin_fetch::nix`](crate::nix)). Cached under `key` (e.g. the
     /// SHA-256 of its URL), and checked again when read back.
-    Checked { key: [u8; 32], check: fn(&[u8]) -> bool, what: &'static str },
+    Checked {
+        key: [u8; 32],
+        check: fn(&[u8]) -> bool,
+        what: &'static str,
+    },
 }
 
 impl Hash {
@@ -128,7 +130,10 @@ impl Fetch {
     /// True once it's here, or couldn't be had.
     pub fn done(&self) -> bool {
         self.look();
-        !matches!(*self.state.borrow(), State::Looking(_) | State::Missing | State::Running(_))
+        !matches!(
+            *self.state.borrow(),
+            State::Looking(_) | State::Missing | State::Running(_)
+        )
     }
 
     /// While it's looked up in the cache: the lookup again, once it
@@ -140,12 +145,21 @@ impl Fetch {
             _ => return,
         };
         let hash = self.hash;
-        let Poll::Ready(found) = self.cache.named_blob(&lookup, &hash.record()).map(|d| d.filter(|d| hash.matches(d))) else { return };
+        let Poll::Ready(found) = self
+            .cache
+            .named_blob(&lookup, &hash.record())
+            .map(|d| d.filter(|d| hash.matches(d)))
+        else {
+            return;
+        };
         self.cached.set(found.is_some());
         *self.state.borrow_mut() = match found {
             Some(data) => State::Here(data),
             None if self.cache_only => {
-                purebin_machine::klog!("download: {} isn't in the cache: the fetcher's own files are put there by xtask before boot (run the kernel with cargo xtask)", self.url);
+                purebin_machine::klog!(
+                    "download: {} isn't in the cache: the fetcher's own files are put there by xtask before boot (run the kernel with cargo xtask)",
+                    self.url
+                );
                 State::Failed
             }
             None => State::Missing,
@@ -174,10 +188,16 @@ impl Fetch {
 
 /// The fetcher's arguments: everything in `/in/list`, in parallel.
 const ARGV: &[&str] = &[
-    "--fail", "--silent", "--show-error", "--location",
+    "--fail",
+    "--silent",
+    "--show-error",
+    "--location",
     // At most 15 connections to a host at once (as npm: maxsockets).
-    "--parallel", "--parallel-max-host", "15",
-    "--config", "/in/list",
+    "--parallel",
+    "--parallel-max-host",
+    "15",
+    "--config",
+    "/in/list",
 ];
 
 /// A kernel's downloads (see the [module docs](self)).
@@ -219,7 +239,14 @@ impl Downloads {
     pub fn new(k: &mut Kernel, cache: &'static Cache, net: &'static Net) -> &'static Downloads {
         // The fetcher's store paths: xtask puts their closures into the
         // cache before boot (it can't fetch itself).
-        let curl_paths = purebin_machine::record!(".purebin_nix_prefetch", [crate::nix::NixPrefetch; 2], [crate::nix::NixPrefetch::new(CURL), crate::nix::NixPrefetch::new(CACERT)]);
+        let curl_paths = purebin_machine::record!(
+            ".purebin_nix_prefetch",
+            [crate::nix::NixPrefetch; 2],
+            [
+                crate::nix::NixPrefetch::new(CURL),
+                crate::nix::NixPrefetch::new(CACERT)
+            ]
+        );
         let root = Tree::empty().file("/etc/passwd", b"root:x:0:0:root:/root:/bin/sh\n");
         let input = Source::new();
         let outbound: &'static Outbound = Box::leak(Box::default());
@@ -227,36 +254,53 @@ impl Downloads {
         // Its binary: curl from its store (an input). What a run fetches is
         // pinned (the kernel checks it), so a run is computed from its
         // list: one the action cache has is answered from it.
-        let tool = Tool::new(k, leak_str(format!("{CURL}/bin/curl").as_bytes()), &["/", "/nix/store", "/in"], move |p, fds, files| {
-            let sockets = Sockets::new(net, fds);
-            outbound.add(sockets);
-            purebin_posix::fs::glibc(p, fds, files);
-            crate::https(p, fds, sockets, entropy);
-            purebin_machine::syscalls!(p, {
-                RT_SIGACTION    => purebin_posix::signal::rt_sigaction_ignore,
-                RT_SIGPROCMASK  => purebin_posix::signal::rt_sigprocmask_ignore,
-                MREMAP          => purebin_posix::mem::mremap_copy,
-                MADVISE         => purebin_posix::mem::madvise,
-                READLINKAT      => files.readlinkat(),
-                FCNTL           => fds.fcntl(),
-                PREAD64         => fds.pread64(),
-                // Threads, who am I.
-                FUTEX           => purebin_posix::thread::futex,
-                EXIT            => purebin_posix::thread::exit_thread,
-                GETTID          => purebin_posix::thread::gettid,
-                GETPID          => purebin_posix::process::getpid,
-                UNAME           => purebin_posix::process::uname,
-                GETUID          => purebin_posix::process::getuid_root,
-                GETEUID         => purebin_posix::process::getuid_root,
-                GETGID          => purebin_posix::process::getuid_root,
-                GETEGID         => purebin_posix::process::getuid_root,
-            });
-        });
+        let tool = Tool::new(
+            k,
+            leak_str(format!("{CURL}/bin/curl").as_bytes()),
+            &["/", "/nix/store", "/in"],
+            move |p, fds, files| {
+                let sockets = Sockets::new(net, fds);
+                outbound.add(sockets);
+                purebin_posix::fs::glibc(p, fds, files);
+                crate::https(p, fds, sockets, entropy);
+                purebin_machine::syscalls!(p, {
+                    RT_SIGACTION    => purebin_posix::signal::rt_sigaction_ignore,
+                    RT_SIGPROCMASK  => purebin_posix::signal::rt_sigprocmask_ignore,
+                    MREMAP          => purebin_posix::mem::mremap_copy,
+                    MADVISE         => purebin_posix::mem::madvise,
+                    READLINKAT      => files.readlinkat(),
+                    FCNTL           => fds.fcntl(),
+                    PREAD64         => fds.pread64(),
+                    // Threads, who am I.
+                    FUTEX           => purebin_posix::thread::futex,
+                    EXIT            => purebin_posix::thread::exit_thread,
+                    GETTID          => purebin_posix::thread::gettid,
+                    GETPID          => purebin_posix::process::getpid,
+                    UNAME           => purebin_posix::process::uname,
+                    GETUID          => purebin_posix::process::getuid_root,
+                    GETEUID         => purebin_posix::process::getuid_root,
+                    GETGID          => purebin_posix::process::getuid_root,
+                    GETEGID         => purebin_posix::process::getuid_root,
+                });
+            },
+        );
         // OpenSSL would probe the CPU by trying instructions and catching
         // SIGILL (no signals here): it's told what AT_HWCAP says instead.
         // And the CA bundle.
-        let armcap = leak_str(format!("OPENSSL_armcap={:#x}", openssl_armcap(purebin_machine::arch::hwcaps().0)).as_bytes());
-        tool.env(Box::leak(alloc::vec![armcap, leak_str(format!("SSL_CERT_FILE={CACERT}/etc/ssl/certs/ca-bundle.crt").as_bytes())].into_boxed_slice()));
+        let armcap = leak_str(
+            format!(
+                "OPENSSL_armcap={:#x}",
+                openssl_armcap(purebin_machine::arch::hwcaps().0)
+            )
+            .as_bytes(),
+        );
+        tool.env(Box::leak(
+            alloc::vec![
+                armcap,
+                leak_str(format!("SSL_CERT_FILE={CACERT}/etc/ssl/certs/ca-bundle.crt").as_bytes())
+            ]
+            .into_boxed_slice(),
+        ));
         let d: &'static Downloads = Box::leak(Box::new(Downloads {
             cache,
             net,
@@ -273,12 +317,22 @@ impl Downloads {
         let nix = crate::nix::Nix::create(d);
         d.nix.set(Some(nix));
         let [curl_rec, cacert_rec] = curl_paths;
-        let (curl, cacert) = (nix.closure_from_cache(curl_rec.path()), nix.closure_from_cache(cacert_rec.path()));
+        let (curl, cacert) = (
+            nix.closure_from_cache(curl_rec.path()),
+            nix.closure_from_cache(cacert_rec.path()),
+        );
         d.curl.set(Some([curl, cacert]));
         // Its run: its root with /etc/hosts (the hosts it may reach,
         // resolved at boot), its binary and CA bundle, the list.
         let root = net.with_hosts(root);
-        d.run.set(Some(tool.run(ARGV, &[root.into(), nix.store_of(&[curl, cacert]).into(), input.into()])));
+        d.run.set(Some(tool.run(
+            ARGV,
+            &[
+                root.into(),
+                nix.store_of(&[curl, cacert]).into(),
+                input.into(),
+            ],
+        )));
         d
     }
 
@@ -320,7 +374,14 @@ impl Downloads {
 
     /// A file looked up in the cache (asked for now).
     fn looked_up(&self, url: &str, hash: Hash, cache_only: bool) -> Rc<Fetch> {
-        let f = Rc::new(Fetch { url: url.into(), hash, cache_only, cache: self.cache, cached: Cell::new(false), state: RefCell::new(State::Looking(self.cache.lookup())) });
+        let f = Rc::new(Fetch {
+            url: url.into(),
+            hash,
+            cache_only,
+            cache: self.cache,
+            cached: Cell::new(false),
+            state: RefCell::new(State::Looking(self.cache.lookup())),
+        });
         f.look();
         f
     }
@@ -332,14 +393,21 @@ impl Downloads {
     }
 
     fn missing(&self) -> usize {
-        self.queue.borrow().iter().filter(|f| matches!(*f.state.borrow(), State::Missing)).count()
+        self.queue
+            .borrow()
+            .iter()
+            .filter(|f| matches!(*f.state.borrow(), State::Missing))
+            .count()
     }
 
     /// Files still looked up in the cache, after looking again at those
     /// the host has answered.
     fn looking(&self) -> usize {
         let queue = self.queue.borrow().clone();
-        queue.iter().filter(|f| !f.done() && matches!(*f.state.borrow(), State::Looking(_))).count()
+        queue
+            .iter()
+            .filter(|f| !f.done() && matches!(*f.state.borrow(), State::Looking(_)))
+            .count()
     }
 
     /// Starts a run with every missing file someone still wants.
@@ -357,7 +425,12 @@ impl Downloads {
         hosts.dedup();
         let mut list = String::new();
         for (host, port) in hosts {
-            let ips: Vec<String> = self.net.ips_of(host).iter().map(|&ip| format!("{}", core::net::Ipv4Addr::from(ip))).collect();
+            let ips: Vec<String> = self
+                .net
+                .ips_of(host)
+                .iter()
+                .map(|&ip| format!("{}", core::net::Ipv4Addr::from(ip)))
+                .collect();
             if !ips.is_empty() {
                 list += &format!("resolve = \"{host}:{port}:{}\"\n", ips.join(","));
             }
@@ -371,7 +444,10 @@ impl Downloads {
         }
         drop(queue);
         // A new list: the run executes again (it reads it).
-        self.input.set(Tree::empty().file_bytes("/list", purebin_machine::Bytes::copy_of(list.as_bytes()).expect("download: RAM for the list")));
+        self.input.set(Tree::empty().file_bytes(
+            "/list",
+            purebin_machine::Bytes::copy_of(list.as_bytes()).expect("download: RAM for the list"),
+        ));
         self.running.set(true);
         self.seen.set(0);
     }
@@ -390,7 +466,9 @@ impl Downloads {
         let (mut got, mut bytes, mut failed) = (0, 0, 0);
         let queue: Vec<Rc<Fetch>> = self.queue.borrow().clone();
         for f in queue {
-            let State::Running(i) = *f.state.borrow() else { continue };
+            let State::Running(i) = *f.state.borrow() else {
+                continue;
+            };
             // A copy: the fetcher's next run starts an empty layer.
             let data = ran.read(&format!("/{i}")).map(|d| d.as_slice().to_vec());
             let state = match data {
@@ -401,7 +479,12 @@ impl Downloads {
                     State::Here(d)
                 }
                 Some(d) => {
-                    purebin_machine::klog!("download: {} ({} bytes) doesn't match its {}", f.url, d.len(), f.hash.name());
+                    purebin_machine::klog!(
+                        "download: {} ({} bytes) doesn't match its {}",
+                        f.url,
+                        d.len(),
+                        f.hash.name()
+                    );
                     State::Failed
                 }
                 None => {
@@ -412,8 +495,18 @@ impl Downloads {
             failed += matches!(state, State::Failed) as usize;
             *f.state.borrow_mut() = state;
         }
-        self.queue.borrow_mut().retain(|f| matches!(*f.state.borrow(), State::Missing | State::Looking(_)));
-        purebin_machine::klog!("download: {got} files ({} KB), hashes match{}", bytes >> 10, if failed > 0 { format!("; {failed} couldn't be had") } else { String::new() });
+        self.queue
+            .borrow_mut()
+            .retain(|f| matches!(*f.state.borrow(), State::Missing | State::Looking(_)));
+        purebin_machine::klog!(
+            "download: {got} files ({} KB), hashes match{}",
+            bytes >> 10,
+            if failed > 0 {
+                format!("; {failed} couldn't be had")
+            } else {
+                String::new()
+            }
+        );
     }
 }
 
@@ -422,7 +515,13 @@ impl Downloads {
 /// all of them, once every layer has asked).
 impl Node for Downloads {
     fn ready(&self) -> bool {
-        !self.running.get() && self.missing() == 0 && !self.queue.borrow().iter().any(|f| matches!(*f.state.borrow(), State::Looking(_)))
+        !self.running.get()
+            && self.missing() == 0
+            && !self
+                .queue
+                .borrow()
+                .iter()
+                .any(|f| matches!(*f.state.borrow(), State::Looking(_)))
     }
 
     /// Its run, while it fetches.
@@ -440,7 +539,9 @@ impl Node for Downloads {
     fn advance(&self) -> purebin_graph::Step {
         use purebin_graph::Step::{Moved, Waits, WaitsOutside};
         if self.running.get() {
-            let Some((status, ran)) = self.run().outcome() else { return Waits };
+            let Some((status, ran)) = self.run().outcome() else {
+                return Waits;
+            };
             self.finish_run(status, ran);
             return Moved;
         }
@@ -449,7 +550,9 @@ impl Node for Downloads {
         }
         // What the cache had isn't the fetcher's.
         let before = self.queue.borrow().len();
-        self.queue.borrow_mut().retain(|f| matches!(*f.state.borrow(), State::Missing));
+        self.queue
+            .borrow_mut()
+            .retain(|f| matches!(*f.state.borrow(), State::Missing));
         let missing = self.missing();
         if missing == 0 {
             return if before > 0 { Moved } else { Waits };
@@ -468,7 +571,9 @@ impl Node for Downloads {
             c.fetch();
         }
         if closures.iter().any(|c| c.failed()) {
-            purebin_machine::klog!("download: the fetcher (curl) can't start: {missing} files couldn't be had");
+            purebin_machine::klog!(
+                "download: the fetcher (curl) can't start: {missing} files couldn't be had"
+            );
             for f in self.queue.borrow_mut().drain(..) {
                 *f.state.borrow_mut() = State::Failed;
             }
@@ -529,12 +634,23 @@ fn quote(s: &str) -> String {
     out
 }
 
-
 /// OpenSSL's `OPENSSL_armcap` bits (`arm_arch.h`) for the features in
 /// `hwcap` (`AT_HWCAP`): NEON, AES, SHA-1, SHA-256, PMULL, SHA-512, SM3,
 /// SM4, SHA-3.
 fn openssl_armcap(hwcap: u64) -> u64 {
     // (AT_HWCAP bit, OpenSSL bit)
-    const MAP: [(u32, u32); 9] = [(1, 0), (3, 2), (5, 3), (6, 4), (4, 5), (21, 6), (18, 9), (19, 10), (17, 11)];
-    MAP.iter().filter(|&&(hw, _)| hwcap >> hw & 1 == 1).fold(0, |caps, &(_, ssl)| caps | 1 << ssl)
+    const MAP: [(u32, u32); 9] = [
+        (1, 0),
+        (3, 2),
+        (5, 3),
+        (6, 4),
+        (4, 5),
+        (21, 6),
+        (18, 9),
+        (19, 10),
+        (17, 11),
+    ];
+    MAP.iter()
+        .filter(|&&(hw, _)| hwcap >> hw & 1 == 1)
+        .fold(0, |caps, &(_, ssl)| caps | 1 << ssl)
 }

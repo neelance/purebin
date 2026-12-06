@@ -11,7 +11,12 @@ use purebin_posix::spawn::Processes;
 
 /// What git and its helper both get: memory, files, descriptors, ids,
 /// threads' basics.
-pub fn common(p: &'static Process, fds: &'static Fds, files: &'static Files, procs: &'static Processes) {
+pub fn common(
+    p: &'static Process,
+    fds: &'static Fds,
+    files: &'static Files,
+    procs: &'static Processes,
+) {
     purebin_posix::fs::glibc(p, fds, files);
     purebin_machine::syscalls!(p, {
         MREMAP          => purebin_posix::mem::mremap_copy,
@@ -53,7 +58,12 @@ pub fn common(p: &'static Process, fds: &'static Fds, files: &'static Files, pro
 /// git-remote-https on top of [`common`]: HTTPS through `sockets` (to the
 /// hosts the caller allowed it), the host's clock (certificate dates) and
 /// real randomness (TLS keys), threads.
-pub fn remote(p: &'static Process, fds: &'static Fds, sockets: &'static Sockets, entropy: &'static HostEntropy) {
+pub fn remote(
+    p: &'static Process,
+    fds: &'static Fds,
+    sockets: &'static Sockets,
+    entropy: &'static HostEntropy,
+) {
     purebin_fetch::https(p, fds, sockets, entropy);
 }
 

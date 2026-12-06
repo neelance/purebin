@@ -61,7 +61,10 @@ pub const PORT: u16 = 7000;
 /// [`reachable_from_host`](Dashboard::reachable_from_host).
 pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static Dashboard {
     const _: () = assert!(PORT == 7000); // the argument below
-    let p = k.process(purebin_machine::include_aligned!("../bin/dashboard"), &["dashboard", "7000"]);
+    let p = k.process(
+        purebin_machine::include_aligned!("../bin/dashboard"),
+        &["dashboard", "7000"],
+    );
     p.named("dashboard");
     k.serve(p); // runs for as long as the kernel does
     let dash: &'static Dashboard = Box::leak(Box::new(Dashboard {
@@ -95,10 +98,10 @@ impl Dashboard {
     pub fn reachable_from_host(&self) -> &Self {
         // The same number as PORT (the record needs a literal).
         const _: () = assert!(PORT == 7000);
-        self.net.reachable_from_host(purebin_net::host_port!(7000, "dashboard"));
+        self.net
+            .reachable_from_host(purebin_net::host_port!(7000, "dashboard"));
         self
     }
-
 
     /// Shows `run` (a tool's run: npm's install, a server): its
     /// executions and cache hits, what made it run again, what its last
@@ -142,16 +145,27 @@ impl Dashboard {
                     status,
                     executions: r.executions(),
                     note: format!("{} cache hits, {} cancelled", r.hits(), r.cancels()),
-                    cause: run.cause.map(|(path, at_ms)| Cause { path: text(&path), at_ms }),
+                    cause: run.cause.map(|(path, at_ms)| Cause {
+                        path: text(&path),
+                        at_ms,
+                    }),
                     reads: r.last_reads(),
                     output,
                 }
             })
             .collect();
-        let links = self.links.borrow().iter().map(|&(label, port)| Link { label, port }).collect();
-        json(&State { uptime_ms: purebin_machine::clock::uptime_ns() / 1_000_000, runs, links })
+        let links = self
+            .links
+            .borrow()
+            .iter()
+            .map(|&(label, port)| Link { label, port })
+            .collect();
+        json(&State {
+            uptime_ms: purebin_machine::clock::uptime_ns() / 1_000_000,
+            runs,
+            links,
+        })
     }
-
 }
 
 // What the page reads, as JSON.

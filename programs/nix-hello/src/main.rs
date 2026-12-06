@@ -28,22 +28,37 @@ fn setup(k: &mut Kernel) {
     // A tool's run: its closure at /nix/store, where its loader
     // (PT_INTERP) and glibc are, by full path, is an input, so it
     // executes once the store is here.
-    let tool = Tool::new(k, hello.file("bin/hello"), &["/nix/store"], |p, fds, files| {
-        purebin_posix::fs::glibc(p, fds, files);
-        purebin_machine::syscalls!(p, {
-            PREAD64         => fds.pread64(),
-            GETRANDOM       => purebin_posix::random::getrandom_deterministic,
-        });
-    });
+    let tool = Tool::new(
+        k,
+        hello.file("bin/hello"),
+        &["/nix/store"],
+        |p, fds, files| {
+            purebin_posix::fs::glibc(p, fds, files);
+            purebin_machine::syscalls!(p, {
+                PREAD64         => fds.pread64(),
+                GETRANDOM       => purebin_posix::random::getrandom_deterministic,
+            });
+        },
+    );
     let store = hello.store();
     let run = tool.run(&["--greeting=Hello from the Nix store!"], &[store.into()]);
     // The output: the run's status; once known, what its /nix/store held (only
     // hello's closure, not the fetcher's curl, which the same downloads'
     // store has too).
-    k.exit_code(purebin_machine::exit_code::phases(&[purebin_run::evaluate(run)], move |_, _| {
-        let names: Vec<_> = purebin_posix::fs::walk(&store.tree().view()).into_iter().map(|(path, _)| path).filter(|path| !path.contains(&b'/')).collect();
-        for name in names {
-            println!("/nix/store/{}", core::str::from_utf8(&name[33..]).unwrap_or("?"));
-        }
-    }));
+    k.exit_code(purebin_machine::exit_code::phases(
+        &[purebin_run::evaluate(run)],
+        move |_, _| {
+            let names: Vec<_> = purebin_posix::fs::walk(&store.tree().view())
+                .into_iter()
+                .map(|(path, _)| path)
+                .filter(|path| !path.contains(&b'/'))
+                .collect();
+            for name in names {
+                println!(
+                    "/nix/store/{}",
+                    core::str::from_utf8(&name[33..]).unwrap_or("?")
+                );
+            }
+        },
+    ));
 }

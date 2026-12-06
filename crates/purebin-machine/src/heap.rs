@@ -70,7 +70,10 @@ pub struct Stats {
 
 pub fn stats() -> Stats {
     let s = unsafe { &*HEAP.0.get() };
-    Stats { in_use: s.in_use, reserved: s.reserved }
+    Stats {
+        in_use: s.in_use,
+        reserved: s.reserved,
+    }
 }
 
 /// The size class for `layout`, or `None` for a page-sized allocation.
@@ -95,7 +98,9 @@ impl State {
         let mut at = align_up(self.bump, size);
         if self.bump == 0 || at + size > self.bump_end {
             // The rest of the old chunk (under 2 KiB) is left unused.
-            let Some(chunk) = mmu::alloc_contiguous(CHUNK) else { return ptr::null_mut() };
+            let Some(chunk) = mmu::alloc_contiguous(CHUNK) else {
+                return ptr::null_mut();
+            };
             self.reserved += CHUNK;
             (self.bump, self.bump_end) = (chunk, chunk + CHUNK);
             at = chunk;
@@ -106,7 +111,9 @@ impl State {
     }
 
     fn alloc_pages(&mut self, size: usize) -> *mut u8 {
-        let Some(addr) = mmu::alloc_contiguous(size) else { return ptr::null_mut() };
+        let Some(addr) = mmu::alloc_contiguous(size) else {
+            return ptr::null_mut();
+        };
         self.reserved += size;
         self.in_use += size;
         addr as *mut u8

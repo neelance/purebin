@@ -10,7 +10,10 @@ use purebin_machine::Kernel;
 purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.process(purebin_machine::include_aligned!("../bin/edgecases"), &["edgecases"]);
+    let p = k.process(
+        purebin_machine::include_aligned!("../bin/edgecases"),
+        &["edgecases"],
+    );
 
     // Files (a tree at /, which the program writes over in its layer),
     // file descriptors (stdin, stdout, stderr, open files), the path

@@ -41,12 +41,6 @@ pub mod graph;
 mod tool;
 mod world;
 
-pub use graph::evaluate;
-
-pub use engine::{Answer, Engine, RunKey, Set, use_engine};
-pub use tool::Tool;
-pub use world::{World, world};
-
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
@@ -54,10 +48,14 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use purebin_graph::{Node, Step};
+pub use engine::{Answer, Engine, RunKey, Set, use_engine};
 use execution::{Execution, State as ExecutionState, TERMINAL_KEPT};
+pub use graph::evaluate;
+use purebin_graph::{Node, Step};
 use purebin_posix::fs::{Mounted, Reads, Tree, Var};
+pub use tool::Tool;
 use tool::Worker;
+pub use world::{World, world};
 
 /// The first retry after an aborted execution (ms), unless the tool says
 /// otherwise ([`Tool::retry_backoff`]); it doubles up to [`RETRY_MAX_MS`].
@@ -120,7 +118,9 @@ impl From<Mounted> for In {
     fn from(m: Mounted) -> In {
         match m.var() {
             Some(v) => In(v),
-            None => panic!("a run's input is a variable (a tree, a run's output, a host directory's snapshots), not a file system"),
+            None => panic!(
+                "a run's input is a variable (a tree, a run's output, a host directory's snapshots), not a file system"
+            ),
         }
     }
 }
@@ -232,7 +232,8 @@ impl Run {
     /// [`last_ready`](purebin_posix::fs::last_ready) of this). What `run.into()`
     /// gives as an input or a mount.
     pub fn output(&'static self) -> &'static RunOutput {
-        self.output.get_or_init(|| Box::leak(Box::new(RunOutput(self))))
+        self.output
+            .get_or_init(|| Box::leak(Box::new(RunOutput(self))))
     }
 
     /// Its execution in `worker` ended with `result` (exit status, output):
@@ -258,7 +259,11 @@ impl Run {
     /// it succeeded).
     fn ended(&self, status: u32, out: Tree) {
         let aborted = matches!(self.last.borrow().state, ExecutionState::Aborted(_));
-        self.aborts.set(if aborted { (self.aborts.get().0 + 1, now_ms()) } else { (0, 0) });
+        self.aborts.set(if aborted {
+            (self.aborts.get().0 + 1, now_ms())
+        } else {
+            (0, 0)
+        });
         if status == 0 {
             *self.good.borrow_mut() = out.clone();
             self.goods.set(self.goods.get() + 1);
@@ -283,7 +288,10 @@ impl Run {
     /// True if what its result read of every input is still so (and no
     /// input run failed): the result stands for the inputs as they are.
     fn still_holds(&self) -> bool {
-        self.inputs.iter().zip(self.read.borrow().iter()).all(|(input, seen)| match (input, seen) {
+        self.inputs
+            .iter()
+            .zip(self.read.borrow().iter())
+            .all(|(input, seen)| match (input, seen) {
                 (_, Some(set)) => input.holds(set),
                 (_, None) => false,
             })
@@ -364,16 +372,32 @@ impl Run {
         if !running && !self.inputs_ready() {
             return None;
         }
-        let hashes = if running { self.started_with.borrow().clone() } else { self.hashes() };
+        let hashes = if running {
+            self.started_with.borrow().clone()
+        } else {
+            self.hashes()
+        };
         let k = &self.key;
-        let mut text = alloc::format!("{}\0{}\0{}\0{:?}\0", k.tool, k.argv.join("\0"), k.env.join("\0"), k.identity);
+        let mut text = alloc::format!(
+            "{}\0{}\0{}\0{:?}\0",
+            k.tool,
+            k.argv.join("\0"),
+            k.env.join("\0"),
+            k.identity
+        );
         // The tool's own trees: its root and files (its binary among them).
-        let own = self.tool.root_base().into_iter().chain(self.tool.own_files().into_iter().map(|(_, v)| v));
+        let own = self
+            .tool
+            .root_base()
+            .into_iter()
+            .chain(self.tool.own_files().into_iter().map(|(_, v)| v));
         for h in hashes.into_iter().chain(own.map(|v| v.tree().hash())) {
             text.push('\0');
             text += &purebin_machine::hash::hex(&h);
         }
-        Some(purebin_machine::hash::hex(&purebin_machine::hash::sha256(text.as_bytes())))
+        Some(purebin_machine::hash::hex(&purebin_machine::hash::sha256(
+            text.as_bytes(),
+        )))
     }
 
     /// What its result read (an execution's, or the stored one the engine
@@ -386,7 +410,16 @@ impl Run {
         let read = self.read.borrow();
         let root = self.tool.root_base().map(|_| "/");
         let own = self.tool.own_files().into_iter().map(|(at, _)| at);
-        self.tool.points.iter().copied().chain(root).chain(own).zip(read.iter()).filter_map(|(at, set)| set.as_ref().map(|set| Reads::lines_of(at, set))).flatten().collect()
+        self.tool
+            .points
+            .iter()
+            .copied()
+            .chain(root)
+            .chain(own)
+            .zip(read.iter())
+            .filter_map(|(at, set)| set.as_ref().map(|set| Reads::lines_of(at, set)))
+            .flatten()
+            .collect()
     }
 
     /// Its tool's name (its binary's file name).
@@ -407,7 +440,11 @@ impl Run {
     #[doc(hidden)]
     pub fn lost(&self) -> bool {
         if matches!(*self.state.borrow(), State::Ended(..)) {
-            purebin_machine::klog!("tool {}: `{}`'s output lost a file: deciding again", self.tool.name, self.label());
+            purebin_machine::klog!(
+                "tool {}: `{}`'s output lost a file: deciding again",
+                self.tool.name,
+                self.label()
+            );
             *self.state.borrow_mut() = State::Asking;
             *self.seen.borrow_mut() = None;
             self.ready_in.set(None);
@@ -436,7 +473,10 @@ impl Run {
     /// Its inputs as they are now: each variable's tree's hash (a named
     /// tree's, over its name: fetching it changes nothing).
     fn hashes(&self) -> Vec<[u8; 32]> {
-        self.inputs.iter().map(|i| i.var().tree().version()).collect()
+        self.inputs
+            .iter()
+            .map(|i| i.var().tree().version())
+            .collect()
     }
 
     /// Its inputs' contents (but named ones': known by identity) are
@@ -449,11 +489,19 @@ impl Run {
     fn contents_here(&self, execute: bool) -> Result<(), Option<u64>> {
         for i in self.inputs.iter().filter(|i| !i.named()) {
             let tree = i.var().tree();
-            let got = if execute || !i.var().as_one() { tree.here() } else { tree.identified() };
+            let got = if execute || !i.var().as_one() {
+                tree.here()
+            } else {
+                tree.identified()
+            };
             match got {
                 Err(Some(key)) => return Err(Some(key)),
                 Err(None) if i.var().lost() => {
-                    purebin_machine::klog!("tool {}: an input of `{}` can't be had: made again", self.tool.name, self.label());
+                    purebin_machine::klog!(
+                        "tool {}: an input of `{}` can't be had: made again",
+                        self.tool.name,
+                        self.label()
+                    );
                     return Err(None);
                 }
                 _ => {}
@@ -470,7 +518,11 @@ impl Run {
         match self.contents_here(false) {
             Err(Some(_)) => {
                 let me = *self.me.get().expect("a run knows itself");
-                *self.state.borrow_mut() = State::Waiting(*self.contents.get_or_init(|| Box::leak(Box::new(Contents(me)))));
+                *self.state.borrow_mut() = State::Waiting(
+                    *self
+                        .contents
+                        .get_or_init(|| Box::leak(Box::new(Contents(me)))),
+                );
                 self.ready_in.set(None);
                 return;
             }
@@ -487,12 +539,23 @@ impl Run {
         // the tool's root and own files (the harness's: a labelled tool's
         // records are kept across kernels; an embedded binary among them):
         // what they show now in the ways it read them.
-        let own: Vec<&'static dyn Var> = self.tool.root_base().into_iter().chain(self.tool.own_files().into_iter().map(|(_, v)| v)).collect();
+        let own: Vec<&'static dyn Var> = self
+            .tool
+            .root_base()
+            .into_iter()
+            .chain(self.tool.own_files().into_iter().map(|(_, v)| v))
+            .collect();
         let observe = |shapes: &[Set]| -> Option<Vec<Set>> {
             if shapes.len() != inputs.len() + own.len() {
                 return None;
             }
-            inputs.iter().map(|i| i.var()).chain(own.iter().copied()).zip(shapes).map(|(var, shape)| observed(var, shape)).collect()
+            inputs
+                .iter()
+                .map(|i| i.var())
+                .chain(own.iter().copied())
+                .zip(shapes)
+                .map(|(var, shape)| observed(var, shape))
+                .collect()
         };
         let mut started = None;
         let mut start = || {
@@ -511,8 +574,18 @@ impl Run {
         // its binary's bytes (one in a tree read from the action cache is
         // fetched when needed); until then the engine only says whether
         // something stored holds.
-        let here = inputs.iter().filter(|i| i.named()).all(|i| i.var().ready()) && !matches!(self.binary_here(), Err(Some(_))) && inputs.iter().filter(|i| !i.named()).all(|i| i.var().tree().is_here()) && self.tool.has_room();
-        let answer = engine::engine().decide(&self.key, &observe, here.then_some(&mut start as &mut dyn FnMut() -> &'static dyn Node));
+        let here = inputs.iter().filter(|i| i.named()).all(|i| i.var().ready())
+            && !matches!(self.binary_here(), Err(Some(_)))
+            && inputs
+                .iter()
+                .filter(|i| !i.named())
+                .all(|i| i.var().tree().is_here())
+            && self.tool.has_room();
+        let answer = engine::engine().decide(
+            &self.key,
+            &observe,
+            here.then_some(&mut start as &mut dyn FnMut() -> &'static dyn Node),
+        );
         let state = match answer {
             Answer::Hit(status, tree, terminal, reads) => {
                 self.read(reads);
@@ -525,7 +598,10 @@ impl Run {
                 return;
             }
             Answer::Wait(flight) => {
-                purebin_machine::klog!("tool {}: `{label}` is in flight: waiting for it", self.tool.name);
+                purebin_machine::klog!(
+                    "tool {}: `{label}` is in flight: waiting for it",
+                    self.tool.name
+                );
                 State::Waiting(flight)
             }
             Answer::Asking(lookup) => State::Waiting(lookup),
@@ -534,7 +610,10 @@ impl Run {
                 State::Running(started.expect("tool: the execution started"))
             }
             Answer::Miss => {
-                purebin_machine::klog!("tool {}: `{label}` must execute: fetching its inputs", self.tool.name);
+                purebin_machine::klog!(
+                    "tool {}: `{label}` must execute: fetching its inputs",
+                    self.tool.name
+                );
                 State::Fetching
             }
         };
@@ -578,7 +657,11 @@ impl Node for Run {
         if matches!(*self.state.borrow(), State::Fetching) {
             let me = *self.me.get().expect("a run knows itself");
             each(*self.binary.get_or_init(|| Box::leak(Box::new(Binary(me)))));
-            each(*self.contents.get_or_init(|| Box::leak(Box::new(Contents(me))))); // all of them now
+            each(
+                *self
+                    .contents
+                    .get_or_init(|| Box::leak(Box::new(Contents(me)))),
+            ); // all of them now
             each(self.tool); // room for another execution
         }
         // Not the execution it runs: a change of its inputs is looked at
@@ -602,8 +685,15 @@ impl Node for Run {
             _ => None,
         };
         if let Some(w) = running {
-            let Some(path) = (*self.seen.borrow() != now).then(|| w.changed()).flatten() else { return Step::Waits };
-            purebin_machine::klog!("tool {}: {} changed: cancelling `{}`", self.tool.name, core::str::from_utf8(&path).unwrap_or("?"), self.label());
+            let Some(path) = (*self.seen.borrow() != now).then(|| w.changed()).flatten() else {
+                return Step::Waits;
+            };
+            purebin_machine::klog!(
+                "tool {}: {} changed: cancelling `{}`",
+                self.tool.name,
+                core::str::from_utf8(&path).unwrap_or("?"),
+                self.label()
+            );
             *self.next_cause.borrow_mut() = Some((path, now_ms()));
             self.cancels.set(self.cancels.get() + 1);
             w.cancel(&self.key);
@@ -614,7 +704,9 @@ impl Node for Run {
         }
         if *self.seen.borrow() != now {
             // Checked once what it observes is here (else it asks: waits).
-            let stands = matches!(*self.state.borrow(), State::Ended(..)) && self.contents_here(false).is_ok() && self.still_holds();
+            let stands = matches!(*self.state.borrow(), State::Ended(..))
+                && self.contents_here(false).is_ok()
+                && self.still_holds();
             *self.seen.borrow_mut() = now;
             self.ready_in.set(None);
             if stands {
@@ -624,13 +716,19 @@ impl Node for Run {
             return self.moved();
         }
         if self.retry_due() {
-            purebin_machine::klog!("tool {}: retrying `{}` (aborted)", self.tool.name, self.label());
+            purebin_machine::klog!(
+                "tool {}: retrying `{}` (aborted)",
+                self.tool.name,
+                self.label()
+            );
             self.ask();
             return self.moved();
         }
         // A wait is over, or its inputs' trees are here (advanced only once
         // its inputs, now with them, are ready): ask again.
-        if !matches!(*self.state.borrow(), State::Waiting(flight) if flight.ready()) && !matches!(*self.state.borrow(), State::Fetching | State::Asking) {
+        if !matches!(*self.state.borrow(), State::Waiting(flight) if flight.ready())
+            && !matches!(*self.state.borrow(), State::Fetching | State::Asking)
+        {
             return Step::Waits;
         }
         self.ask();
@@ -664,7 +762,17 @@ impl Run {
             }
             path.strip_prefix(at)?.strip_prefix('/')
         };
-        let Some((rel, input)) = self.tool.points.iter().zip(&self.inputs).filter_map(|(at, i)| Some((at.len(), under(at)?, i))).max_by_key(|(len, ..)| *len).map(|(_, rel, i)| (rel, i)) else { return Ok(()) };
+        let Some((rel, input)) = self
+            .tool
+            .points
+            .iter()
+            .zip(&self.inputs)
+            .filter_map(|(at, i)| Some((at.len(), under(at)?, i)))
+            .max_by_key(|(len, ..)| *len)
+            .map(|(_, rel, i)| (rel, i))
+        else {
+            return Ok(());
+        };
         let view = input.var().tree().view();
         match purebin_posix::fs::FileSystem::lookup(&view, rel.as_bytes()) {
             Ok(node) => purebin_posix::fs::FileSystem::fetch(&view, node),
@@ -718,7 +826,11 @@ impl Node for RunOutput {
     /// Its run failed (for its inputs as they are).
     fn failed(&self, report: &mut dyn FnMut(core::fmt::Arguments<'_>)) {
         if let Some((status, _)) = self.0.outcome().filter(|(status, _)| *status != 0) {
-            report(format_args!("`{}` ({}) failed (exit {status})", self.0.label(), self.0.tool.name));
+            report(format_args!(
+                "`{}` ({}) failed (exit {status})",
+                self.0.label(),
+                self.0.tool.name
+            ));
         }
     }
 }

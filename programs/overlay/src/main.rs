@@ -38,12 +38,23 @@ fn setup(k: &mut Kernel) {
             MMAP       => fds.mmap(),
             MUNMAP     => fds.munmap(),
         });
-    }).files("/bin", Tree::empty().file("/overlay", purebin_machine::include_aligned!("../bin/overlay")));
-    tool.root(Tree::empty().file("/etc/greeting", b"hello\n").dir("/tmp")).read_only("/store");
+    })
+    .files(
+        "/bin",
+        Tree::empty().file(
+            "/overlay",
+            purebin_machine::include_aligned!("../bin/overlay"),
+        ),
+    );
+    tool.root(Tree::empty().file("/etc/greeting", b"hello\n").dir("/tmp"))
+        .read_only("/store");
     // Once more, to see what's left of the first run: the second
     // execution starts with an empty layer.
     let inputs = [input.into(), store.into()];
     let first = tool.run(&[], &inputs);
     let again = tool.run(&["again"], &inputs);
-    k.exit_code(purebin_machine::exit_code::phases(&[purebin_run::evaluate(first), purebin_run::evaluate(again)], |_, _| {}));
+    k.exit_code(purebin_machine::exit_code::phases(
+        &[purebin_run::evaluate(first), purebin_run::evaluate(again)],
+        |_, _| {},
+    ));
 }

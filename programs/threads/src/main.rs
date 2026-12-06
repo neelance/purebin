@@ -9,7 +9,10 @@ use purebin_machine::Kernel;
 purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.process(purebin_machine::include_aligned!("../bin/threads"), &["threads"]);
+    let p = k.process(
+        purebin_machine::include_aligned!("../bin/threads"),
+        &["threads"],
+    );
 
     // Static musl C.
     purebin_posix::process::startup(p);

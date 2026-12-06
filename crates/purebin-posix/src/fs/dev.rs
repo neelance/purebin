@@ -7,15 +7,21 @@
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 
+use purebin_machine::syscall::{Ctx, Errno};
+
 use super::{Access, DT_CHR, FileSystem, put_listing};
 use crate::fd::{OpenFile, S_IFCHR, S_IFDIR, Stat};
-use purebin_machine::syscall::{Ctx, Errno};
 
 /// The device files (see `fs/dev.rs`'s module docs).
 pub struct Dev;
 
 /// Its entries: name, node, device number (major << 8 | minor).
-const ENTRIES: [(&[u8], usize, u64); 4] = [(b"null", 1, 0x103), (b"zero", 2, 0x105), (b"random", 3, 0x108), (b"urandom", 4, 0x109)];
+const ENTRIES: [(&[u8], usize, u64); 4] = [
+    (b"null", 1, 0x103),
+    (b"zero", 2, 0x105),
+    (b"random", 3, 0x108),
+    (b"urandom", 4, 0x109),
+];
 
 impl Dev {
     pub fn new() -> &'static Dev {
@@ -25,8 +31,23 @@ impl Dev {
 
 fn stat(node: usize) -> Stat {
     match ENTRIES.iter().find(|e| e.1 == node) {
-        Some(&(_, ino, rdev)) => Stat { dev: super::DEV_DEV, ino: ino as u64 + 1, mode: S_IFCHR | 0o666, nlink: 1, rdev, blksize: 4096, ..Stat::default() },
-        None => Stat { dev: super::DEV_DEV, ino: 1, mode: S_IFDIR | 0o755, nlink: 2, blksize: 4096, ..Stat::default() },
+        Some(&(_, ino, rdev)) => Stat {
+            dev: super::DEV_DEV,
+            ino: ino as u64 + 1,
+            mode: S_IFCHR | 0o666,
+            nlink: 1,
+            rdev,
+            blksize: 4096,
+            ..Stat::default()
+        },
+        None => Stat {
+            dev: super::DEV_DEV,
+            ino: 1,
+            mode: S_IFDIR | 0o755,
+            nlink: 2,
+            blksize: 4096,
+            ..Stat::default()
+        },
     }
 }
 
@@ -35,7 +56,11 @@ impl FileSystem for Dev {
         if path.is_empty() {
             return Ok(0);
         }
-        ENTRIES.iter().find(|e| e.0 == path).map(|e| e.1).ok_or(Errno::ENOENT)
+        ENTRIES
+            .iter()
+            .find(|e| e.0 == path)
+            .map(|e| e.1)
+            .ok_or(Errno::ENOENT)
     }
     fn stat(&self, node: usize) -> Stat {
         stat(node)
@@ -73,7 +98,11 @@ impl OpenFile for DevFile {
         }
     }
     fn write(&self, _ctx: &mut Ctx<'_>, buf: &[u8], _off: usize) -> Result<usize, Errno> {
-        if self.0 == 0 { Err(Errno::EISDIR) } else { Ok(buf.len()) }
+        if self.0 == 0 {
+            Err(Errno::EISDIR)
+        } else {
+            Ok(buf.len())
+        }
     }
     fn stat(&self) -> Stat {
         stat(self.0)
@@ -82,7 +111,9 @@ impl OpenFile for DevFile {
         if self.0 != 0 {
             return Err(Errno::ENOTDIR);
         }
-        put_listing(out, pos, 1, 1, |i| ENTRIES.get(i).map(|e| (e.1 as u64 + 1, DT_CHR, e.0)))
+        put_listing(out, pos, 1, 1, |i| {
+            ENTRIES.get(i).map(|e| (e.1 as u64 + 1, DT_CHR, e.0))
+        })
     }
     /// Always ready, as on Linux.
     fn readiness(&self) -> Option<u32> {

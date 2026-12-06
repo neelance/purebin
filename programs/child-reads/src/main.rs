@@ -29,10 +29,18 @@ fn setup(k: &mut Kernel) {
         });
     };
 
-    let reader = procs.program(k, "reader", purebin_machine::include_aligned!("../bin/reader"), common);
+    let reader = procs.program(
+        k,
+        "reader",
+        purebin_machine::include_aligned!("../bin/reader"),
+        common,
+    );
 
     // The parent and the reader it starts: one file system.
-    let parent = k.process(purebin_machine::include_aligned!("../bin/parent"), &["parent"]);
+    let parent = k.process(
+        purebin_machine::include_aligned!("../bin/parent"),
+        &["parent"],
+    );
     let files = procs.process(parent, Tree::empty(), move |p, fds, files| {
         common(p, fds, files);
         purebin_machine::syscalls!(p, {
@@ -54,10 +62,13 @@ fn setup(k: &mut Kernel) {
     // of /src: the reader's read counts as the parent's (they share one
     // read set), so a rule or a cache key would hold it.
     let reads = files.inputs()[1]; // [0]: the root's
-    k.exit_code(purebin_machine::exit_code::phases(&[parent], move |_, _| {
-        println!("-- the program's reads of /src:");
-        for line in reads.lines() {
-            println!("{line}");
-        }
-    }));
+    k.exit_code(purebin_machine::exit_code::phases(
+        &[parent],
+        move |_, _| {
+            println!("-- the program's reads of /src:");
+            for line in reads.lines() {
+                println!("{line}");
+            }
+        },
+    ));
 }

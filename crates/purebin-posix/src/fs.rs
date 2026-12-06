@@ -55,15 +55,18 @@ mod source;
 mod tree;
 mod var;
 
-#[doc(hidden)]
-pub use ram::Ram;
-use overlay::{Resolved, Under, Written};
 pub use dev::Dev;
 pub use generated::Generated;
+use overlay::{Resolved, Under, Written};
+#[doc(hidden)]
+pub use ram::Ram;
 pub use reads::Reads;
 pub use source::Source;
 pub use tree::{Fetch, Item, Listed, Listing, Load, Tree, TreeBuilder, TreeFs};
-pub use var::{AsOne, LastReady, Overlaid, Subtree, Var, at, cache_as_one, keep_parts_with, last_ready, overlay};
+pub use var::{
+    AsOne, LastReady, Overlaid, Subtree, Var, at, cache_as_one, keep_parts_with, last_ready,
+    overlay,
+};
 
 /// What [`Files::mount`] takes: an input, a variable holding trees
 /// ([`Var`]: a [`Tree`], a [`Source`], a run's output, a map's result, a
@@ -129,19 +132,18 @@ impl From<&'static Source> for Mounted {
     }
 }
 
-
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use purebin_machine::args::{FdNum, UserPtr};
-use purebin_machine::Bytes;
-use purebin_machine::handler;
-use crate::fd::{Fds, O_ACCMODE, O_CLOEXEC, Open, OpenFile, S_IFDIR, S_IFLNK, Stat};
 use purebin_graph::Node;
+use purebin_machine::args::{FdNum, UserPtr};
 use purebin_machine::syscall::{Ctx, Errno};
+use purebin_machine::{Bytes, handler};
+
+use crate::fd::{Fds, O_ACCMODE, O_CLOEXEC, Open, OpenFile, S_IFDIR, S_IFLNK, Stat};
 
 const AT_EMPTY_PATH: u32 = 0x1000;
 const AT_SYMLINK_NOFOLLOW: u32 = 0x100;
@@ -160,7 +162,10 @@ pub struct Access {
 }
 
 impl Access {
-    pub const READ: Access = Access { read: true, write: false };
+    pub const READ: Access = Access {
+        read: true,
+        write: false,
+    };
 }
 
 /// A file system that can be mounted in [`Files`]. Paths are normalized and
@@ -221,7 +226,14 @@ pub const DT_LNK: u8 = 10;
 /// Writes one `linux_dirent64` record (inode, offset of the next record,
 /// type: `DT_*`, name) at `out[at..]`, padded to 8 bytes. Returns where the next
 /// record goes, or `None` if this one doesn't fit.
-pub fn put_dirent(out: &mut [u8], at: usize, ino: u64, next: u64, dtype: u8, name: &[u8]) -> Option<usize> {
+pub fn put_dirent(
+    out: &mut [u8],
+    at: usize,
+    ino: u64,
+    next: u64,
+    dtype: u8,
+    name: &[u8],
+) -> Option<usize> {
     // ino, off, reclen, type, name, NUL; padded to 8 bytes.
     let reclen = (8 + 8 + 2 + 1 + name.len() + 1).next_multiple_of(8);
     let rec = out.get_mut(at..at + reclen)?;
@@ -239,7 +251,11 @@ pub fn put_dirent(out: &mut [u8], at: usize, ino: u64, next: u64, dtype: u8, nam
 /// position (inode, `DT_*` type, name, next position), `None` past the
 /// end. Returns the bytes filled and the position after them; `EINVAL` if
 /// not even one record fits.
-pub fn put_dirents<'a>(out: &mut [u8], mut pos: usize, entry: impl Fn(usize) -> Option<(u64, u8, &'a [u8], usize)>) -> Result<(usize, usize), Errno> {
+pub fn put_dirents<'a>(
+    out: &mut [u8],
+    mut pos: usize,
+    entry: impl Fn(usize) -> Option<(u64, u8, &'a [u8], usize)>,
+) -> Result<(usize, usize), Errno> {
     let mut n = 0;
     while let Some((ino, dtype, name, next)) = entry(pos) {
         let Some(end) = put_dirent(out, n, ino, next as u64, dtype, name) else {
@@ -258,7 +274,13 @@ pub fn put_dirents<'a>(out: &mut [u8], mut pos: usize, entry: impl Fn(usize) -> 
 /// `..` (inode `dotdot`), then its children: `child(i)` is the `i`th
 /// (inode, `DT_*` type, name), `None` past the end. As [`put_dirents`],
 /// at positions 0 and 1 for `.` and `..`, `i + 2` for child `i`.
-pub fn put_listing<'a>(out: &mut [u8], pos: usize, dot: u64, dotdot: u64, child: impl Fn(usize) -> Option<(u64, u8, &'a [u8])>) -> Result<(usize, usize), Errno> {
+pub fn put_listing<'a>(
+    out: &mut [u8],
+    pos: usize,
+    dot: u64,
+    dotdot: u64,
+    child: impl Fn(usize) -> Option<(u64, u8, &'a [u8])>,
+) -> Result<(usize, usize), Errno> {
     put_dirents(out, pos, |pos| match pos {
         0 => Some((dot, DT_DIR, &b"."[..], 1)),
         1 => Some((dotdot, DT_DIR, &b".."[..], 2)),
@@ -388,7 +410,10 @@ fn export(path: &str, data: Option<Bytes>) {
 /// [`Files::export`] does with a program's view: for a program that ran as
 /// a tool's run (its own files are let go of when it ends).
 pub fn export_from(tree: &Tree, path: &'static str) {
-    assert!(path.starts_with('/'), "export path must be absolute: {path}");
+    assert!(
+        path.starts_with('/'),
+        "export path must be absolute: {path}"
+    );
     export(path, tree.read(path));
 }
 
@@ -453,17 +478,25 @@ fn is_link(st: &Stat) -> bool {
 
 /// The directory of normalized path `p` (the root's: empty).
 fn parent(p: &[u8]) -> &[u8] {
-    p.iter().rposition(|&b| b == b'/').map_or(&p[..0], |i| &p[..i])
+    p.iter()
+        .rposition(|&b| b == b'/')
+        .map_or(&p[..0], |i| &p[..i])
 }
 
 /// The last segment of normalized path `p` (its name in its directory).
 fn name_of(p: &[u8]) -> &[u8] {
-    p.iter().rposition(|&b| b == b'/').map_or(p, |i| &p[i + 1..])
+    p.iter()
+        .rposition(|&b| b == b'/')
+        .map_or(p, |i| &p[i + 1..])
 }
 
 /// `p/name` (normalized).
 fn join(p: &[u8], name: &[u8]) -> Vec<u8> {
-    if p.is_empty() { name.to_vec() } else { [p, b"/", name].concat() }
+    if p.is_empty() {
+        name.to_vec()
+    } else {
+        [p, b"/", name].concat()
+    }
 }
 
 /// True if normalized path `p` is `at` or under it (`at` empty: the root).
@@ -569,7 +602,10 @@ impl Files {
         let p = fds.process();
         if p.is_spawned() {
             // Its loader looks for `PT_INTERP` among its own subsystems.
-            purebin_machine::subsystem::register_subsystem_for(p, Box::leak(Box::new(Loader(self))));
+            purebin_machine::subsystem::register_subsystem_for(
+                p,
+                Box::leak(Box::new(Loader(self))),
+            );
         } else {
             // The program after an `execve` (which dropped its own): its
             // runs reset these files.
@@ -582,17 +618,28 @@ impl Files {
     fn fds(&self, ctx: &Ctx<'_>) -> &'static Fds {
         let me = ctx.caller();
         let all = self.fds.borrow();
-        *all.iter().find(|f| f.is_for(me)).expect("a process of these files (Files::share)")
+        *all.iter()
+            .find(|f| f.is_for(me))
+            .expect("a process of these files (Files::share)")
     }
 
     /// What `newfstatat` and `statx` describe: `path` (relative to `dirfd`,
     /// following links unless `AT_SYMLINK_NOFOLLOW`; a read of it), or
     /// with `AT_EMPTY_PATH` and an empty path the descriptor `dirfd`.
-    fn stat_at(&self, ctx: &mut Ctx<'_>, dirfd: FdNum, path: UserPtr<u8>, flags: u32) -> Result<Stat, Errno> {
+    fn stat_at(
+        &self,
+        ctx: &mut Ctx<'_>,
+        dirfd: FdNum,
+        path: UserPtr<u8>,
+        flags: u32,
+    ) -> Result<Stat, Errno> {
         if flags & AT_EMPTY_PATH != 0 && path.cstr(ctx, PATH_MAX)?.is_empty() {
             return Ok(self.fds(ctx).get(dirfd.raw())?.file.stat());
         }
-        let (fs, node, rel) = self.lookup_rel(&path_arg(self, ctx, dirfd, path)?, flags & AT_SYMLINK_NOFOLLOW == 0)?;
+        let (fs, node, rel) = self.lookup_rel(
+            &path_arg(self, ctx, dirfd, path)?,
+            flags & AT_SYMLINK_NOFOLLOW == 0,
+        )?;
         let st = fs.stat(node);
         if let Some(r) = self.reads(fs) {
             r.stated(rel.as_bytes(), &st);
@@ -642,12 +689,19 @@ impl Files {
                 if purebin_machine::subsystem::setting_up().is_none() {
                     self.needs.borrow_mut().push(var); // an input of its program (at setup: the first)
                 }
-                (bound as &'static dyn FileSystem, var::Shows::latest(var) as &'static dyn FileSystem, Some(bound))
+                (
+                    bound as &'static dyn FileSystem,
+                    var::Shows::latest(var) as &'static dyn FileSystem,
+                    Some(bound),
+                )
             }
         };
         let root = self.mounts.borrow().is_empty();
         assert_eq!(root, at == "/", "Files::new mounts the root, first: {at}");
-        assert!(!root || m.var().is_some(), "Files::new: the root is an input (a tree or a variable)");
+        assert!(
+            !root || m.var().is_some(),
+            "Files::new: the root is an input (a tree or a variable)"
+        );
         if root {
             self.layer.set(Some(Ram::new()));
         }
@@ -668,7 +722,11 @@ impl Files {
     /// first write: a tool's stdout in its output (`purebin_run::Tool::stdout_to`).
     pub fn appender(&'static self, path: &'static str) -> Rc<dyn OpenFile> {
         assert!(path.starts_with('/'), "appender: an absolute path: {path}");
-        Rc::new(Appender { files: self, path: Path::parse(path.as_bytes()).expect("appender: a path"), stat: crate::fd::new_anon_inode(crate::fd::S_IFREG | 0o755) })
+        Rc::new(Appender {
+            files: self,
+            path: Path::parse(path.as_bytes()).expect("appender: a path"),
+            stat: crate::fd::new_anon_inode(crate::fd::S_IFREG | 0o755),
+        })
     }
 
     /// Limits the RAM what a run writes (its layer) may take to `bytes`:
@@ -678,7 +736,6 @@ impl Files {
         self.layer().ram_limit(bytes);
         self
     }
-
 
     /// Mounts a file system or a variable at `at` as it is at each look,
     /// also while it changes: for a program whose job is to show the
@@ -698,7 +755,15 @@ impl Files {
 
     /// Mounts `fs` (a per-run view of `latest`, or `latest` itself) at
     /// `at`, making the directory in the file system above.
-    fn add_mount(&self, at: &str, fs: &'static dyn FileSystem, latest: &'static dyn FileSystem, shows: Option<&'static var::Shows>, var: Option<&'static dyn Var>, read_only: bool) -> &Self {
+    fn add_mount(
+        &self,
+        at: &str,
+        fs: &'static dyn FileSystem,
+        latest: &'static dyn FileSystem,
+        shows: Option<&'static var::Shows>,
+        var: Option<&'static dyn Var>,
+        read_only: bool,
+    ) -> &Self {
         assert!(at.starts_with('/'), "mount point must be absolute: {at}");
         let at = Path::parse(at.as_bytes()).expect("mount point too long");
         // The directories above it, so it can be reached: in the layer, if
@@ -716,7 +781,17 @@ impl Files {
         let overlaid = var.is_some();
         let reads = overlaid.then(|| Reads::new(fs, latest, var.zip(shows), at.as_bytes()));
         let read_only = read_only || var.is_some_and(|v| v.tree().name().is_some());
-        self.mounts.borrow_mut().push(Mount { at, fs, under: Under { overlaid, read_only }, point_in_layer, shows, reads });
+        self.mounts.borrow_mut().push(Mount {
+            at,
+            fs,
+            under: Under {
+                overlaid,
+                read_only,
+            },
+            point_in_layer,
+            shows,
+            reads,
+        });
         self
     }
 
@@ -726,19 +801,30 @@ impl Files {
     /// opened (content hashes), which links it followed. See [`Reads`].
     /// A tool's executions take them from here.
     pub fn inputs(&self) -> Vec<&'static Reads> {
-        self.mounts.borrow().iter().filter_map(|m| m.reads).collect()
+        self.mounts
+            .borrow()
+            .iter()
+            .filter_map(|m| m.reads)
+            .collect()
     }
 
     /// The reads to record for `fs`, if it is tracked.
     fn reads(&self, fs: &dyn FileSystem) -> Option<&'static Reads> {
-        self.mounts.borrow().iter().filter_map(|m| m.reads).find(|r| r.is_for(fs))
+        self.mounts
+            .borrow()
+            .iter()
+            .filter_map(|m| m.reads)
+            .find(|r| r.is_for(fs))
     }
 
     /// Sends the file at `path` (as it is when the kernel exits) to the host.
     /// `cargo xtask run` saves it under `target/purebin-files/<program>/`;
     /// `cargo xtask test` compares it with `programs/<program>/expected_files/<path>`.
     pub fn export(&self, path: &'static str) -> &Self {
-        assert!(path.starts_with('/'), "export path must be absolute: {path}");
+        assert!(
+            path.starts_with('/'),
+            "export path must be absolute: {path}"
+        );
         self.exports.borrow_mut().push(path);
         self
     }
@@ -758,11 +844,14 @@ impl Files {
     /// Exports the tree under `dir` (see [`export_tree`](Self::export_tree)):
     /// the program's view there (where links lead) as a tree.
     fn send_tree(&self, dir: &str) {
-        let tree = self.walk(dir.as_bytes(), true).map_or_else(|_| Tree::nothing(), |w| {
-            let at = w.full.as_bytes();
-            let view = self.view_tree(&|p, _| under(&p[1..], at) || under(at, &p[1..]));
-            view.at_bytes(&[&b"/"[..], at].concat())
-        });
+        let tree = self.walk(dir.as_bytes(), true).map_or_else(
+            |_| Tree::nothing(),
+            |w| {
+                let at = w.full.as_bytes();
+                let view = self.view_tree(&|p, _| under(&p[1..], at) || under(at, &p[1..]));
+                view.at_bytes(&[&b"/"[..], at].concat())
+            },
+        );
         send_tree(tree, dir);
     }
 
@@ -770,7 +859,9 @@ impl Files {
     /// normalized path without links), the rest of `p` within it, and how
     /// it's under the layer.
     fn mount_at(&self, p: &[u8]) -> Result<(&'static dyn FileSystem, Path, Under), Errno> {
-        self.with_mount_at(p, |m| Ok((m.fs, Path::parse(&p[m.at.as_bytes().len()..])?, m.under)))
+        self.with_mount_at(p, |m| {
+            Ok((m.fs, Path::parse(&p[m.at.as_bytes().len()..])?, m.under))
+        })
     }
 
     /// `f` of the mount `p` (normalized) is in: the longest mount point
@@ -791,9 +882,11 @@ impl Files {
     /// What is at `p` (normalized) in the input mounted there, shared
     /// into `b` at `at`: false if there's no input there.
     fn input_entry(&self, p: &[u8], at: &str, b: &mut TreeBuilder) -> bool {
-        self.with_mount_at(p, |m| m.shows.is_some_and(|s| b.entry_of(at, &s.tree(), &p[m.at.as_bytes().len()..])))
+        self.with_mount_at(p, |m| {
+            m.shows
+                .is_some_and(|s| b.entry_of(at, &s.tree(), &p[m.at.as_bytes().len()..]))
+        })
     }
-
 
     /// The file at `p` (resolved, normalized) can't be had: its input is
     /// told ([`Var::lost`]). If that makes it again (a run's output: the
@@ -801,7 +894,11 @@ impl Files {
     /// input is there again); else the caller gets `EIO`.
     #[doc(hidden)]
     pub fn lost(&self, ctx: &mut Ctx<'_>, p: &[u8]) -> Errno {
-        purebin_machine::klog!("{}/{}: its bytes can't be had", purebin_machine::process::Label, alloc::string::String::from_utf8_lossy(p));
+        purebin_machine::klog!(
+            "{}/{}: its bytes can't be had",
+            purebin_machine::process::Label,
+            alloc::string::String::from_utf8_lossy(p)
+        );
         if self.with_mount_at(p, |m| m.shows).is_some_and(|s| s.lost()) {
             ctx.caller().abort(INPUT_LOST);
         }
@@ -813,7 +910,11 @@ impl Files {
     #[doc(hidden)]
     pub fn fetch_at(&self, path: &[u8]) -> Result<(), Option<u64>> {
         match self.walk(path, true) {
-            Ok(Walked { fs, node: Some(node), .. }) => fs.fetch(node),
+            Ok(Walked {
+                fs,
+                node: Some(node),
+                ..
+            }) => fs.fetch(node),
             _ => Ok(()),
         }
     }
@@ -836,12 +937,18 @@ impl Files {
         let dir_hint = names_directory(path);
         let follow_last = follow_last || dir_hint;
         let comps = |p: &[u8]| -> Vec<Vec<u8>> {
-            p.split(|&b| b == b'/').filter(|c| !c.is_empty() && *c != b".").rev().map(|c| c.to_vec()).collect()
+            p.split(|&b| b == b'/')
+                .filter(|c| !c.is_empty() && *c != b".")
+                .rev()
+                .map(|c| c.to_vec())
+                .collect()
         };
         let mut todo = comps(path); // a stack: the next component is last
         if !path.starts_with(b"/") {
             // Relative: from the calling process's current directory.
-            todo.extend(comps(purebin_machine::process::try_current_process().map_or(&[][..], |p| p.cwd())));
+            todo.extend(comps(
+                purebin_machine::process::try_current_process().map_or(&[][..], |p| p.cwd()),
+            ));
         }
         let mut cur: Vec<u8> = Vec::new();
         let mut links = 0;
@@ -852,7 +959,13 @@ impl Files {
                 if dir_hint && !is_dir(&r.fs.stat(node)) {
                     return Err(Errno::ENOTDIR);
                 }
-                return Ok(Walked { fs: r.fs, node: Some(node), rel: r.rel, full: Path::parse(&cur)?, under: r.under });
+                return Ok(Walked {
+                    fs: r.fs,
+                    node: Some(node),
+                    rel: r.rel,
+                    full: Path::parse(&cur)?,
+                    under: r.under,
+                });
             };
             if c == b".." {
                 cur.truncate(parent(&cur).len());
@@ -866,12 +979,23 @@ impl Files {
             if next.len() > MAX_PATH {
                 return Err(Errno::ENAMETOOLONG);
             }
-            let Resolved { fs, rel, node, under } = self.resolve(&next)?;
+            let Resolved {
+                fs,
+                rel,
+                node,
+                under,
+            } = self.resolve(&next)?;
             let reads = self.reads(fs);
             let node = match node {
                 Ok(node) => node,
                 Err(Errno::ENOENT) if todo.is_empty() => {
-                    return Ok(Walked { fs, node: None, rel, full: Path::parse(&next)?, under });
+                    return Ok(Walked {
+                        fs,
+                        node: None,
+                        rel,
+                        full: Path::parse(&next)?,
+                        under,
+                    });
                 }
                 Err(e) => {
                     if e == Errno::ENOENT {
@@ -914,13 +1038,22 @@ impl Files {
 
     /// Like [`lookup`](Self::lookup); `follow_last: false` stops at a link
     /// at the end of the path (`lstat`, `readlink`, `unlink`).
-    pub fn lookup_with(&self, path: &[u8], follow_last: bool) -> Result<(&'static dyn FileSystem, usize), Errno> {
-        self.lookup_rel(path, follow_last).map(|(fs, node, _)| (fs, node))
+    pub fn lookup_with(
+        &self,
+        path: &[u8],
+        follow_last: bool,
+    ) -> Result<(&'static dyn FileSystem, usize), Errno> {
+        self.lookup_rel(path, follow_last)
+            .map(|(fs, node, _)| (fs, node))
     }
 
     /// Like [`lookup_with`](Self::lookup_with), also giving the path within
     /// the file system.
-    fn lookup_rel(&self, path: &[u8], follow_last: bool) -> Result<(&'static dyn FileSystem, usize, Path), Errno> {
+    fn lookup_rel(
+        &self,
+        path: &[u8],
+        follow_last: bool,
+    ) -> Result<(&'static dyn FileSystem, usize, Path), Errno> {
         let w = self.walk(path, follow_last)?;
         match w.node {
             Some(node) => Ok((w.fs, node, w.rel)),
@@ -956,7 +1089,9 @@ struct Appender {
 impl OpenFile for Appender {
     fn write(&self, ctx: &mut Ctx<'_>, buf: &[u8], _off: usize) -> Result<usize, Errno> {
         let layer = self.files.layer();
-        layer.append(self.path.as_bytes(), buf).map_err(|e| limit_error(ctx, layer, e))?;
+        layer
+            .append(self.path.as_bytes(), buf)
+            .map_err(|e| limit_error(ctx, layer, e))?;
         Ok(buf.len())
     }
     fn stat(&self) -> Stat {
@@ -1035,14 +1170,25 @@ impl purebin_machine::subsystem::Subsystem for Files {
         }
         let mut line = purebin_machine::trap::Line::new();
         for p in m.iter() {
-            let _ = core::fmt::Write::write_fmt(&mut line, format_args!(" /{}", core::str::from_utf8(p).unwrap_or("?")));
+            let _ = core::fmt::Write::write_fmt(
+                &mut line,
+                format_args!(" /{}", core::str::from_utf8(p).unwrap_or("?")),
+            );
         }
-        purebin_machine::klog!("  system files looked up but not provided (add them to a file system if needed):{}", line.as_str());
+        purebin_machine::klog!(
+            "  system files looked up but not provided (add them to a file system if needed):{}",
+            line.as_str()
+        );
     }
 
     fn at_exit(&self) {
         for path in self.exports.borrow().iter() {
-            export(path, self.lookup(path.as_bytes()).ok().and_then(|(fs, node)| fs.contents(node)));
+            export(
+                path,
+                self.lookup(path.as_bytes())
+                    .ok()
+                    .and_then(|(fs, node)| fs.contents(node)),
+            );
         }
         for dir in self.trees.borrow().iter() {
             self.send_tree(dir);
@@ -1066,11 +1212,15 @@ fn limit_error(ctx: &mut Ctx<'_>, layer: &Ram, e: Errno) -> Errno {
     e
 }
 
-
 /// Reads the path argument: absolute, relative to the current directory
 /// (`AT_FDCWD`), or relative to directory `dirfd` (joined to the path it
 /// was opened at).
-fn path_arg(files: &Files, ctx: &mut Ctx<'_>, dirfd: FdNum, path: UserPtr<u8>) -> Result<Cow<'static, [u8]>, Errno> {
+fn path_arg(
+    files: &Files,
+    ctx: &mut Ctx<'_>,
+    dirfd: FdNum,
+    path: UserPtr<u8>,
+) -> Result<Cow<'static, [u8]>, Errno> {
     let p = path.cstr(ctx, PATH_MAX)?;
     if p.is_empty() {
         return Err(Errno::ENOENT);
@@ -1083,7 +1233,10 @@ fn path_arg(files: &Files, ctx: &mut Ctx<'_>, dirfd: FdNum, path: UserPtr<u8>) -
         return Err(Errno::ENOTDIR);
     }
     let Some(at) = dir.opened_at() else {
-        return Err(ctx.unsupported(Errno::ENOTDIR, format_args!("a path relative to a directory fd not opened by path")));
+        return Err(ctx.unsupported(
+            Errno::ENOTDIR,
+            format_args!("a path relative to a directory fd not opened by path"),
+        ));
     };
     // Where it was opened, absolute (a walk's paths have no leading `/`):
     // not relative to the current directory.

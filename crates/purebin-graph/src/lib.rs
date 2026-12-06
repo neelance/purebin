@@ -102,7 +102,10 @@ pub const MAX: usize = 32;
 
 /// Up to [`MAX`] sources, as stored by [`FirstFailure`].
 fn sources(codes: &[&'static dyn ExitCode], what: &str) -> [Option<&'static dyn ExitCode>; MAX] {
-    assert!(!codes.is_empty() && codes.len() <= MAX, "{what}: 1 to {MAX} sources");
+    assert!(
+        !codes.is_empty() && codes.len() <= MAX,
+        "{what}: 1 to {MAX} sources"
+    );
     let mut all = [None; MAX];
     for (slot, c) in all.iter_mut().zip(codes) {
         *slot = Some(*c);
@@ -120,7 +123,9 @@ pub struct FirstFailure {
 
 impl FirstFailure {
     pub fn new(codes: &[&'static dyn ExitCode]) -> FirstFailure {
-        FirstFailure { codes: sources(codes, "graph::first_failure") }
+        FirstFailure {
+            codes: sources(codes, "graph::first_failure"),
+        }
     }
 }
 
@@ -318,7 +323,11 @@ pub struct Evaluator {
 impl Evaluator {
     /// No goals.
     pub const fn new() -> Evaluator {
-        Evaluator { goals: core::cell::RefCell::new(Vec::new()), needed: core::cell::Cell::new(List::new()), waits_outside: core::cell::Cell::new(false) }
+        Evaluator {
+            goals: core::cell::RefCell::new(Vec::new()),
+            needed: core::cell::Cell::new(List::new()),
+            waits_outside: core::cell::Cell::new(false),
+        }
     }
 
     /// Makes `node` a goal: it's kept ready.

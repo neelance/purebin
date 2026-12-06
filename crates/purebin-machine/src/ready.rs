@@ -35,7 +35,12 @@ macro_rules! r {
 /// handler bound to a subsystem instance; `FDS` is the line that creates it.
 macro_rules! b {
     ($nr:expr, $var:ident . $method:ident (), $($ty:ident)::+, $needs:ident, $note:expr) => {
-        Ready { nr: $nr, path: concat!(stringify!($var), ".", stringify!($method), "()"), needs: $needs, note: $note }
+        Ready {
+            nr: $nr,
+            path: concat!(stringify!($var), ".", stringify!($method), "()"),
+            needs: $needs,
+            note: $note,
+        }
     };
 }
 
@@ -43,8 +48,10 @@ const FDS: &str = "let fds = purebin_posix::fd::Fds::new(p);";
 const FILES: &str = "let files = purebin_posix::fs::Files::new(fds, root);  // root: purebin_posix::fs::Tree::empty()";
 const POLL: &str = "let poll = purebin_posix::poll::Poll::new(fds);";
 const PROCS: &str = "let procs = purebin_posix::spawn::Processes::new();  // programs from procs.process(...), see purebin_posix::spawn";
-const ENTROPY: &str = "let entropy = purebin_posix::random::Entropy::open(purebin_posix::host_entropy!());";
-const SOCKETS: &str = "let sockets = purebin_net::Sockets::new(net, fds);  // net: purebin_net::Net::new()";
+const ENTROPY: &str =
+    "let entropy = purebin_posix::random::Entropy::open(purebin_posix::host_entropy!());";
+const SOCKETS: &str =
+    "let sockets = purebin_net::Sockets::new(net, fds);  // net: purebin_net::Net::new()";
 
 use crate::nr;
 
@@ -62,5 +69,7 @@ pub fn find(nr: usize) -> impl Iterator<Item = &'static Ready> {
 /// `nr` (the same handler can mean different things for different syscalls,
 /// e.g. `purebin_posix::ignore`). `None` for custom handlers.
 pub fn note_for(nr: usize, path: &str) -> Option<&'static str> {
-    ALL.iter().find(|r| r.nr == nr && r.path == path && !r.note.is_empty()).map(|r| r.note)
+    ALL.iter()
+        .find(|r| r.nr == nr && r.path == path && !r.note.is_empty())
+        .map(|r| r.note)
 }

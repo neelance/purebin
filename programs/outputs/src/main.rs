@@ -25,37 +25,72 @@ fn show(name: &str, tree: &Tree) {
     for (path, item) in tree.walk() {
         match item {
             Item::Dir => println!("  {path}/"),
-            Item::File { bytes, .. } => println!("  {path}: {:?}", core::str::from_utf8(&bytes).unwrap_or("?")),
+            Item::File { bytes, .. } => println!(
+                "  {path}: {:?}",
+                core::str::from_utf8(&bytes).unwrap_or("?")
+            ),
             Item::Link(t) => println!("  {path} -> {}", core::str::from_utf8(&t).unwrap_or("?")),
         }
     }
 }
 
 fn setup(k: &mut Kernel) {
-    let input = Tree::empty().file("/a.txt", b"a\n").file("/b.txt", b"b\n").file("/keep/c.txt", b"c\n").dir("/tmp").dir("/out");
+    let input = Tree::empty()
+        .file("/a.txt", b"a\n")
+        .file("/b.txt", b"b\n")
+        .file("/keep/c.txt", b"c\n")
+        .dir("/tmp")
+        .dir("/out");
     // The second version changes only what the program never reads.
     let edited = input.file("/keep/c.txt", b"c, edited\n");
-    let input = purebin_timeline::Timeline::new(&[("the input", input), ("/keep/c.txt edited", edited)]);
-    let tool = Tool::new(k, "/bin/change", &["/"], c_syscalls).files("/bin", Tree::empty().file("/change", purebin_machine::include_aligned!("../bin/change")));
+    let input =
+        purebin_timeline::Timeline::new(&[("the input", input), ("/keep/c.txt edited", edited)]);
+    let tool = Tool::new(k, "/bin/change", &["/"], c_syscalls).files(
+        "/bin",
+        Tree::empty().file(
+            "/change",
+            purebin_machine::include_aligned!("../bin/change"),
+        ),
+    );
     let run = tool.run(&[], &[input.into()]);
-    k.exit_code(purebin_run::evaluate(purebin_timeline::steps(run, input.len(), move |step, _| {
-        let overlaid = input.tree().overlay(&run.output().tree());
-        if step == 0 {
-            show(&alloc::format!("its output (status {:?})", run.status()), &run.output().tree());
-            println!("/out alone: {:?}", run.output().at("/out").tree().walk().iter().map(|(p, _)| p.as_str()).collect::<alloc::vec::Vec<_>>());
-            show("the input with it overlaid", &overlaid);
-        } else {
-            show("the input with it overlaid", &overlaid);
-            println!("executions: {}", run.executions());
-        }
-        if let Some(label) = input.next(step) {
-            println!("-- {label}");
-        }
-    })));
+    k.exit_code(purebin_run::evaluate(purebin_timeline::steps(
+        run,
+        input.len(),
+        move |step, _| {
+            let overlaid = input.tree().overlay(&run.output().tree());
+            if step == 0 {
+                show(
+                    &alloc::format!("its output (status {:?})", run.status()),
+                    &run.output().tree(),
+                );
+                println!(
+                    "/out alone: {:?}",
+                    run.output()
+                        .at("/out")
+                        .tree()
+                        .walk()
+                        .iter()
+                        .map(|(p, _)| p.as_str())
+                        .collect::<alloc::vec::Vec<_>>()
+                );
+                show("the input with it overlaid", &overlaid);
+            } else {
+                show("the input with it overlaid", &overlaid);
+                println!("executions: {}", run.executions());
+            }
+            if let Some(label) = input.next(step) {
+                println!("-- {label}");
+            }
+        },
+    )));
 }
 
 /// What the C program here (musl) calls, of process `p`.
-fn c_syscalls(p: &'static purebin_machine::Process, fds: &'static purebin_posix::fd::Fds, files: &'static purebin_posix::fs::Files) {
+fn c_syscalls(
+    p: &'static purebin_machine::Process,
+    fds: &'static purebin_posix::fd::Fds,
+    files: &'static purebin_posix::fs::Files,
+) {
     purebin_posix::process::startup(p);
     purebin_posix::fd::io(p, fds);
     purebin_machine::syscalls!(p, {

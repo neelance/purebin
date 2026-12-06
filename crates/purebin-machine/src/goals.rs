@@ -69,10 +69,17 @@ static mut IDLE_HOOKS: [Option<fn()>; 4] = [None; 4];
 pub fn at_idle(hook: fn()) {
     // SAFETY: one CPU, and the kernel never runs concurrently with itself.
     let hooks = unsafe { &mut *addr_of_mut!(IDLE_HOOKS) };
-    if hooks.iter().flatten().any(|h| core::ptr::fn_addr_eq(*h, hook)) {
+    if hooks
+        .iter()
+        .flatten()
+        .any(|h| core::ptr::fn_addr_eq(*h, hook))
+    {
         return;
     }
-    *hooks.iter_mut().find(|h| h.is_none()).expect("at_idle: at most four hooks") = Some(hook);
+    *hooks
+        .iter_mut()
+        .find(|h| h.is_none())
+        .expect("at_idle: at most four hooks") = Some(hook);
 }
 
 /// The exit code is known and nothing more can happen: the kernel's output

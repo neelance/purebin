@@ -19,7 +19,11 @@ pub(crate) struct FpState {
 }
 
 impl FpState {
-    pub(crate) const ZERO: FpState = FpState { q: [0; 32], fpcr: 0, fpsr: 0 };
+    pub(crate) const ZERO: FpState = FpState {
+        q: [0; 32],
+        fpcr: 0,
+        fpsr: 0,
+    };
 }
 
 /// True if every trap saves the program's FP/SIMD registers.

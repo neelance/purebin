@@ -54,6 +54,7 @@ use core::cell::{Cell, RefCell};
 use purebin_graph::Node;
 use purebin_machine::Bytes;
 use purebin_posix::fs::{Fetch, Listed, Listing, Mounted, Tree, Var};
+
 use crate::p9::Client;
 
 /// How often (ms) a host directory's root is read while the kernel
@@ -90,17 +91,45 @@ impl HostDir {
     /// paths that changed, each after `path_prefix`, appended to it. A
     /// change at a path `relist` matches (`*`: within a name, `**/`: any
     /// directories, `/**`: anything under) lists all again.
-    pub const fn listed(file: &str, path: &str, list: &[&str], path_prefix: &str, relist: &[&str]) -> HostDir {
-        assert!(file.len() < 256 && !path.is_empty() && path.len() < 256, "host_dir!: path must be 1 to 255 bytes");
-        assert!(path_prefix.len() < 32, "host_dir!: the path prefix must be at most 31 bytes");
+    pub const fn listed(
+        file: &str,
+        path: &str,
+        list: &[&str],
+        path_prefix: &str,
+        relist: &[&str],
+    ) -> HostDir {
+        assert!(
+            file.len() < 256 && !path.is_empty() && path.len() < 256,
+            "host_dir!: path must be 1 to 255 bytes"
+        );
+        assert!(
+            path_prefix.len() < 32,
+            "host_dir!: the path prefix must be at most 31 bytes"
+        );
         let (list, relist): ([u8; 512], [u8; 256]) = (joined(list), joined(relist));
         let tag = if list[0] == 0 {
             purebin_machine::record::hashed_name(b"pb", &[file.as_bytes(), path.as_bytes()])
         } else {
-            purebin_machine::record::hashed_name(b"pb", &[file.as_bytes(), path.as_bytes(), list.as_slice(), path_prefix.as_bytes(), relist.as_slice()])
+            purebin_machine::record::hashed_name(
+                b"pb",
+                &[
+                    file.as_bytes(),
+                    path.as_bytes(),
+                    list.as_slice(),
+                    path_prefix.as_bytes(),
+                    relist.as_slice(),
+                ],
+            )
         };
         let path_prefix = purebin_machine::record::padded(path_prefix);
-        HostDir { file: purebin_machine::record::padded(file), path: purebin_machine::record::padded(path), tag, list, path_prefix, relist }
+        HostDir {
+            file: purebin_machine::record::padded(file),
+            path: purebin_machine::record::padded(path),
+            tag,
+            list,
+            path_prefix,
+            relist,
+        }
     }
 
     /// The record for `path` with only the files git lists (see
@@ -109,7 +138,18 @@ impl HostDir {
         HostDir::listed(
             file,
             path,
-            &["env", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--"],
+            &[
+                "env",
+                "GIT_CONFIG_GLOBAL=/dev/null",
+                "GIT_CONFIG_NOSYSTEM=1",
+                "git",
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+                "--",
+            ],
             ":(literal)",
             &[".git/index", ".git/info/**", "**/.gitignore"],
         )
@@ -132,7 +172,10 @@ const fn joined<const N: usize>(parts: &[&str]) -> [u8; N] {
         assert!(!b.is_empty(), "host_dir!: an empty argument or pattern");
         let mut i = 0;
         while i < b.len() {
-            assert!(b[i] != 0 && at + 1 < N, "host_dir!: the list command or the patterns are too long, or hold a NUL");
+            assert!(
+                b[i] != 0 && at + 1 < N,
+                "host_dir!: the list command or the patterns are too long, or hold a NUL"
+            );
             out[at] = b[i];
             at += 1;
             i += 1;
@@ -203,8 +246,18 @@ fn trees() -> &'static Trees {
     if let Some(t) = TREES.0.get() {
         return t;
     }
-    let connect = |tag: &[u8]| Client::connect(tag).unwrap_or_else(|| panic!("host directories: no {} share (run the kernel with xtask)", core::str::from_utf8(tag).unwrap_or("?")));
-    let t: &'static Trees = Box::leak(Box::new(Trees { listings: RefCell::new(connect(b"pbtrees")), roots: RefCell::new(connect(b"pbroots")) }));
+    let connect = |tag: &[u8]| {
+        Client::connect(tag).unwrap_or_else(|| {
+            panic!(
+                "host directories: no {} share (run the kernel with xtask)",
+                core::str::from_utf8(tag).unwrap_or("?")
+            )
+        })
+    };
+    let t: &'static Trees = Box::leak(Box::new(Trees {
+        listings: RefCell::new(connect(b"pbtrees")),
+        roots: RefCell::new(connect(b"pbroots")),
+    }));
     TREES.0.set(Some(t));
     t
 }
@@ -214,7 +267,12 @@ impl Host {
     /// as a variable holding trees of it. Panics if QEMU doesn't share it,
     /// e.g. the kernel wasn't started by xtask.
     pub fn new(dir: &'static HostDir) -> &'static Host {
-        let client = Client::connect(dir.tag()).unwrap_or_else(|| panic!("host directory {} is not shared (run the kernel with xtask)", dir.path()));
+        let client = Client::connect(dir.tag()).unwrap_or_else(|| {
+            panic!(
+                "host directory {} is not shared (run the kernel with xtask)",
+                dir.path()
+            )
+        });
         let host: &'static Host = Box::leak(Box::new(Host {
             dir,
             files: Box::leak(Box::new(RefCell::new(client))),
@@ -223,7 +281,9 @@ impl Host {
             tree: RefCell::new(Tree::empty()),
             checked: Cell::new(0),
         }));
-        let root = host.read_root().unwrap_or_else(|| panic!("host directory {}: no root hash", dir.path()));
+        let root = host
+            .read_root()
+            .unwrap_or_else(|| panic!("host directory {}: no root hash", dir.path()));
         host.take(root);
         purebin_machine::subsystem::register_subsystem(host);
         host
@@ -231,19 +291,31 @@ impl Host {
 
     /// The root's hash xtask last wrote.
     fn read_root(&self) -> Option<[u8; 32]> {
-        let text = self.trees.roots.borrow_mut().with(self.dir.tag(), |c, fid| c.read_all(fid)).ok()?;
+        let text = self
+            .trees
+            .roots
+            .borrow_mut()
+            .with(self.dir.tag(), |c, fid| c.read_all(fid))
+            .ok()?;
         unhex(text.get(..64)?)
     }
 
     fn take(&self, root: [u8; 32]) {
         self.root.set(root);
-        *self.tree.borrow_mut() = Tree::listed(root, Rc::new(Lister { trees: self.trees, files: self.files }));
+        *self.tree.borrow_mut() = Tree::listed(
+            root,
+            Rc::new(Lister {
+                trees: self.trees,
+                files: self.files,
+            }),
+        );
     }
 
     /// Reads the root again: if it changed, the variable holds its tree.
     /// True then.
     pub fn check(&self) -> bool {
-        self.checked.set(purebin_machine::clock::uptime_ns() / 1_000_000);
+        self.checked
+            .set(purebin_machine::clock::uptime_ns() / 1_000_000);
         match self.read_root() {
             Some(root) if root != self.root.get() => {
                 purebin_machine::klog!("host directory {}: changed: a new tree", self.dir.path());
@@ -280,7 +352,8 @@ impl From<&'static Host> for Mounted {
 impl purebin_machine::subsystem::Subsystem for Host {
     /// True if it holds a new tree (the graph has a step to take).
     fn poll(&self) -> bool {
-        purebin_machine::clock::uptime_ns() / 1_000_000 >= self.checked.get() + CHECK_MS && self.check()
+        purebin_machine::clock::uptime_ns() / 1_000_000 >= self.checked.get() + CHECK_MS
+            && self.check()
     }
 
     fn process_exited(&self, _process: &'static purebin_machine::Process) {
@@ -301,8 +374,16 @@ struct Lister {
 impl Listing for Lister {
     fn list(&self, path: &[u8], hash: &[u8; 32]) -> Vec<(Rc<[u8]>, Listed)> {
         let name = hex(hash);
-        let Ok(text) = self.trees.listings.borrow_mut().with(name.as_bytes(), |c, fid| c.read_all(fid)) else {
-            purebin_machine::klog!("host directory: no listing {name} (/{})", core::str::from_utf8(path).unwrap_or("?"));
+        let Ok(text) = self
+            .trees
+            .listings
+            .borrow_mut()
+            .with(name.as_bytes(), |c, fid| c.read_all(fid))
+        else {
+            purebin_machine::klog!(
+                "host directory: no listing {name} (/{})",
+                core::str::from_utf8(path).unwrap_or("?")
+            );
             return Vec::new();
         };
         let mut out = Vec::new();
@@ -310,9 +391,28 @@ impl Listing for Lister {
             let f: Vec<Vec<u8>> = line.split(|&b| b == b'\t').map(unescape).collect();
             let entry = match (&f[0][..], f.len()) {
                 (b"f", 4) => {
-                    let (Some(size), Some(sha)) = (core::str::from_utf8(&f[2]).ok().and_then(|s| s.parse().ok()), unhex(&f[3])) else { continue };
-                    let file = if path.is_empty() { f[1].clone() } else { [path, b"/", &f[1]].concat() };
-                    Listed::File { size, sha, fetch: Rc::new(HostFile { files: self.files, path: file, sha }) }
+                    let (Some(size), Some(sha)) = (
+                        core::str::from_utf8(&f[2])
+                            .ok()
+                            .and_then(|s| s.parse().ok()),
+                        unhex(&f[3]),
+                    ) else {
+                        continue;
+                    };
+                    let file = if path.is_empty() {
+                        f[1].clone()
+                    } else {
+                        [path, b"/", &f[1]].concat()
+                    };
+                    Listed::File {
+                        size,
+                        sha,
+                        fetch: Rc::new(HostFile {
+                            files: self.files,
+                            path: file,
+                            sha,
+                        }),
+                    }
                 }
                 (b"d", 3) => {
                     let Some(h) = unhex(&f[2]) else { continue };
@@ -336,7 +436,10 @@ struct HostFile {
 
 impl Fetch for HostFile {
     fn get(&self) -> Result<Bytes, Option<u64>> {
-        let data = self.files.borrow_mut().with(&self.path, |c, fid| c.read_all(fid));
+        let data = self
+            .files
+            .borrow_mut()
+            .with(&self.path, |c, fid| c.read_all(fid));
         if let Ok(d) = &data
             && purebin_machine::hash::sha256(d) == self.sha
         {
@@ -344,7 +447,10 @@ impl Fetch for HostFile {
         }
         // Changed since its root was written: what reads it would mix two
         // states of the directory.
-        purebin_machine::klog!("host directory: /{} changed since it was listed", core::str::from_utf8(&self.path).unwrap_or("?"));
+        purebin_machine::klog!(
+            "host directory: /{} changed since it was listed",
+            core::str::from_utf8(&self.path).unwrap_or("?")
+        );
         if let Some(p) = purebin_machine::process::try_current_process()
             && p.is_running()
         {

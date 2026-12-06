@@ -8,7 +8,10 @@ use purebin_machine::{Errno, Kernel};
 purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.process(purebin_machine::include_aligned!("../bin/sysinfo"), &["sysinfo"]);
+    let p = k.process(
+        purebin_machine::include_aligned!("../bin/sysinfo"),
+        &["sysinfo"],
+    );
     purebin_posix::process::startup(p);
     purebin_machine::syscalls!(p, {
         WRITEV        => purebin_posix::console::writev,

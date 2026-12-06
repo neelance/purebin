@@ -21,23 +21,46 @@ fn setup(k: &mut Kernel) {
     let net = purebin_net::Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     cache.use_for_runs();
-    let v0 = Tree::empty().file("/make.txt", b"make\n").file("/sum.txt", b"sum\n");
+    let v0 = Tree::empty()
+        .file("/make.txt", b"make\n")
+        .file("/sum.txt", b"sum\n");
     let v1 = v0.file("/make.txt", b"make, edited\n");
-    let input = purebin_timeline::Timeline::new(&[("the input", v0.clone()), ("/make.txt edited", v1), ("/make.txt back; this boot's results forgotten", v0)]);
-    let make = Tool::new(k, "/bin/make", &["/src"], c_syscalls).files("/bin", Tree::empty().file("/make", purebin_machine::include_aligned!("../bin/make")));
+    let input = purebin_timeline::Timeline::new(&[
+        ("the input", v0.clone()),
+        ("/make.txt edited", v1),
+        ("/make.txt back; this boot's results forgotten", v0),
+    ]);
+    let make = Tool::new(k, "/bin/make", &["/src"], c_syscalls).files(
+        "/bin",
+        Tree::empty().file("/make", purebin_machine::include_aligned!("../bin/make")),
+    );
     let make = make.run(&[], &[input.into()]);
-    let sum = Tool::new(k, "/in/bin/sum", &["/in", "/in/src"], c_syscalls).files("/in/bin", Tree::empty().file("/sum", purebin_machine::include_aligned!("../bin/sum")));
+    let sum = Tool::new(k, "/in/bin/sum", &["/in", "/in/src"], c_syscalls).files(
+        "/in/bin",
+        Tree::empty().file("/sum", purebin_machine::include_aligned!("../bin/sum")),
+    );
     let out = purebin_posix::fs::cache_as_one(make.output().at("/out"));
     let sum = sum.run(&[], &[out.into(), input.into()]);
-    k.exit_code(purebin_run::evaluate(purebin_timeline::steps(sum, input.len(), move |step, _| {
-        println!("make: ran {}x, {} hits; sum: ran {}x, {} hits; make's contents read {}x", make.executions(), make.hits(), sum.executions(), sum.hits(), cache.contents_read());
-        if step == 1 {
-            cache.evict(b"none");
-        }
-        if let Some(label) = input.next(step) {
-            println!("-- {label}");
-        }
-    })));
+    k.exit_code(purebin_run::evaluate(purebin_timeline::steps(
+        sum,
+        input.len(),
+        move |step, _| {
+            println!(
+                "make: ran {}x, {} hits; sum: ran {}x, {} hits; make's contents read {}x",
+                make.executions(),
+                make.hits(),
+                sum.executions(),
+                sum.hits(),
+                cache.contents_read()
+            );
+            if step == 1 {
+                cache.evict(b"none");
+            }
+            if let Some(label) = input.next(step) {
+                println!("-- {label}");
+            }
+        },
+    )));
 }
 
 /// What `make` and `sum` (musl, stdio) call, of process `p`.

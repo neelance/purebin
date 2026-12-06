@@ -14,9 +14,9 @@
 //!   table: `fds.mmap()` ([`purebin_posix::fd`](crate::fd)), which copies the
 //!   file's bytes into memory from [`map_anonymous`].
 
-use purebin_machine::mmu::{self, PAGE_SIZE, align_up};
 use purebin_machine::args::{FdNum, UserPtr};
 use purebin_machine::handler;
+use purebin_machine::mmu::{self, PAGE_SIZE, align_up};
 use purebin_machine::syscall::Errno;
 
 /// Registers on `p` the memory malloc asks for: `brk`, anonymous `mmap`,
@@ -55,7 +55,11 @@ fn alloc_range(ctx: &mut purebin_machine::Ctx<'_>, len: usize) -> Result<usize, 
 
 /// Fails with `ENOMEM` unless `len` bytes (plus page tables) fit in free RAM.
 fn reserve(len: usize) -> Result<(), Errno> {
-    if len.saturating_add(64 << 10) > mmu::free_memory() { Err(Errno::ENOMEM) } else { Ok(()) }
+    if len.saturating_add(64 << 10) > mmu::free_memory() {
+        Err(Errno::ENOMEM)
+    } else {
+        Ok(())
+    }
 }
 
 handler! {
@@ -126,7 +130,13 @@ handler! {
 /// `MAP_FIXED_NOREPLACE` (`EEXIST` if anything is there), otherwise where
 /// `alloc_range` puts it. Demand-zero. `ENOMEM` unless it fits in free RAM
 /// (`PROT_NONE` mappings are free). Returns the address.
-pub fn map_anonymous(ctx: &mut purebin_machine::Ctx<'_>, addr: usize, len: usize, prot: u32, flags: u32) -> Result<usize, Errno> {
+pub fn map_anonymous(
+    ctx: &mut purebin_machine::Ctx<'_>,
+    addr: usize,
+    len: usize,
+    prot: u32,
+    flags: u32,
+) -> Result<usize, Errno> {
     if len == 0 {
         return Err(Errno::EINVAL);
     }
@@ -142,7 +152,11 @@ pub fn map_anonymous(ctx: &mut purebin_machine::Ctx<'_>, addr: usize, len: usize
         return Err(Errno::EINVAL);
     }
     // MAP_FIXED_NOREPLACE: fail instead of replacing what's there.
-    if flags & MAP_FIXED == 0 && (addr..end).step_by(PAGE_SIZE).any(|a| mmu::is_lazy(a) || mmu::is_user_mapped(a)) {
+    if flags & MAP_FIXED == 0
+        && (addr..end)
+            .step_by(PAGE_SIZE)
+            .any(|a| mmu::is_lazy(a) || mmu::is_user_mapped(a))
+    {
         return Err(Errno::EEXIST);
     }
     if !mmu::reserve_lazy(addr, end) {
@@ -161,7 +175,9 @@ fn zero_pages(ctx: &mut purebin_machine::Ctx<'_>, start: usize, end: usize) -> R
         if mmu::is_shared(page) {
             mmu::replace_with_zero_page(page);
         } else if mmu::is_user_mapped(page) {
-            UserPtr::<u8>::new(page as u64).bytes_mut(ctx, PAGE_SIZE)?.fill(0);
+            UserPtr::<u8>::new(page as u64)
+                .bytes_mut(ctx, PAGE_SIZE)?
+                .fill(0);
         }
     }
     Ok(())

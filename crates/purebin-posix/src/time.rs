@@ -3,11 +3,12 @@
 //! Shortcut: wall-clock time starts at [`BOOT_EPOCH`] (2026-01-01 00:00:00 UTC)
 //! when the kernel boots. CPU-time clocks report time since boot.
 
+use core::arch::asm;
+
 use purebin_machine::args::UserPtr;
+use purebin_machine::clock::{BOOT_EPOCH, uptime_ns};
 use purebin_machine::handler;
 use purebin_machine::syscall::{Errno, SysResult};
-use purebin_machine::clock::{BOOT_EPOCH, uptime_ns};
-use core::arch::asm;
 
 /// `struct timespec { i64 tv_sec; i64 tv_nsec; }`
 pub type Timespec = [u64; 2];
@@ -19,7 +20,9 @@ pub fn timespec_ns(t: Timespec) -> Result<u64, Errno> {
     if sec < 0 || !(0..1_000_000_000).contains(&nsec) {
         return Err(Errno::EINVAL);
     }
-    Ok((sec as u64).saturating_mul(1_000_000_000).saturating_add(nsec as u64))
+    Ok((sec as u64)
+        .saturating_mul(1_000_000_000)
+        .saturating_add(nsec as u64))
 }
 
 /// A relative timeout `t` as a deadline in ns since boot.
@@ -43,9 +46,14 @@ handler! {
 }
 
 /// `clock_gettime`, `CLOCK_REALTIME` from the host if `host`.
-fn get_time(ctx: &mut purebin_machine::Ctx<'_>, clock: i32, tp: UserPtr<Timespec>, host: bool) -> SysResult {
+fn get_time(
+    ctx: &mut purebin_machine::Ctx<'_>,
+    clock: i32,
+    tp: UserPtr<Timespec>,
+    host: bool,
+) -> SysResult {
     let ns = match clock {
-        0 | 5 => realtime_ns(ctx, host),        // REALTIME, REALTIME_COARSE
+        0 | 5 => realtime_ns(ctx, host),      // REALTIME, REALTIME_COARSE
         1 | 2 | 3 | 4 | 6 | 7 => uptime_ns(), // MONOTONIC*, *CPUTIME, BOOTTIME
         _ => return Err(Errno::EINVAL),
     };
@@ -54,7 +62,12 @@ fn get_time(ctx: &mut purebin_machine::Ctx<'_>, clock: i32, tp: UserPtr<Timespec
 }
 
 /// `gettimeofday`, from the host if `host`.
-fn time_of_day(ctx: &mut purebin_machine::Ctx<'_>, tv: UserPtr<Timespec>, tz: UserPtr<[i32; 2]>, host: bool) -> SysResult {
+fn time_of_day(
+    ctx: &mut purebin_machine::Ctx<'_>,
+    tv: UserPtr<Timespec>,
+    tz: UserPtr<[i32; 2]>,
+    host: bool,
+) -> SysResult {
     let ns = realtime_ns(ctx, host);
     if !tv.is_null() {
         tv.write(ctx, [ns / 1_000_000_000, ns % 1_000_000_000 / 1000])?;
@@ -98,17 +111,25 @@ handler! {
 /// the host's real time if it read it (`clock_gettime_host`), else
 /// [`BOOT_EPOCH`].
 pub fn realtime_base_ns(host_clock: bool) -> u64 {
-    if host_clock { host_unix_ns() - uptime_ns() } else { BOOT_EPOCH * 1_000_000_000 }
+    if host_clock {
+        host_unix_ns() - uptime_ns()
+    } else {
+        BOOT_EPOCH * 1_000_000_000
+    }
 }
 
 /// The host's real time (ns since 1970) from QEMU's PL031 real-time clock
 /// (`virt`'s at 0x0901_0000), read once and advanced by the uptime.
 pub fn host_unix_ns() -> u64 {
-    use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use core::sync::atomic::AtomicU64;
+    use core::sync::atomic::Ordering::Relaxed;
     static BASE: AtomicU64 = AtomicU64::new(0);
     if BASE.load(Relaxed) == 0 {
         let secs = unsafe { core::ptr::read_volatile(0x0901_0000 as *const u32) } as u64;
-        BASE.store((secs * 1_000_000_000).saturating_sub(uptime_ns()).max(1), Relaxed);
+        BASE.store(
+            (secs * 1_000_000_000).saturating_sub(uptime_ns()).max(1),
+            Relaxed,
+        );
     }
     BASE.load(Relaxed) + uptime_ns()
 }

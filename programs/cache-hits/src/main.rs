@@ -28,9 +28,9 @@ extern crate alloc;
 
 use purebin_graph::ExitCode;
 use purebin_machine::{Kernel, Process, println};
-use purebin_timeline::Timeline;
 use purebin_posix::fs::{Files, Tree, Var};
 use purebin_run::{Run, Tool};
+use purebin_timeline::Timeline;
 
 purebin_machine::entry!(setup);
 
@@ -43,14 +43,21 @@ fn setup(k: &mut Kernel) {
     let (argv, argv_report) = argv(k);
     let (labelled, labelled_report) = labelled(k);
     // Each part's report once it's done, before the next starts.
-    k.exit_code(purebin_machine::exit_code::phases(&[purebin_run::evaluate(hits), purebin_run::evaluate(argv), purebin_run::evaluate(labelled)], move |part, _| match part {
-        0 => println!("== runs that differ only in their arguments"),
-        1 => {
-            argv_report();
-            println!("== a labelled tool's key");
-        }
-        _ => labelled_report(),
-    }));
+    k.exit_code(purebin_machine::exit_code::phases(
+        &[
+            purebin_run::evaluate(hits),
+            purebin_run::evaluate(argv),
+            purebin_run::evaluate(labelled),
+        ],
+        move |part, _| match part {
+            0 => println!("== runs that differ only in their arguments"),
+            1 => {
+                argv_report();
+                println!("== a labelled tool's key");
+            }
+            _ => labelled_report(),
+        },
+    ));
 }
 
 /// Part 1: `a` and `b`, the same run of two tools with the same binary
@@ -59,7 +66,10 @@ fn setup(k: &mut Kernel) {
 fn hits(k: &mut Kernel) -> &'static dyn ExitCode {
     // Two versions of /src: the first, then /in.txt edited.
     let v0 = Tree::empty().file("/in.txt", b"one\n");
-    let src = Timeline::new(&[("the first", v0.clone()), ("/src/in.txt edited", v0.file("/in.txt", b"two\n"))]);
+    let src = Timeline::new(&[
+        ("the first", v0.clone()),
+        ("/src/in.txt edited", v0.file("/in.txt", b"two\n")),
+    ]);
     // a and b each execute: another tool's records aren't theirs, even
     // with the same binary, arguments and inputs (its setup could differ).
     let a = copy(k).run(&[], &[src.into()]);
@@ -72,28 +82,43 @@ fn hits(k: &mut Kernel) -> &'static dyn ExitCode {
     let ran = purebin_run::graph::first_failure(&[a, b, c]);
     purebin_timeline::steps(ran, src.len(), move |step, _| match src.next(step) {
         Some(label) => println!("-- {label}"),
-        None => println!("a: ran {}x, {} cache hits; b: ran {}x, {} cache hits", a.executions(), a.hits(), b.executions(), b.hits()),
+        None => println!(
+            "a: ran {}x, {} cache hits; b: ran {}x, {} cache hits",
+            a.executions(),
+            a.hits(),
+            b.executions(),
+            b.hits()
+        ),
     })
 }
 
 /// The tool `show` (`user/show.c`: shows what `/b/copy.txt` says), with
 /// `/src` and `/b` its inputs.
 fn show(k: &mut Kernel) -> &'static Tool {
-    Tool::new(k, "/bin/show", &["/src", "/b"], c_syscalls).files("/bin", Tree::empty().file("/show", purebin_machine::include_aligned!("../bin/show")))
+    Tool::new(k, "/bin/show", &["/src", "/b"], c_syscalls).files(
+        "/bin",
+        Tree::empty().file("/show", purebin_machine::include_aligned!("../bin/show")),
+    )
 }
 
 /// The tool "copy": `/src/in.txt` to `/copy.txt`, after a 50 ms sleep
 /// (`bin/copy`, from `user/copy.c`): the scheduler takes steps while an
 /// execution of it is in flight. Its root is a scratch tree.
 fn copy(k: &mut Kernel) -> &'static Tool {
-    Tool::new(k, "/bin/copy", &["/src"], c_syscalls).files("/bin", Tree::empty().file("/copy", purebin_machine::include_aligned!("../bin/copy")))
+    Tool::new(k, "/bin/copy", &["/src"], c_syscalls).files(
+        "/bin",
+        Tree::empty().file("/copy", purebin_machine::include_aligned!("../bin/copy")),
+    )
 }
 
 /// Part 2: runs of the tool "echo" (`user/echo.c`: its argument into
 /// `/said.txt`; no inputs, its root a scratch tree) with argv `one`
 /// and `two`; their report.
 fn argv(k: &mut Kernel) -> (&'static dyn ExitCode, impl Fn() + 'static) {
-    let echo = Tool::new(k, "/bin/echo", &[], c_syscalls).files("/bin", Tree::empty().file("/echo", purebin_machine::include_aligned!("../bin/echo")));
+    let echo = Tool::new(k, "/bin/echo", &[], c_syscalls).files(
+        "/bin",
+        Tree::empty().file("/echo", purebin_machine::include_aligned!("../bin/echo")),
+    );
     let a = echo.run(&["one"], &[]);
     let b = echo.run(&["two"], &[]);
     // Both runs' statuses; b's output.
@@ -101,8 +126,17 @@ fn argv(k: &mut Kernel) -> (&'static dyn ExitCode, impl Fn() + 'static) {
     (ran, move || {
         let said = b.output().tree().read("/said.txt");
         let said = said.as_deref().unwrap_or(b"(nothing)\n");
-        println!("b said: {}", core::str::from_utf8(said).unwrap_or("?").trim_end());
-        println!("a: ran {}x, {} cache hits; b: ran {}x, {} cache hits", a.executions(), a.hits(), b.executions(), b.hits());
+        println!(
+            "b said: {}",
+            core::str::from_utf8(said).unwrap_or("?").trim_end()
+        );
+        println!(
+            "a: ran {}x, {} cache hits; b: ran {}x, {} cache hits",
+            a.executions(),
+            a.hits(),
+            b.executions(),
+            b.hits()
+        );
     })
 }
 
@@ -112,11 +146,29 @@ fn labelled(k: &mut Kernel) -> (&'static dyn ExitCode, impl Fn() + 'static) {
     let a = conf(k, elf, b"one\n");
     let b = conf(k, elf, b"one\n");
     let c = conf(k, elf, b"two\n");
-    let d = conf(k, purebin_machine::include_aligned!("../bin/conf2"), b"one\n");
+    let d = conf(
+        k,
+        purebin_machine::include_aligned!("../bin/conf2"),
+        b"one\n",
+    );
     let all = purebin_run::graph::first_failure(&[a, b, c, d]);
     (all, move || {
-        for (name, run, what) in [("a", a, "the first"), ("b", b, "the same"), ("c", c, "another /etc/conf.txt"), ("d", d, "another binary")] {
-            let out = run.output().tree().read("/conf.txt").map(|b| alloc::string::String::from_utf8_lossy(&b[..]).trim_end().into()).unwrap_or(alloc::string::String::from("-"));
+        for (name, run, what) in [
+            ("a", a, "the first"),
+            ("b", b, "the same"),
+            ("c", c, "another /etc/conf.txt"),
+            ("d", d, "another binary"),
+        ] {
+            let out = run
+                .output()
+                .tree()
+                .read("/conf.txt")
+                .map(|b| {
+                    alloc::string::String::from_utf8_lossy(&b[..])
+                        .trim_end()
+                        .into()
+                })
+                .unwrap_or(alloc::string::String::from("-"));
             println!("{name} ({what}): status {:?}, out: {out}", run.status());
         }
     })
@@ -125,8 +177,10 @@ fn labelled(k: &mut Kernel) -> (&'static dyn ExitCode, impl Fn() + 'static) {
 /// The tool "conf" (`elf`: copies `/etc/conf.txt` to `/conf.txt`)
 /// with `conf` in its root (`Tool::root`), labelled "conf 2"; its run.
 fn conf(k: &mut Kernel, elf: &'static [u8], conf: &'static [u8]) -> &'static Run {
-    let tool = Tool::new(k, "/bin/conf", &[], c_syscalls).files("/bin", Tree::empty().file("/conf", elf));
-    tool.root(Tree::empty().file("/etc/conf.txt", conf)).identity("conf 3");
+    let tool =
+        Tool::new(k, "/bin/conf", &[], c_syscalls).files("/bin", Tree::empty().file("/conf", elf));
+    tool.root(Tree::empty().file("/etc/conf.txt", conf))
+        .identity("conf 3");
     tool.run(&[], &[])
 }
 

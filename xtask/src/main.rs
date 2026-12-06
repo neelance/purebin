@@ -45,18 +45,19 @@
 mod host_tree;
 mod kernel_stream;
 mod local_name;
-mod stop;
 mod qmp;
 mod remote_cache;
+mod stop;
 mod symbols;
 mod user_bins;
 
-use kernel_stream::Event;
 use std::collections::BTreeMap;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
+
+use kernel_stream::Event;
 
 const TARGET: &str = "aarch64-unknown-none-softfloat";
 const TEST_TIMEOUT: Duration = Duration::from_secs(60);
@@ -67,8 +68,14 @@ const TEST_TIMEOUT_ONLINE: Duration = Duration::from_secs(600);
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // An unknown flag (a typo like `--acel`) would otherwise be ignored.
-    if let Some(bad) = args.iter().find(|a| a.starts_with("--") && !FLAGS.contains(&a.as_str()) && !a.starts_with("--only=")) {
-        eprintln!("unknown option `{bad}` (known: {}, --only=... for trace)", FLAGS.join(", "));
+    if let Some(bad) = args
+        .iter()
+        .find(|a| a.starts_with("--") && !FLAGS.contains(&a.as_str()) && !a.starts_with("--only="))
+    {
+        eprintln!(
+            "unknown option `{bad}` (known: {}, --only=... for trace)",
+            FLAGS.join(", ")
+        );
         return ExitCode::from(2);
     }
     let has = |flag: &str| args.iter().any(|a| a == flag);
@@ -76,7 +83,11 @@ fn main() -> ExitCode {
         eprintln!("--accel and --emulate: choose one");
         return ExitCode::from(2);
     }
-    let rest: Vec<&str> = args.iter().map(String::as_str).filter(|a| !a.starts_with("--")).collect();
+    let rest: Vec<&str> = args
+        .iter()
+        .map(String::as_str)
+        .filter(|a| !a.starts_with("--"))
+        .collect();
     // `name=value` after the program: kernel arguments (`purebin_machine::kernel_arg!`).
     let (rest, kargs): (Vec<&str>, Vec<&str>) = rest.into_iter().partition(|a| !a.contains('='));
     if args.iter().any(|a| a.starts_with("--only=")) && rest.first() != Some(&"trace") {
@@ -93,7 +104,10 @@ fn main() -> ExitCode {
         release: has("--release"),
         accel: has("--accel") || (!has("--emulate") && hypervisor()),
         fp_save_always: has("--fp-save-always"),
-        only: args.iter().find_map(|a| a.strip_prefix("--only=")).map(|l| l.split(',').map(str::to_string).collect()),
+        only: args
+            .iter()
+            .find_map(|a| a.strip_prefix("--only="))
+            .map(|l| l.split(',').map(str::to_string).collect()),
         kernel_args: kargs.iter().map(|a| a.to_string()).collect(),
     };
     let code = match rest.as_slice() {
@@ -139,7 +153,10 @@ struct Options {
 }
 
 fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .to_path_buf()
 }
 
 /// A kernel's crate: `programs/<name>/`, or a workspace elsewhere.
@@ -156,23 +173,48 @@ impl Program {
     /// outside `programs/`.
     fn find(arg: &str) -> Result<Program, String> {
         if !arg.contains('/') {
-            return Ok(Program { name: arg.to_string(), dir: root().join("programs").join(arg), manifest: None });
+            return Ok(Program {
+                name: arg.to_string(),
+                dir: root().join("programs").join(arg),
+                manifest: None,
+            });
         }
-        let dir = Path::new(arg).canonicalize().map_err(|e| format!("{arg}: {e}"))?;
+        let dir = Path::new(arg)
+            .canonicalize()
+            .map_err(|e| format!("{arg}: {e}"))?;
         let manifest = dir.join("Cargo.toml");
-        let toml = std::fs::read_to_string(&manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
+        let toml = std::fs::read_to_string(&manifest)
+            .map_err(|e| format!("{}: {e}", manifest.display()))?;
         // The first `name = "..."`: [package]'s, by convention first.
         let name = toml
             .lines()
-            .find_map(|l| l.trim().strip_prefix("name")?.trim_start().strip_prefix('=')?.trim().strip_prefix('"')?.split('"').next().map(str::to_string))
+            .find_map(|l| {
+                l.trim()
+                    .strip_prefix("name")?
+                    .trim_start()
+                    .strip_prefix('=')?
+                    .trim()
+                    .strip_prefix('"')?
+                    .split('"')
+                    .next()
+                    .map(str::to_string)
+            })
             .ok_or_else(|| format!("{}: no package name", manifest.display()))?;
-        Ok(Program { name, dir, manifest: Some(manifest) })
+        Ok(Program {
+            name,
+            dir,
+            manifest: Some(manifest),
+        })
     }
 
     /// Where its sources' `file!()` paths are relative to: its
     /// workspace's root.
     fn source_root(&self) -> PathBuf {
-        if self.manifest.is_some() { self.dir.clone() } else { root() }
+        if self.manifest.is_some() {
+            self.dir.clone()
+        } else {
+            root()
+        }
     }
 }
 
@@ -182,9 +224,13 @@ fn build(program: &Program, trace: bool, opts: &Options) -> Result<PathBuf, Stri
     let mut cmd = Command::new(std::env::var("CARGO").unwrap_or("cargo".into()));
     // From purebin's root, whatever the workspace: its `.cargo/config.toml`
     // (the linker script, the software SHA-256) and toolchain.
-    cmd.current_dir(root()).args(["build", "--quiet", "--package", name, "--target", TARGET]);
+    cmd.current_dir(root())
+        .args(["build", "--quiet", "--package", name, "--target", TARGET]);
     if let Some(manifest) = &program.manifest {
-        cmd.arg("--manifest-path").arg(manifest).arg("--target-dir").arg(root().join("target"));
+        cmd.arg("--manifest-path")
+            .arg(manifest)
+            .arg("--target-dir")
+            .arg(root().join("target"));
     }
     if opts.release {
         cmd.arg("--release");
@@ -209,7 +255,11 @@ fn build(program: &Program, trace: bool, opts: &Options) -> Result<PathBuf, Stri
 /// Where `build` puts a program's kernel.
 fn kernel_path(program: &Program, opts: &Options) -> PathBuf {
     let profile = if opts.release { "release" } else { "debug" };
-    root().join("target").join(TARGET).join(profile).join(&program.name)
+    root()
+        .join("target")
+        .join(TARGET)
+        .join(profile)
+        .join(&program.name)
 }
 
 /// True if QEMU can use the host's hypervisor: macOS on Apple Silicon with
@@ -217,7 +267,10 @@ fn kernel_path(program: &Program, opts: &Options) -> PathBuf {
 /// arm64 would use `-accel kvm`: not detected, untested.
 fn hypervisor() -> bool {
     cfg!(all(target_os = "macos", target_arch = "aarch64"))
-        && Command::new("sysctl").args(["-n", "kern.hv_support"]).output().is_ok_and(|o| o.stdout.trim_ascii() == b"1")
+        && Command::new("sysctl")
+            .args(["-n", "kern.hv_support"])
+            .output()
+            .is_ok_and(|o| o.stdout.trim_ascii() == b"1")
 }
 
 /// QEMU command: first UART on stdout (program output), second UART on stderr
@@ -229,11 +282,27 @@ fn qemu_path(path: &Path) -> String {
 
 /// Shares host directory `dir`, read-only, as 9P device `id` with mount tag `tag`.
 fn share_9p(cmd: &mut Command, id: &str, dir: &Path, tag: &str) {
-    cmd.arg("-fsdev").arg(format!("local,id={id},path={},security_model=none,readonly=on", qemu_path(dir)));
-    cmd.arg("-device").arg(format!("virtio-9p-device,fsdev={id},mount_tag={tag}"));
+    cmd.arg("-fsdev").arg(format!(
+        "local,id={id},path={},security_model=none,readonly=on",
+        qemu_path(dir)
+    ));
+    cmd.arg("-device")
+        .arg(format!("virtio-9p-device,fsdev={id},mount_tag={tag}"));
 }
 
-fn qemu(records: &Records, cache_dir: &Path, fresh: bool, tmp: &Path, opts: &Options) -> Result<(Command, (Option<Vmnet>, Option<Gvproxy>, Option<host_tree::Watched>)), String> {
+fn qemu(
+    records: &Records,
+    cache_dir: &Path,
+    fresh: bool,
+    tmp: &Path,
+    opts: &Options,
+) -> Result<
+    (
+        Command,
+        (Option<Vmnet>, Option<Gvproxy>, Option<host_tree::Watched>),
+    ),
+    String,
+> {
     let kernel = &records.path;
     let mut cmd = Command::new("qemu-system-aarch64");
     if opts.accel {
@@ -252,8 +321,14 @@ fn qemu(records: &Records, cache_dir: &Path, fresh: bool, tmp: &Path, opts: &Opt
     for a in given {
         let name = &a[..a.find('=').unwrap()];
         if !declared.iter().any(|d| d == name) {
-            let known = if declared.is_empty() { "none".into() } else { declared.join(", ") };
-            return Err(format!("the kernel has no argument `{name}` (it declares: {known})"));
+            let known = if declared.is_empty() {
+                "none".into()
+            } else {
+                declared.join(", ")
+            };
+            return Err(format!(
+                "the kernel has no argument `{name}` (it declares: {known})"
+            ));
         }
         if a.contains('\n') {
             return Err(format!("kernel argument `{name}`: no newlines"));
@@ -262,8 +337,13 @@ fn qemu(records: &Records, cache_dir: &Path, fresh: bool, tmp: &Path, opts: &Opt
     if !given.is_empty() {
         // The kernel reads them from fw_cfg (`purebin_machine::kernel_args`).
         let file = tmp.join("args");
-        std::fs::write(&file, given.iter().map(|a| format!("{a}\n")).collect::<String>()).map_err(|e| format!("{}: {e}", file.display()))?;
-        cmd.arg("-fw_cfg").arg(format!("name=opt/purebin/args,file={}", qemu_path(&file)));
+        std::fs::write(
+            &file,
+            given.iter().map(|a| format!("{a}\n")).collect::<String>(),
+        )
+        .map_err(|e| format!("{}: {e}", file.display()))?;
+        cmd.arg("-fw_cfg")
+            .arg(format!("name=opt/purebin/args,file={}", qemu_path(&file)));
         eprintln!("[xtask] kernel arguments: {}", given.join(" "));
     }
     let shares = host_dirs(records)?;
@@ -291,16 +371,27 @@ fn qemu(records: &Records, cache_dir: &Path, fresh: bool, tmp: &Path, opts: &Opt
     };
     if let Some(v) = &mut vmnet {
         // A name for the address while it runs (multicast DNS).
-        let program = kernel.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let program = kernel
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
         v.name = local_name::announce(&program, &v.guest, ports[0].port);
         // `vmnet-helper` hands packets over a datagram socket; the card
         // has the MAC address vmnet gave, which the kernel looks for.
-        let (q, h) = (qemu_path(&tmp.join("vmnet-qemu.sock")), qemu_path(&v.socket));
-        cmd.arg("-netdev").arg(format!("dgram,id=vmnet,local.type=unix,local.path={q},remote.type=unix,remote.path={h}"));
-        cmd.arg("-device").arg(format!("virtio-net-device,netdev=vmnet,mac={}", v.mac));
+        let (q, h) = (
+            qemu_path(&tmp.join("vmnet-qemu.sock")),
+            qemu_path(&v.socket),
+        );
+        cmd.arg("-netdev").arg(format!(
+            "dgram,id=vmnet,local.type=unix,local.path={q},remote.type=unix,remote.path={h}"
+        ));
+        cmd.arg("-device")
+            .arg(format!("virtio-net-device,netdev=vmnet,mac={}", v.mac));
         let file = tmp.join("net");
-        std::fs::write(&file, format!("mac={}\naddress={}/24\n", v.mac, v.guest)).map_err(|e| format!("{}: {e}", file.display()))?;
-        cmd.arg("-fw_cfg").arg(format!("name=opt/purebin/net,file={}", qemu_path(&file)));
+        std::fs::write(&file, format!("mac={}\naddress={}/24\n", v.mac, v.guest))
+            .map_err(|e| format!("{}: {e}", file.display()))?;
+        cmd.arg("-fw_cfg")
+            .arg(format!("name=opt/purebin/net,file={}", qemu_path(&file)));
         let host = match &v.name {
             Some(name) => {
                 eprintln!("[xtask] the kernel is {} ({})", name.host, v.guest);
@@ -309,11 +400,19 @@ fn qemu(records: &Records, cache_dir: &Path, fresh: bool, tmp: &Path, opts: &Opt
             None => v.guest.clone(),
         };
         for p in &ports {
-            let what = if p.name.is_empty() { format!("port {}", p.port) } else { format!("{} (port {})", p.name, p.port) };
+            let what = if p.name.is_empty() {
+                format!("port {}", p.port)
+            } else {
+                format!("{} (port {})", p.name, p.port)
+            };
             eprintln!("[xtask] {what} → http://{host}:{}/", p.port);
         }
     }
-    let remote = if records.has(".purebin_host_cache") { Some(remote_cache::get(cache_dir)?) } else { None };
+    let remote = if records.has(".purebin_host_cache") {
+        Some(remote_cache::get(cache_dir)?)
+    } else {
+        None
+    };
     let gvproxy = if outbound.is_empty() && remote.is_none() {
         None
     } else {
@@ -327,11 +426,18 @@ fn qemu(records: &Records, cache_dir: &Path, fresh: bool, tmp: &Path, opts: &Opt
             eprintln!("[xtask] the kernel may connect to: {}", outbound.join(", "));
         }
         let g = Gvproxy::start(tmp)?;
-        cmd.arg("-netdev").arg(format!("stream,id=net0,server=off,addr.type=unix,addr.path={}", qemu_path(&g.socket)));
+        cmd.arg("-netdev").arg(format!(
+            "stream,id=net0,server=off,addr.type=unix,addr.path={}",
+            qemu_path(&g.socket)
+        ));
         if let Some(r) = remote {
             let file = tmp.join("remote-cache");
-            std::fs::write(&file, r.grpc.to_string()).map_err(|e| format!("{}: {e}", file.display()))?;
-            cmd.arg("-fw_cfg").arg(format!("name=opt/purebin/remote-cache,file={}", qemu_path(&file)));
+            std::fs::write(&file, r.grpc.to_string())
+                .map_err(|e| format!("{}: {e}", file.display()))?;
+            cmd.arg("-fw_cfg").arg(format!(
+                "name=opt/purebin/remote-cache,file={}",
+                qemu_path(&file)
+            ));
         }
         cmd.args(["-device", "virtio-net-device,netdev=net0"]);
         Some(g)
@@ -374,12 +480,25 @@ impl Gvproxy {
         let bin = gvproxy().ok_or("the kernel connects out, which needs gvproxy: brew install podman (it comes with Podman)")?;
         let socket = tmp.join("gvproxy.sock");
         if socket.as_os_str().len() > 100 {
-            return Err(format!("{}: too long for a socket path (the temp dir is too deep)", socket.display()));
+            return Err(format!(
+                "{}: too long for a socket path (the temp dir is too deep)",
+                socket.display()
+            ));
         }
         let log = tmp.join("gvproxy.log");
-        let log_file = std::fs::File::create(&log).map_err(|e| format!("{}: {e}", log.display()))?;
+        let log_file =
+            std::fs::File::create(&log).map_err(|e| format!("{}: {e}", log.display()))?;
         let mut process = Command::new(&bin)
-            .args(["-subnet", "10.0.2.0/24", "-gatewayIP", "10.0.2.2", "-deviceIP", "10.0.2.15", "-hostIP", "10.0.2.100"])
+            .args([
+                "-subnet",
+                "10.0.2.0/24",
+                "-gatewayIP",
+                "10.0.2.2",
+                "-deviceIP",
+                "10.0.2.15",
+                "-hostIP",
+                "10.0.2.100",
+            ])
             .args(["-ssh-port", "-1"]) // no port on the Mac forwarded to the kernel's SSH
             .arg("-listen-qemu")
             .arg(format!("unix://{}", socket.display()))
@@ -416,11 +535,15 @@ impl Drop for Gvproxy {
 /// installer in `/opt/podman`), else one on the `PATH`.
 fn gvproxy() -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
-    ["/opt/homebrew/opt/podman/libexec/podman/gvproxy", "/usr/local/opt/podman/libexec/podman/gvproxy", "/opt/podman/bin/gvproxy"]
-        .iter()
-        .map(PathBuf::from)
-        .chain(std::env::split_paths(&path).map(|d| d.join("gvproxy")))
-        .find(|p| p.exists())
+    [
+        "/opt/homebrew/opt/podman/libexec/podman/gvproxy",
+        "/usr/local/opt/podman/libexec/podman/gvproxy",
+        "/opt/podman/bin/gvproxy",
+    ]
+    .iter()
+    .map(PathBuf::from)
+    .chain(std::env::split_paths(&path).map(|d| d.join("gvproxy")))
+    .find(|p| p.exists())
 }
 
 /// vmnet-helper (Homebrew, `nirs/vmnet-helper`; macOS 26+, no root)
@@ -442,14 +565,20 @@ struct Vmnet {
 impl Vmnet {
     /// Starts vmnet-helper on a free subnet; `None` if it isn't installed.
     fn start(tmp: &Path) -> Result<Option<Vmnet>, String> {
-        let Some(helper) = vmnet_helper() else { return Ok(None) };
+        let Some(helper) = vmnet_helper() else {
+            return Ok(None);
+        };
         let socket = tmp.join("vmnet.sock");
         if socket.as_os_str().len() > 100 {
-            return Err(format!("{}: too long for a socket path (the temp dir is too deep)", socket.display()));
+            return Err(format!(
+                "{}: too long for a socket path (the temp dir is too deep)",
+                socket.display()
+            ));
         }
         let (n, lock) = free_subnet()?;
         let log = tmp.join("vmnet-helper.log");
-        let log_file = std::fs::File::create(&log).map_err(|e| format!("{}: {e}", log.display()))?;
+        let log_file =
+            std::fs::File::create(&log).map_err(|e| format!("{}: {e}", log.display()))?;
         let mut child = Command::new(&helper)
             .arg("--socket")
             .arg(&socket)
@@ -466,17 +595,35 @@ impl Vmnet {
         stop::child(child.id());
         // Its first line, once the network is up: JSON with the MAC address.
         let mut line = String::new();
-        let _ = std::io::BufRead::read_line(&mut BufReader::new(child.stdout.take().unwrap()), &mut line);
+        let _ = std::io::BufRead::read_line(
+            &mut BufReader::new(child.stdout.take().unwrap()),
+            &mut line,
+        );
         let _ = std::fs::remove_file(&lock); // the interface itself now shows the subnet is taken
-        let mac = line.split("\"vmnet_mac_address\":\"").nth(1).and_then(|r| r.split('"').next()).map(str::to_string);
+        let mac = line
+            .split("\"vmnet_mac_address\":\"")
+            .nth(1)
+            .and_then(|r| r.split('"').next())
+            .map(str::to_string);
         let Some(mac) = mac else {
             let _ = child.kill();
             let _ = child.wait();
             stop::forget_child(child.id());
             let err = std::fs::read_to_string(&log).unwrap_or_default();
-            return Err(format!("vmnet-helper didn't start: {}", err.lines().find(|l| l.contains("ERROR")).unwrap_or(err.trim())));
+            return Err(format!(
+                "vmnet-helper didn't start: {}",
+                err.lines()
+                    .find(|l| l.contains("ERROR"))
+                    .unwrap_or(err.trim())
+            ));
         };
-        Ok(Some(Vmnet { helper: child, socket, mac, guest: format!("10.77.{n}.2"), name: None }))
+        Ok(Some(Vmnet {
+            helper: child,
+            socket,
+            mac,
+            guest: format!("10.77.{n}.2"),
+            name: None,
+        }))
     }
 }
 
@@ -490,17 +637,22 @@ impl Drop for Vmnet {
 
 /// vmnet-helper, if installed (Homebrew puts it in libexec).
 fn vmnet_helper() -> Option<PathBuf> {
-    ["/opt/homebrew/opt/vmnet-helper/libexec/vmnet-helper", "/usr/local/opt/vmnet-helper/libexec/vmnet-helper"]
-        .iter()
-        .map(PathBuf::from)
-        .find(|p| p.exists())
+    [
+        "/opt/homebrew/opt/vmnet-helper/libexec/vmnet-helper",
+        "/usr/local/opt/vmnet-helper/libexec/vmnet-helper",
+    ]
+    .iter()
+    .map(PathBuf::from)
+    .find(|p| p.exists())
 }
 
 /// A `10.77.<n>.0/24` no interface on the Mac uses, and a lock file that
 /// keeps another xtask from taking it while the helper starts (removed
 /// then; one older than a minute is stale).
 fn free_subnet() -> Result<(u8, PathBuf), String> {
-    let out = Command::new("ifconfig").output().map_err(|e| format!("ifconfig: {e}"))?;
+    let out = Command::new("ifconfig")
+        .output()
+        .map_err(|e| format!("ifconfig: {e}"))?;
     let used = String::from_utf8_lossy(&out.stdout).into_owned();
     let locks = root().join("target").join("purebin-vmnet");
     std::fs::create_dir_all(&locks).map_err(|e| format!("{}: {e}", locks.display()))?;
@@ -509,11 +661,18 @@ fn free_subnet() -> Result<(u8, PathBuf), String> {
             continue;
         }
         let lock = locks.join(n.to_string());
-        let stale = std::fs::metadata(&lock).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e > Duration::from_secs(60)));
+        let stale = std::fs::metadata(&lock)
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().is_ok_and(|e| e > Duration::from_secs(60)));
         if stale {
             let _ = std::fs::remove_file(&lock);
         }
-        if std::fs::OpenOptions::new().write(true).create_new(true).open(&lock).is_ok() {
+        if std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock)
+            .is_ok()
+        {
             return Ok((n, lock));
         }
     }
@@ -544,11 +703,18 @@ impl Records {
         for section in file.sections() {
             let Ok(name) = section.name() else { continue };
             if name.starts_with(".purebin_") {
-                let data = section.data().map_err(|e| format!("{}: {name}: {e}", kernel.display()))?;
+                let data = section
+                    .data()
+                    .map_err(|e| format!("{}: {name}: {e}", kernel.display()))?;
                 sections.insert(name.to_string(), data.to_vec());
             }
         }
-        Ok(Records { path: kernel.to_path_buf(), source_root, elf, sections })
+        Ok(Records {
+            path: kernel.to_path_buf(),
+            source_root,
+            elf,
+            sections,
+        })
     }
 
     /// True if the kernel declares any record of section `name`.
@@ -558,7 +724,10 @@ impl Records {
 
     /// The records of section `name`, each `size` bytes.
     fn of(&self, name: &str, size: usize) -> std::slice::ChunksExact<'_, u8> {
-        self.sections.get(name).map_or(&[][..], Vec::as_slice).chunks_exact(size)
+        self.sections
+            .get(name)
+            .map_or(&[][..], Vec::as_slice)
+            .chunks_exact(size)
     }
 }
 
@@ -576,7 +745,13 @@ fn field(b: &[u8]) -> String {
 /// is under it (a test's output mustn't depend on earlier runs), while
 /// what isn't filed under the identity (blobs, fetchers' records,
 /// labelled tools' records) is shared. True if it uses the cache.
-fn uses_cache(records: &Records, cache_dir: &Path, tmp: &Path, cmd: &mut Command, fresh: bool) -> Result<bool, String> {
+fn uses_cache(
+    records: &Records,
+    cache_dir: &Path,
+    tmp: &Path,
+    cmd: &mut Command,
+    fresh: bool,
+) -> Result<bool, String> {
     use sha2::{Digest, Sha256};
     if !records.has(".purebin_host_cache") {
         return Ok(false);
@@ -584,14 +759,20 @@ fn uses_cache(records: &Records, cache_dir: &Path, tmp: &Path, cmd: &mut Command
     let mut hash = Sha256::new();
     hash.update(&records.elf);
     if fresh {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
         hash.update(format!("\0test {} {}", now.as_nanos(), temp_name()).as_bytes());
     }
     let identity = hex(&hash.finalize());
     std::fs::create_dir_all(cache_dir).map_err(|e| format!("{}: {e}", cache_dir.display()))?;
     let file = tmp.join("identity");
-    std::fs::write(&file, format!("{identity}\n")).map_err(|e| format!("{}: {e}", file.display()))?;
-    cmd.arg("-fw_cfg").arg(format!("name=opt/purebin/identity,file={}", qemu_path(&file)));
+    std::fs::write(&file, format!("{identity}\n"))
+        .map_err(|e| format!("{}: {e}", file.display()))?;
+    cmd.arg("-fw_cfg").arg(format!(
+        "name=opt/purebin/identity,file={}",
+        qemu_path(&file)
+    ));
     Ok(true)
 }
 
@@ -607,7 +788,13 @@ struct HostPort {
 /// whether any host port will do, a NUL-padded name) in its
 /// `.purebin_host_ports` section, without duplicates.
 fn host_ports(records: &Records) -> Vec<HostPort> {
-    let mut ports: Vec<HostPort> = records.of(".purebin_host_ports", 32).map(|r| HostPort { port: u16::from_le_bytes([r[0], r[1]]), name: field(&r[4..]) }).collect();
+    let mut ports: Vec<HostPort> = records
+        .of(".purebin_host_ports", 32)
+        .map(|r| HostPort {
+            port: u16::from_le_bytes([r[0], r[1]]),
+            name: field(&r[4..]),
+        })
+        .collect();
     ports.sort_by_key(|p| p.port);
     ports.dedup_by_key(|p| p.port);
     ports
@@ -626,7 +813,10 @@ fn kernel_arg_names(records: &Records) -> Vec<String> {
 /// records of a 64-byte host name and a 2-byte port (6 of padding) in
 /// `.purebin_outbound`, as `host:port`.
 fn outbound_hosts(records: &Records) -> Vec<String> {
-    let mut hosts: Vec<String> = records.of(".purebin_outbound", 72).map(|r| format!("{}:{}", field(&r[..64]), u16::from_le_bytes([r[64], r[65]]))).collect();
+    let mut hosts: Vec<String> = records
+        .of(".purebin_outbound", 72)
+        .map(|r| format!("{}:{}", field(&r[..64]), u16::from_le_bytes([r[64], r[65]])))
+        .collect();
     hosts.sort();
     hosts.dedup();
     hosts
@@ -643,23 +833,44 @@ fn outbound_hosts(records: &Records) -> Vec<String> {
 fn host_dirs(records: &Records) -> Result<Vec<host_tree::Dir>, String> {
     let mut dirs: Vec<host_tree::Dir> = Vec::new();
     for rec in records.of(".purebin_host_dirs", 1344) {
-        let (file, path, tag) = (field(&rec[..256]), field(&rec[256..512]), field(&rec[512..544]));
+        let (file, path, tag) = (
+            field(&rec[..256]),
+            field(&rec[256..512]),
+            field(&rec[512..544]),
+        );
         // `file!()` is relative to the workspace root.
         let base = &records.source_root;
         let dir = base.join(&file).parent().unwrap_or(base).join(&path);
-        let dir = dir.canonicalize().map_err(|e| format!("host_dir!(\"{path}\"): {}: {e}", dir.display()))?;
+        let dir = dir
+            .canonicalize()
+            .map_err(|e| format!("host_dir!(\"{path}\"): {}: {e}", dir.display()))?;
         if !dir.is_dir() {
-            return Err(format!("host_dir!(\"{path}\"): {} is not a directory", dir.display()));
+            return Err(format!(
+                "host_dir!(\"{path}\"): {} is not a directory",
+                dir.display()
+            ));
         }
-        let parts = |b: &[u8]| -> Vec<Vec<u8>> { b.split(|&c| c == 0).take_while(|p| !p.is_empty()).map(<[u8]>::to_vec).collect() };
+        let parts = |b: &[u8]| -> Vec<Vec<u8>> {
+            b.split(|&c| c == 0)
+                .take_while(|p| !p.is_empty())
+                .map(<[u8]>::to_vec)
+                .collect()
+        };
         let argv = parts(&rec[544..1056]);
         let lister = (!argv.is_empty()).then(|| host_tree::Lister {
-            argv: argv.into_iter().map(|a| String::from_utf8_lossy(&a).into_owned()).collect(),
+            argv: argv
+                .into_iter()
+                .map(|a| String::from_utf8_lossy(&a).into_owned())
+                .collect(),
             path_prefix: field(&rec[1056..1088]).into_bytes(),
             relist: parts(&rec[1088..1344]),
         });
         if !dirs.iter().any(|d| d.tag == tag) {
-            dirs.push(host_tree::Dir { path: dir, tag, lister });
+            dirs.push(host_tree::Dir {
+                path: dir,
+                tag,
+                lister,
+            });
         }
     }
     Ok(dirs)
@@ -679,7 +890,9 @@ fn traced_syscall(line: &str) -> Option<&str> {
     let end = rest.find(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'))?;
     let (name, after) = rest.split_at(end);
     let is_call = after.starts_with('#') && after[1..].starts_with(|c: char| c.is_ascii_digit());
-    let is_resume = [" woken", " timed out"].iter().any(|w| after.starts_with(w));
+    let is_resume = [" woken", " timed out"]
+        .iter()
+        .any(|w| after.starts_with(w));
     (!name.is_empty() && (is_call || is_resume)).then_some(name)
 }
 
@@ -700,10 +913,11 @@ fn run(arg: &str, trace: bool, opts: &Options) -> ExitCode {
     if let Err(e) = user_bins::build_all() {
         return fail(&e);
     }
-    let kernel = match build(&program, trace, opts).and_then(|k| Records::read(&k, program.source_root())) {
-        Ok(k) => k,
-        Err(e) => return fail(&e),
-    };
+    let kernel =
+        match build(&program, trace, opts).and_then(|k| Records::read(&k, program.source_root())) {
+            Ok(k) => k,
+            Err(e) => return fail(&e),
+        };
     // The same check as `test`, for kernels that aren't tests.
     match check_no_fp(&kernel) {
         Ok(Some(problem)) => eprintln!("[xtask] warning: {problem}"),
@@ -733,7 +947,10 @@ fn run(arg: &str, trace: bool, opts: &Options) -> ExitCode {
     }
     match boot.exit_code {
         Some(code) => ExitCode::from(code as u8),
-        None => fail(&format!("QEMU ended without an exit code from the kernel ({:?})", boot.status)),
+        None => fail(&format!(
+            "QEMU ended without an exit code from the kernel ({:?})",
+            boot.status
+        )),
     }
 }
 
@@ -757,7 +974,11 @@ struct TempDir(PathBuf);
 /// unique also between tests running at once in this process.
 fn temp_name() -> String {
     static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    format!(".xtask-{}-{}", std::process::id(), COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    format!(
+        ".xtask-{}-{}",
+        std::process::id(),
+        COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )
 }
 
 impl TempDir {
@@ -786,7 +1007,12 @@ impl Drop for TempDir {
 /// Exported files: the kernel announces where each one is in guest memory,
 /// writes its exit marker and waits. We then copy the bytes out over QMP
 /// (`pmemsave`) and quit QEMU (see `purebin_machine::console::FILE_MARKER`).
-fn boot(records: &Records, test: Option<Duration>, opts: &Options, mut on_line: impl FnMut(String)) -> Result<Boot, String> {
+fn boot(
+    records: &Records,
+    test: Option<Duration>,
+    opts: &Options,
+    mut on_line: impl FnMut(String),
+) -> Result<Boot, String> {
     let tmp = TempDir::new()?;
     let socket = tmp.0.join("qmp.sock");
     // The action cache: the project's, for a test with an identity of its
@@ -794,12 +1020,15 @@ fn boot(records: &Records, test: Option<Duration>, opts: &Options, mut on_line: 
     let cache_dir = root().join("target").join("purebin-cache");
     nix_prefetch(records, &cache_dir)?;
     let (mut cmd, _networks) = qemu(records, &cache_dir, test.is_some(), &tmp.0, opts)?;
-    cmd.arg("-qmp").arg(format!("unix:{},server=on,wait=off", socket.display()));
+    cmd.arg("-qmp")
+        .arg(format!("unix:{},server=on,wait=off", socket.display()));
     cmd.stderr(Stdio::piped());
     if test.is_some() {
         cmd.stdin(Stdio::null()).stdout(Stdio::piped());
     }
-    let mut child = cmd.spawn().map_err(|e| format!("could not start QEMU: {e}"))?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("could not start QEMU: {e}"))?;
     stop::child(child.id());
 
     // Drain stdout on a thread so QEMU never blocks on a full pipe.
@@ -819,7 +1048,10 @@ fn boot(records: &Records, test: Option<Duration>, opts: &Options, mut on_line: 
     let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
     let watchdog = test.map(|t| {
         std::thread::spawn(move || {
-            let timed_out = matches!(done_rx.recv_timeout(t), Err(std::sync::mpsc::RecvTimeoutError::Timeout));
+            let timed_out = matches!(
+                done_rx.recv_timeout(t),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            );
             if timed_out {
                 kill();
             }
@@ -831,23 +1063,26 @@ fn boot(records: &Records, test: Option<Duration>, opts: &Options, mut on_line: 
     let mut exit_code = None;
     let mut exports = Exports::new();
     let mut export_error = None;
-    kernel_stream::read(BufReader::new(child.stderr.take().unwrap()), |event| match event {
-        Event::Line(text) => on_line(text),
-        Event::File { path, region } => announced.push((path, region)),
-        Event::Exit(code) => {
-            exit_code = Some(code);
-            // The kernel waits for us if it announced files.
-            if !announced.is_empty() {
-                match fetch_exports(&socket, &tmp.0, &announced) {
-                    Ok(e) => exports = e,
-                    Err(e) => {
-                        export_error = Some(format!("could not copy exported files: {e}"));
-                        kill();
+    kernel_stream::read(
+        BufReader::new(child.stderr.take().unwrap()),
+        |event| match event {
+            Event::Line(text) => on_line(text),
+            Event::File { path, region } => announced.push((path, region)),
+            Event::Exit(code) => {
+                exit_code = Some(code);
+                // The kernel waits for us if it announced files.
+                if !announced.is_empty() {
+                    match fetch_exports(&socket, &tmp.0, &announced) {
+                        Ok(e) => exports = e,
+                        Err(e) => {
+                            export_error = Some(format!("could not copy exported files: {e}"));
+                            kill();
+                        }
                     }
                 }
             }
-        }
-    });
+        },
+    );
     let status = child.wait();
     stop::forget_child(child.id());
     let status = status.map_err(|e| e.to_string())?;
@@ -857,7 +1092,9 @@ fn boot(records: &Records, test: Option<Duration>, opts: &Options, mut on_line: 
         exit_code,
         exports,
         export_error,
-        stdout: out_thread.map(|t| t.join().unwrap_or_default()).unwrap_or_default(),
+        stdout: out_thread
+            .map(|t| t.join().unwrap_or_default())
+            .unwrap_or_default(),
         status: (!timed_out).then_some(status),
     })
 }
@@ -883,14 +1120,29 @@ fn nix_prefetch(records: &Records, cache: &Path) -> Result<(), String> {
         std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
     }
     let fetch = |url: &str| -> Result<Vec<u8>, String> {
-        let out = Command::new("curl").args(["-fsSL", url]).output().map_err(|e| format!("curl: {e}"))?;
-        if out.status.success() { Ok(out.stdout) } else { Err(format!("curl {url}: {}", String::from_utf8_lossy(&out.stderr).trim())) }
+        let out = Command::new("curl")
+            .args(["-fsSL", url])
+            .output()
+            .map_err(|e| format!("curl: {e}"))?;
+        if out.status.success() {
+            Ok(out.stdout)
+        } else {
+            Err(format!(
+                "curl {url}: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))
+        }
     };
     let write = |path: PathBuf, data: &[u8]| -> Result<(), String> {
         let tmp = path.with_file_name(temp_name());
-        std::fs::write(&tmp, data).and_then(|_| std::fs::rename(&tmp, &path)).map_err(|e| format!("{}: {e}", path.display()))
+        std::fs::write(&tmp, data)
+            .and_then(|_| std::fs::rename(&tmp, &path))
+            .map_err(|e| format!("{}: {e}", path.display()))
     };
-    let mut todo: Vec<String> = records.of(".purebin_nix_prefetch", 128).map(|r| field(r).trim_start_matches("/nix/store/").to_string()).collect();
+    let mut todo: Vec<String> = records
+        .of(".purebin_nix_prefetch", 128)
+        .map(|r| field(r).trim_start_matches("/nix/store/").to_string())
+        .collect();
     let mut seen = std::collections::HashSet::new();
     let mut fetched = 0;
     // The entries the kernel will look up.
@@ -903,11 +1155,19 @@ fn nix_prefetch(records: &Records, cache: &Path) -> Result<(), String> {
         // under a record named from its URL (`purebin_fetch::download::Hash::Checked`).
         let url = format!("https://cache.nixos.org/{}.narinfo", &base[..32]);
         let key = hex(&Sha256::digest(url.as_bytes()));
-        let record = ac.join(hex(&Sha256::digest(format!("file\0checked\0{key}").as_bytes())));
+        let record = ac.join(hex(&Sha256::digest(
+            format!("file\0checked\0{key}").as_bytes(),
+        )));
         // A record names its blob and size (`blob <sha256> <size>`).
-        let cached = std::fs::read_to_string(&record).ok().and_then(|r| match r.strip_prefix("blob ")?.split_whitespace().collect::<Vec<_>>()[..] {
-            [blob, _size] => std::fs::read(cas.join(blob)).ok(),
-            _ => None,
+        let cached = std::fs::read_to_string(&record).ok().and_then(|r| {
+            match r
+                .strip_prefix("blob ")?
+                .split_whitespace()
+                .collect::<Vec<_>>()[..]
+            {
+                [blob, _size] => std::fs::read(cas.join(blob)).ok(),
+                _ => None,
+            }
         });
         let record_name = format!("ac/{}", record.file_name().unwrap().to_string_lossy());
         let narinfo = match cached {
@@ -925,25 +1185,45 @@ fn nix_prefetch(records: &Records, cache: &Path) -> Result<(), String> {
         entries.push(format!("cas/{}", hex(&Sha256::digest(&narinfo))));
         let text = String::from_utf8_lossy(&narinfo);
         let field = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)).map(str::trim);
-        todo.extend(field("References:").unwrap_or("").split_whitespace().map(String::from));
+        todo.extend(
+            field("References:")
+                .unwrap_or("")
+                .split_whitespace()
+                .map(String::from),
+        );
         // The NAR: compressed (FileHash), a download pinned by SHA-256
         // with a record naming its blob; or already decompressed by the
         // kernel (NarHash), the blob itself.
-        let hash = |f: &str| field(f).and_then(|h| h.strip_prefix("sha256:")).and_then(nix_base32).map(|h| hex(&h));
-        let (Some(file), Some(nar), Some(nar_url)) = (hash("FileHash:"), hash("NarHash:"), field("URL:")) else {
+        let hash = |f: &str| {
+            field(f)
+                .and_then(|h| h.strip_prefix("sha256:"))
+                .and_then(nix_base32)
+                .map(|h| hex(&h))
+        };
+        let (Some(file), Some(nar), Some(nar_url)) =
+            (hash("FileHash:"), hash("NarHash:"), field("URL:"))
+        else {
             return Err(format!("{url}: no FileHash, NarHash or URL"));
         };
-        let file_record = ac.join(hex(&Sha256::digest(format!("file\0sha256\0{file}").as_bytes())));
+        let file_record = ac.join(hex(&Sha256::digest(
+            format!("file\0sha256\0{file}").as_bytes(),
+        )));
         let unpacked = remote.has(&format!("cas/{nar}"))?;
         if !(file_record.exists() && cas.join(&file).exists()) && !unpacked {
             eprintln!("[xtask] fetching /nix/store/{base} for the kernel's cache");
             let data = fetch(&format!("https://cache.nixos.org/{nar_url}"))?;
             write(cas.join(&file), &data)?;
-            write(file_record, format!("blob {file} {}\n", data.len()).as_bytes())?;
+            write(
+                file_record,
+                format!("blob {file} {}\n", data.len()).as_bytes(),
+            )?;
             fetched += 1;
         }
         if !unpacked {
-            entries.push(format!("ac/{}", hex(&Sha256::digest(format!("file\0sha256\0{file}").as_bytes()))));
+            entries.push(format!(
+                "ac/{}",
+                hex(&Sha256::digest(format!("file\0sha256\0{file}").as_bytes()))
+            ));
             entries.push(format!("cas/{file}"));
         }
     }
@@ -952,7 +1232,10 @@ fn nix_prefetch(records: &Records, cache: &Path) -> Result<(), String> {
         remote.put(e, &data)?;
     }
     if fetched > 0 {
-        eprintln!("[xtask] fetched {fetched} files of {} store paths for the kernel's cache", seen.len());
+        eprintln!(
+            "[xtask] fetched {fetched} files of {} store paths for the kernel's cache",
+            seen.len()
+        );
     }
     Ok(())
 }
@@ -977,7 +1260,11 @@ fn nix_base32(s: &str) -> Option<[u8; 32]> {
 }
 
 /// Copies announced files out of guest memory, then quits QEMU.
-fn fetch_exports(socket: &Path, tmp: &Path, announced: &[(String, Option<kernel_stream::Region>)]) -> Result<Exports, String> {
+fn fetch_exports(
+    socket: &Path,
+    tmp: &Path,
+    announced: &[(String, Option<kernel_stream::Region>)],
+) -> Result<Exports, String> {
     let mut qmp = qmp::Qmp::connect(socket)?;
     let mut exports = Exports::new();
     for (i, (path, region)) in announced.iter().enumerate() {
@@ -1012,13 +1299,23 @@ fn save_exports(name: &str, exports: &Exports) -> Vec<String> {
     let mut lines = Vec::new();
     for (path, data) in exports {
         let Some(data) = data else {
-            lines.push(format!("exported {path}: the file didn't exist when the program ended"));
+            lines.push(format!(
+                "exported {path}: the file didn't exist when the program ended"
+            ));
             continue;
         };
         let dest = dir.join(path.trim_start_matches('/'));
-        let saved = dest.parent().map(std::fs::create_dir_all).unwrap_or(Ok(())).and_then(|_| std::fs::write(&dest, data));
+        let saved = dest
+            .parent()
+            .map(std::fs::create_dir_all)
+            .unwrap_or(Ok(()))
+            .and_then(|_| std::fs::write(&dest, data));
         match saved {
-            Ok(()) => lines.push(format!("exported {path} ({} bytes) -> {}", data.len(), relative(&dest))),
+            Ok(()) => lines.push(format!(
+                "exported {path} ({} bytes) -> {}",
+                data.len(),
+                relative(&dest)
+            )),
             Err(e) => lines.push(format!("exported {path}: could not save: {e}")),
         }
     }
@@ -1032,7 +1329,10 @@ fn hex(b: &[u8]) -> String {
 
 /// `path` relative to the repository, if it's in it.
 fn relative(path: &Path) -> String {
-    path.strip_prefix(root()).unwrap_or(path).display().to_string()
+    path.strip_prefix(root())
+        .unwrap_or(path)
+        .display()
+        .to_string()
 }
 
 /// Every file under `dir`, as paths relative to it.
@@ -1040,10 +1340,16 @@ fn files_under(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![PathBuf::new()];
     while let Some(rel) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(dir.join(&rel)) else { continue };
+        let Ok(entries) = std::fs::read_dir(dir.join(&rel)) else {
+            continue;
+        };
         for e in entries.flatten() {
             let r = rel.join(e.file_name());
-            if e.path().is_dir() { stack.push(r) } else { out.push(r) }
+            if e.path().is_dir() {
+                stack.push(r)
+            } else {
+                out.push(r)
+            }
         }
     }
     out.sort();
@@ -1072,7 +1378,11 @@ fn check_exports(name: &str, exports: &Exports) -> Vec<String> {
 }
 
 fn describe_difference(guest: &str, expected: &[u8], actual: &[u8], saved_in: &Path) -> String {
-    let first = expected.iter().zip(actual).position(|(a, b)| a != b).unwrap_or(expected.len().min(actual.len()));
+    let first = expected
+        .iter()
+        .zip(actual)
+        .position(|(a, b)| a != b)
+        .unwrap_or(expected.len().min(actual.len()));
     let mut msg = format!(
         "{guest} differs: {} bytes, expected {}; first difference at byte {first}; actual saved in {}",
         actual.len(),
@@ -1110,11 +1420,20 @@ fn test(names: &[&str], opts: &Options) -> ExitCode {
     // The ready-made handler list (`purebin_machine::ready`) names real handlers.
     let checked = Command::new(std::env::var("CARGO").unwrap_or("cargo".into()))
         .current_dir(root())
-        .args(["build", "--quiet", "--package", "purebin-all", "--target", TARGET])
+        .args([
+            "build",
+            "--quiet",
+            "--package",
+            "purebin-all",
+            "--target",
+            TARGET,
+        ])
         .status()
         .is_ok_and(|s| s.success());
     if !checked {
-        println!("FAIL purebin-all: the ready-made handler list (crates/purebin-machine/src/ready_list.rs) names a handler that doesn't exist");
+        println!(
+            "FAIL purebin-all: the ready-made handler list (crates/purebin-machine/src/ready_list.rs) names a handler that doesn't exist"
+        );
         return ExitCode::FAILURE;
     }
 
@@ -1122,12 +1441,22 @@ fn test(names: &[&str], opts: &Options) -> ExitCode {
     // xtask's own (host directories' trees).
     let graph = Command::new(std::env::var("CARGO").unwrap_or("cargo".into()))
         .current_dir(root())
-        .args(["test", "--quiet", "--package", "purebin-graph", "--package", "xtask"])
+        .args([
+            "test",
+            "--quiet",
+            "--package",
+            "purebin-graph",
+            "--package",
+            "xtask",
+        ])
         .output();
     match graph {
         Ok(out) if out.status.success() => {}
         Ok(out) => {
-            println!("FAIL host tests (cargo test -p purebin-graph -p xtask)\n{}", indent(&String::from_utf8_lossy(&out.stdout)));
+            println!(
+                "FAIL host tests (cargo test -p purebin-graph -p xtask)\n{}",
+                indent(&String::from_utf8_lossy(&out.stdout))
+            );
             return ExitCode::FAILURE;
         }
         Err(e) => {
@@ -1138,39 +1467,53 @@ fn test(names: &[&str], opts: &Options) -> ExitCode {
 
     // Every kernel first, one after another (cargo would make parallel
     // builds wait for each other anyway).
-    let kernels: Vec<Result<PathBuf, String>> = names.iter().map(|n| Program::find(n).and_then(|p| build(&p, false, opts))).collect();
+    let kernels: Vec<Result<PathBuf, String>> = names
+        .iter()
+        .map(|n| Program::find(n).and_then(|p| build(&p, false, opts)))
+        .collect();
     // Then up to TEST_JOBS boots at once: each test has its own QEMU,
     // temp dir and cache. Results are printed in the names' order, each as
     // soon as the ones before it are known.
-    let jobs = std::thread::available_parallelism().map_or(4, |n| n.get()).min(TEST_JOBS);
+    let jobs = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(TEST_JOBS);
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let results: std::sync::Mutex<(Vec<Option<Result<(), String>>>, usize)> = std::sync::Mutex::new((vec![None; names.len()], 0));
+    let results: std::sync::Mutex<(Vec<Option<Result<(), String>>>, usize)> =
+        std::sync::Mutex::new((vec![None; names.len()], 0));
     let failed = std::sync::atomic::AtomicUsize::new(0);
     std::thread::scope(|s| {
         for _ in 0..jobs {
-            s.spawn(|| loop {
-                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let Some(name) = names.get(i) else { break };
-                let result = kernels[i].clone().and_then(|kernel| test_one(name, &kernel, opts));
-                let mut r = results.lock().unwrap();
-                r.0[i] = Some(result);
-                while let Some(Some(result)) = r.0.get(r.1) {
-                    let name = &names[r.1];
-                    match result {
-                        Ok(()) => println!("PASS {name}"),
-                        Err(e) => {
-                            failed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            println!("FAIL {name}\n{}", indent(e));
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(name) = names.get(i) else { break };
+                    let result = kernels[i]
+                        .clone()
+                        .and_then(|kernel| test_one(name, &kernel, opts));
+                    let mut r = results.lock().unwrap();
+                    r.0[i] = Some(result);
+                    while let Some(Some(result)) = r.0.get(r.1) {
+                        let name = &names[r.1];
+                        match result {
+                            Ok(()) => println!("PASS {name}"),
+                            Err(e) => {
+                                failed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                println!("FAIL {name}\n{}", indent(e));
+                            }
                         }
+                        r.1 += 1;
                     }
-                    r.1 += 1;
                 }
             });
         }
     });
     let failed = failed.into_inner();
     println!("{} passed, {failed} failed", names.len() - failed);
-    if failed == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+    if failed == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
 }
 
 /// How many tests boot at once, at most (and no more than the host's CPUs).
@@ -1178,16 +1521,24 @@ const TEST_JOBS: usize = 8;
 
 fn test_one(name: &str, kernel: &Path, opts: &Options) -> Result<(), String> {
     let dir = root().join("programs").join(name);
-    let expected = std::fs::read(dir.join("expected.txt")).map_err(|e| format!("expected.txt: {e}"))?;
+    let expected =
+        std::fs::read(dir.join("expected.txt")).map_err(|e| format!("expected.txt: {e}"))?;
     let expected_exit: i32 = match std::fs::read_to_string(dir.join("expected_exit")) {
-        Ok(s) => s.trim().parse().map_err(|e| format!("expected_exit: {e}"))?,
+        Ok(s) => s
+            .trim()
+            .parse()
+            .map_err(|e| format!("expected_exit: {e}"))?,
         Err(_) => 0,
     };
 
     let kernel = Records::read(kernel, root())?;
     let symbols = symbols::Symbols::new(&kernel.elf, &dir);
     let mut stderr = String::new();
-    let timeout = if outbound_hosts(&kernel).is_empty() { TEST_TIMEOUT } else { TEST_TIMEOUT_ONLINE };
+    let timeout = if outbound_hosts(&kernel).is_empty() {
+        TEST_TIMEOUT
+    } else {
+        TEST_TIMEOUT_ONLINE
+    };
     let boot = boot(&kernel, Some(timeout), opts, |text| {
         stderr += &symbols.annotate(&text);
         stderr += "\n";
@@ -1200,7 +1551,9 @@ fn test_one(name: &str, kernel: &Path, opts: &Options) -> Result<(), String> {
     let mut problems = Vec::new();
     match (status, exit_code) {
         (None, _) => problems.push(format!("timed out after {}s", timeout.as_secs())),
-        (Some(s), None) => problems.push(format!("QEMU ended without an exit code from the kernel ({s})")),
+        (Some(s), None) => problems.push(format!(
+            "QEMU ended without an exit code from the kernel ({s})"
+        )),
         (Some(_), Some(code)) if code != expected_exit => {
             problems.push(format!("exit code {code}, expected {expected_exit}"))
         }
@@ -1232,7 +1585,11 @@ fn test_one(name: &str, kernel: &Path, opts: &Options) -> Result<(), String> {
 /// Kernel functions allowed to use FP/SIMD registers: the thread switch
 /// saves and restores them (`crates/purebin-machine/src/thread.rs`), and SHA-256 with the
 /// CPU's instructions, always called inside `simd::with` (`hash.rs`).
-const FP_ALLOWED: &[&str] = &["__purebin_fp_save", "__purebin_fp_load", "__purebin_sha256_blocks"];
+const FP_ALLOWED: &[&str] = &[
+    "__purebin_fp_save",
+    "__purebin_fp_load",
+    "__purebin_sha256_blocks",
+];
 
 /// The kernel must not touch FP/SIMD registers: traps don't save them, so
 /// kernel code using them would corrupt the program's (see CLAUDE.md,
@@ -1243,7 +1600,8 @@ const FP_ALLOWED: &[&str] = &["__purebin_fp_save", "__purebin_fp_load", "__pureb
 /// `x111`) and loads/stores of vector registers (op0 = `x1x0` with V = 1).
 fn check_no_fp(kernel: &Records) -> Result<Option<String>, String> {
     use object::{Object, ObjectSection, ObjectSymbol, SectionKind, SymbolKind};
-    let file = object::File::parse(&*kernel.elf).map_err(|e| format!("{}: {e}", kernel.path.display()))?;
+    let file =
+        object::File::parse(&*kernel.elf).map_err(|e| format!("{}: {e}", kernel.path.display()))?;
     let mut funcs: Vec<(u64, &str)> = file
         .symbols()
         .filter(|s| matches!(s.kind(), SymbolKind::Text | SymbolKind::Unknown) && s.is_definition())
@@ -1261,7 +1619,10 @@ fn check_no_fp(kernel: &Records) -> Result<Option<String>, String> {
                 continue;
             }
             let addr = section.address() + 4 * i as u64;
-            let func = funcs.partition_point(|f| f.0 <= addr).checked_sub(1).map_or("?", |i| funcs[i].1);
+            let func = funcs
+                .partition_point(|f| f.0 <= addr)
+                .checked_sub(1)
+                .map_or("?", |i| funcs[i].1);
             if !FP_ALLOWED.contains(&func) {
                 *found.entry(symbols::demangle(func)).or_default() += 1;
             }
@@ -1270,7 +1631,11 @@ fn check_no_fp(kernel: &Records) -> Result<Option<String>, String> {
     if found.is_empty() {
         return Ok(None);
     }
-    let shown: Vec<String> = found.iter().take(10).map(|(f, n)| format!("{f} ({n} instructions)")).collect();
+    let shown: Vec<String> = found
+        .iter()
+        .take(10)
+        .map(|(f, n)| format!("{f} ({n} instructions)"))
+        .collect();
     Ok(Some(format!(
         "kernel code uses FP/SIMD registers, which traps don't save ({} functions)\n  {}\n\
          Find them with `llvm-objdump -d`; a dependency may need its software backend forced.",
@@ -1285,18 +1650,29 @@ fn check_no_fp(kernel: &Records) -> Result<Option<String>, String> {
 /// type, `<purebin_posix::fd::Fds as ...>::read`, or a generic argument): what a kernel doesn't use must not be
 /// linked in (a subsystem is in a kernel only if it creates one).
 fn check_absent(dir: &Path, kernel: &Records) -> Result<Option<String>, String> {
-    let Ok(list) = std::fs::read_to_string(dir.join("expected_absent")) else { return Ok(None) };
-    let prefixes: Vec<&str> =
-        list.lines().map(|l| l.split('#').next().unwrap().trim()).filter(|l| !l.is_empty()).collect();
-    let mut found: Vec<String> =
-        symbols::all_names(&kernel.elf).into_iter().filter(|n| prefixes.iter().any(|p| n.contains(p))).collect();
+    let Ok(list) = std::fs::read_to_string(dir.join("expected_absent")) else {
+        return Ok(None);
+    };
+    let prefixes: Vec<&str> = list
+        .lines()
+        .map(|l| l.split('#').next().unwrap().trim())
+        .filter(|l| !l.is_empty())
+        .collect();
+    let mut found: Vec<String> = symbols::all_names(&kernel.elf)
+        .into_iter()
+        .filter(|n| prefixes.iter().any(|p| n.contains(p)))
+        .collect();
     found.sort();
     found.dedup();
     if found.is_empty() {
         return Ok(None);
     }
     let shown: Vec<&str> = found.iter().take(10).map(|s| s.as_str()).collect();
-    let more = if found.len() > 10 { format!("\n  ... and {} more", found.len() - 10) } else { String::new() };
+    let more = if found.len() > 10 {
+        format!("\n  ... and {} more", found.len() - 10)
+    } else {
+        String::new()
+    };
     Ok(Some(format!(
         "kernel links code it shouldn't ({} symbols match expected_absent)\n  {}{more}\n\
          Something the kernel uses refers to them; find what with `llvm-objdump -d` or by removing references.",
@@ -1307,10 +1683,14 @@ fn check_absent(dir: &Path, kernel: &Records) -> Result<Option<String>, String> 
 
 fn new(name: &str, source: &Path) -> ExitCode {
     let valid = !name.is_empty()
-        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
         && name.starts_with(|c: char| c.is_ascii_lowercase());
     if !valid {
-        return fail("program name must be lowercase letters, digits and dashes, starting with a letter");
+        return fail(
+            "program name must be lowercase letters, digits and dashes, starting with a letter",
+        );
     }
     let dir = root().join("programs").join(name);
     if dir.exists() {
@@ -1318,7 +1698,9 @@ fn new(name: &str, source: &Path) -> ExitCode {
     }
     // The binary is built from its source (`bin/` isn't in the repository).
     if source.extension().is_none_or(|e| e != "c") {
-        return fail("give a C source (.c); for other languages write programs/<name>/user/ (a Cargo project, or anything with a build.sh), and take existing programs from the Nix store (see README.md)");
+        return fail(
+            "give a C source (.c); for other languages write programs/<name>/user/ (a Cargo project, or anything with a build.sh), and take existing programs from the Nix store (see README.md)",
+        );
     }
     let c_source = match std::fs::read(source) {
         Ok(b) => b,
@@ -1342,13 +1724,18 @@ fn new(name: &str, source: &Path) -> ExitCode {
     }
 
     let files: [(&str, String); 3] = [
-        ("Cargo.toml", format!(
-            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+        (
+            "Cargo.toml",
+            format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
              [dependencies]\npurebin-machine = {{ path = \"../../crates/purebin-machine\" }}\n\
              purebin-posix = {{ path = \"../../crates/purebin-posix\" }}\n"
-        )),
-        ("src/main.rs", format!(
-            "//! Kernel for `{bin_name}`. See NOTES.md for the shortcuts taken.\n\n\
+            ),
+        ),
+        (
+            "src/main.rs",
+            format!(
+                "//! Kernel for `{bin_name}`. See NOTES.md for the shortcuts taken.\n\n\
              #![no_std]\n#![no_main]\n\n\
              use purebin_machine::Kernel;\n\
              \n\
@@ -1361,13 +1748,17 @@ fn new(name: &str, source: &Path) -> ExitCode {
              // WRITE => purebin_posix::console::write,\n    \
              }});\n    \
              k.exit_code(p); // the kernel's output: the program's exit status\n}}\n"
-        )),
-        ("NOTES.md", format!(
-            "# {name}\n\nKernel for `bin/{bin_name}`.\n\n\
+            ),
+        ),
+        (
+            "NOTES.md",
+            format!(
+                "# {name}\n\nKernel for `bin/{bin_name}`.\n\n\
              ## Shortcuts taken\n\n- (none yet)\n\n\
              ## Where the binary comes from\n\n`user/{bin_name}.c`, built by xtask with zig when it changed (`bin/`\n\
              isn't in the repository).\n"
-        )),
+            ),
+        ),
     ];
     let result = (|| -> std::io::Result<()> {
         std::fs::create_dir_all(dir.join("src"))?;
@@ -1379,7 +1770,9 @@ fn new(name: &str, source: &Path) -> ExitCode {
     if let Err(e) = result {
         return fail(&e.to_string());
     }
-    println!("created programs/{name}/ with src/main.rs, user/{bin_name}.c (built: bin/{bin_name}), NOTES.md");
+    println!(
+        "created programs/{name}/ with src/main.rs, user/{bin_name}.c (built: bin/{bin_name}), NOTES.md"
+    );
     println!("next: cargo xtask run {name}   (stops at the first unimplemented syscall)");
     println!("also add, as needed:");
     println!("  programs/{name}/expected.txt   exact stdout, for `cargo xtask test`");

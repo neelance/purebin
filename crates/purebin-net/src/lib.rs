@@ -55,19 +55,21 @@
 extern crate alloc;
 
 use alloc::boxed::Box;
-use alloc::format;
-use alloc::string::String;
 use alloc::collections::{BTreeMap, VecDeque};
+use alloc::format;
 use alloc::rc::{Rc, Weak};
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, OnceCell, RefCell};
 
 use purebin_machine::args::{FdNum, UserPtr};
-use purebin_machine::handler;
-use purebin_machine::Process;
-use purebin_posix::fd::{EPOLLHUP, EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, O_RDWR, Open, OpenFile, S_IFSOCK, Stat, wait_ready};
-use purebin_posix::pipe::Chan;
 use purebin_machine::syscall::{Ctx, Errno};
+use purebin_machine::{Process, handler};
+use purebin_posix::fd::{
+    EPOLLHUP, EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, O_RDWR, Open, OpenFile, S_IFSOCK,
+    Stat, wait_ready,
+};
+use purebin_posix::pipe::Chan;
 
 /// Bytes a connection buffers per direction before writers block.
 pub const CAPACITY: usize = 256 << 10;
@@ -108,7 +110,10 @@ impl Addr {
         if b.len() < 16 {
             return Err(Errno::EINVAL);
         }
-        Ok(Addr { ip: [b[4], b[5], b[6], b[7]], port: u16::from_be_bytes([b[2], b[3]]) })
+        Ok(Addr {
+            ip: [b[4], b[5], b[6], b[7]],
+            port: u16::from_be_bytes([b[2], b[3]]),
+        })
     }
 
     fn sockaddr(self) -> [u8; 16] {
@@ -141,7 +146,11 @@ impl HostPort {
     pub const fn new(port: u16, name: &str) -> HostPort {
         assert!(port != 0, "host_port!: port 0");
         assert!(name.len() <= 28, "host_port!: a name of at most 28 bytes");
-        HostPort { port, _pad: 0, name: purebin_machine::record::padded(name) }
+        HostPort {
+            port,
+            _pad: 0,
+            name: purebin_machine::record::padded(name),
+        }
     }
 }
 
@@ -158,7 +167,11 @@ macro_rules! host_port {
         $crate::host_port!($port, "")
     };
     ($port:literal, $name:literal) => {{
-        ::purebin_machine::record!(".purebin_host_ports", $crate::HostPort, $crate::HostPort::new($port, $name))
+        ::purebin_machine::record!(
+            ".purebin_host_ports",
+            $crate::HostPort,
+            $crate::HostPort::new($port, $name)
+        )
     }};
 }
 
@@ -174,8 +187,15 @@ pub struct HostOutbound {
 
 impl HostOutbound {
     pub const fn new(host: &str, port: u16) -> HostOutbound {
-        assert!(!host.is_empty() && host.len() < 64, "outbound!: host name must be 1 to 63 bytes");
-        HostOutbound { host: purebin_machine::record::padded(host), port, _pad: [0; 6] }
+        assert!(
+            !host.is_empty() && host.len() < 64,
+            "outbound!: host name must be 1 to 63 bytes"
+        );
+        HostOutbound {
+            host: purebin_machine::record::padded(host),
+            port,
+            _pad: [0; 6],
+        }
     }
 
     fn host(&self) -> &str {
@@ -189,7 +209,11 @@ impl HostOutbound {
 #[macro_export]
 macro_rules! outbound {
     ($host:literal, $port:literal) => {{
-        ::purebin_machine::record!(".purebin_outbound", $crate::HostOutbound, $crate::HostOutbound::new($host, $port))
+        ::purebin_machine::record!(
+            ".purebin_outbound",
+            $crate::HostOutbound,
+            $crate::HostOutbound::new($host, $port)
+        )
     }};
 }
 
@@ -214,7 +238,12 @@ pub struct Net {
 impl Net {
     /// A namespace with no ports bound. Lives for the rest of the run.
     pub fn new() -> &'static Net {
-        Box::leak(Box::new(Net { ports: RefCell::new(BTreeMap::new()), next_ephemeral: Cell::new(32768), outbound: RefCell::default(), host: OnceCell::new() }))
+        Box::leak(Box::new(Net {
+            ports: RefCell::new(BTreeMap::new()),
+            next_ephemeral: Cell::new(32768),
+            outbound: RefCell::default(),
+            host: OnceCell::new(),
+        }))
     }
 
     /// Resolves `dest`'s name (gvproxy's DNS, through the network device) for
@@ -227,8 +256,15 @@ impl Net {
         let mut out = self.outbound.borrow_mut();
         if !out.iter().any(|o| o.host == dest.host()) {
             // An address is what it resolves to.
-            let ip = dest.host().parse::<core::net::Ipv4Addr>().ok().map(|ip| alloc::vec![ip.octets()]);
-            out.push(Outbound { host: dest.host(), ips: ip });
+            let ip = dest
+                .host()
+                .parse::<core::net::Ipv4Addr>()
+                .ok()
+                .map(|ip| alloc::vec![ip.octets()]);
+            out.push(Outbound {
+                host: dest.host(),
+                ips: ip,
+            });
         }
         drop(out);
         self.host.get_or_init(|| host::HostNet::new(self));
@@ -248,14 +284,26 @@ impl Net {
     /// the action cache) while it doesn't. Its tree is empty: the client
     /// reads the port, not files.
     pub fn serving(&'static self, port: u16, server: &'static dyn Server) -> &'static Serving {
-        Box::leak(Box::new(Serving { net: self, port, server, tree: RefCell::new(purebin_posix::fs::Tree::empty()) }))
+        Box::leak(Box::new(Serving {
+            net: self,
+            port,
+            server,
+            tree: RefCell::new(purebin_posix::fs::Tree::empty()),
+        }))
     }
 
     /// `root` with `/etc/hosts` (the allowed hosts' addresses), as a
     /// variable: ready once every name resolved (gvproxy's DNS, at boot).
     /// A tool's root or input: its runs execute once the names are known.
-    pub fn with_hosts(&'static self, root: purebin_posix::fs::Tree) -> &'static dyn purebin_posix::fs::Var {
-        Box::leak(Box::new(WithHosts { net: self, root, tree: OnceCell::new() }))
+    pub fn with_hosts(
+        &'static self,
+        root: purebin_posix::fs::Tree,
+    ) -> &'static dyn purebin_posix::fs::Var {
+        Box::leak(Box::new(WithHosts {
+            net: self,
+            root,
+            tree: OnceCell::new(),
+        }))
     }
 
     /// `/etc/hosts` lines for the allowed hosts that resolved.
@@ -263,7 +311,9 @@ impl Net {
         let mut out = Vec::new();
         for o in self.outbound.borrow().iter() {
             for ip in o.ips.iter().flatten() {
-                out.extend_from_slice(alloc::format!("{} {}\n", core::net::Ipv4Addr::from(*ip), o.host).as_bytes());
+                out.extend_from_slice(
+                    alloc::format!("{} {}\n", core::net::Ipv4Addr::from(*ip), o.host).as_bytes(),
+                );
             }
         }
         out
@@ -272,12 +322,20 @@ impl Net {
     /// The addresses `host` resolved to (empty if it didn't, or isn't allowed).
     #[doc(hidden)]
     pub fn ips_of(&self, host: &str) -> Vec<[u8; 4]> {
-        self.outbound.borrow().iter().filter(|o| o.host == host).flat_map(|o| o.ips.iter().flatten().copied()).collect()
+        self.outbound
+            .borrow()
+            .iter()
+            .filter(|o| o.host == host)
+            .flat_map(|o| o.ips.iter().flatten().copied())
+            .collect()
     }
 
     /// True if host `host`'s name resolved to `ip`.
     fn resolves_to(&self, host: &str, ip: [u8; 4]) -> bool {
-        self.outbound.borrow().iter().any(|o| o.host == host && o.ips.as_ref().is_some_and(|ips| ips.contains(&ip)))
+        self.outbound
+            .borrow()
+            .iter()
+            .any(|o| o.host == host && o.ips.as_ref().is_some_and(|ips| ips.contains(&ip)))
     }
 
     /// Lets connections from the host to `port` at the kernel's own
@@ -285,7 +343,9 @@ impl Net {
     /// [module docs](self)). Panics if the kernel wasn't started by xtask
     /// (no network device).
     pub fn reachable_from_host(&'static self, port: &'static HostPort) -> &'static Net {
-        self.host.get_or_init(|| host::HostNet::new(self)).add_port(port.port);
+        self.host
+            .get_or_init(|| host::HostNet::new(self))
+            .add_port(port.port);
         self
     }
 
@@ -312,15 +372,23 @@ impl Net {
         } else if self.port(addr.port).is_some() {
             return Err(Errno::EADDRINUSE);
         }
-        let port = Rc::new(Port { net: self, addr, listening: Cell::new(false), queue: RefCell::new(VecDeque::new()) });
-        self.ports.borrow_mut().insert(addr.port, Rc::downgrade(&port));
+        let port = Rc::new(Port {
+            net: self,
+            addr,
+            listening: Cell::new(false),
+            queue: RefCell::new(VecDeque::new()),
+        });
+        self.ports
+            .borrow_mut()
+            .insert(addr.port, Rc::downgrade(&port));
         Ok(port)
     }
 
     fn free_port(&self) -> Option<u16> {
         for _ in 32768..=60999 {
             let p = self.next_ephemeral.get();
-            self.next_ephemeral.set(if p >= 60999 { 32768 } else { p + 1 });
+            self.next_ephemeral
+                .set(if p >= 60999 { 32768 } else { p + 1 });
             if self.port(p).is_none() {
                 return Some(p);
             }
@@ -343,7 +411,10 @@ struct Port {
 impl Drop for Port {
     fn drop(&mut self) {
         let mut ports = self.net.ports.borrow_mut();
-        if ports.get(&self.addr.port).is_some_and(|w| w.strong_count() == 0) {
+        if ports
+            .get(&self.addr.port)
+            .is_some_and(|w| w.strong_count() == 0)
+        {
             ports.remove(&self.addr.port);
         }
     }
@@ -364,7 +435,22 @@ impl Stream {
     /// A connection between `a` and `b`: (a's end, b's end).
     fn pair(a: Addr, b: Addr) -> (Stream, Stream) {
         let (ab, ba) = (Chan::new(CAPACITY), Chan::new(CAPACITY));
-        (Stream { recv: ba.clone(), send: ab.clone(), local: a, peer: b, host: false }, Stream { recv: ab, send: ba, local: b, peer: a, host: false })
+        (
+            Stream {
+                recv: ba.clone(),
+                send: ab.clone(),
+                local: a,
+                peer: b,
+                host: false,
+            },
+            Stream {
+                recv: ab,
+                send: ba,
+                local: b,
+                peer: a,
+                host: false,
+            },
+        )
     }
 
     fn shutdown_read(&self) {
@@ -426,7 +512,11 @@ struct Socket {
 impl Socket {
     /// A new socket's open file; `flags`: `SOCK_NONBLOCK`.
     fn open(state: State, flags: u32) -> Rc<Open> {
-        let s = Rc::new(Socket { state: RefCell::new(state), options: RefCell::default(), stat: purebin_posix::fd::new_anon_inode(S_IFSOCK | 0o777) });
+        let s = Rc::new(Socket {
+            state: RefCell::new(state),
+            options: RefCell::default(),
+            stat: purebin_posix::fd::new_anon_inode(S_IFSOCK | 0o777),
+        });
         Open::new(s, O_RDWR | flags & SOCK_NONBLOCK)
     }
 
@@ -487,7 +577,11 @@ pub struct Sockets {
 impl Sockets {
     /// Lives for the rest of the run.
     pub fn new(net: &'static Net, fds: &'static Fds) -> &'static Sockets {
-        Box::leak(Box::new(Sockets { net, fds, outbound: RefCell::default() }))
+        Box::leak(Box::new(Sockets {
+            net,
+            fds,
+            outbound: RefCell::default(),
+        }))
     }
 
     /// Lets this program connect to `dest` (a host name and port, declared
@@ -504,7 +598,10 @@ impl Sockets {
 
     /// True if this program may connect to `to` outside the VM.
     fn allows(&self, to: Addr) -> bool {
-        self.outbound.borrow().iter().any(|d| d.port == to.port && self.net.resolves_to(d.host(), to.ip))
+        self.outbound
+            .borrow()
+            .iter()
+            .any(|d| d.port == to.port && self.net.resolves_to(d.host(), to.ip))
     }
 
     /// Registers every socket syscall of program `p` with these sockets:
@@ -532,7 +629,6 @@ impl Sockets {
         });
     }
 
-
     /// The socket behind `fd`: `EBADF`, or `ENOTSOCK` for another file.
     fn sock(&self, fd: FdNum) -> Result<Rc<Socket>, Errno> {
         Ok(self.sock_open(fd)?.1)
@@ -541,14 +637,21 @@ impl Sockets {
     /// The socket behind `fd` and its open file (with `O_NONBLOCK`).
     fn sock_open(&self, fd: FdNum) -> Result<(Rc<Open>, Rc<Socket>), Errno> {
         let open = self.fds.get(fd.raw())?;
-        let s = (open.file.clone() as Rc<dyn core::any::Any>).downcast::<Socket>().map_err(|_| Errno::ENOTSOCK)?;
+        let s = (open.file.clone() as Rc<dyn core::any::Any>)
+            .downcast::<Socket>()
+            .map_err(|_| Errno::ENOTSOCK)?;
         Ok((open, s))
     }
 }
 
 /// Writes `addr` to a `sockaddr` buffer of `*len` bytes (truncated if
 /// shorter) and sets `*len` to its full size, as Linux does.
-fn put_addr(ctx: &mut Ctx<'_>, addr: Addr, out: UserPtr<u8>, len: UserPtr<u32>) -> Result<(), Errno> {
+fn put_addr(
+    ctx: &mut Ctx<'_>,
+    addr: Addr,
+    out: UserPtr<u8>,
+    len: UserPtr<u32>,
+) -> Result<(), Errno> {
     if out.is_null() {
         return Ok(());
     }
@@ -859,7 +962,11 @@ impl KernelListener {
     /// The next waiting connection, if any (never blocks).
     #[doc(hidden)]
     pub fn accept(&self) -> Option<KernelConn> {
-        self.port.queue.borrow_mut().pop_front().map(|(stream, _, client)| KernelConn { stream, client })
+        self.port
+            .queue
+            .borrow_mut()
+            .pop_front()
+            .map(|(stream, _, client)| KernelConn { stream, client })
     }
 }
 
@@ -974,7 +1081,10 @@ impl From<&'static Serving> for purebin_posix::fs::Mounted {
 /// as a whole.
 impl purebin_posix::fs::Var for Serving {
     fn tree(&self) -> purebin_posix::fs::Tree {
-        let id = self.server.identity().unwrap_or_else(|| String::from("unknown"));
+        let id = self
+            .server
+            .identity()
+            .unwrap_or_else(|| String::from("unknown"));
         let name = format!("serving {} {id}", self.port);
         let mut tree = self.tree.borrow_mut();
         if tree.name().is_none_or(|n| **n != *name) {
@@ -1007,7 +1117,11 @@ impl purebin_posix::fs::Var for WithHosts {
         if !self.net.outbound_resolved() {
             return self.root.clone();
         }
-        self.tree.get_or_init(|| self.root.file("/etc/hosts", purebin_machine::leak(self.net.hosts_file()))).clone()
+        self.tree
+            .get_or_init(|| {
+                self.root
+                    .file("/etc/hosts", purebin_machine::leak(self.net.hosts_file()))
+            })
+            .clone()
     }
 }
-

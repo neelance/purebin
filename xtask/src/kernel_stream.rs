@@ -13,7 +13,10 @@ pub(crate) enum Event {
     Line(String),
     /// A file exported with `files.export`: where its contents are in guest
     /// physical memory, or `None` if it didn't exist at exit.
-    File { path: String, region: Option<Region> },
+    File {
+        path: String,
+        region: Option<Region>,
+    },
     /// The kernel's exit code.
     Exit(i32),
 }
@@ -42,13 +45,18 @@ pub(crate) fn read(mut r: impl BufRead, mut on: impl FnMut(Event)) {
             buf.pop();
         }
         // A marker can follow program stderr output that had no newline.
-        let marker = [EXIT_MARKER, FILE_MARKER].into_iter().filter_map(|m| find(&buf, m).map(|at| (at, m))).min();
+        let marker = [EXIT_MARKER, FILE_MARKER]
+            .into_iter()
+            .filter_map(|m| find(&buf, m).map(|at| (at, m)))
+            .min();
         let Some((at, marker)) = marker else {
             on(Event::Line(String::from_utf8_lossy(&buf).into_owned()));
             continue;
         };
         if at > 0 {
-            on(Event::Line(String::from_utf8_lossy(&buf[..at]).into_owned()));
+            on(Event::Line(
+                String::from_utf8_lossy(&buf[..at]).into_owned(),
+            ));
         }
         let rest = String::from_utf8_lossy(&buf[at + marker.len()..]).into_owned();
         if marker == EXIT_MARKER {
@@ -59,12 +67,23 @@ pub(crate) fn read(mut r: impl BufRead, mut on: impl FnMut(Event)) {
         }
         // File announcement: "<len> <addr> <path>"; len -1 if missing.
         let mut parts = rest.splitn(3, ' ');
-        let (Some(len), Some(addr), Some(path)) = (parts.next(), parts.next(), parts.next()) else { continue };
-        let region = match (len.parse::<i64>(), u64::from_str_radix(addr.trim_start_matches("0x"), 16)) {
+        let (Some(len), Some(addr), Some(path)) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        let region = match (
+            len.parse::<i64>(),
+            u64::from_str_radix(addr.trim_start_matches("0x"), 16),
+        ) {
             (Ok(-1), _) => None,
-            (Ok(len), Ok(addr)) if len >= 0 => Some(Region { addr, len: len as u64 }),
+            (Ok(len), Ok(addr)) if len >= 0 => Some(Region {
+                addr,
+                len: len as u64,
+            }),
             _ => continue,
         };
-        on(Event::File { path: path.to_string(), region });
+        on(Event::File {
+            path: path.to_string(),
+            region,
+        });
     }
 }

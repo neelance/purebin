@@ -25,9 +25,17 @@ fn setup(k: &mut Kernel) {
             OPENAT => files.openat(),
         });
     };
-    let writer = procs.program(k, "writer", purebin_machine::include_aligned!("../bin/writer"), common);
+    let writer = procs.program(
+        k,
+        "writer",
+        purebin_machine::include_aligned!("../bin/writer"),
+        common,
+    );
     // The parent and the writer it starts: one file system.
-    let parent = k.process(purebin_machine::include_aligned!("../bin/parent"), &["parent"]);
+    let parent = k.process(
+        purebin_machine::include_aligned!("../bin/parent"),
+        &["parent"],
+    );
     let files = procs.process(parent, Tree::empty().dir("/tmp"), move |p, fds, files| {
         common(p, fds, files);
         purebin_machine::syscalls!(p, {

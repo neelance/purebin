@@ -52,13 +52,12 @@ use alloc::vec::Vec;
 use core::cell::{Cell, OnceCell, RefCell};
 use core::task::Poll;
 
-use purebin_machine::Bytes;
-use purebin_machine::hash::sha256;
-use purebin_machine::Subsystem;
 use purebin_graph::Node;
-use purebin_machine::hash::hex;
-use crate::download::{Downloads, Fetch, Hash};
+use purebin_machine::hash::{hex, sha256};
+use purebin_machine::{Bytes, Subsystem};
 use purebin_posix::fs::{Tree, TreeBuilder, Var};
+
+use crate::download::{Downloads, Fetch, Hash};
 
 /// A store path a kernel needs in its cache before it boots (the
 /// fetcher's own closure, which it can't fetch): a record in
@@ -73,8 +72,13 @@ pub struct NixPrefetch {
 impl NixPrefetch {
     /// The record for store path `path` (`/nix/store/<hash>-<name>`).
     pub const fn new(path: &str) -> NixPrefetch {
-        assert!(path.len() < 128, "nix: store path too long for a prefetch record");
-        NixPrefetch { path: purebin_machine::record::padded(path) }
+        assert!(
+            path.len() < 128,
+            "nix: store path too long for a prefetch record"
+        );
+        NixPrefetch {
+            path: purebin_machine::record::padded(path),
+        }
     }
 
     /// The store path.
@@ -88,7 +92,10 @@ const CACHE_URL: &str = "https://cache.nixos.org";
 
 /// Keys whose signatures are trusted: name and public key (base64), as
 /// in Nix's `trusted-public-keys`.
-pub const TRUSTED: &[(&str, &str)] = &[("cache.nixos.org-1", "6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=")];
+pub const TRUSTED: &[(&str, &str)] = &[(
+    "cache.nixos.org-1",
+    "6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=",
+)];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Phase {
@@ -139,7 +146,11 @@ pub struct Nix {
 impl Nix {
     /// A new store for `downloads` (see [`Downloads::nix`]).
     pub(crate) fn create(downloads: &'static Downloads) -> &'static Nix {
-        let nix: &'static Nix = Box::leak(Box::new(Nix { downloads, paths: RefCell::default(), closures: RefCell::default() }));
+        let nix: &'static Nix = Box::leak(Box::new(Nix {
+            downloads,
+            paths: RefCell::default(),
+            closures: RefCell::default(),
+        }));
         purebin_machine::subsystem::register_subsystem(nix);
         nix
     }
@@ -154,7 +165,12 @@ impl Nix {
         let mut tops: Vec<&str> = closures.iter().map(|c| &*c.top).collect();
         tops.sort();
         let identity: Rc<str> = Rc::from(tops.join("+"));
-        Box::leak(Box::new(ClosureStore { closures: closures.to_vec(), named: Tree::empty().named(identity.clone()), identity, tree: OnceCell::new() }))
+        Box::leak(Box::new(ClosureStore {
+            closures: closures.to_vec(),
+            named: Tree::empty().named(identity.clone()),
+            identity,
+            tree: OnceCell::new(),
+        }))
     }
 
     /// The closure of `path` (`/nix/store/<hash>-<name>`), fetched when
@@ -175,8 +191,17 @@ impl Nix {
 
     fn new_closure(&'static self, path: &str, cache_only: bool) -> &'static Closure {
         let base = path.strip_prefix("/nix/store/").unwrap_or(path);
-        assert!(base.len() > 33 && base.as_bytes()[32] == b'-', "nix: not a store path: {path}");
-        let c: &'static Closure = Box::leak(Box::new(Closure { nix: self, top: base.into(), asked: Cell::new(false), cache_only, state: Cell::new(Phase::Info) }));
+        assert!(
+            base.len() > 33 && base.as_bytes()[32] == b'-',
+            "nix: not a store path: {path}"
+        );
+        let c: &'static Closure = Box::leak(Box::new(Closure {
+            nix: self,
+            top: base.into(),
+            asked: Cell::new(false),
+            cache_only,
+            state: Cell::new(Phase::Info),
+        }));
         self.closures.borrow_mut().push(c);
         c
     }
@@ -194,13 +219,33 @@ impl Nix {
         }
         let url = format!("{CACHE_URL}/{}.narinfo", &base[..32]);
         let key = sha256(url.as_bytes());
-        let fetch = self.file(&url, Hash::Checked { key, check: |d| NarInfo::parse(d).is_some_and(|i| i.signed()), what: "trusted signature" }, cache_only);
-        self.paths.borrow_mut().push(Rc::new(StorePath { base: base.into(), cache_only, phase: Cell::new(Phase::Info), fetch: RefCell::new(Some(fetch)), lookup: RefCell::new(None), info: RefCell::new(None), tree: RefCell::new(None) }));
+        let fetch = self.file(
+            &url,
+            Hash::Checked {
+                key,
+                check: |d| NarInfo::parse(d).is_some_and(|i| i.signed()),
+                what: "trusted signature",
+            },
+            cache_only,
+        );
+        self.paths.borrow_mut().push(Rc::new(StorePath {
+            base: base.into(),
+            cache_only,
+            phase: Cell::new(Phase::Info),
+            fetch: RefCell::new(Some(fetch)),
+            lookup: RefCell::new(None),
+            info: RefCell::new(None),
+            tree: RefCell::new(None),
+        }));
     }
 
     /// A file from the downloads, or only from their cache.
     fn file(&self, url: &str, hash: Hash, cache_only: bool) -> Rc<Fetch> {
-        if cache_only { self.downloads.file_cached(url, hash) } else { self.downloads.file(url, hash) }
+        if cache_only {
+            self.downloads.file_cached(url, hash)
+        } else {
+            self.downloads.file(url, hash)
+        }
     }
 
     fn path(&self, base: &str) -> Option<Rc<StorePath>> {
@@ -213,12 +258,16 @@ impl Nix {
             return self.step_cached(p);
         }
         let fetch = p.fetch.borrow().clone();
-        let Some(fetch) = fetch.filter(|f| f.done()) else { return false };
+        let Some(fetch) = fetch.filter(|f| f.done()) else {
+            return false;
+        };
         *p.fetch.borrow_mut() = None;
         match p.phase.get() {
             Phase::Info => {
                 let info = fetch.take().and_then(|d| NarInfo::parse(&d));
-                let Some(info) = info.filter(|i| i.store_path.strip_prefix("/nix/store/") == Some(&p.base)) else {
+                let Some(info) =
+                    info.filter(|i| i.store_path.strip_prefix("/nix/store/") == Some(&p.base))
+                else {
                     return self.fail(p, "no narinfo with a trusted signature for it");
                 };
                 let hash = match info.file_hash() {
@@ -226,7 +275,13 @@ impl Nix {
                     None => return self.fail(p, "its narinfo has no SHA-256 FileHash"),
                 };
                 if !matches!(info.compression.as_str(), "zstd" | "none") {
-                    return self.fail(p, &format!("its NAR is compressed with {} (zstd and none are supported)", info.compression));
+                    return self.fail(
+                        p,
+                        &format!(
+                            "its NAR is compressed with {} (zstd and none are supported)",
+                            info.compression
+                        ),
+                    );
                 }
                 for r in &info.references {
                     self.want(r, p.cache_only);
@@ -244,7 +299,9 @@ impl Nix {
                 self.fetch_nar(p, hash);
             }
             Phase::Nar => {
-                let Some(file) = fetch.take() else { return self.fail(p, "its NAR couldn't be had") };
+                let Some(file) = fetch.take() else {
+                    return self.fail(p, "its NAR couldn't be had");
+                };
                 let info = p.info.borrow();
                 let info = info.as_ref().expect("nix: a narinfo");
                 let nar = match info.compression.as_str() {
@@ -254,7 +311,9 @@ impl Nix {
                         let mut d = Box::new(ruzstd::decoding::FrameDecoder::new());
                         match d.decode_all(&file, &mut out) {
                             Ok(n) if n == info.nar_size => out,
-                            _ => return self.fail(p, "its NAR doesn't decompress to NarSize bytes"),
+                            _ => {
+                                return self.fail(p, "its NAR doesn't decompress to NarSize bytes");
+                            }
                         }
                     }
                 };
@@ -264,7 +323,9 @@ impl Nix {
                 // Kept decompressed: the next boot skips the decompression.
                 let hash = info.nar_hash().expect("checked above");
                 let unpacked = self.unpack_nar(p, &nar);
-                self.downloads.cache().put(b"cas", hex(&hash).as_bytes(), nar);
+                self.downloads
+                    .cache()
+                    .put(b"cas", hex(&hash).as_bytes(), nar);
                 return unpacked;
             }
             Phase::Cached | Phase::Done | Phase::Failed => return false,
@@ -278,8 +339,16 @@ impl Nix {
         let lookup = p.lookup.borrow().clone().expect("nix: a lookup");
         let info = p.info.borrow();
         let info = info.as_ref().expect("nix: a narinfo");
-        let (Some(nar_hash), Some(file_hash)) = (info.nar_hash(), info.file_hash()) else { unreachable!("checked before") };
-        let Poll::Ready(cached) = self.downloads.cache().blob(&lookup, hex(&nar_hash).as_bytes(), info.nar_size as u64) else { return false };
+        let (Some(nar_hash), Some(file_hash)) = (info.nar_hash(), info.file_hash()) else {
+            unreachable!("checked before")
+        };
+        let Poll::Ready(cached) =
+            self.downloads
+                .cache()
+                .blob(&lookup, hex(&nar_hash).as_bytes(), info.nar_size as u64)
+        else {
+            return false;
+        };
         *p.lookup.borrow_mut() = None;
         match cached.filter(|n| n.len() == info.nar_size) {
             Some(nar) => self.unpack_nar(p, &nar),
@@ -324,7 +393,10 @@ impl Nix {
             if out.contains(&base) {
                 continue;
             }
-            if let Some(info) = self.path(&base).and_then(|p| p.info.borrow().as_ref().map(|i| i.references.clone())) {
+            if let Some(info) = self
+                .path(&base)
+                .and_then(|p| p.info.borrow().as_ref().map(|i| i.references.clone()))
+            {
                 todo.extend(info);
             }
             out.push(base);
@@ -372,7 +444,9 @@ impl Closure {
     /// path: a tool's binary (`purebin_run::Tool::new`, with its
     /// [`store`](Self::store) mounted at `/nix/store`).
     pub fn file(&self, path: &str) -> &'static str {
-        purebin_machine::leak_str(format!("/nix/store/{}/{}", self.top, path.trim_start_matches('/')).as_bytes())
+        purebin_machine::leak_str(
+            format!("/nix/store/{}/{}", self.top, path.trim_start_matches('/')).as_bytes(),
+        )
     }
 
     /// The directory `path` of the top store path (`lib/node_modules/npm`)
@@ -380,7 +454,12 @@ impl Closure {
     /// until the closure is here): to mount where a program expects it.
     pub fn tree(&'static self, path: &str) -> &'static dyn Var {
         let prefix: Rc<str> = Rc::from(format!("{}/{}", self.top, path.trim_matches('/')));
-        Box::leak(Box::new(StoreDir { closure: self, named: Tree::empty().named(prefix.clone()), prefix, tree: OnceCell::new() }))
+        Box::leak(Box::new(StoreDir {
+            closure: self,
+            named: Tree::empty().named(prefix.clone()),
+            prefix,
+            tree: OnceCell::new(),
+        }))
     }
 }
 
@@ -394,7 +473,11 @@ impl Node for Closure {
     /// waits for the downloads).
     fn advance(&self) -> purebin_graph::Step {
         self.fetch();
-        if self.failed() { purebin_graph::Step::Waits } else { purebin_graph::Step::WaitsOutside }
+        if self.failed() {
+            purebin_graph::Step::Waits
+        } else {
+            purebin_graph::Step::WaitsOutside
+        }
     }
 }
 
@@ -415,7 +498,10 @@ impl Subsystem for Nix {
                     did = true;
                 }
                 Phase::Failed => {
-                    purebin_machine::klog!("nix: the closure of {} can't be had: what needs it doesn't start", c.top);
+                    purebin_machine::klog!(
+                        "nix: the closure of {} can't be had: what needs it doesn't start",
+                        c.top
+                    );
                     c.state.set(Phase::Failed);
                     did = true;
                 }
@@ -454,8 +540,14 @@ impl Var for StoreDir {
         }
         self.tree
             .get_or_init(|| {
-                let top = self.closure.nix.path(&self.closure.top).and_then(|p| p.tree.borrow().clone());
-                top.filter(|t| t.contains(&self.prefix)).map_or_else(Tree::empty, |t| t.at(&self.prefix)).named(self.prefix.clone())
+                let top = self
+                    .closure
+                    .nix
+                    .path(&self.closure.top)
+                    .and_then(|p| p.tree.borrow().clone());
+                top.filter(|t| t.contains(&self.prefix))
+                    .map_or_else(Tree::empty, |t| t.at(&self.prefix))
+                    .named(self.prefix.clone())
             })
             .clone()
     }
@@ -497,7 +589,11 @@ impl Var for ClosureStore {
                 }
                 let mut b = TreeBuilder::new();
                 for base in &members {
-                    if let Some(t) = self.closures[0].nix.path(base).and_then(|p| p.tree.borrow().clone()) {
+                    if let Some(t) = self.closures[0]
+                        .nix
+                        .path(base)
+                        .and_then(|p| p.tree.borrow().clone())
+                    {
                         b.merge(&t);
                     }
                 }
@@ -540,20 +636,48 @@ impl NarInfo {
             file_hash: f.get("FileHash").copied().unwrap_or("").into(),
             nar_hash: (*f.get("NarHash")?).into(),
             nar_size: f.get("NarSize")?.parse().ok()?,
-            references: f.get("References").copied().unwrap_or("").split(' ').filter(|r| !r.is_empty()).map(String::from).collect(),
+            references: f
+                .get("References")
+                .copied()
+                .unwrap_or("")
+                .split(' ')
+                .filter(|r| !r.is_empty())
+                .map(String::from)
+                .collect(),
             sigs,
         })
     }
 
     /// True if a trusted key signed its fingerprint.
     fn signed(&self) -> bool {
-        let refs: Vec<String> = self.references.iter().map(|r| format!("/nix/store/{r}")).collect();
-        let fingerprint = format!("1;{};{};{};{}", self.store_path, self.nar_hash, self.nar_size, refs.join(","));
+        let refs: Vec<String> = self
+            .references
+            .iter()
+            .map(|r| format!("/nix/store/{r}"))
+            .collect();
+        let fingerprint = format!(
+            "1;{};{};{};{}",
+            self.store_path,
+            self.nar_hash,
+            self.nar_size,
+            refs.join(",")
+        );
         self.sigs.iter().any(|sig| {
-            let Some((name, sig)) = sig.split_once(':') else { return false };
-            let Some(&(_, key)) = TRUSTED.iter().find(|(n, _)| *n == name) else { return false };
-            let (Some(key), Some(sig)) = (base64(key), base64(sig)) else { return false };
-            let (Ok(key), Ok(sig)) = (ed25519_compact::PublicKey::from_slice(&key), ed25519_compact::Signature::from_slice(&sig)) else { return false };
+            let Some((name, sig)) = sig.split_once(':') else {
+                return false;
+            };
+            let Some(&(_, key)) = TRUSTED.iter().find(|(n, _)| *n == name) else {
+                return false;
+            };
+            let (Some(key), Some(sig)) = (base64(key), base64(sig)) else {
+                return false;
+            };
+            let (Ok(key), Ok(sig)) = (
+                ed25519_compact::PublicKey::from_slice(&key),
+                ed25519_compact::Signature::from_slice(&sig),
+            ) else {
+                return false;
+            };
             key.verify(fingerprint.as_bytes(), &sig).is_ok()
         })
     }
@@ -624,12 +748,27 @@ fn base64(s: &str) -> Option<Vec<u8>> {
 fn unpack(nar: &[u8], at: &str) -> Result<Tree, &'static str> {
     let mut entries = Vec::new();
     {
-        let mut r = NarReader { nar, pos: 0, entries: &mut entries };
+        let mut r = NarReader {
+            nar,
+            pos: 0,
+            entries: &mut entries,
+        };
         r.expect(b"nix-archive-1")?;
         r.node(at)?;
     }
-    let parts: Vec<&[u8]> = entries.iter().filter_map(|e| if let Entry::File { data, .. } = e { Some(&nar[data.clone()]) } else { None }).collect();
-    let mut files = Bytes::pack(&parts).ok_or("out of memory for its contents")?.into_iter();
+    let parts: Vec<&[u8]> = entries
+        .iter()
+        .filter_map(|e| {
+            if let Entry::File { data, .. } = e {
+                Some(&nar[data.clone()])
+            } else {
+                None
+            }
+        })
+        .collect();
+    let mut files = Bytes::pack(&parts)
+        .ok_or("out of memory for its contents")?
+        .into_iter();
     drop(parts);
     let mut tree = TreeBuilder::new();
     for e in entries {
@@ -646,7 +785,10 @@ fn unpack(nar: &[u8], at: &str) -> Result<Tree, &'static str> {
 enum Entry {
     Dir(String),
     /// `data`: where its contents are in the NAR.
-    File { at: String, data: core::ops::Range<usize> },
+    File {
+        at: String,
+        data: core::ops::Range<usize>,
+    },
     Symlink(String, Vec<u8>),
 }
 
@@ -676,7 +818,11 @@ impl<'a> NarReader<'a> {
     }
 
     fn expect(&mut self, want: &[u8]) -> Result<(), &'static str> {
-        if self.string()? == want { Ok(()) } else { Err("unexpected token") }
+        if self.string()? == want {
+            Ok(())
+        } else {
+            Err("unexpected token")
+        }
     }
 
     /// `( type ... )` at path `at`.
@@ -695,12 +841,16 @@ impl<'a> NarReader<'a> {
                     return Err("a file without contents");
                 }
                 let data = self.range()?;
-                self.entries.push(Entry::File { at: String::from(at), data });
+                self.entries.push(Entry::File {
+                    at: String::from(at),
+                    data,
+                });
             }
             b"symlink" => {
                 self.expect(b"target")?;
                 let target = self.string()?;
-                self.entries.push(Entry::Symlink(String::from(at), target.to_vec()));
+                self.entries
+                    .push(Entry::Symlink(String::from(at), target.to_vec()));
             }
             b"directory" => {
                 self.entries.push(Entry::Dir(String::from(at)));
@@ -711,11 +861,19 @@ impl<'a> NarReader<'a> {
                             self.expect(b"(")?;
                             self.expect(b"name")?;
                             let name = self.string()?;
-                            if name.is_empty() || name == b"." || name == b".." || name.contains(&b'/') {
+                            if name.is_empty()
+                                || name == b"."
+                                || name == b".."
+                                || name.contains(&b'/')
+                            {
                                 return Err("a bad entry name");
                             }
                             self.expect(b"node")?;
-                            self.node(&format!("{at}/{}", core::str::from_utf8(name).map_err(|_| "a name that isn't UTF-8")?))?;
+                            self.node(&format!(
+                                "{at}/{}",
+                                core::str::from_utf8(name)
+                                    .map_err(|_| "a name that isn't UTF-8")?
+                            ))?;
                             self.expect(b")")?;
                         }
                         _ => return Err("unexpected token in a directory"),

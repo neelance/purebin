@@ -72,5 +72,3 @@ handler! {
         Err(purebin_machine::Errno::EAFNOSUPPORT)
     }
 }
-
-

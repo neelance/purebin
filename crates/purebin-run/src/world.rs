@@ -5,8 +5,8 @@ use alloc::format;
 use alloc::string::String;
 use core::cell::OnceCell;
 
-use purebin_posix::fs::{Tree, Var};
 use purebin_graph::Node;
+use purebin_posix::fs::{Tree, Var};
 
 /// The world's state for this boot ([`world`]).
 pub struct World {
@@ -42,7 +42,9 @@ pub fn world() -> &'static World {
                 String::from(v)
             }
             None => {
-                let boot = (purebin_posix::time::host_unix_ns() - purebin_machine::clock::uptime_ns()) / 1_000_000_000;
+                let boot = (purebin_posix::time::host_unix_ns()
+                    - purebin_machine::clock::uptime_ns())
+                    / 1_000_000_000;
                 let v = iso_utc(boot);
                 purebin_machine::klog!("world: {v} (the boot time; reproduce with world={v})");
                 v
@@ -81,5 +83,10 @@ fn iso_utc(secs: u64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
 }

@@ -71,8 +71,16 @@ pub struct Mirror {
 impl Mirror {
     /// Serves `upstream` (`https://host`, no trailing `/`) on `port` in
     /// `net`: the paths `immutable` accepts.
-    pub fn serve(downloads: &'static Downloads, net: &'static Net, port: u16, upstream: &'static str, immutable: fn(&str) -> bool) -> &'static Mirror {
-        let listener = net.listen_in_kernel(port).unwrap_or_else(|_| panic!("mirror: port {port} is in use"));
+    pub fn serve(
+        downloads: &'static Downloads,
+        net: &'static Net,
+        port: u16,
+        upstream: &'static str,
+        immutable: fn(&str) -> bool,
+    ) -> &'static Mirror {
+        let listener = net
+            .listen_in_kernel(port)
+            .unwrap_or_else(|_| panic!("mirror: port {port} is in use"));
         let m: &'static Mirror = Box::leak(Box::new(Mirror {
             downloads,
             upstream,
@@ -112,8 +120,15 @@ impl Mirror {
             c.response = response("405 Method Not Allowed", "text/plain", b"GET only\n");
             return;
         }
-        let snapshot = if (self.immutable)(path) { None } else { self.snapshot.get() };
-        if !path.starts_with('/') || path.contains("..") || !((self.immutable)(path) || snapshot.is_some()) {
+        let snapshot = if (self.immutable)(path) {
+            None
+        } else {
+            self.snapshot.get()
+        };
+        if !path.starts_with('/')
+            || path.contains("..")
+            || !((self.immutable)(path) || snapshot.is_some())
+        {
             purebin_machine::klog!("mirror: {path}: not served (not immutable)");
             self.refused.set(self.refused.get() + 1);
             c.response = response("404 Not Found", "text/plain", b"not served by the mirror\n");
@@ -124,7 +139,14 @@ impl Mirror {
             None => sha256(format!("mirror\0{url}").as_bytes()),
             Some(label) => sha256(format!("mirror snapshot\0{label}\0{url}").as_bytes()),
         };
-        let fetch = self.downloads.file(&url, Hash::Checked { key, check: |_| true, what: "a mirrored file" });
+        let fetch = self.downloads.file(
+            &url,
+            Hash::Checked {
+                key,
+                check: |_| true,
+                what: "a mirrored file",
+            },
+        );
         c.waiting = Some((fetch, url));
     }
 }
@@ -133,7 +155,13 @@ impl Subsystem for Mirror {
     fn poll(&self) -> bool {
         let mut conns = self.connections.borrow_mut();
         while let Some(conn) = self.listener.accept() {
-            conns.push(Connection { conn, request: Vec::new(), waiting: None, response: Vec::new(), answered: false });
+            conns.push(Connection {
+                conn,
+                request: Vec::new(),
+                waiting: None,
+                response: Vec::new(),
+                answered: false,
+            });
         }
         conns.retain_mut(|c| {
             let open = c.conn.read(&mut c.request);
@@ -159,7 +187,11 @@ impl Subsystem for Mirror {
                     c.conn.close();
                     return false;
                 };
-                let count = if f.from_cache() { &self.hits } else { &self.fetched };
+                let count = if f.from_cache() {
+                    &self.hits
+                } else {
+                    &self.fetched
+                };
                 count.set(count.get() + 1);
                 c.response = response("200 OK", "application/octet-stream", &data);
                 c.waiting = None;
@@ -182,11 +214,20 @@ impl Subsystem for Mirror {
 
     fn keeps_alive(&self) -> bool {
         // A client waits for an answer that a fetch will bring.
-        self.connections.borrow().iter().any(|c| c.waiting.is_some() || !c.response.is_empty())
+        self.connections
+            .borrow()
+            .iter()
+            .any(|c| c.waiting.is_some() || !c.response.is_empty())
     }
 
     fn summary(&self) {
-        purebin_machine::klog!("  mirror {}: {} from the cache, {} fetched, {} refused", self.upstream, self.hits.get(), self.fetched.get(), self.refused.get());
+        purebin_machine::klog!(
+            "  mirror {}: {} from the cache, {} fetched, {} refused",
+            self.upstream,
+            self.hits.get(),
+            self.fetched.get(),
+            self.refused.get()
+        );
     }
 }
 

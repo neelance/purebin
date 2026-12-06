@@ -8,7 +8,10 @@ use purebin_machine::Kernel;
 purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.process(purebin_machine::include_aligned!("../bin/hello"), &["hello", "one", "two words"]);
+    let p = k.process(
+        purebin_machine::include_aligned!("../bin/hello"),
+        &["hello", "one", "two words"],
+    );
     p.env(&["GREETING=hi there"]);
 
     // Startup: musl TLS, Rust's stdio check, SIGPIPE, stack-overflow handler.

@@ -21,7 +21,12 @@ use purebin_posix::random::HostEntropy;
 /// hosts the caller allowed), waiting on them (`ppoll`, `pselect6`,
 /// epoll, an eventfd to wake itself), the host's clock (certificate
 /// dates), real randomness (TLS keys), threads.
-pub fn https(p: &'static Process, fds: &'static Fds, sockets: &'static Sockets, entropy: &'static HostEntropy) {
+pub fn https(
+    p: &'static Process,
+    fds: &'static Fds,
+    sockets: &'static Sockets,
+    entropy: &'static HostEntropy,
+) {
     let entropy = purebin_posix::random::Entropy::open(entropy);
     let poll = purebin_posix::poll::Poll::new(fds);
     poll.register_epoll(p); // epoll_create1, epoll_ctl, epoll_pwait

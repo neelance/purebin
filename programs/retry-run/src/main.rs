@@ -10,8 +10,7 @@
 #![no_std]
 #![no_main]
 
-use purebin_graph::ExitCode;
-use purebin_graph::Node;
+use purebin_graph::{ExitCode, Node};
 use purebin_machine::{Kernel, println};
 use purebin_posix::fs::Tree;
 use purebin_run::{Run, Tool};
@@ -45,8 +44,16 @@ fn setup(k: &mut Kernel) {
         purebin_machine::syscalls!(p, {
             OPENAT => files.openat(),
         });
-    }).files("/bin", Tree::empty().file("/writer", purebin_machine::include_aligned!("../bin/writer")));
-    tool.root(Tree::empty().dir("/tmp")).retry_backoff(50, 1_000);
+    })
+    .files(
+        "/bin",
+        Tree::empty().file(
+            "/writer",
+            purebin_machine::include_aligned!("../bin/writer"),
+        ),
+    );
+    tool.root(Tree::empty().dir("/tmp"))
+        .retry_backoff(50, 1_000);
     let run = tool.run(&[], &[]);
     let thrice: &'static Thrice = alloc::boxed::Box::leak(alloc::boxed::Box::new(Thrice(run)));
     let start = purebin_machine::clock::uptime_ns();

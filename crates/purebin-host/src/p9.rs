@@ -5,11 +5,10 @@
 
 use alloc::vec::Vec;
 
+use purebin_machine::syscall::Errno;
 use virtio_drivers::device::virtio_9p::VirtIO9p;
 use virtio_drivers::transport::DeviceType;
 use virtio_drivers::transport::mmio::MmioTransport;
-
-use purebin_machine::syscall::Errno;
 
 /// Largest message, both ways.
 pub(crate) const MSIZE: usize = 64 << 10;
@@ -107,14 +106,21 @@ impl Client {
     /// error number.
     pub(crate) fn call(&mut self, typ: u8, body: Msg) -> Result<Reader<'_>, Errno> {
         self.out.clear();
-        self.out.extend_from_slice(&((7 + body.0.len()) as u32).to_le_bytes());
+        self.out
+            .extend_from_slice(&((7 + body.0.len()) as u32).to_le_bytes());
         self.out.push(typ);
         self.out.extend_from_slice(&1u16.to_le_bytes()); // tag
         self.out.extend_from_slice(&body.0);
-        let n = self.device.request(&self.out, &mut self.inp).map_err(|_| Errno::EIO)? as usize;
+        let n = self
+            .device
+            .request(&self.out, &mut self.inp)
+            .map_err(|_| Errno::EIO)? as usize;
         let n = n.min(MSIZE);
         let size = u32::from_le_bytes(self.inp[..4].try_into().unwrap()) as usize;
-        let mut r = Reader { b: &self.inp[..size.min(n)], at: 0 };
+        let mut r = Reader {
+            b: &self.inp[..size.min(n)],
+            at: 0,
+        };
         r.u32(); // size
         let rtyp = r.u8();
         r.u16(); // tag
@@ -142,7 +148,10 @@ impl Client {
     /// A new fid for `path` (normalized, relative to the shared directory).
     /// Doesn't follow symbolic links (`Files::walk` does that).
     pub(crate) fn walk(&mut self, path: &[u8]) -> Result<u32, Errno> {
-        let names: Vec<&[u8]> = path.split(|&b| b == b'/').filter(|s| !s.is_empty()).collect();
+        let names: Vec<&[u8]> = path
+            .split(|&b| b == b'/')
+            .filter(|s| !s.is_empty())
+            .collect();
         let fid = self.new_fid();
         let mut from = ROOT_FID;
         let mut chunks = names.chunks(MAX_WALK).peekable();
@@ -171,7 +180,11 @@ impl Client {
                 Ok((n, _)) if n == chunk.len() => None,
                 // Part of the way: the name after the last one walked is
                 // missing, or that one isn't a directory.
-                Ok((_, (typ, _))) => Some(if typ & QTDIR != 0 || typ & QTSYMLINK != 0 { Errno::ENOENT } else { Errno::ENOTDIR }),
+                Ok((_, (typ, _))) => Some(if typ & QTDIR != 0 || typ & QTSYMLINK != 0 {
+                    Errno::ENOENT
+                } else {
+                    Errno::ENOTDIR
+                }),
                 Err(e) => Some(e),
             };
             if let Some(e) = failed {
@@ -192,7 +205,11 @@ impl Client {
         let mut r = self.call(TLOPEN, Msg(Vec::new()).u32(fid).u32(0))?; // O_RDONLY
         r.qid();
         let iounit = r.u32() as usize;
-        Ok(if iounit == 0 { MSIZE - 24 } else { iounit.min(MSIZE - 24) })
+        Ok(if iounit == 0 {
+            MSIZE - 24
+        } else {
+            iounit.min(MSIZE - 24)
+        })
     }
 
     /// The whole contents of the file at `fid` (opened here). A read
@@ -203,7 +220,13 @@ impl Client {
         let count = self.lopen(fid)?;
         let mut data = Vec::new();
         loop {
-            let mut r = self.call(TREAD, Msg(Vec::new()).u32(fid).u64(data.len() as u64).u32(count as u32))?;
+            let mut r = self.call(
+                TREAD,
+                Msg(Vec::new())
+                    .u32(fid)
+                    .u64(data.len() as u64)
+                    .u32(count as u32),
+            )?;
             let n = r.u32() as usize;
             data.extend_from_slice(r.bytes(n));
             if n < count {
@@ -213,14 +236,17 @@ impl Client {
     }
 
     /// Runs `f` on a fid for `path`, clunked afterwards.
-    pub(crate) fn with<T>(&mut self, path: &[u8], f: impl FnOnce(&mut Client, u32) -> Result<T, Errno>) -> Result<T, Errno> {
+    pub(crate) fn with<T>(
+        &mut self,
+        path: &[u8],
+        f: impl FnOnce(&mut Client, u32) -> Result<T, Errno>,
+    ) -> Result<T, Errno> {
         let fid = self.walk(path)?;
         let result = f(self, fid);
         self.clunk(fid);
         result
     }
 }
-
 
 impl Client {
     /// Connects to the shared directory with mount tag `tag` (version
@@ -238,12 +264,19 @@ impl Client {
             free_fids: Vec::new(),
             next_fid: ROOT_FID,
         };
-        let version = client.call(TVERSION, Msg(Vec::new()).u32(MSIZE as u32).str(b"9P2000.L")).map(|mut r| {
-            r.u32();
-            r.str() == b"9P2000.L"
-        });
+        let version = client
+            .call(TVERSION, Msg(Vec::new()).u32(MSIZE as u32).str(b"9P2000.L"))
+            .map(|mut r| {
+                r.u32();
+                r.str() == b"9P2000.L"
+            });
         assert!(version == Ok(true), "9P: the host doesn't speak 9P2000.L");
-        let attach = Msg(Vec::new()).u32(ROOT_FID).u32(NOFID).str(b"").str(b"").u32(0);
+        let attach = Msg(Vec::new())
+            .u32(ROOT_FID)
+            .u32(NOFID)
+            .str(b"")
+            .str(b"")
+            .u32(0);
         if let Err(e) = client.call(TATTACH, attach) {
             panic!("9P: attaching failed: errno {}", e.0);
         }

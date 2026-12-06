@@ -84,16 +84,16 @@
 
 use alloc::boxed::Box;
 use alloc::rc::Rc;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use purebin_machine::{Ended, Kernel, Process, Subsystem, Program};
-use alloc::string::String;
-use crate::fd::Fds;
-use crate::fs::{Files, Mounted};
 use purebin_machine::syscall::{Ctx, Errno};
 use purebin_machine::thread::OnWake;
-use purebin_machine::{UserPtr, handler};
+use purebin_machine::{Ended, Kernel, Process, Program, Subsystem, UserPtr, handler};
+
+use crate::fd::Fds;
+use crate::fs::{Files, Mounted};
 
 type Setup = Rc<dyn Fn(&'static Process, &'static Fds, &'static Files)>;
 type OnExec = Rc<dyn Fn(&Exec) -> Decision>;
@@ -153,11 +153,16 @@ impl Exec {
     /// harness's file systems; a link isn't followed: `None`); `None` for
     /// anything else (a binary). As Linux does it, but the harness then
     /// decides what runs: `e.script(sh, interpreter)`.
-    pub fn interpreter(&self, contents: impl Fn(&str) -> Option<purebin_machine::Bytes>) -> Option<String> {
+    pub fn interpreter(
+        &self,
+        contents: impl Fn(&str) -> Option<purebin_machine::Bytes>,
+    ) -> Option<String> {
         let data = contents(&self.full)?;
         let line = data.as_slice().strip_prefix(b"#!")?;
         let line = &line[..line.iter().position(|&b| b == b'\n').unwrap_or(line.len())];
-        Some(String::from(core::str::from_utf8(line).ok()?.split_whitespace().next()?))
+        Some(String::from(
+            core::str::from_utf8(line).ok()?.split_whitespace().next()?,
+        ))
     }
     /// Runs the script at this path with `interpreter` (`sh`): argv
     /// `[name, path, args...]`, as the kernel does for a `#!` line.
@@ -200,7 +205,11 @@ pub struct Processes {
 impl Processes {
     /// A new registry. Lives for the rest of the run.
     pub fn new() -> &'static Processes {
-        let p: &'static Processes = Box::leak(Box::new(Processes { kinds: RefCell::default(), procs: RefCell::default(), tables: RefCell::default() }));
+        let p: &'static Processes = Box::leak(Box::new(Processes {
+            kinds: RefCell::default(),
+            procs: RefCell::default(),
+            tables: RefCell::default(),
+        }));
         purebin_machine::subsystem::register_subsystem(p);
         p
     }
@@ -210,25 +219,51 @@ impl Processes {
     /// it starts share them: mount more on what this returns), and its
     /// program's `setup` gives its syscall table (here and in children
     /// it starts with `vfork`).
-    pub fn process(&'static self, p: &'static Process, root: impl Into<Mounted>, setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static) -> &'static Files {
+    pub fn process(
+        &'static self,
+        p: &'static Process,
+        root: impl Into<Mounted>,
+        setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static,
+    ) -> &'static Files {
         let fds = Fds::new(p);
         let files = Files::new(fds, root);
         setup(p, fds, files);
         self.tables.borrow_mut().push(fds);
-        self.kinds.borrow_mut().push(Kind { program: p.program(), setup: Rc::new(setup), on_exec: None });
-        self.procs.borrow_mut().push(Proc { process: p, parent: None, files, vfork: false });
+        self.kinds.borrow_mut().push(Kind {
+            program: p.program(),
+            setup: Rc::new(setup),
+            on_exec: None,
+        });
+        self.procs.borrow_mut().push(Proc {
+            process: p,
+            parent: None,
+            files,
+            vfork: false,
+        });
         files
     }
 
     /// A program named `name` for `elf`, run when an exec handler says so.
-    pub fn program(&'static self, k: &mut Kernel, name: &'static str, elf: &'static [u8], setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static) -> &'static Program {
+    pub fn program(
+        &'static self,
+        k: &mut Kernel,
+        name: &'static str,
+        elf: &'static [u8],
+        setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static,
+    ) -> &'static Program {
         self.adopt(k.program(name, elf), setup)
     }
 
     /// As [`program`](Self::program), with the binary at `path` in each
     /// process's files ([`Kernel::program_at`]). An `execve` into it
     /// fails with `ENOENT` if the caller's files don't have it.
-    pub fn program_at(&'static self, k: &mut Kernel, name: &'static str, path: &'static str, setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static) -> &'static Program {
+    pub fn program_at(
+        &'static self,
+        k: &mut Kernel,
+        name: &'static str,
+        path: &'static str,
+        setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static,
+    ) -> &'static Program {
         self.adopt(k.program_at(name, path), setup)
     }
 
@@ -236,8 +271,16 @@ impl Processes {
     /// whose processes start children through this registry: `setup`
     /// gives the syscall table of their `vfork` children (until they
     /// exec). Each of its processes says it [`started`](Self::started).
-    pub fn adopt(&'static self, program: &'static Program, setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static) -> &'static Program {
-        self.kinds.borrow_mut().push(Kind { program, setup: Rc::new(setup), on_exec: None });
+    pub fn adopt(
+        &'static self,
+        program: &'static Program,
+        setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static,
+    ) -> &'static Program {
+        self.kinds.borrow_mut().push(Kind {
+            program,
+            setup: Rc::new(setup),
+            on_exec: None,
+        });
         program
     }
 
@@ -250,31 +293,55 @@ impl Processes {
         let mut procs = self.procs.borrow_mut();
         match procs.iter_mut().find(|q| core::ptr::eq(q.process, p)) {
             Some(q) => q.files = files,
-            None => procs.push(Proc { process: p, parent: None, files, vfork: false }),
+            None => procs.push(Proc {
+                process: p,
+                parent: None,
+                files,
+                vfork: false,
+            }),
         }
     }
 
     /// `p`'s files.
     fn files_of(&self, p: &Process) -> Option<&'static Files> {
-        self.procs.borrow().iter().find(|q| core::ptr::eq(q.process, p)).map(|q| q.files)
+        self.procs
+            .borrow()
+            .iter()
+            .find(|q| core::ptr::eq(q.process, p))
+            .map(|q| q.files)
     }
 
     /// Who decides the `execve`s of `program`'s processes.
-    pub fn on_exec(&'static self, program: &'static Program, handler: impl Fn(&Exec) -> Decision + 'static) -> &'static Processes {
+    pub fn on_exec(
+        &'static self,
+        program: &'static Program,
+        handler: impl Fn(&Exec) -> Decision + 'static,
+    ) -> &'static Processes {
         let mut kinds = self.kinds.borrow_mut();
-        let kind = kinds.iter_mut().find(|k| core::ptr::eq(k.program, program)).expect("on_exec: a program from Processes::program, program_at or adopt");
+        let kind = kinds
+            .iter_mut()
+            .find(|k| core::ptr::eq(k.program, program))
+            .expect("on_exec: a program from Processes::program, program_at or adopt");
         kind.on_exec = Some(Rc::new(handler));
         self
     }
 
     fn setup_of(&self, program: &Program) -> Option<Setup> {
-        self.kinds.borrow().iter().find(|k| core::ptr::eq(k.program, program)).map(|k| k.setup.clone())
+        self.kinds
+            .borrow()
+            .iter()
+            .find(|k| core::ptr::eq(k.program, program))
+            .map(|k| k.setup.clone())
     }
 
     /// `p`'s descriptor table (other than `not`: the old one, during an
     /// `execve`).
     fn fds_of(&self, p: &Process, not: Option<&Fds>) -> Option<&'static Fds> {
-        self.tables.borrow().iter().copied().find(|f| f.is_for(p) && !not.is_some_and(|n| core::ptr::eq(*f, n)))
+        self.tables
+            .borrow()
+            .iter()
+            .copied()
+            .find(|f| f.is_for(p) && !not.is_some_and(|n| core::ptr::eq(*f, n)))
     }
 
     /// An image for a process of `setup`'s program: a descriptor table,
@@ -297,7 +364,10 @@ fn wait_key(parent: &Process) -> u64 {
     parent as *const Process as u64 + 1
 }
 
-use crate::thread::{CLONE_CHILD_CLEARTID, CLONE_CHILD_SETTID, CLONE_PARENT_SETTID, CLONE_THREAD, CLONE_VFORK, CLONE_VM};
+use crate::thread::{
+    CLONE_CHILD_CLEARTID, CLONE_CHILD_SETTID, CLONE_PARENT_SETTID, CLONE_THREAD, CLONE_VFORK,
+    CLONE_VM,
+};
 const WNOHANG: u32 = 1;
 const WEXITED: u32 = 4;
 const WNOWAIT: u32 = 0x0100_0000;
@@ -324,7 +394,6 @@ fn strings(ctx: &Ctx<'_>, at: UserPtr<u64>) -> Result<Vec<String>, Errno> {
     }
     Err(Errno::E2BIG)
 }
-
 
 /// The handlers behind [`Processes`]' methods.
 pub mod handlers {
@@ -572,18 +641,32 @@ pub mod handlers {
 impl Processes {
     /// A child of `me` (with pid `pid`, or any) that ended, and how; none
     /// yet; `ECHILD` if it has no such child.
-    fn ended_child(&self, me: &Process, pid: Option<u64>) -> Result<Option<(&'static Process, Ended)>, Errno> {
+    fn ended_child(
+        &self,
+        me: &Process,
+        pid: Option<u64>,
+    ) -> Result<Option<(&'static Process, Ended)>, Errno> {
         let procs = self.procs.borrow();
-        let mine: Vec<&Proc> = procs.iter().filter(|q| q.parent.is_some_and(|p| core::ptr::eq(p, me)) && pid.is_none_or(|pid| q.process.pid() == pid)).collect();
+        let mine: Vec<&Proc> = procs
+            .iter()
+            .filter(|q| {
+                q.parent.is_some_and(|p| core::ptr::eq(p, me))
+                    && pid.is_none_or(|pid| q.process.pid() == pid)
+            })
+            .collect();
         if mine.is_empty() {
             return Err(Errno::ECHILD);
         }
-        Ok(mine.iter().find_map(|q| q.process.ended().map(|e| (q.process, e))))
+        Ok(mine
+            .iter()
+            .find_map(|q| q.process.ended().map(|e| (q.process, e))))
     }
 
     /// Lets go of `child`, which ended (its parent waited for it).
     fn reap(&self, child: &'static Process) {
-        self.procs.borrow_mut().retain(|q| !core::ptr::eq(q.process, child));
+        self.procs
+            .borrow_mut()
+            .retain(|q| !core::ptr::eq(q.process, child));
         child.release();
     }
 }
@@ -594,7 +677,9 @@ impl Subsystem for Processes {
     fn process_exited(&self, process: &'static Process) {
         let (parent, vfork) = {
             let mut procs = self.procs.borrow_mut();
-            let Some(q) = procs.iter_mut().find(|q| core::ptr::eq(q.process, process)) else { return };
+            let Some(q) = procs.iter_mut().find(|q| core::ptr::eq(q.process, process)) else {
+                return;
+            };
             (q.parent, core::mem::take(&mut q.vfork))
         };
         if vfork {

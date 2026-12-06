@@ -53,15 +53,15 @@
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use alloc::string::String;
+use purebin_machine::hash::{Sha256, sha256};
+use purebin_machine::syscall::Errno;
 
 use super::{Access, FileSystem, Tree, under};
-use purebin_machine::hash::{Sha256, sha256};
 use crate::fd::{OpenFile, S_IFDIR, S_IFLNK, Stat};
-use purebin_machine::syscall::Errno;
 
 /// What was seen of one path (`None`: not observed that way).
 #[derive(Clone, Default, PartialEq)]
@@ -109,9 +109,25 @@ pub struct Reads {
 impl Reads {
     /// The reads from `fs` (a per-run view of `latest`, or `latest`),
     /// mounted at `at`: of `var` shown by `shows`, if it's a variable.
-    pub(super) fn new(fs: &'static dyn FileSystem, latest: &'static dyn FileSystem, var: Option<(&'static dyn super::Var, &'static super::var::Shows)>, at: &[u8]) -> &'static Reads {
+    pub(super) fn new(
+        fs: &'static dyn FileSystem,
+        latest: &'static dyn FileSystem,
+        var: Option<(&'static dyn super::Var, &'static super::var::Shows)>,
+        at: &[u8],
+    ) -> &'static Reads {
         let (var, shows) = (var.map(|v| v.0), var.map(|v| v.1));
-        let reads: &'static Reads = Box::leak(Box::new(Reads { fs, latest, at: at.to_vec(), seen: RefCell::default(), inconsistent: RefCell::default(), shows, rechecks: core::cell::Cell::new(0), rereads: core::cell::Cell::new(0), var, verified: RefCell::new(None) }));
+        let reads: &'static Reads = Box::leak(Box::new(Reads {
+            fs,
+            latest,
+            at: at.to_vec(),
+            seen: RefCell::default(),
+            inconsistent: RefCell::default(),
+            shows,
+            rechecks: core::cell::Cell::new(0),
+            rereads: core::cell::Cell::new(0),
+            var,
+            verified: RefCell::new(None),
+        }));
         reads.clear();
         reads
     }
@@ -124,18 +140,28 @@ impl Reads {
 
     /// True if these are the reads from `fs` (as mounted).
     pub(super) fn is_for(&self, fs: &dyn FileSystem) -> bool {
-        core::ptr::addr_eq(self.fs as *const dyn FileSystem, fs as *const dyn FileSystem)
+        core::ptr::addr_eq(
+            self.fs as *const dyn FileSystem,
+            fs as *const dyn FileSystem,
+        )
     }
 
     /// Records one observation of `path` in the field `field` selects, or
     /// notes an inconsistency if that was seen differently before.
-    fn note<T: PartialEq>(&self, path: &[u8], value: T, field: impl Fn(&mut Seen) -> &mut Option<T>) {
+    fn note<T: PartialEq>(
+        &self,
+        path: &[u8],
+        value: T,
+        field: impl Fn(&mut Seen) -> &mut Option<T>,
+    ) {
         let mut seen = self.seen.borrow_mut();
         let entry = seen.entry(path.to_vec()).or_default();
         let slot = field(entry);
         match slot {
             Some(old) if *old != value => {
-                self.inconsistent.borrow_mut().get_or_insert_with(|| path.to_vec());
+                self.inconsistent
+                    .borrow_mut()
+                    .get_or_insert_with(|| path.to_vec());
             }
             Some(_) => {}
             None => *slot = Some(value),
@@ -158,8 +184,12 @@ impl Reads {
     /// True if the tree the run sees identifies `path` itself: then its
     /// identity is recorded, and nothing else of it.
     fn identified(&self, path: &[u8]) -> bool {
-        let Some(tree) = self.shows.map(|s| s.tree()).filter(|t| !t.by_contents()) else { return false };
-        let Some(id) = named_at(&tree, path) else { return false };
+        let Some(tree) = self.shows.map(|s| s.tree()).filter(|t| !t.by_contents()) else {
+            return false;
+        };
+        let Some(id) = named_at(&tree, path) else {
+            return false;
+        };
         self.note(path, id, |s| &mut s.id);
         true
     }
@@ -188,7 +218,13 @@ impl Reads {
             return;
         }
         let dir = file.stat().file_type() == S_IFDIR;
-        let hash = if dir { listing_hash(self.fs, node) } else { self.fs.content_hash(node).unwrap_or_else(|| contents_hash(&**file)) };
+        let hash = if dir {
+            listing_hash(self.fs, node)
+        } else {
+            self.fs
+                .content_hash(node)
+                .unwrap_or_else(|| contents_hash(&**file))
+        };
         self.note(path, hash, |s| &mut s.contents);
     }
 
@@ -288,7 +324,9 @@ impl Reads {
     /// stored result read.
     #[doc(hidden)]
     pub fn lines_of(at: &str, exported: &[u8]) -> Vec<String> {
-        parse(exported).map_or_else(Vec::new, |seen| lines(at.trim_matches('/').as_bytes(), &seen))
+        parse(exported).map_or_else(Vec::new, |seen| {
+            lines(at.trim_matches('/').as_bytes(), &seen)
+        })
     }
 
     /// The observations as text, one line per path, sorted: the path
@@ -329,7 +367,9 @@ impl Reads {
         let mut now = BTreeMap::new();
         for line in shape.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
             let f: Vec<&[u8]> = line.split(|&b| b == b'\t').collect();
-            let [path, kind, meta, contents, link, id, whole] = f[..] else { return None };
+            let [path, kind, meta, contents, link, id, whole] = f[..] else {
+                return None;
+            };
             let on = |f: &[u8]| f == b"+";
             let way = Seen {
                 kind: on(kind).then_some(0),
@@ -352,7 +392,10 @@ impl Reads {
     pub fn hold_in(var: &dyn super::Var, exported: &[u8]) -> bool {
         let tree = var.tree();
         let view = tree.view();
-        parse(exported).is_some_and(|seen| seen.iter().all(|(path, was)| observe(&view, None, Some(&tree), path, was) == *was))
+        parse(exported).is_some_and(|seen| {
+            seen.iter()
+                .all(|(path, was)| observe(&view, None, Some(&tree), path, was) == *was)
+        })
     }
 }
 
@@ -369,14 +412,24 @@ fn named_at(tree: &Tree, path: &[u8]) -> Option<String> {
     at.name().is_some().then(|| at.identity())
 }
 
-
 /// `path` as `fs` (a view of `tree`, if there is one) has it now, in the
 /// ways `was` observed it; by the tree's identity if it was observed so.
 /// `lasting`: `fs` itself, if it lives for the run (its files can be
 /// opened, for one without [`contents`](FileSystem::contents)).
-fn observe(fs: &dyn FileSystem, lasting: Option<&'static dyn FileSystem>, tree: Option<&Tree>, path: &[u8], was: &Seen) -> Seen {
+fn observe(
+    fs: &dyn FileSystem,
+    lasting: Option<&'static dyn FileSystem>,
+    tree: Option<&Tree>,
+    path: &[u8],
+    was: &Seen,
+) -> Seen {
     if was.id.is_some() {
-        return Seen { id: tree.filter(|t| !t.by_contents()).and_then(|t| named_at(t, path)), ..Seen::default() };
+        return Seen {
+            id: tree
+                .filter(|t| !t.by_contents())
+                .and_then(|t| named_at(t, path)),
+            ..Seen::default()
+        };
     }
     let mut now = Seen::default();
     if was.whole.is_some() {
@@ -399,7 +452,9 @@ fn observe(fs: &dyn FileSystem, lasting: Option<&'static dyn FileSystem>, tree: 
         } else {
             match fs.contents(node) {
                 Some(bytes) => Some(sha256(&bytes)),
-                None => lasting.and_then(|fs| fs.open(node, Access::READ).ok()).map(|f| contents_hash(&*f)),
+                None => lasting
+                    .and_then(|fs| fs.open(node, Access::READ).ok())
+                    .map(|f| contents_hash(&*f)),
             }
         };
     }
@@ -432,7 +487,11 @@ fn contents_hash(file: &dyn OpenFile) -> [u8; 32] {
 
 /// The hash of a directory's names, sorted (each followed by a NUL).
 fn listing_hash(fs: &dyn FileSystem, node: usize) -> [u8; 32] {
-    let mut names: Vec<Vec<u8>> = fs.children(node).into_iter().map(|(name, _)| name).collect();
+    let mut names: Vec<Vec<u8>> = fs
+        .children(node)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
     names.sort();
     let mut all = Vec::new();
     for n in names {
@@ -454,7 +513,9 @@ fn export(seen: &BTreeMap<Vec<u8>, Seen>) -> Vec<u8> {
         }
         out.push(b'\t');
         match s.meta {
-            Some((mode, size)) => out.extend_from_slice(alloc::format!("{mode:o},{size}").as_bytes()),
+            Some((mode, size)) => {
+                out.extend_from_slice(alloc::format!("{mode:o},{size}").as_bytes())
+            }
             None => out.push(b'-'),
         }
         out.push(b'\t');
@@ -487,8 +548,14 @@ fn parse(text: &[u8]) -> Option<BTreeMap<Vec<u8>, Seen>> {
     let mut seen = BTreeMap::new();
     for line in text.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
         let f: Vec<&[u8]> = line.split(|&b| b == b'\t').collect();
-        let [path, kind, meta, contents, link, id, whole] = f[..] else { return None };
-        let num = |s: &[u8], radix| core::str::from_utf8(s).ok().and_then(|s| i64::from_str_radix(s, radix).ok());
+        let [path, kind, meta, contents, link, id, whole] = f[..] else {
+            return None;
+        };
+        let num = |s: &[u8], radix| {
+            core::str::from_utf8(s)
+                .ok()
+                .and_then(|s| i64::from_str_radix(s, radix).ok())
+        };
         let mut s = Seen::default();
         if kind != b"-" {
             s.kind = Some(num(kind, 8)? as u32);
@@ -503,7 +570,8 @@ fn parse(text: &[u8]) -> Option<BTreeMap<Vec<u8>, Seen>> {
                 return None;
             }
             for (i, b) in h.iter_mut().enumerate() {
-                *b = u8::from_str_radix(core::str::from_utf8(&hex[2 * i..2 * i + 2]).ok()?, 16).ok()?;
+                *b = u8::from_str_radix(core::str::from_utf8(&hex[2 * i..2 * i + 2]).ok()?, 16)
+                    .ok()?;
             }
             Some(h)
         };
@@ -528,8 +596,7 @@ fn parse(text: &[u8]) -> Option<BTreeMap<Vec<u8>, Seen>> {
 /// `at` (no leading `/`).
 fn lines(at: &[u8], seen: &BTreeMap<Vec<u8>, Seen>) -> Vec<String> {
     use alloc::format;
-    seen
-        .iter()
+    seen.iter()
         .map(|(path, s)| {
             let mut line = String::from_utf8_lossy(&full(at, path)).into_owned();
             match s.kind {
@@ -545,7 +612,10 @@ fn lines(at: &[u8], seen: &BTreeMap<Vec<u8>, Seen>) -> Vec<String> {
                 line.push_str(&format!(" mode {mode:o} size {size}"));
             }
             if let Some(h) = s.contents {
-                line.push_str(&format!(" sha256 {:02x}{:02x}{:02x}{:02x}", h[0], h[1], h[2], h[3]));
+                line.push_str(&format!(
+                    " sha256 {:02x}{:02x}{:02x}{:02x}",
+                    h[0], h[1], h[2], h[3]
+                ));
             }
             if let Some(t) = &s.link {
                 line.push_str(" -> ");
@@ -556,7 +626,10 @@ fn lines(at: &[u8], seen: &BTreeMap<Vec<u8>, Seen>) -> Vec<String> {
                 line.push_str(id);
             }
             if let Some(h) = s.whole {
-                line.push_str(&format!(" whole {:02x}{:02x}{:02x}{:02x}", h[0], h[1], h[2], h[3]));
+                line.push_str(&format!(
+                    " whole {:02x}{:02x}{:02x}{:02x}",
+                    h[0], h[1], h[2], h[3]
+                ));
             }
             line
         })

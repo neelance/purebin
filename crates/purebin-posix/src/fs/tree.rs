@@ -60,11 +60,12 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{OnceCell, RefCell};
 
-use super::{Access, FileSystem, Path, join, put_listing, DT_DIR, DT_LNK, DT_REG};
-use crate::fd::{OpenFile, S_IFDIR, S_IFLNK, S_IFREG, Stat, copy_at};
 use purebin_machine::Bytes;
 use purebin_machine::hash::{Sha256, sha256};
 use purebin_machine::syscall::Errno;
+
+use super::{Access, DT_DIR, DT_LNK, DT_REG, FileSystem, Path, join, put_listing};
+use crate::fd::{OpenFile, S_IFDIR, S_IFLNK, S_IFREG, Stat, copy_at};
 
 /// An immutable tree of files, directories and links: an update returns
 /// a new tree sharing everything it didn't touch; cloning shares it.
@@ -116,7 +117,12 @@ enum How {
 
 impl Later {
     fn new(how: How) -> Option<Rc<Later>> {
-        Some(Rc::new(Later { how, got: OnceCell::new(), hash: OnceCell::new(), version: OnceCell::new() }))
+        Some(Rc::new(Later {
+            how,
+            got: OnceCell::new(),
+            hash: OnceCell::new(),
+            version: OnceCell::new(),
+        }))
     }
 
     /// True if it's `other` or comes the same way (from the same).
@@ -149,7 +155,10 @@ struct Named {
 
 impl Named {
     fn new(name: Rc<str>) -> Id {
-        Id::Named(Rc::new(Named { name, hash: OnceCell::new() }))
+        Id::Named(Rc::new(Named {
+            name,
+            hash: OnceCell::new(),
+        }))
     }
 }
 
@@ -205,7 +214,11 @@ pub trait Listing {
 /// An entry of a directory a [`Listing`] lists.
 pub enum Listed {
     /// A file by its size and bytes' SHA-256, fetched when opened.
-    File { size: usize, sha: [u8; 32], fetch: Rc<dyn Fetch> },
+    File {
+        size: usize,
+        sha: [u8; 32],
+        fetch: Rc<dyn Fetch>,
+    },
     /// A directory by its hash, listed in turn.
     Dir([u8; 32]),
     Link(Rc<[u8]>),
@@ -220,7 +233,15 @@ struct Unlisted {
 
 impl Dir {
     fn listed(listing: Rc<dyn Listing>, path: Vec<u8>, hash: [u8; 32]) -> Dir {
-        Dir { listed: Some(Unlisted { listing, path, entries: OnceCell::new() }), hash: OnceCell::from(hash), ..Dir::default() }
+        Dir {
+            listed: Some(Unlisted {
+                listing,
+                path,
+                entries: OnceCell::new(),
+            }),
+            hash: OnceCell::from(hash),
+            ..Dir::default()
+        }
     }
 }
 
@@ -230,7 +251,12 @@ impl Unlisted {
             let mut entries = BTreeMap::new();
             for (name, l) in self.listing.list(&self.path, hash) {
                 let e = match l {
-                    Listed::File { size, sha, fetch } => Entry::File(Rc::new(File { bytes: OnceCell::new(), size, fetch: Some((fetch, sha)), hash: OnceCell::new() })),
+                    Listed::File { size, sha, fetch } => Entry::File(Rc::new(File {
+                        bytes: OnceCell::new(),
+                        size,
+                        fetch: Some((fetch, sha)),
+                        hash: OnceCell::new(),
+                    })),
                     Listed::Dir(h) => {
                         let path = join(&self.path, &name);
                         Entry::Dir(Rc::new(Dir::listed(self.listing.clone(), path, h)))
@@ -240,7 +266,10 @@ impl Unlisted {
                 entries.insert(name, e);
             }
             if hash_entries(&entries) != *hash {
-                purebin_machine::klog!("tree: the listing of /{} doesn't match its hash", core::str::from_utf8(&self.path).unwrap_or("?"));
+                purebin_machine::klog!(
+                    "tree: the listing of /{} doesn't match its hash",
+                    core::str::from_utf8(&self.path).unwrap_or("?")
+                );
             }
             entries
         })
@@ -249,7 +278,12 @@ impl Unlisted {
 
 impl File {
     fn of(bytes: Bytes) -> File {
-        File { size: bytes.len(), bytes: OnceCell::from(bytes), fetch: None, hash: OnceCell::new() }
+        File {
+            size: bytes.len(),
+            bytes: OnceCell::from(bytes),
+            fetch: None,
+            hash: OnceCell::new(),
+        }
     }
 
     /// Its contents; empty for a fetched file's not here yet (see
@@ -330,7 +364,10 @@ impl Entry {
 
     /// True if it is `other`, or holds the same (by known hashes).
     fn identical(&self, other: &Entry) -> bool {
-        self.same(other) || self.known_hash().is_some_and(|h| other.known_hash() == Some(h))
+        self.same(other)
+            || self
+                .known_hash()
+                .is_some_and(|h| other.known_hash() == Some(h))
     }
 
     fn same(&self, other: &Entry) -> bool {
@@ -353,7 +390,9 @@ impl Dir {
     fn entries(&self) -> Cow<'_, BTreeMap<Rc<[u8]>, Entry>> {
         match &self.listed {
             None => Cow::Borrowed(&self.entries),
-            Some(l) => Cow::Borrowed(l.entries(self.hash.get().expect("a listed directory has its hash"))),
+            Some(l) => {
+                Cow::Borrowed(l.entries(self.hash.get().expect("a listed directory has its hash")))
+            }
         }
     }
 
@@ -383,7 +422,11 @@ fn hash_entries(entries: &BTreeMap<Rc<[u8]>, Entry>) -> [u8; 32] {
 /// `path`'s components, normalized; panics on a bad path (a harness's).
 fn components(path: &[u8]) -> Vec<Rc<[u8]>> {
     let p = Path::parse(path).unwrap_or_else(|_| panic!("tree: path too long"));
-    p.as_bytes().split(|&b| b == b'/').filter(|c| !c.is_empty()).map(Rc::from).collect()
+    p.as_bytes()
+        .split(|&b| b == b'/')
+        .filter(|c| !c.is_empty())
+        .map(Rc::from)
+        .collect()
 }
 
 /// `dir` with `entry` at `path` (`None`: removed), directories made as
@@ -400,13 +443,21 @@ fn put(dir: &Dir, path: &[Rc<[u8]>], entry: Option<Entry>) -> Dir {
             let empty = Dir::default();
             let sub = match entries.get(name) {
                 Some(Entry::Dir(d)) => put(d, rest, entry),
-                _ if entry.is_none() => return Dir { entries, ..Dir::default() }, // nothing to remove
+                _ if entry.is_none() => {
+                    return Dir {
+                        entries,
+                        ..Dir::default()
+                    };
+                } // nothing to remove
                 _ => put(&empty, rest, entry),
             };
             entries.insert(name.clone(), Entry::Dir(Rc::new(sub)));
         }
     }
-    Dir { entries, ..Dir::default() }
+    Dir {
+        entries,
+        ..Dir::default()
+    }
 }
 
 impl Tree {
@@ -417,18 +468,30 @@ impl Tree {
 
     /// Nothing: what [`at`](Self::at) gives where nothing is.
     pub fn nothing() -> Tree {
-        Tree { root: None, id: Id::Merkle, later: None }
+        Tree {
+            root: None,
+            id: Id::Merkle,
+            later: None,
+        }
     }
 
     fn of(root: Rc<Dir>) -> Tree {
-        Tree { root: Some(Entry::Dir(root)), id: Id::Merkle, later: None }
+        Tree {
+            root: Some(Entry::Dir(root)),
+            id: Id::Merkle,
+            later: None,
+        }
     }
 
     /// The tree whose hash is `hash`, its contents brought by `load`
     /// when something asks ([`here`](Self::here)): until then it has none
     /// to look at (a run's output the action cache has stored).
     pub fn stored(hash: [u8; 32], load: Rc<dyn Load>) -> Tree {
-        Tree { root: None, id: Id::Merkle, later: Later::new(How::Stored(hash, load)) }
+        Tree {
+            root: None,
+            id: Id::Merkle,
+            later: Later::new(How::Stored(hash, load)),
+        }
     }
 
     /// Its contents, if here: asks for them if they come later and
@@ -534,7 +597,13 @@ impl Tree {
     /// (Its contents' coming changes nothing.)
     #[doc(hidden)]
     pub fn version(&self) -> [u8; 32] {
-        let Some(l) = self.later.as_ref().filter(|l| matches!(l.how, How::At(..) | How::Overlay(..))) else { return self.hash() };
+        let Some(l) = self
+            .later
+            .as_ref()
+            .filter(|l| matches!(l.how, How::At(..) | How::Overlay(..)))
+        else {
+            return self.hash();
+        };
         *l.version.get_or_init(|| {
             let mut h = Sha256::new();
             match &l.how {
@@ -571,7 +640,11 @@ impl Tree {
     /// empty tree stands for (the world: `purebin_run::world`).
     /// An update makes an unnamed tree.
     pub fn named(self, name: impl Into<Rc<str>>) -> Tree {
-        Tree { root: self.root, id: Named::new(name.into()), later: self.later }
+        Tree {
+            root: self.root,
+            id: Named::new(name.into()),
+            later: self.later,
+        }
     }
 
     /// True if its paths are told apart by what is there (its own
@@ -598,9 +671,8 @@ impl Tree {
         match &self.id {
             Id::Named(n) => alloc::format!("name:{}", n.name),
             Id::Merkle => alloc::format!("sha256:{}", purebin_machine::hash::hex(&self.hash())),
-            Id::Overlay(o) => o
-                .id
-                .get_or_init(|| {
+            Id::Overlay(o) => {
+                o.id.get_or_init(|| {
                     let mut h = Sha256::new();
                     h.update(b"o\0");
                     h.update(o.lower.identity().as_bytes());
@@ -608,7 +680,8 @@ impl Tree {
                     h.update(o.upper.identity().as_bytes());
                     alloc::format!("overlay:{}", purebin_machine::hash::hex(&h.finish()))
                 })
-                .clone(),
+                .clone()
+            }
         }
     }
 
@@ -618,12 +691,29 @@ impl Tree {
     /// identity (an unnamed one: nothing, or of the empty directory's
     /// hash).
     fn overlaid(lower: Tree, upper: Tree, root: Option<Entry>) -> Tree {
-        let empty = |e: &Entry| !lower.pending() && matches!(lower.root(), Some(Entry::Dir(_))) && e.hash() == Tree::empty().hash();
-        if matches!(upper.id, Id::Merkle) && !upper.pending() && upper.root().as_ref().is_none_or(empty) {
+        let empty = |e: &Entry| {
+            !lower.pending()
+                && matches!(lower.root(), Some(Entry::Dir(_)))
+                && e.hash() == Tree::empty().hash()
+        };
+        if matches!(upper.id, Id::Merkle)
+            && !upper.pending()
+            && upper.root().as_ref().is_none_or(empty)
+        {
             return lower;
         }
-        let later = (lower.pending() || upper.pending()).then(|| Later::new(How::Overlay(lower.clone(), upper.clone()))).flatten();
-        Tree { root, id: Id::Overlay(Rc::new(Overlay { lower, upper, id: OnceCell::new() })), later }
+        let later = (lower.pending() || upper.pending())
+            .then(|| Later::new(How::Overlay(lower.clone(), upper.clone())))
+            .flatten();
+        Tree {
+            root,
+            id: Id::Overlay(Rc::new(Overlay {
+                lower,
+                upper,
+                id: OnceCell::new(),
+            })),
+            later,
+        }
     }
 
     /// The tree at `path` of it (relative to its root, or absolute; `""`:
@@ -648,15 +738,33 @@ impl Tree {
             // Its contents to come (or come): so is the tree at the path,
             // an unnamed one (a named tree is never to come); of an
             // overlay whose upper tree is here, by the upper tree (below).
-            _ if self.later.is_some() && !matches!(&self.id, Id::Overlay(o) if !o.upper.pending()) => {
+            _ if self.later.is_some()
+                && !matches!(&self.id, Id::Overlay(o) if !o.upper.pending()) =>
+            {
                 let (from, path) = match self.later.as_ref().map(|l| &l.how) {
                     Some(How::At(t, q)) => (t.clone(), Rc::from([&q[..], b"/", p].concat())),
                     _ => (self.clone(), Rc::from(p)),
                 };
-                Tree { root: None, id: Id::Merkle, later: Later::new(How::At(from, path)) }
+                Tree {
+                    root: None,
+                    id: Id::Merkle,
+                    later: Later::new(How::At(from, path)),
+                }
             }
-            Id::Merkle => Tree { root: self.entry(p), id: Id::Merkle, later: None },
-            Id::Named(n) => Tree { root: self.entry(p), id: Named::new(Rc::from(alloc::format!("{}/{}", n.name, String::from_utf8_lossy(p)))), later: None },
+            Id::Merkle => Tree {
+                root: self.entry(p),
+                id: Id::Merkle,
+                later: None,
+            },
+            Id::Named(n) => Tree {
+                root: self.entry(p),
+                id: Named::new(Rc::from(alloc::format!(
+                    "{}/{}",
+                    n.name,
+                    String::from_utf8_lossy(p)
+                ))),
+                later: None,
+            },
             Id::Overlay(o) => {
                 let mut cur = o.upper.root();
                 for name in components(p) {
@@ -668,7 +776,15 @@ impl Tree {
                 }
                 match cur {
                     None => o.lower.at_bytes(p),
-                    Some(Entry::Dir(_)) => Tree::overlaid(o.lower.at_bytes(p), o.upper.at_bytes(p), if self.later.is_some() { None } else { self.entry(p) }),
+                    Some(Entry::Dir(_)) => Tree::overlaid(
+                        o.lower.at_bytes(p),
+                        o.upper.at_bytes(p),
+                        if self.later.is_some() {
+                            None
+                        } else {
+                            self.entry(p)
+                        },
+                    ),
                     Some(_) => o.upper.at_bytes(p),
                 }
             }
@@ -732,7 +848,9 @@ impl Tree {
             Entry::Dir(_) => Item::Dir,
             Entry::File(f) => {
                 let Some(bytes) = f.here() else {
-                    purebin_machine::klog!("tree: {path}'s bytes aren't here yet (a large tree from the action cache): read as missing");
+                    purebin_machine::klog!(
+                        "tree: {path}'s bytes aren't here yet (a large tree from the action cache): read as missing"
+                    );
                     return None;
                 };
                 Item::File { bytes }
@@ -801,12 +919,17 @@ impl Tree {
             if a.identical(&b) {
                 return Some(end);
             }
-            let (Entry::Dir(da), Entry::Dir(db)) = (&a, &b) else { return None };
+            let (Entry::Dir(da), Entry::Dir(db)) = (&a, &b) else {
+                return None;
+            };
             let start = end + path[end..].iter().take_while(|&&c| c == b'/').count();
             if start == path.len() {
                 return None;
             }
-            end = path[start..].iter().position(|&c| c == b'/').map_or(path.len(), |i| start + i);
+            end = path[start..]
+                .iter()
+                .position(|&c| c == b'/')
+                .map_or(path.len(), |i| start + i);
             let name: Rc<[u8]> = Rc::from(&path[start..end]);
             (a, b) = match (da.get(&name), db.get(&name)) {
                 (Some(a), Some(b)) => (a, b),
@@ -842,7 +965,10 @@ impl Tree {
                 return hash;
             }
         }
-        assert!(!self.pending(), "tree: its contents aren't here yet: no hash");
+        assert!(
+            !self.pending(),
+            "tree: its contents aren't here yet: no hash"
+        );
         match (&self.id, &self.root()) {
             (Id::Named(n), _) => *n.hash.get_or_init(|| {
                 let mut h = Sha256::new();
@@ -865,9 +991,19 @@ impl Tree {
             let st = fs.stat(node);
             match st.file_type() {
                 S_IFDIR => b.dir(path),
-                S_IFLNK => b.symlink(path, &fs.readlink(node).unwrap_or_else(|| Rc::from(&b""[..]))),
+                S_IFLNK => b.symlink(
+                    path,
+                    &fs.readlink(node).unwrap_or_else(|| Rc::from(&b""[..])),
+                ),
                 _ => {
-                    let bytes = fs.contents(node).or_else(|| super::read_all(fs, node).ok().and_then(|d| Bytes::copy_of(&d))).unwrap_or(Bytes::EMPTY);
+                    let bytes = fs
+                        .contents(node)
+                        .or_else(|| {
+                            super::read_all(fs, node)
+                                .ok()
+                                .and_then(|d| Bytes::copy_of(&d))
+                        })
+                        .unwrap_or(Bytes::EMPTY);
                     b.file_bytes(path, bytes)
                 }
             }
@@ -913,7 +1049,8 @@ impl Tree {
         if self.pending() || upper.pending() {
             return Tree::overlaid(self.clone(), upper.clone(), None);
         }
-        let (Some(Entry::Dir(lower)), Some(Entry::Dir(over))) = (&self.root(), &upper.root()) else {
+        let (Some(Entry::Dir(lower)), Some(Entry::Dir(over))) = (&self.root(), &upper.root())
+        else {
             let root = upper.root().or_else(|| self.root());
             return Tree::overlaid(self.clone(), upper.clone(), root);
         };
@@ -926,7 +1063,10 @@ impl Tree {
                 };
                 entries.insert(name.clone(), over);
             }
-            Rc::new(Dir { entries, ..Dir::default() })
+            Rc::new(Dir {
+                entries,
+                ..Dir::default()
+            })
         }
         let root = Some(Entry::Dir(go(lower, over)));
         Tree::overlaid(self.clone(), upper.clone(), root)
@@ -960,7 +1100,12 @@ impl Tree {
         let root = self.root();
         let nothing = root.is_none();
         let root = root.unwrap_or_else(|| Entry::Dir(Rc::new(Dir::default())));
-        TreeFs(Rc::new(View { dev: super::next_dev(), nothing, nodes: RefCell::new(alloc::vec![(root, 0)]), index: RefCell::default() }))
+        TreeFs(Rc::new(View {
+            dev: super::next_dev(),
+            nothing,
+            nodes: RefCell::new(alloc::vec![(root, 0)]),
+            index: RefCell::default(),
+        }))
     }
 }
 
@@ -986,10 +1131,19 @@ impl BuildDir {
     /// The directory `name` in it, made if missing (a frozen one, from a
     /// [`merge`](TreeBuilder::merge), is opened up: its entries shared).
     fn sub(&mut self, name: &Rc<[u8]>) -> &mut BuildDir {
-        let slot = self.entries.entry(name.clone()).or_insert_with(|| Build::Dir(BuildDir::default()));
+        let slot = self
+            .entries
+            .entry(name.clone())
+            .or_insert_with(|| Build::Dir(BuildDir::default()));
         if let Build::Done(e) = slot {
             let opened = match e {
-                Entry::Dir(d) => BuildDir { entries: d.entries().iter().map(|(n, e)| (n.clone(), Build::Done(e.clone()))).collect() },
+                Entry::Dir(d) => BuildDir {
+                    entries: d
+                        .entries()
+                        .iter()
+                        .map(|(n, e)| (n.clone(), Build::Done(e.clone())))
+                        .collect(),
+                },
                 _ => BuildDir::default(), // a file in the way: replaced
             };
             *slot = Build::Dir(opened);
@@ -1012,7 +1166,10 @@ impl BuildDir {
                 (n, e)
             })
             .collect();
-        Rc::new(Dir { entries, ..Dir::default() })
+        Rc::new(Dir {
+            entries,
+            ..Dir::default()
+        })
     }
 }
 
@@ -1024,7 +1181,9 @@ impl TreeBuilder {
     /// Where `path`'s last component goes, its parents made.
     fn put(&mut self, path: &str, b: Option<Build>) {
         let parts = components(path.as_bytes());
-        let Some((last, dirs)) = parts.split_last() else { return };
+        let Some((last, dirs)) = parts.split_last() else {
+            return;
+        };
         let mut d = &mut self.root;
         for name in dirs {
             d = d.sub(name);
@@ -1037,14 +1196,22 @@ impl TreeBuilder {
 
     /// A file at `path` holding `bytes` (shared).
     pub fn file_bytes(&mut self, path: &str, bytes: Bytes) {
-        self.put(path, Some(Build::Done(Entry::File(Rc::new(File::of(bytes))))));
+        self.put(
+            path,
+            Some(Build::Done(Entry::File(Rc::new(File::of(bytes))))),
+        );
     }
 
     /// A file at `path` of `size` bytes whose SHA-256 is `sha`, its bytes
     /// from `fetch` when a program opens it (the same tree, and hash, as
     /// with them here).
     pub fn file_fetched(&mut self, path: &str, size: usize, sha: [u8; 32], fetch: Rc<dyn Fetch>) {
-        let f = File { bytes: OnceCell::new(), size, fetch: Some((fetch, sha)), hash: OnceCell::new() };
+        let f = File {
+            bytes: OnceCell::new(),
+            size,
+            fetch: Some((fetch, sha)),
+            hash: OnceCell::new(),
+        };
         self.put(path, Some(Build::Done(Entry::File(Rc::new(f)))));
     }
 
@@ -1064,7 +1231,9 @@ impl TreeBuilder {
     /// What is at `at` in `from` (a file not fetched yet stays so), at
     /// `path`, shared; false if nothing is there.
     pub(crate) fn entry_of(&mut self, path: &str, from: &Tree, at: &[u8]) -> bool {
-        let Some(e) = from.entry(at) else { return false };
+        let Some(e) = from.entry(at) else {
+            return false;
+        };
         self.put(path, Some(Build::Done(e)));
         true
     }
@@ -1087,7 +1256,11 @@ impl TreeBuilder {
                         }
                     }
                 }
-                _ => drop(self.root.entries.insert(name.clone(), Build::Done(e.clone()))),
+                _ => drop(
+                    self.root
+                        .entries
+                        .insert(name.clone(), Build::Done(e.clone())),
+                ),
             }
         }
     }
@@ -1135,7 +1308,14 @@ impl View {
             Entry::File(f) => (S_IFREG | 0o755, f.size, 1),
             Entry::Link(target) => (S_IFLNK | 0o777, target.len(), 1),
         };
-        Stat::node(self.dev, node, mode, nlink, size, purebin_machine::clock::BOOT_EPOCH)
+        Stat::node(
+            self.dev,
+            node,
+            mode,
+            nlink,
+            size,
+            purebin_machine::clock::BOOT_EPOCH,
+        )
     }
 }
 
@@ -1146,7 +1326,9 @@ impl FileSystem for TreeFs {
         }
         let mut cur = 0;
         for name in path.split(|&b| b == b'/').filter(|c| !c.is_empty()) {
-            let Entry::Dir(d) = self.0.entry(cur) else { return Err(Errno::ENOTDIR) };
+            let Entry::Dir(d) = self.0.entry(cur) else {
+                return Err(Errno::ENOTDIR);
+            };
             let name: Rc<[u8]> = Rc::from(name);
             let child = d.get(&name).ok_or(Errno::ENOENT)?;
             cur = self.0.node(cur, &name, &child);
@@ -1160,7 +1342,10 @@ impl FileSystem for TreeFs {
         if access.write {
             return Err(Errno::EROFS);
         }
-        Ok(Rc::new(TreeFile { view: self.0.clone(), node }))
+        Ok(Rc::new(TreeFile {
+            view: self.0.clone(),
+            node,
+        }))
     }
     fn contents(&self, node: usize) -> Option<Bytes> {
         match self.0.entry(node) {
@@ -1196,8 +1381,13 @@ impl FileSystem for TreeFs {
         }
     }
     fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {
-        let Entry::Dir(d) = self.0.entry(node) else { return Vec::new() };
-        d.entries().iter().map(|(name, e)| (name.to_vec(), self.0.node(node, name, e))).collect()
+        let Entry::Dir(d) = self.0.entry(node) else {
+            return Vec::new();
+        };
+        d.entries()
+            .iter()
+            .map(|(name, e)| (name.to_vec(), self.0.node(node, name, e)))
+            .collect()
     }
 }
 
@@ -1222,7 +1412,9 @@ impl OpenFile for TreeFile {
     }
     /// Positions: 0 is `.`, 1 is `..`, then the entries by name.
     fn getdents(&self, out: &mut [u8], pos: usize) -> Result<(usize, usize), Errno> {
-        let Entry::Dir(d) = self.view.entry(self.node) else { return Err(Errno::ENOTDIR) };
+        let Entry::Dir(d) = self.view.entry(self.node) else {
+            return Err(Errno::ENOTDIR);
+        };
         let parent = self.view.nodes.borrow()[self.node].1;
         let children: Vec<(Rc<[u8]>, usize, u8)> = d
             .entries()
@@ -1236,7 +1428,11 @@ impl OpenFile for TreeFile {
                 (name.clone(), self.view.node(self.node, name, e), dtype)
             })
             .collect();
-        put_listing(out, pos, self.node as u64 + 10, parent as u64 + 10, |i| children.get(i).map(|(name, n, dtype)| (*n as u64 + 10, *dtype, &name[..])))
+        put_listing(out, pos, self.node as u64 + 10, parent as u64 + 10, |i| {
+            children
+                .get(i)
+                .map(|(name, n, dtype)| (*n as u64 + 10, *dtype, &name[..]))
+        })
     }
     fn contents(&self) -> Option<Bytes> {
         match self.view.entry(self.node) {

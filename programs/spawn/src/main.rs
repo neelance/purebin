@@ -8,24 +8,32 @@
 #![no_std]
 #![no_main]
 
-use purebin_machine::syscall::Errno;
 use purebin_machine::Kernel;
+use purebin_machine::syscall::Errno;
 
 purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
     let procs = purebin_posix::spawn::Processes::new();
 
-    let child = procs.program(k, "child", purebin_machine::include_aligned!("../bin/child"), |p, fds, _files| {
-        purebin_posix::process::startup(p);
-        purebin_machine::syscalls!(p, {
-            GETPID  => purebin_posix::process::getpid,
-            GETPPID => procs.getppid(),
-            WRITEV  => fds.writev(),
-        });
-    });
+    let child = procs.program(
+        k,
+        "child",
+        purebin_machine::include_aligned!("../bin/child"),
+        |p, fds, _files| {
+            purebin_posix::process::startup(p);
+            purebin_machine::syscalls!(p, {
+                GETPID  => purebin_posix::process::getpid,
+                GETPPID => procs.getppid(),
+                WRITEV  => fds.writev(),
+            });
+        },
+    );
 
-    let parent = k.process(purebin_machine::include_aligned!("../bin/parent"), &["parent"]);
+    let parent = k.process(
+        purebin_machine::include_aligned!("../bin/parent"),
+        &["parent"],
+    );
     procs.process(parent, purebin_posix::fs::Tree::empty(), move |p, fds, _files| {
         purebin_posix::process::startup(p);
         purebin_posix::mem::heap(p);

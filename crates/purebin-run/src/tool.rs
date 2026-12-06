@@ -10,13 +10,14 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
+use purebin_graph::{Node, Step};
 use purebin_machine::process::EXIT_ABORTED;
 use purebin_machine::{Ended, Kernel, Process, Program};
-use purebin_graph::{Node, Step};
-use super::execution::{Execution, State as ExecutionState};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Mounted, Reads, Tree, Var};
+
 use super::engine::{RunKey, engine};
+use super::execution::{Execution, State as ExecutionState};
 use super::{In, Run, State};
 
 /// How many tools the kernel has made ([`Tool`]'s position).
@@ -148,15 +149,26 @@ impl Tool {
     /// start; its output is what it wrote, but under `/tmp` (its scratch
     /// space): a harness takes the part it needs (`run.output().at(dir)`),
     /// and puts it over an input with [`Tree::overlay`].
-    pub fn new(k: &mut Kernel, path: &'static str, mounts: &[&'static str], setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static) -> &'static Tool {
+    pub fn new(
+        k: &mut Kernel,
+        path: &'static str,
+        mounts: &[&'static str],
+        setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static,
+    ) -> &'static Tool {
         let name = path.rsplit('/').next().unwrap_or(path);
         let program = k.program_at(name, path);
         // Made in setup (it takes the kernel), in the harness's order: the
         // same position at every boot of the same kernel.
         let position = TOOLS_MADE.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-        assert!(mounts.iter().skip(1).all(|at| *at != "/"), "tool {name}: / is the first mount point, or none");
+        assert!(
+            mounts.iter().skip(1).all(|at| *at != "/"),
+            "tool {name}: / is the first mount point, or none"
+        );
         for at in mounts {
-            assert!(at.starts_with('/'), "tool {name}: mount point must be absolute: {at}");
+            assert!(
+                at.starts_with('/'),
+                "tool {name}: mount point must be absolute: {at}"
+            );
         }
         let points = mounts.to_vec();
         let tool: &'static Tool = Box::leak(Box::new(Tool {
@@ -191,7 +203,11 @@ impl Tool {
     /// layer, gone at the next. An input too: its reads are recorded,
     /// after the inputs'. At setup.
     pub fn root(&'static self, root: Tree) -> &'static Tool {
-        assert!(self.points.first() != Some(&"/"), "tool {}: its root is an input", self.name);
+        assert!(
+            self.points.first() != Some(&"/"),
+            "tool {}: its root is an input",
+            self.name
+        );
         self.root.set(Some(root.var()));
         self
     }
@@ -202,8 +218,16 @@ impl Tool {
     /// `/bin/gen`). Read-only; its reads are recorded after the root's,
     /// like an input's. At setup, before its runs.
     pub fn files(&'static self, at: &'static str, tree: Tree) -> &'static Tool {
-        assert!(at.starts_with('/') && at != "/" && !self.points.contains(&at), "tool {}: its own files at {at}: an absolute mount point, not / or an input's", self.name);
-        assert!(self.runs.borrow().is_empty(), "tool {}: its own files before its runs", self.name);
+        assert!(
+            at.starts_with('/') && at != "/" && !self.points.contains(&at),
+            "tool {}: its own files at {at}: an absolute mount point, not / or an input's",
+            self.name
+        );
+        assert!(
+            self.runs.borrow().is_empty(),
+            "tool {}: its own files before its runs",
+            self.name
+        );
         self.own.borrow_mut().push((at, tree.var()));
         self
     }
@@ -245,12 +269,18 @@ impl Tool {
 
     /// Another execution may start ([`max_executions`](Self::max_executions)).
     pub(super) fn has_room(&self) -> bool {
-        self.max_executions.get().is_none_or(|n| self.executing() < n)
+        self.max_executions
+            .get()
+            .is_none_or(|n| self.executing() < n)
     }
 
     /// How many of its executions there are now.
     fn executing(&self) -> usize {
-        self.workers.borrow().iter().filter(|w| w.execution.borrow().is_some()).count()
+        self.workers
+            .borrow()
+            .iter()
+            .filter(|w| w.execution.borrow().is_some())
+            .count()
     }
 
     /// The most of its executions there were at once.
@@ -264,7 +294,11 @@ impl Tool {
     /// minute: [`RETRY_FIRST_MS`](super::RETRY_FIRST_MS),
     /// [`RETRY_MAX_MS`](super::RETRY_MAX_MS)). At setup.
     pub fn retry_backoff(&'static self, first_ms: u64, max_ms: u64) -> &'static Tool {
-        assert!(first_ms > 0 && first_ms <= max_ms, "tool {}: retry backoff of {first_ms} ms up to {max_ms} ms", self.name);
+        assert!(
+            first_ms > 0 && first_ms <= max_ms,
+            "tool {}: retry backoff of {first_ms} ms up to {max_ms} ms",
+            self.name
+        );
         self.retry.set((first_ms, max_ms));
         self
     }
@@ -280,7 +314,11 @@ impl Tool {
     /// files (its binary, if it's one of them) are in the read sets (a
     /// store path by its name). At setup, before its runs.
     pub fn identity(&'static self, label: &'static str) -> &'static Tool {
-        assert!(self.runs.borrow().is_empty(), "tool {}: identity before its runs", self.name);
+        assert!(
+            self.runs.borrow().is_empty(),
+            "tool {}: identity before its runs",
+            self.name
+        );
         self.identity.set(Some(label));
         self
     }
@@ -289,7 +327,11 @@ impl Tool {
     /// with `EROFS`, as on a read-only mount: [`Files::mount_read_only`]).
     /// At setup.
     pub fn read_only(&'static self, at: &'static str) -> &'static Tool {
-        assert!(self.points.contains(&at), "tool {}: {at} isn't one of its mount points", self.name);
+        assert!(
+            self.points.contains(&at),
+            "tool {}: {at} isn't one of its mount points",
+            self.name
+        );
         self.read_only.borrow_mut().push(at);
         self
     }
@@ -337,7 +379,11 @@ impl Tool {
         let mut vars: Vec<&dyn Var> = inputs.iter().map(|i| i.var()).collect();
         vars.extend(self.root_base());
         vars.extend(self.own_files().into_iter().map(|(_, v)| v));
-        vars.len() == t.reads.len() && vars.iter().zip(&t.reads).all(|(v, r)| Reads::hold_in(*v, r))
+        vars.len() == t.reads.len()
+            && vars
+                .iter()
+                .zip(&t.reads)
+                .all(|(v, r)| Reads::hold_in(*v, r))
     }
 
     /// `w`'s execution reached the snapshot point (blocked on its first
@@ -349,19 +395,28 @@ impl Tool {
             entry.held.set(false);
         }
         purebin_posix::fd::readiness_changed(); // the read goes on
-        let Some((process, _)) = *w.execution.borrow() else { return };
+        let Some((process, _)) = *w.execution.borrow() else {
+            return;
+        };
         let taken = (|| {
             if w.files.wrote_anything() {
                 return Err(String::from("it wrote files before"));
             }
             let fds = w.fds.copies(4)?;
-            let process = process.snapshot().ok_or_else(|| String::from("descriptor 3 was read without blocking (O_NONBLOCK)"))?;
-            Ok(Taken { process, fds, reads: w.reads.iter().map(|r| r.export()).collect() })
+            let process = process.snapshot().ok_or_else(|| {
+                String::from("descriptor 3 was read without blocking (O_NONBLOCK)")
+            })?;
+            Ok(Taken {
+                process,
+                fds,
+                reads: w.reads.iter().map(|r| r.export()).collect(),
+            })
         })();
         match taken {
             Ok(t) => {
                 *self.snapshot.borrow_mut() = Some(t);
-                self.snapshots.set((self.snapshots.get().0 + 1, self.snapshots.get().1));
+                self.snapshots
+                    .set((self.snapshots.get().0 + 1, self.snapshots.get().1));
             }
             Err(why) => {
                 purebin_machine::klog!("tool {}: no snapshot: {why}", self.name);
@@ -393,13 +448,27 @@ impl Tool {
     /// last good output (mount it, or give it to another run); its status
     /// is an exit code.
     pub fn run(&'static self, args: &[&str], inputs: &[In]) -> &'static Run {
-        assert!(inputs.len() == self.points.len(), "tool {}: {} inputs for {} mount points", self.name, inputs.len(), self.points.len());
-        let argv: Vec<String> = core::iter::once(self.name).chain(args.iter().copied()).map(String::from).collect();
+        assert!(
+            inputs.len() == self.points.len(),
+            "tool {}: {} inputs for {} mount points",
+            self.name,
+            inputs.len(),
+            self.points.len()
+        );
+        let argv: Vec<String> = core::iter::once(self.name)
+            .chain(args.iter().copied())
+            .map(String::from)
+            .collect();
         let id = (argv, inputs.iter().map(|i| i.id()).collect::<Vec<_>>());
         if let Some(run) = self.runs.borrow().get(&id) {
             return run;
         }
-        let key = RunKey { tool: self.position, argv: id.0.clone(), env: self.program.environment(), identity: self.identity.get() };
+        let key = RunKey {
+            tool: self.position,
+            argv: id.0.clone(),
+            env: self.program.environment(),
+            identity: self.identity.get(),
+        };
         let run: &'static Run = Box::leak(Box::new(Run {
             tool: self,
             inputs: inputs.to_vec(),
@@ -442,7 +511,11 @@ impl Tool {
             // into its layer, empty at each start (its root's base,
             // like its inputs, stays as it is).
             let root_input = points.first() == Some(&"/");
-            let files = if root_input { Files::new(fds, Mounted::Var(slots[0])) } else { Files::new(fds, Mounted::Var(self.root_base().expect("a root"))) };
+            let files = if root_input {
+                Files::new(fds, Mounted::Var(slots[0]))
+            } else {
+                Files::new(fds, Mounted::Var(self.root_base().expect("a root")))
+            };
             for (at, slot) in points.iter().zip(&slots).skip(usize::from(root_input)) {
                 if self.read_only.borrow().contains(at) {
                     files.mount_read_only(at, Mounted::Var(*slot));
@@ -461,11 +534,26 @@ impl Tool {
                 reads.insert(points.len(), root);
             }
             if let Some(path) = self.stdout_to.get() {
-                fds.stdout(purebin_posix::fd::Open::new(files.appender(path), purebin_posix::fd::O_WRONLY));
+                fds.stdout(purebin_posix::fd::Open::new(
+                    files.appender(path),
+                    purebin_posix::fd::O_WRONLY,
+                ));
             }
             (self.setup)(p, fds, files);
-            assert!(files.inputs().len() == reads.len(), "tool {}: its setup mounted an input: give it to its runs (its reads must be in their keys)", self.name);
-            let worker: &'static Worker = Box::leak(Box::new(Worker { tool: self, fds, files, slots, reads, execution: RefCell::new(None), entry: RefCell::new(None) }));
+            assert!(
+                files.inputs().len() == reads.len(),
+                "tool {}: its setup mounted an input: give it to its runs (its reads must be in their keys)",
+                self.name
+            );
+            let worker: &'static Worker = Box::leak(Box::new(Worker {
+                tool: self,
+                fds,
+                files,
+                slots,
+                reads,
+                execution: RefCell::new(None),
+                entry: RefCell::new(None),
+            }));
             // What its executions print: their runs' terminal output.
             fds.echo(move |bytes| {
                 if let Some((_, run)) = *worker.execution.borrow() {
@@ -477,12 +565,22 @@ impl Tool {
         let mut started = None;
         let snapshot_args = self.snapshot_args.borrow().clone();
         let snapshot = self.snapshot.borrow();
-        let resume = snapshot.as_ref().filter(|t| snapshot_args.is_some() && self.holds(t, inputs));
+        let resume = snapshot
+            .as_ref()
+            .filter(|t| snapshot_args.is_some() && self.holds(t, inputs));
         // A fresh process (no snapshot holds) takes the next one, unless
         // another is taking it or none can be.
-        let take = snapshot_args.is_some() && resume.is_none() && self.taking.get().is_none() && self.refused.borrow().is_none();
+        let take = snapshot_args.is_some()
+            && resume.is_none()
+            && self.taking.get().is_none()
+            && self.refused.borrow().is_none();
         let start = |p: &'static Process| {
-            let w = *self.workers.borrow().iter().find(|w| w.fds.is_for(p)).expect("tool: the image's worker");
+            let w = *self
+                .workers
+                .borrow()
+                .iter()
+                .find(|w| w.fds.is_for(p))
+                .expect("tool: the image's worker");
             for (slot, input) in w.slots.iter().zip(inputs) {
                 slot.point(*input);
             }
@@ -494,8 +592,18 @@ impl Tool {
                         r.import(exported); // what was read before the snapshot
                     }
                 }
-                let entry = Rc::new(Entry { bytes: run.key.argv[1..].join("\n").into_bytes(), pos: Cell::new(0), held: Cell::new(take), worker: w, stat: purebin_posix::fd::new_anon_inode(purebin_posix::fd::S_IFIFO | 0o400) });
-                w.fds.place(3, purebin_posix::fd::Open::new(entry.clone(), purebin_posix::fd::O_RDONLY), false);
+                let entry = Rc::new(Entry {
+                    bytes: run.key.argv[1..].join("\n").into_bytes(),
+                    pos: Cell::new(0),
+                    held: Cell::new(take),
+                    worker: w,
+                    stat: purebin_posix::fd::new_anon_inode(purebin_posix::fd::S_IFIFO | 0o400),
+                });
+                w.fds.place(
+                    3,
+                    purebin_posix::fd::Open::new(entry.clone(), purebin_posix::fd::O_RDONLY),
+                    false,
+                );
                 *w.entry.borrow_mut() = Some(entry);
                 if take {
                     self.taking.set(Some(w));
@@ -505,11 +613,14 @@ impl Tool {
         };
         let program = match (&snapshot_args, resume) {
             (_, Some(t)) => {
-                self.snapshots.set((self.snapshots.get().0, self.snapshots.get().1 + 1));
+                self.snapshots
+                    .set((self.snapshots.get().0, self.snapshots.get().1 + 1));
                 t.process.resume(set_up, start)
             }
             (Some(args), None) => {
-                let argv: Vec<&str> = core::iter::once(self.name).chain(args.iter().map(String::as_str)).collect();
+                let argv: Vec<&str> = core::iter::once(self.name)
+                    .chain(args.iter().map(String::as_str))
+                    .collect();
                 program.spawn(&argv, set_up, start)
             }
             (None, None) => {
@@ -521,7 +632,8 @@ impl Tool {
         let w = started.expect("tool: the execution started");
         *w.execution.borrow_mut() = Some((program, run));
         set_executing(program, Some(w));
-        self.most_at_once.set(self.most_at_once.get().max(self.executing() as u32));
+        self.most_at_once
+            .set(self.most_at_once.get().max(self.executing() as u32));
         *run.last.borrow_mut() = Execution::new(ExecutionState::Running, run.next_cause.take());
         w
     }
@@ -529,12 +641,22 @@ impl Tool {
 
 impl purebin_machine::subsystem::Subsystem for Tool {
     fn summary(&self) {
-        purebin_machine::klog!("  tool {}: ran {} times (at most {} at once), {} cache hits", self.name, self.runs(), self.most_at_once(), self.hits());
+        purebin_machine::klog!(
+            "  tool {}: ran {} times (at most {} at once), {} cache hits",
+            self.name,
+            self.runs(),
+            self.most_at_once(),
+            self.hits()
+        );
         if self.snapshot_args.borrow().is_some() {
             let (taken, resumed) = self.snapshots();
             match &*self.refused.borrow() {
-                Some(why) => purebin_machine::klog!("    snapshots: {taken} taken, {resumed} executions continued one; then none could be: {why}"),
-                None => purebin_machine::klog!("    snapshots: {taken} taken, {resumed} executions continued one"),
+                Some(why) => purebin_machine::klog!(
+                    "    snapshots: {taken} taken, {resumed} executions continued one; then none could be: {why}"
+                ),
+                None => purebin_machine::klog!(
+                    "    snapshots: {taken} taken, {resumed} executions continued one"
+                ),
             }
         }
     }
@@ -597,7 +719,10 @@ struct Entry {
 impl purebin_posix::fd::OpenFile for Entry {
     fn read(&self, buf: &mut [u8], _off: usize) -> Result<usize, purebin_machine::syscall::Errno> {
         if self.held.get() {
-            purebin_machine::syscall::after_this_syscall(take_snapshot, self.worker as *const Worker as usize);
+            purebin_machine::syscall::after_this_syscall(
+                take_snapshot,
+                self.worker as *const Worker as usize,
+            );
             return Err(purebin_machine::syscall::Errno::EAGAIN);
         }
         let rest = &self.bytes[self.pos.get()..];
@@ -612,7 +737,11 @@ impl purebin_posix::fd::OpenFile for Entry {
     }
 
     fn readiness(&self) -> Option<u32> {
-        Some(if self.held.get() { 0 } else { purebin_posix::fd::EPOLLIN })
+        Some(if self.held.get() {
+            0
+        } else {
+            purebin_posix::fd::EPOLLIN
+        })
     }
 }
 
@@ -631,7 +760,9 @@ impl Worker {
     /// once the kernel is idle. On the exit itself, whether or not anything
     /// still needs the run (one no evaluation uses any more).
     fn finish(&'static self, process: &'static Process) {
-        let Some((_, run)) = self.end_execution() else { return };
+        let Some((_, run)) = self.end_execution() else {
+            return;
+        };
         let label = run.label();
         let ended = process.ended().expect("an exited execution");
         let terminal = run.last.borrow().terminal.clone();
@@ -647,14 +778,21 @@ impl Worker {
         // them when the image's next execution empties its layer).
         let output = if let Ended::Exited(_) = ended {
             for path in self.files.deleted_inputs() {
-                purebin_machine::klog!("tool {}: `{label}` deleted {path}: not in its output", self.tool.name);
+                purebin_machine::klog!(
+                    "tool {}: `{label}` deleted {path}: not in its output",
+                    self.tool.name
+                );
             }
             self.files.output_tree()
         } else {
             Tree::empty()
         };
         if let Err(e) = engine().store(&run.key, ended, &output, &self.reads, &terminal) {
-            purebin_machine::klog!("tool {}: storing `{label}` failed: errno {}", self.tool.name, e.0);
+            purebin_machine::klog!(
+                "tool {}: storing `{label}` failed: errno {}",
+                self.tool.name,
+                e.0
+            );
         }
         process.release_when_idle();
         run.last.borrow_mut().state = state;
@@ -669,7 +807,12 @@ impl Worker {
     /// Its execution's process and run, now that it ends.
     fn end_execution(&self) -> Option<(&'static Process, &'static Run)> {
         let ended = self.execution.borrow_mut().take()?;
-        if self.tool.taking.get().is_some_and(|w| core::ptr::eq(w, self)) {
+        if self
+            .tool
+            .taking
+            .get()
+            .is_some_and(|w| core::ptr::eq(w, self))
+        {
             self.tool.taking.set(None); // it ended before the snapshot point
         }
         set_executing(ended.0, None);
@@ -693,10 +836,22 @@ impl Worker {
     /// isn't given the end. The process is released once the kernel is
     /// idle.
     pub(super) fn cancel(&'static self, key: &RunKey) {
-        let Some((program, _)) = self.end_execution() else { return };
+        let Some((program, _)) = self.end_execution() else {
+            return;
+        };
         // An abort is no result: the engine only ends the claim.
-        if let Err(e) = engine().store(key, Ended::Aborted(CANCELLED), &Tree::empty(), &self.reads, &[]) {
-            purebin_machine::klog!("tool {}: ending a cancelled execution's claim failed: errno {}", self.tool.name, e.0);
+        if let Err(e) = engine().store(
+            key,
+            Ended::Aborted(CANCELLED),
+            &Tree::empty(),
+            &self.reads,
+            &[],
+        ) {
+            purebin_machine::klog!(
+                "tool {}: ending a cancelled execution's claim failed: errno {}",
+                self.tool.name,
+                e.0
+            );
         }
         program.abort(CANCELLED);
         program.release_when_idle();

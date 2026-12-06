@@ -31,11 +31,14 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::ram::{CopyUp, Layered};
-use super::{Access, FileSystem, Files, Path, Ram, Tree, TreeBuilder, Walked, is_dir, is_link, join, name_of, parent, under};
-use crate::fd::{OpenFile, Stat};
 use purebin_machine::syscall::{Ctx, Errno};
 
+use super::ram::{CopyUp, Layered};
+use super::{
+    Access, FileSystem, Files, Path, Ram, Tree, TreeBuilder, Walked, is_dir, is_link, join,
+    name_of, parent, under,
+};
+use crate::fd::{OpenFile, Stat};
 
 /// What a write to an existing file changes ([`Files::for_write`]).
 pub(super) enum Written {
@@ -86,14 +89,24 @@ impl Files {
                 Layered::Absent => None,
             };
             if let Some(node) = hit {
-                return Ok(Resolved { fs: layer, rel: Path::parse(p)?, node, under });
+                return Ok(Resolved {
+                    fs: layer,
+                    rel: Path::parse(p)?,
+                    node,
+                    under,
+                });
             }
         }
         let node = fs.lookup(rel.as_bytes());
         if let Some(r) = self.reads(fs) {
             r.looked_up(rel.as_bytes(), node);
         }
-        Ok(Resolved { fs, rel, node, under })
+        Ok(Resolved {
+            fs,
+            rel,
+            node,
+            under,
+        })
     }
 
     /// What shows through the layer at `p` (normalized) from below, if
@@ -142,10 +155,14 @@ impl Files {
         } else if is_dir(&st) {
             CopyUp::Dir
         } else {
-            CopyUp::File { data: fs.contents(node).ok_or(Errno::EIO)? }
+            CopyUp::File {
+                data: fs.contents(node).ok_or(Errno::EIO)?,
+            }
         };
         self.copy_up_parents(p);
-        Ok(self.layer().copy_up(p, item, (st.dev, st.ino), st.mtime as u64))
+        Ok(self
+            .layer()
+            .copy_up(p, item, (st.dev, st.ino), st.mtime as u64))
     }
 
     /// Where a new entry at walked path `w` goes: its path in the layer
@@ -178,7 +195,8 @@ impl Files {
     /// Makes a directory at walked path `w` (nothing there); opaque where
     /// a whiteout was.
     pub(super) fn mkdir_at(&self, w: &Walked) -> Result<(), Errno> {
-        let was_deleted = w.under.overlaid && matches!(self.layer().at(w.full.as_bytes()), Layered::Whiteout);
+        let was_deleted =
+            w.under.overlaid && matches!(self.layer().at(w.full.as_bytes()), Layered::Whiteout);
         let p = self.writable(w)?;
         let node = self.layer().mkdir(p.as_bytes())?;
         if was_deleted {
@@ -200,7 +218,11 @@ impl Files {
         let layer = self.layer();
         let below = self.below(p).is_some();
         if let Layered::Entry(_) = layer.at(p) {
-            if dir { layer.rmdir(p)? } else { layer.unlink(p)? }
+            if dir {
+                layer.rmdir(p)?
+            } else {
+                layer.unlink(p)?
+            }
         }
         if below {
             self.copy_up_parents(p);
@@ -212,8 +234,16 @@ impl Files {
     /// Renames walked path `from` (it exists) to walked path `to`: within
     /// one mount (across mounts is `EXDEV`, as on Linux, even though both
     /// are written in the one layer).
-    pub(super) fn rename(&self, ctx: &mut Ctx<'_>, from: &Walked, to: &Walked) -> Result<(), Errno> {
-        let mount = |w: &Walked| self.mount_at(w.full.as_bytes()).map(|(fs, ..)| fs as *const dyn FileSystem);
+    pub(super) fn rename(
+        &self,
+        ctx: &mut Ctx<'_>,
+        from: &Walked,
+        to: &Walked,
+    ) -> Result<(), Errno> {
+        let mount = |w: &Walked| {
+            self.mount_at(w.full.as_bytes())
+                .map(|(fs, ..)| fs as *const dyn FileSystem)
+        };
         if !core::ptr::addr_eq(mount(from)?, mount(to)?) {
             return Err(Errno::EXDEV);
         }
@@ -308,7 +338,9 @@ impl Files {
         let below = keep(&[&b"/"[..], dir].concat(), false);
         for (name, fs, node) in self.entries(dir, below) {
             let p = join(dir, &name);
-            let Ok((_, _, mounted)) = self.mount_at(&p) else { continue };
+            let Ok((_, _, mounted)) = self.mount_at(&p) else {
+                continue;
+            };
             if !mounted.overlaid {
                 continue; // written in place
             }
@@ -323,7 +355,13 @@ impl Files {
                 continue;
             }
             if is_dir(&st) {
-                if layered.is_none() && !self.mounts.borrow().iter().any(|m| m.at.as_bytes() != p && under(m.at.as_bytes(), &p)) {
+                if layered.is_none()
+                    && !self
+                        .mounts
+                        .borrow()
+                        .iter()
+                        .any(|m| m.at.as_bytes() != p && under(m.at.as_bytes(), &p))
+                {
                     // Nothing written in it: the input's, shared.
                     any |= self.input_entry(&p, &at, b);
                     continue;
@@ -346,7 +384,14 @@ impl Files {
                         continue;
                     }
                 }
-                let bytes = fs.contents(node).or_else(|| super::read_all(fs, node).ok().and_then(|d| purebin_machine::Bytes::copy_of(&d))).unwrap_or(purebin_machine::Bytes::EMPTY);
+                let bytes = fs
+                    .contents(node)
+                    .or_else(|| {
+                        super::read_all(fs, node)
+                            .ok()
+                            .and_then(|d| purebin_machine::Bytes::copy_of(&d))
+                    })
+                    .unwrap_or(purebin_machine::Bytes::EMPTY);
                 b.file_bytes(&at, bytes);
                 any = true;
             }
@@ -364,10 +409,17 @@ impl Files {
         let mut out: Vec<(Vec<u8>, &'static dyn FileSystem, usize)> = Vec::new();
         let mut through = below;
         if let Layered::Entry(node) = layer.at(p) {
-            out.extend(layer.children(node).into_iter().map(|(name, c)| (name, layer as &'static dyn FileSystem, c)));
+            out.extend(
+                layer
+                    .children(node)
+                    .into_iter()
+                    .map(|(name, c)| (name, layer as &'static dyn FileSystem, c)),
+            );
             through &= !layer.is_opaque(node);
         }
-        if through && let Some((fs, node, _)) = self.below(p).filter(|(fs, n, _)| is_dir(&fs.stat(*n))) {
+        if through
+            && let Some((fs, node, _)) = self.below(p).filter(|(fs, n, _)| is_dir(&fs.stat(*n)))
+        {
             for (name, c) in fs.children(node) {
                 if matches!(layer.at(&join(p, &name)), Layered::Absent) {
                     out.push((name, fs, c));
@@ -382,7 +434,12 @@ impl Files {
 
     /// For a layer's directory (`node` at `p`), the directory below it
     /// whose entries show through, if any: file system, node, its path.
-    fn shows_through(&self, r: &Resolved, node: usize, p: &[u8]) -> Option<(&'static dyn FileSystem, usize, Path)> {
+    fn shows_through(
+        &self,
+        r: &Resolved,
+        node: usize,
+        p: &[u8],
+    ) -> Option<(&'static dyn FileSystem, usize, Path)> {
         if !r.under.overlaid || !self.is_layer(r.fs) || self.layer().is_opaque(node) {
             return None;
         }
@@ -391,10 +448,21 @@ impl Files {
 
     /// Opens directory `node` at walked path `w` for listing: a layer's
     /// directory with one below it lists both (and reads the one below).
-    pub(super) fn open_dir(&self, w: &Walked, node: usize) -> Result<Option<Rc<dyn OpenFile>>, Errno> {
+    pub(super) fn open_dir(
+        &self,
+        w: &Walked,
+        node: usize,
+    ) -> Result<Option<Rc<dyn OpenFile>>, Errno> {
         let p = w.full.as_bytes();
-        let r = Resolved { fs: w.fs, rel: w.rel.clone(), node: Ok(node), under: w.under };
-        let Some((fs, under, rel)) = self.shows_through(&r, node, p) else { return Ok(None) };
+        let r = Resolved {
+            fs: w.fs,
+            rel: w.rel.clone(),
+            node: Ok(node),
+            under: w.under,
+        };
+        let Some((fs, under, rel)) = self.shows_through(&r, node, p) else {
+            return Ok(None);
+        };
         if let Some(reads) = self.reads(fs) {
             reads.opened(rel.as_bytes(), under, &fs.open(under, Access::READ)?);
         }
@@ -403,15 +471,27 @@ impl Files {
             .into_iter()
             .map(|(name, fs, c)| {
                 let st = fs.stat(c);
-                let dtype = if is_link(&st) { super::DT_LNK } else if is_dir(&st) { super::DT_DIR } else { super::DT_REG };
+                let dtype = if is_link(&st) {
+                    super::DT_LNK
+                } else if is_dir(&st) {
+                    super::DT_DIR
+                } else {
+                    super::DT_REG
+                };
                 (st.ino, dtype, name)
             })
             .collect();
-        let dotdot = self.lookup(&[b"/", parent(p)].concat()).map_or(0, |(fs, n)| fs.stat(n).ino);
-        Ok(Some(Rc::new(Listing { stat: w.fs.stat(node), dotdot, entries, path: p.to_vec() })))
+        let dotdot = self
+            .lookup(&[b"/", parent(p)].concat())
+            .map_or(0, |(fs, n)| fs.stat(n).ino);
+        Ok(Some(Rc::new(Listing {
+            stat: w.fs.stat(node),
+            dotdot,
+            entries,
+            path: p.to_vec(),
+        })))
     }
 }
-
 
 /// A merged directory, opened: its entries as they were at the open.
 struct Listing {
@@ -435,7 +515,11 @@ impl OpenFile for Listing {
     }
 
     fn getdents(&self, out: &mut [u8], pos: usize) -> Result<(usize, usize), Errno> {
-        super::put_listing(out, pos, self.stat.ino, self.dotdot, |i| self.entries.get(i).map(|(ino, t, name)| (*ino, *t, &name[..])))
+        super::put_listing(out, pos, self.stat.ino, self.dotdot, |i| {
+            self.entries
+                .get(i)
+                .map(|(ino, t, name)| (*ino, *t, &name[..]))
+        })
     }
 
     fn path(&self) -> Option<Vec<u8>> {

@@ -7,15 +7,17 @@
 use core::cell::{Cell, UnsafeCell};
 use core::ptr::addr_of_mut;
 
+use crate::goals::at_idle;
 use crate::kernel::{alloc_frames, get};
 use crate::nr;
 use crate::program::{Image, Program};
-use crate::goals::at_idle;
 use crate::subsystem::{hooks, set_up};
 use crate::syscall::{HandlerFn, registered};
 
 mod load;
-pub use load::{Addr, BRK_MAX, INTERP_BASE, MMAP_BASE, PID, PIE_BASE, ProcessInfo, STACK_TOP, add_module};
+pub use load::{
+    Addr, BRK_MAX, INTERP_BASE, MMAP_BASE, PID, PIE_BASE, ProcessInfo, STACK_TOP, add_module,
+};
 pub(crate) use load::{Modules, load_program};
 
 /// A value behind a borrow flag: [`StateRef`] gives exclusive access, and
@@ -31,14 +33,22 @@ impl<T> Guarded<T> {
         if self.in_use.replace(true) {
             panic!("{what} was borrowed twice at once (kernel bug)");
         }
-        StateRef { in_use: &self.in_use, value: self.value.get(), _borrow: core::marker::PhantomData }
+        StateRef {
+            in_use: &self.in_use,
+            value: self.value.get(),
+            _borrow: core::marker::PhantomData,
+        }
     }
 
     pub(crate) fn try_borrow(&self) -> Option<StateRef<'_, T>> {
         if self.in_use.replace(true) {
             return None;
         }
-        Some(StateRef { in_use: &self.in_use, value: self.value.get(), _borrow: core::marker::PhantomData })
+        Some(StateRef {
+            in_use: &self.in_use,
+            value: self.value.get(),
+            _borrow: core::marker::PhantomData,
+        })
     }
 }
 
@@ -111,7 +121,11 @@ impl<'a, T: ?Sized> StateRef<'a, T> {
         // SAFETY: `self` is the only access to the state while it lives.
         let value = f(unsafe { &mut *self.value }) as *mut U;
         core::mem::forget(self); // the flag stays set for the new borrow
-        StateRef { in_use, value, _borrow: core::marker::PhantomData }
+        StateRef {
+            in_use,
+            value,
+            _borrow: core::marker::PhantomData,
+        }
     }
 }
 
@@ -163,12 +177,16 @@ pub(crate) struct Strings {
 impl Strings {
     /// A copy of `items`, and the list as the process's state keeps it.
     pub(crate) fn of(items: &[&str]) -> (Strings, &'static [&'static str]) {
-        let strings: alloc::vec::Vec<alloc::boxed::Box<str>> = items.iter().map(|s| (*s).into()).collect();
+        let strings: alloc::vec::Vec<alloc::boxed::Box<str>> =
+            items.iter().map(|s| (*s).into()).collect();
         // SAFETY: each string's bytes are on the heap and don't move when
         // the `Vec` does; they live as long as this `Strings`, which the
         // process's state keeps while it hands the list out (until it's
         // released, or the list replaced).
-        let list: alloc::boxed::Box<[&'static str]> = strings.iter().map(|s| unsafe { &*(&**s as *const str) }).collect();
+        let list: alloc::boxed::Box<[&'static str]> = strings
+            .iter()
+            .map(|s| unsafe { &*(&**s as *const str) })
+            .collect();
         let out = unsafe { &*(&*list as *const [&'static str]) };
         (Strings { strings, list }, out)
     }
@@ -293,7 +311,11 @@ impl Process {
             (s.index, s.image().syscalls[nr].map(|r| r.name))
         };
         if let Some(old) = old {
-            panic!("{}syscall {} is registered twice (already: {old})", LabelOf(index), nr::name(nr).unwrap_or("?"));
+            panic!(
+                "{}syscall {} is registered twice (already: {old})",
+                LabelOf(index),
+                nr::name(nr).unwrap_or("?")
+            );
         }
         let r = registered(handler);
         self.state().image().syscalls[nr] = Some(r);
@@ -335,7 +357,10 @@ impl Process {
             return;
         }
         crate::klog!("[{}] starting", self.name());
-        let me: &'static Process = get().processes.get(self.index()).expect("not one of this kernel's processes");
+        let me: &'static Process = get()
+            .processes
+            .get(self.index())
+            .expect("not one of this kernel's processes");
         me.state().cwd = &[]; // a run starts at the root
         for sub in hooks(me) {
             sub.run_starting(me);
@@ -365,7 +390,13 @@ impl Process {
         let frame = load_program(self, &elf);
         crate::thread::spawn_main(frame, index, pid);
         // Back to the caller's address space, if it was another process.
-        if let Some(c) = caller.filter(|&c| c != index && get().processes.get(c).is_some_and(|p| p.try_state().is_some_and(|s| s.life == Life::Running && !s.released))) {
+        if let Some(c) = caller.filter(|&c| {
+            c != index
+                && get().processes.get(c).is_some_and(|p| {
+                    p.try_state()
+                        .is_some_and(|s| s.life == Life::Running && !s.released)
+                })
+        }) {
             switch_process(c);
         }
     }
@@ -396,8 +427,14 @@ impl Process {
     pub fn release(&'static self) {
         let space = {
             let mut s = self.state();
-            assert!(s.spawned && !s.released, "release: only a process from Program::spawn, once");
-            assert!(matches!(s.life, Life::Ended(_)), "release: the process hasn't exited");
+            assert!(
+                s.spawned && !s.released,
+                "release: only a process from Program::spawn, once"
+            );
+            assert!(
+                matches!(s.life, Life::Ended(_)),
+                "release: the process hasn't exited"
+            );
             s.released = true;
             s.argv = &[];
             s.envp = None;
@@ -420,7 +457,10 @@ impl Process {
     /// process that just exited, from its own exit's hooks
     /// ([`Subsystem::process_exited`](crate::Subsystem::process_exited)), which still use it meanwhile.
     pub fn release_when_idle(&'static self) {
-        assert!(matches!(self.state().life, Life::Ended(_)), "release_when_idle: the process hasn't exited");
+        assert!(
+            matches!(self.state().life, Life::Ended(_)),
+            "release_when_idle: the process hasn't exited"
+        );
         get().releasing.grow(self);
         // A hook only kernels that release this way link (`release` uses
         // the heap).
@@ -431,11 +471,14 @@ impl Process {
         });
     }
 
-
     /// Gives it an image of `program`: one from the pool (its instances
     /// take on this process: [`Subsystem::attached`](crate::Subsystem::attached)), else a new one that
     /// `set_up` fills (syscall table, subsystem instances).
-    pub(crate) fn take_image(&'static self, program: &'static Program, set_up_image: impl FnOnce(&'static Process)) {
+    pub(crate) fn take_image(
+        &'static self,
+        program: &'static Program,
+        set_up_image: impl FnOnce(&'static Process),
+    ) {
         let pooled = program.state().pool.pop();
         match pooled {
             Some(image) => {
@@ -524,7 +567,10 @@ impl Process {
     /// `argv[0]` without its directory (the binary's file name, for code
     /// addresses in reports).
     pub(crate) fn binary_name(&self) -> &'static str {
-        let a0 = self.try_state().and_then(|s| s.argv.first().copied()).unwrap_or("?");
+        let a0 = self
+            .try_state()
+            .and_then(|s| s.argv.first().copied())
+            .unwrap_or("?");
         a0.rsplit('/').next().unwrap_or(a0)
     }
 }
@@ -536,7 +582,10 @@ static mut CURRENT: usize = 0;
 /// The process the calling thread belongs to.
 #[doc(hidden)]
 pub fn current_process() -> &'static Process {
-    get().processes.get(unsafe { CURRENT }).expect("no process is running")
+    get()
+        .processes
+        .get(unsafe { CURRENT })
+        .expect("no process is running")
 }
 
 /// The current process, if any has been added.
@@ -547,7 +596,12 @@ pub fn try_current_process() -> Option<&'static Process> {
 
 /// The processes (not released), in the order they were added.
 pub(crate) fn processes() -> impl Iterator<Item = &'static Process> {
-    get().processes.as_slice().iter().copied().filter(|p| p.try_state().is_none_or(|s| !s.released))
+    get()
+        .processes
+        .as_slice()
+        .iter()
+        .copied()
+        .filter(|p| p.try_state().is_none_or(|s| !s.released))
 }
 
 /// The programs, in the order they were made.
@@ -587,7 +641,11 @@ pub struct Label;
 
 impl core::fmt::Display for Label {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        if several_processes() { write!(f, "[{}] ", current_process().name()) } else { Ok(()) }
+        if several_processes() {
+            write!(f, "[{}] ", current_process().name())
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -626,7 +684,12 @@ impl Process {
     /// as in [`Program::spawn`] (`set_up_image` if the pool has none,
     /// `start` either way). Called from a handler of this process; release
     /// the child once it exited.
-    pub fn fork_vm(&'static self, frame: crate::trap::TrapFrame, set_up_image: impl FnOnce(&'static Process), start: impl FnOnce(&'static Process)) -> &'static Process {
+    pub fn fork_vm(
+        &'static self,
+        frame: crate::trap::TrapFrame,
+        set_up_image: impl FnOnce(&'static Process),
+        start: impl FnOnce(&'static Process),
+    ) -> &'static Process {
         self.child(frame, false, set_up_image, start)
     }
 
@@ -634,18 +697,33 @@ impl Process {
     /// [`fork_vm`](Self::fork_vm), but in its own address space
     /// ([`mmu::copy_space`](crate::mmu::copy_space): private pages copied
     /// at once), and the caller doesn't wait. Release it once it exited.
-    pub fn fork(&'static self, frame: crate::trap::TrapFrame, set_up_image: impl FnOnce(&'static Process), start: impl FnOnce(&'static Process)) -> &'static Process {
+    pub fn fork(
+        &'static self,
+        frame: crate::trap::TrapFrame,
+        set_up_image: impl FnOnce(&'static Process),
+        start: impl FnOnce(&'static Process),
+    ) -> &'static Process {
         self.child(frame, true, set_up_image, start)
     }
 
-    fn child(&'static self, frame: crate::trap::TrapFrame, copy: bool, set_up_image: impl FnOnce(&'static Process), start: impl FnOnce(&'static Process)) -> &'static Process {
+    fn child(
+        &'static self,
+        frame: crate::trap::TrapFrame,
+        copy: bool,
+        set_up_image: impl FnOnce(&'static Process),
+        start: impl FnOnce(&'static Process),
+    ) -> &'static Process {
         let (argv, info, space, envp, cwd) = {
             let s = self.state();
             (s.argv, s.process, s.space, s.envp, s.cwd)
         };
         // Its own copies: the parent may exec or go while it runs.
         let (child, index, pid) = self.program().new_process(argv);
-        let space = if copy { crate::mmu::copy_space(space) } else { space };
+        let space = if copy {
+            crate::mmu::copy_space(space)
+        } else {
+            space
+        };
         {
             let mut s = child.state();
             s.process = info;
@@ -687,8 +765,14 @@ impl Process {
         let s = self.state();
         Some(Snapshot {
             program: self.program(),
-            argv: s.argv.iter().map(|a| alloc::string::String::from(*a)).collect(),
-            envp: s.envp.map(|e| e.iter().map(|a| alloc::string::String::from(*a)).collect()),
+            argv: s
+                .argv
+                .iter()
+                .map(|a| alloc::string::String::from(*a))
+                .collect(),
+            envp: s
+                .envp
+                .map(|e| e.iter().map(|a| alloc::string::String::from(*a)).collect()),
             cwd: s.cwd.into(),
             info: s.process,
             modules: s.modules.clone(),
@@ -706,7 +790,14 @@ impl Process {
     /// them), and the image goes back to its program's pool. Same pid.
     /// Called from one of its own handlers (the calling thread doesn't
     /// continue).
-    pub fn exec(&'static self, program: &'static Program, argv: &[&str], envp: &[&str], set_up_image: impl FnOnce(&'static Process), start: impl FnOnce(&'static Process)) {
+    pub fn exec(
+        &'static self,
+        program: &'static Program,
+        argv: &[&str],
+        envp: &[&str],
+        set_up_image: impl FnOnce(&'static Process),
+        start: impl FnOnce(&'static Process),
+    ) {
         crate::thread::end_process(self.index());
         let old_program = self.program();
         let old = {
@@ -797,7 +888,11 @@ impl Snapshot {
     /// Its image as in [`Program::spawn`] (`set_up_image` if the pool has
     /// none, `start` either way: e.g. copies of the snapshot's
     /// descriptors). Release it once it exited.
-    pub fn resume(&self, set_up_image: impl FnOnce(&'static Process), start: impl FnOnce(&'static Process)) -> &'static Process {
+    pub fn resume(
+        &self,
+        set_up_image: impl FnOnce(&'static Process),
+        start: impl FnOnce(&'static Process),
+    ) -> &'static Process {
         let argv: alloc::vec::Vec<&str> = self.argv.iter().map(|a| a.as_str()).collect();
         let (p, index, _pid) = self.program.new_process(&argv);
         {

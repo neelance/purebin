@@ -86,10 +86,32 @@ impl Ctx<'_> {
     ///
     /// `ctx.unsupported(Errno::EINVAL, format_args!("command {cmd}"))`
     pub fn unsupported(&self, err: Errno, what: fmt::Arguments<'_>) -> Errno {
-        let args = [self.frame.x[0], self.frame.x[1], self.frame.x[2], self.frame.x[3], self.frame.x[4], self.frame.x[5]];
-        klog!("{}UNSUPPORTED: {} at pc {}, lr(x30) {}", process::Label, describe(self.nr, &args).as_str(), Addr(self.frame.pc - 4), Addr(self.frame.x[30]));
-        klog!("  {what}; returning -{} ({}). Write a custom handler if the program needs this.", err.0, errno_name(err));
-        if let Some(n) = process::current_process().program().state().unsupported.get_mut(self.nr) {
+        let args = [
+            self.frame.x[0],
+            self.frame.x[1],
+            self.frame.x[2],
+            self.frame.x[3],
+            self.frame.x[4],
+            self.frame.x[5],
+        ];
+        klog!(
+            "{}UNSUPPORTED: {} at pc {}, lr(x30) {}",
+            process::Label,
+            describe(self.nr, &args).as_str(),
+            Addr(self.frame.pc - 4),
+            Addr(self.frame.x[30])
+        );
+        klog!(
+            "  {what}; returning -{} ({}). Write a custom handler if the program needs this.",
+            err.0,
+            errno_name(err)
+        );
+        if let Some(n) = process::current_process()
+            .program()
+            .state()
+            .unsupported
+            .get_mut(self.nr)
+        {
             *n += 1;
         }
         err
@@ -170,7 +192,12 @@ impl Ctx<'_> {
     /// from a device, e.g. a connection to the host): while a thread waits
     /// like this, the kernel keeps polling devices instead of reporting a
     /// deadlock.
-    pub fn block_for_host(&mut self, key: u64, deadline: Option<u64>, on_wake: crate::thread::OnWake) {
+    pub fn block_for_host(
+        &mut self,
+        key: u64,
+        deadline: Option<u64>,
+        on_wake: crate::thread::OnWake,
+    ) {
         crate::thread::block(key, deadline, on_wake, true, self.nr, self.frame.x[0]);
     }
 
@@ -189,12 +216,13 @@ impl Ctx<'_> {
     pub fn process(&mut self) -> process::StateRef<'static, process::ProcessInfo> {
         process::current_process().state().map(|s| &mut s.process)
     }
-
 }
 
 pub(crate) fn dispatch(frame: &mut TrapFrame) {
     let nr = frame.x[8] as usize;
-    let args = [frame.x[0], frame.x[1], frame.x[2], frame.x[3], frame.x[4], frame.x[5]];
+    let args = [
+        frame.x[0], frame.x[1], frame.x[2], frame.x[3], frame.x[4], frame.x[5],
+    ];
     let pc = frame.pc - 4; // ELR points after the SVC
     // The program's state is borrowed briefly, never across the handler
     // (which may use it too).
@@ -209,12 +237,28 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
         k.permissive
     };
 
-    let call = if TRACE || handler.is_none() { Some(describe(nr, &args)) } else { None };
+    let call = if TRACE || handler.is_none() {
+        Some(describe(nr, &args))
+    } else {
+        None
+    };
 
     let result = match handler {
-        Some(h) => (h.call)(&h.data, &mut Ctx { frame: &mut *frame, nr }, args),
+        Some(h) => (h.call)(
+            &h.data,
+            &mut Ctx {
+                frame: &mut *frame,
+                nr,
+            },
+            args,
+        ),
         None if permissive => {
-            klog!("{}unimplemented syscall {}, returning -ENOSYS (pc {})", process::Label, call.as_ref().unwrap().as_str(), Addr(pc));
+            klog!(
+                "{}unimplemented syscall {}, returning -ENOSYS (pc {})",
+                process::Label,
+                call.as_ref().unwrap().as_str(),
+                Addr(pc)
+            );
             Err(Errno::ENOSYS)
         }
         None => stop(nr, call.as_ref().unwrap(), pc, frame.x[30]),
@@ -276,7 +320,10 @@ pub(crate) fn display_name(name: &str) -> Line {
     let bound = name.strip_suffix("::{{closure}}");
     let mut parts = bound.unwrap_or("").rsplit("::");
     // A method of an inherent impl ends `<impl path::Type>::method`.
-    match (parts.next(), parts.next().map(|ty| ty.trim_end_matches('>'))) {
+    match (
+        parts.next(),
+        parts.next().map(|ty| ty.trim_end_matches('>')),
+    ) {
         (Some(method), Some(ty)) if ty.starts_with(|c: char| c.is_ascii_uppercase()) => {
             for c in ty.chars() {
                 let _ = line.write_char(c.to_ascii_lowercase());
@@ -299,9 +346,19 @@ pub(crate) fn print_summary() {
     if process::processes().next().is_some() {
         use core::sync::atomic::Ordering::Relaxed;
         let used = (mmu::RAM_SIZE - mmu::free_memory()) >> 20;
-        let (shared, copied) = (mmu::SHARED_PAGES.load(Relaxed), mmu::COPIED_PAGES.load(Relaxed));
-        klog!("  memory: {used} MiB of {} MiB RAM used (kernel image included); {shared} pages shared with embedded binaries; {copied} shared pages copied on write", mmu::RAM_SIZE >> 20);
-        klog!("  kernel stack: peak {} KiB of {} KiB", crate::trap::stack_peak() >> 10, crate::trap::stack_size() >> 10);
+        let (shared, copied) = (
+            mmu::SHARED_PAGES.load(Relaxed),
+            mmu::COPIED_PAGES.load(Relaxed),
+        );
+        klog!(
+            "  memory: {used} MiB of {} MiB RAM used (kernel image included); {shared} pages shared with embedded binaries; {copied} shared pages copied on write",
+            mmu::RAM_SIZE >> 20
+        );
+        klog!(
+            "  kernel stack: peak {} KiB of {} KiB",
+            crate::trap::stack_peak() >> 10,
+            crate::trap::stack_size() >> 10
+        );
     }
     for s in subsystem::all_subsystems() {
         s.summary();
@@ -325,12 +382,19 @@ fn print_program_summary(program: &'static crate::Program) {
     let unsupported: u32 = k.unsupported.iter().sum();
     let failed: u32 = k.failed.iter().sum();
     if process::several_processes() {
-        klog!("syscall summary of {}: {total} calls of {kinds} kinds, {failed} failed, {unsupported} UNSUPPORTED", program_name);
+        klog!(
+            "syscall summary of {}: {total} calls of {kinds} kinds, {failed} failed, {unsupported} UNSUPPORTED",
+            program_name
+        );
     } else {
-        klog!("syscall summary: {total} calls of {kinds} kinds, {failed} failed, {unsupported} UNSUPPORTED");
+        klog!(
+            "syscall summary: {total} calls of {kinds} kinds, {failed} failed, {unsupported} UNSUPPORTED"
+        );
     }
     for nr in 0..=nr::MAX {
-        let (Some(handler_name), calls) = (k.handlers[nr], k.calls[nr]) else { continue };
+        let (Some(handler_name), calls) = (k.handlers[nr], k.calls[nr]) else {
+            continue;
+        };
         if calls == 0 {
             continue;
         }
@@ -346,9 +410,15 @@ fn print_program_summary(program: &'static crate::Program) {
             for bit in 0..64 {
                 if k.failed_errnos[nr] & (1 << bit) != 0 {
                     match (bit, errno_name(Errno(bit))) {
-                        (63, _) => { let _ = write!(handler, " other"); }
-                        (_, "?") => { let _ = write!(handler, " errno {bit}"); }
-                        (_, name) => { let _ = write!(handler, " {name}"); }
+                        (63, _) => {
+                            let _ = write!(handler, " other");
+                        }
+                        (_, "?") => {
+                            let _ = write!(handler, " errno {bit}");
+                        }
+                        (_, name) => {
+                            let _ = write!(handler, " {name}");
+                        }
                     }
                 }
             }
@@ -356,7 +426,10 @@ fn print_program_summary(program: &'static crate::Program) {
         }
         match k.unsupported[nr] {
             0 => klog!("  {name:<18} {calls:>6}  {}", handler.as_str()),
-            u => klog!("  {name:<18} {calls:>6}  {}  ({u} UNSUPPORTED)", handler.as_str()),
+            u => klog!(
+                "  {name:<18} {calls:>6}  {}  ({u} UNSUPPORTED)",
+                handler.as_str()
+            ),
         }
     }
     let mut unused = Line::new();
@@ -371,7 +444,11 @@ fn print_program_summary(program: &'static crate::Program) {
 }
 
 fn stop(nr: usize, call: &Line, pc: u64, lr: u64) -> ! {
-    klog!("{}STOP: unimplemented syscall {}", process::Label, call.as_str());
+    klog!(
+        "{}STOP: unimplemented syscall {}",
+        process::Label,
+        call.as_str()
+    );
     klog!("  at pc {}, lr(x30) {}", Addr(pc), Addr(lr));
     match nr::name(nr) {
         Some(name) => {
@@ -388,10 +465,15 @@ fn stop(nr: usize, call: &Line, pc: u64, lr: u64) -> ! {
                 any = true;
             }
             if !any {
-                klog!("  no ready-made handler; write one: p.syscall(nr::{}, |ctx, args| ...);", Upper(name));
+                klog!(
+                    "  no ready-made handler; write one: p.syscall(nr::{}, |ctx, args| ...);",
+                    Upper(name)
+                );
             }
         }
-        None => klog!("  unknown syscall number {nr}; write a handler: p.syscall({nr}, |ctx, args| ...);"),
+        None => klog!(
+            "  unknown syscall number {nr}; write a handler: p.syscall({nr}, |ctx, args| ...);"
+        ),
     }
     klog!("  or call p.permissive() to return -ENOSYS for every unimplemented syscall");
     crate::exit(EXIT_UNIMPLEMENTED)
@@ -429,17 +511,37 @@ fn describe(nr: usize, args: &[u64; 6]) -> Line {
 fn constant_name(nr: usize, i: usize, value: u64) -> Option<&'static str> {
     match (nr, i) {
         (nr::FCNTL, 1) => Some(match value {
-            0 => "F_DUPFD", 1 => "F_GETFD", 2 => "F_SETFD", 3 => "F_GETFL", 4 => "F_SETFL",
-            5 => "F_GETLK", 6 => "F_SETLK", 7 => "F_SETLKW", 8 => "F_SETOWN", 9 => "F_GETOWN",
-            36 => "F_OFD_GETLK", 37 => "F_OFD_SETLK", 38 => "F_OFD_SETLKW",
-            1024 => "F_SETLEASE", 1025 => "F_GETLEASE", 1030 => "F_DUPFD_CLOEXEC",
-            1031 => "F_SETPIPE_SZ", 1032 => "F_GETPIPE_SZ",
+            0 => "F_DUPFD",
+            1 => "F_GETFD",
+            2 => "F_SETFD",
+            3 => "F_GETFL",
+            4 => "F_SETFL",
+            5 => "F_GETLK",
+            6 => "F_SETLK",
+            7 => "F_SETLKW",
+            8 => "F_SETOWN",
+            9 => "F_GETOWN",
+            36 => "F_OFD_GETLK",
+            37 => "F_OFD_SETLK",
+            38 => "F_OFD_SETLKW",
+            1024 => "F_SETLEASE",
+            1025 => "F_GETLEASE",
+            1030 => "F_DUPFD_CLOEXEC",
+            1031 => "F_SETPIPE_SZ",
+            1032 => "F_GETPIPE_SZ",
             _ => return None,
         }),
         (nr::IOCTL, 1) => Some(match value {
-            0x5401 => "TCGETS", 0x5402 => "TCSETS", 0x5403 => "TCSETSW", 0x540f => "TIOCGPGRP",
-            0x5410 => "TIOCSPGRP", 0x5413 => "TIOCGWINSZ", 0x5414 => "TIOCSWINSZ",
-            0x541b => "FIONREAD", 0x5421 => "FIONBIO", 0x5451 => "FIOCLEX",
+            0x5401 => "TCGETS",
+            0x5402 => "TCSETS",
+            0x5403 => "TCSETSW",
+            0x540f => "TIOCGPGRP",
+            0x5410 => "TIOCSPGRP",
+            0x5413 => "TIOCGWINSZ",
+            0x5414 => "TIOCSWINSZ",
+            0x541b => "FIONREAD",
+            0x5421 => "FIONBIO",
+            0x5451 => "FIOCLEX",
             _ => return None,
         }),
         _ => None,
@@ -451,9 +553,20 @@ fn constant_name(nr: usize, i: usize, value: u64) -> Option<&'static str> {
 /// arbitrary memory can look like text.
 fn text_arg(nr: usize, i: usize, args: &[u64; 6]) -> Option<usize> {
     let path = match nr {
-        nr::OPENAT | nr::OPENAT2 | nr::NEWFSTATAT | nr::STATX | nr::FACCESSAT | nr::FACCESSAT2
-        | nr::READLINKAT | nr::UNLINKAT | nr::MKDIRAT | nr::MKNODAT | nr::FCHMODAT
-        | nr::FCHOWNAT | nr::UTIMENSAT | nr::EXECVEAT => i == 1,
+        nr::OPENAT
+        | nr::OPENAT2
+        | nr::NEWFSTATAT
+        | nr::STATX
+        | nr::FACCESSAT
+        | nr::FACCESSAT2
+        | nr::READLINKAT
+        | nr::UNLINKAT
+        | nr::MKDIRAT
+        | nr::MKNODAT
+        | nr::FCHMODAT
+        | nr::FCHOWNAT
+        | nr::UTIMENSAT
+        | nr::EXECVEAT => i == 1,
         nr::RENAMEAT | nr::RENAMEAT2 | nr::LINKAT => i == 1 || i == 3,
         nr::SYMLINKAT => i == 0 || i == 2,
         nr::CHDIR | nr::CHROOT | nr::EXECVE | nr::TRUNCATE | nr::STATFS => i == 0,
@@ -495,15 +608,20 @@ fn preview(line: &mut Line, ptr: u64, limit: usize) {
             _ => write!(line, "{}", b as char),
         };
     }
-    let _ = write!(line, "{}\"", if n == MAX && limit > MAX { "..." } else { "" });
+    let _ = write!(
+        line,
+        "{}\"",
+        if n == MAX && limit > MAX { "..." } else { "" }
+    );
 }
-
 
 struct Upper<'a>(&'a str);
 
 impl fmt::Display for Upper<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.chars().try_for_each(|c| f.write_char(c.to_ascii_uppercase()))
+        self.0
+            .chars()
+            .try_for_each(|c| f.write_char(c.to_ascii_uppercase()))
     }
 }
 
@@ -521,7 +639,11 @@ pub(crate) struct Registered {
 }
 
 /// Calls the handler `F` stored in `data` by [`Kernel::syscall`].
-pub(crate) fn trampoline<F: HandlerFn>(data: &[usize; HANDLER_DATA / 8], ctx: &mut Ctx<'_>, args: [u64; 6]) -> SysResult {
+pub(crate) fn trampoline<F: HandlerFn>(
+    data: &[usize; HANDLER_DATA / 8],
+    ctx: &mut Ctx<'_>,
+    args: [u64; 6],
+) -> SysResult {
     // SAFETY: `data` holds an `F` (written in `Kernel::syscall`); `F: Copy`,
     // so reading it out leaves nothing to drop.
     let f: F = unsafe { core::ptr::read(data.as_ptr() as *const F) };
@@ -562,5 +684,9 @@ pub(crate) fn registered<F: HandlerFn>(handler: F) -> Registered {
     let mut data = [0usize; HANDLER_DATA / 8];
     // SAFETY: `F` fits (checked above), and `trampoline::<F>` reads it back as `F`.
     unsafe { core::ptr::write(data.as_mut_ptr() as *mut F, handler) };
-    Registered { call: trampoline::<F>, data, name: core::any::type_name::<F>() }
+    Registered {
+        call: trampoline::<F>,
+        data,
+        name: core::any::type_name::<F>(),
+    }
 }

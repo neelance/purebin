@@ -55,7 +55,10 @@ fn graph() -> &'static Graph {
     if let Some(g) = GRAPH.0.get() {
         return g;
     }
-    assert!(purebin_machine::subsystem::setting_up().is_none(), "the graph's first goal is made in setup, not in a process's");
+    assert!(
+        purebin_machine::subsystem::setting_up().is_none(),
+        "the graph's first goal is made in setup, not in a process's"
+    );
     let g: &'static Graph = Box::leak(Box::new(Graph(Evaluator::new())));
     purebin_machine::register_subsystem(g);
     GRAPH.0.set(Some(g));

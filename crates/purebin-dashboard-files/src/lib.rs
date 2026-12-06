@@ -44,7 +44,10 @@ pub struct FileTree {
 /// until [`FileTree::show`].
 pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static FileTree {
     const _: () = assert!(PORT == 7001); // the argument below
-    let p = k.process(purebin_machine::include_aligned!("../bin/files"), &["files", "7001"]);
+    let p = k.process(
+        purebin_machine::include_aligned!("../bin/files"),
+        &["files", "7001"],
+    );
     p.named("files");
     k.serve(p); // runs for as long as the kernel does
     let fds = Fds::new(p);
@@ -63,7 +66,11 @@ pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static FileTree {
         GETDENTS64     => fds.getdents64(),
         READLINKAT     => files.readlinkat(),
     });
-    Box::leak(Box::new(FileTree { net, files, shown: RefCell::default() }))
+    Box::leak(Box::new(FileTree {
+        net,
+        files,
+        shown: RefCell::default(),
+    }))
 }
 
 impl FileTree {
@@ -71,7 +78,10 @@ impl FileTree {
     /// its current tree) read-only as the top-level directory `at` (e.g.
     /// `"/node_modules"`).
     pub fn show(&self, at: &'static str, fs: impl Into<purebin_posix::fs::Mounted>) -> &Self {
-        assert!(at.starts_with('/') && at.len() > 1 && !at[1..].contains('/'), "files: show a tree at a top-level path like \"/name\": {at}");
+        assert!(
+            at.starts_with('/') && at.len() > 1 && !at[1..].contains('/'),
+            "files: show a tree at a top-level path like \"/name\": {at}"
+        );
         let path: &'static str = purebin_machine::leak_str(format!("/srv{at}").as_bytes());
         let fs = fs.into();
         self.shown.borrow_mut().push((at, fs));
@@ -82,10 +92,10 @@ impl FileTree {
     /// Makes it reachable from the host (xtask prints where).
     pub fn reachable_from_host(&self) -> &Self {
         const _: () = assert!(PORT == 7001); // the record needs a literal
-        self.net.reachable_from_host(purebin_net::host_port!(7001, "files"));
+        self.net
+            .reachable_from_host(purebin_net::host_port!(7001, "files"));
         self
     }
-
 }
 
 /// It serves the trees it shows: its answers change exactly when one of
@@ -100,7 +110,10 @@ impl purebin_net::Server for FileTree {
         for (at, m) in self.shown.borrow().iter() {
             let hash = match *m {
                 purebin_posix::fs::Mounted::Var(v) => purebin_machine::hash::hex(&v.tree().hash()),
-                purebin_posix::fs::Mounted::Fs(fs) => format!("fs {:p}", fs as *const dyn purebin_posix::fs::FileSystem as *const ()),
+                purebin_posix::fs::Mounted::Fs(fs) => format!(
+                    "fs {:p}",
+                    fs as *const dyn purebin_posix::fs::FileSystem as *const ()
+                ),
             };
             text += &format!(" {at}={hash}");
         }

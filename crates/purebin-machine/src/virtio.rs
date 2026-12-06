@@ -10,8 +10,8 @@
 
 use core::ptr::NonNull;
 
-use virtio_drivers::transport::mmio::{MmioTransport, VirtIOHeader};
 use virtio_drivers::transport::DeviceType;
+use virtio_drivers::transport::mmio::{MmioTransport, VirtIOHeader};
 use virtio_drivers::{BufferDirection, PhysAddr};
 
 use crate::mmu::{self, PAGE_SIZE};
@@ -26,7 +26,8 @@ pub struct Hal;
 
 unsafe impl virtio_drivers::Hal for Hal {
     fn dma_alloc(pages: usize, _direction: BufferDirection) -> (PhysAddr, NonNull<u8>) {
-        let addr = mmu::alloc_contiguous(pages * PAGE_SIZE).expect("out of memory for virtio buffers");
+        let addr =
+            mmu::alloc_contiguous(pages * PAGE_SIZE).expect("out of memory for virtio buffers");
         (addr as PhysAddr, NonNull::new(addr as *mut u8).unwrap())
     }
 
@@ -72,9 +73,14 @@ impl Slot {
 /// their identification registers: making a transport for a slot (and
 /// dropping it) would reset a device another driver is using.
 pub fn devices(kind: DeviceType) -> impl Iterator<Item = Slot> {
-    (0..SLOTS).map(|i| Slot { base: MMIO_BASE + i * SLOT_SIZE }).filter(move |s| {
-        let reg = |off: usize| unsafe { core::ptr::read_volatile((s.base + off) as *const u32) };
-        // Magic "virt", and the device ID (0: no device in the slot).
-        reg(0) == 0x7472_6976 && reg(8) == kind as u32
-    })
+    (0..SLOTS)
+        .map(|i| Slot {
+            base: MMIO_BASE + i * SLOT_SIZE,
+        })
+        .filter(move |s| {
+            let reg =
+                |off: usize| unsafe { core::ptr::read_volatile((s.base + off) as *const u32) };
+            // Magic "virt", and the device ID (0: no device in the slot).
+            reg(0) == 0x7472_6976 && reg(8) == kind as u32
+        })
 }

@@ -49,6 +49,12 @@ pub struct Execution {
 
 impl Execution {
     pub(crate) fn new(state: State, cause: Option<(Vec<u8>, u64)>) -> Execution {
-        Execution { state, terminal: Vec::new(), dropped: 0, cause, cached: false }
+        Execution {
+            state,
+            terminal: Vec::new(),
+            dropped: 0,
+            cause,
+            cached: false,
+        }
     }
 }

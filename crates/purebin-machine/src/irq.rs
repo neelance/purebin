@@ -50,7 +50,9 @@ pub fn init() {
     // The timer's interrupt: group 1, middle priority, enabled.
     write32(GICR_SGI + 0x80, read32(GICR_SGI + 0x80) | 1 << TIMER_INTID);
     // SAFETY: a byte of GICR_IPRIORITYR in the mapped device region.
-    unsafe { core::ptr::write_volatile((GICR_SGI + 0x400 + TIMER_INTID as usize) as *mut u8, 0x80) };
+    unsafe {
+        core::ptr::write_volatile((GICR_SGI + 0x400 + TIMER_INTID as usize) as *mut u8, 0x80)
+    };
     write32(GICR_SGI + 0x100, 1 << TIMER_INTID);
     stop_timer();
     // CPU interface: system registers, every priority, group 1 on.
@@ -80,7 +82,9 @@ pub fn timer_at(ns: u64) {
     unsafe { asm!("mrs {}, cntfrq_el0", out(reg) freq, options(nomem, nostack)) };
     let ticks = (ns as u128 * freq as u128 / 1_000_000_000) as u64;
     // SAFETY: the EL1 virtual timer is the kernel's.
-    unsafe { asm!("msr cntv_cval_el0, {}", "msr cntv_ctl_el0, {}", "isb", in(reg) ticks, in(reg) 1u64, options(nomem, nostack)) };
+    unsafe {
+        asm!("msr cntv_cval_el0, {}", "msr cntv_ctl_el0, {}", "isb", in(reg) ticks, in(reg) 1u64, options(nomem, nostack))
+    };
 }
 
 /// Turns the timer off (its interrupt stops being pending).

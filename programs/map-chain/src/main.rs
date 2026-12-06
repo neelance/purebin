@@ -11,9 +11,9 @@ extern crate alloc;
 
 use purebin_machine::{Kernel, println};
 use purebin_map::{Map, files};
+use purebin_posix::fs::Tree;
 use purebin_run::Tool;
 use purebin_timeline::Timeline;
-use purebin_posix::fs::Tree;
 
 purebin_machine::entry!(setup);
 
@@ -31,9 +31,15 @@ fn setup(k: &mut Kernel) {
         ("the input", v0),
         ("edit b.def (its gen and its size run again)", v1),
         ("edit README (no run read it)", v2),
-        ("uppercase a.def (gen runs again, writes the same a.h: its size doesn't)", v3),
+        (
+            "uppercase a.def (gen runs again, writes the same a.h: its size doesn't)",
+            v3,
+        ),
         ("make b.def fail (its gen fails: its size waits)", v4),
-        ("put back b.def (gen from the cache; size's result stands)", v5),
+        (
+            "put back b.def (gen from the cache; size's result stands)",
+            v5,
+        ),
     ]);
     let net = purebin_net::Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
@@ -46,9 +52,16 @@ fn setup(k: &mut Kernel) {
             OPENAT  => files.openat(),
             MKDIRAT => files.mkdirat(),
         });
-    }).files("/bin", Tree::empty().file("/gen", purebin_machine::include_aligned!("../bin/gen")));
+    })
+    .files(
+        "/bin",
+        Tree::empty().file("/gen", purebin_machine::include_aligned!("../bin/gen")),
+    );
     // "size" (`user/size.c`): gen's output at `/`.
-    let size = Tool::new(k, "/bin/size", &["/"], c_syscalls).files("/bin", Tree::empty().file("/size", purebin_machine::include_aligned!("../bin/size")));
+    let size = Tool::new(k, "/bin/size", &["/"], c_syscalls).files(
+        "/bin",
+        Tree::empty().file("/size", purebin_machine::include_aligned!("../bin/size")),
+    );
 
     // Per .def: gen on the input, then size on gen's output; only the
     // sizes are merged.
@@ -61,24 +74,40 @@ fn setup(k: &mut Kernel) {
         }
     });
 
-    k.exit_code(purebin_run::evaluate(purebin_timeline::steps(step, input.len(), move |n, status| {
-        println!("   [gen ran {}x, size ran {}x, published {}x, exit {status}]", generate.runs(), size.runs(), step.publishes());
-        let out = step.reader().tree();
-        for (path, item) in out.walk() {
-            if let purebin_posix::fs::Item::File { bytes, .. } = item
-                && path.ends_with(".size")
-            {
-                println!("   {path}: {}", core::str::from_utf8(&bytes).unwrap_or("?").trim_end());
+    k.exit_code(purebin_run::evaluate(purebin_timeline::steps(
+        step,
+        input.len(),
+        move |n, status| {
+            println!(
+                "   [gen ran {}x, size ran {}x, published {}x, exit {status}]",
+                generate.runs(),
+                size.runs(),
+                step.publishes()
+            );
+            let out = step.reader().tree();
+            for (path, item) in out.walk() {
+                if let purebin_posix::fs::Item::File { bytes, .. } = item
+                    && path.ends_with(".size")
+                {
+                    println!(
+                        "   {path}: {}",
+                        core::str::from_utf8(&bytes).unwrap_or("?").trim_end()
+                    );
+                }
             }
-        }
-        if let Some(label) = input.next(n) {
-            println!("-- {label}");
-        }
-    })));
+            if let Some(label) = input.next(n) {
+                println!("-- {label}");
+            }
+        },
+    )));
 }
 
 /// What the C program here (musl, stdio) calls, of process `p`.
-fn c_syscalls(p: &purebin_machine::Process, fds: &'static purebin_posix::fd::Fds, files: &'static purebin_posix::fs::Files) {
+fn c_syscalls(
+    p: &purebin_machine::Process,
+    fds: &'static purebin_posix::fd::Fds,
+    files: &'static purebin_posix::fs::Files,
+) {
     purebin_posix::process::startup(p);
     purebin_posix::mem::heap(p);
     purebin_posix::fd::io(p, fds);

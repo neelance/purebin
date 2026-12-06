@@ -18,8 +18,9 @@
 use alloc::boxed::Box;
 use core::cell::RefCell;
 
-use super::{Tree, Var};
 use purebin_graph::Node;
+
+use super::{Tree, Var};
 
 /// A tree the harness builds (see `fs/source.rs`'s module docs). Programs
 /// can't write it.
@@ -30,7 +31,9 @@ pub struct Source {
 impl Source {
     /// An empty tree. Lives for the rest of the run.
     pub fn new() -> &'static Source {
-        Box::leak(Box::new(Source { tree: RefCell::new(Tree::empty()) }))
+        Box::leak(Box::new(Source {
+            tree: RefCell::new(Tree::empty()),
+        }))
     }
 
     fn edit(&self, f: impl FnOnce(&Tree) -> Tree) -> &Self {

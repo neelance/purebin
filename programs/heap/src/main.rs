@@ -12,6 +12,7 @@ use alloc::rc::{Rc, Weak};
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::alloc::Layout;
+
 use purebin_machine::{Kernel, heap, println};
 
 purebin_machine::entry!(setup);
@@ -50,7 +51,11 @@ fn setup(_k: &mut Kernel) {
     let rc = Rc::new(String::from("shared"));
     let weak: Weak<String> = Rc::downgrade(&rc);
     let rc2 = Rc::clone(&rc);
-    println!("rc count {} weak upgrade {:?}", Rc::strong_count(&rc), weak.upgrade().as_deref().map(|s| s.as_str()));
+    println!(
+        "rc count {} weak upgrade {:?}",
+        Rc::strong_count(&rc),
+        weak.upgrade().as_deref().map(|s| s.as_str())
+    );
     drop(rc);
     drop(rc2);
     println!("after drop weak upgrade {:?}", weak.upgrade().map(|_| ()));
@@ -69,7 +74,10 @@ fn setup(_k: &mut Kernel) {
     for i in 0..2000usize {
         many.push(alloc::vec![i as u8; 1 + i % 300].into_boxed_slice());
     }
-    let ok = many.iter().enumerate().all(|(i, b)| b.len() == 1 + i % 300 && b.iter().all(|&x| x == i as u8));
+    let ok = many
+        .iter()
+        .enumerate()
+        .all(|(i, b)| b.len() == 1 + i % 300 && b.iter().all(|&x| x == i as u8));
     println!("2000 mixed blocks intact: {ok}");
     drop(many);
     drop(s);
@@ -77,5 +85,9 @@ fn setup(_k: &mut Kernel) {
 
     let st = heap::stats();
     println!("all freed: {}", st.in_use == base);
-    purebin_machine::klog!("heap: {} bytes in use, {} KiB taken from RAM", st.in_use, st.reserved >> 10);
+    purebin_machine::klog!(
+        "heap: {} bytes in use, {} KiB taken from RAM",
+        st.in_use,
+        st.reserved >> 10
+    );
 }

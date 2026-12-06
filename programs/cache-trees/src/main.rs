@@ -18,8 +18,8 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::task::Poll;
 
-use purebin_graph::{ExitCode, Node, Step};
 use purebin_cache::{Cache, Lookup};
+use purebin_graph::{ExitCode, Node, Step};
 use purebin_machine::{Kernel, Process, println};
 use purebin_posix::fs::{Files, Tree, TreeBuilder};
 use purebin_run::Tool;
@@ -35,17 +35,43 @@ fn setup(k: &mut Kernel) {
     for (name, tree) in [("the tree", big), ("without /pkg-07", smaller)] {
         // Keyed by the tree's hash: the same key holds the same tree, in
         // this boot and in any other.
-        let key = purebin_machine::hash::hex(&purebin_machine::hash::sha256(&[&b"cache-trees\0"[..], &tree.hash()].concat())).into_bytes();
+        let key = purebin_machine::hash::hex(&purebin_machine::hash::sha256(
+            &[&b"cache-trees\0"[..], &tree.hash()].concat(),
+        ))
+        .into_bytes();
         cache.put_named_tree(&key, &tree.view()).expect("stored");
-        read.push(alloc::boxed::Box::leak(alloc::boxed::Box::new(ReadBack { name, cache, key, tree, again: None, lookup: RefCell::new(None), status: RefCell::new(None), got: RefCell::new(None), said: RefCell::new(None) })));
+        read.push(alloc::boxed::Box::leak(alloc::boxed::Box::new(ReadBack {
+            name,
+            cache,
+            key,
+            tree,
+            again: None,
+            lookup: RefCell::new(None),
+            status: RefCell::new(None),
+            got: RefCell::new(None),
+            said: RefCell::new(None),
+        })));
     }
     // The second tree as read back (its files fetched when opened: none
     // is here yet, before `sum` reads the packs) stored again under a key of its own,
     // and read back: stored by where the cache has its files, not their
     // bytes.
     let smaller = read[1].tree.clone();
-    let key = purebin_machine::hash::hex(&purebin_machine::hash::sha256(&[&b"cache-trees again\0"[..], &smaller.hash()].concat())).into_bytes();
-    let again: &'static ReadBack = alloc::boxed::Box::leak(alloc::boxed::Box::new(ReadBack { name: "read back, stored again", cache, key, tree: smaller, again: Some(read[1]), lookup: RefCell::new(None), status: RefCell::new(None), got: RefCell::new(None), said: RefCell::new(None) }));
+    let key = purebin_machine::hash::hex(&purebin_machine::hash::sha256(
+        &[&b"cache-trees again\0"[..], &smaller.hash()].concat(),
+    ))
+    .into_bytes();
+    let again: &'static ReadBack = alloc::boxed::Box::leak(alloc::boxed::Box::new(ReadBack {
+        name: "read back, stored again",
+        cache,
+        key,
+        tree: smaller,
+        again: Some(read[1]),
+        lookup: RefCell::new(None),
+        status: RefCell::new(None),
+        got: RefCell::new(None),
+        said: RefCell::new(None),
+    }));
     // `sum` from the first tree read back, over it: its binary and every
     // file it opens are fetched then.
     let sum = Tool::new(k, "/in/bin/sum", &["/in"], c_syscalls).run(&[], &[read[0].into()]);
@@ -55,8 +81,14 @@ fn setup(k: &mut Kernel) {
     let writer = Tool::new(k, "/in/bin/sum", &["/in"], c_syscalls);
     let wrote = writer.run(&["/in/pkg-03/lib/new.txt"], &[again.into()]);
     let expected = again.tree.file("/pkg-03/lib/new.txt", b"written\n").hash();
-    let kept: &'static Kept = alloc::boxed::Box::leak(alloc::boxed::Box::new(Kept { run: wrote, input: again.tree.clone(), expected, status: RefCell::new(None) }));
-    let codes: Vec<&'static dyn ExitCode> = read.iter().map(|r| *r as &'static dyn ExitCode).collect();
+    let kept: &'static Kept = alloc::boxed::Box::leak(alloc::boxed::Box::new(Kept {
+        run: wrote,
+        input: again.tree.clone(),
+        expected,
+        status: RefCell::new(None),
+    }));
+    let codes: Vec<&'static dyn ExitCode> =
+        read.iter().map(|r| *r as &'static dyn ExitCode).collect();
     // The two trees are read back together: each says what it found
     // once both have (their answers come in either order).
     let report = move |phase: usize, _| match phase {
@@ -64,7 +96,15 @@ fn setup(k: &mut Kernel) {
         1 => again.say(),
         _ => {}
     };
-    k.exit_code(purebin_machine::exit_code::phases(&[purebin_run::evaluate(purebin_run::graph::first_failure(&codes)), purebin_run::evaluate(again), purebin_run::evaluate(kept), purebin_run::evaluate(sum)], report));
+    k.exit_code(purebin_machine::exit_code::phases(
+        &[
+            purebin_run::evaluate(purebin_run::graph::first_failure(&codes)),
+            purebin_run::evaluate(again),
+            purebin_run::evaluate(kept),
+            purebin_run::evaluate(sum),
+        ],
+        report,
+    ));
 }
 
 /// What `sum` (musl, stdio) calls, of process `p`.
@@ -87,12 +127,21 @@ fn c_syscalls(p: &'static Process, fds: &'static purebin_posix::fd::Fds, files: 
 /// (`user/sum.c`) at `/bin/sum`.
 fn tree() -> Tree {
     let mut b = TreeBuilder::new();
-    b.file_bytes("/bin/sum", purebin_machine::Bytes::from_static(purebin_machine::include_aligned!("../bin/sum")));
+    b.file_bytes(
+        "/bin/sum",
+        purebin_machine::Bytes::from_static(purebin_machine::include_aligned!("../bin/sum")),
+    );
     for i in 0..3000 {
         let text = format!("file {i}\n").repeat(1 + i % 50);
-        b.file_bytes(&format!("/pkg-{:02}/lib/f{i:04}.js", i % 40), purebin_machine::Bytes::copy_of(text.as_bytes()).expect("memory"));
+        b.file_bytes(
+            &format!("/pkg-{:02}/lib/f{i:04}.js", i % 40),
+            purebin_machine::Bytes::copy_of(text.as_bytes()).expect("memory"),
+        );
     }
-    b.file_bytes("/large.bin", purebin_machine::Bytes::copy_of(&[7; 400 << 10]).expect("memory"));
+    b.file_bytes(
+        "/large.bin",
+        purebin_machine::Bytes::copy_of(&[7; 400 << 10]).expect("memory"),
+    );
     b.symlink("/pkg-01/link", b"lib/f0001.js");
     b.finish()
 }
@@ -114,9 +163,14 @@ impl Node for Kept {
         each(self.run);
     }
     fn advance(&self) -> Step {
-        let Some((code, out)) = self.run.outcome() else { return Step::Waits };
+        let Some((code, out)) = self.run.outcome() else {
+            return Step::Waits;
+        };
         let same = self.input.overlay(&out.at("/in")).hash() == self.expected;
-        println!("a file written, overlaid on unwritten ones (exit {code}): the rest {}", if same { "kept as they were" } else { "changed" });
+        println!(
+            "a file written, overlaid on unwritten ones (exit {code}): the rest {}",
+            if same { "kept as they were" } else { "changed" }
+        );
         *self.status.borrow_mut() = Some(if code == 0 && same { 0 } else { 1 });
         Step::Moved
     }
@@ -164,18 +218,29 @@ impl Node for ReadBack {
         {
             let got = from.got.borrow().clone().expect("read back before");
             if let Err(e) = self.cache.put_named_tree(&self.key, &got.view()) {
-                *self.said.borrow_mut() = Some(format!("{}: storing failed: errno {}", self.name, e.0));
+                *self.said.borrow_mut() =
+                    Some(format!("{}: storing failed: errno {}", self.name, e.0));
                 *self.status.borrow_mut() = Some(1);
                 return Step::Moved;
             }
         }
-        let lookup = self.lookup.borrow_mut().get_or_insert_with(|| self.cache.lookup()).clone();
-        let Poll::Ready(found) = self.cache.named_tree(&lookup, &self.key) else { return Step::WaitsOutside };
+        let lookup = self
+            .lookup
+            .borrow_mut()
+            .get_or_insert_with(|| self.cache.lookup())
+            .clone();
+        let Poll::Ready(found) = self.cache.named_tree(&lookup, &self.key) else {
+            return Step::WaitsOutside;
+        };
         *self.lookup.borrow_mut() = None;
         let same = found.as_ref().is_some_and(|t| t.hash() == self.tree.hash());
         // Counted without fetching them: none is here before `sum`.
         let files = found.as_ref().map_or(0, |t| t.files().len());
-        *self.said.borrow_mut() = Some(format!("{}: read back {}, {files} files", self.name, if same { "the same" } else { "something else" }));
+        *self.said.borrow_mut() = Some(format!(
+            "{}: read back {}, {files} files",
+            self.name,
+            if same { "the same" } else { "something else" }
+        ));
         *self.status.borrow_mut() = Some(if same { 0 } else { 1 });
         *self.got.borrow_mut() = found;
         Step::Moved

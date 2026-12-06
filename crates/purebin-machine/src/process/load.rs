@@ -74,7 +74,16 @@ pub struct ProcessInfo {
 
 impl ProcessInfo {
     /// Before a program is loaded.
-    pub(crate) const EMPTY: ProcessInfo = ProcessInfo { entry: 0, image_end: 0, stack_bottom: 0, brk_end: 0, brk: 0, mmap_next: 0, host_clock: false, signals: crate::signal::Actions::DEFAULT };
+    pub(crate) const EMPTY: ProcessInfo = ProcessInfo {
+        entry: 0,
+        image_end: 0,
+        stack_bottom: 0,
+        brk_end: 0,
+        brk: 0,
+        mmap_next: 0,
+        host_clock: false,
+        signals: crate::signal::Actions::DEFAULT,
+    };
 }
 
 fn u16_at(b: &[u8], off: usize) -> u16 {
@@ -150,13 +159,26 @@ fn map_segment(file: &crate::Bytes, start: usize, offset: usize, filesz: usize, 
 /// addresses. `what` names the file in panic messages.
 fn load(file: &crate::Bytes, bias: usize, what: &str) -> Loaded {
     let elf = file.as_slice();
-    assert!(elf.len() >= 64 && &elf[0..4] == b"\x7fELF", "{what} is not an ELF file");
-    assert!(elf[4] == 2 && elf[5] == 1, "{what} is not a 64-bit little-endian ELF");
-    assert!(u16_at(elf, 18) == 183, "{what} is not an AArch64 ELF (e_machine {})", u16_at(elf, 18));
+    assert!(
+        elf.len() >= 64 && &elf[0..4] == b"\x7fELF",
+        "{what} is not an ELF file"
+    );
+    assert!(
+        elf[4] == 2 && elf[5] == 1,
+        "{what} is not a 64-bit little-endian ELF"
+    );
+    assert!(
+        u16_at(elf, 18) == 183,
+        "{what} is not an AArch64 ELF (e_machine {})",
+        u16_at(elf, 18)
+    );
     let phoff = u64_at(elf, 32);
     let phentsize = u16_at(elf, 54) as usize;
     let phnum = u16_at(elf, 56) as usize;
-    assert!(phentsize == 56 && phoff + phnum * phentsize <= elf.len(), "{what}: bad program header table");
+    assert!(
+        phentsize == 56 && phoff + phnum * phentsize <= elf.len(),
+        "{what}: bad program header table"
+    );
 
     let phdr = |i: usize| {
         let o = phoff + i * phentsize;
@@ -177,13 +199,19 @@ fn load(file: &crate::Bytes, bias: usize, what: &str) -> Loaded {
         let p = phdr(i);
         match p.kind {
             PT_INTERP => {
-                assert!(p.offset + p.filesz <= elf.len() && p.filesz > 0, "{what}: bad PT_INTERP");
+                assert!(
+                    p.offset + p.filesz <= elf.len() && p.filesz > 0,
+                    "{what}: bad PT_INTERP"
+                );
                 let nul = elf[p.offset + p.filesz - 1] == 0;
                 interp = Some(file.slice(p.offset..p.offset + p.filesz - usize::from(nul)));
             }
             PT_PHDR => phdr_addr = Some(p.vaddr + bias),
             PT_LOAD => {
-                assert!(p.offset + p.filesz <= elf.len() && p.filesz <= p.memsz, "{what}: bad PT_LOAD segment {i}");
+                assert!(
+                    p.offset + p.filesz <= elf.len() && p.filesz <= p.memsz,
+                    "{what}: bad PT_LOAD segment {i}"
+                );
                 let start = p.vaddr + bias;
                 let seg_end = start + p.memsz;
                 map_segment(file, start, p.offset, p.filesz, seg_end);
@@ -197,8 +225,16 @@ fn load(file: &crate::Bytes, bias: usize, what: &str) -> Loaded {
             _ => {}
         }
     }
-    let phdr = phdr_addr.unwrap_or_else(|| panic!("{what}: program headers are not inside any loaded segment"));
-    Loaded { entry: u64_at(elf, 24) + bias, start: lowest, end, phdr, phnum, interp }
+    let phdr = phdr_addr
+        .unwrap_or_else(|| panic!("{what}: program headers are not inside any loaded segment"));
+    Loaded {
+        entry: u64_at(elf, 24) + bias,
+        start: lowest,
+        end,
+        phdr,
+        phnum,
+        interp,
+    }
 }
 
 /// Loads program `p` into the current address space (its own) and builds
@@ -243,7 +279,10 @@ pub(crate) fn load_program(p: &'static crate::Process, file: &crate::Bytes) -> T
                      dynamic loader at {name} (and the shared libraries it needs)"
                 );
             };
-            assert!(ld.len() >= 18 && u16_at(ld.as_slice(), 16) == 3, "dynamic loader {name} is not a shared object (ET_DYN)");
+            assert!(
+                ld.len() >= 18 && u16_at(ld.as_slice(), 16) == 3,
+                "dynamic loader {name} is not a shared object (ET_DYN)"
+            );
             let loaded = load(&ld, INTERP_BASE, name);
             add_module(path, INTERP_BASE, INTERP_BASE, loaded.end);
             (loaded.entry, INTERP_BASE)
@@ -255,7 +294,10 @@ pub(crate) fn load_program(p: &'static crate::Process, file: &crate::Bytes) -> T
 
     // Demand-zero: pages get RAM when first touched, so a large stack is free.
     let stack_bottom = STACK_TOP - align_up(stack_size, PAGE_SIZE);
-    assert!(mmu::reserve_lazy(stack_bottom, STACK_TOP), "stack doesn't fit in the address space");
+    assert!(
+        mmu::reserve_lazy(stack_bottom, STACK_TOP),
+        "stack doesn't fit in the address space"
+    );
     // The program break's whole range, likewise (`brk` only moves a marker).
     // It stops short of the kernel's regions (a big image ends close to the
     // device region at 128 MiB); malloc then uses mmap.
@@ -265,7 +307,10 @@ pub(crate) fn load_program(p: &'static crate::Process, file: &crate::Bytes) -> T
             brk_end = r.start;
         }
     }
-    assert!(image_end == brk_end || mmu::reserve_lazy(image_end, brk_end), "brk range doesn't fit in the address space");
+    assert!(
+        image_end == brk_end || mmu::reserve_lazy(image_end, brk_end),
+        "brk range doesn't fit in the address space"
+    );
 
     let info = ProcessInfo {
         entry,
@@ -354,7 +399,11 @@ pub(crate) fn load_program(p: &'static crate::Process, file: &crate::Bytes) -> T
     }
 
     // Linux enters with all registers zero (x0 = 0 means "no rtld fini").
-    TrapFrame { sp: sp as u64, pc: start_pc as u64, ..TrapFrame::default() }
+    TrapFrame {
+        sp: sp as u64,
+        pc: start_pc as u64,
+        ..TrapFrame::default()
+    }
 }
 
 /// Code loaded from files other than the program: the dynamic loader and
@@ -395,7 +444,9 @@ impl Modules {
 /// The current program's modules (none before a program exists, or while
 /// its state is in use: reports then just leave them out).
 fn modules() -> Option<crate::process::StateRef<'static, [Option<Module>; MAX_MODULES]>> {
-    crate::process::try_current_process()?.try_state().map(|s| s.map(|s| &mut s.modules.0))
+    crate::process::try_current_process()?
+        .try_state()
+        .map(|s| s.map(|s| &mut s.modules.0))
 }
 
 /// Records that `start..end` holds code from file `path` (its last
@@ -415,7 +466,12 @@ pub fn add_module(path: &[u8], base: usize, start: usize, end: usize) {
     if let Some(slot) = table.iter_mut().find(|m| m.is_none()) {
         let mut buf = [0; 48];
         buf[..n].copy_from_slice(&name[..n]);
-        *slot = Some(Module { base, end: end.max(start), name: buf, name_len: n });
+        *slot = Some(Module {
+            base,
+            end: end.max(start),
+            name: buf,
+            name_len: n,
+        });
     }
 }
 
@@ -428,8 +484,14 @@ impl core::fmt::Display for Addr {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "{:#x}", self.0)?;
         let a = self.0 as usize;
-        let Some(table) = modules() else { return Ok(()) };
-        let found = table.iter().flatten().filter(|m| m.base <= a && a < m.end).max_by_key(|m| m.base);
+        let Some(table) = modules() else {
+            return Ok(());
+        };
+        let found = table
+            .iter()
+            .flatten()
+            .filter(|m| m.base <= a && a < m.end)
+            .max_by_key(|m| m.base);
         if let Some(m) = found {
             let name = core::str::from_utf8(&m.name[..m.name_len]).unwrap_or("?");
             write!(f, " ({name}+{:#x})", a - m.base)?;

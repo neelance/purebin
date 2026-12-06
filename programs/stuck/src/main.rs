@@ -12,7 +12,10 @@ use purebin_machine::Kernel;
 purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
-    let p = k.process(purebin_machine::include_aligned!("../bin/stuck"), &["stuck"]);
+    let p = k.process(
+        purebin_machine::include_aligned!("../bin/stuck"),
+        &["stuck"],
+    );
     let fds = purebin_posix::fd::Fds::new(p);
     let files = purebin_posix::fs::Files::new(fds, purebin_posix::fs::Tree::empty());
     files.export("/empty");

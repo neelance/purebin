@@ -47,7 +47,8 @@ impl Job for Process {
         self.start();
     }
     fn status(&self) -> Option<u32> {
-        self.ended().map(|e| e.status().unwrap_or(crate::process::EXIT_ABORTED))
+        self.ended()
+            .map(|e| e.status().unwrap_or(crate::process::EXIT_ABORTED))
     }
 }
 
@@ -58,11 +59,23 @@ impl Job for Process {
 /// needs isn't evaluated before it begins, and a phase's code is final
 /// once reported. Phases of a version of an input (a `Timeline`) are
 /// inside the graph: `purebin_timeline::steps`.
-pub fn phases(jobs: &[&'static dyn Job], report: impl Fn(usize, u32) + 'static) -> &'static dyn Job {
-    assert!(!jobs.is_empty() && jobs.len() <= MAX, "phases: 1 to {MAX} jobs");
+pub fn phases(
+    jobs: &[&'static dyn Job],
+    report: impl Fn(usize, u32) + 'static,
+) -> &'static dyn Job {
+    assert!(
+        !jobs.is_empty() && jobs.len() <= MAX,
+        "phases: 1 to {MAX} jobs"
+    );
     let mut all = [jobs[0]; MAX];
     all[..jobs.len()].copy_from_slice(jobs);
-    crate::kernel::leak_in_frames(Phases { jobs: all, len: jobs.len(), report, at: Cell::new(0), code: Cell::new(None) })
+    crate::kernel::leak_in_frames(Phases {
+        jobs: all,
+        len: jobs.len(),
+        report,
+        at: Cell::new(0),
+        code: Cell::new(None),
+    })
 }
 
 /// How many phases began after the first ([`phases`]): asking the exit

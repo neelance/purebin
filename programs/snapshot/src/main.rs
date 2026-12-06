@@ -20,21 +20,38 @@ fn setup(k: &mut Kernel) {
     let v0 = Tree::empty().file("/config", b"1");
     let v1 = v0.file("/config", b"2");
     let input = purebin_timeline::Timeline::new(&[("config 1", v0), ("config 2", v1)]);
-    let snap = Tool::new(k, "/bin/snap", &["/in"], syscalls).files("/bin", Tree::empty().file("/snap", SNAP)).snapshot(&[]).max_executions(1);
+    let snap = Tool::new(k, "/bin/snap", &["/in"], syscalls)
+        .files("/bin", Tree::empty().file("/snap", SNAP))
+        .snapshot(&[])
+        .max_executions(1);
     const ENTRIES: [(&str, &str); 3] = [("a", "/out/a"), ("b", "/out/b"), ("c", "/out/c")];
     let runs = ENTRIES.map(|(e, _)| snap.run(&[e], &[input.into()]));
-    let all = purebin_run::graph::first_failure(&runs.map(|r| r as &'static dyn purebin_graph::ExitCode));
-    k.exit_code(purebin_run::evaluate(purebin_timeline::steps(all, input.len(), move |step, _| {
-        for (run, (_, path)) in runs.iter().zip(ENTRIES) {
-            let out = run.output().tree().read(path);
-            println!("{}", out.as_deref().and_then(|b| core::str::from_utf8(b).ok()).unwrap_or("?").trim_end());
-        }
-        let (taken, resumed) = snap.snapshots();
-        println!("executions {}: {taken} snapshots taken, {resumed} continued one", snap.runs());
-        if let Some(label) = input.next(step) {
-            println!("-- {label}");
-        }
-    })));
+    let all =
+        purebin_run::graph::first_failure(&runs.map(|r| r as &'static dyn purebin_graph::ExitCode));
+    k.exit_code(purebin_run::evaluate(purebin_timeline::steps(
+        all,
+        input.len(),
+        move |step, _| {
+            for (run, (_, path)) in runs.iter().zip(ENTRIES) {
+                let out = run.output().tree().read(path);
+                println!(
+                    "{}",
+                    out.as_deref()
+                        .and_then(|b| core::str::from_utf8(b).ok())
+                        .unwrap_or("?")
+                        .trim_end()
+                );
+            }
+            let (taken, resumed) = snap.snapshots();
+            println!(
+                "executions {}: {taken} snapshots taken, {resumed} continued one",
+                snap.runs()
+            );
+            if let Some(label) = input.next(step) {
+                println!("-- {label}");
+            }
+        },
+    )));
 }
 
 /// What `snap` (musl, pthreads, stdio) calls.

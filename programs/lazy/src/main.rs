@@ -7,8 +7,8 @@
 #![no_std]
 #![no_main]
 
-use purebin_machine::{Kernel, println};
 use purebin_graph::Node;
+use purebin_machine::{Kernel, println};
 use purebin_posix::fs::Source;
 
 purebin_machine::entry!(setup);
@@ -37,9 +37,17 @@ fn setup(k: &mut Kernel) {
             OPENAT  => files.openat(),
             MKDIRAT => files.mkdirat(),
         });
-    }).files("/bin", purebin_posix::fs::Tree::empty().file("/gen", purebin_machine::include_aligned!("../bin/gen")));
+    })
+    .files(
+        "/bin",
+        purebin_posix::fs::Tree::empty()
+            .file("/gen", purebin_machine::include_aligned!("../bin/gen")),
+    );
     let _step = purebin_map::Map::new("gen", input, move |tree, g| {
-        for path in purebin_map::files(tree).iter().filter(|p| p.ends_with(".def")) {
+        for path in purebin_map::files(tree)
+            .iter()
+            .filter(|p| p.ends_with(".def"))
+        {
             let run = g.run(generate, &[path], &[input.into()]);
             g.merge(run);
         }
@@ -52,9 +60,16 @@ fn setup(k: &mut Kernel) {
     // The output: both runs' codes merged; once known, a report of
     // what ran.
     let ran = purebin_run::graph::first_failure(&[hello, fails]);
-    k.exit_code(purebin_machine::exit_code::phases(&[purebin_run::evaluate(ran)], move |_, _| {
-        println!("map: gen ran {}x; hello's store path here: {}", generate.runs(), closure.ready());
-    }));
+    k.exit_code(purebin_machine::exit_code::phases(
+        &[purebin_run::evaluate(ran)],
+        move |_, _| {
+            println!(
+                "map: gen ran {}x; hello's store path here: {}",
+                generate.runs(),
+                closure.ready()
+            );
+        },
+    ));
 }
 
 /// The tool "say" (`user/say.c`): prints its first argument, exits with
@@ -65,6 +80,10 @@ fn say(k: &mut Kernel) -> &'static purebin_run::Tool {
         purebin_machine::syscalls!(p, {
             WRITEV => fds.writev(),
         });
-    }).files("/bin", purebin_posix::fs::Tree::empty().file("/say", purebin_machine::include_aligned!("../bin/say")))
+    })
+    .files(
+        "/bin",
+        purebin_posix::fs::Tree::empty()
+            .file("/say", purebin_machine::include_aligned!("../bin/say")),
+    )
 }
-

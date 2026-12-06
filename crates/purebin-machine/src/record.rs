@@ -33,7 +33,8 @@ pub const fn padded<const N: usize>(s: &str) -> [u8; N] {
 
 /// A NUL-padded field as a string.
 pub fn unpadded(field: &[u8]) -> &str {
-    core::str::from_utf8(&field[..field.iter().position(|&b| b == 0).unwrap_or(field.len())]).unwrap_or("?")
+    core::str::from_utf8(&field[..field.iter().position(|&b| b == 0).unwrap_or(field.len())])
+        .unwrap_or("?")
 }
 
 /// `prefix` and 16 hex digits of an FNV-1a hash of `parts` (NUL between
@@ -61,7 +62,11 @@ pub const fn hashed_name<const N: usize>(prefix: &[u8], parts: &[&[u8]]) -> [u8;
     let mut d = 0;
     while d < 16 {
         let nibble = ((hash >> (60 - 4 * d)) & 0xf) as u8;
-        out[prefix.len() + d] = if nibble < 10 { b'0' + nibble } else { b'a' + nibble - 10 };
+        out[prefix.len() + d] = if nibble < 10 {
+            b'0' + nibble
+        } else {
+            b'a' + nibble - 10
+        };
         d += 1;
     }
     out

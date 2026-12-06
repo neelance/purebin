@@ -10,7 +10,12 @@ purebin_machine::entry!(setup);
 fn setup(k: &mut Kernel) {
     let p = k.process(
         purebin_machine::include_aligned!("../bin/hashfiles"),
-        &["hashfiles", "/data/hello.txt", "/data/blob.bin", "/data/missing.bin"],
+        &[
+            "hashfiles",
+            "/data/hello.txt",
+            "/data/blob.bin",
+            "/data/missing.bin",
+        ],
     );
 
     // Files (a tree at /, which the program writes over in its layer),

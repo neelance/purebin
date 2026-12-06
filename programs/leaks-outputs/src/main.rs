@@ -21,7 +21,10 @@ purebin_machine::entry!(setup);
 
 /// Heap bytes and RAM bytes in use.
 fn in_use() -> (usize, usize) {
-    (purebin_machine::heap::stats().in_use, purebin_machine::mmu::RAM_SIZE - purebin_machine::mmu::free_memory())
+    (
+        purebin_machine::heap::stats().in_use,
+        purebin_machine::mmu::RAM_SIZE - purebin_machine::mmu::free_memory(),
+    )
 }
 
 fn setup(k: &mut Kernel) {
@@ -36,10 +39,18 @@ fn setup(k: &mut Kernel) {
             OPENAT    => files.openat(),
             SYMLINKAT => files.symlinkat(),
         });
-    }).files("/bin", purebin_posix::fs::Tree::empty().file("/writer", purebin_machine::include_aligned!("../bin/writer")));
+    })
+    .files(
+        "/bin",
+        purebin_posix::fs::Tree::empty().file(
+            "/writer",
+            purebin_machine::include_aligned!("../bin/writer"),
+        ),
+    );
     let run = writer.run(&[], &[input.into()]);
     let out = run.output();
-    let first: &'static Cell<(usize, usize)> = alloc::boxed::Box::leak(alloc::boxed::Box::new(Cell::new((0, 0))));
+    let first: &'static Cell<(usize, usize)> =
+        alloc::boxed::Box::leak(alloc::boxed::Box::new(Cell::new((0, 0))));
     k.exit_code(purebin_run::evaluate(purebin_timeline::steps(run, 100, move |n, _| {
         let size = out.tree().read("/data").map_or(0, |d| d.len());
         let link = match out.tree().get("/link") {

@@ -13,12 +13,12 @@
 
 use core::cell::Cell;
 
-use purebin_machine::{Kernel, println};
 use purebin_graph::{Node, Step};
-use purebin_timeline::Timeline;
-use purebin_run::execution::State;
+use purebin_machine::{Kernel, println};
 use purebin_posix::fs::{Tree, Var};
+use purebin_run::execution::State;
 use purebin_run::{Run, Tool};
+use purebin_timeline::Timeline;
 
 purebin_machine::entry!(setup);
 
@@ -33,7 +33,11 @@ fn join(k: &mut Kernel) -> &'static Tool {
             NANOSLEEP       => purebin_posix::thread::nanosleep,
             OPENAT          => files.openat(),
         });
-    }).files("/bin", Tree::empty().file("/join", purebin_machine::include_aligned!("../bin/join")))
+    })
+    .files(
+        "/bin",
+        Tree::empty().file("/join", purebin_machine::include_aligned!("../bin/join")),
+    )
 }
 
 /// Moves `src` to its next version once `run`'s first execution has read
@@ -65,12 +69,34 @@ impl Node for EditWhileRunning {
 }
 
 fn setup(k: &mut Kernel) {
-    let v0 = Tree::empty().file("/a.txt", b"a1\n").file("/b.txt", b"b1\n");
-    let read = Timeline::new(&[("the first", v0.clone()), ("a.txt edited", v0.file("/a.txt", b"a2\n"))]);
-    let unread = Timeline::new(&[("the first", v0.clone()), ("b.txt edited", v0.file("/b.txt", b"b2\n"))]);
+    let v0 = Tree::empty()
+        .file("/a.txt", b"a1\n")
+        .file("/b.txt", b"b1\n");
+    let read = Timeline::new(&[
+        ("the first", v0.clone()),
+        ("a.txt edited", v0.file("/a.txt", b"a2\n")),
+    ]);
+    let unread = Timeline::new(&[
+        ("the first", v0.clone()),
+        ("b.txt edited", v0.file("/b.txt", b"b2\n")),
+    ]);
     let tool = join(k);
-    let runs = [(tool.run(&[], &[read.into()]), read, "a.txt (read) edited"), (tool.run(&[], &[unread.into()]), unread, "b.txt (not read yet) edited")];
-    let edits = runs.map(|(run, src, _)| -> &'static EditWhileRunning { alloc::boxed::Box::leak(alloc::boxed::Box::new(EditWhileRunning { run, src, done: Cell::new(false), ready: Cell::new((false, false)) })) });
+    let runs = [
+        (tool.run(&[], &[read.into()]), read, "a.txt (read) edited"),
+        (
+            tool.run(&[], &[unread.into()]),
+            unread,
+            "b.txt (not read yet) edited",
+        ),
+    ];
+    let edits = runs.map(|(run, src, _)| -> &'static EditWhileRunning {
+        alloc::boxed::Box::leak(alloc::boxed::Box::new(EditWhileRunning {
+            run,
+            src,
+            done: Cell::new(false),
+            ready: Cell::new((false, false)),
+        }))
+    });
     for e in edits {
         purebin_run::graph::goal(e);
     }

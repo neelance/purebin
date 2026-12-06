@@ -31,14 +31,12 @@
 
 #![no_std]
 
-
-use purebin_run::Run;
+use purebin_cache::Cache;
 use purebin_dashboard::Dashboard;
 use purebin_dashboard_files::FileTree;
-use purebin_net::Net;
-use purebin_cache::Cache;
-
 use purebin_machine::Kernel;
+use purebin_net::Net;
+use purebin_run::Run;
 
 /// npm's run (its output: `node_modules`) and the server's.
 #[allow(dead_code)] // devserver-host only sets it up
@@ -57,7 +55,14 @@ pub struct Scenario {
 /// Sets up npm (its registry's metadata snapshot `snapshot`, if any:
 /// [`purebin_node::Node::npm_tool`]) and the server on the app directory
 /// `app`, in network `net`.
-pub fn setup(k: &mut Kernel, app: impl Into<purebin_posix::fs::Mounted>, cache: &'static Cache, node: &purebin_node::Node, net: &'static Net, snapshot: Option<&'static str>) -> Scenario {
+pub fn setup(
+    k: &mut Kernel,
+    app: impl Into<purebin_posix::fs::Mounted>,
+    cache: &'static Cache,
+    node: &purebin_node::Node,
+    net: &'static Net,
+    snapshot: Option<&'static str>,
+) -> Scenario {
     let app = app.into();
     let node = *node;
     cache.use_for_runs(); // runs (npm's) answered from the cache when they can be
@@ -80,11 +85,22 @@ pub fn setup(k: &mut Kernel, app: impl Into<purebin_posix::fs::Mounted>, cache: 
     // node_modules (a failed install changes nothing for it); its sockets
     // in the scenario's network namespace. It starts once npm has its
     // result the first time.
-    let server_tool = node.node_tool(k, &["/nix/store", "/app", "/app/node_modules"], move |p, fds, _| {
-        purebin_net::Sockets::new(net, fds).register(p);
-    });
+    let server_tool = node.node_tool(
+        k,
+        &["/nix/store", "/app", "/app/node_modules"],
+        move |p, fds, _| {
+            purebin_net::Sockets::new(net, fds).register(p);
+        },
+    );
     let node_modules = npm.output().at("/app/node_modules");
-    let server = server_tool.run(&["/app/server.js"], &[node.store().into(), app.into(), purebin_posix::fs::last_ready(node_modules).into()]);
+    let server = server_tool.run(
+        &["/app/server.js"],
+        &[
+            node.store().into(),
+            app.into(),
+            purebin_posix::fs::last_ready(node_modules).into(),
+        ],
+    );
     k.serve(purebin_run::evaluate(server));
 
     // A dashboard: what each program read, why it restarted, what its
@@ -96,5 +112,11 @@ pub fn setup(k: &mut Kernel, app: impl Into<purebin_posix::fs::Mounted>, cache: 
     files.show("/app", app).show("/node_modules", node_modules);
     dashboard.link("Files", purebin_dashboard_files::PORT);
 
-    Scenario { npm, server, net, dashboard, files }
+    Scenario {
+        npm,
+        server,
+        net,
+        dashboard,
+        files,
+    }
 }

@@ -19,7 +19,10 @@ fn check(reads: &Reads, what: &str) {
     let result = reads.changed();
     let again = reads.rereads() - before;
     match result {
-        Some(path) => println!("{what}: changed {} ({again} paths re-read)", core::str::from_utf8(&path).unwrap_or("?")),
+        Some(path) => println!(
+            "{what}: changed {} ({again} paths re-read)",
+            core::str::from_utf8(&path).unwrap_or("?")
+        ),
         None => println!("{what}: unchanged ({again} paths re-read)"),
     }
 }
@@ -89,7 +92,10 @@ purebin_machine::handler! {
 }
 
 fn setup(k: &mut Kernel) {
-    let p = k.process(purebin_machine::include_aligned!("../bin/reads"), &["reads"]);
+    let p = k.process(
+        purebin_machine::include_aligned!("../bin/reads"),
+        &["reads"],
+    );
 
     let root = Tree::empty();
     let src = Source::new();
@@ -141,7 +147,10 @@ fn copy(c: &'static [u8]) -> Tree {
 
 /// The pair, for the exit handler (a closure holds at most 16 bytes, but a
 /// handler takes one argument).
-fn alloc_pair(reads: &'static Reads, src: &'static Source) -> &'static (&'static Reads, &'static Source) {
+fn alloc_pair(
+    reads: &'static Reads,
+    src: &'static Source,
+) -> &'static (&'static Reads, &'static Source) {
     extern crate alloc;
     alloc::boxed::Box::leak(alloc::boxed::Box::new((reads, src)))
 }

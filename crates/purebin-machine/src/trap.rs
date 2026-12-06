@@ -139,7 +139,10 @@ pub(crate) struct TrapStack {
     stack: [u8; STACK_SIZE],
 }
 const STACK_SIZE: usize = 256 << 10;
-pub(crate) static mut TRAP_STACK: TrapStack = TrapStack { guard: [0; 4096], stack: [0; STACK_SIZE] };
+pub(crate) static mut TRAP_STACK: TrapStack = TrapStack {
+    guard: [0; 4096],
+    stack: [0; STACK_SIZE],
+};
 /// Where boot starts on it: below the frame [`enter_user`] writes at the top.
 pub(crate) const BOOT_SP_OFFSET: usize = size_of::<TrapStack>() - FRAME_SIZE;
 
@@ -188,7 +191,9 @@ pub fn init() {
     for w in unsafe { core::slice::from_raw_parts_mut(base as *mut u64, words) } {
         *w = PAINT;
     }
-    unsafe { asm!("msr vbar_el1, {}", "isb", in(reg) &raw const __purebin_vectors, options(nostack)) };
+    unsafe {
+        asm!("msr vbar_el1, {}", "isb", in(reg) &raw const __purebin_vectors, options(nostack))
+    };
 }
 
 /// Starts executing the program with the given registers. Never returns:
@@ -203,10 +208,22 @@ pub fn enter_user(frame: TrapFrame) -> ! {
 }
 
 const KIND_NAMES: [&str; 16] = [
-    "sync (EL1, SP0)", "IRQ (EL1, SP0)", "FIQ (EL1, SP0)", "SError (EL1, SP0)",
-    "sync (kernel)", "IRQ (kernel)", "FIQ (kernel)", "SError (kernel)",
-    "sync (program)", "IRQ (program)", "FIQ (program)", "SError (program)",
-    "sync (AArch32)", "IRQ (AArch32)", "FIQ (AArch32)", "SError (AArch32)",
+    "sync (EL1, SP0)",
+    "IRQ (EL1, SP0)",
+    "FIQ (EL1, SP0)",
+    "SError (EL1, SP0)",
+    "sync (kernel)",
+    "IRQ (kernel)",
+    "FIQ (kernel)",
+    "SError (kernel)",
+    "sync (program)",
+    "IRQ (program)",
+    "FIQ (program)",
+    "SError (program)",
+    "sync (AArch32)",
+    "IRQ (AArch32)",
+    "FIQ (AArch32)",
+    "SError (AArch32)",
 ];
 
 const EC_SVC64: u64 = 0x15;
@@ -239,7 +256,10 @@ extern "C" fn __purebin_trap(kind: u64, frame: &mut TrapFrame) {
             exit(crate::KERNEL_PANIC_EXIT_CODE)
         }
         _ => {
-            klog!("unexpected exception: {} (esr {esr:#x})", KIND_NAMES[kind as usize & 15]);
+            klog!(
+                "unexpected exception: {} (esr {esr:#x})",
+                KIND_NAMES[kind as usize & 15]
+            );
             exit(crate::KERNEL_PANIC_EXIT_CODE)
         }
     }
@@ -266,7 +286,10 @@ fn report_fault(what: &str, esr: u64, far: u64, f: &TrapFrame) -> u32 {
     let in_kernel = what == "KERNEL FAULT";
     if in_kernel {
         klog!("{what}: {}", Esr(esr));
-        klog!("  (last program to run: {})", crate::process::try_current_process().map_or("none", |p| p.name()));
+        klog!(
+            "  (last program to run: {})",
+            crate::process::try_current_process().map_or("none", |p| p.name())
+        );
     } else {
         klog!("{}{what}: {}", crate::process::Label, Esr(esr));
     }
@@ -278,14 +301,20 @@ fn report_fault(what: &str, esr: u64, far: u64, f: &TrapFrame) -> u32 {
         }
     }
     let sp = if in_kernel { "kernel sp" } else { "sp" };
-    klog!("  pc {}  {sp} {:#x}  lr(x30) {}", Addr(f.pc), f.sp, Addr(f.x[30]));
+    klog!(
+        "  pc {}  {sp} {:#x}  lr(x30) {}",
+        Addr(f.pc),
+        f.sp,
+        Addr(f.x[30])
+    );
     for row in 0..8 {
         let r = row * 4;
         let regs = &f.x[r..(r + 4).min(31)];
         let mut line = Line::new();
         for (i, v) in regs.iter().enumerate() {
             let sep = if i == 0 { "" } else { "  " };
-            let _ = fmt::Write::write_fmt(&mut line, format_args!("{sep}x{:<2} {:#018x}", r + i, v));
+            let _ =
+                fmt::Write::write_fmt(&mut line, format_args!("{sep}x{:<2} {:#018x}", r + i, v));
         }
         klog!("  {}", line.as_str());
     }
@@ -331,7 +360,10 @@ impl fmt::Display for Esr {
             let level = fsc & 3;
             match fsc >> 2 {
                 0b0000 => write!(f, ", address size fault at level {level}")?,
-                0b0001 => write!(f, ", translation fault at level {level} (address not mapped)")?,
+                0b0001 => write!(
+                    f,
+                    ", translation fault at level {level} (address not mapped)"
+                )?,
                 0b0010 => write!(f, ", access flag fault at level {level}")?,
                 0b0011 => write!(f, ", permission fault at level {level}")?,
                 _ if fsc == 0x21 => write!(f, ", alignment fault")?,
@@ -343,7 +375,11 @@ impl fmt::Display for Esr {
             // ISS: Op0 [21:20], Op2 [19:17], Op1 [16:14], CRn [13:10], Rt [9:5], CRm [4:1], dir [0]
             let (op0, op2, op1) = ((iss >> 20) & 3, (iss >> 17) & 7, (iss >> 14) & 7);
             let (crn, crm, rt) = ((iss >> 10) & 0xf, (iss >> 1) & 0xf, (iss >> 5) & 0x1f);
-            let dir = if iss & 1 != 0 { "mrs (read)" } else { "msr (write)" };
+            let dir = if iss & 1 != 0 {
+                "mrs (read)"
+            } else {
+                "msr (write)"
+            };
             write!(f, ": {dir} S{op0}_{op1}_C{crn}_C{crm}_{op2} via x{rt}")?;
         }
         write!(f, " [esr {:#x}]", self.0)
@@ -360,7 +396,10 @@ pub struct Line {
 impl Line {
     #[doc(hidden)]
     pub const fn new() -> Self {
-        Line { buf: [0; 512], len: 0 }
+        Line {
+            buf: [0; 512],
+            len: 0,
+        }
     }
     #[doc(hidden)]
     pub fn as_str(&self) -> &str {

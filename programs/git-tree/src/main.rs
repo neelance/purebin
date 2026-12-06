@@ -17,7 +17,8 @@ fn setup(k: &mut Kernel) {
     // cached runs only through the checkout's tree, a tracked input whose
     // reads are in their records: `tracked`, so every commit shares this
     // kernel's cached runs.
-    let rev = purebin_machine::kernel_arg!("rev", tracked).unwrap_or("7fd1a60b01f91b314f59955a4e4d4e80d8edf11d");
+    let rev = purebin_machine::kernel_arg!("rev", tracked)
+        .unwrap_or("7fd1a60b01f91b314f59955a4e4d4e80d8edf11d");
     let net = purebin_net::Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     // git comes from the Nix binary cache, when a checkout needs it.
@@ -33,20 +34,23 @@ fn setup(k: &mut Kernel) {
     };
     // The output: the checkout's status (1 if it can't be had); once
     // known, its tree.
-    k.exit_code(purebin_machine::exit_code::phases(&[purebin_run::evaluate(src)], move |_, _| {
-        if src.failed() {
-            println!("{URL}: the checkout failed");
-            return;
-        }
-        println!("{URL} at {}", src.commit().unwrap_or_default());
-        let tree = purebin_posix::fs::Var::tree(src);
-        for path in purebin_map::files(&tree) {
-            let text = tree.read(&path);
-            let text = text.as_deref().unwrap_or(b"");
-            println!("  {path} ({} bytes)", text.len());
-            for line in core::str::from_utf8(text).unwrap_or("?").lines() {
-                println!("    {line}");
+    k.exit_code(purebin_machine::exit_code::phases(
+        &[purebin_run::evaluate(src)],
+        move |_, _| {
+            if src.failed() {
+                println!("{URL}: the checkout failed");
+                return;
             }
-        }
-    }));
+            println!("{URL} at {}", src.commit().unwrap_or_default());
+            let tree = purebin_posix::fs::Var::tree(src);
+            for path in purebin_map::files(&tree) {
+                let text = tree.read(&path);
+                let text = text.as_deref().unwrap_or(b"");
+                println!("  {path} ({} bytes)", text.len());
+                for line in core::str::from_utf8(text).unwrap_or("?").lines() {
+                    println!("    {line}");
+                }
+            }
+        },
+    ));
 }

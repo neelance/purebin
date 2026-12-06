@@ -28,18 +28,25 @@ static CHILD: Mutex<Option<Child>> = Mutex::new(None);
 
 /// The remote cache, started on first use.
 pub(crate) fn get(cache_dir: &Path) -> Result<&'static Remote, String> {
-    REMOTE.get_or_init(|| start(cache_dir)).as_ref().map_err(Clone::clone)
+    REMOTE
+        .get_or_init(|| start(cache_dir))
+        .as_ref()
+        .map_err(Clone::clone)
 }
 
 fn free_port() -> Result<u16, String> {
-    TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map(|a| a.port()).map_err(|e| format!("a free port: {e}"))
+    TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .map(|a| a.port())
+        .map_err(|e| format!("a free port: {e}"))
 }
 
 fn start(cache_dir: &Path) -> Result<Remote, String> {
     let (grpc, http) = (free_port()?, free_port()?);
     let dir = cache_dir.join("bazel-remote");
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let log = std::fs::File::create(cache_dir.join("bazel-remote.log")).map_err(|e| format!("bazel-remote.log: {e}"))?;
+    let log = std::fs::File::create(cache_dir.join("bazel-remote.log"))
+        .map_err(|e| format!("bazel-remote.log: {e}"))?;
     let child = Command::new("bazel-remote")
         .arg("--dir")
         .arg(&dir)
@@ -54,9 +61,14 @@ fn start(cache_dir: &Path) -> Result<Remote, String> {
     crate::stop::child(child.id());
     *CHILD.lock().unwrap() = Some(child);
     let deadline = Instant::now() + Duration::from_secs(20);
-    while TcpStream::connect(("127.0.0.1", grpc)).is_err() || TcpStream::connect(("127.0.0.1", http)).is_err() {
+    while TcpStream::connect(("127.0.0.1", grpc)).is_err()
+        || TcpStream::connect(("127.0.0.1", http)).is_err()
+    {
         if Instant::now() > deadline {
-            return Err(format!("bazel-remote didn't listen within 20 s (see {})", cache_dir.join("bazel-remote.log").display()));
+            return Err(format!(
+                "bazel-remote didn't listen within 20 s (see {})",
+                cache_dir.join("bazel-remote.log").display()
+            ));
         }
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -76,13 +88,25 @@ pub(crate) fn stop() {
 impl Remote {
     /// One HTTP request; the response's status.
     fn request(&self, method: &str, path: &str, body: &[u8]) -> Result<u16, String> {
-        let mut s = TcpStream::connect(("127.0.0.1", self.http)).map_err(|e| format!("bazel-remote: {e}"))?;
-        let head = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
-        s.write_all(head.as_bytes()).and_then(|_| s.write_all(body)).map_err(|e| format!("bazel-remote: {e}"))?;
+        let mut s = TcpStream::connect(("127.0.0.1", self.http))
+            .map_err(|e| format!("bazel-remote: {e}"))?;
+        let head = format!(
+            "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        s.write_all(head.as_bytes())
+            .and_then(|_| s.write_all(body))
+            .map_err(|e| format!("bazel-remote: {e}"))?;
         let mut resp = Vec::new();
         let _ = s.read_to_end(&mut resp);
-        let line = String::from_utf8_lossy(&resp[..resp.iter().position(|&b| b == b'\r').unwrap_or(resp.len())]).into_owned();
-        line.split_whitespace().nth(1).and_then(|c| c.parse().ok()).ok_or_else(|| format!("bazel-remote: {method} {path}: {line:?}"))
+        let line = String::from_utf8_lossy(
+            &resp[..resp.iter().position(|&b| b == b'\r').unwrap_or(resp.len())],
+        )
+        .into_owned();
+        line.split_whitespace()
+            .nth(1)
+            .and_then(|c| c.parse().ok())
+            .ok_or_else(|| format!("bazel-remote: {method} {path}: {line:?}"))
     }
 
     /// True if entry `path` (`cas/<hash>`, `ac/<key>`) is there.
@@ -95,7 +119,11 @@ impl Remote {
         if self.has(path)? {
             return Ok(());
         }
-        let body = if path.starts_with("ac/") { action_result(data) } else { data.to_vec() };
+        let body = if path.starts_with("ac/") {
+            action_result(data)
+        } else {
+            data.to_vec()
+        };
         match self.request("PUT", &format!("/{path}"), &body)? {
             200..=299 => Ok(()),
             code => Err(format!("bazel-remote: PUT /{path}: status {code}")),

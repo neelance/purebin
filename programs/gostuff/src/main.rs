@@ -18,8 +18,8 @@ use purebin_machine::syscall::Errno;
 use purebin_machine::{Kernel, Process};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Source};
-use purebin_run::Tool;
 use purebin_posix::spawn::Processes;
+use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
 
@@ -64,16 +64,23 @@ fn setup(k: &mut Kernel) {
     // Telemetry off (else the go command maps counter files shared and
     // starts a sidecar process).
     let scratch = scratch.file("/tmp/.config/go/telemetry/mode", b"off");
-    let go_tool = Tool::new(k, go.file("bin/go"), &["/nix/store", "/src"], move |p, fds, files| {
-        files.mount("/dev", purebin_posix::fs::Dev::new()); // /dev/null
-        procs.started(p, fds, files);
-        go_syscalls(p, fds, files, procs);
-    });
+    let go_tool = Tool::new(
+        k,
+        go.file("bin/go"),
+        &["/nix/store", "/src"],
+        move |p, fds, files| {
+            files.mount("/dev", purebin_posix::fs::Dev::new()); // /dev/null
+            procs.started(p, fds, files);
+            go_syscalls(p, fds, files, procs);
+        },
+    );
     // Its records are keyed by this label, not by the kernel image: a
     // build stands for later boots and other kernels.
     // Its output: the binary in /out (Go's build cache is in /tmp).
     go_tool.env(ENV).root(scratch).identity("go build 3");
-    procs.adopt(go_tool.program(), move |p, fds, files| go_syscalls(p, fds, files, procs)); // its vfork children, until they exec
+    procs.adopt(go_tool.program(), move |p, fds, files| {
+        go_syscalls(p, fds, files, procs)
+    }); // its vfork children, until they exec
     // The tools it execs: the compiler, assembler and linker.
     let tools: Vec<_> = ["compile", "asm", "link"]
         .into_iter()
@@ -82,14 +89,19 @@ fn setup(k: &mut Kernel) {
             (path, procs.program_at(k, name, path, tool_syscalls))
         })
         .collect();
-    procs.on_exec(go_tool.program(), move |e| match tools.iter().find(|(path, _)| *path == e.full_path()) {
-        Some((_, t)) => e.run(t),
-        None => {
-            purebin_machine::klog!("gostuff: refused exec of {}", e.full_path());
-            e.refuse(Errno::ENOENT)
+    procs.on_exec(go_tool.program(), move |e| {
+        match tools.iter().find(|(path, _)| *path == e.full_path()) {
+            Some((_, t)) => e.run(t),
+            None => {
+                purebin_machine::klog!("gostuff: refused exec of {}", e.full_path());
+                e.refuse(Errno::ENOENT)
+            }
         }
     });
-    let build = go_tool.run(&["-C", "/src", "build", "-o", "/out/gostuff", "."], &[go.store().into(), src.into()]);
+    let build = go_tool.run(
+        &["-C", "/src", "build", "-o", "/out/gostuff", "."],
+        &[go.store().into(), src.into()],
+    );
 
     // The binary it built, run: a tool whose input is the build's output
     // at /build (it executes once the build has its result). Files (a
@@ -141,9 +153,16 @@ fn setup(k: &mut Kernel) {
     });
     let run = gostuff.run(&[], &[build.output().at("/out").into()]);
     // The output is gostuff's; the kernel log says whether the build ran.
-    k.exit_code(purebin_machine::exit_code::phases(&[purebin_run::evaluate(run)], move |_, _| {
-        purebin_machine::klog!("gostuff: built {}x, {} cache hits", build.executions(), build.hits());
-    }));
+    k.exit_code(purebin_machine::exit_code::phases(
+        &[purebin_run::evaluate(run)],
+        move |_, _| {
+            purebin_machine::klog!(
+                "gostuff: built {}x, {} cache hits",
+                build.executions(),
+                build.hits()
+            );
+        },
+    ));
 }
 
 /// What every Go program here needs of process `p` (the go command and
@@ -184,7 +203,12 @@ fn go_runtime(p: &'static Process, fds: &'static Fds, files: &'static Files) {
 
 /// The go command (and its vfork children, until they exec): Go's runtime,
 /// starting its tools, and its work and cache directories.
-fn go_syscalls(p: &'static Process, fds: &'static Fds, files: &'static Files, procs: &'static Processes) {
+fn go_syscalls(
+    p: &'static Process,
+    fds: &'static Fds,
+    files: &'static Files,
+    procs: &'static Processes,
+) {
     go_runtime(p, fds, files);
     purebin_machine::syscalls!(p, {
         // Its threads, and child processes (vfork, exec).
