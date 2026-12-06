@@ -3,7 +3,8 @@
 Tiny per-program kernels (Rust, AArch64, QEMU `virt`) that each run one Linux
 binary (static, or dynamically linked with its libraries as files). The
 goal and the principles: the `purebin-machine` crate's docs
-(`crates/purebin-machine/src/lib.rs`). `docs/IDEAS.md` holds improvements
+(`crates/purebin-machine/src/lib.rs`). `docs/CONVENTIONS.md`: how the Rust is written (imports, lints,
+rustfmt: `cargo +nightly fmt --all`). `docs/IDEAS.md` holds improvements
 deferred until a program needs them. History is the git log: each
 commit message says what changed and why, with its code size (lines)
 against the estimate.

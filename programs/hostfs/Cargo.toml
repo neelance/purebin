@@ -7,3 +7,6 @@ edition = "2024"
 purebin-machine = { path = "../../crates/purebin-machine" }
 purebin-host = { path = "../../crates/purebin-host" }
 purebin-posix = { path = "../../crates/purebin-posix" }
+
+[lints]
+workspace = true

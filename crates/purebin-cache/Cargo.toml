@@ -11,3 +11,6 @@ purebin-posix = { path = "../purebin-posix" }
 purebin-run = { path = "../purebin-run" }
 purebin-net = { path = "../purebin-net" }
 prost = { version = "0.14", default-features = false, features = ["derive"] }
+
+[lints]
+workspace = true

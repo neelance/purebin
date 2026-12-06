@@ -8,6 +8,19 @@ exclude = ["programs/.cargo"]
 # programs/ in programs/.cargo/config.toml); usually go through `cargo xtask`.
 default-members = ["xtask"]
 
+# The workspace's lints (docs/CONVENTIONS.md); every crate has
+# `[lints] workspace = true`.
+[workspace.lints.rust]
+rust_2018_idioms = { level = "warn", priority = -1 } # elided lifetimes shown: `Ctx<'_>`
+unused_qualifications = "warn"
+unreachable_pub = "warn" # `pub(crate)` for what no other crate can reach
+trivial_numeric_casts = "warn"
+
+[workspace.lints.clippy]
+# Its hits are field types used once (`RefCell<BTreeMap<.., Rc<..>>>`): an
+# alias would only move the type away from the one place it's read.
+type_complexity = "allow"
+
 [profile.dev]
 panic = "abort"
 

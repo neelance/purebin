@@ -14,3 +14,6 @@ purebin-host = { path = "../../crates/purebin-host" }
 purebin-node = { path = "../../crates/purebin-node" }
 purebin-net = { path = "../../crates/purebin-net" }
 purebin-posix = { path = "../../crates/purebin-posix" }
+
+[lints]
+workspace = true

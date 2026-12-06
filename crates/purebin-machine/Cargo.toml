@@ -14,3 +14,6 @@ trace = []
 # Save the programs' FP/SIMD registers on every trap (`xtask --fp-save-always`):
 # a diagnostic for crashes that might come from kernel code clobbering them.
 fp_every_trap = []
+
+[lints]
+workspace = true

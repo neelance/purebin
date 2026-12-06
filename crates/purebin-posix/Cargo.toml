@@ -8,3 +8,6 @@ description = "Linux syscalls on files, descriptors, memory, processes and threa
 purebin-graph = { path = "../purebin-graph" }
 purebin-machine = { path = "../purebin-machine" }
 virtio-drivers = { version = "0.13.0", default-features = false, features = ["alloc"] }
+
+[lints]
+workspace = true

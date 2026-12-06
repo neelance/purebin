@@ -12,3 +12,6 @@ purebin-run = { path = "../purebin-run" }
 purebin-net = { path = "../purebin-net" }
 purebin-cache = { path = "../purebin-cache" }
 purebin-fetch = { path = "../purebin-fetch" }
+
+[lints]
+workspace = true

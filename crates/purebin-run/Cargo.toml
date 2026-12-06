@@ -8,3 +8,6 @@ description = "Tools and their runs: a build engine on the graph, and the graph'
 purebin-graph = { path = "../purebin-graph" }
 purebin-machine = { path = "../purebin-machine" }
 purebin-posix = { path = "../purebin-posix" }
+
+[lints]
+workspace = true

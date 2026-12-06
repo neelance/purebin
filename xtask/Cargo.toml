@@ -9,3 +9,6 @@ notify = "9"
 object = { version = "0.41.0", default-features = false, features = ["read_core", "elf", "std"] }
 rustc-demangle = "0.1.28"
 sha2 = "0.11.1"
+
+[lints]
+workspace = true

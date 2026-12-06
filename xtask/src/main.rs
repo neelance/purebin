@@ -1724,7 +1724,8 @@ fn new(name: &str, source: &Path) -> ExitCode {
             format!(
                 "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
              [dependencies]\npurebin-machine = {{ path = \"../../crates/purebin-machine\" }}\n\
-             purebin-posix = {{ path = \"../../crates/purebin-posix\" }}\n"
+             purebin-posix = {{ path = \"../../crates/purebin-posix\" }}\n\n\
+             [lints]\nworkspace = true\n"
             ),
         ),
         (

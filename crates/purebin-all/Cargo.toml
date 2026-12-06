@@ -19,3 +19,6 @@ purebin-node = { path = "../purebin-node" }
 purebin-git = { path = "../purebin-git" }
 purebin-map = { path = "../purebin-map" }
 purebin-timeline = { path = "../purebin-timeline" }
+
+[lints]
+workspace = true
