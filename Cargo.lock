@@ -995,7 +995,6 @@ version = "0.1.0"
 dependencies = [
  "purebin-graph",
  "purebin-posix",
- "purebin-run",
 ]
 
 [[package]]
