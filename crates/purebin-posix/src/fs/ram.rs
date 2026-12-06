@@ -10,9 +10,10 @@
 //! descriptors that are still open, as on Linux.
 //!
 //! Directories are entries in the same table (`File::is_dir`). The root
-//! always exists; `root.file` and creating a file or directory create any
-//! missing parent directories (Linux would say `ENOENT`), so `/tmp/x` works
-//! without a `mkdir /tmp`. A directory opens like a file (read-only); the
+//! always exists; creating a file or directory here creates any missing
+//! parent directories (the overlay's copy-up and mount points need them);
+//! a program never relies on it: [`Files`](super::Files) answers `ENOENT`
+//! for a missing parent first, as Linux does. A directory opens like a file (read-only); the
 //! descriptor's offset is then the position in its listing
 //! ([`read_dir`](Table::read_dir)).
 //!

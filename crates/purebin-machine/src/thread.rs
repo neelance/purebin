@@ -175,7 +175,7 @@ pub fn count() -> usize {
 }
 
 /// A free slot for a new thread, but never the running thread's: if it
-/// just ended during this syscall (its program restarted), the scheduler
+/// just ended during this syscall (its process `execve`d), the scheduler
 /// still has to switch away from it, and must not mistake a new thread in
 /// the same slot for it.
 fn free_slot(t: &Threads) -> Option<usize> {
@@ -615,7 +615,7 @@ fn pick(cur: usize) -> usize {
             continue;
         }
         // Unless a deadline is about to pass, subsystems may act
-        // (restart a process); they are asked again every IDLE_POLL_NS.
+        // (start a process); they are asked again every IDLE_POLL_NS.
         // At least that often also when deadlines keep coming soon (a
         // program with a short timer in a loop would starve them).
         static LAST_IDLE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);

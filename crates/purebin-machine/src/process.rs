@@ -42,8 +42,7 @@ impl<T> Guarded<T> {
     }
 }
 
-/// Where a process's run is: `Waiting → Running → Ended`, and from
-/// `Ended` to `Running` again when it's restarted.
+/// Where a process's run is: `Waiting → Running → Ended` (it runs once).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Life {
     /// Never started: waits for a goal to need it, or code to start it.

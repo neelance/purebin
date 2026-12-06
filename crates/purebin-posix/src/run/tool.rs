@@ -93,7 +93,7 @@ pub struct Tool {
     /// Its position among the kernel's tools (the first made is 0): what
     /// tells its runs' records from another tool's ([`RunKey::tool`]).
     position: usize,
-    template: &'static Program,
+    program: &'static Program,
     setup: Box<dyn Fn(&'static Process, &'static Fds, &'static Files)>,
     /// Where each execution mounts its inputs (`/` first, or none there:
     /// its root is [`root`](Self::root)'s).
@@ -150,7 +150,7 @@ impl Tool {
     /// and puts it over an input with [`Tree::overlay`].
     pub fn new(k: &mut Kernel, path: &'static str, mounts: &[&'static str], setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static) -> &'static Tool {
         let name = path.rsplit('/').next().unwrap_or(path);
-        let template = k.program_at(name, path);
+        let program = k.program_at(name, path);
         // Made in setup (it takes the kernel), in the harness's order: the
         // same position at every boot of the same kernel.
         let position = TOOLS_MADE.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
@@ -163,7 +163,7 @@ impl Tool {
             name,
             path,
             position,
-            template,
+            program,
             setup: Box::new(setup),
             points,
             root: Cell::new(None),
@@ -228,7 +228,7 @@ impl Tool {
     /// Its executions start with environment `envp` (part of a run's key).
     /// At setup.
     pub fn env(&'static self, envp: &'static [&'static str]) -> &'static Tool {
-        self.template.set_environment(envp);
+        self.program.set_environment(envp);
         self
     }
 
@@ -373,7 +373,7 @@ impl Tool {
     /// Its program: what its processes are (e.g. to decide their
     /// `execve`s: [`Processes::adopt`](crate::spawn::Processes::adopt)).
     pub fn program(&self) -> &'static Program {
-        self.template
+        self.program
     }
 
     /// How often it executed (cache misses).
@@ -399,7 +399,7 @@ impl Tool {
         if let Some(run) = self.runs.borrow().get(&id) {
             return run;
         }
-        let key = RunKey { tool: self.position, argv: id.0.clone(), env: self.template.environment(), identity: self.identity.get() };
+        let key = RunKey { tool: self.position, argv: id.0.clone(), env: self.program.environment(), identity: self.identity.get() };
         let run: &'static Run = Box::leak(Box::new(Run {
             tool: self,
             inputs: inputs.to_vec(),
@@ -432,7 +432,7 @@ impl Tool {
     /// `inputs` at the mount points (the trees they hold now), its output
     /// at its output mount point.
     pub(super) fn spawn(&'static self, run: &'static Run, inputs: &[In]) -> &'static Worker {
-        let template = self.template;
+        let program = self.program;
         let set_up = |p: &'static Process| {
             let fds = Fds::new(p);
             let points = &self.points;
@@ -510,11 +510,11 @@ impl Tool {
             }
             (Some(args), None) => {
                 let argv: Vec<&str> = core::iter::once(self.name).chain(args.iter().map(String::as_str)).collect();
-                template.spawn(&argv, set_up, start)
+                program.spawn(&argv, set_up, start)
             }
             (None, None) => {
                 let argv: Vec<&str> = run.key.argv.iter().map(String::as_str).collect();
-                template.spawn(&argv, set_up, start)
+                program.spawn(&argv, set_up, start)
             }
         };
         drop(snapshot);
@@ -545,10 +545,10 @@ impl purebin_machine::subsystem::Subsystem for Tool {
         self.runs.borrow().values().any(|r| r.aborted())
     }
 
-    /// A worker's program exited: its execution is stored (`Worker::finish`).
-    fn process_exited(&self, program: &'static Process) {
-        if let Some(w) = executing(program).filter(|w| core::ptr::eq(w.tool, self)) {
-            w.finish(program);
+    /// A worker's process exited: its execution is stored (`Worker::finish`).
+    fn process_exited(&self, process: &'static Process) {
+        if let Some(w) = executing(process).filter(|w| core::ptr::eq(w.tool, self)) {
+            w.finish(process);
         }
     }
 }
@@ -630,10 +630,10 @@ impl Worker {
     /// start before the run is advanced again); the process is released
     /// once the kernel is idle. On the exit itself, whether or not anything
     /// still needs the run (one no evaluation uses any more).
-    fn finish(&'static self, program: &'static Process) {
+    fn finish(&'static self, process: &'static Process) {
         let Some((_, run)) = self.end_execution() else { return };
         let label = run.label();
-        let ended = program.ended().expect("an exited execution");
+        let ended = process.ended().expect("an exited execution");
         let terminal = run.last.borrow().terminal.clone();
         let (status, state) = match ended {
             Ended::Exited(status) => (status, ExecutionState::Exited(status)),
@@ -656,7 +656,7 @@ impl Worker {
         if let Err(e) = engine().store(&run.key, ended, &output, &self.reads, &terminal) {
             purebin_machine::klog!("tool {}: storing `{label}` failed: errno {}", self.tool.name, e.0);
         }
-        program.release_when_idle();
+        process.release_when_idle();
         run.last.borrow_mut().state = state;
         if ended == Ended::Aborted(crate::fs::INPUT_LOST) {
             run.again(self); // no result: it decides again once its input is made again

@@ -939,8 +939,6 @@ impl Files {
     }
 }
 
-/// A process's view of the [`Files`] it shares with its program, for the
-/// loader ([`Subsystem::file`](purebin_machine::subsystem::Subsystem::file)).
 /// A file appending to a path in the current run's layer ([`Files::appender`]).
 struct Appender {
     files: &'static Files,
@@ -962,6 +960,8 @@ impl OpenFile for Appender {
     }
 }
 
+/// A process's view of the [`Files`] it shares with its program, for the
+/// loader ([`Subsystem::file`](purebin_machine::subsystem::Subsystem::file)).
 struct Loader(&'static Files);
 
 impl purebin_machine::subsystem::Subsystem for Loader {
@@ -975,13 +975,13 @@ impl purebin_machine::subsystem::Subsystem for Files {
     /// run wrote is an input of this one); its variables give the trees
     /// they hold now. A process the harness started mounts only what's
     /// ready (a tool's run waits for its inputs; a process doesn't).
-    fn run_starting(&self, program: &'static purebin_machine::Process) {
-        if self.fds.borrow()[0].is_for(program) {
+    fn run_starting(&self, process: &'static purebin_machine::Process) {
+        if self.fds.borrow()[0].is_for(process) {
             for n in self.needs.borrow().iter() {
                 assert!(
                     n.ready(),
                     "[{}] what it mounts isn't ready when it starts (a store path, a run's output): a process doesn't wait for the graph; make it a tool's run",
-                    program.name()
+                    process.name()
                 );
             }
         }
@@ -1004,9 +1004,9 @@ impl purebin_machine::subsystem::Subsystem for Files {
     /// Its image is another process's now (a pooled image: the map's
     /// runs): if these are that process's own files (not a namespace's
     /// it shares), start afresh as for a run.
-    fn attached(&self, program: &'static purebin_machine::Process) {
-        if self.fds.borrow()[0].is_for(program) {
-            self.run_starting(program);
+    fn attached(&self, process: &'static purebin_machine::Process) {
+        if self.fds.borrow()[0].is_for(process) {
+            self.run_starting(process);
         }
     }
 
@@ -1119,8 +1119,8 @@ pub mod handlers {
     }
 
     handler! {
-        /// `chdir(path)`: relative paths start at `path` from now on (until
-        /// the program restarts); its children and an `execve` start there.
+        /// `chdir(path)`: relative paths start at `path` from now on; its
+        /// children and an `execve` start there.
         pub fn chdir(this: &Files, ctx, path: UserPtr<u8>) -> SysResult {
             let w = this.walk(&path_arg(this, ctx, FdNum::AT_FDCWD, path)?, true)?;
             let node = w.node.ok_or(Errno::ENOENT)?;

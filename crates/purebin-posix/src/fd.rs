@@ -366,17 +366,18 @@ pub fn heap(p: &purebin_machine::Process, fds: &'static Fds) {
     });
 }
 
-/// A file descriptor table (see the [module docs](self)), the program's
-/// it's made for: when that program exits, all its descriptors are
+/// A file descriptor table (see the [module docs](self)), the process's
+/// it's made for: when that process exits, all its descriptors are
 /// closed (so a pipe it wrote to reaches end of file).
 pub struct Fds {
     table: RefCell<Vec<Option<Entry>>>,
-    /// What fd 0 reads ([`stdin`](Fds::stdin)), restored on a restart.
+    /// What fd 0 reads ([`stdin`](Fds::stdin)), again for the next process
+    /// of a pooled image.
     stdin_data: Cell<&'static [u8]>,
     /// Its process (none while its image waits in the pool).
-    program: Cell<Option<&'static purebin_machine::Process>>,
+    process: Cell<Option<&'static purebin_machine::Process>>,
     /// What fd 1 writes to, if not the console ([`stdout`](Fds::stdout)),
-    /// restored on a restart.
+    /// again for the next process of a pooled image.
     stdout_file: RefCell<Option<Rc<Open>>>,
     /// Copied from another table ([`inherit`](Fds::inherit)): a start
     /// doesn't reset it to stdin, stdout and stderr.
@@ -419,28 +420,28 @@ impl Fds {
 
     /// A new table with stdin (empty: reads give end of file) at fd 0,
     /// stdout (the UART, QEMU stdout) at 1 and stderr (QEMU stderr) at 2,
-    /// for `program`. It lives for the rest of the run.
-    pub fn new(program: &'static purebin_machine::Process) -> &'static Fds {
+    /// for `process`. It lives for the rest of the run.
+    pub fn new(process: &'static purebin_machine::Process) -> &'static Fds {
         let terminal = Rc::new(Terminal::default());
-        let fds = Box::leak(Box::new(Fds { table: RefCell::new(stdio(&[], None, &terminal)), stdin_data: Cell::new(&[]), program: Cell::new(Some(program)), stdout_file: RefCell::new(None), inherited: Cell::new(false), shared: RefCell::default(), terminal }));
-        purebin_machine::subsystem::register_subsystem_for(program, fds);
+        let fds = Box::leak(Box::new(Fds { table: RefCell::new(stdio(&[], None, &terminal)), stdin_data: Cell::new(&[]), process: Cell::new(Some(process)), stdout_file: RefCell::new(None), inherited: Cell::new(false), shared: RefCell::default(), terminal }));
+        purebin_machine::subsystem::register_subsystem_for(process, fds);
         fds
     }
 
-    /// The program it's for.
+    /// The process it's for.
     pub fn process(&self) -> &'static purebin_machine::Process {
-        self.program.get().expect("purebin_posix::fd::Fds: its image waits in the pool (no process)")
+        self.process.get().expect("purebin_posix::fd::Fds: its image waits in the pool (no process)")
     }
 
-    /// True if it's `program`'s table.
-    pub fn is_for(&self, program: &purebin_machine::Process) -> bool {
-        self.program.get().is_some_and(|p| core::ptr::eq(p, program))
+    /// True if it's `process`'s table.
+    pub fn is_for(&self, process: &purebin_machine::Process) -> bool {
+        self.process.get().is_some_and(|p| core::ptr::eq(p, process))
     }
 
-    /// Another program using this table is a kernel configuration mistake.
+    /// Another process using this table is a kernel configuration mistake.
     fn check(&self) {
         if let Some(p) = purebin_machine::process::try_current_process() {
-            assert!(self.is_for(p), "{} uses another program's purebin_posix::fd::Fds: create one per program", p.name());
+            assert!(self.is_for(p), "{} uses another process's purebin_posix::fd::Fds: create one per process", p.name());
         }
     }
 
@@ -452,10 +453,10 @@ impl Fds {
     }
 
     /// What the program writes to fd 1: `file` instead of the console
-    /// (e.g. a file in a file system the kernel reads afterwards), also
-    /// after a restart. Set it again before a restart for a fresh file.
+    /// (e.g. a file in a file system the kernel reads afterwards), also for
+    /// the next process of a pooled image (set it again for a fresh file).
     pub fn stdout(&self, file: Rc<Open>) -> &Self {
-        // An exited program has no table: its restart sets fd 1.
+        // An exited process has no table: the next one's sets fd 1.
         if let Some(slot) = self.table.borrow_mut().get_mut(1) {
             *slot = Some(Entry { file: file.clone(), cloexec: false });
         }
@@ -566,7 +567,7 @@ impl purebin_machine::subsystem::Subsystem for Fds {
     /// Its program exited: close every descriptor, as Linux does (so a
     /// pipe's reader sees end of file). The next process of a pooled
     /// image gets stdin (from the start), stdout and stderr again.
-    fn process_exited(&self, _program: &'static purebin_machine::Process) {
+    fn process_exited(&self, _process: &'static purebin_machine::Process) {
         self.shared.borrow_mut().clear(); // not written back: its memory is gone
         self.close_all();
         if !self.inherited.get() {
@@ -580,14 +581,14 @@ impl purebin_machine::subsystem::Subsystem for Fds {
     /// it has no process until its image is taken again.
     fn released(&self) {
         self.close_all();
-        self.program.set(None);
+        self.process.set(None);
     }
 
     /// Its image is another process's now: a table as set up (stdin,
     /// stdout and stderr; [`inherit_from`](Fds::inherit_from) for a
     /// child's).
-    fn attached(&self, program: &'static purebin_machine::Process) {
-        self.program.set(Some(program));
+    fn attached(&self, process: &'static purebin_machine::Process) {
+        self.process.set(Some(process));
         self.shared.borrow_mut().clear();
         self.inherited.set(false);
         let stdout = self.stdout_file.borrow().clone();

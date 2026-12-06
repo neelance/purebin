@@ -54,8 +54,8 @@
 //! (about 50 MB, cached after; a commit already cached needs neither git
 //! nor the network).
 //!
-//! Shortcuts: file modes aren't kept (purebin's files have none: no
-//! executable bits); submodules and LFS files aren't fetched; SHA-1
+//! Shortcuts: file modes aren't kept (every file in a purebin tree is
+//! 0755); submodules and LFS files aren't fetched; SHA-1
 //! repositories only; the clone stays in RAM (the tree uses its files).
 
 #![no_std]

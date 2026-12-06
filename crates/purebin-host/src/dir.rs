@@ -283,7 +283,7 @@ impl purebin_machine::subsystem::Subsystem for Host {
         purebin_machine::clock::uptime_ns() / 1_000_000 >= self.checked.get() + CHECK_MS && self.check()
     }
 
-    fn process_exited(&self, _program: &'static purebin_machine::Process) {
+    fn process_exited(&self, _process: &'static purebin_machine::Process) {
         self.check();
     }
 

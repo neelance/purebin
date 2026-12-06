@@ -60,7 +60,7 @@ use std::time::Duration;
 
 const TARGET: &str = "aarch64-unknown-none-softfloat";
 const TEST_TIMEOUT: Duration = Duration::from_secs(60);
-/// For kernels that may reach the internet (`purebin_machine::outbound!`): a
+/// For kernels that may reach the internet (`purebin_net::outbound!`): a
 /// download on the first run (e.g. Node, 60 MB) takes a while.
 const TEST_TIMEOUT_ONLINE: Duration = Duration::from_secs(600);
 
@@ -314,7 +314,7 @@ fn qemu(records: &Records, cache_dir: &Path, fresh: bool, tmp: &Path, opts: &Opt
         None
     } else {
         // gvproxy's network, for the outbound destinations a kernel declares
-        // (`purebin_machine::outbound!`); the kernel lets programs connect
+        // (`purebin_net::outbound!`); the kernel lets programs connect
         // only there. Nothing comes in this way. The action cache
         // (`purebin_cache::host_cache!`) is on the Mac: gvproxy's
         // 10.0.2.100 (the Mac's 127.0.0.1), at bazel-remote's port, which
@@ -346,7 +346,7 @@ fn qemu(records: &Records, cache_dir: &Path, fresh: bool, tmp: &Path, opts: &Opt
         Some(watched)
     };
     if entropy {
-        // Real randomness for programs that need it (`purebin_machine::host_entropy!`).
+        // Real randomness for programs that need it (`purebin_posix::host_entropy!`).
         cmd.args(["-device", "virtio-rng-device"]);
     }
     Ok((cmd, (vmnet, gvproxy, watched)))
@@ -618,7 +618,7 @@ fn kernel_arg_names(records: &Records) -> Vec<String> {
     names
 }
 
-/// The outbound destinations a kernel declares (`purebin_machine::outbound!`):
+/// The outbound destinations a kernel declares (`purebin_net::outbound!`):
 /// records of a 64-byte host name and a 2-byte port (6 of padding) in
 /// `.purebin_outbound`, as `host:port`.
 fn outbound_hosts(records: &Records) -> Vec<String> {

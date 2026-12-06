@@ -33,7 +33,7 @@
     // Files by path (in-memory files and directories).
     b!(nr::OPENAT, files.openat(), purebin_posix::fs::Files, FILES, "read/write, O_CREAT/O_EXCL/O_TRUNC/O_APPEND/O_NOFOLLOW; follows symlinks; directories read-only"),
     b!(nr::LINKAT, files.linkat(), purebin_posix::fs::Files, FILES, "no hard links: EPERM (as FAT); ENOENT/EEXIST first"),
-    b!(nr::CHDIR, files.chdir(), purebin_posix::fs::Files, FILES, "relative paths start there until the program restarts"),
+    b!(nr::CHDIR, files.chdir(), purebin_posix::fs::Files, FILES, "relative paths start there for the rest of the process (its children and an execve too)"),
     b!(nr::GETCWD, files.getcwd(), purebin_posix::fs::Files, FILES, "the directory chdir set"),
     b!(nr::NEWFSTATAT, files.newfstatat(), purebin_posix::fs::Files, FILES, "files and directories 0755, owned by root; AT_SYMLINK_NOFOLLOW (lstat), AT_EMPTY_PATH"),
     b!(nr::STATX, files.statx(), purebin_posix::fs::Files, FILES, "basic fields as newfstatat (no birth time); AT_SYMLINK_NOFOLLOW, AT_EMPTY_PATH"),

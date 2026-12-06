@@ -145,7 +145,7 @@ Reference paths are relative to the upstream repositories:
 - **Leaks**: what's made at run time is freed (`programs/leaks`,
   `programs/leaks-outputs` check it; the mirror and the downloads, which
   need the network, by reading the code). What lives for the run by design:
-  what setup makes (`Ram::new`, `Tree::mount`, subsystems, `Box::leak` in
+  what setup makes (a program's `Files`, `tree.var()`, subsystems, `Box::leak` in
   constructors), and a program's pooled images (as many as it had
   processes at once), and a map tool's runs (one small struct per
   distinct arguments and inputs ever asked for; a run no evaluation uses

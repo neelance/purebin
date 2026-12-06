@@ -5,7 +5,7 @@
 //! only those) reach it; they need no network, DNS or TLS of their own.
 //!
 //! ```ignore
-//! let downloads = purebin_fetch::download::Downloads::new(k, cache, host_net, entropy);
+//! let downloads = purebin_fetch::download::Downloads::new(k, cache, host_net);
 //! downloads.allow(purebin_net::outbound!("registry.npmjs.org", 443));
 //! let net = purebin_net::Net::new();                 // npm's: the mirror only
 //! Mirror::serve(downloads, net, 4873, "https://registry.npmjs.org", |path| path.contains("/-/"));

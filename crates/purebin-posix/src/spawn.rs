@@ -179,7 +179,7 @@ struct Kind {
 }
 
 struct Proc {
-    program: &'static Process,
+    process: &'static Process,
     parent: Option<&'static Process>,
     /// Its files (its parent's, shared).
     files: &'static Files,
@@ -216,7 +216,7 @@ impl Processes {
         setup(p, fds, files);
         self.tables.borrow_mut().push(fds);
         self.kinds.borrow_mut().push(Kind { program: p.program(), setup: Rc::new(setup), on_exec: None });
-        self.procs.borrow_mut().push(Proc { program: p, parent: None, files, vfork: false });
+        self.procs.borrow_mut().push(Proc { process: p, parent: None, files, vfork: false });
         files
     }
 
@@ -248,21 +248,21 @@ impl Processes {
     pub fn started(&'static self, p: &'static Process, fds: &'static Fds, files: &'static Files) {
         self.tables.borrow_mut().push(fds);
         let mut procs = self.procs.borrow_mut();
-        match procs.iter_mut().find(|q| core::ptr::eq(q.program, p)) {
+        match procs.iter_mut().find(|q| core::ptr::eq(q.process, p)) {
             Some(q) => q.files = files,
-            None => procs.push(Proc { program: p, parent: None, files, vfork: false }),
+            None => procs.push(Proc { process: p, parent: None, files, vfork: false }),
         }
     }
 
     /// `p`'s files.
     fn files_of(&self, p: &Process) -> Option<&'static Files> {
-        self.procs.borrow().iter().find(|q| core::ptr::eq(q.program, p)).map(|q| q.files)
+        self.procs.borrow().iter().find(|q| core::ptr::eq(q.process, p)).map(|q| q.files)
     }
 
     /// Who decides the `execve`s of `program`'s processes.
     pub fn on_exec(&'static self, program: &'static Program, handler: impl Fn(&Exec) -> Decision + 'static) -> &'static Processes {
         let mut kinds = self.kinds.borrow_mut();
-        let kind = kinds.iter_mut().find(|k| core::ptr::eq(k.program, program)).expect("on_exec: a program from Processes::program or ::program");
+        let kind = kinds.iter_mut().find(|k| core::ptr::eq(k.program, program)).expect("on_exec: a program from Processes::program, program_at or adopt");
         kind.on_exec = Some(Rc::new(handler));
         self
     }
@@ -369,7 +369,7 @@ pub mod handlers {
             if flags & CLONE_PARENT_SETTID != 0 && !parent_tid.is_null() {
                 parent_tid.write(ctx, pid as u32)?;
             }
-            this.procs.borrow_mut().push(Proc { program: child, parent: Some(parent), files, vfork });
+            this.procs.borrow_mut().push(Proc { process: child, parent: Some(parent), files, vfork });
             if vfork {
                 ctx.block(vfork_key(child), None, OnWake::Return(pid));
             }
@@ -422,7 +422,7 @@ pub mod handlers {
                 Decision::RunAs(t, argv) => (t, Some(argv)),
             };
             let (Some(setup), Some(old), Some(files)) = (this.setup_of(program), this.fds_of(me, None), this.files_of(me)) else {
-                return Err(ctx.unsupported(Errno::ENOEXEC, format_args!("exec {path}: a program or program not made by purebin_posix::spawn::Processes")));
+                return Err(ctx.unsupported(Errno::ENOEXEC, format_args!("exec {path}: not a program made by purebin_posix::spawn::Processes")));
             };
             // Its binary, as the caller's files have it (the new image's
             // setup decides; mostly the same files): else nothing changes.
@@ -441,7 +441,7 @@ pub mod handlers {
             me.exec(program, &argv, &e.env(), |p| this.set_up_image(p, &setup, files), |p| this.fds_of(p, Some(old)).expect("the new image's table").inherit_from(old, true));
             let vfork_parent = {
                 let mut procs = this.procs.borrow_mut();
-                let q = procs.iter_mut().find(|q| core::ptr::eq(q.program, me)).expect("a known process");
+                let q = procs.iter_mut().find(|q| core::ptr::eq(q.process, me)).expect("a known process");
                 core::mem::take(&mut q.vfork)
             };
             if vfork_parent {
@@ -551,7 +551,7 @@ pub mod handlers {
                 return Err(Errno::EINVAL);
             }
             let me = ctx.caller();
-            let child = this.procs.borrow().iter().find(|q| q.parent.is_some_and(|p| core::ptr::eq(p, me)) && q.program.pid() == pid as u64).map(|q| q.program);
+            let child = this.procs.borrow().iter().find(|q| q.parent.is_some_and(|p| core::ptr::eq(p, me)) && q.process.pid() == pid as u64).map(|q| q.process);
             let Some(child) = child.filter(|c| c.is_running()) else { return Err(Errno::ESRCH) };
             if sig != 0 {
                 child.kill(sig);
@@ -564,7 +564,7 @@ pub mod handlers {
         /// `getppid()`: the parent's pid; 0 for a program started at boot.
         pub fn getppid(this: &Processes, ctx) -> SysResult {
             let me = ctx.caller();
-            Ok(this.procs.borrow().iter().find(|q| core::ptr::eq(q.program, me)).and_then(|q| q.parent).map_or(0, |p| p.pid()))
+            Ok(this.procs.borrow().iter().find(|q| core::ptr::eq(q.process, me)).and_then(|q| q.parent).map_or(0, |p| p.pid()))
         }
     }
 }
@@ -574,16 +574,16 @@ impl Processes {
     /// yet; `ECHILD` if it has no such child.
     fn ended_child(&self, me: &Process, pid: Option<u64>) -> Result<Option<(&'static Process, Ended)>, Errno> {
         let procs = self.procs.borrow();
-        let mine: Vec<&Proc> = procs.iter().filter(|q| q.parent.is_some_and(|p| core::ptr::eq(p, me)) && pid.is_none_or(|pid| q.program.pid() == pid)).collect();
+        let mine: Vec<&Proc> = procs.iter().filter(|q| q.parent.is_some_and(|p| core::ptr::eq(p, me)) && pid.is_none_or(|pid| q.process.pid() == pid)).collect();
         if mine.is_empty() {
             return Err(Errno::ECHILD);
         }
-        Ok(mine.iter().find_map(|q| q.program.ended().map(|e| (q.program, e))))
+        Ok(mine.iter().find_map(|q| q.process.ended().map(|e| (q.process, e))))
     }
 
     /// Lets go of `child`, which ended (its parent waited for it).
     fn reap(&self, child: &'static Process) {
-        self.procs.borrow_mut().retain(|q| !core::ptr::eq(q.program, child));
+        self.procs.borrow_mut().retain(|q| !core::ptr::eq(q.process, child));
         child.release();
     }
 }
@@ -591,14 +591,14 @@ impl Processes {
 impl Subsystem for Processes {
     /// A child exited: its parent's `wait4` (and, before an exec, its
     /// `vfork`) goes on.
-    fn process_exited(&self, program: &'static Process) {
+    fn process_exited(&self, process: &'static Process) {
         let (parent, vfork) = {
             let mut procs = self.procs.borrow_mut();
-            let Some(q) = procs.iter_mut().find(|q| core::ptr::eq(q.program, program)) else { return };
+            let Some(q) = procs.iter_mut().find(|q| core::ptr::eq(q.process, process)) else { return };
             (q.parent, core::mem::take(&mut q.vfork))
         };
         if vfork {
-            purebin_machine::thread::wake(vfork_key(program), 1);
+            purebin_machine::thread::wake(vfork_key(process), 1);
         }
         if let Some(parent) = parent {
             purebin_machine::thread::wake(wait_key(parent), usize::MAX);

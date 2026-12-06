@@ -432,7 +432,7 @@ every `.purebin_*` section once per kernel (`Records`).
   It goes on while a thread waits for the host (`ctx.block_for_host`:
   e.g. a connection bridged to the host; epoll asks its descriptors,
   `OpenFile::readied_by_host`) or a subsystem expects work from outside
-  (`keeps_alive()`: ports reachable from the host, a host directory, an
+  (`keeps_alive()`: ports reachable from the host, a host directory, a
   tool's run retrying an aborted execution) or a node's last `advance` said so
   (`Step::WaitsOutside`: a download waiting for DNS, a store path or a
   checkout being fetched; `Moved` and `Waits` are the other answers; `MovedQuietly`, a run whose

@@ -127,6 +127,7 @@ program needs its contents.
 | 102 | STOP: unimplemented syscall |
 | 103 | DEADLOCK: every thread blocked without a timeout (each one's wait is printed) |
 | 104 | a run the exit code comes from was aborted: the kernel couldn't give it an input (`Process::abort`) |
+| 105 | stopped behind a failure: nothing can run and the exit code waits for an output whose producer failed (the failures are named) |
 | 128 + signal | the program crashed: 132 illegal instruction, 133 `BRK`, 135 bus error, 139 segfault |
 
 A crash prints the decoded fault ("data abort (write), translation fault at
