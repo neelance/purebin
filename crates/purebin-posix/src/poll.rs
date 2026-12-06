@@ -1,6 +1,7 @@
 //! `eventfd` and `epoll`, enough for an event loop that sleeps until a timer
-//! is due or another thread pokes it (Go's network poller does exactly this,
-//! even in programs without network I/O: its timers rely on it).
+//! is due or another thread pokes it. Go's network poller does exactly
+//! this, even in programs without network I/O, because its timers rely on
+//! it.
 //!
 //! ```ignore
 //! let fds = purebin_posix::fd::Fds::new(p);
@@ -13,24 +14,25 @@
 //! ([`purebin_posix::fd`](crate::fd)), so `read`, `write` and `close` on them
 //! are `fds`' handlers.
 //!
-//! Readiness comes from each open file ([`OpenFile::readiness`]): an
-//! eventfd is readable when its counter is non-zero; stdin is always
-//! readable (data or end of file, like a pipe); pipes and sockets as their
-//! buffers say. Regular files can't be watched (`EPERM`, as on Linux). A
-//! thread in `epoll_pwait` with nothing ready blocks until any descriptor's
-//! readiness changes (or its timeout), then checks again. A read of an
-//! eventfd whose counter is 0 blocks the same way (`EAGAIN` with
-//! `EFD_NONBLOCK`).
+//! Readiness comes from each open file ([`OpenFile::readiness`]). An
+//! eventfd is readable when its counter is non-zero. Stdin is always
+//! readable (data or end of file, like a pipe). Pipes and sockets are
+//! ready as their buffers say. Regular files can't be watched (`EPERM`, as
+//! on Linux). A thread in `epoll_pwait` with nothing ready blocks until
+//! any descriptor's readiness changes or its timeout passes, then checks
+//! again. A read of an eventfd whose counter is 0 blocks the same way
+//! (`EAGAIN` with `EFD_NONBLOCK`).
 //!
-//! Edge-triggered watches (`EPOLLET`, as tokio and mio use them) are
-//! reported once per readiness change anywhere ([`readiness_generation`](crate::fd::readiness_generation)):
-//! after a report, again only once some descriptor's readiness changed (a
-//! few more reports than Linux, never fewer). `EPOLLONESHOT` disables a
-//! watch after one report until `EPOLL_CTL_MOD`.
+//! An edge-triggered watch (`EPOLLET`, as tokio and mio use it) is
+//! reported once per readiness change anywhere
+//! ([`readiness_generation`](crate::fd::readiness_generation)): after a
+//! report, it is reported again only once some descriptor's readiness
+//! changed. That gives a few more reports than Linux, never fewer.
+//! `EPOLLONESHOT` disables a watch after one report until `EPOLL_CTL_MOD`.
 //!
-//! Shortcuts: `EFD_SEMAPHORE` is UNSUPPORTED. An epoll instance watches descriptor numbers: closing a
-//! watched fd doesn't remove it (Linux removes it once the open file is
-//! gone), it just stops being reported.
+//! Shortcuts: `EFD_SEMAPHORE` is UNSUPPORTED. An epoll instance watches
+//! descriptor numbers, so closing a watched fd doesn't remove it; it just
+//! stops being reported. Linux removes it once the open file is gone.
 
 use alloc::boxed::Box;
 use alloc::rc::Rc;
@@ -61,24 +63,23 @@ pub struct EpollEvent {
     pub data: u64,
 }
 
-/// eventfd and epoll syscalls, creating their descriptors in `fds` (see
-/// the [module docs](self)).
+/// The eventfd and epoll syscalls, creating their descriptors in `fds`.
 pub struct Poll {
     fds: &'static Fds,
 }
 
 impl Poll {
-    /// Lives for the rest of the run.
+    /// Lives for the rest of the boot.
     pub fn new(fds: &'static Fds) -> &'static Poll {
         Box::leak(Box::new(Poll { fds }))
     }
 }
 
 impl Poll {
-    /// Registers the epoll syscalls of program `p` with this instance:
-    /// `epoll_create1`, `epoll_ctl`, `epoll_pwait` (useless one without
-    /// the others). `eventfd2`, `ppoll` and `pselect6` stay separate
-    /// lines: programs use them without epoll.
+    /// Registers `epoll_create1`, `epoll_ctl` and `epoll_pwait` for program
+    /// `p`, as each is useless without the others. `eventfd2`, `ppoll` and
+    /// `pselect6` are registered on their own, since programs use them
+    /// without epoll.
     #[track_caller]
     pub fn register_epoll(&'static self, p: &Process) {
         purebin_machine::syscalls!(p, {
@@ -94,7 +95,7 @@ pub mod handlers {
     use super::*;
 
     handler! {
-        /// `eventfd2(initval, flags)`: a counter descriptor (see module docs).
+        /// `eventfd2(initval, flags)`: a counter descriptor.
         pub fn eventfd2(this: &Poll, ctx, initval: u32, flags: u32) -> SysResult {
             const EFD_SEMAPHORE: u32 = 1;
             if flags & EFD_SEMAPHORE != 0 {
@@ -157,10 +158,10 @@ pub mod handlers {
 
     handler! {
         /// `epoll_pwait(epfd, events, maxevents, timeout_ms, sigmask)`:
-        /// reports ready descriptors; with none, blocks the thread until an
-        /// eventfd is written or `timeout_ms` passes (-1: no timeout; the
-        /// deadline holds across wake-ups that find nothing ready). The
-        /// signal mask is ignored (no signals are delivered).
+        /// reports ready descriptors. With none, blocks the thread until a
+        /// descriptor's readiness changes or `timeout_ms` passes (-1: no
+        /// timeout); the deadline holds across wake-ups that find nothing
+        /// ready. The signal mask is ignored, as no signals are delivered.
         pub fn epoll_pwait(this: &Poll, ctx, epfd: FdNum, events: UserPtr<EpollEvent>, maxevents: i32, timeout_ms: i32) -> SysResult {
             let ep = this.fds.get(epfd.raw())?;
             let ep = (&*ep.file as &dyn Any).downcast_ref::<Epoll>().ok_or(Errno::EINVAL)?;
@@ -202,11 +203,11 @@ pub mod handlers {
     handler! {
         /// `ppoll(fds, nfds, timeout, sigmask, sigsetsize)`: which of the
         /// descriptors are ready, as for epoll (`POLLIN`, `POLLOUT`,
-        /// `POLLERR`, `POLLHUP`; files that can't be watched, like regular
-        /// files, are always ready; a closed one gets `POLLNVAL`; negative
-        /// ones are skipped). With none ready, blocks until a descriptor's
+        /// `POLLERR`, `POLLHUP`). Files that can't be watched, like regular
+        /// files, are always ready. A closed one gets `POLLNVAL`; negative
+        /// ones are skipped. With none ready, blocks until a descriptor's
         /// readiness changes or `timeout` passes (null: no timeout). The
-        /// signal mask is ignored (no signals are delivered).
+        /// signal mask is ignored.
         pub fn ppoll(this: &Poll, ctx, fds: UserPtr<PollFd>, nfds: usize, timeout: UserPtr<Timespec>) -> SysResult {
             if nfds > fd::MAX_FDS {
                 return Err(Errno::EINVAL);
@@ -240,11 +241,11 @@ pub mod handlers {
     }
     handler! {
         /// `pselect6(nfds, readfds, writefds, exceptfds, timeout, sigmask)`:
-        /// as [`ppoll`], with descriptor bitmaps (`fd_set`): a descriptor is
-        /// readable for `POLLIN`/`POLLHUP`/`POLLERR`, writable for
-        /// `POLLOUT`/`POLLERR`; none is ever exceptional (`exceptfds`
-        /// comes back empty); a closed one is `EBADF`. Returns how many
-        /// bits are set. The signal mask is ignored.
+        /// as [`ppoll`], with descriptor bitmaps (`fd_set`). A descriptor is
+        /// readable for `POLLIN`, `POLLHUP` or `POLLERR`, and writable for
+        /// `POLLOUT` or `POLLERR`. None is ever exceptional: `exceptfds`
+        /// comes back empty. A closed one is `EBADF`. Returns how many bits
+        /// are set. The signal mask is ignored.
         pub fn pselect6(this: &Poll, ctx, nfds: usize, readfds: UserPtr<u64>, writefds: UserPtr<u64>, exceptfds: UserPtr<u64>, timeout: UserPtr<Timespec>) -> SysResult {
             if nfds > fd::MAX_FDS {
                 return Err(Errno::EINVAL);
@@ -301,7 +302,7 @@ pub mod handlers {
 /// `revents` for a closed descriptor.
 const POLLNVAL: u32 = 0x20;
 
-/// An eventfd: a counter that writes add to and a read takes (and resets).
+/// An eventfd: a counter that writes add to and a read takes and resets.
 struct EventFd {
     count: Cell<u64>,
     stat: Stat,
@@ -354,9 +355,9 @@ struct Interest {
     fd: u64,
     events: u32,
     data: u64,
-    /// `EPOLLET`: the readiness generation of its last report.
+    /// The readiness generation of its last report, for `EPOLLET`.
     reported: Option<u64>,
-    /// `EPOLLONESHOT`, reported: off until modified.
+    /// Reported under `EPOLLONESHOT`: off until modified.
     disabled: bool,
 }
 
@@ -374,12 +375,12 @@ impl OpenFile for Epoll {
         self.stat
     }
 
-    /// Never ready itself (nobody here watches an epoll instance).
+    /// Never ready: nothing here watches an epoll instance.
     fn readiness(&self) -> Option<u32> {
         Some(0)
     }
 
-    /// The same descriptors watched (by number: the copy's).
+    /// Watches the same descriptor numbers, which are the copy's.
     fn copied(self: Rc<Self>, _: &mut Copies) -> Option<Rc<dyn OpenFile>> {
         Some(Rc::new(Epoll {
             interests: self.interests.clone(),

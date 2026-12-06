@@ -1,7 +1,7 @@
-//! [`Generated`]: a directory of read-only files whose bytes are made by
-//! the kernel each time one is opened (a snapshot for that descriptor),
-//! like Linux's `/proc`. A program reads the kernel's state through plain
-//! file reads:
+//! [`Generated`]: a directory of read-only files whose bytes the kernel
+//! makes each time one is opened, like Linux's `/proc`. The open file keeps
+//! that snapshot. A program reads the kernel's state through plain file
+//! reads:
 //!
 //! ```ignore
 //! let state = purebin_posix::fs::Generated::new();
@@ -9,8 +9,8 @@
 //! files.mount("/state", state);
 //! ```
 //!
-//! A file's size (`stat`) is 0 until it's opened; the open file's is its
-//! snapshot's, as `/proc` files say 0 (programs read to the end).
+//! A file's size (`stat`) is 0 until it's opened, as `/proc` files say 0
+//! and programs read to the end. The open file's size is its snapshot's.
 
 use alloc::boxed::Box;
 use alloc::rc::Rc;
@@ -23,10 +23,10 @@ use purebin_machine::syscall::Errno;
 use super::{Access, DT_REG, FileSystem, put_listing};
 use crate::fd::{OpenFile, S_IFDIR, S_IFREG, Stat, copy_at};
 
-/// The generated files (see `fs/generated.rs`'s module docs).
+/// A directory of generated files.
 pub struct Generated {
     dev: u64,
-    /// Name and maker; node `i + 1` is entry `i`, node 0 the directory.
+    /// Node `i + 1` is entry `i`; node 0 is the directory.
     files: RefCell<Vec<(&'static str, Rc<dyn Fn() -> Vec<u8>>)>>,
 }
 
@@ -121,7 +121,7 @@ impl FileSystem for Generated {
     }
 }
 
-/// An open generated file (its bytes as of the open), or the directory.
+/// An open generated file, with its bytes as of the open, or the directory.
 struct Snapshot {
     fs: &'static Generated,
     node: usize,

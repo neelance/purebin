@@ -1,8 +1,8 @@
-//! Randomness. By default deterministic: the same program produces the
-//! same "random" bytes on every run, so test output (e.g. HashMap order)
-//! is stable. Programs that need real randomness (cryptographic keys: a
-//! TLS client) get it from [`Entropy`]: QEMU's `virtio-rng` device,
-//! declared with [`host_entropy!`](crate::host_entropy).
+//! Randomness. By default it's deterministic: one sequence of "random"
+//! bytes for the whole kernel, the same in every boot, so test output
+//! (e.g. HashMap order) is stable. Programs that need real randomness,
+//! such as a TLS client for its keys, get it from [`Entropy`]: QEMU's
+//! `virtio-rng` device, declared with [`host_entropy!`](crate::host_entropy).
 
 use alloc::boxed::Box;
 use core::cell::RefCell;
@@ -25,8 +25,8 @@ fn next() -> u64 {
     x.wrapping_mul(0x2545_f491_4f6c_dd1d)
 }
 
-/// Fills `out` with the deterministic pseudo-random bytes (as
-/// `getrandom_deterministic`; `/dev/urandom` reads them too).
+/// Fills `out` with the deterministic pseudo-random bytes, which
+/// `getrandom_deterministic` and `/dev/urandom` give.
 pub(crate) fn fill_deterministic(out: &mut [u8]) {
     for chunk in out.chunks_mut(8) {
         let r = next().to_le_bytes();
@@ -42,8 +42,9 @@ handler! {
     }
 }
 
-/// The kernel uses the host's entropy, declared by
-/// [`host_entropy!`](crate::host_entropy): xtask adds a `virtio-rng` device.
+/// The record saying the kernel uses the host's entropy, made by
+/// [`host_entropy!`](crate::host_entropy). xtask then adds a `virtio-rng`
+/// device.
 #[repr(C)]
 pub struct HostEntropy(u8);
 
@@ -78,15 +79,15 @@ type Rng = virtio_drivers::device::rng::VirtIORng<
 >;
 
 /// Real randomness from the host (`virtio-rng`), for a program's
-/// `getrandom` ([`getrandom`](Entropy::getrandom)).
+/// `getrandom`.
 pub struct Entropy {
     rng: RefCell<Rng>,
 }
 
 impl Entropy {
-    /// Connects to the random-number device, once: later calls give the
-    /// same (a second transport would set the device up again under the
-    /// first). Panics without one (start the kernel with xtask).
+    /// Connects to the random-number device, once: later calls return the
+    /// same `Entropy`, as a second transport would set the device up again
+    /// under the first. Panics without the device; xtask adds it.
     pub fn open(_rec: &'static HostEntropy) -> &'static Entropy {
         use core::sync::atomic::{AtomicPtr, Ordering};
         static OPENED: AtomicPtr<Entropy> = AtomicPtr::new(ptr::null_mut());
@@ -111,8 +112,9 @@ pub mod handlers {
     use super::*;
 
     handler! {
-        /// `getrandom(buf, len, flags)`: bytes from the host's
-        /// random-number device (flags ignored: it never blocks long).
+        /// `getrandom(buf, len, flags)`: up to 4096 bytes from the host's
+        /// random-number device. The flags are ignored, as it never blocks
+        /// long.
         pub fn getrandom(this: &Entropy, ctx, buf: UserPtr<u8>, len: usize) -> SysResult {
             let len = len.min(4096);
             let mut tmp = alloc::vec![0u8; len];

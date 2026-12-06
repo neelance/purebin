@@ -1,7 +1,7 @@
 //! Clocks, from the ARM generic timer (CNTVCT_EL0).
 //!
-//! Shortcut: wall-clock time starts at [`BOOT_EPOCH`] (2026-01-01 00:00:00 UTC)
-//! when the kernel boots. CPU-time clocks report time since boot.
+//! Shortcut: wall-clock time starts at [`BOOT_EPOCH`] (2026-01-01 00:00:00
+//! UTC) when the kernel boots. CPU-time clocks report time since boot.
 
 use core::arch::asm;
 use core::ptr;
@@ -14,8 +14,8 @@ use purebin_machine::{Ctx, handler};
 /// `struct timespec { i64 tv_sec; i64 tv_nsec; }`
 pub type Timespec = [u64; 2];
 
-/// `t` in nanoseconds (a timeout, or a time on a clock); `EINVAL` if
-/// it's negative or its nanoseconds aren't below a second.
+/// `t` in nanoseconds, a timeout or a time on a clock. `EINVAL` if it's
+/// negative or its nanoseconds aren't below a second.
 pub fn timespec_ns(t: Timespec) -> Result<u64, Errno> {
     let (sec, nsec) = (t[0] as i64, t[1] as i64);
     if sec < 0 || !(0..1_000_000_000).contains(&nsec) {
@@ -39,14 +39,14 @@ handler! {
 }
 
 handler! {
-    /// `gettimeofday(tv, tz)`: the wall clock (as `CLOCK_REALTIME`) in
-    /// seconds and microseconds. The time zone, if asked for, is UTC.
+    /// `gettimeofday(tv, tz)`: `CLOCK_REALTIME` in seconds and
+    /// microseconds. The time zone, if asked for, is UTC.
     pub fn gettimeofday(ctx, tv: UserPtr<Timespec>, tz: UserPtr<[i32; 2]>) -> SysResult {
         time_of_day(ctx, tv, tz, false)
     }
 }
 
-/// `clock_gettime`, `CLOCK_REALTIME` from the host if `host`.
+/// `clock_gettime`, with `CLOCK_REALTIME` from the host if `host`.
 fn get_time(ctx: &mut Ctx<'_>, clock: i32, tp: UserPtr<Timespec>, host: bool) -> SysResult {
     let ns = match clock {
         0 | 5 => realtime_ns(ctx, host),      // REALTIME, REALTIME_COARSE
@@ -74,9 +74,9 @@ fn time_of_day(
     Ok(0)
 }
 
-/// `CLOCK_REALTIME` now (ns since 1970): the host's real time if `host`
-/// (the program then reads it: [`realtime_base_ns`]), else from
-/// [`BOOT_EPOCH`].
+/// `CLOCK_REALTIME` now (ns since 1970): the host's real time if `host`,
+/// else from [`BOOT_EPOCH`]. Reading the host's marks the process as one
+/// that does, for [`realtime_base_ns`].
 fn realtime_ns(ctx: &mut Ctx<'_>, host: bool) -> u64 {
     if host {
         ctx.process().host_clock = true;
@@ -87,9 +87,9 @@ fn realtime_ns(ctx: &mut Ctx<'_>, host: bool) -> u64 {
 }
 
 handler! {
-    /// `clock_getres(clockid, res)`: one tick of the hardware counter that
-    /// every clock here reads (the coarse clocks included), rounded up to
-    /// whole nanoseconds.
+    /// `clock_getres(clockid, res)`: one tick of the hardware counter,
+    /// rounded up to whole nanoseconds. Every clock here reads it, the
+    /// coarse ones too.
     pub fn clock_getres(ctx, clock: i32, res: UserPtr<Timespec>) -> SysResult {
         if !(0..=7).contains(&clock) {
             return Err(Errno::EINVAL);
@@ -104,9 +104,8 @@ handler! {
     }
 }
 
-/// Where `CLOCK_REALTIME` starts (ns since 1970 at boot) for a program:
-/// the host's real time if it read it (`clock_gettime_host`), else
-/// [`BOOT_EPOCH`].
+/// `CLOCK_REALTIME` at boot (ns since 1970) for a program: from the host's
+/// real time if it read it (`clock_gettime_host`), else [`BOOT_EPOCH`].
 pub fn realtime_base_ns(host_clock: bool) -> u64 {
     if host_clock {
         host_unix_ns() - uptime_ns()
@@ -135,8 +134,8 @@ pub fn host_unix_ns() -> u64 {
 
 handler! {
     /// `clock_gettime(clock, tp)` with the host's real time for
-    /// `CLOCK_REALTIME`: for programs that must know the date (checking
-    /// a TLS certificate's validity). Grant it only to those: other
+    /// `CLOCK_REALTIME`, for programs that must know the date, e.g. to
+    /// check a TLS certificate's validity. Grant it only to those: other
     /// programs' output shouldn't depend on when they ran.
     pub fn clock_gettime_host(ctx, clock: i32, tp: UserPtr<Timespec>) -> SysResult {
         get_time(ctx, clock, tp, true)
@@ -144,8 +143,8 @@ handler! {
 }
 
 handler! {
-    /// `gettimeofday(tv, tz)` on the host's real time (as
-    /// `clock_gettime_host`: certificate dates); time zone UTC.
+    /// `gettimeofday(tv, tz)` on the host's real time, as
+    /// [`clock_gettime_host`]. The time zone is UTC.
     pub fn gettimeofday_host(ctx, tv: UserPtr<Timespec>, tz: UserPtr<[i32; 2]>) -> SysResult {
         time_of_day(ctx, tv, tz, true)
     }

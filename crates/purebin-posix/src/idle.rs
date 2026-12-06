@@ -1,8 +1,8 @@
-//! Values freed once the kernel is idle ([`drop_when_idle`]): for things
-//! the scheduler or a handler may still hold a reference to in the step
-//! that replaced them (a variable's view of a tree). Nothing keeps such a reference across
-//! an idle point: a scheduler pass walks the graph anew, a handler
-//! returns before the kernel is idle.
+//! Values freed once the kernel is idle ([`drop_when_idle`]), such as a
+//! variable's view of a tree: the scheduler or a handler may still hold a
+//! reference to one in the step that replaced it. Nothing keeps such a
+//! reference across an idle point: a scheduler pass walks the graph anew,
+//! and a handler returns before the kernel is idle.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -12,7 +12,6 @@ use core::mem;
 
 use purebin_machine::goals;
 
-/// Values to free at the next idle point.
 struct Retired(RefCell<Vec<Box<dyn Any>>>);
 
 // SAFETY: one CPU, and the kernel never runs concurrently with itself.

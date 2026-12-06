@@ -1,6 +1,6 @@
-//! Threads, futexes and sleeping (see [`purebin_machine::thread`] for how
-//! threads are scheduled). For programs that start threads: Go's runtime,
-//! Rust `std::thread`, musl `pthread_create`.
+//! Threads, futexes and sleeping, for programs that start threads: Go's
+//! runtime, Rust `std::thread`, musl `pthread_create`. How threads are
+//! scheduled: [`purebin_machine::thread`].
 
 use purebin_machine::args::UserPtr;
 use purebin_machine::syscall::Errno;
@@ -20,8 +20,8 @@ pub(crate) const CLONE_CHILD_SETTID: u64 = 0x1000000;
 pub(crate) const CLONE_THREAD: u64 = 0x10000;
 /// Ignored by Linux since 2.6; musl still passes it.
 const CLONE_DETACHED: u64 = 0x400000;
-/// Flags a thread may share with its creator; all of them are implied here
-/// (one address space, one file table, one set of signal handlers).
+/// Flags a thread may share with its creator. All of them are implied here:
+/// one address space, one file table, one set of signal handlers.
 const CLONE_SHARED: u64 = CLONE_VM | 0x200 | 0x400 | 0x800 | CLONE_THREAD | 0x40000; // FS FILES SIGHAND SYSVSEM
 
 handler! {
@@ -29,15 +29,16 @@ handler! {
     /// (`CLONE_VM | CLONE_THREAD`): the new thread starts after the `svc`
     /// with the caller's registers, x0 = 0 and sp = `stack`. Honors
     /// `CLONE_SETTLS`, `CLONE_PARENT_SETTID`, `CLONE_CHILD_SETTID` and
-    /// `CLONE_CHILD_CLEARTID`. Processes (`fork`) are UNSUPPORTED.
-    /// Shortcuts: the sharing flags (`CLONE_FS`, `CLONE_FILES`, ...) are
-    /// implied, and the exit signal is ignored.
+    /// `CLONE_CHILD_CLEARTID`. Processes (`fork`) are UNSUPPORTED here:
+    /// they need [`Processes`](crate::spawn::Processes). Shortcuts: the
+    /// sharing flags (`CLONE_FS`, `CLONE_FILES`, ...) are implied, and the
+    /// exit signal is ignored.
     pub fn clone(ctx, flags: u64, stack: u64, parent_tid: UserPtr<u32>, tls: u64, child_tid: UserPtr<u32>) -> SysResult {
         spawn_thread(ctx, flags, stack, parent_tid, tls, child_tid)
     }
 }
 
-/// `struct clone_args` (the first version, 64 bytes; later fields unused).
+/// `struct clone_args`, its first version (64 bytes).
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub struct CloneArgs {
@@ -53,10 +54,10 @@ pub struct CloneArgs {
 
 handler! {
     /// `clone3(args, size)`: [`clone`] with its arguments in a struct, which
-    /// glibc 2.34+ uses for `pthread_create`. Threads only, as for `clone`;
-    /// the new thread's stack pointer is `stack + stack_size`. `set_tid`
-    /// and `cgroup` (arguments past the first 64 bytes) are UNSUPPORTED if
-    /// given; the exit signal is ignored.
+    /// glibc 2.34+ uses for `pthread_create`. Threads only, as for `clone`.
+    /// The new thread's stack pointer is `stack + stack_size`. `set_tid`
+    /// and `cgroup`, past the first 64 bytes, are UNSUPPORTED if given. The
+    /// exit signal is ignored.
     pub fn clone3(ctx, args: UserPtr<CloneArgs>, size: usize) -> SysResult {
         const CLONE_ARGS_SIZE_VER0: usize = 64;
         if !(CLONE_ARGS_SIZE_VER0..=4096).contains(&size) {
@@ -84,8 +85,8 @@ pub(crate) fn child_frame(ctx: &Ctx<'_>, stack: u64) -> TrapFrame {
     frame
 }
 
-/// What `clone` and `clone3` share: a new thread with the caller's
-/// registers, x0 = 0, and sp = `stack` (if not 0).
+/// What `clone` and `clone3` share: a new thread with the registers of
+/// [`child_frame`].
 pub(crate) fn spawn_thread(
     ctx: &mut Ctx<'_>,
     flags: u64,
@@ -138,7 +139,8 @@ pub(crate) fn spawn_thread(
 handler! {
     /// `exit(status)`: ends the calling thread. Its `CLONE_CHILD_CLEARTID`
     /// word is zeroed and futex-woken. The last thread to exit ends the
-    /// program with its status. (`exit_group` is [`purebin_posix::process::exit`](crate::process::exit).)
+    /// program with its status. `exit_group` is
+    /// [`purebin_posix::process::exit`](crate::process::exit).
     pub fn exit_thread(_ctx, status: i32) -> SysResult {
         thread::exit_current((status & 0xff) as u32);
         Ok(0)
@@ -146,16 +148,16 @@ handler! {
 }
 
 handler! {
-    /// `gettid()`: the calling thread's id (the main thread's is 1, = pid).
+    /// `gettid()`: the calling thread's id. The main thread's is 1, its pid.
     pub fn gettid(ctx) -> SysResult {
         Ok(ctx.tid())
     }
 }
 
-/// Absolute timeout → deadline in ns since boot. `realtime`: `t` is on the
-/// wall clock the program sees (`CLOCK_REALTIME`, see
-/// [`realtime_base_ns`](crate::time::realtime_base_ns)), otherwise on
-/// `CLOCK_MONOTONIC` (= time since boot).
+/// The deadline (ns since boot) of an absolute timeout. With `realtime`,
+/// `t` is on the wall clock the program sees (`CLOCK_REALTIME`, from
+/// [`realtime_base_ns`](crate::time::realtime_base_ns)); otherwise it's on
+/// `CLOCK_MONOTONIC`, the time since boot.
 fn deadline_at(ctx: &mut Ctx<'_>, t: Timespec, realtime: bool) -> Result<u64, Errno> {
     let ns = timespec_ns(t)?;
     let epoch = if realtime {
@@ -168,16 +170,17 @@ fn deadline_at(ctx: &mut Ctx<'_>, t: Timespec, realtime: bool) -> Result<u64, Er
 
 handler! {
     /// `futex(addr, op, val, timeout, addr2, val3)`, private or not:
-    /// - `FUTEX_WAIT` (relative timeout) and `FUTEX_WAIT_BITSET` (absolute
-    ///   timeout on `CLOCK_MONOTONIC`, or `CLOCK_REALTIME` with
-    ///   `FUTEX_CLOCK_REALTIME`; Rust std and glibc use it),
-    /// - `FUTEX_WAKE` and `FUTEX_WAKE_BITSET`,
-    /// - `FUTEX_REQUEUE` and `FUTEX_CMP_REQUEUE` (musl's
-    ///   `pthread_cond_broadcast` moves waiters to the mutex with them).
+    /// - `FUTEX_WAIT`, with a relative timeout, and `FUTEX_WAIT_BITSET`,
+    ///   with an absolute one on `CLOCK_MONOTONIC`, or on `CLOCK_REALTIME`
+    ///   with `FUTEX_CLOCK_REALTIME` (Rust std and glibc use it);
+    /// - `FUTEX_WAKE` and `FUTEX_WAKE_BITSET`;
+    /// - `FUTEX_REQUEUE` and `FUTEX_CMP_REQUEUE`: musl's
+    ///   `pthread_cond_broadcast` moves waiters to the mutex with them.
     ///
-    /// Bitsets must be `FUTEX_BITSET_MATCH_ANY`; others, and the remaining
-    /// operations (PI futexes, `FUTEX_WAKE_OP`), are UNSUPPORTED. Shortcut:
-    /// one address space, so private and shared futexes are the same.
+    /// Bitsets must be `FUTEX_BITSET_MATCH_ANY`. Other bitsets and the
+    /// remaining operations (PI futexes, `FUTEX_WAKE_OP`) are UNSUPPORTED.
+    /// Shortcut: private and shared futexes are the same, as if there were
+    /// one address space.
     pub fn futex(ctx, addr: UserPtr<u32>, op: u32, val: u32, timeout: UserPtr<Timespec>, addr2: UserPtr<u32>, val3: u32) -> SysResult {
         const FUTEX_WAIT: u32 = 0;
         const FUTEX_WAKE: u32 = 1;
@@ -235,8 +238,8 @@ handler! {
 }
 
 handler! {
-    /// `nanosleep(req, rem)`: blocks the thread for `req`; other threads run
-    /// meanwhile. Never interrupted (no signals), so `rem` is untouched.
+    /// `nanosleep(req, rem)`: blocks the thread for `req` while other
+    /// threads run. A signal never interrupts it, so `rem` is untouched.
     pub fn nanosleep(ctx, req: UserPtr<Timespec>) -> SysResult {
         let deadline = deadline_after(req.read(ctx)?)?;
         ctx.block(0, Some(deadline), OnWake::Return(0));
@@ -246,9 +249,9 @@ handler! {
 
 handler! {
     /// `clock_nanosleep(clock, flags, req, rem)`: as `nanosleep` for a
-    /// relative time; with `TIMER_ABSTIME`, until `req` on a monotonic
-    /// clock or on `CLOCK_REALTIME` (as the program's `clock_gettime`
-    /// reads it). Never interrupted, so `rem` is untouched.
+    /// relative time. With `TIMER_ABSTIME`, it sleeps until `req` on a
+    /// monotonic clock, or on `CLOCK_REALTIME` as the program's
+    /// `clock_gettime` reads it. Never interrupted, so `rem` is untouched.
     pub fn clock_nanosleep(ctx, clock: i32, flags: u32, req: UserPtr<Timespec>) -> SysResult {
         const TIMER_ABSTIME: u32 = 1;
         let realtime = match clock {
@@ -272,11 +275,11 @@ handler! {
 }
 
 handler! {
-    /// `tgkill(tgid, tid, sig)` and `tkill(tid, sig)`, for `SIGURG` only:
-    /// Go's runtime sends it to preempt a long-running goroutine. Shortcut:
-    /// dropped: the kernel preempts threads, but a goroutine is preempted
-    /// only at function calls then (cooperatively). Other signals are
-    /// UNSUPPORTED (no signal delivery).
+    /// `tgkill(tgid, tid, sig)` and `tkill(tid, sig)`, for `SIGURG` only,
+    /// which Go's runtime sends to preempt a long-running goroutine.
+    /// Shortcut: it's dropped. The kernel preempts threads, but goroutines
+    /// are then preempted only cooperatively, at function calls. Other
+    /// signals are UNSUPPORTED, as signals aren't delivered to threads.
     pub fn tgkill_drop_sigurg(ctx, a: i32, b: i32, c: i32) -> SysResult {
         const SIGURG: i32 = 23;
         let sig = if ctx.nr == nr::TKILL { b } else { c };
@@ -291,7 +294,7 @@ handler! {
 handler! {
     /// `set_robust_list(head, len)`: checks `len` (`EINVAL` unless 24, as on
     /// Linux) and forgets the list. glibc registers one per thread at start.
-    /// Shortcut: the list would only be walked when a thread exits holding a
+    /// Shortcut: Linux walks the list only when a thread exits holding a
     /// robust mutex (`PTHREAD_MUTEX_ROBUST`), to let the next locker know.
     pub fn set_robust_list(_ctx, _head: u64, len: usize) -> SysResult {
         if len != 24 { Err(Errno::EINVAL) } else { Ok(0) }

@@ -1,17 +1,18 @@
-//! [`Var`]: something that changes over time as a variable holding a
-//! [`Tree`]: a [`Source`](super::Source), a run's output, a
-//! map's result, a checkout. It replaces its tree, never edits it.
+//! [`Var`]: something that changes over time, as a variable holding a
+//! [`Tree`]. A [`Source`](super::Source), a run's output, a map's result
+//! and a checkout are variables. A variable replaces its tree, never edits
+//! it.
 //!
 //! A program mounting one ([`Files::mount`](super::Files::mount)) is
-//! given, for each run, the tree the variable holds when the run starts:
-//! a publish during the run replaces the variable's tree, while the run
-//! keeps reading the one it was given. A value can't change under a
+//! given, for each run, the tree the variable holds when the run starts.
+//! A publish during the run replaces the variable's tree, while the run
+//! keeps reading the one it was given. So a value can't change under a
 //! running program, whatever the variable is: the graph decides when a
-//! run starts, not what it sees afterwards (the scheduler goes on while
-//! the program blocks, and a producer may publish then: `programs/trees`
-//! checks this). Mounting one live (a
-//! viewer: [`Files::mount_live`](super::Files::mount_live)) shows its
-//! current tree at each look instead.
+//! run starts, not what it sees afterwards. This matters because the
+//! scheduler goes on while the program blocks, and a producer may publish
+//! then (`programs/trees` checks this). A live mount, for a viewer
+//! ([`Files::mount_live`](super::Files::mount_live)), shows the current
+//! tree at each look instead.
 
 use alloc::boxed::Box;
 use alloc::rc::Rc;
@@ -26,36 +27,36 @@ use super::{Access, FileSystem, Tree};
 use crate::fd::{OpenFile, Stat};
 use crate::idle;
 
-/// A variable holding a tree: it replaces its tree, never edits it, and a
-/// program mounting it is given one tree per run. As a node of the
-/// kernel's graph, it's ready when its tree is the value to use.
+/// A variable holding a tree. As a node of the kernel's graph, it's ready
+/// when its tree is the value to use.
 pub trait Var: Node {
-    /// The tree it holds now (named, [`Tree::named`], if a name says its
-    /// contents: then the name is there before the contents are).
+    /// The tree it holds now. It's named ([`Tree::named`]) if a name says
+    /// its contents; then the name is there before the contents are.
     fn tree(&self) -> Tree;
 
-    /// A file of the tree it holds can't be had (its bytes are missing
-    /// from where they're fetched: the action cache lost them): what made
-    /// it makes it again, if it can (a run's output: the run executes
-    /// again). True if it will; false by default.
+    /// Called when a file of its tree can't be had: its bytes are missing
+    /// where they're fetched from, e.g. the action cache lost them. What
+    /// made the tree makes it again if it can; a run's output, for one,
+    /// executes the run again. True if it will; false by default.
     fn lost(&self) -> bool {
         false
     }
 
-    /// True if what it holds is cached as one ([`cache_as_one`]): a
-    /// mount of it records its identity, whatever was read.
+    /// True if what it holds is cached as one ([`cache_as_one`]). A mount
+    /// of it then records its identity, whatever was read.
     fn as_one(&self) -> bool {
         false
     }
 
-    /// An execution is given the tree it holds now: what made it keeps
-    /// its contents where a later execution can have them (a run's
-    /// output: the engine stores it, if it hasn't). Nothing by default.
+    /// Called when an execution is given the tree it holds now. What made
+    /// the tree keeps its contents where a later execution can have them;
+    /// for a run's output, the engine stores it if it hasn't. Does nothing
+    /// by default.
     fn used(&self) {}
 }
 
 /// A tree shown as a file system, made once per tree held. Replaced by
-/// the next, it's retired: freed when the kernel is next idle
+/// the next, it's retired and freed when the kernel is next idle
 /// ([`drop_when_idle`](crate::idle::drop_when_idle)).
 struct Shown {
     tree: Tree,
@@ -70,8 +71,8 @@ impl Shown {
         }
     }
 
-    /// Its file system, for as long as it's shown or retired (callers use
-    /// it within a syscall or a node's step, never across an idle point).
+    /// Valid while it's shown or retired. Callers use it within a syscall
+    /// or a node's step, never across an idle point.
     fn fs(&self) -> &'static dyn FileSystem {
         // SAFETY: the box isn't freed before the kernel is idle (`retire`),
         // and no caller keeps the reference past that.
@@ -79,27 +80,25 @@ impl Shown {
     }
 }
 
-/// `old` is no longer shown: freed once nothing can be using it.
+/// Frees `old` once nothing can be using it.
 fn retire(old: Option<Shown>) {
     if let Some(old) = old {
         idle::drop_when_idle(Box::new(old));
     }
 }
 
-/// A mounted [`Var`] as a file system: what one run of a program sees,
-/// the tree it held when the run started ([`bound`](Shows::bound),
-/// [`bind`](Shows::bind)), or its current tree at each look
-/// ([`latest`](Shows::latest): what read tracking compares a run's reads
-/// with, and what a live mount shows).
+/// A mounted [`Var`] as a file system. A bound one ([`bound`](Shows::bound))
+/// shows one run the tree the variable held when the run started
+/// ([`bind`](Shows::bind)). A live one ([`latest`](Shows::latest)) shows
+/// its current tree at each look: read tracking compares a run's reads
+/// with it, and a live mount shows it.
 pub(super) struct Shows {
     var: &'static dyn Var,
-    /// Looks again at every access, not only when bound.
     live: bool,
     shown: RefCell<Option<Shown>>,
 }
 
 impl Shows {
-    /// Its variable lost a file's bytes ([`Var::lost`]).
     pub(super) fn lost(&self) -> bool {
         self.var.lost()
     }
@@ -120,13 +119,13 @@ impl Shows {
         }))
     }
 
-    /// True if it looks again at every access (not only when bound).
+    /// True if it looks again at every access, not only when bound.
     pub(super) fn is_live(&self) -> bool {
         self.live
     }
 
-    /// A run starts (or, live, a look): it sees the variable's tree as it
-    /// is now.
+    /// Shows the variable's tree as it is now: when a run starts, or at
+    /// each look when live.
     pub(super) fn bind(&self) {
         let tree = self.var.tree();
         let _ = tree.here(); // contents to come: asked for (a run waited for them)
@@ -140,8 +139,7 @@ impl Shows {
         }
     }
 
-    /// The tree a run was given, if one was bound (not for a live one:
-    /// it looks again at every access).
+    /// The tree a run was given, if one was bound. None when live.
     pub(super) fn bound_tree(&self) -> Option<Tree> {
         if self.live {
             return None;
@@ -149,7 +147,7 @@ impl Shows {
         self.shown.borrow().as_ref().map(|s| s.tree.clone())
     }
 
-    /// The tree it shows (as [`get`](Self::get)).
+    /// The tree it shows, bound now if nothing is yet (as [`get`](Self::get)).
     pub(super) fn tree(&self) -> Tree {
         if self.live || self.shown.borrow().is_none() {
             self.bind();
@@ -157,8 +155,8 @@ impl Shows {
         self.shown.borrow().as_ref().expect("shown").tree.clone()
     }
 
-    /// The tree shown (bound now if no run started yet: harness code
-    /// looking before the first run).
+    /// The tree shown. It's bound now if no run started yet, for harness
+    /// code looking before the first run.
     fn get(&self) -> &'static dyn FileSystem {
         if self.live || self.shown.borrow().is_none() {
             self.bind();
@@ -167,7 +165,7 @@ impl Shows {
     }
 }
 
-/// The tree shown: reads go there, writes fail with `EROFS`.
+/// Reads go to the tree shown; writes fail with `EROFS`.
 impl FileSystem for Shows {
     fn lookup(&self, path: &[u8]) -> Result<usize, Errno> {
         self.get().lookup(path)
@@ -204,11 +202,11 @@ impl FileSystem for Shows {
     }
 }
 
-/// A variable that always holds the same tree (the harness's: a root, a
-/// tool's root, any tree mounted): mounted, a tree is one.
+/// A variable that always holds the same tree: a tree the harness mounts,
+/// such as a root or a tool's root.
 pub(super) struct Constant(pub(super) Tree);
 
-/// Always there.
+/// Always ready.
 impl Node for Constant {
     fn ready(&self) -> bool {
         true
@@ -224,26 +222,26 @@ impl Var for Constant {
 impl Tree {
     /// This tree as a variable that always holds it: how it's mounted
     /// ([`Files::mount`](super::Files::mount)) or given to a run. Lives
-    /// for the rest of the run.
+    /// for the rest of the boot.
     pub fn var(self) -> &'static dyn Var {
         Box::leak(Box::new(Constant(self)))
     }
 }
 
 /// A variable that keeps the last value its input had while ready
-/// ([`last_ready`]): ready once the input has been, and from then on.
+/// ([`last_ready`]).
 pub struct LastReady {
     input: &'static dyn Var,
-    /// The input's tree when it was last seen ready.
+    /// The input's tree when last seen ready.
     last: RefCell<Option<Tree>>,
 }
 
 /// `input`'s value while it's ready, else the last value it had while
-/// ready: a consumer that would rather go on with the last good tree than
-/// wait (a server on the last `node_modules` that installed, while npm
-/// fails or runs again). Ready once `input` has been ready. Its input
-/// stays an input: what produces it is still advanced. Lives for the rest
-/// of the run.
+/// ready. For a consumer that would rather go on with the last good tree
+/// than wait, e.g. a server on the last `node_modules` that installed
+/// while npm fails or runs again. Ready once `input` has been ready, and
+/// from then on. `input` stays an input, so what produces it is still
+/// advanced. Lives for the rest of the boot.
 pub fn last_ready(input: &'static dyn Var) -> &'static LastReady {
     Box::leak(Box::new(LastReady {
         input,
@@ -252,7 +250,6 @@ pub fn last_ready(input: &'static dyn Var) -> &'static LastReady {
 }
 
 impl LastReady {
-    /// Takes the input's tree if it's ready.
     fn refresh(&self) {
         if self.input.ready() {
             *self.last.borrow_mut() = Some(self.input.tree());
@@ -283,19 +280,19 @@ impl Var for LastReady {
     }
 }
 
-/// The tree at `path` of what `var` holds, as a variable of its own
-/// ([`at`]): e.g. a run's output's `node_modules` (npm's).
+/// The tree at a path of what a variable holds, as a variable of its own
+/// ([`at`]), e.g. the `node_modules` of npm's output.
 pub struct Subtree {
     var: &'static dyn Var,
     path: &'static str,
-    /// The last tree `var` held and the tree at `path` of it: the same
-    /// value while `var` holds the same tree (what was learned of it, its
-    /// version, its identity, is kept).
+    /// The last tree `var` held and the tree at `path` of it. Kept so
+    /// that the same value is returned while `var` holds the same tree,
+    /// and what was learned of it (its version, its identity) stays.
     last: RefCell<Option<(Tree, Tree)>>,
 }
 
-/// Who keeps a used part's identity where a later boot can have it
-/// without the contents: the run engine (`purebin_run::use_engine`).
+/// What keeps a used part's identity where a later boot can have it
+/// without the contents: set by the run engine (`purebin_run::use_engine`).
 struct KeepAt(Cell<Option<fn(&Tree, &[u8])>>);
 
 // SAFETY: one CPU, and the kernel never runs concurrently with itself.
@@ -303,16 +300,17 @@ unsafe impl Sync for KeepAt {}
 
 static KEEP_AT: KeepAt = KeepAt(Cell::new(None));
 
-/// From now on, a used part of a variable ([`at`]) is kept by `keep`
-/// (its tree, the path normalized): set by the run engine.
+/// From now on, a used part of a variable ([`at`]) is kept by `keep`,
+/// given the variable's tree and the normalized path. Called by the run
+/// engine.
 #[doc(hidden)]
 pub fn keep_parts_with(keep: fn(&Tree, &[u8])) {
     KEEP_AT.0.set(Some(keep));
 }
 
-/// The tree at `path` (absolute) of what `var` holds ([`Tree::at`]:
-/// whatever is there, nothing if nothing is), as a variable: ready when
-/// `var` is. Lives for the rest of the run.
+/// The tree at `path` (absolute) of what `var` holds ([`Tree::at`]), as a
+/// variable. It's nothing if nothing is there. Ready when `var` is. Lives
+/// for the rest of the boot.
 pub fn at(var: &'static dyn Var, path: &'static str) -> &'static Subtree {
     assert!(path.starts_with('/'), "fs::at: an absolute path: {path}");
     Box::leak(Box::new(Subtree {
@@ -348,8 +346,8 @@ impl Var for Subtree {
     }
     fn used(&self) {
         self.var.used();
-        // The tree here's identity, known from the tree's without its
-        // contents ([`Tree::identified`]).
+        // This part's identity is known from the whole tree's without its
+        // contents (`Tree::identified`).
         if let Ok(path) = super::Path::parse(self.path.as_bytes())
             && let Some(keep) = KEEP_AT.0.get()
         {
@@ -361,17 +359,16 @@ impl Var for Subtree {
     }
 }
 
-/// A variable whose trees are cached as one ([`cache_as_one`]).
 pub struct AsOne(&'static dyn Var);
 
 /// What `var` holds, cached as one: a run that reads anything of it has
-/// read all of it, its identity ([`Tree::identity`]: known without its
-/// contents, so a run decides without them). Checking a result again is
-/// one comparison instead of one per path (a Node tool's
-/// `node_modules`: thousands), and the record is that much smaller; but
-/// a change anywhere in it misses (and cancels an execution reading
-/// it), read or not. For a tree that changes rarely and as a whole.
-/// Lives for the rest of the run.
+/// read all of it, its identity ([`Tree::identity`]). The identity is
+/// known without the contents, so a run decides without them. Checking a
+/// result again is one comparison instead of one per path (thousands for
+/// a Node tool's `node_modules`), and the record is that much smaller.
+/// But a change anywhere in it misses, read or not, and cancels an
+/// execution reading it. For a tree that changes rarely and as a whole.
+/// Lives for the rest of the boot.
 pub fn cache_as_one(var: &'static dyn Var) -> &'static AsOne {
     Box::leak(Box::new(AsOne(var)))
 }
@@ -400,19 +397,18 @@ impl Var for AsOne {
     }
 }
 
-/// What one variable holds with what another holds over it ([`overlay`]).
 pub struct Overlaid {
     lower: &'static dyn Var,
     upper: &'static dyn Var,
-    /// The last trees overlaid and the result: the same value while they
+    /// The last trees overlaid and the result, returned again while they
     /// are the same.
     last: RefCell<Option<(Tree, Tree, Tree)>>,
 }
 
 /// What `upper` holds over what `lower` holds ([`Tree::overlay`]), as a
-/// variable: ready when both are. E.g. a run's input with its output
-/// over it, the input of the next run in a chain of commands on one
-/// tree. Lives for the rest of the run.
+/// variable. Ready when both are. E.g. a run's input with its output over
+/// it, as the input of the next run in a chain of commands on one tree.
+/// Lives for the rest of the boot.
 pub fn overlay(lower: &'static dyn Var, upper: &'static dyn Var) -> &'static Overlaid {
     Box::leak(Box::new(Overlaid {
         lower,

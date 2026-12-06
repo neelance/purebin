@@ -11,12 +11,11 @@ use crate::{console, fd, mem, signal};
 
 /// Registers on `p` what a static musl program does to start and exit,
 /// whatever else it does: `set_tid_address`, `sched_getaffinity` (one
-/// CPU), `ioctl` (whether stdout is a terminal: it isn't), `exit_group`.
-/// None reaches beyond the process. With [`mem::heap`]
-/// and [`fd::io`], a harness's own table then lists only
-/// what says something about the program (files, writes, pipes,
-/// processes, the network, time), and none of theirs (a syscall
-/// registered twice panics).
+/// CPU), `ioctl` (whether stdout is a terminal: it isn't) and
+/// `exit_group`. None reaches beyond the process. With [`mem::heap`] and
+/// [`fd::io`], a harness's own table then lists only what says something
+/// about the program: files, writes, pipes, processes, the network, time.
+/// It must list none of theirs, as a syscall registered twice panics.
 pub fn startup(p: &Process) {
     purebin_machine::syscalls!(p, {
         SET_TID_ADDRESS   => set_tid_address,
@@ -27,14 +26,13 @@ pub fn startup(p: &Process) {
 }
 
 /// Registers on `p` what a static Rust program (std, on musl) needs
-/// whatever else it does: [`startup`], [`mem::heap`],
-/// [`fd::io`] on `fds`; std's start (`ppoll` on its
-/// stdio: none ready; the signal handlers and masks it sets up and its
-/// stack-overflow handler's stack, accepted: signals are never
-/// delivered); and memory (`mremap`, a large `realloc`: copied).
-/// Shortcut: `mprotect` does nothing (every page stays accessible).
-/// None reaches beyond the process: a harness's table adds only what
-/// says something about the program.
+/// whatever else it does: [`startup`], [`mem::heap`] and [`fd::io`] on
+/// `fds`, std's start, and `mremap` (a large `realloc`), which copies.
+/// At its start std `ppoll`s its stdio (none is ready), and sets up
+/// signal handlers, masks and its stack-overflow handler's stack, all
+/// accepted, as signals are never delivered. Shortcut: `mprotect` does
+/// nothing, so every page stays accessible. None reaches beyond the
+/// process.
 pub fn rust_std(p: &Process, fds: &'static Fds) {
     startup(p);
     mem::heap(p);
@@ -50,10 +48,12 @@ pub fn rust_std(p: &Process, fds: &'static Fds) {
 }
 
 handler! {
-    /// `exit_group(status)`: ends the calling program (all its threads)
-    /// with `status` (low 8 bits): the kernel's exit code, and so xtask's,
-    /// if the harness says so (`k.exit_code(p)`). Also fine for `exit` in a single-threaded program; with
-    /// threads, use [`purebin_posix::thread::exit_thread`](crate::thread::exit_thread) for `exit`.
+    /// `exit_group(status)`: ends the calling program, all its threads,
+    /// with the low 8 bits of `status`. That's the kernel's exit code, and
+    /// so xtask's, if the harness says so (`k.exit_code(p)`). Also fine
+    /// for `exit` in a single-threaded program; with threads, use
+    /// [`purebin_posix::thread::exit_thread`](crate::thread::exit_thread)
+    /// for `exit`.
     pub fn exit(_ctx, status: i32) -> SysResult {
         process::end_current_process((status & 0xff) as u32);
         Ok(0)
@@ -62,8 +62,7 @@ handler! {
 
 handler! {
     /// `set_tid_address(tidptr)`: returns the thread id and remembers
-    /// `tidptr`, which is zeroed and futex-woken when the thread exits (see
-    /// [`purebin_posix::thread`](crate::thread)).
+    /// `tidptr`, which is zeroed and futex-woken when the thread exits.
     pub fn set_tid_address(ctx, tidptr: u64) -> SysResult {
         thread::set_clear_child_tid(tidptr);
         Ok(ctx.tid())
@@ -83,8 +82,8 @@ handler! {
 }
 
 handler! {
-    /// `sched_getparam(pid, param)`: priority 0, every thread's: they all
-    /// run under `SCHED_OTHER` (time slices, [`sched_getscheduler_other`]).
+    /// `sched_getparam(pid, param)`: priority 0. Every thread runs under
+    /// `SCHED_OTHER`, in time slices ([`sched_getscheduler_other`]).
     /// Shortcut: `pid` isn't checked.
     pub fn sched_getparam_other(ctx, _pid: i32, param: UserPtr<u32>) -> SysResult {
         param.write(ctx, 0)?;
@@ -101,9 +100,10 @@ handler! {
 }
 
 handler! {
-    /// `getpid()`: the calling program's pid ([`PID`](purebin_machine::process::PID) for the first). (Also
-    /// right for `gettid()` in a single-threaded program; see
-    /// [`purebin_posix::thread::gettid`](crate::thread::gettid).)
+    /// `getpid()`: the calling program's pid
+    /// ([`PID`](purebin_machine::process::PID) for the first). Also right
+    /// for `gettid()` in a single-threaded program; with threads, use
+    /// [`purebin_posix::thread::gettid`](crate::thread::gettid).
     pub fn getpid(_ctx) -> SysResult {
         Ok(process::current_process().pid())
     }
@@ -118,17 +118,18 @@ handler! {
 }
 
 handler! {
-    /// `getpgid(pid)`, `getsid(pid)` (and `getpgrp`): no process groups or
-    /// sessions; every process leads its own, so the answer is `pid` (0:
-    /// the caller's).
+    /// `getpgid(pid)`, `getsid(pid)` and `getpgrp()`: there are no process
+    /// groups or sessions. Every process leads its own, so the answer is
+    /// `pid`, or the caller's for 0.
     pub fn getpgid_own(_ctx, pid: i32) -> SysResult {
         Ok(if pid == 0 { process::current_process().pid() } else { pid as u64 })
     }
 }
 
 handler! {
-    /// `setpgid(pid, pgid)`, `setsid()`: accepted, nothing changes (no
-    /// process groups or sessions: no job control, no terminal).
+    /// `setpgid(pid, pgid)`, `setsid()`: accepted, and nothing changes.
+    /// There are no process groups or sessions, as there's no job control
+    /// and no terminal.
     pub fn setpgid_ignore(_ctx) -> SysResult {
         Ok(0)
     }
@@ -175,10 +176,11 @@ pub type Rlimit = [u64; 2];
 
 handler! {
     /// `prlimit64(pid, resource, new, old)` for the calling process: limits
-    /// read back as unlimited, except `RLIMIT_NOFILE` = the fd table size
-    /// (soft = hard, so nothing tries to raise it) and `RLIMIT_STACK`, whose
-    /// soft limit is the stack size (`p.stack_size`). Shortcut: setting a
-    /// limit does nothing (nothing enforces limits anyway).
+    /// read back as unlimited, with two exceptions. `RLIMIT_NOFILE` is the
+    /// fd table size, soft and hard, so nothing tries to raise it.
+    /// `RLIMIT_STACK`'s soft limit is the stack size (`p.stack_size`).
+    /// Shortcut: setting a limit does nothing; nothing enforces limits
+    /// anyway.
     pub fn prlimit64(ctx, pid: i32, resource: u32, _new: UserPtr<Rlimit>, old: UserPtr<Rlimit>) -> SysResult {
         const RLIMIT_STACK: u32 = 3;
         const RLIMIT_NOFILE: u32 = 7;
@@ -205,9 +207,9 @@ handler! {
 
 handler! {
     /// `capget(header, data)`: the program has no capabilities (all three
-    /// sets empty), like an ordinary user's process; Node then trusts its
-    /// environment variables. `data` (two 12-byte entries for the 64-bit
-    /// header versions) may be NULL to just probe the header.
+    /// sets empty), like an ordinary user's process, so Node trusts its
+    /// environment variables. `data` holds two 12-byte entries for the
+    /// 64-bit header versions; it may be NULL to just probe the header.
     pub fn capget_none(ctx, _header: UserPtr<[u32; 2]>, data: UserPtr<[u32; 6]>) -> SysResult {
         if !data.is_null() {
             data.write(ctx, [0; 6])?;
@@ -255,8 +257,8 @@ handler! {
 }
 
 handler! {
-    /// `getppid()`: 0, no parent (like Linux's first process). For a
-    /// program whose children ask, use `procs.getppid()`
+    /// `getppid()`: 0, no parent, like Linux's first process. For a program
+    /// whose children ask, use `procs.getppid()`
     /// ([`Processes`](crate::spawn::Processes)).
     pub fn getppid(_ctx) -> SysResult {
         Ok(0)
@@ -265,9 +267,9 @@ handler! {
 
 handler! {
     /// `umask(mask)`: sets the file mode creation mask and returns the old
-    /// one (022 at start). Shortcut: kept for programs that read it back
-    /// (Node's `process.umask()`), but the file systems here ignore modes on
-    /// creation.
+    /// one (022 at start). Shortcut: it's kept for programs that read it
+    /// back (Node's `process.umask()`), but the file systems here ignore
+    /// modes on creation, and the mask is one for all processes.
     pub fn umask(_ctx, mask: u32) -> SysResult {
         static UMASK: AtomicU32 = AtomicU32::new(0o022);
         Ok(UMASK.swap(mask & 0o777, Ordering::Relaxed) as u64)
@@ -275,9 +277,9 @@ handler! {
 }
 
 handler! {
-    /// `getrusage(who, usage)`: user CPU time = time since boot (one CPU,
-    /// nothing else runs), system time 0, maximum resident size = the RAM
-    /// in use (KiB), all other counters 0. Shortcut: the same for
+    /// `getrusage(who, usage)`: the user CPU time is the time since boot
+    /// (one CPU, nothing else runs), the maximum resident size the RAM in
+    /// use, and every other counter 0. Shortcut: the same for
     /// `RUSAGE_SELF`, `RUSAGE_THREAD` and `RUSAGE_CHILDREN`.
     pub fn getrusage(ctx, _who: i32, usage: UserPtr<[u64; 18]>) -> SysResult {
         let ns = clock::uptime_ns();

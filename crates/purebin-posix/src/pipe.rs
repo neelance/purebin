@@ -1,25 +1,25 @@
 //! Pipes: a buffer with a read end and a write end, each an open file in
-//! a descriptor table ([`purebin_posix::fd`](crate::fd)), made by a program with
-//! `pipe2` (`fds.pipe2()`, into its descriptor table). Processes connected by a pipe are a parent that made it and
-//! the children it starts with its ends as their stdin or stdout
-//! ([`purebin_posix::spawn`](crate::spawn); `programs/spawn`: a child's stdout,
-//! read by its parent).
+//! a descriptor table ([`purebin_posix::fd`](crate::fd)). A program makes
+//! one with `pipe2` (`fds.pipe2()`). A pipe connects the parent that made
+//! it with the children it starts with an end as their stdin or stdout
+//! ([`purebin_posix::spawn`](crate::spawn); `programs/spawn` reads a
+//! child's stdout).
 //!
-//! As on Linux: reading an empty pipe blocks until data comes, or returns
-//! 0 (end of file) once no write end is open; writing blocks while the
-//! buffer (64 KiB) is full, and fails with `EPIPE` once no read end is
-//! open. A program's descriptors close when it exits, so the reader of a
-//! pipe from an exited writer sees end of file. Readiness for epoll: the
-//! read end has `EPOLLIN` with data and `EPOLLHUP` once no writer is
-//! left; the write end `EPOLLOUT` with room and `EPOLLERR` once no reader
-//! is left.
+//! As on Linux, reading an empty pipe blocks until data comes, or returns
+//! 0 (end of file) once no write end is open. Writing blocks while the
+//! buffer is full, and fails with `EPIPE` once no read end is open. A
+//! program's descriptors close when it exits, so the reader of a pipe
+//! from an exited writer sees end of file. For epoll, the read end has
+//! `EPOLLIN` with data and `EPOLLHUP` once no writer is left; the write
+//! end has `EPOLLOUT` with room and `EPOLLERR` once no reader is left.
 //!
-//! With `O_NONBLOCK` (from `pipe2` or `fcntl(F_SETFL)`), a read of an empty pipe and a write to a
-//! full one fail with `EAGAIN` instead of blocking.
+//! With `O_NONBLOCK` (from `pipe2` or `fcntl(F_SETFL)`), a read of an
+//! empty pipe and a write to a full one fail with `EAGAIN` instead of
+//! blocking.
 //!
-//! Shortcuts: a blocking write that only partly fits returns a short count
-//! (Linux would block until it all fit; libc's stdio retries the rest
-//! anyway); `SIGPIPE` isn't delivered (writes just fail with `EPIPE`).
+//! Shortcuts: a blocking write that only partly fits returns a short count.
+//! Linux would block until it all fit, but libc's stdio retries the rest
+//! anyway. `SIGPIPE` isn't delivered; writes just fail with `EPIPE`.
 
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
@@ -39,14 +39,14 @@ use crate::fd::{
 pub const CAPACITY: usize = 64 << 10;
 
 /// A one-way byte channel: a pipe, or one direction of a connection
-/// ([`purebin_net`](purebin_net)). Readers and writers don't block here:
-/// they get `EAGAIN`, and the descriptor layer decides
+/// ([`purebin_net`]). Readers and writers don't block here: they get
+/// `EAGAIN`, and the descriptor layer decides whether to wait
 /// ([`Open::or_wait`]). Every change wakes [`ready_key`].
 #[doc(hidden)]
 pub struct Chan {
     pub buf: RefCell<VecDeque<u8>>,
     capacity: usize,
-    /// The writing end may still write (open, not shut down).
+    /// The writing end is open and not shut down.
     pub writing: Cell<bool>,
     /// The reading end may still read.
     pub reading: Cell<bool>,
@@ -63,14 +63,14 @@ impl Chan {
         })
     }
 
-    /// Something changed (data, room, an end closed): wake whoever waits.
+    /// Wakes whoever waits, after data, room or an end changed.
     #[doc(hidden)]
     pub fn changed(&self) {
         fd::readiness_changed();
     }
 
-    /// Takes up to `out.len()` bytes: 0 at end of file (no writer, or
-    /// reading shut down), `EAGAIN` while empty.
+    /// Takes up to `out.len()` bytes. Returns 0 at end of file (no writer,
+    /// or reading shut down), `EAGAIN` while empty.
     #[doc(hidden)]
     pub fn recv(&self, out: &mut [u8]) -> Result<usize, Errno> {
         let mut buf = self.buf.borrow_mut();
@@ -106,8 +106,8 @@ impl Chan {
         Ok(n)
     }
 
-    /// Queues as much of `data` as fits: `EPIPE` once nobody reads,
-    /// `EAGAIN` while full. A short count if only part fits.
+    /// Queues as much of `data` as fits, returning a short count if only
+    /// part does. `EPIPE` once nobody reads, `EAGAIN` while full.
     #[doc(hidden)]
     pub fn send(&self, data: &[u8]) -> Result<usize, Errno> {
         if data.is_empty() {
@@ -127,10 +127,9 @@ impl Chan {
         Ok(n)
     }
 
-    /// A copy of it, for copies of a process's pipe ends
-    /// ([`OpenFile::copied`]): what's in it now, which ends are open. An
-    /// end outside the process isn't copied: the copy's stays open with
-    /// nobody using it.
+    /// A copy with the same contents and open ends, for copies of a
+    /// process's pipe ends ([`OpenFile::copied`]). An end outside the
+    /// process isn't copied, so the copy's stays open with nobody using it.
     fn copy(&self) -> Rc<Chan> {
         Rc::new(Chan {
             buf: self.buf.clone(),
@@ -140,8 +139,7 @@ impl Chan {
         })
     }
 
-    /// Readiness of a pipe's read end, as Linux has it: `EPOLLIN` with
-    /// data, `EPOLLHUP` once the writer is gone.
+    /// Readiness of a pipe's read end, as on Linux.
     pub(crate) fn read_readiness(&self) -> u32 {
         let mut r = 0;
         if !self.buf.borrow().is_empty() {
@@ -153,8 +151,7 @@ impl Chan {
         r
     }
 
-    /// Readiness of a pipe's write end: `EPOLLOUT` with room, `EPOLLERR`
-    /// once the reader is gone.
+    /// Readiness of a pipe's write end, as on Linux.
     #[doc(hidden)]
     pub fn write_readiness(&self) -> u32 {
         let mut r = 0;
@@ -178,15 +175,14 @@ fn ends(flags: u32) -> (Rc<Open>, Rc<Open>) {
     )
 }
 
-/// The `pipe2` syscall: `fds.pipe2()`, new pipes in a program's
-/// descriptor table.
+/// The `pipe2` syscall (`fds.pipe2()`).
 pub mod handlers {
     use super::*;
 
     handler! {
-        /// `pipe2(fds, flags)`: a new pipe; its read end's descriptor goes to
-        /// `fds[0]`, the write end's to `fds[1]`. Flags: `O_CLOEXEC`,
-        /// `O_NONBLOCK`; others (`O_DIRECT`) are UNSUPPORTED.
+        /// `pipe2(fds, flags)`: a new pipe. Its read end's descriptor goes to
+        /// `fds[0]`, the write end's to `fds[1]`. Flags `O_CLOEXEC` and
+        /// `O_NONBLOCK` work; others (`O_DIRECT`) are UNSUPPORTED.
         pub fn pipe2(this: &Fds, ctx, out: UserPtr<[i32; 2]>, flags: u32) -> SysResult {
             if flags & !(O_CLOEXEC | O_NONBLOCK) != 0 {
                 return Err(ctx.unsupported(Errno::EINVAL, format_args!("pipe2 flags {flags:#o}")));
@@ -207,9 +203,7 @@ pub mod handlers {
     }
 }
 
-/// The read end.
 struct ReadEnd(Rc<Chan>, Stat);
-/// The write end.
 struct WriteEnd(Rc<Chan>, Stat);
 
 impl Drop for ReadEnd {

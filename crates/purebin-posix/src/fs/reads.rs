@@ -1,5 +1,5 @@
 //! [`Reads`]: what a program observed of a file system, so a harness can
-//! tell when that changed (and re-run the program).
+//! tell when that changed and run the program again.
 //!
 //! ```ignore
 //! let app = purebin_host::Host::new(purebin_host::host_dir!("../app"));
@@ -10,45 +10,47 @@
 //! ```
 //!
 //! [`Files`](super::Files) records, per path within the file system:
-//! - whether it exists, and as what (file, directory, link): every
-//!   component of every path resolved, misses included (a program that
+//! - whether it exists, and as what (file, directory, link), for every
+//!   component of every path resolved, misses included. A program that
 //!   looked for `config.local.js` and didn't find it depends on its
-//!   absence);
+//!   absence;
 //! - mode and size, if the program asked (`stat`, `statx`);
-//! - a SHA-256 of a file's contents as opened (`openat`), or of a
-//!   directory's names as opened (for listings);
+//! - a SHA-256 of a file's contents, or of a directory's names, as
+//!   opened (`openat`);
 //! - a link's target, if it was followed or read.
 //!
-//! A named tree's paths are recorded by their identity instead
-//! (`tree.at(path).identity()`, [`Tree::identity`](super::Tree::identity):
-//! the name and the path), whatever was observed of it, and so are an
-//! overlay's where the tree supplying the path is named: checking it
-//! again needs no contents (a store path's, before it's fetched). A named tree is an
-//! input as a whole: its root's identity is recorded at each run's start,
-//! read or not (the world: nothing of it is read).
+//! A named tree's paths are recorded by their identity instead, whatever
+//! was observed of them: `tree.at(path).identity()`, the name and the
+//! path ([`Tree::identity`](super::Tree::identity)). So are an overlay's
+//! paths where the tree supplying the path is named. Checking them again
+//! needs no contents, so a store path's reads are checked before it's
+//! fetched. A named tree is an input as a whole: its root's identity is
+//! recorded at each run's start, read or not (nothing of the world is
+//! read).
 //!
-//! A variable cached as one ([`cache_as_one`](super::cache_as_one): the
-//! harness's hint) has one entry instead, its tree's identity, whatever was read
-//! of it: a digest of its identity (as `whole`), so checking it again
-//! is one comparison, needs no contents, and any change in it is a
-//! change.
+//! A variable cached as one ([`cache_as_one`](super::cache_as_one), the
+//! harness's hint) has one entry instead, whatever was read of it: a
+//! digest of its tree's identity (as `whole`). Checking it again is one
+//! comparison and needs no contents, and any change in it is a change.
 //!
-//! [`Reads::changed`] asks the file system again for each and names the
-//! first path that differs. If two observations of the same path in one
-//! run already differ (it changed while the program ran), that path
-//! counts as changed.
+//! [`Reads::changed`] asks the file system again for each path and names
+//! the first that differs. If two observations of the same path in one
+//! run already differ, it changed while the program ran, and counts as
+//! changed.
 //!
-//! Track file systems the program only reads (what's under its layer):
-//! its own writes would count as changes. For a variable ([`Var`](super::Var):
-//! a source, an output, a host directory's trees), [`changed`](Reads::changed)
-//! re-reads what was observed only when it holds another tree than the
-//! one in which it last found everything as observed (at first, the one
-//! the run was given): an unchanged tree can't differ. Of another tree,
-//! it re-reads only what is under a directory (or is a file) that isn't
-//! the same in both: shared by the update that made the new tree, or
-//! with the same hash if both are known without hashing (a host
-//! directory's, whose listings say them). Anything else (a root, a
-//! read-only file system) is re-read at each check.
+//! Track only file systems the program reads, those under its layer: its
+//! own writes would count as changes.
+//!
+//! For a variable ([`Var`](super::Var): a source, an output, a host
+//! directory's trees), [`changed`](Reads::changed) re-reads only when it
+//! holds another tree than the one in which everything was last found as
+//! observed (at first, the one the run was given): an unchanged tree
+//! can't differ. Of another tree, it re-reads only what is under a
+//! directory, or is a file, that isn't the same in both. The same means
+//! shared by the update that made the new tree, or with the same hash if
+//! both are known without hashing (a host directory's, whose listings
+//! hold them). Anything else (a root, a read-only file system) is re-read
+//! at each check.
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -65,24 +67,23 @@ use purebin_machine::syscall::Errno;
 use super::{Access, FileSystem, Tree, under};
 use crate::fd::{OpenFile, S_IFDIR, S_IFLNK, Stat};
 
-/// What was seen of one path (`None`: not observed that way).
+/// What was seen of one path. `None`: not observed that way.
 #[derive(Clone, Default, PartialEq)]
 struct Seen {
-    /// File type bits (`S_IFMT` of the mode); 0: missing.
+    /// File type bits (`S_IFMT` of the mode); 0 if missing.
     kind: Option<u32>,
     /// Mode and size.
     meta: Option<(u32, i64)>,
     /// SHA-256 of a file's contents or a directory's names.
     contents: Option<[u8; 32]>,
     link: Option<Vec<u8>>,
-    /// Its identity, as the tree gave it (then nothing else is recorded).
+    /// Its identity, as the tree gave it. Then nothing else is recorded.
     id: Option<String>,
-    /// The hash of what's there, as the tree has it (read as one).
+    /// A digest of the tree's identity, for a variable read as one.
     whole: Option<[u8; 32]>,
 }
 
-/// The reads of one program from one file system (see the
-/// module docs, `fs/reads.rs`).
+/// The reads of one program from one file system.
 pub struct Reads {
     fs: &'static dyn FileSystem,
     /// Where changes are looked for: what `fs` is a per-run view of, or `fs`.
@@ -96,21 +97,21 @@ pub struct Reads {
     /// identified by name if it's named ([`Tree::at`]).
     shows: Option<&'static super::var::Shows>,
     /// How often [`changed`](Reads::changed) compared every path with
-    /// the file system (for tests and the summary).
+    /// the file system, for tests and the summary.
     rechecks: Cell<u32>,
-    /// How many paths those checks observed again (the rest were under
-    /// what's the same in both trees).
+    /// How many paths those checks observed again. The rest were under
+    /// what's the same in both trees.
     rereads: Cell<u32>,
-    /// The variable it reads, if it's one ([`Var`](super::Var)): its
-    /// tree when everything was last found as observed (at a run's start,
-    /// the one the run was given).
     var: Option<&'static dyn super::Var>,
+    /// `var`'s tree when everything was last found as observed; at a run's
+    /// start, the one the run was given.
     verified: RefCell<Option<Tree>>,
 }
 
 impl Reads {
-    /// The reads from `fs` (a per-run view of `latest`, or `latest`),
-    /// mounted at `at`: of `var` shown by `shows`, if it's a variable.
+    /// The reads from `fs`, a per-run view of `latest` or `latest`
+    /// itself, mounted at `at`; of `var` shown by `shows`, if it's a
+    /// variable.
     pub(super) fn new(
         fs: &'static dyn FileSystem,
         latest: &'static dyn FileSystem,
@@ -134,13 +135,11 @@ impl Reads {
         reads
     }
 
-    /// `path` (within the file system) as the program sees it: absolute,
-    /// with the mount point.
     fn full(&self, path: &[u8]) -> Vec<u8> {
         full(&self.at, path)
     }
 
-    /// True if these are the reads from `fs` (as mounted).
+    /// True if these are the reads from `fs`, as mounted.
     pub(super) fn is_for(&self, fs: &dyn FileSystem) -> bool {
         ptr::addr_eq(
             self.fs as *const dyn FileSystem,
@@ -171,8 +170,8 @@ impl Reads {
     }
 
     /// True if its variable is cached as one
-    /// ([`cache_as_one`](super::cache_as_one)): anything read of it counts
-    /// as a read of all of it, its tree's identity (a digest of it),
+    /// ([`cache_as_one`](super::cache_as_one)). Then anything read of it
+    /// counts as a read of all of it: a digest of its tree's identity,
     /// recorded once, and nothing else.
     fn as_one(&self) -> bool {
         if !self.var.is_some_and(|v| v.as_one()) {
@@ -183,7 +182,7 @@ impl Reads {
         true
     }
 
-    /// True if the tree the run sees identifies `path` itself: then its
+    /// True if the tree the run sees identifies `path` itself. Then its
     /// identity is recorded, and nothing else of it.
     fn identified(&self, path: &[u8]) -> bool {
         let Some(tree) = self.shows.map(|s| s.tree()).filter(|t| !t.by_contents()) else {
@@ -214,7 +213,7 @@ impl Reads {
         self.note(path, (st.mode, st.size), |s| &mut s.meta);
     }
 
-    /// `path` opened as `file` (node `node`).
+    /// `path` opened as `file`, node `node`.
     pub(super) fn opened(&self, path: &[u8], node: usize, file: &Rc<dyn OpenFile>) {
         if self.as_one() || self.identified(path) {
             return;
@@ -238,8 +237,8 @@ impl Reads {
         self.note(path, target.to_vec(), |s| &mut s.link);
     }
 
-    /// The first path the program would see differently now (absolute, as
-    /// the program saw it); `None` if everything is as it was.
+    /// The first path the program would see differently now, absolute as
+    /// the program saw it; `None` if everything is as it was.
     pub fn changed(&self) -> Option<Vec<u8>> {
         if let Some(p) = self.inconsistent.borrow().clone() {
             return Some(self.full(&p));
@@ -255,8 +254,8 @@ impl Reads {
         self.rechecks.set(self.rechecks.get() + 1);
         let seen = self.seen.borrow().clone();
         let base = self.verified.borrow().clone();
-        // What's under a part of a path the same in both trees holds;
-        // the last such part, for the paths after it (sorted).
+        // What's under a part of a path that is the same in both trees
+        // holds. The last such part, for the sorted paths after it.
         let mut same: Option<Vec<u8>> = None;
         let changed = seen
             .into_iter()
@@ -280,8 +279,8 @@ impl Reads {
         changed
     }
 
-    /// How often every path read was compared with the file system again
-    /// ([`changed`](Self::changed) re-reading).
+    /// How often [`changed`](Self::changed) compared every path read with
+    /// the file system again.
     #[doc(hidden)]
     pub fn rechecks(&self) -> u32 {
         self.rechecks.get()
@@ -293,17 +292,18 @@ impl Reads {
         self.rereads.get()
     }
 
-    /// Forgets everything (for a new run of the program).
+    /// Forgets everything, for a new run of the program.
     pub fn clear(&self) {
         self.seen.borrow_mut().clear();
         *self.inconsistent.borrow_mut() = None;
-        // What the run was given (bound before this): what it reads holds there.
+        // What it reads holds in the tree the run was given (bound before
+        // this).
         *self.verified.borrow_mut() = self.shows.and_then(|s| s.bound_tree());
         self.identified(b""); // a named tree: its name, read or not
     }
 
-    /// Takes on what `exported` (one read set, from
-    /// [`export`](Self::export)) observed, as if this run had: a run
+    /// Takes on what `exported`, one read set from
+    /// [`export`](Self::export), observed, as if this run had: a run
     /// continuing a snapshot depends on what was read before it.
     #[doc(hidden)]
     pub fn import(&self, exported: &[u8]) {
@@ -314,16 +314,17 @@ impl Reads {
         }
     }
 
-    /// One line per path seen, sorted: the path (as the program saw it), then
-    /// what was seen: `missing`, `file`/`dir`/`link`, `mode 100755 size 12`,
-    /// `sha256 0123abcd` (first 4 bytes), `-> target`, `is <identity>`.
+    /// One line per path seen, sorted: the path as the program saw it,
+    /// then what was seen: `missing`, `file`/`dir`/`link`,
+    /// `mode 100755 size 12`, `sha256 0123abcd` (the first 4 bytes),
+    /// `-> target`, `is <identity>`, `whole 0123abcd`.
     pub fn lines(&self) -> Vec<String> {
         lines(&self.at, &self.seen.borrow())
     }
 
-    /// As [`lines`](Self::lines), for `exported` (one read set, from
-    /// [`export`](Self::export)) of a file system mounted at `at`: what a
-    /// stored result read.
+    /// As [`lines`](Self::lines), for what a stored result read:
+    /// `exported`, one read set from [`export`](Self::export), of a file
+    /// system mounted at `at`.
     #[doc(hidden)]
     pub fn lines_of(at: &str, exported: &[u8]) -> Vec<String> {
         parse(exported).map_or_else(Vec::new, |seen| {
@@ -331,19 +332,20 @@ impl Reads {
         })
     }
 
-    /// The observations as text, one line per path, sorted: the path
-    /// (within the file system), then kind, mode and size, content hash,
-    /// link target, identity, whole hash, separated by tabs (`-`: not observed). For the cache:
+    /// The observations as text for the cache, one line per path, sorted.
+    /// Each line holds, separated by tabs, the path within the file
+    /// system, kind, mode and size, content hash, link target, identity
+    /// and whole hash; `-` for what wasn't observed.
     /// [`hold_in`](Self::hold_in) checks it against an input again.
     #[doc(hidden)]
     pub fn export(&self) -> Vec<u8> {
         export(&self.seen.borrow())
     }
 
-    /// Which ways each path of `exported` (one read set) was observed,
-    /// without what was found: [`export`](Self::export)'s text with every
-    /// observed field `+`. Read sets of one shape differ only in what
-    /// was found ([`values_in`](Self::values_in)).
+    /// The shape of `exported`, one read set: which ways each path was
+    /// observed, without what was found. It is [`export`](Self::export)'s
+    /// text with every observed field `+`. Read sets of one shape differ
+    /// only in what was found ([`values_in`](Self::values_in)).
     #[doc(hidden)]
     pub fn shape(exported: &[u8]) -> Option<Vec<u8>> {
         let mut out = Vec::new();
@@ -358,10 +360,10 @@ impl Reads {
         Some(out)
     }
 
-    /// What `var`'s tree, as it is now, shows in the ways `shape` says
-    /// ([`shape`](Self::shape)), as a read set: equal to a recorded one of
-    /// that shape exactly when that one holds ([`hold_in`](Self::hold_in)).
-    /// What the tree identifies by name is observed by its identity alone.
+    /// What `var`'s tree, as it is now, shows in the ways `shape` says, as
+    /// a read set. It equals a recorded one of that shape exactly when
+    /// that one holds ([`hold_in`](Self::hold_in)). What the tree
+    /// identifies by name is observed by its identity alone.
     #[doc(hidden)]
     pub fn values_in(var: &dyn super::Var, shape: &[u8]) -> Option<Vec<u8>> {
         let tree = var.tree();
@@ -386,10 +388,10 @@ impl Reads {
         Some(export(&now))
     }
 
-    /// True if `var`'s tree, as it is now, looks as `exported` (one read
-    /// set) says: a recorded run's reads checked against an input without
+    /// True if `var`'s tree, as it is now, looks as `exported`, one read
+    /// set, says: a recorded run's reads checked against an input without
     /// mounting it. What the tree identifies by name is checked by its
-    /// identity alone: a store path's reads hold before it's fetched.
+    /// identity alone, so a store path's reads hold before it's fetched.
     #[doc(hidden)]
     pub fn hold_in(var: &dyn super::Var, exported: &[u8]) -> bool {
         let tree = var.tree();
@@ -401,23 +403,23 @@ impl Reads {
     }
 }
 
-/// A digest of `tree`'s identity ([`Tree::identity`]: known without its
-/// contents once [`identified`](Tree::identified)).
+/// A digest of `tree`'s [identity](Tree::identity), known without its
+/// contents once [`identified`](Tree::identified).
 fn identity_digest(tree: &Tree) -> [u8; 32] {
     sha256(tree.identity().as_bytes())
 }
 
-/// The identity of the tree at `path` of `tree`, if it's named (of an
-/// overlay: if the tree supplying `path` is).
+/// The identity of the tree at `path` of `tree`, if it's named. For an
+/// overlay, if the tree supplying `path` is.
 fn named_at(tree: &Tree, path: &[u8]) -> Option<String> {
     let at = tree.at_bytes(path);
     at.name().is_some().then(|| at.identity())
 }
 
-/// `path` as `fs` (a view of `tree`, if there is one) has it now, in the
+/// `path` as `fs`, a view of `tree` if there is one, has it now, in the
 /// ways `was` observed it; by the tree's identity if it was observed so.
-/// `lasting`: `fs` itself, if it lives for the run (its files can be
-/// opened, for one without [`contents`](FileSystem::contents)).
+/// `lasting` is `fs` itself if it lives for the run: then its files
+/// without [`contents`](FileSystem::contents) can be opened to hash them.
 fn observe(
     fs: &dyn FileSystem,
     lasting: Option<&'static dyn FileSystem>,
@@ -503,7 +505,7 @@ fn listing_hash(fs: &dyn FileSystem, node: usize) -> [u8; 32] {
     sha256(&all)
 }
 
-/// Observations `seen` as text ([`Reads::export`]).
+/// Observations `seen` as [`Reads::export`]'s text.
 fn export(seen: &BTreeMap<Vec<u8>, Seen>) -> Vec<u8> {
     let mut out = Vec::new();
     for (path, s) in seen.iter() {
@@ -637,7 +639,7 @@ fn lines(at: &[u8], seen: &BTreeMap<Vec<u8>, Seen>) -> Vec<String> {
         .collect()
 }
 
-/// `path` (within a file system mounted at `at`) as the program sees it:
+/// `path`, within a file system mounted at `at`, as the program sees it:
 /// absolute, with the mount point.
 fn full(at: &[u8], path: &[u8]) -> Vec<u8> {
     let mut p = alloc::vec![b'/'];

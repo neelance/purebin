@@ -4,25 +4,26 @@
 //! - All program memory except the loaded image is demand-zero: anonymous
 //!   mappings, the program break and the stack get a page of RAM when it is
 //!   first touched. Running out of RAM then shows up as a fault report at
-//!   that access, not as `ENOMEM` from the call (Linux overcommits similarly).
+//!   that access, not as `ENOMEM` from the call. Linux overcommits
+//!   similarly.
 //! - Address space is never reused: [`munmap`] frees the RAM of the
 //!   pages, but the addresses stay reserved (demand-zero). A shrinking
-//!   `brk` keeps its pages (zeroed, as Linux would give fresh ones when it
-//!   grows again).
+//!   `brk` keeps its pages, zeroed, as Linux would give fresh ones when it
+//!   grows again.
 //! - All pages are read/write/execute, so `mprotect` can be ignored too.
-//! - [`mmap`] is anonymous memory only; mapping a file needs a descriptor
-//!   table: `fds.mmap()` ([`purebin_posix::fd`](crate::fd)), which copies the
-//!   file's bytes into memory from [`map_anonymous`].
+//! - [`mmap`] is anonymous memory only. Mapping a file needs a descriptor
+//!   table: `fds.mmap()` ([`purebin_posix::fd`](crate::fd)) puts the
+//!   file's bytes into memory from [`map_anonymous`], mapping whole
+//!   pages in place where it can and copying the rest.
 
 use purebin_machine::args::{FdNum, UserPtr};
 use purebin_machine::mmu::{self, PAGE_SIZE, align_up};
 use purebin_machine::syscall::Errno;
 use purebin_machine::{Ctx, Process, handler};
 
-/// Registers on `p` the memory malloc asks for: `brk`, anonymous `mmap`,
-/// `munmap` (its own address space: nothing beyond the process). See
-/// [`process::startup`](crate::process::startup); for a program that maps
-/// files too, [`fd::heap`](crate::fd::heap).
+/// Registers on `p` the memory malloc asks for: `brk`, anonymous `mmap`
+/// and `munmap`. They reach only the process's own address space. For a
+/// program that maps files too, use [`fd::heap`](crate::fd::heap).
 pub fn heap(p: &Process) {
     purebin_machine::syscalls!(p, {
         BRK    => brk,
@@ -39,9 +40,9 @@ const MAP_FIXED_NOREPLACE: u32 = 0x10_0000;
 /// closer to it than this.
 pub const STACK_GAP: usize = 256 << 20;
 
-/// Picks the address for a new anonymous mapping of `len` bytes (page-aligned)
-/// and reserves it as demand-zero memory. `ENOMEM` if it would come within
-/// [`STACK_GAP`] of the stack.
+/// Picks the address for a new anonymous mapping of `len` bytes
+/// (page-aligned) and reserves it as demand-zero memory. `ENOMEM` if it
+/// would come within [`STACK_GAP`] of the stack.
 fn alloc_range(ctx: &mut Ctx<'_>, len: usize) -> Result<usize, Errno> {
     let mut p = ctx.process();
     let addr = p.mmap_next;
@@ -63,10 +64,10 @@ fn reserve(len: usize) -> Result<(), Errno> {
 }
 
 handler! {
-    /// `munmap(addr, len)`: frees the pages of `addr..addr+len` that were
-    /// touched (their RAM goes back). Shortcut: the addresses stay reserved
-    /// and are never handed out again; touching them gives zeroed pages
-    /// (Linux: `SIGSEGV`).
+    /// `munmap(addr, len)`: gives back the RAM of the pages of
+    /// `addr..addr+len` that were touched. Shortcut: the addresses stay
+    /// reserved and are never handed out again. Touching them gives zeroed
+    /// pages, where Linux raises `SIGSEGV`.
     pub fn munmap(_ctx, addr: usize, len: usize) -> SysResult {
         if !addr.is_multiple_of(PAGE_SIZE) || len == 0 {
             return Err(Errno::EINVAL);
@@ -83,12 +84,12 @@ const MADV_FREE: u32 = 8;
 
 handler! {
     /// `madvise(addr, len, advice)`: `MADV_DONTNEED` and `MADV_FREE` free
-    /// the pages of the range that were touched, which read as zero again
-    /// (as for anonymous memory on Linux: Go's scavenger releases memory
-    /// this way and then reuses it as zeroed). Other advice (hints, guard
-    /// pages) does nothing. Shortcut: a file mapping (`fds.mmap()`, a
-    /// copy) reads as zero after `MADV_DONTNEED`, where Linux gives the
-    /// file's bytes again.
+    /// the pages of the range that were touched, which read as zero again.
+    /// That's what Linux does for anonymous memory: Go's scavenger releases
+    /// memory this way and then reuses it as zeroed. Other advice (hints,
+    /// guard pages) does nothing. Shortcut: a file mapping (`fds.mmap()`)
+    /// reads as zero after `MADV_DONTNEED`, where Linux gives the file's
+    /// bytes again.
     pub fn madvise(_ctx, addr: usize, len: usize, advice: u32) -> SysResult {
         if !addr.is_multiple_of(PAGE_SIZE) {
             return Err(Errno::EINVAL);
@@ -103,9 +104,10 @@ handler! {
 
 handler! {
     /// `brk(addr)`: returns the new break, or the current one if `addr` is 0
-    /// or not allowed. The break may grow up to [`BRK_MAX`](purebin_machine::process::BRK_MAX) past the image
-    /// (less if the kernel's regions come first: `ProcessInfo::brk_end`);
-    /// that whole range is demand-zero memory from the start.
+    /// or not allowed. The break may grow up to
+    /// [`BRK_MAX`](purebin_machine::process::BRK_MAX) past the image, less
+    /// if the kernel's regions come first (`ProcessInfo::brk_end`). That
+    /// whole range is demand-zero memory from the start.
     pub fn brk(ctx, addr: usize) -> SysResult {
         let (start, current, end) = {
             let p = ctx.process();
@@ -125,11 +127,11 @@ handler! {
     }
 }
 
-/// Places a new anonymous mapping of `len` bytes, as `mmap` does: at `addr`
-/// with `MAP_FIXED` (replacing what was there, zeroed) or
-/// `MAP_FIXED_NOREPLACE` (`EEXIST` if anything is there), otherwise where
-/// `alloc_range` puts it. Demand-zero. `ENOMEM` unless it fits in free RAM
-/// (`PROT_NONE` mappings are free). Returns the address.
+/// Places a new demand-zero mapping of `len` bytes, as `mmap` does, and
+/// returns its address. With `MAP_FIXED` it's at `addr`, replacing what was
+/// there. With `MAP_FIXED_NOREPLACE` it's at `addr`, or `EEXIST` if
+/// anything is there. Otherwise `alloc_range` places it. `ENOMEM` unless it
+/// fits in free RAM; `PROT_NONE` mappings cost none.
 pub fn map_anonymous(
     ctx: &mut Ctx<'_>,
     addr: usize,
@@ -168,8 +170,8 @@ pub fn map_anonymous(
 }
 
 /// Zeroes the touched pages in `start..end` (page-aligned). Pages not
-/// touched yet are zero anyway; a shared page gets a fresh zeroed one
-/// (zeroing it in place would copy it first).
+/// touched yet are zero anyway. A shared page is replaced by a zeroed
+/// one, as zeroing it in place would copy it first.
 fn zero_pages(ctx: &mut Ctx<'_>, start: usize, end: usize) -> Result<(), Errno> {
     for page in (start..end).step_by(PAGE_SIZE) {
         if mmu::is_shared(page) {
@@ -184,15 +186,13 @@ fn zero_pages(ctx: &mut Ctx<'_>, start: usize, end: usize) -> Result<(), Errno> 
 }
 
 handler! {
-    /// `mmap(addr, len, prot, flags, fd, offset)` for anonymous memory.
-    /// Pages are demand-zero: mapped when first touched, so reserving a large
-    /// range (Go reserves hundreds of MiB with `PROT_NONE`) costs no RAM.
-    /// Mappings that aren't `PROT_NONE` fail with `ENOMEM` if they are larger
-    /// than the free RAM. `MAP_FIXED` replaces what was there (zeroed);
-    /// `MAP_FIXED_NOREPLACE` fails with `EEXIST` instead. Mappings stay
-    /// [`STACK_GAP`] below the stack. Shortcuts: the address hint is ignored
-    /// without `MAP_FIXED`; `PROT_NONE` pages are accessible like any other.
-    /// A file mapping is UNSUPPORTED (`ENODEV`): that needs `fds.mmap()`.
+    /// `mmap(addr, len, prot, flags, fd, offset)` for anonymous memory
+    /// ([`map_anonymous`]). Pages are mapped when first touched, so
+    /// reserving a large range costs no RAM: Go reserves hundreds of MiB
+    /// with `PROT_NONE`. Mappings stay [`STACK_GAP`] below the stack.
+    /// Shortcuts: the address hint is ignored without `MAP_FIXED`, and
+    /// `PROT_NONE` pages are accessible like any other. A file mapping is
+    /// UNSUPPORTED (`ENODEV`): that needs `fds.mmap()`.
     pub fn mmap(ctx, addr: usize, len: usize, prot: u32, flags: u32, fd: FdNum) -> SysResult {
         if flags & MAP_ANONYMOUS == 0 {
             return Err(ctx.unsupported(Errno::ENODEV, format_args!("file mapping (fd {}): register fds.mmap() instead", fd.0)));
@@ -203,11 +203,10 @@ handler! {
 
 handler! {
     /// `mremap(old, old_len, new_len, flags, new_addr)`: shrinking keeps the
-    /// address; growing with `MREMAP_MAYMOVE` maps a fresh region and copies
-    /// the old contents there (realloc of a large block does this), and
-    /// frees the old pages (as [`munmap`]). Growing without
-    /// `MAYMOVE` fails with `ENOMEM`, which libc handles; `MREMAP_FIXED` is
-    /// UNSUPPORTED.
+    /// address. Growing with `MREMAP_MAYMOVE`, as realloc of a large block
+    /// does, maps a fresh region, copies the old contents there and frees
+    /// the old pages (as [`munmap`]). Growing without `MAYMOVE` fails with
+    /// `ENOMEM`, which libc handles. `MREMAP_FIXED` is UNSUPPORTED.
     pub fn mremap_copy(ctx, old: usize, old_len: usize, new_len: usize, flags: u32) -> SysResult {
         const MREMAP_MAYMOVE: u32 = 1;
         const MREMAP_FIXED: u32 = 2;

@@ -13,38 +13,38 @@
 //! p.syscall(nr::READ, fds.read());                // reading is a descriptor call
 //! ```
 //!
-//! [`Files`] resolves a path (normalized, `..` included) to the file system
-//! mounted at its longest matching prefix, and handles what is the same for
-//! every file system: trailing slashes, `EXDEV` across mounts, the system
-//! files the program looked for but didn't find (listed in the summary). A
-//! file system implements [`FileSystem`]: lookup, stat, open (into an
-//! [`OpenFile`] for the descriptor table) and, if writable, create, remove
-//! and rename. A program's inputs, its root and what's mounted, are
-//! variables holding trees ([`Var`], a [`Tree`] one that always holds
-//! it); it writes in its layer over them, a writable file system in RAM
-//! (`fs/ram.rs`). Other file systems mounted aren't inputs: devices, or
-//! files made at each open (`/dev`, `/proc`).
+//! [`Files`] resolves a normalized path (`..` included) to the file system
+//! mounted at its longest matching prefix. It handles what is the same for
+//! every file system: trailing slashes, `EXDEV` across mounts, and the
+//! system files the program looked for but didn't find, which the summary
+//! lists. A file system implements [`FileSystem`]: lookup, stat, open (into
+//! an [`OpenFile`] for the descriptor table) and, if writable, create,
+//! remove and rename. A program's inputs, its root and what's mounted, are
+//! variables holding trees ([`Var`]; a [`Tree`] is one that always holds
+//! it). The program writes in its layer over them, a writable file system
+//! in RAM (`fs/ram.rs`). Other file systems mounted aren't inputs: their
+//! files are devices or made at each open (`/dev`, `/proc`).
 //!
-//! Between runs, **trees are values** and **a run writes only into a
-//! layer of its own**: what changes over time is a variable holding
-//! immutable trees ([`Var`]: a [`Source`], a run's output, a map's result),
-//! and a run is given the tree it holds when the run starts
-//! ([`Files::mount`]); what a run writes goes into its layer over the
-//! root and the mounts (`fs/overlay.rs`), never into them, and is
-//! dropped at the next run; what should outlive a run is a tool's run's
-//! output (`purebin_run`: what its layer holds at exit 0, filtered). So
-//! a run can't write its
-//! own input, nothing harness code holds is freed under it, and a
-//! program never sees a tree change halfway through a run.
+//! **Trees are values** and **a run writes only into a layer of its own**.
+//! What changes over time is a variable holding immutable trees (a
+//! [`Source`], a run's output, a map's result), and a run is given the tree
+//! it holds when the run starts ([`Files::mount`]). What a run writes goes
+//! into its layer over the root and the mounts (`fs/overlay.rs`), never
+//! into them, and is dropped at the next run. What should outlive a run is
+//! a tool's run's output (`purebin_run`: what its layer holds at exit 0,
+//! filtered). So a run can't write its own input, nothing harness code
+//! holds is freed under it, and a program never sees a tree change halfway
+//! through a run.
 //!
-//! Paths are resolved one component at a time, following symbolic links
-//! (in any file system, across mounts), as Linux does ([`Files::walk`]).
+//! Paths are resolved one component at a time, following symbolic links in
+//! any file system and across mounts, as Linux does ([`Files::walk`]).
 //!
 //! Shortcuts: relative paths resolve against the current directory
-//! (`chdir`), paths relative to another directory fd are UNSUPPORTED; a
+//! (`chdir`), and paths relative to a directory fd against the path it was
+//! opened at; a directory fd not opened by path is UNSUPPORTED. A
 //! mount point needs no directory in what's above it: the directories on
-//! the way are made in the layer (as if there below, at each run's start),
-//! and a listing shows what's mounted under it.
+//! the way are made in the layer at each run's start, and a listing shows
+//! what's mounted under it.
 
 mod dev;
 mod generated;
@@ -79,11 +79,10 @@ pub use var::{
 
 use crate::{fd, process, thread};
 
-/// What [`Files::mount`] takes: an input, a variable holding trees
-/// ([`Var`]: a [`Tree`], a [`Source`], a run's output, a map's result, a
-/// checkout), of which each run is given the tree it holds then; or a
-/// file system of devices or of files made at each open (`/dev`,
-/// `/proc`): not an input.
+/// What [`Files::mount`] takes. A variable holding trees (a [`Tree`], a
+/// [`Source`], a run's output, a map's result, a checkout) is an input:
+/// each run is given the tree it holds then. A file system of devices or of
+/// files made at each open (`/dev`, `/proc`) isn't an input.
 #[derive(Clone, Copy)]
 pub enum Mounted {
     Fs(&'static dyn FileSystem),
@@ -91,7 +90,6 @@ pub enum Mounted {
 }
 
 impl Mounted {
-    /// The variable, if it's one.
     pub fn var(self) -> Option<&'static dyn Var> {
         match self {
             Mounted::Fs(_) => None,
@@ -112,7 +110,7 @@ impl From<&'static dyn FileSystem> for Mounted {
     }
 }
 
-/// A tree: a variable that always holds it ([`Tree::var`]).
+/// A tree, as a variable that always holds it.
 impl From<Tree> for Mounted {
     fn from(tree: Tree) -> Mounted {
         Mounted::Var(tree.var())
@@ -190,19 +188,19 @@ pub trait FileSystem {
     fn stat(&self, node: usize) -> Stat;
     /// Opens `node` for the descriptor table.
     fn open(&'static self, node: usize, access: Access) -> Result<Rc<dyn OpenFile>, Errno>;
-    /// The bytes of file `node`, as a handle that keeps them as they are
-    /// (the ELF loader reads `PT_INTERP` this way; trees and exports too).
+    /// The bytes of file `node`, as a handle that keeps them as they are.
+    /// The ELF loader reads `PT_INTERP` this way; trees and exports do too.
     /// `None` for a directory, or a file made at each open.
     fn contents(&self, node: usize) -> Option<Bytes>;
     /// True if nothing in it can be written (`access(W_OK)` says `EROFS`).
     fn read_only(&self) -> bool {
         false
     }
-    /// Asks for file `node`'s bytes if they aren't here yet (a tree read
-    /// from the action cache, [`Fetch`]): `Err(Some(key))`, what
-    /// [`thread::wake`](purebin_machine::thread::wake) is called with
-    /// when they come, or `Err(None)` if they can't be had. Opening the
-    /// file, or running it, waits for them.
+    /// Asks for file `node`'s bytes if they aren't here yet, as in a tree
+    /// read from the action cache ([`Fetch`]). `Err(Some(key))`: they're
+    /// coming, and [`thread::wake`](purebin_machine::thread::wake) is
+    /// called with `key` when they do. `Err(None)`: they can't be had.
+    /// Opening the file, or running it, waits for them.
     fn fetch(&self, _node: usize) -> Result<(), Option<u64>> {
         Ok(())
     }
@@ -212,8 +210,8 @@ pub trait FileSystem {
         None
     }
     /// Where a store already holds file `node`'s bytes, if one does
-    /// ([`Fetch::stored_at`]): the action cache stores a tree holding it
-    /// by this reference.
+    /// ([`Fetch::stored_at`]). The action cache stores a tree holding the
+    /// file by this reference instead of the bytes.
     fn stored_at(&self, _node: usize) -> Option<Vec<u8>> {
         None
     }
@@ -221,8 +219,8 @@ pub trait FileSystem {
     fn readlink(&self, _node: usize) -> Option<Rc<[u8]>> {
         None
     }
-    /// The entries of directory `node` (names and nodes, without `.` and
-    /// `..`), for the kernel's own use (exporting a tree at exit).
+    /// The names and nodes in directory `node`, without `.` and `..`. For
+    /// the kernel's own use, such as exporting a tree at exit.
     fn children(&self, _node: usize) -> Vec<(Vec<u8>, usize)> {
         Vec::new()
     }
@@ -234,9 +232,9 @@ pub const DT_DIR: u8 = 4;
 pub const DT_REG: u8 = 8;
 pub const DT_LNK: u8 = 10;
 
-/// Writes one `linux_dirent64` record (inode, offset of the next record,
-/// type: `DT_*`, name) at `out[at..]`, padded to 8 bytes. Returns where the next
-/// record goes, or `None` if this one doesn't fit.
+/// Writes one `linux_dirent64` record at `out[at..]`: inode, offset of the
+/// next record, `DT_*` type and name, padded to 8 bytes. Returns where the
+/// next record goes, or `None` if this one doesn't fit.
 pub fn put_dirent(
     out: &mut [u8],
     at: usize,
@@ -258,10 +256,10 @@ pub fn put_dirent(
 }
 
 /// One `getdents64` call: records for the entries from position `pos` of a
-/// listing, as many as fit in `out`. `entry(pos)` is the entry at a
-/// position (inode, `DT_*` type, name, next position), `None` past the
-/// end. Returns the bytes filled and the position after them; `EINVAL` if
-/// not even one record fits.
+/// listing, as many as fit in `out`. `entry(pos)` gives the inode, `DT_*`
+/// type, name and next position, or `None` past the end. Returns the bytes
+/// filled and the position after them; `EINVAL` if not even one record
+/// fits.
 pub fn put_dirents<'a>(
     out: &mut [u8],
     mut pos: usize,
@@ -281,10 +279,10 @@ pub fn put_dirents<'a>(
     Ok((n, pos))
 }
 
-/// One `getdents64` call over a directory listed as `.` (inode `dot`),
-/// `..` (inode `dotdot`), then its children: `child(i)` is the `i`th
-/// (inode, `DT_*` type, name), `None` past the end. As [`put_dirents`],
-/// at positions 0 and 1 for `.` and `..`, `i + 2` for child `i`.
+/// [`put_dirents`] over a directory listed as `.` (inode `dot`) at
+/// position 0, `..` (inode `dotdot`) at 1, then child `i` at `i + 2`.
+/// `child(i)` gives the inode, `DT_*` type and name, or `None` past the
+/// end.
 pub fn put_listing<'a>(
     out: &mut [u8],
     pos: usize,
@@ -301,7 +299,7 @@ pub fn put_listing<'a>(
 
 /// The fixed `st_dev`s: the terminal (stdin, stdout, stderr), anonymous
 /// inodes (pipes, sockets, eventfds, epolls) and `/dev`. File system
-/// instances get theirs after them ([`next_dev`]).
+/// instances are numbered after them ([`next_dev`]).
 pub(crate) const DEV_TTY: u64 = 1;
 pub(crate) const DEV_ANON: u64 = 2;
 pub(crate) const DEV_DEV: u64 = 3;
@@ -312,7 +310,7 @@ pub fn next_dev() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-/// Longest name (one component of a path), as on Linux.
+/// Longest name, one component of a path, as on Linux.
 pub const MAX_NAME: usize = 255;
 
 /// Longest path, after normalization, without the leading `/` (Linux's
@@ -321,8 +319,8 @@ pub const MAX_PATH: usize = 4094;
 
 /// A normalized path: no leading `/`, no `.` segments or repeated slashes,
 /// `..` resolved. `/data/x.txt` and `data//./x.txt` are both `data/x.txt`.
-/// Its bytes are stored once, at their length, and shared by clones (a
-/// `Ram` entry and its index, every copy of a `Ram`'s table).
+/// Its bytes are stored once, at their length, and shared by clones: a
+/// `Ram` entry and its index, every copy of a `Ram`'s table.
 #[derive(Clone)]
 pub struct Path(Rc<[u8]>);
 
@@ -354,28 +352,26 @@ impl Path {
         &self.0
     }
 
-    /// Its bytes, shared.
     pub(crate) fn shared(&self) -> Rc<[u8]> {
         self.0.clone()
     }
 }
 
-/// True if `path` ends with `/` (or `/.`), i.e. must name a directory:
-/// looking up a file that way fails with `ENOTDIR`, and creating a file that
-/// way fails with `EISDIR`, as on Linux.
+/// True if `path` ends with `/` or `/.`, so it must name a directory. As on
+/// Linux, looking up a file that way fails with `ENOTDIR`, and creating one
+/// fails with `EISDIR`.
 pub fn names_directory(path: &[u8]) -> bool {
     path.len() > 1 && (path.ends_with(b"/") || path.ends_with(b"/."))
 }
 
-/// Registers on `p` what a dynamically linked glibc program needs
-/// whatever else it does: [`process::startup`],
-/// [`fd::heap`] (the loader maps its libraries),
-/// [`fd::io`]; the loader's look for and at its libraries
-/// (`openat`, `newfstatat`, `faccessat` for `/etc/ld.so.preload`,
-/// `fstat`) in `files`; and glibc's start (`set_robust_list`, `rseq`
-/// unavailable, `prlimit64`). Shortcut: `mprotect` does nothing (every
-/// page stays accessible). What it can open is what `files` mounts: a
+/// Registers on `p` what a dynamically linked glibc program needs whatever
+/// else it does: [`process::startup`], [`fd::heap`] (the loader maps its
+/// libraries) and [`fd::io`]. Also the loader's search for its libraries in
+/// `files` (`openat`, `newfstatat`, `faccessat` for `/etc/ld.so.preload`,
+/// `fstat`), and glibc's start (`set_robust_list`, `rseq` unavailable,
+/// `prlimit64`). What the program can open is what `files` mounts, so a
 /// harness's table adds only what says something about the program.
+/// Shortcut: `mprotect` does nothing, and every page stays accessible.
 pub fn glibc(p: &Process, fds: &'static Fds, files: &'static Files) {
     process::startup(p);
     fd::heap(p, fds);
@@ -410,16 +406,16 @@ pub fn walk(fs: &dyn FileSystem) -> Vec<(Vec<u8>, usize)> {
     out
 }
 
-/// Announces `data` as exported file `path` (the host copies it from RAM
-/// after the exit): kept for good, the kernel exits after this.
+/// Announces `data` as exported file `path`. The host copies it from RAM
+/// after the exit, so it's never freed; the kernel exits after this.
 fn export(path: &str, data: Option<Bytes>) {
     console::export_file(path, data.as_ref().map(Bytes::as_slice));
     mem::forget(data);
 }
 
-/// Sends the file at `path` of `tree` (a run's output) to the host, as
-/// [`Files::export`] does with a program's view: for a program that ran as
-/// a tool's run (its own files are let go of when it ends).
+/// Sends the file at `path` of `tree`, a run's output, to the host, as
+/// [`Files::export`] does with a program's view. For a program that ran as
+/// a tool's run, whose own files are let go of when it ends.
 pub fn export_from(tree: &Tree, path: &'static str) {
     assert!(
         path.starts_with('/'),
@@ -428,15 +424,15 @@ pub fn export_from(tree: &Tree, path: &'static str) {
     export(path, tree.read(path));
 }
 
-/// Sends the directory tree `dir` of `tree` (a run's output) to the host,
+/// Sends the directory tree `dir` of `tree`, a run's output, to the host,
 /// as [`Files::export_tree`] does with a program's view.
 pub fn export_tree_from(tree: &Tree, dir: &'static str) {
     assert!(dir.starts_with('/'), "export path must be absolute: {dir}");
     send_tree(tree.at(dir), dir);
 }
 
-/// Exports `tree` as the directory `dir` (see [`Files::export_tree`]):
-/// its files, and its listing as `<dir>.tree`.
+/// Exports `tree` as the directory `dir`: its files, and its listing as
+/// `<dir>.tree` (the format: [`Files::export_tree`]).
 fn send_tree(tree: Tree, dir: &str) {
     let mut lines: Vec<Vec<u8>> = Vec::new();
     for (path, item) in tree.walk() {
@@ -462,8 +458,8 @@ fn send_tree(tree: Tree, dir: &str) {
     console::export_file(&alloc::format!("{dir}.tree"), Some(listing));
 }
 
-/// The whole contents of file `node` of `fs`: in place if it has them,
-/// else read.
+/// The whole contents of file `node` of `fs`: copied from
+/// [`contents`](FileSystem::contents) if it has them, else read.
 pub fn read_all(fs: &'static dyn FileSystem, node: usize) -> Result<Vec<u8>, Errno> {
     if let Some(d) = fs.contents(node) {
         return Ok(d.as_slice().to_vec());
@@ -487,21 +483,21 @@ fn is_link(st: &Stat) -> bool {
     st.file_type() == S_IFLNK
 }
 
-/// The directory of normalized path `p` (the root's: empty).
+/// The directory of normalized path `p`; empty for a name in the root.
 fn parent(p: &[u8]) -> &[u8] {
     p.iter()
         .rposition(|&b| b == b'/')
         .map_or(&p[..0], |i| &p[..i])
 }
 
-/// The last segment of normalized path `p` (its name in its directory).
+/// The last segment of normalized path `p`.
 fn name_of(p: &[u8]) -> &[u8] {
     p.iter()
         .rposition(|&b| b == b'/')
         .map_or(p, |i| &p[i + 1..])
 }
 
-/// `p/name` (normalized).
+/// `p/name`, normalized.
 fn join(p: &[u8], name: &[u8]) -> Vec<u8> {
     if p.is_empty() {
         name.to_vec()
@@ -510,7 +506,8 @@ fn join(p: &[u8], name: &[u8]) -> Vec<u8> {
     }
 }
 
-/// True if normalized path `p` is `at` or under it (`at` empty: the root).
+/// True if normalized path `p` is `at` or under it; an empty `at` is the
+/// root.
 fn under(p: &[u8], at: &[u8]) -> bool {
     at.is_empty() || p == at || (p.starts_with(at) && p.get(at.len()) == Some(&b'/'))
 }
@@ -527,30 +524,30 @@ struct Mount {
     at: Path,
     fs: &'static dyn FileSystem,
     under: Under,
-    /// Its directory (and those above it) is in the layer, remade at each
-    /// run: the mount above it is under the layer.
+    /// Its directory and those above it are in the layer, remade at each
+    /// run, because the mount above it is under the layer.
     point_in_layer: bool,
-    /// An input's trees as the run sees them (`fs`, or what it shows).
+    /// An input's trees as the run sees them.
     shows: Option<&'static var::Shows>,
-    /// What the run read of it, if it's an input (under the layer)
-    /// ([`inputs`](Files::inputs)).
+    /// What the run read of it, if it's an input.
     reads: Option<&'static Reads>,
 }
 
 impl Mount {
-    /// What it shows of a variable bound at each run's start (not live).
+    /// What it shows, if it's a variable bound at each run's start rather
+    /// than live.
     fn bound(&self) -> Option<&'static var::Shows> {
         self.shows.filter(|s| !s.is_live())
     }
 }
 
-/// The mount table and the path syscalls of a program and of the processes
-/// it starts that share them ([`purebin_posix::spawn`](crate::spawn): a child's
-/// are its parent's); each process opens files
-/// into its own descriptor table (see the [module docs](self)).
+/// The mount table and the path syscalls of a program, shared by the
+/// processes it starts ([`purebin_posix::spawn`](crate::spawn): a child's
+/// are its parent's). Each process opens files into its own descriptor
+/// table.
 pub struct Files {
-    /// The descriptor table of each process using it (the program's first;
-    /// a process's own replaced at its `execve`).
+    /// The descriptor table of each process using it, the program's first.
+    /// A process's own is replaced at its `execve`.
     fds: RefCell<Vec<&'static Fds>>,
     mounts: RefCell<Vec<Mount>>,
     exports: RefCell<Vec<&'static str>>,
@@ -560,15 +557,16 @@ pub struct Files {
     /// The layer its runs write in, over the root and the mounts it
     /// covers (`fs/overlay.rs`).
     layer: Cell<Option<&'static Ram>>,
-    /// The variables its program mounted at setup: ready when it starts
+    /// The variables its program mounted at setup. They must be ready when
+    /// it starts
     /// ([`run_starting`](purebin_machine::subsystem::Subsystem::run_starting)).
     needs: RefCell<Vec<&'static dyn Node>>,
 }
 
-/// Where a path leads (after following symbolic links): the file system,
-/// the node if it exists (`None`: the last component is missing but its
-/// directory exists), the path within the file system, and the whole
-/// resolved path.
+/// Where a path leads after following symbolic links: the file system, the
+/// node, the path within the file system, and the whole resolved path. The
+/// node is `None` if the last component is missing but its directory
+/// exists.
 pub struct Walked {
     pub fs: &'static dyn FileSystem,
     pub node: Option<usize>,
@@ -578,15 +576,12 @@ pub struct Walked {
 }
 
 impl Files {
-    /// The path syscalls over `root` (a file system, or a variable: each
-    /// run is given its tree as with [`mount`](Self::mount)), mounted at
-    /// `/`; `openat` puts what it opens into `fds`. Lives for the rest of
-    /// the run. Also tells the
-    /// kernel where to find a dynamic loader (`PT_INTERP`), and adds the
-    /// exports and the missing-system-files line to the exit. The
-    /// program writes in a layer over the root and its mounts, empty at
-    /// each run's start (`fs/overlay.rs`). Processes it starts share
-    /// all of it ([`purebin_posix::spawn`](crate::spawn)).
+    /// The path syscalls over `root`, an input mounted at `/` as with
+    /// [`mount`](Self::mount); `openat` puts what it opens into `fds`.
+    /// Lives for the rest of the boot. Also tells the kernel where to find
+    /// a dynamic loader (`PT_INTERP`), and adds the exports and the
+    /// missing-system-files line to the exit. The program writes in a layer
+    /// over the root and its mounts, empty at each run's start.
     pub fn new(fds: &'static Fds, root: impl Into<Mounted>) -> &'static Files {
         let files = Box::leak(Box::new(Files {
             fds: RefCell::new(alloc::vec![fds]),
@@ -602,13 +597,13 @@ impl Files {
         files
     }
 
-    /// The process with descriptor table `fds` (one its program started)
-    /// uses these files too: its reads count as the program's, it sees the
-    /// same snapshots ([`purebin_posix::spawn`](crate::spawn) does it for each
-    /// child).
+    /// The process with descriptor table `fds`, one its program started,
+    /// uses these files too. Its reads count as the program's, and it sees
+    /// the same trees. [`purebin_posix::spawn`](crate::spawn) does this for
+    /// each child.
     pub fn share(&'static self, fds: &'static Fds) -> &'static Self {
-        // Each image's table, once: a pooled image comes back with it (its
-        // process set), and one released has none.
+        // Each image's table, once: a pooled image comes back with its table
+        // (its process set), and one released has none.
         self.fds.borrow_mut().push(fds);
         let p = fds.process();
         if p.is_spawned() {
@@ -622,7 +617,6 @@ impl Files {
         self
     }
 
-    /// The calling process's descriptor table.
     fn fds(&self, ctx: &Ctx<'_>) -> &'static Fds {
         let me = ctx.caller();
         let all = self.fds.borrow();
@@ -631,9 +625,9 @@ impl Files {
             .expect("a process of these files (Files::share)")
     }
 
-    /// What `newfstatat` and `statx` describe: `path` (relative to `dirfd`,
-    /// following links unless `AT_SYMLINK_NOFOLLOW`; a read of it), or
-    /// with `AT_EMPTY_PATH` and an empty path the descriptor `dirfd`.
+    /// What `newfstatat` and `statx` describe: `path` relative to `dirfd`,
+    /// following links unless `AT_SYMLINK_NOFOLLOW`, and recorded as a read.
+    /// With `AT_EMPTY_PATH` and an empty path, the descriptor `dirfd`.
     fn stat_at(
         &self,
         ctx: &mut Ctx<'_>,
@@ -658,32 +652,28 @@ impl Files {
     /// Mounts an input or a file system at `at` (absolute); listings of
     /// the directory above show it.
     ///
-    /// An input is a variable holding trees ([`Var`]: a [`Tree`], a
-    /// [`Source`], a run's output, a map's result, a checkout), whose tree
-    /// is fixed for each run: a run is given the tree the variable holds
-    /// when it starts, and keeps it while the variable takes new ones.
-    /// Mounting one is depending on it: a tool's run executes once it's
-    /// ready (a closure's store, once fetched); a process the harness
-    /// starts at boot needs it ready then (a tree, a host directory). What the program
-    /// writes there goes into its layer (`fs/overlay.rs`), never into the
-    /// input, and its reads are recorded ([`inputs`](Self::inputs)).
+    /// An input's tree is fixed for each run: a run is given the tree the
+    /// variable holds when it starts, and keeps it while the variable takes
+    /// new ones. Mounting an input is depending on it. A tool's run executes
+    /// once it's ready (a closure's store, once fetched); a process the
+    /// harness starts at boot needs it ready then (a tree, a host
+    /// directory). What the program writes there goes into its layer, never
+    /// into the input, and its reads are recorded ([`inputs`](Self::inputs)).
     ///
-    /// A file system mounted (`/dev`, `/proc`) isn't an input: its files
-    /// are devices or made at each open, and nothing can be created,
-    /// removed or renamed in it (`EROFS`): a program writes only in its
-    /// layer.
+    /// Nothing can be created, removed or renamed in a mounted file system
+    /// (`/dev`, `/proc`): `EROFS`.
     ///
-    /// The root, `/`, is mounted first, by [`Files::new`]: an input.
+    /// [`Files::new`] mounts the root, an input, first.
     pub fn mount(&self, at: &str, m: impl Into<Mounted>) -> &Self {
         self.mount_with(at, m, false)
     }
 
-    /// Mounts as [`mount`](Self::mount), but nothing can be written there
-    /// (`EROFS`), as on Linux for a read-only mount. A variable holding
-    /// named trees ([`Tree::named`]: a Nix store, whose paths name their
-    /// contents) is always mounted so: programs see the store they were
-    /// built for (Python doesn't write `__pycache__` into it), and nothing
-    /// can hold other contents under a store path's name.
+    /// Mounts as [`mount`](Self::mount), but writes there fail with `EROFS`,
+    /// as on Linux for a read-only mount. A variable holding named trees
+    /// ([`Tree::named`], such as a Nix store, whose paths name their
+    /// contents) is always mounted so. Programs then see the store they
+    /// were built for (Python doesn't write `__pycache__` into it), and
+    /// nothing can hold other contents under a store path's name.
     pub fn mount_read_only(&self, at: &str, m: impl Into<Mounted>) -> &Self {
         self.mount_with(at, m, true)
     }
@@ -716,8 +706,8 @@ impl Files {
         self.add_mount(at, fs, latest, shows, m.var(), read_only)
     }
 
-    /// Binds every mounted variable again (each run is given the trees
-    /// they hold now): for the owner of a pooled image that pointed the
+    /// Binds every mounted variable again, so the run is given the trees
+    /// they hold now. For the owner of a pooled image that pointed the
     /// variables it mounted at another run's inputs before a start.
     pub fn bind_inputs(&self) {
         for b in self.mounts.borrow().iter().filter_map(Mount::bound) {
@@ -725,9 +715,9 @@ impl Files {
         }
     }
 
-    /// A file for writing only that appends to `path` (absolute) in the
-    /// layer of the run going on when it's written, made there by the
-    /// first write: a tool's stdout in its output (`purebin_run::Tool::stdout_to`).
+    /// A write-only file appending to `path` (absolute) in the layer of the
+    /// run going on at each write; the first write makes it. A tool's
+    /// stdout in its output is one (`purebin_run::Tool::stdout_to`).
     pub fn appender(&'static self, path: &'static str) -> Rc<dyn OpenFile> {
         assert!(path.starts_with('/'), "appender: an absolute path: {path}");
         Rc::new(Appender {
@@ -737,16 +727,16 @@ impl Files {
         })
     }
 
-    /// Limits the RAM what a run writes (its layer) may take to `bytes`:
-    /// a write past it fails as when RAM runs out (`ENOSPC`, and the run
-    /// is aborted). For tests of what happens then.
+    /// Limits the RAM a run's layer may take to `bytes`. A write past it
+    /// fails as when RAM runs out: `ENOSPC`, and the run is aborted. For
+    /// tests of what happens then.
     pub fn ram_limit(&self, bytes: usize) -> &Self {
         self.layer().ram_limit(bytes);
         self
     }
 
     /// Mounts a file system or a variable at `at` as it is at each look,
-    /// also while it changes: for a program whose job is to show the
+    /// also while it changes. For a program whose job is to show the
     /// current state (the file tree program), not to compute from its
     /// inputs.
     pub fn mount_live(&self, at: &str, m: impl Into<Mounted>) -> &Self {
@@ -761,8 +751,7 @@ impl Files {
         self.add_mount(at, fs, fs, shows, m.var(), false)
     }
 
-    /// Mounts `fs` (a per-run view of `latest`, or `latest` itself) at
-    /// `at`, making the directory in the file system above.
+    /// Mounts `fs`, a per-run view of `latest` or `latest` itself, at `at`.
     fn add_mount(
         &self,
         at: &str,
@@ -774,8 +763,9 @@ impl Files {
     ) -> &Self {
         assert!(at.starts_with('/'), "mount point must be absolute: {at}");
         let at = Path::parse(at.as_bytes()).expect("mount point too long");
-        // The directories above it, so it can be reached: in the layer, if
-        // the mount above is under it (not in `/dev`: no mounts there).
+        // The directories above it, so it can be reached, are made in the
+        // layer if the mount above is under it. Not in `/dev`: no mounts
+        // there.
         let mut point_in_layer = false;
         if !self.mounts.borrow().is_empty()
             && let Ok((_, _, under)) = self.mount_at(at.as_bytes())
@@ -784,8 +774,8 @@ impl Files {
             self.layer().mount_point(at.as_bytes());
             point_in_layer = true;
         }
-        // Under the layer: an input, whose reads are recorded. A file
-        // system (written in place, made at each open): not one.
+        // An input is under the layer, and its reads are recorded. A file
+        // system (written in place, made at each open) isn't.
         let overlaid = var.is_some();
         let reads = overlaid.then(|| Reads::new(fs, latest, var.zip(shows), at.as_bytes()));
         let read_only = read_only || var.is_some_and(|v| v.tree().name().is_some());
@@ -803,11 +793,10 @@ impl Files {
         self
     }
 
-    /// What the program read of its inputs (the root and the mounts
-    /// under its layer: not what it wrote), one set per mount, in mount
-    /// order (the root's first): which paths exist and as what, what files and listings it
-    /// opened (content hashes), which links it followed. See [`Reads`].
-    /// A tool's executions take them from here.
+    /// What the program read of its inputs, the root and the mounts under
+    /// its layer, but not of what it wrote. One [`Reads`] per mount, in
+    /// mount order, the root's first. A tool's executions take them from
+    /// here.
     pub fn inputs(&self) -> Vec<&'static Reads> {
         self.mounts
             .borrow()
@@ -816,7 +805,7 @@ impl Files {
             .collect()
     }
 
-    /// The reads to record for `fs`, if it is tracked.
+    /// The reads to record for `fs`, if it's an input.
     fn reads(&self, fs: &dyn FileSystem) -> Option<&'static Reads> {
         self.mounts
             .borrow()
@@ -825,7 +814,7 @@ impl Files {
             .find(|r| r.is_for(fs))
     }
 
-    /// Sends the file at `path` (as it is when the kernel exits) to the host.
+    /// Sends the file at `path`, as it is when the kernel exits, to the host.
     /// `cargo xtask run` saves it under `target/purebin-files/<program>/`;
     /// `cargo xtask test` compares it with `programs/<program>/expected_files/<path>`.
     pub fn export(&self, path: &'static str) -> &Self {
@@ -837,11 +826,11 @@ impl Files {
         self
     }
 
-    /// Sends a whole directory tree (as it is when the kernel exits) to the
+    /// Sends a whole directory tree, as it is when the kernel exits, to the
     /// host: every regular file under `dir`, as with [`export`](Self::export),
-    /// and a listing `<dir>.tree`, one line per entry, sorted bytewise:
-    /// `d <path>`, `f <path> <size>`, `l <path> -> <target>` (paths relative
-    /// to `dir`). On Linux the same listing is
+    /// and a listing `<dir>.tree`. The listing has one line per entry,
+    /// sorted bytewise: `d <path>`, `f <path> <size>`, `l <path> -> <target>`,
+    /// with paths relative to `dir`. On Linux the same listing is
     /// `find <dir> -mindepth 1 \( -type l -printf 'l %P -> %l\n' \) -o \( -type d -printf 'd %P\n' \) -o \( -type f -printf 'f %P %s\n' \) | LC_ALL=C sort`.
     pub fn export_tree(&self, dir: &'static str) -> &Self {
         assert!(dir.starts_with('/'), "export path must be absolute: {dir}");
@@ -849,8 +838,8 @@ impl Files {
         self
     }
 
-    /// Exports the tree under `dir` (see [`export_tree`](Self::export_tree)):
-    /// the program's view there (where links lead) as a tree.
+    /// Exports the program's view under `dir`, following links to where they
+    /// lead, as a tree.
     fn send_tree(&self, dir: &str) {
         let tree = self.walk(dir.as_bytes(), true).map_or_else(
             |_| Tree::nothing(),
@@ -863,16 +852,16 @@ impl Files {
         send_tree(tree, dir);
     }
 
-    /// The file system mounted at the longest prefix of `p` (a resolved,
-    /// normalized path without links), the rest of `p` within it, and how
-    /// it's under the layer.
+    /// The file system mounted at the longest prefix of `p`, the rest of `p`
+    /// within it, and how it's under the layer. `p` is resolved and
+    /// normalized, without links.
     fn mount_at(&self, p: &[u8]) -> Result<(&'static dyn FileSystem, Path, Under), Errno> {
         self.with_mount_at(p, |m| {
             Ok((m.fs, Path::parse(&p[m.at.as_bytes().len()..])?, m.under))
         })
     }
 
-    /// `f` of the mount `p` (normalized) is in: the longest mount point
+    /// `f` of the mount normalized path `p` is in: the longest mount point
     /// that is `p` or above it.
     fn with_mount_at<R>(&self, p: &[u8], f: impl FnOnce(&Mount) -> R) -> R {
         let mounts = self.mounts.borrow();
@@ -887,8 +876,8 @@ impl Files {
         f(m)
     }
 
-    /// What is at `p` (normalized) in the input mounted there, shared
-    /// into `b` at `at`: false if there's no input there.
+    /// Shares what is at normalized path `p` in the input mounted there into
+    /// `b` at `at`. False if there's no input there.
     fn input_entry(&self, p: &[u8], at: &str, b: &mut TreeBuilder) -> bool {
         self.with_mount_at(p, |m| {
             m.shows
@@ -896,10 +885,10 @@ impl Files {
         })
     }
 
-    /// The file at `p` (resolved, normalized) can't be had: its input is
-    /// told ([`Var::lost`]). If that makes it again (a run's output: the
-    /// run decides again), the caller's run is aborted (retried, once its
-    /// input is there again); else the caller gets `EIO`.
+    /// Tells the input that the file at `p` (resolved, normalized) can't be
+    /// had ([`Var::lost`]). If the input makes it again, as a run's output
+    /// does by deciding again, the caller's run is aborted and retried once
+    /// its input is there again. Else the caller gets `EIO`.
     #[doc(hidden)]
     pub fn lost(&self, ctx: &mut Ctx<'_>, p: &[u8]) -> Errno {
         purebin_machine::klog!(
@@ -913,8 +902,8 @@ impl Files {
         Errno::EIO
     }
 
-    /// Asks for the bytes of the file at `path` if they aren't here yet
-    /// ([`FileSystem::fetch`]); a path that isn't a file is `Ok`.
+    /// [`FileSystem::fetch`] for the file at `path`; `Ok` for a path that
+    /// isn't a file.
     #[doc(hidden)]
     pub fn fetch_at(&self, path: &[u8]) -> Result<(), Option<u64>> {
         match self.walk(path, true) {
@@ -927,20 +916,20 @@ impl Files {
         }
     }
 
-    /// True if a file system is mounted at `p` (normalized).
     fn is_mount_point(&self, p: &[u8]) -> bool {
         self.mounts.borrow().iter().any(|m| m.at.as_bytes() == p)
     }
 
-    /// Resolves `path` (absolute, or relative to `/`) one component at a
-    /// time, as Linux does: `..` goes to the parent of what has been
-    /// resolved so far, a symbolic link is replaced by its target (an
-    /// absolute target starts over at `/`; at most 40 links: `ELOOP`), and
-    /// every step can cross into another mount. The last component is
-    /// followed if it is a link only with `follow_last` (or if `path` ends
-    /// with `/`, which also requires a directory). A missing last component
-    /// is not an error (`node: None`); a missing directory on the way is
-    /// `ENOENT`, a file on the way `ENOTDIR`.
+    /// Resolves `path` one component at a time, as Linux does. A relative
+    /// path starts at the calling process's current directory. `..` goes to
+    /// the parent of what has been resolved so far. A symbolic link is
+    /// replaced by its target, and an absolute target starts over at `/`;
+    /// past 40 links it's `ELOOP`. Every step can cross into
+    /// another mount. A link as the last component is followed only with
+    /// `follow_last`, or if `path` ends with `/`, which also requires a
+    /// directory. A missing last component is not an error (`node: None`);
+    /// a missing directory on the way is `ENOENT`, a file on the way
+    /// `ENOTDIR`.
     pub fn walk(&self, path: &[u8], follow_last: bool) -> Result<Walked, Errno> {
         let dir_hint = names_directory(path);
         let follow_last = follow_last || dir_hint;
@@ -1038,8 +1027,8 @@ impl Files {
         }
     }
 
-    /// The file system and node at `path`, following symbolic links
-    /// (`ENOENT` if it doesn't exist).
+    /// The file system and node at `path`, following symbolic links;
+    /// `ENOENT` if it doesn't exist.
     pub fn lookup(&self, path: &[u8]) -> Result<(&'static dyn FileSystem, usize), Errno> {
         self.lookup_with(path, true)
     }
@@ -1087,7 +1076,6 @@ impl Files {
     }
 }
 
-/// A file appending to a path in the current run's layer ([`Files::appender`]).
 struct Appender {
     files: &'static Files,
     path: Path,
@@ -1111,7 +1099,7 @@ impl OpenFile for Appender {
 }
 
 /// A process's view of the [`Files`] it shares with its program, for the
-/// loader ([`Subsystem::file`](purebin_machine::subsystem::Subsystem::file)).
+/// loader ([`Subsystem::file`]).
 struct Loader(&'static Files);
 
 impl Subsystem for Loader {
@@ -1121,10 +1109,10 @@ impl Subsystem for Loader {
 }
 
 impl Subsystem for Files {
-    /// Its program starts another run: an empty layer (nothing the last
-    /// run wrote is an input of this one); its variables give the trees
-    /// they hold now. A process the harness started mounts only what's
-    /// ready (a tool's run waits for its inputs; a process doesn't).
+    /// Its program starts another run. The layer is emptied, so nothing the
+    /// last run wrote is an input of this one, and the variables give the
+    /// trees they hold now. A process the harness started must mount only
+    /// what's ready: a tool's run waits for its inputs, a process doesn't.
     fn run_starting(&self, process: &'static Process) {
         if self.fds.borrow()[0].is_for(process) {
             for n in self.needs.borrow().iter() {
@@ -1151,18 +1139,18 @@ impl Subsystem for Files {
         }
     }
 
-    /// Its image is another process's now (a pooled image: the map's
-    /// runs): if these are that process's own files (not a namespace's
-    /// it shares), start afresh as for a run.
+    /// Its image is another process's now (a pooled image, as for a map's
+    /// runs). If these are that process's own files, not shared ones, they
+    /// start afresh as for a run.
     fn attached(&self, process: &'static Process) {
         if self.fds.borrow()[0].is_for(process) {
             self.run_starting(process);
         }
     }
 
-    /// A binary the kernel loads for the program (its own, its dynamic
-    /// loader, one it execs): read as the program would, so a tracked
-    /// input records its contents (unless its tree identifies it).
+    /// A binary the kernel loads for the program: its own, its dynamic
+    /// loader, or one it execs. It's read as the program would read it, so
+    /// an input records its contents, unless its tree identifies it.
     fn file(&self, path: &[u8]) -> Option<Bytes> {
         let (fs, node, rel) = self.lookup_rel(path, true).ok()?;
         if let Some(r) = self.reads(fs) {
@@ -1204,15 +1192,15 @@ impl Subsystem for Files {
     }
 }
 
-/// Why a run's execution is aborted when an input's file can't be had
-/// and its input makes it again ([`Files::lost`]): no result, the run
-/// decides again (executes once its input is there).
+/// Why a run's execution is aborted when an input's file can't be had and
+/// the input makes it again ([`Files::lost`]). The execution has no result;
+/// the run decides again and executes once its input is there.
 #[doc(hidden)]
 pub const INPUT_LOST: &str = "an input's file can't be had, made again";
 
-/// Turns a file system error into the handler's error. One that came
-/// from a kernel limit (out of RAM) isn't the program's: its run is
-/// aborted ([`Process::abort`](purebin_machine::Process::abort)).
+/// Turns a file system error into the handler's error. An error from a
+/// kernel limit (out of RAM) isn't the program's, so its run is aborted
+/// ([`Process::abort`](purebin_machine::Process::abort)).
 fn limit_error(ctx: &mut Ctx<'_>, layer: &Ram, e: Errno) -> Errno {
     if let Some(why) = layer.take_limit() {
         ctx.caller().abort(why);
@@ -1221,8 +1209,8 @@ fn limit_error(ctx: &mut Ctx<'_>, layer: &Ram, e: Errno) -> Errno {
 }
 
 /// Reads the path argument: absolute, relative to the current directory
-/// (`AT_FDCWD`), or relative to directory `dirfd` (joined to the path it
-/// was opened at).
+/// (`AT_FDCWD`), or relative to directory `dirfd`, joined to the path it
+/// was opened at.
 fn path_arg(
     files: &Files,
     ctx: &mut Ctx<'_>,
@@ -1246,8 +1234,8 @@ fn path_arg(
             format_args!("a path relative to a directory fd not opened by path"),
         ));
     };
-    // Where it was opened, absolute (a walk's paths have no leading `/`):
-    // not relative to the current directory.
+    // Where it was opened, made absolute so it isn't taken as relative to
+    // the current directory (a walk's paths have no leading `/`).
     let mut full = alloc::vec![b'/'];
     full.extend_from_slice(at.strip_prefix(b"/").unwrap_or(&at));
     if !full.ends_with(b"/") {
@@ -1275,9 +1263,9 @@ pub mod handlers {
 
     handler! {
         /// `linkat(olddirfd, oldpath, newdirfd, newpath, flags)`: hard links
-        /// aren't supported: `EPERM`, as a Linux file system without them
+        /// aren't supported. `EPERM`, as a Linux file system without them
         /// (FAT) says, after `ENOENT` (no source) and `EEXIST` (the target
-        /// exists). Programs fall back to copying or renaming (git).
+        /// exists). Programs such as git fall back to copying or renaming.
         pub fn linkat(this: &Files, ctx, olddirfd: FdNum, oldpath: UserPtr<u8>, newdirfd: FdNum, newpath: UserPtr<u8>) -> SysResult {
             this.lookup_with(&path_arg(this, ctx, olddirfd, oldpath)?, false)?;
             if this.walk(&path_arg(this, ctx, newdirfd, newpath)?, false)?.node.is_some() {
@@ -1288,8 +1276,8 @@ pub mod handlers {
     }
 
     handler! {
-        /// `chdir(path)`: relative paths start at `path` from now on; its
-        /// children and an `execve` start there.
+        /// `chdir(path)`: the caller's relative paths start at `path` from
+        /// now on. Its children and an `execve` start there too.
         pub fn chdir(this: &Files, ctx, path: UserPtr<u8>) -> SysResult {
             let w = this.walk(&path_arg(this, ctx, FdNum::AT_FDCWD, path)?, true)?;
             let node = w.node.ok_or(Errno::ENOENT)?;
@@ -1302,8 +1290,8 @@ pub mod handlers {
     }
 
     handler! {
-        /// `getcwd(buf, size)`: the current directory (see `chdir`). Returns
-        /// the length including the NUL, like the raw Linux syscall.
+        /// `getcwd(buf, size)`: the current directory. Returns the length
+        /// including the NUL, like the raw Linux syscall.
         pub fn getcwd(this: &Files, ctx, buf: UserPtr<u8>, size: usize) -> SysResult {
             let cwd = [&b"/"[..], ctx.caller().cwd(), b"\0"].concat();
             if size < cwd.len() {
@@ -1318,11 +1306,11 @@ pub mod handlers {
 
     handler! {
         /// `openat(dirfd, path, flags, mode)`: opens or creates a file, or
-        /// opens a directory (read-only; list it with `getdents64`),
-        /// following symbolic links (`O_NOFOLLOW`: a link at the end is
-        /// `ELOOP`). Supports `O_RDONLY`/`O_WRONLY`/`O_RDWR`, `O_CREAT`,
-        /// `O_EXCL`, `O_TRUNC`, `O_APPEND`, `O_DIRECTORY`, `O_CLOEXEC`;
-        /// other flags are accepted and ignored. `mode` is ignored.
+        /// opens a directory read-only (list it with `getdents64`). Follows
+        /// symbolic links; with `O_NOFOLLOW` a link at the end is `ELOOP`.
+        /// Supports `O_RDONLY`/`O_WRONLY`/`O_RDWR`, `O_CREAT`, `O_EXCL`,
+        /// `O_TRUNC`, `O_APPEND`, `O_DIRECTORY`, `O_CLOEXEC`; other flags
+        /// are accepted and ignored. `mode` is ignored.
         pub fn openat(this: &Files, ctx, dirfd: FdNum, path: UserPtr<u8>, flags: u32) -> SysResult {
             let p = &*path_arg(this, ctx, dirfd, path)?;
             let access = match flags & O_ACCMODE {
@@ -1373,7 +1361,7 @@ pub mod handlers {
             }
             let truncates = flags & O_TRUNC != 0 && access.write;
             let (fs, node) = if access.write {
-                // What it read of the file below, unless it starts empty.
+                // Writing without truncating reads the file below.
                 if !truncates && let Some(r) = this.reads(fs) {
                     r.opened(w.rel.as_bytes(), node, &fs.open(node, Access::READ)?);
                 }
@@ -1405,9 +1393,9 @@ pub mod handlers {
     }
 
     handler! {
-        /// `newfstatat(dirfd, path, statbuf, flags)`: `stat`, or `lstat`
-        /// with `AT_SYMLINK_NOFOLLOW` (a link itself), or with
-        /// `AT_EMPTY_PATH` the descriptor `dirfd` itself.
+        /// `newfstatat(dirfd, path, statbuf, flags)`: `stat`; `lstat` with
+        /// `AT_SYMLINK_NOFOLLOW`; with `AT_EMPTY_PATH`, the descriptor
+        /// `dirfd` itself.
         pub fn newfstatat(this: &Files, ctx, dirfd: FdNum, path: UserPtr<u8>, buf: UserPtr<Stat>, flags: u32) -> SysResult {
             let st = this.stat_at(ctx, dirfd, path, flags)?;
             buf.write(ctx, st)?;
@@ -1417,10 +1405,8 @@ pub mod handlers {
 
     handler! {
         /// `statx(dirfd, path, flags, mask, statxbuf)`: what `newfstatat`
-        /// reports, in `struct statx` (the basic fields; no birth time):
-        /// follows links unless `AT_SYMLINK_NOFOLLOW`, and with
-        /// `AT_EMPTY_PATH` and an empty path describes `dirfd` itself. The
-        /// requested `mask` is ignored: all basic fields are filled in.
+        /// reports, with the same flags, in `struct statx`. All basic fields
+        /// are filled in whatever `mask` asks for; there's no birth time.
         pub fn statx(this: &Files, ctx, dirfd: FdNum, path: UserPtr<u8>, flags: u32, _mask: u32, buf: UserPtr<[u8; 256]>) -> SysResult {
             const STATX_BASIC_STATS: u32 = 0x7ff;
             let st = this.stat_at(ctx, dirfd, path, flags)?;
@@ -1450,10 +1436,10 @@ pub mod handlers {
 
     handler! {
         /// `faccessat(dirfd, path, mode)` and `faccessat2(dirfd, path, mode,
-        /// flags)`: existing files are readable and writable (the program
-        /// runs as root), except on a read-only file system (`W_OK`:
-        /// `EROFS`); every file and directory is executable (`X_OK`: files
-        /// have no `x` bit); missing files are `ENOENT`.
+        /// flags)`: existing files are readable and writable, as the program
+        /// runs as root, except that `W_OK` on a read-only file system is
+        /// `EROFS`. Every file and directory is executable (`X_OK`), as
+        /// files have no `x` bit. Missing files are `ENOENT`.
         pub fn faccessat(this: &Files, ctx, dirfd: FdNum, path: UserPtr<u8>, mode: u32) -> SysResult {
             const W_OK: u32 = 2;
             let w = this.walk(&path_arg(this, ctx, dirfd, path)?, true)?;
@@ -1487,10 +1473,10 @@ pub mod handlers {
     }
 
     handler! {
-        /// `unlinkat(dirfd, path, flags)`: removes a file or symbolic link
-        /// (not what it points to; open descriptors keep working until
-        /// closed), or with `AT_REMOVEDIR` an empty directory. A mount point
-        /// (or `/`) is `EBUSY`.
+        /// `unlinkat(dirfd, path, flags)`: removes a file or symbolic link,
+        /// not what it points to, or with `AT_REMOVEDIR` an empty directory.
+        /// Open descriptors keep working until closed. A mount point or `/`
+        /// is `EBUSY`.
         pub fn unlinkat(this: &Files, ctx, dirfd: FdNum, path: UserPtr<u8>, flags: u32) -> SysResult {
             let p = &*path_arg(this, ctx, dirfd, path)?;
             let w = this.walk(p, false)?;
@@ -1516,7 +1502,7 @@ pub mod handlers {
 
     handler! {
         /// `mkdirat(dirfd, path, mode)`: creates a directory. `EEXIST` if
-        /// anything (a link too) is at `path`, `ENOENT` if its parent is
+        /// anything, a link too, is at `path`; `ENOENT` if its parent is
         /// missing. `mode` is ignored.
         pub fn mkdirat(this: &Files, ctx, dirfd: FdNum, path: UserPtr<u8>) -> SysResult {
             let w = this.walk(&path_arg(this, ctx, dirfd, path)?, false)?;
@@ -1530,12 +1516,10 @@ pub mod handlers {
 
     handler! {
         /// `renameat(olddirfd, oldpath, newdirfd, newpath)` and
-        /// `renameat2(..., flags)`: renames a file or link (not what it
-        /// points to), replacing any file at the new path.
-        /// `RENAME_NOREPLACE` is honored; across mounts is `EXDEV`, a
-        /// mount's root `EBUSY`;
-        /// `RENAME_EXCHANGE` (and renaming a directory) are
-        /// UNSUPPORTED.
+        /// `renameat2(..., flags)`: renames a file or link, not what it
+        /// points to, replacing any file at the new path. `RENAME_NOREPLACE`
+        /// is honored. Across mounts is `EXDEV`, a mount's root `EBUSY`.
+        /// `RENAME_EXCHANGE` and renaming a directory are UNSUPPORTED.
         pub fn renameat(this: &Files, ctx, olddirfd: FdNum, oldpath: UserPtr<u8>, newdirfd: FdNum, newpath: UserPtr<u8>, flags: u32) -> SysResult {
             const RENAME_NOREPLACE: u32 = 1;
             // Plain renameat has only four arguments; whatever is in x4 isn't flags.
@@ -1565,7 +1549,7 @@ pub mod handlers {
 
     handler! {
         /// `symlinkat(target, newdirfd, linkpath)`: a symbolic link at
-        /// `linkpath` holding `target` (not checked: a link may dangle).
+        /// `linkpath` holding `target`, unchecked: a link may dangle.
         /// `EEXIST` if anything is at `linkpath`.
         pub fn symlinkat(this: &Files, ctx, target: UserPtr<u8>, newdirfd: FdNum, linkpath: UserPtr<u8>) -> SysResult {
             let t = target.cstr(ctx, PATH_MAX)?;

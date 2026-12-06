@@ -1,9 +1,9 @@
 //! Programs that start programs: `posix_spawn` (`clone` with `CLONE_VM |
 //! CLONE_VFORK`, then `execve`) and `wait4`, with **exec decided by the
-//! harness**: `execve` doesn't look a binary up in a file system, it asks
-//! the calling process's program's exec handler, which runs a program,
-//! or refuses. What a program may start is the harness's code, like its
-//! syscall table.
+//! harness**. `execve` doesn't look a binary up in a file system. It asks
+//! the exec handler of the calling process's program, which runs a
+//! program or refuses. What a program may start is the harness's code,
+//! like its syscall table.
 //!
 //! ```ignore
 //! let procs = purebin_posix::spawn::Processes::new();
@@ -27,29 +27,31 @@
 //!
 //! - **The setup function** of a program gives each of its processes its
 //!   syscall table, bound to a descriptor table made for that process
-//!   (`fds`) and to its files; subsystem instances it makes are the
-//!   process's own. It runs for a program in `setup`, for a `vfork` child (with the
-//!   parent's setup, as the child runs the parent's code until it execs)
-//!   and for every `execve` into the program.
-//! - **Files**: a child's are its parent's, shared (the same mounts and
-//!   layer; its reads count as the program's: [`Files::share`]), as
-//!   on Linux; `execve` keeps them. The first process's are made with it
+//!   (`fds`) and to its files. Subsystem instances it makes are the
+//!   process's own. It runs for a program in `setup`, for every `execve`
+//!   into the program, and for a `vfork` child. A `vfork` child gets its
+//!   parent's setup, as it runs the parent's code until it execs.
+//! - **Files**: a child shares its parent's, as on Linux: the same mounts
+//!   and layer, its reads counting as the program's ([`Files::share`]).
+//!   `execve` keeps them. The first process's are made with it
 //!   ([`Processes::process`]), or are a tool's execution's
 //!   ([`Processes::started`]).
-//! - **Descriptors**: a child's table is a copy of its parent's (the same
-//!   open files: offsets shared); `execve` drops the `O_CLOEXEC` ones.
-//! - **The working directory**: a child starts in its parent's, an
-//!   `execve` keeps it (the kernel's: [`Process::cwd`]).
+//! - **Descriptors**: a child's table is a copy of its parent's, with the
+//!   same open files, so offsets are shared. `execve` drops the
+//!   `O_CLOEXEC` ones.
+//! - **The working directory** ([`Process::cwd`]): a child starts in its
+//!   parent's, and `execve` keeps it.
 //! - **The exec handler** belongs to the program of the process calling
 //!   `execve`: who may start what is part of a program's permissions. It
 //!   sees the path as given, argv and the environment. Without one, every
 //!   `execve` is refused (`EACCES`). Each decision is logged.
-//! - **`wait4`** waits for a child to exit and reaps it (its process is
-//!   released). `getppid` gives the parent's pid.
+//! - **`wait4`** waits for a child to exit and reaps it, releasing its
+//!   process. `getppid` gives the parent's pid.
 //!
 //! - **`fork`** (`clone` without `CLONE_VM`) copies the caller's memory
-//!   at once (no copy-on-write between processes): fine for a fork that
-//!   execs soon (git's `start_command`), costly for a big process.
+//!   at once, with no copy-on-write between processes. That's fine for a
+//!   fork that execs soon (git's `start_command`), costly for a big
+//!   process.
 //!
 //! **Why exec, and not library loading, is the harness's decision**:
 //! permissions belong to the process, not to the code. Whatever runs in a
@@ -58,28 +60,28 @@
 //! loaded from a file the program wrote gains nothing. The kernel couldn't
 //! tell the loader's `mmap` from the program's anyway, and refusing
 //! `PROT_EXEC` would break JITs (V8). exec changes the syscall table, so
-//! the harness decides it, and the new image's binary comes from the
-//! program (embedded, or at a path the harness fixed, such as a store
-//! path), not from the path the program gives. Libraries matter for
-//! hermeticity instead: the loader's reads go through the same tracked
-//! file systems, so a changed library changes the program's reads.
+//! the harness decides it. The new image's binary comes from the program
+//! (embedded, or at a path the harness fixed, such as a store path), not
+//! from the path the program gives. Libraries matter for hermeticity
+//! instead: the loader's reads go through the same tracked file systems,
+//! so a changed library changes the program's reads.
 //!
-//! **Looking before exec**: `execvp` tries each `PATH` directory; the
-//! handler sees every attempt (with the full path, [`Exec::full_path`])
+//! **Looking before exec**: `execvp` tries each `PATH` directory. The
+//! handler sees every attempt, with the full path ([`Exec::full_path`]),
 //! and refuses the wrong ones with `ENOENT`, so plain `execvp` needs no
-//! files. For programs that `stat` or `access(X_OK)` first (git looks in
-//! its exec path), an empty file (every file is executable) shows a path
-//! as one: what an `execve` of it runs is still the exec handler's
-//! decision.
+//! files. Some programs `stat` or `access(X_OK)` a path first (git looks
+//! in its exec path). For them an empty file shows the path as a binary,
+//! since every file is executable. What an `execve` of it runs is still
+//! the exec handler's decision.
 //!
-//! A child's end raises `SIGCHLD` in its parent (run by a handler the
-//! parent keeps with [`signal::rt_sigaction`](crate::signal::rt_sigaction),
-//! else nothing); `kill` ends a child.
+//! A child's end raises `SIGCHLD` in its parent. It runs a handler if the
+//! parent keeps one ([`signal::rt_sigaction`](crate::signal::rt_sigaction)),
+//! else nothing. `kill` ends a child.
 //!
-//! Shortcuts: a child's exit signal is always `SIGCHLD`; `kill` takes
-//! no other process; `wait4`'s rusage is zeroed; children whose
-//! parent exited stay unreaped. Process groups and sessions are stubs
-//! (`setpgid`/`setsid` do nothing); no credentials, setuid, per-process
+//! Shortcuts: a child's exit signal is always `SIGCHLD`. `kill` takes no
+//! other process. `wait4`'s rusage is zeroed. Children whose parent exited
+//! stay unreaped. Process groups and sessions are stubs (`setpgid` and
+//! `setsid` do nothing). There are no credentials, setuid, per-process
 //! rlimits, `/proc/<pid>` or `ptrace`.
 
 use alloc::boxed::Box;
@@ -103,10 +105,9 @@ use crate::thread;
 type Setup = Rc<dyn Fn(&'static Process, &'static Fds, &'static Files)>;
 type OnExec = Rc<dyn Fn(&Exec) -> Decision>;
 
-/// An `execve` the harness decides (see the [module docs](self)).
+/// An `execve`, for the exec handler to decide.
 pub struct Exec {
     path: String,
-    /// `path` from the root (a relative one joined to the working directory).
     full: String,
     argv: Vec<String>,
     envp: Vec<String>,
@@ -116,7 +117,7 @@ pub struct Exec {
 pub enum Decision {
     /// Replace the image with a process of this program.
     Run(&'static Program),
-    /// The same, with these arguments instead (`argv[0]` included).
+    /// As `Run`, with these arguments instead (`argv[0]` included).
     RunAs(&'static Program, Vec<String>),
     /// `execve` fails with this errno (`ENOENT` makes `execvp` try the
     /// next `PATH` directory).
@@ -153,11 +154,11 @@ impl Exec {
     pub fn run_as(&self, program: &'static Program, argv: &[&str]) -> Decision {
         Decision::RunAs(program, argv.iter().map(|a| String::from(*a)).collect())
     }
-    /// The interpreter a script names on its `#!` line (`/bin/sh`), read
-    /// with `contents` (the file at a path from the root, e.g. through the
-    /// harness's file systems; a link isn't followed: `None`); `None` for
-    /// anything else (a binary). As Linux does it, but the harness then
-    /// decides what runs: `e.script(sh, interpreter)`.
+    /// The interpreter a script names on its `#!` line (`/bin/sh`), as
+    /// Linux reads it; `None` for anything else, such as a binary. The
+    /// harness then decides what runs: `e.script(sh, interpreter)`.
+    /// `contents` gives the file at a path from the root, e.g. through the
+    /// harness's file systems; for a link it gives `None`.
     pub fn interpreter(&self, contents: impl Fn(&str) -> Option<Bytes>) -> Option<String> {
         let data = contents(&self.full)?;
         let line = data.as_slice().strip_prefix(b"#!")?;
@@ -188,24 +189,23 @@ struct Kind {
 struct Proc {
     process: &'static Process,
     parent: Option<&'static Process>,
-    /// Its files (its parent's, shared).
+    /// Shared with its parent.
     files: &'static Files,
     /// A `vfork` child that hasn't exec'd or exited: its parent waits.
     vfork: bool,
 }
 
-/// The programs and processes of processes that start others (see the
-/// [module docs](self)).
+/// The programs, and the processes, of processes that start others.
 pub struct Processes {
     kinds: RefCell<Vec<Kind>>,
     procs: RefCell<Vec<Proc>>,
-    /// Every descriptor table a setup made (one per image: a pooled
-    /// image's is reused with it).
+    /// Every descriptor table a setup made, one per image. A pooled
+    /// image's table is reused with it.
     tables: RefCell<Vec<&'static Fds>>,
 }
 
 impl Processes {
-    /// A new registry. Lives for the rest of the run.
+    /// A new registry. Lives for the rest of the boot.
     pub fn new() -> &'static Processes {
         let p: &'static Processes = Box::leak(Box::new(Processes {
             kinds: RefCell::default(),
@@ -217,10 +217,10 @@ impl Processes {
     }
 
     /// Process `p` (made with [`Kernel::process`] or `program_at`) as the
-    /// first of a tree of processes: its files over `root` (the processes
-    /// it starts share them: mount more on what this returns), and its
-    /// program's `setup` gives its syscall table (here and in children
-    /// it starts with `vfork`).
+    /// first of a tree of processes. Its files are over `root`; the
+    /// processes it starts share them, so mount more on what this returns.
+    /// `setup` gives its syscall table, and that of the children it starts
+    /// with `vfork`.
     pub fn process(
         &'static self,
         p: &'static Process,
@@ -270,9 +270,9 @@ impl Processes {
     }
 
     /// A program made elsewhere (a tool's, `purebin_run::Tool::program`),
-    /// whose processes start children through this registry: `setup`
-    /// gives the syscall table of their `vfork` children (until they
-    /// exec). Each of its processes says it [`started`](Self::started).
+    /// whose processes start children through this registry. `setup` gives
+    /// the syscall table of their `vfork` children until they exec. Each of
+    /// its processes says it [`started`](Self::started).
     pub fn adopt(
         &'static self,
         program: &'static Program,
@@ -286,10 +286,10 @@ impl Processes {
         program
     }
 
-    /// Process `p` of an [adopted](Self::adopt) program, with descriptor
-    /// table `fds` and `files`, was set up (from its setup: a tool's
-    /// process): its children inherit from that table, and share these
-    /// files (its execution's).
+    /// Process `p` of an [adopted](Self::adopt) program was set up with
+    /// descriptor table `fds` and `files` (its execution's). Called from
+    /// its setup. Its children inherit from that table and share these
+    /// files.
     pub fn started(&'static self, p: &'static Process, fds: &'static Fds, files: &'static Files) {
         self.tables.borrow_mut().push(fds);
         let mut procs = self.procs.borrow_mut();
@@ -304,7 +304,6 @@ impl Processes {
         }
     }
 
-    /// `p`'s files.
     fn files_of(&self, p: &Process) -> Option<&'static Files> {
         self.procs
             .borrow()
@@ -336,8 +335,8 @@ impl Processes {
             .map(|k| k.setup.clone())
     }
 
-    /// `p`'s descriptor table (other than `not`: the old one, during an
-    /// `execve`).
+    /// `p`'s descriptor table other than `not`: during an `execve`, `p`
+    /// has the old one and the new one.
     fn fds_of(&self, p: &Process, not: Option<&Fds>) -> Option<&'static Fds> {
         self.tables
             .borrow()
@@ -346,9 +345,9 @@ impl Processes {
             .find(|f| f.is_for(p) && !not.is_some_and(|n| ptr::eq(*f, n)))
     }
 
-    /// An image for a process of `setup`'s program: a descriptor table,
-    /// `files` shared with it, and the syscall table `setup` makes with
-    /// them.
+    /// An image for a process of `setup`'s program: a new descriptor
+    /// table, `files` shared with it, and the syscall table `setup` makes
+    /// with them.
     fn set_up_image(&self, p: &'static Process, setup: &Setup, files: &'static Files) {
         let fds = Fds::new(p);
         setup(p, fds, files.share(fds));
@@ -378,7 +377,7 @@ const P_PID: u32 = 1;
 const SIGCHLD: i32 = 17;
 const CLD_EXITED: i32 = 1;
 const CLD_KILLED: i32 = 2;
-/// A wait status: killed by signal 9.
+/// As a wait status: killed by signal 9.
 const SIGKILL: u32 = 9;
 
 /// Reads a NULL-terminated array of C strings (argv, envp).
@@ -403,13 +402,14 @@ pub mod handlers {
 
     handler! {
         /// `clone(flags, stack, parent_tid, tls, child_tid)`: threads
-        /// (`CLONE_THREAD`) as [`purebin_posix::thread::clone`](crate::thread::clone);
+        /// (`CLONE_THREAD`) as [`purebin_posix::thread::clone`](crate::thread::clone).
         /// `CLONE_VM | CLONE_VFORK` makes a child process that runs in the
         /// caller's memory on `stack` until it execs or exits, while the
-        /// caller waits; returns its pid. Without `CLONE_VM` (`fork`), the
-        /// child gets a copy of the caller's memory (made at once) and the
-        /// caller goes on. `CLONE_CHILD_SETTID`, `CLONE_CHILD_CLEARTID` and
-        /// `CLONE_PARENT_SETTID` (glibc's fork) as on Linux.
+        /// caller waits. Without `CLONE_VM` (`fork`), the child gets a copy
+        /// of the caller's memory, made at once, and the caller goes on.
+        /// Returns the child's pid. `CLONE_CHILD_SETTID`,
+        /// `CLONE_CHILD_CLEARTID` and `CLONE_PARENT_SETTID` (glibc's fork)
+        /// work as on Linux.
         pub fn clone(this: &Processes, ctx, flags: u64, stack: u64, parent_tid: UserPtr<u32>, tls: u64, child_tid: UserPtr<u32>) -> SysResult {
             if flags & CLONE_THREAD != 0 {
                 return thread::spawn_thread(ctx, flags, stack, parent_tid, tls, child_tid);
@@ -449,10 +449,10 @@ pub mod handlers {
     }
 
     handler! {
-        /// `execve(path, argv, envp)`: asks the caller's program's exec
-        /// handler (see the [module docs](super)). On "run", the image is
-        /// replaced (same pid; descriptors without `O_CLOEXEC` stay) and a
-        /// `vfork` parent goes on; on "refuse", that errno.
+        /// `execve(path, argv, envp)`: asks the exec handler of the
+        /// caller's program. On "run", the image is replaced, with the same
+        /// pid and the descriptors without `O_CLOEXEC`, and a `vfork`
+        /// parent goes on. On "refuse", fails with that errno.
         pub fn execve(this: &Processes, ctx, path: UserPtr<u8>, argv: UserPtr<u64>, envp: UserPtr<u64>) -> SysResult {
             let path = String::from_utf8_lossy(path.cstr(ctx, 4096)?).into_owned();
             let full = if path.starts_with('/') {
@@ -495,12 +495,14 @@ pub mod handlers {
             let (Some(setup), Some(old), Some(files)) = (this.setup_of(program), this.fds_of(me, None), this.files_of(me)) else {
                 return Err(ctx.unsupported(Errno::ENOEXEC, format_args!("exec {path}: not a program made by purebin_posix::spawn::Processes")));
             };
-            // Its binary, as the caller's files have it (the new image's
-            // setup decides; mostly the same files): else nothing changes.
+            // Checked in the caller's files, though the new image's setup
+            // decides its own (mostly the same). Without the binary, nothing
+            // changes.
             if program.binary_for(me).is_none() {
                 return Err(Errno::ENOENT);
             }
-            // The first arguments (a compiler's file list can be hundreds).
+            // Only the first arguments are logged: a compiler's file list
+            // can be hundreds.
             const SHOWN: usize = 6;
             let args = e.argv.get(1..).unwrap_or(&[]);
             let more = match args.len().saturating_sub(SHOWN) {
@@ -524,11 +526,11 @@ pub mod handlers {
 
     handler! {
         /// `wait4(pid, status, options, rusage)`: waits for a child (`pid`
-        /// -1: any) to end and reaps it; its pid, and in `status` its exit
-        /// code (`code << 8`), or for a run the kernel aborted signal 9
-        /// (`SIGKILL`, as Linux reports a process it killed). `WNOHANG`: 0
-        /// if none has ended.
-        /// `ECHILD` without children. rusage is zeroed.
+        /// -1: any) to end, reaps it and returns its pid. `status` gets its
+        /// exit code (`code << 8`). For a run the kernel aborted it gets
+        /// signal 9 (`SIGKILL`), as Linux reports a process it killed. With
+        /// `WNOHANG`, returns 0 if none has ended. `ECHILD` without
+        /// children. rusage is zeroed.
         pub fn wait4(this: &Processes, ctx, pid: i32, status: UserPtr<u32>, options: u32, rusage: UserPtr<[u64; 18]>) -> SysResult {
             if pid < -1 || pid == 0 {
                 return Err(ctx.unsupported(Errno::EINVAL, format_args!("wait4 for a process group ({pid})")));
@@ -560,12 +562,12 @@ pub mod handlers {
 
     handler! {
         /// `waitid(idtype, id, infop, options, rusage)`: as `wait4`, for a
-        /// child (`P_PID`) or any (`P_ALL`), which must have ended
-        /// (`WEXITED`; stopped or continued ones are UNSUPPORTED); `infop`
-        /// (if not null) gets `SIGCHLD`, how it ended (`CLD_EXITED` and its
-        /// code, or `CLD_KILLED` and `SIGKILL`) and its pid. `WNOHANG`: a
-        /// zero pid if none has ended; `WNOWAIT`: it isn't reaped. rusage
-        /// is zeroed.
+        /// child (`P_PID`) or any (`P_ALL`) that ended (`WEXITED`; waiting
+        /// for stopped or continued ones is UNSUPPORTED). `infop`, if not
+        /// null, gets `SIGCHLD`, the child's pid and how it ended:
+        /// `CLD_EXITED` and its code, or `CLD_KILLED` and `SIGKILL`. With
+        /// `WNOHANG`, the pid is zero if none has ended. With `WNOWAIT`,
+        /// the child isn't reaped. rusage is zeroed.
         pub fn waitid(this: &Processes, ctx, idtype: u32, id: u32, infop: UserPtr<[i32; 32]>, options: u32, rusage: UserPtr<[u64; 18]>) -> SysResult {
             if options & !(WEXITED | WNOHANG | WNOWAIT) != 0 || options & WEXITED == 0 {
                 return Err(ctx.unsupported(Errno::EINVAL, format_args!("waitid options {options:#x} (only WEXITED, WNOHANG, WNOWAIT)")));
@@ -608,12 +610,12 @@ pub mod handlers {
     }
 
     handler! {
-        /// `kill(pid, sig)`: ends the caller's child `pid` (its parent
-        /// reaps it: killed by `sig`, `wait4`, `waitid`); signal 0 only
-        /// asks whether it's there. `ESRCH` if it isn't a child of the
-        /// caller still running. Shortcut: signals aren't delivered, so
-        /// any signal ends the child (no handler runs); other processes
-        /// and process groups (`pid` ≤ 0) are UNSUPPORTED.
+        /// `kill(pid, sig)`: ends the caller's child `pid`, which `wait4`
+        /// and `waitid` then report as killed by `sig`. Signal 0 only asks
+        /// whether it's there. `ESRCH` if it isn't a running child of the
+        /// caller. Shortcut: signals aren't delivered, so any signal ends
+        /// the child and no handler runs. Other processes and process
+        /// groups (`pid` ≤ 0) are UNSUPPORTED.
         pub fn kill(this: &Processes, ctx, pid: i32, sig: u32) -> SysResult {
             if pid <= 0 {
                 return Err(ctx.unsupported(Errno::EPERM, format_args!("kill of a process group ({pid})")));
@@ -641,8 +643,8 @@ pub mod handlers {
 }
 
 impl Processes {
-    /// A child of `me` (with pid `pid`, or any) that ended, and how; none
-    /// yet; `ECHILD` if it has no such child.
+    /// A child of `me` (with pid `pid`, or any) that ended, and how; `None`
+    /// if none has ended yet; `ECHILD` if `me` has no such child.
     fn ended_child(
         &self,
         me: &Process,
@@ -664,7 +666,7 @@ impl Processes {
             .find_map(|q| q.process.ended().map(|e| (q.process, e))))
     }
 
-    /// Lets go of `child`, which ended (its parent waited for it).
+    /// Lets go of `child`, which ended and was waited for.
     fn reap(&self, child: &'static Process) {
         self.procs
             .borrow_mut()
@@ -674,8 +676,8 @@ impl Processes {
 }
 
 impl Subsystem for Processes {
-    /// A child exited: its parent's `wait4` (and, before an exec, its
-    /// `vfork`) goes on.
+    /// A child exited: its parent's `wait4` goes on, and, if it hadn't
+    /// exec'd, its parent's `vfork`.
     fn process_exited(&self, process: &'static Process) {
         let (parent, vfork) = {
             let mut procs = self.procs.borrow_mut();

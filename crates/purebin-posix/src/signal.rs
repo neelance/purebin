@@ -1,9 +1,10 @@
 //! Signals. The `_ignore` handlers accept handlers and masks and keep
-//! nothing: for programs that never get a signal (no timers, faults end
-//! the kernel). Old values read back as "default / empty / disabled".
-//! [`rt_sigaction`] keeps the handlers instead, and [`rt_sigreturn`]
-//! returns from them: the kernel delivers what it raises for a process
-//! to them (a child's end, `SIGCHLD`: [`purebin_machine::signal`]).
+//! nothing, for programs that never get a signal: there are no timers, and
+//! faults end the kernel. Old values read back as default, empty or
+//! disabled. [`rt_sigaction`] keeps the handlers instead, and
+//! [`rt_sigreturn`] returns from them. The kernel delivers to them what it
+//! raises for a process, such as `SIGCHLD` at a child's end
+//! ([`purebin_machine::signal`]).
 
 use purebin_machine::args::UserPtr;
 use purebin_machine::syscall::Errno;
@@ -28,8 +29,7 @@ handler! {
 
 handler! {
     /// `rt_sigaction(sig, act, oldact, sigsetsize)`: the process's action
-    /// for `sig` becomes `act` (if not null), `oldact` gets the old one.
-    /// Signals the kernel raises run the handlers ([`purebin_machine::signal`]).
+    /// for `sig` becomes `act`, if not null, and `oldact` gets the old one.
     pub fn rt_sigaction(ctx, sig: u32, act: UserPtr<SigAction>, oldact: UserPtr<SigAction>) -> SysResult {
         use purebin_machine::signal::Action;
         let new = if act.is_null() { None } else {
@@ -53,9 +53,9 @@ handler! {
 
 handler! {
     /// `rt_sigprocmask(how, set, oldset, sigsetsize)`: ignores `set`; `oldset`
-    /// reads back as empty. Checked as Linux does: a `set` that can't be
-    /// read is `EFAULT`, then a `how` other than block, unblock or set is
-    /// `EINVAL` (abseil asks this way whether an address is readable).
+    /// reads back as empty. Checked in Linux's order, as abseil asks this way
+    /// whether an address is readable: a `set` that can't be read is
+    /// `EFAULT`, then a `how` other than block, unblock or set is `EINVAL`.
     pub fn rt_sigprocmask_ignore(ctx, how: i32, set: UserPtr<u64>, oldset: UserPtr<u64>) -> SysResult {
         if !set.is_null() {
             set.read(ctx)?;

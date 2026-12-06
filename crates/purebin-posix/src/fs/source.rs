@@ -1,5 +1,5 @@
-//! [`Source`]: a tree the harness builds and edits, which programs see as
-//! one tree per run: a variable ([`Var`]) whose edits make new trees.
+//! [`Source`]: a tree the harness builds and edits. It's a variable
+//! ([`Var`]) whose edits make new trees, and programs see one tree per run.
 //!
 //! ```ignore
 //! let app = purebin_posix::fs::Source::new();
@@ -10,10 +10,10 @@
 //! ```
 //!
 //! A run is given the tree the source holds when it starts, and keeps it.
-//! Read tracking ([`Files::inputs`](super::Files::inputs)) records what
-//! the run saw and compares it with the source as it is now, so an edit
-//! still makes a tool's run execute again. Processes a program starts see the
-//! same tree: they share its files ([`purebin_posix::spawn`](crate::spawn)).
+//! Read tracking ([`Files::inputs`](super::Files::inputs)) records what the
+//! run saw and compares it with the source as it is now, so an edit makes
+//! a tool's run execute again. Processes a program starts see the same
+//! tree, as they share its files ([`purebin_posix::spawn`](crate::spawn)).
 
 use alloc::boxed::Box;
 use core::cell::RefCell;
@@ -22,14 +22,13 @@ use purebin_graph::Node;
 
 use super::{Tree, Var};
 
-/// A tree the harness builds (see `fs/source.rs`'s module docs). Programs
-/// can't write it.
+/// A tree the harness builds. Programs can't write it.
 pub struct Source {
     tree: RefCell<Tree>,
 }
 
 impl Source {
-    /// An empty tree. Lives for the rest of the run.
+    /// An empty tree. Lives for the rest of the boot.
     pub fn new() -> &'static Source {
         Box::leak(Box::new(Source {
             tree: RefCell::new(Tree::empty()),
@@ -47,7 +46,7 @@ impl Source {
         self.edit(|t| t.file(path, data))
     }
 
-    /// Adds an empty directory at `path` (what was there goes).
+    /// Adds an empty directory at `path`, replacing what was there.
     pub fn dir(&self, path: &str) -> &Self {
         self.edit(|t| t.dir(path))
     }
@@ -68,7 +67,7 @@ impl Source {
     }
 }
 
-/// Always there.
+/// Always ready.
 impl Node for Source {
     fn ready(&self) -> bool {
         true

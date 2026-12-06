@@ -1,31 +1,29 @@
-//! The layer a program writes in ([`Files`]): one [`Ram`] over the root
-//! and every mount that isn't a kernel service or a writable file system
-//! of its own (see [`Files::mount`]), empty at each run's start.
+//! The layer a program writes in: one [`Ram`] over the root and every
+//! mount that isn't a kernel service or a writable file system of its
+//! own ([`Files::mount`]), empty at each run's start.
 //!
-//! A path is looked up in the layer first: an entry there is the
-//! program's own (made, or copied up from below), a whiteout says the
-//! path below is deleted, and a directory made where a whiteout was is
-//! opaque (nothing below it shows through). Otherwise the path is
-//! looked up below, in the file system mounted there, and the read is
-//! recorded as an input read ([`Reads`](super::Reads)); reads the layer
-//! answers aren't.
+//! A path is looked up in the layer first. An entry there is the
+//! program's own, made or copied up from below. A whiteout says the path
+//! below is deleted. A directory made where a whiteout was is opaque:
+//! nothing below it shows through. Otherwise the path is looked up below,
+//! in the file system mounted there, and the read is recorded as an input
+//! read ([`Reads`](super::Reads)); reads the layer answers aren't.
 //!
 //! Changing something below copies it up first: a file opened for
 //! writing or truncated (its bytes shared until written), its parent
-//! directories, a file renamed. Copies keep their `st_dev` and `st_ino`,
-//! so a program comparing them sees the same file. Deleting something
-//! below leaves a whiteout; a directory's listing merges the layer's
-//! entries with those below that it doesn't cover. Below never changes.
+//! directories, a file renamed. Copies keep their `st_dev` and `st_ino`.
+//! Deleting something below leaves a whiteout. A directory's listing
+//! merges the layer's entries with those below that it doesn't cover.
+//! Below never changes.
 //!
-//! A run's output is what it wrote, but under `/tmp` (its scratch
-//! space), taken from the layer when it ends ([`Files::output_tree`]).
-//! It has no deletions: what the run deleted of its inputs is simply not
-//! in it ([`Files::deleted_inputs`] names it, for reports), so an input
-//! with the output [overlaid](Tree::overlay) on it has it still.
+//! A run's output ([`Files::output_tree`]) is what it wrote, except under
+//! `/tmp`, its scratch space. It has no deletions, so an input with the
+//! output [overlaid](Tree::overlay) on it still has what the run deleted
+//! ([`Files::deleted_inputs`] names it).
 //!
-//! Shortcuts: renaming a directory that has entries below is `EXDEV`
-//! (as overlayfs without `redirect_dir`: programs copy instead); a
-//! merged listing is taken when the directory is opened.
+//! Shortcuts: renaming a directory that has entries below is `EXDEV`, as
+//! in overlayfs without `redirect_dir` (programs copy instead). A merged
+//! listing is taken when the directory is opened.
 
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -53,14 +51,14 @@ pub(super) enum Written {
 /// How a mount is under the layer ([`Files::mount`]).
 #[derive(Clone, Copy)]
 pub(super) struct Under {
-    /// The layer covers it: writes go to the layer.
+    /// The layer covers it, so writes go to the layer.
     pub(super) overlaid: bool,
     /// Writes fail with `EROFS` ([`Files::mount_read_only`]).
     pub(super) read_only: bool,
 }
 
-/// A path resolved in the merged view: the file system and its path for
-/// it (the layer's: the whole path), and the node or why there's none.
+/// A path resolved in the merged view: the file system, the path in it
+/// (the whole path for the layer), and the node or why there's none.
 pub(super) struct Resolved {
     pub(super) fs: &'static dyn FileSystem,
     pub(super) rel: Path,
@@ -69,7 +67,6 @@ pub(super) struct Resolved {
 }
 
 impl Files {
-    /// The layer the program writes in.
     pub(super) fn layer(&self) -> &'static Ram {
         self.layer.get().expect("Files: the root is mounted first")
     }
@@ -78,8 +75,8 @@ impl Files {
         ptr::addr_eq(fs as *const dyn FileSystem, self.layer() as *const Ram)
     }
 
-    /// Looks up `p` (normalized, links resolved up to it): in the layer
-    /// first, if it covers the mount there, else below (a recorded read).
+    /// Looks up `p` (normalized, links resolved up to it) in the layer if
+    /// it covers the mount there, else below as a recorded read.
     pub(super) fn resolve(&self, p: &[u8]) -> Result<Resolved, Errno> {
         let (fs, rel, under) = self.mount_at(p)?;
         if under.overlaid {
@@ -113,7 +110,7 @@ impl Files {
 
     /// What shows through the layer at `p` (normalized) from below, if
     /// anything: the file system, its node and its path there. Not a
-    /// recorded read (the caller's walk recorded it).
+    /// recorded read: the caller's walk recorded it.
     fn below(&self, p: &[u8]) -> Option<(&'static dyn FileSystem, usize, Path)> {
         let (fs, rel, under) = self.mount_at(p).ok()?;
         let layer = self.layer();
@@ -167,9 +164,9 @@ impl Files {
             .copy_up(p, item, (st.dev, st.ino), st.mtime as u64))
     }
 
-    /// Where a new entry at walked path `w` goes: its path in the layer
-    /// (its parent directories copied up). Nothing new goes into a file
-    /// system mounted that isn't under the layer (`/dev`): `EROFS`.
+    /// The path in the layer for a new entry at walked path `w`, its
+    /// parent directories copied up. A file system mounted that isn't
+    /// under the layer (`/dev`) takes nothing new: `EROFS`.
     pub(super) fn writable(&self, w: &Walked) -> Result<Path, Errno> {
         if w.under.read_only || !w.under.overlaid {
             return Err(Errno::EROFS);
@@ -178,9 +175,9 @@ impl Files {
         Ok(w.full.clone())
     }
 
-    /// The file system and node to write for `node` at walked path `w`:
-    /// the layer's (copied up from below first), or, not under the
-    /// layer, the file itself (`/dev/null`: [`Written::InPlace`]).
+    /// What to write for `node` at walked path `w`: the layer's node,
+    /// copied up from below first, or the file itself where the layer
+    /// doesn't cover it (`/dev/null`).
     pub(super) fn for_write(&self, w: &Walked, node: usize) -> Result<Written, Errno> {
         if w.under.read_only {
             return Err(Errno::EROFS);
@@ -194,8 +191,8 @@ impl Files {
         Ok(Written::Layer(self.copy_up(w.full.as_bytes())?))
     }
 
-    /// Makes a directory at walked path `w` (nothing there); opaque where
-    /// a whiteout was.
+    /// Makes a directory at walked path `w`, where nothing is. It is
+    /// opaque where a whiteout was.
     pub(super) fn mkdir_at(&self, w: &Walked) -> Result<(), Errno> {
         let was_deleted =
             w.under.overlaid && matches!(self.layer().at(w.full.as_bytes()), Layered::Whiteout);
@@ -207,8 +204,8 @@ impl Files {
         Ok(())
     }
 
-    /// Removes the file (or with `dir` the empty directory) at walked
-    /// path `w`: from the layer, and a whiteout if there's one below.
+    /// Removes the file, or with `dir` the empty directory, at walked
+    /// path `w` from the layer, leaving a whiteout if there's one below.
     pub(super) fn remove(&self, w: &Walked, dir: bool) -> Result<(), Errno> {
         if w.under.read_only || !w.under.overlaid {
             return Err(Errno::EROFS);
@@ -233,9 +230,9 @@ impl Files {
         Ok(())
     }
 
-    /// Renames walked path `from` (it exists) to walked path `to`: within
-    /// one mount (across mounts is `EXDEV`, as on Linux, even though both
-    /// are written in the one layer).
+    /// Renames walked path `from`, which exists, to walked path `to`.
+    /// Across mounts it is `EXDEV`, as on Linux, even though both are
+    /// written in the one layer.
     pub(super) fn rename(
         &self,
         ctx: &mut Ctx<'_>,
@@ -291,21 +288,19 @@ impl Files {
         }
     }
 
-    /// The run's output: what it wrote, but under `/tmp`. Only what's
-    /// under the layer: what's written in place isn't (`/dev`).
+    /// The run's output. What's written in place (`/dev`) isn't in it.
     pub fn output_tree(&self) -> Tree {
         self.view_tree(&|path, written| written && !under(&path[1..], b"tmp"))
     }
 
-    /// True if the run wrote anything (`/tmp` too).
+    /// True if the run wrote anything, `/tmp` included.
     pub fn wrote_anything(&self) -> bool {
         self.view_tree(&|_, written| written).hash() != Tree::empty().hash()
     }
 
-    /// What the run deleted of its inputs (absolute paths, but under
-    /// `/tmp`): not in its output ([`output_tree`](Self::output_tree)),
-    /// which has no deletions. A directory it made where it had deleted
-    /// one is named too: the output has only what's in the new one.
+    /// What the run deleted of its inputs, as absolute paths, except
+    /// under `/tmp`. A directory it made where it had deleted one is named
+    /// too, since the output has only what's in the new one.
     pub fn deleted_inputs(&self) -> Vec<String> {
         self.layer()
             .deleted()
@@ -315,25 +310,28 @@ impl Files {
             .collect()
     }
 
-    /// The program's view as a tree: what `keep` keeps of it, path by
-    /// path (asked whether the run made or changed it; for a directory,
-    /// made it or anything in it; a directory it doesn't keep goes with
-    /// everything in it; asked about a directory as if unwritten, its
-    /// false means nothing unwritten in it is kept). A directory the run
-    /// made is kept even if empty, any other only with something in it,
-    /// or whole if `keep` keeps it and the run wrote nothing in it (the
-    /// input's subtree, shared: not walked). Only what's under the layer.
+    /// The program's view as a tree, of what's under the layer: what
+    /// `keep` keeps of it, path by path.
+    ///
+    /// `keep` is told whether the run made or changed the path; for a
+    /// directory, whether it made it or anything in it. A directory it
+    /// doesn't keep goes with everything in it. Asked about a directory as
+    /// if unwritten, its false means nothing unwritten in it is kept.
+    ///
+    /// A directory the run made is kept even if empty, any other only with
+    /// something in it. A directory `keep` keeps that the run wrote nothing
+    /// in is kept whole: the input's subtree, shared and not walked.
     pub(super) fn view_tree(&self, keep: &dyn Fn(&[u8], bool) -> bool) -> Tree {
         let mut b = TreeBuilder::new();
         self.collect(b"", keep, &mut b);
         b.finish()
     }
 
-    /// What `keep` keeps in directory `dir` (normalized) into `b`; true
-    /// if anything. What's below the layer there is looked at only if
-    /// `keep` keeps the directory as if the run hadn't written it: else it
-    /// can't keep anything unwritten in it (and a snapshot below isn't
-    /// listed for nothing).
+    /// Adds what `keep` keeps in directory `dir` (normalized) to `b`;
+    /// true if anything. What's below the layer there is looked at only if
+    /// `keep` keeps the directory as if the run hadn't written it.
+    /// Otherwise nothing unwritten in it can be kept, and a snapshot below
+    /// isn't listed for nothing.
     fn collect(&self, dir: &[u8], keep: &dyn Fn(&[u8], bool) -> bool, b: &mut TreeBuilder) -> bool {
         let layer = self.layer();
         let mut any = false;
@@ -379,8 +377,8 @@ impl Files {
                 any = true;
             } else {
                 if layered.is_none() {
-                    // The input's file, shared: its bytes needn't be here
-                    // (a cache hit's, fetched when opened).
+                    // The input's file, shared. Its bytes needn't be here
+                    // (a cache hit's are fetched when opened).
                     if self.input_entry(&p, &at, b) {
                         any = true;
                         continue;
@@ -402,10 +400,10 @@ impl Files {
     }
 
     /// The entries of directory `p` (normalized, under the layer) in the
-    /// program's view: the layer's; with `below`, also those below it
-    /// doesn't cover, and what's mounted right under `p`. Not a recorded
-    /// read (the caller's walk recorded reaching `p`; listing it below is
-    /// recorded when it's opened).
+    /// program's view: the layer's, and with `below` also those below that
+    /// it doesn't cover and what's mounted right under `p`. Not a recorded
+    /// read: the caller's walk recorded reaching `p`, and listing it below
+    /// is recorded when it's opened.
     fn entries(&self, p: &[u8], below: bool) -> Vec<(Vec<u8>, &'static dyn FileSystem, usize)> {
         let layer = self.layer();
         let mut out: Vec<(Vec<u8>, &'static dyn FileSystem, usize)> = Vec::new();
@@ -434,8 +432,8 @@ impl Files {
         out
     }
 
-    /// For a layer's directory (`node` at `p`), the directory below it
-    /// whose entries show through, if any: file system, node, its path.
+    /// For a layer's directory (`node` at `p`), the directory below whose
+    /// entries show through, if any: file system, node and path there.
     fn shows_through(
         &self,
         r: &Resolved,
@@ -448,8 +446,9 @@ impl Files {
         self.below(p).filter(|(fs, n, _)| is_dir(&fs.stat(*n)))
     }
 
-    /// Opens directory `node` at walked path `w` for listing: a layer's
-    /// directory with one below it lists both (and reads the one below).
+    /// Opens directory `node` at walked path `w` for listing, if it is a
+    /// layer's directory with one below: the listing merges both, and
+    /// reading the one below is recorded. `None` otherwise.
     pub(super) fn open_dir(
         &self,
         w: &Walked,

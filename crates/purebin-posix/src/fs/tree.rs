@@ -1,7 +1,7 @@
 //! [`Tree`]: an immutable tree of files, directories and links, as a
-//! value. Nothing changes a tree: an update returns a
-//! new one that shares every directory and file it didn't touch, so a
-//! clone is O(1) and an update O(depth).
+//! value. Nothing changes a tree: an update returns a new one that shares
+//! every directory and file it didn't touch, so a clone is O(1) and an
+//! update O(depth).
 //!
 //! ```ignore
 //! let t1 = purebin_posix::fs::Tree::empty().file("/src/a.txt", b"alpha\n");
@@ -10,47 +10,46 @@
 //! files.mount("/data", t2);                     // an input of a program
 //! ```
 //!
-//! A tree's [`hash`](Tree::hash) is a SHA-256 over its contents (a
-//! Merkle tree: each directory's over its sorted entries), computed when
-//! first asked and kept in each node: equal contents, equal hash, however
-//! they were built.
+//! A tree's [`hash`](Tree::hash) is a SHA-256 over its contents. It's a
+//! Merkle tree: each directory's hash is over its sorted entries. Hashes
+//! are computed when first asked for and kept in each node. Equal
+//! contents give an equal hash, however they were built.
 //!
-//! A tree is a directory, a file, a symbolic link or nothing, by what
-//! its root holds: [`at`](Tree::at) gives the tree at a path of another,
+//! A tree is a directory, a file, a symbolic link or nothing, by what its
+//! root holds. [`at`](Tree::at) gives the tree at a path of another,
 //! whatever is there. [`Tree::empty`] and the updates make directories.
 //!
 //! Every tree has an [`identity`](Tree::identity), which says what it
-//! holds: `sha256:<hex>`, its hash, or for a *named* tree
-//! ([`Tree::named`]) `name:<name>`, and `name:<name>/<path>` for the tree
-//! at a path of it, or for an [`overlay`](Tree::overlay)
-//! `overlay:<hex>`, made of its two trees' identities (no contents
-//! needed: the same whether the runs behind them executed or hit). A named tree's identities are known before its
-//! contents are here (a store path's tree, before it's fetched), and an
-//! empty tree can stand for a value (the world, what a server serves).
-//! Read tracking records named trees' identities
-//! ([`Reads`](super::Reads)); several identities for the same contents
-//! only cost a cache miss.
+//! holds: its hash, or for a *named* tree ([`Tree::named`]) its name, and
+//! the name and the path for the tree at a path of it. An
+//! [`overlay`](Tree::overlay)'s is made of its two trees' identities, so
+//! it's the same whether the runs behind them executed or hit. A named
+//! tree's identities are known before its contents are here (a store
+//! path's tree, before it's fetched), and an empty named tree can stand
+//! for a value (the world, what a server serves). Read tracking records
+//! named trees' identities ([`Reads`](super::Reads)). Several identities
+//! for the same contents only cost a cache miss.
 //!
 //! A directory may be here only by its hash, its entries listed on the
-//! first look inside ([`Listing`], [`Tree::listed`]: a host directory's
-//! tree, which the host hashes): its hash is the same as if its entries
-//! were here, and checked against them when they come.
+//! first look inside ([`Listing`], [`Tree::listed`]). A host directory's
+//! tree is one: the host hashes it. Its hash is the same as if its
+//! entries were here, and is checked against them when they come.
 //!
-//! A whole tree may come later ([`Tree::stored`]: a run's output the
-//! action cache has by its hash): until [`here`](Tree::here) says it's
+//! A whole tree may come later ([`Tree::stored`]), e.g. a run's output
+//! the action cache has by its hash. Until [`here`](Tree::here) says it's
 //! here, it has no contents to look at, and the tree at a path of it, or
 //! an overlay over or under it, comes later too. A run waits for its
 //! inputs to be here before it decides.
 //!
-//! A file may be here only by its hash and size, its bytes fetched when
-//! a program opens it ([`Fetch`]: a tree read from the action cache):
-//! its hash is the same as if its bytes were here, and opening it waits
-//! for them ([`FileSystem::fetch`]).
+//! A file may be here only by its hash and size, its bytes fetched when a
+//! program opens it ([`Fetch`]), e.g. in a tree read from the action
+//! cache. Its hash is the same as if its bytes were here, and opening it
+//! waits for them ([`FileSystem::fetch`]).
 //!
 //! File contents are [`Bytes`]: embedded, or frames shared with whoever
 //! else holds them (the layer a run wrote them in, a program mapping
-//! them), freed with the last. A tree is looked at through a view
-//! ([`Tree::view`], a [`TreeFs`]): a variable makes one per tree it shows
+//! them), freed with the last holder. A tree is looked at through a view
+//! ([`Tree::view`], a [`TreeFs`]). A variable makes one per tree it shows
 //! and frees it once the next is shown and the kernel is idle.
 
 use alloc::borrow::Cow;
@@ -68,42 +67,38 @@ use purebin_machine::{Bytes, clock, hash};
 use super::{Access, DT_DIR, DT_LNK, DT_REG, FileSystem, Path, join, put_listing};
 use crate::fd::{OpenFile, S_IFDIR, S_IFLNK, S_IFREG, Stat, copy_at};
 
-/// An immutable tree of files, directories and links: an update returns
-/// a new tree sharing everything it didn't touch; cloning shares it.
+/// An immutable tree of files, directories and links, as a value.
 #[derive(Clone)]
 pub struct Tree {
-    /// What it holds: `None`, nothing (if it isn't to come later).
+    /// `None` is nothing, unless the contents come later.
     root: Option<Entry>,
-    /// What its identity is made of.
     id: Id,
-    /// If its contents come later: how, and once here.
     later: Option<Rc<Later>>,
 }
 
 /// Where a tree's contents come from when they come later
-/// ([`Tree::stored`]: a run's output the action cache has by its hash).
+/// ([`Tree::stored`]).
 pub trait Load {
-    /// The tree, once here; else asks for it: `Err(Some(key))`, what
-    /// [`thread::wake`](purebin_machine::thread::wake) is called with
-    /// when it comes, or `Err(None)` if it can't be had.
+    /// The tree, once here; else asks for it. `Err(Some(key))` gives the
+    /// key [`thread::wake`](purebin_machine::thread::wake) is called with
+    /// when it comes; `Err(None)` means it can't be had.
     fn load(&self) -> Result<Tree, Option<u64>>;
 
-    /// The hash of the tree at `path` (normalized) of the tree it
-    /// loads, as [`load`](Self::load) answers; by default from the
-    /// tree loaded (a store may know it without the contents). Asked
-    /// again once answered, it answers at once (kept).
+    /// The hash of the tree at `path` (normalized) of the tree it loads,
+    /// answering as [`load`](Self::load) does. By default it's computed
+    /// from the tree loaded; a store may know it without the contents.
+    /// Once it has answered, it answers at once when asked again.
     fn hash_at(&self, path: &[u8]) -> Result<[u8; 32], Option<u64>> {
         Ok(self.load()?.at_bytes(path).hash())
     }
 }
 
-/// Contents to come ([`Tree::here`]), and what they are once here; its
+/// Contents to come ([`Tree::here`]), what they are once here, and their
 /// hash once known ([`Tree::identified`]).
 struct Later {
     how: How,
     got: OnceCell<Option<Entry>>,
     hash: OnceCell<[u8; 32]>,
-    /// Its [`version`](Tree::version), once computed.
     version: OnceCell<[u8; 32]>,
 }
 
@@ -126,7 +121,7 @@ impl Later {
         }))
     }
 
-    /// True if it's `other` or comes the same way (from the same).
+    /// True if it's `other` or comes the same way from the same trees.
     fn same(&self, other: &Later) -> bool {
         ptr::eq(self, other)
             || match (&self.how, &other.how) {
@@ -142,7 +137,6 @@ impl Later {
 enum Id {
     /// Its hash.
     Merkle,
-    /// A name ([`Tree::named`]).
     Named(Rc<Named>),
     /// The two trees an [`overlay`](Tree::overlay) put together.
     Overlay(Rc<Overlay>),
@@ -150,7 +144,7 @@ enum Id {
 
 struct Named {
     name: Rc<str>,
-    /// Its hash, once computed (a named tree's [`hash`](Tree::hash)).
+    /// The named tree's [`hash`](Tree::hash), once computed.
     hash: OnceCell<[u8; 32]>,
 }
 
@@ -166,14 +160,14 @@ impl Named {
 struct Overlay {
     lower: Tree,
     upper: Tree,
-    /// Its identity, once computed.
     id: OnceCell<String>,
 }
 
 #[derive(Default)]
 struct Dir {
     entries: BTreeMap<Rc<[u8]>, Entry>,
-    /// A listed directory's: its entries, listed on the first look.
+    /// Only a listed directory has it: its entries, listed on the first
+    /// look.
     listed: Option<Unlisted>,
     hash: OnceCell<[u8; 32]>,
 }
@@ -181,24 +175,25 @@ struct Dir {
 struct File {
     bytes: OnceCell<Bytes>,
     size: usize,
-    /// A fetched file's: where its bytes come from, and their SHA-256.
+    /// Only a fetched file has it: where its bytes come from, and their
+    /// SHA-256.
     fetch: Option<(Rc<dyn Fetch>, [u8; 32])>,
     hash: OnceCell<[u8; 32]>,
 }
 
 /// Where a file's bytes come from when a tree has it only by hash and
-/// size ([`TreeBuilder::file_fetched`]; the action cache's trees): asked
-/// when a program opens the file.
+/// size ([`TreeBuilder::file_fetched`]), as the action cache's trees do.
+/// Asked when a program opens the file.
 pub trait Fetch {
-    /// The bytes, once here; else asks for them: `Err(Some(key))`, what
-    /// [`thread::wake`](purebin_machine::thread::wake) is called with when
-    /// they come, or `Err(None)` if they can't be had.
+    /// The bytes, once here; else asks for them. `Err(Some(key))` gives
+    /// the key [`thread::wake`](purebin_machine::thread::wake) is called
+    /// with when they come; `Err(None)` means they can't be had.
     fn get(&self) -> Result<Bytes, Option<u64>>;
 
-    /// Where a store already holds the bytes, as the store that made this
-    /// fetch names it (the action cache: its pack and the offset in it),
-    /// if one does: a tree holding the file is stored again by this
-    /// reference, without the bytes ([`FileSystem::stored_at`]).
+    /// Where a store already holds the bytes, if one does, in the terms
+    /// of the store that made this fetch (for the action cache, its pack
+    /// and the offset in it). A tree holding the file is stored again by
+    /// this reference, without the bytes ([`FileSystem::stored_at`]).
     fn stored_at(&self) -> Option<Vec<u8>> {
         None
     }
@@ -225,7 +220,7 @@ pub enum Listed {
     Link(Rc<[u8]>),
 }
 
-/// A directory known by its hash: its entries once listed.
+/// A directory known by its hash, and its entries once listed.
 struct Unlisted {
     listing: Rc<dyn Listing>,
     path: Vec<u8>,
@@ -287,14 +282,13 @@ impl File {
         }
     }
 
-    /// Its contents; empty for a fetched file's not here yet (see
-    /// [`here`](Self::here)).
+    /// Empty for a fetched file whose bytes aren't here yet.
     fn bytes(&self) -> Bytes {
         self.here().unwrap_or(Bytes::EMPTY)
     }
 
-    /// Asks for a fetched file's bytes unless they're here: what
-    /// [`Fetch::get`] says.
+    /// Asks for a fetched file's bytes unless they're here, answering as
+    /// [`Fetch::get`] does.
     fn fetch(&self) -> Result<(), Option<u64>> {
         match &self.fetch {
             Some((f, _)) if self.bytes.get().is_none() => {
@@ -306,12 +300,12 @@ impl File {
         }
     }
 
-    /// Its contents, if here (a fetched file's once fetched).
+    /// Its contents, if here.
     fn here(&self) -> Option<Bytes> {
         self.fetch().ok().and_then(|()| self.bytes.get().cloned())
     }
 
-    /// Its bytes' SHA-256 (a fetched file's known without them).
+    /// Its bytes' SHA-256, known without them for a fetched file.
     fn sha(&self) -> [u8; 32] {
         match &self.fetch {
             Some((_, sha)) => *sha,
@@ -353,8 +347,8 @@ impl Entry {
         }
     }
 
-    /// Its hash if known without reading or hashing anything (a
-    /// directory's once computed or listed, a fetched file's, a link's).
+    /// Its hash if known without reading or hashing anything: a
+    /// directory's once computed or listed, a fetched file's, a link's.
     fn known_hash(&self) -> Option<[u8; 32]> {
         match self {
             Entry::Dir(d) => d.hash.get().copied(),
@@ -363,7 +357,7 @@ impl Entry {
         }
     }
 
-    /// True if it is `other`, or holds the same (by known hashes).
+    /// True if it is `other`, or holds the same by known hashes.
     fn identical(&self, other: &Entry) -> bool {
         self.same(other)
             || self
@@ -382,12 +376,11 @@ impl Entry {
 }
 
 impl Dir {
-    /// What is at `name` in it.
     fn get(&self, name: &Rc<[u8]>) -> Option<Entry> {
         self.entries().get(name).cloned()
     }
 
-    /// Everything in it (a listed directory's: listed now, unless it was).
+    /// Everything in it. A listed directory is listed now, unless it was.
     fn entries(&self) -> Cow<'_, BTreeMap<Rc<[u8]>, Entry>> {
         match &self.listed {
             None => Cow::Borrowed(&self.entries),
@@ -402,13 +395,13 @@ impl Dir {
     }
 }
 
-/// The hash of nothing (a path where nothing is): not an empty
-/// directory's.
+/// The hash of nothing (a path where nothing is), which differs from an
+/// empty directory's.
 fn nothing_hash() -> [u8; 32] {
     sha256(b"n\0")
 }
 
-/// A directory's hash: of its entries, sorted by name.
+/// A directory's hash, over its entries sorted by name.
 fn hash_entries(entries: &BTreeMap<Rc<[u8]>, Entry>) -> [u8; 32] {
     let mut h = Sha256::new();
     h.update(b"d\0");
@@ -420,7 +413,8 @@ fn hash_entries(entries: &BTreeMap<Rc<[u8]>, Entry>) -> [u8; 32] {
     h.finish()
 }
 
-/// `path`'s components, normalized; panics on a bad path (a harness's).
+/// `path`'s components, normalized. Panics on a bad path: it's a
+/// harness's.
 fn components(path: &[u8]) -> Vec<Rc<[u8]>> {
     let p = Path::parse(path).unwrap_or_else(|_| panic!("tree: path too long"));
     p.as_bytes()
@@ -430,8 +424,9 @@ fn components(path: &[u8]) -> Vec<Rc<[u8]>> {
         .collect()
 }
 
-/// `dir` with `entry` at `path` (`None`: removed), directories made as
-/// needed: the directories along the path are new, everything else shared.
+/// `dir` with `entry` at `path`, or without it for `None`. Directories
+/// are made as needed; those along the path are new, everything else is
+/// shared.
 fn put(dir: &Dir, path: &[Rc<[u8]>], entry: Option<Entry>) -> Dir {
     let mut entries = dir.entries().into_owned();
     match path {
@@ -484,9 +479,9 @@ impl Tree {
         }
     }
 
-    /// The tree whose hash is `hash`, its contents brought by `load`
-    /// when something asks ([`here`](Self::here)): until then it has none
-    /// to look at (a run's output the action cache has stored).
+    /// The tree whose hash is `hash`, its contents brought by `load` when
+    /// something asks ([`here`](Self::here)). Until then it has none to
+    /// look at. E.g. a run's output the action cache has stored.
     pub fn stored(hash: [u8; 32], load: Rc<dyn Load>) -> Tree {
         Tree {
             root: None,
@@ -495,9 +490,10 @@ impl Tree {
         }
     }
 
-    /// Its contents, if here: asks for them if they come later and
-    /// aren't yet (`Err(Some(key))`, woken when they come; `Err(None)`:
-    /// they can't be had). Until then it looks like nothing.
+    /// `Ok` if its contents are here. If they come later and aren't here
+    /// yet, asks for them: `Err(Some(key))` is woken when they come,
+    /// `Err(None)` means they can't be had. Until then it looks like
+    /// nothing.
     pub fn here(&self) -> Result<(), Option<u64>> {
         let Some(l) = &self.later else { return Ok(()) };
         if l.got.get().is_some() {
@@ -519,10 +515,10 @@ impl Tree {
         Ok(())
     }
 
-    /// Its identity is known ([`identity`](Self::identity)), else asked
-    /// for, as [`here`](Self::here) answers: the tree at a path of a
-    /// stored one by its store's record ([`Load::hash_at`]), without its
-    /// contents; an overlay's once its two trees' are.
+    /// `Ok` if its [`identity`](Self::identity) is known, else asks for
+    /// it, answering as [`here`](Self::here) does. The tree at a path of a
+    /// stored one is identified by its store's record ([`Load::hash_at`]),
+    /// without its contents; an overlay once its two trees are.
     pub fn identified(&self) -> Result<(), Option<u64>> {
         if let Id::Overlay(o) = &self.id {
             o.lower.identified()?;
@@ -544,8 +540,8 @@ impl Tree {
         Ok(())
     }
 
-    /// True if its contents are here, made so if what they come from is
-    /// (nothing is asked for: [`here`](Self::here) asks).
+    /// True if its contents are here, made so if what they come from is.
+    /// Asks for nothing; [`here`](Self::here) asks.
     fn settle(&self) -> bool {
         let Some(l) = &self.later else { return true };
         if l.got.get().is_some() {
@@ -570,18 +566,17 @@ impl Tree {
         true
     }
 
-    /// True if its contents are here (nothing is asked for:
-    /// [`here`](Self::here) asks).
+    /// True if its contents are here. Asks for nothing;
+    /// [`here`](Self::here) asks.
     pub fn is_here(&self) -> bool {
         self.settle()
     }
 
-    /// True if its contents come later and aren't here yet.
     fn pending(&self) -> bool {
         !self.settle()
     }
 
-    /// What it holds (nothing while its contents are to come).
+    /// What it holds; nothing while its contents are to come.
     fn root(&self) -> Option<Entry> {
         match &self.later {
             None => self.root.clone(),
@@ -592,10 +587,10 @@ impl Tree {
         }
     }
 
-    /// Its [`hash`](Self::hash), or while its contents are to come and
-    /// it's unknown, one that stands for how they come (what they come
-    /// from): equal while it's the same tree.
-    /// (Its contents' coming changes nothing.)
+    /// Its [`hash`](Self::hash), or, while its contents are to come and
+    /// the hash is unknown, one that stands for what they come from. It's
+    /// equal while it's the same tree; the contents' arrival doesn't
+    /// change it.
     #[doc(hidden)]
     pub fn version(&self) -> [u8; 32] {
         let Some(l) = self
@@ -625,7 +620,7 @@ impl Tree {
     }
 
     /// Its root directory; an empty one if it's a file, a link or
-    /// nothing (an update starts from there).
+    /// nothing, which is where an update starts.
     fn root_dir(&self) -> Rc<Dir> {
         match &self.root() {
             Some(Entry::Dir(d)) => d.clone(),
@@ -633,13 +628,13 @@ impl Tree {
         }
     }
 
-    /// This tree, named `name`: it's identified by the name
+    /// This tree, named `name`. It's identified by the name
     /// ([`identity`](Self::identity)), and the tree at a path of it
-    /// ([`at`](Self::at)) by the name and the path, not by their
-    /// contents, which needn't be here yet. For contents a name already
-    /// says: a store path's (`/nix/store/<hash>-<name>`), or a value an
-    /// empty tree stands for (the world: `purebin_run::world`).
-    /// An update makes an unnamed tree.
+    /// ([`at`](Self::at)) by the name and the path, not by their contents,
+    /// which needn't be here yet. For contents a name already says: a
+    /// store path's (`/nix/store/<hash>-<name>`), or a value an empty tree
+    /// stands for (the world: `purebin_run::world`). An update makes an
+    /// unnamed tree.
     pub fn named(self, name: impl Into<Rc<str>>) -> Tree {
         Tree {
             root: self.root,
@@ -648,14 +643,14 @@ impl Tree {
         }
     }
 
-    /// True if its paths are told apart by what is there (its own
-    /// identity, its hash, says nothing of them without its contents):
-    /// not a named tree or an overlay.
+    /// True if its paths are told apart by what is there, because its
+    /// identity (its hash) says nothing of them without its contents.
+    /// False for a named tree or an overlay.
     pub(super) fn by_contents(&self) -> bool {
         matches!(self.id, Id::Merkle)
     }
 
-    /// Its name, if it's named ([`named`](Self::named)).
+    /// Its name, if it's [`named`](Self::named).
     pub fn name(&self) -> Option<&Rc<str>> {
         match &self.id {
             Id::Named(n) => Some(&n.name),
@@ -663,11 +658,10 @@ impl Tree {
         }
     }
 
-    /// What it holds, as a value: equal identities, equal contents. A
-    /// named tree's is `name:<name>` (no contents needed); an overlay's
-    /// `overlay:<hex>`, a SHA-256 over its two trees' identities (no
-    /// contents needed either); any other's `sha256:<hex>`, its
-    /// [`hash`](Self::hash).
+    /// What it holds, as a value. A named tree's is `name:<name>`. An
+    /// overlay's is `overlay:<hex>`, a SHA-256 over its two trees'
+    /// identities. Neither needs contents. Any other tree's is
+    /// `sha256:<hex>`, its [`hash`](Self::hash).
     pub fn identity(&self) -> String {
         match &self.id {
             Id::Named(n) => alloc::format!("name:{}", n.name),
@@ -686,11 +680,10 @@ impl Tree {
         }
     }
 
-    /// `root` as the overlay of `lower` and `upper` (what
-    /// [`overlay`](Self::overlay) made of them): `lower` itself if
-    /// `upper` is nothing, or an empty directory over a directory, by its
-    /// identity (an unnamed one: nothing, or of the empty directory's
-    /// hash).
+    /// `root`, which [`overlay`](Self::overlay) made of `lower` and
+    /// `upper`, as their overlay. It's `lower` itself if `upper` is an
+    /// unnamed tree that is nothing, or an unnamed empty directory over a
+    /// directory.
     fn overlaid(lower: Tree, upper: Tree, root: Option<Entry>) -> Tree {
         let empty = |e: &Entry| {
             !lower.pending()
@@ -717,28 +710,31 @@ impl Tree {
         }
     }
 
-    /// The tree at `path` of it (relative to its root, or absolute; `""`:
-    /// itself), whatever is there: a directory, a file, a link, or
-    /// nothing (shared, not copied; links aren't followed). Of a named
-    /// tree, named by the name and the path (`<name>/<path>`), whether
-    /// its contents are here or not. Of an overlay, by the upper tree
-    /// along the path: nothing if it has a file or a link above `path`;
-    /// the lower's tree at `path` (identity and all) if it has nothing
-    /// there; its own if it has a file or a link there; the overlay of
-    /// both trees at `path` if it has a directory there.
+    /// The tree at `path` of it, whatever is there. `path` is relative to
+    /// its root or absolute; `""` is itself. The result is shared, not
+    /// copied, and links aren't followed.
+    ///
+    /// Of a named tree, it's named by the name and the path
+    /// (`<name>/<path>`), whether its contents are here or not. Of an
+    /// overlay, it's decided by the upper tree along the path. If the upper
+    /// tree has a file or a link above `path`, it's nothing. If it has
+    /// nothing there, it's the lower's tree at `path`, identity and all. If
+    /// it has a file or a link there, it's the upper's. If it has a
+    /// directory there, it's the overlay of both trees at `path`.
     pub fn at(&self, path: &str) -> Tree {
         self.at_bytes(path.as_bytes())
     }
 
-    /// [`at`](Self::at) a path of bytes.
+    /// [`at`](Self::at), for a path of bytes.
     pub(super) fn at_bytes(&self, path: &[u8]) -> Tree {
         let path = Path::parse(path).unwrap_or_else(|_| panic!("tree: path too long"));
         let p = path.as_bytes();
         match &self.id {
             _ if p.is_empty() => self.clone(),
-            // Its contents to come (or come): so is the tree at the path,
-            // an unnamed one (a named tree is never to come); of an
-            // overlay whose upper tree is here, by the upper tree (below).
+            // Its contents come later (or came), so does the tree at the
+            // path, an unnamed one (a named tree never comes later). An
+            // overlay whose upper tree is here goes by the upper tree
+            // (below).
             _ if self.later.is_some()
                 && !matches!(&self.id, Id::Overlay(o) if !o.upper.pending()) =>
             {
@@ -804,9 +800,9 @@ impl Tree {
         Tree::of(Rc::new(put(&self.root_dir(), &parts, entry)))
     }
 
-    /// This tree with a file at `path` holding `bytes`; directories on
-    /// the way are made (an update of a file, a link or nothing starts
-    /// from an empty directory).
+    /// This tree with a file at `path` holding `bytes`. Directories on the
+    /// way are made. An update of a file, a link or nothing starts from an
+    /// empty directory.
     pub fn file(&self, path: &str, bytes: &'static [u8]) -> Tree {
         self.file_bytes(path, Bytes::from_static(bytes))
     }
@@ -816,7 +812,8 @@ impl Tree {
         self.with(path, Some(Entry::File(Rc::new(File::of(bytes)))))
     }
 
-    /// This tree with an empty directory at `path` (what was there goes).
+    /// This tree with an empty directory at `path`, replacing what was
+    /// there.
     pub fn dir(&self, path: &str) -> Tree {
         self.with(path, Some(Entry::Dir(Rc::new(Dir::default()))))
     }
@@ -826,8 +823,8 @@ impl Tree {
         self.with(path, Some(Entry::Link(Rc::from(target.as_ref()))))
     }
 
-    /// This tree without what is at `path` (a directory with everything
-    /// in it).
+    /// This tree without what is at `path`; a directory goes with
+    /// everything in it.
     pub fn remove(&self, path: &str) -> Tree {
         self.with(path, None)
     }
@@ -841,9 +838,9 @@ impl Tree {
         Some(cur)
     }
 
-    /// What is at `path` (links aren't followed); `None` for a file
-    /// whose bytes aren't here yet ([`Fetch`]: they're asked for; a
-    /// program's open waits for them, this can't).
+    /// What is at `path`; links aren't followed. `None` for a file whose
+    /// bytes aren't here yet ([`Fetch`]): they're asked for, but unlike a
+    /// program's open, this can't wait for them.
     pub fn get(&self, path: &str) -> Option<Item> {
         Some(match self.entry(path.as_bytes())? {
             Entry::Dir(_) => Item::Dir,
@@ -860,8 +857,8 @@ impl Tree {
         })
     }
 
-    /// The contents of the file at `path`, if there is one (links aren't
-    /// followed).
+    /// The contents of the file at `path`, if there is one. Links aren't
+    /// followed.
     pub fn read(&self, path: &str) -> Option<Bytes> {
         match self.get(path)? {
             Item::File { bytes, .. } => Some(bytes),
@@ -869,8 +866,8 @@ impl Tree {
         }
     }
 
-    /// True if it is `other` (the same root and name, not equal contents;
-    /// of trees to come, coming the same way).
+    /// True if it is `other`: the same root and name, not merely equal
+    /// contents. Trees to come are the same if they come the same way.
     pub fn is(&self, other: &Tree) -> bool {
         let same = match (&self.later, &other.later) {
             (Some(a), Some(b)) => a.same(b),
@@ -884,8 +881,8 @@ impl Tree {
     }
 
     /// True if both trees hold the same node at `path`: shared, not a copy
-    /// (an update shares what it didn't touch); of trees to come, if they
-    /// are the same ([`is`](Self::is)).
+    /// (an update shares what it didn't touch). Trees to come must be the
+    /// same tree ([`is`](Self::is)).
     pub fn same_node(&self, other: &Tree, path: &str) -> bool {
         if self.pending() || other.pending() {
             return self.is(other);
@@ -896,13 +893,12 @@ impl Tree {
         }
     }
 
-    /// The length of the shortest leading part of relative `path` (whole
-    /// components; 0: the root) at which this tree and `other` hold the
-    /// same thing (shared, or by known hashes: nothing is hashed or read
-    /// but the directories along the path; or nothing in either), if there
-    /// is one: everything
-    /// at and under it is the same in both. `None` for trees named
-    /// differently (what they identify differs).
+    /// The length of the shortest leading part of relative `path`, in
+    /// whole components (0 is the root), at which this tree and `other`
+    /// hold the same thing, so everything at and under it is the same in
+    /// both. The same is shared, equal by known hashes, or nothing in
+    /// either; only the directories along the path are read. `None` if
+    /// there's no such part, or for trees named differently.
     pub(super) fn same_from(&self, other: &Tree, path: &[u8]) -> Option<usize> {
         if self.name() != other.name() {
             return None;
@@ -940,13 +936,12 @@ impl Tree {
         }
     }
 
-    /// A SHA-256 over its contents (each directory's over its sorted
-    /// entries; kept in each node once computed): equal contents, equal
-    /// hash, however the trees were built; nothing's is a constant of
-    /// its own. A named tree's is over its name: the same before its
-    /// contents are here and after; a stored one's known before
-    /// ([`stored`](Self::stored)). Panics for another tree whose
-    /// contents are to come.
+    /// A SHA-256 over its contents. Nothing's is a constant of its own. A
+    /// named tree's is over its name, so it's the same before its contents
+    /// are here and after. A stored tree's is known before
+    /// ([`stored`](Self::stored)), and so is the tree at a path of one once
+    /// its store has answered ([`identified`](Self::identified)). Panics
+    /// for any other tree whose contents are to come.
     pub fn hash(&self) -> [u8; 32] {
         if let Some(l) = &self.later {
             if let How::Stored(hash, _) = &l.how {
@@ -956,7 +951,7 @@ impl Tree {
                 return *hash;
             }
             // The tree at a path of a stored one: its store knows, once
-            // asked ([`identified`](Self::identified)).
+            // asked (`identified`).
             if let How::At(t, p) = &l.how
                 && let Some(How::Stored(_, load)) = t.later.as_ref().map(|l| &l.how)
                 && !self.settle()
@@ -982,8 +977,9 @@ impl Tree {
         }
     }
 
-    /// Everything in `fs` as a tree: files, directories, links; the files' bytes shared, not copied. A
-    /// name that isn't UTF-8 has its bad bytes replaced (U+FFFD).
+    /// Everything in `fs` as a tree: files, directories, links. The files'
+    /// bytes are shared, not copied. A name that isn't UTF-8 has its bad
+    /// bytes replaced (U+FFFD).
     pub fn from_fs(fs: &'static dyn FileSystem) -> Tree {
         let mut b = TreeBuilder::new();
         for (path, node) in super::walk(fs) {
@@ -1012,10 +1008,10 @@ impl Tree {
         b.finish()
     }
 
-    /// Everything in it, parents before what's in them: each path
-    /// (absolute) and what is there (each file fetched ([`Fetch`]); one
-    /// that can't be yet as empty). Paths alone: [`files`](Self::files).
-    /// Of a file or a link: nothing (no path is in it but its root).
+    /// Each absolute path in it and what is there, parents first. Each
+    /// file is fetched ([`Fetch`]); one that can't be yet is empty. Paths
+    /// alone: [`files`](Self::files). A file or a link has no path but its
+    /// root, so it gives nothing.
     pub fn walk(&self) -> Vec<(String, Item)> {
         fn go(d: &Dir, at: &str, out: &mut Vec<(String, Item)>) {
             for (name, e) in d.entries().iter() {
@@ -1035,17 +1031,16 @@ impl Tree {
         out
     }
 
-    /// True if something is at `path` (nothing fetched).
+    /// True if something is at `path`. Nothing is fetched.
     pub fn contains(&self, path: &str) -> bool {
         self.entry(path.as_bytes()).is_some()
     }
 
-    /// `upper` over this tree, path by path, nothing fetched: where only
-    /// one has something, that; where both have a directory, the two
-    /// overlaid; anything else in both, `upper`'s, whole. What neither
-    /// overlaps is shared. Its identity is made of the two trees'
-    /// ([`identity`](Self::identity)), but over an empty directory or
-    /// nothing it's this tree itself.
+    /// `upper` over this tree, path by path, with nothing fetched. Where
+    /// both have a directory, the two are overlaid; anything else in both
+    /// is `upper`'s, whole. The rest is shared. Its identity is made of the
+    /// two trees' ([`identity`](Self::identity)), but with an empty
+    /// directory or nothing as `upper` it's this tree itself.
     pub fn overlay(&self, upper: &Tree) -> Tree {
         if self.pending() || upper.pending() {
             return Tree::overlaid(self.clone(), upper.clone(), None);
@@ -1073,9 +1068,9 @@ impl Tree {
         Tree::overlaid(self.clone(), upper.clone(), root)
     }
 
-    /// The paths of its regular files (absolute, sorted), without fetching
-    /// them (unlike [`walk`](Self::walk)): a directory known by its hash is
-    /// listed, a file's bytes stay where they are.
+    /// The paths of its regular files (absolute, sorted). Unlike
+    /// [`walk`](Self::walk), it fetches no file's bytes; a directory known
+    /// by its hash is listed.
     pub fn files(&self) -> Vec<String> {
         fn go(d: &Dir, at: &str, out: &mut Vec<String>) {
             for (name, e) in d.entries().iter() {
@@ -1092,11 +1087,11 @@ impl Tree {
         out
     }
 
-    /// This tree as a file system of its own, freed when dropped (to look
-    /// at it: `lookup`, `contents`, [`walk`](super::walk)). Files opened
-    /// from it stay readable after it goes.
-    /// Its root is node 0, whatever its kind; of nothing, every lookup
-    /// is `ENOENT` (also of a tree whose contents aren't here yet).
+    /// This tree as a file system of its own, to look at it (`lookup`,
+    /// `contents`, [`walk`](super::walk)). It's freed when dropped, but
+    /// files opened from it stay readable after it goes. Its root is node
+    /// 0, whatever its kind. If the tree is nothing, or its contents
+    /// aren't here yet, every lookup is `ENOENT`.
     pub fn view(&self) -> TreeFs {
         let root = self.root();
         let nothing = root.is_none();
@@ -1110,9 +1105,9 @@ impl Tree {
     }
 }
 
-/// Builds a tree with many entries at once (a store path, a run's
-/// output): directories are mutable while it builds, so adding an entry
-/// doesn't copy its directory, and [`finish`](Self::finish) freezes them.
+/// Builds a tree with many entries at once, such as a store path or a
+/// run's output. Directories are mutable while it builds, so adding an
+/// entry doesn't copy its directory; [`finish`](Self::finish) freezes them.
 #[derive(Default)]
 pub struct TreeBuilder {
     root: BuildDir,
@@ -1129,8 +1124,8 @@ enum Build {
 }
 
 impl BuildDir {
-    /// The directory `name` in it, made if missing (a frozen one, from a
-    /// [`merge`](TreeBuilder::merge), is opened up: its entries shared).
+    /// The directory `name` in it, made if missing. A frozen one, from a
+    /// [`merge`](TreeBuilder::merge), is opened up, its entries shared.
     fn sub(&mut self, name: &Rc<[u8]>) -> &mut BuildDir {
         let slot = self
             .entries
@@ -1179,7 +1174,8 @@ impl TreeBuilder {
         TreeBuilder::default()
     }
 
-    /// Where `path`'s last component goes, its parents made.
+    /// Puts `b` at `path`, its parents made; `None` makes a directory,
+    /// kept if there.
     fn put(&mut self, path: &str, b: Option<Build>) {
         let parts = components(path.as_bytes());
         let Some((last, dirs)) = parts.split_last() else {
@@ -1195,7 +1191,7 @@ impl TreeBuilder {
         }
     }
 
-    /// A file at `path` holding `bytes` (shared).
+    /// A file at `path` holding `bytes`, shared.
     pub fn file_bytes(&mut self, path: &str, bytes: Bytes) {
         self.put(
             path,
@@ -1204,8 +1200,8 @@ impl TreeBuilder {
     }
 
     /// A file at `path` of `size` bytes whose SHA-256 is `sha`, its bytes
-    /// from `fetch` when a program opens it (the same tree, and hash, as
-    /// with them here).
+    /// from `fetch` when a program opens it. The tree and its hash are the
+    /// same as with the bytes here.
     pub fn file_fetched(&mut self, path: &str, size: usize, sha: [u8; 32], fetch: Rc<dyn Fetch>) {
         let f = File {
             bytes: OnceCell::new(),
@@ -1216,21 +1212,22 @@ impl TreeBuilder {
         self.put(path, Some(Build::Done(Entry::File(Rc::new(f)))));
     }
 
-    /// A directory at `path` (kept, with what's in it, if there is one).
+    /// A directory at `path`. One already there is kept, with what's in
+    /// it.
     pub fn dir(&mut self, path: &str) {
         self.put(path, None);
     }
 
-    /// `tree` at `path`, whatever its kind (shared, not copied); of
-    /// nothing, nothing.
+    /// `tree` at `path`, whatever its kind, shared, not copied. Nothing
+    /// adds nothing.
     pub fn tree(&mut self, path: &str, tree: Tree) {
         if let Some(e) = tree.root() {
             self.put(path, Some(Build::Done(e)));
         }
     }
 
-    /// What is at `at` in `from` (a file not fetched yet stays so), at
-    /// `path`, shared; false if nothing is there.
+    /// What is at `at` in `from`, shared, at `path`. A file not fetched
+    /// yet stays so. False if nothing is there.
     pub(crate) fn entry_of(&mut self, path: &str, from: &Tree, at: &[u8]) -> bool {
         let Some(e) = from.entry(at) else {
             return false;
@@ -1244,8 +1241,8 @@ impl TreeBuilder {
         self.put(path, Some(Build::Done(Entry::Link(Rc::from(target)))));
     }
 
-    /// Everything at the top of `tree` at the top of this one, shared
-    /// (directories of the same name are merged).
+    /// Everything at the top of `tree` at the top of this one, shared.
+    /// Directories of the same name are merged.
     pub fn merge(&mut self, tree: &Tree) {
         for (name, e) in tree.root_dir().entries().iter() {
             match (e, self.root.entries.get(name)) {
@@ -1271,14 +1268,14 @@ impl TreeBuilder {
     }
 }
 
-/// A tree as a file system ([`Tree::view`]): a node is an entry reached
+/// A tree as a file system ([`Tree::view`]). A node is an entry reached
 /// from a parent by a name, numbered as first looked up. Its open files
 /// share its state, so they outlive it.
 pub struct TreeFs(Rc<View>);
 
 struct View {
     dev: u64,
-    /// Its tree is nothing: no node 0.
+    /// The tree is nothing, so there's no node 0.
     nothing: bool,
     /// Each node's entry and its parent's node; node 0 is the root.
     nodes: RefCell<Vec<(Entry, usize)>>,
@@ -1286,7 +1283,7 @@ struct View {
 }
 
 impl View {
-    /// The node of `name` in directory `parent` (`entry`).
+    /// The node of `name`, holding `entry`, in directory `parent`.
     fn node(&self, parent: usize, name: &Rc<[u8]>, entry: &Entry) -> usize {
         if let Some(&n) = self.index.borrow().get(&(parent, name.clone())) {
             return n;
@@ -1304,7 +1301,7 @@ impl View {
 
     fn stat_node(&self, node: usize) -> Stat {
         let (mode, size, nlink) = match self.entry(node) {
-            // As a `Ram` says (writes fail with `EROFS` all the same).
+            // The modes a `Ram` reports, though writes fail with `EROFS`.
             Entry::Dir(_) => (S_IFDIR | 0o755, 4096, 2),
             Entry::File(f) => (S_IFREG | 0o755, f.size, 1),
             Entry::Link(target) => (S_IFLNK | 0o777, target.len(), 1),
@@ -1385,7 +1382,6 @@ impl FileSystem for TreeFs {
     }
 }
 
-/// An open file or directory of a [`TreeFs`].
 struct TreeFile {
     view: Rc<View>,
     node: usize,

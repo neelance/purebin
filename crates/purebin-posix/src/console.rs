@@ -1,9 +1,9 @@
-//! The console without a file descriptor table: fd 1 is stdout (the UART,
-//! QEMU stdout) and fd 2 is stderr (the second UART, QEMU stderr), known by
-//! number; every other fd is `EBADF`. For programs that only print. A
-//! program that opens files, reads stdin, or redirects fd 1 (`dup2`) needs
-//! [`purebin_posix::fd`](crate::fd) instead, whose handlers also write to the
-//! console.
+//! The console without a file descriptor table, for programs that only
+//! print. fd 1 is stdout (the UART, QEMU stdout) and fd 2 is stderr (the
+//! second UART, QEMU stderr), known by number; every other fd is `EBADF`.
+//! A program that opens files, reads stdin or redirects fd 1 (`dup2`)
+//! needs [`purebin_posix::fd`](crate::fd) instead, whose handlers also
+//! write to the console.
 //!
 //! Also here: stubs that don't need a table (`ioctl`, `ppoll`).
 
@@ -11,7 +11,6 @@ use purebin_machine::args::{FdNum, UserPtr};
 use purebin_machine::syscall::{Ctx, Errno, SysResult};
 use purebin_machine::{console, handler, uart};
 
-/// Writes `bytes` to the console stream for `fd` (1 or 2); `EBADF` for others.
 fn console_write(fd: FdNum, bytes: &[u8]) -> Result<usize, Errno> {
     match fd.0 {
         1 => uart::write_bytes(bytes),
@@ -50,8 +49,8 @@ handler! {
 
 handler! {
     /// `ioctl(fd, request, arg)`. Shortcut: nothing is a terminal, so every
-    /// request fails with `ENOTTY`. libc then treats stdout as a pipe (full
-    /// buffering).
+    /// request fails with `ENOTTY`. libc then treats stdout as a pipe, fully
+    /// buffered.
     pub fn ioctl_not_a_tty(_ctx) -> SysResult {
         Err(Errno::ENOTTY)
     }
@@ -68,7 +67,7 @@ pub struct PollFd {
 
 handler! {
     /// `ppoll(fds, nfds, timeout, sigmask, sigsetsize)`: reports every fd as
-    /// valid but not ready, and returns 0 (as for an expired timeout). Rust's
+    /// valid but not ready, and returns 0, as for an expired timeout. Rust's
     /// runtime uses this at startup to check that fds 0-2 are open.
     /// Shortcut: never blocks.
     pub fn ppoll_none_ready(ctx, fds: UserPtr<PollFd>, nfds: usize) -> SysResult {
@@ -95,8 +94,8 @@ pub struct IoVec {
 const IOV_MAX: usize = 1024;
 
 /// Checks an iovec array before any I/O, like Linux: too many entries or a
-/// negative length is `EINVAL`, an unreadable array `EFAULT`. (The buffers
-/// themselves are only checked as they are used.)
+/// negative length is `EINVAL`, an unreadable array `EFAULT`. The buffers
+/// themselves are checked only as they are used.
 pub fn check_iovecs(ctx: &mut Ctx<'_>, iov: UserPtr<IoVec>, iovcnt: usize) -> Result<(), Errno> {
     if iovcnt > IOV_MAX {
         return Err(Errno::EINVAL);
@@ -110,7 +109,7 @@ pub fn check_iovecs(ctx: &mut Ctx<'_>, iov: UserPtr<IoVec>, iovcnt: usize) -> Re
 }
 
 /// An error after some bytes were transferred becomes a short count, as on
-/// Linux (a program that retries must not repeat the bytes already done).
+/// Linux: a program that retries must not repeat the bytes already done.
 pub fn partial(total: u64, e: Errno) -> SysResult {
     if total > 0 { Ok(total) } else { Err(e) }
 }

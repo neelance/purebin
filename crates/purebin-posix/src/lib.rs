@@ -6,20 +6,20 @@
 //! ```
 //!
 //! Handlers that need state belong to a subsystem instance and are bound to
-//! it: `let fds = purebin_posix::fd::Fds::new(p);` then `p.syscall(nr::READ, fds.read())`
-//! (see [`fd`], [`fs`], [`poll`]). A kernel only contains the subsystems it
-//! creates.
+//! it: `let fds = purebin_posix::fd::Fds::new(p);`, then
+//! `p.syscall(nr::READ, fds.read())` (see [`fd`], [`fs`], [`poll`]). A
+//! kernel contains only the subsystems it creates.
 //!
 //! Why instances, not module singletons: what a handler depends on shows
-//! where it's registered, using a handler *is* using its subsystem (there's
-//! nothing to forget to enable), and two programs can have separate
+//! where it's registered. Using a handler *is* using its subsystem, so
+//! there's nothing to forget to enable. And two programs can have separate
 //! namespaces. Bind handlers to an instance, never to one process's table:
 //! each process gets its own table from its setup function.
 //!
-//! Each module uses only the machine and the modules before it:
-//! [`console`] and [`mem`], then [`fd`], then [`fs`], [`poll`], [`pipe`] and the rest. The
-//! core never names a subsystem, and `fd` never names `fs`: so `fstat` is
-//! a descriptor call in `fd`, and `mmap` of a file is `fd`'s, calling
+//! Each module uses only the machine and the modules before it: [`console`]
+//! and [`mem`], then [`fd`], then [`fs`], [`poll`], [`pipe`] and the rest.
+//! The core never names a subsystem, and `fd` never names `fs`. So `fstat`
+//! is a descriptor call in `fd`, and `mmap` of a file is `fd`'s, calling
 //! `mem`'s anonymous one.
 //!
 //! Each handler documents its shortcuts. When one doesn't fit your program,
@@ -54,10 +54,10 @@ handler! {
 }
 
 handler! {
-    /// Fails with `ENOSYS`, as a Linux kernel without the feature would
-    /// (built without it, or too old). For syscalls programs probe and work
-    /// without, e.g. `io_uring_setup` (libuv then uses epoll and threads).
-    /// Unlike an unregistered syscall, this doesn't stop the kernel, and the
+    /// Fails with `ENOSYS`, as a Linux kernel built without the feature, or
+    /// too old for it, would. For syscalls programs probe and work without,
+    /// e.g. `io_uring_setup`: libuv then uses epoll and threads. Unlike an
+    /// unregistered syscall, this doesn't stop the kernel, and the
     /// registration documents the choice.
     pub fn unavailable(_ctx) -> SysResult {
         Err(Errno::ENOSYS)

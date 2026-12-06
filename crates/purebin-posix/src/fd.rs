@@ -11,20 +11,21 @@
 //!
 //! What a descriptor refers to is an [`OpenFile`]: stdin and the console
 //! (here), files ([`purebin_posix::fs`](crate::fs)), eventfds and epoll
-//! instances ([`purebin_posix::poll`](crate::poll)), or your own type. Several
-//! descriptors can share one open file (after `dup`), and with it the
-//! offset, as on Linux.
+//! instances ([`purebin_posix::poll`](crate::poll)), or your own type.
+//! Several descriptors can share one open file (after `dup`), and with it
+//! the offset, as on Linux.
 //!
-//! [`Fds`] is a subsystem instance: its handlers are bound to it
-//! (`fds.read()` returns a closure that captures it), other subsystems take it as a
-//! dependency (`purebin_posix::fs::Files::new(fds, root)`), and custom handlers can use its
-//! methods ([`get`](Fds::get), [`install`](Fds::install), [`remove`](Fds::remove)). A kernel that
-//! never creates one doesn't contain this module; programs that only print
-//! can use [`purebin_posix::console`](crate::console).
+//! [`Fds`] is a subsystem instance. Its handlers are bound to it
+//! (`fds.read()` returns a closure that captures it). Other subsystems take
+//! it as a dependency (`purebin_posix::fs::Files::new(fds, root)`), and
+//! custom handlers can use its methods ([`get`](Fds::get),
+//! [`install`](Fds::install), [`remove`](Fds::remove)). A kernel that never
+//! creates one doesn't contain this module; programs that only print can
+//! use [`purebin_posix::console`](crate::console).
 //!
 //! A process's table starts as a copy of its parent's
-//! ([`purebin_posix::spawn`](crate::spawn)); `execve` drops the close-on-exec
-//! descriptors.
+//! ([`purebin_posix::spawn`](crate::spawn)). `execve` drops the
+//! close-on-exec descriptors.
 //!
 //! Shortcut: at most [`MAX_FDS`] descriptors.
 
@@ -72,25 +73,27 @@ pub const EPOLLHUP: u32 = 0x10;
 ///
 /// The descriptor layer ([`Open`]) does the rest, the same for every kind:
 /// the access mode (reading a write-only descriptor is `EBADF`), the
-/// offset of [`seekable`](Self::seekable) files, `O_APPEND`, and blocking:
-/// a read or write that can't proceed returns `EAGAIN`, and the layer
-/// either returns that (`O_NONBLOCK`) or blocks until some file's
+/// offset of [`seekable`](Self::seekable) files, `O_APPEND`, and blocking.
+/// A read or write that can't proceed returns `EAGAIN`. The layer either
+/// returns that (`O_NONBLOCK`) or blocks until some file's
 /// [`readiness`](Self::readiness) changes ([`ready_key`]), then runs the
-/// syscall again. Whatever changes a file's readiness wakes `ready_key`.
+/// syscall again.
 pub trait OpenFile: Any {
     /// Reads at `off` (a [`seekable`](Self::seekable) file) or from the
-    /// stream (`off` is 0); 0 at end of file. `EAGAIN`: nothing yet.
+    /// stream (`off` is 0). Returns 0 at end of file, `EAGAIN` while there
+    /// is nothing yet.
     fn read(&self, _buf: &mut [u8], _off: usize) -> Result<usize, Errno> {
         Err(Errno::EINVAL)
     }
-    /// Writes at `off` (a seekable file; for `O_APPEND`, the layer passes
-    /// the end) or to the stream. `EAGAIN`: no room yet.
+    /// Writes at `off` (a seekable file) or to the stream. For `O_APPEND`
+    /// the layer passes the end. `EAGAIN` while there is no room yet.
     fn write(&self, _ctx: &mut Ctx<'_>, _buf: &[u8], _off: usize) -> Result<usize, Errno> {
         Err(Errno::EINVAL)
     }
-    /// True if it has an offset (files, directories): `lseek`, `pread64`
-    /// and `pwrite64` work, `SEEK_END` is [`stat`](Self::stat)'s size.
-    /// Streams (pipes, sockets, terminals) say `ESPIPE`.
+    /// True if it has an offset (files, directories). Then `lseek`,
+    /// `pread64` and `pwrite64` work, and `SEEK_END` is
+    /// [`stat`](Self::stat)'s size. Streams (pipes, sockets, terminals)
+    /// say `ESPIPE`.
     fn seekable(&self) -> bool {
         false
     }
@@ -99,30 +102,30 @@ pub trait OpenFile: Any {
         Err(Errno::EINVAL)
     }
     /// Fills `out` with `linux_dirent64` records from position `pos` in
-    /// the listing (the offset of a directory); returns the bytes filled
+    /// the listing, which is a directory's offset. Returns the bytes filled
     /// and the position after them.
     fn getdents(&self, _out: &mut [u8], _pos: usize) -> Result<(usize, usize), Errno> {
         Err(Errno::ENOTDIR)
     }
-    /// Which of `EPOLLIN`/`EPOLLOUT`/`EPOLLHUP`/... it is ready for now;
-    /// `None` if it can't be watched at all (regular files: `epoll_ctl`
-    /// says `EPERM`).
+    /// Which of `EPOLLIN`, `EPOLLOUT`, `EPOLLHUP`, ... it is ready for now.
+    /// `None` if it can't be watched at all, like a regular file
+    /// (`epoll_ctl` says `EPERM`).
     fn readiness(&self) -> Option<u32> {
         None
     }
-    /// True if only the host can change its [`readiness`](Self::readiness)
-    /// (a connection to the host): a wait for it keeps the kernel polling
-    /// devices instead of reporting a deadlock.
+    /// True if only the host can change its [`readiness`](Self::readiness),
+    /// as for a connection to the host. A wait for it keeps the kernel
+    /// polling devices instead of reporting a deadlock.
     fn readied_by_host(&self) -> bool {
         false
     }
-    /// A copy of it for a copy of its process (one continuing from a
-    /// snapshot: `purebin_run::Tool::snapshot`): its state
-    /// as it is now, changed apart from this one's after. What it shares
-    /// with other open files of the process (a pipe's ends their buffer)
-    /// their copies share: `copies` hands out one copy of each shared
-    /// part. `None` (the default): it can't be copied, so its process
-    /// can't be.
+    /// A copy for a copy of its process, one continuing from a snapshot
+    /// (`purebin_run::Tool::snapshot`). The copy starts with this one's
+    /// state and changes apart from it. What it shares with other open
+    /// files of the process (a pipe's ends share their buffer) their
+    /// copies share too: `copies` hands out one copy of each shared part.
+    /// `None`, the default, means it can't be copied, so neither can its
+    /// process.
     fn copied(self: Rc<Self>, _copies: &mut Copies) -> Option<Rc<dyn OpenFile>> {
         None
     }
@@ -131,10 +134,10 @@ pub trait OpenFile: Any {
     fn path(&self) -> Option<Vec<u8>> {
         None
     }
-    /// Its contents as they are now, if it has them in memory: `mmap`
-    /// then maps page-aligned ones directly instead of copying them
-    /// (copy-on-write; the mapping holds them, and the file copies its
-    /// bytes before a later write).
+    /// Its contents as they are now, if it has them in memory. `mmap` maps
+    /// page-aligned ones directly, copy-on-write, instead of copying them.
+    /// The mapping holds them, and the file copies its bytes before a later
+    /// write.
     fn contents(&self) -> Option<Bytes> {
         None
     }
@@ -147,14 +150,14 @@ pub struct Open {
     pub file: Rc<dyn OpenFile>,
     flags: Cell<u32>,
     pos: Cell<usize>,
-    /// The absolute path it was opened at (`openat`): a directory's is
-    /// what paths relative to it start from.
+    /// The absolute path it was opened at (`openat`). Paths relative to a
+    /// directory start from its path.
     opened_at: RefCell<Option<Rc<[u8]>>>,
 }
 
 impl Open {
     /// `file` opened with `flags`: an access mode ([`O_RDONLY`], ...) plus
-    /// `O_APPEND`/`O_NONBLOCK` (other bits are dropped).
+    /// `O_APPEND` and `O_NONBLOCK`. Other bits are dropped.
     pub fn new(file: Rc<dyn OpenFile>, flags: u32) -> Rc<Open> {
         Rc::new(Open {
             file,
@@ -164,7 +167,6 @@ impl Open {
         })
     }
 
-    /// Records the absolute path it was opened at.
     pub fn set_opened_at(&self, path: &[u8]) {
         *self.opened_at.borrow_mut() = Some(Rc::from(path));
     }
@@ -174,8 +176,8 @@ impl Open {
         self.opened_at.borrow().clone()
     }
 
-    /// A copy of it (flags, offset, path) for a copy of its process, the
-    /// file copied too ([`OpenFile::copied`]); `None` if that can't be.
+    /// A copy, with flags, offset and path, for a copy of its process. The
+    /// file is copied too ([`OpenFile::copied`]); `None` if it can't be.
     pub fn copied(&self, copies: &mut Copies) -> Option<Rc<Open>> {
         let file = self.file.clone().copied(copies)?;
         Some(Rc::new(Open {
@@ -211,7 +213,7 @@ impl Open {
         }
     }
 
-    /// `read`, never blocking (`EAGAIN`; see [`or_wait`](Self::or_wait)).
+    /// `read`, never blocking: `EAGAIN` goes to [`or_wait`](Self::or_wait).
     pub fn read(&self, buf: &mut [u8]) -> Result<usize, Errno> {
         self.readable()?;
         if !self.file.seekable() {
@@ -222,7 +224,7 @@ impl Open {
         Ok(n)
     }
 
-    /// `write`, never blocking (`EAGAIN`; see [`or_wait`](Self::or_wait)).
+    /// `write`, never blocking: `EAGAIN` goes to [`or_wait`](Self::or_wait).
     pub fn write(&self, ctx: &mut Ctx<'_>, buf: &[u8]) -> Result<usize, Errno> {
         self.writable()?;
         if !self.file.seekable() {
@@ -262,7 +264,7 @@ impl Open {
         self.file.write(ctx, buf, at)
     }
 
-    /// `lseek`: returns the new offset; `ESPIPE` for a stream, `EINVAL`
+    /// `lseek`: returns the new offset. `ESPIPE` for a stream, `EINVAL`
     /// for a bad `whence` or a negative result.
     pub fn seek(&self, off: i64, whence: u32) -> Result<u64, Errno> {
         if !self.file.seekable() {
@@ -282,7 +284,7 @@ impl Open {
         Ok(new as u64)
     }
 
-    /// `getdents64` from the offset; `EINVAL` if not even one record fits.
+    /// `getdents64` from the offset. `EINVAL` if not even one record fits.
     pub fn getdents(&self, out: &mut [u8]) -> Result<usize, Errno> {
         let (n, pos) = self.file.getdents(out, self.pos.get())?;
         self.pos.set(pos);
@@ -296,8 +298,7 @@ impl Open {
     }
 
     /// The result of an operation on this file, blocking instead of
-    /// returning `EAGAIN` unless the descriptor is `O_NONBLOCK` (see
-    /// [`wait_ready`]).
+    /// returning `EAGAIN` unless the descriptor is `O_NONBLOCK`.
     pub fn or_wait(&self, ctx: &mut Ctx<'_>, r: Result<usize, Errno>) -> Result<usize, Errno> {
         match r {
             Err(Errno::EAGAIN) => wait_ready(ctx, self.nonblock(), self.file.readied_by_host()),
@@ -306,10 +307,9 @@ impl Open {
     }
 }
 
-/// After an operation said `EAGAIN`: returns that if `nonblock`; otherwise
-/// blocks the thread until a descriptor's readiness changes ([`ready_key`])
-/// and runs the syscall again (the `Ok(0)` is never seen). `host`: only the
-/// host can end the wait ([`Ctx::block_for_host`]).
+/// After an operation said `EAGAIN`: returns that if `nonblock`.
+/// Otherwise blocks like [`block_until_ready`]; the `Ok(0)` is never seen,
+/// as the syscall runs again.
 pub fn wait_ready(ctx: &mut Ctx<'_>, nonblock: bool, host: bool) -> Result<usize, Errno> {
     if nonblock {
         return Err(Errno::EAGAIN);
@@ -319,8 +319,8 @@ pub fn wait_ready(ctx: &mut Ctx<'_>, nonblock: bool, host: bool) -> Result<usize
 }
 
 /// Blocks the thread until a descriptor's readiness changes
-/// ([`ready_key`]) or `deadline`, then runs the syscall again. `host`:
-/// only the host can end the wait ([`Ctx::block_for_host`]).
+/// ([`ready_key`]) or `deadline` passes, then runs the syscall again. With
+/// `host`, only the host can end the wait ([`Ctx::block_for_host`]).
 pub fn block_until_ready(ctx: &mut Ctx<'_>, deadline: Option<u64>, host: bool) {
     if host {
         ctx.block_for_host(ready_key(), deadline, OnWake::Restart);
@@ -329,14 +329,14 @@ pub fn block_until_ready(ctx: &mut Ctx<'_>, deadline: Option<u64>, host: bool) {
     }
 }
 
-/// What copies of open files share ([`OpenFile::copied`]): one copy of
-/// each shared part, by the original's address.
+/// The parts copies of open files share ([`OpenFile::copied`]): one copy
+/// of each, by the original's address.
 #[derive(Default)]
 pub struct Copies(Vec<(usize, Rc<dyn Any>)>);
 
 impl Copies {
-    /// The copy of `original` (a part open files share): made by `make`
-    /// the first time, the same one after.
+    /// The copy of `original`, a part open files share. `make` makes it the
+    /// first time; later calls return the same one.
     pub fn of<T: 'static>(&mut self, original: &Rc<T>, make: impl FnOnce() -> Rc<T>) -> Rc<T> {
         let key = Rc::as_ptr(original) as usize;
         if let Some((_, c)) = self.0.iter().find(|(k, _)| *k == key) {
@@ -348,8 +348,8 @@ impl Copies {
     }
 }
 
-/// Copies of `files` (descriptor number, open file, close-on-exec):
-/// descriptors sharing an open file share its copy; `Err` names one that
+/// Copies of `files` (descriptor number, open file, close-on-exec).
+/// Descriptors sharing an open file share its copy. `Err` names one that
 /// can't be copied.
 fn copy_all(files: &[(usize, Rc<Open>, bool)]) -> Result<Vec<(usize, Rc<Open>, bool)>, String> {
     let mut copies = Copies::default();
@@ -382,8 +382,8 @@ struct Entry {
 }
 
 /// Registers on `p` the syscalls on the descriptors `fds` holds: `read`,
-/// `readv`, `write`, `writev`, `lseek`, `close` (what they reach was
-/// opened or given before: nothing new). See
+/// `readv`, `write`, `writev`, `lseek`, `close`. They reach nothing new,
+/// only what was opened or given before. See
 /// [`process::startup`](crate::process::startup).
 pub fn io(p: &Process, fds: &'static Fds) {
     purebin_machine::syscalls!(p, {
@@ -396,10 +396,10 @@ pub fn io(p: &Process, fds: &'static Fds) {
     });
 }
 
-/// Registers on `p` the memory of a program that maps files too (the
-/// dynamic loader maps its libraries): `brk`, `mmap` of anonymous memory
-/// and of files open in `fds`, `munmap`. For one that doesn't:
-/// [`mem::heap`] (anonymous `mmap` only).
+/// Registers on `p` the memory syscalls of a program that maps files too,
+/// as the dynamic loader maps its libraries: `brk`, `mmap` of anonymous
+/// memory and of files open in `fds`, `munmap`. For one that doesn't,
+/// [`mem::heap`] has anonymous `mmap` only.
 pub fn heap(p: &Process, fds: &'static Fds) {
     purebin_machine::syscalls!(p, {
         BRK    => mem::brk,
@@ -408,33 +408,29 @@ pub fn heap(p: &Process, fds: &'static Fds) {
     });
 }
 
-/// A file descriptor table (see the [module docs](self)), the process's
-/// it's made for: when that process exits, all its descriptors are
-/// closed (so a pipe it wrote to reaches end of file).
+/// A process's file descriptor table. When the process exits, all its
+/// descriptors are closed, so a pipe it wrote to reaches end of file.
 pub struct Fds {
     table: RefCell<Vec<Option<Entry>>>,
-    /// What fd 0 reads ([`stdin`](Fds::stdin)), again for the next process
-    /// of a pooled image.
+    /// Kept for the next process of a pooled image.
     stdin_data: Cell<&'static [u8]>,
-    /// Its process (none while its image waits in the pool).
+    /// None while its image waits in the pool.
     process: Cell<Option<&'static Process>>,
-    /// What fd 1 writes to, if not the console ([`stdout`](Fds::stdout)),
-    /// again for the next process of a pooled image.
+    /// Kept for the next process of a pooled image.
     stdout_file: RefCell<Option<Rc<Open>>>,
-    /// Copied from another table ([`inherit`](Fds::inherit)): a start
-    /// doesn't reset it to stdin, stdout and stderr.
+    /// Copied from another table ([`inherit_from`](Fds::inherit_from)), so
+    /// its process's exit doesn't reset it to stdin, stdout and stderr.
     inherited: Cell<bool>,
     /// Its process's shared writable file mappings ([`handlers::mmap`]):
-    /// where, how long, the file and the offset; written back by
-    /// [`handlers::munmap`] and [`handlers::msync`].
+    /// address, length, file and offset. [`handlers::munmap`] and
+    /// [`handlers::msync`] write them back.
     shared: RefCell<Vec<(usize, usize, Rc<Open>, usize)>>,
-    /// Where its stdout and stderr also go ([`echo`](Fds::echo)).
     terminal: Rc<Terminal>,
 }
 
-/// What a table's stdout and stderr write to the console also goes to,
-/// if set: its terminal output, as a tool's run keeps it. Shared by the
-/// open files, so a child given them (fork, spawn) writes there too.
+/// Where a table's stdout and stderr also go, if set, when they write to
+/// the console: the terminal output a tool's run keeps. The open files
+/// share it, so a child given them (fork, spawn) writes there too.
 #[derive(Default)]
 struct Terminal(RefCell<Option<Box<dyn Fn(&[u8])>>>);
 
@@ -448,9 +444,10 @@ impl Terminal {
 
 impl Fds {
     /// Makes this table (a child's, or an image's after `execve`) hold
-    /// the same open files as `from` at the same numbers (shared: offsets
-    /// and flags, as on Linux); with `exec`, without the `O_CLOEXEC` ones.
-    /// See [`purebin_posix::spawn`](crate::spawn).
+    /// the same open files as `from` at the same numbers. They are shared,
+    /// with their offsets and flags, as on Linux. With `exec`, the
+    /// `O_CLOEXEC` ones are left out. See
+    /// [`purebin_posix::spawn`](crate::spawn).
     pub fn inherit_from(&self, from: &Fds, exec: bool) {
         let table: Vec<Option<Entry>> = from
             .table
@@ -465,9 +462,9 @@ impl Fds {
         self.inherited.set(true);
     }
 
-    /// A new table with stdin (empty: reads give end of file) at fd 0,
-    /// stdout (the UART, QEMU stdout) at 1 and stderr (QEMU stderr) at 2,
-    /// for `process`. It lives for the rest of the run.
+    /// A new table for `process`, with stdin at fd 0 (empty: reads give end
+    /// of file), stdout at 1 (the UART, QEMU stdout) and stderr at 2 (QEMU
+    /// stderr). It lives for the rest of the boot.
     pub fn new(process: &'static Process) -> &'static Fds {
         let terminal = Rc::new(Terminal::default());
         let fds = Box::leak(Box::new(Fds {
@@ -483,19 +480,18 @@ impl Fds {
         fds
     }
 
-    /// The process it's for.
     pub fn process(&self) -> &'static Process {
         self.process
             .get()
             .expect("purebin_posix::fd::Fds: its image waits in the pool (no process)")
     }
 
-    /// True if it's `process`'s table.
     pub fn is_for(&self, process: &Process) -> bool {
         self.process.get().is_some_and(|p| ptr::eq(p, process))
     }
 
-    /// Another process using this table is a kernel configuration mistake.
+    /// Panics if another process uses this table: a kernel configuration
+    /// mistake.
     fn check(&self) {
         if let Some(p) = process::try_current_process() {
             assert!(
@@ -516,9 +512,9 @@ impl Fds {
         self
     }
 
-    /// What the program writes to fd 1: `file` instead of the console
-    /// (e.g. a file in a file system the kernel reads afterwards), also for
-    /// the next process of a pooled image (set it again for a fresh file).
+    /// What the program writes to fd 1: `file` instead of the console, e.g.
+    /// a file the kernel reads afterwards. It stays for the next process of
+    /// a pooled image; set it again for a fresh file.
     pub fn stdout(&self, file: Rc<Open>) -> &Self {
         // An exited process has no table: the next one's sets fd 1.
         if let Some(slot) = self.table.borrow_mut().get_mut(1) {
@@ -531,24 +527,26 @@ impl Fds {
         self
     }
 
-    /// fd 1 writes to stderr (the kernel log, QEMU stderr): a program's
-    /// chatter that isn't the kernel's output (`npm`'s summary). Still the
-    /// program's terminal output (a tool's run keeps it).
+    /// fd 1 writes to stderr (the kernel log, QEMU stderr), for a program's
+    /// chatter that isn't the kernel's output (`npm`'s summary). It is still
+    /// the program's terminal output, which a tool's run keeps.
     pub fn stdout_to_stderr(&self) -> &Self {
         self.stdout(Open::new(Rc::new(Stderr(self.terminal.clone())), O_WRONLY))
     }
 
     /// What its stdout and stderr write to the console is also given to
-    /// `echo` (a tool's run: its executions' terminal output).
+    /// `echo`. A tool's run uses it to keep its executions' terminal
+    /// output.
     #[doc(hidden)]
     pub fn echo(&self, echo: impl Fn(&[u8]) + 'static) {
         *self.terminal.0.borrow_mut() = Some(Box::new(echo));
     }
 
-    /// Copies of its descriptors from `from` up, for a copy of its
-    /// process ([`place`](Self::place) them in the copy's table):
-    /// descriptors sharing an open file share its copy. `Err`: why it
-    /// can't be copied (a file that can't be, a shared file mapping).
+    /// Copies of its descriptors from `from` up, for a copy of its process
+    /// ([`place_copies`](Self::place_copies) puts them in the copy's
+    /// table). Descriptors sharing an open file share its copy. `Err` says
+    /// why the process can't be copied: a file that can't be, or a shared
+    /// file mapping.
     #[doc(hidden)]
     pub fn copies(&self, from: usize) -> Result<Vec<(usize, Rc<Open>, bool)>, String> {
         if !self.shared.borrow().is_empty() {
@@ -616,8 +614,7 @@ impl Fds {
         Ok(n as u64)
     }
 
-    /// Closes `fd` (removes it from the table). The open file goes away
-    /// with its last descriptor.
+    /// Closes `fd`. The open file goes away with its last descriptor.
     pub fn remove(&self, fd: u64) -> Result<(), Errno> {
         self.check();
         let old = self
@@ -648,7 +645,6 @@ impl Fds {
 }
 
 impl Fds {
-    /// Closes every descriptor.
     fn close_all(&self) {
         let old = core::mem::take(&mut *self.table.borrow_mut());
         drop(old); // outside the borrow: dropping a file may run code
@@ -656,9 +652,9 @@ impl Fds {
 }
 
 impl Subsystem for Fds {
-    /// Its program exited: close every descriptor, as Linux does (so a
-    /// pipe's reader sees end of file). The next process of a pooled
-    /// image gets stdin (from the start), stdout and stderr again.
+    /// Closes every descriptor, as Linux does when a program exits, so a
+    /// pipe's reader sees end of file. The next process of a pooled image
+    /// gets stdin (from the start), stdout and stderr again.
     fn process_exited(&self, _process: &'static Process) {
         self.shared.borrow_mut().clear(); // not written back: its memory is gone
         self.close_all();
@@ -668,17 +664,17 @@ impl Subsystem for Fds {
         }
     }
 
-    /// Its process's image was replaced (`execve`: what the new table
-    /// inherited stays open there) or released: close every descriptor;
-    /// it has no process until its image is taken again.
+    /// Its process's image was replaced (`execve`) or released: closes every
+    /// descriptor. What the new table inherited stays open there. It has no
+    /// process until its image is taken again.
     fn released(&self) {
         self.close_all();
         self.process.set(None);
     }
 
-    /// Its image is another process's now: a table as set up (stdin,
-    /// stdout and stderr; [`inherit_from`](Fds::inherit_from) for a
-    /// child's).
+    /// Its image is another process's now: the table is as set up, with
+    /// stdin, stdout and stderr. A child's then gets
+    /// [`inherit_from`](Fds::inherit_from).
     fn attached(&self, process: &'static Process) {
         self.process.set(Some(process));
         self.shared.borrow_mut().clear();
@@ -743,9 +739,9 @@ pub mod handlers {
     }
 
     /// Runs `op(ctx, base, len, done)` on each buffer of `iov` in turn
-    /// until one comes back short; returns the bytes done. An error after
-    /// some bytes (a bad buffer, nothing more to read) ends it with what was
-    /// done, as on Linux. Only the first buffer may block.
+    /// until one comes back short, and returns the bytes done. An error
+    /// after some bytes (a bad buffer, nothing more to read) ends it with
+    /// what was done, as on Linux. Only the first buffer may block.
     fn each_iovec(
         ctx: &mut Ctx<'_>,
         iov: UserPtr<IoVec>,
@@ -889,9 +885,9 @@ pub mod handlers {
 
     handler! {
         /// `flock(fd, op)`: checks that `fd` is open; the lock is always
-        /// granted. Shortcut, as with `fcntl`'s locks: one program and the
-        /// processes it starts hold them (the go command locks its build
-        /// cache), and nothing else could take them.
+        /// granted. Shortcut, as with `fcntl`'s locks: only one program and
+        /// the processes it starts take them (the go command locks its
+        /// build cache), so nothing else could hold them.
         pub fn flock(this: &Fds, _ctx, fd: FdNum, _op: u32) -> SysResult {
             this.get(fd.raw())?;
             Ok(0)
@@ -909,7 +905,7 @@ pub mod handlers {
 
     handler! {
         /// `getdents64(fd, dirp, count)`: lists an open directory as
-        /// `linux_dirent64` records; returns 0 at the end, `EINVAL` if not
+        /// `linux_dirent64` records. Returns 0 at the end, `EINVAL` if not
         /// even one record fits, `ENOTDIR` for anything but a directory.
         pub fn getdents64(this: &Fds, ctx, fd: FdNum, dirp: UserPtr<u8>, count: usize) -> SysResult {
             let f = this.get(fd.raw())?;
@@ -919,8 +915,8 @@ pub mod handlers {
     }
 
     handler! {
-        /// `dup(fd)`: a new descriptor (the lowest free) for the same open
-        /// file, sharing its offset. Close-on-exec is off on the new one.
+        /// `dup(fd)`: the lowest free descriptor for the same open file,
+        /// sharing its offset. Close-on-exec is off on the new one.
         pub fn dup(this: &Fds, _ctx, fd: FdNum) -> SysResult {
             let f = this.get(fd.raw())?;
             this.install(f, false)
@@ -955,10 +951,10 @@ pub mod handlers {
         /// - `F_GETFD`/`F_SETFD`: the close-on-exec flag (`execve` closes
         ///   those descriptors: [`Fds::inherit_from`]).
         /// - `F_GETFL`: the access mode plus `O_APPEND`/`O_NONBLOCK`.
-        /// - `F_SETFL`: turns `O_APPEND` and `O_NONBLOCK` on or off (files
-        ///   never block anyway). As on Linux, the access mode and creation
-        ///   flags in `arg` are ignored.
-        ///   `O_ASYNC` and `O_DIRECT` are UNSUPPORTED.
+        /// - `F_SETFL`: turns `O_APPEND` and `O_NONBLOCK` on or off (regular
+        ///   files never block anyway). As on Linux, the access mode and
+        ///   creation flags in `arg` are ignored. `O_ASYNC` and `O_DIRECT`
+        ///   are UNSUPPORTED.
         /// - Locks (`F_SETLK`, `F_SETLKW`, OFD locks): always granted;
         ///   `F_GETLK` reports the region unlocked. Shortcut: no other process
         ///   can hold a lock.
@@ -1018,16 +1014,20 @@ pub mod handlers {
 
     handler! {
         /// `mmap(addr, len, prot, flags, fd, offset)`: anonymous memory (as
-        /// [`purebin_posix::mem::mmap`](crate::mem::mmap)), or a copy of a file's
-        /// bytes from `offset`; the rest of the last page stays zero, as on
-        /// Linux. Later writes to the file don't show up in the mapping, nor
-        /// the other way round: exactly a private mapping (`MAP_PRIVATE`).
-        /// `MAP_SHARED` read-only is the same. `MAP_SHARED` with
-        /// `PROT_WRITE` (a file open for reading and writing) is a copy too,
-        /// written back to the file by [`munmap`] and [`msync`] (shortcut: not at exit, and other
-        /// processes' writes don't show up meanwhile; Go's linker writes its
-        /// output this way and unmaps it before closing). Code mapped from a file (`PROT_EXEC`, e.g. a shared
-        /// library) is named in reports by the file's name.
+        /// [`purebin_posix::mem::mmap`](crate::mem::mmap)), or a copy of a
+        /// file's bytes from `offset`. The rest of the last page stays
+        /// zero, as on Linux. Later writes to the file don't show up in the
+        /// mapping, nor the other way round: exactly a private mapping
+        /// (`MAP_PRIVATE`). `MAP_SHARED` read-only is the same.
+        ///
+        /// `MAP_SHARED` with `PROT_WRITE` (a file open for reading and
+        /// writing) is a copy too, which [`munmap`] and [`msync`] write back
+        /// to the file. Shortcut: it isn't written back at exit, and other
+        /// processes' writes don't show up meanwhile. Go's linker writes its
+        /// output this way and unmaps it before closing.
+        ///
+        /// Code mapped from a file (`PROT_EXEC`, e.g. a shared library) is
+        /// named in reports by the file's name.
         pub fn mmap(this: &Fds, ctx, addr: usize, len: usize, prot: u32, flags: u32, fd: FdNum, offset: u64) -> SysResult {
             use crate::mem::{MAP_ANONYMOUS, map_anonymous};
             const MAP_SHARED: u32 = 0x01;
@@ -1094,8 +1094,8 @@ pub mod handlers {
 
     handler! {
         /// `msync(addr, len, flags)`: writes shared writable file mappings in
-        /// the range back to their files ([`mmap`]); nothing else to do
-        /// (files are in RAM).
+        /// the range back to their files ([`mmap`]). Files are in RAM, so
+        /// there is nothing else to do.
         pub fn msync(this: &Fds, ctx, addr: usize, len: usize, _flags: u32) -> SysResult {
             this.write_back(ctx, addr, len, false)?;
             Ok(0)
@@ -1105,8 +1105,9 @@ pub mod handlers {
 
 impl Fds {
     /// Writes the parts of shared writable file mappings within
-    /// `addr..addr+len` back to their files (up to each file's size: past
-    /// its end Linux has no page); with `forget`, they stop being mapped.
+    /// `addr..addr+len` back to their files, up to each file's size (past
+    /// its end Linux has no page). With `forget`, the mappings wholly in the
+    /// range are forgotten.
     fn write_back(
         &self,
         ctx: &mut Ctx<'_>,
@@ -1171,8 +1172,8 @@ impl Stat {
         self.mode & S_IFMT
     }
 
-    /// Node `node` of a file system on device `dev` (inode `node + 10`),
-    /// owned by root, `size` bytes, last changed at `time` (seconds since
+    /// Node `node` of a file system on device `dev`, owned by root: inode
+    /// `node + 10`, `size` bytes, last changed at `time` (seconds since
     /// 1970).
     pub fn node(dev: u64, node: usize, mode: u32, nlink: u32, size: usize, time: u64) -> Stat {
         let t = time as i64;
@@ -1214,10 +1215,10 @@ fn tty_stat(ino: u64) -> Stat {
     }
 }
 
-/// A new anonymous inode (a pipe, a socket, an eventfd, an epoll):
-/// neither a file nor a terminal, with mode `mode`. Each call is another
-/// inode (number): make it with the object and keep it, so every `fstat`
-/// of the object sees the same one.
+/// A new anonymous inode with mode `mode`, for what is neither a file nor
+/// a terminal: a pipe, a socket, an eventfd, an epoll instance. Each call
+/// gives another inode number, so make it with the object and keep it:
+/// every `fstat` of the object then sees the same one.
 pub fn new_anon_inode(mode: u32) -> Stat {
     static NEXT: AtomicU64 = AtomicU64::new(1000);
     let ino = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -1239,33 +1240,33 @@ pub fn copy_at(data: &[u8], pos: usize, buf: &mut [u8]) -> usize {
     n
 }
 
-/// Wait key for "some descriptor may have become ready": epoll waiters
-/// block on it, and whatever makes a descriptor ready (an eventfd write)
-/// calls [`readiness_changed`], which wakes it.
+/// The wait key for "some descriptor may have become ready". Blocked reads,
+/// writes and epoll waits block on it. Whatever changes a file's readiness
+/// (an eventfd write) calls [`readiness_changed`], which wakes it.
 pub fn ready_key() -> u64 {
     static READY: u8 = 0;
     &raw const READY as u64
 }
 
-/// How often a descriptor's readiness changed (see [`readiness_changed`]).
 static READINESS_CHANGES: AtomicU64 = AtomicU64::new(0);
 
-/// A descriptor may have become ready (data arrived, a buffer drained, an
-/// eventfd was written): wakes threads waiting on [`ready_key`] and counts
-/// it, so edge-triggered epoll ([`readiness_generation`]) reports it again.
+/// Says a descriptor may have become ready: data arrived, a buffer drained,
+/// an eventfd was written. Wakes threads waiting on [`ready_key`] and
+/// counts the change, so edge-triggered epoll ([`readiness_generation`])
+/// reports again.
 pub fn readiness_changed() {
     READINESS_CHANGES.fetch_add(1, Ordering::Relaxed);
     thread::wake(ready_key(), usize::MAX);
 }
 
-/// The number of readiness changes so far: unchanged means no descriptor
-/// can have a new edge.
+/// The number of readiness changes so far. While it is unchanged, no
+/// descriptor can have a new edge.
 pub fn readiness_generation() -> u64 {
     READINESS_CHANGES.load(Ordering::Relaxed)
 }
 
-/// fd 0: reads the bytes given to [`Fds::stdin`], then end of file
-/// (seekable, like a file redirected to stdin).
+/// fd 0: reads the bytes given to [`Fds::stdin`], then end of file. It is
+/// seekable, like a file redirected to stdin.
 struct Stdin(&'static [u8]);
 
 impl OpenFile for Stdin {
@@ -1281,7 +1282,8 @@ impl OpenFile for Stdin {
             ..tty_stat(1)
         }
     }
-    /// Always readable: data, or end of file (like a pipe whose writer is gone).
+    /// Always readable: data, or end of file like a pipe whose writer is
+    /// gone.
     fn readiness(&self) -> Option<u32> {
         Some(EPOLLIN)
     }

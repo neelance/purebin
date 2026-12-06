@@ -1,6 +1,6 @@
-//! [`Ram`]: a writable file system in kernel RAM: the layer a program
-//! writes in (`fs/overlay.rs`, over its inputs, which are trees), with
-//! whiteouts for what it deleted below. It's the only file system
+//! [`Ram`]: a writable file system in kernel RAM. It is the layer a
+//! program writes in over its inputs, which are trees (`fs/overlay.rs`),
+//! with whiteouts for what it deleted below. It's the only file system
 //! anything is written in. `#[doc(hidden)]`: harnesses give programs
 //! trees.
 //!
@@ -9,34 +9,36 @@
 //! until its first write. An unlinked file stays usable through
 //! descriptors that are still open, as on Linux.
 //!
-//! Directories are entries in the same table (`File::is_dir`). The root
-//! always exists; creating a file or directory here creates any missing
-//! parent directories (the overlay's copy-up and mount points need them);
-//! a program never relies on it: [`Files`](super::Files) answers `ENOENT`
-//! for a missing parent first, as Linux does. A directory opens like a file (read-only); the
-//! descriptor's offset is then the position in its listing
-//! ([`read_dir`](Table::read_dir)).
+//! Directories are entries in the same table. The root always exists.
+//! Creating a file or directory here creates any missing parent
+//! directories, which the overlay's copy-up and mount points need. A
+//! program never relies on it: [`Files`](super::Files) answers `ENOENT`
+//! for a missing parent first, as Linux does. A directory opens like a
+//! file, read-only; the descriptor's offset is then the position in its
+//! listing ([`read_dir`](Table::read_dir)).
 //!
-//! File contents are [`Bytes`](purebin_machine::Bytes): a file lets go of them
-//! when it's gone (unlinked and closed) or moves to a bigger buffer, and
-//! they're freed with their last holder (a tree published from the file,
-//! a program mapping them, a layer's copy). A write to bytes someone else
-//! holds copies them first, so a holder's bytes never change. Lookups go through an
-//! index by path (a Nix closure is tens of thousands of entries, and Node
-//! looks up thousands of paths per run); new entries reuse free slots.
+//! File contents are [`Bytes`]. A file lets go of
+//! them when it's gone (unlinked and closed) or moves to a bigger buffer.
+//! They're freed with their last holder: a tree published from the file,
+//! a program mapping them, a layer's copy. A write to bytes someone else
+//! holds copies them first, so a holder's bytes never change.
 //!
-//! Why runs write in a `Ram` and not in a [`Tree`](super::Tree) updated
-//! per write: what a run writes is private to it (its layer), so a `Ram`
-//! there can't change under anyone else; its output is frozen into a
-//! tree when the run ends ([`Files::output_tree`](super::Files::output_tree)).
+//! Lookups go through an index by path: a Nix closure is tens of
+//! thousands of entries, and Node looks up thousands of paths per run.
+//! New entries reuse free slots.
+//!
+//! Runs write in a `Ram` and not in a [`Tree`](super::Tree) updated per
+//! write because what a run writes is private to it, so a `Ram` there
+//! can't change under anyone else. Its output is frozen into a tree when
+//! the run ends ([`Files::output_tree`](super::Files::output_tree)).
 //! Measured (2026-11-28, freezing a `Ram`): devserver's `node_modules`
 //! 38 µs, git-clone's repository 0-1 µs, next to runs of tens to
 //! hundreds of ms. Revisit when a program writes a big output, with it as
 //! the measurement.
 //!
-//! Shortcuts: every file and directory is mode 0755 (a file's `x` bit
-//! isn't kept: a harness hides what a program mustn't run), owned by root; directories can't be
-//! renamed.
+//! Shortcuts: every file and directory is mode 0755, owned by root. A
+//! file's `x` bit isn't kept: a harness hides what a program mustn't run.
+//! Directories can't be renamed.
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -52,35 +54,34 @@ use purebin_machine::{Bytes, clock, mmu};
 use super::{Access, FileSystem, Path, name_of, names_directory, parent};
 use crate::fd::{OpenFile, S_IFDIR, S_IFLNK, S_IFREG, Stat, copy_at};
 
-/// A file or directory (see `fs/ram.rs`'s module docs).
 #[derive(Clone)]
 pub(super) struct File {
     path: Path,
-    /// Its contents: embedded bytes, or frames it may share (a layer's
-    /// copy, a published tree, a program's mapping); written in place
-    /// only when nobody else holds them, else copied first.
+    /// Embedded bytes, or frames it may share (a layer's copy, a
+    /// published tree, a program's mapping). Written in place only when
+    /// nobody else holds them, else copied first.
     data: Bytes,
     /// False once unlinked; the slot is freed when the last descriptor closes.
     linked: bool,
     open: u32,
     dir: bool,
-    /// A symbolic link's target (then it has no data).
+    /// A symbolic link's target; then it has no data.
     link: Option<Rc<[u8]>>,
     /// Last modification, in seconds since the Unix epoch.
     pub mtime: u64,
-    /// A layer's mark that the path below it is deleted: not an entry a
-    /// program sees ([`Files`](super::Files)' overlay).
+    /// A layer's mark that the path below it is deleted. Not an entry a
+    /// program sees.
     whiteout: bool,
-    /// A layer's directory that hides the one below it (made where a
-    /// whiteout was): nothing below shows through.
+    /// A layer's directory, made where a whiteout was, that hides the one
+    /// below it.
     opaque: bool,
-    /// A layer's copy of an entry below it: the `st_dev` and `st_ino` it
-    /// keeps (a program that compares them sees the same file).
+    /// For a layer's copy of an entry below it, the `st_dev` and `st_ino`
+    /// it keeps, so a program that compares them sees the same file.
     origin: Option<(u64, u64)>,
 }
 
 impl File {
-    /// The normalized path (no leading `/`).
+    /// The normalized path, without a leading `/`.
     pub(super) fn path(&self) -> &[u8] {
         self.path.as_bytes()
     }
@@ -109,7 +110,6 @@ impl File {
         self.linked && !self.whiteout && !p.is_empty() && parent(p) == dir
     }
 
-    /// The last path component (the name in its directory).
     pub(super) fn name(&self) -> &[u8] {
         name_of(self.path())
     }
@@ -118,21 +118,21 @@ impl File {
 /// The entries of a [`Ram`] file system.
 pub(super) struct Table {
     files: Vec<Option<File>>,
-    /// The linked entries by path: lookups don't scan `files`.
+    /// The linked entries by path, so lookups don't scan `files`.
     index: BTreeMap<Rc<[u8]>, usize>,
-    /// The linked entries (whiteouts too) by their directory's path, in
-    /// slot order: listings don't scan `files` either.
+    /// The linked entries, whiteouts too, by their directory's path, in
+    /// slot order, so listings don't scan `files` either.
     children: BTreeMap<Rc<[u8]>, BTreeSet<usize>>,
-    /// Free slots in `files` (dropped entries), reused first.
+    /// Slots of dropped entries in `files`, reused first.
     free: Vec<usize>,
     /// Set when an operation failed because of a kernel limit rather than
-    /// something the program did; see [`take_limit`](Self::take_limit).
+    /// something the program did.
     limit: Option<&'static str>,
-    /// The most RAM file contents may take ([`Ram::ram_limit`]).
+    /// The most RAM file contents may take, in bytes ([`Ram::ram_limit`]).
     max: Option<usize>,
 }
 
-/// Current wall-clock time in seconds (see [`purebin_posix::time`](crate::time)).
+/// Wall-clock time, in seconds since the Unix epoch.
 fn now() -> u64 {
     clock::BOOT_EPOCH + clock::uptime_ns() / 1_000_000_000
 }
@@ -181,7 +181,7 @@ impl Table {
         t
     }
 
-    /// Indexes entry `i` at `path`: by path, and in its directory.
+    /// Indexes entry `i` at `path`, by path and in its directory.
     fn link(&mut self, path: Rc<[u8]>, i: usize) {
         if !path.is_empty() {
             self.children
@@ -192,7 +192,6 @@ impl Table {
         self.index.insert(path, i);
     }
 
-    /// Takes entry `i` at `path` out of the indexes.
     fn unlink_index(&mut self, path: &[u8], i: usize) {
         self.index.remove(path);
         if let Some(c) = self.children.get_mut(parent(path)) {
@@ -221,7 +220,8 @@ impl Table {
     }
 
     /// Why the last failed operation failed, if it was a kernel limit (out
-    /// of RAM). Clears it. Handlers abort the run (`Process::abort`).
+    /// of RAM), and clears it. Handlers then abort the run
+    /// (`Process::abort`).
     pub(super) fn take_limit(&mut self) -> Option<&'static str> {
         self.limit.take()
     }
@@ -236,13 +236,13 @@ impl Table {
         self.index.get(p).copied()
     }
 
-    /// The entry at normalized path `p` (not a whiteout).
+    /// The entry at normalized path `p`, not a whiteout.
     fn find(&self, p: &[u8]) -> Option<usize> {
         self.find_any(p).filter(|&i| !self.file(i).whiteout)
     }
 
-    /// Index of the file or directory at `path` (absolute, or relative to
-    /// `/`); `ENOENT` if there is none, `ENOTDIR` if a parent is a file.
+    /// The file or directory at `path`, absolute or relative to `/`;
+    /// `ENOENT` if there is none, `ENOTDIR` if a parent is a file.
     pub(super) fn lookup(&self, path: &[u8]) -> Result<usize, Errno> {
         let p = Path::parse(path)?;
         let Some(found) = self.find(p.as_bytes()) else {
@@ -270,7 +270,7 @@ impl Table {
         }
     }
 
-    /// Creates an empty file at `path` (which must not exist yet), and any
+    /// Creates an empty file at `path`, which must not exist yet, and any
     /// missing parent directories.
     pub(super) fn create(&mut self, path: &[u8]) -> Result<usize, Errno> {
         let p = Path::parse(path)?;
@@ -280,7 +280,8 @@ impl Table {
         self.add_entry(p, false, None)
     }
 
-    /// Creates a symbolic link at `path` (which must not exist yet) to `target`.
+    /// Creates a symbolic link at `path`, which must not exist yet, to
+    /// `target`.
     pub(super) fn symlink(&mut self, path: &[u8], target: &[u8]) -> Result<usize, Errno> {
         let p = Path::parse(path)?;
         if p.as_bytes().is_empty() || self.find(p.as_bytes()).is_some() {
@@ -289,8 +290,8 @@ impl Table {
         self.add_entry(p, false, Some(Rc::from(target)))
     }
 
-    /// Creates a directory at `path` (`EEXIST` if anything is there), and any
-    /// missing parent directories.
+    /// Creates a directory at `path`, and any missing parent directories;
+    /// `EEXIST` if anything is there.
     pub(super) fn mkdir(&mut self, path: &[u8]) -> Result<usize, Errno> {
         let p = Path::parse(path)?;
         if self.find(p.as_bytes()).is_some() {
@@ -315,14 +316,13 @@ impl Table {
         Ok(())
     }
 
-    /// Adds an entry at `p` after making sure its parent directories exist.
     fn add_entry(&mut self, p: Path, dir: bool, link: Option<Rc<[u8]>>) -> Result<usize, Errno> {
         self.make_parents(&p)?;
         let data = Bytes::EMPTY;
         Ok(self.put(File::new(p, dir, link, data, now())))
     }
 
-    /// Stores `file` (linked) in a free slot; its index.
+    /// Stores `file`, linked, in a free slot, and returns its index.
     fn put(&mut self, file: File) -> usize {
         let path = file.path.shared();
         if let Some(whiteout) = self.find_any(&path) {
@@ -344,9 +344,9 @@ impl Table {
 
     /// The entry of directory `dir` at listing position `pos`, and the
     /// position after it; `None` at the end. Positions 0 and 1 are `.` and
-    /// `..` (returned as `dir` itself and its parent, whose names aren't
-    /// "." and ".."; callers name them). Entries created or removed during a
-    /// listing may or may not show up, as on Linux.
+    /// `..`, returned as `dir` itself and its parent: callers name them.
+    /// Entries created or removed during a listing may or may not show up,
+    /// as on Linux.
     pub(super) fn read_dir(&self, dir: usize, pos: usize) -> Option<(usize, usize)> {
         let d = self.file(dir).path();
         match pos {
@@ -362,7 +362,7 @@ impl Table {
             .map(|i| (i, i + 3))
     }
 
-    /// Removes the empty directory at `path` (`rmdir`).
+    /// Removes the empty directory at `path`.
     pub(super) fn rmdir(&mut self, path: &[u8]) -> Result<(), Errno> {
         let idx = self.lookup(path)?;
         // A layer's whiteouts in it go with it.
@@ -391,20 +391,20 @@ impl Table {
         }
     }
 
-    /// Frees entry `idx` and lets go of its contents (an unlinked file
-    /// nobody has open any more).
+    /// Frees entry `idx`, an unlinked file nobody has open any more, and
+    /// lets go of its contents.
     fn drop_entry(&mut self, idx: usize) {
         self.files[idx] = None;
         self.free.push(idx);
     }
 
-    /// Counts an open file referring to file `idx` (see [`close_ref`](Self::close_ref)).
+    /// Counts an open file referring to file `idx`.
     pub(super) fn open_ref(&mut self, idx: usize) {
         self.file_mut(idx).open += 1;
     }
 
-    /// Ends an open file's reference to file `idx`; an unlinked file is
-    /// gone once the last one ends.
+    /// An unlinked file is gone once the last open file referring to it
+    /// ends.
     pub(super) fn close_ref(&mut self, idx: usize) {
         let f = self.file_mut(idx);
         f.open -= 1;
@@ -413,7 +413,7 @@ impl Table {
         }
     }
 
-    /// Reads file `idx` from `pos` into `buf`; `EISDIR` for a directory.
+    /// `EISDIR` for a directory.
     pub(super) fn read_at(&self, idx: usize, pos: usize, buf: &mut [u8]) -> Result<usize, Errno> {
         let f = self.file(idx);
         if f.dir {
@@ -422,7 +422,6 @@ impl Table {
         Ok(copy_at(f.data.as_slice(), pos, buf))
     }
 
-    /// The entry with index `idx` (from [`lookup`](Self::lookup)).
     pub(super) fn file(&self, idx: usize) -> &File {
         self.files[idx].as_ref().expect("bad file index")
     }
@@ -431,8 +430,8 @@ impl Table {
         self.files[idx].as_mut().expect("bad file index")
     }
 
-    /// Sets the length of file `idx`: shrinking drops the end, growing adds
-    /// zeros. `EISDIR` for a directory.
+    /// Shrinking drops the end, growing adds zeros. `EISDIR` for a
+    /// directory.
     pub(super) fn truncate(&mut self, idx: usize, len: usize) -> Result<(), Errno> {
         let f = self.file_mut(idx);
         if f.dir {
@@ -475,8 +474,8 @@ impl Table {
         Ok(())
     }
 
-    /// Writes `bytes` at `offset` in file `idx`, growing it (with zeros in
-    /// any gap) as needed.
+    /// Writes `bytes` at `offset` in file `idx`, growing it as needed,
+    /// with zeros in any gap.
     pub(super) fn write_at(
         &mut self,
         idx: usize,
@@ -494,8 +493,8 @@ impl Table {
         Ok(())
     }
 
-    /// Makes file `idx`'s contents its own (copied if anyone else holds
-    /// them) and exactly `len` bytes: grows the buffer (doubling) and
+    /// Makes file `idx`'s contents its own, copied if anyone else holds
+    /// them, and exactly `len` bytes. Grows the buffer, doubling, and
     /// zeroes newly exposed bytes.
     fn set_len(&mut self, idx: usize, len: usize) -> Result<(), Errno> {
         let f = self.file(idx);
@@ -507,7 +506,7 @@ impl Table {
     }
 
     /// Gives file `idx` contents of its own with room for at least `len`
-    /// bytes, keeping what it has (up to `len`). Prefers doubling the
+    /// bytes, keeping what it has up to `len`. Prefers doubling the
     /// capacity; grows in place when it can.
     fn grow(&mut self, idx: usize, len: usize) -> Result<(), Errno> {
         let shared = self.file(idx).data.is_shared();
@@ -516,7 +515,7 @@ impl Table {
         } else {
             self.file(idx).data.capacity()
         };
-        // Under its limit, if it has one (its own contents only).
+        // Only its own contents count against the limit.
         let used: usize = match self.max {
             Some(_) => self
                 .files
@@ -548,8 +547,8 @@ impl Table {
                 }
             }
         }
-        // Otherwise a copy in a new buffer (the old one goes with its
-        // last holder).
+        // Otherwise a copy in a new buffer. The old one goes with its
+        // last holder.
         for &t in &targets {
             if let Some(mut new) = Bytes::alloc(t) {
                 let old = &self.file(idx).data;
@@ -562,20 +561,20 @@ impl Table {
     }
 }
 
-/// A writable in-memory file system (see `fs/ram.rs`'s module docs).
+/// A writable in-memory file system.
 pub struct Ram {
     table: RefCell<Table>,
-    /// `st_dev` of its files: unique per file system instance.
+    /// `st_dev` of its files, unique per file system instance.
     dev: u64,
 }
 
 /// What a layer has at a path ([`Ram::at`]).
 pub(super) enum Layered {
-    /// An entry of its own (made or copied up by the run).
+    /// An entry of its own, made or copied up by the run.
     Entry(usize),
-    /// A whiteout: the path below is deleted.
+    /// The path below is deleted.
     Whiteout,
-    /// Nothing: the path below shows through (unless [`hidden`](Ram::hidden)).
+    /// The path below shows through, unless [`hidden`](Ram::hidden).
     Absent,
 }
 
@@ -587,7 +586,7 @@ pub(super) enum CopyUp {
 }
 
 impl Ram {
-    /// An empty file system (just its root directory). Lives for the rest
+    /// An empty file system, just its root directory. Lives for the rest
     /// of the run; mount it with [`Files::new`](super::Files::new) or
     /// [`Files::mount`](super::Files::mount).
     pub fn new() -> &'static Ram {
@@ -598,9 +597,8 @@ impl Ram {
     }
 
     /// Makes the missing directories above `path` (normalized), where a
-    /// file system is mounted, as a layer's directories that aren't the
-    /// run's doing (as if copied up: not [`made`](Self::made)), so the
-    /// mount can be reached (listings show it: `Files::listing`).
+    /// file system is mounted, so the mount can be reached. They aren't
+    /// the run's doing: as if copied up, not [`made`](Self::made).
     pub(super) fn mount_point(&self, path: &[u8]) {
         let mut t = self.table.borrow_mut();
         let ends = path
@@ -641,7 +639,7 @@ impl Ram {
             .any(|(i, _)| t.find(&path[..i]).is_some_and(|d| t.file(d).opaque))
     }
 
-    /// Marks `path` (normalized) deleted: what's below doesn't show
+    /// Marks `path` (normalized) deleted, so what's below doesn't show
     /// through any more. Its parent directories must be here already.
     pub(super) fn whiteout(&self, path: &[u8]) {
         let mut t = self.table.borrow_mut();
@@ -663,26 +661,23 @@ impl Ram {
             .collect()
     }
 
-    /// True if this layer's entry `node` was made by the run (not copied
-    /// up from below).
+    /// True if this layer's entry `node` was made by the run, not copied
+    /// up from below.
     pub(super) fn made(&self, node: usize) -> bool {
         self.table.borrow().file(node).origin.is_none()
     }
 
-    /// True if directory `node` hides what's below it.
     pub(super) fn is_opaque(&self, node: usize) -> bool {
         self.table.borrow().file(node).opaque
     }
 
-    /// Makes directory `node` hide what's below it.
     pub(super) fn set_opaque(&self, node: usize) {
         self.table.borrow_mut().file_mut(node).opaque = true;
     }
 
-    /// Copies an entry from below up to `path` (normalized; its parent
-    /// directories must be here already), keeping its identity
-    /// (`origin`: `st_dev`, `st_ino`) and time; a file shares its bytes
-    /// until written.
+    /// Copies an entry from below up to `path` (normalized), keeping its
+    /// `st_dev`, `st_ino` and time. Its parent directories must be here
+    /// already. A file shares its bytes until written.
     pub(super) fn copy_up(
         &self,
         path: &[u8],
@@ -709,9 +704,9 @@ impl Ram {
         self.table.borrow_mut().max = Some(bytes);
     }
 
-    /// Removes every entry but the root (files still open stay usable
-    /// until closed; bytes a tree or a mapping holds stay with it): the
-    /// layer of the next run.
+    /// Removes every entry but the root, for the next run's layer. Files
+    /// still open stay usable until closed, and bytes a tree or a mapping
+    /// holds stay with it.
     pub(super) fn clear(&self) {
         let mut t = self.table.borrow_mut();
         for idx in 1..t.files.len() {
@@ -722,11 +717,11 @@ impl Ram {
         t.limit = None;
     }
 
-    /// Adds a file at `path` (absolute within this file system, e.g.
-    /// `"/data/words.txt"`), with initial contents `data` compiled into the
-    /// kernel (copied to RAM on its first write), replacing a file already
-    /// there (descriptors open on it keep its contents). Creates missing
-    /// parent directories.
+    /// Adds a file at `path`, absolute within this file system (e.g.
+    /// `"/data/words.txt"`), and any missing parent directories. Its
+    /// initial contents `data` are compiled into the kernel, copied to RAM
+    /// on its first write. It replaces a file already there; descriptors
+    /// open on that one keep its contents.
     pub fn file(&self, path: &str, data: &'static [u8]) -> &Self {
         self.table
             .borrow_mut()
@@ -746,7 +741,7 @@ impl Ram {
             None if file.dir => S_IFDIR | 0o755,
             None => S_IFREG | 0o755,
         };
-        // 0 once unlinked (still open). Shortcut: directories say 2,
+        // 0 once unlinked but still open. Shortcut: directories say 2,
         // without counting subdirectories.
         let nlink = if file.dir {
             2 * file.linked as u32
@@ -761,24 +756,23 @@ impl Ram {
     }
 }
 
-/// What only a [`Ram`] does (the layer: `fs/overlay.rs` decides where
-/// a write goes); paths are normalized, within it. The syscalls and the
-/// overlay checked what the program asked (a file where a file is
-/// removed, an empty directory, no directory replaced by a rename).
+/// What only a [`Ram`] does, for the layer; `fs/overlay.rs` decides
+/// where a write goes. Paths are normalized, within it. The syscalls and
+/// the overlay checked what the program asked: a file where a file is
+/// removed, an empty directory, no directory replaced by a rename.
 impl Ram {
-    /// Creates an empty file (the caller checked nothing is there).
+    /// Creates an empty file; the caller checked nothing is there.
     pub(super) fn create(&self, path: &[u8]) -> Result<usize, Errno> {
         self.table.borrow_mut().create(path)
     }
-    /// Creates a directory (`EEXIST` if anything is there).
+    /// Creates a directory; `EEXIST` if anything is there.
     pub(super) fn mkdir(&self, path: &[u8]) -> Result<usize, Errno> {
         self.table.borrow_mut().mkdir(path)
     }
-    /// Removes a file.
     pub(super) fn unlink(&self, path: &[u8]) -> Result<(), Errno> {
         self.table.borrow_mut().unlink(path)
     }
-    /// Removes an empty directory (a layer's whiteouts in it too).
+    /// Removes an empty directory, and a layer's whiteouts in it.
     pub(super) fn rmdir(&self, path: &[u8]) -> Result<(), Errno> {
         self.table.borrow_mut().rmdir(path)
     }
@@ -796,8 +790,8 @@ impl Ram {
     pub(super) fn truncate(&self, node: usize, len: usize) -> Result<(), Errno> {
         self.table.borrow_mut().truncate(node, len)
     }
-    /// Appends `bytes` to the file at `path` (made, with its parents, if
-    /// it isn't there).
+    /// Appends `bytes` to the file at `path`, made with its parents if it
+    /// isn't there.
     pub(super) fn append(&self, path: &[u8], bytes: &[u8]) -> Result<(), Errno> {
         let mut t = self.table.borrow_mut();
         let idx = match t.lookup(path) {
@@ -808,14 +802,14 @@ impl Ram {
         t.write_at(idx, end, bytes)
     }
 
-    /// Creates a symbolic link at `path` to `target` (the caller checked
-    /// nothing is there and the parent directory exists).
+    /// Creates a symbolic link at `path` to `target`. The caller checked
+    /// that nothing is there and the parent directory exists.
     pub(super) fn make_link(&self, path: &[u8], target: &[u8]) -> Result<usize, Errno> {
         self.table.borrow_mut().symlink(path, target)
     }
     /// Why the last failed write or truncate failed, if it was a kernel
-    /// limit (e.g. out of RAM) rather than the program's doing: the run is
-    /// aborted.
+    /// limit (e.g. out of RAM) rather than the program's doing. Then the
+    /// run is aborted.
     pub(super) fn take_limit(&self) -> Option<&'static str> {
         self.table.borrow_mut().take_limit()
     }
@@ -900,7 +894,7 @@ impl OpenFile for RamFile {
         r.map_err(|e| super::limit_error(ctx, self.fs, e))
     }
 
-    /// Records start with `.` and `..`, then entries in creation order.
+    /// Records start with `.` and `..`, then entries in slot order.
     fn getdents(&self, out: &mut [u8], pos: usize) -> Result<(usize, usize), Errno> {
         let fs = self.table();
         let dir = self.file;
@@ -932,8 +926,8 @@ impl OpenFile for RamFile {
         })
     }
 
-    /// The contents as they are: a later write copies the file (the
-    /// handle shares them), leaving these bytes (and a mapping of them)
+    /// The contents as they are. The handle shares them, so a later write
+    /// copies the file, leaving these bytes and a mapping of them
     /// unchanged.
     fn contents(&self) -> Option<Bytes> {
         Some(self.fs.table.borrow().file(self.file).data.clone())

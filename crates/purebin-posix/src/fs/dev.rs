@@ -1,8 +1,8 @@
-//! [`Dev`]: the device files programs expect in `/dev`: `null` (reads end
-//! at once, writes are dropped), `zero` (reads give zeros, writes are
-//! dropped), and `random` and `urandom` (reads give the deterministic
-//! pseudo-random bytes `getrandom_deterministic` gives, writes are
-//! dropped: [`crate::random`]). Mount it: `files.mount("/dev", purebin_posix::fs::Dev::new())`.
+//! [`Dev`]: the device files programs expect in `/dev`. Writes to any of
+//! them are dropped. Reads of `null` end at once, reads of `zero` give
+//! zeros, and reads of `random` and `urandom` give the deterministic
+//! pseudo-random bytes of [`crate::random`]. Mount it:
+//! `files.mount("/dev", purebin_posix::fs::Dev::new())`.
 
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -14,10 +14,10 @@ use super::{Access, DT_CHR, FileSystem, put_listing};
 use crate::fd::{OpenFile, S_IFCHR, S_IFDIR, Stat};
 use crate::{fd, random};
 
-/// The device files (see `fs/dev.rs`'s module docs).
+/// The device files of `/dev`.
 pub struct Dev;
 
-/// Its entries: name, node, device number (major << 8 | minor).
+/// Name, node, and device number (major << 8 | minor).
 const ENTRIES: [(&[u8], usize, u64); 4] = [
     (b"null", 1, 0x103),
     (b"zero", 2, 0x105),
