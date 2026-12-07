@@ -6,7 +6,7 @@ use core::{fmt, ptr, slice, str};
 use crate::cores::{self, MAX_CORES};
 use crate::process::{Addr, Label};
 use crate::simd::FpState;
-use crate::{exit, irq, klog, mmu, process, simd, syscall, thread};
+use crate::{exit, irq, klog, mmu, process, simd, subsystem, syscall, thread};
 
 /// Exit codes for faults in the program, mirroring a shell's 128 + signal.
 pub const EXIT_SIGILL: u32 = 128 + 4;
@@ -326,6 +326,10 @@ extern "C" fn __purebin_trap(kind: u64, frame: &mut TrapFrame) {
     }
     if kind != 4 {
         cores::lock();
+        // A program's thread may change what a subsystem waits for on any
+        // trap (its exit's hooks give a run its result), also while the
+        // idle duty's work is cut on another core.
+        subsystem::changed();
     }
     match kind {
         // Its process ended meanwhile, by another core: on to another

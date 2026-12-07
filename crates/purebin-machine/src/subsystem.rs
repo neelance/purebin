@@ -116,8 +116,8 @@ pub(crate) fn poll_devices() -> bool {
 }
 
 /// How many times something may have changed what a subsystem waits for,
-/// from outside the subsystems' idle work: a device poll did something, or
-/// a thread was picked to run. A subsystem whose idle work is cut in slices
+/// from outside the subsystems' idle work: a device poll did something, a
+/// thread was picked to run, or a program's thread trapped (on any core). A subsystem whose idle work is cut in slices
 /// (the graph's evaluator) knows from it whether what it saw before the
 /// cut still holds.
 pub fn changes() -> u64 {
