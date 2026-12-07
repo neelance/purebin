@@ -110,13 +110,19 @@ fn frame_index(addr: usize) -> usize {
 /// Returns a zeroed 4 KiB physical frame, identity-mapped, so also its
 /// kernel VA. A freed one if there is one, else the next never-used one.
 pub fn alloc_frame() -> usize {
-    let frame = take_frames(1)
-        .or_else(|| bump(PAGE_SIZE))
-        .unwrap_or_else(|| panic!("out of physical memory ({} MiB RAM)", RAM_SIZE >> 20));
+    let frame = alloc_frame_unzeroed();
     // SAFETY: a frame just taken from the allocator, identity-mapped RAM no
     // one else holds.
     unsafe { ptr::write_bytes(frame as *mut u8, 0, PAGE_SIZE) };
     frame
+}
+
+/// [`alloc_frame`] without the zeroing, for a caller that writes the whole
+/// frame at once (a page copied on write): it holds what it held before.
+fn alloc_frame_unzeroed() -> usize {
+    take_frames(1)
+        .or_else(|| bump(PAGE_SIZE))
+        .unwrap_or_else(|| panic!("out of physical memory ({} MiB RAM)", RAM_SIZE >> 20))
 }
 
 /// The next `size` bytes of never-used RAM, if there are that many.
@@ -866,7 +872,8 @@ pub fn copy_on_write(va: usize) -> bool {
     let Some(entry) = pte(page).filter(|e| e & SHARED != 0) else {
         return false;
     };
-    let frame = alloc_frame();
+    // The copy writes all of it: zeroing first would double the writes.
+    let frame = alloc_frame_unzeroed();
     let old = (entry & ADDR_MASK) as usize;
     // SAFETY: both are whole frames of RAM, identity-mapped; `frame` is
     // fresh, so they don't overlap.
@@ -1011,15 +1018,38 @@ pub fn clean_dcache(start: usize, end: usize) {
 }
 
 /// Makes freshly written code in `start..end` visible to instruction fetch.
+/// Only the maintenance the CPU needs, as `CTR_EL0` says (and Linux does):
+/// with IDC, instruction fetch sees the data cache, so no line is cleaned
+/// to the point of unification; with DIC, the instruction cache keeps up
+/// by itself. Apple's CPUs under HVF have IDC, not DIC. The instruction
+/// cache is invalidated whole: per line, a page's 64 lines cost more than
+/// that (measured on a copy-on-write fault: ~300 ns against ~120).
 pub fn sync_icache(start: usize, end: usize) {
-    // SAFETY: cache maintenance on lines the caller's range covers; it
-    // changes no data.
-    each_dcache_line(start, end, |a| unsafe {
-        asm!("dc cvau, {}", in(reg) a, options(nostack))
-    });
-    // SAFETY: barriers and an instruction-cache invalidation only.
-    unsafe { asm!("dsb ish", "ic iallu", "dsb ish", "isb", options(nostack)) };
+    let ctr: u64;
+    // SAFETY: reading CTR_EL0 has no effect.
+    unsafe { asm!("mrs {}, ctr_el0", out(reg) ctr, options(nomem, nostack)) };
+    if ctr & CTR_IDC == 0 {
+        // SAFETY: cache maintenance on lines the caller's range covers; it
+        // changes no data.
+        each_dcache_line(start, end, |a| unsafe {
+            asm!("dc cvau, {}", in(reg) a, options(nostack))
+        });
+    }
+    // SAFETY: barriers only.
+    unsafe { asm!("dsb ish", options(nostack)) };
+    if ctr & CTR_DIC == 0 {
+        // SAFETY: an instruction-cache invalidation and a barrier only.
+        unsafe { asm!("ic iallu", "dsb ish", options(nostack)) };
+    }
+    // SAFETY: a barrier only.
+    unsafe { asm!("isb", options(nostack)) };
 }
+
+/// `CTR_EL0.IDC`: cleaning the data cache isn't needed for instruction
+/// fetch to see data.
+const CTR_IDC: u64 = 1 << 28;
+/// `CTR_EL0.DIC`: invalidating the instruction cache isn't needed.
+const CTR_DIC: u64 = 1 << 29;
 
 /// Calls `op` with each data-cache line's address in `start..end`. None
 /// for an empty range, whose pointer may be dangling (an empty slice's).
