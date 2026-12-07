@@ -322,6 +322,22 @@ pub struct Evaluator {
     /// again with a list of its own.
     needed: Cell<List>,
     waits_outside: Cell<bool>,
+    /// The round [`step_for`](Evaluator::step_for) cut short, if any.
+    round: Cell<Option<Round>>,
+}
+
+/// A round of [`Evaluator::step_for`] over the needed list, cut short:
+/// where it goes on, how many nodes it has left to ask, and what it has
+/// seen so far.
+#[derive(Clone, Copy)]
+struct Round {
+    at: usize,
+    left: usize,
+    /// The list's length and the count of changes when it was cut.
+    len: usize,
+    changes: u64,
+    moved: bool,
+    outside: bool,
 }
 
 impl Default for Evaluator {
@@ -336,6 +352,7 @@ impl Evaluator {
             goals: RefCell::new(Vec::new()),
             needed: Cell::new(List::new()),
             waits_outside: Cell::new(false),
+            round: Cell::new(None),
         }
     }
 
@@ -366,8 +383,72 @@ impl Evaluator {
     /// One [`step`] over what the goals need. A step that moved nothing
     /// sets [`waits_outside`](Evaluator::waits_outside).
     pub fn step(&self) -> Step {
-        let step = self.with_needed(step_in_pass);
-        if step != Step::Moved {
+        self.step_for(0, &|| false).unwrap()
+    }
+
+    /// [`step`](Evaluator::step) in slices: it stops after a node once
+    /// `out_of_time` says so, and returns `None`; the next call goes on
+    /// from there. So the kernel can poll devices while a step over a big
+    /// graph takes long. The step is a round over the needed list, and it
+    /// ends as [`step`] does: at the first node that moved, or once it has
+    /// asked every node. `changes` counts what may have changed readiness
+    /// from outside the graph (a thread ran, a device answered). When it
+    /// isn't what it was at the cut (or the list's length isn't), the round
+    /// goes on from there to ask every node again, so a step says that
+    /// nothing moved only if no node could move after it was asked.
+    pub fn step_for(&self, changes: u64, out_of_time: &dyn Fn() -> bool) -> Option<Step> {
+        let step = self.with_needed(|needed| {
+            let len = needed.len();
+            let mut r = match self.round.take() {
+                Some(r) if r.len == len && r.changes == changes => r,
+                Some(r) if len > 0 => Round {
+                    at: r.at % len,
+                    left: len,
+                    len,
+                    changes,
+                    moved: r.moved,
+                    outside: false,
+                },
+                _ => Round {
+                    at: 0,
+                    left: len,
+                    len,
+                    changes,
+                    moved: false,
+                    outside: false,
+                },
+            };
+            while r.left > 0 {
+                let node = needed[r.at];
+                r.at = (r.at + 1) % len;
+                r.left -= 1;
+                if !node.ready() && inputs_ready(node) {
+                    Pass::advanced();
+                    let step = node.advance();
+                    Pass::advanced();
+                    match step {
+                        Step::Moved => return Some(Step::Moved),
+                        Step::MovedQuietly | Step::Settled => r.moved = true,
+                        Step::Waits => {}
+                        Step::WaitsOutside => r.outside = true,
+                    }
+                }
+                if r.left > 0 && out_of_time() {
+                    self.round.set(Some(r));
+                    return None;
+                }
+            }
+            Some(if r.moved {
+                Step::Moved
+            } else if r.outside {
+                Step::WaitsOutside
+            } else {
+                Step::Waits
+            })
+        });
+        if let Some(step) = step
+            && step != Step::Moved
+        {
             self.waits_outside.set(step == Step::WaitsOutside);
         }
         step

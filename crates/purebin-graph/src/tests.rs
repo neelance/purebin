@@ -334,3 +334,48 @@ fn step_goes_on_past_a_node_that_settled() {
     assert_eq!(step(&list), Step::Moved);
     assert_eq!(*l.borrow(), ["a", "b"]);
 }
+
+#[test]
+fn a_step_cut_short_goes_on_where_it_stopped() {
+    let l = log();
+    let nodes = ["a", "b", "c"].map(|n| {
+        let t = node(n, l, &[]);
+        t.answer.set(Step::Waits);
+        t
+    });
+    let e: Evaluator = Evaluator::new();
+    for t in nodes {
+        e.goal(t);
+    }
+    // Out of time after each node: a slice asks one.
+    let always = || true;
+    assert_eq!(e.step_for(0, &always), None);
+    assert_eq!(e.step_for(0, &always), None);
+    assert_eq!(e.step_for(0, &always), Some(Step::Waits));
+    assert_eq!(*l.borrow(), ["a", "b", "c"]);
+}
+
+#[test]
+fn a_change_between_slices_asks_every_node_again() {
+    let l = log();
+    let nodes = ["a", "b", "c"].map(|n| {
+        let t = node(n, l, &[]);
+        t.answer.set(Step::Waits);
+        t
+    });
+    let e: Evaluator = Evaluator::new();
+    for t in nodes {
+        e.goal(t);
+    }
+    let always = || true;
+    assert_eq!(e.step_for(0, &always), None); // a
+    // A thread ran: a, asked before, may move now.
+    nodes[0].answer.set(Step::Moved);
+    assert_eq!(e.step_for(1, &always), None); // b
+    assert_eq!(e.step_for(1, &always), None); // c
+    assert_eq!(e.step_for(1, &always), Some(Step::Moved)); // a, again
+    assert_eq!(*l.borrow(), ["a", "b", "c", "a"]);
+    // The next step starts a round at the first node.
+    assert_eq!(e.step_for(1, &|| false), Some(Step::Waits));
+    assert_eq!(*l.borrow(), ["a", "b", "c", "a", "b", "c"]);
+}

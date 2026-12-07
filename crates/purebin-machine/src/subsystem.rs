@@ -65,7 +65,10 @@ pub trait Subsystem {
     /// ends the round. Rounds follow one another until nothing acts, a
     /// thread can run, a thread's deadline comes or 20 ms passed; only then
     /// are the devices polled, so what the rounds ask of the host goes
-    /// together. While the CPU stays idle, it's called again every
+    /// together. So each call must be short: work that takes longer is cut
+    /// into calls that say they acted, and goes on at the next (the graph's
+    /// steps; [`changes`] says what may have changed in between). While the
+    /// CPU stays idle, it's called again every
     /// [`IDLE_POLL_NS`](crate::goals::IDLE_POLL_NS).
     fn idle(&self) -> bool {
         false
@@ -104,7 +107,26 @@ pub trait Subsystem {
 /// Polls the subsystems' devices. True if one woke a thread.
 pub(crate) fn poll_devices() -> bool {
     LAST_DEVICE_POLL.store(clock::uptime_ns(), Ordering::Relaxed);
-    subsystems().fold(false, |woke, s| s.poll() | woke)
+    let woke = subsystems().fold(false, |woke, s| s.poll() | woke);
+    if woke {
+        changed();
+    }
+    woke
+}
+
+/// How many times something may have changed what a subsystem waits for,
+/// from outside the subsystems' idle work: a device poll did something, or
+/// a thread was picked to run. A subsystem whose idle work is cut in slices
+/// (the graph's evaluator) knows from it whether what it saw before the
+/// cut still holds.
+pub fn changes() -> u64 {
+    CHANGES.load(Ordering::Relaxed)
+}
+
+static CHANGES: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn changed() {
+    CHANGES.fetch_add(1, Ordering::Relaxed);
 }
 
 /// When devices were last polled (ns since boot).

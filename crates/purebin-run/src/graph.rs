@@ -19,7 +19,7 @@ use core::cell::Cell;
 use core::fmt;
 
 use purebin_graph::{Evaluator, ExitCode, FirstFailure, Node, Step};
-use purebin_machine::{Job, Subsystem, subsystem};
+use purebin_machine::{Job, Subsystem, clock, subsystem};
 
 /// The kernel's evaluator: the goals, and the scheduler's state between
 /// steps.
@@ -28,9 +28,15 @@ struct Graph(Evaluator);
 impl Subsystem for Graph {
     /// One step of the scheduler: the first needed node that isn't ready
     /// while its inputs are and makes progress (a run executes or is
-    /// answered from the cache, a fetch starts).
+    /// answered from the cache, a fetch starts). A step over a big graph is
+    /// cut after [`SLICE_NS`] and goes on at the next call
+    /// ([`Evaluator::step_for`]), so the kernel polls its devices meanwhile.
     fn idle(&self) -> bool {
-        self.0.step() == Step::Moved
+        let until = clock::uptime_ns() + SLICE_NS;
+        let step = self
+            .0
+            .step_for(subsystem::changes(), &|| clock::uptime_ns() >= until);
+        !matches!(step, Some(Step::Waits | Step::WaitsOutside))
     }
     /// A needed node waits for something outside (the last step that
     /// moved nothing): a download waiting for DNS, a store path fetched.
@@ -42,6 +48,13 @@ impl Subsystem for Graph {
         self.0.failures(report);
     }
 }
+
+/// The longest (ns) one call of the scheduler takes, past the node it is
+/// at. The kernel acts in batches of calls while no thread can run, and
+/// polls devices between batches; the calls must be short for that to
+/// happen on time: a step asking hundreds of runs can take far longer than
+/// a batch, and the network falls behind.
+const SLICE_NS: u64 = 2_000_000;
 
 struct Slot(Cell<Option<&'static Graph>>);
 

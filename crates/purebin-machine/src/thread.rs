@@ -689,6 +689,7 @@ fn pick(cur: usize) -> usize {
         for i in 1..=MAX_THREADS {
             let idx = (cur + i) % MAX_THREADS;
             if t.slots[idx].state == State::Runnable {
+                subsystem::changed();
                 return idx;
             }
         }
