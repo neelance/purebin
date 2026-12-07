@@ -8,5 +8,6 @@ set -e
 cd "$(dirname "$0")"
 OUT=../bin/hello-glibc
 BIN="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin"
-zig cc -target aarch64-linux-gnu.2.28 -O2 -o "$OUT" hello.c -lm -ldl
+# -rdynamic: main is a dynamic symbol, which dladdr names in a backtrace.
+zig cc -target aarch64-linux-gnu.2.28 -O2 -rdynamic -o "$OUT" hello.c -lm -ldl
 "$BIN/llvm-objcopy" --strip-debug "$OUT"

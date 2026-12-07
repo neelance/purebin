@@ -6,10 +6,12 @@
 #![no_main]
 
 use purebin_fetch::download::Downloads;
-use purebin_machine::Kernel;
+use purebin_machine::{Kernel, Process};
 use purebin_net::Net;
-use purebin_posix::fs::Tree;
-use purebin_posix::{fs, random};
+use purebin_posix::fd::Fds;
+use purebin_posix::fs::{Files, Tree};
+use purebin_posix::spawn::Processes;
+use purebin_posix::{fs, random, signal, thread};
 use purebin_run::Tool;
 
 /// nixpkgs' glibc, from Hydra's `nixpkgs:unstable:glibc.aarch64-linux`
@@ -27,17 +29,14 @@ fn setup(k: &mut Kernel) {
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     let downloads = Downloads::new(k, cache, net);
     let glibc = downloads.nix().closure(GLIBC);
+    let procs = Processes::new();
     let tool = Tool::new(
         k,
         "/bin/hello-glibc",
         &["/nix/store", "/lib"],
         move |p, fds, files| {
-            // The dynamic loader: open, read and map each library.
-            fs::glibc(p, fds, files);
-            purebin_machine::syscalls!(p, {
-                // glibc's startup.
-                GETRANDOM       => random::getrandom_deterministic,
-            });
+            procs.started(p, fds, files);
+            syscalls(p, fds, files, procs);
         },
     )
     .files(
@@ -47,10 +46,35 @@ fn setup(k: &mut Kernel) {
             purebin_machine::include_aligned!("../bin/hello-glibc"),
         ),
     );
+    procs.adopt(tool.program(), move |p, fds, files| {
+        syscalls(p, fds, files, procs)
+    }); // its forked child
     tool.env(&["GREETING=hi there"]);
     let run = tool.run(
         &["one", "two words"],
         &[glibc.store().into(), glibc.tree("lib").into()],
     );
     k.exit_code(purebin_run::evaluate(run));
+}
+
+fn syscalls(
+    p: &'static Process,
+    fds: &'static Fds,
+    files: &'static Files,
+    procs: &'static Processes,
+) {
+    // The dynamic loader: open, read and map each library.
+    fs::glibc(p, fds, files);
+    purebin_machine::syscalls!(p, {
+        // glibc's startup.
+        GETRANDOM      => random::getrandom_deterministic,
+        // A child, whose end runs the SIGCHLD handler.
+        CLONE          => procs.clone(),
+        WAIT4          => procs.wait4(),
+        RT_SIGACTION   => signal::rt_sigaction,
+        RT_SIGPROCMASK => signal::rt_sigprocmask_ignore,
+        RT_SIGRETURN   => signal::rt_sigreturn,
+        // The handler's backtrace loads libgcc_s, once (a futex wake).
+        FUTEX          => thread::futex,
+    });
 }

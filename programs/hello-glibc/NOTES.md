@@ -2,7 +2,10 @@
 
 Kernel for `bin/hello-glibc`: a dynamically linked C program (glibc) that
 uses printf, argv, an environment variable, malloc/free, libm through the
-PLT, and `dladdr`. The kernel loads glibc's dynamic loader (the program's
+PLT, `dladdr`, and a `SIGCHLD` handler for a forked child. glibc gives the
+handler no restorer, so it returns through the vDSO's
+`__kernel_rt_sigreturn`, and its `backtrace` (libgcc_s, from the closure)
+goes through `linux-vdso.so.1` to `main` (a dynamic symbol: `-rdynamic`). The kernel loads glibc's dynamic loader (the program's
 `PT_INTERP`, `/lib/ld-linux-aarch64.so.1`), which opens and maps
 `libm.so.6`, `libc.so.6` and `libdl.so.2`, as on Linux. glibc is
 nixpkgs' 2.44 from the Nix store (`purebin_fetch::nix`): its closure at

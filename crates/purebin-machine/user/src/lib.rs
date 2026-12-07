@@ -1,6 +1,7 @@
 //! The vDSO the kernel maps into each process (`AT_SYSINFO_EHDR`), as
-//! Linux's: libc's `clock_gettime` and `clock_getres` call these instead of
-//! making the syscall. The monotonic and CPU-time clocks read the counter
+//! Linux's. libc's `clock_gettime` and `clock_getres` call these instead of
+//! making the syscall, and a signal handler without a restorer (glibc's)
+//! returns to [`__kernel_rt_sigreturn`]. The monotonic and CPU-time clocks read the counter
 //! (`CNTVCT_EL0`, which programs may read) exactly as the kernel's
 //! `clock_gettime` handler does. `CLOCK_REALTIME` and anything else are
 //! the syscall's, so which wall clock a program sees stays its harness's
@@ -103,6 +104,30 @@ fn syscall(nr: u64, a: u64, b: u64) -> i64 {
     };
     ret
 }
+
+// `__kernel_rt_sigreturn`: where a handler returns, as on Linux
+// (`arch/arm64/kernel/vdso/sigreturn.S`). The instructions are the ones
+// unwinders (libgcc, libunwind, GDB) recognize as a signal return, with no
+// landing pad before them. The unwind table marks it a signal frame whose
+// caller's x29 and x30 are in the frame record x29 points at (the kernel
+// writes them there, `purebin_machine::signal`). The `nop` comes first:
+// some unwinders look up the instruction before a return address.
+core::arch::global_asm!(
+    ".text",
+    ".globl __kernel_rt_sigreturn",
+    ".type __kernel_rt_sigreturn, %function",
+    ".cfi_startproc",
+    ".cfi_signal_frame",
+    ".cfi_def_cfa x29, 0",
+    ".cfi_offset x29, 0",
+    ".cfi_offset x30, 8",
+    "nop",
+    "__kernel_rt_sigreturn:",
+    "mov x8, #139",
+    "svc #0",
+    ".cfi_endproc",
+    ".size __kernel_rt_sigreturn, . - __kernel_rt_sigreturn",
+);
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {

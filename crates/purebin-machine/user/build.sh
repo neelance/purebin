@@ -11,6 +11,6 @@ cargo build --release --quiet
 "$BIN/rust-lld" -flavor gnu -shared -nostdlib --no-undefined --gc-sections \
     --eh-frame-hdr --hash-style=both -soname=linux-vdso.so.1 -z max-page-size=4096 \
     -T vdso.lds --version-script=vdso.map \
-    -u __kernel_clock_gettime -u __kernel_clock_getres \
+    -u __kernel_clock_gettime -u __kernel_clock_getres -u __kernel_rt_sigreturn \
     target/aarch64-unknown-linux-musl/release/libvdso.a -o target/vdso.so
 "$BIN/llvm-objcopy" --strip-all target/vdso.so ../bin/vdso.so

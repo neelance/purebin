@@ -18,10 +18,12 @@
 //! nothing here.
 //!
 //! The handler returns to the action's restorer (`SA_RESTORER`; musl gives
-//! one), else to two instructions calling `rt_sigreturn` at the frame's
-//! end. glibc gives none on AArch64, where Linux returns through its vDSO.
-//! purebin's vDSO has only clocks (`process::load`); a program's pages are
-//! all executable.
+//! one), else, as on Linux, to the vDSO's `__kernel_rt_sigreturn` (glibc
+//! gives none on AArch64), whose unwind table lets a backtrace go on past
+//! the handler. A process without the vDSO
+//! ([`Process::no_vdso`](crate::Process::no_vdso)) returns through two
+//! instructions at the frame's end instead (a program's pages are all
+//! executable).
 //!
 //! Shortcuts: no `sigaltstack` (`SA_ONSTACK` runs on the thread's
 //! stack); the `siginfo` holds the signal's number only.
@@ -137,8 +139,9 @@ impl Process {
 //   `sigcontext` (fault address, x0..x30, sp, pc, pstate, then 4096
 //   reserved bytes holding an `fpsimd_context` and an empty record ending
 //   them);
-// - a frame record (x29, x30) for unwinders;
-// - the return trampoline.
+// - a frame record (x29, x30) for unwinders, where the vDSO's
+//   `__kernel_rt_sigreturn` says they are;
+// - the return trampoline, for a process without the vDSO.
 const UC: usize = 128;
 const UC_SIGMASK: usize = UC + 40;
 const SC: usize = UC + 176;
@@ -223,8 +226,11 @@ pub(crate) fn deliver(frame: &mut TrapFrame, sig: u32, blocked: u64) -> Option<u
     }
     put(f, FRAME_RECORD, frame.x[29]);
     put(f, FRAME_RECORD + 8, frame.x[30]);
+    let sigreturn = p.state().process.sigreturn;
     let restorer = if action.flags & SA_RESTORER != 0 {
         action.restorer
+    } else if sigreturn != 0 {
+        sigreturn
     } else {
         for (i, insn) in TRAMPOLINE_CODE.iter().enumerate() {
             f[TRAMPOLINE + 4 * i..TRAMPOLINE + 4 * i + 4].copy_from_slice(&insn.to_le_bytes());

@@ -32,6 +32,7 @@ pub const STACK_TOP: usize = 0x7f_ffff_f000;
 const AT_RANDOM_BYTES: [u8; 16] = *b"purebin-not-rand";
 
 const PT_LOAD: u32 = 1;
+const PT_DYNAMIC: u32 = 2;
 const PT_INTERP: u32 = 3;
 const PT_PHDR: u32 = 6;
 
@@ -64,6 +65,35 @@ const AT_SYSINFO_EHDR: u64 = 33;
 /// process's own page.
 static VDSO: &[u8] = crate::include_aligned!("../../bin/vdso.so");
 
+/// The address of the vDSO's function `name` once mapped, from its
+/// dynamic symbols. Its addresses are its file offsets (`user/vdso.lds`).
+fn vdso_symbol(name: &[u8]) -> Option<usize> {
+    let elf = VDSO;
+    let (phoff, phnum) = (u64_at(elf, 32), u16_at(elf, 56) as usize);
+    let dynamic = (0..phnum)
+        .map(|i| phoff + i * 56)
+        .find(|&o| u32_at(elf, o) == PT_DYNAMIC)
+        .map(|o| u64_at(elf, o + 8))?;
+    let (mut symtab, mut strtab, mut hash) = (0, 0, 0);
+    for entry in (dynamic..elf.len() - 15).step_by(16) {
+        match u64_at(elf, entry) {
+            0 => break,                           // DT_NULL
+            4 => hash = u64_at(elf, entry + 8),   // DT_HASH
+            5 => strtab = u64_at(elf, entry + 8), // DT_STRTAB
+            6 => symtab = u64_at(elf, entry + 8), // DT_SYMTAB
+            _ => {}
+        }
+    }
+    let count = u32_at(elf, hash + 4) as usize; // the chain's length
+    (0..count)
+        .map(|i| symtab + 24 * i)
+        .find(|&sym| {
+            let at = strtab + u32_at(elf, sym) as usize;
+            elf[at..].split(|&b| b == 0).next() == Some(name)
+        })
+        .map(|sym| VDSO_BASE + u64_at(elf, sym + 8))
+}
+
 /// Facts about the loaded program, available to syscall handlers.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ProcessInfo {
@@ -81,6 +111,9 @@ pub struct ProcessInfo {
     pub brk: usize,
     /// Next address for an anonymous `mmap` without `MAP_FIXED`.
     pub mmap_next: usize,
+    /// Where a signal handler without a restorer returns: the vDSO's
+    /// `__kernel_rt_sigreturn`, or 0 without a vDSO.
+    pub sigreturn: u64,
     /// The program read the host's real time (`clock_gettime_host`), so
     /// absolute `CLOCK_REALTIME` timeouts are on that clock too.
     pub host_clock: bool,
@@ -97,6 +130,7 @@ impl ProcessInfo {
         brk_end: 0,
         brk: 0,
         mmap_next: 0,
+        sigreturn: 0,
         host_clock: false,
         signals: Actions::DEFAULT,
     };
@@ -310,11 +344,13 @@ pub(crate) fn load_program(p: &'static Process, file: &Bytes) -> TrapFrame {
             (loaded.entry, INTERP_BASE)
         }
     };
+    let mut sigreturn = 0;
     if vdso {
         let loaded = load(&Bytes::from_static(VDSO), VDSO_BASE, "the vDSO");
         if process::several_processes() {
             add_module(b"[vdso]", VDSO_BASE, VDSO_BASE, loaded.end);
         }
+        sigreturn = vdso_symbol(b"__kernel_rt_sigreturn").expect("the vDSO's rt_sigreturn") as u64;
     }
     let phdr_addr = program.phdr;
     let phnum = program.phnum;
@@ -347,6 +383,7 @@ pub(crate) fn load_program(p: &'static Process, file: &Bytes) -> TrapFrame {
         brk_end,
         brk: image_end,
         mmap_next: MMAP_BASE,
+        sigreturn,
         host_clock: false,
         signals: Actions::DEFAULT, // handlers go at an exec
     };

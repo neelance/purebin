@@ -5,4 +5,5 @@ argv[2] = two words
 GREETING = hi there
 heap checksum = 908208
 sqrt(2) = 1.414214, pow(2, 10) = 1024
+SIGCHLD: handled 1 time(s), backtrace through the vDSO: yes, reaching main: yes; the child's exit code 3
 printf is in /nix/store/kv7zvami754wva4ddszyy5p5dnzxa9jd-glibc-2.44-57/lib/libc.so.6
