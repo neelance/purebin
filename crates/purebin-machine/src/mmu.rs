@@ -776,6 +776,11 @@ fn set_pte(va: usize, entry: u64) {
 /// freeing private ones (`munmap`). Returns how many were mapped. Skips
 /// 2 MiB at a time where no page table exists. Demand-zero reservations
 /// stay: touching an unmapped page again gives a zero page.
+///
+/// The first [`FLUSH_PAGES`] pages' translations are dropped one by one;
+/// past that, the whole TLB is flushed once at the end. A program
+/// leaving unmaps thousands of pages (Node: about 8,000), and the
+/// barriers of a flush per page cost more than refilling the TLB.
 pub fn unmap_range(start: usize, end: usize) -> usize {
     const BLOCK: usize = PAGE_SIZE * 512;
     let mut freed = 0;
@@ -792,18 +797,40 @@ pub fn unmap_range(start: usize, end: usize) -> usize {
         let slot = &mut table(l3)[index(va, 3)];
         let old = mem::replace(slot, 0);
         if old & VALID != 0 {
-            // SAFETY: TLB maintenance only: drops a stale translation for
-            // `va`.
-            unsafe {
-                asm!("dsb ishst", "tlbi vaae1, {}", "dsb ish", "isb", in(reg) (va >> 12) as u64, options(nostack))
-            };
+            if freed < FLUSH_PAGES {
+                // SAFETY: TLB maintenance only: drops a stale translation
+                // for `va`.
+                unsafe {
+                    asm!("dsb ishst", "tlbi vaae1, {}", "dsb ish", "isb", in(reg) (va >> 12) as u64, options(nostack))
+                };
+            }
+            // Freed before the flush below: until it, only the program
+            // could still reach the frame through a stale translation, and
+            // the program doesn't run before it (the kernel reaches frames
+            // through its own mapping).
             drop_page(old);
             freed += 1;
         }
         va += PAGE_SIZE;
     }
+    if freed > FLUSH_PAGES {
+        // SAFETY: TLB maintenance only: drops every stale translation.
+        unsafe {
+            asm!(
+                "dsb ishst",
+                "tlbi vmalle1",
+                "dsb ish",
+                "isb",
+                options(nostack)
+            )
+        };
+    }
     freed
 }
+
+/// Pages [`unmap_range`] drops one by one before it flushes the whole TLB
+/// instead.
+const FLUSH_PAGES: usize = 64;
 
 fn pte(va: usize) -> Option<u64> {
     if !is_user_va(va) {
