@@ -2,11 +2,12 @@
 
 use core::ptr::addr_of_mut;
 
+use crate::domain::{self, Domain};
 use crate::kernel::{Table, alloc_frames, get};
 use crate::process::{Guarded, Process, ProcessState, StateRef, Strings};
 use crate::subsystem::{Subsystem, hooks};
 use crate::syscall::Registered;
-use crate::{Bytes, nr, thread};
+use crate::{Bytes, nr};
 
 /// What processes are made from: a binary, an environment and a name,
 /// with the counters behind the syscall summary, which is per program.
@@ -191,16 +192,20 @@ impl Program {
         set_up_image: impl FnOnce(&'static Process),
         start: impl FnOnce(&'static Process),
     ) -> &'static Process {
-        let p = self.new_process(argv).0;
+        let p = self.new_process(argv, domain::new(1)).0;
         p.take_image(self, set_up_image);
         start(p);
         p.launch();
         p
     }
 
-    /// A process of this program, fresh or a released one reused, not
-    /// started: the process, its index and pid.
-    pub(crate) fn new_process(&'static self, argv: &[&str]) -> (&'static Process, usize, u64) {
+    /// A process of this program in `domain`, fresh or a released one
+    /// reused, not started: the process, its index and pid.
+    pub(crate) fn new_process(
+        &'static self,
+        argv: &[&str],
+        domain: Domain,
+    ) -> (&'static Process, usize, u64) {
         let k = get();
         let (p, index) = match k.free.pop() {
             Some(p) => {
@@ -216,9 +221,11 @@ impl Program {
                 (p, k.processes.grow(p))
             }
         };
-        let pid = thread::new_tid();
+        domain::join(domain);
+        let pid = domain::new_id(domain);
         {
             let mut s = p.state();
+            s.domain = domain;
             let (strings, list) = Strings::of(argv);
             s.argv = list;
             s.owned.argv = strings;

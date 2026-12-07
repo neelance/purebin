@@ -5,7 +5,7 @@
 //! timer, the cores and the threads on them, and the syscall table and its dispatch
 //! (stop reports, traces, the exit summary). It holds programs and their
 //! processes ([`Program`], [`Process`], their images and the
-//! [`Subsystem`] hooks), the ELF and dynamic loaders, the kernel's jobs
+//! [`Subsystem`] hooks), grouped in [`domain`]s with ids of their own, the ELF and dynamic loaders, the kernel's jobs
 //! and idle loop, and the devices it needs (console, virtio, clock). A
 //! graph is evaluated above it, by `purebin_run::graph`. Harnesses use
 //! it directly.
@@ -96,6 +96,7 @@ pub mod bytes;
 pub mod clock;
 pub mod console;
 pub mod cores;
+pub mod domain;
 pub mod exit_code;
 pub mod goals;
 pub mod hash;

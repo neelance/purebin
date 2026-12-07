@@ -241,9 +241,9 @@ pub(crate) fn deliver(frame: &mut TrapFrame, sig: u32, blocked: u64) -> Option<u
     };
     if syscall::TRACE {
         crate::klog!(
-            "{}[t{}] signal {sig}: handler {:#x}",
+            "{}[{}] signal {sig}: handler {:#x}",
             Label,
-            thread::current_tid(),
+            thread::current_label(),
             action.handler
         );
     }

@@ -4,11 +4,12 @@ use core::cell::{Cell, UnsafeCell};
 use core::ptr::addr_of_mut;
 use core::{ptr, slice};
 
+use crate::domain::{self, Domain, DomainState};
 use crate::exit_code::Job;
+use crate::mmu;
 use crate::process::{Life, Process};
 use crate::program::{Binary, Image, Program, ProgramState};
 use crate::subsystem::Subsystem;
-use crate::{mmu, process, thread};
 
 /// The kernel being configured by the harness's setup function
 /// ([`entry!`](crate::entry)): the programs and processes it runs, the
@@ -26,6 +27,12 @@ pub struct Kernel {
     pub(crate) jobs: Table<&'static dyn Job>,
     /// Where the kernel's exit code comes from.
     pub(crate) result: Option<&'static dyn Job>,
+    /// The default domain's ids ([`domain`](crate::domain)).
+    pub(crate) default_domain: DomainState,
+    /// The other domains' slots: domain `i + 1` at `i`.
+    pub(crate) domains: Table<DomainState>,
+    /// Domains made so far, for their numbers in reports.
+    pub(crate) domains_made: u64,
 }
 
 /// A list that grows while `setup` adds to it and is frozen after
@@ -89,6 +96,14 @@ impl<T: Copy> Table<T> {
         self.as_slice().get(i).copied()
     }
 
+    pub(crate) fn get_mut(&mut self, i: usize) -> Option<&mut T> {
+        if i >= self.len {
+            return None;
+        }
+        // SAFETY: `i < len`, an initialized entry.
+        Some(unsafe { &mut *self.ptr.add(i) })
+    }
+
     pub(crate) fn as_slice(&self) -> &[T] {
         if self.len == 0 {
             return &[];
@@ -118,6 +133,9 @@ impl Kernel {
             releasing: Table::new(),
             jobs: Table::new(),
             result: None,
+            default_domain: DomainState::DEFAULT,
+            domains: Table::new(),
+            domains_made: 0,
         }
     }
 
@@ -183,11 +201,8 @@ impl Kernel {
         p.state().image = Image::alloc(false); // its own, for its instances (setup's)
         program.state().binary = binary;
 
-        let pid = if index == 0 {
-            process::PID
-        } else {
-            thread::new_tid()
-        };
+        domain::join(Domain::DEFAULT);
+        let pid = domain::new_id(Domain::DEFAULT); // `PID` for the first
         let mut s = p.state();
         s.argv = argv;
         s.index = index;

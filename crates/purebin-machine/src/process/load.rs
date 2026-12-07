@@ -9,8 +9,8 @@ use crate::signal::Actions;
 use crate::trap::TrapFrame;
 use crate::{Bytes, Process, arch, klog, process, subsystem, syscall};
 
-/// The first process's id, also its main thread's id. Later processes get
-/// the next free ids.
+/// The first process's id, also its main thread's id, in its
+/// [domain](crate::domain). Later processes and threads get the next ids.
 pub const PID: u64 = 1;
 
 /// How far the program break may grow past the end of the image.

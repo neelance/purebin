@@ -14,6 +14,7 @@ use core::ptr::addr_of_mut;
 use core::{fmt, mem, ptr};
 
 use crate::cores::{self, MAX_CORES};
+use crate::domain::{self, Domain};
 use crate::goals::at_idle;
 use crate::kernel::{alloc_frames, get};
 use crate::program::{Image, Program};
@@ -229,8 +230,9 @@ pub(crate) struct ProcessState {
     pub(crate) process: ProcessInfo,
     /// Position in the kernel's process list.
     pub(crate) index: usize,
-    /// Also its main thread's id.
+    /// Also its main thread's id, in its domain.
     pub(crate) pid: u64,
+    pub(crate) domain: Domain,
     /// Its address space ([`mmu::new_space`](crate::mmu::new_space)).
     pub(crate) space: usize,
     pub(crate) life: Life,
@@ -271,6 +273,7 @@ impl ProcessState {
             addr_of_mut!((*s).process).write(ProcessInfo::EMPTY);
             addr_of_mut!((*s).index).write(0);
             addr_of_mut!((*s).pid).write(0);
+            addr_of_mut!((*s).domain).write(Domain::DEFAULT);
             addr_of_mut!((*s).space).write(usize::MAX); // none until it launches
             addr_of_mut!((*s).life).write(Life::Running); // a process made at run time runs at once
             Modules::init(addr_of_mut!((*s).modules));
@@ -473,6 +476,7 @@ impl Process {
             // SAFETY: not used again: a reused process gets a new one.
             unsafe { ManuallyDrop::drop(&mut s.owned) };
             s.owned = ManuallyDrop::new(Owned::default());
+            domain::leave(s.domain);
             let space = mem::replace(&mut s.space, usize::MAX);
             (!mem::take(&mut s.shares_space)).then_some(space)
         };
@@ -634,6 +638,14 @@ pub fn try_current_process() -> Option<&'static Process> {
 }
 
 /// The address space of process `index`.
+/// The domain of process `index`.
+pub(crate) fn domain_of(index: usize) -> Domain {
+    get()
+        .processes
+        .get(index)
+        .map_or(Domain::DEFAULT, |p| p.state().domain)
+}
+
 pub(crate) fn space_of(index: usize) -> usize {
     get()
         .processes
@@ -761,12 +773,12 @@ impl Process {
         set_up_image: impl FnOnce(&'static Process),
         start: impl FnOnce(&'static Process),
     ) -> &'static Process {
-        let (argv, info, space, envp, cwd) = {
+        let (argv, info, space, envp, cwd, domain) = {
             let s = self.state();
-            (s.argv, s.process, s.space, s.envp, s.cwd)
+            (s.argv, s.process, s.space, s.envp, s.cwd, s.domain)
         };
         // Its own copies: the parent may exec or go while it runs.
-        let (child, index, pid) = self.program().new_process(argv);
+        let (child, index, pid) = self.program().new_process(argv, domain);
         let space = if copy { mmu::copy_space(space) } else { space };
         {
             let mut s = child.state();
@@ -810,6 +822,8 @@ impl Process {
         let threads = thread::save_process(index)?;
         let s = self.state();
         Some(Snapshot {
+            pid: s.pid,
+            next_id: domain::next_id(s.domain),
             program: self.program(),
             argv: s.argv.iter().map(|a| String::from(*a)).collect(),
             envp: s.envp.map(|e| e.iter().map(|a| String::from(*a)).collect()),
@@ -876,9 +890,14 @@ impl Process {
         self.state().index
     }
 
-    /// Its process id.
+    /// Its process id, in its [`domain`](Self::domain).
     pub fn pid(&self) -> u64 {
         self.state().pid
+    }
+
+    /// The domain it is in ([`domain`](crate::domain)).
+    pub fn domain(&self) -> Domain {
+        self.state().domain
     }
 
     /// Its environment: the one `execve` gave it, else its program's.
@@ -909,6 +928,9 @@ impl Process {
 /// program, arguments, environment, working directory, memory and
 /// threads. Each [`resume`](Snapshot::resume) starts a process from there.
 pub struct Snapshot {
+    /// Its pid, and the next id of its domain.
+    pid: u64,
+    next_id: u64,
     program: &'static Program,
     argv: Vec<String>,
     envp: Option<Vec<String>>,
@@ -921,10 +943,10 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// A new process of the snapshot's program continuing from it. Its
-    /// memory is shared, each page copied on its first write. Its threads
-    /// are copies, with the same thread ids; the process gets a pid of its
-    /// own. Its image comes as in [`Program::spawn`]; `start` gives it,
+    /// A new process of the snapshot's program continuing from it, in a
+    /// domain of its own. Its memory is shared, each page copied on its
+    /// first write. Its threads are copies, and it keeps the snapshot's pid
+    /// and thread ids. Its image comes as in [`Program::spawn`]; `start` gives it,
     /// e.g., copies of the snapshot's descriptors. Release it once it
     /// exited.
     pub fn resume(
@@ -933,7 +955,9 @@ impl Snapshot {
         start: impl FnOnce(&'static Process),
     ) -> &'static Process {
         let argv: Vec<&str> = self.argv.iter().map(|a| a.as_str()).collect();
-        let (p, index, _pid) = self.program.new_process(&argv);
+        let domain = domain::new(self.pid);
+        let (p, index, _pid) = self.program.new_process(&argv, domain);
+        domain::set_next_id(domain, self.next_id);
         {
             let mut s = p.state();
             s.process = self.info;

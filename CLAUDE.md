@@ -20,7 +20,9 @@ To write a kernel for a program, read `README.md` first.
     `ExitCode`, `walk`, `step`, `Evaluator`.
   - `purebin-machine`: the machine processes run on; its crate docs hold
     the project's goal and principles. Start from `Kernel` (what `setup`
-    configures), `cores` (the kernel lock), `Program`, `Process` (`process::load`: the ELF and
+    configures), `cores` (the kernel lock), `domain` (a process started
+    by kernel code and its descendants, with ids of their own: each
+    execution's), `Program`, `Process` (`process::load`: the ELF and
     dynamic loaders), `Subsystem`, `syscall` (dispatch, `syscalls!`, stop
     reports), `args` (`handler!`), `exit_code` (`Job`), `goals` (the idle
     loop), `thread`, `mmu`, `trap`, `signal`, `bytes`, and `record`

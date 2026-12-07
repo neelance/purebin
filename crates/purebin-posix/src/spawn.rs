@@ -435,7 +435,7 @@ pub mod handlers {
                 child.write_user_u32(child_tid.addr(), pid as u32);
             }
             if flags & CLONE_CHILD_CLEARTID != 0 {
-                purebin_machine::thread::set_clear_child_tid_of(pid, child_tid.addr());
+                purebin_machine::thread::set_clear_child_tid_of(child, child_tid.addr());
             }
             if flags & CLONE_PARENT_SETTID != 0 && !parent_tid.is_null() {
                 parent_tid.write(ctx, pid as u32)?;

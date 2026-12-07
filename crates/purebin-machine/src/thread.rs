@@ -48,7 +48,8 @@ use core::sync::atomic::Ordering::Relaxed;
 use core::{hint, mem};
 
 use crate::cores::{self, MAX_CORES};
-use crate::process::{Addr, Label, LabelOf};
+use crate::domain::{self, Tid};
+use crate::process::{Addr, Label, LabelOf, Process};
 use crate::syscall::Errno;
 use crate::trap::TrapFrame;
 use crate::{clock, goals, irq, klog, mmu, nr, process, signal, simd, subsystem, syscall};
@@ -184,7 +185,6 @@ struct Core {
 struct Threads {
     slots: [Thread; MAX_THREADS],
     cores: [Core; MAX_CORES],
-    next_tid: u64,
     seq: u64,
 }
 
@@ -195,7 +195,6 @@ static mut THREADS: Threads = Threads {
         reschedule: false,
         running_since: 0,
     }; MAX_CORES],
-    next_tid: 2,
     seq: 0,
 };
 
@@ -219,10 +218,19 @@ impl Threads {
     }
 }
 
-/// The running thread's id. The main thread's is its process's pid.
+/// The running thread's id, in its process's domain. The main thread's is
+/// its process's pid.
 pub fn current_tid() -> u64 {
     let t = threads();
     t.slots[t.current()].tid
+}
+
+/// The running thread, for reports: `t2`, or `d3 t2` outside the default
+/// domain.
+pub(crate) fn current_label() -> Tid {
+    let t = threads();
+    let s = &t.slots[t.current()];
+    Tid(process::domain_of(s.process), s.tid)
 }
 
 /// True if the calling core's thread ended while it ran (its process
@@ -319,13 +327,6 @@ fn new_thread(process: usize, tid: u64, frame: TrapFrame) -> Option<&'static mut
     Some(s)
 }
 
-/// A new thread or process id.
-pub fn new_tid() -> u64 {
-    let t = threads();
-    t.next_tid += 1;
-    t.next_tid - 1
-}
-
 /// When a core starts, with no thread yet: waits, as the scheduler does
 /// when idle, until a thread can run. On the boot core, a subsystem starts
 /// what the goals need (the graph's runs). Returns that thread's registers
@@ -360,9 +361,10 @@ pub(crate) fn spawn_main(frame: TrapFrame, process: usize, tid: u64) {
 /// caller's process and runs once the current thread blocks or yields.
 /// Returns its id, or `None` if the table is full.
 pub fn spawn(frame: TrapFrame, tls: Option<u64>, clear_child_tid: u64) -> Option<u64> {
-    let tid = new_tid();
     let t = threads();
-    let s = new_thread(t.slots[t.current()].process, tid, frame)?;
+    let process = t.slots[t.current()].process;
+    let tid = domain::new_id(process::domain_of(process));
+    let s = new_thread(process, tid, frame)?;
     simd::save_program(&mut s.fp); // the creating thread's
     s.tpidr = tls.unwrap_or_else(read_tpidr);
     s.clear_child_tid = clear_child_tid;
@@ -434,15 +436,16 @@ pub fn set_clear_child_tid(addr: u64) {
     t.slots[cur].clear_child_tid = addr;
 }
 
-/// Sets the clear-child-tid address of thread `tid`: a fork child's main
-/// thread, for `CLONE_CHILD_CLEARTID`.
+/// Sets the clear-child-tid address of `child`'s main thread: a fork
+/// child's, for `CLONE_CHILD_CLEARTID`.
 #[doc(hidden)]
-pub fn set_clear_child_tid_of(tid: u64, addr: u64) {
+pub fn set_clear_child_tid_of(child: &Process, addr: u64) {
+    let (index, pid) = (child.index(), child.pid());
     let t = threads();
     if let Some(s) = t
         .slots
         .iter_mut()
-        .find(|s| s.tid == tid && s.state != State::Free)
+        .find(|s| s.process == index && s.tid == pid && s.state != State::Free)
     {
         s.clear_child_tid = addr;
     }
@@ -573,18 +576,18 @@ fn resume(s: &mut Thread, timed_out: bool) {
         };
         let x0 = s.frame.x[0] as i64;
         let label = LabelOf(s.process);
+        let tid = Tid(process::domain_of(s.process), s.tid);
         if w.on_wake == OnWake::Restart && !timed_out {
-            klog!("{label}[t{}] {name} {how}", s.tid);
+            klog!("{label}[{tid}] {name} {how}");
         } else if (-4095..0).contains(&x0) {
             let e = Errno(-x0 as u32);
             klog!(
-                "{label}[t{}] {name} {how} = -{} ({})",
-                s.tid,
+                "{label}[{tid}] {name} {how} = -{} ({})",
                 e.0,
                 syscall::errno_name(e)
             );
         } else {
-            klog!("{label}[t{}] {name} {how} = {x0:#x}", s.tid);
+            klog!("{label}[{tid}] {name} {how} = {x0:#x}");
         }
     }
 }
@@ -1010,7 +1013,7 @@ fn deadlock() -> ! {
         klog!(
             "  {}thread {}: {name} waiting on {:#x}, at pc {}, lr(x30) {}",
             Label,
-            s.tid,
+            Tid(process::domain_of(s.process), s.tid),
             w.key,
             Addr(s.frame.pc - 4),
             Addr(s.frame.x[30])
