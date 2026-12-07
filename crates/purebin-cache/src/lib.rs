@@ -1255,6 +1255,12 @@ impl Load for TreeLoad {
                 .get_or_insert_with(|| self.cache.lookup())
                 .clone();
             l.wake.set(Some(key));
+            // Nothing new can come while it asks the host. Every run whose
+            // input this is asks at every scheduler step, and computing the
+            // answer goes through the whole manifest read so far.
+            if l.asking() {
+                return Err(Some(key));
+            }
             let got = match self.cache.contents(&l, &self.hash) {
                 Poll::Pending => return Err(Some(key)),
                 Poll::Ready(got) => got,
