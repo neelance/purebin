@@ -20,7 +20,7 @@ To write a kernel for a program, read `README.md` first.
     `ExitCode`, `walk`, `step`, `Evaluator`.
   - `purebin-machine`: the machine processes run on; its crate docs hold
     the project's goal and principles. Start from `Kernel` (what `setup`
-    configures), `Program`, `Process` (`process::load`: the ELF and
+    configures), `cores` (the kernel lock), `Program`, `Process` (`process::load`: the ELF and
     dynamic loaders), `Subsystem`, `syscall` (dispatch, `syscalls!`, stop
     reports), `args` (`handler!`), `exit_code` (`Job`), `goals` (the idle
     loop), `thread`, `mmu`, `trap`, `signal`, `bytes`, and `record`
@@ -103,7 +103,7 @@ aarch64-unknown-linux-musl (Rust test programs). rustup is keg-only: prefix with
 - run/trace/test use the Mac's hypervisor (HVF) where there is one (Apple
   Silicon), else they emulate the CPU. `--emulate` asks for emulation
   (instruction tracing, a second check), `--accel` insists on HVF (what
-  each mode offers: xtask's module docs). The suite: ~7 s accelerated, ~35 s emulated
+  each mode offers: xtask's module docs). The suite: ~13 s accelerated, ~110 s emulated (18 cores)
   (the longest test, `git-clone`, ~5 s, mostly the network to GitHub;
   `gostuff`, whose binary Go from the Nix store builds in the kernel, takes
   ~1 s once that build is cached, ~10 s accelerated and ~2 min emulated the
@@ -174,6 +174,11 @@ decide a change:
   `EAGAIN` for `purebin_posix::fd::Open::or_wait` to block on. Kernel
   code runs with interrupts masked and is never preempted (`irq`,
   `thread`).
+- The kernel uses every core QEMU gives it (xtask: `-smp` = the host's
+  cores), but runs on one at a time: every trap takes the kernel lock
+  (`cores` module docs). An address space runs on one core at a time, so
+  a process's threads take turns; one idle core has the idle duty
+  (devices, `Subsystem::idle`, the decision in `thread::pick`).
 - While no thread can run, the subsystems act (`Subsystem::idle`; the
   graph's evaluator steps there, `purebin_run::graph`). `thread::pick` is
   the one place that decides to go on, exit, report a deadlock or stop
@@ -182,7 +187,8 @@ decide a change:
   `user_bytes_mut`, which validate and copy shared pages before a write
   (`mmu` module docs).
 - RAM is `mmu::RAM_SIZE` (8 GiB), which must match xtask's `-m 8G`.
-- The kernel has one 256 KiB stack with a guard page (`trap::TrapStack`).
+- The kernel has one 256 KiB stack per core, with a guard page
+  (`trap::TrapStack`).
   Don't build big structs on it; initialize them in place.
 - Every directory under `programs/` must be a crate (`programs/.cargo` is
   excluded); a stray folder there breaks all cargo commands.

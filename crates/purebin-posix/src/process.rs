@@ -278,7 +278,7 @@ handler! {
 
 handler! {
     /// `getrusage(who, usage)`: the user CPU time is the time since boot
-    /// (one CPU, nothing else runs), the maximum resident size the RAM in
+    /// (a shortcut: as if nothing else ran), the maximum resident size the RAM in
     /// use, and every other counter 0. Shortcut: the same for
     /// `RUSAGE_SELF`, `RUSAGE_THREAD` and `RUSAGE_CHILDREN`.
     pub fn getrusage(ctx, _who: i32, usage: UserPtr<[u64; 18]>) -> SysResult {

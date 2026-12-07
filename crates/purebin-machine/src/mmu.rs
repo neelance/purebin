@@ -8,6 +8,14 @@
 //! process's memory directly through user virtual addresses. Switching
 //! processes switches TTBR0 ([`switch_space`]).
 //!
+//! Each core has its own TTBR0. An address space is loaded on one core at
+//! a time while programs run (the scheduler sees to it,
+//! [`loaded_elsewhere`]), and an idle core loads the kernel's table alone
+//! ([`park`]). So a change to a space's tables needs only the local TLB's
+//! invalidation, and a core that loads a space forgets what its TLB held.
+//! A space freed while its process still runs on another core (ended from
+//! here) is freed once that core leaves it ([`free_space`]).
+//!
 //! Handlers still reach program memory only through
 //! [`Ctx::user_bytes`](crate::Ctx::user_bytes) and its kin. They check
 //! that the range is mapped, and before a write they give shared pages
@@ -28,6 +36,7 @@ use core::{mem, ptr};
 
 use bitmap_allocator::{BitAlloc, BitAlloc16M};
 
+use crate::cores::{self, MAX_CORES};
 use crate::trap;
 
 pub const PAGE_SIZE: usize = 4096;
@@ -64,8 +73,13 @@ const ADDR_MASK: u64 = 0x0000_ffff_ffff_f000;
 const USER_PAGE: u64 = VALID | TABLE_OR_PAGE | ATTR_NORMAL | AP_EL0 | SH_INNER | AF | PXN;
 
 static NEXT_FRAME: AtomicUsize = AtomicUsize::new(0);
-/// The current address space's root (level-0) table.
-static ROOT: AtomicUsize = AtomicUsize::new(0);
+/// Each core's current address space's root (level-0) table.
+static ROOT: [AtomicUsize; MAX_CORES] = [const { AtomicUsize::new(0) }; MAX_CORES];
+
+/// The calling core's current root table.
+fn loaded_root() -> usize {
+    ROOT[cores::index()].load(Ordering::Relaxed)
+}
 /// The kernel-only root table that new address spaces are copied from.
 /// The kernel's mappings are all under its first entry (the first 512
 /// GiB): one L1 table.
@@ -94,7 +108,7 @@ static FREED_BYTES: AtomicUsize = AtomicUsize::new(0);
 
 fn freed() -> &'static mut BitAlloc16M {
     #[allow(clippy::deref_addrof)] // `&mut FREED` is what the 2024 edition forbids
-    // SAFETY: one CPU, the kernel is never preempted, and no caller keeps
+    // SAFETY: the kernel lock, the kernel is never preempted, and no caller keeps
     // the reference.
     unsafe {
         &mut *(&raw mut FREED)
@@ -105,6 +119,12 @@ const _: () = assert!(BitAlloc16M::CAP >= RAM_SIZE / PAGE_SIZE);
 
 fn frame_index(addr: usize) -> usize {
     (addr - RAM_START) / PAGE_SIZE
+}
+
+/// `size` bytes (whole pages) of RAM for good, at boot before [`init`]
+/// (the other cores' stacks).
+pub(crate) fn boot_alloc(size: usize) -> usize {
+    bump(align_up(size, PAGE_SIZE)).expect("out of physical memory at boot")
 }
 
 /// Returns a zeroed 4 KiB physical frame, identity-mapped, so also its
@@ -256,7 +276,7 @@ fn count_of(frame: usize) -> Option<&'static mut u16> {
         unsafe { ptr::write_bytes(table as *mut u8, 0, bytes) };
         COUNTS.store(table, Ordering::Relaxed);
     }
-    // SAFETY: one CPU; the table has an entry per frame of RAM.
+    // SAFETY: the kernel lock; the table has an entry per frame of RAM.
     Some(unsafe { &mut *(table as *mut u16).add((frame - RAM_START) / PAGE_SIZE) })
 }
 
@@ -312,7 +332,7 @@ pub fn free_memory() -> usize {
 
 fn table(addr: usize) -> &'static mut [u64; 512] {
     // SAFETY: `addr` is a page-table frame (from `alloc_frame`, page-
-    // aligned, identity-mapped); one CPU and an unpreempted kernel, and
+    // aligned, identity-mapped); the kernel lock and an unpreempted kernel, and
     // callers don't keep the reference across another `table` of the same
     // frame.
     unsafe { &mut *(addr as *mut [u64; 512]) }
@@ -326,7 +346,7 @@ fn index(va: usize, level: u32) -> usize {
 pub fn init() {
     let (root, l1) = (alloc_frame(), alloc_frame());
     table(root)[0] = l1 as u64 | VALID | TABLE_OR_PAGE;
-    ROOT.store(root, Ordering::Relaxed);
+    ROOT[0].store(root, Ordering::Relaxed);
     TEMPLATE.store(root, Ordering::Relaxed);
 
     // Kernel RAM in 2 MiB blocks: an L2 table per GiB, shared by every
@@ -339,7 +359,7 @@ pub fn init() {
         }
         table(l1)[i] = ram_l2 as u64 | VALID | TABLE_OR_PAGE;
     }
-    for guard in stack_guards() {
+    for guard in trap::stack_guards() {
         unmap_kernel_page((table(l1)[index(guard, 1)] & ADDR_MASK) as usize, guard);
     }
 
@@ -368,6 +388,11 @@ pub fn init() {
         | (1 << 16)              // nTWI: EL0 WFI does not trap
         | (1 << 18)              // nTWE: EL0 WFE does not trap
         | (1 << 26); // UCI: EL0 cache maintenance
+    // For the other cores, which turn their MMU on before running Rust
+    // (`boot`). Written with the MMU off, so to RAM itself, where they
+    // read it with theirs off.
+    // SAFETY: boot, one core: no other reference to BOOT_REGS.
+    unsafe { *ptr::addr_of_mut!(BOOT_REGS) = BootRegs([mair, tcr, root as u64, sctlr]) };
     // SAFETY: boot, before any program: system registers for the
     // translation regime this module set up above (tables built, identity
     // map in place).
@@ -395,22 +420,28 @@ pub fn init() {
     }
 }
 
+/// MAIR, TCR, TTBR0 (the kernel's table) and SCTLR, as the boot core set
+/// them up, for the other cores (`boot`).
+#[repr(C, align(64))]
+pub(crate) struct BootRegs([u64; 4]);
+#[unsafe(no_mangle)]
+pub(crate) static mut BOOT_REGS: BootRegs = BootRegs([0; 4]);
+
+/// A core other than the boot core, its MMU on (`boot`): its current table
+/// is the kernel's.
+pub(crate) fn init_core() {
+    ROOT[cores::index()].store(TEMPLATE.load(Ordering::Relaxed), Ordering::Relaxed);
+}
+
 /// The L1 entries for kernel RAM, under the root's first entry. Their
 /// tables are the kernel's, shared by every address space, never copied or
 /// freed with one.
 const RAM_L1: Range<usize> = KERNEL_REGION.start >> 30..KERNEL_REGION.end >> 30;
 
-/// The guard pages below the kernel's stacks (one, for now).
-fn stack_guards() -> [usize; 1] {
-    [trap::stack_guard()]
-}
-
 /// True if `addr` is in a kernel stack's guard page: a fault there is a
 /// kernel stack overflow.
 pub fn is_stack_guard(addr: usize) -> bool {
-    stack_guards()
-        .iter()
-        .any(|&g| (g..g + PAGE_SIZE).contains(&addr))
+    trap::stack_guards().any(|g| (g..g + PAGE_SIZE).contains(&addr))
 }
 
 /// Leaves the kernel RAM page at `addr` unmapped, splitting its 2 MiB
@@ -439,26 +470,66 @@ fn unmap_kernel_page(ram_l2: usize, addr: usize) {
 }
 
 /// Address spaces: a root table each, and its demand-zero regions.
-const MAX_SPACES: usize = 16;
+const MAX_SPACES: usize = 64;
 struct Space {
     root: usize,
+    /// Freed while loaded on another core: freed once no core has it.
+    doomed: bool,
     lazy: LazyRegions,
 }
 const NO_SPACE: Space = Space {
     root: 0,
+    doomed: false,
     lazy: LazyRegions {
         ranges: [(0, 0); MAX_LAZY],
         len: 0,
     },
 };
 static mut SPACES: [Space; MAX_SPACES] = [NO_SPACE; MAX_SPACES];
-static mut CURRENT_SPACE: usize = 0;
+/// Each core's current address space.
+static mut CURRENT_SPACE: [usize; MAX_CORES] = [0; MAX_CORES];
+/// How many spaces are doomed.
+static DOOMED: AtomicUsize = AtomicUsize::new(0);
 
 #[allow(static_mut_refs)]
 fn spaces() -> &'static mut [Space; MAX_SPACES] {
-    // SAFETY: one CPU and the kernel is never preempted, so no two of these
-    // references are live at once.
+    // SAFETY: the kernel runs on one core at a time and is never
+    // preempted, so no two of these references are live at once.
     unsafe { &mut SPACES }
+}
+
+/// The calling core's current address space.
+fn current_space() -> usize {
+    // SAFETY: the calling core's entry, written only by it (`switch_space`).
+    unsafe { (*ptr::addr_of!(CURRENT_SPACE))[cores::index()] }
+}
+
+/// True if another core has address space `idx` loaded: a thread of it
+/// runs there.
+pub fn loaded_elsewhere(idx: usize) -> bool {
+    let root = spaces()[idx].root;
+    let me = cores::index();
+    (0..cores::count()).any(|c| c != me && ROOT[c].load(Ordering::Relaxed) == root)
+}
+
+/// True if the calling core has address space `idx` loaded.
+pub fn loaded_here(idx: usize) -> bool {
+    loaded_root() == spaces()[idx].root
+}
+
+/// True if a core, maybe the caller, has address space `idx` loaded.
+pub fn loaded_anywhere(idx: usize) -> bool {
+    let root = spaces()[idx].root;
+    (0..cores::count()).any(|c| ROOT[c].load(Ordering::Relaxed) == root)
+}
+
+/// The calling core loads the kernel's table alone, while it has nothing
+/// to run, so other cores may run what it ran.
+pub fn park() {
+    let template = TEMPLATE.load(Ordering::Relaxed);
+    if loaded_root() != template {
+        switch_to_table(template);
+    }
 }
 
 /// Creates an empty address space (just the kernel's mappings) and returns
@@ -539,10 +610,26 @@ fn l3_made_in(root: usize, va: usize) -> usize {
 /// is the current space, the CPU first switches to the kernel-only table.
 pub fn free_space(idx: usize) {
     let root = spaces()[idx].root;
-    assert!(root != 0, "address space {idx} is not in use");
-    if ROOT.load(Ordering::Relaxed) == root {
+    assert!(
+        root != 0 && !spaces()[idx].doomed,
+        "address space {idx} is not in use"
+    );
+    if loaded_elsewhere(idx) {
+        // Its process was ended from here while it ran there: that core
+        // still runs in it until its next trap.
+        spaces()[idx].doomed = true;
+        DOOMED.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    if loaded_root() == root {
         switch_to_table(TEMPLATE.load(Ordering::Relaxed));
     }
+    release_space(idx);
+}
+
+/// Frees address space `idx`'s tables and pages; no core has it loaded.
+fn release_space(idx: usize) {
+    let root = spaces()[idx].root;
     user_l3_tables(root, |_, l3| {
         for e3 in table(l3).iter() {
             if e3 & VALID != 0 {
@@ -560,6 +647,7 @@ pub fn free_space(idx: usize) {
     free_frame(root);
     let s = &mut spaces()[idx];
     s.root = 0;
+    s.doomed = false;
     s.lazy.len = 0;
 }
 
@@ -573,10 +661,7 @@ pub fn free_space(idx: usize) {
 pub fn share_space(src: usize) -> usize {
     let idx = new_space();
     let (from, to) = (spaces()[src].root, spaces()[idx].root);
-    assert!(
-        ROOT.load(Ordering::Relaxed) != from,
-        "share_space: a space in use"
-    );
+    assert!(!loaded_anywhere(src), "share_space: a space in use");
     user_l3_tables(from, |base, l3| {
         let new_l3 = l3_made_in(to, base);
         for k in 0..512 {
@@ -632,7 +717,7 @@ pub fn copy_space(src: usize) -> usize {
 /// the old table's translations and any instructions cached for its
 /// addresses.
 fn switch_to_table(root: usize) {
-    ROOT.store(root, Ordering::Relaxed);
+    let old = ROOT[cores::index()].swap(root, Ordering::Relaxed);
     // SAFETY: `root` is a space's table, a copy of the kernel's template
     // (`new_space`): the kernel's code, stack and RAM stay mapped.
     unsafe {
@@ -649,17 +734,25 @@ fn switch_to_table(root: usize) {
             options(nostack),
         );
     }
+    if DOOMED.load(Ordering::Relaxed) > 0 {
+        let doomed = (0..MAX_SPACES)
+            .find(|&i| spaces()[i].doomed && spaces()[i].root == old && !loaded_anywhere(i));
+        if let Some(i) = doomed {
+            DOOMED.fetch_sub(1, Ordering::Relaxed);
+            release_space(i);
+        }
+    }
 }
 
-/// Makes address space `idx` (from [`new_space`]) the current one: the
-/// one whose pages the CPU and the functions here see.
+/// Makes address space `idx` (from [`new_space`]) the calling core's
+/// current one: the one whose pages it and the functions here see.
 pub fn switch_space(idx: usize) {
     let root = spaces()[idx].root;
-    if ROOT.load(Ordering::Relaxed) == root {
+    // SAFETY: the calling core's entry; the kernel is never preempted.
+    unsafe { (*ptr::addr_of_mut!(CURRENT_SPACE))[cores::index()] = idx };
+    if loaded_root() == root {
         return;
     }
-    // SAFETY: one CPU, the kernel is never preempted.
-    unsafe { CURRENT_SPACE = idx };
     switch_to_table(root);
 }
 
@@ -668,8 +761,7 @@ pub fn switch_space(idx: usize) {
 /// same checks as the kernel's own writes: demand-zero pages are mapped,
 /// shared ones copied. False if `va` isn't mapped there.
 pub fn write_user_u32(space: usize, va: usize, value: u32) -> bool {
-    // SAFETY: single core; CURRENT_SPACE only changes in `switch_space`.
-    let previous = unsafe { CURRENT_SPACE };
+    let previous = current_space();
     switch_space(space);
     fault_in_range(va, 4);
     let ok = va.is_multiple_of(4) && is_user_range_mapped(va, 4);
@@ -701,11 +793,11 @@ fn next_table(parent: usize, idx: usize) -> usize {
 
 /// The level-3 table for `va`, made with the tables above it if missing.
 fn l3_table_made(va: usize) -> usize {
-    l3_made_in(ROOT.load(Ordering::Relaxed), va)
+    l3_made_in(loaded_root(), va)
 }
 
 fn l3_table(va: usize) -> Option<usize> {
-    let mut t = ROOT.load(Ordering::Relaxed);
+    let mut t = loaded_root();
     for level in 0..=2 {
         let e = table(t)[index(va, level)];
         if e & VALID == 0 || e & TABLE_OR_PAGE == 0 {
@@ -906,9 +998,7 @@ struct LazyRegions {
 }
 
 fn lazy() -> &'static mut LazyRegions {
-    // SAFETY: single core; CURRENT_SPACE only changes in `switch_space`.
-    let idx = unsafe { CURRENT_SPACE };
-    &mut spaces()[idx].lazy
+    &mut spaces()[current_space()].lazy
 }
 
 /// Reserves `start..end` (page-aligned outwards) as demand-zero memory:

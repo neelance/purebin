@@ -13,6 +13,7 @@ use core::ops::{Deref, DerefMut};
 use core::ptr::addr_of_mut;
 use core::{fmt, mem, ptr};
 
+use crate::cores::{self, MAX_CORES};
 use crate::goals::at_idle;
 use crate::kernel::{alloc_frames, get};
 use crate::program::{Image, Program};
@@ -162,7 +163,7 @@ impl<T: ?Sized> Drop for StateRef<'_, T> {
     }
 }
 
-// SAFETY: one CPU, and the kernel never runs concurrently with itself; the
+// SAFETY: the kernel lock: the kernel never runs concurrently with itself; the
 // state's guard (`state()`) catches two uses at once.
 unsafe impl Sync for Process {}
 
@@ -434,7 +435,7 @@ impl Process {
     /// harness's process gets its own, a spawned one `take_image`'s.
     ///
     /// # Safety
-    /// Only while no other code uses the kernel (one CPU).
+    /// Only while no other code uses the kernel (the kernel lock).
     pub(crate) unsafe fn alloc(program: &'static Program) -> &'static Process {
         // From the page allocator, so the heap stays out of kernels that
         // don't use it. Never freed: released ones are reused.
@@ -607,27 +608,37 @@ impl Process {
     }
 }
 
-/// Index of the process whose code runs or ran last. Set at start and by
-/// thread switches.
-static mut CURRENT: usize = 0;
+/// Index of the process whose code runs or ran last on each core. Set at
+/// start and by thread switches.
+static mut CURRENT: [usize; MAX_CORES] = [0; MAX_CORES];
+
+fn current_index() -> usize {
+    // SAFETY: the calling core's entry, written only by it
+    // (`switch_process`), never during this read.
+    unsafe { (*ptr::addr_of!(CURRENT))[cores::index()] }
+}
 
 /// The process the calling thread belongs to.
 #[doc(hidden)]
 pub fn current_process() -> &'static Process {
     get()
         .processes
-        // SAFETY: one CPU; `CURRENT` is only written by `switch_process`,
-        // never during this read.
-        .get(unsafe { CURRENT })
+        .get(current_index())
         .expect("no process is running")
 }
 
 /// The current process, if any has been added.
 #[doc(hidden)]
 pub fn try_current_process() -> Option<&'static Process> {
-    // SAFETY: one CPU; `CURRENT` is only written by `switch_process`, never
-    // during this read.
-    get().processes.get(unsafe { CURRENT })
+    get().processes.get(current_index())
+}
+
+/// The address space of process `index`.
+pub(crate) fn space_of(index: usize) -> usize {
+    get()
+        .processes
+        .get(index)
+        .map_or(usize::MAX, |p| p.state().space)
 }
 
 /// The processes (not released), in the order they were added.
@@ -654,8 +665,8 @@ pub(crate) fn several_processes() -> bool {
 /// [`current_process`] returns. Called at start and by thread switches.
 pub(crate) fn switch_process(index: usize) {
     let p = get().processes.get(index).expect("no such process");
-    // SAFETY: one CPU, the kernel is never preempted.
-    unsafe { CURRENT = index };
+    // SAFETY: the calling core's entry; the kernel is never preempted.
+    unsafe { (*ptr::addr_of_mut!(CURRENT))[cores::index()] = index };
     mmu::switch_space(p.state().space);
 }
 
@@ -706,6 +717,7 @@ fn end_process(p: &'static Process) {
     for s in hooks(p) {
         s.process_exited(p);
     }
+    cores::event();
 }
 
 /// A process's code as a [`Job`](crate::exit_code::Job) when its run was

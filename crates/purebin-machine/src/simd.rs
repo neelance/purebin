@@ -14,6 +14,8 @@
 //! diagnostic. If a crash goes away with it, kernel code clobbering a
 //! program's registers is the suspect.
 
+use crate::cores::{self, MAX_CORES};
+
 /// The layout the assembly below writes: q0..q31, then FPCR and FPSR.
 #[repr(C, align(16))]
 #[derive(Clone, Copy)]
@@ -35,9 +37,9 @@ impl FpState {
 pub const EVERY_TRAP: bool = cfg!(feature = "fp_every_trap");
 
 /// With `fp_every_trap`: the running program's registers, saved at trap
-/// entry and restored at return (`trap.rs`).
+/// entry and restored at return (`trap.rs`), one area per core.
 #[unsafe(no_mangle)]
-pub(crate) static mut __purebin_trap_fp: FpState = FpState::ZERO;
+pub(crate) static mut __purebin_trap_fp: [FpState; MAX_CORES] = [FpState::ZERO; MAX_CORES];
 
 // While a trap is handled, the FP/SIMD registers still hold the program's
 // values. Thread switches and `with` save and restore them here.
@@ -122,9 +124,9 @@ pub fn with<R>(f: impl FnOnce() -> R) -> R {
 /// The running program's FP/SIMD registers into `to` (thread switch).
 pub(crate) fn save_program(to: &mut FpState) {
     if EVERY_TRAP {
-        // SAFETY: one CPU: the trap entry wrote the registers there, and
-        // nothing writes them while this reads.
-        *to = unsafe { *core::ptr::addr_of!(__purebin_trap_fp) };
+        // SAFETY: the calling core's area: its trap entry wrote the
+        // registers there, and nothing writes them while this reads.
+        *to = unsafe { (*core::ptr::addr_of!(__purebin_trap_fp))[cores::index()] };
     } else {
         // SAFETY: `to` is an `FpState`, the area the assembly writes.
         unsafe { __purebin_fp_save(to) };
@@ -134,9 +136,9 @@ pub(crate) fn save_program(to: &mut FpState) {
 /// `from` as the running program's FP/SIMD registers (thread switch).
 pub(crate) fn load_program(from: &FpState) {
     if EVERY_TRAP {
-        // SAFETY: one CPU: the trap exit reads them from there, not while
-        // this writes.
-        unsafe { *core::ptr::addr_of_mut!(__purebin_trap_fp) = *from };
+        // SAFETY: the calling core's area: its trap exit reads them from
+        // there, not while this writes.
+        unsafe { (*core::ptr::addr_of_mut!(__purebin_trap_fp))[cores::index()] = *from };
     } else {
         // SAFETY: `from` is an `FpState`, the area the assembly reads.
         unsafe { __purebin_fp_load(from) };

@@ -299,7 +299,7 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
     };
     thread::syscall_done();
     thread::save_blocked(frame);
-    // SAFETY: one CPU; the kernel never runs concurrently with itself.
+    // SAFETY: the kernel lock: the kernel never runs concurrently with itself.
     if let Some((f, arg)) = unsafe { ptr::replace(&raw mut AFTER_SYSCALL, None) } {
         f(arg);
     }
@@ -315,7 +315,7 @@ static mut AFTER_SYSCALL: Option<(fn(usize), usize)> = None;
 /// thread of the process has its registers there. That's what
 /// [`Process::snapshot`](crate::process::Process::snapshot) needs.
 pub fn after_this_syscall(f: fn(usize), arg: usize) {
-    // SAFETY: one CPU; the kernel never runs concurrently with itself.
+    // SAFETY: the kernel lock: the kernel never runs concurrently with itself.
     unsafe { AFTER_SYSCALL = Some((f, arg)) };
 }
 

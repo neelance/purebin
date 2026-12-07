@@ -295,7 +295,7 @@ pub struct Subtree {
 /// without the contents: set by the run engine (`purebin_run::use_engine`).
 struct KeepAt(Cell<Option<fn(&Tree, &[u8])>>);
 
-// SAFETY: one CPU, and the kernel never runs concurrently with itself.
+// SAFETY: the kernel lock: the kernel never runs concurrently with itself.
 unsafe impl Sync for KeepAt {}
 
 static KEEP_AT: KeepAt = KeepAt(Cell::new(None));

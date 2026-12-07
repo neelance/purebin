@@ -23,11 +23,12 @@ const HELLO: &str = "/nix/store/hwrycgha80xa6n743pfqa3s1wn4bakx7-hello-2.12.3";
 fn setup(k: &mut Kernel) {
     // The goal: two runs of the tool "say" whose exit codes make the
     // kernel's (the first failure: 3), and one nobody needs, which never
-    // executes.
+    // executes. The second takes the first's output, so it runs after it
+    // and their lines come in this order.
     let say = say(k);
-    let hello = say.run(&["hello from the goal"], &[]);
-    let fails = say.run(&["fails ran", "3"], &[]);
-    let _unneeded = say.run(&["unneeded ran"], &[]);
+    let hello = say.run(&["hello from the goal"], &[Tree::empty().into()]);
+    let fails = say.run(&["fails ran", "3"], &[hello.into()]);
+    let _unneeded = say.run(&["unneeded ran"], &[Tree::empty().into()]);
 
     // A map whose tree nobody mounts.
     let input = Source::new();
@@ -76,9 +77,9 @@ fn setup(k: &mut Kernel) {
 }
 
 /// The tool "say" (`user/say.c`) prints its first argument and exits with
-/// its second (0 if none).
+/// its second (0 if none). Its input (at `/in`) only orders runs.
 fn say(k: &mut Kernel) -> &'static Tool {
-    Tool::new(k, "/bin/say", &[], |p, fds, _| {
+    Tool::new(k, "/bin/say", &["/in"], |p, fds, _| {
         process::startup(p);
         purebin_machine::syscalls!(p, {
             WRITEV => fds.writev(),

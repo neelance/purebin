@@ -110,6 +110,7 @@ pub(crate) fn poll_devices() -> bool {
     let woke = subsystems().fold(false, |woke, s| s.poll() | woke);
     if woke {
         changed();
+        crate::cores::event();
     }
     woke
 }
@@ -173,7 +174,7 @@ pub(crate) fn all_subsystems() -> impl Iterator<Item = &'static dyn Subsystem> {
 /// child, an `execve`), `s` becomes that process's own.
 pub fn register_subsystem(s: &'static dyn Subsystem) {
     let k = get();
-    // SAFETY: one CPU, and the kernel never runs concurrently with itself.
+    // SAFETY: the kernel lock: the kernel never runs concurrently with itself.
     match unsafe { SETTING_UP } {
         Some(p) if k.subsystems.frozen => {
             p.state().image().own.grow(s);
@@ -190,17 +191,17 @@ static mut SETTING_UP: Option<&'static Process> = None;
 /// `execve`), if any: subsystems made now belong to it.
 #[doc(hidden)]
 pub fn setting_up() -> Option<&'static Process> {
-    // SAFETY: one CPU; only written around setup calls.
+    // SAFETY: the kernel lock; only written around setup calls.
     unsafe { SETTING_UP }
 }
 
 /// Runs `setup` for process `p` made at run time. Subsystem instances
 /// made meanwhile are `p`'s own.
 pub(crate) fn set_up(setup: impl FnOnce(&'static Process), p: &'static Process) {
-    // SAFETY: one CPU; setups don't nest (they only configure).
+    // SAFETY: the kernel lock; setups don't nest (they only configure).
     unsafe { SETTING_UP = Some(p) };
     setup(p);
-    // SAFETY: one CPU; setups don't nest.
+    // SAFETY: the kernel lock; setups don't nest.
     unsafe { SETTING_UP = None };
 }
 

@@ -1,24 +1,32 @@
 //! Interrupts: the GICv3 of QEMU's `virt` machine (xtask asks for version
-//! 3 in both modes) and the virtual timer's interrupt. The timer preempts a
-//! program that runs past its time slice ([`crate::thread`]).
+//! 3 in both modes), each core's virtual timer and the interrupt one core
+//! wakes another with (an SGI, [`wake`]). The timer preempts a program
+//! that runs past its time slice ([`crate::thread`]).
 //!
 //! Interrupts are taken only while a program runs. The kernel runs with
 //! them masked: taking an exception masks them, and boot starts masked. So
-//! kernel code is never interrupted and its state needs no locking.
-//! Programs run with them unmasked (their `PSTATE` has `I` clear). A timer
-//! that fires while the kernel runs waits until it returns to the program.
+//! kernel code is never interrupted (and runs on one core at a time,
+//! [`crate::cores`]). Programs run with them unmasked (their `PSTATE` has
+//! `I` clear). A timer that fires while the kernel runs waits until it
+//! returns to the program. A sleeping core is woken by a masked one
+//! without taking it ([`drain`]).
 
 use core::arch::asm;
 use core::ptr;
 
+use crate::cores::{self, MAX_CORES};
 use crate::thread;
 use crate::trap::TrapFrame;
 
 /// QEMU `virt`'s GICv3 distributor.
 const GICD: usize = 0x0800_0000;
-/// The redistributor of CPU 0 (its `RD_base` frame; `SGI_base` follows).
+/// The first redistributor (its `RD_base` frame; `SGI_base` follows).
+/// There is one per core, each two 64 KiB frames.
 const GICR: usize = 0x080A_0000;
-const GICR_SGI: usize = GICR + 0x1_0000;
+const GICR_STRIDE: usize = 0x2_0000;
+
+/// The SGI one core wakes another with.
+const WAKE_INTID: u32 = 0;
 
 /// The EL1 virtual timer's interrupt (PPI 11).
 pub const TIMER_INTID: u32 = 27;
@@ -35,24 +43,82 @@ fn read32(addr: usize) -> u32 {
     unsafe { ptr::read_volatile(addr as *const u32) }
 }
 
-/// Sets up the GIC (distributor, CPU 0's redistributor, the CPU interface)
-/// with the timer's interrupt enabled, and leaves the timer off. Once, at
-/// boot, after `mmu::init`.
+/// Each core's redistributor (`RD_base`) and affinity (as in
+/// `GICR_TYPER`: Aff3.Aff2.Aff1.Aff0), by core index.
+static mut REDIST: [(usize, u32); MAX_CORES] = [(0, 0); MAX_CORES];
+
+fn redist(core: usize) -> (usize, u32) {
+    // SAFETY: written once at boot (`probe`), before other cores start.
+    unsafe { (*ptr::addr_of!(REDIST))[core] }
+}
+
+/// Finds the cores: one redistributor each, the boot core's first. At
+/// boot, before `mmu::init` (device reads work with the MMU off). Returns
+/// how many.
+pub fn probe() -> usize {
+    let mpidr: u64;
+    // SAFETY: reading a system register has no effect.
+    unsafe { asm!("mrs {}, mpidr_el1", out(reg) mpidr, options(nomem, nostack)) };
+    let mine = (mpidr & 0xff_ffff) as u32 | ((mpidr >> 32) as u32 & 0xff) << 24;
+    // SAFETY: boot, one core: no other reference to REDIST.
+    let table = unsafe { &mut *ptr::addr_of_mut!(REDIST) };
+    let mut n = 1;
+    let mut frame = GICR;
+    loop {
+        // SAFETY: GICR_TYPER of a redistributor in the device region.
+        let typer = unsafe { ptr::read_volatile((frame + 8) as *const u64) };
+        let aff = (typer >> 32) as u32;
+        if aff == mine {
+            table[0] = (frame, aff);
+        } else if n < MAX_CORES {
+            table[n] = (frame, aff);
+            n += 1;
+        }
+        if typer & (1 << 4) != 0 {
+            break; // Last
+        }
+        frame += GICR_STRIDE;
+    }
+    cores::set_count(n);
+    n
+}
+
+/// Core `core`'s MPIDR value, for PSCI `CPU_ON`.
+pub(crate) fn mpidr(core: usize) -> u64 {
+    let aff = redist(core).1 as u64;
+    (aff & 0xff_ffff) | (aff >> 24) << 32
+}
+
+/// Sets up the GIC's distributor, then this core's part ([`init_core`]).
+/// Once, at boot, after `mmu::init`.
 pub fn init() {
     // Distributor: affinity routing (ARE), then group 1 (single security
     // state: QEMU's `virt` without `secure=on`).
     write32(GICD, 1 << 4);
     while read32(GICD) & (1 << 31) != 0 {} // RWP: the write took effect
     write32(GICD, (1 << 4) | (1 << 1));
+    init_core();
+}
+
+/// Sets up the calling core's redistributor and CPU interface, with the
+/// timer's interrupt and the wake-up SGI enabled, and leaves the timer
+/// off.
+pub fn init_core() {
+    let rd = redist(cores::index()).0;
+    let sgi = rd + 0x1_0000;
     // Redistributor: awake.
-    let waker = GICR + 0x14;
+    let waker = rd + 0x14;
     write32(waker, read32(waker) & !(1 << 1));
     while read32(waker) & (1 << 2) != 0 {}
-    // The timer's interrupt: group 1, middle priority, enabled.
-    write32(GICR_SGI + 0x80, read32(GICR_SGI + 0x80) | 1 << TIMER_INTID);
-    // SAFETY: a byte of GICR_IPRIORITYR in the mapped device region.
-    unsafe { ptr::write_volatile((GICR_SGI + 0x400 + TIMER_INTID as usize) as *mut u8, 0x80) };
-    write32(GICR_SGI + 0x100, 1 << TIMER_INTID);
+    // The timer's interrupt and the wake-up: group 1, middle priority,
+    // enabled.
+    let bits = 1 << TIMER_INTID | 1 << WAKE_INTID;
+    write32(sgi + 0x80, read32(sgi + 0x80) | bits);
+    for intid in [TIMER_INTID, WAKE_INTID] {
+        // SAFETY: a byte of GICR_IPRIORITYR in the mapped device region.
+        unsafe { ptr::write_volatile((sgi + 0x400 + intid as usize) as *mut u8, 0x80) };
+    }
+    write32(sgi + 0x100, bits);
     stop_timer();
     // CPU interface: system registers, every priority, group 1 on.
     // SAFETY: EL1 configuring its own GIC CPU interface.
@@ -92,8 +158,46 @@ pub fn stop_timer() {
     unsafe { asm!("msr cntv_ctl_el0, xzr", "isb", options(nomem, nostack)) };
 }
 
+/// Sends core `core` the wake-up SGI. Under QEMU's emulation a core asleep
+/// in WFI sometimes stays asleep with the SGI pending, enabled and the
+/// highest pending interrupt (seen with QEMU 11.1's emulation, not under
+/// HVF), so every such sleep is also bounded by the timer.
+pub(crate) fn wake(core: usize) {
+    let aff = redist(core).1 as u64;
+    let (aff0, aff1, aff2, aff3) = (aff & 0xff, aff >> 8 & 0xff, aff >> 16 & 0xff, aff >> 24);
+    let v = 1 << aff0 | aff1 << 16 | (WAKE_INTID as u64) << 24 | aff2 << 32 | aff3 << 48;
+    // SAFETY: ICC_SGI1R_EL1: an SGI to one core. The barrier first: the
+    // core must see the stores it wakes for (a system register write isn't
+    // ordered after them), or it would sleep again.
+    unsafe { asm!("dsb ish", "msr S3_0_C12_C11_5, {}", "isb", in(reg) v, options(nostack)) };
+}
+
+/// After a sleeping core woke: acknowledges every pending interrupt, with
+/// interrupts still masked, so the next sleep isn't cut short. The timer
+/// goes off; the kernel arms it again before returning to a program.
+pub(crate) fn drain() {
+    loop {
+        let intid: u64;
+        // SAFETY: reading ICC_IAR1_EL1 acknowledges the highest pending interrupt.
+        unsafe { asm!("mrs {}, S3_0_C12_C12_0", out(reg) intid, options(nomem, nostack)) };
+        let intid = intid as u32 & 0xff_ffff;
+        if intid == SPURIOUS {
+            return;
+        }
+        if intid == TIMER_INTID {
+            stop_timer();
+        }
+        // SAFETY: ICC_EOIR1_EL1: the end of the interrupt just acknowledged.
+        unsafe {
+            asm!("msr S3_0_C12_C12_1, {}", "isb", in(reg) intid as u64, options(nomem, nostack))
+        };
+    }
+}
+
 /// An interrupt from a program (the IRQ vector): acknowledges it and, for
 /// the timer, lets the scheduler preempt the program `frame` belongs to.
+/// A wake-up SGI that came late (the core was no longer asleep) does
+/// nothing.
 pub(crate) fn handle(frame: &mut TrapFrame) {
     let intid: u64;
     // SAFETY: reading ICC_IAR1_EL1 acknowledges the highest pending interrupt.

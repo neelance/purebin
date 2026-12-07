@@ -45,7 +45,7 @@
 //! earlier one, is its result, and a failure is a result too: a hit on it
 //! fails again without executing the tool. A run whose input recomputes to
 //! the same tree is a hit. Executions that don't depend on each other go at
-//! once, interleaved on the one CPU. A run whose input is a failed run's
+//! once, on all the cores. A run whose input is a failed run's
 //! output waits, since that output isn't ready, so the map's result is
 //! known as soon as a run failed.
 //!

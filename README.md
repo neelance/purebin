@@ -385,7 +385,7 @@ k.exit_code(purebin_run::evaluate(run));
 
 A kernel can run several programs, each with its own address space,
 syscall table and descriptors (`k.program` again, its own `Fds`), side by
-side as threads on the one CPU. They share only what their handlers
+side, on all the cores. They share only what their handlers
 share. Programs whose codes all count are tool runs, merged in one
 evaluated graph (`purebin_run::graph::first_failure(&[a, b])`).
 Where to read on:

@@ -29,7 +29,7 @@ struct Outside {
     rounds: Cell<u32>,
 }
 
-// SAFETY: one CPU.
+// SAFETY: the kernel lock: the kernel never runs concurrently with itself.
 unsafe impl Sync for Outside {}
 
 static OUTSIDE: Outside = Outside {

@@ -122,12 +122,14 @@ fn setup(k: &mut Kernel) {
         &[s.net.serving(purebin_dashboard_files::PORT, s.files).into()],
     );
     // Each version is observed once the client has its answer, the server
-    // serves, and npm has its result for it. A standing or cached answer
+    // serves and said so (it prints after it listens, maybe on another
+    // core), and npm has its result for it. A standing or cached answer
     // doesn't wait for either (the server's answer may not change while npm
     // runs), but the test does, because what restarts is what it shows.
     let observed: &'static Observed = Box::leak(Box::new(Observed {
         run: get,
         serving,
+        server: s.server,
         npm: s.npm,
     }));
     let last = app.len() - 1;
@@ -179,6 +181,7 @@ fn response(run: &'static Run) -> String {
 struct Observed {
     run: &'static Run,
     serving: &'static Serving,
+    server: &'static Run,
     npm: &'static Run,
 }
 
@@ -195,13 +198,22 @@ impl Node for Observed {
 
 impl ExitCode for Observed {
     fn status(&self) -> Option<u32> {
-        if self.serving.ready() && self.npm.status().is_some() {
+        let said = self
+            .server
+            .last_execution()
+            .terminal
+            .windows(LISTENING.len())
+            .any(|w| w == LISTENING);
+        if self.serving.ready() && said && self.npm.status().is_some() {
             self.run.status()
         } else {
             None
         }
     }
 }
+
+/// What the server prints once it listens.
+const LISTENING: &[u8] = b"server: listening";
 
 /// The position in the timeline of the version with semver in
 /// package.json and package-lock.json.

@@ -22,7 +22,7 @@ const DEPTH: usize = 300;
 static REPORTS: Reports = Reports(Cell::new(0));
 
 struct Reports(Cell<usize>);
-// SAFETY: one CPU.
+// SAFETY: the kernel lock: the kernel never runs concurrently with itself.
 unsafe impl Sync for Reports {}
 
 fn setup(k: &mut Kernel) {

@@ -52,7 +52,7 @@ pub const IDLE_POLL_NS: u64 = 100_000_000;
 /// and the exit code is known, it exits with it. Asking for the exit code
 /// may begin its next phase. True if something was done.
 pub(crate) fn idle() -> bool {
-    // SAFETY: one CPU; hooks are only added, never removed.
+    // SAFETY: the kernel lock; hooks are only added, never removed.
     for hook in unsafe { (*addr_of!(IDLE_HOOKS)).iter().flatten() } {
         hook();
     }
@@ -67,7 +67,7 @@ static mut IDLE_HOOKS: [Option<fn()>; 4] = [None; 4];
 /// handler may still have been reading. A hook added twice runs once; at
 /// most four.
 pub fn at_idle(hook: fn()) {
-    // SAFETY: one CPU, and the kernel never runs concurrently with itself.
+    // SAFETY: the kernel lock: the kernel never runs concurrently with itself.
     let hooks = unsafe { &mut *addr_of_mut!(IDLE_HOOKS) };
     if hooks.iter().flatten().any(|h| ptr::fn_addr_eq(*h, hook)) {
         return;

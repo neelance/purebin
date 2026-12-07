@@ -47,7 +47,7 @@ struct State {
 
 struct Heap(UnsafeCell<State>);
 
-// SAFETY: one CPU, and the kernel never runs concurrently with itself: the
+// SAFETY: the kernel lock: the kernel never runs concurrently with itself: the
 // state is never touched from two places at once.
 unsafe impl Sync for Heap {}
 
@@ -72,7 +72,7 @@ pub struct Stats {
 }
 
 pub fn stats() -> Stats {
-    // SAFETY: one CPU and the kernel is never preempted (interrupts
+    // SAFETY: the kernel lock, and the kernel is never preempted (interrupts
     // masked), so the allocator never runs inside itself: this is the only
     // reference to the state while it lives.
     let s = unsafe { &*HEAP.0.get() };
@@ -140,7 +140,7 @@ impl State {
 // beyond), and each is handed out once until it's given back.
 unsafe impl GlobalAlloc for Heap {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        // SAFETY: one CPU and the kernel is never preempted (interrupts
+        // SAFETY: the kernel lock, and the kernel is never preempted (interrupts
         // masked), so the allocator never runs inside itself: this is the
         // only reference to the state while it lives.
         let s = unsafe { &mut *self.0.get() };
@@ -152,7 +152,7 @@ unsafe impl GlobalAlloc for Heap {
     }
 
     unsafe fn dealloc(&self, p: *mut u8, layout: Layout) {
-        // SAFETY: one CPU and the kernel is never preempted (interrupts
+        // SAFETY: the kernel lock, and the kernel is never preempted (interrupts
         // masked), so the allocator never runs inside itself: this is the
         // only reference to the state while it lives.
         let s = unsafe { &mut *self.0.get() };

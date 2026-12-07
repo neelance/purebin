@@ -90,7 +90,7 @@
     r!(nr::SCHED_GETAFFINITY, purebin_posix::process::sched_getaffinity_one_cpu, "one CPU"),
     r!(nr::SCHED_GETPARAM, purebin_posix::process::sched_getparam_other, "priority 0 (SCHED_OTHER)"),
     r!(nr::SCHED_GETSCHEDULER, purebin_posix::process::sched_getscheduler_other, "SCHED_OTHER"),
-    r!(nr::CLONE, purebin_posix::thread::clone, "threads only (CLONE_VM | CLONE_THREAD), no fork; one CPU, 10 ms slices"),
+    r!(nr::CLONE, purebin_posix::thread::clone, "threads only (CLONE_VM | CLONE_THREAD), no fork; a process's threads take turns on one core, 10 ms slices"),
     b!(nr::CLONE, procs.clone(), purebin_posix::spawn::Processes, PROCS, "threads, vfork children (posix_spawn) and fork (memory copied at once)"),
     b!(nr::EXECVE, procs.execve(), purebin_posix::spawn::Processes, PROCS, "decided by the program's exec handler (procs.on_exec)"),
     b!(nr::WAIT4, procs.wait4(), purebin_posix::spawn::Processes, PROCS, "exit codes; WNOHANG; no process groups; rusage zeroed"),

@@ -145,7 +145,7 @@ static mut ENGINE: &'static dyn Engine = &Plain;
 
 /// Runs are decided by `engine` from now on (at setup: for every run).
 pub fn use_engine(engine: &'static dyn Engine) {
-    // SAFETY: one CPU; the kernel never runs concurrently with itself.
+    // SAFETY: the kernel lock: the kernel never runs concurrently with itself.
     unsafe { ENGINE = engine };
     fs::keep_parts_with(|tree, path| self::engine().keep_at(tree, path));
 }

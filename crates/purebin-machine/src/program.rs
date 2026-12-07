@@ -26,7 +26,7 @@ pub struct Program {
     pub(crate) state: Guarded<ProgramState>,
 }
 
-// SAFETY: one CPU, and the kernel never runs concurrently with itself; the
+// SAFETY: the kernel lock: the kernel never runs concurrently with itself; the
 // state's guard (`state()`) catches two uses at once.
 unsafe impl Sync for Program {}
 
@@ -211,7 +211,7 @@ impl Program {
                 (p, index)
             }
             None => {
-                // SAFETY: one CPU, the kernel never runs concurrently with itself.
+                // SAFETY: the kernel lock: the kernel never runs concurrently with itself.
                 let p = unsafe { Process::alloc(self) };
                 (p, k.processes.grow(p))
             }

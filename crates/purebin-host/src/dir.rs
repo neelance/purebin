@@ -196,7 +196,7 @@ struct Trees {
 
 struct Slot(Cell<Option<&'static Trees>>);
 
-// SAFETY: one CPU, and the kernel never runs concurrently with itself.
+// SAFETY: the kernel lock: the kernel never runs concurrently with itself.
 unsafe impl Sync for Slot {}
 
 static TREES: Slot = Slot(Cell::new(None));

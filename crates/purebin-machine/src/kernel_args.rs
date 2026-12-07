@@ -69,7 +69,7 @@ impl KernelArg {
     /// As [`get`](Self::get), for an argument declared `tracked`, which
     /// [`keyed`] leaves out.
     pub fn get_tracked(&'static self) -> Option<&'static str> {
-        // SAFETY: one CPU, and the kernel never runs concurrently with itself.
+        // SAFETY: the kernel lock: the kernel never runs concurrently with itself.
         unsafe { (*core::ptr::addr_of_mut!(TRACKED)).push(self.name()) };
         self.get()
     }
@@ -118,7 +118,7 @@ macro_rules! kernel_arg {
 /// The arguments given, read once from fw_cfg.
 fn given() -> &'static [(&'static str, &'static str)] {
     static mut GIVEN: Option<&'static [(&'static str, &'static str)]> = None;
-    // SAFETY: one CPU, and the kernel never runs concurrently with itself.
+    // SAFETY: the kernel lock: the kernel never runs concurrently with itself.
     unsafe {
         if let Some(g) = GIVEN {
             return g;

@@ -299,6 +299,11 @@ fn kernel_path(program: &Program, opts: &Options) -> PathBuf {
 
 /// True if QEMU can use the host's hypervisor: macOS on Apple Silicon with
 /// the Hypervisor framework available (`sysctl kern.hv_support`). Linux
+/// The host's cores, each a core of the kernel's.
+fn host_cores() -> usize {
+    thread::available_parallelism().map_or(1, |n| n.get())
+}
+
 /// arm64 would use `-accel kvm`, which is neither detected nor tested.
 fn hypervisor() -> bool {
     cfg!(all(target_os = "macos", target_arch = "aarch64"))
@@ -349,6 +354,8 @@ fn qemu(
     // GICv3 in both modes; emulated, QEMU would pick v2
     // (`purebin_machine::irq`).
     cmd.args(["-machine", "virt,gic-version=3", "-m", "8G"]) // purebin_machine::mmu::RAM_SIZE
+        // Every core the host has: the kernel uses them all (`purebin_machine::cores`).
+        .args(["-smp", &host_cores().to_string()])
         .args(["-display", "none", "-monitor", "none", "-serial", "stdio"])
         .args(["-serial", "file:/dev/stderr"])
         .arg("-kernel")

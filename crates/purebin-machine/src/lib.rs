@@ -2,7 +2,7 @@
 //! and the project's front door, with its goal and principles below.
 //!
 //! It holds boot and the MMU (page tables, address spaces), traps and the
-//! timer, threads on the one CPU, and the syscall table and its dispatch
+//! timer, the cores and the threads on them, and the syscall table and its dispatch
 //! (stop reports, traces, the exit summary). It holds programs and their
 //! processes ([`Program`], [`Process`], their images and the
 //! [`Subsystem`] hooks), the ELF and dynamic loaders, the kernel's jobs
@@ -95,6 +95,7 @@ mod boot;
 pub mod bytes;
 pub mod clock;
 pub mod console;
+pub mod cores;
 pub mod exit_code;
 pub mod goals;
 pub mod hash;

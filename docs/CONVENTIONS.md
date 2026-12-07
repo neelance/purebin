@@ -58,7 +58,7 @@ needs something else. Each rule says how it's kept: a tool, or review.
     code needs it, not crate-wide. The workspace allows one lint,
     `type_complexity` (its reason in `Cargo.toml`).
 12. **Every `unsafe` block and `unsafe impl` has a `// SAFETY:`
-    comment** just above it, saying why it holds (one CPU, the range
+    comment** just above it, saying why it holds (the kernel lock, the range
     checked just above, ...); every public `unsafe fn` a `# Safety`
     section (clippy `undocumented_unsafe_blocks`, in `Cargo.toml`, and
     `missing_safety_doc`).

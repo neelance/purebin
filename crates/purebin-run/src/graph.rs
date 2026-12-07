@@ -19,7 +19,7 @@ use core::cell::Cell;
 use core::fmt;
 
 use purebin_graph::{Evaluator, ExitCode, FirstFailure, Node, Step};
-use purebin_machine::{Job, Subsystem, clock, subsystem};
+use purebin_machine::{Job, Subsystem, clock, cores, subsystem};
 
 /// The kernel's evaluator: the goals, and the scheduler's state between
 /// steps.
@@ -33,9 +33,9 @@ impl Subsystem for Graph {
     /// ([`Evaluator::step_for`]), so the kernel polls its devices meanwhile.
     fn idle(&self) -> bool {
         let until = clock::uptime_ns() + SLICE_NS;
-        let step = self
-            .0
-            .step_for(subsystem::changes(), &|| clock::uptime_ns() >= until);
+        let step = self.0.step_for(subsystem::changes(), &|| {
+            clock::uptime_ns() >= until || cores::contended()
+        });
         !matches!(step, Some(Step::Waits | Step::WaitsOutside))
     }
     /// A needed node waits for something outside (the last step that
@@ -58,7 +58,7 @@ const SLICE_NS: u64 = 2_000_000;
 
 struct Slot(Cell<Option<&'static Graph>>);
 
-// SAFETY: one CPU, and the kernel never runs concurrently with itself.
+// SAFETY: the kernel lock: the kernel never runs concurrently with itself.
 unsafe impl Sync for Slot {}
 
 static GRAPH: Slot = Slot(Cell::new(None));

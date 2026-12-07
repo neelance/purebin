@@ -1,5 +1,5 @@
 //! Kernel for runs whose inputs change while they execute. Two runs of the
-//! tool "join" (`bin/join`: reads `/src/a.txt`, sleeps 50 ms, reads
+//! tool "join" (`bin/join`: reads `/src/a.txt`, sleeps 500 ms, reads
 //! `/src/b.txt`, writes both to `/out.txt`), each on a source of its own.
 //! While each sleeps, the harness edits its source.
 //!

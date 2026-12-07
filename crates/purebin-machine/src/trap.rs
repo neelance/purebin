@@ -1,10 +1,12 @@
 //! Exception vectors, trap frames, entering user mode, and fault reports.
 
 use core::arch::{asm, global_asm};
-use core::{fmt, slice, str};
+use core::{fmt, ptr, slice, str};
 
+use crate::cores::{self, MAX_CORES};
 use crate::process::{Addr, Label};
-use crate::{exit, irq, klog, mmu, process, simd, syscall};
+use crate::simd::FpState;
+use crate::{exit, irq, klog, mmu, process, simd, syscall, thread};
 
 /// Exit codes for faults in the program, mirroring a shell's 128 + signal.
 pub const EXIT_SIGILL: u32 = 128 + 4;
@@ -38,20 +40,27 @@ __purebin_vectors:
 .irp kind, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
 .balign 0x80
 .if \kind >= 4 && \kind < 8
-    // Taken in the kernel (always fatal): onto the emergency stack, in case
-    // this is a stack overflow into the guard page. The kernel's sp is kept
-    // for the report; x0 and x1 go through two thread registers
-    // (TPIDRRO_EL0 is the program's, but this never returns to it).
-    msr     tpidr_el1, x0
-    msr     tpidrro_el0, x1
-    mov     x0, sp
-    adrp    x1, __purebin_fault_sp
-    str     x0, [x1, :lo12:__purebin_fault_sp]
-    adrp    x0, __purebin_emergency_stack + 0x4000
-    add     x0, x0, :lo12:__purebin_emergency_stack + 0x4000
-    mov     sp, x0
+    // Taken in the kernel (always fatal): onto the core's emergency
+    // stack, in case this is a stack overflow into the guard page. The
+    // kernel's sp is kept for the report; x0 and x1 go through two
+    // registers of the program's (TPIDRRO_EL0 and SP_EL0), as this never
+    // returns to it. TPIDR_EL1 holds the core's index (cores.rs).
+    msr     tpidrro_el0, x0
+    msr     sp_el0, x1
     mrs     x0, tpidr_el1
-    mrs     x1, tpidrro_el0
+    adrp    x1, __purebin_fault_sp
+    add     x1, x1, :lo12:__purebin_fault_sp
+    add     x1, x1, x0, lsl #3
+    mov     x0, sp
+    str     x0, [x1]
+    mrs     x0, tpidr_el1
+    adrp    x1, __purebin_emergency_stack
+    add     x1, x1, :lo12:__purebin_emergency_stack
+    add     x0, x1, x0, lsl #14
+    add     x0, x0, #0x4000
+    mov     sp, x0
+    mrs     x0, tpidrro_el0
+    mrs     x1, sp_el0
 .endif
     sub     sp, sp, #272
     stp     x0, x1, [sp, #0]
@@ -82,10 +91,14 @@ __purebin_trap_entry:
     str     x11, [sp, #256]
     str     x12, [sp, #264]
 .if {every_trap}
-    // fp_every_trap: the program's FP/SIMD registers too (simd.rs).
+    // fp_every_trap: the program's FP/SIMD registers too, in the core's
+    // area (simd.rs).
     mov     x20, x0
+    mrs     x1, tpidr_el1
+    mov     x2, #{fp_size}
     adrp    x0, {trap_fp}
     add     x0, x0, :lo12:{trap_fp}
+    madd    x0, x1, x2, x0
     bl      __purebin_fp_save
     mov     x0, x20
 .endif
@@ -96,8 +109,11 @@ __purebin_trap_entry:
 .global __purebin_restore
 __purebin_restore:
 .if {every_trap}
+    mrs     x1, tpidr_el1
+    mov     x2, #{fp_size}
     adrp    x0, {trap_fp}
     add     x0, x0, :lo12:{trap_fp}
+    madd    x0, x1, x2, x0
     bl      __purebin_fp_load
 .endif
     ldr     x10, [sp, #248]
@@ -127,13 +143,15 @@ __purebin_restore:
 "#,
     every_trap = const simd::EVERY_TRAP as u8,
     trap_fp = sym simd::__purebin_trap_fp,
+    fp_size = const size_of::<FpState>(),
 );
 
-/// The kernel's stack: boot, setup and idle hooks run on it, and every trap
-/// from a program starts here. `mmu::init` leaves the guard page below it
-/// unmapped, so an overflow faults instead of silently overwriting the
-/// kernel's statics. It is the only stack, so a big struct built on it
-/// can overflow it (a debug build makes several copies): initialize such
+/// The boot core's stack: boot, setup and idle hooks run on it, and every
+/// trap from a program on that core starts here. The other cores' stacks
+/// are as big, from RAM at boot ([`alloc_stacks`]). `mmu::init` leaves
+/// the guard page below each unmapped, so an overflow faults instead of
+/// silently overwriting what is below. A big struct built on one can
+/// overflow it (a debug build makes several copies): initialize such
 /// values in place, as `ProcessState::init` does.
 #[repr(C, align(4096))]
 pub(crate) struct TrapStack {
@@ -148,46 +166,79 @@ pub(crate) static mut TRAP_STACK: TrapStack = TrapStack {
 /// Where boot starts on it: below the frame [`enter_user`] writes at the top.
 pub(crate) const BOOT_SP_OFFSET: usize = size_of::<TrapStack>() - FRAME_SIZE;
 
-/// Where exceptions taken in the kernel itself run (always fatal), so they
-/// don't use the stack that may have just overflowed.
-#[repr(C, align(16))]
-struct EmergencyStack([u8; 16 << 10]);
-#[unsafe(no_mangle)]
-static mut __purebin_emergency_stack: EmergencyStack = EmergencyStack([0; 16 << 10]);
-/// The kernel's sp when it took an exception itself (set by the vectors).
-#[unsafe(no_mangle)]
-static mut __purebin_fault_sp: u64 = 0;
+/// Each core's stack (its guard page's address), by core index.
+static mut STACKS: [usize; MAX_CORES] = [0; MAX_CORES];
 
-/// What fills the unused part of the trap stack, for [`stack_peak`].
+/// Where exceptions taken in the kernel itself run (always fatal), so they
+/// don't use the stack that may have just overflowed: 16 KiB per core.
+#[repr(C, align(16))]
+struct EmergencyStack([u8; MAX_CORES << 14]);
+#[unsafe(no_mangle)]
+static mut __purebin_emergency_stack: EmergencyStack = EmergencyStack([0; MAX_CORES << 14]);
+/// Each core's sp when it took an exception itself (set by the vectors).
+#[unsafe(no_mangle)]
+static mut __purebin_fault_sp: [u64; MAX_CORES] = [0; MAX_CORES];
+
+/// What fills the unused part of the trap stacks, for [`stack_peak`].
 const PAINT: u64 = 0x5a5a_a5a5_5a5a_a5a5;
 
-/// The trap stack's guard page.
-pub(crate) fn stack_guard() -> usize {
-    (&raw const TRAP_STACK) as usize
+fn stacks() -> &'static [usize] {
+    // SAFETY: written at boot only, before other cores start.
+    let all: &[usize; MAX_CORES] = unsafe { &*ptr::addr_of!(STACKS) };
+    &all[..cores::count()]
 }
 
-/// The most of the trap stack ever used, in bytes, judged by the paint
-/// left.
+/// The boot core's stack, and RAM for the other cores' (`n` in all), each
+/// a guard page and the stack. At boot, before `mmu::init`, which unmaps
+/// the guard pages.
+pub(crate) fn alloc_stacks(n: usize) {
+    // SAFETY: boot, one core: no other reference to STACKS.
+    let stacks = unsafe { &mut *ptr::addr_of_mut!(STACKS) };
+    stacks[0] = (&raw const TRAP_STACK) as usize;
+    for s in stacks.iter_mut().take(n).skip(1) {
+        *s = mmu::boot_alloc(size_of::<TrapStack>());
+    }
+}
+
+/// The stacks' guard pages.
+pub(crate) fn stack_guards() -> impl Iterator<Item = usize> {
+    stacks().iter().copied()
+}
+
+/// The top of core `core`'s stack.
+fn stack_top(core: usize) -> usize {
+    stacks()[core] + size_of::<TrapStack>()
+}
+
+/// What a core starting with PSCI `CPU_ON` gets in x0 (`boot`): its
+/// stack's start below the frame [`enter_user`] writes, and its index in
+/// the low 12 bits.
+pub(crate) fn start_context(core: usize) -> u64 {
+    ((stack_top(core) - 4096) | core) as u64
+}
+
+/// The most of a trap stack ever used, in bytes, the deepest of the
+/// cores', judged by the paint left.
 pub fn stack_peak() -> usize {
-    let base = (&raw const TRAP_STACK) as usize + 4096;
-    // SAFETY: the trap stack above its guard page: `STACK_SIZE` bytes of a
-    // static, read as words while nothing writes them (this runs on the
-    // stack, but only reads).
-    let words = unsafe { slice::from_raw_parts(base as *const u64, STACK_SIZE / 8) };
-    let untouched = words.iter().take_while(|&&w| w == PAINT).count() * 8;
-    STACK_SIZE - untouched
+    let peak = |guard: usize| {
+        let base = guard + 4096;
+        // SAFETY: a trap stack above its guard page: `STACK_SIZE` bytes,
+        // read as words. Only the bottom, never in use while this runs
+        // (it isn't this core's, or this call runs at its top).
+        let words = unsafe { slice::from_raw_parts(base as *const u64, STACK_SIZE / 8) };
+        let untouched = words.iter().take_while(|&&w| w == PAINT).count() * 8;
+        STACK_SIZE - untouched
+    };
+    stack_guards().map(peak).max().unwrap_or(0)
 }
 
-/// The trap stack's size in bytes.
+/// A trap stack's size in bytes.
 pub const fn stack_size() -> usize {
     STACK_SIZE
 }
 
-/// Installs the exception vectors.
+/// Installs the exception vectors on the boot core, and paints its stack.
 pub fn init() {
-    unsafe extern "C" {
-        static __purebin_vectors: u8;
-    }
     // Paint the stack, so the summary can tell how much was used: below
     // what boot uses now (this runs on it), leaving 1 KiB for this call.
     let base = (&raw mut TRAP_STACK) as usize + 4096;
@@ -200,6 +251,25 @@ pub fn init() {
     for w in unsafe { slice::from_raw_parts_mut(base as *mut u64, words) } {
         *w = PAINT;
     }
+    init_core();
+}
+
+/// Paints the other cores' stacks, before they start.
+pub(crate) fn paint_stacks() {
+    for &guard in stacks().iter().skip(1) {
+        // SAFETY: a stack of a core that hasn't started, above its guard
+        // page.
+        let words =
+            unsafe { slice::from_raw_parts_mut((guard + 4096) as *mut u64, STACK_SIZE / 8) };
+        words.fill(PAINT);
+    }
+}
+
+/// Installs the exception vectors on the calling core.
+pub(crate) fn init_core() {
+    unsafe extern "C" {
+        static __purebin_vectors: u8;
+    }
     // SAFETY: `__purebin_vectors` is the vector table (2 KiB-aligned, in
     // the assembly above), its handlers expecting this kernel's trap stack.
     unsafe {
@@ -207,15 +277,16 @@ pub fn init() {
     };
 }
 
-/// Starts executing the program with the given registers. Never returns:
-/// from here on the kernel only runs inside traps.
+/// Starts executing the program with the given registers on the calling
+/// core, without the kernel lock. Never returns: from here on the kernel
+/// only runs inside traps.
 pub fn enter_user(frame: TrapFrame) -> ! {
-    // SAFETY: the frame goes at the top of the trap stack, where
+    // SAFETY: the frame goes at the top of the core's trap stack, where
     // `__purebin_restore` expects it; the kernel's current stack is
     // abandoned (never returns), and from here every trap starts on the
     // trap stack.
     unsafe {
-        let top = (&raw mut TRAP_STACK as usize) + size_of::<TrapStack>();
+        let top = stack_top(cores::index());
         let slot = (top - FRAME_SIZE) as *mut TrapFrame;
         slot.write(frame);
         asm!("mov sp, {}", "b __purebin_restore", in(reg) slot, options(noreturn));
@@ -253,7 +324,13 @@ extern "C" fn __purebin_trap(kind: u64, frame: &mut TrapFrame) {
         asm!("mrs {}, esr_el1", out(reg) esr, options(nomem, nostack));
         asm!("mrs {}, far_el1", out(reg) far, options(nomem, nostack));
     }
+    if kind != 4 {
+        cores::lock();
+    }
     match kind {
+        // Its process ended meanwhile, by another core: on to another
+        // thread.
+        8 if thread::current_gone() => thread::schedule_if_needed(frame),
         8 if (esr >> 26) & 0x3f == EC_SVC64 => syscall::dispatch(frame),
         // First touch of a demand-zero page (anonymous mmap): map it and retry.
         8 if is_translation_fault(esr) && mmu::fault_in(far as usize) => {}
@@ -270,7 +347,7 @@ extern "C" fn __purebin_trap(kind: u64, frame: &mut TrapFrame) {
             let mut f = *frame;
             // SAFETY: the vectors' kernel-fault path stored the kernel's sp
             // in `__purebin_fault_sp` before calling here.
-            f.sp = unsafe { (&raw const __purebin_fault_sp).read_volatile() };
+            f.sp = unsafe { (&raw const __purebin_fault_sp[cores::index()]).read_volatile() };
             report_fault("KERNEL FAULT", esr, far, &f);
             exit(crate::KERNEL_PANIC_EXIT_CODE)
         }
@@ -282,6 +359,10 @@ extern "C" fn __purebin_trap(kind: u64, frame: &mut TrapFrame) {
             exit(crate::KERNEL_PANIC_EXIT_CODE)
         }
     }
+    // Waiting for the kernel lock may have taken the timer's interrupt
+    // (`irq::drain`): armed again for every way back to the program.
+    thread::arm_timer();
+    cores::unlock();
 }
 
 /// Instruction or data abort from EL0 because the page isn't mapped.

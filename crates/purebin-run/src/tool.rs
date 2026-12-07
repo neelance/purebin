@@ -29,7 +29,7 @@ static TOOLS_MADE: AtomicUsize = AtomicUsize::new(0);
 /// process executes a run.
 struct Executing(RefCell<Vec<Option<&'static Worker>>>);
 
-// SAFETY: one CPU, and the kernel never runs concurrently with itself.
+// SAFETY: the kernel lock: the kernel never runs concurrently with itself.
 unsafe impl Sync for Executing {}
 
 static EXECUTING: Executing = Executing(RefCell::new(Vec::new()));
@@ -240,8 +240,8 @@ impl Tool {
     /// At most `n` executions at once (default: no limit); a run that must
     /// execute waits for room. For heavy programs: Node starts a dozen
     /// threads per execution, the kernel has
-    /// [`MAX_THREADS`](purebin_machine::thread::MAX_THREADS), and the one
-    /// CPU gains nothing from more. At setup.
+    /// [`MAX_THREADS`](purebin_machine::thread::MAX_THREADS), and the
+    /// cores gain nothing from more than there are. At setup.
     pub fn max_executions(&'static self, n: usize) -> &'static Tool {
         assert!(n > 0, "tool {}: at least one execution at once", self.name);
         self.max_executions.set(Some(n));

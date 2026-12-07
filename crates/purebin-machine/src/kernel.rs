@@ -150,7 +150,7 @@ impl Kernel {
     /// returned handle (`p.syscall(...)`).
     ///
     /// Each process has its own address space and syscall table. Processes
-    /// run side by side (threads on the one CPU), and talk only through
+    /// run side by side (on all the cores), and talk only through
     /// what their handlers share (e.g. a pipe in their descriptor tables, a
     /// file system).
     ///
@@ -178,7 +178,7 @@ impl Kernel {
             argv.first()
                 .map_or("?", |a0| a0.rsplit('/').next().unwrap_or(a0)),
         );
-        // SAFETY: setup runs alone (one CPU).
+        // SAFETY: setup runs alone (before the other cores start).
         let p = unsafe { Process::alloc(program) };
         p.state().image = Image::alloc(false); // its own, for its instances (setup's)
         program.state().binary = binary;
@@ -255,16 +255,16 @@ pub(crate) fn alloc_frames<T>(what: &str) -> *mut T {
 }
 
 struct Global(UnsafeCell<Kernel>);
-// SAFETY: one CPU, and the kernel never runs concurrently with itself.
+// SAFETY: the kernel lock: the kernel never runs concurrently with itself.
 unsafe impl Sync for Global {}
 
 static KERNEL: Global = Global(UnsafeCell::new(Kernel::new()));
 
-/// The kernel configuration. One CPU and no nested traps, so there is never
+/// The kernel configuration. The kernel lock and no nested traps, so there is never
 /// more than one user of this at a time.
 #[allow(clippy::mut_from_ref)]
 pub(crate) fn get() -> &'static mut Kernel {
-    // SAFETY: one CPU and no nested traps: no other reference to the
+    // SAFETY: the kernel lock and no nested traps: no other reference to the
     // kernel's configuration is live (see above).
     unsafe { &mut *KERNEL.0.get() }
 }
