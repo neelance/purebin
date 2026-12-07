@@ -1,5 +1,7 @@
-// Prints system information: uname, working directory, date, ids.
+// Prints system information: uname, working directory, date, ids, whether
+// the kernel gave it a vDSO.
 #include <stdio.h>
+#include <sys/auxv.h>
 #include <sys/utsname.h>
 #include <time.h>
 #include <unistd.h>
@@ -22,5 +24,6 @@ int main(void) {
     printf("date:     %s\n", date);
 
     printf("pid: %d, uid: %d, gid: %d\n", (int)getpid(), (int)getuid(), (int)getgid());
+    printf("vdso:     %s\n", getauxval(AT_SYSINFO_EHDR) ? "mapped" : "none");
     return 0;
 }

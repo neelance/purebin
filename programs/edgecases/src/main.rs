@@ -42,6 +42,7 @@ fn setup(k: &mut Kernel) {
         NANOSLEEP       => thread::nanosleep,
         CLOCK_NANOSLEEP => thread::clock_nanosleep,
         CLOCK_GETTIME   => time::clock_gettime,
+        CLOCK_GETRES    => time::clock_getres,
 
         // epoll and eventfd.
         EVENTFD2        => poll.eventfd2(),

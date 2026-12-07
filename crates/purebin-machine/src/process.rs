@@ -361,6 +361,18 @@ impl Process {
         self.program.get().state().stack_size = bytes;
         self
     }
+
+    /// Leaves the vDSO out of its program's processes, so every clock
+    /// read is a syscall its table handles (and `xtask trace` shows).
+    /// Default: each process gets one, as on Linux, and libc's
+    /// `clock_gettime` reads the monotonic and CPU-time clocks there,
+    /// without a syscall, as the kernel's handler would. `CLOCK_REALTIME`
+    /// is a syscall either way, so which wall clock a program sees is its
+    /// handler's.
+    pub fn no_vdso(&self) -> &Self {
+        self.program.get().state().vdso = false;
+        self
+    }
 }
 
 impl Process {

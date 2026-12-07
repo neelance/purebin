@@ -14,6 +14,8 @@ fn setup(k: &mut Kernel) {
         &["sysinfo"],
     );
     process::startup(p);
+    // Every clock read is a syscall: the date is the handler's.
+    p.no_vdso();
     purebin_machine::syscalls!(p, {
         WRITEV        => console::writev,
         UNAME         => process::uname,

@@ -20,7 +20,8 @@
 //! The handler returns to the action's restorer (`SA_RESTORER`; musl gives
 //! one), else to two instructions calling `rt_sigreturn` at the frame's
 //! end. glibc gives none on AArch64, where Linux returns through its vDSO.
-//! purebin has no vDSO; a program's pages are all executable.
+//! purebin's vDSO has only clocks (`process::load`); a program's pages are
+//! all executable.
 //!
 //! Shortcuts: no `sigaltstack` (`SA_ONSTACK` runs on the thread's
 //! stack); the `siginfo` holds the signal's number only.

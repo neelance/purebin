@@ -24,7 +24,8 @@ To write a kernel for a program, read `README.md` first.
     dynamic loaders), `Subsystem`, `syscall` (dispatch, `syscalls!`, stop
     reports), `args` (`handler!`), `exit_code` (`Job`), `goals` (the idle
     loop), `thread`, `mmu`, `trap`, `signal`, `bytes`, and `record`
-    (`record!`, behind every channel's macro).
+    (`record!`, behind every channel's macro). `user/`: the vDSO
+    (`Process::no_vdso`), built into `bin/vdso.so`.
   - `purebin-posix`: the POSIX handlers and subsystems a harness
     registers (crate docs: instances, handler sets such as
     `process::startup` and `fs::glibc`). `fd` (`Fds`, `Open`, `OpenFile`),

@@ -2,6 +2,10 @@
 //!
 //! Shortcut: wall-clock time starts at [`BOOT_EPOCH`] (2026-01-01 00:00:00
 //! UTC) when the kernel boots. CPU-time clocks report time since boot.
+//!
+//! A program with the vDSO (the default: `Process::no_vdso`) reads the
+//! monotonic and CPU-time clocks there, as these handlers would, without a
+//! syscall; `CLOCK_REALTIME` always comes here.
 
 use core::arch::asm;
 use core::ptr;

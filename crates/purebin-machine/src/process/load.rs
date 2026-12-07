@@ -23,6 +23,8 @@ pub const PIE_BASE: usize = 0x10_0000_0000;
 /// Load address for the dynamic loader of a dynamically linked program,
 /// between the program and the anonymous mappings at `MMAP_BASE`.
 pub const INTERP_BASE: usize = 0x18_0000_0000;
+/// Where the vDSO is mapped, just below the dynamic loader.
+const VDSO_BASE: usize = INTERP_BASE - (1 << 20);
 /// Top of the program's stack (exclusive).
 pub const STACK_TOP: usize = 0x7f_ffff_f000;
 
@@ -34,6 +36,7 @@ const PT_INTERP: u32 = 3;
 const PT_PHDR: u32 = 6;
 
 const AT_NULL: u64 = 0;
+const AT_IGNORE: u64 = 1;
 const AT_PHDR: u64 = 3;
 const AT_PHENT: u64 = 4;
 const AT_PHNUM: u64 = 5;
@@ -52,6 +55,14 @@ const AT_SECURE: u64 = 23;
 const AT_RANDOM: u64 = 25;
 const AT_HWCAP2: u64 = 26;
 const AT_EXECFN: u64 = 31;
+const AT_SYSINFO_EHDR: u64 = 33;
+
+/// The vDSO (`user/`, built into `bin/vdso.so`): `clock_gettime` and
+/// `clock_getres` without a syscall for the clocks that only read the
+/// counter, as Linux's. Each process gets it unless its program opted out
+/// ([`Process::no_vdso`]). It's code only, under a page, copied into each
+/// process's own page.
+static VDSO: &[u8] = crate::include_aligned!("../../bin/vdso.so");
 
 /// Facts about the loaded program, available to syscall handlers.
 #[derive(Clone, Copy, Debug, Default)]
@@ -259,9 +270,9 @@ pub(crate) fn load_program(p: &'static Process, file: &Bytes) -> TrapFrame {
         let s = p.state();
         (s.argv, s.envp)
     };
-    let (envp, stack_size) = {
+    let (envp, stack_size, vdso) = {
         let t = p.program().state();
-        (own_envp.unwrap_or(t.envp), t.stack_size)
+        (own_envp.unwrap_or(t.envp), t.stack_size, t.vdso)
     };
     let bias = match elf.get(16..18).map(|b| u16::from_le_bytes([b[0], b[1]])) {
         Some(2) => 0,        // ET_EXEC
@@ -299,6 +310,12 @@ pub(crate) fn load_program(p: &'static Process, file: &Bytes) -> TrapFrame {
             (loaded.entry, INTERP_BASE)
         }
     };
+    if vdso {
+        let loaded = load(&Bytes::from_static(VDSO), VDSO_BASE, "the vDSO");
+        if process::several_processes() {
+            add_module(b"[vdso]", VDSO_BASE, VDSO_BASE, loaded.end);
+        }
+    }
     let phdr_addr = program.phdr;
     let phnum = program.phnum;
     let phentsize = 56;
@@ -351,7 +368,7 @@ pub(crate) fn load_program(p: &'static Process, file: &Bytes) -> TrapFrame {
     let execfn = if argv.is_empty() { 0 } else { argv_at };
 
     let (hwcap, hwcap2) = arch::hwcaps(); // what this CPU has
-    let auxv: [(u64, u64); 19] = [
+    let auxv: [(u64, u64); 20] = [
         (AT_PHDR, phdr_addr as u64),
         (AT_PHENT, phentsize as u64),
         (AT_PHNUM, phnum as u64),
@@ -370,6 +387,11 @@ pub(crate) fn load_program(p: &'static Process, file: &Bytes) -> TrapFrame {
         (AT_RANDOM, random as u64),
         (AT_HWCAP2, hwcap2),
         (AT_EXECFN, execfn as u64),
+        if vdso {
+            (AT_SYSINFO_EHDR, VDSO_BASE as u64)
+        } else {
+            (AT_IGNORE, 0)
+        },
         (AT_NULL, 0),
     ];
 

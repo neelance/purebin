@@ -228,8 +228,7 @@ Reference paths are relative to the upstream repositories:
 
 ## Not worth copying (decided)
 
-- vDSO, real `AT_RANDOM`, ASLR: they cost reproducible output, and syscalls
-  are cheap here.
+- Real `AT_RANDOM`, ASLR: they cost reproducible output.
 - Wait queues with masks and the prepare/re-check/block loop (gVisor
   `waiter`, Starnix `task/waiter.rs`): they exist for real concurrency and
   lost wake-ups. Our `u64` keys plus `OnWake::Restart` are simpler.

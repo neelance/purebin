@@ -13,6 +13,7 @@
 #include <string.h>
 #include <dirent.h>
 #include <stdlib.h>
+#include <sys/auxv.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/mman.h>
@@ -472,6 +473,22 @@ static void time_checks(void) {
            err(clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &neg_nsec, NULL)));
 }
 
+/* --- vDSO: libc's clock_gettime there agrees with the syscall --- */
+static long long ts_ns(struct timespec t) { return t.tv_sec * 1000000000LL + t.tv_nsec; }
+
+static void vdso_checks(void) {
+    struct timespec a, b, c, ra, rb;
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &b);
+    clock_gettime(CLOCK_MONOTONIC, &c);
+    clock_getres(CLOCK_MONOTONIC, &ra);
+    syscall(SYS_clock_getres, CLOCK_MONOTONIC, &rb);
+    printf("vdso: %s; CLOCK_MONOTONIC from it and the syscall in order: %s; same resolution: %s\n",
+           getauxval(AT_SYSINFO_EHDR) ? "mapped" : "none",
+           ts_ns(a) <= ts_ns(b) && ts_ns(b) <= ts_ns(c) ? "yes" : "no",
+           ts_ns(ra) == ts_ns(rb) ? "yes" : "no");
+}
+
 int main(void) {
     cond_broadcast();
     futex_bitset();
@@ -484,5 +501,6 @@ int main(void) {
     more_checks();
     open_file_checks();
     time_checks();
+    vdso_checks();
     return 0;
 }

@@ -71,3 +71,4 @@ F_SETFL O_APPEND|O_NONBLOCK on a file: rdwr yes append yes nonblock yes; write l
 write to O_RDONLY: EBADF, read from O_WRONLY: EBADF, ftruncate O_RDONLY: EINVAL
 blocking eventfd read: 8 bytes, value 5
 clock_nanosleep TIMER_ABSTIME, negative seconds: EINVAL, negative nanoseconds: EINVAL
+vdso: mapped; CLOCK_MONOTONIC from it and the syscall in order: yes; same resolution: yes

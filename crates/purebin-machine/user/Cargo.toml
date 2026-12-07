@@ -1,0 +1,19 @@
+[package]
+name = "vdso"
+version = "0.1.0"
+edition = "2024"
+
+# Not part of the purebin workspace: the vDSO the kernel maps into every
+# process (`purebin_machine::process`). `build.sh` links it from this
+# static library.
+[workspace]
+
+[lib]
+crate-type = ["staticlib"]
+
+[profile.release]
+opt-level = 2
+panic = "abort"
+
+[profile.dev]
+panic = "abort"

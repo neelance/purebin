@@ -56,6 +56,8 @@ pub(crate) struct ProgramState {
     pub(crate) failed_errnos: [u64; nr::MAX + 1],
     pub(crate) permissive: bool,
     pub(crate) stack_size: usize,
+    /// Its processes get the vDSO ([`Process::no_vdso`](crate::Process::no_vdso)).
+    pub(crate) vdso: bool,
     /// Images its processes let go of, for the next ones.
     pub(crate) pool: Table<*mut Image>,
 }
@@ -84,6 +86,7 @@ impl ProgramState {
             }
             addr_of_mut!((*s).permissive).write(false);
             addr_of_mut!((*s).stack_size).write(8 << 20);
+            addr_of_mut!((*s).vdso).write(true);
             addr_of_mut!((*s).pool).write(Table::new());
         }
     }
