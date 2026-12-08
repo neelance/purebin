@@ -163,6 +163,35 @@ struct Overlay {
     id: OnceCell<String>,
 }
 
+/// Takes apart the trees it was made of without recursing: a map's
+/// result is an overlay per run over the last, thousands deep, and
+/// dropping that one level per call would overflow the kernel's stack.
+impl Drop for Overlay {
+    fn drop(&mut self) {
+        let mut trees = Vec::from([
+            core::mem::replace(&mut self.lower, Tree::nothing()),
+            core::mem::replace(&mut self.upper, Tree::nothing()),
+        ]);
+        while let Some(mut t) = trees.pop() {
+            if let Id::Overlay(o) = core::mem::replace(&mut t.id, Id::Merkle)
+                && let Ok(mut o) = Rc::try_unwrap(o)
+            {
+                trees.push(core::mem::replace(&mut o.lower, Tree::nothing()));
+                trees.push(core::mem::replace(&mut o.upper, Tree::nothing()));
+            }
+            if let Some(l) = t.later.take()
+                && let Ok(l) = Rc::try_unwrap(l)
+            {
+                match l.how {
+                    How::Overlay(a, b) => trees.extend([a, b]),
+                    How::At(a, _) => trees.push(a),
+                    How::Stored(..) => {}
+                }
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct Dir {
     entries: BTreeMap<Rc<[u8]>, Entry>,
